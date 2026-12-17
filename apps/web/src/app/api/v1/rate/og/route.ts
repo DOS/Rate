@@ -1095,6 +1095,7 @@ export async function handleOgTruthCardRequest(
       {
         ...PUBLIC_API_CORS_HEADERS,
         'Cache-Control': 'no-store',
+        'X-Robots-Tag': 'noindex, nofollow',
       },
       60
     );
@@ -1114,7 +1115,10 @@ export async function handleOgTruthCardRequest(
       400,
       'Invalid or unsupported OG truth card query parameters.',
       undefined,
-      { 'Cache-Control': 'no-store' }
+      {
+        'Cache-Control': 'no-store',
+        'X-Robots-Tag': 'noindex, nofollow',
+      }
     );
   }
 
@@ -1171,7 +1175,10 @@ export async function handleOgTruthCardRequest(
         404,
         'Catalog entity not found for OG truth card.',
         undefined,
-        { 'Cache-Control': 'public, max-age=0, s-maxage=60' }
+        {
+          'Cache-Control': 'public, max-age=0, s-maxage=60',
+          'X-Robots-Tag': 'noindex, nofollow',
+        }
       );
     }
 
@@ -1184,6 +1191,7 @@ export async function handleOgTruthCardRequest(
   } catch {
     return jsonApiError(500, 'Failed to generate OG truth card.', undefined, {
       'Cache-Control': 'no-store',
+      'X-Robots-Tag': 'noindex, nofollow',
     });
   }
 }

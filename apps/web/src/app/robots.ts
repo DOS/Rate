@@ -21,9 +21,8 @@ const PUBLIC_ALLOW_PATHS = [
   '/.well-known/ai-plugin.json',
   '/.well-known/api-catalog',
   '/.well-known/security.txt',
-  '/mcp',
-  '/api/mcp',
   '/api/v1/rate/openapi.json',
+  '/api/v1/rate/og?',
   '/manifest.webmanifest',
   '/opensearch.xml',
 ];
@@ -40,10 +39,19 @@ const PRIVATE_DISALLOW_PATHS = [
   '/business/',
   '/business?',
   '/watchlist',
+  // POST-only MCP Streamable HTTP JSON-RPC endpoints return 405 on GET.
+  '/mcp$',
+  '/mcp/',
+  '/mcp?',
+  '/api/mcp$',
+  '/api/mcp/',
+  '/api/mcp?',
   '/api/watchlist',
   '/api/alerts',
   '/api/v1/auth',
   '/api/csp-report',
+  '/api/leaderboard-rows$',
+  '/api/reviews/',
   '/api/v1/rate/admin',
   // Scope private owner workspace API rules so they never prefix-match /api/v1/rate/businesses.
   '/api/v1/rate/business$',
@@ -51,6 +59,22 @@ const PRIVATE_DISALLOW_PATHS = [
   '/api/v1/rate/business?',
   '/api/v1/rate/revalidate',
   '/api/v1/rate/watchlist/unsubscribe',
+  '/api/v1/rate/watchlist/intent-',
+  '/api/v1/rate/assistant',
+  '/api/v1/rate/extension',
+  '/api/v1/rate/telemetry',
+  '/api/v1/rate/combo-cart',
+  '/api/v1/rate/requests/',
+  '/api/v1/rate/reviewers/',
+  '/api/v1/rate/reviews/',
+  // Bare query-required GET endpoints return 400 without query parameters; end-anchor ($) preserves ?query crawls.
+  '/api/v1/rate/og$',
+  '/api/v1/rate/compare$',
+  '/api/v1/rate/versus$',
+  '/api/v1/rate/lookup$',
+  '/api/v1/rate/inspect$',
+  '/api/v1/rate/markdown$',
+  '/api/v1/rate/reviews$',
 ];
 
 const AI_SEARCH_AND_CITATION_CRAWLERS = [

@@ -9861,6 +9861,7 @@ function mcpResponseHeaders(
     }
   }
   setOwnProperty(headers, 'Cache-Control', 'no-store');
+  setOwnProperty(headers, 'X-Robots-Tag', 'noindex, nofollow');
   const safeVersion =
     safeSanitizeHeaderValue(protocolVersion) ?? MCP_LATEST_PROTOCOL_VERSION;
   setOwnProperty(headers, 'MCP-Protocol-Version', safeVersion);
@@ -11722,8 +11723,8 @@ export function buildRateLlmsTxt(): string {
       '- [Brand Chains Hub](https://rate.vn/chains): Multi-branch brand chain directory (`/chains`, `/chains/{slug}`) with sector metadata, branch counts, and 5-star ratings.',
       '- [Verified Businesses Directory & Profile Pages](https://rate.vn/businesses): Public directory (`/businesses`) and verified business profiles (`/businesses/{slug}`), backed by `GET /api/v1/rate/businesses` and `GET /api/v1/rate/businesses/{slug}` with domain verification, approved listings, and 5-star aggregate ratings.',
       '- [Chain Branches API](https://rate.vn/api/v1/rate/chains/highlands-coffee/branches): Paginated, province/district-filterable published Place branches for a published Chain Brand or Bank Item (`GET /api/v1/rate/chains/{slug}/branches`), with optional `?locale=vi|en|cs` returning additive `display_name` on `chain` and `data.branches[]` while keeping raw `name` unchanged.',
-      '- [Combo Cart Optimizer API](https://rate.vn/api/v1/rate/combo-cart): Solve single-store and bounded multi-store cart splits across 2 to 5 slugs with live merchant-wide `verified_safe` trust badges (`GET /api/v1/rate/combo-cart`).',
-      '- [Truth Card OG Image API](https://rate.vn/api/v1/rate/og): Render verified PNG social/OG truth cards for products (`type=product`), head-to-head versus (`type=versus`), deal radar (`type=deals`), and Combo Cart Optimizer (`type=combo` with `items`), with optional `?locale=vi|en|cs`, via `GET /api/v1/rate/og`.',
+      '- **Combo Cart Optimizer API** (`GET https://rate.vn/api/v1/rate/combo-cart`): Solve single-store and bounded multi-store cart splits across 2 to 5 slugs (`?items=slug1,slug2`) with live merchant-wide `verified_safe` trust badges.',
+      '- [Truth Card OG Image API](https://rate.vn/api/v1/rate/og?type=deals): Render verified PNG social/OG truth cards for products (`type=product`), head-to-head versus (`type=versus`), deal radar (`type=deals`), and Combo Cart Optimizer (`type=combo` with `items`), with optional `?locale=vi|en|cs`, via `GET /api/v1/rate/og`.',
       '- [Deal Hub](https://rate.vn/deals): Cross-platform genuine deals and inflated list-price warnings.',
       '- [URL & Fake-Discount Inspector](https://rate.vn/inspect): Verify any listing URL across the 22 supported Vietnamese stores.',
       '- [Category Leaderboard](https://rate.vn/leaderboard): Rate dual-rating rankings across all 38 categories (category filters with no published items yet show empty rankings).',

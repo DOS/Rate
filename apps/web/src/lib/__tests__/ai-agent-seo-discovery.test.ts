@@ -112,6 +112,31 @@ async function main() {
     llmsBody.includes('/llms-full.txt'),
     '/llms.txt must link to /llms-full.txt'
   );
+  for (const match of llmsBody.matchAll(
+    /\[[^\]]+\]\((https:\/\/rate\.vn[^)\s]+)\)/g
+  )) {
+    const linkedUrl = new URL(match[1]!);
+    assert.notEqual(
+      `${linkedUrl.pathname}${linkedUrl.search}`,
+      '/api/v1/rate/og',
+      '/llms.txt Markdown links must not point to bare 400 /api/v1/rate/og'
+    );
+    assert.notEqual(
+      `${linkedUrl.pathname}${linkedUrl.search}`,
+      '/api/v1/rate/combo-cart',
+      '/llms.txt Markdown links must not point to bare 400 /api/v1/rate/combo-cart'
+    );
+    assert.notEqual(
+      linkedUrl.pathname,
+      '/api/mcp',
+      '/llms.txt clickable Markdown links must not point to POST-only /api/mcp'
+    );
+    assert.notEqual(
+      linkedUrl.pathname,
+      '/mcp',
+      '/llms.txt clickable Markdown links must not point to POST-only /mcp'
+    );
+  }
 
   // 2b. Both /llms.txt and /llms-full.txt advertise OpenSearch, security.txt, and Web App Manifest
   const canonicalOrigin = new URL(CANONICAL_RATE_ORIGIN).origin;
@@ -203,9 +228,8 @@ async function main() {
       '/.well-known/ai-plugin.json',
       '/.well-known/api-catalog',
       '/.well-known/security.txt',
-      '/mcp',
-      '/api/mcp',
       '/api/v1/rate/openapi.json',
+      '/api/v1/rate/og?',
       '/manifest.webmanifest',
       '/opensearch.xml',
     ];
@@ -220,16 +244,39 @@ async function main() {
       '/business/',
       '/business?',
       '/watchlist',
+      '/mcp$',
+      '/mcp/',
+      '/mcp?',
+      '/api/mcp$',
+      '/api/mcp/',
+      '/api/mcp?',
       '/api/watchlist',
       '/api/alerts',
       '/api/v1/auth',
       '/api/csp-report',
+      '/api/leaderboard-rows$',
+      '/api/reviews/',
       '/api/v1/rate/admin',
       '/api/v1/rate/business$',
       '/api/v1/rate/business/',
       '/api/v1/rate/business?',
       '/api/v1/rate/revalidate',
       '/api/v1/rate/watchlist/unsubscribe',
+      '/api/v1/rate/watchlist/intent-',
+      '/api/v1/rate/assistant',
+      '/api/v1/rate/extension',
+      '/api/v1/rate/telemetry',
+      '/api/v1/rate/combo-cart',
+      '/api/v1/rate/requests/',
+      '/api/v1/rate/reviewers/',
+      '/api/v1/rate/reviews/',
+      '/api/v1/rate/og$',
+      '/api/v1/rate/compare$',
+      '/api/v1/rate/versus$',
+      '/api/v1/rate/lookup$',
+      '/api/v1/rate/inspect$',
+      '/api/v1/rate/markdown$',
+      '/api/v1/rate/reviews$',
     ];
     const expectedAgents = [
       '*',

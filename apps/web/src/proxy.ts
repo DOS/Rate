@@ -57,6 +57,11 @@ const MCP_SUBDOMAIN_WELL_KNOWN_PATHS: ReadonlySet<string> = new Set([
   '/.well-known/agent-card.json',
   '/.well-known/ai-plugin.json',
 ]);
+const MCP_SUBDOMAIN_ROBOTS_ALLOW_PATHS: readonly string[] = [
+  '/.well-known/mcp.json$',
+  '/.well-known/agent-card.json$',
+  '/.well-known/ai-plugin.json$',
+];
 const API_SUBDOMAIN_WELL_KNOWN_PATHS: ReadonlySet<string> = new Set([
   '/.well-known/mcp.json',
   '/.well-known/agent-card.json',
@@ -64,6 +69,15 @@ const API_SUBDOMAIN_WELL_KNOWN_PATHS: ReadonlySet<string> = new Set([
   '/.well-known/api-catalog',
   '/.well-known/security.txt',
 ]);
+const API_SUBDOMAIN_ROBOTS_ALLOW_PATHS: readonly string[] = [
+  '/v1/openapi.json$',
+  '/api/v1/rate/openapi.json$',
+  '/.well-known/mcp.json$',
+  '/.well-known/agent-card.json$',
+  '/.well-known/ai-plugin.json$',
+  '/.well-known/api-catalog$',
+  '/.well-known/security.txt$',
+];
 const EXACT_RATE_API_SUBPATHS: ReadonlySet<string> = new Set([
   'admin/businesses',
   'admin/place-claims',
@@ -581,6 +595,59 @@ function buildSubdomainJsonResponse(
   return NextResponse.json(body, { status, headers });
 }
 
+function buildSubdomainRobotsTxtResponse(
+  method: string,
+  hostLabel: string,
+  allowPaths: readonly string[]
+): NextResponse {
+  if (method === 'OPTIONS') {
+    return new NextResponse(null, {
+      status: 204,
+      headers: {
+        'Access-Control-Allow-Origin': '*',
+        'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS',
+        Allow: 'GET, HEAD, OPTIONS',
+        'Cache-Control': 'public, max-age=3600',
+        'X-Robots-Tag': SUBDOMAIN_NOINDEX_HEADER,
+        'X-Content-Type-Options': 'nosniff',
+      },
+    });
+  }
+  if (method !== 'GET' && method !== 'HEAD') {
+    return buildSubdomainJsonResponse(
+      method,
+      {
+        error: {
+          code: 'METHOD_NOT_ALLOWED',
+          message: `Use GET https://${hostLabel}/robots.txt for crawler directives.`,
+        },
+      },
+      405,
+      {
+        Allow: 'GET, HEAD, OPTIONS',
+        'Cache-Control': 'no-store',
+      }
+    );
+  }
+  const lines = [
+    'User-agent: *',
+    ...allowPaths.map((allowPath) => `Allow: ${allowPath}`),
+    'Disallow: /',
+    '',
+  ];
+  const headers: Record<string, string> = {
+    'Access-Control-Allow-Origin': '*',
+    'Cache-Control': 'public, max-age=3600',
+    'Content-Type': 'text/plain; charset=utf-8',
+    'X-Robots-Tag': SUBDOMAIN_NOINDEX_HEADER,
+    'X-Content-Type-Options': 'nosniff',
+  };
+  return new NextResponse(method === 'HEAD' ? null : lines.join('\n'), {
+    status: 200,
+    headers,
+  });
+}
+
 function handleMcpSubdomain(req: NextRequest, pathname: string): NextResponse {
   const notFound = () =>
     buildSubdomainJsonResponse(
@@ -600,6 +667,13 @@ function handleMcpSubdomain(req: NextRequest, pathname: string): NextResponse {
   }
 
   const lowerPath = pathname.toLowerCase();
+  if (lowerPath === '/robots.txt') {
+    return buildSubdomainRobotsTxtResponse(
+      req.method,
+      MCP_SUBDOMAIN_HOST,
+      MCP_SUBDOMAIN_ROBOTS_ALLOW_PATHS
+    );
+  }
   if (
     lowerPath === '/' ||
     lowerPath === '/mcp' ||
@@ -653,6 +727,13 @@ function handleApiSubdomain(req: NextRequest, pathname: string): NextResponse {
   }
 
   const lowerPath = pathname.toLowerCase();
+  if (lowerPath === '/robots.txt') {
+    return buildSubdomainRobotsTxtResponse(
+      req.method,
+      API_SUBDOMAIN_HOST,
+      API_SUBDOMAIN_ROBOTS_ALLOW_PATHS
+    );
+  }
   if (lowerPath === '/') {
     if (req.method === 'OPTIONS') {
       return new NextResponse(null, {
@@ -1077,11 +1158,16 @@ export function localeProxy(req: NextRequest): NextResponse {
   }
   if (isMcpAliasPath(pathname)) {
     stripClientCspHeaders(req);
-    return NextResponse.rewrite(buildInternalRewriteUrl(req, '/api/mcp'), {
-      request: {
-        headers: req.headers,
-      },
-    });
+    const response = NextResponse.rewrite(
+      buildInternalRewriteUrl(req, '/api/mcp'),
+      {
+        request: {
+          headers: req.headers,
+        },
+      }
+    );
+    response.headers.set('X-Robots-Tag', SUBDOMAIN_NOINDEX_HEADER);
+    return response;
   }
   if (isDirectNonLocalePath(pathname)) {
     stripClientCspHeaders(req);
