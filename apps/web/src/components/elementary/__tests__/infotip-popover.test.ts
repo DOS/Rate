@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -13,7 +13,14 @@ import InfoTip, {
 } from '../InfoTip';
 
 const here = dirname(fileURLToPath(import.meta.url));
-const cssPath = join(here, '..', 'InfoTip.module.css');
+const deletedCssModulePath = join(here, '..', 'InfoTip.module.css');
+const productPartialPath = join(
+  here,
+  '..',
+  '..',
+  '..',
+  'app/style/scss/_product.scss'
+);
 const tsxPath = join(here, '..', 'InfoTip.tsx');
 
 describe('Native Top-Layer popover InfoTip (DOS/Rate#4225)', () => {
@@ -99,36 +106,67 @@ describe('Native Top-Layer popover InfoTip (DOS/Rate#4225)', () => {
     assert.ok(bottomEdge.top >= 12);
   });
 
-  it('uses CSS Anchor Positioning with @starting-style, reduced-motion safety, and zero style guard violations', () => {
-    const css = readFileSync(cssPath, 'utf8');
+  it('uses CSS Anchor Positioning with @starting-style, reduced-motion safety, synchronous fallback positioning, and zero extra CSS modules', () => {
+    assert.equal(
+      existsSync(deletedCssModulePath),
+      false,
+      'InfoTip.module.css must stay deleted so PDP stays under the 36 KB Production CSS budget (DOS/Rate#4230)'
+    );
+
+    const productScss = readFileSync(productPartialPath, 'utf8');
     const tsx = readFileSync(tsxPath, 'utf8');
 
     assert.match(
-      css,
+      productScss,
       /@supports\s*\(anchor-name:\s*--a\)\s*and\s*\(position-area:\s*block-end\)/
     );
-    assert.match(css, /position-area:\s*block-end\s+span-all/);
-    assert.match(css, /position-try-fallbacks:\s*flip-block/);
-    assert.match(css, /justify-self:\s*anchor-center/);
-    assert.match(css, /@starting-style/);
-    assert.match(css, /transition-behavior:\s*allow-discrete/);
-    assert.match(css, /@media\s*\(prefers-reduced-motion:\s*reduce\)/);
-    assert.match(css, /@media\s*\(forced-colors:\s*active\)/);
+    assert.match(productScss, /position-area:\s*block-end\s+span-all/);
+    assert.match(productScss, /position-try-fallbacks:\s*flip-block/);
+    assert.match(productScss, /justify-self:\s*anchor-center/);
+    assert.match(productScss, /@starting-style/);
+    assert.match(productScss, /transition-behavior:\s*allow-discrete/);
+    assert.match(
+      productScss,
+      /@media\s*\(prefers-reduced-motion:\s*no-preference\)/
+    );
+    assert.match(productScss, /@media\s*\(forced-colors:\s*active\)/);
+    assert.match(tsx, /motion-reduce:transition-none/);
 
-    const strippedCss = css.replace(/\/\*[\s\S]*?\*\//g, '');
-    assert.doesNotMatch(strippedCss, /#[0-9a-f]{3,8}\b/i);
-    assert.doesNotMatch(strippedCss, /\b100vw\b/);
-    assert.doesNotMatch(strippedCss, /color-mix\(\s*in\s+oklch\b/i);
-    assert.equal(/[\u2013\u2014]|&[mn]dash;/i.test(css), false);
+    // Opus P2 fix (#4230): compute fallback coords synchronously before
+    // showPopover() and on beforetoggle, and listen to scroll in capture phase
+    // with passive: true so nested scroll containers keep the tooltip aligned.
+    assert.match(
+      tsx,
+      /syncFallbackPosition\(\);\s*if\s*\(supportsNativePopover\(bubble\)\)/
+    );
+    assert.match(tsx, /addEventListener\('beforetoggle'/);
+    assert.match(
+      tsx,
+      /addEventListener\('scroll',\s*onViewportChange,\s*\{\s*capture:\s*true,\s*passive:\s*true,?\s*\}\)/
+    );
+
+    const waveCSlice = productScss.slice(
+      productScss.indexOf('// Wave C PDP primitives')
+    );
+    const strippedWaveCScss = waveCSlice
+      .replace(/\/\*[\s\S]*?\*\//g, '')
+      .replace(/^\s*\/\/.*$/gm, '');
+    assert.doesNotMatch(strippedWaveCScss, /#[0-9a-f]{3,8}\b/i);
+    assert.doesNotMatch(strippedWaveCScss, /\b100vw\b/);
+    assert.doesNotMatch(strippedWaveCScss, /color-mix\(\s*in\s+oklch\b/i);
+    assert.equal(/[\u2013\u2014]|&[mn]dash;/i.test(waveCSlice), false);
     assert.equal(/[\u2013\u2014]|&[mn]dash;/i.test(tsx), false);
 
     // Fallback open rule must never be comma-combined with :popover-open, and
     // runtimes without :popover-open must hide closed popovers pre-hydration.
     assert.doesNotMatch(
-      strippedCss,
+      strippedWaveCScss,
       /:popover-open\s*,\s*[^\n{]*data-popover-fallback/
     );
-    assert.match(strippedCss, /@supports\s+not\s+selector\(:popover-open\)/);
+    assert.match(
+      strippedWaveCScss,
+      /@supports\s+not\s+selector\(:popover-open\)/
+    );
   });
 
   it('guards passive hover against dismissing unrelated open native popovers', () => {
