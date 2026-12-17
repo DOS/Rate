@@ -243,6 +243,18 @@ export function resolveCompareExpertRating10(
     : null;
 }
 
+export function resolveCompareExpertRating5Shown(
+  p: Pick<MasterProduct, 'expert_rating'>
+): number | null {
+  if (!isPlainRecord(p)) return null;
+  const num = parseFiniteNumericSpec(safeOwnProp(p, 'expert_rating'));
+  if (!Number.isFinite(num) || num <= 0 || num > 100) return null;
+  const scaled5 = num > 10 ? num / 20 : num > 5 ? num / 2 : num;
+  return Number.isFinite(scaled5) && scaled5 > 0 && scaled5 <= 5
+    ? normalizeZero(roundScore(scaled5, 1))
+    : null;
+}
+
 export const MAX_VALID_VND_PRICE = 1_000_000_000;
 export const REVIEW_IMAGES_MAX = 6;
 

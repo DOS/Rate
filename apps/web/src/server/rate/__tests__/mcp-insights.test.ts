@@ -1998,7 +1998,7 @@ async function testPaginatedReviewHighlightsBeyondFirstPage(): Promise<void> {
   assert.equal(case1Items[0]?.id, 'rev-older-item-direct-expert');
   assert.equal(
     case1Items[0]?.canonical_citation_url,
-    'https://rate.vn/smartphones/paged-flagship-phone-256gb#reviews'
+    'https://rate.vn/smartphones/paged-flagship-phone-256gb#jreviews-section'
   );
 
   // Case 2: Tier upgrade beyond page 1 AND >1,000 eligible rows multi-page PostgREST scan.
@@ -2146,6 +2146,576 @@ async function testPaginatedReviewHighlightsBeyondFirstPage(): Promise<void> {
   );
 }
 
+async function testWave58bPrePromoteHardening(): Promise<void> {
+  // 1. Phone PII redaction handles parenthesized & formatted Vietnamese numbers
+  //    across excerpts, writer points, and summaries without touching prices or outer parens.
+  const phoneCases: ReadonlyArray<readonly [string, string]> = [
+    ['Liên hệ (+84) 912 345 678 để hỗ trợ', 'Liên hệ [redacted] để hỗ trợ'],
+    ['Hotline +84 (912) 345 678 giao nhanh', 'Hotline [redacted] giao nhanh'],
+    ['Gọi (+84) (0) 912 345 678 ngay', 'Gọi [redacted] ngay'],
+    ['Zalo (0912) 345 678 tư vấn', 'Zalo [redacted] tư vấn'],
+    ['CSKH (028) 3822-1234 giờ hành chính', 'CSKH [redacted] giờ hành chính'],
+    ['Số 0 (912) 345 678 đã xác nhận', 'Số [redacted] đã xác nhận'],
+    [
+      'Liên hệ sdt0912345678 hoặc zalo+84912345678',
+      'Liên hệ sdt[redacted] hoặc zalo[redacted]',
+    ],
+    ['Gọi 0.912.345.678 ngay', 'Gọi [redacted] ngay'],
+    ['Hotline 0912 345 678 24/7', 'Hotline [redacted] 24/7'],
+    ['0912345678 - 24/7', '[redacted] - 24/7'],
+    ['Gọi 0912345678 (24)', 'Gọi [redacted] (24)'],
+    ['Liên hệ 0912 345 678 - 09 8765 4321', 'Liên hệ [redacted] - [redacted]'],
+    [
+      'Trọng lượng 0.5 0912 345 678 giao tận nơi',
+      'Trọng lượng 0.5 [redacted] giao tận nơi',
+    ],
+    [
+      'Ghi chú (gọi 0912 345 678) trước khi giao',
+      'Ghi chú (gọi [redacted]) trước khi giao',
+    ],
+    [
+      'Giá máy 29.990.000 VND và 84.990.000 VND chính hãng',
+      'Giá máy 29.990.000 VND và 84.990.000 VND chính hãng',
+    ],
+    [
+      'Doanh thu 84.990.000.000 VND hoặc mã 84 123 456 78 giữ nguyên',
+      'Doanh thu 84.990.000.000 VND hoặc mã 84 123 456 78 giữ nguyên',
+    ],
+  ];
+  for (const [input, expected] of phoneCases) {
+    assert.equal(
+      sanitizeReviewHighlightText(input, 320),
+      expected,
+      `Phone PII redaction mismatch for: ${input}`
+    );
+  }
+
+  // Verify writer pros/cons, excerpt, and AI summary all redact parenthesized phone PII,
+  // and review citation URLs use `#jreviews-section`.
+  const phoneProduct = makeMasterProduct({
+    id: 'mp-phone-pii-anchor',
+    slug: 'test-pii-anchor-phone',
+    name: 'Test PII Anchor Phone',
+    min_price: 12_990_000,
+    max_price: 13_490_000,
+  });
+  const piiRes = await executeGetItemReviewHighlights(
+    { slug: 'test-pii-anchor-phone', limit: 3, locale: 'vi' },
+    {
+      nowIso: () => FIXED_NOW_ISO,
+      getCachedMasterProductBySlug: async (slug) =>
+        slug === 'test-pii-anchor-phone' ? phoneProduct : null,
+      getCachedMasterProductOffers: async () => [],
+      getCachedMasterProductReviews: async () => [
+        {
+          id: 'rev-pii-1',
+          author_name: 'Buyer',
+          rating_star: 5,
+          rating_exact: 4.8,
+          comment: 'Shop hỗ trợ qua (+84) 912 345 678 rất nhanh và nhiệt tình.',
+          variation: '256GB',
+          created_at: '2026-12-15T10:00:00.000Z',
+          origin: 'crawl',
+          reviewer_type: 'user',
+          is_verified_buyer: true,
+          upvotes: 3,
+          downvotes: 0,
+          report_count: 0,
+          helpfulness_weight: 1.5,
+          include_in_rating: true,
+          criteria_ratings: {},
+          verdict: 'authentic',
+          fake_probability: 0.05,
+          flag_category: 'authentic',
+          reason: null,
+          signals: { authenticity_score: 0.92 },
+          writer_pros: ['CSKH gọi +84 (912) 345 678 xác nhận bảo hành'],
+          writer_cons: [],
+        } as ReviewItem,
+      ],
+      getCachedMasterProductReviewSummary: async () => ({
+        ...makeReviewSummary({ total_analyzed: 10, authentic_pct: 90 }),
+        ai_summary: 'Tổng kết: liên hệ (+84) 912 345 678 để bảo hành.',
+      }),
+      getCachedMasterProductPriceHistory: async () => ({
+        points: [],
+        byOffer: {},
+        lowestEverPrice: null,
+        lowestEverDate: null,
+        lowestEverMerchant: null,
+        highestEverPrice: null,
+        currentMinPrice: null,
+        fakeDiscountCount: 0,
+        genuineDealCount: 0,
+      }),
+    }
+  );
+  assert.equal(piiRes.structuredContent.ok, true);
+  assert.equal(
+    piiRes.structuredContent.canonical_citation_url,
+    'https://rate.vn/smartphones/test-pii-anchor-phone'
+  );
+  const piiClusteredPoints = piiRes.structuredContent
+    .clustered_points as Record<string, unknown>;
+  assert.equal(
+    piiClusteredPoints.canonical_citation_url,
+    'https://rate.vn/smartphones/test-pii-anchor-phone#jreviews-section'
+  );
+  const piiHighlights = piiRes.structuredContent.review_highlights as Record<
+    string,
+    unknown
+  >;
+  assert.equal(
+    piiHighlights.canonical_citation_url,
+    'https://rate.vn/smartphones/test-pii-anchor-phone#jreviews-section'
+  );
+  const piiItems = piiHighlights.items as Array<Record<string, unknown>>;
+  assert.equal(piiItems.length, 1);
+  assert.equal(
+    piiItems[0]?.canonical_citation_url,
+    'https://rate.vn/smartphones/test-pii-anchor-phone#jreviews-section'
+  );
+  assert.doesNotMatch(String(piiItems[0]?.excerpt ?? ''), /912/);
+  assert.doesNotMatch(
+    String((piiItems[0]?.writer_pros as string[])?.[0] ?? ''),
+    /912/
+  );
+  const piiTrustSummary = piiRes.structuredContent.trust_summary as Record<
+    string,
+    unknown
+  >;
+  assert.doesNotMatch(String(piiTrustSummary.ai_summary ?? ''), /912/);
+  assert.match(String(piiTrustSummary.ai_summary ?? ''), /\[redacted\]/);
+
+  // 2. `reviews.is_verified_buyer` is selected, propagated, and explicit `false`
+  //    takes precedence over AI `verdict === 'authentic'` fallback.
+  const selectedCols: string[] = [];
+  const verifiedBuyerMockClient: Pick<RateSchemaClient, 'from'> = {
+    from: (table: string) => {
+      if (table === 'master_products') {
+        const mb = {
+          select: () => mb,
+          eq: () => mb,
+          maybeSingle: () => Promise.resolve({ data: null, error: null }),
+        };
+        return mb as unknown as ReturnType<RateSchemaClient['from']>;
+      }
+      let isExpertQuery = false;
+      const rb = {
+        select: (cols: string) => {
+          selectedCols.push(cols);
+          return rb;
+        },
+        eq: (col: string, val: unknown) => {
+          if (col === 'reviewer_type' && val === 'expert') {
+            isExpertQuery = true;
+          }
+          return rb;
+        },
+        not: () => rb,
+        is: () => rb,
+        filter: () => rb,
+        or: () => rb,
+        order: () => rb,
+        range: () => {
+          if (isExpertQuery) {
+            return Promise.resolve({ data: [], error: null, count: 0 });
+          }
+          return Promise.resolve({
+            data: [
+              {
+                id: 'rev-unverified-crawl-authentic',
+                rating_star: 5,
+                rating_exact: 4.9,
+                comment:
+                  'Đánh giá chi tiết màn hình 120Hz rất sáng, loa kép rõ nhưng đây là người chưa mua hàng trên sàn.',
+                variation: '256GB',
+                created_at: '2026-12-15T10:00:00.000Z',
+                edited_at: null,
+                origin: 'crawl',
+                reviewer_type: 'user',
+                is_verified_buyer: false,
+                upvotes: 50,
+                downvotes: 0,
+                report_count: 0,
+                helpfulness_weight: 2.0,
+                verdict: null,
+                review_flags: {
+                  verdict: 'authentic',
+                  fake_probability: 0.02,
+                  flag_category: 'authentic',
+                  include_in_rating: true,
+                  signals: { authenticity_score: 0.96 },
+                },
+                review_points: [],
+              },
+              {
+                id: 'rev-verified-crawl-authentic',
+                rating_star: 5,
+                rating_exact: 4.8,
+                comment:
+                  'Đã mua dùng 3 tuần, pin trụ trọn ngày và camera chụp đêm ít nhiễu hơn đời cũ.',
+                variation: '256GB',
+                created_at: '2026-12-14T10:00:00.000Z',
+                edited_at: null,
+                origin: 'crawl',
+                reviewer_type: 'user',
+                is_verified_buyer: true,
+                upvotes: 10,
+                downvotes: 0,
+                report_count: 0,
+                helpfulness_weight: 1.5,
+                verdict: null,
+                review_flags: {
+                  verdict: 'authentic',
+                  fake_probability: 0.04,
+                  flag_category: 'authentic',
+                  include_in_rating: true,
+                  signals: { authenticity_score: 0.94 },
+                },
+                review_points: [],
+              },
+              {
+                id: 'rev-legacy-community-default-true-non-authentic',
+                rating_star: 5,
+                rating_exact: 4.9,
+                comment:
+                  'Đánh giá cộng đồng cũ thừa hưởng mặc định is_verified_buyer=true nhưng chưa qua xác thực authentic.',
+                variation: '256GB',
+                created_at: '2026-12-13T10:00:00.000Z',
+                edited_at: null,
+                origin: 'community',
+                reviewer_type: 'user',
+                is_verified_buyer: true,
+                upvotes: 30,
+                downvotes: 0,
+                report_count: 0,
+                helpfulness_weight: 2.0,
+                verdict: null,
+                review_flags: {
+                  verdict: 'unanalyzed',
+                  fake_probability: null,
+                  flag_category: null,
+                  include_in_rating: true,
+                  signals: { authenticity_score: 0.91 },
+                },
+                review_points: [],
+              },
+            ],
+            error: null,
+            count: 3,
+          });
+        },
+      };
+      return rb as unknown as ReturnType<RateSchemaClient['from']>;
+    },
+  };
+
+  const verifiedBuyerSnapshot = await queryMasterProductReviewHighlights(
+    'mp-verified-buyer-precedence',
+    null,
+    verifiedBuyerMockClient
+  );
+  assert.ok(
+    selectedCols.length > 0 &&
+      selectedCols.every((c) => c.includes('is_verified_buyer')),
+    'All highlight review queries must select is_verified_buyer'
+  );
+  assert.equal(verifiedBuyerSnapshot.eligibleVerifiedCount, 1);
+  assert.deepEqual(
+    verifiedBuyerSnapshot.highlights.map((h) => h.id),
+    ['rev-verified-crawl-authentic']
+  );
+
+  // Direct unit check: explicit `is_verified_buyer: false` overrides AI `verdict: 'authentic'`,
+  // while `is_verified_buyer: null` still falls back to `verdict: 'authentic'`.
+  const directHighlightRes = selectVerifiedReviewHighlights(
+    [
+      {
+        id: 'rev-explicit-false',
+        rating_star: 5,
+        comment: 'Chi tiết đầy đủ nhưng is_verified_buyer=false từ sàn TMĐT.',
+        created_at: '2026-12-15T10:00:00.000Z',
+        reviewer_type: 'user',
+        is_verified_buyer: false,
+        verdict: 'authentic',
+        include_in_rating: true,
+        helpfulness_weight: 2.0,
+        signals: { authenticity_score: 0.95 },
+      },
+      {
+        id: 'rev-legacy-community-negative-signal',
+        rating_star: 5,
+        comment:
+          'Đánh giá cộng đồng cũ thừa hưởng is_verified_buyer=true nhưng signals.verified_purchase=false.',
+        created_at: '2026-12-15T09:00:00.000Z',
+        reviewer_type: 'user',
+        origin: 'community',
+        is_verified_buyer: true,
+        verdict: 'authentic',
+        include_in_rating: true,
+        helpfulness_weight: 2.0,
+        signals: { authenticity_score: 0.95, verified_purchase: false },
+      },
+      {
+        id: 'rev-legacy-community-unanalyzed',
+        rating_star: 5,
+        comment:
+          'Đánh giá cộng đồng cũ thừa hưởng is_verified_buyer=true nhưng verdict không phải authentic.',
+        created_at: '2026-12-15T08:00:00.000Z',
+        reviewer_type: 'user',
+        origin: 'community',
+        is_verified_buyer: true,
+        verdict: 'unanalyzed',
+        include_in_rating: true,
+        helpfulness_weight: 2.0,
+        signals: { authenticity_score: 0.91 },
+      },
+      {
+        id: 'rev-null-fallback',
+        rating_star: 5,
+        comment:
+          'Đánh giá cộng đồng không có cờ sàn nhưng AI xác nhận authentic.',
+        created_at: '2026-12-14T10:00:00.000Z',
+        reviewer_type: 'user',
+        origin: 'community',
+        is_verified_buyer: null,
+        verdict: 'authentic',
+        include_in_rating: true,
+        helpfulness_weight: 1.5,
+        signals: { authenticity_score: 0.9 },
+      },
+    ],
+    { limit: 5, citationUrl: 'https://rate.vn/smartphones/test-phone' }
+  );
+  assert.deepEqual(
+    directHighlightRes.highlights.map((h) => h.id),
+    ['rev-null-fallback']
+  );
+  assert.equal(
+    directHighlightRes.highlights[0]?.canonical_citation_url,
+    'https://rate.vn/smartphones/test-phone#jreviews-section'
+  );
+
+  // 3. Sold-out / discontinued unflagged bait listing (100,000 VND alongside 10,000,000 VND active
+  //    offers) MUST be excluded from `queryMasterProductPriceHistoryWindow` and `executeGetPriceHistorySummary`.
+  //    Anchor timestamps relative to live `Date.now()` so offer freshness checks stay deterministic forever.
+  const liveNowMs = Date.now();
+  const liveNowIso = new Date(liveNowMs).toISOString();
+  const liveWindowStartIso = new Date(
+    liveNowMs - 30 * 86_400_000
+  ).toISOString();
+  const liveDay7AgoIso = new Date(liveNowMs - 7 * 86_400_000).toISOString();
+  const liveDay5AgoIso = new Date(liveNowMs - 5 * 86_400_000).toISOString();
+  const liveDay2AgoIso = new Date(liveNowMs - 2 * 86_400_000).toISOString();
+  const queriedProductIds: string[] = [];
+  const baitWindowClient: Pick<RateSchemaClient, 'from'> = {
+    from: () => {
+      let currentIds: string[] = [];
+      let orderAsc = true;
+      let orderCol = 'recorded_at';
+      const allRows = [
+        {
+          id: 1,
+          product_id: 'off-active-10m',
+          price: 10_000_000,
+          price_original: 11_000_000,
+          recorded_at: liveDay7AgoIso,
+          source: 'crawl',
+        },
+        {
+          id: 2,
+          product_id: 'off-active-10m',
+          price: 9_800_000,
+          price_original: 11_000_000,
+          recorded_at: liveDay2AgoIso,
+          source: 'crawl',
+        },
+        {
+          id: 3,
+          product_id: 'off-discontinued-bait-100k',
+          price: 100_000,
+          price_original: 100_000,
+          recorded_at: liveDay5AgoIso,
+          source: 'crawl',
+        },
+      ];
+      const filteredSorted = () => {
+        const allowed = new Set(currentIds);
+        const rows = allRows.filter((r) => allowed.has(r.product_id));
+        if (orderCol === 'price') {
+          rows.sort((a, b) =>
+            orderAsc ? a.price - b.price : b.price - a.price
+          );
+        }
+        return rows;
+      };
+      const qb = {
+        select: () => qb,
+        in: (_col: string, ids: string[]) => {
+          currentIds = ids;
+          queriedProductIds.push(...ids);
+          return qb;
+        },
+        gt: () => qb,
+        gte: () => qb,
+        lte: () => qb,
+        order: (col: string, opts?: { ascending?: boolean }) => {
+          orderCol = col;
+          orderAsc = opts?.ascending !== false;
+          return qb;
+        },
+        limit: (n: number) => ({
+          maybeSingle: () =>
+            Promise.resolve({
+              data: filteredSorted().slice(0, n)[0] ?? null,
+              error: null,
+            }),
+          then: (resolve: (v: { data: typeof allRows; error: null }) => void) =>
+            resolve({ data: filteredSorted().slice(0, n), error: null }),
+        }),
+        range: (from: number, to: number) =>
+          Promise.resolve({
+            data: filteredSorted().slice(from, to + 1),
+            error: null,
+          }),
+      };
+      return qb as unknown as ReturnType<RateSchemaClient['from']>;
+    },
+  };
+
+  const mixedBaitOffers: MerchantOffer[] = [
+    {
+      id: 'off-active-10m',
+      master_product_id: 'mp-bait-soldout',
+      platform: 'cellphones',
+      title: 'Test Flagship 256GB',
+      price_current: 10_000_000,
+      price_original: 11_000_000,
+      availability: 'in_stock',
+      url: 'https://cellphones.com.vn/test-flagship',
+      observed_at: liveNowIso,
+      merchant: {
+        name: 'CellphoneS',
+        is_official: true,
+        bait_price_warning: false,
+      },
+    } as unknown as MerchantOffer,
+    {
+      id: 'off-active-10m-2',
+      master_product_id: 'mp-bait-soldout',
+      platform: 'fptshop',
+      title: 'Test Flagship 256GB',
+      price_current: 10_200_000,
+      price_original: 11_000_000,
+      availability: 'in_stock',
+      url: 'https://fptshop.com.vn/test-flagship',
+      observed_at: liveNowIso,
+      merchant: {
+        name: 'FPT Shop',
+        is_official: true,
+        bait_price_warning: false,
+      },
+    } as unknown as MerchantOffer,
+    {
+      id: 'off-discontinued-bait-100k',
+      master_product_id: 'mp-bait-soldout',
+      platform: 'shopee',
+      title: 'Test Flagship 256GB (Phụ kiện / Cọc)',
+      price_current: 100_000,
+      price_original: 100_000,
+      availability: 'out_of_stock',
+      url: 'https://shopee.vn/test-flagship-bait',
+      observed_at: liveDay5AgoIso,
+      merchant: {
+        name: 'Unflagged Shop',
+        is_official: false,
+        bait_price_warning: false,
+      },
+    } as unknown as MerchantOffer,
+  ];
+
+  const windowWithSoldOutBait = await queryMasterProductPriceHistoryWindow(
+    'mp-bait-soldout',
+    mixedBaitOffers,
+    liveWindowStartIso,
+    liveNowIso,
+    baitWindowClient
+  );
+  assert.equal(
+    queriedProductIds.includes('off-discontinued-bait-100k'),
+    false,
+    'Discontinued bait listing must never be queried in MCP price history window'
+  );
+  assert.equal(windowWithSoldOutBait.lowestEverPrice, 9_800_000);
+  assert.equal(
+    windowWithSoldOutBait.points.some((pt) => pt.price === 100_000),
+    false
+  );
+
+  // Also verify `executeGetPriceHistorySummary` strips sold-out bait points even when a reader
+  // returns pre-populated points containing the unflagged discontinued 100k listing.
+  const baitSummaryRes = await executeGetPriceHistorySummary(
+    { slug: 'test-bait-soldout-phone', days: 30 },
+    {
+      nowIso: () => liveNowIso,
+      getCachedMasterProductBySlug: async (slug) =>
+        slug === 'test-bait-soldout-phone'
+          ? makeMasterProduct({
+              id: 'mp-bait-soldout',
+              slug: 'test-bait-soldout-phone',
+              name: 'Test Bait Soldout Phone',
+              min_price: 10_000_000,
+              max_price: 10_000_000,
+            })
+          : null,
+      getCachedMasterProductOffers: async () => mixedBaitOffers,
+      getCachedMasterProductReviews: async () => [],
+      getCachedMasterProductReviewSummary: async () => makeReviewSummary(),
+      getCachedMasterProductPriceHistory: async () => ({
+        points: [
+          {
+            id: 1,
+            product_id: 'off-active-10m',
+            merchant_name: 'CellphoneS',
+            platform: 'cellphones',
+            is_official: true,
+            price: 10_000_000,
+            price_original: 11_000_000,
+            recorded_at: liveDay7AgoIso,
+            source: 'crawl',
+          },
+          {
+            id: 2,
+            product_id: 'off-discontinued-bait-100k',
+            merchant_name: 'Unflagged Shop',
+            platform: 'shopee',
+            is_official: false,
+            price: 100_000,
+            price_original: 100_000,
+            recorded_at: liveDay5AgoIso,
+            source: 'crawl',
+          },
+        ],
+        byOffer: {},
+        lowestEverPrice: 100_000,
+        lowestEverDate: liveDay5AgoIso,
+        lowestEverMerchant: 'Unflagged Shop',
+        highestEverPrice: 10_000_000,
+        currentMinPrice: 10_000_000,
+        fakeDiscountCount: 0,
+        genuineDealCount: 0,
+      }),
+    }
+  );
+  assert.equal(baitSummaryRes.structuredContent.ok, true);
+  const baitPriceSummary = baitSummaryRes.structuredContent
+    .price_summary as Record<string, unknown>;
+  assert.equal(baitPriceSummary.min_price_vnd, 10_000_000);
+  assert.notEqual(baitPriceSummary.price_signal, 'elevated');
+  assert.equal(baitPriceSummary.excluded_unavailable_offer_count, 1);
+}
+
 async function main(): Promise<void> {
   await testPriceHistoryWindowMathAndSignals();
   await testGetPriceHistorySummaryEndToEnd();
@@ -2153,6 +2723,7 @@ async function main(): Promise<void> {
   testRegistryAndDiscoveryParity();
   await testPaginatedPriceHistoryWindowAndCompareTokenFallback();
   await testPaginatedReviewHighlightsBeyondFirstPage();
+  await testWave58bPrePromoteHardening();
   console.log('✅ MCP insights unit tests passed');
 }
 

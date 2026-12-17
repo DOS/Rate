@@ -369,6 +369,14 @@ const STANDARD_CAPACITY_GB_TIERS = new Set<number>([
   4096, 8192,
 ]);
 
+const SHORTHAND_RAM_GB_TIERS = new Set<number>([
+  2, 3, 4, 6, 8, 12, 16, 18, 24, 32, 36, 48, 64,
+]);
+
+const SHORTHAND_STORAGE_GB_TIERS = new Set<number>([
+  32, 64, 128, 256, 512, 1024, 2048, 4096, 8192,
+]);
+
 const APPLE_SILICON_CHIP_WORDS = new Set<string>([
   'm1',
   'm2',
@@ -772,16 +780,71 @@ function foldToAsciiWordsAndMeta(
   }
   const unbracketed = unbracketedChars.join('');
 
-  // Expand "<digits>\" " screen quotes ("14\"" -> "14 inch") and glued model
-  // trailing "+" ("s24+" -> "s24 plus", "fe+" -> "fe plus") without turning
-  // "8gb+256gb" into "plus".
+  // Expand "<digits>\" " screen quotes ("14\"" -> "14 inch"), normalize
+  // RAM/storage shorthand pairs ("4G/128GB", "4G/128G", "WiFi 6+128GB",
+  // "RAM 4G") BEFORE tokenization and connectivity/Wi-Fi-6 detection, and
+  // expand glued model trailing "+" ("s24+" -> "s24 plus", "fe+" -> "fe plus")
+  // without turning "8gb+256gb" or "6+128gb" into "plus".
   const preNormalized = unbracketed
     .replace(/(\b\d{2}(?:\.\d)?)\s*"/g, '$1 inch ')
+    .replace(
+      /\b(\d{1,2})\s*(gb|g)?\s*[+/]\s*(\d{1,4})\s*(tb|t|gb|g)?\b/g,
+      (
+        full: string,
+        rawRam: string,
+        rawRamUnit: string | undefined,
+        rawStorage: string,
+        rawStorageUnit: string | undefined,
+        offset: number,
+        source: string
+      ) => {
+        // Protect numeric "Plus" model suffixes followed by storage (e.g.
+        // "iPhone 16+ 256GB", "iPhone 16+256GB", "iPhone 8+64GB",
+        // "Samsung Galaxy S 24+ 256GB") while keeping "6+128GB" and
+        // "Wi-Fi 6 + 128GB" RAM/storage shorthand.
+        if (!rawRamUnit && full.includes('+')) {
+          if (/\d\+\s/.test(full)) {
+            return full;
+          }
+          const prefixBefore = source
+            .slice(Math.max(0, offset - 20), offset)
+            .trimEnd();
+          if (/(?:^|[\s(])(?:iphone|s)$/.test(prefixBefore)) {
+            const storageSuffix = rawStorageUnit ?? '';
+            return `${rawRam} plus ${rawStorage}${storageSuffix}`;
+          }
+        }
+        const ramNum = Number(rawRam);
+        const storageRawNum = Number(rawStorage);
+        const isTb = rawStorageUnit === 'tb' || rawStorageUnit === 't';
+        const storageGb = isTb ? storageRawNum * 1024 : storageRawNum;
+        const hasAnyUnit = Boolean(rawRamUnit || rawStorageUnit);
+        if (
+          !SHORTHAND_RAM_GB_TIERS.has(ramNum) ||
+          !SHORTHAND_STORAGE_GB_TIERS.has(storageGb) ||
+          storageGb <= ramNum ||
+          (!hasAnyUnit && storageGb < 64)
+        ) {
+          return full;
+        }
+        const storageNormalized = isTb
+          ? `${storageRawNum}tb`
+          : `${storageRawNum}gb`;
+        return `ram ${ramNum}gb rom ${storageNormalized}`;
+      }
+    )
+    .replace(/\bram\s*[:=-]?\s*(\d{1,2})\s*g\b/g, (full, rawRam: string) =>
+      SHORTHAND_RAM_GB_TIERS.has(Number(rawRam)) ? `ram ${rawRam}gb` : full
+    )
+    .replace(
+      /\b(\d{1,2})\s*g\s+ram\b(?!\s*[:=-]?\s*(?:2|3|4|6|8|12|16|18|24|32|36|48|64)\s*(?:gb|g)\b)/g,
+      (full, rawRam: string) =>
+        SHORTHAND_RAM_GB_TIERS.has(Number(rawRam)) ? `${rawRam}gb ram` : full
+    )
     .replace(
       /\b(\d{1,4}\s*(?:gb|tb))\s*[+/]\s*(\d{2,4}\s*(?:gb|tb))\b/g,
       '$1 $2'
     )
-    .replace(/\b(\d{1,2})\s*\/\s*(\d{2,4}\s*(?:gb|tb))\b/g, '$1gb $2')
     .replace(/\b([a-z0-9]{1,12})\+(?=\s|$|[),;\]])/g, (_all, stem: string) => {
       if (
         stem === 'wifi' ||
@@ -1931,7 +1994,12 @@ export function parseMcpSearchSpecQualifiers(
   );
   const hasSpecificModelIdentifier =
     !isChipsetBrowseQuery &&
-    (coreTerms.some((term) => !BROAD_FAMILY_OR_BRAND_WORDS.has(term)) ||
+    (coreTerms.some(
+      (term) =>
+        (term === 'x' && coreTerms.includes('iphone')) ||
+        (!BROAD_FAMILY_OR_BRAND_WORDS.has(term) &&
+          !isIncompleteSeriesPrefixTerm(term))
+    ) ||
       (tierCounts.get('se') ?? 0) > 0);
 
   return {
@@ -2955,6 +3023,36 @@ function checkTierConflict(
   return false;
 }
 
+function isIncompleteSeriesPrefixTerm(term: string): boolean {
+  return term.length === 1 && SINGLE_LETTER_SERIES_PREFIXES.has(term);
+}
+
+/**
+ * Matches a required core query term against a candidate's canonical model
+ * tokens. Preserves strict token equality for fully specified models (`s25`,
+ * `a56`, `16`, `pro`, `ultra`) while allowing incomplete single-letter series
+ * prefixes (`s` -> `s25`, `a` -> `a56`, `x` -> `x8`) to match series-digit
+ * tokens without false-matching alphabetic words (`s` never matches `samsung`).
+ */
+function candidateTermSetMatchesCoreTerm(
+  termSet: ReadonlySet<string>,
+  term: string
+): boolean {
+  if (termSet.has(term)) return true;
+  if (!isIncompleteSeriesPrefixTerm(term)) return false;
+  for (const candidateTerm of termSet) {
+    if (
+      candidateTerm.length > 1 &&
+      candidateTerm.startsWith(term) &&
+      candidateTerm.charCodeAt(1) >= 48 &&
+      candidateTerm.charCodeAt(1) <= 57
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /**
  * Fast product-level conflict check (runnable BEFORE loading offers) that
  * returns `true` only when a candidate has an unambiguous product-level
@@ -2997,7 +3095,7 @@ export function hasDefinitiveProductLevelConflict(
   for (let i = 0; i < parsedQuery.coreTerms.length; i += 1) {
     const term = parsedQuery.coreTerms[i]!;
     if (mtmTailParts.has(term)) continue;
-    if (!profile.modelTermSet.has(term)) {
+    if (!candidateTermSetMatchesCoreTerm(profile.modelTermSet, term)) {
       return true;
     }
   }
@@ -4680,9 +4778,10 @@ export function filterAndRankMcpSearchCandidates(params: {
     let missingCoreOrMtmTerm = false;
     for (let t = 0; t < parsedQuery.coreTerms.length; t += 1) {
       const term = parsedQuery.coreTerms[t]!;
-      if (profile.modelTermSet.has(term)) continue;
+      if (candidateTermSetMatchesCoreTerm(profile.modelTermSet, term)) continue;
       const onOffer = activeSignals.some(
-        (sig) => !sig.isAccessory && sig.terms.has(term)
+        (sig) =>
+          !sig.isAccessory && candidateTermSetMatchesCoreTerm(sig.terms, term)
       );
       if (!onOffer) {
         missingCoreOrMtmTerm = true;
@@ -4721,7 +4820,7 @@ export function filterAndRankMcpSearchCandidates(params: {
     // via the shared spec-scoping engine so `search_verified_catalog` and
     // downstream MCP tools enforce identical variant isolation.
     const requiredOfferPartTerms = parsedQuery.coreTerms.filter(
-      (term) => !profile.modelTermSet.has(term)
+      (term) => !candidateTermSetMatchesCoreTerm(profile.modelTermSet, term)
     );
     const scopedVariant = scopeProductOffersForSpecConstraints({
       profile,
@@ -4753,7 +4852,7 @@ export function filterAndRankMcpSearchCandidates(params: {
     // 1. Core model term coverage.
     for (let t = 0; t < parsedQuery.coreTerms.length; t += 1) {
       const term = parsedQuery.coreTerms[t]!;
-      if (profile.modelTermSet.has(term)) {
+      if (candidateTermSetMatchesCoreTerm(profile.modelTermSet, term)) {
         score += 100;
       } else {
         score += 65;

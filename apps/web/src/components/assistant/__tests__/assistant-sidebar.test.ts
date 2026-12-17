@@ -1980,6 +1980,7 @@ async function testCitationInlineActionChips(): Promise<void> {
         JSON.stringify({
           ok: true,
           data: {
+            selected_variant: '512gb',
             product: {
               slug: 'iphone-17-pro-512gb',
               name: 'Apple iPhone 17 Pro 512GB',
@@ -1992,11 +1993,50 @@ async function testCitationInlineActionChips(): Promise<void> {
         { status: 200, headers: { 'Content-Type': 'application/json' } }
       );
     }
+    if (url.includes('/products/iphone-17-pro') && url.includes('v=99tb')) {
+      return new Response(
+        JSON.stringify({
+          ok: true,
+          data: {
+            selected_variant: '256gb',
+            product: {
+              slug: 'iphone-17-pro-256gb',
+              name: 'Apple iPhone 17 Pro 256GB',
+              brand: 'Apple',
+              min_price: 29_990_000,
+              metadata: { category_slug: 'smartphones' },
+            },
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (
+      url.includes('/products/iphone-17-pro') &&
+      url.includes('v=retired-legacy')
+    ) {
+      return new Response(
+        JSON.stringify({
+          ok: true,
+          data: {
+            product: {
+              slug: 'iphone-17-pro-256gb',
+              name: 'Apple iPhone 17 Pro 256GB',
+              brand: 'Apple',
+              min_price: 29_990_000,
+              metadata: { category_slug: 'smartphones' },
+            },
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
     if (url.includes('/products/galaxy-s25') && url.includes('v=ultra-1tb')) {
       return new Response(
         JSON.stringify({
           ok: true,
           data: {
+            selected_variant: 'ultra-1tb',
             product: {
               slug: 'samsung-galaxy-s25-ultra-1tb',
               name: 'Samsung Galaxy S25 Ultra 1TB',
@@ -2339,6 +2379,43 @@ async function testCitationInlineActionChips(): Promise<void> {
       watched: true,
       resolvedSlug: 'samsung-galaxy-s25-ultra-1tb',
     });
+
+    // When a citation alias resolves to an ALREADY-watched slug (without `knownResolvedSlug`),
+    // preserve the existing watchlist entry and its custom target price rather than deleting it (DOS/Rate#4220).
+    const existingEntry = getWatchlist().find(
+      (w) => w.slug === 'samsung-galaxy-s25-ultra-1tb'
+    )!;
+    assert.ok(existingEntry);
+    assert.equal(
+      saveAssistantCustomWatchlistTarget(
+        {
+          slug: 'samsung-galaxy-s25-ultra-1tb',
+          citationKey: 'galaxy-s25?v=ultra-1tb',
+          name: existingEntry.name,
+          brand: existingEntry.brand,
+          categoryPath: existingEntry.categoryPath,
+          thumbnail: existingEntry.thumbnail,
+          currency: 'VND',
+        },
+        '35000000'
+      ),
+      true
+    );
+    const aliasDiscoveryWatch = await toggleAssistantCitedWatchlistItem(
+      customPrefixCitation,
+      { fetchImpl: mockWatchFetch, locale: 'en' }
+    );
+    assert.deepEqual(aliasDiscoveryWatch, {
+      watched: true,
+      resolvedSlug: 'samsung-galaxy-s25-ultra-1tb',
+    });
+    const preservedEntry = getWatchlist().find(
+      (w) => w.slug === 'samsung-galaxy-s25-ultra-1tb'
+    );
+    assert.ok(preservedEntry);
+    assert.equal(preservedEntry.targetPrice, 35_000_000);
+
+    // Explicit unwatch with `knownResolvedSlug` still removes it synchronously without network fetch.
     const fetchedBeforePrefixUnwatch = fetchedUrls.length;
     const customPrefixUnwatch = await toggleAssistantCitedWatchlistItem(
       customPrefixCitation,
@@ -2353,6 +2430,59 @@ async function testCitationInlineActionChips(): Promise<void> {
       resolvedSlug: 'samsung-galaxy-s25-ultra-1tb',
     });
     assert.equal(fetchedUrls.length, fetchedBeforePrefixUnwatch);
+
+    // Unknown/retired `?v=` variant key where HTTP 200 falls back to the default variant
+    // (`selected_variant: '256gb'` or legacy non-matching slug) MUST NEVER create a watch
+    // for the default variant (DOS/Rate#4220).
+    const countBeforeUnknownVariant = getWatchlist().length;
+    const unknownVariantRes = await toggleAssistantCitedWatchlistItem(
+      {
+        slug: 'iphone-17-pro',
+        name: 'iPhone 17 Pro 99TB',
+        categorySlug: 'smartphones',
+        categoryPath: '/smartphones',
+        href: '/smartphones/iphone-17-pro?v=99tb',
+        variantKey: '99tb',
+      },
+      { fetchImpl: mockWatchFetch, locale: 'vi' }
+    );
+    assert.deepEqual(unknownVariantRes, { watched: false });
+    assert.equal(getWatchlist().length, countBeforeUnknownVariant);
+    assert.equal(
+      getWatchlist().some((w) => w.slug === 'iphone-17-pro-256gb'),
+      false
+    );
+
+    const retiredLegacyVariantRes = await toggleAssistantCitedWatchlistItem(
+      {
+        slug: 'iphone-17-pro',
+        name: 'iPhone 17 Pro Retired',
+        categorySlug: 'smartphones',
+        categoryPath: '/smartphones',
+        href: '/smartphones/iphone-17-pro?v=retired-legacy',
+        variantKey: 'retired-legacy',
+      },
+      { fetchImpl: mockWatchFetch, locale: 'vi' }
+    );
+    assert.deepEqual(retiredLegacyVariantRes, { watched: false });
+    assert.equal(getWatchlist().length, countBeforeUnknownVariant);
+
+    const missingVariant404Res = await toggleAssistantCitedWatchlistItem(
+      {
+        slug: 'iphone-17-pro',
+        name: 'iPhone 17 Pro 404 Variant',
+        categorySlug: 'smartphones',
+        categoryPath: '/smartphones',
+        href: '/smartphones/iphone-17-pro?v=99tb',
+        variantKey: '99tb',
+      },
+      {
+        fetchImpl: async () => new Response('Not Found', { status: 404 }),
+        locale: 'vi',
+      }
+    );
+    assert.deepEqual(missingVariant404Res, { watched: false });
+    assert.equal(getWatchlist().length, countBeforeUnknownVariant);
 
     // >250KB product detail JSON (with 1,000+ history points) parses cleanly and computes live -5% target
     const largeHistoryWatch = await toggleAssistantCitedWatchlistItem(

@@ -454,7 +454,7 @@ describe('GlobalCommandPalette & Modern Web Wave B (DOS/Rate#4213)', () => {
     );
     assert.equal(csWatchMatches[0]?.slug, 'smartwatches');
 
-    // Hostile entries are ignored cleanly.
+    // Hostile entries are ignored cleanly, and protocol-relative hrefs fall back to canonical category hrefs.
     const hostileFiltered = filterCommandPaletteCategories('laptops', [
       null as unknown as CommandPaletteCategoryEntry,
       Object.create({ slug: 'laptops', label: 'Inherited' }),
@@ -463,11 +463,48 @@ describe('GlobalCommandPalette & Modern Web Wave B (DOS/Rate#4213)', () => {
         label: 'Invalid',
         href: '/invalid',
       },
+      {
+        slug: 'laptops',
+        label: 'Laptop Protocol Relative',
+        href: '//evil.example/phish',
+      },
       ...viCategories,
     ]);
     assert.equal(hostileFiltered[0]?.slug, 'laptops');
+    assert.equal(hostileFiltered[0]?.href, '/laptops');
 
-    // Catalog payload parser: deduplicates canonical Item hrefs, halves 10-point expert_rating to 5-star scale,
+    const backslashHrefFiltered = filterCommandPaletteCategories(
+      'smartphones',
+      [
+        {
+          slug: 'smartphones',
+          label: 'Backslash Relative',
+          href: '/\\evil.example/phish',
+        },
+      ]
+    );
+    assert.equal(backslashHrefFiltered[0]?.href, '/smartphones');
+
+    const tabHrefFiltered = filterCommandPaletteCategories('laptops', [
+      {
+        slug: 'laptops',
+        label: 'Laptop Tab Protocol Relative',
+        href: '/\t/evil.example/phish',
+      },
+    ]);
+    assert.equal(tabHrefFiltered[0]?.href, '/laptops');
+
+    const newlineHrefFiltered = filterCommandPaletteCategories('tablets', [
+      {
+        slug: 'tablets',
+        label: 'Tablet Newline Protocol Relative',
+        href: '/\n/evil.example/phish',
+      },
+    ]);
+    assert.equal(newlineHrefFiltered[0]?.href, '/tablets');
+
+    // Catalog payload parser: deduplicates canonical Item hrefs, preserves 5-star expert_rating
+    // without halving while converting 10-point expert_rating/expert_score_10/expert_score cleanly,
     // formats VND & PCT prices, omits org prices, and blocks prototype keys / out-of-range prices.
     const parsedVi = parseCommandPaletteProductsPayload(
       {
@@ -506,6 +543,28 @@ describe('GlobalCommandPalette & Modern Web Wave B (DOS/Rate#4213)', () => {
             metadata: { category_slug: 'earbuds' },
           },
           {
+            // Expert-only product already stored on 5-star scale (4.3 -> MUST stay ★ 4.3, never halved to 2.2)
+            slug: 'apple-airpods-pro-2',
+            name: 'Apple AirPods Pro 2',
+            brand: 'Apple',
+            min_price: 5_490_000,
+            currency: 'VND',
+            rating_score_5: 0,
+            expert_rating: 4.3,
+            metadata: { category_slug: 'earbuds' },
+          },
+          {
+            // Explicit 10-point field `expert_score_10` <= 5 (4.6/10 -> ★ 2.3 on 5-star scale)
+            slug: 'budget-test-buds',
+            name: 'Budget Test Buds',
+            brand: 'TestBrand',
+            min_price: 490_000,
+            currency: 'VND',
+            rating_score_5: 0,
+            expert_score_10: 4.6,
+            metadata: { category_slug: 'earbuds' },
+          },
+          {
             // Organization category -> no price label
             slug: 'vietcombank',
             name: 'Vietcombank',
@@ -522,11 +581,11 @@ describe('GlobalCommandPalette & Modern Web Wave B (DOS/Rate#4213)', () => {
         ],
       },
       'vi',
-      5,
+      6,
       'Chuyên gia'
     );
 
-    assert.equal(parsedVi.length, 3);
+    assert.equal(parsedVi.length, 5);
     assert.equal(parsedVi[0]?.href, '/smartphones/apple-iphone-16-pro');
     assert.equal(parsedVi[0]?.stars5, 4.8);
     assert.equal(parsedVi[0]?.ratingSource, 'buyer');
@@ -539,8 +598,18 @@ describe('GlobalCommandPalette & Modern Web Wave B (DOS/Rate#4213)', () => {
     assert.equal(parsedVi[1]?.starsText, 'Chuyên gia ★ 4,3');
     assert.doesNotMatch(parsedVi[1]?.starsText ?? '', /\/10/);
 
-    assert.equal(parsedVi[2]?.categorySlug, 'banks');
-    assert.equal(parsedVi[2]?.priceLabel, null);
+    assert.equal(parsedVi[2]?.href, '/earbuds/apple-airpods-pro-2');
+    assert.equal(parsedVi[2]?.stars5, 4.3);
+    assert.equal(parsedVi[2]?.ratingSource, 'expert');
+    assert.equal(parsedVi[2]?.starsText, 'Chuyên gia ★ 4,3');
+
+    assert.equal(parsedVi[3]?.href, '/earbuds/budget-test-buds');
+    assert.equal(parsedVi[3]?.stars5, 2.3);
+    assert.equal(parsedVi[3]?.ratingSource, 'expert');
+    assert.equal(parsedVi[3]?.starsText, 'Chuyên gia ★ 2,3');
+
+    assert.equal(parsedVi[4]?.categorySlug, 'banks');
+    assert.equal(parsedVi[4]?.priceLabel, null);
 
     assert.deepEqual(parseCommandPaletteProductsPayload(null, 'en'), []);
     assert.deepEqual(
@@ -828,6 +897,11 @@ describe('GlobalCommandPalette & Modern Web Wave B (DOS/Rate#4213)', () => {
       paletteSrc,
       /dialog\.showModal\(\);\s*\} catch \{\s*onCloseRef\.current\(\);/,
       'Connected dialog.showModal() failures must close the store state cleanly'
+    );
+    assert.match(
+      paletteSrc,
+      /const handleNativeClose = \(\) => \{\s*if \(dialog && !dialog\.open\) \{\s*onCloseRef\.current\(\);\s*\}\s*\};/,
+      'Native dialog close listener must guard !dialog.open against Strict Mode stale close replay'
     );
   });
 
