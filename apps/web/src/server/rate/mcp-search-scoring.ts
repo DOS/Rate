@@ -4391,7 +4391,8 @@ function scopeProductOffersForSpecConstraints(params: {
     connectivity === '4g_only' &&
     profile.category !== 'smartphones' &&
     !profile.hasExplicit4gOrLte &&
-    matchingActive4gOrLteCount === 0
+    matchingActive4gOrLteCount === 0 &&
+    (rawOffers.length > 0 || strictPin || profile.category === 'smartwatches')
   ) {
     return {
       matches: false,

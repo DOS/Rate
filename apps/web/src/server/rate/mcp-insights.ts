@@ -178,7 +178,8 @@ export interface McpInsightsDataReaders {
   ) => Promise<MasterProductPriceHistoryWindowResult>;
   getMasterProductReviewHighlights?: (
     masterProductId: string,
-    itemId?: string | null
+    itemId?: string | null,
+    options?: { readonly productSlug?: string | null }
   ) => Promise<SelectVerifiedReviewHighlightsResult>;
   getCachedMasterProductPoints?: (
     masterProductId: string,
@@ -1009,7 +1010,10 @@ async function resolveCatalogSlugTarget(
 
   if (parsedPin) {
     if (readers.resolveCompareTokenTarget) {
-      if (slugSatisfiesMillimeterPin(parsedPin.baseSlug, parsedPin)) {
+      if (
+        slugCarriesMillimeterSize(parsedPin.baseSlug, parsedPin.mmSize) &&
+        !slugHasMillimeterPinConnectivityConflict(parsedPin.baseSlug, parsedPin)
+      ) {
         const baseFirstResolved = await readers
           .resolveCompareTokenTarget(parsedPin.baseSlug)
           .catch(() => ({ variantSlug: null, itemId: null }));
@@ -1024,7 +1028,11 @@ async function resolveCatalogSlugTarget(
           !baseFirstVariant.includes('@') &&
           (baseFirstVariant.toLowerCase() ===
             parsedPin.baseSlug.toLowerCase() ||
-            slugSatisfiesMillimeterPin(baseFirstVariant, parsedPin))
+            (slugCarriesMillimeterSize(baseFirstVariant, parsedPin.mmSize) &&
+              !slugHasMillimeterPinConnectivityConflict(
+                baseFirstVariant,
+                parsedPin
+              )))
         ) {
           return {
             resolvedSlug: baseFirstVariant,
@@ -1468,6 +1476,7 @@ export interface PriceHistoryWindowComputationResult {
   readonly activeOfferCount: number;
   readonly historyPointCount: number;
   readonly sampleCount: number;
+  readonly minPriceDateIso: string | null;
   readonly latestPriceObservedIso: string | null;
   readonly latestHistoryIso: string | null;
   readonly latestOfferCrawlIso: string | null;
@@ -1486,6 +1495,7 @@ export function computePriceHistoryWindowSummary(
   const distinctStores = new Set<string>();
   const distinctPlatforms = new Set<string>();
   const livePrices: number[] = [];
+  const liveOriginalPrices: number[] = [];
   const liveOfferEntries: Array<{
     offerId: string;
     normId: string;
@@ -1515,6 +1525,17 @@ export function computePriceHistoryWindowSummary(
     if (validPrice === null) continue;
 
     livePrices.push(validPrice);
+    const sanitizedOriginal = sanitizeCurrencyPriceValue(
+      parseFiniteDecimalInput(safeGetOwn(off, 'price_original')),
+      offCur
+    );
+    if (
+      Number.isFinite(sanitizedOriginal) &&
+      sanitizedOriginal > validPrice &&
+      sanitizedOriginal <= MAX_VALID_VND_PRICE
+    ) {
+      liveOriginalPrices.push(normalizeFiniteNumber(sanitizedOriginal));
+    }
     const offerId = safeStringOrEmpty(safeGetOwn(off, 'id'));
     const normId = normalizeOfferId(offerId);
     liveOfferEntries.push({ offerId, normId, price: validPrice });
@@ -1624,9 +1645,11 @@ export function computePriceHistoryWindowSummary(
   const historyBounds = resolvePriceHistoryPlausibilityBounds({
     anchorPrices: livePrices,
     fallbackPrices: parsedCandidateEntries.map((entry) => entry.price),
+    maxReferencePrices: liveOriginalPrices,
   });
 
   const parsedWindowEntries: Array<{
+    recordedIso: string;
     recordedMs: number;
     price: number;
     rawOfferId: string;
@@ -1643,6 +1666,7 @@ export function computePriceHistoryWindowSummary(
     }
     if (entry.inWindow) {
       parsedWindowEntries.push({
+        recordedIso: entry.recordedIso,
         recordedMs: entry.recordedMs,
         price: entry.price,
         rawOfferId: entry.rawOfferId,
@@ -1704,6 +1728,18 @@ export function computePriceHistoryWindowSummary(
   const minPrice = safeMinNumber(windowSamples);
   const maxPrice = safeMaxNumber(windowSamples);
   const medianPrice = computeMedianPrice(windowSamples, currency);
+  let minPriceDateIso: string | null = null;
+  if (minPrice !== null) {
+    for (let i = 0; i < activeWindowEntries.length; i += 1) {
+      const entry = activeWindowEntries[i]!;
+      if (
+        entry.price === minPrice &&
+        (minPriceDateIso === null || entry.recordedIso < minPriceDateIso)
+      ) {
+        minPriceDateIso = entry.recordedIso;
+      }
+    }
+  }
 
   let currentPricePercentile: number | null = null;
   let priceSignal: PriceHistorySignal = 'insufficient_data';
@@ -1785,6 +1821,7 @@ export function computePriceHistoryWindowSummary(
     activeOfferCount: liveOfferEntries.length,
     historyPointCount: windowHistoryPrices.length,
     sampleCount: windowSamples.length,
+    minPriceDateIso,
     latestPriceObservedIso,
     latestHistoryIso,
     latestOfferCrawlIso,
@@ -1844,7 +1881,9 @@ const PRICE_HISTORY_WINDOW_CACHE_BUCKET_MS = 300_000;
 const PRICE_HISTORY_WINDOW_CACHE_TTL_MS = 300_000;
 const MAX_PRICE_HISTORY_WINDOW_MEMORY_CACHE_ENTRIES = 256;
 const PRICE_HISTORY_ANOMALY_LOW_RATIO = IMPLAUSIBLY_LOW_RATIO;
-const PRICE_HISTORY_ANOMALY_HIGH_MULTIPLIER = 3.5;
+const PRICE_HISTORY_ANOMALY_HIGH_MULTIPLIER = 4.5;
+const PRICE_HISTORY_ORIGINAL_REF_MAX_MULTIPLIER = 6;
+const PRICE_HISTORY_ORIGINAL_REF_HEADROOM = 1.1;
 const MIN_HISTORY_SAMPLES_FOR_SELF_ANCHOR = MIN_OFFERS_FOR_OUTLIER;
 const PRICE_HISTORY_EXTREME_CANDIDATE_LIMIT = 10;
 const SAFE_ENTITY_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9:._-]{0,127}$/;
@@ -1883,17 +1922,19 @@ function extractValidHistoryPrices(
  * corrupted 100k VND floor tick or a 10x-50x parsing spike) cannot corrupt
  * `lowest_ever_price`, `highest_ever_price`, or window percentiles.
  *
- * - Anchors on live/non-bait offer prices when available (`>= 1` valid offer).
+ * - Anchors on live plausible in-stock offer prices when available (`>= 1`).
  * - Falls back to self-anchoring on history points only when at least
  *   `MIN_HISTORY_SAMPLES_FOR_SELF_ANCHOR` (3) valid points exist, leaving
  *   sparse 1-2 point histories untouched.
- * - Uses `0.4x` lower median (matching `IMPLAUSIBLY_LOW_RATIO`) and `3.5x`
- *   upper median so legitimate 40-50% promos and historical launch MSRP peaks
- *   remain intact.
+ * - Uses `0.4x` lower median (matching `IMPLAUSIBLY_LOW_RATIO`) and `4.5x`
+ *   upper median (expanded by plausible `price_original` list prices up to 6x
+ *   median) so legitimate 40-50% promos and steep clearance launch MSRPs stay
+ *   intact while extreme crawl spikes are excluded.
  */
 export function resolvePriceHistoryPlausibilityBounds(params: {
   readonly anchorPrices?: readonly number[];
   readonly fallbackPrices?: readonly number[];
+  readonly maxReferencePrices?: readonly number[];
 }): PriceHistoryPlausibilityBounds {
   const validAnchors = extractValidHistoryPrices(params.anchorPrices);
   const reference =
@@ -1918,11 +1959,20 @@ export function resolvePriceHistoryPlausibilityBounds(params: {
   const minPlausible = normalizeFiniteNumber(
     lowerMedian * PRICE_HISTORY_ANOMALY_LOW_RATIO
   );
+  let upperCap = upperMedian * PRICE_HISTORY_ANOMALY_HIGH_MULTIPLIER;
+  const maxRefCap = upperMedian * PRICE_HISTORY_ORIGINAL_REF_MAX_MULTIPLIER;
+  const validMaxRefs = extractValidHistoryPrices(params.maxReferencePrices);
+  for (let i = 0; i < validMaxRefs.length; i += 1) {
+    const refPrice = validMaxRefs[i]!;
+    if (refPrice > upperMedian && refPrice <= maxRefCap) {
+      upperCap = Math.max(
+        upperCap,
+        refPrice * PRICE_HISTORY_ORIGINAL_REF_HEADROOM
+      );
+    }
+  }
   const maxPlausible = normalizeFiniteNumber(
-    Math.min(
-      MAX_VALID_VND_PRICE,
-      upperMedian * PRICE_HISTORY_ANOMALY_HIGH_MULTIPLIER
-    )
+    Math.min(MAX_VALID_VND_PRICE, upperCap)
   );
   return {
     minPlausible:
@@ -1930,6 +1980,28 @@ export function resolvePriceHistoryPlausibilityBounds(params: {
     maxPlausible:
       Number.isFinite(maxPlausible) && maxPlausible > 0 ? maxPlausible : null,
   };
+}
+
+function buildSqlExtremePriceBounds(
+  bounds: PriceHistoryPlausibilityBounds,
+  singleCurrency: string | null
+): { readonly minExclusive: number; readonly maxInclusive: number } {
+  const minExclusive =
+    bounds.minPlausible !== null
+      ? singleCurrency === 'VND'
+        ? Math.max(0, Math.floor(bounds.minPlausible) - 1)
+        : Math.max(0, Number((bounds.minPlausible - 0.01).toFixed(2)))
+      : 0;
+  const maxInclusive =
+    bounds.maxPlausible !== null
+      ? singleCurrency === 'VND'
+        ? Math.min(MAX_VALID_VND_PRICE, Math.ceil(bounds.maxPlausible))
+        : Math.min(
+            MAX_VALID_VND_PRICE,
+            Number((bounds.maxPlausible + 0.01).toFixed(2))
+          )
+      : MAX_VALID_VND_PRICE;
+  return { minExclusive, maxInclusive };
 }
 
 export function isPlausibleHistoryPrice(
@@ -2191,12 +2263,15 @@ export async function queryMasterProductPriceHistoryWindow(
   let windowTruncated = allChunks.length > MAX_PRICE_HISTORY_OFFER_CHUNKS;
   const activeChunks = allChunks.slice(0, MAX_PRICE_HISTORY_OFFER_CHUNKS);
 
-  const anchorSourceOffers =
-    plausibleInStockOffers.length > 0 ? plausibleInStockOffers : nonBaitOffers;
+  // Anchor SQL/JS plausibility ONLY on live plausible in-stock offers so a
+  // stale or out-of-stock listing with a corrupted price_current can never
+  // invert the filter. When no live in-stock offer exists, self-anchor from
+  // the window history first and then run bounded extreme queries (2-phase).
   const offerAnchorPrices: number[] = [];
+  const offerOriginalPrices: number[] = [];
   const offerAnchorCurrencies = new Set<string>();
-  for (let i = 0; i < anchorSourceOffers.length; i += 1) {
-    const off = anchorSourceOffers[i]!;
+  for (let i = 0; i < plausibleInStockOffers.length; i += 1) {
+    const off = plausibleInStockOffers[i]!;
     const offerCur = normalizePriceCurrency(
       safeStringOrNull(safeGetOwn(off, 'currency'))
     );
@@ -2205,8 +2280,20 @@ export async function queryMasterProductPriceHistoryWindow(
       offerCur
     );
     if (Number.isFinite(price) && price > 0 && price <= MAX_VALID_VND_PRICE) {
-      offerAnchorPrices.push(normalizeFiniteNumber(price));
+      const cleanPrice = normalizeFiniteNumber(price);
+      offerAnchorPrices.push(cleanPrice);
       offerAnchorCurrencies.add(offerCur);
+      const rawOrig = sanitizeCurrencyPriceValue(
+        parseFiniteDecimalInput(safeGetOwn(off, 'price_original')),
+        offerCur
+      );
+      if (
+        Number.isFinite(rawOrig) &&
+        rawOrig > cleanPrice &&
+        rawOrig <= MAX_VALID_VND_PRICE
+      ) {
+        offerOriginalPrices.push(normalizeFiniteNumber(rawOrig));
+      }
     }
   }
   const singleAnchorCurrency =
@@ -2217,40 +2304,24 @@ export async function queryMasterProductPriceHistoryWindow(
     singleAnchorCurrency !== null
       ? resolvePriceHistoryPlausibilityBounds({
           anchorPrices: offerAnchorPrices,
+          maxReferencePrices: offerOriginalPrices,
         })
       : { minPlausible: null, maxPlausible: null };
-  const sqlExtremeMinExclusive =
-    offerPlausibilityBounds.minPlausible !== null
-      ? singleAnchorCurrency === 'VND'
-        ? Math.max(0, Math.floor(offerPlausibilityBounds.minPlausible) - 1)
-        : Math.max(
-            0,
-            Number((offerPlausibilityBounds.minPlausible - 0.01).toFixed(2))
-          )
-      : 0;
-  const sqlExtremeMaxInclusive =
-    offerPlausibilityBounds.maxPlausible !== null
-      ? singleAnchorCurrency === 'VND'
-        ? Math.min(
-            MAX_VALID_VND_PRICE,
-            Math.ceil(offerPlausibilityBounds.maxPlausible)
-          )
-        : Math.min(
-            MAX_VALID_VND_PRICE,
-            Number((offerPlausibilityBounds.maxPlausible + 0.01).toFixed(2))
-          )
-      : MAX_VALID_VND_PRICE;
+  const hasOfferPlausibilityBounds =
+    offerPlausibilityBounds.minPlausible !== null ||
+    offerPlausibilityBounds.maxPlausible !== null;
 
   const queryExtremeForChunk = async (
     chunk: readonly string[],
-    ascending: boolean
+    ascending: boolean,
+    sqlBounds: { readonly minExclusive: number; readonly maxInclusive: number }
   ): Promise<RawPriceHistoryWindowRow[]> => {
     const { data, error } = await supabase
       .from('price_history')
       .select('id, product_id, price, price_original, recorded_at, source')
       .in('product_id', [...chunk])
-      .gt('price', sqlExtremeMinExclusive)
-      .lte('price', sqlExtremeMaxInclusive)
+      .gt('price', sqlBounds.minExclusive)
+      .lte('price', sqlBounds.maxInclusive)
       .order('price', { ascending })
       .order('recorded_at', { ascending: true })
       .limit(PRICE_HISTORY_EXTREME_CANDIDATE_LIMIT);
@@ -2378,15 +2449,36 @@ export async function queryMasterProductPriceHistoryWindow(
     return lists;
   };
 
-  const [chunkWindowLists, chunkLowLists, chunkHighLists] = await Promise.all([
-    fetchBoundedWindowAcrossChunks(),
-    Promise.all(activeChunks.map((chunk) => queryExtremeForChunk(chunk, true))),
-    Promise.all(
-      activeChunks.map((chunk) => queryExtremeForChunk(chunk, false))
-    ),
-  ]);
+  let chunkWindowLists: RawPriceHistoryWindowRow[][];
+  let chunkLowLists: RawPriceHistoryWindowRow[][];
+  let chunkHighLists: RawPriceHistoryWindowRow[][];
+
+  if (hasOfferPlausibilityBounds) {
+    const offerSqlBounds = buildSqlExtremePriceBounds(
+      offerPlausibilityBounds,
+      singleAnchorCurrency
+    );
+    [chunkWindowLists, chunkLowLists, chunkHighLists] = await Promise.all([
+      fetchBoundedWindowAcrossChunks(),
+      Promise.all(
+        activeChunks.map((chunk) =>
+          queryExtremeForChunk(chunk, true, offerSqlBounds)
+        )
+      ),
+      Promise.all(
+        activeChunks.map((chunk) =>
+          queryExtremeForChunk(chunk, false, offerSqlBounds)
+        )
+      ),
+    ]);
+  } else {
+    chunkWindowLists = await fetchBoundedWindowAcrossChunks();
+    chunkLowLists = [];
+    chunkHighLists = [];
+  }
 
   const points: PriceHistoryPoint[] = [];
+  const windowPointCurrencies = new Set<string>();
   for (let c = 0; c < chunkWindowLists.length; c += 1) {
     const rows = chunkWindowLists[c]!;
     for (let r = 0; r < rows.length; r += 1) {
@@ -2426,6 +2518,7 @@ export async function queryMasterProductPriceHistoryWindow(
       );
       if (!recordedIso) continue;
       const rawIdNum = Number(safeGetOwn(row, 'id'));
+      windowPointCurrencies.add(offerCur);
       points.push({
         id: Number.isFinite(rawIdNum) ? rawIdNum : points.length + 1,
         product_id: safeStringOrEmpty(safeGetOwn(off, 'id')) || prodId,
@@ -2441,13 +2534,36 @@ export async function queryMasterProductPriceHistoryWindow(
     }
   }
 
-  const effectiveBounds =
-    offerPlausibilityBounds.minPlausible !== null ||
-    offerPlausibilityBounds.maxPlausible !== null
-      ? offerPlausibilityBounds
-      : resolvePriceHistoryPlausibilityBounds({
+  const singleWindowCurrency =
+    windowPointCurrencies.size === 1
+      ? Array.from(windowPointCurrencies)[0]!
+      : null;
+  const effectiveBounds = hasOfferPlausibilityBounds
+    ? offerPlausibilityBounds
+    : singleWindowCurrency !== null
+      ? resolvePriceHistoryPlausibilityBounds({
           fallbackPrices: points.map((pt) => pt.price),
-        });
+        })
+      : { minPlausible: null, maxPlausible: null };
+
+  if (!hasOfferPlausibilityBounds) {
+    const derivedSqlBounds = buildSqlExtremePriceBounds(
+      effectiveBounds,
+      singleWindowCurrency
+    );
+    [chunkLowLists, chunkHighLists] = await Promise.all([
+      Promise.all(
+        activeChunks.map((chunk) =>
+          queryExtremeForChunk(chunk, true, derivedSqlBounds)
+        )
+      ),
+      Promise.all(
+        activeChunks.map((chunk) =>
+          queryExtremeForChunk(chunk, false, derivedSqlBounds)
+        )
+      ),
+    ]);
+  }
 
   const plausiblePoints = points.filter((pt) =>
     isPlausibleHistoryPrice(pt.price, effectiveBounds)
@@ -2895,6 +3011,7 @@ export async function executeGetPriceHistorySummary(
   const productCitationUrl = buildCanonicalRateUrl(productHref);
 
   const liveAnchorPrices: number[] = [];
+  const liveAnchorOriginalPrices: number[] = [];
   for (let i = 0; i < plausibleInStockOffers.length; i += 1) {
     const off = plausibleInStockOffers[i]!;
     const offCur = normalizePriceCurrency(
@@ -2909,7 +3026,19 @@ export async function executeGetPriceHistorySummary(
       offPrice > 0 &&
       offPrice <= MAX_VALID_VND_PRICE
     ) {
-      liveAnchorPrices.push(normalizeFiniteNumber(offPrice));
+      const cleanOffPrice = normalizeFiniteNumber(offPrice);
+      liveAnchorPrices.push(cleanOffPrice);
+      const offOrig = sanitizeCurrencyPriceValue(
+        parseFiniteDecimalInput(safeGetOwn(off, 'price_original')),
+        offCur
+      );
+      if (
+        Number.isFinite(offOrig) &&
+        offOrig > cleanOffPrice &&
+        offOrig <= MAX_VALID_VND_PRICE
+      ) {
+        liveAnchorOriginalPrices.push(normalizeFiniteNumber(offOrig));
+      }
     }
   }
   const fallbackPointPrices: number[] = [];
@@ -2956,6 +3085,7 @@ export async function executeGetPriceHistorySummary(
   const summaryBounds = resolvePriceHistoryPlausibilityBounds({
     anchorPrices: liveAnchorPrices,
     fallbackPrices: fallbackPointPrices,
+    maxReferencePrices: liveAnchorOriginalPrices,
   });
 
   const rawLowestEver = toSafeFiniteNumberOrNull(
@@ -2981,7 +3111,7 @@ export async function executeGetPriceHistorySummary(
     acceptedRawLowest &&
     (summary.minPrice === null || sanitizedRawLowest <= summary.minPrice)
       ? resolveValidIsoTimestamp(safeGetOwn(priceHistory, 'lowestEverDate'))
-      : null;
+      : summary.minPriceDateIso;
 
   const rawHighestEver = toSafeFiniteNumberOrNull(
     safeGetOwn(priceHistory, 'highestEverPrice')
@@ -3999,7 +4129,12 @@ export async function getCachedMasterProductReviewHighlights(
 
   const runCachedQuery = cacheWrapper(
     async () => queryFn(cleanMasterId, cleanItemId || null),
-    ['rate-mcp-review-highlights', cleanMasterId, cleanItemId || 'auto'],
+    [
+      'rate-mcp-review-highlights',
+      cleanMasterId,
+      cleanItemId || 'auto',
+      cleanSlug || 'no-slug',
+    ],
     {
       revalidate: REVIEW_HIGHLIGHTS_REVALIDATE_SEC,
       tags,
@@ -4175,7 +4310,7 @@ export async function executeGetItemReviewHighlights(
     await Promise.all([
       readers.getCachedMasterProductReviews(productId),
       typeof readHighlights === 'function'
-        ? readHighlights(productId, itemId)
+        ? readHighlights(productId, itemId, { productSlug })
         : Promise.resolve(null),
       typeof readPoints === 'function'
         ? readPoints(productId, productSlug, category, itemId)

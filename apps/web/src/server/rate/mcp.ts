@@ -68,7 +68,6 @@ import {
   scopeOffersByMillimeterPin,
   slugCarriesMillimeterSize,
   slugHasMillimeterPinConnectivityConflict,
-  slugSatisfiesMillimeterPin,
   type MillimeterScopePin,
 } from '@/lib/alphanumeric-search';
 import { rankModelCandidates } from '@/lib/model-match';
@@ -5027,7 +5026,10 @@ async function resolveSlugWithOptionalMillimeterPin(
 
   if (parsedPin) {
     if (readers.resolveCompareTokenTarget) {
-      if (slugSatisfiesMillimeterPin(parsedPin.baseSlug, parsedPin)) {
+      if (
+        slugCarriesMillimeterSize(parsedPin.baseSlug, parsedPin.mmSize) &&
+        !slugHasMillimeterPinConnectivityConflict(parsedPin.baseSlug, parsedPin)
+      ) {
         const baseFirstResolved = await readers.resolveCompareTokenTarget(
           parsedPin.baseSlug
         );
@@ -5039,7 +5041,11 @@ async function resolveSlugWithOptionalMillimeterPin(
           !baseFirstVariant.includes('@') &&
           (baseFirstVariant.toLowerCase() ===
             parsedPin.baseSlug.toLowerCase() ||
-            slugSatisfiesMillimeterPin(baseFirstVariant, parsedPin))
+            (slugCarriesMillimeterSize(baseFirstVariant, parsedPin.mmSize) &&
+              !slugHasMillimeterPinConnectivityConflict(
+                baseFirstVariant,
+                parsedPin
+              )))
         ) {
           return {
             resolvedSlug: baseFirstVariant,
@@ -5744,6 +5750,10 @@ async function executeSearchVerifiedCatalog(
         Math.max(candidateLimit, 10)
       );
       const rawMmVariants = [
+        ...buildSoftSpecRecallQueries(rawQueryText, {
+          category: 'smartwatches',
+          includeAlphanumericVariants: usesCustomProductsReader,
+        }),
         mmFallback.baseQuery,
         effectiveMmBaseQuery,
         ...(usesCustomProductsReader
@@ -5754,7 +5764,9 @@ async function executeSearchVerifiedCatalog(
           includeAlphanumericVariants: usesCustomProductsReader,
         }),
       ];
-      const seenMmQueries = new Set<string>();
+      const seenMmQueries = new Set<string>([
+        rawQueryText.trim().toLowerCase(),
+      ]);
       const baseVariants: string[] = [];
       for (let v = 0; v < rawMmVariants.length; v += 1) {
         const trimmed = rawMmVariants[v]!.trim();
@@ -5764,8 +5776,11 @@ async function executeSearchVerifiedCatalog(
         seenMmQueries.add(key);
         baseVariants.push(trimmed);
       }
-      let baseCandidates: MasterProduct[] = [];
-      for (let i = 0; i < baseVariants.length; i += 1) {
+      for (
+        let i = 0;
+        i < baseVariants.length && verifiedPairs.length < candidateLimit;
+        i += 1
+      ) {
         const altProducts = await queryMasterProducts(
           baseVariants[i],
           mmFetchLimit,
@@ -5775,26 +5790,22 @@ async function executeSearchVerifiedCatalog(
           .filter((p): p is MasterProduct => isPlainRecord(p))
           .filter((p) => getMasterProductCategorySlug(p) === 'smartwatches')
           .filter((p) => !isCandidateSeen(p));
-        if (found.length > 0) {
-          baseCandidates =
-            rawArgs.sort === 'default' && found.length > 1
-              ? rankModelCandidates(effectiveMmBaseQuery, found)
-              : found;
-          break;
+        if (found.length === 0) continue;
+        for (let k = 0; k < found.length; k += 1) {
+          markCandidateSeen(found[k]!);
         }
-      }
-      if (baseCandidates.length > 0) {
-        const candidateOffers = await loadOffersForCandidates(baseCandidates);
-        const baseVerified = verifyMmCandidates(
-          baseCandidates,
-          candidateOffers
-        );
+        const rankedFound =
+          rawArgs.sort === 'default' && found.length > 1
+            ? rankModelCandidates(effectiveMmBaseQuery, found)
+            : found;
+        const candidateOffers = await loadOffersForCandidates(rankedFound);
+        const baseVerified = verifyMmCandidates(rankedFound, candidateOffers);
         for (
-          let i = 0;
-          i < baseVerified.length && verifiedPairs.length < candidateLimit;
-          i += 1
+          let k = 0;
+          k < baseVerified.length && verifiedPairs.length < candidateLimit;
+          k += 1
         ) {
-          verifiedPairs.push(baseVerified[i]!);
+          verifiedPairs.push(baseVerified[k]!);
         }
       }
     }
@@ -6515,7 +6526,10 @@ async function executeCompareDevicesByUseCase(
           ? parseMcpSpecScopePin(requested)
           : null;
       if (mmPin) {
-        if (slugSatisfiesMillimeterPin(mmPin.baseSlug, mmPin)) {
+        if (
+          slugCarriesMillimeterSize(mmPin.baseSlug, mmPin.mmSize) &&
+          !slugHasMillimeterPinConnectivityConflict(mmPin.baseSlug, mmPin)
+        ) {
           const baseFirstTarget = await resolveToken(mmPin.baseSlug);
           const baseFirstVariantSlug =
             safeStringOrNull(safeGetOwn(baseFirstTarget, 'variantSlug')) ??
@@ -6525,7 +6539,11 @@ async function executeCompareDevicesByUseCase(
             !baseFirstVariantSlug.includes('@') &&
             (baseFirstVariantSlug.toLowerCase() ===
               mmPin.baseSlug.toLowerCase() ||
-              slugSatisfiesMillimeterPin(baseFirstVariantSlug, mmPin))
+              (slugCarriesMillimeterSize(baseFirstVariantSlug, mmPin.mmSize) &&
+                !slugHasMillimeterPinConnectivityConflict(
+                  baseFirstVariantSlug,
+                  mmPin
+                )))
           ) {
             return {
               requested,

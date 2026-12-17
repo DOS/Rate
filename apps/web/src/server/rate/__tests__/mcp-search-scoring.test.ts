@@ -4851,5 +4851,122 @@ describe('MCP soft spec-token search recall and variant conflict-guard scoring (
       offersList: [[], [], []],
     });
     assert.equal(neutralRanked.length, 3);
+
+    // Neutral tablet with 0 offers still passes 4G recall (no regression on empty-offer tablets)
+    const neutralPad = makeMasterProduct({
+      id: 'tab-redmi-pad-2-neutral',
+      slug: 'xiaomi-redmi-pad-2-128gb',
+      name: 'Xiaomi Redmi Pad 2 128GB',
+      brand: 'Xiaomi',
+      model: 'Redmi Pad 2',
+      category_id: 'tablets',
+      storage_gb: 128,
+    } as never);
+    const pad4gRanked = filterAndRankMcpSearchCandidates({
+      query: 'Xiaomi Redmi Pad 2 4G 128GB',
+      category: 'tablets',
+      candidates: [neutralPad],
+      offersList: [[]],
+    });
+    assert.deepEqual(
+      pad4gRanked.map((r) => r.product.slug),
+      ['xiaomi-redmi-pad-2-128gb']
+    );
+  });
+
+  test('end-to-end search_verified_catalog issues watch connectivity recall on original millimeter query (DOS/Rate#4226)', async () => {
+    const observedIso = new Date().toISOString();
+    const issuedQueries: string[] = [];
+    const aw11LteRow = makeMasterProduct({
+      id: 'mp-aw11-42-lte-e2e',
+      slug: 'apple-watch-series-11-42mm-lte',
+      name: 'Apple Watch Series 11 42mm LTE',
+      brand: 'Apple',
+      model: 'Watch Series 11 42mm LTE',
+      category_id: 'smartwatches',
+      min_price: 12_990_000,
+      max_price: 13_490_000,
+    });
+    const aw11GpsRow = makeMasterProduct({
+      id: 'mp-aw11-42-gps-e2e',
+      slug: 'apple-watch-series-11-42mm-gps',
+      name: 'Apple Watch Series 11 42mm GPS',
+      brand: 'Apple',
+      model: 'Watch Series 11 42mm GPS',
+      category_id: 'smartwatches',
+      min_price: 10_490_000,
+      max_price: 10_990_000,
+    });
+
+    const readers: Partial<McpDataReaders> = {
+      getCachedMasterProducts: async (opts) => {
+        const q = String(opts?.search ?? '');
+        issuedQueries.push(q.toLowerCase());
+        const needle = q.toLowerCase();
+        // Contiguous ILIKE simulation: "apple watch series 11 42mm esim" misses both rows,
+        // while recall query "apple watch series 11 42mm lte" hits aw11LteRow directly.
+        return [aw11GpsRow, aw11LteRow].filter((p) =>
+          p.name.toLowerCase().includes(needle)
+        );
+      },
+      getCachedMasterProductOffers: async (id) =>
+        id === aw11LteRow.id
+          ? [
+              makeActiveOffer({
+                id: 'off-aw11-42-lte-e2e',
+                masterId: aw11LteRow.id,
+                title: 'Apple Watch Series 11 42mm LTE eSIM',
+                priceCurrent: 12_990_000,
+                observedIso,
+              }),
+            ]
+          : [
+              makeActiveOffer({
+                id: 'off-aw11-42-gps-e2e',
+                masterId: aw11GpsRow.id,
+                title: 'Apple Watch Series 11 42mm GPS',
+                priceCurrent: 10_490_000,
+                observedIso,
+              }),
+            ],
+    };
+
+    const res = await handleMcpHttpPost(
+      makeMcpPostRequest({
+        jsonrpc: '2.0',
+        id: 'aw11-esim-recall',
+        method: 'tools/call',
+        params: {
+          name: 'search_verified_catalog',
+          arguments: {
+            query: 'Apple Watch Series 11 42mm eSIM',
+            category: 'smartwatches',
+            limit: 1,
+          },
+        },
+      }),
+      {
+        readers,
+        rateLimiter: new BoundedSlidingWindowRateLimiter({
+          windowMs: 60_000,
+          maxRequests: 100,
+        }),
+      }
+    );
+    assert.equal(res.status, 200);
+    const json = (await res.json()) as {
+      result?: { structuredContent?: Record<string, unknown> };
+    };
+    const sc = json.result?.structuredContent ?? {};
+    assert.equal(sc.ok, true);
+    const items = sc.items as Array<{ slug: string }>;
+    assert.deepEqual(
+      items.map((x) => x.slug),
+      ['apple-watch-series-11-42mm-lte']
+    );
+    assert.ok(
+      issuedQueries.includes('apple watch series 11 42mm lte'),
+      `Expected handler to issue "apple watch series 11 42mm lte" recall query, saw ${JSON.stringify(issuedQueries)}`
+    );
   });
 });

@@ -2730,14 +2730,21 @@ async function testWave58bPrePromoteHardening(): Promise<void> {
 async function testIssue4226HardeningFixes(): Promise<void> {
   // 1. Price history plausibility bounds & anomaly filtering
   {
-    // Live offer anchors: 10M..11M -> median 10.5M, bounds [4.2M, 36.75M]
+    // Live offer anchors: 10M..11M -> median 10.5M, bounds [4.2M, 47.25M]
     const liveBounds = resolvePriceHistoryPlausibilityBounds({
       anchorPrices: [10_000_000, 10_500_000, 11_000_000],
     });
     assert.equal(liveBounds.minPlausible, 4_200_000);
-    assert.equal(liveBounds.maxPlausible, 36_750_000);
+    assert.equal(liveBounds.maxPlausible, 47_250_000);
     // Legitimate 45% flash sale is preserved
     assert.equal(isPlausibleHistoryPrice(5_775_000, liveBounds), true);
+    // Clearance launch MSRP (e.g. 30M original, now 8M) stays intact via maxReferencePrices
+    const clearanceBounds = resolvePriceHistoryPlausibilityBounds({
+      anchorPrices: [8_000_000],
+      maxReferencePrices: [30_000_000, 999_000_000],
+    });
+    assert.equal(isPlausibleHistoryPrice(30_000_000, clearanceBounds), true);
+    assert.equal(isPlausibleHistoryPrice(120_000_000, clearanceBounds), false);
     // Extreme crawl-spike anomalies are rejected
     assert.equal(isPlausibleHistoryPrice(100_000, liveBounds), false);
     assert.equal(isPlausibleHistoryPrice(999_000_000, liveBounds), false);
@@ -2750,7 +2757,7 @@ async function testIssue4226HardeningFixes(): Promise<void> {
       fallbackPrices: [100_000, 9_800_000, 10_000_000, 10_200_000, 999_000_000],
     });
     assert.equal(selfAnchored.minPlausible, 4_000_000);
-    assert.equal(selfAnchored.maxPlausible, 35_000_000);
+    assert.equal(selfAnchored.maxPlausible, 45_000_000);
     assert.equal(isPlausibleHistoryPrice(100_000, selfAnchored), false);
     assert.equal(isPlausibleHistoryPrice(999_000_000, selfAnchored), false);
     assert.equal(isPlausibleHistoryPrice(6_500_000, selfAnchored), true);
@@ -3027,7 +3034,148 @@ async function testIssue4226HardeningFixes(): Promise<void> {
     assert.equal(priceSummary.max_price_vnd, 10_000_000);
     assert.equal(priceSummary.lowest_ever_price_vnd, 9_400_000);
     assert.equal(priceSummary.highest_ever_price_vnd, 10_000_000);
-    assert.equal(priceSummary.lowest_ever_date, null);
+    // Preserves the genuine window min date rather than stale 100k date or null
+    assert.equal(priceSummary.lowest_ever_date, day5Ago);
+
+    // 3b. Out-of-stock listing with corrupted 100k price_current must NEVER anchor
+    //     or invert plausibility bounds; 2-phase self-anchored SQL extremes also skip
+    //     >10 corrupted 100k outliers to recover an older genuine 6.5M promotion.
+    const oosCorruptedOffer = makeOffer({
+      id: 'off-oos-corrupt',
+      master_product_id: 'mp-oos-2phase',
+      price_current: 100_000,
+      price_original: 100_000,
+      stock: 0,
+      availability: 'out_of_stock',
+      observed_at: day2Ago,
+      updated_at: day2Ago,
+    });
+    const oosRows = [
+      // 12 corrupted 100k outliers outside window (more than candidate limit 10)
+      ...Array.from({ length: 12 }, (_, idx) => ({
+        id: idx + 1,
+        product_id: 'off-oos-corrupt',
+        price: 100_000,
+        price_original: 100_000,
+        recorded_at: new Date(nowMs - (70 + idx) * 86_400_000).toISOString(),
+        source: 'crawl',
+      })),
+      // Genuine 6.5M promotion outside the 30-day window
+      {
+        id: 20,
+        product_id: 'off-oos-corrupt',
+        price: 6_500_000,
+        price_original: 10_000_000,
+        recorded_at: day45Ago,
+        source: 'crawl',
+      },
+      // Recent valid 10M observations inside window
+      {
+        id: 21,
+        product_id: 'off-oos-corrupt',
+        price: 9_900_000,
+        price_original: 10_500_000,
+        recorded_at: day15Ago,
+        source: 'crawl',
+      },
+      {
+        id: 22,
+        product_id: 'off-oos-corrupt',
+        price: 10_000_000,
+        price_original: 10_500_000,
+        recorded_at: day10Ago,
+        source: 'crawl',
+      },
+      {
+        id: 23,
+        product_id: 'off-oos-corrupt',
+        price: 10_100_000,
+        price_original: 10_500_000,
+        recorded_at: day5Ago,
+        source: 'crawl',
+      },
+      {
+        id: 24,
+        product_id: 'off-oos-corrupt',
+        price: 100_000,
+        price_original: 100_000,
+        recorded_at: day2Ago,
+        source: 'crawl',
+      },
+    ];
+    const oos2PhaseClient: Pick<RateSchemaClient, 'from'> = {
+      from: () => {
+        let gtPrice: number | null = null;
+        let ltePrice: number | null = null;
+        let gteDate: string | null = null;
+        let lteDate: string | null = null;
+        let orderCol = 'recorded_at';
+        let orderAsc = true;
+        const filterRows = () =>
+          oosRows
+            .filter((r) => {
+              if (gtPrice !== null && !(r.price > gtPrice)) return false;
+              if (ltePrice !== null && !(r.price <= ltePrice)) return false;
+              if (gteDate !== null && r.recorded_at < gteDate) return false;
+              if (lteDate !== null && r.recorded_at > lteDate) return false;
+              return true;
+            })
+            .sort((a, b) =>
+              orderCol === 'price'
+                ? orderAsc
+                  ? a.price - b.price
+                  : b.price - a.price
+                : orderAsc
+                  ? a.recorded_at.localeCompare(b.recorded_at)
+                  : b.recorded_at.localeCompare(a.recorded_at)
+            );
+        const qb = {
+          select: () => qb,
+          in: () => qb,
+          gt: (col: string, val: number) => {
+            if (col === 'price') gtPrice = val;
+            return qb;
+          },
+          gte: (col: string, val: string) => {
+            if (col === 'recorded_at') gteDate = val;
+            return qb;
+          },
+          lte: (col: string, val: number | string) => {
+            if (col === 'price' && typeof val === 'number') ltePrice = val;
+            if (col === 'recorded_at' && typeof val === 'string') lteDate = val;
+            return qb;
+          },
+          order: (col: string, opts?: { ascending?: boolean }) => {
+            orderCol = col;
+            orderAsc = opts?.ascending !== false;
+            return qb;
+          },
+          limit: (n: number) =>
+            Promise.resolve({ data: filterRows().slice(0, n), error: null }),
+          range: (from: number, to: number) =>
+            Promise.resolve({
+              data: filterRows().slice(from, to + 1),
+              error: null,
+            }),
+        };
+        return qb as unknown as ReturnType<RateSchemaClient['from']>;
+      },
+    };
+    const oosWindow = await queryMasterProductPriceHistoryWindow(
+      'mp-oos-2phase',
+      [oosCorruptedOffer],
+      startIso,
+      nowIso,
+      oos2PhaseClient
+    );
+    assert.equal(oosWindow.lowestEverPrice, 6_500_000);
+    assert.equal(oosWindow.lowestEverDate, day45Ago);
+    assert.equal(oosWindow.highestEverPrice, 10_100_000);
+    assert.equal(
+      oosWindow.points.some((p) => p.price === 100_000),
+      false,
+      'Corrupted out-of-stock 100k offer must not invert self-anchored history filtering'
+    );
   }
 
   // 4. executeGetItemReviewHighlights enforces watch connectivity on @42mm-lte pin
@@ -3062,6 +3210,79 @@ async function testIssue4226HardeningFixes(): Promise<void> {
     );
     assert.equal(conflictRes.isError, true);
     assert.equal(conflictRes.structuredContent.ok, false);
+
+    // Non-conflicting neutral watch variant with storage (e.g. 64GB) MUST be preserved
+    // instead of falling back to the Item's default 32GB sibling when @42mm-lte is pinned.
+    const watch64 = makeMasterProduct({
+      id: 'mp-aw11-42-64gb',
+      slug: 'apple-watch-11-42mm-64gb',
+      name: 'Apple Watch Series 11 42mm 64GB',
+      categorySlug: 'smartwatches',
+      min_price: 13_490_000,
+      max_price: 13_990_000,
+    });
+    const watch32Default = makeMasterProduct({
+      id: 'mp-aw11-42-32gb',
+      slug: 'apple-watch-11-42mm-32gb',
+      name: 'Apple Watch Series 11 42mm 32GB',
+      categorySlug: 'smartwatches',
+      min_price: 10_490_000,
+      max_price: 10_990_000,
+    });
+    const preserved64Res = await executeGetPriceHistorySummary(
+      { slug: 'apple-watch-11-42mm-64gb@42mm-lte', days: 30, locale: 'en' },
+      {
+        nowIso: () => FIXED_NOW_ISO,
+        resolveCompareTokenTarget: async (token) => {
+          if (token === 'apple-watch-11-42mm-64gb') {
+            return {
+              variantSlug: 'apple-watch-11-42mm-64gb',
+              itemId: 'item-aw11',
+            };
+          }
+          // Combined pin falls back to Item's default 32GB variant if base check was skipped
+          return {
+            variantSlug: 'apple-watch-11-42mm-32gb',
+            itemId: 'item-aw11',
+          };
+        },
+        getCachedMasterProductBySlug: async (slug) =>
+          slug === 'apple-watch-11-42mm-64gb'
+            ? watch64
+            : slug === 'apple-watch-11-42mm-32gb'
+              ? watch32Default
+              : null,
+        getCachedMasterProductOffers: async (id) =>
+          id === watch64.id
+            ? [
+                makeOffer({
+                  id: 'off-64-lte',
+                  master_product_id: watch64.id,
+                  title: 'Apple Watch Series 11 42mm 64GB LTE',
+                  price_current: 13_490_000,
+                }),
+              ]
+            : [
+                makeOffer({
+                  id: 'off-32-lte',
+                  master_product_id: watch32Default.id,
+                  title: 'Apple Watch Series 11 42mm 32GB LTE',
+                  price_current: 10_490_000,
+                }),
+              ],
+        getCachedMasterProductReviews: async () => [],
+        getCachedMasterProductReviewSummary: async () => makeReviewSummary(),
+        getCachedMasterProductPriceHistory: async () => makeEmptyPriceHistory(),
+      }
+    );
+    assert.equal(preserved64Res.structuredContent.ok, true);
+    const preserved64Summary = preserved64Res.structuredContent
+      .price_summary as Record<string, unknown>;
+    assert.equal(
+      preserved64Summary.current_lowest_price_vnd,
+      13_490_000,
+      'Must preserve requested 64GB variant instead of falling back to 32GB default sibling'
+    );
   }
 
   // 5. Review highlights cache tags & warm-instance tag revalidation
@@ -3257,6 +3478,47 @@ async function testIssue4226HardeningFixes(): Promise<void> {
     );
     assert.equal(dbCalls, 5);
     assert.equal(recovered.highlights[0]?.id, 'rev-v4');
+
+    // (e) End-to-end executeGetItemReviewHighlights threads productSlug into
+    //     getMasterProductReviewHighlights so productCacheTag(slug) is registered in production.
+    const threadedSlugs: Array<string | null | undefined> = [];
+    const threadedProduct = makeMasterProduct({
+      id: 'mp-thread-slug',
+      slug: 'apple-iphone-16-pro-256gb',
+      name: 'Apple iPhone 16 Pro 256GB',
+    });
+    const threadedRes = await executeGetItemReviewHighlights(
+      { slug: 'apple-iphone-16-pro-256gb', limit: 3 },
+      {
+        nowIso: () => FIXED_NOW_ISO,
+        getCachedMasterProductBySlug: async (s) =>
+          s === 'apple-iphone-16-pro-256gb' ? threadedProduct : null,
+        getCachedMasterProductOffers: async () => [],
+        getCachedMasterProductReviews: async () => [],
+        getCachedMasterProductReviewSummary: async () => makeReviewSummary(),
+        getCachedMasterProductPriceHistory: async () => makeEmptyPriceHistory(),
+        getMasterProductReviewHighlights: async (id, itemId, options) => {
+          threadedSlugs.push(options?.productSlug);
+          return getCachedMasterProductReviewHighlights(id, itemId, {
+            productSlug: options?.productSlug,
+            cacheWrapper: simulatedCacheWrapper,
+            queryFn: async () => makeSnapshot(9),
+            inFlightMap,
+          });
+        },
+      }
+    );
+    assert.equal(threadedRes.structuredContent.ok, true);
+    assert.deepEqual(threadedSlugs, ['apple-iphone-16-pro-256gb']);
+    const registeredEntry = dataCache.get(
+      'rate-mcp-review-highlights|mp-thread-slug|auto|apple-iphone-16-pro-256gb'
+    );
+    assert.ok(
+      registeredEntry?.tags.includes(
+        productCacheTag('apple-iphone-16-pro-256gb')
+      ),
+      'executeGetItemReviewHighlights must register productCacheTag(slug) on Data Cache entry'
+    );
   }
 }
 
