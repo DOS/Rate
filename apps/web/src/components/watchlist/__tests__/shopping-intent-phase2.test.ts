@@ -52,6 +52,8 @@ import {
 import ShoppingIntentPanel, {
   executeShoppingIntentBatchCheck,
   promoteShoppingIntentMatchToWatchlist,
+  reconcileSavedIntentSingleRefresh,
+  scheduleShoppingIntentAutoCheck,
 } from '../ShoppingIntentPanel';
 import {
   SHOPPING_INTENT_AUTO_CHECK_COOLDOWN_MS,
@@ -875,16 +877,29 @@ describe('Shopping Intent Watch Phase 2 - batch check API, diff store, and watch
         ['intent-1', 'intent-6', 'intent-5', 'intent-4']
       );
 
-      // Manual forceAll selects up to 5 intents, prioritizing enabled intents first
+      // Manual forceAll sorts strictly by oldest lastCheckedAt across ALL intents (never starving paused intent-3)
       const manualSelected = selectIntentsForBackgroundCheck(stored, {
         nowMs: FIXED_NOW_MS,
         forceAll: true,
       });
-      assert.equal(manualSelected.length, 5);
-      assert.equal(
-        manualSelected.some((s) => s.id === 'intent-2'),
-        true
+      assert.deepEqual(
+        manualSelected.map((s) => s.id),
+        ['intent-1', 'intent-6', 'intent-5', 'intent-4', 'intent-3']
       );
+      // After those 5 update their lastCheckedAt, the next manual Check all rotates to intent-2 first
+      const rotatedAfterFirstManual = stored.map((s) =>
+        manualSelected.some((m) => m.id === s.id)
+          ? { ...s, lastCheckedAt: new Date(FIXED_NOW_MS).toISOString() }
+          : s
+      );
+      const secondManualSelected = selectIntentsForBackgroundCheck(
+        rotatedAfterFirstManual,
+        {
+          nowMs: FIXED_NOW_MS + 1000,
+          forceAll: true,
+        }
+      );
+      assert.equal(secondManualSelected[0]?.id, 'intent-2');
 
       // Toggle alerts off and back on
       const toggled = setShoppingIntentAlertsEnabled('intent-1', false);
@@ -1321,6 +1336,160 @@ describe('Shopping Intent Watch Phase 2 - batch check API, diff store, and watch
           false
         );
       }
+
+      // 5. Concurrent multi-cost store.increment burst never over-admits past client or deployment quota
+      const incrMap = new Map<string, number>();
+      const asyncIncrementStore: IntentQuotaCacheStore = {
+        async get(k) {
+          await Promise.resolve();
+          return incrMap.get(k) ?? null;
+        },
+        async set(k, v) {
+          await Promise.resolve();
+          if (typeof v === 'object' && v !== null && 'count' in v) {
+            incrMap.set(k, Number((v as { count: number }).count));
+          }
+        },
+        async increment(k) {
+          await Promise.resolve();
+          const next = (incrMap.get(k) ?? 0) + 1;
+          await Promise.resolve();
+          incrMap.set(k, next);
+          return next;
+        },
+      };
+      const mkLimiters = () => ({
+        clientLimiter: new BoundedSlidingWindowRateLimiter({
+          windowMs: 60_000,
+          maxRequests: 20,
+          maxBuckets: 100,
+        }),
+        deploymentLimiter: new BoundedSlidingWindowRateLimiter({
+          windowMs: 60_000,
+          maxRequests: 240,
+          maxBuckets: 4,
+        }),
+      });
+      // Seed global counter at 235/240 and fire two concurrent cost=5 requests across two separate instances:
+      // exactly ONE must be admitted (235 + 5 = 240) and the second MUST be rejected!
+      const slot = Math.floor((FIXED_NOW_MS + 600_000) / 60_000);
+      incrMap.set(`global:${slot}`, 235);
+      const [concurrentGlobalA, concurrentGlobalB] = await Promise.all([
+        checkIntentMatchDeploymentQuota('198.51.100.201', {
+          nowMs: FIXED_NOW_MS + 600_000,
+          cost: 5,
+          sharedStore: asyncIncrementStore,
+          ...mkLimiters(),
+        }),
+        checkIntentMatchDeploymentQuota('198.51.100.202', {
+          nowMs: FIXED_NOW_MS + 600_000,
+          cost: 5,
+          sharedStore: asyncIncrementStore,
+          ...mkLimiters(),
+        }),
+      ]);
+      const admittedGlobal = [concurrentGlobalA, concurrentGlobalB].filter(
+        (r) => r.allowed
+      );
+      assert.equal(
+        admittedGlobal.length,
+        1,
+        'Concurrent multi-cost store.increment burst at 235/240 must admit exactly 1 cost=5 request, never both'
+      );
+
+      // 6. React StrictMode double-mount: aborting mount #1 auto-check in cleanup resets triggeredRef so mount #2 runs
+      const strictTriggeredRef = { current: false };
+      let autoCheckStarts = 0;
+      let settleMount2: (() => void) | null = null;
+      const staleCandidates = [
+        {
+          ...allSix[0]!,
+          alertsEnabled: true,
+          lastCheckedAt: null,
+        },
+      ];
+      const cleanupMount1 = scheduleShoppingIntentAutoCheck({
+        triggeredRef: strictTriggeredRef,
+        sourceIntents: staleCandidates,
+        startCheck: (_batch, _onSettled) => {
+          autoCheckStarts += 1;
+          return new AbortController();
+        },
+      });
+      assert.equal(autoCheckStarts, 1);
+      assert.equal(strictTriggeredRef.current, true);
+      // StrictMode simulates unmount before mount #1 settles
+      cleanupMount1();
+      assert.equal(
+        strictTriggeredRef.current,
+        false,
+        'StrictMode cleanup of unsettled auto-check must reset triggeredRef so remount runs'
+      );
+      const cleanupMount2 = scheduleShoppingIntentAutoCheck({
+        triggeredRef: strictTriggeredRef,
+        sourceIntents: staleCandidates,
+        startCheck: (_batch, onSettled) => {
+          autoCheckStarts += 1;
+          settleMount2 = onSettled;
+          return new AbortController();
+        },
+      });
+      assert.equal(autoCheckStarts, 2);
+      assert.ok(settleMount2);
+      (settleMount2 as () => void)();
+      cleanupMount2();
+      assert.equal(
+        strictTriggeredRef.current,
+        true,
+        'Settled auto-check must keep triggeredRef=true across subsequent cleanups'
+      );
+
+      // 7. Refreshing a saved intent recomputes/clears obsolete price-drop diff badges when price rebounds
+      const refreshIntent = saveShoppingIntent({
+        id: 'intent-refresh-rebound',
+        query: 'Laptop 32GB rebound test',
+        criteria: baseCriteria,
+        lastCheckedAt: '2026-12-17T01:00:00.000Z',
+        lastSeenPricesByProductId: {
+          'mp-rebound': 19_000_000,
+        },
+      }).items[0]!;
+      // Earlier batch check saw 20M -> 19M (1M drop) and persisted 19M; now user clicks Refresh and live price rose to 21M!
+      const reboundPayload: ShoppingIntentMatchPayload = {
+        locale: 'en',
+        criteria: baseCriteria,
+        summaryChips: buildShoppingIntentSummary(baseCriteria, 'en'),
+        totalCandidatesScanned: 8,
+        count: 1,
+        matches: [
+          makeMatchItem({
+            masterProductId: 'mp-rebound',
+            slug: 'rebound-laptop',
+            lowestVerifiedPriceVnd: 21_000_000,
+          }),
+        ],
+        freshness: '2026-12-17T02:10:00.000Z',
+      };
+      const reconciled = reconcileSavedIntentSingleRefresh({
+        savedIntent: refreshIntent,
+        currentSavedIntents: getSavedShoppingIntents(),
+        payload: reboundPayload,
+        checkedAt: '2026-12-17T02:15:00.000Z',
+      });
+      assert.equal(reconciled.surviving, true);
+      assert.ok(reconciled.diff);
+      assert.equal(reconciled.diff.newPriceDropsCount, 0);
+      assert.deepEqual(
+        reconciled.diff.priceDropsByProductId,
+        {},
+        'Obsolete price-drop badge must clear when live price rises on individual refresh'
+      );
+      assert.equal(
+        reconciled.updatedSavedIntents.find(
+          (it) => it.id === 'intent-refresh-rebound'
+        )?.lastSeenPricesByProductId?.['mp-rebound'],
+        21_000_000
+      );
     } finally {
       (globalThis as unknown as { window: typeof originalWindow }).window =
         originalWindow;

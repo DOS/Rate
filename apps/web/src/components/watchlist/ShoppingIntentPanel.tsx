@@ -512,6 +512,98 @@ export async function executeShoppingIntentBatchCheck(input: {
   }
 }
 
+export function scheduleShoppingIntentAutoCheck(input: {
+  readonly triggeredRef: { current: boolean };
+  readonly sourceIntents: readonly SavedShoppingIntent[];
+  readonly startCheck: (
+    staleBatch: readonly SavedShoppingIntent[],
+    onSettled: () => void
+  ) => AbortController | null;
+}): () => void {
+  if (input.triggeredRef.current) {
+    return () => {};
+  }
+  const staleBatch = selectIntentsForBackgroundCheck(input.sourceIntents, {
+    forceAll: false,
+  });
+  input.triggeredRef.current = true;
+  if (staleBatch.length === 0) {
+    return () => {};
+  }
+  let settled = false;
+  const controller = input.startCheck(staleBatch, () => {
+    settled = true;
+  });
+  return () => {
+    if (!settled) {
+      controller?.abort();
+      input.triggeredRef.current = false;
+    }
+  };
+}
+
+export function reconcileSavedIntentSingleRefresh(input: {
+  readonly savedIntent: SavedShoppingIntent;
+  readonly currentSavedIntents: readonly SavedShoppingIntent[];
+  readonly payload: ShoppingIntentMatchPayload;
+  readonly checkedAt?: string;
+}): {
+  readonly surviving: boolean;
+  readonly diff: ShoppingIntentDiffSummary | null;
+  readonly updatedSavedIntents: SavedShoppingIntent[];
+} {
+  const { savedIntent, currentSavedIntents, payload } = input;
+  if (!isSafeRecordKey(savedIntent.id)) {
+    return {
+      surviving: false,
+      diff: null,
+      updatedSavedIntents: [...currentSavedIntents],
+    };
+  }
+  const latestSaved =
+    currentSavedIntents.find((item) => item.id === savedIntent.id) ??
+    savedIntent;
+  const diff = diffShoppingIntentMatches(
+    latestSaved.lastSeenPricesByProductId,
+    payload.matches
+  );
+  const checkedAt =
+    typeof input.checkedAt === 'string' && input.checkedAt.trim()
+      ? input.checkedAt
+      : new Date().toISOString();
+
+  const writeResult = recordShoppingIntentCheckSnapshots([
+    {
+      id: savedIntent.id,
+      checkedAt,
+      matches: payload.matches,
+    },
+  ]);
+
+  const fallbackBaseList = writeResult.storageReadable
+    ? writeResult.items
+    : currentSavedIntents;
+  const updatedSavedIntents = writeResult.persisted
+    ? writeResult.items
+    : fallbackBaseList.map((item) => {
+        if (item.id !== savedIntent.id) return item;
+        return {
+          ...item,
+          lastCheckedAt: checkedAt,
+          lastSeenPricesByProductId: diff.nextPricesByProductId,
+        };
+      });
+
+  const surviving = updatedSavedIntents.some(
+    (item) => item.id === savedIntent.id
+  );
+  return {
+    surviving,
+    diff: surviving ? diff : null,
+    updatedSavedIntents,
+  };
+}
+
 export async function promoteShoppingIntentMatchToWatchlist(input: {
   readonly match: ShoppingIntentMatchItem;
   readonly locale: 'vi' | 'en' | 'cs';
@@ -745,12 +837,15 @@ export default function ShoppingIntentPanel({
     return subscribeWatchlist(syncWatched);
   }, [initialWatchedSlugs]);
 
-  const runBatchCheck = useCallback(
-    async (
+  const startBatchCheck = useCallback(
+    (
       intentsToCheck: readonly SavedShoppingIntent[],
-      options?: { readonly manual?: boolean }
-    ) => {
-      if (intentsToCheck.length === 0) return;
+      options?: {
+        readonly manual?: boolean;
+        readonly onSettled?: () => void;
+      }
+    ): AbortController | null => {
+      if (intentsToCheck.length === 0) return null;
       batchAbortRef.current?.abort();
       const controller = new AbortController();
       batchAbortRef.current = controller;
@@ -759,89 +854,102 @@ export default function ShoppingIntentPanel({
         setErrorKind('none');
       }
 
-      try {
-        const outcome = await executeShoppingIntentBatchCheck({
-          intents: intentsToCheck,
-          currentSavedIntents: savedIntentsRef.current,
-          locale: resolvedLocale,
-          signal: controller.signal,
-        });
-        if (batchAbortRef.current !== controller || controller.signal.aborted) {
-          return;
-        }
-        if (!outcome.ok) {
-          if (!outcome.aborted && options?.manual) {
-            setErrorKind(outcome.errorKind);
+      void (async () => {
+        try {
+          const outcome = await executeShoppingIntentBatchCheck({
+            intents: intentsToCheck,
+            currentSavedIntents: savedIntentsRef.current,
+            locale: resolvedLocale,
+            signal: controller.signal,
+          });
+          if (
+            batchAbortRef.current !== controller ||
+            controller.signal.aborted
+          ) {
+            return;
           }
-          return;
-        }
+          if (!outcome.ok) {
+            if (!outcome.aborted && options?.manual) {
+              setErrorKind(outcome.errorKind);
+            }
+            return;
+          }
 
-        const nowMs = Date.now();
-        const stampedResults: Record<
-          string,
-          {
-            readonly item: ShoppingIntentCheckResultItem;
-            readonly cachedAtMs: number;
+          const nowMs = Date.now();
+          const stampedResults: Record<
+            string,
+            {
+              readonly item: ShoppingIntentCheckResultItem;
+              readonly cachedAtMs: number;
+            }
+          > = {};
+          for (const key of Object.keys(outcome.resultsById)) {
+            if (Object.hasOwn(outcome.resultsById, key)) {
+              setOwnRecordProp(stampedResults, key, {
+                item: outcome.resultsById[key]!,
+                cachedAtMs: nowMs,
+              });
+            }
           }
-        > = {};
-        for (const key of Object.keys(outcome.resultsById)) {
-          if (Object.hasOwn(outcome.resultsById, key)) {
-            setOwnRecordProp(stampedResults, key, {
-              item: outcome.resultsById[key]!,
-              cachedAtMs: nowMs,
+          batchResultsByIdRef.current = mergeSafeRecord(
+            batchResultsByIdRef.current,
+            stampedResults
+          );
+          setIntentDiffsById((prev) =>
+            mergeSafeRecord(prev, outcome.diffsById)
+          );
+          setSavedIntents(outcome.updatedSavedIntents);
+
+          const currentActiveId = activeSavedIntentIdRef.current;
+          if (
+            currentActiveId &&
+            !isMatchingRef.current &&
+            isSafeRecordKey(currentActiveId) &&
+            Object.hasOwn(outcome.resultsById, currentActiveId)
+          ) {
+            const fresh = outcome.resultsById[currentActiveId]!;
+            setActiveCriteria(fresh.criteria);
+            setSummaryChips(fresh.summaryChips);
+            setMatchResult({
+              locale: resolvedLocale,
+              criteria: fresh.criteria,
+              summaryChips: fresh.summaryChips,
+              totalCandidatesScanned: fresh.totalCandidatesScanned,
+              count: fresh.count,
+              matches: fresh.matches,
+              freshness: fresh.freshness,
             });
           }
+        } finally {
+          if (
+            !controller.signal.aborted ||
+            batchAbortRef.current !== controller
+          ) {
+            options?.onSettled?.();
+          }
+          if (batchAbortRef.current === controller) {
+            setIsBatchChecking(false);
+          }
         }
-        batchResultsByIdRef.current = mergeSafeRecord(
-          batchResultsByIdRef.current,
-          stampedResults
-        );
-        setIntentDiffsById((prev) => mergeSafeRecord(prev, outcome.diffsById));
-        setSavedIntents(outcome.updatedSavedIntents);
+      })();
 
-        const currentActiveId = activeSavedIntentIdRef.current;
-        if (
-          currentActiveId &&
-          !isMatchingRef.current &&
-          isSafeRecordKey(currentActiveId) &&
-          Object.hasOwn(outcome.resultsById, currentActiveId)
-        ) {
-          const fresh = outcome.resultsById[currentActiveId]!;
-          setActiveCriteria(fresh.criteria);
-          setSummaryChips(fresh.summaryChips);
-          setMatchResult({
-            locale: resolvedLocale,
-            criteria: fresh.criteria,
-            summaryChips: fresh.summaryChips,
-            totalCandidatesScanned: fresh.totalCandidatesScanned,
-            count: fresh.count,
-            matches: fresh.matches,
-            freshness: fresh.freshness,
-          });
-        }
-      } finally {
-        if (batchAbortRef.current === controller) {
-          setIsBatchChecking(false);
-        }
-      }
+      return controller;
     },
     [resolvedLocale]
   );
 
   useEffect(() => {
-    if (autoCheckTriggeredRef.current) return;
-    autoCheckTriggeredRef.current = true;
     const sourceIntents =
       initialSavedIntents !== undefined
         ? initialSavedIntents
         : getSavedShoppingIntents();
-    const staleBatch = selectIntentsForBackgroundCheck(sourceIntents, {
-      forceAll: false,
+    return scheduleShoppingIntentAutoCheck({
+      triggeredRef: autoCheckTriggeredRef,
+      sourceIntents,
+      startCheck: (staleBatch, onSettled) =>
+        startBatchCheck(staleBatch, { manual: false, onSettled }),
     });
-    if (staleBatch.length > 0) {
-      void runBatchCheck(staleBatch, { manual: false });
-    }
-  }, [initialSavedIntents, runBatchCheck]);
+  }, [initialSavedIntents, startBatchCheck]);
 
   const examplePresets = useMemo(
     () => [t('intentExample1'), t('intentExample2'), t('intentExample3')],
@@ -851,7 +959,8 @@ export default function ShoppingIntentPanel({
   const executeMatchRequest = useCallback(
     async (
       criteriaToMatch: ShoppingIntentCriteria,
-      controller: AbortController
+      controller: AbortController,
+      savedIntent?: SavedShoppingIntent
     ) => {
       const response = await fetch('/api/v1/rate/watchlist/intent-match', {
         method: 'POST',
@@ -904,6 +1013,29 @@ export default function ShoppingIntentPanel({
       setSummaryChips(json.data.summaryChips);
       setMatchResult(json.data);
       setErrorKind('none');
+
+      if (savedIntent && isSafeRecordKey(savedIntent.id)) {
+        const reconciled = reconcileSavedIntentSingleRefresh({
+          savedIntent,
+          currentSavedIntents: savedIntentsRef.current,
+          payload: json.data,
+        });
+        setSavedIntents(reconciled.updatedSavedIntents);
+        batchResultsByIdRef.current = omitSafeRecordKey(
+          batchResultsByIdRef.current,
+          savedIntent.id
+        );
+        if (reconciled.surviving && reconciled.diff) {
+          const freshDiff = reconciled.diff;
+          setIntentDiffsById((prev) => {
+            const patch: Record<string, ShoppingIntentDiffSummary> = {};
+            setOwnRecordProp(patch, savedIntent.id, freshDiff);
+            return mergeSafeRecord(prev, patch);
+          });
+        } else {
+          setIntentDiffsById((prev) => omitSafeRecordKey(prev, savedIntent.id));
+        }
+      }
     },
     [resolvedLocale]
   );
@@ -919,9 +1051,10 @@ export default function ShoppingIntentPanel({
       abortRef.current?.abort();
       setSavedFeedback(false);
       setCriteriaModifiedFromQuery(!options?.fromSaved);
-      setActiveSavedIntentId(
-        options?.fromSaved ? (options.savedIntent?.id ?? null) : null
-      );
+      const targetSavedIntent = options?.fromSaved
+        ? options.savedIntent
+        : undefined;
+      setActiveSavedIntentId(targetSavedIntent?.id ?? null);
 
       if (!hasActiveShoppingIntentCriteria(nextCriteria)) {
         setActiveCriteria(null);
@@ -942,7 +1075,7 @@ export default function ShoppingIntentPanel({
       setErrorKind('none');
 
       try {
-        await executeMatchRequest(nextCriteria, controller);
+        await executeMatchRequest(nextCriteria, controller, targetSavedIntent);
       } catch (err) {
         if (
           controller.signal.aborted ||
@@ -1149,7 +1282,7 @@ export default function ShoppingIntentPanel({
       forceAll: true,
     });
     if (batch.length > 0) {
-      void runBatchCheck(batch, { manual: true });
+      startBatchCheck(batch, { manual: true });
     }
   };
 

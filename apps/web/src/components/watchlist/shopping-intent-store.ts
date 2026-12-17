@@ -659,7 +659,7 @@ export function selectIntentsForBackgroundCheck(
   });
 
   candidates.sort((a, b) => {
-    if (a.enabledRank !== b.enabledRank) {
+    if (!forceAll && a.enabledRank !== b.enabledRank) {
       return a.enabledRank - b.enabledRank;
     }
     if (a.checkedMs !== b.checkedMs) {

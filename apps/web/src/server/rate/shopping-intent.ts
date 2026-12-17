@@ -3047,6 +3047,11 @@ export interface IntentQuotaCacheStore {
     key: string,
     options?: { readonly ttl?: number; readonly name?: string }
   ): Promise<number>;
+  incrementBy?(
+    key: string,
+    delta: number,
+    options?: { readonly ttl?: number; readonly name?: string }
+  ): Promise<number>;
 }
 
 export interface IntentMatchQuotaCheckResult extends RateLimitCheckResult {
@@ -3131,11 +3136,45 @@ function resolveVercelIntentQuotaStore(): IntentQuotaCacheStore | null {
   }
 }
 
+function extractStoredQuotaCount(existing: unknown): number | null {
+  if (
+    typeof existing === 'number' &&
+    Number.isSafeInteger(existing) &&
+    existing >= 0
+  ) {
+    return existing;
+  }
+  if (isPlainRecord(existing)) {
+    const rawCount = ownProp(existing, 'count');
+    if (
+      typeof rawCount === 'number' &&
+      Number.isSafeInteger(rawCount) &&
+      rawCount >= 0
+    ) {
+      return rawCount;
+    }
+  }
+  return null;
+}
+
+async function peekSharedQuotaCountSafe(
+  store: IntentQuotaCacheStore,
+  key: string
+): Promise<number | null> {
+  if (typeof store.get !== 'function') return null;
+  try {
+    return extractStoredQuotaCount(await store.get(key));
+  } catch {
+    return null;
+  }
+}
+
 async function incrementSharedWindowCounter(
   store: IntentQuotaCacheStore,
   key: string,
   ttlSeconds: number,
-  cost = 1
+  cost = 1,
+  maxLimit = Number.MAX_SAFE_INTEGER
 ): Promise<number | null> {
   const safeCost =
     typeof cost === 'number' &&
@@ -3144,35 +3183,69 @@ async function incrementSharedWindowCounter(
     cost <= MAX_SHOPPING_INTENT_CHECK_BATCH
       ? cost
       : 1;
+  const safeMaxLimit =
+    typeof maxLimit === 'number' &&
+    Number.isSafeInteger(maxLimit) &&
+    maxLimit >= 1
+      ? maxLimit
+      : Number.MAX_SAFE_INTEGER;
+
   try {
-    if (typeof store.increment === 'function') {
-      let latest: number | null = null;
-      for (let step = 0; step < safeCost; step += 1) {
-        const next = await store.increment(key, {
+    return await withPerKeyQuotaLock(key, async () => {
+      if (typeof store.incrementBy === 'function') {
+        const peeked = await peekSharedQuotaCountSafe(store, key);
+        if (peeked !== null && peeked + safeCost > safeMaxLimit) {
+          return peeked + safeCost;
+        }
+        const next = await store.incrementBy(key, safeCost, {
           ttl: ttlSeconds,
           name: 'shopping-intent-match-quota',
         });
         if (
           typeof next !== 'number' ||
           !Number.isSafeInteger(next) ||
-          next < 1
+          next < safeCost
         ) {
           return null;
         }
-        latest = next;
+        return next;
       }
-      return latest;
-    }
-    return await withPerKeyQuotaLock(key, async () => {
+
+      if (typeof store.increment === 'function') {
+        if (safeCost > 1) {
+          const peeked = await peekSharedQuotaCountSafe(store, key);
+          if (peeked !== null && peeked + safeCost > safeMaxLimit) {
+            return peeked + safeCost;
+          }
+        }
+        let latest: number | null = null;
+        for (let step = 0; step < safeCost; step += 1) {
+          const next = await store.increment(key, {
+            ttl: ttlSeconds,
+            name: 'shopping-intent-match-quota',
+          });
+          if (
+            typeof next !== 'number' ||
+            !Number.isSafeInteger(next) ||
+            next < 1
+          ) {
+            return null;
+          }
+          const projectedFinal = next + (safeCost - 1 - step);
+          if (projectedFinal > safeMaxLimit) {
+            return projectedFinal;
+          }
+          latest = next;
+        }
+        return latest;
+      }
+
       const existing = await store.get(key);
-      const prevCount =
-        isPlainRecord(existing) &&
-        typeof ownProp(existing, 'count') === 'number' &&
-        Number.isSafeInteger(ownProp(existing, 'count')) &&
-        (ownProp(existing, 'count') as number) >= 0
-          ? (ownProp(existing, 'count') as number)
-          : 0;
+      const prevCount = extractStoredQuotaCount(existing) ?? 0;
       const nextCount = prevCount + safeCost;
+      if (nextCount > safeMaxLimit) {
+        return nextCount;
+      }
       await store.set(
         key,
         { count: nextCount },
@@ -3283,22 +3356,14 @@ export async function checkIntentMatchDeploymentQuota(
     .slice(0, 24);
   const ttlSeconds = Math.max(5, retryAfterSec + 5);
 
-  const [sharedClientCount, sharedGlobalCount] = await Promise.all([
-    incrementSharedWindowCounter(
-      sharedStore,
-      `client:${windowSlot}:${clientHash}`,
-      ttlSeconds,
-      safeCost
-    ),
-    incrementSharedWindowCounter(
-      sharedStore,
-      `global:${windowSlot}`,
-      ttlSeconds,
-      safeCost
-    ),
-  ]);
-
-  if (sharedClientCount === null || sharedGlobalCount === null) {
+  const sharedClientCount = await incrementSharedWindowCounter(
+    sharedStore,
+    `client:${windowSlot}:${clientHash}`,
+    ttlSeconds,
+    safeCost,
+    INTENT_MATCH_CLIENT_LIMIT_PER_MIN
+  );
+  if (sharedClientCount === null) {
     return {
       allowed: false,
       limit: INTENT_MATCH_CLIENT_LIMIT_PER_MIN,
@@ -3307,7 +3372,6 @@ export async function checkIntentMatchDeploymentQuota(
       quotaStoreUnavailable: true,
     };
   }
-
   if (sharedClientCount > INTENT_MATCH_CLIENT_LIMIT_PER_MIN) {
     return {
       allowed: false,
@@ -3317,6 +3381,22 @@ export async function checkIntentMatchDeploymentQuota(
     };
   }
 
+  const sharedGlobalCount = await incrementSharedWindowCounter(
+    sharedStore,
+    `global:${windowSlot}`,
+    ttlSeconds,
+    safeCost,
+    INTENT_MATCH_DEPLOYMENT_LIMIT_PER_MIN
+  );
+  if (sharedGlobalCount === null) {
+    return {
+      allowed: false,
+      limit: INTENT_MATCH_CLIENT_LIMIT_PER_MIN,
+      remaining: 0,
+      resetSeconds: retryAfterSec,
+      quotaStoreUnavailable: true,
+    };
+  }
   if (sharedGlobalCount > INTENT_MATCH_DEPLOYMENT_LIMIT_PER_MIN) {
     return {
       allowed: false,
