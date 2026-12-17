@@ -28,6 +28,7 @@ import {
   formatPercent,
 } from '@/lib/locale-format';
 import { MAX_VALID_VND_PRICE } from '@/lib/rate-domain-shell';
+import { buildShoppingIntentSummary } from '@/lib/shopping-intent-summary';
 import type {
   SavedShoppingIntent,
   ShoppingIntentCheckPayload,
@@ -986,6 +987,45 @@ export async function promoteShoppingIntentMatchToWatchlist(input: {
   };
 }
 
+export type ShoppingIntentHandoffAction =
+  | {
+      readonly mode: 'criteria';
+      readonly query: string;
+      readonly matchedQuery: string;
+      readonly criteria: ShoppingIntentCriteria;
+      readonly summaryChips: ShoppingIntentSummaryChip[];
+      readonly criteriaModifiedFromQuery: boolean;
+    }
+  | {
+      readonly mode: 'parse';
+      readonly query: string;
+      readonly handoffOverrides: AssistantIntentWatchHandoffParams;
+    };
+
+export function resolveShoppingIntentHandoffAction(
+  handoffIntent: AssistantIntentWatchHandoffParams,
+  locale: 'vi' | 'en' | 'cs'
+): ShoppingIntentHandoffAction {
+  if (
+    handoffIntent.criteria &&
+    hasActiveShoppingIntentCriteria(handoffIntent.criteria)
+  ) {
+    return {
+      mode: 'criteria',
+      query: handoffIntent.query,
+      matchedQuery: normalizeGoalQueryText(handoffIntent.query),
+      criteria: handoffIntent.criteria,
+      summaryChips: buildShoppingIntentSummary(handoffIntent.criteria, locale),
+      criteriaModifiedFromQuery: Boolean(handoffIntent.edited),
+    };
+  }
+  return {
+    mode: 'parse',
+    query: handoffIntent.query,
+    handoffOverrides: handoffIntent,
+  };
+}
+
 export default function ShoppingIntentPanel({
   locale: localeProp,
   initialQuery = '',
@@ -1007,19 +1047,37 @@ export default function ShoppingIntentPanel({
   const t = useTranslations('watchlist');
   const sectionId = useId();
 
+  const initialHandoffAction =
+    !initialCriteria && !initialMatchResult && handoffIntent
+      ? resolveShoppingIntentHandoffAction(handoffIntent, resolvedLocale)
+      : null;
+  const initialHandoffCriteriaAction =
+    initialHandoffAction?.mode === 'criteria' ? initialHandoffAction : null;
+
   const [query, setQuery] = useState<string>(
     initialQuery || handoffIntent?.query || ''
   );
   const [matchedQuery, setMatchedQuery] = useState<string>(() =>
-    normalizeGoalQueryText(initialMatchedQuery ?? initialQuery)
+    normalizeGoalQueryText(
+      initialMatchedQuery ??
+        (initialQuery || initialHandoffCriteriaAction?.matchedQuery || '')
+    )
   );
   const [activeCriteria, setActiveCriteria] =
     useState<ShoppingIntentCriteria | null>(
-      initialCriteria ?? initialMatchResult?.criteria ?? null
+      initialCriteria ??
+        initialMatchResult?.criteria ??
+        initialHandoffCriteriaAction?.criteria ??
+        null
     );
   const [summaryChips, setSummaryChips] = useState<
     readonly ShoppingIntentSummaryChip[]
-  >(initialSummaryChips ?? initialMatchResult?.summaryChips ?? []);
+  >(
+    initialSummaryChips ??
+      initialMatchResult?.summaryChips ??
+      initialHandoffCriteriaAction?.summaryChips ??
+      []
+  );
   const [matchResult, setMatchResult] =
     useState<ShoppingIntentMatchPayload | null>(initialMatchResult);
   const [savedIntents, setSavedIntents] = useState<
@@ -1050,7 +1108,9 @@ export default function ShoppingIntentPanel({
     Boolean(handoffIntent)
   );
   const [criteriaModifiedFromQuery, setCriteriaModifiedFromQuery] =
-    useState<boolean>(false);
+    useState<boolean>(
+      initialHandoffCriteriaAction?.criteriaModifiedFromQuery ?? false
+    );
 
   const abortRef = useRef<AbortController | null>(null);
   const consumedHandoffSigRef = useRef<string | null>(null);
@@ -1338,11 +1398,14 @@ export default function ShoppingIntentPanel({
       options?: {
         readonly fromSaved?: boolean;
         readonly savedIntent?: SavedShoppingIntent;
+        readonly criteriaModified?: boolean;
       }
     ) => {
       abortRef.current?.abort();
       setSavedFeedback(false);
-      setCriteriaModifiedFromQuery(!options?.fromSaved);
+      setCriteriaModifiedFromQuery(
+        options?.criteriaModified ?? !options?.fromSaved
+      );
       const targetSavedIntent = options?.fromSaved
         ? options.savedIntent
         : undefined;
@@ -1361,7 +1424,7 @@ export default function ShoppingIntentPanel({
       const controller = new AbortController();
       abortRef.current = controller;
       setActiveCriteria(nextCriteria);
-      setSummaryChips([]);
+      setSummaryChips(buildShoppingIntentSummary(nextCriteria, resolvedLocale));
       setMatchResult(null);
       setIsMatching(true);
       setErrorKind('none');
@@ -1382,7 +1445,7 @@ export default function ShoppingIntentPanel({
         }
       }
     },
-    [executeMatchRequest]
+    [executeMatchRequest, resolvedLocale]
   );
 
   const runParseAndMatch = useCallback(
@@ -1475,6 +1538,9 @@ export default function ShoppingIntentPanel({
         setActiveCriteria(nextCriteria);
         if (overridden.modified) {
           setCriteriaModifiedFromQuery(true);
+          setSummaryChips(
+            buildShoppingIntentSummary(nextCriteria, resolvedLocale)
+          );
         } else {
           setSummaryChips(parsedJson.data.summaryChips);
         }
@@ -1504,6 +1570,7 @@ export default function ShoppingIntentPanel({
     }
     const sig = JSON.stringify([
       handoffIntent.query,
+      Boolean(handoffIntent.edited),
       handoffIntent.criteria ?? null,
       handoffIntent.maxPriceVnd ?? null,
       handoffIntent.trustedMerchantsOnly ?? null,
@@ -1513,19 +1580,30 @@ export default function ShoppingIntentPanel({
       return;
     }
     consumedHandoffSigRef.current = sig;
-    setQuery(handoffIntent.query);
+    const action = resolveShoppingIntentHandoffAction(
+      handoffIntent,
+      resolvedLocale
+    );
+    setQuery(action.query);
     setHandoffNotice(true);
-    if (
-      handoffIntent.criteria &&
-      hasActiveShoppingIntentCriteria(handoffIntent.criteria)
-    ) {
-      setMatchedQuery(normalizeGoalQueryText(handoffIntent.query));
-      void runMatchForCriteria(handoffIntent.criteria);
+    if (action.mode === 'criteria') {
+      setMatchedQuery(action.matchedQuery);
+      setSummaryChips(action.summaryChips);
+      setCriteriaModifiedFromQuery(action.criteriaModifiedFromQuery);
+      void runMatchForCriteria(action.criteria, {
+        criteriaModified: action.criteriaModifiedFromQuery,
+      });
     } else {
-      void runParseAndMatch(handoffIntent.query, handoffIntent);
+      void runParseAndMatch(action.query, action.handoffOverrides);
     }
     onHandoffConsumed?.();
-  }, [handoffIntent, onHandoffConsumed, runMatchForCriteria, runParseAndMatch]);
+  }, [
+    handoffIntent,
+    onHandoffConsumed,
+    resolvedLocale,
+    runMatchForCriteria,
+    runParseAndMatch,
+  ]);
 
   const handleSubmitForm = (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();

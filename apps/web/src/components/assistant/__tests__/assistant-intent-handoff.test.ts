@@ -14,11 +14,14 @@ import csMessages from '../../../../locales/cs.json';
 import enMessages from '../../../../locales/en.json';
 import viMessages from '../../../../locales/vi.json';
 import { pickClientMessages } from '../../../lib/client-messages';
+import { buildShoppingIntentSummary } from '../../../lib/shopping-intent-summary';
 import type {
   ShoppingIntentCriteria,
   ShoppingIntentSummaryChip,
 } from '../../../lib/shopping-intent-types';
-import ShoppingIntentPanel from '../../watchlist/ShoppingIntentPanel';
+import ShoppingIntentPanel, {
+  resolveShoppingIntentHandoffAction,
+} from '../../watchlist/ShoppingIntentPanel';
 import {
   getSavedShoppingIntents,
   setShoppingIntentAlertsEnabled,
@@ -252,6 +255,7 @@ describe('assistant-intent-handoff pure helpers', () => {
     );
     assert.deepEqual(parsedEdited, {
       query,
+      edited: true,
       criteria: editedCriteria,
     });
 
@@ -780,6 +784,68 @@ describe('AssistantSidebar & ShoppingIntentPanel SSR integration', () => {
       assert.doesNotMatch(html, /[\u2013\u2014]/);
     }
   });
+
+  it('populates summaryChips and marks criteriaModifiedFromQuery on edited=1 full-criteria handoff', () => {
+    const parsed = parseWatchlistIntentHandoffParams(
+      '?intent=Laptop+duoi+25+trieu&edited=1&cat=laptops&maxPrice=20000000&trusted=1'
+    );
+    assert.ok(parsed?.criteria);
+    assert.equal(parsed.edited, true);
+    assert.equal(parsed.criteria.categorySlug, 'laptops');
+    assert.equal(parsed.criteria.maxPriceVnd, 20_000_000);
+    assert.equal(parsed.criteria.trustedMerchantsOnly, true);
+
+    for (const locale of LOCALES) {
+      const expectedChips = buildShoppingIntentSummary(parsed.criteria, locale);
+      assert.ok(expectedChips.some((chip) => chip.kind === 'category'));
+      assert.ok(expectedChips.some((chip) => chip.kind === 'budget'));
+      assert.ok(expectedChips.some((chip) => chip.kind === 'trusted'));
+
+      const action = resolveShoppingIntentHandoffAction(parsed, locale);
+      assert.equal(action.mode, 'criteria');
+      assert.equal(action.criteriaModifiedFromQuery, true);
+      assert.deepEqual(action.summaryChips, expectedChips);
+
+      const uneditedAction = resolveShoppingIntentHandoffAction(
+        {
+          query: parsed.query,
+          edited: false,
+          criteria: parsed.criteria,
+        },
+        locale
+      );
+      assert.equal(uneditedAction.mode, 'criteria');
+      assert.equal(uneditedAction.criteriaModifiedFromQuery, false);
+      assert.deepEqual(uneditedAction.summaryChips, expectedChips);
+
+      const parseOnlyAction = resolveShoppingIntentHandoffAction(
+        { query: parsed.query },
+        locale
+      );
+      assert.equal(parseOnlyAction.mode, 'parse');
+
+      // Initial render of ShoppingIntentPanel with edited=1 handoff shows
+      // criteria bar and all localized summary chips immediately (never empty)
+      const html = renderWithIntl(
+        locale,
+        'watchlist',
+        React.createElement(ShoppingIntentPanel, {
+          locale,
+          handoffIntent: parsed,
+        })
+      );
+      assert.match(html, /data-testid="shopping-intent-handoff-notice"/);
+      assert.match(html, /data-testid="shopping-intent-criteria-bar"/);
+      assert.match(html, /data-testid="shopping-intent-chips"/);
+      for (const chip of expectedChips) {
+        assert.ok(
+          html.includes(chip.label),
+          `Expected chip "${chip.label}" in rendered HTML for locale=${locale}`
+        );
+      }
+      assert.doesNotMatch(html, /[\u2013\u2014]/);
+    }
+  });
 });
 
 describe('i18n parity, budgets, and static safety guards', () => {
@@ -877,5 +943,17 @@ describe('i18n parity, budgets, and static safety guards', () => {
     assert.match(workspaceSrc, /WatchlistIntentUrlWatcher/);
     assert.match(workspaceSrc, /parseWatchlistIntentHandoffParams/);
     assert.match(workspaceSrc, /handoffIntent=\{pendingIntentHandoff\}/);
+
+    const panelSrc = readFileSync(
+      join(watchlistDir, 'ShoppingIntentPanel.tsx'),
+      'utf8'
+    );
+    assert.match(panelSrc, /buildShoppingIntentSummary/);
+    assert.match(panelSrc, /resolveShoppingIntentHandoffAction/);
+    assert.match(panelSrc, /setSummaryChips\(action\.summaryChips\)/);
+    assert.match(
+      panelSrc,
+      /setCriteriaModifiedFromQuery\(action\.criteriaModifiedFromQuery\)/
+    );
   });
 });

@@ -107,6 +107,7 @@ const NON_SHOPPING_GREETINGS: ReadonlySet<string> = new Set([
 
 export interface AssistantIntentWatchHandoffParams {
   readonly query: string;
+  readonly edited?: boolean;
   readonly criteria?: ShoppingIntentCriteria;
   readonly maxPriceVnd?: number;
   readonly trustedMerchantsOnly?: boolean;
@@ -500,6 +501,7 @@ export function parseWatchlistIntentHandoffParams(
     ) {
       return {
         query,
+        edited: true,
         criteria: candidateCriteria,
       };
     }
