@@ -5,8 +5,10 @@ import React, {
   useEffect,
   useId,
   useMemo,
+  useOptimistic,
   useRef,
   useState,
+  useTransition,
 } from 'react';
 import { useLocale, useTranslations } from 'next-intl';
 import ExportMenu from '@/components/elementary/ExportMenu';
@@ -1110,6 +1112,18 @@ export default function JReviewsSection({
   const [loadingMore, setLoadingMore] = useState(false);
   const [loadMoreError, setLoadMoreError] = useState<string | null>(null);
   const [userVotes, setUserVotes] = useState<Record<string, VoteChoice>>({});
+  const [optimisticUserVotes, dispatchOptimisticUserVote] = useOptimistic<
+    Record<string, VoteChoice>,
+    { readonly reviewId: string; readonly choice: VoteChoice | null }
+  >(userVotes, (current, action) => {
+    if (!isSafeRecordKey(action.reviewId)) return current;
+    if (action.choice) {
+      return { ...current, [action.reviewId]: action.choice };
+    }
+    return deleteOwnRecordKey(current, action.reviewId);
+  });
+  const [, startVoteTransition] = useTransition();
+  const inFlightVoteIdsRef = useRef<Set<string>>(new Set());
   const [pendingIds, setPendingIds] = useState<Record<string, boolean>>({});
   // Keep reviews the reader interacted with in this session mounted so
   // reporting/downvoting a borderline card preserves focus restore and undo.
@@ -1894,8 +1908,15 @@ export default function JReviewsSection({
     reviewId: string,
     clickedVote: VoteChoice,
     reportReason?: ReviewReportReason
-  ) {
-    if (getOwnRecordValue(pendingIds, reviewId)) return;
+  ): Promise<void> {
+    if (
+      !isSafeRecordKey(reviewId) ||
+      inFlightVoteIdsRef.current.has(reviewId) ||
+      getOwnRecordValue(pendingIds, reviewId)
+    ) {
+      return;
+    }
+    inFlightVoteIdsRef.current.add(reviewId);
 
     const hasActiveSession =
       typeof document !== 'undefined' && hasSessionCookie(document.cookie);
@@ -1911,6 +1932,8 @@ export default function JReviewsSection({
       guestSimulatedIds: guestSimulatedVotesRef.current,
       hasActiveSession,
     });
+    const optimisticChoice: VoteChoice | null =
+      nextAction === 'clear' ? null : nextAction;
     guestSimulatedVotesRef.current.delete(reviewId);
 
     // Only this review's entry changes: votes on other reviews may be in
@@ -1966,20 +1989,20 @@ export default function JReviewsSection({
       setAuthNotice(notice);
     };
 
-    // Optimistic state update using the canonical SQL/Importer JReviews weight formula
-    if (isSafeRecordKey(reviewId)) {
-      setSessionInteractedIds((prev) =>
-        getOwnRecordValue(prev, reviewId) ? prev : { ...prev, [reviewId]: true }
-      );
-    }
-    setPendingIds((prev) =>
-      isSafeRecordKey(reviewId) ? { ...prev, [reviewId]: true } : prev
+    // Synchronous optimistic commit (< 16ms) paired with React 19 useOptimistic.
+    // Network settlement runs outside startVoteTransition so overlapping votes
+    // on distinct reviews never entangle their rollback lanes (#799, #4213).
+    setSessionInteractedIds((prev) =>
+      getOwnRecordValue(prev, reviewId) ? prev : { ...prev, [reviewId]: true }
     );
+    setPendingIds((prev) => ({ ...prev, [reviewId]: true }));
     updateReviewAcrossLists(reviewId, (r) =>
       applyOptimisticReviewVote(r, displayedPrevVote, nextAction)
     );
-
-    setVoteFor(nextAction === 'clear' ? null : nextAction);
+    setVoteFor(optimisticChoice);
+    startVoteTransition(() => {
+      dispatchOptimisticUserVote({ reviewId, choice: optimisticChoice });
+    });
 
     try {
       const bearerToken = await getBrowserAccessToken();
@@ -2053,6 +2076,7 @@ export default function JReviewsSection({
       console.error('Failed to sync review vote:', err);
       rollBack(t('voteFailedNotice'));
     } finally {
+      inFlightVoteIdsRef.current.delete(reviewId);
       setPendingIds((prev) => deleteOwnRecordKey(prev, reviewId));
     }
   }
@@ -3897,7 +3921,8 @@ export default function JReviewsSection({
               'key' in weightCopy
                 ? t(weightCopy.key, weightCopy.values)
                 : weightCopy.text;
-            const myVote = getOwnRecordValue(userVotes, rev.id) ?? null;
+            const myVote =
+              getOwnRecordValue(optimisticUserVotes, rev.id) ?? null;
             const isPending = Boolean(getOwnRecordValue(pendingIds, rev.id));
             const isZeroWeight =
               !rev.include_in_rating || rev.helpfulness_weight <= 0;
@@ -4492,7 +4517,8 @@ export default function JReviewsSection({
                       variant={myVote === 'up' ? 'success' : 'outline'}
                       size="sm"
                       disabled={isPending}
-                      onClick={() => handleVote(rev.id, 'up')}
+                      aria-busy={isPending || undefined}
+                      onClick={() => void handleVote(rev.id, 'up')}
                       aria-pressed={myVote === 'up'}
                       title={t('upvoteTitle')}
                     >
@@ -4507,7 +4533,8 @@ export default function JReviewsSection({
                       variant={myVote === 'down' ? 'warning' : 'outline'}
                       size="sm"
                       disabled={isPending}
-                      onClick={() => handleVote(rev.id, 'down')}
+                      aria-busy={isPending || undefined}
+                      onClick={() => void handleVote(rev.id, 'down')}
                       aria-pressed={myVote === 'down'}
                       title={t('downvoteTitle')}
                     >
@@ -4529,6 +4556,7 @@ export default function JReviewsSection({
                       }
                       size="sm"
                       disabled={isPending}
+                      aria-busy={isPending || undefined}
                       onClick={() => {
                         if (myVote === 'report') {
                           void handleVote(rev.id, 'report');

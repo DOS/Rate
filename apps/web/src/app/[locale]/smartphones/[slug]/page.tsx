@@ -1,4 +1,9 @@
 import type { Metadata } from 'next';
+import { ViewTransition, type CSSProperties } from 'react';
+import {
+  PRODUCT_MEDIA_VT_SHARE_CLASS,
+  buildProductMediaViewTransitionName,
+} from '@/lib/view-transition';
 import { resolveEntityMetaDescription } from '@/lib/entity-meta-description';
 import { getTranslations, setRequestLocale } from 'next-intl/server';
 import { buildAffiliateOutboundLink } from '@/lib/affiliate-outbound';
@@ -1980,6 +1985,9 @@ export async function ProductDetailView({
       .map((rel) => rel.item.id)
   ).size;
 
+  const heroMediaTransitionName = buildProductMediaViewTransitionName(
+    slug || product.slug
+  );
   const heroGalleryNode = (
     <ProductHeroGallery
       images={heroGalleryImages}
@@ -2230,22 +2238,46 @@ export async function ProductDetailView({
               >
                 <div className="rate-pdv-hero-grid grid min-w-0 grid-cols-1 items-start gap-[10px] md:grid-cols-[minmax(0,340px)_minmax(0,1fr)] md:gap-[20px] xl:grid-cols-[minmax(0,380px)_minmax(0,1fr)]">
                   <div className="min-w-0 text-center">
-                    {placePhotoBridge &&
-                    (placePhotoBridge.cover ||
-                      placePhotoBridge.plan.gallery) ? (
-                      <PlaceGooglePhotos
-                        masterId={storedProduct.id}
-                        alt={displayName}
-                        cover={placePhotoBridge.cover}
-                        mapsUri={placePhotoBridge.mapsUri}
-                        showGallery={placePhotoBridge.plan.gallery}
-                        labels={googleBridgeLabels}
-                      >
-                        {heroGalleryNode}
-                      </PlaceGooglePhotos>
-                    ) : (
-                      heroGalleryNode
-                    )}
+                    {(() => {
+                      const heroMediaContent =
+                        placePhotoBridge &&
+                        (placePhotoBridge.cover ||
+                          placePhotoBridge.plan.gallery) ? (
+                          <PlaceGooglePhotos
+                            masterId={storedProduct.id}
+                            alt={displayName}
+                            cover={placePhotoBridge.cover}
+                            mapsUri={placePhotoBridge.mapsUri}
+                            showGallery={placePhotoBridge.plan.gallery}
+                            labels={googleBridgeLabels}
+                          >
+                            {heroGalleryNode}
+                          </PlaceGooglePhotos>
+                        ) : (
+                          heroGalleryNode
+                        );
+                      if (!heroMediaTransitionName) {
+                        return heroMediaContent;
+                      }
+                      return (
+                        <ViewTransition
+                          name={heroMediaTransitionName}
+                          share={PRODUCT_MEDIA_VT_SHARE_CLASS}
+                          default="none"
+                        >
+                          <div
+                            className="rate-pdv-hero-vt w-full"
+                            style={
+                              {
+                                '--rate-vt-media': heroMediaTransitionName,
+                              } as CSSProperties
+                            }
+                          >
+                            {heroMediaContent}
+                          </div>
+                        </ViewTransition>
+                      );
+                    })()}
                     {heroCredit && (
                       <p className="mt-[8px]! mb-[0px]! text-[13px]! leading-[1.5]! text-fg-secondary!">
                         {t.rich('imageCredit', {
