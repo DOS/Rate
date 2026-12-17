@@ -3,6 +3,8 @@ import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import {
   applyCategorySpecTemplate,
+  implausiblyLowOfferIds,
+  isOfferImplausiblyLowAgainstInStock,
   normalizeOfferId,
   plausibleOffers,
 } from '@repo/shared-data/rules';
@@ -92,7 +94,8 @@ const ARRAY_INDEX_KEY_RE = /^(?:0|[1-9]\d*)$/;
 const LONE_SURROGATE_RE =
   /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
 const EMAIL_PII_RE = /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi;
-const PHONE_PII_RE = /(?<!\d)(?:\+?84|0)(?:[\s.-]*\d){8,10}(?!\d)/g;
+const VN_PHONE_SUBSCRIBER_FIRST_RE = /^[235789]/;
+const THOUSAND_DOT_GROUPS_RE = /\.000\.000$/;
 
 const UNSAFE_OBJECT_KEYS = new Set([
   '__proto__',
@@ -273,15 +276,335 @@ function sanitizePublicText(raw: unknown, maxLen: number): string {
   return sliceUtf16Safe(cleaned, maxLen);
 }
 
+function isAsciiDigitCode(code: number): boolean {
+  return code >= 48 && code <= 57;
+}
+
+function isAsciiAlphaCode(code: number): boolean {
+  return (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
+}
+
+function isPhoneSepCode(code: number): boolean {
+  return code === 32 || code === 46 || code === 45 || code === 160;
+}
+
+function isValidVnPhoneCandidate(
+  digits: string,
+  isCountry84: boolean,
+  hasPlusOrParens: boolean,
+  rawSlice: string
+): boolean {
+  if (isCountry84) {
+    const sub = digits.slice(2);
+    if (sub.startsWith('0')) {
+      const local = sub.slice(1);
+      if (!VN_PHONE_SUBSCRIBER_FIRST_RE.test(local)) return false;
+      return local.startsWith('2')
+        ? local.length >= 9 && local.length <= 10
+        : local.length === 9;
+    }
+    if (!hasPlusOrParens) {
+      if (THOUSAND_DOT_GROUPS_RE.test(rawSlice)) return false;
+      if (!VN_PHONE_SUBSCRIBER_FIRST_RE.test(sub)) return false;
+    } else if (!/^[1-9]/.test(sub)) {
+      return false;
+    }
+    return sub.startsWith('2')
+      ? sub.length >= 9 && sub.length <= 10
+      : sub.length >= 8 && sub.length <= 10;
+  }
+  if (!digits.startsWith('0')) return false;
+  const sub = digits.slice(1);
+  if (!/^[1-9]/.test(sub)) return false;
+  if (sub.startsWith('2')) {
+    return digits.length >= 10 && digits.length <= 11;
+  }
+  if (/^[35789]/.test(sub)) {
+    return digits.length === 10;
+  }
+  return digits.length >= 9 && digits.length <= 11;
+}
+
+function maxTargetPhoneDigits(digits: string, isCountry84: boolean): number {
+  if (isCountry84) {
+    const sub = digits.slice(2);
+    if (sub.startsWith('0')) {
+      return sub.length >= 2 && sub[1] === '2' ? 13 : 12;
+    }
+    return sub.startsWith('2') ? 12 : 11;
+  }
+  if (digits.length >= 2 && digits[1] === '2') return 11;
+  if (digits.length >= 2 && /^[35789]/.test(digits[1]!)) return 10;
+  return 11;
+}
+
+function isPhoneRightBoundary(text: string, endPos: number): boolean {
+  if (endPos >= text.length) return true;
+  return !isAsciiDigitCode(text.charCodeAt(endPos));
+}
+
+function matchVietnamesePhoneAt(text: string, start: number): number {
+  const len = text.length;
+  const firstCode = text.charCodeAt(start);
+  if (start > 0) {
+    const prev = text.charCodeAt(start - 1);
+    if (isAsciiDigitCode(prev)) return -1;
+    // Reject bare "84..." glued to an ASCII identifier (e.g. "sku84912345678"),
+    // while still redacting glued domestic/international prefixes like "sdt0912345678"
+    // or "zalo+84912345678".
+    if (firstCode === 56 && isAsciiAlphaCode(prev)) return -1;
+    if (
+      (prev === 46 || prev === 44) &&
+      start >= 2 &&
+      isAsciiDigitCode(text.charCodeAt(start - 2))
+    ) {
+      return -1;
+    }
+  }
+
+  const maxEnd = Math.min(len, start + 30);
+  let pos = start;
+  let isCountry84 = false;
+  let hasPlusOrParens = false;
+  let digits = '';
+
+  if (firstCode === 40) {
+    // '(' prefix: (+84), (84), (0912), (028), etc.
+    let p = start + 1;
+    if (p < maxEnd && text.charCodeAt(p) === 32) p += 1;
+    let sawPlus = false;
+    if (p < maxEnd && text.charCodeAt(p) === 43) {
+      sawPlus = true;
+      p += 1;
+    }
+    let innerDigits = '';
+    while (p < maxEnd && innerDigits.length <= 4) {
+      const c = text.charCodeAt(p);
+      if (isAsciiDigitCode(c)) {
+        innerDigits += text[p]!;
+        p += 1;
+      } else {
+        break;
+      }
+    }
+    if (p < maxEnd && text.charCodeAt(p) === 32) p += 1;
+    if (p >= maxEnd || text.charCodeAt(p) !== 41) return -1;
+    if (innerDigits === '84') {
+      isCountry84 = true;
+      hasPlusOrParens = true;
+      digits = '84';
+      pos = p + 1;
+    } else if (
+      !sawPlus &&
+      innerDigits.startsWith('0') &&
+      innerDigits.length >= 2 &&
+      innerDigits.length <= 4
+    ) {
+      hasPlusOrParens = true;
+      digits = innerDigits;
+      pos = p + 1;
+    } else {
+      return -1;
+    }
+  } else if (firstCode === 43) {
+    // '+84'
+    if (
+      start + 2 >= maxEnd ||
+      text.charCodeAt(start + 1) !== 56 ||
+      text.charCodeAt(start + 2) !== 52
+    ) {
+      return -1;
+    }
+    isCountry84 = true;
+    hasPlusOrParens = true;
+    digits = '84';
+    pos = start + 3;
+  } else if (
+    firstCode === 56 &&
+    start + 1 < maxEnd &&
+    text.charCodeAt(start + 1) === 52
+  ) {
+    // Bare '84'
+    isCountry84 = true;
+    digits = '84';
+    pos = start + 2;
+  } else if (firstCode === 48) {
+    // Domestic '0'
+    digits = '0';
+    pos = start + 1;
+    if (pos < maxEnd) {
+      const nextCode = text.charCodeAt(pos);
+      if (nextCode === 44) return -1; // decimal comma (0,5)
+      if (nextCode === 46) {
+        // Allow dotted phone numbers like 0.912.345.678 (2-3 digits then '.')
+        // while rejecting decimals like "0.5 0912 345 678" or "0.95 0912...".
+        let dEnd = pos + 1;
+        while (dEnd < maxEnd && isAsciiDigitCode(text.charCodeAt(dEnd))) {
+          dEnd += 1;
+        }
+        const runLen = dEnd - (pos + 1);
+        if (
+          runLen < 2 ||
+          runLen > 3 ||
+          dEnd >= maxEnd ||
+          text.charCodeAt(dEnd) !== 46
+        ) {
+          return -1;
+        }
+      }
+    }
+  } else {
+    return -1;
+  }
+
+  let bestEnd = -1;
+  while (pos < maxEnd) {
+    const cap = maxTargetPhoneDigits(digits, isCountry84);
+    if (digits.length >= cap) {
+      break;
+    }
+
+    // Read 0..3 phone separators between digit groups.
+    let sepPos = pos;
+    let sepCount = 0;
+    let sawSpace = false;
+    let sawHyphen = false;
+    while (
+      sepPos < maxEnd &&
+      sepCount < 3 &&
+      isPhoneSepCode(text.charCodeAt(sepPos))
+    ) {
+      const c = text.charCodeAt(sepPos);
+      if (c === 32 || c === 160) sawSpace = true;
+      if (c === 45) sawHyphen = true;
+      sepPos += 1;
+      sepCount += 1;
+    }
+    if (bestEnd !== -1 && sawSpace && sawHyphen) {
+      // Do not cross " - " after an already-valid phone number.
+      break;
+    }
+    if (sepPos >= maxEnd) break;
+
+    const nextCode = text.charCodeAt(sepPos);
+    if (nextCode === 40) {
+      // Optional parenthesized trunk/area/operator group near the start
+      // (e.g. "+84 (912)", "(+84) (0) 912", "0 (912)"). Never consume a
+      // trailing parenthesized annotation after a valid phone.
+      if (bestEnd !== -1 || digits.length >= 6) break;
+      let p = sepPos + 1;
+      if (p < maxEnd && text.charCodeAt(p) === 32) p += 1;
+      let groupDigits = '';
+      while (p < maxEnd && groupDigits.length <= 4) {
+        const c = text.charCodeAt(p);
+        if (isAsciiDigitCode(c)) {
+          groupDigits += text[p]!;
+          p += 1;
+        } else {
+          break;
+        }
+      }
+      if (p < maxEnd && text.charCodeAt(p) === 32) p += 1;
+      if (
+        groupDigits.length === 0 ||
+        groupDigits.length > 4 ||
+        p >= maxEnd ||
+        text.charCodeAt(p) !== 41
+      ) {
+        break;
+      }
+      digits += groupDigits;
+      hasPlusOrParens = true;
+      pos = p + 1;
+      if (
+        isPhoneRightBoundary(text, pos) &&
+        isValidVnPhoneCandidate(
+          digits,
+          isCountry84,
+          hasPlusOrParens,
+          text.slice(start, pos)
+        )
+      ) {
+        bestEnd = pos;
+      }
+      continue;
+    }
+
+    if (!isAsciiDigitCode(nextCode)) {
+      break;
+    }
+
+    // Consume the entire contiguous digit run so we never split a longer
+    // contiguous integer (e.g. a 12-digit order ID).
+    let dEnd = sepPos;
+    while (dEnd < maxEnd && isAsciiDigitCode(text.charCodeAt(dEnd))) {
+      dEnd += 1;
+    }
+    const runDigits = text.slice(sepPos, dEnd);
+    const nextTotal = digits.length + runDigits.length;
+    const nextCap = maxTargetPhoneDigits(digits + runDigits, isCountry84);
+    if (nextTotal > nextCap) {
+      break;
+    }
+    // Avoid extending an already-valid phone across whitespace into a trailing
+    // slash fraction like "24/7".
+    if (bestEnd !== -1 && dEnd < len && text.charCodeAt(dEnd) === 47) {
+      break;
+    }
+
+    digits += runDigits;
+    pos = dEnd;
+    if (
+      isPhoneRightBoundary(text, pos) &&
+      isValidVnPhoneCandidate(
+        digits,
+        isCountry84,
+        hasPlusOrParens,
+        text.slice(start, pos)
+      )
+    ) {
+      bestEnd = pos;
+    }
+  }
+
+  return bestEnd;
+}
+
+function redactPhonePii(text: string): string {
+  const len = text.length;
+  let out = '';
+  let cursor = 0;
+  let i = 0;
+  while (i < len) {
+    const code = text.charCodeAt(i);
+    if (
+      code === 48 ||
+      code === 43 ||
+      code === 40 ||
+      (code === 56 && i + 1 < len && text.charCodeAt(i + 1) === 52)
+    ) {
+      const endPos = matchVietnamesePhoneAt(text, i);
+      if (endPos > i) {
+        out += text.slice(cursor, i);
+        out += '[redacted]';
+        cursor = endPos;
+        i = endPos;
+        continue;
+      }
+    }
+    i += 1;
+  }
+  if (cursor === 0) return text;
+  return out + text.slice(cursor);
+}
+
 export function sanitizeReviewHighlightText(
   raw: unknown,
   maxLen = 320
 ): string {
   const base = sanitizePublicText(raw, maxLen * 2);
   if (!base) return '';
-  const redacted = base
-    .replace(EMAIL_PII_RE, '[redacted]')
-    .replace(PHONE_PII_RE, '[redacted]')
+  const redacted = redactPhonePii(base.replace(EMAIL_PII_RE, '[redacted]'))
     .replace(/\s+/g, ' ')
     .trim();
   if (redacted.length <= maxLen) return redacted;
@@ -992,6 +1315,7 @@ function partitionMerchantOffers(offers: readonly MerchantOffer[]): {
   excludedUnavailableCount: number;
   excludedBaitCount: number;
   baitOfferIds: Set<string>;
+  inStockBaitIds: Set<string>;
 } {
   const dense = denseArrayElements<unknown>(offers);
   const safeOffers: MerchantOffer[] = [];
@@ -1043,6 +1367,13 @@ function partitionMerchantOffers(offers: readonly MerchantOffer[]): {
     if (norm) target.add(norm);
   };
 
+  let inStockBaitIds: Set<string>;
+  try {
+    inStockBaitIds = implausiblyLowOfferIds(inStockOffers);
+  } catch {
+    inStockBaitIds = new Set<string>();
+  }
+
   for (let i = 0; i < inStockOffers.length; i += 1) {
     const off = inStockOffers[i]!;
     if (!plausibleSet.has(off)) {
@@ -1054,6 +1385,36 @@ function partitionMerchantOffers(offers: readonly MerchantOffer[]): {
     const merchant = safeGetOwn(off, 'merchant');
     if (safeBoolean(safeGetOwn(merchant, 'bait_price_warning'))) {
       registerOfferId(baitOfferIds, safeStringOrEmpty(safeGetOwn(off, 'id')));
+      continue;
+    }
+    if (inStockOffers.length > 0) {
+      let isImplausiblyLow = false;
+      try {
+        isImplausiblyLow = isOfferImplausiblyLowAgainstInStock(
+          off,
+          inStockOffers,
+          inStockBaitIds
+        );
+      } catch {
+        isImplausiblyLow = false;
+      }
+      if (isImplausiblyLow) {
+        registerOfferId(baitOfferIds, safeStringOrEmpty(safeGetOwn(off, 'id')));
+      }
+    }
+  }
+  if (inStockOffers.length === 0 && safeOffers.length > 0) {
+    let plausibleAllSet: Set<MerchantOffer>;
+    try {
+      plausibleAllSet = new Set(plausibleOffers(safeOffers));
+    } catch {
+      plausibleAllSet = new Set<MerchantOffer>();
+    }
+    for (let i = 0; i < safeOffers.length; i += 1) {
+      const off = safeOffers[i]!;
+      if (!plausibleAllSet.has(off)) {
+        registerOfferId(baitOfferIds, safeStringOrEmpty(safeGetOwn(off, 'id')));
+      }
     }
   }
 
@@ -1070,6 +1431,7 @@ function partitionMerchantOffers(offers: readonly MerchantOffer[]): {
       inStockOffers.length - plausibleInStockOffers.length
     ),
     baitOfferIds,
+    inStockBaitIds,
   };
 }
 
@@ -1578,19 +1940,39 @@ export async function queryMasterProductPriceHistoryWindow(
       ? await getMasterProductOffers(cleanMasterId)
       : [];
 
-  const { safeOffers, inStockOffers, plausibleInStockOffers, baitOfferIds } =
-    partitionMerchantOffers(rawOffers);
+  const {
+    safeOffers,
+    inStockOffers,
+    plausibleInStockOffers,
+    baitOfferIds,
+    inStockBaitIds,
+  } = partitionMerchantOffers(rawOffers);
 
   const nonBaitOffers =
     inStockOffers.length > 0
       ? safeOffers.filter((off) => {
           const id = safeStringOrEmpty(safeGetOwn(off, 'id'));
           const normId = id ? normalizeOfferId(id) : '';
+          if (baitOfferIds.has(id) || (normId && baitOfferIds.has(normId))) {
+            return false;
+          }
+          try {
+            return !isOfferImplausiblyLowAgainstInStock(
+              off,
+              inStockOffers,
+              inStockBaitIds
+            );
+          } catch {
+            return false;
+          }
+        })
+      : plausibleOffers(safeOffers).filter((off) => {
+          const id = safeStringOrEmpty(safeGetOwn(off, 'id'));
+          const normId = id ? normalizeOfferId(id) : '';
           return (
             !baitOfferIds.has(id) && (!normId || !baitOfferIds.has(normId))
           );
-        })
-      : plausibleOffers(safeOffers);
+        });
 
   if (nonBaitOffers.length === 0) {
     return EMPTY_PRICE_HISTORY_WINDOW_SUMMARY;
@@ -2463,26 +2845,43 @@ function resolveReviewFiveStarRating(
 
 function isExplicitlyVerifiedReview(review: Record<string, unknown>): boolean {
   if (safeGetOwn(review, 'reviewer_type') === 'expert') return true;
+  const topVerifiedBuyer = safeGetOwn(review, 'is_verified_buyer');
+  if (topVerifiedBuyer === false) return false;
   const topVerifiedPurchase = safeGetOwn(review, 'verified_purchase');
-  if (topVerifiedPurchase === true) return true;
+  if (topVerifiedPurchase === false) return false;
   const signals = safeGetOwn(review, 'signals');
   if (isPlainRecord(signals)) {
     if (
-      safeBoolean(safeGetOwn(signals, 'verified_purchase')) ||
-      safeBoolean(safeGetOwn(signals, 'is_verified')) ||
-      safeBoolean(safeGetOwn(signals, 'order_verified'))
-    ) {
-      return true;
-    }
-    if (
       safeGetOwn(signals, 'verified_purchase') === false ||
       safeGetOwn(signals, 'is_verified') === false ||
-      safeGetOwn(signals, 'order_verified') === false
+      safeGetOwn(signals, 'order_verified') === false ||
+      safeGetOwn(signals, 'is_verified_buyer') === false
     ) {
       return false;
     }
   }
-  if (topVerifiedPurchase === false) return false;
+  const reviewOrigin =
+    safeGetOwn(review, 'origin') ?? safeGetOwn(review, 'review_origin');
+  // Legacy community reviews inherited the DB `is_verified_buyer = true`
+  // default without an actual purchase (see importer review-values.ts), so
+  // only treat `is_verified_buyer === true` as marketplace proof when the
+  // review is not a community submission.
+  if (
+    topVerifiedPurchase === true ||
+    (topVerifiedBuyer === true && reviewOrigin !== 'community')
+  ) {
+    return true;
+  }
+  if (isPlainRecord(signals)) {
+    if (
+      safeBoolean(safeGetOwn(signals, 'verified_purchase')) ||
+      safeBoolean(safeGetOwn(signals, 'is_verified')) ||
+      safeBoolean(safeGetOwn(signals, 'order_verified')) ||
+      safeBoolean(safeGetOwn(signals, 'is_verified_buyer'))
+    ) {
+      return true;
+    }
+  }
   return safeGetOwn(review, 'verdict') === 'authentic';
 }
 
@@ -2534,7 +2933,7 @@ export function selectVerifiedReviewHighlights(
     1,
     Math.min(MAX_MCP_HIGHLIGHT_ITEMS, Math.floor(options.limit || 5))
   );
-  const reviewAnchorUrl = `${options.citationUrl}#reviews`;
+  const reviewAnchorUrl = `${options.citationUrl}#jreviews-section`;
   const rawList = denseArrayElements<unknown>(rawReviewsInput, 50_000);
   const candidates: CandidateReviewHighlight[] = [];
   let latestReviewIso: string | null = null;
@@ -2771,13 +3170,13 @@ const VALID_HIGHLIGHT_FLAG_CATEGORIES = new Set<ReviewFlagCategory>([
 ]);
 
 const HIGHLIGHT_LISTING_ANALYZED_REVIEW_SELECT =
-  'id, rating_star, rating_exact, comment, variation, created_at, edited_at, origin, reviewer_type, upvotes, downvotes, report_count, helpfulness_weight, verdict, products!inner(cluster_id), review_flags!inner(verdict, fake_probability, flag_category, include_in_rating, signals), review_points(kind, criterion_key, body, method)';
+  'id, rating_star, rating_exact, comment, variation, created_at, edited_at, origin, reviewer_type, is_verified_buyer, upvotes, downvotes, report_count, helpfulness_weight, verdict, products!inner(cluster_id), review_flags!inner(verdict, fake_probability, flag_category, include_in_rating, signals), review_points(kind, criterion_key, body, method)';
 const HIGHLIGHT_LISTING_EXPERT_REVIEW_SELECT =
-  'id, rating_star, rating_exact, comment, variation, created_at, edited_at, origin, reviewer_type, upvotes, downvotes, report_count, helpfulness_weight, verdict, products!inner(cluster_id), review_flags(verdict, fake_probability, flag_category, include_in_rating, signals), review_points(kind, criterion_key, body, method)';
+  'id, rating_star, rating_exact, comment, variation, created_at, edited_at, origin, reviewer_type, is_verified_buyer, upvotes, downvotes, report_count, helpfulness_weight, verdict, products!inner(cluster_id), review_flags(verdict, fake_probability, flag_category, include_in_rating, signals), review_points(kind, criterion_key, body, method)';
 const HIGHLIGHT_ITEM_DIRECT_ANALYZED_REVIEW_SELECT =
-  'id, rating_star, rating_exact, comment, variation, created_at, edited_at, origin, reviewer_type, upvotes, downvotes, report_count, helpfulness_weight, verdict, review_flags!inner(verdict, fake_probability, flag_category, include_in_rating, signals), review_points(kind, criterion_key, body, method)';
+  'id, rating_star, rating_exact, comment, variation, created_at, edited_at, origin, reviewer_type, is_verified_buyer, upvotes, downvotes, report_count, helpfulness_weight, verdict, review_flags!inner(verdict, fake_probability, flag_category, include_in_rating, signals), review_points(kind, criterion_key, body, method)';
 const HIGHLIGHT_ITEM_DIRECT_EXPERT_REVIEW_SELECT =
-  'id, rating_star, rating_exact, comment, variation, created_at, edited_at, origin, reviewer_type, upvotes, downvotes, report_count, helpfulness_weight, verdict, review_flags(verdict, fake_probability, flag_category, include_in_rating, signals), review_points(kind, criterion_key, body, method)';
+  'id, rating_star, rating_exact, comment, variation, created_at, edited_at, origin, reviewer_type, is_verified_buyer, upvotes, downvotes, report_count, helpfulness_weight, verdict, review_flags(verdict, fake_probability, flag_category, include_in_rating, signals), review_points(kind, criterion_key, body, method)';
 
 const EMPTY_REVIEW_HIGHLIGHTS_RESULT: SelectVerifiedReviewHighlightsResult =
   Object.freeze({
@@ -2952,6 +3351,9 @@ function mapRawHighlightReviewRowToItem(
     rawOrigin === 'community' || rawOrigin === 'crawl' ? rawOrigin : null;
   const reviewerType: 'expert' | 'user' =
     safeGetOwn(rawRow, 'reviewer_type') === 'expert' ? 'expert' : 'user';
+  const rawIsVerifiedBuyer = safeGetOwn(rawRow, 'is_verified_buyer');
+  const isVerifiedBuyer: boolean | undefined =
+    typeof rawIsVerifiedBuyer === 'boolean' ? rawIsVerifiedBuyer : undefined;
   const rawComment = safeGetOwn(rawRow, 'comment');
   const comment = typeof rawComment === 'string' ? rawComment : '';
   const rawVariation = safeGetOwn(rawRow, 'variation');
@@ -2976,6 +3378,9 @@ function mapRawHighlightReviewRowToItem(
     seller_reply_at: null,
     origin,
     reviewer_type: reviewerType,
+    ...(isVerifiedBuyer !== undefined
+      ? { is_verified_buyer: isVerifiedBuyer }
+      : {}),
     upvotes,
     downvotes,
     report_count: reports,
@@ -3331,7 +3736,7 @@ function materializeReviewHighlightsSnapshot(
     1,
     Math.min(MAX_MCP_HIGHLIGHT_ITEMS, Math.floor(options.limit || 5))
   );
-  const reviewAnchorUrl = `${options.citationUrl}#reviews`;
+  const reviewAnchorUrl = `${options.citationUrl}#jreviews-section`;
   const rawItems = denseArrayElements<unknown>(
     rawHighlights,
     MAX_MCP_HIGHLIGHT_ITEMS
@@ -3456,7 +3861,7 @@ export async function executeGetItemReviewHighlights(
 
   const productHref = getMasterProductHref(product);
   const productCitationUrl = buildCanonicalRateUrl(productHref);
-  const reviewsCitationUrl = `${productCitationUrl}#reviews`;
+  const reviewsCitationUrl = `${productCitationUrl}#jreviews-section`;
 
   const readPoints = readers.getCachedMasterProductPoints;
   const readHighlights = readers.getMasterProductReviewHighlights;

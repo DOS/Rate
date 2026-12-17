@@ -1135,6 +1135,41 @@ function resolveCitationWatchedSlug(
   return null;
 }
 
+function matchesRequestedVariantResponse(
+  safeVariantKey: string,
+  data: Record<string, unknown>,
+  product: Record<string, unknown>,
+  apiProductSlug: string | null
+): boolean {
+  if (!safeVariantKey) return true;
+  if (Object.hasOwn(data, 'selected_variant')) {
+    const rawSelectedVariant = readSafeOwnProp(data, 'selected_variant');
+    if (typeof rawSelectedVariant !== 'string') return false;
+    const normalized = rawSelectedVariant.trim().toLowerCase();
+    return (
+      SAFE_CITED_VARIANT_KEY_RE.test(normalized) &&
+      normalized === safeVariantKey
+    );
+  }
+  if (Object.hasOwn(product, 'variant_key')) {
+    const rawProductVariantKey = readSafeOwnProp(product, 'variant_key');
+    if (typeof rawProductVariantKey !== 'string') return false;
+    const normalized = rawProductVariantKey.trim().toLowerCase();
+    return (
+      SAFE_CITED_VARIANT_KEY_RE.test(normalized) &&
+      normalized === safeVariantKey
+    );
+  }
+  if (
+    apiProductSlug &&
+    (apiProductSlug === safeVariantKey ||
+      apiProductSlug.endsWith(`-${safeVariantKey}`))
+  ) {
+    return true;
+  }
+  return false;
+}
+
 export async function toggleAssistantCitedWatchlistItem(
   item: AssistantCitedCatalogItem,
   options?: ToggleAssistantWatchlistOptions
@@ -1214,6 +1249,7 @@ export async function toggleAssistantCitedWatchlistItem(
   let expertScoreOrigin:
     'external_expert' | 'automated_benchmark' | 'mixed' | undefined;
   let basePrice = 0;
+  let verifiedRequestedVariant = !safeVariantKey;
 
   if (typeof fetchFn === 'function') {
     const variantQuery = safeVariantKey
@@ -1249,7 +1285,7 @@ export async function toggleAssistantCitedWatchlistItem(
         const product = isPlainRecord(data)
           ? readSafeOwnProp(data, 'product')
           : null;
-        if (isPlainRecord(product)) {
+        if (isPlainRecord(data) && isPlainRecord(product)) {
           const entityType = readSafeOwnProp(product, 'entity_type');
           if (isNonRetailCategoryOrEntity(rawCat, entityType)) {
             return { watched: false };
@@ -1257,6 +1293,18 @@ export async function toggleAssistantCitedWatchlistItem(
           const apiProductSlug = sanitizeWatchlistSlug(
             readSafeOwnProp(product, 'slug')
           );
+          if (
+            safeVariantKey &&
+            !matchesRequestedVariantResponse(
+              safeVariantKey,
+              data,
+              product,
+              apiProductSlug
+            )
+          ) {
+            return { watched: false };
+          }
+          verifiedRequestedVariant = true;
           if (apiProductSlug) {
             resolvedSlug = apiProductSlug;
           }
@@ -1364,6 +1412,10 @@ export async function toggleAssistantCitedWatchlistItem(
     }
   }
 
+  if (!verifiedRequestedVariant) {
+    return { watched: false };
+  }
+
   try {
     const latestList = getWatchlist();
     if (
@@ -1372,8 +1424,7 @@ export async function toggleAssistantCitedWatchlistItem(
         (entry) => readSafeOwnProp(entry, 'slug') === resolvedSlug
       )
     ) {
-      removeWatchlistItem(resolvedSlug);
-      return { watched: false, resolvedSlug };
+      return { watched: true, resolvedSlug };
     }
   } catch {
     return { watched: false };

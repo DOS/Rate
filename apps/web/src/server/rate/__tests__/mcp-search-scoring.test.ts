@@ -4213,4 +4213,352 @@ describe('MCP soft spec-token search recall and variant conflict-guard scoring (
     assert.equal(items[0]!.slug, 'apple-macbook-pro-16-m4-max-1tb@ram-64gb');
     assert.equal(items[0]!.verified_min_price_vnd, 94_990_000);
   });
+
+  test('normalizes RAM/storage shorthand pairs before cellular/Wi-Fi-6 detection and preserves incomplete series prefix recall (DOS/Rate#4220)', () => {
+    const observedIso = new Date().toISOString();
+
+    // 1. RAM/storage shorthand pairs normalized BEFORE cellular & Wi-Fi 6 detection:
+    const padWifi4g128 = parseMcpSearchSpecQualifiers(
+      'Redmi Pad 2 WiFi 4G/128GB',
+      'tablets'
+    );
+    assert.equal(padWifi4g128.ramGb, 4);
+    assert.equal(padWifi4g128.storageGb, 128);
+    assert.equal(padWifi4g128.connectivity, 'wifi_only');
+
+    const padParen4g128g = parseMcpSearchSpecQualifiers(
+      'Redmi Pad 2 (4G/128G)',
+      'tablets'
+    );
+    assert.equal(padParen4g128g.ramGb, 4);
+    assert.equal(padParen4g128g.storageGb, 128);
+    assert.equal(padParen4g128g.connectivity, 'neutral');
+
+    const padCellular4gAndRam = parseMcpSearchSpecQualifiers(
+      'Xiaomi Redmi Pad 2 4G 4G/128GB',
+      'tablets'
+    );
+    assert.equal(padCellular4gAndRam.ramGb, 4);
+    assert.equal(padCellular4gAndRam.storageGb, 128);
+    assert.equal(padCellular4gAndRam.connectivity, '4g_only');
+
+    const padWifi6Plus128 = parseMcpSearchSpecQualifiers(
+      'Xiaomi Redmi Pad 2 WiFi 6+128GB',
+      'tablets'
+    );
+    assert.equal(padWifi6Plus128.ramGb, 6);
+    assert.equal(padWifi6Plus128.storageGb, 128);
+    assert.equal(padWifi6Plus128.connectivity, 'wifi_only');
+
+    const padWifiSpaced6Plus128 = parseMcpSearchSpecQualifiers(
+      'Redmi Pad 2 Wi-Fi 6 + 128GB',
+      'tablets'
+    );
+    assert.equal(padWifiSpaced6Plus128.ramGb, 6);
+    assert.equal(padWifiSpaced6Plus128.storageGb, 128);
+    assert.equal(padWifiSpaced6Plus128.connectivity, 'wifi_only');
+
+    const padWifiRam4g = parseMcpSearchSpecQualifiers(
+      'Redmi Pad 2 WiFi RAM 4G 128GB',
+      'tablets'
+    );
+    assert.equal(padWifiRam4g.ramGb, 4);
+    assert.equal(padWifiRam4g.storageGb, 128);
+    assert.equal(padWifiRam4g.connectivity, 'wifi_only');
+
+    // True cellular 4G followed by "RAM 8GB" or hyphenated slug must stay `4g_only`.
+    const note4gRam8 = parseMcpSearchSpecQualifiers(
+      'Redmi Note 15 Pro 4G RAM 8GB 256GB',
+      'smartphones'
+    );
+    assert.equal(note4gRam8.connectivity, '4g_only');
+    assert.equal(note4gRam8.ramGb, 8);
+    assert.equal(note4gRam8.storageGb, 256);
+
+    const hyphenSlug4g = parseMcpSearchSpecQualifiers(
+      'xiaomi-redmi-note-15-pro-4g-128gb',
+      'smartphones'
+    );
+    assert.equal(hyphenSlug4g.connectivity, '4g_only');
+    assert.equal(hyphenSlug4g.ramGb, null);
+    assert.equal(hyphenSlug4g.storageGb, 128);
+
+    // Offer scoping & candidate ranking agree with Wave 8 normalizer on Redmi Pad 2 variants.
+    const redmiPad2WifiMaster = makeMasterProduct({
+      id: 'tab-redmi-pad-2-wifi',
+      slug: 'xiaomi-redmi-pad-2-wifi-128gb',
+      name: 'Xiaomi Redmi Pad 2 WiFi 128GB',
+      brand: 'Xiaomi',
+      model: 'Redmi Pad 2 WiFi',
+      category_id: 'tablets',
+      storage_gb: 128,
+      min_price: 4_390_000,
+      max_price: 5_290_000,
+    });
+    const redmiPad2WifiOffers: MerchantOffer[] = [
+      makeActiveOffer({
+        id: 'off-pad2-wifi-4g-128',
+        masterId: redmiPad2WifiMaster.id,
+        title: 'Xiaomi Redmi Pad 2 WiFi 4G/128GB Chính hãng',
+        priceCurrent: 4_390_000,
+        observedIso,
+      }),
+      makeActiveOffer({
+        id: 'off-pad2-wifi-6-128',
+        masterId: redmiPad2WifiMaster.id,
+        title: 'Xiaomi Redmi Pad 2 Wi-Fi 6+128GB Chính hãng',
+        priceCurrent: 5_290_000,
+        merchantId: 'fptshop.com.vn',
+        observedIso,
+      }),
+    ];
+
+    const rankedPad2Wifi4 = filterAndRankMcpSearchCandidates({
+      query: 'Redmi Pad 2 WiFi 4G/128GB',
+      category: 'tablets',
+      candidates: [redmiPad2WifiMaster],
+      offersList: [redmiPad2WifiOffers],
+    });
+    assert.equal(rankedPad2Wifi4.length, 1);
+    assert.deepEqual(
+      rankedPad2Wifi4[0]!.offers.map((o) => o.id),
+      ['off-pad2-wifi-4g-128']
+    );
+
+    const rankedPad2Wifi6 = filterAndRankMcpSearchCandidates({
+      query: 'Redmi Pad 2 WiFi 6+128GB',
+      category: 'tablets',
+      candidates: [redmiPad2WifiMaster],
+      offersList: [redmiPad2WifiOffers],
+    });
+    assert.equal(rankedPad2Wifi6.length, 1);
+    assert.deepEqual(
+      rankedPad2Wifi6[0]!.offers.map((o) => o.id),
+      ['off-pad2-wifi-6-128']
+    );
+
+    // 2. Incomplete series/model prefix queries ("Samsung Galaxy S", "Galaxy A", "Galaxy Tab S")
+    //    match in BOTH filtering passes while fully specified models retain strict token equality.
+    const galaxyS25 = makeMasterProduct({
+      id: 'sp-galaxy-s25',
+      slug: 'samsung-galaxy-s25-256gb',
+      name: 'Samsung Galaxy S25 256GB',
+      brand: 'Samsung',
+      model: 'Galaxy S25',
+      category_id: 'smartphones',
+      storage_gb: 256,
+      min_price: 21_990_000,
+      max_price: 21_990_000,
+    });
+    const galaxyS25Ultra = makeMasterProduct({
+      id: 'sp-galaxy-s25-ultra',
+      slug: 'samsung-galaxy-s25-ultra-256gb',
+      name: 'Samsung Galaxy S25 Ultra 256GB',
+      brand: 'Samsung',
+      model: 'Galaxy S25 Ultra',
+      category_id: 'smartphones',
+      storage_gb: 256,
+      min_price: 31_990_000,
+      max_price: 31_990_000,
+    });
+    const galaxyA56 = makeMasterProduct({
+      id: 'sp-galaxy-a56',
+      slug: 'samsung-galaxy-a56-5g-256gb',
+      name: 'Samsung Galaxy A56 5G 256GB',
+      brand: 'Samsung',
+      model: 'Galaxy A56 5G',
+      category_id: 'smartphones',
+      storage_gb: 256,
+      min_price: 9_990_000,
+      max_price: 9_990_000,
+    });
+    const galaxyS250 = makeMasterProduct({
+      id: 'sp-galaxy-s250',
+      slug: 'samsung-galaxy-s250-256gb',
+      name: 'Samsung Galaxy S250 256GB',
+      brand: 'Samsung',
+      model: 'Galaxy S250',
+      category_id: 'smartphones',
+      storage_gb: 256,
+      min_price: 15_990_000,
+      max_price: 15_990_000,
+    });
+    const phoneCandidates = [galaxyS25, galaxyS25Ultra, galaxyA56, galaxyS250];
+    const phoneOffers = phoneCandidates.map((p) => [
+      makeActiveOffer({
+        id: `off-${p.id}`,
+        masterId: p.id,
+        title: p.name,
+        priceCurrent: p.min_price ?? 10_000_000,
+        observedIso,
+      }),
+    ]);
+
+    const parsedGalaxyS = parseMcpSearchSpecQualifiers(
+      'Samsung Galaxy S',
+      'smartphones'
+    );
+    assert.equal(
+      hasDefinitiveProductLevelConflict(parsedGalaxyS, galaxyS25),
+      false
+    );
+    assert.equal(
+      hasDefinitiveProductLevelConflict(parsedGalaxyS, galaxyS25Ultra),
+      false
+    );
+    assert.equal(
+      hasDefinitiveProductLevelConflict(parsedGalaxyS, galaxyA56),
+      true,
+      '"s" prefix must never false-match "samsung" on Galaxy A56'
+    );
+
+    const rankedGalaxyS = filterAndRankMcpSearchCandidates({
+      query: 'Samsung Galaxy S',
+      category: 'smartphones',
+      candidates: phoneCandidates,
+      offersList: phoneOffers,
+    });
+    const rankedGalaxySSlugs = rankedGalaxyS.map((r) => r.product.slug);
+    assert.ok(rankedGalaxySSlugs.includes(galaxyS25.slug));
+    assert.ok(rankedGalaxySSlugs.includes(galaxyS25Ultra.slug));
+    assert.equal(rankedGalaxySSlugs.includes(galaxyA56.slug), false);
+
+    const parsedGalaxyA = parseMcpSearchSpecQualifiers(
+      'Galaxy A',
+      'smartphones'
+    );
+    assert.equal(
+      hasDefinitiveProductLevelConflict(parsedGalaxyA, galaxyA56),
+      false
+    );
+    assert.equal(
+      hasDefinitiveProductLevelConflict(parsedGalaxyA, galaxyS25),
+      true
+    );
+
+    const rankedGalaxyA = filterAndRankMcpSearchCandidates({
+      query: 'Galaxy A',
+      category: 'smartphones',
+      candidates: phoneCandidates,
+      offersList: phoneOffers,
+    });
+    assert.deepEqual(
+      rankedGalaxyA.map((r) => r.product.slug),
+      [galaxyA56.slug]
+    );
+
+    // Fully specified model (`Samsung Galaxy S25`) keeps strict token equality & tier guarding.
+    const rankedExactS25 = filterAndRankMcpSearchCandidates({
+      query: 'Samsung Galaxy S25',
+      category: 'smartphones',
+      candidates: phoneCandidates,
+      offersList: phoneOffers,
+    });
+    assert.deepEqual(
+      rankedExactS25.map((r) => r.product.slug),
+      [galaxyS25.slug]
+    );
+
+    // Numeric Plus model names followed by storage ("iPhone 16+ 256GB", "iPhone 8+ 64GB",
+    // "Samsung Galaxy S 24+ 256GB") must NOT be misparsed as RAM+storage shorthand.
+    const parsedIphone16Plus = parseMcpSearchSpecQualifiers(
+      'iPhone 16+ 256GB',
+      'smartphones'
+    );
+    assert.equal(parsedIphone16Plus.ramGb, null);
+    assert.equal(parsedIphone16Plus.storageGb, 256);
+    assert.equal(parsedIphone16Plus.tierCounts.get('plus'), 1);
+    assert.ok(parsedIphone16Plus.coreTerms.includes('16'));
+
+    const parsedIphone8Plus = parseMcpSearchSpecQualifiers(
+      'iPhone 8+ 64GB',
+      'smartphones'
+    );
+    assert.equal(parsedIphone8Plus.ramGb, null);
+    assert.equal(parsedIphone8Plus.storageGb, 64);
+    assert.equal(parsedIphone8Plus.tierCounts.get('plus'), 1);
+    assert.ok(parsedIphone8Plus.coreTerms.includes('8'));
+
+    const parsedIphone16PlusNoSpace = parseMcpSearchSpecQualifiers(
+      'iPhone 16+256GB',
+      'smartphones'
+    );
+    assert.equal(parsedIphone16PlusNoSpace.ramGb, null);
+    assert.equal(parsedIphone16PlusNoSpace.storageGb, 256);
+    assert.equal(parsedIphone16PlusNoSpace.tierCounts.get('plus'), 1);
+    assert.ok(parsedIphone16PlusNoSpace.coreTerms.includes('16'));
+
+    const parsedIphone8PlusNoSpace = parseMcpSearchSpecQualifiers(
+      'iPhone 8+64GB',
+      'smartphones'
+    );
+    assert.equal(parsedIphone8PlusNoSpace.ramGb, null);
+    assert.equal(parsedIphone8PlusNoSpace.storageGb, 64);
+    assert.equal(parsedIphone8PlusNoSpace.tierCounts.get('plus'), 1);
+    assert.ok(parsedIphone8PlusNoSpace.coreTerms.includes('8'));
+
+    const parsedIphoneX = parseMcpSearchSpecQualifiers(
+      'iPhone X',
+      'smartphones'
+    );
+    assert.equal(parsedIphoneX.hasSpecificModelIdentifier, true);
+
+    const parsedGalaxyS24Plus = parseMcpSearchSpecQualifiers(
+      'Samsung Galaxy S 24+ 256GB',
+      'smartphones'
+    );
+    assert.equal(parsedGalaxyS24Plus.ramGb, null);
+    assert.equal(parsedGalaxyS24Plus.storageGb, 256);
+    assert.equal(parsedGalaxyS24Plus.tierCounts.get('plus'), 1);
+    assert.ok(parsedGalaxyS24Plus.coreTerms.includes('s24'));
+
+    // 32GB storage shorthand ("Redmi 9A 2G/32G", "3G/32GB") must preserve RAM constraints
+    // across query parsing and offer scoping.
+    const parsedRedmi2g32g = parseMcpSearchSpecQualifiers(
+      'Redmi 9A 2G/32G',
+      'smartphones'
+    );
+    assert.equal(parsedRedmi2g32g.ramGb, 2);
+    assert.equal(parsedRedmi2g32g.storageGb, 32);
+
+    const redmi9a = makeMasterProduct({
+      id: 'sp-redmi-9a',
+      slug: 'xiaomi-redmi-9a-32gb',
+      name: 'Xiaomi Redmi 9A 32GB',
+      brand: 'Xiaomi',
+      model: 'Redmi 9A',
+      category_id: 'smartphones',
+      storage_gb: 32,
+      min_price: 1_990_000,
+      max_price: 2_390_000,
+    });
+    const rankedRedmi2g32g = filterAndRankMcpSearchCandidates({
+      query: 'Redmi 9A 2G/32G',
+      category: 'smartphones',
+      candidates: [redmi9a],
+      offersList: [
+        [
+          makeActiveOffer({
+            id: 'off-redmi-2g-32g',
+            masterId: redmi9a.id,
+            title: 'Xiaomi Redmi 9A 2G/32G Chính hãng',
+            priceCurrent: 1_990_000,
+            observedIso,
+          }),
+          makeActiveOffer({
+            id: 'off-redmi-3g-32g',
+            masterId: redmi9a.id,
+            title: 'Xiaomi Redmi 9A 3G/32GB Chính hãng',
+            priceCurrent: 2_390_000,
+            observedIso,
+          }),
+        ],
+      ],
+    });
+    assert.equal(rankedRedmi2g32g.length, 1);
+    assert.deepEqual(
+      rankedRedmi2g32g[0]!.offers.map((o) => o.id),
+      ['off-redmi-2g-32g']
+    );
+  });
 });

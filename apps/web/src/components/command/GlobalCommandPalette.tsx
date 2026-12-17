@@ -46,6 +46,7 @@ import {
   getMasterProductHref,
   isCanonicalCategorySlug,
   isOrganizationCategorySlug,
+  resolveCompareExpertRating5Shown,
   resolveListingPriceCurrency,
   type CanonicalCategorySlug,
 } from '@/lib/rate-domain-shell';
@@ -279,7 +280,9 @@ export function filterCommandPaletteCategories(
       slug: rawSlug,
       label: sanitizeInlineText(rawLabel, 120, true),
       href:
-        typeof rawHref === 'string' && rawHref.startsWith('/')
+        typeof rawHref === 'string' &&
+        /^\/(?![/\\])[^\s]*$/.test(rawHref) &&
+        !/\p{Cc}/u.test(rawHref)
           ? rawHref
           : getCategoryRouteHref(rawSlug),
     });
@@ -464,10 +467,17 @@ export function parseCommandPaletteProductsPayload(
       rawBuyer5 !== null && rawBuyer5 > 0 && rawBuyer5 <= 5
         ? displayedScore5(rawBuyer5)
         : 0;
-    const expertStars5 = expertScore10ToStars5(
-      readSafeOwnProp(entry, 'expert_rating') ??
-        readSafeOwnProp(entry, 'expert_score')
+    const rawExpertScore10 = readSafeOwnProp(entry, 'expert_score_10');
+    const rawExpertRating = parseSafeDecimalNumber(
+      readSafeOwnProp(entry, 'expert_rating')
     );
+    const rawExpertScore = readSafeOwnProp(entry, 'expert_score');
+    const expertStars5 =
+      expertScore10ToStars5(rawExpertScore10) ??
+      resolveCompareExpertRating5Shown({
+        expert_rating: rawExpertRating,
+      }) ??
+      expertScore10ToStars5(rawExpertScore);
     const hasBuyerStars = buyerStars5 > 0;
     const hasExpertStars = expertStars5 !== null && expertStars5 > 0;
     const stars5 = hasBuyerStars
@@ -787,7 +797,9 @@ export default function GlobalCommandPalette({
     inputRef.current?.focus({ preventScroll: true });
 
     const handleNativeClose = () => {
-      onCloseRef.current();
+      if (dialog && !dialog.open) {
+        onCloseRef.current();
+      }
     };
     dialog?.addEventListener('close', handleNativeClose);
 
