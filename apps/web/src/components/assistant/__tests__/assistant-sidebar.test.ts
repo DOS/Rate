@@ -49,6 +49,7 @@ import AssistantSidebar, {
   extractAssistantCallerTier,
   extractAssistantCitedCatalogItems,
   extractAssistantSessionId,
+  getAssistantCitationWatchKey,
   isAssistantWatchPriceEligible,
   parseAssistantHistoryEvents,
   parseAssistantSseChunk,
@@ -1966,6 +1967,62 @@ async function testCitationInlineActionChips(): Promise<void> {
         { status: 200, headers: { 'Content-Type': 'application/json' } }
       );
     }
+    if (url.includes('/products/galaxy-s25') && url.includes('v=ultra-1tb')) {
+      return new Response(
+        JSON.stringify({
+          ok: true,
+          data: {
+            product: {
+              slug: 'samsung-galaxy-s25-ultra-1tb',
+              name: 'Samsung Galaxy S25 Ultra 1TB',
+              brand: 'Samsung',
+              min_price: 39_990_000,
+              metadata: { category_slug: 'smartphones' },
+            },
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (url.includes('/products/large-history-laptop')) {
+      const denseHistoryPoints = Array.from({ length: 1_100 }, (_, idx) => ({
+        id: idx + 1,
+        product_id: `offer-lenovo-${(idx % 5) + 1}`,
+        merchant_name: ' Official Flagship Store Vietnam ',
+        platform: 'shopee',
+        is_official: true,
+        price: 25_990_000 + (idx % 7) * 200_000,
+        price_original: 29_990_000,
+        recorded_at: new Date(
+          Date.UTC(2026, 10, 1) + idx * 3_600_000
+        ).toISOString(),
+        source: 'scheduled-price-history-crawler-snapshot',
+      }));
+      const largeBody = JSON.stringify({
+        ok: true,
+        data: {
+          product: {
+            slug: 'large-history-laptop',
+            name: 'Lenovo Legion Slim 5 16AHP9',
+            brand: 'Lenovo',
+            min_price: 25_990_000,
+            metadata: { category_slug: 'laptops' },
+          },
+          priceHistory: {
+            currentMinPrice: 25_990_000,
+            points: denseHistoryPoints,
+          },
+        },
+      });
+      assert.ok(
+        largeBody.length > 250_000,
+        `Expected >250KB payload, got ${largeBody.length}`
+      );
+      return new Response(largeBody, {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
     if (url.includes('/products/coming-soon-phone')) {
       return new Response(
         JSON.stringify({
@@ -2028,7 +2085,10 @@ async function testCitationInlineActionChips(): Promise<void> {
       fetchImpl: mockWatchFetch,
       locale: 'vi',
     });
-    assert.deepEqual(watchOn, { watched: true });
+    assert.deepEqual(watchOn, {
+      watched: true,
+      resolvedSlug: 'apple-iphone-16-pro-max-256gb',
+    });
     assert.equal(getWatchlist().length, 1);
     const iphoneWatch = getWatchlist()[0]!;
     assert.equal(iphoneWatch.currency, 'VND');
@@ -2048,7 +2108,10 @@ async function testCitationInlineActionChips(): Promise<void> {
       },
       { fetchImpl: mockWatchFetch, locale: 'en' }
     );
-    assert.deepEqual(earbudsWatch, { watched: true });
+    assert.deepEqual(earbudsWatch, {
+      watched: true,
+      resolvedSlug: 'sony-wf-1000xm5',
+    });
     const savedEarbuds = getWatchlist().find(
       (w) => w.slug === 'sony-wf-1000xm5'
     )!;
@@ -2067,7 +2130,10 @@ async function testCitationInlineActionChips(): Promise<void> {
       },
       { fetchImpl: mockWatchFetch, locale: 'vi' }
     );
-    assert.deepEqual(savingsWatch, { watched: true });
+    assert.deepEqual(savingsWatch, {
+      watched: true,
+      resolvedSlug: 'vcb-12m-online',
+    });
     const savedSavings = getWatchlist().find(
       (w) => w.slug === 'vcb-12m-online'
     )!;
@@ -2075,7 +2141,12 @@ async function testCitationInlineActionChips(): Promise<void> {
     assert.equal(savedSavings.priceWhenAdded, 4.7);
     assert.equal(savedSavings.targetPrice, 4.47);
 
-    // Forwards `?v=512gb` variant query parameter to `/api/v1/rate/products/[slug]`
+    // Variant citation `?v=512gb` forwards `&v=512gb` AND persists the resolved variant slug
+    // (`iphone-17-pro-512gb`), never the unpinned Item slug (`iphone-17-pro`).
+    assert.equal(
+      getAssistantCitationWatchKey(variantCited[0]!),
+      'iphone-17-pro?v=512gb'
+    );
     const variantWatch = await toggleAssistantCitedWatchlistItem(
       variantCited[0]!,
       {
@@ -2083,10 +2154,96 @@ async function testCitationInlineActionChips(): Promise<void> {
         locale: 'vi',
       }
     );
-    assert.deepEqual(variantWatch, { watched: true });
+    assert.deepEqual(variantWatch, {
+      watched: true,
+      resolvedSlug: 'iphone-17-pro-512gb',
+    });
     assert.ok(
       fetchedUrls.some((u) => u.includes('iphone-17-pro?locale=vi&v=512gb'))
     );
+    assert.equal(
+      getWatchlist().some((w) => w.slug === 'iphone-17-pro-512gb'),
+      true
+    );
+    assert.equal(
+      getWatchlist().some((w) => w.slug === 'iphone-17-pro'),
+      false
+    );
+
+    // Toggling the same variant citation removes `iphone-17-pro-512gb` synchronously without network fetch,
+    // and re-watching restores `iphone-17-pro-512gb`.
+    const fetchedBeforeVariantUnwatch = fetchedUrls.length;
+    const variantUnwatch = await toggleAssistantCitedWatchlistItem(
+      variantCited[0]!,
+      { fetchImpl: mockWatchFetch, locale: 'vi' }
+    );
+    assert.deepEqual(variantUnwatch, {
+      watched: false,
+      resolvedSlug: 'iphone-17-pro-512gb',
+    });
+    assert.equal(fetchedUrls.length, fetchedBeforeVariantUnwatch);
+    assert.equal(
+      getWatchlist().some((w) => w.slug === 'iphone-17-pro-512gb'),
+      false
+    );
+    await toggleAssistantCitedWatchlistItem(variantCited[0]!, {
+      fetchImpl: mockWatchFetch,
+      locale: 'vi',
+    });
+
+    // Brand-prefixed API variant slug (`galaxy-s25?v=ultra-1tb` -> `samsung-galaxy-s25-ultra-1tb`)
+    // saves the API variant slug and toggles off cleanly with `knownResolvedSlug`.
+    const customPrefixCitation = {
+      slug: 'galaxy-s25',
+      name: 'Galaxy S25 Ultra 1TB',
+      categorySlug: 'smartphones' as const,
+      categoryPath: '/smartphones',
+      href: '/smartphones/galaxy-s25?v=ultra-1tb',
+      variantKey: 'ultra-1tb',
+    };
+    const customPrefixWatch = await toggleAssistantCitedWatchlistItem(
+      customPrefixCitation,
+      { fetchImpl: mockWatchFetch, locale: 'en' }
+    );
+    assert.deepEqual(customPrefixWatch, {
+      watched: true,
+      resolvedSlug: 'samsung-galaxy-s25-ultra-1tb',
+    });
+    const fetchedBeforePrefixUnwatch = fetchedUrls.length;
+    const customPrefixUnwatch = await toggleAssistantCitedWatchlistItem(
+      customPrefixCitation,
+      {
+        fetchImpl: mockWatchFetch,
+        locale: 'en',
+        knownResolvedSlug: customPrefixWatch.resolvedSlug,
+      }
+    );
+    assert.deepEqual(customPrefixUnwatch, {
+      watched: false,
+      resolvedSlug: 'samsung-galaxy-s25-ultra-1tb',
+    });
+    assert.equal(fetchedUrls.length, fetchedBeforePrefixUnwatch);
+
+    // >250KB product detail JSON (with 1,000+ history points) parses cleanly and computes live -5% target
+    const largeHistoryWatch = await toggleAssistantCitedWatchlistItem(
+      {
+        slug: 'large-history-laptop',
+        name: 'Lenovo Legion Slim 5',
+        categorySlug: 'laptops',
+        categoryPath: '/laptops',
+        href: '/laptops/large-history-laptop',
+      },
+      { fetchImpl: mockWatchFetch, locale: 'vi' }
+    );
+    assert.deepEqual(largeHistoryWatch, {
+      watched: true,
+      resolvedSlug: 'large-history-laptop',
+    });
+    const savedLargeLaptop = getWatchlist().find(
+      (w) => w.slug === 'large-history-laptop'
+    )!;
+    assert.equal(savedLargeLaptop.priceWhenAdded, 25_990_000);
+    assert.ok(savedLargeLaptop.targetPrice < savedLargeLaptop.priceWhenAdded);
 
     // Missing live price (`min_price: 0` or `404`) NEVER writes bogus `10,000,000` default;
     // instead returns `needsCustomTarget: true` with draft metadata for inline target popover.
@@ -2163,7 +2320,10 @@ async function testCitationInlineActionChips(): Promise<void> {
       },
       { fetchImpl: mockWatchFetch, locale: 'en' }
     );
-    assert.deepEqual(unwatchCustom, { watched: false });
+    assert.deepEqual(unwatchCustom, {
+      watched: false,
+      resolvedSlug: 'coming-soon-phone',
+    });
     assert.equal(fetchedUrls.length, fetchedBeforeUnwatch);
     assert.equal(
       getWatchlist().some((w) => w.slug === 'coming-soon-phone'),
@@ -2229,9 +2389,10 @@ async function testCitationInlineActionChips(): Promise<void> {
         html.includes(expectedVersusLabels[locale]),
         `Missing localized Compare 1v1 label for ${locale}`
       );
-      // Selected state from compare tray + watched state from watchlist store
+      // Selected state from compare tray + watched state from watchlist store + VND step="1"
       assert.match(html, /data-selected="true"/);
       assert.match(html, /data-watched="true"/);
+      assert.match(html, /step="1"/);
       // WCAG 2.5.3: Compare 1v1 aria-label starts with exact visible label
       assert.ok(
         html.includes(
@@ -2240,6 +2401,43 @@ async function testCitationInlineActionChips(): Promise<void> {
         `WCAG 2.5.3 aria-label mismatch for ${locale}`
       );
     }
+
+    // Verify variant-pinned citation (`?v=512gb`) reflects watched state from `iphone-17-pro-512gb`
+    // AND PCT custom-target input uses `step="0.01"` so decimal rates like `4.5` / `4.7` / `5` validate cleanly.
+    const variantAndPctHtml = renderWithIntl(
+      'en',
+      React.createElement(AssistantSidebar, {
+        onClose: () => {},
+        initialContext: {
+          pageType: 'home',
+          pathname: '/',
+          locale: 'en',
+        },
+        initialMessages: [
+          {
+            id: 'a-var',
+            role: 'assistant',
+            content:
+              '- Variant: [iPhone 17 Pro 512GB](https://rate.vn/smartphones/iphone-17-pro?v=512gb)\n- Savings: [Unpriced Bank Term](https://rate.vn/bank-savings/unpriced-bank-term)',
+          },
+        ],
+        initialCustomWatchDraft: {
+          slug: 'unpriced-bank-term',
+          citationKey: 'unpriced-bank-term',
+          name: 'Unpriced Bank Term',
+          brand: 'TestBank',
+          categoryPath: '/bank-savings',
+          thumbnail: null,
+          currency: 'PCT',
+        },
+      })
+    );
+    assert.match(
+      variantAndPctHtml,
+      /data-slug="iphone-17-pro"[\s\S]*?data-testid="assistant-citation-watch-btn"\s+data-watched="true"/
+    );
+    assert.match(variantAndPctHtml, /min="0\.01"/);
+    assert.match(variantAndPctHtml, /step="0\.01"/);
 
     clearCompareTray();
     for (const w of getWatchlist()) {

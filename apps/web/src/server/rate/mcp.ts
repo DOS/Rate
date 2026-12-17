@@ -266,8 +266,11 @@ import { getCachedMasterProductPoints } from './product-points';
 import {
   GetItemReviewHighlightsInputSchema,
   GetPriceHistorySummaryInputSchema,
+  adaptLegacyPriceHistoryToWindow,
   executeGetItemReviewHighlights,
   executeGetPriceHistorySummary,
+  queryMasterProductPriceHistoryWindow,
+  type McpInsightsDataReaders,
 } from './mcp-insights';
 
 export const CANONICAL_RATE_ORIGIN = 'https://rate.vn';
@@ -2274,7 +2277,7 @@ export const MCP_TOOL_DEFINITIONS: readonly McpToolDefinition[] = [
     name: 'get_price_history_summary',
     title: 'Get Price History Summary',
     description:
-      'Summarize rolling 30-day or 90-day historical price truth for a Rate.vn product or variant-pinned slug across the 22 tracked retail platforms, returning min/median/max VND (or PCT for bank-savings) price band, current verified lowest price, price percentile, buy-timing signal (30d_floor, near_floor, typical, elevated, insufficient_data), active store count, canonical citation URL, and observation timestamps.',
+      'Summarize rolling 30-day or 90-day historical price truth for a Rate.vn product or variant-pinned slug across the 22 tracked retail platforms, returning window min_price/median_price/max_price alongside all-time lowest_ever_price and highest_ever_price (VND, or PCT for bank-savings), current verified lowest price, price percentile, buy-timing signal (30d_floor, 90d_floor, near_floor, typical, elevated, insufficient_data), window_truncated flag, active store count, canonical citation URL, and observation timestamps.',
     inputSchema: exportToolInputJsonSchema(GetPriceHistorySummaryInputSchema),
     annotations: READ_ONLY_ANNOTATIONS('Get Price History Summary'),
   },
@@ -2282,7 +2285,7 @@ export const MCP_TOOL_DEFINITIONS: readonly McpToolDefinition[] = [
     name: 'get_item_review_highlights',
     title: 'Get Item Review Highlights',
     description:
-      'Fetch AI-clustered pros and cons from rate.product_points plus top high-trust verified buyer review excerpts (authenticity_score >= 0.7, falling back to highest verified 6-axis gated reviews) for a Rate.vn product, service, place, or organization slug. Returns strictly 5-star ratings (★ X.X/5), authentic/filtered review counts, and canonical citation URLs with zero PII (max 10 highlights).',
+      'Fetch AI-clustered pros and cons from rate.product_points plus top high-trust AI-verified authentic buyer and expert review excerpts (authenticity_score >= 0.7, falling back to highest verified 6-axis gated reviews) for a Rate.vn product, service, place, or organization slug. Returns strictly 5-star ratings (★ X.X/5), authentic/filtered review counts, and canonical citation URLs with zero PII (max 10 highlights).',
     inputSchema: exportToolInputJsonSchema(GetItemReviewHighlightsInputSchema),
     annotations: READ_ONLY_ANNOTATIONS('Get Item Review Highlights'),
   },
@@ -4305,6 +4308,7 @@ export interface McpDataReaders {
     masterProductId: string,
     existingOffers?: MerchantOffer[]
   ) => Promise<MasterProductPriceHistorySummary>;
+  getMasterProductPriceHistoryWindow?: McpInsightsDataReaders['getMasterProductPriceHistoryWindow'];
   getCachedMasterProductExpertCitations?: (
     slug: string,
     itemId?: string | null,
@@ -4431,6 +4435,7 @@ const DEFAULT_MCP_READERS: McpDataReaders = {
   getCachedMasterProductReviews,
   getCachedMasterProductReviewSummary,
   getCachedMasterProductPriceHistory,
+  getMasterProductPriceHistoryWindow: queryMasterProductPriceHistoryWindow,
   getCachedMasterProductExpertCitations: (
     slug,
     itemId = null,
@@ -10201,6 +10206,7 @@ function resolveMcpReaders(customReaders: unknown): McpDataReaders {
     'getCachedMasterProductReviews',
     'getCachedMasterProductReviewSummary',
     'getCachedMasterProductPriceHistory',
+    'getMasterProductPriceHistoryWindow',
     'getCachedCompareMasterProducts',
     'getCachedFilteredReviewCountsByMaster',
     'getCachedInspectProductOrShopUrl',
@@ -10411,6 +10417,51 @@ function resolveMcpReaders(customReaders: unknown): McpDataReaders {
         rows: [],
         reviewCount: 0,
       }));
+    }
+    if (
+      typeof safeGetOwn(customReaders, 'getMasterProductPriceHistoryWindow') !==
+      'function'
+    ) {
+      const customPriceHistory = safeGetOwn(
+        customReaders,
+        'getCachedMasterProductPriceHistory'
+      );
+      if (typeof customPriceHistory === 'function') {
+        const histReader =
+          customPriceHistory as McpDataReaders['getCachedMasterProductPriceHistory'];
+        setOwnProperty(
+          readers,
+          'getMasterProductPriceHistoryWindow',
+          async (
+            id: string,
+            offers: MerchantOffer[],
+            windowStartIso: string,
+            windowEndIso: string
+          ) =>
+            adaptLegacyPriceHistoryToWindow(
+              await histReader(id, offers),
+              windowStartIso,
+              windowEndIso
+            )
+        );
+      } else {
+        setOwnProperty(
+          readers,
+          'getMasterProductPriceHistoryWindow',
+          async () => ({
+            points: [],
+            byOffer: {},
+            lowestEverPrice: null,
+            lowestEverDate: null,
+            lowestEverMerchant: null,
+            highestEverPrice: null,
+            currentMinPrice: null,
+            fakeDiscountCount: 0,
+            genuineDealCount: 0,
+            windowTruncated: false,
+          })
+        );
+      }
     }
     if (
       typeof safeGetOwn(customReaders, 'groupCatalogRowsByItem') !== 'function'
@@ -11759,7 +11810,7 @@ export function buildRateLlmsTxt(): string {
       '14. `get_merchant_trust_profile`: Merchant trust lookup by `id` or `slug` with DOSafe scam risk, AI review risk (`null` if unanalyzed), and 5-star store rating.',
       '15. `get_category_leaderboard`: Category leaderboard rankings (`category`, `criterion`, `priceSegment`, `brand`, `query`, `limit` 1..10, `locale`) with 5-star buyer/expert/combined ratings and verified floor prices.',
       '16. `get_reviewer_profile`: Public community reviewer or expert publication profile by `slug` with rank tier, identity verification, recent authentic reviews, and 5-star expert evaluations (zero PII).',
-      '17. `get_price_history_summary`: Rolling 30-day or 90-day historical min/median/max VND (or PCT) price band, current verified floor, price percentile, buy-timing signal (`30d_floor`, `near_floor`, `typical`, `elevated`, `insufficient_data`), store count, and freshness timestamps by `slug`.',
+      '17. `get_price_history_summary`: Rolling 30-day or 90-day historical min/median/max VND (or PCT) price band, current verified floor, price percentile, buy-timing signal (`30d_floor`, `90d_floor`, `near_floor`, `typical`, `elevated`, `insufficient_data`), store count, and freshness timestamps by `slug`.',
       '18. `get_item_review_highlights`: AI-clustered pros/cons (`rate.product_points`) and top high-trust verified review excerpts (`authenticity_score >= 0.7`, fallback to highest verified) with 5-star ratings and canonical citation URLs (`limit` 1..10, zero PII).',
       '',
       '### Read-Only MCP Resources (`resources/list`, `resources/read`)',

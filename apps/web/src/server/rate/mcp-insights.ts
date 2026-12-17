@@ -7,12 +7,17 @@ import {
 } from '@repo/shared-data/rules';
 import {
   MAX_VALID_VND_PRICE,
+  fetchAllRows,
   getMasterProductCategorySlug,
   getMasterProductHref,
+  getMasterProductOffers,
+  getRateClient,
   type CanonicalCategorySlug,
   type MasterProduct,
   type MasterProductPriceHistorySummary,
   type MerchantOffer,
+  type PriceHistoryPoint,
+  type RateSchemaClient,
   type ReviewAnalysisSummary,
   type ReviewItem,
 } from '@/lib/rate-api';
@@ -98,7 +103,12 @@ const DISALLOWED_IDENTIFIER_TOKENS = new Set([
 ]);
 
 export type PriceHistorySignal =
-  '30d_floor' | 'near_floor' | 'typical' | 'elevated' | 'insufficient_data';
+  | '30d_floor'
+  | '90d_floor'
+  | 'near_floor'
+  | 'typical'
+  | 'elevated'
+  | 'insufficient_data';
 
 export type ReviewHighlightSelectionTier =
   'high_trust_verified' | 'verified_fallback' | 'none';
@@ -112,6 +122,10 @@ export interface McpInsightsToolCallResult {
 export interface McpInsightsResolvedCompareTarget {
   variantSlug: string | null;
   itemId: string | null;
+}
+
+export interface MasterProductPriceHistoryWindowResult extends MasterProductPriceHistorySummary {
+  readonly windowTruncated?: boolean;
 }
 
 export interface McpInsightsDataReaders {
@@ -130,6 +144,12 @@ export interface McpInsightsDataReaders {
     masterProductId: string,
     existingOffers?: MerchantOffer[]
   ) => Promise<MasterProductPriceHistorySummary>;
+  getMasterProductPriceHistoryWindow?: (
+    masterProductId: string,
+    existingOffers: MerchantOffer[],
+    windowStartIso: string,
+    windowEndIso: string
+  ) => Promise<MasterProductPriceHistoryWindowResult>;
   getCachedMasterProductPoints?: (
     masterProductId: string,
     productSlug?: string | null,
@@ -523,7 +543,7 @@ export const GetPriceHistorySummaryInputSchema = z.strictObject({
     .union([z.literal(30), z.literal(90)])
     .default(30)
     .describe(
-      'Rolling historical lookback window in days (30 or 90; defaults to 30).'
+      'Rolling historical lookback window in days: must be exactly 30 or 90 (defaults to 30).'
     ),
   locale: MCP_INSIGHTS_LOCALE_FIELD,
 });
@@ -638,7 +658,9 @@ async function resolveCatalogSlugTarget(
 
   if (parsedPin) {
     if (readers.resolveCompareTokenTarget) {
-      const directResolved = await readers.resolveCompareTokenTarget(rawSlug);
+      const directResolved = await readers
+        .resolveCompareTokenTarget(rawSlug)
+        .catch(() => ({ variantSlug: null, itemId: null }));
       const directVariant = safeStringOrNull(
         safeGetOwn(directResolved, 'variantSlug')
       );
@@ -657,9 +679,9 @@ async function resolveCatalogSlugTarget(
           unresolvedVariantPin: false,
         };
       }
-      const baseResolved = await readers.resolveCompareTokenTarget(
-        parsedPin.baseSlug
-      );
+      const baseResolved = await readers
+        .resolveCompareTokenTarget(parsedPin.baseSlug)
+        .catch(() => ({ variantSlug: null, itemId: null }));
       const baseVariant = safeStringOrNull(
         safeGetOwn(baseResolved, 'variantSlug')
       );
@@ -683,7 +705,9 @@ async function resolveCatalogSlugTarget(
   }
 
   if (readers.resolveCompareTokenTarget) {
-    const resolved = await readers.resolveCompareTokenTarget(rawSlug);
+    const resolved = await readers
+      .resolveCompareTokenTarget(rawSlug)
+      .catch(() => ({ variantSlug: null, itemId: null }));
     const variantSlug = safeStringOrNull(safeGetOwn(resolved, 'variantSlug'));
     const itemId = safeStringOrNull(safeGetOwn(resolved, 'itemId'));
     if (variantSlug && !variantSlug.includes('@')) {
@@ -875,12 +899,14 @@ export interface PriceHistoryWindowComputationInput {
   readonly plausibleInStockOffers: readonly MerchantOffer[];
   readonly baitOfferIds?: ReadonlySet<string>;
   readonly allowedScopedOfferIds?: ReadonlySet<string> | null;
+  readonly windowTruncated?: boolean;
 }
 
 export interface PriceHistoryWindowComputationResult {
   readonly windowDays: 30 | 90;
   readonly windowStartIso: string;
   readonly windowEndIso: string;
+  readonly windowTruncated: boolean;
   readonly currentLowestPrice: number | null;
   readonly minPrice: number | null;
   readonly medianPrice: number | null;
@@ -974,12 +1000,13 @@ export function computePriceHistoryWindowSummary(
 
   const currentLowestPrice = safeMinNumber(livePrices);
 
-  const rawPoints = denseArrayElements<unknown>(input.historyPoints, 20_000);
-  const windowHistoryPrices: number[] = [];
-  const latestWindowPointByOffer = new Map<
-    string,
-    { recordedMs: number; price: number }
-  >();
+  const rawPoints = denseArrayElements<unknown>(input.historyPoints, 500_000);
+  const parsedWindowEntries: Array<{
+    recordedMs: number;
+    price: number;
+    rawOfferId: string;
+    normOfferId: string;
+  }> = [];
   let latestHistoryIso: string | null = null;
 
   for (let i = 0; i < rawPoints.length; i += 1) {
@@ -1038,21 +1065,48 @@ export function computePriceHistoryWindowSummary(
       latestHistoryIso = recordedIso;
     }
 
-    if (recordedMs < cutoffMs) {
+    if (recordedMs < cutoffMs || recordedMs > snapshotMs) {
       continue;
     }
 
-    windowHistoryPrices.push(cleanPrice);
+    parsedWindowEntries.push({
+      recordedMs,
+      price: cleanPrice,
+      rawOfferId,
+      normOfferId,
+    });
+  }
+
+  let windowTruncated = Boolean(input.windowTruncated);
+  let activeWindowEntries = parsedWindowEntries;
+  if (parsedWindowEntries.length > MAX_PRICE_HISTORY_WINDOW_ROWS) {
+    windowTruncated = true;
+    activeWindowEntries = [...parsedWindowEntries]
+      .sort((a, b) => a.recordedMs - b.recordedMs)
+      .slice(-MAX_PRICE_HISTORY_WINDOW_ROWS);
+  }
+
+  const windowHistoryPrices: number[] = [];
+  const latestWindowPointByOffer = new Map<
+    string,
+    { recordedMs: number; price: number }
+  >();
+  for (let i = 0; i < activeWindowEntries.length; i += 1) {
+    const entry = activeWindowEntries[i]!;
+    windowHistoryPrices.push(entry.price);
     const trackLatest = (key: string): void => {
       if (!key) return;
       const prev = latestWindowPointByOffer.get(key);
-      if (!prev || recordedMs >= prev.recordedMs) {
-        latestWindowPointByOffer.set(key, { recordedMs, price: cleanPrice });
+      if (!prev || entry.recordedMs >= prev.recordedMs) {
+        latestWindowPointByOffer.set(key, {
+          recordedMs: entry.recordedMs,
+          price: entry.price,
+        });
       }
     };
-    trackLatest(rawOfferId);
-    if (normOfferId && normOfferId !== rawOfferId) {
-      trackLatest(normOfferId);
+    trackLatest(entry.rawOfferId);
+    if (entry.normOfferId && entry.normOfferId !== entry.rawOfferId) {
+      trackLatest(entry.normOfferId);
     }
   }
 
@@ -1081,6 +1135,7 @@ export function computePriceHistoryWindowSummary(
   let priceSignal: PriceHistorySignal = 'insufficient_data';
 
   if (
+    !windowTruncated &&
     currentLowestPrice !== null &&
     windowHistoryPrices.length >= 1 &&
     windowSamples.length >= 2 &&
@@ -1115,7 +1170,7 @@ export function computePriceHistoryWindowSummary(
       }
 
       if (currentLowestPrice <= minPrice) {
-        priceSignal = '30d_floor';
+        priceSignal = days === 90 ? '90d_floor' : '30d_floor';
       } else if (
         currentLowestPrice < medianPrice &&
         (currentPricePercentile <= 25 || currentLowestPrice <= minPrice * 1.03)
@@ -1144,6 +1199,7 @@ export function computePriceHistoryWindowSummary(
     windowDays: days,
     windowStartIso,
     windowEndIso,
+    windowTruncated,
     currentLowestPrice,
     minPrice,
     medianPrice,
@@ -1196,6 +1252,427 @@ function buildPublicProductHeader(
       0
     ),
     canonical_citation_url: productCitationUrl,
+  };
+}
+
+const PRICE_HISTORY_IN_CHUNK_SIZE = 150;
+const MAX_PRICE_HISTORY_WINDOW_ROWS = 20_000;
+const LEGACY_PRICE_HISTORY_ROW_CAP = 1_000;
+const SAFE_ENTITY_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9:._-]{0,127}$/;
+
+interface RawPriceHistoryWindowRow {
+  id: number | string;
+  product_id: string;
+  price: number | string | null;
+  price_original: number | string | null;
+  recorded_at: string;
+  source: string | null;
+}
+
+const EMPTY_PRICE_HISTORY_WINDOW_SUMMARY: MasterProductPriceHistoryWindowResult =
+  {
+    points: [],
+    byOffer: {},
+    lowestEverPrice: null,
+    lowestEverDate: null,
+    lowestEverMerchant: null,
+    highestEverPrice: null,
+    currentMinPrice: null,
+    fakeDiscountCount: 0,
+    genuineDealCount: 0,
+    windowTruncated: false,
+  };
+
+/**
+ * Adapts a legacy `getCachedMasterProductPriceHistory` result (which caps at
+ * the newest 1,000 rows without a date range) to `[windowStartIso, windowEndIso]`
+ * and flags `windowTruncated: true` whenever the 1,000-row ceiling may have
+ * cut off earlier observations inside the requested window.
+ */
+export function adaptLegacyPriceHistoryToWindow(
+  rawLegacy: unknown,
+  windowStartIso: string,
+  windowEndIso: string
+): MasterProductPriceHistoryWindowResult {
+  if (!isPlainRecord(rawLegacy)) {
+    return EMPTY_PRICE_HISTORY_WINDOW_SUMMARY;
+  }
+  const base = rawLegacy as unknown as MasterProductPriceHistorySummary;
+  const startMs = parseValidIsoTimestampMs(windowStartIso);
+  const endMs = parseValidIsoTimestampMs(windowEndIso);
+  const rawPoints = denseArrayElements<PriceHistoryPoint>(
+    safeGetOwn(rawLegacy, 'points'),
+    500_000
+  );
+  let earliestMs: number | null = null;
+  const boundedPoints: PriceHistoryPoint[] = [];
+  for (let i = 0; i < rawPoints.length; i += 1) {
+    const pt = rawPoints[i];
+    if (!isPlainRecord(pt)) continue;
+    const recordedIso = resolveValidIsoTimestamp(safeGetOwn(pt, 'recorded_at'));
+    const recordedMs = parseValidIsoTimestampMs(recordedIso);
+    if (recordedMs === null) continue;
+    if (earliestMs === null || recordedMs < earliestMs) {
+      earliestMs = recordedMs;
+    }
+    if (
+      (startMs === null || recordedMs >= startMs) &&
+      (endMs === null || recordedMs <= endMs)
+    ) {
+      boundedPoints.push(pt);
+    }
+  }
+  const legacyHitCapInsideWindow =
+    rawPoints.length >= LEGACY_PRICE_HISTORY_ROW_CAP &&
+    startMs !== null &&
+    (earliestMs === null || earliestMs > startMs);
+  const explicitTruncated = safeBoolean(
+    safeGetOwn(rawLegacy, 'windowTruncated')
+  );
+  return {
+    ...base,
+    points: boundedPoints,
+    windowTruncated: explicitTruncated || legacyHitCapInsideWindow,
+  };
+}
+
+function sanitizeWindowEntityId(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  return SAFE_ENTITY_ID_RE.test(trimmed) ? trimmed : '';
+}
+
+function resolveOfferMerchantName(off: MerchantOffer): string {
+  const merchant = safeGetOwn(off, 'merchant');
+  if (isPlainRecord(merchant)) {
+    const nested = sanitizePublicText(safeGetOwn(merchant, 'name'), 160);
+    if (nested) return nested;
+  }
+  return (
+    sanitizePublicText(safeGetOwn(off, 'merchant_name'), 160) ||
+    sanitizePublicText(safeGetOwn(off, 'platform'), 64) ||
+    'Unknown'
+  );
+}
+
+function resolveOfferMerchantOfficial(off: MerchantOffer): boolean {
+  const merchant = safeGetOwn(off, 'merchant');
+  if (isPlainRecord(merchant)) {
+    return safeBoolean(safeGetOwn(merchant, 'is_official'));
+  }
+  return safeBoolean(safeGetOwn(off, 'merchant_is_official'));
+}
+
+/**
+ * Date-bounded, PostgREST-paginated reader for `rate.price_history` over
+ * `[windowStartIso, windowEndIso]`. Unlike the 1,000-row UI chart reader
+ * (`getMasterProductPriceHistory`), this pages through all observations in the
+ * requested 30-day or 90-day window via `fetchAllRows` so products with >1,000
+ * window rows never silently truncate earlier observations.
+ */
+export async function queryMasterProductPriceHistoryWindow(
+  masterProductId: string,
+  existingOffers?: MerchantOffer[],
+  windowStartIso?: string,
+  windowEndIso?: string,
+  clientOverride?: Pick<RateSchemaClient, 'from'>,
+  maxWindowRowsOverride?: number
+): Promise<MasterProductPriceHistoryWindowResult> {
+  const cleanMasterId = sanitizeWindowEntityId(masterProductId);
+  const rawOffers = safeIsArray(existingOffers)
+    ? denseArrayElements<MerchantOffer>(existingOffers)
+    : cleanMasterId
+      ? await getMasterProductOffers(cleanMasterId)
+      : [];
+
+  const { safeOffers, inStockOffers, plausibleInStockOffers, baitOfferIds } =
+    partitionMerchantOffers(rawOffers);
+
+  const nonBaitOffers =
+    inStockOffers.length > 0
+      ? safeOffers.filter((off) => {
+          const id = safeStringOrEmpty(safeGetOwn(off, 'id'));
+          const normId = id ? normalizeOfferId(id) : '';
+          return (
+            !baitOfferIds.has(id) && (!normId || !baitOfferIds.has(normId))
+          );
+        })
+      : plausibleOffers(safeOffers);
+
+  if (nonBaitOffers.length === 0) {
+    return EMPTY_PRICE_HISTORY_WINDOW_SUMMARY;
+  }
+
+  const offerMap = new Map<string, MerchantOffer>();
+  const productIdSet = new Set<string>();
+  for (let i = 0; i < nonBaitOffers.length; i += 1) {
+    const off = nonBaitOffers[i]!;
+    const rawId = safeStringOrEmpty(safeGetOwn(off, 'id'));
+    if (!rawId) continue;
+    offerMap.set(rawId, off);
+    const canonicalId = normalizeOfferId(rawId);
+    if (canonicalId && !offerMap.has(canonicalId)) {
+      offerMap.set(canonicalId, off);
+    }
+    const queryId = canonicalId || sanitizeWindowEntityId(rawId);
+    if (queryId) {
+      productIdSet.add(queryId);
+    }
+  }
+
+  const productIds = Array.from(productIdSet);
+  if (productIds.length === 0) {
+    return EMPTY_PRICE_HISTORY_WINDOW_SUMMARY;
+  }
+
+  const safeEndMs = parseValidIsoTimestampMs(windowEndIso) ?? Date.now();
+  const safeStartMs =
+    parseValidIsoTimestampMs(windowStartIso) ?? safeEndMs - 30 * DAY_MS;
+  const boundedStartIso = new Date(
+    Math.min(safeStartMs, safeEndMs)
+  ).toISOString();
+  const boundedEndIso = new Date(safeEndMs).toISOString();
+
+  const supabase = clientOverride ?? getRateClient();
+  const chunks: string[][] = [];
+  for (
+    let offset = 0;
+    offset < productIds.length;
+    offset += PRICE_HISTORY_IN_CHUNK_SIZE
+  ) {
+    chunks.push(productIds.slice(offset, offset + PRICE_HISTORY_IN_CHUNK_SIZE));
+  }
+
+  const queryExtremeForChunk = async (
+    chunk: readonly string[],
+    ascending: boolean
+  ): Promise<RawPriceHistoryWindowRow[]> => {
+    const { data, error } = await supabase
+      .from('price_history')
+      .select('id, product_id, price, price_original, recorded_at, source')
+      .in('product_id', [...chunk])
+      .gt('price', 0)
+      .lte('price', MAX_VALID_VND_PRICE)
+      .order('price', { ascending })
+      .order('recorded_at', { ascending: true })
+      .limit(1);
+    if (error) {
+      throw new Error(error.message || 'price history extremes query failed');
+    }
+    return denseArrayElements<RawPriceHistoryWindowRow>(data);
+  };
+
+  const maxRowsCap =
+    typeof maxWindowRowsOverride === 'number' &&
+    Number.isFinite(maxWindowRowsOverride) &&
+    maxWindowRowsOverride >= 1
+      ? Math.min(
+          MAX_PRICE_HISTORY_WINDOW_ROWS,
+          Math.floor(maxWindowRowsOverride)
+        )
+      : MAX_PRICE_HISTORY_WINDOW_ROWS;
+  let windowTruncated = false;
+
+  const [chunkWindowLists, chunkLowLists, chunkHighLists] = await Promise.all([
+    Promise.all(
+      chunks.map((chunk) =>
+        fetchAllRows<RawPriceHistoryWindowRow>(
+          'mcp price history window',
+          async (from, to) => {
+            if (from >= maxRowsCap) {
+              windowTruncated = true;
+              return { data: [], error: null };
+            }
+            const cappedTo = Math.min(to, maxRowsCap - 1);
+            // Order descending so that if a window ever exceeds `maxRowsCap`,
+            // the newest observations (latestHistoryIso & latestWindowPointByOffer)
+            // are always retained rather than dropped.
+            const pageRes = await supabase
+              .from('price_history')
+              .select(
+                'id, product_id, price, price_original, recorded_at, source',
+                { count: 'exact' }
+              )
+              .in('product_id', chunk)
+              .gte('recorded_at', boundedStartIso)
+              .lte('recorded_at', boundedEndIso)
+              .gt('price', 0)
+              .lte('price', MAX_VALID_VND_PRICE)
+              .order('recorded_at', { ascending: false })
+              .order('id', { ascending: false })
+              .range(from, cappedTo);
+            if (
+              typeof pageRes.count === 'number' &&
+              pageRes.count > maxRowsCap
+            ) {
+              windowTruncated = true;
+            }
+            return pageRes;
+          }
+        )
+      )
+    ),
+    Promise.all(chunks.map((chunk) => queryExtremeForChunk(chunk, true))),
+    Promise.all(chunks.map((chunk) => queryExtremeForChunk(chunk, false))),
+  ]);
+
+  const points: PriceHistoryPoint[] = [];
+  for (let c = 0; c < chunkWindowLists.length; c += 1) {
+    const rows = chunkWindowLists[c]!;
+    for (let r = 0; r < rows.length; r += 1) {
+      const row = rows[r];
+      if (!isPlainRecord(row)) continue;
+      const prodId = safeStringOrEmpty(safeGetOwn(row, 'product_id'));
+      const off =
+        offerMap.get(prodId) ??
+        (prodId ? offerMap.get(normalizeOfferId(prodId)) : undefined);
+      if (!off) continue;
+      const offerCur = normalizePriceCurrency(
+        safeStringOrNull(safeGetOwn(off, 'currency'))
+      );
+      const price = sanitizeCurrencyPriceValue(
+        parseFiniteDecimalInput(safeGetOwn(row, 'price')),
+        offerCur
+      );
+      if (
+        !Number.isFinite(price) ||
+        price <= 0 ||
+        price > MAX_VALID_VND_PRICE
+      ) {
+        continue;
+      }
+      const rawOrig = sanitizeCurrencyPriceValue(
+        parseFiniteDecimalInput(safeGetOwn(row, 'price_original')),
+        offerCur
+      );
+      const priceOriginal =
+        Number.isFinite(rawOrig) &&
+        rawOrig > price &&
+        rawOrig <= MAX_VALID_VND_PRICE
+          ? normalizeFiniteNumber(rawOrig)
+          : null;
+      const recordedIso = resolveValidIsoTimestamp(
+        safeGetOwn(row, 'recorded_at')
+      );
+      if (!recordedIso) continue;
+      const rawIdNum = Number(safeGetOwn(row, 'id'));
+      points.push({
+        id: Number.isFinite(rawIdNum) ? rawIdNum : points.length + 1,
+        product_id: safeStringOrEmpty(safeGetOwn(off, 'id')) || prodId,
+        merchant_name: resolveOfferMerchantName(off),
+        platform: sanitizePublicText(safeGetOwn(off, 'platform'), 64),
+        is_official: resolveOfferMerchantOfficial(off),
+        price: normalizeFiniteNumber(price),
+        price_original: priceOriginal,
+        currency: offerCur,
+        recorded_at: recordedIso,
+        source: safeStringOrNull(safeGetOwn(row, 'source')),
+      });
+    }
+  }
+
+  points.sort(
+    (a, b) =>
+      (parseValidIsoTimestampMs(a.recorded_at) ?? 0) -
+      (parseValidIsoTimestampMs(b.recorded_at) ?? 0)
+  );
+  if (points.length > maxRowsCap) {
+    windowTruncated = true;
+    points.splice(0, points.length - maxRowsCap);
+  }
+
+  let lowestEverPrice: number | null = null;
+  let lowestEverDate: string | null = null;
+  let lowestEverMerchant: string | null = null;
+  let highestEverPrice: number | null = null;
+
+  const inspectCandidate = (
+    price: number,
+    recordedIso: string | null,
+    merchantName: string | null
+  ): void => {
+    if (!Number.isFinite(price) || price <= 0 || price > MAX_VALID_VND_PRICE) {
+      return;
+    }
+    const cleanPrice = normalizeFiniteNumber(price);
+    if (
+      lowestEverPrice === null ||
+      cleanPrice < lowestEverPrice ||
+      (cleanPrice === lowestEverPrice &&
+        recordedIso !== null &&
+        (lowestEverDate === null || recordedIso < lowestEverDate))
+    ) {
+      lowestEverPrice = cleanPrice;
+      lowestEverDate = recordedIso;
+      lowestEverMerchant = merchantName;
+    }
+    if (highestEverPrice === null || cleanPrice > highestEverPrice) {
+      highestEverPrice = cleanPrice;
+    }
+  };
+
+  for (let i = 0; i < points.length; i += 1) {
+    const pt = points[i]!;
+    inspectCandidate(pt.price, pt.recorded_at, pt.merchant_name);
+  }
+
+  const extremeRows = [...chunkLowLists.flat(), ...chunkHighLists.flat()];
+  for (let i = 0; i < extremeRows.length; i += 1) {
+    const row = extremeRows[i];
+    if (!isPlainRecord(row)) continue;
+    const prodId = safeStringOrEmpty(safeGetOwn(row, 'product_id'));
+    const off =
+      offerMap.get(prodId) ??
+      (prodId ? offerMap.get(normalizeOfferId(prodId)) : undefined);
+    if (!off) continue;
+    const offerCur = normalizePriceCurrency(
+      safeStringOrNull(safeGetOwn(off, 'currency'))
+    );
+    const price = sanitizeCurrencyPriceValue(
+      parseFiniteDecimalInput(safeGetOwn(row, 'price')),
+      offerCur
+    );
+    inspectCandidate(
+      price,
+      resolveValidIsoTimestamp(safeGetOwn(row, 'recorded_at')),
+      resolveOfferMerchantName(off)
+    );
+  }
+
+  let currentMinPrice: number | null = null;
+  for (let i = 0; i < plausibleInStockOffers.length; i += 1) {
+    const off = plausibleInStockOffers[i]!;
+    const offerCur = normalizePriceCurrency(
+      safeStringOrNull(safeGetOwn(off, 'currency'))
+    );
+    const price = sanitizeCurrencyPriceValue(
+      parseFiniteDecimalInput(safeGetOwn(off, 'price_current')),
+      offerCur
+    );
+    if (
+      Number.isFinite(price) &&
+      price > 0 &&
+      price <= MAX_VALID_VND_PRICE &&
+      (currentMinPrice === null || price < currentMinPrice)
+    ) {
+      currentMinPrice = normalizeFiniteNumber(price);
+    }
+  }
+  if (currentMinPrice !== null) {
+    inspectCandidate(currentMinPrice, boundedEndIso, null);
+  }
+
+  return {
+    points,
+    byOffer: {},
+    lowestEverPrice,
+    lowestEverDate,
+    lowestEverMerchant,
+    highestEverPrice,
+    currentMinPrice,
+    fakeDiscountCount: 0,
+    genuineDealCount: 0,
+    windowTruncated,
   };
 }
 
@@ -1272,12 +1749,28 @@ export async function executeGetPriceHistorySummary(
     }
   }
 
-  const rawPriceHistory = await readers.getCachedMasterProductPriceHistory(
-    productId,
-    rawOffers
-  );
+  const snapshotMs = parseValidIsoTimestampMs(snapshotAt) ?? Date.now();
+  const windowStartIso = new Date(snapshotMs - days * DAY_MS).toISOString();
+  const windowEndIso = new Date(snapshotMs).toISOString();
+
+  const rawPriceHistory =
+    typeof readers.getMasterProductPriceHistoryWindow === 'function'
+      ? await readers.getMasterProductPriceHistoryWindow(
+          productId,
+          rawOffers,
+          windowStartIso,
+          windowEndIso
+        )
+      : adaptLegacyPriceHistoryToWindow(
+          await readers.getCachedMasterProductPriceHistory(
+            productId,
+            rawOffers
+          ),
+          windowStartIso,
+          windowEndIso
+        );
   const priceHistory = isPlainRecord(rawPriceHistory)
-    ? (rawPriceHistory as unknown as MasterProductPriceHistorySummary)
+    ? (rawPriceHistory as unknown as MasterProductPriceHistoryWindowResult)
     : null;
 
   const {
@@ -1301,6 +1794,7 @@ export async function executeGetPriceHistorySummary(
     plausibleInStockOffers,
     baitOfferIds,
     allowedScopedOfferIds,
+    windowTruncated: safeBoolean(safeGetOwn(priceHistory, 'windowTruncated')),
   });
 
   const { observedAt: productObservedAt, freshnessSource } =
@@ -1388,6 +1882,7 @@ export async function executeGetPriceHistorySummary(
       active_offer_count: summary.activeOfferCount,
       history_point_count: summary.historyPointCount,
       sample_count: summary.sampleCount,
+      window_truncated: summary.windowTruncated,
       lowest_ever_price_vnd: isVndCurrency ? lowestEverPrice : null,
       lowest_ever_date: resolveValidIsoTimestamp(
         safeGetOwn(priceHistory, 'lowestEverDate')

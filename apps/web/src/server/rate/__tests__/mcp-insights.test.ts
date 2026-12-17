@@ -4,6 +4,7 @@ import type {
   MasterProduct,
   MasterProductPriceHistorySummary,
   MerchantOffer,
+  RateSchemaClient,
   ReviewAnalysisSummary,
   ReviewItem,
 } from '@/lib/rate-api';
@@ -24,6 +25,7 @@ import {
   executeGetItemReviewHighlights,
   executeGetPriceHistorySummary,
   formatStars5Badge,
+  queryMasterProductPriceHistoryWindow,
   sanitizeReviewHighlightText,
   selectVerifiedReviewHighlights,
   type McpInsightsDataReaders,
@@ -305,7 +307,7 @@ async function testPriceHistoryWindowMathAndSignals(): Promise<void> {
       elevatedSummary.currentPricePercentile >= 75
   );
 
-  // 5. 90d window includes the 75-day point (34,900,000 VND)
+  // 5. 90d window includes the 75-day point (34,900,000 VND) and reports `90d_floor` at the 90-day floor
   const ninetyDaySummary = computePriceHistoryWindowSummary({
     days: 90,
     snapshotIso: FIXED_NOW_ISO,
@@ -318,6 +320,19 @@ async function testPriceHistoryWindowMathAndSignals(): Promise<void> {
   });
   assert.equal(ninetyDaySummary.historyPointCount, 6);
   assert.equal(ninetyDaySummary.maxPrice, 34_900_000);
+
+  const ninetyDayFloorSummary = computePriceHistoryWindowSummary({
+    days: 90,
+    snapshotIso: FIXED_NOW_ISO,
+    currency: 'VND',
+    historyPoints: basePoints,
+    plausibleInStockOffers: [
+      makeOffer({ id: 'off-tgdd', price_current: 29_900_000 }),
+    ],
+    baitOfferIds: baitIds,
+  });
+  assert.equal(ninetyDayFloorSummary.priceSignal, '90d_floor');
+  assert.equal(ninetyDayFloorSummary.currentPricePercentile, 0);
 
   // 6. insufficient_data when zero historical points exist
   const insufficientSummary = computePriceHistoryWindowSummary({
@@ -1040,11 +1055,325 @@ function testRegistryAndDiscoveryParity(): void {
   }
 }
 
+async function testPaginatedPriceHistoryWindowAndCompareTokenFallback(): Promise<void> {
+  // 1. Paginated 90-day window reader: 2,400 in-window rows across 3 PostgREST pages (1000 + 1000 + 400)
+  // where row #12 (day 82) holds the 90-day floor (24,990,000 VND) and an older row outside the 90-day
+  // window holds the all-time low (23,490,000 VND). Ensures zero 1,000-row truncation.
+  const nowMs = Date.parse(FIXED_NOW_ISO);
+  const dayMs = 86_400_000;
+  const windowStartIso = new Date(nowMs - 90 * dayMs).toISOString();
+  const windowEndIso = FIXED_NOW_ISO;
+
+  interface MockHistoryRow {
+    id: number;
+    product_id: string;
+    price: number;
+    price_original: number | null;
+    recorded_at: string;
+    source: string;
+  }
+
+  const allDbRows: MockHistoryRow[] = [
+    // Outside the 90-day window (140 days ago): all-time low
+    {
+      id: 1,
+      product_id: 'off-dense-1',
+      price: 23_490_000,
+      price_original: 28_990_000,
+      recorded_at: new Date(nowMs - 140 * dayMs).toISOString(),
+      source: 'crawler',
+    },
+    // Outside the 90-day window (120 days ago): all-time high
+    {
+      id: 2,
+      product_id: 'off-dense-1',
+      price: 35_990_000,
+      price_original: null,
+      recorded_at: new Date(nowMs - 120 * dayMs).toISOString(),
+      source: 'crawler',
+    },
+  ];
+
+  // 2,400 rows inside [now - 85d, now - 1h], ordered chronologically.
+  // Early row idx=11 (~84.6d ago, on page 1 when ascending, which a 1,000-newest-row query would drop!)
+  // carries the 90-day minimum 24,990,000 VND; later rows oscillate between 26.99M and 29.99M VND.
+  const start85dMs = nowMs - 85 * dayMs;
+  const stepMs = Math.floor((84 * dayMs) / 2_400);
+  for (let idx = 0; idx < 2_400; idx += 1) {
+    const price = idx === 11 ? 24_990_000 : 26_990_000 + (idx % 4) * 1_000_000;
+    allDbRows.push({
+      id: 100 + idx,
+      product_id: idx % 2 === 0 ? 'off-dense-1' : 'off-dense-2',
+      price,
+      price_original: 31_990_000,
+      recorded_at: new Date(start85dMs + idx * stepMs).toISOString(),
+      source: 'crawler',
+    });
+  }
+
+  let pagedRangeCalls = 0;
+  const mockClient: Pick<RateSchemaClient, 'from'> = {
+    from: (table: string) => {
+      assert.equal(table, 'price_history');
+      let productFilter: string[] = [];
+      let gteIso: string | null = null;
+      let lteIso: string | null = null;
+      let wantsCount = false;
+      const orderings: Array<{ col: string; ascending: boolean }> = [];
+      let rangeBounds: { from: number; to: number } | null = null;
+      let limitCount: number | null = null;
+
+      const execute = () => {
+        let filtered = allDbRows.filter(
+          (r) =>
+            productFilter.includes(r.product_id) &&
+            r.price > 0 &&
+            (gteIso === null || r.recorded_at >= gteIso) &&
+            (lteIso === null || r.recorded_at <= lteIso)
+        );
+        filtered = [...filtered].sort((a, b) => {
+          for (const ord of orderings) {
+            const av = a[ord.col as keyof MockHistoryRow] ?? '';
+            const bv = b[ord.col as keyof MockHistoryRow] ?? '';
+            if (av < bv) return ord.ascending ? -1 : 1;
+            if (av > bv) return ord.ascending ? 1 : -1;
+          }
+          return 0;
+        });
+        const total = filtered.length;
+        if (rangeBounds) {
+          pagedRangeCalls += 1;
+          // Enforce PostgREST 1,000-row max_rows ceiling per page
+          const hardTo = Math.min(rangeBounds.to, rangeBounds.from + 999);
+          const sliced = filtered.slice(rangeBounds.from, hardTo + 1);
+          return {
+            data: sliced,
+            error: null,
+            ...(wantsCount ? { count: total } : {}),
+          };
+        }
+        if (limitCount !== null) {
+          return {
+            data: filtered.slice(0, limitCount),
+            error: null,
+          };
+        }
+        return { data: filtered.slice(0, 1000), error: null };
+      };
+
+      const builder = {
+        select: (_cols: string, opts?: { count?: string }) => {
+          wantsCount = opts?.count === 'exact';
+          return builder;
+        },
+        in: (_col: string, vals: string[]) => {
+          productFilter = vals;
+          return builder;
+        },
+        gte: (_col: string, iso: string) => {
+          gteIso = iso;
+          return builder;
+        },
+        lte: (col: string, val: string | number) => {
+          if (col === 'recorded_at' && typeof val === 'string') {
+            lteIso = val;
+          }
+          return builder;
+        },
+        gt: () => builder,
+        order: (col: string, opts?: { ascending?: boolean }) => {
+          orderings.push({ col, ascending: opts?.ascending !== false });
+          return builder;
+        },
+        range: (from: number, to: number) => {
+          rangeBounds = { from, to };
+          return Promise.resolve(execute());
+        },
+        limit: (n: number) => {
+          limitCount = n;
+          return Promise.resolve(execute());
+        },
+      };
+      return builder as unknown as ReturnType<RateSchemaClient['from']>;
+    },
+  };
+
+  const denseOffers: MerchantOffer[] = [
+    makeOffer({
+      id: 'off-dense-1',
+      merchant_id: 'merchant-tgdd',
+      platform: 'tgdd',
+      price_current: 27_490_000,
+      price_observed_at: '2026-12-17T05:30:00.000Z',
+    }),
+    makeOffer({
+      id: 'off-dense-2',
+      merchant_id: 'merchant-cps',
+      platform: 'cellphones',
+      merchant_name: 'CellphoneS',
+      price_current: 27_990_000,
+      price_observed_at: '2026-12-17T05:15:00.000Z',
+    }),
+  ];
+
+  const pagedHistory = await queryMasterProductPriceHistoryWindow(
+    'mp-dense-phone',
+    denseOffers,
+    windowStartIso,
+    windowEndIso,
+    mockClient
+  );
+  assert.equal(pagedRangeCalls, 3, 'Expected 3 PostgREST pages for 2,400 rows');
+  assert.equal(pagedHistory.points.length, 2_400);
+  assert.equal(pagedHistory.lowestEverPrice, 23_490_000);
+  assert.equal(pagedHistory.highestEverPrice, 35_990_000);
+
+  const denseProduct = makeMasterProduct({
+    id: 'mp-dense-phone',
+    slug: 'dense-flagship-phone-256gb',
+    name: 'Dense Flagship Phone 256GB',
+    categorySlug: 'smartphones',
+    min_price: 27_490_000,
+    max_price: 29_990_000,
+  });
+
+  // 2. End-to-end via `getMasterProductPriceHistoryWindow` + resilient fallback when `resolveCompareTokenTarget` rejects
+  const resilientReaders: McpInsightsDataReaders = {
+    nowIso: () => FIXED_NOW_ISO,
+    resolveCompareTokenTarget: async () => {
+      throw new Error('transient compare token resolver outage');
+    },
+    getCachedMasterProductBySlug: async (slug) =>
+      slug === 'dense-flagship-phone-256gb' ? denseProduct : null,
+    getCachedMasterProductOffers: async () => denseOffers,
+    getCachedMasterProductPriceHistory: async () =>
+      makeEmptyPriceHistory({
+        points: pagedHistory.points.slice(-1000),
+      }),
+    getMasterProductPriceHistoryWindow: (id, offers, startIso, endIso) =>
+      queryMasterProductPriceHistoryWindow(
+        id,
+        offers,
+        startIso,
+        endIso,
+        mockClient
+      ),
+    getCachedMasterProductPoints: async () => ({ rows: [], reviewCount: 0 }),
+    getCachedMasterProductReviews: async () => [],
+    getCachedMasterProductReviewSummary: async () => makeReviewSummary(),
+  };
+
+  const denseResult = await executeGetPriceHistorySummary(
+    { slug: 'dense-flagship-phone-256gb', days: 90, locale: 'en' },
+    resilientReaders
+  );
+  assert.equal(denseResult.structuredContent.ok, true);
+  const denseSummary = denseResult.structuredContent.price_summary as Record<
+    string,
+    unknown
+  >;
+  assert.equal(denseSummary.history_point_count, 2_400);
+  assert.equal(denseSummary.window_truncated, false);
+  // Proves day-82 minimum (24,990,000 VND) was preserved instead of being truncated at 1,000 newest rows (26,990,000 VND)
+  assert.equal(denseSummary.min_price_vnd, 24_990_000);
+  assert.equal(denseSummary.lowest_ever_price_vnd, 23_490_000);
+  assert.equal(denseSummary.highest_ever_price_vnd, 35_990_000);
+
+  // 3. Window cap truncation invariant: when a window exceeds `maxRowsCap` (tested at 1,500),
+  // descending pagination retains the NEWEST 1,500 observations (preserving latest freshness)
+  // while flagging `window_truncated: true` and downgrading `price_signal` to `'insufficient_data'`.
+  const cappedHistory = await queryMasterProductPriceHistoryWindow(
+    'mp-dense-phone',
+    denseOffers,
+    windowStartIso,
+    windowEndIso,
+    mockClient,
+    1_500
+  );
+  assert.equal(cappedHistory.points.length, 1_500);
+  assert.equal(cappedHistory.windowTruncated, true);
+  assert.equal(
+    cappedHistory.points[cappedHistory.points.length - 1]?.recorded_at,
+    pagedHistory.points[pagedHistory.points.length - 1]?.recorded_at
+  );
+
+  const cappedResult = await executeGetPriceHistorySummary(
+    { slug: 'dense-flagship-phone-256gb', days: 90, locale: 'en' },
+    {
+      ...resilientReaders,
+      getMasterProductPriceHistoryWindow: (id, offers, startIso, endIso) =>
+        queryMasterProductPriceHistoryWindow(
+          id,
+          offers,
+          startIso,
+          endIso,
+          mockClient,
+          1_500
+        ),
+    }
+  );
+  const cappedSummary = cappedResult.structuredContent.price_summary as Record<
+    string,
+    unknown
+  >;
+  assert.equal(cappedSummary.window_truncated, true);
+  assert.equal(cappedSummary.price_signal, 'insufficient_data');
+  assert.equal(cappedSummary.current_price_percentile, null);
+
+  // 4. Legacy 1,000-row custom reader fallback (`getCachedMasterProductPriceHistory` without
+  // `getMasterProductPriceHistoryWindow`): when 1,000 newest rows do not reach `windowStartIso`
+  // for `days: 90`, `adaptLegacyPriceHistoryToWindow` marks `window_truncated: true` and
+  // downgrades `price_signal` to `'insufficient_data'`.
+  const legacyCappedRes = await handleMcpHttpPost(
+    makeMcpRequest({
+      jsonrpc: '2.0',
+      id: 'phs-legacy-capped',
+      method: 'tools/call',
+      params: {
+        name: 'get_price_history_summary',
+        arguments: {
+          slug: 'dense-flagship-phone-256gb',
+          days: 90,
+          locale: 'en',
+        },
+      },
+    }),
+    makeOpts({
+      nowIso: () => FIXED_NOW_ISO,
+      getCachedMasterProductBySlug: async (slug) =>
+        slug === 'dense-flagship-phone-256gb' ? denseProduct : null,
+      getCachedMasterProductOffers: async () => denseOffers,
+      getCachedMasterProductPriceHistory: async () =>
+        makeEmptyPriceHistory({
+          lowestEverPrice: 23_490_000,
+          highestEverPrice: 35_990_000,
+          currentLowestPrice: 27_490_000,
+          points: pagedHistory.points.slice(-1000),
+        }),
+    })
+  );
+  const legacyCappedJson = (await legacyCappedRes.json()) as {
+    result: { structuredContent: Record<string, unknown> };
+  };
+  const legacyCappedSummary = legacyCappedJson.result.structuredContent
+    .price_summary as Record<string, unknown>;
+  assert.equal(legacyCappedSummary.window_truncated, true);
+  assert.equal(legacyCappedSummary.price_signal, 'insufficient_data');
+  assert.equal(legacyCappedSummary.current_price_percentile, null);
+
+  const resilientHighlights = await executeGetItemReviewHighlights(
+    { slug: 'dense-flagship-phone-256gb', limit: 3, locale: 'en' },
+    resilientReaders
+  );
+  assert.equal(resilientHighlights.structuredContent.ok, true);
+}
+
 async function main(): Promise<void> {
   await testPriceHistoryWindowMathAndSignals();
   await testGetPriceHistorySummaryEndToEnd();
   await testGetItemReviewHighlightsEndToEnd();
   testRegistryAndDiscoveryParity();
+  await testPaginatedPriceHistoryWindowAndCompareTokenFallback();
   console.log('✅ MCP insights unit tests passed');
 }
 

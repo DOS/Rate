@@ -104,8 +104,10 @@ export interface AssistantSseEvent {
   readonly data: unknown;
 }
 
-function safeParseJson(raw: string): unknown {
-  if (!raw || raw.length > 131_072) return null;
+const MAX_PRODUCT_API_RESPONSE_CHARS = 4_194_304;
+
+function safeParseJson(raw: string, maxChars = 131_072): unknown {
+  if (!raw || raw.length > maxChars) return null;
   try {
     return JSON.parse(raw, (key, value) => {
       if (key === '__proto__' || key === 'constructor' || key === 'prototype') {
@@ -619,6 +621,7 @@ export interface AssistantCitedCatalogItem {
 
 export interface AssistantWatchlistDraftMeta {
   readonly slug: string;
+  readonly citationKey?: string;
   readonly name: string;
   readonly brand: string;
   readonly categoryPath: string;
@@ -634,10 +637,12 @@ export interface ToggleAssistantWatchlistOptions {
   readonly fetchImpl?: typeof fetch;
   readonly locale?: string;
   readonly signal?: AbortSignal;
+  readonly knownResolvedSlug?: string;
 }
 
 export interface ToggleAssistantWatchlistResult {
   readonly watched: boolean;
+  readonly resolvedSlug?: string;
   readonly needsCustomTarget?: boolean;
   readonly draft?: AssistantWatchlistDraftMeta;
 }
@@ -1012,6 +1017,50 @@ function resolveLowestCurrentOfferPrice(
   return lowest;
 }
 
+export function getAssistantCitationWatchKey(
+  item: AssistantCitedCatalogItem
+): string {
+  if (!isPlainRecord(item)) return '';
+  const slug = sanitizeWatchlistSlug(readSafeOwnProp(item, 'slug')) ?? '';
+  if (!slug) return '';
+  const rawVariantKey = readSafeOwnProp(item, 'variantKey');
+  const safeVariantKey =
+    typeof rawVariantKey === 'string' &&
+    SAFE_CITED_VARIANT_KEY_RE.test(rawVariantKey.trim())
+      ? rawVariantKey.trim().toLowerCase()
+      : '';
+  return safeVariantKey ? `${slug}?v=${safeVariantKey}` : slug;
+}
+
+function resolveCitationWatchedSlug(
+  item: AssistantCitedCatalogItem,
+  watchedSlugs: ReadonlySet<string>,
+  resolvedByKey?: ReadonlyMap<string, string>
+): string | null {
+  const watchKey = getAssistantCitationWatchKey(item);
+  if (!watchKey) return null;
+  const mappedSlug = resolvedByKey?.get(watchKey);
+  if (mappedSlug && watchedSlugs.has(mappedSlug)) {
+    return mappedSlug;
+  }
+  const rawVariantKey = readSafeOwnProp(item, 'variantKey');
+  const safeVariantKey =
+    typeof rawVariantKey === 'string' &&
+    SAFE_CITED_VARIANT_KEY_RE.test(rawVariantKey.trim())
+      ? rawVariantKey.trim().toLowerCase()
+      : '';
+  if (!safeVariantKey) {
+    return watchedSlugs.has(item.slug) ? item.slug : null;
+  }
+  const inferredVariantSlug = sanitizeWatchlistSlug(
+    `${item.slug}-${safeVariantKey}`
+  );
+  if (inferredVariantSlug && watchedSlugs.has(inferredVariantSlug)) {
+    return inferredVariantSlug;
+  }
+  return null;
+}
+
 export async function toggleAssistantCitedWatchlistItem(
   item: AssistantCitedCatalogItem,
   options?: ToggleAssistantWatchlistOptions
@@ -1032,14 +1081,35 @@ export async function toggleAssistantCitedWatchlistItem(
     sanitizeInlineText(readSafeOwnProp(item, 'name'), 140, true) ||
     humanizeCitedCatalogSlug(slug);
 
+  const rawVariantKey = readSafeOwnProp(item, 'variantKey');
+  const safeVariantKey =
+    typeof rawVariantKey === 'string' &&
+    SAFE_CITED_VARIANT_KEY_RE.test(rawVariantKey.trim())
+      ? rawVariantKey.trim().toLowerCase()
+      : '';
+  const citationKey = safeVariantKey ? `${slug}?v=${safeVariantKey}` : slug;
+  const knownResolvedSlug = sanitizeWatchlistSlug(options?.knownResolvedSlug);
+  const inferredVariantSlug = safeVariantKey
+    ? sanitizeWatchlistSlug(`${slug}-${safeVariantKey}`)
+    : null;
+
   try {
     const current = getWatchlist();
-    const alreadyWatched =
-      safeIsArray(current) &&
-      current.some((entry) => readSafeOwnProp(entry, 'slug') === slug);
-    if (alreadyWatched) {
-      removeWatchlistItem(slug);
-      return { watched: false };
+    if (safeIsArray(current)) {
+      const candidateImmediateSlugs = [
+        knownResolvedSlug,
+        !safeVariantKey ? slug : inferredVariantSlug,
+      ].filter((s): s is string => typeof s === 'string' && s.length > 0);
+      for (const candidateSlug of candidateImmediateSlugs) {
+        if (
+          current.some(
+            (entry) => readSafeOwnProp(entry, 'slug') === candidateSlug
+          )
+        ) {
+          removeWatchlistItem(candidateSlug);
+          return { watched: false, resolvedSlug: candidateSlug };
+        }
+      }
     }
   } catch {
     return { watched: false };
@@ -1054,16 +1124,11 @@ export async function toggleAssistantCitedWatchlistItem(
     rawLocale === 'en' || rawLocale === 'cs' || rawLocale === 'vi'
       ? rawLocale
       : 'vi';
-  const rawVariantKey = readSafeOwnProp(item, 'variantKey');
-  const safeVariantKey =
-    typeof rawVariantKey === 'string' &&
-    SAFE_CITED_VARIANT_KEY_RE.test(rawVariantKey.trim())
-      ? rawVariantKey.trim().toLowerCase()
-      : '';
   const fetchFn =
     options?.fetchImpl ?? (typeof fetch === 'function' ? fetch : undefined);
   const signal = options?.signal;
 
+  let resolvedSlug = knownResolvedSlug || inferredVariantSlug || slug;
   let currency: 'VND' | 'PCT' = resolveListingPriceCurrency({
     categorySlug: rawCat,
   });
@@ -1102,7 +1167,7 @@ export async function toggleAssistantCitedWatchlistItem(
         if (signal?.aborted) {
           return { watched: false };
         }
-        const payload = safeParseJson(rawText);
+        const payload = safeParseJson(rawText, MAX_PRODUCT_API_RESPONSE_CHARS);
         const data =
           isPlainRecord(payload) && readSafeOwnProp(payload, 'ok') === true
             ? readSafeOwnProp(payload, 'data')
@@ -1115,12 +1180,18 @@ export async function toggleAssistantCitedWatchlistItem(
           if (isNonRetailCategoryOrEntity(rawCat, entityType)) {
             return { watched: false };
           }
+          const apiProductSlug = sanitizeWatchlistSlug(
+            readSafeOwnProp(product, 'slug')
+          );
+          if (apiProductSlug) {
+            resolvedSlug = apiProductSlug;
+          }
           const metadata = readSafeOwnProp(product, 'metadata');
           currency = resolveListingPriceCurrency({
             categorySlug: rawCat,
             metadata,
             master: {
-              slug,
+              slug: resolvedSlug,
               name:
                 typeof readSafeOwnProp(product, 'name') === 'string'
                   ? (readSafeOwnProp(product, 'name') as string)
@@ -1209,8 +1280,24 @@ export async function toggleAssistantCitedWatchlistItem(
     }
   }
 
+  try {
+    const latestList = getWatchlist();
+    if (
+      safeIsArray(latestList) &&
+      latestList.some(
+        (entry) => readSafeOwnProp(entry, 'slug') === resolvedSlug
+      )
+    ) {
+      removeWatchlistItem(resolvedSlug);
+      return { watched: false, resolvedSlug };
+    }
+  } catch {
+    return { watched: false };
+  }
+
   const draft: AssistantWatchlistDraftMeta = {
-    slug,
+    slug: resolvedSlug,
+    citationKey,
     name: resolvedName,
     brand: resolvedBrand,
     categoryPath: `/${rawCat}`,
@@ -1226,19 +1313,13 @@ export async function toggleAssistantCitedWatchlistItem(
     // prompt the user with the inline target-price editor instead.
     return {
       watched: false,
+      resolvedSlug,
       needsCustomTarget: true,
       draft,
     };
   }
 
   try {
-    const latestList = getWatchlist();
-    if (
-      safeIsArray(latestList) &&
-      latestList.some((entry) => readSafeOwnProp(entry, 'slug') === slug)
-    ) {
-      return { watched: true };
-    }
     const targetPrice = computeWatchlistTargetPrice(basePrice, 5, currency);
     upsertWatchlistItem({
       slug: draft.slug,
@@ -1260,7 +1341,7 @@ export async function toggleAssistantCitedWatchlistItem(
         ? { expertScoreOrigin: draft.expertScoreOrigin }
         : {}),
     });
-    return { watched: true };
+    return { watched: true, resolvedSlug };
   } catch {
     return { watched: false };
   }
@@ -1760,6 +1841,9 @@ export default function AssistantSidebar({
   const [watchedSlugs, setWatchedSlugs] = useState<Set<string>>(() =>
     readWatchlistSlugSet()
   );
+  const [resolvedWatchSlugByKey, setResolvedWatchSlugByKey] = useState<
+    Map<string, string>
+  >(() => new Map());
   const [pendingWatchSlugs, setPendingWatchSlugs] = useState<Set<string>>(
     () => new Set()
   );
@@ -2114,36 +2198,58 @@ export default function AssistantSidebar({
 
   const handleCitationWatchClick = useCallback(
     (item: AssistantCitedCatalogItem) => {
-      if (watchedSlugs.has(item.slug)) {
-        watchAbortMapRef.current.get(item.slug)?.abort();
-        watchAbortMapRef.current.delete(item.slug);
-        removeWatchlistItem(item.slug);
+      const watchKey = getAssistantCitationWatchKey(item);
+      if (!watchKey) return;
+      const existingWatchedSlug = resolveCitationWatchedSlug(
+        item,
+        watchedSlugs,
+        resolvedWatchSlugByKey
+      );
+      if (existingWatchedSlug) {
+        watchAbortMapRef.current.get(watchKey)?.abort();
+        watchAbortMapRef.current.delete(watchKey);
+        removeWatchlistItem(existingWatchedSlug);
         setWatchedSlugs(readWatchlistSlugSet());
         setCustomWatchDraft((prev) =>
-          prev?.draft.slug === item.slug ? null : prev
+          (prev?.draft.citationKey ?? prev?.draft.slug) === watchKey
+            ? null
+            : prev
         );
         return;
       }
-      if (customWatchDraft?.draft.slug === item.slug) {
+      if (
+        (customWatchDraft?.draft.citationKey ??
+          customWatchDraft?.draft.slug) === watchKey
+      ) {
         setCustomWatchDraft(null);
         return;
       }
-      if (watchAbortMapRef.current.has(item.slug)) {
+      if (watchAbortMapRef.current.has(watchKey)) {
         return;
       }
       const controller = new AbortController();
-      watchAbortMapRef.current.set(item.slug, controller);
+      watchAbortMapRef.current.set(watchKey, controller);
       setPendingWatchSlugs((prev) => {
         const next = new Set(prev);
-        next.add(item.slug);
+        next.add(watchKey);
         return next;
       });
       void toggleAssistantCitedWatchlistItem(item, {
         locale,
         signal: controller.signal,
+        knownResolvedSlug: resolvedWatchSlugByKey.get(watchKey),
       })
         .then((res) => {
           if (controller.signal.aborted) return;
+          if (res.resolvedSlug) {
+            const resolved = res.resolvedSlug;
+            setResolvedWatchSlugByKey((prev) => {
+              if (prev.get(watchKey) === resolved) return prev;
+              const next = new Map(prev);
+              next.set(watchKey, resolved);
+              return next;
+            });
+          }
           setWatchedSlugs(readWatchlistSlugSet());
           if (res.needsCustomTarget && res.draft) {
             setCustomWatchDraft({
@@ -2152,23 +2258,25 @@ export default function AssistantSidebar({
             });
           } else if (res.watched) {
             setCustomWatchDraft((prev) =>
-              prev?.draft.slug === item.slug ? null : prev
+              (prev?.draft.citationKey ?? prev?.draft.slug) === watchKey
+                ? null
+                : prev
             );
           }
         })
         .finally(() => {
-          if (watchAbortMapRef.current.get(item.slug) === controller) {
-            watchAbortMapRef.current.delete(item.slug);
+          if (watchAbortMapRef.current.get(watchKey) === controller) {
+            watchAbortMapRef.current.delete(watchKey);
           }
           setPendingWatchSlugs((prev) => {
-            if (!prev.has(item.slug)) return prev;
+            if (!prev.has(watchKey)) return prev;
             const next = new Set(prev);
-            next.delete(item.slug);
+            next.delete(watchKey);
             return next;
           });
         });
     },
-    [customWatchDraft, locale, watchedSlugs]
+    [customWatchDraft, locale, resolvedWatchSlugByKey, watchedSlugs]
   );
 
   const handleCustomWatchSubmit = useCallback(
@@ -2180,6 +2288,17 @@ export default function AssistantSidebar({
         customWatchDraft.inputValue
       );
       if (saved) {
+        const watchKey =
+          customWatchDraft.draft.citationKey ?? customWatchDraft.draft.slug;
+        const savedSlug = customWatchDraft.draft.slug;
+        if (watchKey && savedSlug) {
+          setResolvedWatchSlugByKey((prev) => {
+            if (prev.get(watchKey) === savedSlug) return prev;
+            const next = new Map(prev);
+            next.set(watchKey, savedSlug);
+            return next;
+          });
+        }
         setWatchedSlugs(readWatchlistSlugSet());
         setCustomWatchDraft(null);
       }
@@ -2329,23 +2448,34 @@ export default function AssistantSidebar({
                               data-testid="assistant-citation-actions"
                             >
                               {citedItems.map((item) => {
+                                const watchKey =
+                                  getAssistantCitationWatchKey(item);
                                 const isSelected = selectedCompareSlugs.has(
                                   item.slug
                                 );
                                 const isLimitAlert =
                                   limitAlertSlug === item.slug;
-                                const isWatched = watchedSlugs.has(item.slug);
+                                const activeWatchedSlug =
+                                  resolveCitationWatchedSlug(
+                                    item,
+                                    watchedSlugs,
+                                    resolvedWatchSlugByKey
+                                  );
+                                const isWatched = activeWatchedSlug !== null;
                                 const canWatchPrice =
                                   isAssistantWatchPriceEligible(item);
-                                const isWatchPending = pendingWatchSlugs.has(
-                                  item.slug
-                                );
+                                const isWatchPending =
+                                  pendingWatchSlugs.has(watchKey);
+                                const activeCustomDraftKey = customWatchDraft
+                                  ? (customWatchDraft.draft.citationKey ??
+                                    customWatchDraft.draft.slug)
+                                  : null;
                                 const activeCustomDraft =
                                   !isWatched &&
-                                  customWatchDraft?.draft.slug === item.slug
+                                  activeCustomDraftKey === watchKey
                                     ? customWatchDraft
                                     : null;
-                                const targetInputId = `assistant-watch-target-${msgIndex}-${item.slug}`;
+                                const targetInputId = `assistant-watch-target-${msgIndex}-${watchKey.replace(/[^a-zA-Z0-9_-]/g, '-')}`;
                                 const compareA11y =
                                   resolveCompareQuickToggleA11y(tCompare, {
                                     compact: false,
@@ -2478,13 +2608,15 @@ export default function AssistantSidebar({
                                           step={
                                             activeCustomDraft.draft.currency ===
                                             'PCT'
-                                              ? 0.05
-                                              : 10_000
+                                              ? 0.01
+                                              : 1
                                           }
                                           value={activeCustomDraft.inputValue}
                                           onChange={(e) =>
                                             setCustomWatchDraft((prev) =>
-                                              prev?.draft.slug === item.slug
+                                              prev &&
+                                              (prev.draft.citationKey ??
+                                                prev.draft.slug) === watchKey
                                                 ? {
                                                     ...prev,
                                                     inputValue: e.target.value,

@@ -50,8 +50,8 @@
       alt="Lighthouse 100"
     />
     <img
-      src="https://img.shields.io/badge/MCP-16_Tools-FF2E29?style=flat-square"
-      alt="MCP 16 Tools"
+      src="https://img.shields.io/badge/MCP-18_Tools-FF2E29?style=flat-square"
+      alt="MCP 18 Tools"
     />
     <img
       src="https://img.shields.io/badge/OpenAPI-3.1-6BA539?style=flat-square&logo=openapiinitiative&logoColor=white"
@@ -279,7 +279,7 @@ flowchart TB
 
     subgraph AgentSurface["Dedicated API, MCP & AI Surfaces"]
         Api["api.rate.vn - OpenAPI 3.1 REST API v1"]
-        Mcp["mcp.rate.vn - Streamable HTTP MCP Server (16 Tools)"]
+        Mcp["mcp.rate.vn - Streamable HTTP MCP Server (18 Tools)"]
         Claw["DOS Claw - Push Right-Sidebar Shopping Assistant"]
     end
 
