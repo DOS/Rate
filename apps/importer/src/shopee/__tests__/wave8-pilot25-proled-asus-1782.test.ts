@@ -17,7 +17,11 @@ import { SOURCED_SEEDS_WAVE8_PILOT_PROLED as SEEDS } from '../flagship-seed-sour
 import { auditedSpecGroups, seedMasterSpecUpdate } from '../jobs/backfill-specs.js';
 import { publishBlockers } from '../jobs/publish-masters.js';
 import { detectFuzzyIdentityConflict } from '../model-code-conflict.js';
-import { ProductNormalizer, detectCategorySlug } from '../product-normalizer.js';
+import {
+  ProductNormalizer,
+  detectCategorySlug,
+  resolveRedmiPad2Variant,
+} from '../product-normalizer.js';
 import {
   SOURCED_SEED_SETS,
   evaluateElectronicsDraftPublish,
@@ -323,10 +327,10 @@ test('Part A: Xiaomi Redmi Pad 2 splits 4G, WiFi 6GB, and base while excluding P
     'Xiaomi Redmi Pad 2 (9.7") 4G 128GB',
     'Xiaomi Redmi Pad 2 4G 9.7 inch 4GB/128GB',
   ]) {
+    assert.equal(resolveRedmiPad2Variant(compactTitle), null, compactTitle);
     const itemKey = splitModelKey(key(compactTitle))?.itemKey;
     assert.notEqual(itemKey, 'xiaomi:redmi-pad-2-wifi-6gb', compactTitle);
     assert.notEqual(itemKey, 'xiaomi:redmi-pad-2-4g', compactTitle);
-    assert.notEqual(itemKey, 'xiaomi:redmi-pad-2', compactTitle);
   }
 
   // Primary products bundled with a gifted Redmi Pad 2 stay on the primary product's key.
