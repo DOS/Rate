@@ -76,6 +76,8 @@ export const MCP_TOOL_TAGS = [
   'get_merchant_trust_profile',
   'get_category_leaderboard',
   'get_reviewer_profile',
+  'get_price_history_summary',
+  'get_item_review_highlights',
   'none',
   'unknown',
 ] as const;

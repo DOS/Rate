@@ -11,24 +11,65 @@ import {
 import { useLocale, useTranslations } from 'next-intl';
 import { IntentLink } from '@/components/elementary/IntentLink';
 import { SpriteIcon } from '@/components/elementary/IconSprite';
-import { subscribeCompareTray } from '@/components/compare/compare-tray';
+import {
+  getCompareTray,
+  isCanonicalTrayCategorySlug,
+  sanitizeTraySlug,
+  subscribeCompareTray,
+  toggleCompareTrayItem,
+  type CompareTrayItem,
+} from '@/components/compare/compare-tray';
+import { resolveCompareQuickToggleA11y } from '@/components/compare/CompareQuickToggle';
+import {
+  MIN_WATCHLIST_TARGET_PRICE,
+  MIN_WATCHLIST_TARGET_PRICE_PCT,
+  computeWatchlistTargetPrice,
+  getWatchlist,
+  removeWatchlistItem,
+  sanitizeWatchlistBuyerRating,
+  sanitizeWatchlistPrice,
+  sanitizeWatchlistReviewCount,
+  sanitizeWatchlistSlug,
+  subscribeWatchlist,
+  upsertWatchlistItem,
+} from '@/components/watchlist/watchlist-store';
+import { resolveWatchlistQuickToggleA11y } from '@/components/watchlist/WatchlistQuickToggle';
 import {
   isPlainRecord,
+  parseSafeDecimalNumber,
   readSafeOwnProp,
   safeIsArray,
+  sanitizeInlineText,
   sliceUtf16Safe,
   stripLoneSurrogates,
 } from '@/lib/client-guards';
 import { cancelUnreadResponseBody } from '@/lib/fetch-response';
 import { inertOutside, tabbableIn, wrapFocusTarget } from '@/lib/focus-trap';
+import {
+  canonicalVersusOrder,
+  isParseableVersusPair,
+  versusHref,
+} from '@/lib/item-compare';
+import {
+  isOfferCurrent,
+  toOfferAvailability,
+} from '@/lib/product-market-stats';
 import { usePathname } from '@/lib/navigation';
+import {
+  MAX_VALID_VND_PRICE,
+  isNonRetailCategoryOrEntity,
+  resolveListingPriceCurrency,
+} from '@/lib/rate-domain-shell';
 import {
   extractAssistantPageContext,
   getAssistantContextLabel,
   getAssistantQuickPrompts,
   type AssistantPageContext,
 } from './assistant-context';
-import { AssistantMarkdown } from './assistant-markdown';
+import {
+  AssistantMarkdown,
+  sanitizeAssistantLinkUrl,
+} from './assistant-markdown';
 import {
   ASSISTANT_DESKTOP_MIN_WIDTH_PX,
   ASSISTANT_DESKTOP_WIDTH_PX,
@@ -67,8 +108,10 @@ export interface AssistantSseEvent {
   readonly data: unknown;
 }
 
-function safeParseJson(raw: string): unknown {
-  if (!raw || raw.length > 131_072) return null;
+const MAX_PRODUCT_API_RESPONSE_CHARS = 4_194_304;
+
+function safeParseJson(raw: string, maxChars = 131_072): unknown {
+  if (!raw || raw.length > maxChars) return null;
   try {
     return JSON.parse(raw, (key, value) => {
       if (key === '__proto__' || key === 'constructor' || key === 'prototype') {
@@ -563,6 +606,949 @@ function restoreTriggerFocus(previousFocus: HTMLElement | null): void {
 export interface AssistantSidebarProps {
   readonly onClose: () => void;
   readonly initialContext?: AssistantPageContext;
+  readonly initialMessages?: readonly AssistantChatMessage[];
+  readonly initialCustomWatchDraft?: AssistantWatchlistDraftMeta | null;
+}
+
+export type CanonicalCitedCategorySlug = NonNullable<
+  CompareTrayItem['categorySlug']
+>;
+
+export interface AssistantCitedCatalogItem {
+  readonly slug: string;
+  readonly name: string;
+  readonly categorySlug: CanonicalCitedCategorySlug;
+  readonly categoryPath: string;
+  readonly href: string;
+  readonly variantKey?: string;
+}
+
+export interface AssistantWatchlistDraftMeta {
+  readonly slug: string;
+  readonly citationKey?: string;
+  readonly name: string;
+  readonly brand: string;
+  readonly categoryPath: string;
+  readonly thumbnail: string | null;
+  readonly currency: 'VND' | 'PCT';
+  readonly buyerRating?: number;
+  readonly reviewCount?: number;
+  readonly expertScoreOrigin?:
+    'external_expert' | 'automated_benchmark' | 'mixed';
+}
+
+export interface ToggleAssistantWatchlistOptions {
+  readonly fetchImpl?: typeof fetch;
+  readonly locale?: string;
+  readonly signal?: AbortSignal;
+  readonly knownResolvedSlug?: string;
+}
+
+export interface ToggleAssistantWatchlistResult {
+  readonly watched: boolean;
+  readonly resolvedSlug?: string;
+  readonly needsCustomTarget?: boolean;
+  readonly draft?: AssistantWatchlistDraftMeta;
+}
+
+export interface AssistantCitedVersusTarget {
+  readonly href: string;
+  readonly categorySlug: CanonicalCitedCategorySlug;
+  readonly slugA: string;
+  readonly slugB: string;
+  readonly nameA: string;
+  readonly nameB: string;
+}
+
+const MAX_CITATION_SCAN_CHARS = 24_000;
+const DEFAULT_MAX_CITED_ITEMS = 6;
+const HARD_MAX_CITED_ITEMS = 12;
+const UNIFIED_CITATION_TOKEN_RE =
+  /\[([^\]\r\n]{1,240})\]\(([^)\s\r\n]{1,360})\)|(https?:\/\/(?:www\.)?rate\.vn\/[^\s<>()"'[\]`]{1,320})/gi;
+
+const SPECIAL_SLUG_WORDS: Readonly<Record<string, string>> = {
+  iphone: 'iPhone',
+  ipad: 'iPad',
+  imac: 'iMac',
+  macbook: 'MacBook',
+  airpods: 'AirPods',
+  watchos: 'watchOS',
+  ios: 'iOS',
+  tv: 'TV',
+  oled: 'OLED',
+  qled: 'QLED',
+  miniled: 'MiniLED',
+  anc: 'ANC',
+  tws: 'TWS',
+  usb: 'USB',
+  ssd: 'SSD',
+  hdd: 'HDD',
+  nvme: 'NVMe',
+  wifi: 'WiFi',
+  '5g': '5G',
+  '4g': '4G',
+  lte: 'LTE',
+  vna: 'VN/A',
+  ai: 'AI',
+  pc: 'PC',
+  vps: 'VPS',
+};
+
+function humanizeCitedCatalogSlug(slug: string): string {
+  const baseSlug = (slug.split('@', 1)[0] ?? slug).trim();
+  const tokens = baseSlug.split(/[-_]+/).filter(Boolean);
+  if (tokens.length === 0) return slug;
+  const formatted = tokens.map((token) => {
+    const lower = token.toLowerCase();
+    if (Object.hasOwn(SPECIAL_SLUG_WORDS, lower)) {
+      return SPECIAL_SLUG_WORDS[lower]!;
+    }
+    if (/^\d+(?:gb|tb|mb|mah|hz|khz|w|kw|mm|cm|inch)$/i.test(token)) {
+      return token.toUpperCase();
+    }
+    if (/^[a-z]\d+[a-z0-9]*$/i.test(token)) {
+      return token.toUpperCase();
+    }
+    return `${token.charAt(0).toUpperCase()}${token.slice(1)}`;
+  });
+  return sanitizeInlineText(formatted.join(' '), 140, true) || slug;
+}
+
+function cleanCitationLinkLabel(rawLabel: string): string | null {
+  const stripped = rawLabel
+    .replace(/[*_`~]+/g, ' ')
+    .replace(/[\u2013\u2014]+/g, ' - ');
+  const cleaned = sanitizeInlineText(stripped, 140, true);
+  if (!cleaned || cleaned.length < 2) return null;
+  if (
+    /^https?:\/\//i.test(cleaned) ||
+    /^(?:www\.)?rate\.vn(?:\/|$)/i.test(cleaned) ||
+    cleaned.startsWith('/')
+  ) {
+    return null;
+  }
+  return cleaned;
+}
+
+const SAFE_CITED_VARIANT_KEY_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/i;
+const COMPARE_PIN_VARIANT_KEY_RE = /^[a-z0-9][a-z0-9-]{0,40}$/i;
+const MAX_COMPARE_TRAY_SLUG_LEN = 160;
+const MAX_WATCHLIST_QUERY_TARGET_PCT = 100;
+
+function parseCitedCatalogPath(rawTarget: string): {
+  slug: string;
+  categorySlug: CanonicalCitedCategorySlug;
+  categoryPath: string;
+  href: string;
+  variantKey?: string;
+} | null {
+  const trimmedTarget = rawTarget
+    .trim()
+    .replace(/^<+|>+$/g, '')
+    .replace(/[.,;:!?]+$/, '');
+  const sanitized = sanitizeAssistantLinkUrl(trimmedTarget);
+  if (!sanitized || sanitized.external) return null;
+  const pathOnly = sanitized.href.split(/[?#]/, 1)[0] ?? '';
+  const rawSegments = pathOnly.split('/').filter(Boolean);
+  const segments =
+    rawSegments.length === 3 &&
+    (rawSegments[0] === 'vi' ||
+      rawSegments[0] === 'en' ||
+      rawSegments[0] === 'cs')
+      ? rawSegments.slice(1)
+      : rawSegments;
+  if (segments.length !== 2) return null;
+
+  const rawCategory = segments[0]!.toLowerCase();
+  if (!isCanonicalTrayCategorySlug(rawCategory)) return null;
+
+  const rawItemSegment = segments[1]!;
+  let decodedSegment = rawItemSegment;
+  try {
+    decodedSegment = decodeURIComponent(rawItemSegment);
+  } catch {
+    return null;
+  }
+  const lowerSegment = decodedSegment.trim().toLowerCase();
+  const traySlug = sanitizeTraySlug(lowerSegment);
+  const watchSlug = sanitizeWatchlistSlug(lowerSegment);
+  if (!traySlug || !watchSlug || traySlug !== lowerSegment) {
+    return null;
+  }
+
+  let variantKey: string | undefined;
+  if (sanitized.href.includes('?')) {
+    try {
+      const parsedUrl = new URL(sanitized.href, 'https://rate.vn');
+      const rawVariant = (parsedUrl.searchParams.get('v') ?? '').trim();
+      if (rawVariant && SAFE_CITED_VARIANT_KEY_RE.test(rawVariant)) {
+        variantKey = rawVariant.toLowerCase();
+      }
+    } catch {
+      variantKey = undefined;
+    }
+  }
+
+  return {
+    slug: traySlug,
+    categorySlug: rawCategory,
+    categoryPath: `/${rawCategory}`,
+    href: variantKey
+      ? `/${rawCategory}/${traySlug}?v=${encodeURIComponent(variantKey)}`
+      : `/${rawCategory}/${traySlug}`,
+    ...(variantKey ? { variantKey } : {}),
+  };
+}
+
+function stripMarkdownCodeRegions(raw: string): string {
+  return raw.replace(/```[\s\S]*?```/g, ' ').replace(/`[^`\r\n]*`/g, ' ');
+}
+
+/**
+ * Extracts deduplicated canonical Rate.vn catalog item citations (`/{category}/{slug}`)
+ * from an assistant Markdown reply while ignoring code blocks, external domains,
+ * non-catalog routes (`/compare`, `/deals`, `/merchants`, `/businesses`), and unsafe slugs.
+ */
+export function extractAssistantCitedCatalogItems(
+  markdown: unknown,
+  maxItems = DEFAULT_MAX_CITED_ITEMS
+): AssistantCitedCatalogItem[] {
+  if (typeof markdown !== 'string' || markdown.length === 0) return [];
+  const cap = Number.isFinite(maxItems)
+    ? Math.min(Math.max(Math.trunc(maxItems), 1), HARD_MAX_CITED_ITEMS)
+    : DEFAULT_MAX_CITED_ITEMS;
+  const bounded = sliceUtf16Safe(
+    stripLoneSurrogates(markdown),
+    MAX_CITATION_SCAN_CHARS
+  );
+  const scrubbed = stripMarkdownCodeRegions(bounded);
+
+  const byCitationKey = new Map<
+    string,
+    { item: AssistantCitedCatalogItem; hasExplicitLabel: boolean }
+  >();
+
+  for (const match of scrubbed.matchAll(UNIFIED_CITATION_TOKEN_RE)) {
+    const matchIdx = match.index ?? 0;
+    const mdTarget = match[2];
+    if (typeof mdTarget === 'string' && mdTarget.length > 0) {
+      if (matchIdx > 0 && scrubbed.charAt(matchIdx - 1) === '!') {
+        continue;
+      }
+      const parsed = parseCitedCatalogPath(mdTarget);
+      if (!parsed) continue;
+      const citationKey = parsed.variantKey
+        ? `${parsed.slug}?v=${parsed.variantKey}`
+        : parsed.slug;
+      const explicitLabel = cleanCitationLinkLabel(match[1] ?? '');
+      const existing = byCitationKey.get(citationKey);
+      if (existing) {
+        if (!existing.hasExplicitLabel && explicitLabel) {
+          byCitationKey.set(citationKey, {
+            item: { ...existing.item, name: explicitLabel },
+            hasExplicitLabel: true,
+          });
+        }
+        continue;
+      }
+      if (byCitationKey.size >= cap) continue;
+      byCitationKey.set(citationKey, {
+        item: {
+          ...parsed,
+          name: explicitLabel ?? humanizeCitedCatalogSlug(parsed.slug),
+        },
+        hasExplicitLabel: explicitLabel !== null,
+      });
+      continue;
+    }
+
+    const bareUrl = match[3];
+    if (typeof bareUrl === 'string' && bareUrl.length > 0) {
+      const cleanedBare = bareUrl.replace(/[).,;:!?]+$/, '');
+      const parsed = parseCitedCatalogPath(cleanedBare);
+      if (!parsed) continue;
+      const citationKey = parsed.variantKey
+        ? `${parsed.slug}?v=${parsed.variantKey}`
+        : parsed.slug;
+      if (byCitationKey.has(citationKey)) continue;
+      if (byCitationKey.size >= cap) continue;
+      byCitationKey.set(citationKey, {
+        item: {
+          ...parsed,
+          name: humanizeCitedCatalogSlug(parsed.slug),
+        },
+        hasExplicitLabel: false,
+      });
+    }
+  }
+
+  return Array.from(byCitationKey.values(), (entry) => entry.item);
+}
+
+/**
+ * Computes the compare-tray / `/compare?ids=...` token for a cited catalog item,
+ * preserving `?v=<variantKey>` pins as `slug@variantKey` whenever the pin matches
+ * `PIN_REGEX` in `@/lib/item-compare` and fits within the 160-char tray slug cap.
+ */
+export function getAssistantCitationCompareSlug(
+  item: AssistantCitedCatalogItem
+): string {
+  if (!isPlainRecord(item)) return '';
+  const slug = sanitizeTraySlug(readSafeOwnProp(item, 'slug'));
+  if (!slug) return '';
+  const rawVariantKey = readSafeOwnProp(item, 'variantKey');
+  if (typeof rawVariantKey === 'string') {
+    const trimmedVariant = rawVariantKey.trim().toLowerCase();
+    if (
+      COMPARE_PIN_VARIANT_KEY_RE.test(trimmedVariant) &&
+      slug.length + 1 + trimmedVariant.length <= MAX_COMPARE_TRAY_SLUG_LEN
+    ) {
+      const pinned = sanitizeTraySlug(`${slug}@${trimmedVariant}`);
+      if (pinned) return pinned;
+    }
+  }
+  return slug;
+}
+
+/**
+ * Resolves a 1-tap `Compare 1v1` destination when an assistant reply cites at least
+ * two distinct items in the same canonical category. Falls back to `/compare?cat=...&ids=...`
+ * whenever either item carries a `?v=` variant pin (`slug@variantKey`), contains `-vs-`,
+ * or cannot round-trip through `/compare/{a}-vs-{b}`.
+ */
+export function resolveAssistantCitedVersusHref(
+  items: readonly AssistantCitedCatalogItem[]
+): AssistantCitedVersusTarget | null {
+  if (!safeIsArray(items) || items.length < 2) return null;
+  const firstByCategory = new Map<
+    CanonicalCitedCategorySlug,
+    AssistantCitedCatalogItem
+  >();
+  for (const entry of items) {
+    if (!isPlainRecord(entry)) continue;
+    const slug = sanitizeTraySlug(readSafeOwnProp(entry, 'slug'));
+    const rawCat = readSafeOwnProp(entry, 'categorySlug');
+    if (
+      !slug ||
+      typeof rawCat !== 'string' ||
+      !isCanonicalTrayCategorySlug(rawCat)
+    ) {
+      continue;
+    }
+    const rawVariantKey = readSafeOwnProp(entry, 'variantKey');
+    const safeVariantKey =
+      typeof rawVariantKey === 'string' &&
+      SAFE_CITED_VARIANT_KEY_RE.test(rawVariantKey.trim())
+        ? rawVariantKey.trim().toLowerCase()
+        : undefined;
+    const name =
+      sanitizeInlineText(readSafeOwnProp(entry, 'name'), 140, true) ||
+      humanizeCitedCatalogSlug(slug);
+    const normalized: AssistantCitedCatalogItem = {
+      slug,
+      name,
+      categorySlug: rawCat,
+      categoryPath: `/${rawCat}`,
+      href: safeVariantKey
+        ? `/${rawCat}/${slug}?v=${encodeURIComponent(safeVariantKey)}`
+        : `/${rawCat}/${slug}`,
+      ...(safeVariantKey ? { variantKey: safeVariantKey } : {}),
+    };
+    const previous = firstByCategory.get(rawCat);
+    if (!previous) {
+      firstByCategory.set(rawCat, normalized);
+      continue;
+    }
+    if (previous.slug === normalized.slug) {
+      continue;
+    }
+    const tokenA = getAssistantCitationCompareSlug(previous);
+    const tokenB = getAssistantCitationCompareSlug(normalized);
+    const hasVariantPin = tokenA.includes('@') || tokenB.includes('@');
+    const [firstSlug, secondSlug] = canonicalVersusOrder(
+      previous.slug,
+      normalized.slug
+    );
+    const canUseVersusRoute =
+      !hasVariantPin &&
+      !firstSlug.toLowerCase().includes('-vs-') &&
+      !secondSlug.toLowerCase().includes('-vs-') &&
+      isParseableVersusPair(firstSlug, secondSlug);
+    const href = canUseVersusRoute
+      ? versusHref(previous.slug, normalized.slug)
+      : `/compare?cat=${encodeURIComponent(rawCat)}&ids=${encodeURIComponent(`${tokenA},${tokenB}`)}`;
+    return {
+      href,
+      categorySlug: rawCat,
+      slugA: tokenA,
+      slugB: tokenB,
+      nameA: previous.name,
+      nameB: normalized.name,
+    };
+  }
+  return null;
+}
+
+export function toggleAssistantCitedCompareItem(
+  item: AssistantCitedCatalogItem
+): { added: boolean; limitReached: boolean } {
+  if (!isPlainRecord(item)) {
+    return { added: false, limitReached: false };
+  }
+  const baseSlug = sanitizeTraySlug(readSafeOwnProp(item, 'slug'));
+  const compareSlug = getAssistantCitationCompareSlug(item);
+  const rawCat = readSafeOwnProp(item, 'categorySlug');
+  if (
+    !baseSlug ||
+    !compareSlug ||
+    typeof rawCat !== 'string' ||
+    !isCanonicalTrayCategorySlug(rawCat)
+  ) {
+    return { added: false, limitReached: false };
+  }
+  const name =
+    sanitizeInlineText(readSafeOwnProp(item, 'name'), 140, true) ||
+    humanizeCitedCatalogSlug(baseSlug);
+  try {
+    const res = toggleCompareTrayItem({
+      slug: compareSlug,
+      name,
+      brand: '',
+      thumbnail: null,
+      min_price: 0,
+      categorySlug: rawCat,
+      categoryPath: `/${rawCat}`,
+    });
+    return {
+      added: Boolean(res.added),
+      limitReached: Boolean(res.limitReached),
+    };
+  } catch {
+    return { added: false, limitReached: false };
+  }
+}
+
+export function isAssistantWatchPriceEligible(
+  item: AssistantCitedCatalogItem
+): boolean {
+  if (!isPlainRecord(item)) return false;
+  const slug = sanitizeWatchlistSlug(readSafeOwnProp(item, 'slug'));
+  const rawCat = readSafeOwnProp(item, 'categorySlug');
+  if (
+    !slug ||
+    typeof rawCat !== 'string' ||
+    !isCanonicalTrayCategorySlug(rawCat)
+  ) {
+    return false;
+  }
+  return !isNonRetailCategoryOrEntity(rawCat);
+}
+
+function resolveLowestCurrentOfferPrice(
+  rawOffers: unknown,
+  currency: 'VND' | 'PCT',
+  nowMs: number = Date.now()
+): number {
+  if (!safeIsArray(rawOffers)) return 0;
+  let lowest = 0;
+  for (const entry of rawOffers) {
+    if (!isPlainRecord(entry)) continue;
+    if (readSafeOwnProp(entry, 'is_bait_price') === true) {
+      continue;
+    }
+    const merchant = readSafeOwnProp(entry, 'merchant');
+    const rawPlatform =
+      readSafeOwnProp(entry, 'platform') ??
+      (isPlainRecord(merchant)
+        ? readSafeOwnProp(merchant, 'platform')
+        : undefined);
+    const rawObserved =
+      readSafeOwnProp(entry, 'observed_at') ??
+      readSafeOwnProp(entry, 'price_observed_at') ??
+      readSafeOwnProp(entry, 'last_crawled_at');
+    if (
+      !isOfferCurrent(
+        {
+          availability: toOfferAvailability(
+            readSafeOwnProp(entry, 'availability')
+          ),
+          platform: typeof rawPlatform === 'string' ? rawPlatform : null,
+          observed_at: typeof rawObserved === 'string' ? rawObserved : null,
+        },
+        nowMs
+      )
+    ) {
+      continue;
+    }
+    const rawOfferPrice =
+      readSafeOwnProp(entry, 'price_current') ??
+      readSafeOwnProp(entry, 'price');
+    const candidate = sanitizeWatchlistPrice(rawOfferPrice, currency);
+    if (candidate > 0 && (lowest === 0 || candidate < lowest)) {
+      lowest = candidate;
+    }
+  }
+  return lowest;
+}
+
+export function getAssistantCitationWatchKey(
+  item: AssistantCitedCatalogItem
+): string {
+  if (!isPlainRecord(item)) return '';
+  const slug = sanitizeWatchlistSlug(readSafeOwnProp(item, 'slug')) ?? '';
+  if (!slug) return '';
+  const rawVariantKey = readSafeOwnProp(item, 'variantKey');
+  const safeVariantKey =
+    typeof rawVariantKey === 'string' &&
+    SAFE_CITED_VARIANT_KEY_RE.test(rawVariantKey.trim())
+      ? rawVariantKey.trim().toLowerCase()
+      : '';
+  return safeVariantKey ? `${slug}?v=${safeVariantKey}` : slug;
+}
+
+function resolveCitationWatchedSlug(
+  item: AssistantCitedCatalogItem,
+  watchedSlugs: ReadonlySet<string>,
+  resolvedByKey?: ReadonlyMap<string, string>
+): string | null {
+  const watchKey = getAssistantCitationWatchKey(item);
+  if (!watchKey) return null;
+  const mappedSlug = resolvedByKey?.get(watchKey);
+  if (mappedSlug && watchedSlugs.has(mappedSlug)) {
+    return mappedSlug;
+  }
+  const rawVariantKey = readSafeOwnProp(item, 'variantKey');
+  const safeVariantKey =
+    typeof rawVariantKey === 'string' &&
+    SAFE_CITED_VARIANT_KEY_RE.test(rawVariantKey.trim())
+      ? rawVariantKey.trim().toLowerCase()
+      : '';
+  if (!safeVariantKey) {
+    return watchedSlugs.has(item.slug) ? item.slug : null;
+  }
+  const inferredVariantSlug = sanitizeWatchlistSlug(
+    `${item.slug}-${safeVariantKey}`
+  );
+  if (inferredVariantSlug && watchedSlugs.has(inferredVariantSlug)) {
+    return inferredVariantSlug;
+  }
+  return null;
+}
+
+export async function toggleAssistantCitedWatchlistItem(
+  item: AssistantCitedCatalogItem,
+  options?: ToggleAssistantWatchlistOptions
+): Promise<ToggleAssistantWatchlistResult> {
+  if (!isPlainRecord(item)) {
+    return { watched: false };
+  }
+  const slug = sanitizeWatchlistSlug(readSafeOwnProp(item, 'slug'));
+  const rawCat = readSafeOwnProp(item, 'categorySlug');
+  if (
+    !slug ||
+    typeof rawCat !== 'string' ||
+    !isCanonicalTrayCategorySlug(rawCat)
+  ) {
+    return { watched: false };
+  }
+  const fallbackName =
+    sanitizeInlineText(readSafeOwnProp(item, 'name'), 140, true) ||
+    humanizeCitedCatalogSlug(slug);
+
+  const rawVariantKey = readSafeOwnProp(item, 'variantKey');
+  const safeVariantKey =
+    typeof rawVariantKey === 'string' &&
+    SAFE_CITED_VARIANT_KEY_RE.test(rawVariantKey.trim())
+      ? rawVariantKey.trim().toLowerCase()
+      : '';
+  const citationKey = safeVariantKey ? `${slug}?v=${safeVariantKey}` : slug;
+  const knownResolvedSlug = sanitizeWatchlistSlug(options?.knownResolvedSlug);
+  const inferredVariantSlug = safeVariantKey
+    ? sanitizeWatchlistSlug(`${slug}-${safeVariantKey}`)
+    : null;
+
+  try {
+    const current = getWatchlist();
+    if (safeIsArray(current)) {
+      const candidateImmediateSlugs = [
+        knownResolvedSlug,
+        !safeVariantKey ? slug : inferredVariantSlug,
+      ].filter((s): s is string => typeof s === 'string' && s.length > 0);
+      for (const candidateSlug of candidateImmediateSlugs) {
+        if (
+          current.some(
+            (entry) => readSafeOwnProp(entry, 'slug') === candidateSlug
+          )
+        ) {
+          removeWatchlistItem(candidateSlug);
+          return { watched: false, resolvedSlug: candidateSlug };
+        }
+      }
+    }
+  } catch {
+    return { watched: false };
+  }
+
+  if (isNonRetailCategoryOrEntity(rawCat)) {
+    return { watched: false };
+  }
+
+  const rawLocale = options?.locale;
+  const safeLocale =
+    rawLocale === 'en' || rawLocale === 'cs' || rawLocale === 'vi'
+      ? rawLocale
+      : 'vi';
+  const fetchFn =
+    options?.fetchImpl ?? (typeof fetch === 'function' ? fetch : undefined);
+  const signal = options?.signal;
+
+  let resolvedSlug = knownResolvedSlug || inferredVariantSlug || slug;
+  let currency: 'VND' | 'PCT' = resolveListingPriceCurrency({
+    categorySlug: rawCat,
+  });
+  let resolvedName = fallbackName;
+  let resolvedBrand = '';
+  let resolvedThumbnail: string | null = null;
+  let buyerRating: number | undefined;
+  let reviewCount: number | undefined;
+  let expertScoreOrigin:
+    'external_expert' | 'automated_benchmark' | 'mixed' | undefined;
+  let basePrice = 0;
+
+  if (typeof fetchFn === 'function') {
+    const variantQuery = safeVariantKey
+      ? `&v=${encodeURIComponent(safeVariantKey)}`
+      : '';
+    try {
+      const res = await fetchFn(
+        `/api/v1/rate/products/${encodeURIComponent(slug)}?locale=${encodeURIComponent(safeLocale)}${variantQuery}`,
+        {
+          method: 'GET',
+          credentials: 'same-origin',
+          redirect: 'error',
+          headers: { Accept: 'application/json' },
+          signal,
+        }
+      );
+      if (signal?.aborted) {
+        cancelUnreadResponseBody(res);
+        return { watched: false };
+      }
+      if (!res.ok) {
+        cancelUnreadResponseBody(res);
+      } else {
+        const rawText = await res.text();
+        if (signal?.aborted) {
+          return { watched: false };
+        }
+        const payload = safeParseJson(rawText, MAX_PRODUCT_API_RESPONSE_CHARS);
+        const data =
+          isPlainRecord(payload) && readSafeOwnProp(payload, 'ok') === true
+            ? readSafeOwnProp(payload, 'data')
+            : null;
+        const product = isPlainRecord(data)
+          ? readSafeOwnProp(data, 'product')
+          : null;
+        if (isPlainRecord(product)) {
+          const entityType = readSafeOwnProp(product, 'entity_type');
+          if (isNonRetailCategoryOrEntity(rawCat, entityType)) {
+            return { watched: false };
+          }
+          const apiProductSlug = sanitizeWatchlistSlug(
+            readSafeOwnProp(product, 'slug')
+          );
+          if (apiProductSlug) {
+            resolvedSlug = apiProductSlug;
+          }
+          const metadata = readSafeOwnProp(product, 'metadata');
+          currency = resolveListingPriceCurrency({
+            categorySlug: rawCat,
+            metadata,
+            master: {
+              slug: resolvedSlug,
+              name:
+                typeof readSafeOwnProp(product, 'name') === 'string'
+                  ? (readSafeOwnProp(product, 'name') as string)
+                  : undefined,
+              metadata,
+            },
+          });
+          const apiName = sanitizeInlineText(
+            readSafeOwnProp(product, 'display_name') ??
+              readSafeOwnProp(product, 'name'),
+            140,
+            true
+          );
+          if (apiName) {
+            resolvedName = apiName;
+          }
+          resolvedBrand = sanitizeInlineText(
+            readSafeOwnProp(product, 'brand'),
+            128,
+            true
+          );
+          const rawThumb = readSafeOwnProp(product, 'thumbnail');
+          const rawImages = readSafeOwnProp(product, 'images');
+          const candidateThumb =
+            typeof rawThumb === 'string' && rawThumb.trim()
+              ? rawThumb
+              : safeIsArray(rawImages) && typeof rawImages[0] === 'string'
+                ? rawImages[0]
+                : null;
+          resolvedThumbnail =
+            typeof candidateThumb === 'string'
+              ? sanitizeInlineText(candidateThumb, 2_048, false) || null
+              : null;
+
+          buyerRating = sanitizeWatchlistBuyerRating(
+            readSafeOwnProp(product, 'rating_score_5') ??
+              readSafeOwnProp(product, 'rating_score')
+          );
+          reviewCount = sanitizeWatchlistReviewCount(
+            readSafeOwnProp(product, 'positive_review_count') ??
+              readSafeOwnProp(product, 'total_reviews')
+          );
+          const rawOrigin =
+            (isPlainRecord(data)
+              ? readSafeOwnProp(data, 'expert_score_origin')
+              : undefined) ?? readSafeOwnProp(product, 'expert_score_origin');
+          if (
+            rawOrigin === 'external_expert' ||
+            rawOrigin === 'automated_benchmark' ||
+            rawOrigin === 'mixed'
+          ) {
+            expertScoreOrigin = rawOrigin;
+          }
+
+          const productMin = sanitizeWatchlistPrice(
+            readSafeOwnProp(product, 'min_price'),
+            currency
+          );
+          const priceHistory = isPlainRecord(data)
+            ? readSafeOwnProp(data, 'priceHistory')
+            : null;
+          const hasAuthoritativeHistoryMin =
+            isPlainRecord(priceHistory) &&
+            Object.hasOwn(priceHistory, 'currentMinPrice');
+          const rawOffers = isPlainRecord(data)
+            ? readSafeOwnProp(data, 'offers')
+            : undefined;
+          const hasOffersArray = safeIsArray(rawOffers);
+          const historyMin = hasAuthoritativeHistoryMin
+            ? sanitizeWatchlistPrice(
+                readSafeOwnProp(priceHistory, 'currentMinPrice'),
+                currency
+              )
+            : 0;
+          const offerMin = hasOffersArray
+            ? resolveLowestCurrentOfferPrice(rawOffers, currency)
+            : 0;
+          // Prefer freshness-validated `priceHistory.currentMinPrice` and current
+          // offers over stored `product.min_price` so stale listings never inflate
+          // or fabricate automatic watchlist targets (DOS/Rate#2531).
+          basePrice = hasAuthoritativeHistoryMin
+            ? historyMin > 0
+              ? historyMin
+              : hasOffersArray
+                ? offerMin
+                : 0
+            : hasOffersArray
+              ? offerMin
+              : productMin;
+        }
+      }
+    } catch {
+      if (signal?.aborted) {
+        return { watched: false };
+      }
+    }
+  }
+
+  try {
+    const latestList = getWatchlist();
+    if (
+      safeIsArray(latestList) &&
+      latestList.some(
+        (entry) => readSafeOwnProp(entry, 'slug') === resolvedSlug
+      )
+    ) {
+      removeWatchlistItem(resolvedSlug);
+      return { watched: false, resolvedSlug };
+    }
+  } catch {
+    return { watched: false };
+  }
+
+  const draft: AssistantWatchlistDraftMeta = {
+    slug: resolvedSlug,
+    citationKey,
+    name: resolvedName,
+    brand: resolvedBrand,
+    categoryPath: `/${rawCat}`,
+    thumbnail: resolvedThumbnail,
+    currency,
+    ...(buyerRating !== undefined ? { buyerRating } : {}),
+    ...(reviewCount !== undefined ? { reviewCount } : {}),
+    ...(expertScoreOrigin !== undefined ? { expertScoreOrigin } : {}),
+  };
+
+  if (basePrice <= 0) {
+    // Never write a bogus priceWhenAdded: 0 / 10,000,000 VND fallback when no live price exists;
+    // prompt the user with the inline target-price editor instead.
+    return {
+      watched: false,
+      resolvedSlug,
+      needsCustomTarget: true,
+      draft,
+    };
+  }
+
+  try {
+    const targetPrice = computeWatchlistTargetPrice(basePrice, 5, currency);
+    upsertWatchlistItem({
+      slug: draft.slug,
+      name: draft.name,
+      brand: draft.brand,
+      categoryPath: draft.categoryPath,
+      currency: draft.currency,
+      thumbnail: draft.thumbnail,
+      priceWhenAdded: basePrice,
+      targetPrice,
+      addedAt: new Date().toISOString(),
+      ...(draft.buyerRating !== undefined
+        ? { buyerRating: draft.buyerRating }
+        : {}),
+      ...(draft.reviewCount !== undefined
+        ? { reviewCount: draft.reviewCount }
+        : {}),
+      ...(draft.expertScoreOrigin !== undefined
+        ? { expertScoreOrigin: draft.expertScoreOrigin }
+        : {}),
+    });
+    return { watched: true, resolvedSlug };
+  } catch {
+    return { watched: false };
+  }
+}
+
+export function saveAssistantCustomWatchlistTarget(
+  draft: AssistantWatchlistDraftMeta,
+  rawTargetInput: unknown
+): boolean {
+  if (!isPlainRecord(draft)) return false;
+  const slug = sanitizeWatchlistSlug(readSafeOwnProp(draft, 'slug'));
+  const rawName = sanitizeInlineText(readSafeOwnProp(draft, 'name'), 140, true);
+  const rawCategoryPath = sanitizeInlineText(
+    readSafeOwnProp(draft, 'categoryPath'),
+    128,
+    false
+  );
+  const rawCat = rawCategoryPath.replace(/^\/+/, '').split('/')[0] ?? '';
+  if (
+    !slug ||
+    !rawName ||
+    !isCanonicalTrayCategorySlug(rawCat) ||
+    isNonRetailCategoryOrEntity(rawCat)
+  ) {
+    return false;
+  }
+  const currency: 'VND' | 'PCT' =
+    readSafeOwnProp(draft, 'currency') === 'PCT' || rawCat === 'bank-savings'
+      ? 'PCT'
+      : 'VND';
+
+  const parsed = parseSafeDecimalNumber(rawTargetInput);
+  if (parsed === null || !Number.isFinite(parsed) || parsed <= 0) {
+    return false;
+  }
+
+  let cleanTarget: number;
+  if (currency === 'PCT') {
+    const rounded = Math.round(parsed * 100) / 100;
+    if (
+      rounded < MIN_WATCHLIST_TARGET_PRICE_PCT ||
+      rounded > MAX_WATCHLIST_QUERY_TARGET_PCT
+    ) {
+      return false;
+    }
+    cleanTarget = rounded;
+  } else {
+    const rounded = Math.round(parsed);
+    if (
+      !Number.isSafeInteger(rounded) ||
+      rounded < MIN_WATCHLIST_TARGET_PRICE ||
+      rounded > MAX_VALID_VND_PRICE
+    ) {
+      return false;
+    }
+    cleanTarget = rounded;
+  }
+
+  const rawOrigin = readSafeOwnProp(draft, 'expertScoreOrigin');
+  const safeOrigin =
+    rawOrigin === 'external_expert' ||
+    rawOrigin === 'automated_benchmark' ||
+    rawOrigin === 'mixed'
+      ? rawOrigin
+      : undefined;
+  const rawThumb = readSafeOwnProp(draft, 'thumbnail');
+
+  try {
+    upsertWatchlistItem({
+      slug,
+      name: rawName,
+      brand: sanitizeInlineText(readSafeOwnProp(draft, 'brand'), 128, true),
+      categoryPath: `/${rawCat}`,
+      currency,
+      thumbnail:
+        typeof rawThumb === 'string'
+          ? sanitizeInlineText(rawThumb, 2_048, false) || null
+          : null,
+      priceWhenAdded: 0,
+      targetPrice: cleanTarget,
+      addedAt: new Date().toISOString(),
+      ...(typeof draft.buyerRating === 'number'
+        ? { buyerRating: draft.buyerRating }
+        : {}),
+      ...(typeof draft.reviewCount === 'number'
+        ? { reviewCount: draft.reviewCount }
+        : {}),
+      ...(safeOrigin ? { expertScoreOrigin: safeOrigin } : {}),
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function readCompareTraySlugSet(): Set<string> {
+  const out = new Set<string>();
+  try {
+    const tray = getCompareTray();
+    if (!safeIsArray(tray)) return out;
+    for (const entry of tray) {
+      const slug = sanitizeTraySlug(readSafeOwnProp(entry, 'slug'));
+      if (slug) out.add(slug);
+    }
+  } catch {
+    // Ignore storage read errors.
+  }
+  return out;
+}
+
+function readWatchlistSlugSet(): Set<string> {
+  const out = new Set<string>();
+  try {
+    const list = getWatchlist();
+    if (!safeIsArray(list)) return out;
+    for (const entry of list) {
+      const slug = sanitizeWatchlistSlug(readSafeOwnProp(entry, 'slug'));
+      if (slug) out.add(slug);
+    }
+  } catch {
+    // Ignore storage read errors.
+  }
+  return out;
 }
 
 export interface AssistantStreamRefs {
@@ -897,8 +1883,12 @@ export async function sendAssistantChatMessage(
 export default function AssistantSidebar({
   onClose,
   initialContext,
+  initialMessages,
+  initialCustomWatchDraft = null,
 }: AssistantSidebarProps) {
   const t = useTranslations('rate.assistant');
+  const tCompare = useTranslations('compare');
+  const tWatchlist = useTranslations('watchlist');
   const locale = useLocale();
   const pathname = usePathname();
 
@@ -923,10 +1913,33 @@ export default function AssistantSidebar({
         locale
       )
   );
-  const [messages, setMessages] = useState<AssistantChatMessage[]>([]);
+  const [messages, setMessages] = useState<AssistantChatMessage[]>(() =>
+    safeIsArray(initialMessages) ? [...initialMessages] : []
+  );
   const [draft, setDraft] = useState('');
   const [streaming, setStreaming] = useState(false);
   const [notice, setNotice] = useState<AssistantNoticeKind | null>(null);
+  const [selectedCompareSlugs, setSelectedCompareSlugs] = useState<Set<string>>(
+    () => readCompareTraySlugSet()
+  );
+  const [watchedSlugs, setWatchedSlugs] = useState<Set<string>>(() =>
+    readWatchlistSlugSet()
+  );
+  const [resolvedWatchSlugByKey, setResolvedWatchSlugByKey] = useState<
+    Map<string, string>
+  >(() => new Map());
+  const [pendingWatchSlugs, setPendingWatchSlugs] = useState<Set<string>>(
+    () => new Set()
+  );
+  const [customWatchDraft, setCustomWatchDraft] = useState<{
+    readonly draft: AssistantWatchlistDraftMeta;
+    readonly inputValue: string;
+  } | null>(() =>
+    initialCustomWatchDraft
+      ? { draft: initialCustomWatchDraft, inputValue: '' }
+      : null
+  );
+  const [limitAlertSlug, setLimitAlertSlug] = useState<string | null>(null);
 
   const panelRef = useRef<HTMLElement>(null);
   const backdropRef = useRef<HTMLButtonElement>(null);
@@ -937,6 +1950,8 @@ export default function AssistantSidebar({
   const activeRunIdRef = useRef<string | null>(null);
   const callerTierRef = useRef<'guest' | 'user' | null>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
+  const limitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const watchAbortMapRef = useRef<Map<string, AbortController>>(new Map());
 
   // Restore saved session id and history lazily after open (never touched on initial page load).
   useEffect(() => {
@@ -1043,6 +2058,45 @@ export default function AssistantSidebar({
     refresh();
     return subscribeCompareTray(refresh);
   }, [pathname, locale, initialContext]);
+
+  // Keep inline 1-tap Compare and Watch Price chip states synchronized with live stores.
+  useEffect(() => {
+    const syncCompare = () => {
+      setSelectedCompareSlugs(readCompareTraySlugSet());
+    };
+    syncCompare();
+    try {
+      return subscribeCompareTray(syncCompare);
+    } catch {
+      return undefined;
+    }
+  }, []);
+
+  useEffect(() => {
+    const syncWatchlist = () => {
+      setWatchedSlugs(readWatchlistSlugSet());
+    };
+    syncWatchlist();
+    try {
+      return subscribeWatchlist(syncWatchlist);
+    } catch {
+      return undefined;
+    }
+  }, []);
+
+  useEffect(() => {
+    const watchAbortMap = watchAbortMapRef.current;
+    return () => {
+      if (limitTimerRef.current !== null) {
+        clearTimeout(limitTimerRef.current);
+        limitTimerRef.current = null;
+      }
+      for (const controller of watchAbortMap.values()) {
+        controller.abort();
+      }
+      watchAbortMap.clear();
+    };
+  }, []);
 
   const abortActiveStreamAndInterrupt = useCallback(() => {
     abortAssistantStreamAndInterrupt({
@@ -1206,6 +2260,137 @@ export default function AssistantSidebar({
     }
   };
 
+  const handleCitationCompareClick = useCallback(
+    (item: AssistantCitedCatalogItem) => {
+      const compareSlug = getAssistantCitationCompareSlug(item) || item.slug;
+      const res = toggleAssistantCitedCompareItem(item);
+      setSelectedCompareSlugs(readCompareTraySlugSet());
+      if (res.limitReached) {
+        setLimitAlertSlug(compareSlug);
+        if (limitTimerRef.current !== null) {
+          clearTimeout(limitTimerRef.current);
+        }
+        limitTimerRef.current = setTimeout(() => {
+          limitTimerRef.current = null;
+          setLimitAlertSlug((prev) => (prev === compareSlug ? null : prev));
+        }, 2200);
+      } else if (limitAlertSlug === compareSlug) {
+        setLimitAlertSlug(null);
+      }
+    },
+    [limitAlertSlug]
+  );
+
+  const handleCitationWatchClick = useCallback(
+    (item: AssistantCitedCatalogItem) => {
+      const watchKey = getAssistantCitationWatchKey(item);
+      if (!watchKey) return;
+      const existingWatchedSlug = resolveCitationWatchedSlug(
+        item,
+        watchedSlugs,
+        resolvedWatchSlugByKey
+      );
+      if (existingWatchedSlug) {
+        watchAbortMapRef.current.get(watchKey)?.abort();
+        watchAbortMapRef.current.delete(watchKey);
+        removeWatchlistItem(existingWatchedSlug);
+        setWatchedSlugs(readWatchlistSlugSet());
+        setCustomWatchDraft((prev) =>
+          (prev?.draft.citationKey ?? prev?.draft.slug) === watchKey
+            ? null
+            : prev
+        );
+        return;
+      }
+      if (
+        (customWatchDraft?.draft.citationKey ??
+          customWatchDraft?.draft.slug) === watchKey
+      ) {
+        setCustomWatchDraft(null);
+        return;
+      }
+      if (watchAbortMapRef.current.has(watchKey)) {
+        return;
+      }
+      const controller = new AbortController();
+      watchAbortMapRef.current.set(watchKey, controller);
+      setPendingWatchSlugs((prev) => {
+        const next = new Set(prev);
+        next.add(watchKey);
+        return next;
+      });
+      void toggleAssistantCitedWatchlistItem(item, {
+        locale,
+        signal: controller.signal,
+        knownResolvedSlug: resolvedWatchSlugByKey.get(watchKey),
+      })
+        .then((res) => {
+          if (controller.signal.aborted) return;
+          if (res.resolvedSlug) {
+            const resolved = res.resolvedSlug;
+            setResolvedWatchSlugByKey((prev) => {
+              if (prev.get(watchKey) === resolved) return prev;
+              const next = new Map(prev);
+              next.set(watchKey, resolved);
+              return next;
+            });
+          }
+          setWatchedSlugs(readWatchlistSlugSet());
+          if (res.needsCustomTarget && res.draft) {
+            setCustomWatchDraft({
+              draft: res.draft,
+              inputValue: '',
+            });
+          } else if (res.watched) {
+            setCustomWatchDraft((prev) =>
+              (prev?.draft.citationKey ?? prev?.draft.slug) === watchKey
+                ? null
+                : prev
+            );
+          }
+        })
+        .finally(() => {
+          if (watchAbortMapRef.current.get(watchKey) === controller) {
+            watchAbortMapRef.current.delete(watchKey);
+          }
+          setPendingWatchSlugs((prev) => {
+            if (!prev.has(watchKey)) return prev;
+            const next = new Set(prev);
+            next.delete(watchKey);
+            return next;
+          });
+        });
+    },
+    [customWatchDraft, locale, resolvedWatchSlugByKey, watchedSlugs]
+  );
+
+  const handleCustomWatchSubmit = useCallback(
+    (event: FormEvent<HTMLFormElement>) => {
+      event.preventDefault();
+      if (!customWatchDraft) return;
+      const saved = saveAssistantCustomWatchlistTarget(
+        customWatchDraft.draft,
+        customWatchDraft.inputValue
+      );
+      if (saved) {
+        const watchKey =
+          customWatchDraft.draft.citationKey ?? customWatchDraft.draft.slug;
+        const savedSlug = customWatchDraft.draft.slug;
+        if (watchKey && savedSlug) {
+          setResolvedWatchSlugByKey((prev) => {
+            if (prev.get(watchKey) === savedSlug) return prev;
+            const next = new Map(prev);
+            next.set(watchKey, savedSlug);
+            return next;
+          });
+        }
+        setWatchedSlugs(readWatchlistSlugSet());
+        setCustomWatchDraft(null);
+      }
+    },
+    [customWatchDraft]
+  );
+
   const contextLabel = getAssistantContextLabel(context);
   const quickPrompts = getAssistantQuickPrompts(context);
   const trayCount = context.traySlugs?.length ?? 0;
@@ -1305,32 +2490,302 @@ export default function AssistantSidebar({
               </div>
             </div>
           ) : (
-            messages.map((msg) => (
-              <div
-                key={msg.id}
-                className={`${styles.messageRow} ${
-                  msg.role === 'user'
-                    ? styles.messageRowUser
-                    : styles.messageRowAssistant
-                }`}
-              >
-                {msg.role === 'user' ? (
-                  <div className={styles.bubbleUser}>{msg.content}</div>
-                ) : (
-                  <div className={styles.bubbleAssistant}>
-                    {msg.content ? (
-                      <AssistantMarkdown
-                        content={msg.content}
-                        className={styles.markdown}
-                        linkClassName={styles.markdownLink}
-                      />
-                    ) : (
-                      <span className={styles.statusRow}>{t('thinking')}</span>
-                    )}
-                  </div>
-                )}
-              </div>
-            ))
+            messages.map((msg, msgIndex) => {
+              const isActivelyStreamingReply =
+                msg.role === 'assistant' &&
+                streaming &&
+                msgIndex === messages.length - 1;
+              const citedItems =
+                msg.role === 'assistant' &&
+                msg.content &&
+                !isActivelyStreamingReply
+                  ? extractAssistantCitedCatalogItems(msg.content)
+                  : [];
+              const versusTarget =
+                citedItems.length >= 2
+                  ? resolveAssistantCitedVersusHref(citedItems)
+                  : null;
+              const versusLabel = tCompare('quickToggleVersus1v1');
+
+              return (
+                <div
+                  key={msg.id}
+                  className={`${styles.messageRow} ${
+                    msg.role === 'user'
+                      ? styles.messageRowUser
+                      : styles.messageRowAssistant
+                  }`}
+                >
+                  {msg.role === 'user' ? (
+                    <div className={styles.bubbleUser}>{msg.content}</div>
+                  ) : (
+                    <div className={styles.bubbleAssistant}>
+                      {msg.content ? (
+                        <>
+                          <AssistantMarkdown
+                            content={msg.content}
+                            className={styles.markdown}
+                            linkClassName={styles.markdownLink}
+                          />
+                          {citedItems.length > 0 ? (
+                            <div
+                              className={styles.citationActions}
+                              data-testid="assistant-citation-actions"
+                            >
+                              {citedItems.map((item) => {
+                                const watchKey =
+                                  getAssistantCitationWatchKey(item);
+                                const compareSlug =
+                                  getAssistantCitationCompareSlug(item) ||
+                                  item.slug;
+                                const isSelected =
+                                  selectedCompareSlugs.has(compareSlug);
+                                const isLimitAlert =
+                                  limitAlertSlug === compareSlug;
+                                const activeWatchedSlug =
+                                  resolveCitationWatchedSlug(
+                                    item,
+                                    watchedSlugs,
+                                    resolvedWatchSlugByKey
+                                  );
+                                const isWatched = activeWatchedSlug !== null;
+                                const canWatchPrice =
+                                  isAssistantWatchPriceEligible(item);
+                                const isWatchPending =
+                                  pendingWatchSlugs.has(watchKey);
+                                const activeCustomDraftKey = customWatchDraft
+                                  ? (customWatchDraft.draft.citationKey ??
+                                    customWatchDraft.draft.slug)
+                                  : null;
+                                const activeCustomDraft =
+                                  !isWatched &&
+                                  activeCustomDraftKey === watchKey
+                                    ? customWatchDraft
+                                    : null;
+                                const targetInputId = `assistant-watch-target-${msgIndex}-${watchKey.replace(/[^a-zA-Z0-9_-]/g, '-')}`;
+                                const compareA11y =
+                                  resolveCompareQuickToggleA11y(tCompare, {
+                                    compact: false,
+                                    selected: isSelected,
+                                    limitAlert: isLimitAlert,
+                                    itemName: item.name,
+                                  });
+                                const compareTitle = isLimitAlert
+                                  ? tCompare('quickToggleLimitTitle')
+                                  : isSelected
+                                    ? tCompare('quickToggleRemoveTitle')
+                                    : tCompare('quickToggleAddTitle');
+                                const watchA11y =
+                                  resolveWatchlistQuickToggleA11y(tWatchlist, {
+                                    compact: false,
+                                    watched: isWatched,
+                                    itemName: item.name,
+                                  });
+                                const watchTitle = isWatched
+                                  ? tWatchlist('quickToggleTitleWatched')
+                                  : tWatchlist('quickToggleTitleUnwatched');
+
+                                return (
+                                  <div
+                                    key={watchKey || item.slug}
+                                    className={styles.citationItemRow}
+                                    data-testid="assistant-citation-item"
+                                    data-slug={item.slug}
+                                  >
+                                    <IntentLink
+                                      href={item.href}
+                                      data-slot="link"
+                                      className={styles.citationItemLink}
+                                      onClick={(event) => {
+                                        if (
+                                          !isDesktop &&
+                                          event.button === 0 &&
+                                          !event.metaKey &&
+                                          !event.ctrlKey &&
+                                          !event.shiftKey &&
+                                          !event.altKey
+                                        ) {
+                                          handleClose();
+                                        }
+                                      }}
+                                    >
+                                      {item.name}
+                                    </IntentLink>
+                                    <div className={styles.citationChips}>
+                                      <button
+                                        type="button"
+                                        data-testid="assistant-citation-compare-btn"
+                                        data-selected={
+                                          isSelected ? 'true' : 'false'
+                                        }
+                                        title={compareTitle}
+                                        aria-label={compareA11y.ariaLabel}
+                                        aria-pressed={compareA11y.ariaPressed}
+                                        className={`${styles.citationChip} ${
+                                          isLimitAlert
+                                            ? styles.citationChipWarn
+                                            : isSelected
+                                              ? styles.citationChipActive
+                                              : ''
+                                        }`}
+                                        onClick={() =>
+                                          handleCitationCompareClick(item)
+                                        }
+                                      >
+                                        {compareA11y.visibleLabel}
+                                      </button>
+                                      {canWatchPrice ? (
+                                        <button
+                                          type="button"
+                                          data-testid="assistant-citation-watch-btn"
+                                          data-watched={
+                                            isWatched ? 'true' : 'false'
+                                          }
+                                          disabled={isWatchPending}
+                                          aria-busy={
+                                            isWatchPending ? 'true' : undefined
+                                          }
+                                          aria-expanded={
+                                            activeCustomDraft ? true : undefined
+                                          }
+                                          title={watchTitle}
+                                          aria-label={watchA11y.ariaLabel}
+                                          aria-pressed={watchA11y.ariaPressed}
+                                          className={`${styles.citationChip} ${
+                                            isWatched || activeCustomDraft
+                                              ? styles.citationChipActive
+                                              : ''
+                                          }`}
+                                          onClick={() =>
+                                            handleCitationWatchClick(item)
+                                          }
+                                        >
+                                          {watchA11y.visibleLabel}
+                                        </button>
+                                      ) : null}
+                                    </div>
+                                    {activeCustomDraft ? (
+                                      <form
+                                        className={styles.citationTargetPopover}
+                                        data-testid="assistant-citation-target-popover"
+                                        onSubmit={handleCustomWatchSubmit}
+                                      >
+                                        <label
+                                          htmlFor={targetInputId}
+                                          className={styles.citationTargetLabel}
+                                        >
+                                          {tWatchlist('quickToggleTargetLabel')}
+                                        </label>
+                                        <input
+                                          id={targetInputId}
+                                          type="number"
+                                          inputMode="decimal"
+                                          min={
+                                            activeCustomDraft.draft.currency ===
+                                            'PCT'
+                                              ? MIN_WATCHLIST_TARGET_PRICE_PCT
+                                              : MIN_WATCHLIST_TARGET_PRICE
+                                          }
+                                          max={
+                                            activeCustomDraft.draft.currency ===
+                                            'PCT'
+                                              ? MAX_WATCHLIST_QUERY_TARGET_PCT
+                                              : MAX_VALID_VND_PRICE
+                                          }
+                                          step={
+                                            activeCustomDraft.draft.currency ===
+                                            'PCT'
+                                              ? 0.01
+                                              : 1
+                                          }
+                                          value={activeCustomDraft.inputValue}
+                                          onChange={(e) =>
+                                            setCustomWatchDraft((prev) =>
+                                              prev &&
+                                              (prev.draft.citationKey ??
+                                                prev.draft.slug) === watchKey
+                                                ? {
+                                                    ...prev,
+                                                    inputValue: e.target.value,
+                                                  }
+                                                : prev
+                                            )
+                                          }
+                                          onKeyDown={(e) => {
+                                            if (e.key === 'Escape') {
+                                              e.preventDefault();
+                                              e.stopPropagation();
+                                              setCustomWatchDraft(null);
+                                            }
+                                          }}
+                                          className={styles.citationTargetInput}
+                                        />
+                                        <button
+                                          type="submit"
+                                          disabled={
+                                            !activeCustomDraft.inputValue.trim()
+                                          }
+                                          className={
+                                            styles.citationTargetSaveBtn
+                                          }
+                                        >
+                                          {tWatchlist('quickToggleSaveTarget')}
+                                        </button>
+                                        <button
+                                          type="button"
+                                          aria-label={t('closeAria')}
+                                          className={
+                                            styles.citationTargetCloseBtn
+                                          }
+                                          onClick={() =>
+                                            setCustomWatchDraft(null)
+                                          }
+                                        >
+                                          <span aria-hidden="true">✕</span>
+                                        </button>
+                                      </form>
+                                    ) : null}
+                                  </div>
+                                );
+                              })}
+                              {versusTarget ? (
+                                <div className={styles.citationVersusRow}>
+                                  <IntentLink
+                                    href={versusTarget.href}
+                                    data-slot="link"
+                                    data-testid="assistant-citation-versus-link"
+                                    className={styles.citationVersusLink}
+                                    aria-label={`${versusLabel}: ${versusTarget.nameA} vs ${versusTarget.nameB}`}
+                                    onClick={(event) => {
+                                      if (
+                                        !isDesktop &&
+                                        event.button === 0 &&
+                                        !event.metaKey &&
+                                        !event.ctrlKey &&
+                                        !event.shiftKey &&
+                                        !event.altKey
+                                      ) {
+                                        handleClose();
+                                      }
+                                    }}
+                                  >
+                                    {versusLabel}
+                                  </IntentLink>
+                                </div>
+                              ) : null}
+                            </div>
+                          ) : null}
+                        </>
+                      ) : (
+                        <span className={styles.statusRow}>
+                          {t('thinking')}
+                        </span>
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            })
           )}
 
           {streaming &&
