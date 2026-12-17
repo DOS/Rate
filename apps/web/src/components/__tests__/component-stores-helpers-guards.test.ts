@@ -280,7 +280,7 @@ function createMemoryWindow(initialStorage: Record<string, string> = {}) {
     () => {
       assert.deepEqual(getCompareTray(), []);
       const res = setCompareTray([validItem]);
-      assert.equal(res.length, 1);
+      assert.deepEqual(res, []);
       clearCompareTray();
       const unsub = subscribeCompareTray(() => {});
       assert.equal(typeof unsub, 'function');

@@ -6,7 +6,7 @@ import {
   type ExpertScoreOrigin,
 } from '@/lib/expert-citations';
 import type { MasterProduct } from '@repo/shared-data';
-import type { DealsPersonaKey } from '@/lib/deals-url';
+import { DEALS_MAX_BUDGET_VND, type DealsPersonaKey } from '@/lib/deals-url';
 import type {
   CrossPlatformDealRadarItem,
   CrossPlatformPriceSpreadItem,
@@ -2241,4 +2241,51 @@ export function rankProductsForDealFinder(
     ...item,
     rank: idx + 1,
   }));
+}
+
+export interface DealsActiveFilterCountInput {
+  readonly categoryFilter: CanonicalCategorySlug | 'all';
+  readonly persona: PersonaKey;
+  readonly availablePersonas: readonly PersonaKey[];
+  readonly campaignFilter: SeasonalSaleFilterMode;
+  readonly maxBudgetVnd: number;
+  readonly sortBy: string;
+}
+
+/**
+ * Counts how many non-default filter dimensions are active on `/deals`
+ * (category, persona, seasonal price signal, max budget, and sort order)
+ * so the filter sheet trigger and header badge reflect exact filter state
+ * without emitting a badge on canonical default visits (DOS/Rate#4233).
+ */
+export function countDealsActiveFilters(
+  input: DealsActiveFilterCountInput
+): number {
+  let count = 0;
+  if (input.categoryFilter !== 'all') {
+    count += 1;
+  }
+  if (input.availablePersonas.length > 1) {
+    const defaultPersona: PersonaKey = input.availablePersonas.includes(
+      'value_hunter'
+    )
+      ? 'value_hunter'
+      : 'default';
+    if (input.persona !== defaultPersona) {
+      count += 1;
+    }
+  }
+  if (input.campaignFilter !== 'all') {
+    count += 1;
+  }
+  if (
+    Number.isFinite(input.maxBudgetVnd) &&
+    input.maxBudgetVnd < DEALS_MAX_BUDGET_VND
+  ) {
+    count += 1;
+  }
+  if (input.sortBy && input.sortBy !== 'best_value') {
+    count += 1;
+  }
+  return count;
 }

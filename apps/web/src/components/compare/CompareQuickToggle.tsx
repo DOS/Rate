@@ -2,6 +2,7 @@
 
 import React, {
   useEffect,
+  useMemo,
   useOptimistic,
   useRef,
   useState,
@@ -9,6 +10,11 @@ import React, {
 } from 'react';
 import { useTranslations } from 'next-intl';
 import { SpriteIcon } from '@/components/elementary/IconSprite';
+import {
+  extractVariantItemKeys,
+  resolveActiveVariantItem,
+  useSelectedVariant,
+} from '@/components/product/item/selected-variant';
 import {
   type CompareTrayItem,
   getCompareTray,
@@ -185,8 +191,30 @@ export function resolveCompareQuickToggleA11y(
   };
 }
 
+export type CompareQuickToggleItem = CompareTrayItem & {
+  readonly categoryPath?: string;
+};
+
+/**
+ * Resolves the active hero toggle item for multi-size Item pages so Compare
+ * and Watchlist follow `?v=` / `useSelectedVariant` identically to MobileQuickDock.
+ */
+export function resolveActiveCompareToggleItem(
+  fallbackItem: CompareQuickToggleItem,
+  variantItems: Readonly<Record<string, CompareQuickToggleItem>> | undefined,
+  selectedVariantKey: string
+): CompareQuickToggleItem {
+  return resolveActiveVariantItem(
+    fallbackItem,
+    variantItems,
+    selectedVariantKey
+  );
+}
+
 interface CompareQuickToggleProps {
-  item: CompareTrayItem & { categoryPath?: string };
+  item: CompareQuickToggleItem;
+  variantItems?: Readonly<Record<string, CompareQuickToggleItem>>;
+  defaultVariantKey?: string;
   size?: 'sm' | 'md';
   className?: string;
   includeWatchlist?: boolean;
@@ -196,6 +224,8 @@ interface CompareQuickToggleProps {
 
 export default function CompareQuickToggle({
   item,
+  variantItems,
+  defaultVariantKey = '',
   size = 'sm',
   className = '',
   includeWatchlist = true,
@@ -210,7 +240,17 @@ export default function CompareQuickToggle({
   const [, startToggleTransition] = useTransition();
   const [limitAlert, setLimitAlert] = useState(false);
   const limitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const safeItem = extractSafeQuickToggleItem(item);
+  const variantKeys = useMemo(
+    () => extractVariantItemKeys(variantItems),
+    [variantItems]
+  );
+  const selectedVariantKey = useSelectedVariant(variantKeys, defaultVariantKey);
+  const activeItem = resolveActiveCompareToggleItem(
+    item,
+    variantItems,
+    selectedVariantKey
+  );
+  const safeItem = extractSafeQuickToggleItem(activeItem);
   const safeSlug = safeItem.slug;
 
   useEffect(() => {

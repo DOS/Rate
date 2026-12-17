@@ -1584,7 +1584,13 @@
     "campaignEmptyTraps": "No inflated strikethrough list-price alerts match your current filters.",
     "campaignResetBtn": "Show all products",
     "campaignCardTrapNote": "Alert on {platform}: claimed list price {claimed} (+{pct}% vs median) - compare stores for the lowest verified price",
-    "campaignCardGenuineNote": "Below median on {platform}: save {savings} (-{pct}% vs cross-store median)"
+    "campaignCardGenuineNote": "Below median on {platform}: save {savings} (-{pct}% vs cross-store median)",
+    "filterSheetOpenBtn": "Filters",
+    "filterSheetTitle": "Filter deals",
+    "filterSheetCloseAria": "Close deal filters",
+    "filterSheetActiveBadge": "{count} active",
+    "filterSheetResetBtn": "Reset",
+    "filterSheetApplyBtn": "Show {count, plural, one {# deal} other {# deals}}"
   },
   "inspect": {
     "metaTitle": "Check a product link and fake discounts | Rate.vn",
@@ -3624,6 +3630,7 @@
       "minPriceAria": "Minimum price",
       "maxPriceAria": "Maximum price",
       "closeAria": "Close filters",
+      "activeFiltersBadge": "{count} active",
       "priceMillionUnit": "M VND",
       "priceMillionSpoken": "million VND",
       "organizationHeader": "Organization",

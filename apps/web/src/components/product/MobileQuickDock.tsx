@@ -11,7 +11,11 @@ import {
   type CSSProperties,
 } from 'react';
 import { SpriteIcon } from '@/components/elementary/IconSprite';
-import { useSelectedVariant } from './item/selected-variant';
+import {
+  extractVariantItemKeys,
+  resolveActiveVariantItem,
+  useSelectedVariant,
+} from './item/selected-variant';
 import {
   type CompareTrayItem,
   getCompareTray,
@@ -54,7 +58,6 @@ export const MOBILE_DOCK_OFFSET_CSS_VAR = '--rate-mobile-dock-offset';
 const MOBILE_MEDIA_QUERY = '(max-width: 767.98px)';
 const MAX_LABEL_LEN = 80;
 const MAX_ARIA_LEN = 200;
-const EMPTY_VARIANT_KEYS: readonly string[] = [];
 
 export type MobileQuickDockItem = CompareTrayItem & {
   readonly categoryPath?: string;
@@ -72,18 +75,11 @@ export function resolveActiveDockItem(
   variantItems: Readonly<Record<string, MobileQuickDockItem>> | undefined,
   selectedVariantKey: string
 ): MobileQuickDockItem {
-  if (
-    !selectedVariantKey ||
-    !variantItems ||
-    typeof variantItems !== 'object'
-  ) {
-    return fallbackItem;
-  }
-  const picked = readSafeOwnProp(variantItems, selectedVariantKey);
-  if (picked && typeof picked === 'object') {
-    return picked as MobileQuickDockItem;
-  }
-  return fallbackItem;
+  return resolveActiveVariantItem(
+    fallbackItem,
+    variantItems,
+    selectedVariantKey
+  );
 }
 
 export function extractSafeDockItem(
@@ -234,17 +230,10 @@ export default function MobileQuickDock({
   labels,
   testId = 'pdv-mobile-quick-dock',
 }: MobileQuickDockProps) {
-  const variantKeys = useMemo(() => {
-    if (!variantItems || typeof variantItems !== 'object') {
-      return EMPTY_VARIANT_KEYS;
-    }
-    try {
-      const keys = Object.keys(variantItems);
-      return keys.length > 0 ? keys : EMPTY_VARIANT_KEYS;
-    } catch {
-      return EMPTY_VARIANT_KEYS;
-    }
-  }, [variantItems]);
+  const variantKeys = useMemo(
+    () => extractVariantItemKeys(variantItems),
+    [variantItems]
+  );
   const selectedVariantKey = useSelectedVariant(variantKeys, defaultVariantKey);
   const activeItem = resolveActiveDockItem(
     item,
