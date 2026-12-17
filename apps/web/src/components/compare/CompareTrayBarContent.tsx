@@ -202,6 +202,7 @@ export default function CompareTrayBarContent({
       data-testid="compare-tray-bar"
       className="fixed bottom-[0px] z-[1055] mb-[16px] w-full -translate-x-1/2 px-[16px] focus:outline-none motion-safe:transition-[left,max-width] motion-safe:duration-200"
       style={{
+        bottom: 'var(--rate-mobile-dock-offset, 0px)',
         left: 'calc((100% - var(--rate-assistant-width, 0px)) / 2)',
         maxWidth: 'min(960px, calc(100% - var(--rate-assistant-width, 0px)))',
       }}

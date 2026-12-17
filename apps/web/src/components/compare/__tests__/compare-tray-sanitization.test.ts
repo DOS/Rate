@@ -670,4 +670,111 @@ function withJsonParseCounter<T>(fn: (getCount: () => number) => T): T {
   }
 }
 
+// 9. Storage write errors (QuotaExceededError / SecurityError) report persisted: false
+//    and reconcile toggleCompareTrayItem + dispatched event to persisted storage (DOS/Rate#4226)
+{
+  const originalWindowDesc = Object.getOwnPropertyDescriptor(
+    globalThis,
+    'window'
+  );
+  const store = new Map<string, string>();
+  let failWritesWith: Error | null = null;
+  const dispatchedDetails: CompareTrayItem[][] = [];
+  const mockTarget = new EventTarget();
+  mockTarget.addEventListener('rate:compare-tray-change', (ev) => {
+    const detail = (ev as CustomEvent<CompareTrayItem[]>).detail;
+    if (Array.isArray(detail)) {
+      dispatchedDetails.push(detail);
+    }
+  });
+  const mockWindow = Object.assign(mockTarget, {
+    localStorage: {
+      getItem: (key: string) => store.get(key) ?? null,
+      setItem: (key: string, value: string) => {
+        if (failWritesWith) {
+          throw failWritesWith;
+        }
+        store.set(key, value);
+      },
+      removeItem: (key: string) => {
+        store.delete(key);
+      },
+      clear: () => {
+        store.clear();
+      },
+    },
+  });
+  Object.defineProperty(globalThis, 'window', {
+    value: mockWindow,
+    configurable: true,
+    writable: true,
+  });
+
+  try {
+    const phoneA: CompareTrayItem = {
+      slug: 'iphone-16-pro',
+      name: 'iPhone 16 Pro',
+      brand: 'Apple',
+      thumbnail: null,
+      min_price: 28_990_000,
+      categorySlug: 'smartphones',
+      categoryPath: '/smartphones',
+    };
+    const earbudB: CompareTrayItem = {
+      slug: 'airpods-pro-2',
+      name: 'AirPods Pro 2',
+      brand: 'Apple',
+      thumbnail: null,
+      min_price: 5_490_000,
+      categorySlug: 'earbuds',
+      categoryPath: '/earbuds',
+    };
+
+    // (a) Add fails with QuotaExceededError on empty storage
+    failWritesWith = new DOMException('Quota exceeded', 'QuotaExceededError');
+    const failedAdd = toggleCompareTrayItem(phoneA);
+    assert.equal(failedAdd.persisted, false);
+    assert.equal(failedAdd.added, false);
+    assert.equal(failedAdd.limitReached, false);
+    assert.deepEqual(failedAdd.items, []);
+    assert.deepEqual(dispatchedDetails.at(-1), []);
+
+    // (b) Seed storage cleanly, then fail remove with SecurityError
+    failWritesWith = null;
+    const seeded = toggleCompareTrayItem(phoneA);
+    assert.equal(seeded.persisted, true);
+    assert.equal(seeded.added, true);
+    assert.equal(seeded.items.length, 1);
+
+    failWritesWith = new DOMException('Access denied', 'SecurityError');
+    const failedRemove = toggleCompareTrayItem(phoneA);
+    assert.equal(failedRemove.persisted, false);
+    assert.equal(failedRemove.added, true);
+    assert.deepEqual(
+      failedRemove.items.map((x) => x.slug),
+      ['iphone-16-pro']
+    );
+    assert.deepEqual(
+      dispatchedDetails.at(-1)?.map((x) => x.slug),
+      ['iphone-16-pro']
+    );
+
+    // (c) Category switch failure preserves existing persisted smartphone and omits categorySwitched
+    const failedSwitch = toggleCompareTrayItem(earbudB);
+    assert.equal(failedSwitch.persisted, false);
+    assert.equal(failedSwitch.added, false);
+    assert.equal(failedSwitch.categorySwitched, undefined);
+    assert.deepEqual(
+      failedSwitch.items.map((x) => x.slug),
+      ['iphone-16-pro']
+    );
+  } finally {
+    if (originalWindowDesc) {
+      Object.defineProperty(globalThis, 'window', originalWindowDesc);
+    } else {
+      delete (globalThis as { window?: unknown }).window;
+    }
+  }
+}
+
 console.log('✅ compare-tray-sanitization passed');
