@@ -3,6 +3,7 @@
 import { Fragment, useEffect, useState, type ReactNode } from 'react';
 import { useLocale, useTranslations } from 'next-intl';
 import { ProductUiIcon } from '@/components/product/ProductUiIcon';
+import InfoTip from '@/components/elementary/InfoTip';
 import PriceHistorySection from '@/components/price-history/PriceHistorySection';
 import ProductOffersExplorer from '@/components/leaderboard/ProductOffersExplorer';
 import ProductShareAuditButton from '@/components/leaderboard/ProductShareAuditButton';
@@ -337,7 +338,14 @@ export function ItemSizePriceStrip({
       <PriceStripHeader>
         {sellerCount > 0 && (
           <PriceStripLabel>
-            {t('priceReferenceLabel', { count: sellerCount })}
+            <span className="inline-flex flex-wrap items-center gap-[6px]">
+              <span>{t('priceReferenceLabel', { count: sellerCount })}</span>
+              <InfoTip
+                label={t('verifiedPriceInfoLabel')}
+                text={t('verifiedPriceInfo')}
+                testId="pdv-verified-price-info"
+              />
+            </span>
           </PriceStripLabel>
         )}
         <PriceStripRow>

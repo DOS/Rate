@@ -23,6 +23,27 @@ const MAX_JUMP_ITEMS = 12;
 const DEFAULT_DESKTOP_NAV_CLEARANCE_PX = 74;
 const DEFAULT_MOBILE_NAV_CLEARANCE_PX = 64;
 const EXTRA_SCROLL_BREATHING_PX = 16;
+export const JUMP_BAR_CLEARANCE_CSS_VAR = '--rate-pdv-jump-clearance';
+
+/**
+ * Moves keyboard focus to a jumped-to section without triggering a duplicate
+ * browser scroll, so subsequent Tab presses continue inside the destination.
+ */
+export function focusJumpTarget(
+  target: HTMLElement | null | undefined
+): boolean {
+  if (!target || typeof target.focus !== 'function') return false;
+  try {
+    const existingTabIndex = target.getAttribute('tabindex');
+    if (existingTabIndex === null && target.tabIndex < 0) {
+      target.setAttribute('tabindex', '-1');
+    }
+    target.focus({ preventScroll: true });
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 export interface ProductDetailJumpItem {
   readonly id: string;
@@ -280,16 +301,52 @@ export default function ProductDetailJumpBar({
     };
   }, []);
 
-  // Track active section with IntersectionObserver across real rendered DOM IDs.
+  // Sync --rate-pdv-jump-clearance on <html> to the measured sticky bar height
+  // so direct fragment URLs, sidebar review links, price-strip audit links, and
+  // lazy scrollIntoView() always clear both navbar and jump bar.
+  useEffect(() => {
+    if (typeof document === 'undefined' || orderedIds.length === 0) return;
+    const root = document.documentElement;
+    const syncClearance = () => {
+      const node = navRef.current;
+      if (!node) return;
+      try {
+        const height = Math.ceil(node.getBoundingClientRect().height);
+        if (Number.isFinite(height) && height > 0) {
+          root.style.setProperty(
+            JUMP_BAR_CLEARANCE_CSS_VAR,
+            `${height + EXTRA_SCROLL_BREATHING_PX}px`
+          );
+        }
+      } catch {
+        // Ignore measurement/style errors in restricted environments.
+      }
+    };
+    syncClearance();
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined' && navRef.current) {
+      try {
+        ro = new ResizeObserver(syncClearance);
+        ro.observe(navRef.current);
+      } catch {
+        ro = null;
+      }
+    }
+    return () => {
+      ro?.disconnect();
+      try {
+        root.style.removeProperty(JUMP_BAR_CLEARANCE_CSS_VAR);
+      } catch {
+        // Ignore cleanup errors.
+      }
+    };
+  }, [orderedIds.length]);
+
+  // Track active section with IntersectionObserver across real rendered DOM IDs,
+  // reconnecting automatically when lazy sections (such as LazyJReviewsSection)
+  // replace their SSR facade element with the hydrated client section.
   useEffect(() => {
     if (orderedIds.length === 0 || typeof document === 'undefined') return;
-
-    const existingTargets: HTMLElement[] = [];
-    for (const id of orderedIds) {
-      const el = document.getElementById(id);
-      if (el) existingTargets.push(el);
-    }
-    if (existingTargets.length === 0) return;
 
     // Seed initial active state from URL hash if it matches a rendered section.
     try {
@@ -306,12 +363,57 @@ export default function ProductDetailJumpBar({
     const states = sectionStatesRef.current;
     states.clear();
     const topThreshold = readStickyNavbarHeight() + 64;
+    const observedById = new Map<string, Element>();
+    const watchedParents = new Set<Element>();
 
     let observer: IntersectionObserver | null = null;
+    let parentObserver: MutationObserver | null = null;
+
+    const reconcileTargets = () => {
+      if (!observer) return;
+      for (const id of orderedIds) {
+        const current = observedById.get(id);
+        const live = document.getElementById(id);
+        if (current && current === live && current.isConnected) {
+          continue;
+        }
+        if (current) {
+          try {
+            observer.unobserve(current);
+          } catch {
+            // Ignore unobserve errors on detached nodes.
+          }
+          observedById.delete(id);
+        }
+        if (live && live.isConnected) {
+          observedById.set(id, live);
+          try {
+            observer.observe(live);
+          } catch {
+            // Ignore observe errors.
+          }
+          const parent = live.parentElement;
+          if (parent && parentObserver && !watchedParents.has(parent)) {
+            watchedParents.add(parent);
+            try {
+              parentObserver.observe(parent, { childList: true });
+            } catch {
+              // Ignore MutationObserver errors.
+            }
+          }
+        }
+      }
+    };
+
     try {
       observer = new IntersectionObserver(
         (entries) => {
+          let needsReconcile = false;
           for (const entry of entries) {
+            if (!entry.target.isConnected) {
+              needsReconcile = true;
+              continue;
+            }
             const id = entry.target.id;
             if (!id) continue;
             states.set(id, {
@@ -319,6 +421,9 @@ export default function ProductDetailJumpBar({
               isIntersecting: entry.isIntersecting,
               top: entry.boundingClientRect.top,
             });
+          }
+          if (needsReconcile) {
+            reconcileTargets();
           }
           setActiveId((prev) =>
             resolveActiveJumpSection(
@@ -334,15 +439,35 @@ export default function ProductDetailJumpBar({
           threshold: [0, 0.1],
         }
       );
-      for (const target of existingTargets) {
-        observer.observe(target);
+
+      if (typeof MutationObserver !== 'undefined') {
+        parentObserver = new MutationObserver(() => {
+          reconcileTargets();
+        });
       }
+
+      reconcileTargets();
     } catch {
       return;
     }
 
+    const handleScrollReconcile = () => {
+      for (const id of orderedIds) {
+        const el = observedById.get(id);
+        if (!el || !el.isConnected) {
+          reconcileTargets();
+          break;
+        }
+      }
+    };
+    window.addEventListener('scroll', handleScrollReconcile, { passive: true });
+
     return () => {
+      window.removeEventListener('scroll', handleScrollReconcile);
+      parentObserver?.disconnect();
       observer?.disconnect();
+      observedById.clear();
+      watchedParents.clear();
       states.clear();
     };
   }, [orderedIds]);
@@ -409,6 +534,8 @@ export default function ProductDetailJumpBar({
       } catch {
         window.location.hash = id;
       }
+
+      focusJumpTarget(target);
 
       try {
         if (window.location.hash !== `#${id}`) {

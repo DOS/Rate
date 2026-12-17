@@ -7,8 +7,10 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import * as sass from 'sass';
 import ProductDetailJumpBar, {
+  JUMP_BAR_CLEARANCE_CSS_VAR,
   computeJumpScrollTop,
   computeJumpTabHorizontalScroll,
+  focusJumpTarget,
   resolveActiveJumpSection,
   resolveJumpScrollBehavior,
   sanitizeJumpBarItems,
@@ -17,6 +19,7 @@ import MobileQuickDock, {
   MOBILE_DOCK_OFFSET_CSS_VAR,
   formatMobileDockAriaLabel,
   hasActiveOpenDialog,
+  resolveActiveDockItem,
   resolveMobileDockColumns,
   shouldHideMobileQuickDock,
 } from '../MobileQuickDock';
@@ -371,6 +374,7 @@ describe('Wave C: Homepage 0 B JS budget, CSS budget, PDP adoption, and i18n par
       'jumpNavPlaceDetails',
       'expertScoreInfoLabel',
       'expertScoreInfo',
+      'automatedBenchmarkInfoLabel',
       'automatedBenchmarkInfo',
       'bayesianConfidenceInfoLabel',
       'bayesianConfidenceInfo',
@@ -433,5 +437,109 @@ describe('Wave C: Homepage 0 B JS budget, CSS budget, PDP adoption, and i18n par
         );
       }
     }
+
+    // Automated benchmark explanation must accurately reflect structured
+    // category scoring models rather than claiming hardware/lab testing.
+    assert.doesNotMatch(
+      catalogs.en.productDetail.automatedBenchmarkInfo!,
+      /hardware and lab benchmarks/i
+    );
+  });
+
+  it('tracks selected variants in MobileQuickDock, keeps z-index below navbar drawer, and aligns Watch Price with hero', () => {
+    const baseItem = {
+      slug: 'iphone-16-pro-max-256gb',
+      name: 'iPhone 16 Pro Max 256GB',
+      brand: 'Apple',
+      thumbnail: '/img/256.jpg',
+      min_price: 28_990_000,
+      currency: 'VND' as const,
+      categoryPath: '/smartphones',
+    };
+    const variant512 = {
+      ...baseItem,
+      slug: 'iphone-16-pro-max-512gb',
+      name: 'iPhone 16 Pro Max 512GB',
+      min_price: 34_990_000,
+    };
+
+    const picked = resolveActiveDockItem(
+      baseItem,
+      { '256gb': baseItem, '512gb': variant512 },
+      '512gb'
+    );
+    assert.equal(picked.slug, 'iphone-16-pro-max-512gb');
+    assert.equal(picked.min_price, 34_990_000);
+    assert.equal(
+      resolveActiveDockItem(baseItem, { '256gb': baseItem }, 'unknown').slug,
+      baseItem.slug
+    );
+
+    // Dock must stay below navbar stacking context (z-index: 1030) and never
+    // attach a subtree childList MutationObserver to document.body.
+    const dockCss = readFileSync(dockCssPath, 'utf8').replace(
+      /\/\*[\s\S]*?\*\//g,
+      ''
+    );
+    const zMatch = dockCss.match(/z-index:\s*(\d+)/);
+    assert.ok(zMatch, 'MobileQuickDock must declare explicit z-index');
+    assert.ok(
+      Number(zMatch[1]) < 1030,
+      `MobileQuickDock z-index (${zMatch[1]}) must be < 1030 so mobile nav drawer paints above it`
+    );
+
+    const dockTsx = readFileSync(dockTsxPath, 'utf8');
+    assert.doesNotMatch(dockTsx, /\bchildList\s*:\s*true\b/);
+
+    // PDV page must pass hero-aligned showWatchPrice={showHeroWatchlist},
+    // variantItems, and distinct automatedBenchmarkInfoLabel.
+    const pageSrc = readFileSync(pdvPagePath, 'utf8');
+    assert.match(pageSrc, /showWatchPrice=\{showHeroWatchlist\}/);
+    assert.match(pageSrc, /variantItems:/);
+    assert.match(pageSrc, /automatedBenchmarkInfoLabel/);
+
+    // Lazy size panels must preserve the verified-price InfoTip and client keys.
+    const lazyPanelSrc = readFileSync(
+      join(productDir, 'item/ItemLazySizePanel.tsx'),
+      'utf8'
+    );
+    const clientMsgSrc = readFileSync(
+      join(productDir, 'ProductDetailClientMessages.tsx'),
+      'utf8'
+    );
+    assert.match(lazyPanelSrc, /pdv-verified-price-info/);
+    assert.match(clientMsgSrc, /'verifiedPriceInfo'/);
+    assert.match(clientMsgSrc, /'verifiedPriceInfoLabel'/);
+  });
+
+  it('moves keyboard focus cleanly to jumped-to sections and applies combined CSS scroll-margin-top clearance', () => {
+    let focusedOpts: FocusOptions | undefined;
+    let setTabIndexValue: string | null = null;
+    const fakeTarget = {
+      tabIndex: -1,
+      getAttribute: () => null,
+      setAttribute: (name: string, val: string) => {
+        if (name === 'tabindex') setTabIndexValue = val;
+      },
+      focus: (opts?: FocusOptions) => {
+        focusedOpts = opts;
+      },
+    } as unknown as HTMLElement;
+
+    assert.equal(focusJumpTarget(fakeTarget), true);
+    assert.equal(setTabIndexValue, '-1');
+    assert.deepEqual(focusedOpts, { preventScroll: true });
+    assert.equal(focusJumpTarget(null), false);
+
+    assert.equal(JUMP_BAR_CLEARANCE_CSS_VAR, '--rate-pdv-jump-clearance');
+    const productScss = readFileSync(
+      join(webSrcDir, 'app/style/scss/_product.scss'),
+      'utf8'
+    );
+    assert.match(productScss, /:root:has\(\[data-slot='pdv-jump-bar'\]\)/);
+    assert.match(
+      productScss,
+      /scroll-margin-top:\s*calc\(5rem \+ var\(--rate-pdv-jump-clearance,\s*0px\)\)/
+    );
   });
 });

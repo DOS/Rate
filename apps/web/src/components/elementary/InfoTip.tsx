@@ -114,6 +114,35 @@ export function computeInfoTipFallbackPosition(
   };
 }
 
+/**
+ * Returns true if an unrelated native popover (not this tooltip and not another
+ * InfoTip) is currently open in the top layer, so passive pointer hover does
+ * not light-dismiss an active menu or dropdown.
+ */
+export function hasUnrelatedOpenPopover(
+  selfEl: Element | null,
+  root:
+    Pick<Document, 'querySelectorAll'> | null | undefined = typeof document !==
+  'undefined'
+    ? document
+    : null
+): boolean {
+  if (!root || typeof root.querySelectorAll !== 'function') return false;
+  try {
+    const openPopovers = root.querySelectorAll('[popover]:popover-open');
+    for (let i = 0; i < openPopovers.length; i += 1) {
+      const el = openPopovers[i];
+      if (!el || el === selfEl) continue;
+      if (!el.hasAttribute('data-infotip-popover')) {
+        return true;
+      }
+    }
+  } catch {
+    return false;
+  }
+  return false;
+}
+
 function supportsNativePopover(el: HTMLElement | null): boolean {
   return Boolean(
     el &&
@@ -339,6 +368,7 @@ export default function InfoTip({
     hoverInsideTriggerRef.current = true;
     clearCloseTimer();
     if (dismissedRef.current || open) return;
+    if (hasUnrelatedOpenPopover(bubbleRef.current)) return;
     hoverOpenedRef.current = true;
     showTip();
   };
@@ -459,6 +489,7 @@ export default function InfoTip({
         id={tipId}
         role="tooltip"
         popover="auto"
+        data-infotip-popover="true"
         className={cn('rate-infotip-bubble', styles.popover)}
         style={popoverStyle}
         data-popover-fallback={fallbackPopover ? 'true' : undefined}

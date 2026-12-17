@@ -1540,15 +1540,17 @@ export async function ProductDetailView({
       <PriceStrip>
         <PriceStripHeader>
           {v.stats.sellerCount > 0 && (
-            <PriceStripLabel className="inline-flex min-h-[40px] items-center gap-[6px] leading-[20px] sm:min-h-0">
-              <span>
-                {t('priceReferenceLabel', { count: v.stats.sellerCount })}
+            <PriceStripLabel className="min-h-[40px] leading-[20px] sm:min-h-0">
+              <span className="inline-flex flex-wrap items-center gap-[6px]">
+                <span>
+                  {t('priceReferenceLabel', { count: v.stats.sellerCount })}
+                </span>
+                <InfoTip
+                  label={t('verifiedPriceInfoLabel')}
+                  text={t('verifiedPriceInfo')}
+                  testId="pdv-verified-price-info"
+                />
               </span>
-              <InfoTip
-                label={t('verifiedPriceInfoLabel')}
-                text={t('verifiedPriceInfo')}
-                testId="pdv-verified-price-info"
-              />
             </PriceStripLabel>
           )}
           <PriceStripRow>
@@ -3446,7 +3448,11 @@ export async function ProductDetailView({
                             : 'sidebarExpertRoleLabel'
                         )}
                         <InfoTip
-                          label={t('expertScoreInfoLabel')}
+                          label={t(
+                            isAutomatedBenchmarkOnly
+                              ? 'automatedBenchmarkInfoLabel'
+                              : 'expertScoreInfoLabel'
+                          )}
                           text={t(
                             isAutomatedBenchmarkOnly
                               ? 'automatedBenchmarkInfo'
@@ -3903,7 +3909,47 @@ export async function ProductDetailView({
             categoryPath: categoryBasePath,
             ...(expertScoreOrigin ? { expertScoreOrigin } : {}),
           }}
-          showWatchPrice={showHeroWatchlist || showPriceWatch}
+          {...(isItemGroup && itemVariants.length > 1
+            ? {
+                defaultVariantKey,
+                variantItems: Object.fromEntries(
+                  itemVariants.map((v) => {
+                    const vStats = freshMarketStats(
+                      productMarketStats(v.product),
+                      v.offers
+                    );
+                    const vPrice =
+                      vStats.minPrice > 0
+                        ? vStats.minPrice
+                        : Number(v.product.min_price ?? 0);
+                    const vCurrency = resolveListingPriceCurrency({
+                      categorySlug,
+                      offers: v.offers,
+                      currency: effectiveCurrency,
+                    });
+                    const vDisplayProduct = withFormattedDisplayName(
+                      v.product,
+                      locale,
+                      { categorySlug }
+                    );
+                    return [
+                      v.variant.variant_key,
+                      {
+                        slug: v.variant.slug,
+                        name: vDisplayProduct.name,
+                        brand: v.product.brand,
+                        thumbnail: productImageUrl(v.product),
+                        min_price: vPrice,
+                        currency: vCurrency,
+                        categoryPath: categoryBasePath,
+                        ...(expertScoreOrigin ? { expertScoreOrigin } : {}),
+                      },
+                    ];
+                  })
+                ),
+              }
+            : {})}
+          showWatchPrice={showHeroWatchlist}
           labels={{
             dockAria: t('mobileDockAria'),
             compare: t('mobileDockCompare'),

@@ -2,6 +2,7 @@
 
 import {
   useEffect,
+  useMemo,
   useOptimistic,
   useRef,
   useState,
@@ -10,6 +11,7 @@ import {
   type CSSProperties,
 } from 'react';
 import { SpriteIcon } from '@/components/elementary/IconSprite';
+import { useSelectedVariant } from './item/selected-variant';
 import {
   type CompareTrayItem,
   getCompareTray,
@@ -53,6 +55,37 @@ export const MOBILE_DOCK_OFFSET_CSS_VAR = '--rate-mobile-dock-offset';
 const MOBILE_MEDIA_QUERY = '(max-width: 767.98px)';
 const MAX_LABEL_LEN = 80;
 const MAX_ARIA_LEN = 200;
+const EMPTY_VARIANT_KEYS: readonly string[] = [];
+
+export type MobileQuickDockItem = CompareTrayItem & {
+  readonly categoryPath?: string;
+  readonly expertScoreOrigin?:
+    'external_expert' | 'automated_benchmark' | 'mixed';
+};
+
+/**
+ * Resolves the active dock item for multi-size Item pages so Compare and
+ * Watch Price follow `?v=` / `useSelectedVariant` instead of staying pinned
+ * to the server-default size.
+ */
+export function resolveActiveDockItem(
+  fallbackItem: MobileQuickDockItem,
+  variantItems: Readonly<Record<string, MobileQuickDockItem>> | undefined,
+  selectedVariantKey: string
+): MobileQuickDockItem {
+  if (
+    !selectedVariantKey ||
+    !variantItems ||
+    typeof variantItems !== 'object'
+  ) {
+    return fallbackItem;
+  }
+  const picked = readSafeOwnProp(variantItems, selectedVariantKey);
+  if (picked && typeof picked === 'object') {
+    return picked as MobileQuickDockItem;
+  }
+  return fallbackItem;
+}
 
 export function extractSafeDockItem(
   item: unknown
@@ -186,11 +219,9 @@ export interface MobileQuickDockLabels {
 }
 
 export interface MobileQuickDockProps {
-  readonly item: CompareTrayItem & {
-    readonly categoryPath?: string;
-    readonly expertScoreOrigin?:
-      'external_expert' | 'automated_benchmark' | 'mixed';
-  };
+  readonly item: MobileQuickDockItem;
+  readonly variantItems?: Readonly<Record<string, MobileQuickDockItem>>;
+  readonly defaultVariantKey?: string;
   readonly showWatchPrice: boolean;
   readonly labels: MobileQuickDockLabels;
   readonly testId?: string;
@@ -198,11 +229,30 @@ export interface MobileQuickDockProps {
 
 export default function MobileQuickDock({
   item,
+  variantItems,
+  defaultVariantKey = '',
   showWatchPrice,
   labels,
   testId = 'pdv-mobile-quick-dock',
 }: MobileQuickDockProps) {
-  const safeItem = extractSafeDockItem(item);
+  const variantKeys = useMemo(() => {
+    if (!variantItems || typeof variantItems !== 'object') {
+      return EMPTY_VARIANT_KEYS;
+    }
+    try {
+      const keys = Object.keys(variantItems);
+      return keys.length > 0 ? keys : EMPTY_VARIANT_KEYS;
+    } catch {
+      return EMPTY_VARIANT_KEYS;
+    }
+  }, [variantItems]);
+  const selectedVariantKey = useSelectedVariant(variantKeys, defaultVariantKey);
+  const activeItem = resolveActiveDockItem(
+    item,
+    variantItems,
+    selectedVariantKey
+  );
+  const safeItem = extractSafeDockItem(activeItem);
   const safeSlug = safeItem.slug;
   const safeWatchSlug = sanitizeWatchlistSlug(safeSlug);
   const showAskAi = isRateAssistantEnabled();
@@ -305,11 +355,13 @@ export default function MobileQuickDock({
     }
   }, [showWatchPrice, safeWatchSlug]);
 
-  // Observe any open native <dialog open> element so the dock yields to modals.
+  // Observe native <dialog open> attribute toggles so the dock yields to modals
+  // without reacting to unrelated DOM childList mutations on the page.
   useEffect(() => {
     if (typeof document === 'undefined' || !document.body) return;
     const syncDialogState = () => {
-      setHasOpenModalDialog(hasActiveOpenDialog(document));
+      const next = hasActiveOpenDialog(document);
+      setHasOpenModalDialog((prev) => (prev === next ? prev : next));
     };
     syncDialogState();
 
@@ -319,7 +371,6 @@ export default function MobileQuickDock({
         observer = new MutationObserver(syncDialogState);
         observer.observe(document.body, {
           subtree: true,
-          childList: true,
           attributes: true,
           attributeFilter: ['open'],
         });
@@ -465,7 +516,7 @@ export default function MobileQuickDock({
         5,
         resolvedCurrency
       );
-      const rawOrigin = readSafeOwnProp(item, 'expertScoreOrigin');
+      const rawOrigin = readSafeOwnProp(activeItem, 'expertScoreOrigin');
       const safeOrigin =
         rawOrigin === 'external_expert' ||
         rawOrigin === 'automated_benchmark' ||

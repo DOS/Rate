@@ -473,6 +473,25 @@
   scroll-margin-top: 5rem;
 }
 
+// Extend anchor clearance when the sticky jump bar is rendered so direct
+// fragment URLs, sidebar links, price-strip audit links, and lazy
+// scrollIntoView() land cleanly below both navbar and jump bar (DOS/Rate#4225).
+:root:has([data-slot='pdv-jump-bar']) {
+  --rate-pdv-jump-clearance: 3.5rem;
+}
+
+#offers-table,
+#pdv-price-history,
+#price-history-section,
+#specs-section,
+#jreviews-section,
+#pdv-place-details,
+#pdv-branches,
+#pdv-faq,
+#pdv-related {
+  scroll-margin-top: calc(5rem + var(--rate-pdv-jump-clearance, 0px));
+}
+
 // Screen only: defer off-screen layout/paint for heavy below-the-fold PDV
 // cards while preserving 100% SSR HTML, print output, find-in-page, and
 // anchor jumps (DOS/Rate#3925). `#offers-table` uses `contain: layout style`

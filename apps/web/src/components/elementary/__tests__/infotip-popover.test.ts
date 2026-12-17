@@ -8,6 +8,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import InfoTip, {
   buildInfoTipAnchorName,
   computeInfoTipFallbackPosition,
+  hasUnrelatedOpenPopover,
   sanitizeInfoTipText,
 } from '../InfoTip';
 
@@ -120,5 +121,40 @@ describe('Native Top-Layer popover InfoTip (DOS/Rate#4225)', () => {
     assert.doesNotMatch(strippedCss, /color-mix\(\s*in\s+oklch\b/i);
     assert.equal(/[\u2013\u2014]|&[mn]dash;/i.test(css), false);
     assert.equal(/[\u2013\u2014]|&[mn]dash;/i.test(tsx), false);
+
+    // Fallback open rule must never be comma-combined with :popover-open, and
+    // runtimes without :popover-open must hide closed popovers pre-hydration.
+    assert.doesNotMatch(
+      strippedCss,
+      /:popover-open\s*,\s*[^\n{]*data-popover-fallback/
+    );
+    assert.match(strippedCss, /@supports\s+not\s+selector\(:popover-open\)/);
+  });
+
+  it('guards passive hover against dismissing unrelated open native popovers', () => {
+    const selfTip = {
+      hasAttribute: (attr: string) => attr === 'data-infotip-popover',
+    } as unknown as Element;
+    const siblingTip = {
+      hasAttribute: (attr: string) => attr === 'data-infotip-popover',
+    } as unknown as Element;
+    const menuPopover = {
+      hasAttribute: () => false,
+    } as unknown as Element;
+
+    assert.equal(
+      hasUnrelatedOpenPopover(selfTip, {
+        querySelectorAll: () =>
+          [selfTip, siblingTip] as unknown as NodeListOf<Element>,
+      }),
+      false
+    );
+    assert.equal(
+      hasUnrelatedOpenPopover(selfTip, {
+        querySelectorAll: () => [menuPopover] as unknown as NodeListOf<Element>,
+      }),
+      true
+    );
+    assert.equal(hasUnrelatedOpenPopover(selfTip, null), false);
   });
 });

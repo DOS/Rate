@@ -8,7 +8,9 @@
   right: 0;
   bottom: 0;
   left: 0;
-  z-index: 1035;
+  /* Stay below the navbar stacking context (z-index: 1030) so the off-canvas
+     mobile navigation drawer always paints above the thumb-zone dock. */
+  z-index: 1025;
   width: 100%;
   padding-top: 8px;
   padding-right: calc(12px + env(safe-area-inset-right, 0px));

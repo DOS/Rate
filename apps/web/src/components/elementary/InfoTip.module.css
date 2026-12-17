@@ -63,6 +63,14 @@
   text-wrap: pretty;
 }
 
+/* Pre-hydration hiding on runtimes without native Popover API / :popover-open,
+   even when prefers-reduced-motion disables opacity transitions. */
+@supports not selector(:popover-open) {
+  .popover:not([data-open='true']) {
+    display: none;
+  }
+}
+
 /* Fallback display control when the runtime lacks native Popover API. */
 .popover[data-popover-fallback='true'] {
   display: none;
@@ -71,6 +79,8 @@
 
 .popover[data-popover-fallback='true'][data-open='true'] {
   display: block;
+  opacity: 1;
+  transform: translateY(0) scale(1);
 }
 
 /* Progressive CSS Anchor Positioning (Chromium/Safari 26+): safe-aligned
@@ -97,8 +107,9 @@
     transition-behavior: allow-discrete;
   }
 
-  .popover:popover-open,
-  .popover[data-popover-fallback='true'][data-open='true'] {
+  /* Keep native :popover-open separate from fallback selectors so runtimes
+     without :popover-open never drop the fallback open rule. */
+  .popover:popover-open {
     opacity: 1;
     transform: translateY(0) scale(1);
 
@@ -106,6 +117,11 @@
       opacity: 0;
       transform: translateY(-4px) scale(0.98);
     }
+  }
+
+  .popover[data-popover-fallback='true'][data-open='true'] {
+    opacity: 1;
+    transform: translateY(0) scale(1);
   }
 }
 
