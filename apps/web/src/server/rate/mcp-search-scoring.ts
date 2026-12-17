@@ -161,6 +161,82 @@ const BROAD_FAMILY_OR_BRAND_WORDS = new Set<string>([
   'vivoactive',
 ]);
 
+/**
+ * Product-line / device-family nouns (distinct from pure manufacturer brands).
+ * Used to distinguish pure chipset browse queries ("Snapdragon 8 Elite",
+ * "Intel Core Ultra 7", "Apple M4") from specific device-model queries
+ * ("MacBook Air 13 M4", "iPad A16", "ASUS Vivobook S14 Core Ultra 7").
+ */
+const DEVICE_PRODUCT_LINE_WORDS = new Set<string>([
+  'iphone',
+  'ipad',
+  'macbook',
+  'imac',
+  'airpods',
+  'watch',
+  'galaxy',
+  'tab',
+  'buds',
+  'redmi',
+  'poco',
+  'note',
+  'pad',
+  'pixel',
+  'surface',
+  'vivobook',
+  'zenbook',
+  'tuf',
+  'rog',
+  'aspire',
+  'nitro',
+  'predator',
+  'swift',
+  'loq',
+  'legion',
+  'ideapad',
+  'thinkpad',
+  'thinkbook',
+  'yoga',
+  'inspiron',
+  'xps',
+  'latitude',
+  'pavilion',
+  'envy',
+  'omnibook',
+  'victus',
+  'omen',
+  'modern',
+  'katana',
+  'cyborg',
+  'prestige',
+  'forerunner',
+  'fenix',
+  'venu',
+  'instinct',
+  'epix',
+  'vivoactive',
+]);
+
+const CHIPSET_BROWSE_KEYWORDS = new Set<string>([
+  'snapdragon',
+  'dimensity',
+  'helio',
+  'exynos',
+  'bionic',
+  'kirin',
+  'tensor',
+  'ryzen',
+  'athlon',
+  'intel',
+  'core',
+  'pentium',
+  'celeron',
+  'xeon',
+  'qualcomm',
+  'mediatek',
+  'amd',
+]);
+
 const SINGLE_LETTER_SERIES_PREFIXES = new Set<string>([
   'a',
   'b',
@@ -213,6 +289,7 @@ const MULTI_WORD_NOISE_PHRASES: ReadonlyArray<readonly string[]> = [
   ['bo', 'nho'],
   ['luu', 'tru'],
   ['man', 'hinh'],
+  ['vi', 'xu', 'ly'],
   ['the', 'he'],
   ['vn', 'a'],
   ['ll', 'a'],
@@ -264,6 +341,19 @@ const SINGLE_WORD_NOISE = new Set<string>([
   'the',
   'inch',
   'inches',
+  'chip',
+  'cpu',
+  'soc',
+  'processor',
+]);
+
+const RAM_CAPACITY_LABELS = new Set<string>(['ram', 'memory']);
+const STORAGE_CAPACITY_LABELS = new Set<string>([
+  'ssd',
+  'rom',
+  'storage',
+  'nvme',
+  'ufs',
 ]);
 
 /**
@@ -400,15 +490,18 @@ function safeDenseArray<T = unknown>(value: unknown, maxLen: number): T[] {
   return out;
 }
 
-function toWellFormedBounded(raw: string, maxLen: number): string {
-  const limit = Math.min(raw.length, maxLen);
+function toWellFormedBounded(raw: string, maxUnits: number): string {
+  if (maxUnits <= 0 || raw.length === 0) return '';
   let out = '';
-  for (let i = 0; i < limit; i += 1) {
+  for (let i = 0; i < raw.length && out.length < maxUnits; i += 1) {
     const code = raw.charCodeAt(i);
     if (code >= 0xd800 && code <= 0xdbff) {
-      if (i + 1 < limit) {
+      if (i + 1 < raw.length) {
         const next = raw.charCodeAt(i + 1);
         if (next >= 0xdc00 && next <= 0xdfff) {
+          if (out.length + 2 > maxUnits) {
+            break;
+          }
           out += raw[i]! + raw[i + 1]!;
           i += 1;
           continue;
@@ -426,8 +519,7 @@ function toWellFormedBounded(raw: string, maxLen: number): string {
 
 function safeText(value: unknown, maxLen = MAX_FIELD_LEN): string {
   if (typeof value !== 'string' || value.length === 0) return '';
-  const wellFormed = toWellFormedBounded(value, maxLen * 2);
-  return wellFormed.length <= maxLen ? wellFormed : wellFormed.slice(0, maxLen);
+  return toWellFormedBounded(value, maxLen);
 }
 
 function safePositiveNumber(value: unknown): number | null {
@@ -828,6 +920,145 @@ function isGpuVramContext(words: readonly string[], idx: number): boolean {
   return false;
 }
 
+function isCapacityLabelWord(word: string): boolean {
+  return RAM_CAPACITY_LABELS.has(word) || STORAGE_CAPACITY_LABELS.has(word);
+}
+
+/**
+ * Classifies a parsed capacity token at `capStartIdx` as `'ram'`, `'storage'`,
+ * or unlabeled (`null`) while recording the bound label index in
+ * `consumedLabelIndices` so a trailing label (e.g. `"8GB RAM 256GB ROM"` or
+ * `"8GB RAM 256GB"`) is never reused as a leading label for the following
+ * capacity token, and an intervening prefix label (e.g. `"8GB ROM 256GB"` or
+ * `"16GB SSD 512GB"`) is left for the second capacity token.
+ */
+function classifyLabeledCapacityRole(
+  words: readonly string[],
+  capStartIdx: number,
+  capConsumed: 1 | 2,
+  capGb: number,
+  consumedLabelIndices: Set<number>
+): 'ram' | 'storage' | null {
+  const prevIdx = capStartIdx - 1;
+  if (prevIdx >= 0 && !consumedLabelIndices.has(prevIdx)) {
+    const prevWord = words[prevIdx]!;
+    if (RAM_CAPACITY_LABELS.has(prevWord)) {
+      consumedLabelIndices.add(prevIdx);
+      return 'ram';
+    }
+    if (STORAGE_CAPACITY_LABELS.has(prevWord)) {
+      consumedLabelIndices.add(prevIdx);
+      return 'storage';
+    }
+  }
+
+  const afterIdx = capStartIdx + capConsumed;
+  if (afterIdx < words.length && !consumedLabelIndices.has(afterIdx)) {
+    const afterWord = words[afterIdx]!;
+    const isRamLabel = RAM_CAPACITY_LABELS.has(afterWord);
+    const isStorageLabel = STORAGE_CAPACITY_LABELS.has(afterWord);
+    if (isRamLabel || isStorageLabel) {
+      const nextCapIdx = afterIdx + 1;
+      const nextCap =
+        nextCapIdx < words.length && !isGpuVramContext(words, nextCapIdx)
+          ? parseCapacityTokenGb(
+              words[nextCapIdx]!,
+              nextCapIdx + 1 < words.length ? words[nextCapIdx + 1] : undefined
+            )
+          : null;
+      if (nextCap !== null) {
+        const afterNextCapIdx = nextCapIdx + nextCap.consumed;
+        const nextCapHasOwnTrailingLabel =
+          afterNextCapIdx < words.length &&
+          isCapacityLabelWord(words[afterNextCapIdx]!);
+        if (!nextCapHasOwnTrailingLabel) {
+          if (isRamLabel && capGb > nextCap.gb) {
+            return null;
+          }
+          if (isStorageLabel && capGb < nextCap.gb) {
+            return null;
+          }
+        }
+      }
+      consumedLabelIndices.add(afterIdx);
+      return isRamLabel ? 'ram' : 'storage';
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Recognizes CPU sub-family words that happen to share spelling with device
+ * sibling tiers ("Intel Core Ultra 7", "Snapdragon X Plus") so they are matched
+ * as processor model tokens rather than device sibling tiers.
+ */
+function isCpuSubfamilyTierToken(
+  words: readonly string[],
+  idx: number
+): boolean {
+  const w = words[idx];
+  const prev1 = idx >= 1 ? words[idx - 1] : '';
+  const prev2 = idx >= 2 ? words[idx - 2] : '';
+  if (w === 'ultra' && prev1 === 'core') {
+    return true;
+  }
+  if (w === 'plus' && prev1 === 'x' && prev2 === 'snapdragon') {
+    return true;
+  }
+  return false;
+}
+
+function detectChipsetBrowseQuery(
+  coreTerms: readonly string[],
+  tierCounts: ReadonlyMap<string, number>,
+  mtmHyphenGroups: readonly (readonly string[])[]
+): boolean {
+  if (coreTerms.length === 0 || mtmHyphenGroups.length > 0) {
+    return false;
+  }
+  if ((tierCounts.get('se') ?? 0) > 0) {
+    return false;
+  }
+  for (let i = 0; i < coreTerms.length; i += 1) {
+    if (DEVICE_PRODUCT_LINE_WORDS.has(coreTerms[i]!)) {
+      return false;
+    }
+  }
+
+  const firstChipKeywordIdx = coreTerms.findIndex((t) =>
+    CHIPSET_BROWSE_KEYWORDS.has(t)
+  );
+  if (firstChipKeywordIdx !== -1) {
+    // Allow optional manufacturer brand word(s) before the chipset keyword
+    // (e.g. "Xiaomi Snapdragon 8 Elite", "Samsung Exynos 2400", "ASUS Core Ultra 7"),
+    // while keeping "Xiaomi 15 Snapdragon 8 Elite" (`15` before `snapdragon`) as a
+    // specific device model query.
+    for (let i = 0; i < firstChipKeywordIdx; i += 1) {
+      if (!BROAD_FAMILY_OR_BRAND_WORDS.has(coreTerms[i]!)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  // Pure Apple Silicon chip browse ("Apple M4", "M4 16GB 256GB", "Apple M4 Pro").
+  const hasAppleSilicon = coreTerms.some((t) =>
+    APPLE_SILICON_CHIP_WORDS.has(t)
+  );
+  if (
+    hasAppleSilicon &&
+    coreTerms.every(
+      (t) =>
+        APPLE_SILICON_CHIP_WORDS.has(t) || BROAD_FAMILY_OR_BRAND_WORDS.has(t)
+    )
+  ) {
+    return true;
+  }
+
+  return false;
+}
+
 /**
  * Strips leading/trailing Vietnamese and English category/marketing noise
  * phrases ("Dien thoai", "Dong ho thong minh", "May tinh bang", "Tai nghe",
@@ -944,6 +1175,7 @@ export function parseMcpSearchSpecQualifiers(
   let explicitRamGb: number | null = null;
   let explicitStorageGb: number | null = null;
   const unlabeledCapacities: number[] = [];
+  const consumedCapacityLabelIndices = new Set<number>();
 
   const nonSpecModelWords: string[] = [];
   const softTerms: string[] = [];
@@ -1033,25 +1265,16 @@ export function parseMcpSearchSpecQualifiers(
     const capParsed = parseCapacityTokenGb(w, next);
     if (capParsed) {
       if (!isGpuVramContext(words, i)) {
-        const prevWord = prev ?? '';
-        const afterWord =
-          i + capParsed.consumed < words.length
-            ? words[i + capParsed.consumed]!
-            : '';
-        if (
-          prevWord === 'ram' ||
-          prevWord === 'memory' ||
-          afterWord === 'ram'
-        ) {
+        const role = classifyLabeledCapacityRole(
+          words,
+          i,
+          capParsed.consumed,
+          capParsed.gb,
+          consumedCapacityLabelIndices
+        );
+        if (role === 'ram') {
           explicitRamGb = capParsed.gb;
-        } else if (
-          prevWord === 'ssd' ||
-          prevWord === 'rom' ||
-          prevWord === 'storage' ||
-          afterWord === 'ssd' ||
-          afterWord === 'nvme' ||
-          afterWord === 'ufs'
-        ) {
+        } else if (role === 'storage') {
           explicitStorageGb = capParsed.gb;
         } else {
           unlabeledCapacities.push(capParsed.gb);
@@ -1107,8 +1330,9 @@ export function parseMcpSearchSpecQualifiers(
       continue;
     }
 
-    // 8. Variant-family tier words ("pro", "plus", "max", "ultra", "fe", "mini", "air", "se", "anc", "music", ...).
-    if (VARIANT_TIER_WORDS.has(w)) {
+    // 8. Variant-family tier words ("pro", "plus", "max", "ultra", "fe", "mini", "air", "se", "anc", "music", ...),
+    //    excluding CPU sub-family tokens like "Core Ultra" or "Snapdragon X Plus".
+    if (VARIANT_TIER_WORDS.has(w) && !isCpuSubfamilyTierToken(words, i)) {
       tierCounts.set(w, (tierCounts.get(w) ?? 0) + 1);
       i += 1;
       continue;
@@ -1230,11 +1454,19 @@ export function parseMcpSearchSpecQualifiers(
     connectivity = 'gps_only';
   }
 
-  // Determine whether the query identifies a specific model/generation/chip
-  // (as opposed to a broad brand/family browse query like "iPhone" or "MacBook").
+  // Determine whether the query identifies a specific device model/generation
+  // (as opposed to a broad brand/family browse query like "iPhone" / "MacBook"
+  // or a cross-tier chipset browse query like "Snapdragon 8 Elite" / "Apple M4" /
+  // "Intel Core Ultra 7").
+  const isChipsetBrowseQuery = detectChipsetBrowseQuery(
+    coreTerms,
+    tierCounts,
+    mtmHyphenGroups
+  );
   const hasSpecificModelIdentifier =
-    coreTerms.some((term) => !BROAD_FAMILY_OR_BRAND_WORDS.has(term)) ||
-    (tierCounts.get('se') ?? 0) > 0;
+    !isChipsetBrowseQuery &&
+    (coreTerms.some((term) => !BROAD_FAMILY_OR_BRAND_WORDS.has(term)) ||
+      (tierCounts.get('se') ?? 0) > 0);
 
   return {
     rawText,
@@ -1508,7 +1740,19 @@ export function buildSoftSpecRecallQueries(
     pushCandidate(orderedWithoutMtmTail.join(' '));
   }
 
-  // 7. Optional alphanumeric spacing variants for custom readers that do not
+  // 7. Brand + chipset browse fallback (e.g. "Apple M4" -> "m4",
+  //    "Xiaomi Snapdragon 8 Elite" -> "snapdragon 8 elite") when a device line
+  //    noun sits between brand and chip in product titles.
+  if (
+    !parsed.hasSpecificModelIdentifier &&
+    orderedModelAndTiers.length >= 2 &&
+    BROAD_FAMILY_OR_BRAND_WORDS.has(orderedModelAndTiers[0]!) &&
+    !DEVICE_PRODUCT_LINE_WORDS.has(orderedModelAndTiers[0]!)
+  ) {
+    pushCandidate(orderedModelAndTiers.slice(1).join(' '));
+  }
+
+  // 8. Optional alphanumeric spacing variants for custom readers that do not
   //    route through `rate-api.ts` `getMasterProducts`.
   if (options?.includeAlphanumericVariants) {
     const snapshot = [parsed.rawText, ...candidates];
@@ -1562,7 +1806,7 @@ function countTierWordsInText(text: string): Map<string, number> {
       i += 2;
       continue;
     }
-    if (VARIANT_TIER_WORDS.has(w)) {
+    if (VARIANT_TIER_WORDS.has(w) && !isCpuSubfamilyTierToken(words, i)) {
       counts.set(w, (counts.get(w) ?? 0) + 1);
     }
     i += 1;
@@ -1818,6 +2062,7 @@ interface OfferSpecSignals {
   storageGbs: Set<number>;
   mmSizes: Set<string>;
   has5g: boolean;
+  has4gExplicit: boolean;
   has4gOrLte: boolean;
   hasCellular: boolean;
   hasWifi: boolean;
@@ -1844,8 +2089,10 @@ function inspectOfferTitleSignals(
   const ramGbs = new Set<number>();
   const storageGbs = new Set<number>();
   const unlabeledCaps: number[] = [];
+  const consumedLabelIndices = new Set<number>();
   const mmSizes = new Set<string>();
   let has5g = false;
+  let has4gExplicit = false;
   let has4gOrLte = false;
   let hasWifi = false;
   let hasGpsOrBt = false;
@@ -1865,9 +2112,16 @@ function inspectOfferTitleSignals(
     if (!isGpuVramContext(words, i)) {
       const cap = parseCapacityTokenGb(w, next);
       if (cap) {
-        if (prev === 'ram' || next === 'ram') {
+        const role = classifyLabeledCapacityRole(
+          words,
+          i,
+          cap.consumed,
+          cap.gb,
+          consumedLabelIndices
+        );
+        if (role === 'ram') {
           ramGbs.add(cap.gb);
-        } else if (prev === 'ssd' || prev === 'rom' || next === 'ssd') {
+        } else if (role === 'storage') {
           storageGbs.add(cap.gb);
         } else {
           unlabeledCaps.push(cap.gb);
@@ -1891,11 +2145,18 @@ function inspectOfferTitleSignals(
       continue;
     }
     if (w === '4g' || (w === '4' && next === 'g')) {
+      has4gExplicit = true;
       has4gOrLte = true;
       i += w === '4' ? 2 : 1;
       continue;
     }
-    if (w === 'lte' || w === 'cellular' || w === 'esim') {
+    if (w === 'lte') {
+      has4gExplicit = true;
+      has4gOrLte = true;
+      i += 1;
+      continue;
+    }
+    if (w === 'cellular' || w === 'esim') {
       has4gOrLte = true;
       i += 1;
       continue;
@@ -1926,7 +2187,19 @@ function inspectOfferTitleSignals(
   }
   if (unlabeledCaps.length === 1) {
     const single = unlabeledCaps[0]!;
-    if (category === 'smartwatches') {
+    if (
+      ramGbs.size > 0 &&
+      storageGbs.size === 0 &&
+      single > Math.max(...ramGbs)
+    ) {
+      storageGbs.add(single);
+    } else if (
+      storageGbs.size > 0 &&
+      ramGbs.size === 0 &&
+      single < Math.min(...storageGbs)
+    ) {
+      ramGbs.add(single);
+    } else if (category === 'smartwatches') {
       storageGbs.add(single);
     } else if (single >= 64) {
       storageGbs.add(single);
@@ -1942,6 +2215,7 @@ function inspectOfferTitleSignals(
     storageGbs,
     mmSizes,
     has5g,
+    has4gExplicit,
     has4gOrLte,
     hasCellular: has5g || has4gOrLte,
     hasWifi,
@@ -2315,7 +2589,7 @@ export function filterAndRankMcpSearchCandidates(params: {
             if (!profile.hasExplicit5g && !sig.has5g) {
               continue;
             }
-            if ((sig.hasWifi || sig.has4gOrLte) && !sig.has5g) {
+            if ((sig.hasWifi || sig.has4gExplicit) && !sig.has5g) {
               continue;
             }
           } else if (
@@ -2323,7 +2597,7 @@ export function filterAndRankMcpSearchCandidates(params: {
             (profile.category === 'tablets' ||
               profile.category === 'smartwatches')
           ) {
-            if (sig.hasCellular && !sig.hasWifi) {
+            if (sig.hasCellular) {
               continue;
             }
           } else if (parsedQuery.connectivity === '4g_only') {

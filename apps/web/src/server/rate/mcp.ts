@@ -5285,6 +5285,17 @@ async function executeSearchVerifiedCatalog(
   const mmScopePinSuffix = mmFallback
     ? buildMillimeterScopePinSuffix(mmFallback.requiredMmSizes, rawQueryText)
     : null;
+  const parsedSearchQuery =
+    isTechSearch && !mmFallback
+      ? parseMcpSearchSpecQualifiers(rawQueryText, rawArgs.category)
+      : null;
+  const deferSqlMinPrice =
+    mmFallback !== null ||
+    (parsedSearchQuery !== null &&
+      (parsedSearchQuery.ramGb !== null ||
+        parsedSearchQuery.storageGb !== null ||
+        parsedSearchQuery.mmSizes.length > 0 ||
+        parsedSearchQuery.connectivity !== 'neutral'));
 
   const limit = Math.min(rawArgs.limit, MAX_MCP_RESULT_ITEMS);
   const needsVerifiedPriceFilteringOrSorting =
@@ -5304,9 +5315,10 @@ async function executeSearchVerifiedCatalog(
         )
       : candidateLimit;
 
-  // Defer SQL min_price/max_price pre-filtering when millimeter variant scoping
-  // is active so mixed-size parent clusters (e.g. 40mm min_price 4.79M with
-  // 44mm offer 5.49M) are not excluded before variant offer scoping.
+  // Defer SQL min_price pre-filtering when millimeter or spec-variant offer scoping
+  // is active so multi-variant parent clusters (e.g. 40mm min_price 4.79M with
+  // 44mm offer 5.49M, or 8GB min_price 8.49M with 12GB offer 9.49M) are not
+  // excluded before variant offer scoping; verified_min_price_vnd is checked below.
   const queryMasterProducts = (
     searchOverride: string | undefined,
     limitOverride = candidateLimit,
@@ -5317,7 +5329,7 @@ async function executeSearchVerifiedCatalog(
       brands: rawArgs.brand ? [rawArgs.brand] : undefined,
       ...(resolvedItemIds !== undefined ? { itemIds: resolvedItemIds } : {}),
       search: searchOverride,
-      minPrice: mmFallback ? undefined : rawArgs.minPriceVnd,
+      minPrice: deferSqlMinPrice ? undefined : rawArgs.minPriceVnd,
       maxPrice: mmFallback ? undefined : rawArgs.maxPriceVnd,
       sort: rawArgs.sort,
       limit: limitOverride,
@@ -5535,14 +5547,15 @@ async function executeSearchVerifiedCatalog(
     boundedCandidates = verifiedPairs.map((pair) => pair.product);
     preloadedOffersList = verifiedPairs.map((pair) => pair.offers);
     emitScopePinFlags = verifiedPairs.map((pair) => pair.emitScopePin);
-  } else if (isTechSearch) {
-    const parsedSearchQuery = parseMcpSearchSpecQualifiers(
-      rawQueryText,
-      rawArgs.category
-    );
+  } else if (isTechSearch && parsedSearchQuery) {
     const candidatePool: MasterProduct[] = [];
     const seenIds = new Set<string>();
     const seenSlugs = new Set<string>();
+    const candidateKeyOf = (row: MasterProduct): string => {
+      const pid = safeStringOrEmpty(safeGetOwn(row, 'id'));
+      const pslug = safeStringOrEmpty(safeGetOwn(row, 'slug')).toLowerCase();
+      return `${pid}::${pslug}`;
+    };
     const appendCandidates = (
       rows: readonly MasterProduct[],
       requireCoreTechCategory: boolean
@@ -5571,23 +5584,26 @@ async function executeSearchVerifiedCatalog(
 
     appendCandidates(boundedCandidates, false);
 
-    const hasViableCandidate = (): boolean =>
+    const rejectedCandidateKeys = new Set<string>();
+    const hasUnevaluatedViableCandidate = (): boolean =>
       candidatePool.some(
-        (p) => !hasDefinitiveProductLevelConflict(parsedSearchQuery, p)
+        (p) =>
+          !rejectedCandidateKeys.has(candidateKeyOf(p)) &&
+          !hasDefinitiveProductLevelConflict(parsedSearchQuery, p)
       );
 
-    let ranRecall = false;
-    const runRecallLoopOnce = async (stopOnFirstViable: boolean) => {
-      if (ranRecall) return;
-      ranRecall = true;
-      const recallQueries = buildSoftSpecRecallQueries(rawQueryText, {
-        category: rawArgs.category,
-        maxQueries: 4,
-        includeAlphanumericVariants: usesCustomProductsReader,
-      });
-      for (let i = 0; i < recallQueries.length; i += 1) {
+    const recallQueries = buildSoftSpecRecallQueries(rawQueryText, {
+      category: rawArgs.category,
+      maxQueries: 4,
+      includeAlphanumericVariants: usesCustomProductsReader,
+    });
+    let nextRecallIdx = 0;
+    const advanceRecallQueries = async (stopOnFirstViable: boolean) => {
+      while (nextRecallIdx < recallQueries.length) {
+        const queryStr = recallQueries[nextRecallIdx]!;
+        nextRecallIdx += 1;
         const altProducts = await queryMasterProducts(
-          recallQueries[i],
+          queryStr,
           queryFetchLimit
         );
         const altCandidates = denseArrayElements<unknown>(
@@ -5595,40 +5611,58 @@ async function executeSearchVerifiedCatalog(
           queryFetchLimit
         ).filter((p): p is MasterProduct => isPlainRecord(p));
         appendCandidates(altCandidates, rawArgs.category === 'all');
-        if (stopOnFirstViable && hasViableCandidate()) {
+        if (stopOnFirstViable && hasUnevaluatedViableCandidate()) {
           break;
         }
       }
     };
 
-    const rankPoolWithOffers = async () => {
+    const rankNextViableWindow = async () => {
       const preFilteredCandidates = candidatePool
-        .filter((p) => !hasDefinitiveProductLevelConflict(parsedSearchQuery, p))
+        .filter(
+          (p) =>
+            !rejectedCandidateKeys.has(candidateKeyOf(p)) &&
+            !hasDefinitiveProductLevelConflict(parsedSearchQuery, p)
+        )
         .slice(0, queryFetchLimit);
       if (preFilteredCandidates.length === 0) return [];
       const rawLoadedOffers = await loadOffersForCandidates(
         preFilteredCandidates
       );
-      return filterAndRankMcpSearchCandidates({
+      const batchRanked = filterAndRankMcpSearchCandidates({
         query: rawQueryText,
         category: rawArgs.category,
         sort: rawArgs.sort,
         candidates: preFilteredCandidates,
         offersList: rawLoadedOffers,
       }).slice(0, candidateLimit);
+      if (batchRanked.length === 0) {
+        for (let i = 0; i < preFilteredCandidates.length; i += 1) {
+          rejectedCandidateKeys.add(candidateKeyOf(preFilteredCandidates[i]!));
+        }
+      }
+      return batchRanked;
     };
 
-    if (!hasViableCandidate()) {
-      await runRecallLoopOnce(true);
+    if (!hasUnevaluatedViableCandidate()) {
+      await advanceRecallQueries(true);
     }
 
-    let ranked = await rankPoolWithOffers();
-    if (ranked.length === 0 && !ranRecall) {
-      const poolSizeBeforeRecall = candidatePool.length;
-      await runRecallLoopOnce(false);
-      if (candidatePool.length > poolSizeBeforeRecall) {
-        ranked = await rankPoolWithOffers();
+    let ranked = await rankNextViableWindow();
+    let extraRounds = 0;
+    while (
+      ranked.length === 0 &&
+      extraRounds < 2 &&
+      (hasUnevaluatedViableCandidate() || nextRecallIdx < recallQueries.length)
+    ) {
+      extraRounds += 1;
+      if (!hasUnevaluatedViableCandidate()) {
+        await advanceRecallQueries(false);
       }
+      if (!hasUnevaluatedViableCandidate()) {
+        break;
+      }
+      ranked = await rankNextViableWindow();
     }
     boundedCandidates = ranked.map((r) => r.product);
     preloadedOffersList = ranked.map((r) => r.offers);

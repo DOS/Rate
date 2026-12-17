@@ -784,6 +784,8 @@ describe('MCP soft spec-token search recall and variant conflict-guard scoring (
         brand: 'Xiaomi',
         category_id: 'cat-smartphones',
         storage_gb: 256,
+        min_price: 8_490_000,
+        max_price: 10_490_000,
       } as never),
       makeMasterProduct({
         id: 'cat-mba-m4',
@@ -995,17 +997,33 @@ describe('MCP soft spec-token search recall and variant conflict-guard scoring (
       ],
     ]);
 
-    // Simulate contiguous Postgres `ILIKE '%<search>%'` over `name` and `slug`
+    // Simulate contiguous Postgres `ILIKE '%<search>%'` + SQL `min_price` / `max_price`
     const readers: Partial<McpDataReaders> = {
       getCachedMasterProducts: async (params) => {
         const catFilter = params?.categorySlug ?? 'all';
         const searchLower = (params?.search ?? '').trim().toLowerCase();
         const lim = params?.limit ?? 10;
+        const sqlMinPrice = params?.minPrice;
+        const sqlMaxPrice = params?.maxPrice;
         return catalog
           .filter((p) => {
             if (
               catFilter !== 'all' &&
               getMasterProductCategorySlug(p) !== catFilter
+            ) {
+              return false;
+            }
+            if (
+              typeof sqlMinPrice === 'number' &&
+              typeof p.min_price === 'number' &&
+              p.min_price < sqlMinPrice
+            ) {
+              return false;
+            }
+            if (
+              typeof sqlMaxPrice === 'number' &&
+              typeof p.min_price === 'number' &&
+              p.min_price > sqlMaxPrice
             ) {
               return false;
             }
@@ -1180,6 +1198,357 @@ describe('MCP soft spec-token search recall and variant conflict-guard scoring (
       limit: 5,
     });
     assert.deepEqual(sony256AllItems, []);
+
+    // Multi-RAM parent with stored SQL min_price=8.49M (from 8GB offer) must still
+    // survive minPriceVnd=9.5M when 12GB is queried (verified_min_price_vnd=10.49M),
+    // and be rejected when minPriceVnd=11.0M exceeds the scoped 12GB floor.
+    const rn15MinPricePass = await callSearch({
+      query: 'Xiaomi Redmi Note 15 Pro 5G 12GB 256GB',
+      category: 'smartphones',
+      minPriceVnd: 9_500_000,
+      limit: 5,
+    });
+    assert.deepEqual(
+      rn15MinPricePass.map((i) => i.slug),
+      ['xiaomi-redmi-note-15-pro-5g-256gb']
+    );
+    assert.equal(rn15MinPricePass[0]!.verified_min_price_vnd, 10_490_000);
+
+    const rn15MinPriceReject = await callSearch({
+      query: 'Xiaomi Redmi Note 15 Pro 5G 12GB 256GB',
+      category: 'smartphones',
+      minPriceVnd: 11_000_000,
+      limit: 5,
+    });
+    assert.deepEqual(rn15MinPriceReject, []);
+
+    // Apple M4 chipset browse query recalls MacBook Air M4 across device tiers
+    const appleM4BrowseItems = await callSearch({
+      query: 'Apple M4',
+      category: 'laptops',
+      limit: 5,
+    });
+    assert.deepEqual(
+      appleM4BrowseItems.map((i) => i.slug),
+      ['apple-macbook-air-m4-13-inch-256gb']
+    );
+  });
+
+  test('regression coverage: trailing RAM/ROM labels, cross-tier chipset searches, Wi-Fi + Cellular exclusion, second-pass recall window, and surrogate-pair truncation', async () => {
+    // 1. Trailing & mixed RAM/ROM capacity labels never bleed RAM onto following ROM capacity
+    for (const q of [
+      'iPhone 16 8GB RAM 256GB ROM',
+      'iPhone 16 8GB RAM 256GB',
+      'iPhone 16 8GB ROM 256GB',
+      'iPhone 16 bộ nhớ 256GB RAM 8GB',
+      'iPhone 16 8 GB RAM 256 GB ROM',
+    ]) {
+      const parsed = parseMcpSearchSpecQualifiers(q, 'smartphones');
+      assert.equal(parsed.ramGb, 8, `Expected ramGb=8 for "${q}"`);
+      assert.equal(parsed.storageGb, 256, `Expected storageGb=256 for "${q}"`);
+    }
+
+    const rn15Parent = makeMasterProduct({
+      id: 'rn15-ram-rom',
+      slug: 'xiaomi-redmi-note-15-pro-5g-256gb',
+      name: 'Xiaomi Redmi Note 15 Pro 5G 256GB',
+      brand: 'Xiaomi',
+      category_id: 'cat-smartphones',
+      storage_gb: 256,
+    } as never);
+    const ramRomScoped = filterAndRankMcpSearchCandidates({
+      query: 'Xiaomi Redmi Note 15 Pro 5G 12GB RAM 256GB ROM',
+      category: 'smartphones',
+      candidates: [rn15Parent],
+      offersList: [
+        [
+          makeActiveOffer({
+            id: 'off-8gb-ram-256gb-rom',
+            masterId: rn15Parent.id,
+            title: 'Xiaomi Redmi Note 15 Pro 5G 8GB RAM 256GB ROM',
+            priceCurrent: 8_490_000,
+          }),
+          makeActiveOffer({
+            id: 'off-12gb-ram-256gb-rom',
+            masterId: rn15Parent.id,
+            title: 'Xiaomi Redmi Note 15 Pro 5G 12GB RAM 256GB ROM',
+            priceCurrent: 9_990_000,
+          }),
+        ],
+      ],
+    });
+    assert.equal(ramRomScoped.length, 1);
+    assert.deepEqual(
+      ramRomScoped[0]!.offers.map((o) => o.id),
+      ['off-12gb-ram-256gb-rom']
+    );
+
+    // 2. Cross-tier chipset searches ("Snapdragon 8 Elite", "Intel Core Ultra 7", "Apple M4")
+    //    preserve Ultra/Slim/Pro/Air devices while device queries still block sibling tiers.
+    const s25Ultra = makeMasterProduct({
+      id: 's25-ultra',
+      slug: 'samsung-galaxy-s25-ultra-256gb',
+      name: 'Samsung Galaxy S25 Ultra 256GB',
+      brand: 'Samsung',
+      category_id: 'cat-smartphones',
+      storage_gb: 256,
+      key_specs: { chip: 'Snapdragon 8 Elite for Galaxy' },
+    } as never);
+    const xiaomi15Base = makeMasterProduct({
+      id: 'xiaomi-15',
+      slug: 'xiaomi-15-256gb',
+      name: 'Xiaomi 15 256GB',
+      brand: 'Xiaomi',
+      category_id: 'cat-smartphones',
+      storage_gb: 256,
+      key_specs: { chip: 'Snapdragon 8 Elite' },
+    } as never);
+
+    const snapdragonRanked = filterAndRankMcpSearchCandidates({
+      query: 'Snapdragon 8 Elite',
+      category: 'smartphones',
+      candidates: [s25Ultra, xiaomi15Base],
+      offersList: [[], []],
+    });
+    assert.equal(snapdragonRanked.length, 2);
+    assert.ok(
+      snapdragonRanked.some(
+        (r) => r.product.slug === 'samsung-galaxy-s25-ultra-256gb'
+      ),
+      'Snapdragon 8 Elite query must preserve Samsung Galaxy S25 Ultra'
+    );
+
+    // Device query "Samsung S25 256GB" still strictly rejects S25 Ultra
+    assert.equal(
+      filterAndRankMcpSearchCandidates({
+        query: 'Samsung S25 256GB',
+        category: 'smartphones',
+        candidates: [s25Ultra],
+        offersList: [[]],
+      }).length,
+      0
+    );
+
+    const vivobookCoreUltra = makeMasterProduct({
+      id: 'vivobook-cu7',
+      slug: 'asus-vivobook-s14-oled-core-ultra-7-512gb',
+      name: 'ASUS Vivobook S14 OLED Intel Core Ultra 7 155H 512GB',
+      brand: 'ASUS',
+      category_id: 'cat-laptops',
+      ram_gb: 16,
+      storage_gb: 512,
+      key_specs: { chip: 'Intel Core Ultra 7 155H' },
+    } as never);
+    const yogaSlimCoreUltra = makeMasterProduct({
+      id: 'yoga-slim-7i',
+      slug: 'lenovo-yoga-slim-7i-512gb',
+      name: 'Lenovo Yoga Slim 7i 14IMH9 512GB',
+      brand: 'Lenovo',
+      category_id: 'cat-laptops',
+      ram_gb: 16,
+      storage_gb: 512,
+      key_specs: { chip: 'Intel Core Ultra 7 155H' },
+    } as never);
+
+    const coreUltraBrowse = filterAndRankMcpSearchCandidates({
+      query: 'Intel Core Ultra 7',
+      category: 'laptops',
+      candidates: [vivobookCoreUltra, yogaSlimCoreUltra],
+      offersList: [[], []],
+    });
+    assert.equal(
+      coreUltraBrowse.length,
+      2,
+      'Intel Core Ultra 7 query must match both Vivobook S14 and Yoga Slim 7i'
+    );
+
+    // And querying "ASUS Vivobook S14 16GB 512GB" must not reject Vivobook whose title contains "Core Ultra 7"
+    const vivobookDirect = filterAndRankMcpSearchCandidates({
+      query: 'ASUS Vivobook S14 16GB 512GB',
+      category: 'laptops',
+      candidates: [vivobookCoreUltra],
+      offersList: [[]],
+    });
+    assert.deepEqual(
+      vivobookDirect.map((r) => r.product.slug),
+      ['asus-vivobook-s14-oled-core-ultra-7-512gb']
+    );
+
+    // 3. Connectivity-neutral tablet master excludes "Wi-Fi + Cellular" offers on wifi_only queries
+    const ipadA16NeutralMaster = makeMasterProduct({
+      id: 'ipad-a16-neutral',
+      slug: 'apple-ipad-a16-128gb',
+      name: 'Apple iPad A16 128GB',
+      brand: 'Apple',
+      category_id: 'cat-tablets',
+      storage_gb: 128,
+    } as never);
+    const wifiScopedIpad = filterAndRankMcpSearchCandidates({
+      query: 'iPad A16 WiFi 128GB',
+      category: 'tablets',
+      candidates: [ipadA16NeutralMaster],
+      offersList: [
+        [
+          makeActiveOffer({
+            id: 'ipad-wifi-only',
+            masterId: ipadA16NeutralMaster.id,
+            title: 'Apple iPad A16 Wi-Fi 128GB',
+            priceCurrent: 8_790_000,
+          }),
+          makeActiveOffer({
+            id: 'ipad-wifi-cellular',
+            masterId: ipadA16NeutralMaster.id,
+            title: 'Apple iPad A16 Wi-Fi + Cellular 128GB',
+            priceCurrent: 12_490_000,
+          }),
+        ],
+      ],
+    });
+    assert.equal(wifiScopedIpad.length, 1);
+    assert.deepEqual(
+      wifiScopedIpad[0]!.offers.map((o) => o.id),
+      ['ipad-wifi-only'],
+      'Wi-Fi + Cellular offer must be excluded on Wi-Fi-only tablet query'
+    );
+
+    // If Wi-Fi + Cellular is the ONLY active offer on a neutral master, reject it on Wi-Fi-only query
+    assert.equal(
+      filterAndRankMcpSearchCandidates({
+        query: 'iPad A16 WiFi 128GB',
+        category: 'tablets',
+        candidates: [ipadA16NeutralMaster],
+        offersList: [
+          [
+            makeActiveOffer({
+              id: 'ipad-wifi-cellular-only',
+              masterId: ipadA16NeutralMaster.id,
+              title: 'Apple iPad A16 Wi-Fi + Cellular 128GB',
+              priceCurrent: 12_490_000,
+            }),
+          ],
+        ],
+      }).length,
+      0
+    );
+
+    // 4. Second-pass recall advances past an entire queryFetchLimit window of offer-rejected hits at limit=1
+    const staleRawHits = Array.from({ length: 10 }, (_, idx) =>
+      makeMasterProduct({
+        id: `raw-hit-8gb-only-${idx}`,
+        slug: `xiaomi-redmi-note-14-6gb-128gb-legacy-${idx}`,
+        name: `Xiaomi Redmi Note 14 6GB 128GB Legacy ${idx}`,
+        brand: 'Xiaomi',
+        category_id: 'cat-smartphones',
+        storage_gb: 128,
+      } as never)
+    );
+    const true6gbCluster = makeMasterProduct({
+      id: 'recalled-6gb-cluster',
+      slug: 'xiaomi-redmi-note-14-128gb',
+      name: 'Xiaomi Redmi Note 14 128GB',
+      brand: 'Xiaomi',
+      category_id: 'cat-smartphones',
+      storage_gb: 128,
+    } as never);
+    const secondPassReaders: Partial<McpDataReaders> = {
+      getCachedMasterProducts: async (params) => {
+        const s = (params?.search ?? '').toLowerCase();
+        if (s.includes('6gb')) return staleRawHits;
+        if (s.includes('xiaomi redmi note 14')) {
+          return [...staleRawHits, true6gbCluster];
+        }
+        return [];
+      },
+      getCachedMasterProductOffers: async (id) => {
+        if (id.startsWith('raw-hit-8gb-only-')) {
+          return [
+            makeActiveOffer({
+              id: `wrong-8gb-offer-${id}`,
+              masterId: id,
+              title: 'Xiaomi Redmi Note 14 8GB 128GB',
+              priceCurrent: 5_190_000,
+            }),
+          ];
+        }
+        return [
+          makeActiveOffer({
+            id: 'right-6gb-offer',
+            masterId: id,
+            title: 'Xiaomi Redmi Note 14 6GB 128GB',
+            priceCurrent: 4_490_000,
+          }),
+        ];
+      },
+    };
+    const resSecondPass = await handleMcpHttpPost(
+      makeMcpPostRequest({
+        jsonrpc: '2.0',
+        id: 'second-pass-test',
+        method: 'tools/call',
+        params: {
+          name: 'search_verified_catalog',
+          arguments: {
+            query: 'Xiaomi Redmi Note 14 6GB 128GB',
+            category: 'smartphones',
+            limit: 1,
+          },
+        },
+      }),
+      {
+        readers: secondPassReaders as McpDataReaders,
+        rateLimiter: new BoundedSlidingWindowRateLimiter({
+          maxRequests: 50,
+          windowMs: 60_000,
+        }),
+        auditUrlRateLimiter: new BoundedSlidingWindowRateLimiter({
+          maxRequests: 50,
+          windowMs: 60_000,
+        }),
+      }
+    );
+    const secondPassJson = (await resSecondPass.json()) as {
+      result: {
+        structuredContent: {
+          items: Array<{ slug: string; verified_min_price_vnd: number | null }>;
+        };
+      };
+    };
+    assert.deepEqual(
+      secondPassJson.result.structuredContent.items.map((i) => i.slug),
+      ['xiaomi-redmi-note-14-128gb']
+    );
+    assert.equal(
+      secondPassJson.result.structuredContent.items[0]!.verified_min_price_vnd,
+      4_490_000
+    );
+
+    // 5. Surrogate-pair safe truncation when astral emoji straddles maxLen boundary
+    const boundaryEmojiTitle = `Apple iPhone 16 128GB ${'x'.repeat(1001)}\uD83D\uDE80`;
+    assert.equal(boundaryEmojiTitle.length, 1025);
+    const emojiProduct = makeMasterProduct({
+      id: 'emoji-ip16',
+      slug: 'apple-iphone-16-128gb',
+      name: boundaryEmojiTitle,
+      brand: 'Apple',
+      category_id: 'cat-smartphones',
+      storage_gb: 128,
+    } as never);
+    const emojiRanked = filterAndRankMcpSearchCandidates({
+      query: `iPhone 16 128GB ${' '.repeat(239)}\uD83D\uDE80`,
+      category: 'smartphones',
+      candidates: [emojiProduct],
+      offersList: [
+        [
+          makeActiveOffer({
+            id: 'emoji-off',
+            masterId: 'emoji-ip16',
+            title: boundaryEmojiTitle,
+            priceCurrent: 18_990_000,
+          }),
+        ],
+      ],
+    });
+    assert.equal(emojiRanked.length, 1);
   });
 
   test('linear O(n) runtime on long inputs and isolation against hostile/revoked objects', () => {
