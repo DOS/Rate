@@ -807,9 +807,12 @@ export type SamsungTabS10FeVariant = 'wifi' | '5g';
  * (DOS/Rate-Services#1782).
  */
 export function resolveSamsungTabS10FeVariant(title: string): SamsungTabS10FeVariant | null {
-  const own = ownProductPart(title).normalize('NFC');
+  // Normalize glued `FE+` before `ownProductPart` so `GIFT_CUT`'s ` ?\+ ` never truncates
+  // `Tab S10 FE+ <rest>` into `Tab S10 FE` (keeping spaced `FE + <gift>` bundles intact).
+  const normalized = title.normalize('NFC').replace(/(galaxy\s*tab\s*s10\s*fe)\+/giu, '$1 Plus');
+  const own = ownProductPart(normalized);
   if (!SAMSUNG_TAB_S10_FE_OWN_RE.test(own)) return null;
-  if (hasOwnProduct5gToken(title) || SAMSUNG_TAB_S10_FE_5G_SKU_RE.test(own)) {
+  if (hasOwnProduct5gToken(normalized) || SAMSUNG_TAB_S10_FE_5G_SKU_RE.test(own)) {
     return '5g';
   }
   return 'wifi';
@@ -818,6 +821,8 @@ export function resolveSamsungTabS10FeVariant(title: string): SamsungTabS10FeVar
 const REDMI_PAD_2_OWN_RE =
   /redmi\s*pad\s*2(?![\p{L}\d.])(?!\s*(?:pro|se)(?![\p{L}\d]))/iu;
 const REDMI_PAD_2_COMPACT_97_RE = /(?<![\p{L}\d])9[.,]7(?![\d])/u;
+const REDMI_PAD_2_SPACED_RAM_ROM_PLUS_RE =
+  /(?<![\p{L}\d])([46]\s*(?:gb?)?)\s*\+\s*(\d{2,4}(?:\s*gb?)?)(?![\p{L}\d])/giu;
 const STANDALONE_SIM_4G_BRACKET_RE =
   /[([【]\s*(?:(?:thẻ|the)\s+)?(?:e-?sim|sim)(?:\s+(?:4g|5g|data|viettel|vina(?:phone)?|mobi(?:fone)?)){1,3}\s*[)\]】]/giu;
 const REDMI_PAD_2_RAM_4G_RE =
@@ -836,7 +841,12 @@ export type RedmiPad2Variant = '4g' | 'wifi-6gb' | 'base';
  * fuzzy-match conflict detection (DOS/Rate-Services#1782).
  */
 export function resolveRedmiPad2Variant(title: string): RedmiPad2Variant | null {
-  const own = ownProductPart(title).normalize('NFC');
+  // Normalize spaced RAM + ROM pairs (`4G + 128GB`, `6 + 128GB`) before `ownProductPart` so
+  // `GIFT_CUT`'s ` ?\+ ` never splits the memory shorthand into a trailing `4G` or bare `6`.
+  const normalized = title
+    .normalize('NFC')
+    .replace(REDMI_PAD_2_SPACED_RAM_ROM_PLUS_RE, '$1/$2');
+  const own = ownProductPart(normalized);
   if (!REDMI_PAD_2_OWN_RE.test(own) || REDMI_PAD_2_COMPACT_97_RE.test(own)) return null;
   const base = stripLeadingPromoSimPrefix(own)
     .replace(PROMO_SIM_BRACKET_RE, bracket => (isPromoSimBracket(bracket) ? ' ' : bracket))

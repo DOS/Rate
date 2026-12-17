@@ -21,6 +21,7 @@ import {
   ProductNormalizer,
   detectCategorySlug,
   resolveRedmiPad2Variant,
+  resolveSamsungTabS10FeVariant,
 } from '../product-normalizer.js';
 import {
   SOURCED_SEED_SETS,
@@ -248,21 +249,39 @@ test('Part A: Samsung Galaxy Tab S10 FE 5G keys apart from Wi-Fi while gift SIM 
     key('Samsung Galaxy Tab S10 FE 5G 12GB/256GB'),
     'samsung:galaxy-tab-s10-fe-5g:256gb'
   );
-  // Wi-Fi model (including a gifted 5G SIM) stays on the Wi-Fi master.
+  // Wi-Fi model (including a gifted 5G SIM or spaced `+ <gift>` bundle) stays on the Wi-Fi master.
   for (const title of [
     'Samsung Galaxy Tab S10 FE Wifi 8GB/128GB',
     'Samsung Galaxy Tab S10 FE Wifi 128GB - Tặng Sim 5G',
+    'Samsung Galaxy Tab S10 FE + S Pen 128GB',
     'Máy tính bảng Samsung Galaxy Tab S10 FE 128GB',
   ]) {
+    assert.equal(resolveSamsungTabS10FeVariant(title), 'wifi', title);
     assert.equal(key(title), 'samsung:galaxy-tab-s10-fe:128gb', title);
   }
-  // Tab S10 FE+ / Plus stays on its own Plus item key.
+  // Tab S10 FE+ / Plus stays out of resolveSamsungTabS10FeVariant and on its own Plus item key
+  // (including leading-5G titles, never miskeyed as Tab S10 FE 5G or triggering false conflicts).
   for (const title of [
     'Samsung Galaxy Tab S10 FE+ 5G 8GB/128GB',
+    'Samsung Galaxy Tab S10 FE+ Wifi 128GB',
     'Samsung Galaxy Tab S10 FE Plus 5G 8GB/128GB',
   ]) {
+    assert.equal(resolveSamsungTabS10FeVariant(title), null, title);
     assert.equal(splitModelKey(key(title))?.itemKey, 'samsung:galaxy-tab-s10-fe-plus', title);
   }
+  const leading5gFePlus = 'Máy tính bảng 5G Samsung Galaxy Tab S10 FE+ 8GB/128GB';
+  assert.equal(resolveSamsungTabS10FeVariant(leading5gFePlus), null, leading5gFePlus);
+  assert.notEqual(key(leading5gFePlus), 'samsung:galaxy-tab-s10-fe-5g:128gb', leading5gFePlus);
+  assert.notEqual(
+    splitModelKey(key(leading5gFePlus))?.itemKey,
+    'samsung:galaxy-tab-s10-fe-5g',
+    leading5gFePlus
+  );
+  assert.notEqual(
+    splitModelKey(key(leading5gFePlus))?.itemKey,
+    'samsung:galaxy-tab-s10-fe',
+    leading5gFePlus
+  );
   // A phone bundled with a gifted Tab S10 FE keeps the phone's own key and category.
   assert.equal(
     key('Samsung Galaxy S25 5G 256GB + Galaxy Tab S10 FE'),
@@ -286,6 +305,8 @@ test('Part A: Xiaomi Redmi Pad 2 splits 4G, WiFi 6GB, and base while excluding P
     'Máy tính bảng Xiaomi Redmi Pad 2 Wi-Fi 6GB/128GB',
     'Xiaomi Redmi Pad 2 WiFi 6/128GB',
     'Xiaomi Redmi Pad 2 Wi-Fi 6+128GB',
+    'Xiaomi Redmi Pad 2 Wi-Fi 6 + 128GB',
+    'Xiaomi Redmi Pad 2 Wi-Fi 6GB + 128GB',
     'Xiaomi Redmi Pad 2 WiFi 6GB/128GB - Tặng Sim 4G',
     'Xiaomi Redmi Pad 2 WiFi 6GB/128GB (Ưu đãi Sim 4G)',
     'Xiaomi Redmi Pad 2 WiFi 6GB/128GB [SIM 4G]',
@@ -299,6 +320,7 @@ test('Part A: Xiaomi Redmi Pad 2 splits 4G, WiFi 6GB, and base while excluding P
     'Xiaomi Redmi Pad 2 Wi-Fi 4GB 128GB',
     'Xiaomi Redmi Pad 2 WiFi 4G/128GB',
     'Xiaomi Redmi Pad 2 WiFi 4G+128GB',
+    'Xiaomi Redmi Pad 2 Wi-Fi 4G + 128GB',
     'Redmi Pad 2 (4G/128G)',
     'Redmi Pad 2 4G-128GB',
     'Redmi Pad 2 RAM 4G ROM 128GB',
@@ -309,6 +331,8 @@ test('Part A: Xiaomi Redmi Pad 2 splits 4G, WiFi 6GB, and base while excluding P
   ]) {
     assert.equal(key(title), 'xiaomi:redmi-pad-2:128gb', title);
   }
+  assert.equal(resolveRedmiPad2Variant('Xiaomi Redmi Pad 2 Wi-Fi 4G + 128GB'), 'base');
+  assert.equal(resolveRedmiPad2Variant('Xiaomi Redmi Pad 2 Wi-Fi 6 + 128GB'), 'wifi-6gb');
   assert.equal(splitModelKey(key('Redmi Pad 2 RAM 4G 128GB'))?.itemKey, 'xiaomi:redmi-pad-2');
   assert.equal(splitModelKey(key('Redmi Pad 2 4G RAM 128GB'))?.itemKey, 'xiaomi:redmi-pad-2');
   assert.equal(key('Xiaomi Redmi Pad 2 8GB/256GB'), 'xiaomi:redmi-pad-2:256gb');
