@@ -818,6 +818,7 @@ async function run() {
       });
       assert.equal(res.status, 400, `og should reject ${q} with 400`);
       assert.equal(res.headers.get('cache-control'), 'no-store');
+      assert.equal(res.headers.get('x-robots-tag'), 'noindex, nofollow');
     }
 
     // Revoked Proxy passed as resolvers falls back cleanly (no uncaught TypeError)
