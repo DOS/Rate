@@ -22,6 +22,7 @@
     <a href="https://api.rate.vn/v1/openapi.json">REST API</a> ·
     <a href="https://mcp.rate.vn">MCP Server</a> ·
     <a href="./Docs/Resources/ROADMAP.md">Roadmap</a> ·
+    <a href="./Docs/Resources/CHANGELOG.md">Changelog</a> ·
     <a href="./Docs/Resources/design-system/README.md">Design System</a> ·
     <a href="./SECURITY.md">Security</a>
   </p>
@@ -82,13 +83,14 @@
 
 ## Why Rate.vn
 
-Shoppers in Vietnam face fragmented specs, inflated strikethrough discounts, and astroturfed reviews across dozens of marketplaces and retail chains. Rate.vn brings transparent consumer intelligence into a public Open-Core monorepo.
+Shoppers in Vietnam face fragmented specs, inflated strikethrough discounts, and astroturfed reviews across dozens of marketplaces and retail chains. Rate.vn brings transparent consumer intelligence into a public Open-Core monorepo (live in Production on `main` `25378184`, December 17, 2026).
 
-- **5-Star Buyer-First Truth Cards:** Every rating across products, services, and places is always rendered on a unified 5-star scale (`★`), with verified Buyer ratings always shown before Expert ratings.
-- **AI Review Anti-Seeding Filter:** Separates genuine buyer reviews from coin-farming, spam, and promotional astroturfing with transparent source-quality breakdowns, confidence meters, and AI pros/cons synthesis.
-- **Anti-Scam Price History & Fake Discount Detector:** Tracks historical prices across 22+ official retailers and marketplaces to expose inflated list prices and bait-price traps before checkout.
-- **38 Standardized Categories & 3 Locales:** Covers Products (smartphones, laptops, appliances, cameras, monitors, and more), Services (bank savings, credit cards, telecom, VPS hosting), and Places (restaurants, cafes, clinics, hotels, real estate) in `vi`, `en`, and `cs`.
-- **AI-Native by Default:** Live Model Context Protocol server (`https://mcp.rate.vn`), OpenAPI 3.1 REST API (`https://api.rate.vn`), Browser Extension MV3, and the DOS Claw Push Right-Sidebar Shopping Assistant.
+- **Strict 5-Star Rating Standard:** Every user-facing rating across products, services, and places is always rendered on a unified 5-star scale (`★`), with verified Buyer ratings shown before Expert ratings, formula-computed automated benchmarks separated from editorial reviews (`/methodology#automated-benchmark`), and automated CI guards (`rating-stars-guard.test.ts`, `e2e/rating-stars-only.spec.ts`).
+- **AI Review Anti-Seeding Filter:** Separates genuine buyer reviews from coin-farming, spam, and promotional astroturfing via the 6-axis Review Trust Model v2, Bayesian shrinkage, transparent source-quality breakdowns, and AI pros/cons synthesis.
+- **Deal Radar & Shopping Intent Watch (`/deals`, `/watchlist`):** Tracks historical prices across 22 Vietnamese official retailers and marketplaces to expose below-median bargains and inflated strikethrough traps, paired with natural-language Shopping Intent Watch (Phase 1 0-token deterministic matching + Phase 2 background batch checks, new-deal diff alerts, and 1-click watchlist promotion).
+- **100% Sourced Electronics Catalog & 38 Categories:** Covers 38 canonical categories across 4 entity types (`product`, `service`, `place`, `organization`) in `vi`, `en`, and `cs`, backed by provenance-verified electronics seeds (`seed_not_sourced` electronics = `0`).
+- **Ask Rate AI & AI-Native Protocols:** Built-in DOS Claw push right-sidebar shopping assistant (`Cmd+J` / `Ctrl+J`) with durable PostgreSQL daily/global quotas, partitioned guest sub-caps, and 1-tap Watch/Compare citation actions, alongside the live Streamable HTTP MCP Server (`https://mcp.rate.vn`, `v1.1.0`, 18 read-only tools + 7 dynamic Markdown resource templates), OpenAPI 3.1 REST API (`https://api.rate.vn`), and Chrome Browser Extension MV3.
+- **Modern Web UI/UX (Waves A-D):** Site-wide enforced Content-Security-Policy, zero Bootstrap or `react-icons`, `Cmd+K` Top-Layer `<dialog>` search palette, React 19.3 `<ViewTransition>` morphing, `useOptimistic` watch/compare toggles, sticky PDP jump bar & mobile quick dock, native Top-Layer Popover `InfoTip`, native `<dialog>` filter sheets on category and `/deals` pages, and an elevated sticky compare header on `/compare` and `/compare/[versus]`.
 
 ---
 
@@ -104,8 +106,8 @@ Shoppers in Vietnam face fragmented specs, inflated strikethrough discounts, and
       />
       <p align="center">
         <strong>Product Truth Card</strong><br />
-        5-star Buyer-first and Expert ratings, storage/color variants, all-time
-        low tracker, and cheapest verified sellers.
+        5-star Buyer-first and Expert ratings, storage/color variants, sticky
+        jump bar &amp; mobile quick dock, and cheapest verified sellers.
       </p>
     </td>
     <td width="50%" valign="top">
@@ -116,8 +118,8 @@ Shoppers in Vietnam face fragmented specs, inflated strikethrough discounts, and
       />
       <p align="center">
         <strong>AI Review Authenticity</strong><br />
-        Genuine vs coin-spam and fake review breakdown, confidence meter, AI
-        summary, and weighted buyer reviews.
+        6-axis Review Trust Model v2 separating genuine buyer feedback from
+        coin-spam and astroturfing with confidence meters and AI summaries.
       </p>
     </td>
   </tr>
@@ -129,9 +131,9 @@ Shoppers in Vietnam face fragmented specs, inflated strikethrough discounts, and
         width="100%"
       />
       <p align="center">
-        <strong>Verified Deal Discovery</strong><br />
-        Below-median real bargains and inflated list-price alerts compared
-        across 22+ official stores and marketplaces.
+        <strong>Deal Radar &amp; Filter Sheet</strong><br />
+        Below-median real bargains and inflated list-price alerts across 22
+        official Vietnamese stores, paired with native modal filter sheets.
       </p>
     </td>
     <td width="50%" valign="top">
@@ -141,9 +143,10 @@ Shoppers in Vietnam face fragmented specs, inflated strikethrough discounts, and
         width="100%"
       />
       <p align="center">
-        <strong>Ask Rate AI (DOS Claw Push Sidebar)</strong><br />
-        Context-aware shopping assistant grounded in live 5-star buyer and
-        expert ratings, historical floor prices, and anti-seeding signals.
+        <strong>Ask Rate AI (DOS Claw Push Sidebar, <code>Cmd+J</code>)</strong><br />
+        Context-aware shopping assistant grounded in live 5-star ratings,
+        historical floor prices, anti-seeding signals, and 1-tap Watch/Compare
+        citation actions.
       </p>
     </td>
   </tr>
@@ -155,7 +158,7 @@ Shoppers in Vietnam face fragmented specs, inflated strikethrough discounts, and
 
 ### Connect via MCP (`https://mcp.rate.vn`)
 
-Rate.vn exposes a live **Streamable HTTP** Model Context Protocol server at `https://mcp.rate.vn` (alias: `https://rate.vn/mcp`). No API key is required for the public read-only tier.
+Rate.vn exposes a live **Streamable HTTP** Model Context Protocol server (`v1.1.0`) at `https://mcp.rate.vn` (alias: `https://rate.vn/mcp`) with **18 read-only tools** and **7 dynamic Markdown resource templates**. No API key is required for the public read-only tier.
 
 **Cursor / `.mcp.json` (native Streamable HTTP):**
 
@@ -238,17 +241,40 @@ curl -s "https://api.rate.vn/v1/deals?category=smartphones&limit=5"
 
 ### Live Endpoints & Discovery Manifests
 
-| Surface             | Live URL                                                                                     | Notes                                                                                              |
-| :------------------ | :------------------------------------------------------------------------------------------- | :------------------------------------------------------------------------------------------------- |
-| **Web Application** | [`https://rate.vn`](https://rate.vn)                                                         | Public catalog, truth cards, comparisons, and DOS Claw Assistant (`vi`, `en`, `cs`)                |
-| **REST API v1**     | [`https://api.rate.vn`](https://api.rate.vn)                                                 | OpenAPI 3.1 schema at [`https://api.rate.vn/v1/openapi.json`](https://api.rate.vn/v1/openapi.json) |
-| **MCP Server**      | [`https://mcp.rate.vn`](https://mcp.rate.vn)                                                 | Streamable HTTP, 18 read-only tools (alias: `https://rate.vn/mcp`)                                 |
-| **MCP Discovery**   | [`https://rate.vn/.well-known/mcp.json`](https://rate.vn/.well-known/mcp.json)               | Machine-readable MCP server descriptor and transport metadata                                      |
-| **Agent Card**      | [`https://rate.vn/.well-known/agent-card.json`](https://rate.vn/.well-known/agent-card.json) | Agent discovery card for autonomous shopping workflows                                             |
+| Surface             | Live URL                                                                                     | Notes                                                                                                    |
+| :------------------ | :------------------------------------------------------------------------------------------- | :------------------------------------------------------------------------------------------------------- |
+| **Web Application** | [`https://rate.vn`](https://rate.vn)                                                         | Public catalog, truth cards, Shopping Intent Watch, comparisons, and DOS Claw Assistant (`vi`, `en`, `cs`) |
+| **REST API v1**     | [`https://api.rate.vn`](https://api.rate.vn)                                                 | OpenAPI 3.1 schema at [`https://api.rate.vn/v1/openapi.json`](https://api.rate.vn/v1/openapi.json)       |
+| **MCP Server**      | [`https://mcp.rate.vn`](https://mcp.rate.vn)                                                 | Streamable HTTP `v1.1.0`, 18 read-only tools + 7 resource templates (alias: `https://rate.vn/mcp`)       |
+| **MCP Discovery**   | [`https://rate.vn/.well-known/mcp.json`](https://rate.vn/.well-known/mcp.json)               | Machine-readable MCP server descriptor and transport metadata                                            |
+| **Agent Card**      | [`https://rate.vn/.well-known/agent-card.json`](https://rate.vn/.well-known/agent-card.json) | Agent discovery card for autonomous shopping workflows                                                   |
+| **LLM Digests**     | [`https://rate.vn/llms.txt`](https://rate.vn/llms.txt)                                       | Concise agent guide (full digest at [`https://rate.vn/llms-full.txt`](https://rate.vn/llms-full.txt))    |
 
 ---
 
-## Production Performance & Quality Scorecard
+## Vietnam AI Shopping Accuracy Benchmark
+
+Rate.vn ships a reproducible, zero-dependency 5-metric evaluation harness under [`scripts/benchmark/ai-shopping-accuracy/`](./scripts/benchmark/ai-shopping-accuracy/README.md) that evaluates live Vietnamese shopping accuracy against independent retailer ground truth (never using Rate's own database as the answer key).
+
+### Live 25-SKU Deterministic `$0` Re-Probe (`2026-12-17`)
+
+Measured directly against `https://mcp.rate.vn` (`pilot-results.2026-12-17.json` vs `pilot-results.2026-12-16.json`, 25 hot Vietnamese consumer tech SKUs across smartphones, laptops, tablets, earbuds, and smartwatches):
+
+| Metric (`25` Pilot SKUs)                      | Pre-Wave-7 (`2026-12-16`) | Post-Wave-7 (`2026-12-17`) | Lift / Delta                                                  |
+| :-------------------------------------------- | :-----------------------: | :------------------------: | :------------------------------------------------------------ |
+| **Catalog Hit Rate**                          |     `60.0%` (`15/25`)     |   **`100.0%` (`25/25`)**   | **`+40.0 pp`** (`0` misses)                                   |
+| **Windows Laptops Hit & Variant Match**       |     `0.0%` (`0/3`)        |   **`100.0%` (`3/3`)**     | **`+100.0 pp`** (`5/5` all laptops)                           |
+| **Exact Product & Variant Match**             |     `48.0%` (`12/25`)     |   **`84.0%` (`21/25`)**    | **`+36.0 pp`**                                                |
+| **Fake-Sale / Bait-Price Detection**          |     `44.0%` (`11/25`)     |   **`80.0%` (`20/25`)**    | **`+36.0 pp`** (`20/20` priced matched SKUs)                  |
+| **Freshness (`<= 24h` SLA)**                  |     `12.0%` (`3/25`)      |   **`80.0%` (`20/25`)**    | **`+68.0 pp`** (`p50: 45.35h -> 6.13h`)                       |
+| **Citation Validity (`HTTP 200` + Variant)**  |     `48.0%` (`12/25`)     |   **`84.0%` (`21/25`)**    | **`+36.0 pp`** (`25/25` raw `HTTP 200`)                       |
+| **Overall Composite Accuracy**                |    `32.0%` (`40/125`)     |   **`71.2%` (`89/125`)**   | **`+39.2 pp`**                                                |
+
+- Also includes a Phase 2 head-to-head `Plain LLM` vs `LLM + Rate MCP` evaluation runner (`run-head-to-head.mjs`) supporting OpenAI-compatible, Google Gemini, and Anthropic endpoints via environment keys, paired lift scoring (`aggregateHeadToHead`), and `--dry-run` contract validation.
+
+---
+
+## Production Performance & Quality Gates
 
 Audited directly against live `https://rate.vn` production routes with Lighthouse CI (run `49526856041`, `main 45bf34f2`):
 
@@ -260,8 +286,9 @@ Audited directly against live `https://rate.vn` production routes with Lighthous
 | `/deals`                                | **99** (`1.31s` LCP, `0.000` CLS) | **100** (`401ms` LCP, `4ms` TBT)  |    **100**    |    **100**     | **100** |
 | `/smartphones/samsung-galaxy-s24-ultra` | **96** (`1.37s` LCP, `0.000` CLS) | **100** (`386ms` LCP, `11ms` TBT) |    **100**    |    **100**     | **100** |
 
-- **Sub-1.4s Mobile LCP and `0.000` CLS** across all audited production routes, with **`354ms` to `818ms` Desktop LCP** and **`0ms` to `13ms` Desktop Total Blocking Time (TBT)**.
-- **100 Accessibility, 100 Best Practices, and 100 SEO** across all 10 mobile and desktop production audits.
+- **Sub-1.4s Mobile LCP and `0.000` CLS** across all audited production routes, with **`354ms` to `818ms` Desktop LCP**, **`0ms` to `13ms` Desktop TBT**, and **100 Accessibility / Best Practices / SEO** across all 10 mobile and desktop audits.
+- **Automated Production Perf Budget Gate ([`perf-production.yml`](./.github/workflows/perf-production.yml)):** Audits live `https://rate.vn` on mobile (`Pixel 7`) across `/smartphones`, the first smartphone PDP (`<= 36 KB` CSS, `<= 430 KB` JS, `<= 76 KB` HTML), `/leaderboard`, and `/deals` (`apps/web/e2e/perf-budget-production.spec.ts`).
+- **Enforced Security, Accessibility & Rating Gates:** Site-wide Content-Security-Policy (`e2e/csp-enforce.spec.ts`), WCAG 2.1 AA `axe` checks (`e2e/a11y.spec.ts`), 5-star-only rating guards (`rating-stars-guard.test.ts`, `e2e/rating-stars-only.spec.ts`), and a sub-5-minute warm PR CI pipeline ([`ci.yml`](./.github/workflows/ci.yml)) with fail-closed docs-only fast-path classification, batched PostgreSQL 17 migration replay, and 3-way sharded Playwright E2E.
 
 ---
 
@@ -279,8 +306,8 @@ flowchart TB
 
     subgraph AgentSurface["Dedicated API, MCP & AI Surfaces"]
         Api["api.rate.vn - OpenAPI 3.1 REST API v1"]
-        Mcp["mcp.rate.vn - Streamable HTTP MCP Server (18 Tools)"]
-        Claw["DOS Claw - Push Right-Sidebar Shopping Assistant"]
+        Mcp["mcp.rate.vn - Streamable HTTP MCP v1.1.0 (18 Tools)"]
+        Claw["DOS Claw - Push Right-Sidebar Assistant (Cmd+J)"]
     end
 
     subgraph CloudData["Shared Supabase Cloud PostgreSQL 17 (rate schema via DOS-Me)"]
@@ -312,32 +339,37 @@ flowchart TB
 ```text
 .
 ├── apps/
-│   ├── web/                # @repo/web - Next.js 16.4 storefront, REST API v1, MCP server, DOS Claw UI
-│   ├── extension/          # @repo/extension - Browser Extension (Manifest V3) price & trust overlay
-│   └── importer/           # @repo/crawlers - Product normalizer, entity matcher, AI spec & review pipelines
+│   ├── web/                # @repo/web - Next.js 16.4 storefront, REST API v1, MCP v1.1.0 server, DOS Claw UI
+│   ├── extension/          # @repo/extension - Browser Extension (Manifest V3) price & trust overlay (22 platforms)
+│   └── importer/           # @repo/crawlers - Product normalizer, entity matcher, 100% sourced electronics seeds & AI pipelines
 ├── packages/
 │   ├── design-system/      # @repo/design-system - Shared dark/light tokens and Tailwind CSS v4 styling
 │   ├── shared-data/        # @repo/shared-data - Zod 4 schemas, rating/spec rules, Supabase client helpers
 │   ├── eslint-config/      # @repo/eslint-config - Shared ESLint 9 rules
 │   ├── prettier-config/    # @repo/prettier-config - Shared Prettier 3 formatting rules
 │   └── typescript-config/  # @repo/typescript-config - Shared TypeScript 7.0 configs
+├── scripts/
+│   ├── benchmark/          # Vietnam AI Shopping Accuracy Benchmark harness (Phase 1 MCP probe & Phase 2 head-to-head)
+│   ├── ci/                 # Fail-closed docs-only PR classifier & workflow invariant guards
+│   ├── e2e/                # Hermetic PostgreSQL 17 + PostgREST + Playwright E2E runner
+│   └── ops/                # Multi-agent task claiming, PR promotion & live Production verification helpers
 ├── supabase/
 │   └── migrations/         # Open-Core SQL reference migrations (deployed via DOS-Me migration ledger)
-└── Docs/                   # Roadmap, release runbook, design system docs, and README assets
+└── Docs/                   # Roadmap, changelog, release runbook, design system docs, and README assets
 ```
 
 ### Verified 2026 Tech Stack
 
-| Layer                     | Technology & Version                         | Role                                                                              |
-| :------------------------ | :------------------------------------------- | :-------------------------------------------------------------------------------- |
-| **Web Framework**         | Next.js `16.4` + React `19.3`                | App Router, Server Components, Turbopack, Route Handlers, Proxy Routing           |
-| **Language & Validation** | TypeScript `7.0` + Zod `4`                   | Strict monorepo type checking and runtime schema validation                       |
-| **Styling & UI**          | Tailwind CSS `v4` + `@repo/design-system`    | Tokenized Dark/Light UI, accessible components, zero legacy CSS frameworks        |
-| **Internationalization**  | `next-intl` `4.14`                           | Full `vi`, `en`, and `cs` localized UI and formatted metrics                      |
-| **Monorepo & Tooling**    | `pnpm 10.34` + Turborepo `2.11`              | Workspace orchestration, task caching, ESLint 9, and Prettier 3                   |
-| **Database & Auth**       | Supabase Cloud PostgreSQL 17 (`rate` schema) | Relational + JSONB GIN catalog, `pg_trgm` fuzzy search, RLS, and DOS.Me Auth      |
-| **AI & Agent Protocols**  | Streamable HTTP MCP + OpenAPI 3.1            | 18 live MCP tools, `.well-known` agent manifests, and DOS Claw shopping assistant |
-| **Testing & CI**          | Playwright `1.65` + Node Test Runner         | End-to-end verification, 5-star rating guards, and GitHub Actions CI              |
+| Layer                     | Technology & Version                         | Role                                                                                      |
+| :------------------------ | :------------------------------------------- | :---------------------------------------------------------------------------------------- |
+| **Web Framework**         | Next.js `16.4.5` + React `19.3`              | App Router, Server Components, Turbopack, `<ViewTransition>`, Route Handlers, Proxy       |
+| **Language & Validation** | TypeScript `7.0.2` + Zod `4.6.5`             | Strict monorepo type checking and runtime schema validation                               |
+| **Styling & UI**          | Tailwind CSS `v4` + `@repo/design-system`    | Tokenized Dark/Light UI, native `<dialog>` & Popover API primitives, zero legacy CSS      |
+| **Internationalization**  | `next-intl` `4.14`                           | Full `vi`, `en`, and `cs` localized UI and formatted metrics (`localePrefix: 'never'`)    |
+| **Monorepo & Tooling**    | `pnpm 10.34.5` + Turborepo `2.11`            | Workspace orchestration, task caching, ESLint 9 (`--max-warnings 0`), and Prettier 3      |
+| **Database & Auth**       | Supabase Cloud PostgreSQL 17 (`rate` schema) | Item/variant/listing catalog, `pg_trgm` fuzzy search, RLS, durable quotas, DOS.Me Auth    |
+| **AI & Agent Protocols**  | Streamable HTTP MCP `v1.1.0` + OpenAPI 3.1   | 18 live MCP tools, 7 resource templates, `.well-known` & `/llms.txt`, DOS Claw (`Cmd+J`)  |
+| **Testing & CI**          | Playwright `1.65` + Node Test Runner         | 3-shard hermetic E2E, Production perf budgets, CSP/a11y/5-star guards, GitHub Actions CI  |
 
 ---
 
@@ -361,10 +393,11 @@ cp apps/web/.env.example apps/web/.env.local
 # 3. Start the web application at http://localhost:3000
 pnpm dev:web
 
-# 4. Run typecheck, lint, and unit tests for @repo/web
+# 4. Run typecheck, lint, unit tests, and AI shopping benchmark unit tests
 pnpm --filter @repo/web typecheck
 pnpm --filter @repo/web lint
 pnpm --filter @repo/web test
+node --test scripts/benchmark/ai-shopping-accuracy/scorer.test.mjs scripts/benchmark/ai-shopping-accuracy/head-to-head.test.mjs
 ```
 
 > **Note on Database Migrations:** Production PostgreSQL (`rate` schema) is shared across the DOS ecosystem and deployed exclusively through the `DOS-Me` migration ledger (`preview -> beta -> prod`). Files under `supabase/migrations/` serve as Open-Core reference snapshots.
@@ -374,8 +407,10 @@ pnpm --filter @repo/web test
 ## Ecosystem Documentation
 
 - **Product Roadmap:** [`Docs/Resources/ROADMAP.md`](./Docs/Resources/ROADMAP.md)
+- **Platform Changelog:** [`Docs/Resources/CHANGELOG.md`](./Docs/Resources/CHANGELOG.md)
 - **Release & Promotion Runbook:** [`Docs/Resources/RELEASE.md`](./Docs/Resources/RELEASE.md)
 - **Design System & 5-Star Rating Guidelines:** [`Docs/Resources/design-system/README.md`](./Docs/Resources/design-system/README.md) & [`DESIGN.md`](./DESIGN.md)
+- **AI Shopping Accuracy Benchmark Harness:** [`scripts/benchmark/ai-shopping-accuracy/README.md`](./scripts/benchmark/ai-shopping-accuracy/README.md)
 - **Security Policy:** [`SECURITY.md`](./SECURITY.md)
 - **AI Coding Agent Standards:** [`AGENTS.md`](./AGENTS.md)
 - **Live Engineering Board:** [GitHub Project #9](https://github.com/orgs/DOS/projects/9)
