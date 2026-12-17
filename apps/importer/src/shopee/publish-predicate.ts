@@ -72,6 +72,7 @@ import { SOURCED_SEEDS_3491_SONY } from './flagship-seed-sourced-3491-sony.js';
 import { SOURCED_SEEDS_3514 } from './flagship-seed-sourced-3514.js';
 import { SOURCED_SEEDS_3664_LAPTOP_RAM } from './flagship-seed-sourced-3664-laptop-ram.js';
 import { SOURCED_SEEDS_WAVE7_PILOT_LAPTOPS } from './flagship-seed-sourced-wave7-pilot-laptops.js';
+import { SOURCED_SEEDS_WAVE8_PILOT_PROLED } from './flagship-seed-sourced-wave8-pilot-proled.js';
 
 /** Crawled listings (any stock state, any price) a draft needs before it may publish. */
 export const MIN_PUBLISH_LISTINGS = 1;
@@ -126,6 +127,7 @@ export const SOURCED_SEED_SETS: readonly (readonly FlagshipDeviceSeed[])[] = [
   SOURCED_SEEDS_3514,
   SOURCED_SEEDS_3664_LAPTOP_RAM,
   SOURCED_SEEDS_WAVE7_PILOT_LAPTOPS,
+  SOURCED_SEEDS_WAVE8_PILOT_PROLED,
 ];
 
 /** The minimal seed shape the provenance check reads. */

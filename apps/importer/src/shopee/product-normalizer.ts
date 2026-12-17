@@ -9790,6 +9790,40 @@ export class ProductNormalizer {
       // prices and weights; the LTE master already exists as `galaxy-tab-a11`, so the Wi-Fi
       // one keys apart (DOS/Rate#3514). Other tablets keep one key for both (DOS/Rate#2027).
       model = 'Galaxy Tab A11 Wi-Fi';
+    } else if (
+      brand === 'Samsung' &&
+      /galaxy\s*tab\s*s10\s*fe(?![\p{L}\d+])(?!\s*(?:\+|plus))/iu.test(modelTitle) &&
+      (hasOwnProduct5gToken(modelTitle) ||
+        /(?<![\p{L}\d])(?:sm-?)?x526[a-z0-9]*(?![\p{L}\d])/iu.test(ownProductPart(modelTitle)))
+    ) {
+      // The Tab S10 FE sells as a Wi-Fi model (SM-X520) and a 5G model (SM-X526) at distinct
+      // prices and weights (497 g vs 500 g); the Wi-Fi master already exists as
+      // `samsung:galaxy-tab-s10-fe:128gb`, so the 5G model keys apart (DOS/Rate-Services#1782).
+      model = 'Galaxy Tab S10 FE 5G';
+    } else if (
+      brand === 'Xiaomi' &&
+      /redmi\s*pad\s*2(?![\p{L}\d.])(?!\s*(?:pro|se|9[.,]7)(?![\p{L}\d]))/iu.test(modelTitle)
+    ) {
+      // Redmi Pad 2 sells in Vietnam as Wi-Fi 4GB/128GB (base), Wi-Fi 6GB/128GB, and 4G 128GB
+      // at distinct prices (DOS/Rate-Services#1782). Strip promo/gift SIM clauses before testing
+      // for 4G/LTE so a Wi-Fi bundle with a gifted 4G SIM never keys to the 4G master.
+      const ownPad2Base = stripLeadingPromoSimPrefix(
+        ownProductPart(modelTitle).normalize('NFC')
+      ).replace(PROMO_SIM_BRACKET_RE, bracket => (isPromoSimBracket(bracket) ? ' ' : bracket));
+      const pad2GiftSim = TRAILING_GIFT_SIM_TRIGGER_RE.exec(ownPad2Base);
+      const ownPad2 =
+        pad2GiftSim && pad2GiftSim.index > 0 ? ownPad2Base.slice(0, pad2GiftSim.index) : ownPad2Base;
+      if (/(?<![\p{L}\d])(?:4g|lte)(?![\p{L}\d])/iu.test(ownPad2)) {
+        model = 'Redmi Pad 2 4G';
+      } else if (
+        /(?<![\p{L}\d])6\s*gb(?![\p{L}\d])|(?<![\p{L}\d])6\s*g?\s*[/+-]\s*128\s*gb?(?![\p{L}\d])/iu.test(
+          ownPad2
+        )
+      ) {
+        model = 'Redmi Pad 2 WiFi 6GB';
+      } else {
+        model = 'Redmi Pad 2';
+      }
     } else if (brand === 'Xiaomi' && /pad\s*6s\s*pro/i.test(modelTitle)) {
       model = 'Pad 6S Pro';
     } else if (brand === 'Xiaomi' && /pad\s*7\s*pro/i.test(modelTitle)) {
@@ -9932,7 +9966,16 @@ export class ProductNormalizer {
           )
           // The list may nest one parenthesis ("1ms (MPRT)") and a colour in parentheses is no
           // part of the model (DOS/Rate#3688).
-          .replace(/\(\s*(?:đen|trắng|bạc|xám|black|white|silver|grey|gray)\s*\)/giu, ' ')
+          .replace(/\(\s*(?:đen|trắng|bạc|xám|black|white|silver|grey|gray)\s*\)/giu, ' ');
+        if (brand === 'Asus') {
+          // Strip Asus monitor factory MPNs (`90LM...`, `90LA...`), parenthesised or bare
+          // hyphenated, so retail titles like `VG27AQM5A (90LMBG0-B01921)` key on the model code
+          // (DOS/Rate-Services#1782).
+          cleanedE6 = cleanedE6
+            .replace(/\(\s*90l[ma][a-z0-9-]{4,}\s*\)/giu, ' ')
+            .replace(/(?<![\p{L}\d])90l[ma][a-z0-9]{2,}-[a-z0-9]{4,}(?![\p{L}\d])/giu, ' ');
+        }
+        cleanedE6 = cleanedE6
           .replace(/ {2,}/g, ' ')
           .replace(
             /^(?:(?:màn\s*hình|man\s*hinh)(?:\s+(?:máy\s*tính|may\s*tinh|vi\s*tính|vi\s*tinh|pc|gaming|cong|phẳng|đồ\s*họa|đồ\s*hoạ|văn\s*phòng|rời|di\s*động|chuyên\s*đồ\s*họa|chơi\s*game|led|lcd|ips|oled|va|mini\s*led|ultrawide)){0,3}|(?:gaming|ultrawide|computer|pc|curved|oled|4k|2k|portable|ips)\s+monitors?)\s+/iu,
@@ -10029,6 +10072,17 @@ export class ProductNormalizer {
               const cleanPanelTok = trimTrailingCharSet(tok, ',;()[]').replace(/^[([ ]+/g, '');
               if (cleanPanelTok) tokens.push(cleanPanelTok);
               continue;
+            }
+            // Once a monitor model code has been collected, a parenthesised or bracketed group
+            // (e.g. "(Chân xoay)", "(2560x1440/Fast IPS/300Hz)", "[Tặng cáp]") ends the model,
+            // unless it is a single closed parenthesised model code like "(ELA6568EU)"
+            // (DOS/Rate-Services#1782).
+            if (
+              tokens.some(isMonitorModelCodeTok) &&
+              /^[(\[]/.test(normTok) &&
+              !(normTok.startsWith('(') && normTok.endsWith(')') && isMonitorModelCodeTok(normTok))
+            ) {
+              break;
             }
             if (
               /^(?:inch|ips|va|tn|oled|qd-?oled|w-?oled|mini-?led|qled|fhd|full|hd|qhd|wqhd|uwqhd|dqhd|uhd|4k|2k|5k|6k|8k|\d+hz|\d+(?:[.,]\d+)?ms|led|wled|lcd|hdmi|displayport|type-?c|usb-?c|đen|trắng|bạc|xám|chính|bảo|tặng|kèm|\+|\(|\[|\||-)$/iu.test(

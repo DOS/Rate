@@ -36,6 +36,7 @@ import { SOURCED_SEEDS_3491_SONY } from './flagship-seed-sourced-3491-sony.js';
 import { SOURCED_SEEDS_3514 } from './flagship-seed-sourced-3514.js';
 import { SOURCED_SEEDS_3664_LAPTOP_RAM } from './flagship-seed-sourced-3664-laptop-ram.js';
 import { SOURCED_SEEDS_WAVE7_PILOT_LAPTOPS } from './flagship-seed-sourced-wave7-pilot-laptops.js';
+import { SOURCED_SEEDS_WAVE8_PILOT_PROLED } from './flagship-seed-sourced-wave8-pilot-proled.js';
 
 /**
  * Spec-only device catalog entry. It deliberately carries no listings, prices, merchants,
@@ -1706,6 +1707,8 @@ export const FLAGSHIP_DEVICES_TO_SEED: FlagshipDeviceSeed[] = [
   ...SOURCED_SEEDS_3664_LAPTOP_RAM,
   // DOS/Rate-Services#1772: Wave 7 pilot benchmark SKUs and Vietnam Windows laptops.
   ...SOURCED_SEEDS_WAVE7_PILOT_LAPTOPS,
+  // DOS/Rate-Services#1782: Wave 8 pilot exact-variant SKUs (25/25) and MacBook Pro PROLED XDR.
+  ...SOURCED_SEEDS_WAVE8_PILOT_PROLED,
 ];
 
 /**
