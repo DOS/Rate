@@ -306,10 +306,13 @@ test('Tab A11 Wi-Fi keys apart from the LTE model; the Plus and other tablets ar
     splitModelKey(key('Samsung Galaxy Tab A11+ Wifi 6GB 128GB'))?.itemKey,
     'samsung:galaxy-tab-a11-plus'
   );
-  // Other tablets keep one key for Wi-Fi and cellular (DOS/Rate#2027).
+  // Tab S10 FE 5G keys apart from Wi-Fi since DOS/Rate-Services#1782; other dual-variant
+  // tablets (such as Tab S11) still keep one key for Wi-Fi and cellular (DOS/Rate#2027).
+  assert.equal(key('Samsung Galaxy Tab S10 FE Wifi 8GB 128GB'), 'samsung:galaxy-tab-s10-fe:128gb');
+  assert.equal(key('Samsung Galaxy Tab S10 FE 5G 8GB 128GB'), 'samsung:galaxy-tab-s10-fe-5g:128gb');
   assert.equal(
-    key('Samsung Galaxy Tab S10 FE Wifi 8GB 128GB'),
-    key('Samsung Galaxy Tab S10 FE 5G 8GB 128GB')
+    key('Samsung Galaxy Tab S11 Wifi 12GB 128GB'),
+    key('Samsung Galaxy Tab S11 5G 12GB 128GB')
   );
 });
 

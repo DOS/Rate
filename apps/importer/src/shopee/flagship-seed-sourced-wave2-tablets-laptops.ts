@@ -599,7 +599,6 @@ const NON_APPLE_TABLET_SEEDS: FlagshipDeviceSeed[] = [
     },
     aliases: [
       'Samsung Galaxy Tab S10 FE Wifi 8GB/128GB',
-      'Samsung Galaxy Tab S10 FE 5G 8GB/128GB',
       'Máy tính bảng Samsung Galaxy Tab S10 FE 128GB',
     ],
   },

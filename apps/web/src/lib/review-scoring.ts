@@ -331,6 +331,7 @@ export interface ReviewItem {
   seller_reply_at?: string | null;
   origin?: 'crawl' | 'community' | null;
   reviewer_type: 'user' | 'expert';
+  is_verified_buyer?: boolean | null;
   upvotes: number;
   downvotes: number;
   report_count: number;

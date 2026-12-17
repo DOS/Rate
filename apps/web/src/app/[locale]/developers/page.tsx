@@ -154,6 +154,8 @@ const MCP_TOOL_KEYS = [
   'get_merchant_trust_profile',
   'get_category_leaderboard',
   'get_reviewer_profile',
+  'get_price_history_summary',
+  'get_item_review_highlights',
 ] as const;
 
 const MCP_CLIENT_CONFIG_SNIPPET = [

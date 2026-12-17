@@ -29,7 +29,7 @@ const SEEDS = [
   ...SOURCED_SEEDS_WAVE6B_XIAOMI,
 ];
 
-/** The hand-written seeds this wave replaces (part 2: 1 chain or no listing yet; xiaomi:17-pro-max and samsung:galaxy-a55 have no citable manufacturer page, so they stay hand seeds). */
+/** The hand-written seeds wave 6b replaces (part 2: 1 chain or no listing yet; xiaomi:17-pro-max and samsung:galaxy-a55 were later sourced in waves 6c/6d under DOS/Rate#2646). */
 const WAVE_KEYS = [
   'apple:macbook-air-m4-13:256gb',
   'apple:iphone-16-pro:256gb',

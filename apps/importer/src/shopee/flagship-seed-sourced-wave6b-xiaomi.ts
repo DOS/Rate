@@ -12,9 +12,9 @@ const MI_GLOBAL_PAD_6S_PRO = 'https://www.mi.com/global/product/xiaomi-pad-6s-pr
  * browser pane because WebFetch gets HTTP 403 from mi.com. Spec-only: no listing, price,
  * merchant or review; `images` is the hand seed's single image, unchanged.
  *
- * Not written: `xiaomi:17-pro-max:512gb`. Neither mi.com/vn nor mi.com/global has a page for
- * a Xiaomi 17 Pro Max (the product URLs return 404, the phone lists show only the 17, 17 Ultra
- * and 17T / 17T Pro, and no page mentions a 17 Pro Max), so the hand seed stays unsourced.
+ * `xiaomi:17-pro-max:512gb` was omitted here in wave 6b (neither mi.com/vn nor mi.com/global
+ * carried a page for it on 2026-12-04) and is now sourced in wave 6d
+ * (`flagship-seed-sourced-wave6d-xiaomi.ts`, DOS/Rate#2646) from `mi.com/prod/xiaomi-17-pro-max/specs`.
  *
  * Xiaomi Pad 7 Pro 8GB/256GB: the mi.com/vn specification page lists 8GB+128GB, 8GB+256GB and
  * 12GB+512GB (LPDDR5X; UFS 4.0, the 128GB version UFS 3.1) and three colours (Xam, Xanh duong,

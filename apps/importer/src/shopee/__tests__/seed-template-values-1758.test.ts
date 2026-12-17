@@ -488,12 +488,7 @@ const RETRACTED_SUBSETS: Record<string, readonly string[]> = {
   'apple:watch-ultra-2:64gb': ['regulatory.certifications'],
   'garmin:forerunner-265:8gb': ['cellular.volte', 'cellular.vowifi', 'regulatory.certifications'],
   'samsung:galaxy-buds3-pro:64gb': ['connectivity.bluetooth', 'regulatory.certifications'],
-  'xiaomi:17-pro-max:512gb': [
-    'cellular.sim_type',
-    'connectivity.bluetooth',
-    'multimedia.audio_features',
-    'regulatory.certifications',
-  ],
+  // xiaomi:17-pro-max:512gb is a sourced seed now (wave 6d, DOS/Rate#2646): it sets those fields.
   'apple:ipad-pro-m5-11:256gb': ['regulatory.certifications'],
   'apple:macbook-pro-m4-pro-14:512gb': [
     'camera.rear_setup',

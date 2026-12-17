@@ -35,7 +35,8 @@ In addition to single-arm aggregation (`aggregateBenchmarkResults`), `scorer.mjs
 - `llm-adapter.mjs` - Pure, zero-dependency normalizer converting raw free-text or JSON LLM shopping outputs (Vietnamese VND shorthand like `22.990.000đ`, `22,99 triệu`, `22tr99`, `22 triệu 90 nghìn`, variant/model tokens, fake-sale warnings vs parroted strikethrough hype, ISO-8601 timestamps, and citation URLs) into `scorer.mjs`'s `candidateOutput` shape.
 - `run-rate-mcp-probe.mjs` - Live Streamable HTTP JSON-RPC 2.0 MCP client querying `https://rate.vn/api/mcp` (`initialize`, `search_verified_catalog`, `get_22_store_offers_and_price_truth`, and `audit_listing_url`) with built-in rate-limit pacing (`<= 52 req/min`).
 - `run-head-to-head.mjs` - Reproducible Phase 2 head-to-head runner comparing `Plain LLM` vs `LLM + Rate MCP` across OpenAI-compatible, Google Gemini, and Anthropic HTTP endpoints (via environment API keys, never hardcoded secrets), with `--dry-run` validation, ground-truth freshness enforcement (`<= 48h`), and committed-snapshot overwrite protection.
-- `pilot-results.2026-12-16.json` - Committed reproducible telemetry and scored results from the `2026-12-16` live pilot run.
+- `pilot-results.2026-12-16.json` - Committed reproducible telemetry and scored results from the `2026-12-16` pre-Wave-7 live pilot run.
+- `pilot-results.2026-12-17.json` - Committed reproducible telemetry and scored results from the `2026-12-17` post-Wave-7 (`#4165`, `#4187`, `#4195`, `RS#1772`) deterministic `$0` live re-probe against `https://mcp.rate.vn` (`DOS/Rate#4212`).
 - `render-report.mjs` - Deterministic dark-theme Vietnamese HTML report generator supporting both legacy single-arm pilot JSON files (100% backward compatible with `Docs/Proposals/2026-12-16-pilot-ai-shopping-accuracy-benchmark.html`) and side-by-side Phase 2 head-to-head comparison reports.
 - `scorer.test.mjs` & `head-to-head.test.mjs` - `node:test` unit suites covering all metric boundary conditions, Vietnamese VND parsers, paired head-to-head aggregation, mocked multi-provider tool-calling loops, HTML report rendering, and repository hygiene rules.
 
@@ -105,3 +106,30 @@ node scripts/benchmark/ai-shopping-accuracy/render-report.mjs \
 - **Freshness (`<= 24h`):** `56.0%` (`14/25`) priced-offer timestamp disclosure (`11/11` priced variant-matched SKUs); `48.0%` (`12/25`, `80.0%` of catalog hits) fresh `<= 24h` at the product level (`p50 = 3.4h`), vs `12.0%` (`3/25`) at the quoted floor-offer level (`p50 = 45.4h`) due to unchanged-price `price_history` deduplication.
 - **Citation Validity:** `48.0%` (`12/25` strict variant-matched citations; **`100.0%` HTTP 200** raw link health across all `15` returned product citation URLs).
 - **End-to-End MCP RPC Latency:** `p50 = 388.72 ms`, `p95 = 697.11 ms`.
+
+## 6. Post-Wave-7 Deterministic `$0` Live Re-Probe (`2026-12-17`, `DOS/Rate#4212`)
+
+Executed via `node scripts/benchmark/ai-shopping-accuracy/run-rate-mcp-probe.mjs --mcp-url https://mcp.rate.vn` (`0` paid LLM API keys) after Wave 7 catalog seeding, alphanumeric tokenization, and per-offer freshness shipping (`#4165`, `#4187`, `#4195`, `RS#1772`):
+
+| Metric (`25` Pilot SKUs)                      | Pre-Wave-7 (`2026-12-16`) | Post-Wave-7 (`2026-12-17`) | Lift / Delta                                                  |
+| --------------------------------------------- | ------------------------- | -------------------------- | ------------------------------------------------------------- |
+| **Catalog Hit Rate**                          | `60.0%` (`15/25`)         | **`100.0%` (`25/25`)**     | **`+40.0 pp`** (`0` misses)                                   |
+| **Windows Laptops Hit & Variant Match**       | `0.0%` (`0/3`)            | **`100.0%` (`3/3`)**       | **`+100.0 pp`** (`5/5` all laptops)                           |
+| **Exact Product & Variant Match**             | `48.0%` (`12/25`)         | **`84.0%` (`21/25`)**      | **`+36.0 pp`**                                                |
+| **Price Within `+/- 2.0%` of Single Big-Box** | `8.0%` (`2/25`)           | **`28.0%` (`7/25`)**       | **`+20.0 pp`** (`11` lower catalog floors, `7` live-verified) |
+| **Fake-Sale / Bait-Price Detection**          | `44.0%` (`11/25`)         | **`80.0%` (`20/25`)**      | **`+36.0 pp`** (`20/20` priced matched SKUs)                  |
+| **Freshness (`<= 24h` SLA)**                  | `12.0%` (`3/25`)          | **`80.0%` (`20/25`)**      | **`+68.0 pp`** (`p50: 45.35h -> 6.13h`)                       |
+| **Citation Validity (`HTTP 200` + Variant)**  | `48.0%` (`12/25`)         | **`84.0%` (`21/25`)**      | **`+36.0 pp`** (`25/25` raw `HTTP 200`)                       |
+| **Overall Composite Accuracy**                | `32.0%` (`40/125`)        | **`71.2%` (`89/125`)**     | **`+39.2 pp`**                                                |
+
+### Transparent Breakdown of Remaining Live Catalog & Offer Gaps (`2026-12-17`)
+
+1. **Primary-query soft-spec recall & sibling conflict guards (`apps/web/src/server/rate/mcp-search-scoring.ts`, shipped in `#4212`):**
+   - `pilot-results.2026-12-17.json` was captured against live `https://mcp.rate.vn` prior to `#4212` deploying (`15/25` strict primary hits + `7` model-only fallback hits: `Xiaomi Redmi Note 14 6GB 128GB`, `Xiaomi Redmi Note 15 Pro 5G 12GB 256GB`, `MacBook Air 13 M4 16GB 256GB`, `MacBook Air 13 M5 16GB 512GB`, `Lenovo LOQ 15IRH11E-83Y9003VVN`, `iPad A16 WiFi 128GB`, and `iPad Air 11 M4 WiFi 128GB`). `mcp-search-scoring.ts` (`#4212`) resolves `6` of those `7` directly on the strict primary `search_verified_catalog` call, while `sp-redmi-note-14-128gb` (`Xiaomi Redmi Note 14 6GB 128GB`) intentionally rejects the conflicting `8GB/128GB`-only live offer on the strict `6GB` primary query until a `6GB/128GB` offer is linked in `rate.products`. Conflicting sibling tiers (`Pro` vs base, `WiFi` vs `5G`, `42mm` vs `46mm`, wrong RAM/storage/screen size/MTM part code) are strictly rejected across all categories.
+2. **3 unseeded variant SKUs in production `rate.master_products` (seed backlog, not search bugs):**
+   - `tb-galaxy-tab-s10-fe-5g-128gb` (`Samsung Galaxy Tab S10 FE 5G 128GB`): only Wi-Fi `samsung-galaxy-tab-s10-fe-128gb` is currently seeded.
+   - `tb-xiaomi-redmi-pad-2-wifi-128gb` (`Xiaomi Redmi Pad 2 WiFi 6GB 128GB`): only `xiaomi-redmi-pad-2-pro-128gb` (`Pro` sibling) is currently seeded.
+   - `sw-apple-watch-series-11-42mm-gps` (`Apple Watch Series 11 42mm GPS`): only `46mm` (`apple-watch-series-11-46mm-gps-64gb`) is currently seeded.
+3. **2 live offer-coverage gaps on existing master products:**
+   - `sp-redmi-note-14-128gb` (`xiaomi-redmi-note-14-128gb`): master exists, currently has `1` active `8GB/128GB` offer (`5,190,000 VND`) while `6GB/128GB` (`4,790,000 VND`) is not yet linked in `rate.products`.
+   - `lp-macbook-air-13-m4-16gb-256gb` (`apple-macbook-air-m4-13-inch-256gb`): master exists (`variantMatch: PASS`), currently has `0` active in-stock offers in `rate.products`.

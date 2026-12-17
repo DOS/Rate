@@ -1249,7 +1249,7 @@ async function main() {
     baseDescriptor.prompts,
     '/.well-known/mcp.json prompts must stay in parity with buildRateWellKnownMcpDescriptor()'
   );
-  assert.equal(wellKnownJson.tools.length, 16);
+  assert.equal(wellKnownJson.tools.length, 18);
   assert.deepEqual(
     wellKnownJson.resourceTemplates.map((t) => t.uriTemplate),
     MCP_RESOURCE_TEMPLATE_DEFINITIONS.map((t) => t.uriTemplate)
