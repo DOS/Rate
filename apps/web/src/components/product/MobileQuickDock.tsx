@@ -49,7 +49,6 @@ import {
   sanitizeInlineText,
 } from '@/lib/client-guards';
 import { cn } from '@/lib/utils';
-import styles from './MobileQuickDock.module.css';
 
 export const MOBILE_DOCK_OFFSET_CSS_VAR = '--rate-mobile-dock-offset';
 const MOBILE_MEDIA_QUERY = '(max-width: 767.98px)';
@@ -572,6 +571,13 @@ export default function MobileQuickDock({
   const safeDockAria =
     sanitizeInlineText(labels.dockAria, MAX_LABEL_LEN, true) || 'Quick actions';
 
+  const dockActionBase =
+    'rate-mobile-dock-btn inline-flex min-h-[44px] min-w-0 cursor-pointer items-center justify-center gap-[6px] rounded-[8px] border border-border-strong bg-elevated px-[10px] text-[13px] leading-[1.15] font-semibold whitespace-nowrap text-fg-primary transition-colors motion-reduce:transition-none';
+  const dockActionActive = 'border-ink-primary bg-brand-bg text-ink-primary';
+  const dockActionWarn =
+    'border-status-warn-fg bg-status-warn-bg text-status-warn-fg';
+  const dockActionPrimary = 'border-brand bg-brand text-brand-fg';
+
   return (
     <div
       ref={dockRef}
@@ -583,11 +589,33 @@ export default function MobileQuickDock({
       data-slot="mobile-quick-dock"
       data-hidden={isHidden ? 'true' : undefined}
       hidden={isHidden}
-      className={cn(styles.dock, isHidden && styles.isHidden)}
+      className={cn(
+        'rate-mobile-dock fixed bottom-[0px] w-full border-t border-border-strong md:hidden print:hidden',
+        isHidden && 'hidden'
+      )}
+      style={{
+        left: 0,
+        right: 0,
+        zIndex: 1025,
+        paddingTop: 8,
+        paddingRight: 'calc(12px + env(safe-area-inset-right, 0px))',
+        paddingBottom: 'calc(8px + env(safe-area-inset-bottom, 0px))',
+        paddingLeft: 'calc(12px + env(safe-area-inset-left, 0px))',
+        backgroundColor:
+          'color-mix(in oklab, var(--rate-bg-surface) 95%, transparent)',
+        boxShadow: '0 -8px 24px -14px rgb(15 23 42 / 0.34)',
+        backdropFilter: 'blur(12px)',
+        WebkitBackdropFilter: 'blur(12px)',
+      }}
     >
       <div
-        className={styles.grid}
-        style={{ '--rate-dock-cols': String(colCount) } as CSSProperties}
+        className="mx-auto grid max-w-[560px] gap-[8px]"
+        style={
+          {
+            '--rate-dock-cols': String(colCount),
+            gridTemplateColumns: `repeat(${colCount}, minmax(0, 1fr))`,
+          } as CSSProperties
+        }
       >
         <button
           type="button"
@@ -596,17 +624,17 @@ export default function MobileQuickDock({
           aria-label={formatMobileDockAriaLabel(compareLabel, safeItem.name)}
           onClick={handleCompareToggle}
           className={cn(
-            styles.action,
-            optimisticCompared && styles.actionActive,
-            limitAlert && styles.actionWarn
+            dockActionBase,
+            optimisticCompared && dockActionActive,
+            limitAlert && dockActionWarn
           )}
         >
           <SpriteIcon
             name={optimisticCompared ? 'checkLg' : 'arrowLeftRight'}
-            className={styles.icon}
+            className="shrink-0 text-[14px]"
             aria-hidden="true"
           />
-          <span className={styles.actionLabel}>{compareLabel}</span>
+          <span className="truncate">{compareLabel}</span>
         </button>
 
         {showWatchPrice && safeWatchSlug && (
@@ -617,16 +645,16 @@ export default function MobileQuickDock({
             aria-label={formatMobileDockAriaLabel(watchLabel, safeItem.name)}
             onClick={handleWatchToggle}
             className={cn(
-              styles.action,
-              optimisticWatched && styles.actionActive
+              dockActionBase,
+              optimisticWatched && dockActionActive
             )}
           >
             <SpriteIcon
               name={optimisticWatched ? 'bellFill' : 'bell'}
-              className={styles.icon}
+              className="shrink-0 text-[14px]"
               aria-hidden="true"
             />
-            <span className={styles.actionLabel}>{watchLabel}</span>
+            <span className="truncate">{watchLabel}</span>
           </button>
         )}
 
@@ -638,14 +666,14 @@ export default function MobileQuickDock({
             aria-expanded={assistantOpen}
             aria-label={formatMobileDockAriaLabel(askAiLabel, safeItem.name)}
             onClick={handleAskAi}
-            className={cn(styles.action, styles.actionPrimary)}
+            className={cn(dockActionBase, dockActionPrimary)}
           >
             <SpriteIcon
               name="star"
-              className={styles.icon}
+              className="shrink-0 text-[14px]"
               aria-hidden="true"
             />
-            <span className={styles.actionLabel}>{askAiLabel}</span>
+            <span className="truncate">{askAiLabel}</span>
           </button>
         )}
       </div>
