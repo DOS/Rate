@@ -26,6 +26,7 @@ import {
   executeGetPriceHistorySummary,
   formatStars5Badge,
   queryMasterProductPriceHistoryWindow,
+  queryMasterProductReviewHighlights,
   sanitizeReviewHighlightText,
   selectVerifiedReviewHighlights,
   type McpInsightsDataReaders,
@@ -174,6 +175,14 @@ function makeOpts(readers: Partial<McpDataReaders>): HandleMcpRequestOptions {
       maxRequests: 1_000,
     }),
     auditUrlRateLimiter: new BoundedSlidingWindowRateLimiter({
+      windowMs: 60_000,
+      maxRequests: 1_000,
+    }),
+    priceHistoryRateLimiter: new BoundedSlidingWindowRateLimiter({
+      windowMs: 60_000,
+      maxRequests: 1_000,
+    }),
+    reviewHighlightsRateLimiter: new BoundedSlidingWindowRateLimiter({
       windowMs: 60_000,
       maxRequests: 1_000,
     }),
@@ -1564,6 +1573,577 @@ async function testPaginatedPriceHistoryWindowAndCompareTokenFallback(): Promise
     baseLimitOpts
   );
   assert.equal(internalBypassRes.status, 200);
+
+  // 8. Exact multiple of 1,000 matching `chunkCap` (`maxWindowRowsOverride = 1_000`) must NOT
+  // falsely mark `windowTruncated = true` when exact row count equals `chunkCap`.
+  const exactThousandRows = Array.from({ length: 1_000 }, (_, i) => ({
+    id: 50_000 + i,
+    product_id: 'off-dense-1',
+    price: 27_490_000,
+    price_original: null,
+    recorded_at: new Date(start85dMs + i * 60_000).toISOString(),
+    source: 'crawler',
+  }));
+  const exactCapClient: Pick<RateSchemaClient, 'from'> = {
+    from: () => {
+      let wantsCount = false;
+      let rangeBounds: { from: number; to: number } | null = null;
+      let limitVal: number | null = null;
+      const run = () => {
+        if (rangeBounds) {
+          const hardTo = Math.min(rangeBounds.to, rangeBounds.from + 999);
+          return {
+            data: exactThousandRows.slice(rangeBounds.from, hardTo + 1),
+            error: null,
+            ...(wantsCount ? { count: exactThousandRows.length } : {}),
+          };
+        }
+        return {
+          data: exactThousandRows.slice(0, limitVal ?? 1),
+          error: null,
+        };
+      };
+      const b = {
+        select: (_c: string, opts?: { count?: string }) => {
+          wantsCount = opts?.count === 'exact';
+          return b;
+        },
+        in: () => b,
+        gte: () => b,
+        lte: () => b,
+        gt: () => b,
+        order: () => b,
+        range: (from: number, to: number) => {
+          rangeBounds = { from, to };
+          return Promise.resolve(run());
+        },
+        limit: (n: number) => {
+          limitVal = n;
+          return Promise.resolve(run());
+        },
+      };
+      return b as unknown as ReturnType<RateSchemaClient['from']>;
+    },
+  };
+  const exactCapHistory = await queryMasterProductPriceHistoryWindow(
+    'mp-dense-phone',
+    denseOffers,
+    windowStartIso,
+    windowEndIso,
+    exactCapClient,
+    1_000
+  );
+  assert.equal(exactCapHistory.points.length, 1_000);
+  assert.equal(
+    exactCapHistory.windowTruncated,
+    false,
+    'Exact 1,000 rows matching maxWindowRowsOverride=1,000 must not report windowTruncated=true'
+  );
+}
+
+async function testPaginatedReviewHighlightsBeyondFirstPage(): Promise<void> {
+  const ITEM_UUID = '11111111-2222-4333-8444-555555555555';
+
+  interface MockDbReviewRow {
+    id: string;
+    cluster_id: string | null;
+    product_id: string | null;
+    item_id: string | null;
+    rating_star: number;
+    rating_exact: number | null;
+    comment: string;
+    variation: string | null;
+    created_at: string;
+    edited_at: string | null;
+    origin: string;
+    reviewer_type: string;
+    upvotes: number;
+    downvotes: number;
+    report_count: number;
+    helpfulness_weight: number | null;
+    verdict: string | null;
+    review_flags: Record<string, unknown> | null;
+    review_points: Array<Record<string, unknown>>;
+  }
+
+  function createReviewHighlightsMockClient(
+    allDbReviews: readonly MockDbReviewRow[],
+    itemIdByMaster: Readonly<Record<string, string>> = {}
+  ): {
+    client: Pick<RateSchemaClient, 'from'>;
+    getRangeCalls: () => number;
+  } {
+    let rangeCalls = 0;
+    const client: Pick<RateSchemaClient, 'from'> = {
+      from: (table: string) => {
+        if (table === 'master_products') {
+          let masterId = '';
+          const mb = {
+            select: () => mb,
+            eq: (_col: string, val: string) => {
+              masterId = val;
+              return mb;
+            },
+            maybeSingle: () =>
+              Promise.resolve({
+                data: itemIdByMaster[masterId]
+                  ? { item_id: itemIdByMaster[masterId] }
+                  : null,
+                error: null,
+              }),
+          };
+          return mb as unknown as ReturnType<RateSchemaClient['from']>;
+        }
+
+        let selectStr = '';
+        let wantsCount = false;
+        let clusterIdFilter: string | null = null;
+        let reviewerTypeFilter: string | null = null;
+        let productIdNullOnly = false;
+        let itemIdFilter: string | null = null;
+        let excludeRatingFalse = false;
+        let weightPositiveOrNull = false;
+
+        const rb = {
+          select: (cols: string, opts?: { count?: string }) => {
+            selectStr = cols;
+            wantsCount = opts?.count === 'exact';
+            return rb;
+          },
+          eq: (col: string, val: unknown) => {
+            if (col === 'products.cluster_id' && typeof val === 'string') {
+              clusterIdFilter = val;
+            } else if (col === 'reviewer_type' && typeof val === 'string') {
+              reviewerTypeFilter = val;
+            }
+            return rb;
+          },
+          not: (col: string, op: string, val: unknown) => {
+            if (
+              col === 'review_flags.include_in_rating' &&
+              op === 'is' &&
+              val === false
+            ) {
+              excludeRatingFalse = true;
+            }
+            return rb;
+          },
+          is: (col: string, val: unknown) => {
+            if (col === 'product_id' && val === null) {
+              productIdNullOnly = true;
+            }
+            return rb;
+          },
+          filter: (col: string, op: string, val: unknown) => {
+            if (col === 'item_id' && op === 'eq' && typeof val === 'string') {
+              itemIdFilter = val;
+            }
+            return rb;
+          },
+          or: (expr: string) => {
+            if (expr.includes('helpfulness_weight.gt.0')) {
+              weightPositiveOrNull = true;
+            }
+            return rb;
+          },
+          order: () => rb,
+          range: (from: number, to: number) => {
+            rangeCalls += 1;
+            const requireInnerFlags = selectStr.includes('review_flags!inner');
+            const requireInnerProducts = selectStr.includes('products!inner');
+            const matched = allDbReviews
+              .filter((r) => {
+                if (requireInnerProducts && r.product_id === null) return false;
+                if (
+                  clusterIdFilter !== null &&
+                  r.cluster_id !== clusterIdFilter
+                ) {
+                  return false;
+                }
+                if (productIdNullOnly && r.product_id !== null) return false;
+                if (itemIdFilter !== null && r.item_id !== itemIdFilter) {
+                  return false;
+                }
+                if (
+                  reviewerTypeFilter !== null &&
+                  r.reviewer_type !== reviewerTypeFilter
+                ) {
+                  return false;
+                }
+                if (requireInnerFlags && !r.review_flags) return false;
+                if (
+                  excludeRatingFalse &&
+                  r.review_flags &&
+                  r.review_flags.include_in_rating === false
+                ) {
+                  return false;
+                }
+                if (
+                  weightPositiveOrNull &&
+                  r.helpfulness_weight !== null &&
+                  !(r.helpfulness_weight > 0)
+                ) {
+                  return false;
+                }
+                return true;
+              })
+              .sort((a, b) => {
+                const wa = a.helpfulness_weight ?? -1;
+                const wb = b.helpfulness_weight ?? -1;
+                if (wb !== wa) return wb - wa;
+                if (b.upvotes !== a.upvotes) return b.upvotes - a.upvotes;
+                return b.created_at.localeCompare(a.created_at);
+              });
+            const hardTo = Math.min(to, from + 999);
+            const sliced = matched.slice(from, hardTo + 1);
+            return Promise.resolve({
+              data: sliced,
+              error: null,
+              ...(wantsCount ? { count: matched.length } : {}),
+            });
+          },
+        };
+        return rb as unknown as ReturnType<RateSchemaClient['from']>;
+      },
+    };
+    return { client, getRangeCalls: () => rangeCalls };
+  }
+
+  // Case 1: 120 reviews where the newest 60 (covering the entire 50-row default page 1)
+  // are unanalyzed/fake/unverified noise, while older reviews #61..#65 are high-trust
+  // verified buyer reviews plus 1 item-direct expert review without a `review_flags` row.
+  const baseNewestMs = Date.parse('2026-12-16T12:00:00.000Z');
+  const dbRowsCase1: MockDbReviewRow[] = [];
+  for (let i = 0; i < 60; i += 1) {
+    const isFake = i % 2 === 0;
+    dbRowsCase1.push({
+      id: `rev-noise-${i + 1}`,
+      cluster_id: 'mp-paged-reviews',
+      product_id: 'prod-listing-1',
+      item_id: null,
+      rating_star: 5,
+      rating_exact: null,
+      comment: isFake
+        ? 'Shop giao nhanh đóng gói kỹ sẽ ủng hộ tiếp lần sau'
+        : 'Mới đặt hàng chờ dùng thử thêm vài hôm nữa',
+      variation: '256GB',
+      created_at: new Date(baseNewestMs - i * 60_000).toISOString(),
+      edited_at: null,
+      origin: isFake ? 'crawl' : 'community',
+      reviewer_type: 'user',
+      upvotes: 0,
+      downvotes: 0,
+      report_count: 0,
+      helpfulness_weight: 0,
+      verdict: null,
+      review_flags: isFake
+        ? {
+            verdict: 'fake',
+            fake_probability: 0.94,
+            flag_category: 'seeding_fake',
+            include_in_rating: false,
+            signals: { verified_purchase: false },
+          }
+        : {
+            verdict: 'unanalyzed',
+            fake_probability: null,
+            flag_category: 'authentic',
+            include_in_rating: false,
+            signals: null,
+          },
+      review_points: [],
+    });
+  }
+  for (let i = 0; i < 5; i += 1) {
+    dbRowsCase1.push({
+      id: `rev-older-verified-${61 + i}`,
+      cluster_id: 'mp-paged-reviews',
+      product_id: 'prod-listing-1',
+      item_id: null,
+      rating_star: 5,
+      rating_exact: 4.8,
+      comment:
+        'Đã dùng thực tế 3 tháng: pin onscreen liên tục đạt hơn 9 tiếng, camera chụp đêm rất sạch nhiễu và màn hình chống chói ngoài trời cực tốt.',
+      variation: '256GB Titan Tự Nhiên',
+      created_at: new Date(baseNewestMs - (90 + i) * 86_400_000).toISOString(),
+      edited_at: null,
+      origin: 'crawl',
+      reviewer_type: 'user',
+      upvotes: 12 - i,
+      downvotes: 0,
+      report_count: 0,
+      helpfulness_weight: 1.85 - i * 0.05,
+      verdict: null,
+      review_flags: {
+        verdict: 'authentic',
+        fake_probability: 0.05,
+        flag_category: 'authentic',
+        include_in_rating: true,
+        signals: { verified_purchase: true, authenticity_score: 0.94 },
+      },
+      review_points: [
+        {
+          kind: 'pro',
+          criterion_key: 'battery',
+          body: 'Pin onscreen thực tế hơn 9 tiếng',
+          method: 'writer',
+        },
+      ],
+    });
+  }
+  dbRowsCase1.push({
+    id: 'rev-older-item-direct-expert',
+    cluster_id: null,
+    product_id: null,
+    item_id: ITEM_UUID,
+    rating_star: 5,
+    rating_exact: 4.9,
+    comment:
+      'Đo lab sau 60 ngày sử dụng: độ sáng HDR đỉnh đạt 1850 nits, nhiệt độ mặt lưng dưới 39 độ C khi quay 4K60 liên tục 25 phút.',
+    variation: null,
+    created_at: new Date(baseNewestMs - 120 * 86_400_000).toISOString(),
+    edited_at: null,
+    origin: 'community',
+    reviewer_type: 'expert',
+    upvotes: 24,
+    downvotes: 0,
+    report_count: 0,
+    helpfulness_weight: 2.35,
+    verdict: 'Pin và tản nhiệt dẫn đầu phân khúc flagship năm nay',
+    review_flags: null,
+    review_points: [],
+  });
+
+  const mockCase1 = createReviewHighlightsMockClient(dbRowsCase1, {
+    'mp-paged-reviews': ITEM_UUID,
+  });
+
+  // Simulate `getCachedMasterProductReviews` returning ONLY the newest 50 noise reviews
+  const newest50Only: ReviewItem[] = dbRowsCase1.slice(0, 50).map((r) => ({
+    id: r.id,
+    author_name: 'Buyer',
+    rating_star: r.rating_star,
+    rating_exact: r.rating_exact,
+    comment: r.comment,
+    variation: r.variation,
+    created_at: r.created_at,
+    edited_at: null,
+    seller_reply: null,
+    seller_reply_at: null,
+    origin: 'crawl',
+    reviewer_type: 'user',
+    upvotes: 0,
+    downvotes: 0,
+    report_count: 0,
+    helpfulness_weight: 0,
+    include_in_rating: false,
+    criteria_ratings: {},
+    criteria_version: null,
+    verdict: 'fake',
+    fake_probability: 0.94,
+    flag_category: 'seeding_fake',
+    reason: null,
+    signals: { verified_purchase: false },
+    images: [],
+    value_tier: null,
+  }));
+
+  const pagedProduct = makeMasterProduct({
+    id: 'mp-paged-reviews',
+    slug: 'paged-flagship-phone-256gb',
+    name: 'Paged Flagship Phone 256GB',
+    categorySlug: 'smartphones',
+  });
+
+  const case1Res = await handleMcpHttpPost(
+    makeMcpRequest({
+      jsonrpc: '2.0',
+      id: 'irh-paged-1',
+      method: 'tools/call',
+      params: {
+        name: 'get_item_review_highlights',
+        arguments: {
+          slug: 'paged-flagship-phone-256gb',
+          limit: 4,
+          locale: 'en',
+        },
+      },
+    }),
+    makeOpts({
+      nowIso: () => FIXED_NOW_ISO,
+      getCachedMasterProductBySlug: async (slug) =>
+        slug === 'paged-flagship-phone-256gb' ? pagedProduct : null,
+      getCachedMasterProductReviews: async () => newest50Only,
+      getMasterProductReviewHighlights: (id, itemId) =>
+        queryMasterProductReviewHighlights(id, itemId, mockCase1.client),
+      getCachedMasterProductReviewSummary: async () =>
+        makeReviewSummary({ total_analyzed: 120, authentic_pct: 65 }),
+    })
+  );
+  assert.equal(case1Res.status, 200);
+  const case1Json = (await case1Res.json()) as {
+    result: { structuredContent: Record<string, unknown> };
+  };
+  const case1Highlights = case1Json.result.structuredContent
+    .review_highlights as Record<string, unknown>;
+  assert.equal(
+    case1Highlights.selection_tier,
+    'high_trust_verified',
+    'Must discover older high-trust verified reviews beyond the newest 50 noise reviews'
+  );
+  assert.equal(case1Highlights.eligible_verified_count, 6);
+  assert.equal(case1Highlights.high_trust_verified_count, 6);
+  assert.equal(case1Highlights.returned_count, 4);
+  const case1Items = case1Highlights.items as Array<Record<string, unknown>>;
+  assert.equal(case1Items[0]?.id, 'rev-older-item-direct-expert');
+  assert.equal(
+    case1Items[0]?.canonical_citation_url,
+    'https://rate.vn/smartphones/paged-flagship-phone-256gb#reviews'
+  );
+
+  // Case 2: Tier upgrade beyond page 1 AND >1,000 eligible rows multi-page PostgREST scan.
+  // Page 1 (newest 50) + first 1,100 eligible rows contain only `verified_fallback` reviews
+  // (`authenticity_score: 0.55 < 0.7`), while row #1,150 (PostgREST page 2) is an older
+  // `high_trust_verified` review (`authenticity_score: 0.93 >= 0.7`).
+  const dbRowsCase2: MockDbReviewRow[] = [];
+  for (let i = 0; i < 1_150; i += 1) {
+    dbRowsCase2.push({
+      id: `rev-fallback-${i + 1}`,
+      cluster_id: 'mp-tier-upgrade',
+      product_id: 'prod-listing-2',
+      item_id: null,
+      rating_star: 4,
+      rating_exact: null,
+      comment:
+        'Máy dùng ổn định cho công việc văn phòng, pin đủ một ngày làm việc cơ bản.',
+      variation: '128GB',
+      created_at: new Date(baseNewestMs - i * 60_000).toISOString(),
+      edited_at: null,
+      origin: 'crawl',
+      reviewer_type: 'user',
+      upvotes: 2,
+      downvotes: 0,
+      report_count: 0,
+      helpfulness_weight: 1.49,
+      verdict: null,
+      review_flags: {
+        verdict: 'authentic',
+        fake_probability: 0.45,
+        flag_category: 'authentic',
+        include_in_rating: true,
+        signals: { verified_purchase: true, authenticity_score: 0.55 },
+      },
+      review_points: [],
+    });
+  }
+  dbRowsCase2.push({
+    id: 'rev-page2-high-trust',
+    cluster_id: 'mp-tier-upgrade',
+    product_id: 'prod-listing-2',
+    item_id: null,
+    rating_star: 5,
+    rating_exact: 4.7,
+    comment:
+      'Đánh giá chi tiết sau 4 tháng: loa kép âm lượng lớn không rè, màn hình 120Hz mượt mà và sạc nhanh 45W đầy 70% trong đúng 30 phút.',
+    variation: '256GB',
+    created_at: new Date(baseNewestMs - 180 * 86_400_000).toISOString(),
+    edited_at: null,
+    origin: 'crawl',
+    reviewer_type: 'user',
+    upvotes: 0,
+    downvotes: 0,
+    report_count: 0,
+    helpfulness_weight: 1.0,
+    verdict: null,
+    review_flags: {
+      verdict: 'authentic',
+      fake_probability: 0.06,
+      flag_category: 'authentic',
+      include_in_rating: true,
+      signals: { verified_purchase: true, authenticity_score: 0.93 },
+    },
+    review_points: [],
+  });
+
+  const mockCase2 = createReviewHighlightsMockClient(dbRowsCase2);
+  const case2Snapshot = await queryMasterProductReviewHighlights(
+    'mp-tier-upgrade',
+    null,
+    mockCase2.client
+  );
+  assert.ok(
+    mockCase2.getRangeCalls() >= 3,
+    'Expected multi-page PostgREST scan across >1,000 eligible review rows'
+  );
+  assert.equal(
+    case2Snapshot.selectionTier,
+    'high_trust_verified',
+    'Must upgrade from verified_fallback to high_trust_verified using older page-2 high-trust review'
+  );
+  assert.equal(case2Snapshot.eligibleVerifiedCount, 1_151);
+  assert.equal(case2Snapshot.highTrustVerifiedCount, 1);
+  assert.equal(case2Snapshot.highlights[0]?.id, 'rev-page2-high-trust');
+
+  // Case 3: Dedicated public per-tool rate limit for `get_item_review_highlights` (bypassed for internal token).
+  const tightReviewsLimiter = new BoundedSlidingWindowRateLimiter({
+    windowMs: 60_000,
+    maxRequests: 2,
+    maxBuckets: 10,
+  });
+  const reviewLimitOpts: HandleMcpRequestOptions = {
+    ...makeOpts({
+      nowIso: () => FIXED_NOW_ISO,
+      getCachedMasterProductBySlug: async (slug) =>
+        slug === 'paged-flagship-phone-256gb' ? pagedProduct : null,
+      getCachedMasterProductReviews: async () => [],
+      getMasterProductReviewHighlights: async () => case2Snapshot,
+      getCachedMasterProductReviewSummary: async () => makeReviewSummary(),
+    }),
+    reviewHighlightsRateLimiter: tightReviewsLimiter,
+    internalToken: 'internal-secret-token-for-test-002',
+  };
+  const makeHighlightsCall = (extraHeaders?: Record<string, string>) =>
+    new NextRequest('https://rate.vn/api/mcp', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        accept: 'application/json',
+        'x-forwarded-for': '203.0.113.88',
+        ...extraHeaders,
+      },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 'irh-rl',
+        method: 'tools/call',
+        params: {
+          name: 'get_item_review_highlights',
+          arguments: { slug: 'paged-flagship-phone-256gb', limit: 3 },
+        },
+      }),
+    });
+  assert.equal(
+    (await handleMcpHttpPost(makeHighlightsCall(), reviewLimitOpts)).status,
+    200
+  );
+  assert.equal(
+    (await handleMcpHttpPost(makeHighlightsCall(), reviewLimitOpts)).status,
+    200
+  );
+  assert.equal(
+    (await handleMcpHttpPost(makeHighlightsCall(), reviewLimitOpts)).status,
+    429
+  );
+  assert.equal(
+    (
+      await handleMcpHttpPost(
+        makeHighlightsCall({
+          authorization: 'Bearer internal-secret-token-for-test-002',
+        }),
+        reviewLimitOpts
+      )
+    ).status,
+    200
+  );
 }
 
 async function main(): Promise<void> {
@@ -1572,6 +2152,7 @@ async function main(): Promise<void> {
   await testGetItemReviewHighlightsEndToEnd();
   testRegistryAndDiscoveryParity();
   await testPaginatedPriceHistoryWindowAndCompareTokenFallback();
+  await testPaginatedReviewHighlightsBeyondFirstPage();
   console.log('✅ MCP insights unit tests passed');
 }
 

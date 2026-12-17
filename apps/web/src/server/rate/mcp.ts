@@ -270,6 +270,8 @@ import {
   executeGetItemReviewHighlights,
   executeGetPriceHistorySummary,
   getCachedMasterProductPriceHistoryWindow,
+  getCachedMasterProductReviewHighlights,
+  selectVerifiedReviewHighlights,
   type McpInsightsDataReaders,
 } from './mcp-insights';
 
@@ -289,6 +291,7 @@ const MAX_MCP_CHAIN_BRANCH_OFFSET = 500;
 const MCP_RATE_LIMIT_WINDOW_MS = 60_000;
 const MCP_RATE_LIMIT_MAX_REQUESTS = 60;
 const MCP_PRICE_HISTORY_RATE_LIMIT_MAX_REQUESTS = 20;
+const MCP_REVIEW_HIGHLIGHTS_RATE_LIMIT_MAX_REQUESTS = 20;
 export const MCP_INTERNAL_RATE_LIMIT_MAX_REQUESTS = 600;
 const MCP_RETRY_AFTER_SECONDS = 60;
 const MAX_MCP_INTERNAL_TOKEN_LENGTH = 512;
@@ -667,6 +670,12 @@ const mcpInternalRateLimiter = new BoundedSlidingWindowRateLimiter({
 const mcpPriceHistoryRateLimiter = new BoundedSlidingWindowRateLimiter({
   windowMs: MCP_RATE_LIMIT_WINDOW_MS,
   maxRequests: MCP_PRICE_HISTORY_RATE_LIMIT_MAX_REQUESTS,
+  maxBuckets: 2_000,
+});
+
+const mcpReviewHighlightsRateLimiter = new BoundedSlidingWindowRateLimiter({
+  windowMs: MCP_RATE_LIMIT_WINDOW_MS,
+  maxRequests: MCP_REVIEW_HIGHLIGHTS_RATE_LIMIT_MAX_REQUESTS,
   maxBuckets: 2_000,
 });
 
@@ -4316,6 +4325,7 @@ export interface McpDataReaders {
     existingOffers?: MerchantOffer[]
   ) => Promise<MasterProductPriceHistorySummary>;
   getMasterProductPriceHistoryWindow?: McpInsightsDataReaders['getMasterProductPriceHistoryWindow'];
+  getMasterProductReviewHighlights?: McpInsightsDataReaders['getMasterProductReviewHighlights'];
   getCachedMasterProductExpertCitations?: (
     slug: string,
     itemId?: string | null,
@@ -4443,6 +4453,7 @@ const DEFAULT_MCP_READERS: McpDataReaders = {
   getCachedMasterProductReviewSummary,
   getCachedMasterProductPriceHistory,
   getMasterProductPriceHistoryWindow: getCachedMasterProductPriceHistoryWindow,
+  getMasterProductReviewHighlights: getCachedMasterProductReviewHighlights,
   getCachedMasterProductExpertCitations: (
     slug,
     itemId = null,
@@ -10090,6 +10101,7 @@ export interface HandleMcpRequestOptions {
   internalToken?: string | null;
   auditUrlRateLimiter?: BoundedSlidingWindowRateLimiter;
   priceHistoryRateLimiter?: BoundedSlidingWindowRateLimiter;
+  reviewHighlightsRateLimiter?: BoundedSlidingWindowRateLimiter;
 }
 
 function sanitizeMcpInternalToken(raw: unknown): string | null {
@@ -10215,6 +10227,7 @@ function resolveMcpReaders(customReaders: unknown): McpDataReaders {
     'getCachedMasterProductReviewSummary',
     'getCachedMasterProductPriceHistory',
     'getMasterProductPriceHistoryWindow',
+    'getMasterProductReviewHighlights',
     'getCachedCompareMasterProducts',
     'getCachedFilteredReviewCountsByMaster',
     'getCachedInspectProductOrShopUrl',
@@ -10472,6 +10485,40 @@ function resolveMcpReaders(customReaders: unknown): McpDataReaders {
       }
     }
     if (
+      typeof safeGetOwn(customReaders, 'getMasterProductReviewHighlights') !==
+      'function'
+    ) {
+      const customReviews = safeGetOwn(
+        customReaders,
+        'getCachedMasterProductReviews'
+      );
+      if (typeof customReviews === 'function') {
+        const reviewsReader =
+          customReviews as McpDataReaders['getCachedMasterProductReviews'];
+        setOwnProperty(
+          readers,
+          'getMasterProductReviewHighlights',
+          async (id: string) =>
+            selectVerifiedReviewHighlights(await reviewsReader(id), {
+              limit: MAX_MCP_RESULT_ITEMS,
+              citationUrl: CANONICAL_RATE_ORIGIN,
+            })
+        );
+      } else {
+        setOwnProperty(
+          readers,
+          'getMasterProductReviewHighlights',
+          async () => ({
+            selectionTier: 'none',
+            eligibleVerifiedCount: 0,
+            highTrustVerifiedCount: 0,
+            latestReviewIso: null,
+            highlights: [],
+          })
+        );
+      }
+    }
+    if (
       typeof safeGetOwn(customReaders, 'groupCatalogRowsByItem') !== 'function'
     ) {
       setOwnProperty(
@@ -10531,6 +10578,10 @@ export async function handleMcpHttpPost(
       const priceHistoryLimiter = resolveLimiterCandidate(
         safeGetOwn(safeOptions, 'priceHistoryRateLimiter'),
         mcpPriceHistoryRateLimiter
+      );
+      const reviewHighlightsLimiter = resolveLimiterCandidate(
+        safeGetOwn(safeOptions, 'reviewHighlightsRateLimiter'),
+        mcpReviewHighlightsRateLimiter
       );
       const isInternalCaller = isVerifiedInternalMcpCaller(
         request,
@@ -11570,6 +11621,23 @@ export async function handleMcpHttpPost(
                   formatZodIssuesForMcp(parsed.error.issues),
                   undefined,
                   undefined,
+                  activeProtocolVersion
+                );
+              }
+              if (
+                !isInternalCaller &&
+                !reviewHighlightsLimiter.allow(clientKey)
+              ) {
+                return jsonRpcErrorResponse(
+                  429,
+                  requestId,
+                  -32029,
+                  `Rate limit exceeded. Maximum ${MCP_REVIEW_HIGHLIGHTS_RATE_LIMIT_MAX_REQUESTS} review highlight lookups per minute.`,
+                  {
+                    code: 'RATE_LIMIT_EXCEEDED',
+                    retryAfterSeconds: MCP_RETRY_AFTER_SECONDS,
+                  },
+                  { 'Retry-After': String(MCP_RETRY_AFTER_SECONDS) },
                   activeProtocolVersion
                 );
               }

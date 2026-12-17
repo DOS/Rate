@@ -8,11 +8,13 @@ import {
 } from '@repo/shared-data/rules';
 import {
   MAX_VALID_VND_PRICE,
+  computeJReviewsWeight,
   fetchAllRows,
   getMasterProductCategorySlug,
   getMasterProductHref,
   getMasterProductOffers,
   getRateClient,
+  resolveIncludeInRating,
   type CanonicalCategorySlug,
   type MasterProduct,
   type MasterProductPriceHistorySummary,
@@ -20,6 +22,7 @@ import {
   type PriceHistoryPoint,
   type RateSchemaClient,
   type ReviewAnalysisSummary,
+  type ReviewFlagCategory,
   type ReviewItem,
 } from '@/lib/rate-api';
 import {
@@ -48,6 +51,7 @@ import {
   expertScore10ToStars5,
   roundScore,
 } from '@/lib/rating-display';
+import { extractWriterReviewPoints } from '@/lib/review-display';
 import {
   evaluateReviewTrustAssessment,
   toSafeNonNegativeVoteCount,
@@ -62,7 +66,11 @@ import {
   parseValidIsoTimestampMs,
   resolveNewestFreshnessIso,
 } from './agent-telemetry';
-import { RATE_CACHE_TAGS, withRateDataCache } from './cache-tags';
+import {
+  RATE_CACHE_TAGS,
+  masterReviewsCacheTag,
+  withRateDataCache,
+} from './cache-tags';
 import type { MasterProductPointsData } from './product-points';
 
 const CANONICAL_RATE_ORIGIN = 'https://rate.vn';
@@ -152,6 +160,10 @@ export interface McpInsightsDataReaders {
     windowStartIso: string,
     windowEndIso: string
   ) => Promise<MasterProductPriceHistoryWindowResult>;
+  getMasterProductReviewHighlights?: (
+    masterProductId: string,
+    itemId?: string | null
+  ) => Promise<SelectVerifiedReviewHighlightsResult>;
   getCachedMasterProductPoints?: (
     masterProductId: string,
     productSlug?: string | null,
@@ -1549,11 +1561,39 @@ export async function queryMasterProductPriceHistoryWindow(
       }
 
       const chunkCap = remainingGlobalRows;
+      let chunkExactCount: number | null = null;
       const chunkRows = await fetchAllRows<RawPriceHistoryWindowRow>(
         'mcp price history window',
         async (from, to) => {
           if (from >= chunkCap) {
-            windowTruncated = true;
+            if (chunkExactCount !== null) {
+              if (chunkExactCount > chunkCap) {
+                windowTruncated = true;
+              }
+              return { data: [], error: null };
+            }
+            const overflowRes = await supabase
+              .from('price_history')
+              .select(
+                'id, product_id, price, price_original, recorded_at, source'
+              )
+              .in('product_id', chunk)
+              .gte('recorded_at', boundedStartIso)
+              .lte('recorded_at', boundedEndIso)
+              .gt('price', 0)
+              .lte('price', MAX_VALID_VND_PRICE)
+              .order('recorded_at', { ascending: false })
+              .order('id', { ascending: false })
+              .range(chunkCap, chunkCap);
+            if (overflowRes.error) {
+              return overflowRes;
+            }
+            if (
+              denseArrayElements<RawPriceHistoryWindowRow>(overflowRes.data)
+                .length > 0
+            ) {
+              windowTruncated = true;
+            }
             return { data: [], error: null };
           }
           const cappedTo = Math.min(to, chunkCap - 1);
@@ -1574,8 +1614,14 @@ export async function queryMasterProductPriceHistoryWindow(
             .order('recorded_at', { ascending: false })
             .order('id', { ascending: false })
             .range(from, cappedTo);
-          if (typeof pageRes.count === 'number' && pageRes.count > chunkCap) {
-            windowTruncated = true;
+          if (
+            typeof pageRes.count === 'number' &&
+            Number.isFinite(pageRes.count)
+          ) {
+            chunkExactCount = pageRes.count;
+            if (pageRes.count > chunkCap) {
+              windowTruncated = true;
+            }
           }
           return pageRes;
         }
@@ -2285,7 +2331,7 @@ export function selectVerifiedReviewHighlights(
     Math.min(MAX_MCP_HIGHLIGHT_ITEMS, Math.floor(options.limit || 5))
   );
   const reviewAnchorUrl = `${options.citationUrl}#reviews`;
-  const rawList = denseArrayElements<unknown>(rawReviewsInput, 2_000);
+  const rawList = denseArrayElements<unknown>(rawReviewsInput, 50_000);
   const candidates: CandidateReviewHighlight[] = [];
   let latestReviewIso: string | null = null;
 
@@ -2388,6 +2434,7 @@ export function selectVerifiedReviewHighlights(
     const storedWeight = toSafeFiniteNumberOrNull(
       safeGetOwn(entry, 'helpfulness_weight')
     );
+    if (storedWeight !== null && storedWeight <= 0) continue;
     const trustWeight =
       storedWeight !== null && storedWeight > 0
         ? storedWeight
@@ -2497,6 +2544,635 @@ export function selectVerifiedReviewHighlights(
   };
 }
 
+const MAX_HIGHLIGHT_REVIEW_SCAN_ROWS = 5_000;
+const MAX_REVIEW_HIGHLIGHTS_MEMORY_CACHE_ENTRIES = 256;
+const REVIEW_HIGHLIGHTS_CACHE_TTL_MS = 300_000;
+const HIGHLIGHT_ITEM_UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const HIGHLIGHT_MISSING_SCHEMA_CODES = new Set([
+  '42883',
+  '42P01',
+  '42703',
+  'PGRST200',
+  'PGRST202',
+  'PGRST204',
+  'PGRST205',
+]);
+const VALID_HIGHLIGHT_FLAG_CATEGORIES = new Set<ReviewFlagCategory>([
+  'authentic',
+  'low_value_coin_spam',
+  'seeding_fake',
+  'competitor_sabotage',
+  'review_bombing',
+]);
+
+const HIGHLIGHT_LISTING_ANALYZED_REVIEW_SELECT =
+  'id, rating_star, rating_exact, comment, variation, created_at, edited_at, origin, reviewer_type, upvotes, downvotes, report_count, helpfulness_weight, verdict, products!inner(cluster_id), review_flags!inner(verdict, fake_probability, flag_category, include_in_rating, signals), review_points(kind, criterion_key, body, method)';
+const HIGHLIGHT_LISTING_EXPERT_REVIEW_SELECT =
+  'id, rating_star, rating_exact, comment, variation, created_at, edited_at, origin, reviewer_type, upvotes, downvotes, report_count, helpfulness_weight, verdict, products!inner(cluster_id), review_flags(verdict, fake_probability, flag_category, include_in_rating, signals), review_points(kind, criterion_key, body, method)';
+const HIGHLIGHT_ITEM_DIRECT_ANALYZED_REVIEW_SELECT =
+  'id, rating_star, rating_exact, comment, variation, created_at, edited_at, origin, reviewer_type, upvotes, downvotes, report_count, helpfulness_weight, verdict, review_flags!inner(verdict, fake_probability, flag_category, include_in_rating, signals), review_points(kind, criterion_key, body, method)';
+const HIGHLIGHT_ITEM_DIRECT_EXPERT_REVIEW_SELECT =
+  'id, rating_star, rating_exact, comment, variation, created_at, edited_at, origin, reviewer_type, upvotes, downvotes, report_count, helpfulness_weight, verdict, review_flags(verdict, fake_probability, flag_category, include_in_rating, signals), review_points(kind, criterion_key, body, method)';
+
+const EMPTY_REVIEW_HIGHLIGHTS_RESULT: SelectVerifiedReviewHighlightsResult =
+  Object.freeze({
+    selectionTier: 'none',
+    eligibleVerifiedCount: 0,
+    highTrustVerifiedCount: 0,
+    latestReviewIso: null,
+    highlights: [],
+  });
+
+function sanitizeOptionalHighlightItemUuid(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const cleaned = raw
+    .replace(/\p{Cc}+/gu, '')
+    .trim()
+    .toLowerCase();
+  if (
+    !HIGHLIGHT_ITEM_UUID_RE.test(cleaned) ||
+    /^0+$/.test(cleaned.replace(/-/g, ''))
+  ) {
+    return null;
+  }
+  return cleaned;
+}
+
+function isMissingHighlightReviewSchemaError(error: unknown): boolean {
+  if (!isPlainRecord(error)) return false;
+  const code = safeGetOwn(error, 'code');
+  return (
+    typeof code === 'string' && HIGHLIGHT_MISSING_SCHEMA_CODES.has(code.trim())
+  );
+}
+
+function normalizeHighlightPagedDbResponse(
+  raw: unknown,
+  options: { readonly ignoreMissingSchema?: boolean } = {}
+): {
+  data: Record<string, unknown>[] | null;
+  error: { message: string; code?: string } | null;
+  count?: number | null;
+} {
+  if (!isPlainRecord(raw)) {
+    return { data: [], error: null, count: 0 };
+  }
+  const rawError = safeGetOwn(raw, 'error');
+  if (rawError) {
+    if (
+      options.ignoreMissingSchema &&
+      isMissingHighlightReviewSchemaError(rawError)
+    ) {
+      return { data: [], error: null, count: 0 };
+    }
+    const errRec = isPlainRecord(rawError) ? rawError : null;
+    const rawMsg = errRec ? safeGetOwn(errRec, 'message') : undefined;
+    const rawCode = errRec ? safeGetOwn(errRec, 'code') : undefined;
+    return {
+      data: null,
+      error: {
+        message:
+          typeof rawMsg === 'string' && rawMsg.trim()
+            ? rawMsg
+            : 'mcp highlight reviews query failed',
+        ...(typeof rawCode === 'string' ? { code: rawCode } : {}),
+      },
+      count: null,
+    };
+  }
+  const rawCount = safeGetOwn(raw, 'count');
+  const count =
+    typeof rawCount === 'number' && Number.isFinite(rawCount) && rawCount >= 0
+      ? Math.floor(rawCount)
+      : null;
+  const rows = denseArrayElements<unknown>(safeGetOwn(raw, 'data')).filter(
+    (entry): entry is Record<string, unknown> => isPlainRecord(entry)
+  );
+  return { data: rows, error: null, count };
+}
+
+function mapRawHighlightReviewRowToItem(
+  rawRow: Record<string, unknown>
+): ReviewItem | null {
+  const id = safeStringOrEmpty(safeGetOwn(rawRow, 'id'));
+  if (!id) return null;
+
+  const rawFlags = safeGetOwn(rawRow, 'review_flags');
+  let vf: Record<string, unknown> | null = null;
+  if (safeIsArray(rawFlags)) {
+    for (const entry of denseArrayElements<unknown>(rawFlags, 8)) {
+      if (isPlainRecord(entry)) {
+        vf = entry;
+        break;
+      }
+    }
+  } else if (isPlainRecord(rawFlags)) {
+    vf = rawFlags;
+  }
+
+  const rawVerdictVal = vf ? safeGetOwn(vf, 'verdict') : null;
+  const verdict: 'authentic' | 'suspicious' | 'fake' | 'unanalyzed' | null =
+    rawVerdictVal === 'authentic' ||
+    rawVerdictVal === 'suspicious' ||
+    rawVerdictVal === 'fake' ||
+    rawVerdictVal === 'unanalyzed'
+      ? rawVerdictVal
+      : null;
+  const rawFlagCat = vf ? safeGetOwn(vf, 'flag_category') : null;
+  const flagCategory: ReviewFlagCategory =
+    typeof rawFlagCat === 'string' &&
+    VALID_HIGHLIGHT_FLAG_CATEGORIES.has(rawFlagCat as ReviewFlagCategory)
+      ? (rawFlagCat as ReviewFlagCategory)
+      : verdict === 'fake'
+        ? 'seeding_fake'
+        : verdict === 'suspicious'
+          ? 'low_value_coin_spam'
+          : 'authentic';
+  const includeInRating = resolveIncludeInRating(
+    vf ? safeGetOwn(vf, 'include_in_rating') : undefined,
+    flagCategory,
+    verdict
+  );
+  if (!includeInRating || verdict === 'fake') {
+    return null;
+  }
+
+  const upvotes = toSafeNonNegativeVoteCount(safeGetOwn(rawRow, 'upvotes'));
+  const downvotes = toSafeNonNegativeVoteCount(safeGetOwn(rawRow, 'downvotes'));
+  const reports = toSafeNonNegativeVoteCount(
+    safeGetOwn(rawRow, 'report_count')
+  );
+  const rawStoredWeight = toSafeFiniteNumberOrNull(
+    safeGetOwn(rawRow, 'helpfulness_weight')
+  );
+  const computedWeight =
+    rawStoredWeight !== null
+      ? rawStoredWeight
+      : computeJReviewsWeight({
+          upvotes,
+          downvotes,
+          reports,
+          flagCategory,
+          verdict,
+          includeInRating,
+        });
+  const helpfulnessWeight = includeInRating ? computedWeight : 0;
+  if (!(helpfulnessWeight > 0)) {
+    return null;
+  }
+
+  const rawPoints = safeGetOwn(rawRow, 'review_points');
+  const writerPoints = extractWriterReviewPoints(
+    safeIsArray(rawPoints) ? (rawPoints as never) : null
+  );
+  const rawRatingStar = toSafeFiniteNumberOrNull(
+    safeGetOwn(rawRow, 'rating_star')
+  );
+  const ratingStar =
+    rawRatingStar !== null && rawRatingStar > 0 ? rawRatingStar : 5;
+  const rawExact = toSafeFiniteNumberOrNull(safeGetOwn(rawRow, 'rating_exact'));
+  const ratingExact =
+    rawExact !== null && rawExact >= 1 && rawExact <= 5 ? rawExact : null;
+  const rawFakeProb = vf
+    ? toSafeFiniteNumberOrNull(safeGetOwn(vf, 'fake_probability'))
+    : null;
+  const rawSignals = vf ? safeGetOwn(vf, 'signals') : null;
+  const rawWriterVerdict = safeGetOwn(rawRow, 'verdict');
+  const writerVerdict =
+    typeof rawWriterVerdict === 'string' && rawWriterVerdict.trim()
+      ? rawWriterVerdict.trim()
+      : undefined;
+  const rawOrigin = safeGetOwn(rawRow, 'origin');
+  const origin: 'community' | 'crawl' | null =
+    rawOrigin === 'community' || rawOrigin === 'crawl' ? rawOrigin : null;
+  const reviewerType: 'expert' | 'user' =
+    safeGetOwn(rawRow, 'reviewer_type') === 'expert' ? 'expert' : 'user';
+  const rawComment = safeGetOwn(rawRow, 'comment');
+  const comment = typeof rawComment === 'string' ? rawComment : '';
+  const rawVariation = safeGetOwn(rawRow, 'variation');
+  const variation =
+    typeof rawVariation === 'string' && rawVariation ? rawVariation : null;
+  const rawCreatedAt = safeGetOwn(rawRow, 'created_at');
+  const createdAt = typeof rawCreatedAt === 'string' ? rawCreatedAt : '';
+  const rawEditedAt = safeGetOwn(rawRow, 'edited_at');
+  const editedAt =
+    typeof rawEditedAt === 'string' && rawEditedAt ? rawEditedAt : null;
+
+  const item: ReviewItem = {
+    id,
+    author_name: 'Reviewer',
+    rating_star: ratingStar,
+    rating_exact: ratingExact,
+    comment,
+    variation,
+    created_at: createdAt,
+    edited_at: editedAt,
+    seller_reply: null,
+    seller_reply_at: null,
+    origin,
+    reviewer_type: reviewerType,
+    upvotes,
+    downvotes,
+    report_count: reports,
+    helpfulness_weight: helpfulnessWeight,
+    include_in_rating: includeInRating,
+    criteria_ratings: {},
+    criteria_version: null,
+    verdict,
+    fake_probability: rawFakeProb,
+    flag_category: flagCategory,
+    reason: null,
+    signals: isPlainRecord(rawSignals) ? rawSignals : null,
+    images: [],
+    value_tier: null,
+    ...(writerVerdict ? { writer_verdict: writerVerdict } : {}),
+    ...(writerPoints.pros.length > 0 ? { writer_pros: writerPoints.pros } : {}),
+    ...(writerPoints.cons.length > 0 ? { writer_cons: writerPoints.cons } : {}),
+  };
+  item.trust_assessment = evaluateReviewTrustAssessment(item, {
+    verdict: rawWriterVerdict,
+    points: safeIsArray(rawPoints) ? rawPoints : null,
+  });
+  return item;
+}
+
+/**
+ * Eligibility-filtered, PostgREST-paginated reader for `get_item_review_highlights`.
+ * Unlike `getCachedMasterProductReviews` (which returns only the newest 50 reviews
+ * for the initial UI listing page), this pages through all eligible reviews across
+ * clustered listings and item-direct community/expert reviews via `fetchAllRows`,
+ * filtering out excluded/fake/unanalyzed rows (`include_in_rating = false` or
+ * `helpfulness_weight <= 0`) at the database level so older high-trust verified
+ * reviews are always considered.
+ */
+export async function queryMasterProductReviewHighlights(
+  masterProductId: string,
+  itemId?: string | null,
+  clientOverride?: Pick<RateSchemaClient, 'from'> | null,
+  maxScanRowsOverride?: number
+): Promise<SelectVerifiedReviewHighlightsResult> {
+  const cleanMasterId = sanitizeWindowEntityId(masterProductId);
+  if (!cleanMasterId) {
+    return EMPTY_REVIEW_HIGHLIGHTS_RESULT;
+  }
+
+  const maxScanCap =
+    typeof maxScanRowsOverride === 'number' &&
+    Number.isFinite(maxScanRowsOverride) &&
+    maxScanRowsOverride >= 1
+      ? Math.min(
+          MAX_HIGHLIGHT_REVIEW_SCAN_ROWS,
+          Math.floor(maxScanRowsOverride)
+        )
+      : MAX_HIGHLIGHT_REVIEW_SCAN_ROWS;
+
+  const supabase = (clientOverride ?? getRateClient()) as unknown as {
+    from: (table: string) => Record<string, unknown>;
+  };
+
+  let parentItemId = sanitizeOptionalHighlightItemUuid(itemId);
+  if (!parentItemId) {
+    const masterTable = supabase.from('master_products') as {
+      select: (cols: string) => {
+        eq: (
+          col: string,
+          val: string
+        ) => {
+          maybeSingle: () => PromiseLike<unknown>;
+        };
+      };
+    };
+    const rawMasterRes = await masterTable
+      .select('item_id')
+      .eq('id', cleanMasterId)
+      .maybeSingle();
+    if (isPlainRecord(rawMasterRes)) {
+      const err = safeGetOwn(rawMasterRes, 'error');
+      if (err) {
+        if (!isMissingHighlightReviewSchemaError(err)) {
+          const msg = isPlainRecord(err) ? safeGetOwn(err, 'message') : null;
+          throw new Error(
+            typeof msg === 'string' && msg.trim()
+              ? msg
+              : 'mcp highlight reviews master item lookup failed'
+          );
+        }
+      } else {
+        const masterRow = safeGetOwn(rawMasterRes, 'data');
+        if (isPlainRecord(masterRow)) {
+          parentItemId = sanitizeOptionalHighlightItemUuid(
+            safeGetOwn(masterRow, 'item_id')
+          );
+        }
+      }
+    }
+  }
+
+  type ChainableReviewQuery = {
+    select: (cols: string, opts?: { count?: 'exact' }) => ChainableReviewQuery;
+    eq: (col: string, val: unknown) => ChainableReviewQuery;
+    not: (col: string, op: string, val: unknown) => ChainableReviewQuery;
+    is: (col: string, val: null) => ChainableReviewQuery;
+    filter: (col: string, op: string, val: unknown) => ChainableReviewQuery;
+    or: (filters: string) => ChainableReviewQuery;
+    order: (
+      col: string,
+      opts?: { ascending?: boolean; nullsFirst?: boolean }
+    ) => ChainableReviewQuery;
+    range: (from: number, to: number) => PromiseLike<unknown>;
+  };
+
+  const fetchBoundedEligibleRows = async (
+    label: string,
+    cap: number,
+    ignoreMissingSchema: boolean,
+    buildQuery: () => ChainableReviewQuery
+  ): Promise<Record<string, unknown>[]> => {
+    const fetched = await fetchAllRows<Record<string, unknown>>(
+      label,
+      async (from, to) => {
+        if (from >= cap) {
+          return { data: [], error: null };
+        }
+        const cappedTo = Math.min(to, cap - 1);
+        const rawRes = await buildQuery()
+          .or('helpfulness_weight.gt.0,helpfulness_weight.is.null')
+          .order('helpfulness_weight', { ascending: false, nullsFirst: false })
+          .order('upvotes', { ascending: false, nullsFirst: false })
+          .order('created_at', { ascending: false })
+          .order('id', { ascending: false })
+          .range(from, cappedTo);
+        return normalizeHighlightPagedDbResponse(rawRes, {
+          ignoreMissingSchema,
+        });
+      }
+    );
+    return fetched.length > cap ? fetched.slice(0, cap) : fetched;
+  };
+
+  const reviewsTable = () =>
+    supabase.from('reviews') as unknown as ChainableReviewQuery;
+
+  // Enforce `maxScanCap` as a single global row budget across expert, listing,
+  // and item-direct review scans so one request never multiplies row reads.
+  let remainingGlobalRows = maxScanCap;
+  const expertBudget = Math.min(200, Math.ceil(remainingGlobalRows / 4));
+  const [listingExpertRows, itemDirectExpertRows] = await Promise.all([
+    expertBudget > 0
+      ? fetchBoundedEligibleRows(
+          'mcp listing expert review highlights',
+          expertBudget,
+          false,
+          () =>
+            reviewsTable()
+              .select(HIGHLIGHT_LISTING_EXPERT_REVIEW_SELECT, {
+                count: 'exact',
+              })
+              .eq('products.cluster_id', cleanMasterId)
+              .eq('reviewer_type', 'expert')
+        )
+      : Promise.resolve([] as Record<string, unknown>[]),
+    parentItemId && expertBudget > 0
+      ? fetchBoundedEligibleRows(
+          'mcp item-direct expert review highlights',
+          expertBudget,
+          true,
+          () =>
+            reviewsTable()
+              .select(HIGHLIGHT_ITEM_DIRECT_EXPERT_REVIEW_SELECT, {
+                count: 'exact',
+              })
+              .is('product_id', null)
+              .filter('item_id', 'eq', parentItemId)
+              .eq('reviewer_type', 'expert')
+        )
+      : Promise.resolve([] as Record<string, unknown>[]),
+  ]);
+  remainingGlobalRows = Math.max(
+    0,
+    remainingGlobalRows - listingExpertRows.length - itemDirectExpertRows.length
+  );
+
+  const listingAnalyzedRows =
+    remainingGlobalRows > 0
+      ? await fetchBoundedEligibleRows(
+          'mcp listing review highlights',
+          remainingGlobalRows,
+          false,
+          () =>
+            reviewsTable()
+              .select(HIGHLIGHT_LISTING_ANALYZED_REVIEW_SELECT, {
+                count: 'exact',
+              })
+              .eq('products.cluster_id', cleanMasterId)
+              .not('review_flags.include_in_rating', 'is', false)
+        )
+      : [];
+  remainingGlobalRows = Math.max(
+    0,
+    remainingGlobalRows - listingAnalyzedRows.length
+  );
+
+  const itemDirectAnalyzedRows =
+    parentItemId && remainingGlobalRows > 0
+      ? await fetchBoundedEligibleRows(
+          'mcp item-direct review highlights',
+          remainingGlobalRows,
+          true,
+          () =>
+            reviewsTable()
+              .select(HIGHLIGHT_ITEM_DIRECT_ANALYZED_REVIEW_SELECT, {
+                count: 'exact',
+              })
+              .is('product_id', null)
+              .filter('item_id', 'eq', parentItemId)
+              .not('review_flags.include_in_rating', 'is', false)
+        )
+      : [];
+
+  const seenIds = new Set<string>();
+  const normalizedReviews: ReviewItem[] = [];
+  const allBatches = [
+    listingAnalyzedRows,
+    itemDirectAnalyzedRows,
+    listingExpertRows,
+    itemDirectExpertRows,
+  ];
+  for (let b = 0; b < allBatches.length; b += 1) {
+    const batch = allBatches[b]!;
+    for (let i = 0; i < batch.length; i += 1) {
+      const row = batch[i];
+      if (!isPlainRecord(row)) continue;
+      const rowId = safeStringOrEmpty(safeGetOwn(row, 'id'));
+      if (!rowId || seenIds.has(rowId)) continue;
+      seenIds.add(rowId);
+      const mapped = mapRawHighlightReviewRowToItem(row);
+      if (mapped) {
+        normalizedReviews.push(mapped);
+      }
+    }
+  }
+
+  return selectVerifiedReviewHighlights(normalizedReviews, {
+    limit: MAX_MCP_HIGHLIGHT_ITEMS,
+    citationUrl: CANONICAL_RATE_ORIGIN,
+  });
+}
+
+interface ReviewHighlightsMemoryCacheEntry {
+  expiresAtMs: number;
+  value?: SelectVerifiedReviewHighlightsResult;
+  inFlight?: Promise<SelectVerifiedReviewHighlightsResult>;
+}
+
+const reviewHighlightsMemoryCache = new Map<
+  string,
+  ReviewHighlightsMemoryCacheEntry
+>();
+
+function pruneReviewHighlightsMemoryCache(nowMs: number): void {
+  for (const [k, entry] of reviewHighlightsMemoryCache) {
+    if (!entry.inFlight && entry.expiresAtMs <= nowMs) {
+      reviewHighlightsMemoryCache.delete(k);
+    }
+  }
+  while (
+    reviewHighlightsMemoryCache.size >=
+    MAX_REVIEW_HIGHLIGHTS_MEMORY_CACHE_ENTRIES
+  ) {
+    const oldestKey = reviewHighlightsMemoryCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    reviewHighlightsMemoryCache.delete(oldestKey);
+  }
+}
+
+/**
+ * Dual-layer cached wrapper for `queryMasterProductReviewHighlights`.
+ * Caches only the compact top-10 formatted highlight snapshot + full-history
+ * counts (`< 10 KB` JSON, well within Next.js's 2 MB Data Cache entry limit),
+ * invalidated on-demand via `rate:reviews` and `masterReviewsCacheTag(id)`.
+ */
+export async function getCachedMasterProductReviewHighlights(
+  masterProductId: string,
+  itemId?: string | null
+): Promise<SelectVerifiedReviewHighlightsResult> {
+  const cleanMasterId = sanitizeWindowEntityId(masterProductId);
+  if (!cleanMasterId) {
+    return EMPTY_REVIEW_HIGHLIGHTS_RESULT;
+  }
+  const cleanItemId = sanitizeOptionalHighlightItemUuid(itemId) ?? '';
+  const memoryKey = `${cleanMasterId}|${cleanItemId || 'auto'}`;
+  const nowMs = Date.now();
+
+  const existing = reviewHighlightsMemoryCache.get(memoryKey);
+  if (existing) {
+    if (existing.value && existing.expiresAtMs > nowMs) {
+      reviewHighlightsMemoryCache.delete(memoryKey);
+      reviewHighlightsMemoryCache.set(memoryKey, existing);
+      return existing.value;
+    }
+    if (existing.inFlight) {
+      return existing.inFlight;
+    }
+    reviewHighlightsMemoryCache.delete(memoryKey);
+  }
+
+  const runCachedQuery = withRateDataCache(
+    async () =>
+      queryMasterProductReviewHighlights(cleanMasterId, cleanItemId || null),
+    ['rate-mcp-review-highlights', cleanMasterId, cleanItemId || 'auto'],
+    {
+      revalidate: 300,
+      tags: [RATE_CACHE_TAGS.REVIEWS, masterReviewsCacheTag(cleanMasterId)],
+    }
+  );
+
+  const inFlight = runCachedQuery()
+    .then((result) => {
+      pruneReviewHighlightsMemoryCache(Date.now());
+      reviewHighlightsMemoryCache.set(memoryKey, {
+        expiresAtMs: Date.now() + REVIEW_HIGHLIGHTS_CACHE_TTL_MS,
+        value: result,
+      });
+      return result;
+    })
+    .catch((err) => {
+      reviewHighlightsMemoryCache.delete(memoryKey);
+      throw err;
+    });
+
+  pruneReviewHighlightsMemoryCache(nowMs);
+  reviewHighlightsMemoryCache.set(memoryKey, {
+    expiresAtMs: nowMs + REVIEW_HIGHLIGHTS_CACHE_TTL_MS,
+    inFlight,
+  });
+
+  return inFlight;
+}
+
+function materializeReviewHighlightsSnapshot(
+  snapshot: unknown,
+  options: {
+    readonly limit: number;
+    readonly citationUrl: string;
+    readonly fallbackLatestReviewIso: string | null;
+  }
+): SelectVerifiedReviewHighlightsResult | null {
+  if (!isPlainRecord(snapshot)) return null;
+  const rawHighlights = safeGetOwn(snapshot, 'highlights');
+  if (!safeIsArray(rawHighlights)) return null;
+
+  const boundedLimit = Math.max(
+    1,
+    Math.min(MAX_MCP_HIGHLIGHT_ITEMS, Math.floor(options.limit || 5))
+  );
+  const reviewAnchorUrl = `${options.citationUrl}#reviews`;
+  const rawItems = denseArrayElements<unknown>(
+    rawHighlights,
+    MAX_MCP_HIGHLIGHT_ITEMS
+  ).filter((item): item is FormattedReviewHighlight => isPlainRecord(item));
+  const highlights: FormattedReviewHighlight[] = rawItems
+    .slice(0, boundedLimit)
+    .map((item) => ({
+      ...item,
+      canonical_citation_url: reviewAnchorUrl,
+    }));
+
+  const rawTier = safeGetOwn(snapshot, 'selectionTier');
+  const selectionTier: ReviewHighlightSelectionTier =
+    rawTier === 'high_trust_verified' ||
+    rawTier === 'verified_fallback' ||
+    rawTier === 'none'
+      ? rawTier
+      : highlights.length > 0
+        ? 'verified_fallback'
+        : 'none';
+  const eligibleVerifiedCount = toSafeNonNegativeInt(
+    safeGetOwn(snapshot, 'eligibleVerifiedCount'),
+    rawItems.length
+  );
+  const highTrustVerifiedCount = toSafeNonNegativeInt(
+    safeGetOwn(snapshot, 'highTrustVerifiedCount'),
+    selectionTier === 'high_trust_verified' ? rawItems.length : 0
+  );
+  const snapshotLatestIso = resolveValidIsoTimestamp(
+    safeGetOwn(snapshot, 'latestReviewIso')
+  );
+  const mergedLatest = resolveNewestFreshnessIso([
+    snapshotLatestIso,
+    options.fallbackLatestReviewIso,
+  ]);
+  return {
+    selectionTier,
+    eligibleVerifiedCount,
+    highTrustVerifiedCount,
+    latestReviewIso:
+      mergedLatest !== DATA_FRESHNESS_UNKNOWN ? mergedLatest : null,
+    highlights,
+  };
+}
+
 export async function executeGetItemReviewHighlights(
   rawArgs: z.infer<typeof GetItemReviewHighlightsInputSchema>,
   readers: McpInsightsDataReaders
@@ -2535,13 +3211,22 @@ export async function executeGetItemReviewHighlights(
   const itemId =
     resolvedItemId ?? safeStringOrNull(safeGetOwn(product, 'item_id'));
 
+  const productHref = getMasterProductHref(product);
+  const productCitationUrl = buildCanonicalRateUrl(productHref);
+  const reviewsCitationUrl = `${productCitationUrl}#reviews`;
+
   const readPoints = readers.getCachedMasterProductPoints;
-  const [fetchedReviews, rawPointsData] = await Promise.all([
-    readers.getCachedMasterProductReviews(productId),
-    typeof readPoints === 'function'
-      ? readPoints(productId, productSlug, category, itemId)
-      : Promise.resolve({ rows: [], reviewCount: 0 }),
-  ]);
+  const readHighlights = readers.getMasterProductReviewHighlights;
+  const [fetchedReviews, rawHighlightSnapshot, rawPointsData] =
+    await Promise.all([
+      readers.getCachedMasterProductReviews(productId),
+      typeof readHighlights === 'function'
+        ? readHighlights(productId, itemId)
+        : Promise.resolve(null),
+      typeof readPoints === 'function'
+        ? readPoints(productId, productSlug, category, itemId)
+        : Promise.resolve({ rows: [], reviewCount: 0 }),
+    ]);
 
   const rawReviews = denseArrayElements<unknown>(fetchedReviews).filter(
     (r): r is ReviewItem => isPlainRecord(r)
@@ -2567,10 +3252,6 @@ export async function executeGetItemReviewHighlights(
     categorySlug: category,
     pointsReviewCount: storedPointReviewCount,
   });
-
-  const productHref = getMasterProductHref(product);
-  const productCitationUrl = buildCanonicalRateUrl(productHref);
-  const reviewsCitationUrl = `${productCitationUrl}#reviews`;
 
   let pointsSource: 'product_points' | 'review_summary_fallback' | 'none' =
     'none';
@@ -2658,10 +3339,16 @@ export async function executeGetItemReviewHighlights(
     }
   }
 
-  const selectedReviews = selectVerifiedReviewHighlights(rawReviews, {
+  const firstPageReviewsSelection = selectVerifiedReviewHighlights(rawReviews, {
     limit,
     citationUrl: productCitationUrl,
   });
+  const selectedReviews =
+    materializeReviewHighlightsSnapshot(rawHighlightSnapshot, {
+      limit,
+      citationUrl: productCitationUrl,
+      fallbackLatestReviewIso: firstPageReviewsSelection.latestReviewIso,
+    }) ?? firstPageReviewsSelection;
 
   const { observedAt: productObservedAt, freshnessSource: baseFreshness } =
     resolveProductObservedAt(product, snapshotAt);
