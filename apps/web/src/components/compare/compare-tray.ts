@@ -642,7 +642,7 @@ function writeCompareTray(items: CompareTrayItem[]): {
     // Ignore dispatch errors in restricted environments
   }
   return {
-    items: cloneCompareTrayItems(sameCategory),
+    items: cloneCompareTrayItems(eventItems),
     persisted,
   };
 }

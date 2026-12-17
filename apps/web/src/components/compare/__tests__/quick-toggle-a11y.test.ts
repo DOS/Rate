@@ -33,9 +33,12 @@ import CompareTrayBarContent from '../CompareTrayBarContent';
 import CompareQuickToggle, {
   formatCompareQuickToggleAriaLabel,
   readPersistedCompareSelected,
+  resolveActiveCompareToggleItem,
   resolveCompareQuickToggleA11y,
   resolveOptimisticCompareOutcome,
 } from '../CompareQuickToggle';
+import { resolveActiveDockItem } from '../../product/MobileQuickDock';
+import { extractVariantItemKeys } from '../../product/item/selected-variant';
 import WatchlistQuickToggle, {
   formatWatchlistQuickToggleAriaLabel,
   resolveWatchlistQuickToggleA11y,
@@ -990,6 +993,134 @@ assert.equal(
     /if \(outcome\.rolledBack\)\s*\{\s*setOptimisticSelected\(outcome\.nextSelected\);/,
     'CompareQuickToggle must revert optimistic state on rollback'
   );
+}
+
+// ---------------------------------------------------------------------------
+// Variant-synced hero CompareQuickToggle matches MobileQuickDock (DOS/Rate#4234)
+// ---------------------------------------------------------------------------
+{
+  const fallbackItem = {
+    slug: 'iphone-16-pro-max',
+    name: 'iPhone 16 Pro Max',
+    brand: 'Apple',
+    thumbnail: '/img/default.jpg',
+    min_price: 28_990_000,
+    currency: 'VND' as const,
+    categoryPath: '/smartphones',
+  };
+  const variant256 = {
+    slug: 'iphone-16-pro-max-256gb',
+    name: 'iPhone 16 Pro Max 256GB',
+    brand: 'Apple',
+    thumbnail: '/img/256.jpg',
+    min_price: 28_990_000,
+    currency: 'VND' as const,
+    categoryPath: '/smartphones',
+  };
+  const variant512 = {
+    slug: 'iphone-16-pro-max-512gb',
+    name: 'iPhone 16 Pro Max 512GB',
+    brand: 'Apple',
+    thumbnail: '/img/512.jpg',
+    min_price: 34_990_000,
+    currency: 'VND' as const,
+    categoryPath: '/smartphones',
+  };
+  const variantItems = {
+    '256gb': variant256,
+    '512gb': variant512,
+  };
+
+  assert.deepEqual(extractVariantItemKeys(variantItems), ['256gb', '512gb']);
+  assert.deepEqual(extractVariantItemKeys(undefined), []);
+  assert.deepEqual(
+    extractVariantItemKeys(['not-a-record'] as unknown as Record<
+      string,
+      unknown
+    >),
+    []
+  );
+
+  // Hero CompareQuickToggle and MobileQuickDock resolve identical variant items across every key.
+  for (const key of [
+    '256gb',
+    '512gb',
+    'unknown',
+    '__proto__',
+    'constructor',
+    '',
+  ]) {
+    assert.deepEqual(
+      resolveActiveCompareToggleItem(fallbackItem, variantItems, key),
+      resolveActiveDockItem(fallbackItem, variantItems, key),
+      `Hero CompareQuickToggle and MobileQuickDock must resolve identically for variant key ${JSON.stringify(key)}`
+    );
+  }
+  assert.equal(
+    resolveActiveCompareToggleItem(fallbackItem, variantItems, '512gb').slug,
+    'iphone-16-pro-max-512gb'
+  );
+  assert.equal(
+    resolveActiveCompareToggleItem(fallbackItem, variantItems, '512gb')
+      .min_price,
+    34_990_000
+  );
+  assert.equal(
+    resolveActiveCompareToggleItem(fallbackItem, variantItems, '512gb')
+      .thumbnail,
+    '/img/512.jpg'
+  );
+  assert.equal(
+    resolveActiveCompareToggleItem(fallbackItem, variantItems, '__proto__')
+      .slug,
+    fallbackItem.slug
+  );
+
+  // SSR render with variantItems + defaultVariantKey resolves the default variant item
+  // for both the Compare and Watchlist hero buttons.
+  const Provider = NextIntlClientProvider as React.ComponentType<{
+    locale: string;
+    messages: Record<string, unknown>;
+    timeZone: string;
+    children?: React.ReactNode;
+  }>;
+  const sharedEn = pickClientMessages(
+    enMessages as unknown as Record<string, unknown>
+  );
+  const variantHeroHtml = renderToStaticMarkup(
+    React.createElement(
+      Provider,
+      {
+        locale: 'en',
+        messages: sharedEn,
+        timeZone: 'Asia/Ho_Chi_Minh',
+      },
+      React.createElement(CompareQuickToggle, {
+        compact: true,
+        includeWatchlist: true,
+        item: fallbackItem,
+        variantItems,
+        defaultVariantKey: '512gb',
+      })
+    )
+  );
+  assert.ok(
+    variantHeroHtml.includes('iPhone 16 Pro Max 512GB'),
+    'SSR CompareQuickToggle with variantItems + defaultVariantKey must render the default variant name'
+  );
+  assert.equal(
+    (variantHeroHtml.match(/iPhone 16 Pro Max 512GB/g) ?? []).length,
+    2,
+    'Both hero Watchlist and Compare buttons must receive the active variant item'
+  );
+
+  // Source guard: CompareQuickToggle wires useSelectedVariant identically to MobileQuickDock.
+  const compareToggleSrc = fs.readFileSync(
+    path.join(webRoot, 'src/components/compare/CompareQuickToggle.tsx'),
+    'utf8'
+  );
+  assert.match(compareToggleSrc, /useSelectedVariant\(/);
+  assert.match(compareToggleSrc, /resolveActiveCompareToggleItem\(/);
 }
 
 console.log('✅ quick-toggle-a11y passed');
