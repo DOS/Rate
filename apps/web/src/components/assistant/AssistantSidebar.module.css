@@ -684,3 +684,397 @@
   outline: 2px solid var(--rate-focus-ring);
   outline-offset: 2px;
 }
+
+/* Shopping Intent Watch handoff bar & inline preview (DOS/Rate#4246) */
+.intentWatchBar {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.intentTriggerBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.375rem;
+  align-self: flex-start;
+  min-height: 44px;
+  padding: 0.375rem 0.75rem;
+  border-radius: 999px;
+  border: 1px solid var(--rate-border-strong);
+  background-color: var(--rate-bg-surface);
+  color: var(--rate-fg-primary);
+  font-family: inherit;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  line-height: 1.25;
+  cursor: pointer;
+}
+
+.intentTriggerBtn:hover {
+  border-color: var(--rate-ink-primary);
+  background-color: var(--rate-brand-bg);
+  color: var(--rate-ink-primary);
+}
+
+.intentTriggerBtn:focus-visible {
+  outline: 2px solid var(--rate-focus-ring);
+  outline-offset: 2px;
+}
+
+.intentTriggerBtnActive {
+  border-color: var(--rate-ink-primary);
+  background-color: var(--rate-brand-bg);
+  color: var(--rate-ink-primary);
+}
+
+.intentPreview {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  padding: 0.625rem 0.75rem;
+  border-radius: var(--rate-radius-btn);
+  border: 1px solid var(--rate-border-strong);
+  background-color: var(--rate-bg-surface);
+}
+
+.intentPreviewHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.intentPreviewTitle {
+  font-size: 0.8125rem;
+  font-weight: 700;
+  line-height: 1.3;
+  color: var(--rate-fg-primary);
+}
+
+.intentPreviewCloseBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0;
+  border-radius: var(--rate-radius-btn);
+  border: 1px solid var(--rate-border-subtle);
+  background-color: var(--rate-bg-elevated);
+  color: var(--rate-fg-secondary);
+  font-family: inherit;
+  font-size: 0.75rem;
+  cursor: pointer;
+}
+
+.intentPreviewCloseBtn:hover {
+  color: var(--rate-fg-primary);
+  border-color: var(--rate-border-strong);
+}
+
+.intentPreviewCloseBtn:focus-visible {
+  outline: 2px solid var(--rate-focus-ring);
+  outline-offset: 2px;
+}
+
+.intentPreviewForm {
+  display: flex;
+  align-items: stretch;
+  gap: 0.375rem;
+}
+
+.intentPreviewInput {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 44px;
+  padding: 0.375rem 0.625rem;
+  border-radius: var(--rate-radius-btn);
+  border: 1px solid var(--rate-input-border);
+  background-color: var(--rate-input-bg, var(--rate-bg-canvas));
+  color: var(--rate-fg-primary);
+  font-family: inherit;
+  font-size: 0.8125rem;
+  line-height: 1.3;
+}
+
+.intentPreviewInput::placeholder {
+  color: var(--rate-fg-muted);
+}
+
+.intentPreviewInput:focus-visible {
+  outline: 2px solid var(--rate-focus-ring);
+  outline-offset: 1px;
+}
+
+.intentPreviewParseBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  padding: 0 0.75rem;
+  flex-shrink: 0;
+  border-radius: var(--rate-radius-btn);
+  border: 1px solid var(--rate-border-strong);
+  background-color: var(--rate-bg-elevated);
+  color: var(--rate-fg-primary);
+  font-family: inherit;
+  font-size: 0.75rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.intentPreviewParseBtn:hover:not(:disabled) {
+  border-color: var(--rate-ink-primary);
+  background-color: var(--rate-brand-bg);
+  color: var(--rate-ink-primary);
+}
+
+.intentPreviewParseBtn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.intentPreviewParseBtn:focus-visible {
+  outline: 2px solid var(--rate-focus-ring);
+  outline-offset: 2px;
+}
+
+.intentStatusText {
+  font-size: 0.75rem;
+  color: var(--rate-fg-secondary);
+}
+
+.intentPreviewChips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.375rem;
+}
+
+.intentPreviewChip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.1875rem 0.25rem 0.1875rem 0.5625rem;
+  border-radius: 999px;
+  border: 1px solid var(--rate-ink-primary);
+  background-color: var(--rate-brand-bg);
+  color: var(--rate-ink-primary);
+  font-size: 0.75rem;
+  font-weight: 600;
+  line-height: 1.25;
+}
+
+.intentPreviewChipRemove {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 28px;
+  min-height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background-color: transparent;
+  color: inherit;
+  font-family: inherit;
+  font-size: 0.6875rem;
+  cursor: pointer;
+}
+
+.intentPreviewChipRemove:hover {
+  background-color: var(--rate-bg-surface);
+}
+
+.intentPreviewChipRemove:focus-visible {
+  outline: 2px solid var(--rate-focus-ring);
+  outline-offset: 1px;
+}
+
+.intentPreviewControls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.375rem;
+}
+
+.intentToggleBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  padding: 0.25rem 0.625rem;
+  border-radius: var(--rate-radius-btn);
+  border: 1px solid var(--rate-border-subtle);
+  background-color: var(--rate-bg-elevated);
+  color: var(--rate-fg-primary);
+  font-family: inherit;
+  font-size: 0.75rem;
+  font-weight: 600;
+  line-height: 1.2;
+  cursor: pointer;
+}
+
+.intentToggleBtn:hover:not(:disabled) {
+  border-color: var(--rate-border-strong);
+  background-color: var(--rate-bg-canvas);
+}
+
+.intentToggleBtn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.intentToggleBtn:focus-visible {
+  outline: 2px solid var(--rate-focus-ring);
+  outline-offset: 2px;
+}
+
+.intentToggleBtnActive {
+  border-color: var(--rate-ink-primary);
+  background-color: var(--rate-brand-bg);
+  color: var(--rate-ink-primary);
+}
+
+.intentPreviewActions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.375rem;
+}
+
+.intentPrimaryBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  padding: 0.375rem 0.75rem;
+  border-radius: var(--rate-radius-btn);
+  border: 1px solid var(--rate-brand);
+  background-color: var(--rate-brand);
+  color: var(--rate-brand-fg);
+  font-family: inherit;
+  font-size: 0.75rem;
+  font-weight: 700;
+  line-height: 1.25;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.intentPrimaryBtn:hover:not(:disabled) {
+  background-color: var(--rate-brand-hover);
+  border-color: var(--rate-brand-hover);
+  color: var(--rate-brand-fg);
+}
+
+.intentPrimaryBtn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.intentPrimaryBtn:focus-visible {
+  outline: 2px solid var(--rate-focus-ring);
+  outline-offset: 2px;
+}
+
+.intentSecondaryBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  padding: 0.375rem 0.6875rem;
+  border-radius: var(--rate-radius-btn);
+  border: 1px solid var(--rate-border-strong);
+  background-color: var(--rate-bg-elevated);
+  color: var(--rate-fg-primary);
+  font-family: inherit;
+  font-size: 0.75rem;
+  font-weight: 600;
+  line-height: 1.25;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.intentSecondaryBtn:hover:not(:disabled) {
+  border-color: var(--rate-ink-primary);
+  background-color: var(--rate-brand-bg);
+  color: var(--rate-ink-primary);
+}
+
+.intentSecondaryBtn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.intentSecondaryBtn:focus-visible {
+  outline: 2px solid var(--rate-focus-ring);
+  outline-offset: 2px;
+}
+
+.intentGuestHint {
+  margin: 0;
+  font-size: 0.75rem;
+  line-height: 1.4;
+  color: var(--rate-fg-secondary);
+}
+
+.intentSavedBanner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.375rem;
+  padding: 0.5rem 0.625rem;
+  border-radius: var(--rate-radius-btn);
+  border: 1px solid var(--rate-border-strong);
+  background-color: var(--rate-status-info-bg);
+  color: var(--rate-status-info-fg);
+  font-size: 0.75rem;
+  font-weight: 600;
+  line-height: 1.35;
+}
+
+.intentSavedLink {
+  display: inline-flex;
+  align-items: center;
+  min-height: 36px;
+  color: var(--rate-ink-primary);
+  font-weight: 700;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.intentSavedLink:focus-visible {
+  outline: 2px solid var(--rate-focus-ring);
+  outline-offset: 2px;
+}
+
+.intentErrorBanner {
+  padding: 0.5rem 0.625rem;
+  border-radius: var(--rate-radius-btn);
+  border: 1px solid var(--rate-border-strong);
+  background-color: var(--rate-status-bad-bg);
+  color: var(--rate-fg-primary);
+  font-size: 0.75rem;
+  line-height: 1.4;
+}
+
+@media (min-width: 1024px) {
+  .intentTriggerBtn {
+    min-height: 36px;
+  }
+
+  .intentPreviewCloseBtn {
+    min-width: 32px;
+    min-height: 32px;
+  }
+
+  .intentPreviewInput,
+  .intentPreviewParseBtn,
+  .intentPrimaryBtn,
+  .intentSecondaryBtn {
+    min-height: 36px;
+  }
+
+  .intentToggleBtn {
+    min-height: 32px;
+  }
+}
