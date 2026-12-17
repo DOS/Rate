@@ -333,6 +333,13 @@ test('Part A: Xiaomi Redmi Pad 2 splits 4G, WiFi 6GB, and base while excluding P
   }
   assert.equal(resolveRedmiPad2Variant('Xiaomi Redmi Pad 2 Wi-Fi 4G + 128GB'), 'base');
   assert.equal(resolveRedmiPad2Variant('Xiaomi Redmi Pad 2 Wi-Fi 6 + 128GB'), 'wifi-6gb');
+  // Multi-variant titles follow the first RAM pair (matching ProductNormalizer's ram_gb parser).
+  assert.equal(resolveRedmiPad2Variant('Xiaomi Redmi Pad 2 WiFi 4GB/128GB/6GB/128GB'), 'base');
+  assert.equal(resolveRedmiPad2Variant('Xiaomi Redmi Pad 2 WiFi 6GB/128GB/4GB/128GB'), 'wifi-6gb');
+  assert.equal(
+    key('Xiaomi Redmi Pad 2 WiFi 4GB/128GB/6GB/128GB'),
+    'xiaomi:redmi-pad-2:128gb'
+  );
   assert.equal(splitModelKey(key('Redmi Pad 2 RAM 4G 128GB'))?.itemKey, 'xiaomi:redmi-pad-2');
   assert.equal(splitModelKey(key('Redmi Pad 2 4G RAM 128GB'))?.itemKey, 'xiaomi:redmi-pad-2');
   assert.equal(key('Xiaomi Redmi Pad 2 8GB/256GB'), 'xiaomi:redmi-pad-2:256gb');
@@ -540,8 +547,14 @@ test('Part C: Asus 90LM/90LA monitor factory MPNs and post-code brackets stay ou
     monitor('Màn hình Asus TUF Gaming 90LMBG0-B01921 27inch'),
     'asus:90lmbg0-b01921:unknown'
   );
-  // Closed single-token parenthesised model codes stay preserved.
+  assert.equal(
+    monitor('Màn hình Asus TUF Gaming 90LMBG0-B01921 HDMI DCI-P3'),
+    'asus:90lmbg0-b01921:unknown'
+  );
+  // Closed single-token parenthesised model codes and model years stay preserved (even with trailing comma).
   assert.equal(monitor('Xiaomi A27Qi 2026 (ELA6568EU)'), 'xiaomi:a27qi-2026-ela6568eu:unknown');
+  assert.equal(monitor('Xiaomi A27Qi (2026) (ELA6568EU)'), 'xiaomi:a27qi-2026-ela6568eu:unknown');
+  assert.equal(monitor('Xiaomi A27Qi 2026 (ELA6568EU),'), 'xiaomi:a27qi-2026-ela6568eu:unknown');
   assert.equal(
     monitor('Màn hình Dell UltraSharp 24 (U2424H) - (23.8"/FHD/IPS/120Hz)'),
     'dell:ultrasharp-24-u2424h:unknown'
