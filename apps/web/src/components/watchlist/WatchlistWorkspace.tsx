@@ -2178,6 +2178,18 @@ export default function WatchlistWorkspace({
 
   useEffect(() => {
     if (shoppingIntentMounted) return;
+    try {
+      const rawSavedIntents =
+        typeof window !== 'undefined' && window.localStorage
+          ? window.localStorage.getItem('rate_shopping_intents_v1')
+          : null;
+      if (rawSavedIntents && rawSavedIntents.trim() !== '[]') {
+        setShoppingIntentMounted(true);
+        return;
+      }
+    } catch {
+      // Fall back to viewport observer when localStorage is restricted.
+    }
     return observeWatchlistComboViewportMount(
       shoppingIntentSentinelRef.current,
       handleMountShoppingIntent,

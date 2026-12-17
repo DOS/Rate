@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { renderPilotReportHtml } from './render-report.mjs';
 import {
   aggregateBenchmarkResults,
+  aggregateHeadToHead,
   computePercentile,
   containsTokenSequence,
   isWithinPctTolerance,
@@ -458,6 +459,86 @@ test('scoreCase and aggregateBenchmarkResults compute exact metric rates, percen
   assert.equal(summary.latencyMs.p50, 140);
   assert.equal(summary.latencyMs.p95, 210);
   assert.equal(computePercentile([10, 20, 30, 40, 50], 50), 30);
+
+  const paired = aggregateHeadToHead(
+    [
+      SAMPLE_CASE,
+      { ...SAMPLE_CASE, id: 'sp-missing-2026-phone', category: 'smartphones' },
+    ],
+    [
+      {
+        caseId: SAMPLE_CASE.id,
+        scored: scoreCase(
+          SAMPLE_CASE,
+          {
+            found: true,
+            matchedName: 'iPhone 16 Pro Max 256GB',
+            reportedPriceVnd: 34_990_000,
+            currency: 'VND',
+            latencyMs: 620,
+          },
+          { evaluatedAt }
+        ),
+        telemetry: {
+          latencyMs: 620,
+          inputTokens: 180,
+          outputTokens: 90,
+          estimatedCostUsd: 0.0012,
+        },
+      },
+      {
+        caseId: 'sp-missing-2026-phone',
+        scored: missedCase,
+        telemetry: {
+          latencyMs: 510,
+          inputTokens: 170,
+          outputTokens: 60,
+          estimatedCostUsd: 0.0009,
+        },
+      },
+    ],
+    [
+      {
+        caseId: SAMPLE_CASE.id,
+        scored: passedCase,
+        telemetry: {
+          latencyMs: 940,
+          mcpRpcLatencyMs: 210,
+          mcpToolCalls: 2,
+          inputTokens: 640,
+          outputTokens: 150,
+          estimatedCostUsd: 0.0034,
+        },
+      },
+      {
+        caseId: 'sp-missing-2026-phone',
+        scored: missedCase,
+        telemetry: {
+          latencyMs: 780,
+          mcpRpcLatencyMs: 140,
+          mcpToolCalls: 1,
+          inputTokens: 410,
+          outputTokens: 80,
+          estimatedCostUsd: 0.0021,
+        },
+      },
+    ],
+    { evaluatedAt }
+  );
+
+  assert.equal(paired.totalCases, 2);
+  assert.equal(paired.overallCompositeAccuracy.plainAccuracyPct, 10);
+  assert.equal(paired.overallCompositeAccuracy.mcpAccuracyPct, 50);
+  assert.equal(paired.overallCompositeAccuracy.liftPctPoints, 40);
+  assert.equal(paired.caseOutcomes.wins, 1);
+  assert.equal(paired.caseOutcomes.losses, 0);
+  assert.equal(paired.caseOutcomes.ties, 1);
+  assert.equal(paired.metrics.variantMatch.tiesBothPass, 1);
+  assert.equal(paired.metrics.variantMatch.tiesBothFail, 1);
+  assert.equal(paired.metrics.priceAccuracy.wins, 1);
+  assert.equal(paired.telemetry.mcp.mcpToolCalls.totalToolCalls, 3);
+  assert.equal(paired.telemetry.plain.tokens.totalTokens, 500);
+  assert.equal(paired.telemetry.mcp.tokens.totalTokens, 1280);
 });
 
 test('cases.pilot.json and generated report respect dataset schema, no em/en-dashes, and 5-star rating hygiene', () => {
@@ -507,9 +588,12 @@ test('cases.pilot.json and generated report respect dataset schema, no em/en-das
 
   const filesToCheck = [
     path.join(__dirname, 'scorer.mjs'),
+    path.join(__dirname, 'llm-adapter.mjs'),
     path.join(__dirname, 'cases.pilot.json'),
     path.join(__dirname, 'run-rate-mcp-probe.mjs'),
+    path.join(__dirname, 'run-head-to-head.mjs'),
     path.join(__dirname, 'render-report.mjs'),
+    path.join(__dirname, 'head-to-head.test.mjs'),
     path.join(__dirname, 'README.md'),
     reportHtmlPath,
   ];

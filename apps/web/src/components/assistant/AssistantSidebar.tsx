@@ -54,7 +54,13 @@ export interface AssistantChatMessage {
 }
 
 export type AssistantNoticeKind =
-  'guest_quota' | 'user_quota' | 'global_quota' | 'restarting' | 'generic';
+  | 'guest_quota'
+  | 'guest_global_quota'
+  | 'user_quota'
+  | 'global_quota'
+  | 'quota_unavailable'
+  | 'restarting'
+  | 'generic';
 
 export interface AssistantSseEvent {
   readonly event: string;
@@ -145,19 +151,27 @@ export function classifyAssistantHttpError(
   body: unknown,
   fallbackTier?: 'guest' | 'user' | null
 ): AssistantNoticeKind {
-  if (status === 503) return 'restarting';
+  const rec = isPlainRecord(body) ? body : null;
+  const nestedErr = rec ? readSafeOwnProp(rec, 'error') : null;
+  const errObj = isPlainRecord(nestedErr) ? nestedErr : null;
+  if (status === 503) {
+    const code = readErrorMeta(errObj, rec, 'code');
+    if (code === 'QUOTA_STORE_UNAVAILABLE') {
+      return 'quota_unavailable';
+    }
+    return 'restarting';
+  }
   if (status === 429) {
-    const rec = isPlainRecord(body) ? body : null;
-    const nestedErr = rec ? readSafeOwnProp(rec, 'error') : null;
-    const errObj = isPlainRecord(nestedErr) ? nestedErr : null;
     const code = readErrorMeta(errObj, rec, 'code');
     const quotaScope = readErrorMeta(errObj, rec, 'quotaScope');
-    if (
-      code === 'GLOBAL_QUOTA_EXCEEDED' ||
-      quotaScope === 'global_daily' ||
-      quotaScope === 'global'
-    ) {
+    if (code === 'GLOBAL_QUOTA_EXCEEDED' || quotaScope === 'global_daily') {
       return 'global_quota';
+    }
+    if (
+      code === 'GUEST_GLOBAL_QUOTA_EXCEEDED' ||
+      quotaScope === 'guest_global_daily'
+    ) {
+      return 'guest_global_quota';
     }
     const authenticated = readErrorMeta(errObj, rec, 'authenticated');
     const canSignIn = readErrorMeta(errObj, rec, 'canSignIn');
@@ -421,21 +435,32 @@ export function reduceAssistantSseEvent(
       const status =
         (rec ? readSafeOwnProp(rec, 'status') : undefined) ??
         (errObj ? readSafeOwnProp(errObj, 'status') : undefined);
+      if (code === 'QUOTA_STORE_UNAVAILABLE') {
+        return {
+          ...state,
+          running: false,
+          runId: null,
+          errorKind: 'quota_unavailable',
+        };
+      }
       if (
         status === 503 ||
         code === 'agent_starting' ||
+        code === 'AGENT_STARTING' ||
         code === 'ASSISTANT_UNAVAILABLE'
       ) {
         return {
           ...state,
           running: false,
           runId: null,
-          errorKind: 'restarting',
+          errorKind: classifyAssistantHttpError(503, ev.data, state.tier),
         };
       }
       if (
         status === 429 ||
         code === 'RATE_LIMITED' ||
+        code === 'GLOBAL_QUOTA_EXCEEDED' ||
+        code === 'GUEST_GLOBAL_QUOTA_EXCEEDED' ||
         code === 'UPSTREAM_RATE_LIMITED' ||
         code === 'rate_limit_error'
       ) {
@@ -1331,6 +1356,23 @@ export default function AssistantSidebar({
             </div>
           ) : null}
 
+          {notice === 'guest_global_quota' ? (
+            <div
+              className={styles.noticeBanner}
+              role="alert"
+              data-testid="assistant-guest-global-quota"
+            >
+              <span>{t('guestGlobalQuota')}</span>
+              <IntentLink
+                href={loginHref}
+                data-slot="link"
+                className={styles.noticeCta}
+              >
+                {t('signInCta')}
+              </IntentLink>
+            </div>
+          ) : null}
+
           {notice === 'user_quota' ? (
             <div
               className={styles.noticeBanner}
@@ -1348,6 +1390,16 @@ export default function AssistantSidebar({
               data-testid="assistant-global-quota"
             >
               <span>{t('globalQuota')}</span>
+            </div>
+          ) : null}
+
+          {notice === 'quota_unavailable' ? (
+            <div
+              className={styles.noticeBanner}
+              role="alert"
+              data-testid="assistant-quota-unavailable"
+            >
+              <span>{t('quotaUnavailable')}</span>
             </div>
           ) : null}
 
@@ -1406,7 +1458,30 @@ export default function AssistantSidebar({
               </button>
             )}
           </form>
-          <p className={styles.disclaimer}>{t('disclaimer')}</p>
+          <p className={styles.disclaimer}>
+            <span>{t('disclaimer')}</span>{' '}
+            <IntentLink
+              href="/privacy-policy"
+              data-slot="link"
+              data-testid="assistant-privacy-link"
+              className={styles.disclaimerLink}
+              onClick={(event) => {
+                if (
+                  !isDesktop &&
+                  !event.defaultPrevented &&
+                  event.button === 0 &&
+                  !event.metaKey &&
+                  !event.ctrlKey &&
+                  !event.shiftKey &&
+                  !event.altKey
+                ) {
+                  handleClose();
+                }
+              }}
+            >
+              {t('privacy')}
+            </IntentLink>
+          </p>
         </div>
       </aside>
     </>

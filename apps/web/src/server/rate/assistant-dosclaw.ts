@@ -44,6 +44,7 @@ export const ASSISTANT_MESSAGE_OUTCOMES = [
   'rate_limited_minute',
   'rate_limited_actor_day',
   'rate_limited_network_day',
+  'rate_limited_guest_global_day',
   'rate_limited_global_day',
   'quota_store_unavailable',
   'rejected',
@@ -66,9 +67,16 @@ export const GUEST_MINUTE_MESSAGE_LIMIT = 5;
 export const USER_DAILY_MESSAGE_LIMIT = 50;
 export const USER_MINUTE_MESSAGE_LIMIT = 15;
 export const DEFAULT_ASSISTANT_GLOBAL_DAILY_LIMIT = 2_000;
+export const DEFAULT_ASSISTANT_GUEST_GLOBAL_DAILY_RATIO = 0.6;
+export const DEFAULT_ASSISTANT_GUEST_GLOBAL_DAILY_LIMIT = Math.floor(
+  DEFAULT_ASSISTANT_GLOBAL_DAILY_LIMIT *
+    DEFAULT_ASSISTANT_GUEST_GLOBAL_DAILY_RATIO
+);
 export const MIN_ASSISTANT_GLOBAL_DAILY_LIMIT = 1;
 export const MAX_ASSISTANT_GLOBAL_DAILY_LIMIT = 1_000_000;
 export const ASSISTANT_GLOBAL_DAILY_QUOTA_KEY = 'rate:assistant:global-day:all';
+export const ASSISTANT_GUEST_GLOBAL_DAILY_QUOTA_KEY =
+  'rate:assistant:guest-global-day:all';
 export const ASSISTANT_CONTROL_MINUTE_LIMIT = 30;
 export const ASSISTANT_CONTROL_IP_MINUTE_LIMIT = 60;
 export const MAX_AGENT_STARTING_RETRY_SECONDS = 5;
@@ -147,9 +155,24 @@ export interface AssistantQuotaBucket {
   peek?(clientKey: string, now?: number): RateLimitCheckResult;
 }
 
+export interface AssistantPublicRateLimitsTableClient {
+  select: (columns: 'hits, expires_at, blocked_until') => {
+    eq: (
+      column: 'key',
+      value: string
+    ) => {
+      maybeSingle: () => PromiseLike<{
+        data: unknown;
+        error: { message?: string; code?: string } | null;
+      }>;
+    };
+  };
+}
+
 /**
  * Public-schema Supabase admin client contract required for atomic durable
- * daily quota consumption via PostgreSQL `consume_api_rate_limit`.
+ * daily quota consumption via PostgreSQL `consume_api_rate_limit` and optional
+ * non-consuming global exhaustion checks on `public.api_rate_limits`.
  */
 export interface AssistantQuotaAdminClient {
   rpc?: (
@@ -164,6 +187,7 @@ export interface AssistantQuotaAdminClient {
     data: unknown;
     error: { message?: string; code?: string } | null;
   }>;
+  from?: (table: 'api_rate_limits') => AssistantPublicRateLimitsTableClient;
 }
 
 export interface AssistantAtomicRateLimitConsumeResult {
@@ -179,6 +203,11 @@ export interface AssistantDurableQuotaStore {
     ttlMs: number,
     limit: number
   ) => Promise<AssistantAtomicRateLimitConsumeResult | null>;
+  peekDailyLimit?: (
+    key: string,
+    limit: number,
+    nowMs?: number
+  ) => Promise<RateLimitCheckResult | null>;
 }
 
 /**
@@ -353,6 +382,7 @@ export interface AssistantQuotaLimiters {
   guestDaily: AssistantQuotaBucket;
   guestDailyIp: AssistantQuotaBucket;
   guestMinuteIp: AssistantQuotaBucket;
+  guestGlobalDaily: AssistantQuotaBucket;
   userDaily: AssistantQuotaBucket;
   userMinute: AssistantQuotaBucket;
   globalDaily: AssistantQuotaBucket;
@@ -393,6 +423,12 @@ const DEFAULT_LIMITERS: AssistantQuotaLimiters = {
     maxRequests: GUEST_MINUTE_MESSAGE_LIMIT,
     maxBuckets: 20_000,
   }),
+  guestGlobalDaily: new PeekableSlidingWindowRateLimiter({
+    windowMs: DAY_WINDOW_MS,
+    maxRequests: DEFAULT_ASSISTANT_GUEST_GLOBAL_DAILY_LIMIT,
+    maxBuckets: 4,
+    allowsDynamicLimit: true,
+  }),
   userDaily: new PeekableSlidingWindowRateLimiter({
     windowMs: DAY_WINDOW_MS,
     maxRequests: USER_DAILY_MESSAGE_LIMIT,
@@ -423,6 +459,7 @@ const DEFAULT_LIMITERS: AssistantQuotaLimiters = {
 
 export function createAssistantQuotaLimiters(options?: {
   globalDailyLimit?: number;
+  guestGlobalDailyLimit?: number;
 }): AssistantQuotaLimiters {
   const hasExplicitGlobalLimit =
     typeof options?.globalDailyLimit === 'number' &&
@@ -436,6 +473,26 @@ export function createAssistantQuotaLimiters(options?: {
         )
       )
     : DEFAULT_ASSISTANT_GLOBAL_DAILY_LIMIT;
+  const hasExplicitGuestGlobalLimit =
+    typeof options?.guestGlobalDailyLimit === 'number' &&
+    Number.isFinite(options.guestGlobalDailyLimit);
+  const clampedGuestGlobalLimit = hasExplicitGuestGlobalLimit
+    ? Math.max(
+        MIN_ASSISTANT_GLOBAL_DAILY_LIMIT,
+        Math.min(
+          clampedGlobalLimit,
+          Math.trunc(options!.guestGlobalDailyLimit!)
+        )
+      )
+    : Math.max(
+        MIN_ASSISTANT_GLOBAL_DAILY_LIMIT,
+        Math.min(
+          clampedGlobalLimit,
+          Math.floor(
+            clampedGlobalLimit * DEFAULT_ASSISTANT_GUEST_GLOBAL_DAILY_RATIO
+          )
+        )
+      );
   return {
     guestDaily: new PeekableSlidingWindowRateLimiter({
       windowMs: DAY_WINDOW_MS,
@@ -451,6 +508,12 @@ export function createAssistantQuotaLimiters(options?: {
       windowMs: MINUTE_WINDOW_MS,
       maxRequests: GUEST_MINUTE_MESSAGE_LIMIT,
       maxBuckets: 5_000,
+    }),
+    guestGlobalDaily: new PeekableSlidingWindowRateLimiter({
+      windowMs: DAY_WINDOW_MS,
+      maxRequests: clampedGuestGlobalLimit,
+      maxBuckets: 4,
+      allowsDynamicLimit: !hasExplicitGuestGlobalLimit,
     }),
     userDaily: new PeekableSlidingWindowRateLimiter({
       windowMs: DAY_WINDOW_MS,
@@ -1735,6 +1798,8 @@ function resolveLimiters(deps: AssistantRuntimeDeps): AssistantQuotaLimiters {
     guestDailyIp: deps.limiters?.guestDailyIp ?? DEFAULT_LIMITERS.guestDailyIp,
     guestMinuteIp:
       deps.limiters?.guestMinuteIp ?? DEFAULT_LIMITERS.guestMinuteIp,
+    guestGlobalDaily:
+      deps.limiters?.guestGlobalDaily ?? DEFAULT_LIMITERS.guestGlobalDaily,
     userDaily: deps.limiters?.userDaily ?? DEFAULT_LIMITERS.userDaily,
     userMinute: deps.limiters?.userMinute ?? DEFAULT_LIMITERS.userMinute,
     globalDaily: deps.limiters?.globalDaily ?? DEFAULT_LIMITERS.globalDaily,
@@ -1783,6 +1848,67 @@ export function resolveAssistantGlobalDailyLimit(
   return Math.max(
     MIN_ASSISTANT_GLOBAL_DAILY_LIMIT,
     Math.min(MAX_ASSISTANT_GLOBAL_DAILY_LIMIT, parsed)
+  );
+}
+
+/**
+ * Parses and clamps `RATE_ASSISTANT_GUEST_GLOBAL_DAILY_LIMIT` into a safe
+ * positive integer within `[MIN_ASSISTANT_GLOBAL_DAILY_LIMIT, effectiveGlobalDailyLimit]`.
+ * Defaults to `Math.floor(effectiveGlobalDailyLimit * 0.6)` (clamped to
+ * `[1, effectiveGlobalDailyLimit]`) when absent or malformed so 40% of daily
+ * shared capacity stays reserved for signed-in DOS.Me members by default.
+ */
+export function resolveAssistantGuestGlobalDailyLimit(
+  env?: Readonly<Record<string, string | undefined>>,
+  globalDailyLimit?: number
+): number {
+  const effectiveGlobalLimit =
+    typeof globalDailyLimit === 'number' && Number.isFinite(globalDailyLimit)
+      ? Math.max(
+          MIN_ASSISTANT_GLOBAL_DAILY_LIMIT,
+          Math.min(
+            MAX_ASSISTANT_GLOBAL_DAILY_LIMIT,
+            Math.trunc(globalDailyLimit)
+          )
+        )
+      : resolveAssistantGlobalDailyLimit(env);
+
+  const defaultGuestGlobalLimit = Math.max(
+    MIN_ASSISTANT_GLOBAL_DAILY_LIMIT,
+    Math.min(
+      effectiveGlobalLimit,
+      Math.floor(
+        effectiveGlobalLimit * DEFAULT_ASSISTANT_GUEST_GLOBAL_DAILY_RATIO
+      )
+    )
+  );
+
+  const result = readOptionalEnvResult(
+    env,
+    'RATE_ASSISTANT_GUEST_GLOBAL_DAILY_LIMIT'
+  );
+  if (result.kind !== 'ok') {
+    return defaultGuestGlobalLimit;
+  }
+  const match = SIGNED_INT_STRING_RE.exec(result.value);
+  if (!match) {
+    return defaultGuestGlobalLimit;
+  }
+  const sign = match[1];
+  const digits = (match[2] ?? '').replace(/^0+/, '');
+  if (sign === '-' || digits.length === 0) {
+    return MIN_ASSISTANT_GLOBAL_DAILY_LIMIT;
+  }
+  if (digits.length > 7) {
+    return effectiveGlobalLimit;
+  }
+  const parsed = Number.parseInt(digits, 10);
+  if (!Number.isSafeInteger(parsed)) {
+    return defaultGuestGlobalLimit;
+  }
+  return Math.max(
+    MIN_ASSISTANT_GLOBAL_DAILY_LIMIT,
+    Math.min(effectiveGlobalLimit, parsed)
   );
 }
 
@@ -1898,9 +2024,12 @@ export function createAssistantPostgresQuotaStore(
   if (!rpcFn) {
     return null;
   }
+  const fromFn = resolveSafeObjectMethod<
+    NonNullable<AssistantQuotaAdminClient['from']>
+  >(adminClient, 'from');
 
-  const store: AssistantDurableQuotaStore = {
-    consumeDailyLimit: async (
+  const consumeDailyLimit: AssistantDurableQuotaStore['consumeDailyLimit'] =
+    async (
       key: string,
       ttlMs: number,
       limit: number
@@ -1940,8 +2069,138 @@ export function createAssistantPostgresQuotaStore(
       } catch {
         return null;
       }
-    },
-  };
+    };
+
+  const peekDailyLimit: NonNullable<
+    AssistantDurableQuotaStore['peekDailyLimit']
+  > | null = fromFn
+    ? async (
+        key: string,
+        limit: number,
+        nowMs = Date.now()
+      ): Promise<RateLimitCheckResult | null> => {
+        if (
+          typeof key !== 'string' ||
+          key.length === 0 ||
+          key.length > MAX_DURABLE_KEY_LENGTH ||
+          HAS_CONTROL_CHAR_RE.test(key) ||
+          HAS_LONE_SURROGATE_RE.test(key)
+        ) {
+          return null;
+        }
+        const cleanLimit = Math.trunc(limit);
+        if (
+          !Number.isSafeInteger(cleanLimit) ||
+          cleanLimit < MIN_ASSISTANT_GLOBAL_DAILY_LIMIT ||
+          cleanLimit > MAX_ASSISTANT_GLOBAL_DAILY_LIMIT
+        ) {
+          return null;
+        }
+        const safeNow = Number.isFinite(nowMs) ? nowMs : Date.now();
+        try {
+          const tableClient = fromFn('api_rate_limits');
+          const selectFn = resolveSafeObjectMethod<
+            AssistantPublicRateLimitsTableClient['select']
+          >(tableClient, 'select');
+          if (!selectFn) return null;
+          const selectBuilder = selectFn('hits, expires_at, blocked_until');
+          const eqFn = resolveSafeObjectMethod<
+            ReturnType<AssistantPublicRateLimitsTableClient['select']>['eq']
+          >(selectBuilder, 'eq');
+          if (!eqFn) return null;
+          const eqBuilder = eqFn('key', key);
+          const maybeSingleFn = resolveSafeObjectMethod<
+            ReturnType<
+              ReturnType<AssistantPublicRateLimitsTableClient['select']>['eq']
+            >['maybeSingle']
+          >(eqBuilder, 'maybeSingle');
+          if (!maybeSingleFn) return null;
+          const res = await maybeSingleFn();
+          if (!res || res.error) {
+            return null;
+          }
+          if (res.data === null || res.data === undefined) {
+            return {
+              allowed: true,
+              limit: cleanLimit,
+              remaining: cleanLimit,
+              resetSeconds: Math.max(1, Math.ceil(DAY_WINDOW_MS / 1000)),
+            };
+          }
+          if (!isPlainRecord(res.data)) {
+            return null;
+          }
+          const hits = parseNonNegativeSafeInteger(
+            readSafeOwnProp(res.data, 'hits')
+          );
+          const rawExpiresAt = readSafeOwnProp(res.data, 'expires_at');
+          const rawBlockedUntil = readSafeOwnProp(res.data, 'blocked_until');
+          if (hits === null || typeof rawExpiresAt !== 'string') {
+            return null;
+          }
+          const expiresAtMs = Date.parse(rawExpiresAt);
+          if (!Number.isFinite(expiresAtMs)) {
+            return null;
+          }
+          let blockedUntilMs: number | null = null;
+          if (
+            rawBlockedUntil !== null &&
+            rawBlockedUntil !== undefined &&
+            rawBlockedUntil !== ''
+          ) {
+            if (typeof rawBlockedUntil !== 'string') {
+              return null;
+            }
+            const parsedBlocked = Date.parse(rawBlockedUntil);
+            if (!Number.isFinite(parsedBlocked)) {
+              return null;
+            }
+            blockedUntilMs = parsedBlocked;
+          }
+          const isActiveWindow = expiresAtMs > safeNow;
+          const isBlockedActive =
+            blockedUntilMs !== null && blockedUntilMs > safeNow;
+          if (!isActiveWindow && !isBlockedActive) {
+            return {
+              allowed: true,
+              limit: cleanLimit,
+              remaining: cleanLimit,
+              resetSeconds: Math.max(1, Math.ceil(DAY_WINDOW_MS / 1000)),
+            };
+          }
+          const effectiveExpiryMs = Math.max(
+            isActiveWindow ? expiresAtMs : safeNow,
+            isBlockedActive && blockedUntilMs !== null
+              ? blockedUntilMs
+              : safeNow
+          );
+          const resetSeconds = Math.max(
+            1,
+            Math.ceil((effectiveExpiryMs - safeNow) / 1000)
+          );
+          if (isBlockedActive || (isActiveWindow && hits >= cleanLimit)) {
+            return {
+              allowed: false,
+              limit: cleanLimit,
+              remaining: 0,
+              resetSeconds,
+            };
+          }
+          return {
+            allowed: true,
+            limit: cleanLimit,
+            remaining: Math.max(0, cleanLimit - hits),
+            resetSeconds,
+          };
+        } catch {
+          return null;
+        }
+      }
+    : null;
+
+  const store: AssistantDurableQuotaStore = peekDailyLimit
+    ? { consumeDailyLimit, peekDailyLimit }
+    : { consumeDailyLimit };
 
   POSTGRES_QUOTA_STORE_CACHE.set(adminClient, store);
   return store;
@@ -1978,7 +2237,7 @@ export function buildAssistantDurableQuotaKey(
 
 function isSafeAdminSupabaseUrl(
   rawUrl: string,
-  isProduction: boolean
+  requireHttpsOnly: boolean
 ): boolean {
   if (
     typeof rawUrl !== 'string' ||
@@ -1989,13 +2248,25 @@ function isSafeAdminSupabaseUrl(
   ) {
     return false;
   }
+  const trimmed = rawUrl.trim();
+  if (!trimmed || /\s/u.test(trimmed)) {
+    return false;
+  }
   try {
-    const parsed = new URL(rawUrl.trim());
+    const parsed = new URL(trimmed);
+    if (
+      parsed.username !== '' ||
+      parsed.password !== '' ||
+      parsed.search !== '' ||
+      parsed.hash !== ''
+    ) {
+      return false;
+    }
     if (parsed.protocol === 'https:') {
-      return true;
+      return validateDosClawBaseUrl(trimmed) !== null;
     }
     if (
-      !isProduction &&
+      !requireHttpsOnly &&
       parsed.protocol === 'http:' &&
       (parsed.hostname === '127.0.0.1' ||
         parsed.hostname === 'localhost' ||
@@ -2017,9 +2288,28 @@ type AssistantQuotaBackendResolution =
 function resolveAssistantDurableQuotaBackend(
   deps: AssistantRuntimeDeps
 ): AssistantQuotaBackendResolution {
-  const nodeEnv = readSafeEnvValue(deps.env, 'NODE_ENV');
-  const vercelEnv = readSafeEnvValue(deps.env, 'VERCEL');
-  const isProductionRuntime = nodeEnv === 'production' || vercelEnv.length > 0;
+  const rawVercelEnv = readOptionalEnvResult(deps.env, 'VERCEL_ENV');
+  const rawNodeEnv = readOptionalEnvResult(deps.env, 'NODE_ENV');
+  const rawVercelFlag = readOptionalEnvResult(deps.env, 'VERCEL');
+  if (
+    rawVercelEnv.kind === 'invalid' ||
+    rawNodeEnv.kind === 'invalid' ||
+    rawVercelFlag.kind === 'invalid'
+  ) {
+    return { kind: 'unavailable' };
+  }
+  const vercelEnv =
+    rawVercelEnv.kind === 'ok' ? rawVercelEnv.value.toLowerCase() : '';
+  const nodeEnv = rawNodeEnv.kind === 'ok' ? rawNodeEnv.value : '';
+  const vercelFlag = rawVercelFlag.kind === 'ok' ? rawVercelFlag.value : '';
+  const isExplicitNonProdVercelEnv =
+    vercelEnv === 'preview' || vercelEnv === 'development';
+  const isProductionRuntime =
+    vercelEnv === 'production' ||
+    (!isExplicitNonProdVercelEnv &&
+      (vercelEnv.length > 0 ||
+        nodeEnv === 'production' ||
+        vercelFlag.length > 0));
 
   if (Object.prototype.hasOwnProperty.call(deps, 'durableQuotaStore')) {
     const explicitCandidate = deps.durableQuotaStore;
@@ -2067,13 +2357,24 @@ function resolveAssistantDurableQuotaBackend(
         : '';
 
   if (configuredUrl) {
-    if (!isSafeAdminSupabaseUrl(configuredUrl, nodeEnv === 'production')) {
+    if (
+      !isSafeAdminSupabaseUrl(
+        configuredUrl,
+        isProductionRuntime || vercelEnv === 'preview'
+      )
+    ) {
       return { kind: 'unavailable' };
     }
+    const allowProcessEnv =
+      deps.env === undefined ||
+      (typeof process === 'object' &&
+        process !== null &&
+        deps.env === process.env);
     let defaultAdminClient: AssistantQuotaAdminClient | null = null;
     try {
-      defaultAdminClient =
-        getPlacePhotosAdminClient() as unknown as AssistantQuotaAdminClient | null;
+      defaultAdminClient = getPlacePhotosAdminClient({
+        allowProcessEnv,
+      }) as unknown as AssistantQuotaAdminClient | null;
     } catch {
       return { kind: 'unavailable' };
     }
@@ -2213,36 +2514,28 @@ async function consumeDurableDailyBucket(
   };
 }
 
-function peekGlobalDailyBucket(
+function peekSharedDailyBucket(
   bucket: AssistantQuotaBucket,
-  globalDailyLimit: number,
+  key: string,
+  limit: number,
   nowMs: number
 ): RateLimitCheckResult | null {
   if (bucket instanceof PeekableSlidingWindowRateLimiter) {
-    return bucket.peekWithLimit(
-      ASSISTANT_GLOBAL_DAILY_QUOTA_KEY,
-      globalDailyLimit,
-      nowMs
-    );
+    return bucket.peekWithLimit(key, limit, nowMs);
   }
-  return bucket.peek
-    ? bucket.peek(ASSISTANT_GLOBAL_DAILY_QUOTA_KEY, nowMs)
-    : null;
+  return bucket.peek ? bucket.peek(key, nowMs) : null;
 }
 
-function checkGlobalDailyBucket(
+function checkSharedDailyBucket(
   bucket: AssistantQuotaBucket,
-  globalDailyLimit: number,
+  key: string,
+  limit: number,
   nowMs: number
 ): RateLimitCheckResult {
   if (bucket instanceof PeekableSlidingWindowRateLimiter) {
-    return bucket.checkWithLimit(
-      ASSISTANT_GLOBAL_DAILY_QUOTA_KEY,
-      globalDailyLimit,
-      nowMs
-    );
+    return bucket.checkWithLimit(key, limit, nowMs);
   }
-  return bucket.check(ASSISTANT_GLOBAL_DAILY_QUOTA_KEY, nowMs);
+  return bucket.check(key, nowMs);
 }
 
 const ASSISTANT_MESSAGE_OUTCOME_SET: ReadonlySet<string> = new Set(
@@ -3082,13 +3375,20 @@ export async function handleAssistantListEvents(
  *    `consume_api_rate_limit` in strict actor-before-global order:
  *    - Guest: `10/day` per session (`rate:assistant:guest-day:<hash>`), then
  *      `50/day` per network (`rate:assistant:guest-net-day:<hash>`), then the
- *      site-wide global daily safety cap (`rate:assistant:global-day:all`,
- *      configured via `RATE_ASSISTANT_GLOBAL_DAILY_LIMIT`, default `2000/day`).
+ *      partitioned shared guest daily sub-cap
+ *      (`rate:assistant:guest-global-day:all`, configured via
+ *      `RATE_ASSISTANT_GUEST_GLOBAL_DAILY_LIMIT`, default 60% of global limit),
+ *      then the site-wide global daily safety cap
+ *      (`rate:assistant:global-day:all`, configured via
+ *      `RATE_ASSISTANT_GLOBAL_DAILY_LIMIT`, default `2000/day`).
  *    - Signed-in user: `50/day` per user (`rate:assistant:user-day:<hash>`),
- *      then the site-wide global daily safety cap.
+ *      bypassing the guest sub-cap, then the site-wide global daily safety cap.
  * 4. Fails closed with a structured `503 QUOTA_STORE_UNAVAILABLE` JSON response
  *    (`Cache-Control: private, no-store`) whenever the durable PostgreSQL quota
- *    store is unavailable or errors in production.
+ *    store is unavailable or errors in production (`VERCEL_ENV=production` or
+ *    `NODE_ENV=production` without `VERCEL_ENV`), while allowing
+ *    `VERCEL_ENV=preview`/`development` without Supabase admin credentials to
+ *    fall back cleanly to in-memory quotas.
  */
 export async function handleAssistantSendMessage(
   request: Request,
@@ -3286,6 +3586,11 @@ export async function handleAssistantSendMessage(
         ? GUEST_DAILY_MESSAGE_LIMIT
         : USER_DAILY_MESSAGE_LIMIT;
     const globalDailyLimit = resolveAssistantGlobalDailyLimit(deps.env);
+    const guestGlobalDailyLimit = resolveAssistantGuestGlobalDailyLimit(
+      deps.env,
+      globalDailyLimit
+    );
+    const hasGuestSubCap = guestGlobalDailyLimit < globalDailyLimit;
     const quotaBackend = resolveAssistantDurableQuotaBackend(deps);
 
     const buildQuotaExceededResponse = (
@@ -3305,6 +3610,34 @@ export async function handleAssistantSendMessage(
         },
         setCookieHeaders: caller.setCookieHeaders,
       });
+
+    const buildGuestGlobalQuotaExceededResponse = (
+      guestGlobalResult: RateLimitCheckResult
+    ) =>
+      buildErrorResponse(
+        request,
+        429,
+        'GUEST_GLOBAL_QUOTA_EXCEEDED',
+        'Daily shared guest message capacity reached. Sign in with DOS.Me to use reserved member capacity (50 messages per day).',
+        {
+          details: {
+            tier: caller.tier,
+            quotaScope: 'guest_global_daily',
+            limitPerDay,
+            loginUnlocksDailyLimit: USER_DAILY_MESSAGE_LIMIT,
+            retryAfterSeconds: guestGlobalResult.resetSeconds,
+          },
+          extraHeaders: {
+            ...buildRateLimitHeaders({
+              limit: limitPerDay,
+              remaining: 0,
+              resetSeconds: guestGlobalResult.resetSeconds,
+            }),
+            'Retry-After': String(guestGlobalResult.resetSeconds),
+          },
+          setCookieHeaders: caller.setCookieHeaders,
+        }
+      );
 
     const buildGlobalQuotaExceededResponse = (
       globalResult: RateLimitCheckResult
@@ -3365,6 +3698,22 @@ export async function handleAssistantSendMessage(
         );
       }
       if (caller.tier === 'guest') {
+        const guestGlobalExhaustionCacheKey = `${ASSISTANT_GUEST_GLOBAL_DAILY_QUOTA_KEY}:${guestGlobalDailyLimit}`;
+        if (hasGuestSubCap) {
+          const cachedGuestGlobalDay = peekDurableExhaustion(
+            store,
+            guestGlobalExhaustionCacheKey,
+            guestGlobalDailyLimit,
+            nowMs
+          );
+          if (cachedGuestGlobalDay) {
+            return finishWithMetric(
+              'rate_limited_guest_global_day',
+              buildGuestGlobalQuotaExceededResponse(cachedGuestGlobalDay)
+            );
+          }
+        }
+
         const guestDayKey = buildAssistantDurableQuotaKey(
           'guest-day',
           caller.externalUser,
@@ -3478,6 +3827,52 @@ export async function handleAssistantSendMessage(
           );
         }
 
+        let guestGlobalRemaining = Number.POSITIVE_INFINITY;
+        if (hasGuestSubCap) {
+          const guestGlobalDailyRes = await consumeDurableDailyBucket(
+            store,
+            ASSISTANT_GUEST_GLOBAL_DAILY_QUOTA_KEY,
+            guestGlobalDailyLimit,
+            nowMs,
+            { cacheKey: guestGlobalExhaustionCacheKey }
+          );
+          if (!guestGlobalDailyRes) {
+            return finishWithMetric(
+              'quota_store_unavailable',
+              buildQuotaStoreUnavailableResponse()
+            );
+          }
+          if (!guestGlobalDailyRes.allowed) {
+            const peekFn = resolveSafeObjectMethod<
+              NonNullable<AssistantDurableQuotaStore['peekDailyLimit']>
+            >(store, 'peekDailyLimit');
+            if (peekFn) {
+              const globalPeekRes = await peekFn(
+                ASSISTANT_GLOBAL_DAILY_QUOTA_KEY,
+                globalDailyLimit,
+                nowMs
+              );
+              if (globalPeekRes && !globalPeekRes.allowed) {
+                recordDurableExhaustion(
+                  store,
+                  globalExhaustionCacheKey,
+                  globalPeekRes.resetSeconds,
+                  nowMs
+                );
+                return finishWithMetric(
+                  'rate_limited_global_day',
+                  buildGlobalQuotaExceededResponse(globalPeekRes)
+                );
+              }
+            }
+            return finishWithMetric(
+              'rate_limited_guest_global_day',
+              buildGuestGlobalQuotaExceededResponse(guestGlobalDailyRes)
+            );
+          }
+          guestGlobalRemaining = guestGlobalDailyRes.remaining;
+        }
+
         const globalDailyRes = await consumeDurableDailyBucket(
           store,
           ASSISTANT_GLOBAL_DAILY_QUOTA_KEY,
@@ -3504,6 +3899,7 @@ export async function handleAssistantSendMessage(
           remaining: Math.min(
             guestDailyRes.remaining,
             guestNetDailyRes.remaining,
+            guestGlobalRemaining,
             globalDailyRes.remaining
           ),
           resetSeconds: guestDailyRes.resetSeconds,
@@ -3668,6 +4064,32 @@ export async function handleAssistantSendMessage(
         buildQuotaStoreUnavailableResponse()
       );
     } else if (caller.tier === 'guest') {
+      const globalPeek = peekSharedDailyBucket(
+        limiters.globalDaily,
+        ASSISTANT_GLOBAL_DAILY_QUOTA_KEY,
+        globalDailyLimit,
+        nowMs
+      );
+      if (globalPeek && !globalPeek.allowed) {
+        return finishWithMetric(
+          'rate_limited_global_day',
+          buildGlobalQuotaExceededResponse(globalPeek)
+        );
+      }
+      if (hasGuestSubCap) {
+        const guestGlobalPeek = peekSharedDailyBucket(
+          limiters.guestGlobalDaily,
+          ASSISTANT_GUEST_GLOBAL_DAILY_QUOTA_KEY,
+          guestGlobalDailyLimit,
+          nowMs
+        );
+        if (guestGlobalPeek && !guestGlobalPeek.allowed) {
+          return finishWithMetric(
+            'rate_limited_guest_global_day',
+            buildGuestGlobalQuotaExceededResponse(guestGlobalPeek)
+          );
+        }
+      }
       const dailyPeek = limiters.guestDaily.peek?.(caller.externalUser, nowMs);
       if (dailyPeek && !dailyPeek.allowed) {
         return finishWithMetric(
@@ -3689,17 +4111,6 @@ export async function handleAssistantSendMessage(
             dailyIpPeek,
             'Daily guest message limit reached for this network. Sign in with DOS.Me to unlock 50 messages per day.'
           )
-        );
-      }
-      const globalPeek = peekGlobalDailyBucket(
-        limiters.globalDaily,
-        globalDailyLimit,
-        nowMs
-      );
-      if (globalPeek && !globalPeek.allowed) {
-        return finishWithMetric(
-          'rate_limited_global_day',
-          buildGlobalQuotaExceededResponse(globalPeek)
         );
       }
       const minutePeek = limiters.guestMinuteIp.peek?.(
@@ -3755,8 +4166,25 @@ export async function handleAssistantSendMessage(
           )
         );
       }
-      const globalCheck = checkGlobalDailyBucket(
+      let guestGlobalRemaining = Number.POSITIVE_INFINITY;
+      if (hasGuestSubCap) {
+        const guestGlobalCheck = checkSharedDailyBucket(
+          limiters.guestGlobalDaily,
+          ASSISTANT_GUEST_GLOBAL_DAILY_QUOTA_KEY,
+          guestGlobalDailyLimit,
+          nowMs
+        );
+        if (!guestGlobalCheck.allowed) {
+          return finishWithMetric(
+            'rate_limited_guest_global_day',
+            buildGuestGlobalQuotaExceededResponse(guestGlobalCheck)
+          );
+        }
+        guestGlobalRemaining = guestGlobalCheck.remaining;
+      }
+      const globalCheck = checkSharedDailyBucket(
         limiters.globalDaily,
+        ASSISTANT_GLOBAL_DAILY_QUOTA_KEY,
         globalDailyLimit,
         nowMs
       );
@@ -3771,6 +4199,7 @@ export async function handleAssistantSendMessage(
         remaining: Math.min(
           actorDailyCheck.remaining,
           dailyIpCheck.remaining,
+          guestGlobalRemaining,
           globalCheck.remaining
         ),
       };
@@ -3785,8 +4214,9 @@ export async function handleAssistantSendMessage(
           )
         );
       }
-      const globalPeek = peekGlobalDailyBucket(
+      const globalPeek = peekSharedDailyBucket(
         limiters.globalDaily,
+        ASSISTANT_GLOBAL_DAILY_QUOTA_KEY,
         globalDailyLimit,
         nowMs
       );
@@ -3830,8 +4260,9 @@ export async function handleAssistantSendMessage(
           )
         );
       }
-      const globalCheck = checkGlobalDailyBucket(
+      const globalCheck = checkSharedDailyBucket(
         limiters.globalDaily,
+        ASSISTANT_GLOBAL_DAILY_QUOTA_KEY,
         globalDailyLimit,
         nowMs
       );

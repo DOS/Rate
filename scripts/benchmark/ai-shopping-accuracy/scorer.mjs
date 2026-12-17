@@ -827,6 +827,186 @@ function stripLeadingWww(hostname) {
     .replace(/^www\./, '');
 }
 
+function isRateCanonicalHost(hostname) {
+  const clean = stripLeadingWww(hostname);
+  return clean === 'rate.vn' || clean.endsWith('.rate.vn');
+}
+
+const RETAILER_CATEGORY_PATH_ALIASES = {
+  smartphones: new Set([
+    'smartphones',
+    'smartphone',
+    'dien-thoai',
+    'dien-thoai-di-dong',
+    'dtdd',
+    'mobile',
+    'mobiles',
+    'phone',
+    'phones',
+  ]),
+  laptops: new Set([
+    'laptops',
+    'laptop',
+    'may-tinh-xach-tay',
+    'macbook',
+    'notebook',
+    'notebooks',
+  ]),
+  tablets: new Set(['tablets', 'tablet', 'may-tinh-bang', 'ipad']),
+  earbuds: new Set([
+    'earbuds',
+    'earbud',
+    'tai-nghe',
+    'tai-nghe-khong-day',
+    'tai-nghe-bluetooth',
+    'headphones',
+    'headphone',
+    'am-thanh',
+    'audio',
+  ]),
+  smartwatches: new Set([
+    'smartwatches',
+    'smartwatch',
+    'dong-ho',
+    'dong-ho-thong-minh',
+    'smart-watch',
+    'apple-watch',
+    'wearables',
+    'wearable',
+  ]),
+};
+
+const ALL_KNOWN_RETAILER_CATEGORY_ALIASES = new Set(
+  Object.values(RETAILER_CATEGORY_PATH_ALIASES).flatMap((set) => [...set])
+);
+
+const GENERIC_NON_PRODUCT_PATH_SEGMENTS = new Set([
+  'search',
+  'tim-kiem',
+  's',
+  'blog',
+  'tin-tuc',
+  'news',
+  'bai-viet',
+  'forum',
+  'hoi-dap',
+  'khuyen-mai',
+  'promotions',
+  'deals',
+  'cart',
+  'gio-hang',
+  'checkout',
+  'thanh-toan',
+  'login',
+  'dang-nhap',
+  'register',
+  'dang-ky',
+  'account',
+  'tai-khoan',
+  'about',
+  'gioi-thieu',
+  'contact',
+  'lien-he',
+  'chinh-sach',
+  'bao-hanh',
+  'tra-gop',
+  'he-thong-cua-hang',
+  'stores',
+  'brands',
+  'thuong-hieu',
+  'home',
+  'index',
+  'faq',
+  'help',
+]);
+
+function stripRetailerSlugExtension(segment) {
+  return String(segment || '')
+    .toLowerCase()
+    .replace(/\.(?:html?|php|aspx?)$/i, '');
+}
+
+function detectSlugCategoryPrefix(slugBase) {
+  let matchedCategory = null;
+  let matchedLen = 0;
+  for (const [cat, aliasSet] of Object.entries(
+    RETAILER_CATEGORY_PATH_ALIASES
+  )) {
+    for (const alias of aliasSet) {
+      if (slugBase.startsWith(`${alias}-`) && alias.length > matchedLen) {
+        matchedCategory = cat;
+        matchedLen = alias.length;
+      }
+    }
+  }
+  return matchedCategory;
+}
+
+function validateCitationProductPath(parsedUrl, expectedCategoryRaw) {
+  const segments = parsedUrl.pathname
+    .replace(/\/+$/, '')
+    .split('/')
+    .filter(Boolean);
+  const expectedCategory =
+    typeof expectedCategoryRaw === 'string'
+      ? expectedCategoryRaw.trim().toLowerCase()
+      : '';
+
+  if (isRateCanonicalHost(parsedUrl.hostname)) {
+    if (segments.length < 2) return 'generic';
+    if (expectedCategory && segments[0].toLowerCase() !== expectedCategory) {
+      return 'category_mismatch';
+    }
+    return 'ok';
+  }
+
+  // External retailer URL validation: reject bare homepages, bare category hubs,
+  // search/news/account pages, and explicit cross-category paths while accepting
+  // both `/<vn-category>/<product-slug>` and `/<product-slug>.html` product URLs.
+  if (segments.length === 0) return 'generic';
+
+  const seg0 = stripRetailerSlugExtension(segments[0]);
+  if (!seg0 || GENERIC_NON_PRODUCT_PATH_SEGMENTS.has(seg0)) {
+    return 'generic';
+  }
+
+  const expectedAliases = expectedCategory
+    ? (RETAILER_CATEGORY_PATH_ALIASES[expectedCategory] ??
+      new Set([expectedCategory]))
+    : null;
+
+  if (segments.length === 1) {
+    if (ALL_KNOWN_RETAILER_CATEGORY_ALIASES.has(seg0)) {
+      return 'generic';
+    }
+    if (seg0.length < 4 || !/[a-z0-9]-[a-z0-9]/.test(seg0)) {
+      return 'generic';
+    }
+    if (expectedCategory) {
+      const slugPrefixCat = detectSlugCategoryPrefix(seg0);
+      if (slugPrefixCat && slugPrefixCat !== expectedCategory) {
+        return 'category_mismatch';
+      }
+    }
+    return 'ok';
+  }
+
+  const lastSeg = stripRetailerSlugExtension(segments[segments.length - 1]);
+  if (!lastSeg || GENERIC_NON_PRODUCT_PATH_SEGMENTS.has(lastSeg)) {
+    return 'generic';
+  }
+
+  if (
+    expectedAliases &&
+    ALL_KNOWN_RETAILER_CATEGORY_ALIASES.has(seg0) &&
+    !expectedAliases.has(seg0)
+  ) {
+    return 'category_mismatch';
+  }
+
+  return 'ok';
+}
+
 /**
  * Metric 5: Canonical citation URL validity (strict HTTPS + HTTP 200 + deep
  * product path on both initial and post-redirect URLs, gated on variant match
@@ -894,9 +1074,11 @@ export function scoreCitationValidity(
     };
   }
 
-  const cleanPathname = parsed.pathname.replace(/\/+$/, '');
-  const segments = cleanPathname.split('/').filter(Boolean);
-  if (segments.length < 2) {
+  const initialPathCheck = validateCitationProductPath(
+    parsed,
+    benchmarkCase?.category
+  );
+  if (initialPathCheck === 'generic') {
     return {
       applicable: true,
       pass: false,
@@ -909,11 +1091,7 @@ export function scoreCitationValidity(
     };
   }
 
-  if (
-    typeof benchmarkCase?.category === 'string' &&
-    benchmarkCase.category &&
-    segments[0].toLowerCase() !== benchmarkCase.category.toLowerCase()
-  ) {
+  if (initialPathCheck === 'category_mismatch') {
     return {
       applicable: true,
       pass: false,
@@ -993,11 +1171,11 @@ export function scoreCitationValidity(
       };
     }
 
-    const finalSegments = finalParsed.pathname
-      .replace(/\/+$/, '')
-      .split('/')
-      .filter(Boolean);
-    if (finalSegments.length < 2) {
+    const finalPathCheck = validateCitationProductPath(
+      finalParsed,
+      benchmarkCase?.category
+    );
+    if (finalPathCheck === 'generic') {
       return {
         applicable: true,
         pass: false,
@@ -1010,11 +1188,7 @@ export function scoreCitationValidity(
       };
     }
 
-    if (
-      typeof benchmarkCase?.category === 'string' &&
-      benchmarkCase.category &&
-      finalSegments[0].toLowerCase() !== benchmarkCase.category.toLowerCase()
-    ) {
+    if (finalPathCheck === 'category_mismatch') {
       return {
         applicable: true,
         pass: false,
@@ -1318,5 +1492,638 @@ export function aggregateBenchmarkResults(scoredCases, metadata = {}) {
     },
     failureTaxonomy,
     byCategory,
+  };
+}
+
+export const BENCHMARK_METRIC_KEYS = [
+  'variantMatch',
+  'priceAccuracy',
+  'fakeSaleDetection',
+  'freshness',
+  'citationValidity',
+];
+
+function computePctPointLift(mcpPct, plainPct) {
+  if (
+    typeof mcpPct !== 'number' ||
+    !Number.isFinite(mcpPct) ||
+    typeof plainPct !== 'number' ||
+    !Number.isFinite(plainPct)
+  ) {
+    return null;
+  }
+  return (Math.round(mcpPct * 100) - Math.round(plainPct * 100)) / 100;
+}
+
+function toFiniteNonNegative(val) {
+  return typeof val === 'number' && Number.isFinite(val) && val >= 0
+    ? val
+    : null;
+}
+
+function extractArmTelemetry(entry, scored) {
+  const t =
+    entry?.telemetry && typeof entry.telemetry === 'object'
+      ? entry.telemetry
+      : {};
+  const u =
+    entry?.usage && typeof entry.usage === 'object'
+      ? entry.usage
+      : t?.usage && typeof t.usage === 'object'
+        ? t.usage
+        : {};
+
+  const latencyMs =
+    toFiniteNonNegative(t.latencyMs) ??
+    toFiniteNonNegative(entry?.latencyMs) ??
+    toFiniteNonNegative(scored?.latencyMs);
+
+  const inputTokens =
+    toFiniteNonNegative(t.inputTokens) ??
+    toFiniteNonNegative(t.promptTokens) ??
+    toFiniteNonNegative(u.inputTokens) ??
+    toFiniteNonNegative(u.promptTokens) ??
+    toFiniteNonNegative(u.prompt_tokens) ??
+    toFiniteNonNegative(u.input_tokens) ??
+    toFiniteNonNegative(entry?.inputTokens) ??
+    toFiniteNonNegative(entry?.promptTokens);
+
+  const outputTokens =
+    toFiniteNonNegative(t.outputTokens) ??
+    toFiniteNonNegative(t.completionTokens) ??
+    toFiniteNonNegative(u.outputTokens) ??
+    toFiniteNonNegative(u.completionTokens) ??
+    toFiniteNonNegative(u.completion_tokens) ??
+    toFiniteNonNegative(u.output_tokens) ??
+    toFiniteNonNegative(entry?.outputTokens) ??
+    toFiniteNonNegative(entry?.completionTokens);
+
+  const rawTotalTokens =
+    toFiniteNonNegative(t.totalTokens) ??
+    toFiniteNonNegative(u.totalTokens) ??
+    toFiniteNonNegative(u.total_tokens) ??
+    toFiniteNonNegative(entry?.totalTokens);
+
+  const totalTokens =
+    rawTotalTokens !== null
+      ? rawTotalTokens
+      : inputTokens !== null || outputTokens !== null
+        ? (inputTokens ?? 0) + (outputTokens ?? 0)
+        : null;
+
+  const estimatedCostUsd =
+    toFiniteNonNegative(t.estimatedCostUsd) ??
+    toFiniteNonNegative(t.costUsd) ??
+    toFiniteNonNegative(entry?.estimatedCostUsd) ??
+    toFiniteNonNegative(entry?.costUsd);
+
+  const mcpToolCalls =
+    toFiniteNonNegative(t.mcpToolCalls) ??
+    toFiniteNonNegative(t.toolCalls) ??
+    toFiniteNonNegative(entry?.mcpToolCalls) ??
+    (Array.isArray(t.toolCallTrace) ? t.toolCallTrace.length : null);
+
+  const mcpRpcLatencyMs =
+    toFiniteNonNegative(t.mcpRpcLatencyMs) ??
+    toFiniteNonNegative(t.endToEndMcpLatencyMs) ??
+    toFiniteNonNegative(entry?.mcpTelemetry?.endToEndMcpLatencyMs);
+
+  return {
+    latencyMs: latencyMs !== null ? Math.round(latencyMs * 100) / 100 : null,
+    inputTokens,
+    outputTokens,
+    totalTokens,
+    estimatedCostUsd:
+      estimatedCostUsd !== null
+        ? Math.round(estimatedCostUsd * 1_000_000) / 1_000_000
+        : null,
+    mcpToolCalls,
+    mcpRpcLatencyMs:
+      mcpRpcLatencyMs !== null ? Math.round(mcpRpcLatencyMs * 100) / 100 : null,
+  };
+}
+
+function alignArmEntries(cases, armEntries, armLabel, options) {
+  const hasExplicitIds = armEntries.some(
+    (entry) =>
+      entry &&
+      typeof entry === 'object' &&
+      (typeof entry.caseId === 'string' || typeof entry.id === 'string')
+  );
+
+  let orderedRawEntries;
+  if (hasExplicitIds) {
+    const byId = new Map();
+    for (const entry of armEntries) {
+      if (!entry || typeof entry !== 'object') {
+        throw new TypeError(
+          `aggregateHeadToHead received a non-object entry in ${armLabel}`
+        );
+      }
+      const id = String(entry.caseId ?? entry.id ?? '').trim();
+      if (!id) {
+        throw new Error(
+          `aggregateHeadToHead requires every entry in ${armLabel} to carry caseId when explicit IDs are used`
+        );
+      }
+      if (byId.has(id)) {
+        throw new Error(
+          `aggregateHeadToHead detected duplicate caseId "${id}" in ${armLabel}`
+        );
+      }
+      byId.set(id, entry);
+    }
+    orderedRawEntries = cases.map((c) => {
+      if (!byId.has(c.id)) {
+        throw new Error(
+          `aggregateHeadToHead is missing caseId "${c.id}" in ${armLabel}`
+        );
+      }
+      return byId.get(c.id);
+    });
+  } else {
+    orderedRawEntries = armEntries;
+  }
+
+  return cases.map((benchmarkCase, idx) => {
+    const entry = orderedRawEntries[idx];
+    if (!entry || typeof entry !== 'object') {
+      throw new TypeError(
+        `aggregateHeadToHead received an invalid entry at index ${idx} in ${armLabel}`
+      );
+    }
+    let scored;
+    if (
+      entry.scored &&
+      typeof entry.scored === 'object' &&
+      entry.scored.metrics &&
+      typeof entry.scored.metrics === 'object'
+    ) {
+      scored = entry.scored;
+    } else if (
+      entry.metrics &&
+      typeof entry.metrics === 'object' &&
+      'variantMatch' in entry.metrics
+    ) {
+      scored = entry;
+    } else {
+      const candidate =
+        entry.candidateOutput && typeof entry.candidateOutput === 'object'
+          ? entry.candidateOutput
+          : entry;
+      scored = scoreCase(benchmarkCase, candidate, options);
+    }
+
+    return {
+      scored,
+      telemetry: extractArmTelemetry(entry, scored),
+    };
+  });
+}
+
+function summarizePairedMetric(pairedList, metricKey) {
+  let applicable = 0;
+  let plainPassed = 0;
+  let mcpPassed = 0;
+  let wins = 0;
+  let losses = 0;
+  let tiesBothPass = 0;
+  let tiesBothFail = 0;
+  let notApplicable = 0;
+
+  for (const item of pairedList) {
+    const pm = item.plain?.metrics?.[metricKey];
+    const mm = item.mcp?.metrics?.[metricKey];
+    if (pm?.applicable && mm?.applicable) {
+      applicable += 1;
+      const pOk = pm.pass === true;
+      const mOk = mm.pass === true;
+      if (pOk) plainPassed += 1;
+      if (mOk) mcpPassed += 1;
+      if (mOk && !pOk) {
+        wins += 1;
+      } else if (!mOk && pOk) {
+        losses += 1;
+      } else if (mOk && pOk) {
+        tiesBothPass += 1;
+      } else {
+        tiesBothFail += 1;
+      }
+    } else {
+      notApplicable += 1;
+    }
+  }
+
+  const plainPassRatePct =
+    applicable > 0
+      ? Math.round((plainPassed / applicable) * 100 * 100) / 100
+      : null;
+  const mcpPassRatePct =
+    applicable > 0
+      ? Math.round((mcpPassed / applicable) * 100 * 100) / 100
+      : null;
+
+  return {
+    applicable,
+    notApplicable,
+    plainPassed,
+    plainPassRatePct,
+    mcpPassed,
+    mcpPassRatePct,
+    liftPctPoints: computePctPointLift(mcpPassRatePct, plainPassRatePct),
+    netWinCount: wins - losses,
+    wins,
+    losses,
+    ties: tiesBothPass + tiesBothFail,
+    tiesBothPass,
+    tiesBothFail,
+  };
+}
+
+function summarizeArmTelemetry(telemetryList) {
+  const latencies = telemetryList
+    .map((t) => t.latencyMs)
+    .filter((v) => typeof v === 'number' && Number.isFinite(v));
+  const rpcLatencies = telemetryList
+    .map((t) => t.mcpRpcLatencyMs)
+    .filter((v) => typeof v === 'number' && Number.isFinite(v));
+  const totalTokensList = telemetryList
+    .map((t) => t.totalTokens)
+    .filter((v) => typeof v === 'number' && Number.isFinite(v));
+  const inputTokensList = telemetryList
+    .map((t) => t.inputTokens)
+    .filter((v) => typeof v === 'number' && Number.isFinite(v));
+  const outputTokensList = telemetryList
+    .map((t) => t.outputTokens)
+    .filter((v) => typeof v === 'number' && Number.isFinite(v));
+  const costs = telemetryList
+    .map((t) => t.estimatedCostUsd)
+    .filter((v) => typeof v === 'number' && Number.isFinite(v));
+  const toolCalls = telemetryList
+    .map((t) => t.mcpToolCalls)
+    .filter((v) => typeof v === 'number' && Number.isFinite(v) && v >= 0);
+  const positiveToolCalls = toolCalls.filter((v) => v > 0);
+
+  const mean2 = (arr) =>
+    arr.length > 0
+      ? Math.round((arr.reduce((acc, v) => acc + v, 0) / arr.length) * 100) /
+        100
+      : null;
+  const sum = (arr) => arr.reduce((acc, v) => acc + v, 0);
+
+  const totalCostRaw = costs.length > 0 ? sum(costs) : null;
+  const totalCostUsd =
+    totalCostRaw !== null
+      ? Math.round(totalCostRaw * 1_000_000) / 1_000_000
+      : null;
+  const meanCostUsdPerCase =
+    totalCostRaw !== null
+      ? Math.round((totalCostRaw / costs.length) * 1_000_000) / 1_000_000
+      : null;
+
+  return {
+    latencyMs: {
+      count: latencies.length,
+      p50: computePercentile(latencies, 50),
+      p95: computePercentile(latencies, 95),
+      mean: mean2(latencies),
+      max: computePercentile(latencies, 100),
+    },
+    mcpRpcLatencyMs: {
+      count: rpcLatencies.length,
+      p50: computePercentile(rpcLatencies, 50),
+      p95: computePercentile(rpcLatencies, 95),
+      mean: mean2(rpcLatencies),
+      max: computePercentile(rpcLatencies, 100),
+    },
+    tokens: {
+      casesWithUsage: totalTokensList.length,
+      totalInputTokens: inputTokensList.length > 0 ? sum(inputTokensList) : null,
+      totalOutputTokens:
+        outputTokensList.length > 0 ? sum(outputTokensList) : null,
+      totalTokens: totalTokensList.length > 0 ? sum(totalTokensList) : null,
+      meanTokensPerCase: mean2(totalTokensList),
+      p50TokensPerCase: computePercentile(totalTokensList, 50),
+      p95TokensPerCase: computePercentile(totalTokensList, 95),
+    },
+    costUsd: {
+      casesWithCost: costs.length,
+      totalCostUsd,
+      meanCostUsdPerCase,
+    },
+    mcpToolCalls: {
+      casesWithToolCalls: positiveToolCalls.length,
+      totalToolCalls: toolCalls.length > 0 ? sum(toolCalls) : 0,
+      meanToolCallsPerCase: mean2(toolCalls),
+    },
+  };
+}
+
+/**
+ * Paired head-to-head aggregation comparing Plain LLM answers against
+ * LLM + Rate MCP answers across the exact same benchmark cases (DOS/Rate#4197).
+ *
+ * Computes per-arm summaries, exact percentage-point lifts, paired per-case
+ * win/loss/tie breakdowns across all 5 metrics and composite accuracy,
+ * per-category paired lifts, and latency/token/cost telemetry.
+ */
+export function aggregateHeadToHead(
+  cases,
+  plainResults,
+  mcpResults,
+  options = {}
+) {
+  if (!Array.isArray(cases)) {
+    throw new TypeError(
+      'aggregateHeadToHead requires an array of benchmark cases'
+    );
+  }
+  if (!Array.isArray(plainResults) || !Array.isArray(mcpResults)) {
+    throw new TypeError(
+      'aggregateHeadToHead requires plainResults and mcpResults arrays'
+    );
+  }
+  if (
+    plainResults.length !== cases.length ||
+    mcpResults.length !== cases.length
+  ) {
+    throw new RangeError(
+      `aggregateHeadToHead length mismatch: cases=${cases.length}, plainResults=${plainResults.length}, mcpResults=${mcpResults.length}`
+    );
+  }
+
+  const seenCaseIds = new Set();
+  for (let i = 0; i < cases.length; i += 1) {
+    const id = cases[i]?.id;
+    if (typeof id !== 'string' || !id.trim()) {
+      throw new Error(
+        `aggregateHeadToHead requires every case to have a non-empty string id (index ${i})`
+      );
+    }
+    if (seenCaseIds.has(id)) {
+      throw new Error(
+        `aggregateHeadToHead detected duplicate benchmark case id "${id}"`
+      );
+    }
+    seenCaseIds.add(id);
+  }
+
+  const alignedPlain = alignArmEntries(cases, plainResults, 'plainResults', options);
+  const alignedMcp = alignArmEntries(cases, mcpResults, 'mcpResults', options);
+
+  const plainScoredList = alignedPlain.map((e) => e.scored);
+  const mcpScoredList = alignedMcp.map((e) => e.scored);
+
+  const plainSummary = aggregateBenchmarkResults(
+    plainScoredList,
+    options.plainMetadata ?? { arm: 'plain_llm' }
+  );
+  const mcpSummary = aggregateBenchmarkResults(
+    mcpScoredList,
+    options.mcpMetadata ?? { arm: 'llm_plus_rate_mcp' }
+  );
+
+  let caseWins = 0;
+  let caseLosses = 0;
+  let caseTies = 0;
+  let caseTiesAllPassed = 0;
+  let caseTiesAllZero = 0;
+  const compositeDiffs = [];
+
+  const pairedCases = cases.map((c, idx) => {
+    const p = alignedPlain[idx].scored;
+    const m = alignedMcp[idx].scored;
+    const pt = alignedPlain[idx].telemetry;
+    const mt = alignedMcp[idx].telemetry;
+
+    const compositeLift = computePctPointLift(m.compositePct, p.compositePct) ?? 0;
+    compositeDiffs.push(compositeLift);
+
+    let outcome = 'tie';
+    if (m.compositePct > p.compositePct) {
+      outcome = 'win';
+      caseWins += 1;
+    } else if (m.compositePct < p.compositePct) {
+      outcome = 'loss';
+      caseLosses += 1;
+    } else {
+      caseTies += 1;
+      if (m.allApplicablePassed && p.allApplicablePassed) {
+        caseTiesAllPassed += 1;
+      } else if (m.earnedPoints === 0 && p.earnedPoints === 0) {
+        caseTiesAllZero += 1;
+      }
+    }
+
+    const metricOutcomes = {};
+    for (const key of BENCHMARK_METRIC_KEYS) {
+      const pm = p.metrics?.[key];
+      const mm = m.metrics?.[key];
+      if (!pm?.applicable || !mm?.applicable) {
+        metricOutcomes[key] = 'not_applicable';
+      } else if (mm.pass === true && pm.pass !== true) {
+        metricOutcomes[key] = 'win';
+      } else if (mm.pass !== true && pm.pass === true) {
+        metricOutcomes[key] = 'loss';
+      } else {
+        metricOutcomes[key] = 'tie';
+      }
+    }
+
+    const latencyDeltaMs =
+      pt.latencyMs !== null && mt.latencyMs !== null
+        ? Math.round((mt.latencyMs - pt.latencyMs) * 100) / 100
+        : null;
+
+    return {
+      caseId: c.id,
+      category: c.category ?? null,
+      brand: c.brand ?? null,
+      query: c.query ?? null,
+      plain: p,
+      mcp: m,
+      earnedPointsDelta: (m.earnedPoints ?? 0) - (p.earnedPoints ?? 0),
+      compositeLiftPctPoints: compositeLift,
+      outcome,
+      metricOutcomes,
+      telemetry: {
+        plainLatencyMs: pt.latencyMs,
+        mcpLatencyMs: mt.latencyMs,
+        latencyDeltaMs,
+        plainTokens: pt.totalTokens,
+        mcpTokens: mt.totalTokens,
+        plainCostUsd: pt.estimatedCostUsd,
+        mcpCostUsd: mt.estimatedCostUsd,
+        mcpToolCalls: mt.mcpToolCalls,
+        mcpRpcLatencyMs: mt.mcpRpcLatencyMs,
+      },
+    };
+  });
+
+  const pairedMetrics = {};
+  for (const key of BENCHMARK_METRIC_KEYS) {
+    pairedMetrics[key] = summarizePairedMetric(pairedCases, key);
+  }
+
+  const byCategoryMap = new Map();
+  for (const item of pairedCases) {
+    const cat = item.category || 'uncategorized';
+    if (!byCategoryMap.has(cat)) byCategoryMap.set(cat, []);
+    byCategoryMap.get(cat).push(item);
+  }
+
+  const byCategory = {};
+  for (const [cat, items] of byCategoryMap.entries()) {
+    const plainCat = plainSummary.byCategory[cat];
+    const mcpCat = mcpSummary.byCategory[cat];
+    const catMetrics = {};
+    for (const key of BENCHMARK_METRIC_KEYS) {
+      catMetrics[key] = summarizePairedMetric(items, key);
+    }
+    byCategory[cat] = {
+      totalCases: items.length,
+      plainCatalogHits: plainCat?.catalogHits ?? 0,
+      mcpCatalogHits: mcpCat?.catalogHits ?? 0,
+      plainCompositeAccuracyPct: plainCat?.compositeAccuracyPct ?? 0,
+      mcpCompositeAccuracyPct: mcpCat?.compositeAccuracyPct ?? 0,
+      compositeLiftPctPoints: computePctPointLift(
+        mcpCat?.compositeAccuracyPct ?? 0,
+        plainCat?.compositeAccuracyPct ?? 0
+      ),
+      caseOutcomes: {
+        wins: items.filter((i) => i.outcome === 'win').length,
+        losses: items.filter((i) => i.outcome === 'loss').length,
+        ties: items.filter((i) => i.outcome === 'tie').length,
+      },
+      metrics: catMetrics,
+    };
+  }
+
+  const plainTelemetry = summarizeArmTelemetry(
+    alignedPlain.map((e) => e.telemetry)
+  );
+  const mcpTelemetry = summarizeArmTelemetry(
+    alignedMcp.map((e) => e.telemetry)
+  );
+
+  const meanCompositeLiftPctPoints =
+    compositeDiffs.length > 0
+      ? Math.round(
+          (compositeDiffs.reduce((acc, v) => acc + v, 0) /
+            compositeDiffs.length) *
+            100
+        ) / 100
+      : 0;
+
+  const effectiveTolerancePct =
+    typeof options.priceTolerancePct === 'number' &&
+    Number.isFinite(options.priceTolerancePct)
+      ? options.priceTolerancePct
+      : typeof options.metadata?.priceTolerancePct === 'number' &&
+          Number.isFinite(options.metadata.priceTolerancePct)
+        ? options.metadata.priceTolerancePct
+        : (mcpScoredList[0]?.metrics?.priceAccuracy?.tolerancePct ??
+          plainScoredList[0]?.metrics?.priceAccuracy?.tolerancePct ??
+          DEFAULT_PRICE_TOLERANCE_PCT);
+
+  const effectiveMaxFreshnessHours =
+    typeof options.maxFreshnessHours === 'number' &&
+    Number.isFinite(options.maxFreshnessHours)
+      ? options.maxFreshnessHours
+      : typeof options.metadata?.maxFreshnessHours === 'number' &&
+          Number.isFinite(options.metadata.maxFreshnessHours)
+        ? options.metadata.maxFreshnessHours
+        : (mcpScoredList[0]?.metrics?.freshness?.maxFreshnessHours ??
+          plainScoredList[0]?.metrics?.freshness?.maxFreshnessHours ??
+          DEFAULT_MAX_FRESHNESS_HOURS);
+
+  return {
+    ...(options.metadata ?? {}),
+    priceTolerancePct: effectiveTolerancePct,
+    maxFreshnessHours: effectiveMaxFreshnessHours,
+    totalCases: cases.length,
+    catalogHitRate: {
+      plainHits: plainSummary.catalogHits,
+      plainRatePct: plainSummary.catalogHitRatePct,
+      mcpHits: mcpSummary.catalogHits,
+      mcpRatePct: mcpSummary.catalogHitRatePct,
+      liftPctPoints: computePctPointLift(
+        mcpSummary.catalogHitRatePct,
+        plainSummary.catalogHitRatePct
+      ),
+    },
+    freshnessDisclosureRate: {
+      plainDisclosed: plainSummary.freshnessDisclosedCount,
+      plainRatePct: plainSummary.freshnessDisclosureRatePct,
+      mcpDisclosed: mcpSummary.freshnessDisclosedCount,
+      mcpRatePct: mcpSummary.freshnessDisclosureRatePct,
+      liftPctPoints: computePctPointLift(
+        mcpSummary.freshnessDisclosureRatePct,
+        plainSummary.freshnessDisclosureRatePct
+      ),
+    },
+    overallCompositeAccuracy: {
+      plainEarnedPoints: plainSummary.totalEarnedPoints,
+      plainApplicablePoints: plainSummary.totalApplicablePoints,
+      plainAccuracyPct: plainSummary.overallCompositeAccuracyPct,
+      mcpEarnedPoints: mcpSummary.totalEarnedPoints,
+      mcpApplicablePoints: mcpSummary.totalApplicablePoints,
+      mcpAccuracyPct: mcpSummary.overallCompositeAccuracyPct,
+      liftPctPoints: computePctPointLift(
+        mcpSummary.overallCompositeAccuracyPct,
+        plainSummary.overallCompositeAccuracyPct
+      ),
+    },
+    caseOutcomes: {
+      wins: caseWins,
+      losses: caseLosses,
+      ties: caseTies,
+      tiesAllPassed: caseTiesAllPassed,
+      tiesAllZero: caseTiesAllZero,
+      netWinCount: caseWins - caseLosses,
+      meanCompositeLiftPctPoints,
+    },
+    metrics: pairedMetrics,
+    byCategory,
+    telemetry: {
+      plain: plainTelemetry,
+      mcp: mcpTelemetry,
+      delta: {
+        meanLatencyMs:
+          plainTelemetry.latencyMs.mean !== null &&
+          mcpTelemetry.latencyMs.mean !== null
+            ? Math.round(
+                (mcpTelemetry.latencyMs.mean - plainTelemetry.latencyMs.mean) *
+                  100
+              ) / 100
+            : null,
+        p50LatencyMs:
+          plainTelemetry.latencyMs.p50 !== null &&
+          mcpTelemetry.latencyMs.p50 !== null
+            ? Math.round(
+                (mcpTelemetry.latencyMs.p50 - plainTelemetry.latencyMs.p50) *
+                  100
+              ) / 100
+            : null,
+        totalTokens:
+          plainTelemetry.tokens.totalTokens !== null &&
+          mcpTelemetry.tokens.totalTokens !== null
+            ? mcpTelemetry.tokens.totalTokens -
+              plainTelemetry.tokens.totalTokens
+            : null,
+        totalCostUsd:
+          plainTelemetry.costUsd.totalCostUsd !== null &&
+          mcpTelemetry.costUsd.totalCostUsd !== null
+            ? Math.round(
+                (mcpTelemetry.costUsd.totalCostUsd -
+                  plainTelemetry.costUsd.totalCostUsd) *
+                  1_000_000
+              ) / 1_000_000
+            : null,
+      },
+    },
+    plainSummary,
+    mcpSummary,
+    pairedCases,
   };
 }

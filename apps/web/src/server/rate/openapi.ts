@@ -2381,6 +2381,131 @@ function buildBaseRateOpenApiSpec(
           },
         },
       },
+      '/api/v1/rate/watchlist/intent-check': {
+        post: {
+          operationId: 'checkWatchlistShoppingIntents',
+          summary:
+            'Batch-check up to 5 saved shopping intents against the live Rate catalog at zero token cost',
+          description:
+            'Evaluates 1 to 5 saved `ShoppingIntentCriteria` items in one bounded batch request at zero LLM token cost, reusing `matchShoppingIntent` with shared per-request memoized catalog reads and bounded concurrency (`2`). Returns ranked top matches (5-star ratings only) plus a deterministic `dealSignature` (`v1:<24-hex>`) per intent so clients can detect newly matched products and verified price drops. Restricted to allowed Rate web origins when `Origin` is sent, bounded to a 32,768-byte JSON body, and accounted per evaluated intent against the shared 20/minute per-client limit and 240/minute deployment Runtime Cache budget (or 60/minute degraded single-instance cap; fails closed with HTTP 503 if a configured quota store or live offer store is unavailable). Always responds with `Cache-Control: no-store` and `X-Rate-Data-Freshness`.',
+          tags: ['Comparison & Watchlist'],
+          requestBody: {
+            required: true,
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  required: ['intents'],
+                  properties: {
+                    intents: {
+                      type: 'array',
+                      minItems: 1,
+                      maxItems: 5,
+                      description:
+                        '1 to 5 saved shopping intent items to evaluate against the live catalog.',
+                      items: {
+                        $ref: '#/components/schemas/ShoppingIntentCheckItemInput',
+                      },
+                    },
+                    locale: {
+                      type: 'string',
+                      enum: ['vi', 'en', 'cs'],
+                      default: 'vi',
+                      description:
+                        'Display locale for `displayName`, `summaryChips`, and `matchedTags`.',
+                    },
+                    limit: {
+                      type: 'integer',
+                      minimum: 1,
+                      maximum: 8,
+                      default: 6,
+                      description:
+                        'Maximum number of ranked matches to return per intent.',
+                    },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            '200': {
+              description:
+                'Batch match results and deterministic deal signatures for each evaluated shopping intent (`Cache-Control: no-store`).',
+              headers: {
+                'X-Rate-Data-Freshness': {
+                  description:
+                    'ISO-8601 UTC timestamp of the newest observed offer record across the batch, or `unknown` when empty.',
+                  schema: {
+                    type: 'string',
+                    example: '2026-12-17T01:10:00.000Z',
+                  },
+                },
+              },
+              content: jsonBody({
+                type: 'object',
+                required: ['ok', 'data'],
+                properties: {
+                  ok: { type: 'boolean', example: true },
+                  data: {
+                    type: 'object',
+                    required: [
+                      'locale',
+                      'count',
+                      'checkedAt',
+                      'results',
+                      'freshness',
+                    ],
+                    properties: {
+                      locale: {
+                        type: 'string',
+                        enum: ['vi', 'en', 'cs'],
+                      },
+                      count: {
+                        type: 'integer',
+                        minimum: 1,
+                        maximum: 5,
+                      },
+                      checkedAt: {
+                        type: 'string',
+                        format: 'date-time',
+                      },
+                      results: {
+                        type: 'array',
+                        minItems: 1,
+                        maxItems: 5,
+                        items: {
+                          $ref: '#/components/schemas/ShoppingIntentCheckResultItem',
+                        },
+                      },
+                      freshness: {
+                        type: 'string',
+                      },
+                    },
+                  },
+                },
+              }),
+            },
+            '400': errorResponse(
+              'Malformed JSON body, empty or >5 `intents` array, duplicate intent IDs, empty criteria object, out-of-range numeric bounds, or non-retail `categorySlug`.'
+            ),
+            '403': errorResponse(
+              'Cross-origin browser request from an untrusted `Origin` (`code: "ORIGIN_NOT_ALLOWED"`).'
+            ),
+            '413': errorResponse(
+              'Request body exceeds 32,768 bytes (`code: "PAYLOAD_TOO_LARGE"`).'
+            ),
+            '429': rateLimitedResponse(
+              'More than 20 shopping intent match units per minute from this client IP, 240 per minute across the shared deployment budget, or 60 per minute on a degraded single instance.'
+            ),
+            '500': errorResponse(
+              'Internal error while batch-checking shopping intents against catalog.'
+            ),
+            '503': errorResponse(
+              'Configured shared quota store or live catalog/offer store is temporarily unavailable.'
+            ),
+          },
+        },
+      },
       '/api/v1/rate/combo-cart': {
         get: {
           operationId: 'optimizeComboCart',
@@ -7048,7 +7173,7 @@ function buildBaseRateOpenApiSpec(
           operationId: 'sendAssistantMessage',
           summary: 'Send a message to DOS Claw assistant and stream SSE reply',
           description:
-            'Validates message and optional untrusted `pageContext` (wrapped in `[PAGE_CONTEXT_JSON]...[/PAGE_CONTEXT_JSON]`), enforces caller session ownership, evaluates best-effort per-instance per-minute burst limits first (guest 5/min per IP; signed-in DOS.Me user 15/min), and enforces durable cross-instance daily quotas via PostgreSQL `consume_api_rate_limit` in actor-before-global order (guest 10/day per session and 50/day per network; signed-in DOS.Me user 50/day; plus a site-wide global daily safety cap configured via `RATE_ASSISTANT_GLOBAL_DAILY_LIMIT`, default 2000/day, failing closed with `503 QUOTA_STORE_UNAVAILABLE` in production when the durable quota store is unavailable). Forwards accepted requests with `Idempotency-Key` and 1x retry on `503 agent_starting`, and pipes `text/event-stream` with `Cache-Control: private, no-store` and client `AbortSignal` cancellation.',
+            'Validates message and optional untrusted `pageContext` (wrapped in `[PAGE_CONTEXT_JSON]...[/PAGE_CONTEXT_JSON]`), enforces caller session ownership, evaluates best-effort per-instance per-minute burst limits first (guest 5/min per IP; signed-in DOS.Me user 15/min), and enforces durable cross-instance daily quotas via PostgreSQL `consume_api_rate_limit` in actor-before-global order (guest 10/day per session and 50/day per network, plus a partitioned shared guest daily sub-cap configured via `RATE_ASSISTANT_GUEST_GLOBAL_DAILY_LIMIT`, default 60% of global limit so member capacity stays reserved; signed-in DOS.Me user 50/day bypassing the guest sub-cap; plus a site-wide global daily safety cap configured via `RATE_ASSISTANT_GLOBAL_DAILY_LIMIT`, default 2000/day, failing closed with `503 QUOTA_STORE_UNAVAILABLE` in production when the durable quota store is unavailable while allowing preview/development fallback when no Supabase admin client is configured). Forwards accepted requests with `Idempotency-Key` and 1x retry on `503 agent_starting`, and pipes `text/event-stream` with `Cache-Control: private, no-store` and client `AbortSignal` cancellation.',
           tags: ['Platform Telemetry'],
           parameters: [
             {
@@ -7136,7 +7261,7 @@ function buildBaseRateOpenApiSpec(
             '404': errorResponse('Assistant session not found.'),
             '413': errorResponse('Request body exceeds 16 KB limit.'),
             '429': errorResponse(
-              'Durable daily quota (per-session, per-network, or per-user) or per-instance burst limit exceeded (`RATE_LIMITED`, structured `{ ok: false, error: { code, tier, limitPerDay, loginUnlocksDailyLimit, retryAfterSeconds } }`), or site-wide global cap reached (`GLOBAL_QUOTA_EXCEEDED`, structured `{ ok: false, error: { code, tier, quotaScope: "global_daily", limitPerDay, retryAfterSeconds } }`).'
+              'Durable daily quota (per-session, per-network, or per-user) or per-instance burst limit exceeded (`RATE_LIMITED`, structured `{ ok: false, error: { code, tier, limitPerDay, loginUnlocksDailyLimit, retryAfterSeconds } }`), shared guest daily sub-cap reached while member capacity remains (`GUEST_GLOBAL_QUOTA_EXCEEDED`, structured `{ ok: false, error: { code, tier: "guest", quotaScope: "guest_global_daily", limitPerDay, loginUnlocksDailyLimit: 50, retryAfterSeconds } }`), or site-wide global cap reached (`GLOBAL_QUOTA_EXCEEDED`, structured `{ ok: false, error: { code, tier, quotaScope: "global_daily", limitPerDay, retryAfterSeconds } }`).'
             ),
             '502': errorResponse('Sanitized upstream assistant error.'),
             '503': errorResponse(
@@ -9396,6 +9521,75 @@ function withItemModelDocs(spec: RateOpenApiDocument): RateOpenApiDocument {
       },
       matchScore: { type: 'integer', minimum: 1, maximum: 100 },
       observedAt: { type: ['string', 'null'] },
+    },
+  });
+  setOwnProperty(spec.components.schemas, 'ShoppingIntentCheckItemInput', {
+    type: 'object',
+    description:
+      'One saved shopping intent entry in a batch intent-check request.',
+    required: ['criteria'],
+    properties: {
+      id: {
+        type: 'string',
+        minLength: 1,
+        maxLength: 64,
+        pattern: '^[a-zA-Z0-9._:-]{1,64}$',
+        description:
+          'Client-saved shopping intent identifier echoed back in `results[].id`.',
+      },
+      criteria: {
+        $ref: '#/components/schemas/ShoppingIntentCriteriaInput',
+      },
+    },
+  });
+  setOwnProperty(spec.components.schemas, 'ShoppingIntentCheckResultItem', {
+    type: 'object',
+    description:
+      'Batch match result and deterministic deal signature for one saved shopping intent.',
+    required: [
+      'id',
+      'criteria',
+      'summaryChips',
+      'totalCandidatesScanned',
+      'count',
+      'matches',
+      'dealSignature',
+      'freshness',
+    ],
+    properties: {
+      id: { type: 'string' },
+      criteria: {
+        $ref: '#/components/schemas/ShoppingIntentCriteria',
+      },
+      summaryChips: {
+        type: 'array',
+        items: {
+          $ref: '#/components/schemas/ShoppingIntentSummaryChip',
+        },
+      },
+      totalCandidatesScanned: {
+        type: 'integer',
+        minimum: 0,
+      },
+      count: {
+        type: 'integer',
+        minimum: 0,
+      },
+      matches: {
+        type: 'array',
+        items: {
+          $ref: '#/components/schemas/ShoppingIntentMatchItem',
+        },
+      },
+      dealSignature: {
+        type: 'string',
+        pattern: '^v1:[0-9a-f]{24}$',
+        description:
+          'Deterministic SHA-256 digest (`v1:<24-hex>`) over matched product IDs, lowest verified prices, and Deal Radar verdicts.',
+      },
+      freshness: {
+        type: 'string',
+      },
     },
   });
   return spec;

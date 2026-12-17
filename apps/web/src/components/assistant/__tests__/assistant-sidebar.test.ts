@@ -853,11 +853,107 @@ function testSseParserAndErrorClassifier(): void {
     ),
     'global_quota'
   );
+  // Unused quotaScope === 'global' branch was removed (DOS/Rate#4198): falls through to tier classification.
+  assert.equal(
+    classifyAssistantHttpError(429, {
+      error: { code: 'RATE_LIMITED', quotaScope: 'global', tier: 'user' },
+    }),
+    'user_quota'
+  );
+  assert.equal(
+    classifyAssistantHttpError(429, {
+      error: { code: 'RATE_LIMITED', quotaScope: 'global', tier: 'guest' },
+    }),
+    'guest_quota'
+  );
+  // Shared guest global sub-cap classifies as guest_global_quota (DOS.Me sign-in CTA unlocks reserved member capacity).
+  assert.equal(
+    classifyAssistantHttpError(429, {
+      ok: false,
+      error: {
+        code: 'GUEST_GLOBAL_QUOTA_EXCEEDED',
+        tier: 'guest',
+        quotaScope: 'guest_global_daily',
+        limitPerDay: 10,
+        loginUnlocksDailyLimit: 50,
+      },
+    }),
+    'guest_global_quota'
+  );
+  assert.equal(
+    classifyAssistantHttpError(
+      429,
+      {
+        error: {
+          code: 'RATE_LIMITED',
+          quotaScope: 'guest_global_daily',
+          tier: 'guest',
+        },
+      },
+      'user'
+    ),
+    'guest_global_quota'
+  );
+  // 503 QUOTA_STORE_UNAVAILABLE renders dedicated quota_unavailable notice instead of restarting (DOS/Rate#4198).
+  assert.equal(
+    classifyAssistantHttpError(503, {
+      ok: false,
+      error: { code: 'QUOTA_STORE_UNAVAILABLE', retryAfterSeconds: 5 },
+    }),
+    'quota_unavailable'
+  );
+  assert.equal(
+    classifyAssistantHttpError(503, { code: 'QUOTA_STORE_UNAVAILABLE' }),
+    'quota_unavailable'
+  );
   assert.equal(
     classifyAssistantHttpError(503, { code: 'RESTARTING' }),
     'restarting'
   );
+  assert.equal(
+    classifyAssistantHttpError(503, {
+      ok: false,
+      error: { code: 'AGENT_STARTING' },
+    }),
+    'restarting'
+  );
+  assert.equal(
+    classifyAssistantHttpError(503, {
+      ok: false,
+      error: { code: 'ASSISTANT_UNAVAILABLE' },
+    }),
+    'restarting'
+  );
+  assert.equal(classifyAssistantHttpError(503, null), 'restarting');
   assert.equal(classifyAssistantHttpError(500, {}), 'generic');
+
+  // SSE session.error reducer parity for QUOTA_STORE_UNAVAILABLE and GUEST_GLOBAL_QUOTA_EXCEEDED.
+  assert.equal(
+    reduceAssistantSseEvent(
+      { content: '', running: true, errorKind: null },
+      {
+        event: 'session.error',
+        data: { status: 503, error: { code: 'QUOTA_STORE_UNAVAILABLE' } },
+      }
+    ).errorKind,
+    'quota_unavailable'
+  );
+  assert.equal(
+    reduceAssistantSseEvent(
+      { content: '', running: true, errorKind: null },
+      {
+        event: 'session.error',
+        data: {
+          status: 429,
+          error: {
+            code: 'GUEST_GLOBAL_QUOTA_EXCEEDED',
+            quotaScope: 'guest_global_daily',
+          },
+        },
+      }
+    ).errorKind,
+    'guest_global_quota'
+  );
 }
 
 function testSidebarSsrAndStaticGuards(): void {
@@ -866,11 +962,21 @@ function testSidebarSsrAndStaticGuards(): void {
       locale,
       React.createElement(AssistantSidebar, { onClose: () => {} })
     );
+    const assistantCopy = messagesForLocale(locale).rate.assistant as Record<
+      string,
+      string
+    >;
     assert.match(html, /data-testid="assistant-sidebar"/);
     assert.match(html, /data-testid="assistant-context-bar"/);
     assert.match(html, /data-testid="assistant-quick-prompts"/);
     assert.match(html, /data-testid="assistant-close-btn"/);
     assert.match(html, /data-testid="assistant-send-btn"/);
+    assert.match(html, /data-testid="assistant-privacy-link"/);
+    assert.match(html, /href="\/privacy-policy"/);
+    assert.ok(
+      html.includes(assistantCopy.privacy!),
+      `AssistantSidebar (${locale}) must render localized privacy link text`
+    );
     assert.doesNotMatch(html, /[\u2013\u2014]/);
   }
 
@@ -941,6 +1047,7 @@ function testSidebarSsrAndStaticGuards(): void {
   assert.match(cssSrc, /z-index:\s*1000002/);
   // WCAG AA light/dark contrast tokens on muted footer copy and accent links.
   assert.match(cssSrc, /\.disclaimer\s*\{[^}]*var\(--rate-fg-secondary\)/);
+  assert.match(cssSrc, /\.disclaimerLink\s*\{[^}]*var\(--rate-ink-primary\)/);
   assert.match(cssSrc, /\.markdownLink\s*\{[^}]*var\(--rate-ink-primary\)/);
   assert.match(cssSrc, /\.stopBtn\s*\{[^}]*var\(--rate-ink-primary\)/);
   // Balanced composer textarea vertical padding & line-height inside 44px min-height (DOS/Rate#4113).
@@ -978,6 +1085,8 @@ function testSidebarSsrAndStaticGuards(): void {
   assert.match(sidebarSrc, /\/api\/v1\/rate\/assistant\/messages/);
   assert.match(sidebarSrc, /\/api\/v1\/rate\/assistant\/interrupt/);
   assert.match(sidebarSrc, /data-testid="assistant-global-quota"/);
+  assert.match(sidebarSrc, /data-testid="assistant-guest-global-quota"/);
+  assert.match(sidebarSrc, /data-testid="assistant-quota-unavailable"/);
   // Mobile backdrop stays live inside inertOutside so tapping outside closes the drawer.
   assert.match(sidebarSrc, /inertOutside\(keepLive\)/);
   assert.match(sidebarSrc, /backdrop \? \[panel, backdrop\] : \[panel\]/);
@@ -1373,6 +1482,64 @@ async function testDraftPreservationAndOrphanBubbleCleanup(): Promise<void> {
     assert.deepEqual(harness.messages, priorHistory);
     assert.equal(harness.draft, 'Check live deals');
     assert.equal(harness.notice, 'global_quota');
+  }
+
+  // 2c. Message POST non-ok (429 GUEST_GLOBAL_QUOTA_EXCEEDED) sets guest_global_quota and preserves draft.
+  {
+    const harness = createSidebarChatHarness({
+      sessionId: 'ses_valid_guest_global',
+      tier: 'guest',
+      messages: priorHistory,
+    });
+    await harness.send('Compare laptops', async () => {
+      return new Response(
+        JSON.stringify({
+          ok: false,
+          error: {
+            code: 'GUEST_GLOBAL_QUOTA_EXCEEDED',
+            tier: 'guest',
+            quotaScope: 'guest_global_daily',
+            limitPerDay: 10,
+            loginUnlocksDailyLimit: 50,
+            retryAfterSeconds: 3600,
+          },
+        }),
+        {
+          status: 429,
+          headers: { 'Content-Type': 'application/json' },
+        }
+      );
+    });
+    assert.deepEqual(harness.messages, priorHistory);
+    assert.equal(harness.draft, 'Compare laptops');
+    assert.equal(harness.notice, 'guest_global_quota');
+  }
+
+  // 2d. Message POST non-ok (503 QUOTA_STORE_UNAVAILABLE) sets quota_unavailable instead of restarting.
+  {
+    const harness = createSidebarChatHarness({
+      sessionId: 'ses_valid_quota_unavailable',
+      tier: 'user',
+      messages: priorHistory,
+    });
+    await harness.send('Verify price drop', async () => {
+      return new Response(
+        JSON.stringify({
+          ok: false,
+          error: {
+            code: 'QUOTA_STORE_UNAVAILABLE',
+            retryAfterSeconds: 5,
+          },
+        }),
+        {
+          status: 503,
+          headers: { 'Content-Type': 'application/json' },
+        }
+      );
+    });
+    assert.deepEqual(harness.messages, priorHistory);
+    assert.equal(harness.draft, 'Verify price drop');
+    assert.equal(harness.notice, 'quota_unavailable');
   }
 
   // 3. Empty JSON / missing stream body removes both new bubbles and restores draft.
