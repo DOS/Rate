@@ -31,7 +31,7 @@ const UNSAFE_KEYS: ReadonlySet<string> = new Set([
 ]);
 
 const GENERIC_SENTINEL_RE =
-  /^(?:-{1,3}|[\u2013\u2014]|n\/?a|none|null|undefined|khong|khong\s{1,2}co|khong\s{1,2}ro|chua\s{1,2}ro|chua\s{1,2}cap\s{1,2}nhat|dang\s{1,2}cap\s{1,2}nhat|khac|tuy\s{1,2}chon|tuy\s{1,2}lo(?:\s{1,2}hang)?|nhieu\s{1,2}nuoc|unknown|other|others)$/i;
+  /^(?:-{1,3}|[\u2013\u2014]|n\/?a|no|none|null|undefined|khong|khong\s{1,2}co|khong\s{1,2}ro|chua\s{1,2}ro|chua\s{1,2}cap\s{1,2}nhat|dang\s{1,2}cap\s{1,2}nhat|khac|tuy\s{1,2}chon|tuy\s{1,2}lo(?:\s{1,2}hang)?|nhieu\s{1,2}nuoc|unknown|other|others)$/i;
 
 const BOOLEAN_SENTINEL_RE =
   /^(?:-{1,3}|[\u2013\u2014]|n\/?a|none|null|undefined|khong\s{1,2}ro|chua\s{1,2}ro|chua\s{1,2}cap\s{1,2}nhat|dang\s{1,2}cap\s{1,2}nhat|khac|tuy\s{1,2}chon|unknown|other|others)$/i;
@@ -303,7 +303,6 @@ const ORIGIN_ISO_CODES: Readonly<Record<string, string>> = {
   at: 'Austria',
   id: 'Indonesia',
   in: 'India',
-  no: 'Norway',
   ru: 'Russia',
   cz: 'Czechia',
 };
@@ -842,8 +841,11 @@ function parsePurifierCadrM3h(foldedVal: string): number | undefined {
     .replace(/m\s{0,2}[3³]\s{0,2}\/\s{0,2}(?:hrs?|h|gio)(?![a-z0-9])/gi, ' ')
     .replace(/(?<![a-z0-9])pm\s{0,2}(?:2[.,]5|10|1[.,]0)(?![a-z0-9])/gi, ' ');
 
-  // Reject any remaining non-numeric rate slash like "foo/min".
-  if (/[a-z]\s{0,2}\/\s{0,2}[a-z]/i.test(stripped)) return undefined;
+  // Reject any remaining unknown slash-rate units (e.g. "foo/min", "ft3/h") while allowing
+  // Vietnamese multi-speed labels like "(Cao/Trung Bình/Thấp)".
+  if (/[a-z0-9³]\s{0,2}\/\s{0,2}(?:phut|mins?|sec|s|hrs?|h|gio)(?![a-z0-9])/i.test(stripped)) {
+    return undefined;
+  }
 
   let maxVal: number | undefined;
   for (const m of stripped.matchAll(/(?<![a-z0-9.])(\d{1,5}(?:[.,]\d{1,2})?)(?![a-z0-9.])/g)) {
@@ -995,7 +997,7 @@ function deriveCameraMegapixelsFromDimensions(foldedVal: string): number | undef
   }
   let maxMp: number | undefined;
   for (const m of foldedVal.matchAll(
-    /(?<![a-z0-9.])(\d{4,5})\s{0,2}[x×*]\s{0,2}(\d{4,5})(?![a-z0-9.])(?!\s{0,2}(?:[x×*]\s{0,2}\d|mm|cm|m(?![a-z0-9])|inch|"))/gi
+    /(?<![a-z0-9.])(\d{4,5})\s{0,2}[x×*]\s{0,2}(\d{4,5})(?![a-z0-9.])(?!\s{0,2}(?:[x×*]\s{0,2}\d|mm|cm|m(?![a-z0-9])|inch))/gi
   )) {
     const w = Number.parseInt(m[1]!, 10);
     const h = Number.parseInt(m[2]!, 10);
@@ -1150,16 +1152,26 @@ function parseRefreshRateHz(foldedVal: string, allowBareNumber: boolean): number
 
   // Strip AC mains 50/60Hz before matching panel refresh rates.
   const withoutAc = foldedVal.replace(/(?<![a-z0-9])50\s{0,2}[/-]\s{0,2}60\s{0,2}hz(?![a-z0-9])/gi, ' ');
-  if (/(?<![a-z0-9.])\d{2,3}\s{0,2}[-\u2013~]\s{0,2}\d{2,3}\s{0,2}hz(?![a-z0-9])/i.test(withoutAc)) {
-    return undefined;
+
+  // Prefer explicit native/real refresh rate markers first, failing closed on conflicting native values.
+  const nativeHits = new Set<number>();
+  let sawNative = false;
+  for (const m of withoutAc.matchAll(
+    /(?<![a-z0-9])(?:thuc|native)\s{0,2}[:=-]?\s{0,2}(\d{2,3})\s{0,2}hz(?![a-z0-9])/gi
+  )) {
+    sawNative = true;
+    const hz = Number.parseInt(m[1]!, 10);
+    if (Number.isInteger(hz) && hz >= 50 && hz <= 600) {
+      nativeHits.add(hz);
+    }
+  }
+  if (sawNative) {
+    return nativeHits.size === 1 ? [...nativeHits][0] : undefined;
   }
 
-  const nativeMatch = withoutAc.match(
-    /(?<![a-z0-9])(?:thuc|native)\s{0,2}[:=-]?\s{0,2}(\d{2,3})\s{0,2}hz(?![a-z0-9])/i
-  );
-  if (nativeMatch?.[1]) {
-    const hz = Number.parseInt(nativeMatch[1], 10);
-    if (Number.isInteger(hz) && hz >= 50 && hz <= 600) return hz;
+  // Reject range or slash dual-rate values like "60/120 Hz", "100/120Hz", or "120 - 144Hz".
+  if (/(?<![a-z0-9.])\d{2,3}\s{0,2}[-\u2013~/]\s{0,2}\d{2,3}\s{0,2}hz(?![a-z0-9])/i.test(withoutAc)) {
+    return undefined;
   }
 
   const hzValues = new Set<number>();
@@ -1294,19 +1306,20 @@ const MONITOR_RES_RULES: ReadonlyArray<readonly [RegExp, string]> = [
 ];
 
 const MONITOR_PANEL_RULES: ReadonlyArray<readonly [RegExp, string]> = [
-  [/(?<![a-z0-9])qd[\s-]{0,2}oled(?![a-z0-9])/gi, 'QD-OLED'],
-  [/(?<![a-z0-9])w[\s-]{0,2}oled(?![a-z0-9])/gi, 'WOLED'],
-  [/(?<![a-z0-9])(?:qd[\s-]{0,2})?mini[\s-]{0,2}led(?![a-z0-9])/gi, 'Mini LED'],
-  [/(?<![a-z0-9])oled(?![a-z0-9])/gi, 'OLED'],
-  [/(?<![a-z0-9])qled(?![a-z0-9])/gi, 'QLED'],
-  [/(?<![a-z0-9])(?:ah[\s-]{0,2})?ips(?![a-z0-9])/gi, 'IPS'],
-  [/(?<![a-z0-9])va(?![a-z0-9])/gi, 'VA'],
-  [/(?<![a-z0-9])tn(?![a-z0-9])/gi, 'TN'],
+  [/(?<![\p{L}\d])qd[\s-]{0,2}oled(?![\p{L}\d])/giu, 'QD-OLED'],
+  [/(?<![\p{L}\d])w[\s-]{0,2}oled(?![\p{L}\d])/giu, 'WOLED'],
+  [/(?<![\p{L}\d])(?:qd[\s-]{0,2})?mini[\s-]{0,2}led(?![\p{L}\d])/giu, 'Mini LED'],
+  [/(?<![\p{L}\d])oled(?![\p{L}\d])/giu, 'OLED'],
+  [/(?<![\p{L}\d])qled(?![\p{L}\d])/giu, 'QLED'],
+  [/(?<![\p{L}\d])(?:ah[\s-]{0,2})?ips(?![\p{L}\d])/giu, 'IPS'],
+  [/(?<![\p{L}\d])va(?![\p{L}\d])/giu, 'VA'],
+  [/(?<![\p{L}\d])tn(?![\p{L}\d])/giu, 'TN'],
 ];
 
-function parseMonitorPanelType(foldedVal: string): string | undefined {
+function parseMonitorPanelType(rawVal: string, foldedVal: string): string | undefined {
   if (isGenericSentinel(foldedVal)) return undefined;
-  let work = foldedVal;
+  // Match against NFC rawValue so Vietnamese "và" ("and") never folds to "va" and matches VA.
+  let work = rawVal;
   const hits = new Set<string>();
   for (const [pattern, label] of MONITOR_PANEL_RULES) {
     pattern.lastIndex = 0;
@@ -1352,7 +1365,7 @@ function extractMonitorAttributes(
     }
 
     if (MONITOR_PANEL_ATTR_NAMES.has(attr.foldedName)) {
-      const panel = parseMonitorPanelType(attr.foldedValue);
+      const panel = parseMonitorPanelType(attr.rawValue, attr.foldedValue);
       if (panel) acc.record('panel_type', panel);
     }
   }
@@ -1628,10 +1641,12 @@ const CATEGORY_EXTRACTORS: Readonly<
   supplements: extractSupplementsAttributes,
 };
 
-const EMPTY_EXTRACTION_RESULT: MarketplaceAttributeExtractionResult = {
-  fields: {},
-  conflictedKeys: new Set<string>(),
-};
+function emptyExtractionResult(): MarketplaceAttributeExtractionResult {
+  return {
+    fields: {},
+    conflictedKeys: new Set<string>(),
+  };
+}
 
 /**
  * Extracts canonical `custom_fields` along with any keys that had within-listing conflicts,
@@ -1641,14 +1656,14 @@ export function extractMarketplaceAttributeCustomFieldsDetailed(
   categorySlug: string,
   attributes: unknown
 ): MarketplaceAttributeExtractionResult {
-  if (typeof categorySlug !== 'string') return EMPTY_EXTRACTION_RESULT;
+  if (typeof categorySlug !== 'string') return emptyExtractionResult();
   if (!Object.prototype.hasOwnProperty.call(CATEGORY_EXTRACTORS, categorySlug)) {
-    return EMPTY_EXTRACTION_RESULT;
+    return emptyExtractionResult();
   }
   const extractor = CATEGORY_EXTRACTORS[categorySlug];
-  if (!extractor) return EMPTY_EXTRACTION_RESULT;
+  if (!extractor) return emptyExtractionResult();
   const attrs = readNormalizedAttributes(attributes);
-  if (attrs.length === 0) return EMPTY_EXTRACTION_RESULT;
+  if (attrs.length === 0) return emptyExtractionResult();
   return extractor(attrs);
 }
 

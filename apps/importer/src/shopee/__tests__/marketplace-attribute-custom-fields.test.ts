@@ -92,6 +92,13 @@ describe('extractMarketplaceAttributeCustomFields - Wave E categories (DOS/Rate#
 
       assert.deepEqual(
         extractMarketplaceAttributeCustomFields('air-conditioners', [
+          { name: 'Loại Inverter', value: 'No' },
+        ]),
+        { inverter: false }
+      );
+
+      assert.deepEqual(
+        extractMarketplaceAttributeCustomFields('air-conditioners', [
           { name: 'Công nghệ tiết kiệm điện', value: 'Chế độ Eco, hẹn giờ ngủ' },
         ]),
         {}
@@ -305,6 +312,21 @@ describe('extractMarketplaceAttributeCustomFields - Wave E categories (DOS/Rate#
           room_area_m2: 42,
         }
       );
+
+      // Real Prod Vietnamese speed-label format + NFD decomposed attribute name.
+      assert.deepEqual(
+        extractMarketplaceAttributeCustomFields('air-purifiers', [
+          {
+            name: 'Lưu lượng gió',
+            value: '- Lưu Lượng khí (Cao/Trung Bình/Thấp)(m3/giờ) 180/120/60',
+          },
+          { name: 'Diện tích pho\u0300ng sử dụng', value: '20 - 30m²' },
+        ]),
+        {
+          cadr_m3h: 180,
+          room_area_m2: 30,
+        }
+      );
     });
 
     it('rejects incompatible CADR/area units and never emits sensor_format on air purifiers', () => {
@@ -403,6 +425,20 @@ describe('extractMarketplaceAttributeCustomFields - Wave E categories (DOS/Rate#
         ]),
         { megapixels: 45.7 }
       );
+
+      // Real Prod quoted still-photo dimensions must not be skipped by trailing quote.
+      assert.deepEqual(
+        extractMarketplaceAttributeCustomFields('cameras', [
+          { name: 'Độ phân giải ảnh tối đa', value: '16:9 - 7680×4320, 1:1 - 6144×6144"' },
+        ]),
+        { megapixels: 37.7 }
+      );
+      assert.deepEqual(
+        extractMarketplaceAttributeCustomFields('cameras', [
+          { name: 'Độ phân giải ảnh', value: '"6000×4000"' },
+        ]),
+        { megapixels: 24 }
+      );
     });
 
     it('ignores video/generic resolution, 1/2.3 inch sensors, and out-of-bounds W x H', () => {
@@ -491,11 +527,33 @@ describe('extractMarketplaceAttributeCustomFields - Wave E categories (DOS/Rate#
 
       assert.deepEqual(
         extractMarketplaceAttributeCustomFields('tvs', [
+          { name: 'Tần số quét', value: '120 Hz (Hertz)' },
+        ]),
+        { refresh_rate_hz: 120 }
+      );
+
+      assert.deepEqual(
+        extractMarketplaceAttributeCustomFields('tvs', [
           { name: 'Loại Tivi', value: 'OLED' },
           { name: 'Công nghệ màn hình', value: 'QLED' },
         ]),
         {}
       );
+
+      for (const badRefresh of [
+        '60/120 Hz',
+        '100/120Hz',
+        '100 Hz/120 Hz',
+        'Native 120Hz / Native 144Hz',
+      ]) {
+        assert.deepEqual(
+          extractMarketplaceAttributeCustomFields('tvs', [
+            { name: 'Tần số quét', value: badRefresh },
+          ]),
+          {},
+          `Refresh rate should reject: ${badRefresh}`
+        );
+      }
     });
   });
 
@@ -559,6 +617,26 @@ describe('extractMarketplaceAttributeCustomFields - Wave E categories (DOS/Rate#
         ]),
         {}
       );
+
+      // Vietnamese "và" ("and") must never fold to "va" and match VA panel type.
+      assert.deepEqual(
+        extractMarketplaceAttributeCustomFields('monitors', [
+          { name: 'Tấm nền', value: 'Chống chói và bảo vệ mắt' },
+        ]),
+        {}
+      );
+      assert.deepEqual(
+        extractMarketplaceAttributeCustomFields('monitors', [
+          { name: 'Tấm nền màn hình', value: 'IPS chống lóa và góc nhìn rộng' },
+        ]),
+        { panel_type: 'IPS' }
+      );
+      assert.deepEqual(
+        extractMarketplaceAttributeCustomFields('monitors', [
+          { name: 'Tấm nền', value: 'Tấm nền VA' },
+        ]),
+        { panel_type: 'VA' }
+      );
     });
   });
 
@@ -605,6 +683,8 @@ describe('extractMarketplaceAttributeCustomFields - Wave E categories (DOS/Rate#
         'Châu Âu',
         'North Korea',
         'Triều Tiên',
+        'No',
+        'NO',
       ]) {
         assert.equal(
           originCountryFromMarketplaceValue(badOrigin),
@@ -986,5 +1066,10 @@ describe('security & resilience guards', () => {
       ]),
       {}
     );
+
+    // Empty return objects must be fresh instances so caller mutations never leak.
+    const emptyA = extractMarketplaceAttributeCustomFields('unknown', []);
+    emptyA.origin_country = 'Mutated';
+    assert.deepEqual(extractMarketplaceAttributeCustomFields('unknown', []), {});
   });
 });
