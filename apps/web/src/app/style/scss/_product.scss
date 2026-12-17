@@ -476,7 +476,7 @@
 // Extend anchor clearance when the sticky jump bar is rendered so direct
 // fragment URLs, sidebar links, price-strip audit links, and lazy
 // scrollIntoView() land cleanly below both navbar and jump bar (DOS/Rate#4225).
-:root:has([data-slot='pdv-jump-bar']) {
+:root:has([data-slot='pdv-jump-shell']) {
   --rate-pdv-jump-clearance: 3.5rem;
 }
 
@@ -485,8 +485,9 @@
 #price-history-section,
 #specs-section,
 #jreviews-section,
-#pdv-place-details,
-#pdv-branches,
+#place-details-section,
+#chain-branches-section,
+#related-portfolio-section,
 #pdv-faq,
 #pdv-related {
   scroll-margin-top: calc(5rem + var(--rate-pdv-jump-clearance, 0px));

@@ -443,6 +443,8 @@ export default function InfoTip({
             isKeyboardFocus = false;
           }
           if (!isKeyboardFocus || dismissedRef.current || open) return;
+          if (hasUnrelatedOpenPopover(bubbleRef.current)) return;
+          hoverOpenedRef.current = true;
           showTip();
         }}
         onBlur={() => {

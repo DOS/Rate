@@ -536,7 +536,17 @@ describe('Wave C: Homepage 0 B JS budget, CSS budget, PDP adoption, and i18n par
       join(webSrcDir, 'app/style/scss/_product.scss'),
       'utf8'
     );
-    assert.match(productScss, /:root:has\(\[data-slot='pdv-jump-bar'\]\)/);
+    assert.match(productScss, /:root:has\(\[data-slot='pdv-jump-shell'\]\)/);
+    for (const id of [
+      '#place-details-section',
+      '#chain-branches-section',
+      '#related-portfolio-section',
+    ]) {
+      assert.ok(
+        productScss.includes(id),
+        `_product.scss must include ${id} in extended scroll-margin-top rule`
+      );
+    }
     assert.match(
       productScss,
       /scroll-margin-top:\s*calc\(5rem \+ var\(--rate-pdv-jump-clearance,\s*0px\)\)/
