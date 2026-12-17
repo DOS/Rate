@@ -47,6 +47,7 @@ function buildSafeMcpHeaders(
     'Retry-After, MCP-Protocol-Version, X-Rate-Data-Freshness'
   );
   setOwnProperty(headers, 'Cache-Control', 'no-store');
+  setOwnProperty(headers, 'X-Robots-Tag', 'noindex, nofollow');
   setOwnProperty(headers, DATA_FRESHNESS_HEADER, DATA_FRESHNESS_UNKNOWN);
   if (extra) {
     let keys: string[];

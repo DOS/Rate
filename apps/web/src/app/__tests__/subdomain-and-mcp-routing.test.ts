@@ -186,8 +186,8 @@ async function main() {
       );
       assert.equal(
         res.headers.get('x-robots-tag'),
-        null,
-        'main domain /mcp alias must not force noindex'
+        'noindex, nofollow',
+        'main domain /mcp alias must send X-Robots-Tag: noindex, nofollow'
       );
       assert.equal(
         req.headers.get('content-security-policy'),
@@ -246,7 +246,7 @@ async function main() {
     }
   }
 
-  // 4. robots.ts allows /mcp alongside /api/mcp in production
+  // 4. robots.ts disallows POST-only /mcp and /api/mcp and bare /api/v1/rate/og$ while allowing /api/v1/rate/og? and /.well-known/mcp.json
   {
     const prevVercelEnv = process.env.VERCEL_ENV;
     try {
@@ -259,14 +259,38 @@ async function main() {
           : rule.allow
             ? [rule.allow]
             : [];
-        assert.ok(
-          allowList.includes('/mcp'),
-          `robots.ts must allow /mcp for ${String(rule.userAgent)}`
+        const disallowList = Array.isArray(rule.disallow)
+          ? rule.disallow
+          : rule.disallow
+            ? [rule.disallow]
+            : [];
+        assert.equal(
+          allowList.includes('/mcp') || allowList.includes('/api/mcp'),
+          false,
+          `robots.ts must not invite GET crawlers onto POST-only /mcp or /api/mcp for ${String(rule.userAgent)}`
         );
         assert.ok(
-          allowList.includes('/api/mcp'),
-          `robots.ts must continue allowing /api/mcp for ${String(rule.userAgent)}`
+          allowList.includes('/.well-known/mcp.json'),
+          `robots.ts must continue allowing /.well-known/mcp.json for ${String(rule.userAgent)}`
         );
+        assert.ok(
+          allowList.includes('/api/v1/rate/og?'),
+          `robots.ts must explicitly allow parameterized /api/v1/rate/og? for ${String(rule.userAgent)}`
+        );
+        for (const requiredDisallow of [
+          '/mcp$',
+          '/mcp/',
+          '/mcp?',
+          '/api/mcp$',
+          '/api/mcp/',
+          '/api/mcp?',
+          '/api/v1/rate/og$',
+        ]) {
+          assert.ok(
+            disallowList.includes(requiredDisallow),
+            `robots.ts must disallow ${requiredDisallow} for ${String(rule.userAgent)}`
+          );
+        }
       }
     } finally {
       if (prevVercelEnv === undefined) delete process.env.VERCEL_ENV;
@@ -356,6 +380,75 @@ async function main() {
     assert.equal(res.headers.get('x-robots-tag'), 'noindex, nofollow');
   }
 
+  // Dedicated 200 text/plain robots.txt on mcp.rate.vn
+  {
+    for (const robotsPath of ['/robots.txt', '/ROBOTS.TXT']) {
+      const res = localeProxy(
+        makeReq(`https://mcp.rate.vn${robotsPath}`, {
+          method: 'GET',
+          headers: { host: 'mcp.rate.vn' },
+        })
+      );
+      assert.equal(res.status, 200);
+      assert.equal(
+        res.headers.get('content-type'),
+        'text/plain; charset=utf-8'
+      );
+      assert.equal(res.headers.get('cache-control'), 'public, max-age=3600');
+      assert.equal(res.headers.get('x-robots-tag'), 'noindex, nofollow');
+      assert.equal(res.headers.get('access-control-allow-origin'), '*');
+      assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
+      const body = await res.text();
+      assert.equal(
+        body,
+        [
+          'User-agent: *',
+          'Allow: /.well-known/mcp.json$',
+          'Allow: /.well-known/agent-card.json$',
+          'Allow: /.well-known/ai-plugin.json$',
+          'Disallow: /',
+          '',
+        ].join('\n')
+      );
+    }
+
+    const headRes = localeProxy(
+      makeReq('https://mcp.rate.vn/robots.txt', {
+        method: 'HEAD',
+        headers: { host: 'mcp.rate.vn' },
+      })
+    );
+    assert.equal(headRes.status, 200);
+    assert.equal(
+      headRes.headers.get('content-type'),
+      'text/plain; charset=utf-8'
+    );
+    assert.equal(headRes.headers.get('cache-control'), 'public, max-age=3600');
+    assert.equal(headRes.headers.get('x-robots-tag'), 'noindex, nofollow');
+    assert.equal(await headRes.text(), '');
+
+    const optionsRes = localeProxy(
+      makeReq('https://mcp.rate.vn/robots.txt', {
+        method: 'OPTIONS',
+        headers: { host: 'mcp.rate.vn' },
+      })
+    );
+    assert.equal(optionsRes.status, 204);
+    assert.equal(optionsRes.headers.get('allow'), 'GET, HEAD, OPTIONS');
+    assert.equal(optionsRes.headers.get('x-robots-tag'), 'noindex, nofollow');
+
+    const postRes = localeProxy(
+      makeReq('https://mcp.rate.vn/robots.txt', {
+        method: 'POST',
+        headers: { host: 'mcp.rate.vn' },
+      })
+    );
+    assert.equal(postRes.status, 405);
+    assert.equal(postRes.headers.get('allow'), 'GET, HEAD, OPTIONS');
+    assert.equal(postRes.headers.get('cache-control'), 'no-store');
+    assert.equal(postRes.headers.get('x-robots-tag'), 'noindex, nofollow');
+  }
+
   // Non-MCP paths on mcp.rate.vn MUST return JSON 404 (never HTML)
   for (const blockedPath of [
     '/smartphones',
@@ -367,7 +460,6 @@ async function main() {
     '/health',
     '/.well-known/security.txt',
     '/.well-known/api-catalog',
-    '/robots.txt',
     '/sitemap.xml',
     '/foo.png',
     '/mcp/extra',
@@ -617,6 +709,79 @@ async function main() {
     assert.equal(res.headers.get('x-robots-tag'), 'noindex, nofollow');
   }
 
+  // 6d-bis. Dedicated 200 text/plain robots.txt on api.rate.vn
+  {
+    for (const robotsPath of ['/robots.txt', '/ROBOTS.TXT']) {
+      const res = localeProxy(
+        makeReq(`https://api.rate.vn${robotsPath}`, {
+          method: 'GET',
+          headers: { host: 'api.rate.vn' },
+        })
+      );
+      assert.equal(res.status, 200);
+      assert.equal(
+        res.headers.get('content-type'),
+        'text/plain; charset=utf-8'
+      );
+      assert.equal(res.headers.get('cache-control'), 'public, max-age=3600');
+      assert.equal(res.headers.get('x-robots-tag'), 'noindex, nofollow');
+      assert.equal(res.headers.get('access-control-allow-origin'), '*');
+      assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
+      const body = await res.text();
+      assert.equal(
+        body,
+        [
+          'User-agent: *',
+          'Allow: /v1/openapi.json$',
+          'Allow: /api/v1/rate/openapi.json$',
+          'Allow: /.well-known/mcp.json$',
+          'Allow: /.well-known/agent-card.json$',
+          'Allow: /.well-known/ai-plugin.json$',
+          'Allow: /.well-known/api-catalog$',
+          'Allow: /.well-known/security.txt$',
+          'Disallow: /',
+          '',
+        ].join('\n')
+      );
+    }
+
+    const headRes = localeProxy(
+      makeReq('https://api.rate.vn/robots.txt', {
+        method: 'HEAD',
+        headers: { host: 'api.rate.vn' },
+      })
+    );
+    assert.equal(headRes.status, 200);
+    assert.equal(
+      headRes.headers.get('content-type'),
+      'text/plain; charset=utf-8'
+    );
+    assert.equal(headRes.headers.get('cache-control'), 'public, max-age=3600');
+    assert.equal(headRes.headers.get('x-robots-tag'), 'noindex, nofollow');
+    assert.equal(await headRes.text(), '');
+
+    const optionsRes = localeProxy(
+      makeReq('https://api.rate.vn/robots.txt', {
+        method: 'OPTIONS',
+        headers: { host: 'api.rate.vn' },
+      })
+    );
+    assert.equal(optionsRes.status, 204);
+    assert.equal(optionsRes.headers.get('allow'), 'GET, HEAD, OPTIONS');
+    assert.equal(optionsRes.headers.get('x-robots-tag'), 'noindex, nofollow');
+
+    const postRes = localeProxy(
+      makeReq('https://api.rate.vn/robots.txt', {
+        method: 'POST',
+        headers: { host: 'api.rate.vn' },
+      })
+    );
+    assert.equal(postRes.status, 405);
+    assert.equal(postRes.headers.get('allow'), 'GET, HEAD, OPTIONS');
+    assert.equal(postRes.headers.get('cache-control'), 'no-store');
+    assert.equal(postRes.headers.get('x-robots-tag'), 'noindex, nofollow');
+  }
+
   // 6e. Non-API paths, unknown /v1/* routes, and encoded traversal payloads on api.rate.vn MUST return JSON 404 (never HTML)
   for (const blockedPath of [
     '/smartphones',
@@ -635,7 +800,6 @@ async function main() {
     '/api/v1/rate/Products',
     '/api/mcp',
     '/mcp',
-    '/robots.txt',
     '/sitemap.xml',
     '/foo.png',
     '/.well-known/unknown.json',
@@ -788,6 +952,87 @@ async function main() {
     } finally {
       (process.env as Record<string, string | undefined>).NODE_ENV =
         prevNodeEnv;
+    }
+  }
+
+  // 8. /api/mcp route handler emits X-Robots-Tag: noindex, nofollow on GET (405), DELETE (405), OPTIONS (204), and POST (200/400)
+  {
+    const mcpRoute = await import('../api/mcp/route');
+
+    const getRes = await mcpRoute.GET(makeReq('https://rate.vn/api/mcp'));
+    assert.equal(getRes.status, 405);
+    assert.equal(getRes.headers.get('x-robots-tag'), 'noindex, nofollow');
+
+    const deleteRes = await mcpRoute.DELETE(
+      makeReq('https://rate.vn/api/mcp', { method: 'DELETE' })
+    );
+    assert.equal(deleteRes.status, 405);
+    assert.equal(deleteRes.headers.get('x-robots-tag'), 'noindex, nofollow');
+
+    const optionsRes = await mcpRoute.OPTIONS();
+    assert.equal(optionsRes.status, 204);
+    assert.equal(optionsRes.headers.get('x-robots-tag'), 'noindex, nofollow');
+
+    const pingPostRes = await mcpRoute.POST(
+      new NextRequest('https://rate.vn/api/mcp', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          accept: 'application/json',
+        },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping' }),
+      })
+    );
+    assert.equal(pingPostRes.status, 200);
+    assert.equal(pingPostRes.headers.get('x-robots-tag'), 'noindex, nofollow');
+
+    const malformedPostRes = await mcpRoute.POST(
+      {} as unknown as InstanceType<typeof NextRequest>
+    );
+    assert.equal(malformedPostRes.status, 400);
+    assert.equal(
+      malformedPostRes.headers.get('x-robots-tag'),
+      'noindex, nofollow'
+    );
+  }
+
+  // 9. /developers page & ApiPlaygroundClient must not render bare 400/405 API anchors (<a href> or <IntentLink href>)
+  {
+    const forbiddenBareHrefs = new Set([
+      '/mcp',
+      '/mcp/',
+      '/api/mcp',
+      '/api/mcp/',
+      '/api/v1/rate/og',
+      '/api/v1/rate/compare',
+      '/api/v1/rate/versus',
+      '/api/v1/rate/lookup',
+      '/api/v1/rate/inspect',
+      '/api/v1/rate/markdown',
+      '/api/v1/rate/combo-cart',
+      '/api/v1/rate/reviews',
+      '/api/v1/rate/extension/lookup',
+      '/api/v1/rate/extension/ingest',
+    ]);
+    for (const relSourcePath of [
+      '../[locale]/developers/page.tsx',
+      '../../components/developers/ApiPlaygroundClient.tsx',
+    ]) {
+      const absSourcePath = path.join(__dirname, relSourcePath);
+      const sourceText = fs.readFileSync(absSourcePath, 'utf8');
+      for (const match of sourceText.matchAll(/href\s*=\s*["']([^"']+)["']/g)) {
+        const hrefValue = match[1]!;
+        let normalizedHref = hrefValue;
+        if (hrefValue.startsWith('https://rate.vn/')) {
+          const parsed = new URL(hrefValue);
+          normalizedHref = `${parsed.pathname}${parsed.search}`;
+        }
+        assert.equal(
+          forbiddenBareHrefs.has(normalizedHref),
+          false,
+          `${relSourcePath} must not render bare 400/405 href="${hrefValue}"`
+        );
+      }
     }
   }
 

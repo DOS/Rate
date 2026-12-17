@@ -361,12 +361,24 @@ async function main(): Promise<void> {
         '/',
         '/llms.txt',
         '/.well-known/mcp.json',
-        '/api/mcp',
+        '/api/v1/rate/openapi.json',
+        '/api/v1/rate/og?',
       ]) {
         assert.ok(
           Array.isArray(wildcardRule.allow) &&
             wildcardRule.allow.includes(requiredAllow),
           `production robots must allow ${requiredAllow}`
+        );
+      }
+      for (const requiredDisallow of [
+        '/api/v1/rate/og$',
+        '/api/mcp$',
+        '/mcp$',
+      ]) {
+        assert.ok(
+          Array.isArray(wildcardRule.disallow) &&
+            wildcardRule.disallow.includes(requiredDisallow),
+          `production robots must disallow ${requiredDisallow}`
         );
       }
       assert.equal(prod.sitemap, 'https://rate.vn/sitemap.xml');
