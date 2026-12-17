@@ -80,6 +80,8 @@ import {
   parseMcpSearchSpecQualifiers,
   parseMcpSpecScopePin,
   scopeOffersByMcpSpecPin,
+  shouldPreferDirectBaseVariantForSpecPin,
+  slugMatchesStorageFallbackForSpecPin,
   slugSatisfiesMcpSpecPin,
   stripSearchCategoryNoise,
   type McpSpecScopePin,
@@ -5099,9 +5101,11 @@ async function resolveSlugWithOptionalMillimeterPin(
       );
       if (
         baseVariant &&
-        !baseVariant.includes('@') &&
-        (baseVariant.toLowerCase() === parsedSpecPin.baseSlug.toLowerCase() ||
-          slugSatisfiesMcpSpecPin(baseVariant, parsedSpecPin))
+        shouldPreferDirectBaseVariantForSpecPin(
+          parsedSpecPin.baseSlug,
+          baseVariant,
+          parsedSpecPin
+        )
       ) {
         return {
           resolvedSlug: baseVariant,
@@ -5140,11 +5144,34 @@ async function resolveSlugWithOptionalMillimeterPin(
         );
         if (
           storageVariant &&
-          !storageVariant.includes('@') &&
-          new RegExp(`(?:^|-)${storageKey}(?:-|$)`, 'i').test(storageVariant)
+          slugMatchesStorageFallbackForSpecPin(
+            storageVariant,
+            storageKey,
+            parsedSpecPin
+          )
         ) {
           return {
             resolvedSlug: storageVariant,
+            mmPin: null,
+            specPin: parsedSpecPin,
+            unresolvedVariantPin: false,
+          };
+        }
+      }
+      if (parsedSpecPin.mmSize !== null) {
+        const mmKey = `${parsedSpecPin.mmSize}mm`;
+        const mmResolved = await readers.resolveCompareTokenTarget(
+          `${parsedSpecPin.baseSlug}@${mmKey}`
+        );
+        const mmVariant = safeStringOrNull(
+          safeGetOwn(mmResolved, 'variantSlug')
+        );
+        if (
+          mmVariant &&
+          slugMatchesStorageFallbackForSpecPin(mmVariant, mmKey, parsedSpecPin)
+        ) {
+          return {
+            resolvedSlug: mmVariant,
             mmPin: null,
             specPin: parsedSpecPin,
             unresolvedVariantPin: false,
@@ -6551,9 +6578,11 @@ async function executeCompareDevicesByUseCase(
         if (
           baseTarget !== null &&
           baseVariantSlug &&
-          !baseVariantSlug.includes('@') &&
-          (baseVariantSlug.toLowerCase() === specPin.baseSlug.toLowerCase() ||
-            slugSatisfiesMcpSpecPin(baseVariantSlug, specPin))
+          shouldPreferDirectBaseVariantForSpecPin(
+            specPin.baseSlug,
+            baseVariantSlug,
+            specPin
+          )
         ) {
           return {
             requested,
@@ -6597,9 +6626,10 @@ async function executeCompareDevicesByUseCase(
           );
           if (
             storageVariantSlug &&
-            !storageVariantSlug.includes('@') &&
-            new RegExp(`(?:^|-)${storageKey}(?:-|$)`, 'i').test(
-              storageVariantSlug
+            slugMatchesStorageFallbackForSpecPin(
+              storageVariantSlug,
+              storageKey,
+              specPin
             )
           ) {
             return {
@@ -6607,6 +6637,27 @@ async function executeCompareDevicesByUseCase(
               target: {
                 variantSlug: storageVariantSlug,
                 itemId: safeStringOrNull(safeGetOwn(storageTarget, 'itemId')),
+              },
+              mmPin: null as MillimeterScopePin | null,
+              specPin,
+            };
+          }
+        }
+        if (specPin.mmSize !== null) {
+          const mmKey = `${specPin.mmSize}mm`;
+          const mmTarget = await resolveToken(`${specPin.baseSlug}@${mmKey}`);
+          const mmVariantSlug = safeStringOrNull(
+            safeGetOwn(mmTarget, 'variantSlug')
+          );
+          if (
+            mmVariantSlug &&
+            slugMatchesStorageFallbackForSpecPin(mmVariantSlug, mmKey, specPin)
+          ) {
+            return {
+              requested,
+              target: {
+                variantSlug: mmVariantSlug,
+                itemId: safeStringOrNull(safeGetOwn(mmTarget, 'itemId')),
               },
               mmPin: null as MillimeterScopePin | null,
               specPin,
@@ -7936,6 +7987,7 @@ async function executeOptimizeComboCart(
   const dedupedInputItems = deduplicateComboSlugs(rawArgs.items);
   const comboReaders: ComboCartDataReaders = {
     resolveWatchlistSlug: readers.resolveWatchlistSlug,
+    resolveCompareTokenTarget: readers.resolveCompareTokenTarget,
     getCachedMasterProductBySlug: readers.getCachedMasterProductBySlug,
     getMasterProductOffersBatch:
       readers.getMasterProductOffersBatch ??

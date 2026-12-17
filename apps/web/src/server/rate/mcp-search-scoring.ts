@@ -702,7 +702,15 @@ function foldToAsciiWordsAndMeta(
     }
   }
 
-  // Strip bracketed promo SIM gift clauses in linear O(n) character pass.
+  // Strip bracketed promo gift clauses in a linear O(n) character pass while
+  // preserving leading/trailing non-promo sub-clauses or nested device specs
+  // (e.g. "(5G - Tang bao da)", "(8GB/128GB - Tang op lung)",
+  // "(Apple iPad A16 5G 128GB [Tang bao da])", "[Op lung - Khuyen mai] ...").
+  const promoBracketClauseRe =
+    /\b(?:tang|qua|voucher|uu\s+dai|khuyen\s+mai|gifts?|bonus|(?:kem|free)\s+(?:sim|esim|data|qua|voucher|op|bao|day|sac))\b/;
+  const simPlanContinuationRe =
+    /\b(?:sim|esim|data|thang|ngay|nam|mien\s+phi|khong\s+gioi\s+han|toc\s+do\s+cao)\b/;
+  const cellularIdentityRe = /\b(?:wi[-\s]?fi\s*\+|cellular|gps\s*\+)\b/;
   const unbracketedChars: string[] = [];
   let pos = 0;
   while (pos < folded.length) {
@@ -713,18 +721,46 @@ function foldToAsciiWordsAndMeta(
       const closeIdx = folded.indexOf(closeCh, pos + 1);
       if (closeIdx !== -1 && closeIdx - pos <= 160) {
         const inner = folded.slice(pos + 1, closeIdx);
-        const isPromoBracket =
-          !/\b(?:wi[-\s]?fi\s*\+|cellular|gps\s*\+)\b/.test(inner) &&
-          (/\b(?:tang|qua|voucher|uu\s+dai|khuyen\s+mai|gift|gifts|bonus)\b/.test(
-            inner
-          ) ||
-            /\b(?:kem|free)\s+(?:sim|esim|data|qua|voucher|op|bao|day|sac)\b/.test(
-              inner
-            ));
-        if (isPromoBracket) {
-          unbracketedChars.push(' ');
-          pos = closeIdx + 1;
-          continue;
+        const hasNestedOpenBracket =
+          inner.includes('[') ||
+          inner.includes('(') ||
+          inner.includes('\u3010');
+        if (!hasNestedOpenBracket && promoBracketClauseRe.test(inner)) {
+          const subClauses = inner.split(/\s*(?:\s-\s|[;|]|,(?!\d))\s*/);
+          const keptParts: string[] = [];
+          let sawPromoInBracket = false;
+          for (let c = 0; c < subClauses.length; c += 1) {
+            const subClause = subClauses[c]!.trim();
+            if (!subClause) continue;
+            const promoMatch = promoBracketClauseRe.exec(subClause);
+            if (promoMatch) {
+              const promoSuffix = subClause.slice(promoMatch.index);
+              if (cellularIdentityRe.test(promoSuffix)) {
+                keptParts.push(subClause);
+              } else {
+                sawPromoInBracket = true;
+                const prefix = subClause.slice(0, promoMatch.index).trim();
+                if (prefix) keptParts.push(prefix);
+              }
+            } else if (
+              sawPromoInBracket &&
+              !cellularIdentityRe.test(subClause) &&
+              simPlanContinuationRe.test(subClause)
+            ) {
+              // Drop SIM-plan continuation clauses in the same promo bracket
+              // (for example "[Tang SIM - Data 5G khong gioi han]").
+              continue;
+            } else {
+              keptParts.push(subClause);
+            }
+          }
+          if (sawPromoInBracket) {
+            unbracketedChars.push(
+              keptParts.length > 0 ? ` ${keptParts.join(' ')} ` : ' '
+            );
+            pos = closeIdx + 1;
+            continue;
+          }
         }
       }
     }
@@ -783,21 +819,122 @@ function foldToAsciiWordsAndMeta(
     rawTokens.push(current);
   }
 
-  // Drop trailing promo SIM gift clauses ("tang sim 5g", "kem esim 5g") in a
-  // linear token pass so gift SIMs never trigger cellular requirements.
+  // Skip unbracketed promo SIM gift clauses ("tang sim 5g", "kem esim 5g",
+  // "tang ngay 01 esim 5g 6gb/ngay") in a bounded token span so gift SIMs
+  // never trigger cellular/RAM mismatches AND trailing product/spec tokens on
+  // mid-title promos ("Tang SIM 5G khi mua iPad A16 WiFi 128GB") survive.
+  const simGiftPreWords = new Set([
+    'ngay',
+    'them',
+    'mien',
+    'phi',
+    'free',
+    'qua',
+    'goi',
+    'the',
+    'combo',
+    'voucher',
+    'uu',
+    'dai',
+    'data',
+    '4g',
+    '5g',
+    'lte',
+    '1',
+    '01',
+    '2',
+    '02',
+  ]);
+  const simGiftPostWords = new Set([
+    'sim',
+    'esim',
+    '4g',
+    '5g',
+    'lte',
+    'data',
+    'toc',
+    'do',
+    'cao',
+    'khung',
+    'khong',
+    'gioi',
+    'han',
+    'mien',
+    'phi',
+    'free',
+    'thang',
+    'nam',
+    'ngay',
+    'day',
+    'viettel',
+    'vinaphone',
+    'mobifone',
+    'vietnamobile',
+    'wintel',
+    'local',
+    'sky',
+    'fpt',
+  ]);
   const words: string[] = [];
   for (let i = 0; i < rawTokens.length && words.length < MAX_WORDS; i += 1) {
     const w = rawTokens[i]!;
     if (w === 'tang' || w === 'kem') {
-      let mentionsSimGift = false;
+      let simIdx = -1;
       for (let k = i + 1; k < Math.min(rawTokens.length, i + 6); k += 1) {
-        if (rawTokens[k] === 'sim' || rawTokens[k] === 'esim') {
-          mentionsSimGift = true;
+        const candidate = rawTokens[k]!;
+        if (candidate === 'sim' || candidate === 'esim') {
+          simIdx = k;
+          break;
+        }
+        if (!simGiftPreWords.has(candidate)) {
           break;
         }
       }
-      if (mentionsSimGift) {
-        break;
+      if (simIdx !== -1) {
+        let endIdx = simIdx + 1;
+        const maxEnd = Math.min(rawTokens.length, simIdx + 14);
+        while (endIdx < maxEnd) {
+          const tok = rawTokens[endIdx]!;
+          const nextTok =
+            endIdx + 1 < rawTokens.length ? rawTokens[endIdx + 1]! : '';
+          const afterNextTok =
+            endIdx + 2 < rawTokens.length ? rawTokens[endIdx + 2]! : '';
+          if (simGiftPostWords.has(tok)) {
+            endIdx += 1;
+            continue;
+          }
+          if (
+            isPureDigits(tok) &&
+            tok.length <= 3 &&
+            (nextTok === 'thang' ||
+              nextTok === 'nam' ||
+              nextTok === 'ngay' ||
+              nextTok === 'day' ||
+              (nextTok === 'gb' &&
+                (afterNextTok === 'ngay' ||
+                  afterNextTok === 'day' ||
+                  afterNextTok === 'thang' ||
+                  afterNextTok === 'data')))
+          ) {
+            endIdx += nextTok === 'gb' ? 2 : 1;
+            continue;
+          }
+          if (
+            tok.endsWith('gb') &&
+            isPureDigits(tok.slice(0, -2)) &&
+            (nextTok === 'ngay' ||
+              nextTok === 'day' ||
+              nextTok === 'thang' ||
+              nextTok === 'data')
+          ) {
+            endIdx += 1;
+            continue;
+          }
+          break;
+        }
+        words.push(w);
+        i = endIdx - 1;
+        continue;
       }
     }
     words.push(w);
@@ -3237,6 +3374,177 @@ export function slugSatisfiesMcpSpecPin(
     return false;
   }
   return true;
+}
+
+/**
+ * Detects whether a slug explicitly encodes a capacity, millimeter size,
+ * screen size, or connectivity token that contradicts `pin`.
+ */
+export function slugHasExplicitConflictWithSpecPin(
+  slug: string,
+  pin: McpSpecScopePin
+): boolean {
+  if (typeof slug !== 'string' || !slug) return false;
+  const { words } = foldToAsciiWordsAndMeta(slug, 160);
+  const canonicalWords = canonicalizeModelWordSequence(words);
+  const wordSet = new Set<string>(words);
+
+  if (pin.storageGb !== null) {
+    const slugStorageCaps: number[] = [];
+    for (let i = 0; i < words.length; i += 1) {
+      const cap = parseCapacityTokenGb(
+        words[i]!,
+        i + 1 < words.length ? words[i + 1] : undefined
+      );
+      if (cap && cap.gb >= 32) {
+        slugStorageCaps.push(cap.gb);
+      }
+    }
+    if (
+      slugStorageCaps.length > 0 &&
+      !slugStorageCaps.includes(pin.storageGb)
+    ) {
+      return true;
+    }
+  }
+
+  if (pin.mmSize !== null) {
+    const slugMms: string[] = [];
+    for (let i = 0; i < words.length; i += 1) {
+      const mm = parseMmToken(
+        words[i]!,
+        i > 0 ? words[i - 1] : undefined,
+        i + 1 < words.length ? words[i + 1] : undefined
+      );
+      if (mm) slugMms.push(mm.mm);
+    }
+    if (slugMms.length > 0 && !slugMms.includes(pin.mmSize)) {
+      return true;
+    }
+  }
+
+  if (pin.screenInch !== null) {
+    const slugInches = new Set<number>();
+    for (let i = 0; i < words.length; i += 1) {
+      const explicitInch = parseExplicitInchToken(
+        words[i]!,
+        i + 1 < words.length ? words[i + 1] : undefined
+      );
+      if (explicitInch) slugInches.add(explicitInch.inch);
+    }
+    if (slugInches.size === 0) {
+      for (const bareInch of extractBareAppleScreenInches(canonicalWords)) {
+        slugInches.add(bareInch);
+      }
+    }
+    if (slugInches.size > 0 && !slugInches.has(pin.screenInch)) {
+      return true;
+    }
+  }
+
+  if (
+    pin.connectivity === 'wifi_only' &&
+    (wordSet.has('5g') ||
+      wordSet.has('4g') ||
+      wordSet.has('lte') ||
+      wordSet.has('cellular'))
+  ) {
+    return true;
+  }
+  if (
+    pin.connectivity === '5g' &&
+    (wordSet.has('wifi') ||
+      wordSet.has('gps') ||
+      (wordSet.has('4g') && !wordSet.has('5g')))
+  ) {
+    return true;
+  }
+  if (
+    pin.connectivity === '4g_only' &&
+    (wordSet.has('wifi') || wordSet.has('5g'))
+  ) {
+    return true;
+  }
+  if (
+    pin.connectivity === 'cellular_lte' &&
+    (wordSet.has('wifi') ||
+      (wordSet.has('gps') &&
+        !wordSet.has('lte') &&
+        !wordSet.has('cellular') &&
+        !wordSet.has('5g') &&
+        !wordSet.has('4g')))
+  ) {
+    return true;
+  }
+  if (
+    pin.connectivity === 'gps_only' &&
+    (wordSet.has('5g') ||
+      wordSet.has('4g') ||
+      wordSet.has('lte') ||
+      wordSet.has('cellular'))
+  ) {
+    return true;
+  }
+
+  return false;
+}
+
+/**
+ * Decides whether `resolvedBaseVariantSlug` (obtained by looking up `baseSlug`
+ * without `@<pin>`) should short-circuit before trying pinned sibling lookups.
+ * When `item.slug === defaultVariant.slug` (for example `pixel-9a` default 128GB
+ * with sibling `pixel-9a-256gb`), returns `false` so callers resolve the pinned
+ * sibling variant first before falling back to `resolvedBaseVariantSlug`.
+ */
+export function shouldPreferDirectBaseVariantForSpecPin(
+  baseSlug: string,
+  resolvedBaseVariantSlug: string,
+  pin: McpSpecScopePin
+): boolean {
+  if (!resolvedBaseVariantSlug || resolvedBaseVariantSlug.includes('@')) {
+    return false;
+  }
+  if (slugSatisfiesMcpSpecPin(resolvedBaseVariantSlug, pin)) {
+    return true;
+  }
+  if (resolvedBaseVariantSlug.toLowerCase() !== baseSlug.toLowerCase()) {
+    return false;
+  }
+  if (slugHasExplicitConflictWithSpecPin(baseSlug, pin)) {
+    return true;
+  }
+  if (
+    pin.storageGb === null &&
+    pin.mmSize === null &&
+    pin.screenInch === null &&
+    pin.connectivity === 'neutral'
+  ) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Validates that a `@<storageKey>` fallback target carries `storageKey` as a
+ * slug segment without contradicting any connectivity, case-size, or screen-size
+ * qualifier in `pin`.
+ */
+export function slugMatchesStorageFallbackForSpecPin(
+  variantSlug: string,
+  storageKey: string,
+  pin: McpSpecScopePin
+): boolean {
+  if (
+    !variantSlug ||
+    variantSlug.includes('@') ||
+    !/^[a-z0-9]+$/i.test(storageKey)
+  ) {
+    return false;
+  }
+  if (!new RegExp(`(?:^|-)${storageKey}(?:-|$)`, 'i').test(variantSlug)) {
+    return false;
+  }
+  return !slugHasExplicitConflictWithSpecPin(variantSlug, pin);
 }
 
 function scopeProductOffersForSpecConstraints(params: {
