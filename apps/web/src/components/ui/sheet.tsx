@@ -92,7 +92,7 @@ function SheetHeader({ className, ...props }: React.ComponentProps<'div'>) {
     <div
       data-slot="sheet-header"
       className={cn(
-        'flex flex-col gap-1.5 border-b-[1px] border-solid border-border-subtle px-[20px] py-[16px]',
+        'flex shrink-0 flex-col gap-1.5 border-b-[1px] border-solid border-border-subtle bg-surface px-[20px] py-[16px]',
         className
       )}
       {...props}
@@ -140,7 +140,7 @@ function SheetBody({ className, ...props }: React.ComponentProps<'div'>) {
     <div
       data-slot="sheet-body"
       className={cn(
-        'min-h-0 flex-1 overflow-y-auto px-[20px] py-[16px]',
+        'min-h-0 flex-1 overflow-y-auto overscroll-contain px-[20px] py-[16px]',
         className
       )}
       {...props}
@@ -153,7 +153,7 @@ function SheetFooter({ className, ...props }: React.ComponentProps<'div'>) {
     <div
       data-slot="sheet-footer"
       className={cn(
-        'flex flex-wrap items-center justify-end gap-2 border-t-[1px] border-solid border-border-subtle px-[20px] py-[14px]',
+        'flex shrink-0 flex-wrap items-center justify-end gap-2 border-t-[1px] border-solid border-border-subtle bg-surface px-[20px] pt-[14px] pb-[calc(14px+env(safe-area-inset-bottom,0px))]',
         className
       )}
       {...props}

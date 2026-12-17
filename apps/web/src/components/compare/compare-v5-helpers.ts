@@ -7,6 +7,7 @@
 
 export const INITIAL_VISIBLE_SPEC_ROWS = 8;
 export const DEFAULT_STICKY_MIN_VISIBLE_MATRIX_PX = 120;
+export const DEFAULT_STICKY_ELEVATION_THRESHOLD_PX = 24;
 
 export interface ProgressiveSpecGroupLike<TRow = unknown> {
   readonly rows: readonly TRow[];
@@ -132,6 +133,59 @@ export function isStickyHeaderInRange(params: {
     headerSentinelBottom <= safeNavbarHeight &&
     matrixBottom > safeNavbarHeight + safeMinVisible
   );
+}
+
+export interface CompareStickyScrollState {
+  readonly visible: boolean;
+  readonly elevated: boolean;
+  readonly progressPercent: number;
+}
+
+/**
+ * Computes visibility, scroll-state elevation cue, and quantized reading
+ * progress (0..100) for the floating sticky compare header from already-read
+ * matrix bounding boxes (zero extra layout reads, DOS/Rate#4233).
+ */
+export function computeCompareStickyState(params: {
+  readonly headerSentinelBottom: number;
+  readonly matrixBottom: number;
+  readonly navbarHeight: number;
+  readonly minVisibleMatrixPx?: number;
+  readonly elevationThresholdPx?: number;
+}): CompareStickyScrollState {
+  const {
+    headerSentinelBottom,
+    matrixBottom,
+    navbarHeight,
+    minVisibleMatrixPx = DEFAULT_STICKY_MIN_VISIBLE_MATRIX_PX,
+    elevationThresholdPx = DEFAULT_STICKY_ELEVATION_THRESHOLD_PX,
+  } = params;
+  const visible = isStickyHeaderInRange({
+    headerSentinelBottom,
+    matrixBottom,
+    navbarHeight,
+    minVisibleMatrixPx,
+  });
+  if (!visible) {
+    return { visible: false, elevated: false, progressPercent: 0 };
+  }
+  const safeNavbarHeight = Math.max(0, navbarHeight);
+  const safeMinVisible = Math.max(0, minVisibleMatrixPx);
+  const safeElevationThreshold = Number.isFinite(elevationThresholdPx)
+    ? Math.max(0, elevationThresholdPx)
+    : DEFAULT_STICKY_ELEVATION_THRESHOLD_PX;
+  const elevated =
+    headerSentinelBottom <= safeNavbarHeight - safeElevationThreshold;
+  const traveled = Math.max(0, safeNavbarHeight - headerSentinelBottom);
+  const totalSpan = Math.max(
+    1,
+    matrixBottom - safeMinVisible - headerSentinelBottom
+  );
+  const progressPercent = Math.min(
+    100,
+    Math.max(0, Math.round((traveled / totalSpan) * 100))
+  );
+  return { visible: true, elevated, progressPercent };
 }
 
 /**

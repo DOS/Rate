@@ -1584,7 +1584,13 @@
     "campaignEmptyTraps": "Không phát hiện tin bán treo giá gạch ngang cao bất thường trong bộ lọc hiện tại.",
     "campaignResetBtn": "Xem lại tất cả sản phẩm",
     "campaignCardTrapNote": "Cảnh báo trên {platform}: kê giá gạch ngang {claimed} (+{pct}% so trung bình) - hãy đối chiếu để mua ở nơi bán thấp nhất",
-    "campaignCardGenuineNote": "Giá tốt tại {platform}: tiết kiệm {savings} (-{pct}% so trung bình các sàn)"
+    "campaignCardGenuineNote": "Giá tốt tại {platform}: tiết kiệm {savings} (-{pct}% so trung bình các sàn)",
+    "filterSheetOpenBtn": "Bộ lọc",
+    "filterSheetTitle": "Lọc deal & săn giá",
+    "filterSheetCloseAria": "Đóng bộ lọc deal",
+    "filterSheetActiveBadge": "{count} đang chọn",
+    "filterSheetResetBtn": "Đặt lại",
+    "filterSheetApplyBtn": "Xem {count} deal"
   },
   "inspect": {
     "metaTitle": "Kiểm tra link sản phẩm và giảm giá ảo | Rate.vn",
@@ -3624,6 +3630,7 @@
       "minPriceAria": "Giá tối thiểu",
       "maxPriceAria": "Giá tối đa",
       "closeAria": "Đóng bộ lọc",
+      "activeFiltersBadge": "{count} đang chọn",
       "priceMillionUnit": "tr ₫",
       "priceMillionSpoken": "triệu đồng",
       "organizationHeader": "Doanh nghiệp / tổ chức",

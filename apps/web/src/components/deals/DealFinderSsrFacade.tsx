@@ -61,6 +61,7 @@ import StarRating from '@/components/elementary/StarRating';
 import ThumbImage from '@/components/elementary/ThumbImage';
 import {
   availableDealPersonas,
+  countDealsActiveFilters,
   countSeasonalSaleCampaignDeals,
   filterValidRadarDeals,
   filterValidRadarSpreads,
@@ -439,6 +440,14 @@ export default function DealFinderSsrFacade({
   const watchlistBtnTitle = tWatchlist('quickToggleTitleUnwatched');
   const compareBtnLabel = tCompare('quickToggleAddBtn');
   const compareBtnTitle = tCompare('quickToggleAddTitle');
+  const activeFilterCount = countDealsActiveFilters({
+    categoryFilter,
+    persona,
+    availablePersonas,
+    campaignFilter,
+    maxBudgetVnd,
+    sortBy,
+  });
 
   return (
     <div data-deals-facade="true">
@@ -472,6 +481,38 @@ export default function DealFinderSsrFacade({
                 count: rankedDeals.length,
               })}
             </strong>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              data-testid="deals-filter-sheet-trigger"
+              aria-haspopup="dialog"
+              aria-expanded={false}
+              aria-controls="dealsFilterSheet"
+              className="min-h-[44px] whitespace-nowrap sm:min-h-9"
+            >
+              <svg
+                stroke="currentColor"
+                fill="currentColor"
+                strokeWidth="0"
+                viewBox="0 0 16 16"
+                width="1em"
+                height="1em"
+                className="shrink-0"
+                aria-hidden="true"
+              >
+                <path d="M1.5 1.5A.5.5 0 0 1 2 1h12a.5.5 0 0 1 .5.5v2a.5.5 0 0 1-.128.334L10 8.692V13.5a.5.5 0 0 1-.342.474l-3 1A.5.5 0 0 1 6 14.5V8.692L1.628 3.834A.5.5 0 0 1 1.5 3.5zm1 .5v1.308l4.372 4.858A.5.5 0 0 1 7 8.5v5.306l2-.666V8.5a.5.5 0 0 1 .128-.334L13.5 3.308V2z" />
+              </svg>
+              <span>{t('filterSheetOpenBtn')}</span>
+              {activeFilterCount > 0 && (
+                <span
+                  data-testid="deals-filter-active-count"
+                  className="rate-tabular inline-flex min-w-[20px] items-center justify-center rounded-[999px] bg-brand px-[6px] py-[1px] text-[12px] leading-[1.3] font-bold text-brand-fg"
+                >
+                  {activeFilterCount}
+                </span>
+              )}
+            </Button>
             <div
               data-slot="dropdown-menu"
               data-testid="deals-export-menu"

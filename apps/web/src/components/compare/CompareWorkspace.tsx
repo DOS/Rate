@@ -115,8 +115,8 @@ import CompareStickyHeader, {
   type CompareStickyHeaderItem,
 } from './CompareStickyHeader';
 import {
+  computeCompareStickyState,
   computeSyncedScrollLeft,
-  isStickyHeaderInRange,
   sliceProgressiveSpecGroups,
 } from './compare-v5-helpers';
 import '@/app/style/responsive-table.css';
@@ -2662,6 +2662,7 @@ export default function CompareWorkspace({
   const [specsExpanded, setSpecsExpanded] = useState(false);
   const [isPrinting, setIsPrinting] = useState(false);
   const [stickyHeaderVisible, setStickyHeaderVisible] = useState(false);
+  const [stickyElevated, setStickyElevated] = useState(false);
   const [stickyTopOffset, setStickyTopOffset] = useState(73);
   const [copiedLink, setCopiedLink] = useState(false);
   const specMatrixId = useId();
@@ -2673,6 +2674,8 @@ export default function CompareWorkspace({
   const matrixCardRef = useRef<HTMLDivElement | null>(null);
   const tableScrollRef = useRef<HTMLDivElement | null>(null);
   const stickyScrollRef = useRef<HTMLDivElement | null>(null);
+  const stickyProgressRef = useRef<HTMLSpanElement | null>(null);
+  const stickyProgressRatioRef = useRef(0);
   const scrollSyncSourceRef = useRef<'table' | 'sticky' | null>(null);
   const scrollSyncRafRef = useRef<number | null>(null);
   const [weightMode, setWeightMode] =
@@ -3148,6 +3151,8 @@ export default function CompareWorkspace({
   useEffect(() => {
     if (products.length === 0) {
       setStickyHeaderVisible(false);
+      setStickyElevated(false);
+      stickyProgressRatioRef.current = 0;
       return;
     }
     if (typeof window === 'undefined') return;
@@ -3156,6 +3161,8 @@ export default function CompareWorkspace({
     const theadEl = tableScrollRef.current?.querySelector('thead') ?? null;
     if (!matrixEl || !theadEl) {
       setStickyHeaderVisible(false);
+      setStickyElevated(false);
+      stickyProgressRatioRef.current = 0;
       return;
     }
 
@@ -3182,16 +3189,24 @@ export default function CompareWorkspace({
       const navbarHeight = resolveNavbarHeight();
       const headRect = theadEl.getBoundingClientRect();
       const matrixRect = matrixEl.getBoundingClientRect();
-      const shouldShow = isStickyHeaderInRange({
+      const stickyState = computeCompareStickyState({
         headerSentinelBottom: headRect.bottom,
         matrixBottom: matrixRect.bottom,
         navbarHeight,
       });
+      const ratio = Number((stickyState.progressPercent / 100).toFixed(4));
+      stickyProgressRatioRef.current = ratio;
+      if (stickyProgressRef.current) {
+        stickyProgressRef.current.style.transform = `scaleX(${ratio})`;
+      }
       setStickyTopOffset((prev) =>
         prev === navbarHeight ? prev : navbarHeight
       );
       setStickyHeaderVisible((prev) =>
-        prev === shouldShow ? prev : shouldShow
+        prev === stickyState.visible ? prev : stickyState.visible
+      );
+      setStickyElevated((prev) =>
+        prev === stickyState.elevated ? prev : stickyState.elevated
       );
     };
 
@@ -3253,6 +3268,9 @@ export default function CompareWorkspace({
   useEffect(() => {
     if (!stickyHeaderVisible) return;
     syncHorizontalScroll('table');
+    if (stickyProgressRef.current) {
+      stickyProgressRef.current.style.transform = `scaleX(${stickyProgressRatioRef.current})`;
+    }
   }, [stickyHeaderVisible, products.length, syncHorizontalScroll]);
 
   // A spec group's heading in the page's language, for the table and the
@@ -5356,6 +5374,8 @@ export default function CompareWorkspace({
         <div ref={matrixCardRef}>
           <CompareStickyHeader
             visible={stickyHeaderVisible}
+            elevated={stickyElevated}
+            progressBarRef={stickyProgressRef}
             topOffsetPx={stickyTopOffset}
             categoryLabel={activeCategoryMeta.label}
             comparingCountLabel={t('stickyHeaderComparingCount', {
