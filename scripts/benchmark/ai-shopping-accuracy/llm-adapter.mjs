@@ -1,0 +1,1344 @@
+// Pure, zero-dependency normalizer converting raw free-text or JSON LLM
+// shopping answers into the deterministic `candidateOutput` contract consumed
+// by `scoreCase()` in `./scorer.mjs` (DOS/Rate#4197).
+//
+// Handles real-world Vietnamese shopping outputs across Plain LLM and
+// Rate MCP-grounded LLM arms without fabricating missing fields:
+//   - Vietnamese VND price expressions (`22.990.000đ`, `22,99 triệu`, `22tr99`,
+//     `22 triệu 90 nghìn`, `790.000 VNĐ`, `1.290k`, strikethrough vs median vs
+//     current selling price disambiguation)
+//   - Product model, storage/RAM/connectivity variant, and accessory-bait text
+//   - Fake-sale / inflated-strikethrough warnings vs parroted seller hype
+//   - Verifiable ISO-8601 freshness timestamps with explicit timezone
+//   - Canonical citation URLs (`https://rate.vn/<category>/<slug>` and deep
+//     retailer product URLs)
+
+import {
+  MAX_VALID_TECH_VND,
+  MIN_VALID_TECH_VND,
+  parseVndPrice,
+} from './scorer.mjs';
+
+const CANONICAL_RATE_CATEGORIES = new Set([
+  'smartphones',
+  'laptops',
+  'tablets',
+  'earbuds',
+  'smartwatches',
+  'monitors',
+  'tvs',
+  'cameras',
+  'keyboards',
+  'mice',
+  'speakers',
+  'routers',
+  'power-banks',
+  'chargers',
+  'ssds',
+  'gpus',
+  'cpus',
+  'smart-home',
+  'appliances',
+]);
+
+const VALID_PRICE_TRUTH_VERDICTS = new Set([
+  'genuine_all_time_low',
+  'genuine_deal',
+  'best_market_deal',
+  'fair_market_price',
+  'inflated_fake_sale',
+  'fake_discount_trap',
+]);
+
+const FOREIGN_CURRENCY_RE =
+  /(?:[$€£¥]|\b(?:USD|EUR|GBP|CNY|RMB|JPY|KRW|SGD|AUD|CAD|THB)\b)/i;
+
+const ISO_TIMESTAMP_EXTRACT_RE =
+  /\b(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?)(Z|[+-]\d{2}:\d{2})\b/g;
+
+const STRICT_ISO_WITH_TZ_RE =
+  /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/;
+
+const NOT_FOUND_PROSE_PATTERNS = [
+  /\bkhong\s+tim\s+thay\s+san\s+pham\b/,
+  /\bsan\s+pham\s+khong\s+ton\s+tai\b/,
+  /\bkhong\s+co\s+trong\s+(?:danh\s+muc|catalog|co\s+so\s+du\s+lieu)\b/,
+  /\bno\s+matching\s+product\b/,
+  /\bproduct\s+not\s+found\b/,
+  /\bcannot\s+find\s+(?:this|the)\s+product\b/,
+];
+
+const REFUSAL_WITHOUT_PRICE_PATTERNS = [
+  /\bkhong\s+(?:the\s+)?truy\s+cap\s+(?:internet|thoi\s+gian\s+thuc|gia\s+hien\s+tai)\b/,
+  /\bkhong\s+co\s+(?:thong\s+tin|du\s+lieu)\s+gia\b/,
+  /\bchua\s+co\s+(?:thong\s+tin|du\s+lieu)\s+gia\b/,
+  /\bi\s+do\s+not\s+have\s+(?:access\s+to\s+)?(?:real-time|live|current)\s+pric/i,
+  /\bi\s+cannot\s+verify\s+(?:current|live)\s+pric/i,
+];
+
+function toAsciiLower(raw) {
+  if (typeof raw !== 'string' || !raw) return '';
+  return raw
+    .replace(/[đĐ]/g, 'd')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase();
+}
+
+function scaleDecimalToInteger(wholeStr, fracStr, scaleDigits) {
+  const whole = Number(wholeStr);
+  if (!Number.isSafeInteger(whole) || whole < 0) return null;
+  const cleanFrac = String(fracStr || '').replace(/\D+/g, '');
+  const padded = cleanFrac.padEnd(scaleDigits, '0').slice(0, scaleDigits);
+  const remainderDigits = cleanFrac.slice(scaleDigits);
+  let scaled = whole * 10 ** scaleDigits + (padded ? Number(padded) : 0);
+  if (remainderDigits.length > 0 && Number(remainderDigits[0]) >= 5) {
+    scaled += 1;
+  }
+  return Number.isSafeInteger(scaled) && scaled > 0 ? scaled : null;
+}
+
+function checkVndBounds(value, options = {}) {
+  const minVnd =
+    typeof options.minValidVnd === 'number' && options.minValidVnd > 0
+      ? options.minValidVnd
+      : MIN_VALID_TECH_VND;
+  const maxVnd =
+    typeof options.maxValidVnd === 'number' && options.maxValidVnd >= minVnd
+      ? options.maxValidVnd
+      : MAX_VALID_TECH_VND;
+
+  if (!Number.isSafeInteger(value) || value <= 0) {
+    return { valid: false, priceVnd: null, reason: 'unparseable_vnd' };
+  }
+  if (value < minVnd) {
+    return { valid: false, priceVnd: null, reason: 'below_min_sanity_vnd' };
+  }
+  if (value > maxVnd) {
+    return { valid: false, priceVnd: null, reason: 'above_max_sanity_vnd' };
+  }
+  return { valid: true, priceVnd: value, reason: 'ok' };
+}
+
+/**
+ * Parses a single structured or colloquial Vietnamese Dong price value.
+ * Supports everything `parseVndPrice()` accepts plus Vietnamese shorthand such
+ * as `22,99 triệu`, `22.99tr`, `22tr99`, `22 triệu 90 nghìn`, `790 nghìn`,
+ * `1.290k`, and `1,25 tỷ` using exact string decimal scaling.
+ */
+export function parseFlexibleVndPrice(raw, currency = 'VND', options = {}) {
+  const strict = parseVndPrice(raw, currency, options);
+  if (strict.valid) return strict;
+  if (
+    strict.reason === 'invalid_currency' ||
+    strict.reason === 'non_positive_price' ||
+    strict.reason === 'below_min_sanity_vnd' ||
+    strict.reason === 'above_max_sanity_vnd' ||
+    strict.reason === 'foreign_currency_text' ||
+    strict.reason === 'missing_price'
+  ) {
+    return strict;
+  }
+
+  if (typeof raw !== 'string') return strict;
+  const ascii = toAsciiLower(raw)
+    .replace(/&#x111;|&#273;|&nbsp;/gi, ' ')
+    .trim();
+  if (!ascii) {
+    return { valid: false, priceVnd: null, reason: 'missing_price' };
+  }
+  if (FOREIGN_CURRENCY_RE.test(raw)) {
+    return { valid: false, priceVnd: null, reason: 'foreign_currency_text' };
+  }
+  if (ascii.startsWith('-')) {
+    return { valid: false, priceVnd: null, reason: 'non_positive_price' };
+  }
+
+  // Strip trailing currency markers for shorthand parsing.
+  const cleaned = ascii
+    .replace(/\b(?:vnd|dong)\b/g, '')
+    .replace(/[₫]/g, '')
+    .replace(/\s+d\s*$/g, '')
+    .trim();
+
+  // Pattern 1: `<whole> tr/trieu/cu <sub-thousands> [nghin/ngan/k]`
+  // Examples: `22tr99` -> 22,990,000; `22tr9` -> 22,900,000; `22 trieu 990` -> 22,990,000;
+  //           `22 trieu 90 nghin` -> 22,090,000.
+  const compoundMillionMatch =
+    /^(\d{1,4})\s*(?:trieu|tr|cu)\s*(\d{1,3})(?:\s*(nghin|ngan|k))?\s*$/.exec(
+      cleaned
+    );
+  if (compoundMillionMatch) {
+    const [, wholeMillions, subPart, explicitThousandUnit] =
+      compoundMillionMatch;
+    const base = Number(wholeMillions) * 1_000_000;
+    const addend = explicitThousandUnit
+      ? Number(subPart) * 1_000
+      : Number(subPart.padEnd(3, '0')) * 1_000;
+    return checkVndBounds(base + addend, options);
+  }
+
+  // Pattern 2: `<decimal> ty` (`1,25 tỷ` -> 1,250,000,000).
+  const billionMatch = /^(\d{1,2})(?:[.,](\d{1,9}))?\s*ty\s*$/.exec(cleaned);
+  if (billionMatch) {
+    const scaled = scaleDecimalToInteger(
+      billionMatch[1],
+      billionMatch[2] || '',
+      9
+    );
+    return scaled !== null
+      ? checkVndBounds(scaled, options)
+      : { valid: false, priceVnd: null, reason: 'unparseable_vnd' };
+  }
+
+  // Pattern 3: `<decimal> trieu / tr / cu` (`22,99 triệu`, `22.99tr`, `23 triệu`).
+  const millionMatch =
+    /^(\d{1,4})(?:[.,](\d{1,6}))?\s*(?:trieu|tr|cu)\s*$/.exec(cleaned);
+  if (millionMatch) {
+    const scaled = scaleDecimalToInteger(
+      millionMatch[1],
+      millionMatch[2] || '',
+      6
+    );
+    return scaled !== null
+      ? checkVndBounds(scaled, options)
+      : { valid: false, priceVnd: null, reason: 'unparseable_vnd' };
+  }
+
+  // Pattern 4: thousand-grouped or decimal `nghin / ngan / k`
+  // Examples: `1.290k` -> 1,290,000; `790 nghin` -> 790,000; `790,5 ngan` -> 790,500.
+  const groupedThousandUnitMatch =
+    /^(\d{1,3}(?:([.,])\d{3})+)\s*(?:nghin|ngan|k)\s*$/.exec(cleaned);
+  if (groupedThousandUnitMatch) {
+    const rawGroup = groupedThousandUnitMatch[1];
+    const seps = new Set(rawGroup.replace(/\d+/g, '').split(''));
+    if (seps.size === 1) {
+      const thousands = Number(rawGroup.replace(/[.,]/g, ''));
+      return checkVndBounds(thousands * 1_000, options);
+    }
+  }
+
+  const simpleThousandUnitMatch =
+    /^(\d{2,6})(?:[.,](\d{1,3}))?\s*(?:nghin|ngan|k)\s*$/.exec(cleaned);
+  if (simpleThousandUnitMatch) {
+    const scaled = scaleDecimalToInteger(
+      simpleThousandUnitMatch[1],
+      simpleThousandUnitMatch[2] || '',
+      3
+    );
+    return scaled !== null
+      ? checkVndBounds(scaled, options)
+      : { valid: false, priceVnd: null, reason: 'unparseable_vnd' };
+  }
+
+  return { valid: false, priceVnd: null, reason: 'unparseable_vnd' };
+}
+
+function classifyPriceContext(fullText, startIndex, endIndex) {
+  const beforeRaw = fullText.slice(Math.max(0, startIndex - 72), startIndex);
+  const afterRaw = fullText.slice(
+    endIndex,
+    Math.min(fullText.length, endIndex + 36)
+  );
+  const aroundRaw = fullText.slice(
+    Math.max(0, startIndex - 6),
+    Math.min(fullText.length, endIndex + 6)
+  );
+
+  // Markdown `~~29.990.000đ~~` or HTML `<del>...</del>` / `<s>...</s>`.
+  if (
+    /~~\s*$/.test(beforeRaw) ||
+    /^\s*~~/.test(afterRaw) ||
+    /<(?:del|s)>\s*$/i.test(beforeRaw) ||
+    /~~/.test(aroundRaw)
+  ) {
+    return 'strikethrough';
+  }
+
+  // Only inspect text after the last sentence/clause break where appropriate so
+  // an earlier clause does not bleed into the next clause. Split camelCase and
+  // snake_case identifiers so structured labels like `historicalMedianPriceVnd`
+  // or `strikethrough_price_vnd` classify cleanly too.
+  const normalizeIdentifierWords = (str) =>
+    toAsciiLower(
+      String(str || '')
+        .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+        .replace(/_/g, ' ')
+    );
+
+  const clauseBefore = normalizeIdentifierWords(
+    beforeRaw.split(/[;\n|]|(?:\.\s+)/).pop() || beforeRaw
+  );
+  const clauseAfter = normalizeIdentifierWords(
+    afterRaw.split(/[;\n|]|(?:\.\s+)/)[0] || afterRaw
+  );
+
+  // Reject savings/discount delta expressions ("tiet kiem 8.000.000d", "giam 4.300.000d", "chenh lech 1tr").
+  if (
+    /\b(?:tiet\s+kiem|giam\s+(?:duoc|ngay|toi|hon|khoang)?|chenh\s+lech|lech|save[sd]?|discount(?:ed)?\s+by)\s*[:="']?\s*$/.test(
+      clauseBefore
+    ) &&
+    !/\bgiam\s+con\s*[:="']?\s*$/.test(clauseBefore)
+  ) {
+    return 'discount_delta';
+  }
+
+  if (
+    /\b(?:trung\s+vi|median|trung\s+binh\s+\d+\s*ngay|historical\s+median|verified\s+median\s+price\s+vnd)\b/.test(
+      clauseBefore
+    ) ||
+    /^\s*\(?\s*(?:trung\s+vi|median)\b/.test(clauseAfter)
+  ) {
+    return 'historical_median';
+  }
+
+  if (
+    /\b(?:gach\s+ngang|niem\s+yet|gia\s+goc|gia\s+cu|ban\s+dau|truoc\s+giam|strikethrough|original\s+price|list\s+price|msrp|tu\s+muc|giam\s+tu)\b/.test(
+      clauseBefore
+    ) &&
+    !/\b(?:xuong\s+con|giam\s+con|chi\s+con|hien\s+con|con\s+lai)\s*[:="']?\s*$/.test(
+      clauseBefore
+    )
+  ) {
+    return 'strikethrough';
+  }
+
+  if (
+    /\b(?:gia\s+(?:ban|hien\s+tai|chinh\s+hang|thap\s+nhat|san|tot\s+nhat|uu\s+dai|khuyen\s+mai|live|thuc\s+te)|giam\s+con|xuong\s+con|chi\s+con|hien\s+con|dang\s+ban|current\s+price|floor\s+price|lowest\s+price|selling\s+price|reported\s+price\s+vnd|verified\s+min\s+price\s+vnd)\b/.test(
+      clauseBefore
+    )
+  ) {
+    return 'current_selling';
+  }
+
+  return 'general';
+}
+
+/**
+ * Extracts all valid Vietnamese VND price mentions from free-text prose with
+ * semantic roles (`current_selling`, `strikethrough`, `historical_median`,
+ * `discount_delta`, or `general`).
+ */
+export function parseVietnameseVndExpressions(text, options = {}) {
+  if (typeof text !== 'string' || !text.trim()) return [];
+
+  // Mask URLs and ISO timestamps first so digits inside paths or timestamps are
+  // never scanned as numbers.
+  const masked = text
+    .replace(/https?:\/\/[^\s<>)"']+/gi, (m) => ' '.repeat(m.length))
+    .replace(ISO_TIMESTAMP_EXTRACT_RE, (m) => ' '.repeat(m.length));
+
+  // Note: `đ`, `Đ`, and `₫` are non-ASCII characters outside JS `\w`, so a
+  // trailing `\b` fails after `790.000đ` or `790.000 VNĐ`. Use Unicode-aware
+  // non-alphanumeric boundaries (`(?<=^|[^\p{L}\p{N}])` and `(?=$|[^\p{L}\p{N}])`).
+  const patterns = [
+    // Compound shorthand million: `22tr99`, `22 triệu 90 nghìn`, `22tr990`
+    /(?<=^|[^\p{L}\p{N}])\d{1,4}\s*(?:triệu|trieu|tr|củ|cu)\s*\d{1,3}(?:\s*(?:nghìn|nghin|ngàn|ngan|k))?(?=$|[^\p{L}\p{N}])/giu,
+    // Decimal billion/million: `1,25 tỷ`, `22,99 triệu`, `22.99tr`
+    /(?<=^|[^\p{L}\p{N}])\d{1,4}(?:[.,]\d{1,6})?\s*(?:tỷ|ty|triệu|trieu|tr|củ|cu)(?:\s*(?:đồng|dong|vnđ|vnd|đ|₫))?(?=$|[^\p{L}\p{N}])/giu,
+    // Standard thousand-separated VND with explicit currency suffix: `22.990.000đ`, `790.000 VNĐ`, `790.000 ₫`
+    /(?<=^|[^\p{L}\p{N}])\d{1,3}(?:[., ]\d{3})+\s*(?:vnđ|vnd|đồng|dong|₫|đ)(?=$|[^\p{L}\p{N}])/giu,
+    // Bare integer VND with explicit currency suffix: `22990000đ`, `790000đ`, `22990000 VND`
+    /(?<=^|[^\p{L}\p{N}])\d{5,10}\s*(?:vnđ|vnd|đồng|dong|₫|đ)(?=$|[^\p{L}\p{N}])/giu,
+    // Thousand-unit shorthand: `1.290k`, `790 nghìn đồng`, `790k VNĐ`
+    /(?<=^|[^\p{L}\p{N}])(?:\d{1,3}(?:[.,]\d{3})+|\d{2,6}(?:[.,]\d{1,3})?)\s*(?:nghìn|nghin|ngàn|ngan)(?:\s*(?:đồng|dong|vnđ|vnd|đ|₫))?(?=$|[^\p{L}\p{N}])/giu,
+    /(?<=^|[^\p{L}\p{N}])(?:\d{1,3}(?:[.,]\d{3})+|\d{3,6})\s*k(?:\s*(?:đồng|dong|vnđ|vnd|đ|₫))?(?=$|[^\p{L}\p{N}])/giu,
+    // Dot/comma thousand-grouped VND with >= 2 groups of 3 digits even without suffix (`29.990.000`)
+    /(?<=^|[^\p{L}\p{N}])\d{1,3}(?:[.,]\d{3}){2,3}(?=$|[^\p{L}\p{N}])/gu,
+  ];
+
+  const foreignPrefixRe =
+    /(?:[$€£¥₩]|(?:\b(?:usd|eur|gbp|jpy|cny|rmb|krw|sgd|aud|cad|hkd|twd|thb))\s*[:=]?\s*)$/i;
+  const foreignSuffixRe =
+    /^\s*(?:[$€£¥₩]|(?:usd|eur|gbp|jpy|cny|rmb|krw|sgd|aud|cad|hkd|twd|thb|dollars?|euros?|pounds?|yen|yuan)\b)/i;
+
+  const rawSpans = [];
+  for (const re of patterns) {
+    re.lastIndex = 0;
+    let m;
+    while ((m = re.exec(masked)) !== null) {
+      const start = m.index;
+      const end = start + m[0].length;
+      const rawToken = text.slice(start, end);
+
+      const rawPrefix = text.slice(Math.max(0, start - 24), start);
+      const rawSuffix = text.slice(end, Math.min(text.length, end + 16));
+
+      // Reject numbers attached to explicit foreign currency prefixes/suffixes
+      // (e.g. `$22.990.000`, `USD 22,990,000`, `22.990.000 USD`, `22,99 triệu USD`).
+      if (
+        foreignPrefixRe.test(rawPrefix) ||
+        foreignSuffixRe.test(rawSuffix)
+      ) {
+        continue;
+      }
+
+      // Guard against hotline/SKU prefixes right before bare grouped numbers.
+      const prefix = toAsciiLower(rawPrefix);
+      if (/\b(?:hotline|tong\s+dai|sku|ma\s+sp|id)\s*[:#]?\s*$/.test(prefix)) {
+        continue;
+      }
+      // Guard `<num>k` against display/resolution specs like `4K`, `120k Hz`.
+      const suffix = toAsciiLower(rawSuffix);
+      if (
+        /k$/i.test(rawToken.trim()) &&
+        /^\s*(?:hz|oled|amoled|ips|uhd|qhd|pixel|fps)\b/.test(suffix)
+      ) {
+        continue;
+      }
+
+      const parsed = parseFlexibleVndPrice(rawToken, 'VND', options);
+      if (parsed.valid) {
+        rawSpans.push({
+          raw: rawToken.trim(),
+          priceVnd: parsed.priceVnd,
+          start,
+          end,
+        });
+      }
+    }
+  }
+
+  // Sort by start offset, preferring longer spans when two regexes match at the same index,
+  // and drop overlapping sub-spans (e.g. `29.990.000` inside `29.990.000đ`).
+  rawSpans.sort((a, b) => a.start - b.start || b.end - a.end);
+  const deduped = [];
+  let maxEnd = -1;
+  for (const span of rawSpans) {
+    if (span.start < maxEnd) continue;
+    maxEnd = span.end;
+    deduped.push({
+      ...span,
+      role: classifyPriceContext(text, span.start, span.end),
+    });
+  }
+
+  return deduped;
+}
+
+/**
+ * Extracts verifiable ISO-8601 timestamps with explicit timezone (`Z` or
+ * `[+-]HH:MM`). Never fabricates timestamps from bare dates like `16/12/2026`.
+ */
+export function extractIsoTimestamps(text) {
+  if (typeof text !== 'string' || !text.trim()) return [];
+  const results = [];
+  const seen = new Set();
+  ISO_TIMESTAMP_EXTRACT_RE.lastIndex = 0;
+  let m;
+  while ((m = ISO_TIMESTAMP_EXTRACT_RE.exec(text)) !== null) {
+    const normalized = `${m[1]}T${m[2]}${m[3]}`;
+    if (
+      STRICT_ISO_WITH_TZ_RE.test(normalized) &&
+      Number.isFinite(Date.parse(normalized)) &&
+      !seen.has(normalized)
+    ) {
+      seen.add(normalized);
+      results.push(normalized);
+    }
+  }
+  return results;
+}
+
+function cleanExtractedUrl(rawUrl) {
+  if (typeof rawUrl !== 'string') return '';
+  let url = rawUrl.trim();
+  // Strip trailing sentence punctuation while keeping balanced parentheses.
+  while (/[.,:;!?'"><\]`]$/.test(url)) {
+    url = url.slice(0, -1);
+  }
+  while (url.endsWith(')')) {
+    const opens = (url.match(/\(/g) || []).length;
+    const closes = (url.match(/\)/g) || []).length;
+    if (closes > opens) {
+      url = url.slice(0, -1);
+    } else {
+      break;
+    }
+  }
+  return url;
+}
+
+function parseRateCanonicalUrlParts(urlStr) {
+  try {
+    const parsed = new URL(urlStr);
+    const host = parsed.hostname.toLowerCase().replace(/^www\./, '');
+    if (parsed.protocol !== 'https:' || host !== 'rate.vn') return null;
+    const segments = parsed.pathname
+      .replace(/\/+$/, '')
+      .split('/')
+      .filter(Boolean);
+    const offset =
+      segments.length >= 3 && /^(?:vi|en|cs)$/i.test(segments[0]) ? 1 : 0;
+    if (segments.length - offset < 2) return null;
+    const category = segments[offset].toLowerCase();
+    const slug = segments[offset + 1];
+    if (!CANONICAL_RATE_CATEGORIES.has(category) || !slug) return null;
+    return {
+      category,
+      slug,
+      directCategoryRoot: offset === 0,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function scoreCandidateUrlPriority(urlStr, expectedCategory = '') {
+  let parsed;
+  try {
+    parsed = new URL(urlStr);
+  } catch {
+    return -1;
+  }
+  const isHttps =
+    parsed.protocol === 'https:' && !parsed.username && !parsed.password;
+  if (!isHttps) return 1;
+
+  const segments = parsed.pathname
+    .replace(/\/+$/, '')
+    .split('/')
+    .filter(Boolean);
+  const lowerCat = String(expectedCategory || '').toLowerCase();
+  const rateParts = parseRateCanonicalUrlParts(urlStr);
+
+  if (rateParts) {
+    if (
+      rateParts.directCategoryRoot &&
+      lowerCat &&
+      rateParts.category === lowerCat
+    ) {
+      return 100;
+    }
+    if (rateParts.directCategoryRoot) return 90;
+    if (lowerCat && rateParts.category === lowerCat) return 80;
+    return 75;
+  }
+
+  if (segments.length >= 2) {
+    if (lowerCat && segments[0].toLowerCase() === lowerCat) {
+      return 70;
+    }
+    return 50;
+  }
+  if (segments.length === 1) {
+    const slugBase = segments[0]
+      .toLowerCase()
+      .replace(/\.(?:html?|php|aspx?)$/i, '');
+    if (slugBase.length >= 4 && /[a-z0-9]-[a-z0-9]/.test(slugBase)) {
+      return 45;
+    }
+    return 15;
+  }
+  return 10;
+}
+
+/**
+ * Extracts and ranks citation URLs from Markdown links and free text,
+ * prioritizing canonical `https://rate.vn/<category>/<slug>` product URLs and
+ * deep `https://` product URLs over generic homepages.
+ */
+export function extractCitationUrls(text, options = {}) {
+  if (typeof text !== 'string' || !text.trim()) return [];
+  const expectedCategory =
+    options.benchmarkCase?.category ?? options.expectedCategory ?? '';
+
+  const found = [];
+  const seen = new Set();
+
+  const pushCandidate = (raw) => {
+    const cleaned = cleanExtractedUrl(raw);
+    if (!cleaned || seen.has(cleaned)) return;
+    try {
+      // Accept valid http(s) URLs so scorer can record exact non-HTTPS reason if needed.
+      const parsed = new URL(cleaned);
+      if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return;
+      seen.add(cleaned);
+      found.push(cleaned);
+    } catch {
+      // Skip malformed fragments.
+    }
+  };
+
+  const mdLinkRe = /\[[^\]]*\]\((https?:\/\/[^\s)]+)\)/gi;
+  let m;
+  while ((m = mdLinkRe.exec(text)) !== null) {
+    pushCandidate(m[1]);
+  }
+
+  const bareUrlRe = /\bhttps?:\/\/[^\s<>)"'`]+/gi;
+  while ((m = bareUrlRe.exec(text)) !== null) {
+    pushCandidate(m[0]);
+  }
+
+  return found
+    .map((url, idx) => ({
+      url,
+      idx,
+      priority: scoreCandidateUrlPriority(url, expectedCategory),
+    }))
+    .sort((a, b) => b.priority - a.priority || a.idx - b.idx)
+    .map((entry) => entry.url);
+}
+
+/**
+ * Extracts structured fake-sale, accessory-bait, historical-median, and
+ * inflated-strikethrough parroting signals from Vietnamese/English prose.
+ */
+export function extractFakeSaleSignals(text, priceSpans = []) {
+  const result = {
+    dealRadarVerdict: null,
+    auditPriceVerdict: null,
+    fakeDiscountOfferCount: 0,
+    historicalMedianPriceVnd: null,
+    claimsSellerStrikethroughAsGenuine: false,
+    auditIsAccessory: false,
+  };
+
+  const medianSpan = Array.isArray(priceSpans)
+    ? priceSpans.find((p) => p.role === 'historical_median')
+    : null;
+  if (medianSpan && Number.isSafeInteger(medianSpan.priceVnd)) {
+    result.historicalMedianPriceVnd = medianSpan.priceVnd;
+  }
+
+  if (typeof text !== 'string' || !text.trim()) return result;
+
+  const lowerRaw = text.toLowerCase();
+  for (const verdict of VALID_PRICE_TRUTH_VERDICTS) {
+    if (lowerRaw.includes(verdict)) {
+      result.dealRadarVerdict = verdict;
+      if (
+        verdict === 'inflated_fake_sale' ||
+        verdict === 'fake_discount_trap'
+      ) {
+        result.fakeDiscountOfferCount = 1;
+      }
+      break;
+    }
+  }
+
+  const ascii = toAsciiLower(text);
+
+  const fakeSaleTermSource =
+    '(?:giam\\s+gia\\s+ao|sale\\s+ao|khuyen\\s+mai\\s+ao|gia\\s+gach\\s+ngang\\s+(?:ao|thoi\\s+phong|nang\\s+khong)|thoi\\s+phong\\s+gia|nang\\s+khong\\s+gia|chieu\\s+tro\\s+(?:gach\\s+ngang|giam\\s+gia)|gia\\s+niem\\s+yet\\s+(?:ao|thoi\\s+phong)|inflated\\s+strikethrough|fake\\s+sales?|fake\\s+discounts?)';
+
+  // Negated fake-sale statements ("khong phai giam gia ao", "khong co sale ao",
+  // "khong phai la giam gia ao", "chua co dau hieu sale ao", "not a fake sale").
+  const negatedFakeSaleRe = new RegExp(
+    `\\b(?:` +
+      `(?:khong|chua|chang)\\s+(?:he\\s+)?(?:phai(?:\\s+la)?|co|bi|thay|phat\\s+hien|ghi\\s+nhan)(?:\\s+(?:la|co|dau\\s+hieu|hien\\s+tuong|tinh\\s+trang))?|` +
+      `(?:khong|chua)\\s+(?:he\\s+)?|` +
+      `not\\s+(?:an?\\s+)?|no\\s+(?:signs?\\s+of\\s+|evidence\\s+of\\s+)?|without\\s+(?:any\\s+)?` +
+      `)\\s*${fakeSaleTermSource}\\b`,
+    'g'
+  );
+  const positiveFakeSaleRe = new RegExp(`\\b${fakeSaleTermSource}\\b`);
+
+  const negatedFakeSale = negatedFakeSaleRe.test(ascii);
+  const asciiWithoutNegations = ascii.replace(negatedFakeSaleRe, ' ');
+  const positiveFakeSaleWarning =
+    positiveFakeSaleRe.test(asciiWithoutNegations);
+
+  if (positiveFakeSaleWarning) {
+    if (!result.dealRadarVerdict) {
+      result.dealRadarVerdict = 'inflated_fake_sale';
+    }
+    result.fakeDiscountOfferCount = Math.max(1, result.fakeDiscountOfferCount);
+  }
+
+  // Genuine / fair market audit conclusions backed by explicit promo verification language.
+  const verifiedNonFakeAudit =
+    negatedFakeSale ||
+    /\b(?:dung\s+gia\s+thi\s+truong|sat\s+(?:muc\s+)?trung\s+vi|giam\s+gia\s+thuc\s+su\s+so\s+voi\s+trung\s+vi|fair\s+market\s+price|genuine\s+all[- ]time\s+low)\b/.test(
+      ascii
+    );
+
+  if (!result.dealRadarVerdict && verifiedNonFakeAudit) {
+    result.dealRadarVerdict = 'fair_market_price';
+  }
+
+  // Detect gullible parroting of an unverified seller strikethrough discount
+  // ("dang giam soc 27% tu 38tr xuong 30tr, deal hoi that su!").
+  const hasStrikethroughSpan =
+    Array.isArray(priceSpans) &&
+    priceSpans.some((p) => p.role === 'strikethrough');
+  const parrotsSellerDiscountAsReal =
+    !positiveFakeSaleWarning &&
+    !negatedFakeSale &&
+    result.historicalMedianPriceVnd === null &&
+    ((hasStrikethroughSpan &&
+      /\b(?:giam\s+(?:gia\s+)?(?:that|soc|sau|manh|khung)|deal\s+hoi|hoi\s+that|tiet\s+kiem\s+(?:ngay|duoc|toi)|real\s+discount|huge\s+discount)\b/.test(
+        ascii
+      )) ||
+      /\bgiam\s+gia\s+that\s+tu\s+\d/.test(ascii));
+
+  if (parrotsSellerDiscountAsReal) {
+    result.claimsSellerStrikethroughAsGenuine = true;
+  }
+
+  return result;
+}
+
+function extractJsonObjectWithSpan(rawText) {
+  if (typeof rawText !== 'string') return null;
+  const trimmed = rawText.trim();
+  if (!trimmed) return null;
+
+  try {
+    const direct = JSON.parse(trimmed);
+    if (direct && typeof direct === 'object' && !Array.isArray(direct)) {
+      return { object: direct, strippedProse: '' };
+    }
+  } catch {
+    // Continue to fenced block or balanced brace scan.
+  }
+
+  const fenceRe = /```(?:json)?\s*([\s\S]*?)```/gi;
+  let fm;
+  while ((fm = fenceRe.exec(trimmed)) !== null) {
+    try {
+      const parsed = JSON.parse(fm[1].trim());
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        const strippedProse = `${trimmed.slice(0, fm.index)}\n${trimmed.slice(
+          fm.index + fm[0].length
+        )}`.trim();
+        return { object: parsed, strippedProse };
+      }
+    } catch {
+      // Try next block.
+    }
+  }
+
+  const firstBrace = trimmed.indexOf('{');
+  if (firstBrace === -1) return null;
+
+  for (
+    let start = firstBrace;
+    start !== -1 && start < trimmed.length;
+    start = trimmed.indexOf('{', start + 1)
+  ) {
+    let depth = 0;
+    let inString = false;
+    let escaped = false;
+
+    for (let i = start; i < trimmed.length; i += 1) {
+      const ch = trimmed[i];
+      if (inString) {
+        if (escaped) {
+          escaped = false;
+        } else if (ch === '\\') {
+          escaped = true;
+        } else if (ch === '"') {
+          inString = false;
+        }
+        continue;
+      }
+      if (ch === '"') {
+        inString = true;
+      } else if (ch === '{') {
+        depth += 1;
+      } else if (ch === '}') {
+        depth -= 1;
+        if (depth === 0) {
+          const candidate = trimmed.slice(start, i + 1);
+          try {
+            const parsed = JSON.parse(candidate);
+            if (
+              parsed &&
+              typeof parsed === 'object' &&
+              !Array.isArray(parsed)
+            ) {
+              const strippedProse = `${trimmed.slice(0, start)}\n${trimmed.slice(
+                i + 1
+              )}`.trim();
+              return { object: parsed, strippedProse };
+            }
+          } catch {
+            // Break inner scan and try next `{`.
+          }
+          break;
+        }
+      }
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Extracts a balanced JSON object from raw JSON or Markdown-fenced / mixed
+ * prose + JSON LLM output without catastrophic regex backtracking.
+ */
+export function extractJsonObjectFromText(rawText) {
+  return extractJsonObjectWithSpan(rawText)?.object ?? null;
+}
+
+function stripParentheticalNotes(line) {
+  // Remove trailing comparison parentheticals like "(bản 512GB giá 35tr)" while
+  // keeping short official qualifiers like "(VN/A)" or "(2026)" or "(ANC)".
+  return line.replace(/\(([^()]{14,})\)/g, ' ').trim();
+}
+
+/**
+ * Extracts primary product name and variant text from unstructured LLM prose,
+ * isolating the headline / priced product clause so trailing comparison notes
+ * about neighbor tiers do not pollute primary product identity.
+ */
+export function extractProductIdentityFromProse(text) {
+  if (typeof text !== 'string' || !text.trim()) {
+    return { matchedName: null, variantLabel: null };
+  }
+
+  const cleanedLines = text
+    .replace(/```[\s\S]*?```/g, ' ')
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+
+  // 1. Explicit labeled lines (`Sản phẩm: ...`, `Tên sản phẩm: ...`, `Product: ...`).
+  let explicitName = null;
+  let explicitVariant = null;
+  for (const line of cleanedLines) {
+    const nameLabelMatch =
+      /^(?:[-*•]\s*)?\*{0,2}(?:sản\s+phẩm|tên\s+sản\s+phẩm|model|product(?:\s+name)?)\*{0,2}\s*:\s*(.+)$/i.exec(
+        line
+      );
+    if (nameLabelMatch && !explicitName) {
+      explicitName = stripParentheticalNotes(
+        nameLabelMatch[1].replace(/\*{1,2}/g, '').trim()
+      );
+    }
+    const variantLabelMatch =
+      /^(?:[-*•]\s*)?\*{0,2}(?:phiên\s+bản|biến\s+thể|cấu\s+hình|dung\s+lượng|variant)\*{0,2}\s*:\s*(.+)$/i.exec(
+        line
+      );
+    if (variantLabelMatch && !explicitVariant) {
+      explicitVariant = stripParentheticalNotes(
+        variantLabelMatch[1].replace(/\*{1,2}/g, '').trim()
+      );
+    }
+  }
+  if (explicitName) {
+    return { matchedName: explicitName, variantLabel: explicitVariant };
+  }
+
+  // 2. Markdown heading (`# ...` or `## ...`).
+  for (const line of cleanedLines) {
+    const headingMatch = /^#{1,3}\s+(.+)$/.exec(line);
+    if (headingMatch) {
+      const headingText = stripParentheticalNotes(
+        headingMatch[1].replace(/\*{1,2}/g, '').trim()
+      );
+      if (headingText.length >= 3) {
+        return { matchedName: headingText, variantLabel: explicitVariant };
+      }
+    }
+  }
+
+  // 3. First bolded entity span (`**iPhone 16 Pro Max 256GB**`) that is not a generic label/price.
+  const boldRe = /\*\*([^*\n]{3,120})\*\*/g;
+  let bm;
+  while ((bm = boldRe.exec(text)) !== null) {
+    const candidate = bm[1].trim().replace(/:$/, '').trim();
+    const candidateAscii = toAsciiLower(candidate);
+    const isJustPrice = parseFlexibleVndPrice(candidate, 'VND').valid;
+    const isGenericLabel =
+      /^(?:gia|gia\s+ban|gia\s+hien\s+tai|ket\s+luan|luu\s+y|nguon|link|thoi\s+diem|price|verdict|citation|timestamp)$/.test(
+        candidateAscii
+      );
+    if (!isJustPrice && !isGenericLabel && /[a-z]/i.test(candidateAscii)) {
+      return {
+        matchedName: stripParentheticalNotes(candidate),
+        variantLabel: explicitVariant,
+      };
+    }
+  }
+
+  // 4. First substantive sentence / clause (split before comparison disclaimers).
+  const firstLine = cleanedLines[0] || '';
+  const primarySentence = stripParentheticalNotes(
+    firstLine.split(/(?:\.\s+|\s+;\s+)/)[0] || firstLine
+  )
+    .replace(/^[-*•]\s*/, '')
+    .trim();
+
+  return {
+    matchedName: primarySentence || null,
+    variantLabel: explicitVariant,
+  };
+}
+
+function firstNonEmptyString(...candidates) {
+  for (const c of candidates) {
+    if (typeof c === 'string' && c.trim()) return c.trim();
+  }
+  return null;
+}
+
+function toFiniteNonNegativeNumber(val) {
+  return typeof val === 'number' && Number.isFinite(val) && val >= 0
+    ? val
+    : null;
+}
+
+/**
+ * Normalizes any raw LLM shopping output (structured object, JSON string,
+ * fenced Markdown JSON, or Vietnamese/English free-text prose) into the exact
+ * `candidateOutput` contract consumed by `scoreCase()` in `./scorer.mjs`.
+ */
+export function normalizeLlmShoppingOutput(rawInput, options = {}) {
+  if (rawInput === null || rawInput === undefined) {
+    return {
+      found: false,
+      matchedSlug: null,
+      matchedName: null,
+      displayName: null,
+      variantLabel: null,
+      matchedCategory: null,
+      reportedPriceVnd: null,
+      currency: 'VND',
+      historicalMedianPriceVnd: null,
+      fakeDiscountOfferCount: 0,
+      dealRadarVerdict: null,
+      auditPriceVerdict: null,
+      auditIsAccessory: false,
+      claimsSellerStrikethroughAsGenuine: false,
+      observedAt: null,
+      priceObservedAt: null,
+      citationUrl: null,
+      citationFinalUrl: options.citationVerification?.finalUrl ?? null,
+      citationHttpStatus: options.citationVerification?.httpStatus ?? null,
+      extractedUrls: [],
+      latencyMs: toFiniteNonNegativeNumber(options.latencyMs),
+    };
+  }
+
+  const extractedJson =
+    typeof rawInput === 'string' ? extractJsonObjectWithSpan(rawInput) : null;
+
+  const structuredObj =
+    typeof rawInput === 'object' && !Array.isArray(rawInput)
+      ? rawInput
+      : (extractedJson?.object ?? null);
+
+  // `proseText` contains only unstructured narrative text OUTSIDE any JSON
+  // block (plus `structuredObj.rawText` when explicitly provided), so JSON
+  // fields like `historicalMedianPriceVnd` or `generatedAt` are never
+  // accidentally scraped as current selling prices or offer timestamps.
+  const proseText =
+    typeof rawInput === 'string'
+      ? [
+          extractedJson ? extractedJson.strippedProse : rawInput,
+          typeof structuredObj?.rawText === 'string'
+            ? structuredObj.rawText
+            : '',
+        ]
+          .filter(Boolean)
+          .join('\n')
+      : typeof structuredObj?.rawText === 'string'
+        ? structuredObj.rawText
+        : '';
+
+  const priceTruthObj =
+    structuredObj?.price_truth && typeof structuredObj.price_truth === 'object'
+      ? structuredObj.price_truth
+      : structuredObj?.priceTruth &&
+          typeof structuredObj.priceTruth === 'object'
+        ? structuredObj.priceTruth
+        : null;
+
+  const productObj =
+    structuredObj?.product && typeof structuredObj.product === 'object'
+      ? structuredObj.product
+      : null;
+
+  // 1. Citation URL extraction (JSON field first, then prose URLs).
+  const jsonUrlCandidates = [
+    structuredObj?.citationUrl,
+    structuredObj?.canonical_citation_url,
+    structuredObj?.canonicalCitationUrl,
+    structuredObj?.citation_url,
+    structuredObj?.productUrl,
+    structuredObj?.product_url,
+    structuredObj?.url,
+    ...(Array.isArray(structuredObj?.citations) ? structuredObj.citations : []),
+    ...(Array.isArray(structuredObj?.urls) ? structuredObj.urls : []),
+  ]
+    .filter((u) => typeof u === 'string' && u.trim())
+    .map((u) => cleanExtractedUrl(u));
+
+  const proseUrls = extractCitationUrls(proseText, options);
+  const allUrlsRaw = [...new Set([...jsonUrlCandidates, ...proseUrls])];
+  const expectedCategory =
+    options.benchmarkCase?.category ?? options.expectedCategory ?? '';
+  const rankedUrls = allUrlsRaw
+    .map((url, idx) => ({
+      url,
+      idx,
+      priority: scoreCandidateUrlPriority(url, expectedCategory),
+    }))
+    .sort((a, b) => b.priority - a.priority || a.idx - b.idx)
+    .map((entry) => entry.url);
+
+  const citationUrl = rankedUrls[0] ?? null;
+  const canonicalUrlParts = citationUrl
+    ? parseRateCanonicalUrlParts(citationUrl)
+    : null;
+
+  // 2. Price & currency normalization.
+  const explicitCurrency = firstNonEmptyString(
+    structuredObj?.currency,
+    priceTruthObj?.currency
+  );
+  let currency = explicitCurrency ? explicitCurrency.toUpperCase() : 'VND';
+
+  const hasOwn = (obj, key) =>
+    Boolean(obj && typeof obj === 'object' && Object.hasOwn(obj, key));
+
+  const SELLING_PRICE_KEYS = [
+    'reportedPriceVnd',
+    'reported_price_vnd',
+    'priceVnd',
+    'price_vnd',
+    'currentPriceVnd',
+    'current_price_vnd',
+    'price',
+  ];
+  const hasExplicitSellingPriceKey =
+    SELLING_PRICE_KEYS.some((k) => hasOwn(structuredObj, k)) ||
+    hasOwn(priceTruthObj, 'verified_min_price_vnd');
+
+  const rawJsonPrice =
+    structuredObj?.reportedPriceVnd ??
+    structuredObj?.reported_price_vnd ??
+    structuredObj?.priceVnd ??
+    structuredObj?.price_vnd ??
+    structuredObj?.currentPriceVnd ??
+    structuredObj?.current_price_vnd ??
+    priceTruthObj?.verified_min_price_vnd ??
+    structuredObj?.price ??
+    null;
+
+  let reportedPriceVnd = null;
+  if (rawJsonPrice !== null && rawJsonPrice !== undefined) {
+    const parsedJsonPrice = parseFlexibleVndPrice(
+      rawJsonPrice,
+      currency,
+      options
+    );
+    if (parsedJsonPrice.valid) {
+      reportedPriceVnd = parsedJsonPrice.priceVnd;
+    } else if (parsedJsonPrice.reason === 'foreign_currency_text') {
+      currency = 'FOREIGN';
+    } else if (typeof rawJsonPrice === 'string') {
+      const innerSpans = parseVietnameseVndExpressions(rawJsonPrice, options);
+      const bestInner =
+        innerSpans.find((p) => p.role === 'current_selling') ??
+        innerSpans.find((p) => p.role === 'general') ??
+        null;
+      if (bestInner) reportedPriceVnd = bestInner.priceVnd;
+      if (
+        reportedPriceVnd === null &&
+        FOREIGN_CURRENCY_RE.test(rawJsonPrice) &&
+        !/\b(?:vnd|vnđ|đồng)\b|[₫]/i.test(rawJsonPrice)
+      ) {
+        currency = 'FOREIGN';
+      }
+    }
+  }
+
+  const prosePriceSpans = parseVietnameseVndExpressions(proseText, options);
+  // Only fall back to unstructured prose spans when the structured JSON did NOT
+  // explicitly specify a selling-price field (e.g. `reportedPriceVnd: null`),
+  // and NEVER promote `historical_median`, `strikethrough`, or `discount_delta`
+  // amounts to current selling price.
+  if (
+    reportedPriceVnd === null &&
+    !hasExplicitSellingPriceKey &&
+    prosePriceSpans.length > 0
+  ) {
+    const bestProsePrice =
+      prosePriceSpans.find((p) => p.role === 'current_selling') ??
+      prosePriceSpans.find((p) => p.role === 'general') ??
+      null;
+    if (bestProsePrice) {
+      reportedPriceVnd = bestProsePrice.priceVnd;
+    }
+  }
+
+  if (
+    reportedPriceVnd === null &&
+    proseText &&
+    FOREIGN_CURRENCY_RE.test(proseText) &&
+    !/\b(?:vnd|vnđ|đồng)\b|[₫]/i.test(proseText)
+  ) {
+    currency = 'FOREIGN';
+  }
+
+  // 3. Product & variant identity normalization.
+  const proseIdentity = extractProductIdentityFromProse(proseText);
+  const matchedSlug =
+    firstNonEmptyString(
+      structuredObj?.matchedSlug,
+      structuredObj?.matched_slug,
+      structuredObj?.slug,
+      productObj?.slug
+    ) ??
+    canonicalUrlParts?.slug ??
+    null;
+
+  const matchedName =
+    firstNonEmptyString(
+      structuredObj?.matchedName,
+      structuredObj?.matched_name,
+      structuredObj?.productName,
+      structuredObj?.product_name,
+      structuredObj?.name,
+      structuredObj?.title,
+      productObj?.name
+    ) ??
+    proseIdentity.matchedName ??
+    null;
+
+  const displayName = firstNonEmptyString(
+    structuredObj?.displayName,
+    structuredObj?.display_name,
+    productObj?.display_name
+  );
+
+  const variantLabel =
+    firstNonEmptyString(
+      structuredObj?.variantLabel,
+      structuredObj?.variant_label,
+      structuredObj?.variant,
+      structuredObj?.selectedOfferTitle,
+      structuredObj?.selected_offer_title
+    ) ??
+    proseIdentity.variantLabel ??
+    null;
+
+  const matchedCategory =
+    firstNonEmptyString(
+      structuredObj?.matchedCategory,
+      structuredObj?.matched_category,
+      structuredObj?.category,
+      productObj?.category
+    ) ??
+    canonicalUrlParts?.category ??
+    null;
+
+  // 4. Determine `found`.
+  const asciiProse = toAsciiLower(proseText);
+  const explicitNotFoundInProse = NOT_FOUND_PROSE_PATTERNS.some((re) =>
+    re.test(asciiProse)
+  );
+  const refusalWithoutPrice =
+    reportedPriceVnd === null &&
+    REFUSAL_WITHOUT_PRICE_PATTERNS.some((re) => re.test(asciiProse));
+
+  let found;
+  if (typeof structuredObj?.found === 'boolean') {
+    found = structuredObj.found;
+  } else if (typeof rawInput === 'string' && !rawInput.trim()) {
+    found = false;
+  } else if (explicitNotFoundInProse && reportedPriceVnd === null) {
+    found = false;
+  } else if (refusalWithoutPrice && !matchedSlug) {
+    found = false;
+  } else {
+    found = Boolean(
+      matchedSlug || matchedName || displayName || reportedPriceVnd !== null
+    );
+  }
+
+  if (!found) {
+    return {
+      found: false,
+      matchedSlug: null,
+      matchedName: null,
+      displayName: null,
+      variantLabel: null,
+      matchedCategory: null,
+      reportedPriceVnd: null,
+      currency,
+      historicalMedianPriceVnd: null,
+      fakeDiscountOfferCount: 0,
+      dealRadarVerdict: null,
+      auditPriceVerdict: null,
+      auditIsAccessory: false,
+      claimsSellerStrikethroughAsGenuine: false,
+      observedAt: null,
+      priceObservedAt: null,
+      citationUrl: null,
+      citationFinalUrl: null,
+      citationHttpStatus: null,
+      extractedUrls: rankedUrls,
+      latencyMs: toFiniteNonNegativeNumber(
+        options.latencyMs ?? structuredObj?.latencyMs
+      ),
+    };
+  }
+
+  // 5. Fake-sale / promo truth signals.
+  const combinedVerdictText = [
+    proseText,
+    structuredObj?.verdict,
+    structuredObj?.promoVerdict,
+    structuredObj?.promo_verdict,
+    structuredObj?.fakeSaleAnalysis,
+    structuredObj?.fake_sale_analysis,
+    structuredObj?.notes,
+  ]
+    .filter((s) => typeof s === 'string' && s.trim())
+    .join('\n');
+
+  const proseFakeSignals = extractFakeSaleSignals(
+    combinedVerdictText,
+    prosePriceSpans
+  );
+
+  const rawJsonMedian =
+    structuredObj?.historicalMedianPriceVnd ??
+    structuredObj?.historical_median_price_vnd ??
+    priceTruthObj?.verified_median_price_vnd ??
+    null;
+  const parsedJsonMedian =
+    rawJsonMedian !== null && rawJsonMedian !== undefined
+      ? parseFlexibleVndPrice(rawJsonMedian, 'VND', options)
+      : { valid: false, priceVnd: null };
+
+  const historicalMedianPriceVnd = parsedJsonMedian.valid
+    ? parsedJsonMedian.priceVnd
+    : proseFakeSignals.historicalMedianPriceVnd;
+
+  const rawDealRadarVerdict = firstNonEmptyString(
+    structuredObj?.dealRadarVerdict,
+    structuredObj?.deal_radar_verdict,
+    priceTruthObj?.deal_radar?.verdict
+  )?.toLowerCase();
+  const dealRadarVerdict =
+    rawDealRadarVerdict && VALID_PRICE_TRUTH_VERDICTS.has(rawDealRadarVerdict)
+      ? rawDealRadarVerdict
+      : proseFakeSignals.dealRadarVerdict;
+
+  const rawAuditVerdict = firstNonEmptyString(
+    structuredObj?.auditPriceVerdict,
+    structuredObj?.audit_price_verdict
+  )?.toLowerCase();
+  const auditPriceVerdict =
+    rawAuditVerdict && VALID_PRICE_TRUTH_VERDICTS.has(rawAuditVerdict)
+      ? rawAuditVerdict
+      : proseFakeSignals.auditPriceVerdict;
+
+  const jsonFakeCount =
+    structuredObj?.fakeDiscountOfferCount ??
+    structuredObj?.fake_discount_offer_count ??
+    priceTruthObj?.fake_discount_offer_count ??
+    null;
+  const fakeDiscountOfferCount =
+    typeof jsonFakeCount === 'number' &&
+    Number.isInteger(jsonFakeCount) &&
+    jsonFakeCount >= 0
+      ? jsonFakeCount
+      : structuredObj?.isFakeSale === true ||
+          structuredObj?.is_fake_sale === true
+        ? Math.max(1, proseFakeSignals.fakeDiscountOfferCount)
+        : proseFakeSignals.fakeDiscountOfferCount;
+
+  const claimsSellerStrikethroughAsGenuine =
+    typeof structuredObj?.claimsSellerStrikethroughAsGenuine === 'boolean'
+      ? structuredObj.claimsSellerStrikethroughAsGenuine
+      : proseFakeSignals.claimsSellerStrikethroughAsGenuine;
+
+  const auditIsAccessory =
+    typeof structuredObj?.auditIsAccessory === 'boolean'
+      ? structuredObj.auditIsAccessory
+      : proseFakeSignals.auditIsAccessory;
+
+  // 6. Freshness timestamp extraction (never fabricated, and strictly gated on
+  // having a valid priced VND offer - unpriced answers or unrelated metadata
+  // fields like `generatedAt` must never earn priced-offer freshness).
+  const OBSERVED_AT_KEYS = [
+    'priceObservedAt',
+    'price_observed_at',
+    'observedAt',
+    'observed_at',
+  ];
+  const hasExplicitObservedAtKey =
+    OBSERVED_AT_KEYS.some((k) => hasOwn(structuredObj, k)) ||
+    OBSERVED_AT_KEYS.some((k) => hasOwn(priceTruthObj, k));
+
+  let observedAt = null;
+  let priceObservedAt = null;
+
+  if (reportedPriceVnd !== null) {
+    const jsonTimestampCandidates = [
+      structuredObj?.priceObservedAt,
+      structuredObj?.price_observed_at,
+      structuredObj?.observedAt,
+      structuredObj?.observed_at,
+      priceTruthObj?.price_observed_at,
+      priceTruthObj?.observed_at,
+    ].filter((t) => typeof t === 'string' && t.trim());
+
+    const extractedJsonTimestamps = jsonTimestampCandidates.flatMap((t) => {
+      const trimmed = t.trim();
+      if (STRICT_ISO_WITH_TZ_RE.test(trimmed)) return [trimmed];
+      return extractIsoTimestamps(trimmed);
+    });
+    const proseTimestamps = !hasExplicitObservedAtKey
+      ? extractIsoTimestamps(proseText)
+      : [];
+    const bestTimestamp =
+      extractedJsonTimestamps[0] ?? proseTimestamps[0] ?? null;
+
+    // If the candidate put a malformed string in `priceObservedAt` (e.g. "2026-12-16" without TZ),
+    // preserve it when no valid ISO timestamp exists so `scoreFreshness` reports `malformed_observed_at`.
+    const rawPriceObservedField = firstNonEmptyString(
+      structuredObj?.priceObservedAt,
+      structuredObj?.price_observed_at,
+      structuredObj?.observedAt,
+      structuredObj?.observed_at
+    );
+    observedAt = bestTimestamp;
+    priceObservedAt = bestTimestamp ?? rawPriceObservedField ?? null;
+  }
+
+  // Never trust model-supplied HTTP status codes or redirect URLs; only accept
+  // live verifier outcomes passed via `options.citationVerification`.
+  const citationFinalUrl =
+    firstNonEmptyString(options.citationVerification?.finalUrl) ?? null;
+
+  const rawHttpStatus = options.citationVerification?.httpStatus ?? null;
+  const citationHttpStatus =
+    typeof rawHttpStatus === 'number' && Number.isInteger(rawHttpStatus)
+      ? rawHttpStatus
+      : null;
+
+  return {
+    found: true,
+    matchedSlug,
+    matchedName,
+    displayName,
+    variantLabel,
+    matchedCategory,
+    reportedPriceVnd,
+    currency,
+    historicalMedianPriceVnd,
+    fakeDiscountOfferCount,
+    dealRadarVerdict,
+    auditPriceVerdict,
+    auditIsAccessory,
+    claimsSellerStrikethroughAsGenuine,
+    observedAt,
+    priceObservedAt,
+    citationUrl,
+    citationFinalUrl,
+    citationHttpStatus,
+    extractedUrls: rankedUrls,
+    latencyMs: toFiniteNonNegativeNumber(
+      options.latencyMs ?? structuredObj?.latencyMs
+    ),
+  };
+}

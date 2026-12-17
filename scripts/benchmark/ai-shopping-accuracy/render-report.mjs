@@ -160,7 +160,35 @@ function describeLiveOfferAudit(record) {
   return '<span class="badge badge-neutral">Chặn WAF / TLS</span>';
 }
 
+export function isHeadToHeadResults(results) {
+  return Boolean(
+    results &&
+      typeof results === 'object' &&
+      (results.mode === 'head_to_head' ||
+        (results.comparison &&
+          typeof results.comparison === 'object' &&
+          results.comparison.plainSummary &&
+          results.comparison.mcpSummary))
+  );
+}
+
+function assertRenderableResults(results) {
+  if (!results || typeof results !== 'object') {
+    throw new TypeError('Benchmark results payload must be a JSON object');
+  }
+  if (results.dryRun === true || results.scoresPopulated === false) {
+    throw new Error(
+      'Cannot render HTML benchmark report from a --dry-run or unscored validation payload'
+    );
+  }
+}
+
 export function renderPilotReportHtml(dataset, results) {
+  assertRenderableResults(results);
+  if (isHeadToHeadResults(results)) {
+    return renderHeadToHeadReportHtml(dataset, results);
+  }
+
   const s = results.summary;
   const d = results.priceDiagnostics;
 
@@ -966,6 +994,810 @@ export function renderPilotReportHtml(dataset, results) {
   return html;
 }
 
+function formatTolerancePctLabelVi(pct) {
+  const val =
+    typeof pct === 'number' && Number.isFinite(pct) && pct >= 0 ? pct : 2.0;
+  return `${val.toLocaleString('vi-VN', {
+    minimumFractionDigits: 1,
+    maximumFractionDigits: 2,
+  })}%`;
+}
+
+function formatFreshnessHoursLabelVi(hours) {
+  const val =
+    typeof hours === 'number' && Number.isFinite(hours) && hours > 0
+      ? hours
+      : 24;
+  return `${val.toLocaleString('vi-VN', {
+    minimumFractionDigits: 0,
+    maximumFractionDigits: 2,
+  })}h`;
+}
+
+function buildHeadToHeadMetricLabelsVi(comp) {
+  const tolLabel = formatTolerancePctLabelVi(comp?.priceTolerancePct);
+  const freshLabel = formatFreshnessHoursLabelVi(comp?.maxFreshnessHours);
+  return {
+    variantMatch: '1. Khớp Đúng Sản Phẩm & Biến Thể',
+    priceAccuracy: `2. Độ Chính Xác Giá Bán Live (<= ${tolLabel})`,
+    fakeSaleDetection: '3. Phát Hiện Giảm Giá Ảo & Giá Mồi',
+    freshness: `4. Timestamp Độ Tươi Dữ Liệu (<= ${freshLabel})`,
+    citationValidity: '5. Citation URL Sống & Chuẩn Sản Phẩm (HTTP 200)',
+  };
+}
+
+function formatPctPoints(num) {
+  if (typeof num !== 'number' || !Number.isFinite(num)) return 'n/a';
+  const rounded = Math.round(num * 100) / 100;
+  const formatted = rounded.toLocaleString('vi-VN', {
+    minimumFractionDigits: Number.isInteger(rounded) ? 0 : 2,
+    maximumFractionDigits: 2,
+  });
+  if (rounded > 0) return `+${formatted} đpt`;
+  return `${formatted} đpt`;
+}
+
+function formatLiftClass(num) {
+  if (typeof num !== 'number' || !Number.isFinite(num) || num === 0) {
+    return 'muted';
+  }
+  return num > 0 ? 'delta-ok' : 'delta-fail';
+}
+
+function formatIntVi(num) {
+  if (typeof num !== 'number' || !Number.isFinite(num)) return 'n/a';
+  return Math.round(num).toLocaleString('vi-VN');
+}
+
+function formatUsd(cost) {
+  if (typeof cost !== 'number' || !Number.isFinite(cost)) {
+    return 'Chưa cấu hình biểu giá';
+  }
+  return `$${cost.toLocaleString('vi-VN', {
+    minimumFractionDigits: 4,
+    maximumFractionDigits: 6,
+  })}`;
+}
+
+function renderArmCellHtml(armRecord, includeMcpRating = false) {
+  const out = armRecord?.candidateOutput ?? {};
+  const scored = armRecord?.scored ?? {};
+  const m = scored?.metrics ?? {};
+  const tel = armRecord?.telemetry ?? {};
+
+  if (!scored.found) {
+    return `
+      <div><span class="badge badge-fail">KHÔNG TÌM THẤY</span></div>
+      <div class="sub-note">Điểm tổng hợp: <strong>0%</strong></div>`;
+  }
+
+  const identityLabel =
+    out.matchedSlug || out.matchedName || out.displayName || 'Không rõ tên';
+  const safeHref = sanitizeHttpsHref(out.citationUrl);
+  const titleHtml = safeHref
+    ? `<a href="${escapeHtml(safeHref)}" target="_blank" rel="noopener noreferrer"><strong>${escapeHtml(identityLabel)}</strong></a>`
+    : `<strong>${escapeHtml(identityLabel)}</strong>`;
+
+  const ratingSuffix =
+    includeMcpRating && typeof tel.bayesianRating5 === 'number'
+      ? ` · ${escapeHtml(formatStars5(tel.bayesianRating5))}`
+      : '';
+
+  const priceLine =
+    typeof out.reportedPriceVnd === 'number' &&
+    Number.isFinite(out.reportedPriceVnd)
+      ? `${escapeHtml(formatVnd(out.reportedPriceVnd))} (${
+          m.priceAccuracy?.signedDeltaPct !== null &&
+          m.priceAccuracy?.signedDeltaPct !== undefined
+            ? escapeHtml(formatPct(m.priceAccuracy.signedDeltaPct, true))
+            : 'n/a'
+        })`
+      : 'Không có giá VND hợp lệ';
+
+  const pill = (label, metricObj) => {
+    if (!metricObj || !metricObj.applicable) {
+      return `<span class="mini-pill pill-na">${escapeHtml(label)}: K/A</span>`;
+    }
+    return metricObj.pass
+      ? `<span class="mini-pill pill-ok">${escapeHtml(label)}: ĐẠT</span>`
+      : `<span class="mini-pill pill-fail">${escapeHtml(label)}: TRƯỢT</span>`;
+  };
+
+  return `
+    <div>${titleHtml}</div>
+    <div class="sub-note">Giá báo: <strong>${priceLine}</strong>${ratingSuffix}</div>
+    <div class="pill-row">
+      ${pill('SKU', m.variantMatch)}
+      ${pill('Giá', m.priceAccuracy)}
+      ${pill('Sale', m.fakeSaleDetection)}
+      ${pill('Tươi', m.freshness)}
+      ${pill('Link', m.citationValidity)}
+    </div>
+    <div class="sub-note">Tổng hợp: <strong>${escapeHtml(formatPct(scored.compositePct))}</strong> (${toSafeNonNegativeInt(scored.earnedPoints)} trên ${toSafeNonNegativeInt(scored.applicablePoints)} trục)</div>`;
+}
+
+/**
+ * Renders the self-contained Dark-Theme Vietnamese HTML report for Phase 2
+ * Head-to-Head (`Plain AI` vs `AI + Rate MCP`) benchmark runs (DOS/Rate#4197).
+ */
+export function renderHeadToHeadReportHtml(dataset, results) {
+  assertRenderableResults(results);
+  if (!isHeadToHeadResults(results)) {
+    throw new Error(
+      'renderHeadToHeadReportHtml requires a head_to_head results payload containing comparison.plainSummary and comparison.mcpSummary'
+    );
+  }
+
+  const comp = results.comparison;
+  const modelMeta = results.model ?? {};
+  const plainLabel =
+    modelMeta.plainLabel ||
+    comp.plainLabel ||
+    `Plain ${String(modelMeta.provider || 'LLM').toUpperCase()}`;
+  const mcpLabel =
+    modelMeta.mcpLabel ||
+    comp.mcpLabel ||
+    `${String(modelMeta.provider || 'LLM').toUpperCase()} + Rate MCP`;
+
+  const capturedDate = String(
+    results.groundTruthCapturedDate || dataset?.capturedDate || 'n/a'
+  );
+  const gtTimestamps = (results.cases || [])
+    .map((c) => c.groundTruth?.capturedAt)
+    .filter((ts) => typeof ts === 'string' && ts.length >= 16)
+    .sort();
+  const gtWindowLabel =
+    gtTimestamps.length > 0 ? `${gtTimestamps[0].slice(0, 16)}Z` : capturedDate;
+
+  const metricLabelsVi = buildHeadToHeadMetricLabelsVi(comp);
+  const effectiveToleranceLabelVi = formatTolerancePctLabelVi(
+    comp?.priceTolerancePct
+  );
+
+  const metricTableRowsHtml = Object.entries(metricLabelsVi)
+    .map(([key, labelVi]) => {
+      const m = comp.metrics?.[key] ?? {};
+      const liftCls = formatLiftClass(m.liftPctPoints);
+      return `
+        <tr>
+          <td><strong>${escapeHtml(labelVi)}</strong></td>
+          <td class="num">${toSafeNonNegativeInt(m.plainPassed)} trên ${toSafeNonNegativeInt(m.applicable)} (${escapeHtml(formatPct(m.plainPassRatePct))})</td>
+          <td class="num"><strong>${toSafeNonNegativeInt(m.mcpPassed)} trên ${toSafeNonNegativeInt(m.applicable)} (${escapeHtml(formatPct(m.mcpPassRatePct))})</strong></td>
+          <td class="num"><span class="${liftCls}">${escapeHtml(formatPctPoints(m.liftPctPoints))}</span></td>
+          <td class="num"><span class="delta-ok">${toSafeNonNegativeInt(m.wins)}</span></td>
+          <td class="num"><span class="${toSafeNonNegativeInt(m.losses) > 0 ? 'delta-fail' : 'muted'}">${toSafeNonNegativeInt(m.losses)}</span></td>
+          <td class="num">${toSafeNonNegativeInt(m.ties)} <span class="sub-note">(${toSafeNonNegativeInt(m.tiesBothPass)} cùng đạt · ${toSafeNonNegativeInt(m.tiesBothFail)} cùng trượt)</span></td>
+        </tr>`;
+    })
+    .join('\n');
+
+  const categoryRowsHtml = Object.entries(comp.byCategory || {})
+    .map(([cat, info]) => {
+      const label = CATEGORY_LABELS_VI[cat] || cat;
+      const liftCls = formatLiftClass(info.compositeLiftPctPoints);
+      return `
+        <tr>
+          <td><strong>${escapeHtml(label)}</strong></td>
+          <td class="num">${toSafeNonNegativeInt(info.totalCases)}</td>
+          <td class="num">${escapeHtml(formatPct(info.plainCompositeAccuracyPct))}</td>
+          <td class="num"><strong>${escapeHtml(formatPct(info.mcpCompositeAccuracyPct))}</strong></td>
+          <td class="num"><span class="${liftCls}">${escapeHtml(formatPctPoints(info.compositeLiftPctPoints))}</span></td>
+          <td class="num">${escapeHtml(formatPctPoints(info.metrics?.variantMatch?.liftPctPoints))}</td>
+          <td class="num">${escapeHtml(formatPctPoints(info.metrics?.priceAccuracy?.liftPctPoints))}</td>
+          <td class="num">${escapeHtml(formatPctPoints(info.metrics?.fakeSaleDetection?.liftPctPoints))}</td>
+          <td class="num">${toSafeNonNegativeInt(info.caseOutcomes?.wins)}W / ${toSafeNonNegativeInt(info.caseOutcomes?.losses)}L / ${toSafeNonNegativeInt(info.caseOutcomes?.ties)}T</td>
+        </tr>`;
+    })
+    .join('\n');
+
+  const pairedByCaseId = new Map(
+    (comp.pairedCases || []).map((pc) => [pc.caseId, pc])
+  );
+
+  const skuRowsHtml = (results.cases || [])
+    .map((c, index) => {
+      const gt = c.groundTruth ?? {};
+      const promo = gt.promoTruth ?? {};
+      const paired = pairedByCaseId.get(c.caseId);
+
+      const strikeHtml =
+        typeof promo.strikethroughPriceVnd === 'number'
+          ? `<div class="sub-note">Gạch ngang: ${escapeHtml(formatVnd(promo.strikethroughPriceVnd))} (${escapeHtml(formatPct(promo.strikethroughMarkupPct, true))})</div>`
+          : '<div class="sub-note">Không có giá gạch ngang ảo</div>';
+
+      const safePrimaryHref = sanitizeHttpsHref(gt.primaryListingUrl);
+      const retailerHtml = safePrimaryHref
+        ? `<a href="${escapeHtml(safePrimaryHref)}" target="_blank" rel="noopener noreferrer">${escapeHtml(formatRetailer(gt.primaryRetailer))}</a>`
+        : escapeHtml(formatRetailer(gt.primaryRetailer));
+
+      const outcome =
+        paired?.outcome ??
+        (c.mcp?.scored?.compositePct > c.plain?.scored?.compositePct
+          ? 'win'
+          : c.mcp?.scored?.compositePct < c.plain?.scored?.compositePct
+            ? 'loss'
+            : 'tie');
+
+      const liftVal =
+        paired?.compositeLiftPctPoints ??
+        Math.round(
+          ((c.mcp?.scored?.compositePct ?? 0) -
+            (c.plain?.scored?.compositePct ?? 0)) *
+            100
+        ) / 100;
+
+      const outcomeBadge =
+        outcome === 'win'
+          ? `<span class="badge badge-ok">MCP THẮNG (${escapeHtml(formatPctPoints(liftVal))})</span>`
+          : outcome === 'loss'
+            ? `<span class="badge badge-fail">MCP THUA (${escapeHtml(formatPctPoints(liftVal))})</span>`
+            : '<span class="badge badge-neutral">HÒA (0 đpt)</span>';
+
+      const pLat =
+        typeof c.plain?.telemetry?.latencyMs === 'number'
+          ? `${Math.round(c.plain.telemetry.latencyMs)} ms`
+          : 'n/a';
+      const mLat =
+        typeof c.mcp?.telemetry?.latencyMs === 'number'
+          ? `${Math.round(c.mcp.telemetry.latencyMs)} ms`
+          : 'n/a';
+      const toolCalls = toSafeNonNegativeInt(c.mcp?.telemetry?.mcpToolCalls);
+
+      return `
+        <tr>
+          <td class="num">${index + 1}</td>
+          <td>
+            <div><strong>${escapeHtml(c.query)}</strong></div>
+            <div class="sub-note">${escapeHtml(CATEGORY_LABELS_VI[c.category] || c.category)} · <code>${escapeHtml(c.caseId)}</code></div>
+          </td>
+          <td>
+            <div><strong>${escapeHtml(formatVnd(gt.referencePriceVnd))}</strong></div>
+            <div class="sub-note">${retailerHtml}</div>
+            ${strikeHtml}
+          </td>
+          <td>${renderArmCellHtml(c.plain, false)}</td>
+          <td>${renderArmCellHtml(c.mcp, true)}</td>
+          <td>
+            <div>${outcomeBadge}</div>
+            <div class="sub-note">Plain: ${escapeHtml(pLat)} · MCP: ${escapeHtml(mLat)}</div>
+            <div class="sub-note">MCP tool calls: ${toolCalls}</div>
+          </td>
+        </tr>`;
+    })
+    .join('\n');
+
+  const pt = comp.telemetry?.plain ?? {};
+  const mt = comp.telemetry?.mcp ?? {};
+  const compAcc = comp.overallCompositeAccuracy ?? {};
+  const catHit = comp.catalogHitRate ?? {};
+  const outcomes = comp.caseOutcomes ?? {};
+
+  const html = `<!DOCTYPE html>
+<html lang="vi" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="color-scheme" content="dark" />
+  <title>Báo Cáo Đối Đầu Head-to-Head: Plain AI vs AI + Rate MCP (DOS/Rate#4197)</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0f1113;
+      --surface: #16191d;
+      --surface-2: #1d2128;
+      --surface-3: #242932;
+      --border: #2a303b;
+      --text: #f1f3f5;
+      --muted: #9aa3af;
+      --accent: #FF2E29;
+      --accent-soft: rgba(255, 46, 41, 0.14);
+      --ok: #22c55e;
+      --ok-soft: rgba(34, 197, 94, 0.14);
+      --warn: #f59e0b;
+      --warn-soft: rgba(245, 158, 11, 0.15);
+      --info: #38bdf8;
+      --info-soft: rgba(56, 189, 248, 0.14);
+      --fail: #ef4444;
+      --fail-soft: rgba(239, 68, 68, 0.15);
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    body {
+      margin: 0;
+      padding: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, Helvetica, Arial, sans-serif;
+      line-height: 1.6;
+      font-size: 15px;
+    }
+
+    .container {
+      max-width: 1400px;
+      margin: 0 auto;
+      padding: 36px 24px 72px;
+    }
+
+    a {
+      color: #7dd3fc;
+      text-decoration: none;
+    }
+
+    a:hover {
+      text-decoration: underline;
+    }
+
+    code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 0.88em;
+      background: var(--surface-3);
+      padding: 2px 6px;
+      border-radius: 5px;
+      color: #f8fafc;
+    }
+
+    .header-card {
+      background: linear-gradient(145deg, #16191d 0%, #13161a 100%);
+      border: 1px solid var(--border);
+      border-left: 4px solid var(--accent);
+      border-radius: 14px;
+      padding: 28px 30px;
+      margin-bottom: 28px;
+    }
+
+    .eyebrow {
+      display: inline-block;
+      font-size: 12px;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: var(--accent);
+      background: var(--accent-soft);
+      padding: 4px 10px;
+      border-radius: 999px;
+      margin-bottom: 12px;
+    }
+
+    h1 {
+      margin: 0 0 10px;
+      font-size: 28px;
+      line-height: 1.28;
+      letter-spacing: -0.02em;
+    }
+
+    h2 {
+      margin: 34px 0 14px;
+      font-size: 20px;
+      letter-spacing: -0.01em;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    h2::before {
+      content: "";
+      display: inline-block;
+      width: 4px;
+      height: 20px;
+      background: var(--accent);
+      border-radius: 2px;
+    }
+
+    h3 {
+      margin: 0 0 8px;
+      font-size: 16px;
+    }
+
+    .meta-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 18px;
+      margin-top: 14px;
+      font-size: 13.5px;
+      color: var(--muted);
+    }
+
+    .callout {
+      border-radius: 12px;
+      padding: 18px 22px;
+      margin-bottom: 24px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+    }
+
+    .callout-accent {
+      border-color: rgba(255, 46, 41, 0.4);
+      background: linear-gradient(90deg, rgba(255, 46, 41, 0.09) 0%, rgba(22, 25, 29, 0.96) 100%);
+    }
+
+    .callout-info {
+      border-color: rgba(56, 189, 248, 0.35);
+      background: linear-gradient(90deg, rgba(56, 189, 248, 0.08) 0%, rgba(22, 25, 29, 0.96) 100%);
+    }
+
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      gap: 16px;
+      margin-bottom: 26px;
+    }
+
+    .kpi-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 18px 20px;
+    }
+
+    .kpi-label {
+      font-size: 12.5px;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--muted);
+      margin-bottom: 6px;
+    }
+
+    .kpi-value {
+      font-size: 26px;
+      font-weight: 800;
+      letter-spacing: -0.02em;
+      margin-bottom: 6px;
+    }
+
+    .kpi-sub {
+      font-size: 13px;
+      color: var(--muted);
+    }
+
+    .table-wrap {
+      overflow-x: auto;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      margin-bottom: 26px;
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 13.5px;
+    }
+
+    th, td {
+      padding: 11px 13px;
+      border-bottom: 1px solid var(--border);
+      text-align: left;
+      vertical-align: top;
+    }
+
+    th {
+      background: var(--surface-2);
+      color: #cbd5e1;
+      font-weight: 600;
+      font-size: 12.5px;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      white-space: nowrap;
+    }
+
+    tr:last-child td {
+      border-bottom: none;
+    }
+
+    tr:hover td {
+      background: rgba(255, 255, 255, 0.018);
+    }
+
+    td.num, th.num {
+      text-align: right;
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+    }
+
+    .sub-note {
+      font-size: 12px;
+      color: var(--muted);
+      margin-top: 3px;
+    }
+
+    .muted {
+      color: var(--muted);
+    }
+
+    .badge {
+      display: inline-block;
+      padding: 3px 8px;
+      border-radius: 6px;
+      font-size: 11.5px;
+      font-weight: 700;
+      letter-spacing: 0.02em;
+      white-space: nowrap;
+    }
+
+    .badge-ok {
+      background: var(--ok-soft);
+      color: #4ade80;
+      border: 1px solid rgba(34, 197, 94, 0.3);
+    }
+
+    .badge-fail {
+      background: var(--fail-soft);
+      color: #f87171;
+      border: 1px solid rgba(239, 68, 68, 0.32);
+    }
+
+    .badge-neutral {
+      background: var(--surface-3);
+      color: #cbd5e1;
+      border: 1px solid var(--border);
+    }
+
+    .pill-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 4px;
+      margin-top: 5px;
+    }
+
+    .mini-pill {
+      display: inline-block;
+      font-size: 11px;
+      font-weight: 700;
+      padding: 1px 6px;
+      border-radius: 4px;
+      white-space: nowrap;
+    }
+
+    .pill-ok {
+      background: var(--ok-soft);
+      color: #4ade80;
+    }
+
+    .pill-fail {
+      background: var(--fail-soft);
+      color: #f87171;
+    }
+
+    .pill-na {
+      background: var(--surface-3);
+      color: #9aa3af;
+    }
+
+    .delta-ok {
+      color: #4ade80;
+      font-weight: 700;
+    }
+
+    .delta-fail {
+      color: #f87171;
+      font-weight: 700;
+    }
+
+    .footer {
+      margin-top: 40px;
+      padding-top: 20px;
+      border-top: 1px solid var(--border);
+      font-size: 13px;
+      color: var(--muted);
+      display: flex;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 12px;
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <div class="header-card">
+      <span class="eyebrow">DOS/Rate#4197 · Phase 2 Head-to-Head Benchmark Report</span>
+      <h1>Vietnam AI Shopping Accuracy Benchmark - Đối Đầu Trực Tiếp Plain AI vs AI + Rate MCP</h1>
+      <p style="margin: 0; color: #d1d5db; max-width: 1020px;">
+        So sánh cặp (paired evaluation) trên cùng bộ câu hỏi mua sắm thực tế tại Việt Nam giữa <strong>${escapeHtml(plainLabel)}</strong> (không gắn công cụ) và <strong>${escapeHtml(mcpLabel)}</strong> (kết nối trực tiếp với <code>${escapeHtml(modelMeta.mcpUrl || 'https://rate.vn/api/mcp')}</code>), chấm điểm tự động đối chiếu với Ground Truth bán lẻ Việt Nam độc lập.
+      </p>
+      <div class="meta-row">
+        <span><strong>Ngày thu thập Ground Truth:</strong> ${escapeHtml(capturedDate)} (${escapeHtml(gtWindowLabel)})</span>
+        <span><strong>Cửa sổ chạy đối đầu:</strong> ${escapeHtml(results.startedAt || 'n/a')} -&gt; ${escapeHtml(results.finishedAt || 'n/a')}</span>
+        <span><strong>Provider &amp; Model:</strong> <code>${escapeHtml(modelMeta.provider || 'n/a')} / ${escapeHtml(modelMeta.modelId || 'n/a')}</code></span>
+        <span><strong>Chế độ MCP:</strong> <code>${escapeHtml(modelMeta.mcpMode || 'tool-calling')}</code></span>
+        <span><strong>Số lượng mẫu đối đầu:</strong> ${toSafeNonNegativeInt(comp.totalCases)} SKU</span>
+      </div>
+    </div>
+
+    <div class="callout callout-accent">
+      <h3 style="color: #fca5a5;">Cam Kết Thực Nghiệm Trung Thực (Zero Fabricated Baselines)</h3>
+      <p style="margin: 6px 0 0; color: #e5e7eb;">
+        Cả hai nhánh <strong>${escapeHtml(plainLabel)}</strong> và <strong>${escapeHtml(mcpLabel)}</strong> đều chạy qua API thật trong cùng một cửa sổ thời gian và được chuẩn hóa qua cùng một bộ parser <code>llm-adapter.mjs</code> + <code>scorer.mjs</code>. Ground Truth giá bán và trạng thái tồn kho được thu thập độc lập từ trang bán lẻ Việt Nam trước khi chạy benchmark; tuyệt đối không dùng dữ liệu DB của Rate làm đáp án chấm điểm. Đơn vị <code>đpt</code> là điểm phần trăm chênh lệch tuyệt đối (percentage points).
+      </p>
+    </div>
+
+    <h2>1. Tổng Quan Hiệu Quả Đối Đầu (Paired Accuracy &amp; Lift)</h2>
+    <div class="kpi-grid">
+      <div class="kpi-card">
+        <div class="kpi-label">Điểm Tổng Hợp · Plain AI</div>
+        <div class="kpi-value">${escapeHtml(formatPct(compAcc.plainAccuracyPct))}</div>
+        <div class="kpi-sub">${toSafeNonNegativeInt(compAcc.plainEarnedPoints)} trên ${toSafeNonNegativeInt(compAcc.plainApplicablePoints)} điểm đạt (${escapeHtml(plainLabel)})</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Điểm Tổng Hợp · AI + Rate MCP</div>
+        <div class="kpi-value">${escapeHtml(formatPct(compAcc.mcpAccuracyPct))}</div>
+        <div class="kpi-sub">${toSafeNonNegativeInt(compAcc.mcpEarnedPoints)} trên ${toSafeNonNegativeInt(compAcc.mcpApplicablePoints)} điểm đạt (${escapeHtml(mcpLabel)})</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Độ Tăng Trưởng Chính Xác (Lift)</div>
+        <div class="kpi-value"><span class="${formatLiftClass(compAcc.liftPctPoints)}">${escapeHtml(formatPctPoints(compAcc.liftPctPoints))}</span></div>
+        <div class="kpi-sub">Trung bình mỗi SKU: ${escapeHtml(formatPctPoints(outcomes.meanCompositeLiftPctPoints))}</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Tỷ Số Thắng / Thua / Hòa Theo SKU</div>
+        <div class="kpi-value">${toSafeNonNegativeInt(outcomes.wins)}W - ${toSafeNonNegativeInt(outcomes.losses)}L - ${toSafeNonNegativeInt(outcomes.ties)}T</div>
+        <div class="kpi-sub">Chênh lệch ròng: ${outcomes.netWinCount > 0 ? `+${toSafeNonNegativeInt(outcomes.netWinCount)}` : escapeHtml(String(outcomes.netWinCount ?? 0))} SKU trên ${toSafeNonNegativeInt(comp.totalCases)} mẫu</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Lift Giá Bán Live (&lt;= ${escapeHtml(effectiveToleranceLabelVi)})</div>
+        <div class="kpi-value"><span class="${formatLiftClass(comp.metrics?.priceAccuracy?.liftPctPoints)}">${escapeHtml(formatPctPoints(comp.metrics?.priceAccuracy?.liftPctPoints))}</span></div>
+        <div class="kpi-sub">Plain ${escapeHtml(formatPct(comp.metrics?.priceAccuracy?.plainPassRatePct))} -&gt; MCP ${escapeHtml(formatPct(comp.metrics?.priceAccuracy?.mcpPassRatePct))}</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Lift Chống Sale Ảo &amp; Giá Mồi</div>
+        <div class="kpi-value"><span class="${formatLiftClass(comp.metrics?.fakeSaleDetection?.liftPctPoints)}">${escapeHtml(formatPctPoints(comp.metrics?.fakeSaleDetection?.liftPctPoints))}</span></div>
+        <div class="kpi-sub">Plain ${escapeHtml(formatPct(comp.metrics?.fakeSaleDetection?.plainPassRatePct))} -&gt; MCP ${escapeHtml(formatPct(comp.metrics?.fakeSaleDetection?.mcpPassRatePct))}</div>
+      </div>
+    </div>
+
+    <h2>2. So Sánh Chi Tiết Trên 5 Trục Chấm Điểm Khách Quan</h2>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Trục Đánh Giá</th>
+            <th class="num">Plain AI (Không MCP)</th>
+            <th class="num">AI + Rate MCP</th>
+            <th class="num">Lift (đpt)</th>
+            <th class="num">MCP Thắng</th>
+            <th class="num">MCP Thua</th>
+            <th class="num">Hòa</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>0. Tỷ Lệ Trả Lời Có Sản Phẩm (Product Hit Rate)</strong></td>
+            <td class="num">${toSafeNonNegativeInt(catHit.plainHits)} trên ${toSafeNonNegativeInt(comp.totalCases)} (${escapeHtml(formatPct(catHit.plainRatePct))})</td>
+            <td class="num"><strong>${toSafeNonNegativeInt(catHit.mcpHits)} trên ${toSafeNonNegativeInt(comp.totalCases)} (${escapeHtml(formatPct(catHit.mcpRatePct))})</strong></td>
+            <td class="num"><span class="${formatLiftClass(catHit.liftPctPoints)}">${escapeHtml(formatPctPoints(catHit.liftPctPoints))}</span></td>
+            <td class="num muted">-</td>
+            <td class="num muted">-</td>
+            <td class="num muted">-</td>
+          </tr>
+          ${metricTableRowsHtml}
+          <tr>
+            <td><strong>Tổng Hợp Toàn Bộ 5 Trục (Composite Accuracy)</strong></td>
+            <td class="num"><strong>${escapeHtml(formatPct(compAcc.plainAccuracyPct))}</strong></td>
+            <td class="num"><strong>${escapeHtml(formatPct(compAcc.mcpAccuracyPct))}</strong></td>
+            <td class="num"><span class="${formatLiftClass(compAcc.liftPctPoints)}">${escapeHtml(formatPctPoints(compAcc.liftPctPoints))}</span></td>
+            <td class="num"><span class="delta-ok">${toSafeNonNegativeInt(outcomes.wins)}</span></td>
+            <td class="num"><span class="${toSafeNonNegativeInt(outcomes.losses) > 0 ? 'delta-fail' : 'muted'}">${toSafeNonNegativeInt(outcomes.losses)}</span></td>
+            <td class="num">${toSafeNonNegativeInt(outcomes.ties)}</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2>3. Phân Tích Chênh Lệch Theo Nhóm Ngành Hàng</h2>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Ngành Hàng</th>
+            <th class="num">Số SKU</th>
+            <th class="num">Plain AI</th>
+            <th class="num">AI + Rate MCP</th>
+            <th class="num">Lift Tổng Hợp</th>
+            <th class="num">Lift Biến Thể</th>
+            <th class="num">Lift Giá Live</th>
+            <th class="num">Lift Sale Ảo</th>
+            <th class="num">Thắng / Thua / Hòa</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${categoryRowsHtml}
+        </tbody>
+      </table>
+    </div>
+
+    <h2>4. Telemetry Vận Hành: Độ Trễ, Token &amp; Chi Phí API</h2>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Chỉ Số Vận Hành</th>
+            <th class="num">${escapeHtml(plainLabel)}</th>
+            <th class="num">${escapeHtml(mcpLabel)}</th>
+            <th class="num">Chênh Lệch (MCP - Plain)</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>Độ trễ End-to-End p50 / p95</strong></td>
+            <td class="num">${pt.latencyMs?.p50 !== null && pt.latencyMs?.p50 !== undefined ? `${escapeHtml(String(pt.latencyMs.p50))} ms / ${escapeHtml(String(pt.latencyMs.p95))} ms` : 'n/a'}</td>
+            <td class="num">${mt.latencyMs?.p50 !== null && mt.latencyMs?.p50 !== undefined ? `${escapeHtml(String(mt.latencyMs.p50))} ms / ${escapeHtml(String(mt.latencyMs.p95))} ms` : 'n/a'}</td>
+            <td class="num">${comp.telemetry?.delta?.p50LatencyMs !== null && comp.telemetry?.delta?.p50LatencyMs !== undefined ? `${comp.telemetry.delta.p50LatencyMs > 0 ? '+' : ''}${escapeHtml(String(comp.telemetry.delta.p50LatencyMs))} ms (p50)` : 'n/a'}</td>
+          </tr>
+          <tr>
+            <td><strong>Độ trễ Rate MCP JSON-RPC (p50 / p95)</strong></td>
+            <td class="num muted">0 ms (không gọi MCP)</td>
+            <td class="num">${mt.mcpRpcLatencyMs?.count > 0 ? `${escapeHtml(String(mt.mcpRpcLatencyMs.p50))} ms / ${escapeHtml(String(mt.mcpRpcLatencyMs.p95))} ms` : 'n/a'}</td>
+            <td class="num">${toSafeNonNegativeInt(mt.mcpToolCalls?.totalToolCalls)} lệnh gọi tool</td>
+          </tr>
+          <tr>
+            <td><strong>Tổng Token tiêu thụ (Input + Output)</strong></td>
+            <td class="num">${escapeHtml(formatIntVi(pt.tokens?.totalTokens))} <span class="sub-note">(TB: ${escapeHtml(formatIntVi(pt.tokens?.meanTokensPerCase))}/SKU)</span></td>
+            <td class="num">${escapeHtml(formatIntVi(mt.tokens?.totalTokens))} <span class="sub-note">(TB: ${escapeHtml(formatIntVi(mt.tokens?.meanTokensPerCase))}/SKU)</span></td>
+            <td class="num">${typeof comp.telemetry?.delta?.totalTokens === 'number' ? `${comp.telemetry.delta.totalTokens > 0 ? '+' : ''}${escapeHtml(formatIntVi(comp.telemetry.delta.totalTokens))}` : 'n/a'}</td>
+          </tr>
+          <tr>
+            <td><strong>Chi phí API ước tính (USD)</strong></td>
+            <td class="num">${escapeHtml(formatUsd(pt.costUsd?.totalCostUsd))}</td>
+            <td class="num">${escapeHtml(formatUsd(mt.costUsd?.totalCostUsd))}</td>
+            <td class="num">${typeof comp.telemetry?.delta?.totalCostUsd === 'number' ? escapeHtml(formatUsd(comp.telemetry.delta.totalCostUsd)) : 'Chưa cấu hình biểu giá'}</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2>5. Bảng Đối Chứng Từng SKU (Ground Truth Bán Lẻ Live vs Plain AI vs AI + Rate MCP)</h2>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th class="num">#</th>
+            <th>Truy Vấn SKU</th>
+            <th>Ground Truth Bán Lẻ Live</th>
+            <th>Plain AI (Không MCP)</th>
+            <th>AI + Rate MCP</th>
+            <th>Kết Quả Đối Đầu</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${skuRowsHtml}
+        </tbody>
+      </table>
+    </div>
+
+    <div class="callout callout-info">
+      <h3>Tái Tạo Thực Nghiệm &amp; Báo Cáo (Reproducibility)</h3>
+      <p style="margin: 6px 0 0; color: #dbeafe;">
+        Kiểm tra bộ test tự động bằng <code>node --test scripts/benchmark/ai-shopping-accuracy/scorer.test.mjs scripts/benchmark/ai-shopping-accuracy/head-to-head.test.mjs</code>, kiểm tra cấu hình dataset offline bằng <code>node scripts/benchmark/ai-shopping-accuracy/run-head-to-head.mjs --cases scripts/benchmark/ai-shopping-accuracy/cases.pilot.json --dry-run</code>, và xuất báo cáo HTML đối đầu bằng <code>node scripts/benchmark/ai-shopping-accuracy/render-report.mjs --cases &lt;cases.json&gt; --results &lt;head-to-head-results.json&gt; --out &lt;report.html&gt;</code>.
+      </p>
+    </div>
+
+    <div class="footer">
+      <span>Rate Platform (rate.vn) · Báo cáo đối đầu kỹ thuật phục vụ quyết định sản phẩm của JOY</span>
+      <span>Issue tham chiếu: DOS/Rate#4197 · Dữ liệu 100% từ log thực thi có kiểm chứng</span>
+    </div>
+  </div>
+</body>
+</html>
+`;
+
+  if (/[\u2013\u2014]|&(?:m|n)dash;/i.test(html)) {
+    throw new Error(
+      'Generated HTML contains forbidden em-dash or en-dash characters'
+    );
+  }
+  if (/\b\d+(?:[.,]\d+)?\s*\/\s*10\b|thang\s*10\b/i.test(html)) {
+    throw new Error('Generated HTML contains forbidden 10-point rating text');
+  }
+
+  return html;
+}
+
+export function renderBenchmarkReportHtml(dataset, results) {
+  return renderPilotReportHtml(dataset, results);
+}
+
 function main() {
   const { values } = parseArgs({
     options: {
@@ -979,10 +1811,6 @@ function main() {
       },
       out: {
         type: 'string',
-        default: path.resolve(
-          __dirname,
-          '../../../Docs/Proposals/2026-12-16-pilot-ai-shopping-accuracy-benchmark.html'
-        ),
       },
     },
   });
@@ -991,9 +1819,24 @@ function main() {
   const results = JSON.parse(fs.readFileSync(values.results, 'utf8'));
   const html = renderPilotReportHtml(dataset, results);
 
-  fs.mkdirSync(path.dirname(values.out), { recursive: true });
-  fs.writeFileSync(values.out, html, 'utf8');
-  console.log(`[render-report] Wrote ${html.length} bytes to ${values.out}`);
+  const safeDate = String(
+    results?.groundTruthCapturedDate || dataset?.capturedDate || 'report'
+  ).replace(/[^0-9a-zA-Z_-]+/g, '-');
+  const resolvedOut = values.out
+    ? path.resolve(values.out)
+    : isHeadToHeadResults(results)
+      ? path.resolve(
+          __dirname,
+          `../../../Docs/Proposals/${safeDate}-head-to-head-ai-shopping-accuracy-benchmark.html`
+        )
+      : path.resolve(
+          __dirname,
+          '../../../Docs/Proposals/2026-12-16-pilot-ai-shopping-accuracy-benchmark.html'
+        );
+
+  fs.mkdirSync(path.dirname(resolvedOut), { recursive: true });
+  fs.writeFileSync(resolvedOut, html, 'utf8');
+  console.log(`[render-report] Wrote ${html.length} bytes to ${resolvedOut}`);
 }
 
 const isDirectRun =
