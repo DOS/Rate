@@ -1746,6 +1746,10 @@ async function main() {
   );
   assert.match(
     assistantMessagesPost.description ?? '',
+    /RATE_ASSISTANT_GUEST_GLOBAL_DAILY_LIMIT/
+  );
+  assert.match(
+    assistantMessagesPost.description ?? '',
     /QUOTA_STORE_UNAVAILABLE/
   );
   assert.match(
@@ -1755,6 +1759,14 @@ async function main() {
   assert.match(
     assistantMessagesPost.responses['429']?.description ?? '',
     /GLOBAL_QUOTA_EXCEEDED/
+  );
+  assert.match(
+    assistantMessagesPost.responses['429']?.description ?? '',
+    /GUEST_GLOBAL_QUOTA_EXCEEDED/
+  );
+  assert.match(
+    assistantMessagesPost.responses['429']?.description ?? '',
+    /guest_global_daily/
   );
   assert.match(
     assistantMessagesPost.responses['503']?.description ?? '',
