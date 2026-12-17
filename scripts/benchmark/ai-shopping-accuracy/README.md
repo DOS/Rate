@@ -57,7 +57,7 @@ node scripts/benchmark/ai-shopping-accuracy/run-head-to-head.mjs \
 
 ### Run a live Phase 2 head-to-head comparison (same-window ground truth)
 
-> **Important:** Live retailer prices and stock states drift daily. Both `run-rate-mcp-probe.mjs` and `run-head-to-head.mjs` enforce `--max-ground-truth-age-hours 48` by default and write to timestamped output files so reruns never overwrite committed snapshots (`cases.pilot.json`, `pilot-results.2026-12-16.json`). Supply API keys exclusively through environment variables (`OPENAI_API_KEY`, `GEMINI_API_KEY`, or `ANTHROPIC_API_KEY`, or a custom variable name via `--api-key-env`).
+> **Important:** Live retailer prices and stock states drift daily. Both `run-rate-mcp-probe.mjs` and `run-head-to-head.mjs` enforce `--max-ground-truth-age-hours 48` by default and write to timestamped output files so reruns never overwrite committed snapshots (`cases.pilot.json`, `pilot-results.2026-12-16.json`). Supply API keys exclusively through environment variables (`OPENAI_API_KEY`, `GEMINI_API_KEY`, or `ANTHROPIC_API_KEY`, or a custom variable name via `--provider-env`).
 
 ```bash
 # OpenAI (or OpenAI-compatible endpoint via --api-base-url, with --mcp-mode tool-calling or prefetch)
