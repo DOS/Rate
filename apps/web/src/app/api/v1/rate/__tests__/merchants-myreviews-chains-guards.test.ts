@@ -630,6 +630,59 @@ async function runTests() {
       };
       assert.equal(largeBody.ok, true);
       assert.equal(largeBody.data.listings.length, largeListingCount);
+
+      // Overflow pagination (?offset=&limit=) slices listings cleanly while keeping
+      // full product_count, and safely bounds malformed/hex/negative query params (#4302).
+      const pagedRes = await merchantByIdRoute.GET(
+        new Request(
+          `https://rate.test/api/v1/rate/merchants/${MERCHANT_1_ID}?locale=vi&offset=10&limit=10`
+        ),
+        { params: Promise.resolve({ id: MERCHANT_1_ID }) }
+      );
+      assert.equal(pagedRes.status, 200);
+      const pagedBody = (await pagedRes.json()) as {
+        ok: boolean;
+        data: { product_count: number; listings: Array<{ id: string }> };
+      };
+      assert.equal(pagedBody.ok, true);
+      assert.equal(pagedBody.data.product_count, largeListingCount);
+      assert.equal(pagedBody.data.listings.length, 10);
+      assert.equal(
+        pagedBody.data.listings[0]?.id,
+        `66666666-6666-4666-8666-${String(10).padStart(12, '0')}`
+      );
+      assert.equal(
+        pagedBody.data.listings[9]?.id,
+        `66666666-6666-4666-8666-${String(19).padStart(12, '0')}`
+      );
+
+      const badPageRes = await merchantByIdRoute.GET(
+        new Request(
+          `https://rate.test/api/v1/rate/merchants/${MERCHANT_1_ID}?offset=-0&limit=0x10`
+        ),
+        { params: Promise.resolve({ id: MERCHANT_1_ID }) }
+      );
+      assert.equal(badPageRes.status, 200);
+      const badPageBody = (await badPageRes.json()) as {
+        ok: boolean;
+        data: { listings: unknown[] };
+      };
+      assert.equal(badPageBody.ok, true);
+      assert.equal(badPageBody.data.listings.length, 10);
+
+      const clampedLimitRes = await merchantByIdRoute.GET(
+        new Request(
+          `https://rate.test/api/v1/rate/merchants/${MERCHANT_1_ID}?offset=-5&limit=999`
+        ),
+        { params: Promise.resolve({ id: MERCHANT_1_ID }) }
+      );
+      assert.equal(clampedLimitRes.status, 200);
+      const clampedLimitBody = (await clampedLimitRes.json()) as {
+        ok: boolean;
+        data: { listings: unknown[] };
+      };
+      assert.equal(clampedLimitBody.ok, true);
+      assert.equal(clampedLimitBody.data.listings.length, 100);
     } finally {
       productRows = prevProductRows;
     }

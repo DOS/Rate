@@ -61,21 +61,25 @@ export default function MerchantListingsOverflow({
 }: MerchantListingsOverflowProps) {
   const totalPages = Math.max(1, Math.ceil(totalListings / pageSize));
   const [page, setPage] = useState(1);
-  const [allListings, setAllListings] = useState<
-    readonly ApiListingItem[] | null
-  >(null);
-  const [loading, setLoading] = useState(false);
+  const [pages, setPages] = useState<
+    Readonly<Record<number, readonly ApiListingItem[]>>
+  >({});
+  const [loadingPage, setLoadingPage] = useState<number | null>(null);
 
   if (totalPages <= 1) return null;
 
   async function goToPage(nextPage: number) {
     const clamped = Math.max(1, Math.min(totalPages, nextPage));
     setPage(clamped);
-    if (clamped === 1 || allListings !== null || loading) return;
-    setLoading(true);
+    if (clamped === 1 || Object.hasOwn(pages, clamped)) {
+      setLoadingPage(null);
+      return;
+    }
+    const start = (clamped - 1) * pageSize;
+    setLoadingPage(clamped);
     try {
       const res = await fetch(
-        `/api/v1/rate/merchants/${encodeURIComponent(merchantId)}?locale=${encodeURIComponent(locale)}`,
+        `/api/v1/rate/merchants/${encodeURIComponent(merchantId)}?locale=${encodeURIComponent(locale)}&offset=${start}&limit=${pageSize}`,
         { redirect: 'error' }
       );
       if (res.ok) {
@@ -83,13 +87,14 @@ export default function MerchantListingsOverflow({
           data?: { listings?: readonly ApiListingItem[] };
         };
         if (Array.isArray(json?.data?.listings)) {
-          setAllListings(json.data.listings);
+          const items = json.data.listings;
+          setPages((prev) => ({ ...prev, [clamped]: items }));
         }
       }
     } catch {
       // Keep page 1 SSR rows intact on transient network failure.
     } finally {
-      setLoading(false);
+      setLoadingPage((cur) => (cur === clamped ? null : cur));
     }
   }
 
@@ -99,9 +104,9 @@ export default function MerchantListingsOverflow({
     .replace('{totalPages}', String(totalPages))
     .replace('{total}', String(totalListings));
 
-  const start = (page - 1) * pageSize;
   const pageItems =
-    page > 1 && allListings ? allListings.slice(start, start + pageSize) : [];
+    page > 1 && Object.hasOwn(pages, page) ? (pages[page] ?? []) : [];
+  const loading = loadingPage === page;
 
   return (
     <div>

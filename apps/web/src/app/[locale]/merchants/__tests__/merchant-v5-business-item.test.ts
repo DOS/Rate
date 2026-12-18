@@ -113,6 +113,11 @@ test('merchant v5.3 business item: pagination, pros/cons, seller reply, claim ca
     updatedAt: string | null;
   } | null = null;
 
+  const seenProfileCalls: Array<{
+    id: string;
+    options: unknown;
+  }> = [];
+
   const origLoad = (
     Module as unknown as {
       _load: (req: string, parent: unknown, isMain: boolean) => unknown;
@@ -166,7 +171,10 @@ test('merchant v5.3 business item: pagination, pros/cons, seller reply, claim ca
     }
     if (req === '@/server/rate') {
       return {
-        getCachedMerchantProfileById: async () => activeMerchant,
+        getCachedMerchantProfileById: async (id: string, options?: unknown) => {
+          seenProfileCalls.push({ id, options });
+          return activeMerchant;
+        },
         getCachedPopulatedCategorySlugs: async () => ['smartphones'],
         getCrossPlatformDealRadar: async () => ({
           totalOffersAnalyzed: 10,
@@ -222,7 +230,25 @@ test('merchant v5.3 business item: pagination, pros/cons, seller reply, claim ca
     };
 
     // Page 1 shows listings 1..10, pagination bar, pros/cons, seller reply, unclaimed B2B card, top deals
+    seenProfileCalls.length = 0;
     const page1 = await renderPage();
+    await mod.generateMetadata({
+      params: Promise.resolve({ locale: 'vi', id: activeMerchant.id }),
+    });
+    assert.deepEqual(seenProfileCalls, [
+      {
+        id: activeMerchant.id,
+        options: {
+          window: { offset: 0, limit: mod.MERCHANT_LISTINGS_PAGE_SIZE },
+        },
+      },
+      {
+        id: activeMerchant.id,
+        options: {
+          window: { offset: 0, limit: mod.MERCHANT_LISTINGS_PAGE_SIZE },
+        },
+      },
+    ]);
     assert.ok(page1.includes('Product Listing #1'));
     assert.ok(page1.includes('Product Listing #10'));
     assert.ok(!page1.includes('Product Listing #11'));

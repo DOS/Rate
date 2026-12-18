@@ -407,7 +407,7 @@ async function main() {
     );
     assert.match(
       source,
-      /await _getCachedMerchantProfileBaseByKey\(cleanId\);\s*return base\s*\?\s*_attachMerchantDiscountAnalysis\(base, CACHED_MASTER_READERS\)/,
+      /await _getCachedMerchantProfileBaseByKey\(cleanId\);[\s\S]*?_attachMerchantDiscountAnalysis\(\s*base,\s*CACHED_MASTER_READERS,\s*options\s*\)/,
       'getCachedMerchantProfileById attaches the analysis after the cache read'
     );
   }
@@ -973,6 +973,380 @@ async function main() {
         delete process.env.RATE_ITEM_MODEL;
       } else {
         process.env.RATE_ITEM_MODEL = prevFlag;
+      }
+    }
+  }
+
+  // 9. Windowed discount analysis & sold-out-only master skipping (DOS/Rate#4302):
+  //    only buyable listings in [offset, offset + limit) trigger per-master reads,
+  //    page boundaries stay anchored to stored price order, min/max price still
+  //    covers the full store, and #329/#1240/#1248 guarantees hold.
+  {
+    const makeUuid = (prefix: string, idx: number) =>
+      `00000000-0000-4000-${prefix}-${String(idx).padStart(12, '0')}`;
+    const totalBuyable = 22;
+    const soldOutOnlyMasterId = makeUuid('9430', 999);
+    const soldOutOnlyListingId = makeUuid('a430', 999);
+    const multiListings = Array.from({ length: totalBuyable }, (_, i) => ({
+      ...listingRow,
+      id: makeUuid('a430', i + 1),
+      title: `Phone #${i + 1}`,
+      price_current: (i + 1) * 1_000_000,
+      price_original: (i + 1) * 1_200_000,
+      availability: 'in_stock',
+      cluster_id: makeUuid('9430', i + 1),
+    }));
+    multiListings.push({
+      ...listingRow,
+      id: soldOutOnlyListingId,
+      title: 'Sold Out Phone',
+      price_current: 500_000,
+      price_original: 900_000,
+      availability: 'out_of_stock',
+      cluster_id: soldOutOnlyMasterId,
+    });
+    installFetch({ listings: multiListings });
+    const base = await getMerchantProfileBase(MERCHANT_ID);
+    assert.ok(base);
+    assert.equal(base.profile.listings.length, totalBuyable + 1);
+    assert.equal(base.profile.listings.at(-1)?.id, soldOutOnlyListingId);
+
+    // 9a. Window [0, 10) reads ONLY the first 10 masters, preserves page boundary
+    //     even when a verdict raises listing #1's price past listing #11, keeps
+    //     #1240 verdict-price consistency, and computes min/max across all buyable rows.
+    const page1Masters: string[] = [];
+    const page1Profile = await attachMerchantDiscountAnalysis(
+      base,
+      {
+        offers: async (masterId) => {
+          page1Masters.push(masterId);
+          return [];
+        },
+        priceHistory: async (masterId) => {
+          const idx = Number(masterId.slice(-12));
+          const listingId = makeUuid('a430', idx);
+          // Listing #1 jumps to 15M (above listing #11's 11M); must stay in page 1!
+          const updatedPrice = idx === 1 ? 15_000_000 : idx * 1_000_000;
+          return {
+            ...emptyHistory,
+            byOffer: {
+              [listingId]: {
+                ...analysis,
+                product_id: listingId,
+                price_current: updatedPrice,
+                price_original: updatedPrice + 2_000_000,
+                verdict: idx === 1 ? 'fake_discount' : 'genuine_deal',
+              },
+            },
+          };
+        },
+      },
+      { window: { offset: 0, limit: 10 } }
+    );
+    assert.equal(
+      page1Masters.length,
+      10,
+      'window [0, 10) must read only 10 masters, not all 23'
+    );
+    assert.deepEqual(
+      page1Masters.slice().sort(),
+      Array.from({ length: 10 }, (_, i) => makeUuid('9430', i + 1)).sort()
+    );
+    assert.equal(page1Profile.listings.length, totalBuyable + 1);
+    // Page 1 rows stay inside [0, 10), sorted by their displayed prices (#1 jumped to end of page 1).
+    assert.equal(page1Profile.listings[0]?.id, makeUuid('a430', 2));
+    assert.equal(page1Profile.listings[9]?.id, makeUuid('a430', 1));
+    assert.equal(page1Profile.listings[9]?.price_current, 15_000_000);
+    assert.equal(page1Profile.listings[9]?.price_original, 17_000_000);
+    assert.equal(
+      page1Profile.listings[9]?.discount_analysis?.verdict,
+      'fake_discount'
+    );
+    // Page 2 starts cleanly at listing #11 with untouched stored price and null analysis.
+    assert.equal(page1Profile.listings[10]?.id, makeUuid('a430', 11));
+    assert.equal(page1Profile.listings[10]?.price_current, 11_000_000);
+    assert.equal(page1Profile.listings[10]?.discount_analysis, null);
+    // Store-wide min/max price covers all buyable listings (2M from #2 up to 22M from #22).
+    assert.equal(page1Profile.min_price, 2_000_000);
+    assert.equal(page1Profile.max_price, 22_000_000);
+    // Base profile remains unmutated.
+    assert.equal(base.profile.listings[0]?.discount_analysis, null);
+    assert.equal(base.profile.listings[0]?.price_current, 1_000_000);
+
+    // 9b. Overflow window [10, 20) reads ONLY masters 11..20 and attaches verdicts to slice.
+    const page2Masters: string[] = [];
+    const page2Profile = await attachMerchantDiscountAnalysis(
+      base,
+      {
+        offers: async (masterId) => {
+          page2Masters.push(masterId);
+          return [];
+        },
+        priceHistory: async (masterId) => {
+          const idx = Number(masterId.slice(-12));
+          const listingId = makeUuid('a430', idx);
+          return {
+            ...emptyHistory,
+            byOffer: {
+              [listingId]: {
+                ...analysis,
+                product_id: listingId,
+                price_current: idx * 1_000_000,
+                price_original: idx * 1_200_000,
+                verdict: 'genuine_deal',
+              },
+            },
+          };
+        },
+      },
+      { window: { offset: 10, limit: 10 } }
+    );
+    assert.equal(page2Masters.length, 10);
+    assert.deepEqual(
+      page2Masters.slice().sort(),
+      Array.from({ length: 10 }, (_, i) => makeUuid('9430', i + 11)).sort()
+    );
+    assert.equal(page2Profile.listings[0]?.discount_analysis, null);
+    assert.equal(
+      page2Profile.listings[10]?.discount_analysis?.verdict,
+      'genuine_deal'
+    );
+    assert.equal(
+      page2Profile.listings[19]?.discount_analysis?.verdict,
+      'genuine_deal'
+    );
+    assert.equal(page2Profile.listings[20]?.discount_analysis, null);
+
+    // 9c. Sold-out-only master is skipped in BOTH windowed and full modes (#1248).
+    const tailMasters: string[] = [];
+    const tailProfile = await attachMerchantDiscountAnalysis(
+      base,
+      {
+        offers: async (masterId) => {
+          tailMasters.push(masterId);
+          return [];
+        },
+        priceHistory: async () => ({ ...emptyHistory, byOffer: {} }),
+      },
+      { window: { offset: 20, limit: 10 } }
+    );
+    assert.deepEqual(tailMasters.slice().sort(), [
+      makeUuid('9430', 21),
+      makeUuid('9430', 22),
+    ]);
+    assert.equal(
+      tailMasters.includes(soldOutOnlyMasterId),
+      false,
+      'sold-out-only master must not be read in windowed mode'
+    );
+    assert.equal(tailProfile.listings.at(-1)?.discount_analysis, null);
+
+    const fullMasters: string[] = [];
+    await attachMerchantDiscountAnalysis(base, {
+      offers: async (masterId) => {
+        fullMasters.push(masterId);
+        return [];
+      },
+      priceHistory: async () => ({ ...emptyHistory, byOffer: {} }),
+    });
+    assert.equal(fullMasters.length, totalBuyable);
+    assert.equal(
+      fullMasters.includes(soldOutOnlyMasterId),
+      false,
+      'sold-out-only master must not be read in full mode'
+    );
+
+    // 9d. Empty / out-of-range windows make zero reader calls; window read errors throw (#329).
+    let zeroReads = 0;
+    await attachMerchantDiscountAnalysis(
+      base,
+      {
+        offers: async () => {
+          zeroReads += 1;
+          return [];
+        },
+        priceHistory: async () => ({ ...emptyHistory, byOffer: {} }),
+      },
+      { window: { offset: 100, limit: 10 } }
+    );
+    await attachMerchantDiscountAnalysis(
+      base,
+      {
+        offers: async () => {
+          zeroReads += 1;
+          return [];
+        },
+        priceHistory: async () => ({ ...emptyHistory, byOffer: {} }),
+      },
+      { window: { offset: 0, limit: 0 } }
+    );
+    assert.equal(zeroReads, 0);
+
+    await assert.rejects(
+      attachMerchantDiscountAnalysis(
+        base,
+        {
+          offers: async () => {
+            throw new Error('window offers unavailable');
+          },
+          priceHistory: async () => ({ ...emptyHistory, byOffer: {} }),
+        },
+        { window: { offset: 0, limit: 10 } }
+      ),
+      /window offers unavailable/
+    );
+
+    // 9e. End-to-end overflow API (?offset=10&limit=10) reads offers/price_history
+    //     ONLY for the 10 masters in the requested page and returns accurate
+    //     discount_analysis verdicts for that slice (DOS/Rate#4302).
+    {
+      const queriedTrustClusterIds = new Set<string>();
+      globalThis.fetch = (async (input: RequestInfo | URL) => {
+        const url = new URL(
+          typeof input === 'string'
+            ? input
+            : input instanceof URL
+              ? input.href
+              : input.url
+        );
+        const table = url.pathname.replace('/rest/v1/', '');
+        const offset = Number(url.searchParams.get('offset') ?? 0);
+        let body: unknown = [];
+        if (table === 'merchants') {
+          body = [merchantRow];
+        } else if (table === 'products') {
+          body = offset > 0 ? [] : multiListings;
+        } else if (table === 'master_products') {
+          body = Array.from({ length: totalBuyable }, (_, i) => ({
+            id: makeUuid('9430', i + 1),
+            slug: `phone-4302-${i + 1}`,
+            name: `Phone #${i + 1}`,
+            brand: 'X',
+            category_id: null,
+            metadata: { category_slug: 'smartphones' },
+            min_price: (i + 1) * 1_000_000,
+            max_price: (i + 1) * 1_000_000,
+            merchant_count: 1,
+          }));
+        } else if (table === 'v_products_with_merchant_trust') {
+          const clusterParam = url.searchParams.get('cluster_id') ?? '';
+          const clusterId = clusterParam.replace(/^eq\./, '');
+          if (clusterId) queriedTrustClusterIds.add(clusterId);
+          const matched = multiListings.filter(
+            (row) => row.cluster_id === clusterId
+          );
+          body =
+            offset > 0
+              ? []
+              : matched.map((row) => ({
+                  id: row.id,
+                  merchant_id: MERCHANT_ID,
+                  platform: 'shopee',
+                  title: row.title,
+                  price_current: row.price_current,
+                  price_original: row.price_original,
+                  currency: 'VND',
+                  stock: row.stock,
+                  historical_sold: row.historical_sold,
+                  rating_star: row.rating_star,
+                  rating_count: row.rating_count,
+                  url: row.url,
+                  cluster_id: row.cluster_id,
+                  merchant_name: merchantRow.name,
+                  merchant_slug: merchantRow.slug,
+                  merchant_is_official: merchantRow.is_official,
+                  merchant_rating_star: 4.8,
+                  merchant_location: null,
+                  threat_risk_score: 10,
+                  review_risk_score: 5,
+                  review_risk_breakdown: null,
+                }));
+        } else if (table === 'price_history') {
+          const prodIn = url.searchParams.get('product_id') ?? '';
+          const ids = prodIn
+            .replace(/^in\.\(/, '')
+            .replace(/\)$/, '')
+            .split(',')
+            .filter(Boolean);
+          body = ids.flatMap((pid) => {
+            const matched = multiListings.find((row) => row.id === pid);
+            if (!matched) return [];
+            const basePrice = matched.price_current;
+            return [
+              {
+                id: `${pid}-ph-1`,
+                product_id: pid,
+                price: basePrice,
+                price_original: matched.price_original,
+                recorded_at: '2026-12-10T00:00:00Z',
+                source: 'crawler',
+              },
+              {
+                id: `${pid}-ph-2`,
+                product_id: pid,
+                price: Math.round(basePrice * 1.25),
+                price_original: Math.round(basePrice * 1.3),
+                recorded_at: '2026-11-20T00:00:00Z',
+                source: 'crawler',
+              },
+              {
+                id: `${pid}-ph-3`,
+                product_id: pid,
+                price: Math.round(basePrice * 1.25),
+                price_original: Math.round(basePrice * 1.3),
+                recorded_at: '2026-11-01T00:00:00Z',
+                source: 'crawler',
+              },
+            ];
+          });
+        }
+        return new Response(JSON.stringify(body), {
+          status: 200,
+          headers: {
+            'content-type': 'application/json',
+            'content-range': '0-0/*',
+          },
+        });
+      }) as typeof fetch;
+
+      const merchantRoute =
+        await import('../../app/api/v1/rate/merchants/[id]/route');
+      const res = await merchantRoute.GET(
+        new Request(
+          `https://rate.vn/api/v1/rate/merchants/${MERCHANT_ID}?locale=en&offset=10&limit=10`
+        ),
+        { params: Promise.resolve({ id: MERCHANT_ID }) }
+      );
+      assert.equal(res.status, 200);
+      const body = (await res.json()) as {
+        ok: boolean;
+        data: {
+          product_count: number;
+          min_price: number | null;
+          max_price: number | null;
+          listings: Array<{
+            id: string;
+            discount_analysis: { verdict?: string } | null;
+          }>;
+        };
+      };
+      assert.equal(body.ok, true);
+      assert.equal(body.data.product_count, totalBuyable + 1);
+      assert.equal(body.data.min_price, 1_000_000);
+      assert.equal(body.data.max_price, 22_000_000);
+      assert.equal(body.data.listings.length, 10);
+      assert.deepEqual(
+        Array.from(queriedTrustClusterIds).sort(),
+        Array.from({ length: 10 }, (_, i) => makeUuid('9430', i + 11)).sort(),
+        'overflow API must query offers/price history ONLY for masters in [10, 20)'
+      );
+      for (let i = 0; i < 10; i += 1) {
+        const listing = body.data.listings[i]!;
+        assert.equal(listing.id, makeUuid('a430', i + 11));
+        assert.ok(
+          listing.discount_analysis && listing.discount_analysis.verdict,
+          `overflow listing #${i + 11} must carry a computed discount verdict`
+        );
       }
     }
   }
