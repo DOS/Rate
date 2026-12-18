@@ -1329,41 +1329,165 @@ export function verifyImei(rawInput: string): ImeiVerificationResult | null {
   };
 }
 
+const IPV6_HEX_GROUP_RE = /^[0-9a-f]{1,4}$/;
+
+function parseIpv4Octets(
+  host: string
+): readonly [number, number, number, number] | null {
+  if (!IPV4_HOST_RE.test(host)) return null;
+  const parts = host.split('.');
+  const octets: number[] = [];
+  for (const part of parts) {
+    const n = Number.parseInt(part, 10);
+    if (!Number.isInteger(n) || n < 0 || n > 255) return null;
+    octets.push(n);
+  }
+  return [octets[0]!, octets[1]!, octets[2]!, octets[3]!];
+}
+
+function isPrivateIpv4Octets(
+  a: number,
+  b: number,
+  _c: number,
+  _d: number
+): boolean {
+  if (a === 0 || a === 10 || a === 127 || a >= 224) return true;
+  if (a === 100 && b >= 64 && b <= 127) return true;
+  if (a === 169 && b === 254) return true;
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a === 192 && b === 168) return true;
+  if (a === 198 && (b === 18 || b === 19)) return true;
+  return false;
+}
+
+function parseIpv6Groups(rawIpv6: string): readonly number[] | null {
+  let addr = rawIpv6.trim().toLowerCase();
+  if (addr.startsWith('[') && addr.endsWith(']')) {
+    addr = addr.slice(1, -1);
+  }
+  const zoneIdx = addr.indexOf('%');
+  if (zoneIdx !== -1) {
+    addr = addr.slice(0, zoneIdx);
+  }
+  if (!addr || !addr.includes(':')) return null;
+
+  const lastColon = addr.lastIndexOf(':');
+  const tail = addr.slice(lastColon + 1);
+  if (tail.includes('.')) {
+    const v4 = parseIpv4Octets(tail);
+    if (!v4) return null;
+    const hi = ((v4[0] << 8) | v4[1]).toString(16);
+    const lo = ((v4[2] << 8) | v4[3]).toString(16);
+    addr = `${addr.slice(0, lastColon + 1)}${hi}:${lo}`;
+  }
+
+  const doubleColonParts = addr.split('::');
+  if (doubleColonParts.length > 2) return null;
+
+  let groupStrings: string[];
+  if (doubleColonParts.length === 2) {
+    const left = doubleColonParts[0] ? doubleColonParts[0].split(':') : [];
+    const right = doubleColonParts[1] ? doubleColonParts[1].split(':') : [];
+    const missing = 8 - (left.length + right.length);
+    if (missing < 1) return null;
+    groupStrings = [...left, ...Array<string>(missing).fill('0'), ...right];
+  } else {
+    groupStrings = addr.split(':');
+    if (groupStrings.length !== 8) return null;
+  }
+
+  const groups: number[] = [];
+  for (const part of groupStrings) {
+    if (!IPV6_HEX_GROUP_RE.test(part)) return null;
+    groups.push(Number.parseInt(part, 16));
+  }
+  return groups;
+}
+
 function isIpLiteralHost(hostname: string): boolean {
   const trimmed = hostname.trim();
   if (!trimmed) return false;
   if (trimmed.startsWith('[') && trimmed.endsWith(']')) return true;
   if (trimmed.includes(':')) return true;
-  if (IPV4_HOST_RE.test(trimmed)) {
-    const parts = trimmed.split('.');
-    return parts.every((part) => {
-      const n = Number.parseInt(part, 10);
-      return Number.isInteger(n) && n >= 0 && n <= 255;
-    });
-  }
-  return false;
+  return parseIpv4Octets(trimmed) !== null;
 }
 
-function isLocalOrPrivateHost(hostname: string): boolean {
-  const lower = hostname.toLowerCase();
+/**
+ * Client-side UX guard for loopback, private, link-local, CGNAT, and internal
+ * hostnames so QR URLs pointing to local/internal infrastructure are flagged
+ * as unsafe to inspect.
+ */
+export function isLocalOrPrivateHost(hostname: string): boolean {
+  const lower = hostname.trim().toLowerCase();
+  if (!lower) return false;
+  const normalized = lower.replace(/\.+$/, '');
   if (
-    lower === 'localhost' ||
-    lower.endsWith('.localhost') ||
-    lower.endsWith('.local') ||
-    lower === '0.0.0.0' ||
-    lower === '[::1]' ||
-    lower === '::1'
+    normalized === 'localhost' ||
+    normalized.endsWith('.localhost') ||
+    normalized.endsWith('.local') ||
+    normalized === 'internal' ||
+    normalized.endsWith('.internal')
   ) {
     return true;
   }
-  if (IPV4_HOST_RE.test(lower)) {
-    const octets = lower.split('.').map((p) => Number.parseInt(p, 10));
-    const [a = 0, b = 0] = octets;
-    if (a === 10 || a === 127 || a === 0) return true;
-    if (a === 169 && b === 254) return true;
-    if (a === 172 && b >= 16 && b <= 31) return true;
-    if (a === 192 && b === 168) return true;
+
+  const ipv4 = parseIpv4Octets(normalized);
+  if (ipv4) {
+    return isPrivateIpv4Octets(ipv4[0], ipv4[1], ipv4[2], ipv4[3]);
   }
+
+  const ipv6 = parseIpv6Groups(lower);
+  if (ipv6) {
+    const [g0 = 0, g1 = 0, g2 = 0, g3 = 0, g4 = 0, g5 = 0, g6 = 0, g7 = 0] =
+      ipv6;
+    // Unspecified (::), loopback (::1), and IPv4-compatible IPv6 (::a.b.c.d)
+    if (g0 === 0 && g1 === 0 && g2 === 0 && g3 === 0 && g4 === 0 && g5 === 0) {
+      if (g6 === 0 && (g7 === 0 || g7 === 1)) {
+        return true;
+      }
+      return isPrivateIpv4Octets(
+        (g6 >> 8) & 0xff,
+        g6 & 0xff,
+        (g7 >> 8) & 0xff,
+        g7 & 0xff
+      );
+    }
+    // IPv4-mapped IPv6 (::ffff:0:0/96) and NAT64 well-known prefix (64:ff9b::/96)
+    if (
+      (g0 === 0 &&
+        g1 === 0 &&
+        g2 === 0 &&
+        g3 === 0 &&
+        g4 === 0 &&
+        g5 === 0xffff) ||
+      (g0 === 0x0064 &&
+        g1 === 0xff9b &&
+        g2 === 0 &&
+        g3 === 0 &&
+        g4 === 0 &&
+        g5 === 0)
+    ) {
+      return isPrivateIpv4Octets(
+        (g6 >> 8) & 0xff,
+        g6 & 0xff,
+        (g7 >> 8) & 0xff,
+        g7 & 0xff
+      );
+    }
+    // Unique local address (fc00::/7)
+    if ((g0 & 0xfe00) === 0xfc00) {
+      return true;
+    }
+    // Link-local unicast (fe80::/10)
+    if ((g0 & 0xffc0) === 0xfe80) {
+      return true;
+    }
+    // Multicast (ff00::/8)
+    if ((g0 & 0xff00) === 0xff00) {
+      return true;
+    }
+  }
+
   return false;
 }
 

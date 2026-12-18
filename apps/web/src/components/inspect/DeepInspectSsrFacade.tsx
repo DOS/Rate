@@ -68,6 +68,7 @@ import {
   type OmnibusPriceAuditResult,
   type OmnibusVerdictTranslator,
 } from '@/lib/omnibus-price-audit';
+import { isSensitiveSerialOrImei } from '@/lib/origin-code-verify';
 import { formatProductDisplayTitle } from '@/lib/product-display-title';
 import {
   isOfferCurrent,
@@ -1034,7 +1035,9 @@ export default function DeepInspectSsrFacade({
   const locale = localeProp || hookLocale;
 
   const initialCleanQuery = sanitizeQueryText(initialQuery);
-  const prefilledQuery = initialCleanQuery || SAMPLE_AUDIT_URLS[0]!.query;
+  const prefilledQuery = isSensitiveSerialOrImei(initialCleanQuery)
+    ? ''
+    : initialCleanQuery || SAMPLE_AUDIT_URLS[0]!.query;
   const result = initialInspection;
 
   const master = result?.masterProduct ?? null;
