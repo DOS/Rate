@@ -5,6 +5,7 @@ import {
   extractConsumableAttributeCustomFields,
   extractMarketplaceAttributeCustomFields,
   originCountryFromMarketplaceValue,
+  parseTvScreenSizeFromKeySpec,
 } from '../marketplace-attribute-custom-fields.js';
 import { ProductNormalizer } from '../product-normalizer.js';
 import type { ShopeeProduct } from '../types.js';
@@ -1071,5 +1072,228 @@ describe('security & resilience guards', () => {
     const emptyA = extractMarketplaceAttributeCustomFields('unknown', []);
     emptyA.origin_country = 'Mutated';
     assert.deepEqual(extractMarketplaceAttributeCustomFields('unknown', []), {});
+  });
+});
+
+describe('Wave E Vietnamese attribute rules & TV key_specs.screen fallback (DOS/Rate#4286)', () => {
+  it('Rule 1: refrigerators door_style handles Loai san pham and Tiki ngan da phia duoi/tren', () => {
+    assert.deepEqual(
+      extractMarketplaceAttributeCustomFields('refrigerators', [
+        { name: 'Loại sản phẩm', value: 'Ngăn đá trên' },
+      ]),
+      { door_style: 'top_freezer' }
+    );
+    assert.deepEqual(
+      extractMarketplaceAttributeCustomFields('refrigerators', [
+        { name: 'Loại sản phẩm', value: 'Tủ lớn - Side by Side' },
+      ]),
+      { door_style: 'side_by_side' }
+    );
+    assert.deepEqual(
+      extractMarketplaceAttributeCustomFields('refrigerators', [
+        { name: 'Kiểu tủ', value: 'Ngăn đá phía dưới' },
+      ]),
+      { door_style: 'bottom_freezer' }
+    );
+    assert.deepEqual(
+      extractMarketplaceAttributeCustomFields('refrigerators', [
+        { name: 'Kiểu tủ', value: 'Ngăn đá phía trên' },
+      ]),
+      { door_style: 'top_freezer' }
+    );
+    // Negative: generic product-type labels without door style emit nothing.
+    assert.deepEqual(
+      extractMarketplaceAttributeCustomFields('refrigerators', [
+        { name: 'Loại sản phẩm', value: 'Tủ lạnh Inverter' },
+      ]),
+      {}
+    );
+  });
+
+  it('Rule 2: TVs panel_tech handles Den nen (Backlit) and Den nen while keeping higher-specificity panels', () => {
+    assert.deepEqual(
+      extractMarketplaceAttributeCustomFields('tvs', [
+        { name: 'Đèn nền (Backlit)', value: 'LED nền (Direct LED)' },
+      ]),
+      { panel_tech: 'LED' }
+    );
+    assert.deepEqual(
+      extractMarketplaceAttributeCustomFields('tvs', [
+        { name: 'Đèn nền', value: 'LED nền (Direct LED)' },
+      ]),
+      { panel_tech: 'LED' }
+    );
+    assert.deepEqual(
+      extractMarketplaceAttributeCustomFields('tvs', [
+        { name: 'Đèn nền (Backlit)', value: 'LED nền (Direct LED)' },
+        { name: 'Loại màn hình', value: 'QLED' },
+      ]),
+      { panel_tech: 'QLED' }
+    );
+  });
+
+  it('Rule 3: TVs screen_size_inch falls back to master.key_specs.screen with 24..115 bounds', () => {
+    assert.equal(parseTvScreenSizeFromKeySpec('65"'), 65);
+    assert.equal(parseTvScreenSizeFromKeySpec('55"'), 55);
+    assert.equal(parseTvScreenSizeFromKeySpec('65 inch'), 65);
+    assert.equal(parseTvScreenSizeFromKeySpec('55 inch 4K QLED'), 55);
+    assert.equal(parseTvScreenSizeFromKeySpec('24"'), 24);
+    assert.equal(parseTvScreenSizeFromKeySpec('115 inch'), 115);
+
+    // Out-of-bounds, non-TV, bare number, comparator, range, and non-size values are rejected.
+    for (const bad of [
+      '15"',
+      '23"',
+      '116"',
+      '200"',
+      '6.7"',
+      '65',
+      '55" - 65"',
+      '> 55"',
+      '4K UHD',
+      '',
+      null,
+      65,
+    ]) {
+      assert.equal(parseTvScreenSizeFromKeySpec(bad), undefined, `should reject: ${String(bad)}`);
+    }
+
+    const tvPlan = planCustomFieldGapFill({
+      categorySlug: 'tvs',
+      name: 'Smart Tivi Samsung Crystal UHD',
+      storedCustomFields: { panel_tech: 'LED', resolution: '4K' },
+      keySpecs: { screen: '65"' },
+      listings: [],
+    });
+    assert.deepEqual(tvPlan.add, { screen_size_inch: 65 });
+    assert.equal(tvPlan.sources.screen_size_inch, 'master-key-specs');
+
+    // Non-TV categories never read key_specs.screen for TV screen_size_inch.
+    const monitorPlan = planCustomFieldGapFill({
+      categorySlug: 'monitors',
+      name: 'Màn hình Dell UltraSharp',
+      storedCustomFields: {},
+      keySpecs: { screen: '27"' },
+      listings: [],
+    });
+    assert.equal(Object.hasOwn(monitorPlan.add, 'screen_size_inch'), false);
+    assert.equal(Object.hasOwn(monitorPlan.add, 'size_inch'), false);
+
+    // Stored / marketplace / title sources take precedence over key_specs.screen.
+    const storedWins = planCustomFieldGapFill({
+      categorySlug: 'tvs',
+      name: 'Smart Tivi LG',
+      storedCustomFields: { screen_size_inch: 55 },
+      keySpecs: { screen: '65"' },
+      listings: [],
+    });
+    assert.deepEqual(storedWins.add, {});
+
+    const attrWins = planCustomFieldGapFill({
+      categorySlug: 'tvs',
+      name: 'Smart Tivi LG',
+      storedCustomFields: {},
+      keySpecs: { screen: '65"' },
+      listings: [{ attributes: [{ name: 'Kích thước màn hình', value: '55 inch' }] }],
+    });
+    assert.equal(attrWins.add.screen_size_inch, 55);
+    assert.equal(attrWins.sources.screen_size_inch, 'marketplace-attribute');
+
+    // Conflicted marketplace screen_size_inch blocks key_specs.screen fallback.
+    const conflicted = planCustomFieldGapFill({
+      categorySlug: 'tvs',
+      name: 'Smart Tivi LG',
+      storedCustomFields: {},
+      keySpecs: { screen: '65"' },
+      listings: [
+        { attributes: [{ name: 'Kích thước màn hình', value: '55 inch' }] },
+        { attributes: [{ name: 'Kích thước màn hình', value: '65 inch' }] },
+      ],
+    });
+    assert.equal(Object.hasOwn(conflicted.add, 'screen_size_inch'), false);
+  });
+
+  it('Rule 4: cameras sensor_format (1/1.1) and megapixels (Do phan giai toi da multi-aspect)', () => {
+    assert.deepEqual(
+      extractMarketplaceAttributeCustomFields('cameras', [
+        { name: 'Cảm biến', value: 'CMOS 1/1.1 inch' },
+        { name: 'Độ phân giải tối đa', value: '16:9 - 7680×4320, 1:1 - 6144×6144' },
+      ]),
+      {
+        sensor_format: '1_1_1_inch',
+        megapixels: 37.7,
+      }
+    );
+
+    // Video resolution on Do phan giai toi da must never emit megapixels.
+    assert.deepEqual(
+      extractMarketplaceAttributeCustomFields('cameras', [
+        { name: 'Độ phân giải tối đa', value: '4K 60fps (3840x2160)' },
+      ]),
+      {}
+    );
+  });
+
+  it('Rule 5: air-purifiers Cong suat loc (CADR) and Cong suat loc khi (room_area_m2) with watt guards', () => {
+    assert.deepEqual(
+      extractMarketplaceAttributeCustomFields('air-purifiers', [
+        {
+          name: 'Công suất lọc',
+          value: 'Lưu Lượng khí (Cao/Trung Bình/Thấp)(m3/giờ) : 240 /132/48',
+        },
+        { name: 'Công suất lọc khí', value: '62 m2' },
+      ]),
+      {
+        cadr_m3h: 240,
+        room_area_m2: 62,
+      }
+    );
+
+    // Negative: electrical watts, bare numbers, or swapped units must never mis-parse.
+    for (const badArea of ['45W', '45 W', '45', '240 m3/h', '45W (62 m2)', '35dB']) {
+      assert.deepEqual(
+        extractMarketplaceAttributeCustomFields('air-purifiers', [
+          { name: 'Công suất lọc khí', value: badArea },
+        ]),
+        {},
+        `Cong suat loc khi must reject: ${badArea}`
+      );
+    }
+    for (const badCadr of ['45W', '45 W', '45', '62 m2', '62m²', '240m3/min', '45dB']) {
+      assert.deepEqual(
+        extractMarketplaceAttributeCustomFields('air-purifiers', [
+          { name: 'Công suất lọc', value: badCadr },
+        ]),
+        {},
+        `Cong suat loc must reject: ${badCadr}`
+      );
+    }
+  });
+
+  it('Rule 6: washing-machines drum_type handles Loai may with Cua ngang and keeps Cua tren intact', () => {
+    assert.deepEqual(
+      extractMarketplaceAttributeCustomFields('washing-machines', [
+        { name: 'Loại máy', value: 'Cửa ngang' },
+      ]),
+      { drum_type: 'front_load' }
+    );
+    assert.deepEqual(
+      extractMarketplaceAttributeCustomFields('washing-machines', [
+        { name: 'Loại máy', value: 'Cửa trên' },
+      ]),
+      { drum_type: 'top_load' }
+    );
+    assert.deepEqual(
+      extractMarketplaceAttributeCustomFields('washing-machines', [
+        { name: 'Loại máy', value: 'Cửa ngang - Cửa trên' },
+      ]),
+      {}
+    );
+    assert.deepEqual(
+      extractMarketplaceAttributeCustomFields('washing-machines', [
+        { name: 'Loại máy', value: 'Máy giặt Inverter' },
+      ]),
+      {}
+    );
   });
 });

@@ -210,6 +210,7 @@ export async function runKeySpecAudit(
     model_key: m.modelKey,
     name: m.name,
     categorySlug: m.categorySlug,
+    key_specs: m.keySpecs,
     specifications: m.specifications,
     metadata: m.metadata,
     updatedAt: m.updatedAt,
