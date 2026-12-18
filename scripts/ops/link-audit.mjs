@@ -6,7 +6,7 @@
 // sitemap URLs; this one follows the links the pages themselves print.
 //
 //   node scripts/ops/link-audit.mjs --base-url https://rate.vn
-//     [--locales vi,en,cs] [--cap 3000] [--depth 1] [--concurrency 4]
+//     [--locales vi,en] [--cap 3000] [--depth 1] [--concurrency 4]
 //     [--timeout 30] [--seed /path ...] [--json out.json]
 //
 // Locale is a cookie on rate.vn (URLs carry no locale slug), so each locale is
@@ -36,7 +36,7 @@ const MAX_TIMEOUT_S = 120;
 const MAX_TIMEOUT_MS = MAX_TIMEOUT_S * 1000;
 const DEFAULT_TIMEOUT_S = 30;
 const MAX_LOG_CHARS = 512;
-const LOCALES = ['vi', 'en', 'cs'];
+const LOCALES = ['vi', 'en'];
 const LOCALE_SET = new Set(LOCALES);
 const LOCALE_PREFIX_RE = /^\/(?:vi|en|cs)(?:[/?#]|$)/i;
 const LOCALE_TOKEN_RE = /^[a-z]{2,8}(?:-[a-z0-9]{1,8})*$/i;
@@ -895,7 +895,7 @@ export async function crawl(config) {
 function usage(message) {
   console.error(sanitizeText(safeString(message), MAX_LOG_CHARS));
   console.error(
-    'usage: node scripts/ops/link-audit.mjs --base-url https://rate.vn [--locales vi,en,cs] [--cap 3000] [--depth 1] [--concurrency 4] [--timeout 30] [--seed /path ...] [--json out.json]'
+    'usage: node scripts/ops/link-audit.mjs --base-url https://rate.vn [--locales vi,en] [--cap 3000] [--depth 1] [--concurrency 4] [--timeout 30] [--seed /path ...] [--json out.json]'
   );
   process.exit(2);
 }

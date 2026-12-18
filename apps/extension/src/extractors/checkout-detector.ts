@@ -192,7 +192,6 @@ const CHECKOUT_OR_CART_SEGMENTS = new Set([
 const CHECKOUT_SUBPATH_PREFIXES = new Set([
   'vi',
   'en',
-  'cs',
   'vn',
   'shop',
   'view',

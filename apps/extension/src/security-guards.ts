@@ -1193,8 +1193,6 @@ export function sanitizeMerchantLogoUrl(rawUrl: unknown): string | null {
   }
 }
 
-const CZECH_NBSP = '\u00A0';
-
 function readPrimaryExtensionLocale(locale: unknown): string {
   if (typeof locale !== 'string') return '';
   return (
@@ -1207,10 +1205,6 @@ function readPrimaryExtensionLocale(locale: unknown): string {
       .toLowerCase()
       .split(/[-_]/)[0] ?? ''
   );
-}
-
-function isCzechExtensionLocale(locale: unknown): boolean {
-  return readPrimaryExtensionLocale(locale) === 'cs';
 }
 
 function isEnglishExtensionLocale(locale: unknown): boolean {
@@ -1226,30 +1220,6 @@ function formatVietnameseDecimalString(fixedAscii: string): string {
   return /^-?\d+\.\d+$/.test(fixedAscii)
     ? fixedAscii.replace('.', ',')
     : fixedAscii;
-}
-
-export function groupCzechIntegerString(intStr: string): string {
-  if (typeof intStr !== 'string') return '';
-  if (!/^-?\d+$/.test(intStr)) {
-    return stripLoneSurrogates(intStr).replace(/\p{Cc}+/gu, '');
-  }
-  const negative = intStr.startsWith('-');
-  const digits = negative ? intStr.slice(1) : intStr;
-  if (digits.length <= 3) return intStr;
-  // Right-to-left chunking avoids polynomial ReDoS from lookahead grouping regexes (DOS/Rate#2565).
-  const chunks: string[] = [];
-  for (let end = digits.length; end > 0; end -= 3) {
-    chunks.push(digits.slice(Math.max(0, end - 3), end));
-  }
-  const grouped = chunks.reverse().join(CZECH_NBSP);
-  return negative ? `-${grouped}` : grouped;
-}
-
-function formatCzechDecimalString(fixedAscii: string): string {
-  if (!/^-?\d+(?:\.\d+)?$/.test(fixedAscii)) return fixedAscii;
-  const [intPart = '0', fracPart] = fixedAscii.split('.');
-  const groupedInt = groupCzechIntegerString(intPart);
-  return fracPart !== undefined ? `${groupedInt},${fracPart}` : groupedInt;
 }
 
 export function normalizeExtensionPriceCurrency(
@@ -1373,9 +1343,6 @@ export function formatSafeExtensionPrice(
     }
     const rounded = roundHalfUpDecimal(val, 2);
     if (rounded <= 0) return fallbackText;
-    if (isCzechExtensionLocale(optLocale)) {
-      return `${formatCzechDecimalString(String(rounded))}${CZECH_NBSP}%`;
-    }
     if (isVietnameseExtensionLocale(optLocale)) {
       return `${formatVietnameseDecimalString(String(rounded))}%`;
     }
@@ -1405,9 +1372,6 @@ export function formatSafeExtensionVnd(
   const rounded = Math.round(val);
   if (rounded <= 0) {
     return safeFallback;
-  }
-  if (isCzechExtensionLocale(locale)) {
-    return `${groupCzechIntegerString(String(rounded))}${CZECH_NBSP}₫`;
   }
   // English uses standard grouping (`2,690,000 ₫`, DOS/Rate#2441); vi keeps the dot.
   return `${rounded.toLocaleString(isEnglishExtensionLocale(locale) ? 'en-US' : 'vi-VN')} ₫`;
@@ -1530,17 +1494,11 @@ export function formatSafeNumber(
   ) {
     const decimals = Math.min(6, Math.floor(optDecimals));
     const fixed = roundHalfUpDecimal(clamped, decimals).toFixed(decimals);
-    if (isCzechExtensionLocale(effectiveLocale)) {
-      return formatCzechDecimalString(fixed);
-    }
     return isVietnameseExtensionLocale(effectiveLocale)
       ? formatVietnameseDecimalString(fixed)
       : fixed;
   }
-  const roundedInt = String(roundHalfUpDecimal(clamped, 0));
-  return isCzechExtensionLocale(effectiveLocale)
-    ? formatCzechDecimalString(roundedInt)
-    : roundedInt;
+  return String(roundHalfUpDecimal(clamped, 0));
 }
 
 const ALLOWED_VERDICT_CLASS_SUFFIXES = new Set([

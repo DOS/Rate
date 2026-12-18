@@ -960,52 +960,42 @@ function resolveDoorStyleLabel(
     side_by_side: {
       vi: 'Side by Side',
       en: 'Side-by-Side',
-      cs: 'Side-by-Side',
     },
     french_door: {
       vi: 'French Door',
       en: 'French Door',
-      cs: 'French Door',
     },
     french: {
       vi: 'French Door',
       en: 'French Door',
-      cs: 'French Door',
     },
     multidoor: {
       vi: 'Multi Door',
       en: 'Multi-Door',
-      cs: 'vícedveřová',
     },
     multi_door: {
       vi: 'Multi Door',
       en: 'Multi-Door',
-      cs: 'vícedveřová',
     },
     ngan_da_duoi: {
       vi: 'ngăn đá dưới',
       en: 'Bottom-Freezer',
-      cs: 's mrazákem dole',
     },
     bottom_freezer: {
       vi: 'ngăn đá dưới',
       en: 'Bottom-Freezer',
-      cs: 's mrazákem dole',
     },
     ngan_da_tren: {
       vi: 'ngăn đá trên',
       en: 'Top-Freezer',
-      cs: 's mrazákem nahoře',
     },
     top_freezer: {
       vi: 'ngăn đá trên',
       en: 'Top-Freezer',
-      cs: 's mrazákem nahoře',
     },
     mini: {
       vi: 'mini',
       en: 'Mini',
-      cs: 'mini',
     },
   };
   return lookupOwn(map, key)?.[locale] ?? '';
@@ -1366,8 +1356,6 @@ function formatTvTitle(
   const parts: string[] = [];
   if (locale === 'vi') {
     parts.push('Tivi');
-  } else if (locale === 'cs') {
-    parts.push('Televize');
   }
   if (brand) parts.push(brand);
   if (panelTech) pushIfMissing(parts, panelTech, model);
@@ -1459,7 +1447,6 @@ function formatAirConditionerTitle(
       ? [
           `${formatPlainNumber(hp, 'vi')} HP`,
           `${formatPlainNumber(hp, 'vi')}HP`,
-          `${formatPlainNumber(hp, 'cs')} HP`,
         ]
       : []),
     ...(btuRounded !== null
@@ -1468,7 +1455,6 @@ function formatAirConditionerTitle(
           `${btuRaw}BTU`,
           `${formatNumber(btuRounded, 'vi')} BTU`,
           `${formatNumber(btuRounded, 'en')} BTU`,
-          `${formatNumber(btuRounded, 'cs')} BTU`,
         ]
       : []),
   ].filter(Boolean);
@@ -1477,8 +1463,6 @@ function formatAirConditionerTitle(
   const parts: string[] = [];
   if (locale === 'vi') {
     parts.push('Điều hòa');
-  } else if (locale === 'cs') {
-    parts.push('Klimatizace');
   }
   if (brand) parts.push(brand);
   if (inverterToken) pushIfMissing(parts, inverterToken, model);
@@ -1548,20 +1532,16 @@ function formatRefrigeratorTitle(
           `${formatPlainNumber(liters, 'vi')} lít`,
           `${formatPlainNumber(liters, 'en')}L`,
           `${formatPlainNumber(liters, 'en')} L`,
-          `${formatPlainNumber(liters, 'cs')} l`,
         ]
       : []),
     resolveDoorStyleLabel(rawStyle, 'vi'),
     resolveDoorStyleLabel(rawStyle, 'en'),
-    resolveDoorStyleLabel(rawStyle, 'cs'),
   ].filter(Boolean);
   const model = resolveModelSegment(product, brand, knownTokens);
 
   const parts: string[] = [];
   if (locale === 'vi') {
     parts.push('Tủ lạnh');
-  } else if (locale === 'cs') {
-    parts.push('Lednice');
   }
   if (brand) parts.push(brand);
   if (isInverter) pushIfMissing(parts, 'Inverter', model);
@@ -1617,12 +1597,10 @@ function formatWashingMachineTitle(
       ? [
           `${formatPlainNumber(kg, 'vi')} kg`,
           `${formatPlainNumber(kg, 'vi')}kg`,
-          `${formatPlainNumber(kg, 'cs')} kg`,
         ]
       : []),
     resolveWashingStyleLabel(effectiveCustom, 'vi'),
     resolveWashingStyleLabel(effectiveCustom, 'en'),
-    resolveWashingStyleLabel(effectiveCustom, 'cs'),
     'lồng ngang',
     'lồng đứng',
   ].filter(Boolean);
@@ -1688,7 +1666,6 @@ function formatAirPurifierTitle(
     ...(m2 !== null
       ? [
           `${formatPlainNumber(m2, 'vi')} m²`,
-          `${formatPlainNumber(m2, 'cs')} m²`,
           `${formatPlainNumber(m2, 'vi')} m2`,
           `${formatPlainNumber(m2, 'vi')}m²`,
           `${formatPlainNumber(m2, 'vi')}m2`,
@@ -1700,8 +1677,6 @@ function formatAirPurifierTitle(
   const parts: string[] = [];
   if (locale === 'vi') {
     parts.push('Máy lọc không khí');
-  } else if (locale === 'cs') {
-    parts.push('Čistička vzduchu');
   }
   if (brand) parts.push(brand);
   if (m2Token && !hasMeasureToken(model, m2Num, 'm2|m²')) {
@@ -1799,9 +1774,8 @@ function formatInchToken(
 
 function buildInchSizeVariants(sizeInch: number): string[] {
   const dot = formatPlainNumber(sizeInch, 'en');
-  const comma = formatPlainNumber(sizeInch, 'cs');
   const raw = String(sizeInch);
-  const nums = Array.from(new Set([dot, comma, raw]));
+  const nums = Array.from(new Set([dot, raw]));
   const variants: string[] = [];
   for (const n of nums) {
     variants.push(
@@ -2209,7 +2183,7 @@ function formatLaptopTitle(
   }
   return buildConsumerTechTitle(
     locale,
-    { vi: 'Laptop', cs: 'Notebook' },
+    { vi: 'Laptop' },
     brand,
     model,
     trailing
@@ -2356,7 +2330,7 @@ function formatMonitorTitle(
   }
   return buildConsumerTechTitle(
     locale,
-    { vi: 'Màn hình', cs: 'Monitor' },
+    { vi: 'Màn hình' },
     brand,
     model,
     trailing
@@ -2413,7 +2387,7 @@ function formatCameraTitle(
   }
   return buildConsumerTechTitle(
     locale,
-    { vi: 'Máy ảnh', cs: 'Fotoaparát' },
+    { vi: 'Máy ảnh' },
     brand,
     model,
     trailing
@@ -2513,7 +2487,7 @@ function formatTabletTitle(
   }
   return buildConsumerTechTitle(
     locale,
-    { vi: 'Máy tính bảng', cs: 'Tablet' },
+    { vi: 'Máy tính bảng' },
     brand,
     model,
     trailing
@@ -2570,8 +2544,6 @@ function formatSmartwatchTitle(
       ? [
           `${formatPlainNumber(caseMm, 'en')}mm`,
           `${formatPlainNumber(caseMm, 'en')} mm`,
-          `${formatPlainNumber(caseMm, 'cs')}mm`,
-          `${formatPlainNumber(caseMm, 'cs')} mm`,
         ]
       : []),
     connectivityMatch?.matchedText ?? '',
@@ -2600,7 +2572,7 @@ function formatSmartwatchTitle(
   }
   return buildConsumerTechTitle(
     locale,
-    { vi: 'Đồng hồ thông minh', cs: 'Chytré hodinky' },
+    { vi: 'Đồng hồ thông minh' },
     brand,
     model,
     trailing
@@ -2639,7 +2611,7 @@ function formatEarbudsTitle(
   }
   return buildConsumerTechTitle(
     locale,
-    { vi: 'Tai nghe', cs: 'Sluchátka' },
+    { vi: 'Tai nghe' },
     brand,
     model,
     trailing
@@ -3028,11 +3000,7 @@ function buildConsumableLocalizedTitle(
   trailing: readonly string[]
 ): string {
   const parts: string[] = [];
-  if (
-    (locale === 'vi' || locale === 'cs') &&
-    shouldPrependPrefix &&
-    prefixLabel
-  ) {
+  if (locale === 'vi' && shouldPrependPrefix && prefixLabel) {
     parts.push(prefixLabel);
   }
   if (brand) parts.push(brand);
@@ -3065,26 +3033,24 @@ type CosmeticsProductFormCode =
 const COSMETICS_FORM_LABELS: Readonly<
   Record<CosmeticsProductFormCode, Readonly<Record<FormatLocale, string>>>
 > = {
-  sunscreen: { vi: 'Kem chống nắng', en: 'Sunscreen', cs: 'Opalovací krém' },
+  sunscreen: { vi: 'Kem chống nắng', en: 'Sunscreen' },
   micellar_water: {
     vi: 'Nước tẩy trang',
     en: 'Micellar Water',
-    cs: 'Micelární voda',
   },
   cleanser: {
     vi: 'Sữa rửa mặt',
     en: 'Cleanser',
-    cs: 'Čisticí přípravek',
   },
-  serum: { vi: 'Serum', en: 'Serum', cs: 'Sérum' },
-  mask: { vi: 'Mặt nạ', en: 'Mask', cs: 'Pleťová maska' },
-  toner: { vi: 'Toner', en: 'Toner', cs: 'Tonikum' },
-  lotion: { vi: 'Sữa dưỡng', en: 'Lotion', cs: 'Pleťové mléko' },
-  scrub: { vi: 'Tẩy tế bào chết', en: 'Exfoliating Scrub', cs: 'Peeling' },
-  balm: { vi: 'Sáp dưỡng', en: 'Balm', cs: 'Balzám' },
-  gel: { vi: 'Gel dưỡng', en: 'Gel', cs: 'Gel' },
-  cream: { vi: 'Kem dưỡng', en: 'Cream', cs: 'Krém' },
-  wash: { vi: 'Sữa tắm', en: 'Wash', cs: 'Mycí gel' },
+  serum: { vi: 'Serum', en: 'Serum' },
+  mask: { vi: 'Mặt nạ', en: 'Mask' },
+  toner: { vi: 'Toner', en: 'Toner' },
+  lotion: { vi: 'Sữa dưỡng', en: 'Lotion' },
+  scrub: { vi: 'Tẩy tế bào chết', en: 'Exfoliating Scrub' },
+  balm: { vi: 'Sáp dưỡng', en: 'Balm' },
+  gel: { vi: 'Gel dưỡng', en: 'Gel' },
+  cream: { vi: 'Kem dưỡng', en: 'Cream' },
+  wash: { vi: 'Sữa tắm', en: 'Wash' },
 };
 
 const COSMETICS_FORM_CODE_ALIASES: Readonly<
@@ -3418,16 +3384,15 @@ const SUPPLEMENTS_DOSAGE_LABELS: Readonly<
   effervescent: {
     vi: 'Viên sủi',
     en: 'Effervescent Tablet',
-    cs: 'Šumivá tableta',
   },
-  softgel: { vi: 'Viên nang mềm', en: 'Softgel', cs: 'Měkká tobolka' },
-  capsule: { vi: 'Viên nang', en: 'Capsule', cs: 'Kapsle' },
-  tablet: { vi: 'Viên nén', en: 'Tablet', cs: 'Tableta' },
-  liquid: { vi: 'Dạng lỏng', en: 'Liquid', cs: 'Tekutá forma' },
-  gummy: { vi: 'Kẹo dẻo', en: 'Gummy', cs: 'Žvýkací bonbóny' },
-  powder: { vi: 'Dạng bột', en: 'Powder', cs: 'Prášek' },
-  drops: { vi: 'Dạng nhỏ giọt', en: 'Drops', cs: 'Kapky' },
-  spray: { vi: 'Dạng xịt', en: 'Spray', cs: 'Sprej' },
+  softgel: { vi: 'Viên nang mềm', en: 'Softgel' },
+  capsule: { vi: 'Viên nang', en: 'Capsule' },
+  tablet: { vi: 'Viên nén', en: 'Tablet' },
+  liquid: { vi: 'Dạng lỏng', en: 'Liquid' },
+  gummy: { vi: 'Kẹo dẻo', en: 'Gummy' },
+  powder: { vi: 'Dạng bột', en: 'Powder' },
+  drops: { vi: 'Dạng nhỏ giọt', en: 'Drops' },
+  spray: { vi: 'Dạng xịt', en: 'Spray' },
 };
 
 const SUPPLEMENTS_DOSAGE_CODE_ALIASES: Readonly<
@@ -3806,28 +3771,23 @@ const MOTHER_BABY_TYPE_LABELS: Readonly<
   formula_milk: {
     vi: 'Sữa bột',
     en: 'Infant Formula',
-    cs: 'Kojenecké mléko',
   },
   liquid_milk: {
     vi: 'Sữa pha sẵn',
     en: 'Ready-to-Feed Milk',
-    cs: 'Tekuté kojenecké mléko',
   },
-  diaper: { vi: 'Tã bỉm', en: 'Diaper', cs: 'Plenky' },
+  diaper: { vi: 'Tã bỉm', en: 'Diaper' },
   feeding_bottle: {
     vi: 'Bình sữa',
     en: 'Feeding Bottle',
-    cs: 'Kojenecká láhev',
   },
   pacifier_teat: {
     vi: 'Ti giả & Núm ti',
     en: 'Pacifier & Teat',
-    cs: 'Dudlík a savička',
   },
   baby_food: {
     vi: 'Thực phẩm ăn dặm',
     en: 'Baby Food',
-    cs: 'Dětská výživa',
   },
 };
 
@@ -4362,12 +4322,10 @@ const BANK_SAVINGS_CHANNEL_LABELS: Readonly<
   online: {
     vi: 'Online',
     en: 'Online',
-    cs: 'Online',
   },
   counter: {
     vi: 'Tại quầy',
     en: 'Over-the-counter',
-    cs: 'Na pobočce',
   },
 };
 
@@ -4559,10 +4517,9 @@ function hasServiceMeasureToken(
 
 function buildNumberFormatVariants(num: number): string[] {
   const en = formatPlainNumber(num, 'en');
-  const cs = formatPlainNumber(num, 'cs');
   const groupedDot = Number.isInteger(num) ? num.toLocaleString('vi-VN') : en;
   const groupedComma = Number.isInteger(num) ? num.toLocaleString('en-US') : en;
-  return Array.from(new Set([String(num), en, cs, groupedDot, groupedComma]));
+  return Array.from(new Set([String(num), en, groupedDot, groupedComma]));
 }
 
 function hasTelecomSpeedToken(text: string, mbps: number): boolean {
@@ -4869,46 +4826,38 @@ const VI_UNACCENTED_WORDS = new Set([
   'rua',
 ]);
 
-// Count plus unit: `30 viên` reads `30 pcs` / `30 ks` off the page.
+// Count plus unit: `30 viên` reads `30 pcs` off the page.
 const VI_COUNT_UNIT_RE =
   /(?<![\p{L}\p{M}\d.,])(\d+(?:\s?\+\s?\d+)?(?:[.,]\d+)?)\s?(viên|ống|gói|miếng|tờ|túi|bao|chai|lon|tuổi|v)(?![\p{L}\p{M}\d])/giu;
 
-const VI_COUNT_UNIT_LABELS: Readonly<
-  Record<string, Readonly<Record<'en' | 'cs', string>>>
-> = {
-  viên: { en: 'pcs', cs: 'ks' },
-  v: { en: 'pcs', cs: 'ks' },
-  ống: { en: 'ampoules', cs: 'ampulí' },
-  gói: { en: 'sachets', cs: 'sáčků' },
-  miếng: { en: 'pcs', cs: 'ks' },
-  tờ: { en: 'sheets', cs: 'listů' },
-  túi: { en: 'bags', cs: 'sáčků' },
-  bao: { en: 'pcs', cs: 'ks' },
-  chai: { en: 'bottles', cs: 'lahví' },
-  lon: { en: 'cans', cs: 'plechovek' },
-  tuổi: { en: 'years', cs: 'let' },
+const VI_COUNT_UNIT_LABELS: Readonly<Record<string, string>> = {
+  viên: 'pcs',
+  v: 'pcs',
+  ống: 'ampoules',
+  gói: 'sachets',
+  miếng: 'pcs',
+  tờ: 'sheets',
+  túi: 'bags',
+  bao: 'pcs',
+  chai: 'bottles',
+  lon: 'cans',
+  tuổi: 'years',
 };
 
 // Colour words in camera names (`Combo Đen`).
-const VI_CAMERA_COLORS: Readonly<
-  Record<string, Readonly<Record<'en' | 'cs', string>>>
-> = {
-  đen: { en: 'Black', cs: 'Černá' },
-  trắng: { en: 'White', cs: 'Bílá' },
-  xám: { en: 'Gray', cs: 'Šedá' },
-  đỏ: { en: 'Red', cs: 'Červená' },
-  xanh: { en: 'Blue', cs: 'Modrá' },
-  vàng: { en: 'Yellow', cs: 'Žlutá' },
-  hồng: { en: 'Pink', cs: 'Růžová' },
-  tím: { en: 'Purple', cs: 'Fialová' },
-  bạc: { en: 'Silver', cs: 'Stříbrná' },
-  nâu: { en: 'Brown', cs: 'Hnědá' },
-  cam: { en: 'Orange', cs: 'Oranžová' },
+const VI_CAMERA_COLORS: Readonly<Record<string, string>> = {
+  đen: 'Black',
+  trắng: 'White',
+  xám: 'Gray',
+  đỏ: 'Red',
+  xanh: 'Blue',
+  vàng: 'Yellow',
+  hồng: 'Pink',
+  tím: 'Purple',
+  bạc: 'Silver',
+  nâu: 'Brown',
+  cam: 'Orange',
 };
-
-// Czech words the unit table writes that have an acute vowel only, so a second
-// pass over a finished title does not take them for Vietnamese.
-const CS_KEPT_WORDS = new Set(['ampulí', 'lahví']);
 
 function foldVietnamese(text: string): string {
   return text
@@ -4922,7 +4871,6 @@ function foldVietnamese(text: string): string {
 /** True when a title still has a Vietnamese letter or a Vietnamese word. */
 function hasVietnameseWord(text: string): boolean {
   if (isVietnamese(text)) return true;
-  // `gói` and `túi` have acute vowels only, which Czech uses too.
   if (new RegExp(VI_COUNT_UNIT_RE.source, 'iu').test(text)) return true;
   for (const m of text.matchAll(/[\p{L}\p{M}]+/gu)) {
     if (VI_UNACCENTED_WORDS.has(m[0].toLowerCase())) return true;
@@ -4936,7 +4884,7 @@ function hasVietnameseWord(text: string): boolean {
  * Latin word stays even next to a Vietnamese one (`Centrum Men Viên uống`), so
  * sibling variants keep distinct titles.
  */
-function dropVietnameseWords(text: string, colors: boolean, lang: 'en' | 'cs') {
+function dropVietnameseWords(text: string, colors: boolean) {
   const words: Array<{ word: string; start: number; end: number }> = [];
   for (const m of text.matchAll(/[\p{L}\p{M}]+/gu)) {
     words.push({
@@ -4948,17 +4896,13 @@ function dropVietnameseWords(text: string, colors: boolean, lang: 'en' | 'cs') {
   const color = (w: string): string | null => {
     if (!colors) return null;
     const hit = ownProp(VI_CAMERA_COLORS, w.toLowerCase());
-    return typeof hit === 'object' && hit
-      ? ((hit as Record<string, string>)[lang] ?? null)
-      : null;
+    return typeof hit === 'string' ? hit : null;
   };
   const vi = words.map(
     ({ word }) =>
       color(word) === null &&
-      !CS_KEPT_WORDS.has(word.toLowerCase()) &&
       (isVietnamese(word) ||
-        // An acute-only word (`gói`) is Vietnamese unless it holds a Czech letter.
-        (/\P{ASCII}/u.test(word) && !/[ěščřžůďťň]/i.test(word)) ||
+        /\P{ASCII}/u.test(word) ||
         VI_UNACCENTED_WORDS.has(word.toLowerCase()))
   );
   // `Y Tế` (medical): the lone `Y` is Vietnamese only before `Tế`.
@@ -4978,7 +4922,7 @@ function dropVietnameseWords(text: string, colors: boolean, lang: 'en' | 'cs') {
 
 /**
  * Consumable and camera names are a brand plus a Vietnamese description. On en
- * and cs the page title may not hold Vietnamese (DOS/Rate#2871): the brand
+ * the page title may not hold Vietnamese (DOS/Rate#2871): the brand
  * (diacritics folded), the category noun the builder wrote (before the brand),
  * the Latin words of the name (`Amfagold Cordy Plus`) and the size
  * (`30 pcs`) stay, and the Vietnamese words go. A name with no Vietnamese is
@@ -4991,7 +4935,6 @@ function withoutVietnamese(
   colors: boolean
 ): string {
   if (locale === 'vi' || !title || !hasVietnameseWord(title)) return title;
-  const lang = locale === 'cs' ? 'cs' : 'en';
   const text = title.normalize('NFC');
   const cleanBrand = brand.normalize('NFC');
   // A brand with Vietnamese letters is found with or without its diacritics, so
@@ -5025,25 +4968,19 @@ function withoutVietnamese(
   const units: string[] = [];
   rest = rest.replace(VI_COUNT_UNIT_RE, (_m, count: string, unit: string) => {
     const label = safeGetOwn(VI_COUNT_UNIT_LABELS, unit.toLowerCase());
-    const word = isPlainRecord(label) ? readOwnString(label, lang) : '';
+    const word = typeof label === 'string' ? label : '';
     units.push(`${count} ${word}`.trim());
     return `\uE000${units.length - 1}\uE000`;
   });
   // `2 trong 1` is "2 in 1".
   rest = rest.replace(
     /(?<![\p{L}\p{M}\d.,])(\d{1,3}) trong (\d{1,3})(?![\p{L}\p{M}\d])/giu,
-    (_m, a: string, b: string) => (lang === 'cs' ? `${a}v${b}` : `${a}-in-${b}`)
+    (_m, a: string, b: string) => `${a}-in-${b}`
   );
   // `Số 1` is the formula stage.
-  rest = rest.replace(
-    /(?<![\p{L}\p{M}])số(?= \d)/giu,
-    lang === 'cs' ? 'Stupeň' : 'Stage'
-  );
-  rest = rest.replace(
-    /(?<![\p{L}\p{M}])ngày(?![\p{L}\p{M}])/giu,
-    lang === 'cs' ? 'den' : 'day'
-  );
-  rest = dropVietnameseWords(rest, colors, lang)
+  rest = rest.replace(/(?<![\p{L}\p{M}])số(?= \d)/giu, 'Stage');
+  rest = rest.replace(/(?<![\p{L}\p{M}])ngày(?![\p{L}\p{M}])/giu, 'day');
+  rest = dropVietnameseWords(rest, colors)
     .replace(/\uE000(\d+)\uE000/g, (_m, i: string) => units[Number(i)] ?? '')
     .replace(/\(\s*\)/g, ' ')
     .replace(/(?<=^|\s)[|/&+,;:-]+(?=\s|$)/g, ' ')
@@ -5057,7 +4994,7 @@ function withoutVietnamese(
 }
 
 const TRANSLATED_SIZE_RE =
-  /(?<![\p{L}\p{M}\d.,])\d+(?:[.,]\d+)? (?:pcs|ks|ampoules|ampulí|sachets|sáčků|bags|sheets|listů|bottles|lahví|cans|plechovek|years|let)(?:\/(?:day|den))?(?![\p{L}\p{M}])/giu;
+  /(?<![\p{L}\p{M}\d.,])\d+(?:[.,]\d+)? (?:pcs|ampoules|sachets|bags|sheets|bottles|cans|years)(?:\/day)?(?![\p{L}\p{M}])/giu;
 
 /** The same size twice (`120 pcs ... 120 pcs`) keeps its first mention. */
 function dropRepeatedSize(text: string): string {
@@ -5096,7 +5033,7 @@ function dropRepeatedTail(text: string): string {
  * electronics categories (`tablets`, `smartwatches`, `earbuds`), consumable
  * categories (`cosmetics`, `supplements`, `mother-baby`), and service
  * categories (`bank-savings`, `internet-telecom`, `credit-cards`,
- * `vps-hosting`) across `vi`, `en`, and `cs`. Unsupported categories return
+ * `vps-hosting`) across `vi` and `en`. Unsupported categories return
  * `product.name` unchanged.
  */
 export function formatProductDisplayTitle(
@@ -5243,7 +5180,7 @@ export function withFormattedDisplayName<T extends ProductDisplayTitleInput>(
 }
 
 /**
- * Builds `{ vi, en, cs }` localized display names for supported display
+ * Builds `{ vi, en }` localized display names for supported display
  * categories, or `undefined` when the category is unsupported (so other
  * payloads stay unchanged).
  */
@@ -5272,11 +5209,6 @@ export function buildLocalizedDisplayNames(
     result,
     'en',
     formatProductDisplayTitle(product, 'en', { categorySlug })
-  );
-  setOwnProperty(
-    result,
-    'cs',
-    formatProductDisplayTitle(product, 'cs', { categorySlug })
   );
   return result;
 }

@@ -1,4 +1,4 @@
-import { formatDecimal, toFormatLocale } from './locale-format';
+import { formatDecimal } from './locale-format';
 import {
   REVIEW_REPORT_REASONS,
   type CombinedDualScoreBlendMode,
@@ -16,8 +16,6 @@ import {
  * them, so they get their own neutral state instead of the category fallback.
  */
 
-// The formula as the analyzer writes it, kind or not (cached rows).
-const FORMULA_RE = /^A=[\d.]+ · B=[\d.]+ /;
 const RADIX_PREFIX_RE = /^[+-]?0[xbo]/i;
 const CRITERION_KEY_RE = /^[a-z][a-z_]{1,31}$/;
 const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
@@ -25,7 +23,6 @@ const CTRL_CHARS_RE = /\p{Cc}+/gu;
 const CTRL_CHARS_EXCEPT_LF_RE = /[^\P{Cc}\n]+/gu;
 const WHITESPACE_RUN_RE = /\s+/g;
 const CRLF_OR_CR_RE = /\r\n?/g;
-const CS_DECIMAL_DOT_RE = /(\d)\.(\d)/g;
 const HAS_LONE_SURROGATE_RE =
   /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
 const LONE_SURROGATE_RE =
@@ -331,17 +328,8 @@ export function weightExplanationCopy(
               .slice(0, 300)
           ).trim()
         : '';
-    // The 6-factor formula ("A=1 · C=1.2 -> 1.20x") is notation, not
-    // words: on cs its decimals take the comma (DOS/Rate#1411).
     const out = {} as { text: string };
-    setOwnProperty(
-      out,
-      'text',
-      toFormatLocale(safeLocale) === 'cs' &&
-        (kind === 'formula' || FORMULA_RE.test(cleanText))
-        ? cleanText.replace(CS_DECIMAL_DOT_RE, '$1,$2')
-        : cleanText
-    );
+    setOwnProperty(out, 'text', cleanText);
     return out;
   }
   const rawWeight = parseDecimalReviewNumber(ownProp(breakdown, 'weight'));

@@ -95,23 +95,11 @@ function expertSuffixLabelFor(
   isAutomatedBenchmark = false
 ): string {
   if (isAutomatedBenchmark) {
-    switch (locale) {
-      case 'en':
-        return 'Automated benchmark score';
-      case 'cs':
-        return 'Automatické benchmarkové skóre';
-      default:
-        return 'Điểm benchmark tự động';
-    }
+    return locale === 'en'
+      ? 'Automated benchmark score'
+      : 'Điểm benchmark tự động';
   }
-  switch (locale) {
-    case 'en':
-      return 'Expert';
-    case 'cs':
-      return 'Experti';
-    default:
-      return 'Chuyên gia';
-  }
+  return locale === 'en' ? 'Expert' : 'Chuyên gia';
 }
 
 /**

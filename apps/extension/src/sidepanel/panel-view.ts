@@ -2080,7 +2080,7 @@ export function renderReviewCardHtml(
     : undefined;
   const analysed = safeNonNegativeCount(rawTotalAnalyzed);
   const hasReviews = analysed !== null && analysed > 0;
-  // The server writes the summary in Vietnamese only. An English or Czech
+  // The server writes the summary in Vietnamese only. An English
   // panel leaves it out rather than machine-translating it or guessing its
   // language: the genuine share and the count above say the same
   // (DOS/Rate#1374).
@@ -2750,13 +2750,13 @@ export function removePinnedAlertBySlug(
 
 function resolveExtensionUrlLocalePrefix(
   rawLocale = t('langCode')
-): 'vi' | 'en' | 'cs' {
+): 'vi' | 'en' {
   if (typeof rawLocale !== 'string') return 'vi';
   const primary = safeString(rawLocale, 32)
     .trim()
     .toLowerCase()
     .split(/[-_]/)[0];
-  if (primary === 'en' || primary === 'cs') return primary;
+  if (primary === 'en') return 'en';
   return 'vi';
 }
 

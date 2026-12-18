@@ -32,7 +32,6 @@ const HOSTING_PROVIDER_TYPE_LABELS: ReadonlyMap<
     new Map<FormatLocale, string>([
       ['vi', 'Hosting & VPS nội địa'],
       ['en', 'Vietnam Hosting & VPS'],
-      ['cs', 'Vietnamský hosting a VPS'],
     ]),
   ],
   [
@@ -40,7 +39,6 @@ const HOSTING_PROVIDER_TYPE_LABELS: ReadonlyMap<
     new Map<FormatLocale, string>([
       ['vi', 'Cloud doanh nghiệp & IDC VN'],
       ['en', 'Vietnam Enterprise Cloud & IDC'],
-      ['cs', 'Vietnamský firemní cloud a IDC'],
     ]),
   ],
   [
@@ -48,7 +46,6 @@ const HOSTING_PROVIDER_TYPE_LABELS: ReadonlyMap<
     new Map<FormatLocale, string>([
       ['vi', 'Cloud quốc tế (Hyperscaler)'],
       ['en', 'Global Cloud (Hyperscaler)'],
-      ['cs', 'Globální cloud (Hyperscaler)'],
     ]),
   ],
 ]);
@@ -62,7 +59,6 @@ const TELECOM_PROVIDER_TYPE_LABELS: ReadonlyMap<
     new Map<FormatLocale, string>([
       ['vi', 'Nhà mạng tích hợp (Cáp quang + Di động)'],
       ['en', 'Full-service Carrier (Fiber + Mobile)'],
-      ['cs', 'Plnohodnotný operátor (Optika + Mobil)'],
     ]),
   ],
   [
@@ -70,7 +66,6 @@ const TELECOM_PROVIDER_TYPE_LABELS: ReadonlyMap<
     new Map<FormatLocale, string>([
       ['vi', 'ISP Internet cố định'],
       ['en', 'Fixed Internet ISP'],
-      ['cs', 'Poskytovatel pevného internetu'],
     ]),
   ],
   [
@@ -78,7 +73,6 @@ const TELECOM_PROVIDER_TYPE_LABELS: ReadonlyMap<
     new Map<FormatLocale, string>([
       ['vi', 'Mạng di động ảo (MVNO)'],
       ['en', 'Mobile MVNO'],
-      ['cs', 'Virtuální mobilní operátor (MVNO)'],
     ]),
   ],
 ]);

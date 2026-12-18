@@ -18,7 +18,6 @@ import {
   formatSafeExtensionPrice,
   formatSafeExtensionVnd,
   formatSafeNumber,
-  groupCzechIntegerString,
   isNonRetailEntity,
   isOnboardingSender,
   isOrganizationEntity,
@@ -545,8 +544,6 @@ function testSecurityGuards(): void {
   assert.equal(new URL(safeRel).pathname, '/products/phone');
 
   // 8. Formatting & sparkline guards: -0, revoked proxies, throwing getters, control chars/surrogates.
-  assert.equal(groupCzechIntegerString(null as unknown as string), '');
-  assert.equal(groupCzechIntegerString('abc\uD800\u0000'), 'abc');
   assert.equal(normalizeExtensionPriceCurrency(' \u0000pct\uD800 '), 'PCT');
   assert.equal(resolveLookupPriceCurrency(revokedObj as never), 'VND');
   assert.equal(

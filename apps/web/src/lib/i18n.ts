@@ -8,7 +8,7 @@ const UNSAFE_KEYS: ReadonlySet<string> = new Set([
   'constructor',
   'prototype',
 ]);
-const SUPPORTED_LOCALE_SET: ReadonlySet<string> = new Set(['vi', 'en', 'cs']);
+const SUPPORTED_LOCALE_SET: ReadonlySet<string> = new Set(['vi', 'en']);
 const CONTROL_CHAR_RE = /\p{Cc}/u;
 const HAS_LONE_SURROGATE_RE =
   /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
@@ -69,9 +69,7 @@ export default getRequestConfig(async (params) => {
   const messagesModule =
     locale === 'en'
       ? await import('../../locales/en.json')
-      : locale === 'cs'
-        ? await import('../../locales/cs.json')
-        : await import('../../locales/vi.json');
+      : await import('../../locales/vi.json');
 
   return {
     locale,

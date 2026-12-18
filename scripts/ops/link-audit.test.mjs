@@ -49,8 +49,8 @@ test('internalLinks keeps same-origin links, resolves relative, cuts fragments',
 
 test('htmlLang and robotsMeta', () => {
   assert.equal(
-    htmlLang('<!DOCTYPE html><html lang="CS" class="a"><head>'),
-    'cs'
+    htmlLang('<!DOCTYPE html><html lang="EN" class="a"><head>'),
+    'en'
   );
   assert.equal(htmlLang('<html><head>'), null);
   assert.equal(
@@ -100,7 +100,7 @@ test('fetchChain follows redirects by hand, keeps the locale cookie, reads a 200
       });
     return res(404);
   };
-  const r = await fetchChain(`${O}/en/deals`, 'cs', {
+  const r = await fetchChain(`${O}/en/deals`, 'vi', {
     timeoutMs: 1000,
     fetchImpl,
   });
@@ -114,7 +114,7 @@ test('fetchChain follows redirects by hand, keeps the locale cookie, reads a 200
   assert.equal(r.robots, 'noindex');
   assert.ok(
     seen.every(
-      ([, cookie, mode]) => cookie === 'NEXT_LOCALE=cs' && mode === 'manual'
+      ([, cookie, mode]) => cookie === 'NEXT_LOCALE=vi' && mode === 'manual'
     )
   );
   assert.ok(r.html.includes('<a href="/x">'));

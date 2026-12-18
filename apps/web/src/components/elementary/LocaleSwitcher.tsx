@@ -78,26 +78,6 @@ const FlagEN = () => {
   );
 };
 
-const FlagCS = () => (
-  <svg
-    width="18"
-    height="12"
-    viewBox="0 0 3 2"
-    aria-hidden="true"
-    focusable="false"
-    style={{
-      borderRadius: '2px',
-      display: 'inline-block',
-      flexShrink: 0,
-      boxShadow: '0 0 1px rgba(0,0,0,0.3)',
-    }}
-  >
-    <rect width="3" height="1" fill="#fff" />
-    <rect y="1" width="3" height="1" fill="#d7141a" />
-    <polygon points="0,0 1.5,1 0,2" fill="#11457e" />
-  </svg>
-);
-
 interface LocaleConfig {
   label: string;
   flag: React.ReactNode;
@@ -107,7 +87,6 @@ interface LocaleConfig {
 const localeConfig: Record<string, LocaleConfig> = {
   vi: { label: 'Tiếng Việt', flag: <FlagVN />, short: 'VI' },
   en: { label: 'English', flag: <FlagEN />, short: 'EN' },
-  cs: { label: 'Čeština', flag: <FlagCS />, short: 'CS' },
 };
 
 interface LocaleSwitcherProps {
@@ -169,7 +148,7 @@ export function getSwitcherShortCode(locale: string): string {
     : safe.toUpperCase();
 }
 
-// Keep visible button text (e.g. "VI", "EN", "CS") inside aria-label without
+// Keep visible button text (e.g. "VI", "EN") inside aria-label without
 // parentheses: axe-core 4.14 strips (...) in label-content-name-mismatch
 // (WCAG 2.5.3 Label in Name, DOS/Rate#1651).
 export function formatSwitcherAriaLabel(
@@ -358,7 +337,7 @@ export function LocaleSwitcher({
         onKeyDown={handleTriggerKeyDown}
         className={cn(
           // Compact switcher sits in the phone header, which must fit 320px
-          // (DOS/Rate#809, #1082) with the widest label ("EN" / "CS").
+          // (DOS/Rate#809, #1082) with the widest label ("EN").
           compact
             ? 'h-9 gap-1 px-[6px]'
             : 'h-9 gap-[4px] px-[8px] min-[1400px]:gap-[6px] min-[1400px]:px-[10px]',

@@ -387,51 +387,44 @@ export function sanitizePlaceCoordinates(
   };
 }
 
-type PlaceLocale = 'vi' | 'en' | 'cs';
+type PlaceLocale = 'vi' | 'en';
 
 /** What one place of a category is called, for titles and descriptions. */
 const PLACE_KIND_LABELS: Readonly<
   Record<string, Readonly<Record<PlaceLocale, string>>>
 > = {
-  restaurants: { vi: 'nhà hàng', en: 'restaurant', cs: 'restaurace' },
-  cafes: { vi: 'quán cà phê', en: 'cafe', cs: 'kavárna' },
-  hotels: { vi: 'khách sạn', en: 'hotel', cs: 'hotel' },
-  homestays: { vi: 'homestay', en: 'homestay', cs: 'homestay' },
+  restaurants: { vi: 'nhà hàng', en: 'restaurant' },
+  cafes: { vi: 'quán cà phê', en: 'cafe' },
+  hotels: { vi: 'khách sạn', en: 'hotel' },
+  homestays: { vi: 'homestay', en: 'homestay' },
   'dental-clinics': {
     vi: 'phòng khám nha khoa',
     en: 'dental clinic',
-    cs: 'zubní klinika',
   },
-  'gyms-fitness': { vi: 'phòng tập', en: 'gym', cs: 'posilovna' },
+  'gyms-fitness': { vi: 'phòng tập', en: 'gym' },
   'spas-aesthetics': {
     vi: 'spa và thẩm mỹ viện',
     en: 'spa and clinic',
-    cs: 'spa a klinika',
   },
   'english-centers': {
     vi: 'trung tâm tiếng Anh',
     en: 'English center',
-    cs: 'jazyková škola',
   },
   'real-estate-projects': {
     vi: 'dự án bất động sản',
     en: 'real estate project',
-    cs: 'realitní projekt',
   },
   'bank-branches': {
     vi: 'chi nhánh ngân hàng',
     en: 'bank branch',
-    cs: 'pobočka banky',
   },
   'hospitals-clinics': {
     vi: 'bệnh viện và phòng khám',
     en: 'hospital or clinic',
-    cs: 'nemocnice a klinika',
   },
   schools: {
     vi: 'trường học',
     en: 'school',
-    cs: 'škola',
   },
 };
 
@@ -572,7 +565,7 @@ export function buildPlaceTitleCandidates(options: {
       )
     : null;
   const location = [district, province].filter(Boolean).join(', ');
-  const joiner = lang === 'en' ? ' in ' : lang === 'cs' ? ', ' : ' ';
+  const joiner = lang === 'en' ? ' in ' : ' ';
   const tail = (place: string) =>
     kind ? `${name} - ${kind}${place ? joiner + place : ''}` : null;
   const districtInName = Boolean(
@@ -671,7 +664,6 @@ export function buildPlaceTitleCandidates(options: {
 const PLACE_STARS_WORD: Readonly<Record<PlaceLocale, string>> = {
   vi: 'sao',
   en: 'stars',
-  cs: 'hvězdiček',
 };
 
 /**
@@ -716,9 +708,7 @@ export function buildPlaceDescription(options: {
     kind && location
       ? lang === 'vi'
         ? `${name}: ${kind} tại ${location}.`
-        : lang === 'en'
-          ? `${name}: ${kind} in ${location}.`
-          : `${name}: ${kind}, ${location}.`
+        : `${name}: ${kind} in ${location}.`
       : kind
         ? `${name}: ${kind}.`
         : `${name}.`;
@@ -727,13 +717,9 @@ export function buildPlaceDescription(options: {
       ? shownStars
         ? `Đạt ${shownStars}/5 ${PLACE_STARS_WORD.vi} từ đánh giá thật, đã lọc đánh giá ảo, trên Rate.vn.`
         : 'Xem địa chỉ và thông tin chi tiết trên Rate.vn.'
-      : lang === 'en'
-        ? shownStars
-          ? `Rated ${shownStars}/5 ${PLACE_STARS_WORD.en} from real reviews with fake ones filtered out, on Rate.vn.`
-          : 'See the address and details on Rate.vn.'
-        : shownStars
-          ? `Hodnocení ${shownStars}/5 ${PLACE_STARS_WORD.cs} ze skutečných recenzí bez falešných, na Rate.vn.`
-          : 'Podívejte se na adresu a podrobnosti na Rate.vn.';
+      : shownStars
+        ? `Rated ${shownStars}/5 ${PLACE_STARS_WORD.en} from real reviews with fake ones filtered out, on Rate.vn.`
+        : 'See the address and details on Rate.vn.';
   return `${what} ${second}`;
 }
 

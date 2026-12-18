@@ -237,7 +237,7 @@ test('renderPriceAlertEmail rejects non-plain objects, survives throwing getters
   // Prototype pollution on Object.prototype and Array.prototype cannot inject fields or break rendering.
   await withPollutedPrototypes(
     {
-      locale: 'cs',
+      locale: 'en',
       siteOrigin: 'https://evil.example',
       productUrl: 'https://evil.example/phish',
       unsubscribeToken: VALID_UNSUB_TOKEN,
@@ -338,11 +338,12 @@ test('renderPriceAlertEmail preserves exact HTTPS, CRLF, UTF-16, and locale form
     /bestPrice must be at least 1 VND\./
   );
 
-  assert.equal(normalizeAlertLocale('CS'), 'cs');
+  assert.equal(normalizeAlertLocale('EN'), 'en');
+  assert.equal(normalizeAlertLocale('CS'), 'vi');
   assert.equal(normalizeAlertLocale('fr'), 'vi');
   assert.equal(formatAlertVndPrice(1234567, 'vi'), '1.234.567 ₫');
   assert.equal(formatAlertVndPrice(1234567, 'en'), '1,234,567 VND');
-  assert.equal(formatAlertVndPrice(1234567, 'cs'), '1 234 567 VND');
+  assert.equal(formatAlertVndPrice(1234567, 'cs' as 'vi'), '1.234.567 ₫');
   assert.equal(sanitizeUtf16WellFormed('hi\uD800there', 50), 'hi\uFFFDthere');
   assert.equal(stripHeaderCrLf('a\r\nb\u2028c\u0007d'), 'a b c d');
   assert.equal(

@@ -88,7 +88,7 @@ const LOCALE_URL_PREFIX_RE = /^(?:\/(?:vi|en|cs))+(?=\/|$)/i;
 const ANY_SCHEME_PREFIX_RE = /^[a-zA-Z][a-zA-Z0-9+.-]*:/;
 const JSON_LD_ESCAPE_RE = /[<>&\u2028\u2029]/g;
 
-export const SUPPORTED_SEO_LOCALES = ['vi', 'en', 'cs'] as const;
+export const SUPPORTED_SEO_LOCALES = ['vi', 'en'] as const;
 export type SupportedSeoLocale = (typeof SUPPORTED_SEO_LOCALES)[number];
 
 /**
@@ -243,7 +243,7 @@ export function normalizeCanonicalSiteUrl(pathOrUrl: unknown): string {
  * duplicate slashes, stripping locale prefixes, and removing lone surrogates
  * and control characters.
  *
- * Because `rate.vn` serves `vi`, `en`, and `cs` from a single cookie-negotiated
+ * Because `rate.vn` serves `vi` and `en` from a single cookie-negotiated
  * URL, `languages` is intentionally omitted so Next.js emits one canonical link
  * with zero duplicate same-URL `<link rel="alternate" hreflang="...">` tags
  * (DOS/Rate#765).
@@ -1179,7 +1179,7 @@ export function siteJsonLd(
   description: string,
   knowsAbout?: readonly string[]
 ) {
-  const safeLocale = locale === 'en' || locale === 'cs' ? locale : 'vi';
+  const safeLocale = locale === 'en' ? 'en' : 'vi';
   const safeDescription = cleanJsonLdText(description, 500);
   const safeOrgDescription = safeDescription || DEFAULT_SITE_ORG_DESCRIPTION;
   const safeKnowsAbout: string[] = [];
@@ -1250,7 +1250,6 @@ export function siteJsonLd(
 const OG_LOCALES: ReadonlyMap<OgTruthCardLocale, string> = new Map([
   ['vi', 'vi_VN'],
   ['en', 'en_US'],
-  ['cs', 'cs_CZ'],
 ]);
 
 export function buildOgTruthCardImage(
@@ -2066,7 +2065,7 @@ export function staticPageJsonLd(input: {
 }) {
   const record = isPlainRecord(input) ? input : null;
   const rawLocale = record ? ownProp(record, 'locale') : undefined;
-  const locale = rawLocale === 'en' || rawLocale === 'cs' ? rawLocale : 'vi';
+  const locale = rawLocale === 'en' ? 'en' : 'vi';
   const rawPath = record ? ownProp(record, 'path') : undefined;
   const url = absoluteUrl(typeof rawPath === 'string' ? rawPath : '');
   const rawFaq = record ? ownProp(record, 'faq') : undefined;
@@ -2223,8 +2222,7 @@ export function developersWebApiJsonLd(options: {
 }) {
   const record = isPlainRecord(options) ? options : null;
   const rawLocale = record ? ownProp(record, 'locale') : undefined;
-  const safeLocale =
-    rawLocale === 'en' || rawLocale === 'cs' ? rawLocale : 'vi';
+  const safeLocale = rawLocale === 'en' ? 'en' : 'vi';
   const rawHomeLabel = record ? ownProp(record, 'homeLabel') : undefined;
   const rawDevelopersLabel = record
     ? ownProp(record, 'developersLabel')
@@ -2550,8 +2548,7 @@ export interface MerchantDetailJsonLdInput {
 export function buildMerchantDetailJsonLd(input: MerchantDetailJsonLdInput) {
   const record = isPlainRecord(input) ? input : null;
   const rawLocale = record ? ownProp(record, 'locale') : undefined;
-  const safeLocale: SupportedSeoLocale =
-    rawLocale === 'en' || rawLocale === 'cs' ? rawLocale : 'vi';
+  const safeLocale: SupportedSeoLocale = rawLocale === 'en' ? 'en' : 'vi';
   const rawIdVal = record ? ownProp(record, 'id') : undefined;
   const rawId =
     typeof rawIdVal === 'string'
@@ -2686,14 +2683,10 @@ export function buildMerchantDetailJsonLd(input: MerchantDetailJsonLdInput) {
     const listingsListName = safeName
       ? safeLocale === 'vi'
         ? `Sản phẩm tại ${safeName}`
-        : safeLocale === 'cs'
-          ? `Produkty obchodu ${safeName}`
-          : `${safeName} listings`
+        : `${safeName} listings`
       : safeLocale === 'vi'
         ? 'Danh sách sản phẩm'
-        : safeLocale === 'cs'
-          ? 'Produkty obchodu'
-          : 'Merchant listings';
+        : 'Merchant listings';
     const summaryList = buildSummaryItemListNode({
       name: listingsListName,
       items: summaryItems,
@@ -3022,8 +3015,7 @@ export function buildCompareVersusWebPageNode(input: {
 }): CompareVersusWebPageNode {
   const record = isPlainRecord(input) ? input : null;
   const rawLocale = record ? ownProp(record, 'locale') : undefined;
-  const safeLocale: SupportedSeoLocale =
-    rawLocale === 'en' || rawLocale === 'cs' ? rawLocale : 'vi';
+  const safeLocale: SupportedSeoLocale = rawLocale === 'en' ? 'en' : 'vi';
   const rawCanonical = record ? ownProp(record, 'canonicalPath') : undefined;
   const canonicalUrl = normalizeCanonicalSiteUrl(
     typeof rawCanonical === 'string' ? rawCanonical : ''
@@ -3693,8 +3685,7 @@ export interface ProductDetailJsonLdInput {
 export function buildProductDetailJsonLd(input: ProductDetailJsonLdInput) {
   const record = isPlainRecord(input) ? input : null;
   const rawLocale = record ? ownProp(record, 'locale') : undefined;
-  const safeLocale: SupportedSeoLocale =
-    rawLocale === 'en' || rawLocale === 'cs' ? rawLocale : 'vi';
+  const safeLocale: SupportedSeoLocale = rawLocale === 'en' ? 'en' : 'vi';
   const rawCanonical = record ? ownProp(record, 'canonicalUrl') : undefined;
   const canonicalUrl = normalizeCanonicalSiteUrl(
     typeof rawCanonical === 'string' ? rawCanonical : ''
@@ -4113,8 +4104,7 @@ export interface ReviewerProfileJsonLdInput {
 export function buildReviewerProfileJsonLd(input: ReviewerProfileJsonLdInput) {
   const record = isPlainRecord(input) ? input : null;
   const rawLocale = record ? ownProp(record, 'locale') : undefined;
-  const safeLocale: SupportedSeoLocale =
-    rawLocale === 'en' || rawLocale === 'cs' ? rawLocale : 'vi';
+  const safeLocale: SupportedSeoLocale = rawLocale === 'en' ? 'en' : 'vi';
 
   const rawSlug = record ? ownProp(record, 'slug') : undefined;
   const cleanedSlug =
@@ -4237,8 +4227,7 @@ export function buildReviewerProfileJsonLd(input: ReviewerProfileJsonLdInput) {
         ...(interactionStatistic.length > 0 ? { interactionStatistic } : {}),
       };
 
-  const defaultHomeLabel =
-    safeLocale === 'vi' ? 'Trang chủ' : safeLocale === 'cs' ? 'Domů' : 'Home';
+  const defaultHomeLabel = safeLocale === 'vi' ? 'Trang chủ' : 'Home';
   const safeHomeLabel =
     cleanJsonLdText(record ? ownProp(record, 'homeLabel') : undefined, 80) ||
     defaultHomeLabel;
@@ -4332,8 +4321,7 @@ export function buildChainBranchesItemListJsonLd(
   }
 
   const rawLocale = ownProp(record, 'locale');
-  const safeLocale: SupportedSeoLocale =
-    rawLocale === 'en' || rawLocale === 'cs' ? rawLocale : 'vi';
+  const safeLocale: SupportedSeoLocale = rawLocale === 'en' ? 'en' : 'vi';
   const safeChainName = cleanJsonLdText(ownProp(record, 'chainName'), 160);
 
   const rawMaxItems = ownProp(record, 'maxItems');
@@ -4411,14 +4399,10 @@ export function buildChainBranchesItemListJsonLd(
   const listName = safeChainName
     ? safeLocale === 'vi'
       ? `Chi nhánh ${safeChainName}`
-      : safeLocale === 'cs'
-        ? `Pobočky ${safeChainName}`
-        : `${safeChainName} branches`
+      : `${safeChainName} branches`
     : safeLocale === 'vi'
       ? 'Danh sách chi nhánh'
-      : safeLocale === 'cs'
-        ? 'Seznam poboček'
-        : 'Chain branches';
+      : 'Chain branches';
 
   const summaryList = buildSummaryItemListNode({
     name: listName,

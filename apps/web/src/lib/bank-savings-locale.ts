@@ -2,8 +2,8 @@ import { toFormatLocale, type FormatLocale } from './locale-format';
 
 // Bank savings data stores its tenor labels, channel and product line in
 // Vietnamese (`Không kỳ hạn`, `12 tháng`, `Tiết kiệm tại quầy`), and some names
-// carry them too (`BIDV Tiết kiệm VND 12 tháng`). On en and cs pages these
-// read in the page language from the one formatter here, used by the cards,
+// carry them too (`BIDV Tiết kiệm VND 12 tháng`). On en pages these
+// read in English from the one formatter here, used by the cards,
 // the Item page, the versus pages and the titles and meta; the stored data is
 // not changed, and vi shows it as stored (DOS/Rate#2635).
 
@@ -43,17 +43,11 @@ const MAX_FRACTION_2_OPTS: Intl.NumberFormatOptions = (() => {
   return opts;
 })();
 
-const UNIT_FORMS: ReadonlyMap<
-  Unit,
-  { en: readonly [string, string]; cs: readonly [string, string, string] }
-> = new Map([
-  [
-    'month',
-    { en: ['month', 'months'], cs: ['měsíc', 'měsíce', 'měsíců'] } as const,
-  ],
-  ['week', { en: ['week', 'weeks'], cs: ['týden', 'týdny', 'týdnů'] } as const],
-  ['day', { en: ['day', 'days'], cs: ['den', 'dny', 'dní'] } as const],
-  ['year', { en: ['year', 'years'], cs: ['rok', 'roky', 'let'] } as const],
+const UNIT_FORMS: ReadonlyMap<Unit, readonly [string, string]> = new Map([
+  ['month', ['month', 'months'] as const],
+  ['week', ['week', 'weeks'] as const],
+  ['day', ['day', 'days'] as const],
+  ['year', ['year', 'years'] as const],
 ]);
 
 const UNIT_BY_WORD: ReadonlyMap<string, Unit> = new Map([
@@ -76,9 +70,7 @@ const UNIT_BY_WORD: ReadonlyMap<string, Unit> = new Map([
 ]);
 
 const NO_TERM_EN = 'No term';
-const NO_TERM_CS = 'Bez výpovědní lhůty';
 const UNDER_EN = 'Under';
-const UNDER_CS = 'Méně než';
 
 // "12 tháng", "1-3 tuần", "7 ngày", "12 months": a count or a range, a unit.
 // Counts are bounded and the pieces are linear, so no backtracking blow-up.
@@ -96,34 +88,25 @@ const UNDER_RE = new RegExp(
 const NO_TERM_RE =
   /^(?:không\s{1,3}kỳ\s{1,3}hạn|khong\s{1,3}ky\s{1,3}han|non-?\s?term|no\s{1,3}term)$/iu;
 
-function countText(raw: string, loc: 'en' | 'cs'): string {
+function countText(raw: string): string {
   const n = Number(raw.replace(',', '.'));
   if (!Number.isFinite(n)) return raw;
   const safeN = normalizeZero(n);
-  return safeN.toLocaleString(
-    loc === 'en' ? 'en-US' : 'cs-CZ',
-    MAX_FRACTION_2_OPTS
-  );
+  return safeN.toLocaleString('en-US', MAX_FRACTION_2_OPTS);
 }
 
-function unitText(unit: Unit, count: number, loc: 'en' | 'cs'): string {
+function unitText(unit: Unit, count: number): string {
   const forms = UNIT_FORMS.get(unit);
   if (!forms) return '';
   const safeCount = normalizeZero(count);
-  if (loc === 'en') return safeCount === 1 ? forms.en[0] : forms.en[1];
-  if (safeCount === 1) return forms.cs[0];
-  if (Number.isInteger(safeCount) && safeCount >= 2 && safeCount <= 4) {
-    return forms.cs[1];
-  }
-  return forms.cs[2];
+  return safeCount === 1 ? forms[0] : forms[1];
 }
 
 function countUnit(
   start: string,
   end: string | undefined,
   word: string,
-  loc: 'en' | 'cs',
-  sep: string = loc === 'cs' ? '\u00a0' : ' '
+  sep = ' '
 ): string | null {
   const unit = UNIT_BY_WORD.get(word.toLowerCase());
   if (!unit) return null;
@@ -131,12 +114,12 @@ function countUnit(
   if (!Number.isFinite(last)) return null;
   const num =
     end === undefined
-      ? countText(start, loc)
-      : `${countText(start, loc)}-${countText(end, loc)}`;
-  return `${num}${sep}${unitText(unit, last, loc)}`;
+      ? countText(start)
+      : `${countText(start)}-${countText(end)}`;
+  return `${num}${sep}${unitText(unit, last)}`;
 }
 
-function pageLocale(locale?: string | null): 'en' | 'cs' | null {
+function pageLocale(locale?: string | null): 'en' | null {
   const loc: FormatLocale = toFormatLocale(locale);
   return loc === 'vi' ? null : loc;
 }
@@ -156,16 +139,16 @@ export function localizeBankTenorLabel(
   if (!loc) return null;
   const text = sanitizeLoneSurrogates(label).trim().replace(WHITESPACE_RE, ' ');
   if (!text || text.length > 64) return null;
-  if (NO_TERM_RE.test(text)) return loc === 'en' ? NO_TERM_EN : NO_TERM_CS;
+  if (NO_TERM_RE.test(text)) return NO_TERM_EN;
   const under = UNDER_RE.exec(text);
   if (under?.[1] && under[2]) {
-    const body = countUnit(under[1], undefined, under[2], loc);
+    const body = countUnit(under[1], undefined, under[2]);
     if (!body) return null;
-    return `${loc === 'en' ? UNDER_EN : UNDER_CS} ${body}`;
+    return `${UNDER_EN} ${body}`;
   }
   const tenor = TENOR_RE.exec(text);
   if (tenor?.[1] && tenor[3]) {
-    return countUnit(tenor[1], tenor[2], tenor[3], loc);
+    return countUnit(tenor[1], tenor[2], tenor[3]);
   }
   return null;
 }
@@ -174,38 +157,20 @@ export function localizeBankTenorLabel(
 // before a product's own name (`Tiết kiệm An Sinh`) is not one: that name stays
 // as stored. A phrase ends at a
 // letter boundary, so a longer word is never cut.
-const PHRASES: ReadonlyArray<readonly [RegExp, string, string]> = [
+const PHRASES: ReadonlyArray<readonly [RegExp, string]> = [
   [
     /(?<![\p{L}\d])tiết\s{1,3}kiệm\s{1,3}tại\s{1,3}quầy(?![\p{L}\d])/giu,
     'Over-the-counter savings',
-    'Spoření na pobočce',
   ],
   [
     /(?<![\p{L}\d])tiết\s{1,3}kiệm\s{1,3}(?:trực\s{1,3}tuyến|online)(?![\p{L}\d])/giu,
     'Online savings',
-    'Online spoření',
   ],
-  [
-    /(?<![\p{L}\d])tiết\s{1,3}kiệm\s{1,3}VND(?![\p{L}\d])/giu,
-    'VND Savings',
-    'Spoření VND',
-  ],
-  [
-    /(?<![\p{L}\d])tiết\s{1,3}kiệm(?=\s{0,3}(?:$|\d|\())/giu,
-    'Savings',
-    'Spoření',
-  ],
-  [
-    /(?<![\p{L}\d])tại\s{1,3}quầy(?![\p{L}\d])/giu,
-    'Over-the-counter',
-    'Na pobočce',
-  ],
-  [/(?<![\p{L}\d])trực\s{1,3}tuyến(?![\p{L}\d])/giu, 'Online', 'Online'],
-  [
-    /(?<![\p{L}\d])không\s{1,3}kỳ\s{1,3}hạn(?![\p{L}\d])/giu,
-    NO_TERM_EN,
-    NO_TERM_CS,
-  ],
+  [/(?<![\p{L}\d])tiết\s{1,3}kiệm\s{1,3}VND(?![\p{L}\d])/giu, 'VND Savings'],
+  [/(?<![\p{L}\d])tiết\s{1,3}kiệm(?=\s{0,3}(?:$|\d|\())/giu, 'Savings'],
+  [/(?<![\p{L}\d])tại\s{1,3}quầy(?![\p{L}\d])/giu, 'Over-the-counter'],
+  [/(?<![\p{L}\d])trực\s{1,3}tuyến(?![\p{L}\d])/giu, 'Online'],
+  [/(?<![\p{L}\d])không\s{1,3}kỳ\s{1,3}hạn(?![\p{L}\d])/giu, NO_TERM_EN],
 ];
 
 const INLINE_TENOR_RE = new RegExp(
@@ -215,8 +180,7 @@ const INLINE_TENOR_RE = new RegExp(
 
 // A Vietnamese letter: a word the phrases above do not cover, such as a
 // product's own name (`Tiết kiệm Phát Lộc`), keeps the whole text as stored
-// instead of half translated. The letters Czech shares (á é í ó ú ý) are left
-// out, so a Czech phrase does not count as Vietnamese.
+// instead of half translated.
 const VI_LETTER_RE =
   /[àảãạăằắẳẵặâầấẩẫậèẻẽẹêềếểễệìỉĩịòỏõọôồốổỗộơờớởỡợùủũụưừứửữựỳỷỹỵđ]/iu;
 
@@ -236,13 +200,13 @@ export function localizeBankSavingsText(
   if (!loc || !clean) return clean;
   let out = clean.normalize('NFC');
   for (let i = 0; i < PHRASES.length; i += 1) {
-    const [pattern, enText, csText] = PHRASES[i]!;
-    out = out.replace(pattern, loc === 'en' ? enText : csText);
+    const [pattern, enText] = PHRASES[i]!;
+    out = out.replace(pattern, enText);
   }
   out = out.replace(
     INLINE_TENOR_RE,
     (whole: string, start: string, end: string | undefined, word: string) =>
-      countUnit(start, end, word, loc, ' ') ?? whole
+      countUnit(start, end, word, ' ') ?? whole
   );
   return VI_LETTER_RE.test(out) ? clean : out;
 }

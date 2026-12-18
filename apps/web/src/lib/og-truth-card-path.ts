@@ -42,7 +42,7 @@ const OG_COMBO_SHIPPING_PRESETS_SET: ReadonlySet<number> = new Set(
 
 export type OgComboShippingPreset = (typeof OG_COMBO_SHIPPING_PRESETS)[number];
 
-export type OgTruthCardLocale = 'vi' | 'en' | 'cs';
+export type OgTruthCardLocale = 'vi' | 'en';
 export type OgTruthCardFormat = 'og' | 'social';
 
 export type OgTruthCardTarget =
@@ -251,7 +251,7 @@ export function normalizeOgLocale(locale: unknown): OgTruthCardLocale {
           .trim()
           .toLowerCase()
       : '';
-  return cleaned === 'en' || cleaned === 'cs' ? cleaned : 'vi';
+  return cleaned === 'en' ? 'en' : 'vi';
 }
 
 export function isValidOgSlug(slug: unknown, maxLength = 120): boolean {
