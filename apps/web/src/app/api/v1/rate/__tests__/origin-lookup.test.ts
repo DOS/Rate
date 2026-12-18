@@ -149,6 +149,9 @@ describe('GET /api/v1/rate/origin-lookup (DOS/Rate#4334)', () => {
               total_reviews: 25,
               authentic_review_count: 24,
               min_price: 28990000,
+              merchant_count: 5,
+              thumbnail: 'https://cdn.rate.vn/products/iphone-16-pro-max.webp',
+              images: null,
               metadata: { category_slug: 'smartphones' },
               specifications: { category_slug: 'smartphones' },
             },
@@ -180,6 +183,8 @@ describe('GET /api/v1/rate/origin-lookup (DOS/Rate#4334)', () => {
             schemaReady: boolean;
             match: {
               slug: string;
+              thumbnailUrl: string | null;
+              merchantCount: number | null;
               userRating5: number | null;
               expertRating5: number | null;
             };
@@ -189,8 +194,32 @@ describe('GET /api/v1/rate/origin-lookup (DOS/Rate#4334)', () => {
         assert.equal(body.data.matched, true);
         assert.equal(body.data.schemaReady, true);
         assert.equal(body.data.match.slug, 'iphone-16-pro-max-256gb');
+        assert.equal(
+          body.data.match.thumbnailUrl,
+          'https://cdn.rate.vn/products/iphone-16-pro-max.webp'
+        );
+        assert.equal(body.data.match.merchantCount, 5);
         assert.equal(body.data.match.userRating5, 4.8);
         assert.equal(body.data.match.expertRating5, 4.3);
+      }
+    );
+  });
+
+  it('returns 500 on 42703 column-drift errors instead of silently degrading as schemaReady: false (DOS/Rate#4349)', async () => {
+    await withStubbedSupabase(
+      () =>
+        jsonResponse(400, {
+          code: '42703',
+          message: 'column product_identifiers.market_code does not exist',
+        }),
+      async () => {
+        const req = new NextRequest(
+          'https://rate.vn/api/v1/rate/origin-lookup?code=8934563138165',
+          { headers: { 'x-forwarded-for': '203.0.113.13' } }
+        );
+        const res = await route.GET(req);
+        assert.equal(res.status, 500);
+        assert.equal(res.headers.get('cache-control'), 'no-store');
       }
     );
   });

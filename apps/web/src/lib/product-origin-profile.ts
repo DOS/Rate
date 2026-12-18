@@ -5,10 +5,12 @@
  * DOS/DOS.Me#2995).
  *
  * Pre-rollout resilience invariant:
- * - Missing-relation / schema-cache errors (`PGRST205`, `42P01`, HTTP 404,
- *   "could not find the table", "does not exist", "schema cache") degrade
- *   gracefully to `{ identifiers: [], certifications: [], schemaReady: false }`
- *   so rate.vn stays 100% healthy BEFORE and AFTER DOS/DOS.Me#2995 rolls out.
+ * - Genuine missing-relation errors (`PGRST205`, `42P01`, "could not find the
+ *   table", "relation ... does not exist") degrade gracefully to
+ *   `{ identifiers: [], certifications: [], schemaReady: false }` so rate.vn
+ *   stays 100% healthy BEFORE and AFTER DOS/DOS.Me#2995 rolls out. Column-drift
+ *   errors (e.g. `42703 column ... does not exist`) are NOT swallowed so
+ *   post-migration regressions stay observable in logs.
  *
  * Privacy & honesty invariants:
  * - Strictly rejects 15-digit IMEI, 16-digit IMEISV, and arbitrary serial
@@ -161,10 +163,12 @@ export interface GtinCatalogLookupMatch {
   readonly brand: string | null;
   readonly categorySlug: string | null;
   readonly href: string;
+  readonly thumbnailUrl: string | null;
   readonly userRating5: number | null;
   readonly expertRating5: number | null;
   readonly totalReviews: number;
   readonly minPriceVnd: number | null;
+  readonly merchantCount: number | null;
   readonly matchedIdentifier: ProductIdentifierRecord;
   readonly certifications: readonly ProductCertificationRecord[];
 }
@@ -267,6 +271,10 @@ const MAX_GTIN_RAW_LEN = 64;
 const MAX_IDENTIFIERS_PER_PRODUCT = 50;
 const MAX_CERTIFICATIONS_PER_PRODUCT = 50;
 const MAX_GTIN_LOOKUP_CANDIDATES = 10;
+const MAX_PRODUCT_IMAGE_CANDIDATES = 20;
+const MISSING_RELATION_MESSAGE_RE =
+  /\brelation\b[^\n]{0,200}\bdoes not exist\b/i;
+const COLUMN_DRIFT_MESSAGE_RE = /\bcolumn\b/i;
 
 const IDENTIFIER_TYPE_SET: ReadonlySet<string> = new Set(
   PRODUCT_IDENTIFIER_TYPES
@@ -292,7 +300,7 @@ const CERTIFICATION_SELECT_COLUMNS =
   'id, master_product_id, item_id, cert_type, cert_number, issuing_authority, holder_name, holder_business_id, issued_at, expires_at, vietnamese_sub_label_required, official_lookup_url, verification_status, provenance, notes';
 
 const MASTER_PRODUCT_LOOKUP_COLUMNS =
-  'id, slug, name, brand, model, category_id, status, rating_score, user_rating_weighted, average_rating, expert_rating, total_reviews, authentic_review_count, min_price, metadata, specifications';
+  'id, slug, name, brand, model, category_id, status, thumbnail, images, rating_score, user_rating_weighted, average_rating, expert_rating, total_reviews, authentic_review_count, min_price, merchant_count, metadata, specifications';
 
 function sanitizeText(value: unknown, maxLen = 500): string | null {
   if (typeof value !== 'string') return null;
@@ -322,30 +330,161 @@ export function sanitizeExternalHttpUrl(value: unknown): string | null {
   }
 }
 
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+function readOwnProperty(
+  record: Record<string, unknown>,
+  key: string
+): unknown {
+  return Object.hasOwn(record, key) ? record[key] : undefined;
+}
+
+function sanitizeProductThumbnailUrl(value: unknown): string | null {
+  const cleaned = sanitizeText(value, 1000);
+  if (!cleaned) return null;
+  if (cleaned.startsWith('/') && !cleaned.startsWith('//')) {
+    let decoded: string;
+    try {
+      decoded = decodeURIComponent(cleaned);
+    } catch {
+      return null;
+    }
+    if (
+      cleaned.includes('\\') ||
+      cleaned.includes('..') ||
+      /\s/.test(cleaned) ||
+      decoded.startsWith('//') ||
+      decoded.includes('\\') ||
+      decoded.includes('..') ||
+      /\s/.test(decoded)
+    ) {
+      return null;
+    }
+    return cleaned;
+  }
+  return sanitizeExternalHttpUrl(cleaned);
+}
+
+function extractFirstValidThumbnailFromList(value: unknown): string | null {
+  if (!Array.isArray(value)) return null;
+  const limit = Math.min(value.length, MAX_PRODUCT_IMAGE_CANDIDATES);
+  for (let i = 0; i < limit; i += 1) {
+    if (!Object.hasOwn(value, i)) continue;
+    const sanitized = sanitizeProductThumbnailUrl(value[i]);
+    if (sanitized) return sanitized;
+  }
+  return null;
+}
+
+function extractMasterProductThumbnailUrl(
+  masterRow: MasterProduct
+): string | null {
+  if (!masterRow || typeof masterRow !== 'object') return null;
+  const row = masterRow as unknown as Record<string, unknown>;
+
+  const directThumb = sanitizeProductThumbnailUrl(
+    readOwnProperty(row, 'thumbnail')
+  );
+  if (directThumb) return directThumb;
+
+  const listThumb = extractFirstValidThumbnailFromList(
+    readOwnProperty(row, 'images')
+  );
+  if (listThumb) return listThumb;
+
+  const meta = readOwnProperty(row, 'metadata');
+  if (!isPlainObject(meta)) return null;
+
+  for (const key of [
+    'thumbnail_url',
+    'thumbnailUrl',
+    'thumbnail',
+    'image_url',
+    'imageUrl',
+    'image',
+  ] as const) {
+    const candidate = sanitizeProductThumbnailUrl(readOwnProperty(meta, key));
+    if (candidate) return candidate;
+  }
+
+  return extractFirstValidThumbnailFromList(readOwnProperty(meta, 'images'));
+}
+
+function parsePositiveIntegerCount(value: unknown): number | null {
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value) || value <= 0) return null;
+    const truncated = Math.trunc(value);
+    return truncated > 0 ? truncated : null;
+  }
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (!/^\d{1,9}$/.test(trimmed)) return null;
+    const parsed = Number(trimmed);
+    return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
+  }
+  return null;
+}
+
+function extractMasterProductMerchantCount(
+  masterRow: MasterProduct
+): number | null {
+  if (!masterRow || typeof masterRow !== 'object') return null;
+  const row = masterRow as unknown as Record<string, unknown>;
+
+  const rawDirect = readOwnProperty(row, 'merchant_count');
+  if (rawDirect !== null && rawDirect !== undefined) {
+    return parsePositiveIntegerCount(rawDirect);
+  }
+
+  const meta = readOwnProperty(row, 'metadata');
+  if (!isPlainObject(meta)) return null;
+
+  for (const key of ['merchant_count', 'merchantCount'] as const) {
+    const rawMeta = readOwnProperty(meta, key);
+    if (rawMeta !== null && rawMeta !== undefined) {
+      return parsePositiveIntegerCount(rawMeta);
+    }
+  }
+
+  return null;
+}
+
 function isValidUuid(value: unknown): value is string {
   return typeof value === 'string' && UUID_RE.test(value.trim());
 }
 
 /**
- * Returns true when PostgREST / PostgreSQL signals that `rate.product_identifiers`
- * or `rate.product_certifications` has not yet rolled out to the target database.
+ * Returns true ONLY when PostgREST / PostgreSQL signals a genuine missing
+ * relation (`PGRST205`, `42P01`, or a missing-relation / missing-table message).
+ *
+ * Column-drift errors (e.g. `42703 column ... does not exist` or `PGRST204`
+ * missing column in schema cache) return `false` so post-migration schema
+ * regressions fail visibly in logs instead of degrading silently.
  */
 export function isOriginSchemaMissingError(error: unknown): boolean {
   if (!error || typeof error !== 'object') return false;
   const record = error as Record<string, unknown>;
   const code =
     typeof record.code === 'string' ? record.code.trim().toUpperCase() : '';
-  if (code === 'PGRST205' || code === '42P01' || code === '404') {
+  if (code === 'PGRST205' || code === '42P01') {
     return true;
   }
-  const status = typeof record.status === 'number' ? record.status : 0;
-  if (status === 404) return true;
+  if (code.length > 0) {
+    return false;
+  }
   const message =
     typeof record.message === 'string' ? record.message.toLowerCase() : '';
+  if (!message) return false;
+  if (message.includes('could not find the table')) {
+    return true;
+  }
   return (
-    message.includes('could not find the table') ||
-    message.includes('does not exist') ||
-    message.includes('schema cache')
+    !COLUMN_DRIFT_MESSAGE_RE.test(message) &&
+    MISSING_RELATION_MESSAGE_RE.test(message)
   );
 }
 
@@ -445,8 +584,8 @@ export function normalizeGtinQuery(rawInput: unknown): GtinValidationResult {
     if (gtin14.startsWith('00')) {
       candidates.add(gtin14.slice(2));
     }
-    if (kind === 'gtin14' && digits.startsWith('000000')) {
-      const ean8Form = digits.slice(6);
+    if (gtin14.startsWith('000000')) {
+      const ean8Form = gtin14.slice(6);
       const ean8ExpectedCheck = computeGtinCheckDigit(ean8Form.slice(0, -1));
       const ean8ActualCheck = ean8Form.charCodeAt(ean8Form.length - 1) - 48;
       if (ean8ExpectedCheck !== null && ean8ExpectedCheck === ean8ActualCheck) {
@@ -723,8 +862,8 @@ const getCachedProductOriginProfile = cache(
  * Fetches SKU identifiers and Vietnam regulatory certifications for a product
  * by `masterProductId` and optional `itemId`.
  *
- * Pre-rollout safe: gracefully catches missing-relation errors (`PGRST205` /
- * `42P01` / schema-cache), remembers the missing-schema state for
+ * Pre-rollout safe: gracefully catches genuine missing-relation errors
+ * (`PGRST205` / `42P01`), remembers the missing-schema state for
  * `ORIGIN_SCHEMA_MISSING_CACHE_TTL_MS` (60s) to avoid redundant failing
  * PostgREST round-trips, and memoizes default-client calls per React server
  * request via `React.cache`.
@@ -797,6 +936,10 @@ export async function lookupMasterProductByGtin(
 
     if (idRes.error) {
       if (isOriginSchemaMissingError(idRes.error)) {
+        log.warn('lookupMasterProductByGtin origin schema unavailable', {
+          gtinKind: validated.kind,
+          error: serializeError(idRes.error),
+        });
         return {
           matched: false,
           schemaReady: false,
@@ -883,12 +1026,15 @@ export async function lookupMasterProductByGtin(
     const certRes = await certQuery;
 
     if (certRes.error) {
-      if (!isOriginSchemaMissingError(certRes.error)) {
-        log.warn('lookupMasterProductByGtin certifications query failed', {
+      log.warn(
+        isOriginSchemaMissingError(certRes.error)
+          ? 'lookupMasterProductByGtin certifications schema unavailable'
+          : 'lookupMasterProductByGtin certifications query failed',
+        {
           masterProductId: masterRow.id,
           error: serializeError(certRes.error),
-        });
-      }
+        }
+      );
     } else if (Array.isArray(certRes.data)) {
       const todayVn = getTodayIsoDateVn();
       certifications = sortByProvenanceDesc(
@@ -902,6 +1048,7 @@ export async function lookupMasterProductByGtin(
 
     const categorySlug = getMasterProductCategorySlug(masterRow);
     const href = getMasterProductHref(masterRow);
+    const thumbnailUrl = extractMasterProductThumbnailUrl(masterRow);
     const rawUserRating = resolveCompareEffectiveUserRating(masterRow);
     const userRating5 =
       rawUserRating > 0 ? displayedScore5(rawUserRating) : null;
@@ -911,6 +1058,7 @@ export async function lookupMasterProductByGtin(
       Number.isFinite(rawMinPrice) && rawMinPrice > 0
         ? Math.round(rawMinPrice)
         : null;
+    const merchantCount = extractMasterProductMerchantCount(masterRow);
     const rawReviews = Number(
       masterRow.authentic_review_count ?? masterRow.total_reviews ?? 0
     );
@@ -931,16 +1079,22 @@ export async function lookupMasterProductByGtin(
         brand: sanitizeText(masterRow.brand, 120),
         categorySlug,
         href,
+        thumbnailUrl,
         userRating5,
         expertRating5,
         totalReviews,
         minPriceVnd,
+        merchantCount,
         matchedIdentifier,
         certifications,
       },
     };
   } catch (error) {
     if (isOriginSchemaMissingError(error)) {
+      log.warn('lookupMasterProductByGtin origin schema unavailable', {
+        gtinKind: validated.kind,
+        error: serializeError(error),
+      });
       return {
         matched: false,
         schemaReady: false,
