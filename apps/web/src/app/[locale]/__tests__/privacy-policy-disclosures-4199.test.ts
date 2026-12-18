@@ -11,7 +11,6 @@ import {
   type AppRouterInstance,
 } from 'next/dist/shared/lib/app-router-context.shared-runtime';
 import { NextRequest } from 'next/server';
-import csMessages from '../../../../locales/cs.json';
 import enMessages from '../../../../locales/en.json';
 import viMessages from '../../../../locales/vi.json';
 import { GA_FALLBACK_DELAY_MS } from '../../../components/analytics/GoogleAnalytics';
@@ -27,7 +26,7 @@ import { pickClientMessages } from '../../../lib/client-messages';
 const testDir = dirname(fileURLToPath(import.meta.url));
 const webSrcDir = join(testDir, '..', '..', '..');
 
-const LOCALES = ['vi', 'en', 'cs'] as const;
+const LOCALES = ['vi', 'en'] as const;
 type Locale = (typeof LOCALES)[number];
 
 const IntlProvider = NextIntlClientProvider as React.ComponentType<{
@@ -48,11 +47,7 @@ const mockRouter: AppRouterInstance = {
 };
 
 function messagesForLocale(locale: Locale) {
-  return locale === 'vi'
-    ? viMessages
-    : locale === 'en'
-      ? enMessages
-      : csMessages;
+  return locale === 'vi' ? viMessages : enMessages;
 }
 
 export interface PrivacyDisclosureCheckInput {
@@ -513,9 +508,9 @@ async function main(): Promise<void> {
       ...validInput,
       localeSections: {
         ...validInput.localeSections,
-        cs: { ...validInput.localeSections.cs, s7Title: '', s7Desc: '' },
+        en: { ...validInput.localeSections.en, s7Title: '', s7Desc: '' },
       },
-    }).some((v) => v.includes('cs: missing privacyS7Title or privacyS7Desc')),
+    }).some((v) => v.includes('en: missing privacyS7Title or privacyS7Desc')),
     'Guard must fail when Ask Rate AI exists but privacyS7 is missing'
   );
 

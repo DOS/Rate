@@ -210,7 +210,6 @@ export function getDefaultSpendUtilities(): readonly SpendUtilityItem[] {
 export function resolveRewardsIntlLocale(locale: string): string {
   const normalized = (locale || 'vi').trim().toLowerCase();
   if (normalized.startsWith('en')) return 'en-US';
-  if (normalized.startsWith('cs')) return 'cs-CZ';
   return 'vi-VN';
 }
 

@@ -77,13 +77,8 @@ function run(): void {
     formatPlaceKindLabel('hospitals-clinics', 'en'),
     'hospital or clinic'
   );
-  assert.equal(
-    formatPlaceKindLabel('hospitals-clinics', 'cs'),
-    'nemocnice a klinika'
-  );
   assert.equal(formatPlaceKindLabel('schools', 'vi'), 'trường học');
   assert.equal(formatPlaceKindLabel('schools', 'en'), 'school');
-  assert.equal(formatPlaceKindLabel('schools', 'cs'), 'škola');
 
   assert.deepEqual(leaderboardCriteriaForCategory('hospitals-clinics'), []);
   assert.deepEqual(leaderboardCriteriaForCategory('schools'), ['value']);
@@ -96,12 +91,12 @@ function run(): void {
   assert.ok(llmsTxt.includes('`schools`'));
   assert.ok(llmsTxt.includes('12 Place categories'));
 
-  // 4. Locales (vi, en, cs) parity & zero em/en-dashes
+  // 4. Locales (vi, en) parity & zero em/en-dashes
   const localesDir = path.resolve(
     path.dirname(fileURLToPath(import.meta.url)),
     '../../../locales'
   );
-  for (const locale of ['vi', 'en', 'cs'] as const) {
+  for (const locale of ['vi', 'en'] as const) {
     const raw = readFileSync(path.join(localesDir, `${locale}.json`), 'utf8');
     const json = JSON.parse(raw) as Record<string, Record<string, unknown>>;
     const rate = json.rate as Record<string, Record<string, unknown>>;

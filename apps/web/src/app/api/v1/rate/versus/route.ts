@@ -858,7 +858,7 @@ export async function GET(req: NextRequest) {
     >(versusCategoryCriteriaHeadToHead(scoreA, scoreB));
     const categoryCriteriaHeadToHead: Array<
       ReturnType<typeof formatHeadToHeadRow> & {
-        label: { vi: string; en: string; cs: string };
+        label: { vi: string; en: string };
       }
     > = [];
     for (let i = 0; i < rawCategoryH2H.length; i += 1) {
@@ -877,7 +877,6 @@ export async function GET(req: NextRequest) {
         label: {
           vi: sanitizeLoneSurrogates(row.criterion.label.vi),
           en: sanitizeLoneSurrogates(row.criterion.label.en),
-          cs: sanitizeLoneSurrogates(row.criterion.label.cs),
         },
       });
     }

@@ -34,7 +34,6 @@ const LOCALE_TAG_MAP: ReadonlyMap<FormatLocale, string> = new Map<
 >([
   ['vi', 'vi-VN'],
   ['en', 'en-US'],
-  ['cs', 'cs-CZ'],
 ]);
 
 function setOwnProperty<T extends object>(
@@ -198,8 +197,8 @@ export function ratingFillPercent(value: number, digits = 1): number {
 }
 
 /**
- * The value as printed: `4.6` (vi, en), `4,6` (cs). At one decimal a value
- * that is not a score above 0 prints as `0.0`; callers show their own empty
+ * The value as printed: `4,6` (vi), `4.6` (en). At one decimal a value
+ * that is not a score above 0 prints as `0,0` / `0.0`; callers show their own empty
  * state for it.
  */
 export function formatRatingValue(
@@ -213,7 +212,7 @@ export function formatRatingValue(
 
 /**
  * The same value for a `data-rating` attribute that tests and scripts read
- * back: `4.6` on vi and en, `4,6` on cs. Never shown to a visitor.
+ * back: `4.6` on vi and en. Never shown to a visitor.
  */
 export function formatRatingAttr(
   value: number,
@@ -226,7 +225,7 @@ export function formatRatingAttr(
 
 /**
  * A review count with the locale's thousands separator: `11.204` (vi),
- * `11,204` (en), `11 204` (cs, non-breaking).
+ * `11,204` (en).
  */
 export function formatRatingCount(
   count: number,

@@ -12,15 +12,13 @@ import {
   type AppRouterInstance,
 } from 'next/dist/shared/lib/app-router-context.shared-runtime';
 import { PathnameContext } from 'next/dist/shared/lib/hooks-client-context.shared-runtime';
-import csMessages from '../../../../locales/cs.json';
 import enMessages from '../../../../locales/en.json';
 import viMessages from '../../../../locales/vi.json';
 
 /** The localized breadcrumb landmark label of `leaderboard` (DOS/Rate#2797). */
 function breadcrumbLabel(locale: string): string {
-  return { en: enMessages, cs: csMessages, vi: viMessages }[
-    locale as 'en' | 'cs' | 'vi'
-  ].leaderboard.breadcrumbAriaLabel;
+  return { en: enMessages, vi: viMessages }[locale as 'en' | 'vi'].leaderboard
+    .breadcrumbAriaLabel;
 }
 import { pickClientMessages } from '../../../lib/client-messages';
 import { EMPTY_RADAR_SIGNAL } from '../../../lib/deal-radar';
@@ -28,7 +26,7 @@ import { EMPTY_RADAR_SIGNAL } from '../../../lib/deal-radar';
 const testDir = dirname(fileURLToPath(import.meta.url));
 const webSrcDir = join(testDir, '..', '..', '..');
 
-const LOCALES = ['vi', 'en', 'cs'] as const;
+const LOCALES = ['vi', 'en'] as const;
 type Locale = (typeof LOCALES)[number];
 
 const TARGET_FILES = [
@@ -101,11 +99,7 @@ const SOURCE_AMBIGUOUS_BOOTSTRAP_PATTERNS: ReadonlyArray<
 ];
 
 function fullMessages(locale: Locale) {
-  return locale === 'en'
-    ? enMessages
-    : locale === 'cs'
-      ? csMessages
-      : viMessages;
+  return locale === 'en' ? enMessages : viMessages;
 }
 
 function clientMessages(locale: Locale) {
@@ -506,7 +500,7 @@ async function main() {
         'data-slot="badge"',
         'data-slot="button"',
         'rate-stars',
-        locale === 'cs' ? '4,3' : '4.3',
+        '4.3',
       ]) {
         assert.ok(
           retailCardHtml.includes(hook),
@@ -565,12 +559,7 @@ async function main() {
         asideBlock.includes(' · ') && !asideBlock.includes('<div'),
         `${locale}: ProductCard .rate-product-card-price-aside must render range and merchant count on one compact sub-line (#4280)`
       );
-      const expectedCompactGenuine =
-        locale === 'vi'
-          ? '-12,0%'
-          : locale === 'cs'
-            ? '-12,0\u00A0%'
-            : '-12.0%';
+      const expectedCompactGenuine = locale === 'vi' ? '-12,0%' : '-12.0%';
       assert.ok(
         retailCardHtml.includes(`>${expectedCompactGenuine}<`),
         `${locale}: ProductCard compact genuine delta must render "${expectedCompactGenuine}" with zero emojis`
@@ -601,12 +590,7 @@ async function main() {
           },
         })
       );
-      const expectedCompact128 =
-        locale === 'vi'
-          ? '-12,8%'
-          : locale === 'cs'
-            ? '-12,8\u00A0%'
-            : '-12.8%';
+      const expectedCompact128 = locale === 'vi' ? '-12,8%' : '-12.8%';
       assert.ok(
         compactGenuineHtml.includes('data-testid="radar-badge"') &&
           compactGenuineHtml.includes('role="img"') &&
@@ -634,12 +618,7 @@ async function main() {
           },
         })
       );
-      const expectedCompact210 =
-        locale === 'vi'
-          ? '+21,0%'
-          : locale === 'cs'
-            ? '+21,0\u00A0%'
-            : '+21.0%';
+      const expectedCompact210 = locale === 'vi' ? '+21,0%' : '+21.0%';
       assert.ok(
         compactFakeHtml.includes('data-testid="radar-badge"') &&
           compactFakeHtml.includes('data-radar-verdict="fake_sale_trap"') &&

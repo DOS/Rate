@@ -51,13 +51,6 @@ const METADATA_BY_LOCALE = {
     homeLabel: 'Home',
     breadcrumbLabel: 'Business Directory',
   },
-  cs: {
-    title: 'Ověřený adresář firem podle webové domény | Rate.vn',
-    description:
-      'Vyhledejte ověřené firmy na Rate.vn podle oficiální webové domény včetně výrobců, značek, prodejců, poskytovatelů služeb a propojených položek.',
-    homeLabel: 'Domů',
-    breadcrumbLabel: 'Adresář firem',
-  },
 } as const;
 
 export async function generateMetadata({

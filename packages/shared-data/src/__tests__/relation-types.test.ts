@@ -70,20 +70,12 @@ function testValidBehavior(): void {
       def!.forwardLabel.en
     );
     assert.equal(
-      getRelationTypeLabel(code, 'forward', 'cs'),
-      def!.forwardLabel.cs
-    );
-    assert.equal(
       getRelationTypeLabel(code, 'reverse', 'vi'),
       def!.reverseLabel.vi
     );
     assert.equal(
       getRelationTypeLabel(code, 'reverse', 'en'),
       def!.reverseLabel.en
-    );
-    assert.equal(
-      getRelationTypeLabel(code, 'reverse', 'cs'),
-      def!.reverseLabel.cs
     );
   }
 
@@ -97,16 +89,16 @@ function testValidBehavior(): void {
     'Chủ đầu tư'
   );
   assert.equal(
-    getRelationTypeLabel('developed_by', 'forward', 'cs-CZ'),
-    'Developer'
-  );
-  assert.equal(
-    getRelationTypeLabel('managed_by', 'forward', '\uFEFFcs_CZ'),
-    'Správa nemovitosti'
-  );
-  assert.equal(
     getRelationTypeLabel('developed_by', 'forward', 'en-US'),
     'Developer'
+  );
+  assert.equal(
+    getRelationTypeLabel('managed_by', 'forward', '\uFEFFen_GB'),
+    'Property Manager'
+  );
+  assert.equal(
+    getRelationTypeLabel('managed_by', 'forward', 'cs-CZ'),
+    'Property Manager'
   );
   assert.equal(
     getRelationTypeLabel('developed_by', 'forward', 'fr-FR'),
@@ -141,7 +133,7 @@ function testValidBehavior(): void {
     'English label'
   );
   assert.equal(
-    getRelationTypeLabel('custom_rel', 'forward', 'cs', {
+    getRelationTypeLabel('custom_rel', 'forward', 'de', {
       vi: 'Nhãn tiếng Việt',
       en: 'English label',
     }),
@@ -222,7 +214,7 @@ function testPrototypePollutionAndUnsafeKeys(): void {
   definePolluted('en', 'polluted_en');
   definePolluted('polluted_rel', {
     code: 'polluted_rel',
-    forwardLabel: { vi: 'hack', en: 'hack', cs: 'hack' },
+    forwardLabel: { vi: 'hack', en: 'hack' },
   });
   definePolluted('0', 'polluted_index_0');
 
@@ -251,7 +243,7 @@ function testPrototypePollutionAndUnsafeKeys(): void {
       'Developer'
     );
     assert.equal(
-      getRelationTypeLabel('developed_by', 'forward', 'cs_CZ'),
+      getRelationTypeLabel('developed_by', 'forward', 'en_GB'),
       'Developer'
     );
   } finally {
@@ -454,7 +446,7 @@ function testLoneSurrogatesControlCharsAndBounds(): void {
     null
   );
   assert.equal(
-    getRelationTypeLabel('developed_by', 'forward', `cs-${'x'.repeat(10_000)}`),
+    getRelationTypeLabel('developed_by', 'forward', `en-${'x'.repeat(10_000)}`),
     'Developer'
   );
 }

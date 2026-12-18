@@ -22,7 +22,6 @@ test('merchant cards stay compact on a phone', async ({ page }) => {
 for (const [path, lang] of [
   ['/merchants', 'vi'],
   ['/en/merchants', 'en'],
-  ['/cs/merchants', 'cs'],
 ] as const) {
   test(`merchant directory copy is plain on ${lang}`, async ({ page }) => {
     await page.goto(path);

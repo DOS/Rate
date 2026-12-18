@@ -14,7 +14,6 @@ import {
   humanizeCustomFieldKey,
   orderCustomFieldKeys,
 } from '../custom-fields-display';
-import { NBSP } from '../locale-format';
 import {
   ALL_CANONICAL_CATEGORY_SLUGS,
   CORE_TECH_CATEGORY_SLUGS,
@@ -105,7 +104,7 @@ async function main() {
   );
 
   for (const [key, meta] of Object.entries(CUSTOM_FIELD_METADATA)) {
-    for (const locale of ['vi', 'en', 'cs'] as const) {
+    for (const locale of ['vi', 'en'] as const) {
       const label = meta.labels[locale];
       assert.ok(label && label.trim().length > 0, `${key}.${locale} label`);
       assert.doesNotMatch(
@@ -117,7 +116,7 @@ async function main() {
   }
 
   // 2. Group headings & section eyebrow invariants (#1529, no leading digit, no `(` in VI).
-  for (const locale of ['vi', 'en', 'cs'] as const) {
+  for (const locale of ['vi', 'en'] as const) {
     const eyebrow = customFieldsSectionEyebrow(locale);
     assert.ok(eyebrow.length > 0);
     assert.doesNotMatch(eyebrow, /[\u2013\u2014]|&\x6ddash;/);
@@ -200,14 +199,6 @@ async function main() {
   assert.equal(acEn[2]?.value, 'No');
   assert.equal(acEn[3]?.value, '1-way (cooling only)');
 
-  const acCs = buildCustomFieldDisplayRows(
-    { capacity_btu: 12000, two_way: true },
-    'air-conditioners',
-    'cs'
-  );
-  assert.equal(acCs[0]?.value, `12${NBSP}000${NBSP}BTU`);
-  assert.equal(acCs[1]?.value, 'Dvoucestná');
-
   // Refrigerators: all 6 door styles + energy rating localization
   for (const [rawDoor, expectedEn] of [
     ['side_by_side', 'Side-by-side'],
@@ -235,14 +226,8 @@ async function main() {
     'refrigerators',
     'en'
   );
-  const energyCs = buildCustomFieldDisplayRows(
-    { energy_rating: '5 sao' },
-    'refrigerators',
-    'cs'
-  );
   assert.equal(energyVi[0]?.value, '5 sao');
   assert.equal(energyEn[0]?.value, '5 stars');
-  assert.equal(energyCs[0]?.value, `5${NBSP}hvězdiček`);
   assert.equal(energyEn[0]?.numericValue, 5);
   assert.equal(energyEn[0]?.higherIsBetter, true);
 
@@ -377,14 +362,11 @@ async function main() {
   };
   const ccVi = buildCustomFieldDisplayRows(ccPayload, 'credit-cards', 'vi');
   const ccEn = buildCustomFieldDisplayRows(ccPayload, 'credit-cards', 'en');
-  const ccCs = buildCustomFieldDisplayRows(ccPayload, 'credit-cards', 'cs');
   assert.equal(ccVi[2]?.value, '1.650.000 ₫');
   assert.equal(ccEn[2]?.value, '1,650,000 ₫');
-  assert.equal(ccCs[2]?.value, `1${NBSP}650${NBSP}000${NBSP}₫`);
   assert.equal(ccVi[2]?.higherIsBetter, false);
   assert.equal(ccVi[3]?.lang, undefined);
   assert.equal(ccEn[3]?.lang, 'vi');
-  assert.equal(ccCs[3]?.lang, 'vi');
   assert.equal(ccVi[4]?.value, '5%');
   assert.equal(ccVi[4]?.higherIsBetter, true);
   assert.equal(ccVi[5]?.value, '600.000 ₫');
@@ -393,7 +375,6 @@ async function main() {
   assert.equal(ccVi[6]?.higherIsBetter, false);
   assert.equal(ccVi[7]?.value, '1,99%');
   assert.equal(ccEn[7]?.value, '1.99%');
-  assert.equal(ccCs[7]?.value, `1,99${NBSP}%`);
   assert.equal(ccVi[7]?.higherIsBetter, false);
 
   // VPS hosting
@@ -422,9 +403,9 @@ async function main() {
     buildCustomFieldDisplayRows(
       { billing_cycle: 'monthly', datacenter_location: 'Hà Nội' },
       'vps-hosting',
-      'cs'
+      'en'
     )[1]?.value,
-    'Měsíčně'
+    'Monthly'
   );
   // The two big cities read in en and cs (DOS/Rate#2798); other Vietnamese
   // text is still marked `lang="vi"`.
@@ -459,7 +440,7 @@ async function main() {
     'cream',
     'wash',
   ] as const) {
-    for (const locale of ['vi', 'en', 'cs'] as const) {
+    for (const locale of ['vi', 'en'] as const) {
       const row = buildCustomFieldDisplayRows(
         { product_form: form },
         'cosmetics',
@@ -490,21 +471,21 @@ async function main() {
       expectedEn
     );
   }
-  for (const [country, expVi, expCs] of [
-    ['France', 'Pháp', 'Francie'],
-    ['Japan', 'Nhật Bản', 'Japonsko'],
-    ['South Korea', 'Hàn Quốc', 'Jižní Korea'],
-    ['Germany', 'Đức', 'Německo'],
-    ['USA', 'Mỹ', 'USA'],
-    ['Australia', 'Úc', 'Austrálie'],
-    ['Switzerland', 'Thụy Sĩ', 'Švýcarsko'],
-    ['UK', 'Anh', 'Spojené království'],
-    ['Vietnam', 'Việt Nam', 'Vietnam'],
-    ['Canada', 'Canada', 'Kanada'],
-    ['New Zealand', 'New Zealand', 'Nový Zéland'],
-    ['Thailand', 'Thái Lan', 'Thajsko'],
-    ['Netherlands', 'Hà Lan', 'Nizozemsko'],
-    ['Italy', 'Ý', 'Itálie'],
+  for (const [country, expVi] of [
+    ['France', 'Pháp'],
+    ['Japan', 'Nhật Bản'],
+    ['South Korea', 'Hàn Quốc'],
+    ['Germany', 'Đức'],
+    ['USA', 'Mỹ'],
+    ['Australia', 'Úc'],
+    ['Switzerland', 'Thụy Sĩ'],
+    ['UK', 'Anh'],
+    ['Vietnam', 'Việt Nam'],
+    ['Canada', 'Canada'],
+    ['New Zealand', 'New Zealand'],
+    ['Thailand', 'Thái Lan'],
+    ['Netherlands', 'Hà Lan'],
+    ['Italy', 'Ý'],
   ] as const) {
     assert.equal(
       buildCustomFieldDisplayRows(
@@ -513,14 +494,6 @@ async function main() {
         'vi'
       )[0]?.value,
       expVi
-    );
-    assert.equal(
-      buildCustomFieldDisplayRows(
-        { origin_country: country },
-        'cosmetics',
-        'cs'
-      )[0]?.value,
-      expCs
     );
   }
 
@@ -631,10 +604,6 @@ async function main() {
   assert.equal(
     buildCustomFieldDisplayRows({ curved: true }, 'monitors', 'en')[0]?.value,
     'Curved'
-  );
-  assert.equal(
-    buildCustomFieldDisplayRows({ curved: true }, 'monitors', 'cs')[0]?.value,
-    'Zakřivený'
   );
 
   const camEn = buildCustomFieldDisplayRows(
@@ -950,14 +919,6 @@ async function main() {
   );
   assert.equal(
     buildCustomFieldDisplayRows(
-      { camera_type: '360_camera' },
-      'cameras',
-      'cs'
-    )[0]?.value,
-    '360° kamera'
-  );
-  assert.equal(
-    buildCustomFieldDisplayRows(
       { camera_type: 'vlog_camera' },
       'cameras',
       'en'
@@ -968,11 +929,6 @@ async function main() {
     buildCustomFieldDisplayRows({ bandwidth: 'shared' }, 'vps-hosting', 'vi')[0]
       ?.value,
     'Chia sẻ'
-  );
-  assert.equal(
-    buildCustomFieldDisplayRows({ bandwidth: 'shared' }, 'vps-hosting', 'cs')[0]
-      ?.value,
-    'Sdílená'
   );
   assert.equal(
     buildCustomFieldDisplayRows(
@@ -990,14 +946,6 @@ async function main() {
     )[0]?.value,
     'Unlimited (100 Mbps)'
   );
-  assert.equal(
-    buildCustomFieldDisplayRows(
-      { bandwidth: 'Unlimited (100 Mbps)' },
-      'vps-hosting',
-      'cs'
-    )[0]?.value,
-    'Neomezený (100 Mbps)'
-  );
 
   // - Compare pre-localized cell bypasses phone localizeSpecValue (no half-translated mashup)
   const cardMashup = {
@@ -1010,7 +958,7 @@ async function main() {
       },
     },
   } as unknown as MasterProduct;
-  for (const loc of ['en', 'cs'] as const) {
+  for (const loc of ['en'] as const) {
     const grp = buildCustomFieldsCompareGroup(
       [cardMashup],
       'credit-cards',
@@ -1033,7 +981,7 @@ async function main() {
     `Expected all 3 Markdown columns pipe-escaped, got:\n${mdOut}`
   );
 
-  // - Singular/plural specSectionBadge across vi/en/cs
+  // - Singular/plural specSectionBadge across vi/en
   assert.equal(
     specSectionBadge(getSpecUiDictionary('vi'), 1),
     '1 nhóm thông số'
@@ -1041,30 +989,9 @@ async function main() {
   assert.equal(specSectionBadge(getSpecUiDictionary('en'), 1), '1 spec group');
   assert.equal(specSectionBadge(getSpecUiDictionary('en'), 2), '2 spec groups');
   assert.equal(specSectionBadge(getSpecUiDictionary('en'), 0), '0 spec groups');
-  assert.equal(
-    specSectionBadge(getSpecUiDictionary('cs'), 1),
-    '1 skupina parametrů'
-  );
-  assert.equal(
-    specSectionBadge(getSpecUiDictionary('cs'), 2),
-    '2 skupiny parametrů'
-  );
-  assert.equal(
-    specSectionBadge(getSpecUiDictionary('cs'), 4),
-    '4 skupiny parametrů'
-  );
-  assert.equal(
-    specSectionBadge(getSpecUiDictionary('cs'), 5),
-    '5 skupin parametrů'
-  );
-  assert.equal(
-    specSectionBadge(getSpecUiDictionary('cs'), 0),
-    '0 skupin parametrů'
-  );
 
   // - P3 formatting polish: sentence-case volume_ml_g, single-value age_range_months, short tenor_label
   assert.equal(customFieldLabel('volume_ml_g', 'en'), 'Volume / weight');
-  assert.equal(customFieldLabel('volume_ml_g', 'cs'), 'Objem / hmotnost');
   assert.equal(
     buildCustomFieldDisplayRows(
       { age_range_months: '12 tháng' },
@@ -1083,27 +1010,11 @@ async function main() {
   );
   assert.equal(
     buildCustomFieldDisplayRows(
-      { age_range_months: '12 tháng' },
-      'mother-baby',
-      'cs'
-    )[0]?.value,
-    `12${NBSP}měsíců`
-  );
-  assert.equal(
-    buildCustomFieldDisplayRows(
       { tenor_label: '7 ngày' },
       'bank-savings',
       'en'
     )[0]?.value,
     '7 days'
-  );
-  assert.equal(
-    buildCustomFieldDisplayRows(
-      { tenor_label: '7 ngày' },
-      'bank-savings',
-      'cs'
-    )[0]?.value,
-    `7${NBSP}dní`
   );
   assert.equal(
     buildCustomFieldDisplayRows(
@@ -1115,27 +1026,11 @@ async function main() {
   );
   assert.equal(
     buildCustomFieldDisplayRows(
-      { tenor_label: '1 tuần' },
-      'bank-savings',
-      'cs'
-    )[0]?.value,
-    `1${NBSP}týden`
-  );
-  assert.equal(
-    buildCustomFieldDisplayRows(
       { tenor_label: '1-2 tuần' },
       'bank-savings',
       'en'
     )[0]?.value,
     '1-2 weeks'
-  );
-  assert.equal(
-    buildCustomFieldDisplayRows(
-      { tenor_label: '1-2 tuần' },
-      'bank-savings',
-      'cs'
-    )[0]?.value,
-    `1-2${NBSP}týdny`
   );
 
   // Banks custom_fields formatting across all 4 bank_type enum values & 8 fields (#2157)
@@ -1210,7 +1105,7 @@ async function main() {
       Object.hasOwn(CUSTOM_FIELD_METADATA, resolvedKey),
       `Emitted key "${emittedKey}" (resolved: "${resolvedKey}") is missing from CUSTOM_FIELD_METADATA`
     );
-    for (const locale of ['vi', 'en', 'cs'] as const) {
+    for (const locale of ['vi', 'en'] as const) {
       const label = customFieldLabel(emittedKey, locale);
       assert.ok(
         label.trim().length > 0 && !label.includes('_'),
@@ -1232,14 +1127,6 @@ async function main() {
       'en'
     )[0]?.value,
     '12 months'
-  );
-  assert.equal(
-    buildCustomFieldDisplayRows(
-      { duration: '12 tháng' },
-      'internet-telecom',
-      'cs'
-    )[0]?.value,
-    `12${NBSP}měsíců`
   );
   assert.equal(
     buildCustomFieldDisplayRows(
@@ -1266,19 +1153,6 @@ async function main() {
     'Số 2'
   );
   assert.equal(
-    buildCustomFieldDisplayRows(
-      { formula_stage: 'Số 3' },
-      'mother-baby',
-      'cs'
-    )[0]?.value,
-    'Stupeň 3'
-  );
-  assert.equal(
-    buildCustomFieldDisplayRows({ skin_type: 'oily' }, 'cosmetics', 'cs')[0]
-      ?.value,
-    'Mastná pleť'
-  );
-  assert.equal(
     buildCustomFieldDisplayRows({ skin_type: 'normal' }, 'cosmetics', 'vi')[0]
       ?.value,
     'Da thường'
@@ -1298,7 +1172,7 @@ async function main() {
     'hotpot_bbq',
     'vietnamese',
   ] as const) {
-    for (const locale of ['vi', 'en', 'cs'] as const) {
+    for (const locale of ['vi', 'en'] as const) {
       const row = buildCustomFieldDisplayRows(
         { cuisine_type: cuisine },
         'restaurants',
@@ -1315,7 +1189,7 @@ async function main() {
     'a_la_carte',
     'street_food',
   ] as const) {
-    for (const locale of ['vi', 'en', 'cs'] as const) {
+    for (const locale of ['vi', 'en'] as const) {
       const row = buildCustomFieldDisplayRows(
         { service_style: style },
         'restaurants',
@@ -1347,14 +1221,6 @@ async function main() {
   );
   assert.equal(restVi[2]?.lang, undefined);
   assert.equal(restVi[3]?.lang, undefined);
-  assert.equal(
-    buildCustomFieldDisplayRows(
-      { dietary_options: 'Vegetarian, Vegan, Halal, Gluten-free' },
-      'restaurants',
-      'cs'
-    )[0]?.value,
-    'Vegetariánské, Veganské, Halal, Bezlepkové'
-  );
 
   // Wave L cafes: styles, drink focus, booleans, 24/7 amenity.
   for (const style of [
@@ -1365,7 +1231,7 @@ async function main() {
     'bakery_cafe',
     'pet_cafe',
   ] as const) {
-    for (const locale of ['vi', 'en', 'cs'] as const) {
+    for (const locale of ['vi', 'en'] as const) {
       const row = buildCustomFieldDisplayRows(
         { cafe_style: style },
         'cafes',
@@ -1374,7 +1240,7 @@ async function main() {
       assert.ok(row && row.value !== style && row.lang === undefined);
     }
   }
-  const cafeCs = buildCustomFieldDisplayRows(
+  const cafeEn = buildCustomFieldDisplayRows(
     {
       cafe_style: 'specialty_roastery',
       drink_focus: 'Coffee, Matcha, Milk tea, Tea, Bakery',
@@ -1383,20 +1249,14 @@ async function main() {
       amenities: ['24/7', 'Air conditioning', 'Pet-friendly'],
     },
     'cafes',
-    'cs'
+    'en'
   );
-  assert.equal(cafeCs[0]?.value, 'Výběrová káva a pražírna');
-  assert.equal(
-    cafeCs[1]?.value,
-    'Káva, Matcha, Mléčný čaj, Čaj, Pečivo a zákusky'
-  );
-  assert.equal(cafeCs[2]?.value, 'Ano');
-  assert.equal(cafeCs[3]?.value, 'Ne');
-  assert.equal(
-    cafeCs[4]?.value,
-    'Otevřeno 24/7, Klimatizace, Vhodné pro mazlíčky'
-  );
-  assert.equal(cafeCs[4]?.lang, undefined);
+  assert.equal(cafeEn[0]?.value, 'Specialty & roastery');
+  assert.equal(cafeEn[1]?.value, 'Coffee, Matcha, Milk tea, Tea, Bakery');
+  assert.equal(cafeEn[2]?.value, 'Yes');
+  assert.equal(cafeEn[3]?.value, 'No');
+  assert.equal(cafeEn[4]?.value, '24/7, Air conditioning, Pet-friendly');
+  assert.equal(cafeEn[4]?.lang, undefined);
 
   // Wave L hotels: property_type, hospitality star_rating tier, room_count plurals, amenities.
   for (const ptype of [
@@ -1406,7 +1266,7 @@ async function main() {
     'business_hotel',
     'hotel',
   ] as const) {
-    for (const locale of ['vi', 'en', 'cs'] as const) {
+    for (const locale of ['vi', 'en'] as const) {
       const row = buildCustomFieldDisplayRows(
         { property_type: ptype },
         'hotels',
@@ -1443,28 +1303,8 @@ async function main() {
     '5-star'
   );
   assert.equal(
-    buildCustomFieldDisplayRows({ star_rating: 5 }, 'hotels', 'cs')[0]?.value,
-    `5${NBSP}hvězdiček`
-  );
-  assert.equal(
-    buildCustomFieldDisplayRows({ star_rating: 4 }, 'hotels', 'cs')[0]?.value,
-    `4${NBSP}hvězdičky`
-  );
-  assert.equal(
-    buildCustomFieldDisplayRows({ star_rating: 1 }, 'hotels', 'cs')[0]?.value,
-    `1${NBSP}hvězdička`
-  );
-  assert.equal(
     buildCustomFieldDisplayRows({ room_count: 1 }, 'hotels', 'en')[0]?.value,
     '1 room'
-  );
-  assert.equal(
-    buildCustomFieldDisplayRows({ room_count: 3 }, 'hotels', 'cs')[0]?.value,
-    `3${NBSP}pokoje`
-  );
-  assert.equal(
-    buildCustomFieldDisplayRows({ room_count: 280 }, 'hotels', 'cs')[0]?.value,
-    `280${NBSP}pokojů`
   );
 
   // Wave L homestays: lodging_type, bedroom_count, max_guests, amenities.
@@ -1476,7 +1316,7 @@ async function main() {
     'serviced_apartment',
     'homestay',
   ] as const) {
-    for (const locale of ['vi', 'en', 'cs'] as const) {
+    for (const locale of ['vi', 'en'] as const) {
       const row = buildCustomFieldDisplayRows(
         { lodging_type: lodging },
         'homestays',
@@ -1512,26 +1352,6 @@ async function main() {
       .join(' | '),
     '1 bedroom | 1 guest'
   );
-  assert.equal(
-    buildCustomFieldDisplayRows(
-      { bedroom_count: 3, max_guests: 4 },
-      'homestays',
-      'cs'
-    )
-      .map((r) => r.value)
-      .join(' | '),
-    `3${NBSP}ložnice | 4${NBSP}hosté`
-  );
-  assert.equal(
-    buildCustomFieldDisplayRows(
-      { bedroom_count: 5, max_guests: 10 },
-      'homestays',
-      'cs'
-    )
-      .map((r) => r.value)
-      .join(' | '),
-    `5${NBSP}ložnic | 10${NBSP}hostů`
-  );
 
   // Wave L dental-clinics, gyms-fitness, spas-aesthetics, english-centers.
   const dentalVi = buildCustomFieldDisplayRows(
@@ -1558,7 +1378,7 @@ async function main() {
   assert.equal(dentalVi[1]?.lang, undefined);
   assert.equal(dentalVi[2]?.lang, undefined);
 
-  const gymCs = buildCustomFieldDisplayRows(
+  const gymEn = buildCustomFieldDisplayRows(
     {
       facility_type: 'boxing_martial_arts',
       training_programs:
@@ -1568,20 +1388,20 @@ async function main() {
         'Swimming pool, Sauna / Steam, Locker & Shower, Parking, InBody scan',
     },
     'gyms-fitness',
-    'cs'
+    'en'
   );
-  assert.equal(gymCs[0]?.value, 'Klub boxu a bojových umění');
+  assert.equal(gymEn[0]?.value, 'Boxing & martial arts gym');
   assert.equal(
-    gymCs[1]?.value,
-    'Posilovna a silový trénink, Jóga, Pilates, Skupinové lekce, Osobní trenér (PT), Box a kickfit'
+    gymEn[1]?.value,
+    'Gym / Strength, Yoga, Pilates, Group classes, Personal training (PT), Boxing / Kickfit'
   );
-  assert.equal(gymCs[2]?.value, 'Ano');
+  assert.equal(gymEn[2]?.value, 'Yes');
   assert.equal(
-    gymCs[3]?.value,
-    'Bazén, Sauna / Pára, Skříňky a sprchy, Parkování, Měření InBody'
+    gymEn[3]?.value,
+    'Swimming pool, Sauna / Steam, Locker & Shower, Parking, InBody scan'
   );
-  assert.equal(gymCs[1]?.lang, undefined);
-  assert.equal(gymCs[3]?.lang, undefined);
+  assert.equal(gymEn[1]?.lang, undefined);
+  assert.equal(gymEn[3]?.lang, undefined);
 
   const spaVi = buildCustomFieldDisplayRows(
     {
@@ -1651,13 +1471,13 @@ async function main() {
   const hotelCompare = buildCustomFieldsCompareGroup(
     [hotelA, hotelB],
     'hotels',
-    'cs'
+    'en'
   )!;
-  assert.equal(hotelCompare.title, 'Parametry hotelu a vybavení');
+  assert.equal(hotelCompare.title, 'Hotel & room details');
   const starRow = hotelCompare.rows.find((r) => r.id === 'custom_star_rating')!;
   assert.equal(starRow.higherIsBetter, true);
-  assert.equal(starRow.renderValue(hotelA), `5${NBSP}hvězdiček`);
-  assert.equal(starRow.renderValue(hotelB), `4${NBSP}hvězdičky`);
+  assert.equal(starRow.renderValue(hotelA), '5-star');
+  assert.equal(starRow.renderValue(hotelB), '4-star');
 
   // 15. Wave O bank-branches display parity across vi/en/cs (#2356).
   for (const branchType of [
@@ -1668,7 +1488,7 @@ async function main() {
     'atm_kiosk',
     'priority_lounge',
   ] as const) {
-    for (const locale of ['vi', 'en', 'cs'] as const) {
+    for (const locale of ['vi', 'en'] as const) {
       const row = buildCustomFieldDisplayRows(
         { branch_type: branchType },
         'bank-branches',
@@ -1691,7 +1511,7 @@ async function main() {
     'business_banking',
     'mortgage',
   ] as const) {
-    for (const locale of ['vi', 'en', 'cs'] as const) {
+    for (const locale of ['vi', 'en'] as const) {
       const row = buildCustomFieldDisplayRows(
         { services: service },
         'bank-branches',
@@ -1758,35 +1578,6 @@ async function main() {
   assert.equal(branchEn[4]?.value, 'Yes');
   assert.equal(branchEn[5]?.value, 'No');
 
-  const branchCs = buildCustomFieldDisplayRows(
-    {
-      branch_type: 'main_branch',
-      services: 'teller, foreign_exchange',
-      has_atm_24_7: true,
-      has_cdm: false,
-      open_saturday: true,
-      has_parking: true,
-    },
-    'bank-branches',
-    'cs'
-  );
-  assert.deepEqual(
-    branchCs.map((r) => r.key),
-    [
-      'branch_type',
-      'services',
-      'has_atm_24_7',
-      'has_cdm',
-      'open_saturday',
-      'has_parking',
-    ]
-  );
-  assert.equal(branchCs[0]?.value, 'Hlavní pobočka');
-  assert.equal(branchCs[1]?.value, 'Přepážka, Směnárna / Devizy');
-  assert.equal(branchCs[2]?.value, 'Bankomat 24/7 k dispozici');
-  assert.equal(branchCs[3]?.value, 'Bez vkladomatu CDM');
-  assert.equal(branchCs[4]?.value, 'Ano');
-  assert.equal(branchCs[5]?.value, 'Ano');
   assert.equal(
     customFieldsGroupHeading('vi', 'bank-branches'),
     'Thông tin điểm giao dịch'
@@ -1794,10 +1585,6 @@ async function main() {
   assert.equal(
     customFieldsGroupHeading('en', 'bank-branches'),
     'Branch details'
-  );
-  assert.equal(
-    customFieldsGroupHeading('cs', 'bank-branches'),
-    'Parametry pobočky'
   );
 
   console.warn('✅ Category custom_fields display & compare suite passed');

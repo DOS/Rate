@@ -12,7 +12,6 @@ import {
 import { PathnameContext } from 'next/dist/shared/lib/hooks-client-context.shared-runtime';
 import { getRatingCriteria } from '@repo/shared-data/rules';
 
-import csMessages from '../../../locales/cs.json';
 import enMessages from '../../../locales/en.json';
 import viMessages from '../../../locales/vi.json';
 import VersusInteractiveScoreboard from '../../components/compare/VersusInteractiveScoreboard';
@@ -56,20 +55,18 @@ import type { MasterProduct } from '../rate-api';
 import type { ReviewItem } from '../rate-domain';
 import { extractCategoryCriteriaScores } from '../use-case-weights';
 
-type Locale = 'vi' | 'en' | 'cs';
+type Locale = 'vi' | 'en';
 
-const LOCALES: readonly Locale[] = ['vi', 'en', 'cs'];
+const LOCALES: readonly Locale[] = ['vi', 'en'];
 
 const CATALOGS: Record<Locale, Record<string, unknown>> = {
   vi: viMessages as unknown as Record<string, unknown>,
   en: enMessages as unknown as Record<string, unknown>,
-  cs: csMessages as unknown as Record<string, unknown>,
 };
 
 const NOT_RATED_YET_LABELS: Record<Locale, string> = {
   vi: 'Chưa có đánh giá',
   en: 'Not rated yet',
-  cs: 'Zatím nehodnoceno',
 };
 
 const TEN_SCALE_FORBIDDEN_RE =

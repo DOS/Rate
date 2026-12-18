@@ -6,7 +6,6 @@ import { fileURLToPath } from 'node:url';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { NextIntlClientProvider } from 'next-intl';
-import csMessages from '../../../../locales/cs.json';
 import enMessages from '../../../../locales/en.json';
 import viMessages from '../../../../locales/vi.json';
 import {
@@ -21,11 +20,10 @@ import { ReportReasonDialog } from '@/components/reviews/ReviewReportDialog';
 const here = dirname(fileURLToPath(import.meta.url));
 const webSrcDir = join(here, '..', '..', '..');
 
-const LOCALES = ['vi', 'en', 'cs'] as const;
+const LOCALES = ['vi', 'en'] as const;
 const MESSAGES_BY_LOCALE = {
   vi: viMessages,
   en: enMessages,
-  cs: csMessages,
 } as const;
 
 const IntlProvider = NextIntlClientProvider as React.ComponentType<{

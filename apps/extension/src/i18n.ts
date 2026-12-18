@@ -290,13 +290,13 @@ export function tHtml(key: MessageKey, htmlParts: readonly string[]): string {
   );
 }
 
-// Marks that occur in Vietnamese and not in Czech or English, once the text
+// Marks that occur in Vietnamese and not in English, once the text
 // is decomposed: grave, circumflex, tilde, breve, hook, horn, dot below.
 // French, Spanish or Slovak names ("Lancôme", "São") carry them too.
 const VIETNAMESE_MARKS =
   /\u0111|\u0110|\u0300|\u0302|\u0303|\u0306|\u0309|\u031b|\u0323/g;
 
-// Common Vietnamese words with no such mark (acute only, as Czech has, or
+// Common Vietnamese words with no such mark (acute only or
 // none), so "Camera kép" or "Giá khá cao" is still recognised.
 const VIETNAMESE_WORDS = new Set([
   'gi\u00e1',
@@ -335,7 +335,7 @@ export function isVietnameseText(text: string): boolean {
 }
 
 /**
- * ` lang="vi"` for Vietnamese server text shown in an English or Czech panel,
+ * ` lang="vi"` for Vietnamese server text shown in an English panel,
  * so screen readers read it as Vietnamese (DOS/Rate#1374); empty otherwise.
  */
 export function contentLangAttr(text: string): string {

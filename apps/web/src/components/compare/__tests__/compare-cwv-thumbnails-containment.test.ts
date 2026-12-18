@@ -12,7 +12,6 @@ import {
 } from 'next/dist/shared/lib/app-router-context.shared-runtime';
 import { SearchParamsContext } from 'next/dist/shared/lib/hooks-client-context.shared-runtime';
 import type { MasterProduct } from '@repo/shared-data';
-import csMessages from '../../../../locales/cs.json';
 import enMessages from '../../../../locales/en.json';
 import viMessages from '../../../../locales/vi.json';
 import { pickClientMessages } from '@/lib/client-messages';
@@ -21,7 +20,7 @@ import CompareStickyHeader, {
 } from '../CompareStickyHeader';
 import CompareWorkspace from '../CompareWorkspace';
 
-type Locale = 'vi' | 'en' | 'cs';
+type Locale = 'vi' | 'en';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const compareDir = join(here, '..');
@@ -44,8 +43,7 @@ const IntlProvider = NextIntlClientProvider as React.ComponentType<{
 }>;
 
 function messagesFor(locale: Locale) {
-  const full =
-    locale === 'en' ? enMessages : locale === 'cs' ? csMessages : viMessages;
+  const full = locale === 'en' ? enMessages : viMessages;
   return pickClientMessages(
     full as unknown as Record<string, unknown>,
     'compare'
@@ -214,7 +212,7 @@ describe('Compare CWV header thumbnails and screen-only CSS containment (DOS/Rat
   const allPhones = [phoneA, phoneB, phoneC];
 
   it('emits explicit width/height, loading="eager", and conditional fetchPriority="high" on matrix and mobile header thumbnails across vi/en/cs', () => {
-    for (const locale of ['vi', 'en', 'cs'] as const) {
+    for (const locale of ['vi', 'en'] as const) {
       const html = renderWorkspace(allPhones, allPhones, locale, 'compare');
 
       // Desktop <thead> matrix header thumbnails (36x36).
@@ -400,7 +398,7 @@ describe('Compare CWV header thumbnails and screen-only CSS containment (DOS/Rat
       },
     ];
 
-    for (const locale of ['vi', 'en', 'cs'] as const) {
+    for (const locale of ['vi', 'en'] as const) {
       const messages = messagesFor(locale);
       const html = renderToStaticMarkup(
         React.createElement(

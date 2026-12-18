@@ -1,8 +1,7 @@
-import type csMessages from '../../locales/cs.json';
 import type enMessages from '../../locales/en.json';
 import type viMessages from '../../locales/vi.json';
 
-export type SupportedRateLocale = 'vi' | 'en' | 'cs';
+export type SupportedRateLocale = 'vi' | 'en';
 export type RateLocale = SupportedRateLocale;
 
 const MAX_LOCALE_INPUT_LEN = 128;
@@ -47,8 +46,8 @@ export function normalizeRateLocale(
   if (typeof primary !== 'string' || UNSAFE_KEYS.has(primary)) {
     return 'vi';
   }
-  if (primary === 'en' || primary === 'cs') {
-    return primary;
+  if (primary === 'en') {
+    return 'en';
   }
   return 'vi';
 }
@@ -62,6 +61,4 @@ type AssertAssignable<_Target, _Source extends _Target> = true;
 export type AssertCatalogParity = [
   AssertAssignable<typeof viMessages, typeof enMessages>,
   AssertAssignable<typeof enMessages, typeof viMessages>,
-  AssertAssignable<typeof viMessages, typeof csMessages>,
-  AssertAssignable<typeof csMessages, typeof viMessages>,
 ];

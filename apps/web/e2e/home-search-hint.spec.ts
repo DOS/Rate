@@ -2,7 +2,7 @@ import { expect, test } from '@playwright/test';
 
 // The home search hint reads whole on a 360px phone in every locale, and the
 // long hint with its examples stays on wider screens (DOS/Rate#1488).
-for (const locale of ['vi', 'en', 'cs']) {
+for (const locale of ['vi', 'en']) {
   test(`home search hint fits a 360px phone in ${locale}`, async ({
     page,
     baseURL,

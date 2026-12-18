@@ -5,7 +5,6 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { NextIntlClientProvider } from 'next-intl';
 
-import csMessages from '../../../locales/cs.json';
 import enMessages from '../../../locales/en.json';
 import viMessages from '../../../locales/vi.json';
 import ExpertStarRating from '../../components/elementary/ExpertStarRating';
@@ -80,38 +79,33 @@ import {
 } from '../seo';
 import { versusVerdictCopy, versusVerdictFor } from '../versus-verdict';
 
-type Locale = 'vi' | 'en' | 'cs';
+type Locale = 'vi' | 'en';
 
-const LOCALES: readonly Locale[] = ['vi', 'en', 'cs'];
+const LOCALES: readonly Locale[] = ['vi', 'en'];
 
 const CATALOGS: Record<Locale, Record<string, unknown>> = {
   vi: viMessages as unknown as Record<string, unknown>,
   en: enMessages as unknown as Record<string, unknown>,
-  cs: csMessages as unknown as Record<string, unknown>,
 };
 
 const AUTOMATED_SCORE_LABELS: Record<Locale, string> = {
   vi: 'Điểm benchmark tự động',
   en: 'Automated benchmark score',
-  cs: 'Automatické benchmarkové skóre',
 };
 
 const METHODOLOGY_LINK_LABELS: Record<Locale, string> = {
   vi: 'Xem phương pháp chấm',
   en: 'View methodology',
-  cs: 'Zobrazit metodiku',
 };
 
 const EXTERNAL_EXPERT_HEADINGS: Record<Locale, string> = {
   vi: 'Điểm chuyên gia',
   en: 'Expert score',
-  cs: 'Expertní skóre',
 };
 
 const EXTERNAL_ARTICLE_LINK_LABELS: Record<Locale, string> = {
   vi: 'Xem bài gốc',
   en: 'Read review',
-  cs: 'Původní recenze',
 };
 
 const ALL_EIGHT_AUTOMATED_BENCHMARK_SLUGS = [

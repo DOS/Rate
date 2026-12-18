@@ -13,11 +13,6 @@ const COPY = {
       'Rate.vn API & Rate.vn MCP Server - REST API v1 docs for developers | Rate.vn',
     h1: 'Developer portal & Rate.vn API & Rate.vn MCP Server (REST API v1)',
   },
-  cs: {
-    title:
-      'Rate.vn API & Rate.vn MCP Server - Dokumentace REST API v1 pro vývojáře | Rate.vn',
-    h1: 'Portál pro vývojáře & Rate.vn API & Rate.vn MCP Server (REST API v1)',
-  },
 };
 
 for (const [locale, copy] of Object.entries(COPY)) {

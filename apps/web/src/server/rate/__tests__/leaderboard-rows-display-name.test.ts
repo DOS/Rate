@@ -186,13 +186,11 @@ async function main() {
   const expectedTvTitles = {
     vi: 'Tivi Samsung Neo QLED 4K 65 inch QA65QN70H',
     en: 'Samsung Neo QLED 4K 65" TV QA65QN70H',
-    cs: 'Televize Samsung Neo QLED 4K 65" QA65QN70H',
   } as const;
 
   const expectedAcTitles = {
     vi: 'Điều hòa Daikin Inverter 2 chiều 1.5 HP FTKY35WAVMV',
     en: 'Daikin Inverter 2-way 1.5 HP Air Conditioner FTKY35WAVMV',
-    cs: 'Klimatizace Daikin Inverter dvoucestná 1,5 HP FTKY35WAVMV',
   } as const;
 
   const countsByMaster = {
@@ -200,7 +198,7 @@ async function main() {
     [acRowMissingMetadataSlug.id]: 1,
   };
 
-  for (const locale of ['vi', 'en', 'cs'] as const) {
+  for (const locale of ['vi', 'en'] as const) {
     const tvPayload = buildLeaderboardCategoryPayload(
       'tvs',
       [tvRowMissingMetadataSlug],

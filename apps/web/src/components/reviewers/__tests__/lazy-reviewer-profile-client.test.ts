@@ -7,7 +7,6 @@ import { fileURLToPath } from 'node:url';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { createTranslator } from 'next-intl';
-import csMessages from '../../../../locales/cs.json';
 import enMessages from '../../../../locales/en.json';
 import viMessages from '../../../../locales/vi.json';
 import {
@@ -37,13 +36,12 @@ const cssPath = join(
 );
 const selfPath = fileURLToPath(import.meta.url);
 
-const LOCALES = ['vi', 'en', 'cs'] as const;
+const LOCALES = ['vi', 'en'] as const;
 type Locale = (typeof LOCALES)[number];
 
 const MESSAGES_BY_LOCALE: Record<Locale, Record<string, unknown>> = {
   vi: viMessages as unknown as Record<string, unknown>,
   en: enMessages as unknown as Record<string, unknown>,
-  cs: csMessages as unknown as Record<string, unknown>,
 };
 
 const MEMBER_PROFILE: PublicReviewerProfile = {
@@ -443,8 +441,7 @@ describe('LazyReviewerProfileClient code-splitting, SSR facade, and containment 
             locale: string;
             namespace: string;
           }) => {
-            const safeLocale: Locale =
-              locale === 'en' || locale === 'cs' ? locale : 'vi';
+            const safeLocale: Locale = locale === 'en' ? 'en' : 'vi';
             return createTranslator({
               locale: safeLocale,
               messages: MESSAGES_BY_LOCALE[safeLocale],

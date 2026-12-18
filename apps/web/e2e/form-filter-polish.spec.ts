@@ -19,7 +19,7 @@ const lineCount = (page: Page, selector: string) =>
     })
   );
 
-for (const locale of ['vi', 'en', 'cs']) {
+for (const locale of ['vi', 'en']) {
   test(`rating filter options stay on one line in ${locale}`, async ({
     page,
     baseURL,

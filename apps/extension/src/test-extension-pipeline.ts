@@ -1057,7 +1057,7 @@ async function runTests() {
       );
     }
     // The build ships the chrome.i18n catalogues (DOS/Rate#1304).
-    for (const locale of ['vi', 'en', 'cs']) {
+    for (const locale of ['vi', 'en']) {
       assert.ok(
         fs.existsSync(
           path.resolve(__dirname, `../dist/_locales/${locale}/messages.json`)
@@ -4156,7 +4156,7 @@ async function runTests() {
     );
     assert.equal(localizeSpecValue({} as unknown as string, 'vi'), '-');
     assert.equal(localizeSpecValue('__proto__', 'en'), '-');
-    assert.equal(localizeSpecValue('N/A', 'cs'), '-');
+    assert.equal(localizeSpecValue('N/A', 'en'), '-');
 
     console.log(
       '  \u2705 [Rate-Domain & Spec-Localizer Numeric, Key-Spec, and Sentinel Bounds (#1038)] Verified'
@@ -4802,7 +4802,7 @@ async function runTests() {
       ).length,
       3
     );
-    for (const locale of ['vi', 'en', 'cs']) {
+    for (const locale of ['vi', 'en']) {
       const messages = JSON.parse(
         fs.readFileSync(
           path.resolve(__dirname, `_locales/${locale}/messages.json`),
@@ -4821,7 +4821,7 @@ async function runTests() {
         ['seconds']
       );
       assert.ok(
-        !/ít phút|few minutes|pár minut/.test(
+        !/ít phút|few minutes/.test(
           messages.lookupErrorRateLimited!.message
         ),
         locale
@@ -5050,7 +5050,7 @@ async function runTests() {
     const globalWithChrome = globalThis as { chrome?: unknown };
     const previousChrome = globalWithChrome.chrome;
     try {
-      for (const locale of ['en', 'cs'] as const) {
+      for (const locale of ['en'] as const) {
         globalWithChrome.chrome = {
           i18n: {
             getMessage: (name: string, subs?: string[]) => {
@@ -5098,7 +5098,7 @@ async function runTests() {
       globalWithChrome.chrome = previousChrome;
     }
     console.log(
-      '  ✅ [Vietnamese server text in an en or cs panel (#1374)] Verified'
+      '  ✅ [Vietnamese server text in an en panel (#1374)] Verified'
     );
   }
 
@@ -5183,7 +5183,7 @@ async function runTests() {
     );
   }
 
-  // vi, en and cs through chrome.i18n (DOS/Rate#1304)
+  // vi and en through chrome.i18n (DOS/Rate#1304)
   {
     const catalogues = readLocaleCatalogues();
     const viKeys = Object.keys(catalogues.vi).sort();
@@ -5318,10 +5318,6 @@ async function runTests() {
       formatCatalogueEntry(catalogues.en.reviewAuthenticValue!, ['85', '40']),
       '85% (reviews: 40)'
     );
-    assert.equal(
-      formatCatalogueEntry(catalogues.cs.offerOutOfStock!),
-      'Není skladem'
-    );
     const globalWithChrome = globalThis as { chrome?: unknown };
     const previousChrome = globalWithChrome.chrome;
     globalWithChrome.chrome = {
@@ -5347,7 +5343,7 @@ async function runTests() {
     } finally {
       globalWithChrome.chrome = previousChrome;
     }
-    console.log('  ✅ [vi, en and cs through chrome.i18n (#1304)] Verified');
+    console.log('  ✅ [vi and en through chrome.i18n (#1304)] Verified');
   }
 
   // The verdict label and explanation in the extension's language, from the
@@ -5435,10 +5431,10 @@ async function runTests() {
     );
 
     // Every locale has each message with one placeholder per param.
-    const placeholderCount = (key: string, locale: 'vi' | 'en' | 'cs') =>
+    const placeholderCount = (key: string, locale: 'vi' | 'en') =>
       Object.keys(catalogues[locale][key]?.placeholders ?? {}).length;
     for (const spec of Object.values(VERDICT_MESSAGES)) {
-      for (const locale of ['vi', 'en', 'cs'] as const) {
+      for (const locale of ['vi', 'en'] as const) {
         assert.ok(catalogues[locale][spec.label], `${locale}.${spec.label}`);
         assert.ok(
           catalogues[locale][spec.explanation],
@@ -5455,10 +5451,10 @@ async function runTests() {
       }
     }
 
-    // With an English or Czech browser the verdict reads in that language.
+    // With an English browser the verdict reads in English.
     const globalWithChrome = globalThis as { chrome?: unknown };
     const previousChrome = globalWithChrome.chrome;
-    const useLocale = (locale: 'en' | 'cs') => {
+    const useLocale = (locale: 'en') => {
       globalWithChrome.chrome = {
         i18n: {
           getMessage: (name: string, subs?: string[]) => {
@@ -5483,12 +5479,6 @@ async function runTests() {
       assert.equal(
         verdictTexts(keyword).explanation,
         'The product title contains the accessory or part keyword "ốp lưng".'
-      );
-      useLocale('cs');
-      assert.equal(verdictTexts(above).label, 'Nad trhem +9,5 %');
-      assert.equal(
-        verdictTexts(serverAssessments[9]!).label,
-        'Férová tržní cena'
       );
     } finally {
       globalWithChrome.chrome = previousChrome;
@@ -7521,7 +7511,7 @@ async function runTests() {
       const g = globalThis as Record<string, unknown>;
       const restoreI18nChrome = snapshotGlobals(g, ['chrome']);
       try {
-        for (const locale of ['vi', 'en', 'cs'] as const) {
+        for (const locale of ['vi', 'en'] as const) {
           const cat = catalogues[locale];
           g.chrome = {
             i18n: {
@@ -11925,7 +11915,7 @@ async function runTests() {
     }
   }
 
-  // --- DOS/Rate#1839: Czech (cs) VND non-breaking-space grouping & comma-decimal formatting ---
+  // --- DOS/Rate#1839: Locale VND grouping & decimal formatting across pill and sidepanel ---
   {
     const {
       buildCrowdIngestPayload,
@@ -11938,31 +11928,29 @@ async function runTests() {
     const {
       buildSvgSparkline,
       ratingStarText,
-      renderLookupErrorHtml,
       renderOffersCardHtml,
       renderReviewCardHtml,
       renderVariantPickerHtml,
-      riskScoreText,
-      trustText,
     } = await import('./sidepanel/panel-view.js');
     const { verdictTexts } = await import('./verdict-display.js');
     const { formatCatalogueEntry } = await import('./i18n.js');
-    const { formatDecimal, formatPriceVnd } =
+    const { formatPriceVnd } =
       await import('../../web/src/lib/locale-format.js');
 
     const NBSP = '\u00A0';
     const catalogues = readLocaleCatalogues();
 
-    // 1. Direct helper checks across omitted, vi, en, and cs locales + parity with locale-format.ts.
+    // 1. Direct helper checks across omitted, vi, en, and unknown locales + parity with locale-format.ts.
     for (const loc of [
       undefined,
       'vi',
       'vi-VN',
       'en',
       'en-US',
+      'cs',
       'de',
     ] as const) {
-      // en groups with commas like the site (DOS/Rate#2441), vi and others with dots.
+      // en groups with commas like the site (DOS/Rate#2441), vi and unknown locales keep dots.
       assert.equal(
         formatSafeExtensionVnd(15_990_000, 'N/A', loc),
         loc === 'en' || loc === 'en-US' ? '15,990,000 ₫' : '15.990.000 ₫'
@@ -11985,51 +11973,6 @@ async function runTests() {
       assert.equal(formatSafeNumber(1250, { min: 0 }, loc), '1250');
     }
 
-    for (const csLoc of ['cs', 'cs-CZ', 'CS_cz', ' cs '] as const) {
-      assert.equal(
-        formatSafeExtensionVnd(15_990_000, 'N/A', csLoc),
-        `15${NBSP}990${NBSP}000${NBSP}₫`
-      );
-      assert.equal(
-        formatSafeExtensionVnd(15_990_000, 'N/A', csLoc),
-        formatPriceVnd(15_990_000, 'cs')
-      );
-      assert.equal(formatSafeExtensionVnd(999, 'N/A', csLoc), `999${NBSP}₫`);
-      assert.equal(
-        formatSafeExtensionVnd(1_000_000_000, 'N/A', csLoc),
-        `1${NBSP}000${NBSP}000${NBSP}000${NBSP}₫`
-      );
-      assert.equal(
-        formatSafeNumber(4.5, { min: 0, max: 5, decimals: 1 }, csLoc),
-        '4,5'
-      );
-      assert.equal(
-        formatSafeNumber(4.5, { min: 0, max: 5, decimals: 1 }, csLoc),
-        formatDecimal(4.5, 'cs', 1)
-      );
-      assert.equal(
-        formatSafeNumber(8.8, { min: 0, max: 10, decimals: 1 }, csLoc),
-        '8,8'
-      );
-      assert.equal(
-        formatSafeNumber(8.8, { min: 0, max: 10, decimals: 1, locale: csLoc }),
-        '8,8'
-      );
-      assert.equal(
-        formatSafeNumber(5, { min: 0, max: 5, decimals: 1 }, csLoc),
-        '5,0'
-      );
-      assert.equal(formatSafeNumber(1250, { min: 0 }, csLoc), `1${NBSP}250`);
-      assert.equal(
-        formatSafeNumber(1250.5, { decimals: 1 }, csLoc),
-        `1${NBSP}250,5`
-      );
-      assert.equal(
-        formatSafeNumber(-1250.5, { decimals: 1 }, csLoc),
-        `-1${NBSP}250,5`
-      );
-    }
-
     // Invalid inputs still return fallback across locales.
     for (const badVnd of [
       0,
@@ -12039,11 +11982,11 @@ async function runTests() {
       Number.POSITIVE_INFINITY,
       2_000_000_000,
     ]) {
-      assert.equal(formatSafeExtensionVnd(badVnd, 'N/A', 'cs'), 'N/A');
+      assert.equal(formatSafeExtensionVnd(badVnd, 'N/A', 'en'), 'N/A');
       assert.equal(formatSafeExtensionVnd(badVnd, 'N/A', 'vi'), 'N/A');
     }
     assert.equal(
-      formatSafeNumber('<script>', { decimals: 1, fallback: 0 }, 'cs'),
+      formatSafeNumber('<script>', { decimals: 1, fallback: 0 }, 'vi'),
       '0,0'
     );
 
@@ -12079,7 +12022,7 @@ async function runTests() {
       ] as const
     ).map((k) => [k, Object.getOwnPropertyDescriptor(g, k)] as const);
 
-    const makeI18n = (locale: 'vi' | 'en' | 'cs') => ({
+    const makeI18n = (locale: 'vi' | 'en') => ({
       getMessage: (key: string, subs?: string | string[]) => {
         const entry = catalogues[locale][key];
         if (!entry) return '';
@@ -12093,32 +12036,32 @@ async function runTests() {
     });
 
     try {
-      g.chrome = { i18n: makeI18n('cs') };
+      g.chrome = { i18n: makeI18n('en') };
 
-      const lookupParamsCs = buildLookupParams(rawSignal1839, 'full');
-      assert.equal(lookupParamsCs.get('price'), '15990000');
-      assert.equal(lookupParamsCs.get('originalPrice'), '18990000');
-      assert.equal(lookupParamsCs.get('selectedVariant'), '256GB - 4.5G');
-      const obsCs = buildExtensionObservationV1(
+      const lookupParamsEn = buildLookupParams(rawSignal1839, 'full');
+      assert.equal(lookupParamsEn.get('price'), '15990000');
+      assert.equal(lookupParamsEn.get('originalPrice'), '18990000');
+      assert.equal(lookupParamsEn.get('selectedVariant'), '256GB - 4.5G');
+      const obsEn = buildExtensionObservationV1(
         rawSignal1839,
         new Date('2026-11-22T00:00:00.000Z'),
         '2.0.0'
       );
-      assert.equal(obsCs?.price_vnd, 15_990_000);
-      assert.equal(obsCs?.variant_label, '256GB - 4.5G');
-      const crowdCs = buildCrowdIngestPayload(rawSignal1839);
-      assert.equal(crowdCs.price, 15_990_000);
-      assert.equal(crowdCs.ratingStar, 4.5);
+      assert.equal(obsEn?.price_vnd, 15_990_000);
+      assert.equal(obsEn?.variant_label, '256GB - 4.5G');
+      const crowdEn = buildCrowdIngestPayload(rawSignal1839);
+      assert.equal(crowdEn.price, 15_990_000);
+      assert.equal(crowdEn.ratingStar, 4.5);
       assert.ok(
         buildProductSignalSignature(rawSignal1839).includes('15990000')
       );
-      const sparkCs = buildSvgSparkline([
+      const sparkEn = buildSvgSparkline([
         { date: '2026-11-01', price: 15_990_000 },
         { date: '2026-11-02', price: 16_990_000 },
       ]);
-      assert.ok(!sparkCs.includes(NBSP) && sparkCs.includes('points="'));
+      assert.ok(!sparkEn.includes(NBSP) && sparkEn.includes('points="'));
 
-      // 3. Pure UI builders (panel-view.ts & verdict-display.ts) across vi, en, and cs.
+      // 3. Pure UI builders (panel-view.ts & verdict-display.ts) across vi and en.
       const variantLookup = {
         matchStatus: 'exact_listing' as const,
         detectedStorageGb: 256,
@@ -12207,30 +12150,7 @@ async function runTests() {
         assert.ok(vTexts.label.includes(loc === 'vi' ? '10,3%' : '10.3%'));
       }
 
-      g.chrome = { i18n: makeI18n('cs') };
-      const varHtmlCs = renderVariantPickerHtml(variantLookup);
-      assert.ok(
-        varHtmlCs.includes('data-variant="256GB - 4.5G"'),
-        'machine data-variant attribute must remain unchanged under cs'
-      );
-      assert.ok(
-        varHtmlCs.includes(`(15${NBSP}990${NBSP}000${NBSP}₫)`),
-        'variant button label must format VND with Czech NBSP under cs'
-      );
-      assert.equal(ratingStarText(4.5), '★ 4,5');
-      const offHtmlCs = renderOffersCardHtml(offers1839);
-      assert.ok(offHtmlCs.includes(`15${NBSP}990${NBSP}000${NBSP}₫`));
-      assert.ok(offHtmlCs.includes('data-offer-rating="true"'));
-      assert.ok(offHtmlCs.includes('data-offer-stars="4.5"'));
-      assert.ok(offHtmlCs.includes('>4,5</span>'));
-      assert.equal(offHtmlCs.includes('★ 4,5'), false);
-      assert.ok(offHtmlCs.includes('href="https://shopee.vn/item-i.88.99"'));
-      const revHtmlCs = renderReviewCardHtml(reviewSummary1839, {
-        rating_score_5: 4.5,
-      });
-      assert.ok(revHtmlCs.includes('data-buyer-stars="4.5"'));
-      assert.ok(revHtmlCs.includes('>4,5</span>'));
-      assert.ok(revHtmlCs.includes(`92 % (recenze: 1${NBSP}250)`));
+      g.chrome = { i18n: makeI18n('en') };
       assert.equal(
         renderReviewCardHtml(
           { ...reviewSummary1839, ai_summary: 'Pin tốt' },
@@ -12238,7 +12158,7 @@ async function runTests() {
           'vi'
         ).includes('Pin tốt'),
         false,
-        'Vietnamese ai_summary must stay hidden when catalogue langCode is cs even if explicit locale is vi'
+        'Vietnamese ai_summary must stay hidden when catalogue langCode is en even if explicit locale is vi'
       );
       g.chrome = { i18n: makeI18n('vi') };
       assert.equal(
@@ -12250,29 +12170,14 @@ async function runTests() {
         true,
         'normalized vi-VN locale under vi catalogue must keep ai_summary'
       );
-      g.chrome = { i18n: makeI18n('cs') };
-      assert.ok(
-        renderLookupErrorHtml('rate_limited', 'Phone', 1200).includes(
-          `1${NBSP}200${NBSP}s.`
-        )
-      );
-      assert.equal(trustText(88), 'Důvěra 88/100');
-      assert.equal(riskScoreText(12), '12');
-      const vTextsCs = verdictTexts(verdictInput1839);
-      assert.equal(vTextsCs.label, 'Nad trhem +10,3 %');
-      assert.ok(
-        vTextsCs.explanation.includes(`15${NBSP}990${NBSP}000${NBSP}₫`) &&
-          vTextsCs.explanation.includes(`14${NBSP}500${NBSP}000${NBSP}₫`) &&
-          vTextsCs.explanation.includes('10,3 %')
-      );
 
-      // 4. Content-script Shadow DOM Trust Pill rendered UI across vi, en, and cs.
+      // 4. Content-script Shadow DOM Trust Pill rendered UI across vi and en.
       {
         let pillHost1839: { shadowRoot?: { innerHTML: string } } | null = null;
         let shadowHtml1839 = '';
         let mutCb1839: (() => void) | undefined;
         let h1Title1839 = 'iPhone 16 Pro 256GB';
-        let activeLocale1839: 'vi' | 'en' | 'cs' = 'vi';
+        let activeLocale1839: 'vi' | 'en' = 'vi';
         const rafs1839: Array<() => unknown> = [];
         const timers1839: Array<() => unknown> = [];
         const sentPayloads1839: Array<Record<string, unknown>> = [];
@@ -12404,37 +12309,15 @@ async function runTests() {
         await flushPill1839();
         assert.ok(shadowHtml1839.includes('4.5 (91% genuine)'));
         assert.ok(shadowHtml1839.includes('(-1,500,000 ₫)'));
-
-        activeLocale1839 = 'cs';
-        h1Title1839 = 'iPhone 16 Pro 1TB';
-        mutCb1839!();
-        while (timers1839.length) timers1839.shift()!();
-        await flushPill1839();
-        assert.ok(
-          shadowHtml1839.includes('4,5 (91 % skutečných)'),
-          `cs pill rating must use comma decimal: ${shadowHtml1839}`
-        );
-        assert.ok(
-          shadowHtml1839.includes(
-            `Levnější obchody: 3 (-1${NBSP}500${NBSP}000${NBSP}₫)`
-          ),
-          `cs pill savings must use Czech NBSP grouping: ${shadowHtml1839}`
-        );
-        assert.ok(
-          shadowHtml1839.includes(
-            `aria-label="Rate.vn: Skutečně dobrá cena. Minimum napříč obchody (-9 %). 4,5 (91 % skutečných). Levnější obchody: 3 (-1${NBSP}500${NBSP}000${NBSP}₫). Detail. Hodnocení kupujících (filtrované): 4,5 z 5 hvězdiček. Otevřít panel s analýzou ceny"`
-          ),
-          'cs pill aria-label must match visible Czech-formatted text'
-        );
-        const csSentSignal = (
+        const enSentSignal = (
           sentPayloads1839.at(-1) as { signal?: { price?: number } }
         )?.signal;
-        assert.equal(csSentSignal?.price, 15_990_000);
+        assert.equal(enSentSignal?.price, 15_990_000);
       }
 
-      // 5. Side panel (sidepanel.ts) full rendered UI across vi, en, and cs.
+      // 5. Side panel (sidepanel.ts) full rendered UI across vi and en.
       {
-        let activePanelLocale: 'vi' | 'en' | 'cs' = 'cs';
+        let activePanelLocale: 'vi' | 'en' = 'vi';
         const root1839 = {
           innerHTML: '',
           querySelectorAll: () => [],
@@ -12700,43 +12583,8 @@ async function runTests() {
         onDomReady1839!();
         await settle1839();
 
-        // Czech panel assertions
-        assert.ok(
-          root1839.innerHTML.includes(`15${NBSP}990${NBSP}000${NBSP}₫`)
-        );
-        assert.ok(
-          root1839.innerHTML.includes(`17${NBSP}490${NBSP}000${NBSP}₫`)
-        );
-        assert.ok(
-          root1839.innerHTML.includes(`14${NBSP}990${NBSP}000${NBSP}₫`)
-        );
-        assert.ok(
-          root1839.innerHTML.includes(`19${NBSP}990${NBSP}000${NBSP}₫`)
-        );
-        assert.ok(root1839.innerHTML.includes('★ 4,4 / 5'));
-        assert.ok(root1839.innerHTML.includes('(★ 4,3)'));
-        assert.equal(root1839.innerHTML.includes('/ 10'), false);
-        assert.ok(root1839.innerHTML.includes('data-buyer-stars="4.5"'));
-        assert.ok(root1839.innerHTML.includes('>4,5</span>'));
-        assert.ok(root1839.innerHTML.includes('data-variant="256GB - 4.5G"'));
-        assert.ok(
-          root1839.innerHTML.includes(
-            'href="https://rate.vn/smartphones/iphone-16-pro-256gb"'
-          )
-        );
-        assert.ok(
-          radarSlot1839.innerHTML.includes(`13${NBSP}990${NBSP}000${NBSP}₫`) &&
-            radarSlot1839.innerHTML.includes(`1${NBSP}500${NBSP}000${NBSP}₫`) &&
-            radarSlot1839.innerHTML.includes(`2${NBSP}500${NBSP}000${NBSP}₫`) &&
-            radarSlot1839.innerHTML.includes(`29${NBSP}990${NBSP}000${NBSP}₫`)
-        );
-        assert.ok(
-          trustSlot1839.innerHTML.includes(`Produkty: 1${NBSP}250`) &&
-            trustSlot1839.innerHTML.includes('Důvěra 93/100')
-        );
-
-        // Switch to vi and en: dot-grouped VND stays, scores take the locale's
-        // decimal sign (comma in vi, dot in en; DOS/Rate#2425).
+        // Switch across vi and en: dot-grouped VND in vi, comma-grouped in en,
+        // scores take the locale's decimal sign (comma in vi, dot in en; DOS/Rate#2425).
         for (const loc of ['vi', 'en'] as const) {
           const dec = (n: string) => (loc === 'vi' ? n.replace('.', ',') : n);
           activePanelLocale = loc;
@@ -12761,7 +12609,7 @@ async function runTests() {
       }
 
       console.log(
-        '  ✅ [Czech (cs) VND NBSP grouping & comma-decimal formatting across pill and sidepanel (#1839)] Verified'
+        '  ✅ [Locale VND grouping & decimal formatting across pill and sidepanel (#1839)] Verified'
       );
     } finally {
       for (const [key, desc] of savedGlobals1839) {
@@ -14475,7 +14323,7 @@ async function runTests() {
       }
     }
 
-    // 6. Content script Shadow DOM checkout warning banner: safe DOM APIs (0 innerHTML), dismissal, URL guard & cs formatting.
+    // 6. Content script Shadow DOM checkout warning banner: safe DOM APIs (0 innerHTML), dismissal, URL guard & vi formatting.
     const savedCsGlobals = [
       'window',
       'document',
@@ -14487,7 +14335,7 @@ async function runTests() {
     ].map((k) => [k, Object.getOwnPropertyDescriptor(g, k)] as const);
     try {
       let csHref = 'https://shopee.vn/cart';
-      const csUiLang: 'vi' | 'en' | 'cs' = 'cs';
+      const csUiLang: 'vi' | 'en' = 'vi';
       const csRafs: Array<() => unknown> = [];
       const csStorageListeners: Array<
         (changes: Record<string, unknown>, area: string) => void
@@ -14632,7 +14480,7 @@ async function runTests() {
       g.chrome = {
         i18n: {
           getMessage: (key: string, subs?: string | string[]) => {
-            const cat = csCatalogues[csUiLang as 'vi' | 'en' | 'cs'];
+            const cat = csCatalogues[csUiLang];
             const entry = cat?.[key];
             return entry ? fmtCat(entry, subs) : '';
           },
@@ -14721,9 +14569,9 @@ async function runTests() {
         (el) => el.className === 'guard-item-body'
       );
       assert.ok(
-        itemBodyNode?.textContent.includes('1\u00A0500\u00A0000\u00A0₫') &&
-          itemBodyNode?.textContent.includes('5,2 %'),
-        `Czech checkout banner must format NBSP VND and comma decimals, got: ${itemBodyNode?.textContent}`
+        itemBodyNode?.textContent.includes('1.500.000 ₫') &&
+          itemBodyNode?.textContent.includes('5,2%'),
+        `Vietnamese checkout banner must format dot-grouped VND and comma decimals, got: ${itemBodyNode?.textContent}`
       );
       const ctaLinkNode = findInTree(
         cardNode,
@@ -14894,10 +14742,10 @@ async function runTests() {
         24_690_000,
         'cs-CZ'
       ),
-      'https://rate.vn/cs/watchlist?add=iphone-16-pro-256gb&amp;target=24690000'
+      'https://rate.vn/vi/watchlist?add=iphone-16-pro-256gb&amp;target=24690000'
     );
 
-    const renderedPinCardCs = renderPinnedAlertsCardHtml(
+    const renderedPinCardEn = renderPinnedAlertsCardHtml(
       [
         {
           slug: 'iphone-16-pro-256gb',
@@ -14911,16 +14759,16 @@ async function runTests() {
       {
         apiBaseUrl: 'https://rate.vn',
         livePriceBySlug: new Map([['iphone-16-pro-256gb', 24_500_000]]),
-        locale: 'cs',
+        locale: 'en',
       }
     );
     assert.ok(
-      renderedPinCardCs.includes(
-        'href="https://rate.vn/cs/watchlist?add=iphone-16-pro-256gb&amp;target=24690000"'
+      renderedPinCardEn.includes(
+        'href="https://rate.vn/en/watchlist?add=iphone-16-pro-256gb&amp;target=24690000"'
       ),
       'Pinned Alerts card must render 1-click localized watchlist ?add=&target= link'
     );
-    assert.ok(renderedPinCardCs.includes('24\u00A0500\u00A0000\u00A0₫'));
+    assert.ok(renderedPinCardEn.includes('24,500,000 ₫'));
 
     // Interactive Side Panel integration check: pin button click, unpin button click, and #chk-checkout-guard rollback.
     const savedSpGlobals = ['chrome', 'document', 'fetch'].map(
@@ -15118,7 +14966,7 @@ async function runTests() {
       }
     }
 
-    // 8. Locale key & placeholder parity across vi, en, and cs for all 14 #1876 keys + zero em/en-dashes.
+    // 8. Locale key & placeholder parity across vi and en for all 14 #1876 keys + zero em/en-dashes.
     const required1876Keys = [
       'checkoutGuardRegionAria',
       'checkoutGuardTitle',
@@ -15137,7 +14985,7 @@ async function runTests() {
     ] as const;
     const allCats = readLocaleCatalogues();
     for (const key of required1876Keys) {
-      for (const loc of ['vi', 'en', 'cs'] as const) {
+      for (const loc of ['vi', 'en'] as const) {
         const entry = allCats[loc][key];
         assert.ok(
           entry?.message,
@@ -15153,11 +15001,6 @@ async function runTests() {
         Object.keys(allCats.vi[key]?.placeholders ?? {}).sort(),
         Object.keys(allCats.en[key]?.placeholders ?? {}).sort(),
         `placeholder parity vi vs en on ${key}`
-      );
-      assert.deepEqual(
-        Object.keys(allCats.vi[key]?.placeholders ?? {}).sort(),
-        Object.keys(allCats.cs[key]?.placeholders ?? {}).sort(),
-        `placeholder parity vi vs cs on ${key}`
       );
     }
 
@@ -15478,7 +15321,7 @@ async function runTests() {
 
     // 2. Origin & Seller Channel Badges, Deduplication against officialBadgeHtml(), and Truthful High-Trust Indicator.
     const allCats1897 = readLocaleCatalogues();
-    const make1897I18n = (locale: 'vi' | 'en' | 'cs') => ({
+    const make1897I18n = (locale: 'vi' | 'en') => ({
       getMessage: (name: string, subs?: string[]) => {
         const entry = allCats1897[locale][name];
         return entry ? formatCatalogueEntry(entry, subs ?? []) : '';
@@ -15534,19 +15377,9 @@ async function runTests() {
           combo3: 'Optimize combo cart (3 pinned items)',
           comboCapped: 'Optimize 5 newest pinned items',
         },
-        cs: {
-          vat: 'Autorizovaný DPH',
-          mall: 'Official Mall',
-          vna: 'VN/A',
-          imported: 'Dovoz',
-          highTrust: 'Vysoká důvěra',
-          officialGeneric: 'Oficiální',
-          combo3: 'Optimalizovat košík (3 ks)',
-          comboCapped: 'Optimalizovat 5 nejnovějších položek',
-        },
       } as const;
 
-      for (const loc of ['vi', 'en', 'cs'] as const) {
+      for (const loc of ['vi', 'en'] as const) {
         g.chrome = { i18n: make1897I18n(loc) };
         const copy = expectedByLocale[loc];
 
@@ -15809,7 +15642,7 @@ async function runTests() {
         [{ slug: 'item-1' }, { slug: 'item-2' }],
         'cs-CZ'
       ),
-      'http://localhost:3000/cs/watchlist?items=item-1,item-2'
+      'http://localhost:3000/vi/watchlist?items=item-1,item-2'
     );
     assert.deepEqual(
       extractValidPinnedComboSlugs([
@@ -16137,7 +15970,7 @@ async function runTests() {
       }
     }
 
-    // 6. Locale key & placeholder parity across vi/en/cs for all 7 #1897 keys + zero em/en-dashes + manifest permissions unchanged.
+    // 6. Locale key & placeholder parity across vi/en for all 7 #1897 keys + zero em/en-dashes + manifest permissions unchanged.
     const manifest1897 = JSON.parse(
       fs.readFileSync(path.resolve(__dirname, '../manifest.json'), 'utf8')
     ) as { permissions?: string[] };
@@ -16157,7 +15990,7 @@ async function runTests() {
     ] as const;
     const cats1897 = readLocaleCatalogues();
     for (const key of required1897Keys) {
-      for (const loc of ['vi', 'en', 'cs'] as const) {
+      for (const loc of ['vi', 'en'] as const) {
         const entry = cats1897[loc][key];
         assert.ok(
           entry?.message,
@@ -16173,11 +16006,6 @@ async function runTests() {
         Object.keys(cats1897.vi[key]?.placeholders ?? {}).sort(),
         Object.keys(cats1897.en[key]?.placeholders ?? {}).sort(),
         `placeholder parity vi vs en on ${key}`
-      );
-      assert.deepEqual(
-        Object.keys(cats1897.vi[key]?.placeholders ?? {}).sort(),
-        Object.keys(cats1897.cs[key]?.placeholders ?? {}).sort(),
-        `placeholder parity vi vs cs on ${key}`
       );
     }
 
@@ -16223,7 +16051,7 @@ async function runTests() {
       );
     }
 
-    // 2. Locale key parity across vi/en/cs for all 33 category names + non-storage variant titles + neutral insufficient_history
+    // 2. Locale key parity across vi/en for all 33 category names + non-storage variant titles + neutral insufficient_history
     const cats2092 = readLocaleCatalogues();
     const expectedCategoryMsgKeys = [
       'categorySmartphones',
@@ -16266,7 +16094,7 @@ async function runTests() {
       'variantPickerTitleOptions',
     ] as const;
     for (const key of expectedCategoryMsgKeys) {
-      for (const loc of ['vi', 'en', 'cs'] as const) {
+      for (const loc of ['vi', 'en'] as const) {
         const entry = cats2092[loc][key];
         assert.ok(
           entry?.message,
@@ -16279,12 +16107,12 @@ async function runTests() {
         );
       }
     }
-    for (const loc of ['vi', 'en', 'cs'] as const) {
+    for (const loc of ['vi', 'en'] as const) {
       const msg =
         cats2092[loc].verdictExplanation_insufficient_history?.message ?? '';
       assert.ok(msg.length > 0);
       assert.equal(
-        /(?:storage version|phiên bản bộ nhớ|verzi úložiště)/i.test(msg),
+        /(?:storage version|phiên bản bộ nhớ)/i.test(msg),
         false,
         `${loc}.verdictExplanation_insufficient_history must avoid storage-variant wording`
       );
@@ -16317,7 +16145,6 @@ async function runTests() {
     }
 
     // 4. PCT formatting (no ₫ appended) across formatter, verdictTexts, offers, and variant picker
-    const NBSP2092 = '\u00A0';
     assert.equal(
       formatSafeExtensionPrice(5.4, { currency: 'PCT', locale: 'vi' }),
       '5,4%'
@@ -16325,10 +16152,6 @@ async function runTests() {
     assert.equal(
       formatSafeExtensionPrice(5.4, { currency: 'PCT', locale: 'en' }),
       '5.4%'
-    );
-    assert.equal(
-      formatSafeExtensionPrice(5.4, { currency: 'PCT', locale: 'cs' }),
-      `5,4${NBSP2092}%`
     );
     assert.equal(isValidExtensionPrice(0.45, 'PCT'), true);
     assert.equal(isValidExtensionPrice(5_000_000, 'PCT'), false);
@@ -16338,7 +16161,7 @@ async function runTests() {
       (k) => [k, Object.getOwnPropertyDescriptor(g2092, k)] as const
     );
     try {
-      let activeLocale2092: 'vi' | 'en' | 'cs' = 'en';
+      let activeLocale2092: 'vi' | 'en' = 'en';
       g2092.chrome = {
         i18n: {
           getMessage: (key: string, subs?: string | string[]) => {
@@ -16855,21 +16678,20 @@ async function runTests() {
       );
       assert.equal(root2092.innerHTML.includes('88/100'), false);
 
-      // Verify Czech locale rendering for non-smartphones category & 5-star scores
-      activeLocale2092 = 'cs';
+      // Verify Vietnamese locale rendering for non-smartphones category & 5-star scores
+      activeLocale2092 = 'vi';
       spStorageListeners2092.at(-1)!(
-        { lookup_tab_latest: { newValue: 'refresh-cs' } },
+        { lookup_tab_latest: { newValue: 'refresh-vi' } },
         'session'
       );
       await new Promise((r) => setTimeout(r, 20));
-      assert.ok(root2092.innerHTML.includes('Realitní developeři'));
       assert.ok(root2092.innerHTML.includes('★ 4,6 / 5'));
       assert.equal(radarUrls2092.length, 0);
       assert.equal(merchantUrls2092.length, 0);
       assert.equal(root2092.innerHTML.includes('deal-radar-slot'), false);
       assert.equal(root2092.innerHTML.includes('merchant-trust-slot'), false);
       assert.equal(
-        root2092.innerHTML.includes(cats2092.cs.merchantCardTitle!.message),
+        root2092.innerHTML.includes(cats2092.vi.merchantCardTitle!.message),
         false
       );
 
@@ -18493,120 +18315,6 @@ async function runTests() {
       '  ✅ [DOS/Rate#2372: Multi-category title spec segment preservation] Verified'
     );
   }
-  // Verify DOS/Rate#2565: linear-time Czech integer grouping & cs parity
-  {
-    const {
-      formatSafeExtensionPrice,
-      formatSafeExtensionVnd,
-      formatSafeNumber,
-      groupCzechIntegerString,
-    } = await import('./security-guards.js');
-    const { formatDecimal, formatPriceVnd } =
-      await import('../../web/src/lib/locale-format.js');
-    const NBSP = '\u00A0';
-
-    assert.equal(groupCzechIntegerString('0'), '0');
-    assert.equal(groupCzechIntegerString('-0'), '-0');
-    assert.equal(groupCzechIntegerString('999'), '999');
-    assert.equal(groupCzechIntegerString('-999'), '-999');
-    assert.equal(groupCzechIntegerString('1000'), `1${NBSP}000`);
-    assert.equal(groupCzechIntegerString('-1000'), `-1${NBSP}000`);
-    assert.equal(groupCzechIntegerString('12345'), `12${NBSP}345`);
-    assert.equal(groupCzechIntegerString('1234567'), `1${NBSP}234${NBSP}567`);
-    assert.equal(groupCzechIntegerString('-1234567'), `-1${NBSP}234${NBSP}567`);
-    for (const nonInt of ['', '-', 'abc', '12.34']) {
-      assert.equal(groupCzechIntegerString(nonInt), nonInt);
-    }
-
-    for (const [val, expected] of [
-      [0, '0'],
-      [999, '999'],
-      [1000, `1${NBSP}000`],
-      [12345, `12${NBSP}345`],
-      [1234567, `1${NBSP}234${NBSP}567`],
-      [-1234567, `-1${NBSP}234${NBSP}567`],
-    ] as const) {
-      assert.equal(
-        formatSafeNumber(val, { min: -10_000_000, max: 10_000_000 }, 'cs'),
-        expected
-      );
-      assert.equal(
-        formatSafeNumber(val, { min: -10_000_000, max: 10_000_000 }, 'cs'),
-        formatDecimal(val, 'cs', 0, { grouping: true })
-      );
-    }
-
-    for (const [val, decimals, expected] of [
-      [9.5, 1, '9,5'],
-      [999.25, 2, '999,25'],
-      [1000.5, 1, `1${NBSP}000,5`],
-      [1234567.89, 2, `1${NBSP}234${NBSP}567,89`],
-      [-1234.5, 1, `-1${NBSP}234,5`],
-      [-1234567.89, 2, `-1${NBSP}234${NBSP}567,89`],
-    ] as const) {
-      assert.equal(
-        formatSafeNumber(
-          val,
-          { decimals, min: -10_000_000, max: 10_000_000 },
-          'cs'
-        ),
-        expected
-      );
-      assert.equal(
-        formatSafeNumber(
-          val,
-          { decimals, min: -10_000_000, max: 10_000_000 },
-          'cs'
-        ),
-        formatDecimal(val, 'cs', decimals, { grouping: true })
-      );
-    }
-
-    for (const [vndVal, expected] of [
-      [999, `999${NBSP}₫`],
-      [1000, `1${NBSP}000${NBSP}₫`],
-      [1234567, `1${NBSP}234${NBSP}567${NBSP}₫`],
-    ] as const) {
-      assert.equal(formatSafeExtensionVnd(vndVal, 'N/A', 'cs'), expected);
-      assert.equal(
-        formatSafeExtensionPrice(vndVal, { currency: 'VND', locale: 'cs' }),
-        expected
-      );
-      assert.equal(
-        formatSafeExtensionVnd(vndVal, 'N/A', 'cs'),
-        formatPriceVnd(vndVal, 'cs')
-      );
-    }
-
-    assert.equal(
-      formatSafeExtensionPrice(9.5, { currency: 'PCT', locale: 'cs' }),
-      `9,5${NBSP}%`
-    );
-    assert.equal(
-      formatSafeExtensionPrice(1000, { currency: 'PCT', locale: 'cs' }),
-      `1${NBSP}000${NBSP}%`
-    );
-
-    // Linear-time ReDoS timing guard on 50,000-digit positive and negative inputs
-    const hugeDigits = '9'.repeat(50_000);
-    const hugeNegative = `-${hugeDigits}`;
-    const redosStartMs = performance.now();
-    const groupedPositive = groupCzechIntegerString(hugeDigits);
-    const groupedNegative = groupCzechIntegerString(hugeNegative);
-    const redosElapsedMs = performance.now() - redosStartMs;
-    assert.ok(groupedPositive.startsWith(`99${NBSP}999`));
-    assert.ok(groupedPositive.endsWith(`${NBSP}999`));
-    assert.equal(groupedPositive.length, 50_000 + Math.floor((50_000 - 1) / 3));
-    assert.equal(groupedNegative, `-${groupedPositive}`);
-    assert.ok(
-      redosElapsedMs < 50,
-      `50,000-digit groupCzechIntegerString took ${redosElapsedMs.toFixed(2)}ms (must be < 50ms)`
-    );
-
-    console.log(
-      '  ✅ [DOS/Rate#2565: Linear-time Czech integer grouping & cs parity] Verified'
-    );
-  }
   // Verify DOS/Rate#2576: linear-time ReDoS hardening in ecommerce-detector & checkout-detector
   {
     const {
@@ -19859,7 +19567,7 @@ async function runTests() {
       min: 50,
       max: 60,
       fallback: 42,
-      locale: 'cs',
+      locale: 'vi',
     });
     assert.equal(formatSafeNumber(12.345, arrayOptsWithProps as never), '12');
     assert.equal(formatSafeNumber('bad', arrayOptsWithProps as never), '0');
@@ -19891,7 +19599,7 @@ async function runTests() {
       ['max', 60],
       ['decimals', 2],
       ['fallback', 42],
-      ['locale', 'cs'],
+      ['locale', 'vi'],
       ['currency', 'PCT'],
       ['fallbackText', 'Polluted Fallback'],
       ['categorySlug', 'bank-savings'],
@@ -19977,9 +19685,9 @@ async function runTests() {
         min: 0,
         max: 5000,
         decimals: 1,
-        locale: 'cs',
+        locale: 'en',
       }),
-      '1\u00A0250,5'
+      '1250.5'
     );
     assert.equal(
       formatSafeNumber('invalid', {
@@ -23694,9 +23402,9 @@ async function runTests() {
       );
     }
 
-    // 2. Render rated & unrated Expert 5-star HTML across vi / en / cs locales
+    // 2. Render rated & unrated Expert 5-star HTML across vi / en locales
     const catalogues3830 = readLocaleCatalogues();
-    const makeI18n3830 = (loc: 'vi' | 'en' | 'cs') => {
+    const makeI18n3830 = (loc: 'vi' | 'en') => {
       const cat = catalogues3830[loc];
       return {
         getMessage: (key: string, subs?: string | string[]) => {
@@ -23716,8 +23424,7 @@ async function runTests() {
           }
           return msg;
         },
-        getUILanguage: () =>
-          loc === 'vi' ? 'vi-VN' : loc === 'cs' ? 'cs-CZ' : 'en-US',
+        getUILanguage: () => (loc === 'vi' ? 'vi-VN' : 'en-US'),
       };
     };
 
@@ -23734,7 +23441,7 @@ async function runTests() {
         ai_summary: 'Đánh giá tốt',
       };
       const expectedByLocale: Record<
-        'vi' | 'en' | 'cs',
+        'vi' | 'en',
         {
           label: string;
           unrated: string;
@@ -23760,17 +23467,9 @@ async function runTests() {
           unratedAria: 'Expert: No reviews yet',
           buyerStar: '>4.6</span>',
         },
-        cs: {
-          label: 'Experti',
-          unrated: 'Zatím bez hodnocení',
-          ratedScore: '4,4',
-          aria: 'Experti: 4,4 z 5 hvězdiček',
-          unratedAria: 'Experti: Zatím bez hodnocení',
-          buyerStar: '>4,6</span>',
-        },
       };
 
-      for (const loc of ['vi', 'en', 'cs'] as const) {
+      for (const loc of ['vi', 'en'] as const) {
         g3830.chrome = { i18n: makeI18n3830(loc) };
         const exp = expectedByLocale[loc];
 
@@ -24106,7 +23805,7 @@ async function runTests() {
       renderReviewCardHtml,
     } = await import('./sidepanel/panel-view.js');
     const locales3847 = readLocaleCatalogues();
-    const makeI18n3847 = (loc: 'vi' | 'en' | 'cs') => ({
+    const makeI18n3847 = (loc: 'vi' | 'en') => ({
       getMessage: (key: string, substitutions?: string | string[]) => {
         const entry = locales3847[loc][key];
         if (!entry) return '';
@@ -24126,8 +23825,7 @@ async function runTests() {
         }
         return msg;
       },
-      getUILanguage: () =>
-        loc === 'vi' ? 'vi-VN' : loc === 'cs' ? 'cs-CZ' : 'en-US',
+      getUILanguage: () => (loc === 'vi' ? 'vi-VN' : 'en-US'),
     });
 
     const g3847 = globalThis as unknown as { chrome?: unknown };
@@ -24143,7 +23841,7 @@ async function runTests() {
         ai_summary: 'Pin tốt',
       };
       const expectedBuyerByLocale: Record<
-        'vi' | 'en' | 'cs',
+        'vi' | 'en',
         {
           label: string;
           unrated: string;
@@ -24166,16 +23864,9 @@ async function runTests() {
           aria: 'Buyer score (filtered): 4.6 out of 5 stars',
           unratedAria: 'Buyer score (filtered): No reviews yet',
         },
-        cs: {
-          label: 'Hodnocení kupujících (filtrované)',
-          unrated: 'Zatím bez hodnocení',
-          ratedScore: '4,6',
-          aria: 'Hodnocení kupujících (filtrované): 4,6 z 5 hvězdiček',
-          unratedAria: 'Hodnocení kupujících (filtrované): Zatím bez hodnocení',
-        },
       };
 
-      for (const loc of ['vi', 'en', 'cs'] as const) {
+      for (const loc of ['vi', 'en'] as const) {
         // Guard: locale keys must exist and contain zero /10 or thang 10
         for (const key of [
           'reviewBuyerAria',
@@ -24608,9 +24299,9 @@ async function runTests() {
     };
 
     try {
-      // 1. Pure Trust Pill view across vi, en, cs: Buyer 5-star SVG bar (rated + unrated),
+      // 1. Pure Trust Pill view across vi, en: Buyer 5-star SVG bar (rated + unrated),
       //    Expert 5-star chip (0-5, 0-10, 0-100 scaled to 5-star; zero /10), dismiss sibling, WCAG 2.5.3
-      for (const locale of ['vi', 'en', 'cs'] as const) {
+      for (const locale of ['vi', 'en'] as const) {
         const cat = cats3855[locale];
         g3855.chrome = {
           i18n: {
@@ -25147,7 +24838,7 @@ async function runTests() {
     const catalogues3884 = readLocaleCatalogues();
     const g3884 = globalThis as Record<string, unknown>;
     const prevChrome3884 = g3884.chrome;
-    const makeI18n3884 = (loc: 'vi' | 'en' | 'cs') => ({
+    const makeI18n3884 = (loc: 'vi' | 'en') => ({
       getMessage: (name: string, subs?: string | string[]) => {
         const entry = catalogues3884[loc][name];
         if (!entry) return '';
@@ -25162,7 +24853,7 @@ async function runTests() {
 
     try {
       // 1. Boxed 5-star SVG rating chips in renderOffersCardHtml across locales (5-star only, zero bare star text)
-      for (const loc of ['vi', 'en', 'cs'] as const) {
+      for (const loc of ['vi', 'en'] as const) {
         g3884.chrome = { i18n: makeI18n3884(loc) };
         const ratedHtml = pv3884.renderOffersCardHtml(
           [
@@ -25200,11 +24891,7 @@ async function runTests() {
 
         const expectedNum = loc === 'en' ? '4.2' : '4,2';
         const expectedAriaFragment =
-          loc === 'en'
-            ? '4.2 out of 5 stars'
-            : loc === 'cs'
-              ? '4,2 z 5 hvězdiček'
-              : '4,2 trên 5 sao';
+          loc === 'en' ? '4.2 out of 5 stars' : '4,2 trên 5 sao';
         assert.ok(
           ratedHtml.includes('class="offer-rating-chip"'),
           `${loc}: offer card must render offer-rating-chip`
@@ -25537,7 +25224,7 @@ interface LocaleMessage {
 }
 
 function readLocaleCatalogues(): Record<
-  'vi' | 'en' | 'cs',
+  'vi' | 'en',
   Record<string, LocaleMessage>
 > {
   const read = (locale: string) =>
@@ -25547,7 +25234,7 @@ function readLocaleCatalogues(): Record<
         'utf8'
       )
     ) as Record<string, LocaleMessage>;
-  return { vi: read('vi'), en: read('en'), cs: read('cs') };
+  return { vi: read('vi'), en: read('en') };
 }
 
 /** The extension's own .ts and .html sources under src. */

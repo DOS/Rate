@@ -629,7 +629,7 @@ const PriceAlertBodySchema = z.object({
       .max(MAX_VALID_VND_PRICE)
       .transform((v) => normalizeZero(Math.round(v * 100) / 100))
   ),
-  locale: z.enum(['vi', 'en', 'cs']).catch('vi'),
+  locale: z.enum(['vi', 'en']).catch('vi'),
 });
 
 /**

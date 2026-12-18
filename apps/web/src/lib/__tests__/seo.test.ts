@@ -6,7 +6,6 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { createTranslator } from 'next-intl';
 import sharp from 'sharp';
-import csMessages from '../../../locales/cs.json';
 import enMessages from '../../../locales/en.json';
 import viMessages from '../../../locales/vi.json';
 import {
@@ -826,11 +825,11 @@ function main() {
     },
   });
 
-  // buildMerchantDetailJsonLd (#4118): ProfilePage inLanguage across vi/en/cs locales and fallback when omitted/invalid.
+  // buildMerchantDetailJsonLd (#4118): ProfilePage inLanguage across vi/en locales and fallback when omitted/invalid (including legacy cs).
   for (const [localeInput, expectedInLanguage] of [
     ['vi', 'vi'],
     ['en', 'en'],
-    ['cs', 'cs'],
+    ['cs', 'vi'],
     [undefined, 'vi'],
     [null, 'vi'],
     ['fr', 'vi'],
@@ -948,7 +947,7 @@ function main() {
 
   const protoMerchantInput = Object.assign(
     Object.create({
-      locale: 'cs',
+      locale: 'en',
       description: 'Inherited evil description',
       externalUrl: 'https://inherited.example',
       recentReviews: [
@@ -1079,7 +1078,7 @@ function main() {
     assert.equal(storeNode['@id'], `${SITE_URL}/merchants#store`);
   }
 
-  // buildMerchantDetailJsonLd (#4126): optional #1059 summary ItemList (#listings) across vi/en/cs,
+  // buildMerchantDetailJsonLd (#4126): optional #1059 summary ItemList (#listings) across vi/en,
   // deduplication, hostile URL filtering, 15-item cap, and omission when empty (#3166).
   const mixedMerchantListings = [
     {
@@ -1122,7 +1121,6 @@ function main() {
   for (const [localeInput, expectedListName] of [
     ['vi', 'Sản phẩm tại CellphoneS Flagship'],
     ['en', 'CellphoneS Flagship listings'],
-    ['cs', 'Produkty obchodu CellphoneS Flagship'],
   ] as const) {
     const withListingsDoc = buildMerchantDetailJsonLd({
       id: 'cellphones-flagship',
@@ -1393,9 +1391,9 @@ function main() {
   assert.equal(paged848.offset, 0);
 
   // DOS/Rate#1865: Dynamic OpenGraph truth cards, strict anti-phishing query
-  // validation, metadata wiring, and 100% offline PNG rendering (vi/en/cs).
+  // validation, metadata wiring, and 100% offline PNG rendering (vi/en).
   assert.equal(normalizeOgLocale('EN'), 'en');
-  assert.equal(normalizeOgLocale(' cs\u0000 '), 'cs');
+  assert.equal(normalizeOgLocale(' cs\u0000 '), 'vi');
   assert.equal(normalizeOgLocale('__proto__'), 'vi');
   assert.equal(normalizeOgLocale(null), 'vi');
 
@@ -1432,11 +1430,11 @@ function main() {
     buildOgTruthCardPath({
       type: 'product',
       slug: 'apple-iphone-17-pro-256gb',
-      locale: 'cs',
+      locale: 'en',
       format: 'social',
       download: true,
     }),
-    '/api/v1/rate/og?type=product&slug=apple-iphone-17-pro-256gb&locale=cs&format=social&download=1'
+    '/api/v1/rate/og?type=product&slug=apple-iphone-17-pro-256gb&locale=en&format=social&download=1'
   );
   assert.equal(
     buildOgTruthCardPath({
@@ -1628,7 +1626,7 @@ function main() {
   assert.deepEqual(
     parseOgTruthCardQuery(
       new URLSearchParams(
-        'type=combo&items=iphone-17%2Cairpods-pro-2&officialOnly=1&minTrust=95&maxStores=4&shippingVnd=50000&locale=cs&format=social&download=1'
+        'type=combo&items=iphone-17%2Cairpods-pro-2&officialOnly=1&minTrust=95&maxStores=4&shippingVnd=50000&locale=en&format=social&download=1'
       )
     ),
     {
@@ -1638,7 +1636,7 @@ function main() {
       minTrust: 95,
       maxStores: 4,
       shippingVnd: 50_000,
-      locale: 'cs',
+      locale: 'en',
       format: 'social',
       download: true,
     }
@@ -1749,11 +1747,11 @@ function main() {
   );
   assert.equal(
     buildBusinessOgTruthCardPath('cellphones-com-vn', {
-      locale: 'cs',
+      locale: 'en',
       format: 'social',
       download: true,
     }),
-    '/api/v1/rate/og?type=business&slug=cellphones-com-vn&locale=cs&format=social&download=1'
+    '/api/v1/rate/og?type=business&slug=cellphones-com-vn&locale=en&format=social&download=1'
   );
   for (const badBizSlug of [
     '',
@@ -1996,16 +1994,16 @@ function main() {
     path: '/about-us',
     name: 'About\u0000 us',
     description: 'a\n  b',
-    locale: 'cs',
+    locale: 'en',
   });
   assert.equal(aboutLd['@type'], 'AboutPage');
   assert.equal(aboutLd.name, 'About us');
   assert.equal(aboutLd.description, 'a b');
-  assert.equal(aboutLd.inLanguage, 'cs');
+  assert.equal(aboutLd.inLanguage, 'en');
   assert.equal(
     staticPageJsonLd({
       ...{ type: 'WebPage', path: '/x', name: 'n', description: 'd' },
-      locale: 'zz',
+      locale: 'cs',
     }).inLanguage,
     'vi'
   );
@@ -2496,7 +2494,7 @@ async function runOgTruthCardAsyncSuite() {
       savingsVsSingleStorePct: 0,
     };
 
-    for (const locale of ['vi', 'en', 'cs'] as const) {
+    for (const locale of ['vi', 'en'] as const) {
       for (const format of ['og', 'social'] as const) {
         const expectedWidth =
           format === 'social' ? SOCIAL_TRUTH_CARD_WIDTH : OG_TRUTH_CARD_WIDTH;
@@ -2599,7 +2597,7 @@ async function runOgTruthCardAsyncSuite() {
 
     // 429 Rate Limit Exceeded after 5 requests in window from same IP
     await handleOgTruthCardRequest(
-      new NextRequest('https://rate.vn/api/v1/rate/og?type=deals&locale=cs', {
+      new NextRequest('https://rate.vn/api/v1/rate/og?type=deals&locale=vi', {
         headers: { 'x-forwarded-for': '203.0.113.10' },
       }),
       mockResolvers
@@ -2733,12 +2731,11 @@ function assertValidGraphWithoutNestedContext(
 }
 
 async function runTrustAndMerchantsJsonLdSuite() {
-  const locales = ['vi', 'en', 'cs'] as const;
+  const locales = ['vi', 'en'] as const;
   type Locale = (typeof locales)[number];
   const messagesByLocale: Record<Locale, Record<string, unknown>> = {
     vi: viMessages as unknown as Record<string, unknown>,
     en: enMessages as unknown as Record<string, unknown>,
-    cs: csMessages as unknown as Record<string, unknown>,
   };
 
   let mockMerchants: Array<Record<string, unknown>> = [];
@@ -2765,8 +2762,7 @@ async function runTrustAndMerchantsJsonLdSuite() {
           locale?: string;
           namespace?: string;
         }) => {
-          const loc: Locale =
-            opts?.locale === 'en' || opts?.locale === 'cs' ? opts.locale : 'vi';
+          const loc: Locale = opts?.locale === 'en' ? 'en' : 'vi';
           return createTranslator({
             locale: loc,
             messages: messagesByLocale[loc],

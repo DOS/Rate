@@ -124,14 +124,10 @@ async function main() {
   // 3. Raw score formatting across locales and scales.
   assert.equal(formatCitationRawScore(8.2, 10, 'vi'), '8.2/10');
   assert.equal(formatCitationRawScore(8.2, 10.0, 'en'), '8.2/10');
-  assert.equal(formatCitationRawScore(8.2, 10, 'cs'), '8,2/10');
   assert.equal(formatCitationRawScore(86, 100, 'vi'), '86%');
   assert.equal(formatCitationRawScore(86, 100, 'en'), '86%');
   assert.equal(formatCitationRawScore(86.5, 100, 'en'), '86.5%');
-  assert.equal(formatCitationRawScore(86, 100, 'cs'), '86\u00a0%');
-  assert.equal(formatCitationRawScore(86.5, 100, 'cs'), '86,5\u00a0%');
   assert.equal(formatCitationRawScore(4.5, 5.0, 'en'), '4.5/5');
-  assert.equal(formatCitationRawScore(4.5, 5.0, 'cs'), '4,5/5');
   assert.equal(formatCitationRawScore(Number.NaN, 10, 'en'), '');
   assert.equal(formatCitationRawScore(8, 0, 'en'), '');
 

@@ -5,7 +5,7 @@ import { expect, test } from '@playwright/test';
 // (DOS/Rate#718).
 const ROUTES = ['/smartphones', '/smartphones/iphone-16-pro-max-256gb'];
 
-for (const locale of ['vi', 'en', 'cs']) {
+for (const locale of ['vi', 'en']) {
   for (const route of ROUTES) {
     test(`${route} labels are plain in ${locale}`, async ({
       page,

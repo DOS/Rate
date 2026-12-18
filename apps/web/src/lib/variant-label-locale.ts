@@ -1,5 +1,5 @@
 import { localizeBankTenorLabel } from './bank-savings-locale';
-import { localizeMeasuredDecimals, toFormatLocale } from './locale-format';
+import { toFormatLocale } from './locale-format';
 
 const HAS_LONE_SURROGATE_RE =
   /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
@@ -13,14 +13,14 @@ function sanitizeLoneSurrogates(value: string): string {
 }
 
 // The variant chips of a real-estate project carry the unit type the data
-// stores in Vietnamese (`Căn hộ 2 phòng ngủ`). On en and cs pages the known
-// unit types show in the page language; any other label stays as stored
+// stores in Vietnamese (`Căn hộ 2 phòng ngủ`). On en pages the known
+// unit types show in English; any other label stays as stored
 // (DOS/Rate#2343). A bank-savings tenor (`12 tháng`, `Không kỳ hạn`) reads in
-// the page language too (DOS/Rate#2635).
-const FIXED: ReadonlyMap<string, readonly [string, string]> = new Map([
-  ['căn hộ studio', ['Studio apartment', 'Garsoniéra']],
-  ['shophouse thương mại', ['Commercial shophouse', 'Komerční shophouse']],
-  ['biệt thự & nhà phố', ['Villas & townhouses', 'Vily a řadové domy']],
+// English too (DOS/Rate#2635).
+const FIXED: ReadonlyMap<string, string> = new Map([
+  ['căn hộ studio', 'Studio apartment'],
+  ['shophouse thương mại', 'Commercial shophouse'],
+  ['biệt thự & nhà phố', 'Villas & townhouses'],
 ]);
 
 const BEDROOMS_RE = /^căn hộ (\d{1,2}) phòng ngủ$/i;
@@ -50,18 +50,14 @@ export function localizeVariantLabel(
   const tenor = localizeBankTenorLabel(text, loc);
   if (tenor) return tenor;
   const fixed = FIXED.get(text.toLowerCase());
-  if (fixed) return loc === 'en' ? fixed[0] : fixed[1];
+  if (fixed) return fixed;
   const beds = BEDROOMS_RE.exec(text);
   if (beds) {
     const raw = Number(beds[1]);
     if (Number.isFinite(raw)) {
       const n = raw === 0 ? 0 : Math.trunc(raw);
-      return loc === 'en'
-        ? `${n}-bedroom apartment`
-        : `Byt s ${n} ${n === 1 ? 'ložnicí' : 'ložnicemi'}`;
+      return `${n}-bedroom apartment`;
     }
   }
-  // A size or plan the data stores with a dot (`VPS B (1.5GB)`) reads with
-  // the Czech decimal comma (DOS/Rate#2800).
-  return localizeMeasuredDecimals(cleanLabel, loc);
+  return cleanLabel;
 }

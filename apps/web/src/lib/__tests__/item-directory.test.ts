@@ -620,7 +620,7 @@ function main() {
   }
 
   // Verify locale keys exist across vi/en/cs and stay non-empty.
-  for (const locale of ['vi', 'en', 'cs'] as const) {
+  for (const locale of ['vi', 'en'] as const) {
     const msgs = JSON.parse(
       readFileSync(
         new URL(`../../../locales/${locale}.json`, import.meta.url),

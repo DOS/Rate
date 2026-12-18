@@ -1018,7 +1018,7 @@ function SsrMerchantAvatar({
  * result cards of `DeepInspectWorkspace` with zero `'use client'` modules so
  * clean `/inspect` visits keep initial client JS at 0 B for
  * `DeepInspectWorkspace`, `rate-domain-core`, and export/watch widgets while
- * preserving CLS 0.000 and full localization across vi/en/cs.
+ * preserving CLS 0.000 and full localization across vi/en.
  */
 export default function DeepInspectSsrFacade({
   initialQuery = '',

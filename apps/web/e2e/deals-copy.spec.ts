@@ -5,7 +5,6 @@ import { expect, test } from '@playwright/test';
 const TITLES = {
   vi: 'Deal giá tốt thật, đã lọc giảm giá ảo',
   en: 'Verified deals with fake discounts filtered out',
-  cs: 'Ověřené slevy bez falešných akcí',
 };
 
 for (const [locale, title] of Object.entries(TITLES)) {

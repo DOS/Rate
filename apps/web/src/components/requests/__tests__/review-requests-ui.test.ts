@@ -9,7 +9,6 @@ import {
   AppRouterContext,
   type AppRouterInstance,
 } from 'next/dist/shared/lib/app-router-context.shared-runtime';
-import csMessages from '../../../../locales/cs.json';
 import enMessages from '../../../../locales/en.json';
 import viMessages from '../../../../locales/vi.json';
 import { pickClientMessages } from '../../../lib/client-messages';
@@ -35,7 +34,7 @@ import ReviewRequestsClient, {
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
 
-const LOCALES = ['vi', 'en', 'cs'] as const;
+const LOCALES = ['vi', 'en'] as const;
 
 const mockRouter: AppRouterInstance = {
   back: () => {},
@@ -55,11 +54,7 @@ const IntlProvider = NextIntlClientProvider as React.ComponentType<{
 }>;
 
 function messagesForLocale(locale: (typeof LOCALES)[number]) {
-  return locale === 'vi'
-    ? viMessages
-    : locale === 'en'
-      ? enMessages
-      : csMessages;
+  return locale === 'vi' ? viMessages : enMessages;
 }
 
 function buildCategoryLabelsForLocale(
@@ -289,40 +284,6 @@ for (const locale of LOCALES) {
       html.includes('Dec 9, 2026'),
       'EN should render unambiguous English date (Dec 9, 2026)'
     );
-  } else if (locale === 'cs') {
-    assert.ok(html.includes('Žádosti o recenzi'), 'CS should render heading');
-    assert.ok(
-      html.includes('Klimatizace'),
-      'CS should localize air-conditioners'
-    );
-    assert.ok(
-      html.includes('Spoření v bankách'),
-      'CS should localize bank-savings'
-    );
-    assert.ok(
-      html.includes('Kreditní karty'),
-      'CS should localize credit-cards'
-    );
-    assert.ok(html.includes('>Vše<'), 'CS should render localized All pill');
-    assert.equal(
-      html.includes('Air Conditioners'),
-      false,
-      'CS must not leak raw English Title Case Air Conditioners'
-    );
-    assert.equal(
-      html.includes('Bank Savings'),
-      false,
-      'CS must not leak raw English Title Case Bank Savings'
-    );
-    assert.equal(
-      html.includes('Credit Cards'),
-      false,
-      'CS must not leak raw English Title Case Credit Cards'
-    );
-    assert.ok(
-      html.includes(`>${formatRequestDate('2026-12-09T10:00:00.000Z', 'cs')}<`),
-      'CS should render cs-CZ formatted date'
-    );
   }
 }
 
@@ -494,7 +455,7 @@ for (const locale of LOCALES) {
   assert.equal(normalizeRequestCategorySlug(null), null);
 
   const viLabels = buildCategoryLabelsForLocale('vi');
-  const csLabels = buildCategoryLabelsForLocale('cs');
+  const enLabels = buildCategoryLabelsForLocale('en');
   assert.equal(
     resolveRequestCategoryLabel('air-conditioners', viLabels),
     'Điều hòa'
@@ -504,12 +465,12 @@ for (const locale of LOCALES) {
     'Tiết kiệm'
   );
   assert.equal(
-    resolveRequestCategoryLabel('air-conditioners', csLabels),
-    'Klimatizace'
+    resolveRequestCategoryLabel('air-conditioners', enLabels),
+    'Air conditioners'
   );
   assert.equal(
-    resolveRequestCategoryLabel('bank-savings', csLabels),
-    'Spoření v bankách'
+    resolveRequestCategoryLabel('bank-savings', enLabels),
+    'Bank savings'
   );
   assert.equal(
     resolveRequestCategoryLabel('coffee-machines', viLabels),

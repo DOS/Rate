@@ -236,10 +236,10 @@ const DISPLAY_LOCALE_PARAM: OpenApiParameter = {
   in: 'query',
   required: false,
   description:
-    'Optional display language (`vi`, `en`, or `cs`; defaults to `vi`) for the additive `display_name` field while keeping raw `name` unchanged.',
+    'Optional display language (`vi` or `en`; defaults to `vi`) for the additive `display_name` field while keeping raw `name` unchanged.',
   schema: {
     type: 'string',
-    enum: ['vi', 'en', 'cs'],
+    enum: ['vi', 'en'],
     default: 'vi',
   },
 };
@@ -247,7 +247,7 @@ const DISPLAY_LOCALE_PARAM: OpenApiParameter = {
 const DISPLAY_NAME_SCHEMA = {
   type: 'string',
   description:
-    'Localized human-readable product title for the requested `?locale=` (`vi`, `en`, or `cs`, defaulting to `vi`). Raw `name` stays unchanged.',
+    'Localized human-readable product title for the requested `?locale=` (`vi` or `en`, defaulting to `vi`). Raw `name` stays unchanged.',
 } as const;
 
 const EXPERT_SCORE_ORIGIN_SCHEMA = {
@@ -260,11 +260,10 @@ const EXPERT_SCORE_ORIGIN_SCHEMA = {
 const LOCALIZED_DISPLAY_NAMES_MAP_SCHEMA = {
   type: 'object',
   description:
-    'Optional map of localized product display titles keyed by locale (`vi`, `en`, `cs`).',
+    'Optional map of localized product display titles keyed by locale (`vi`, `en`).',
   properties: {
     vi: { type: 'string' },
     en: { type: 'string' },
-    cs: { type: 'string' },
   },
   additionalProperties: { type: 'string' },
 } as const;
@@ -1264,10 +1263,10 @@ function buildBaseRateOpenApiSpec(
               name: 'locale',
               in: 'query',
               required: false,
-              description: 'Card display language (`vi`, `en`, or `cs`).',
+              description: 'Card display language (`vi` or `en`).',
               schema: {
                 type: 'string',
-                enum: ['vi', 'en', 'cs'],
+                enum: ['vi', 'en'],
                 default: 'vi',
               },
             },
@@ -1357,10 +1356,10 @@ function buildBaseRateOpenApiSpec(
               name: 'locale',
               in: 'query',
               required: false,
-              description: 'Display language (`vi`, `en`, or `cs`).',
+              description: 'Display language (`vi` or `en`).',
               schema: {
                 type: 'string',
-                enum: ['vi', 'en', 'cs'],
+                enum: ['vi', 'en'],
                 default: 'vi',
               },
             },
@@ -1430,7 +1429,7 @@ function buildBaseRateOpenApiSpec(
           summary:
             'List paginated, location-filterable branches belonging to a Chain Brand or Bank',
           description:
-            'Queries `rate.get_chain_branches` for published Place branches linked via `part_of_chain` to a published `chains` or `banks` Item, with nested province/district facet counts, canonical dual-rating blend sorting, pagination, and additive locale-aware `display_name` on `chain` and each branch item (via optional `?locale=vi|en|cs`, keeping raw `name` unchanged).',
+            'Queries `rate.get_chain_branches` for published Place branches linked via `part_of_chain` to a published `chains` or `banks` Item, with nested province/district facet counts, canonical dual-rating blend sorting, pagination, and additive locale-aware `display_name` on `chain` and each branch item (via optional `?locale=vi|en`, keeping raw `name` unchanged).',
           tags: ['Products & Specs'],
           parameters: [
             {
@@ -1823,7 +1822,7 @@ function buildBaseRateOpenApiSpec(
                   category_criteria_head_to_head: {
                     type: 'array',
                     description:
-                      'One row per v7/v8 category criterion (`getRatingCriteria(category)`), including the category criterion weight (`weight_pct`) and localized labels (`vi`, `en`, `cs`).',
+                      'One row per v7/v8 category criterion (`getRatingCriteria(category)`), including the category criterion weight (`weight_pct`) and localized labels (`vi`, `en`).',
                     items: {
                       type: 'object',
                       additionalProperties: true,
@@ -1842,11 +1841,10 @@ function buildBaseRateOpenApiSpec(
                         },
                         label: {
                           type: 'object',
-                          required: ['vi', 'en', 'cs'],
+                          required: ['vi', 'en'],
                           properties: {
                             vi: { type: 'string' },
                             en: { type: 'string' },
-                            cs: { type: 'string' },
                           },
                         },
                       },
@@ -1968,7 +1966,7 @@ function buildBaseRateOpenApiSpec(
                     },
                     locale: {
                       type: 'string',
-                      enum: ['vi', 'en', 'cs'],
+                      enum: ['vi', 'en'],
                       default: 'vi',
                     },
                   },
@@ -2030,7 +2028,7 @@ function buildBaseRateOpenApiSpec(
           summary:
             'Mail-scanner safe RFC 8058 unsubscribe landing redirect (zero state mutation)',
           description:
-            'Verifies the HMAC-SHA256 `v1.<payloadB64>.<sigB64>` price-alert unsubscribe token (`RATE_ALERT_UNSUBSCRIBE_SECRET`) without mutating suppression state on `GET` (RFC 8058 Section 3.1 protection against automated email link scanners). Valid tokens receive a `303 See Other` (`Cache-Control: no-store`) redirect to the canonical Watchlist origin (`APP_PUBLIC_URL`) at `/watchlist?unsubscribe=<token>` (or `/vi/watchlist`, `/en/watchlist`, `/cs/watchlist` when `locale` is explicitly passed) where the recipient confirms in one click.',
+            'Verifies the HMAC-SHA256 `v1.<payloadB64>.<sigB64>` price-alert unsubscribe token (`RATE_ALERT_UNSUBSCRIBE_SECRET`) without mutating suppression state on `GET` (RFC 8058 Section 3.1 protection against automated email link scanners). Valid tokens receive a `303 See Other` (`Cache-Control: no-store`) redirect to the canonical Watchlist origin (`APP_PUBLIC_URL`) at `/watchlist?unsubscribe=<token>` (or `/vi/watchlist`, `/en/watchlist` when `locale` is explicitly passed) where the recipient confirms in one click.',
           tags: ['Comparison & Watchlist'],
           parameters: [
             {
@@ -2046,8 +2044,8 @@ function buildBaseRateOpenApiSpec(
               in: 'query',
               required: false,
               description:
-                'Optional UI locale (`vi`, `en`, `cs`) for the `/watchlist` confirmation page.',
-              schema: { type: 'string', enum: ['vi', 'en', 'cs'] },
+                'Optional UI locale (`vi`, `en`) for the `/watchlist` confirmation page.',
+              schema: { type: 'string', enum: ['vi', 'en'] },
             },
           ],
           responses: {
@@ -2174,7 +2172,7 @@ function buildBaseRateOpenApiSpec(
           summary:
             'Parse a natural-language shopping goal into deterministic typed criteria',
           description:
-            'Deterministically parses a Vietnamese (`vi`), English (`en`), or Czech (`cs`) natural-language shopping goal (up to 300 characters, VND budgets only) into typed `ShoppingIntentCriteria` and localized `summaryChips` at zero LLM token cost. Restricted to allowed Rate web origins when `Origin` is sent, and rate-limited to 60 requests per minute per client IP. Always responds with `Cache-Control: no-store`.',
+            'Deterministically parses a Vietnamese (`vi`) or English (`en`) natural-language shopping goal (up to 300 characters, VND budgets only) into typed `ShoppingIntentCriteria` and localized `summaryChips` at zero LLM token cost. Restricted to allowed Rate web origins when `Origin` is sent, and rate-limited to 60 requests per minute per client IP. Always responds with `Cache-Control: no-store`.',
           tags: ['Comparison & Watchlist'],
           requestBody: {
             required: true,
@@ -2189,16 +2187,16 @@ function buildBaseRateOpenApiSpec(
                       minLength: 1,
                       maxLength: 300,
                       description:
-                        'Natural-language shopping intent query in Vietnamese, English, or Czech.',
+                        'Natural-language shopping intent query in Vietnamese or English.',
                       example:
                         'Tim laptop duoi 25 trieu, RAM it nhat 32GB, gian hang uy tin, gia giam that',
                     },
                     locale: {
                       type: 'string',
-                      enum: ['vi', 'en', 'cs'],
+                      enum: ['vi', 'en'],
                       default: 'vi',
                       description:
-                        'Locale used to format `summaryChips` labels (`vi`, `en`, or `cs`).',
+                        'Locale used to format `summaryChips` labels (`vi` or `en`).',
                     },
                   },
                 },
@@ -2221,7 +2219,7 @@ function buildBaseRateOpenApiSpec(
                       query: { type: 'string' },
                       locale: {
                         type: 'string',
-                        enum: ['vi', 'en', 'cs'],
+                        enum: ['vi', 'en'],
                       },
                       criteria: {
                         $ref: '#/components/schemas/ShoppingIntentCriteria',
@@ -2276,7 +2274,7 @@ function buildBaseRateOpenApiSpec(
                     },
                     locale: {
                       type: 'string',
-                      enum: ['vi', 'en', 'cs'],
+                      enum: ['vi', 'en'],
                       default: 'vi',
                       description:
                         'Display locale for `displayName`, `summaryChips`, and `matchedTags`.',
@@ -2327,7 +2325,7 @@ function buildBaseRateOpenApiSpec(
                     properties: {
                       locale: {
                         type: 'string',
-                        enum: ['vi', 'en', 'cs'],
+                        enum: ['vi', 'en'],
                       },
                       criteria: {
                         $ref: '#/components/schemas/ShoppingIntentCriteria',
@@ -2409,7 +2407,7 @@ function buildBaseRateOpenApiSpec(
                     },
                     locale: {
                       type: 'string',
-                      enum: ['vi', 'en', 'cs'],
+                      enum: ['vi', 'en'],
                       default: 'vi',
                       description:
                         'Display locale for `displayName`, `summaryChips`, and `matchedTags`.',
@@ -2458,7 +2456,7 @@ function buildBaseRateOpenApiSpec(
                     properties: {
                       locale: {
                         type: 'string',
-                        enum: ['vi', 'en', 'cs'],
+                        enum: ['vi', 'en'],
                       },
                       count: {
                         type: 'integer',
@@ -2592,7 +2590,7 @@ function buildBaseRateOpenApiSpec(
                           shippingVnd: { type: 'integer' },
                           locale: {
                             type: 'string',
-                            enum: ['vi', 'en', 'cs'],
+                            enum: ['vi', 'en'],
                           },
                         },
                       },
@@ -3577,7 +3575,7 @@ function buildBaseRateOpenApiSpec(
           summary:
             'Get detailed merchant audit profile, seeding breakdown & active listings',
           description:
-            'Fetches a single merchant by UUID, slug, or `platform_shop_id` along with its active marketplace listings, recent reviews, and AI review seeding distribution. Optional `?locale=vi|en|cs` (defaults to `vi`) attaches additive canonical `display_name` on `listings[].master_product` and `product_display_name` on `recent_reviews[]` while preserving raw `name` and `product_title` unchanged. `risk_score` is the combined risk; `review_risk_score` is only the part measured on reviews, null for a store with no analysed review.',
+            'Fetches a single merchant by UUID, slug, or `platform_shop_id` along with its active marketplace listings, recent reviews, and AI review seeding distribution. Optional `?locale=vi|en` (defaults to `vi`) attaches additive canonical `display_name` on `listings[].master_product` and `product_display_name` on `recent_reviews[]` while preserving raw `name` and `product_title` unchanged. `risk_score` is the combined risk; `review_risk_score` is only the part measured on reviews, null for a store with no analysed review.',
           tags: ['Merchants & Dual Risk Score'],
           parameters: [
             {
@@ -3592,10 +3590,10 @@ function buildBaseRateOpenApiSpec(
               in: 'query',
               required: false,
               description:
-                'Optional display language (`vi`, `en`, or `cs`; defaults to `vi`) for additive canonical `display_name` on `listings[].master_product` and `product_display_name` on `recent_reviews[]` while preserving raw `name` and `product_title` unchanged.',
+                'Optional display language (`vi` or `en`; defaults to `vi`) for additive canonical `display_name` on `listings[].master_product` and `product_display_name` on `recent_reviews[]` while preserving raw `name` and `product_title` unchanged.',
               schema: {
                 type: 'string',
-                enum: ['vi', 'en', 'cs'],
+                enum: ['vi', 'en'],
                 default: 'vi',
               },
             },
@@ -4812,7 +4810,7 @@ function buildBaseRateOpenApiSpec(
           summary:
             'Get real-time platform statistics and per-category model counts',
           description:
-            'Returns live counts of standardized master products, recorded price observations, audited reviews, genuine review percentage, verified merchants, and per-category product counts. Each `recentReviewsSample` entry includes `product_display_name` localized for the requested `?locale=` (`vi`, `en`, or `cs`, defaulting to `vi`) alongside raw `productTitle`.',
+            'Returns live counts of standardized master products, recorded price observations, audited reviews, genuine review percentage, verified merchants, and per-category product counts. Each `recentReviewsSample` entry includes `product_display_name` localized for the requested `?locale=` (`vi` or `en`, defaulting to `vi`) alongside raw `productTitle`.',
           tags: ['Platform Telemetry'],
           parameters: [
             {
@@ -4820,10 +4818,10 @@ function buildBaseRateOpenApiSpec(
               in: 'query',
               required: false,
               description:
-                'Optional display language (`vi`, `en`, or `cs`; defaults to `vi`) for the additive `product_display_name` field on `recentReviewsSample` items while keeping raw `productTitle` unchanged.',
+                'Optional display language (`vi` or `en`; defaults to `vi`) for the additive `product_display_name` field on `recentReviewsSample` items while keeping raw `productTitle` unchanged.',
               schema: {
                 type: 'string',
-                enum: ['vi', 'en', 'cs'],
+                enum: ['vi', 'en'],
                 default: 'vi',
               },
             },
@@ -7054,7 +7052,7 @@ function buildBaseRateOpenApiSpec(
                   properties: {
                     locale: {
                       type: 'string',
-                      enum: ['vi', 'en', 'cs'],
+                      enum: ['vi', 'en'],
                       example: 'vi',
                     },
                     pageContext: {
@@ -7651,7 +7649,7 @@ function buildBaseRateOpenApiSpec(
                 'other',
               ],
             },
-            locale: { type: 'string', enum: ['vi', 'en', 'cs'] },
+            locale: { type: 'string', enum: ['vi', 'en'] },
             pathname: { type: 'string', maxLength: 240 },
             category: { type: 'string', maxLength: 80 },
             slug: { type: 'string', maxLength: 160 },
@@ -8003,7 +8001,7 @@ function buildBaseRateOpenApiSpec(
             product_display_name: {
               type: 'string',
               description:
-                'Localized product display title for the requested `?locale=` (`vi`, `en`, or `cs`, defaulting to `vi`), falling back to `product_title`.',
+                'Localized product display title for the requested `?locale=` (`vi` or `en`, defaulting to `vi`), falling back to `product_title`.',
             },
             product_display_names: LOCALIZED_DISPLAY_NAMES_MAP_SCHEMA,
             master_slug: { type: ['string', 'null'] },
@@ -8038,7 +8036,7 @@ function buildBaseRateOpenApiSpec(
             product_display_name: {
               type: 'string',
               description:
-                'Localized product display title for the requested `?locale=` (`vi`, `en`, or `cs`, defaulting to `vi`), falling back to `productTitle`.',
+                'Localized product display title for the requested `?locale=` (`vi` or `en`, defaulting to `vi`), falling back to `productTitle`.',
             },
             productDisplayNames: LOCALIZED_DISPLAY_NAMES_MAP_SCHEMA,
             masterSlug: { type: ['string', 'null'] },

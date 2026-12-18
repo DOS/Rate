@@ -412,7 +412,7 @@ export type PriceHistoryMarkdownTranslator = (
 ) => string;
 
 const FALLBACK_PRICE_HISTORY_MD_COPY: Record<
-  'vi' | 'en' | 'cs',
+  'vi' | 'en',
   Record<PriceHistoryMarkdownKey, string>
 > = {
   vi: {
@@ -446,22 +446,6 @@ const FALLBACK_PRICE_HISTORY_MD_COPY: Record<
     priceHistoryMdColMedian90d: '90d median (VND)',
     priceHistoryMdColLow90d: '90d low (VND)',
     priceHistoryMdColVerdict: 'Price verdict',
-  },
-  cs: {
-    priceHistoryMdHeading:
-      '### 📈 Historie cen a kontrola falešných slev na Rate.vn: {name}',
-    priceHistoryMdCurrentLowest: 'Aktuální nejnižší cena',
-    priceHistoryMdAllTimeLowest: 'Nejnižší zaznamenaná cena',
-    priceHistoryMdFakeAlerts: 'Upozornění na falešné slevy',
-    priceHistoryMdGenuineDeals: 'Skutečné slevy',
-    priceHistoryMdPriceSignal: 'Cenový signál',
-    priceHistoryMdColMerchant: 'Obchod',
-    priceHistoryMdColPlatform: 'Platforma',
-    priceHistoryMdColCurrentPrice: 'Aktuální cena (VND)',
-    priceHistoryMdColOriginalPrice: 'Původní cena (VND)',
-    priceHistoryMdColMedian90d: '90d medián (VND)',
-    priceHistoryMdColLow90d: '90d minimum (VND)',
-    priceHistoryMdColVerdict: 'Verdikt ceny',
   },
 };
 

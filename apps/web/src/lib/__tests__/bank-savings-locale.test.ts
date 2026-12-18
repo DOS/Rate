@@ -27,10 +27,6 @@ function main() {
   assert.equal(en('1-3 tuần'), '1-3 weeks');
   assert.equal(en('12 months'), '12 months');
   assert.equal(en('2 năm'), '2 years');
-  // cs
-  assert.equal(localizeBankTenorLabel('1 tháng', 'cs'), '1 měsíc');
-  assert.equal(localizeBankTenorLabel('3 tháng', 'cs'), '3 měsíce');
-  assert.equal(localizeBankTenorLabel('12 tháng', 'cs'), '12 měsíců');
   // vi keeps the stored text, and a label that is not a tenor is not touched
   assert.equal(localizeBankTenorLabel('12 tháng', 'vi'), null);
   assert.equal(en('12 tháng bảo hành'), null);

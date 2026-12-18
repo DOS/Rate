@@ -9,7 +9,7 @@ import { join } from 'node:path';
 // ignored reviews, so this guards the copy directly.
 const MAX_UNBREAKABLE_CHARS = 12;
 
-for (const locale of ['vi', 'en', 'cs'] as const) {
+for (const locale of ['vi', 'en'] as const) {
   const file = join(__dirname, '..', '..', '..', 'locales', `${locale}.json`);
   const message: string = JSON.parse(readFileSync(file, 'utf8')).leaderboard
     .blockedSpamCount;
@@ -57,7 +57,7 @@ for (const locale of ['vi', 'en', 'cs'] as const) {
       `vi leaderboard.${key} is English`
     );
   }
-  for (const locale of ['vi', 'en', 'cs'] as const) {
+  for (const locale of ['vi', 'en'] as const) {
     const title = JSON.parse(
       readFileSync(
         join(__dirname, '..', '..', '..', 'locales', `${locale}.json`),

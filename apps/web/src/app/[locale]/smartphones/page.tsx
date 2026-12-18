@@ -1148,7 +1148,7 @@ export async function CategoryCatalogContent({
     : categorySlug;
   const canonicalBase = normalizeCanonicalSiteUrl(basePath);
   const canonicalUrl = catalogCanonicalUrl(basePath, rawSearch);
-  const safeLocale = locale === 'en' || locale === 'cs' ? locale : 'vi';
+  const safeLocale = locale === 'en' ? 'en' : 'vi';
   const collectionName =
     cleanJsonLdText(schema.categoryTitle, 200) ||
     cleanJsonLdText(categoryLabel, 200);

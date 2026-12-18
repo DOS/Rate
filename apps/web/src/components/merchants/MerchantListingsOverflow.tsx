@@ -39,8 +39,7 @@ function formatPrice(value: number | null | undefined, locale: string): string {
   if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
     return '-';
   }
-  const fmtLocale =
-    locale === 'en' ? 'en-US' : locale === 'cs' ? 'cs-CZ' : 'vi-VN';
+  const fmtLocale = locale === 'en' ? 'en-US' : 'vi-VN';
   return `${new Intl.NumberFormat(fmtLocale).format(Math.round(value))} ₫`;
 }
 

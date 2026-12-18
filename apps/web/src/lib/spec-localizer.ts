@@ -1,12 +1,7 @@
 import type { SpecGroupKey } from '@repo/shared-data/rules';
-import {
-  collapseWhitespace,
-  formatPriceVnd,
-  localizeMeasuredDecimals,
-} from './locale-format';
+import { collapseWhitespace, formatPriceVnd } from './locale-format';
 import { isVietnamese } from './content-lang';
 import { applyRecurringViToEn, stripSourceMarkup } from './key-spec-text';
-import { localizeCsSpecText } from './spec-localizer-cs';
 import { type RateLocale, normalizeRateLocale } from './rate-i18n';
 
 const UNSAFE_KEYS: ReadonlySet<string> = new Set([
@@ -350,86 +345,6 @@ const SPEC_UI_DICTS: Record<RateLocale, SpecUiDictionary> = {
       sarBodyPrefix: 'Body',
     },
   },
-  cs: {
-    sectionEyebrow: 'Standardizované parametry',
-    sectionTitle: 'Podrobné technické parametry',
-    sectionBadge: 'Standardizované parametry',
-    yes: 'Ano',
-    no: 'Ne',
-    supported: 'Podporováno',
-    has5gYes: 'Ano (5G Sub-6 / mmWave)',
-    cellularNo5gGroup: 'Mobilní sítě',
-    groups: {
-      display: 'Displej a obrazovka',
-      hardware: 'Hardware a výkon',
-      camera: 'Fotoaparát a optika',
-      battery: 'Baterie a nabíjení',
-      design: 'Konstrukce a odolnost',
-      cellular: 'Mobilní sítě a 5G',
-      connectivity: 'Konektivita a senzory',
-      multimedia: 'Zvuk a multimédia',
-      availability: 'Dostupnost a cena (MSRP)',
-      regulatory: 'Certifikace a hodnota SAR',
-    },
-    fields: {
-      screenSize: 'Úhlopříčka displeje',
-      panelType: 'Typ panelu',
-      resolution: 'Rozlišení',
-      refreshRate: 'Obnovovací frekvence',
-      ppi: 'Jemnost displeje',
-      protection: 'Ochranné sklo',
-      displayFeatures: 'Funkce displeje',
-      chipset: 'Čipset (SoC)',
-      cpu: 'Procesor (CPU)',
-      gpu: 'Grafický čip (GPU)',
-      ram: 'Operační paměť (RAM)',
-      storage: 'Interní úložiště',
-      storageExpansion: 'Rozšíření paměti',
-      os: 'Operační systém',
-      rearSetup: 'Sestava zadního fotoaparátu',
-      mainCamera: 'Hlavní snímač (širokoúhlý)',
-      secondCamera: 'Druhý snímač (ultraširokoúhlý)',
-      thirdCamera: 'Třetí snímač (Teleobjektiv)',
-      fourthCamera: 'Čtvrtý snímač (Periskop / ToF)',
-      frontCamera: 'Přední kamera',
-      videoAndFlash: 'Záznam videa a blesk',
-      batteryCapacity: 'Kapacita baterie',
-      batteryType: 'Typ baterie',
-      chargingTech: 'Technologie nabíjení',
-      fastCharging: 'Výkon rychlého nabíjení',
-      reverseCharging: 'Reverzní nabíjení',
-      dimensions: 'Rozměry',
-      weight: 'Hmotnost',
-      materialsAndBuild: 'Materiály a rám',
-      resistance: 'Odolnost proti vodě a prachu',
-      biometrics: 'Biometrické zabezpečení',
-      physicalKeys: 'Fyzická tlačítka',
-      support5g: 'Podpora 5G',
-      networkTech: 'Síťová technologie',
-      simType: 'Typ SIM karty',
-      dataSpeed: 'Rychlost dat',
-      bands5g4g: 'Pásma 5G / 4G',
-      bands4g: 'Pásma 4G',
-      volteVowifi: 'VoLTE / VoWiFi',
-      wlan: 'Wi-Fi (WLAN)',
-      bluetooth: 'Bluetooth',
-      usbPort: 'Konektor USB',
-      nfc: 'NFC',
-      locationGps: 'Navigace (GPS)',
-      sensorsAndOther: 'Senzory a další',
-      loudspeaker: 'Reproduktory',
-      jack35mm: '3.5mm audio konektor',
-      audioFeatures: 'Zvukové technologie',
-      announcedDate: 'Datum představení',
-      commercialStatus: 'Stav prodeje',
-      msrpPrice: 'Doporučená cena (MSRP)',
-      certifications: 'Certifikace kvality',
-      fccApproval: 'Schválení FCC / CE',
-      sarLevel: 'Hodnota vyzařování SAR',
-      sarHeadPrefix: 'Hlava',
-      sarBodyPrefix: 'Tělo',
-    },
-  },
 };
 
 /**
@@ -439,7 +354,6 @@ const SPEC_UI_DICTS: Record<RateLocale, SpecUiDictionary> = {
 const NON_RETAIL_AVAILABILITY_HEADING: Record<RateLocale, string> = {
   vi: 'Trạng thái hoạt động',
   en: 'Operating status',
-  cs: 'Provozní stav',
 };
 
 const nonRetailDictCache = new Map<RateLocale, SpecUiDictionary>();
@@ -501,16 +415,6 @@ export function specSectionBadge(ui: SpecUiDictionary, count: number): string {
   if (badge === 'Standardized specs' || badge.includes('spec groups')) {
     return `${safeCount} ${safeCount === 1 ? 'spec group' : 'spec groups'}`;
   }
-  if (
-    badge === 'Standardizované parametry' ||
-    badge.includes('skupin parametrů')
-  ) {
-    if (safeCount === 1) return '1 skupina parametrů';
-    if (safeCount >= 2 && safeCount <= 4) {
-      return `${safeCount} skupiny parametrů`;
-    }
-    return `${safeCount} skupin parametrů`;
-  }
   if (LEADING_DIGITS_RE.test(badge)) {
     return badge.replace(LEADING_DIGITS_RE, String(safeCount));
   }
@@ -530,21 +434,6 @@ const MONTH_VI_MAP: ReadonlyMap<string, string> = new Map([
   ['october', 'Tháng 10'],
   ['november', 'Tháng 11'],
   ['december', 'Tháng 12'],
-]);
-
-const MONTH_CS_MAP: ReadonlyMap<string, string> = new Map([
-  ['january', 'Leden'],
-  ['february', 'Únor'],
-  ['march', 'Březen'],
-  ['april', 'Duben'],
-  ['may', 'Květen'],
-  ['june', 'Červen'],
-  ['july', 'Červenec'],
-  ['august', 'Srpen'],
-  ['september', 'Září'],
-  ['october', 'Říjen'],
-  ['november', 'Listopad'],
-  ['december', 'Prosinec'],
 ]);
 
 const VI_SPEC_REPLACEMENTS: Array<[RegExp, string]> = [
@@ -769,7 +658,7 @@ const DISALLOWED_SPEC_TEXT_REGEX =
 
 /**
  * Localizes a raw technical specification string into the active locale
- * (`vi`, `en`, or `cs`) while preserving technical units and standards.
+ * (`vi` or `en`) while preserving technical units and standards.
  */
 export function localizeSpecValue(
   raw: string | number | boolean | null | undefined,
@@ -826,42 +715,24 @@ export function localizeSpecValue(
     return text;
   }
 
-  if (lang === 'en') {
-    text = localizeStoredVndAmounts(text, lang);
-    for (let i = 0; i < EN_SPEC_REPLACEMENTS.length; i += 1) {
-      const entry = EN_SPEC_REPLACEMENTS[i];
-      if (!entry) continue;
-      text = text.replace(entry[0], entry[1]);
-    }
-    // The recurring phrases (DOS/Rate#2633) are all or nothing: a value they
-    // leave part Vietnamese ("Sạc nhanh 45W, pin trâu") keeps the text the
-    // older maps gave it, never a new half-English mix.
-    const phrased = applyRecurringViToEn(text);
-    return isVietnamese(phrased) ? text : phrased;
-  }
-
-  // Czech ('cs')
-  const stored = localizeStoredVndAmounts(text, lang);
-  text = stored.replace(ENGLISH_MONTH_YEAR_RE, (_, m: string, y: string) => {
-    const mapped = MONTH_CS_MAP.get(m.toLowerCase());
-    return mapped ? `${mapped} ${y}` : `${m} ${y}`;
-  });
+  // English ('en')
+  text = localizeStoredVndAmounts(text, lang);
   for (let i = 0; i < EN_SPEC_REPLACEMENTS.length; i += 1) {
     const entry = EN_SPEC_REPLACEMENTS[i];
     if (!entry) continue;
     text = text.replace(entry[0], entry[1]);
   }
-  // The Czech glossary (DOS/Rate#2799) takes a value it covers whole. Any
-  // other value stays as stored, in its own language, never with a Czech
-  // phrase spliced in (DOS/Rate#2800). Either way a measured number gets the
-  // Czech decimal comma.
-  return localizeMeasuredDecimals(localizeCsSpecText(text) ?? stored, lang);
+  // The recurring phrases (DOS/Rate#2633) are all or nothing: a value they
+  // leave part Vietnamese ("Sạc nhanh 45W, pin trâu") keeps the text the
+  // older maps gave it, never a new half-English mix.
+  const phrased = applyRecurringViToEn(text);
+  return isVietnamese(phrased) ? text : phrased;
 }
 
 /**
  * A spec value as the page shows it, with the language to mark it in when
  * that is not the page's: Vietnamese source text, or English source text the
- * localizer left as it was on a Czech or Vietnamese page, so screen readers
+ * localizer left as it was on a Vietnamese page, so screen readers
  * read it in its own language (DOS/Rate#699, #1371). A value the localizer
  * changed is the page's language, or mixed, and gets no mark.
  */
@@ -899,8 +770,7 @@ export function localizedSpecValue(
       }
     }
   }
-  // A kept English value only gains the Czech decimal comma (DOS/Rate#2800).
-  return text === localizeMeasuredDecimals(source, page) && hasEnglishWords
+  return text === source && hasEnglishWords
     ? createLocalizedSpecResult(text, 'en')
     : createLocalizedSpecResult(text);
 }

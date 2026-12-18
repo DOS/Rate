@@ -11,7 +11,6 @@ import {
   type AppRouterInstance,
 } from 'next/dist/shared/lib/app-router-context.shared-runtime';
 
-import csMessages from '../../../../locales/cs.json';
 import enMessages from '../../../../locales/en.json';
 import viMessages from '../../../../locales/vi.json';
 import { pickClientMessages } from '../../../lib/client-messages';
@@ -60,7 +59,7 @@ const testDir = dirname(fileURLToPath(import.meta.url));
 const commandDir = join(testDir, '..');
 const webRoot = join(testDir, '..', '..', '..', '..');
 
-const LOCALES = ['vi', 'en', 'cs'] as const;
+const LOCALES = ['vi', 'en'] as const;
 
 const mockRouter: AppRouterInstance = {
   back: () => {},
@@ -80,11 +79,7 @@ const IntlProvider = NextIntlClientProvider as React.ComponentType<{
 }>;
 
 function messagesForLocale(locale: (typeof LOCALES)[number]) {
-  return locale === 'vi'
-    ? viMessages
-    : locale === 'en'
-      ? enMessages
-      : csMessages;
+  return locale === 'vi' ? viMessages : enMessages;
 }
 
 function renderWithIntl(
@@ -429,7 +424,7 @@ describe('GlobalCommandPalette & Modern Web Wave B (DOS/Rate#4213)', () => {
 
   it('filters localized categories instantaneously with accent-insensitive matching and parses 5-star catalog payloads (Flow 1)', () => {
     const viCategories = buildLocalizedCategories('vi');
-    const csCategories = buildLocalizedCategories('cs');
+    const enCategories = buildLocalizedCategories('en');
 
     const emptyDefaults = filterCommandPaletteCategories('', viCategories);
     assert.equal(emptyDefaults.length, 6);
@@ -448,11 +443,11 @@ describe('GlobalCommandPalette & Modern Web Wave B (DOS/Rate#4213)', () => {
     );
     assert.ok(viBankMatches.some((c) => c.slug === 'banks'));
 
-    const csWatchMatches = filterCommandPaletteCategories(
-      'hodinky',
-      csCategories
+    const enWatchMatches = filterCommandPaletteCategories(
+      'smartwatch',
+      enCategories
     );
-    assert.equal(csWatchMatches[0]?.slug, 'smartwatches');
+    assert.equal(enWatchMatches[0]?.slug, 'smartwatches');
 
     // Hostile entries are ignored cleanly, and protocol-relative hrefs fall back to canonical category hrefs.
     const hostileFiltered = filterCommandPaletteCategories('laptops', [

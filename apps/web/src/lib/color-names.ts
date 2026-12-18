@@ -66,80 +66,6 @@ const COLOR_PHRASES_EN: ReadonlyArray<readonly [string, string]> = [
   ['Titan', 'Titanium'],
 ];
 
-/**
- * The same names in Czech (DOS/Rate#2799). Czech puts the adjective first, so
- * a Titan finish is a whole phrase ("Đen Titan" and "Titan Đen" are both
- * "Černý titan"). The marketing suffix after the base color ("Shadow",
- * "Graphite", "Cream") is not in the map and stays as it is.
- */
-const COLOR_PHRASES_CS: ReadonlyArray<readonly [string, string]> = [
-  // Titan finishes and compounds first.
-  // Names the sweep of the top phones and tablets found (DOS/Rate#2799).
-  ['Xanh Ngọc Titan', 'Tyrkysový titan'],
-  ['Đen Tuyền Titan', 'Čistě černý titan'],
-  ['Bạc Titan', 'Stříbrný titan'],
-  ['Xanh Lá Xô Thơm', 'Šalvějově zelená'],
-  ['Xanh Lục Bảo', 'Smaragdově zelená'],
-  ['Xanh Sóng Biển', 'Mořsky modrá'],
-  ['Xanh Đại Dương', 'Oceánsky modrá'],
-  ['Xanh Đêm', 'Noční modrá'],
-  ['Xanh Đậm', 'Tmavě modrá'],
-  ['Xanh Băng', 'Ledově modrá'],
-  ['Bạc Ánh Kim', 'Metalická stříbrná'],
-  ['Vàng Ánh Kim', 'Metalická zlatá'],
-  ['Trắng Vân Mây', 'Oblačná bílá'],
-  ['Trắng Mây', 'Oblačná bílá'],
-  ['Đen Không Gian', 'Vesmírně černá'],
-  ['Đen Thiên Hà', 'Galaktická černá'],
-  ['Cam Vũ Trụ', 'Kosmická oranžová'],
-  ['Cam Nhạt', 'Světle oranžová'],
-  ['Vàng Nhạt', 'Světle žlutá'],
-  ['Hồng Phai', 'Pastelově růžová'],
-  ['Tím Oải Hương', 'Levandulová'],
-  ['Tím Thạch Anh', 'Křemenná fialová'],
-  ['Tím Ngọc', 'Nefritově fialová'],
-  ['Tím Nhạt', 'Světle fialová'],
-  ['Băng Thanh', 'Ledová'],
-  ['Vàng Hồng Titan', 'Růžově zlatý titan'],
-  ['Titan Sa Mạc', 'Pouštní titan'],
-  ['Titan Tự Nhiên', 'Přírodní titan'],
-  ['Titan Trắng', 'Bílý titan'],
-  ['Trắng Titan', 'Bílý titan'],
-  ['Titan Đen', 'Černý titan'],
-  ['Đen Titan', 'Černý titan'],
-  ['Vàng Titan', 'Zlatý titan'],
-  ['Xanh Titan', 'Modrý titan'],
-  ['Vàng Hồng', 'Růžové zlato'],
-  ['Hồng Vàng', 'Růžové zlato'],
-  ['Tím Than', 'Tmavě fialová'],
-  ['Tím Phong Lan', 'Orchidejová fialová'],
-  ['Xanh Da Trời', 'Nebesky modrá'],
-  ['Xanh Mây Trời', 'Světle modrá'],
-  ['Xanh Lưu Ly', 'Ultramarínová'],
-  ['Xanh Mòng Két', 'Tyrkysová'],
-  ['Xanh Dương', 'Modrá'],
-  ['Xanh Lam', 'Modrá'],
-  ['Xanh Lá', 'Zelená'],
-  ['Xanh Mint', 'Mátově zelená'],
-  ['Xanh Navy', 'Námořnická modrá'],
-  ['Xanh Shadow', 'Modrá Shadow'],
-  ['Trời Đêm', 'Noční obloha'],
-  ['Trắng Ánh Sao', 'Hvězdná bílá'],
-  // Single base colors.
-  ['Tím', 'Fialová'],
-  ['Đen', 'Černá'],
-  ['Trắng', 'Bílá'],
-  ['Hồng', 'Růžová'],
-  ['Xám', 'Šedá'],
-  ['Vàng', 'Žlutá'],
-  ['Đỏ', 'Červená'],
-  ['Cam', 'Oranžová'],
-  ['Bạc', 'Stříbrná'],
-  ['Nâu', 'Hnědá'],
-  ['Kem', 'Krémová'],
-  ['Titan', 'Titan'],
-];
-
 const DIACRITICS_GLOBAL_RE = /\p{M}+/gu;
 const VI_D_GLOBAL_RE = /[đĐ]/g;
 const WHITESPACE_SPLIT_RE = /\s+/;
@@ -257,10 +183,7 @@ const phrasesOf = (
     }))
     .sort((a, b) => b.words.length - a.words.length);
 
-const PHRASES: ReadonlyMap<'en' | 'cs', ReadonlyArray<ColorPhrase>> = new Map([
-  ['en', phrasesOf(COLOR_PHRASES_EN)],
-  ['cs', phrasesOf(COLOR_PHRASES_CS)],
-]);
+const EN_PHRASES: ReadonlyArray<ColorPhrase> = phrasesOf(COLOR_PHRASES_EN);
 
 /**
  * Vietnamese words without diacritics that can be left over next to a mapped
@@ -269,9 +192,9 @@ const PHRASES: ReadonlyMap<'en' | 'cs', ReadonlyArray<ColorPhrase>> = new Map([
  */
 const VIETNAMESE_ASCII_WORDS: ReadonlySet<string> = new Set([
   // "Shadow" is a marketing suffix, kept as it is in every locale.
-  ...[...COLOR_PHRASES_EN, ...COLOR_PHRASES_CS]
-    .flatMap(([vi]) => tokensOf(vi).map(fold))
-    .filter((word) => word !== 'shadow'),
+  ...COLOR_PHRASES_EN.flatMap(([vi]) => tokensOf(vi).map(fold)).filter(
+    (word) => word !== 'shadow'
+  ),
   'than',
   'nhat',
   'dam',
@@ -290,10 +213,10 @@ const isVietnameseWord = (token: string): boolean =>
   isVietnamese(token) || VIETNAMESE_ASCII_WORDS.has(fold(token));
 
 /**
- * A color name as the page shows it in `locale`. The `en` and `cs` locales get
- * the English or Czech color; `vi` keeps the stored text. So does any name
- * with a token the map leaves untranslated, Vietnamese words without
- * diacritics included: "Tím Titan Nhạt" is never half English.
+ * A color name as the page shows it in `locale`. The `en` locale gets the
+ * English color; `vi` keeps the stored text. So does any name with a token the
+ * map leaves untranslated, Vietnamese words without diacritics included:
+ * "Tím Titan Nhạt" is never half English.
  */
 export function localizeColorName(
   raw: string | null | undefined,
@@ -304,9 +227,8 @@ export function localizeColorName(
   const safeLocale =
     typeof locale === 'string' ? sanitizeLoneSurrogates(locale) : undefined;
   const lang = normalizeRateLocale(safeLocale);
-  if (!text || (lang !== 'en' && lang !== 'cs')) return text;
-  const phrases = PHRASES.get(lang);
-  if (!phrases) return text;
+  if (!text || lang !== 'en') return text;
+  const phrases = EN_PHRASES;
   const tokens = tokensOf(text);
   const out: string[] = [];
   for (let i = 0; i < tokens.length;) {

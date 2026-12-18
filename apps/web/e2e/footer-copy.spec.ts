@@ -19,16 +19,6 @@ const LOCALES = [
     label: 'Product rankings',
     icons: ['Source code on GitHub', 'Developer API', 'Shop trust scores'],
   },
-  {
-    path: '/cs',
-    lang: 'cs',
-    label: 'Žebříček produktů',
-    icons: [
-      'Zdrojový kód na GitHubu',
-      'API pro vývojáře',
-      'Důvěryhodnost obchodů',
-    ],
-  },
 ];
 
 for (const { path, lang, label, icons } of LOCALES) {
@@ -36,7 +26,7 @@ for (const { path, lang, label, icons } of LOCALES) {
     page,
   }) => {
     await page.goto(path);
-    // /en and /cs redirect to / with a locale cookie; make sure it took.
+    // /en redirects to / with a locale cookie; make sure it took.
     await expect(page.locator('html')).toHaveAttribute('lang', lang);
     const footer = page.locator('footer');
     await expect(footer).toBeVisible();

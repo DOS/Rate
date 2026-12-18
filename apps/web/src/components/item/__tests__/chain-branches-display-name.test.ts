@@ -4,7 +4,6 @@ import { join } from 'node:path';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { NextIntlClientProvider } from 'next-intl';
-import csMessages from '../../../../locales/cs.json';
 import enMessages from '../../../../locales/en.json';
 import viMessages from '../../../../locales/vi.json';
 import ChainBranchesSection, {
@@ -13,7 +12,7 @@ import ChainBranchesSection, {
   type ChainBranchesPayloadWithDisplayName,
 } from '../ChainBranchesSection';
 
-const LOCALES = ['vi', 'en', 'cs'] as const;
+const LOCALES = ['vi', 'en'] as const;
 
 const IntlProvider = NextIntlClientProvider as React.ComponentType<{
   locale: string;
@@ -23,11 +22,7 @@ const IntlProvider = NextIntlClientProvider as React.ComponentType<{
 }>;
 
 function messagesForLocale(locale: (typeof LOCALES)[number]) {
-  return locale === 'vi'
-    ? viMessages
-    : locale === 'en'
-      ? enMessages
-      : csMessages;
+  return locale === 'vi' ? viMessages : enMessages;
 }
 
 function main() {
@@ -115,9 +110,9 @@ function main() {
   const localeExpectations: ReadonlyArray<readonly [string, string]> = [
     ['vi', 'vi'],
     ['en', 'en'],
-    ['cs', 'cs'],
+    ['cs', 'vi'],
     ['en-US', 'en'],
-    ['cs-CZ', 'cs'],
+    ['cs-CZ', 'vi'],
     ['fr-FR', 'vi'],
     ['invalid-locale', 'vi'],
   ];

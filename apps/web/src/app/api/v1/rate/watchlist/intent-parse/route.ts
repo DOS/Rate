@@ -77,7 +77,7 @@ export async function OPTIONS(request?: NextRequest) {
 
 /**
  * POST /api/v1/rate/watchlist/intent-parse
- * Deterministically parses a Vietnamese, English, or Czech natural-language
+ * Deterministically parses a Vietnamese or English natural-language
  * shopping goal into typed `ShoppingIntentCriteria` and localized summary chips
  * at zero LLM token cost. Rejects untrusted cross-origin browser requests and
  * unsupported non-VND currencies.

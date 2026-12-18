@@ -10,7 +10,6 @@ import {
   type AppRouterInstance,
 } from 'next/dist/shared/lib/app-router-context.shared-runtime';
 import type { MasterProduct } from '@repo/shared-data';
-import csMessages from '../../../../locales/cs.json';
 import enMessages from '../../../../locales/en.json';
 import viMessages from '../../../../locales/vi.json';
 import { signAlertUnsubscribeToken } from '../../../lib/alert-unsubscribe-token';
@@ -41,7 +40,7 @@ import JReviewsSection, {
 } from '../JReviewsSection';
 import ReviewFormV2 from '../ReviewFormV2';
 
-type SupportedLocale = 'vi' | 'en' | 'cs';
+type SupportedLocale = 'vi' | 'en';
 
 const MOCK_APP_ROUTER: AppRouterInstance = {
   back: () => {},
@@ -56,7 +55,6 @@ const MOCK_APP_ROUTER: AppRouterInstance = {
 const LOCALE_MESSAGES: Record<SupportedLocale, Record<string, unknown>> = {
   vi: viMessages as unknown as Record<string, unknown>,
   en: enMessages as unknown as Record<string, unknown>,
-  cs: csMessages as unknown as Record<string, unknown>,
 };
 
 function renderProductDetailWithIntl(
@@ -276,7 +274,7 @@ describe('DOS/Rate#4176 Stage 1 - Smartphone Sign-In & Return-to-Product Redirec
     assert.equal(buildAuthModeHref('/login', '//evil.example'), '/login');
     assert.equal(buildAuthModeHref('/register', '/login'), '/register');
 
-    for (const locale of ['vi', 'en', 'cs'] as const) {
+    for (const locale of ['vi', 'en'] as const) {
       const loginHtml = renderAuthPortalWithStubbedNavigation(
         locale,
         `callbackUrl=${encodedTarget}`,
@@ -391,7 +389,7 @@ describe('DOS/Rate#4176 Stage 2 - Authentic Smartphone Review Submission & Neutr
 
   test('ReviewFormV2 & JReviewsSection render localized neutral First-Reviewer disclosure in vi, en, and cs on 5-star scale', () => {
     const smartphoneMasterId = '99999999-8888-4777-8666-555555555555';
-    for (const locale of ['vi', 'en', 'cs'] as const) {
+    for (const locale of ['vi', 'en'] as const) {
       const reviewsDict = (
         LOCALE_MESSAGES[locale] as { reviews: Record<string, string> }
       ).reviews;
@@ -1323,7 +1321,7 @@ describe('DOS/Rate#4176 Stage 2, 3, & 4 - API Route Handlers & Watchlist Cloud S
     const dummyContainerRef = { current: null };
     const dummyTriggerRef = { current: null };
 
-    for (const locale of ['vi', 'en', 'cs'] as const) {
+    for (const locale of ['vi', 'en'] as const) {
       const watchlistDict = (
         LOCALE_MESSAGES[locale] as {
           watchlist: {

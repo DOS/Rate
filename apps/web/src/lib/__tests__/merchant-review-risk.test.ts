@@ -1073,9 +1073,9 @@ async function merchantPagesRiskPriceAndA11ySuite() {
   assert.equal(
     formatMerchantDirectoryPriceRange(
       { min_price: 25_000_000, max_price: 15_000_000 },
-      'cs'
+      'en'
     ),
-    `${formatPriceVnd(15_000_000, 'cs')} - ${formatPriceVnd(25_000_000, 'cs')}`
+    `${formatPriceVnd(15_000_000, 'en')} - ${formatPriceVnd(25_000_000, 'en')}`
   );
 
   // Render MerchantProfilePriceBlock directly for invalid/zero vs valid prices.
@@ -1182,7 +1182,7 @@ async function merchantPagesRiskPriceAndA11ySuite() {
     return match[0];
   };
 
-  for (const loc of ['vi', 'en', 'cs'] as const) {
+  for (const loc of ['vi', 'en'] as const) {
     const messages = pickClientMessages(readLocale(loc), 'merchants');
     const renderDir = (matched: number, pageItems: MerchantSummary[]) =>
       renderToStaticMarkup(
@@ -1945,7 +1945,7 @@ async function homePageMerchantRadarAndCompareSuite() {
     return docHtml.slice(start, end);
   };
 
-  for (const loc of ['vi', 'en', 'cs'] as const) {
+  for (const loc of ['vi', 'en'] as const) {
     const localeMessages = readLocale(loc);
     const homeMsgs = localeMessages.homePage as Record<string, string>;
     const html = renderToStaticMarkup(
@@ -2449,7 +2449,7 @@ async function merchantAuditExportsItemLinksAndRscStrippingSuite() {
     };
   };
 
-  for (const loc of ['vi', 'en', 'cs'] as const) {
+  for (const loc of ['vi', 'en'] as const) {
     const messages = pickClientMessages(readLocale(loc), 'merchantProfile');
     const merchantMsgs = messages.merchants as Record<string, string>;
     let capturedT: MerchantAuditTranslateFn | null = null;
@@ -2721,12 +2721,12 @@ async function merchantAuditExportsItemLinksAndRscStrippingSuite() {
     }
   }
 
-  // Czech non-breaking space preserved when passing locale to fitTitle / fitDescription.
-  const csTitle = 'Obchod\u00a0Test (SHOPEE) - Skóre 88\u00a0% | Rate.vn';
-  assert.equal(fitTitle([csTitle], undefined, 'cs'), csTitle);
-  const csDesc =
-    'Profil prodejce A: riziko recenzí (12\u00a0%) a historie cen 5\u00a0produktů na Rate.vn.';
-  assert.equal(fitDescription(csDesc, 'cs'), csDesc);
+  // Standard title / description preservation with supported locales.
+  const enTitle = 'Test Shop (SHOPEE) - Score 88% | Rate.vn';
+  assert.equal(fitTitle([enTitle], undefined, 'en'), enTitle);
+  const enDesc =
+    'Merchant A profile: review risk (12%) and price history for 5 products on Rate.vn.';
+  assert.equal(fitDescription(enDesc, 'en'), enDesc);
 
   // 4. /merchants RSC initialPage strips dosafe_risk_known and baseline scores via withPublicReviewRisk.
   const rawPage = {
@@ -2771,7 +2771,7 @@ async function merchantAuditExportsItemLinksAndRscStrippingSuite() {
     prefetch: () => {},
     bfcacheId: 'test',
   };
-  for (const loc of ['vi', 'en', 'cs'] as const) {
+  for (const loc of ['vi', 'en'] as const) {
     const messages = pickClientMessages(readLocale(loc), 'merchants');
     const dirHtml = renderToStaticMarkup(
       React.createElement(

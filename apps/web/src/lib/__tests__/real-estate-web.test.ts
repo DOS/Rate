@@ -10,7 +10,6 @@ import {
   type AppRouterInstance,
 } from 'next/dist/shared/lib/app-router-context.shared-runtime';
 import type { MasterProduct } from '@repo/shared-data';
-import csMessages from '../../../locales/cs.json';
 import enMessages from '../../../locales/en.json';
 import viMessages from '../../../locales/vi.json';
 import { pickClientMessages } from '../client-messages';
@@ -64,7 +63,7 @@ const Provider = NextIntlClientProvider as React.ComponentType<{
   children?: React.ReactNode;
 }>;
 
-const LOCALES = { vi: viMessages, en: enMessages, cs: csMessages } as const;
+const LOCALES = { vi: viMessages, en: enMessages } as const;
 
 async function main() {
   console.warn('🧪 Real Estate & Related Items web UI suite (DOS/Rate#2082)');
@@ -172,11 +171,11 @@ async function main() {
   assert.equal(fiftyYearRows[0]!.value, 'Sở hữu 50 năm');
 
   // 5. RelatedItemsFields & ReverseRelatedItemsSection & ProductCard(organization) SSR.
-  for (const locale of ['vi', 'en', 'cs'] as const) {
+  for (const locale of ['vi', 'en'] as const) {
     const messages = LOCALES[locale] as unknown as Record<string, unknown>;
-    const score45 = locale === 'cs' ? '4,5' : '4.5';
-    const score43 = locale === 'cs' ? '4,3' : '4.3';
-    const score44 = locale === 'cs' ? '4,4' : '4.4';
+    const score45 = '4.5';
+    const score43 = '4.3';
+    const score44 = '4.4';
 
     const forwardHtml = renderToStaticMarkup(
       React.createElement(
@@ -705,7 +704,7 @@ async function main() {
   assert.equal(orgOnlyStats.totalTargetVnd, 0);
   assert.equal(orgOnlyStats.ratedCount, 1);
 
-  for (const locale of ['vi', 'en', 'cs'] as const) {
+  for (const locale of ['vi', 'en'] as const) {
     const messages = LOCALES[locale] as unknown as Record<string, unknown>;
     const compareMessages = pickClientMessages(messages, 'compare');
     const watchlistMessages = pickClientMessages(messages, 'watchlist');

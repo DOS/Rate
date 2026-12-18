@@ -350,12 +350,7 @@ export default async function MerchantsDirectoryPage({
     merchantsItemListNode && merchantsItemListNode.numberOfItems > 0
   );
   const itemListId = `${canonicalUrl}#itemlist`;
-  let homeLabel =
-    resolvedLocale === 'vi'
-      ? 'Trang chủ'
-      : resolvedLocale === 'cs'
-        ? 'Domů'
-        : 'Home';
+  let homeLabel = resolvedLocale === 'vi' ? 'Trang chủ' : 'Home';
   if (tNav) {
     try {
       const translatedHome = tNav('home');

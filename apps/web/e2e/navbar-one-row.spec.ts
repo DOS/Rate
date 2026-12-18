@@ -10,7 +10,7 @@ async function headerHeight(page: Page): Promise<number> {
   );
 }
 
-for (const locale of ['vi', 'en', 'cs']) {
+for (const locale of ['vi', 'en']) {
   for (const width of [992, 1024, 1280, 1440]) {
     test(`navbar is one row at ${width}px (${locale})`, async ({
       page,

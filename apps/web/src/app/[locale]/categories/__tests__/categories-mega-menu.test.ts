@@ -13,7 +13,6 @@ import {
 } from 'next/dist/shared/lib/app-router-context.shared-runtime';
 import { PathnameContext } from 'next/dist/shared/lib/hooks-client-context.shared-runtime';
 import { NextRequest } from 'next/server';
-import csMessages from '../../../../../locales/cs.json';
 import enMessages from '../../../../../locales/en.json';
 import viMessages from '../../../../../locales/vi.json';
 import { LEADERBOARD_MACRO_GROUP_ORDER } from '../../../../lib/leaderboard-hub';
@@ -27,7 +26,7 @@ import { staticEntries } from '../../../sitemap';
 const here = dirname(fileURLToPath(import.meta.url));
 const webSrcDir = join(here, '..', '..', '..', '..');
 
-const LOCALES = ['vi', 'en', 'cs'] as const;
+const LOCALES = ['vi', 'en'] as const;
 type Locale = (typeof LOCALES)[number];
 
 const ALL_38_SLUGS = [
@@ -89,11 +88,7 @@ const mockRouter: AppRouterInstance = {
 };
 
 function fullMessages(locale: Locale) {
-  return locale === 'en'
-    ? enMessages
-    : locale === 'cs'
-      ? csMessages
-      : viMessages;
+  return locale === 'en' ? enMessages : viMessages;
 }
 
 function renderWithIntl(
@@ -133,27 +128,18 @@ async function main() {
   // 1. Locale parity & copy hygiene (rate.nav + categoriesPage)
   const viNavKeys = Object.keys(viMessages.rate.nav).sort();
   const enNavKeys = Object.keys(enMessages.rate.nav).sort();
-  const csNavKeys = Object.keys(csMessages.rate.nav).sort();
   assert.deepEqual(enNavKeys, viNavKeys, 'en rate.nav keys must match vi');
-  assert.deepEqual(csNavKeys, viNavKeys, 'cs rate.nav keys must match vi');
 
   const viCatPageKeys = Object.keys(viMessages.categoriesPage).sort();
   const enCatPageKeys = Object.keys(enMessages.categoriesPage).sort();
-  const csCatPageKeys = Object.keys(csMessages.categoriesPage).sort();
   assert.deepEqual(
     enCatPageKeys,
     viCatPageKeys,
     'en categoriesPage keys must match vi'
   );
-  assert.deepEqual(
-    csCatPageKeys,
-    viCatPageKeys,
-    'cs categoriesPage keys must match vi'
-  );
 
   assert.equal(viMessages.rate.nav.merchants, 'Tra cứu shop');
   assert.equal(enMessages.rate.nav.merchants, 'Shop lookup');
-  assert.equal(csMessages.rate.nav.merchants, 'Ověření obchodu');
 
   for (const locale of LOCALES) {
     const msgs = fullMessages(locale);
@@ -545,12 +531,6 @@ async function main() {
       );
       assert.ok(html.includes('py-[20px]!'));
       assert.ok(html.includes('class="p-[0px]!"'));
-      if (locale === 'cs') {
-        assert.ok(
-          html.includes('4 kategorie'),
-          'cs: foodStays (4 items) must use Czech few plural form'
-        );
-      }
 
       // Verify unified @graph JSON-LD (BreadcrumbList + CollectionPage + #1059 Summary ItemList)
       const jsonLdMatch = html.match(

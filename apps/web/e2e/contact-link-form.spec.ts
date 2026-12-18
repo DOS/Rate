@@ -41,7 +41,7 @@ async function submitForm(page: Page, title: string) {
   }).toPass();
 }
 
-for (const path of ['/contact-us', '/en/contact-us', '/cs/contact-us']) {
+for (const path of ['/contact-us', '/en/contact-us']) {
   test(`${path} has no internal system names`, async ({ page }) => {
     await page.goto(path);
     await expect(page.locator('#community-quarantine-consent')).toBeVisible();

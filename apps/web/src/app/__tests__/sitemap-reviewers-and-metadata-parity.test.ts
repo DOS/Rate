@@ -15,17 +15,15 @@ import {
   setReviewerProfilesTestOverrides,
 } from '@/server/rate/reviewer-profiles';
 import sitemap from '../sitemap';
-import csMessages from '../../../locales/cs.json';
 import enMessages from '../../../locales/en.json';
 import viMessages from '../../../locales/vi.json';
 
 const WEB_ROOT = join(import.meta.dirname, '..', '..', '..');
 
-type SupportedLocale = 'vi' | 'en' | 'cs';
+type SupportedLocale = 'vi' | 'en';
 
 function messagesForLocale(locale: string) {
   if (locale === 'en') return enMessages;
-  if (locale === 'cs') return csMessages;
   return viMessages;
 }
 
@@ -566,7 +564,7 @@ describe('Merchant and chain metadata parity (DOS/Rate#4029)', () => {
       }> = [
         { raw: 'vi', expected: 'vi', expectedOgLocale: 'vi_VN' },
         { raw: 'en', expected: 'en', expectedOgLocale: 'en_US' },
-        { raw: 'cs', expected: 'cs', expectedOgLocale: 'cs_CZ' },
+        { raw: 'cs', expected: 'vi', expectedOgLocale: 'vi_VN' },
         { raw: 'EN', expected: 'en', expectedOgLocale: 'en_US' },
         { raw: 'fr-FR', expected: 'vi', expectedOgLocale: 'vi_VN' },
         { raw: '', expected: 'vi', expectedOgLocale: 'vi_VN' },

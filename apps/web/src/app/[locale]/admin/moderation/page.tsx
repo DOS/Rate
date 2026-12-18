@@ -18,11 +18,6 @@ const METADATA_BY_LOCALE = {
     description:
       'Internal moderation console for reviewing place photos and verifying business ownership claims on Rate.',
   },
-  cs: {
-    title: 'Moderace fotek míst a žádostí majitelů | Rate',
-    description:
-      'Interní moderační konzole pro schvalování fotek míst a ověřování vlastnictví podniků na Rate.',
-  },
 } as const;
 
 export async function generateMetadata({

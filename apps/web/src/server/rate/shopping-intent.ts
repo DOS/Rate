@@ -118,7 +118,7 @@ const LONE_SURROGATE_GLOBAL_RE =
   /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
 const COMBINING_MARKS_RE = /\p{M}+/gu;
 const COMBINING_MARK_SINGLE_RE = /^\p{M}$/u;
-const LOCALE_CODE_RE = /^(vi|en|cs)(?:[-_][a-zA-Z]{2,4})?$/i;
+const LOCALE_CODE_RE = /^(vi|en)(?:[-_][a-zA-Z]{2,4})?$/i;
 
 function normalizeZero(value: number): number {
   return Object.is(value, -0) ? 0 : value;
@@ -315,15 +315,15 @@ function parseStrictSupportedLocale(
 ): SupportedRateLocale {
   if (rawLocale === undefined || rawLocale === null || rawLocale === '') {
     if (allowDefault) return 'vi';
-    throw new PublicApiError('Invalid locale. Allowed values: vi, en, cs');
+    throw new PublicApiError('Invalid locale. Allowed values: vi, en');
   }
   if (typeof rawLocale !== 'string' || rawLocale.length > 32) {
-    throw new PublicApiError('Invalid locale. Allowed values: vi, en, cs');
+    throw new PublicApiError('Invalid locale. Allowed values: vi, en');
   }
   const cleaned = cleanText(rawLocale);
   const match = LOCALE_CODE_RE.exec(cleaned);
   if (!match?.[1]) {
-    throw new PublicApiError('Invalid locale. Allowed values: vi, en, cs');
+    throw new PublicApiError('Invalid locale. Allowed values: vi, en');
   }
   return match[1].toLowerCase() as SupportedRateLocale;
 }
@@ -1225,7 +1225,7 @@ export { buildShoppingIntentSummary };
 
 /**
  * Pure, zero-token, deterministic natural-language shopping intent parser for
- * Vietnamese (`vi`), English (`en`), and Czech (`cs`) queries.
+ * Vietnamese (`vi`) and English (`en`) queries.
  * Guaranteed bounded linear O(N) execution with zero LLM/network calls.
  */
 export function parseShoppingIntent(
@@ -2751,21 +2751,10 @@ function buildMatchedCriteriaTags(input: {
   if (bestOffer?.isOfficialMall) {
     appendItem(
       tags,
-      locale === 'cs'
-        ? 'Oficiální obchod'
-        : locale === 'vi'
-          ? 'Gian hàng chính hãng'
-          : 'Official Mall'
+      locale === 'vi' ? 'Gian hàng chính hãng' : 'Official Mall'
     );
   } else if (bestOffer?.isTrustedMerchant) {
-    appendItem(
-      tags,
-      locale === 'en'
-        ? 'Trusted merchant'
-        : locale === 'cs'
-          ? 'Ověřený prodejce'
-          : 'Gian hàng uy tín'
-    );
+    appendItem(tags, locale === 'en' ? 'Trusted merchant' : 'Gian hàng uy tín');
   }
 
   if (dealVerdict === 'all_time_low' || dealVerdict === 'genuine_deal') {
@@ -2773,12 +2762,7 @@ function buildMatchedCriteriaTags(input: {
       savingsVsMedianPct !== null && savingsVsMedianPct > 0
         ? ` (-${Math.round(savingsVsMedianPct)}%)`
         : '';
-    const base =
-      locale === 'en'
-        ? 'Genuine deal'
-        : locale === 'cs'
-          ? 'Skutečná sleva'
-          : 'Giá giảm thật';
+    const base = locale === 'en' ? 'Genuine deal' : 'Giá giảm thật';
     appendItem(tags, `${base}${pctSuffix}`);
   }
 

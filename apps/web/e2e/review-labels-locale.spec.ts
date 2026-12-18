@@ -21,13 +21,6 @@ const LABELS = {
     warning:
       'Unusual star distribution: 100% of reviews are a perfect 5 stars (83% are star-only or lack details about the experience)',
   },
-  cs: {
-    badge: 'Reklama',
-    weight: 'výchozí štítek platformy podle počtu hvězdiček',
-    blendNote: '100 % hodnocení uživatelů',
-    warning:
-      'Neobvyklé rozložení hvězdiček: 100 % recenzí má plných 5 hvězdiček (83 % jen s hvězdičkami nebo bez podrobností o zkušenosti)',
-  },
 };
 
 for (const [locale, labels] of Object.entries(LABELS)) {
@@ -59,14 +52,14 @@ for (const [locale, labels] of Object.entries(LABELS)) {
     const ratingWeight = page.getByTestId('review-rating-weight');
     await expect(ratingWeight).toHaveCount(6);
     await expect(ratingWeight.first()).toHaveText(
-      /^(?:Rating weight: \d\.\d\d|(?:Trọng số tính điểm|Váha v hodnocení): \d,\d\d)x$/
+      /^(?:Rating weight: \d\.\d\d|Trọng số tính điểm: \d,\d\d)x$/
     );
     // The model's estimate is labelled as trust, never as a second weight
     // (DOS/Rate#1215).
     await expect(
       page
         .getByTestId('review-6axis-breakdown')
-        .filter({ hasText: /(Trọng số|Weight|Váha) \d/ })
+        .filter({ hasText: /(Trọng số|Weight) \d/ })
     ).toHaveCount(0);
     // The seeded phone has buyer reviews only, so the note is the user-only one.
     await expect(

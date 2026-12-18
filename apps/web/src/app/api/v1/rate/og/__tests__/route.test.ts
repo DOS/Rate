@@ -242,7 +242,7 @@ async function assertPngRendersCleanly(
     | BusinessTruthCardData,
   label: string
 ) {
-  for (const locale of ['vi', 'en', 'cs'] as const) {
+  for (const locale of ['vi', 'en'] as const) {
     for (const format of ['og', 'social'] as const) {
       const expectedWidth =
         format === 'social' ? SOCIAL_TRUTH_CARD_WIDTH : OG_TRUTH_CARD_WIDTH;
@@ -297,14 +297,9 @@ async function main() {
     resolveOgOrganizationCategoryLabel('/chains', 'en'),
     'Chain brand'
   );
-  assert.equal(
-    resolveOgOrganizationCategoryLabel('/chains', 'cs'),
-    'Značkový řetězec'
-  );
   assert.equal(resolveOgEntityType(undefined, '/banks'), 'organization');
   assert.equal(resolveOgOrganizationCategoryLabel('/banks', 'vi'), 'Ngân hàng');
   assert.equal(resolveOgOrganizationCategoryLabel('/banks', 'en'), 'Bank');
-  assert.equal(resolveOgOrganizationCategoryLabel('/banks', 'cs'), 'Banka');
   assert.equal(
     resolveOgEntityType(undefined, '/real-estate-projects'),
     'place'
@@ -687,7 +682,7 @@ async function main() {
   // Real-estate projects (v8 place, unpriced): the-global-city (A) vs vinhomes-grand-park (B) -> A wins 1 (location), B wins 4 (value tied at 4.2).
   const projectVersus = await defaultResolveVersusTruthCard(
     ['vinhomes-grand-park', 'the-global-city'],
-    'cs'
+    'vi'
   );
   assert.ok(projectVersus);
   assert.equal(projectVersus.itemA.entityType, 'place');
@@ -737,7 +732,7 @@ async function main() {
   const vpsProductCard = await defaultResolveProductTruthCard(
     'vietnix-vps-pro',
     null,
-    'cs'
+    'vi'
   );
   assert.ok(vpsProductCard);
   assert.equal(vpsProductCard.entityType, 'service');
@@ -842,18 +837,17 @@ async function main() {
   const expertPrefixByLocale = {
     vi: 'Chuyên gia',
     en: 'Expert',
-    cs: 'Experti',
   } as const;
   const starThenScore = (score: string) =>
     new RegExp(
       `${STAR_PATH_SNIPPET}[^>]*></path></svg><div[^>]*>${score.replace('.', '\\.')}<`
     );
-  const expertStarThenScore = (locale: 'vi' | 'en' | 'cs', score: string) =>
+  const expertStarThenScore = (locale: 'vi' | 'en', score: string) =>
     new RegExp(
       `<div[^>]*>${expertPrefixByLocale[locale]}</div><svg[^>]*>${STAR_PATH_SNIPPET}[^>]*></path></svg><div[^>]*>${score.replace('.', '\\.')}<`
     );
 
-  for (const locale of ['vi', 'en', 'cs'] as const) {
+  for (const locale of ['vi', 'en'] as const) {
     for (const format of ['og', 'social'] as const) {
       const devHtml = renderToStaticMarkup(
         buildOgTruthCardElement(devProductCard, format, locale)
@@ -943,17 +937,9 @@ async function main() {
       `devVersus(${locale}) must not write worded "/ 5 stars"`
     );
     const expectedSingleWin =
-      locale === 'en'
-        ? '1 criterion win'
-        : locale === 'cs'
-          ? 'Výhra v 1 kritériu'
-          : 'Thắng 1 tiêu chí';
+      locale === 'en' ? '1 criterion win' : 'Thắng 1 tiêu chí';
     const expectedFourWins =
-      locale === 'en'
-        ? '4 criterion wins'
-        : locale === 'cs'
-          ? 'Výhra v 4 kritériích'
-          : 'Thắng 4 tiêu chí';
+      locale === 'en' ? '4 criterion wins' : 'Thắng 4 tiêu chí';
     assert.ok(
       devVersusHtml.includes(expectedSingleWin) &&
         devVersusHtml.includes(expectedFourWins),
@@ -964,11 +950,7 @@ async function main() {
       buildOgTruthCardElement(monVersus, 'og', locale)
     );
     const expectedFiveWins =
-      locale === 'en'
-        ? '5 criterion wins'
-        : locale === 'cs'
-          ? 'Výhra v 5 kritériích'
-          : 'Thắng 5 tiêu chí';
+      locale === 'en' ? '5 criterion wins' : 'Thắng 5 tiêu chí';
     assert.ok(
       monVersusHtml.includes(expectedFiveWins),
       `monVersus(${locale}) must render 5 criterion wins`
@@ -1038,10 +1020,9 @@ async function main() {
     'quán cà phê'
   );
   assert.equal(resolveOgPlaceOrServiceCategoryLabel('/cafes', 'en'), 'cafe');
-  assert.equal(resolveOgPlaceOrServiceCategoryLabel('/cafes', 'cs'), 'kavárna');
   assert.equal(
-    resolveOgPlaceOrServiceCategoryLabel('/vps-hosting', 'cs'),
-    'VPS a hosting'
+    resolveOgPlaceOrServiceCategoryLabel('/vps-hosting', 'en'),
+    'VPS & hosting'
   );
   assert.equal(resolveOgPlaceOrServiceCategoryLabel('constructor', 'en'), '');
   assert.equal(resolveOgPlaceOrServiceCategoryLabel('__proto__', 'vi'), '');
@@ -1050,12 +1031,10 @@ async function main() {
   const expectedCafeEyebrow = {
     vi: 'QUÁN CÀ PHÊ',
     en: 'CAFE',
-    cs: 'KAVÁRNA',
   } as const;
   const expectedVpsEyebrow = {
     vi: 'VPS &amp; HOSTING',
     en: 'VPS &amp; HOSTING',
-    cs: 'VPS A HOSTING',
   } as const;
 
   for (const placeholderBrand of [
@@ -1085,7 +1064,7 @@ async function main() {
       hasFakeSaleTrap: false,
     };
 
-    for (const locale of ['vi', 'en', 'cs'] as const) {
+    for (const locale of ['vi', 'en'] as const) {
       for (const format of ['og', 'social'] as const) {
         const cafeHtml = renderToStaticMarkup(
           buildOgTruthCardElement(brandlessCafeCard, format, locale)
@@ -1140,7 +1119,7 @@ async function main() {
     fakeMarkupPct: 0,
     hasFakeSaleTrap: false,
   };
-  for (const locale of ['vi', 'en', 'cs'] as const) {
+  for (const locale of ['vi', 'en'] as const) {
     const unknownHtml = renderToStaticMarkup(
       buildOgTruthCardElement(unknownCategoryPlaceCard, 'og', locale)
     );
@@ -1183,7 +1162,7 @@ async function main() {
     fakeMarkupPct: 0,
     hasFakeSaleTrap: false,
   };
-  for (const locale of ['vi', 'en', 'cs'] as const) {
+  for (const locale of ['vi', 'en'] as const) {
     const svcHtml = renderToStaticMarkup(
       buildOgTruthCardElement(brandlessServiceCard, 'og', locale)
     );
@@ -1229,7 +1208,7 @@ async function main() {
     winnerSide: 'A',
     scoreDelta: '0.2',
   };
-  for (const locale of ['vi', 'en', 'cs'] as const) {
+  for (const locale of ['vi', 'en'] as const) {
     const versusPlaceHtml = renderToStaticMarkup(
       buildOgTruthCardElement(brandlessCafeVersus, 'og', locale)
     );
@@ -1242,8 +1221,7 @@ async function main() {
       versusPlaceHtml.includes(`>${expectedCafeEyebrow[locale]}<`),
       `brandlessCafeVersus(${locale}) must show localized cafe side eyebrow`
     );
-    const fallbackPlace =
-      locale === 'en' ? 'PLACE' : locale === 'cs' ? 'MÍSTO' : 'ĐỊA ĐIỂM';
+    const fallbackPlace = locale === 'en' ? 'PLACE' : 'ĐỊA ĐIỂM';
     assert.ok(
       versusPlaceHtml.includes(`>${fallbackPlace}<`),
       `brandlessCafeVersus(${locale}) must fall back to localized place label when category is unknown`
@@ -1266,7 +1244,7 @@ async function main() {
   // Regression guard for DOS/Rate#3012: portrait (4:5, format=social) versus cards
   // must keep full-height non-overlapping product boxes instead of collapsing to ~60px,
   // while landscape (format=og) keeps its side-by-side flex:1 layout unchanged.
-  for (const locale of ['vi', 'en', 'cs'] as const) {
+  for (const locale of ['vi', 'en'] as const) {
     const portraitHtml = renderToStaticMarkup(
       buildOgTruthCardElement(monVersus, 'social', locale)
     );
@@ -1555,7 +1533,6 @@ async function main() {
   const expectedTvTitles = {
     vi: formatProductDisplayTitle(tvA, 'vi', { categorySlug: 'tvs' }),
     en: formatProductDisplayTitle(tvA, 'en', { categorySlug: 'tvs' }),
-    cs: formatProductDisplayTitle(tvA, 'cs', { categorySlug: 'tvs' }),
   };
   const expectedAcTitles = {
     vi: formatProductDisplayTitle(acA, 'vi', {
@@ -1564,24 +1541,17 @@ async function main() {
     en: formatProductDisplayTitle(acA, 'en', {
       categorySlug: 'air-conditioners',
     }),
-    cs: formatProductDisplayTitle(acA, 'cs', {
-      categorySlug: 'air-conditioners',
-    }),
   };
 
   // Sanity check: test items have distinct localized titles that differ from raw master names.
   assert.notEqual(expectedTvTitles.vi, String(tvA.name));
   assert.notEqual(expectedTvTitles.en, String(tvA.name));
-  assert.notEqual(expectedTvTitles.cs, String(tvA.name));
   assert.notEqual(expectedTvTitles.vi, expectedTvTitles.en);
-  assert.notEqual(expectedTvTitles.en, expectedTvTitles.cs);
   assert.notEqual(expectedAcTitles.vi, String(acA.name));
   assert.notEqual(expectedAcTitles.en, String(acA.name));
-  assert.notEqual(expectedAcTitles.cs, String(acA.name));
   assert.notEqual(expectedAcTitles.vi, expectedAcTitles.en);
-  assert.notEqual(expectedAcTitles.en, expectedAcTitles.cs);
 
-  for (const locale of ['vi', 'en', 'cs'] as const) {
+  for (const locale of ['vi', 'en'] as const) {
     const comboCard = await defaultResolveComboTruthCard({
       type: 'combo',
       items: ['lg-c4-oled', 'daikin-ftkz25'],
@@ -1761,7 +1731,7 @@ async function main() {
   for (const [queryLocale, expectedLocale] of [
     ['vi', 'vi'],
     ['en', 'en'],
-    ['cs', 'cs'],
+    ['vi', 'vi'],
     [null, 'vi'],
   ] as const) {
     let capturedComboCard: ComboTruthCardData | null = null;
@@ -1808,7 +1778,7 @@ async function main() {
     assert.equal(meta.height, OG_TRUTH_CARD_HEIGHT);
   }
 
-  for (const [idx, suffix] of ['&locale=en', '&locale=cs', ''].entries()) {
+  for (const [idx, suffix] of ['&locale=en', '&locale=vi', ''].entries()) {
     const comboGetRes = await GET(
       new NextRequest(
         `https://rate.vn/api/v1/rate/og?type=combo&items=lg-c4-oled,daikin-ftkz25${suffix}`,
@@ -1848,12 +1818,12 @@ async function main() {
   const bizOgMeta = buildOgTruthCardImage({
     type: 'business',
     slug: 'cellphones-com-vn',
-    locale: 'cs',
+    locale: 'en',
     alt: 'CellphoneS Vietnam',
   });
   assert.equal(
     bizOgMeta.url,
-    'https://rate.vn/api/v1/rate/og?type=business&slug=cellphones-com-vn&locale=cs'
+    'https://rate.vn/api/v1/rate/og?type=business&slug=cellphones-com-vn&locale=en'
   );
   assert.equal(bizOgMeta.width, OG_TRUTH_CARD_WIDTH);
   assert.equal(bizOgMeta.height, OG_TRUTH_CARD_HEIGHT);
@@ -2130,7 +2100,7 @@ async function main() {
     setBusinessesTestOverrides({ readClient: fakeBusinessClient });
 
     // Render HTML & PNG for rated and unrated business cards across all 3 locales & 2 formats.
-    for (const locale of ['vi', 'en', 'cs'] as const) {
+    for (const locale of ['vi', 'en'] as const) {
       const ratedHtml = renderToStaticMarkup(
         buildOgTruthCardElement(ratedBusinessCard, 'og', locale)
       );

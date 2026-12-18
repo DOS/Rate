@@ -48,7 +48,7 @@ class CustomProductRecord {
 
 class CustomDealRecord {
   productName = 'Custom Deal';
-  displayNames = { vi: 'Custom VI', en: 'Custom EN', cs: 'Custom CS' };
+  displayNames = { vi: 'Custom VI', en: 'Custom EN' };
 }
 
 function withPollutedObjectPrototype(
@@ -497,7 +497,7 @@ describe('product-display-title guards', () => {
         [
           'displayNames',
           {
-            value: { vi: 'Polluted VI', en: 'Polluted EN', cs: 'Polluted CS' },
+            value: { vi: 'Polluted VI', en: 'Polluted EN' },
             writable: true,
             configurable: true,
           },
@@ -536,7 +536,6 @@ describe('product-display-title guards', () => {
         assert.deepEqual(localized, {
           vi: expectedVi,
           en: expectedEn,
-          cs: expectedCs,
         });
 
         const updated = withFormattedDisplayName(cleanTv, 'en');
@@ -630,7 +629,7 @@ describe('product-display-title guards', () => {
       );
       assert.ok(titleVi.includes('Samsung'));
       const names = buildLocalizedDisplayNames(productWithSparseFields);
-      assert.ok(names && names.vi && names.en && names.cs);
+      assert.ok(names && names.vi && names.en);
       const copied = withFormattedDisplayName(productWithSparseFields, 'en');
       assert.equal(copied.extraTags, sparseExtra);
 
@@ -692,7 +691,7 @@ describe('product-display-title guards', () => {
         },
       };
 
-      for (const loc of ['vi', 'en', 'cs'] as const) {
+      for (const loc of ['vi', 'en'] as const) {
         const formatted = formatProductDisplayTitle(dirtyProduct, loc);
         assert.equal(LONE_SURROGATE_RE.test(formatted), false);
         assert.ok(formatted.includes('Sony'));
@@ -798,7 +797,7 @@ describe('product-display-title guards', () => {
         };
 
         for (const product of [tv, ac, laptop, monitor, vps]) {
-          for (const loc of ['vi', 'en', 'cs'] as const) {
+          for (const loc of ['vi', 'en'] as const) {
             const title = formatProductDisplayTitle(product, loc);
             assert.equal(/NaN|Infinity|-0/i.test(title), false);
             assert.ok(title.length > 0);
@@ -823,7 +822,6 @@ describe('product-display-title guards', () => {
       assert.deepEqual(tvNames, {
         vi: 'Tivi Samsung Neo QLED 4K 65 inch QA65QN70H',
         en: 'Samsung Neo QLED 4K 65" TV QA65QN70H',
-        cs: 'Televize Samsung Neo QLED 4K 65" QA65QN70H',
       });
 
       const ac: ProductDisplayTitleInput = {
@@ -843,7 +841,6 @@ describe('product-display-title guards', () => {
       assert.deepEqual(acNames, {
         vi: 'Điều hòa Daikin Inverter 1 HP FTKB25XVMV',
         en: 'Daikin Inverter 1 HP Air Conditioner FTKB25XVMV',
-        cs: 'Klimatizace Daikin Inverter 1 HP FTKB25XVMV',
       });
     });
   });

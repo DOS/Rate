@@ -55,11 +55,10 @@ function isAxeLabelContainedInName(
   return false;
 }
 
-const locales = ['vi', 'en', 'cs'] as const;
+const locales = ['vi', 'en'] as const;
 const expectedShort: Record<(typeof locales)[number], string> = {
   vi: 'VI',
   en: 'EN',
-  cs: 'CS',
 };
 
 for (const locale of locales) {

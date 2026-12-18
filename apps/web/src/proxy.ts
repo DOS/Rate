@@ -1177,15 +1177,21 @@ export function localeProxy(req: NextRequest): NextResponse {
       },
     });
   }
+  // Strip any explicit /vi, /en, or legacy /cs URL prefix so URLs never contain a locale slug
   const localePrefixMatch = pathname.match(/^\/(vi|en|cs)(\/.*)?$/i);
   if (localePrefixMatch) {
     const matchedLocale = localePrefixMatch[1]!.toLowerCase();
+    const targetLocale = (routing.locales as readonly string[]).includes(
+      matchedLocale
+    )
+      ? matchedLocale
+      : routing.defaultLocale;
     // One leading slash: "/en//host" or "/en/\host" must not become a protocol-relative Location.
     const cleanPath = `/${(localePrefixMatch[2] ?? '').replace(/^[\\/]+/, '')}`;
     const redirectUrl = req.nextUrl.clone();
     redirectUrl.pathname = cleanPath;
     const response = NextResponse.redirect(redirectUrl, 308);
-    response.cookies.set('NEXT_LOCALE', matchedLocale, {
+    response.cookies.set('NEXT_LOCALE', targetLocale, {
       path: '/',
       maxAge: 60 * 60 * 24 * 365,
       sameSite: 'lax',
@@ -1195,7 +1201,7 @@ export function localeProxy(req: NextRequest): NextResponse {
 
   // Default to Vietnamese ('vi') when no valid NEXT_LOCALE cookie is present
   // so browser Accept-Language headers do not unexpectedly override default locale,
-  // while still honoring explicit NEXT_LOCALE=vi|en|cs cookies via next-intl middleware.
+  // while still honoring explicit NEXT_LOCALE=vi|en cookies via next-intl middleware.
   const cookieLocale = req.cookies.get('NEXT_LOCALE')?.value;
   const hasValidCookieLocale =
     Boolean(cookieLocale) &&

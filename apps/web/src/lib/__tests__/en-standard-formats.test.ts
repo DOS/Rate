@@ -12,7 +12,6 @@ import assert from 'node:assert/strict';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 import {
-  NBSP,
   formatDate,
   formatListingPrice,
   formatNumber,
@@ -36,10 +35,9 @@ function walk(dir: string, out: string[] = []): string[] {
   return out;
 }
 
-// 1. The same price in the three locales: only en changes.
+// 1. The same price in supported locales: only en changes.
 assert.equal(formatPriceVnd(2_690_000, 'en'), '2,690,000 ₫');
 assert.equal(formatPriceVnd(2_690_000, 'vi'), '2.690.000 ₫');
-assert.equal(formatPriceVnd(2_690_000, 'cs'), `2${NBSP}690${NBSP}000${NBSP}₫`);
 assert.equal(formatNumber(1_234_567.5, 'en'), '1,234,567.5');
 
 // 2. Listing prices keep their unit suffix next to the English grouping.
@@ -61,11 +59,10 @@ assert.equal(
 );
 assert.equal(formatPercent(13.1, 'en'), '13.1%');
 
-// 3. Dates: month name in en, unchanged in vi and cs.
+// 3. Dates: month name in en, unchanged in vi.
 const when = new Date(2026, 11, 3);
 assert.equal(formatDate(when, 'en'), 'Dec 3, 2026');
 assert.equal(formatDate(when, 'vi'), '3/12/2026');
-assert.equal(formatDate(when, 'cs').replace(/\s/g, ''), '3.12.2026');
 
 // 4. OG images format through the same helper: `2,690,000 VND`, vi keeps `đ`.
 assert.equal(formatOgListingPrice(2_690_000, 'en'), '2,690,000 VND');

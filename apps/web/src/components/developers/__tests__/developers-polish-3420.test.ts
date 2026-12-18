@@ -21,7 +21,7 @@ const playgroundSrc = fs.readFileSync(
   'utf8'
 );
 const catalogs = Object.fromEntries(
-  (['vi', 'en', 'cs'] as const).map((locale) => [
+  (['vi', 'en'] as const).map((locale) => [
     locale,
     JSON.parse(
       fs.readFileSync(path.join(webRoot, `locales/${locale}.json`), 'utf8')
@@ -48,7 +48,7 @@ describe('Developers portal polish (DOS/Rate#3420)', () => {
       ),
       'developers/page.tsx must style the playgroundSubtitle <code> chunk'
     );
-    for (const locale of ['vi', 'en', 'cs'] as const) {
+    for (const locale of ['vi', 'en'] as const) {
       const dev = catalogs[locale]!.developers as Record<string, unknown>;
       const subtitle = String(dev.playgroundSubtitle ?? '');
       assert.ok(
@@ -99,7 +99,7 @@ describe('Developers portal polish (DOS/Rate#3420)', () => {
       'both cURL and JSON inner pane containers must use flex h-full flex-col'
     );
 
-    for (const locale of ['vi', 'en', 'cs'] as const) {
+    for (const locale of ['vi', 'en'] as const) {
       const clientScoped = {
         ...pickClientMessages(catalogs[locale]!),
         developers: catalogs[locale]!.developers,
@@ -185,12 +185,11 @@ describe('Developers portal polish (DOS/Rate#3420)', () => {
       'all 3 MCP doc buttons must carry whitespace-nowrap'
     );
 
-    const expectedHeadings: Record<'vi' | 'en' | 'cs', string> = {
+    const expectedHeadings: Record<'vi' | 'en', string> = {
       vi: 'Cấu hình kết nối nhanh',
       en: 'Quick connect',
-      cs: 'Rychlé připojení',
     };
-    for (const locale of ['vi', 'en', 'cs'] as const) {
+    for (const locale of ['vi', 'en'] as const) {
       const dev = catalogs[locale]!.developers as Record<string, unknown>;
       assert.equal(
         dev.mcpConfigHeading,

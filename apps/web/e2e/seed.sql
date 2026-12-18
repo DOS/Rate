@@ -9,7 +9,7 @@ VALUES ('c0000000-0000-4000-8000-000000000001', 'Điện thoại', 'smartphones'
 INSERT INTO rate.merchants (id, platform, platform_shop_id, name, slug, is_official)
 VALUES
   ('11111111-1111-4111-8111-111111111111', 'shopee', 'shop_1', 'Apple Flagship Store', 'apple-flagship-store', true),
-  -- A Vietnamese store name, marked lang="vi" on en/cs pages (DOS/Rate#720).
+  -- A Vietnamese store name, marked lang="vi" on en pages (DOS/Rate#720).
   ('11111111-1111-4111-8111-111111111112', 'tiki', 'shop_2', 'Cửa Hàng Điện Thoại Hà Nội', 'cua-hang-dien-thoai-ha-noi', true),
   -- Its listing query fails on purpose (FAULT_MARKERS in scripts/e2e/run.mjs).
   ('eeeeeeee-eeee-4eee-8eee-eeeeeeeefa17', 'shopee', 'shop_fault', 'Faulty Listings Store', 'faulty-listings-store', false);
@@ -67,7 +67,7 @@ VALUES
   ('44444444-4444-4444-8444-444444444443', '33333333-3333-4333-8333-333333333333', 'Huy', 5,
    'Bút S Pen tiện, zoom 100x rõ hơn mong đợi.', 'user', now() - interval '2 days');
 
--- A Vietnamese variant name, marked lang="vi" on en/cs pages (DOS/Rate#720).
+-- A Vietnamese variant name, marked lang="vi" on en pages (DOS/Rate#720).
 UPDATE rate.reviews SET variation = 'Xanh Mòng Két'
 WHERE id = '44444444-4444-4444-8444-444444444442';
 

@@ -53,34 +53,6 @@ function main() {
     assert.equal(localizeColorName(vi, 'vi'), vi.trim(), `${vi} in vi`);
   }
 
-  // Czech (DOS/Rate#2799): whole phrases, the adjective first, the marketing
-  // suffix kept, and a name the map half covers keeps the stored text.
-  const csCases: Array<[string, string]> = [
-    ['Titan Sa Mạc', 'Pouštní titan'],
-    ['Titan Tự Nhiên', 'Přírodní titan'],
-    ['Titan Trắng', 'Bílý titan'],
-    ['Titan Đen', 'Černý titan'],
-    ['Đen Titan', 'Černý titan'],
-    ['Vàng Titan', 'Zlatý titan'],
-    ['Vàng Hồng Titan', 'Růžově zlatý titan'],
-    ['Tím Shadow', 'Fialová Shadow'],
-    ['Xanh Shadow', 'Modrá Shadow'],
-    ['Đen Graphite', 'Černá Graphite'],
-    ['Trắng Cream', 'Bílá Cream'],
-    ['Trời Đêm', 'Noční obloha'],
-    ['Trắng Ánh Sao', 'Hvězdná bílá'],
-    ['Đen', 'Černá'],
-    ['Xanh Mây Trời', 'Světle modrá'],
-    ['Tím Phong Lan', 'Orchidejová fialová'],
-    ['Vàng Hồng', 'Růžové zlato'],
-  ];
-  for (const [vi, cs] of csCases) {
-    assert.equal(localizeColorName(vi, 'cs'), cs, `${vi} in cs`);
-  }
-  assert.equal(localizeColorName('Tím Mộng Mơ', 'cs'), 'Tím Mộng Mơ');
-  assert.equal(localizeColorName('Xanh Rêu', 'cs'), 'Xanh Rêu');
-  assert.equal(localizeColorName('Natural Titanium', 'cs'), 'Natural Titanium');
-
   // Unknown colors, English colors and a name the map only half covers keep the
   // stored text.
   assert.equal(localizeColorName('Titan Sa Mạc', 'en'), 'Titan Sa Mạc');

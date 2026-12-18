@@ -336,7 +336,7 @@ test('validateDistForWebStore accepts clean MV3 dist and rejects forbidden files
   try {
     fs.mkdirSync(path.join(tmpDist, 'icons'), { recursive: true });
     fs.mkdirSync(path.join(tmpDist, 'background'), { recursive: true });
-    for (const loc of ['vi', 'en', 'cs']) {
+    for (const loc of ['vi', 'en']) {
       fs.mkdirSync(path.join(tmpDist, '_locales', loc), { recursive: true });
       fs.writeFileSync(
         path.join(tmpDist, '_locales', loc, 'messages.json'),

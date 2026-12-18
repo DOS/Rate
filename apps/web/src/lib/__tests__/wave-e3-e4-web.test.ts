@@ -132,7 +132,7 @@ for (const slug of [
 
 // 3. Minimal non-mobile filter schemas across all 7 categories
 const localeCatalogs = Object.fromEntries(
-  (['vi', 'en', 'cs'] as const).map((loc) => [
+  (['vi', 'en'] as const).map((loc) => [
     loc,
     JSON.parse(readFileSync(join(webRoot, 'locales', `${loc}.json`), 'utf8')),
   ])
@@ -150,7 +150,7 @@ for (const slug of [
   assert.deepEqual(schema.featureCheckboxes, []);
   assert.equal(getCategoryFilterSchema(slug).categorySlug, slug);
 
-  for (const loc of ['vi', 'en', 'cs'] as const) {
+  for (const loc of ['vi', 'en'] as const) {
     const catalogMsg = localeCatalogs[loc].catalog as Record<string, unknown>;
     const tMock = (key: string) => {
       const parts = key.split('.');
@@ -173,10 +173,8 @@ for (const slug of [
 // 4. Unit suffixes & place reference price ranges (with override and zero double suffixes)
 assert.equal(resolveListingUnitSuffix('VND', 'restaurants', 'vi'), '/người');
 assert.equal(resolveListingUnitSuffix('VND', 'cafes', 'en'), '/person');
-assert.equal(resolveListingUnitSuffix('VND', 'restaurants', 'cs'), '/os.');
 assert.equal(resolveListingUnitSuffix('VND', 'hotels', 'vi'), '/đêm');
 assert.equal(resolveListingUnitSuffix('VND', 'homestays', 'en'), '/night');
-assert.equal(resolveListingUnitSuffix('VND', 'hotels', 'cs'), '/noc');
 assert.equal(
   resolveListingUnitSuffix('VND', 'hotels', 'vi', 'vnd_per_person'),
   '/người',
@@ -188,7 +186,6 @@ assert.equal(
 );
 assert.equal(resolveListingUnitSuffix('VND', 'supplements', 'vi'), '');
 assert.equal(resolveListingUnitSuffix('VND', 'cosmetics', 'en'), '');
-assert.equal(resolveListingUnitSuffix('VND', 'mother-baby', 'cs'), '');
 
 assert.equal(hasListingUnitSuffix('VND', 'restaurants'), true);
 assert.equal(hasListingUnitSuffix('VND', 'supplements'), false);
@@ -803,7 +800,6 @@ assert.equal(scaledExpertScore, 9.2);
 for (const [loc, expectedLabel, expectedStars, forbiddenNumbers] of [
   ['en', 'Expert', '4.6', ['9.2', '/10']],
   ['vi', 'Chuyên gia', '4.6', ['9.2', '/10']],
-  ['cs', 'Experti', '4,6', ['9,2', '/10']],
 ] as const) {
   const expertCardHtml = renderToStaticMarkup(
     React.createElement(

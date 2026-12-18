@@ -26,12 +26,6 @@ function main() {
   );
   assert.equal(localizeSpecValue('37.499.000₫', 'vi'), '37.499.000₫');
 
-  // cs: same grouping rule as the prices, non-breaking spaces.
-  assert.equal(
-    localizeSpecValue('22.990.000₫ (VN/A)', 'cs'),
-    '22 990 000 ₫ (VN/A)'
-  );
-
   // Already in en format, other currencies, other numbers and text with no
   // sign after its digits stay as they are.
   assert.equal(localizeSpecValue('22,990,000 ₫', 'en'), '22,990,000 ₫');
@@ -43,7 +37,7 @@ function main() {
   );
 
   // A sign that starts a longer word is not a sign: nothing is rewritten.
-  for (const lang of ['en', 'cs']) {
+  for (const lang of ['en']) {
     assert.equal(
       localizeSpecValue('22.990.000 đồng (VN/A)', lang).includes('₫'),
       false

@@ -23,7 +23,6 @@ const MAX_BREADCRUMB_ITEMS = 50;
 const HOME_FALLBACK_BY_LOCALE: Record<string, string> = {
   vi: 'Trang chủ',
   en: 'Home',
-  cs: 'Domů',
 };
 
 export interface StaticPageBreadcrumbItem {

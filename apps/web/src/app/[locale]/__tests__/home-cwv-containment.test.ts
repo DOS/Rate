@@ -11,14 +11,13 @@ import {
   AppRouterContext,
   type AppRouterInstance,
 } from 'next/dist/shared/lib/app-router-context.shared-runtime';
-import csMessages from '../../../../locales/cs.json';
 import enMessages from '../../../../locales/en.json';
 import viMessages from '../../../../locales/vi.json';
 
 const testDir = dirname(fileURLToPath(import.meta.url));
 const webSrcDir = join(testDir, '..', '..', '..');
 
-const LOCALES = ['vi', 'en', 'cs'] as const;
+const LOCALES = ['vi', 'en'] as const;
 type Locale = (typeof LOCALES)[number];
 
 const IntlProvider = NextIntlClientProvider as React.ComponentType<{
@@ -39,11 +38,10 @@ const mockRouter: AppRouterInstance = {
 };
 
 function messagesForLocale(locale: Locale): Record<string, unknown> {
-  return (locale === 'vi'
-    ? viMessages
-    : locale === 'en'
-      ? enMessages
-      : csMessages) as unknown as Record<string, unknown>;
+  return (locale === 'vi' ? viMessages : enMessages) as unknown as Record<
+    string,
+    unknown
+  >;
 }
 
 /** Collect all balanced `@media ... { ... }` blocks matching `headerRe`. */
@@ -747,7 +745,7 @@ describe('Home (/) CWV featured LCP priority and screen-only CSS containment (DO
       imagelessRow1Count: 4,
     });
     const { html: noRow1Html, consoleErrors: noRow1Errors } =
-      await renderHomeSsr('cs', noRow1ThumbFixtures);
+      await renderHomeSsr('en', noRow1ThumbFixtures);
     assert.equal(noRow1Errors.length, 0);
     const noRow1Cards = extractProductCardBlocks(noRow1Html);
     assert.equal(noRow1Cards.length, 5);

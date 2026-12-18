@@ -365,17 +365,13 @@ async function runPart04() {
     '  ✅ [61/62] Dedicated backfill-specs CLI (--apply guard) & reference migration security audit (#188) passed'
   );
 
-  // 62. Full next-intl Multilingual Parity (vi/en/cs) across all 15 namespaces (#241, #266, #272)
+  // 62. Full next-intl Multilingual Parity (vi/en) across all 16 namespaces (#241, #266, #272)
   const viJson = JSON.parse(
     fs.readFileSync(path.join(repoRoot, 'apps/web/locales/vi.json'), 'utf8')
   ) as Record<string, unknown>;
 
   const enJson = JSON.parse(
     fs.readFileSync(path.join(repoRoot, 'apps/web/locales/en.json'), 'utf8')
-  ) as Record<string, unknown>;
-
-  const csJson = JSON.parse(
-    fs.readFileSync(path.join(repoRoot, 'apps/web/locales/cs.json'), 'utf8')
   ) as Record<string, unknown>;
 
   function collectLeafPaths(obj: unknown, prefix = ''): string[] {
@@ -394,18 +390,10 @@ async function runPart04() {
 
   const enPaths = collectLeafPaths(enJson);
 
-  const csPaths = collectLeafPaths(csJson);
-
   assert.deepEqual(
     enPaths,
     viPaths,
     'en.json leaf keys must match vi.json 100% across all namespaces (#241, #266, #272)'
-  );
-
-  assert.deepEqual(
-    csPaths,
-    viPaths,
-    'cs.json leaf keys must match vi.json 100% across all namespaces (#241, #266, #272)'
   );
 
   assert.ok(
@@ -432,17 +420,14 @@ async function runPart04() {
     'authPortal',
   ]) {
     assert.ok(
-      requiredNamespace in viJson &&
-        requiredNamespace in enJson &&
-        requiredNamespace in csJson,
-      `Locale catalogs must include namespace "${requiredNamespace}" in vi, en, and cs`
+      requiredNamespace in viJson && requiredNamespace in enJson,
+      `Locale catalogs must include namespace "${requiredNamespace}" in vi and en`
     );
   }
 
   for (const localeFile of [
     'apps/web/locales/vi.json',
     'apps/web/locales/en.json',
-    'apps/web/locales/cs.json',
   ]) {
     const rawLocaleText = fs.readFileSync(
       path.join(repoRoot, localeFile),
@@ -455,7 +440,7 @@ async function runPart04() {
   }
 
   console.log(
-    `  ✅ [62/63] Full next-intl Multilingual Parity (${viPaths.length} keys x 3 locales vi/en/cs across 16 namespaces) (#241, #266, #272, #279) passed`
+    `  ✅ [62/63] Full next-intl Multilingual Parity (${viPaths.length} keys x 2 locales vi/en across 16 namespaces) (#241, #266, #272, #279) passed`
   );
 
   // 63. Retirement of getRateCopy & Localization of Navbar, Footer, RadarBadge, and GlobalError (#279)

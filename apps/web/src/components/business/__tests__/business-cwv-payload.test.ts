@@ -39,7 +39,7 @@ const IntlProvider = NextIntlClientProvider as unknown as React.ComponentType<{
 }>;
 
 function renderWithIntl(
-  locale: 'vi' | 'en' | 'cs',
+  locale: 'vi' | 'en',
   element: React.ReactElement
 ): string {
   return renderToStaticMarkup(
@@ -343,7 +343,7 @@ function testBusinessIconRendering() {
 }
 
 function testBusinessComponentsSsrParity() {
-  for (const locale of ['vi', 'en', 'cs'] as const) {
+  for (const locale of ['vi', 'en'] as const) {
     const dirHtml = renderWithIntl(
       locale,
       React.createElement(BusinessDirectoryView, {

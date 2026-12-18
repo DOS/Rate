@@ -67,7 +67,7 @@ const readLocale = (locale: string): Messages =>
       'utf8'
     )
   );
-const LOCALES = ['vi', 'en', 'cs'] as const;
+const LOCALES = ['vi', 'en'] as const;
 
 // DOS/Rate#1140: one risk cut-off for the home cards and the merchant page.
 // Every merchant scored 4, 11 or 14 and the detail page called them all scams.
@@ -1073,15 +1073,14 @@ for (const locale of LOCALES) {
     );
   }
 }
-const csMarkdown1711 = inspectMarkdownPriceVerdict(
-  verdictTranslator(readLocale('cs').priceVerdict!),
+const enMarkdown1711 = inspectMarkdownPriceVerdict(
+  verdictTranslator(readLocale('en').priceVerdict!),
   fakeDiscount1711,
-  'cs'
+  'en'
 );
-assert.ok(csMarkdown1711.includes('15\u00a0000\u00a0000\u00a0₫'));
-assert.ok(csMarkdown1711.includes('(-40,5\u00a0%)'));
-assert.ok(!csMarkdown1711.includes('15.000.000'));
-assert.ok(!/Giá|giá|gạch ngang/.test(csMarkdown1711));
+assert.ok(enMarkdown1711.includes('15,000,000 ₫'));
+assert.ok(enMarkdown1711.includes('(-40.5%)'));
+assert.ok(!/Giá|giá|gạch ngang/.test(enMarkdown1711));
 assert.ok(
   !/discountVerdictCopy\(tVerdict, (?:discount|a)\)/.test(
     deepInspectWorkspace
@@ -1133,14 +1132,14 @@ assert.deepEqual(
       fake_pct: -5,
       ai_summary: 'Verified summary',
     },
-    'cs'
+    'vi'
   ),
   {
     hasAnalyzedReviews: true,
     totalAnalyzed: 1250,
-    authenticPctText: formatPercent(82.5, 'cs'),
-    suspiciousPctText: formatPercent(100, 'cs'),
-    fakePctText: formatPercent(0, 'cs'),
+    authenticPctText: formatPercent(82.5, 'vi'),
+    suspiciousPctText: formatPercent(100, 'vi'),
+    fakePctText: formatPercent(0, 'vi'),
     aiSummary: 'Verified summary',
   }
 );
@@ -1164,8 +1163,8 @@ for (const invalidPrice of [
   );
 }
 assert.equal(
-  formatInspectSuggestionLabel('iPhone 16', 22_990_000, 'cs'),
-  `iPhone 16 (${formatPriceVnd(22_990_000, 'cs')})`
+  formatInspectSuggestionLabel('iPhone 16', 22_990_000, 'vi'),
+  `iPhone 16 (${formatPriceVnd(22_990_000, 'vi')})`
 );
 assert.deepEqual(
   resolveInspectPriceVerdictPrices({
@@ -1590,19 +1589,19 @@ for (const locale of LOCALES) {
 }
 
 // DOS/Rate#1842: localize DeepInspectWorkspace, PriceHistorySection, and
-// MerchantDirectoryExplorer Copy Markdown exports across vi, en, and cs.
+// MerchantDirectoryExplorer Copy Markdown exports across vi and en.
 assert.deepEqual(
   buildInspectMarkdownPriceLines({
     currentListedPrice: 25_000_000,
     claimedOrigPrice: 29_990_000,
     histLow: 23_500_000,
     histHigh: 28_000_000,
-    locale: 'cs',
+    locale: 'en',
     labels: mdPriceLabels1726,
   }),
   [
-    `- **Current price:** 25${NBSP}000${NBSP}000${NBSP}₫ | Strikethrough: 29${NBSP}990${NBSP}000${NBSP}₫`,
-    `- **Low / High:** 23${NBSP}500${NBSP}000${NBSP}₫ - 28${NBSP}000${NBSP}000${NBSP}₫`,
+    '- **Current price:** 25,000,000 ₫ | Strikethrough: 29,990,000 ₫',
+    '- **Low / High:** 23,500,000 ₫ - 28,000,000 ₫',
   ]
 );
 
@@ -1767,38 +1766,23 @@ for (const locale of LOCALES) {
     }),
   });
 
-  if (locale === 'cs') {
-    assert.ok(inspectMd.includes('★ 4,35/5,0'));
-    assert.ok(inspectMd.includes('★ 4,3'));
-    assert.ok(inspectMd.includes(`25${NBSP}000${NBSP}000${NBSP}₫`));
-    assert.ok(inspectMd.includes(`29${NBSP}990${NBSP}000${NBSP}₫`));
-    assert.ok(inspectMd.includes(`4${NBSP}562${NBSP}500${NBSP}₫`));
-    assert.ok(inspectMd.includes(`-13,1${NBSP}%`));
-    assert.ok(inspectMd.includes(`+24,5${NBSP}%`));
-    assert.ok(inspectMd.includes(`+18,25${NBSP}%`));
-    assert.ok(!inspectMd.includes('/5.0'));
-    assert.ok(!/\d\.\d{3}\.\d{3}/.test(inspectMd));
-  } else {
-    // vi writes ratings with a decimal comma too (DOS/Rate#2413), en keeps the dot.
-    assert.ok(
-      inspectMd.includes(locale === 'vi' ? '★ 4,35/5,0' : '★ 4.35/5.0')
-    );
-    assert.ok(inspectMd.includes(locale === 'vi' ? '★ 4,3' : '★ 4.3'));
-    // en groups with commas (DOS/Rate#2441), vi with dots.
-    const vnd = (dotted: string) =>
-      locale === 'vi' ? dotted : dotted.replace(/\./g, ',');
-    assert.ok(inspectMd.includes(`${vnd('25.000.000')} ₫`));
-    assert.ok(inspectMd.includes(`${vnd('29.990.000')} ₫`));
-    assert.ok(inspectMd.includes(`${vnd('4.562.500')} ₫`));
-    // vi writes the percent value with a decimal comma (DOS/Rate#2376), en keeps the dot.
-    const pct = (value: string) =>
-      locale === 'vi' ? value.replace('.', ',') : value;
-    assert.ok(inspectMd.includes(`${pct('-13.1')}%`));
-    assert.ok(inspectMd.includes(`${pct('+24.5')}%`));
-    assert.ok(inspectMd.includes(`${pct('+18.25')}%`));
-  }
+  // vi writes ratings with a decimal comma too (DOS/Rate#2413), en keeps the dot.
+  assert.ok(inspectMd.includes(locale === 'vi' ? '★ 4,35/5,0' : '★ 4.35/5.0'));
+  assert.ok(inspectMd.includes(locale === 'vi' ? '★ 4,3' : '★ 4.3'));
+  // en groups with commas (DOS/Rate#2441), vi with dots.
+  const vnd = (dotted: string) =>
+    locale === 'vi' ? dotted : dotted.replace(/\./g, ',');
+  assert.ok(inspectMd.includes(`${vnd('25.000.000')} ₫`));
+  assert.ok(inspectMd.includes(`${vnd('29.990.000')} ₫`));
+  assert.ok(inspectMd.includes(`${vnd('4.562.500')} ₫`));
+  // vi writes the percent value with a decimal comma (DOS/Rate#2376), en keeps the dot.
+  const pct = (value: string) =>
+    locale === 'vi' ? value.replace('.', ',') : value;
+  assert.ok(inspectMd.includes(`${pct('-13.1')}%`));
+  assert.ok(inspectMd.includes(`${pct('+24.5')}%`));
+  assert.ok(inspectMd.includes(`${pct('+18.25')}%`));
 
-  // 2. PriceHistorySection Copy Markdown across vi, en, cs
+  // 2. PriceHistorySection Copy Markdown across vi and en
   const detailScoped = pickClientMessages(fullMessages, 'productDetail');
   const tDetail = createTranslator({
     locale,
@@ -1868,11 +1852,8 @@ for (const locale of LOCALES) {
       );
     }
   }
-  if (locale === 'cs') {
-    assert.ok(!/\d\.\d{3}\.\d{3}/.test(historyMdWithTranslator));
-  }
 
-  // 3. MerchantDirectoryExplorer Copy Markdown across vi, en, cs
+  // 3. MerchantDirectoryExplorer Copy Markdown across vi and en
   const merchantsScoped = pickClientMessages(fullMessages, 'merchants');
   const tMerchants = createTranslator({
     locale,
@@ -1941,14 +1922,8 @@ for (const locale of LOCALES) {
       `| ${merchantLocaleMsgs.dirMdUnknownMerchant} | LAZADA | ${merchantLocaleMsgs.dirMdNo} | ${merchantLocaleMsgs.trustNoData} | ${merchantLocaleMsgs.reviewRiskNoDataShort} |`
     )
   );
-  if (locale === 'cs') {
-    assert.ok(directoryMd.includes(`1${NBSP}250`));
-    assert.ok(directoryMd.includes(`1${NBSP}120`));
-    assert.ok(!directoryMd.includes('1.250'));
-  } else {
-    assert.ok(directoryMd.includes(locale === 'vi' ? '1.250' : '1,250'));
-    assert.ok(directoryMd.includes(locale === 'vi' ? '1.120' : '1,120'));
-  }
+  assert.ok(directoryMd.includes(locale === 'vi' ? '1.250' : '1,250'));
+  assert.ok(directoryMd.includes(locale === 'vi' ? '1.120' : '1,120'));
   if (locale !== 'en') {
     for (const leakedEn of [
       'Merchant Trust Directory',
@@ -1973,48 +1948,48 @@ for (const locale of LOCALES) {
 }
 
 // Round-1 hardening (#1842): sanitize control chars, pipes, backticks, empty
-// merchant names, non-finite scores/trust, and Czech NBSP in Markdown cells.
+// merchant names, non-finite scores/trust, and NBSP in Markdown cells.
 assert.equal(
   sanitizePriceHistoryMarkdownCell(
-    `Sleva${NBSP}10${NBSP}% | test\nline`,
+    `Sale${NBSP}10${NBSP}% | test\nline`,
     '-',
-    'cs'
+    'en'
   ),
-  `Sleva${NBSP}10${NBSP}% - test line`
+  'Sale 10 % - test line'
 );
 assert.equal(
-  sanitizePriceHistoryMarkdownCell(`Sleva${NBSP}10${NBSP}%`, '-'),
-  'Sleva 10 %'
+  sanitizePriceHistoryMarkdownCell(`Sale${NBSP}10${NBSP}%`, '-'),
+  'Sale 10 %'
 );
-assert.equal(sanitizePriceHistoryMarkdownCell(null, '-', 'cs'), '-');
+assert.equal(sanitizePriceHistoryMarkdownCell(null, '-', 'vi'), '-');
 
 {
-  const csScoped = pickClientMessages(
-    readLocale('cs') as unknown as Record<string, unknown>,
+  const viScoped = pickClientMessages(
+    readLocale('vi') as unknown as Record<string, unknown>,
     'inspect'
   );
-  const tInspectCs = createTranslator({
-    locale: 'cs',
-    messages: csScoped,
+  const tInspectVi = createTranslator({
+    locale: 'vi',
+    messages: viScoped,
     namespace: 'inspect',
   });
-  const tVerdictCsScoped = createTranslator({
-    locale: 'cs',
-    messages: csScoped,
+  const tVerdictViScoped = createTranslator({
+    locale: 'vi',
+    messages: viScoped,
     namespace: 'priceVerdict',
   });
-  const tOffersCsScoped = createTranslator({
-    locale: 'cs',
-    messages: csScoped,
+  const tOffersViScoped = createTranslator({
+    locale: 'vi',
+    messages: viScoped,
     namespace: 'productDetail',
   });
   const hardenedInspectMd = buildInspectAuditMarkdown({
     queryInput: 'test',
     origin: '  https://rate.vn///  ',
-    locale: 'cs',
-    t: (key, values) => tInspectCs(key as never, values as never),
-    tVerdict: (key, values) => tVerdictCsScoped(key as never, values as never),
-    tOffers: (key) => tOffersCsScoped(key as never),
+    locale: 'vi',
+    t: (key, values) => tInspectVi(key as never, values as never),
+    tVerdict: (key, values) => tVerdictViScoped(key as never, values as never),
+    tOffers: (key) => tOffersViScoped(key as never),
     master: {
       id: 'mp-edge',
       slug: 'edge',
@@ -2058,18 +2033,16 @@ assert.equal(sanitizePriceHistoryMarkdownCell(null, '-', 'cs'), '-');
     reviewRiskDisplay: { score: Number.POSITIVE_INFINITY } as never,
   });
   assert.ok(
-    hardenedInspectMd.includes(
-      `iPhone 16 - Pro${NBSP}Max (\`apple'inject key\`)`
-    )
+    hardenedInspectMd.includes("iPhone 16 - Pro Max (`apple'inject key`)")
   );
-  assert.ok(hardenedInspectMd.includes(readLocale('cs').inspect!.userNoScore!));
+  assert.ok(hardenedInspectMd.includes(readLocale('vi').inspect!.userNoScore!));
   assert.ok(!hardenedInspectMd.includes('0,00/5,0'));
   assert.ok(!hardenedInspectMd.includes('0,0/10'));
   assert.ok(!hardenedInspectMd.includes('NaN'));
   assert.ok(!hardenedInspectMd.includes('Infinity'));
   assert.ok(
     hardenedInspectMd.includes(
-      `${readLocale('cs').inspect!.unknownShop} (SHOPEE)`
+      `${readLocale('vi').inspect!.unknownShop} (SHOPEE)`
     )
   );
   assert.ok(hardenedInspectMd.includes('100/100'));

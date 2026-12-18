@@ -23,7 +23,6 @@ import type {
   ShoppingIntentMatchItem,
   ShoppingIntentMatchPayload,
 } from '@/lib/shopping-intent-types';
-import csMessages from '../../../../locales/cs.json';
 import enMessages from '../../../../locales/en.json';
 import viMessages from '../../../../locales/vi.json';
 import { pickClientMessages } from '../../../lib/client-messages';
@@ -110,7 +109,6 @@ const IntlProvider = NextIntlClientProvider as unknown as React.ComponentType<{
 const localeCatalogs = {
   vi: viMessages as unknown as Record<string, unknown>,
   en: enMessages as unknown as Record<string, unknown>,
-  cs: csMessages as unknown as Record<string, unknown>,
 } as const;
 
 function makeMasterProduct(
@@ -261,10 +259,10 @@ describe('Shopping Intent Watch Phase 2 - batch check API, diff store, and watch
         { id: 'intent-laptop-1', criteria: laptopCriteria },
         phoneCriteria,
       ],
-      locale: 'cs-CZ',
+      locale: 'en-US',
       limit: 4,
     });
-    assert.equal(valid.locale, 'cs');
+    assert.equal(valid.locale, 'en');
     assert.equal(valid.limit, 4);
     assert.equal(valid.intents.length, 2);
     assert.equal(valid.intents[0]?.id, 'intent-laptop-1');
@@ -1879,7 +1877,7 @@ describe('Shopping Intent Watch Phase 2 - batch check API, diff store, and watch
       lowestVerifiedPriceVnd: 20_490_000,
     });
 
-    for (const locale of ['vi', 'en', 'cs'] as const) {
+    for (const locale of ['vi', 'en'] as const) {
       const chips = buildShoppingIntentSummary(criteria, locale);
       const matchPayload: ShoppingIntentMatchPayload = {
         locale,

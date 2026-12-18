@@ -3,7 +3,6 @@ import fs from 'node:fs';
 import Module from 'node:module';
 import path from 'node:path';
 import { createTranslator } from 'next-intl';
-import csMessages from '../../../locales/cs.json';
 import enMessages from '../../../locales/en.json';
 import viMessages from '../../../locales/vi.json';
 import {
@@ -222,7 +221,6 @@ assert.equal(getCleanCatalogPageNumber({ page: '999' }), 1);
 
 assert.equal(formatCatalogPageLabel(2, 'vi'), 'Trang 2');
 assert.equal(formatCatalogPageLabel(2, 'en'), 'Page 2');
-assert.equal(formatCatalogPageLabel(2, 'cs'), 'Strana 2');
 assert.equal(formatCatalogPageLabel(3, 'unknown'), 'Trang 3');
 
 // Out-of-range clean pagination returns noindex, follow when totalItems is provided.
@@ -273,10 +271,9 @@ assert.deepEqual(
 const messagesByLocale = {
   vi: viMessages,
   en: enMessages,
-  cs: csMessages,
 } as const;
 
-for (const locale of ['vi', 'en', 'cs'] as const) {
+for (const locale of ['vi', 'en'] as const) {
   const translator = createTranslator({
     locale,
     messages: messagesByLocale[locale] as unknown as Record<string, unknown>,
@@ -427,10 +424,10 @@ for (const invalidPageNum of [
 const hugeSafeTitle = formatPaginatedCatalogTitle(
   'Smartphones (420 models) | Rate.vn',
   Number.MAX_SAFE_INTEGER,
-  'cs'
+  'vi'
 );
 assert.ok(hugeSafeTitle.length <= MAX_TITLE_LENGTH);
-assert.ok(hugeSafeTitle.includes(`Strana ${Number.MAX_SAFE_INTEGER}`));
+assert.ok(hugeSafeTitle.includes(`Trang ${Number.MAX_SAFE_INTEGER}`));
 
 // Prototype pollution (Object.prototype.page) and inherited properties must be ignored.
 Object.defineProperty(Object.prototype, 'page', {
@@ -548,7 +545,7 @@ for (const [i, makeInput] of adversarialCatalogInputs.entries()) {
       return () => {
         const t = formatPaginatedCatalogTitle(adversarialInput, 2, 'en');
         assert.ok(t.length <= MAX_TITLE_LENGTH);
-        const d = formatPaginatedCatalogDescription(adversarialInput, 2, 'cs');
+        const d = formatPaginatedCatalogDescription(adversarialInput, 2, 'vi');
         assert.ok(d.length <= MAX_DESCRIPTION_LENGTH);
         hasNonIndexableQueryParams({ page: adversarialInput });
         getCleanCatalogPageNumber({ page: adversarialInput });
@@ -592,8 +589,7 @@ async function runCategoryGenerateMetadataSuite() {
           locale?: string;
           namespace?: string;
         }) => {
-          const loc: 'vi' | 'en' | 'cs' =
-            opts?.locale === 'en' || opts?.locale === 'cs' ? opts.locale : 'vi';
+          const loc: 'vi' | 'en' = opts?.locale === 'en' ? 'en' : 'vi';
           return createTranslator({
             locale: loc,
             messages: messagesByLocale[loc] as unknown as Record<
@@ -639,7 +635,7 @@ async function runCategoryGenerateMetadataSuite() {
       searchParams: Promise.resolve({ page: '4' }),
     });
     const pFiltered = await laptopsMeta({
-      params: Promise.resolve({ locale: 'cs' }),
+      params: Promise.resolve({ locale: 'vi' }),
       searchParams: Promise.resolve({ brand: 'Apple', page: '2' }),
     });
     mockTotal = 0;

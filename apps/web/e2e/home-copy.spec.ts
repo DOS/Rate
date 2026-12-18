@@ -5,7 +5,6 @@ import { expect, test } from '@playwright/test';
 const HERO = {
   vi: 'Tra cứu giá thật và độ tin cậy gian hàng trước khi mua',
   en: 'Check real prices and seller trust before you buy',
-  cs: 'Ověřte skutečnou cenu a důvěryhodnost prodejce před nákupem',
 };
 
 for (const [locale, hero] of Object.entries(HERO)) {

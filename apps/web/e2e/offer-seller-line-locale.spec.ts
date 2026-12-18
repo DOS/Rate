@@ -7,7 +7,6 @@ const PRODUCT = '/smartphones/e2e-bait-price-phone';
 const CASES = [
   { prefix: '', trust: 'Độ tin cậy:', scam: 'Rủi ro lừa đảo:' },
   { prefix: '/en', trust: 'Trust:', scam: 'Scam risk:' },
-  { prefix: '/cs', trust: 'Důvěryhodnost:', scam: 'Riziko podvodu:' },
 ];
 
 for (const { prefix, trust, scam } of CASES) {

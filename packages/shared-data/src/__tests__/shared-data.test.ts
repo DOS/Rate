@@ -1806,8 +1806,8 @@ function testLlmReviewSummaryScope(): void {
 }
 
 function testRatingCriteriaAndReviewForm(): void {
-  // D1: every list is weighted to 100, with unique keys, all three locale
-  // labels (vi, en, cs) and exactly one required criterion (#1837).
+  // D1: every list is weighted to 100, with unique keys, both locale
+  // labels (vi, en) and exactly one required criterion (#1837).
   for (const slug of rules.RATING_CRITERIA_ALL_CATEGORIES) {
     const criteria = rules.getRatingCriteria(slug);
     assert.equal(
@@ -1818,10 +1818,8 @@ function testRatingCriteriaAndReviewForm(): void {
     assert.equal(new Set(criteria.map((cr) => cr.key)).size, criteria.length);
     for (const criterion of criteria) {
       assert.ok(
-        criterion.label.vi.trim() &&
-          criterion.label.en.trim() &&
-          criterion.label.cs.trim(),
-        `${slug}:${criterion.key} must have vi, en and cs labels`
+        criterion.label.vi.trim() && criterion.label.en.trim(),
+        `${slug}:${criterion.key} must have vi and en labels`
       );
       for (const [loc, text] of Object.entries(criterion.label)) {
         assert.doesNotMatch(
@@ -1895,17 +1893,17 @@ function testRatingCriteriaAndReviewForm(): void {
     'speed:20:-:0',
   ]);
 
-  // Czech labels and locale helper (#1837).
+  // English labels and locale helper (#1837).
   assert.deepEqual(
-    rules.getRatingCriteria('earbuds').map((cr) => cr.label.cs),
+    rules.getRatingCriteria('earbuds').map((cr) => cr.label.en),
     [
-      'Kvalita zvuku',
-      'Potlačení hluku',
-      'Pohodlí při nošení',
-      'Baterie',
-      'Mikrofon a hovory',
-      'Konektivita a funkce',
-      'Poměr cena / výkon',
+      'Sound quality',
+      'Noise cancelling',
+      'Comfort',
+      'Battery',
+      'Microphone and calls',
+      'Connectivity and features',
+      'Value for money',
     ]
   );
   const sampleCrit = rules
@@ -1918,11 +1916,14 @@ function testRatingCriteriaAndReviewForm(): void {
     rules.getRatingCriterionLabel(sampleCrit, 'en-US'),
     'Performance'
   );
-  assert.equal(rules.getRatingCriterionLabel(sampleCrit, 'cs'), 'Výkon');
-  assert.equal(rules.getRatingCriterionLabel(sampleCrit, 'cs-CZ'), 'Výkon');
+  assert.equal(rules.getRatingCriterionLabel(sampleCrit, 'cs'), 'Performance');
+  assert.equal(
+    rules.getRatingCriterionLabel(sampleCrit, 'cs-CZ'),
+    'Performance'
+  );
   assert.equal(
     rules.getRatingCriterionLabel(sampleCrit, '\u0000cs-CZ  '),
-    'Výkon'
+    'Performance'
   );
   assert.equal(rules.getRatingCriterionLabel(sampleCrit, 'fr'), 'Performance');
   assert.equal(rules.getRatingCriterionLabel(sampleCrit, null), 'Hiệu năng');
@@ -4072,7 +4073,7 @@ function testRatingUseCasePresets(): void {
   );
   assert.equal(
     rules.getRatingUseCasePresetLabel(gamingPhone, 'cs-CZ'),
-    'Hraní her a výdrž'
+    'Gaming & battery'
   );
 }
 
@@ -4172,7 +4173,7 @@ function testWaveE1E2Readiness(): void {
       `Weights mismatch for ${slug}`
     );
     for (const item of list) {
-      assert.ok(item.label.vi && item.label.en && item.label.cs);
+      assert.ok(item.label.vi && item.label.en);
     }
     const presets = rules.getRatingUseCasePresets(slug);
     assert.ok(presets.length >= 1);
@@ -4568,91 +4569,39 @@ function testWaveE5Phase2Readiness(): void {
     'ease_of_use:10:-:0',
   ]);
 
-  // Verify exact vi/en/cs labels for all 15 v5 criteria (kept in history).
+  // Verify exact vi/en labels for all 15 v5 criteria (kept in history).
   const labels = (slug: string, version?: number) =>
     rules
       .getRatingCriteria(slug, version)
-      .map((cr) => [cr.key, cr.label.vi, cr.label.en, cr.label.cs]);
+      .map((cr) => [cr.key, cr.label.vi, cr.label.en]);
   assert.deepEqual(labels('spas-aesthetics', 5), [
     [
       'service_quality',
       'Hiệu quả & tay nghề',
       'Treatment effectiveness & skill',
-      'Účinnost a odbornost',
     ],
-    [
-      'hygiene',
-      'Vệ sinh & an toàn',
-      'Hygiene & safety',
-      'Hygiena a bezpečnost',
-    ],
+    ['hygiene', 'Vệ sinh & an toàn', 'Hygiene & safety'],
     [
       'service_attitude',
       'Tư vấn & không chèo kéo',
       'Consultation & no hard-sell',
-      'Konzultace bez nátlaku',
     ],
-    ['price', 'Chi phí minh bạch', 'Price transparency', 'Transparentnost cen'],
-    [
-      'ambiance',
-      'Không gian & thư giãn',
-      'Ambiance & comfort',
-      'Prostředí a pohodlí',
-    ],
+    ['price', 'Chi phí minh bạch', 'Price transparency'],
+    ['ambiance', 'Không gian & thư giãn', 'Ambiance & comfort'],
   ]);
   assert.deepEqual(labels('english-centers', 5), [
-    [
-      'service_quality',
-      'Chất lượng giảng dạy',
-      'Teaching quality',
-      'Kvalita výuky',
-    ],
-    [
-      'service_attitude',
-      'Giáo viên & hỗ trợ',
-      'Teachers & support',
-      'Lektoři a podpora',
-    ],
-    [
-      'quality',
-      'Giáo trình & cơ sở vật chất',
-      'Curriculum & facilities',
-      'Osnovy a zázemí',
-    ],
-    ['location', 'Vị trí & lịch học', 'Location & schedule', 'Poloha a rozvrh'],
-    ['value', 'Học phí xứng đáng', 'Value for tuition', 'Poměr ceny a přínosu'],
+    ['service_quality', 'Chất lượng giảng dạy', 'Teaching quality'],
+    ['service_attitude', 'Giáo viên & hỗ trợ', 'Teachers & support'],
+    ['quality', 'Giáo trình & cơ sở vật chất', 'Curriculum & facilities'],
+    ['location', 'Vị trí & lịch học', 'Location & schedule'],
+    ['value', 'Học phí xứng đáng', 'Value for tuition'],
   ]);
   assert.deepEqual(labels('credit-cards', 5), [
-    [
-      'features',
-      'Hoàn tiền & ưu đãi',
-      'Cashback & rewards',
-      'Cashback a výhody',
-    ],
-    [
-      'price',
-      'Phí thường niên & lãi suất',
-      'Annual fee & interest',
-      'Roční poplatek a úroky',
-    ],
-    [
-      'service_quality',
-      'Hỗ trợ & khiếu nại',
-      'Support & dispute handling',
-      'Podpora a reklamace',
-    ],
-    [
-      'speed',
-      'Tốc độ duyệt & mở thẻ',
-      'Approval & issuance speed',
-      'Rychlost schválení',
-    ],
-    [
-      'ease_of_use',
-      'Ứng dụng & quản lý thẻ',
-      'App & card management',
-      'Aplikace a správa karty',
-    ],
+    ['features', 'Hoàn tiền & ưu đãi', 'Cashback & rewards'],
+    ['price', 'Phí thường niên & lãi suất', 'Annual fee & interest'],
+    ['service_quality', 'Hỗ trợ & khiếu nại', 'Support & dispute handling'],
+    ['speed', 'Tốc độ duyệt & mở thẻ', 'Approval & issuance speed'],
+    ['ease_of_use', 'Ứng dụng & quản lý thẻ', 'App & card management'],
   ]);
 
   for (const slug of ['spas-aesthetics', 'english-centers', 'credit-cards']) {
@@ -4951,10 +4900,9 @@ function testWaveE3E4Readiness(): void {
       `Weights mismatch for ${slug}`
     );
     for (const item of list) {
-      assert.ok(item.label.vi && item.label.en && item.label.cs);
+      assert.ok(item.label.vi && item.label.en);
       assert.doesNotMatch(item.label.vi, /[\u2013\u2014]/);
       assert.doesNotMatch(item.label.en, /[\u2013\u2014]/);
-      assert.doesNotMatch(item.label.cs, /[\u2013\u2014]/);
     }
     const presets = rules.getRatingUseCasePresets(slug);
     assert.ok(presets.length >= 1);
@@ -5604,10 +5552,7 @@ function testNonElectronicsCriteriaV8(): void {
       `${slug}: required key is value or price`
     );
     for (const cr of list) {
-      assert.ok(
-        cr.label.vi.trim() && cr.label.en.trim() && cr.label.cs.trim(),
-        `${slug}:${cr.key}`
-      );
+      assert.ok(cr.label.vi.trim() && cr.label.en.trim(), `${slug}:${cr.key}`);
       for (const [loc, text] of Object.entries(cr.label)) {
         assert.doesNotMatch(
           text,
@@ -5977,11 +5922,7 @@ function testWaveE6Readiness(): void {
       `1 required for ${slug}`
     );
     for (const cr of list) {
-      assert.ok(
-        cr.label.vi.length > 0 &&
-          cr.label.en.length > 0 &&
-          cr.label.cs.length > 0
-      );
+      assert.ok(cr.label.vi.length > 0 && cr.label.en.length > 0);
     }
     const presets = rules.getRatingUseCasePresets(slug);
     assert.equal(presets.length, 1);
@@ -6362,7 +6303,7 @@ function testRelatedItemsAndRealEstateReadiness(): void {
   );
   assert.equal(
     rules.getRelationTypeLabel('managed_by', 'forward', 'cs'),
-    'Správa nemovitosti'
+    'Property Manager'
   );
   assert.equal(
     rules.relationFilterParamName('developed_by'),
@@ -6719,7 +6660,7 @@ function testRelatedItemsAndRealEstateReadiness(): void {
       `1 required for ${slug}`
     );
     for (const cr of list) {
-      assert.ok(cr.label.vi && cr.label.en && cr.label.cs);
+      assert.ok(cr.label.vi && cr.label.en);
     }
     assert.deepEqual(
       [...rules.getCategorySpecTemplate(slug).groups],
@@ -6772,7 +6713,7 @@ function testRelatedItemsAndRealEstateReadiness(): void {
       `1 required for ${slug}`
     );
     for (const cr of list) {
-      assert.ok(cr.label.vi && cr.label.en && cr.label.cs);
+      assert.ok(cr.label.vi && cr.label.en);
     }
     assert.deepEqual(
       [...rules.getCategorySpecTemplate(slug).groups],
@@ -6874,7 +6815,7 @@ function testRelatedItemsAndRealEstateReadiness(): void {
   );
   assert.equal(
     rules.getRelationTypeLabel('provided_by', 'forward', 'cs'),
-    'Poskytovatel'
+    'Service Provider'
   );
   assert.equal(
     rules.getRelationTypeLabel('provided_by', 'reverse', 'vi'),
@@ -6886,7 +6827,7 @@ function testRelatedItemsAndRealEstateReadiness(): void {
   );
   assert.equal(
     rules.getRelationTypeLabel('provided_by', 'reverse', 'cs'),
-    'Poskytované služby'
+    'Services Provided'
   );
   assert.deepEqual(
     [...rules.RELATION_TYPES_CATALOG.provided_by.allowedSourceCategories],
@@ -7229,7 +7170,7 @@ function testRemainingRulesGuards(): void {
   const emoji = '\uD83D\uDE00';
   const longLabelWithBoundaryPair = `${'a'.repeat(511)}${emoji}tail`;
   const slicedLabel = rules.getRatingCriterionLabel(
-    { label: { vi: longLabelWithBoundaryPair, en: 'en', cs: 'cs' } },
+    { label: { vi: longLabelWithBoundaryPair, en: 'en' } },
     'vi'
   );
   assert.equal(loneSurrogateRe.test(slicedLabel), false);
@@ -7238,7 +7179,7 @@ function testRemainingRulesGuards(): void {
   const longLocaleWithBoundaryPair = `${'x'.repeat(31)}${emoji}-VN`;
   assert.equal(
     rules.getRatingCriterionLabel(
-      { label: { vi: 'V', en: 'E', cs: 'C' } },
+      { label: { vi: 'V', en: 'E' } },
       longLocaleWithBoundaryPair
     ),
     'E'

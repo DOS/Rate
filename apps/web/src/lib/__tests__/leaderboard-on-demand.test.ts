@@ -8,7 +8,6 @@ import { NextIntlClientProvider } from 'next-intl';
 import type { MasterProduct } from '@repo/shared-data';
 import viMessages from '../../../locales/vi.json';
 import enMessages from '../../../locales/en.json';
-import csMessages from '../../../locales/cs.json';
 
 // DOS/Rate#2229: /leaderboard shipped the top 100 of all 32 categories.
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -247,10 +246,7 @@ async function main() {
   assert.ok(waiting.includes('Đang tải bảng xếp hạng của ngành này'));
 
   // The loading note is translated in every locale.
-  for (const [messages, locale] of [
-    [enMessages, 'en'],
-    [csMessages, 'cs'],
-  ] as const) {
+  for (const [messages, locale] of [[enMessages, 'en']] as const) {
     const html = renderExplorer(
       {
         products: [phone],
@@ -267,7 +263,6 @@ async function main() {
   for (const [lang, messages] of Object.entries({
     vi: viMessages,
     en: enMessages,
-    cs: csMessages,
   })) {
     const lb = (messages as { leaderboard: Record<string, string> })
       .leaderboard;

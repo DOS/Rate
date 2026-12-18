@@ -22,7 +22,6 @@ const BANK_TYPE_LABELS: ReadonlyMap<
     new Map<FormatLocale, string>([
       ['vi', 'Ngân hàng TM Nhà nước (Big4)'],
       ['en', 'State-owned commercial bank (Big4)'],
-      ['cs', 'Státní komerční banka (Big4)'],
     ]),
   ],
   [
@@ -30,7 +29,6 @@ const BANK_TYPE_LABELS: ReadonlyMap<
     new Map<FormatLocale, string>([
       ['vi', 'Ngân hàng TMCP'],
       ['en', 'Joint-stock commercial bank'],
-      ['cs', 'Akciová komerční banka'],
     ]),
   ],
   [
@@ -38,7 +36,6 @@ const BANK_TYPE_LABELS: ReadonlyMap<
     new Map<FormatLocale, string>([
       ['vi', 'Ngân hàng 100% vốn nước ngoài'],
       ['en', 'Wholly foreign-owned bank'],
-      ['cs', 'Zahraniční banka'],
     ]),
   ],
   [
@@ -46,7 +43,6 @@ const BANK_TYPE_LABELS: ReadonlyMap<
     new Map<FormatLocale, string>([
       ['vi', 'Ngân hàng số'],
       ['en', 'Digital bank'],
-      ['cs', 'Digitální banka'],
     ]),
   ],
 ]);

@@ -9,7 +9,6 @@ import {
   AppRouterContext,
   type AppRouterInstance,
 } from 'next/dist/shared/lib/app-router-context.shared-runtime';
-import csMessages from '../../../../locales/cs.json';
 import enMessages from '../../../../locales/en.json';
 import viMessages from '../../../../locales/vi.json';
 import { pickClientMessages } from '../../../lib/client-messages';
@@ -205,9 +204,8 @@ function main() {
   );
 
   // 2. AnalyzerText render checks (vi, en, cs)
-  for (const locale of ['vi', 'en', 'cs'] as const) {
-    const full =
-      locale === 'en' ? enMessages : locale === 'cs' ? csMessages : viMessages;
+  for (const locale of ['vi', 'en'] as const) {
+    const full = locale === 'en' ? enMessages : viMessages;
     const scoped = pickClientMessages(
       full as unknown as Record<string, unknown>,
       'productDetail'
@@ -235,9 +233,8 @@ function main() {
   }
 
   // 3. CompareQuickToggle render checks (compact and standard modes)
-  for (const locale of ['vi', 'en', 'cs'] as const) {
-    const full =
-      locale === 'en' ? enMessages : locale === 'cs' ? csMessages : viMessages;
+  for (const locale of ['vi', 'en'] as const) {
+    const full = locale === 'en' ? enMessages : viMessages;
     const scoped = pickClientMessages(
       full as unknown as Record<string, unknown>
     );

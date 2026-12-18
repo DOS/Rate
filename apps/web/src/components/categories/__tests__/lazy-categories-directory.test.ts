@@ -52,7 +52,7 @@ const cssModulePath = join(
 );
 const categoriesPagePath = join(webSrcDir, 'app/[locale]/categories/page.tsx');
 
-const LOCALES = ['vi', 'en', 'cs'] as const;
+const LOCALES = ['vi', 'en'] as const;
 type Locale = (typeof LOCALES)[number];
 
 interface LocaleMessages {
@@ -66,9 +66,6 @@ const RAW_MESSAGES: Record<Locale, LocaleMessages> = {
   ) as LocaleMessages,
   en: JSON.parse(
     readFileSync(join(localesDir, 'en.json'), 'utf8')
-  ) as LocaleMessages,
-  cs: JSON.parse(
-    readFileSync(join(localesDir, 'cs.json'), 'utf8')
   ) as LocaleMessages,
 };
 

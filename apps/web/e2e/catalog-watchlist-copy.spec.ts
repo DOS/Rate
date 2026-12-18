@@ -4,7 +4,7 @@ import { expect, test } from '@playwright/test';
 // "radar", "audit", "kiểm toán", "kiểm định" or "seeding" (DOS/Rate#664).
 const JARGON = ['radar', 'audit', 'kiểm toán', 'kiểm định', 'seeding'];
 
-for (const locale of ['vi', 'en', 'cs']) {
+for (const locale of ['vi', 'en']) {
   for (const route of ['/smartphones', '/earbuds', '/watchlist']) {
     test(`${route} copy is plain in ${locale}`, async ({ page, baseURL }) => {
       await page
@@ -41,16 +41,18 @@ test('watchlist shows 5-star buyer/expert ratings and filter/sort controls with 
   page,
   baseURL,
 }) => {
-  await page.context().addCookies([
-    { name: 'NEXT_LOCALE', value: 'en', url: baseURL ?? '' },
-  ]);
+  await page
+    .context()
+    .addCookies([{ name: 'NEXT_LOCALE', value: 'en', url: baseURL ?? '' }]);
 
   // Empty state quick-add cards render buyer & expert 5-star ratings and zero /10.
   expect((await page.goto('/watchlist'))?.status()).toBe(200);
   await expect(page.locator('h1').first()).toBeVisible();
   const quickRatings = page.getByTestId('watchlist-quick-card-ratings');
   if ((await quickRatings.count()) > 0) {
-    await expect(quickRatings.first().locator('.rate-stars').first()).toBeVisible();
+    await expect(
+      quickRatings.first().locator('.rate-stars').first()
+    ).toBeVisible();
     await expect(
       quickRatings.first().locator('.rate-expert-stars').first()
     ).toBeVisible();
@@ -151,13 +153,17 @@ test('watchlist shows 5-star buyer/expert ratings and filter/sort controls with 
 
   // Filter to Target reached shows only the reached item inside the watched grid.
   await page.getByTestId('watchlist-filter-reached').click();
-  await expect(watchedGrid.getByTestId('watchlist-item-ratings')).toHaveCount(1);
+  await expect(watchedGrid.getByTestId('watchlist-item-ratings')).toHaveCount(
+    1
+  );
   await expect(watchedGrid.getByText('E2E Cached Reached Item')).toBeVisible();
   await expect(watchedGrid.getByText('E2E Legacy Unrated Item')).toHaveCount(0);
 
   // Switch back to All and verify Biggest price drop reorders DOM (25% drop before 0% drop).
   await page.getByTestId('watchlist-filter-all').click();
-  await expect(watchedGrid.getByTestId('watchlist-item-ratings')).toHaveCount(2);
+  await expect(watchedGrid.getByTestId('watchlist-item-ratings')).toHaveCount(
+    2
+  );
   await page.getByTestId('watchlist-sort-select').selectOption('biggest_drop');
   await expect(page.getByTestId('watchlist-sort-select')).toHaveValue(
     'biggest_drop'

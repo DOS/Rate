@@ -7,7 +7,6 @@ import { fileURLToPath } from 'node:url';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { NextIntlClientProvider, createTranslator } from 'next-intl';
-import csMessages from '../../../../locales/cs.json';
 import enMessages from '../../../../locales/en.json';
 import viMessages from '../../../../locales/vi.json';
 import { pickClientMessages } from '../../../lib/client-messages';
@@ -20,7 +19,7 @@ import {
   type SocialLinkResponseLike,
 } from '../SocialLinkSubmitPanel';
 
-type Locale = 'vi' | 'en' | 'cs';
+type Locale = 'vi' | 'en';
 
 const webSrcDir = fileURLToPath(new URL('../../../', import.meta.url));
 const LONE_SURROGATE_RE =
@@ -28,11 +27,7 @@ const LONE_SURROGATE_RE =
 const CONTROL_CHAR_RE = /\p{Cc}/u;
 
 function messagesForLocale(locale: Locale) {
-  return locale === 'en'
-    ? enMessages
-    : locale === 'cs'
-      ? csMessages
-      : viMessages;
+  return locale === 'en' ? enMessages : viMessages;
 }
 
 function makeMockResponse(opts: {
@@ -140,12 +135,10 @@ describe('SocialSignalsCard & SocialLinkSubmitPanel static and locale guards', (
     );
   });
 
-  test('socialSignals locale catalogs stay in parity across vi/en/cs and expose eligibility keys to productDetail client messages', () => {
+  test('socialSignals locale catalogs stay in parity across vi/en and expose eligibility keys to productDetail client messages', () => {
     const viKeys = Object.keys(viMessages.socialSignals).sort();
     const enKeys = Object.keys(enMessages.socialSignals).sort();
-    const csKeys = Object.keys(csMessages.socialSignals).sort();
     assert.deepEqual(enKeys, viKeys);
-    assert.deepEqual(csKeys, viKeys);
 
     const requiredSubmitKeys: readonly SocialLinkFeedbackKey[] = [
       'submitAccountAnonymous',
@@ -160,7 +153,7 @@ describe('SocialSignalsCard & SocialLinkSubmitPanel static and locale guards', (
       'submitNetworkError',
     ];
 
-    for (const locale of ['vi', 'en', 'cs'] as const) {
+    for (const locale of ['vi', 'en'] as const) {
       const full = messagesForLocale(locale);
       const section = full.socialSignals as Record<string, string>;
       for (const [key, value] of Object.entries(section)) {
@@ -206,19 +199,10 @@ describe('SocialSignalsCard & SocialLinkSubmitPanel static and locale guards', (
         );
       }
     }
-
-    for (const [key, csValue] of Object.entries(csMessages.socialSignals)) {
-      const enValue = (enMessages.socialSignals as Record<string, string>)[key];
-      assert.notEqual(
-        csValue,
-        enValue,
-        `cs.socialSignals.${key} must be localized in Czech and not copy English`
-      );
-    }
   });
 });
 
-describe('SocialSignalsCard SSR rendering across vi/en/cs', () => {
+describe('SocialSignalsCard SSR rendering across vi/en', () => {
   test('renders 5-star StarRating, locale-aware decimals and counts, localized criteria/warnings, ContentText, and strips hostile URLs and control chars', async () => {
     let activeLocale: Locale = 'vi';
     const moduleWithInternals = Module as unknown as {
@@ -370,19 +354,9 @@ describe('SocialSignalsCard SSR rendering across vi/en/cs', () => {
           overheatingLabel: 'Overheating',
           expectViContentLang: true,
         },
-        cs: {
-          overallDecimal: '4,3',
-          batteryDecimal: '4,4',
-          highlightDecimal: '4,2',
-          batteryLabel: 'Baterie a nabíjení',
-          displayLabel: 'Displej',
-          buildQualityLabel: 'Kvalita stavby',
-          overheatingLabel: 'Přehřívání',
-          expectViContentLang: true,
-        },
       };
 
-      for (const locale of ['vi', 'en', 'cs'] as const) {
+      for (const locale of ['vi', 'en'] as const) {
         activeLocale = locale;
         const exp = expectedByLocale[locale];
         const fullMessages = messagesForLocale(locale) as unknown as Record<
@@ -672,7 +646,7 @@ describe('SocialLinkSubmitPanel eligibility error mapping and response body clea
       assert.equal(mock.getJsonCalls(), 1);
       assert.equal(mock.getCancelCalls(), 0);
 
-      for (const locale of ['vi', 'en', 'cs'] as const) {
+      for (const locale of ['vi', 'en'] as const) {
         const msg = messagesForLocale(locale).socialSignals[item.expectedKey];
         assert.ok(msg && msg.length > 10, `${locale}: ${item.expectedKey}`);
         assert.notEqual(

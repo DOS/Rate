@@ -73,9 +73,6 @@ function formatGroupCount(
   if (count === 1) {
     return formatTemplate(copy.groupCountOneTemplate, { count: formatted });
   }
-  if (locale === 'cs' && count >= 2 && count <= 4) {
-    return formatTemplate(copy.groupCountFewTemplate, { count: formatted });
-  }
   return formatTemplate(copy.groupCountTemplate, { count: formatted });
 }
 
@@ -86,7 +83,7 @@ function formatGroupCount(
  * Mirrors the exact default DOM hierarchy, CSS classes, ARIA attributes,
  * sprite icons, and localized copy of `CategoriesDirectoryClient` so
  * canonical `/categories` loads ship 0 B of eager directory explorer JS
- * with 0.000 CLS across `vi`/`en`/`cs`.
+ * with 0.000 CLS across `vi`/`en`.
  */
 export default function CategoriesDirectorySsrFacade({
   categories,

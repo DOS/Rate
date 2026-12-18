@@ -9,7 +9,6 @@ import {
   type AppRouterInstance,
 } from 'next/dist/shared/lib/app-router-context.shared-runtime';
 import type { MasterProduct } from '@repo/shared-data';
-import csMessages from '../../../../locales/cs.json';
 import enMessages from '../../../../locales/en.json';
 import viMessages from '../../../../locales/vi.json';
 import { pickClientMessages } from '../../../lib/client-messages';
@@ -21,7 +20,7 @@ import {
   type UrlInspectionResult,
 } from '../../../lib/rate-domain';
 
-const LOCALES = ['vi', 'en', 'cs'] as const;
+const LOCALES = ['vi', 'en'] as const;
 
 const stubRouter: AppRouterInstance = {
   back: () => {},
@@ -41,11 +40,7 @@ const IntlProvider = NextIntlClientProvider as React.ComponentType<{
 }>;
 
 function messagesForLocale(locale: (typeof LOCALES)[number]) {
-  return locale === 'vi'
-    ? viMessages
-    : locale === 'en'
-      ? enMessages
-      : csMessages;
+  return locale === 'vi' ? viMessages : enMessages;
 }
 
 function escapeHtml(text: string): string {
@@ -223,7 +218,6 @@ async function main() {
   const apiLocalizedTitles: Record<(typeof LOCALES)[number], string> = {
     vi: 'API TV Title VI 65 inch',
     en: 'API TV Title EN 65 inch',
-    cs: 'API TV Title CS 65 palcu',
   };
 
   for (const locale of LOCALES) {
@@ -288,13 +282,12 @@ async function main() {
     );
   }
 
-  // Fallback titles for TV_BASE must remain locale-distinct across vi, en, cs.
+  // Fallback titles for TV_BASE must remain locale-distinct across vi and en, and cs falls back to vi.
   const fallbackVi = formatProductDisplayTitle(TV_BASE, 'vi');
   const fallbackEn = formatProductDisplayTitle(TV_BASE, 'en');
   const fallbackCs = formatProductDisplayTitle(TV_BASE, 'cs');
   assert.notEqual(fallbackVi, fallbackEn);
-  assert.notEqual(fallbackEn, fallbackCs);
-  assert.notEqual(fallbackVi, fallbackCs);
+  assert.equal(fallbackCs, fallbackVi);
 
   // 4. SSR rendering uses API display_name when present on masterProduct and suggestions.
   for (const locale of LOCALES) {
@@ -441,14 +434,9 @@ async function main() {
     en: formatProductDisplayTitle(tvInferredRow, 'en', {
       categorySlug: inferredSlug,
     }),
-    cs: formatProductDisplayTitle(tvInferredRow, 'cs', {
-      categorySlug: inferredSlug,
-    }),
   };
   assert.notEqual(inferredTitleByLocale.vi, tvInferredRow.name);
   assert.notEqual(inferredTitleByLocale.vi, inferredTitleByLocale.en);
-  assert.notEqual(inferredTitleByLocale.en, inferredTitleByLocale.cs);
-  assert.notEqual(inferredTitleByLocale.vi, inferredTitleByLocale.cs);
 
   for (const locale of LOCALES) {
     const expectedTvTitle = inferredTitleByLocale[locale];

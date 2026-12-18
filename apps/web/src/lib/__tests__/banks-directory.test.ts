@@ -55,7 +55,6 @@ import {
 import { pickClientMessages } from '../client-messages';
 import viMessages from '../../../locales/vi.json';
 import enMessages from '../../../locales/en.json';
-import csMessages from '../../../locales/cs.json';
 import { withQuietConsole } from './quiet-console';
 
 function makeBankUuid(index: number): string {
@@ -301,7 +300,7 @@ async function main() {
     formatBankTypeLabel('joint_stock', 'en'),
     'Joint-stock commercial bank'
   );
-  assert.equal(formatBankTypeLabel('digital_bank', 'cs'), 'Digitální banka');
+  assert.equal(formatBankTypeLabel('digital_bank', 'en'), 'Digital bank');
   assert.equal(formatBankTypeLabel('invalid', 'vi'), null);
 
   // Accepts both real SQL RPC `{ bank_type, count }` shape and `{ bank_type, bank_count }`.
@@ -1699,7 +1698,6 @@ async function main() {
   for (const [locale, rawMessages] of [
     ['vi', viMessages],
     ['en', enMessages],
-    ['cs', csMessages],
   ] as const) {
     const html = renderToStaticMarkup(
       React.createElement(
@@ -1858,7 +1856,6 @@ async function main() {
   for (const [locale, msgs] of [
     ['vi', viMessages],
     ['en', enMessages],
-    ['cs', csMessages],
   ] as const) {
     assert.ok(msgs.rate.nav.banks);
     assert.ok(msgs.rate.footer.links.banks);

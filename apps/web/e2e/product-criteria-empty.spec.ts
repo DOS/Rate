@@ -3,7 +3,7 @@ import { expect, test } from '@playwright/test';
 // A product without per-criterion scores shows one empty-state line instead
 // of five empty bars, and the price signal pill uses the site font
 // (DOS/Rate#719).
-for (const locale of ['vi', 'en', 'cs']) {
+for (const locale of ['vi', 'en']) {
   test(`product page criteria empty state in ${locale}`, async ({
     page,
     baseURL,

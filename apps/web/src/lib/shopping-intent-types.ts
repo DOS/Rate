@@ -80,13 +80,13 @@ export interface ShoppingIntentMatchItem {
 
 export interface ShoppingIntentParsePayload {
   readonly query: string;
-  readonly locale: 'vi' | 'en' | 'cs';
+  readonly locale: 'vi' | 'en';
   readonly criteria: ShoppingIntentCriteria;
   readonly summaryChips: ShoppingIntentSummaryChip[];
 }
 
 export interface ShoppingIntentMatchPayload {
-  readonly locale: 'vi' | 'en' | 'cs';
+  readonly locale: 'vi' | 'en';
   readonly criteria: ShoppingIntentCriteria;
   readonly summaryChips: ShoppingIntentSummaryChip[];
   readonly totalCandidatesScanned: number;
@@ -112,7 +112,7 @@ export interface ShoppingIntentCheckResultItem {
 }
 
 export interface ShoppingIntentCheckPayload {
-  readonly locale: 'vi' | 'en' | 'cs';
+  readonly locale: 'vi' | 'en';
   readonly count: number;
   readonly checkedAt: string;
   readonly results: ShoppingIntentCheckResultItem[];

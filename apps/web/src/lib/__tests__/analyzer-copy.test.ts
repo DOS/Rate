@@ -243,7 +243,7 @@ function main() {
   }
 
   // Every key exists in every locale with the same placeholders.
-  for (const locale of ['en', 'cs']) {
+  for (const locale of ['en']) {
     const messages = readLocale(locale).analyzerCopy ?? {};
     for (const key of [...ANALYZER_COPY_KEYS, 'originalVietnamese']) {
       assert.ok(messages[key], `${locale}.analyzerCopy.${key} is missing`);

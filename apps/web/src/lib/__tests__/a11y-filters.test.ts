@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { sliderValueText } from '../slider-value-text';
-import csMessages from '../../../locales/cs.json';
 import enMessages from '../../../locales/en.json';
 import viMessages from '../../../locales/vi.json';
 
@@ -14,7 +13,7 @@ const read = (rel: string) =>
 assert.equal(sliderValueText(2, 'triệu đồng'), '2 triệu đồng');
 assert.equal(sliderValueText(15), '15');
 
-for (const m of [viMessages, enMessages, csMessages]) {
+for (const m of [viMessages, enMessages]) {
   const sidebar = (m.catalog as { sidebar: Record<string, string> }).sidebar;
   assert.ok(sidebar.priceMillionSpoken, 'spoken unit exists');
   assert.notEqual(sidebar.priceMillionSpoken, sidebar.priceMillionUnit);

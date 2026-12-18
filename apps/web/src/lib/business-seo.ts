@@ -832,7 +832,7 @@ export interface BusinessProfilePageJsonLdNode {
   readonly url: string;
   readonly name: string;
   readonly description?: string;
-  readonly inLanguage: 'vi' | 'en' | 'cs';
+  readonly inLanguage: 'vi' | 'en';
   readonly dateCreated?: string;
   readonly dateModified?: string;
   readonly isPartOf: { readonly '@id': string };
@@ -884,8 +884,7 @@ export function buildBusinessDetailJsonLd(
   const business = isPlainRecord(rawBusiness) ? rawBusiness : null;
 
   const rawLocale = record ? safeGetOwn(record, 'locale') : undefined;
-  const safeLocale: 'vi' | 'en' | 'cs' =
-    rawLocale === 'en' || rawLocale === 'cs' ? rawLocale : 'vi';
+  const safeLocale: 'vi' | 'en' = rawLocale === 'en' ? 'en' : 'vi';
 
   const rawSlug = business ? safeGetOwn(business, 'slug') : undefined;
   const cleanSlug = isValidSitemapBusinessSlug(rawSlug) ? rawSlug : '';
@@ -1013,14 +1012,10 @@ export function buildBusinessDetailJsonLd(
     const listingsListName = safeName
       ? safeLocale === 'vi'
         ? `Danh mục liên kết của ${safeName}`
-        : safeLocale === 'cs'
-          ? `Položky firmy ${safeName}`
-          : `${safeName} listings`
+        : `${safeName} listings`
       : safeLocale === 'vi'
         ? 'Danh mục liên kết'
-        : safeLocale === 'cs'
-          ? 'Položky firmy'
-          : 'Business listings';
+        : 'Business listings';
     const summaryList = buildSummaryItemListNode({
       name: listingsListName,
       items: summaryItems,

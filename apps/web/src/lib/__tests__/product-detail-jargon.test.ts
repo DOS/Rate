@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import csMessages from '../../../locales/cs.json';
 import enMessages from '../../../locales/en.json';
 import viMessages from '../../../locales/vi.json';
 import { localizedSpecValue, localizeSpecValue } from '../spec-localizer';
@@ -10,7 +9,7 @@ import { localizedSpecValue, localizeSpecValue } from '../spec-localizer';
 const here = path.dirname(fileURLToPath(import.meta.url));
 
 // DOS/Rate#2205: no analyzer symbols (sigma-w, c =) in user-facing copy.
-const locales = { vi: viMessages, en: enMessages, cs: csMessages } as const;
+const locales = { vi: viMessages, en: enMessages } as const;
 for (const [lang, messages] of Object.entries(locales)) {
   const text = JSON.stringify(messages);
   assert.ok(!text.includes('Σ'), `${lang} messages still contain a sigma`);

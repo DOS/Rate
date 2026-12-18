@@ -25,7 +25,7 @@ const PAIRS: ReadonlyArray<readonly [string, string]> = [
   ['ogDescOrganization', 'ogDescOrganizationNoReviews'],
 ];
 
-for (const locale of ['vi', 'en', 'cs']) {
+for (const locale of ['vi', 'en']) {
   const messages = JSON.parse(
     readFileSync(path.join(root, 'locales', `${locale}.json`), 'utf8')
   ) as {
@@ -67,7 +67,7 @@ for (const locale of ['vi', 'en', 'cs']) {
 
 // The helper the page calls, run against the real locale copy: every branch picks the review
 // copy with reviews and the neutral copy without, in every locale.
-for (const locale of ['vi', 'en', 'cs']) {
+for (const locale of ['vi', 'en']) {
   const copy = (
     JSON.parse(
       readFileSync(path.join(root, 'locales', `${locale}.json`), 'utf8')

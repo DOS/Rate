@@ -2367,21 +2367,17 @@ async function main() {
         samsung: 'Samsung Neo QLED 4K 65" TV QA65QN70H',
         lg: 'LG OLED 4K 55" TV OLED55C4PSA',
       },
-      cs: {
-        samsung: 'Televize Samsung Neo QLED 4K 65" QA65QN70H',
-        lg: 'Televize LG OLED 4K 55" OLED55C4PSA',
-      },
     } as const;
 
     const localeCases: Array<{
       querySuffix: string;
-      expectedLocale: 'vi' | 'en' | 'cs';
+      expectedLocale: 'vi' | 'en';
       ipSuffix: number;
     }> = [
       { querySuffix: '', expectedLocale: 'vi', ipSuffix: 1 },
       { querySuffix: '&locale=vi', expectedLocale: 'vi', ipSuffix: 2 },
       { querySuffix: '&locale=en', expectedLocale: 'en', ipSuffix: 3 },
-      { querySuffix: '&locale=cs', expectedLocale: 'cs', ipSuffix: 4 },
+      { querySuffix: '&locale=cs', expectedLocale: 'vi', ipSuffix: 4 },
       { querySuffix: '&locale=fr-FR', expectedLocale: 'vi', ipSuffix: 5 },
     ];
 

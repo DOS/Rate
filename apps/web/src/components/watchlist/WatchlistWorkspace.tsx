@@ -1033,7 +1033,7 @@ export interface WatchlistControlsCopy {
 }
 
 const WATCHLIST_CONTROLS_COPY: Readonly<
-  Record<'vi' | 'en' | 'cs', WatchlistControlsCopy>
+  Record<'vi' | 'en', WatchlistControlsCopy>
 > = {
   vi: {
     controlsRegionLabel: 'Lọc và sắp xếp danh sách theo dõi',
@@ -1060,19 +1060,6 @@ const WATCHLIST_CONTROLS_COPY: Readonly<
     emptyFilteredBody:
       'Prices are still being tracked. Show all watched items or adjust a target price.',
     resetFilterBtn: 'Show all',
-  },
-  cs: {
-    controlsRegionLabel: 'Filtrovat a řadit sledované',
-    filterGroupLabel: 'Filtrovat sledované',
-    filterAll: 'Vše',
-    filterReached: 'Cíl dosažen',
-    sortLabel: 'Seřadit',
-    sortNewest: 'Nejnovější',
-    sortBiggestDrop: 'Největší pokles ceny',
-    emptyFilteredTitle: 'Žádná položka zatím nedosáhla cílové ceny',
-    emptyFilteredBody:
-      'Ceny dál sledujeme. Zobrazte všechny sledované položky nebo upravte cílovou cenu.',
-    resetFilterBtn: 'Zobrazit vše',
   },
 };
 

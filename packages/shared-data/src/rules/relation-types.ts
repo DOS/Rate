@@ -24,7 +24,6 @@ type RelationExpertScoreOrigin =
 interface RelationLocalizedLabel {
   readonly vi: string;
   readonly en: string;
-  readonly cs: string;
 }
 
 interface RelationTypeDefinition {
@@ -213,12 +212,10 @@ const RELATION_TYPES_CATALOG: Readonly<
     forwardLabel: Object.freeze({
       vi: 'Chủ đầu tư',
       en: 'Developer',
-      cs: 'Developer',
     }),
     reverseLabel: Object.freeze({
       vi: 'Dự án đã phát triển',
       en: 'Developed Projects',
-      cs: 'Realizované projekty',
     }),
     allowedSourceCategories: Object.freeze(['real-estate-projects']),
     allowedTargetCategories: Object.freeze(['real-estate-developers']),
@@ -230,12 +227,10 @@ const RELATION_TYPES_CATALOG: Readonly<
     forwardLabel: Object.freeze({
       vi: 'Nhà thầu xây dựng',
       en: 'Contractor',
-      cs: 'Dodavatel stavby',
     }),
     reverseLabel: Object.freeze({
       vi: 'Dự án đã thi công',
       en: 'Constructed Projects',
-      cs: 'Postavené projekty',
     }),
     allowedSourceCategories: Object.freeze(['real-estate-projects']),
     allowedTargetCategories: Object.freeze(['real-estate-contractors']),
@@ -247,12 +242,10 @@ const RELATION_TYPES_CATALOG: Readonly<
     forwardLabel: Object.freeze({
       vi: 'Đơn vị quản lý vận hành',
       en: 'Property Manager',
-      cs: 'Správa nemovitosti',
     }),
     reverseLabel: Object.freeze({
       vi: 'Dự án đang quản lý',
       en: 'Managed Projects',
-      cs: 'Spravované projekty',
     }),
     allowedSourceCategories: Object.freeze(['real-estate-projects']),
     allowedTargetCategories: Object.freeze(['property-management']),
@@ -264,12 +257,10 @@ const RELATION_TYPES_CATALOG: Readonly<
     forwardLabel: Object.freeze({
       vi: 'Ngân hàng phát hành',
       en: 'Issued By',
-      cs: 'Vydavatel',
     }),
     reverseLabel: Object.freeze({
       vi: 'Sản phẩm tài chính phát hành',
       en: 'Issued Financial Products',
-      cs: 'Vydané finanční produkty',
     }),
     allowedSourceCategories: Object.freeze(['credit-cards', 'bank-savings']),
     allowedTargetCategories: Object.freeze(['banks']),
@@ -281,12 +272,10 @@ const RELATION_TYPES_CATALOG: Readonly<
     forwardLabel: Object.freeze({
       vi: 'Thuộc chuỗi thương hiệu',
       en: 'Part of Chain',
-      cs: 'Součást řetězce',
     }),
     reverseLabel: Object.freeze({
       vi: 'Chi nhánh thuộc chuỗi',
       en: 'Chain Branches',
-      cs: 'Pobočky řetězce',
     }),
     allowedSourceCategories: Object.freeze([
       'restaurants',
@@ -310,12 +299,10 @@ const RELATION_TYPES_CATALOG: Readonly<
     forwardLabel: Object.freeze({
       vi: 'Hãng sản xuất',
       en: 'Manufacturer',
-      cs: 'Výrobce',
     }),
     reverseLabel: Object.freeze({
       vi: 'Sản phẩm của hãng',
       en: 'Products by Manufacturer',
-      cs: 'Produkty značky',
     }),
     allowedSourceCategories: Object.freeze([
       'smartphones',
@@ -340,12 +327,10 @@ const RELATION_TYPES_CATALOG: Readonly<
     forwardLabel: Object.freeze({
       vi: 'Nhà cung cấp dịch vụ',
       en: 'Service Provider',
-      cs: 'Poskytovatel',
     }),
     reverseLabel: Object.freeze({
       vi: 'Gói dịch vụ đang cung cấp',
       en: 'Services Provided',
-      cs: 'Poskytované služby',
     }),
     allowedSourceCategories: Object.freeze(['vps-hosting', 'internet-telecom']),
     allowedTargetCategories: Object.freeze([
@@ -457,9 +442,7 @@ function getRelationTypeDefinition(
   return RELATION_TYPES_CATALOG[cleaned];
 }
 
-function resolvePrimaryLocale(
-  locale: string | null | undefined
-): 'vi' | 'en' | 'cs' {
+function resolvePrimaryLocale(locale: string | null | undefined): 'vi' | 'en' {
   if (typeof locale !== 'string') return 'vi';
   const cleaned = clipCodePoints(locale, MAX_LOCALE_INPUT_LENGTH)
     .replace(LONE_SURROGATE_RE, '')
@@ -470,7 +453,6 @@ function resolvePrimaryLocale(
   const sepIndex = lower.search(/[-_]/);
   const primary = sepIndex === -1 ? lower : lower.slice(0, sepIndex);
   if (primary === 'vi') return 'vi';
-  if (primary === 'cs') return 'cs';
   return 'en';
 }
 

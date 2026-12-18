@@ -93,7 +93,6 @@ async function main() {
     '/api/v1/rate/openapi.json',
     '`vi`',
     '`en`',
-    '`cs`',
     'canonical_citation_url',
     'observed_at',
   ]) {

@@ -266,7 +266,7 @@ assert.equal(
 
 // 3. Price units keep NULL semantics: no per-person or per-night suffix by default.
 for (const slug of E5) {
-  for (const loc of ['vi', 'en', 'cs'] as const) {
+  for (const loc of ['vi', 'en'] as const) {
     assert.equal(resolveListingUnitSuffix('VND', slug, loc), '');
   }
   assert.equal(hasListingUnitSuffix('VND', slug), false);
@@ -288,11 +288,11 @@ assert.equal(resolvePlaceJsonLdType('cafes'), 'CafeOrCoffeeShop');
 
 // 5. Filter schemas and locale parity for every surface that lists categories.
 const locales = Object.fromEntries(
-  (['vi', 'en', 'cs'] as const).map((loc) => [
+  (['vi', 'en'] as const).map((loc) => [
     loc,
     JSON.parse(readFileSync(join(webRoot, 'locales', `${loc}.json`), 'utf8')),
   ])
-) as Record<'vi' | 'en' | 'cs', Record<string, unknown>>;
+) as Record<'vi' | 'en', Record<string, unknown>>;
 
 const pick = (root: unknown, path: readonly string[]): unknown =>
   path.reduce<unknown>(
@@ -321,7 +321,7 @@ for (const slug of E5) {
   }
 
   const k = labelKey[slug];
-  for (const loc of ['vi', 'en', 'cs'] as const) {
+  for (const loc of ['vi', 'en'] as const) {
     const msg = locales[loc];
     const required: readonly (readonly string[])[] = [
       ['rate', 'nav', slug],
@@ -450,7 +450,7 @@ for (const slug of E5_PHASE2_PLACES) {
   assert.equal(isWaveE5PlaceCategorySlug(slug), true);
   assert.equal(isPlaceCategorySlug(slug), true);
   assert.equal(isServiceCategorySlug(slug), false);
-  for (const loc of ['vi', 'en', 'cs'] as const) {
+  for (const loc of ['vi', 'en'] as const) {
     assert.equal(resolveListingUnitSuffix('VND', slug, loc), '');
   }
   assert.equal(hasListingUnitSuffix('VND', slug), false);
@@ -476,10 +476,10 @@ assert.equal(
 );
 assert.equal(
   resolveListingUnitSuffix('VND', '/credit-cards/vib-cash-back', 'cs'),
-  '/rok'
+  '/năm'
 );
 assert.equal(resolveListingUnitSuffix('VND', 'credit-cards', 'en'), '/yr');
-assert.equal(resolveListingUnitSuffix('VND', 'credit-cards', 'cs'), '/rok');
+assert.equal(resolveListingUnitSuffix('VND', 'credit-cards', 'cs'), '/năm');
 assert.equal(hasListingUnitSuffix('VND', 'credit-cards'), true);
 assert.equal(hasListingUnitSuffix('VND', '/credit-cards/vib-cash-back'), true);
 assert.match(
@@ -492,7 +492,7 @@ assert.match(
 );
 assert.match(
   formatListingPrice(499_000, 'VND', 'cs', { categorySlug: 'credit-cards' }),
-  /499.*000.*\/rok$/
+  /499\.000.*\/năm$/
 );
 
 // Phase 2 JSON-LD types.
@@ -642,7 +642,7 @@ for (const slug of E5_PHASE2_ALL) {
   );
   assert.equal(getCategoryFilterSchema(slug).categorySlug, slug);
   const k = phase2LabelKey[slug];
-  for (const loc of ['vi', 'en', 'cs'] as const) {
+  for (const loc of ['vi', 'en'] as const) {
     const msg = locales[loc];
     const required: readonly (readonly string[])[] = [
       ['rate', 'nav', slug],

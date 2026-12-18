@@ -377,7 +377,7 @@ describe('Wave C: Homepage 0 B JS budget, CSS budget, PDP adoption, and i18n par
     }
   });
 
-  it('maintains complete vi/en/cs i18n parity with zero /10 strings and zero em/en-dashes', () => {
+  it('maintains complete vi/en i18n parity with zero /10 strings and zero em/en-dashes', () => {
     const waveCKeys = [
       'jumpNavPlaceDetails',
       'expertScoreInfoLabel',
@@ -409,29 +409,16 @@ describe('Wave C: Homepage 0 B JS budget, CSS budget, PDP adoption, and i18n par
       ) as {
         productDetail: Record<string, string>;
       },
-      cs: JSON.parse(
-        readFileSync(join(webRoot, 'locales/cs.json'), 'utf8')
-      ) as {
-        productDetail: Record<string, string>;
-      },
     };
 
     for (const key of waveCKeys) {
       const viVal = catalogs.vi.productDetail[key];
       const enVal = catalogs.en.productDetail[key];
-      const csVal = catalogs.cs.productDetail[key];
       assert.ok(viVal && viVal.trim().length > 0, `vi.productDetail.${key}`);
       assert.ok(enVal && enVal.trim().length > 0, `en.productDetail.${key}`);
-      assert.ok(csVal && csVal.trim().length > 0, `cs.productDetail.${key}`);
-      assert.notEqual(
-        csVal,
-        enVal,
-        `cs.productDetail.${key} must be translated into Czech`
-      );
       for (const [loc, val] of [
         ['vi', viVal],
         ['en', enVal],
-        ['cs', csVal],
       ] as const) {
         assert.equal(
           /[\u2013\u2014]|&[mn]dash;/i.test(val),

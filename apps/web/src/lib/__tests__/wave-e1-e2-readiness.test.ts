@@ -10,7 +10,6 @@ import {
   AppRouterContext,
   type AppRouterInstance,
 } from 'next/dist/shared/lib/app-router-context.shared-runtime';
-import csMessages from '../../../locales/cs.json';
 import enMessages from '../../../locales/en.json';
 import viMessages from '../../../locales/vi.json';
 import { pickClientMessages } from '../client-messages';
@@ -36,7 +35,6 @@ import {
 } from '../rate-domain-core';
 import {
   formatListingPrice,
-  NBSP,
   normalizePriceCurrency,
   resolveListingUnitSuffix,
   sanitizeCurrencyPriceValue,
@@ -212,7 +210,6 @@ assert.equal(sanitizeCurrencyPriceValue(5.45, 'PCT'), 5.45);
 assert.equal(sanitizeCurrencyPriceValue(5.45, 'VND'), 5);
 assert.equal(formatListingPrice(5.4, 'PCT', 'en'), '5.4%/yr');
 assert.equal(formatListingPrice(5.4, 'PCT', 'vi'), '5,4%/năm');
-assert.equal(formatListingPrice(5.4, 'PCT', 'cs'), `5,4${NBSP}%/rok`);
 assert.equal(
   formatListingPrice(5.4, 'PCT', 'en', { includeUnitSuffix: false }),
   '5.4%'
@@ -228,12 +225,6 @@ assert.equal(
     categorySlug: 'internet-telecom',
   }),
   '195,000 ₫/mo'
-);
-assert.equal(
-  formatListingPrice(195_000, 'VND', 'cs', {
-    categorySlug: 'internet-telecom',
-  }),
-  `195${NBSP}000${NBSP}₫/měs.`
 );
 assert.equal(
   resolveListingUnitSuffix('VND', 'internet-telecom', 'vi'),
@@ -301,7 +292,6 @@ for (const slug of [
     for (const [localeName, bundle] of [
       ['vi', viMessages],
       ['en', enMessages],
-      ['cs', csMessages],
     ] as const) {
       assert.ok(
         (bundle.reviews as Record<string, unknown>)[pointKey!],
@@ -331,7 +321,6 @@ for (const slug of [
   for (const [localeName, bundle] of [
     ['vi', viMessages],
     ['en', enMessages],
-    ['cs', csMessages],
   ] as const) {
     const tCatalog = createTranslator({
       locale: localeName,
@@ -611,7 +600,7 @@ async function runAsyncReadinessChecks() {
   );
 
   // 15b. Real Satori OG PNG rendering for Wave E2 PCT & monthly telecom cards
-  for (const locale of ['vi', 'en', 'cs'] as const) {
+  for (const locale of ['vi', 'en'] as const) {
     const pctProductPng = Buffer.from(
       await renderOgTruthCardPng(
         {
@@ -930,7 +919,6 @@ for (const [ns, key] of [
   for (const [localeName, bundle] of [
     ['vi', viMessages],
     ['en', enMessages],
-    ['cs', csMessages],
   ] as const) {
     const root = (bundle as Record<string, unknown>)[ns] as Record<
       string,
@@ -969,7 +957,7 @@ assert.equal(subOnePctBounds.minY, 0.05);
 assert.equal(subOnePctBounds.maxY, 0.25);
 assert.equal(formatCompactPriceHistoryVnd(4.7, 'en', 'PCT'), '4.7%');
 assert.equal(formatCompactPriceHistoryVnd(0, 'en', 'PCT'), '0%');
-assert.equal(formatCompactPriceHistoryVnd(0, 'cs', 'PCT'), `0${NBSP}%`);
+assert.equal(formatCompactPriceHistoryVnd(0, 'vi', 'PCT'), '0%');
 
 const pctHistoryMd = buildPriceHistoryMarkdown({
   productName: 'Vietcombank Online 12M',
@@ -1052,13 +1040,6 @@ assert.equal(
   '5.45%/yr'
 );
 assert.equal(
-  formatOgListingPrice(5.45, 'cs', {
-    currency: 'PCT',
-    categorySlug: 'bank-savings',
-  }),
-  '5,45 %/rok'
-);
-assert.equal(
   formatOgListingPrice(195_000, 'vi', {
     currency: 'VND',
     categorySlug: 'internet-telecom',
@@ -1071,13 +1052,6 @@ assert.equal(
     categorySlug: 'internet-telecom',
   }),
   '195,000 VND/mo'
-);
-assert.equal(
-  formatOgListingPrice(195_000, 'cs', {
-    currency: 'VND',
-    categorySlug: 'internet-telecom',
-  }),
-  '195 000 VND/měs.'
 );
 const ogRouteSrc = readFileSync(
   join(webRoot, 'src/app/api/v1/rate/og/route.ts'),
@@ -1373,9 +1347,8 @@ const IntlProvider = NextIntlClientProvider as React.ComponentType<{
 const localeMap = {
   vi: viMessages,
   en: enMessages,
-  cs: csMessages,
 } as const;
-for (const locale of ['vi', 'en', 'cs'] as const) {
+for (const locale of ['vi', 'en'] as const) {
   const fullMsgs = localeMap[locale] as unknown as Record<string, unknown>;
   const wlMsgs = pickClientMessages(fullMsgs, 'watchlist');
   const pctOnlyHtml = renderToStaticMarkup(

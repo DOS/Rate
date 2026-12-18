@@ -45,7 +45,7 @@ const card = (
 
 const html = (
   c: VersusTruthCardData,
-  locale: 'vi' | 'en' | 'cs',
+  locale: 'vi' | 'en',
   f: 'og' | 'social' = 'og'
 ) => renderToStaticMarkup(buildOgTruthCardElement(c, f, locale));
 
@@ -59,7 +59,7 @@ assert.equal(versusHasLeader(card(0, 0)), false);
 assert.equal(versusHasLeader(card(2, 1)), true);
 assert.equal(versusHasLeader(card(2, 1, 'tie')), false);
 
-for (const locale of ['vi', 'en', 'cs'] as const) {
+for (const locale of ['vi', 'en'] as const) {
   for (const format of ['og', 'social'] as const) {
     const withWins = html(card(3, 1), locale, format);
     // Each score is a drawn star right before its number (`★ 4.9`), never a bare number.
@@ -98,7 +98,7 @@ for (const locale of ['vi', 'en', 'cs'] as const) {
 const EXPERT_LABEL_STAR_4_2 = new RegExp(
   `<div[^>]*>(Chuyên gia|Expert|Experti)</div><svg[^>]*>${STAR_PATH}[^>]*></path></svg><div[^>]*>4[.,]2<`
 );
-for (const locale of ['vi', 'en', 'cs'] as const) {
+for (const locale of ['vi', 'en'] as const) {
   const org = card(2, 1);
   const orgCard: VersusTruthCardData = {
     ...org,
@@ -123,7 +123,7 @@ for (const locale of ['vi', 'en', 'cs'] as const) {
 }
 
 // A tie with wins keeps the dead-heat badge and the wins lines, with no leader tag.
-for (const locale of ['vi', 'en', 'cs'] as const) {
+for (const locale of ['vi', 'en'] as const) {
   const tie = html(card(2, 2, 'tie'), locale);
   assert.match(
     tie,

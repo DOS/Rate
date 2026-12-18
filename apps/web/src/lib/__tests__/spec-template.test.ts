@@ -241,7 +241,7 @@ async function main() {
   assert.equal(phone[5], 'Mạng di động & 5G');
   assert.equal(phone[9], 'Pháp lý, Chứng nhận & SAR');
   assert.equal(headings('smartphones', 'en')[0], 'Display & panel');
-  for (const locale of ['vi', 'en', 'cs']) {
+  for (const locale of ['vi', 'en']) {
     for (const h of [
       ...headings('smartphones', locale),
       getSpecUiDictionary(locale).cellularNo5gGroup,
@@ -259,7 +259,7 @@ async function main() {
 
   // Earbuds open on audio and never show a screen, hardware, camera or
   // cellular group, in any locale.
-  for (const locale of ['vi', 'en', 'cs']) {
+  for (const locale of ['vi', 'en']) {
     const ui = getSpecUiDictionary(locale);
     const buds = headings('earbuds', locale);
     assert.equal(buds.length, 7);
@@ -283,7 +283,7 @@ async function main() {
   ]);
 
   // Smartwatches: no camera group and no "5G" anywhere in the headings.
-  for (const locale of ['vi', 'en', 'cs']) {
+  for (const locale of ['vi', 'en']) {
     const watch = headings('smartwatches', locale);
     assert.equal(watch.length, 9);
     assert.ok(
@@ -340,19 +340,10 @@ async function main() {
   assert.equal(getSpecUiDictionary('vi').sectionBadge, 'Thông số chuẩn hóa');
   assert.equal(getSpecUiDictionary('en').sectionEyebrow, 'Standardized specs');
   assert.equal(getSpecUiDictionary('en').sectionBadge, 'Standardized specs');
-  assert.equal(
-    getSpecUiDictionary('cs').sectionEyebrow,
-    'Standardizované parametry'
-  );
-  assert.equal(
-    getSpecUiDictionary('cs').sectionBadge,
-    'Standardizované parametry'
-  );
 
   for (const relPath of [
     '../../../locales/vi.json',
     '../../../locales/en.json',
-    '../../../locales/cs.json',
     '../spec-localizer.ts',
     '../category-filters.ts',
     '../../components/leaderboard/ProductSpecsExportToolbar.tsx',
@@ -367,7 +358,7 @@ async function main() {
     );
   }
 
-  for (const locale of ['vi', 'en', 'cs'] as const) {
+  for (const locale of ['vi', 'en'] as const) {
     const catalog = JSON.parse(
       readSource(`../../../locales/${locale}.json`)
     ) as {

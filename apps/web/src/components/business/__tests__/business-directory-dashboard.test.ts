@@ -68,10 +68,7 @@ const IntlProvider = NextIntlClientProvider as unknown as React.ComponentType<{
   readonly children?: React.ReactNode;
 }>;
 
-function renderWithIntl(
-  locale: 'vi' | 'en' | 'cs',
-  element: React.ReactElement
-) {
+function renderWithIntl(locale: 'vi' | 'en', element: React.ReactElement) {
   return renderToStaticMarkup(
     React.createElement(
       IntlProvider,
@@ -87,7 +84,7 @@ async function main() {
   );
 
   // 1. SSR render tests across vi, en, cs for BusinessDirectoryView & BusinessOwnerDashboard
-  const directorySnippets: Record<'vi' | 'en' | 'cs', readonly string[]> = {
+  const directorySnippets: Record<'vi' | 'en', readonly string[]> = {
     vi: [
       'Danh bạ Doanh nghiệp',
       'cellphones.com.vn',
@@ -100,21 +97,14 @@ async function main() {
       'CellphoneS Vietnam',
       'Are you a business owner',
     ],
-    cs: [
-      'Ověřený adresář firem',
-      'cellphones.com.vn',
-      'CellphoneS Vietnam',
-      'Jste majitel firmy',
-    ],
   };
 
-  const portalSnippets: Record<'vi' | 'en' | 'cs', readonly string[]> = {
+  const portalSnippets: Record<'vi' | 'en', readonly string[]> = {
     vi: ['Cổng Doanh nghiệp Rate.vn', 'Bảng điều khiển Chủ doanh nghiệp'],
     en: ['Rate.vn Business Portal', 'Business Owner Dashboard'],
-    cs: ['Firemní portál Rate.vn', 'Ovládací panel majitele firmy'],
   };
 
-  for (const locale of ['vi', 'en', 'cs'] as const) {
+  for (const locale of ['vi', 'en'] as const) {
     const dirHtml = renderWithIntl(
       locale,
       React.createElement(BusinessDirectoryView, {
@@ -178,10 +168,9 @@ async function main() {
         initialTotal: multiBusinesses.length,
       })
     );
-    const expectedVisibleCta: Record<'vi' | 'en' | 'cs', string> = {
+    const expectedVisibleCta: Record<'vi' | 'en', string> = {
       vi: 'Xem hồ sơ & mục liên kết',
       en: 'View profile & related items',
-      cs: 'Zobrazit profil a položky',
     };
     const visibleCta = expectedVisibleCta[locale];
     const htmlEntityMap: Record<string, string> = {

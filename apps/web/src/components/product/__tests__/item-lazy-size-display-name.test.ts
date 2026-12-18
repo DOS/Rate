@@ -11,7 +11,7 @@ import {
 const testDir = dirname(fileURLToPath(import.meta.url));
 const webSrcDir = join(testDir, '..', '..', '..');
 
-const LOCALES = ['vi', 'en', 'cs'] as const;
+const LOCALES = ['vi', 'en'] as const;
 
 function makeProduct(
   overrides: Partial<ItemSizePanelData['product']> = {}
@@ -79,11 +79,10 @@ async function main() {
     'Invalid locale fr must fall back via toFormatLocale to vi'
   );
 
-  // 2. resolveSizePanelName precedence across vi, en, cs
+  // 2. resolveSizePanelName precedence across vi and en
   const localizedNames = {
     vi: '  Localized Name VI  ',
     en: '  Localized Name EN  ',
-    cs: '  Localized Name CS  ',
   };
 
   for (const locale of LOCALES) {
@@ -147,10 +146,18 @@ async function main() {
   assert.equal(
     resolveSizePanelName(
       makeProduct({ display_names: localizedNames }),
+      'en-US'
+    ),
+    'Localized Name EN',
+    'resolveSizePanelName must normalize regional locale via toFormatLocale'
+  );
+  assert.equal(
+    resolveSizePanelName(
+      makeProduct({ display_names: localizedNames }),
       'cs-CZ'
     ),
-    'Localized Name CS',
-    'resolveSizePanelName must normalize regional locale via toFormatLocale'
+    'Localized Name VI',
+    'resolveSizePanelName must normalize unsupported cs-CZ locale to vi'
   );
   assert.equal(
     resolveSizePanelName(makeProduct({ display_names: localizedNames }), 'de'),

@@ -6,7 +6,6 @@ import { fileURLToPath } from 'node:url';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { NextIntlClientProvider } from 'next-intl';
-import csMessages from '../../../../locales/cs.json';
 import enMessages from '../../../../locales/en.json';
 import viMessages from '../../../../locales/vi.json';
 import { pickClientMessages } from '../../../lib/client-messages';
@@ -21,7 +20,7 @@ import {
 const here = dirname(fileURLToPath(import.meta.url));
 const webSrcDir = join(here, '..', '..', '..');
 
-type Locale = 'vi' | 'en' | 'cs';
+type Locale = 'vi' | 'en';
 
 const IntlProvider = NextIntlClientProvider as unknown as React.ComponentType<{
   readonly locale: string;
@@ -33,33 +32,22 @@ const IntlProvider = NextIntlClientProvider as unknown as React.ComponentType<{
 const LOCALE_CATALOGS: Readonly<Record<Locale, Record<string, unknown>>> = {
   vi: viMessages as unknown as Record<string, unknown>,
   en: enMessages as unknown as Record<string, unknown>,
-  cs: csMessages as unknown as Record<string, unknown>,
 };
 
 describe('Modern Web Wave E - Wave D polish & leaderboard/directory ergonomics (DOS/Rate#4245)', () => {
-  it('exposes price_desc sort option with vi/en/cs parity and conditional aria-controls on Deals filter trigger', () => {
+  it('exposes price_desc sort option with vi/en parity and conditional aria-controls on Deals filter trigger', () => {
     const viDeals = (
       viMessages as unknown as Record<string, Record<string, string>>
     ).deals;
     const enDeals = (
       enMessages as unknown as Record<string, Record<string, string>>
     ).deals;
-    const csDeals = (
-      csMessages as unknown as Record<string, Record<string, string>>
-    ).deals;
 
     assert.ok(viDeals?.sortPriceDesc, 'vi.deals.sortPriceDesc must exist');
     assert.ok(enDeals?.sortPriceDesc, 'en.deals.sortPriceDesc must exist');
-    assert.ok(csDeals?.sortPriceDesc, 'cs.deals.sortPriceDesc must exist');
-    assert.notEqual(
-      csDeals?.sortPriceDesc,
-      enDeals?.sortPriceDesc,
-      'cs.deals.sortPriceDesc must be localized Czech, not English'
-    );
     for (const val of [
       viDeals?.sortPriceDesc ?? '',
       enDeals?.sortPriceDesc ?? '',
-      csDeals?.sortPriceDesc ?? '',
     ]) {
       assert.doesNotMatch(val, /[—–]/, 'sortPriceDesc must have zero dashes');
       assert.doesNotMatch(
@@ -69,7 +57,7 @@ describe('Modern Web Wave E - Wave D polish & leaderboard/directory ergonomics (
       );
     }
 
-    for (const locale of ['vi', 'en', 'cs'] as const) {
+    for (const locale of ['vi', 'en'] as const) {
       const html = renderToStaticMarkup(
         React.createElement(
           IntlProvider,

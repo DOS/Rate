@@ -77,7 +77,7 @@ assert.match(workspace, /data-testid="compare-add-product-btn"/);
 assert.match(workspace, /getClientRects\(\)\.length > 0/);
 
 // Copy exists in every locale.
-for (const locale of ['vi', 'en', 'cs']) {
+for (const locale of ['vi', 'en']) {
   const json = JSON.parse(read(`../../../locales/${locale}.json`));
   assert.ok(
     typeof json.compare.phoneCardsLabel === 'string' &&

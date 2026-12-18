@@ -12,7 +12,6 @@ import {
   type AppRouterInstance,
 } from 'next/dist/shared/lib/app-router-context.shared-runtime';
 import type { MasterProduct } from '@repo/shared-data';
-import csMessages from '../../../locales/cs.json';
 import enMessages from '../../../locales/en.json';
 import viMessages from '../../../locales/vi.json';
 import { pickClientMessages } from '../../lib/client-messages';
@@ -43,8 +42,8 @@ if (extMap && !extMap['.css']) {
   };
 }
 
-type Locale = 'vi' | 'en' | 'cs';
-const LOCALES: readonly Locale[] = ['vi', 'en', 'cs'];
+type Locale = 'vi' | 'en';
+const LOCALES: readonly Locale[] = ['vi', 'en'];
 
 const TEST_DIR = dirname(fileURLToPath(import.meta.url));
 const WEB_SRC_ROOT = join(TEST_DIR, '..', '..');
@@ -69,7 +68,6 @@ const IntlProvider = NextIntlClientProvider as React.ComponentType<{
 const LOCALE_CATALOGS: Record<Locale, Record<string, unknown>> = {
   vi: viMessages as unknown as Record<string, unknown>,
   en: enMessages as unknown as Record<string, unknown>,
-  cs: csMessages as unknown as Record<string, unknown>,
 };
 
 function readSrc(relPath: string): string {

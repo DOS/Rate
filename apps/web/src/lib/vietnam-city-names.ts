@@ -1,6 +1,6 @@
 /**
  * City names inside a stored free-text field (a hosting provider's datacenter
- * location is `Hà Nội / TP.HCM`). vi keeps the stored text; en and cs read the
+ * location is `Hà Nội / TP.HCM`). vi keeps the stored text; en reads the
  * big cities, and every other word stays as stored (DOS/Rate#2798).
  *
  * Kept apart from `place-details.ts` so only server code that renders stored
@@ -16,17 +16,16 @@ function sanitizeLoneSurrogates(value: string): string {
   return value.replace(LONE_SURROGATE_GLOBAL_RE, '');
 }
 
-const CITY_TEXT_PATTERNS: ReadonlyArray<readonly [RegExp, string, string]> = [
+const CITY_TEXT_PATTERNS: ReadonlyArray<readonly [RegExp, string]> = [
   [
     /\b(?:TP\.?\s*HCM|TP\.?\s*Hồ Chí Minh|Hồ Chí Minh|Sài Gòn|Sai Gon|Saigon)\b/giu,
     'Ho Chi Minh City',
-    'Ho Či Minovo Město',
   ],
-  [/Hà Nội/giu, 'Hanoi', 'Hanoj'],
-  [/Đà Nẵng/giu, 'Da Nang', 'Da Nang'],
-  [/Bình Dương/giu, 'Binh Duong', 'Binh Duong'],
-  [/Hưng Yên/giu, 'Hung Yen', 'Hung Yen'],
-  [/Việt Nam/giu, 'Vietnam', 'Vietnam'],
+  [/Hà Nội/giu, 'Hanoi'],
+  [/Đà Nẵng/giu, 'Da Nang'],
+  [/Bình Dương/giu, 'Binh Duong'],
+  [/Hưng Yên/giu, 'Hung Yen'],
+  [/Việt Nam/giu, 'Vietnam'],
 ];
 
 export function localizeVietnamCityNames(
@@ -39,17 +38,13 @@ export function localizeVietnamCityNames(
     typeof locale === 'string'
       ? sanitizeLoneSurrogates(locale).trim().toLowerCase()
       : '';
-  const lang = cleaned.startsWith('cs')
-    ? 'cs'
-    : cleaned.startsWith('en')
-      ? 'en'
-      : 'vi';
+  const lang = cleaned.startsWith('en') ? 'en' : 'vi';
   if (lang === 'vi' || cleanText.length > 400) return cleanText;
   let out = cleanText;
   for (let i = 0; i < CITY_TEXT_PATTERNS.length; i += 1) {
     const entry = CITY_TEXT_PATTERNS[i];
     if (!entry) continue;
-    out = out.replace(entry[0], lang === 'cs' ? entry[2] : entry[1]);
+    out = out.replace(entry[0], entry[1]);
   }
   return out;
 }

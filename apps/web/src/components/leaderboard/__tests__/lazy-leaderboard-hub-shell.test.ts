@@ -38,7 +38,7 @@ const leaderboardPagePath = join(
   'app/[locale]/leaderboard/page.tsx'
 );
 
-const LOCALES = ['vi', 'en', 'cs'] as const;
+const LOCALES = ['vi', 'en'] as const;
 type Locale = (typeof LOCALES)[number];
 
 const IntlProvider = NextIntlClientProvider as React.ComponentType<{
@@ -54,10 +54,6 @@ const RAW_MESSAGES: Record<Locale, Record<string, unknown>> = {
     unknown
   >,
   en: JSON.parse(readFileSync(join(localesDir, 'en.json'), 'utf8')) as Record<
-    string,
-    unknown
-  >,
-  cs: JSON.parse(readFileSync(join(localesDir, 'cs.json'), 'utf8')) as Record<
     string,
     unknown
   >,

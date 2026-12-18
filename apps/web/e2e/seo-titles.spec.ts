@@ -38,7 +38,7 @@ const TRUST_ROUTES = new Set([
   '/terms',
 ]);
 
-for (const locale of ['vi', 'en', 'cs']) {
+for (const locale of ['vi', 'en']) {
   for (const route of ROUTES) {
     test(`${route} title and alternates in ${locale}`, async ({
       page,
@@ -77,14 +77,8 @@ for (const locale of ['vi', 'en', 'cs']) {
       }
       if (route.endsWith('e2e-medium-name-phone')) {
         expect(title.startsWith('E2E Galaxy Z Flip7'), title).toBe(true);
-        // Czech groups with a no-break space (#1369); en with commas (#2441).
-        expect(title).toMatch(
-          locale === 'cs'
-            ? /29\s990\s000/
-            : locale === 'en'
-              ? /29,990,000/
-              : /29\.990\.000/
-        );
+        // en groups with commas (#2441); vi groups with dots.
+        expect(title).toMatch(locale === 'en' ? /29,990,000/ : /29\.990\.000/);
       }
       // Compare titles keep both product names (DOS/Rate#777).
       if (route.startsWith('/compare/') || route.includes('slugs=')) {
@@ -97,8 +91,7 @@ for (const locale of ['vi', 'en', 'cs']) {
       expect(new Set(hrefs).size, hrefs.join(' ')).toBe(hrefs.length);
       if (TRUST_ROUTES.has(route)) {
         const expectedCanonical = `https://rate.vn${route}`;
-        const expectedOgLocale =
-          locale === 'en' ? 'en_US' : locale === 'cs' ? 'cs_CZ' : 'vi_VN';
+        const expectedOgLocale = locale === 'en' ? 'en_US' : 'vi_VN';
         expect(hrefs).toEqual([]);
         await expect(page.locator('link[rel="canonical"]')).toHaveAttribute(
           'href',

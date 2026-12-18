@@ -411,10 +411,9 @@ export function removeChipFromShoppingIntentCriteria(
   }
 }
 
-function normalizeResolvedLocale(raw: string | undefined): 'vi' | 'en' | 'cs' {
+function normalizeResolvedLocale(raw: string | undefined): 'vi' | 'en' {
   const clean = (raw ?? '').trim().toLowerCase();
   if (clean.startsWith('en')) return 'en';
-  if (clean.startsWith('cs')) return 'cs';
   return 'vi';
 }
 
@@ -798,7 +797,7 @@ export function computeCanSaveActiveIntent(input: {
 export function reconcileActivePanelStateOnInlineEdit(input: {
   readonly activeSavedIntentId: string | null;
   readonly updatedItem: SavedShoppingIntent;
-  readonly locale: 'vi' | 'en' | 'cs';
+  readonly locale: 'vi' | 'en';
   readonly current: {
     readonly query: string;
     readonly matchedQuery: string;
@@ -857,7 +856,7 @@ function isAbortLikeError(err: unknown, signal: AbortSignal): boolean {
 
 async function fetchShoppingIntentParse(input: {
   readonly query: string;
-  readonly locale: 'vi' | 'en' | 'cs';
+  readonly locale: 'vi' | 'en';
   readonly signal: AbortSignal;
 }): Promise<
   | { readonly ok: true; readonly data: ShoppingIntentParsePayload }
@@ -911,7 +910,7 @@ async function fetchShoppingIntentParse(input: {
 
 async function fetchShoppingIntentMatch(input: {
   readonly criteria: ShoppingIntentCriteria;
-  readonly locale: 'vi' | 'en' | 'cs';
+  readonly locale: 'vi' | 'en';
   readonly signal: AbortSignal;
 }): Promise<
   | { readonly ok: true; readonly data: ShoppingIntentMatchPayload }
@@ -968,7 +967,7 @@ export async function executeShoppingIntentBatchCheck(input: {
   readonly intents: readonly SavedShoppingIntent[];
   readonly currentSavedIntents?: readonly SavedShoppingIntent[];
   readonly getCurrentSavedIntents?: () => readonly SavedShoppingIntent[];
-  readonly locale: 'vi' | 'en' | 'cs';
+  readonly locale: 'vi' | 'en';
   readonly includePaused?: boolean;
   readonly signal: AbortSignal;
   readonly fetchImpl?: typeof fetch;
@@ -1197,7 +1196,7 @@ export async function executeShoppingIntentMultiBatchCheck(input: {
   readonly intents: readonly SavedShoppingIntent[];
   readonly currentSavedIntents?: readonly SavedShoppingIntent[];
   readonly getCurrentSavedIntents?: () => readonly SavedShoppingIntent[];
-  readonly locale: 'vi' | 'en' | 'cs';
+  readonly locale: 'vi' | 'en';
   readonly includePaused?: boolean;
   readonly signal: AbortSignal;
   readonly fetchImpl?: typeof fetch;
@@ -1633,7 +1632,7 @@ export function reconcileSavedIntentSingleRefresh(input: {
 
 export async function promoteShoppingIntentMatchToWatchlist(input: {
   readonly match: ShoppingIntentMatchItem;
-  readonly locale: 'vi' | 'en' | 'cs';
+  readonly locale: 'vi' | 'en';
   readonly alreadyWatchedSlugs?: ReadonlySet<string>;
   readonly signal?: AbortSignal;
   readonly onLocalPersisted?: (watchedSlugs: Set<string>) => void;
@@ -1773,7 +1772,7 @@ export type ShoppingIntentHandoffAction =
 
 export function resolveShoppingIntentHandoffAction(
   handoffIntent: AssistantIntentWatchHandoffParams,
-  locale: 'vi' | 'en' | 'cs'
+  locale: 'vi' | 'en'
 ): ShoppingIntentHandoffAction {
   if (
     handoffIntent.criteria &&

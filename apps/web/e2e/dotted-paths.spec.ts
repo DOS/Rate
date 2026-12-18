@@ -126,9 +126,9 @@ for (const [prefixedPath, cleanPath, locale, expectedH1, expectedTitle] of [
   [
     '/cs/merchants/anker.vn',
     '/merchants/anker.vn',
-    'cs',
-    'Stránka nenalezena',
-    'Obchod nenalezen | Rate.vn',
+    'vi',
+    'Không tìm thấy trang',
+    'Không tìm thấy gian hàng | Rate.vn',
   ],
   [
     '/en/smartphones/nokia-8.1',
@@ -140,9 +140,9 @@ for (const [prefixedPath, cleanPath, locale, expectedH1, expectedTitle] of [
   [
     '/cs/compare/nokia-7.2-vs-nokia-8.1',
     '/compare/nokia-7.2-vs-nokia-8.1',
-    'cs',
-    'Stránka nenalezena',
-    'Stránka nenalezena | Rate.vn',
+    'vi',
+    'Không tìm thấy trang',
+    'Không tìm thấy trang | Rate.vn',
   ],
 ] as const) {
   test(`${prefixedPath} strips locale via proxy and renders localized route state`, async ({

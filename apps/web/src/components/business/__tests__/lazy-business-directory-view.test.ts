@@ -254,13 +254,12 @@ describe('LazyBusinessDirectoryView & BusinessDirectorySsrFacade (DOS/Rate#3999)
     const businesses = Array.from({ length: 8 }, (_, idx) => makeBusiness(idx));
     const collectedCardClasses = new Set<string>();
 
-    const expectedVisibleCta: Record<'vi' | 'en' | 'cs', string> = {
+    const expectedVisibleCta: Record<'vi' | 'en', string> = {
       vi: 'Xem hồ sơ & mục liên kết',
       en: 'View profile & related items',
-      cs: 'Zobrazit profil a položky',
     };
 
-    for (const locale of ['vi', 'en', 'cs'] as const) {
+    for (const locale of ['vi', 'en'] as const) {
       const html = renderToStaticMarkup(
         React.createElement(BusinessDirectorySsrFacade, {
           locale,

@@ -21,13 +21,13 @@ const find = (name: string) => {
 };
 
 function main() {
-  console.log('🧪 en and cs titles hold no Vietnamese suite (DOS/Rate#2871)');
+  console.log('🧪 en titles hold no Vietnamese suite (DOS/Rate#2871)');
 
   // Every stored name of the four categories reads without a Vietnamese letter
-  // or word on en and cs, and the vi title is left as it was.
+  // or word on en, and the vi title is left as it was.
   for (const row of TITLE_2871_FIXTURE) {
     const p = product(row);
-    for (const locale of ['en', 'cs'] as const) {
+    for (const locale of ['en'] as const) {
       const out = formatProductDisplayTitle(p, locale);
       assert.ok(out.length > 0, `${row.name} (${locale})`);
       assert.equal(isVietnamese(out), false, `${row.name} => ${out}`);
@@ -45,56 +45,44 @@ function main() {
     );
   }
 
-  const expect = (name: string, en: string, cs: string) => {
+  const expect = (name: string, en: string) => {
     const p = find(name);
     assert.equal(formatProductDisplayTitle(p, 'en'), en, `${name} en`);
-    assert.equal(formatProductDisplayTitle(p, 'cs'), cs, `${name} cs`);
   };
 
   // A supplement: the Vietnamese description goes, the size reads in the page language.
   expect(
     'Ampharco USA Viên uống tăng cường sức khỏe Amfagold Cordy Plus Hộp 30 viên',
-    'Ampharco USA Amfagold Cordy Plus 30 pcs',
-    'Ampharco USA Amfagold Cordy Plus 30 ks'
+    'Ampharco USA Amfagold Cordy Plus 30 pcs'
   );
   expect(
     'Blackmores Tinh dầu hoa anh thảo Evening Primrose Oil hỗ trợ 190 viên',
-    'Blackmores Evening Primrose Oil 190 pcs',
-    'Blackmores Evening Primrose Oil 190 ks'
+    'Blackmores Evening Primrose Oil 190 pcs'
   );
   // A cosmetic keeps its category noun and the Latin product name.
   expect(
     'Acnes Sữa rửa mặt ngăn ngừa mụn Creamy Wash 100g',
-    'Acnes Creamy Wash Cleanser 100g',
-    'Čisticí přípravek Acnes Creamy Wash 100g'
+    'Acnes Creamy Wash Cleanser 100g'
   );
-  expect(
-    'Head & Shoulders Dầu Gội Chai 625ml',
-    'Head & Shoulders Wash 625ml',
-    'Mycí gel Head & Shoulders 625ml'
-  );
+  expect('Head & Shoulders Dầu Gội Chai 625ml', 'Head & Shoulders Wash 625ml');
   // Baby milk: the type label comes from the product type, the stage stays.
   expect(
     'Similac Combo 2 sữa bột Total Protection 0+',
-    'Similac Combo 2 Total Protection 0+ Infant Formula',
-    'Kojenecké mléko Similac Combo 2 Total Protection 0+'
+    'Similac Combo 2 Total Protection 0+ Infant Formula'
   );
   expect(
     'Värna Sữa Bột Diabetes lon 850g',
-    'Värna Diabetes Infant Formula 850g',
-    'Kojenecké mléko Värna Diabetes 850g'
+    'Värna Diabetes Infant Formula 850g'
   );
   // A camera: the colour word reads as a colour.
   expect(
     'DJI Osmo Pocket 4P Vlog Combo Đen',
-    'DJI Osmo Pocket 4P Vlog Combo Black',
-    'Fotoaparát DJI Osmo Pocket 4P Vlog Combo Černá'
+    'DJI Osmo Pocket 4P Vlog Combo Black'
   );
-  // A Vietnamese brand loses its diacritics; a Czech or French one keeps them.
+  // A Vietnamese brand loses its diacritics; a European one keeps them.
   expect(
     'An Tâm Thùng/Combo Khẩu Trang Y Tế Kháng Khuẩn Chống Nắng 6A 10 Túi',
-    'An Tam Combo 6A 10 bags',
-    'An Tam Combo 6A 10 sáčků'
+    'An Tam Combo 6A 10 bags'
   );
   assert.equal(
     formatProductDisplayTitle(
@@ -104,9 +92,9 @@ function main() {
     'Nestlé NAN OPTIPRO PLUS 1 5HMO Infant Formula 800g'
   );
   // A name with nothing Vietnamese in it is not touched.
-  expect('Sony ZV-1', 'Sony ZV-1', 'Fotoaparát Sony ZV-1');
+  expect('Sony ZV-1', 'Sony ZV-1');
   // A name that is only a brand and Vietnamese words falls back to the brand.
-  expect('Anlene Bao bì mới', 'Anlene', 'Anlene');
+  expect('Anlene Bao bì mới', 'Anlene');
 
   // The vi title keeps the stored Vietnamese name.
   assert.match(
@@ -172,7 +160,7 @@ function main() {
   ];
   for (const [i, [makeRun, n]] of longNames.entries()) {
     assertLinearTime(
-      `cs product title on long adversarial name ${i}`,
+      `en product title on long adversarial name ${i}`,
       (count) => {
         const run = makeRun(count);
         return () =>
@@ -182,16 +170,14 @@ function main() {
               brand: 'Acme',
               category_slug: 'supplements',
             },
-            'cs'
+            'en'
           );
       },
       n
     );
   }
 
-  console.log(
-    '✅ en and cs titles hold no Vietnamese suite passed (DOS/Rate#2871)'
-  );
+  console.log('✅ en titles hold no Vietnamese suite passed (DOS/Rate#2871)');
 }
 
 main();

@@ -1,10 +1,9 @@
 import assert from 'node:assert/strict';
 import viMessages from '../../../locales/vi.json';
 import enMessages from '../../../locales/en.json';
-import csMessages from '../../../locales/cs.json';
 import { MAX_TITLE_LENGTH, resolveEntityMetadataTitles } from '../seo';
 
-type LocaleKey = 'vi' | 'en' | 'cs';
+type LocaleKey = 'vi' | 'en';
 
 const LOCALE_MESSAGES: Record<
   LocaleKey,
@@ -18,7 +17,6 @@ const LOCALE_MESSAGES: Record<
 > = {
   vi: viMessages,
   en: enMessages,
-  cs: csMessages,
 };
 
 const FORBIDDEN_PRODUCT_WORDING_RE =
@@ -32,10 +30,9 @@ function renderTemplate(template: string, name: string): string {
 const EXPECTED_CONG_CA_PHE_TITLES: Record<LocaleKey, string> = {
   vi: 'Cộng Cà Phê - Uy tín, đánh giá và chi nhánh | Rate.vn',
   en: 'Cộng Cà Phê - Reputation, reviews and branches | Rate.vn',
-  cs: 'Cộng Cà Phê - Hodnocení, recenze a pobočky | Rate.vn',
 };
 
-for (const locale of ['vi', 'en', 'cs'] as const) {
+for (const locale of ['vi', 'en'] as const) {
   const pd = LOCALE_MESSAGES[locale].productDetail;
   const name = 'Cộng Cà Phê';
   const result = resolveEntityMetadataTitles({
@@ -78,7 +75,7 @@ for (const locale of ['vi', 'en', 'cs'] as const) {
 }
 
 // 2. Medium-length chain name falls back to the shorter chain suffix when full exceeds 65 chars.
-for (const locale of ['vi', 'en', 'cs'] as const) {
+for (const locale of ['vi', 'en'] as const) {
   const pd = LOCALE_MESSAGES[locale].productDetail;
   const name = 'Phúc Long Coffee & Tea';
   const result = resolveEntityMetadataTitles({

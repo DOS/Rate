@@ -11,7 +11,6 @@ import {
   type AppRouterInstance,
 } from 'next/dist/shared/lib/app-router-context.shared-runtime';
 import { PathnameContext } from 'next/dist/shared/lib/hooks-client-context.shared-runtime';
-import csMessages from '../../../locales/cs.json';
 import enMessages from '../../../locales/en.json';
 import viMessages from '../../../locales/vi.json';
 import NavbarDarkDynamic, {
@@ -24,7 +23,6 @@ import { buildShareAuditMarkdown } from '../../components/leaderboard/ProductSha
 import { pickClientMessages } from '../client-messages';
 import type { RadarSignal } from '../deal-radar';
 import { wrapFocusTarget } from '../focus-trap';
-import { NBSP } from '../locale-format';
 import type { MerchantOffer } from '../rate-domain';
 
 const items = ['close', 'home', 'leaderboard', 'watchlist'];
@@ -523,7 +521,6 @@ const sampleRadarSignal = {
 const catalogs = {
   vi: viMessages,
   en: enMessages,
-  cs: csMessages,
 } as const;
 
 async function runMarkdownLocaleTests() {
@@ -602,106 +599,6 @@ async function runMarkdownLocaleTests() {
     assert.match(
       shareMd,
       locale === 'vi' ? /15\.990\.000 ₫ \(3 / : /15,990,000 ₫ \(3 /
-    );
-  }
-
-  {
-    const tDetailCs = createTranslator({
-      locale: 'cs',
-      messages: csMessages,
-      namespace: 'productDetail',
-    });
-    const tVerdictCs = createTranslator({
-      locale: 'cs',
-      messages: csMessages,
-      namespace: 'priceVerdict',
-    });
-    const csOffersMd = buildOffersMarkdown({
-      productName: 'iPhone 16 Pro',
-      offers: mdOffers,
-      byOffer: {},
-      radarSignal: sampleRadarSignal,
-      locale: 'cs',
-      t: tDetailCs,
-      tVerdict: tVerdictCs,
-    });
-    assert.ok(
-      csOffersMd.includes(
-        `| SHOPEE | Apple Flagship Store | Yes | 90${NBSP}% | 15${NBSP}990${NBSP}000${NBSP}₫ | 18${NBSP}990${NBSP}000${NBSP}₫ | Stabilní cena |`
-      ),
-      `Unexpected cs offers row: ${csOffersMd}`
-    );
-    assert.ok(
-      csOffersMd.includes(
-        `| LAZADA | Mobile World | No | Důvěryhodnost: zatím bez dat | 16${NBSP}490${NBSP}000${NBSP}₫ | - | Stabilní cena |`
-      ),
-      `Unexpected cs second row: ${csOffersMd}`
-    );
-    assert.ok(
-      csOffersMd.includes(`**500${NBSP}000${NBSP}₫ (3,1${NBSP}%)**`),
-      `Expected Czech spread formatting in: ${csOffersMd}`
-    );
-    assert.ok(
-      csOffersMd.includes(`🔥 Minimum napříč obchody (-13,1${NBSP}%)`),
-      `Expected Czech radar signal in: ${csOffersMd}`
-    );
-    assert.doesNotMatch(
-      csOffersMd,
-      /15\.990\.000|18\.990\.000|500\.000|\(3\.1/
-    );
-
-    const csShareMd = buildShareAuditMarkdown({
-      name: 'iPhone 16 Pro',
-      brand: 'Apple',
-      modelKey: 'apple:iphone-16-pro',
-      userScore5: 4.345,
-      expertScore10: 8.4,
-      authenticReviews: 3,
-      minPriceVnd: 15_990_000,
-      offerCount: 3,
-      keySpecLine: '6.3" OLED, A18 Pro',
-      radarSignal: sampleRadarSignal,
-      url: 'https://rate.vn/smartphones/iphone-16-pro',
-      locale: 'cs',
-      t: tDetailCs,
-    });
-    assert.ok(
-      csShareMd.includes('★ 4,35/5,0 (3 AI-ověřené recenze)'),
-      `Expected Czech decimal comma buyer score in: ${csShareMd}`
-    );
-    assert.ok(
-      csShareMd.includes('★ 4,2'),
-      `Expected Czech decimal comma expert stars in: ${csShareMd}`
-    );
-    assert.ok(
-      csShareMd.includes(
-        `15${NBSP}990${NBSP}000${NBSP}₫ (3 zkontrolované zdroje)`
-      ),
-      `Expected Czech space-grouped VND in: ${csShareMd}`
-    );
-    assert.doesNotMatch(csShareMd, /15\.990\.000|4\.35\/|8\.4\/10/);
-
-    const csFallbackShareMd = buildShareAuditMarkdown({
-      name: 'iPhone 16 Pro',
-      brand: 'Apple',
-      modelKey: 'apple:iphone-16-pro',
-      userScore5: 0,
-      expertScore10: null,
-      authenticReviews: 0,
-      minPriceVnd: 0,
-      offerCount: 0,
-      url: 'https://rate.vn/smartphones/iphone-16-pro',
-      locale: 'cs',
-      t: tDetailCs,
-    });
-    assert.ok(
-      csFallbackShareMd.includes(csMessages.productDetail.shareAuditMdNoReviews)
-    );
-    assert.ok(
-      csFallbackShareMd.includes(csMessages.productDetail.shareAuditMdNoExpert)
-    );
-    assert.ok(
-      csFallbackShareMd.includes(csMessages.productDetail.shareAuditUpdating)
     );
   }
 }
