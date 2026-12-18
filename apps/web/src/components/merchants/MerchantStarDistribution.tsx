@@ -74,10 +74,16 @@ export default function MerchantStarDistribution({
             <div
               role="progressbar"
               aria-label={rowAria}
+              aria-valuemin={0}
+              aria-valuemax={100}
               aria-valuenow={bucket.pct}
             >
               {bucket.pct > 0 && (
-                <div data-t={tone} style={{ width: `${bucket.pct}%` }} />
+                <div
+                  data-t={tone}
+                  className="transition-[width] duration-200 motion-reduce:transition-none"
+                  style={{ width: `${bucket.pct}%` }}
+                />
               )}
             </div>
             <span aria-hidden="true">

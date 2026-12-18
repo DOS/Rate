@@ -7,6 +7,7 @@ import {
   useRef,
   useState,
   type FormEvent,
+  type KeyboardEvent,
 } from 'react';
 import { useLocale, useTranslations } from 'next-intl';
 import { IntentLink } from '@/components/elementary/IntentLink';
@@ -430,6 +431,32 @@ export default function ReviewerProfileClient({
   const claimAbortControllerRef = useRef<AbortController | null>(null);
   const claimRequestSeqRef = useRef(0);
   const isMountedRef = useRef(true);
+  const claimEmailTabRef = useRef<HTMLButtonElement | null>(null);
+  const claimDnsTabRef = useRef<HTMLButtonElement | null>(null);
+
+  const handleClaimTabKeyDown = (event: KeyboardEvent<HTMLButtonElement>) => {
+    if (
+      event.key !== 'ArrowLeft' &&
+      event.key !== 'ArrowRight' &&
+      event.key !== 'Home' &&
+      event.key !== 'End'
+    ) {
+      return;
+    }
+    event.preventDefault();
+    const nextMethod: ExpertClaimMethod =
+      event.key === 'Home'
+        ? 'email_domain'
+        : event.key === 'End'
+          ? 'dns_txt'
+          : claimMethod === 'email_domain'
+            ? 'dns_txt'
+            : 'email_domain';
+    setClaimMethod(nextMethod);
+    const nextRef =
+      nextMethod === 'email_domain' ? claimEmailTabRef : claimDnsTabRef;
+    nextRef.current?.focus();
+  };
 
   const syncUrlState = useCallback(
     (nextState: ReviewerProfileUrlState) => {
@@ -1028,75 +1055,95 @@ export default function ReviewerProfileClient({
                       aria-label={t('claimMethodAria')}
                     >
                       <button
+                        ref={claimEmailTabRef}
+                        id="expert-claim-tab-email"
                         type="button"
                         role="tab"
                         aria-selected={claimMethod === 'email_domain'}
+                        aria-controls="expert-claim-panel"
+                        tabIndex={claimMethod === 'email_domain' ? 0 : -1}
                         className={`${styles.segTab} ${
                           claimMethod === 'email_domain'
                             ? styles.segTabActive
                             : ''
                         }`}
                         onClick={() => setClaimMethod('email_domain')}
+                        onKeyDown={handleClaimTabKeyDown}
                       >
                         {t('claimMethodEmail')}
                       </button>
                       <button
+                        ref={claimDnsTabRef}
+                        id="expert-claim-tab-dns"
                         type="button"
                         role="tab"
                         aria-selected={claimMethod === 'dns_txt'}
+                        aria-controls="expert-claim-panel"
+                        tabIndex={claimMethod === 'dns_txt' ? 0 : -1}
                         className={`${styles.segTab} ${
                           claimMethod === 'dns_txt' ? styles.segTabActive : ''
                         }`}
                         onClick={() => setClaimMethod('dns_txt')}
+                        onKeyDown={handleClaimTabKeyDown}
                       >
                         {t('claimMethodDns')}
                       </button>
                     </div>
 
-                    {claimMethod === 'email_domain' ? (
-                      <div>
-                        <label
-                          htmlFor="expert-claim-email"
-                          className={styles.fieldLabel}
-                        >
-                          {t('claimEmailLabel')}
-                        </label>
-                        <input
-                          id="expert-claim-email"
-                          type="email"
-                          className={styles.input}
-                          value={contactEmail}
-                          onChange={(e) => setContactEmail(e.target.value)}
-                          placeholder={`editor@${domain}`}
-                          autoComplete="email"
-                          required
-                        />
-                      </div>
-                    ) : (
-                      <div>
-                        <label
-                          htmlFor="expert-claim-domain"
-                          className={styles.fieldLabel}
-                        >
-                          {t('claimDomainLabel')}
-                        </label>
-                        <input
-                          id="expert-claim-domain"
-                          type="text"
-                          className={styles.input}
-                          value={domainInput}
-                          onChange={(e) => setDomainInput(e.target.value)}
-                          placeholder={domain}
-                          required
-                        />
-                        <div className={styles.statLbl}>
-                          {t('claimDnsHint')}{' '}
-                          <code className={styles.codeInline}>
-                            rate-expert-verify={profile.slug}
-                          </code>
+                    <div
+                      id="expert-claim-panel"
+                      role="tabpanel"
+                      aria-labelledby={
+                        claimMethod === 'email_domain'
+                          ? 'expert-claim-tab-email'
+                          : 'expert-claim-tab-dns'
+                      }
+                    >
+                      {claimMethod === 'email_domain' ? (
+                        <div>
+                          <label
+                            htmlFor="expert-claim-email"
+                            className={styles.fieldLabel}
+                          >
+                            {t('claimEmailLabel')}
+                          </label>
+                          <input
+                            id="expert-claim-email"
+                            type="email"
+                            className={styles.input}
+                            value={contactEmail}
+                            onChange={(e) => setContactEmail(e.target.value)}
+                            placeholder={`editor@${domain}`}
+                            autoComplete="email"
+                            required
+                          />
                         </div>
-                      </div>
-                    )}
+                      ) : (
+                        <div>
+                          <label
+                            htmlFor="expert-claim-domain"
+                            className={styles.fieldLabel}
+                          >
+                            {t('claimDomainLabel')}
+                          </label>
+                          <input
+                            id="expert-claim-domain"
+                            type="text"
+                            className={styles.input}
+                            value={domainInput}
+                            onChange={(e) => setDomainInput(e.target.value)}
+                            placeholder={domain}
+                            required
+                          />
+                          <div className={styles.statLbl}>
+                            {t('claimDnsHint')}{' '}
+                            <code className={styles.codeInline}>
+                              rate-expert-verify={profile.slug}
+                            </code>
+                          </div>
+                        </div>
+                      )}
+                    </div>
 
                     <button
                       type="submit"

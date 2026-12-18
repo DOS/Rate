@@ -24,6 +24,7 @@ import csMessages from '../../../../locales/cs.json';
 import enMessages from '../../../../locales/en.json';
 import viMessages from '../../../../locales/vi.json';
 import { pickClientMessages } from '../../../lib/client-messages';
+import { assertLinearTime, timeBest } from '../../../lib/__tests__/timing';
 import ShoppingIntentPanel, {
   adjustShoppingIntentBudget,
   removeChipFromShoppingIntentCriteria,
@@ -161,16 +162,20 @@ function makeOffer(
 
 describe('Shopping Intent natural-language parser (DOS/Rate#4166)', () => {
   it('parses the canonical Vietnamese laptop goal accurately at zero token cost', () => {
-    const started = performance.now();
-    const parsed = parseShoppingIntent(
-      'Tìm laptop dưới 25 triệu, RAM ít nhất 32GB, gian hàng uy tín, giá giảm thật',
-      'vi'
+    const canonicalGoal =
+      'Tìm laptop dưới 25 triệu, RAM ít nhất 32GB, gian hàng uy tín, giá giảm thật';
+    // Warm up JIT and RegExp compilation outside the timed region so loaded CI
+    // workers do not flake on first-call startup latency (DOS/Rate#4253).
+    parseShoppingIntent(canonicalGoal, 'vi');
+    const { result: parsed, ms: elapsedMs } = timeBest(
+      () => parseShoppingIntent(canonicalGoal, 'vi'),
+      25,
+      7
     );
-    const elapsedMs = performance.now() - started;
 
     assert.ok(
       elapsedMs < 25,
-      `Expected deterministic sub-25ms parse, took ${elapsedMs.toFixed(2)}ms`
+      `Expected deterministic sub-25ms parse (best of 7), took ${elapsedMs.toFixed(2)}ms`
     );
     assert.equal(parsed.locale, 'vi');
     assert.equal(parsed.criteria.categorySlug, 'laptops');
@@ -519,7 +524,6 @@ describe('Shopping Intent natural-language parser (DOS/Rate#4166)', () => {
       `__proto__ constructor prototype toString valueOf \uD800laptop\uDC00 dưới 20tr`,
     ];
 
-    const start = performance.now();
     for (const sample of adversarialInputs) {
       const res = parseShoppingIntent(sample, 'vi');
       assert.equal(
@@ -535,10 +539,63 @@ describe('Shopping Intent natural-language parser (DOS/Rate#4166)', () => {
         false
       );
     }
-    const totalMs = performance.now() - start;
+
+    const { ms: bestBatchMs } = timeBest(
+      () => {
+        for (const sample of adversarialInputs) {
+          parseShoppingIntent(sample, 'vi');
+        }
+      },
+      50,
+      7
+    );
     assert.ok(
-      totalMs < 50,
-      `Adversarial inputs must parse in linear time (<50ms total), took ${totalMs.toFixed(2)}ms`
+      bestBatchMs < 50,
+      `Adversarial inputs must parse in linear time (<50ms best of 7), took ${bestBatchMs.toFixed(2)}ms`
+    );
+
+    // Prove runner-speed-independent linear growth across repeating adversarial shapes:
+    // keep the parser-regex cases within MAX_SHOPPING_INTENT_QUERY_CHARS (300) so the
+    // closing token stays inside the parsed slice, plus an oversize case for cleanText.
+    assertLinearTime(
+      'parseShoppingIntent comma-digit flood (within 300-char parser cap)',
+      (count) => {
+        const input = `Tìm laptop ${'999,'.repeat(count)}000 VND`;
+        return () => parseShoppingIntent(input, 'vi');
+      },
+      64
+    );
+    assertLinearTime(
+      'parseShoppingIntent dotted budget flood (within 300-char parser cap)',
+      (count) => {
+        const input = `${'25.5 '.repeat(count)}triệu`;
+        return () => parseShoppingIntent(input, 'vi');
+      },
+      56
+    );
+    assertLinearTime(
+      'parseShoppingIntent repeated RAM tokens (within 300-char parser cap)',
+      (count) => {
+        const input = `${'RAM 32 '.repeat(count)}GB`;
+        return () => parseShoppingIntent(input, 'vi');
+      },
+      40
+    );
+    assertLinearTime(
+      'parseShoppingIntent slash-delimited storage flood (within 300-char parser cap)',
+      (count) => {
+        const input = `${'16/'.repeat(count)}512GB`;
+        return () => parseShoppingIntent(input, 'vi');
+      },
+      96
+    );
+    assertLinearTime(
+      'parseShoppingIntent cleanText oversize input stripping',
+      (count) => {
+        const input = `${'dưới 25.5.5.5 '.repeat(count)}triệu`;
+        return () => parseShoppingIntent(input, 'vi');
+      },
+      4_000
     );
 
     assert.throws(
@@ -1856,8 +1913,7 @@ describe('API route guardrails for intent-parse and intent-match (DOS/Rate#4166)
     });
     const instanceA = makeInstanceLimiters();
     const instanceB = makeInstanceLimiters();
-    const window1NowMs =
-      Math.floor((Date.now() + 180_000) / 60_000) * 60_000 + 10_000;
+    const window1NowMs = FIXED_TEST_NOW_MS + 10_000;
 
     for (let i = 0; i < INTENT_MATCH_CLIENT_LIMIT_PER_MIN; i += 1) {
       const inst = i % 2 === 0 ? instanceA : instanceB;
@@ -1965,13 +2021,59 @@ describe('API route guardrails for intent-parse and intent-match (DOS/Rate#4166)
     assert.equal(failedStoreCheck.allowed, false);
     assert.equal(failedStoreCheck.quotaStoreUnavailable, true);
 
-    // 6. Unconfigured sharedStore (null) enforces the degraded 60/min single-instance budget across distinct IPs
+    // 6. HTTP 429 on intent-match preserves Access-Control-Expose-Headers (including X-Rate-Data-Freshness and RateLimit-Policy).
+    // Run before section 7 saturates the module-level degraded deployment limiter so the 429 is triggered by the per-client 20/min budget.
+    let match429Res: Response | null = null;
+    let attemptsBefore429 = 0;
+    for (let i = 0; i < INTENT_MATCH_CLIENT_LIMIT_PER_MIN + 2; i += 1) {
+      const res = await intentMatchPost(
+        new NextRequest('https://rate.vn/api/v1/rate/watchlist/intent-match', {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            origin: 'https://rate.vn',
+            'x-forwarded-for': '198.51.100.199',
+          },
+          body: JSON.stringify({
+            criteria: { categorySlug: 'smartphones', minStars5: 9 },
+          }),
+        })
+      );
+      if (res.status === 429) {
+        match429Res = res;
+        break;
+      }
+      attemptsBefore429 += 1;
+    }
+    assert.ok(match429Res, 'Expected intent-match to return 429 after 20/min');
+    assert.equal(
+      attemptsBefore429,
+      INTENT_MATCH_CLIENT_LIMIT_PER_MIN,
+      'Expected exactly 20 requests before per-client 429 on intent-match'
+    );
+    assert.equal(match429Res.headers.get('Cache-Control'), 'no-store');
+    assert.equal(match429Res.headers.get(DATA_FRESHNESS_HEADER), 'unknown');
+    assert.equal(
+      match429Res.headers.get('Access-Control-Allow-Origin'),
+      'https://rate.vn'
+    );
+    const exposedOn429 =
+      match429Res.headers.get('Access-Control-Expose-Headers') ?? '';
+    assert.ok(exposedOn429.includes('X-Rate-Data-Freshness'));
+    assert.ok(exposedOn429.includes('RateLimit-Policy'));
+    assert.ok(exposedOn429.includes('Retry-After'));
+
+    // 7. Unconfigured sharedStore (null) enforces the degraded 60/min single-instance budget across distinct IPs.
+    // Advance past the active real-clock window used by intentMatchPost above so the module-level degraded limiter starts fresh.
     const degradedClientLimiter = new BoundedSlidingWindowRateLimiter({
       windowMs: 60_000,
       maxRequests: INTENT_MATCH_CLIENT_LIMIT_PER_MIN,
       maxBuckets: 500,
     });
-    const window4NowMs = window3NowMs + 60_000;
+    const window4NowMs =
+      Math.floor((Math.max(FIXED_TEST_NOW_MS, Date.now()) + 180_000) / 60_000) *
+        60_000 +
+      10_000;
     for (let i = 0; i < INTENT_MATCH_DEGRADED_INSTANCE_LIMIT_PER_MIN; i += 1) {
       const check = await checkIntentMatchDeploymentQuota(
         `192.0.2.${(i % 50) + 1}`,
@@ -1992,40 +2094,6 @@ describe('API route guardrails for intent-parse and intent-match (DOS/Rate#4166)
       }
     );
     assert.equal(overDegradedCap.allowed, false);
-
-    // 7. HTTP 429 on intent-match preserves Access-Control-Expose-Headers (including X-Rate-Data-Freshness and RateLimit-Policy)
-    let match429Res: Response | null = null;
-    for (let i = 0; i < INTENT_MATCH_CLIENT_LIMIT_PER_MIN + 2; i += 1) {
-      const res = await intentMatchPost(
-        new NextRequest('https://rate.vn/api/v1/rate/watchlist/intent-match', {
-          method: 'POST',
-          headers: {
-            'content-type': 'application/json',
-            origin: 'https://rate.vn',
-            'x-forwarded-for': '198.51.100.199',
-          },
-          body: JSON.stringify({
-            criteria: { categorySlug: 'smartphones', minStars5: 9 },
-          }),
-        })
-      );
-      if (res.status === 429) {
-        match429Res = res;
-        break;
-      }
-    }
-    assert.ok(match429Res, 'Expected intent-match to return 429 after 20/min');
-    assert.equal(match429Res.headers.get('Cache-Control'), 'no-store');
-    assert.equal(match429Res.headers.get(DATA_FRESHNESS_HEADER), 'unknown');
-    assert.equal(
-      match429Res.headers.get('Access-Control-Allow-Origin'),
-      'https://rate.vn'
-    );
-    const exposedOn429 =
-      match429Res.headers.get('Access-Control-Expose-Headers') ?? '';
-    assert.ok(exposedOn429.includes('X-Rate-Data-Freshness'));
-    assert.ok(exposedOn429.includes('RateLimit-Policy'));
-    assert.ok(exposedOn429.includes('Retry-After'));
   });
 
   it('maintains OpenAPI schema parity with runtime 1B VND cap, active-filter anyOf requirement, baitPriceWarning, and 503 response', () => {

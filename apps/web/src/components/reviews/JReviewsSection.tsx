@@ -2771,6 +2771,7 @@ export default function JReviewsSection({
               type="button"
               variant="primary"
               size="sm"
+              className="min-h-11 sm:min-h-9"
               aria-expanded={showWriteForm}
               aria-controls={showWriteForm ? writeFormId : undefined}
               onClick={() => {
@@ -2801,7 +2802,7 @@ export default function JReviewsSection({
             type="button"
             variant="ghost"
             size="icon"
-            className="h-9 w-9 shrink-0 text-status-good-fg hover:bg-status-good-fg/10"
+            className="h-11 w-11 shrink-0 text-status-good-fg hover:bg-status-good-fg/10 sm:h-9 sm:w-9"
             aria-label={t('closeAlertAria')}
             onClick={() => setSubmitSuccess(null)}
           >
@@ -2827,7 +2828,7 @@ export default function JReviewsSection({
               <IntentLink
                 href={buildReviewSignInHref()}
                 data-testid="review-signin-cta"
-                className="font-semibold text-status-bad-fg underline"
+                className="rounded-[4px] font-semibold text-status-bad-fg underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
               >
                 {t('signInToContinueCta')}
               </IntentLink>
@@ -2837,7 +2838,7 @@ export default function JReviewsSection({
             type="button"
             variant="ghost"
             size="icon"
-            className="h-9 w-9 shrink-0 text-status-bad-fg hover:bg-status-bad-fg/10"
+            className="h-11 w-11 shrink-0 text-status-bad-fg hover:bg-status-bad-fg/10 sm:h-9 sm:w-9"
             aria-label={t('closeAlertAria')}
             onClick={() => setMutationError(null)}
           >
@@ -2897,7 +2898,7 @@ export default function JReviewsSection({
                 <IntentLink
                   href={buildReviewSignInHref()}
                   data-testid="review-signin-cta"
-                  className="ml-auto shrink-0 font-semibold text-status-bad-fg underline"
+                  className="ml-auto shrink-0 rounded-[4px] font-semibold text-status-bad-fg underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
                 >
                   {t('signInToContinueCta')}
                 </IntentLink>
@@ -2919,7 +2920,7 @@ export default function JReviewsSection({
                 value={authorName}
                 onChange={(e) => setAuthorName(e.target.value)}
                 placeholder={t('authorNamePlaceholder')}
-                className="h-9 text-[13px]"
+                className="min-h-11 text-[13px] sm:h-9 sm:min-h-9"
                 maxLength={80}
               />
             </div>
@@ -2936,7 +2937,7 @@ export default function JReviewsSection({
                 value={variation}
                 onChange={(e) => setVariation(e.target.value)}
                 placeholder={t('variationPlaceholder')}
-                className="h-9 text-[13px]"
+                className="min-h-11 text-[13px] sm:h-9 sm:min-h-9"
                 maxLength={100}
               />
             </div>
@@ -2970,7 +2971,7 @@ export default function JReviewsSection({
                             type="button"
                             variant={star <= score ? 'warning' : 'outline'}
                             size="sm"
-                            className="h-7 min-h-[24px] px-[7px] py-[0px]"
+                            className="min-h-11 min-w-9 px-[7px] py-[0px] sm:h-7 sm:min-h-[24px] sm:min-w-0"
                             aria-pressed={star === score}
                             aria-label={`${crit.label}: ${star}/5 ★`}
                             onClick={() =>
@@ -3029,6 +3030,7 @@ export default function JReviewsSection({
               type="submit"
               variant="primary"
               size="sm"
+              className="min-h-11 sm:min-h-9"
               disabled={submittingReview}
             >
               {submittingReview ? t('submittingAiBtn') : t('submitJReviewsBtn')}
@@ -3050,7 +3052,7 @@ export default function JReviewsSection({
               <IntentLink
                 href={buildReviewSignInHref()}
                 data-testid="review-signin-cta"
-                className="font-semibold text-status-info-fg underline"
+                className="rounded-[4px] font-semibold text-status-info-fg underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
               >
                 {t('signInToContinueCta')}
               </IntentLink>
@@ -3060,7 +3062,7 @@ export default function JReviewsSection({
             type="button"
             variant="ghost"
             size="icon"
-            className="h-9 w-9 shrink-0 text-status-info-fg hover:bg-status-info-fg/10"
+            className="h-11 w-11 shrink-0 text-status-info-fg hover:bg-status-info-fg/10 sm:h-9 sm:w-9"
             aria-label={t('closeAlertAria')}
             onClick={() => setAuthNotice(null)}
           >
@@ -3447,7 +3449,7 @@ export default function JReviewsSection({
                                   <IntentLink
                                     href={AUTOMATED_BENCHMARK_METHODOLOGY_PATH}
                                     aria-label={`${t('automatedBenchmarkMethodologyLinkLabel')} - ${citation.sourceName}`}
-                                    className="font-medium text-ink-primary no-underline hover:underline"
+                                    className="rounded-[4px] font-medium text-ink-primary no-underline hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
                                   >
                                     {t(
                                       'automatedBenchmarkMethodologyLinkLabel'
@@ -3460,7 +3462,7 @@ export default function JReviewsSection({
                                     target="_blank"
                                     rel="noopener noreferrer"
                                     aria-label={`${t('expertSourceLinkLabel')} - ${citation.sourceName}`}
-                                    className="font-medium text-ink-primary no-underline hover:underline"
+                                    className="rounded-[4px] font-medium text-ink-primary no-underline hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
                                   >
                                     {t('expertSourceLinkLabel')}
                                     <span aria-hidden="true"> ↗</span>
@@ -3828,7 +3830,7 @@ export default function JReviewsSection({
                   setSearchKeyword('');
                   handleSelectStarFilter('all');
                 }}
-                className="text-ink-danger"
+                className="min-h-11 text-ink-danger sm:min-h-9"
               >
                 {t('clearFilterBtn')}
               </Button>
@@ -3862,7 +3864,7 @@ export default function JReviewsSection({
           className="mb-[12px] flex items-center justify-center gap-[8px] rounded-[14px] border-[1px] border-solid border-border-subtle bg-elevated px-[12px] py-[12px] text-[13px] text-fg-secondary"
         >
           <span
-            className="inline-block h-4 w-4 animate-spin rounded-[50%] border-2 border-current border-r-[transparent]"
+            className="inline-block h-4 w-4 animate-spin rounded-[50%] border-2 border-current border-r-[transparent] motion-reduce:animate-none"
             aria-hidden="true"
           />
           <span>{t('loadingStarReviews')}</span>
@@ -3880,6 +3882,7 @@ export default function JReviewsSection({
             type="button"
             variant="outline"
             size="sm"
+            className="min-h-11 sm:min-h-9"
             onClick={() => void fetchStarSlice(starFilter)}
             data-testid="star-filter-retry-btn"
           >
@@ -4126,6 +4129,7 @@ export default function JReviewsSection({
                           type="button"
                           variant="outline"
                           size="sm"
+                          className="min-h-11 sm:min-h-9"
                           disabled={isDeletingThis}
                           aria-expanded={isEditingThis}
                           onClick={() =>
@@ -4142,6 +4146,7 @@ export default function JReviewsSection({
                           type="button"
                           variant="outline-primary"
                           size="sm"
+                          className="min-h-11 sm:min-h-9"
                           disabled={isDeletingThis}
                           aria-expanded={isConfirmingDelete}
                           onClick={() => {
@@ -4174,6 +4179,7 @@ export default function JReviewsSection({
                           type="button"
                           variant="outline"
                           size="sm"
+                          className="min-h-11 sm:min-h-9"
                           disabled={isDeletingThis}
                           onClick={() => setConfirmDeleteReviewId(null)}
                           data-testid="review-delete-cancel-btn"
@@ -4184,6 +4190,7 @@ export default function JReviewsSection({
                           type="button"
                           variant="primary"
                           size="sm"
+                          className="min-h-11 sm:min-h-9"
                           disabled={isDeletingThis}
                           onClick={() => void handleConfirmDelete(rev.id)}
                           data-testid="review-delete-confirm-btn"
@@ -4244,7 +4251,7 @@ export default function JReviewsSection({
                             <IntentLink
                               href={buildReviewSignInHref()}
                               data-testid="review-signin-cta"
-                              className="ml-auto shrink-0 font-semibold text-status-bad-fg underline"
+                              className="ml-auto shrink-0 rounded-[4px] font-semibold text-status-bad-fg underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
                             >
                               {t('signInToContinueCta')}
                             </IntentLink>
@@ -4265,7 +4272,7 @@ export default function JReviewsSection({
                                 star <= editV1Star ? 'warning' : 'outline'
                               }
                               size="sm"
-                              className="h-7 min-h-[24px] px-[7px] py-[0px]"
+                              className="min-h-11 min-w-9 px-[7px] py-[0px] sm:h-7 sm:min-h-[24px] sm:min-w-0"
                               aria-pressed={star === editV1Star}
                               aria-label={`${star}/5 ★`}
                               onClick={() => setEditV1Star(star)}
@@ -4288,7 +4295,7 @@ export default function JReviewsSection({
                           value={editV1Variation}
                           onChange={(e) => setEditV1Variation(e.target.value)}
                           maxLength={120}
-                          className="h-9 text-[13px]"
+                          className="min-h-11 text-[13px] sm:h-9 sm:min-h-9"
                         />
                       </div>
                       <div className="mb-[8px]">
@@ -4312,6 +4319,7 @@ export default function JReviewsSection({
                           type="button"
                           variant="outline"
                           size="sm"
+                          className="min-h-11 sm:min-h-9"
                           disabled={savingV1Edit}
                           onClick={() => setEditingReviewId(null)}
                           data-testid="review-edit-cancel-btn"
@@ -4322,6 +4330,7 @@ export default function JReviewsSection({
                           type="submit"
                           variant="primary"
                           size="sm"
+                          className="min-h-11 sm:min-h-9"
                           disabled={savingV1Edit}
                           data-testid="review-edit-submit-btn"
                         >
@@ -4682,6 +4691,7 @@ export default function JReviewsSection({
                 type="button"
                 variant="outline"
                 size="sm"
+                className="min-h-11 sm:min-h-9"
                 disabled={loadingMore}
                 aria-busy={loadingMore}
                 onClick={() => void handleLoadMoreReviews()}

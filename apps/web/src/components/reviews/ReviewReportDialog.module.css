@@ -7,7 +7,8 @@
   padding: 1.25rem;
   border-radius: 1rem;
   border: 1px solid var(--rate-border-strong);
-  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.3);
+  box-shadow: 0 20px 50px
+    color-mix(in srgb, var(--rate-fg-primary) 24%, transparent);
 }
 
 .dialogDesc,
@@ -36,7 +37,22 @@
   border-color: var(--rate-border-strong);
 }
 
+.option:active {
+  background-color: var(--rate-bg-elevated);
+}
+
+.option:has(input:focus-visible) {
+  outline: 2px solid var(--rate-focus-ring);
+  outline-offset: 2px;
+}
+
 .option.optionSelected {
   background-color: var(--rate-bg-elevated);
   border-color: var(--rate-fg-primary);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .option {
+    transition: none;
+  }
 }

@@ -1,5 +1,9 @@
 import {
+  MAX_RAM_GB,
   MAX_SHOPPING_INTENT_QUERY_LENGTH,
+  MAX_STORAGE_GB,
+  MIN_RAM_GB,
+  MIN_STORAGE_GB,
   buildCriteriaSignature,
   getSavedShoppingIntents,
   hasActiveShoppingIntentCriteria,
@@ -448,6 +452,36 @@ export function buildWatchlistIntentHandoffHref(input: {
 }
 
 /**
+ * Builds the active sidebar "Open Watchlist" handoff URL, attaching parsed and
+ * inline-edited criteria only when `criteria` is present and the sanitized
+ * active draft query still matches the sanitized `parsedQuery`. When the user
+ * edits the draft away from `parsedQuery` without re-parsing, returns a clean
+ * `/watchlist?intent=<activeQuery>` URL so Watchlist parses the new query
+ * without stale criteria or `edited=1`.
+ */
+export function buildActiveAssistantIntentHandoffHref(input: {
+  readonly activeQuery: unknown;
+  readonly parsedQuery: unknown;
+  readonly criteria?: ShoppingIntentCriteria | null;
+  readonly criteriaEdited?: boolean;
+}): string {
+  const cleanActiveQuery = sanitizeAssistantIntentQuery(input.activeQuery);
+  if (!cleanActiveQuery) return '/watchlist';
+
+  const cleanParsedQuery = sanitizeAssistantIntentQuery(input.parsedQuery);
+  const hasMatchingParsedCriteria =
+    input.criteria != null &&
+    cleanParsedQuery.length > 0 &&
+    cleanActiveQuery === cleanParsedQuery;
+
+  return buildWatchlistIntentHandoffHref({
+    query: cleanActiveQuery,
+    criteria: hasMatchingParsedCriteria ? input.criteria : null,
+    criteriaEdited: hasMatchingParsedCriteria && Boolean(input.criteriaEdited),
+  });
+}
+
+/**
  * Parses and sanitizes `?intent=` and optional criteria parameters on
  * `/watchlist`. When `edited=1` is present, reconstructs and validates the
  * full edited criteria through `sanitizeShoppingIntentCriteriaClient`.
@@ -482,11 +516,15 @@ export function parseWatchlistIntentHandoffParams(
         1_000,
         MAX_VALID_VND_PRICE
       ),
-      minRamGb: parseStrictPositiveIntParam(params.get('ram'), 1, 512),
+      minRamGb: parseStrictPositiveIntParam(
+        params.get('ram'),
+        MIN_RAM_GB,
+        MAX_RAM_GB
+      ),
       minStorageGb: parseStrictPositiveIntParam(
         params.get('storage'),
-        16,
-        32_768
+        MIN_STORAGE_GB,
+        MAX_STORAGE_GB
       ),
       brands: parseCommaListParam(params.get('brands')),
       trustedMerchantsOnly:

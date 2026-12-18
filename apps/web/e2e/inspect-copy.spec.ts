@@ -67,9 +67,17 @@ for (const [prefix, lang] of [
       `${prefix}/inspect?q=${encodeURIComponent('iPhone 16 Pro Max')}`
     );
     await expect(page.locator('html')).toHaveAttribute('lang', lang);
-    await expect(page.locator('.rate-stars').first()).toBeVisible();
-    await page.locator('.rate-export-menu summary').click();
-    await page.getByTestId('inspect-copy-md-btn').click();
+    // Scope to the main inspect workspace and wait until React 19 streaming
+    // hydration commits so the temporary hidden SSR streaming container
+    // (DIV#S:1[hidden] under <body>) has been swapped in and removed before
+    // clicking strict-mode locators (DOS/Rate#4253).
+    const workspace = page.locator(
+      '#main-content [data-lazy-section="deep-inspect-workspace"]'
+    );
+    await expect(workspace).toHaveAttribute('data-inspect-hydrated', 'true');
+    await expect(workspace.locator('.rate-stars').first()).toBeVisible();
+    await workspace.locator('details.rate-export-menu > summary').click();
+    await workspace.getByTestId('inspect-copy-md-btn').click();
     const labels = inspectLabels(lang);
     await expect
       .poll(() => page.evaluate(() => navigator.clipboard.readText()))
@@ -165,9 +173,13 @@ test('inspect ExportMenu uses shadcn button styling and PriceWatchButton popover
       await page.goto(`/inspect?q=${encodeURIComponent('iPhone 16 Pro Max')}`)
     )?.status()
   ).toBe(200);
-  await expect(page.locator('.rate-stars').first()).toBeVisible();
+  const workspace = page.locator(
+    '#main-content [data-lazy-section="deep-inspect-workspace"]'
+  );
+  await expect(workspace).toHaveAttribute('data-inspect-hydrated', 'true');
+  await expect(workspace.locator('.rate-stars').first()).toBeVisible();
 
-  const summary = page.locator(
+  const summary = workspace.locator(
     'details.rate-export-menu summary[data-slot="button"]'
   );
   await expect(summary).toBeVisible();
@@ -177,13 +189,15 @@ test('inspect ExportMenu uses shadcn button styling and PriceWatchButton popover
   expect(summaryRadius).toBe('8px');
 
   // Open PriceWatchButton popover on 320px and verify buttons + viewport bounds fit.
-  const watchTrigger = page
+  const watchTrigger = workspace
     .locator('[data-slot="button"][aria-controls$="-editor"]')
     .first();
   await expect(watchTrigger).toBeVisible();
   await watchTrigger.scrollIntoViewIfNeeded();
   await watchTrigger.click();
-  const popover = page.locator('[id$="-editor"][data-slot="card"]').first();
+  const popover = workspace
+    .locator('[id$="-editor"][data-slot="card"]')
+    .first();
   await expect(popover).toBeVisible();
   const popoverMetrics = await popover.evaluate((el) => {
     const rect = el.getBoundingClientRect();
