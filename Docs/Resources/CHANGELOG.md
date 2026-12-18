@@ -3,7 +3,7 @@
 > **Last updated:** 2026-12-18  
 > **Lộ trình kiến trúc & các hạng mục tiếp theo (Phase 6 & 7):** Xem [`Docs/Resources/ROADMAP.md`](./ROADMAP.md)  
 > **GitHub Project Board (Multi-Agent Queue):** [https://github.com/orgs/DOS/projects/9](https://github.com/orgs/DOS/projects/9)  
-> **Status:** Complete historical implementation log for Phases 1 to 5 (`4.1 -> 4.78` & `5.1 -> 5.20`), Phase 6 & 7 entries `6.1 -> 6.20` (up to `2026-11-12`), and December 2026 Phase 7 milestones `7.1 -> 7.11` (Waves 58B-58L, promoted to `main` `3cab152c`). CHANGELOG numbers are their own and do not match ROADMAP item numbers.
+> **Status:** Complete historical implementation log for Phases 1 to 5 (`4.1 -> 4.78` & `5.1 -> 5.20`), Phase 6 & 7 entries `6.1 -> 6.20` (up to `2026-11-12`), and December 2026 Phase 7 milestones `7.1 -> 7.12` (Waves 58B-58M, promoted to `main` `0f261db4`). CHANGELOG numbers are their own and do not match ROADMAP item numbers.
 
 ---
 
@@ -378,9 +378,9 @@ Hệ thống **Rate Platform (`rate.vn`)** vận hành trên kiến trúc **4 T�
   - DOS-Me drift migrations mirrored (#1169, #1612).
   - Next.js 16.3.8 -> 16.4.1 (#728); **merged to dev, awaiting promotion:** Next.js 16.4.5 (#1338), `@swc/core` 1.16.20 with the matching win32 pin (#1337, #1629), the `pnpm-lock.yaml` repair after Dependabot merges (#1622), and two minor tooling bumps (#1335, #1336).
 
-### Phase 7 Milestones: December 2026 (Waves 58B-58L, Promoted to `main` `3cab152c`)
+### Phase 7 Milestones: December 2026 (Waves 58B-58M, Promoted to `main` `0f261db4`)
 
-> Promoted to Production (`main` `3cab152c`, `2026-12-18`) across promotion PRs `#4222`, `#4229`, `#4232`, `#4239`, `#4244`, `#4251`, `#4258`, `#4266`, `#4270`, `#4279`, `#4288`, `#4296`, `#4304`, and `#4306`. For earlier Phase 7 milestones between `2026-11-12` and Wave 58A (38 canonical categories, 22 Vietnamese retail platforms, Ask Rate AI DOS Claw, Shopping Intent Watch Phases 1-2, dedicated `api.rate.vn` / `mcp.rate.vn`, Modern Web Wave A, and sub-5-minute warm PR CI), see [`Docs/Resources/ROADMAP.md`](./ROADMAP.md).
+> Promoted to Production (`main` `0f261db4`, `2026-12-18`) across promotion PRs `#4222`, `#4229`, `#4232`, `#4239`, `#4244`, `#4251`, `#4258`, `#4266`, `#4270`, `#4279`, `#4288`, `#4296`, `#4304`, `#4306`, and `#4318`. For earlier Phase 7 milestones between `2026-11-12` and Wave 58A (38 canonical categories, 22 Vietnamese retail platforms, Ask Rate AI DOS Claw, Shopping Intent Watch Phases 1-2, dedicated `api.rate.vn` / `mcp.rate.vn`, Modern Web Wave A, and sub-5-minute warm PR CI), see [`Docs/Resources/ROADMAP.md`](./ROADMAP.md).
 
 - [x] **7.1. Wave 58B - 100% Sourced Electronics Seeds, Modern Web Wave B, MCP 18 Tools & 25-SKU Re-Probe (Promoted via PR #4222, `38204f65`):**
   - **100% Sourced Electronics Catalog (PR #4214, Refs #2646; PR #4218; PR #4224, Refs #4223):** Converted the last unsourced electronics hand seed (`xiaomi:17-pro-max:512gb`) into a brand-sourced Wave 6d seed (`mi.com`, bringing `seed_not_sourced` electronics to `0`), added Wave 8 pilot 25/25 exact-variant and PROLED XDR seeds plus an Asus monitor MPN guard, and eliminated a polynomial ReDoS pattern in the Redmi Pad 2 RAM/ROM regex.
@@ -440,3 +440,12 @@ Hệ thống **Rate Platform (`rate.vn`)** vận hành trên kiến trúc **4 T�
   - **Wave 58L Batch 1 Promotion (PR #4304):** Promoted `dev` `c0fd9028` -> `main` `39939f16` (`#4299`, `#4297`, `#4302`) to Production on `https://rate.vn`.
   - **Czech (`cs`) Locale Removal & `vi` + `en` Standardization (PR #4305, Refs #4298, `3d7202e3`, `-16,258` lines):** Removed the Czech (`cs`) locale across `apps/web`, `apps/extension`, `apps/importer`, `packages/shared-data`, `scripts`, and `AGENTS.md` per Owner decision, standardizing Rate strictly on `vi` (default) and `en` only while preserving safe `/cs/...` `308` redirects and `NEXT_LOCALE=cs` -> `vi` fallback.
   - **Wave 58L Batch 2 Promotion & Live Verification (PR #4306):** Promoted `dev` `3d7202e3` -> `main` `3cab152c` and verified live on `https://rate.vn` (`main` CI `50293806782` green in `5m30s`, `CodeQL` `50293806810` green in `3m49s`, and `Production perf budget` `50294246653` passing 4/4 in `14.5s`).
+- [x] **7.12. Wave 58M - Shopping Intent Phase 7, Compare Tray -> `/compare` Craft Polish, Wave 58L P2 Cleanup & Opacity-Wait E2E Stabilization (Promoted via PR #4318, `0f261db4`, `2026-12-18`):**
+  - **Wave 58L Documentation Sync (PR #4311, Refs #4310, `258b7606`):** Synced `Docs/Resources/ROADMAP.md` and `Docs/Resources/CHANGELOG.md` with Wave 58L Production milestones (`main` `3cab152c`) and standardized `vi` + `en` only locale coverage.
+  - **Wave 58L Opus P2 Cleanup (PR #4312, Refs #4309, `5588c3e1`):** Resolved Wave 58L Opus P2 follow-ups in the merchant API (`apps/web/src/lib/rate-api.ts`), overflow retry guard (`MerchantListingsOverflow.tsx`), and star-rating guard tests (`rating-stars-guard.test.ts`).
+  - **Shopping Intent Watch Phase 7 on `/watchlist` (PR #4313, Refs #4307, `ce73190a`):** Added `isNew` and `priceDropVnd` delta badges (`shopping-intent-deltas.ts`) and visibility-aware 30m staleness refresh on `/watchlist`.
+  - **Compare Tray -> `/compare` Craft Polish (PR #4314, Refs #4308, `26c3691c`):** Polished the Compare Tray to `/compare` flow across Desktop and Mobile (`CompareTrayBarContent`, `CompareWorkspace`, `CompareStickyHeader`, `CompareHubSsrFacade`) with unit and Playwright craft/contrast coverage.
+  - **Playwright Opacity-Fade Contrast Race Stabilization (PR #4316, Refs #4315, `08a6a197`):** Stabilized the Playwright opacity-fade contrast measurement race in `apps/web/e2e/light-mobile-craft.spec.ts` by waiting for sticky header opacity (ignoring scroll-driven animations) before contrast assertions.
+  - **Production Promotion & Live Verification (PR #4318):** Promoted `dev` `08a6a197` -> `main` `0f261db4` and verified live on `https://rate.vn` (`main` CI `50312747192` green in `5m08s`, `CodeQL` `50312747153` green in `4m00s`, and `Production perf budget` `50313200349` passing 4/4 with `product css` `33.3 KB / 36.0 KB`).
+
+> **Merged to `dev` (`9015f893`, awaiting next promotion):** `#4317` / `PR #4319` added the dark-theme HTML architecture proposal (`Docs/Proposals/2026-12-18-xac-thuc-nguon-goc-qr-barcode-inspect.html`) for `/inspect` covering 3-tier Rate IDs, Vietnam Decree 43/2017 & 111/2021 packaging compliance, and DOS Chain Mainnet 7979 EAS & DOS.Me OrgVerify integration.
