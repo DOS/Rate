@@ -5,6 +5,11 @@ import { useTranslations } from 'next-intl';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { InspectIcon } from '@/components/inspect/InspectIcon';
+import {
+  ORIGIN_IMAGE_ACCEPT_ATTR,
+  decodeOriginImageFile,
+  type OriginImageDecodeError,
+} from '@/lib/origin-image-decode';
 
 interface DetectedBarcodeLike {
   readonly rawValue?: string;
@@ -49,6 +54,23 @@ function getBarcodeDetectorCtor(): BarcodeDetectorConstructor | null {
     : null;
 }
 
+function imageDecodeErrorKey(reason: OriginImageDecodeError): string {
+  switch (reason) {
+    case 'unsupported_browser':
+      return 'originImageErrorUnsupported';
+    case 'invalid_type':
+      return 'originImageErrorInvalidType';
+    case 'file_too_large':
+      return 'originImageErrorTooLarge';
+    case 'empty_file':
+      return 'originImageErrorEmpty';
+    case 'no_code_found':
+      return 'originImageErrorNoCode';
+    default:
+      return 'originImageErrorDecodeFailed';
+  }
+}
+
 export default function CameraBarcodeScannerModal({
   open,
   onClose,
@@ -56,14 +78,21 @@ export default function CameraBarcodeScannerModal({
 }: CameraBarcodeScannerModalProps) {
   const t = useTranslations('inspect');
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const activeRunIdRef = useRef(0);
+  const imageDecodeSeqRef = useRef(0);
   const [status, setStatus] = useState<ScannerStatus>('starting');
   const [retryCount, setRetryCount] = useState(0);
+  const [imageDecoding, setImageDecoding] = useState(false);
+  const [imageError, setImageError] = useState<OriginImageDecodeError | null>(
+    null
+  );
 
   const stopCamera = useCallback(() => {
     activeRunIdRef.current += 1;
+    imageDecodeSeqRef.current += 1;
     if (timerRef.current !== null) {
       clearTimeout(timerRef.current);
       timerRef.current = null;
@@ -90,9 +119,33 @@ export default function CameraBarcodeScannerModal({
     }
   }, []);
 
+  const handleImageFileChange = async (
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    const seq = ++imageDecodeSeqRef.current;
+    setImageDecoding(true);
+    setImageError(null);
+    const decoded = await decodeOriginImageFile(file);
+    if (imageDecodeSeqRef.current !== seq) return;
+    setImageDecoding(false);
+
+    if (decoded.ok) {
+      stopCamera();
+      onDetected(decoded.rawValue);
+      return;
+    }
+    setImageError(decoded.reason);
+  };
+
   useEffect(() => {
     if (!open) {
       stopCamera();
+      setImageDecoding(false);
+      setImageError(null);
       return;
     }
 
@@ -297,6 +350,48 @@ export default function CameraBarcodeScannerModal({
           </div>
         </div>
       )}
+
+      {/* Client-side image upload fallback inside scanner modal */}
+      <div className="mt-[12px] flex flex-col gap-[8px] border-t-[1px] border-solid border-border-subtle pt-[12px]">
+        <div className="flex flex-wrap items-center gap-[8px]">
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept={ORIGIN_IMAGE_ACCEPT_ATTR}
+            className="sr-only"
+            data-testid="origin-camera-image-input"
+            aria-label={t('originImageUploadBtn')}
+            onChange={(e) => {
+              void handleImageFileChange(e);
+            }}
+          />
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={imageDecoding}
+            className="min-h-[44px] sm:min-h-9"
+            data-testid="origin-camera-upload-btn"
+            onClick={() => fileInputRef.current?.click()}
+          >
+            <InspectIcon name="search" aria-hidden="true" />
+            <span>
+              {imageDecoding
+                ? t('originImageDecoding')
+                : t('originImageCameraFallbackBtn')}
+            </span>
+          </Button>
+        </div>
+        {imageError && (
+          <div
+            role="alert"
+            className="rounded-[8px] border-[1px] border-solid border-status-warn-fg/30 bg-status-warn-bg p-[10px] text-[13px] leading-[1.45] text-status-warn-fg"
+            data-testid="origin-camera-image-error"
+          >
+            {t(imageDecodeErrorKey(imageError))}
+          </div>
+        )}
+      </div>
     </Card>
   );
 }
