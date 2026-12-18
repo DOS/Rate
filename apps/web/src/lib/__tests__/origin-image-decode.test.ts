@@ -230,7 +230,7 @@ describe('origin-image-decode: client-side barcode/QR image upload decoder', () 
       }),
     });
 
-    assert.deepEqual(res, { ok: false, reason: 'decode_failed' });
+    assert.deepEqual(res, { ok: false, reason: 'file_too_large' });
     assert.equal(closed, true);
     assert.equal(detectCalled, false);
   });
@@ -309,7 +309,7 @@ describe('origin-image-decode: client-side barcode/QR image upload decoder', () 
       }
     );
 
-    assert.deepEqual(res, { ok: false, reason: 'decode_failed' });
+    assert.deepEqual(res, { ok: false, reason: 'file_too_large' });
     assert.equal(bitmapCalled, false);
     assert.equal(
       getOriginImageDecodeErrorKey('unsupported_browser'),

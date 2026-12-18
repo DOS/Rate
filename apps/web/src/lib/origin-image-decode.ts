@@ -18,7 +18,7 @@ import { sanitizeOriginInput } from './origin-code-verify';
 export const ORIGIN_IMAGE_MAX_BYTES = 10 * 1024 * 1024; // 10 MB
 export const ORIGIN_IMAGE_MAX_PIXELS = 25_000_000; // 25 megapixels
 export const ORIGIN_IMAGE_DECODE_TIMEOUT_MS = 10_000; // 10 seconds
-const IMAGE_HEADER_PEEK_BYTES = 65_536;
+const IMAGE_HEADER_PEEK_BYTES = 262_144;
 
 export const ORIGIN_IMAGE_ACCEPTED_MIME_TYPES = [
   'image/png',
@@ -395,7 +395,7 @@ export async function decodeOriginImageFile(
         );
         const dims = parseImageHeaderDimensions(headerBytes);
         if (dims && dims.width * dims.height > ORIGIN_IMAGE_MAX_PIXELS) {
-          return { ok: false, reason: 'decode_failed' };
+          return { ok: false, reason: 'file_too_large' };
         }
       }
     }
@@ -419,7 +419,7 @@ export async function decodeOriginImageFile(
     bitmap = await withTimeout(bitmapPromise, timeoutMs);
     if (exceedsPixelBudget(bitmap)) {
       timedOutOrAborted = true;
-      return { ok: false, reason: 'decode_failed' };
+      return { ok: false, reason: 'file_too_large' };
     }
     const detector = new detectorCtor({ formats });
     const hits = await withTimeout(

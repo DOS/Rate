@@ -155,25 +155,72 @@ function isValidGtinLength(digits: string): boolean {
   );
 }
 
+const YEAR_SEGMENT_RE = /^(?:19|20)[0-9]{2}$/;
+const PUBLIC_GS1_PATH_AIS = new Set(['01', '10', '11', '17']);
+
+function isLikelyGs1AnchorValue(
+  rawVal: string,
+  keyIsExplicitGtin: boolean,
+  hasAdjacentGs1Ai: boolean
+): boolean {
+  if (!rawVal) return false;
+  if (isValidGtinLength(rawVal)) return true;
+  if (keyIsExplicitGtin) return true;
+  // Keep malformed non-numeric GTIN values (e.g. `/01/badgtin/21/SN998877`)
+  // when accompanied by another GS1 AI, while rejecting short numeric date/day
+  // segments such as `/2026/01/21/article-slug`.
+  return hasAdjacentGs1Ai && !PURE_DIGITS_RE.test(rawVal) && rawVal.length >= 4;
+}
+
 /**
  * Returns `true` when the URL contains a GS1 primary identification key
  * (`01`/`gtin`) in path or query, distinguishing GS1 Digital Link URLs (even
  * with malformed GTINs) from ordinary news/blog/e-commerce URLs such as
- * `/2026/12/21/article-slug`.
+ * `/2026/01/21/article-slug` or `/2026/12/21/article-slug`.
  */
 function hasGs1AnchorInUrl(parsed: URL): boolean {
   const segments = parsed.pathname.split('/').filter((s) => s.length > 0);
   for (let i = 0; i + 1 < segments.length; i += 1) {
-    const ai = normalizeAiKey(segments[i]!);
+    const rawKey = segments[i]!;
+    const ai = normalizeAiKey(rawKey);
+    if (ai !== '01') continue;
+    const decodedKey = sanitizeOriginInput(safeDecodeIterative(rawKey))
+      .trim()
+      .toLowerCase();
+    const keyIsExplicitGtin = decodedKey === 'gtin';
+    const prevSeg =
+      i > 0 ? sanitizeOriginInput(safeDecodeIterative(segments[i - 1]!)) : '';
+    if (!keyIsExplicitGtin && YEAR_SEGMENT_RE.test(prevSeg)) {
+      continue;
+    }
     const nextVal = sanitizeOriginInput(safeDecodeIterative(segments[i + 1]!));
-    if (ai === '01' && nextVal) {
+    const afterNextAi =
+      i + 2 < segments.length ? normalizeAiKey(segments[i + 2]!) : null;
+    const hasAdjacentGs1Ai =
+      afterNextAi !== null &&
+      (afterNextAi === '21' || PUBLIC_GS1_PATH_AIS.has(afterNextAi));
+    if (isLikelyGs1AnchorValue(nextVal, keyIsExplicitGtin, hasAdjacentGs1Ai)) {
       return true;
+    }
+  }
+  let hasOtherGs1QueryAi = false;
+  for (const [key] of parsed.searchParams.entries()) {
+    const ai = normalizeAiKey(key);
+    if (ai && ai !== '01') {
+      hasOtherGs1QueryAi = true;
+      break;
     }
   }
   for (const [key, rawVal] of parsed.searchParams.entries()) {
     const ai = normalizeAiKey(key);
+    if (ai !== '01') continue;
+    const decodedKey = sanitizeOriginInput(safeDecodeIterative(key))
+      .trim()
+      .toLowerCase();
     const val = sanitizeOriginInput(safeDecodeIterative(rawVal));
-    if (ai === '01' && val) {
+    if (
+      isLikelyGs1AnchorValue(val, decodedKey === 'gtin', hasOtherGs1QueryAi)
+    ) {
       return true;
     }
   }
@@ -234,7 +281,10 @@ function parseGtinValue(rawDigits: string): Gs1DigitalLinkGtin | null {
     format = 'ean8';
     normalizedCode = gtin14.slice(6);
     gs1Prefix = lookupGs1Prefix(normalizedCode);
-  } else if (rawDigits.length === 12) {
+  } else if (
+    rawDigits.length === 12 ||
+    (rawDigits.length === 14 && gtin14.startsWith('00'))
+  ) {
     format = 'upca';
     normalizedCode = gtin14.slice(2);
     gs1Prefix = lookupGs1Prefix(normalizedCode);
@@ -573,6 +623,21 @@ export function sanitizeOriginQrUrl(rawInput: string): SanitizedOriginQrUrl {
         maskedSegments.push(rawSeg);
       }
       continue;
+    }
+
+    if (
+      isGs1Anchored &&
+      ai !== null &&
+      PUBLIC_GS1_PATH_AIS.has(ai) &&
+      i + 1 < segmentsToProcess.length
+    ) {
+      const valSeg = segmentsToProcess[i + 1]!;
+      if (!isExplicitlyLabeledImei(valSeg)) {
+        maskedSegments.push(rawSeg, valSeg);
+        strippedSegments.push(rawSeg, valSeg);
+        i += 1;
+        continue;
+      }
     }
 
     if (

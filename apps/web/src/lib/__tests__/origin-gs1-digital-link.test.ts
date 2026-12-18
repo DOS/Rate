@@ -226,6 +226,15 @@ describe('origin-gs1-digital-link: GS1 Digital Link URI parser', () => {
     assert.equal(ean13Zeros.gtin.normalizedCode, '0000089345671');
     assert.equal(ean13Zeros.gtin.gs1Prefix?.prefix, '000');
     assert.equal(ean13Zeros.gtin.gs1Prefix?.countryCode, 'US/CA');
+
+    const gtin14Upca = parseGs1DigitalLink(
+      'https://example.com/01/00036000291452',
+      FIXED_NOW
+    );
+    assert.ok(gtin14Upca);
+    assert.equal(gtin14Upca.gtin.format, 'upca');
+    assert.equal(gtin14Upca.gtin.normalizedCode, '036000291452');
+    assert.equal(gtin14Upca.gtin.validChecksum, true);
   });
 
   test('masks and strips AI 21 serials and sensitive tokens across adversarial URL shapes', () => {
@@ -303,10 +312,22 @@ describe('origin-gs1-digital-link: GS1 Digital Link URI parser', () => {
       trailing21.safeHandoffUrl,
       'https://example.com/01/08934588012112'
     );
+
+    // Public AI 10 lot values that happen to be 15 digits must NOT be corrupted as bare IMEIs.
+    const numericLot = sanitizeOriginQrUrl(
+      'https://example.com/01/08934588012112/10/490154203237518'
+    );
+    assert.equal(numericLot.hasSerial, false);
+    assert.equal(
+      numericLot.safeHandoffUrl,
+      'https://example.com/01/08934588012112/10/490154203237518'
+    );
   });
 
   test('preserves ordinary non-GS1 URLs verbatim for DOSafe handoff when no explicit serial/IMEI or credentials exist', () => {
     const ordinaryUrls = [
+      'https://news.example/2026/01/21/article-slug',
+      'https://news.example/2026/01/21/article-slug/',
       'https://news.example/2026/12/21/article-slug',
       'https://news.example/2026/12/21/article-slug/',
       'https://social.example/permalink.php?story_fbid=123456789012345&id=987654321&sig=abc123',
