@@ -359,11 +359,11 @@ export default async function ComparePhonesPage({
         populatedCategorySlugs={populatedCategorySlugs}
       >
         {compareHubStructuredData && <JsonLd data={compareHubStructuredData} />}
-        <div className="min-h-screen bg-canvas py-[24px] md:py-[48px]">
-          <div className="mx-auto w-full max-w-[1320px] px-[12px] sm:px-[16px]">
+        <div className="min-h-screen min-w-0 max-w-full overflow-x-clip bg-canvas py-[24px] md:py-[48px]">
+          <div className="mx-auto w-full min-w-0 max-w-[1320px] px-[12px] sm:px-[16px]">
             {/* Header & Breadcrumb */}
             <div className="mb-[24px] flex flex-wrap items-end justify-between gap-[16px]">
-              <div>
+              <div className="min-w-0 max-w-full">
                 <nav
                   aria-label={t('breadcrumbAriaLabel')}
                   data-testid="breadcrumb"

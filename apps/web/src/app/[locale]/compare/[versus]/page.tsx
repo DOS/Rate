@@ -962,8 +962,8 @@ export default async function VersusComparePage({ params }: VersusPageProps) {
           </div>
         </section>
 
-        <section className="bg-elevated py-[48px]!">
-          <div className="mx-auto w-full max-w-[1320px] px-[12px] sm:px-[16px]">
+        <section className="min-w-0 max-w-full overflow-x-clip bg-elevated py-[48px]!">
+          <div className="mx-auto w-full min-w-0 max-w-[1320px] px-[12px] sm:px-[16px]">
             <LazyCompareWorkspace
               initialProducts={[itemProdA, itemProdB]}
               catalogCandidates={candidateRows}

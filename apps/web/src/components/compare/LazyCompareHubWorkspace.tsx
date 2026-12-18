@@ -1764,6 +1764,7 @@ export function LazyCompareHubWorkspace({
       ref={containerRef}
       data-lazy-section="compare-hub"
       data-compare-hub-hydrated={hasCommitted ? 'true' : 'false'}
+      className="min-w-0 max-w-full"
     >
       {shouldMount ? (
         <CompareHubErrorBoundary fallback={resolvedFallback}>
