@@ -8,6 +8,7 @@ import {
   classifyQrPayload,
   computeGs1CheckDigit,
   computeLuhnCheckDigit,
+  isLocalOrPrivateHost,
   isOriginCodeCandidate,
   isSensitiveSerialOrImei,
   lookupGs1Prefix,
@@ -186,6 +187,98 @@ describe('origin-code-verify: QR payload classification & XSS/phishing guards', 
     if (localUrl.kind === 'qr_url') {
       assert.equal(localUrl.isIpHost, true);
       assert.equal(localUrl.safeToInspect, false);
+    }
+  });
+
+  test('blocks IPv4-mapped IPv6, IPv6 ULA/link-local, CGNAT, and *.internal hosts without false positives', () => {
+    const blockedUrls = [
+      'http://[::ffff:127.0.0.1]/admin',
+      'http://[::ffff:10.0.0.1]/internal',
+      'http://[::ffff:192.168.1.50]/router',
+      'http://[::ffff:172.16.0.1]/svc',
+      'http://[::ffff:172.31.255.254]/svc',
+      'http://[::ffff:169.254.169.254]/latest/meta-data/',
+      'http://[::ffff:100.64.0.1]/cgnat',
+      'http://[::ffff:0.0.0.0]/zero',
+      'http://[0:0:0:0:0:ffff:127.0.0.1]/expanded',
+      'http://[::127.0.0.1]/ipv4-compat-loopback',
+      'http://[::10.0.0.1]/ipv4-compat-private',
+      'http://[64:ff9b::127.0.0.1]/nat64-loopback',
+      'http://[64:ff9b::10.0.0.1]/nat64-private',
+      'http://[::]/unspecified',
+      'http://[::1]:3000/local',
+      'http://[fc00::1]/ula-fc',
+      'http://[fd12:3456:789a::1]/ula-fd',
+      'http://[fdff:ffff::1]/ula-max',
+      'http://[fe80::1]/link-local-min',
+      'http://[febf:ffff::1]/link-local-max',
+      'http://[ff02::1]/multicast-v6',
+      'http://100.64.0.0/cgnat-min',
+      'http://100.100.100.200/cgnat-mid',
+      'http://100.127.255.255/cgnat-max',
+      'http://198.18.0.1/benchmark-min',
+      'http://198.19.255.254/benchmark-max',
+      'http://224.0.0.1/multicast-v4',
+      'http://240.0.0.1/reserved-v4',
+      'http://255.255.255.255/broadcast',
+      'http://metadata.google.internal/computeMetadata/v1/',
+      'https://api.internal/health',
+      'https://service.internal./health',
+    ];
+    for (const rawUrl of blockedUrls) {
+      const classified = classifyQrPayload(rawUrl);
+      assert.equal(classified.kind, 'qr_url', `expected qr_url for ${rawUrl}`);
+      if (classified.kind === 'qr_url') {
+        assert.equal(
+          classified.safeToInspect,
+          false,
+          `expected safeToInspect=false for ${rawUrl} (hostname=${classified.hostname})`
+        );
+      }
+    }
+
+    // Direct isLocalOrPrivateHost checks for dotted, hex, unbracketed, zone-id, and malformed inputs
+    assert.equal(isLocalOrPrivateHost('[::ffff:127.0.0.1]'), true);
+    assert.equal(isLocalOrPrivateHost('::ffff:10.1.2.3'), true);
+    assert.equal(isLocalOrPrivateHost('[::ffff:c0a8:101]'), true);
+    assert.equal(isLocalOrPrivateHost('[fe80::1%eth0]'), true);
+    assert.equal(isLocalOrPrivateHost('internal'), true);
+    assert.equal(isLocalOrPrivateHost('app.internal.'), true);
+    assert.equal(isLocalOrPrivateHost(''), false);
+    assert.equal(isLocalOrPrivateHost('[]'), false);
+    assert.equal(isLocalOrPrivateHost(':::'), false);
+    assert.equal(isLocalOrPrivateHost('::1::2'), false);
+    assert.equal(isLocalOrPrivateHost('[1:2:3:4:5:6:7::8]'), false);
+    assert.equal(isLocalOrPrivateHost('[::ffff:999.0.0.1]'), false);
+
+    const allowedUrls = [
+      'https://shopee.vn/item-i.1.2',
+      'https://internal.example.com/status',
+      'https://myinternal.vn/check',
+      'https://100.63.255.255/public-below-cgnat',
+      'https://100.128.0.0/public-above-cgnat',
+      'https://172.15.255.255/public-below-172',
+      'https://172.32.0.1/public-above-172',
+      'https://198.20.0.1/public-above-benchmark',
+      'http://[::ffff:8.8.8.8]/public-mapped',
+      'http://[::ffff:172.32.0.1]/public-mapped-172',
+      'http://[::ffff:100.63.255.255]/public-mapped-cgnat',
+      'http://[64:ff9b::8.8.8.8]/public-nat64',
+      'http://[fbff::1]/public-below-ula',
+      'http://[fe00::1]/public-between-ula-and-ll',
+      'http://[fec0::1]/public-above-ll',
+      'https://[2001:4860:4860::8888]/public-ipv6',
+    ];
+    for (const rawUrl of allowedUrls) {
+      const classified = classifyQrPayload(rawUrl);
+      assert.equal(classified.kind, 'qr_url', `expected qr_url for ${rawUrl}`);
+      if (classified.kind === 'qr_url') {
+        assert.equal(
+          classified.safeToInspect,
+          true,
+          `expected safeToInspect=true for ${rawUrl} (hostname=${classified.hostname})`
+        );
+      }
     }
   });
 

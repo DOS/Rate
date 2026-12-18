@@ -302,13 +302,40 @@ export function buildInspectHistoryHref(
     }
   }
 
-  const cleanQuery = sanitizeInspectQuery(query);
+  const cleanQuery = sanitizePublicInspectQuery(query);
   if (cleanQuery) {
     nextParams.set('q', cleanQuery);
   }
   const qs = nextParams.toString();
   const hash = sanitizeInspectHash(options?.hash);
   return `${CANONICAL_INSPECT_PATH}${qs ? `?${qs}` : ''}${hash}`;
+}
+
+export function sanitizePublicInspectQuery(
+  rawQuery: unknown,
+  fallbackQuery?: unknown
+): string {
+  const clean = sanitizeInspectQuery(rawQuery);
+  if (clean && !isSensitiveSerialOrImei(clean)) {
+    return clean;
+  }
+  const fallback = sanitizeInspectQuery(fallbackQuery);
+  return fallback && !isSensitiveSerialOrImei(fallback) ? fallback : '';
+}
+
+export function buildInspectShareUrl(
+  origin: unknown,
+  query: unknown,
+  fallbackQuery?: unknown
+): string {
+  const cleanOrigin =
+    (typeof origin === 'string'
+      ? origin.replace(INSPECT_CONTROL_CHARS_RE, '').trim().replace(/\/+$/, '')
+      : '') || 'https://rate.vn';
+  const publicQuery = sanitizePublicInspectQuery(query, fallbackQuery);
+  return publicQuery
+    ? `${cleanOrigin}${CANONICAL_INSPECT_PATH}?q=${encodeURIComponent(publicQuery)}`
+    : `${cleanOrigin}${CANONICAL_INSPECT_PATH}`;
 }
 
 /**
@@ -346,7 +373,7 @@ export function syncInspectHistory(
     return null;
   }
 
-  const cleanQuery = sanitizeInspectQuery(query);
+  const cleanQuery = sanitizePublicInspectQuery(query);
   const currentQuery = parseInspectQueryFromSearch(search);
   const currentHref = `${pathname}${search}${hash}`;
   const nextHref = buildInspectHistoryHref(cleanQuery, {
@@ -1320,12 +1347,8 @@ export function buildInspectAuditMarkdown(params: {
       categorySlug: masterCategorySlug,
       metadata: master?.metadata,
     });
-  const cleanQuery = sanitizeInspectQuery(queryInput);
-  const cleanOrigin =
-    (typeof origin === 'string'
-      ? origin.replace(INSPECT_CONTROL_CHARS_RE, '').trim().replace(/\/+$/, '')
-      : '') || 'https://rate.vn';
-  const shareUrl = `${cleanOrigin}/inspect?q=${encodeURIComponent(cleanQuery)}`;
+  const cleanQuery = sanitizePublicInspectQuery(queryInput);
+  const shareUrl = buildInspectShareUrl(origin, cleanQuery);
   const {
     currentPriceVnd: currentListedPrice,
     claimedOriginalVnd: rawClaimedOrig,
@@ -1383,7 +1406,7 @@ export function buildInspectAuditMarkdown(params: {
   );
   const lines = [
     `### 🔬 ${t('title')} · Rate.vn`,
-    `- **${t('mdQuery')}:** \`${cleanQuery}\``,
+    ...(cleanQuery ? [`- **${t('mdQuery')}:** \`${cleanQuery}\``] : []),
     ...(master
       ? [
           `- **${t('mdProduct')}:** ${sanitizeInspectMarkdownInline(resolveInspectProductDisplayName(master, locale, { categorySlug: masterCategorySlug }), '-', locale)} (\`${sanitizeInspectMarkdownCodeSpan(master.model_key)}\`)`,
@@ -1934,6 +1957,7 @@ export default function DeepInspectWorkspace({
       setInspectMode('origin');
       setOriginInput(initialCleanQuery);
       setOriginVerification(verifyOriginCode(initialCleanQuery));
+      setQueryInput('');
       setResult(null);
       if (typeof window !== 'undefined') {
         try {
@@ -1967,6 +1991,7 @@ export default function DeepInspectWorkspace({
             setInspectMode('origin');
             setOriginInput(liveQuery);
             setOriginVerification(verifyOriginCode(liveQuery));
+            setQueryInput('');
             committedQueryRef.current = '';
             syncInspectHistory(window.location, window.history, '', 'replace');
             return;
@@ -2025,6 +2050,7 @@ export default function DeepInspectWorkspace({
           setOriginInput(action.query);
           setOriginVerification(verifyOriginCode(action.query));
           if (action.stripHistory) {
+            setQueryInput('');
             committedQueryRef.current = '';
             syncInspectHistory(window.location, window.history, '', 'replace');
           } else {
@@ -2093,7 +2119,7 @@ export default function DeepInspectWorkspace({
 
     const clean = sanitizeInspectQuery(queryInput);
     if (!clean) return;
-    if (isOriginCodeCandidate(clean)) {
+    if (isSensitiveSerialOrImei(clean) || isOriginCodeCandidate(clean)) {
       abortActiveInspection();
       setLoading(false);
       setErrorMsg(null);
@@ -2101,6 +2127,9 @@ export default function DeepInspectWorkspace({
       setOriginInput(clean);
       setOriginVerification(verifyOriginCode(clean));
       setCameraOpen(false);
+      if (isSensitiveSerialOrImei(clean)) {
+        setQueryInput('');
+      }
       return;
     }
     pendingLiveSyncRef.current = false;
@@ -2139,6 +2168,9 @@ export default function DeepInspectWorkspace({
       setOriginInput(clean);
       setOriginVerification(verifyOriginCode(clean));
       setCameraOpen(false);
+      if (isSensitiveSerialOrImei(clean)) {
+        setQueryInput('');
+      }
       return;
     }
     setInspectMode('url');
@@ -2162,9 +2194,11 @@ export default function DeepInspectWorkspace({
 
   const handleCopyReportLink = async () => {
     if (typeof window === 'undefined') return;
-    const shareUrl = `${window.location.origin}/inspect?q=${encodeURIComponent(
-      sanitizeInspectQuery(queryInput)
-    )}`;
+    const shareUrl = buildInspectShareUrl(
+      window.location.origin,
+      queryInput,
+      result?.query
+    );
     try {
       await navigator.clipboard.writeText(shareUrl);
       setCopied(true);
@@ -2610,7 +2644,7 @@ export default function DeepInspectWorkspace({
     if (typeof window === 'undefined') return;
     try {
       const md = buildInspectAuditMarkdown({
-        queryInput,
+        queryInput: sanitizePublicInspectQuery(queryInput, result?.query),
         origin: window.location.origin,
         locale,
         t: (key, values) => t(key, values),
@@ -2676,7 +2710,7 @@ export default function DeepInspectWorkspace({
           : [];
     const { historicalLowVnd: histLow, historicalHighVnd: histHigh } =
       verdictPrices;
-    const cleanQuery = sanitizeInspectQuery(queryInput);
+    const cleanQuery = sanitizePublicInspectQuery(queryInput, result?.query);
     const rows = offers.map((o) => [
       o.merchant?.name || merchant?.name || t('unknownShop'),
       (
@@ -2763,7 +2797,7 @@ export default function DeepInspectWorkspace({
     if (typeof window === 'undefined' || !result) return;
     const payload = {
       source: 'Rate.vn Deep URL & Fake Discount Inspector',
-      query: sanitizeInspectQuery(queryInput),
+      query: sanitizePublicInspectQuery(queryInput, result?.query),
       currency: inspectCurrency,
       exportedAt: new Date().toISOString(),
       dealRadar: radarExportFields(radarSignal),
