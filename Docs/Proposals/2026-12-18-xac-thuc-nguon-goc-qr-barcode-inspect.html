@@ -1,0 +1,2053 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="color-scheme" content="dark" />
+  <title>Đề xuất Kiến trúc Quét QR, Mã vạch &amp; Xác thực Nguồn gốc trên rate.vn/inspect</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg-canvas: #0f1113;
+      --bg-surface: #16191d;
+      --bg-elevated: #1c2026;
+      --bg-input: #121519;
+      --border-subtle: rgba(255, 255, 255, 0.08);
+      --border-strong: rgba(255, 255, 255, 0.16);
+      --fg-primary: #f3f4f6;
+      --fg-secondary: #9ca3af;
+      --fg-muted: #76808f;
+      --brand-red: #FF2E29;
+      --brand-red-soft: rgba(255, 46, 41, 0.14);
+      --brand-red-border: rgba(255, 46, 41, 0.38);
+      --emerald: #22c55e;
+      --emerald-soft: rgba(34, 197, 94, 0.14);
+      --emerald-border: rgba(34, 197, 94, 0.35);
+      --amber: #f59e0b;
+      --amber-soft: rgba(245, 158, 11, 0.14);
+      --amber-border: rgba(245, 158, 11, 0.35);
+      --sky: #38bdf8;
+      --sky-soft: rgba(56, 189, 248, 0.14);
+      --sky-border: rgba(56, 189, 248, 0.32);
+      --radius-sm: 8px;
+      --radius-md: 12px;
+      --radius-lg: 18px;
+      --font-sans: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+      --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    }
+
+    * { box-sizing: border-box; }
+
+    html {
+      scroll-behavior: smooth;
+      background: var(--bg-canvas);
+      color: var(--fg-primary);
+      font-family: var(--font-sans);
+      line-height: 1.6;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    body {
+      margin: 0;
+      min-height: 100vh;
+      background:
+        radial-gradient(960px 440px at 12% -6%, rgba(255, 46, 41, 0.13), transparent 62%),
+        radial-gradient(760px 380px at 90% 2%, rgba(34, 197, 94, 0.08), transparent 60%),
+        var(--bg-canvas);
+    }
+
+    .scroll-progress {
+      position: fixed;
+      inset: 0 0 auto 0;
+      height: 3px;
+      background: linear-gradient(90deg, var(--brand-red), #ff6b66 60%, var(--emerald));
+      transform-origin: 0 50%;
+      transform: scaleX(0);
+      z-index: 100;
+    }
+
+    @supports (animation-timeline: scroll()) {
+      .scroll-progress {
+        animation: grow-progress linear both;
+        animation-timeline: scroll(root block);
+      }
+      @keyframes grow-progress {
+        from { transform: scaleX(0); }
+        to { transform: scaleX(1); }
+      }
+    }
+
+    .container {
+      max-width: 1160px;
+      margin: 0 auto;
+      padding: 0 20px;
+    }
+
+    /* Sticky Topbar */
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 50;
+      background: rgba(15, 17, 19, 0.86);
+      backdrop-filter: blur(14px);
+      -webkit-backdrop-filter: blur(14px);
+      border-bottom: 1px solid var(--border-subtle);
+    }
+
+    .topbar-inner {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      min-height: 60px;
+      padding: 8px 0;
+    }
+
+    .brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      color: var(--fg-primary);
+      text-decoration: none;
+      font-weight: 800;
+      font-size: 0.98rem;
+      letter-spacing: -0.02em;
+      white-space: nowrap;
+    }
+
+    .brand-dot {
+      width: 26px;
+      height: 26px;
+      border-radius: 7px;
+      background: var(--brand-red);
+      display: inline-grid;
+      place-items: center;
+      color: #fff;
+      font-size: 0.85rem;
+      font-weight: 900;
+      box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.14);
+    }
+
+    .nav-links {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      overflow-x: auto;
+      scrollbar-width: none;
+    }
+
+    .nav-links a {
+      color: var(--fg-secondary);
+      text-decoration: none;
+      font-size: 0.85rem;
+      font-weight: 600;
+      padding: 6px 10px;
+      border-radius: var(--radius-sm);
+      white-space: nowrap;
+      transition: color 150ms ease, background-color 150ms ease;
+    }
+
+    .nav-links a:hover,
+    .nav-links a:focus-visible {
+      color: var(--fg-primary);
+      background: rgba(255, 255, 255, 0.06);
+      outline: none;
+    }
+
+    /* Hero */
+    .hero {
+      padding: 52px 0 38px;
+      border-bottom: 1px solid var(--border-subtle);
+    }
+
+    .meta-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 10px;
+      margin-bottom: 18px;
+    }
+
+    .eyebrow {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      font-size: 0.78rem;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      color: #ff7b77;
+      background: var(--brand-red-soft);
+      border: 1px solid var(--brand-red-border);
+      padding: 5px 12px;
+      border-radius: 999px;
+    }
+
+    .meta-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 0.8rem;
+      font-weight: 600;
+      color: var(--fg-secondary);
+      background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      padding: 5px 11px;
+      border-radius: 999px;
+    }
+
+    h1 {
+      margin: 0 0 14px;
+      font-size: clamp(1.85rem, 4vw, 2.95rem);
+      font-weight: 800;
+      line-height: 1.15;
+      letter-spacing: -0.03em;
+      color: var(--fg-primary);
+    }
+
+    .hero-sub {
+      max-width: 76ch;
+      margin: 0 0 28px;
+      font-size: 1.04rem;
+      color: var(--fg-secondary);
+    }
+
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      gap: 14px;
+    }
+
+    .kpi-card {
+      background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      border-top-color: rgba(255, 255, 255, 0.13);
+      border-radius: var(--radius-md);
+      padding: 16px 18px;
+    }
+
+    .kpi-label {
+      font-size: 0.8rem;
+      font-weight: 600;
+      color: var(--fg-secondary);
+      margin-bottom: 6px;
+    }
+
+    .kpi-value {
+      font-size: 1.55rem;
+      font-weight: 800;
+      letter-spacing: -0.02em;
+      color: var(--fg-primary);
+      line-height: 1.2;
+      margin-bottom: 6px;
+    }
+
+    .kpi-note {
+      font-size: 0.82rem;
+      color: var(--fg-muted);
+    }
+
+    .text-red { color: #ff6b66; }
+    .text-emerald { color: #4ade80; }
+    .text-amber { color: #fbbf24; }
+    .text-sky { color: #7dd3fc; }
+
+    /* Sections */
+    section {
+      padding: 48px 0;
+      border-bottom: 1px solid var(--border-subtle);
+    }
+
+    .section-kicker {
+      font-size: 0.78rem;
+      font-weight: 700;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      color: #ff7b77;
+      margin-bottom: 8px;
+    }
+
+    h2 {
+      margin: 0 0 10px;
+      font-size: clamp(1.4rem, 2.6vw, 1.95rem);
+      font-weight: 800;
+      letter-spacing: -0.02em;
+      line-height: 1.25;
+    }
+
+    h3 {
+      margin: 0 0 10px;
+      font-size: 1.1rem;
+      font-weight: 700;
+      color: var(--fg-primary);
+    }
+
+    .section-desc {
+      max-width: 78ch;
+      margin: 0 0 26px;
+      color: var(--fg-secondary);
+      font-size: 0.98rem;
+    }
+
+    /* Callouts & Cards */
+    .callout {
+      display: flex;
+      gap: 14px;
+      align-items: flex-start;
+      padding: 18px 20px;
+      border-radius: var(--radius-md);
+      border: 1px solid var(--border-subtle);
+      background: var(--bg-surface);
+      margin-bottom: 24px;
+    }
+
+    .callout-warn {
+      background: linear-gradient(180deg, rgba(245, 158, 11, 0.09), rgba(245, 158, 11, 0.03)), var(--bg-surface);
+      border-color: var(--amber-border);
+    }
+
+    .callout-red {
+      background: linear-gradient(180deg, rgba(255, 46, 41, 0.1), rgba(255, 46, 41, 0.03)), var(--bg-surface);
+      border-color: var(--brand-red-border);
+    }
+
+    .callout-emerald {
+      background: linear-gradient(180deg, rgba(34, 197, 94, 0.09), rgba(34, 197, 94, 0.03)), var(--bg-surface);
+      border-color: var(--emerald-border);
+    }
+
+    .callout-icon {
+      flex: 0 0 auto;
+      width: 36px;
+      height: 36px;
+      border-radius: 10px;
+      display: grid;
+      place-items: center;
+      margin-top: 2px;
+    }
+
+    .grid-2 {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 18px;
+    }
+
+    .grid-3 {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 18px;
+    }
+
+    .grid-4 {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 14px;
+    }
+
+    .card {
+      background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-md);
+      padding: 20px;
+    }
+
+    .card-elevated {
+      background: var(--bg-elevated);
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius-md);
+      padding: 20px;
+    }
+
+    .card-good {
+      border-top: 3px solid var(--emerald);
+    }
+
+    .card-bad {
+      border-top: 3px solid var(--brand-red);
+    }
+
+    .list-clean {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+      display: grid;
+      gap: 11px;
+    }
+
+    .list-clean li {
+      display: flex;
+      gap: 10px;
+      align-items: flex-start;
+      color: var(--fg-secondary);
+      font-size: 0.94rem;
+    }
+
+    .list-clean strong {
+      color: var(--fg-primary);
+    }
+
+    .bullet {
+      flex: 0 0 auto;
+      width: 20px;
+      height: 20px;
+      border-radius: 999px;
+      display: inline-grid;
+      place-items: center;
+      font-size: 0.75rem;
+      font-weight: 800;
+      margin-top: 2px;
+    }
+
+    .bullet-good {
+      background: var(--emerald-soft);
+      color: #4ade80;
+      border: 1px solid var(--emerald-border);
+    }
+
+    .bullet-bad {
+      background: var(--brand-red-soft);
+      color: #ff7b77;
+      border: 1px solid var(--brand-red-border);
+    }
+
+    .bullet-amber {
+      background: var(--amber-soft);
+      color: #fbbf24;
+      border: 1px solid var(--amber-border);
+    }
+
+    .bullet-sky {
+      background: var(--sky-soft);
+      color: #7dd3fc;
+      border: 1px solid var(--sky-border);
+    }
+
+    /* Phase cards */
+    .phase-card {
+      background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-lg);
+      padding: 22px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .phase-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 0.76rem;
+      font-weight: 700;
+      padding: 4px 10px;
+      border-radius: 999px;
+      border: 1px solid transparent;
+      white-space: nowrap;
+    }
+
+    .pill-red {
+      background: var(--brand-red-soft);
+      color: #ff7b77;
+      border-color: var(--brand-red-border);
+    }
+
+    .pill-emerald {
+      background: var(--emerald-soft);
+      color: #4ade80;
+      border-color: var(--emerald-border);
+    }
+
+    .pill-amber {
+      background: var(--amber-soft);
+      color: #fbbf24;
+      border-color: var(--amber-border);
+    }
+
+    .pill-sky {
+      background: var(--sky-soft);
+      color: #7dd3fc;
+      border-color: var(--sky-border);
+    }
+
+    .pill-neutral {
+      background: var(--bg-elevated);
+      color: var(--fg-secondary);
+      border-color: var(--border-strong);
+    }
+
+    code {
+      font-family: var(--font-mono);
+      font-size: 0.84em;
+      background: rgba(255, 255, 255, 0.06);
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      padding: 1px 6px;
+      border-radius: 6px;
+      color: #e5e7eb;
+    }
+
+    /* Architecture flow diagram */
+    .flow-box {
+      background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-lg);
+      padding: 22px;
+      margin-top: 22px;
+    }
+
+    .flow-steps {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 14px;
+      margin-top: 14px;
+    }
+
+    .flow-step {
+      position: relative;
+      background: var(--bg-elevated);
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius-md);
+      padding: 16px;
+    }
+
+    .flow-num {
+      font-family: var(--font-mono);
+      font-size: 0.75rem;
+      font-weight: 700;
+      color: #ff7b77;
+      margin-bottom: 6px;
+    }
+
+    .flow-step h4 {
+      margin: 0 0 6px;
+      font-size: 0.96rem;
+      font-weight: 700;
+      color: var(--fg-primary);
+    }
+
+    .flow-step p {
+      margin: 0;
+      font-size: 0.84rem;
+      color: var(--fg-secondary);
+    }
+
+    /* Interactive UI Mockup Lab */
+    .mockup-shell {
+      background: var(--bg-surface);
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius-lg);
+      overflow: hidden;
+    }
+
+    .mockup-toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 14px 18px;
+      background: var(--bg-elevated);
+      border-bottom: 1px solid var(--border-subtle);
+    }
+
+    .tab-group {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+
+    .tab-btn {
+      appearance: none;
+      border: 1px solid var(--border-strong);
+      background: var(--bg-surface);
+      color: var(--fg-secondary);
+      font: inherit;
+      font-size: 0.84rem;
+      font-weight: 700;
+      padding: 8px 13px;
+      border-radius: 10px;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease;
+    }
+
+    .tab-btn:hover {
+      color: var(--fg-primary);
+      border-color: rgba(255, 255, 255, 0.28);
+    }
+
+    .tab-btn[aria-selected="true"] {
+      background: var(--brand-red-soft);
+      border-color: var(--brand-red);
+      color: #fff;
+    }
+
+    .tab-btn[data-tone="emerald"][aria-selected="true"] {
+      background: var(--emerald-soft);
+      border-color: var(--emerald);
+      color: #ecfdf5;
+    }
+
+    .tab-btn[data-tone="amber"][aria-selected="true"] {
+      background: var(--amber-soft);
+      border-color: var(--amber);
+      color: #fffbeb;
+    }
+
+    .viewport-switch {
+      display: inline-flex;
+      background: var(--bg-canvas);
+      border: 1px solid var(--border-subtle);
+      border-radius: 10px;
+      padding: 3px;
+      gap: 3px;
+    }
+
+    .vp-btn {
+      appearance: none;
+      border: 0;
+      background: transparent;
+      color: var(--fg-secondary);
+      font: inherit;
+      font-size: 0.8rem;
+      font-weight: 700;
+      padding: 6px 11px;
+      border-radius: 7px;
+      cursor: pointer;
+    }
+
+    .vp-btn[aria-pressed="true"] {
+      background: var(--bg-elevated);
+      color: var(--fg-primary);
+      box-shadow: inset 0 0 0 1px var(--border-strong);
+    }
+
+    .mockup-stage {
+      padding: 26px 20px;
+      background:
+        radial-gradient(600px 260px at 50% 0%, rgba(255, 255, 255, 0.03), transparent 70%),
+        #0b0d0f;
+      display: flex;
+      justify-content: center;
+    }
+
+    .device-frame {
+      width: 100%;
+      max-width: 920px;
+      background: #111418;
+      border: 1px solid var(--border-strong);
+      border-radius: 16px;
+      overflow: hidden;
+      transition: max-width 220ms ease;
+      box-shadow: 0 22px 50px rgba(0, 0, 0, 0.5);
+    }
+
+    .device-frame.is-mobile {
+      max-width: 400px;
+      border-radius: 28px;
+      border-width: 2px;
+    }
+
+    .browser-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 10px 14px;
+      background: #171b20;
+      border-bottom: 1px solid var(--border-subtle);
+      font-size: 0.78rem;
+      color: var(--fg-secondary);
+    }
+
+    .browser-dots {
+      display: inline-flex;
+      gap: 6px;
+    }
+
+    .browser-dots span {
+      width: 9px;
+      height: 9px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.16);
+    }
+
+    .url-pill {
+      flex: 1;
+      max-width: 440px;
+      background: #0f1113;
+      border: 1px solid var(--border-subtle);
+      border-radius: 8px;
+      padding: 4px 10px;
+      font-family: var(--font-mono);
+      font-size: 0.75rem;
+      color: var(--fg-secondary);
+      text-align: center;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .inspect-body {
+      padding: 20px;
+      display: grid;
+      gap: 16px;
+    }
+
+    .scan-input-bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+      background: var(--bg-surface);
+      border: 1px solid var(--border-strong);
+      border-radius: 12px;
+      padding: 8px 10px;
+    }
+
+    .scan-code-display {
+      flex: 1;
+      min-width: 180px;
+      font-family: var(--font-mono);
+      font-size: 0.88rem;
+      color: var(--fg-primary);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .mock-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 7px;
+      padding: 9px 14px;
+      border-radius: 10px;
+      font-size: 0.84rem;
+      font-weight: 700;
+      border: 1px solid var(--border-strong);
+      background: var(--bg-elevated);
+      color: var(--fg-primary);
+      text-decoration: none;
+      cursor: pointer;
+    }
+
+    .mock-btn-red {
+      background: var(--brand-red);
+      border-color: var(--brand-red);
+      color: #fff;
+    }
+
+    .mock-btn-emerald {
+      background: rgba(34, 197, 94, 0.18);
+      border-color: var(--emerald);
+      color: #ecfdf5;
+    }
+
+    .outcome-panel {
+      display: none;
+    }
+
+    .outcome-panel.is-active {
+      display: grid;
+      gap: 14px;
+    }
+
+    .outcome-card {
+      background: var(--bg-surface);
+      border: 1px solid var(--border-strong);
+      border-radius: 14px;
+      padding: 18px;
+      display: grid;
+      gap: 14px;
+    }
+
+    .outcome-card-safe {
+      border-color: var(--emerald-border);
+      background: linear-gradient(180deg, rgba(34, 197, 94, 0.08), transparent 120px), var(--bg-surface);
+    }
+
+    .outcome-card-danger {
+      border-color: var(--brand-red);
+      background: linear-gradient(180deg, rgba(255, 46, 41, 0.14), transparent 140px), var(--bg-surface);
+    }
+
+    .outcome-card-fallback {
+      border-color: var(--amber-border);
+      background: linear-gradient(180deg, rgba(245, 158, 11, 0.09), transparent 130px), var(--bg-surface);
+    }
+
+    .product-split {
+      display: grid;
+      grid-template-columns: 1.35fr 1fr;
+      gap: 16px;
+      align-items: start;
+    }
+
+    .device-frame.is-mobile .product-split {
+      grid-template-columns: 1fr;
+    }
+
+    .price-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: baseline;
+      gap: 10px;
+    }
+
+    .price-main {
+      font-size: 1.55rem;
+      font-weight: 800;
+      color: var(--fg-primary);
+      letter-spacing: -0.02em;
+    }
+
+    .delta-badge {
+      font-size: 0.82rem;
+      font-weight: 800;
+      color: #4ade80;
+      background: var(--emerald-soft);
+      border: 1px solid var(--emerald-border);
+      padding: 2px 8px;
+      border-radius: 999px;
+    }
+
+    .star-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 10px;
+      font-size: 0.9rem;
+    }
+
+    .stars-gold {
+      color: #fbbf24;
+      letter-spacing: 1px;
+      font-weight: 800;
+    }
+
+    .stars-expert {
+      color: #7dd3fc;
+      letter-spacing: 1px;
+      font-weight: 800;
+    }
+
+    .sub-metric-box {
+      background: var(--bg-elevated);
+      border: 1px solid var(--border-subtle);
+      border-radius: 10px;
+      padding: 12px 14px;
+      font-size: 0.85rem;
+      color: var(--fg-secondary);
+      display: grid;
+      gap: 8px;
+    }
+
+    .cta-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+    }
+
+    .honest-foot {
+      font-size: 0.8rem;
+      color: var(--fg-secondary);
+      background: rgba(255, 255, 255, 0.03);
+      border: 1px dashed var(--border-strong);
+      border-radius: 10px;
+      padding: 10px 12px;
+    }
+
+    .blocked-url-box {
+      font-family: var(--font-mono);
+      font-size: 0.86rem;
+      color: #fecaca;
+      background: rgba(255, 46, 41, 0.14);
+      border: 1px solid var(--brand-red-border);
+      border-radius: 10px;
+      padding: 10px 12px;
+      word-break: break-all;
+    }
+
+    /* Interactive GS1 Local Tester */
+    .gs1-tester {
+      margin-top: 18px;
+      background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-md);
+      padding: 18px 20px;
+    }
+
+    .gs1-form {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin-top: 12px;
+    }
+
+    .gs1-input {
+      flex: 1;
+      min-width: 220px;
+      background: var(--bg-input);
+      border: 1px solid var(--border-strong);
+      border-radius: 10px;
+      padding: 10px 14px;
+      color: var(--fg-primary);
+      font-family: var(--font-mono);
+      font-size: 0.92rem;
+    }
+
+    .gs1-input:focus {
+      outline: 2px solid var(--brand-red);
+      outline-offset: 1px;
+    }
+
+    .gs1-samples {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-top: 10px;
+    }
+
+    .sample-chip {
+      border: 1px solid var(--border-strong);
+      background: var(--bg-elevated);
+      color: var(--fg-secondary);
+      font-family: var(--font-mono);
+      font-size: 0.78rem;
+      padding: 5px 10px;
+      border-radius: 999px;
+      cursor: pointer;
+    }
+
+    .sample-chip:hover {
+      color: var(--fg-primary);
+      border-color: var(--fg-secondary);
+    }
+
+    .gs1-result {
+      margin-top: 12px;
+      padding: 12px 14px;
+      border-radius: 10px;
+      background: var(--bg-elevated);
+      border: 1px solid var(--border-strong);
+      font-size: 0.88rem;
+      color: var(--fg-secondary);
+    }
+
+    /* Tables */
+    .table-wrap {
+      overflow-x: auto;
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-md);
+      background: var(--bg-surface);
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      min-width: 680px;
+      font-size: 0.9rem;
+    }
+
+    th, td {
+      padding: 13px 15px;
+      text-align: left;
+      border-bottom: 1px solid var(--border-subtle);
+      vertical-align: top;
+    }
+
+    th {
+      background: var(--bg-elevated);
+      color: var(--fg-primary);
+      font-weight: 700;
+      font-size: 0.83rem;
+      text-transform: uppercase;
+      letter-spacing: 0.03em;
+    }
+
+    td {
+      color: var(--fg-secondary);
+    }
+
+    tr:last-child td {
+      border-bottom: 0;
+    }
+
+    .col-highlight {
+      background: rgba(255, 46, 41, 0.06);
+      color: var(--fg-primary);
+    }
+
+    /* Decision Checklist */
+    .decision-grid {
+      display: grid;
+      gap: 14px;
+    }
+
+    .decision-item {
+      background: var(--bg-surface);
+      border: 1px solid var(--border-strong);
+      border-left: 4px solid var(--brand-red);
+      border-radius: var(--radius-md);
+      padding: 18px 20px;
+      display: grid;
+      gap: 8px;
+    }
+
+    .decision-head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    footer {
+      padding: 32px 0 46px;
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      gap: 12px;
+      font-size: 0.84rem;
+      color: var(--fg-muted);
+    }
+
+    @media (max-width: 900px) {
+      .grid-2, .grid-3, .grid-4, .flow-steps {
+        grid-template-columns: 1fr;
+      }
+      .product-split {
+        grid-template-columns: 1fr;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div class="scroll-progress" aria-hidden="true"></div>
+
+  <header class="topbar">
+    <div class="container topbar-inner">
+      <a class="brand" href="#top">
+        <span class="brand-dot" aria-hidden="true">R</span>
+        <span>Rate.vn · Proposal <code>/inspect</code></span>
+      </a>
+      <nav class="nav-links" aria-label="Điều hướng mục">
+        <a href="#thuc-te">1. Thực tế kỹ thuật</a>
+        <a href="#du-lieu">2. Kiến trúc Dữ liệu</a>
+        <a href="#kien-truc">3. Lộ trình 3 Phase</a>
+        <a href="#mockup">4. Demo UI tương tác</a>
+        <a href="#canh-tranh">5. Cạnh tranh VN</a>
+        <a href="#chi-phi">6. Chi phí &amp; Duyệt</a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="top" class="container">
+    <!-- HERO -->
+    <section class="hero">
+      <div class="meta-row">
+        <span class="eyebrow">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7"></rect><rect x="14" y="3" width="7" height="7"></rect><rect x="14" y="14" width="7" height="7"></rect><rect x="3" y="14" width="7" height="7"></rect></svg>
+          Đề xuất Sản phẩm &amp; Kiến trúc · DOS/Rate#4317
+        </span>
+        <span class="meta-chip">Ngày lập: 18/12/2026</span>
+        <span class="meta-chip">Phạm vi: rate.vn/inspect</span>
+        <span class="meta-chip">Trạng thái: Chờ JOY duyệt Phase 1</span>
+      </div>
+
+      <h1>Quét QR, Mã vạch &amp; Xác thực Nguồn gốc Sản phẩm trên <code>rate.vn/inspect</code></h1>
+      <p class="hero-sub">
+        Biến <code>/inspect</code> từ công cụ dán link sàn TMĐT thành "lá chắn kiểm tra ngay tại quầy" trên trình duyệt điện thoại: quét mã vạch hộp sản phẩm hoặc mã QR tem nhãn, chặn link QR lừa đảo qua <strong>DOSafe</strong>, giải mã <strong>GS1</strong> minh bạch, tra ngay <strong>giá sàn thật + đánh giá 5 sao đã lọc seeding</strong> trên Rate.vn, và dẫn thẳng tới trang kiểm tra bảo hành chính hãng.
+      </p>
+
+      <div class="kpi-grid">
+        <div class="kpi-card">
+          <div class="kpi-label">Chi phí triển khai Phase 1</div>
+          <div class="kpi-value text-emerald">$0 / tháng</div>
+          <div class="kpi-note">Không cần migration DB, không tốn API AI, chạy trực tiếp trong <code>DOS/Rate</code>.</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">Quyền riêng tư Camera</div>
+          <div class="kpi-value text-sky">Ảnh 100% cục bộ</div>
+          <div class="kpi-note">Khung hình camera giải mã ngay trên trình duyệt, không upload ảnh; chỉ chuỗi mã text đi qua proxy kiểm định.</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">Tốc độ khớp catalog Phase 2</div>
+          <div class="kpi-value">&lt; 150ms</div>
+          <div class="kpi-note">Khi bổ sung bảng <code>rate.product_identifiers</code> qua <code>DOS-Me</code> và làm giàu tự động.</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">Nguyên tắc cốt lõi</div>
+          <div class="kpi-value text-red">Trung thực 100%</div>
+          <div class="kpi-note">Không bao giờ gán nhãn "Hàng thật 100%" chỉ từ mã vạch 1D phổ thông.</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- SECTION 1: HONEST REALITY CHECK -->
+    <section id="thuc-te">
+      <div class="section-kicker">Mục 1 · Tóm tắt điều hành &amp; Thực tế kỹ thuật</div>
+      <h2>Sự thật về mã vạch &amp; QR: Làm được gì và KHÔNG làm được gì?</h2>
+      <p class="section-desc">
+        Nhiều ứng dụng quét mã vạch tại Việt Nam dễ khiến người tiêu dùng hiểu nhầm rằng "quét ra tên sản phẩm là hàng chính hãng". Với uy tín trung lập của Rate.vn, chúng ta cần nói đúng bản chất kỹ thuật ngay từ thiết kế đầu tiên.
+      </p>
+
+      <div class="callout callout-warn">
+        <div class="callout-icon" style="background: var(--amber-soft); color: #fbbf24;">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path><line x1="12" y1="9" x2="12" y2="13"></line><line x1="12" y1="17" x2="12.01" y2="17"></line></svg>
+        </div>
+        <div>
+          <strong style="color: #fde68a; display: block; margin-bottom: 4px;">Nguyên tắc chống bán ảo tưởng (Anti-Misleading Rule)</strong>
+          <span style="color: var(--fg-secondary); font-size: 0.93rem;">
+            Mã vạch EAN-13 / UPC-A (GTIN) dùng chung cho <strong>tất cả mọi hộp cùng dòng sản phẩm (SKU)</strong>. Nếu sản phẩm thật có mã <code>8806095658483</code>, xưởng làm giả hoàn toàn có thể in chính xác 13 chữ số đó lên vỏ hộp nhái. Do đó, <strong>quét mã vạch không bao giờ chứng minh được hộp hàng trên tay là hàng thật</strong>. Rate.vn sẽ luôn ghi rõ giới hạn này ngay trên thẻ kết quả.
+          </span>
+        </div>
+      </div>
+
+      <div class="grid-2">
+        <div class="card card-good">
+          <h3>
+            <span class="text-emerald">4 điều Rate.vn LÀM ĐƯỢC THẬT và bảo vệ người mua ngay lập tức</span>
+          </h3>
+          <ul class="list-clean">
+            <li>
+              <span class="bullet bullet-good">✓</span>
+              <span><strong>Chặn mã QR lừa đảo trước khi mở (QR Phishing Shield qua DOSafe):</strong> Kẻ gian dán tem QR giả lên hộp hàng, dẫn tới trang nhái Apple/Samsung để lừa đăng nhập hoặc thu thập OTP. Rate giải mã chuỗi URL ở dạng an toàn, kiểm định qua DOSafe và chặn tự chuyển hướng nếu phát hiện rủi ro.</span>
+            </li>
+            <li>
+              <span class="bullet bullet-good">✓</span>
+              <span><strong>Xác nhận cấu trúc GS1 &amp; kiểm tra Checksum chuẩn quốc tế:</strong> Phát hiện ngay mã in lỗi, mã bịa sai quy cách, đồng thời giải mã đầu số quốc gia/vùng đăng ký doanh nghiệp (<code>893</code> Việt Nam, <code>880</code> Hàn Quốc, <code>490-499</code> Nhật Bản...).</span>
+            </li>
+            <li>
+              <span class="bullet bullet-good">✓</span>
+              <span><strong>Bật ngay "Giá sàn thật + Đánh giá 5 sao đã lọc seeding":</strong> Đây là vũ khí chống hàng giả thực tế nhất. Nếu hộp tai nghe ngoài cửa hàng bán rẻ hơn 45% so với giá sàn thật trên Rate.vn, người mua thấy ngay tín hiệu bất thường trước khi xuống tiền.</span>
+            </li>
+            <li>
+              <span class="bullet bullet-good">✓</span>
+              <span><strong>Định tuyến thẳng tới cổng check IMEI / Serial chính hãng:</strong> Thay vì tự gõ Google rồi bấm nhầm quảng cáo web giả, người dùng bấm 1 chạm trên <code>/inspect</code> để sang đúng cổng kiểm tra bảo hành chính thức của Apple, Samsung, Sony, LG, Daikin, Xiaomi...</span>
+            </li>
+          </ul>
+        </div>
+
+        <div class="card card-bad">
+          <h3>
+            <span class="text-red">3 điều mã vạch / QR thông thường KHÔNG THỂ chứng minh</span>
+          </h3>
+          <ul class="list-clean">
+            <li>
+              <span class="bullet bullet-bad">✕</span>
+              <span><strong>Không chứng minh hộp hàng cầm trên tay là hàng thật:</strong> Mã vạch 1D không có số serial riêng cho từng hộp và không có khóa mật mã chống sao chép. Chỉ tem định danh từng sản phẩm kết nối API trực tiếp với hãng (Phase 3) mới xác thực được từng hộp.</span>
+            </li>
+            <li>
+              <span class="bullet bullet-bad">✕</span>
+              <span><strong>Đầu số GS1 không đồng nghĩa 100% nơi sản xuất vật lý:</strong> Đầu số <code>880</code> cho biết doanh nghiệp đăng ký mã tại GS1 Hàn Quốc, nhưng nhà máy gia công thực tế có thể đặt tại Việt Nam hoặc Trung Quốc. UI của Rate phải ghi rõ "Quốc gia đăng ký mã GS1", không ghi sai thành "Sản xuất tại...".</span>
+            </li>
+            <li>
+              <span class="bullet bullet-bad">✕</span>
+              <span><strong>Không có dữ liệu giá/review không có nghĩa là hàng giả:</strong> Nhiều mặt hàng nội địa nhỏ hoặc mẫu mới ra chưa được nhập vào kho mở quốc tế. Rate phải hiển thị trạng thái trung thực "Chưa có trong danh mục Rate", tuyệt đối không gán nhãn nguy hiểm oan.</span>
+            </li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <!-- SECTION 2: DATA ARCHITECTURE (ANSWERING JOY'S QUESTION) -->
+    <section id="du-lieu">
+      <div class="section-kicker">Mục 2 · Kiến trúc Dữ liệu &amp; Định danh 3 tầng (Trả lời câu hỏi của anh JOY)</div>
+      <h2>ID duy nhất của Rate.vn nằm ở đâu? Serial, QR và Xuất xứ lưu như thế nào?</h2>
+      <p class="section-desc">
+        Trả lời trực tiếp hai câu hỏi trọng tâm của anh JOY: <strong>(1) Rate.vn đã có sẵn hệ thống ID duy nhất 3 tầng trong DB</strong> nên không cần đẻ thêm ID rời rạc; và <strong>(2) Cần tách dứt khoát dữ liệu cấp SKU (lưu sẵn trong DB) với dữ liệu cấp từng chiếc máy như Serial/IMEI/QR dùng 1 lần</strong> để tránh lộ quyền riêng tư và không phụ thuộc kho kín của hãng toàn cầu.
+      </p>
+
+      <!-- 3-Tier Unique ID Diagram -->
+      <div class="flow-box" style="margin-top: 0; margin-bottom: 24px;">
+        <div style="display: flex; flex-wrap: wrap; justify-content: space-between; gap: 10px; align-items: center;">
+          <div>
+            <h3 style="margin-bottom: 4px;">1. Mô hình ID duy nhất 3 tầng ĐÃ CÓ SẴN trong schema <code>rate</code></h3>
+            <span style="font-size: 0.86rem; color: var(--fg-secondary);">Mã vạch GTIN/EAN và thông tin xuất xứ luôn neo vào <strong>Tầng 2 (<code>rate.master_products</code>)</strong>, không bao giờ gắn chết vào tin đăng của 1 shop lẻ.</span>
+          </div>
+          <span class="pill pill-sky">Tái sử dụng 100% kiến trúc DB hiện có</span>
+        </div>
+
+        <div class="grid-3" style="margin-top: 16px;">
+          <div class="card-elevated" style="border-top: 3px solid var(--fg-muted);">
+            <div class="flow-num" style="color: var(--fg-secondary);">TẦNG 1 · DÒNG SẢN PHẨM</div>
+            <h3 style="font-size: 1rem; margin-bottom: 6px;"><code>rate.items.id</code></h3>
+            <div style="font-size: 0.82rem; color: var(--fg-muted); margin-bottom: 10px;">UUID duy nhất + <code>item_key</code> / <code>slug</code></div>
+            <p style="margin: 0; font-size: 0.86rem; color: var(--fg-secondary);">
+              Đại diện chung cho cả dòng sản phẩm. Ví dụ: <strong>Samsung Galaxy S26 Ultra</strong> (gom mọi dung lượng/màu sắc về 1 trang đánh giá tổng).
+            </p>
+          </div>
+
+          <div class="card-elevated" style="border-top: 3px solid var(--emerald); background: linear-gradient(180deg, rgba(34, 197, 94, 0.08), transparent 110px), var(--bg-elevated);">
+            <div class="flow-num" style="color: #4ade80;">TẦNG 2 · BIẾN THỂ / SKU (NEO GTIN TẠI ĐÂY)</div>
+            <h3 style="font-size: 1rem; margin-bottom: 6px;"><code>rate.master_products.id</code></h3>
+            <div style="font-size: 0.82rem; color: var(--fg-muted); margin-bottom: 10px;">UUID duy nhất + <code>model_key</code> + <code>variant_key</code></div>
+            <p style="margin: 0; font-size: 0.86rem; color: var(--fg-secondary);">
+              Đại diện chính xác từng phiên bản/SKU. Ví dụ: <strong>S26 Ultra 12GB/256GB</strong>. Bảng 1-nhiều <code>rate.product_identifiers</code> gắn vào đây vì 1 SKU có thể có nhiều mã EAN/UPC theo khu vực bán.
+            </p>
+          </div>
+
+          <div class="card-elevated" style="border-top: 3px solid var(--sky);">
+            <div class="flow-num" style="color: #7dd3fc;">TẦNG 3 · TIN ĐĂNG TỪNG SHOP / OFFER</div>
+            <h3 style="font-size: 1rem; margin-bottom: 6px;"><code>rate.products.id</code></h3>
+            <div style="font-size: 0.82rem; color: var(--fg-muted); margin-bottom: 10px;">UUID duy nhất + <code>(platform, platform_item_id)</code></div>
+            <p style="margin: 0; font-size: 0.86rem; color: var(--fg-secondary);">
+              Đại diện từng bài bán lẻ của từng shop (Shopee, Lazada, Tiki, CellphoneS...). Nhiều offer cùng trỏ về 1 <code>master_product_id</code> để tính giá sàn thật.
+            </p>
+          </div>
+        </div>
+      </div>
+
+      <!-- 2 Field Groups Comparison -->
+      <h3 style="margin-bottom: 12px;">2. Tách bạch 2 nhóm trường dữ liệu: Cấp SKU (lưu DB) vs. Cấp từng chiếc vật lý (Serial / IMEI / QR)</h3>
+      <div class="grid-2">
+        <div class="card card-good">
+          <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 10px;">
+            <h3 style="margin: 0;"><span class="text-emerald">Nhóm A · Cấp SKU / Biến thể</span></h3>
+            <span class="pill pill-emerald">Lưu trong DB Rate (Phase 2)</span>
+          </div>
+          <p style="margin: 0 0 12px; font-size: 0.88rem; color: var(--fg-secondary);">
+            Dữ liệu dùng chung cho mọi hộp cùng phiên bản, gắn qua bảng 1-nhiều <code>rate.product_identifiers</code> trỏ vào <code>rate.master_products.id</code>:
+          </p>
+          <ul class="list-clean">
+            <li>
+              <span class="bullet bullet-good">•</span>
+              <span><strong>Mã thương phẩm chuẩn:</strong> <code>gtin</code> / <code>ean13</code> / <code>upc</code> / <code>jan</code> (cho phép 1 biến thể gắn nhiều mã theo thị trường VN, Mỹ, Nhật, Hàn).</span>
+            </li>
+            <li>
+              <span class="bullet bullet-good">•</span>
+              <span><strong>Phân tách rõ 2 trường Xuất xứ:</strong> <code>country_of_origin</code> (<strong>nơi sản xuất vật lý</strong> in trên tem hộp, ví dụ Made in Vietnam) tách biệt hoàn toàn với <code>gs1_prefix_country</code> (<strong>nơi doanh nghiệp đăng ký mã vạch</strong>, ví dụ <code>880</code> Hàn Quốc).</span>
+            </li>
+            <li>
+              <span class="bullet bullet-good">•</span>
+              <span><strong>Mã thị trường &amp; Mã hãng:</strong> <code>market_code</code> (<code>VN/A</code>, <code>LL/A</code>, <code>ZP/A</code>) và <code>brand_mpn</code> (Manufacturer Part Number, ví dụ <code>SM-R630NZAXXV</code>).</span>
+            </li>
+            <li>
+              <span class="bullet bullet-good">•</span>
+              <span><strong>Pháp lý &amp; Phân phối chính ngạch:</strong> <code>regulatory_code</code> (số công bố mỹ phẩm / số đăng ký thực phẩm chức năng) và <code>authorized_distributor</code> (nhà phân phối ủy quyền tại VN).</span>
+            </li>
+            <li>
+              <span class="bullet bullet-good">•</span>
+              <span><strong>Truy vết nguồn dữ liệu (<code>provenance</code>):</strong> Ghi rõ trường này lấy từ Hãng, Nhà phân phối, Kho mở hay Cộng đồng đã kiểm duyệt để ưu tiên độ tin cậy.</span>
+            </li>
+          </ul>
+        </div>
+
+        <div class="card" style="border-top: 3px solid var(--amber);">
+          <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 10px;">
+            <h3 style="margin: 0;"><span class="text-amber">Nhóm B · Cấp từng chiếc vật lý</span></h3>
+            <span class="pill pill-amber">Serial / IMEI / QR dùng 1 lần</span>
+          </div>
+          <p style="margin: 0 0 12px; font-size: 0.88rem; color: var(--fg-secondary);">
+            <strong>Vì sao không lưu hàng loạt Serial/IMEI của hãng toàn cầu trong DB Rate?</strong> Vì các hãng (Apple, Samsung, Sony...) giữ kín kho Serial nội bộ, và lưu Serial cá nhân của người dùng có rủi ro quyền riêng tư. Giải pháp chia rõ 2 tầng:
+          </p>
+          <ul class="list-clean">
+            <li>
+              <span class="bullet bullet-sky">1</span>
+              <span><strong>Tầng Mở (Phase 1 - 2 · Open Verification):</strong> Kiểm tra định dạng &amp; checksum 100% cục bộ (thuật toán <strong>IMEI Luhn</strong> + giải mã đầu số <strong>TAC</strong> nhận diện hãng/model, giải mã GS1, soi URL QR lừa đảo qua <strong>DOSafe</strong>) -&gt; sau đó <strong>deep-link 1 chạm sang cổng bảo hành chính hãng</strong> để xác thực trực tiếp với hãng.</span>
+            </li>
+            <li>
+              <span class="bullet bullet-amber">2</span>
+              <span><strong>Tầng Đối tác Hãng (Phase 3 · B2B qua <code>rate.businesses</code>):</strong> Chỉ khi nhãn hàng chủ động tham gia chương trình Rate Verified, hệ thống mới tạo <code>rate.origin_batches</code> (lô sản xuất) và <code>rate.origin_units</code> (lưu <code>serial_hash</code> băm bằng HMAC có khóa bí mật phía server / salt riêng theo từng hãng để chống dò ngược + <code>qr_token</code> duy nhất gắn với <code>master_product_id</code> &amp; <code>business_id</code>).</span>
+            </li>
+            <li>
+              <span class="bullet bullet-amber">3</span>
+              <span><strong>Phát hiện tem QR bị sao chép (Anomaly Detection):</strong> Với <code>rate.origin_units</code>, nếu 1 mã <code>qr_token</code> bị quét lặp bất thường nhiều lần từ nhiều thiết bị/khu vực khác nhau, Rate lập tức bật cảnh báo "Mã này đã bị quét lặp - nghi ngờ tem in nhân bản".</span>
+            </li>
+          </ul>
+        </div>
+      </div>
+
+      <!-- 3. Packaging & Regulatory Compliance -->
+      <div style="margin-top: 28px;">
+        <div style="display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 12px;">
+          <h3 style="margin: 0;">3. Hồ sơ Pháp lý &amp; Nhãn Bao bì theo Ngành hàng (Packaging &amp; Regulatory Compliance)</h3>
+          <span class="pill pill-sky">Nghị định 43/2017 &amp; 111/2021/NĐ-CP</span>
+        </div>
+        <p style="margin: 0 0 16px; font-size: 0.92rem; color: var(--fg-secondary);">
+          Để lưu trọn vẹn giấy phép an toàn thực phẩm, số công bố mỹ phẩm, giấy phép nhập khẩu và thông tin trên tem nhãn phụ mà không làm phình bảng sản phẩm chính bởi hàng chục cột rỗng (sparse columns), Rate chuẩn hóa thành 2 lớp gọn gàng:
+        </p>
+
+        <div class="grid-2" style="margin-bottom: 18px;">
+          <div class="card">
+            <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 10px;">
+              <h3 style="margin: 0; font-size: 1rem;">Siêu dữ liệu Bao bì cốt lõi (NĐ 43/2017 &amp; 111/2021)</h3>
+              <span class="pill pill-neutral">Tách rõ SKU vs. Lô</span>
+            </div>
+            <ul class="list-clean">
+              <li>
+                <span class="bullet bullet-good">A</span>
+                <span><strong>Lưu ở cấp SKU / Biến thể:</strong> <code>country_of_origin</code> (xuất xứ hàng hóa), <code>responsible_entity</code> (nhà sản xuất / đơn vị nhập khẩu &amp; phân phối, liên kết thẳng tới <code>rate.businesses</code>), <code>vietnamese_sub_label_required</code> (yêu cầu tem nhãn phụ tiếng Việt), <code>net_content</code> (định lượng / dung tích), <code>storage_and_warnings</code> (bảo quản &amp; cảnh báo an toàn).</span>
+              </li>
+              <li>
+                <span class="bullet bullet-amber">B</span>
+                <span><strong>Chỉ đọc động ở cấp Lô / Hộp (KHÔNG lưu cứng vào SKU):</strong> <code>mfg_date</code> (NSX), <code>exp_date</code> (HSD) và <code>lot_number</code> (số lô) thay đổi theo từng đợt sản xuất nên chỉ đọc trực tiếp khi người dùng quét/chụp bao bì (hoặc gắn vào <code>rate.origin_batches</code> ở Phase 3).</span>
+              </li>
+            </ul>
+          </div>
+
+          <div class="card">
+            <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 10px;">
+              <h3 style="margin: 0; font-size: 1rem;">Bảng chuẩn hóa <code>rate.product_certifications</code></h3>
+              <span class="pill pill-sky">Quan hệ 1-nhiều · Không cột rỗng</span>
+            </div>
+            <p style="margin: 0 0 10px; font-size: 0.87rem; color: var(--fg-secondary);">
+              Gắn 1-nhiều vào <code>rate.items</code> / <code>rate.master_products</code> để 1 sản phẩm có thể mang nhiều chứng nhận song song mà không cần sửa schema khi thêm ngành mới:
+            </p>
+            <div style="font-family: var(--font-mono); font-size: 0.8rem; color: #e5e7eb; background: var(--bg-elevated); border: 1px solid var(--border-strong); border-radius: 10px; padding: 12px; line-height: 1.7;">
+              <code>cert_type</code> · <code>cert_number</code> · <code>issuing_authority</code><br>
+              <code>holder_business_id</code> (FK -&gt; <code>rate.businesses</code>)<br>
+              <code>issued_at</code> · <code>expires_at</code> · <code>official_lookup_url</code><br>
+              <code>verification_status</code>: <code>format_valid</code> | <code>authority_matched</code> | <code>brand_attested</code><br>
+              <code>provenance</code> (nguồn gốc &amp; độ tin cậy dữ liệu)
+            </div>
+          </div>
+        </div>
+
+        <!-- 4-Sector Category Compliance Matrix -->
+        <div class="table-wrap" style="margin-bottom: 18px;">
+          <table>
+            <thead>
+              <tr>
+                <th>Nhóm ngành hàng tại VN</th>
+                <th>Giấy phép &amp; Chứng nhận trên bao bì</th>
+                <th>Thông tin bao bì / nhãn phụ đặc thù</th>
+                <th>Cổng đối chiếu công khai</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>Thực phẩm / Sữa / TPCN</strong></td>
+                <td>Số ĐKSP (Cục ATTP - Bộ Y tế), Số Tự công bố sản phẩm, VSATTP, GMP, HACCP, OCOP.</td>
+                <td>NSX / HSD / Số lô (đọc động), định lượng, cảnh báo dị ứng &amp; khuyến cáo TPCN.</td>
+                <td>Cổng dịch vụ công Cục An toàn thực phẩm (<code>vfa.gov.vn</code>).</td>
+              </tr>
+              <tr>
+                <td><strong>Mỹ phẩm</strong></td>
+                <td>Số Phiếu công bố mỹ phẩm (<code>CBMP-QLD</code> / <code>CBMP-HCM</code>).</td>
+                <td>Đơn vị chịu trách nhiệm đưa ra thị trường, bảng thành phần chuẩn INCI, tem nhãn phụ tiếng Việt.</td>
+                <td>Cổng tra cứu Cục Quản lý Dược (<code>dav.gov.vn</code>) / Sở Y tế.</td>
+              </tr>
+              <tr>
+                <td><strong>Điện tử / Gia dụng</strong></td>
+                <td>Dấu hợp quy <code>CR</code> / <code>ICT</code> (Cục Viễn thông), Nhãn năng lượng (Bộ Công Thương), giấy phép nhập khẩu chuyên ngành, CE / FCC / RoHS.</td>
+                <td>Mã model <code>brand_mpn</code>, mã thị trường (<code>VN/A</code>), thông số điện áp &amp; tem bảo hành điện tử.</td>
+                <td>Cục Viễn thông / Cổng Nhãn năng lượng Bộ Công Thương &amp; hãng.</td>
+              </tr>
+              <tr>
+                <td><strong>Hàng nhập khẩu &amp; Mẹ-Bé / Y tế</strong></td>
+                <td>Chứng nhận <code>C/O</code> - <code>C/Q</code>, số lưu hành trang thiết bị y tế, chứng nhận hợp quy đồ chơi trẻ em (<code>QCVN 3:2019</code>).</td>
+                <td>Tem nhãn phụ tiếng Việt bắt buộc ghi rõ tên, địa chỉ đơn vị nhập khẩu &amp; phân phối.</td>
+                <td>Cổng Quản lý Thiết bị y tế (<code>dmec.moh.gov.vn</code>) / Tổng cục TCĐLCL.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <!-- Phase 2 OCR Synergy Callout -->
+        <div class="callout callout-emerald" style="margin-bottom: 0;">
+          <div class="callout-icon" style="background: var(--emerald-soft); color: #4ade80;">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"></path><circle cx="12" cy="13" r="4"></circle></svg>
+          </div>
+          <div>
+            <strong style="color: #bbf7d0; display: block; margin-bottom: 4px;">Cộng hưởng Phase 2: Chụp mặt sau / Tem nhãn phụ bao bì -&gt; AI OCR &amp; Tra cứu công khai tức thì</strong>
+            <span style="color: var(--fg-secondary); font-size: 0.9rem;">
+              Bên cạnh quét mã vạch, ở Phase 2 người dùng có thể bấm chụp mặt sau vỏ hộp hoặc tem nhãn phụ tiếng Việt: hệ thống OCR trích xuất tự động <strong>Số ĐKSP / Số CBMP / Dấu CR / NSX-HSD</strong>, kiểm tra đúng cấu trúc (<code>format_valid</code>), đối chiếu với <code>rate.product_certifications</code> và mở nút 1 chạm dẫn thẳng sang cổng tra cứu công khai của Cục ATTP hoặc Cục Quản lý Dược.
+            </span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- SECTION 3: 3-PHASE ARCHITECTURE -->
+    <section id="kien-truc">
+      <div class="section-kicker">Mục 3 · Lộ trình triển khai 3 Giai đoạn</div>
+      <h2>Từ <code>$0</code> ra mắt ngay tới Hệ sinh thái Xác thực Thương hiệu</h2>
+      <p class="section-desc">
+        Thiết kế tách bạch 3 giai đoạn độc lập để Phase 1 có thể ra mắt ngay trên <code>DOS/Rate</code> mà không chạm vào Shared Prod Supabase (<code>DOS-Me</code>), kiểm chứng nhu cầu thực tế của người dùng rồi mới đầu tư mở rộng dữ liệu và B2B.
+      </p>
+
+      <div class="grid-3">
+        <!-- Phase 1 -->
+        <article class="phase-card" style="border-top: 3px solid var(--emerald);">
+          <div class="phase-head">
+            <span class="pill pill-emerald">PHASE 1 · RA MẮT NGAY</span>
+            <span class="pill pill-neutral">$0 DB Migration</span>
+          </div>
+          <h3>Quét QR / Barcode &amp; IMEI mở ngay trên <code>/inspect</code></h3>
+          <p style="margin: 0; font-size: 0.9rem; color: var(--fg-secondary);">
+            Triển khai 100% trong repo <code>DOS/Rate</code>, bổ sung tab/nút "Quét mã QR / Mã vạch" ngay cạnh ô dán link sàn TMĐT hiện tại.
+          </p>
+          <ul class="list-clean">
+            <li>
+              <span class="bullet bullet-good">1</span>
+              <span><strong>Camera Scanner đa nền tảng:</strong> Ưu tiên <code>BarcodeDetector</code> gốc trình duyệt (Chrome/Android) + tự động lazy-load WASM/JS nhẹ cho iOS Safari &amp; Desktop, kèm ô nhập mã tay (EAN/UPC/IMEI).</span>
+            </li>
+            <li>
+              <span class="bullet bullet-good">2</span>
+              <span><strong>Bộ giải mã GS1 &amp; IMEI cục bộ:</strong> Kiểm tra Checksum EAN-13/EAN-8/UPC-A/GTIN-14, nhận diện đầu số GS1 (<code>893</code> VN, <code>880</code> KR, <code>490-499</code> JP...) và kiểm tra IMEI Luhn + đầu số TAC nhận diện hãng.</span>
+            </li>
+            <li>
+              <span class="bullet bullet-good">3</span>
+              <span><strong>QR Phishing Shield (DOSafe):</strong> Mọi URL quét từ QR đều đi qua lớp kiểm định <code>/inspect</code> + DOSafe (cùng ngưỡng sạch <code>&lt; 20</code>, thận trọng <code>20-49</code>, cảnh báo <code>50+</code>) và chặn tự mở link độc hại.</span>
+            </li>
+            <li>
+              <span class="bullet bullet-good">4</span>
+              <span><strong>Open Lookup + Rate Catalog Matcher:</strong> Tra nguồn mở (Open Food Facts / Open Beauty Facts / UPC lookup có cache) để lấy tên/hãng -&gt; khớp vào 32 ngành hàng trên Rate.vn lấy giá sàn &amp; review 5 sao.</span>
+            </li>
+            <li>
+              <span class="bullet bullet-good">5</span>
+              <span><strong>Official Brand IMEI/Serial Router:</strong> Danh bạ cổng check bảo hành chính thức của Apple, Samsung, Sony, LG, Daikin, Xiaomi, Panasonic, Dyson... được kiểm duyệt chặt.</span>
+            </li>
+          </ul>
+        </article>
+
+        <!-- Phase 2 -->
+        <article class="phase-card" style="border-top: 3px solid var(--sky);">
+          <div class="phase-head">
+            <span class="pill pill-sky">PHASE 2 · LÀM GIÀU CATALOG</span>
+            <span class="pill pill-neutral">DOS-Me + Crawler</span>
+          </div>
+          <h3>Bảng <code>rate.product_identifiers</code> khớp nội bộ <code>&lt; 150ms</code></h3>
+          <p style="margin: 0; font-size: 0.9rem; color: var(--fg-secondary);">
+            Triển khai sau khi Phase 1 có lượng quét thực tế. Xin phép JOY mở PR migration chuẩn qua <code>DOS-Me</code> (beta -&gt; prod).
+          </p>
+          <ul class="list-clean">
+            <li>
+              <span class="bullet bullet-sky">1</span>
+              <span><strong>Bảng định danh &amp; chứng nhận chuẩn hóa:</strong> Tạo <code>rate.product_identifiers</code> (<code>gtin</code>/<code>ean13</code>/<code>upc</code>, <code>market_code</code>, <code>brand_mpn</code>, <code>country_of_origin</code>, <code>provenance</code>) và <code>rate.product_certifications</code> (số công bố ATTP, CBMP, hợp quy CR/ICT, link tra cứu cơ quan quản lý) gắn vào <code>rate.master_products.id</code>.</span>
+            </li>
+            <li>
+              <span class="bullet bullet-sky">2</span>
+              <span><strong>Làm giàu tự động từ <code>DOS/Rate-Services</code>:</strong> Crawler thu thập và chuẩn hóa mã GTIN/EAN, mã thị trường (<code>VN/A</code>...) từ trang thông số chính hãng và nhà phân phối ủy quyền.</span>
+            </li>
+            <li>
+              <span class="bullet bullet-sky">3</span>
+              <span><strong>Trải nghiệm tức thì không phụ thuộc bên thứ 3:</strong> Quét vỏ hộp điện thoại, tai nghe, nồi chiên, mỹ phẩm khớp thẳng <code>master_product_id</code> trong <code>&lt; 150ms</code>, giảm thiểu tình trạng thiếu dữ liệu.</span>
+            </li>
+            <li>
+              <span class="bullet bullet-sky">4</span>
+              <span><strong>Cộng đồng đóng góp có kiểm duyệt:</strong> Cho phép người dùng đề xuất ghép mã vạch còn thiếu vào <code>master_product_id</code> trên Rate (chỉ kích hoạt sau kiểm tra chéo &amp; gắn nhãn <code>provenance</code>).</span>
+            </li>
+          </ul>
+        </article>
+
+        <!-- Phase 3 -->
+        <article class="phase-card" style="border-top: 3px solid var(--amber);">
+          <div class="phase-head">
+            <span class="pill pill-amber">PHASE 3 · B2B PARTNER HUB</span>
+            <span class="pill pill-neutral">Monetization</span>
+          </div>
+          <h3>Xác thực từng hộp cho Nhãn hàng qua <code>rate.businesses</code></h3>
+          <p style="margin: 0; font-size: 0.9rem; color: var(--fg-secondary);">
+            Mở rộng kênh doanh thu B2B bền vững dựa trên nền tảng Business Claim sẵn có của Rate.vn.
+          </p>
+          <ul class="list-clean">
+            <li>
+              <span class="bullet bullet-amber">1</span>
+              <span><strong>Bảng lô &amp; đơn vị sản phẩm:</strong> Tạo <code>rate.origin_batches</code> và <code>rate.origin_units</code> (lưu <code>serial_hash</code> / <code>qr_token</code> gắn với <code>master_product_id</code> + <code>business_id</code>) hoặc kết nối API tem cào của hãng.</span>
+            </li>
+            <li>
+              <span class="bullet bullet-amber">2</span>
+              <span><strong>Huy hiệu "Xác thực trực tiếp bởi Hãng":</strong> Phân biệt rõ ràng về mặt thị giác giữa "Mã vạch GS1 hợp lệ" (cấp SKU) và "Verified by Brand" (xác thực từng chiếc hộp vật lý).</span>
+            </li>
+            <li>
+              <span class="bullet bullet-amber">3</span>
+              <span><strong>Phát hiện quét lặp bất thường &amp; bảo vệ thương hiệu:</strong> Cảnh báo tức thì nếu 1 <code>qr_token</code> bị quét ở nhiều nơi khác nhau, đồng thời tổng hợp báo cáo domain giả mạo bị DOSafe chặn cho Hãng.</span>
+            </li>
+            <li>
+              <span class="bullet bullet-amber">4</span>
+              <span><strong>Giữ trọn tính độc lập của Rate:</strong> Đối tác trả phí cho hạ tầng xác thực và bảo vệ thương hiệu, TUYỆT ĐỐI không được can thiệp điểm 5 sao hay ẩn đánh giá tiêu cực.</span>
+            </li>
+          </ul>
+        </article>
+      </div>
+
+      <!-- Flow Diagram -->
+      <div class="flow-box">
+        <div style="display: flex; flex-wrap: wrap; justify-content: space-between; gap: 10px; align-items: center;">
+          <div>
+            <h3 style="margin-bottom: 4px;">Luồng xử lý dữ liệu khép kín của <code>/inspect</code> (Phase 1)</h3>
+            <span style="font-size: 0.86rem; color: var(--fg-secondary);">Không có bước nào gửi hình ảnh camera về server; mọi liên kết đều đi qua chốt chặn an toàn trước khi mở.</span>
+          </div>
+          <span class="pill pill-emerald">Zero Image Upload</span>
+        </div>
+
+        <div class="flow-steps">
+          <div class="flow-step">
+            <div class="flow-num">BƯỚC 01 · TRÊN THIẾT BỊ</div>
+            <h4>Quét Camera hoặc Nhập mã</h4>
+            <p>Trình duyệt chạy <code>BarcodeDetector</code> (hoặc WASM fallback cho iOS) giải mã ngay trên máy ra chuỗi text thuần (chữ số EAN/UPC hoặc URL QR), rồi tắt camera tức thì.</p>
+          </div>
+          <div class="flow-step">
+            <div class="flow-num">BƯỚC 02 · PHÂN LOẠI</div>
+            <h4>Tách luồng QR URL vs Mã vạch</h4>
+            <p>Chuỗi <code>http(s)://</code> chuyển sang lá chắn QR (cấm tự mở link). Chuỗi 8-14 số chạy bộ kiểm tra Checksum &amp; đầu số GS1 ngay tại trình duyệt (0ms).</p>
+          </div>
+          <div class="flow-step">
+            <div class="flow-num">BƯỚC 03 · KIỂM ĐỊNH</div>
+            <h4>DOSafe &amp; Khớp Danh mục Rate</h4>
+            <p>URL đi qua <code>/api/v1/rate/inspect</code> + DOSafe. Mã vạch tra Open Lookup (Phase 1) / bảng <code>rate.product_identifiers</code> (Phase 2) -&gt; khớp 32 ngành hàng Rate.vn + Brand Router.</p>
+          </div>
+          <div class="flow-step">
+            <div class="flow-num">BƯỚC 04 · HIỂN THỊ</div>
+            <h4>Thẻ kết quả 3 trạng thái rõ ràng</h4>
+            <p>Hiển thị đúng 1 trong 3 thẻ: Khớp Rate (Giá sàn + 5 sao + Check hãng), Chặn QR lừa đảo (Đỏ DOSafe), hoặc Fallback trung thực (Không bao giờ bịa hàng thật).</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- SECTION 4: INTERACTIVE UI MOCKUP -->
+    <section id="mockup">
+      <div class="section-kicker">Mục 4 · Bản mẫu Giao diện Tương tác (Live Interactive Preview)</div>
+      <h2>Trải nghiệm 3 trạng thái kết quả quét trên <code>rate.vn/inspect</code></h2>
+      <p class="section-desc">
+        Anh JOY bấm trực tiếp vào 3 nút kịch bản bên dưới và chuyển qua lại giữa khung <strong>Desktop / Mobile</strong> để xem trước chính xác cách người dùng sẽ nhìn thấy kết quả quét trên giao diện tối của Rate.vn. Toàn bộ điểm đánh giá đều tuân thủ tuyệt đối chuẩn <strong>5 sao (★)</strong>.
+      </p>
+
+      <div class="mockup-shell">
+        <div class="mockup-toolbar">
+          <div class="tab-group" role="tablist" aria-label="Chọn kịch bản quét">
+            <button type="button" class="tab-btn" role="tab" id="tab-valid" aria-selected="true" aria-controls="panel-valid" data-target="panel-valid" data-tone="emerald" data-code="8806095658483 · EAN-13">
+              <span>✓</span> 1. EAN-13 hợp lệ (Khớp Rate.vn)
+            </button>
+            <button type="button" class="tab-btn" role="tab" id="tab-phishing" aria-selected="false" aria-controls="panel-phishing" data-target="panel-phishing" data-tone="red" data-code="https://apple-check-vn.xyz/verify-imei">
+              <span>⚠</span> 2. QR lừa đảo (Chặn bởi DOSafe)
+            </button>
+            <button type="button" class="tab-btn" role="tab" id="tab-fallback" aria-selected="false" aria-controls="panel-fallback" data-target="panel-fallback" data-tone="amber" data-code="8934673101127 · EAN-13">
+              <span>i</span> 3. Chưa có trong Rate (Honest Fallback)
+            </button>
+          </div>
+
+          <div class="viewport-switch" aria-label="Chuyển khung nhìn">
+            <button type="button" class="vp-btn" id="vp-desktop" aria-pressed="true">Desktop</button>
+            <button type="button" class="vp-btn" id="vp-mobile" aria-pressed="false">Mobile</button>
+          </div>
+        </div>
+
+        <div class="mockup-stage">
+          <div class="device-frame" id="deviceFrame">
+            <div class="browser-bar">
+              <div class="browser-dots" aria-hidden="true">
+                <span></span><span></span><span></span>
+              </div>
+              <div class="url-pill">https://rate.vn/inspect</div>
+              <span style="font-size: 0.74rem; color: #4ade80; font-weight: 700;">● Camera cục bộ</span>
+            </div>
+
+            <div class="inspect-body">
+              <!-- Shared Top Input Bar -->
+              <div class="scan-input-bar">
+                <div class="scan-code-display">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#9ca3af" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7V5a2 2 0 0 1 2-2h2"></path><path d="M17 3h2a2 2 0 0 1 2 2v2"></path><path d="M21 17v2a2 2 0 0 1-2 2h-2"></path><path d="M7 21H5a2 2 0 0 1-2-2v-2"></path><line x1="7" y1="12" x2="17" y2="12"></line></svg>
+                  <span id="activeCodeText">8806095658483 · EAN-13</span>
+                </div>
+                <span class="pill pill-neutral">Quét lại bằng Camera</span>
+              </div>
+
+              <!-- PANEL 1: VALID EAN-13 MATCHED -->
+              <div class="outcome-panel is-active" id="panel-valid" role="tabpanel" aria-labelledby="tab-valid">
+                <div class="outcome-card outcome-card-safe">
+                  <div style="display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between;">
+                    <div style="display: flex; flex-wrap: wrap; gap: 8px; align-items: center;">
+                      <span class="pill pill-emerald">✓ Checksum EAN-13 hợp lệ</span>
+                      <span class="pill pill-sky">GS1 880 · Quốc gia đăng ký mã: Hàn Quốc</span>
+                      <span class="pill pill-neutral">Khớp sản phẩm trên Rate.vn</span>
+                    </div>
+                    <span style="font-family: var(--font-mono); font-size: 0.78rem; color: var(--fg-muted);">GTIN: 8806095658483</span>
+                  </div>
+
+                  <div class="product-split">
+                    <div style="display: grid; gap: 10px;">
+                      <div>
+                        <div style="font-size: 0.78rem; color: var(--fg-muted); font-weight: 600; text-transform: uppercase;">Tai nghe không dây · Samsung</div>
+                        <h3 style="font-size: 1.28rem; margin: 2px 0 0;">Samsung Galaxy Buds3 Pro (SM-R630)</h3>
+                      </div>
+
+                      <div class="price-row">
+                        <span class="price-main">3.890.000₫</span>
+                        <span class="delta-badge">-12,8% so với TB 30 ngày</span>
+                      </div>
+                      <div style="font-size: 0.82rem; color: var(--fg-secondary);">
+                        Giá sàn thật thấp nhất từ 9 nhà bán lẻ chính hãng đang theo dõi · Giá niêm yết 5.490.000₫.
+                      </div>
+
+                      <div class="star-row">
+                        <span class="stars-gold" aria-label="4,8 trên 5 sao">★★★★★ 4,8</span>
+                        <span style="color: var(--fg-secondary); font-size: 0.84rem;">Người mua (1.240 đánh giá đã lọc seeding)</span>
+                      </div>
+                      <div class="star-row">
+                        <span class="stars-expert" aria-label="4,4 trên 5 sao">★★★★☆ 4,4</span>
+                        <span style="color: var(--fg-secondary); font-size: 0.84rem;">Chuyên gia · Khử ồn ANC &amp; micro đàm thoại tốt</span>
+                      </div>
+                    </div>
+
+                    <div class="sub-metric-box">
+                      <div style="font-weight: 700; color: var(--fg-primary);">Tóm tắt kiểm chứng nhanh trên Rate</div>
+                      <div>• <strong>Cảnh báo giá bất thường:</strong> Nếu nơi bán chào dưới <code>2.800.000₫</code> (hàng mới nguyên seal), nguy cơ rất cao là hàng giả hoặc hàng dựng.</div>
+                      <div>• <strong>Tỷ lệ review nghi vấn:</strong> Thấp (đã loại bỏ 64 bình luận lặp mẫu).</div>
+                      <div>• <strong>Cổng hãng chính thức:</strong> Đã xác minh tên miền <code>samsung.com/vn</code>.</div>
+                    </div>
+                  </div>
+
+                  <div class="cta-row">
+                    <span class="mock-btn mock-btn-red">
+                      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path><polyline points="9 12 11 14 15 10"></polyline></svg>
+                      Kiểm tra bảo hành chính hãng
+                    </span>
+                    <span class="mock-btn">
+                      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"></polyline></svg>
+                      Xem lịch sử giá
+                    </span>
+                  </div>
+
+                  <div class="honest-foot">
+                    <strong>Lưu ý minh bạch:</strong> Mã vạch EAN-13 xác nhận đúng mã SKU đăng ký của dòng sản phẩm này, không thay thế bước đối chiếu số Serial / IMEI vật lý trên vỏ hộp và thân máy tại trang bảo hành chính hãng.
+                  </div>
+                </div>
+              </div>
+
+              <!-- PANEL 2: PHISHING QR BLOCKED BY DOSAFE -->
+              <div class="outcome-panel" id="panel-phishing" role="tabpanel" aria-labelledby="tab-phishing">
+                <div class="outcome-card outcome-card-danger">
+                  <div style="display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between;">
+                    <div style="display: flex; flex-wrap: wrap; gap: 8px; align-items: center;">
+                      <span class="pill pill-red">✕ NGUY HIỂM · ĐÃ CHẶN TỰ ĐỘNG MỞ LINK</span>
+                      <span class="pill pill-neutral">Bảo vệ bởi DOSafe</span>
+                    </div>
+                    <span style="font-size: 0.8rem; font-weight: 800; color: #ff7b77;">Mức rủi ro DOSafe: Cao (88%)</span>
+                  </div>
+
+                  <div>
+                    <h3 style="color: #fecaca; font-size: 1.22rem; margin-bottom: 6px;">Phát hiện mã QR giả mạo trang kiểm tra bảo hành (Phishing)</h3>
+                    <p style="margin: 0; font-size: 0.9rem; color: var(--fg-secondary);">
+                      Rate.vn đã giữ liên kết này ở dạng văn bản và <strong>chặn trình duyệt tự chuyển hướng</strong> để bảo vệ tài khoản Apple ID, mật khẩu và mã OTP của bạn.
+                    </p>
+                  </div>
+
+                  <div class="blocked-url-box">
+                    Liên kết bị chặn: <strong>https://apple-check-vn[.]xyz/verify-imei</strong>
+                  </div>
+
+                  <div class="sub-metric-box" style="border-color: var(--brand-red-border);">
+                    <div style="font-weight: 700; color: #fecaca;">Vì sao DOSafe cảnh báo đỏ liên kết này?</div>
+                    <div>• <strong>Giả mạo thương hiệu:</strong> Dùng tên miền đuôi lạ <code>.xyz</code> bắt chước cổng Apple, không thuộc hệ thống tên miền chính thức <code>apple.com</code>.</div>
+                    <div>• <strong>Tuổi tên miền rủi ro:</strong> Mới đăng ký gần đây và có mẫu trang thu thập thông tin đăng nhập / số điện thoại.</div>
+                    <div>• <strong>Dấu hiệu tem QR giả:</strong> Thường được dán đè lên vỏ hộp phụ kiện hoặc hàng xách tay nhái để đánh lừa người mua khi quét thử.</div>
+                  </div>
+
+                  <div class="cta-row">
+                    <span class="mock-btn mock-btn-emerald">
+                      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path><polyline points="9 12 11 14 15 10"></polyline></svg>
+                      Mở trang chính hãng an toàn (checkcoverage.apple.com)
+                    </span>
+                    <span class="mock-btn">Gửi báo cáo tem QR giả này</span>
+                  </div>
+                </div>
+              </div>
+
+              <!-- PANEL 3: UNINDEXED BARCODE HONEST FALLBACK -->
+              <div class="outcome-panel" id="panel-fallback" role="tabpanel" aria-labelledby="tab-fallback">
+                <div class="outcome-card outcome-card-fallback">
+                  <div style="display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between;">
+                    <div style="display: flex; flex-wrap: wrap; gap: 8px; align-items: center;">
+                      <span class="pill pill-emerald">✓ Checksum EAN-13 hợp lệ</span>
+                      <span class="pill pill-sky">GS1 893 · Việt Nam</span>
+                      <span class="pill pill-amber">Chưa có trong danh mục Rate.vn</span>
+                    </div>
+                    <span style="font-family: var(--font-mono); font-size: 0.78rem; color: var(--fg-muted);">GTIN: 8934673101127</span>
+                  </div>
+
+                  <div>
+                    <h3 style="font-size: 1.2rem; margin-bottom: 6px;">Mã vạch đúng chuẩn GS1 Việt Nam, nhưng chưa có dữ liệu giá &amp; đánh giá</h3>
+                    <p style="margin: 0; font-size: 0.9rem; color: var(--fg-secondary);">
+                      Hệ thống đã kiểm tra cấu trúc toán học của 13 chữ số hoàn toàn hợp lệ và thuộc dải mã doanh nghiệp đăng ký tại Việt Nam (<code>893</code>). Tuy nhiên, sản phẩm này hiện chưa nằm trong 32 ngành hàng theo dõi giá của Rate.vn.
+                    </p>
+                  </div>
+
+                  <div class="callout callout-warn" style="margin-bottom: 0; padding: 14px 16px;">
+                    <div class="callout-icon" style="width: 30px; height: 30px; background: var(--amber-soft); color: #fbbf24;">
+                      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle><line x1="12" y1="8" x2="12" y2="12"></line><line x1="12" y1="16" x2="12.01" y2="16"></line></svg>
+                    </div>
+                    <div style="font-size: 0.87rem; color: #fde68a;">
+                      <strong>Mã vạch chỉ xác nhận mã đăng ký sản phẩm, không thay thế kiểm tra hàng thật từng hộp.</strong> Việc mã chưa xuất hiện trên Rate.vn cũng không có nghĩa đây là hàng giả.
+                    </div>
+                  </div>
+
+                  <div class="cta-row">
+                    <span class="mock-btn mock-btn-red">Tìm theo tên sản phẩm trên Rate.vn</span>
+                    <span class="mock-btn">Tra cứu trang chính hãng</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Mini Live Local GS1 & IMEI Decoder Demo -->
+      <div class="gs1-tester">
+        <div style="display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px;">
+          <div>
+            <h3 style="margin-bottom: 2px;">Thử nghiệm bộ giải mã GS1 &amp; IMEI Luhn chạy 100% cục bộ (0ms)</h3>
+            <span style="font-size: 0.86rem; color: var(--fg-secondary);">Anh JOY có thể nhập thử mã EAN-13 (13 số), UPC-A (12 số) hoặc IMEI (15 số) bằng các mẫu có sẵn bên dưới (hoạt động hoàn toàn offline ngay trong file HTML này).</span>
+          </div>
+          <span class="pill pill-sky">Thuật toán GS1 &amp; Luhn thật</span>
+        </div>
+
+        <div class="gs1-form">
+          <input id="gs1Input" class="gs1-input" type="text" inputmode="numeric" maxlength="15" value="8934673101127" placeholder="Nhập mã EAN-13 (13 số), UPC-A (12 số) hoặc IMEI (15 số)..." aria-label="Nhập mã vạch hoặc IMEI để kiểm tra cục bộ" />
+          <button type="button" class="mock-btn mock-btn-red" id="gs1RunBtn">Kiểm tra cục bộ</button>
+        </div>
+
+        <div class="gs1-samples">
+          <button type="button" class="sample-chip" data-sample="8934673101127">8934673101127 (GS1 VN hợp lệ)</button>
+          <button type="button" class="sample-chip" data-sample="8806095658483">8806095658483 (GS1 Hàn Quốc)</button>
+          <button type="button" class="sample-chip" data-sample="4901234567894">4901234567894 (GS1 Nhật Bản)</button>
+          <button type="button" class="sample-chip" data-sample="353918051234561">353918051234561 (IMEI 15 số Luhn hợp lệ)</button>
+          <button type="button" class="sample-chip" data-sample="8934673101129">8934673101129 (Sai Checksum)</button>
+        </div>
+
+        <div class="gs1-result" id="gs1Result" aria-live="polite"></div>
+      </div>
+    </section>
+
+    <!-- SECTION 5: COMPETITIVE LANDSCAPE -->
+    <section id="canh-tranh">
+      <div class="section-kicker">Mục 5 · Phân tích Cạnh tranh tại Thị trường Việt Nam</div>
+      <h2>Rate.vn <code>/inspect</code> đứng ở đâu so với iCheck, Barcode Việt và Google Lens?</h2>
+      <p class="section-desc">
+        Rate.vn không cạnh tranh trực diện để trở thành công ty in tem chống giả (thế mạnh của iCheck). Thay vào đó, Rate kết hợp <strong>quét mã không cần tải app</strong> với lợi thế độc nhất chưa đối thủ nào tại Việt Nam có trọn bộ: <strong>Giá sàn thật đa sàn + Review 5 sao lọc ảo + DOSafe chặn QR lừa đảo</strong>.
+      </p>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Tiêu chí so sánh</th>
+              <th>iCheck</th>
+              <th>Barcode Việt</th>
+              <th>Google Lens</th>
+              <th class="col-highlight">Rate.vn <code>/inspect</code></th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>Cách dùng trên điện thoại</strong></td>
+              <td>Bắt buộc tải app riêng, nhiều pop-up quảng cáo.</td>
+              <td>App riêng, giao diện cũ, có quảng cáo.</td>
+              <td>Tích hợp sẵn trên Android / ứng dụng Google.</td>
+              <td class="col-highlight"><strong>Mở thẳng trình duyệt web</strong>, không cần cài app, sạch quảng cáo.</td>
+            </tr>
+            <tr>
+              <td><strong>Chặn mã QR lừa đảo (Quishing)</strong></td>
+              <td>Hạn chế, chủ yếu phục vụ tem QR nội bộ của iCheck.</td>
+              <td>Không có bộ máy đánh giá rủi ro tên miền lừa đảo.</td>
+              <td>Hiển thị link trực tiếp, ít cảnh báo đặc thù lừa đảo VN.</td>
+              <td class="col-highlight"><strong>Chặn trước khi mở qua DOSafe</strong>, giải thích lý do rủi ro bằng tiếng Việt rõ ràng.</td>
+            </tr>
+            <tr>
+              <td><strong>Giá sàn thật &amp; Lịch sử giá đa sàn VN</strong></td>
+              <td>Chỉ có giá niêm yết hoặc vài shop đối tác.</td>
+              <td>Hầu như không có lịch sử giá thực tế.</td>
+              <td>Trả danh sách kết quả tìm kiếm, dễ dính giá ảo / quảng cáo trả tiền.</td>
+              <td class="col-highlight"><strong>Giá sàn thật + delta biến động 30 ngày</strong>, phát hiện ngay bẫy giá rẻ bất thường.</td>
+            </tr>
+            <tr>
+              <td><strong>Đánh giá người mua lọc Seeding</strong></td>
+              <td>Bình luận cộng đồng nhỏ, chưa có bộ lọc seeding đa sàn.</td>
+              <td>Ít đánh giá cập nhật.</td>
+              <td>Tổng hợp rời rạc từ web, không lọc review ảo.</td>
+              <td class="col-highlight"><strong>Hệ thống sao 5 bậc (★)</strong> tách biệt Người mua đã lọc ảo &amp; Chuyên gia.</td>
+            </tr>
+            <tr>
+              <td><strong>Trung thực về giới hạn mã vạch 1D</strong></td>
+              <td>Người dùng dễ hiểu nhầm tick xanh mã vạch là hàng thật.</td>
+              <td>Ít giải thích giới hạn sao chép mã vạch.</td>
+              <td>Chỉ tìm ảnh/tên gần giống, không xác thực nguồn gốc.</td>
+              <td class="col-highlight"><strong>Minh bạch 100%:</strong> Phân biệt rõ GS1 SKU vs. Check bảo hành chính hãng / Verified by Brand.</td>
+            </tr>
+            <tr>
+              <td><strong>Cổng check IMEI / Serial chính hãng</strong></td>
+              <td>Chưa tập trung vào đồ công nghệ / điện tử chính hãng.</td>
+              <td>Không có.</td>
+              <td>Người dùng phải tự tìm trên Google (dễ bấm nhầm ads giả).</td>
+              <td class="col-highlight"><strong>1 chạm sang đúng cổng chính thức</strong> của Apple, Samsung, Sony, LG, Daikin, Xiaomi...</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- SECTION 6: EFFORT, COST, RISKS & OWNER DECISIONS -->
+    <section id="chi-phi">
+      <div class="section-kicker">Mục 6 · Công sức, Chi phí, Rủi ro &amp; Quyết định cần JOY duyệt</div>
+      <h2>Bảng ước lượng nguồn lực, hàng rào pháp lý và chốt duyệt triển khai</h2>
+      <p class="section-desc">
+        Thiết kế giữ chi phí vận hành Phase 1 bằng <strong>$0</strong>, bảo vệ tuyệt đối quyền riêng tư camera người dùng và tuân thủ nghiêm ngặt quy tắc sổ cái <code>DOS-Me</code> cho mọi thay đổi cơ sở dữ liệu sau này.
+      </p>
+
+      <div class="table-wrap" style="margin-bottom: 24px;">
+        <table>
+          <thead>
+            <tr>
+              <th>Giai đoạn</th>
+              <th>Phạm vi kỹ thuật</th>
+              <th>Ước lượng công sức</th>
+              <th>Chi phí vận hành thêm</th>
+              <th>Đụng chạm Database</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>Phase 1 (Ưu tiên làm ngay)</strong></td>
+              <td>Camera scanner (<code>BarcodeDetector</code> + WASM fallback), GS1 decoder, DOSafe QR Shield, Open Barcode Lookup + Rate Catalog Matcher, Official Brand Router ngay trên <code>/inspect</code>.</td>
+              <td><strong>3 - 5 ngày công</strong> (tách thành 2 - 3 PR gọn, test đầy đủ).</td>
+              <td><strong class="text-emerald">$0 / tháng</strong> (xử lý cục bộ + nguồn mở có cache).</td>
+              <td><strong>Không</strong> (100% trong <code>DOS/Rate</code>).</td>
+            </tr>
+            <tr>
+              <td><strong>Phase 2 (Sau khi đo adoption)</strong></td>
+              <td>Tạo bảng 1-nhiều <code>rate.product_identifiers</code> &amp; <code>rate.product_certifications</code> gắn vào <code>rate.master_products.id</code> + tính năng chụp nhãn phụ OCR + crawler <code>DOS/Rate-Services</code>.</td>
+              <td><strong>4 - 6 ngày công</strong> (PR <code>DOS-Me</code> + PR crawler + PR web).</td>
+              <td><strong>Không đáng kể</strong> (nằm gọn trong hạ tầng Supabase sẵn có).</td>
+              <td><strong>Có</strong> (xin JOY duyệt mở PR tại <code>DOS-Me</code>, test beta trước prod).</td>
+            </tr>
+            <tr>
+              <td><strong>Phase 3 (B2B Monetization)</strong></td>
+              <td>Brand Partner Verification Hub qua <code>rate.businesses</code> + bảng <code>rate.origin_batches</code> / <code>rate.origin_units</code> (<code>serial_hash</code>, <code>qr_token</code>), phát hiện quét lặp bất thường &amp; huy hiệu "Verified by Brand".</td>
+              <td><strong>Lập đề xuất riêng</strong> sau khi Phase 1-2 đạt lưu lượng ổn định.</td>
+              <td>Tạo doanh thu B2B định kỳ từ nhãn hàng.</td>
+              <td><strong>Có</strong> (bảng đối tác riêng qua <code>DOS-Me</code>).</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3 style="margin-bottom: 12px;">Rủi ro Pháp lý, Bảo mật &amp; Quyền riêng tư (Bắt buộc khóa chặt bằng code)</h3>
+      <div class="grid-4" style="margin-bottom: 28px;">
+        <div class="card">
+          <div class="pill pill-emerald" style="margin-bottom: 10px;">Quyền riêng tư</div>
+          <h3 style="font-size: 0.98rem;">Ảnh Camera 100% cục bộ</h3>
+          <p style="margin: 0; font-size: 0.85rem; color: var(--fg-secondary);">Không upload khung hình lên server và giải phóng <code>MediaStream</code> ngay sau khi đọc mã. Chỉ chuỗi mã text đi qua proxy server (lược bỏ query/token nhạy cảm khỏi log) khi kiểm định DOSafe hoặc Open Lookup.</p>
+        </div>
+        <div class="card">
+          <div class="pill pill-amber" style="margin-bottom: 10px;">Trách nhiệm pháp lý</div>
+          <h3 style="font-size: 0.98rem;">Không khẳng định sai</h3>
+          <p style="margin: 0; font-size: 0.85rem; color: var(--fg-secondary);">Mọi kết quả mã vạch 1D luôn kèm câu lưu ý rõ ràng rằng mã chỉ xác nhận SKU đăng ký, không kết luận hàng thật/giả thay cơ quan chức năng hay hãng.</p>
+        </div>
+        <div class="card">
+          <div class="pill pill-red" style="margin-bottom: 10px;">An toàn QR</div>
+          <h3 style="font-size: 0.98rem;">Allowlist giao thức nghiêm ngặt</h3>
+          <p style="margin: 0; font-size: 0.85rem; color: var(--fg-secondary);">Chỉ cho phép mở <code>https:</code> (và <code>http:</code> có cảnh báo) sau khi qua DOSafe; mọi giao thức khác (<code>javascript:</code>, <code>data:</code>, <code>intent:</code>, deep-link lạ...) chỉ hiển thị dạng văn bản thuần, không bao giờ tự kích hoạt.</p>
+        </div>
+        <div class="card">
+          <div class="pill pill-sky" style="margin-bottom: 10px;">Hiệu năng Web</div>
+          <h3 style="font-size: 0.98rem;">Giữ Lighthouse 98-100</h3>
+          <p style="margin: 0; font-size: 0.85rem; color: var(--fg-secondary);">Chỉ tải lười (dynamic import) bộ giải mã WASM khi người dùng bấm mở Camera trên trình duyệt thiếu <code>BarcodeDetector</code>, không làm nặng lần tải đầu.</p>
+        </div>
+      </div>
+
+      <h3 style="margin-bottom: 12px;">3 Quyết định cần anh JOY duyệt để bắt đầu triển khai Phase 1</h3>
+      <div class="decision-grid">
+        <div class="decision-item">
+          <div class="decision-head">
+            <strong>Quyết định 1 · Phạm vi triển khai ngay (Phase 1 - $0)</strong>
+            <span class="pill pill-emerald">Khuyến nghị: Duyệt làm ngay</span>
+          </div>
+          <p style="margin: 0; font-size: 0.9rem; color: var(--fg-secondary);">
+            Cho phép nhóm kỹ thuật chia Phase 1 thành các PR nhỏ trong <code>DOS/Rate</code>: (1) Engine giải mã GS1 + Brand Verification Router + DOSafe QR Shield, (2) Camera Scanner (<code>BarcodeDetector</code> + WASM fallback cho iOS) tích hợp vào <code>/inspect</code>, (3) Open Barcode Lookup + khớp danh mục Rate.vn.
+          </p>
+        </div>
+
+        <div class="decision-item">
+          <div class="decision-head">
+            <strong>Quyết định 2 · Ngôn ngữ hiển thị trung thực (Anti-Misleading Copy)</strong>
+            <span class="pill pill-emerald">Khuyến nghị: Chốt nguyên tắc cứng</span>
+          </div>
+          <p style="margin: 0; font-size: 0.9rem; color: var(--fg-secondary);">
+            Xác nhận Rate.vn chỉ dùng nhãn <strong>"Checksum hợp lệ · GS1 [Quốc gia]"</strong> cho mã vạch thường, không bao giờ hiện "Hàng chính hãng 100%" trừ khi xác thực qua API trực tiếp của hãng ở Phase 3.
+          </p>
+        </div>
+
+        <div class="decision-item">
+          <div class="decision-head">
+            <strong>Quyết định 3 · Thời điểm mở Phase 2 (Migration <code>DOS-Me</code>)</strong>
+            <span class="pill pill-amber">Khuyến nghị: Đo số liệu 2 tuần sau Phase 1</span>
+          </div>
+          <p style="margin: 0; font-size: 0.9rem; color: var(--fg-secondary);">
+            Chưa đụng <code>DOS-Me</code> ngay lúc này. Sau khi Phase 1 lên production và có dữ liệu các ngành hàng được quét nhiều nhất, PO sẽ báo cáo lại để anh JOY duyệt riêng PR migration tạo bảng <code>rate.product_identifiers</code> và <code>rate.product_certifications</code> gắn vào <code>rate.master_products.id</code>.
+          </p>
+        </div>
+      </div>
+    </section>
+
+    <footer>
+      <span>Rate.vn · Đề xuất Quét QR, Mã vạch &amp; Xác thực Nguồn gốc trên <code>/inspect</code> (18/12/2026) · DOS/Rate#4317</span>
+      <span>Dark Theme tự chứa · 100% chuẩn đánh giá 5 sao (★) · Không cần CDN ngoài</span>
+    </footer>
+  </main>
+
+  <script>
+    (() => {
+      // 1. Interactive 3-state UI mockup tabs
+      const tabs = Array.from(document.querySelectorAll('.tab-btn'));
+      const panels = Array.from(document.querySelectorAll('.outcome-panel'));
+      const activeCodeText = document.getElementById('activeCodeText');
+
+      tabs.forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const targetId = btn.dataset.target;
+          tabs.forEach((t) => t.setAttribute('aria-selected', String(t === btn)));
+          panels.forEach((p) => p.classList.toggle('is-active', p.id === targetId));
+          if (activeCodeText && btn.dataset.code) {
+            activeCodeText.textContent = btn.dataset.code;
+          }
+        });
+      });
+
+      // 2. Desktop / Mobile viewport preview switch
+      const deviceFrame = document.getElementById('deviceFrame');
+      const vpDesktop = document.getElementById('vp-desktop');
+      const vpMobile = document.getElementById('vp-mobile');
+
+      const setViewport = (mobile) => {
+        deviceFrame.classList.toggle('is-mobile', mobile);
+        vpDesktop.setAttribute('aria-pressed', String(!mobile));
+        vpMobile.setAttribute('aria-pressed', String(mobile));
+      };
+
+      vpDesktop.addEventListener('click', () => setViewport(false));
+      vpMobile.addEventListener('click', () => setViewport(true));
+
+      // 3. Lightweight real GS1 Checksum & Prefix decoder (100% local, zero network)
+      const gs1Input = document.getElementById('gs1Input');
+      const gs1RunBtn = document.getElementById('gs1RunBtn');
+      const gs1Result = document.getElementById('gs1Result');
+      const sampleChips = Array.from(document.querySelectorAll('.sample-chip'));
+
+      const lookupGs1Origin = (ean13) => {
+        const p3 = parseInt(ean13.slice(0, 3), 10);
+        if (p3 === 893) return '893 - Việt Nam (GS1 Vietnam)';
+        if (p3 === 880) return '880 - Hàn Quốc (GS1 Korea)';
+        if (p3 >= 490 && p3 <= 499) return '490-499 - Nhật Bản (GS1 Japan)';
+        if (p3 >= 450 && p3 <= 459) return '450-459 - Nhật Bản (GS1 Japan)';
+        if (p3 >= 690 && p3 <= 699) return '690-699 - Trung Quốc (GS1 China)';
+        if ((p3 >= 20 && p3 <= 29) || (p3 >= 40 && p3 <= 49)) return String(p3).padStart(3, '0') + ' - Mã nội bộ / phân phối hạn chế (GS1 Restricted)';
+        if (p3 >= 50 && p3 <= 59) return String(p3).padStart(3, '0') + ' - Mã phiếu giảm giá (GS1 Coupons)';
+        if ((p3 >= 0 && p3 <= 19) || (p3 >= 30 && p3 <= 39) || (p3 >= 60 && p3 <= 139)) return String(p3).padStart(3, '0') + ' - Hoa Kỳ & Canada (GS1 US/CA)';
+        if (p3 >= 300 && p3 <= 379) return '300-379 - Pháp (GS1 France)';
+        if (p3 >= 400 && p3 <= 440) return '400-440 - Đức (GS1 Germany)';
+        if (p3 === 885) return '885 - Thái Lan (GS1 Thailand)';
+        if (p3 === 888) return '888 - Singapore (GS1 Singapore)';
+        if (p3 === 471) return '471 - Đài Loan (GS1 Taiwan)';
+        if (p3 === 489) return '489 - Hồng Kông (GS1 Hong Kong)';
+        if (p3 >= 500 && p3 <= 509) return '500-509 - Vương quốc Anh (GS1 UK)';
+        if (p3 >= 800 && p3 <= 839) return '800-839 - Ý (GS1 Italy)';
+        if (p3 >= 930 && p3 <= 939) return '930-939 - Úc (GS1 Australia)';
+        return String(p3).padStart(3, '0') + ' - Quốc gia/vùng đăng ký GS1 quốc tế';
+      };
+
+      const verifyGtinChecksum = (digits) => {
+        const body = digits.slice(0, -1);
+        const expected = parseInt(digits.slice(-1), 10);
+        let sum = 0;
+        const len = body.length;
+        for (let i = 0; i < len; i += 1) {
+          const d = parseInt(body[len - 1 - i], 10);
+          sum += i % 2 === 0 ? d * 3 : d;
+        }
+        const computed = (10 - (sum % 10)) % 10;
+        return { valid: computed === expected, computed, expected };
+      };
+
+      const verifyImeiLuhn = (digits15) => {
+        let sum = 0;
+        for (let i = 0; i < 14; i += 1) {
+          let d = parseInt(digits15[i], 10);
+          if (i % 2 === 1) {
+            d *= 2;
+            if (d > 9) d -= 9;
+          }
+          sum += d;
+        }
+        const computed = (10 - (sum % 10)) % 10;
+        const expected = parseInt(digits15[14], 10);
+        return { valid: computed === expected, computed, expected, tac: digits15.slice(0, 8) };
+      };
+
+      const runGs1Check = () => {
+        const raw = (gs1Input.value || '').replace(/\s+/g, '');
+        if (/^\d{15}$/.test(raw)) {
+          const imei = verifyImeiLuhn(raw);
+          if (imei.valid) {
+            gs1Result.innerHTML =
+              '<span style="color:#4ade80;font-weight:700;">✓ IMEI 15 số hợp lệ chuẩn Luhn</span> · Đầu số TAC (8 số nhận diện model): <code>' +
+              imei.tac +
+              '</code><br><span style="font-size:0.82rem;color:#9ca3af;">Không lưu IMEI người dùng vào DB Rate - bước tiếp theo trên /inspect sẽ mở 1 chạm sang cổng kiểm tra bảo hành chính thức của hãng.</span>';
+          } else {
+            gs1Result.innerHTML =
+              '<span style="color:#ff7b77;font-weight:700;">✕ Sai chữ số kiểm tra IMEI (Luhn)</span> · Chữ số cuối hiện tại là <code>' +
+              imei.expected +
+              '</code>, nhưng theo chuẩn Luhn phải là <code>' +
+              imei.computed +
+              '</code>.<br><span style="font-size:0.82rem;color:#9ca3af;">Cảnh báo: Số IMEI nhập nhầm hoặc sai quy chuẩn GSMA.</span>';
+          }
+          return;
+        }
+        if (!/^\d{8}$|^\d{12}$|^\d{13}$|^\d{14}$/.test(raw)) {
+          gs1Result.innerHTML = '<strong style="color:#ff7b77;">Chưa đúng độ dài chuẩn:</strong> Vui lòng nhập 8, 12, 13, 14 chữ số (GTIN/EAN/UPC) hoặc 15 chữ số (IMEI).';
+          return;
+        }
+        const check = verifyGtinChecksum(raw);
+        const normalized13 = raw.length === 12 ? '0' + raw : raw.length === 14 ? raw.slice(1) : raw;
+        const origin = normalized13.length === 13 ? lookupGs1Origin(normalized13) : 'EAN-8 (mã rút gọn không dùng đầu số 3 ký tự tiêu chuẩn)';
+
+        if (check.valid) {
+          gs1Result.innerHTML =
+            '<span style="color:#4ade80;font-weight:700;">✓ Checksum hợp lệ</span> · Độ dài: <code>' +
+            raw.length +
+            ' số</code> · Đầu số đăng ký: <strong style="color:#f3f4f6;">' +
+            origin +
+            '</strong><br><span style="font-size:0.82rem;color:#9ca3af;">Lưu ý: Kết quả trên được tính 100% cục bộ tại trình duyệt (0ms) - chỉ xác nhận mã đúng quy cách GS1, không thay thế kiểm tra hàng thật từng hộp.</span>';
+        } else {
+          gs1Result.innerHTML =
+            '<span style="color:#ff7b77;font-weight:700;">✕ Sai chữ số kiểm tra (Checksum)</span> · Chữ số cuối hiện tại là <code>' +
+            check.expected +
+            '</code>, nhưng theo chuẩn GS1 phải là <code>' +
+            check.computed +
+            '</code>.<br><span style="font-size:0.82rem;color:#9ca3af;">Cảnh báo: Mã vạch bị nhập nhầm hoặc in sai quy chuẩn GS1.</span>';
+        }
+      };
+
+      gs1RunBtn.addEventListener('click', runGs1Check);
+      gs1Input.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') runGs1Check();
+      });
+      sampleChips.forEach((chip) => {
+        chip.addEventListener('click', () => {
+          gs1Input.value = chip.dataset.sample || '';
+          runGs1Check();
+        });
+      });
+
+      runGs1Check();
+    })();
+  </script>
+</body>
+</html>
