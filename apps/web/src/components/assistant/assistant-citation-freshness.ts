@@ -131,7 +131,8 @@ export function parseVerifiedObservedAtIso(raw: unknown): string | null {
 /**
  * Formats a verified `observed_at` ISO timestamp into a subtle, accessible
  * localized freshness badge (`vi`, `en`, `cs`) for Ask Rate AI citation cards.
- * Returns `null` when `observedAt` is missing, `'unknown'`, or invalid.
+ * Returns `null` when `observedAt` is missing, `'unknown'`, invalid, or more
+ * than 5 minutes in the future relative to `nowMs`.
  */
 export function formatCitationFreshnessBadge(
   observedAt: unknown,
@@ -148,6 +149,7 @@ export function formatCitationFreshnessBadge(
   const effectiveNowMs =
     typeof nowMs === 'number' && Number.isFinite(nowMs) ? nowMs : Date.now();
   const diffMs = effectiveNowMs - parsedMs;
+  if (diffMs < -MAX_CLOCK_SKEW_FUTURE_MS) return null;
   const dateStr = formatDate(iso, lang);
 
   if (diffMs >= -MAX_CLOCK_SKEW_FUTURE_MS && diffMs < TWO_MINUTES_MS) {

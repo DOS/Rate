@@ -2259,7 +2259,9 @@ export async function sendAssistantChatMessage(
       const jsonBody = await msgRes.json().catch(() => null);
       if (isStale()) return;
       const replyText = readEventText(jsonBody);
-      const replyCitations = extractAssistantCitationMetadata(jsonBody);
+      const replyCitations = extractAssistantCitationMetadata({
+        citations: readSafeOwnProp(jsonBody, 'citations'),
+      });
       if (replyText) {
         updateAssistantMessage(replyText, replyCitations);
       } else {

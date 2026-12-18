@@ -115,10 +115,11 @@ describe('assistant citation observed_at freshness helper (DOS/Rate#4272)', () =
     assert.equal(normalizeAssistantFreshnessLocale('cs'), 'cs');
     assert.equal(normalizeAssistantFreshnessLocale(undefined), 'vi');
 
-    // Just now (< 2m) and slight clock skew (+2m ahead)
+    // Just now (< 2m) and slight clock skew (+2m and exact +5m boundary ahead)
     for (const iso of [
       '2026-12-18T09:59:10Z',
       '2026-12-18T10:02:00Z',
+      '2026-12-18T10:05:00Z',
     ] as const) {
       assert.equal(
         formatCitationFreshnessBadge(iso, 'vi', FIXED_NOW_MS)?.label,
@@ -185,7 +186,7 @@ describe('assistant citation observed_at freshness helper (DOS/Rate#4272)', () =
       'Cena ověřena před 2 d'
     );
 
-    // Older (>= 7d) and far future (> 5m ahead) fall back to localized date (no negative relative text)
+    // Older (>= 7d) falls back to localized date; far future (> 5m ahead) returns null (DOS/Rate#4281)
     for (const locale of LOCALES) {
       const older = formatCitationFreshnessBadge(
         '2026-12-01T08:00:00Z',
@@ -197,13 +198,24 @@ describe('assistant citation observed_at freshness helper (DOS/Rate#4272)', () =
       assert.equal(/[\u2013\u2014]/.test(older.label), false);
       assert.equal(/\/10\b/.test(older.label), false);
 
-      const future = formatCitationFreshnessBadge(
-        '2026-12-19T08:00:00Z',
-        locale,
-        FIXED_NOW_MS
+      assert.equal(
+        formatCitationFreshnessBadge(
+          '2026-12-18T10:05:01Z',
+          locale,
+          FIXED_NOW_MS
+        ),
+        null,
+        `${locale}: observed_at > 5m in the future must return null`
       );
-      assert.ok(future);
-      assert.equal(future.label.includes('-'), false);
+      assert.equal(
+        formatCitationFreshnessBadge(
+          '2026-12-19T08:00:00Z',
+          locale,
+          FIXED_NOW_MS
+        ),
+        null,
+        `${locale}: far-future observed_at must return null`
+      );
     }
 
     // Missing / unknown / invalid returns null
@@ -454,6 +466,115 @@ describe('Ask Rate AI citation observed_at extraction, streaming, history, and U
     );
   });
 
+  it('ignores raw upstream jsonBody.data on JSON fallback and trusts only top-level jsonBody.citations (DOS/Rate#4281)', async () => {
+    const runJsonFallback = async (
+      payload: Record<string, unknown>
+    ): Promise<AssistantChatMessage | undefined> => {
+      let captured: AssistantChatMessage[] = [];
+      const fetchMock: typeof fetch = async (input) => {
+        const url = String(input);
+        if (url.includes('/sessions')) {
+          return new Response(
+            JSON.stringify({
+              ok: true,
+              data: { sessionId: 'sess_strict_json_4281' },
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
+        return new Response(JSON.stringify(payload), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      };
+
+      await sendAssistantChatMessage({
+        rawText: 'Compare iPhone 16 Pro and Galaxy S25 Ultra',
+        freshContext: { pageType: 'home', locale: 'en', pathname: '/en' },
+        fetchImpl: fetchMock,
+        abortRef: { current: null },
+        sessionIdRef: { current: null },
+        activeRunIdRef: { current: null },
+        callerTierRef: { current: 'guest' },
+        persistSessionId: () => {},
+        setContext: () => {},
+        setNotice: () => {},
+        setDraft: () => {},
+        setStreaming: () => {},
+        setMessages: (updater) => {
+          captured =
+            typeof updater === 'function' ? updater(captured) : updater;
+        },
+      });
+      return captured.find((m) => m.role === 'assistant');
+    };
+
+    // Case 1: top-level citations is allowlisted to iPhone 16 Pro, while raw upstream
+    // `data` tries to smuggle Galaxy S25 Ultra and a newer timestamp for iPhone 16 Pro.
+    const filteredMsg = await runJsonFallback({
+      ok: true,
+      text: [
+        '- [iPhone 16 Pro](https://rate.vn/smartphones/iphone-16-pro)',
+        '- [Galaxy S25 Ultra](https://rate.vn/smartphones/galaxy-s25-ultra)',
+      ].join('\n'),
+      citations: [
+        {
+          canonical_citation_url: 'https://rate.vn/smartphones/iphone-16-pro',
+          observed_at: '2026-12-18T09:10:00Z',
+        },
+      ],
+      data: {
+        citations: [
+          {
+            canonical_citation_url: 'https://rate.vn/smartphones/iphone-16-pro',
+            observed_at: '2026-12-18T09:55:00Z',
+          },
+          {
+            canonical_citation_url:
+              'https://rate.vn/smartphones/galaxy-s25-ultra',
+            observed_at: '2026-12-18T09:50:00Z',
+          },
+        ],
+        items: [
+          {
+            slug: 'galaxy-s25-ultra',
+            observed_at: '2026-12-18T09:52:00Z',
+          },
+        ],
+      },
+    });
+    assert.ok(filteredMsg);
+    assert.equal(filteredMsg.citations?.length, 1);
+    assert.equal(filteredMsg.citations?.[0]?.slug, 'iphone-16-pro');
+    assert.equal(
+      filteredMsg.citations?.[0]?.observed_at,
+      '2026-12-18T09:10:00.000Z',
+      'must not overwrite sanitized citation timestamp from raw jsonBody.data'
+    );
+
+    // Case 2: server stripped all citations (omitting top-level `citations`),
+    // while raw upstream `data` still carries unverified timestamps.
+    const omittedMsg = await runJsonFallback({
+      ok: true,
+      text: 'Checked [Galaxy S25 Ultra](https://rate.vn/smartphones/galaxy-s25-ultra).',
+      data: {
+        citations: [
+          {
+            canonical_citation_url:
+              'https://rate.vn/smartphones/galaxy-s25-ultra',
+            observed_at: '2026-12-18T09:50:00Z',
+          },
+        ],
+      },
+    });
+    assert.ok(omittedMsg);
+    assert.equal(
+      omittedMsg.citations,
+      undefined,
+      'must not leak citations from raw jsonBody.data when top-level citations is absent'
+    );
+  });
+
   it('renders <time dateTime> freshness badges on valid citations and omits cleanly when missing or unknown across vi, en, cs', () => {
     const initialMessages: AssistantChatMessage[] = [
       {
@@ -468,6 +589,7 @@ describe('Ask Rate AI citation observed_at extraction, streaming, history, and U
           '- [iPhone 16 Pro](https://rate.vn/smartphones/iphone-16-pro)',
           '- [Galaxy S25 Ultra](https://rate.vn/smartphones/galaxy-s25-ultra)',
           '- [ThinkPad T14](https://rate.vn/laptops/thinkpad-t14-gen-5)',
+          '- [MacBook Air M3](https://rate.vn/laptops/macbook-air-m3)',
           '- [Pixel 9 Pro](https://rate.vn/smartphones/pixel-9-pro) (2026-12-18T09:55:00Z)',
         ].join('\n'),
         citations: [
@@ -484,6 +606,10 @@ describe('Ask Rate AI citation observed_at extraction, streaming, history, and U
             canonical_citation_url:
               'https://rate.vn/laptops/thinkpad-t14-gen-5',
             observed_at: '2026-12-18T08:00:00Z',
+          },
+          {
+            canonical_citation_url: 'https://rate.vn/laptops/macbook-air-m3',
+            observed_at: '2026-12-18T10:15:00Z',
           },
         ],
       },
@@ -525,6 +651,11 @@ describe('Ask Rate AI citation observed_at extraction, streaming, history, and U
         html.includes('dateTime="2026-12-18T09:55:00.000Z"'),
         false,
         `${locale}: must NOT promote unverified Markdown prose ISO timestamp to badge`
+      );
+      assert.equal(
+        html.includes('dateTime="2026-12-18T10:15:00.000Z"'),
+        false,
+        `${locale}: must NOT render freshness badge for observed_at > 5m in the future`
       );
       if (locale === 'vi') {
         assert.ok(html.includes('Giá kiểm tra 30 phút trước'));

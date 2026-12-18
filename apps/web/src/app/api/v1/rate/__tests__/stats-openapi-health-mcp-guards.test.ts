@@ -476,10 +476,56 @@ async function testOpenApiRouteGuards() {
   const spec2 = (await res2.json()) as {
     openapi: string;
     servers: Array<{ url: string }>;
+    paths?: Record<
+      string,
+      {
+        get?: {
+          responses?: Record<
+            string,
+            {
+              content?: Record<
+                string,
+                {
+                  schema?: {
+                    properties?: {
+                      data?: {
+                        properties?: {
+                          priceSpreadLeaders?: {
+                            items?: {
+                              properties?: Record<
+                                string,
+                                { description?: string }
+                              >;
+                            };
+                          };
+                        };
+                      };
+                    };
+                  };
+                }
+              >;
+            }
+          >;
+        };
+      }
+    >;
   };
   assert.equal(spec2.openapi, '3.1.0');
   assert.equal(spec2.servers[0]?.url, 'https://rate.vn');
   assertNoLoneSurrogates(spec2, 'openapi.json 200');
+  const servedSpreadProps =
+    spec2.paths?.['/api/v1/rate/deals']?.get?.responses?.['200']?.content?.[
+      'application/json'
+    ]?.schema?.properties?.data?.properties?.priceSpreadLeaders?.items
+      ?.properties;
+  assert.match(
+    String(servedSpreadProps?.platformCount?.description ?? ''),
+    /distinct in-band platforms.*median-band outlier/i
+  );
+  assert.match(
+    String(servedSpreadProps?.offerCount?.description ?? ''),
+    /cluster-wide.*all valid offers/i
+  );
 
   // openapi/route.ts: revoked Proxy & javascript: protocol -> 500 with no-store
   const revoked1 = await openapiRoute.GET(makeRevokedProxy<Request>());
