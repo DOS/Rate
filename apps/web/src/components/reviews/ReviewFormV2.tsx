@@ -298,7 +298,10 @@ function HalfStarPicker({
               ? 50
               : 0;
         return (
-          <span key={n} className="relative inline-block h-[1.6rem] w-[1.6rem]">
+          <span
+            key={n}
+            className="relative inline-block h-11 w-11 sm:h-8 sm:w-8"
+          >
             <ProductUiIcon
               name="starFill"
               aria-hidden="true"
@@ -336,7 +339,7 @@ function HalfStarPicker({
                   tabIndex={star === focusable ? 0 : -1}
                   onClick={() => onChange(star)}
                   onKeyDown={handleKey}
-                  className="absolute top-0 h-full cursor-pointer border-[0px] bg-[transparent] p-[0px] focus-visible:outline-2 focus-visible:outline-focus-ring"
+                  className="absolute top-0 h-full cursor-pointer rounded-[4px] border-[0px] bg-[transparent] p-[0px] transition-colors hover:bg-ink-warning/10 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring motion-reduce:transition-none"
                   // The first star has no half below 1: it takes the whole star.
                   style={{
                     left: star === 1 || star % 1 ? 0 : '50%',
@@ -410,13 +413,14 @@ function LineList({
                     )
                   )
                 }
-                className={`h-9 text-[13px] ${error ? 'border-status-bad-fg!' : ''}`}
+                className={`min-h-11 text-[13px] sm:h-9 sm:min-h-9 ${error ? 'border-status-bad-fg!' : ''}`}
               />
               {rows.length > 1 && (
                 <Button
                   type="button"
                   variant="outline"
                   size="icon"
+                  className="min-h-11 min-w-11 shrink-0 sm:h-9 sm:min-h-9 sm:w-9 sm:min-w-9"
                   aria-label={t('v2RemoveLine')}
                   onClick={() => onChange(rows.filter((_, i) => i !== index))}
                 >
@@ -442,6 +446,7 @@ function LineList({
           type="button"
           variant="ghost"
           size="sm"
+          className="min-h-11 sm:min-h-9"
           onClick={() => onChange([...rows, ''])}
         >
           + {t('v2AddLine')}
@@ -717,7 +722,7 @@ export default function ReviewFormV2({
   const commentError = errorFor('comment');
   const verdictLength = [...draft.verdict.trim()].length;
   const textareaBaseCls =
-    'w-full min-w-0 rounded-[var(--rate-radius-btn)] border-[1px] border-solid bg-surface px-[12px] py-[8px] text-[13px] text-fg-primary placeholder:text-fg-muted focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring';
+    'w-full min-w-0 rounded-[var(--rate-radius-btn)] border-[1px] border-solid bg-surface px-[12px] py-[8px] text-[13px] text-fg-primary placeholder:text-fg-muted transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring motion-reduce:transition-none';
 
   return (
     <form
@@ -764,7 +769,7 @@ export default function ReviewFormV2({
             <IntentLink
               href={buildReviewSignInHref()}
               data-testid="review-signin-cta"
-              className="ml-auto shrink-0 font-semibold text-status-bad-fg underline"
+              className="ml-auto shrink-0 rounded-[4px] font-semibold text-status-bad-fg underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
             >
               {t('signInToContinueCta')}
             </IntentLink>
@@ -789,7 +794,7 @@ export default function ReviewFormV2({
                 setAuthorName(sanitizeReviewText(e.target.value))
               }
               placeholder={t('authorNamePlaceholder')}
-              className="h-9 text-[13px]"
+              className="min-h-11 text-[13px] sm:h-9 sm:min-h-9"
               maxLength={80}
             />
           </div>
@@ -807,7 +812,7 @@ export default function ReviewFormV2({
             value={variation}
             onChange={(e) => setVariation(sanitizeReviewText(e.target.value))}
             placeholder={t('variationPlaceholder')}
-            className="h-9 text-[13px]"
+            className="min-h-11 text-[13px] sm:h-9 sm:min-h-9"
             maxLength={100}
           />
         </div>
@@ -819,7 +824,8 @@ export default function ReviewFormV2({
             {t('v2CriteriaLabel')}
           </span>
           <span
-            className="text-[13px] text-fg-primary"
+            className="rate-tabular text-[13px] text-fg-primary"
+            aria-live="polite"
             data-testid="review-v2-overall"
           >
             {t('v2Overall')}{' '}
@@ -901,6 +907,7 @@ export default function ReviewFormV2({
                     type="button"
                     variant={skipped ? 'secondary' : 'outline'}
                     size="sm"
+                    className="min-h-11 sm:min-h-9"
                     aria-pressed={skipped}
                     onClick={() => setRating(c.key, null)}
                   >
@@ -912,6 +919,7 @@ export default function ReviewFormV2({
                     type="button"
                     variant="ghost"
                     size="sm"
+                    className="min-h-11 sm:min-h-9"
                     aria-expanded={pointsOpen}
                     onClick={() => setOpenPoints(pointsOpen ? null : c.key)}
                   >
@@ -984,11 +992,13 @@ export default function ReviewFormV2({
           }
           className={`${textareaBaseCls} ${verdictError ? 'border-status-bad-fg' : 'border-[var(--rate-input-border)]'}`}
         />
-        <div className="flex justify-between text-[13px]">
+        <div className="mt-[4px] flex justify-between gap-[8px] text-[13px]">
           <span id={`${fieldId}-verdict-err`} className="text-ink-danger">
             {verdictError}
           </span>
-          <span className="text-fg-secondary">
+          <span
+            className={`rate-tabular shrink-0 ${verdictLength > REVIEW_VERDICT_MAX ? 'font-semibold text-ink-danger' : 'text-fg-secondary'}`}
+          >
             {verdictLength}/{REVIEW_VERDICT_MAX}
           </span>
         </div>
@@ -1050,12 +1060,13 @@ export default function ReviewFormV2({
         )}
       </div>
 
-      <div className="flex justify-end gap-[8px]">
+      <div className="flex flex-wrap justify-end gap-[8px]">
         {isEditMode && onCancel && (
           <Button
             type="button"
             variant="outline"
             size="sm"
+            className="min-h-11 sm:min-h-9"
             onClick={onCancel}
             disabled={submitting}
             data-testid="review-edit-cancel-btn"
@@ -1067,6 +1078,7 @@ export default function ReviewFormV2({
           type="submit"
           variant="primary"
           size="sm"
+          className="min-h-11 sm:min-h-9"
           disabled={submitting}
           data-testid={
             isEditMode ? 'review-edit-submit-btn' : 'review-v2-submit-btn'

@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import styles from '@/app/[locale]/merchants/[id]/merchant-profile.module.css';
+import { cn } from '@/lib/utils';
 import {
   MERCHANT_REVIEW_FILTER_KEYS,
   matchesMerchantReviewFilter,
@@ -122,7 +123,10 @@ export default function MerchantReviewFilterTabs({
       <div
         role="tablist"
         aria-label={labels[0]}
-        className={styles.tabBar}
+        className={cn(
+          styles.tabBar,
+          'flex-nowrap! overflow-x-auto snap-x snap-proximity pb-[4px] [scrollbar-width:thin] sm:flex-wrap! sm:overflow-visible sm:pb-[0px]'
+        )}
         data-testid="merchant-review-filter-tabs"
       >
         {MERCHANT_REVIEW_FILTER_KEYS.map((key, index) => {
@@ -142,6 +146,7 @@ export default function MerchantReviewFilterTabs({
               aria-selected={isSelected}
               aria-controls={controlsId}
               tabIndex={isSelected ? 0 : -1}
+              className="shrink-0 snap-start transition-colors hover:border-border-strong focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none"
               data-testid={`merchant-review-tab-${key}`}
               onClick={() => selectTab(index)}
               onKeyDown={(e) => handleKeyDown(e, index)}
@@ -166,7 +171,10 @@ export default function MerchantReviewFilterTabs({
             <span>{labels[3]}</span>
             <button
               type="button"
-              className={styles.filterReset}
+              className={cn(
+                styles.filterReset,
+                'transition-colors hover:bg-elevated focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none'
+              )}
               data-testid="merchant-review-filter-reset"
               onClick={handleReset}
             >
