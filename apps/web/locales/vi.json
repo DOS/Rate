@@ -2522,7 +2522,7 @@
     "ep17Params": "category, criterion, price, brand, q, limit, locale (vi|en|cs, mặc định vi)",
     "ep17Summary": "Bảng xếp hạng trong một ngành hàng theo điểm tổng hợp, điểm người dùng, điểm chuyên gia hoặc từng tiêu chí, kèm top 3.",
     "ep18Params": "category, platform, limit, locale (vi|en|cs, mặc định vi)",
-    "ep18Summary": "Các deal giá tốt thật trên nhiều sàn và các bẫy giảm giá ảo, so với giá trung vị giữa các nơi bán.",
+    "ep18Summary": "Deal giá tốt thật, bẫy giảm giá ảo và danh sách chênh lệch giá priceSpreadLeaders (platformCount đếm số sàn hợp lệ trong dải trung vị tham gia so sánh chênh lệch; offerCount và medianPrice tính toàn cụm).",
     "ep19Params": "q, platform, official, risk, seeding, sort, offset, limit",
     "ep19Summary": "Một trang của danh bạ gian hàng (data.items, data.matched, data.offset), lọc theo mức rủi ro, mức seeding, sàn và gian hàng chính hãng.",
     "schemaBadge": "Zod schema trong @repo/shared-data",
