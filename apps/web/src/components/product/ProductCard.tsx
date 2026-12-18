@@ -394,11 +394,12 @@ export default function ProductCard({
     >
       {thumbnail ? (
         // Pre-sized WebP for local device photos; .rate-product-card-media
-        // caps the image box at 148 px tall on phones and 156 px on
-        // tablet/desktop (DOS/Rate#1332, #3924, #4274). loading, fetchPriority,
-        // srcSet and sizes come before src, so an image React creates never
-        // starts the JPEG (#1413). A dropped store image gives way to the
-        // next stored one, then to the category tile (#2197).
+        // reserves a dedicated top action strip (DOS/Rate#4280) and caps the
+        // image box at 148 px tall on phones and 156 px on tablet/desktop
+        // (DOS/Rate#1332, #3924, #4274). loading, fetchPriority, srcSet and
+        // sizes come before src, so an image React creates never starts the
+        // JPEG (#1413). A dropped store image gives way to the next stored
+        // one, then to the category tile (#2197).
         <ProductImage
           loading={safeImageLoading}
           {...(safeFetchPriority ? { fetchPriority: safeFetchPriority } : {})}
@@ -419,7 +420,6 @@ export default function ProductCard({
   return (
     <article className="rate-card rate-product-card h-full">
       <div className="rate-product-card-media">
-        {mediaLinkNode}
         <div className="rate-product-card-actions">
           <CompareQuickToggle
             compact
@@ -435,6 +435,7 @@ export default function ProductCard({
             }}
           />
         </div>
+        {mediaLinkNode}
       </div>
 
       <div className="rate-product-card-body">
@@ -573,24 +574,28 @@ export default function ProductCard({
                   </div>
                 )}
               </div>
-              <div className="rate-product-card-price-aside">
-                {hasRange && (
-                  <div>
-                    {t('priceUpTo', {
-                      price: formatProductCardVnd(
-                        safeMaxPrice,
-                        locale,
-                        currency,
-                        categoryPath,
-                        priceUnit
-                      ),
-                    })}
-                  </div>
-                )}
-                {safeMerchantCount > 0 && (
-                  <div>{t('sources', { count: safeMerchantCount })}</div>
-                )}
-              </div>
+              {(hasRange || safeMerchantCount > 0) && (
+                <div className="rate-product-card-price-aside">
+                  {[
+                    hasRange
+                      ? t('priceUpTo', {
+                          price: formatProductCardVnd(
+                            safeMaxPrice,
+                            locale,
+                            currency,
+                            categoryPath,
+                            priceUnit
+                          ),
+                        })
+                      : null,
+                    safeMerchantCount > 0
+                      ? t('sources', { count: safeMerchantCount })
+                      : null,
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')}
+                </div>
+              )}
             </div>
           )}
 

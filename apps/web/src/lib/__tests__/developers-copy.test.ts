@@ -1496,6 +1496,33 @@ async function runAsyncPlaygroundTests() {
     );
   }
 
+  // DOS/Rate#4281: /developers /deals summary documents in-band priceSpreadLeaders platformCount semantics.
+  for (const locale of ['vi', 'en', 'cs'] as const) {
+    const ep18Summary = String(messages[locale]!.ep18Summary ?? '');
+    assert.ok(
+      ep18Summary.includes('priceSpreadLeaders') &&
+        ep18Summary.includes('platformCount') &&
+        ep18Summary.includes('offerCount') &&
+        ep18Summary.includes('medianPrice'),
+      `${locale}.developers.ep18Summary must document priceSpreadLeaders, platformCount, offerCount, and medianPrice`
+    );
+    assert.equal(
+      /[\u2013\u2014]/.test(ep18Summary),
+      false,
+      `${locale}.developers.ep18Summary must contain zero em/en-dashes`
+    );
+  }
+  assert.notEqual(
+    messages.vi!.ep18Summary,
+    messages.en!.ep18Summary,
+    'vi.developers.ep18Summary must be localized'
+  );
+  assert.notEqual(
+    messages.cs!.ep18Summary,
+    messages.en!.ep18Summary,
+    'cs.developers.ep18Summary must be localized'
+  );
+
   // DOS/Rate#3729: Brand & agentic search accuracy on /developers
   assert.ok(
     page.includes('Rate.vn API') && page.includes('Rate.vn MCP Server'),

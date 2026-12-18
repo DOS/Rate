@@ -2522,7 +2522,7 @@
     "ep17Params": "category, criterion, price, brand, q, limit, locale (vi|en|cs, výchozí vi)",
     "ep17Summary": "Žebříček v kategorii podle celkového, uživatelského nebo expertního skóre či podle jednoho kritéria, s první trojicí.",
     "ep18Params": "category, platform, limit, locale (vi|en|cs, výchozí vi)",
-    "ep18Summary": "Skutečné slevy napříč tržišti a pasti falešných slev, měřené proti mediánu ceny u prodejců.",
+    "ep18Summary": "Skutečné slevy, pasti falešných slev a žebříček priceSpreadLeaders (platformCount počítá odlišné platformy v pásmu mediánu po odfiltrování odlehlých cen; offerCount a medianPrice zůstávají pro celý klastr).",
     "ep19Params": "q, platform, official, risk, seeding, sort, offset, limit",
     "ep19Summary": "Jedna stránka adresáře prodejců (data.items, data.matched, data.offset) s filtry podle rizika, seedingu, tržiště a oficiálních obchodů.",
     "schemaBadge": "Zod schéma v @repo/shared-data",

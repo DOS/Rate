@@ -2522,7 +2522,7 @@
     "ep17Params": "category, criterion, price, brand, q, limit, locale (vi|en|cs, default vi)",
     "ep17Summary": "Category ranking by combined, user or expert score or by one criterion, with the top 3.",
     "ep18Params": "category, platform, limit, locale (vi|en|cs, default vi)",
-    "ep18Summary": "Genuine deals across marketplaces and fake-sale traps, measured against the median price across sellers.",
+    "ep18Summary": "Genuine deals, fake-sale traps, and cross-platform priceSpreadLeaders (platformCount counts distinct in-band spread platforms after median-band outlier filtering; offerCount and medianPrice stay cluster-wide).",
     "ep19Params": "q, platform, official, risk, seeding, sort, offset, limit",
     "ep19Summary": "One page of the seller directory (data.items, data.matched, data.offset), filtered by risk tier, seeding tier, marketplace and official stores.",
     "schemaBadge": "Zod schema in @repo/shared-data",

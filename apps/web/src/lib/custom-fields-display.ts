@@ -561,6 +561,7 @@ const SENSOR_FORMAT_ENUM: Readonly<Record<string, LocalizedText>> = {
     cs: 'Střední formát',
   },
   '1_inch': { vi: '1 inch', en: '1 inch', cs: '1 palec' },
+  '1_1_1_inch': { vi: '1/1.1-inch', en: '1/1.1-inch', cs: '1/1.1-inch' },
   '1_1_3_inch': { vi: '1/1.3-inch', en: '1/1.3-inch', cs: '1/1.3-inch' },
 };
 

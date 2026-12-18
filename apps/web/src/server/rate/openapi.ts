@@ -5082,7 +5082,7 @@ function buildBaseRateOpenApiSpec(
           summary:
             'Cross-Platform Deal Radar & Fake-Sale Trap Feed across 22 platforms',
           description:
-            'Returns real-time genuine cross-platform deals (`genuineDeals`, current offers below the cross-retailer median) and inflated fake-sale traps (`fakeSaleTraps`) audited against cross-retailer median prices. A genuine deal has `verdict` `genuine_all_time_low` (the multi-platform price floor) only when the product has 3 or more offers and the deal is the cheapest offer at least 2% below the median; otherwise it is `best_market_deal`, since the median of 2 offers is just their midpoint.',
+            'Returns real-time genuine cross-platform deals (`genuineDeals`, current offers below the cross-retailer median), inflated fake-sale traps (`fakeSaleTraps`) audited against cross-retailer median prices, and `priceSpreadLeaders` (largest verified cross-platform price spreads). A genuine deal has `verdict` `genuine_all_time_low` (the multi-platform price floor) only when the product has 3 or more offers and the deal is the cheapest offer at least 2% below the median; otherwise it is `best_market_deal`, since the median of 2 offers is just their midpoint. On `priceSpreadLeaders`, `platformCount` counts distinct in-band platforms participating in the comparable spread after median-band outlier filtering, while `offerCount` and `medianPrice` remain cluster-wide across all valid offers.',
           tags: ['Products & Specs'],
           parameters: [
             {
@@ -5175,6 +5175,8 @@ function buildBaseRateOpenApiSpec(
                       },
                       priceSpreadLeaders: {
                         type: 'array',
+                        description:
+                          'Products with the largest verified cross-platform price spreads. `platformCount` counts distinct in-band platforms participating in the comparable spread after median-band outlier filtering, while `offerCount` and `medianPrice` remain cluster-wide across all valid offers.',
                         items: {
                           type: 'object',
                           additionalProperties: true,
@@ -5182,6 +5184,23 @@ function buildBaseRateOpenApiSpec(
                             productName: { type: 'string' },
                             display_name: DISPLAY_NAME_SCHEMA,
                             currency: PRICE_CURRENCY_SCHEMA,
+                            platformCount: {
+                              type: 'integer',
+                              minimum: 0,
+                              description:
+                                'Count of distinct in-band platforms participating in the comparable price spread after median-band outlier filtering (excludes outlier-only platforms).',
+                            },
+                            offerCount: {
+                              type: 'integer',
+                              minimum: 0,
+                              description:
+                                'Cluster-wide count of all valid offers for the product across all platforms (before median-band spread outlier filtering).',
+                            },
+                            medianPrice: {
+                              type: 'number',
+                              description:
+                                'Cluster-wide median price computed across all valid offers for the product.',
+                            },
                           },
                         },
                       },
@@ -8702,11 +8721,25 @@ function buildBaseRateOpenApiSpec(
             productHref: { type: 'string' },
             imageUrl: { type: ['string', 'null'] },
             currency: PRICE_CURRENCY_SCHEMA,
-            platformCount: { type: 'integer' },
-            offerCount: { type: 'integer' },
+            platformCount: {
+              type: 'integer',
+              minimum: 0,
+              description:
+                'Count of distinct in-band platforms participating in the comparable price spread after median-band outlier filtering (excludes outlier-only platforms).',
+            },
+            offerCount: {
+              type: 'integer',
+              minimum: 0,
+              description:
+                'Cluster-wide count of all valid offers for the product across all platforms (before median-band spread outlier filtering).',
+            },
             minPrice: { type: 'number' },
             maxPrice: { type: 'number' },
-            medianPrice: { type: 'number' },
+            medianPrice: {
+              type: 'number',
+              description:
+                'Cluster-wide median price computed across all valid offers for the product.',
+            },
             spreadVnd: { type: 'number' },
             spreadPct: { type: 'number' },
             cheapestPlatform: { type: 'string' },

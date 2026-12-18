@@ -206,11 +206,12 @@
   display: inline-flex;
   align-items: center;
   gap: 0.3rem;
-  padding: 11px 12px;
+  padding: 11px 10px;
   font-size: 13px;
   font-weight: 600;
   line-height: 1;
   letter-spacing: 0.2px;
+  white-space: nowrap;
   color: var(--rate-fg-primary);
   background: none;
   border: 0;
@@ -236,8 +237,8 @@
   }
 }
 
-// Narrow desktops (992-1199px): tighter link padding keeps one row.
-@media (min-width: 992px) and (max-width: 1199.98px) {
+// Narrow and laptop desktops (992-1399px): tighter link padding keeps one row (DOS/Rate#4280).
+@media (min-width: 992px) and (max-width: 1399.98px) {
   .navigation .nav-menu > li > a:where(:not([data-slot])),
   .rate-nav-dropdown-toggle {
     padding-left: 8px;
@@ -245,12 +246,16 @@
   }
 }
 
-// Up to 1079px the theme button (DOS/Rate#1435) needs a few more pixels.
+// Up to 1079px the theme button (DOS/Rate#1435) and optional AI button need a few more pixels.
 @media (min-width: 992px) and (max-width: 1079.98px) {
+  .navigation .nav-brand {
+    margin-right: 0.5rem;
+  }
+
   .navigation .nav-menu > li > a:where(:not([data-slot])),
   .rate-nav-dropdown-toggle {
-    padding-left: 6px;
-    padding-right: 6px;
+    padding-left: 5px;
+    padding-right: 5px;
   }
 
   .navigation .nav-menu.nav-menu-social {

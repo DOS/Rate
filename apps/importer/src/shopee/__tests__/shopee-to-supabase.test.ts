@@ -13,6 +13,9 @@ import { errorDetail } from '../logger.js';
 import {
   ShopeeIngestionPipeline,
   hasPopulatedSpecificationGroups,
+  isSyntheticMetadataAttributeName,
+  isThinSyntheticAttributes,
+  mergePreservedProductAttributes,
   titleNamesStorage,
   titleStorageSizesGb,
   normalizeScrapedProductPrices,
@@ -86,6 +89,13 @@ interface StubPipelineOptions {
   >;
   afterRaceExistingReviewIds?: string[];
   firstReviewInsertRace?: boolean;
+  storedProductRow?: {
+    cluster_id?: string | null;
+    variant_source?: string | null;
+    item_id?: string | null;
+    attributes?: unknown;
+  } | null;
+  storedProductErr?: { message: string } | null;
 }
 
 function createPipelineStubSupabase(opts: StubPipelineOptions = {}) {
@@ -93,6 +103,7 @@ function createPipelineStubSupabase(opts: StubPipelineOptions = {}) {
     merchantUpserts: number;
     merchantPayloads: Array<Record<string, unknown>>;
     merchantUpdates: Array<Record<string, unknown>>;
+    productSelectColumns: string[];
     productUpserts: Array<Record<string, unknown>>;
     priceRpcCalls: Array<Record<string, unknown>>;
     priceInserts: Array<Record<string, unknown>>;
@@ -109,6 +120,7 @@ function createPipelineStubSupabase(opts: StubPipelineOptions = {}) {
     merchantUpserts: 0,
     merchantPayloads: [],
     merchantUpdates: [],
+    productSelectColumns: [],
     productUpserts: [],
     priceRpcCalls: [],
     priceInserts: [],
@@ -276,14 +288,18 @@ function createPipelineStubSupabase(opts: StubPipelineOptions = {}) {
 
       if (table === 'products') {
         return {
-          select(_cols: string) {
+          select(cols: string) {
+            events.productSelectColumns.push(cols);
             return {
               eq(_col: string, _val: string) {
                 return {
                   eq(_col2: string, _val2: string) {
                     return {
                       maybeSingle() {
-                        return Promise.resolve({ data: null, error: null });
+                        return Promise.resolve({
+                          data: opts.storedProductErr ? null : (opts.storedProductRow ?? null),
+                          error: opts.storedProductErr ?? null,
+                        });
                       },
                     };
                   },
@@ -1704,7 +1720,161 @@ async function runTests() {
       ]
     );
   }
-  console.log('  ✅ [11/11] DOS/Rate#2034 unchanged seller replies send no UPDATE passed');
+  console.log('  ✅ [11/12] DOS/Rate#2034 unchanged seller replies send no UPDATE passed');
+
+  // 12. DOS/Rate#4286: preserve existing rich PDP attributes on thin/pricesOnly upserts
+  {
+    const richPdpAttributes = [
+      { name: 'Đèn nền (Backlit)', value: 'LED nền (Direct LED)' },
+      { name: 'Độ phân giải', value: '4K' },
+      { name: 'Kích thước màn hình', value: '65 inch' },
+      { name: 'Category', value: 'tvs' },
+      { name: 'Source Chain', value: 'dienmayxanh' },
+    ];
+    const thinWaveEAttributes = [
+      { name: 'Category', value: 'tvs' },
+      { name: 'Source Chain', value: 'cellphones' },
+      { name: 'Model Key', value: 'samsung:ua65du7700' },
+      { name: 'wave', value: 'e1' },
+      { name: 'source_type', value: 'wave_e1' },
+      { name: 'custom:resolution', value: '4K' },
+    ];
+
+    assert.equal(isSyntheticMetadataAttributeName('Category'), true);
+    assert.equal(isSyntheticMetadataAttributeName('Source Chain'), true);
+    assert.equal(isSyntheticMetadataAttributeName('Model Key'), true);
+    assert.equal(isSyntheticMetadataAttributeName('wave'), true);
+    assert.equal(isSyntheticMetadataAttributeName('source_type'), true);
+    assert.equal(isSyntheticMetadataAttributeName('Thương hiệu'), true);
+    assert.equal(isSyntheticMetadataAttributeName('custom:panel_tech'), true);
+    assert.equal(isSyntheticMetadataAttributeName('Đèn nền (Backlit)'), false);
+    assert.equal(isSyntheticMetadataAttributeName('Công suất lọc'), false);
+
+    assert.equal(isThinSyntheticAttributes([]), true);
+    assert.equal(isThinSyntheticAttributes(thinWaveEAttributes), true);
+    assert.equal(isThinSyntheticAttributes(richPdpAttributes), false);
+
+    // pricesOnly with empty incoming attributes preserves all existing rich PDP specs.
+    assert.deepEqual(
+      mergePreservedProductAttributes(richPdpAttributes, [], { pricesOnly: true }),
+      richPdpAttributes
+    );
+
+    // Thin synthetic metadata preserves real PDP specs and refreshes/appends thin keys.
+    assert.deepEqual(
+      mergePreservedProductAttributes(richPdpAttributes, thinWaveEAttributes, {
+        pricesOnly: false,
+      }),
+      [
+        { name: 'Đèn nền (Backlit)', value: 'LED nền (Direct LED)' },
+        { name: 'Độ phân giải', value: '4K' },
+        { name: 'Kích thước màn hình', value: '65 inch' },
+        { name: 'Category', value: 'tvs' },
+        { name: 'Source Chain', value: 'cellphones' },
+        { name: 'Model Key', value: 'samsung:ua65du7700' },
+        { name: 'wave', value: 'e1' },
+        { name: 'source_type', value: 'wave_e1' },
+        { name: 'custom:resolution', value: '4K' },
+      ]
+    );
+
+    // Full PDP crawl with fresh real specs replaces stale PDP attributes cleanly.
+    const freshFullPdp = [
+      { name: 'Loại màn hình', value: 'QLED' },
+      { name: 'Độ phân giải', value: '4K' },
+    ];
+    assert.deepEqual(
+      mergePreservedProductAttributes(richPdpAttributes, freshFullPdp, { pricesOnly: false }),
+      freshFullPdp
+    );
+
+    // End-to-end: pricesOnly: true preserves existing rich PDP specs.
+    const { stub: pricesOnlyStub, events: pricesOnlyEvents } = createPipelineStubSupabase({
+      hintRow: { id: 'master-4286' },
+      storedProductRow: {
+        cluster_id: 'master-4286',
+        variant_source: 'title',
+        item_id: 'item-exact-1',
+        attributes: richPdpAttributes,
+      },
+    });
+    await new ShopeeIngestionPipeline({ supabaseClient: pricesOnlyStub, apiKey: '' }).ingestProduct(
+      createBaseProduct({ pricesOnly: true, attributes: [] }),
+      undefined,
+      { masterIdHint: 'master-4286', skipReviewAnalysis: true }
+    );
+    assert.equal(
+      pricesOnlyEvents.productSelectColumns[0],
+      'cluster_id, variant_source, item_id, attributes'
+    );
+    assert.deepEqual(pricesOnlyEvents.productUpserts[0]?.attributes, richPdpAttributes);
+
+    // End-to-end: thin synthetic metadata (pricesOnly: false) preserves existing rich PDP specs.
+    const { stub: thinStub, events: thinEvents } = createPipelineStubSupabase({
+      hintRow: { id: 'master-4286' },
+      storedProductRow: {
+        cluster_id: 'master-4286',
+        variant_source: 'title',
+        item_id: 'item-exact-1',
+        attributes: richPdpAttributes,
+      },
+    });
+    await new ShopeeIngestionPipeline({ supabaseClient: thinStub, apiKey: '' }).ingestProduct(
+      createBaseProduct({ attributes: thinWaveEAttributes }),
+      undefined,
+      { masterIdHint: 'master-4286', skipReviewAnalysis: true }
+    );
+    assert.equal(
+      thinEvents.productSelectColumns[0],
+      'cluster_id, variant_source, item_id, attributes'
+    );
+    assert.deepEqual(thinEvents.productUpserts[0]?.attributes, [
+      { name: 'Đèn nền (Backlit)', value: 'LED nền (Direct LED)' },
+      { name: 'Độ phân giải', value: '4K' },
+      { name: 'Kích thước màn hình', value: '65 inch' },
+      { name: 'Category', value: 'tvs' },
+      { name: 'Source Chain', value: 'cellphones' },
+      { name: 'Model Key', value: 'samsung:ua65du7700' },
+      { name: 'wave', value: 'e1' },
+      { name: 'source_type', value: 'wave_e1' },
+      { name: 'custom:resolution', value: '4K' },
+    ]);
+
+    // End-to-end: full PDP crawl replaces stale specs and avoids reading stored attributes column.
+    const { stub: fullPdpStub, events: fullPdpEvents } = createPipelineStubSupabase({
+      hintRow: { id: 'master-4286' },
+      storedProductRow: {
+        cluster_id: 'master-4286',
+        variant_source: 'title',
+        item_id: 'item-exact-1',
+        attributes: richPdpAttributes,
+      },
+    });
+    await new ShopeeIngestionPipeline({ supabaseClient: fullPdpStub, apiKey: '' }).ingestProduct(
+      createBaseProduct({ attributes: freshFullPdp }),
+      undefined,
+      { masterIdHint: 'master-4286', skipReviewAnalysis: true }
+    );
+    assert.equal(fullPdpEvents.productSelectColumns[0], 'cluster_id, variant_source, item_id');
+    assert.deepEqual(fullPdpEvents.productUpserts[0]?.attributes, freshFullPdp);
+
+    // End-to-end: transient read error on stored product lookup fails closed without upserting.
+    const { stub: readErrStub, events: readErrEvents } = createPipelineStubSupabase({
+      hintRow: { id: 'master-4286' },
+      storedProductErr: { message: 'connection reset on products read' },
+    });
+    await assert.rejects(
+      () =>
+        new ShopeeIngestionPipeline({ supabaseClient: readErrStub, apiKey: '' }).ingestProduct(
+          createBaseProduct({ pricesOnly: true, attributes: [] }),
+          undefined,
+          { masterIdHint: 'master-4286', skipReviewAnalysis: true }
+        ),
+      /Failed to read the stored listing variant: connection reset on products read/
+    );
+    assert.equal(readErrEvents.productUpserts.length, 0);
+  }
+  console.log('  ✅ [12/12] DOS/Rate#4286 preserve existing rich PDP attributes passed');
   console.log('\n🎉 ALL SHOPEE INGESTION PIPELINE TESTS PASSED!');
 }
 

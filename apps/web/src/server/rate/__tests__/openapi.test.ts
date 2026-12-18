@@ -1773,8 +1773,52 @@ async function main() {
     /QUOTA_STORE_UNAVAILABLE/
   );
 
+  // DOS/Rate#4281: Document in-band priceSpreadLeaders[].platformCount vs cluster-wide offerCount/medianPrice.
+  assert.match(
+    dealsGet.description ?? '',
+    /priceSpreadLeaders.*platformCount.*in-band.*median-band.*outlier/i
+  );
+  assert.match(
+    dealsGet.description ?? '',
+    /offerCount.*medianPrice.*cluster-wide/i
+  );
+  const spreadListDoc = deals200DataProps.priceSpreadLeaders;
+  assert.match(
+    String(spreadListDoc?.description ?? ''),
+    /platformCount.*in-band.*median-band.*outlier/i
+  );
+  assert.match(
+    String(spreadListDoc?.items?.properties?.platformCount?.description ?? ''),
+    /distinct in-band platforms.*comparable price spread.*median-band outlier/i
+  );
+  assert.match(
+    String(spreadListDoc?.items?.properties?.offerCount?.description ?? ''),
+    /cluster-wide.*all valid offers/i
+  );
+  assert.match(
+    String(spreadListDoc?.items?.properties?.medianPrice?.description ?? ''),
+    /cluster-wide.*median price.*all valid offers/i
+  );
+  const spreadComponentProps = (
+    spec.components.schemas.CrossPlatformPriceSpreadItem as {
+      properties?: Record<string, OpenApiPropertyDoc>;
+    }
+  )?.properties;
+  assert.match(
+    String(spreadComponentProps?.platformCount?.description ?? ''),
+    /distinct in-band platforms.*comparable price spread.*median-band outlier/i
+  );
+  assert.match(
+    String(spreadComponentProps?.offerCount?.description ?? ''),
+    /cluster-wide.*all valid offers/i
+  );
+  assert.match(
+    String(spreadComponentProps?.medianPrice?.description ?? ''),
+    /cluster-wide.*median price.*all valid offers/i
+  );
+
   console.warn(
-    `✅ OpenAPI ReviewItem schema, >=80% response coverage (${(totalCoverage * 100).toFixed(1)}% total, ${(twoXxCoverage * 100).toFixed(1)}% 2xx) & endpoint parity suite passed (#2041, #2080, #2095, #2122, #2173, #2444, #2456, #2467, #2547, #2552, #3729)`
+    `✅ OpenAPI ReviewItem schema, >=80% response coverage (${(totalCoverage * 100).toFixed(1)}% total, ${(twoXxCoverage * 100).toFixed(1)}% 2xx) & endpoint parity suite passed (#2041, #2080, #2095, #2122, #2173, #2444, #2456, #2467, #2547, #2552, #3729, #4281)`
   );
 }
 

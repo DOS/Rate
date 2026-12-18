@@ -354,11 +354,25 @@ const SPREAD_ITEM_PARITY_PROPERTIES: Readonly<
   productSlug: { type: 'string' },
   categorySlug: { type: 'string' },
   productHref: { type: 'string' },
-  platformCount: { type: 'integer', minimum: 0 },
-  offerCount: { type: 'integer', minimum: 0 },
+  platformCount: {
+    type: 'integer',
+    minimum: 0,
+    description:
+      'Count of distinct in-band platforms participating in the comparable price spread after median-band outlier filtering (excludes outlier-only platforms).',
+  },
+  offerCount: {
+    type: 'integer',
+    minimum: 0,
+    description:
+      'Cluster-wide count of all valid offers for the product across all platforms (before median-band spread outlier filtering).',
+  },
   minPrice: { type: 'number' },
   maxPrice: { type: 'number' },
-  medianPrice: { type: 'number' },
+  medianPrice: {
+    type: 'number',
+    description:
+      'Cluster-wide median price computed across all valid offers for the product.',
+  },
   spreadVnd: { type: 'number' },
   spreadPct: { type: 'number' },
   cheapestPlatform: { type: 'string' },

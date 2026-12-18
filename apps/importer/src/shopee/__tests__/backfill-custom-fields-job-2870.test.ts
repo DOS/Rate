@@ -301,4 +301,35 @@ describe('write only while the row is unchanged', () => {
     const planned = ['a', 'b', 'c'].map(k => ({ ...row, id: k, modelKey: k })) as never;
     assert.deepEqual(await applyPlanned(writer, planned), { updated: 2, changed: ['b'] });
   });
+
+  it('forwards master.key_specs for TV screen_size_inch fallback in planBackfill (DOS/Rate#4286)', () => {
+    const tvMaster: MasterRow = {
+      id: 'm-tv-4286',
+      model_key: 'samsung:ua65du7700',
+      name: 'Smart Tivi Samsung Crystal UHD',
+      categorySlug: 'tvs',
+      key_specs: { screen: '65"' },
+      specifications: { custom_fields: { panel_tech: 'LED', resolution: '4K' } },
+      metadata: {},
+      updatedAt: '2026-12-18T00:00:00Z',
+    };
+    const throwingKeySpecsMaster = {
+      id: 'm-tv-bad',
+      model_key: 'samsung:bad',
+      name: 'Smart Tivi Samsung',
+      categorySlug: 'tvs',
+      get key_specs() {
+        throw new Error('key_specs getter failed');
+      },
+      specifications: { custom_fields: { panel_tech: 'LED' } },
+      metadata: {},
+      updatedAt: '2026-12-18T00:00:00Z',
+    } as unknown as MasterRow;
+
+    const { planned } = planBackfill([tvMaster, throwingKeySpecsMaster], new Map());
+    assert.equal(planned.length, 1);
+    assert.equal(planned[0]!.id, 'm-tv-4286');
+    assert.deepEqual(planned[0]!.plan.add, { screen_size_inch: 65 });
+    assert.equal(planned[0]!.plan.sources.screen_size_inch, 'master-key-specs');
+  });
 });
