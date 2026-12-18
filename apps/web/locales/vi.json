@@ -1469,7 +1469,19 @@
     "intentDrawerLoading": "Đang tải các deal khớp tiêu chí...",
     "intentDrawerEmpty": "Hiện chưa có deal nào khớp trọn bộ nhu cầu này.",
     "intentDrawerRetryBtn": "Thử lại",
-    "intentDrawerAddWatchlistBtn": "+ Theo dõi"
+    "intentDrawerAddWatchlistBtn": "Theo dõi",
+    "intentDrawerSortLabel": "Sắp xếp:",
+    "intentDrawerSortAria": "Sắp xếp danh sách deal khớp",
+    "intentDrawerSortDefault": "Mặc định",
+    "intentDrawerSortPriceAsc": "Giá thấp nhất",
+    "intentDrawerSortDiscountDesc": "Giảm nhiều nhất",
+    "intentDrawerSortRatingDesc": "Đánh giá cao nhất",
+    "intentDrawerCompareBtn": "So sánh",
+    "intentDrawerComparingBtn": "Đang so sánh",
+    "intentDrawerCompareAddAria": "Thêm {name} vào khay so sánh",
+    "intentDrawerCompareRemoveAria": "Bỏ {name} khỏi khay so sánh",
+    "intentDrawerCompareLimitNotice": "Khay so sánh đã đủ {max} sản phẩm. Bỏ bớt 1 sản phẩm để thêm mới.",
+    "intentDrawerCompareCategorySwitchedNotice": "Đã chuyển khay so sánh sang danh mục này để so sánh các sản phẩm cùng loại."
   },
   "deals": {
     "metaTitle": "Deal đáng tiền đã kiểm tra trên 22 sàn | Rate.vn",

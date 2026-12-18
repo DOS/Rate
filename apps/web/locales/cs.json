@@ -1469,7 +1469,19 @@
     "intentDrawerLoading": "Načítám shodné nabídky...",
     "intentDrawerEmpty": "Pro tento uložený záměr momentálně nejsou žádné živé nabídky.",
     "intentDrawerRetryBtn": "Zkusit znovu",
-    "intentDrawerAddWatchlistBtn": "+ Sledovat"
+    "intentDrawerAddWatchlistBtn": "Sledovat",
+    "intentDrawerSortLabel": "Řadit:",
+    "intentDrawerSortAria": "Seřadit shodné nabídky",
+    "intentDrawerSortDefault": "Výchozí",
+    "intentDrawerSortPriceAsc": "Nejnižší cena",
+    "intentDrawerSortDiscountDesc": "Největší sleva",
+    "intentDrawerSortRatingDesc": "Nejlépe hodnocené",
+    "intentDrawerCompareBtn": "Porovnat",
+    "intentDrawerComparingBtn": "Porovnává se",
+    "intentDrawerCompareAddAria": "Přidat {name} do lišty porovnání",
+    "intentDrawerCompareRemoveAria": "Odebrat {name} z lišty porovnání",
+    "intentDrawerCompareLimitNotice": "Lišta porovnání je plná (max. {max} položek). Odeberte jednu položku a přidejte další.",
+    "intentDrawerCompareCategorySwitchedNotice": "Lišta porovnání byla přepnuta na tuto kategorii pro porovnání stejných produktů."
   },
   "deals": {
     "metaTitle": "Výhodné nabídky ověřené ve 22 obchodech | Rate.vn",

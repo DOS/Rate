@@ -66,11 +66,63 @@ import {
   type AssistantIntentWatchHandoffParams,
 } from '@/components/assistant/assistant-intent-handoff';
 import {
+  MAX_COMPARE_ITEMS,
+  type CompareTrayItem,
+  getCompareTray,
+  isCanonicalTrayCategorySlug,
+  sanitizeTraySlug,
+  subscribeCompareTray,
+  toggleCompareTrayItem,
+} from '@/components/compare/compare-tray';
+import {
   computeWatchlistTargetPrice,
   getWatchlist,
   subscribeWatchlist,
   upsertWatchlistItem,
 } from './watchlist-store';
+
+export type ShoppingIntentDrawerSortMode =
+  'default' | 'price_asc' | 'discount_desc' | 'rating_desc';
+
+export const SHOPPING_INTENT_DRAWER_SORT_MODES: readonly ShoppingIntentDrawerSortMode[] =
+  ['default', 'price_asc', 'discount_desc', 'rating_desc'] as const;
+
+export interface ShoppingIntentDrawerCompareFeedback {
+  readonly intentId: string;
+  readonly kind: 'limit_reached' | 'category_switched';
+}
+
+export interface ShoppingIntentCompareToggleOutcome {
+  readonly inCompare: boolean;
+  readonly added: boolean;
+  readonly removed: boolean;
+  readonly limitReached: boolean;
+  readonly categorySwitched: boolean;
+  readonly persisted: boolean;
+  readonly compareSlugs: Set<string>;
+}
+
+const DRAWER_SORT_LOCALE_KEY: Readonly<
+  Record<
+    ShoppingIntentDrawerSortMode,
+    | 'intentDrawerSortDefault'
+    | 'intentDrawerSortPriceAsc'
+    | 'intentDrawerSortDiscountDesc'
+    | 'intentDrawerSortRatingDesc'
+  >
+> = {
+  default: 'intentDrawerSortDefault',
+  price_asc: 'intentDrawerSortPriceAsc',
+  discount_desc: 'intentDrawerSortDiscountDesc',
+  rating_desc: 'intentDrawerSortRatingDesc',
+};
+
+function normalizeDrawerSortMode(raw: unknown): ShoppingIntentDrawerSortMode {
+  if (raw === 'price_asc' || raw === 'discount_desc' || raw === 'rating_desc') {
+    return raw;
+  }
+  return 'default';
+}
 
 export interface ShoppingIntentPanelProps {
   readonly locale?: string;
@@ -81,6 +133,7 @@ export interface ShoppingIntentPanelProps {
   readonly initialSummaryChips?: readonly ShoppingIntentSummaryChip[];
   readonly initialMatchResult?: ShoppingIntentMatchPayload | null;
   readonly initialWatchedSlugs?: readonly string[];
+  readonly initialCompareSlugs?: readonly string[];
   readonly initialActiveSavedIntentId?: string | null;
   readonly initialIntentDiffsById?: Readonly<
     Record<string, ShoppingIntentDiffSummary>
@@ -95,6 +148,10 @@ export interface ShoppingIntentPanelProps {
   readonly initialSavedMatchesById?: Readonly<
     Record<string, readonly ShoppingIntentMatchItem[]>
   >;
+  readonly initialDrawerSortById?: Readonly<
+    Record<string, ShoppingIntentDrawerSortMode>
+  >;
+  readonly initialDrawerCompareFeedback?: ShoppingIntentDrawerCompareFeedback | null;
   readonly initialBatchSkippedPausedSummary?: {
     readonly checked: number;
     readonly paused: number;
@@ -397,6 +454,224 @@ export function computeCompactDiscountPct(
     }
   }
   return null;
+}
+
+function resolveSortablePrice(match: ShoppingIntentMatchItem): number | null {
+  const price = match.lowestVerifiedPriceVnd;
+  if (typeof price !== 'number' || !Number.isFinite(price) || price <= 0) {
+    return null;
+  }
+  return price;
+}
+
+function resolveSortableDiscountPct(
+  match: ShoppingIntentMatchItem
+): number | null {
+  if (
+    typeof match.savingsVsMedianPct === 'number' &&
+    Number.isFinite(match.savingsVsMedianPct) &&
+    match.savingsVsMedianPct >= 1
+  ) {
+    return Math.min(95, match.savingsVsMedianPct);
+  }
+  const offer = match.bestOffer;
+  const lowestPrice = resolveSortablePrice(match);
+  if (
+    offer &&
+    !offer.baitPriceWarning &&
+    lowestPrice !== null &&
+    typeof offer.originalPriceVnd === 'number' &&
+    Number.isFinite(offer.originalPriceVnd) &&
+    offer.originalPriceVnd > lowestPrice
+  ) {
+    const pct =
+      ((offer.originalPriceVnd - lowestPrice) / offer.originalPriceVnd) * 100;
+    const rounded = Math.round(pct);
+    if (rounded >= 1 && rounded <= 95) {
+      return Math.min(95, pct);
+    }
+  }
+  return null;
+}
+
+function normalizePositiveStars5(raw: unknown): number | null {
+  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw <= 0) {
+    return null;
+  }
+  return Math.min(5, raw);
+}
+
+function resolveSortableStars5(match: ShoppingIntentMatchItem): {
+  readonly stars: number;
+  readonly fromBuyer: boolean;
+  readonly reviewCount: number;
+  readonly expertStars: number;
+} | null {
+  const buyer = normalizePositiveStars5(match.buyerStars5);
+  const expert = normalizePositiveStars5(match.expertStars5);
+  const fallback = normalizePositiveStars5(match.ratingStars5);
+  const reviewCount =
+    typeof match.reviewCount === 'number' &&
+    Number.isFinite(match.reviewCount) &&
+    match.reviewCount > 0
+      ? match.reviewCount
+      : 0;
+  if (buyer !== null) {
+    return {
+      stars: buyer,
+      fromBuyer: true,
+      reviewCount,
+      expertStars: expert ?? 0,
+    };
+  }
+  if (expert !== null) {
+    return {
+      stars: expert,
+      fromBuyer: false,
+      reviewCount: 0,
+      expertStars: expert,
+    };
+  }
+  if (fallback !== null) {
+    return {
+      stars: fallback,
+      fromBuyer: false,
+      reviewCount,
+      expertStars: 0,
+    };
+  }
+  return null;
+}
+
+export function sortShoppingIntentMatchedDeals(
+  matches: readonly ShoppingIntentMatchItem[],
+  sortMode: ShoppingIntentDrawerSortMode
+): ShoppingIntentMatchItem[] {
+  if (matches.length <= 1) {
+    return [...matches];
+  }
+  const mode = normalizeDrawerSortMode(sortMode);
+  if (mode === 'default') {
+    return [...matches];
+  }
+
+  const indexed = matches.map((item, index) => ({ item, index }));
+
+  indexed.sort((a, b) => {
+    if (mode === 'price_asc') {
+      const priceA = resolveSortablePrice(a.item);
+      const priceB = resolveSortablePrice(b.item);
+      if (priceA === null && priceB === null) return a.index - b.index;
+      if (priceA === null) return 1;
+      if (priceB === null) return -1;
+      if (priceA !== priceB) return priceA - priceB;
+      return a.index - b.index;
+    }
+
+    if (mode === 'discount_desc') {
+      const discA = resolveSortableDiscountPct(a.item);
+      const discB = resolveSortableDiscountPct(b.item);
+      if (discA === null && discB === null) return a.index - b.index;
+      if (discA === null) return 1;
+      if (discB === null) return -1;
+      if (discB !== discA) return discB - discA;
+      return a.index - b.index;
+    }
+
+    // rating_desc: strict 5-star ordering (buyer-first, fallback expert 5-star)
+    const ratingA = resolveSortableStars5(a.item);
+    const ratingB = resolveSortableStars5(b.item);
+    if (ratingA === null && ratingB === null) return a.index - b.index;
+    if (ratingA === null) return 1;
+    if (ratingB === null) return -1;
+    if (ratingB.stars !== ratingA.stars) return ratingB.stars - ratingA.stars;
+    if (ratingA.fromBuyer !== ratingB.fromBuyer) {
+      return ratingA.fromBuyer ? -1 : 1;
+    }
+    if (ratingB.reviewCount !== ratingA.reviewCount) {
+      return ratingB.reviewCount - ratingA.reviewCount;
+    }
+    if (ratingB.expertStars !== ratingA.expertStars) {
+      return ratingB.expertStars - ratingA.expertStars;
+    }
+    return a.index - b.index;
+  });
+
+  return indexed.map((entry) => entry.item);
+}
+
+export function buildCompareTrayItemFromShoppingIntentMatch(
+  match: ShoppingIntentMatchItem
+): CompareTrayItem {
+  const categorySlug = isCanonicalTrayCategorySlug(match.categorySlug)
+    ? match.categorySlug
+    : undefined;
+  return {
+    slug: sanitizeTraySlug(match.slug),
+    name: match.displayName || match.name,
+    brand: match.brand,
+    thumbnail: match.imageUrl,
+    min_price: match.lowestVerifiedPriceVnd,
+    currency: match.currency,
+    ...(categorySlug ? { categorySlug, categoryPath: `/${categorySlug}` } : {}),
+  };
+}
+
+function readCompareSlugSet(items: readonly CompareTrayItem[]): Set<string> {
+  const slugs = new Set<string>();
+  for (let i = 0; i < items.length; i += 1) {
+    const slug = sanitizeTraySlug(items[i]?.slug);
+    if (slug) {
+      slugs.add(slug);
+    }
+  }
+  return slugs;
+}
+
+export function toggleShoppingIntentMatchCompare(
+  match: ShoppingIntentMatchItem
+): ShoppingIntentCompareToggleOutcome {
+  const trayItem = buildCompareTrayItemFromShoppingIntentMatch(match);
+  const current = getCompareTray();
+  const currentSlugs = readCompareSlugSet(current);
+  if (!trayItem.slug || !trayItem.name) {
+    return {
+      inCompare: false,
+      added: false,
+      removed: false,
+      limitReached: false,
+      categorySwitched: false,
+      persisted: false,
+      compareSlugs: currentSlugs,
+    };
+  }
+  const wasInCompare = currentSlugs.has(trayItem.slug);
+  try {
+    const res = toggleCompareTrayItem(trayItem);
+    const nextSlugs = readCompareSlugSet(res.items);
+    const inCompare = nextSlugs.has(trayItem.slug);
+    const persisted = res.persisted !== false;
+    return {
+      inCompare,
+      added: !wasInCompare && inCompare && res.added === true,
+      removed: wasInCompare && !inCompare && persisted,
+      limitReached: Boolean(res.limitReached),
+      categorySwitched: Boolean(res.categorySwitched),
+      persisted,
+      compareSlugs: nextSlugs,
+    };
+  } catch {
+    const fallbackSlugs = readCompareSlugSet(getCompareTray());
+    return {
+      inCompare: fallbackSlugs.has(trayItem.slug),
+      added: false,
+      removed: false,
+      limitReached: false,
+      categorySwitched: false,
+      persisted: false,
+      compareSlugs: fallbackSlugs,
+    };
+  }
 }
 
 function mergeTokenListEdit(
@@ -1529,6 +1804,7 @@ export default function ShoppingIntentPanel({
   initialSummaryChips,
   initialMatchResult = null,
   initialWatchedSlugs,
+  initialCompareSlugs,
   initialActiveSavedIntentId = null,
   initialIntentDiffsById,
   initialIsBatchChecking = false,
@@ -1536,6 +1812,8 @@ export default function ShoppingIntentPanel({
   initialEditingSavedIntentId = null,
   initialExpandedSavedIntentIds,
   initialSavedMatchesById,
+  initialDrawerSortById,
+  initialDrawerCompareFeedback = null,
   initialBatchSkippedPausedSummary = null,
   handoffIntent = null,
   onHandoffConsumed,
@@ -1591,6 +1869,14 @@ export default function ShoppingIntentPanel({
   const [watchedSlugs, setWatchedSlugs] = useState<ReadonlySet<string>>(
     () => new Set((initialWatchedSlugs ?? []).map((s) => s.toLowerCase()))
   );
+  const [compareSlugs, setCompareSlugs] = useState<ReadonlySet<string>>(() => {
+    const slugs = new Set<string>();
+    for (const raw of initialCompareSlugs ?? []) {
+      const clean = sanitizeTraySlug(raw);
+      if (clean) slugs.add(clean);
+    }
+    return slugs;
+  });
   const [isMatching, setIsMatching] = useState<boolean>(false);
   const [isBatchChecking, setIsBatchChecking] = useState<boolean>(
     initialIsBatchChecking
@@ -1616,6 +1902,26 @@ export default function ShoppingIntentPanel({
   >(() =>
     initialSavedMatchesById ? mergeSafeRecord({}, initialSavedMatchesById) : {}
   );
+  const [drawerSortById, setDrawerSortById] = useState<
+    Readonly<Record<string, ShoppingIntentDrawerSortMode>>
+  >(() => {
+    if (!initialDrawerSortById) return {};
+    const normalized: Record<string, ShoppingIntentDrawerSortMode> = {};
+    for (const key of Object.keys(initialDrawerSortById)) {
+      if (isSafeRecordKey(key) && Object.hasOwn(initialDrawerSortById, key)) {
+        setOwnRecordProp(
+          normalized,
+          key,
+          normalizeDrawerSortMode(initialDrawerSortById[key])
+        );
+      }
+    }
+    return normalized;
+  });
+  const [drawerCompareFeedback, setDrawerCompareFeedback] =
+    useState<ShoppingIntentDrawerCompareFeedback | null>(
+      initialDrawerCompareFeedback
+    );
   const [expandedSavedIntentIds, setExpandedSavedIntentIds] = useState<
     ReadonlySet<string>
   >(() => new Set(initialExpandedSavedIntentIds ?? []));
@@ -1676,6 +1982,9 @@ export default function ShoppingIntentPanel({
   const isMatchingRef = useRef<boolean>(false);
   isMatchingRef.current = isMatching;
   const feedbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const compareFeedbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
+    null
+  );
 
   useEffect(() => {
     const promoSet = promoAbortControllersRef.current;
@@ -1694,6 +2003,9 @@ export default function ShoppingIntentPanel({
       promoSet.clear();
       if (feedbackTimerRef.current !== null) {
         clearTimeout(feedbackTimerRef.current);
+      }
+      if (compareFeedbackTimerRef.current !== null) {
+        clearTimeout(compareFeedbackTimerRef.current);
       }
     };
   }, []);
@@ -1720,6 +2032,19 @@ export default function ShoppingIntentPanel({
     syncWatched();
     return subscribeWatchlist(syncWatched);
   }, [initialWatchedSlugs]);
+
+  useEffect(() => {
+    if (initialCompareSlugs !== undefined) return;
+    const syncCompare = () => {
+      setCompareSlugs(readCompareSlugSet(getCompareTray()));
+    };
+    syncCompare();
+    try {
+      return subscribeCompareTray(syncCompare);
+    } catch {
+      return undefined;
+    }
+  }, [initialCompareSlugs]);
 
   const startBatchCheck = useCallback(
     (
@@ -2612,8 +2937,10 @@ export default function ShoppingIntentPanel({
       );
       setIntentDiffsById((prev) => omitSafeRecordKey(prev, id));
       setSavedMatchesById((prev) => omitSafeRecordKey(prev, id));
+      setDrawerSortById((prev) => omitSafeRecordKey(prev, id));
       setLoadingDrawerById((prev) => omitSafeRecordKey(prev, id));
       setDrawerErrorById((prev) => omitSafeRecordKey(prev, id));
+      setDrawerCompareFeedback((prev) => (prev?.intentId === id ? null : prev));
       setExpandedSavedIntentIds((prev) => {
         if (!prev.has(id)) return prev;
         const next = new Set(prev);
@@ -2654,6 +2981,47 @@ export default function ShoppingIntentPanel({
       .finally(() => {
         promoAbortControllersRef.current.delete(controller);
       });
+  };
+
+  const handleSetDrawerSort = (
+    intentId: string,
+    mode: ShoppingIntentDrawerSortMode
+  ) => {
+    if (!isSafeRecordKey(intentId)) return;
+    setDrawerSortById((prev) => {
+      const patch: Record<string, ShoppingIntentDrawerSortMode> = {};
+      setOwnRecordProp(patch, intentId, normalizeDrawerSortMode(mode));
+      return mergeSafeRecord(prev, patch);
+    });
+  };
+
+  const handleToggleMatchCompare = (
+    intentId: string,
+    deal: ShoppingIntentMatchItem
+  ) => {
+    const outcome = toggleShoppingIntentMatchCompare(deal);
+    setCompareSlugs(outcome.compareSlugs);
+    if (compareFeedbackTimerRef.current !== null) {
+      clearTimeout(compareFeedbackTimerRef.current);
+      compareFeedbackTimerRef.current = null;
+    }
+    if (outcome.limitReached) {
+      setDrawerCompareFeedback({ intentId, kind: 'limit_reached' });
+      compareFeedbackTimerRef.current = setTimeout(() => {
+        compareFeedbackTimerRef.current = null;
+        setDrawerCompareFeedback(null);
+      }, 3500);
+      return;
+    }
+    if (outcome.categorySwitched) {
+      setDrawerCompareFeedback({ intentId, kind: 'category_switched' });
+      compareFeedbackTimerRef.current = setTimeout(() => {
+        compareFeedbackTimerRef.current = null;
+        setDrawerCompareFeedback(null);
+      }, 3500);
+      return;
+    }
+    setDrawerCompareFeedback(null);
   };
 
   const hasActiveFilters =
@@ -3102,6 +3470,13 @@ export default function ShoppingIntentPanel({
                 safeId && Object.hasOwn(savedMatchesById, saved.id);
               const cachedMatches = hasCachedMatches
                 ? savedMatchesById[saved.id]!
+                : undefined;
+              const drawerSortMode: ShoppingIntentDrawerSortMode =
+                safeId && Object.hasOwn(drawerSortById, saved.id)
+                  ? normalizeDrawerSortMode(drawerSortById[saved.id])
+                  : 'default';
+              const sortedDrawerMatches = cachedMatches
+                ? sortShoppingIntentMatchedDeals(cachedMatches, drawerSortMode)
                 : undefined;
               const isDrawerLoading =
                 safeId &&
@@ -3673,7 +4048,8 @@ export default function ShoppingIntentPanel({
                             {t('intentDrawerRetryBtn')}
                           </Button>
                         </div>
-                      ) : !cachedMatches || cachedMatches.length === 0 ? (
+                      ) : !sortedDrawerMatches ||
+                        sortedDrawerMatches.length === 0 ? (
                         <div
                           className="text-[12px] text-fg-secondary"
                           data-testid="shopping-intent-drawer-empty"
@@ -3681,113 +4057,222 @@ export default function ShoppingIntentPanel({
                           {t('intentDrawerEmpty')}
                         </div>
                       ) : (
-                        <ul className="m-[0px]! flex list-none flex-col gap-[8px] p-[0px]">
-                          {cachedMatches.map((deal) => {
-                            const isPinned = watchedSlugs.has(
-                              deal.slug.toLowerCase()
-                            );
-                            const safeDealHref = sanitizeInternalProductHref(
-                              deal.productHref,
-                              deal.categorySlug,
-                              deal.slug
-                            );
-                            const formattedDealPrice = formatListingPrice(
-                              deal.lowestVerifiedPriceVnd,
-                              deal.currency,
-                              resolvedLocale,
-                              { categorySlug: deal.categorySlug }
-                            );
-                            const compactDiscountPct =
-                              computeCompactDiscountPct(deal);
+                        <>
+                          <div
+                            role="group"
+                            aria-label={t('intentDrawerSortAria')}
+                            className="mb-[10px] flex max-w-full min-w-0 flex-nowrap items-center gap-[6px] overflow-x-auto pb-[4px] snap-x snap-proximity [scrollbar-width:thin] sm:flex-wrap sm:overflow-visible sm:pb-[0px]"
+                            data-testid="shopping-intent-drawer-sort-bar"
+                          >
+                            <span className="shrink-0 text-[12px] font-medium text-fg-secondary">
+                              {t('intentDrawerSortLabel')}
+                            </span>
+                            {SHOPPING_INTENT_DRAWER_SORT_MODES.map((mode) => {
+                              const isActive = drawerSortMode === mode;
+                              return (
+                                <Button
+                                  key={mode}
+                                  type="button"
+                                  variant={
+                                    isActive ? 'outline-primary' : 'outline'
+                                  }
+                                  size="sm"
+                                  aria-pressed={isActive}
+                                  onClick={() =>
+                                    handleSetDrawerSort(saved.id, mode)
+                                  }
+                                  data-testid={`shopping-intent-drawer-sort-${mode}`}
+                                  className="min-h-11 shrink-0 snap-start whitespace-nowrap motion-reduce:transition-none sm:min-h-9"
+                                >
+                                  {t(DRAWER_SORT_LOCALE_KEY[mode])}
+                                </Button>
+                              );
+                            })}
+                          </div>
+                          {drawerCompareFeedback?.intentId === saved.id && (
+                            <div
+                              role="status"
+                              aria-live="polite"
+                              className={
+                                drawerCompareFeedback.kind === 'limit_reached'
+                                  ? 'mb-[8px] flex items-center gap-[6px] rounded-[6px] border-[1px] border-solid border-status-warn-fg/25 bg-status-warn-bg px-[10px] py-[6px] text-[12px] font-medium text-status-warn-fg'
+                                  : 'mb-[8px] flex items-center gap-[6px] rounded-[6px] border-[1px] border-solid border-border-subtle bg-surface px-[10px] py-[6px] text-[12px] font-medium text-ink-info'
+                              }
+                              data-testid="shopping-intent-drawer-compare-feedback"
+                              data-feedback-kind={drawerCompareFeedback.kind}
+                            >
+                              <CatalogUiIcon
+                                name={
+                                  drawerCompareFeedback.kind === 'limit_reached'
+                                    ? 'exclamationTriangle'
+                                    : 'infoCircle'
+                                }
+                                aria-hidden="true"
+                                className="shrink-0"
+                              />
+                              <span>
+                                {drawerCompareFeedback.kind === 'limit_reached'
+                                  ? t('intentDrawerCompareLimitNotice', {
+                                      max: MAX_COMPARE_ITEMS,
+                                    })
+                                  : t(
+                                      'intentDrawerCompareCategorySwitchedNotice'
+                                    )}
+                              </span>
+                            </div>
+                          )}
+                          <ul className="m-[0px]! flex list-none flex-col gap-[8px] p-[0px]">
+                            {sortedDrawerMatches.map((deal) => {
+                              const isPinned = watchedSlugs.has(
+                                deal.slug.toLowerCase()
+                              );
+                              const safeCompareSlug = sanitizeTraySlug(
+                                deal.slug
+                              );
+                              const isComparing =
+                                safeCompareSlug !== '' &&
+                                compareSlugs.has(safeCompareSlug);
+                              const safeDealHref = sanitizeInternalProductHref(
+                                deal.productHref,
+                                deal.categorySlug,
+                                deal.slug
+                              );
+                              const formattedDealPrice = formatListingPrice(
+                                deal.lowestVerifiedPriceVnd,
+                                deal.currency,
+                                resolvedLocale,
+                                { categorySlug: deal.categorySlug }
+                              );
+                              const compactDiscountPct =
+                                computeCompactDiscountPct(deal);
+                              const dealTitle = deal.displayName || deal.name;
 
-                            return (
-                              <li
-                                key={deal.masterProductId}
-                                className="flex flex-col justify-between gap-[8px] rounded-[6px] border-[1px] border-solid border-border-subtle bg-surface p-[10px] sm:flex-row sm:items-center"
-                                data-testid="shopping-intent-drawer-deal-item"
-                              >
-                                <div className="flex min-w-0 flex-1 items-start gap-[10px]">
-                                  <ThumbImage
-                                    src={deal.imageUrl}
-                                    alt={deal.displayName || deal.name}
-                                    category={deal.categorySlug}
-                                    className="shrink-0 rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-border-subtle bg-elevated p-[2px]"
-                                    size={40}
-                                  />
-                                  <div className="min-w-0 flex-1">
-                                    <div className="truncate text-[13px] font-semibold text-fg-primary">
-                                      <IntentLink
-                                        href={safeDealHref}
-                                        data-slot="link"
-                                        className="text-fg-primary no-underline transition-colors hover:text-ink-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none"
-                                      >
-                                        <ContentText
-                                          text={deal.displayName || deal.name}
-                                          locale={resolvedLocale}
-                                        />
-                                      </IntentLink>
-                                    </div>
-                                    <div className="mt-[4px] flex flex-wrap items-center gap-[8px]">
-                                      <span className="rate-tabular text-[13px] font-bold text-ink-danger">
-                                        {formattedDealPrice}
-                                      </span>
-                                      {compactDiscountPct !== null && (
-                                        <Badge
-                                          variant="success"
-                                          data-testid="shopping-intent-drawer-delta-badge"
+                              return (
+                                <li
+                                  key={deal.masterProductId}
+                                  className="flex flex-col justify-between gap-[8px] rounded-[6px] border-[1px] border-solid border-border-subtle bg-surface p-[10px] sm:flex-row sm:items-center"
+                                  data-testid="shopping-intent-drawer-deal-item"
+                                  data-slug={deal.slug}
+                                >
+                                  <div className="flex min-w-0 flex-1 items-start gap-[10px]">
+                                    <ThumbImage
+                                      src={deal.imageUrl}
+                                      alt={dealTitle}
+                                      category={deal.categorySlug}
+                                      className="shrink-0 rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-border-subtle bg-elevated p-[2px]"
+                                      size={40}
+                                    />
+                                    <div className="min-w-0 flex-1">
+                                      <div className="truncate text-[13px] font-semibold text-fg-primary">
+                                        <IntentLink
+                                          href={safeDealHref}
+                                          data-slot="link"
+                                          className="text-fg-primary no-underline transition-colors hover:text-ink-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none"
                                         >
-                                          {`-${compactDiscountPct}%`}
-                                        </Badge>
-                                      )}
-                                      <StarRating
-                                        value={deal.buyerStars5}
-                                        count={deal.reviewCount ?? undefined}
-                                        size="sm"
-                                      />
-                                      <ExpertStarRating
-                                        score10={
-                                          deal.expertStars5 !== null
-                                            ? deal.expertStars5 * 2
-                                            : null
-                                        }
-                                        size="sm"
-                                        showEmptyStars
-                                        isAutomatedBenchmark={
-                                          deal.expertScoreOrigin ===
-                                          'automated_benchmark'
-                                        }
-                                      />
+                                          <ContentText
+                                            text={dealTitle}
+                                            locale={resolvedLocale}
+                                          />
+                                        </IntentLink>
+                                      </div>
+                                      <div className="mt-[4px] flex flex-wrap items-center gap-[8px]">
+                                        <span className="rate-tabular text-[13px] font-bold text-ink-danger">
+                                          {formattedDealPrice}
+                                        </span>
+                                        {compactDiscountPct !== null && (
+                                          <Badge
+                                            variant="success"
+                                            data-testid="shopping-intent-drawer-delta-badge"
+                                          >
+                                            {`-${compactDiscountPct}%`}
+                                          </Badge>
+                                        )}
+                                        <StarRating
+                                          value={deal.buyerStars5}
+                                          count={deal.reviewCount ?? undefined}
+                                          size="sm"
+                                        />
+                                        <ExpertStarRating
+                                          score10={
+                                            deal.expertStars5 !== null
+                                              ? deal.expertStars5 * 2
+                                              : null
+                                          }
+                                          size="sm"
+                                          showEmptyStars
+                                          isAutomatedBenchmark={
+                                            deal.expertScoreOrigin ===
+                                            'automated_benchmark'
+                                          }
+                                        />
+                                      </div>
                                     </div>
                                   </div>
-                                </div>
-                                <div className="shrink-0">
-                                  <Button
-                                    type="button"
-                                    variant={
-                                      isPinned ? 'outline-success' : 'primary'
-                                    }
-                                    size="sm"
-                                    wrap
-                                    disabled={isPinned}
-                                    onClick={() =>
-                                      handlePinMatchToWatchlist(deal)
-                                    }
-                                    data-testid="shopping-intent-drawer-pin-btn"
-                                    className="min-h-11 motion-reduce:transition-none sm:min-h-9"
-                                  >
-                                    <CatalogUiIcon
-                                      name={isPinned ? 'checkCircle' : 'plus'}
-                                      aria-hidden="true"
-                                    />
-                                    {isPinned
-                                      ? t('intentPinnedPriceAlertBtn')
-                                      : t('intentDrawerAddWatchlistBtn')}
-                                  </Button>
-                                </div>
-                              </li>
-                            );
-                          })}
-                        </ul>
+                                  <div className="flex shrink-0 flex-wrap items-center gap-[8px]">
+                                    <Button
+                                      type="button"
+                                      variant={
+                                        isComparing
+                                          ? 'outline-primary'
+                                          : 'outline'
+                                      }
+                                      size="sm"
+                                      wrap
+                                      disabled={!safeCompareSlug}
+                                      aria-pressed={isComparing}
+                                      aria-label={
+                                        isComparing
+                                          ? t('intentDrawerCompareRemoveAria', {
+                                              name: dealTitle,
+                                            })
+                                          : t('intentDrawerCompareAddAria', {
+                                              name: dealTitle,
+                                            })
+                                      }
+                                      onClick={() =>
+                                        handleToggleMatchCompare(saved.id, deal)
+                                      }
+                                      data-testid="shopping-intent-drawer-compare-btn"
+                                      className="min-h-11 motion-reduce:transition-none sm:min-h-9"
+                                    >
+                                      <CatalogUiIcon
+                                        name={
+                                          isComparing ? 'checkCircle' : 'plus'
+                                        }
+                                        aria-hidden="true"
+                                      />
+                                      {isComparing
+                                        ? t('intentDrawerComparingBtn')
+                                        : t('intentDrawerCompareBtn')}
+                                    </Button>
+                                    <Button
+                                      type="button"
+                                      variant={
+                                        isPinned ? 'outline-success' : 'primary'
+                                      }
+                                      size="sm"
+                                      wrap
+                                      disabled={isPinned}
+                                      onClick={() =>
+                                        handlePinMatchToWatchlist(deal)
+                                      }
+                                      data-testid="shopping-intent-drawer-pin-btn"
+                                      className="min-h-11 motion-reduce:transition-none sm:min-h-9"
+                                    >
+                                      <CatalogUiIcon
+                                        name={isPinned ? 'checkCircle' : 'plus'}
+                                        aria-hidden="true"
+                                      />
+                                      {isPinned
+                                        ? t('intentPinnedPriceAlertBtn')
+                                        : t('intentDrawerAddWatchlistBtn')}
+                                    </Button>
+                                  </div>
+                                </li>
+                              );
+                            })}
+                          </ul>
+                        </>
                       )}
                     </div>
                   )}
