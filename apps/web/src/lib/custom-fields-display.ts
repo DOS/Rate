@@ -470,7 +470,12 @@ const SENSOR_FORMAT_ENUM: Readonly<Record<string, LocalizedText>> = {
   },
   '1_inch': { vi: '1 inch', en: '1 inch' },
   '1_1_1_inch': { vi: '1/1.1-inch', en: '1/1.1-inch' },
+  '1_1_28_inch': { vi: '1/1.28-inch', en: '1/1.28-inch' },
   '1_1_3_inch': { vi: '1/1.3-inch', en: '1/1.3-inch' },
+  '1_1_7_inch': { vi: '1/1.7-inch', en: '1/1.7-inch' },
+  '1_1_9_inch': { vi: '1/1.9-inch', en: '1/1.9-inch' },
+  '1_2_inch': { vi: '1/2-inch', en: '1/2-inch' },
+  '1_2_3_inch': { vi: '1/2.3-inch', en: '1/2.3-inch' },
 };
 
 const BANDWIDTH_ENUM: Readonly<Record<string, LocalizedText>> = {

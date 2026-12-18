@@ -1,0 +1,170 @@
+import { NextRequest, NextResponse } from 'next/server';
+import {
+  lookupMasterProductByGtin,
+  normalizeGtinQuery,
+} from '@/lib/product-origin-profile';
+import {
+  PUBLIC_API_CORS_HEADERS,
+  buildPublicPolicyRateLimitHeaders,
+  buildRateLimitHeaders,
+  extractClientRateLimitKey,
+  inspectRateLimitResponse,
+  inspectRateLimiter,
+  jsonApiError,
+  type RateLimitCheckResult,
+} from '@/server/rate/api-handler';
+
+const PUBLIC_API_ERROR_HEADERS: Record<string, string> = {
+  ...PUBLIC_API_CORS_HEADERS,
+  'Cache-Control': 'no-store',
+  'X-Content-Type-Options': 'nosniff',
+};
+
+const MAX_QUERY_PARAMS = 16;
+
+function safeRequestHeaders(request: NextRequest | Request): Headers {
+  try {
+    const raw = (request as { headers?: unknown }).headers;
+    if (raw instanceof Headers) return raw;
+    return new Headers(raw as HeadersInit | undefined);
+  } catch {
+    return new Headers();
+  }
+}
+
+function extractRawCodeParam(request: NextRequest | Request): string | null {
+  try {
+    const urlStr =
+      typeof request.url === 'string' && request.url.length > 0
+        ? request.url
+        : '';
+    const sp =
+      'nextUrl' in request && request.nextUrl?.searchParams
+        ? request.nextUrl.searchParams
+        : urlStr
+          ? new URL(urlStr, 'https://rate.vn').searchParams
+          : new URLSearchParams();
+
+    let count = 0;
+    for (const _ of sp.keys()) {
+      count += 1;
+      if (count > MAX_QUERY_PARAMS) return null;
+    }
+
+    return sp.get('code');
+  } catch {
+    return null;
+  }
+}
+
+export async function OPTIONS() {
+  return new NextResponse(null, {
+    status: 204,
+    headers: {
+      ...PUBLIC_API_CORS_HEADERS,
+      'X-Content-Type-Options': 'nosniff',
+    },
+  });
+}
+
+/**
+ * GET /api/v1/rate/origin-lookup?code=<gtin>
+ *
+ * Lightweight read-only GTIN/EAN/UPC catalog lookup endpoint (DOS/Rate#4334).
+ * - Accepts strictly digits-only 8/12/13/14-digit GS1 barcodes with valid
+ *   Mod-10 checksum.
+ * - Strictly rejects 15-digit IMEI, 16-digit IMEISV, and arbitrary serial
+ *   numbers with HTTP 400 (privacy-by-design: IMEIs never leave the browser).
+ * - Returns ratings strictly on the 5-star scale (zero 10-point scores).
+ * - Pre-rollout resilient: returns `{ matched: false, schemaReady: false }`
+ *   with HTTP 200 when `rate.product_identifiers` has not yet rolled out.
+ */
+export async function GET(request: NextRequest | Request) {
+  let rateLimitCheck: RateLimitCheckResult | null = null;
+  try {
+    rateLimitCheck = inspectRateLimiter.check(
+      extractClientRateLimitKey(safeRequestHeaders(request))
+    );
+    if (!rateLimitCheck.allowed) {
+      return inspectRateLimitResponse(PUBLIC_API_ERROR_HEADERS, rateLimitCheck);
+    }
+
+    const rawCode = extractRawCodeParam(request);
+    const validation = normalizeGtinQuery(rawCode ?? '');
+
+    if (!validation.ok) {
+      const isImei = validation.reason === 'imei_rejected';
+      const errorMessage = isImei
+        ? 'IMEI and serial numbers are verified locally in your browser only and are never accepted by this catalog lookup endpoint.'
+        : 'Invalid GTIN code. Provide a valid 8, 12, 13, or 14-digit EAN/UPC/GTIN retail barcode with a valid GS1 check digit.';
+
+      return NextResponse.json(
+        {
+          ok: false,
+          code: isImei ? 'IMEI_NOT_ALLOWED' : 'INVALID_GTIN',
+          reason: validation.reason,
+          error: errorMessage,
+        },
+        {
+          status: 400,
+          headers: {
+            ...PUBLIC_API_ERROR_HEADERS,
+            ...buildRateLimitHeaders(rateLimitCheck),
+          },
+        }
+      );
+    }
+
+    const result = await lookupMasterProductByGtin(validation.normalized);
+    if (!result) {
+      return NextResponse.json(
+        {
+          ok: false,
+          code: 'INVALID_GTIN',
+          reason: 'invalid_checksum',
+          error:
+            'Invalid GTIN code. Provide a valid 8, 12, 13, or 14-digit EAN/UPC/GTIN retail barcode.',
+        },
+        {
+          status: 400,
+          headers: {
+            ...PUBLIC_API_ERROR_HEADERS,
+            ...buildRateLimitHeaders(rateLimitCheck),
+          },
+        }
+      );
+    }
+
+    const cacheControl = result.schemaReady
+      ? 'public, s-maxage=300, stale-while-revalidate=900'
+      : 'public, s-maxage=60, stale-while-revalidate=120';
+
+    return NextResponse.json(
+      {
+        ok: true,
+        data: result,
+      },
+      {
+        status: 200,
+        headers: {
+          ...PUBLIC_API_CORS_HEADERS,
+          ...buildPublicPolicyRateLimitHeaders(rateLimitCheck.limit, 60),
+          'Cache-Control': cacheControl,
+          'X-Content-Type-Options': 'nosniff',
+        },
+      }
+    );
+  } catch (error) {
+    return jsonApiError(
+      500,
+      'Failed to look up product origin identifier',
+      error instanceof Error ? error : undefined,
+      {
+        ...PUBLIC_API_ERROR_HEADERS,
+        ...(rateLimitCheck
+          ? buildRateLimitHeaders(rateLimitCheck)
+          : buildPublicPolicyRateLimitHeaders(30, 60)),
+      }
+    );
+  }
+}

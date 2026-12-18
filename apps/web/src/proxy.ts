@@ -104,6 +104,7 @@ const EXACT_RATE_API_SUBPATHS: ReadonlySet<string> = new Set([
   'og',
   'openapi',
   'openapi.json',
+  'origin-lookup',
   'products',
   'requests',
   'requests/my-watches',

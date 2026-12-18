@@ -442,13 +442,13 @@ describe('extractMarketplaceAttributeCustomFields - Wave E categories (DOS/Rate#
       );
     });
 
-    it('ignores video/generic resolution, 1/2.3 inch sensors, and out-of-bounds W x H', () => {
+    it('ignores video/generic resolution, unsupported fractional sensors, and out-of-bounds W x H', () => {
       assert.deepEqual(
         extractMarketplaceAttributeCustomFields('cameras', [
           { name: 'Độ phân giải', value: '3840 x 2160' },
           { name: 'Độ phân giải video', value: '3840 x 2160 (4K 60fps)' },
           { name: 'Quay phim', value: '6000 x 4000' },
-          { name: 'Cảm biến', value: 'CMOS 1/2.3 inch' },
+          { name: 'Cảm biến', value: 'CMOS 1/3.2 inch' },
         ]),
         {}
       );
@@ -1295,5 +1295,228 @@ describe('Wave E Vietnamese attribute rules & TV key_specs.screen fallback (DOS/
       ]),
       {}
     );
+  });
+});
+
+describe('DOS/Rate#4328 deterministic custom-field parsers (CADR, AC, washer, action-cam)', () => {
+  it('extracts air-purifier CADR from MediaMart names and multi-clause Cong suat loc with (W)', () => {
+    assert.deepEqual(
+      extractMarketplaceAttributeCustomFields('air-purifiers', [
+        { name: 'Lượng gió thổi ra', value: '411 m³/h' },
+      ]),
+      { cadr_m3h: 411 }
+    );
+    assert.deepEqual(
+      extractMarketplaceAttributeCustomFields('air-purifiers', [
+        {
+          name: 'Lượng gió thổi ra',
+          value: 'Cao 480 m3/h - Trung bình 288 m3/h - Thấp 60 m3/h',
+        },
+      ]),
+      { cadr_m3h: 480 }
+    );
+    assert.deepEqual(
+      extractMarketplaceAttributeCustomFields('air-purifiers', [
+        { name: 'Lưu lượng khí', value: '480 / 288 / 60 m³/hr' },
+      ]),
+      { cadr_m3h: 480 }
+    );
+
+    // Multi-clause Cong suat loc containing both airflow (m3/gio) and power consumption (W).
+    assert.deepEqual(
+      extractMarketplaceAttributeCustomFields('air-purifiers', [
+        {
+          name: 'Công suất lọc',
+          value:
+            '- Lưu Lượng khí (Cao/Trung Bình/Thấp)(m3/giờ) 180/120/60 - Công suất tiêu thụ (Cao/Trung Bình/Thấp)(W) 50/30/13',
+        },
+      ]),
+      { cadr_m3h: 180 }
+    );
+    assert.deepEqual(
+      extractMarketplaceAttributeCustomFields('air-purifiers', [
+        {
+          name: 'Công suất lọc',
+          value:
+            'Lưu Lượng khí (Cao/Trung Bình/Thấp)(m3/giờ) : 240 /132/48 Công suất tiêu thụ (Cao/Trung Bình/Thấp)(W) : 23/7.1/3.1',
+        },
+      ]),
+      { cadr_m3h: 240 }
+    );
+    assert.deepEqual(
+      extractMarketplaceAttributeCustomFields('air-purifiers', [
+        {
+          name: 'Công suất lọc',
+          value: 'Công suất tiêu thụ (W): 50/30/13 - Lưu lượng khí (m3/giờ): 180/120/60',
+        },
+      ]),
+      { cadr_m3h: 180 }
+    );
+
+    // Pure Watt-only, incompatible airflow units, or unseparated inline watts remain rejected.
+    for (const bad of [
+      'Công suất tiêu thụ: 50W',
+      '50 W',
+      '50W',
+      'Lưu lượng khí (m3/phút): 5.5 - Công suất tiêu thụ (W): 50',
+      'Lưu lượng khí (m3/giờ): 180 (50W)',
+    ]) {
+      assert.deepEqual(
+        extractMarketplaceAttributeCustomFields('air-purifiers', [
+          { name: 'Công suất lọc', value: bad },
+        ]),
+        {},
+        `Cong suat loc should reject: ${bad}`
+      );
+    }
+  });
+
+  it('extracts AC 1/2 chieu thuong non-inverter and Cong suat suoi am heating flags', () => {
+    assert.deepEqual(
+      extractMarketplaceAttributeCustomFields('air-conditioners', [
+        { name: 'Loại điều hòa', value: '1 chiều thường' },
+      ]),
+      { two_way: false, inverter: false }
+    );
+    assert.deepEqual(
+      extractMarketplaceAttributeCustomFields('air-conditioners', [
+        { name: 'Loại điều hòa', value: '2 chiều thường' },
+      ]),
+      { two_way: true, inverter: false }
+    );
+    // Self-contradictory inverter phrase fails closed on inverter while preserving two_way.
+    assert.deepEqual(
+      extractMarketplaceAttributeCustomFields('air-conditioners', [
+        { name: 'Loại điều hòa', value: '1 chiều thường Inverter' },
+      ]),
+      { two_way: false }
+    );
+
+    assert.deepEqual(
+      extractMarketplaceAttributeCustomFields('air-conditioners', [
+        { name: 'Công suất sưởi ấm', value: 'Không có sưởi ấm' },
+      ]),
+      { two_way: false }
+    );
+    assert.deepEqual(
+      extractMarketplaceAttributeCustomFields('air-conditioners', [
+        { name: 'Công suất sưởi ấm', value: 'Không sưởi ấm' },
+      ]),
+      { two_way: false }
+    );
+    assert.deepEqual(
+      extractMarketplaceAttributeCustomFields('air-conditioners', [
+        { name: 'Công suất sưởi ấm', value: 'Không hỗ trợ sưởi ấm' },
+      ]),
+      { two_way: false }
+    );
+    assert.deepEqual(
+      extractMarketplaceAttributeCustomFields('air-conditioners', [
+        { name: 'Loại máy', value: '1 chiều (không có sưởi ấm)' },
+      ]),
+      { two_way: false }
+    );
+
+    // Positive heating capacity must never false-negative and cleanly emits two_way: true.
+    assert.deepEqual(
+      extractMarketplaceAttributeCustomFields('air-conditioners', [
+        { name: 'Công suất sưởi ấm', value: '12.000 BTU' },
+      ]),
+      { two_way: true }
+    );
+    assert.deepEqual(
+      extractMarketplaceAttributeCustomFields('air-conditioners', [
+        { name: 'Công suất sưởi ấm', value: '3.5 kW' },
+      ]),
+      { two_way: true }
+    );
+    // Zero or contradictory heating capacity fails closed.
+    assert.deepEqual(
+      extractMarketplaceAttributeCustomFields('air-conditioners', [
+        { name: 'Công suất sưởi ấm', value: '0 BTU' },
+      ]),
+      {}
+    );
+    assert.deepEqual(
+      extractMarketplaceAttributeCustomFields('air-conditioners', [
+        { name: 'Công suất sưởi ấm', value: '12.000 BTU (Không có sưởi ấm)' },
+      ]),
+      {}
+    );
+    assert.deepEqual(
+      extractMarketplaceAttributeCustomFields('air-conditioners', [
+        { name: 'Loại máy', value: '2 chiều' },
+        { name: 'Công suất sưởi ấm', value: 'Không có sưởi ấm' },
+      ]),
+      {}
+    );
+  });
+
+  it('extracts action-cam / 360-cam sensor_format sizes without shadowing existing formats', () => {
+    const cases: ReadonlyArray<readonly [string, string]> = [
+      ['1/1.28" CMOS', '1_1_28_inch'],
+      ['1/1.28-inch', '1_1_28_inch'],
+      ['1/1.7" CMOS', '1_1_7_inch'],
+      ['1/1,7" CMOS', '1_1_7_inch'],
+      ['CMOS 1/1.7 inch', '1_1_7_inch'],
+      ['1/1.9" CMOS', '1_1_9_inch'],
+      ['1/1.9 inch', '1_1_9_inch'],
+      ['1/2.3" CMOS', '1_2_3_inch'],
+      ['CMOS 1/2.3 inch', '1_2_3_inch'],
+      ['CMOS 1/2,3 inch', '1_2_3_inch'],
+      ['Dual 1/2" CMOS', '1_2_inch'],
+      ['1/2.0" CMOS', '1_2_inch'],
+      ['1/2 inch CMOS', '1_2_inch'],
+      ['CMOS 1/2, BSI', '1_2_inch'],
+      // Existing formats remain intact without shadowing.
+      ['1/1.1" CMOS', '1_1_1_inch'],
+      ['1/1.3" CMOS', '1_1_3_inch'],
+      ['1" Exmor RS', '1_inch'],
+      ['1.0 inch CMOS', '1_inch'],
+    ];
+    for (const [raw, expected] of cases) {
+      assert.deepEqual(
+        extractMarketplaceAttributeCustomFields('cameras', [{ name: 'Cảm biến', value: raw }]),
+        { sensor_format: expected },
+        `sensor_format for "${raw}"`
+      );
+    }
+
+    // Unsupported or conflicting sensor values remain fail-closed.
+    for (const bad of [
+      'CMOS 1/3.2 inch',
+      '1/2000s',
+      '1/2.05"',
+      '1/2,5 inch',
+      '1/2,8" CMOS',
+      '1/2,05"',
+      '1/2/3',
+      '1/1.3" & 1/2"',
+    ]) {
+      assert.deepEqual(
+        extractMarketplaceAttributeCustomFields('cameras', [{ name: 'Cảm biến', value: bad }]),
+        {},
+        `sensor_format should reject "${bad}"`
+      );
+    }
+  });
+
+  it('extracts front_load drum_type from Bosch cua ngang washer titles', () => {
+    const normalizer = new ProductNormalizer();
+    const accented = normalizer.normalize(
+      makeShopeeProduct({
+        categorySlug: 'washing-machines',
+        title: 'Máy giặt Bosch cửa ngang 9 kg WGA142X0VN',
+      })
+    );
+    assert.equal(accented.specifications.custom_fields?.drum_type, 'front_load');
+
+    const unaccented = normalizer.normalize(
+      makeShopeeProduct({
+        categorySlug: 'washing-machines',
+        title: 'May giat Bosch cua ngang 9 kg WGA142X0VN',
+      })
+    );
+    assert.equal(unaccented.specifications.custom_fields?.drum_type, 'front_load');
   });
 });

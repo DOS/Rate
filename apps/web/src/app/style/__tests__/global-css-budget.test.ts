@@ -631,7 +631,6 @@ describe('global CSS budget and route-scoped SCSS (DOS/Rate#3869, #3893, #3909, 
       '.rate-product-card-media-link',
       '.rate-surface-dark .rate-product-card-media-link img',
       '.rate-product-card-title',
-      '.rate-product-card-desc',
       '.rate-product-card-cta',
     ]) {
       assert.equal(
@@ -640,6 +639,11 @@ describe('global CSS budget and route-scoped SCSS (DOS/Rate#3869, #3893, #3909, 
         `compiled product-card.css must include ${active}`
       );
     }
+    assert.equal(
+      hasCompiledSelector(productCardCompiled, '.rate-product-card-desc'),
+      false,
+      'compiled product-card.css must omit dead .rate-product-card-desc rule (DOS/Rate#4339)'
+    );
     assert.doesNotMatch(
       productCardCompiled,
       /(?:^|[{},;])section(?=[,{])/,

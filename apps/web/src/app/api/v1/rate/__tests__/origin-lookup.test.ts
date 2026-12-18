@@ -1,0 +1,197 @@
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import { NextRequest } from 'next/server';
+import { resetRateClientForTests } from '@/lib/rate-api';
+import * as route from '../origin-lookup/route';
+
+function jsonResponse(status: number, body: unknown): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'Content-Type': 'application/json' },
+  });
+}
+
+async function withStubbedSupabase<T>(
+  handler: (url: URL) => Response,
+  fn: () => Promise<T>
+): Promise<T> {
+  const prevFetch = globalThis.fetch;
+  const prevUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
+  const prevKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+  process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://stub.supabase.co';
+  process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY = 'stub-anon-key';
+  resetRateClientForTests();
+
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = new URL(
+      typeof input === 'string'
+        ? input
+        : input instanceof URL
+          ? input.href
+          : input.url
+    );
+    return handler(url);
+  }) as typeof fetch;
+
+  try {
+    return await fn();
+  } finally {
+    globalThis.fetch = prevFetch;
+    if (prevUrl === undefined) delete process.env.NEXT_PUBLIC_SUPABASE_URL;
+    else process.env.NEXT_PUBLIC_SUPABASE_URL = prevUrl;
+    if (prevKey === undefined) delete process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+    else process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY = prevKey;
+    resetRateClientForTests();
+  }
+}
+
+describe('GET /api/v1/rate/origin-lookup (DOS/Rate#4334)', () => {
+  it('returns 204 CORS headers on OPTIONS', async () => {
+    const res = await route.OPTIONS();
+    assert.equal(res.status, 204);
+    assert.equal(res.headers.get('access-control-allow-origin'), '*');
+    assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
+  });
+
+  it('strictly rejects 15-digit IMEI, IMEI-prefixed strings, and serial numbers with 400 + no-store', async () => {
+    for (const [code, expectedCode] of [
+      ['356938035643809', 'IMEI_NOT_ALLOWED'],
+      ['IMEI:356938035643809', 'IMEI_NOT_ALLOWED'],
+      ['3569380356438091', 'IMEI_NOT_ALLOWED'],
+      ['F2LZN123ABCD', 'INVALID_GTIN'],
+      ['8934563138164', 'INVALID_GTIN'],
+      ['', 'INVALID_GTIN'],
+    ] as const) {
+      const req = new NextRequest(
+        `https://rate.vn/api/v1/rate/origin-lookup?code=${encodeURIComponent(code)}`,
+        { headers: { 'x-forwarded-for': '203.0.113.10' } }
+      );
+      const res = await route.GET(req);
+      assert.equal(res.status, 400, `code=${code} should return 400`);
+      assert.equal(res.headers.get('cache-control'), 'no-store');
+      const body = (await res.json()) as {
+        ok: boolean;
+        code: string;
+        error: string;
+      };
+      assert.equal(body.ok, false);
+      assert.equal(body.code, expectedCode);
+    }
+  });
+
+  it('returns 200 graceful fallback when origin tables are not rolled out yet (PGRST205)', async () => {
+    await withStubbedSupabase(
+      () =>
+        jsonResponse(404, {
+          code: 'PGRST205',
+          message:
+            'Could not find the table rate.product_identifiers in the schema cache',
+        }),
+      async () => {
+        const req = new NextRequest(
+          'https://rate.vn/api/v1/rate/origin-lookup?code=8934563138165',
+          { headers: { 'x-forwarded-for': '203.0.113.11' } }
+        );
+        const res = await route.GET(req);
+        assert.equal(res.status, 200);
+        assert.equal(
+          res.headers.get('cache-control'),
+          'public, s-maxage=60, stale-while-revalidate=120'
+        );
+        const body = (await res.json()) as {
+          ok: boolean;
+          data: { matched: boolean; schemaReady: boolean; gtin: string };
+        };
+        assert.equal(body.ok, true);
+        assert.equal(body.data.matched, false);
+        assert.equal(body.data.schemaReady, false);
+        assert.equal(body.data.gtin, '8934563138165');
+      }
+    );
+  });
+
+  it('returns 200 matched master product summary with strictly 5-star ratings only', async () => {
+    await withStubbedSupabase(
+      (url) => {
+        if (url.pathname === '/rest/v1/product_identifiers') {
+          return jsonResponse(200, [
+            {
+              id: '10000000-0000-4000-8000-000000000099',
+              master_product_id: '22222222-2222-4222-8222-222222222221',
+              item_id: null,
+              identifier_type: 'ean13',
+              identifier_value: '8934563138165',
+              normalized_value: '8934563138165',
+              market_code: 'VN/A',
+              gs1_prefix_country: 'VN',
+              country_of_origin: 'CN',
+              authorized_distributor: 'Apple Vietnam LLC',
+              provenance: 'brand_official',
+              source_url: 'https://www.apple.com/vn/',
+              verified_at: null,
+            },
+          ]);
+        }
+        if (url.pathname === '/rest/v1/master_products') {
+          return jsonResponse(200, [
+            {
+              id: '22222222-2222-4222-8222-222222222221',
+              slug: 'iphone-16-pro-max-256gb',
+              name: 'iPhone 16 Pro Max 256GB',
+              brand: 'Apple',
+              model: 'iPhone 16 Pro Max',
+              category_id: null,
+              status: 'published',
+              rating_score: 4.8,
+              user_rating_weighted: 4.8,
+              average_rating: 4.8,
+              expert_rating: 8.6,
+              total_reviews: 25,
+              authentic_review_count: 24,
+              min_price: 28990000,
+              metadata: { category_slug: 'smartphones' },
+              specifications: { category_slug: 'smartphones' },
+            },
+          ]);
+        }
+        if (url.pathname === '/rest/v1/product_certifications') {
+          return jsonResponse(200, []);
+        }
+        return jsonResponse(200, []);
+      },
+      async () => {
+        const req = new NextRequest(
+          'https://rate.vn/api/v1/rate/origin-lookup?code=8934563138165',
+          { headers: { 'x-forwarded-for': '203.0.113.12' } }
+        );
+        const res = await route.GET(req);
+        assert.equal(res.status, 200);
+        assert.equal(
+          res.headers.get('cache-control'),
+          'public, s-maxage=300, stale-while-revalidate=900'
+        );
+        const text = await res.text();
+        assert.equal(text.includes('expert_score_10'), false);
+        assert.equal(text.includes('expertRating10'), false);
+        const body = JSON.parse(text) as {
+          ok: boolean;
+          data: {
+            matched: boolean;
+            schemaReady: boolean;
+            match: {
+              slug: string;
+              userRating5: number | null;
+              expertRating5: number | null;
+            };
+          };
+        };
+        assert.equal(body.ok, true);
+        assert.equal(body.data.matched, true);
+        assert.equal(body.data.schemaReady, true);
+        assert.equal(body.data.match.slug, 'iphone-16-pro-max-256gb');
+        assert.equal(body.data.match.userRating5, 4.8);
+        assert.equal(body.data.match.expertRating5, 4.3);
+      }
+    );
+  });
+});

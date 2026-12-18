@@ -494,8 +494,6 @@ async function main() {
         'class="rate-card rate-product-card h-full"',
         'class="rate-product-card-body"',
         'class="rate-product-card-title"',
-        'class="rate-product-card-desc"',
-        'Titanium flagship smartphone with 5x tetraprism telephoto camera and A18 Pro processor.',
         'rate-product-card-sizes',
         'data-slot="badge"',
         'data-slot="button"',
@@ -508,14 +506,26 @@ async function main() {
         );
       }
       assert.equal(
+        retailCardHtml.includes('rate-product-card-desc'),
+        false,
+        `${locale}: ProductCard must not render .rate-product-card-desc paragraph (#4339)`
+      );
+      assert.equal(
+        retailCardHtml.includes(
+          'Titanium flagship smartphone with 5x tetraprism telephoto camera and A18 Pro processor.'
+        ),
+        false,
+        `${locale}: ProductCard must ignore legacy description prop instead of rendering short description (#4339)`
+      );
+      assert.equal(
         retailCardHtml.includes('rate-product-card-specs'),
         false,
-        `${locale}: ProductCard must replace 3-line hardware spec list with short description (#4163)`
+        `${locale}: ProductCard must omit legacy 3-line hardware spec list (#4163)`
       );
       assert.equal(
         retailCardHtml.includes('rate-product-card-radar'),
         false,
-        `${locale}: ProductCard must not render bulky .rate-product-card-radar pill between scores and description (#4274)`
+        `${locale}: ProductCard must not render bulky .rate-product-card-radar pill between scores and footer (#4274, #4339)`
       );
       const mediaIdx = retailCardHtml.indexOf(
         'class="rate-product-card-media"'
@@ -533,7 +543,6 @@ async function main() {
       const scoresIdx = retailCardHtml.indexOf(
         'class="rate-product-card-scores"'
       );
-      const descIdx = retailCardHtml.indexOf('class="rate-product-card-desc"');
       const priceIdx = retailCardHtml.indexOf(
         'class="rate-product-card-price"'
       );
@@ -543,8 +552,7 @@ async function main() {
       const radarIdx = retailCardHtml.indexOf('data-testid="radar-badge"');
       assert.ok(
         scoresIdx > -1 &&
-          descIdx > scoresIdx &&
-          priceIdx > descIdx &&
+          priceIdx > scoresIdx &&
           radarIdx > priceIdx &&
           asideIdx > radarIdx &&
           retailCardHtml.includes('rate-product-card-price-delta') &&
@@ -710,10 +718,10 @@ async function main() {
         false,
         `${locale}: unpriced ProductCard with 0 merchants must omit empty .rate-product-card-price-aside (#4280)`
       );
-      assert.ok(
-        unpricedPlaceHtml.includes('class="rate-product-card-desc"') &&
-          unpricedPlaceHtml.includes(fullMessages(locale).rate.nav.cafes),
-        `${locale}: unpriced place ProductCard with null description must render localized category fallback`
+      assert.equal(
+        unpricedPlaceHtml.includes('rate-product-card-desc'),
+        false,
+        `${locale}: unpriced place ProductCard must not render .rate-product-card-desc (#4339)`
       );
       assertNoLegacyBootstrap(
         extractHtmlClasses(unpricedPlaceHtml),
@@ -798,12 +806,11 @@ async function main() {
           /\{[a-zA-Z0-9_]+\s*(?:,|\})/,
           `${locale} (${hostileCategoryPath}): ProductCard must not leak uninterpolated ICU placeholders`
         );
-        if (locale !== 'vi') {
-          assert.ok(
-            hostileCardHtml.includes('<span lang="vi">Cà Phê Phúc Long</span>'),
-            `${locale}: Vietnamese brand inside localized fallback sentence must carry lang="vi" span (WCAG 3.1.2)`
-          );
-        }
+        assert.equal(
+          hostileCardHtml.includes('rate-product-card-desc'),
+          false,
+          `${locale} (${hostileCategoryPath}): ProductCard must not render .rate-product-card-desc (#4339)`
+        );
       }
 
       // NavbarDarkDynamic

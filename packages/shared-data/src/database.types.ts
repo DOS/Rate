@@ -1219,6 +1219,152 @@ export type Database = {
           },
         ];
       };
+      product_certifications: {
+        Row: {
+          cert_number: string;
+          cert_type: string;
+          created_at: string;
+          expires_at: string | null;
+          holder_business_id: string | null;
+          holder_name: string | null;
+          id: string;
+          issued_at: string | null;
+          issuing_authority: string;
+          item_id: string | null;
+          master_product_id: string | null;
+          notes: string | null;
+          official_lookup_url: string | null;
+          provenance: string;
+          updated_at: string;
+          verification_status: string;
+          vietnamese_sub_label_required: boolean;
+        };
+        Insert: {
+          cert_number: string;
+          cert_type: string;
+          created_at?: string;
+          expires_at?: string | null;
+          holder_business_id?: string | null;
+          holder_name?: string | null;
+          id?: string;
+          issued_at?: string | null;
+          issuing_authority: string;
+          item_id?: string | null;
+          master_product_id?: string | null;
+          notes?: string | null;
+          official_lookup_url?: string | null;
+          provenance?: string;
+          updated_at?: string;
+          verification_status?: string;
+          vietnamese_sub_label_required?: boolean;
+        };
+        Update: {
+          cert_number?: string;
+          cert_type?: string;
+          created_at?: string;
+          expires_at?: string | null;
+          holder_business_id?: string | null;
+          holder_name?: string | null;
+          id?: string;
+          issued_at?: string | null;
+          issuing_authority?: string;
+          item_id?: string | null;
+          master_product_id?: string | null;
+          notes?: string | null;
+          official_lookup_url?: string | null;
+          provenance?: string;
+          updated_at?: string;
+          verification_status?: string;
+          vietnamese_sub_label_required?: boolean;
+        };
+        Relationships: [
+          {
+            foreignKeyName: 'product_certifications_holder_business_id_fkey';
+            columns: ['holder_business_id'];
+            referencedRelation: 'businesses';
+            referencedColumns: ['id'];
+          },
+          {
+            foreignKeyName: 'product_certifications_item_id_fkey';
+            columns: ['item_id'];
+            referencedRelation: 'items';
+            referencedColumns: ['id'];
+          },
+          {
+            foreignKeyName: 'product_certifications_master_product_id_fkey';
+            columns: ['master_product_id'];
+            referencedRelation: 'master_products';
+            referencedColumns: ['id'];
+          },
+        ];
+      };
+      product_identifiers: {
+        Row: {
+          authorized_distributor: string | null;
+          country_of_origin: string | null;
+          created_at: string;
+          gs1_prefix_country: string | null;
+          id: string;
+          identifier_type: string;
+          identifier_value: string;
+          item_id: string | null;
+          market_code: string | null;
+          master_product_id: string;
+          normalized_value: string;
+          provenance: string;
+          source_url: string | null;
+          updated_at: string;
+          verified_at: string | null;
+        };
+        Insert: {
+          authorized_distributor?: string | null;
+          country_of_origin?: string | null;
+          created_at?: string;
+          gs1_prefix_country?: string | null;
+          id?: string;
+          identifier_type: string;
+          identifier_value: string;
+          item_id?: string | null;
+          market_code?: string | null;
+          master_product_id: string;
+          normalized_value: string;
+          provenance?: string;
+          source_url?: string | null;
+          updated_at?: string;
+          verified_at?: string | null;
+        };
+        Update: {
+          authorized_distributor?: string | null;
+          country_of_origin?: string | null;
+          created_at?: string;
+          gs1_prefix_country?: string | null;
+          id?: string;
+          identifier_type?: string;
+          identifier_value?: string;
+          item_id?: string | null;
+          market_code?: string | null;
+          master_product_id?: string;
+          normalized_value?: string;
+          provenance?: string;
+          source_url?: string | null;
+          updated_at?: string;
+          verified_at?: string | null;
+        };
+        Relationships: [
+          {
+            foreignKeyName: 'product_identifiers_item_id_fkey';
+            columns: ['item_id'];
+            referencedRelation: 'items';
+            referencedColumns: ['id'];
+          },
+          {
+            foreignKeyName: 'product_identifiers_master_product_id_fkey';
+            columns: ['master_product_id'];
+            referencedRelation: 'master_products';
+            referencedColumns: ['id'];
+          },
+        ];
+      };
       product_points: {
         Row: {
           criterion_key: string | null;
