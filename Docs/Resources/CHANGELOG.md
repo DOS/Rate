@@ -1,9 +1,9 @@
 # 📜 Rate Platform Changelog - Nhật Ký Hoàn Thành Chi Tiết (Phases 1 -> 7)
 
-> **Last updated:** 2026-12-17  
+> **Last updated:** 2026-12-18  
 > **Lộ trình kiến trúc & các hạng mục tiếp theo (Phase 6 & 7):** Xem [`Docs/Resources/ROADMAP.md`](./ROADMAP.md)  
 > **GitHub Project Board (Multi-Agent Queue):** [https://github.com/orgs/DOS/projects/9](https://github.com/orgs/DOS/projects/9)  
-> **Status:** Complete historical implementation log for Phases 1 to 5 (`4.1 -> 4.78` & `5.1 -> 5.20`), Phase 6 & 7 entries `6.1 -> 6.20` (up to `2026-11-12`), and December 2026 Phase 7 milestones `7.1 -> 7.3` (Waves 58B-58D, promoted to `main` `25378184`). CHANGELOG numbers are their own and do not match ROADMAP item numbers.
+> **Status:** Complete historical implementation log for Phases 1 to 5 (`4.1 -> 4.78` & `5.1 -> 5.20`), Phase 6 & 7 entries `6.1 -> 6.20` (up to `2026-11-12`), and December 2026 Phase 7 milestones `7.1 -> 7.5` (Waves 58B-58F, promoted to `main` `8c0c6796`). CHANGELOG numbers are their own and do not match ROADMAP item numbers.
 
 ---
 
@@ -378,9 +378,9 @@ Hệ thống **Rate Platform (`rate.vn`)** vận hành trên kiến trúc **4 T�
   - DOS-Me drift migrations mirrored (#1169, #1612).
   - Next.js 16.3.8 -> 16.4.1 (#728); **merged to dev, awaiting promotion:** Next.js 16.4.5 (#1338), `@swc/core` 1.16.20 with the matching win32 pin (#1337, #1629), the `pnpm-lock.yaml` repair after Dependabot merges (#1622), and two minor tooling bumps (#1335, #1336).
 
-### Phase 7 Milestones: December 2026 (Waves 58B-58D, Promoted to `main` `25378184`)
+### Phase 7 Milestones: December 2026 (Waves 58B-58F, Promoted to `main` `8c0c6796`)
 
-> Promoted to Production (`main` `25378184`, `2026-12-17`) across promotion PRs `#4222`, `#4229`, `#4232`, `#4239`, and `#4244`. For earlier Phase 7 milestones between `2026-11-12` and Wave 58A (38 canonical categories, 22 Vietnamese retail platforms, Ask Rate AI DOS Claw, Shopping Intent Watch Phases 1-2, dedicated `api.rate.vn` / `mcp.rate.vn`, Modern Web Wave A, and sub-5-minute warm PR CI), see [`Docs/Resources/ROADMAP.md`](./ROADMAP.md).
+> Promoted to Production (`main` `8c0c6796`, `2026-12-18`) across promotion PRs `#4222`, `#4229`, `#4232`, `#4239`, `#4244`, `#4251`, and `#4258`. For earlier Phase 7 milestones between `2026-11-12` and Wave 58A (38 canonical categories, 22 Vietnamese retail platforms, Ask Rate AI DOS Claw, Shopping Intent Watch Phases 1-2, dedicated `api.rate.vn` / `mcp.rate.vn`, Modern Web Wave A, and sub-5-minute warm PR CI), see [`Docs/Resources/ROADMAP.md`](./ROADMAP.md).
 
 - [x] **7.1. Wave 58B - 100% Sourced Electronics Seeds, Modern Web Wave B, MCP 18 Tools & 25-SKU Re-Probe (Promoted via PR #4222, `38204f65`):**
   - **100% Sourced Electronics Catalog (PR #4214, Refs #2646; PR #4218; PR #4224, Refs #4223):** Converted the last unsourced electronics hand seed (`xiaomi:17-pro-max:512gb`) into a brand-sourced Wave 6d seed (`mi.com`, bringing `seed_not_sourced` electronics to `0`), added Wave 8 pilot 25/25 exact-variant and PROLED XDR seeds plus an Asus monitor MPN guard, and eliminated a polynomial ReDoS pattern in the Redmi Pad 2 RAM/ROM regex.
@@ -397,3 +397,12 @@ Hệ thống **Rate Platform (`rate.vn`)** vận hành trên kiến trúc **4 T�
   - **Hero Compare Toggle Variant Sync & Persisted Tray Fallback (PR #4237, Refs #4234):** Synchronized the PDP hero `CompareQuickToggle` with the active `?v=` variant slug to match `MobileQuickDock`, and updated `setCompareTray` to return the actual persisted `localStorage` tray on storage write failure.
   - **Roadmap Refresh (PR #4236, Refs #4235):** Refreshed `Docs/Resources/ROADMAP.md` to December 17, 2026 milestones across Waves 50-58C.
   - **Sticky Compare Header Subpixel Height Drift Fix (PR #4242, Refs #4241):** Switched `compareStickyReveal` keyframes to opacity-only so mounting `.floatingStickyDock` never projects fixed `44x44px` touch targets through fractional `translateY` transforms, and pinned integer `line-height: 18px` on `.floatingMobileMeta`.
+- [x] **7.4. Wave 58E - Shopping Intent Watch Phase 3, Modern Web Wave E, Wave E Attribute Extractor & Docs Refresh (Promoted via PR #4251, `67d03384`, `2026-12-17`):**
+  - **Shopping Intent Watch Phase 3 (PR #4250, Refs #4246):** Added inline Save-as-Watch inside the lazy-loaded Ask Rate AI (`DOS Claw`) sidebar and a zero-401 guest `/watchlist?intent=...&edited=1` handoff preserving edited criteria (`0` DB migrations, `+0 B` homepage/PDP initial payload).
+  - **Modern Web UI/UX Wave E (PR #4249, Refs #4245):** Polished Wave D Deals/Compare filters and upgraded `/leaderboard`, `/businesses`, and `/categories` with scroll-snap, 44px touch targets, `focus-visible`, and `prefers-reduced-motion` (`0` new CSS Modules, `+0 B` global SCSS).
+  - **Wave E Vietnamese Retailer Custom-Field Attribute Extractor (PR #4243, Refs #4240; paired with `DOS/Rate-Services#1790`):** Extracted Wave E Vietnamese retailer custom-field attributes from marketplace listings with within-listing conflict propagation and prototype-pollution guards (`UPDATED 43 master(s)`, `0` fillable remaining).
+  - **December 2026 README & Changelog Refresh (PR #4248, Refs #4247):** Refreshed `README.md` and `Docs/Resources/CHANGELOG.md` for December 2026 milestones through Wave 58D.
+- [x] **7.5. Wave 58F - Modern Web Wave F Review/Trust Polish, CI Flake Hardening & Intent Handoff Bounds (Promoted via PR #4258, `8c0c6796`, `2026-12-18`):**
+  - **Modern Web UI/UX Wave F (PR #4256, Refs #4252):** Polished the PDP review composer (`ReviewFormV2`), 6-axis filter and badge ergonomics (`JReviewsSection` / `JReviewsSsrFacade` parity), `ReviewReportDialog`, and merchant/reviewer WAI-ARIA trust surfaces (`0` new CSS Modules, `+0 B` global SCSS).
+  - **CI Flake Hardening (PR #4257, Refs #4253):** Added a React 19 streaming hydration guard (`data-inspect-hydrated`) resolving the `inspect-copy.spec.ts` strict-mode race and tightened deterministic `shopping-intent.test.ts` timing and rate-limiter assertions (`0` flakes across `dev` and `main` CI).
+  - **Shopping Intent Phase 3 P2 Handoff Bounds & Draft Guard (PR #4255, Refs #4254):** Aligned `ram` (`1..2048` GB) and `storage` (`1..65536` GB) handoff bounds with store, server, and OpenAPI schemas and added an Open Watchlist draft-divergence guard.
