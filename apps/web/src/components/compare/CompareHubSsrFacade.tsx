@@ -1064,9 +1064,9 @@ export default function CompareHubSsrFacade({
   const isSpecCollapsible = hiddenSpecRowCount > 0;
 
   return (
-    <div data-compare-hub-facade="true">
+    <div data-compare-hub-facade="true" className="min-w-0 max-w-full">
       {/* Compact Grouped Searchable Category Picker & Top Toolbar */}
-      <Card className="rate-card mb-[16px] p-[16px]">
+      <Card className="rate-card mb-[16px] min-w-0 max-w-full p-[16px]">
         <div className={styles.toolbarTop}>
           <div className={styles.toolbarLeft}>
             <div
@@ -1158,7 +1158,7 @@ export default function CompareHubSsrFacade({
       </Card>
 
       {/* Top Autocomplete Search & Control Bar */}
-      <Card className="rate-card mb-[24px] p-[16px] md:p-[24px]">
+      <Card className="rate-card mb-[24px] min-w-0 max-w-full p-[16px] md:p-[24px]">
         <div className="grid grid-cols-1 items-center gap-[16px] lg:grid-cols-12">
           <div className="min-w-0 lg:col-span-5">
             <label
@@ -1369,7 +1369,7 @@ export default function CompareHubSsrFacade({
       {/* Use-Case Presets Bar (SSR parity when criteria exist) */}
       {canWeighCompare && (
         <Card
-          className="rate-card mb-[24px] p-[16px] md:p-[24px]"
+          className="rate-card mb-[24px] min-w-0 max-w-full p-[16px] md:p-[24px]"
           data-testid="compare-use-case-card"
         >
           <div data-testid="compare-weights-bar">
@@ -1421,7 +1421,7 @@ export default function CompareHubSsrFacade({
       {/* Popular 1v1 Head-to-Head Battles Hub */}
       {popularBattles.length > 0 && (
         <Card
-          className={`rate-card mb-[24px] p-[16px] md:p-[24px] ${styles.popularSection}`}
+          className={`rate-card mb-[24px] min-w-0 max-w-full p-[16px] md:p-[24px] ${styles.popularSection}`}
         >
           <div className="mb-[16px] flex flex-wrap items-center justify-between gap-[8px]">
             <div>
@@ -1583,7 +1583,7 @@ export default function CompareHubSsrFacade({
       {/* Automated Head-to-Head Verdict Summary Card */}
       {headToHeadSummary && (
         <Card
-          className={`rate-scoreboard-dark mb-[24px] p-[16px] shadow-xs md:p-[24px] ${styles.summarySection}`}
+          className={`rate-scoreboard-dark mb-[24px] min-w-0 max-w-full p-[16px] shadow-xs md:p-[24px] ${styles.summarySection}`}
         >
           <div className="mb-[16px] flex flex-wrap items-center justify-between gap-[8px]">
             <div className="flex flex-wrap items-center gap-[8px]">
@@ -1765,10 +1765,12 @@ export default function CompareHubSsrFacade({
           </div>
         </Card>
       ) : (
-        <Card className={`rate-card p-[16px] md:p-[24px] ${styles.matrixCard}`}>
+        <Card
+          className={`rate-card min-w-0 max-w-full p-[16px] md:p-[24px] ${styles.matrixCard}`}
+        >
           {/* Mobile/tablet product cards strip */}
           <ul
-            className="m-[0px]! mb-[16px]! grid! list-none! gap-[8px] p-[0px]! min-[992px]:hidden!"
+            className="m-[0px]! mb-[16px]! grid! min-w-0 max-w-full list-none! gap-[8px] p-[0px]! min-[992px]:hidden!"
             data-testid="compare-phone-cards"
             aria-label={t('phoneCardsLabel')}
           >
@@ -1801,7 +1803,7 @@ export default function CompareHubSsrFacade({
                 <li
                   key={p.id}
                   data-testid="compare-phone-card"
-                  className="flex flex-col gap-[8px] rounded-[10px] border-[1px] border-solid border-border-subtle bg-surface p-[12px]"
+                  className="flex min-w-0 max-w-full flex-col gap-[8px] rounded-[10px] border-[1px] border-solid border-border-subtle bg-surface p-[12px]"
                 >
                   <div className="flex items-start gap-[8px]">
                     <div className="flex h-[52px] w-[52px] shrink-0 items-center justify-center rounded-[10px] border-[1px] border-solid border-border-subtle bg-surface p-[4px]">
