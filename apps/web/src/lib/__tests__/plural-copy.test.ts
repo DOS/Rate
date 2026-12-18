@@ -615,6 +615,49 @@ function main() {
     }
   }
 
+  // PDP sidebar seller count badge pluralization across en, cs, and vi (DOS/Rate#4271)
+  assert.equal(
+    en('productDetail.sidebarAllSellersLink' as never, { count: 1 } as never),
+    '1 seller'
+  );
+  assert.equal(
+    en('productDetail.sidebarAllSellersLink' as never, { count: 2 } as never),
+    '2 sellers'
+  );
+  assert.equal(
+    en('productDetail.sidebarAllSellersLink' as never, { count: 12 } as never),
+    '12 sellers'
+  );
+  assert.equal(
+    cs('productDetail.sidebarAllSellersLink' as never, { count: 1 } as never),
+    '1 prodejce'
+  );
+  assert.equal(
+    cs('productDetail.sidebarAllSellersLink' as never, { count: 2 } as never),
+    '2 prodejci'
+  );
+  assert.equal(
+    cs('productDetail.sidebarAllSellersLink' as never, { count: 4 } as never),
+    '4 prodejci'
+  );
+  assert.equal(
+    cs('productDetail.sidebarAllSellersLink' as never, { count: 5 } as never),
+    '5 prodejců'
+  );
+  assert.equal(
+    vi('productDetail.sidebarAllSellersLink' as never, { count: 1 } as never),
+    '1 nơi bán'
+  );
+  assert.equal(
+    vi('productDetail.sidebarAllSellersLink' as never, { count: 5 } as never),
+    '5 nơi bán'
+  );
+  assert.doesNotMatch(
+    viMessages.productDetail.sidebarAllSellersLink,
+    /plural/,
+    'vi productDetail.sidebarAllSellersLink'
+  );
+
   console.warn('  ✅ Count phrases agree with the number in cs and en (#1370)');
 }
 
