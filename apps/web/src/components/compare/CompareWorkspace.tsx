@@ -112,6 +112,7 @@ import {
   type CompareCategoryGroupKey,
 } from './category-chips';
 import CompareStickyHeader, {
+  type CompareInlineDiscountDelta,
   type CompareStickyHeaderItem,
 } from './CompareStickyHeader';
 import {
@@ -165,6 +166,7 @@ import {
   formatDecimalMachine,
   formatListingPrice,
   formatNumber,
+  formatPercent,
   formatPriceVnd,
   sanitizeCurrencyPriceValue,
   toFormatLocale,
@@ -202,6 +204,57 @@ interface CompareWorkspaceProps {
 }
 
 type CompareTranslator = ReturnType<typeof useTranslations<'compare'>>;
+
+/**
+ * Formats an inline discount or fake-markup percentage delta badge for compare
+ * product headers (desktop table columns, mobile product cards, and sticky bar)
+ * using the `compare` i18n scope so `/compare` stays scoped without requiring
+ * `deals` messages.
+ */
+export function resolveCompareInlineDiscountDelta(
+  signal: RadarSignal | null | undefined,
+  locale: string,
+  t: CompareTranslator
+): CompareInlineDiscountDelta | null {
+  if (!signal || signal.verdict === 'none') return null;
+  if (signal.verdict === 'genuine_deal') {
+    const pct =
+      typeof signal.savingsPct === 'number' &&
+      Number.isFinite(signal.savingsPct)
+        ? signal.savingsPct
+        : 0;
+    if (pct <= 0) return null;
+    return {
+      label: `-${formatPercent(pct, locale, { digits: 1 })}`,
+      ariaLabel: t(
+        isMultiPlatformFloor(signal.genuineDeal)
+          ? 'radarGenuineFloor'
+          : 'radarBelowMedian',
+        {
+          pct: formatDecimal(pct, locale, 1),
+          platform: (signal.genuineDeal?.platform ?? '').toUpperCase(),
+        }
+      ),
+      variant: 'success',
+    };
+  }
+  if (signal.verdict === 'fake_sale_trap') {
+    const pct =
+      typeof signal.fakeMarkupPct === 'number' &&
+      Number.isFinite(signal.fakeMarkupPct)
+        ? signal.fakeMarkupPct
+        : 0;
+    if (pct <= 0) return null;
+    return {
+      label: `+${formatPercent(pct, locale, { digits: 1 })}`,
+      ariaLabel: t('radarFakeMarkup', {
+        pct: formatDecimal(pct, locale, 1),
+      }),
+      variant: 'danger',
+    };
+  }
+  return null;
+}
 
 interface SpecRowDef {
   id: string;
@@ -3472,7 +3525,7 @@ export default function CompareWorkspace({
       if (restored) {
         setActiveCategory(restored.activeCategory);
         setProducts(restored.products);
-        let restoredQuery = `?slugs=${restored.slugsCsv}`;
+        let restoredQuery = `?cat=${encodeURIComponent(restored.activeCategory)}&slugs=${restored.slugsCsv}`;
         if (
           typeof window !== 'undefined' &&
           layout === 'compare' &&
@@ -3818,6 +3871,14 @@ export default function CompareWorkspace({
       products.filter((p) => p.slug !== slug),
       activeCategory
     );
+  };
+
+  const handleClearAllProducts = () => {
+    clearReplaceMode();
+    setSearchQuery('');
+    setDropdownOpen(false);
+    setSpecsExpanded(false);
+    syncSelection([], activeCategory);
   };
 
   const handleStartReplace = (idx: number) => {
@@ -4753,6 +4814,18 @@ export default function CompareWorkspace({
                   >
                     JSON ({products.length})
                   </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    wrap
+                    className="min-h-[44px] whitespace-nowrap sm:min-h-9"
+                    onClick={handleClearAllProducts}
+                    data-testid="compare-clear-all-btn"
+                    data-compare-action="clear-all"
+                  >
+                    {t('trayClearAll')}
+                  </Button>
                 </>
               )}
 
@@ -5277,6 +5350,14 @@ export default function CompareWorkspace({
           },
         });
         const expertShown5 = resolveCompareExpertRating5Shown(p);
+        const discountDelta =
+          !isNonRetailCategory && !isColOrganization
+            ? resolveCompareInlineDiscountDelta(
+                getRadarSignal(radarIndex, p.slug),
+                locale,
+                t
+              )
+            : null;
         return {
           id: p.id,
           slug: p.slug,
@@ -5288,13 +5369,14 @@ export default function CompareWorkspace({
           categorySlug: colCatSlug,
           priceFormatted:
             formattedPrice && formattedPrice !== '-' ? formattedPrice : null,
+          discountDelta,
           userRating: getEffectiveRating(p),
           reviewCount: p.authentic_review_count || p.total_reviews || 0,
           expertRating10: expertShown5 != null ? expertShown5 * 2 : null,
           isAutomatedBenchmark: isRecordAutomatedBenchmarkOnly(p),
         };
       }),
-    [products, locale, versusSlugMap, t]
+    [products, locale, versusSlugMap, t, radarIndex, isNonRetailCategory]
   );
 
   const matrixBlock = (
@@ -5390,15 +5472,40 @@ export default function CompareWorkspace({
                   productName: p.name,
                   isReplacing: activeReplaceIndex === idx,
                 });
+                const cardCatSlug = getMasterProductCategorySlug(p);
+                const isCardOrganization = isCompareOrganizationEntity(p);
+                const cardCur = resolveListingPriceCurrency({
+                  categorySlug: cardCatSlug,
+                  metadata: p.metadata,
+                });
+                const cardMinPriceFormatted = isCardOrganization
+                  ? ''
+                  : formatComparePriceVnd(
+                      p.min_price,
+                      locale,
+                      cardCur,
+                      cardCatSlug
+                    );
+                const cardDiscountDelta =
+                  !isNonRetailCategory && !isCardOrganization
+                    ? resolveCompareInlineDiscountDelta(
+                        getRadarSignal(radarIndex, p.slug),
+                        locale,
+                        t
+                      )
+                    : null;
                 const cardReviewCount =
                   p.authentic_review_count || p.total_reviews || 0;
+                const cardExpertShown5 = resolveCompareExpertRating5Shown(p);
+                const cardExpert10 =
+                  cardExpertShown5 != null ? cardExpertShown5 * 2 : null;
                 return (
                   <li
                     key={p.id}
                     data-testid="compare-phone-card"
-                    className="flex flex-col gap-[8px] rounded-[10px] border-[1px] border-solid border-border-subtle bg-surface p-[8px]"
+                    className="flex flex-col gap-[8px] rounded-[10px] border-[1px] border-solid border-border-subtle bg-surface p-[12px]"
                   >
-                    <div className="flex items-center gap-[8px]">
+                    <div className="flex items-start gap-[8px]">
                       <div className="flex h-[52px] w-[52px] shrink-0 items-center justify-center rounded-[10px] border-[1px] border-solid border-border-subtle bg-surface p-[4px]">
                         <ProductImage
                           loading="eager"
@@ -5413,11 +5520,7 @@ export default function CompareWorkspace({
                           width={44}
                           height={44}
                           className="h-auto w-auto max-h-[44px] max-w-[44px] object-contain"
-                          fallback={
-                            <ImagePlaceholder
-                              category={getMasterProductCategorySlug(p)}
-                            />
-                          }
+                          fallback={<ImagePlaceholder category={cardCatSlug} />}
                         />
                       </div>
                       <div className="min-w-0 flex-1">
@@ -5433,15 +5536,39 @@ export default function CompareWorkspace({
                               !Array.isArray(p.metadata)
                                 ? p.metadata
                                 : {}),
-                              category_slug: getMasterProductCategorySlug(p),
+                              category_slug: cardCatSlug,
                             },
                           })}
                           data-slot="link"
-                          className="block break-words font-bold text-fg-primary no-underline hover:text-crimson"
+                          className="block break-words text-[14px] font-bold text-fg-primary no-underline hover:text-crimson"
                         >
                           {p.name}
                         </IntentLink>
-                        <div className="mt-[4px]">
+                        {!isCardOrganization &&
+                          cardMinPriceFormatted &&
+                          cardMinPriceFormatted !== '-' && (
+                            <div className="mt-[4px] flex flex-wrap items-center gap-[6px]">
+                              <span
+                                data-testid="compare-phone-price"
+                                className="rate-tabular text-[14px] font-bold text-fg-primary"
+                              >
+                                {cardMinPriceFormatted}
+                              </span>
+                              {cardDiscountDelta && (
+                                <Badge
+                                  variant={cardDiscountDelta.variant}
+                                  role="img"
+                                  data-testid="compare-phone-discount-delta"
+                                  title={cardDiscountDelta.ariaLabel}
+                                  aria-label={cardDiscountDelta.ariaLabel}
+                                  className="rate-tabular shrink-0"
+                                >
+                                  {cardDiscountDelta.label}
+                                </Badge>
+                              )}
+                            </div>
+                          )}
+                        <div className="mt-[4px] flex flex-wrap items-center gap-[8px]">
                           <StarRating
                             value={getEffectiveRating(p)}
                             count={cardReviewCount}
@@ -5449,6 +5576,17 @@ export default function CompareWorkspace({
                             variant="single"
                             emptyLabel={t('unratedShort')}
                           />
+                          {cardExpert10 != null && (
+                            <ExpertStarRating
+                              score10={cardExpert10}
+                              size="sm"
+                              variant="single"
+                              compactLabel
+                              isAutomatedBenchmark={isRecordAutomatedBenchmarkOnly(
+                                p
+                              )}
+                            />
+                          )}
                         </div>
                       </div>
                       <button
@@ -5587,6 +5725,14 @@ export default function CompareWorkspace({
                           expertShown5 != null ? expertShown5 * 2 : null;
                         const reviewCount =
                           p.authentic_review_count || p.total_reviews || 0;
+                        const colDiscountDelta =
+                          !isNonRetailCategory && !isColOrganization
+                            ? resolveCompareInlineDiscountDelta(
+                                getRadarSignal(radarIndex, p.slug),
+                                locale,
+                                t
+                              )
+                            : null;
 
                         return (
                           <th key={p.id} className={styles.prodTh}>
@@ -5645,6 +5791,18 @@ export default function CompareWorkspace({
                                         {minPriceFormatted}
                                       </span>
                                     )}
+                                  {colDiscountDelta && (
+                                    <Badge
+                                      variant={colDiscountDelta.variant}
+                                      role="img"
+                                      data-testid="compare-col-discount-delta"
+                                      title={colDiscountDelta.ariaLabel}
+                                      aria-label={colDiscountDelta.ariaLabel}
+                                      className="rate-tabular shrink-0"
+                                    >
+                                      {colDiscountDelta.label}
+                                    </Badge>
+                                  )}
                                   <IntentLink
                                     href={`${getMasterProductHref({
                                       ...p,
@@ -5809,6 +5967,10 @@ export default function CompareWorkspace({
                           return (
                             <td
                               key={`custom-score-${p.id}`}
+                              data-label={p.name}
+                              data-compare-winner={
+                                isCustomWinner ? 'true' : undefined
+                              }
                               className={`rate-tabular ${
                                 isCustomWinner
                                   ? tdWinnerCls
@@ -5833,7 +5995,10 @@ export default function CompareWorkspace({
                                 t('criterionNoData')
                               )}
                               {isCustomWinner && (
-                                <Badge variant="success" className="ml-[4px]">
+                                <Badge
+                                  variant="success"
+                                  className="ml-[4px] border-status-good-fg/40"
+                                >
                                   {t('bestBadge')}
                                 </Badge>
                               )}
@@ -5853,6 +6018,7 @@ export default function CompareWorkspace({
                             return (
                               <td
                                 key={`radar-${p.id}`}
+                                data-label={p.name}
                                 className={`${tdBaseCls} text-fg-secondary`}
                               >
                                 {t('radarStableMedian')}
@@ -5862,6 +6028,17 @@ export default function CompareWorkspace({
                           return (
                             <td
                               key={`radar-${p.id}`}
+                              data-label={p.name}
+                              data-compare-winner={
+                                sig.verdict === 'genuine_deal'
+                                  ? 'true'
+                                  : undefined
+                              }
+                              data-compare-danger={
+                                sig.verdict === 'fake_sale_trap'
+                                  ? 'true'
+                                  : undefined
+                              }
                               className={
                                 sig.verdict === 'genuine_deal'
                                   ? tdWinnerCls
@@ -5957,6 +6134,10 @@ export default function CompareWorkspace({
                                   return (
                                     <td
                                       key={`${row.id}-${p.id}`}
+                                      data-label={p.name}
+                                      data-compare-winner={
+                                        isWinner ? 'true' : undefined
+                                      }
                                       className={
                                         isWinner
                                           ? tdWinnerCls
@@ -6032,7 +6213,7 @@ export default function CompareWorkspace({
                                       {isWinner && (
                                         <Badge
                                           variant="success"
-                                          className="ml-[4px]"
+                                          className="ml-[4px] border-status-good-fg/40"
                                         >
                                           {t('bestBadge')}
                                         </Badge>

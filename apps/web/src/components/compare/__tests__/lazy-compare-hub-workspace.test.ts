@@ -693,9 +693,13 @@ describe('LazyCompareHubWorkspace & CompareHubSsrFacade (DOS/Rate#4072)', () => 
         cardUserIdx > -1,
         `${locale}: mobile card must render User 5-star rating (4.8)`
       );
+      const cardExpertIdx =
+        firstCardHtml.indexOf('4.6') !== -1
+          ? firstCardHtml.indexOf('4.6')
+          : firstCardHtml.indexOf('4,6');
       assert.ok(
-        !firstCardHtml.includes('rate-expert-stars'),
-        `${locale}: mobile card matches CompareWorkspace without drifting Expert badge`
+        cardUserIdx > -1 && cardExpertIdx > -1 && cardUserIdx < cardExpertIdx,
+        `${locale}: mobile card matches CompareWorkspace with User 5-star rating before Expert 5-star rating`
       );
 
       const theadStart = facadeHtml.indexOf('<thead');

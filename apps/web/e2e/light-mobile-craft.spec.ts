@@ -3,7 +3,87 @@ import { contrastOf, expectReadable, settled } from './contrast-helpers';
 
 // Visual craft, composited WCAG 2.1 AA contrast (>= 4.5:1), and responsive
 // geometry guards for Desktop 1440x900 and Mobile 390x844 across /, /deals,
-// and /watchlist (DOS/Rate#4292).
+// /watchlist, and the Compare Tray -> /compare flow (DOS/Rate#4292, #4308).
+
+const COMPARE_TRAY_SEED_ITEMS = [
+  {
+    slug: 'iphone-16-pro-max-256gb',
+    name: 'iPhone 16 Pro Max 256GB',
+    brand: 'Apple',
+    min_price: 28990000,
+    thumbnail: null,
+    categorySlug: 'smartphones',
+  },
+  {
+    slug: 'samsung-galaxy-s25-ultra-256gb',
+    name: 'Samsung Galaxy S25 Ultra 256GB',
+    brand: 'Samsung',
+    min_price: 26490000,
+    thumbnail: null,
+    categorySlug: 'smartphones',
+  },
+];
+
+async function seedCompareTrayOnce(page: Page) {
+  await page.addInitScript((serialized) => {
+    try {
+      if (window.sessionStorage.getItem('__e2e_compare_tray_seeded') === '1') {
+        return;
+      }
+      window.localStorage.setItem('rate_compare_tray_v1', serialized);
+      window.sessionStorage.setItem('__e2e_compare_tray_seeded', '1');
+    } catch {
+      // Ignore storage errors in restricted contexts.
+    }
+  }, JSON.stringify(COMPARE_TRAY_SEED_ITEMS));
+}
+
+async function revealBackToTop(page: Page) {
+  const scrollable = await page.evaluate(
+    () => document.documentElement.scrollHeight - window.innerHeight
+  );
+  if (scrollable <= 900) return false;
+  await page.evaluate(() => {
+    window.scrollTo({
+      top: Math.min(
+        document.documentElement.scrollHeight - window.innerHeight,
+        Math.max(window.innerHeight * 1.5, 1400)
+      ),
+      behavior: 'instant',
+    });
+  });
+  await page.waitForTimeout(150);
+  await page.evaluate(() => {
+    window.scrollBy({ top: -180, behavior: 'instant' });
+  });
+  await page.waitForTimeout(250);
+  return true;
+}
+
+async function assertBoxesDisjoint(
+  first: Locator,
+  second: Locator,
+  where: string
+) {
+  const a = await first.boundingBox();
+  const b = await second.boundingBox();
+  if (
+    !a ||
+    !b ||
+    a.width < 20 ||
+    a.height < 20 ||
+    b.width < 20 ||
+    b.height < 20
+  ) {
+    return;
+  }
+  const overlapsX = a.x < b.x + b.width - 1 && a.x + a.width > b.x + 1;
+  const overlapsY = a.y < b.y + b.height - 1 && a.y + a.height > b.y + 1;
+  expect(
+    overlapsX && overlapsY,
+    `${where}: boxes overlapped (tray=${JSON.stringify(a)}, ft-top=${JSON.stringify(b)})`
+  ).toBe(false);
+}
 
 type TouchTargetMetric = {
   text: string;
@@ -342,6 +422,164 @@ for (const colorScheme of ['light', 'dark'] as const) {
         `/watchlist Shopping Intent controls (${colorScheme})`
       );
     });
+
+    test('Compare Tray to /compare flow, sticky header, winner contrast, and Clear All', async ({
+      page,
+    }) => {
+      await seedCompareTrayOnce(page);
+      const dealsRes = await page.goto('/deals');
+      expect(dealsRes?.status()).toBe(200);
+      await expect(page.locator('html')).toHaveAttribute(
+        'data-bs-theme',
+        colorScheme
+      );
+      await settled(page);
+
+      const trayBar = page.getByTestId('compare-tray-bar');
+      await expect(trayBar).toBeVisible();
+      const trayCard = trayBar.locator('[data-slot="card"]').first();
+      await expect(trayCard).toBeVisible();
+
+      const trayBox = await trayCard.boundingBox();
+      expect(trayBox).not.toBeNull();
+      expect(trayBox!.x).toBeGreaterThanOrEqual(0);
+      expect(trayBox!.x + trayBox!.width).toBeLessThanOrEqual(1440.5);
+
+      const trayMeasures = await contrastOf(
+        trayBar.locator(
+          ':is(a[data-slot="button"], button, [data-slot="badge"])'
+        )
+      );
+      expect(
+        trayMeasures.length,
+        `desktop CompareTray controls (${colorScheme})`
+      ).toBeGreaterThanOrEqual(3);
+      expectReadable(trayMeasures, `desktop CompareTray (${colorScheme})`);
+
+      if (await revealBackToTop(page)) {
+        const backToTop = page.locator('.ft-top').first();
+        if (await backToTop.isVisible()) {
+          await assertBoxesDisjoint(
+            trayCard,
+            backToTop,
+            `desktop 1440px CompareTray vs .ft-top (${colorScheme})`
+          );
+        }
+      }
+
+      // Handoff from CompareTray CTA -> /compare
+      const compareCta = trayBar
+        .locator('a[data-slot="button"][href^="/compare"]')
+        .first();
+      await expect(compareCta).toBeVisible();
+      await compareCta.click();
+      await expect(page).toHaveURL(/\/compare\?/);
+      await expect(page).toHaveURL(/iphone-16-pro-max-256gb/);
+      await expect(page).toHaveURL(/samsung-galaxy-s25-ultra-256gb/);
+      await expect(
+        page.locator('[data-lazy-section="compare-hub"]')
+      ).toHaveAttribute('data-compare-hub-hydrated', 'true');
+      await settled(page);
+
+      await assertZeroHorizontalOverflow(
+        page,
+        1440,
+        `/compare 1440px (${colorScheme})`
+      );
+
+      // Exact 2 items handed off (no stale extras) and strict 5-star UI only.
+      await expect(page.locator('table thead .rate-remove-target')).toHaveCount(
+        2
+      );
+      await expect(page.locator('main')).not.toContainText(
+        /\b\d+(?:[.,]\d+)?\s*\/\s*10\b/
+      );
+
+      const clearAllBtn = page.getByTestId('compare-clear-all-btn');
+      await expect(clearAllBtn).toBeVisible();
+
+      const compareMeasures = await contrastOf(
+        page.locator(
+          '[data-testid="compare-clear-all-btn"], table thead a[data-slot="link"], table thead .rate-remove-dot, table thead [data-compare-slot-trigger="replace"], table tbody td[data-compare-winner="true"], table tbody td[data-compare-winner="true"] [data-slot="badge"]'
+        )
+      );
+      expect(
+        compareMeasures.length,
+        `/compare desktop contrast targets (${colorScheme})`
+      ).toBeGreaterThanOrEqual(6);
+      expectReadable(
+        compareMeasures,
+        `/compare desktop 1440px (${colorScheme})`
+      );
+
+      // Scroll past thead to verify sticky header craft & contrast.
+      const expandBtn = page.getByTestId('compare-spec-collapse-btn');
+      if (await expandBtn.isVisible()) {
+        await expandBtn.click();
+        await expect(expandBtn).toHaveAttribute('aria-expanded', 'true');
+      }
+      await page.evaluate(() => {
+        const thead = document.querySelector('table thead');
+        if (!thead) return;
+        const rect = thead.getBoundingClientRect();
+        window.scrollTo({
+          top: Math.max(0, window.scrollY + rect.bottom + 140),
+          behavior: 'instant',
+        });
+      });
+
+      const stickyHeader = page.getByTestId('compare-sticky-header');
+      await expect(stickyHeader).toBeVisible();
+      await expect(stickyHeader.getByTestId('compare-sticky-col')).toHaveCount(
+        2
+      );
+      await expect(stickyHeader).not.toContainText(
+        /\b\d+(?:[.,]\d+)?\s*\/\s*10\b/
+      );
+      await assertZeroHorizontalOverflow(
+        page,
+        1440,
+        `/compare sticky header 1440px (${colorScheme})`
+      );
+
+      const stickyMeasures = await contrastOf(
+        stickyHeader.locator(
+          'a[data-slot="link"], button[aria-label], [data-testid="compare-sticky-discount-delta"]'
+        )
+      );
+      expect(
+        stickyMeasures.length,
+        `/compare sticky header controls (${colorScheme})`
+      ).toBeGreaterThanOrEqual(4);
+      expectReadable(
+        stickyMeasures,
+        `/compare sticky header 1440px (${colorScheme})`
+      );
+
+      // One-click Clear All resets /compare to empty=1 and clears tray storage.
+      await page.evaluate(() =>
+        window.scrollTo({ top: 0, behavior: 'instant' })
+      );
+      await clearAllBtn.click();
+      await expect(page).toHaveURL(/empty=1/);
+      await expect(
+        page.getByTestId('compare-empty-seed-top3-btn')
+      ).toBeVisible();
+      await expect(page.locator('table thead .rate-remove-target')).toHaveCount(
+        0
+      );
+      const remainingTray = await page.evaluate(() => {
+        const raw = window.localStorage.getItem('rate_compare_tray_v1');
+        if (!raw) return [];
+        try {
+          const parsed = JSON.parse(raw);
+          return Array.isArray(parsed) ? parsed : [];
+        } catch {
+          return [];
+        }
+      });
+      expect(remainingTray).toEqual([]);
+    });
   });
 
   test.describe(`mobile 390x844 (${colorScheme} theme)`, () => {
@@ -485,6 +723,144 @@ for (const colorScheme of ['light', 'dark'] as const) {
       expectReadable(
         contrastMeasures,
         `/watchlist mobile 390px Shopping Intent controls (${colorScheme})`
+      );
+    });
+
+    test('Compare Tray to /compare mobile flow, back-to-top clearance, zero overflow, and contrast', async ({
+      page,
+    }) => {
+      await seedCompareTrayOnce(page);
+      const dealsRes = await page.goto('/deals');
+      expect(dealsRes?.status()).toBe(200);
+      await expect(page.locator('html')).toHaveAttribute(
+        'data-bs-theme',
+        colorScheme
+      );
+      await settled(page);
+
+      await assertZeroHorizontalOverflow(
+        page,
+        390,
+        `/deals mobile 390px with tray (${colorScheme})`
+      );
+
+      const trayBar = page.getByTestId('compare-tray-bar');
+      await expect(trayBar).toBeVisible();
+      const trayCard = trayBar.locator('[data-slot="card"]').first();
+      await expect(trayCard).toBeVisible();
+
+      const trayBox = await trayCard.boundingBox();
+      expect(trayBox).not.toBeNull();
+      expect(trayBox!.x).toBeGreaterThanOrEqual(0);
+      expect(trayBox!.x + trayBox!.width).toBeLessThanOrEqual(390.5);
+      expect(trayBox!.height).toBeLessThanOrEqual(72);
+
+      const trayTouchHeights = await measureTouchHeights(
+        trayBar.locator(':is(a[data-slot="button"], button)')
+      );
+      expect(trayTouchHeights.length).toBeGreaterThanOrEqual(2);
+      expectMinTouchHeight(
+        trayTouchHeights,
+        44,
+        `mobile 390px CompareTray controls (${colorScheme})`
+      );
+
+      const trayMeasures = await contrastOf(
+        trayBar.locator(
+          ':is(a[data-slot="button"], button, [data-slot="badge"])'
+        )
+      );
+      expect(trayMeasures.length).toBeGreaterThanOrEqual(3);
+      expectReadable(trayMeasures, `mobile 390px CompareTray (${colorScheme})`);
+
+      // Scroll down + back up so .ft-top appears; tray must lift cleanly above it.
+      if (await revealBackToTop(page)) {
+        const backToTop = page.locator('.ft-top').first();
+        if (await backToTop.isVisible()) {
+          await expect(async () => {
+            await assertBoxesDisjoint(
+              trayCard,
+              backToTop,
+              `mobile 390px CompareTray vs .ft-top (${colorScheme})`
+            );
+          }).toPass({ timeout: 3_000 });
+        }
+      }
+
+      // Handoff from CompareTray CTA -> /compare
+      const compareCta = trayBar
+        .locator('a[data-slot="button"][href^="/compare"]')
+        .first();
+      await compareCta.click();
+      await expect(page).toHaveURL(/\/compare\?/);
+      await expect(page).toHaveURL(/iphone-16-pro-max-256gb/);
+      await expect(page).toHaveURL(/samsung-galaxy-s25-ultra-256gb/);
+      await expect(
+        page.locator('[data-lazy-section="compare-hub"]')
+      ).toHaveAttribute('data-compare-hub-hydrated', 'true');
+      await settled(page);
+
+      await assertZeroHorizontalOverflow(
+        page,
+        390,
+        `/compare mobile 390px (${colorScheme})`
+      );
+
+      const phoneCards = page.getByTestId('compare-phone-card');
+      await expect(phoneCards).toHaveCount(2);
+      await expect(page.getByTestId('compare-phone-price')).toHaveCount(2);
+      await expect(page.locator('main')).not.toContainText(
+        /\b\d+(?:[.,]\d+)?\s*\/\s*10\b/
+      );
+
+      const clearAllBtn = page.getByTestId('compare-clear-all-btn');
+      await expect(clearAllBtn).toBeVisible();
+
+      const mobileControlHeights = await measureTouchHeights(
+        page.locator(
+          '[data-testid="compare-clear-all-btn"], [data-testid="compare-phone-card"] button'
+        )
+      );
+      expect(mobileControlHeights.length).toBeGreaterThanOrEqual(5);
+      expectMinTouchHeight(
+        mobileControlHeights,
+        44,
+        `/compare mobile 390px controls (${colorScheme})`
+      );
+
+      // Stacked mobile table cells carry non-empty product data-label attributes.
+      const labeledCells = page.locator('table tbody td[data-label]');
+      expect(await labeledCells.count()).toBeGreaterThanOrEqual(4);
+      const firstDataLabel = await labeledCells
+        .first()
+        .getAttribute('data-label');
+      expect((firstDataLabel ?? '').trim().length).toBeGreaterThan(0);
+
+      const mobileCompareMeasures = await contrastOf(
+        page.locator(
+          '[data-testid="compare-clear-all-btn"], [data-testid="compare-phone-card"] a[data-slot="link"], [data-testid="compare-phone-price"], [data-testid="compare-phone-card"] .rate-remove-dot, table tbody td[data-compare-winner="true"], table tbody td[data-compare-winner="true"] [data-slot="badge"]'
+        )
+      );
+      expect(
+        mobileCompareMeasures.length,
+        `/compare mobile contrast targets (${colorScheme})`
+      ).toBeGreaterThanOrEqual(6);
+      expectReadable(
+        mobileCompareMeasures,
+        `/compare mobile 390px (${colorScheme})`
+      );
+
+      // Clear All resets /compare cleanly on mobile without overflow.
+      await clearAllBtn.click();
+      await expect(page).toHaveURL(/empty=1/);
+      await expect(
+        page.getByTestId('compare-empty-seed-top3-btn')
+      ).toBeVisible();
+      await expect(phoneCards).toHaveCount(0);
+      await assertZeroHorizontalOverflow(
+        page,
+        390,
+        `/compare mobile 390px empty state (${colorScheme})`
       );
     });
   });

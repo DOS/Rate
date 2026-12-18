@@ -32,8 +32,59 @@ import {
 // Per-tab memory of the user's last choice; phones start collapsed (#607).
 const COLLAPSED_KEY = 'rate_compare_tray_collapsed';
 const PHONE_QUERY = '(max-width: 767.98px)';
+const BACK_TO_TOP_SELECTOR = '.ft-top';
+const BACK_TO_TOP_MIN_VISIBLE_PX = 20;
+const BACK_TO_TOP_HORIZONTAL_MARGIN_PX = 8;
+const BACK_TO_TOP_VERTICAL_GAP_PX = 12;
 const useIsomorphicLayoutEffect =
   typeof window !== 'undefined' ? useLayoutEffect : useEffect;
+
+export interface CompareTrayRectLike {
+  readonly left: number;
+  readonly right: number;
+  readonly width: number;
+  readonly height: number;
+}
+
+/**
+ * Computes the vertical offset (px) needed to lift the floating compare tray
+ * cleanly above the fixed `.ft-top` back-to-top button whenever `.ft-top` is
+ * visible and horizontally intersects the tray (for example on 390px phones,
+ * tablets, or narrow desktop viewports). Returns `0` when `.ft-top` is hidden
+ * or horizontally clear (such as 1440px desktop).
+ */
+export function computeTrayBackToTopOffsetPx(
+  trayRect: CompareTrayRectLike | null | undefined,
+  backToTopRect: CompareTrayRectLike | null | undefined
+): number {
+  if (!trayRect || !backToTopRect) return 0;
+  const { left: tLeft, right: tRight, width: tWidth } = trayRect;
+  const {
+    left: bLeft,
+    right: bRight,
+    width: bWidth,
+    height: bHeight,
+  } = backToTopRect;
+  if (
+    !Number.isFinite(tLeft) ||
+    !Number.isFinite(tRight) ||
+    !Number.isFinite(tWidth) ||
+    tWidth <= 0 ||
+    !Number.isFinite(bLeft) ||
+    !Number.isFinite(bRight) ||
+    !Number.isFinite(bWidth) ||
+    !Number.isFinite(bHeight) ||
+    bWidth < BACK_TO_TOP_MIN_VISIBLE_PX ||
+    bHeight < BACK_TO_TOP_MIN_VISIBLE_PX
+  ) {
+    return 0;
+  }
+  const overlapsHorizontally =
+    tRight + BACK_TO_TOP_HORIZONTAL_MARGIN_PX > bLeft &&
+    tLeft - BACK_TO_TOP_HORIZONTAL_MARGIN_PX < bRight;
+  if (!overlapsHorizontally) return 0;
+  return Math.ceil(bHeight) + BACK_TO_TOP_VERTICAL_GAP_PX;
+}
 
 export interface CompareTrayBarContentProps {
   items: readonly CompareTrayItem[];
@@ -45,6 +96,7 @@ export default function CompareTrayBarContent({
   const t = useTranslations('compare');
   const locale = useLocale();
   const [collapsed, setCollapsed] = useState(false);
+  const [backToTopOffsetPx, setBackToTopOffsetPx] = useState(0);
   const trayRef = useRef<HTMLDivElement>(null);
 
   let safeItems: CompareTrayItem[] = [];
@@ -77,7 +129,7 @@ export default function CompareTrayBarContent({
         if (Number.isFinite(height) && height >= 0) {
           root.style.setProperty(
             'scroll-padding-bottom',
-            `${Math.ceil(height) + 24}px`
+            `${Math.ceil(height) + backToTopOffsetPx + 24}px`
           );
         }
       } catch {
@@ -102,6 +154,118 @@ export default function CompareTrayBarContent({
     } catch {
       return clearPad;
     }
+  }, [hasItems, collapsed, backToTopOffsetPx]);
+
+  // Keep the floating compare tray clear of `.ft-top` (back-to-top button) on
+  // narrow viewports whenever `.ft-top` becomes visible or receives focus.
+  useEffect(() => {
+    if (!hasItems || typeof document === 'undefined') {
+      setBackToTopOffsetPx(0);
+      return;
+    }
+
+    let observedNode: Element | null = null;
+    let mutationObserver: MutationObserver | null = null;
+    let rafId: number | null = null;
+
+    const detachNodeListeners = () => {
+      if (!observedNode) return;
+      try {
+        mutationObserver?.disconnect();
+        observedNode.removeEventListener('focus', scheduleSync);
+        observedNode.removeEventListener('blur', scheduleSync);
+      } catch {
+        // Ignore cleanup errors.
+      }
+      mutationObserver = null;
+      observedNode = null;
+    };
+
+    const attachNodeListeners = (node: Element) => {
+      if (observedNode === node) return;
+      detachNodeListeners();
+      observedNode = node;
+      if (typeof MutationObserver !== 'undefined') {
+        try {
+          mutationObserver = new MutationObserver(scheduleSync);
+          mutationObserver.observe(node, {
+            attributes: true,
+            attributeFilter: ['class', 'style'],
+          });
+        } catch {
+          mutationObserver = null;
+        }
+      }
+      try {
+        node.addEventListener('focus', scheduleSync);
+        node.addEventListener('blur', scheduleSync);
+      } catch {
+        // Ignore listener errors in restricted DOM environments.
+      }
+    };
+
+    const syncBackToTopClearance = () => {
+      try {
+        const trayNode = trayRef.current;
+        const backToTopNode = document.querySelector(BACK_TO_TOP_SELECTOR);
+        if (!trayNode || !backToTopNode) {
+          detachNodeListeners();
+          setBackToTopOffsetPx((prev) => (prev === 0 ? prev : 0));
+          return;
+        }
+        attachNodeListeners(backToTopNode);
+        const nextOffset = computeTrayBackToTopOffsetPx(
+          trayNode.getBoundingClientRect(),
+          backToTopNode.getBoundingClientRect()
+        );
+        setBackToTopOffsetPx((prev) =>
+          prev === nextOffset ? prev : nextOffset
+        );
+      } catch {
+        setBackToTopOffsetPx((prev) => (prev === 0 ? prev : 0));
+      }
+    };
+
+    function scheduleSync() {
+      if (
+        typeof window !== 'undefined' &&
+        typeof window.requestAnimationFrame === 'function'
+      ) {
+        if (rafId !== null) return;
+        rafId = window.requestAnimationFrame(() => {
+          rafId = null;
+          syncBackToTopClearance();
+        });
+        return;
+      }
+      syncBackToTopClearance();
+    }
+
+    syncBackToTopClearance();
+
+    try {
+      window.addEventListener('resize', scheduleSync, { passive: true });
+      window.addEventListener('scroll', scheduleSync, { passive: true });
+    } catch {
+      // Ignore listener errors in restricted DOM environments.
+    }
+
+    return () => {
+      try {
+        if (
+          rafId !== null &&
+          typeof window !== 'undefined' &&
+          typeof window.cancelAnimationFrame === 'function'
+        ) {
+          window.cancelAnimationFrame(rafId);
+        }
+        detachNodeListeners();
+        window.removeEventListener('resize', scheduleSync);
+        window.removeEventListener('scroll', scheduleSync);
+      } catch {
+        // Ignore cleanup errors.
+      }
+    };
   }, [hasItems, collapsed]);
 
   useIsomorphicLayoutEffect(() => {
@@ -192,6 +356,8 @@ export default function CompareTrayBarContent({
     }
   };
 
+  const trayActionBtnCls = 'min-h-[44px] sm:min-h-9';
+
   return (
     <div
       ref={trayRef}
@@ -200,18 +366,22 @@ export default function CompareTrayBarContent({
       aria-label={t('trayTitle')}
       tabIndex={-1}
       data-testid="compare-tray-bar"
-      className="fixed bottom-[0px] z-[1055] mb-[16px] w-full -translate-x-1/2 px-[16px] focus:outline-none motion-safe:transition-[left,max-width] motion-safe:duration-200"
+      data-back-to-top-offset={backToTopOffsetPx}
+      className="fixed bottom-[0px] z-[1055] mb-[12px] w-full -translate-x-1/2 px-[12px] focus:outline-none motion-safe:transition-[left,max-width,bottom] motion-safe:duration-200 sm:mb-[16px] sm:px-[16px]"
       style={{
-        bottom: 'var(--rate-mobile-dock-offset, 0px)',
+        bottom:
+          backToTopOffsetPx > 0
+            ? `calc(var(--rate-mobile-dock-offset, 0px) + ${backToTopOffsetPx}px)`
+            : 'var(--rate-mobile-dock-offset, 0px)',
         left: 'calc((100% - var(--rate-assistant-width, 0px)) / 2)',
         maxWidth: 'min(960px, calc(100% - var(--rate-assistant-width, 0px)))',
       }}
     >
       <Card
-        className="rate-scoreboard-dark rate-ink-on-dark overflow-hidden border-[0px]! text-fg-primary shadow-xl"
+        className="rate-scoreboard-dark rate-ink-on-dark overflow-hidden border-[0px]! text-fg-primary shadow-xl ring-1 ring-border-strong"
         style={{ background: 'var(--rate-bg-dark-elevated)' }}
       >
-        <div className="px-[16px] py-[8px]">
+        <div className="px-[12px] py-[8px] sm:px-[16px]">
           <div className="flex flex-wrap items-center justify-between gap-[8px]">
             <div className="flex items-center gap-[8px]">
               <Badge variant="danger" className="rate-tabular">
@@ -230,7 +400,7 @@ export default function CompareTrayBarContent({
                 aria-expanded={!collapsed}
                 aria-controls="rate-compare-tray-items"
                 aria-label={collapsed ? t('trayExpand') : t('trayCollapse')}
-                className="ml-[4px] px-[8px] text-fg-primary"
+                className="ml-[4px] min-h-[44px] min-w-[44px] px-[8px] text-fg-primary sm:min-h-9 sm:min-w-0"
               >
                 {collapsed ? (
                   <SpriteIcon name="chevronUp" aria-hidden="true" />
@@ -249,6 +419,7 @@ export default function CompareTrayBarContent({
                   type="button"
                   variant="outline"
                   size="sm"
+                  className={trayActionBtnCls}
                   onClick={handleClear}
                 >
                   {t('trayClearAll')}
@@ -258,13 +429,19 @@ export default function CompareTrayBarContent({
                 <Button variant="outline" size="sm" asChild>
                   <IntentLink
                     href={comboCartHref}
+                    className={trayActionBtnCls}
                     data-testid="compare-tray-combo-btn"
                   >
                     {t('trayComboCartBtn', { count: safeItems.length })}
                   </IntentLink>
                 </Button>
               )}
-              <Button variant="primary" size="sm" asChild className="shadow-xs">
+              <Button
+                variant="primary"
+                size="sm"
+                asChild
+                className="min-h-[44px] shadow-xs sm:min-h-9"
+              >
                 <IntentLink href={compareHref}>
                   {t('trayCompareNow', { count: safeItems.length })}
                 </IntentLink>

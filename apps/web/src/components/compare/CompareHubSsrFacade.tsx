@@ -1277,6 +1277,17 @@ export default function CompareHubSsrFacade({
                   >
                     JSON ({products.length})
                   </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    wrap
+                    className="min-h-[44px] whitespace-nowrap sm:min-h-9"
+                    data-testid="compare-clear-all-btn"
+                    data-compare-action="clear-all"
+                  >
+                    {t('trayClearAll')}
+                  </Button>
                 </>
               )}
 
@@ -1766,9 +1777,21 @@ export default function CompareHubSsrFacade({
                 resolveProductImageUrl(p.slug, productImageUrl(p))
               );
               const cardHref = resolveProductHref(p, versusSlugMap);
+              const cardCatSlug = getMasterProductCategorySlug(p);
+              const isCardOrganization = isOrganizationEntity(p);
+              const cardCur = resolveListingPriceCurrency({
+                categorySlug: cardCatSlug,
+                metadata: p.metadata,
+              });
+              const cardMinPriceFormatted = isCardOrganization
+                ? ''
+                : formatPrice(p.min_price, locale, cardCur, cardCatSlug);
               const cardReviewCount =
                 p.authentic_review_count || p.total_reviews || 0;
               const cardUserRating = getEffectiveRating(p);
+              const cardExpertShown5 = resolveExpertRating5Shown(p);
+              const cardExpert10 =
+                cardExpertShown5 != null ? cardExpertShown5 * 2 : null;
               const cleanName = cleanAriaLabel(p.name);
               const replaceAria =
                 cleanName && replaceVisibleLabel
@@ -1778,9 +1801,9 @@ export default function CompareHubSsrFacade({
                 <li
                   key={p.id}
                   data-testid="compare-phone-card"
-                  className="flex flex-col gap-[8px] rounded-[10px] border-[1px] border-solid border-border-subtle bg-surface p-[8px]"
+                  className="flex flex-col gap-[8px] rounded-[10px] border-[1px] border-solid border-border-subtle bg-surface p-[12px]"
                 >
-                  <div className="flex items-center gap-[8px]">
+                  <div className="flex items-start gap-[8px]">
                     <div className="flex h-[52px] w-[52px] shrink-0 items-center justify-center rounded-[10px] border-[1px] border-solid border-border-subtle bg-surface p-[4px]">
                       <ProductImage
                         loading="eager"
@@ -1790,22 +1813,30 @@ export default function CompareHubSsrFacade({
                         width={44}
                         height={44}
                         className="h-auto w-auto max-h-[44px] max-w-[44px] object-contain"
-                        fallback={
-                          <ImagePlaceholder
-                            category={getMasterProductCategorySlug(p)}
-                          />
-                        }
+                        fallback={<ImagePlaceholder category={cardCatSlug} />}
                       />
                     </div>
                     <div className="min-w-0 flex-1">
                       <IntentLink
                         href={cardHref}
                         data-slot="link"
-                        className="block break-words font-bold text-fg-primary no-underline hover:text-crimson"
+                        className="block break-words text-[14px] font-bold text-fg-primary no-underline hover:text-crimson"
                       >
                         {p.name}
                       </IntentLink>
-                      <div className="mt-[4px]">
+                      {!isCardOrganization &&
+                        cardMinPriceFormatted &&
+                        cardMinPriceFormatted !== '-' && (
+                          <div className="mt-[4px] flex flex-wrap items-center gap-[6px]">
+                            <span
+                              data-testid="compare-phone-price"
+                              className="rate-tabular text-[14px] font-bold text-fg-primary"
+                            >
+                              {cardMinPriceFormatted}
+                            </span>
+                          </div>
+                        )}
+                      <div className="mt-[4px] flex flex-wrap items-center gap-[8px]">
                         <StarRating
                           value={cardUserRating}
                           count={cardReviewCount}
@@ -1813,6 +1844,17 @@ export default function CompareHubSsrFacade({
                           variant="single"
                           emptyLabel={t('unratedShort')}
                         />
+                        {cardExpert10 != null && (
+                          <ExpertStarRating
+                            score10={cardExpert10}
+                            size="sm"
+                            variant="single"
+                            compactLabel
+                            isAutomatedBenchmark={isRecordAutomatedBenchmarkOnly(
+                              p
+                            )}
+                          />
+                        )}
                       </div>
                     </div>
                     <button
@@ -2043,6 +2085,7 @@ export default function CompareHubSsrFacade({
                       {products.map((p) => (
                         <td
                           key={`radar-${p.id}`}
+                          data-label={p.name}
                           className={`${tdBaseCls} text-fg-secondary`}
                         >
                           {t('radarStableMedian')}
@@ -2080,6 +2123,8 @@ export default function CompareHubSsrFacade({
                       return (
                         <td
                           key={`rating_weighted-${p.id}`}
+                          data-label={p.name}
+                          data-compare-winner={isWinner ? 'true' : undefined}
                           className={
                             isWinner
                               ? tdWinnerCls
@@ -2096,7 +2141,10 @@ export default function CompareHubSsrFacade({
                             emptyLabel={t('valNoReviews')}
                           />
                           {isWinner && (
-                            <Badge variant="success" className="ml-[4px]">
+                            <Badge
+                              variant="success"
+                              className="ml-[4px] border-status-good-fg/40"
+                            >
                               {t('bestBadge')}
                             </Badge>
                           )}
@@ -2131,6 +2179,10 @@ export default function CompareHubSsrFacade({
                           return (
                             <td
                               key={`expert_rating-${p.id}`}
+                              data-label={p.name}
+                              data-compare-winner={
+                                isWinner ? 'true' : undefined
+                              }
                               className={
                                 isWinner
                                   ? tdWinnerCls
@@ -2157,7 +2209,10 @@ export default function CompareHubSsrFacade({
                                 />
                               )}
                               {isWinner && (
-                                <Badge variant="success" className="ml-[4px]">
+                                <Badge
+                                  variant="success"
+                                  className="ml-[4px] border-status-good-fg/40"
+                                >
                                   {t('bestBadge')}
                                 </Badge>
                               )}
@@ -2190,6 +2245,8 @@ export default function CompareHubSsrFacade({
                         return (
                           <td
                             key={`min_price-${p.id}`}
+                            data-label={p.name}
+                            data-compare-winner={isWinner ? 'true' : undefined}
                             className={
                               isWinner
                                 ? tdWinnerCls
@@ -2200,7 +2257,10 @@ export default function CompareHubSsrFacade({
                               ? '-'
                               : formatPrice(p.min_price, locale, cur, catSlug)}
                             {isWinner && (
-                              <Badge variant="success" className="ml-[4px]">
+                              <Badge
+                                variant="success"
+                                className="ml-[4px] border-status-good-fg/40"
+                              >
                                 {t('bestBadge')}
                               </Badge>
                             )}
@@ -2221,6 +2281,7 @@ export default function CompareHubSsrFacade({
                           return (
                             <td
                               key={`price_range-${p.id}`}
+                              data-label={p.name}
                               className={`${tdBaseCls} text-fg-primary`}
                             >
                               -
@@ -2245,6 +2306,7 @@ export default function CompareHubSsrFacade({
                         return (
                           <td
                             key={`price_range-${p.id}`}
+                            data-label={p.name}
                             className={`${tdBaseCls} text-fg-primary`}
                           >
                             {text}
@@ -2268,6 +2330,8 @@ export default function CompareHubSsrFacade({
                         return (
                           <td
                             key={`merchant_count-${p.id}`}
+                            data-label={p.name}
+                            data-compare-winner={isWinner ? 'true' : undefined}
                             className={
                               isWinner
                                 ? tdWinnerCls
@@ -2276,7 +2340,10 @@ export default function CompareHubSsrFacade({
                           >
                             {t('valSourcesCount', { count })}
                             {isWinner && (
-                              <Badge variant="success" className="ml-[4px]">
+                              <Badge
+                                variant="success"
+                                className="ml-[4px] border-status-good-fg/40"
+                              >
                                 {t('bestBadge')}
                               </Badge>
                             )}
@@ -2326,6 +2393,8 @@ export default function CompareHubSsrFacade({
                         return (
                           <td
                             key={`value_per_point-${p.id}`}
+                            data-label={p.name}
+                            data-compare-winner={isWinner ? 'true' : undefined}
                             className={
                               isWinner
                                 ? tdWinnerCls
@@ -2338,7 +2407,10 @@ export default function CompareHubSsrFacade({
                                 })
                               : '-'}
                             {isWinner && (
-                              <Badge variant="success" className="ml-[4px]">
+                              <Badge
+                                variant="success"
+                                className="ml-[4px] border-status-good-fg/40"
+                              >
                                 {t('bestBadge')}
                               </Badge>
                             )}
