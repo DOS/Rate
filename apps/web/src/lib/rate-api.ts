@@ -5366,20 +5366,34 @@ export async function attachMerchantDiscountAnalysis(
     Number(isOfferUnavailable(a)) - Number(isOfferUnavailable(b)) ||
     a.price_current - b.price_current;
 
+  const toUnanalyzedListing = (
+    listing: MerchantProductListing
+  ): MerchantProductListing => ({
+    ...listing,
+    discount_analysis: null,
+  });
+
+  const analyzedWindow = hasWindow
+    ? targetListings.map(applyAnalysis).sort(compareListings)
+    : [];
   const listings = hasWindow
     ? [
-        ...base.profile.listings.slice(0, windowStart),
+        ...base.profile.listings.slice(0, windowStart).map(toUnanalyzedListing),
         // Windowed mode (DOS/Rate#4302): keep page boundaries anchored to the
         // base stored-price order while sorting displayed prices inside the
         // analyzed window.
-        ...targetListings.map(applyAnalysis).sort(compareListings),
-        ...base.profile.listings.slice(windowEnd),
+        ...analyzedWindow,
+        ...base.profile.listings.slice(windowEnd).map(toUnanalyzedListing),
       ]
     : base.profile.listings
         .map(applyAnalysis)
         // Stable: equal prices keep the profile's id order. Sold-out last.
         .sort(compareListings);
-  const prices = listings
+  // In windowed mode, compute min_price/max_price strictly from the analyzed
+  // window so stale stored prices from out-of-window rows never mix with
+  // newly analyzed prices (DOS/Rate#4309).
+  const priceSource = hasWindow ? analyzedWindow : listings;
+  const prices = priceSource
     .filter((l) => !isOfferUnavailable(l))
     .map((l) => l.price_current)
     .filter((p) => Number.isFinite(p) && p > 0 && p <= MAX_VALID_VND_PRICE);

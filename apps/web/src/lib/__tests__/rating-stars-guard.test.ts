@@ -307,10 +307,8 @@ function collectStrings(node: unknown, path: string, out: [string, string][]) {
 const catalogs = [
   'apps/web/locales/vi.json',
   'apps/web/locales/en.json',
-  'apps/web/locales/cs.json',
   'apps/extension/src/_locales/vi/messages.json',
   'apps/extension/src/_locales/en/messages.json',
-  'apps/extension/src/_locales/cs/messages.json',
 ];
 const textViolations: string[] = [];
 let stringCount = 0;

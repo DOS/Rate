@@ -775,9 +775,13 @@ function sanitizeSavedIntentRecord(raw: unknown): SavedShoppingIntent | null {
   const lastCheckedAt = sanitizeOptionalIsoString(
     ownProp(raw, 'lastCheckedAt')
   );
-  const lastSeenPricesByProductId = sanitizeLastSeenPricesMap(
+  const primaryLastSeenPrices = sanitizeLastSeenPricesMap(
     ownProp(raw, 'lastSeenPricesByProductId')
   );
+  const lastSeenPricesByProductId =
+    Object.keys(primaryLastSeenPrices).length > 0
+      ? primaryLastSeenPrices
+      : sanitizeLastSeenPricesMap(ownProp(raw, 'lastBestPrices'));
   return {
     id: rawId,
     query,

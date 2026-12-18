@@ -502,6 +502,7 @@ export type CompareHubFacadeControlDescriptor =
   | { readonly kind: 'toggle-winners' }
   | { readonly kind: 'export-csv' }
   | { readonly kind: 'export-json' }
+  | { readonly kind: 'clear-all' }
   | { readonly kind: 'empty-seed-top3' }
   | { readonly kind: 'spec-collapse' }
   | { readonly kind: 'weight-preset'; readonly presetId: string }
@@ -671,6 +672,9 @@ export function detectCompareHubFacadeControl(
   if (testId === 'compare-export-json-btn') {
     return { kind: 'export-json' };
   }
+  if (testId === 'compare-clear-all-btn') {
+    return { kind: 'clear-all' };
+  }
   if (testId === 'compare-empty-seed-top3-btn') {
     return { kind: 'empty-seed-top3' };
   }
@@ -747,6 +751,9 @@ export function detectCompareHubFacadeControl(
   }
 
   const action = readAttr(buttonEl, 'data-compare-action');
+  if (action === 'clear-all') {
+    return { kind: 'clear-all' };
+  }
   if (
     action === 'copy-link' ||
     action === 'copy-markdown' ||
@@ -1066,7 +1073,8 @@ export function observeCompareHubFacadeInteraction(
         control.kind === 'category-picker' ||
         control.kind === 'add-product' ||
         control.kind === 'replace-slot' ||
-        control.kind === 'weight-sliders'
+        control.kind === 'weight-sliders' ||
+        control.kind === 'clear-all'
           ? null
           : control;
       onMount();
@@ -1109,7 +1117,8 @@ export function observeCompareHubFacadeInteraction(
         control.kind === 'add-product' ||
         control.kind === 'replace-slot' ||
         control.kind === 'weight-sliders' ||
-        control.kind === 'spec-collapse'
+        control.kind === 'spec-collapse' ||
+        control.kind === 'clear-all'
           ? null
           : control;
       shouldTriggerMount = true;
@@ -1352,6 +1361,10 @@ function queryLiveCompareControl(
     case 'export-json':
       return container.querySelector<HTMLElement>(
         'button[data-testid="compare-export-json-btn"]'
+      );
+    case 'clear-all':
+      return container.querySelector<HTMLElement>(
+        'button[data-testid="compare-clear-all-btn"]'
       );
     case 'empty-seed-top3':
       return container.querySelector<HTMLElement>(

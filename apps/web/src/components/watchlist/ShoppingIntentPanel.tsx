@@ -48,7 +48,6 @@ import {
   buildCriteriaSignature,
   buildShoppingIntentPricesSnapshot,
   countPausedShoppingIntents,
-  diffShoppingIntentMatches,
   getSavedShoppingIntents,
   hasActiveShoppingIntentCriteria,
   recordShoppingIntentCheckSnapshots,
@@ -61,6 +60,15 @@ import {
   subscribeShoppingIntents,
   updateSavedShoppingIntent,
 } from './shopping-intent-store';
+import {
+  SHOPPING_INTENT_STALE_REFRESH_MS,
+  buildDiffSummaryFromDeltas,
+  computeShoppingIntentDeltas,
+  countActionableIntentDeltas,
+  createShoppingIntentVisibilityRefreshController,
+  extractShoppingIntentSnapshot,
+  getDealDeltaFromDiff,
+} from './shopping-intent-deltas';
 import {
   applyWatchlistIntentHandoffOverrides,
   type AssistantIntentWatchHandoffParams,
@@ -1099,10 +1107,12 @@ export async function executeShoppingIntentBatchCheck(input: {
       const saved = savedById.get(resItem.id);
       const expectedSig = expectedSigById.get(resItem.id);
       if (!saved || !expectedSig) continue;
-      const diff = diffShoppingIntentMatches(
-        saved.lastSeenPricesByProductId,
-        resItem.matches
-      );
+      const deltaResult = computeShoppingIntentDeltas({
+        previousSnapshot: extractShoppingIntentSnapshot(saved),
+        matches: resItem.matches,
+        checkedAt,
+      });
+      const diff = buildDiffSummaryFromDeltas(deltaResult);
       setOwnRecordProp(diffsById, resItem.id, diff);
       setOwnRecordProp(resultsById, resItem.id, resItem);
       snapshotUpdates.push({
@@ -1577,14 +1587,16 @@ export function reconcileSavedIntentSingleRefresh(input: {
   }
 
   const latestSaved = existingCurrent ?? savedIntent;
-  const diff = diffShoppingIntentMatches(
-    latestSaved.lastSeenPricesByProductId,
-    payload.matches
-  );
   const checkedAt =
     typeof input.checkedAt === 'string' && input.checkedAt.trim()
       ? input.checkedAt
       : new Date().toISOString();
+  const deltaResult = computeShoppingIntentDeltas({
+    previousSnapshot: extractShoppingIntentSnapshot(latestSaved),
+    matches: payload.matches,
+    checkedAt,
+  });
+  const diff = buildDiffSummaryFromDeltas(deltaResult);
 
   const writeResult = recordShoppingIntentCheckSnapshots([
     {
@@ -1973,7 +1985,8 @@ export default function ShoppingIntentPanel({
   >({});
   const savedIntentsRef = useRef<readonly SavedShoppingIntent[]>(savedIntents);
   savedIntentsRef.current = savedIntents;
-  const autoCheckTriggeredRef = useRef<boolean>(false);
+  const isBatchCheckingRef = useRef<boolean>(initialIsBatchChecking);
+  isBatchCheckingRef.current = isBatchChecking;
   const activeSavedIntentIdRef = useRef<string | null>(
     initialActiveSavedIntentId
   );
@@ -2055,9 +2068,11 @@ export default function ShoppingIntentPanel({
       }
     ): AbortController | null => {
       if (intentsToCheck.length === 0) return null;
+      if (!options?.manual && isBatchCheckingRef.current) return null;
       batchAbortRef.current?.abort();
       const controller = new AbortController();
       batchAbortRef.current = controller;
+      isBatchCheckingRef.current = true;
       setIsBatchChecking(true);
       setBatchCheckProgress({
         checked: 0,
@@ -2192,6 +2207,7 @@ export default function ShoppingIntentPanel({
             options?.onSettled?.();
           }
           if (batchAbortRef.current === controller) {
+            isBatchCheckingRef.current = false;
             setIsBatchChecking(false);
             setBatchCheckProgress(null);
           }
@@ -2204,16 +2220,70 @@ export default function ShoppingIntentPanel({
   );
 
   useEffect(() => {
-    const sourceIntents =
-      initialSavedIntents !== undefined
-        ? initialSavedIntents
-        : getSavedShoppingIntents();
-    return scheduleShoppingIntentAutoCheck({
-      triggeredRef: autoCheckTriggeredRef,
-      sourceIntents,
-      startCheck: (staleBatch, onSettled) =>
-        startBatchCheck(staleBatch, { manual: false, onSettled }),
+    let autoAbortController: AbortController | null = null;
+    const controller = createShoppingIntentVisibilityRefreshController({
+      getSourceIntents: () =>
+        initialSavedIntents !== undefined
+          ? savedIntentsRef.current
+          : getSavedShoppingIntents(),
+      getIsInFlight: () => isBatchCheckingRef.current,
+      getIsVisible: () =>
+        typeof document === 'undefined' ||
+        document.visibilityState !== 'hidden',
+      staleAfterMs: SHOPPING_INTENT_STALE_REFRESH_MS,
+      startCheck: (staleBatch, onSettled) => {
+        const started = startBatchCheck(staleBatch, {
+          manual: false,
+          onSettled: () => {
+            if (autoAbortController === started) {
+              autoAbortController = null;
+            }
+            onSettled();
+          },
+        });
+        autoAbortController = started;
+        return started;
+      },
     });
+
+    controller.maybeTrigger('mount');
+
+    const handleVisibilityChange = () => {
+      if (
+        typeof document !== 'undefined' &&
+        document.visibilityState === 'visible'
+      ) {
+        controller.maybeTrigger('visibility');
+      }
+    };
+    const handleWindowFocus = () => {
+      controller.maybeTrigger('focus');
+    };
+
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', handleVisibilityChange);
+    }
+    if (typeof window !== 'undefined') {
+      window.addEventListener('focus', handleWindowFocus);
+    }
+
+    return () => {
+      if (typeof document !== 'undefined') {
+        document.removeEventListener(
+          'visibilitychange',
+          handleVisibilityChange
+        );
+      }
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('focus', handleWindowFocus);
+      }
+      const abortedController = autoAbortController;
+      autoAbortController = null;
+      controller.dispose();
+      if (abortedController && batchAbortRef.current === abortedController) {
+        isBatchCheckingRef.current = false;
+      }
+    };
   }, [initialSavedIntents, startBatchCheck]);
 
   const examplePresets = useMemo(
@@ -2537,6 +2607,7 @@ export default function ShoppingIntentPanel({
     const savedId = writeResult.items[0]?.id ?? null;
     setActiveSavedIntentId(savedId);
     if (savedId && isSafeRecordKey(savedId)) {
+      setIntentDiffsById((prev) => omitSafeRecordKey(prev, savedId));
       setSavedMatchesById((prev) => {
         const patch: Record<string, readonly ShoppingIntentMatchItem[]> = {};
         setOwnRecordProp(patch, savedId, matchResult.matches);
@@ -2576,6 +2647,7 @@ export default function ShoppingIntentPanel({
     if (!activeController) return;
     batchAbortRef.current = null;
     activeController.abort();
+    isBatchCheckingRef.current = false;
     setIsBatchChecking(false);
     setBatchCheckProgress(null);
   };
@@ -3465,6 +3537,7 @@ export default function ShoppingIntentPanel({
                 safeId && Object.hasOwn(intentDiffsById, saved.id)
                   ? intentDiffsById[saved.id]
                   : undefined;
+              const actionableDeltaCount = countActionableIntentDeltas(diff);
               const hasCachedMatches =
                 safeId && Object.hasOwn(savedMatchesById, saved.id);
               const cachedMatches = hasCachedMatches
@@ -3511,6 +3584,16 @@ export default function ShoppingIntentPanel({
                         <span className="text-[13px] font-semibold text-fg-primary">
                           {saved.query}
                         </span>
+                        {actionableDeltaCount > 0 && (
+                          <Badge
+                            variant="brand"
+                            data-testid="shopping-intent-header-delta-badge"
+                          >
+                            {t('intentHeaderNewDealsBadge', {
+                              count: actionableDeltaCount,
+                            })}
+                          </Badge>
+                        )}
                         {isPaused && (
                           <Badge
                             variant="warning"
@@ -4144,6 +4227,10 @@ export default function ShoppingIntentPanel({
                               );
                               const compactDiscountPct =
                                 computeCompactDiscountPct(deal);
+                              const dealDelta = getDealDeltaFromDiff(
+                                diff,
+                                deal
+                              );
                               const dealTitle = deal.displayName || deal.name;
 
                               return (
@@ -4178,6 +4265,32 @@ export default function ShoppingIntentPanel({
                                         <span className="rate-tabular text-[13px] font-bold text-ink-danger">
                                           {formattedDealPrice}
                                         </span>
+                                        {dealDelta.isNew && (
+                                          <Badge
+                                            variant="brand"
+                                            data-testid="shopping-intent-drawer-new-badge"
+                                          >
+                                            {t('intentDrawerNewBadge')}
+                                          </Badge>
+                                        )}
+                                        {dealDelta.priceDropVnd > 0 && (
+                                          <Badge
+                                            variant="info"
+                                            data-testid="shopping-intent-drawer-price-drop-badge"
+                                          >
+                                            {t('intentDrawerPriceDropBadge', {
+                                              amount: formatListingPrice(
+                                                dealDelta.priceDropVnd,
+                                                deal.currency,
+                                                resolvedLocale,
+                                                {
+                                                  categorySlug:
+                                                    deal.categorySlug,
+                                                }
+                                              ),
+                                            })}
+                                          </Badge>
+                                        )}
                                         {compactDiscountPct !== null && (
                                           <Badge
                                             variant="success"

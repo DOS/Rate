@@ -96,8 +96,16 @@
   }
 
   @media (max-width: 639.98px) {
+    .catPopover {
+      width: min(358px, calc(100vw - 24px));
+    }
+
     .catPopGrid {
       grid-template-columns: 1fr;
+    }
+
+    .catOption {
+      min-height: 44px;
     }
   }
 
@@ -306,9 +314,9 @@
   }
 
   .compactReplaceBtn {
-    min-height: 28px;
-    padding: 2px 8px;
-    font-size: 12px;
+    min-height: 32px;
+    padding: 4px 10px;
+    font-size: 13px;
   }
 
   .desktopRemoveBtn {
@@ -426,9 +434,9 @@
   }
 
   .floatingMobileCat {
-    font-size: 11px;
+    font-size: 13px;
     font-weight: 700;
-    letter-spacing: 0.04em;
+    letter-spacing: 0.03em;
     text-transform: uppercase;
     color: var(--rate-fg-secondary);
     overflow: hidden;
@@ -438,7 +446,7 @@
 
   .floatingMobileCount {
     flex-shrink: 0;
-    font-size: 12px;
+    font-size: 13px;
     font-weight: 600;
     color: var(--rate-fg-primary);
     font-variant-numeric: tabular-nums;
@@ -691,9 +699,10 @@
     justify-content: center;
     width: 26px;
     height: 26px;
-    border: 1px solid var(--rate-border-subtle);
+    border: 1px solid var(--rate-border-strong);
     border-radius: 6px;
     background: var(--rate-bg-surface);
+    color: var(--rate-fg-secondary);
     transition:
       color 0.15s ease,
       border-color 0.15s ease;
@@ -819,15 +828,54 @@
 .removeDot {
   width: 24px;
   height: 24px;
-  border: 1px solid #6c757d;
-  color: #6c757d;
+  border: 1px solid var(--rate-border-strong);
+  background-color: var(--rate-bg-surface);
+  color: var(--rate-fg-secondary);
   transition:
     background-color 0.15s ease,
+    border-color 0.15s ease,
     color 0.15s ease;
 }
 
 .removeTarget:hover .removeDot,
 .removeTarget:focus-visible .removeDot {
-  background-color: #6c757d;
-  color: #ffffff;
+  border-color: var(--rate-brand);
+  background-color: var(--rate-brand);
+  color: var(--rate-brand-fg);
+}
+
+/* Unlayered mobile stacked-row attribution overrides responsive-table.css so
+   every compared product cell displays its product name cleanly on phones
+   without horizontal overflow or low-contrast winner tinting (DOS/Rate#4308). */
+@media (max-width: 991.98px) {
+  .specMatrix tbody td[data-label] {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 4px 12px;
+    text-align: right;
+    overflow-wrap: anywhere;
+  }
+
+  .specMatrix tbody td[data-label]::before {
+    content: attr(data-label);
+    float: none;
+    flex: 1 1 120px;
+    max-width: 100%;
+    text-align: left;
+    text-transform: none;
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--rate-fg-secondary);
+    overflow-wrap: anywhere;
+  }
+
+  .specMatrix tbody td[data-label][data-compare-winner='true']::before {
+    color: var(--rate-status-good-fg);
+  }
+
+  .specMatrix tbody td[data-label][data-compare-danger='true']::before {
+    color: var(--rate-status-bad-fg);
+  }
 }

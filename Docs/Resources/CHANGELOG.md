@@ -3,7 +3,7 @@
 > **Last updated:** 2026-12-18  
 > **Lộ trình kiến trúc & các hạng mục tiếp theo (Phase 6 & 7):** Xem [`Docs/Resources/ROADMAP.md`](./ROADMAP.md)  
 > **GitHub Project Board (Multi-Agent Queue):** [https://github.com/orgs/DOS/projects/9](https://github.com/orgs/DOS/projects/9)  
-> **Status:** Complete historical implementation log for Phases 1 to 5 (`4.1 -> 4.78` & `5.1 -> 5.20`), Phase 6 & 7 entries `6.1 -> 6.20` (up to `2026-11-12`), and December 2026 Phase 7 milestones `7.1 -> 7.10` (Waves 58B-58K, promoted to `main` `c8dd4a65`). CHANGELOG numbers are their own and do not match ROADMAP item numbers.
+> **Status:** Complete historical implementation log for Phases 1 to 5 (`4.1 -> 4.78` & `5.1 -> 5.20`), Phase 6 & 7 entries `6.1 -> 6.20` (up to `2026-11-12`), and December 2026 Phase 7 milestones `7.1 -> 7.11` (Waves 58B-58L, promoted to `main` `3cab152c`). CHANGELOG numbers are their own and do not match ROADMAP item numbers.
 
 ---
 
@@ -378,9 +378,9 @@ Hệ thống **Rate Platform (`rate.vn`)** vận hành trên kiến trúc **4 T�
   - DOS-Me drift migrations mirrored (#1169, #1612).
   - Next.js 16.3.8 -> 16.4.1 (#728); **merged to dev, awaiting promotion:** Next.js 16.4.5 (#1338), `@swc/core` 1.16.20 with the matching win32 pin (#1337, #1629), the `pnpm-lock.yaml` repair after Dependabot merges (#1622), and two minor tooling bumps (#1335, #1336).
 
-### Phase 7 Milestones: December 2026 (Waves 58B-58K, Promoted to `main` `c8dd4a65`)
+### Phase 7 Milestones: December 2026 (Waves 58B-58L, Promoted to `main` `3cab152c`)
 
-> Promoted to Production (`main` `c8dd4a65`, `2026-12-18`) across promotion PRs `#4222`, `#4229`, `#4232`, `#4239`, `#4244`, `#4251`, `#4258`, `#4266`, `#4270`, `#4279`, `#4288`, and `#4296`. For earlier Phase 7 milestones between `2026-11-12` and Wave 58A (38 canonical categories, 22 Vietnamese retail platforms, Ask Rate AI DOS Claw, Shopping Intent Watch Phases 1-2, dedicated `api.rate.vn` / `mcp.rate.vn`, Modern Web Wave A, and sub-5-minute warm PR CI), see [`Docs/Resources/ROADMAP.md`](./ROADMAP.md).
+> Promoted to Production (`main` `3cab152c`, `2026-12-18`) across promotion PRs `#4222`, `#4229`, `#4232`, `#4239`, `#4244`, `#4251`, `#4258`, `#4266`, `#4270`, `#4279`, `#4288`, `#4296`, `#4304`, and `#4306`. For earlier Phase 7 milestones between `2026-11-12` and Wave 58A (38 canonical categories, 22 Vietnamese retail platforms, Ask Rate AI DOS Claw, Shopping Intent Watch Phases 1-2, dedicated `api.rate.vn` / `mcp.rate.vn`, Modern Web Wave A, and sub-5-minute warm PR CI), see [`Docs/Resources/ROADMAP.md`](./ROADMAP.md).
 
 - [x] **7.1. Wave 58B - 100% Sourced Electronics Seeds, Modern Web Wave B, MCP 18 Tools & 25-SKU Re-Probe (Promoted via PR #4222, `38204f65`):**
   - **100% Sourced Electronics Catalog (PR #4214, Refs #2646; PR #4218; PR #4224, Refs #4223):** Converted the last unsourced electronics hand seed (`xiaomi:17-pro-max:512gb`) into a brand-sourced Wave 6d seed (`mi.com`, bringing `seed_not_sourced` electronics to `0`), added Wave 8 pilot 25/25 exact-variant and PROLED XDR seeds plus an Asus monitor MPN guard, and eliminated a polynomial ReDoS pattern in the Redmi Pad 2 RAM/ROM regex.
@@ -433,3 +433,10 @@ Hệ thống **Rate Platform (`rate.vn`)** vận hành trên kiến trúc **4 T�
   - **Light Mode `1440x900` & Mobile `390x844` Craft & Contrast E2E Guards (PR #4294, Refs #4292):** Added a shared composited WCAG 2.1 AA (`>= 4.5:1`) contrast helper (`apps/web/e2e/contrast-helpers.ts`) and `apps/web/e2e/light-mobile-craft.spec.ts` locking Desktop `1440x900` and Mobile `390x844` craft and contrast across Light and Dark modes on `/`, `/deals`, and `/watchlist`.
   - **Wave 58J Documentation Sync (PR #4291, Refs #4290):** Synced `Docs/Resources/ROADMAP.md` and `Docs/Resources/CHANGELOG.md` with Wave 58J Production milestones (`main` `4a37e7b8`).
   - **Production Promotion & Live Verification (PR #4296):** Promoted `dev` `3387a9b5` -> `main` `c8dd4a65` (pre-promote Opus review `APPROVE` with `0` P0/P1) and verified live on `https://rate.vn` (`verify-live.mjs` OK at `c8dd4a65`, 7/7 routes `200`, `Production perf budget` `50258471410` 4/4 green in `12.9s` with `0` headroom warnings, `main` CI `50258196396` green, `CodeQL` `50258196435` green, and live `/watchlist` Light Mode browser verification PASS).
+- [x] **7.11. Wave 58L - Shopping Intent Phase 6, Merchant Discount Windowing Perf Fix & Standardized `vi` + `en` Locale Architecture (Promoted via PR #4304 `39939f16` & PR #4306 `3cab152c`, `2026-12-18`):**
+  - **Wave 58K Documentation Sync (PR #4300, Refs #4299, `d3bb7618`):** Synced `Docs/Resources/ROADMAP.md` and `Docs/Resources/CHANGELOG.md` with Wave 58K Production milestones (`main` `c8dd4a65`).
+  - **Shopping Intent Watch Phase 6 on `/watchlist` (PR #4301, Refs #4297, `addcb336`):** Refined the `/watchlist` Matched Deals drawer with a single `+` Watchlist CTA, in-drawer sort pills, and a 1-click `+ Compare` toggle synced to `compare-tray.ts`.
+  - **Merchant Discount Analysis Windowing Perf Fix (PR #4303, Refs #4302, `c0fd9028`):** Scoped `attachMerchantDiscountAnalysis` to the visible/requested listing window; top merchant Hoang Ha Mobile (121 listings) SSR dropped to `0.41s` total (`0.30s` TTFB, browser `577ms`), and the page 2 overflow API returned `200` in `1.16s`.
+  - **Wave 58L Batch 1 Promotion (PR #4304):** Promoted `dev` `c0fd9028` -> `main` `39939f16` (`#4299`, `#4297`, `#4302`) to Production on `https://rate.vn`.
+  - **Czech (`cs`) Locale Removal & `vi` + `en` Standardization (PR #4305, Refs #4298, `3d7202e3`, `-16,258` lines):** Removed the Czech (`cs`) locale across `apps/web`, `apps/extension`, `apps/importer`, `packages/shared-data`, `scripts`, and `AGENTS.md` per Owner decision, standardizing Rate strictly on `vi` (default) and `en` only while preserving safe `/cs/...` `308` redirects and `NEXT_LOCALE=cs` -> `vi` fallback.
+  - **Wave 58L Batch 2 Promotion & Live Verification (PR #4306):** Promoted `dev` `3d7202e3` -> `main` `3cab152c` and verified live on `https://rate.vn` (`main` CI `50293806782` green in `5m30s`, `CodeQL` `50293806810` green in `3m49s`, and `Production perf budget` `50294246653` passing 4/4 in `14.5s`).
