@@ -105,5 +105,18 @@ for (const colorScheme of ['light', 'dark'] as const) {
     );
     await expect(workspace.getByTestId('origin-qr-handoff-btn')).toBeVisible();
     expect(page.url()).toContain('/inspect');
+
+    // 5. Verify Back-navigation onto a ?q=<IMEI> history entry strips the URL
+    // and never leaks the IMEI to backend inspect APIs.
+    await page.evaluate((imei) => {
+      window.history.pushState(null, '', `/inspect?q=${imei}`);
+      window.history.pushState(null, '', '/inspect?q=iPhone%2016');
+      window.history.back();
+    }, TEST_IMEI);
+    await expect.poll(() => page.url()).not.toContain(TEST_IMEI);
+    await expect(workspace.getByTestId('origin-formatted-code')).toContainText(
+      '49-015420-323751-8'
+    );
+    expect(apiUrlsWithImei).toEqual([]);
   });
 }

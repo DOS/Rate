@@ -168,6 +168,11 @@ export type InspectHistorySyncMode = 'push' | 'replace';
 export type InspectPopStateAction =
   | { readonly kind: 'ignore' }
   | { readonly kind: 'inspect'; readonly query: string }
+  | {
+      readonly kind: 'origin';
+      readonly query: string;
+      readonly stripHistory: boolean;
+    }
   | { readonly kind: 'restore_initial'; readonly query: string }
   | { readonly kind: 'clear' };
 
@@ -394,6 +399,12 @@ export function resolveInspectPopStateAction(params: {
   );
   const currentClean = sanitizeInspectQuery(params.currentCommittedQuery);
   if (nextQuery) {
+    if (isSensitiveSerialOrImei(nextQuery)) {
+      return { kind: 'origin', query: nextQuery, stripHistory: true };
+    }
+    if (isOriginCodeCandidate(nextQuery)) {
+      return { kind: 'origin', query: nextQuery, stripHistory: false };
+    }
     if (nextQuery === currentClean) {
       return { kind: 'ignore' };
     }
@@ -1915,11 +1926,36 @@ export default function DeepInspectWorkspace({
     };
     abortActiveInspection();
     pendingLiveSyncRef.current = false;
-    committedQueryRef.current = initialCleanQuery;
-    setQueryInput(initialCleanQuery || SAMPLE_AUDIT_URLS[0]!.query);
-    setResult(initialInspection);
     setLoading(false);
     setErrorMsg(null);
+    setCameraOpen(false);
+    if (initialCleanQuery && isSensitiveSerialOrImei(initialCleanQuery)) {
+      committedQueryRef.current = '';
+      setInspectMode('origin');
+      setOriginInput(initialCleanQuery);
+      setOriginVerification(verifyOriginCode(initialCleanQuery));
+      setResult(null);
+      if (typeof window !== 'undefined') {
+        try {
+          syncInspectHistory(window.location, window.history, '', 'replace');
+        } catch {
+          // Ignore restricted history access during resync.
+        }
+      }
+      return;
+    }
+    if (initialCleanQuery && isOriginCodeCandidate(initialCleanQuery)) {
+      committedQueryRef.current = initialCleanQuery;
+      setInspectMode('origin');
+      setOriginInput(initialCleanQuery);
+      setOriginVerification(verifyOriginCode(initialCleanQuery));
+      setResult(null);
+      return;
+    }
+    committedQueryRef.current = initialCleanQuery;
+    setInspectMode('url');
+    setQueryInput(initialCleanQuery || SAMPLE_AUDIT_URLS[0]!.query);
+    setResult(initialInspection);
   }, [initialCleanQuery, initialInspection, abortActiveInspection]);
 
   useEffect(() => {
@@ -1980,7 +2016,25 @@ export default function DeepInspectWorkspace({
           return;
         }
         pendingLiveSyncRef.current = false;
+        if (action.kind === 'origin') {
+          abortActiveInspection();
+          setLoading(false);
+          setErrorMsg(null);
+          setCameraOpen(false);
+          setInspectMode('origin');
+          setOriginInput(action.query);
+          setOriginVerification(verifyOriginCode(action.query));
+          if (action.stripHistory) {
+            committedQueryRef.current = '';
+            syncInspectHistory(window.location, window.history, '', 'replace');
+          } else {
+            committedQueryRef.current = action.query;
+          }
+          return;
+        }
         if (action.kind === 'inspect') {
+          setInspectMode('url');
+          setCameraOpen(false);
           committedQueryRef.current = action.query;
           setQueryInput(action.query);
           void runInspection(action.query);
@@ -1988,6 +2042,8 @@ export default function DeepInspectWorkspace({
         }
         abortActiveInspection();
         committedQueryRef.current = '';
+        setInspectMode('url');
+        setCameraOpen(false);
         setLoading(false);
         setErrorMsg(null);
         if (action.kind === 'restore_initial') {
@@ -2075,6 +2131,16 @@ export default function DeepInspectWorkspace({
   const handleInspectFromOrigin = async (urlOrQuery: string) => {
     const clean = sanitizeInspectQuery(urlOrQuery);
     if (!clean) return;
+    if (isSensitiveSerialOrImei(clean) || isOriginCodeCandidate(clean)) {
+      abortActiveInspection();
+      setLoading(false);
+      setErrorMsg(null);
+      setInspectMode('origin');
+      setOriginInput(clean);
+      setOriginVerification(verifyOriginCode(clean));
+      setCameraOpen(false);
+      return;
+    }
     setInspectMode('url');
     setCameraOpen(false);
     pendingLiveSyncRef.current = false;

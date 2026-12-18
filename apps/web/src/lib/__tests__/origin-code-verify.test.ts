@@ -138,9 +138,15 @@ describe('origin-code-verify: IMEI Luhn validation & privacy helpers', () => {
     assert.equal(invalid.privacyMode, 'local_only');
   });
 
-  test('flags 15-digit IMEI inputs as sensitive while keeping EAN-13 public', () => {
+  test('flags 15-digit IMEI, IMEI:-prefixed, and 16-digit IMEISV inputs as sensitive while keeping EAN-13 public', () => {
     assert.equal(isSensitiveSerialOrImei('490154203237518'), true);
     assert.equal(isSensitiveSerialOrImei('49-015420-323751-8'), true);
+    assert.equal(isSensitiveSerialOrImei('IMEI: 490154203237518'), true);
+    assert.equal(isSensitiveSerialOrImei('4901542032375101'), true);
+    assert.equal(isSensitiveSerialOrImei('IMEISV: 4901542032375101'), true);
+    assert.equal(isOriginCodeCandidate('IMEI: 490154203237518'), true);
+    assert.equal(isOriginCodeCandidate('4901542032375101'), true);
+    assert.equal(verifyImei('IMEI: 490154203237518')?.validChecksum, true);
     assert.equal(isSensitiveSerialOrImei('8934588012112'), false);
     assert.equal(isSensitiveSerialOrImei('https://shopee.vn/item'), false);
   });

@@ -1295,13 +1295,21 @@ function formatImeiDigits(digits: string): string {
   return `${digits.slice(0, 2)}-${digits.slice(2, 8)}-${digits.slice(8, 14)}-${digits.slice(14)}`;
 }
 
+const IMEI_LABEL_PREFIX_RE = /^(?:IMEISV|IMEI)\s*[:#-]?\s*/i;
+
+function stripOptionalImeiPrefix(clean: string): string {
+  return clean.replace(IMEI_LABEL_PREFIX_RE, '').trim();
+}
+
 /**
  * Validates a 15-digit IMEI strictly in local memory using the Luhn checksum.
  */
 export function verifyImei(rawInput: string): ImeiVerificationResult | null {
   const clean = sanitizeOriginInput(rawInput);
-  if (!clean || !DIGITS_WITH_SEPARATORS_RE.test(clean)) return null;
-  const digits = stripDigitSeparators(clean);
+  if (!clean) return null;
+  const candidate = stripOptionalImeiPrefix(clean);
+  if (!candidate || !DIGITS_WITH_SEPARATORS_RE.test(candidate)) return null;
+  const digits = stripDigitSeparators(candidate);
   if (digits.length !== 15 || !PURE_DIGITS_RE.test(digits)) return null;
 
   const expectedCheckDigit = computeLuhnCheckDigit(digits.slice(0, 14));
@@ -1465,6 +1473,7 @@ export function verifyOriginCode(
 export function isOriginCodeCandidate(rawInput: string): boolean {
   const clean = sanitizeOriginInput(rawInput);
   if (!clean) return false;
+  if (isSensitiveSerialOrImei(clean)) return true;
   if (DIGITS_WITH_SEPARATORS_RE.test(clean)) {
     const digits = stripDigitSeparators(clean);
     return (
@@ -1484,12 +1493,16 @@ export function isOriginCodeCandidate(rawInput: string): boolean {
 }
 
 /**
- * Returns `true` if the input is a 15-digit IMEI candidate. Callers MUST keep
- * IMEIs strictly in browser memory (never push to URL query params, History
- * API, backend inspect/catalog APIs, or telemetry).
+ * Returns `true` if the input is a 15-digit IMEI or 16-digit IMEISV candidate
+ * (with or without an `IMEI:` / `IMEISV:` prefix). Callers MUST keep IMEIs
+ * strictly in browser memory (never push to URL query params, History API,
+ * backend inspect/catalog APIs, or telemetry).
  */
 export function isSensitiveSerialOrImei(rawInput: string): boolean {
   const clean = sanitizeOriginInput(rawInput);
-  if (!clean || !DIGITS_WITH_SEPARATORS_RE.test(clean)) return false;
-  return stripDigitSeparators(clean).length === 15;
+  if (!clean) return false;
+  const candidate = stripOptionalImeiPrefix(clean);
+  if (!candidate || !DIGITS_WITH_SEPARATORS_RE.test(candidate)) return false;
+  const digits = stripDigitSeparators(candidate);
+  return digits.length === 15 || digits.length === 16;
 }

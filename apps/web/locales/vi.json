@@ -1742,7 +1742,7 @@
     "originGs1PrefixNote": "Đầu số {prefix} - chỉ xác định nơi doanh nghiệp đăng ký mã GS1, không bảo đảm nơi sản xuất vật lý.",
     "originGs1Unknown": "Ngoài dải đầu số quốc gia GS1 phổ biến",
     "originImeiPrivacyBadge": "Xử lý cục bộ - không lưu IMEI",
-    "originImeiPrivacyNote": "Số IMEI chỉ được kiểm tra toán học Luhn ngay trong bộ nhớ trình duyệt. Rate.vn tuyệt đối không gửi, không ghi log hay lưu IMEI lên máy chủ hoặc URL.",
+    "originImeiPrivacyNote": "Khi trang đã sẵn sàng tương tác, số IMEI chỉ được kiểm tra toán học Luhn ngay trong bộ nhớ trình duyệt; Rate.vn không tra cứu API máy chủ hay lưu trữ IMEI của bạn.",
     "originImeiTacLabel": "Mã nhóm thiết bị (TAC - 8 số đầu)",
     "originImeiFormatLabel": "Định dạng IMEI 15 chữ số",
     "originImeiValidDetail": "Số IMEI vượt qua kiểm tra toán học Luhn 15 chữ số. Để xác nhận tình trạng kích hoạt và bảo hành từng máy, hãy tra trực tiếp trên cổng chính hãng bên dưới.",
