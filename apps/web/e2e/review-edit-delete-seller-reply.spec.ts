@@ -13,10 +13,6 @@ const LOCALE_LABELS = {
     edited: 'Edited',
     sellerReplyHeading: 'Seller reply',
   },
-  cs: {
-    edited: 'Upraveno',
-    sellerReplyHeading: 'Odpověď prodejce',
-  },
 } as const;
 
 for (const [locale, labels] of Object.entries(LOCALE_LABELS)) {

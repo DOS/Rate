@@ -19,13 +19,20 @@ for (const path of CACHED) {
 test('each locale has its own cached page and <html lang>', async ({
   request,
 }) => {
-  for (const locale of ['vi', 'en', 'cs']) {
+  for (const locale of ['vi', 'en']) {
     const headers = { cookie: `NEXT_LOCALE=${locale}` };
     await request.get('/faq', { headers });
     const res = await request.get('/faq', { headers });
     expect(res.headers()['x-nextjs-cache']).toMatch(/^(HIT|STALE)$/);
     expect(await res.text()).toContain(`<html lang="${locale}"`);
   }
+
+  // Legacy NEXT_LOCALE=cs cookie falls back safely to default vi (DOS/Rate#4298).
+  const legacyRes = await request.get('/faq', {
+    headers: { cookie: 'NEXT_LOCALE=cs' },
+  });
+  expect(legacyRes.status()).toBe(200);
+  expect(await legacyRes.text()).toContain('<html lang="vi"');
 });
 
 test('a page that reads searchParams still renders per request', async ({

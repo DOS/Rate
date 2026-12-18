@@ -4,7 +4,7 @@ import { expect, test } from '@playwright/test';
 // "radar", "audit", "kiểm toán", "kiểm định" or "seeding" (DOS/Rate#664).
 const JARGON = ['radar', 'audit', 'kiểm toán', 'kiểm định', 'seeding'];
 
-for (const locale of ['vi', 'en', 'cs']) {
+for (const locale of ['vi', 'en']) {
   for (const route of ['/smartphones', '/earbuds', '/watchlist']) {
     test(`${route} copy is plain in ${locale}`, async ({ page, baseURL }) => {
       await page

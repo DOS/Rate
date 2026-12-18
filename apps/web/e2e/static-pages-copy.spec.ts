@@ -36,7 +36,6 @@ const PAGES = ['/about-us', '/faq', '/privacy-policy', '/contact-us'];
 for (const [prefix, lang] of [
   ['', 'vi'],
   ['/en', 'en'],
-  ['/cs', 'cs'],
 ] as const) {
   for (const path of PAGES) {
     test(`${path} is plain on ${lang}`, async ({ page }) => {

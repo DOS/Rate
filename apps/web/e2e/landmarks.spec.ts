@@ -134,9 +134,9 @@ test('the skip link speaks the page language', async ({ page }) => {
   await expect(page.locator('a.rate-skip-link')).toHaveText(
     'Skip to main content'
   );
-  await page.goto('/cs/faq');
+  await page.goto('/vi/faq');
   await expect(page.locator('a.rate-skip-link')).toHaveText(
-    'Přeskočit na hlavní obsah'
+    'Chuyển đến nội dung chính'
   );
 });
 

@@ -14,7 +14,7 @@ const PAGES = [
   },
 ];
 
-for (const locale of ['vi', 'en', 'cs']) {
+for (const locale of ['vi', 'en']) {
   for (const { path, radarRow } of PAGES) {
     test(`${path.split('?')[0]} copy is plain in ${locale}`, async ({
       page,

@@ -25,7 +25,6 @@ const PAGES = [
 for (const [prefix, lang] of [
   ['', 'vi'],
   ['/en', 'en'],
-  ['/cs', 'cs'],
 ] as const) {
   for (const path of PAGES) {
     test(`${path} labels are plain on ${lang}`, async ({ page }) => {

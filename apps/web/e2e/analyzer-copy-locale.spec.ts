@@ -19,12 +19,6 @@ const COPY = {
     pro: 'Positive feedback from real users',
     reason: 'Detailed, valid review from a real user.',
   },
-  cs: {
-    summary:
-      'Poslední analýza (jeden obchod) prověřila 6 recenzí: ponecháno 6 skutečných recenzí',
-    pro: 'Pozitivní zpětná vazba od skutečných uživatelů',
-    reason: 'Podrobná, platná recenze od skutečného uživatele.',
-  },
 };
 
 for (const [locale, copy] of Object.entries(COPY)) {

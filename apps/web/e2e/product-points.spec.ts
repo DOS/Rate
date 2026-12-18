@@ -100,12 +100,6 @@ for (const [locale, expectedHeadings, expectedMeta, expectedMention] of [
     /^Updated Oct 31, 2026 · from 18 reviews$/,
     '· 18 people',
   ],
-  [
-    'cs',
-    ['Klady', 'Zápory'],
-    /^Aktualizováno 31\.\s*10\.\s*2026 · z 18 recenzí$/,
-    '· 18 lidí',
-  ],
 ] as const) {
   test(`localizes pros/cons headings, counts and date line in ${locale}`, async ({
     page,
