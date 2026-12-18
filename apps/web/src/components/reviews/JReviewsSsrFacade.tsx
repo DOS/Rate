@@ -939,6 +939,7 @@ export default function JReviewsSsrFacade({
               type="button"
               variant="primary"
               size="sm"
+              className="min-h-11 sm:min-h-9"
               aria-expanded={false}
               data-facade-write-review="true"
             >
@@ -1305,7 +1306,7 @@ export default function JReviewsSsrFacade({
                                   <IntentLink
                                     href={AUTOMATED_BENCHMARK_METHODOLOGY_PATH}
                                     aria-label={`${t('automatedBenchmarkMethodologyLinkLabel')} - ${citation.sourceName}`}
-                                    className="font-medium text-ink-primary no-underline hover:underline"
+                                    className="rounded-[4px] font-medium text-ink-primary no-underline hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
                                   >
                                     {t(
                                       'automatedBenchmarkMethodologyLinkLabel'
@@ -1318,7 +1319,7 @@ export default function JReviewsSsrFacade({
                                     target="_blank"
                                     rel="noopener noreferrer"
                                     aria-label={`${t('expertSourceLinkLabel')} - ${citation.sourceName}`}
-                                    className="font-medium text-ink-primary no-underline hover:underline"
+                                    className="rounded-[4px] font-medium text-ink-primary no-underline hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
                                   >
                                     {t('expertSourceLinkLabel')}
                                     <span aria-hidden="true"> ↗</span>
@@ -2310,6 +2311,7 @@ export default function JReviewsSsrFacade({
                 type="button"
                 variant="outline"
                 size="sm"
+                className="min-h-11 sm:min-h-9"
                 data-testid="load-more-reviews-btn"
               >
                 {activeKnownTotalCount != null &&

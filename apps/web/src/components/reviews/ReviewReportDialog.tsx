@@ -107,7 +107,7 @@ export function ReportReasonDialog({
                     checked={isSelected}
                     onChange={() => setSelectedReason(opt.reason)}
                     aria-describedby={optDescId}
-                    className="relative z-2 mt-[3px] h-[16px] w-[16px] shrink-0 accent-[var(--rate-brand)]"
+                    className="relative z-2 mt-[3px] h-[16px] w-[16px] shrink-0 accent-[var(--rate-brand)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
                   />
                   <div className="min-w-0 flex-1">
                     <label
@@ -132,11 +132,12 @@ export function ReportReasonDialog({
           </div>
         </fieldset>
 
-        <div className="flex justify-end gap-[8px]">
+        <div className="flex flex-wrap justify-end gap-[8px]">
           <Button
             type="button"
             variant="outline"
             size="sm"
+            className="min-h-11 sm:min-h-9"
             onClick={() => onClose(true)}
           >
             {t('reportCancelBtn')}
@@ -145,6 +146,7 @@ export function ReportReasonDialog({
             type="submit"
             variant="primary"
             size="sm"
+            className="min-h-11 sm:min-h-9"
             data-testid="review-report-submit-btn"
           >
             {t('reportSubmitBtn')}
