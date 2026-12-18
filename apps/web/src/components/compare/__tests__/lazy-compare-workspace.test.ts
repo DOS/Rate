@@ -214,7 +214,7 @@ describe('LazyCompareWorkspace viewport code-splitting (DOS/Rate#3955)', () => {
     assert.match(versusPageSrc, /<VersusMatchupSwitcher\b/);
     assert.match(
       versusPageSrc,
-      /<section\s+className="bg-elevated py-\[48px\]!">[\s\S]*?<LazyCompareWorkspace\b/
+      /<section\s+className="[^"]*\bmin-w-0 max-w-full overflow-x-clip bg-elevated py-\[48px\]!">[\s\S]*?<LazyCompareWorkspace\b/
     );
 
     // /compare/page.tsx uses LazyCompareHubWorkspace + CompareHubSsrFacade (DOS/Rate#4072),
