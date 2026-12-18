@@ -468,8 +468,8 @@ async function main() {
     'Global Cloud (Hyperscaler)'
   );
   assert.equal(
-    formatTelecomProviderTypeLabel('mobile_mvno', 'cs'),
-    'Virtuální mobilní operátor (MVNO)'
+    formatTelecomProviderTypeLabel('mobile_mvno', 'en'),
+    'Mobile MVNO'
   );
 
   // Exact Phase 5A SQL signature (`DOS/DOS.Me#2157`): TABLE(provider_type text, item_count bigint)
@@ -1279,13 +1279,13 @@ async function main() {
     kind: 'monthly_price',
     formatted: '165,000 ₫ - 250,000 ₫/mo',
   });
-  const vpsCs = formatReverseItemPriceLabel(
+  const vpsVi = formatReverseItemPriceLabel(
     { category_slug: 'vps-hosting', min_price: 200_000, max_price: 200_000 },
-    'cs',
-    { freeAnnualFee: 'Zdarma' }
+    'vi',
+    { freeAnnualFee: 'Miễn phí' }
   );
-  assert.equal(vpsCs?.kind, 'monthly_price');
-  assert.ok(vpsCs?.formatted.endsWith('/měs.'));
+  assert.equal(vpsVi?.kind, 'monthly_price');
+  assert.ok(vpsVi?.formatted.endsWith('/tháng'));
 
   const reversePlans: ReverseItemRelation[] = [
     {

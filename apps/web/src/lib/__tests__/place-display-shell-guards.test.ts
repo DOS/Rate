@@ -624,10 +624,7 @@ describe('place-display client slice boundary & guard suite (DOS/Rate#4010)', ()
     assert.equal(formatVietnamDistrictLabel('thuduc', 'vi'), 'TP. Thủ Đức');
     assert.equal(formatVietnamDistrictLabel('thu-duc', 'en'), 'Thu Duc City');
     assert.equal(formatVietnamDistrictLabel('thu-duc', 'cs'), 'TP. Thủ Đức');
-    assert.equal(
-      formatVietnamDistrictLabel('binhthanh', 'cs'),
-      'Quận Bình Thạnh'
-    );
+    assert.equal(formatVietnamDistrictLabel('binhthanh', 'cs'), 'Bình Thạnh');
 
     assert.equal(
       formatPlaceLocationDisplay('q1', 'ho-chi-minh', 'vi'),

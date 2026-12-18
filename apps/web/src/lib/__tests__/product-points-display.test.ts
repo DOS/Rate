@@ -325,10 +325,6 @@ export async function runProductPointsDisplaySuite(): Promise<void> {
     resolvePointCriterionLabel('display', 'monitors', 'en'),
     'Display & color'
   );
-  assert.equal(
-    resolvePointCriterionLabel('display', 'monitors', 'cs'),
-    'Displej a barvy'
-  );
 
   const cardHistoryPool: StoredProductPointRow[] = [
     makeRow('card-rewards', { criterion_key: 'rewards', support: 8 }),
@@ -358,10 +354,6 @@ export async function runProductPointsDisplaySuite(): Promise<void> {
   assert.equal(
     resolvePointCriterionLabel('speed', 'credit-cards', 'en'),
     'Approval & issuance speed'
-  );
-  assert.equal(
-    resolvePointCriterionLabel('speed', 'credit-cards', 'cs'),
-    'Rychlost schválení'
   );
   assert.equal(
     resolvePointCriterionLabel('features', 'credit-cards', 'vi'),

@@ -125,7 +125,7 @@ assert.deepEqual(
   ['Somewhere | Rate.vn', 'Somewhere'],
   'no kind and no location keeps the bare name'
 );
-assert.equal(formatPlaceKindLabel('cafes', 'cs'), 'kavárna');
+assert.equal(formatPlaceKindLabel('cafes', 'en'), 'cafe');
 assert.equal(formatPlaceKindLabel('smartphones', 'vi'), null);
 
 // --- #3636: street & district disambiguation keeps same-city/same-district place pairs distinct <= 60 chars ---
@@ -387,7 +387,7 @@ assert.equal(
   'Cafe: cafe in District 1, Ho Chi Minh City. Rated 4.5/5 stars from real reviews with fake ones filtered out, on Rate.vn.'
 );
 // --- #3473: 0 reviews never promises reviews, in every locale ---------------------------
-for (const locale of ['vi', 'en', 'cs'] as const) {
+for (const locale of ['vi', 'en'] as const) {
   for (const ratingCount of [0, null, undefined]) {
     const zero = buildPlaceDescription({
       name: 'Cafe',
@@ -434,12 +434,12 @@ assert.equal(
 );
 assert.ok(
   buildPlaceDescription({
-    name: 'Kavárna',
+    name: 'Cafe',
     categorySlug: 'cafes',
     districtCode: 'q1',
     provinceCode: 'vn',
-    locale: 'cs',
-  }).startsWith('Kavárna: kavárna, Obvod 1.'),
+    locale: 'en',
+  }).startsWith('Cafe: cafe in District 1.'),
   'the country code vn is no region'
 );
 assert.equal(

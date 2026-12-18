@@ -531,9 +531,9 @@ describe('custom-fields-display guards (DOS/Rate#3169)', () => {
     assert.equal(LONE_SURROGATE_RE.test(heading), false);
     assert.equal(heading, 'Card fees & rewards');
 
-    const eyebrow = customFieldsSectionEyebrow('\uD800cs\uDC00');
+    const eyebrow = customFieldsSectionEyebrow('\uD800en\uDC00');
     assert.equal(LONE_SURROGATE_RE.test(eyebrow), false);
-    assert.equal(eyebrow, 'Parametry podle kategorie');
+    assert.equal(eyebrow, 'Category-specific specifications');
 
     const ordered = orderCustomFieldKeys(
       ['\uD800curved\uDC00', '\uD800size_inch\uDC00'],
@@ -566,8 +566,8 @@ describe('custom-fields-display guards (DOS/Rate#3169)', () => {
   it('keeps regex matching stateless across consecutive calls', () => {
     for (let i = 0; i < 5; i += 1) {
       assert.equal(
-        formatCustomFieldEntry('energy_rating', '5 sao', 'cs')?.value,
-        `5${NBSP}hvězdiček`
+        formatCustomFieldEntry('energy_rating', '5 sao', 'en')?.value,
+        '5 stars'
       );
       assert.equal(
         formatCustomFieldEntry('formula_stage', 'Số 3', 'en')?.value,
@@ -578,8 +578,8 @@ describe('custom-fields-display guards (DOS/Rate#3169)', () => {
         '0-6 months'
       );
       assert.equal(
-        formatCustomFieldEntry('age_range_months', '12 tháng', 'cs')?.value,
-        `12${NBSP}měsíců`
+        formatCustomFieldEntry('age_range_months', '12 tháng', 'en')?.value,
+        '12 months'
       );
       assert.equal(
         formatCustomFieldEntry('bandwidth', 'Unlimited (1Gbps)', 'vi')?.value,

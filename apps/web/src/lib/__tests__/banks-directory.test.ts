@@ -300,7 +300,7 @@ async function main() {
     formatBankTypeLabel('joint_stock', 'en'),
     'Joint-stock commercial bank'
   );
-  assert.equal(formatBankTypeLabel('digital_bank', 'cs'), 'Digitální banka');
+  assert.equal(formatBankTypeLabel('digital_bank', 'en'), 'Digital bank');
   assert.equal(formatBankTypeLabel('invalid', 'vi'), null);
 
   // Accepts both real SQL RPC `{ bank_type, count }` shape and `{ bank_type, bank_count }`.

@@ -191,8 +191,8 @@ function main(): void {
   {
     assert.deepEqual(
       Object.keys(GLOBAL_ERROR_CATALOG).sort(),
-      ['cs', 'en', 'vi'],
-      'GLOBAL_ERROR_CATALOG must keep vi, en, cs locales'
+      ['en', 'vi'],
+      'GLOBAL_ERROR_CATALOG must keep vi and en locales'
     );
 
     // Normal Error with digest

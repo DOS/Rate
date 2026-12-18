@@ -64,10 +64,6 @@ function runTests() {
     formatProductDisplayTitle(qa65qn70h, 'en'),
     'Samsung Neo QLED 4K 65" TV QA65QN70H'
   );
-  assert.equal(
-    formatProductDisplayTitle(qa65qn70h, 'cs'),
-    'Televize Samsung Neo QLED 4K 65" QA65QN70H'
-  );
 
   // 55M77H has missing screen_size_inch column and must infer 55 from model code
   const samsung55m77h = {
@@ -93,10 +89,6 @@ function runTests() {
   assert.equal(
     formatProductDisplayTitle(samsung55m77h, 'en'),
     'Samsung Mini LED 4K 55" TV 55M77H'
-  );
-  assert.equal(
-    formatProductDisplayTitle(samsung55m77h, 'cs'),
-    'Televize Samsung Mini LED 4K 55" 55M77H'
   );
 
   const qa65s90h = {
@@ -131,10 +123,6 @@ function runTests() {
   assert.equal(
     formatProductDisplayTitle(sharp32, 'en'),
     'Sharp 32" TV 2T-C32BD1X'
-  );
-  assert.equal(
-    formatProductDisplayTitle(sharp32, 'cs'),
-    'Televize Sharp 32" 2T-C32BD1X'
   );
 
   // TV fallback to specifications.display.size_inch when custom_fields omits it
@@ -176,10 +164,6 @@ function runTests() {
     formatProductDisplayTitle(lgAc, 'en'),
     'LG Inverter 1 HP Air Conditioner IOC09S1'
   );
-  assert.equal(
-    formatProductDisplayTitle(lgAc, 'cs'),
-    'Klimatizace LG Inverter 1 HP IOC09S1'
-  );
 
   const daikin2Way = {
     name: 'Daikin FTKZ35VVMV',
@@ -202,10 +186,6 @@ function runTests() {
     formatProductDisplayTitle(daikin2Way, 'en'),
     'Daikin Inverter 2-way 1.5 HP Air Conditioner FTKZ35VVMV'
   );
-  assert.equal(
-    formatProductDisplayTitle(daikin2Way, 'cs'),
-    'Klimatizace Daikin Inverter dvoucestná 1,5 HP FTKZ35VVMV'
-  );
 
   const btuOnlyAc = {
     name: 'Casper SC-09FS33',
@@ -225,10 +205,6 @@ function runTests() {
   assert.equal(
     formatProductDisplayTitle(btuOnlyAc, 'en'),
     'Casper 9,000 BTU Air Conditioner SC-09FS33'
-  );
-  assert.equal(
-    formatProductDisplayTitle(btuOnlyAc, 'cs'),
-    `Klimatizace Casper 9${NBSP}000 BTU SC-09FS33`
   );
 
   // 4. Refrigerators (RB27N4020S9-SV + door styles + brand-less name)
@@ -252,10 +228,6 @@ function runTests() {
     formatProductDisplayTitle(samsungFridge, 'en'),
     'Samsung Inverter 280L Refrigerator RB27N4020S9-SV'
   );
-  assert.equal(
-    formatProductDisplayTitle(samsungFridge, 'cs'),
-    'Lednice Samsung Inverter 280 l RB27N4020S9-SV'
-  );
 
   const sideBySideFridge = {
     name: 'Samsung RS64R5301B4',
@@ -277,10 +249,6 @@ function runTests() {
   assert.equal(
     formatProductDisplayTitle(sideBySideFridge, 'en'),
     'Samsung Inverter 580L Side-by-Side Refrigerator RS64R5301B4'
-  );
-  assert.equal(
-    formatProductDisplayTitle(sideBySideFridge, 'cs'),
-    'Lednice Samsung Inverter 580 l Side-by-Side RS64R5301B4'
   );
 
   // 5. Washing machines (NA-V90FC1WVT + top_load + washer_dryer)
@@ -304,10 +272,6 @@ function runTests() {
     formatProductDisplayTitle(panasonicWasher, 'en'),
     'Panasonic 9 kg Front-Load Washing Machine NA-V90FC1WVT'
   );
-  assert.equal(
-    formatProductDisplayTitle(panasonicWasher, 'cs'),
-    'Pračka s předním plněním Panasonic 9 kg NA-V90FC1WVT'
-  );
 
   const washerDryer = {
     name: 'LG FV1410D4P',
@@ -330,10 +294,6 @@ function runTests() {
     formatProductDisplayTitle(washerDryer, 'en'),
     'LG Inverter 10.5 kg Washer-Dryer Washing Machine FV1410D4P'
   );
-  assert.equal(
-    formatProductDisplayTitle(washerDryer, 'cs'),
-    'Pračka se sušičkou LG Inverter 10,5 kg FV1410D4P'
-  );
 
   // 6. Air purifiers (APE9325 + coverage_m2 / room_area_m2)
   const elmichPurifier = {
@@ -351,10 +311,6 @@ function runTests() {
   assert.equal(
     formatProductDisplayTitle(elmichPurifier, 'en'),
     'Elmich Air Purifier APE9325'
-  );
-  assert.equal(
-    formatProductDisplayTitle(elmichPurifier, 'cs'),
-    'Čistička vzduchu Elmich APE9325'
   );
 
   const xiaomiPurifier = {
@@ -375,10 +331,6 @@ function runTests() {
   assert.equal(
     formatProductDisplayTitle(xiaomiPurifier, 'en'),
     'Xiaomi 48 m² Air Purifier AC-M15-SC'
-  );
-  assert.equal(
-    formatProductDisplayTitle(xiaomiPurifier, 'cs'),
-    'Čistička vzduchu Xiaomi 48 m² AC-M15-SC'
   );
 
   // 7. Idempotency & promo word suppression (with and without explicit model)
@@ -535,9 +487,9 @@ function runTests() {
   assert.equal(
     localizedDealProductName(
       { productName: 'Samsung QA65QN70H', displayNames: dealNames },
-      'cs'
+      'en'
     ),
-    'Televize Samsung Neo QLED 4K 65" QA65QN70H'
+    'Samsung Neo QLED 4K 65" TV QA65QN70H'
   );
   assert.equal(
     localizedDealProductName({ productName: 'Apple iPhone 16 Pro' }, 'en'),
@@ -671,10 +623,6 @@ function runTests() {
     formatProductDisplayTitle(unseparatedBtuAc, 'en'),
     'Casper 9,000 BTU Air Conditioner SC-09FS33'
   );
-  assert.equal(
-    formatProductDisplayTitle(unseparatedBtuAc, 'cs'),
-    'Klimatizace Casper 9\u00a0000 BTU SC-09FS33'
-  );
 
   // 13. #2127 Slimmed TV rows retain specifications.display.resolution across all helpers
   const tvWithDisplayRes = {
@@ -736,10 +684,6 @@ function runTests() {
       formatProductDisplayTitle(slimmed, 'en'),
       'Sony 8K 75" TV KD-75X85L'
     );
-    assert.equal(
-      formatProductDisplayTitle(slimmed, 'cs'),
-      'Televize Sony 8K 75" KD-75X85L'
-    );
   }
 
   // 14. #2127 Bare model + descriptive name fallback across all 5 appliance categories
@@ -757,10 +701,6 @@ function runTests() {
   assert.equal(
     formatProductDisplayTitle(tvNameFallbackBare, 'en'),
     'Samsung Neo QLED 4K 65" TV QA65QN70H'
-  );
-  assert.equal(
-    formatProductDisplayTitle(tvNameFallbackBare, 'cs'),
-    'Televize Samsung Neo QLED 4K 65" QA65QN70H'
   );
 
   // Model prefixed with brand ("Samsung QA65QN70H") must not duplicate brand
@@ -837,10 +777,6 @@ function runTests() {
     formatProductDisplayTitle(acNameFallback, 'en'),
     'Daikin Inverter 2-way 9,000 BTU Air Conditioner FTKB35YVMV'
   );
-  assert.equal(
-    formatProductDisplayTitle(acNameFallback, 'cs'),
-    `Klimatizace Daikin Inverter dvoucestná 9${NBSP}000 BTU FTKB35YVMV`
-  );
 
   // Non-inverter / 1-way negations in name and explicit false custom_fields are respected
   assert.equal(
@@ -883,10 +819,6 @@ function runTests() {
     formatProductDisplayTitle(fridgeNameFallback, 'en'),
     'Samsung Inverter 580L Side-by-Side Refrigerator RS64R5301B4'
   );
-  assert.equal(
-    formatProductDisplayTitle(fridgeNameFallback, 'cs'),
-    'Lednice Samsung Inverter 580 l Side-by-Side RS64R5301B4'
-  );
 
   const washerNameFallback = {
     name: 'Máy giặt cửa trước Panasonic Inverter 9 kg NA-V90FC1WVT',
@@ -901,10 +833,6 @@ function runTests() {
   assert.equal(
     formatProductDisplayTitle(washerNameFallback, 'en'),
     'Panasonic Inverter 9 kg Front-Load Washing Machine NA-V90FC1WVT'
-  );
-  assert.equal(
-    formatProductDisplayTitle(washerNameFallback, 'cs'),
-    'Pračka s předním plněním Panasonic Inverter 9 kg NA-V90FC1WVT'
   );
 
   const washerDryerFallback = {
@@ -921,10 +849,6 @@ function runTests() {
     formatProductDisplayTitle(washerDryerFallback, 'en'),
     'LG Inverter 10.5 kg Washer-Dryer Washing Machine FV1410D4P'
   );
-  assert.equal(
-    formatProductDisplayTitle(washerDryerFallback, 'cs'),
-    'Pračka se sušičkou LG Inverter 10,5 kg FV1410D4P'
-  );
 
   const purifierNameFallback = {
     name: 'Máy lọc không khí Xiaomi 48 m² AC-M15-SC',
@@ -939,10 +863,6 @@ function runTests() {
   assert.equal(
     formatProductDisplayTitle(purifierNameFallback, 'en'),
     'Xiaomi 48 m² Air Purifier AC-M15-SC'
-  );
-  assert.equal(
-    formatProductDisplayTitle(purifierNameFallback, 'cs'),
-    'Čistička vzduchu Xiaomi 48 m² AC-M15-SC'
   );
 
   // Idempotency across vi/en/cs for fallback fixtures (with model, without model, and without custom_fields)
@@ -1016,10 +936,6 @@ function runTests() {
     formatProductDisplayTitle(macbookM4Bare, 'en'),
     'Apple MacBook Pro 14 M4'
   );
-  assert.equal(
-    formatProductDisplayTitle(macbookM4Bare, 'cs'),
-    'Notebook Apple MacBook Pro 14 M4'
-  );
   assert.deepEqual(buildLocalizedDisplayNames(macbookM4Bare), {
     vi: 'Laptop Apple MacBook Pro 14 M4',
     en: 'Apple MacBook Pro 14 M4',
@@ -1046,10 +962,6 @@ function runTests() {
     formatProductDisplayTitle(macbookM4ProSpecs, 'en'),
     'Apple MacBook Pro 14 M4 Pro 16GB/512GB'
   );
-  assert.equal(
-    formatProductDisplayTitle(macbookM4ProSpecs, 'cs'),
-    'Notebook Apple MacBook Pro 14 M4 Pro 16GB/512GB'
-  );
 
   const lenovoGamingNoisy = {
     name: 'Laptop Gaming Lenovo LOQ 15IAX9 i5 12450HX 8GB/512GB RTX 4060 8GB Chính hãng Trả góp 0%',
@@ -1064,10 +976,6 @@ function runTests() {
   assert.equal(
     formatProductDisplayTitle(lenovoGamingNoisy, 'en'),
     'Lenovo LOQ 15IAX9 i5 12450HX RTX 4060 8GB 8GB/512GB'
-  );
-  assert.equal(
-    formatProductDisplayTitle(lenovoGamingNoisy, 'cs'),
-    'Notebook Lenovo LOQ 15IAX9 i5 12450HX RTX 4060 8GB 8GB/512GB'
   );
 
   const asusZenbookNoisy = {
@@ -1084,10 +992,6 @@ function runTests() {
     formatProductDisplayTitle(asusZenbookNoisy, 'en'),
     'ASUS Zenbook 14 OLED UX3405MA 16GB/1TB'
   );
-  assert.equal(
-    formatProductDisplayTitle(asusZenbookNoisy, 'cs'),
-    'Notebook ASUS Zenbook 14 OLED UX3405MA 16GB/1TB'
-  );
 
   const dellDupBrandInch = {
     name: 'Laptop Dell Dell XPS 13 9340 13.4 inch 16GB/512GB Chính hãng',
@@ -1102,10 +1006,6 @@ function runTests() {
   assert.equal(
     formatProductDisplayTitle(dellDupBrandInch, 'en'),
     'Dell XPS 13 9340 13.4" 16GB/512GB'
-  );
-  assert.equal(
-    formatProductDisplayTitle(dellDupBrandInch, 'cs'),
-    'Notebook Dell XPS 13 9340 13,4" 16GB/512GB'
   );
 
   // Monitors across vi/en/cs + deduplication + spec enrichment
@@ -1122,10 +1022,6 @@ function runTests() {
   assert.equal(
     formatProductDisplayTitle(dellMonitorNoisy, 'en'),
     'Dell UltraSharp U2724D 27" QHD IPS 120Hz'
-  );
-  assert.equal(
-    formatProductDisplayTitle(dellMonitorNoisy, 'cs'),
-    'Monitor Dell UltraSharp U2724D 27" QHD IPS 120Hz'
   );
 
   const lgOledMonitorSpecs = {
@@ -1150,10 +1046,6 @@ function runTests() {
     formatProductDisplayTitle(lgOledMonitorSpecs, 'en'),
     'LG UltraGear 27GR95QE 27" QHD OLED 240Hz'
   );
-  assert.equal(
-    formatProductDisplayTitle(lgOledMonitorSpecs, 'cs'),
-    'Monitor LG UltraGear 27GR95QE 27" QHD OLED 240Hz'
-  );
 
   const samsungSmartMonitor = {
     name: 'Màn hình Samsung Smart Monitor M8 32 inch 4K UHD',
@@ -1169,10 +1061,6 @@ function runTests() {
     formatProductDisplayTitle(samsungSmartMonitor, 'en'),
     'Samsung Smart Monitor M8 32" 4K'
   );
-  assert.equal(
-    formatProductDisplayTitle(samsungSmartMonitor, 'cs'),
-    'Monitor Samsung Smart Monitor M8 32" 4K'
-  );
 
   const fractionalMonitor = {
     name: 'Màn hình ASUS ProArt PA248QV 24.1 inch Full HD IPS 75Hz',
@@ -1187,10 +1075,6 @@ function runTests() {
   assert.equal(
     formatProductDisplayTitle(fractionalMonitor, 'en'),
     'ASUS ProArt PA248QV 24.1" Full HD IPS 75Hz'
-  );
-  assert.equal(
-    formatProductDisplayTitle(fractionalMonitor, 'cs'),
-    'Monitor ASUS ProArt PA248QV 24,1" Full HD IPS 75Hz'
   );
 
   // Cameras across vi/en/cs + Body/Kit normalization
@@ -1208,10 +1092,6 @@ function runTests() {
     formatProductDisplayTitle(sonyBodyNoisy, 'en'),
     'Sony Alpha A6700 Body'
   );
-  assert.equal(
-    formatProductDisplayTitle(sonyBodyNoisy, 'cs'),
-    'Fotoaparát Sony Alpha A6700 Body'
-  );
 
   const canonKitNoisy = {
     name: 'Máy ảnh Canon EOS 90D Kit 18-135mm IS USM Trả góp 0%',
@@ -1226,10 +1106,6 @@ function runTests() {
   assert.equal(
     formatProductDisplayTitle(canonKitNoisy, 'en'),
     'Canon EOS 90D Kit 18-135mm IS USM'
-  );
-  assert.equal(
-    formatProductDisplayTitle(canonKitNoisy, 'cs'),
-    'Fotoaparát Canon EOS 90D Kit 18-135mm IS USM'
   );
 
   const nikonLeadingBody = {
@@ -1246,10 +1122,6 @@ function runTests() {
     formatProductDisplayTitle(nikonLeadingBody, 'en'),
     'Nikon Z6 II Body'
   );
-  assert.equal(
-    formatProductDisplayTitle(nikonLeadingBody, 'cs'),
-    'Fotoaparát Nikon Z6 II Body'
-  );
 
   const nikonPlusLens = {
     name: 'Máy ảnh Nikon Z6 + 24-70mm Chính hãng',
@@ -1264,10 +1136,6 @@ function runTests() {
   assert.equal(
     formatProductDisplayTitle(nikonPlusLens, 'en'),
     'Nikon Z6 Kit 24-70mm'
-  );
-  assert.equal(
-    formatProductDisplayTitle(nikonPlusLens, 'cs'),
-    'Fotoaparát Nikon Z6 Kit 24-70mm'
   );
 
   // Review regressions: GPU VRAM guard in pairMatch, CPU/GPU vendor+hyphen equivalence, and "+ Kit" / "kèm Kit"
@@ -1291,10 +1159,6 @@ function runTests() {
   assert.equal(
     formatProductDisplayTitle(asusTufVramGuard, 'en'),
     'ASUS TUF A15 RTX 4060 8GB 16GB/512GB'
-  );
-  assert.equal(
-    formatProductDisplayTitle(asusTufVramGuard, 'cs'),
-    'Notebook ASUS TUF A15 RTX 4060 8GB 16GB/512GB'
   );
 
   const lenovoVramBeforePair = {
@@ -1365,10 +1229,6 @@ function runTests() {
     formatProductDisplayTitle(canonPlusKit, 'en'),
     'Canon EOS R50 Kit 18-45mm'
   );
-  assert.equal(
-    formatProductDisplayTitle(canonPlusKit, 'cs'),
-    'Fotoaparát Canon EOS R50 Kit 18-45mm'
-  );
 
   const sonyKemKit = {
     name: 'Máy ảnh Sony ZV-E10 kèm Kit 16-50mm Chính hãng',
@@ -1383,10 +1243,6 @@ function runTests() {
   assert.equal(
     formatProductDisplayTitle(sonyKemKit, 'en'),
     'Sony ZV-E10 Kit 16-50mm'
-  );
-  assert.equal(
-    formatProductDisplayTitle(sonyKemKit, 'cs'),
-    'Fotoaparát Sony ZV-E10 Kit 16-50mm'
   );
 
   const asusRogGpuNoVram = {
@@ -1432,10 +1288,6 @@ function runTests() {
   assert.equal(
     formatProductDisplayTitle(sonyPlusLens, 'en'),
     'Sony A7 IV Kit 28-70mm'
-  );
-  assert.equal(
-    formatProductDisplayTitle(sonyPlusLens, 'cs'),
-    'Fotoaparát Sony A7 IV Kit 28-70mm'
   );
 
   const sonyPlusOngKinh = {
@@ -1564,10 +1416,6 @@ function runTests() {
     formatProductDisplayTitle(ipadAirNoisy, 'en'),
     'Apple iPad Air M2 11" Wi-Fi 128GB'
   );
-  assert.equal(
-    formatProductDisplayTitle(ipadAirNoisy, 'cs'),
-    'Tablet Apple iPad Air M2 11" Wi-Fi 128GB'
-  );
   assert.deepEqual(buildLocalizedDisplayNames(ipadAirNoisy), {
     vi: 'Máy tính bảng Apple iPad Air M2 11 inch Wi-Fi 128GB',
     en: 'Apple iPad Air M2 11" Wi-Fi 128GB',
@@ -1583,10 +1431,6 @@ function runTests() {
     'Máy tính bảng iPad Air M2 11 inch'
   );
   assert.equal(formatProductDisplayTitle(ipadNoBrand, 'en'), 'iPad Air M2 11"');
-  assert.equal(
-    formatProductDisplayTitle(ipadNoBrand, 'cs'),
-    'Tablet iPad Air M2 11"'
-  );
 
   const galaxyTabUltra = {
     name: 'Tablet Samsung Galaxy Tab S10 Ultra 14.6 inch 5G 256GB Nguyên seal',
@@ -1601,10 +1445,6 @@ function runTests() {
   assert.equal(
     formatProductDisplayTitle(galaxyTabUltra, 'en'),
     'Samsung Galaxy Tab S10 Ultra 14.6" 5G 256GB'
-  );
-  assert.equal(
-    formatProductDisplayTitle(galaxyTabUltra, 'cs'),
-    'Tablet Samsung Galaxy Tab S10 Ultra 14,6" 5G 256GB'
   );
 
   // 4G tablet must not misparse 4G as 4GB RAM
@@ -1622,10 +1462,6 @@ function runTests() {
     formatProductDisplayTitle(galaxyTabA94G, 'en'),
     'Samsung Galaxy Tab A9 8.7" 4G 64GB'
   );
-  assert.equal(
-    formatProductDisplayTitle(galaxyTabA94G, 'cs'),
-    'Tablet Samsung Galaxy Tab A9 8,7" 4G 64GB'
-  );
 
   const xiaomiPadPair = {
     name: 'Máy tính bảng Xiaomi Pad 7 11.2 inch 8GB/256GB Full box',
@@ -1640,10 +1476,6 @@ function runTests() {
   assert.equal(
     formatProductDisplayTitle(xiaomiPadPair, 'en'),
     'Xiaomi Pad 7 11.2" 8GB/256GB'
-  );
-  assert.equal(
-    formatProductDisplayTitle(xiaomiPadPair, 'cs'),
-    'Tablet Xiaomi Pad 7 11,2" 8GB/256GB'
   );
 
   // Tablet spec fallback (specifications.display + hardware + cellular + top-level columns)
@@ -1666,10 +1498,6 @@ function runTests() {
   assert.equal(
     formatProductDisplayTitle(ipadProSpecs, 'en'),
     'Apple iPad Pro M4 13" 5G 16GB/1TB'
-  );
-  assert.equal(
-    formatProductDisplayTitle(ipadProSpecs, 'cs'),
-    'Tablet Apple iPad Pro M4 13" 5G 16GB/1TB'
   );
 
   // Explicit Wi-Fi in name overrides master has_5g flag
@@ -1725,10 +1553,6 @@ function runTests() {
     formatProductDisplayTitle(appleWatch10, 'en'),
     'Apple Watch Series 10 46mm GPS'
   );
-  assert.equal(
-    formatProductDisplayTitle(appleWatch10, 'cs'),
-    'Chytré hodinky Apple Watch Series 10 46mm GPS'
-  );
 
   const galaxyWatch7 = {
     name: 'Đồng hồ thông minh Samsung Galaxy Watch7 44 mm LTE Trả góp 0%',
@@ -1743,10 +1567,6 @@ function runTests() {
   assert.equal(
     formatProductDisplayTitle(galaxyWatch7, 'en'),
     'Samsung Galaxy Watch7 44mm LTE'
-  );
-  assert.equal(
-    formatProductDisplayTitle(galaxyWatch7, 'cs'),
-    'Chytré hodinky Samsung Galaxy Watch7 44mm LTE'
   );
 
   const garminForerunner = {
@@ -1763,10 +1583,6 @@ function runTests() {
     formatProductDisplayTitle(garminForerunner, 'en'),
     'Garmin Forerunner 265 46mm'
   );
-  assert.equal(
-    formatProductDisplayTitle(garminForerunner, 'cs'),
-    'Chytré hodinky Garmin Forerunner 265 46mm'
-  );
 
   const watchUltraTitanium = {
     name: 'Đồng hồ thông minh Apple Watch Ultra 2 49mm GPS + Cellular Vỏ Titan Bảo hành 12 tháng',
@@ -1781,10 +1597,6 @@ function runTests() {
   assert.equal(
     formatProductDisplayTitle(watchUltraTitanium, 'en'),
     'Apple Watch Ultra 2 49mm GPS + Cellular Titanium'
-  );
-  assert.equal(
-    formatProductDisplayTitle(watchUltraTitanium, 'cs'),
-    'Chytré hodinky Apple Watch Ultra 2 49mm GPS + Cellular Titanium'
   );
 
   // Strap width 22mm is ignored as case size, while custom_fields.case_size_mm works
@@ -1829,10 +1641,6 @@ function runTests() {
     formatProductDisplayTitle(airpodsPro2Noisy, 'en'),
     'Apple AirPods Pro 2 USB-C'
   );
-  assert.equal(
-    formatProductDisplayTitle(airpodsPro2Noisy, 'cs'),
-    'Sluchátka Apple AirPods Pro 2 USB-C'
-  );
 
   const galaxyBuds3Pro = {
     name: 'Tai nghe nhét tai không dây Samsung Galaxy Buds3 Pro ANC Nguyên seal',
@@ -1847,10 +1655,6 @@ function runTests() {
   assert.equal(
     formatProductDisplayTitle(galaxyBuds3Pro, 'en'),
     'Samsung Galaxy Buds3 Pro ANC'
-  );
-  assert.equal(
-    formatProductDisplayTitle(galaxyBuds3Pro, 'cs'),
-    'Sluchátka Samsung Galaxy Buds3 Pro ANC'
   );
 
   const airpods4Anc = {
@@ -1867,10 +1671,6 @@ function runTests() {
     formatProductDisplayTitle(airpods4Anc, 'en'),
     'Apple AirPods 4 ANC'
   );
-  assert.equal(
-    formatProductDisplayTitle(airpods4Anc, 'cs'),
-    'Sluchátka Apple AirPods 4 ANC'
-  );
 
   const sonyWfXm5 = {
     name: 'Tai nghe Sony Sony WF-1000XM5 Bluetooth 5.3 Giảm sốc',
@@ -1883,10 +1683,6 @@ function runTests() {
     'Tai nghe Sony WF-1000XM5'
   );
   assert.equal(formatProductDisplayTitle(sonyWfXm5, 'en'), 'Sony WF-1000XM5');
-  assert.equal(
-    formatProductDisplayTitle(sonyWfXm5, 'cs'),
-    'Sluchátka Sony WF-1000XM5'
-  );
 
   // PR #2184 review regressions: trailing "+" on S10+/S9+, "Bluetooth 5.3" prefix,
   // out-of-range 22mm before 41.5mm case size, and orphaned separator pairs
@@ -1903,10 +1699,6 @@ function runTests() {
   assert.equal(
     formatProductDisplayTitle(galaxyTabS10Plus, 'en'),
     'Samsung Galaxy Tab S10+ 12.4" 5G 256GB'
-  );
-  assert.equal(
-    formatProductDisplayTitle(galaxyTabS10Plus, 'cs'),
-    'Tablet Samsung Galaxy Tab S10+ 12,4" 5G 256GB'
   );
 
   const galaxyTabS9Plus = {
@@ -1934,10 +1726,6 @@ function runTests() {
     formatProductDisplayTitle(airpodsBt53Prefix, 'en'),
     'Apple AirPods 4'
   );
-  assert.equal(
-    formatProductDisplayTitle(airpodsBt53Prefix, 'cs'),
-    'Sluchátka Apple AirPods 4'
-  );
 
   const huaweiWatch22And415 = {
     name: 'Huawei Watch GT 5 Pro Dây 22mm 41.5mm',
@@ -1952,10 +1740,6 @@ function runTests() {
   assert.equal(
     formatProductDisplayTitle(huaweiWatch22And415, 'en'),
     'Huawei Watch GT 5 Pro Dây 22mm 41.5mm'
-  );
-  assert.equal(
-    formatProductDisplayTitle(huaweiWatch22And415, 'cs'),
-    'Chytré hodinky Huawei Watch GT 5 Pro Dây 22mm 41,5mm'
   );
 
   const sonyDashSepPair = {
@@ -1972,10 +1756,6 @@ function runTests() {
     formatProductDisplayTitle(sonyDashSepPair, 'en'),
     'Sony WF-1000XM5 - Black'
   );
-  assert.equal(
-    formatProductDisplayTitle(sonyDashSepPair, 'cs'),
-    'Sluchátka Sony WF-1000XM5 - Black'
-  );
 
   const jblCommaSepPair = {
     name: 'Tai nghe JBL Tune Beam 2, True Wireless, Màu đen',
@@ -1990,10 +1770,6 @@ function runTests() {
   assert.equal(
     formatProductDisplayTitle(jblCommaSepPair, 'en'),
     'JBL Tune Beam 2, Màu đen'
-  );
-  assert.equal(
-    formatProductDisplayTitle(jblCommaSepPair, 'cs'),
-    'Sluchátka JBL Tune Beam 2, Màu đen'
   );
 
   // Mixed consecutive separators (", - ,") and consecutive trailing standalone "+" ("+ +")
@@ -2011,10 +1787,6 @@ function runTests() {
     formatProductDisplayTitle(jblMixedSepPair, 'en'),
     'JBL Tune Beam 2, Black ANC'
   );
-  assert.equal(
-    formatProductDisplayTitle(jblMixedSepPair, 'cs'),
-    'Sluchátka JBL Tune Beam 2, Black ANC'
-  );
 
   const ipadMiniDoublePlus = {
     name: 'iPad mini 7 + Wi-Fi +',
@@ -2029,10 +1801,6 @@ function runTests() {
   assert.equal(
     formatProductDisplayTitle(ipadMiniDoublePlus, 'en'),
     'Apple iPad mini 7 Wi-Fi'
-  );
-  assert.equal(
-    formatProductDisplayTitle(ipadMiniDoublePlus, 'cs'),
-    'Tablet Apple iPad mini 7 Wi-Fi'
   );
 
   // Negated ANC ("No ANC", "không ANC", "non-ANC") must never promote to ANC
@@ -2518,18 +2286,6 @@ function runTests() {
     ),
     'Samsung LED 65" TV QA65QN70H'
   );
-  assert.equal(
-    formatProductDisplayTitle(
-      {
-        name: 'Tivi Samsung LED 65 inch QA65QN70H',
-        brand: 'Samsung',
-        model: 'QA65QN70H',
-        category_slug: 'tvs',
-      },
-      'cs'
-    ),
-    'Televize Samsung LED 65" QA65QN70H'
-  );
 
   // Explicit non-Samsung brand with QA/QN model code must not infer Samsung panel tech
   const nonSamsungQaQn = {
@@ -2545,10 +2301,6 @@ function runTests() {
   assert.equal(
     formatProductDisplayTitle(nonSamsungQaQn, 'en'),
     'TCL 55" TV QA55Q60D'
-  );
-  assert.equal(
-    formatProductDisplayTitle(nonSamsungQaQn, 'cs'),
-    'Televize TCL 55" QA55Q60D'
   );
 
   // Non-TV categories and non-matching TV codes stay untouched across vi, en, and cs
@@ -2792,7 +2544,6 @@ function runTests() {
   for (const [locale, expectedWeight] of [
     ['vi', '2.5kg'],
     ['en', '2.5kg'],
-    ['cs', '2,5kg'],
   ] as const) {
     assert.equal(
       formatProductDisplayTitle(
@@ -2813,9 +2564,7 @@ function runTests() {
       ),
       locale === 'vi'
         ? `Sữa bột Nestlé NAN Optipro Plus 4 ${expectedWeight}`
-        : locale === 'en'
-          ? `Nestlé NAN Optipro Plus 4 Infant Formula ${expectedWeight}`
-          : `Kojenecké mléko Nestlé NAN Optipro Plus 4 ${expectedWeight}`
+        : `Nestlé NAN Optipro Plus 4 Infant Formula ${expectedWeight}`
     );
   }
   assert.equal(
@@ -2860,7 +2609,6 @@ function runTests() {
   for (const [locale, expectedTitle] of [
     ['vi', 'Sữa bột Abbott Ensure Gold Số 1 850g'],
     ['en', 'Abbott Ensure Gold Infant Formula Stage 1 850g'],
-    ['cs', 'Kojenecké mléko Abbott Ensure Gold Stupeň 1 850g'],
   ] as const) {
     assert.equal(
       formatProductDisplayTitle(
@@ -2983,11 +2731,11 @@ function runTests() {
     en: 'Livespo Colon Liquid 20 ampoules',
   });
 
-  for (const [rawSuffix, servingSize, enSize, csSize] of [
-    ['30 gói/hộp', '30 gói', '30 sachets', '30 sáčků'],
-    ['60 viên/lọ', '60 viên', '60 pcs', '60 ks'],
-    ['100 viên/chai', '100 viên', '100 pcs', '100 ks'],
-    ['30 gói/túi', '30 gói', '30 sachets', '30 sáčků'],
+  for (const [rawSuffix, servingSize, enSize] of [
+    ['30 gói/hộp', '30 gói', '30 sachets'],
+    ['60 viên/lọ', '60 viên', '60 pcs'],
+    ['100 viên/chai', '100 viên', '100 pcs'],
+    ['30 gói/túi', '30 gói', '30 sachets'],
   ] as const) {
     const prod = {
       name: `Viên uống Livespo Navax D3/K2 ${rawSuffix}`,

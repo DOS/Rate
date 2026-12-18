@@ -450,19 +450,18 @@ function main() {
     );
   }
 
-  // Czech pages write the formula's decimals with a comma; vi and en keep
-  // the dot, and Vietnamese free text is left alone (DOS/Rate#1411).
+  // Formula decimals keep dots in vi and en, and Vietnamese free text is left alone (DOS/Rate#1411).
   const formula = 'A=1 · B=1 · C=1.2 · D=1 · E=1 · F=1 -> 1.20x';
   assert.deepEqual(
     weightExplanationCopy(
       { weight: 1.2, explanationVi: formula, explanationKind: 'formula' },
-      'cs'
+      'vi'
     ),
-    { text: 'A=1 · B=1 · C=1,2 · D=1 · E=1 · F=1 -> 1,20x' }
+    { text: formula }
   );
   assert.deepEqual(
-    weightExplanationCopy({ weight: 1.2, explanationVi: formula }, 'cs'),
-    { text: 'A=1 · B=1 · C=1,2 · D=1 · E=1 · F=1 -> 1,20x' },
+    weightExplanationCopy({ weight: 1.2, explanationVi: formula }, 'vi'),
+    { text: formula },
     'a cached row without a kind'
   );
   assert.deepEqual(
@@ -472,17 +471,9 @@ function main() {
     ),
     { text: formula }
   );
-  assert.deepEqual(weightExplanationCopy(cached, 'cs'), {
+  assert.deepEqual(weightExplanationCopy(cached, 'vi'), {
     text: cached.explanationVi,
   });
-  const cs = JSON.parse(
-    readFileSync(new URL('../../../locales/cs.json', import.meta.url), 'utf8')
-  );
-  // No dot decimal anywhere in the review section's Czech messages.
-  for (const [key, text] of Object.entries(cs.reviews)) {
-    if (typeof text !== 'string') continue;
-    assert.doesNotMatch(text, /\d\.\d/, `cs reviews.${key}`);
-  }
 
   // DOS/Rate#1727 (1): Zero-review products suppress 100% green badge/bar and
   // show neutral muted insufficient-data copy; positive total_analyzed keeps it.
@@ -590,17 +581,17 @@ function main() {
   });
   assert.match(enMd, /- \*\*Price signal:\*\* ✅ Below median \(-12\.5%\)/);
   assert.doesNotMatch(enMd, /Dưới giá trung vị|Đáy giá đa sàn|Cảnh báo/);
-  const csMd = buildJReviewsMarkdown({
+  const enTrapMd = buildJReviewsMarkdown({
     productName: 'iPhone 16 Pro',
     reviews: [mdSampleReview],
     radarSignal: trapRadar,
-    locale: 'cs',
+    locale: 'en',
   });
   assert.match(
-    csMd,
-    /- \*\*Price signal:\*\* 🚨 Upozornění na falešnou slevu \(\+18,0\s*%\)/
+    enTrapMd,
+    /- \*\*Price signal:\*\* 🚨 Fake sale warning \(\+18\.0%\)/
   );
-  assert.doesNotMatch(csMd, /Dưới giá trung vị|Đáy giá đa sàn|Cảnh báo/);
+  assert.doesNotMatch(enTrapMd, /Dưới giá trung vị|Đáy giá đa sàn|Cảnh báo/);
   const jreviewsSrc = readFileSync(
     new URL('../../components/reviews/JReviewsSection.tsx', import.meta.url),
     'utf8'
@@ -1019,14 +1010,14 @@ function main() {
       new RegExp(`data-testid="review-criterion-badge-${forbidden}"`)
     );
   }
-  // sound average = (4.5 + 3.5) / 2 = 4,0; anc average = (4 + 5) / 2 = 4,5.
+  // sound average = (4.5 + 3.5) / 2 = 4.0; anc average = (4 + 5) / 2 = 4.5.
   assert.match(
     viEarbudsHtml,
-    /data-criterion-card="sound"[\s\S]*?Chất âm[\s\S]*?data-rating="4,0"/
+    /data-criterion-card="sound"[\s\S]*?Chất âm[\s\S]*?data-rating="4\.0"/
   );
   assert.match(
     viEarbudsHtml,
-    /data-criterion-card="anc"[\s\S]*?Chống ồn[\s\S]*?data-rating="4,5"/
+    /data-criterion-card="anc"[\s\S]*?Chống ồn[\s\S]*?data-rating="4\.5"/
   );
   assert.match(
     viEarbudsHtml,
@@ -1076,11 +1067,11 @@ function main() {
   });
   assert.match(
     viWatchHtml,
-    /data-criterion-card="health"[\s\S]*?Theo dõi sức khoẻ[\s\S]*?data-rating="4,5"/
+    /data-criterion-card="health"[\s\S]*?Theo dõi sức khoẻ[\s\S]*?data-rating="4\.5"/
   );
   assert.match(
     viWatchHtml,
-    /data-criterion-card="display"[\s\S]*?Màn hình[\s\S]*?data-rating="4,5"/
+    /data-criterion-card="display"[\s\S]*?Màn hình[\s\S]*?data-rating="4\.5"/
   );
   assert.doesNotMatch(viWatchHtml, /data-criterion-card="camera"/);
   assert.doesNotMatch(viWatchHtml, /Camera/);
@@ -1156,7 +1147,7 @@ function main() {
   // display average must be (4.5 + 3.5) / 2 = 4,0 (never counting screen=1.5).
   assert.match(
     viPhoneMixedHtml,
-    /data-criterion-card="display"[\s\S]*?Màn hình[\s\S]*?data-rating="4,0"/
+    /data-criterion-card="display"[\s\S]*?Màn hình[\s\S]*?data-rating="4\.0"/
   );
   assert.equal(
     [

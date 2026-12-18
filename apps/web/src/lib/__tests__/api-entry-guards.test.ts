@@ -123,9 +123,9 @@ async function testDisplayNameGuards() {
         },
       },
     },
-    url: 'https://rate.vn/api/v1/rate/products?locale=cs',
+    url: 'https://rate.vn/api/v1/rate/products?locale=en',
   } as unknown as NextRequest;
-  assert.equal(parseApiDisplayLocale(fallbackToUrlReq), 'cs');
+  assert.equal(parseApiDisplayLocale(fallbackToUrlReq), 'en');
 
   // Non-string locale return and control-char / lone-surrogate locale values.
   const nonStringLocaleReq = {

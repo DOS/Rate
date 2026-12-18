@@ -215,16 +215,6 @@ const WEB_ROOT = join(import.meta.dirname, '..', '..', '..');
   assert.equal(enLd.name, 'Golden Gate branches');
   assert.equal(enLd.itemListElement.length, 5);
   assert.equal(enLd.numberOfItems, 20);
-
-  const csLd = buildChainBranchesItemListJsonLd({
-    canonicalUrl: 'https://rate.vn/chains/golden-gate',
-    chainName: 'Golden Gate',
-    locale: 'cs',
-    branches: branches.slice(0, 1),
-  });
-  assert.ok(csLd !== null);
-  assert.equal(csLd.name, 'Pobočky Golden Gate');
-  assert.equal(csLd.numberOfItems, 1);
 }
 
 // 5. Empty branches, invalid canonical URL, and hostile/adversarial inputs

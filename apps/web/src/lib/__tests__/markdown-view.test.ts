@@ -220,17 +220,17 @@ async function runTests() {
     ['', 'vi'],
     ['   ', 'vi'],
     ['en-US,en;q=0.9,vi;q=0.5', 'en'],
-    ['cs-CZ,cs;q=0.9,en;q=0.8', 'cs'],
+    ['cs-CZ,cs;q=0.9,en;q=0.8', 'en'],
     ['vi-VN,vi;q=0.9,en;q=0.8', 'vi'],
     ['fr-FR, de-DE;q=0.9', 'vi'],
     ['en;q=0, vi;q=0.5', 'vi'],
-    ['en;q=0, cs;q=0.7', 'cs'],
-    ['en;q=0.5, cs;q=0.9', 'cs'],
-    ['en;q=bad, cs;q=0.5', 'cs'],
+    ['en;q=0, cs;q=0.7', 'vi'],
+    ['en;q=0.5, cs;q=0.9', 'en'],
+    ['en;q=bad, cs;q=0.5', 'vi'],
     ['*, *;q=0.5', 'vi'],
     ['vi_VN', 'vi'],
     ['en_GB', 'en'],
-    ['cs_CZ;q=1.0, en;q=0.8', 'cs'],
+    ['cs_CZ;q=1.0, en;q=0.8', 'en'],
   ] as const) {
     assert.equal(
       resolvePreferredMarkdownLocale(acceptLang),
@@ -1223,18 +1223,18 @@ async function runTests() {
   assert.ok(faqMd.includes('## Q2:'));
 
   const aboutMd = renderAboutMarkdown({
-    locale: 'cs',
+    locale: 'en',
     observedAt: FIXED_OBSERVED_AT,
-    title: 'O Rate.vn',
-    subtitle: 'Transparentní architektura pro srovnání cen a recenzí.',
+    title: 'About Rate.vn',
+    subtitle: 'Transparent architecture for comparing prices and reviews.',
     bullets: [
       {
-        title: '1. Standardizované parametry',
-        desc: 'Seskupuje nabídky stejného produktu do jednoho záznamu.',
+        title: '1. Standardized specifications',
+        desc: 'Groups offers for the same product into one record.',
       },
       {
-        title: '2. Ochrana proti falešným slevám',
-        desc: 'Porovnává aktuální cenu s historickým mediánem.',
+        title: '2. Fake discount protection',
+        desc: 'Compares current prices against the historical median.',
       },
     ],
   });
@@ -1242,7 +1242,7 @@ async function runTests() {
   assert.ok(
     aboutMd.split('\n').includes('Canonical URL: https://rate.vn/about-us')
   );
-  assert.ok(aboutMd.includes('### 1. Standardizované parametry'));
+  assert.ok(aboutMd.includes('### 1. Standardized specifications'));
 
   const privacyMd = renderPrivacyPolicyMarkdown({
     locale: 'en',
@@ -1530,7 +1530,7 @@ async function runTests() {
           'https://rate.vn/llms.txt',
           'https://rate.vn/llms-full.txt',
         ],
-        ['Accept: text/markdown', '?locale=vi|en|cs'],
+        ['Accept: text/markdown', '?locale=vi|en'],
       ],
       [
         '/compare',
@@ -1583,31 +1583,6 @@ async function runTests() {
         ],
       ],
       [
-        '/compare',
-        'cs',
-        'Canonical URL: https://rate.vn/compare',
-        [
-          'https://rate.vn/api/v1/rate/compare?slugs=<slug1',
-          'https://rate.vn/api/v1/rate/versus?a=<slug1',
-          'https://rate.vn/compare/{slug-a}-vs-{slug-b}',
-          'https://rate.vn/api/mcp',
-          'https://rate.vn/.well-known/mcp.json',
-          'https://rate.vn/api/v1/rate/openapi.json',
-          'https://rate.vn/.well-known/api-catalog',
-          'https://rate.vn/llms.txt',
-          'https://rate.vn/llms-full.txt',
-          'https://rate.vn/developers',
-        ],
-        [
-          'Locale: cs',
-          'Porovnání hodnocení a parametrů',
-          '/api/v1/rate/compare?slugs=<slug1>,<slug2>',
-          '/api/v1/rate/versus?a=<slug1>&b=<slug2>',
-          'compare_devices_by_use_case',
-          '★ X.X/5',
-        ],
-      ],
-      [
         '/inspect',
         'vi',
         'Canonical URL: https://rate.vn/inspect',
@@ -1648,26 +1623,6 @@ async function runTests() {
         ],
       ],
       [
-        '/inspect',
-        'cs',
-        'Canonical URL: https://rate.vn/inspect',
-        [
-          'https://rate.vn/api/v1/rate/inspect?url=<encoded_listing_url',
-          'https://rate.vn/api/mcp',
-          'https://rate.vn/.well-known/mcp.json',
-          'https://rate.vn/api/v1/rate/openapi.json',
-          'https://rate.vn/.well-known/api-catalog',
-          'https://rate.vn/llms.txt',
-          'https://rate.vn/llms-full.txt',
-        ],
-        [
-          'Locale: cs',
-          'Kontrola odkazů z tržišť a detekce uměle navýšených cen',
-          '/api/v1/rate/inspect?url=<encoded_listing_url>',
-          'audit_listing_url',
-        ],
-      ],
-      [
         '/faq',
         'vi',
         'Canonical URL: https://rate.vn/faq',
@@ -1676,11 +1631,11 @@ async function runTests() {
       ],
       [
         '/about-us',
-        'cs',
+        'en',
         'Canonical URL: https://rate.vn/about-us',
         [],
         [
-          'Locale: cs',
+          'Locale: en',
           '## Mission & Overview',
           '## Methodology & Open-Core Principles',
         ],
@@ -1724,22 +1679,6 @@ async function runTests() {
         ],
       ],
       [
-        '/privacy-policy',
-        'cs',
-        'Canonical URL: https://rate.vn/privacy-policy',
-        ['https://rate.vn/developers', 'https://rate.vn/contact-us'],
-        [
-          'Locale: cs',
-          'Zásady ochrany soukromí a dat',
-          '1. K prohlížení není potřeba účet',
-          '6. Měření návštěvnosti \\(Google Analytics 4\\)',
-          '7. Nákupní asistent Rate AI \\(Ask Rate AI\\)',
-          'DOS.AI',
-          'rate\\_ai\\_anon',
-          'rate\\_ai\\_sid',
-        ],
-      ],
-      [
         '/terms',
         'vi',
         'Canonical URL: https://rate.vn/terms',
@@ -1771,19 +1710,6 @@ async function runTests() {
         ],
       ],
       [
-        '/terms',
-        'cs',
-        'Canonical URL: https://rate.vn/terms',
-        ['https://rate.vn/privacy-policy', 'https://rate.vn/contact-us'],
-        [
-          'Locale: cs',
-          'Podmínky použití',
-          '1. Informační rozsah služby',
-          '5. Změny podmínek a kontakt',
-          'Zásady ochrany soukromí',
-        ],
-      ],
-      [
         '/contact-us',
         'vi',
         'Canonical URL: https://rate.vn/contact-us',
@@ -1803,17 +1729,6 @@ async function runTests() {
         [
           'Locale: en',
           '1. Report fake discounts and fake reviews',
-          'security@rate.vn',
-        ],
-      ],
-      [
-        '/contact-us',
-        'cs',
-        'Canonical URL: https://rate.vn/contact-us',
-        ['https://rate.vn/faq', 'https://rate.vn/privacy-policy'],
-        [
-          'Locale: cs',
-          '1. Nahlášení falešných slev a falešných recenzí',
           'security@rate.vn',
         ],
       ],

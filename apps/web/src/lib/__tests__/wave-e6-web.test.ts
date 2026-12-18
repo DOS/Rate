@@ -128,7 +128,6 @@ assert.deepEqual(
 // 3. Monthly price suffix for vps-hosting AND explicit vnd_per_month unit.
 assert.equal(resolveListingUnitSuffix('VND', 'vps-hosting', 'vi'), '/tháng');
 assert.equal(resolveListingUnitSuffix('VND', 'vps-hosting', 'en'), '/mo');
-assert.equal(resolveListingUnitSuffix('VND', 'vps-hosting', 'cs'), '/měs.');
 assert.equal(
   resolveListingUnitSuffix('VND', '/vps-hosting/nhanhoa-vps-a', 'vi'),
   '/tháng'
@@ -140,10 +139,6 @@ assert.equal(
 assert.equal(
   resolveListingUnitSuffix('VND', null, 'en', 'vnd_per_month'),
   '/mo'
-);
-assert.equal(
-  resolveListingUnitSuffix('VND', null, 'cs', 'vnd_per_month'),
-  '/měs.'
 );
 assert.equal(hasListingUnitSuffix('VND', 'vps-hosting'), true);
 assert.equal(hasListingUnitSuffix('VND', 'monitors'), false);

@@ -154,7 +154,7 @@ describe('SEO 2026 best practices (DOS/Rate#3284)', () => {
 
   describe('Structured Data invariants (Organization, WebSite, AggregateRating, FAQPage, BreadcrumbList)', () => {
     it('emits clear Organization and WebSite entity identity across supported locales', () => {
-      assert.deepEqual(SUPPORTED_SEO_LOCALES, ['vi', 'en', 'cs']);
+      assert.deepEqual(SUPPORTED_SEO_LOCALES, ['vi', 'en']);
       for (const locale of SUPPORTED_SEO_LOCALES) {
         const graph = siteJsonLd(locale, 'Independent price and review truth');
         assert.equal(graph['@context'], 'https://schema.org');
@@ -1251,7 +1251,7 @@ describe('SEO 2026 best practices (DOS/Rate#3284)', () => {
           path: '/faq',
           name: 'FAQ',
           description: 'Frequently asked questions',
-          locale: 'cs',
+          locale: 'en',
           faq: [{ question: 'Q1', answer: 'A1' }],
           speakableSelectors: badSelectors,
         });

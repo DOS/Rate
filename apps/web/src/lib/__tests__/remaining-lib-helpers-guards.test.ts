@@ -335,8 +335,8 @@ function main() {
       'Global Cloud (Hyperscaler)'
     );
     assert.equal(
-      formatBankTypeLabel('digital_bank', `cs-${'x'.repeat(300)}\uD800`),
-      'Digitální banka'
+      formatBankTypeLabel('digital_bank', `en-${'x'.repeat(300)}\uD800`),
+      'Digital bank'
     );
   }
 
@@ -533,8 +533,8 @@ function main() {
       'Studio apartment'
     );
     assert.equal(
-      localizeVariantLabel('12 tháng\uD800', `cs-${'x'.repeat(200)}\uD800`),
-      '12\u00A0měsíců'
+      localizeVariantLabel('12 tháng\uD800', `en-${'x'.repeat(200)}\uD800`),
+      '12 months'
     );
   }
 
@@ -612,7 +612,7 @@ function main() {
     assert.equal(normalizeRateLocale('__proto__'), 'vi');
     assert.equal(normalizeRateLocale('constructor'), 'vi');
     assert.equal(normalizeRateLocale('en-US\r\n\uD800'), 'en');
-    assert.equal(normalizeRateLocale('cs_CZ\uD800'), 'cs');
+    assert.equal(normalizeRateLocale('cs_CZ\uD800'), 'vi');
     assert.equal(normalizeRateLocale('e'.repeat(500)), 'vi');
     assert.equal(normalizeRateLocale(null), 'vi');
   }

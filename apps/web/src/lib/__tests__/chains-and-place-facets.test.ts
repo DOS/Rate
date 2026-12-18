@@ -186,7 +186,7 @@ async function main() {
     'Ho Chi Minh City'
   );
   assert.equal(formatVietnamProvinceLabel('ha-noi', 'vi'), 'Hà Nội');
-  assert.equal(formatVietnamProvinceLabel('ha-noi', 'cs'), 'Hanoj');
+  assert.equal(formatVietnamProvinceLabel('ha-noi', 'en'), 'Hanoi');
   assert.equal(formatVietnamDistrictLabel('quan-1', 'vi'), 'Quận 1');
   assert.equal(formatVietnamDistrictLabel('quan-1', 'en'), 'District 1');
   assert.equal(

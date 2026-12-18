@@ -64,10 +64,6 @@ async function main() {
     'Operating status'
   );
   assert.equal(
-    getSpecUiDictionary('cs', { nonRetail: true }).groups.availability,
-    'Provozní stav'
-  );
-  assert.equal(
     getSpecUiDictionary('vi').groups.availability,
     'Phát hành & Giá niêm yết'
   );

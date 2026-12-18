@@ -221,7 +221,6 @@ assert.equal(getCleanCatalogPageNumber({ page: '999' }), 1);
 
 assert.equal(formatCatalogPageLabel(2, 'vi'), 'Trang 2');
 assert.equal(formatCatalogPageLabel(2, 'en'), 'Page 2');
-assert.equal(formatCatalogPageLabel(2, 'cs'), 'Strana 2');
 assert.equal(formatCatalogPageLabel(3, 'unknown'), 'Trang 3');
 
 // Out-of-range clean pagination returns noindex, follow when totalItems is provided.
@@ -425,10 +424,10 @@ for (const invalidPageNum of [
 const hugeSafeTitle = formatPaginatedCatalogTitle(
   'Smartphones (420 models) | Rate.vn',
   Number.MAX_SAFE_INTEGER,
-  'cs'
+  'vi'
 );
 assert.ok(hugeSafeTitle.length <= MAX_TITLE_LENGTH);
-assert.ok(hugeSafeTitle.includes(`Strana ${Number.MAX_SAFE_INTEGER}`));
+assert.ok(hugeSafeTitle.includes(`Trang ${Number.MAX_SAFE_INTEGER}`));
 
 // Prototype pollution (Object.prototype.page) and inherited properties must be ignored.
 Object.defineProperty(Object.prototype, 'page', {
@@ -546,7 +545,7 @@ for (const [i, makeInput] of adversarialCatalogInputs.entries()) {
       return () => {
         const t = formatPaginatedCatalogTitle(adversarialInput, 2, 'en');
         assert.ok(t.length <= MAX_TITLE_LENGTH);
-        const d = formatPaginatedCatalogDescription(adversarialInput, 2, 'cs');
+        const d = formatPaginatedCatalogDescription(adversarialInput, 2, 'vi');
         assert.ok(d.length <= MAX_DESCRIPTION_LENGTH);
         hasNonIndexableQueryParams({ page: adversarialInput });
         getCleanCatalogPageNumber({ page: adversarialInput });
@@ -636,7 +635,7 @@ async function runCategoryGenerateMetadataSuite() {
       searchParams: Promise.resolve({ page: '4' }),
     });
     const pFiltered = await laptopsMeta({
-      params: Promise.resolve({ locale: 'cs' }),
+      params: Promise.resolve({ locale: 'vi' }),
       searchParams: Promise.resolve({ brand: 'Apple', page: '2' }),
     });
     mockTotal = 0;

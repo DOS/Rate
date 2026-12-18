@@ -2353,7 +2353,7 @@ test('DOS/Rate#1694: ProductOffersExplorer filter a11y and localized Deal Radar 
     assert.equal(pricedLeaderboardCsv[13], '18990000');
 
     // Localized VND in Markdown exports across LeaderboardExplorer, VersusInteractiveScoreboard, and CompareWorkspace.
-    const csLeaderboardMdRow = buildLeaderboardMarkdownRow(
+    const enLeaderboardMdRow = buildLeaderboardMarkdownRow(
       {
         product: pricedCatalogRow,
         activeScore5: 4.7,
@@ -2364,14 +2364,14 @@ test('DOS/Rate#1694: ProductOffersExplorer filter a11y and localized Deal Radar 
       1,
       'N/A',
       EMPTY_RADAR_SIGNAL,
-      'cs'
+      'en'
     );
     assert.equal(
-      csLeaderboardMdRow[6],
-      `18${NBSP}990${NBSP}000${NBSP}₫`,
-      'LeaderboardExplorer Czech Markdown export must format VND with non-breaking spaces'
+      enLeaderboardMdRow[6],
+      '18,990,000 ₫',
+      'LeaderboardExplorer English Markdown export must format VND with commas'
     );
-    const unpricedCsLeaderboardMdRow = buildLeaderboardMarkdownRow(
+    const unpricedEnLeaderboardMdRow = buildLeaderboardMarkdownRow(
       {
         product: soldOutCatalogRow,
         activeScore5: 4.4,
@@ -2382,33 +2382,30 @@ test('DOS/Rate#1694: ProductOffersExplorer filter a11y and localized Deal Radar 
       1,
       'N/A',
       EMPTY_RADAR_SIGNAL,
-      'cs'
+      'en'
     );
-    assert.equal(unpricedCsLeaderboardMdRow[6], '-');
+    assert.equal(unpricedEnLeaderboardMdRow[6], '-');
 
     assert.equal(
       buildVersusMarkdownMinPriceRow(
-        'Nejnižší cena',
+        'Lowest price',
         18_990_000,
         0,
         'Samsung Galaxy S24',
-        'cs'
+        'en'
       ),
-      `| **Nejnižší cena** | 18${NBSP}990${NBSP}000${NBSP}₫ | - | Samsung Galaxy S24 |`
+      '| **Lowest price** | 18,990,000 ₫ | - | Samsung Galaxy S24 |'
     );
-    assert.equal(
-      formatVersusPriceVnd(21_990_000, 'cs'),
-      `21${NBSP}990${NBSP}000${NBSP}₫`
-    );
-    assert.equal(formatVersusPriceVnd(0, 'cs'), '-');
+    assert.equal(formatVersusPriceVnd(21_990_000, 'en'), '21,990,000 ₫');
+    assert.equal(formatVersusPriceVnd(0, 'en'), '-');
 
     assert.equal(
       buildCompareMarkdownMinPriceRow(
-        'Nejnižší cena',
+        'Lowest price',
         [pricedCatalogRow, soldOutCatalogRow],
-        'cs'
+        'en'
       ),
-      `| **Nejnižší cena** | 18${NBSP}990${NBSP}000${NBSP}₫ | - |`
+      '| **Lowest price** | 18,990,000 ₫ | - |'
     );
 
     // Strict price sanitizers reject booleans, radix prefixes, and embedded \p{Cc} control chars.
@@ -4597,18 +4594,18 @@ test('31-category v7/v8 criteria scoring, legacy fallback, LeaderboardExplorer, 
     'Leaderboard Markdown exports expert score as 5-star scale in en'
   );
   assert.equal(bankMdRowEn[6], '5.45%/yr');
-  const bankMdRowCs = buildLeaderboardMarkdownRow(
+  const bankMdRowVi = buildLeaderboardMarkdownRow(
     bankScoredA as unknown as Parameters<typeof buildLeaderboardMarkdownRow>[0],
     1,
     1,
     'N/A',
     EMPTY_RADAR_SIGNAL,
-    'cs'
+    'vi'
   );
   assert.equal(
-    bankMdRowCs[5],
+    bankMdRowVi[5],
     '★ 4,4',
-    'Leaderboard Markdown exports expert score as 5-star scale in cs'
+    'Leaderboard Markdown exports expert score as 5-star scale in vi'
   );
 
   const bankMode = resolveLeaderboardExportCurrencyMode(

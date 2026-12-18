@@ -208,12 +208,6 @@ assert.deepEqual(chainLabels('en'), [
   'Sectors',
   'Provinces',
 ]);
-assert.deepEqual(chainLabels('cs'), [
-  'Počet poboček',
-  'Hlavní odvětví',
-  'Odvětví',
-  'Kraje a města',
-]);
 for (const label of chainLabels('vi')) {
   assert.doesNotMatch(label, /Branch|sector|Provinces|slug/i);
 }

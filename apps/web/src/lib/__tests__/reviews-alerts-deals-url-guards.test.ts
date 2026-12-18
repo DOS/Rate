@@ -333,10 +333,10 @@ function testReviewDisplayGuards(): void {
         explanationVi: 'A=1 · B=1 -> 1.50x',
         explanationKind: 'formula',
       },
-      'cs'
+      'en'
     );
     assert.ok('text' in copy);
-    assert.equal(copy.text, 'A=1 · B=1 -> 1,50x');
+    assert.equal(copy.text, 'A=1 · B=1 -> 1.50x');
   });
 }
 

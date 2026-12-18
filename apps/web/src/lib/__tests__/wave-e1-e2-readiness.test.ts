@@ -211,7 +211,6 @@ assert.equal(sanitizeCurrencyPriceValue(5.45, 'PCT'), 5.45);
 assert.equal(sanitizeCurrencyPriceValue(5.45, 'VND'), 5);
 assert.equal(formatListingPrice(5.4, 'PCT', 'en'), '5.4%/yr');
 assert.equal(formatListingPrice(5.4, 'PCT', 'vi'), '5,4%/năm');
-assert.equal(formatListingPrice(5.4, 'PCT', 'cs'), `5,4${NBSP}%/rok`);
 assert.equal(
   formatListingPrice(5.4, 'PCT', 'en', { includeUnitSuffix: false }),
   '5.4%'
@@ -227,12 +226,6 @@ assert.equal(
     categorySlug: 'internet-telecom',
   }),
   '195,000 ₫/mo'
-);
-assert.equal(
-  formatListingPrice(195_000, 'VND', 'cs', {
-    categorySlug: 'internet-telecom',
-  }),
-  `195${NBSP}000${NBSP}₫/měs.`
 );
 assert.equal(
   resolveListingUnitSuffix('VND', 'internet-telecom', 'vi'),
@@ -965,7 +958,7 @@ assert.equal(subOnePctBounds.minY, 0.05);
 assert.equal(subOnePctBounds.maxY, 0.25);
 assert.equal(formatCompactPriceHistoryVnd(4.7, 'en', 'PCT'), '4.7%');
 assert.equal(formatCompactPriceHistoryVnd(0, 'en', 'PCT'), '0%');
-assert.equal(formatCompactPriceHistoryVnd(0, 'cs', 'PCT'), `0${NBSP}%`);
+assert.equal(formatCompactPriceHistoryVnd(0, 'vi', 'PCT'), '0%');
 
 const pctHistoryMd = buildPriceHistoryMarkdown({
   productName: 'Vietcombank Online 12M',

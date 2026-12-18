@@ -1171,12 +1171,12 @@ function main() {
     }
   }
 
-  // 4. Localized portfolio Markdown export across vi, en, and cs (#1693)
+  // 4. Localized portfolio Markdown export across vi and en (#1693)
   {
     assert.equal(
-      sanitizeWatchlistMarkdownCell('  1\u00a0250 zdrojů | CZ\u0000  ', 'cs'),
-      `1${NBSP}250 zdrojů - CZ`,
-      'Czech Markdown cell sanitizer preserves NBSP inside pluralized counts'
+      sanitizeWatchlistMarkdownCell('  1\u00a0250 sources | EN\u0000  ', 'en'),
+      '1 250 sources - EN',
+      'English Markdown cell sanitizer normalizes NBSP to regular spaces'
     );
     assert.equal(
       sanitizeWatchlistMarkdownCell('  Shop\r\nOfficial | VN\u0000  '),

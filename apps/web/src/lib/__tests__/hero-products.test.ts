@@ -430,13 +430,10 @@ async function testHeroSearchInspector() {
   ]) {
     assert.equal(sanitizeHeroInspectorPriceVnd(invalid), 0);
     assert.equal(formatHeroInspectorPriceVnd(invalid, 'vi'), '-');
-    assert.equal(formatHeroInspectorPriceVnd(invalid, 'cs'), '-');
+    assert.equal(formatHeroInspectorPriceVnd(invalid, 'en'), '-');
   }
   assert.equal(formatHeroInspectorPriceVnd(19_990_000, 'vi'), '19.990.000 ₫');
-  assert.equal(
-    formatHeroInspectorPriceVnd(19_990_000, 'cs'),
-    '19\u00a0990\u00a0000\u00a0₫'
-  );
+  assert.equal(formatHeroInspectorPriceVnd(19_990_000, 'en'), '19,990,000 ₫');
 
   // CompareQuickToggle preserves non-smartphone categorySlug & categoryPath.
   const earbudsItem = buildHeroCompareItem({

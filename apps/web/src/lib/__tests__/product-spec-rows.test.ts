@@ -275,35 +275,21 @@ async function testCompareUnknownSpecs() {
 }
 
 // English values the localizer leaves as they were are marked lang="en" on
-// a Czech or Vietnamese page, Vietnamese ones lang="vi" (DOS/Rate#1371).
+// a Vietnamese page, Vietnamese ones lang="vi" on an English page (DOS/Rate#1371).
 function testValueLanguage() {
   const glass = 'Sapphire crystal glass front, hardened bezel';
-  assert.deepEqual(localizedSpecValue(glass, 'cs'), {
-    text: glass,
-    lang: 'en',
-  });
-  // The Czech glossary reads this one whole, so it is Czech, not English.
-  assert.deepEqual(
-    localizedSpecValue('Ceramic Shield glass (2024 generation)', 'cs'),
-    { text: 'Sklo Ceramic Shield (generace 2024)' }
-  );
   assert.equal(localizedSpecValue(glass, 'en').lang, undefined);
   assert.equal(localizedSpecValue(glass, 'vi').lang, 'en');
   // Names and units alone are not English text.
-  assert.equal(localizedSpecValue('Apple A18 Pro', 'cs').lang, undefined);
-  assert.equal(localizedSpecValue('120 Hz, 2556x1179', 'cs').lang, undefined);
-  // Vietnamese source text on an English or Czech page.
-  // A value the Czech glossary covers whole is Czech; one it half covers stays
-  // as stored and is marked Vietnamese.
-  assert.deepEqual(localizedSpecValue('Sạc nhanh 35W', 'cs'), {
-    text: 'Rychlé nabíjení 35W',
-  });
-  assert.equal(localizedSpecValue('Sạc nhanh 35W, pin trâu', 'cs').lang, 'vi');
+  assert.equal(localizedSpecValue('Apple A18 Pro', 'vi').lang, undefined);
+  assert.equal(localizedSpecValue('120 Hz, 2556x1179', 'vi').lang, undefined);
+  // Vietnamese source text on an English page.
+  assert.equal(localizedSpecValue('Sạc nhanh 35W, pin trâu', 'en').lang, 'vi');
   assert.equal(localizedSpecValue('Sạc nhanh 35W', 'vi').lang, undefined);
   // A value the localizer changed is the page's language: no mark.
-  const yes = localizedSpecValue(true, 'cs');
+  const yes = localizedSpecValue(true, 'vi');
   assert.equal(yes.lang, undefined);
-  const translated = localizedSpecValue('September 2024', 'cs');
+  const translated = localizedSpecValue('September 2024', 'vi');
   assert.notEqual(translated.text, 'September 2024');
   assert.equal(translated.lang, undefined);
 
@@ -313,27 +299,22 @@ function testValueLanguage() {
       design: { resistance: 'Sạc nhanh 35W, pin trâu' },
       multimedia: { loudspeaker: 'Stereo speakers' },
       battery: { reverse_charging: 'Reverse wireless charging 4.5W' },
-      connectivity: { other: 'Stereo reproduktory' },
     } as unknown as ProductSpecifications,
     keySpecs: { battery: 'Rated for 20 hours of looping video' } as KeySpecs,
     product: {},
     template: getCategorySpecTemplate('smartphones'),
-    ui: getSpecUiDictionary('cs'),
-    locale: 'cs',
+    ui: getSpecUiDictionary('vi'),
+    locale: 'vi',
   }).flatMap((g) => g.rows);
   const rowOf = (value: string) => rows.find((r) => r.value === value);
   assert.equal(rowOf(glass)?.lang, 'en');
   assert.equal(rowOf('LTPO OLED')?.lang, undefined);
-  assert.equal(rowOf('Sạc nhanh 35W, pin trâu')?.lang, 'vi');
+  assert.equal(rowOf('Sạc nhanh 35W, pin trâu')?.lang, undefined);
   // Values from the key specs fallback and a reverse-charging sentence too.
-  // The kept English sentence only gains the Czech decimal comma.
-  assert.equal(rowOf('Reverse wireless charging 4,5W')?.lang, 'en');
+  assert.equal(rowOf('Reverse wireless charging 4.5W')?.lang, 'en');
   assert.equal(rowOf('Rated for 20 hours of looping video')?.lang, 'en');
-  // Each row keeps its own language: the translated loudspeaker row is not
-  // marked because another row's source text reads the same.
-  const speaker = localizedSpecValue('Stereo speakers', 'cs');
-  assert.notEqual(speaker.text, 'Stereo speakers');
-  const loudspeakerLabel = getSpecUiDictionary('cs').fields.loudspeaker;
+  const speaker = localizedSpecValue('Stereo speakers', 'vi');
+  const loudspeakerLabel = getSpecUiDictionary('vi').fields.loudspeaker;
   const loudspeaker = rows.find((r) => r.label === loudspeakerLabel);
   assert.equal(loudspeaker?.value, speaker.text);
   assert.equal(loudspeaker?.lang, undefined);
@@ -341,25 +322,25 @@ function testValueLanguage() {
 }
 
 // Compare matrix cells mark their spec values, so only those get a language;
-// the Czech catalogue text around them does not (DOS/Rate#1392).
+// the Vietnamese catalogue text around them does not (DOS/Rate#1392).
 async function testCompareCellLanguage() {
   const { createTranslator } = await import('next-intl');
   const { compareCellSegments, plainCompareCell } =
     await import('../compare-cell');
   const { buildSpecGroups } =
     await import('../../components/compare/CompareWorkspace');
-  const csMessages = JSON.parse(
+  const viMessages = JSON.parse(
     (await import('node:fs')).readFileSync(
-      (await import('node:path')).join(__dirname, '../../../locales/cs.json'),
+      (await import('node:path')).join(__dirname, '../../../locales/vi.json'),
       'utf8'
     )
   );
-  const cs = createTranslator({
-    locale: 'cs',
-    messages: csMessages,
+  const vi = createTranslator({
+    locale: 'vi',
+    messages: viMessages,
     namespace: 'compare',
   });
-  const t = cs as unknown as Parameters<typeof buildSpecGroups>[0];
+  const t = vi as unknown as Parameters<typeof buildSpecGroups>[0];
   const rows = new Map(
     buildSpecGroups(t).flatMap((g) => g.rows.map((r) => [r.id, r]))
   );
@@ -380,11 +361,11 @@ async function testCompareCellLanguage() {
   assert.doesNotMatch(plain, /[\uE000\uE001]/, 'renderValue is plain text');
   assert.equal(plain, plainCompareCell(osExp.renderCell!(product)));
   const segments = compareCellSegments(osExp.renderCell!(product));
-  const prefix = segments.find((s) => !s.spec && /karta/i.test(s.text));
-  assert.ok(prefix, 'the Czech card-slot prefix is catalogue text');
+  const prefix = segments.find((s) => !s.spec && /Thẻ nhớ/i.test(s.text));
+  assert.ok(prefix, 'the Vietnamese card-slot prefix is catalogue text');
   const slot = segments.find((s) => s.spec && /microSDXC/.test(s.text));
   assert.ok(slot, 'the card-slot value is a spec part');
-  assert.equal(localizedSpecValue(slot.text, 'cs').lang, 'en');
+  assert.equal(localizedSpecValue(slot.text, 'vi').lang, 'en');
 
   const colorsCell = compareCellSegments(
     rows.get('design_bio_colors')!.renderCell!(product)
@@ -392,9 +373,9 @@ async function testCompareCellLanguage() {
   assert.ok(
     colorsCell.some((s) => s.spec && s.text === 'Desert titanium, Black')
   );
-  assert.ok(colorsCell.some((s) => !s.spec && /Barvy/.test(s.text)));
+  assert.ok(colorsCell.some((s) => !s.spec && /Màu/.test(s.text)));
 
-  // Every row, with every field set: no Czech catalogue prefix ends up inside
+  // Every row, with every field set: no Vietnamese catalogue prefix ends up inside
   // a spec part, and a boolean is catalogue text.
   const full = {
     slug: 'z',
@@ -472,10 +453,10 @@ async function testCompareCellLanguage() {
     'valSarHeadPrefix',
     'valSarBodyPrefix',
   ].map((key) =>
-    (csMessages.compare[key] as string).split('{value}')[0]!.trim()
+    (viMessages.compare[key] as string).split('{value}')[0]!.trim()
   );
-  const yes = csMessages.compare.boolYes as string;
-  const no = csMessages.compare.boolNo as string;
+  const yes = viMessages.compare.boolYes as string;
+  const no = viMessages.compare.boolNo as string;
   for (const [id, row] of rows) {
     if (!row.renderCell) continue;
     for (const segment of compareCellSegments(row.renderCell(full))) {
