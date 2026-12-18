@@ -1457,14 +1457,17 @@ describe('DOS/Rate#4328 deterministic custom-field parsers (CADR, AC, washer, ac
       ['1/1.28" CMOS', '1_1_28_inch'],
       ['1/1.28-inch', '1_1_28_inch'],
       ['1/1.7" CMOS', '1_1_7_inch'],
+      ['1/1,7" CMOS', '1_1_7_inch'],
       ['CMOS 1/1.7 inch', '1_1_7_inch'],
       ['1/1.9" CMOS', '1_1_9_inch'],
       ['1/1.9 inch', '1_1_9_inch'],
       ['1/2.3" CMOS', '1_2_3_inch'],
       ['CMOS 1/2.3 inch', '1_2_3_inch'],
+      ['CMOS 1/2,3 inch', '1_2_3_inch'],
       ['Dual 1/2" CMOS', '1_2_inch'],
       ['1/2.0" CMOS', '1_2_inch'],
       ['1/2 inch CMOS', '1_2_inch'],
+      ['CMOS 1/2, BSI', '1_2_inch'],
       // Existing formats remain intact without shadowing.
       ['1/1.1" CMOS', '1_1_1_inch'],
       ['1/1.3" CMOS', '1_1_3_inch'],
@@ -1480,7 +1483,16 @@ describe('DOS/Rate#4328 deterministic custom-field parsers (CADR, AC, washer, ac
     }
 
     // Unsupported or conflicting sensor values remain fail-closed.
-    for (const bad of ['CMOS 1/3.2 inch', '1/2000s', '1/2.05"', '1/1.3" & 1/2"']) {
+    for (const bad of [
+      'CMOS 1/3.2 inch',
+      '1/2000s',
+      '1/2.05"',
+      '1/2,5 inch',
+      '1/2,8" CMOS',
+      '1/2,05"',
+      '1/2/3',
+      '1/1.3" & 1/2"',
+    ]) {
       assert.deepEqual(
         extractMarketplaceAttributeCustomFields('cameras', [{ name: 'Cảm biến', value: bad }]),
         {},
