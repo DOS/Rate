@@ -1,26 +1,38 @@
 import assert from 'node:assert/strict';
-import { describe, it } from 'node:test';
+import { afterEach, beforeEach, describe, it } from 'node:test';
 import {
+  ORIGIN_SCHEMA_MISSING_CACHE_TTL_MS,
   computeGtinCheckDigit,
   getCategoryRegulatoryChecklist,
   getProductOriginProfile,
   isOriginSchemaMissingError,
   lookupMasterProductByGtin,
   normalizeGtinQuery,
+  resetOriginSchemaCacheForTests,
   sanitizeExternalHttpUrl,
 } from '../product-origin-profile';
-import type { RateSchemaClient } from '../rate-api';
+import { resetRateClientForTests, type RateSchemaClient } from '../rate-api';
 
 interface MockResponse {
   data: unknown;
   error: unknown;
 }
 
+interface MockRateClientOptions {
+  readonly onFrom?: (table: string) => void;
+  readonly onIn?: (table: string, column: string, values: unknown[]) => void;
+}
+
 function createMockRateClient(
-  responsesByTable: Record<string, MockResponse | (() => MockResponse)>
+  responsesByTable: Record<
+    string,
+    MockResponse | (() => MockResponse | Promise<MockResponse>)
+  >,
+  hooks?: MockRateClientOptions
 ): RateSchemaClient {
   const makeBuilder = (table: string) => {
-    const resolve = (): MockResponse => {
+    hooks?.onFrom?.(table);
+    const resolve = (): MockResponse | Promise<MockResponse> => {
       const entry = responsesByTable[table];
       if (!entry) return { data: [], error: null };
       return typeof entry === 'function' ? entry() : entry;
@@ -28,13 +40,19 @@ function createMockRateClient(
     const builder: Record<string, unknown> = {
       select: () => builder,
       eq: () => builder,
-      in: () => builder,
+      in: (column: string, values: unknown[]) => {
+        hooks?.onIn?.(table, column, values);
+        return builder;
+      },
       or: () => builder,
       limit: () => builder,
       then: (
         onFulfilled: (val: MockResponse) => unknown,
         onRejected?: (err: unknown) => unknown
-      ) => Promise.resolve(resolve()).then(onFulfilled, onRejected),
+      ) =>
+        Promise.resolve()
+          .then(() => resolve())
+          .then(onFulfilled, onRejected),
     };
     return builder;
   };
@@ -44,7 +62,30 @@ function createMockRateClient(
   } as unknown as RateSchemaClient;
 }
 
+async function captureConsoleErrors<T>(
+  fn: () => Promise<T>
+): Promise<{ result: T; lines: string[] }> {
+  const lines: string[] = [];
+  const origError = console.error;
+  console.error = (...args: unknown[]) => {
+    lines.push(args.map((arg) => String(arg)).join(' '));
+  };
+  try {
+    const result = await fn();
+    return { result, lines };
+  } finally {
+    console.error = origError;
+  }
+}
+
 describe('product-origin-profile (DOS/Rate#4334)', () => {
+  beforeEach(() => {
+    resetOriginSchemaCacheForTests();
+  });
+
+  afterEach(() => {
+    resetOriginSchemaCacheForTests();
+  });
   it('computes GS1 Mod-10 check digits for EAN-8, UPC-A, EAN-13, and GTIN-14', () => {
     assert.equal(computeGtinCheckDigit('9638507'), 4);
     assert.equal(computeGtinCheckDigit('03600029145'), 2);
@@ -91,7 +132,38 @@ describe('product-origin-profile (DOS/Rate#4334)', () => {
 
     const ean8 = normalizeGtinQuery('96385074');
     assert.equal(ean8.ok, true);
-    if (ean8.ok) assert.equal(ean8.kind, 'ean8');
+    if (ean8.ok) {
+      assert.equal(ean8.kind, 'ean8');
+      assert.deepEqual(ean8.candidateNormalizedValues, [
+        '96385074',
+        '00000096385074',
+      ]);
+    }
+
+    const gtin14Ean8Padded = normalizeGtinQuery('00000096385074');
+    assert.equal(gtin14Ean8Padded.ok, true);
+    if (gtin14Ean8Padded.ok) {
+      assert.equal(gtin14Ean8Padded.kind, 'gtin14');
+      assert.equal(
+        gtin14Ean8Padded.candidateNormalizedValues.includes('00000096385074'),
+        true
+      );
+      assert.equal(
+        gtin14Ean8Padded.candidateNormalizedValues.includes('96385074'),
+        true
+      );
+    }
+
+    // GTIN-14 not starting with 000000 must NOT expand to an 8-digit EAN-8 form
+    const gtin14NonEan8 = normalizeGtinQuery('00000196385073');
+    assert.equal(gtin14NonEan8.ok, true);
+    if (gtin14NonEan8.ok) {
+      assert.equal(gtin14NonEan8.kind, 'gtin14');
+      assert.equal(
+        gtin14NonEan8.candidateNormalizedValues.includes('96385073'),
+        false
+      );
+    }
 
     const gtin14 = normalizeGtinQuery('10012345678902');
     assert.equal(gtin14.ok, true);
@@ -420,5 +492,441 @@ describe('product-origin-profile (DOS/Rate#4334)', () => {
       'general'
     );
     assert.equal(getCategoryRegulatoryChecklist(null).profileKey, 'general');
+  });
+
+  it('matches EAN-8 queries against GTIN-14 padded rows and vice versa (DOS/Rate#4343)', async () => {
+    const queriedValues: unknown[][] = [];
+    const client = createMockRateClient(
+      {
+        product_identifiers: {
+          data: [
+            {
+              id: '10000000-0000-4000-8000-000000000088',
+              master_product_id: '22222222-2222-4222-8222-222222222288',
+              item_id: null,
+              identifier_type: 'gtin14',
+              identifier_value: '00000096385074',
+              normalized_value: '00000096385074',
+              market_code: null,
+              gs1_prefix_country: null,
+              country_of_origin: 'VN',
+              authorized_distributor: null,
+              provenance: 'brand_official',
+              source_url: null,
+              verified_at: null,
+            },
+          ],
+          error: null,
+        },
+        master_products: {
+          data: [
+            {
+              id: '22222222-2222-4222-8222-222222222288',
+              slug: 'compact-snack-pack',
+              name: 'Compact Snack Pack',
+              brand: 'RateBrand',
+              model: null,
+              category_id: null,
+              status: 'published',
+              rating_score: 4.5,
+              user_rating_weighted: 4.5,
+              average_rating: 4.5,
+              expert_rating: null,
+              total_reviews: 5,
+              authentic_review_count: 5,
+              min_price: 25000,
+              metadata: { category_slug: 'supplements' },
+              specifications: null,
+            },
+          ],
+          error: null,
+        },
+        product_certifications: { data: [], error: null },
+      },
+      {
+        onIn: (table, column, values) => {
+          if (
+            table === 'product_identifiers' &&
+            column === 'normalized_value'
+          ) {
+            queriedValues.push(values);
+          }
+        },
+      }
+    );
+
+    const fromEan8 = await lookupMasterProductByGtin('96385074', { client });
+    assert.ok(fromEan8 && fromEan8.matched);
+    assert.equal(fromEan8.gtinKind, 'ean8');
+    assert.equal(fromEan8.match.slug, 'compact-snack-pack');
+    assert.deepEqual(queriedValues[0], ['96385074', '00000096385074']);
+
+    const fromGtin14 = await lookupMasterProductByGtin('00000096385074', {
+      client,
+    });
+    assert.ok(fromGtin14 && fromGtin14.matched);
+    assert.equal(fromGtin14.gtinKind, 'gtin14');
+    assert.equal(queriedValues[1]?.includes('96385074'), true);
+    assert.equal(queriedValues[1]?.includes('00000096385074'), true);
+  });
+
+  it('logs unexpected DB errors via createLogger and degrades with schemaReady: false without tripping missing-schema TTL', async () => {
+    let fromCalls = 0;
+    const rlsClient = createMockRateClient(
+      {
+        product_identifiers: {
+          data: null,
+          error: {
+            code: '42501',
+            message: 'permission denied for table product_identifiers',
+          },
+        },
+        product_certifications: { data: [], error: null },
+      },
+      {
+        onFrom: () => {
+          fromCalls += 1;
+        },
+      }
+    );
+
+    const { result: rlsProfile, lines: rlsLines } = await captureConsoleErrors(
+      () =>
+        getProductOriginProfile({
+          masterProductId: '22222222-2222-4222-8222-222222222221',
+          client: rlsClient,
+        })
+    );
+
+    assert.deepEqual(rlsProfile, {
+      identifiers: [],
+      certifications: [],
+      schemaReady: false,
+    });
+    assert.equal(fromCalls, 2);
+    assert.equal(rlsLines.length, 1);
+    const parsedRls = JSON.parse(rlsLines[0]!) as {
+      level: string;
+      scope: string;
+      msg: string;
+      identifiersError?: { code?: string };
+    };
+    assert.equal(parsedRls.level, 'error');
+    assert.equal(parsedRls.scope, 'lib.product-origin-profile');
+    assert.equal(parsedRls.msg, 'getProductOriginProfile query failed');
+    assert.equal(parsedRls.identifiersError?.code, '42501');
+
+    // Non-missing DB error must NOT activate the 60s missing-schema TTL cache
+    let healthyCalls = 0;
+    const healthyClient = createMockRateClient(
+      {
+        product_identifiers: { data: [], error: null },
+        product_certifications: { data: [], error: null },
+      },
+      {
+        onFrom: () => {
+          healthyCalls += 1;
+        },
+      }
+    );
+    const recovered = await getProductOriginProfile({
+      masterProductId: '22222222-2222-4222-8222-222222222221',
+      client: healthyClient,
+    });
+    assert.equal(healthyCalls, 2);
+    assert.equal(recovered.schemaReady, true);
+
+    // Thrown unexpected error also logs and degrades to schemaReady: false
+    const throwingClient = createMockRateClient({
+      product_identifiers: () => {
+        throw new Error('ECONNRESET upstream');
+      },
+      product_certifications: { data: [], error: null },
+    });
+    const { result: thrownProfile, lines: thrownLines } =
+      await captureConsoleErrors(() =>
+        getProductOriginProfile({
+          masterProductId: '22222222-2222-4222-8222-222222222221',
+          client: throwingClient,
+        })
+      );
+    assert.deepEqual(thrownProfile, {
+      identifiers: [],
+      certifications: [],
+      schemaReady: false,
+    });
+    assert.equal(thrownLines.length, 1);
+    const parsedThrown = JSON.parse(thrownLines[0]!) as {
+      level: string;
+      scope: string;
+      msg: string;
+      error?: { message?: string };
+    };
+    assert.equal(parsedThrown.level, 'error');
+    assert.equal(parsedThrown.scope, 'lib.product-origin-profile');
+    assert.equal(parsedThrown.msg, 'getProductOriginProfile unexpected error');
+    assert.equal(parsedThrown.error?.message, 'ECONNRESET upstream');
+  });
+
+  it('logs unexpected DB errors in lookupMasterProductByGtin for both primary and certification queries', async () => {
+    const failingIdClient = createMockRateClient({
+      product_identifiers: {
+        data: null,
+        error: { code: '57014', message: 'statement timeout' },
+      },
+    });
+    const { lines: primaryLines } = await captureConsoleErrors(async () => {
+      await assert.rejects(
+        () =>
+          lookupMasterProductByGtin('8934563138165', {
+            client: failingIdClient,
+          }),
+        (err: unknown) =>
+          typeof err === 'object' &&
+          err !== null &&
+          (err as { code?: string }).code === '57014'
+      );
+    });
+    assert.equal(primaryLines.length, 1);
+    const parsedPrimary = JSON.parse(primaryLines[0]!) as {
+      level: string;
+      scope: string;
+      msg: string;
+      error?: { code?: string };
+    };
+    assert.equal(parsedPrimary.level, 'error');
+    assert.equal(parsedPrimary.scope, 'lib.product-origin-profile');
+    assert.equal(parsedPrimary.msg, 'lookupMasterProductByGtin query failed');
+    assert.equal(parsedPrimary.error?.code, '57014');
+
+    const failingCertClient = createMockRateClient({
+      product_identifiers: {
+        data: [
+          {
+            id: '10000000-0000-4000-8000-000000000077',
+            master_product_id: '22222222-2222-4222-8222-222222222277',
+            item_id: null,
+            identifier_type: 'ean13',
+            identifier_value: '8934563138165',
+            normalized_value: '8934563138165',
+            market_code: null,
+            gs1_prefix_country: 'VN',
+            country_of_origin: 'VN',
+            authorized_distributor: null,
+            provenance: 'brand_official',
+            source_url: null,
+            verified_at: null,
+          },
+        ],
+        error: null,
+      },
+      master_products: {
+        data: [
+          {
+            id: '22222222-2222-4222-8222-222222222277',
+            slug: 'sample-product',
+            name: 'Sample Product',
+            brand: 'RateBrand',
+            model: null,
+            category_id: null,
+            status: 'published',
+            rating_score: 4.4,
+            user_rating_weighted: 4.4,
+            average_rating: 4.4,
+            expert_rating: null,
+            total_reviews: 10,
+            authentic_review_count: 10,
+            min_price: 100000,
+            metadata: { category_slug: 'smartphones' },
+            specifications: null,
+          },
+        ],
+        error: null,
+      },
+      product_certifications: {
+        data: null,
+        error: { code: '42501', message: 'permission denied' },
+      },
+    });
+    const { result: certWarnRes, lines: certWarnLines } =
+      await captureConsoleErrors(() =>
+        lookupMasterProductByGtin('8934563138165', {
+          client: failingCertClient,
+        })
+      );
+    assert.ok(certWarnRes && certWarnRes.matched);
+    assert.deepEqual(certWarnRes.match.certifications, []);
+    assert.equal(certWarnLines.length, 1);
+    const parsedWarn = JSON.parse(certWarnLines[0]!) as {
+      level: string;
+      scope: string;
+      msg: string;
+      error?: { code?: string };
+    };
+    assert.equal(parsedWarn.level, 'warn');
+    assert.equal(parsedWarn.scope, 'lib.product-origin-profile');
+    assert.equal(
+      parsedWarn.msg,
+      'lookupMasterProductByGtin certifications query failed'
+    );
+    assert.equal(parsedWarn.error?.code, '42501');
+  });
+
+  it('caches PGRST205 missing-schema state for 60s TTL, resumes after expiry, and supports resetOriginSchemaCacheForTests', async () => {
+    let fakeNow = 1_700_000_000_000;
+    const origDateNow = Date.now;
+    Date.now = () => fakeNow;
+
+    try {
+      let queryCount = 0;
+      let schemaDeployed = false;
+
+      const dynamicClient = createMockRateClient(
+        {
+          product_identifiers: () =>
+            schemaDeployed
+              ? {
+                  data: [
+                    {
+                      id: '10000000-0000-4000-8000-000000000055',
+                      master_product_id: '22222222-2222-4222-8222-222222222221',
+                      item_id: null,
+                      identifier_type: 'ean8',
+                      identifier_value: '96385074',
+                      normalized_value: '96385074',
+                      market_code: null,
+                      gs1_prefix_country: null,
+                      country_of_origin: 'VN',
+                      authorized_distributor: null,
+                      provenance: 'brand_official',
+                      source_url: null,
+                      verified_at: null,
+                    },
+                  ],
+                  error: null,
+                }
+              : {
+                  data: null,
+                  error: {
+                    code: 'PGRST205',
+                    message: 'Could not find the table in the schema cache',
+                  },
+                },
+          product_certifications: () =>
+            schemaDeployed
+              ? { data: [], error: null }
+              : {
+                  data: null,
+                  error: {
+                    code: 'PGRST205',
+                    message: 'Could not find the table in the schema cache',
+                  },
+                },
+        },
+        {
+          onFrom: () => {
+            queryCount += 1;
+          },
+        }
+      );
+
+      // 1st call hits PostgREST (2 queries) and caches missing-schema state without error logs
+      const { result: first, lines: firstLines } = await captureConsoleErrors(
+        () =>
+          getProductOriginProfile({
+            masterProductId: '22222222-2222-4222-8222-222222222221',
+            client: dynamicClient,
+          })
+      );
+      assert.equal(first.schemaReady, false);
+      assert.equal(queryCount, 2);
+      assert.equal(firstLines.length, 0);
+
+      // Even if migration deploys mid-TTL, repeated calls within TTL skip DB queries
+      schemaDeployed = true;
+      fakeNow += ORIGIN_SCHEMA_MISSING_CACHE_TTL_MS - 1;
+      const second = await getProductOriginProfile({
+        masterProductId: '33333333-3333-4333-8333-333333333333',
+        client: dynamicClient,
+      });
+      assert.equal(second.schemaReady, false);
+      assert.equal(queryCount, 2);
+
+      // Once TTL expires, querying resumes and picks up deployed schema
+      fakeNow += 1;
+      const third = await getProductOriginProfile({
+        masterProductId: '22222222-2222-4222-8222-222222222221',
+        client: dynamicClient,
+      });
+      assert.equal(third.schemaReady, true);
+      assert.equal(third.identifiers.length, 1);
+      assert.equal(queryCount, 4);
+
+      // Verify resetOriginSchemaCacheForTests clears an active TTL immediately
+      schemaDeployed = false;
+      const fourth = await getProductOriginProfile({
+        masterProductId: '22222222-2222-4222-8222-222222222221',
+        client: dynamicClient,
+      });
+      assert.equal(fourth.schemaReady, false);
+      assert.equal(queryCount, 6);
+
+      schemaDeployed = true;
+      resetOriginSchemaCacheForTests();
+      const fifth = await getProductOriginProfile({
+        masterProductId: '22222222-2222-4222-8222-222222222221',
+        client: dynamicClient,
+      });
+      assert.equal(fifth.schemaReady, true);
+      assert.equal(queryCount, 8);
+    } finally {
+      Date.now = origDateNow;
+    }
+  });
+
+  it('supports default-client React.cache path and caches PGRST205 across default-client calls', async () => {
+    const prevFetch = globalThis.fetch;
+    const prevUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
+    const prevKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+    process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://stub.supabase.co';
+    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY = 'stub-anon-key';
+    resetRateClientForTests();
+
+    let fetchCalls = 0;
+    globalThis.fetch = (async () => {
+      fetchCalls += 1;
+      return new Response(
+        JSON.stringify({
+          code: 'PGRST205',
+          message: 'Could not find the table in the schema cache',
+        }),
+        {
+          status: 404,
+          headers: { 'Content-Type': 'application/json' },
+        }
+      );
+    }) as typeof fetch;
+
+    try {
+      const first = await getProductOriginProfile({
+        masterProductId: '22222222-2222-4222-8222-222222222221',
+      });
+      assert.equal(first.schemaReady, false);
+      assert.equal(fetchCalls, 2);
+
+      const second = await getProductOriginProfile({
+        masterProductId: '22222222-2222-4222-8222-222222222221',
+      });
+      assert.equal(second.schemaReady, false);
+      assert.equal(fetchCalls, 2);
+    } finally {
+      globalThis.fetch = prevFetch;
+      if (prevUrl === undefined) delete process.env.NEXT_PUBLIC_SUPABASE_URL;
+      else process.env.NEXT_PUBLIC_SUPABASE_URL = prevUrl;
+      if (prevKey === undefined)
+        delete process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+      else process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY = prevKey;
+      resetRateClientForTests();
+    }
   });
 });
