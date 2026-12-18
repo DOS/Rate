@@ -18,6 +18,8 @@
  * - Exposes ratings strictly on the 5-star scale (zero 10-point scores).
  */
 
+import { cache } from 'react';
+import { createLogger, serializeError } from './logger';
 import {
   getMasterProductCategorySlug,
   getMasterProductHref,
@@ -217,6 +219,39 @@ export const EMPTY_PRODUCT_ORIGIN_PROFILE: ProductOriginProfile = {
   schemaReady: false,
 };
 
+/**
+ * Duration (in ms) to remember missing-relation (`PGRST205` / `42P01`) errors
+ * for `getProductOriginProfile` so product detail SSR renders skip redundant
+ * failing PostgREST queries before the schema migration lands while still
+ * auto-recovering within 60 seconds after deployment.
+ */
+export const ORIGIN_SCHEMA_MISSING_CACHE_TTL_MS = 60_000;
+
+const log = createLogger('lib.product-origin-profile');
+
+let originSchemaMissingUntilMs = 0;
+
+function isOriginSchemaMissingCached(nowMs: number = Date.now()): boolean {
+  if (originSchemaMissingUntilMs <= 0) return false;
+  if (nowMs >= originSchemaMissingUntilMs) {
+    originSchemaMissingUntilMs = 0;
+    return false;
+  }
+  return true;
+}
+
+function markOriginSchemaMissing(nowMs: number = Date.now()): void {
+  originSchemaMissingUntilMs = nowMs + ORIGIN_SCHEMA_MISSING_CACHE_TTL_MS;
+}
+
+/**
+ * Resets the in-memory missing-schema TTL cache used by
+ * `getProductOriginProfile`. Intended for unit tests.
+ */
+export function resetOriginSchemaCacheForTests(): void {
+  originSchemaMissingUntilMs = 0;
+}
+
 const UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const PURE_DIGITS_RE = /^[0-9]+$/;
@@ -397,7 +432,10 @@ export function normalizeGtinQuery(rawInput: unknown): GtinValidationResult {
   }
 
   const candidates = new Set<string>([digits]);
-  if (kind === 'upc_a' || kind === 'ean13' || kind === 'gtin14') {
+  if (kind === 'ean8') {
+    // Expand canonical 14-digit zero-padded GTIN-14 representation for EAN-8.
+    candidates.add(digits.padStart(14, '0'));
+  } else if (kind === 'upc_a' || kind === 'ean13' || kind === 'gtin14') {
     // Expand canonical leading-zero GTIN equivalences across 12/13/14-digit forms.
     const gtin14 = digits.padStart(14, '0');
     candidates.add(gtin14);
@@ -406,6 +444,14 @@ export function normalizeGtinQuery(rawInput: unknown): GtinValidationResult {
     }
     if (gtin14.startsWith('00')) {
       candidates.add(gtin14.slice(2));
+    }
+    if (kind === 'gtin14' && digits.startsWith('000000')) {
+      const ean8Form = digits.slice(6);
+      const ean8ExpectedCheck = computeGtinCheckDigit(ean8Form.slice(0, -1));
+      const ean8ActualCheck = ean8Form.charCodeAt(ean8Form.length - 1) - 48;
+      if (ean8ExpectedCheck !== null && ean8ExpectedCheck === ean8ActualCheck) {
+        candidates.add(ean8Form);
+      }
     }
   }
 
@@ -550,32 +596,24 @@ function sortByProvenanceDesc<
   );
 }
 
-/**
- * Fetches SKU identifiers and Vietnam regulatory certifications for a product
- * by `masterProductId` and optional `itemId`.
- *
- * Pre-rollout safe: gracefully catches missing-relation errors (`PGRST205` /
- * `42P01` / schema-cache) and returns `{ identifiers: [], certifications: [],
- * schemaReady: false }`.
- */
-export async function getProductOriginProfile(params: {
-  readonly masterProductId?: string | null;
-  readonly itemId?: string | null;
-  readonly client?: RateSchemaClient;
-}): Promise<ProductOriginProfile> {
-  const masterId = isValidUuid(params.masterProductId)
-    ? params.masterProductId.trim()
-    : null;
-  const itemId = isValidUuid(params.itemId) ? params.itemId.trim() : null;
-
-  if (!masterId && !itemId) {
-    return { identifiers: [], certifications: [], schemaReady: true };
+async function fetchProductOriginProfile(
+  masterId: string | null,
+  itemId: string | null,
+  clientOverride?: RateSchemaClient
+): Promise<ProductOriginProfile> {
+  if (isOriginSchemaMissingCached()) {
+    return EMPTY_PRODUCT_ORIGIN_PROFILE;
   }
 
   let client: RateSchemaClient;
   try {
-    client = params.client ?? getRateClient();
-  } catch {
+    client = clientOverride ?? getRateClient();
+  } catch (error) {
+    log.warn('getProductOriginProfile rate client unavailable', {
+      masterProductId: masterId,
+      itemId,
+      error: serializeError(error),
+    });
     return EMPTY_PRODUCT_ORIGIN_PROFILE;
   }
 
@@ -603,16 +641,38 @@ export async function getProductOriginProfile(params: {
 
     const [idRes, certRes] = await Promise.all([idQuery, certQuery]);
 
-    if (
-      (idRes.error && isOriginSchemaMissingError(idRes.error)) ||
-      (certRes.error && isOriginSchemaMissingError(certRes.error))
-    ) {
+    const idMissing = Boolean(
+      idRes.error && isOriginSchemaMissingError(idRes.error)
+    );
+    const certMissing = Boolean(
+      certRes.error && isOriginSchemaMissingError(certRes.error)
+    );
+    const idUnexpectedError = idRes.error && !idMissing ? idRes.error : null;
+    const certUnexpectedError =
+      certRes.error && !certMissing ? certRes.error : null;
+
+    if (idUnexpectedError || certUnexpectedError) {
+      log.error('getProductOriginProfile query failed', {
+        masterProductId: masterId,
+        itemId,
+        ...(idUnexpectedError
+          ? { identifiersError: serializeError(idUnexpectedError) }
+          : {}),
+        ...(certUnexpectedError
+          ? { certificationsError: serializeError(certUnexpectedError) }
+          : {}),
+      });
+    }
+
+    if (idMissing || certMissing) {
+      markOriginSchemaMissing();
       return EMPTY_PRODUCT_ORIGIN_PROFILE;
     }
 
-    if (idRes.error || certRes.error) {
-      // Degrade gracefully on supplementary origin profile reads so product pages never fail.
-      return { identifiers: [], certifications: [], schemaReady: true };
+    if (idUnexpectedError || certUnexpectedError) {
+      // Degrade gracefully with schemaReady: false so DB outages or RLS
+      // regressions stay observable instead of looking like empty product data.
+      return EMPTY_PRODUCT_ORIGIN_PROFILE;
     }
 
     const identifiers = sortByProvenanceDesc(
@@ -639,10 +699,61 @@ export async function getProductOriginProfile(params: {
     };
   } catch (error) {
     if (isOriginSchemaMissingError(error)) {
+      markOriginSchemaMissing();
       return EMPTY_PRODUCT_ORIGIN_PROFILE;
     }
-    return { identifiers: [], certifications: [], schemaReady: true };
+    log.error('getProductOriginProfile unexpected error', {
+      masterProductId: masterId,
+      itemId,
+      error: serializeError(error),
+    });
+    return EMPTY_PRODUCT_ORIGIN_PROFILE;
   }
+}
+
+const getCachedProductOriginProfile = cache(
+  (
+    masterId: string | null,
+    itemId: string | null
+  ): Promise<ProductOriginProfile> =>
+    fetchProductOriginProfile(masterId, itemId)
+);
+
+/**
+ * Fetches SKU identifiers and Vietnam regulatory certifications for a product
+ * by `masterProductId` and optional `itemId`.
+ *
+ * Pre-rollout safe: gracefully catches missing-relation errors (`PGRST205` /
+ * `42P01` / schema-cache), remembers the missing-schema state for
+ * `ORIGIN_SCHEMA_MISSING_CACHE_TTL_MS` (60s) to avoid redundant failing
+ * PostgREST round-trips, and memoizes default-client calls per React server
+ * request via `React.cache`.
+ */
+export function getProductOriginProfile(params: {
+  readonly masterProductId?: string | null;
+  readonly itemId?: string | null;
+  readonly client?: RateSchemaClient;
+}): Promise<ProductOriginProfile> {
+  const masterId = isValidUuid(params.masterProductId)
+    ? params.masterProductId.trim().toLowerCase()
+    : null;
+  const itemId = isValidUuid(params.itemId)
+    ? params.itemId.trim().toLowerCase()
+    : null;
+
+  if (!masterId && !itemId) {
+    return Promise.resolve({
+      identifiers: [],
+      certifications: [],
+      schemaReady: true,
+    });
+  }
+
+  if (params.client) {
+    return fetchProductOriginProfile(masterId, itemId, params.client);
+  }
+
+  return getCachedProductOriginProfile(masterId, itemId);
 }
 
 /**
@@ -662,7 +773,11 @@ export async function lookupMasterProductByGtin(
   let client: RateSchemaClient;
   try {
     client = options?.client ?? getRateClient();
-  } catch {
+  } catch (error) {
+    log.warn('lookupMasterProductByGtin rate client unavailable', {
+      gtinKind: validated.kind,
+      error: serializeError(error),
+    });
     return {
       matched: false,
       schemaReady: false,
@@ -767,7 +882,14 @@ export async function lookupMasterProductByGtin(
     }
     const certRes = await certQuery;
 
-    if (!certRes.error && Array.isArray(certRes.data)) {
+    if (certRes.error) {
+      if (!isOriginSchemaMissingError(certRes.error)) {
+        log.warn('lookupMasterProductByGtin certifications query failed', {
+          masterProductId: masterRow.id,
+          error: serializeError(certRes.error),
+        });
+      }
+    } else if (Array.isArray(certRes.data)) {
       const todayVn = getTodayIsoDateVn();
       certifications = sortByProvenanceDesc(
         dedupeById(
@@ -827,6 +949,10 @@ export async function lookupMasterProductByGtin(
         match: null,
       };
     }
+    log.error('lookupMasterProductByGtin query failed', {
+      gtinKind: validated.kind,
+      error: serializeError(error),
+    });
     throw error;
   }
 }
