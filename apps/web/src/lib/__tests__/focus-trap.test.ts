@@ -23,7 +23,6 @@ import { buildShareAuditMarkdown } from '../../components/leaderboard/ProductSha
 import { pickClientMessages } from '../client-messages';
 import type { RadarSignal } from '../deal-radar';
 import { wrapFocusTarget } from '../focus-trap';
-import { NBSP } from '../locale-format';
 import type { MerchantOffer } from '../rate-domain';
 
 const items = ['close', 'home', 'leaderboard', 'watchlist'];

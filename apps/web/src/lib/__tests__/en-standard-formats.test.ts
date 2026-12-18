@@ -12,7 +12,6 @@ import assert from 'node:assert/strict';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 import {
-  NBSP,
   formatDate,
   formatListingPrice,
   formatNumber,

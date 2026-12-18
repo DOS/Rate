@@ -14,7 +14,7 @@ import type { MasterProduct } from '@repo/shared-data';
 import enMessages from '../../../locales/en.json';
 import viMessages from '../../../locales/vi.json';
 import { pickClientMessages } from '../client-messages';
-import { NBSP, formatPriceVnd } from '../locale-format';
+import { formatPriceVnd } from '../locale-format';
 import { evaluateMerchantTrustBadge } from '../merchant-trust-badge';
 import type { CrossPlatformDealRadarResponse } from '../../server/rate/deals';
 import WatchlistWorkspace, {

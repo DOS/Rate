@@ -552,9 +552,7 @@ export function buildDealsMarkdown(params: {
   const fmtLocale = toFormatLocale(locale);
   const expertPrefix = fmtLocale === 'vi' ? 'Chuyên gia' : 'Expert';
   const automatedPrefix =
-    fmtLocale === 'vi'
-      ? 'Điểm benchmark tự động'
-      : 'Automated benchmark score';
+    fmtLocale === 'vi' ? 'Điểm benchmark tự động' : 'Automated benchmark score';
   const safeUrl =
     sanitizeDealFinderExternalUrl(url) ?? sanitizeDealFinderPath(url) ?? '';
   const safeRanked: RankedDealRow[] = [];

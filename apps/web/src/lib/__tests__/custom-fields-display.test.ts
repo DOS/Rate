@@ -14,7 +14,6 @@ import {
   humanizeCustomFieldKey,
   orderCustomFieldKeys,
 } from '../custom-fields-display';
-import { NBSP } from '../locale-format';
 import {
   ALL_CANONICAL_CATEGORY_SLUGS,
   CORE_TECH_CATEGORY_SLUGS,

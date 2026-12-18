@@ -15,7 +15,6 @@ import enMessages from '../../../locales/en.json';
 import viMessages from '../../../locales/vi.json';
 import { pickClientMessages } from '../client-messages';
 import { EMPTY_RADAR_SIGNAL, type RadarSignal } from '../deal-radar';
-import { NBSP } from '../locale-format';
 import { isSizeRequiredAnswer, watchlistSizeChoices } from '../watchlist-sizes';
 import { formatProductDisplayTitle } from '../product-display-title';
 import {

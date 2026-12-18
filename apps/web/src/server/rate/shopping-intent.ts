@@ -2754,10 +2754,7 @@ function buildMatchedCriteriaTags(input: {
       locale === 'vi' ? 'Gian hàng chính hãng' : 'Official Mall'
     );
   } else if (bestOffer?.isTrustedMerchant) {
-    appendItem(
-      tags,
-      locale === 'en' ? 'Trusted merchant' : 'Gian hàng uy tín'
-    );
+    appendItem(tags, locale === 'en' ? 'Trusted merchant' : 'Gian hàng uy tín');
   }
 
   if (dealVerdict === 'all_time_low' || dealVerdict === 'genuine_deal') {

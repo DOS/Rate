@@ -35,7 +35,6 @@ import {
 } from '../rate-domain-core';
 import {
   formatListingPrice,
-  NBSP,
   normalizePriceCurrency,
   resolveListingUnitSuffix,
   sanitizeCurrencyPriceValue,

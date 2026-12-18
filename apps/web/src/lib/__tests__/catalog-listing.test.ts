@@ -19,7 +19,6 @@ import { isPlainListing } from '../catalog-listing';
 import { pickClientMessages } from '../client-messages';
 import { EMPTY_RADAR_SIGNAL } from '../deal-radar';
 import type { ItemCatalogRow } from '../item-directory';
-import { NBSP } from '../locale-format';
 
 console.warn('🧪 Catalogue plain-listing suite');
 

@@ -202,9 +202,7 @@ export function formatCitationFreshnessBadge(
   }
 
   const label =
-    lang === 'en'
-      ? `Price checked ${dateStr}`
-      : `Giá kiểm tra ${dateStr}`;
+    lang === 'en' ? `Price checked ${dateStr}` : `Giá kiểm tra ${dateStr}`;
   return {
     iso,
     label,

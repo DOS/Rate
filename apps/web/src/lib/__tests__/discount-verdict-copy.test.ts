@@ -10,7 +10,6 @@ import {
   formatOmnibusAuditCopy,
   type OmnibusVerdictTranslator,
 } from '../omnibus-price-audit';
-import { NBSP } from '../locale-format';
 import type { OfferDiscountAnalysis } from '../rate-api';
 
 const LOCALES = ['vi', 'en'] as const;
@@ -372,15 +371,10 @@ function main() {
     );
     assert.equal(copy.statusBadgeTone, 'good');
     assert.equal(copy.floorDeltaTone, 'good');
-    if (loc === 'cs') {
-      assert.ok(copy.floorDeltaText.includes(`-1,1${NBSP}%`));
-      assert.ok(copy.floorDeltaText.includes(`300${NBSP}000${NBSP}₫`));
-    } else {
-      assert.ok(copy.floorDeltaText.includes(loc === 'vi' ? '-1,1%' : '-1.1%'));
-      assert.ok(
-        copy.floorDeltaText.includes(loc === 'vi' ? '300.000 ₫' : '300,000 ₫')
-      );
-    }
+    assert.ok(copy.floorDeltaText.includes(loc === 'vi' ? '-1,1%' : '-1.1%'));
+    assert.ok(
+      copy.floorDeltaText.includes(loc === 'vi' ? '300.000 ₫' : '300,000 ₫')
+    );
   }
 
   // 3. Hlidac shopu pre-sale bump / fake strikethrough trap:

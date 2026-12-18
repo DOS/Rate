@@ -116,7 +116,7 @@ import {
 import { discountVerdictCopy } from '../discount-verdict-copy';
 import { compareTarget, parseCompareToken, versusHref } from '../item-compare';
 import type { ItemCatalogRow } from '../item-directory';
-import { NBSP, formatNumber } from '../locale-format';
+import { formatNumber } from '../locale-format';
 import {
   getRatingCriteria,
   getRatingCriterionLabel,

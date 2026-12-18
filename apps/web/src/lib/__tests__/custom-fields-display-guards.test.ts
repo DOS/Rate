@@ -15,7 +15,6 @@ import {
   humanizeCustomFieldKey,
   orderCustomFieldKeys,
 } from '../custom-fields-display';
-import { NBSP } from '../locale-format';
 import { createHoleWatch } from './sparse-guard';
 
 const LONE_SURROGATE_RE =

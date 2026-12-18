@@ -78,9 +78,7 @@ for (const locale of ['vi', 'en']) {
       if (route.endsWith('e2e-medium-name-phone')) {
         expect(title.startsWith('E2E Galaxy Z Flip7'), title).toBe(true);
         // en groups with commas (#2441); vi groups with dots.
-        expect(title).toMatch(
-          locale === 'en' ? /29,990,000/ : /29\.990\.000/
-        );
+        expect(title).toMatch(locale === 'en' ? /29,990,000/ : /29\.990\.000/);
       }
       // Compare titles keep both product names (DOS/Rate#777).
       if (route.startsWith('/compare/') || route.includes('slugs=')) {

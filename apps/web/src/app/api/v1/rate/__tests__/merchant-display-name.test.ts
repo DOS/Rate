@@ -525,7 +525,6 @@ async function testCachedProfileNonMutationAndFallback() {
   const cachedDisplayNames = Object.freeze({
     vi: EXPECTED_TV_DISPLAY_NAMES.vi,
     en: EXPECTED_TV_DISPLAY_NAMES.en,
-    cs: EXPECTED_TV_DISPLAY_NAMES.cs,
   });
   const cachedTvMasterWithNames = Object.freeze({
     id: TV_MASTER_ID,
@@ -785,12 +784,10 @@ async function testCachedProfileNonMutationAndFallback() {
     assert.deepEqual(cachedTvMasterWithNames.display_names, {
       vi: EXPECTED_TV_DISPLAY_NAMES.vi,
       en: EXPECTED_TV_DISPLAY_NAMES.en,
-      cs: EXPECTED_TV_DISPLAY_NAMES.cs,
     });
     assert.deepEqual(cachedReviewWithNames.product_display_names, {
       vi: EXPECTED_TV_DISPLAY_NAMES.vi,
       en: EXPECTED_TV_DISPLAY_NAMES.en,
-      cs: EXPECTED_TV_DISPLAY_NAMES.cs,
     });
 
     // 500 error status & CORS preserved when loader rejects.

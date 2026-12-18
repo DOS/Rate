@@ -7,7 +7,6 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { NextIntlClientProvider } from 'next-intl';
 import { ALL_CANONICAL_CATEGORY_SLUGS } from '@/lib/rate-domain-core';
 import { isCachedPagePath } from '@/lib/csp-routes';
-import { NBSP } from '@/lib/locale-format';
 import {
   BUSINESS_CANONICAL_CATEGORY_SLUGS,
   BUSINESS_CATEGORY_LABELS_BY_LOCALE,

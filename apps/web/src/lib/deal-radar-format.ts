@@ -172,9 +172,7 @@ export function radarLabel(
     if (
       !isMultiPlatformFloor(
         rawGenuineDeal as
-          | Pick<CrossPlatformDealRadarItem, 'verdict'>
-          | null
-          | undefined
+          Pick<CrossPlatformDealRadarItem, 'verdict'> | null | undefined
       )
     ) {
       if (loc === 'en') return `✅ Below median (-${pct}%)`;

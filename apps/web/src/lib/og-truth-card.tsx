@@ -115,9 +115,7 @@ export function resolveOgOrganizationCategoryLabel(
     return locale === 'en' ? 'Construction contractor' : 'Nhà thầu xây dựng';
   }
   if (catSlug === 'property-management') {
-    return locale === 'en'
-      ? 'Property management'
-      : 'Quản lý vận hành tòa nhà';
+    return locale === 'en' ? 'Property management' : 'Quản lý vận hành tòa nhà';
   }
   if (catSlug === 'chains') {
     return locale === 'en' ? 'Chain brand' : 'Chuỗi thương hiệu';
@@ -131,9 +129,7 @@ export function resolveOgOrganizationCategoryLabel(
       : 'Nhà cung cấp Hosting & Cloud';
   }
   if (catSlug === 'telecom-providers') {
-    return locale === 'en'
-      ? 'Telecom & ISP provider'
-      : 'Nhà mạng & Viễn thông';
+    return locale === 'en' ? 'Telecom & ISP provider' : 'Nhà mạng & Viễn thông';
   }
   return locale === 'en' ? 'Verified organization' : 'Tổ chức đã kiểm chứng';
 }

@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { radarLabel } from '../deal-radar';
 import { discountVerdictCopy } from '../discount-verdict-copy';
 import type { OfferDiscountAnalysis } from '../rate-api';

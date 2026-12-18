@@ -17,7 +17,6 @@ import {
   withoutSpecSheet,
 } from '../hero-products';
 import { buildCustomFieldDisplayRows } from '../custom-fields-display';
-import { NBSP } from '../locale-format';
 import { assertLinearTime } from './timing';
 
 function runTests() {

@@ -2551,10 +2551,7 @@ const MCP_PROMPT_ARG_RAW_MAX_LENGTH = 512;
 const MCP_PROMPT_BIDI_AND_FORMAT_RE =
   /[\p{Cf}\uFE00-\uFE0F\u{E0100}-\u{E01EF}]/gu;
 const MCP_PROMPT_BUDGET_VND_RE = /^[1-9]\d{0,11}$/;
-const MCP_PROMPT_SUPPORTED_LOCALES = new Set<SupportedRateLocale>([
-  'vi',
-  'en',
-]);
+const MCP_PROMPT_SUPPORTED_LOCALES = new Set<SupportedRateLocale>(['vi', 'en']);
 
 const CATEGORY_GROUP_LABEL_BY_SLUG: ReadonlyMap<string, string> = new Map(
   MCP_SUPPORTED_CATEGORY_GROUPS.flatMap((group) =>
