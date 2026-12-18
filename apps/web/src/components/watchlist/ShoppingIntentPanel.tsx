@@ -1842,6 +1842,7 @@ export default function ShoppingIntentPanel({
                 disabled={!canSaveActiveIntent}
                 onClick={handleSaveIntent}
                 data-testid="shopping-intent-save-btn"
+                className="min-h-11 motion-reduce:transition-none sm:min-h-9"
               >
                 <CatalogUiIcon name="bell" aria-hidden="true" />
                 {t('intentSaveBtn')}
@@ -1853,6 +1854,7 @@ export default function ShoppingIntentPanel({
                 wrap
                 onClick={handleClearAll}
                 data-testid="shopping-intent-clear-btn"
+                className="min-h-11 motion-reduce:transition-none sm:min-h-9"
               >
                 {t('intentClearBtn')}
               </Button>
@@ -1882,6 +1884,7 @@ export default function ShoppingIntentPanel({
               onChange={(event) => setQuery(event.target.value)}
               placeholder={t('intentInputPlaceholder')}
               data-testid="shopping-intent-input"
+              className="min-h-11 sm:min-h-10"
             />
           </div>
           <Button
@@ -1890,7 +1893,7 @@ export default function ShoppingIntentPanel({
             size="default"
             wrap
             disabled={isMatching || query.trim().length === 0}
-            className="w-full shrink-0 sm:w-auto"
+            className="min-h-11 w-full shrink-0 motion-reduce:transition-none sm:min-h-10 sm:w-auto"
             data-testid="shopping-intent-submit-btn"
           >
             <CatalogUiIcon name="search" aria-hidden="true" />
@@ -1926,7 +1929,7 @@ export default function ShoppingIntentPanel({
             {t('intentExamplesLabel')}
           </div>
           <div
-            className="flex flex-wrap gap-[8px]"
+            className="flex max-w-full min-w-0 flex-nowrap gap-[8px] overflow-x-auto pb-[4px] snap-x snap-proximity [scrollbar-width:thin] sm:flex-wrap sm:overflow-visible sm:pb-[0px]"
             data-testid="shopping-intent-presets"
           >
             {examplePresets.map((preset, index) => (
@@ -1937,7 +1940,7 @@ export default function ShoppingIntentPanel({
                 size="sm"
                 wrap
                 onClick={() => handleSelectExample(preset)}
-                className="text-left"
+                className="min-h-11 max-w-full shrink-0 snap-start text-left motion-reduce:transition-none sm:min-h-9"
                 data-testid={`shopping-intent-preset-${index}`}
               >
                 {preset}
@@ -1959,14 +1962,14 @@ export default function ShoppingIntentPanel({
 
           {summaryChips.length > 0 && (
             <div
-              className="mb-[12px] flex flex-wrap gap-[8px]"
+              className="mb-[12px] flex max-w-full min-w-0 flex-nowrap gap-[8px] overflow-x-auto pb-[4px] snap-x snap-proximity [scrollbar-width:thin] sm:flex-wrap sm:overflow-visible sm:pb-[0px]"
               data-testid="shopping-intent-chips"
             >
               {summaryChips.map((chip) => (
                 <Badge
                   key={chip.key}
                   variant="brand"
-                  className="inline-flex items-center gap-[6px] py-[4px] pr-[6px] pl-[10px]"
+                  className="inline-flex shrink-0 snap-start items-center gap-[6px] py-[4px] pr-[6px] pl-[10px]"
                 >
                   <span>{chip.label}</span>
                   <button
@@ -1982,7 +1985,7 @@ export default function ShoppingIntentPanel({
                     aria-label={t('intentRemoveChipAria', {
                       label: chip.label,
                     })}
-                    className="inline-flex h-[20px] w-[20px] items-center justify-center rounded-[4px] bg-[transparent] p-[0px] text-ink-primary hover:bg-brand-bg"
+                    className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-[4px] bg-[transparent] p-[0px] text-ink-primary transition-colors hover:bg-brand-bg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none sm:h-7 sm:min-h-0 sm:w-7 sm:min-w-0"
                   >
                     <CatalogUiIcon name="x" size={14} aria-hidden="true" />
                   </button>
@@ -1993,7 +1996,7 @@ export default function ShoppingIntentPanel({
 
           {/* Quick Adjustment Toggles */}
           <div
-            className="flex flex-wrap gap-[8px]"
+            className="flex max-w-full min-w-0 flex-nowrap gap-[8px] overflow-x-auto pb-[4px] snap-x snap-proximity [scrollbar-width:thin] sm:flex-wrap sm:overflow-visible sm:pb-[0px]"
             data-testid="shopping-intent-toggles"
           >
             {activeCriteria.maxPriceVnd !== null ? (
@@ -2002,7 +2005,6 @@ export default function ShoppingIntentPanel({
                   type="button"
                   variant="outline"
                   size="sm"
-                  wrap
                   disabled={activeCriteria.maxPriceVnd <= MIN_STEP_BUDGET_VND}
                   onClick={() =>
                     void runMatchForCriteria(
@@ -2013,6 +2015,7 @@ export default function ShoppingIntentPanel({
                     )
                   }
                   data-testid="shopping-intent-toggle-budget-down"
+                  className="min-h-11 shrink-0 snap-start whitespace-nowrap motion-reduce:transition-none sm:min-h-9"
                 >
                   {t('intentToggleBudgetDown')}
                 </Button>
@@ -2020,7 +2023,6 @@ export default function ShoppingIntentPanel({
                   type="button"
                   variant="outline"
                   size="sm"
-                  wrap
                   onClick={() =>
                     void runMatchForCriteria(
                       adjustShoppingIntentBudget(
@@ -2030,6 +2032,7 @@ export default function ShoppingIntentPanel({
                     )
                   }
                   data-testid="shopping-intent-toggle-budget-up"
+                  className="min-h-11 shrink-0 snap-start whitespace-nowrap motion-reduce:transition-none sm:min-h-9"
                 >
                   {t('intentToggleBudgetUp')}
                 </Button>
@@ -2039,13 +2042,13 @@ export default function ShoppingIntentPanel({
                 type="button"
                 variant="outline"
                 size="sm"
-                wrap
                 onClick={() =>
                   void runMatchForCriteria(
                     adjustShoppingIntentBudget(activeCriteria, 0)
                   )
                 }
                 data-testid="shopping-intent-toggle-budget-preset"
+                className="min-h-11 shrink-0 snap-start whitespace-nowrap motion-reduce:transition-none sm:min-h-9"
               >
                 {t('intentToggleBudgetSet20M')}
               </Button>
@@ -2057,7 +2060,6 @@ export default function ShoppingIntentPanel({
                 activeCriteria.minRamGb !== null ? 'outline-primary' : 'outline'
               }
               size="sm"
-              wrap
               aria-pressed={activeCriteria.minRamGb !== null}
               onClick={() =>
                 void runMatchForCriteria({
@@ -2066,6 +2068,7 @@ export default function ShoppingIntentPanel({
                 })
               }
               data-testid="shopping-intent-toggle-ram"
+              className="min-h-11 shrink-0 snap-start whitespace-nowrap motion-reduce:transition-none sm:min-h-9"
             >
               {activeCriteria.minRamGb !== null
                 ? t('intentToggleRamValue', { gb: activeCriteria.minRamGb })
@@ -2080,7 +2083,6 @@ export default function ShoppingIntentPanel({
                   : 'outline'
               }
               size="sm"
-              wrap
               aria-pressed={activeCriteria.minStorageGb !== null}
               onClick={() =>
                 void runMatchForCriteria({
@@ -2091,6 +2093,7 @@ export default function ShoppingIntentPanel({
                 })
               }
               data-testid="shopping-intent-toggle-storage"
+              className="min-h-11 shrink-0 snap-start whitespace-nowrap motion-reduce:transition-none sm:min-h-9"
             >
               {activeCriteria.minStorageGb !== null
                 ? t('intentToggleStorageValue', {
@@ -2109,7 +2112,6 @@ export default function ShoppingIntentPanel({
                   : 'outline'
               }
               size="sm"
-              wrap
               aria-pressed={activeCriteria.trustedMerchantsOnly}
               onClick={() =>
                 void runMatchForCriteria({
@@ -2118,6 +2120,7 @@ export default function ShoppingIntentPanel({
                 })
               }
               data-testid="shopping-intent-toggle-trusted"
+              className="min-h-11 shrink-0 snap-start whitespace-nowrap motion-reduce:transition-none sm:min-h-9"
             >
               <CatalogUiIcon name="shieldCheck" aria-hidden="true" />
               {t('intentToggleTrusted')}
@@ -2129,7 +2132,6 @@ export default function ShoppingIntentPanel({
                 activeCriteria.genuineDealsOnly ? 'outline-success' : 'outline'
               }
               size="sm"
-              wrap
               aria-pressed={activeCriteria.genuineDealsOnly}
               onClick={() =>
                 void runMatchForCriteria({
@@ -2138,6 +2140,7 @@ export default function ShoppingIntentPanel({
                 })
               }
               data-testid="shopping-intent-toggle-genuine-deal"
+              className="min-h-11 shrink-0 snap-start whitespace-nowrap motion-reduce:transition-none sm:min-h-9"
             >
               <CatalogUiIcon name="graphDownArrow" aria-hidden="true" />
               {t('intentToggleGenuineDeal')}
@@ -2170,6 +2173,7 @@ export default function ShoppingIntentPanel({
                 disabled={isBatchChecking || isMatching}
                 onClick={handleCheckAllSaved}
                 data-testid="shopping-intent-check-all-btn"
+                className="min-h-11 motion-reduce:transition-none sm:min-h-9"
               >
                 <CatalogUiIcon name="search" aria-hidden="true" />
                 {isBatchChecking
@@ -2187,6 +2191,7 @@ export default function ShoppingIntentPanel({
                   wrap
                   onClick={handleCancelBatchCheck}
                   data-testid="shopping-intent-cancel-check-btn"
+                  className="min-h-11 motion-reduce:transition-none sm:min-h-9"
                 >
                   {t('intentCancelCheckBtn')}
                 </Button>
@@ -2262,6 +2267,7 @@ export default function ShoppingIntentPanel({
                       })}
                       onClick={() => handleToggleSavedAlerts(saved)}
                       data-testid="shopping-intent-toggle-alerts-btn"
+                      className="min-h-11 motion-reduce:transition-none sm:min-h-9"
                     >
                       <CatalogUiIcon name="bell" aria-hidden="true" />
                       {alertsOn
@@ -2275,6 +2281,7 @@ export default function ShoppingIntentPanel({
                       wrap
                       onClick={() => handleRefreshSaved(saved)}
                       data-testid="shopping-intent-refresh-saved-btn"
+                      className="min-h-11 motion-reduce:transition-none sm:min-h-9"
                     >
                       {t('intentRefreshSavedBtn')}
                     </Button>
@@ -2288,6 +2295,7 @@ export default function ShoppingIntentPanel({
                       })}
                       onClick={() => handleRemoveSaved(saved.id)}
                       data-testid="shopping-intent-remove-saved-btn"
+                      className="min-h-11 motion-reduce:transition-none sm:min-h-9"
                     >
                       {t('intentRemoveSavedBtn')}
                     </Button>
@@ -2348,8 +2356,8 @@ export default function ShoppingIntentPanel({
             data-testid="shopping-intent-results"
             className={
               isMatching
-                ? 'opacity-60 transition-opacity'
-                : 'transition-opacity'
+                ? 'opacity-60 transition-opacity motion-reduce:transition-none'
+                : 'transition-opacity motion-reduce:transition-none'
             }
           >
             <div className="mb-[12px] text-[13px] font-semibold text-fg-secondary">
@@ -2441,7 +2449,7 @@ export default function ShoppingIntentPanel({
                           <IntentLink
                             href={safeProductHref}
                             data-slot="link"
-                            className="text-fg-primary no-underline hover:text-ink-primary"
+                            className="text-fg-primary no-underline transition-colors hover:text-ink-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none"
                           >
                             <ContentText
                               text={match.displayName || match.name}
@@ -2604,7 +2612,7 @@ export default function ShoppingIntentPanel({
                         wrap
                         disabled={isPinned}
                         onClick={() => handlePinMatchToWatchlist(match)}
-                        className="w-full"
+                        className="min-h-11 w-full motion-reduce:transition-none sm:min-h-9"
                         data-testid="shopping-intent-pin-alert-btn"
                       >
                         <CatalogUiIcon
@@ -2622,7 +2630,7 @@ export default function ShoppingIntentPanel({
                           size="sm"
                           wrap
                           asChild
-                          className="flex-1"
+                          className="min-h-11 flex-1 motion-reduce:transition-none sm:min-h-9"
                         >
                           <IntentLink href={safeProductHref}>
                             {t('intentViewProductBtn')}
@@ -2634,7 +2642,7 @@ export default function ShoppingIntentPanel({
                             size="sm"
                             wrap
                             asChild
-                            className="flex-1"
+                            className="min-h-11 flex-1 motion-reduce:transition-none sm:min-h-9"
                           >
                             <a
                               href={outboundOffer.href}
