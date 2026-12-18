@@ -1,0 +1,1659 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="color-scheme" content="dark" />
+  <title>Đề xuất Phase 3: Kiến trúc Đóng dấu &amp; Chứng thực Nguồn gốc Sản phẩm trên DOS Chain (Rate.vn)</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg-canvas: #0f1113;
+      --bg-surface: #16191d;
+      --bg-elevated: #1c2026;
+      --bg-input: #121519;
+      --border-subtle: rgba(255, 255, 255, 0.08);
+      --border-strong: rgba(255, 255, 255, 0.16);
+      --fg-primary: #f3f4f6;
+      --fg-secondary: #9ca3af;
+      --fg-muted: #76808f;
+      --brand-red: #FF2E29;
+      --brand-red-soft: rgba(255, 46, 41, 0.14);
+      --brand-red-border: rgba(255, 46, 41, 0.38);
+      --emerald: #22c55e;
+      --emerald-soft: rgba(34, 197, 94, 0.14);
+      --emerald-border: rgba(34, 197, 94, 0.36);
+      --amber: #f59e0b;
+      --amber-soft: rgba(245, 158, 11, 0.14);
+      --amber-border: rgba(245, 158, 11, 0.36);
+      --sky: #38bdf8;
+      --sky-soft: rgba(56, 189, 248, 0.14);
+      --sky-border: rgba(56, 189, 248, 0.34);
+      --violet: #a78bfa;
+      --violet-soft: rgba(167, 139, 250, 0.14);
+      --violet-border: rgba(167, 139, 250, 0.34);
+      --radius-sm: 8px;
+      --radius-md: 12px;
+      --radius-lg: 18px;
+      --font-sans: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+      --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    }
+
+    * { box-sizing: border-box; }
+
+    html {
+      scroll-behavior: smooth;
+      background: var(--bg-canvas);
+      color: var(--fg-primary);
+      font-family: var(--font-sans);
+      line-height: 1.62;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    body {
+      margin: 0;
+      min-height: 100vh;
+      background:
+        radial-gradient(960px 440px at 10% -6%, rgba(255, 46, 41, 0.13), transparent 62%),
+        radial-gradient(760px 380px at 90% 2%, rgba(56, 189, 248, 0.08), transparent 60%),
+        var(--bg-canvas);
+    }
+
+    .scroll-progress {
+      position: fixed;
+      inset: 0 0 auto 0;
+      height: 3px;
+      background: linear-gradient(90deg, var(--brand-red), #ff6b66 55%, var(--emerald));
+      transform-origin: 0 50%;
+      transform: scaleX(0);
+      z-index: 100;
+    }
+
+    @supports (animation-timeline: scroll()) {
+      .scroll-progress {
+        animation: grow-progress linear both;
+        animation-timeline: scroll(root block);
+      }
+      @keyframes grow-progress {
+        from { transform: scaleX(0); }
+        to { transform: scaleX(1); }
+      }
+    }
+
+    .container {
+      max-width: 1180px;
+      margin: 0 auto;
+      padding: 0 20px;
+    }
+
+    /* Sticky Topbar */
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 50;
+      background: rgba(15, 17, 19, 0.88);
+      backdrop-filter: blur(14px);
+      -webkit-backdrop-filter: blur(14px);
+      border-bottom: 1px solid var(--border-subtle);
+    }
+
+    .topbar-inner {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      min-height: 60px;
+      padding: 8px 0;
+    }
+
+    .brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      color: var(--fg-primary);
+      text-decoration: none;
+      font-weight: 800;
+      font-size: 0.98rem;
+      letter-spacing: -0.02em;
+      white-space: nowrap;
+    }
+
+    .brand-dot {
+      width: 26px;
+      height: 26px;
+      border-radius: 7px;
+      background: var(--brand-red);
+      display: inline-grid;
+      place-items: center;
+      color: #fff;
+      font-size: 0.85rem;
+      font-weight: 900;
+      box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.14);
+    }
+
+    .nav-links {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      overflow-x: auto;
+      scrollbar-width: none;
+    }
+
+    .nav-links::-webkit-scrollbar { display: none; }
+
+    .nav-links a {
+      color: var(--fg-secondary);
+      text-decoration: none;
+      font-size: 0.84rem;
+      font-weight: 600;
+      padding: 6px 10px;
+      border-radius: var(--radius-sm);
+      white-space: nowrap;
+      transition: color 150ms ease, background-color 150ms ease;
+    }
+
+    .nav-links a:hover,
+    .nav-links a:focus-visible {
+      color: var(--fg-primary);
+      background: rgba(255, 255, 255, 0.07);
+      outline: none;
+    }
+
+    /* Hero */
+    .hero {
+      padding: 52px 0 38px;
+      border-bottom: 1px solid var(--border-subtle);
+    }
+
+    .meta-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 10px;
+      margin-bottom: 18px;
+    }
+
+    .eyebrow {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      font-size: 0.77rem;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      color: #ff7b77;
+      background: var(--brand-red-soft);
+      border: 1px solid var(--brand-red-border);
+      padding: 5px 12px;
+      border-radius: 999px;
+    }
+
+    .meta-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 0.8rem;
+      font-weight: 600;
+      color: var(--fg-secondary);
+      background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      padding: 5px 11px;
+      border-radius: 999px;
+    }
+
+    h1 {
+      margin: 0 0 14px;
+      font-size: clamp(1.8rem, 3.8vw, 2.85rem);
+      font-weight: 800;
+      line-height: 1.16;
+      letter-spacing: -0.03em;
+      color: var(--fg-primary);
+    }
+
+    .hero-sub {
+      max-width: 78ch;
+      margin: 0 0 28px;
+      font-size: 1.03rem;
+      color: var(--fg-secondary);
+    }
+
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      gap: 14px;
+    }
+
+    .kpi-card {
+      background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      border-top-color: rgba(255, 255, 255, 0.13);
+      border-radius: var(--radius-md);
+      padding: 16px 18px;
+    }
+
+    .kpi-label {
+      font-size: 0.8rem;
+      font-weight: 600;
+      color: var(--fg-secondary);
+      margin-bottom: 6px;
+    }
+
+    .kpi-value {
+      font-size: 1.48rem;
+      font-weight: 800;
+      letter-spacing: -0.02em;
+      color: var(--fg-primary);
+      line-height: 1.2;
+      margin-bottom: 6px;
+    }
+
+    .kpi-note {
+      font-size: 0.82rem;
+      color: var(--fg-muted);
+    }
+
+    .text-red { color: #ff6b66; }
+    .text-emerald { color: #4ade80; }
+    .text-amber { color: #fbbf24; }
+    .text-sky { color: #7dd3fc; }
+    .text-violet { color: #c4b5fd; }
+
+    /* Sections */
+    section {
+      padding: 48px 0;
+      border-bottom: 1px solid var(--border-subtle);
+      scroll-margin-top: 76px;
+    }
+
+    .section-kicker {
+      font-size: 0.78rem;
+      font-weight: 700;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      color: #ff7b77;
+      margin-bottom: 8px;
+    }
+
+    h2 {
+      margin: 0 0 10px;
+      font-size: clamp(1.38rem, 2.6vw, 1.92rem);
+      font-weight: 800;
+      letter-spacing: -0.02em;
+      line-height: 1.25;
+    }
+
+    h3 {
+      margin: 0 0 10px;
+      font-size: 1.08rem;
+      font-weight: 700;
+      color: var(--fg-primary);
+    }
+
+    .section-desc {
+      max-width: 80ch;
+      margin: 0 0 26px;
+      color: var(--fg-secondary);
+      font-size: 0.97rem;
+    }
+
+    /* Callouts & Cards */
+    .callout {
+      display: flex;
+      gap: 14px;
+      align-items: flex-start;
+      padding: 18px 20px;
+      border-radius: var(--radius-md);
+      border: 1px solid var(--border-subtle);
+      background: var(--bg-surface);
+      margin-bottom: 22px;
+    }
+
+    .callout-warn {
+      background: linear-gradient(180deg, rgba(245, 158, 11, 0.09), rgba(245, 158, 11, 0.03)), var(--bg-surface);
+      border-color: var(--amber-border);
+    }
+
+    .callout-red {
+      background: linear-gradient(180deg, rgba(255, 46, 41, 0.1), rgba(255, 46, 41, 0.03)), var(--bg-surface);
+      border-color: var(--brand-red-border);
+    }
+
+    .callout-emerald {
+      background: linear-gradient(180deg, rgba(34, 197, 94, 0.09), rgba(34, 197, 94, 0.03)), var(--bg-surface);
+      border-color: var(--emerald-border);
+    }
+
+    .callout-sky {
+      background: linear-gradient(180deg, rgba(56, 189, 248, 0.09), rgba(56, 189, 248, 0.03)), var(--bg-surface);
+      border-color: var(--sky-border);
+    }
+
+    .callout-icon {
+      flex: 0 0 auto;
+      width: 36px;
+      height: 36px;
+      border-radius: 10px;
+      display: grid;
+      place-items: center;
+      margin-top: 2px;
+    }
+
+    .grid-2 {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 18px;
+    }
+
+    .grid-3 {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 18px;
+    }
+
+    .card {
+      background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-md);
+      padding: 20px;
+    }
+
+    .card-elevated {
+      background: var(--bg-elevated);
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius-md);
+      padding: 20px;
+    }
+
+    .card-good { border-top: 3px solid var(--emerald); }
+    .card-bad { border-top: 3px solid var(--brand-red); }
+    .card-sky { border-top: 3px solid var(--sky); }
+    .card-amber { border-top: 3px solid var(--amber); }
+
+    .list-clean {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+      display: grid;
+      gap: 11px;
+    }
+
+    .list-clean li {
+      display: flex;
+      gap: 10px;
+      align-items: flex-start;
+      color: var(--fg-secondary);
+      font-size: 0.93rem;
+    }
+
+    .list-clean strong { color: var(--fg-primary); }
+
+    .bullet {
+      flex: 0 0 auto;
+      width: 21px;
+      height: 21px;
+      border-radius: 999px;
+      display: inline-grid;
+      place-items: center;
+      font-size: 0.74rem;
+      font-weight: 800;
+      margin-top: 2px;
+    }
+
+    .bullet-good {
+      background: var(--emerald-soft);
+      color: #4ade80;
+      border: 1px solid var(--emerald-border);
+    }
+
+    .bullet-bad {
+      background: var(--brand-red-soft);
+      color: #ff7b77;
+      border: 1px solid var(--brand-red-border);
+    }
+
+    .bullet-amber {
+      background: var(--amber-soft);
+      color: #fbbf24;
+      border: 1px solid var(--amber-border);
+    }
+
+    .bullet-sky {
+      background: var(--sky-soft);
+      color: #7dd3fc;
+      border: 1px solid var(--sky-border);
+    }
+
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 0.75rem;
+      font-weight: 700;
+      padding: 4px 10px;
+      border-radius: 999px;
+      border: 1px solid transparent;
+      white-space: nowrap;
+    }
+
+    .pill-red {
+      background: var(--brand-red-soft);
+      color: #ff7b77;
+      border-color: var(--brand-red-border);
+    }
+
+    .pill-emerald {
+      background: var(--emerald-soft);
+      color: #4ade80;
+      border-color: var(--emerald-border);
+    }
+
+    .pill-amber {
+      background: var(--amber-soft);
+      color: #fbbf24;
+      border-color: var(--amber-border);
+    }
+
+    .pill-sky {
+      background: var(--sky-soft);
+      color: #7dd3fc;
+      border-color: var(--sky-border);
+    }
+
+    .pill-violet {
+      background: var(--violet-soft);
+      color: #c4b5fd;
+      border-color: var(--violet-border);
+    }
+
+    .pill-neutral {
+      background: var(--bg-elevated);
+      color: var(--fg-secondary);
+      border-color: var(--border-strong);
+    }
+
+    code {
+      font-family: var(--font-mono);
+      font-size: 0.83em;
+      background: rgba(255, 255, 255, 0.06);
+      border: 1px solid rgba(255, 255, 255, 0.09);
+      padding: 1px 6px;
+      border-radius: 6px;
+      color: #e5e7eb;
+      word-break: break-word;
+    }
+
+    pre {
+      margin: 12px 0 0;
+      padding: 14px 16px;
+      border-radius: var(--radius-sm);
+      background: var(--bg-input);
+      border: 1px solid var(--border-subtle);
+      overflow-x: auto;
+      font-family: var(--font-mono);
+      font-size: 0.82rem;
+      line-height: 1.55;
+      color: #d1d5db;
+    }
+
+    /* Tables */
+    .table-wrap {
+      width: 100%;
+      overflow-x: auto;
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-md);
+      background: var(--bg-surface);
+      margin-bottom: 18px;
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.9rem;
+      min-width: 680px;
+    }
+
+    th, td {
+      text-align: left;
+      padding: 13px 15px;
+      border-bottom: 1px solid var(--border-subtle);
+      vertical-align: top;
+    }
+
+    thead th {
+      background: rgba(255, 255, 255, 0.03);
+      color: var(--fg-secondary);
+      font-size: 0.77rem;
+      font-weight: 700;
+      letter-spacing: 0.05em;
+      text-transform: uppercase;
+    }
+
+    tbody tr:last-child td { border-bottom: none; }
+    tbody td { color: var(--fg-secondary); }
+    tbody td strong { color: var(--fg-primary); }
+
+    .mono-addr {
+      font-family: var(--font-mono);
+      font-size: 0.79rem;
+      color: #d1d5db;
+      word-break: break-all;
+    }
+
+    /* Diagram Container */
+    .diagram-card {
+      background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-lg);
+      padding: 22px;
+      margin-bottom: 24px;
+    }
+
+    .svg-scroll {
+      width: 100%;
+      overflow-x: auto;
+      padding: 8px 0 4px;
+    }
+
+    .svg-scroll svg {
+      display: block;
+      width: 100%;
+      min-width: 780px;
+      height: auto;
+    }
+
+    /* Flow Steps */
+    .flow-steps {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 14px;
+      margin-top: 16px;
+    }
+
+    .flow-step {
+      background: var(--bg-elevated);
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius-md);
+      padding: 16px;
+    }
+
+    .flow-num {
+      font-size: 0.72rem;
+      font-weight: 800;
+      letter-spacing: 0.06em;
+      color: #ff7b77;
+      margin-bottom: 6px;
+      text-transform: uppercase;
+    }
+
+    .flow-step h4 {
+      margin: 0 0 6px;
+      font-size: 0.96rem;
+      font-weight: 700;
+      color: var(--fg-primary);
+    }
+
+    .flow-step p {
+      margin: 0;
+      font-size: 0.86rem;
+      color: var(--fg-secondary);
+    }
+
+    /* Interactive 1-Click Verify Preview */
+    .preview-shell {
+      background: var(--bg-surface);
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius-lg);
+      overflow: hidden;
+    }
+
+    .preview-toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 14px 18px;
+      background: var(--bg-elevated);
+      border-bottom: 1px solid var(--border-subtle);
+    }
+
+    .tab-group {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+
+    .tab-btn {
+      appearance: none;
+      border: 1px solid var(--border-strong);
+      background: var(--bg-surface);
+      color: var(--fg-secondary);
+      font-family: inherit;
+      font-size: 0.83rem;
+      font-weight: 700;
+      padding: 7px 12px;
+      border-radius: 999px;
+      cursor: pointer;
+      transition: all 140ms ease;
+    }
+
+    .tab-btn:hover {
+      color: var(--fg-primary);
+      border-color: rgba(255, 255, 255, 0.28);
+    }
+
+    .tab-btn[aria-pressed="true"] {
+      background: var(--brand-red);
+      border-color: var(--brand-red);
+      color: #ffffff;
+    }
+
+    .preview-body {
+      padding: 22px;
+      display: grid;
+      grid-template-columns: 1.05fr 0.95fr;
+      gap: 18px;
+    }
+
+    .mock-product-card {
+      background: var(--bg-input);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-md);
+      padding: 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .mock-head {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+
+    .stars-row {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 0.88rem;
+      font-weight: 700;
+      color: #fbbf24;
+    }
+
+    .stars-row span.muted {
+      color: var(--fg-secondary);
+      font-weight: 500;
+    }
+
+    .verify-cta {
+      appearance: none;
+      border: 1px solid var(--emerald-border);
+      background: var(--emerald-soft);
+      color: #86efac;
+      font-family: inherit;
+      font-size: 0.86rem;
+      font-weight: 700;
+      padding: 10px 14px;
+      border-radius: var(--radius-sm);
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      width: 100%;
+    }
+
+    .verify-cta.danger {
+      border-color: var(--brand-red-border);
+      background: var(--brand-red-soft);
+      color: #fca5a5;
+    }
+
+    .verify-cta.neutral {
+      border-color: var(--border-strong);
+      background: var(--bg-elevated);
+      color: var(--fg-secondary);
+    }
+
+    .drawer-card {
+      background: var(--bg-elevated);
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius-md);
+      padding: 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .proof-kv {
+      display: grid;
+      gap: 8px;
+      font-size: 0.85rem;
+    }
+
+    .proof-row {
+      display: flex;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 8px 10px;
+      border-radius: var(--radius-sm);
+      background: rgba(255, 255, 255, 0.03);
+      border: 1px solid var(--border-subtle);
+    }
+
+    .proof-row .k { color: var(--fg-secondary); }
+    .proof-row .v {
+      color: var(--fg-primary);
+      font-weight: 600;
+      text-align: right;
+      word-break: break-all;
+    }
+
+    /* Option Comparison Cards */
+    .option-card {
+      background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-lg);
+      padding: 22px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .option-card.recommended {
+      border-color: var(--emerald-border);
+      box-shadow: 0 0 0 1px rgba(34, 197, 94, 0.18);
+      background: linear-gradient(180deg, rgba(34, 197, 94, 0.06), rgba(22, 25, 29, 0.96) 35%);
+    }
+
+    .decision-box {
+      background: linear-gradient(180deg, rgba(255, 46, 41, 0.08), rgba(22, 25, 29, 0.96) 50%);
+      border: 1px solid var(--brand-red-border);
+      border-radius: var(--radius-lg);
+      padding: 24px;
+      margin-top: 22px;
+    }
+
+    footer {
+      padding: 32px 0 48px;
+      color: var(--fg-muted);
+      font-size: 0.84rem;
+    }
+
+    @media (max-width: 960px) {
+      .grid-3, .flow-steps { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .preview-body { grid-template-columns: 1fr; }
+    }
+
+    @media (max-width: 720px) {
+      .grid-2, .grid-3, .flow-steps { grid-template-columns: 1fr; }
+      .hero { padding: 34px 0 28px; }
+      section { padding: 36px 0; }
+      .topbar-inner { flex-direction: column; align-items: flex-start; gap: 8px; }
+      .nav-links { width: 100%; }
+    }
+  </style>
+</head>
+<body>
+  <div class="scroll-progress" aria-hidden="true"></div>
+
+  <!-- Sticky Topbar -->
+  <header class="topbar">
+    <div class="container topbar-inner">
+      <a href="#top" class="brand">
+        <span class="brand-dot" aria-hidden="true">R</span>
+        <span>Rate.vn · Phase 3 DOS Chain Origin</span>
+      </a>
+      <nav class="nav-links" aria-label="Điều hướng mục">
+        <a href="#tom-tat">1. Tóm tắt</a>
+        <a href="#hien-trang">2. Hạ tầng sẵn có</a>
+        <a href="#quyen-rieng-tu">3. On-Chain &amp; Zero-PII</a>
+        <a href="#kien-truc-ux">4. Kiến trúc &amp; UX 1 chạm</a>
+        <a href="#chi-phi-rui-ro">5. Chi phí, Thu hồi &amp; Rủi ro</a>
+        <a href="#lua-chon">6. Phương án duyệt</a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="top" class="container">
+    <!-- HERO -->
+    <section class="hero" id="tom-tat">
+      <div class="meta-row">
+        <span class="eyebrow">Đề xuất Kiến trúc Phase 3 · Trình Anh JOY duyệt</span>
+        <span class="meta-chip">Issue: DOS/Rate#4350</span>
+        <span class="meta-chip">Ngày: 2026-12-19</span>
+        <span class="meta-chip">Cross-Repo Read-Only Audit: DOS.Me + DOS-Chain</span>
+      </div>
+
+      <h1>Neo Dấu Xác Thực Nguồn Gốc Sản Phẩm &amp; Giấy Phép VN Lên DOS Chain (Phase 3)</h1>
+
+      <p class="hero-sub">
+        Sau khi <strong>Phase 1, 1.5</strong> và phần UI/API cốt lõi của <strong>Phase 2</strong> (<code>#4334</code> / <code>PR #4337</code>) đã live trên production (Wave 58N-58O), cùng các nâng cấp nối <code>/inspect</code> (<code>PR #4346</code>, <code>PR #4347</code>) và migration bảng <code>rate.product_identifiers</code> / <code>rate.product_certifications</code> (<code>DOS/DOS.Me#2995</code> / <code>PR #2997</code>) đã merge vào <code>dev</code>, tài liệu này trình bày kiến trúc <strong>Phase 3</strong> dựa trên kiểm chứng trực tiếp mã nguồn <code>DOS.Me</code> và <code>DOS-Chain</code>: tái sử dụng toàn bộ bộ hợp đồng <strong>EAS (Ethereum Attestation Service)</strong> đã live trên <strong>DOS Chain Mainnet (7979)</strong> để người mua trên <code>rate.vn</code> kiểm chứng tính toàn vẹn hồ sơ sản phẩm chỉ với <strong>1 chạm - không cần ví crypto - 0 phí gas</strong>.
+      </p>
+
+      <div class="kpi-grid">
+        <div class="kpi-card">
+          <div class="kpi-label">Smart Contract cần viết mới</div>
+          <div class="kpi-value text-emerald">0 Contract</div>
+          <div class="kpi-note">Tái sử dụng 100% <code>EAS</code>, <code>SchemaRegistry</code>, <code>DOSAttester</code>, <code>DOSResolver</code>, <code>Indexer</code> đã live.</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">Chi phí người mua kiểm chứng</div>
+          <div class="kpi-value text-sky">$0 · 0 Ví</div>
+          <div class="kpi-note">Đọc qua <code>eth_call</code> + CDN <code>doschain.com/api/v1/attestation</code> (<code>s-maxage=30</code>).</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">Dữ liệu cá nhân lên chuỗi</div>
+          <div class="kpi-value text-red">Tuyệt đối 0 PII</div>
+          <div class="kpi-note">Cấm tuyệt đối IMEI, số serial trần, IP người quét, hóa đơn cá nhân hay CCCD.</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">Chuẩn hiển thị điểm Rate</div>
+          <div class="kpi-value text-amber">100% Thang 5 Sao (★)</div>
+          <div class="kpi-note">Dấu DOS Chain bảo chứng nguồn gốc &amp; giấy phép; không can thiệp điểm 5 sao độc lập.</div>
+        </div>
+      </div>
+
+      <!-- Context Recap after Phase 1 / 1.5 / 2 -->
+      <div class="table-wrap" style="margin-top: 26px;">
+        <table>
+          <thead>
+            <tr>
+              <th>Giai đoạn</th>
+              <th>Trạng thái thực tế (Đối chiếu Repo)</th>
+              <th>Năng lực đã đạt được</th>
+              <th>Khoảng trống mà Phase 3 giải quyết</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><span class="pill pill-emerald">Phase 1 &amp; 1.5</span></td>
+              <td><strong>Đã live Production</strong> (Wave 58N-58O: <code>#4320</code>/<code>PR #4326</code>, <code>#4331</code>/<code>PR #4336</code>, <code>#4332</code>/<code>PR #4338</code>)</td>
+              <td>Quét camera &amp; ảnh vỏ hộp cục bộ (<code>CameraBarcodeScannerModal</code>, <code>origin-image-decode.ts</code>), giải mã GS1 Digital Link, tách biệt đầu số GS1 với nơi sản xuất, lá chắn QR Phishing qua DOSafe, chặn lưu IMEI.</td>
+              <td>Chỉ xác nhận cấu trúc mã hợp lệ trên máy; chưa có hồ sơ pháp lý và chưa chứng minh được dữ liệu không bị sửa ngầm.</td>
+            </tr>
+            <tr>
+              <td><span class="pill pill-sky">Phase 2</span></td>
+              <td><strong>UI/API lõi đã live</strong> (Wave 58O: <code>#4334</code>/<code>PR #4337</code>); <strong><code>#4343</code>/<code>PR #4346</code>, <code>#4342</code>/<code>PR #4347</code> &amp; <code>DOS/DOS.Me#2995</code>/<code>PR #2997</code> đã merge <code>dev</code></strong></td>
+              <td>Bảng <code>rate.product_identifiers</code> &amp; <code>rate.product_certifications</code>, API <code>/api/v1/rate/origin-lookup</code>, khối <code>ProductOriginRegulatorySection</code> trên trang sản phẩm kèm điểm 5 sao.</td>
+              <td>Dữ liệu mới nằm trong database nội bộ Supabase: người mua &amp; đối tác chưa thể tự kiểm chứng độc lập bên ngoài Rate khi có tranh chấp hoặc thu hồi giấy phép.</td>
+            </tr>
+            <tr>
+              <td><span class="pill pill-amber">Phase 3 (Đề xuất)</span></td>
+              <td><strong>Đang trình duyệt</strong> (<code>DOS/Rate#4350</code>)</td>
+              <td>Đóng dấu mật mã bất biến trên <strong>DOS Chain Mainnet (7979)</strong> cho hồ sơ nguồn gốc &amp; giấy phép đã đối chiếu, nối pháp nhân qua <code>DOS.Me OrgVerify</code>, kiểm chứng 1 chạm &amp; thu hồi tức thì.</td>
+              <td>Hoàn thiện vòng tin cậy (Trust Loop) cho người tiêu dùng và mở đường cho B2B Brand Partner (Merkle Batch) khi có nhãn hàng pilot.</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- SECTION 2: ECOSYSTEM INVENTORY -->
+    <section id="hien-trang">
+      <div class="section-kicker">Mục 2 · Kiểm kê Hạ tầng Thực tế (Read-Only Audit từ DOS.Me &amp; DOS-Chain)</div>
+      <h2>Những gì ĐÃ LIVE sẵn để tái sử dụng vs Adapter mỏng cần xây cho Rate</h2>
+      <p class="section-desc">
+        Toàn bộ địa chỉ hợp đồng, tên module và API dưới đây đều được kiểm chứng trực tiếp từ mã nguồn <code>~/Projects/DOS-Chain</code> và <code>~/Projects/DOS.Me</code> (chế độ chỉ đọc, không sửa bất kỳ tệp nào ngoài <code>DOS/Rate</code>).
+      </p>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Thành phần hạ tầng</th>
+              <th>Nguồn mã nguồn đã xác minh</th>
+              <th>Địa chỉ / Endpoint thực tế</th>
+              <th>Khả năng tái sử dụng cho Rate Phase 3</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>Mạng DOS Chain Mainnet &amp; Testnet</strong></td>
+              <td><code>DOS-Chain/configs/network-identity.json</code><br /><code>DOS-Chain/configs/GenesisMainnet.json</code></td>
+              <td class="mono-addr">
+                Mainnet: Chain ID <code>7979</code> · <code>https://main.doschain.com</code> · Explorer <code>https://doscan.io</code><br />
+                Genesis: <code>0x3b5fbd60...4e2e82b</code> · Block ~2s · <code>minBaseFee: 25 gwei</code><br />
+                Testnet: Chain ID <code>3939</code> · <code>https://test.doschain.com</code> · Explorer <code>https://test.doscan.io</code>
+              </td>
+              <td><span class="pill pill-emerald">Tái sử dụng 100%</span><br />Diễn tập trước trên Testnet <code>3939</code>, chạy thật trên Mainnet <code>7979</code>.</td>
+            </tr>
+            <tr>
+              <td><strong>Bộ Hợp đồng EAS Core</strong><br />(<code>EAS</code>, <code>SchemaRegistry</code>, <code>Indexer</code>)</td>
+              <td><code>DOS-Chain/contracts/src/eas/EAS.sol</code><br /><code>Indexer.sol</code>, <code>chains.ts</code></td>
+              <td class="mono-addr">
+                EAS (7979): <code>0x79799066b2b5072E4B154Bedde14Dbc22caa0EA5</code><br />
+                SchemaRegistry: <code>0x7979E91c465d3dde4faA7a6601b5b2c1C66c9999</code><br />
+                Indexer: <code>0x79790d42648B9Cb2EC1Cda9BAAE9c04cBD731D96</code>
+              </td>
+              <td><span class="pill pill-emerald">Tái sử dụng 100%</span><br />Chỉ đăng ký thêm 1 schema string mới (hoặc 2 nếu bật B2B batch), không deploy contract mới.</td>
+            </tr>
+            <tr>
+              <td><strong>Cổng ghi &amp; Kiểm soát quyền</strong><br />(<code>DOSAttester</code>, <code>DOSResolver</code>, <code>DOSVerifier</code>)</td>
+              <td><code>DOS-Chain/contracts/src/eas/DOSAttester.sol</code><br /><code>DOSResolver.sol</code>, <code>DOSVerifier.sol</code><br /><code>DOS.Me/.../attestation/constants/index.ts</code></td>
+              <td class="mono-addr">
+                DOSAttester (7979): <code>0x7979f1310d4e608f7E0f75C44228de40DAeAa77E</code><br />
+                DOSResolver (7979): <code>0x79792c983a052A24165E988b91690C34f815b055</code><br />
+                DOSVerifier (7979): <code>0x797945b5d4bd23c83efe81ca652e66eafd2dc0de</code>
+              </td>
+              <td><span class="pill pill-emerald">Tái sử dụng 100%</span><br /><code>DOSAttester</code> có sẵn <code>attest()</code>, <strong><code>multiAttest()</code></strong> (batch nhiều dấu trong 1 tx), <code>revoke()</code>, <code>ATTESTER_ROLE</code>, <code>Pausable</code>, và tự gọi <code>Indexer</code>.</td>
+            </tr>
+            <tr>
+              <td><strong>Cổng Kiểm chứng Công khai &amp; SDK</strong></td>
+              <td><code>DOS-Chain/apps/web/src/app/api/v1/attestation/route.ts</code><br /><code>apps/web/src/app/attestation/[uid]/page.tsx</code><br /><code>packages/agent-sdk/src/eas.ts</code> &amp; <code>zero-pii-eas.ts</code></td>
+              <td class="mono-addr">
+                API: <code>GET https://doschain.com/api/v1/attestation?uid=0x...&amp;network=mainnet</code><br />
+                Web UI: <code>https://doschain.com/attestation/&lt;uid&gt;</code><br />
+                Cache CDN: <code>s-maxage=30, stale-while-revalidate=60</code> · CORS <code>*</code>
+              </td>
+              <td><span class="pill pill-emerald">Tái sử dụng 100%</span><br />Tự kiểm tra <code>chainId</code> + <code>genesisHash</code> (fail-closed), tự giải mã ABI từ <code>SchemaRegistry</code>, trả <code>valid | revoked | expired | not_found</code>.</td>
+            </tr>
+            <tr>
+              <td><strong>Relayer ghi On-Chain &amp; Cờ Rủi ro</strong><br />(<code>ContractService</code> &amp; <code>ENTITY_FLAG</code>)</td>
+              <td><code>DOS.Me/apps/api/src/modules/attestation/contract.service.ts</code><br /><code>apps/api/src/modules/trust/trust-attest.service.ts</code></td>
+              <td class="mono-addr">
+                Mainnet <code>ENTITY_FLAG</code> UID:<br />
+                <code>0x59a2a28a81d3ddf7a90c71239597d5ee2dd178f89ac60094a4d1298781241749</code>
+              </td>
+              <td><span class="pill pill-sky">Tái sử dụng + Mở rộng mỏng</span><br />Đã có sẵn khóa tuần tự <code>withAttesterLock()</code> chống trùng nonce, chốt trần gas <code>assertGasWithinCap()</code> (100 gwei / <code>DEFAULT_MAX_GAS_LIMIT = 2,000,000</code>), <code>simulateContract()</code>, <code>attest()</code>, <code>attestEntityFlag()</code> và <code>revoke()</code> (hiện ghim cứng <code>TRUST_SCORE_SCHEMA_UID</code>). <strong>Cần bổ sung mới trong Phase 3:</strong> thêm <code>multiAttest()</code> + <code>revokeForSchema(schemaUID, uid)</code> vào <code>ContractService</code> và thêm chữ ký hàm <code>multiAttest</code> vào <code>DOS_ATTESTER_ABI</code> (<code>constants/index.ts</code>).</td>
+            </tr>
+            <tr>
+              <td><strong>Xác minh Pháp nhân Doanh nghiệp</strong><br />(<code>DOS.Me OrgVerify</code>)</td>
+              <td><code>DOS.Me/apps/api/src/modules/org-verification/org-verify.service.ts</code><br /><code>org-verify.controller.ts</code></td>
+              <td class="mono-addr">
+                <code>GET /v1/organizations/verify</code><br />
+                Hỗ trợ: <code>tax_id</code> (VN MST), <code>lei</code> (GLEIF), <code>domain</code>, <code>org_id</code>, <code>slug</code>
+              </td>
+              <td><span class="pill pill-emerald">Tái sử dụng trực tiếp</span><br />Đối chiếu đơn vị đứng tên giấy phép trên bao bì với pháp nhân đã xác minh (<code>domain_verified</code> / <code>verified_owner</code>) + kiểm tra cờ rủi ro DOSafe.</td>
+            </tr>
+            <tr>
+              <td><strong>Account Abstraction (ERC-4337)</strong></td>
+              <td><code>DOS-Chain/docs/features/DOS-Chain-Account-Abstraction.md</code></td>
+              <td class="mono-addr">
+                <code>EntryPoint v0.7</code>, <code>SingletonPaymasterV7</code>, <code>Rundler v0.11.0</code> tại <code>https://bundler.doschain.com</code> (~0.6-0.9s)
+              </td>
+              <td><span class="pill pill-neutral">Chưa cần ở Phase 3A</span><br />Paymaster hiện khóa chặt chỉ cho self-call DOS ID; Rate Phase 3A dùng Relayer <code>ATTESTER_ROLE</code> (Approach A), người mua chỉ đọc 0 gas nên không cần AA.</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="grid-2">
+        <div class="card card-good">
+          <h3><span class="text-emerald">Tái sử dụng trực tiếp (Tiết kiệm 80% khối lượng)</span></h3>
+          <ul class="list-clean">
+            <li><span class="bullet bullet-good">✓</span><span><strong>Không phải kiểm toán hợp đồng thông minh mới:</strong> Toàn bộ lớp lưu trữ bất biến, phân quyền <code>ATTESTER_ROLE</code>, thu hồi <code>revoke()</code>, chỉ mục <code>Indexer</code> và giải mã schema đã chạy production.</span></li>
+            <li><span class="bullet bullet-good">✓</span><span><strong>Không phải giữ private key ví blockchain trong ứng dụng web Rate.vn:</strong> Định tuyến lệnh ký qua endpoint nội bộ của <code>DOS.Me API</code> (tái sử dụng nền tảng bảo vệ <code>withAttesterLock()</code>, <code>assertGasWithinCap()</code>, <code>simulateContract()</code> và ví GCP Secret Manager của <code>ContractService</code>, chỉ bổ sung thêm 2 hàm mỏng <code>multiAttest()</code> và <code>revokeForSchema()</code>).</span></li>
+            <li><span class="bullet bullet-good">✓</span><span><strong>Trang chứng cứ độc lập đã có sẵn:</strong> Mọi dấu đều có đường dẫn công khai <code>doschain.com/attestation/&lt;uid&gt;</code> và link đối chiếu sang <code>doscan.io</code>.</span></li>
+          </ul>
+        </div>
+
+        <div class="card card-sky">
+          <h3><span class="text-sky">4 thành phần Adapter mỏng cần bổ sung cho Phase 3</span></h3>
+          <ul class="list-clean">
+            <li><span class="bullet bullet-sky">1</span><span><strong>Đăng ký 1 EAS Schema mới trên <code>DOS-Chain</code>:</strong> <code>rate.product.origin.v1</code> qua <code>SchemaRegistry.register()</code> (có <code>revocable = true</code>, resolver = <code>DOSResolver</code>) và bật <code>DOSAttester.allowSchema()</code>.</span></li>
+            <li><span class="bullet bullet-sky">2</span><span><strong>Bảng ánh xạ trong Shared DB (qua PR <code>DOS.Me</code>):</strong> <code>rate.product_attestations</code> lưu <code>master_product_id</code>, <code>chain_id</code>, <code>schema_uid</code>, <code>attestation_uid</code>, <code>evidence_bundle_hash</code>, <code>canonical_jcs_bytes</code> (bản byte JCS gốc bất biến), <code>tx_hash</code>, <code>status</code>, <code>revoked_at</code>, <code>revocation_reason</code> (<code>superseded | regulatory_revoked</code>) và <code>superseded_by_uid</code> (read-only với <code>anon/authenticated</code>, ghi qua <code>service_role</code>).</span></li>
+            <li><span class="bullet bullet-sky">3</span><span><strong><code>RateOriginAttestAdapter</code> + Mở rộng <code>DOS.Me ContractService</code>:</strong> Bổ sung <code>multiAttest()</code>, <code>revokeForSchema(schemaUID, uid)</code> và entry <code>multiAttest</code> trong <code>DOS_ATTESTER_ABI</code>. Adapter gom đợt <strong>8-10 SKU/tx</strong> đạt chuẩn <code>authority_matched</code> / <code>brand_attested</code> (yêu cầu <code>activeCertCount &gt;= 1</code> và <code>expirationTime &gt; now + 3600s</code>), tuần tự hóa JSON chuẩn hóa <strong>RFC 8785 (JCS)</strong> không PII, băm SHA-256 trên đúng chuỗi byte gốc, gọi <code>multiAttest()</code> và phục vụ nguyên văn chuỗi byte JCS bất biến tại <code>GET /api/v1/rate/origin-evidence/&lt;uid&gt;.json</code>.</span></li>
+            <li><span class="bullet bullet-sky">4</span><span><strong>UI Kiểm chứng 1 chạm trên <code>DOS/Rate</code>:</strong> Hiển thị huy hiệu DOS Chain trên <code>ProductOriginRegulatorySection</code> và <code>OriginCatalogMatchCard</code> (<code>/inspect</code>), kèm ngăn kéo fail-closed kiểm tra <code>chainId</code>, <code>schema</code>, <code>attester</code>, <code>masterProductHash</code>/<code>gtin14</code> và tự băm SHA-256 trực tiếp trên <code>response.arrayBuffer()</code> của <code>&lt;uid&gt;.json</code> so với <code>certBundleHash</code> trên <code>doschain.com</code>, không cần ví.</span></li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="callout callout-warn" style="margin-top: 18px; margin-bottom: 0;">
+        <div class="callout-icon" style="background: var(--amber-soft); color: #fbbf24;">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path><line x1="12" y1="9" x2="12" y2="13"></line><line x1="12" y1="17" x2="12.01" y2="17"></line></svg>
+        </div>
+        <div>
+          <strong style="color: #fde68a; display: block; margin-bottom: 4px;">Phát hiện quan trọng khi kiểm chứng chéo 2 repo (Cần khóa trước khi code)</strong>
+          <span style="color: var(--fg-secondary); font-size: 0.9rem;">
+            Tài liệu lịch sử cũ <code>DOS-Chain/docs/integration/dosme-identity-attestation-integration.md</code> (tháng 3/2026) ghi địa chỉ <code>DOSAttester</code> / <code>DOSResolver</code> trước đợt di trú L1 (<code>0x79790513...</code>), trong khi mã nguồn đang chạy thực tế ở cả <code>DOS-Chain/packages/agent-sdk/src/chains.ts</code> và <code>DOS.Me/apps/api/src/modules/attestation/constants/index.ts</code> đều đồng nhất ở bộ địa chỉ mới (<code>0x7979f131...a77e</code> và <code>0x79792c98...b055</code>). Ngoài ra, <code>TRUST_SCORE</code> schema UID đang có sai khác giữa 2 tệp cấu hình (không ảnh hưởng Rate vì Rate dùng schema riêng). <strong>Quy tắc bắt buộc ở Phase 3:</strong> mọi adapter phải đọc cấu hình từ nguồn canonical hiện hành và chạy kiểm tra fail-closed <code>eth_chainId</code> + <code>genesisHash</code> + <code>isSchemaAllowed()</code> trước khi phát giao dịch.
+          </span>
+        </div>
+      </div>
+    </section>
+
+    <!-- SECTION 3: ON-CHAIN VS OFF-CHAIN PRIVACY MATRIX -->
+    <section id="quyen-rieng-tu">
+      <div class="section-kicker">Mục 3 · Ma trận Dữ liệu On-Chain vs Off-Chain &amp; Bất biến Zero-PII</div>
+      <h2>Chỉ neo bằng chứng công khai của Sản phẩm - Tuyệt đối không đưa PII lên chuỗi</h2>
+      <p class="section-desc">
+        Thiết kế tuân thủ đồng thời bất biến quyền riêng tư đã kiểm định ở Phase 2 (<code>product-origin-profile.ts</code>) và chuẩn <strong>Zero-PII On-Chain</strong> trong <code>DOS-Chain/docs/architecture/RFC-Vietnam-Identity-Law-43-2026-Zero-PII-EAS-Proofs.md</code> (Luật Định danh &amp; Xác thực điện tử số 43/2026/QH16, hiệu lực chung từ 2027-07-01). Dữ liệu trên blockchain là công khai vĩnh viễn và không thể xóa, vì vậy chỉ các trường công khai ở cấp danh mục sản phẩm và mã băm mật mã mới được phép ghi on-chain.
+      </p>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Nhóm dữ liệu</th>
+              <th>On-Chain (DOS Chain EAS - Công khai bất biến)</th>
+              <th>Off-Chain (Supabase <code>rate.*</code> / Storage nội bộ)</th>
+              <th>TUYỆT ĐỐI CẤM LÊN CHAIN (Và chính sách riêng tư)</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>Định danh Sản phẩm (Cấp SKU)</strong></td>
+              <td><code>masterProductHash</code> (<code>keccak256("RATE_PRODUCT_V1:" + master_product_id)</code>), <code>gtin14</code> công khai trên bao bì, <code>originCountry</code> (mã ISO-2 như <code>VN</code>, <code>JP</code>, <code>KR</code>).</td>
+              <td><code>rate.product_identifiers</code>: toàn bộ mã EAN-13, EAN-8, UPC-A, GTIN-14, JAN, <code>brand_mpn</code>, <code>market_code</code> (<code>VN/A</code>), <code>gs1_prefix_country</code>, <code>source_url</code>.</td>
+              <td><span class="pill pill-red">CẤM</span> <strong>IMEI (15-16 số)</strong>, số Serial cá nhân từng máy/từng hộp, địa chỉ MAC/Bluetooth. (Rate cũng từ chối lưu các mã này vào DB).</td>
+            </tr>
+            <tr>
+              <td><strong>Giấy phép &amp; Công bố VN</strong><br />(NĐ 43/2017 &amp; 111/2021)</td>
+              <td><code>certBundleHash</code> (SHA-256 trên đúng chuỗi byte JCS gốc của bộ giấy phép VN công khai gồm <code>master_product_id</code>, <code>gtin14</code>, số ĐKSP ATTP, CBMP, CR/ICT, cơ quan cấp, ngày hiệu lực), <code>activeCertCount</code> (bắt buộc <code>&gt;= 1</code>; chặn đóng dấu khi bằng <code>0</code>). Trường <code>AttestationRequestData.expirationTime</code> là <strong>header native của EAS</strong> (không nằm trong payload schema): đặt bằng mốc hết hạn sớm nhất của các chứng chỉ còn hiệu lực; bắt buộc lọc <strong><code>expirationTime &gt; now + 3600s</code></strong> (biên an toàn 1 giờ) khi gom lô để tránh race lúc đưa vào block làm revert cả lô <code>multiAttest()</code>, đồng thời có job định kỳ cấp dấu mới trước mốc hết hạn 24 giờ nếu SKU vẫn còn giấy phép khác hợp lệ.</td>
+              <td><code>rate.product_certifications</code>: số công bố chi tiết, tên cơ quan cấp, link tra cứu cổng nhà nước (VFA, DAV, VNTA), ghi chú nhãn phụ tiếng Việt; đồng thời lưu và trả <strong>nguyên văn chuỗi byte JCS gốc bất biến (Zero-PII, RFC 8785, không re-serialize/pretty-print)</strong> tại <code>/api/v1/rate/origin-evidence/&lt;uid&gt;.json</code> để bên thứ ba băm thẳng byte gốc. Ảnh/PDF nội bộ vẫn giữ kín trong Storage riêng.</td>
+              <td><span class="pill pill-red">CẤM</span> Hồ sơ nội bộ có chữ ký cá nhân, CCCD người đại diện pháp luật, hợp đồng thương mại giữa hãng và đại lý.</td>
+            </tr>
+            <tr>
+              <td><strong>Pháp nhân sở hữu / Phân phối</strong></td>
+              <td><code>issuerOrgHash</code> = <code>keccak256("DOS_ORG_V1:" + dos_org_id)</code> dùng <strong>mã tổ chức mờ (opaque UUID)</strong> do <code>DOS.Me OrgVerify</code> cấp (hoặc <code>HMAC-SHA256</code> có khóa server) kèm <code>verifierTier</code>. <strong>Tuyệt đối KHÔNG băm trực tiếp MST không muối lên chain.</strong></td>
+              <td><code>rate.businesses</code> + kết quả cache từ <code>DOS.Me /v1/organizations/verify</code> (chỉ công khai MST doanh nghiệp 10/13 chữ số hoặc LEI quốc tế, domain xác minh, trạng thái an toàn DOSafe).</td>
+              <td><span class="pill pill-red">CẤM</span> <strong>MST 12 chữ số trùng số định danh cá nhân / CCCD</strong> của cá nhân hoặc hộ kinh doanh (theo TT 86/2024/TT-BTC từ 07/2025 - từ chối cấp dấu on-chain để tránh brute-force lộ CCCD công dân theo Luật 43/2026), SĐT cá nhân, email nội bộ, tài khoản ngân hàng.</td>
+            </tr>
+            <tr>
+              <td><strong>Tương tác người mua &amp; Quét mã</strong></td>
+              <td><strong>Không ghi bất kỳ sự kiện quét nào của người mua lên chuỗi.</strong> Luồng người mua là 100% chỉ đọc (read-only).</td>
+              <td>Lịch sử quét lưu cục bộ trên trình duyệt người dùng (<code>origin-history.ts</code>); đánh giá 5 sao và giá sàn nằm trên bảng <code>rate.*</code>.</td>
+              <td><span class="pill pill-red">CẤM</span> IP người dùng, <code>user_id</code>, tọa độ GPS, ảnh chụp bao bì/hóa đơn mua hàng, biên lai thanh toán cá nhân.</td>
+            </tr>
+            <tr>
+              <td><strong>Trạng thái thu hồi &amp; Cảnh báo</strong></td>
+              <td>Trạng thái <code>revocationTime</code> native của EAS khi giấy phép hết hiệu lực/bị thu hồi; và cờ <code>ENTITY_FLAG</code> nếu phát hiện hàng giả/thu hồi diện rộng.</td>
+              <td><code>rate.product_certifications.verification_status</code> (<code>revoked</code> / <code>expired</code>) + lịch sử audit lý do thu hồi (link công văn Cục ATTP / Cục QLD).</td>
+              <td><span class="pill pill-red">CẤM</span> Ghi cáo buộc chưa qua xác minh công khai; mọi lệnh <code>ENTITY_FLAG</code> phải gắn <code>evidence_hash</code> dẫn về nguồn công văn chính thức.</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <!-- Concrete EAS Schema Definitions -->
+      <div class="grid-2">
+        <div class="card card-good">
+          <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 8px;">
+            <h3 style="margin: 0;">Schema 1 (MVP Phase 3A): <code>rate.product.origin.v1</code></h3>
+            <span class="pill pill-emerald">Revocable = true · DOSResolver</span>
+          </div>
+          <p style="margin: 0 0 8px; font-size: 0.89rem; color: var(--fg-secondary);">
+            Mỗi SKU sản phẩm đã đạt kiểm định pháp lý có 1 dấu EAS chủ động. Khi cập nhật giấy phép mới, tạo dấu mới trỏ <code>refUID = oldUid</code> trước rồi mới gọi <code>revoke(oldUid)</code> (tránh để sản phẩm hợp lệ rơi vào trạng thái <code>revoked</code> mồ côi nếu lệnh sau lỗi). Trường <code>expirationTime</code> dùng header native <code>AttestationRequestData</code> của EAS.
+          </p>
+<pre>bytes32 masterProductHash,
+string gtin14,
+bytes2 originCountry,
+bytes32 certBundleHash,
+bytes32 issuerOrgHash,
+uint8 verifierTier,
+uint8 activeCertCount,
+uint64 verifiedAt</pre>
+          <p style="margin: 10px 0 0; font-size: 0.83rem; color: var(--fg-muted);">
+            <strong>Thang <code>verifierTier</code>:</strong> <code>1</code> = Đối chiếu cổng cơ quan quản lý VN (<code>authority_matched</code>), <code>2</code> = Nhãn hàng/NPP đã qua <code>DOS.Me OrgVerify</code> xác nhận (<code>brand_attested</code>), <code>3</code> = Đối chiếu song song cả Hãng &amp; Cổng quản lý VN. <em>Không bao giờ cấp dấu cho dữ liệu <code>open_catalog</code> hay <code>community_verified</code> chưa thẩm định.</em>
+          </p>
+        </div>
+
+        <div class="card card-amber">
+          <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 8px;">
+            <h3 style="margin: 0;">Schema 2 (Mở rộng B2B Phase 3B): <code>rate.product.batch.v1</code></h3>
+            <span class="pill pill-amber">Chỉ bật khi có đối tác B2B</span>
+          </div>
+          <p style="margin: 0 0 8px; font-size: 0.89rem; color: var(--fg-secondary);">
+            Nối <code>refUID</code> về <code>originUID</code> của SKU. Thay vì đẩy hàng trăm nghìn số serial lên chain, chỉ neo duy nhất 1 gốc Merkle cho toàn bộ lô sản xuất.
+          </p>
+<pre>bytes32 batchIdHash,
+bytes32 lotCodeHash,
+uint64 mfgDate,
+uint64 expDate,
+bytes32 unitMerkleRoot,
+uint32 unitCount</pre>
+          <p style="margin: 10px 0 0; font-size: 0.83rem; color: var(--fg-muted);">
+            <strong>Cách tạo lá Merkle (Zero-PII):</strong> <code>leaf = keccak256(abi.encode("RATE_UNIT_V1", batchIdHash, hmacSha256(brandSecret, qrToken)))</code>. Khi người mua quét tem hộp ở Phase 3B, backend cấp Merkle Proof đối chiếu khớp <code>unitMerkleRoot</code> on-chain mà không lộ danh sách serial của hãng.
+          </p>
+        </div>
+      </div>
+    </section>
+
+    <!-- SECTION 4: END-TO-END ARCHITECTURE & 1-CLICK UX -->
+    <section id="kien-truc-ux">
+      <div class="section-kicker">Mục 4 · Kiến trúc End-to-End &amp; Trải nghiệm Kiểm chứng 1 Chạm</div>
+      <h2>Từ Database <code>rate.*</code> lên DOS Chain Mainnet và về <code>rate.vn</code> không cần ví Crypto</h2>
+      <p class="section-desc">
+        Hệ thống tách bạch hoàn toàn hai đường: <strong>Đường Ghi (Write Path - Bất đồng bộ theo lô)</strong> chạy phía server có khóa bảo mật, và <strong>Đường Đọc (Read Path - Tức thì, 0 gas)</strong> phục vụ hàng triệu lượt xem trên trang sản phẩm và <code>/inspect</code>.
+      </p>
+
+      <!-- Inline SVG Architecture Diagram -->
+      <div class="diagram-card">
+        <div style="display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 10px;">
+          <div>
+            <h3 style="margin: 0 0 4px;">Sơ đồ Luồng Ghi (Attest / Revoke) &amp; Luồng Kiểm chứng 1 Chạm (Verify)</h3>
+            <span style="font-size: 0.85rem; color: var(--fg-secondary);">Mọi khóa ký nằm ở tầng Backend Relayer; trình duyệt người mua không bao giờ ký giao dịch hay kết nối ví.</span>
+          </div>
+          <span class="pill pill-emerald">Write: Batch Relayer · Read: 0 Gas CDN</span>
+        </div>
+
+        <div class="svg-scroll">
+          <svg viewBox="0 0 1060 360" fill="none" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Sơ đồ kiến trúc Phase 3 giữa Rate.vn, DOS.Me và DOS Chain">
+            <defs>
+              <marker id="arrow-emerald" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="#4ade80" />
+              </marker>
+              <marker id="arrow-sky" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="#38bdf8" />
+              </marker>
+              <marker id="arrow-amber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="#fbbf24" />
+              </marker>
+            </defs>
+
+            <!-- Background lane bands -->
+            <rect x="8" y="10" width="1044" height="162" rx="14" fill="#121519" stroke="rgba(34,197,94,0.28)" stroke-width="1.2" />
+            <text x="24" y="32" fill="#4ade80" font-size="11" font-weight="700" letter-spacing="0.06em">LUỒNG GHI (WRITE PATH · BẤT ĐỒNG BỘ THEO LÔ · SERVER RELAYER TRẢ GAS)</text>
+
+            <rect x="8" y="190" width="1044" height="160" rx="14" fill="#121519" stroke="rgba(56,189,248,0.28)" stroke-width="1.2" />
+            <text x="24" y="212" fill="#7dd3fc" font-size="11" font-weight="700" letter-spacing="0.06em">LUỒNG ĐỌC &amp; KIỂM CHỨNG 1 CHẠM (READ PATH · 0 GAS · KHÔNG CẦN VÍ CRYPTO)</text>
+
+            <!-- Write Path Nodes -->
+            <rect x="26" y="48" width="215" height="106" rx="10" fill="#1c2026" stroke="rgba(255,255,255,0.18)" />
+            <text x="40" y="70" fill="#f3f4f6" font-size="13" font-weight="700">1. Supabase Shared DB</text>
+            <text x="40" y="90" fill="#9ca3af" font-size="11">rate.product_identifiers</text>
+            <text x="40" y="107" fill="#9ca3af" font-size="11">rate.product_certifications</text>
+            <text x="40" y="124" fill="#4ade80" font-size="11">Chỉ chọn bản ghi đã kiểm định</text>
+            <text x="40" y="140" fill="#9ca3af" font-size="10">(authority_matched / brand_attested)</text>
+
+            <rect x="285" y="48" width="225" height="106" rx="10" fill="#1c2026" stroke="rgba(245,158,11,0.45)" />
+            <text x="299" y="70" fill="#fbbf24" font-size="13" font-weight="700">2. Canonical Hash + OrgVerify</text>
+            <text x="299" y="90" fill="#9ca3af" font-size="11">Tạo JSON chuẩn hóa -&gt; SHA-256</text>
+            <text x="299" y="107" fill="#9ca3af" font-size="11">Gọi DOS.Me /v1/organizations/verify</text>
+            <text x="299" y="124" fill="#9ca3af" font-size="11">Đối chiếu VN MST / GLEIF LEI</text>
+            <text x="299" y="140" fill="#fbbf24" font-size="10">Chặn tuyệt đối mọi trường PII / IMEI</text>
+
+            <rect x="554" y="48" width="218" height="106" rx="10" fill="#1c2026" stroke="rgba(34,197,94,0.45)" />
+            <text x="568" y="70" fill="#4ade80" font-size="13" font-weight="700">3. DOS.Me Attest Relayer</text>
+            <text x="568" y="90" fill="#9ca3af" font-size="11">Mở rộng ContractService (+multiAttest)</text>
+            <text x="568" y="107" fill="#9ca3af" font-size="11">withAttesterLock + Trần 2M gas/tx</text>
+            <text x="568" y="124" fill="#9ca3af" font-size="11">Gom 8-10 SKU -&gt; multiAttest()</text>
+            <text x="568" y="140" fill="#4ade80" font-size="10">Key nằm trong GCP Secret Manager</text>
+
+            <rect x="816" y="48" width="218" height="106" rx="10" fill="#1c2026" stroke="#FF2E29" stroke-width="1.5" />
+            <text x="830" y="70" fill="#ff7b77" font-size="13" font-weight="700">4. DOS Chain Mainnet (7979)</text>
+            <text x="830" y="90" fill="#f3f4f6" font-size="11">DOSAttester -&gt; EAS (0x7979...0EA5)</text>
+            <text x="830" y="107" fill="#9ca3af" font-size="11">Auto-index qua Indexer + DOSResolver</text>
+            <text x="830" y="124" fill="#9ca3af" font-size="11">Lưu UID về rate.product_attestations</text>
+            <text x="830" y="140" fill="#ff7b77" font-size="10">Hỗ trợ revoke() &amp; refUID tức thì</text>
+
+            <!-- Write Path Arrows -->
+            <line x1="241" y1="101" x2="281" y2="101" stroke="#4ade80" stroke-width="2" marker-end="url(#arrow-emerald)" />
+            <line x1="510" y1="101" x2="550" y2="101" stroke="#4ade80" stroke-width="2" marker-end="url(#arrow-emerald)" />
+            <line x1="772" y1="101" x2="812" y2="101" stroke="#4ade80" stroke-width="2" marker-end="url(#arrow-emerald)" />
+
+            <!-- Link down from DOS Chain to Read Path -->
+            <line x1="925" y1="154" x2="925" y2="224" stroke="#38bdf8" stroke-width="2" stroke-dasharray="5 4" marker-end="url(#arrow-sky)" />
+
+            <!-- Read Path Nodes (Right to Left: Chain -> API -> Rate -> Buyer) -->
+            <rect x="816" y="228" width="218" height="104" rx="10" fill="#1c2026" stroke="rgba(56,189,248,0.45)" />
+            <text x="830" y="250" fill="#7dd3fc" font-size="13" font-weight="700">A. Cổng xác minh DOS Chain</text>
+            <text x="830" y="270" fill="#9ca3af" font-size="11">doschain.com/api/v1/attestation</text>
+            <text x="830" y="287" fill="#9ca3af" font-size="11">Đọc getAttestation() + getSchema()</text>
+            <text x="830" y="304" fill="#7dd3fc" font-size="11">Cache CDN 30s · 0 Gas</text>
+            <text x="830" y="320" fill="#9ca3af" font-size="10">Kiểm chứng chainId + genesisHash</text>
+
+            <rect x="554" y="228" width="218" height="104" rx="10" fill="#1c2026" stroke="rgba(56,189,248,0.45)" />
+            <text x="568" y="250" fill="#7dd3fc" font-size="13" font-weight="700">B. Rate Origin Verify &amp; JCS API</text>
+            <text x="568" y="270" fill="#9ca3af" font-size="11">Trả nguyên byte JCS &lt;uid&gt;.json (0 PII)</text>
+            <text x="568" y="287" fill="#9ca3af" font-size="11">So khớp SHA-256 DB với certBundleHash</text>
+            <text x="568" y="304" fill="#4ade80" font-size="11">Phân tách superseded vs revoked</text>
+            <text x="568" y="320" fill="#9ca3af" font-size="10">RPC lỗi: ẩn dấu xanh, hiện Phase 2</text>
+
+            <rect x="285" y="228" width="225" height="104" rx="10" fill="#1c2026" stroke="rgba(255,255,255,0.18)" />
+            <text x="299" y="250" fill="#f3f4f6" font-size="13" font-weight="700">C. Giao diện rate.vn &amp; /inspect</text>
+            <text x="299" y="270" fill="#9ca3af" font-size="11">ProductOriginRegulatorySection</text>
+            <text x="299" y="287" fill="#9ca3af" font-size="11">OriginCatalogMatchCard (/inspect)</text>
+            <text x="299" y="304" fill="#fbbf24" font-size="11">Điểm người mua &amp; chuyên gia: ★ 5 sao</text>
+            <text x="299" y="320" fill="#9ca3af" font-size="10">Ngăn kéo kiểm chứng 1 chạm</text>
+
+            <rect x="26" y="228" width="215" height="104" rx="10" fill="#1c2026" stroke="rgba(34,197,94,0.45)" />
+            <text x="40" y="250" fill="#4ade80" font-size="13" font-weight="700">D. Người tiêu dùng / Bên thứ ba</text>
+            <text x="40" y="270" fill="#9ca3af" font-size="11">Bấm 1 chạm "Kiểm chứng dấu"</text>
+            <text x="40" y="287" fill="#9ca3af" font-size="11">Băm rawBytes + kiểm 6 lớp fail-closed</text>
+            <text x="40" y="304" fill="#9ca3af" font-size="11">Valid, schema, attester, GTIN &amp; hash</text>
+            <text x="40" y="320" fill="#4ade80" font-size="10">Không cài app · Không cần ví</text>
+
+            <!-- Read Path Arrows (Right to Left) -->
+            <line x1="816" y1="280" x2="776" y2="280" stroke="#38bdf8" stroke-width="2" marker-end="url(#arrow-sky)" />
+            <line x1="554" y1="280" x2="514" y2="280" stroke="#38bdf8" stroke-width="2" marker-end="url(#arrow-sky)" />
+            <line x1="285" y1="280" x2="245" y2="280" stroke="#38bdf8" stroke-width="2" marker-end="url(#arrow-sky)" />
+          </svg>
+        </div>
+
+        <div class="flow-steps">
+          <div class="flow-step">
+            <div class="flow-num">Bước 01 · Chuẩn hóa</div>
+            <h4>Đóng gói Chứng cứ JCS</h4>
+            <p>Chỉ sản phẩm có giấy phép VN đã khớp cổng quản lý hoặc do pháp nhân xác minh nộp mới được tuần tự hóa theo chuẩn công khai <strong>RFC 8785 (JCS, UTF-8)</strong> không PII, băm SHA-256 thành <code>certBundleHash</code> và lưu bản chụp bất biến công khai.</p>
+          </div>
+          <div class="flow-step">
+            <div class="flow-num">Bước 02 · Đóng dấu lô</div>
+            <h4><code>multiAttest()</code> trên Chain 7979</h4>
+            <p>Relayer gom theo đợt <strong>8-10 SKU/tx</strong> (nằm an toàn dưới trần mặc định <code>2,000,000 gas</code> của <code>ContractService</code>) gọi <code>DOSAttester.multiAttest()</code>, lưu <code>attestation_uid</code>, <code>tx_hash</code> và xuất bản <code>/api/v1/rate/origin-evidence/&lt;uid&gt;.json</code>.</p>
+          </div>
+          <div class="flow-step">
+            <div class="flow-num">Bước 03 · 1 Chạm xem dấu</div>
+            <h4>Đối chiếu Fail-Closed 6 Lớp</h4>
+            <p>Khi người mua bấm kiểm chứng trên trang sản phẩm hoặc <code>/inspect</code>, trình duyệt tải nguyên văn chuỗi byte JCS của <code>&lt;uid&gt;.json</code> (không pretty-print, không <code>JSON.parse</code>/<code>stringify</code> lại trước khi băm), chạy <code>crypto.subtle.digest('SHA-256', arrayBuffer)</code> và bắt buộc thỏa đủ <strong>6 điều kiện</strong> với <code>doschain.com/api/v1/attestation</code>: (1) <code>chainId == 7979</code>, (2) <code>schema == RATE_ORIGIN_SCHEMA_UID</code>, (3) <code>attester == DOSAttester (7979)</code> đồng thời <code>uid</code> tồn tại hợp lệ trong <code>rate.product_attestations</code>, (4) <code>masterProductHash</code> + <code>gtin14</code> trên chain khớp đúng sản phẩm đang xem và trong <code>&lt;uid&gt;.json</code>, (5) <code>SHA-256(rawBytes) == certBundleHash</code>, (6) <code>status == 'valid'</code> tức <code>revocationTime == 0</code> và (<code>expirationTime == 0</code> hoặc <code>expirationTime &gt; now</code>). Sai bất kỳ điều kiện nào -&gt; không hiện xanh, hạ cấp về Phase 2 hoặc hiện nhãn trung tính/đỏ đúng theo <code>revocation_reason</code>.</p>
+          </div>
+          <div class="flow-step">
+            <div class="flow-num">Bước 04 · Tự kiểm độc lập</div>
+            <h4>Tải <code>&lt;uid&gt;.json</code> + <code>doschain.com</code></h4>
+            <p>Bất kỳ nhãn hàng hay bên thứ ba nào cũng có thể tải nguyên bản byte của <code>rate.vn/api/v1/rate/origin-evidence/&lt;uid&gt;.json</code>, chạy <code>sha256sum</code> trực tiếp trên tệp và tự kiểm đủ 6 điều kiện (<code>chainId</code>, <code>schema</code>, <code>attester</code>, <code>masterProductHash</code>/<code>gtin14</code>, <code>certBundleHash</code>, <code>revocationTime == 0</code> &amp; <code>expirationTime</code>) ngay trên <code>doschain.com/attestation/&lt;uid&gt;</code>. <strong>Ranh giới tin cậy minh bạch:</strong> vì <code>DOSAttester</code> (<code>DOSAttester.sol:104,141,163</code>) là proxy dùng chung cho mọi ví có <code>ATTESTER_ROLE</code> trong hệ sinh thái DOS, kiểm tra on-chain ở Phase 3A xác nhận tính bất biến trong ranh giới tin cậy hệ sinh thái DOS (kết hợp kiểm tra <code>uid</code> thuộc <code>rate.product_attestations</code> trên Rate); ở Phase 3B có thể siết riêng bằng chữ ký EIP-712 của khóa Rate hoặc schema resolver riêng.</p>
+          </div>
+        </div>
+      </div>
+
+      <!-- Interactive 1-Click UX Preview -->
+      <div class="preview-shell" aria-label="Bản mẫu tương tác kiểm chứng 1 chạm">
+        <div class="preview-toolbar">
+          <div>
+            <strong style="color: var(--fg-primary); font-size: 0.94rem;">Bản mẫu Giao diện Kiểm chứng 1 Chạm trên <code>rate.vn</code> &amp; <code>/inspect</code></strong>
+            <div style="font-size: 0.8rem; color: var(--fg-secondary);">Dữ liệu minh họa UI (tên sản phẩm, số công bố, UID giả lập - chưa phải hồ sơ thật đã neo on-chain). Bấm chọn 3 kịch bản để xem trước.</div>
+          </div>
+          <div class="tab-group" role="group" aria-label="Chọn kịch bản hiển thị">
+            <button type="button" class="tab-btn" data-scenario="valid" aria-pressed="true">1. Hợp lệ (Valid)</button>
+            <button type="button" class="tab-btn" data-scenario="revoked" aria-pressed="false">2. Đã thu hồi (Revoked)</button>
+            <button type="button" class="tab-btn" data-scenario="offchain" aria-pressed="false">3. Chưa neo (Off-chain)</button>
+          </div>
+        </div>
+
+        <div class="preview-body">
+          <!-- Left: Product Card on rate.vn / inspect -->
+          <div class="mock-product-card">
+            <div class="mock-head">
+              <div>
+                <div style="font-size: 0.76rem; color: var(--fg-muted); font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em;">Dữ liệu minh họa · Khớp GTIN-13 trên Rate.vn</div>
+                <h3 id="mock-title" style="margin: 4px 0 6px; font-size: 1.06rem;">Sữa rửa mặt DermoPure 400ml (Ví dụ minh họa)</h3>
+                <div class="stars-row" id="mock-stars">
+                  <span>★★★★★ 4.7</span>
+                  <span class="muted">(312 đánh giá người mua · Chuyên gia ★ 4.4)</span>
+                </div>
+              </div>
+              <span id="mock-status-pill" class="pill pill-emerald">Đã đóng dấu DOS Chain</span>
+            </div>
+
+            <div class="proof-kv">
+              <div class="proof-row">
+                <span class="k">Mã vạch GTIN / Đầu số GS1</span>
+                <span class="v" id="mock-gtin">3330001234560 · GS1 Pháp (300-379)</span>
+              </div>
+              <div class="proof-row">
+                <span class="k">Xuất xứ in trên bao bì</span>
+                <span class="v" id="mock-origin">Pháp (FR) · Nhập khẩu chính ngạch VN</span>
+              </div>
+              <div class="proof-row">
+                <span class="k">Giấy phép VN (NĐ 43 &amp; 111)</span>
+                <span class="v" id="mock-cert">CBMP-DEMO-001/26/CBMP-QLD (Cục QLD)</span>
+              </div>
+              <div class="proof-row">
+                <span class="k">Đơn vị đứng tên (DOS.Me OrgVerify)</span>
+                <span class="v" id="mock-org">Công ty TNHH DermoPure VN (Mẫu) · MST đã xác minh</span>
+              </div>
+            </div>
+
+            <button type="button" class="verify-cta" id="mock-cta">
+              <span>Kiểm chứng toàn vẹn trên DOS Chain (1 chạm · 0 gas)</span>
+            </button>
+          </div>
+
+          <!-- Right: 1-Click Verification Drawer -->
+          <div class="drawer-card" id="mock-drawer">
+            <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;">
+              <strong style="font-size: 0.96rem; color: var(--fg-primary);" id="drawer-title">Kết quả đối chiếu trực tiếp DOS Chain Mainnet (7979)</strong>
+              <span class="pill pill-emerald" id="drawer-badge">VALID · KHỚP 100%</span>
+            </div>
+            <p id="drawer-desc" style="margin: 0; font-size: 0.87rem; color: var(--fg-secondary);">
+              Hồ sơ nguồn gốc và số công bố mỹ phẩm trên Rate.vn khớp hoàn toàn với dấu mật mã bất biến đang có hiệu lực trên DOS Chain (dữ liệu minh họa UI).
+            </p>
+            <div class="proof-kv" id="drawer-kv">
+              <div class="proof-row">
+                <span class="k">Attestation UID (mẫu)</span>
+                <span class="v mono-addr">0x9a4f...e81c (Mainnet 7979)</span>
+              </div>
+              <div class="proof-row">
+                <span class="k">So khớp SHA-256 cục bộ (JCS)</span>
+                <span class="v text-emerald">Khớp 100% (&lt;uid&gt;.json == certBundleHash)</span>
+              </div>
+              <div class="proof-row">
+                <span class="k">Bản chụp chứng cứ công khai (0 PII)</span>
+                <span class="v text-sky">rate.vn/api/v1/rate/origin-evidence/0x9a4f...json</span>
+              </div>
+              <div class="proof-row">
+                <span class="k">Kiểm tra độc lập bên ngoài Rate</span>
+                <span class="v text-sky">doschain.com/attestation/0x9a4f...e81c</span>
+              </div>
+            </div>
+            <div id="drawer-footnote" style="font-size: 0.8rem; color: var(--fg-muted); border-top: 1px solid var(--border-subtle); padding-top: 10px;">
+              Lưu ý minh bạch: Đây là dữ liệu minh họa UI (chưa phải hồ sơ thật). Khi vận hành, dấu DOS Chain chứng thực tính toàn vẹn hồ sơ giấy phép cấp SKU do Rate đối chiếu; để kiểm tra từng hộp vật lý, vui lòng đối chiếu thêm tem nhãn phụ tiếng Việt và cổng hãng.
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- SECTION 5: COST, BATCHING, REVOCATION & RISKS -->
+    <section id="chi-phi-rui-ro">
+      <div class="section-kicker">Mục 5 · Chi phí Gas, Batching / Merkle, Thu hồi &amp; Kiểm soát Rủi ro</div>
+      <h2>Kinh tế vận hành thực tế và Cơ chế Thu hồi Giấy phép Tức thì</h2>
+      <p class="section-desc">
+        Tận dụng việc DOS Chain là mạng L1 riêng của hệ sinh thái (thông số <code>GenesisMainnet.json</code>: <code>minBaseFee = 25 gwei</code>, tốc độ 2 giây/block), chi phí đóng dấu rất thấp nếu chọn đúng chiến lược gom lô (batching). Mọi ước lượng gas bên dưới được ghi rõ là giả thuyết kỹ thuật cần đo thực nghiệm trên Testnet <code>3939</code> trước khi lên Mainnet.
+      </p>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Kịch bản đóng dấu</th>
+              <th>Cơ chế kỹ thuật</th>
+              <th>Ước tính Gas (Giả thuyết chờ đo Testnet 3939)</th>
+              <th>Quy đổi DOS ở 25 gwei</th>
+              <th>Khuyến nghị sử dụng</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>1 SKU đơn lẻ</strong></td>
+              <td><code>DOSAttester.attest()</code> + <code>Indexer.indexAttestation()</code></td>
+              <td>~180,000 - 260,000 gas / tx</td>
+              <td>~0.0045 - 0.0065 DOS</td>
+              <td>Chỉ dùng cho cập nhật khẩn cấp hoặc thu hồi đơn lẻ.</td>
+            </tr>
+            <tr>
+              <td><strong>Lô 8-10 SKU</strong><br />(Khuyến nghị MVP - khớp trần 2M gas)</td>
+              <td><code>DOSAttester.multiAttest()</code> (1 tx cho 8-10 SKU cùng schema; giữ nguyên trần <code>DEFAULT_MAX_GAS_LIMIT = 2,000,000</code> của <code>ContractService</code>)</td>
+              <td>~125,000 - 175,000 gas / SKU<br />(~1.0M - 1.75M gas / tx, an toàn dưới trần 2M gas)</td>
+              <td>~0.0031 - 0.0044 DOS / SKU<br />(10.000 SKU ~ 1.000-1.250 tx ~ 31-44 DOS)</td>
+              <td><strong>Tối ưu cho Phase 3A:</strong> Không phá trần gas mặc định 2M và tránh vượt <code>gasLimit</code> 8M/block. Chỉ cân nhắc nâng trần riêng cho batch (<code>&lt;= 4M gas</code> = 50% block) sau khi đo thực nghiệm trên Testnet <code>3939</code>.</td>
+            </tr>
+            <tr>
+              <td><strong>Lô 100.000 hộp B2B</strong></td>
+              <td>1 tx <code>rate.product.batch.v1</code> chứa <code>unitMerkleRoot</code></td>
+              <td>~200,000 - 260,000 gas cho cả 100.000 hộp</td>
+              <td>~0.0050 - 0.0065 DOS / lô</td>
+              <td><strong>Bắt buộc cho Phase 3B:</strong> Không bao giờ ghi từng serial lên chuỗi.</td>
+            </tr>
+            <tr>
+              <td><strong>Người mua kiểm chứng</strong></td>
+              <td><code>eth_call</code> qua <code>doschain.com/api/v1/attestation</code> (CDN 30s)</td>
+              <td><strong>0 gas</strong></td>
+              <td><strong>0 DOS ($0)</strong></td>
+              <td>Chịu tải hàng triệu lượt quét mà không tốn gas hay làm nghẽn block.</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="grid-2" style="margin-bottom: 20px;">
+        <div class="card card-bad">
+          <h3><span class="text-red">Luồng Thu hồi (Revocation) khi Giấy phép bị Hủy / Hết hạn</span></h3>
+          <ul class="list-clean">
+            <li><span class="bullet bullet-bad">1</span><span><strong>Kích hoạt sự kiện thu hồi:</strong> Khi crawler hoặc kiểm duyệt viên phát hiện công văn thu hồi số công bố (Cục ATTP / Cục QLD / Bộ Công Thương) hoặc giấy phép quá <code>expires_at</code>, Rate cập nhật ngay <code>rate.product_certifications.verification_status = 'revoked'</code> (hoặc <code>'expired'</code>).</span></li>
+            <li><span class="bullet bullet-bad">2</span><span><strong>Ghi thu hồi on-chain ngay lập tức (kèm outbox dự phòng khi Pause):</strong> Relayer gọi <code>ContractService.revokeForSchema(schemaUID, uid)</code> -&gt; <code>DOSAttester.revoke()</code> (bỏ qua hàng chờ batch). Nếu là vụ hàng giả/thu hồi diện rộng, đẩy thêm cảnh báo vào <code>ENTITY_FLAG</code> kèm <code>evidence_hash</code> của công văn. <strong>Lưu ý đánh đổi kỹ thuật (<code>DOSAttester.sol:163</code>):</strong> hàm <code>revoke()</code> mang modifier <code>whenNotPaused</code>; nếu hợp đồng đang bị tạm dừng khẩn cấp, giao dịch thu hồi on-chain sẽ được giữ trong hàng đợi <code>revocation_outbox</code> để tự động phát ngay khi unpause, trong khi cảnh báo đỏ trên <code>rate.vn</code> vẫn kích hoạt tức thì từ DB.</span></li>
+            <li><span class="bullet bullet-bad">3</span><span><strong>Cập nhật phiên bản mới &amp; Phân tách tuyệt đối <code>superseded</code> với <code>regulatory_revoked</code>:</strong> Khi gia hạn giấy phép hoặc trước mốc <code>expirationTime</code> 24 giờ (nếu SKU vẫn còn <code>activeCertCount &gt;= 1</code>), luồng thực hiện <strong>tạo <code>newUid</code> (<code>refUID = oldUid</code>) trước rồi mới <code>revoke(oldUid)</code></strong> (pattern tại <code>DOS.Me ContractService.attestUnlocked()</code>). Khoảng chuyển tiếp ~2 giây có 2 dấu cùng hợp lệ cho cùng 1 SKU là vô hại, đồng thời tránh hoàn toàn rủi ro sản phẩm hợp lệ bị rơi vào trạng thái <code>revoked</code> mồ côi trên <code>doschain.com</code> nếu bước tạo mới gặp lỗi; nếu bước <code>revoke(oldUid)</code> lỗi sẽ đẩy vào <code>revocation_outbox</code> để thử lại tự động. <strong>Quy tắc chống cảnh báo đỏ oan (bảo vệ pháp lý nhãn hàng):</strong> EAS native không lưu <code>revocation_reason</code> on-chain, nên lý do thu hồi (<code>superseded | regulatory_revoked</code>) + <code>superseded_by_uid</code> được lưu off-chain trong <code>rate.product_attestations</code> và metadata evidence, còn thu hồi do cơ quan quản lý được chứng thực thêm on-chain bằng <code>ENTITY_FLAG</code> kèm <code>evidence_hash</code>. UI <strong>CHỈ hiện cảnh báo đỏ "ĐÃ THU HỒI"</strong> khi có <code>ENTITY_FLAG</code> kèm <code>evidence_hash</code> công văn nhà nước HOẶC <code>verification_status = 'revoked'</code> (<code>regulatory_revoked</code>); một dấu <code>revoked</code> đã có dấu kế nhiệm (<code>refUID = oldUid</code>) chỉ hiển thị nhãn trung tính <strong>"Đã thay thế bởi phiên bản dấu mới (&lt;newUid&gt;)"</strong>.</span></li>
+            <li><span class="bullet bullet-bad">4</span><span><strong>Độ trễ hiển thị tới người mua:</strong> Ngay khi DB đổi sang <code>revoked</code>, Rate UI đổi đỏ tức thì (0 giây) mà không chờ CDN 30 giây của <code>doschain.com</code>. Khi hợp đồng không bị pause và giao dịch <code>revoke()</code> đã xác nhận trên chuỗi, cả hai bên đồng bộ 100% sau tối đa 30 giây; trong trường hợp hợp đồng đang pause, DB giữ vai trò nguồn sự thật tức thì cho tới khi <code>revocation_outbox</code> xả hết sau khi unpause.</span></li>
+          </ul>
+        </div>
+
+        <div class="card card-amber">
+          <h3><span class="text-amber">5 Rủi ro Chống lạm dụng &amp; Hàng rào Bảo vệ</span></h3>
+          <ul class="list-clean">
+            <li><span class="bullet bullet-amber">1</span><span><strong>Đóng dấu nhầm dữ liệu tự khai sai sự thật:</strong> Cấm tuyệt đối đóng dấu cho nguồn <code>open_catalog</code> hoặc <code>community_verified</code>. Bắt buộc đạt <code>authority_matched</code> hoặc <code>brand_attested</code> + qua <code>DOS.Me OrgVerify</code>.</span></li>
+            <li><span class="bullet bullet-amber">2</span><span><strong>Rủi ro lộ khóa ví Relayer, ranh giới <code>ATTESTER_ROLE</code> dùng chung &amp; đánh đổi khi Pause:</strong> Không lưu private key trong repo <code>DOS/Rate</code> hay Vercel web app; tái sử dụng ví GCP Secret Manager của <code>DOS.Me API</code>, giữ <code>assertGasWithinCap()</code>, <code>Pausable</code> và giám sát số dư hàng giờ (<code>bundler-balance-monitor.mjs</code>). <strong>Lưu ý ranh giới tin cậy (<code>DOSAttester.sol:104,141,163</code>):</strong> mọi ví có <code>ATTESTER_ROLE</code> đều có thể ghi/thu hồi trên các schema trong allowlist, nên UI Rate bắt buộc kiểm tra <code>uid</code> tồn tại trong <code>rate.product_attestations</code> (Phase 3A) và mở đường siết chặt bằng chữ ký EIP-712 riêng của Rate hoặc schema resolver riêng (Phase 3B). Ngoài ra, vì <code>DOSAttester.revoke()</code> chịu <code>whenNotPaused</code>, trong lúc pause khẩn cấp thì Rate DB (<code>verification_status = 'revoked'</code>) là nguồn hiển thị cảnh báo tức thì (0 giây) và các lệnh revoke chờ sẽ tự xả qua <code>revocation_outbox</code> khi unpause.</span></li>
+            <li><span class="bullet bullet-amber">3</span><span><strong>Lệch giữa dữ liệu DB và dấu On-Chain (Data Drift):</strong> Luồng kiểm chứng vừa cho phép người dùng tự băm <code>&lt;uid&gt;.json</code> bất biến so với <code>certBundleHash</code> trên <code>doschain.com</code>, vừa tự tính lại SHA-256 từ bản ghi DB hiện hành. Nếu DB đã thay đổi khác <code>certBundleHash</code> on-chain -&gt; tự động đổi trạng thái thành "Hồ sơ đang cập nhật dấu mới", không bao giờ hiện xanh giả.</span></li>
+            <li><span class="bullet bullet-amber">4</span><span><strong>Spam RPC / Tấn công DoS nút DOS Chain:</strong> Trình duyệt tuyệt đối không gọi thẳng RPC <code>main.doschain.com</code>. Bản chụp <code>&lt;uid&gt;.json</code> và tra cứu DB đi qua CDN bất biến + rate limit của Rate API, còn bước đối chiếu dấu on-chain ở Bước 03 đọc qua cổng công khai <code>doschain.com/api/v1/attestation</code> (được bọc CDN cache 30 giây <code>s-maxage=30</code> và CORS <code>*</code>). Nếu RPC tạm bảo trì hoặc fail-closed kiểm tra <code>genesisHash</code> thất bại, UI <strong>tuyệt đối không hiện huy hiệu xanh on-chain</strong> mà hạ cấp an toàn về dữ liệu Phase 2 kèm nhãn "Tạm chưa đối chiếu được DOS Chain" (luồng ghi vẫn giữ nguyên cơ chế fail-closed chặt chẽ).</span></li>
+            <li><span class="bullet bullet-amber">5</span><span><strong>Nhầm lẫn trách nhiệm pháp lý &amp; Luật 43/2026:</strong> Nhãn UI tuyên bố rõ dấu DOS Chain bảo chứng tính toàn vẹn hồ sơ giấy phép do Rate đối chiếu, không thay thế tem chống giả nhà nước hay VNeID, và tuyệt đối không chứa dữ liệu định danh công dân.</span></li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <!-- SECTION 6: DECISION OPTIONS FOR OWNER -->
+    <section id="lua-chon">
+      <div class="section-kicker">Mục 6 · Phương án Lựa chọn &amp; Quyết định Trình Anh JOY</div>
+      <h2>Chọn phạm vi triển khai Phase 3 trước khi mở bất kỳ PR code / schema nào</h2>
+      <p class="section-desc">
+        Vì Phase 3 liên quan đến thao tác <strong>cross-repo</strong> (đăng ký schema trên <code>DOS-Chain</code> và thêm bảng/endpoint nội bộ trên <code>DOS.Me</code>), toàn bộ mã nguồn sẽ chỉ bắt đầu sau khi anh JOY chọn 1 trong 3 phương án dưới đây.
+      </p>
+
+      <div class="grid-3">
+        <!-- Option A: Recommended MVP -->
+        <article class="option-card recommended">
+          <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap;">
+            <span class="pill pill-emerald">KHUYẾN NGHỊ · PHƯƠNG ÁN A</span>
+            <span class="pill pill-neutral">MVP Phase 3A · 1-2 tuần</span>
+          </div>
+          <h3 style="margin-bottom: 2px;">Neo Cấp SKU &amp; Giấy phép VN + Cờ Thu hồi</h3>
+          <p style="margin: 0; font-size: 0.89rem; color: var(--fg-secondary);">
+            Tập trung giá trị thật cho người mua trước, 0 smart contract mới, rủi ro vận hành thấp nhất.
+          </p>
+          <ul class="list-clean">
+            <li><span class="bullet bullet-good">✓</span><span>Đăng ký 1 schema <code>rate.product.origin.v1</code> trên Testnet <code>3939</code> -&gt; Mainnet <code>7979</code> + tái sử dụng <code>ENTITY_FLAG</code>.</span></li>
+            <li><span class="bullet bullet-good">✓</span><span>Thêm 1 bảng <code>rate.product_attestations</code> qua migration <code>DOS.Me</code>, bổ sung 2 hàm mỏng <code>ContractService.multiAttest()</code> (lô 8-10 SKU/tx dưới trần 2M gas) + <code>revokeForSchema()</code> + entry <code>DOS_ATTESTER_ABI</code> trên <code>DOS.Me API</code> (không giữ key bên Rate), và xuất bản bản chụp Zero-PII <code>/api/v1/rate/origin-evidence/&lt;uid&gt;.json</code> (RFC 8785 JCS).</span></li>
+            <li><span class="bullet bullet-good">✓</span><span>Nối <code>DOS.Me OrgVerify</code> xác minh MST/LEI cho đơn vị đứng tên giấy phép.</span></li>
+            <li><span class="bullet bullet-good">✓</span><span>Ra mắt huy hiệu DOS Chain &amp; ngăn kéo kiểm chứng 1 chạm (0 ví, 0 gas) trên trang sản phẩm &amp; <code>/inspect</code>; pilot 50-100 sản phẩm chủ lực có đủ giấy phép VN.</span></li>
+          </ul>
+          <div style="margin-top: auto; padding-top: 10px; border-top: 1px solid var(--border-subtle); font-size: 0.82rem; color: #86efac;">
+            <strong>Lý do khuyến nghị:</strong> Chứng minh ngay lợi thế độc quyền của hệ sinh thái DOS trên <code>rate.vn</code> với chi phí tối thiểu, rồi mới mở rộng B2B khi có nhãn hàng đồng hành.
+          </div>
+        </article>
+
+        <!-- Option B: Full Scope -->
+        <article class="option-card">
+          <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap;">
+            <span class="pill pill-sky">PHƯƠNG ÁN B · ĐẦY ĐỦ</span>
+            <span class="pill pill-neutral">Phase 3A + 3B · 4-6 tuần</span>
+          </div>
+          <h3 style="margin-bottom: 2px;">Đầy đủ SKU + Lô Merkle B2B &amp; Brand Self-Claim</h3>
+          <p style="margin: 0; font-size: 0.89rem; color: var(--fg-secondary);">
+            Triển khai gộp cả chứng thực cấp SKU lẫn hạ tầng chống giả từng hộp vật lý cho nhãn hàng.
+          </p>
+          <ul class="list-clean">
+            <li><span class="bullet bullet-sky">+</span><span>Toàn bộ hạng mục của Phương án A.</span></li>
+            <li><span class="bullet bullet-sky">+</span><span>Đăng ký thêm Schema 2 <code>rate.product.batch.v1</code> (Merkle Root 100.000+ hộp/tx).</span></li>
+            <li><span class="bullet bullet-sky">+</span><span>Thêm 2 bảng <code>rate.origin_batches</code> &amp; <code>rate.origin_units</code> + cơ chế phát hiện quét lặp chống nhân bản tem.</span></li>
+            <li><span class="bullet bullet-sky">+</span><span>Mở cổng Brand Partner trên <code>rate.businesses</code> hỗ trợ hãng tự ký EIP-712 qua <code>DOSVerifier</code> (Approach B).</span></li>
+          </ul>
+          <div style="margin-top: auto; padding-top: 10px; border-top: 1px solid var(--border-subtle); font-size: 0.82rem; color: var(--fg-muted);">
+            <strong>Đánh đổi:</strong> Phức tạp hơn gấp 3 lần và cần ít nhất 1 nhãn hàng thật tham gia thiết kế định dạng tem/lô để tránh xây xong không khớp thực tế vận hành hãng.
+          </div>
+        </article>
+
+        <!-- Option C: Minimal -->
+        <article class="option-card">
+          <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap;">
+            <span class="pill pill-amber">PHƯƠNG ÁN C · TỐI GIẢN</span>
+            <span class="pill pill-neutral">0 Schema mới · 3-5 ngày</span>
+          </div>
+          <h3 style="margin-bottom: 2px;">Chỉ ghi Cờ Thu hồi qua <code>ENTITY_FLAG</code> sẵn có</h3>
+          <p style="margin: 0; font-size: 0.89rem; color: var(--fg-secondary);">
+            Không đăng ký schema mới trên DOS Chain; chỉ ghi cảnh báo sản phẩm vi phạm/bị thu hồi.
+          </p>
+          <ul class="list-clean">
+            <li><span class="bullet bullet-amber">!</span><span>Tái sử dụng 100% <code>ENTITY_FLAG</code> đã chạy trong <code>DOS.Me TrustAttestService</code>.</span></li>
+            <li><span class="bullet bullet-amber">!</span><span>Hồ sơ nguồn gốc hợp lệ vẫn nằm thuần trong Supabase (Phase 2).</span></li>
+            <li><span class="bullet bullet-bad">✕</span><span>Không có huy hiệu "Chứng thực nguồn gốc trên DOS Chain" cho sản phẩm chính hãng, không tận dụng được thế mạnh minh bạch cho các nhãn hàng làm đúng luật.</span></li>
+          </ul>
+          <div style="margin-top: auto; padding-top: 10px; border-top: 1px solid var(--border-subtle); font-size: 0.82rem; color: var(--fg-muted);">
+            <strong>Phù hợp khi:</strong> Muốn trì hoãn tích hợp sâu và chỉ cần công cụ cảnh báo thu hồi công khai ngay lập tức.
+          </div>
+        </article>
+      </div>
+
+      <!-- Owner Decision Checklist -->
+      <div class="decision-box">
+        <div style="display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-bottom: 12px;">
+          <h3 style="margin: 0; color: #ff7b77;">4 Điểm chốt cần Anh JOY phê duyệt trước khi mở PR Phase 3</h3>
+          <span class="pill pill-red">Chưa chạy code / migration khi chưa duyệt</span>
+        </div>
+        <div class="grid-2">
+          <ul class="list-clean">
+            <li><span class="bullet bullet-good">1</span><span><strong>Phạm vi triển khai:</strong> Chọn <strong>Phương án A (Khuyến nghị - MVP Phase 3A)</strong> hay gộp sang Phương án B / C?</span></li>
+            <li><span class="bullet bullet-good">2</span><span><strong>Ủy quyền thao tác Cross-Repo (khi bắt đầu code):</strong> Cho phép mở PR đăng ký <code>rate.product.origin.v1</code> trên <code>DOS-Chain</code> (Testnet <code>3939</code> trước, đo gas thật rồi mới lên Mainnet <code>7979</code>) và PR migration bảng <code>rate.product_attestations</code> bên <code>DOS.Me</code>?</span></li>
+          </ul>
+          <ul class="list-clean">
+            <li><span class="bullet bullet-good">3</span><span><strong>Kiến trúc giữ khóa Relayer:</strong> Đồng ý đi qua endpoint nội bộ của <code>DOS.Me API</code> (mở rộng mỏng <code>ContractService</code> với <code>multiAttest()</code> / <code>revokeForSchema()</code> &amp; tái sử dụng ví GCP Secret Manager, không đặt private key bên <code>DOS/Rate</code>)?</span></li>
+            <li><span class="bullet bullet-good">4</span><span><strong>Nhóm sản phẩm Pilot đầu tiên:</strong> Ưu tiên đóng dấu thử nghiệm 50-100 sản phẩm có rủi ro hàng giả cao nhất (Mỹ phẩm có CBMP, Thực phẩm chức năng có ĐKSP ATTP, Điện tử có hợp quy CR/ICT)?</span></li>
+          </ul>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="container">
+    <div style="display: flex; justify-content: space-between; flex-wrap: wrap; gap: 12px;">
+      <div>
+        <strong>Tài liệu Đề xuất Kiến trúc Phase 3 · Rate.vn (<code>DOS/Rate#4350</code>)</strong> - Soạn thảo dựa trên kiểm chứng trực tiếp mã nguồn <code>DOS/Rate</code>, <code>DOS/DOS.Me</code> và <code>DOS/DOS-Chain</code>.
+      </div>
+      <div>
+        Chuẩn Dark Theme tự chứa · 100% Thang 5 sao (★) · Zero-PII On-Chain
+      </div>
+    </div>
+  </footer>
+
+  <script>
+    (function () {
+      const scenarios = {
+        valid: {
+          title: "Sữa rửa mặt DermoPure 400ml (Ví dụ minh họa)",
+          stars: "★★★★★ 4.7",
+          starsMuted: "(312 đánh giá người mua · Chuyên gia ★ 4.4)",
+          pillText: "Đã đóng dấu DOS Chain",
+          pillClass: "pill pill-emerald",
+          gtin: "3330001234560 · GS1 Pháp (300-379)",
+          origin: "Pháp (FR) · Nhập khẩu chính ngạch VN",
+          cert: "CBMP-DEMO-001/26/CBMP-QLD (Cục QLD)",
+          org: "Công ty TNHH DermoPure VN (Mẫu) · MST đã xác minh",
+          ctaText: "Kiểm chứng toàn vẹn trên DOS Chain (1 chạm · 0 gas)",
+          ctaClass: "verify-cta",
+          drawerTitle: "Kết quả đối chiếu trực tiếp DOS Chain Mainnet (7979)",
+          drawerBadge: "VALID · KHỚP 100%",
+          drawerBadgeClass: "pill pill-emerald",
+          drawerDesc: "Hồ sơ nguồn gốc và số công bố mỹ phẩm trên Rate.vn khớp hoàn toàn với dấu mật mã bất biến đang có hiệu lực trên DOS Chain (dữ liệu minh họa UI).",
+          rows: [
+            { k: "Attestation UID (mẫu)", v: "0x9a4f...e81c (Mainnet 7979)", cls: "v mono-addr" },
+            { k: "So khớp SHA-256 cục bộ (JCS)", v: "Khớp 100% (<uid>.json == certBundleHash)", cls: "v text-emerald" },
+            { k: "Bản chụp chứng cứ công khai (0 PII)", v: "rate.vn/api/v1/rate/origin-evidence/0x9a4f...json", cls: "v text-sky" },
+            { k: "Kiểm tra độc lập bên ngoài Rate", v: "doschain.com/attestation/0x9a4f...e81c", cls: "v text-sky" }
+          ],
+          footnote: "Lưu ý minh bạch: Đây là dữ liệu minh họa UI (chưa phải hồ sơ thật). Khi vận hành, dấu DOS Chain chứng thực tính toàn vẹn hồ sơ giấy phép cấp SKU do Rate đối chiếu; để kiểm tra từng hộp vật lý, vui lòng đối chiếu thêm tem nhãn phụ tiếng Việt và cổng hãng."
+        },
+        revoked: {
+          title: "Kem chống nắng SunShield SPF50+ 50ml (Ví dụ minh họa)",
+          stars: "★★☆☆☆ 2.1",
+          starsMuted: "(48 đánh giá người mua · Chuyên gia ★ 2.3)",
+          pillText: "ĐÃ THU HỒI TRÊN DOS CHAIN",
+          pillClass: "pill pill-red",
+          gtin: "8938501234568 · GS1 Việt Nam (893)",
+          origin: "Việt Nam (VN)",
+          cert: "CBMP-DEMO-002/24/CBMP-HCM (Đã thu hồi)",
+          org: "Công ty TNHH Mỹ phẩm X (Mẫu) · Đang bị gắn cờ rủi ro",
+          ctaText: "Xem chi tiết quyết định thu hồi trên DOS Chain",
+          ctaClass: "verify-cta danger",
+          drawerTitle: "Cảnh báo: Dấu chứng thực đã bị thu hồi (Revoked)",
+          drawerBadge: "REVOKED · CẢNH BÁO",
+          drawerBadgeClass: "pill pill-red",
+          drawerDesc: "Số công bố sản phẩm này đã bị cơ quan quản lý thu hồi (revocation_reason = regulatory_revoked). Cảnh báo đỏ chỉ kích hoạt khi có cờ ENTITY_FLAG kèm evidence_hash công văn HOẶC verification_status = 'revoked' (regulatory_revoked), không bao giờ nhầm với trường hợp gia hạn thay dấu mới (superseded). (Dữ liệu minh họa UI).",
+          rows: [
+            { k: "Trạng thái EAS & Lý do", v: "revoked · regulatory_revoked (2026-12-18 14:22)", cls: "v text-red" },
+            { k: "Cờ rủi ro hệ sinh thái", v: "ENTITY_FLAG · product_gtin · Mức cảnh báo cao", cls: "v text-red" },
+            { k: "Mã băm công văn chứng cứ (mẫu)", v: "0x4c1d...90ab (Cổng Cục Quản lý Dược)", cls: "v mono-addr" },
+            { k: "Kiểm tra độc lập bên ngoài Rate", v: "doschain.com/attestation/0x7b2e...31f0", cls: "v text-sky" }
+          ],
+          footnote: "Dữ liệu minh họa UI. Khuyến nghị người tiêu dùng khi gặp trạng thái Revoked: ngừng mua hoặc kiểm tra kỹ số lô sản xuất trên thông báo chính thức của cơ quan quản lý."
+        },
+        offchain: {
+          title: "Tai nghe chống ồn SoundPro M5 (Ví dụ minh họa)",
+          stars: "★★★★★ 4.8",
+          starsMuted: "(184 đánh giá người mua · Chuyên gia ★ 4.7)",
+          pillText: "Hồ sơ Off-Chain (Phase 2)",
+          pillClass: "pill pill-neutral",
+          gtin: "4540001234562 · GS1 Nhật Bản (450-459)",
+          origin: "Malaysia (MY) · Mã thị trường VN/APAC",
+          cert: "Chưa đủ hồ sơ chứng nhận hợp quy đối chiếu",
+          org: "Chưa có doanh nghiệp xác nhận sở hữu trên Rate",
+          ctaText: "Chưa neo dấu DOS Chain (Chỉ xem dữ liệu Phase 2)",
+          ctaClass: "verify-cta neutral",
+          drawerTitle: "Sản phẩm chưa đủ điều kiện đóng dấu DOS Chain",
+          drawerBadge: "CHƯA NEO ON-CHAIN",
+          drawerBadgeClass: "pill pill-neutral",
+          drawerDesc: "Rate chỉ đóng dấu on-chain cho sản phẩm đã hoàn tất đối chiếu giấy phép với cổng cơ quan quản lý hoặc xác minh pháp nhân qua DOS.Me OrgVerify (dữ liệu minh họa UI).",
+          rows: [
+            { k: "Trạng thái kiểm tra mã vạch", v: "Checksum GS1 hợp lệ (đọc cục bộ)", cls: "v" },
+            { k: "Nguồn dữ liệu danh mục", v: "open_catalog (Chưa đạt ngưỡng đóng dấu)", cls: "v text-amber" },
+            { k: "Gợi ý kiểm tra bảo hành", v: "Mở cổng tra cứu chính thức của hãng tại Việt Nam", cls: "v text-sky" },
+            { k: "Dành cho Nhãn hàng / NPP", v: "Xác minh doanh nghiệp để kích hoạt dấu Phase 3", cls: "v" }
+          ],
+          footnote: "Dữ liệu minh họa UI. Nguyên tắc trung thực của Rate.vn: Tuyệt đối không đóng dấu xanh on-chain cho dữ liệu chưa qua kiểm chứng để bảo vệ độ tin cậy của huy hiệu."
+        }
+      };
+
+      const buttons = document.querySelectorAll(".tab-btn");
+      function renderScenario(key) {
+        const s = scenarios[key];
+        if (!s) return;
+        document.getElementById("mock-title").textContent = s.title;
+        document.getElementById("mock-stars").innerHTML =
+          "<span>" + s.stars + '</span><span class="muted">' + s.starsMuted + "</span>";
+        const pill = document.getElementById("mock-status-pill");
+        pill.textContent = s.pillText;
+        pill.className = s.pillClass;
+        document.getElementById("mock-gtin").textContent = s.gtin;
+        document.getElementById("mock-origin").textContent = s.origin;
+        document.getElementById("mock-cert").textContent = s.cert;
+        document.getElementById("mock-org").textContent = s.org;
+        const cta = document.getElementById("mock-cta");
+        cta.textContent = s.ctaText;
+        cta.className = s.ctaClass;
+
+        document.getElementById("drawer-title").textContent = s.drawerTitle;
+        const dbadge = document.getElementById("drawer-badge");
+        dbadge.textContent = s.drawerBadge;
+        dbadge.className = s.drawerBadgeClass;
+        document.getElementById("drawer-desc").textContent = s.drawerDesc;
+        document.getElementById("drawer-footnote").textContent = s.footnote;
+
+        const kv = document.getElementById("drawer-kv");
+        kv.innerHTML = "";
+        s.rows.forEach(function (r) {
+          const row = document.createElement("div");
+          row.className = "proof-row";
+          const kEl = document.createElement("span");
+          kEl.className = "k";
+          kEl.textContent = r.k;
+          const vEl = document.createElement("span");
+          vEl.className = r.cls;
+          vEl.textContent = r.v;
+          row.appendChild(kEl);
+          row.appendChild(vEl);
+          kv.appendChild(row);
+        });
+      }
+
+      buttons.forEach(function (btn) {
+        btn.addEventListener("click", function () {
+          buttons.forEach(function (b) { b.setAttribute("aria-pressed", "false"); });
+          btn.setAttribute("aria-pressed", "true");
+          renderScenario(btn.getAttribute("data-scenario"));
+        });
+      });
+
+      var ctaBtn = document.getElementById("mock-cta");
+      var drawerEl = document.getElementById("mock-drawer");
+      if (ctaBtn && drawerEl) {
+        ctaBtn.addEventListener("click", function () {
+          drawerEl.scrollIntoView({ behavior: "smooth", block: "nearest" });
+          drawerEl.style.transition = "box-shadow 180ms ease";
+          drawerEl.style.boxShadow = "0 0 0 2px rgba(255, 46, 41, 0.55)";
+          window.setTimeout(function () {
+            drawerEl.style.boxShadow = "";
+          }, 600);
+        });
+      }
+    })();
+  </script>
+</body>
+</html>
