@@ -1,0 +1,822 @@
+'use client';
+
+import React, { useEffect, useRef, useState } from 'react';
+import { useTranslations } from 'next-intl';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Card } from '@/components/ui/card';
+import { Input } from '@/components/ui/input';
+import { IntentLink } from '@/components/elementary/IntentLink';
+import StarRating from '@/components/elementary/StarRating';
+import ExpertStarRating from '@/components/elementary/ExpertStarRating';
+import { InspectIcon } from '@/components/inspect/InspectIcon';
+import { cancelUnreadResponseBody } from '@/lib/fetch-response';
+import {
+  OFFICIAL_BRAND_WARRANTY_PORTALS,
+  VIETNAM_REGULATORY_PORTALS,
+  VIETNAM_SUBLABEL_CHECKLIST,
+  type OriginVerificationResult,
+  type QrTextSubtype,
+} from '@/lib/origin-code-verify';
+import {
+  getMasterProductCategorySlug,
+  getMasterProductHref,
+  resolveCompareEffectiveUserRating,
+  resolveCompareExpertRating10,
+  resolveListingPriceCurrency,
+} from '@/lib/rate-domain-shell';
+import { formatListingPrice, toFormatLocale } from '@/lib/locale-format';
+import { formatProductDisplayTitle } from '@/lib/product-display-title';
+
+interface CatalogMatchItem {
+  readonly id: string;
+  readonly slug: string;
+  readonly name: string;
+  readonly display_name?: string | null;
+  readonly brand?: string | null;
+  readonly model?: string | null;
+  readonly entity_type?: string | null;
+  readonly min_price?: number | null;
+  readonly rating_score?: number | null;
+  readonly average_rating?: number | null;
+  readonly user_rating_weighted?: number | null;
+  readonly authentic_review_count?: number | null;
+  readonly total_reviews?: number | null;
+  readonly expert_rating?: number | null;
+  readonly expert_criteria_scores?: Record<string, number> | null;
+  readonly category_slug?: string | null;
+  readonly metadata?: Record<string, unknown> | null;
+}
+
+export interface OriginCodeVerifierPanelProps {
+  readonly verification: OriginVerificationResult | null;
+  readonly locale: string;
+  readonly onInspectUrl: (queryOrUrl: string) => void;
+}
+
+function barcodeKindLabel(kind: 'ean13' | 'ean8' | 'upca'): string {
+  if (kind === 'ean13') return 'EAN-13 (GTIN-13)';
+  if (kind === 'ean8') return 'EAN-8 (GTIN-8)';
+  return 'UPC-A (GTIN-12)';
+}
+
+function qrSubtypeTranslationKey(subtype: QrTextSubtype): string {
+  switch (subtype) {
+    case 'wifi':
+      return 'originQrTextSubtypeWifi';
+    case 'vcard':
+      return 'originQrTextSubtypeVcard';
+    case 'email':
+      return 'originQrTextSubtypeEmail';
+    case 'phone':
+      return 'originQrTextSubtypePhone';
+    case 'geo':
+      return 'originQrTextSubtypeGeo';
+    default:
+      return 'originQrTextSubtypePlain';
+  }
+}
+
+export default function OriginCodeVerifierPanel({
+  verification,
+  locale,
+  onInspectUrl,
+}: OriginCodeVerifierPanelProps) {
+  const t = useTranslations('inspect');
+  const isVi = locale.toLowerCase().startsWith('vi');
+
+  const [catalogMatches, setCatalogMatches] = useState<
+    readonly CatalogMatchItem[]
+  >([]);
+  const [catalogLoading, setCatalogLoading] = useState(false);
+  const [catalogError, setCatalogError] = useState(false);
+  const [quickSearchName, setQuickSearchName] = useState('');
+  const abortRef = useRef<AbortController | null>(null);
+
+  const catalogToken =
+    verification &&
+    (verification.kind === 'ean13' ||
+      verification.kind === 'ean8' ||
+      verification.kind === 'upca') &&
+    verification.validChecksum
+      ? verification.catalogSearchToken
+      : null;
+
+  useEffect(() => {
+    abortRef.current?.abort();
+    abortRef.current = null;
+
+    if (!catalogToken) {
+      setCatalogMatches([]);
+      setCatalogLoading(false);
+      setCatalogError(false);
+      return;
+    }
+
+    const controller = new AbortController();
+    abortRef.current = controller;
+    let active = true;
+
+    const loadMatches = async () => {
+      setCatalogLoading(true);
+      setCatalogError(false);
+      try {
+        const res = await fetch(
+          `/api/v1/rate/products?category=all&q=${encodeURIComponent(catalogToken)}&limit=4&locale=${encodeURIComponent(toFormatLocale(locale))}`,
+          { redirect: 'error', signal: controller.signal }
+        );
+        if (!active || controller.signal.aborted) {
+          cancelUnreadResponseBody(res);
+          return;
+        }
+        if (!res.ok) {
+          cancelUnreadResponseBody(res);
+          setCatalogMatches([]);
+          setCatalogError(true);
+          return;
+        }
+        const json = (await res.json()) as {
+          ok?: boolean;
+          data?: unknown;
+        };
+        if (!active || controller.signal.aborted) return;
+        const rows = Array.isArray(json.data)
+          ? (json.data as CatalogMatchItem[]).filter(
+              (item) =>
+                item &&
+                typeof item === 'object' &&
+                typeof item.id === 'string' &&
+                typeof item.slug === 'string' &&
+                typeof item.name === 'string'
+            )
+          : [];
+        setCatalogMatches(rows);
+      } catch (err) {
+        if (
+          err &&
+          typeof err === 'object' &&
+          'name' in err &&
+          (err as { name?: unknown }).name === 'AbortError'
+        ) {
+          return;
+        }
+        if (active) {
+          setCatalogMatches([]);
+          setCatalogError(true);
+        }
+      } finally {
+        if (active && !controller.signal.aborted) {
+          setCatalogLoading(false);
+        }
+      }
+    };
+
+    void loadMatches();
+
+    return () => {
+      active = false;
+      controller.abort();
+    };
+  }, [catalogToken, locale]);
+
+  const handleQuickNameSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = quickSearchName.trim();
+    if (!trimmed) return;
+    onInspectUrl(trimmed);
+  };
+
+  return (
+    <div
+      className="flex flex-col gap-[24px]"
+      data-testid="origin-verification-panel"
+    >
+      {/* Verification result card */}
+      {verification && (
+        <Card
+          className="p-[20px] shadow-xs sm:p-[24px]"
+          data-testid="origin-result-card"
+        >
+          {(verification.kind === 'ean13' ||
+            verification.kind === 'ean8' ||
+            verification.kind === 'upca') && (
+            <div className="flex flex-col gap-[16px]">
+              <div className="flex flex-wrap items-center justify-between gap-[8px]">
+                <h2 className="m-[0px]! flex items-center gap-[8px] text-[18px]! leading-[1.3]! font-bold! text-fg-primary!">
+                  <InspectIcon
+                    name="shieldCheck"
+                    aria-hidden="true"
+                    className="shrink-0 text-ink-primary"
+                  />
+                  <span>{t('originPanelHeading')}</span>
+                </h2>
+                <Badge
+                  variant={verification.validChecksum ? 'success' : 'danger'}
+                  className="max-w-full text-left whitespace-normal"
+                  data-testid="origin-checksum-badge"
+                >
+                  <InspectIcon
+                    name={
+                      verification.validChecksum
+                        ? 'checkCircleFill'
+                        : 'exclamationTriangleFill'
+                    }
+                    aria-hidden="true"
+                  />
+                  {verification.validChecksum
+                    ? t('originChecksumValidBadge')
+                    : t('originChecksumInvalidBadge')}
+                </Badge>
+              </div>
+
+              <div className="grid grid-cols-1 gap-[12px] md:grid-cols-3">
+                <div className="rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated p-[14px]">
+                  <div className="mb-[4px] text-[13px] text-fg-secondary">
+                    {t('originBarcodeFormatLabel')}
+                  </div>
+                  <div className="text-[15px] font-bold text-fg-primary">
+                    {barcodeKindLabel(verification.kind)}
+                  </div>
+                </div>
+
+                <div className="rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated p-[14px]">
+                  <div className="mb-[4px] text-[13px] text-fg-secondary">
+                    {t('originNormalizedCodeLabel')}
+                  </div>
+                  <div
+                    className="rate-tabular break-all font-mono text-[15px] font-bold text-fg-primary"
+                    data-testid="origin-formatted-code"
+                  >
+                    {verification.formattedCode}
+                  </div>
+                </div>
+
+                <div className="rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated p-[14px]">
+                  <div className="mb-[4px] text-[13px] text-fg-secondary">
+                    {t('originGs1CountryLabel')}
+                  </div>
+                  <div
+                    className="text-[15px] font-bold text-fg-primary"
+                    data-testid="origin-gs1-country"
+                  >
+                    {verification.gs1Prefix
+                      ? `${isVi ? verification.gs1Prefix.countryNameVi : verification.gs1Prefix.countryNameEn} (${verification.gs1Prefix.prefix})`
+                      : t('originGs1Unknown')}
+                  </div>
+                  {verification.gs1Prefix && (
+                    <div className="mt-[4px] text-[12px] leading-[1.45] text-fg-secondary">
+                      {t('originGs1PrefixNote', {
+                        prefix: verification.gs1Prefix.prefix,
+                      })}
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {!verification.validChecksum && (
+                <div
+                  role="alert"
+                  className="rounded-[10px] border-[1px] border-solid border-status-bad-fg/30 bg-status-bad-bg p-[14px] text-[13px] font-medium text-status-bad-fg"
+                  data-testid="origin-checksum-error"
+                >
+                  {t('originChecksumMismatchDetail', {
+                    actual: verification.actualCheckDigit,
+                    expected: verification.expectedCheckDigit,
+                  })}
+                </div>
+              )}
+
+              {/* Explicit anti-misleading disclaimer */}
+              <div
+                className="rounded-[10px] border-[1px] border-solid border-status-warn-fg/30 bg-status-warn-bg p-[14px] text-[13px] leading-[1.55] text-status-warn-fg"
+                data-testid="origin-honest-disclaimer"
+              >
+                <div className="mb-[4px] flex items-center gap-[8px] font-bold">
+                  <InspectIcon
+                    name="exclamationTriangleFill"
+                    aria-hidden="true"
+                    className="shrink-0"
+                  />
+                  <span>{t('originDisclaimerTitle')}</span>
+                </div>
+                <p className="m-[0px]!">{t('originDisclaimerBody')}</p>
+              </div>
+
+              {/* Rate.vn catalog cross-check */}
+              {verification.validChecksum && (
+                <div
+                  className="rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated p-[16px]"
+                  data-testid="origin-catalog-crosscheck"
+                >
+                  <h3 className="mt-[0px]! mb-[10px]! text-[15px]! leading-[1.3]! font-bold! text-fg-primary!">
+                    {t('originCatalogMatchHeading')}
+                  </h3>
+
+                  {catalogLoading ? (
+                    <p className="m-[0px]! text-[13px]! text-fg-secondary!">
+                      {t('originCatalogSearching')}
+                    </p>
+                  ) : catalogError ? (
+                    <p className="m-[0px]! text-[13px]! text-fg-secondary!">
+                      {t('originCatalogMatchError')}
+                    </p>
+                  ) : catalogMatches.length > 0 ? (
+                    <div className="grid grid-cols-1 gap-[12px] sm:grid-cols-2">
+                      {catalogMatches.map((item) => {
+                        const categorySlug = getMasterProductCategorySlug(
+                          item as Parameters<
+                            typeof getMasterProductCategorySlug
+                          >[0]
+                        );
+                        const href = getMasterProductHref(
+                          item as Parameters<typeof getMasterProductHref>[0]
+                        );
+                        const title =
+                          (typeof item.display_name === 'string' &&
+                            item.display_name.trim()) ||
+                          formatProductDisplayTitle(
+                            item as Parameters<
+                              typeof formatProductDisplayTitle
+                            >[0],
+                            locale,
+                            { categorySlug }
+                          );
+                        const userRating5 = resolveCompareEffectiveUserRating(
+                          item as Parameters<
+                            typeof resolveCompareEffectiveUserRating
+                          >[0]
+                        );
+                        const expertRating10 = resolveCompareExpertRating10(
+                          item as Parameters<
+                            typeof resolveCompareExpertRating10
+                          >[0]
+                        );
+                        const currency = resolveListingPriceCurrency({
+                          categorySlug,
+                          metadata: item.metadata,
+                        });
+                        const safePrice =
+                          typeof item.min_price === 'number' &&
+                          Number.isFinite(item.min_price) &&
+                          item.min_price > 0
+                            ? item.min_price
+                            : null;
+
+                        return (
+                          <div
+                            key={item.id}
+                            className="flex flex-col justify-between gap-[10px] rounded-[10px] border-[1px] border-solid border-border-subtle bg-surface p-[14px]"
+                          >
+                            <div>
+                              <div className="mb-[6px] text-[14px] font-bold text-fg-primary">
+                                {title}
+                              </div>
+                              <div className="flex flex-wrap items-center gap-[10px]">
+                                {userRating5 > 0 ? (
+                                  <StarRating
+                                    value={userRating5}
+                                    count={
+                                      item.authentic_review_count ??
+                                      item.total_reviews ??
+                                      undefined
+                                    }
+                                    size="sm"
+                                  />
+                                ) : (
+                                  <span className="text-[12px] text-fg-secondary">
+                                    {t('userNoScore')}
+                                  </span>
+                                )}
+                                {expertRating10 != null && (
+                                  <ExpertStarRating
+                                    score10={expertRating10}
+                                    size="sm"
+                                  />
+                                )}
+                              </div>
+                              {safePrice != null && (
+                                <div className="rate-tabular mt-[6px] text-[14px] font-bold text-ink-danger">
+                                  {formatListingPrice(
+                                    safePrice,
+                                    locale,
+                                    currency
+                                  )}
+                                </div>
+                              )}
+                            </div>
+                            <Button
+                              asChild
+                              variant="outline-primary"
+                              size="sm"
+                              className="min-h-[44px] w-full sm:min-h-9"
+                            >
+                              <IntentLink href={href}>
+                                {t('originCatalogViewProductBtn')}
+                              </IntentLink>
+                            </Button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  ) : (
+                    <div className="flex flex-col gap-[12px]">
+                      <div>
+                        <div className="mb-[4px] text-[14px] font-semibold text-fg-primary">
+                          {t('originCatalogNoMatchTitle')}
+                        </div>
+                        <p className="m-[0px]! text-[13px]! leading-[1.5]! text-fg-secondary!">
+                          {t('originCatalogNoMatchDesc')}
+                        </p>
+                      </div>
+                      <form
+                        onSubmit={handleQuickNameSubmit}
+                        className="flex flex-col gap-[8px] sm:flex-row"
+                      >
+                        <Input
+                          type="text"
+                          value={quickSearchName}
+                          onChange={(e) => setQuickSearchName(e.target.value)}
+                          placeholder={t('originCatalogQuickSearchPlaceholder')}
+                          aria-label={t('originCatalogQuickSearchPlaceholder')}
+                          className="h-11 min-w-0 flex-1 text-[14px]"
+                        />
+                        <Button
+                          type="submit"
+                          variant="primary"
+                          size="default"
+                          className="min-h-[44px] shrink-0 sm:min-h-11"
+                        >
+                          <InspectIcon name="search" aria-hidden="true" />
+                          <span>{t('originCatalogQuickSearchBtn')}</span>
+                        </Button>
+                      </form>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+
+          {verification.kind === 'imei' && (
+            <div className="flex flex-col gap-[16px]">
+              <div className="flex flex-wrap items-center justify-between gap-[8px]">
+                <h2 className="m-[0px]! flex items-center gap-[8px] text-[18px]! leading-[1.3]! font-bold! text-fg-primary!">
+                  <InspectIcon
+                    name="shieldCheck"
+                    aria-hidden="true"
+                    className="shrink-0 text-ink-primary"
+                  />
+                  <span>{t('originImeiFormatLabel')}</span>
+                </h2>
+                <div className="flex flex-wrap items-center gap-[8px]">
+                  <Badge
+                    variant="info"
+                    className="max-w-full text-left whitespace-normal"
+                    data-testid="origin-imei-privacy-badge"
+                  >
+                    {t('originImeiPrivacyBadge')}
+                  </Badge>
+                  <Badge
+                    variant={verification.validChecksum ? 'success' : 'danger'}
+                    className="max-w-full text-left whitespace-normal"
+                    data-testid="origin-checksum-badge"
+                  >
+                    <InspectIcon
+                      name={
+                        verification.validChecksum
+                          ? 'checkCircleFill'
+                          : 'exclamationTriangleFill'
+                      }
+                      aria-hidden="true"
+                    />
+                    {verification.validChecksum
+                      ? t('originChecksumValidBadge')
+                      : t('originChecksumInvalidBadge')}
+                  </Badge>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 gap-[12px] sm:grid-cols-2">
+                <div className="rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated p-[14px]">
+                  <div className="mb-[4px] text-[13px] text-fg-secondary">
+                    {t('originNormalizedCodeLabel')}
+                  </div>
+                  <div
+                    className="rate-tabular break-all font-mono text-[15px] font-bold text-fg-primary"
+                    data-testid="origin-formatted-code"
+                  >
+                    {verification.formattedCode}
+                  </div>
+                </div>
+                <div className="rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated p-[14px]">
+                  <div className="mb-[4px] text-[13px] text-fg-secondary">
+                    {t('originImeiTacLabel')}
+                  </div>
+                  <div className="rate-tabular font-mono text-[15px] font-bold text-fg-primary">
+                    {verification.tac}
+                  </div>
+                </div>
+              </div>
+
+              {verification.validChecksum ? (
+                <div
+                  className="rounded-[10px] border-[1px] border-solid border-status-good-fg/25 bg-status-good-bg p-[14px] text-[13px] leading-[1.5] text-status-good-fg"
+                  data-testid="origin-imei-valid-detail"
+                >
+                  {t('originImeiValidDetail')}
+                </div>
+              ) : (
+                <div
+                  role="alert"
+                  className="rounded-[10px] border-[1px] border-solid border-status-bad-fg/30 bg-status-bad-bg p-[14px] text-[13px] font-medium text-status-bad-fg"
+                  data-testid="origin-checksum-error"
+                >
+                  {t('originChecksumMismatchDetail', {
+                    actual: verification.actualCheckDigit,
+                    expected: verification.expectedCheckDigit,
+                  })}
+                </div>
+              )}
+
+              <div
+                className="rounded-[10px] border-[1px] border-solid border-status-info-fg/25 bg-status-info-bg p-[14px] text-[13px] leading-[1.5] text-status-info-fg"
+                data-testid="origin-imei-privacy-note"
+              >
+                {t('originImeiPrivacyNote')}
+              </div>
+            </div>
+          )}
+
+          {verification.kind === 'qr_url' && (
+            <div className="flex flex-col gap-[16px]">
+              <div className="flex flex-wrap items-center justify-between gap-[8px]">
+                <h2 className="m-[0px]! flex items-center gap-[8px] text-[18px]! leading-[1.3]! font-bold! text-fg-primary!">
+                  <InspectIcon
+                    name="shieldExclamation"
+                    aria-hidden="true"
+                    className="shrink-0 text-ink-primary"
+                  />
+                  <span>{t('originQrUrlHeading')}</span>
+                </h2>
+                <Badge
+                  variant={
+                    verification.isHttps &&
+                    !verification.isPunycode &&
+                    !verification.isIpHost &&
+                    !verification.hasSuspiciousCredentials
+                      ? 'info'
+                      : 'warning'
+                  }
+                  className="max-w-full text-left whitespace-normal"
+                >
+                  {verification.isHttps
+                    ? t('originQrUrlHttpsSafe')
+                    : t('originQrUrlHttpWarn')}
+                </Badge>
+              </div>
+
+              <div className="rounded-[10px] border-[1px] border-solid border-border-strong bg-elevated p-[14px]">
+                <div className="mb-[6px] text-[12px] font-semibold text-fg-secondary">
+                  {t('originQrUrlHostnameLabel')}: {verification.hostname}
+                </div>
+                <div
+                  className="break-all font-mono text-[13px] text-fg-primary"
+                  data-testid="origin-qr-url-preview"
+                >
+                  {verification.normalizedUrl}
+                </div>
+              </div>
+
+              {(verification.isPunycode ||
+                verification.isIpHost ||
+                verification.hasSuspiciousCredentials ||
+                !verification.safeToInspect) && (
+                <div
+                  role="alert"
+                  className="flex flex-col gap-[6px] rounded-[10px] border-[1px] border-solid border-status-warn-fg/30 bg-status-warn-bg p-[14px] text-[13px] text-status-warn-fg"
+                >
+                  {verification.isPunycode && (
+                    <div>{t('originQrUrlPunycodeWarn')}</div>
+                  )}
+                  {verification.isIpHost && <div>{t('originQrUrlIpWarn')}</div>}
+                  {verification.hasSuspiciousCredentials && (
+                    <div>{t('originQrUrlCredsWarn')}</div>
+                  )}
+                  {!verification.safeToInspect && (
+                    <div>{t('originQrUrlLocalBlocked')}</div>
+                  )}
+                </div>
+              )}
+
+              {verification.safeToInspect && (
+                <div>
+                  <Button
+                    type="button"
+                    variant="primary"
+                    size="default"
+                    wrap
+                    className="min-h-[44px] w-full sm:w-auto"
+                    data-testid="origin-qr-handoff-btn"
+                    onClick={() => onInspectUrl(verification.normalizedUrl)}
+                  >
+                    <InspectIcon name="shieldCheck" aria-hidden="true" />
+                    <span>{t('originQrUrlInspectBtn')}</span>
+                  </Button>
+                </div>
+              )}
+            </div>
+          )}
+
+          {verification.kind === 'qr_text' && (
+            <div className="flex flex-col gap-[14px]">
+              <div className="flex flex-wrap items-center justify-between gap-[8px]">
+                <h2 className="m-[0px]! flex items-center gap-[8px] text-[18px]! leading-[1.3]! font-bold! text-fg-primary!">
+                  <InspectIcon
+                    name="shieldCheck"
+                    aria-hidden="true"
+                    className="shrink-0 text-ink-primary"
+                  />
+                  <span>{t('originQrTextHeading')}</span>
+                </h2>
+                <Badge
+                  variant={
+                    verification.subtype === 'unsafe_scheme'
+                      ? 'danger'
+                      : 'secondary'
+                  }
+                  className="max-w-full text-left whitespace-normal"
+                >
+                  {verification.subtype === 'unsafe_scheme'
+                    ? `${verification.unsafeScheme ?? 'unsafe'}:`
+                    : t(qrSubtypeTranslationKey(verification.subtype))}
+                </Badge>
+              </div>
+
+              {verification.subtype === 'unsafe_scheme' ? (
+                <div
+                  role="alert"
+                  className="rounded-[10px] border-[1px] border-solid border-status-bad-fg/30 bg-status-bad-bg p-[14px] text-[13px] font-medium text-status-bad-fg"
+                >
+                  {t('originQrTextUnsafeWarn', {
+                    scheme: verification.unsafeScheme ?? 'unsafe',
+                  })}
+                </div>
+              ) : (
+                <p className="m-[0px]! text-[13px]! leading-[1.5]! text-fg-secondary!">
+                  {t('originQrTextNotice')}
+                </p>
+              )}
+
+              <pre
+                className="m-[0px] overflow-x-auto rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated p-[14px] font-mono text-[13px] whitespace-pre-wrap break-words text-fg-primary"
+                data-testid="origin-qr-text-preview"
+              >
+                {verification.safePreview}
+              </pre>
+            </div>
+          )}
+        </Card>
+      )}
+
+      {/* Honest limitation banner when no code has been submitted yet */}
+      {!verification && (
+        <div
+          className="rounded-[12px] border-[1px] border-solid border-status-warn-fg/30 bg-status-warn-bg p-[16px] text-[13px] leading-[1.55] text-status-warn-fg"
+          data-testid="origin-honest-disclaimer"
+        >
+          <div className="mb-[4px] flex items-center gap-[8px] font-bold">
+            <InspectIcon
+              name="exclamationTriangleFill"
+              aria-hidden="true"
+              className="shrink-0"
+            />
+            <span>{t('originDisclaimerTitle')}</span>
+          </div>
+          <p className="m-[0px]!">{t('originDisclaimerBody')}</p>
+        </div>
+      )}
+
+      {/* Official Brand Warranty & IMEI Portals */}
+      <Card
+        className="p-[20px] shadow-xs sm:p-[24px]"
+        data-testid="origin-brand-portals-card"
+      >
+        <div className="mb-[14px]">
+          <h2 className="mt-[0px]! mb-[4px]! text-[18px]! leading-[1.3]! font-bold! text-fg-primary!">
+            {t('originBrandPortalsHeading')}
+          </h2>
+          <p className="m-[0px]! text-[13px]! leading-[1.5]! text-fg-secondary!">
+            {t('originBrandPortalsDesc')}
+          </p>
+        </div>
+
+        <div className="grid grid-cols-1 gap-[10px] sm:grid-cols-2 lg:grid-cols-3">
+          {OFFICIAL_BRAND_WARRANTY_PORTALS.map((portal) => (
+            <a
+              key={portal.id}
+              href={portal.url}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="flex min-h-[44px] items-center justify-between gap-[10px] rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated px-[14px] py-[10px] text-fg-primary transition-colors hover:border-border-strong hover:bg-surface"
+            >
+              <div className="min-w-0">
+                <div className="truncate text-[14px] font-semibold text-fg-primary">
+                  {isVi ? portal.labelVi : portal.labelEn}
+                </div>
+                <div className="text-[12px] text-fg-secondary">
+                  {portal.accepts === 'imei_or_serial'
+                    ? t('originBrandAcceptsImeiOrSerial')
+                    : portal.accepts === 'imei'
+                      ? t('originBrandAcceptsImei')
+                      : t('originBrandAcceptsSerial')}
+                </div>
+              </div>
+              <InspectIcon
+                name="arrowRight"
+                aria-hidden="true"
+                className="shrink-0 text-fg-secondary"
+              />
+            </a>
+          ))}
+        </div>
+      </Card>
+
+      {/* Vietnam Packaging Checklist & Regulatory Lookup Portals */}
+      <Card
+        className="p-[20px] shadow-xs sm:p-[24px]"
+        data-testid="origin-vn-checklist-card"
+      >
+        <div className="mb-[16px] flex flex-wrap items-center justify-between gap-[8px]">
+          <div>
+            <h2 className="mt-[0px]! mb-[4px]! text-[18px]! leading-[1.3]! font-bold! text-fg-primary!">
+              {t('originChecklistHeading')}
+            </h2>
+            <p className="m-[0px]! text-[13px]! text-fg-secondary!">
+              {t('originChecklistSummary')}
+            </p>
+          </div>
+          <Badge
+            variant="info"
+            className="max-w-full text-left whitespace-normal"
+          >
+            {t('originChecklistBadge')}
+          </Badge>
+        </div>
+
+        <div className="mb-[20px] grid grid-cols-1 gap-[12px] md:grid-cols-2">
+          {VIETNAM_SUBLABEL_CHECKLIST.map((item, idx) => (
+            <div
+              key={item.id}
+              className="rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated p-[14px]"
+            >
+              <div className="mb-[4px] flex items-center gap-[8px] text-[14px] font-bold text-fg-primary">
+                <span className="inline-flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-[6px] bg-brand-bg text-[12px] font-bold text-ink-primary">
+                  {idx + 1}
+                </span>
+                <span>{isVi ? item.titleVi : item.titleEn}</span>
+              </div>
+              <p className="m-[0px]! text-[13px]! leading-[1.5]! text-fg-secondary!">
+                {isVi ? item.detailVi : item.detailEn}
+              </p>
+            </div>
+          ))}
+        </div>
+
+        <h3 className="mt-[0px]! mb-[10px]! text-[15px]! leading-[1.3]! font-bold! text-fg-primary!">
+          {t('originRegulatoryHeading')}
+        </h3>
+        <div className="grid grid-cols-1 gap-[10px] md:grid-cols-3">
+          {VIETNAM_REGULATORY_PORTALS.map((portal) => (
+            <a
+              key={portal.id}
+              href={portal.url}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="flex min-h-[44px] flex-col justify-between gap-[6px] rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated p-[14px] text-fg-primary transition-colors hover:border-border-strong hover:bg-surface"
+            >
+              <div>
+                <div className="mb-[2px] text-[14px] font-bold text-fg-primary">
+                  {isVi ? portal.authorityVi : portal.authorityEn}
+                </div>
+                <div className="mb-[4px] text-[12px] font-medium text-ink-primary">
+                  {isVi ? portal.sectorVi : portal.sectorEn}
+                </div>
+                <div className="text-[12px] leading-[1.45] text-fg-secondary">
+                  {isVi ? portal.licenseHintVi : portal.licenseHintEn}
+                </div>
+              </div>
+              <div className="flex items-center justify-between gap-[6px] pt-[4px] font-mono text-[12px] text-fg-secondary">
+                <span className="truncate">{portal.domain}</span>
+                <InspectIcon
+                  name="arrowRight"
+                  aria-hidden="true"
+                  className="shrink-0"
+                />
+              </div>
+            </a>
+          ))}
+        </div>
+      </Card>
+    </div>
+  );
+}
