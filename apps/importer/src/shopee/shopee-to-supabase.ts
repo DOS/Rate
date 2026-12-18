@@ -617,6 +617,186 @@ function sellerReplyChanged(
   return storedMs !== Date.parse(incoming.seller_reply_at);
 }
 
+export interface ProductAttributeEntry {
+  name: string;
+  value: string;
+}
+
+export interface MergeProductAttributesOptions {
+  pricesOnly?: boolean;
+}
+
+const MAX_PRESERVED_ATTRIBUTES = 500;
+
+/**
+ * Folded attribute names emitted by thin catalog feeds, Wave E price refreshes,
+ * and affiliate feeds that describe feed routing/metadata rather than real PDP specs.
+ */
+const SYNTHETIC_METADATA_ATTR_NAMES: ReadonlySet<string> = new Set([
+  'category',
+  'category_slug',
+  'category slug',
+  'source chain',
+  'source_chain',
+  'source type',
+  'source_type',
+  'model key',
+  'model_key',
+  'variant key',
+  'variant_key',
+  'wave',
+  'availability',
+  'accesstrade_category',
+  'accesstrade category',
+  'brand',
+  'thuong hieu',
+  'sku',
+]);
+
+function foldAttributeNameForPreservation(name: string): string {
+  return name
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[đĐ]/g, 'd')
+    .toLowerCase()
+    .trim()
+    .replace(/\s+/g, ' ');
+}
+
+/**
+ * Returns true when an attribute name is thin feed/routing metadata (or `custom:*`)
+ * rather than a real marketplace PDP specification row.
+ */
+export function isSyntheticMetadataAttributeName(name: string): boolean {
+  const folded = foldAttributeNameForPreservation(name);
+  if (!folded) return true;
+  if (folded.startsWith('custom:')) return true;
+  return SYNTHETIC_METADATA_ATTR_NAMES.has(folded);
+}
+
+function readAttributeEntries(raw: unknown): ProductAttributeEntry[] {
+  const out: ProductAttributeEntry[] = [];
+  forEachDenseOwnElement(raw, MAX_PRESERVED_ATTRIBUTES, item => {
+    if (out.length >= MAX_PRESERVED_ATTRIBUTES) return;
+    if (!isPlainRecord(item)) return;
+    const name = ownProp(item, 'name');
+    const value = ownProp(item, 'value');
+    if (typeof name !== 'string' || typeof value !== 'string') return;
+    if (!name.trim()) return;
+    const entry = {} as ProductAttributeEntry;
+    setOwnProperty(entry, 'name', name);
+    setOwnProperty(entry, 'value', value);
+    appendItem(out, entry);
+  });
+  return out;
+}
+
+function isRealPdpAttribute(entry: ProductAttributeEntry): boolean {
+  return entry.value.trim().length > 0 && !isSyntheticMetadataAttributeName(entry.name);
+}
+
+/**
+ * Returns true when `attributes` has zero real non-synthetic PDP spec attributes
+ * (empty, missing, or consisting solely of thin feed metadata such as `Category`,
+ * `Source Chain`, `Model Key`, `wave`, `source_type`, `brand`, or `custom:*`).
+ */
+export function isThinSyntheticAttributes(attributes: unknown): boolean {
+  const entries = readAttributeEntries(attributes);
+  for (let i = 0; i < entries.length; i += 1) {
+    if (isRealPdpAttribute(entries[i]!)) return false;
+  }
+  return true;
+}
+
+/**
+ * Preserves existing rich PDP attributes when a `pricesOnly` or thin synthetic feed upsert
+ * arrives for an existing listing, while allowing fresh full PDP crawls to replace stale specs
+ * cleanly (DOS/Rate#4286).
+ */
+export function mergePreservedProductAttributes(
+  existingAttributes: unknown,
+  incomingAttributes: unknown,
+  options: MergeProductAttributesOptions = {}
+): ProductAttributeEntry[] {
+  const safeOptions = isPlainRecord(options) ? options : {};
+  const pricesOnly = Boolean(ownProp(safeOptions, 'pricesOnly'));
+  const incoming = readAttributeEntries(incomingAttributes);
+
+  // Full PDP crawl with real non-synthetic spec attributes replaces stale specs cleanly.
+  if (!pricesOnly && !isThinSyntheticAttributes(incoming)) {
+    return incoming;
+  }
+
+  const existing = readAttributeEntries(existingAttributes);
+  const existingReal: ProductAttributeEntry[] = [];
+  const existingSynthetic: ProductAttributeEntry[] = [];
+  for (let i = 0; i < existing.length; i += 1) {
+    const entry = existing[i]!;
+    if (isRealPdpAttribute(entry)) {
+      appendItem(existingReal, entry);
+    } else {
+      appendItem(existingSynthetic, entry);
+    }
+  }
+
+  // No rich existing PDP specs to preserve: keep incoming (or existing synthetic if pricesOnly sent []).
+  if (existingReal.length === 0) {
+    return pricesOnly && incoming.length === 0 ? existing : incoming;
+  }
+
+  // Index incoming synthetic metadata updates by folded key so thin feed keys
+  // (e.g. Category, Source Chain, wave, source_type, custom:*) refresh in place
+  // without wiping or duplicating any real PDP spec attribute.
+  const incomingSyntheticByKey = new Map<string, ProductAttributeEntry>();
+  const incomingSyntheticOrder: string[] = [];
+  for (let i = 0; i < incoming.length; i += 1) {
+    const entry = incoming[i]!;
+    if (!isSyntheticMetadataAttributeName(entry.name)) continue;
+    const key = foldAttributeNameForPreservation(entry.name);
+    if (!key) continue;
+    if (!incomingSyntheticByKey.has(key)) {
+      appendItem(incomingSyntheticOrder, key);
+    }
+    incomingSyntheticByKey.set(key, entry);
+  }
+
+  const merged: ProductAttributeEntry[] = [];
+  // 1. Preserve all existing real PDP spec attributes first (never evicted by thin metadata).
+  for (let i = 0; i < existingReal.length && merged.length < MAX_PRESERVED_ATTRIBUTES; i += 1) {
+    appendItem(merged, existingReal[i]!);
+  }
+
+  // 2. Keep existing synthetic metadata, updating any key refreshed by the incoming feed.
+  const emittedSyntheticKeys = new Set<string>();
+  for (
+    let i = 0;
+    i < existingSynthetic.length && merged.length < MAX_PRESERVED_ATTRIBUTES;
+    i += 1
+  ) {
+    const entry = existingSynthetic[i]!;
+    const key = foldAttributeNameForPreservation(entry.name);
+    if (!key) continue;
+    if (emittedSyntheticKeys.has(key)) continue;
+    emittedSyntheticKeys.add(key);
+    appendItem(merged, incomingSyntheticByKey.get(key) ?? entry);
+  }
+
+  // 3. Append any newly supplied incoming synthetic metadata keys.
+  for (
+    let i = 0;
+    i < incomingSyntheticOrder.length && merged.length < MAX_PRESERVED_ATTRIBUTES;
+    i += 1
+  ) {
+    const key = incomingSyntheticOrder[i]!;
+    if (emittedSyntheticKeys.has(key)) continue;
+    emittedSyntheticKeys.add(key);
+    const entry = incomingSyntheticByKey.get(key);
+    if (entry) appendItem(merged, entry);
+  }
+
+  return merged;
+}
+
 const PREPARE_OMIT_KEYS: ReadonlySet<string> = new Set(['brand']);
 
 function prepareRawScrapedProduct(rawProduct: unknown): unknown {
@@ -1568,10 +1748,19 @@ export class ShopeeIngestionPipeline {
 
     // Read the stored listing row BEFORE EntityMatcher runs so a repurposed manual pin
     // rejects before creating an orphaned master/Item or burning an AI enrichment call,
-    // and an evidence-backed link to a conflicting brand can cleanly move (DOS/Rate#3676).
+    // an evidence-backed link to a conflicting brand can cleanly move (DOS/Rate#3676),
+    // and thin/pricesOnly ingests preserve existing rich PDP attributes without an extra
+    // DB round-trip (DOS/Rate#4286).
+    const incomingAttributes = product.attributes || [];
+    const isPricesOnlyIngest = Boolean(optPricesOnly || product.pricesOnly);
+    const shouldPreserveExistingAttributes =
+      isPricesOnlyIngest || isThinSyntheticAttributes(incomingAttributes);
+    const storedColumns = shouldPreserveExistingAttributes
+      ? 'cluster_id, variant_source, item_id, attributes'
+      : 'cluster_id, variant_source, item_id';
     const { data: stored, error: storedErr } = await this.supabase
       .from('products')
-      .select('cluster_id, variant_source, item_id')
+      .select(storedColumns)
       .eq('platform', platform)
       .eq('platform_item_id', product.itemId)
       .maybeSingle();
@@ -1775,6 +1964,11 @@ export class ShopeeIngestionPipeline {
     const cleanProductMetadata = isPlainRecord(product.metadata)
       ? copySafePlainTree(product.metadata, 0, new WeakSet<object>(), false)
       : undefined;
+    const resolvedAttributes = shouldPreserveExistingAttributes
+      ? mergePreservedProductAttributes(ownProp(stored, 'attributes'), incomingAttributes, {
+          pricesOnly: isPricesOnlyIngest,
+        })
+      : incomingAttributes;
     // 3. Upsert product listing into rate.products (linked via cluster_id)
     const { data: savedProduct, error: productErr } = await this.supabase
       .from('products')
@@ -1801,7 +1995,7 @@ export class ShopeeIngestionPipeline {
           rating_count: product.ratingCount || 0,
           images: product.images || [],
           models: product.models || [],
-          attributes: product.attributes || [],
+          attributes: resolvedAttributes,
           ...(isPlainRecord(cleanProductMetadata) ? { metadata: cleanProductMetadata } : {}),
           url: product.url,
           updated_at: new Date().toISOString(),

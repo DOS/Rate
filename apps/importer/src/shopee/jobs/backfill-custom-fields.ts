@@ -471,6 +471,7 @@ export interface MasterRow {
   readonly model_key: string;
   readonly name: string;
   readonly categorySlug: string;
+  readonly key_specs?: unknown;
   readonly specifications: unknown;
   readonly metadata: unknown;
   /** `updated_at` as read: the write only lands while the row still has this value. */
@@ -580,10 +581,12 @@ export function planBackfill(
     if (scope && !scope.has(modelKey)) continue;
     if (!Object.hasOwn(GAP_FILL_KEYS_BY_CATEGORY, categorySlug)) continue;
 
+    const rawKeySpecs = readOwnPropStrict(m, 'key_specs');
     const rawSpecs = readOwnPropStrict(m, 'specifications');
     const rawMeta = readOwnPropStrict(m, 'metadata');
     const rawUpdatedAt = readOwnPropStrict(m, 'updatedAt');
     if (
+      rawKeySpecs === OWN_PROP_THREW ||
       rawSpecs === OWN_PROP_THREW ||
       rawMeta === OWN_PROP_THREW ||
       rawUpdatedAt === OWN_PROP_THREW
@@ -615,6 +618,7 @@ export function planBackfill(
     const safeMetaCustom = isPlainRecord(rawMetaCustom)
       ? copyOwnPlainTree(rawMetaCustom, true)
       : undefined;
+    const safeKeySpecs = isPlainRecord(rawKeySpecs) ? copyOwnPlainTree(rawKeySpecs, true) : undefined;
     const safeStoredForGap = storedIsObject ? copyOwnPlainTree(rawStored, true) : undefined;
     const safeListings = sanitizeGapListingsForPlan(safeListingsByMaster.get(id));
 
@@ -625,6 +629,7 @@ export function planBackfill(
           name,
           storedCustomFields: safeStoredForGap,
           metadataCustomFields: safeMetaCustom,
+          keySpecs: safeKeySpecs,
           listings: safeListings,
         });
     // Only add keys: the stored object is the base as it is, so no stored entry is dropped,
@@ -837,7 +842,7 @@ async function readMasters(supabase: RateSupabaseClient): Promise<MasterRow[]> {
   const rows = await fetchCatalogByKey<Record<string, unknown>>(
     supabase,
     'master_products',
-    'id, model_key, name, category_id, specifications, metadata, updated_at',
+    'id, model_key, name, category_id, key_specs, specifications, metadata, updated_at',
     'id',
     q =>
       callClientMethod(
@@ -853,6 +858,7 @@ async function readMasters(supabase: RateSupabaseClient): Promise<MasterRow[]> {
     const modelKey = readOwnNonEmptyId(r, 'model_key');
     const rawName = readOwnPropStrict(r, 'name');
     const catId = readOwnNonEmptyId(r, 'category_id');
+    const rawKeySpecs = readOwnPropStrict(r, 'key_specs');
     const rawSpecs = readOwnPropStrict(r, 'specifications');
     const rawMeta = readOwnPropStrict(r, 'metadata');
     const rawUpdatedAt = readOwnPropStrict(r, 'updated_at');
@@ -861,6 +867,7 @@ async function readMasters(supabase: RateSupabaseClient): Promise<MasterRow[]> {
       !modelKey ||
       rawName === OWN_PROP_THREW ||
       typeof rawName !== 'string' ||
+      rawKeySpecs === OWN_PROP_THREW ||
       rawSpecs === OWN_PROP_THREW ||
       rawMeta === OWN_PROP_THREW ||
       rawUpdatedAt === OWN_PROP_THREW
@@ -872,6 +879,7 @@ async function readMasters(supabase: RateSupabaseClient): Promise<MasterRow[]> {
       model_key: modelKey,
       name: rawName,
       categorySlug: catId ? (slugById.get(catId) ?? '') : '',
+      key_specs: rawKeySpecs,
       specifications: rawSpecs,
       metadata: rawMeta,
       updatedAt: typeof rawUpdatedAt === 'string' ? rawUpdatedAt : null,

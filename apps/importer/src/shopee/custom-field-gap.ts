@@ -14,7 +14,10 @@
  * the category is never added, and nothing is invented: a key with no source stays out.
  */
 import { sanitizeCustomFields, type CustomFields } from '@repo/shared-data/rules';
-import { extractMarketplaceAttributeCustomFieldsDetailed } from './marketplace-attribute-custom-fields.js';
+import {
+  extractMarketplaceAttributeCustomFieldsDetailed,
+  parseTvScreenSizeFromKeySpec,
+} from './marketplace-attribute-custom-fields.js';
 import {
   type CanonicalCategorySlug,
   extractConsumableCustomFields,
@@ -112,7 +115,12 @@ const NUMBER_KEYS: ReadonlySet<string> = new Set([
 
 /** Where a planned value came from, strongest first. */
 export type GapSource =
-  'master-metadata' | 'listing-metadata' | 'listing-attribute' | 'marketplace-attribute' | 'title';
+  | 'master-metadata'
+  | 'listing-metadata'
+  | 'listing-attribute'
+  | 'marketplace-attribute'
+  | 'title'
+  | 'master-key-specs';
 
 export interface GapListing {
   readonly title?: string | null;
@@ -127,6 +135,8 @@ export interface GapMaster {
   readonly storedCustomFields?: unknown;
   /** `metadata.custom_fields` of the master row. */
   readonly metadataCustomFields?: unknown;
+  /** `key_specs` of the master row (used for TV `screen_size_inch` fallback from `key_specs.screen`). */
+  readonly keySpecs?: unknown;
   readonly listings?: readonly GapListing[];
 }
 
@@ -247,6 +257,19 @@ function titleCustomFields(categorySlug: string, title: string): CustomFields {
   return ownCustomFields(fields);
 }
 
+function masterKeySpecsCustomFields(categorySlug: string, keySpecs: unknown): CustomFields {
+  if (categorySlug !== 'tvs' || !isRecord(keySpecs)) return {};
+  let rawScreen: unknown;
+  try {
+    rawScreen = Object.hasOwn(keySpecs, 'screen') ? keySpecs.screen : undefined;
+  } catch {
+    return {};
+  }
+  const size = parseTvScreenSizeFromKeySpec(rawScreen);
+  if (size === undefined) return {};
+  return ownCustomFields({ screen_size_inch: size });
+}
+
 /**
  * The custom fields to add to a master so its page shows the facts its own sources state.
  * Precedence for one key: stored value (kept), master metadata, listing metadata, listing
@@ -333,5 +356,10 @@ export function planCustomFieldGapFill(master: GapMaster): GapPlan {
   for (const title of titles) {
     offer(titleCustomFields(master.categorySlug, title), 'title', conflictedMarketplaceKeys);
   }
+  offer(
+    masterKeySpecsCustomFields(master.categorySlug, master.keySpecs),
+    'master-key-specs',
+    conflictedMarketplaceKeys
+  );
   return { add, sources };
 }

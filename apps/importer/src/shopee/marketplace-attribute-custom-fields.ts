@@ -574,6 +574,7 @@ const FRIDGE_STYLE_ATTR_NAMES: ReadonlySet<string> = new Set([
   'kieu tu lanh',
   'loai tu',
   'loai tu lanh',
+  'loai san pham',
 ]);
 
 const FRIDGE_INVERTER_ATTR_NAMES: ReadonlySet<string> = new Set([
@@ -608,9 +609,13 @@ function parseFridgeDoorStyle(foldedVal: string): string | undefined {
     /(?<![a-z0-9])(?:multi[\s-]{0,2}door|multidoor|nhieu\s{1,2}cua)(?![a-z0-9])/i.test(foldedVal);
   const isMultiDoorCount = /(?<![a-z0-9])[456]\s{1,2}(?:canh|cua)(?![a-z0-9])/i.test(foldedVal);
   const isBottom =
-    /(?<![a-z0-9])(?:bottom[\s-]{0,2}freezer|ngan\s{1,2}da\s{1,2}duoi)(?![a-z0-9])/i.test(foldedVal);
+    /(?<![a-z0-9])(?:bottom[\s-]{0,2}freezer|ngan\s{1,2}da\s{1,2}(?:phia\s{1,2})?duoi)(?![a-z0-9])/i.test(
+      foldedVal
+    );
   const isTop =
-    /(?<![a-z0-9])(?:top[\s-]{0,2}freezer|ngan\s{1,2}da\s{1,2}tren)(?![a-z0-9])/i.test(foldedVal);
+    /(?<![a-z0-9])(?:top[\s-]{0,2}freezer|ngan\s{1,2}da\s{1,2}(?:phia\s{1,2})?tren)(?![a-z0-9])/i.test(
+      foldedVal
+    );
   const isMini = /(?<![a-z0-9])mini(?![a-z0-9])/i.test(foldedVal);
 
   if (isSideBySide) hits.add('side_by_side');
@@ -693,6 +698,7 @@ const WASHER_DRUM_ATTR_NAMES: ReadonlySet<string> = new Set([
   'kieu may giat',
   'kieu long giat',
   'loai long giat',
+  'loai may',
 ]);
 
 const WASHER_INVERTER_ATTR_NAMES: ReadonlySet<string> = new Set([
@@ -760,7 +766,7 @@ function extractWashingMachineAttributes(
       // Only match explicit orientation/type words; drum materials ("Thép không gỉ", "inox",
       // "kim cương") match none of these and are safely ignored.
       const hasFront =
-        /(?<![a-z0-9])(?:cua\s{1,2}truoc|long\s{1,2}ngang|front[\s-]{0,2}load)(?![a-z0-9])/i.test(
+        /(?<![a-z0-9])(?:cua\s{1,2}truoc|cua\s{1,2}ngang|long\s{1,2}ngang|front[\s-]{0,2}load)(?![a-z0-9])/i.test(
           attr.foldedValue
         );
       const hasTop =
@@ -807,6 +813,7 @@ const PURIFIER_CADR_ATTR_NAMES: ReadonlySet<string> = new Set([
   'luu luong khong khi',
   'cadr',
   'chi so cadr',
+  'cong suat loc',
 ]);
 
 const PURIFIER_AREA_ATTR_NAMES: ReadonlySet<string> = new Set([
@@ -817,6 +824,7 @@ const PURIFIER_AREA_ATTR_NAMES: ReadonlySet<string> = new Set([
   'dien tich phong',
   'pham vi loc',
   'dien tich loc hieu qua',
+  'cong suat loc khi',
 ]);
 
 const PURIFIER_SENSOR_ATTR_NAMES: ReadonlySet<string> = new Set([
@@ -826,14 +834,21 @@ const PURIFIER_SENSOR_ATTR_NAMES: ReadonlySet<string> = new Set([
 ]);
 
 const CADR_INCOMPATIBLE_UNIT_RE =
-  /(?<![a-z0-9])(?:cfm|ft\s{0,2}[3³]\s{0,2}\/\s{0,2}m(?:in)?|m\s{0,2}[3³]\s{0,2}\/\s{0,2}(?:phut|min|m|s|sec)|l\s{0,2}\/\s{0,2}(?:phut|min|s|h)|m\s{0,2}\/\s{0,2}s|(?:w|kw|db|dba|hz|v|kg|g|ml|mm|cm|m\s{0,2}[2²])(?![a-z0-9]))(?![a-z0-9])/i;
+  /(?<![a-z])(?:cfm|ft\s{0,2}[3³]\s{0,2}\/\s{0,2}m(?:in)?|m\s{0,2}[3³]\s{0,2}\/\s{0,2}(?:phut|min|m|s|sec)|l\s{0,2}\/\s{0,2}(?:phut|min|s|h)|m\s{0,2}\/\s{0,2}s|(?:w|kw|db|dba|hz|v|kg|g|ml|mm|cm|m\s{0,2}[2²])(?![a-z0-9]))(?![a-z0-9])/i;
 
 const AREA_INCOMPATIBLE_UNIT_RE =
-  /(?<![a-z0-9])(?:cm|mm|w|kw|db|dba|m\s{0,2}[3³]|l|ml|kg|g|hz|v|inch|cfm)(?![a-z0-9])/i;
+  /(?<![a-z])(?:cm|mm|w|kw|db|dba|m\s{0,2}[3³]|l|ml|kg|g|hz|v|inch|cfm)(?![a-z0-9])/i;
 
-function parsePurifierCadrM3h(foldedVal: string): number | undefined {
+const CADR_EXPLICIT_UNIT_RE =
+  /(?:m\s{0,2}[3³]\s{0,2}\/\s{0,2}(?:hrs?|h|gio)(?![a-z0-9])|(?<![a-z0-9])cadr(?![a-z0-9]))/i;
+
+function parsePurifierCadrM3h(
+  foldedVal: string,
+  requireExplicitUnit = false
+): number | undefined {
   if (isGenericSentinel(foldedVal)) return undefined;
   if (CADR_INCOMPATIBLE_UNIT_RE.test(foldedVal)) return undefined;
+  if (requireExplicitUnit && !CADR_EXPLICIT_UNIT_RE.test(foldedVal)) return undefined;
 
   // Strip valid m3/h unit expressions and PM labels before checking for unknown slash-units
   // and extracting multi-speed numbers like "180/120/60" or "Cao 240 - Thấp 60 m³/h".
@@ -857,7 +872,10 @@ function parsePurifierCadrM3h(foldedVal: string): number | undefined {
   return maxVal;
 }
 
-function parsePurifierRoomAreaM2(foldedVal: string): number | undefined {
+function parsePurifierRoomAreaM2(
+  foldedVal: string,
+  allowBareNumber = true
+): number | undefined {
   if (isGenericSentinel(foldedVal)) return undefined;
   if (AREA_INCOMPATIBLE_UNIT_RE.test(foldedVal)) return undefined;
   // Unbounded lower bounds ("Trên 50m²", "> 40m²") have no deterministic upper bound.
@@ -876,6 +894,8 @@ function parsePurifierRoomAreaM2(foldedVal: string): number | undefined {
   }
   if (maxArea !== undefined) return maxArea;
 
+  if (!allowBareNumber) return undefined;
+
   // Bare number or bare range without trailing unit (e.g. "20 - 30", "Dưới 42", "35").
   const bareRange = foldedVal.match(
     /^(?:(?:duoi|toi\s{1,2}da|<=?)\s{0,2})?(?:(?:tu\s{1,2})?\d{1,3}(?:[.,]\d{1,2})?\s{0,2}(?:[-\u2013~]|den|to)\s{0,2})?(\d{1,3}(?:[.,]\d{1,2})?)$/i
@@ -892,13 +912,15 @@ function extractAirPurifierAttributes(
   const acc = new FieldAccumulator();
   for (const attr of attrs) {
     if (PURIFIER_CADR_ATTR_NAMES.has(attr.foldedName)) {
-      const cadr = parsePurifierCadrM3h(attr.foldedValue);
+      const requireExplicitUnit = attr.foldedName === 'cong suat loc';
+      const cadr = parsePurifierCadrM3h(attr.foldedValue, requireExplicitUnit);
       if (cadr !== undefined) acc.record('cadr_m3h', cadr);
       continue;
     }
 
     if (PURIFIER_AREA_ATTR_NAMES.has(attr.foldedName)) {
-      const area = parsePurifierRoomAreaM2(attr.foldedValue);
+      const allowBareNumber = attr.foldedName !== 'cong suat loc khi';
+      const area = parsePurifierRoomAreaM2(attr.foldedValue, allowBareNumber);
       if (area !== undefined) acc.record('room_area_m2', area);
       continue;
     }
@@ -935,6 +957,7 @@ const CAMERA_SENSOR_ATTR_NAMES: ReadonlySet<string> = new Set([
 // Explicit still-photo / sensor resolution attributes ONLY - never video or generic `Độ phân giải`.
 const CAMERA_STILL_RES_ATTR_NAMES: ReadonlySet<string> = new Set([
   'do phan giai anh toi da',
+  'do phan giai toi da',
   'do phan giai anh',
   'diem anh hieu dung',
   'so diem anh hieu dung',
@@ -957,6 +980,10 @@ const CAMERA_SENSOR_RULES: ReadonlyArray<readonly [RegExp, string]> = [
   [
     /(?<![a-z0-9])(?:micro\s{1,2}four\s{1,2}thirds|four\s{1,2}thirds|m4\/3|mft|4\/3[\s-]{0,2}(?:inch|type|cmos|live\s{1,2}mos|"))(?![a-z0-9])/i,
     'micro_four_thirds',
+  ],
+  [
+    /(?<![a-z0-9.])1\/1\.1(?:[\s-]{0,2}(?:inch(?:es)?|in(?![a-z0-9])|type|"))?(?![a-z0-9.])/i,
+    '1_1_1_inch',
   ],
   [
     /(?<![a-z0-9.])1\/1\.3(?:[\s-]{0,2}(?:inch(?:es)?|in(?![a-z0-9])|type|"))?(?![a-z0-9.])/i,
@@ -1074,6 +1101,8 @@ const TV_PANEL_ATTR_NAMES: ReadonlySet<string> = new Set([
   'loai tv',
   'tam nen',
   'cong nghe tam nen',
+  'den nen (backlit)',
+  'den nen',
 ]);
 
 const TV_REFRESH_ATTR_NAMES: ReadonlySet<string> = new Set([
@@ -1143,6 +1172,18 @@ function parseScreenSizeInches(
     return parseBoundedNumber(bareMatch[1], min, max);
   }
   return undefined;
+}
+
+/**
+ * Parses a TV diagonal screen size (24..115 inches) from a master `key_specs.screen`
+ * string such as `65"`, `55"`, or `65 inch` (DOS/Rate#4286). Requires an explicit
+ * inch/quote marker so bare numbers or non-size labels are never mis-parsed.
+ */
+export function parseTvScreenSizeFromKeySpec(rawScreen: unknown): number | undefined {
+  if (typeof rawScreen !== 'string') return undefined;
+  const cleaned = rawScreen.replace(/\p{Cc}+/gu, ' ').trim();
+  if (!cleaned || cleaned.length > 120) return undefined;
+  return parseScreenSizeInches(cleaned, foldDiacritics(cleaned), false, 24, 115);
 }
 
 function parseRefreshRateHz(foldedVal: string, allowBareNumber: boolean): number | undefined {
