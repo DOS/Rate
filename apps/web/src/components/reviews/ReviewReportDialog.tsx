@@ -44,7 +44,10 @@ export function ReportReasonDialog({
       id={dialogId}
       aria-labelledby={titleId}
       aria-describedby={descId}
-      className={cn('rate-report-dialog', styles.dialog)}
+      className={cn(
+        'rate-report-dialog w-full overflow-y-auto rounded-[16px] border-[1px] border-solid border-border-strong p-[20px]',
+        styles.dialog
+      )}
       data-testid="review-report-dialog"
     >
       <div className="mb-[8px] flex items-center justify-between gap-[8px]">
@@ -67,10 +70,7 @@ export function ReportReasonDialog({
       </div>
       <p
         id={descId}
-        className={cn(
-          'rate-report-dialog-desc mb-[12px]! text-[13px]!',
-          styles.dialogDesc
-        )}
+        className="rate-report-dialog-desc mb-[12px]! text-[13px]! text-fg-secondary!"
       >
         {t('reportDialogDesc')}
       </p>
@@ -92,7 +92,7 @@ export function ReportReasonDialog({
                 <div
                   key={opt.reason}
                   className={cn(
-                    'rate-report-option',
+                    'rate-report-option relative flex min-h-11 cursor-pointer items-start gap-[10px] rounded-[10px]',
                     styles.option,
                     isSelected && 'is-selected',
                     isSelected && styles.optionSelected
@@ -118,10 +118,7 @@ export function ReportReasonDialog({
                     </label>
                     <span
                       id={optDescId}
-                      className={cn(
-                        'rate-report-option-desc block text-[13px]',
-                        styles.optionDesc
-                      )}
+                      className="rate-report-option-desc block text-[13px] text-fg-secondary"
                     >
                       {t(opt.descKey)}
                     </span>

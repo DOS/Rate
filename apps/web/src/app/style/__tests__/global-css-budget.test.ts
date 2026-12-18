@@ -38,6 +38,14 @@ const reviewReportDialogCssPath = join(
   webSrcDir,
   'components/reviews/ReviewReportDialog.module.css'
 );
+const jReviewsSectionCssPath = join(
+  webSrcDir,
+  'components/reviews/JReviewsSection.module.css'
+);
+const specsSectionCssPath = join(
+  webSrcDir,
+  'components/product/SpecsSection.module.css'
+);
 const tailwindCssPath = join(styleDir, 'tailwind.css');
 const homePagePath = join(webSrcDir, 'app/[locale]/page.tsx');
 const productCardPath = join(webSrcDir, 'components/product/ProductCard.tsx');
@@ -700,8 +708,8 @@ describe('global CSS budget and route-scoped SCSS (DOS/Rate#3869, #3893, #3909, 
     }).css;
     const productBytes = Buffer.byteLength(productCompiled, 'utf8');
     assert.ok(
-      productBytes > 5_000 && productBytes <= 17_300,
-      `compiled product.scss (${productBytes} B) must stay <= 17,300 B (down from 17,607 B before #4080, 19,000 B before #4046, and 20,767 B before #3909)`
+      productBytes > 5_000 && productBytes <= 12_500,
+      `compiled product.scss (${productBytes} B) must stay <= 12,500 B (down from 17,241 B before #4259, 17,607 B before #4080, 19,000 B before #4046, and 20,767 B before #3909)`
     );
     for (const active of [
       '.rate-pdv-media',
@@ -717,6 +725,18 @@ describe('global CSS budget and route-scoped SCSS (DOS/Rate#3869, #3893, #3909, 
     }
     for (const pruned of [
       '.rate-pdv-tag',
+      '.rate-spec-value',
+      '.rate-pdv-devinfo',
+      '.rate-pdv-noimage',
+      '.rate-pdv-about',
+      '.rate-sb-card',
+      '.rate-sb-title',
+      '.rate-sb-link',
+      '.rate-sb-more',
+      '.rate-sb-btn',
+      '.rate-sb-thumb',
+      '.rate-sb-sub',
+      '.rate-points-head',
       '.rate-rehub-total-tile',
       '.rate-rv-big',
       '.rate-rv-big-num',
@@ -724,6 +744,8 @@ describe('global CSS budget and route-scoped SCSS (DOS/Rate#3869, #3893, #3909, 
       '.rate-rv-count',
       '.rate-rv-hist',
       '.rate-rv-hist-pct',
+      '.rate-rv-meta-bar',
+      '.rate-rv-criteria-grid',
       '.rate-rv-criteria-grid.is-single',
       '.rate-report-dialog',
       '.rate-report-option',
@@ -811,8 +833,22 @@ describe('global CSS budget and route-scoped SCSS (DOS/Rate#3869, #3893, #3909, 
         label: 'ReviewReportDialog.module.css',
         path: reviewReportDialogCssPath,
         minBytes: 200,
-        maxBytes: 1_500,
+        maxBytes: 900,
         activeSelectors: ['.dialog', '.option', '.option.optionSelected'],
+      },
+      {
+        label: 'JReviewsSection.module.css',
+        path: jReviewsSectionCssPath,
+        minBytes: 2_000,
+        maxBytes: 6_200,
+        activeSelectors: ['.top', '.cd', '.tl', '.hs', '.va'],
+      },
+      {
+        label: 'SpecsSection.module.css',
+        path: specsSectionCssPath,
+        minBytes: 500,
+        maxBytes: 2_100,
+        activeSelectors: ['.gs', '.plg', '.htd', '.ct'],
       },
     ];
 
@@ -850,6 +886,8 @@ describe('global CSS budget and route-scoped SCSS (DOS/Rate#3869, #3893, #3909, 
       ['LeaderboardExplorer.module.css', leaderboardExplorerCssPath],
       ['ProductOffersExplorer.module.css', productOffersExplorerCssPath],
       ['ReviewReportDialog.module.css', reviewReportDialogCssPath],
+      ['JReviewsSection.module.css', jReviewsSectionCssPath],
+      ['SpecsSection.module.css', specsSectionCssPath],
     ] as const) {
       const stripped = readFileSync(filePath, 'utf8').replace(
         /\/\*[\s\S]*?\*\//g,
@@ -881,6 +919,8 @@ describe('global CSS budget and route-scoped SCSS (DOS/Rate#3869, #3893, #3909, 
       ['export-menu.css', exportMenuCssPath],
       ['versus-expert-badge.css', versusExpertBadgeCssPath],
       ['ReviewReportDialog.module.css', reviewReportDialogCssPath],
+      ['JReviewsSection.module.css', jReviewsSectionCssPath],
+      ['SpecsSection.module.css', specsSectionCssPath],
       ['product.scss', productEntryPath],
       ['catalog.scss', catalogEntryPath],
       ['_product.scss', productPartialPath],
