@@ -1958,6 +1958,8 @@
     "paginationPrev": "Trang trước",
     "paginationNext": "Trang sau",
     "paginationNavAria": "Phân trang sản phẩm",
+    "paginationLoadError": "Không thể tải trang sản phẩm này.",
+    "paginationRetry": "Thử lại",
     "starDistAriaLabel": "Phân bổ số sao",
     "starDistEmpty": "Chưa có đánh giá nào (0 đánh giá).",
     "starDistRowAria": "{star} sao: {count} ({pct}%)",

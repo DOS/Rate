@@ -262,6 +262,34 @@ test('merchant v5.3 business item: pagination, pros/cons, seller reply, claim ca
     assert.ok(page1.includes('class="imgFb"'));
     assert.ok(page1.includes('min-h-[24px]'));
 
+    // Sidebar pricedInStock fallback stays scoped to pagedListings (DOS/Rate#4309):
+    // an out-of-window listing #11 with a cheaper stale stored price must not enter the sidebar.
+    const merchantWithCheapOutOfWindow = makePaginatedMerchant(14);
+    merchantWithCheapOutOfWindow.listings[10] = {
+      ...merchantWithCheapOutOfWindow.listings[10]!,
+      title: 'Out-Of-Window Cheap Bait',
+      price_current: 500_000,
+      master_product: {
+        ...merchantWithCheapOutOfWindow.listings[10]!.master_product,
+        slug: 'out-of-window-cheap-bait',
+        name: 'Out-Of-Window Cheap Bait',
+      },
+      discount_analysis: null as never,
+    };
+    activeMerchant = merchantWithCheapOutOfWindow;
+    const scopedSidebarHtml = await renderPage();
+    const sidebarStart = scopedSidebarHtml.indexOf(
+      'data-testid="merchant-sidebar-top-deals"'
+    );
+    assert.ok(sidebarStart > -1);
+    const sidebarSection = scopedSidebarHtml.slice(
+      sidebarStart,
+      sidebarStart + 2_500
+    );
+    assert.ok(sidebarSection.includes('Canonical Product 1'));
+    assert.ok(!sidebarSection.includes('Out-Of-Window Cheap Bait'));
+    activeMerchant = makePaginatedMerchant(14);
+
     // Verified business subscription renders claimed state
     activeClaimStatus = { claimed: true, tier: 'pro', updatedAt: null };
     const claimedHtml = await renderPage();

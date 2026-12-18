@@ -1958,6 +1958,8 @@
     "paginationPrev": "Previous page",
     "paginationNext": "Next page",
     "paginationNavAria": "Product listing pagination",
+    "paginationLoadError": "Could not load this page of listings.",
+    "paginationRetry": "Try again",
     "starDistAriaLabel": "Star distribution",
     "starDistEmpty": "No reviews yet (0 reviews).",
     "starDistRowAria": "{star, plural, one {# star} other {# stars}}: {count} ({pct}%)",
