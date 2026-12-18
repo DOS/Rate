@@ -365,6 +365,91 @@ try {
     'crawl_listing:pending'
   );
 
+  // Product Origin Phase 2 tables (20270120100000, DOS/Rate#4334):
+  // public read-only SELECT for anon/authenticated, zero writes, zero access
+  // for authenticator/rate_worker, and GTIN check constraints reject 15-digit IMEIs.
+  for (const role of ['authenticator', 'rate_worker']) {
+    for (const tbl of [
+      'rate.product_identifiers',
+      'rate.product_certifications',
+    ]) {
+      assert.throws(
+        () => asRole(role, `SELECT id FROM ${tbl}`),
+        /permission denied/,
+        `${role} must not read ${tbl}`
+      );
+    }
+  }
+  for (const role of ['anon', 'authenticated']) {
+    assert.equal(
+      asRole(role, 'SELECT count(*) FROM rate.product_identifiers'),
+      '0'
+    );
+    assert.equal(
+      asRole(role, 'SELECT count(*) FROM rate.product_certifications'),
+      '0'
+    );
+    assert.throws(
+      () =>
+        asRole(
+          role,
+          `INSERT INTO rate.product_identifiers (master_product_id, identifier_type, identifier_value, normalized_value)
+           VALUES ('00000000-0000-0000-0000-000000000001', 'ean13', '8934563138165', '8934563138165')`
+        ),
+      /permission denied/,
+      `${role} must not write rate.product_identifiers`
+    );
+    assert.throws(
+      () =>
+        asRole(
+          role,
+          `INSERT INTO rate.product_certifications (master_product_id, cert_type, cert_number, issuing_authority)
+           VALUES ('00000000-0000-0000-0000-000000000001', 'vn_cr_ict', 'ICT-001', 'VNTA')`
+        ),
+      /permission denied/,
+      `${role} must not write rate.product_certifications`
+    );
+  }
+  sql(`
+    INSERT INTO rate.master_products (id, brand, model, model_key, name, slug, status)
+    VALUES ('55555555-5555-4555-8555-555555554334', 'Apple', 'iPhone Origin Test', 'apple_iphone_origin_test', 'iPhone Origin Test', 'iphone-origin-test-4334', 'published')
+    ON CONFLICT (id) DO NOTHING;
+  `);
+  asRole(
+    'service_role',
+    `INSERT INTO rate.product_identifiers (master_product_id, identifier_type, identifier_value, normalized_value, market_code, gs1_prefix_country, country_of_origin, provenance)
+     VALUES ('55555555-5555-4555-8555-555555554334', 'ean13', '8934563138165', '8934563138165', 'VN/A', 'VN', 'CN', 'brand_official')`
+  );
+  asRole(
+    'service_role',
+    `INSERT INTO rate.product_certifications (master_product_id, cert_type, cert_number, issuing_authority, vietnamese_sub_label_required, verification_status, provenance)
+     VALUES ('55555555-5555-4555-8555-555555554334', 'vn_cr_ict', 'A0123456789012', 'VNTA', true, 'authority_matched', 'regulatory_registry')`
+  );
+  assert.equal(
+    asRole(
+      'anon',
+      `SELECT normalized_value FROM rate.product_identifiers WHERE master_product_id = '55555555-5555-4555-8555-555555554334'`
+    ),
+    '8934563138165'
+  );
+  assert.equal(
+    asRole(
+      'anon',
+      `SELECT cert_number FROM rate.product_certifications WHERE master_product_id = '55555555-5555-4555-8555-555555554334'`
+    ),
+    'A0123456789012'
+  );
+  assert.throws(
+    () =>
+      asRole(
+        'service_role',
+        `INSERT INTO rate.product_identifiers (master_product_id, identifier_type, identifier_value, normalized_value)
+         VALUES ('55555555-5555-4555-8555-555555554334', 'ean13', '356938035643809', '356938035643809')`
+      ),
+    /product_identifiers_normalized_value_check/,
+    '15-digit IMEI must fail GTIN normalized_value CHECK constraint'
+  );
+
   console.log(
     `Rate migration replay passed: ${migrations.length} migrations applied twice on PostgreSQL 17, catalog/queue/vote RPCs exercised`
   );

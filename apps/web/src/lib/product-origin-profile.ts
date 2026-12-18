@@ -1,0 +1,973 @@
+/**
+ * Resilient read-only data layer, strict GTIN normalization/checksum verifier,
+ * and category-aware Vietnam Decree 43/2017 & 111/2021 regulatory checklist
+ * mapper for Product Origin Verification Phase 2 (DOS/Rate#4334, paired with
+ * DOS/DOS.Me#2995).
+ *
+ * Pre-rollout resilience invariant:
+ * - Missing-relation / schema-cache errors (`PGRST205`, `42P01`, HTTP 404,
+ *   "could not find the table", "does not exist", "schema cache") degrade
+ *   gracefully to `{ identifiers: [], certifications: [], schemaReady: false }`
+ *   so rate.vn stays 100% healthy BEFORE and AFTER DOS/DOS.Me#2995 rolls out.
+ *
+ * Privacy & honesty invariants:
+ * - Strictly rejects 15-digit IMEI, 16-digit IMEISV, and arbitrary serial
+ *   numbers so personal device identifiers are never queried or persisted.
+ * - Keeps `gs1_prefix_country` (barcode registrant country) strictly separated
+ *   from `country_of_origin` (physical manufacturing country printed on box).
+ * - Exposes ratings strictly on the 5-star scale (zero 10-point scores).
+ */
+
+import {
+  getMasterProductCategorySlug,
+  getMasterProductHref,
+  getRateClient,
+  type MasterProduct,
+  type RateSchemaClient,
+} from './rate-api';
+import { resolveCompareEffectiveUserRating } from './rate-domain-core';
+import { resolveCompareExpertRating5Shown } from './rate-domain';
+import { displayedScore5 } from './rating-display';
+
+export const PRODUCT_IDENTIFIER_TYPES = [
+  'ean13',
+  'ean8',
+  'upc_a',
+  'gtin14',
+  'jan',
+  'brand_mpn',
+  'sku',
+  'market_code',
+] as const;
+
+export type ProductIdentifierType = (typeof PRODUCT_IDENTIFIER_TYPES)[number];
+
+export const GTIN_IDENTIFIER_TYPES = [
+  'ean13',
+  'ean8',
+  'upc_a',
+  'gtin14',
+  'jan',
+] as const;
+
+export type GtinIdentifierType = (typeof GTIN_IDENTIFIER_TYPES)[number];
+
+export const PRODUCT_ORIGIN_PROVENANCES = [
+  'brand_official',
+  'authorized_distributor',
+  'regulatory_registry',
+  'open_catalog',
+  'community_verified',
+] as const;
+
+export type ProductOriginProvenance =
+  (typeof PRODUCT_ORIGIN_PROVENANCES)[number];
+
+export const PRODUCT_CERTIFICATION_TYPES = [
+  'vn_attp_dksp',
+  'vn_attp_self_decl',
+  'vn_cbmp',
+  'vn_cr_ict',
+  'vn_energy_label',
+  'vn_medical_device',
+  'vn_import_permit',
+  'co_cq',
+  'gmp_haccp_iso',
+  'other',
+] as const;
+
+export type ProductCertificationType =
+  (typeof PRODUCT_CERTIFICATION_TYPES)[number];
+
+export const PRODUCT_CERTIFICATION_STATUSES = [
+  'format_valid',
+  'authority_matched',
+  'brand_attested',
+  'expired',
+  'revoked',
+] as const;
+
+export type ProductCertificationVerificationStatus =
+  (typeof PRODUCT_CERTIFICATION_STATUSES)[number];
+
+export interface ProductIdentifierRecord {
+  readonly id: string;
+  readonly masterProductId: string;
+  readonly itemId: string | null;
+  readonly identifierType: ProductIdentifierType;
+  readonly identifierValue: string;
+  readonly normalizedValue: string;
+  readonly marketCode: string | null;
+  readonly gs1PrefixCountry: string | null;
+  readonly countryOfOrigin: string | null;
+  readonly authorizedDistributor: string | null;
+  readonly provenance: ProductOriginProvenance;
+  readonly sourceUrl: string | null;
+  readonly verifiedAt: string | null;
+}
+
+export interface ProductCertificationRecord {
+  readonly id: string;
+  readonly masterProductId: string | null;
+  readonly itemId: string | null;
+  readonly certType: ProductCertificationType;
+  readonly certNumber: string;
+  readonly issuingAuthority: string;
+  readonly holderName: string | null;
+  readonly holderBusinessId: string | null;
+  readonly issuedAt: string | null;
+  readonly expiresAt: string | null;
+  readonly vietnameseSubLabelRequired: boolean;
+  readonly officialLookupUrl: string | null;
+  readonly verificationStatus: ProductCertificationVerificationStatus;
+  readonly provenance: ProductOriginProvenance;
+  readonly notes: string | null;
+}
+
+export interface ProductOriginProfile {
+  readonly identifiers: readonly ProductIdentifierRecord[];
+  readonly certifications: readonly ProductCertificationRecord[];
+  readonly schemaReady: boolean;
+}
+
+export type GtinKind = 'ean8' | 'upc_a' | 'ean13' | 'gtin14';
+
+export type GtinValidationErrorReason =
+  | 'empty'
+  | 'too_long'
+  | 'imei_rejected'
+  | 'non_gtin_format'
+  | 'invalid_length'
+  | 'invalid_checksum';
+
+export type GtinValidationResult =
+  | {
+      readonly ok: true;
+      readonly normalized: string;
+      readonly kind: GtinKind;
+      readonly candidateNormalizedValues: readonly string[];
+    }
+  | {
+      readonly ok: false;
+      readonly reason: GtinValidationErrorReason;
+    };
+
+export interface GtinCatalogLookupMatch {
+  readonly masterProductId: string;
+  readonly slug: string;
+  readonly name: string;
+  readonly brand: string | null;
+  readonly categorySlug: string | null;
+  readonly href: string;
+  readonly userRating5: number | null;
+  readonly expertRating5: number | null;
+  readonly totalReviews: number;
+  readonly minPriceVnd: number | null;
+  readonly matchedIdentifier: ProductIdentifierRecord;
+  readonly certifications: readonly ProductCertificationRecord[];
+}
+
+export type GtinCatalogLookupResult =
+  | {
+      readonly matched: true;
+      readonly schemaReady: true;
+      readonly gtin: string;
+      readonly gtinKind: GtinKind;
+      readonly match: GtinCatalogLookupMatch;
+    }
+  | {
+      readonly matched: false;
+      readonly schemaReady: boolean;
+      readonly gtin: string;
+      readonly gtinKind: GtinKind;
+      readonly match: null;
+    };
+
+export type CategoryRegulatoryProfileKey =
+  | 'electronics'
+  | 'appliances'
+  | 'supplements'
+  | 'cosmetics'
+  | 'mother_baby'
+  | 'general';
+
+export interface CategoryRegulatoryPortalLink {
+  readonly id: string;
+  readonly labelKey:
+    'portalVfa' | 'portalDav' | 'portalVnta' | 'portalEnergy' | 'portalTcvn';
+  readonly url: string;
+}
+
+export interface CategoryRegulatoryChecklist {
+  readonly profileKey: CategoryRegulatoryProfileKey;
+  readonly badgeKey:
+    | 'guideBadgeElectronics'
+    | 'guideBadgeAppliances'
+    | 'guideBadgeSupplements'
+    | 'guideBadgeCosmetics'
+    | 'guideBadgeMotherBaby'
+    | 'guideBadgeGeneral';
+  readonly itemKeys: readonly string[];
+  readonly portals: readonly CategoryRegulatoryPortalLink[];
+}
+
+export const EMPTY_PRODUCT_ORIGIN_PROFILE: ProductOriginProfile = {
+  identifiers: [],
+  certifications: [],
+  schemaReady: false,
+};
+
+const UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const PURE_DIGITS_RE = /^[0-9]+$/;
+const DIGITS_AND_SEPARATORS_RE = /^[0-9][0-9\s-]{0,63}$/;
+const IMEI_PREFIX_RE = /^(?:IMEISV|IMEI)\s*[:#-]?\s*/i;
+const LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+const BIDI_AND_FORMAT_RE =
+  /[\u061C\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]+/g;
+const CONTROL_CHARS_RE = /\p{Cc}+/gu;
+
+const MAX_GTIN_RAW_LEN = 64;
+const MAX_IDENTIFIERS_PER_PRODUCT = 50;
+const MAX_CERTIFICATIONS_PER_PRODUCT = 50;
+const MAX_GTIN_LOOKUP_CANDIDATES = 10;
+
+const IDENTIFIER_TYPE_SET: ReadonlySet<string> = new Set(
+  PRODUCT_IDENTIFIER_TYPES
+);
+const PROVENANCE_SET: ReadonlySet<string> = new Set(PRODUCT_ORIGIN_PROVENANCES);
+const CERT_TYPE_SET: ReadonlySet<string> = new Set(PRODUCT_CERTIFICATION_TYPES);
+const CERT_STATUS_SET: ReadonlySet<string> = new Set(
+  PRODUCT_CERTIFICATION_STATUSES
+);
+
+const PROVENANCE_PRIORITY: Readonly<Record<ProductOriginProvenance, number>> = {
+  brand_official: 5,
+  regulatory_registry: 4,
+  authorized_distributor: 3,
+  community_verified: 2,
+  open_catalog: 1,
+};
+
+const IDENTIFIER_SELECT_COLUMNS =
+  'id, master_product_id, item_id, identifier_type, identifier_value, normalized_value, market_code, gs1_prefix_country, country_of_origin, authorized_distributor, provenance, source_url, verified_at';
+
+const CERTIFICATION_SELECT_COLUMNS =
+  'id, master_product_id, item_id, cert_type, cert_number, issuing_authority, holder_name, holder_business_id, issued_at, expires_at, vietnamese_sub_label_required, official_lookup_url, verification_status, provenance, notes';
+
+const MASTER_PRODUCT_LOOKUP_COLUMNS =
+  'id, slug, name, brand, model, category_id, status, rating_score, user_rating_weighted, average_rating, expert_rating, total_reviews, authentic_review_count, min_price, metadata, specifications';
+
+function sanitizeText(value: unknown, maxLen = 500): string | null {
+  if (typeof value !== 'string') return null;
+  const cleaned = value
+    .replace(LONE_SURROGATE_RE, '')
+    .replace(BIDI_AND_FORMAT_RE, '')
+    .replace(CONTROL_CHARS_RE, ' ')
+    .trim();
+  if (!cleaned) return null;
+  return cleaned.length > maxLen ? cleaned.slice(0, maxLen) : cleaned;
+}
+
+export function sanitizeExternalHttpUrl(value: unknown): string | null {
+  const cleaned = sanitizeText(value, 1000);
+  if (!cleaned) return null;
+  try {
+    const parsed = new URL(cleaned);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+      return null;
+    }
+    if (!parsed.hostname || parsed.username || parsed.password) {
+      return null;
+    }
+    return parsed.toString();
+  } catch {
+    return null;
+  }
+}
+
+function isValidUuid(value: unknown): value is string {
+  return typeof value === 'string' && UUID_RE.test(value.trim());
+}
+
+/**
+ * Returns true when PostgREST / PostgreSQL signals that `rate.product_identifiers`
+ * or `rate.product_certifications` has not yet rolled out to the target database.
+ */
+export function isOriginSchemaMissingError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const record = error as Record<string, unknown>;
+  const code =
+    typeof record.code === 'string' ? record.code.trim().toUpperCase() : '';
+  if (code === 'PGRST205' || code === '42P01' || code === '404') {
+    return true;
+  }
+  const status = typeof record.status === 'number' ? record.status : 0;
+  if (status === 404) return true;
+  const message =
+    typeof record.message === 'string' ? record.message.toLowerCase() : '';
+  return (
+    message.includes('could not find the table') ||
+    message.includes('does not exist') ||
+    message.includes('schema cache')
+  );
+}
+
+/**
+ * Computes the standard GS1 Mod-10 check digit for EAN-8 (7 data digits),
+ * UPC-A (11 data digits), EAN-13 (12 data digits), or GTIN-14 (13 data digits).
+ */
+export function computeGtinCheckDigit(
+  digitsWithoutCheck: string
+): number | null {
+  if (!PURE_DIGITS_RE.test(digitsWithoutCheck)) return null;
+  const len = digitsWithoutCheck.length;
+  if (len !== 7 && len !== 11 && len !== 12 && len !== 13) return null;
+
+  let sum = 0;
+  for (let i = len - 1, posFromRight = 1; i >= 0; i -= 1, posFromRight += 1) {
+    const digit = digitsWithoutCheck.charCodeAt(i) - 48;
+    sum += posFromRight % 2 === 1 ? digit * 3 : digit;
+  }
+  return (10 - (sum % 10)) % 10;
+}
+
+/**
+ * Strictly validates and normalizes a retail GTIN/EAN/UPC lookup code.
+ *
+ * Accepts ONLY digits-only (with optional whitespace/hyphen separators)
+ * EAN-8 (8), UPC-A (12), EAN-13/JAN (13), or GTIN-14 (14) with a valid GS1
+ * Mod-10 check digit. Strictly rejects 15-digit IMEI, 16-digit IMEISV, and
+ * alphanumeric serial numbers.
+ */
+export function normalizeGtinQuery(rawInput: unknown): GtinValidationResult {
+  if (typeof rawInput !== 'string') {
+    return { ok: false, reason: 'empty' };
+  }
+  const clean = rawInput
+    .replace(LONE_SURROGATE_RE, '')
+    .replace(BIDI_AND_FORMAT_RE, '')
+    .replace(CONTROL_CHARS_RE, ' ')
+    .trim();
+
+  if (!clean) {
+    return { ok: false, reason: 'empty' };
+  }
+  if (clean.length > MAX_GTIN_RAW_LEN) {
+    return { ok: false, reason: 'too_long' };
+  }
+
+  // Reject explicit IMEI/IMEISV labels immediately.
+  if (IMEI_PREFIX_RE.test(clean)) {
+    return { ok: false, reason: 'imei_rejected' };
+  }
+
+  if (!DIGITS_AND_SEPARATORS_RE.test(clean)) {
+    return { ok: false, reason: 'non_gtin_format' };
+  }
+
+  const digits = clean.replace(/[\s-]+/g, '');
+  if (!PURE_DIGITS_RE.test(digits)) {
+    return { ok: false, reason: 'non_gtin_format' };
+  }
+
+  // Strictly reject 15-digit IMEI and 16-digit IMEISV.
+  if (digits.length === 15 || digits.length === 16) {
+    return { ok: false, reason: 'imei_rejected' };
+  }
+
+  let kind: GtinKind;
+  if (digits.length === 8) {
+    kind = 'ean8';
+  } else if (digits.length === 12) {
+    kind = 'upc_a';
+  } else if (digits.length === 13) {
+    kind = 'ean13';
+  } else if (digits.length === 14) {
+    kind = 'gtin14';
+  } else {
+    return { ok: false, reason: 'invalid_length' };
+  }
+
+  const expectedCheck = computeGtinCheckDigit(digits.slice(0, -1));
+  const actualCheck = digits.charCodeAt(digits.length - 1) - 48;
+  if (expectedCheck === null || expectedCheck !== actualCheck) {
+    return { ok: false, reason: 'invalid_checksum' };
+  }
+
+  const candidates = new Set<string>([digits]);
+  if (kind === 'upc_a' || kind === 'ean13' || kind === 'gtin14') {
+    // Expand canonical leading-zero GTIN equivalences across 12/13/14-digit forms.
+    const gtin14 = digits.padStart(14, '0');
+    candidates.add(gtin14);
+    if (gtin14.startsWith('0')) {
+      candidates.add(gtin14.slice(1));
+    }
+    if (gtin14.startsWith('00')) {
+      candidates.add(gtin14.slice(2));
+    }
+  }
+
+  return {
+    ok: true,
+    normalized: digits,
+    kind,
+    candidateNormalizedValues: [...candidates],
+  };
+}
+
+function normalizeIdentifierRow(raw: unknown): ProductIdentifierRecord | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const row = raw as Record<string, unknown>;
+  const id = sanitizeText(row.id, 64);
+  const masterProductId = sanitizeText(row.master_product_id, 64);
+  const rawType = sanitizeText(row.identifier_type, 32);
+  const identifierValue = sanitizeText(row.identifier_value, 128);
+  const normalizedValue = sanitizeText(row.normalized_value, 128);
+  if (
+    !id ||
+    !masterProductId ||
+    !rawType ||
+    !IDENTIFIER_TYPE_SET.has(rawType) ||
+    !identifierValue ||
+    !normalizedValue
+  ) {
+    return null;
+  }
+
+  const rawProvenance = sanitizeText(row.provenance, 32) ?? 'open_catalog';
+  const provenance: ProductOriginProvenance = PROVENANCE_SET.has(rawProvenance)
+    ? (rawProvenance as ProductOriginProvenance)
+    : 'open_catalog';
+
+  return {
+    id,
+    masterProductId,
+    itemId: sanitizeText(row.item_id, 64),
+    identifierType: rawType as ProductIdentifierType,
+    identifierValue,
+    normalizedValue,
+    marketCode: sanitizeText(row.market_code, 32),
+    gs1PrefixCountry: sanitizeText(row.gs1_prefix_country, 64),
+    countryOfOrigin: sanitizeText(row.country_of_origin, 64),
+    authorizedDistributor: sanitizeText(row.authorized_distributor, 200),
+    provenance,
+    sourceUrl: sanitizeExternalHttpUrl(row.source_url),
+    verifiedAt: sanitizeText(row.verified_at, 64),
+  };
+}
+
+const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+function getTodayIsoDateVn(now: Date = new Date()): string {
+  // Asia/Ho_Chi_Minh is fixed UTC+7 (no DST).
+  const vnTime = new Date(now.getTime() + 7 * 60 * 60 * 1000);
+  return vnTime.toISOString().slice(0, 10);
+}
+
+function normalizeCertificationRow(
+  raw: unknown,
+  todayIsoVn?: string
+): ProductCertificationRecord | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const row = raw as Record<string, unknown>;
+  const id = sanitizeText(row.id, 64);
+  const masterProductId = sanitizeText(row.master_product_id, 64);
+  const itemId = sanitizeText(row.item_id, 64);
+  const rawType = sanitizeText(row.cert_type, 32);
+  const certNumber = sanitizeText(row.cert_number, 128);
+  const issuingAuthority = sanitizeText(row.issuing_authority, 200);
+  if (
+    !id ||
+    (!masterProductId && !itemId) ||
+    !rawType ||
+    !CERT_TYPE_SET.has(rawType) ||
+    !certNumber ||
+    !issuingAuthority
+  ) {
+    return null;
+  }
+
+  const expiresAt = sanitizeText(row.expires_at, 32);
+  const rawStatus = sanitizeText(row.verification_status, 32) ?? 'format_valid';
+  let verificationStatus: ProductCertificationVerificationStatus =
+    CERT_STATUS_SET.has(rawStatus)
+      ? (rawStatus as ProductCertificationVerificationStatus)
+      : 'format_valid';
+  if (
+    verificationStatus !== 'revoked' &&
+    expiresAt &&
+    ISO_DATE_RE.test(expiresAt) &&
+    expiresAt < (todayIsoVn ?? getTodayIsoDateVn())
+  ) {
+    verificationStatus = 'expired';
+  }
+
+  const rawProvenance = sanitizeText(row.provenance, 32) ?? 'open_catalog';
+  const provenance: ProductOriginProvenance = PROVENANCE_SET.has(rawProvenance)
+    ? (rawProvenance as ProductOriginProvenance)
+    : 'open_catalog';
+
+  return {
+    id,
+    masterProductId,
+    itemId,
+    certType: rawType as ProductCertificationType,
+    certNumber,
+    issuingAuthority,
+    holderName: sanitizeText(row.holder_name, 200),
+    holderBusinessId: sanitizeText(row.holder_business_id, 64),
+    issuedAt: sanitizeText(row.issued_at, 32),
+    expiresAt,
+    vietnameseSubLabelRequired: Boolean(row.vietnamese_sub_label_required),
+    officialLookupUrl: sanitizeExternalHttpUrl(row.official_lookup_url),
+    verificationStatus,
+    provenance,
+    notes: sanitizeText(row.notes, 1000),
+  };
+}
+
+function dedupeById<T extends { readonly id: string }>(
+  items: readonly T[]
+): T[] {
+  const seen = new Set<string>();
+  const out: T[] = [];
+  for (const item of items) {
+    if (seen.has(item.id)) continue;
+    seen.add(item.id);
+    out.push(item);
+  }
+  return out;
+}
+
+function sortByProvenanceDesc<
+  T extends { readonly provenance: ProductOriginProvenance },
+>(items: readonly T[]): T[] {
+  return [...items].sort(
+    (a, b) =>
+      PROVENANCE_PRIORITY[b.provenance] - PROVENANCE_PRIORITY[a.provenance]
+  );
+}
+
+/**
+ * Fetches SKU identifiers and Vietnam regulatory certifications for a product
+ * by `masterProductId` and optional `itemId`.
+ *
+ * Pre-rollout safe: gracefully catches missing-relation errors (`PGRST205` /
+ * `42P01` / schema-cache) and returns `{ identifiers: [], certifications: [],
+ * schemaReady: false }`.
+ */
+export async function getProductOriginProfile(params: {
+  readonly masterProductId?: string | null;
+  readonly itemId?: string | null;
+  readonly client?: RateSchemaClient;
+}): Promise<ProductOriginProfile> {
+  const masterId = isValidUuid(params.masterProductId)
+    ? params.masterProductId.trim()
+    : null;
+  const itemId = isValidUuid(params.itemId) ? params.itemId.trim() : null;
+
+  if (!masterId && !itemId) {
+    return { identifiers: [], certifications: [], schemaReady: true };
+  }
+
+  let client: RateSchemaClient;
+  try {
+    client = params.client ?? getRateClient();
+  } catch {
+    return EMPTY_PRODUCT_ORIGIN_PROFILE;
+  }
+
+  try {
+    const idQuery = client
+      .from('product_identifiers')
+      .select(IDENTIFIER_SELECT_COLUMNS)
+      .limit(MAX_IDENTIFIERS_PER_PRODUCT);
+
+    const certQuery = client
+      .from('product_certifications')
+      .select(CERTIFICATION_SELECT_COLUMNS)
+      .limit(MAX_CERTIFICATIONS_PER_PRODUCT);
+
+    if (masterId && itemId) {
+      idQuery.or(`master_product_id.eq.${masterId},item_id.eq.${itemId}`);
+      certQuery.or(`master_product_id.eq.${masterId},item_id.eq.${itemId}`);
+    } else if (masterId) {
+      idQuery.eq('master_product_id', masterId);
+      certQuery.eq('master_product_id', masterId);
+    } else if (itemId) {
+      idQuery.eq('item_id', itemId);
+      certQuery.eq('item_id', itemId);
+    }
+
+    const [idRes, certRes] = await Promise.all([idQuery, certQuery]);
+
+    if (
+      (idRes.error && isOriginSchemaMissingError(idRes.error)) ||
+      (certRes.error && isOriginSchemaMissingError(certRes.error))
+    ) {
+      return EMPTY_PRODUCT_ORIGIN_PROFILE;
+    }
+
+    if (idRes.error || certRes.error) {
+      // Degrade gracefully on supplementary origin profile reads so product pages never fail.
+      return { identifiers: [], certifications: [], schemaReady: true };
+    }
+
+    const identifiers = sortByProvenanceDesc(
+      dedupeById(
+        (Array.isArray(idRes.data) ? idRes.data : [])
+          .map(normalizeIdentifierRow)
+          .filter((row): row is ProductIdentifierRecord => row !== null)
+      )
+    );
+
+    const todayVn = getTodayIsoDateVn();
+    const certifications = sortByProvenanceDesc(
+      dedupeById(
+        (Array.isArray(certRes.data) ? certRes.data : [])
+          .map((row) => normalizeCertificationRow(row, todayVn))
+          .filter((row): row is ProductCertificationRecord => row !== null)
+      )
+    );
+
+    return {
+      identifiers,
+      certifications,
+      schemaReady: true,
+    };
+  } catch (error) {
+    if (isOriginSchemaMissingError(error)) {
+      return EMPTY_PRODUCT_ORIGIN_PROFILE;
+    }
+    return { identifiers: [], certifications: [], schemaReady: true };
+  }
+}
+
+/**
+ * Looks up a published Rate master product by a normalized retail GTIN/EAN/UPC
+ * barcode. Returns ratings strictly on the 5-star scale.
+ *
+ * Pre-rollout safe: returns `{ matched: false, schemaReady: false }` when the
+ * origin tables do not yet exist in the database.
+ */
+export async function lookupMasterProductByGtin(
+  rawGtin: string,
+  options?: { readonly client?: RateSchemaClient }
+): Promise<GtinCatalogLookupResult | null> {
+  const validated = normalizeGtinQuery(rawGtin);
+  if (!validated.ok) return null;
+
+  let client: RateSchemaClient;
+  try {
+    client = options?.client ?? getRateClient();
+  } catch {
+    return {
+      matched: false,
+      schemaReady: false,
+      gtin: validated.normalized,
+      gtinKind: validated.kind,
+      match: null,
+    };
+  }
+
+  try {
+    const idRes = await client
+      .from('product_identifiers')
+      .select(IDENTIFIER_SELECT_COLUMNS)
+      .in('identifier_type', [...GTIN_IDENTIFIER_TYPES])
+      .in('normalized_value', [...validated.candidateNormalizedValues])
+      .limit(MAX_GTIN_LOOKUP_CANDIDATES);
+
+    if (idRes.error) {
+      if (isOriginSchemaMissingError(idRes.error)) {
+        return {
+          matched: false,
+          schemaReady: false,
+          gtin: validated.normalized,
+          gtinKind: validated.kind,
+          match: null,
+        };
+      }
+      throw idRes.error;
+    }
+
+    const candidates = sortByProvenanceDesc(
+      (Array.isArray(idRes.data) ? idRes.data : [])
+        .map(normalizeIdentifierRow)
+        .filter((row): row is ProductIdentifierRecord => row !== null)
+    );
+
+    if (candidates.length === 0) {
+      return {
+        matched: false,
+        schemaReady: true,
+        gtin: validated.normalized,
+        gtinKind: validated.kind,
+        match: null,
+      };
+    }
+
+    const uniqueMasterIds = [
+      ...new Set(candidates.map((row) => row.masterProductId)),
+    ];
+
+    const mpRes = await client
+      .from('master_products')
+      .select(MASTER_PRODUCT_LOOKUP_COLUMNS)
+      .in('id', uniqueMasterIds)
+      .eq('status', 'published')
+      .limit(uniqueMasterIds.length);
+
+    if (mpRes.error) {
+      throw mpRes.error;
+    }
+
+    const publishedById = new Map<string, MasterProduct>();
+    for (const rawRow of Array.isArray(mpRes.data) ? mpRes.data : []) {
+      if (!rawRow || typeof rawRow !== 'object') continue;
+      const row = rawRow as unknown as MasterProduct;
+      if (typeof row.id === 'string' && typeof row.slug === 'string') {
+        publishedById.set(row.id, row);
+      }
+    }
+
+    const matchedIdentifier = candidates.find((c) =>
+      publishedById.has(c.masterProductId)
+    );
+    if (!matchedIdentifier) {
+      return {
+        matched: false,
+        schemaReady: true,
+        gtin: validated.normalized,
+        gtinKind: validated.kind,
+        match: null,
+      };
+    }
+
+    const masterRow = publishedById.get(matchedIdentifier.masterProductId)!;
+
+    // Fetch certifications gracefully (never fail lookup if cert table is missing).
+    let certifications: ProductCertificationRecord[] = [];
+    const certQuery = client
+      .from('product_certifications')
+      .select(CERTIFICATION_SELECT_COLUMNS)
+      .limit(20);
+    if (
+      matchedIdentifier.itemId &&
+      isValidUuid(matchedIdentifier.itemId) &&
+      isValidUuid(masterRow.id)
+    ) {
+      certQuery.or(
+        `master_product_id.eq.${masterRow.id},item_id.eq.${matchedIdentifier.itemId}`
+      );
+    } else {
+      certQuery.eq('master_product_id', masterRow.id);
+    }
+    const certRes = await certQuery;
+
+    if (!certRes.error && Array.isArray(certRes.data)) {
+      const todayVn = getTodayIsoDateVn();
+      certifications = sortByProvenanceDesc(
+        dedupeById(
+          certRes.data
+            .map((row) => normalizeCertificationRow(row, todayVn))
+            .filter((row): row is ProductCertificationRecord => row !== null)
+        )
+      );
+    }
+
+    const categorySlug = getMasterProductCategorySlug(masterRow);
+    const href = getMasterProductHref(masterRow);
+    const rawUserRating = resolveCompareEffectiveUserRating(masterRow);
+    const userRating5 =
+      rawUserRating > 0 ? displayedScore5(rawUserRating) : null;
+    const expertRating5 = resolveCompareExpertRating5Shown(masterRow);
+    const rawMinPrice = Number(masterRow.min_price);
+    const minPriceVnd =
+      Number.isFinite(rawMinPrice) && rawMinPrice > 0
+        ? Math.round(rawMinPrice)
+        : null;
+    const rawReviews = Number(
+      masterRow.authentic_review_count ?? masterRow.total_reviews ?? 0
+    );
+    const totalReviews =
+      Number.isFinite(rawReviews) && rawReviews > 0
+        ? Math.trunc(rawReviews)
+        : 0;
+
+    return {
+      matched: true,
+      schemaReady: true,
+      gtin: validated.normalized,
+      gtinKind: validated.kind,
+      match: {
+        masterProductId: masterRow.id,
+        slug: masterRow.slug,
+        name: masterRow.name,
+        brand: sanitizeText(masterRow.brand, 120),
+        categorySlug,
+        href,
+        userRating5,
+        expertRating5,
+        totalReviews,
+        minPriceVnd,
+        matchedIdentifier,
+        certifications,
+      },
+    };
+  } catch (error) {
+    if (isOriginSchemaMissingError(error)) {
+      return {
+        matched: false,
+        schemaReady: false,
+        gtin: validated.normalized,
+        gtinKind: validated.kind,
+        match: null,
+      };
+    }
+    throw error;
+  }
+}
+
+const ELECTRONICS_SLUGS: ReadonlySet<string> = new Set([
+  'smartphones',
+  'laptops',
+  'tablets',
+  'earbuds',
+  'smartwatches',
+  'cameras',
+  'monitors',
+]);
+
+const APPLIANCE_SLUGS: ReadonlySet<string> = new Set([
+  'tvs',
+  'air-conditioners',
+  'air-purifiers',
+  'refrigerators',
+  'washing-machines',
+]);
+
+/**
+ * Returns a category-aware Vietnam Decree 43/2017 & 111/2021 packaging and
+ * regulatory verification checklist for day-1 product pages (and fallback when
+ * structured identifier/certification rows are not yet populated).
+ */
+export function getCategoryRegulatoryChecklist(
+  categorySlug: string | null | undefined
+): CategoryRegulatoryChecklist {
+  const normalized =
+    typeof categorySlug === 'string' ? categorySlug.trim().toLowerCase() : '';
+
+  if (ELECTRONICS_SLUGS.has(normalized)) {
+    return {
+      profileKey: 'electronics',
+      badgeKey: 'guideBadgeElectronics',
+      itemKeys: [
+        'guideElectronicsCrIct',
+        'guideElectronicsMarketCode',
+        'guideElectronicsSubLabel',
+      ],
+      portals: [
+        {
+          id: 'vnta',
+          labelKey: 'portalVnta',
+          url: 'https://vnta.gov.vn',
+        },
+      ],
+    };
+  }
+
+  if (APPLIANCE_SLUGS.has(normalized)) {
+    return {
+      profileKey: 'appliances',
+      badgeKey: 'guideBadgeAppliances',
+      itemKeys: [
+        'guideAppliancesEnergyLabel',
+        'guideAppliancesCrSafety',
+        'guideAppliancesSubLabel',
+      ],
+      portals: [
+        {
+          id: 'energy',
+          labelKey: 'portalEnergy',
+          url: 'https://tietkiemnangluong.com.vn',
+        },
+      ],
+    };
+  }
+
+  if (normalized === 'supplements') {
+    return {
+      profileKey: 'supplements',
+      badgeKey: 'guideBadgeSupplements',
+      itemKeys: [
+        'guideSupplementsAttp',
+        'guideSupplementsSubLabel',
+        'guideSupplementsLotExp',
+      ],
+      portals: [
+        {
+          id: 'vfa',
+          labelKey: 'portalVfa',
+          url: 'https://nghidinh15.vfa.gov.vn',
+        },
+      ],
+    };
+  }
+
+  if (normalized === 'cosmetics') {
+    return {
+      profileKey: 'cosmetics',
+      badgeKey: 'guideBadgeCosmetics',
+      itemKeys: [
+        'guideCosmeticsCbmp',
+        'guideCosmeticsSubLabel',
+        'guideCosmeticsBatchExp',
+      ],
+      portals: [
+        {
+          id: 'dav',
+          labelKey: 'portalDav',
+          url: 'https://dichvucong.dav.gov.vn',
+        },
+      ],
+    };
+  }
+
+  if (normalized === 'mother-baby') {
+    return {
+      profileKey: 'mother_baby',
+      badgeKey: 'guideBadgeMotherBaby',
+      itemKeys: [
+        'guideMotherBabyCrAttp',
+        'guideMotherBabySubLabel',
+        'guideMotherBabySeal',
+      ],
+      portals: [
+        {
+          id: 'vfa',
+          labelKey: 'portalVfa',
+          url: 'https://nghidinh15.vfa.gov.vn',
+        },
+        {
+          id: 'tcvn',
+          labelKey: 'portalTcvn',
+          url: 'https://tcvn.gov.vn',
+        },
+      ],
+    };
+  }
+
+  return {
+    profileKey: 'general',
+    badgeKey: 'guideBadgeGeneral',
+    itemKeys: [
+      'guideGeneralBarcode',
+      'guideGeneralSubLabel',
+      'guideGeneralDistributor',
+    ],
+    portals: [],
+  };
+}

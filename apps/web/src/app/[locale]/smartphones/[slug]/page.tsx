@@ -163,7 +163,12 @@ import JReviewsSsrFacade from '@/components/reviews/JReviewsSsrFacade';
 import SocialSignalsCard from '@/components/reviews/SocialSignalsCard';
 import { fetchProductSocialSummary } from '@/lib/rate-api';
 import PhoneCollapsible from '@/components/product/PhoneCollapsible';
+import ProductOriginRegulatorySection from '@/components/product/ProductOriginRegulatorySection';
 import ProductVariantLinks from '@/components/product/ProductVariantLinks';
+import {
+  EMPTY_PRODUCT_ORIGIN_PROFILE,
+  getProductOriginProfile,
+} from '@/lib/product-origin-profile';
 import {
   buildProductVariantLinks,
   siblingsInCategory,
@@ -625,11 +630,12 @@ export async function ProductDetailView({
   const productSlug =
     renderedSize?.variant.slug ??
     (itemRoute?.kind === 'render' ? itemRoute.variantSlug : slug);
-  const [t, tBank, tNav, tSale, storedProduct] = await Promise.all([
+  const [t, tBank, tNav, tSale, tOrigin, storedProduct] = await Promise.all([
     getTranslations({ locale, namespace: 'productDetail' }),
     getTranslations({ locale, namespace: 'bankDetail' }),
     getTranslations({ locale, namespace: 'rate.nav' }),
     getTranslations({ locale, namespace: 'saleState' }),
+    getTranslations({ locale, namespace: 'productOrigin' }),
     timing.time('product', getCachedMasterProductBySlug(productSlug)),
   ]);
 
@@ -663,6 +669,20 @@ export async function ProductDetailView({
       : typeof (storedProduct as { item_id?: unknown }).item_id === 'string'
         ? ((storedProduct as { item_id?: string }).item_id ?? null)
         : null;
+  const showOriginRegulatorySection = isPhysicalProductCategory(
+    categorySlug,
+    storedProduct.entity_type
+  );
+  const originProfileRead = showOriginRegulatorySection
+    ? timing.time(
+        'originProfile',
+        getProductOriginProfile({
+          masterProductId: storedProduct.id,
+          itemId: expertCitationItemId,
+        }).catch(() => EMPTY_PRODUCT_ORIGIN_PROFILE)
+      )
+    : Promise.resolve(EMPTY_PRODUCT_ORIGIN_PROFILE);
+  originProfileRead.catch(() => undefined);
   const productPointsRead = timing.time(
     'productPoints',
     getCachedMasterProductPoints(
@@ -905,6 +925,7 @@ export async function ProductDetailView({
     placePhotos,
     placeBranches,
     placePhotoBridge,
+    originProfile,
   ] = await Promise.all([
     offersRead,
     reviewPageRead,
@@ -922,6 +943,7 @@ export async function ProductDetailView({
     placePhotosRead,
     placeBranchesRead,
     placePhotoBridgeRead,
+    originProfileRead,
   ]);
   const reviews = reviewPage.reviews;
   // "From" price, range and seller count without offers last observed longer
@@ -3183,6 +3205,15 @@ export async function ProductDetailView({
                     />
                   );
                 })()}
+
+              {/* Product Origin Identifiers & Vietnam Regulatory Profile (DOS/Rate#4334) */}
+              {showOriginRegulatorySection && (
+                <ProductOriginRegulatorySection
+                  profile={originProfile}
+                  categorySlug={categorySlug}
+                  t={tOrigin}
+                />
+              )}
 
               {/* Related Competitors & 1-Click Head-to-Head Compare */}
               {relatedCompetitors.length > 0 && (
