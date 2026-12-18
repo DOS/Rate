@@ -8,6 +8,7 @@ import { InspectIcon } from '@/components/inspect/InspectIcon';
 import {
   ORIGIN_IMAGE_ACCEPT_ATTR,
   decodeOriginImageFile,
+  getOriginImageDecodeErrorKey,
   type OriginImageDecodeError,
 } from '@/lib/origin-image-decode';
 
@@ -52,23 +53,6 @@ function getBarcodeDetectorCtor(): BarcodeDetectorConstructor | null {
   return typeof candidate === 'function'
     ? (candidate as BarcodeDetectorConstructor)
     : null;
-}
-
-function imageDecodeErrorKey(reason: OriginImageDecodeError): string {
-  switch (reason) {
-    case 'unsupported_browser':
-      return 'originImageErrorUnsupported';
-    case 'invalid_type':
-      return 'originImageErrorInvalidType';
-    case 'file_too_large':
-      return 'originImageErrorTooLarge';
-    case 'empty_file':
-      return 'originImageErrorEmpty';
-    case 'no_code_found':
-      return 'originImageErrorNoCode';
-    default:
-      return 'originImageErrorDecodeFailed';
-  }
 }
 
 export default function CameraBarcodeScannerModal({
@@ -394,7 +378,7 @@ export default function CameraBarcodeScannerModal({
             className="rounded-[8px] border-[1px] border-solid border-status-warn-fg/30 bg-status-warn-bg p-[10px] text-[13px] leading-[1.45] text-status-warn-fg"
             data-testid="origin-camera-image-error"
           >
-            {t(imageDecodeErrorKey(imageError))}
+            {t(getOriginImageDecodeErrorKey(imageError))}
           </div>
         )}
       </div>

@@ -28,6 +28,7 @@ import {
 import {
   ORIGIN_IMAGE_ACCEPT_ATTR,
   decodeOriginImageFile,
+  getOriginImageDecodeErrorKey,
   type OriginImageDecodeError,
 } from '@/lib/origin-image-decode';
 import {
@@ -91,26 +92,15 @@ function formatGs1DateDisplay(date: Gs1DateInfo, isVi: boolean): string {
   return isVi ? `${dd}/${mm}/${date.year}` : `${date.year}-${mm}-${dd}`;
 }
 
-function imageDecodeErrorKey(reason: OriginImageDecodeError): string {
-  switch (reason) {
-    case 'unsupported_browser':
-      return 'originImageErrorUnsupported';
-    case 'invalid_type':
-      return 'originImageErrorInvalidType';
-    case 'file_too_large':
-      return 'originImageErrorTooLarge';
-    case 'empty_file':
-      return 'originImageErrorEmpty';
-    case 'no_code_found':
-      return 'originImageErrorNoCode';
-    default:
-      return 'originImageErrorDecodeFailed';
-  }
-}
-
 type ImageUploadStatus =
   | { readonly kind: 'success' }
   | { readonly kind: 'error'; readonly reason: OriginImageDecodeError };
+
+function getVerificationKey(
+  result: OriginVerificationResult | null | undefined
+): string {
+  return result ? `${result.kind}:${result.rawInput}` : '';
+}
 
 function qrSubtypeTranslationKey(subtype: QrTextSubtype): string {
   switch (subtype) {
@@ -144,7 +134,8 @@ export default function OriginCodeVerifierPanel({
   const [catalogError, setCatalogError] = useState(false);
   const [quickSearchName, setQuickSearchName] = useState('');
   const [localOverride, setLocalOverride] = useState<{
-    readonly baseProp: OriginVerificationResult | null;
+    readonly basePropKey: string;
+    readonly source: 'image' | 'history';
     readonly result: OriginVerificationResult;
   } | null>(null);
   const [historyEntries, setHistoryEntries] = useState<
@@ -158,12 +149,15 @@ export default function OriginCodeVerifierPanel({
   const abortRef = useRef<AbortController | null>(null);
   const imageInputRef = useRef<HTMLInputElement | null>(null);
   const imageDecodeSeqRef = useRef(0);
-  const latestVerificationRef = useRef(verification);
+  const verificationKey = getVerificationKey(verification);
+  const latestVerificationKeyRef = useRef(verificationKey);
 
-  const activeVerification =
-    localOverride && localOverride.baseProp === verification
-      ? localOverride.result
-      : verification;
+  const isLocalOverrideActive =
+    localOverride !== null && localOverride.basePropKey === verificationKey;
+  const activeVerification = isLocalOverrideActive
+    ? localOverride.result
+    : verification;
+  const activeSource = isLocalOverrideActive ? localOverride.source : 'prop';
 
   const gs1DigitalLink = useMemo(
     () =>
@@ -200,17 +194,17 @@ export default function OriginCodeVerifierPanel({
   }, []);
 
   useEffect(() => {
-    latestVerificationRef.current = verification;
+    latestVerificationKeyRef.current = verificationKey;
     imageDecodeSeqRef.current += 1;
     setImageDecoding(false);
     setImageStatus(null);
     setLocalOverride(null);
-  }, [verification]);
+  }, [verificationKey]);
 
   useEffect(() => {
-    if (!activeVerification) return;
+    if (!activeVerification || activeSource === 'history') return;
     setHistoryEntries(recordOriginHistory(activeVerification));
-  }, [activeVerification]);
+  }, [activeVerification, activeSource]);
 
   useEffect(() => {
     abortRef.current?.abort();
@@ -318,7 +312,8 @@ export default function OriginCodeVerifierPanel({
     }
 
     setLocalOverride({
-      baseProp: latestVerificationRef.current,
+      basePropKey: latestVerificationKeyRef.current,
+      source: 'image',
       result: verified,
     });
     setImageStatus({ kind: 'success' });
@@ -354,7 +349,8 @@ export default function OriginCodeVerifierPanel({
     imageDecodeSeqRef.current += 1;
     setImageDecoding(false);
     setLocalOverride({
-      baseProp: latestVerificationRef.current,
+      basePropKey: latestVerificationKeyRef.current,
+      source: 'history',
       result: verified,
     });
     setImageStatus(null);
@@ -569,7 +565,7 @@ export default function OriginCodeVerifierPanel({
           >
             {imageStatus.kind === 'success'
               ? t('originImageDecodedSuccess')
-              : t(imageDecodeErrorKey(imageStatus.reason))}
+              : t(getOriginImageDecodeErrorKey(imageStatus.reason))}
           </div>
         )}
 

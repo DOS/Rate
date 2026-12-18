@@ -283,6 +283,26 @@ describe('origin-gs1-digital-link: GS1 Digital Link URI parser', () => {
     assert.equal(imeiHash.hasSensitiveData, true);
     assert.equal(imeiHash.maskedUrl.includes('490154203237518'), false);
     assert.equal(imeiHash.safeHandoffUrl.includes('490154203237518'), false);
+
+    // AI 21 with a 15-digit IMEI-shaped value or dangling trailing /21 must strip /21 cleanly.
+    const imeiSerial = sanitizeOriginQrUrl(
+      'https://example.com/01/08934588012112/21/490154203237518'
+    );
+    assert.equal(imeiSerial.hasSerial, true);
+    assert.equal(
+      imeiSerial.safeHandoffUrl,
+      'https://example.com/01/08934588012112'
+    );
+    assert.equal(imeiSerial.maskedUrl.includes('490154203237518'), false);
+
+    const trailing21 = sanitizeOriginQrUrl(
+      'https://example.com/01/08934588012112/21'
+    );
+    assert.equal(trailing21.hasSerial, true);
+    assert.equal(
+      trailing21.safeHandoffUrl,
+      'https://example.com/01/08934588012112'
+    );
   });
 
   test('preserves ordinary non-GS1 URLs verbatim for DOSafe handoff when no explicit serial/IMEI or credentials exist', () => {

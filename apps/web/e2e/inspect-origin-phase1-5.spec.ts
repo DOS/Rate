@@ -158,6 +158,10 @@ for (const colorScheme of ['light', 'dark'] as const) {
       };
     }, TEST_EAN13);
 
+    // Reset non-GET request tracker immediately before image upload so unrelated
+    // page-load requests cannot trigger false positives.
+    uploadRequests.length = 0;
+
     await workspace.getByTestId('origin-image-file-input').setInputFiles({
       name: 'product-barcode.png',
       mimeType: 'image/png',
@@ -212,6 +216,10 @@ for (const colorScheme of ['light', 'dark'] as const) {
       const win = window as unknown as { BarcodeDetector?: unknown };
       win.BarcodeDetector = undefined;
     });
+    // Reset non-GET request tracker immediately before image upload so unrelated
+    // page-load requests cannot trigger false positives.
+    uploadRequests.length = 0;
+
     await workspace.getByTestId('origin-image-file-input').setInputFiles({
       name: 'fallback-check.png',
       mimeType: 'image/png',

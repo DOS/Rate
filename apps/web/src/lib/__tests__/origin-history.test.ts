@@ -136,6 +136,18 @@ describe('origin-history: privacy-safe localStorage verification history', () =>
     );
     assert.equal(storage.dump()?.includes('ORD999'), false);
     assert.equal(storage.dump()?.includes('section'), false);
+
+    // GS1 Digital Link history keeps ONLY canonical allowlisted AIs (01/10/11/17).
+    const gs1Extra = verifyOriginCode(
+      'https://example.com/01/08934588012112/10/LOT1/extra/secretvalue?utm=abc#frag'
+    );
+    const afterGs1 = recordOriginHistory(gs1Extra, storage, 1_700_000_001_000);
+    assert.equal(
+      afterGs1[0]?.code,
+      'https://example.com/01/08934588012112/10/LOT1'
+    );
+    assert.equal(storage.dump()?.includes('secretvalue'), false);
+    assert.equal(storage.dump()?.includes('utm'), false);
   });
 
   test('re-validates and filters tampered or corrupted localStorage payloads on read', () => {

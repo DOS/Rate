@@ -548,6 +548,32 @@ export function sanitizeOriginQrUrl(rawInput: string): SanitizedOriginQrUrl {
   for (let i = 0; i < segmentsToProcess.length; i += 1) {
     const rawSeg = segmentsToProcess[i]!;
     const decodedSeg = sanitizeOriginInput(safeDecodeIterative(rawSeg));
+    const ai = normalizeAiKey(rawSeg);
+
+    if (isGs1Anchored && ai === '21') {
+      hasSerial = true;
+      hasSensitiveData = true;
+      mutated = true;
+      if (i + 1 < segmentsToProcess.length) {
+        maskedSegments.push(rawSeg, '****');
+        i += 1;
+      } else {
+        maskedSegments.push(rawSeg);
+      }
+      continue;
+    }
+
+    if (isExplicitSerialOrImeiKey(rawSeg)) {
+      hasSensitiveData = true;
+      mutated = true;
+      if (i + 1 < segmentsToProcess.length) {
+        maskedSegments.push(rawSeg, '****');
+        i += 1;
+      } else {
+        maskedSegments.push(rawSeg);
+      }
+      continue;
+    }
 
     if (
       isExplicitlyLabeledImei(rawSeg) ||
@@ -556,24 +582,6 @@ export function sanitizeOriginQrUrl(rawInput: string): SanitizedOriginQrUrl {
       hasSensitiveData = true;
       mutated = true;
       maskedSegments.push('****');
-      continue;
-    }
-
-    const ai = normalizeAiKey(rawSeg);
-    if (isGs1Anchored && ai === '21' && i + 1 < segmentsToProcess.length) {
-      hasSerial = true;
-      hasSensitiveData = true;
-      mutated = true;
-      maskedSegments.push(rawSeg, '****');
-      i += 1;
-      continue;
-    }
-
-    if (isExplicitSerialOrImeiKey(rawSeg) && i + 1 < segmentsToProcess.length) {
-      hasSensitiveData = true;
-      mutated = true;
-      maskedSegments.push(rawSeg, '****');
-      i += 1;
       continue;
     }
 
@@ -770,8 +778,12 @@ export function parseGs1DigitalLink(
 
   // 3. Inspect fragment for AI `21` serial so `#21=...` cannot bypass privacy masking.
   const fragmentInfo = inspectUrlFragment(parsed.hash, true);
-  if (fragmentInfo.hasSerial && serialRaw === null) {
-    serialRaw = fragmentInfo.serialValue ?? '****';
+  if (
+    fragmentInfo.hasSerial &&
+    serialRaw === null &&
+    fragmentInfo.serialValue !== null
+  ) {
+    serialRaw = fragmentInfo.serialValue;
   }
 
   if (!gtinValue) return null;
@@ -786,8 +798,15 @@ export function parseGs1DigitalLink(
 
   const sanitized = sanitizeOriginQrUrl(parsed.toString());
   const hasSerial =
-    (serialRaw !== null && serialRaw.length > 0) || sanitized.hasSerial;
-  const maskedSerial = hasSerial ? maskGs1Serial(serialRaw ?? '****') : null;
+    (serialRaw !== null && serialRaw.length > 0) ||
+    fragmentInfo.hasSerial ||
+    sanitized.hasSerial;
+  const maskedSerial =
+    serialRaw !== null && serialRaw.length > 0
+      ? maskGs1Serial(serialRaw)
+      : hasSerial
+        ? '****'
+        : null;
 
   return {
     hostname: parsed.hostname.toLowerCase(),

@@ -31,6 +31,7 @@ import {
   parseGs1DigitalLink,
   safeDecodeIterative,
   sanitizeOriginQrUrl,
+  type Gs1DigitalLinkResult,
 } from './origin-gs1-digital-link';
 
 export const ORIGIN_HISTORY_STORAGE_KEY = 'rate:origin-verify-history:v1';
@@ -38,15 +39,6 @@ export const MAX_ORIGIN_HISTORY_ITEMS = 8;
 const MAX_STORED_JSON_LENGTH = 16_384;
 const MAX_HISTORY_URL_LENGTH = 512;
 const MAX_DISPLAY_LABEL_LENGTH = 64;
-
-const ALLOWED_GS1_HISTORY_QUERY_KEYS = new Set([
-  '01',
-  'gtin',
-  '10',
-  'lot',
-  '11',
-  '17',
-]);
 
 export type OriginHistoryKind =
   'ean13' | 'ean8' | 'upca' | 'qr_url' | 'gs1_digital_link';
@@ -123,12 +115,16 @@ function isUrlSafeForHistory(rawUrl: string): boolean {
 }
 
 /**
- * Strips non-allowlisted query params and fragments before persisting a
- * verified public URL into `localStorage`.
+ * Rebuilds a privacy-safe URL before persisting into `localStorage`:
+ * - For GS1 Digital Link URLs, keeps ONLY canonical allowlisted AIs (`01`,
+ *   `10`, `11`, `17`) on the origin so arbitrary path/query/fragment tokens
+ *   are never persisted.
+ * - For clean non-GS1 public URLs, keeps `origin + pathname` only (query
+ *   string and fragment stripped).
  */
 function buildStoredSafeUrl(
   normalizedUrl: string,
-  isGs1: boolean
+  gs1: Gs1DigitalLinkResult | null
 ): string | null {
   let parsed: URL;
   try {
@@ -141,20 +137,24 @@ function buildStoredSafeUrl(
   }
 
   const cleanObj = new URL(parsed.origin);
-  cleanObj.pathname = parsed.pathname;
   cleanObj.hash = '';
 
-  if (isGs1) {
-    for (const [key, val] of parsed.searchParams.entries()) {
-      const normalizedKey = sanitizeOriginInput(safeDecodeIterative(key))
-        .trim()
-        .toLowerCase();
-      if (ALLOWED_GS1_HISTORY_QUERY_KEYS.has(normalizedKey)) {
-        cleanObj.searchParams.append(key, val);
-      }
+  if (gs1) {
+    const pathParts = ['01', encodeURIComponent(gs1.gtin.rawValue)];
+    if (gs1.lot) {
+      pathParts.push('10', encodeURIComponent(gs1.lot));
     }
+    if (gs1.productionDate) {
+      pathParts.push('11', encodeURIComponent(gs1.productionDate.raw));
+    }
+    if (gs1.expiryDate) {
+      pathParts.push('17', encodeURIComponent(gs1.expiryDate.raw));
+    }
+    cleanObj.pathname = `/${pathParts.join('/')}`;
+    return cleanObj.toString();
   }
 
+  cleanObj.pathname = parsed.pathname;
   return cleanObj.toString();
 }
 
@@ -233,7 +233,7 @@ export function buildOriginHistoryEntry(
     const gs1 = parseGs1DigitalLink(result.normalizedUrl);
     if (gs1) {
       if (gs1.hasSerial) return null;
-      const storedUrl = buildStoredSafeUrl(result.normalizedUrl, true);
+      const storedUrl = buildStoredSafeUrl(result.normalizedUrl, gs1);
       if (!storedUrl) return null;
       return {
         code: storedUrl,
@@ -242,7 +242,7 @@ export function buildOriginHistoryEntry(
         checkedAt: safeNow,
       };
     }
-    const storedUrl = buildStoredSafeUrl(result.normalizedUrl, false);
+    const storedUrl = buildStoredSafeUrl(result.normalizedUrl, null);
     if (!storedUrl) return null;
     return {
       code: storedUrl,

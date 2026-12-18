@@ -4,7 +4,9 @@ import {
   ORIGIN_IMAGE_MAX_BYTES,
   ORIGIN_IMAGE_MAX_PIXELS,
   decodeOriginImageFile,
+  getOriginImageDecodeErrorKey,
   isClientImageBarcodeDecodeSupported,
+  parseImageHeaderDimensions,
   validateOriginImageFile,
   type ImageBarcodeDetectorConstructor,
   type ImageBitmapLike,
@@ -269,5 +271,49 @@ describe('origin-image-decode: client-side barcode/QR image upload decoder', () 
     });
     await new Promise((r) => setTimeout(r, 10));
     assert.equal(lateClosed, true);
+  });
+
+  test('rejects PNG decompression bomb header BEFORE calling createImageBitmap', async () => {
+    // Minimal 24-byte PNG header declaring 10000 x 10000 (100 MP > 25 MP cap).
+    const pngBomb = new Uint8Array(24);
+    pngBomb.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], 0);
+    pngBomb.set([0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52], 8);
+    const view = new DataView(pngBomb.buffer);
+    view.setUint32(16, 10_000, false);
+    view.setUint32(20, 10_000, false);
+
+    assert.deepEqual(parseImageHeaderDimensions(pngBomb), {
+      width: 10_000,
+      height: 10_000,
+    });
+
+    let bitmapCalled = false;
+    class UnusedDetector {
+      async detect() {
+        return [];
+      }
+    }
+
+    const blob = new Blob([pngBomb], { type: 'image/png' });
+    Object.defineProperty(blob, 'name', { value: 'bomb.png' });
+
+    const res = await decodeOriginImageFile(
+      blob as Blob & { readonly name: string },
+      {
+        detectorCtor:
+          UnusedDetector as unknown as ImageBarcodeDetectorConstructor,
+        createBitmap: async () => {
+          bitmapCalled = true;
+          return {};
+        },
+      }
+    );
+
+    assert.deepEqual(res, { ok: false, reason: 'decode_failed' });
+    assert.equal(bitmapCalled, false);
+    assert.equal(
+      getOriginImageDecodeErrorKey('unsupported_browser'),
+      'originImageErrorUnsupported'
+    );
   });
 });
