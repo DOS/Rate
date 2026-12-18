@@ -539,7 +539,7 @@ export function NavbarDarkDynamic({
         className={`header header-light${scroll ? ' header-fixed' : ''}`}
         data-sticky-element=""
       >
-        <div className="mx-auto w-full px-[12px] sm:px-[16px] lg:px-[32px]">
+        <div className="mx-auto w-full px-[12px] sm:px-[16px] lg:px-[20px] 2xl:px-[32px]">
           {/* Phone vs desktop layout comes from media queries in style.scss
           (992px), not from a JS width class: the server HTML must already
           be right, or the navbar jumps after hydration (DOS/Rate#515). */}
@@ -969,7 +969,7 @@ export function NavbarDarkDynamic({
                 );
               })()}
 
-              <ul className="nav-menu nav-menu-social align-to-right mb-[0px]! flex! flex-wrap items-center gap-[8px] min-[992px]:flex-nowrap">
+              <ul className="nav-menu nav-menu-social align-to-right mb-[0px]! flex! flex-wrap items-center gap-[6px] min-[992px]:flex-nowrap min-[1400px]:gap-[8px]">
                 <li className="flex items-center min-[992px]:hidden! min-[1200px]:flex!">
                   <CommandPaletteTrigger onActivated={() => setToggle(false)} />
                 </li>
@@ -988,7 +988,12 @@ export function NavbarDarkDynamic({
                   </li>
                 ) : null}
                 <li className="list-buttons flex items-center">
-                  <Button variant="primary" size="sm" asChild>
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    asChild
+                    className="px-[10px] min-[1400px]:px-[12px]"
+                  >
                     <IntentLink href="/watchlist" onClick={handleNavLinkClick}>
                       <SpriteIcon
                         name="bellFill"

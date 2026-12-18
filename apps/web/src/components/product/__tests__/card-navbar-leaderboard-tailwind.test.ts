@@ -523,6 +523,19 @@ async function main() {
         false,
         `${locale}: ProductCard must not render bulky .rate-product-card-radar pill between scores and description (#4274)`
       );
+      const mediaIdx = retailCardHtml.indexOf(
+        'class="rate-product-card-media"'
+      );
+      const actionsIdx = retailCardHtml.indexOf(
+        'class="rate-product-card-actions"'
+      );
+      const mediaLinkIdx = retailCardHtml.indexOf(
+        'class="rate-product-card-media-link"'
+      );
+      assert.ok(
+        mediaIdx > -1 && actionsIdx > mediaIdx && mediaLinkIdx > actionsIdx,
+        `${locale}: ProductCard must render .rate-product-card-actions top strip before .rate-product-card-media-link so quick actions never overlap thumbnails (#4280)`
+      );
       const scoresIdx = retailCardHtml.indexOf(
         'class="rate-product-card-scores"'
       );
@@ -530,15 +543,27 @@ async function main() {
       const priceIdx = retailCardHtml.indexOf(
         'class="rate-product-card-price"'
       );
+      const asideIdx = retailCardHtml.indexOf(
+        'class="rate-product-card-price-aside"'
+      );
       const radarIdx = retailCardHtml.indexOf('data-testid="radar-badge"');
       assert.ok(
         scoresIdx > -1 &&
           descIdx > scoresIdx &&
           priceIdx > descIdx &&
           radarIdx > priceIdx &&
+          asideIdx > radarIdx &&
           retailCardHtml.includes('rate-product-card-price-delta') &&
           retailCardHtml.includes('data-radar-compact="true"'),
-        `${locale}: ProductCard must render compact inline price-delta RadarBadge inside .rate-product-card-price (#4274)`
+        `${locale}: ProductCard must render compact inline price-delta RadarBadge inside .rate-product-card-price ahead of sub-line .rate-product-card-price-aside (#4274, #4280)`
+      );
+      const asideBlock = retailCardHtml.slice(
+        asideIdx,
+        retailCardHtml.indexOf('</div>', asideIdx)
+      );
+      assert.ok(
+        asideBlock.includes(' · ') && !asideBlock.includes('<div'),
+        `${locale}: ProductCard .rate-product-card-price-aside must render range and merchant count on one compact sub-line (#4280)`
       );
       const expectedCompactGenuine =
         locale === 'vi'
@@ -701,6 +726,11 @@ async function main() {
         unpricedPlaceHtml.includes('text-fg-muted!'),
         `${locale}: unpriced place ProductCard must use text-fg-muted!`
       );
+      assert.equal(
+        unpricedPlaceHtml.includes('rate-product-card-price-aside'),
+        false,
+        `${locale}: unpriced ProductCard with 0 merchants must omit empty .rate-product-card-price-aside (#4280)`
+      );
       assert.ok(
         unpricedPlaceHtml.includes('class="rate-product-card-desc"') &&
           unpricedPlaceHtml.includes(fullMessages(locale).rate.nav.cafes),
@@ -821,6 +851,9 @@ async function main() {
         'hidden! min-[576px]:block!',
         'min-[992px]:hidden!',
         'hidden! min-[992px]:inline-flex!',
+        'lg:px-[20px] 2xl:px-[32px]',
+        'gap-[6px] min-[992px]:flex-nowrap min-[1400px]:gap-[8px]',
+        'min-[992px]:sr-only min-[1400px]:not-sr-only',
         'class="clear-both"',
       ]) {
         assert.ok(
@@ -828,6 +861,30 @@ async function main() {
           `${locale}: NavbarDarkDynamic must include ${hook}`
         );
       }
+      const prevAssistantFlag = process.env.NEXT_PUBLIC_RATE_ASSISTANT_ENABLED;
+      process.env.NEXT_PUBLIC_RATE_ASSISTANT_ENABLED = 'true';
+      let navWithAssistantHtml = '';
+      try {
+        navWithAssistantHtml = renderWithIntl(
+          locale,
+          React.createElement(NavbarDarkDynamic, {
+            links: [],
+            populatedCategorySlugs: ['smartphones', 'laptops', 'restaurants'],
+          })
+        );
+      } finally {
+        if (prevAssistantFlag === undefined) {
+          delete process.env.NEXT_PUBLIC_RATE_ASSISTANT_ENABLED;
+        } else {
+          process.env.NEXT_PUBLIC_RATE_ASSISTANT_ENABLED = prevAssistantFlag;
+        }
+      }
+      assert.ok(
+        navWithAssistantHtml.includes('data-testid="assistant-trigger-btn"') &&
+          navWithAssistantHtml.includes('px-[8px]') &&
+          navWithAssistantHtml.includes('min-[1400px]:px-[10px]'),
+        `${locale}: NavbarDarkDynamic with Assistant enabled must keep compact single-row trigger padding (#4280)`
+      );
       assertNoLegacyBootstrap(
         extractHtmlClasses(navHtml),
         `${locale} NavbarDarkDynamic`

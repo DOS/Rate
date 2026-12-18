@@ -359,7 +359,9 @@ export function LocaleSwitcher({
         className={cn(
           // Compact switcher sits in the phone header, which must fit 320px
           // (DOS/Rate#809, #1082) with the widest label ("EN" / "CS").
-          compact ? 'h-9 gap-1 px-[6px]' : 'h-9 gap-1.5 px-[12px]',
+          compact
+            ? 'h-9 gap-1 px-[6px]'
+            : 'h-9 gap-[4px] px-[8px] min-[1400px]:gap-[6px] min-[1400px]:px-[10px]',
           'text-[13px] leading-none font-semibold',
           isDarkHeader &&
             'border-[color:rgba(255,255,255,0.25)] bg-[rgba(255,255,255,0.12)] text-[#ffffff] hover:bg-[rgba(255,255,255,0.2)] hover:text-[#ffffff]'

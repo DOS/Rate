@@ -15,6 +15,8 @@ const repoRoot = join(webSrcDir, '../../..');
 
 const tailwindCssPath = join(styleDir, 'tailwind.css');
 const homeCssPath = join(styleDir, 'home.css');
+const styleScssPath = join(scssDir, 'style.scss');
+const customScssPath = join(scssDir, '_custom.scss');
 const themeScssPath = join(scssDir, '_theme.scss');
 const homePagePath = join(webSrcDir, 'app/[locale]/page.tsx');
 const productCardCssPath = join(
@@ -369,6 +371,93 @@ describe('Wave A1 visual craft, spring motion, typography & subgrid (DOS/Rate#41
       Buffer.byteLength(compiledProductCard, 'utf8') <= 4_500,
       'compiled product-card.css must stay within its 4,500 B budget'
     );
+  });
+
+  it('enforces single-row desktop flexbox navbar, unobstructed card action strip, and same-line price delta (DOS/Rate#4280)', () => {
+    assert.match(
+      productCardCss,
+      /\.rate-product-card-media\s*\{[^}]*display:\s*flex;[^}]*flex-direction:\s*column;[^}]*height:\s*13rem;/,
+      'product-card.css .rate-product-card-media must stack action strip above media box with 13rem phone height'
+    );
+    assert.match(
+      productCardCss,
+      /@media\s*\(min-width:\s*768px\)\s*\{\s*\.rate-product-card-media\s*\{\s*height:\s*13\.5rem;\s*\}\s*\}/,
+      'product-card.css .rate-product-card-media must expand to 13.5rem at >= 768px to keep 156px thumbnail height'
+    );
+    const actionsMatch = productCardCss.match(
+      /\.rate-product-card-actions\s*\{([^}]*)\}/
+    );
+    assert.ok(
+      actionsMatch && actionsMatch[1],
+      'product-card.css must define .rate-product-card-actions'
+    );
+    assert.match(
+      actionsMatch[1],
+      /display:\s*flex;[^}]*justify-content:\s*flex-end;[^}]*flex-shrink:\s*0;/,
+      '.rate-product-card-actions must occupy a dedicated top flex strip'
+    );
+    assert.doesNotMatch(
+      actionsMatch[1],
+      /position:\s*absolute/,
+      '.rate-product-card-actions must not float via position: absolute over product photos'
+    );
+    assert.match(
+      productCardCss,
+      /\.rate-product-card-price-row\s*\{[^}]*flex-direction:\s*column;/,
+      '.rate-product-card-price-row must stack primary price+delta above the secondary range/merchant sub-line'
+    );
+    assert.match(
+      productCardCss,
+      /\.rate-product-card-price\s*\{[^}]*display:\s*flex;[^}]*flex-wrap:\s*nowrap;[^}]*white-space:\s*nowrap;/,
+      '.rate-product-card-price must keep primary price and compact delta on one unbroken horizontal line'
+    );
+    assert.match(
+      productCardCss,
+      /\.rate-product-card-price-delta\s*\{[^}]*flex-shrink:\s*0;/,
+      '.rate-product-card-price-delta must set flex-shrink: 0'
+    );
+
+    const compiledStyle = sass.compile(styleScssPath, {
+      style: 'compressed',
+    }).css;
+    assert.ok(
+      compiledStyle.includes('.navigation{width:100%;display:table;') &&
+        compiledStyle.includes(
+          '@media(min-width: 992px){.navigation{display:flex;align-items:center}'
+        ),
+      'compiled style.scss must preserve base display:table for 320px phone reflow and switch .navigation to Flexbox at >= 992px'
+    );
+    assert.ok(
+      compiledStyle.includes(
+        '.navigation .nav-menus-wrapper{display:flex;align-items:center;flex:1;min-width:0;gap:.5rem}'
+      ),
+      'compiled style.scss must make desktop .nav-menus-wrapper a single-row flex container'
+    );
+    assert.ok(
+      compiledStyle.includes(
+        '.navigation .nav-menu{display:flex;align-items:center;flex-wrap:nowrap;min-width:0}'
+      ),
+      'compiled style.scss must keep desktop .nav-menu nowrap'
+    );
+    assert.ok(
+      compiledStyle.includes(
+        '.navigation .nav-menu.nav-menu-social{float:none;flex-shrink:0;margin-left:auto}'
+      ),
+      'compiled style.scss must align desktop .nav-menu-social to the right via margin-left:auto without float wrapping'
+    );
+
+    const styleScssRaw = readFileSync(styleScssPath, 'utf8');
+    const customScssRaw = readFileSync(customScssPath, 'utf8');
+    for (const [label, content] of [
+      ['style.scss', styleScssRaw],
+      ['_custom.scss', customScssRaw],
+    ] as const) {
+      assert.equal(
+        /[\u2013\u2014]|&[mn]dash;/i.test(content),
+        false,
+        `${label} must contain zero em-dash or en-dash characters`
+      );
+    }
   });
 
   it('commits dark-themed Vietnamese proposal HTML and enforces zero em/en-dashes and zero /10 strings', () => {
