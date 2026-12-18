@@ -1593,8 +1593,8 @@
     "filterSheetActiveBadge": "{count} active",
     "filterSheetResetBtn": "Reset",
     "filterSheetApplyBtn": "Show {count, plural, one {# deal} other {# deals}}",
-    "intentStripEyebrow": "Shopping Intent",
-    "intentStripTitle": "Launch a Shopping Intent deal watch",
+    "intentStripEyebrow": "Shopping intent",
+    "intentStripTitle": "Launch a shopping intent deal watch",
     "intentStripSubtitle": "Pick a quick preset or enter your own criteria on Watchlist, no sign-in required.",
     "intentStripCustomCta": "Custom intent →"
   },

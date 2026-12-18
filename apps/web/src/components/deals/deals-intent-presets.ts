@@ -86,13 +86,13 @@ const PRESET_DEFINITIONS: Readonly<
     },
     {
       key: 'flagship_phone',
-      label: 'Điện thoại flagship 256GB · giảm thật',
+      label: 'Điện thoại 256GB · dưới 25 triệu',
       query:
         'Điện thoại dưới 25 triệu, bộ nhớ 256GB, gian hàng uy tín, giá giảm thật',
     },
     {
       key: 'quiet_air_purifier',
-      label: 'Máy lọc không khí êm · dưới 10 triệu',
+      label: 'Máy lọc không khí · dưới 10 triệu',
       query: 'Máy lọc không khí dưới 10 triệu, gian hàng uy tín, giá giảm thật',
     },
   ],
@@ -104,13 +104,13 @@ const PRESET_DEFINITIONS: Readonly<
     },
     {
       key: 'flagship_phone',
-      label: 'Flagship phone 256GB · genuine deal',
+      label: 'Smartphone 256GB · under 25M',
       query:
         'Smartphone under 25M VND, 256GB storage, trusted stores, genuine deals',
     },
     {
       key: 'quiet_air_purifier',
-      label: 'Quiet air purifier · under 10M',
+      label: 'Air purifier · under 10M',
       query: 'Air purifier under 10M VND, trusted stores, genuine deals',
     },
   ],
@@ -123,13 +123,13 @@ const PRESET_DEFINITIONS: Readonly<
     },
     {
       key: 'flagship_phone',
-      label: 'Vlajkový telefon 256GB · skutečná sleva',
+      label: 'Telefon 256GB · pod 25 mil.',
       query:
         'Telefon pod 25 mil. VND, úložiště 256GB, ověřený obchod, skutečná sleva',
     },
     {
       key: 'quiet_air_purifier',
-      label: 'Tichá čistička vzduchu · pod 10 mil.',
+      label: 'Čistička vzduchu · pod 10 mil.',
       query: 'Čistička vzduchu pod 10 mil. VND, ověřený obchod, skutečná sleva',
     },
   ],

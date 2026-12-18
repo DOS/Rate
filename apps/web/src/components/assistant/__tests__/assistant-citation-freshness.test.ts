@@ -302,9 +302,40 @@ describe('Ask Rate AI citation observed_at extraction, streaming, history, and U
       'variant timestamp must not leak to sibling variant card'
     );
     assert.equal(variantMerged[2]?.observed_at, '2026-12-18T09:45:00.000Z');
+
+    // Unscoped base observed_at must NOT leak onto a specific variant card,
+    // and explicit variantKey alongside a base URL must preserve variant scope.
+    const baseAndExplicitVariantMerged = mergeAssistantCitationFreshness(
+      variantOnlyItems,
+      [
+        {
+          canonical_citation_url: 'https://rate.vn/laptops/macbook-air-m3',
+          observed_at: '2026-12-18T08:00:00Z',
+        },
+        {
+          canonical_citation_url: 'https://rate.vn/laptops/macbook-air-m3',
+          variantKey: '512gb',
+          observed_at: '2026-12-18T09:50:00Z',
+        },
+      ]
+    );
+    assert.equal(
+      baseAndExplicitVariantMerged[0]?.observed_at,
+      '2026-12-18T08:00:00.000Z'
+    );
+    assert.equal(
+      baseAndExplicitVariantMerged[1]?.observed_at,
+      undefined,
+      'unscoped base timestamp must not leak onto 256gb variant card'
+    );
+    assert.equal(
+      baseAndExplicitVariantMerged[2]?.observed_at,
+      '2026-12-18T09:50:00.000Z',
+      'explicit variantKey alongside base URL must match 512gb variant card'
+    );
   });
 
-  it('extracts inline same-line ISO observed_at from Markdown without leaking across lines or fabricating', () => {
+  it('never promotes unverified inline Markdown prose timestamps into observed_at', () => {
     const md = [
       '- [iPhone 16 Pro](https://rate.vn/smartphones/iphone-16-pro) - 24,990,000 VND (observed_at: 2026-12-18T07:15:00Z)',
       '- [Galaxy S25 Ultra](https://rate.vn/smartphones/galaxy-s25-ultra) - 26,490,000 VND',
@@ -313,7 +344,7 @@ describe('Ask Rate AI citation observed_at extraction, streaming, history, and U
 
     const cited = extractAssistantCitedCatalogItems(md);
     assert.equal(cited.length, 3);
-    assert.equal(cited[0]?.observed_at, '2026-12-18T07:15:00.000Z');
+    assert.equal(Object.hasOwn(cited[0]!, 'observed_at'), false);
     assert.equal(Object.hasOwn(cited[1]!, 'observed_at'), false);
     assert.equal(Object.hasOwn(cited[2]!, 'observed_at'), false);
   });
@@ -436,7 +467,8 @@ describe('Ask Rate AI citation observed_at extraction, streaming, history, and U
         content: [
           '- [iPhone 16 Pro](https://rate.vn/smartphones/iphone-16-pro)',
           '- [Galaxy S25 Ultra](https://rate.vn/smartphones/galaxy-s25-ultra)',
-          '- [ThinkPad T14](https://rate.vn/laptops/thinkpad-t14-gen-5) (observed_at: 2026-12-18T08:00:00Z)',
+          '- [ThinkPad T14](https://rate.vn/laptops/thinkpad-t14-gen-5)',
+          '- [Pixel 9 Pro](https://rate.vn/smartphones/pixel-9-pro) (2026-12-18T09:55:00Z)',
         ].join('\n'),
         citations: [
           {
@@ -447,6 +479,11 @@ describe('Ask Rate AI citation observed_at extraction, streaming, history, and U
             canonical_citation_url:
               'https://rate.vn/smartphones/galaxy-s25-ultra',
             observed_at: 'unknown',
+          },
+          {
+            canonical_citation_url:
+              'https://rate.vn/laptops/thinkpad-t14-gen-5',
+            observed_at: '2026-12-18T08:00:00Z',
           },
         ],
       },
@@ -474,7 +511,7 @@ describe('Ask Rate AI citation observed_at extraction, streaming, history, and U
       assert.equal(
         badges.length,
         2,
-        `${locale}: must render freshness badge only for the 2 citations with valid observed_at (omit unknown)`
+        `${locale}: must render freshness badge only for the 2 citations with verified structured observed_at (omit unknown and unverified prose timestamps)`
       );
       assert.ok(
         html.includes('dateTime="2026-12-18T09:30:00.000Z"'),
@@ -482,7 +519,12 @@ describe('Ask Rate AI citation observed_at extraction, streaming, history, and U
       );
       assert.ok(
         html.includes('dateTime="2026-12-18T08:00:00.000Z"'),
-        `${locale}: must emit valid <time dateTime> for inline Markdown citation`
+        `${locale}: must emit valid <time dateTime> for second structured citation`
+      );
+      assert.equal(
+        html.includes('dateTime="2026-12-18T09:55:00.000Z"'),
+        false,
+        `${locale}: must NOT promote unverified Markdown prose ISO timestamp to badge`
       );
       if (locale === 'vi') {
         assert.ok(html.includes('Giá kiểm tra 30 phút trước'));
@@ -551,8 +593,9 @@ describe('Ask Rate AI citation observed_at extraction, streaming, history, and U
             {
               canonical_citation_url: 'https://evil.example/phish',
               href: `https://rate.vn/laptops/${'a'.repeat(600)}`,
+              url: '/\\evil.example/bypass',
               slug: '../bad-slug',
-              observed_at: '2026-12-18T09:15:00Z',
+              observed_at: '2026-02-30T09:15:00Z',
             },
           ],
         }),
@@ -572,27 +615,12 @@ describe('Ask Rate AI citation observed_at extraction, streaming, history, and U
       citations?: Array<Record<string, unknown>>;
     };
     assert.equal(body.ok, true);
-    assert.equal(body.citations?.length, 3);
-    assert.equal(body.citations?.[0]?.observed_at, '2026-12-18T09:15:00Z');
+    assert.equal(body.citations?.length, 2);
+    assert.equal(body.citations?.[0]?.observed_at, '2026-12-18T09:15:00.000Z');
     assert.equal(
       Object.hasOwn(body.citations![1]!, 'observed_at'),
       false,
       'unknown observed_at must not be forwarded'
-    );
-    assert.equal(
-      Object.hasOwn(body.citations![2]!, 'canonical_citation_url'),
-      false,
-      'external URL must not be forwarded'
-    );
-    assert.equal(
-      Object.hasOwn(body.citations![2]!, 'href'),
-      false,
-      'overlong URL must not be forwarded'
-    );
-    assert.equal(
-      Object.hasOwn(body.citations![2]!, 'slug'),
-      false,
-      'unsafe slug must not be forwarded'
     );
   });
 

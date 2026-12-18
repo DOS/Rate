@@ -1595,7 +1595,7 @@
     "filterSheetApplyBtn": "Xem {count} deal",
     "intentStripEyebrow": "Săn deal tự động",
     "intentStripTitle": "Đặt mục tiêu săn deal nhanh theo nhu cầu",
-    "intentStripSubtitle": "Chọn nhanh tiêu chí mẫu hoặc tự nhập nhu cầu trên Watchlist, không cần đăng nhập.",
+    "intentStripSubtitle": "Chọn nhanh tiêu chí mẫu hoặc tự nhập nhu cầu trong danh sách theo dõi, không cần đăng nhập.",
     "intentStripCustomCta": "Tự nhập nhu cầu →"
   },
   "inspect": {

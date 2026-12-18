@@ -779,8 +779,6 @@ const MAX_CITATION_META_ITEMS = 32;
 const MAX_CITATION_META_DEPTH = 5;
 const UNIFIED_CITATION_TOKEN_RE =
   /\[([^\]\r\n]{1,240})\]\(([^)\s\r\n]{1,360})\)|(https?:\/\/(?:www\.)?rate\.vn\/[^\s<>()"'[\]`]{1,320})/gi;
-const INLINE_ISO_TIMESTAMP_RE =
-  /\b\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?(?:Z|[+-]\d{2}:?\d{2})\b/gi;
 
 const SPECIAL_SLUG_WORDS: Readonly<Record<string, string>> = {
   iphone: 'iPhone',
@@ -968,12 +966,21 @@ function resolveCitationMetaLookupKey(meta: AssistantCitationMeta): {
   readonly exactKey: string;
   readonly baseSlug: string;
 } | null {
+  const rawExplicitVariant =
+    typeof meta.variantKey === 'string'
+      ? meta.variantKey.trim().toLowerCase()
+      : '';
+  const explicitVariant =
+    rawExplicitVariant && SAFE_CITED_VARIANT_KEY_RE.test(rawExplicitVariant)
+      ? rawExplicitVariant
+      : undefined;
   const urlCandidate = meta.canonical_citation_url ?? meta.href ?? undefined;
   if (typeof urlCandidate === 'string' && urlCandidate.trim()) {
     const parsed = parseCitedCatalogPath(urlCandidate);
     if (parsed) {
-      const exactKey = parsed.variantKey
-        ? `${parsed.slug}?v=${parsed.variantKey}`
+      const resolvedVariant = parsed.variantKey ?? explicitVariant;
+      const exactKey = resolvedVariant
+        ? `${parsed.slug}?v=${resolvedVariant}`
         : parsed.slug;
       return { exactKey, baseSlug: parsed.slug };
     }
@@ -982,16 +989,8 @@ function resolveCitationMetaLookupKey(meta: AssistantCitationMeta): {
     typeof meta.slug === 'string' ? meta.slug.trim().toLowerCase() : '';
   const slug = sanitizeTraySlug(rawSlug);
   if (!slug) return null;
-  const rawVariant =
-    typeof meta.variantKey === 'string'
-      ? meta.variantKey.trim().toLowerCase()
-      : '';
-  const variantKey =
-    rawVariant && SAFE_CITED_VARIANT_KEY_RE.test(rawVariant)
-      ? rawVariant
-      : undefined;
   return {
-    exactKey: variantKey ? `${slug}?v=${variantKey}` : slug,
+    exactKey: explicitVariant ? `${slug}?v=${explicitVariant}` : slug,
     baseSlug: slug,
   };
 }
@@ -1206,10 +1205,11 @@ export function mergeAssistantCitationFreshness(
     const exactKey = item.variantKey
       ? `${item.slug}?v=${item.variantKey}`
       : item.slug;
-    const resolvedIso =
-      exactMap.get(exactKey) ??
-      baseMap.get(item.slug) ??
-      parseVerifiedObservedAtIso(item.observed_at);
+    const resolvedIso = item.variantKey
+      ? (exactMap.get(exactKey) ?? parseVerifiedObservedAtIso(item.observed_at))
+      : (exactMap.get(exactKey) ??
+        baseMap.get(item.slug) ??
+        parseVerifiedObservedAtIso(item.observed_at));
     if (!resolvedIso) {
       if (item.observed_at === undefined) return item;
       const { observed_at: _drop, ...rest } = item;
@@ -1220,23 +1220,12 @@ export function mergeAssistantCitationFreshness(
   });
 }
 
-function findFirstIsoInSlice(slice: string): string | null {
-  if (!slice) return null;
-  INLINE_ISO_TIMESTAMP_RE.lastIndex = 0;
-  let match: RegExpExecArray | null;
-  while ((match = INLINE_ISO_TIMESTAMP_RE.exec(slice)) !== null) {
-    const valid = parseVerifiedObservedAtIso(match[0]);
-    if (valid) return valid;
-  }
-  return null;
-}
-
 /**
  * Extracts deduplicated canonical Rate.vn catalog item citations (`/{category}/{slug}`)
  * from an assistant Markdown reply while ignoring code blocks, external domains,
  * non-catalog routes (`/compare`, `/deals`, `/merchants`, `/businesses`), and unsafe slugs.
- * When a strict ISO-8601 `observed_at` timestamp appears on the same line alongside
- * a citation, attaches it cleanly without ever fabricating missing timestamps.
+ * Verified `observed_at` timestamps are merged exclusively from structured citation
+ * metadata via `mergeAssistantCitationFreshness` (never inferred from model prose).
  */
 export function extractAssistantCitedCatalogItems(
   markdown: unknown,
@@ -1252,22 +1241,13 @@ export function extractAssistantCitedCatalogItems(
   );
   const scrubbed = stripMarkdownCodeRegions(bounded);
 
-  interface RawCitationMatch {
-    readonly start: number;
-    readonly end: number;
-    readonly lineStart: number;
-    readonly lineEnd: number;
-    readonly citationKey: string;
-    readonly parsed: NonNullable<ReturnType<typeof parseCitedCatalogPath>>;
-    readonly explicitLabel: string | null;
-  }
-
-  const rawMatches: RawCitationMatch[] = [];
-  const lineMatchCounts = new Map<number, number>();
+  const byCitationKey = new Map<
+    string,
+    { item: AssistantCitedCatalogItem; hasExplicitLabel: boolean }
+  >();
 
   for (const match of scrubbed.matchAll(UNIFIED_CITATION_TOKEN_RE)) {
     const matchIdx = match.index ?? 0;
-    const matchEnd = matchIdx + (match[0]?.length ?? 0);
     const mdTarget = match[2];
     let parsed: ReturnType<typeof parseCitedCatalogPath> = null;
     let explicitLabel: string | null = null;
@@ -1287,88 +1267,28 @@ export function extractAssistantCitedCatalogItems(
       if (!parsed) continue;
     }
 
-    const prevNewline = scrubbed.lastIndexOf('\n', matchIdx);
-    const lineStart = prevNewline === -1 ? 0 : prevNewline + 1;
-    const nextNewline = scrubbed.indexOf('\n', matchEnd);
-    const lineEnd = nextNewline === -1 ? scrubbed.length : nextNewline;
     const citationKey = parsed.variantKey
       ? `${parsed.slug}?v=${parsed.variantKey}`
       : parsed.slug;
 
-    rawMatches.push({
-      start: matchIdx,
-      end: matchEnd,
-      lineStart,
-      lineEnd,
-      citationKey,
-      parsed,
-      explicitLabel,
-    });
-    lineMatchCounts.set(lineStart, (lineMatchCounts.get(lineStart) ?? 0) + 1);
-  }
-
-  const byCitationKey = new Map<
-    string,
-    { item: AssistantCitedCatalogItem; hasExplicitLabel: boolean }
-  >();
-
-  for (let i = 0; i < rawMatches.length; i += 1) {
-    const current = rawMatches[i]!;
-    const countOnLine = lineMatchCounts.get(current.lineStart) ?? 1;
-    let inlineObservedAt: string | null = null;
-    if (countOnLine === 1) {
-      inlineObservedAt = findFirstIsoInSlice(
-        scrubbed.slice(current.lineStart, current.lineEnd)
-      );
-    } else {
-      const nextSameLine = rawMatches[i + 1];
-      const segmentEnd =
-        nextSameLine && nextSameLine.lineStart === current.lineStart
-          ? nextSameLine.start
-          : current.lineEnd;
-      inlineObservedAt = findFirstIsoInSlice(
-        scrubbed.slice(current.end, segmentEnd)
-      );
-    }
-
-    const existing = byCitationKey.get(current.citationKey);
+    const existing = byCitationKey.get(citationKey);
     if (existing) {
-      const nextObserved = pickFresherObservedAtIso(
-        existing.item.observed_at,
-        inlineObservedAt
-      );
-      const nextName =
-        !existing.hasExplicitLabel && current.explicitLabel
-          ? current.explicitLabel
-          : existing.item.name;
-      const nextHasLabel =
-        existing.hasExplicitLabel || current.explicitLabel !== null;
-      if (
-        nextName !== existing.item.name ||
-        nextObserved !== existing.item.observed_at
-      ) {
-        byCitationKey.set(current.citationKey, {
-          item: {
-            ...existing.item,
-            name: nextName,
-            ...(nextObserved ? { observed_at: nextObserved } : {}),
-          },
-          hasExplicitLabel: nextHasLabel,
+      if (!existing.hasExplicitLabel && explicitLabel) {
+        byCitationKey.set(citationKey, {
+          item: { ...existing.item, name: explicitLabel },
+          hasExplicitLabel: true,
         });
       }
       continue;
     }
 
     if (byCitationKey.size >= cap) continue;
-    byCitationKey.set(current.citationKey, {
+    byCitationKey.set(citationKey, {
       item: {
-        ...current.parsed,
-        name:
-          current.explicitLabel ??
-          humanizeCitedCatalogSlug(current.parsed.slug),
-        ...(inlineObservedAt ? { observed_at: inlineObservedAt } : {}),
+        ...parsed,
+        name: explicitLabel ?? humanizeCitedCatalogSlug(parsed.slug),
       },
-      hasExplicitLabel: current.explicitLabel !== null,
+      hasExplicitLabel: explicitLabel !== null,
     });
   }
 

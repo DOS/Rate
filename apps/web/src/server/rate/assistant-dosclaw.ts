@@ -22,6 +22,7 @@ import {
   sliceUtf16Safe,
   stripLoneSurrogates,
 } from '@/lib/client-guards';
+import { parseVerifiedObservedAtIso } from '@/components/assistant/assistant-citation-freshness';
 import { cancelUnreadResponseBody } from '@/lib/fetch-response';
 import { type MetricEmitterFn } from './agent-telemetry';
 import {
@@ -4760,7 +4761,7 @@ export async function handleAssistantSendMessage(
       const SAFE_CITATION_SLUG_RE = /^[a-z0-9][a-z0-9-]{0,159}$/i;
       const SAFE_CITATION_VARIANT_RE = /^[a-z0-9][a-z0-9._-]{0,79}$/i;
       const SAFE_CITATION_URL_RE =
-        /^(?:https:\/\/(?:www\.)?rate\.vn\/[^\s"'<>]{1,480}|\/(?!\/)[^\s"'<>]{1,480})$/i;
+        /^(?:https:\/\/(?:www\.)?rate\.vn\/[^\s"'<>\\]{1,480}|\/(?![/\\])[^\s"'<>\\]{1,480})$/i;
       const out: Array<Record<string, unknown>> = [];
       for (const candidate of candidates) {
         if (!safeIsArray(candidate)) continue;
@@ -4783,18 +4784,10 @@ export async function handleAssistantSendMessage(
             const trimmed = val.trim();
             if (!trimmed) continue;
             if (field === 'observed_at' || field === 'price_observed_at') {
-              const lower = trimmed.toLowerCase();
-              if (
-                trimmed.length > 64 ||
-                lower === 'unknown' ||
-                lower === 'null' ||
-                lower === 'n/a' ||
-                !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?(?:Z|[+-]\d{2}:?\d{2})$/i.test(
-                  trimmed
-                )
-              ) {
-                continue;
-              }
+              const verifiedIso = parseVerifiedObservedAtIso(trimmed);
+              if (!verifiedIso) continue;
+              setOwnProp(cleanItem, field, verifiedIso);
+              continue;
             } else if (field === 'slug') {
               if (!SAFE_CITATION_SLUG_RE.test(trimmed)) continue;
             } else if (field === 'variant_key' || field === 'variantKey') {
