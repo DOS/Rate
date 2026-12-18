@@ -241,7 +241,13 @@ export function buildOriginLookupApiUrl(gtin: string): string | null {
 export function sanitizeOriginLookupHref(raw: unknown): string | null {
   const clean = sanitizeShortText(raw, 500);
   if (!clean) return null;
-  if (!clean.startsWith('/') || clean.startsWith('//')) return null;
+  if (
+    !clean.startsWith('/') ||
+    clean.startsWith('//') ||
+    clean.includes('\\')
+  ) {
+    return null;
+  }
   if (/\s/.test(clean)) return null;
   return clean;
 }
@@ -266,7 +272,12 @@ export function sanitizeOriginLookupExternalUrl(raw: unknown): string | null {
 export function sanitizeOriginLookupImageUrl(raw: unknown): string | null {
   const clean = sanitizeShortText(raw, 1000);
   if (!clean) return null;
-  if (clean.startsWith('/') && !clean.startsWith('//') && !/\s/.test(clean)) {
+  if (
+    clean.startsWith('/') &&
+    !clean.startsWith('//') &&
+    !clean.includes('\\') &&
+    !/\s/.test(clean)
+  ) {
     return clean;
   }
   try {

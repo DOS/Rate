@@ -262,25 +262,27 @@ describe('origin-catalog-lookup privacy gate & GTIN extraction (DOS/Rate#4342)',
     assert.equal(aborted, null);
     assert.equal(abortedFetchCalled, false);
 
-    // Rejects unsafe open-redirect hrefs in API payloads
-    const unsafeHrefOutcome = parseOriginLookupPayload('8934588012112', {
-      ok: true,
-      data: {
-        matched: true,
-        schemaReady: true,
-        match: {
-          masterProductId: 'mp-1',
-          slug: 'evil',
-          name: 'Evil',
-          href: '//evil.example/phish',
+    // Rejects unsafe open-redirect hrefs in API payloads (protocol-relative and backslash)
+    for (const badHref of ['//evil.example/phish', '/\\evil.example/phish']) {
+      const unsafeHrefOutcome = parseOriginLookupPayload('8934588012112', {
+        ok: true,
+        data: {
+          matched: true,
+          schemaReady: true,
+          match: {
+            masterProductId: 'mp-1',
+            slug: 'evil',
+            name: 'Evil',
+            href: badHref,
+          },
         },
-      },
-    });
-    assert.deepEqual(unsafeHrefOutcome, {
-      status: 'unmatched',
-      gtin: '8934588012112',
-      schemaReady: true,
-    });
+      });
+      assert.deepEqual(unsafeHrefOutcome, {
+        status: 'unmatched',
+        gtin: '8934588012112',
+        schemaReady: true,
+      });
+    }
   });
 });
 
