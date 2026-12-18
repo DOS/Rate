@@ -425,6 +425,20 @@ test('extracts air-conditioners, refrigerators, washing-machines, and air-purifi
     }
   );
   assert.deepEqual(
+    extractWaveE1CustomFields('washing-machines', 'Máy giặt Bosch cửa ngang 9 kg WGA142X0VN'),
+    {
+      drum_type: 'front_load',
+      capacity_kg: 9,
+    }
+  );
+  assert.deepEqual(
+    extractWaveE1CustomFields('washing-machines', 'May giat Bosch cua ngang 9 kg WGA142X0VN'),
+    {
+      drum_type: 'front_load',
+      capacity_kg: 9,
+    }
+  );
+  assert.deepEqual(
     extractWaveE1CustomFields('washing-machines', 'Máy giặt mini Xiaomi 3 kg XQB30MJ101'),
     {
       drum_type: 'mini',

@@ -5371,7 +5371,7 @@ const WASHER_DRUM_TYPE_RULES: ReadonlyArray<readonly [RegExp, string]> = [
   ],
   [/(?<![\p{L}\d])mini(?![\p{L}\d])/iu, 'mini'],
   [
-    /(?<![\p{L}\d])(?:c[uử]a\s*tr[uư][oớ]c|l[oồ]ng\s*ngang|front[\s-]*load)(?![\p{L}\d])/iu,
+    /(?<![\p{L}\d])(?:c[uử]a\s*(?:tr[uư][oớ]c|ngang)|l[oồ]ng\s*ngang|front[\s-]*load)(?![\p{L}\d])/iu,
     'front_load',
   ],
   [
