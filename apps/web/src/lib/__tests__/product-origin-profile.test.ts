@@ -154,6 +154,57 @@ describe('product-origin-profile (DOS/Rate#4334)', () => {
       );
     }
 
+    // Zero-padded UPC-A (12 digits) and EAN-13 (13 digits) wrapping an EAN-8
+    // MUST also include the 8-digit EAN-8 candidate (DOS/Rate#4349)
+    const upcaEan8Padded = normalizeGtinQuery('000096385074');
+    assert.equal(upcaEan8Padded.ok, true);
+    if (upcaEan8Padded.ok) {
+      assert.equal(upcaEan8Padded.kind, 'upc_a');
+      assert.equal(
+        upcaEan8Padded.candidateNormalizedValues.includes('96385074'),
+        true
+      );
+      assert.equal(
+        upcaEan8Padded.candidateNormalizedValues.includes('00000096385074'),
+        true
+      );
+    }
+
+    const ean13Ean8Padded = normalizeGtinQuery('0000096385074');
+    assert.equal(ean13Ean8Padded.ok, true);
+    if (ean13Ean8Padded.ok) {
+      assert.equal(ean13Ean8Padded.kind, 'ean13');
+      assert.equal(
+        ean13Ean8Padded.candidateNormalizedValues.includes('96385074'),
+        true
+      );
+      assert.equal(
+        ean13Ean8Padded.candidateNormalizedValues.includes('00000096385074'),
+        true
+      );
+    }
+
+    // Non-000000-prefixed UPC-A / EAN-13 / GTIN-14 must NOT expand to an 8-digit EAN-8 form
+    const upcaNonEan8 = normalizeGtinQuery('000196385073');
+    assert.equal(upcaNonEan8.ok, true);
+    if (upcaNonEan8.ok) {
+      assert.equal(upcaNonEan8.kind, 'upc_a');
+      assert.equal(
+        upcaNonEan8.candidateNormalizedValues.includes('96385073'),
+        false
+      );
+    }
+
+    const ean13NonEan8 = normalizeGtinQuery('0000196385073');
+    assert.equal(ean13NonEan8.ok, true);
+    if (ean13NonEan8.ok) {
+      assert.equal(ean13NonEan8.kind, 'ean13');
+      assert.equal(
+        ean13NonEan8.candidateNormalizedValues.includes('96385073'),
+        false
+      );
+    }
+
     // GTIN-14 not starting with 000000 must NOT expand to an 8-digit EAN-8 form
     const gtin14NonEan8 = normalizeGtinQuery('00000196385073');
     assert.equal(gtin14NonEan8.ok, true);
@@ -202,10 +253,9 @@ describe('product-origin-profile (DOS/Rate#4334)', () => {
     });
   });
 
-  it('detects missing-relation / schema-cache errors cleanly', () => {
+  it('detects only genuine missing-relation errors and rejects column-drift or generic 404 errors', () => {
     assert.equal(isOriginSchemaMissingError({ code: 'PGRST205' }), true);
     assert.equal(isOriginSchemaMissingError({ code: '42P01' }), true);
-    assert.equal(isOriginSchemaMissingError({ status: 404 }), true);
     assert.equal(
       isOriginSchemaMissingError({
         message:
@@ -219,6 +269,51 @@ describe('product-origin-profile (DOS/Rate#4334)', () => {
       }),
       true
     );
+    // Column-drift errors (42703 / PGRST204) must NOT be classified as missing tables
+    assert.equal(
+      isOriginSchemaMissingError({
+        code: '42703',
+        message: 'column product_identifiers.market_code does not exist',
+      }),
+      false
+    );
+    assert.equal(
+      isOriginSchemaMissingError({
+        code: '42703',
+        message:
+          'column "market_code" of relation "product_identifiers" does not exist',
+      }),
+      false
+    );
+    assert.equal(
+      isOriginSchemaMissingError({
+        message: 'column "market_code" does not exist',
+      }),
+      false
+    );
+    assert.equal(
+      isOriginSchemaMissingError({
+        message:
+          'column "market_code" of relation "product_identifiers" does not exist',
+      }),
+      false
+    );
+    assert.equal(
+      isOriginSchemaMissingError({
+        code: 'PGRST204',
+        message:
+          "Could not find the 'market_code' column of 'product_identifiers' in the schema cache",
+      }),
+      false
+    );
+    assert.equal(
+      isOriginSchemaMissingError({
+        message: 'schema cache reload failed',
+      }),
+      false
+    );
+    assert.equal(isOriginSchemaMissingError({ status: 404 }), false);
+    assert.equal(isOriginSchemaMissingError({ code: '404' }), false);
     assert.equal(
       isOriginSchemaMissingError({ code: '500', message: 'timeout' }),
       false
@@ -261,9 +356,12 @@ describe('product-origin-profile (DOS/Rate#4334)', () => {
       schemaReady: false,
     });
 
-    const lookup = await lookupMasterProductByGtin('8934563138165', {
-      client: missingClient,
-    });
+    const { result: lookup, lines: lookupWarnLines } =
+      await captureConsoleErrors(() =>
+        lookupMasterProductByGtin('8934563138165', {
+          client: missingClient,
+        })
+      );
     assert.deepEqual(lookup, {
       matched: false,
       schemaReady: false,
@@ -271,6 +369,23 @@ describe('product-origin-profile (DOS/Rate#4334)', () => {
       gtinKind: 'ean13',
       match: null,
     });
+    // Degrading with schemaReady: false in lookupMasterProductByGtin MUST emit a warn log
+    assert.equal(lookupWarnLines.length, 1);
+    const parsedWarn = JSON.parse(lookupWarnLines[0]!) as {
+      level: string;
+      scope: string;
+      msg: string;
+      gtinKind?: string;
+      error?: { code?: string };
+    };
+    assert.equal(parsedWarn.level, 'warn');
+    assert.equal(parsedWarn.scope, 'lib.product-origin-profile');
+    assert.equal(
+      parsedWarn.msg,
+      'lookupMasterProductByGtin origin schema unavailable'
+    );
+    assert.equal(parsedWarn.gtinKind, 'ean13');
+    assert.equal(parsedWarn.error?.code, 'PGRST205');
   });
 
   it('normalizes, sorts by provenance, and strips unsafe URLs when DB rows exist', async () => {
@@ -443,6 +558,9 @@ describe('product-origin-profile (DOS/Rate#4334)', () => {
             total_reviews: 42,
             authentic_review_count: 38,
             min_price: 28990000,
+            merchant_count: 6,
+            thumbnail: 'https://cdn.rate.vn/products/iphone-16-pro-max.webp',
+            images: null,
             metadata: { category_slug: 'smartphones' },
             specifications: { category_slug: 'smartphones' },
           },
@@ -459,11 +577,143 @@ describe('product-origin-profile (DOS/Rate#4334)', () => {
     assert.ok(result && result.matched);
     assert.equal(result.match.slug, 'iphone-16-pro-max-256gb');
     assert.equal(result.match.href, '/smartphones/iphone-16-pro-max-256gb');
+    assert.equal(
+      result.match.thumbnailUrl,
+      'https://cdn.rate.vn/products/iphone-16-pro-max.webp'
+    );
     assert.equal(result.match.userRating5, 4.7);
     // Stored 8.4 on 10-point scale MUST be exposed as 4.2 on 5-star scale
     assert.equal(result.match.expertRating5, 4.2);
     assert.equal(result.match.totalReviews, 38);
     assert.equal(result.match.minPriceVnd, 28990000);
+    assert.equal(result.match.merchantCount, 6);
+  });
+
+  it('populates sanitized thumbnailUrl and merchantCount from row/images/metadata and drops unsafe URLs (DOS/Rate#4349)', async () => {
+    const baseIdentifier = {
+      id: '10000000-0000-4000-8000-000000000019',
+      master_product_id: '22222222-2222-4222-8222-222222222219',
+      item_id: null,
+      identifier_type: 'ean13',
+      identifier_value: '8934563138165',
+      normalized_value: '8934563138165',
+      market_code: null,
+      gs1_prefix_country: 'VN',
+      country_of_origin: 'VN',
+      authorized_distributor: null,
+      provenance: 'brand_official',
+      source_url: null,
+      verified_at: null,
+    };
+
+    const makeLookupClient = (masterOverrides: Record<string, unknown>) =>
+      createMockRateClient({
+        product_identifiers: { data: [baseIdentifier], error: null },
+        master_products: {
+          data: [
+            {
+              id: '22222222-2222-4222-8222-222222222219',
+              slug: 'test-product',
+              name: 'Test Product',
+              brand: 'RateBrand',
+              model: null,
+              category_id: null,
+              status: 'published',
+              thumbnail: null,
+              images: null,
+              rating_score: 4.5,
+              user_rating_weighted: 4.5,
+              average_rating: 4.5,
+              expert_rating: null,
+              total_reviews: 4,
+              authentic_review_count: 4,
+              min_price: 500000,
+              merchant_count: null,
+              metadata: { category_slug: 'smartphones' },
+              specifications: null,
+              ...masterOverrides,
+            },
+          ],
+          error: null,
+        },
+        product_certifications: { data: [], error: null },
+      });
+
+    // 1. Unsafe thumbnail drops to null when no valid fallback exists
+    for (const unsafeUrl of [
+      'javascript:alert(1)',
+      'data:image/svg+xml,<svg onload=alert(1)>',
+      '//evil.example/phish.png',
+      '/../etc/passwd',
+      '/%2e%2e/etc/passwd',
+      '/%2E%2E%2Fsecret.png',
+      '/%2f/evil.example/phish.png',
+      'https://user:pass@cdn.example.com/img.png',
+      'ftp://cdn.example.com/img.png',
+    ]) {
+      const res = await lookupMasterProductByGtin('8934563138165', {
+        client: makeLookupClient({ thumbnail: unsafeUrl, merchant_count: 0 }),
+      });
+      assert.ok(res && res.matched);
+      assert.equal(res.match.thumbnailUrl, null, `must reject ${unsafeUrl}`);
+      assert.equal(res.match.merchantCount, null);
+    }
+
+    // 2. Falls back from unsafe thumbnail to first valid images[] entry
+    const fromImages = await lookupMasterProductByGtin('8934563138165', {
+      client: makeLookupClient({
+        thumbnail: 'javascript:alert(1)',
+        images: [
+          'data:text/html,bad',
+          'http://cdn.rate.vn/products/fallback.jpg',
+        ],
+        merchant_count: 3,
+      }),
+    });
+    assert.ok(fromImages && fromImages.matched);
+    assert.equal(
+      fromImages.match.thumbnailUrl,
+      'http://cdn.rate.vn/products/fallback.jpg'
+    );
+    assert.equal(fromImages.match.merchantCount, 3);
+
+    // 3. Falls back to metadata thumbnail_url and metadata merchant_count when columns are null
+    const fromMetadata = await lookupMasterProductByGtin('8934563138165', {
+      client: makeLookupClient({
+        thumbnail: null,
+        images: [],
+        merchant_count: null,
+        metadata: {
+          category_slug: 'smartphones',
+          thumbnail_url: 'https://cdn.rate.vn/meta/thumb.webp',
+          merchant_count: 9,
+        },
+      }),
+    });
+    assert.ok(fromMetadata && fromMetadata.matched);
+    assert.equal(
+      fromMetadata.match.thumbnailUrl,
+      'https://cdn.rate.vn/meta/thumb.webp'
+    );
+    assert.equal(fromMetadata.match.merchantCount, 9);
+
+    // 4. Authoritative merchant_count: 0 must NOT resurrect stale metadata.merchant_count
+    const zeroLiveMerchants = await lookupMasterProductByGtin('8934563138165', {
+      client: makeLookupClient({
+        thumbnail: '/img/devices/test-product.jpg',
+        merchant_count: 0,
+        metadata: {
+          category_slug: 'smartphones',
+          merchant_count: 7,
+        },
+      }),
+    });
+    assert.ok(zeroLiveMerchants && zeroLiveMerchants.matched);
+    assert.equal(
+      zeroLiveMerchants.match.thumbnailUrl,
+      '/img/devices/test-product.jpg'
+    );
+    assert.equal(zeroLiveMerchants.match.merchantCount, null);
   });
 
   it('maps each product category to the right Vietnam regulatory checklist profile', () => {
@@ -568,6 +818,135 @@ describe('product-origin-profile (DOS/Rate#4334)', () => {
     assert.equal(fromGtin14.gtinKind, 'gtin14');
     assert.equal(queriedValues[1]?.includes('96385074'), true);
     assert.equal(queriedValues[1]?.includes('00000096385074'), true);
+
+    // Zero-padded UPC-A and EAN-13 queries also expand to the 8-digit EAN-8 candidate
+    const fromPaddedUpca = await lookupMasterProductByGtin('000096385074', {
+      client,
+    });
+    assert.ok(fromPaddedUpca && fromPaddedUpca.matched);
+    assert.equal(fromPaddedUpca.gtinKind, 'upc_a');
+    assert.equal(queriedValues[2]?.includes('96385074'), true);
+
+    const fromPaddedEan13 = await lookupMasterProductByGtin('0000096385074', {
+      client,
+    });
+    assert.ok(fromPaddedEan13 && fromPaddedEan13.matched);
+    assert.equal(fromPaddedEan13.gtinKind, 'ean13');
+    assert.equal(queriedValues[3]?.includes('96385074'), true);
+  });
+
+  it('does not treat 42703 column-drift errors as missing tables and logs structured errors (DOS/Rate#4349)', async () => {
+    const columnDriftClient = createMockRateClient({
+      product_identifiers: {
+        data: null,
+        error: {
+          code: '42703',
+          message: 'column product_identifiers.market_code does not exist',
+        },
+      },
+      product_certifications: { data: [], error: null },
+    });
+
+    // 1. getProductOriginProfile logs error and does NOT trip missing-schema TTL
+    const { result: driftProfile, lines: profileErrorLines } =
+      await captureConsoleErrors(() =>
+        getProductOriginProfile({
+          masterProductId: '22222222-2222-4222-8222-222222222221',
+          client: columnDriftClient,
+        })
+      );
+    assert.deepEqual(driftProfile, {
+      identifiers: [],
+      certifications: [],
+      schemaReady: false,
+    });
+    assert.equal(profileErrorLines.length, 1);
+    const parsedProfileErr = JSON.parse(profileErrorLines[0]!) as {
+      level: string;
+      msg: string;
+      identifiersError?: { code?: string };
+    };
+    assert.equal(parsedProfileErr.level, 'error');
+    assert.equal(parsedProfileErr.msg, 'getProductOriginProfile query failed');
+    assert.equal(parsedProfileErr.identifiersError?.code, '42703');
+
+    // Verify missing-schema TTL was NOT activated by 42703
+    let probeCalls = 0;
+    const healthyClient = createMockRateClient(
+      {
+        product_identifiers: { data: [], error: null },
+        product_certifications: { data: [], error: null },
+      },
+      {
+        onFrom: () => {
+          probeCalls += 1;
+        },
+      }
+    );
+    const afterDrift = await getProductOriginProfile({
+      masterProductId: '22222222-2222-4222-8222-222222222221',
+      client: healthyClient,
+    });
+    assert.equal(probeCalls, 2);
+    assert.equal(afterDrift.schemaReady, true);
+
+    // 2. lookupMasterProductByGtin logs error and rejects instead of returning schemaReady: false
+    const { lines: lookupErrorLines } = await captureConsoleErrors(async () => {
+      await assert.rejects(
+        () =>
+          lookupMasterProductByGtin('8934563138165', {
+            client: columnDriftClient,
+          }),
+        (err: unknown) =>
+          typeof err === 'object' &&
+          err !== null &&
+          (err as { code?: string }).code === '42703'
+      );
+    });
+    assert.equal(lookupErrorLines.length, 1);
+    const parsedLookupErr = JSON.parse(lookupErrorLines[0]!) as {
+      level: string;
+      msg: string;
+      error?: { code?: string };
+    };
+    assert.equal(parsedLookupErr.level, 'error');
+    assert.equal(parsedLookupErr.msg, 'lookupMasterProductByGtin query failed');
+    assert.equal(parsedLookupErr.error?.code, '42703');
+
+    // 3. Thrown genuine missing-relation error in lookupMasterProductByGtin logs warn and degrades
+    const throwingMissingClient = createMockRateClient({
+      product_identifiers: () => {
+        throw {
+          code: '42P01',
+          message: 'relation "rate.product_identifiers" does not exist',
+        };
+      },
+    });
+    const { result: thrownMissing, lines: thrownWarnLines } =
+      await captureConsoleErrors(() =>
+        lookupMasterProductByGtin('8934563138165', {
+          client: throwingMissingClient,
+        })
+      );
+    assert.deepEqual(thrownMissing, {
+      matched: false,
+      schemaReady: false,
+      gtin: '8934563138165',
+      gtinKind: 'ean13',
+      match: null,
+    });
+    assert.equal(thrownWarnLines.length, 1);
+    const parsedThrownWarn = JSON.parse(thrownWarnLines[0]!) as {
+      level: string;
+      msg: string;
+      error?: { code?: string };
+    };
+    assert.equal(parsedThrownWarn.level, 'warn');
+    assert.equal(
+      parsedThrownWarn.msg,
+      'lookupMasterProductByGtin origin schema unavailable'
+    );
+    assert.equal(parsedThrownWarn.error?.code, '42P01');
   });
 
   it('logs unexpected DB errors via createLogger and degrades with schemaReady: false without tripping missing-schema TTL', async () => {
