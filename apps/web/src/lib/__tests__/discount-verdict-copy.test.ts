@@ -13,7 +13,7 @@ import {
 import { NBSP } from '../locale-format';
 import type { OfferDiscountAnalysis } from '../rate-api';
 
-const LOCALES = ['vi', 'en', 'cs'] as const;
+const LOCALES = ['vi', 'en'] as const;
 
 function load(locale: string): Record<string, string> {
   const file = join(__dirname, '..', '..', '..', 'locales', `${locale}.json`);
@@ -98,7 +98,6 @@ function main() {
   const messages = {
     vi: load('vi'),
     en: load('en'),
-    cs: load('cs'),
   } satisfies Record<(typeof LOCALES)[number], Record<string, string>>;
   const slots = (m: string | undefined) =>
     [...(m ?? '').matchAll(/\{(\w+)\}/g)].map((x) => x[1]).sort();

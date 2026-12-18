@@ -14,7 +14,6 @@ import {
   observationAgeDays,
   offerStaleAfterDays,
 } from '@repo/shared-data/rules';
-import csMessages from '../../../locales/cs.json';
 import enMessages from '../../../locales/en.json';
 import viMessages from '../../../locales/vi.json';
 import { pickClientMessages } from '../client-messages';
@@ -257,7 +256,6 @@ async function main() {
     for (const [locale, full, badge, date] of [
       ['vi', viMessages, 'Giá có thể đã cũ', '14/11/2026'],
       ['en', enMessages, 'Price may be out of date', 'Nov 14, 2026'],
-      ['cs', csMessages, 'Cena může být zastaralá', '14. 11. 2026'],
     ] as const) {
       const messages = pickClientMessages(
         full as unknown as Record<string, unknown>,
@@ -496,7 +494,7 @@ async function main() {
   ] as const) {
     assert.equal(DASHES.test(src), false, `${label}: no em or en dashes`);
   }
-  for (const loc of [viMessages, enMessages, csMessages]) {
+  for (const loc of [viMessages, enMessages]) {
     const d = (loc as unknown as { productDetail: Record<string, string> })
       .productDetail;
     for (const k of [

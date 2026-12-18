@@ -160,7 +160,7 @@ describe('PlaceDetailsSection runtime guards', () => {
     assert.equal(sanitizePlaceLocale(123), 'vi');
     assert.equal(sanitizePlaceLocale('en'), 'en');
     assert.equal(sanitizePlaceLocale('en-US'), 'en');
-    assert.equal(sanitizePlaceLocale('cs'), 'cs');
+    assert.equal(sanitizePlaceLocale('cs'), 'vi');
     assert.equal(sanitizePlaceLocale('\uD800\u0000\uDC00en'), 'en');
     assert.equal(sanitizePlaceLocale('fr'), 'vi');
 

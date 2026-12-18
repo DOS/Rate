@@ -6,7 +6,6 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { createTranslator } from 'next-intl';
 import sharp from 'sharp';
-import csMessages from '../../../locales/cs.json';
 import enMessages from '../../../locales/en.json';
 import viMessages from '../../../locales/vi.json';
 import {
@@ -2496,7 +2495,7 @@ async function runOgTruthCardAsyncSuite() {
       savingsVsSingleStorePct: 0,
     };
 
-    for (const locale of ['vi', 'en', 'cs'] as const) {
+    for (const locale of ['vi', 'en'] as const) {
       for (const format of ['og', 'social'] as const) {
         const expectedWidth =
           format === 'social' ? SOCIAL_TRUTH_CARD_WIDTH : OG_TRUTH_CARD_WIDTH;
@@ -2733,12 +2732,11 @@ function assertValidGraphWithoutNestedContext(
 }
 
 async function runTrustAndMerchantsJsonLdSuite() {
-  const locales = ['vi', 'en', 'cs'] as const;
+  const locales = ['vi', 'en'] as const;
   type Locale = (typeof locales)[number];
   const messagesByLocale: Record<Locale, Record<string, unknown>> = {
     vi: viMessages as unknown as Record<string, unknown>,
     en: enMessages as unknown as Record<string, unknown>,
-    cs: csMessages as unknown as Record<string, unknown>,
   };
 
   let mockMerchants: Array<Record<string, unknown>> = [];
@@ -2765,8 +2763,7 @@ async function runTrustAndMerchantsJsonLdSuite() {
           locale?: string;
           namespace?: string;
         }) => {
-          const loc: Locale =
-            opts?.locale === 'en' || opts?.locale === 'cs' ? opts.locale : 'vi';
+          const loc: Locale = opts?.locale === 'en' ? 'en' : 'vi';
           return createTranslator({
             locale: loc,
             messages: messagesByLocale[loc],

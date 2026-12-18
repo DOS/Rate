@@ -8,7 +8,6 @@ import {
   type AppRouterInstance,
 } from 'next/dist/shared/lib/app-router-context.shared-runtime';
 import type { MasterProduct } from '@repo/shared-data';
-import csMessages from '../../../locales/cs.json';
 import enMessages from '../../../locales/en.json';
 import viMessages from '../../../locales/vi.json';
 import { pickClientMessages } from '../client-messages';
@@ -470,12 +469,11 @@ async function testHeroSearchInspector() {
     children?: React.ReactNode;
   }>;
   const renderHero = (
-    locale: 'vi' | 'en' | 'cs',
+    locale: 'vi' | 'en',
     scope: 'home' | 'contact',
     props: React.ComponentProps<typeof HeroSearchInspector>
   ): string => {
-    const fullMessages =
-      locale === 'vi' ? viMessages : locale === 'en' ? enMessages : csMessages;
+    const fullMessages = locale === 'vi' ? viMessages : enMessages;
     return renderToStaticMarkup(
       React.createElement(
         AppRouterContext.Provider,
@@ -496,12 +494,11 @@ async function testHeroSearchInspector() {
     );
   };
   const renderHeroInspectPanel = (
-    locale: 'vi' | 'en' | 'cs',
+    locale: 'vi' | 'en',
     scope: 'home' | 'contact',
     props: React.ComponentProps<typeof HeroInspectPanel>
   ): string => {
-    const fullMessages =
-      locale === 'vi' ? viMessages : locale === 'en' ? enMessages : csMessages;
+    const fullMessages = locale === 'vi' ? viMessages : enMessages;
     return renderToStaticMarkup(
       React.createElement(
         AppRouterContext.Provider,
@@ -593,9 +590,8 @@ async function testHeroSearchInspector() {
     },
   ];
 
-  for (const locale of ['vi', 'en', 'cs'] as const) {
-    const fullMessages =
-      locale === 'vi' ? viMessages : locale === 'en' ? enMessages : csMessages;
+  for (const locale of ['vi', 'en'] as const) {
+    const fullMessages = locale === 'vi' ? viMessages : enMessages;
     for (const scope of ['home', 'contact'] as const) {
       const scopedMessages = pickClientMessages(
         fullMessages as unknown as Record<string, unknown>,
@@ -926,9 +922,8 @@ async function testHeroSearchInspector() {
     'organization'
   );
 
-  for (const locale of ['vi', 'en', 'cs'] as const) {
-    const fullMessages =
-      locale === 'vi' ? viMessages : locale === 'en' ? enMessages : csMessages;
+  for (const locale of ['vi', 'en'] as const) {
+    const fullMessages = locale === 'vi' ? viMessages : enMessages;
     const watchlistShortLabel =
       fullMessages.watchlist.quickToggleShortUnwatched;
     const zeroStoresText =
@@ -1601,7 +1596,7 @@ async function testHeroSearchInspector() {
     ] as const;
 
     for (const [helperName, slimmed] of slimmedRows) {
-      for (const locale of ['vi', 'en', 'cs'] as const) {
+      for (const locale of ['vi', 'en'] as const) {
         assert.equal(
           formatProductDisplayTitle(slimmed, locale),
           formatProductDisplayTitle(testCase.row, locale),
@@ -1726,7 +1721,7 @@ async function testHeroSearchInspector() {
       withScoringSpecs(hwRow),
       toHeroProductSuggestions([hwRow])[0]!,
     ]) {
-      for (const locale of ['vi', 'en', 'cs'] as const) {
+      for (const locale of ['vi', 'en'] as const) {
         assert.equal(
           formatProductDisplayTitle(slimmed, locale),
           formatProductDisplayTitle(hwRow, locale)

@@ -15,7 +15,6 @@ import {
   getItemSlugsFor,
   whenItemModel,
 } from '../../server/rate/item-directory';
-import csMessages from '../../../locales/cs.json';
 import enMessages from '../../../locales/en.json';
 import viMessages from '../../../locales/vi.json';
 import CompareWorkspace, {
@@ -345,7 +344,6 @@ test('DOS/Rate#1694: ProductOffersExplorer filter a11y and localized Deal Radar 
   const localeCatalogs = {
     vi: viMessages,
     en: enMessages,
-    cs: csMessages,
   } as const;
 
   const sampleOffers: MerchantOffer[] = [
@@ -439,7 +437,7 @@ test('DOS/Rate#1694: ProductOffersExplorer filter a11y and localized Deal Radar 
     max_price: 20_500_000,
   } as unknown as MasterProduct;
 
-  for (const locale of ['vi', 'en', 'cs'] as const) {
+  for (const locale of ['vi', 'en'] as const) {
     const fullMessages = localeCatalogs[locale];
     const providerMessages = fullMessages as unknown as Record<string, unknown>;
 
@@ -663,7 +661,7 @@ test('DOS/Rate#1694: ProductOffersExplorer filter a11y and localized Deal Radar 
       locale
     );
     assert.equal(verdictCopy.label, fullMessages.priceVerdict.labelFake);
-    if (locale === 'cs') {
+    if (locale === 'vi') {
       assert.match(verdictCopy.explanation, /28,6/);
     }
   }
@@ -944,7 +942,6 @@ test('DOS/Rate#1694: ProductOffersExplorer filter a11y and localized Deal Radar 
   const localeCatalogs = {
     vi: viMessages,
     en: enMessages,
-    cs: csMessages,
   } as const;
 
   const removeParentheticals = (value: string): string => {
@@ -1003,7 +1000,7 @@ test('DOS/Rate#1694: ProductOffersExplorer filter a11y and localized Deal Radar 
     } as unknown as MasterProduct,
   ];
 
-  for (const locale of ['vi', 'en', 'cs'] as const) {
+  for (const locale of ['vi', 'en'] as const) {
     const fullMessages = localeCatalogs[locale];
     assert.equal(formatComparePriceVnd(0, locale), '-');
     assert.equal(formatComparePriceVnd(null, locale), '-');
@@ -1293,7 +1290,6 @@ test('DOS/Rate#1694: ProductOffersExplorer filter a11y and localized Deal Radar 
   const localeCatalogs = {
     vi: viMessages,
     en: enMessages,
-    cs: csMessages,
   } as const;
 
   // 1. Strict VND bounds reject <= 0, > MAX_VALID_VND_PRICE, 0x/0b/0o prefixes,
@@ -1547,7 +1543,7 @@ test('DOS/Rate#1694: ProductOffersExplorer filter a11y and localized Deal Radar 
     'DealFinder CSV exports Expert Score on the 5-star scale (9.1 -> 4.6)'
   );
 
-  for (const locale of ['vi', 'en', 'cs'] as const) {
+  for (const locale of ['vi', 'en'] as const) {
     const fullMessages = localeCatalogs[locale];
     const tDeals = createTranslator({
       locale,
@@ -1660,11 +1656,7 @@ test('DOS/Rate#1694: ProductOffersExplorer filter a11y and localized Deal Radar 
     );
     assert.ok(
       strikeMatches[0]?.[1]?.includes(
-        locale === 'cs'
-          ? '29\u00a0990\u00a0000'
-          : locale === 'en'
-            ? '29,990,000'
-            : '29.990.000'
+        locale === 'en' ? '29,990,000' : '29.990.000'
       ),
       `${locale}: single <s> shows 29,990,000 VND`
     );
@@ -3131,9 +3123,9 @@ test('DOS/Rate#1694: ProductOffersExplorer filter a11y and localized Deal Radar 
         React.createElement(
           Provider,
           {
-            locale: 'cs',
+            locale: 'en',
             messages: pickClientMessages(
-              csMessages as unknown as Record<string, unknown>,
+              enMessages as unknown as Record<string, unknown>,
               'compare'
             ),
             timeZone: 'Asia/Ho_Chi_Minh',
@@ -3141,18 +3133,18 @@ test('DOS/Rate#1694: ProductOffersExplorer filter a11y and localized Deal Radar 
           React.createElement(VersusInteractiveScoreboard, {
             scoreA: scoredA,
             scoreB: scoredB,
-            locale: 'cs',
+            locale: 'en',
           })
         )
       );
       assert.match(
         scoreboardHtml,
-        /href="(?:\/cs)?\/smartphones\/apple-iphone-16"/,
+        /href="(?:\/en)?\/smartphones\/apple-iphone-16"/,
         'VersusInteractiveScoreboard product A link points to canonical Item URL'
       );
       assert.match(
         scoreboardHtml,
-        /href="(?:\/cs)?\/smartphones\/samsung-galaxy-s24"/,
+        /href="(?:\/en)?\/smartphones\/samsung-galaxy-s24"/,
         'VersusInteractiveScoreboard product B link points to canonical Item URL'
       );
     });
@@ -3546,10 +3538,6 @@ test('RTINGS-style UseCaseWeightBar SSR, Official vs Custom Score parity & WCAG 
       locale: 'en',
       messages: enMessages as unknown as Record<string, unknown>,
     },
-    {
-      locale: 'cs',
-      messages: csMessages as unknown as Record<string, unknown>,
-    },
   ] as const;
 
   for (const { locale, messages } of localeBundles) {
@@ -3934,11 +3922,7 @@ test('RTINGS-style UseCaseWeightBar SSR, Official vs Custom Score parity & WCAG 
       )
     );
     const expectedLaptopGamingLabel =
-      locale === 'vi'
-        ? 'Gaming &amp; hiệu năng'
-        : locale === 'cs'
-          ? 'Hraní her a výkon'
-          : 'Gaming &amp; performance';
+      locale === 'vi' ? 'Gaming &amp; hiệu năng' : 'Gaming &amp; performance';
     assert.ok(
       compareLaptopsHtml.includes(expectedLaptopGamingLabel),
       `CompareWorkspace(${locale}) renders laptop-specific gaming preset label`
@@ -4244,7 +4228,6 @@ test('31-category v7/v8 criteria scoring, legacy fallback, LeaderboardExplorer, 
   for (const [locale, messages] of [
     ['vi', viMessages as unknown as Record<string, unknown>],
     ['en', enMessages as unknown as Record<string, unknown>],
-    ['cs', csMessages as unknown as Record<string, unknown>],
   ] as const) {
     const monLbHtml = renderToStaticMarkup(
       React.createElement(
@@ -4528,7 +4511,6 @@ test('31-category v7/v8 criteria scoring, legacy fallback, LeaderboardExplorer, 
   for (const [locale, messages] of [
     ['vi', viMessages as unknown as Record<string, unknown>],
     ['en', enMessages as unknown as Record<string, unknown>],
-    ['cs', csMessages as unknown as Record<string, unknown>],
   ] as const) {
     const lbMsgs = (messages as { leaderboard: Record<string, string> })
       .leaderboard;
@@ -5100,7 +5082,7 @@ test('DOS/Rate#2150: LeaderboardExplorer hides retail price, deals, and watchlis
   });
 
   const renderLeaderboard = (
-    locale: 'vi' | 'en' | 'cs',
+    locale: 'vi' | 'en',
     messages: Record<string, unknown>,
     initialCategory: CanonicalCategorySlug,
     products: ItemCatalogRow[],
@@ -5130,7 +5112,6 @@ test('DOS/Rate#2150: LeaderboardExplorer hides retail price, deals, and watchlis
   for (const [locale, rawMessages] of [
     ['vi', viMessages],
     ['en', enMessages],
-    ['cs', csMessages],
   ] as const) {
     const messages = rawMessages as unknown as Record<string, unknown>;
     const lbMsgs = (messages as { leaderboard: Record<string, string> })

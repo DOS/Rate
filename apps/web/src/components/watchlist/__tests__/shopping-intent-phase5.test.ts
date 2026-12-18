@@ -15,7 +15,6 @@ import type {
   ShoppingIntentCriteria,
   ShoppingIntentMatchItem,
 } from '@/lib/shopping-intent-types';
-import csMessages from '../../../../locales/cs.json';
 import enMessages from '../../../../locales/en.json';
 import viMessages from '../../../../locales/vi.json';
 import { pickClientMessages } from '../../../lib/client-messages';
@@ -76,7 +75,6 @@ const IntlProvider = NextIntlClientProvider as unknown as React.ComponentType<{
 const localeCatalogs = {
   vi: viMessages as unknown as Record<string, unknown>,
   en: enMessages as unknown as Record<string, unknown>,
-  cs: csMessages as unknown as Record<string, unknown>,
 } as const;
 
 const PHASE5_LOCALE_KEYS = [
@@ -754,7 +752,7 @@ describe('Shopping Intent Phase 5 - Pause toggle, inline edit, and matched deals
       }),
     ];
 
-    for (const locale of ['vi', 'en', 'cs'] as const) {
+    for (const locale of ['vi', 'en'] as const) {
       const wsMessages = pickClientMessages(
         localeCatalogs[locale],
         'watchlist'

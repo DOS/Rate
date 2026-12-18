@@ -1664,9 +1664,9 @@ async function runMcpTestSuite() {
     '/requests',
     '/reviewers/{slug}',
     'display_name',
-    '`locale` (`vi`, `en`, `cs`; defaults to `vi`)',
+    '`locale` (`vi`, `en`; defaults to `vi`)',
     'while keeping raw `name` unchanged',
-    '?locale=vi|en|cs',
+    '?locale=vi|en',
     'type=combo',
     'Combo Cart Optimizer',
     '/item-size/{slug}',
@@ -1694,7 +1694,7 @@ async function runMcpTestSuite() {
   }
   const llmsLines = llmsBody.split('\n');
   const localizedDisplayNamesLine = llmsLines.find((line) =>
-    line.startsWith('- Localized Display Names (`?locale=vi|en|cs`):')
+    line.startsWith('- Localized Display Names (`?locale=vi|en`):')
   );
   assert.ok(
     localizedDisplayNamesLine,
@@ -1726,7 +1726,7 @@ async function runMcpTestSuite() {
     chainBranchesLine,
     '/llms.txt must include Chain Branches API line'
   );
-  assert.match(chainBranchesLine, /\?locale=vi\|en\|cs/);
+  assert.match(chainBranchesLine, /\?locale=vi\|en/);
   assert.match(chainBranchesLine, /display_name/);
   assert.match(chainBranchesLine, /`chain` and `data\.branches\[\]`/);
   assert.doesNotMatch(chainBranchesLine, /[\u2013\u2014]/);
@@ -6166,7 +6166,6 @@ async function runMcpTestSuite() {
             displayNames: {
               vi: 'Tivi Samsung Neo QLED 4K 65 inch QA65QN70H',
               en: 'Samsung Neo QLED 4K 65" TV QA65QN70H',
-              cs: 'Televize Samsung Neo QLED 4K 65" QA65QN70H',
             },
             brand: 'Samsung',
             categorySlug: 'tvs',
@@ -6241,12 +6240,10 @@ async function runMcpTestSuite() {
   const expectedSamsungByLocale = {
     vi: 'Tivi Samsung Neo QLED 4K 65 inch QA65QN70H',
     en: 'Samsung Neo QLED 4K 65" TV QA65QN70H',
-    cs: 'Televize Samsung Neo QLED 4K 65" QA65QN70H',
   } as const;
   const expectedLgByLocale = {
     vi: 'Tivi LG OLED 4K 55 inch OLED55C4PSA',
     en: 'LG OLED 4K 55" TV OLED55C4PSA',
-    cs: 'Televize LG OLED 4K 55" OLED55C4PSA',
   } as const;
 
   const callMcpDisplayTool = async (
@@ -6281,7 +6278,7 @@ async function runMcpTestSuite() {
     [undefined, 'vi'],
     ['vi', 'vi'],
     ['en', 'en'],
-    ['cs', 'cs'],
+    ['cs', 'vi'],
     ['fr-FR', 'vi'],
   ] as const) {
     const withLocale = <T extends Record<string, unknown>>(base: T) =>
@@ -6641,7 +6638,7 @@ async function runMcpTestSuite() {
       }),
   };
 
-  for (const loc of ['vi', 'en', 'cs'] as const) {
+  for (const loc of ['vi', 'en'] as const) {
     const chainBranchesRes = await handleMcpHttpPost(
       makeMcpRequest(
         JSON.stringify({

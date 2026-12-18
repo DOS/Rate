@@ -8,7 +8,6 @@ import {
   type AppRouterInstance,
 } from 'next/dist/shared/lib/app-router-context.shared-runtime';
 import type { MasterProduct } from '@repo/shared-data';
-import csMessages from '../../../../locales/cs.json';
 import enMessages from '../../../../locales/en.json';
 import viMessages from '../../../../locales/vi.json';
 import { pickClientMessages } from '../../../lib/client-messages';
@@ -40,7 +39,6 @@ const IntlProvider = NextIntlClientProvider as React.ComponentType<{
 const localeCatalogs = {
   vi: viMessages as unknown as Record<string, unknown>,
   en: enMessages as unknown as Record<string, unknown>,
-  cs: csMessages as unknown as Record<string, unknown>,
 } as const;
 
 function main() {
@@ -93,7 +91,7 @@ function main() {
     cs: 'VCB Localized CS',
   };
 
-  for (const locale of ['vi', 'en', 'cs'] as const) {
+  for (const locale of ['vi', 'en'] as const) {
     // 1. Live deal display_name wins over display_names, liveProduct, and item.name
     assert.equal(
       resolveWatchlistItemDisplayName({
@@ -181,9 +179,9 @@ function main() {
       item: { name: 'Raw Stored Name' },
       liveDeal: null,
       liveProduct: inferredCategoryProduct,
-      locale: 'cs',
+      locale: 'en',
     }),
-    'Vietcombank Gui tiet kiem 12 měsíců Online',
+    'Vietcombank Gui tiet kiem 12 months Online',
     'resolveWatchlistItemDisplayName must pass inferred categorySlug when metadata.category_slug is absent'
   );
 

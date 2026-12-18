@@ -23,7 +23,6 @@ process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY = 'anon-test-key';
 const EXPECTED_TV_DISPLAY_NAMES = {
   vi: 'Tivi Samsung Neo QLED 4K 65 inch QA65QN70H',
   en: 'Samsung Neo QLED 4K 65" TV QA65QN70H',
-  cs: 'Televize Samsung Neo QLED 4K 65" QA65QN70H',
 } as const;
 
 function testResolveRecentReviewProductTitle() {
@@ -42,7 +41,7 @@ function testResolveRecentReviewProductTitle() {
   );
   assert.equal(
     resolveRecentReviewProductTitle(clusteredReview, 'cs'),
-    EXPECTED_TV_DISPLAY_NAMES.cs
+    EXPECTED_TV_DISPLAY_NAMES.vi
   );
   assert.equal(
     resolveRecentReviewProductTitle(clusteredReview, 'en-US'),
@@ -50,7 +49,7 @@ function testResolveRecentReviewProductTitle() {
   );
   assert.equal(
     resolveRecentReviewProductTitle(clusteredReview, 'cs-CZ'),
-    EXPECTED_TV_DISPLAY_NAMES.cs
+    EXPECTED_TV_DISPLAY_NAMES.vi
   );
 
   // Invalid or missing locale falls back to vi.
@@ -75,7 +74,6 @@ function testResolveRecentReviewProductTitle() {
         productDisplayNames: {
           vi: '   ',
           en: 'Localized English Title',
-          cs: '',
         },
       },
       'vi'
@@ -89,7 +87,6 @@ function testResolveRecentReviewProductTitle() {
         productDisplayNames: {
           vi: '   ',
           en: 'Localized English Title',
-          cs: '',
         },
       },
       'cs'
@@ -103,7 +100,6 @@ function testResolveRecentReviewProductTitle() {
         productDisplayNames: {
           vi: '   ',
           en: 'Localized English Title',
-          cs: '',
         },
       },
       'en'
@@ -344,7 +340,6 @@ async function testStatsRouteLocalizationAndNonMutation() {
   const cachedDisplayNames = Object.freeze({
     vi: EXPECTED_TV_DISPLAY_NAMES.vi,
     en: EXPECTED_TV_DISPLAY_NAMES.en,
-    cs: EXPECTED_TV_DISPLAY_NAMES.cs,
   });
 
   const cachedTvReview = Object.freeze({
@@ -455,7 +450,7 @@ async function testStatsRouteLocalizationAndNonMutation() {
     const cases: Array<{
       label: string;
       call: () => Promise<Response>;
-      expectedLoc: 'vi' | 'en' | 'cs';
+      expectedLoc: 'vi' | 'en';
     }> = [
       {
         label: 'locale=vi (NextRequest)',
@@ -474,12 +469,12 @@ async function testStatsRouteLocalizationAndNonMutation() {
         expectedLoc: 'en',
       },
       {
-        label: 'locale=cs (NextRequest)',
+        label: 'locale=cs falls back to vi (NextRequest)',
         call: () =>
           isolatedRoute.GET(
             new NextRequest('http://localhost/api/v1/rate/stats?locale=cs')
           ),
-        expectedLoc: 'cs',
+        expectedLoc: 'vi',
       },
       {
         label: 'omitted locale defaults to vi',

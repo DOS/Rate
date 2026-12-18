@@ -7,7 +7,6 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { NextIntlClientProvider } from 'next-intl';
 import * as sass from 'sass';
-import csMessages from '../../../../locales/cs.json';
 import enMessages from '../../../../locales/en.json';
 import viMessages from '../../../../locales/vi.json';
 import { EMPTY_RADAR_SIGNAL } from '@/lib/deal-radar';
@@ -22,7 +21,6 @@ const webSrcDir = join(testDir, '..', '..', '..');
 const LOCALE_MESSAGES = {
   vi: viMessages,
   en: enMessages,
-  cs: csMessages,
 } as const;
 
 type Locale = keyof typeof LOCALE_MESSAGES;
@@ -211,7 +209,7 @@ async function main() {
       );
     }
 
-    for (const locale of ['vi', 'en', 'cs'] as const) {
+    for (const locale of ['vi', 'en'] as const) {
       // Card 0: eager + fetchpriority="high"
       const card0Html = renderWithZeroConsoleErrors(
         locale,
@@ -237,7 +235,7 @@ async function main() {
       );
       // 5-star rating invariant: expertScore 8.8 renders as 4.4 / 4,4, never /10
       assert.ok(
-        card0Html.includes(locale === 'cs' ? '4,4' : '4.4'),
+        card0Html.includes('4.4'),
         `${locale} card 0 must keep 5-star halved expert score`
       );
       assert.equal(
@@ -413,7 +411,7 @@ async function main() {
     assert.equal(Object.hasOwn(noRow1Thumb.cards[3]!, 'fetchPriority'), false);
     const noRow1Card3Img = extractCardImgTag(
       renderWithZeroConsoleErrors(
-        'cs',
+        'en',
         React.createElement(ProductCard, noRow1Thumb.cards[3]!)
       )
     );
@@ -450,7 +448,7 @@ async function main() {
         `Non-primary card ${idx} must omit fetchPriority`
       );
     }
-    for (const locale of ['vi', 'en', 'cs'] as const) {
+    for (const locale of ['vi', 'en'] as const) {
       for (const idx of [1, 2]) {
         const extCardImg = extractCardImgTag(
           renderWithZeroConsoleErrors(

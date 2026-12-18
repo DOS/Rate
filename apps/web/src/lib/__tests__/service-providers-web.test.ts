@@ -17,7 +17,6 @@ import {
   type ForwardItemRelation,
   type ReverseItemRelation,
 } from '@repo/shared-data/rules';
-import csMessages from '../../../locales/cs.json';
 import enMessages from '../../../locales/en.json';
 import viMessages from '../../../locales/vi.json';
 import { isCanonicalTrayCategorySlug } from '../../components/compare/compare-tray';
@@ -343,7 +342,7 @@ async function main() {
   );
   assert.equal(telecomRowsEn[5]?.value, 'AS7552');
 
-  for (const locale of ['vi', 'en', 'cs'] as const) {
+  for (const locale of ['vi', 'en'] as const) {
     assert.ok(customFieldsGroupHeading(locale, 'hosting-providers').length > 0);
     assert.ok(customFieldsGroupHeading(locale, 'telecom-providers').length > 0);
   }
@@ -1323,7 +1322,6 @@ async function main() {
   for (const [loc, msg] of [
     ['vi', viMessages],
     ['en', enMessages],
-    ['cs', csMessages],
   ] as const) {
     const revHtml = renderToStaticMarkup(
       React.createElement(
@@ -1363,7 +1361,6 @@ async function main() {
     );
     if (loc === 'vi') assert.ok(revHtml.includes('/tháng'));
     if (loc === 'en') assert.ok(revHtml.includes('/mo'));
-    if (loc === 'cs') assert.ok(revHtml.includes('/měs.'));
   }
 
   // Defensive ReverseRelatedItemsSection sourceHref fallback when item.category_slug is absent

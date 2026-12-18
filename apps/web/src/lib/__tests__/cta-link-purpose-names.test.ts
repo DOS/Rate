@@ -51,7 +51,7 @@ const CTAS: [string, string, string[]][] = [
 // The visible text without its trailing arrow glyph, which is decoration.
 const visibleWords = (s: string) => s.replace(/\s*[→↗]+\s*$/u, '').trim();
 
-for (const loc of ['vi', 'en', 'cs']) {
+for (const loc of ['vi', 'en']) {
   const m = load(loc);
   for (const [visibleKey, ariaKey, placeholders] of CTAS) {
     const visible = visibleWords(pick(m, visibleKey));
@@ -99,7 +99,7 @@ for (const [file, token] of [
 // DOS/Rate#3113: the conditional watchlist controls (size picker button, product link after
 // a failed size load, best deal link) share one wrapper: "{label} {name}" per locale, so the
 // label holds the visible text first and then the item name.
-for (const loc of ['vi', 'en', 'cs']) {
+for (const loc of ['vi', 'en']) {
   const wrapper = pick(load(loc), 'watchlist.labelWithItem');
   assert.ok(
     wrapper.includes('{label}') && wrapper.includes('{name}'),

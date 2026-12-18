@@ -114,7 +114,7 @@ async function main() {
   const localeCases = [
     { queryLocale: 'vi', expectedLocale: 'vi' },
     { queryLocale: 'en', expectedLocale: 'en' },
-    { queryLocale: 'cs', expectedLocale: 'cs' },
+    { queryLocale: 'cs', expectedLocale: 'vi' },
     { queryLocale: undefined, expectedLocale: 'vi' },
     { queryLocale: 'fr-FR', expectedLocale: 'vi' },
   ] as const;
@@ -189,8 +189,6 @@ async function main() {
     assert.notEqual(tvOut.display_name, tvOut.name);
     if (normalizedLocale === 'en') {
       assert.match(tvOut.display_name ?? '', /65" TV/);
-    } else if (normalizedLocale === 'cs') {
-      assert.match(tvOut.display_name ?? '', /Televize.*65"|65".*Televize/);
     } else {
       assert.match(tvOut.display_name ?? '', /Tivi.*65 inch|65 inch.*Tivi/);
     }

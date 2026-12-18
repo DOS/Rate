@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { describeTrayChange, COMPARE_TRAY_ID } from '../CompareTrayBar';
 import type { CompareTrayItem } from '../compare-tray';
-import csMessages from '../../../../locales/cs.json';
 import enMessages from '../../../../locales/en.json';
 import viMessages from '../../../../locales/vi.json';
 
@@ -34,7 +33,6 @@ assert.equal(describeTrayChange([], []), null);
 for (const [name, messages] of [
   ['vi', viMessages],
   ['en', enMessages],
-  ['cs', csMessages],
 ] as const) {
   const c = messages.compare as Record<string, string>;
   for (const key of [

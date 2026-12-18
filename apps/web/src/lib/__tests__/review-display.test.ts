@@ -3,7 +3,6 @@ import { readFileSync } from 'node:fs';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { NextIntlClientProvider } from 'next-intl';
-import csMessages from '../../../locales/cs.json';
 import enMessages from '../../../locales/en.json';
 import viMessages from '../../../locales/vi.json';
 import {
@@ -35,11 +34,10 @@ import {
 } from '../rate-api';
 
 function renderReviewsSection(
-  locale: 'vi' | 'en' | 'cs',
+  locale: 'vi' | 'en',
   overrides: Partial<JReviewsSectionProps> = {}
 ): string {
-  const full =
-    locale === 'en' ? enMessages : locale === 'cs' ? csMessages : viMessages;
+  const full = locale === 'en' ? enMessages : viMessages;
   const messages = pickClientMessages(
     full as unknown as Record<string, unknown>,
     'productDetail'
@@ -432,7 +430,7 @@ function main() {
     'errInvalidReview',
     'errSubmitFailed',
   ];
-  for (const locale of ['vi', 'en', 'cs']) {
+  for (const locale of ['vi', 'en']) {
     const messages = JSON.parse(
       readFileSync(
         new URL(`../../../locales/${locale}.json`, import.meta.url),
@@ -491,9 +489,8 @@ function main() {
   const localeDicts = {
     vi: viMessages.reviews,
     en: enMessages.reviews,
-    cs: csMessages.reviews,
   } as const;
-  for (const loc of ['vi', 'en', 'cs'] as const) {
+  for (const loc of ['vi', 'en'] as const) {
     const dict = localeDicts[loc];
     for (const emptyTotal of [
       0,
@@ -617,7 +614,7 @@ function main() {
   const prevV2 = process.env.NEXT_PUBLIC_RATE_REVIEW_FORM_V2;
   try {
     process.env.NEXT_PUBLIC_RATE_REVIEW_FORM_V2 = '0';
-    for (const loc of ['vi', 'en', 'cs'] as const) {
+    for (const loc of ['vi', 'en'] as const) {
       const dict = localeDicts[loc];
       const closedHtml = renderReviewsSection(loc);
       assert.match(
@@ -735,12 +732,8 @@ function main() {
     // every category instead of falling back to English, and JReviewsSection
     // drives criteriaAverages + review card badges from getRatingCriteria with
     // legacy mapping, zero double-counting, extra valid keys, and cs comma scores.
-    const renderFormV2 = (
-      loc: 'vi' | 'en' | 'cs',
-      categorySlug?: string
-    ): string => {
-      const full =
-        loc === 'en' ? enMessages : loc === 'cs' ? csMessages : viMessages;
+    const renderFormV2 = (loc: 'vi' | 'en', categorySlug?: string): string => {
+      const full = loc === 'en' ? enMessages : viMessages;
       const messages = pickClientMessages(
         full as unknown as Record<string, unknown>,
         'productDetail'
@@ -768,35 +761,19 @@ function main() {
 
     for (const cat of RATING_CRITERIA_CATEGORIES) {
       const expectedCriteria = getRatingCriteria(cat);
-      const csFormHtml = renderFormV2('cs', cat).replaceAll('&amp;', '&');
       const enFormHtml = renderFormV2('en', cat).replaceAll('&amp;', '&');
       const viFormHtml = renderFormV2('vi', cat).replaceAll('&amp;', '&');
       for (const crit of expectedCriteria) {
         assert.ok(
-          csFormHtml.includes(crit.label.cs),
-          `cs ReviewFormV2 (${cat}) must render ${crit.label.cs}`
-        );
-        assert.match(
-          csFormHtml,
-          new RegExp(
-            `role="radiogroup"[^>]*aria-label="${escapeRe(crit.label.cs)}"`
-          ),
-          `cs ReviewFormV2 (${cat}) radiogroup aria-label must be Czech`
-        );
-        assert.match(
-          csFormHtml,
-          new RegExp(`aria-label="${escapeRe(crit.label.cs)}: 4,5 hvězdiček"`),
-          `cs ReviewFormV2 (${cat}) half-star radio aria-label must use Czech label and comma`
-        );
-        if (crit.label.cs !== crit.label.en) {
-          assert.ok(
-            !csFormHtml.includes(`>${crit.label.en}<`),
-            `cs ReviewFormV2 (${cat}) must not fall back to English ${crit.label.en}`
-          );
-        }
-        assert.ok(
           enFormHtml.includes(crit.label.en),
           `en ReviewFormV2 (${cat}) must render ${crit.label.en}`
+        );
+        assert.match(
+          enFormHtml,
+          new RegExp(
+            `role="radiogroup"[^>]*aria-label="${escapeRe(crit.label.en)}"`
+          ),
+          `en ReviewFormV2 (${cat}) radiogroup aria-label must be English`
         );
         assert.ok(
           viFormHtml.includes(crit.label.vi),
@@ -809,12 +786,11 @@ function main() {
     // the stars of keys the newest list still has and lists the `thermals`
     // star (no key in v7) in a visible notice instead of dropping it silently.
     const renderEditForm = (
-      loc: 'vi' | 'en' | 'cs',
+      loc: 'vi' | 'en',
       criteriaVersion: number | null,
       ratings: Record<string, number>
     ): string => {
-      const full =
-        loc === 'en' ? enMessages : loc === 'cs' ? csMessages : viMessages;
+      const full = loc === 'en' ? enMessages : viMessages;
       const messages = pickClientMessages(
         full as unknown as Record<string, unknown>,
         'productDetail'
@@ -859,7 +835,7 @@ function main() {
         )
       );
     };
-    for (const loc of ['vi', 'en', 'cs'] as const) {
+    for (const loc of ['vi', 'en'] as const) {
       const oldLabel = getRatingCriteria('laptops', 1).find(
         (c) => c.key === 'thermals'
       )!.label[loc];
@@ -1025,47 +1001,47 @@ function main() {
       value: 4,
     }),
   ];
-  const csEarbudsHtml = renderReviewsSection('cs', {
+  const viEarbudsHtml = renderReviewsSection('vi', {
     categorySlug: 'earbuds',
     reviewCategorySlug: null,
     reviews: earbudReviews,
   });
   for (const key of ['sound', 'anc', 'battery', 'comfort', 'calls', 'value']) {
-    assert.match(csEarbudsHtml, new RegExp(`data-criterion-card="${key}"`));
+    assert.match(viEarbudsHtml, new RegExp(`data-criterion-card="${key}"`));
   }
   for (const forbidden of ['camera', 'screen', 'performance']) {
     assert.doesNotMatch(
-      csEarbudsHtml,
+      viEarbudsHtml,
       new RegExp(`data-criterion-card="${forbidden}"`)
     );
     assert.doesNotMatch(
-      csEarbudsHtml,
+      viEarbudsHtml,
       new RegExp(`data-testid="review-criterion-badge-${forbidden}"`)
     );
   }
   // sound average = (4.5 + 3.5) / 2 = 4,0; anc average = (4 + 5) / 2 = 4,5.
   assert.match(
-    csEarbudsHtml,
-    /data-criterion-card="sound"[\s\S]*?Kvalita zvuku[\s\S]*?data-rating="4,0"/
+    viEarbudsHtml,
+    /data-criterion-card="sound"[\s\S]*?Chất âm[\s\S]*?data-rating="4,0"/
   );
   assert.match(
-    csEarbudsHtml,
-    /data-criterion-card="anc"[\s\S]*?Potlačení hluku[\s\S]*?data-rating="4,5"/
+    viEarbudsHtml,
+    /data-criterion-card="anc"[\s\S]*?Chống ồn[\s\S]*?data-rating="4,5"/
   );
   assert.match(
-    csEarbudsHtml,
-    /data-testid="review-criterion-badge-sound"[^>]*>\s*<span class="rate-rv-inline-label">Kvalita zvuku<\/span>[\s\S]*?rate-stars-icons is-single[\s\S]*?rate-stars-value"[^>]*>4,5</
+    viEarbudsHtml,
+    /data-testid="review-criterion-badge-sound"[^>]*>\s*<span class="rate-rv-inline-label">Chất âm<\/span>[\s\S]*?rate-stars-icons is-single[\s\S]*?rate-stars-value"[^>]*>4,5</
   );
   assert.match(
-    csEarbudsHtml,
-    /data-testid="review-criterion-badge-comfort"[^>]*>\s*<span class="rate-rv-inline-label">Pohodlí při nošení<\/span>[\s\S]*?rate-stars-icons is-single[\s\S]*?rate-stars-value"[^>]*>4,5</
+    viEarbudsHtml,
+    /data-testid="review-criterion-badge-comfort"[^>]*>\s*<span class="rate-rv-inline-label">Đeo thoải mái<\/span>[\s\S]*?rate-stars-icons is-single[\s\S]*?rate-stars-value"[^>]*>4,5</
   );
   assert.match(
-    csEarbudsHtml,
-    /data-testid="review-criterion-badge-calls"[^>]*>\s*<span class="rate-rv-inline-label">Mikrofon a hovory<\/span>[\s\S]*?rate-stars-icons is-single[\s\S]*?rate-stars-value"[^>]*>3,5</
+    viEarbudsHtml,
+    /data-testid="review-criterion-badge-calls"[^>]*>\s*<span class="rate-rv-inline-label">Mic và gọi<\/span>[\s\S]*?rate-stars-icons is-single[\s\S]*?rate-stars-value"[^>]*>3,5</
   );
-  assert.doesNotMatch(csEarbudsHtml, /Fotoaparát/);
-  assert.doesNotMatch(csEarbudsHtml, /\d\.\d\/5/);
+  assert.doesNotMatch(viEarbudsHtml, /Camera/);
+  assert.doesNotMatch(viEarbudsHtml, /\d\.\d\/5/);
 
   const enEarbudsHtml = renderReviewsSection('en', {
     categorySlug: 'earbuds',
@@ -1084,7 +1060,7 @@ function main() {
 
   // 2) Smartwatches, laptops, and tablets render their category v2 criteria and
   //    map legacy { screen: 4 } cleanly without showing camera on watches/tablets/laptops.
-  const csWatchHtml = renderReviewsSection('cs', {
+  const viWatchHtml = renderReviewsSection('vi', {
     categorySlug: 'smartwatches',
     reviewCategorySlug: null,
     reviews: [
@@ -1099,15 +1075,15 @@ function main() {
     ],
   });
   assert.match(
-    csWatchHtml,
-    /data-criterion-card="health"[\s\S]*?Sledování zdraví[\s\S]*?data-rating="4,5"/
+    viWatchHtml,
+    /data-criterion-card="health"[\s\S]*?Theo dõi sức khoẻ[\s\S]*?data-rating="4,5"/
   );
   assert.match(
-    csWatchHtml,
-    /data-criterion-card="display"[\s\S]*?Displej[\s\S]*?data-rating="4,5"/
+    viWatchHtml,
+    /data-criterion-card="display"[\s\S]*?Màn hình[\s\S]*?data-rating="4,5"/
   );
-  assert.doesNotMatch(csWatchHtml, /data-criterion-card="camera"/);
-  assert.doesNotMatch(csWatchHtml, /Fotoaparát/);
+  assert.doesNotMatch(viWatchHtml, /data-criterion-card="camera"/);
+  assert.doesNotMatch(viWatchHtml, /Camera/);
 
   const viLaptopHtml = renderReviewsSection('vi', {
     categorySlug: 'laptops',
@@ -1138,7 +1114,7 @@ function main() {
 
   // A tablet review written before criteria v7 keeps its `sound` star: the v7
   // list has no `sound`, so the badge uses the generic criterion label.
-  const csTabletHtml = renderReviewsSection('cs', {
+  const viTabletHtml = renderReviewsSection('vi', {
     categorySlug: 'tablets',
     reviews: [
       makeReview('tb-v2', {
@@ -1150,18 +1126,18 @@ function main() {
     ],
   });
   assert.match(
-    csTabletHtml,
-    /data-testid="review-criterion-badge-sound"[^>]*>\s*<span class="rate-rv-inline-label">Kvalita zvuku<\/span>[\s\S]*?rate-stars-icons is-single[\s\S]*?rate-stars-value"[^>]*>4,5</
+    viTabletHtml,
+    /data-testid="review-criterion-badge-sound"[^>]*>\s*<span class="rate-rv-inline-label">Chất âm<\/span>[\s\S]*?rate-stars-icons is-single[\s\S]*?rate-stars-value"[^>]*>4,5</
   );
   assert.match(
-    csTabletHtml,
-    /data-testid="review-criterion-badge-software"[^>]*>\s*<span class="rate-rv-inline-label">Software a příslušenství<\/span>[\s\S]*?rate-stars-icons is-single[\s\S]*?rate-stars-value"[^>]*>4,0</
+    viTabletHtml,
+    /data-testid="review-criterion-badge-software"[^>]*>\s*<span class="rate-rv-inline-label">Phần mềm và phụ kiện<\/span>[\s\S]*?rate-stars-icons is-single[\s\S]*?rate-stars-value"[^>]*>4,0</
   );
 
   // 3) Smartphones: no double-counting when both legacy `screen` and canonical
   //    `display` appear on the same review, plus extra valid RatingCriterionKey
   //    rendered on the individual review card.
-  const csPhoneMixedHtml = renderReviewsSection('cs', {
+  const viPhoneMixedHtml = renderReviewsSection('vi', {
     categorySlug: 'smartphones',
     reviews: [
       makeReview('ph-both', {
@@ -1179,12 +1155,12 @@ function main() {
   });
   // display average must be (4.5 + 3.5) / 2 = 4,0 (never counting screen=1.5).
   assert.match(
-    csPhoneMixedHtml,
-    /data-criterion-card="display"[\s\S]*?Displej[\s\S]*?data-rating="4,0"/
+    viPhoneMixedHtml,
+    /data-criterion-card="display"[\s\S]*?Màn hình[\s\S]*?data-rating="4,0"/
   );
   assert.equal(
     [
-      ...csPhoneMixedHtml.matchAll(
+      ...viPhoneMixedHtml.matchAll(
         /data-testid="review-criterion-badge-display"/g
       ),
     ].length,
@@ -1192,13 +1168,13 @@ function main() {
     'each review renders at most one display badge even when both display and screen exist'
   );
   assert.match(
-    csPhoneMixedHtml,
-    /data-testid="review-criterion-badge-sound"[^>]*class="[^"]*\brate-rv-inline-item\b[^"]*"[^>]*>\s*<span class="rate-rv-inline-label">Kvalita zvuku<\/span>[\s\S]*?rate-stars-icons is-single[\s\S]*?rate-stars-value"[^>]*>4,5</
+    viPhoneMixedHtml,
+    /data-testid="review-criterion-badge-sound"[^>]*class="[^"]*\brate-rv-inline-item\b[^"]*"[^>]*>\s*<span class="rate-rv-inline-label">Chất âm<\/span>[\s\S]*?rate-stars-icons is-single[\s\S]*?rate-stars-value"[^>]*>4,5</
   );
 
   // 4) Services & non-canonical DB categories (`reviewCategorySlug` precedence
   //    over fallback route `categorySlug="smartphones"`).
-  const csServicesViaReviewCatHtml = renderReviewsSection('cs', {
+  const viServicesViaReviewCatHtml = renderReviewsSection('vi', {
     categorySlug: 'smartphones',
     reviewCategorySlug: '  SERVICES\u0000 ',
     reviews: [
@@ -1212,21 +1188,21 @@ function main() {
   });
   for (const key of ['service_quality', 'price', 'attitude', 'speed']) {
     assert.match(
-      csServicesViaReviewCatHtml,
+      viServicesViaReviewCatHtml,
       new RegExp(`data-criterion-card="${key}"`)
     );
   }
   assert.doesNotMatch(
-    csServicesViaReviewCatHtml,
+    viServicesViaReviewCatHtml,
     /data-criterion-card="camera"/
   );
   assert.match(
-    csServicesViaReviewCatHtml,
-    /data-testid="review-criterion-badge-service_quality"[^>]*>\s*<span class="rate-rv-inline-label">Kvalita služeb<\/span>[\s\S]*?rate-stars-icons is-single[\s\S]*?rate-stars-value"[^>]*>4,5</
+    viServicesViaReviewCatHtml,
+    /data-testid="review-criterion-badge-service_quality"[^>]*>\s*<span class="rate-rv-inline-label">Chất lượng dịch vụ<\/span>[\s\S]*?rate-stars-icons is-single[\s\S]*?rate-stars-value"[^>]*>4,5</
   );
   assert.match(
-    csServicesViaReviewCatHtml,
-    /data-testid="review-criterion-badge-attitude"[^>]*>\s*<span class="rate-rv-inline-label">Přístup personálu<\/span>[\s\S]*?rate-stars-icons is-single[\s\S]*?rate-stars-value"[^>]*>5,0</
+    viServicesViaReviewCatHtml,
+    /data-testid="review-criterion-badge-attitude"[^>]*>\s*<span class="rate-rv-inline-label">Thái độ phục vụ<\/span>[\s\S]*?rate-stars-icons is-single[\s\S]*?rate-stars-value"[^>]*>5,0</
   );
 
   const enServicesDirectHtml = renderReviewsSection('en', {
@@ -1272,7 +1248,6 @@ function main() {
   for (const [loc, raw] of [
     ['vi', viMessages],
     ['en', enMessages],
-    ['cs', csMessages],
   ] as const) {
     const serialized = JSON.stringify(raw);
     assert.equal(
@@ -1382,8 +1357,8 @@ function main() {
     // render 4.6 stars, produce identical dual-score output, and never
     // double-scale to 18.4. The expert rating is stars only (DOS/Rate#2064,
     // JOY 2026-12-01): no "9.2/10" anywhere.
-    const expectedExpertStars = loc === 'cs' ? '4,6' : '4.6';
-    const forbiddenDoubleScaled = loc === 'cs' ? '18,4' : '18.4';
+    const expectedExpertStars = '4.6';
+    const forbiddenDoubleScaled = '18.4';
     const sharedDualProps = {
       ratingScore: 4.5,
       averageRating: 4.5,
@@ -1491,9 +1466,9 @@ function main() {
     });
     const expectedCountBadge =
       loc === 'vi' ? '2 nguồn' : loc === 'en' ? '2 sources' : '2 zdroje';
-    const expectedRtingsRaw = loc === 'cs' ? '8,2/10' : '8.2/10';
-    const expectedRtingsStars = loc === 'cs' ? '4,1' : '4.1';
-    const expectedNbcStars = loc === 'cs' ? '4,3' : '4.3';
+    const expectedRtingsRaw = '8.2/10';
+    const expectedRtingsStars = '4.1';
+    const expectedNbcStars = '4.3';
     assert.match(
       citedHtml,
       new RegExp(

@@ -11,7 +11,6 @@ import {
 } from 'next/dist/shared/lib/app-router-context.shared-runtime';
 import type { MasterProduct } from '@repo/shared-data';
 
-import csMessages from '../../../../locales/cs.json';
 import enMessages from '../../../../locales/en.json';
 import viMessages from '../../../../locales/vi.json';
 import { pickClientMessages } from '../../../lib/client-messages';
@@ -42,7 +41,6 @@ const IntlProvider = NextIntlClientProvider as React.ComponentType<{
 const localeCatalogs = {
   vi: viMessages as unknown as Record<string, unknown>,
   en: enMessages as unknown as Record<string, unknown>,
-  cs: csMessages as unknown as Record<string, unknown>,
 } as const;
 
 function makeCatalogProduct(
@@ -88,14 +86,14 @@ function testBuildComboCartApiUrl() {
   // Explicit locales append normalized `locale` param
   assert.equal(buildComboCartApiUrl(state, 'vi'), `${baseUrl}&locale=vi`);
   assert.equal(buildComboCartApiUrl(state, 'en'), `${baseUrl}&locale=en`);
-  assert.equal(buildComboCartApiUrl(state, 'cs'), `${baseUrl}&locale=cs`);
+  assert.equal(buildComboCartApiUrl(state, 'cs'), `${baseUrl}&locale=vi`);
   assert.equal(buildComboCartApiUrl(state, 'en-US'), `${baseUrl}&locale=en`);
-  assert.equal(buildComboCartApiUrl(state, 'cs_CZ'), `${baseUrl}&locale=cs`);
+  assert.equal(buildComboCartApiUrl(state, 'cs_CZ'), `${baseUrl}&locale=vi`);
   assert.equal(buildComboCartApiUrl(state, 'invalid'), `${baseUrl}&locale=vi`);
 }
 
 function testResolveComboApiItemDisplayName() {
-  for (const loc of ['vi', 'en', 'cs'] as const) {
+  for (const loc of ['vi', 'en'] as const) {
     // 1. `display_name` wins over `displayNames[loc]`, `fallbackName`, and `name`
     assert.equal(
       resolveComboApiItemDisplayName(
@@ -105,7 +103,6 @@ function testResolveComboApiItemDisplayName() {
           displayNames: {
             vi: 'Fallback VI Map',
             en: 'Fallback EN Map',
-            cs: 'Fallback CS Map',
           },
         },
         loc,
@@ -123,7 +120,6 @@ function testResolveComboApiItemDisplayName() {
           displayNames: {
             vi: '  Map VI Name  ',
             en: '  Map EN Name  ',
-            cs: '  Map CS Name  ',
           },
         },
         loc,
@@ -140,7 +136,6 @@ function testResolveComboApiItemDisplayName() {
           displayNames: {
             vi: '   ',
             en: '',
-            cs: '   ',
           },
         },
         loc,
@@ -180,11 +175,6 @@ function testSsrPrefersDisplayNameWithoutDisplayNames() {
       b: 'Sony WH-1000XM5 Headphones',
       c: 'Samsung HW-Q990D Soundbar',
     },
-    cs: {
-      a: 'Televize Samsung 55" 4K',
-      b: 'Sluchatka Sony WH-1000XM5',
-      c: 'Soundbar Samsung HW-Q990D',
-    },
   } as const;
 
   const catalogSample = [
@@ -192,7 +182,7 @@ function testSsrPrefersDisplayNameWithoutDisplayNames() {
     makeCatalogProduct('p-hp', 'tai-nghe-sony-xm5', rawNameB, 6_800_000),
   ];
 
-  for (const loc of ['vi', 'en', 'cs'] as const) {
+  for (const loc of ['vi', 'en'] as const) {
     const localized = localizedByLocale[loc];
     const payload: ComboCartApiPayload = {
       query: {
@@ -599,16 +589,14 @@ function testCatalogProductsCategorySlugFormatting() {
   const expectedTv = {
     vi: 'Tivi Samsung Neo QLED 4K 65 inch QA65QN70H',
     en: 'Samsung Neo QLED 4K 65" TV QA65QN70H',
-    cs: 'Televize Samsung Neo QLED 4K 65" QA65QN70H',
   } as const;
 
   const expectedAc = {
     vi: 'Điều hòa Daikin Inverter 2 chiều 1.5 HP FTKY35WAVMV',
     en: 'Daikin Inverter 2-way 1.5 HP Air Conditioner FTKY35WAVMV',
-    cs: 'Klimatizace Daikin Inverter dvoucestná 1,5 HP FTKY35WAVMV',
   } as const;
 
-  for (const loc of ['vi', 'en', 'cs'] as const) {
+  for (const loc of ['vi', 'en'] as const) {
     const messages = pickClientMessages(localeCatalogs[loc], 'watchlist');
     const html = renderToStaticMarkup(
       React.createElement(

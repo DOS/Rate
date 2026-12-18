@@ -6,7 +6,6 @@ import {
   AppRouterContext,
   type AppRouterInstance,
 } from 'next/dist/shared/lib/app-router-context.shared-runtime';
-import csMessages from '../../../../locales/cs.json';
 import enMessages from '../../../../locales/en.json';
 import viMessages from '../../../../locales/vi.json';
 import { pickClientMessages } from '../../../lib/client-messages';
@@ -20,7 +19,7 @@ import {
 } from '../../../lib/rate-domain';
 import { formatExpertStarsText } from '../../../lib/rating-display';
 
-const LOCALES = ['vi', 'en', 'cs'] as const;
+const LOCALES = ['vi', 'en'] as const;
 
 const mockRouter: AppRouterInstance = {
   back: () => {},
@@ -40,11 +39,7 @@ const IntlProvider = NextIntlClientProvider as React.ComponentType<{
 }>;
 
 function messagesForLocale(locale: (typeof LOCALES)[number]) {
-  return locale === 'vi'
-    ? viMessages
-    : locale === 'en'
-      ? enMessages
-      : csMessages;
+  return locale === 'vi' ? viMessages : enMessages;
 }
 
 function makeOffer(
@@ -602,7 +597,7 @@ async function main() {
         `${locale} (${orgVariant.label}): Organization renders 5-star buyer and expert ratings`
       );
       const visibleOrgHtml = orgHtml.replace(/<svg[\s\S]*?<\/svg>/g, '');
-      const expectedExpertRatingAttr = locale === 'cs' ? '4,2' : '4.2';
+      const expectedExpertRatingAttr = '4.2';
       assert.ok(
         visibleOrgHtml.includes(`data-rating="${expectedExpertRatingAttr}"`),
         `${locale} (${orgVariant.label}): Organization renders 5-star converted expert rating`

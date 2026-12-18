@@ -3,7 +3,6 @@ import fs from 'node:fs';
 import Module from 'node:module';
 import path from 'node:path';
 import { createTranslator } from 'next-intl';
-import csMessages from '../../../locales/cs.json';
 import enMessages from '../../../locales/en.json';
 import viMessages from '../../../locales/vi.json';
 import {
@@ -273,10 +272,9 @@ assert.deepEqual(
 const messagesByLocale = {
   vi: viMessages,
   en: enMessages,
-  cs: csMessages,
 } as const;
 
-for (const locale of ['vi', 'en', 'cs'] as const) {
+for (const locale of ['vi', 'en'] as const) {
   const translator = createTranslator({
     locale,
     messages: messagesByLocale[locale] as unknown as Record<string, unknown>,
@@ -592,8 +590,7 @@ async function runCategoryGenerateMetadataSuite() {
           locale?: string;
           namespace?: string;
         }) => {
-          const loc: 'vi' | 'en' | 'cs' =
-            opts?.locale === 'en' || opts?.locale === 'cs' ? opts.locale : 'vi';
+          const loc: 'vi' | 'en' = opts?.locale === 'en' ? 'en' : 'vi';
           return createTranslator({
             locale: loc,
             messages: messagesByLocale[loc] as unknown as Record<

@@ -5,7 +5,6 @@ import { fileURLToPath } from 'node:url';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { NextIntlClientProvider } from 'next-intl';
-import csMessages from '../../../locales/cs.json';
 import enMessages from '../../../locales/en.json';
 import viMessages from '../../../locales/vi.json';
 import ChainBranchesSection, {
@@ -100,7 +99,7 @@ const Provider = NextIntlClientProvider as React.ComponentType<{
   children?: React.ReactNode;
 }>;
 
-const LOCALES = { vi: viMessages, en: enMessages, cs: csMessages } as const;
+const LOCALES = { vi: viMessages, en: enMessages } as const;
 
 const CHAIN_UUID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 const BRANCH_UUID_1 = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb1';
@@ -840,7 +839,7 @@ async function main() {
     '/cafes/highlands-dong-khoi'
   );
 
-  for (const locale of ['vi', 'en', 'cs'] as const) {
+  for (const locale of ['vi', 'en'] as const) {
     const messages = LOCALES[locale] as unknown as Record<string, unknown>;
 
     const branchesHtml = renderToStaticMarkup(
@@ -1022,7 +1021,7 @@ async function main() {
   assert.ok(chainDetailScoped.chainBranches);
 
   // 10. Organization SEO metadata strings across vi/en/cs avoid retail stock wording.
-  for (const locale of ['vi', 'en', 'cs'] as const) {
+  for (const locale of ['vi', 'en'] as const) {
     const pd = (
       LOCALES[locale] as unknown as {
         productDetail: Record<string, string>;
@@ -1269,7 +1268,7 @@ async function main() {
   assert.ok(sectionSrc.includes('data-testid="chain-branches-clear-filters"'));
   assert.ok(sectionSrc.includes('min-h-11'));
 
-  for (const locale of ['vi', 'en', 'cs'] as const) {
+  for (const locale of ['vi', 'en'] as const) {
     const cb = (
       LOCALES[locale] as unknown as {
         chainBranches: Record<string, string>;

@@ -13,7 +13,6 @@ import {
   PathnameContext,
   SearchParamsContext,
 } from 'next/dist/shared/lib/hooks-client-context.shared-runtime';
-import csMessages from '../../../locales/cs.json';
 import enMessages from '../../../locales/en.json';
 import viMessages from '../../../locales/vi.json';
 import { isPlainListing } from '../catalog-listing';
@@ -182,10 +181,9 @@ async function runCatalogSyncGuardsAndI18nSuite() {
   const localeCatalogs = {
     vi: viMessages,
     en: enMessages,
-    cs: csMessages,
   } as const;
 
-  for (const locale of ['vi', 'en', 'cs'] as const) {
+  for (const locale of ['vi', 'en'] as const) {
     const sidebarHtml = renderToStaticMarkup(
       React.createElement(
         AppRouterContext.Provider,
@@ -230,18 +228,6 @@ async function runCatalogSyncGuardsAndI18nSuite() {
     );
     if (locale === 'vi') {
       assert.match(sidebarHtml, /tr ₫/);
-    } else if (locale === 'cs') {
-      assert.match(sidebarHtml, /mil\. ₫/);
-      assert.doesNotMatch(
-        sidebarHtml,
-        /M VND/,
-        `${locale}: no English "M VND"`
-      );
-      assert.doesNotMatch(
-        sidebarHtml,
-        /tr ₫/,
-        `${locale}: RangeSlider must not leak Vietnamese "tr ₫"`
-      );
     } else {
       assert.match(sidebarHtml, /M VND/);
       assert.doesNotMatch(
@@ -598,11 +584,6 @@ async function runCatalogSyncGuardsAndI18nSuite() {
     messages: enMessages,
     namespace: 'catalog',
   });
-  const tCs = createTranslator({
-    locale: 'cs',
-    messages: csMessages,
-    namespace: 'catalog',
-  });
 
   assert.equal(
     formatCatalogPriceChip(0, 7_000_000, 50, tVi as never),
@@ -619,14 +600,6 @@ async function runCatalogSyncGuardsAndI18nSuite() {
   assert.equal(
     formatCatalogPriceChip(25_000_000, 0, 50, tEn as never),
     'Price: 25M VND - 50M+ VND'
-  );
-  assert.equal(
-    formatCatalogPriceChip(0, 7_000_000, 50, tCs as never),
-    'Cena: 0 ₫ - 7 mil. ₫'
-  );
-  assert.equal(
-    formatCatalogPriceChip(25_000_000, 0, 50, tCs as never),
-    'Cena: 25 mil. ₫ - 50+ mil. ₫'
   );
 
   const mdVi = buildCatalogMarkdown(
@@ -665,29 +638,7 @@ async function runCatalogSyncGuardsAndI18nSuite() {
     /\| # \| Item \| Brand \| User rating \(\/5\.0\) \| Expert score \(5-star scale\) \| Authentic reviews \| Min price \(VND\) \| Price signal \|/
   );
 
-  const mdCs = buildCatalogMarkdown(
-    [rowIphone, rowGalaxy],
-    'Chytré telefony',
-    () => EMPTY_RADAR_SIGNAL,
-    'cs',
-    tCs as never
-  );
-  assert.match(
-    mdCs,
-    /^### 📂 Katalog kategorie Rate\.vn: Chytré telefony \(2 položky\)/
-  );
-  assert.match(
-    mdCs,
-    /\| # \| Položka \| Značka \| Hodnocení kupujících \(\/5,0\) \| Hodnocení expertů \(hvězdy, škála 5\) \| Skutečné recenze \| Nejnižší cena \(VND\) \| Cenový signál \|/
-  );
-  assert.ok(
-    mdCs.includes(
-      `★ 4,8 | ★ 4,6 | 1${NBSP}200 | 21${NBSP}990${NBSP}000${NBSP}₫`
-    ),
-    'Czech Markdown export formats ratings, review counts, and VND prices in cs locale'
-  );
-
-  // Currency-aware Markdown headers for PCT and MIXED catalogs across vi/en/cs.
+  // Currency-aware Markdown headers for PCT and MIXED catalogs across vi/en.
   const mdPctVi = buildCatalogMarkdown(
     [pctRowNoMetadata],
     'Tiết kiệm ngân hàng',
@@ -711,18 +662,6 @@ async function runCatalogSyncGuardsAndI18nSuite() {
   assert.match(mdPctEn, /\| Min price \(PCT\) \|/);
   assert.doesNotMatch(mdPctEn, /\(VND\)/);
   assert.match(mdPctEn, /5\.45%\/yr/);
-
-  const mdPctCs = buildCatalogMarkdown(
-    [pctCatalogRow],
-    'Spořicí účty',
-    () => EMPTY_RADAR_SIGNAL,
-    'cs',
-    tCs as never,
-    'bank-savings'
-  );
-  assert.match(mdPctCs, /\| Nejnižší cena \(PCT\) \|/);
-  assert.doesNotMatch(mdPctCs, /\(VND\)/);
-  assert.match(mdPctCs, /5,45/);
 
   const mdMixedEn = buildCatalogMarkdown(
     [rowIphone, pctCatalogRow],

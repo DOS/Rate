@@ -11,7 +11,6 @@ import {
   type AppRouterInstance,
 } from 'next/dist/shared/lib/app-router-context.shared-runtime';
 import * as sass from 'sass';
-import csMessages from '../../../../../locales/cs.json';
 import enMessages from '../../../../../locales/en.json';
 import viMessages from '../../../../../locales/vi.json';
 
@@ -19,7 +18,7 @@ const testDir = dirname(fileURLToPath(import.meta.url));
 const webRoot = join(testDir, '..', '..', '..', '..', '..');
 const webSrcDir = join(webRoot, 'src');
 
-const LOCALES = ['vi', 'en', 'cs'] as const;
+const LOCALES = ['vi', 'en'] as const;
 type Locale = (typeof LOCALES)[number];
 
 const IntlProvider = NextIntlClientProvider as React.ComponentType<{
@@ -41,17 +40,12 @@ const mockRouter: AppRouterInstance = {
 
 /** The localized breadcrumb landmark label of `compare` (DOS/Rate#2797). */
 function breadcrumbLabel(locale: string): string {
-  return { en: enMessages, cs: csMessages, vi: viMessages }[
-    locale as 'en' | 'cs' | 'vi'
-  ].compare.breadcrumbAriaLabel;
+  return { en: enMessages, vi: viMessages }[locale as 'en' | 'vi'].compare
+    .breadcrumbAriaLabel;
 }
 
 function messagesForLocale(locale: Locale) {
-  return locale === 'vi'
-    ? viMessages
-    : locale === 'en'
-      ? enMessages
-      : csMessages;
+  return locale === 'vi' ? viMessages : enMessages;
 }
 
 const BANNED_BOOTSTRAP_CLASSES_RE =

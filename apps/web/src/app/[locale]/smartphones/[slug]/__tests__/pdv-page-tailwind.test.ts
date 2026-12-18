@@ -11,21 +11,19 @@ import {
   AppRouterContext,
   type AppRouterInstance,
 } from 'next/dist/shared/lib/app-router-context.shared-runtime';
-import csMessages from '../../../../../../locales/cs.json';
 import enMessages from '../../../../../../locales/en.json';
 import viMessages from '../../../../../../locales/vi.json';
 
 /** The localized breadcrumb landmark label of `productDetail` (DOS/Rate#2797). */
 function breadcrumbLabel(locale: string): string {
-  return { en: enMessages, cs: csMessages, vi: viMessages }[
-    locale as 'en' | 'cs' | 'vi'
-  ].productDetail.breadcrumbAriaLabel;
+  return { en: enMessages, vi: viMessages }[locale as 'en' | 'vi'].productDetail
+    .breadcrumbAriaLabel;
 }
 
 const testDir = dirname(fileURLToPath(import.meta.url));
 const webSrcDir = join(testDir, '..', '..', '..', '..', '..');
 
-const LOCALES = ['vi', 'en', 'cs'] as const;
+const LOCALES = ['vi', 'en'] as const;
 type Locale = (typeof LOCALES)[number];
 
 const IntlProvider = NextIntlClientProvider as React.ComponentType<{
@@ -46,11 +44,7 @@ const mockRouter: AppRouterInstance = {
 };
 
 function messagesForLocale(locale: Locale) {
-  return locale === 'vi'
-    ? viMessages
-    : locale === 'en'
-      ? enMessages
-      : csMessages;
+  return locale === 'vi' ? viMessages : enMessages;
 }
 
 const LEGACY_BOOTSTRAP_PATTERNS: readonly [string, RegExp][] = [
@@ -1017,8 +1011,7 @@ async function main() {
       );
 
       // 5-star rule: expert score (4.2/5) must never print as 8.4 or /10.
-      const expectedExpertRatingAttr =
-        locale === 'cs' ? 'data-rating="4,2"' : 'data-rating="4.2"';
+      const expectedExpertRatingAttr = 'data-rating="4.2"';
       const expertStarTag = findOpeningTagSlice(
         richHtml,
         'span',

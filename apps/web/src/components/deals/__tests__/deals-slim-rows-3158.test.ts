@@ -6,7 +6,6 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { NextIntlClientProvider } from 'next-intl';
 import type { MasterProduct } from '@repo/shared-data';
-import csMessages from '../../../../locales/cs.json';
 import enMessages from '../../../../locales/en.json';
 import viMessages from '../../../../locales/vi.json';
 import { pickClientMessages } from '../../../lib/client-messages';
@@ -259,7 +258,6 @@ function sampleDealRadar(): CrossPlatformDealRadarResponse {
         displayNames: {
           vi: 'Apple iPhone 16 128GB Chinh Hang',
           en: 'Apple iPhone 16 128GB',
-          cs: 'Apple iPhone 16 128 GB',
         },
         brand: 'Apple',
         categorySlug: 'smartphones',
@@ -296,7 +294,6 @@ function sampleDealRadar(): CrossPlatformDealRadarResponse {
         displayNames: {
           vi: 'MacBook Air M4 13.6 inch 16GB',
           en: 'MacBook Air M4 13.6-inch 16GB',
-          cs: 'MacBook Air M4 13,6" 16 GB',
         },
         brand: 'Apple',
         categorySlug: 'laptops',
@@ -335,7 +332,6 @@ function sampleDealRadar(): CrossPlatformDealRadarResponse {
         displayNames: {
           vi: 'Samsung Galaxy S25 256GB (VN)',
           en: 'Samsung Galaxy S25 256GB',
-          cs: 'Samsung Galaxy S25 256 GB',
         },
         brand: 'Samsung',
         categorySlug: 'smartphones',
@@ -372,7 +368,6 @@ function sampleDealRadar(): CrossPlatformDealRadarResponse {
         displayNames: {
           vi: 'Apple iPhone 16 128GB Chinh Hang',
           en: 'Apple iPhone 16 128GB',
-          cs: 'Apple iPhone 16 128 GB',
         },
         brand: 'Apple',
         categorySlug: 'smartphones',
@@ -650,7 +645,6 @@ function main() {
   for (const [locale, catalog] of [
     ['vi', viMessages],
     ['en', enMessages],
-    ['cs', csMessages],
   ] as const) {
     const slimRadar = slimDealRadarForDealsPage(fullRadar, locale);
     if (!slimRadar) {

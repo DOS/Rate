@@ -191,7 +191,7 @@ async function testHelpers() {
     parseApiDisplayLocale(
       new NextRequest('http://localhost/api/v1/rate/lookup?locale=CS')
     ),
-    'cs'
+    'vi'
   );
 
   // Plain Request and malformed URL objects are accepted directly without casting.
@@ -221,7 +221,7 @@ async function testHelpers() {
     parseApiDisplayLocale(
       new Request('http://localhost/api/v1/rate/deals?locale=cs')
     ),
-    'cs'
+    'vi'
   );
   assert.equal(
     parseApiDisplayLocale({ url: 'not a valid url' } as unknown as Request),
@@ -270,7 +270,7 @@ async function testLookupRoute() {
   masterRows = [TV_FIXTURE, COSMETICS_FIXTURE, SAVINGS_FIXTURE];
   catalogRows = [TV_FIXTURE, COSMETICS_FIXTURE, SAVINGS_FIXTURE];
 
-  for (const loc of ['vi', 'en', 'cs'] as const) {
+  for (const loc of ['vi', 'en'] as const) {
     // Keyword query populates both masterProduct (top match) and suggestions
     const body = await callLookup('Samsung QA65QN70H', loc);
     assert.ok(body.data.masterProduct);
@@ -333,7 +333,7 @@ async function testProductsListRoute() {
     ['invalid', 'vi'],
     ['vi', 'vi'],
     ['en', 'en'],
-    ['cs', 'cs'],
+    ['cs', 'vi'],
   ] as const) {
     const qs = queryLocale
       ? `category=all&locale=${encodeURIComponent(queryLocale)}`
@@ -427,7 +427,7 @@ async function testProductDetailRoute() {
       ['xx', 'vi'],
       ['vi', 'vi'],
       ['en', 'en'],
-      ['cs', 'cs'],
+      ['cs', 'vi'],
     ] as const) {
       const qs = queryLocale
         ? `?locale=${encodeURIComponent(queryLocale)}`
@@ -463,7 +463,7 @@ async function testCompareRoute() {
     ['xx', 'vi'],
     ['vi', 'vi'],
     ['en', 'en'],
-    ['cs', 'cs'],
+    ['cs', 'vi'],
   ] as const) {
     const qs = queryLocale
       ? `slugs=${TV_FIXTURE.slug},${TV_FIXTURE_2.slug}&locale=${encodeURIComponent(queryLocale)}`
@@ -581,7 +581,7 @@ async function testDealsRoute() {
       ['invalid', 'vi'],
       ['vi', 'vi'],
       ['en', 'en'],
-      ['cs', 'cs'],
+      ['cs', 'vi'],
     ] as const) {
       const qs = queryLocale
         ? `category=tvs&locale=${encodeURIComponent(queryLocale)}`
@@ -645,7 +645,7 @@ async function testLeaderboardRoute() {
     ['bad-loc', 'vi'],
     ['vi', 'vi'],
     ['en', 'en'],
-    ['cs', 'cs'],
+    ['cs', 'vi'],
   ] as const) {
     const qs = queryLocale
       ? `category=all&locale=${encodeURIComponent(queryLocale)}`
@@ -715,7 +715,7 @@ async function testVersusRoute() {
     ['pt-BR', 'vi'],
     ['vi', 'vi'],
     ['en', 'en'],
-    ['cs', 'cs'],
+    ['cs', 'vi'],
   ] as const) {
     const qs = queryLocale
       ? `pair=${TV_FIXTURE.slug}-vs-${TV_FIXTURE_2.slug}&locale=${encodeURIComponent(queryLocale)}`
@@ -765,7 +765,7 @@ async function testWatchlistRoute() {
     ['es-ES', 'vi'],
     ['vi', 'vi'],
     ['en', 'en'],
-    ['cs', 'cs'],
+    ['cs', 'vi'],
   ] as const) {
     const slugs = `${TV_FIXTURE.slug},${COSMETICS_FIXTURE.slug},${SAVINGS_FIXTURE.slug}`;
     const qs = queryLocale
@@ -850,7 +850,7 @@ async function testInspectRoute() {
     ['ja-JP', 'vi'],
     ['vi', 'vi'],
     ['en', 'en'],
-    ['cs', 'cs'],
+    ['cs', 'vi'],
   ] as const) {
     const body = await callInspect('Samsung QA65QN70H', queryLocale);
     assert.ok(body.data.masterProduct);
@@ -929,7 +929,7 @@ async function testExtensionLookupRoute() {
       ['invalid', 'vi'],
       ['vi', 'vi'],
       ['en', 'en'],
-      ['cs', 'cs'],
+      ['cs', 'vi'],
     ] as const) {
       const body = await callExtLookup(fixture.name, queryLocale);
       assert.ok(body.data.masterProduct);
@@ -1017,7 +1017,7 @@ async function testItemSizeRoute() {
       ['fr-FR', 'vi'],
       ['vi', 'vi'],
       ['en', 'en'],
-      ['cs', 'cs'],
+      ['cs', 'vi'],
     ] as const) {
       const qs = queryLocale
         ? `?locale=${encodeURIComponent(queryLocale)}`

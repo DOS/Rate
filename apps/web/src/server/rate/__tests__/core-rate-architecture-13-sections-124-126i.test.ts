@@ -758,7 +758,8 @@ async function runPart13() {
 
     assert.equal(sanitizeSwitcherLocale('  EN\u0000 '), 'en');
     assert.equal(sanitizeSwitcherLocale('fr', 'vi'), 'vi');
-    assert.equal(sanitizeSwitcherLocale(null, 'cs'), 'cs');
+    assert.equal(sanitizeSwitcherLocale('cs', 'vi'), 'vi');
+    assert.equal(sanitizeSwitcherLocale(null, 'en'), 'en');
     assert.equal(
       sanitizeSwitcherQueryString('?brand=Apple\u0000&sort=price_asc'),
       'brand=Apple&sort=price_asc'

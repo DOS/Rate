@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import csMessages from '../../../locales/cs.json';
 import enMessages from '../../../locales/en.json';
 import viMessages from '../../../locales/vi.json';
 import { getSpecUiDictionary } from '../spec-localizer';
@@ -81,7 +80,6 @@ async function main() {
   for (const [lang, messages] of Object.entries({
     vi: viMessages,
     en: enMessages,
-    cs: csMessages,
   })) {
     const pd = messages.productDetail as Record<string, string>;
     assert.match(pd.compareAllPeersPlacesBtn ?? '', /\{count/, lang);

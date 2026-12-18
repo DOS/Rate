@@ -3,7 +3,6 @@ import Module from 'node:module';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { NextIntlClientProvider } from 'next-intl';
-import csMessages from '../../../locales/cs.json';
 import enMessages from '../../../locales/en.json';
 import viMessages from '../../../locales/vi.json';
 import {
@@ -1147,45 +1146,6 @@ async function main() {
   );
   assert.ok(enHistoryMd.includes('Fake sale warning (+35.0%)'));
   assert.equal(enHistoryMd.includes('Cảnh báo giảm giá ảo'), false);
-
-  const tVerdictCs = (
-    key: keyof typeof csMessages.priceVerdict,
-    vals?: Record<string, string | number>
-  ) => {
-    let msg: string = csMessages.priceVerdict[key];
-    for (const [k, v] of Object.entries(vals ?? {})) {
-      msg = msg.replaceAll(`{${k}}`, String(v));
-    }
-    return msg;
-  };
-  const csHistoryMd = PriceHistorySectionMod.buildPriceHistoryMarkdown({
-    productName: 'Galaxy Buds3 Pro',
-    history: {
-      ...emptyHistory,
-      currentMinPrice: 20_000_000,
-      lowestEverPrice: 18_500_000,
-    },
-    offerAnalyses: [mkAnalysis('o1', 'normal_price')],
-    radarSignal: radarFakeSignal,
-    tVerdict: tVerdictCs,
-    locale: 'cs',
-  });
-  assert.ok(
-    csHistoryMd.startsWith(
-      '### 📈 Historie cen a kontrola falešných slev na Rate.vn: Galaxy Buds3 Pro'
-    )
-  );
-  assert.ok(
-    csHistoryMd.includes(
-      '| Obchod | Platforma | Aktuální cena (VND) | Původní cena (VND) | 90d medián (VND) | 90d minimum (VND) | Verdikt ceny |'
-    )
-  );
-  assert.ok(csHistoryMd.includes('20\u00a0000\u00a0000\u00a0₫'));
-  assert.ok(csHistoryMd.includes('18\u00a0500\u00a0000\u00a0₫'));
-  assert.equal(csHistoryMd.includes('20.000.000'), false);
-  assert.equal(csHistoryMd.includes('Current Lowest Price'), false);
-  assert.ok(csHistoryMd.includes('Upozornění na falešnou slevu'));
-  assert.equal(csHistoryMd.includes('Cảnh báo giảm giá ảo'), false);
 
   const emptyHistoryHtml = renderToStaticMarkup(
     React.createElement(

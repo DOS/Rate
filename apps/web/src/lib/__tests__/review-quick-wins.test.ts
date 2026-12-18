@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { NextIntlClientProvider } from 'next-intl';
-import csMessages from '../../../locales/cs.json';
 import enMessages from '../../../locales/en.json';
 import viMessages from '../../../locales/vi.json';
 import JReviewsSection, {
@@ -101,11 +100,10 @@ function makeReview(
 }
 
 function renderSection(
-  locale: 'vi' | 'en' | 'cs',
+  locale: 'vi' | 'en',
   overrides: Partial<JReviewsSectionProps> = {}
 ): string {
-  const full =
-    locale === 'en' ? enMessages : locale === 'cs' ? csMessages : viMessages;
+  const full = locale === 'en' ? enMessages : viMessages;
   const messages = pickClientMessages(
     full as unknown as Record<string, unknown>,
     'productDetail'
@@ -242,7 +240,7 @@ function testReviewImageSanitizerAndStrip() {
     'https://salt.tikicdn.com/good-2.jpg',
   ]);
 
-  for (const loc of ['vi', 'en', 'cs'] as const) {
+  for (const loc of ['vi', 'en'] as const) {
     const htmlWithPhotos = renderSection(loc, {
       reviews: [
         makeReview('44444444-4444-4444-8444-444444444441', {
@@ -285,11 +283,7 @@ function testReviewImageSanitizerAndStrip() {
     }
 
     const expectedAlt =
-      loc === 'vi'
-        ? 'Ảnh đánh giá số 1 của Minh'
-        : loc === 'cs'
-          ? 'Fotografie č. 1 od Minh'
-          : 'Review photo 1 by Minh';
+      loc === 'vi' ? 'Ảnh đánh giá số 1 của Minh' : 'Review photo 1 by Minh';
     assert.equal(
       readTagAttr(imgTags[0]!, 'alt'),
       expectedAlt,
@@ -365,7 +359,7 @@ function testReportReasonPickerAndPayload() {
   );
 
   const reviewId = '44444444-4444-4444-8444-444444444441';
-  for (const loc of ['vi', 'en', 'cs'] as const) {
+  for (const loc of ['vi', 'en'] as const) {
     const closedHtml = renderSection(loc);
     assert.equal(
       closedHtml.includes('data-testid="review-report-dialog"'),
@@ -381,11 +375,10 @@ function testReportReasonPickerAndPayload() {
     );
 
     const openMessages = pickClientMessages(
-      (loc === 'en'
-        ? enMessages
-        : loc === 'cs'
-          ? csMessages
-          : viMessages) as unknown as Record<string, unknown>,
+      (loc === 'en' ? enMessages : viMessages) as unknown as Record<
+        string,
+        unknown
+      >,
       'productDetail'
     );
     const OpenProvider = NextIntlClientProvider as React.ComponentType<{
@@ -430,9 +423,7 @@ function testReportReasonPickerAndPayload() {
         `${loc}: radio input rendered for ${reason}`
       );
     }
-    const dict = (
-      loc === 'en' ? enMessages : loc === 'cs' ? csMessages : viMessages
-    ).reviews;
+    const dict = (loc === 'en' ? enMessages : viMessages).reviews;
     for (const opt of REVIEW_REPORT_OPTION_COPY) {
       assert.ok(
         openHtml.includes(dict[opt.labelKey]),
@@ -590,21 +581,13 @@ function testCursorParsingOrderAndPaginationUi() {
   );
 
   // Pagination UI SSR
-  for (const loc of ['vi', 'en', 'cs'] as const) {
+  for (const loc of ['vi', 'en'] as const) {
     const withMoreHtml = renderSection(loc, {
       initialNextCursor: cursorA,
       totalReviewCount: 75,
     });
     assert.ok(withMoreHtml.includes('data-testid="reviews-loaded-scope-note"'));
     assert.ok(withMoreHtml.includes('data-testid="load-more-reviews-btn"'));
-    if (loc === 'cs') {
-      assert.ok(withMoreHtml.includes('zbývá 74'));
-      const fewHtml = renderSection('cs', {
-        initialNextCursor: cursorA,
-        totalReviewCount: 4,
-      });
-      assert.ok(fewHtml.includes('zbývají 3'));
-    }
 
     const noMoreHtml = renderSection(loc, {
       initialNextCursor: null,
@@ -635,7 +618,7 @@ function testStarHistogramSsrAndFallback() {
     { 1: 1, 2: 1, 3: 1, 4: 1, 5: 3, total: 7 }
   );
 
-  for (const loc of ['vi', 'en', 'cs'] as const) {
+  for (const loc of ['vi', 'en'] as const) {
     const dbHistogramHtml = renderSection(loc, {
       starCounts: { 1: 5, 2: 5, 3: 10, 4: 20, 5: 60, total: 100 },
       initialNextCursor: null,
@@ -667,9 +650,7 @@ function testStarHistogramSsrAndFallback() {
       `${loc}: proportional percentage bar widths rendered`
     );
     assert.ok(
-      loc === 'cs'
-        ? dbHistogramHtml.includes('60\u00a0%')
-        : dbHistogramHtml.includes('60%'),
+      dbHistogramHtml.includes('60%'),
       `${loc}: localized percent formatting in histogram`
     );
     const histButtons = findOpeningTags(dbHistogramHtml, 'button').filter(
@@ -692,25 +673,18 @@ function testStarHistogramSsrAndFallback() {
     });
     assert.ok(fallbackHtml.includes('width:50%'));
     assert.ok(fallbackHtml.includes('width:0%'));
-    assert.ok(
-      loc === 'cs'
-        ? fallbackHtml.includes('50\u00a0%')
-        : fallbackHtml.includes('50%')
-    );
+    assert.ok(fallbackHtml.includes('50%'));
   }
 }
 
 function testLocaleParityAndDashes() {
   const enKeys = Object.keys(enMessages.reviews).sort();
   const viKeys = Object.keys(viMessages.reviews).sort();
-  const csKeys = Object.keys(csMessages.reviews).sort();
   assert.deepEqual(viKeys, enKeys);
-  assert.deepEqual(csKeys, enKeys);
 
   for (const [locale, dict] of Object.entries({
     en: enMessages.reviews,
     vi: viMessages.reviews,
-    cs: csMessages.reviews,
   })) {
     for (const [k, v] of Object.entries(dict)) {
       assert.equal(
@@ -819,10 +793,8 @@ function testEditedIndicatorSellerReplyAndOwnControlsSsr() {
 
   const ownedId = '44444444-4444-4444-8444-444444444441';
   const otherId = '44444444-4444-4444-8444-444444444442';
-  for (const loc of ['vi', 'en', 'cs'] as const) {
-    const dict = (
-      loc === 'en' ? enMessages : loc === 'cs' ? csMessages : viMessages
-    ).reviews;
+  for (const loc of ['vi', 'en'] as const) {
+    const dict = (loc === 'en' ? enMessages : viMessages).reviews;
     const html = renderSection(loc, {
       initialMyReviewIds: [ownedId],
       reviews: [

@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createTranslator } from 'next-intl';
-import csMessages from '../../../locales/cs.json';
 import enMessages from '../../../locales/en.json';
 import viMessages from '../../../locales/vi.json';
 import { getCategoryFilterSchema } from '../category-filters';
@@ -102,11 +101,6 @@ function main() {
       messages: enMessages,
       namespace: 'catalog',
     }),
-    cs: createTranslator({
-      locale: 'cs',
-      messages: csMessages,
-      namespace: 'catalog',
-    }),
   } as const;
 
   // Verify category -> directory -> localized header across locales
@@ -121,10 +115,6 @@ function main() {
   assert.equal(
     translators.en(resolveSidebarKeywordHeaderKey('vps-hosting') as never),
     'Search keyword'
-  );
-  assert.equal(
-    translators.cs(resolveSidebarKeywordHeaderKey('restaurants') as never),
-    'Hledané slovo'
   );
 
   assert.equal(
@@ -152,14 +142,6 @@ function main() {
     'Provider'
   );
   assert.equal(
-    translators.cs(
-      resolveSidebarBrandHeaderKey(
-        getCategoryFilterSchema('credit-cards').directorySlug
-      ) as never
-    ),
-    'Poskytovatel'
-  );
-  assert.equal(
     translators.vi(
       resolveSidebarBrandHeaderKey(
         getCategoryFilterSchema('cosmetics').directorySlug
@@ -174,14 +156,6 @@ function main() {
       ) as never
     ),
     'Brand'
-  );
-  assert.equal(
-    translators.cs(
-      resolveSidebarBrandHeaderKey(
-        getCategoryFilterSchema('mother-baby').directorySlug
-      ) as never
-    ),
-    'Značka'
   );
   assert.equal(
     translators.vi(
@@ -199,18 +173,9 @@ function main() {
     ),
     'Brand / Chain'
   );
-  assert.equal(
-    translators.cs(
-      resolveSidebarBrandHeaderKey(
-        getCategoryFilterSchema('dental-clinics').directorySlug
-      ) as never
-    ),
-    'Značka / Řetězec'
-  );
 
   assert.equal(translators.vi('sidebar.categoryHeader'), 'Danh mục ngành hàng');
   assert.equal(translators.en('sidebar.categoryHeader'), 'Category');
-  assert.equal(translators.cs('sidebar.categoryHeader'), 'Kategorie');
 
   // Verify ListSidebarOne delegates both headings to the helper
   const sidebarSrc = readFileSync(
@@ -228,7 +193,6 @@ function main() {
   for (const [locale, msg] of [
     ['vi', viMessages],
     ['en', enMessages],
-    ['cs', csMessages],
   ] as const) {
     assert.ok(msg.rate.home.catBadge.length > 0, `${locale} catBadge`);
     assert.ok(

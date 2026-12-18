@@ -22,13 +22,13 @@ import {
   toFormatLocale,
 } from '../locale-format';
 
-// DOS/Rate#1369: Czech pages get Czech number and date forms, while the
-// Vietnamese output stays byte-identical to the expressions the call sites used
-// before. DOS/Rate#2441: English uses standard English number and date formats.
+// DOS/Rate#1369/#2441/#4298: Vietnamese output stays byte-identical to vi-VN,
+// English uses standard English number and date formats, and unknown locales
+// (including legacy cs / cs-CZ) fall back safely to vi.
 
-// Locale normalization: anything unknown falls back to vi.
-assert.equal(toFormatLocale('cs'), 'cs');
-assert.equal(toFormatLocale('cs-CZ'), 'cs');
+// Locale normalization: anything unknown (including legacy cs) falls back to vi.
+assert.equal(toFormatLocale('cs'), 'vi');
+assert.equal(toFormatLocale('cs-CZ'), 'vi');
 assert.equal(toFormatLocale('EN'), 'en');
 assert.equal(toFormatLocale('de'), 'vi');
 assert.equal(toFormatLocale(''), 'vi');
@@ -59,19 +59,9 @@ assert.equal(formatNumber(-1_550_000, 'en'), '-1,550,000');
 assert.equal(formatNumber(999, 'en'), '999');
 assert.equal(formatPriceVnd(0, 'en'), '0 ₫');
 assert.equal(formatNumber(Number.NaN, 'en'), 'NaN');
-assert.equal(
-  formatPriceVnd(1_550_000, 'cs'),
-  `1${NBSP}550${NBSP}000${NBSP}₫`,
-  'Czech groups with non-breaking spaces and keeps the dong sign after it'
-);
-assert.equal(formatNumber(21_990_000, 'cs'), `21${NBSP}990${NBSP}000`);
-assert.equal(formatNumber(999, 'cs'), '999');
-assert.equal(formatNumber(0, 'cs'), '0');
-assert.equal(formatNumber(-1_550_000, 'cs'), `-1${NBSP}550${NBSP}000`);
-assert.equal(formatPriceVnd(0, 'cs'), `0${NBSP}₫`);
+assert.equal(formatPriceVnd(1_550_000, 'cs'), '1.550.000 ₫');
 
-// Fixed-digit decimals (ratings): vi/en equal toFixed, cs has a comma and
-// the same digits as vi.
+// Fixed-digit decimals (ratings): en uses dot, vi (and fallback) uses comma.
 const decimals: Array<[number, number]> = [
   [4.92, 2],
   [5, 1],
@@ -85,26 +75,11 @@ for (const [v, d] of decimals) {
   assert.equal(formatDecimal(v, 'en', d), v.toFixed(d));
   // vi has the decimal comma too (DOS/Rate#2413).
   assert.equal(formatDecimal(v, 'vi', d), v.toFixed(d).replace('.', ','));
-  // The machine form keeps the dot on vi/en, the comma on cs.
+  // The machine form keeps the dot on vi/en.
   assert.equal(formatDecimalMachine(v, 'vi', d), v.toFixed(d));
   assert.equal(formatDecimalMachine(v, 'en', d), v.toFixed(d));
-  assert.equal(
-    formatDecimalMachine(v, 'cs', d),
-    v.toFixed(d).replace('.', ',')
-  );
 }
-for (const [v, d] of decimals) {
-  assert.equal(formatDecimal(v, 'cs', d), v.toFixed(d).replace('.', ','));
-}
-assert.equal(formatDecimal(4.92, 'cs', 2), '4,92');
-assert.equal(formatDecimal(5, 'cs', 1), '5,0');
-assert.equal(formatDecimal(-13.1, 'cs', 1), '-13,1');
-assert.equal(
-  formatDecimal(1234.5, 'cs', 1, { grouping: true }),
-  `1${NBSP}234,5`
-);
 assert.equal(formatDecimal(Number.NaN, 'vi', 1), 'NaN');
-assert.equal(formatDecimal(Number.NaN, 'cs', 1), 'NaN');
 
 // Plain numbers, as a message argument prints them.
 for (const loc of ['vi', 'en'] as const) {
@@ -115,18 +90,8 @@ for (const loc of ['vi', 'en'] as const) {
   assert.equal(formatPlainNumber(null, loc), '');
   assert.equal(formatPlainNumber(undefined, loc), '');
 }
-assert.equal(formatPlainNumber(13.1, 'cs'), '13,1');
-assert.equal(formatPlainNumber(-3.2, 'cs'), '-3,2');
-assert.equal(formatPlainNumber(40, 'cs'), '40');
-assert.equal(formatPlainNumber(0, 'cs'), '0');
-assert.equal(formatPlainNumber(6.1, 'cs'), '6,1');
-assert.equal(formatPlainNumber('5.0', 'cs'), '5,0');
-assert.equal(formatPlainNumber('6.1', 'cs'), '6,1');
-assert.equal(formatPlainNumber('n/a', 'cs'), 'n/a');
-assert.equal(formatPlainNumber(null, 'cs'), '');
 
-// Percent: en keeps each call site's form, vi writes the decimal comma
-// (DOS/Rate#2345), cs always has a non-breaking space before % and a comma.
+// Percent: en keeps dot, vi writes the decimal comma (DOS/Rate#2345).
 for (const loc of ['vi', 'en'] as const) {
   const dec = (text: string) => (loc === 'vi' ? text.replace('.', ',') : text);
   assert.equal(formatPercent(13.1, loc), dec('13.1%'));
@@ -140,14 +105,8 @@ for (const loc of ['vi', 'en'] as const) {
   );
   assert.equal(formatPercent(5, loc, { digits: 1 }), dec('5.0%'));
 }
-assert.equal(formatPercent(-13.1, 'cs'), `-13,1${NBSP}%`);
-assert.equal(formatPercent(-3.2, 'cs', { spaced: true }), `-3,2${NBSP}%`);
-assert.equal(formatPercent(60, 'cs'), `60${NBSP}%`);
-assert.equal(formatPercent(0, 'cs'), `0${NBSP}%`);
-assert.equal(formatPercent(5, 'cs', { digits: 1 }), `5,0${NBSP}%`);
 
-// Dates: vi equals toLocaleDateString('vi-VN'), cs has the Czech form, en has
-// an unambiguous month name (DOS/Rate#2441).
+// Dates: vi equals toLocaleDateString('vi-VN'), en has an unambiguous month name (DOS/Rate#2441).
 const date = new Date(2026, 9, 29);
 for (const loc of ['vi', undefined] as const) {
   assert.equal(formatDate(date, loc), date.toLocaleDateString('vi-VN'));
@@ -158,14 +117,6 @@ assert.equal(formatDate(date, 'en'), 'Oct 29, 2026');
 assert.equal(formatDate(date.getTime(), 'en'), 'Oct 29, 2026');
 assert.equal(formatDate(new Date(2026, 11, 3), 'en'), 'Dec 3, 2026');
 assert.equal(formatDate(new Date(2026, 10, 2), 'en'), 'Nov 2, 2026');
-// ICU decides the spaces in the Czech date (plain or non-breaking), so the
-// check compares with Intl itself and then with the digits and dots.
-const noSpace = (text: string) => text.replace(/\s/g, '');
-assert.equal(
-  formatDate(date, 'cs'),
-  new Intl.DateTimeFormat('cs-CZ').format(date)
-);
-assert.equal(noSpace(formatDate(date, 'cs')), '29.10.2026');
 const iso = '2026-10-17T03:00:00Z';
 const opts: Intl.DateTimeFormatOptions = {
   day: '2-digit',
@@ -178,11 +129,6 @@ assert.equal(
   new Date(iso).toLocaleDateString('vi-VN', opts)
 );
 assert.equal(formatDate(iso, 'vi', opts), '17/10/2026');
-assert.equal(
-  formatDate(iso, 'cs', opts),
-  new Date(iso).toLocaleDateString('cs-CZ', opts)
-);
-assert.equal(noSpace(formatDate(iso, 'cs', opts)), '17.10.2026');
 // en: a numeric or 2-digit month becomes the month name, so `12/03/2026` (read
 // as March 12 by one half of the readers) never appears.
 assert.equal(formatDate(iso, 'en', opts), 'Oct 17, 2026');
@@ -224,27 +170,16 @@ for (const loc of ['vi', 'en'] as const) {
   assert.equal(localizeDecimalPoints('6.1" OLED', loc), '6.1" OLED');
   assert.equal(localizeDecimalPoints('6.1 inch', loc), '6.1 inch');
 }
-assert.equal(localizeDecimalPoints('6.1" OLED', 'cs'), '6,1" OLED');
-assert.equal(localizeDecimalPoints('14.2 inch', 'cs'), '14,2 inch');
-assert.equal(localizeDecimalPoints('Wi-Fi 6. Gen', 'cs'), 'Wi-Fi 6. Gen');
-assert.equal(localizeDecimalPoints(undefined, 'cs'), '');
+assert.equal(localizeDecimalPoints(undefined, 'vi'), '');
 
-// Whitespace collapsing keeps U+00A0 on cs only.
+// Whitespace collapsing collapses U+00A0 to ASCII space on vi and en.
 const spaced = `1${NBSP}550${NBSP}000${NBSP}₫  x\t y`;
 assert.equal(collapseWhitespace(spaced, 'vi'), spaced.replace(/\s+/g, ' '));
 assert.equal(collapseWhitespace(spaced, 'en'), spaced.replace(/\s+/g, ' '));
-assert.equal(
-  collapseWhitespace(spaced, 'cs'),
-  `1${NBSP}550${NBSP}000${NBSP}₫ x y`
-);
 assert.equal(fitTitle([spaced]), spaced.replace(/\s+/g, ' ').trim());
-assert.equal(
-  fitTitle([spaced], undefined, 'cs'),
-  `1${NBSP}550${NBSP}000${NBSP}₫ x y`
-);
-assert.equal(localizeSpecValue(`6,1${NBSP}inch`, 'cs'), `6,1${NBSP}inch`);
+assert.equal(localizeSpecValue('6.1 inch', 'en'), '6.1 inch');
 
-// Copy helpers: vi gives what it gave before, cs gets Czech numbers.
+// Copy helpers: vi and en formatting.
 const echo = (key: string, values?: Record<string, string | number>) =>
   `${key}:${JSON.stringify(values ?? {})}`;
 const fakeDiscount = {
@@ -268,16 +203,6 @@ assert.equal(
       claimed: '18,2',
       max: '22.000.000 ₫',
       median: '20.000.000 ₫',
-    })
-);
-assert.equal(
-  discountVerdictCopy(echo, fakeDiscount, 'cs').explanation,
-  'explainFake:' +
-    JSON.stringify({
-      original: `23${NBSP}990${NBSP}000${NBSP}₫`,
-      claimed: '18,2',
-      max: `22${NBSP}000${NBSP}000${NBSP}₫`,
-      median: `20${NBSP}000${NBSP}000${NBSP}₫`,
     })
 );
 
@@ -313,13 +238,6 @@ assert.equal(enDeal?.key, 'radarExplanationGenuineDeal');
 if (enDeal?.key === 'radarExplanationGenuineDeal') {
   assert.equal(enDeal.values.pct, '13.1');
 }
-assert.deepEqual(radarExplanation(genuineSignal, 'cs')?.values, {
-  savings: `1${NBSP}550${NBSP}000`,
-  pct: '13,1',
-  merchant: 'Shop',
-  platform: 'SHOPEE',
-  count: '3',
-});
 
 assert.equal(radarLabel(genuineSignal, 0, 'vi'), '🔥 Đáy giá đa sàn (-13,1%)');
 assert.equal(radarLabel(genuineSignal, 0), '🔥 Đáy giá đa sàn (-13,1%)');
@@ -327,12 +245,6 @@ assert.equal(
   radarLabel(genuineSignal, 0, 'en'),
   '🔥 Cross-platform low (-13.1%)'
 );
-assert.equal(
-  radarLabel(genuineSignal, 0, 'cs'),
-  `🔥 Minimum napříč obchody (-13,1${NBSP}%)`
-);
-// A below-median deal that is no multi-platform floor (#1145) keeps the
-// Czech percent format too.
 assert.equal(
   radarLabel(
     {
@@ -343,9 +255,9 @@ assert.equal(
       },
     } as never,
     0,
-    'cs'
+    'en'
   ),
-  `✅ Pod mediánem (-13,1${NBSP}%)`
+  '✅ Below median (-13.1%)'
 );
 
 const breakdown = {
@@ -361,9 +273,9 @@ assert.deepEqual(weightExplanationCopy(breakdown, 'vi'), {
   key: 'weightExplanationFiller',
   values: { weight: '1,25' },
 });
-assert.deepEqual(weightExplanationCopy(breakdown, 'cs'), {
+assert.deepEqual(weightExplanationCopy(breakdown, 'en'), {
   key: 'weightExplanationFiller',
-  values: { weight: '1,25' },
+  values: { weight: '1.25' },
 });
 
 const versusInput = {
@@ -388,13 +300,8 @@ assert.deepEqual(versusVerdictCopy(versusInput, 'en').values, {
   score: '★ 4.9',
   expertSuffix: ' (Expert ★ 4.6)',
 });
-assert.deepEqual(versusVerdictCopy(versusInput, 'cs').values, {
-  winner: 'A',
-  score: '★ 4,9',
-  expertSuffix: ' (Experti ★ 4,6)',
-});
 assert.deepEqual(
-  versusVerdictCopy({ ...versusInput, tie: true }, 'cs').values,
+  versusVerdictCopy({ ...versusInput, tie: true }, 'vi').values,
   { score: '★ 4,9' }
 );
 // Neither model has a score: no "0.0" tie (DOS/Rate#1545).
@@ -414,7 +321,7 @@ const leadResult = {
   winner: { slug: 'b', name: 'Model B' },
 };
 assert.deepEqual(
-  versusPersonaLeadCopy(leadResult, 'a', 'photography', leadLabels, 'cs'),
+  versusPersonaLeadCopy(leadResult, 'a', 'photography', leadLabels, 'vi'),
   {
     key: 'versusPersonaLead',
     values: { weights: 'Camera / Audio', winner: 'Model B', score: '★ 4,4' },
@@ -446,22 +353,5 @@ assert.equal(
   ),
   null
 );
-
-// cs.json: a placeholder before % or ₫ is joined by one U+00A0, and no
-// rating scale is written `/ 5.0`.
-const csCatalog = readFileSync(
-  new URL('../../../locales/cs.json', import.meta.url),
-  'utf8'
-);
-const loosePlaceholders = csCatalog.match(
-  /\{[A-Za-z]+\}(?:[^\S\xa0]*|\xa0{2,})[%₫]/g
-);
-assert.equal(
-  loosePlaceholders,
-  null,
-  `cs.json placeholders without U+00A0: ${loosePlaceholders?.join(', ')}`
-);
-const dotScale = csCatalog.match(/\/\s?5\.0/g);
-assert.equal(dotScale, null, 'cs.json writes the 5-point scale as 5,0');
 
 console.log('locale-format tests passed');

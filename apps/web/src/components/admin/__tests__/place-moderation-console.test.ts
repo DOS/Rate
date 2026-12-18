@@ -53,7 +53,7 @@ async function main() {
 
   // 1. SSR render tests across vi, en, cs: unlock card renders cleanly with full diacritics and zero mojibake.
   const localeExpectations: ReadonlyArray<{
-    readonly locale: 'vi' | 'en' | 'cs';
+    readonly locale: 'vi' | 'en';
     readonly expectedSnippets: readonly string[];
   }> = [
     {
@@ -74,16 +74,6 @@ async function main() {
         'Moderation secret',
         'never written to browser storage',
         'Unlock Console',
-      ],
-    },
-    {
-      locale: 'cs',
-      expectedSnippets: [
-        'Interní moderace Rate',
-        'Odemknout moderační relaci',
-        'Moderační klíč',
-        'neukládá se do úložiště prohlížeče',
-        'Odemknout konzoli',
       ],
     },
   ];

@@ -10,7 +10,6 @@ import {
   AppRouterContext,
   type AppRouterInstance,
 } from 'next/dist/shared/lib/app-router-context.shared-runtime';
-import csMessages from '../../../locales/cs.json';
 import enMessages from '../../../locales/en.json';
 import viMessages from '../../../locales/vi.json';
 import { pickClientMessages } from '../client-messages';
@@ -301,7 +300,6 @@ for (const slug of [
     for (const [localeName, bundle] of [
       ['vi', viMessages],
       ['en', enMessages],
-      ['cs', csMessages],
     ] as const) {
       assert.ok(
         (bundle.reviews as Record<string, unknown>)[pointKey!],
@@ -331,7 +329,6 @@ for (const slug of [
   for (const [localeName, bundle] of [
     ['vi', viMessages],
     ['en', enMessages],
-    ['cs', csMessages],
   ] as const) {
     const tCatalog = createTranslator({
       locale: localeName,
@@ -611,7 +608,7 @@ async function runAsyncReadinessChecks() {
   );
 
   // 15b. Real Satori OG PNG rendering for Wave E2 PCT & monthly telecom cards
-  for (const locale of ['vi', 'en', 'cs'] as const) {
+  for (const locale of ['vi', 'en'] as const) {
     const pctProductPng = Buffer.from(
       await renderOgTruthCardPng(
         {
@@ -930,7 +927,6 @@ for (const [ns, key] of [
   for (const [localeName, bundle] of [
     ['vi', viMessages],
     ['en', enMessages],
-    ['cs', csMessages],
   ] as const) {
     const root = (bundle as Record<string, unknown>)[ns] as Record<
       string,
@@ -1052,13 +1048,6 @@ assert.equal(
   '5.45%/yr'
 );
 assert.equal(
-  formatOgListingPrice(5.45, 'cs', {
-    currency: 'PCT',
-    categorySlug: 'bank-savings',
-  }),
-  '5,45 %/rok'
-);
-assert.equal(
   formatOgListingPrice(195_000, 'vi', {
     currency: 'VND',
     categorySlug: 'internet-telecom',
@@ -1071,13 +1060,6 @@ assert.equal(
     categorySlug: 'internet-telecom',
   }),
   '195,000 VND/mo'
-);
-assert.equal(
-  formatOgListingPrice(195_000, 'cs', {
-    currency: 'VND',
-    categorySlug: 'internet-telecom',
-  }),
-  '195 000 VND/měs.'
 );
 const ogRouteSrc = readFileSync(
   join(webRoot, 'src/app/api/v1/rate/og/route.ts'),
@@ -1373,9 +1355,8 @@ const IntlProvider = NextIntlClientProvider as React.ComponentType<{
 const localeMap = {
   vi: viMessages,
   en: enMessages,
-  cs: csMessages,
 } as const;
-for (const locale of ['vi', 'en', 'cs'] as const) {
+for (const locale of ['vi', 'en'] as const) {
   const fullMsgs = localeMap[locale] as unknown as Record<string, unknown>;
   const wlMsgs = pickClientMessages(fullMsgs, 'watchlist');
   const pctOnlyHtml = renderToStaticMarkup(

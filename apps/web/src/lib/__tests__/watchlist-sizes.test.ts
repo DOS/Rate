@@ -11,7 +11,6 @@ import {
 } from 'next/dist/shared/lib/app-router-context.shared-runtime';
 import type { MasterProduct } from '@repo/shared-data';
 
-import csMessages from '../../../locales/cs.json';
 import enMessages from '../../../locales/en.json';
 import viMessages from '../../../locales/vi.json';
 import { pickClientMessages } from '../client-messages';
@@ -115,10 +114,9 @@ const IntlProvider = NextIntlClientProvider as React.ComponentType<{
 const localeCatalogs = {
   vi: viMessages,
   en: enMessages,
-  cs: csMessages,
 } as const;
 
-const locales = ['vi', 'en', 'cs'] as const;
+const locales = ['vi', 'en'] as const;
 
 function makeMockWindow() {
   const store = new Map<string, string>();
@@ -1346,11 +1344,6 @@ function main() {
       messages: enMessages,
       namespace: 'watchlist',
     });
-    const tCs = createTranslator({
-      locale: 'cs',
-      messages: csMessages,
-      namespace: 'watchlist',
-    });
 
     const viMd = buildWatchlistPortfolioMarkdown({
       items: mdItems,
@@ -1384,60 +1377,6 @@ function main() {
     assert.ok(enMd.includes('🚨 Fake sale warning (+35.0%)'));
     assert.equal(enMd.includes('Đáy giá đa sàn'), false);
     assert.equal(enMd.includes('Cảnh báo giảm giá ảo'), false);
-
-    const csMd = buildWatchlistPortfolioMarkdown({
-      items: mdItems,
-      productBySlug: new Map(),
-      liveDeals: mdDeals,
-      portfolioStats: mdStats,
-      avgPortfolioRating2d: '4.85',
-      t: (key, values) => tCs(key, values as never),
-      locale: 'cs-CZ',
-    });
-    assert.ok(
-      csMd.includes(`1${NBSP}032${NBSP}490${NBSP}000${NBSP}₫`),
-      'cs Markdown formats portfolio total above 1B VND with Czech NBSP'
-    );
-    assert.ok(
-      csMd.includes(`32${NBSP}700${NBSP}000${NBSP}₫`),
-      'cs Markdown formats target total with Czech NBSP'
-    );
-    assert.ok(
-      csMd.includes('★ 4,85/5,0'),
-      'cs Markdown formats avgPortfolioRating2d and /5.0 with Czech decimal commas'
-    );
-    assert.ok(
-      csMd.includes(`27${NBSP}990${NBSP}000${NBSP}₫`),
-      'cs Markdown formats row current_min_price with Czech NBSP'
-    );
-    assert.ok(
-      csMd.includes(`28${NBSP}500${NBSP}000${NBSP}₫`),
-      'cs Markdown formats row targetPrice with Czech NBSP'
-    );
-    assert.ok(
-      csMd.includes(`+14,2${NBSP}% (3${NBSP}975${NBSP}000${NBSP}₫)`),
-      'cs Markdown formats spreadPct and spreadVnd with Czech comma and NBSP'
-    );
-    assert.ok(
-      csMd.includes(`| 0${NBSP}₫ |`),
-      'cs Markdown formats zero spread with Czech NBSP'
-    );
-    assert.ok(
-      csMd.includes(`🔥 Minimum napříč obchody (-12,5${NBSP}%)`),
-      'cs Markdown localizes genuine floor radar verdict'
-    );
-    assert.ok(
-      csMd.includes(`🚨 Upozornění na falešnou slevu (+35,0${NBSP}%)`),
-      'cs Markdown localizes fake-sale radar verdict'
-    );
-    assert.ok(
-      csMd.includes(`1${NBSP}250 zdrojů`),
-      'cs Markdown preserves Czech NBSP in pluralized source count'
-    );
-    assert.equal(csMd.includes('27.990.000'), false);
-    assert.equal(csMd.includes('4.85/5.0'), false);
-    assert.equal(csMd.includes('Đáy giá đa sàn'), false);
-    assert.equal(csMd.includes('Cảnh báo giảm giá ảo'), false);
   }
 
   console.warn('  ✅ watchlist sizes & editor a11y suite passed');

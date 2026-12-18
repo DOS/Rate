@@ -9,7 +9,6 @@ import {
   type AppRouterInstance,
 } from 'next/dist/shared/lib/app-router-context.shared-runtime';
 import type { MasterProduct } from '@repo/shared-data';
-import csMessages from '../../../../locales/cs.json';
 import enMessages from '../../../../locales/en.json';
 import viMessages from '../../../../locales/vi.json';
 import { pickClientMessages } from '../../../lib/client-messages';
@@ -25,7 +24,7 @@ import {
   sliceProgressiveSpecGroups,
 } from '../compare-v5-helpers';
 
-type Locale = 'vi' | 'en' | 'cs';
+type Locale = 'vi' | 'en';
 
 const stubRouter: AppRouterInstance = {
   back: () => {},
@@ -45,8 +44,7 @@ const Provider = NextIntlClientProvider as React.ComponentType<{
 }>;
 
 function messagesFor(locale: Locale) {
-  const full =
-    locale === 'en' ? enMessages : locale === 'cs' ? csMessages : viMessages;
+  const full = locale === 'en' ? enMessages : viMessages;
   return pickClientMessages(
     full as unknown as Record<string, unknown>,
     'compare'
@@ -286,7 +284,7 @@ function main() {
     'hidden sticky header must render nothing (zero duplicate controls)'
   );
 
-  for (const locale of ['vi', 'en', 'cs'] as const) {
+  for (const locale of ['vi', 'en'] as const) {
     const messages = messagesFor(locale);
     const visibleStickyHtml = renderToStaticMarkup(
       React.createElement(
@@ -325,8 +323,8 @@ function main() {
       visibleStickyHtml.includes('aria-label="Remove Alpha Phone Pro"')
     );
     // 5-star conversion: 8.8/10 -> 4.4 stars, 8.2/10 -> 4.1 stars; zero /10 strings.
-    const expected44 = locale === 'cs' ? '4,4' : '4.4';
-    const expected41 = locale === 'cs' ? '4,1' : '4.1';
+    const expected44 = '4.4';
+    const expected41 = '4.1';
     assert.ok(
       visibleStickyHtml.includes(`data-rating="${expected44}"`),
       `${locale}: sticky header must render 8.8/10 as ${expected44} stars`
@@ -342,8 +340,7 @@ function main() {
     );
     // Expert rating uses borderless graduation-cap role icon + sr-only label +
     // hover tooltip with zero legacy pill box (DOS/Rate#3838).
-    const expectedExpertLabel =
-      locale === 'vi' ? 'Chuyên gia' : locale === 'cs' ? 'Experti' : 'Expert';
+    const expectedExpertLabel = locale === 'vi' ? 'Chuyên gia' : 'Expert';
     assert.equal(
       visibleStickyHtml.includes('rate-score-badge-expert'),
       false,
@@ -394,7 +391,7 @@ function main() {
     5600
   );
 
-  for (const locale of ['vi', 'en', 'cs'] as const) {
+  for (const locale of ['vi', 'en'] as const) {
     const messages = messagesFor(locale);
     const html = renderToStaticMarkup(
       React.createElement(

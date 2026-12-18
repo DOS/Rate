@@ -6,7 +6,6 @@ import { fileURLToPath } from 'node:url';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { NextIntlClientProvider } from 'next-intl';
-import csMessages from '../../../../locales/cs.json';
 import enMessages from '../../../../locales/en.json';
 import viMessages from '../../../../locales/vi.json';
 import { pickClientMessages } from '../../../lib/client-messages';
@@ -35,8 +34,8 @@ const pdvTestPath = join(
 );
 const thisTestPath = fileURLToPath(import.meta.url);
 
-type Locale = 'vi' | 'en' | 'cs';
-const LOCALES: readonly Locale[] = ['vi', 'en', 'cs'];
+type Locale = 'vi' | 'en';
+const LOCALES: readonly Locale[] = ['vi', 'en'];
 
 const IntlProvider = NextIntlClientProvider as unknown as React.ComponentType<{
   readonly locale: string;
@@ -46,8 +45,7 @@ const IntlProvider = NextIntlClientProvider as unknown as React.ComponentType<{
 }>;
 
 function messagesFor(locale: Locale): Record<string, unknown> {
-  const full =
-    locale === 'en' ? enMessages : locale === 'cs' ? csMessages : viMessages;
+  const full = locale === 'en' ? enMessages : viMessages;
   return pickClientMessages(
     full as unknown as Record<string, unknown>,
     'productDetail'

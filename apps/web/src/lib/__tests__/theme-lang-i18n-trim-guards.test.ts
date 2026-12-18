@@ -398,7 +398,7 @@ describe('theme, content-lang, rate-i18n, and string-trim guards (DOS/Rate#3182)
             assert.equal(contentLang('Sạc nhanh 35W', 'vi-VN'), undefined);
 
             assert.equal(normalizeRateLocale('en-US'), 'en');
-            assert.equal(normalizeRateLocale('cs_CZ'), 'cs');
+            assert.equal(normalizeRateLocale('cs_CZ'), 'vi');
             assert.equal(normalizeRateLocale('__proto__'), 'vi');
             assert.equal(normalizeRateLocale('constructor'), 'vi');
             assert.equal(normalizeRateLocale('prototype'), 'vi');
@@ -486,7 +486,7 @@ describe('theme, content-lang, rate-i18n, and string-trim guards (DOS/Rate#3182)
 
     // rate-i18n
     assert.equal(normalizeRateLocale('\uD800en-US'), 'en');
-    assert.equal(normalizeRateLocale('\uDC00cs_CZ'), 'cs');
+    assert.equal(normalizeRateLocale('\uDC00cs_CZ'), 'vi');
     assert.equal(normalizeRateLocale('\uD800'), 'vi');
     assert.equal(normalizeRateLocale(`${'en-'.repeat(500)}US`), 'en');
 
@@ -515,7 +515,7 @@ describe('theme, content-lang, rate-i18n, and string-trim guards (DOS/Rate#3182)
       assert.equal(contentLang('Sạc nhanh 35W', 'en'), 'vi');
       assert.equal(contentLang('Sạc nhanh 35W', 'vi'), undefined);
       assert.equal(normalizeRateLocale('en-GB'), 'en');
-      assert.equal(normalizeRateLocale('cs-CZ'), 'cs');
+      assert.equal(normalizeRateLocale('cs-CZ'), 'vi');
       assert.equal(normalizeRateLocale('fr-FR'), 'vi');
       assert.equal(trimOuterChars('///\uD800ok///', '/'), 'ok');
       assert.equal(trimTrailingChars('ok\uDC00///', '/'), 'ok');

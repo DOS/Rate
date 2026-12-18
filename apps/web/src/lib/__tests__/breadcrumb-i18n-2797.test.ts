@@ -34,10 +34,9 @@ test('no <nav> renders a literal aria-label', () => {
   assert.deepEqual(offenders, []);
 });
 
-test('every breadcrumb namespace has the label in en, cs and vi', () => {
+test('every breadcrumb namespace has the label in en and vi', () => {
   const expected = {
     en: 'Breadcrumb',
-    cs: 'Drobečková navigace',
     vi: 'Đường dẫn',
   };
   for (const [locale, label] of Object.entries(expected)) {
@@ -54,17 +53,17 @@ test('siteJsonLd knowsAbout follows the list it is given and defaults to English
       knowsAbout: string[];
     };
   const given = ['A', 'B'];
-  assert.deepEqual(graphOf(siteJsonLd('cs', 'x', given)).knowsAbout, given);
+  assert.deepEqual(graphOf(siteJsonLd('vi', 'x', given)).knowsAbout, given);
   assert.equal(
     graphOf(siteJsonLd('en', 'x')).knowsAbout[0],
     'Consumer electronics reviews'
   );
-  for (const locale of ['en', 'cs', 'vi']) {
+  for (const locale of ['en', 'vi']) {
     const seo = readLocale(locale).rate?.seo as Record<string, string>;
     for (const n of [1, 2, 3, 4]) {
       assert.ok(seo?.[`knowsAbout${n}`], `${locale}.rate.seo.knowsAbout${n}`);
     }
   }
-  const cs = readLocale('cs').rate?.seo as Record<string, string>;
-  assert.notEqual(cs?.knowsAbout1, 'Consumer electronics reviews');
+  const vi = readLocale('vi').rate?.seo as Record<string, string>;
+  assert.notEqual(vi?.knowsAbout1, 'Consumer electronics reviews');
 });

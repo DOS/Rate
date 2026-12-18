@@ -140,14 +140,20 @@ describe('rate-api guards', () => {
     assert.equal(normalizeOfferOriginalPrice(10_000_000, 9_000_000), null);
     assert.equal(normalizeOfferOriginalPrice(10_000_000, 2_000_000_000), null);
     assert.equal(normalizeOfferOriginalPrice(10_000_000, ''), null);
-    assert.equal(normalizeOfferOriginalPrice(10_000_000, '9'.repeat(100)), null);
+    assert.equal(
+      normalizeOfferOriginalPrice(10_000_000, '9'.repeat(100)),
+      null
+    );
     assert.equal(
       normalizeOfferOriginalPrice(-0, '12000000', 'VND\uD800'),
       12_000_000
     );
 
     assert.equal(resolveIncludeInRating(true, 'seeding_fake', 'fake'), true);
-    assert.equal(resolveIncludeInRating(false, 'authentic', 'authentic'), false);
+    assert.equal(
+      resolveIncludeInRating(false, 'authentic', 'authentic'),
+      false
+    );
     assert.equal(resolveIncludeInRating(1, 'seeding_fake', 'fake'), true);
     assert.equal(resolveIncludeInRating(0, 'authentic', 'authentic'), false);
     assert.equal(
@@ -162,10 +168,7 @@ describe('rate-api guards', () => {
       resolveIncludeInRating('FALSE\uDC00', 'authentic', 'authentic'),
       false
     );
-    assert.equal(
-      resolveIncludeInRating(null, 'authentic', 'authentic'),
-      true
-    );
+    assert.equal(resolveIncludeInRating(null, 'authentic', 'authentic'), true);
 
     assert.equal(slugifyUrlKeyword(null as unknown as string), '');
     assert.equal(slugifyUrlKeyword(123 as unknown as string), '');
@@ -184,7 +187,10 @@ describe('rate-api guards', () => {
       {}
     );
     revokedCause.revoke();
-    const err1 = new RateDataUnavailableError('products\uD800', revokedCause.proxy);
+    const err1 = new RateDataUnavailableError(
+      'products\uD800',
+      revokedCause.proxy
+    );
     assert.equal(err1.name, 'RateDataUnavailableError');
     assert.match(err1.message, /products: unknown error/);
 
@@ -376,46 +382,32 @@ describe('rate-api guards', () => {
 
   it('guards merchant risk, title resolvers, offer selection, and variant sorting', () => {
     assert.equal(
-      baselineReviewRisk(new CustomRecord() as unknown as Parameters<typeof baselineReviewRisk>[0]),
+      baselineReviewRisk(
+        new CustomRecord() as unknown as Parameters<
+          typeof baselineReviewRisk
+        >[0]
+      ),
       15
     );
-    assert.equal(
-      persistedReviewRiskOf(new CustomRecord()),
-      0
-    );
-    assert.equal(
-      hasStoredReviewRisk(new CustomRecord()),
-      false
-    );
+    assert.equal(persistedReviewRiskOf(new CustomRecord()), 0);
+    assert.equal(hasStoredReviewRisk(new CustomRecord()), false);
 
     const revokedMerchant = Proxy.revocable<Record<string, unknown>>({}, {});
     revokedMerchant.revoke();
-    assert.equal(
-      baselineReviewRisk(revokedMerchant.proxy),
-      15
-    );
-    assert.equal(
-      persistedReviewRiskOf(revokedMerchant.proxy),
-      0
-    );
-    assert.equal(
-      hasStoredReviewRisk(revokedMerchant.proxy),
-      false
-    );
+    assert.equal(baselineReviewRisk(revokedMerchant.proxy), 15);
+    assert.equal(persistedReviewRiskOf(revokedMerchant.proxy), 0);
+    assert.equal(hasStoredReviewRisk(revokedMerchant.proxy), false);
 
     assert.equal(
       resolveMerchantReviewProductTitle(new CustomRecord(), 'en'),
       ''
     );
-    assert.equal(
-      resolveRecentReviewProductTitle(new CustomRecord(), 'en'),
-      ''
-    );
+    assert.equal(resolveRecentReviewProductTitle(new CustomRecord(), 'en'), '');
     assert.equal(
       resolveMerchantReviewProductTitle(
         {
           product_title: 'Fallback\uD800 Title',
-          product_display_names: { en: 'English\uDC00 Name', vi: 'Ten VI', cs: 'Nazev CS' },
+          product_display_names: { en: 'English\uDC00 Name', vi: 'Ten VI' },
         },
         'en\uD800'
       ),
@@ -475,8 +467,16 @@ describe('rate-api guards', () => {
         throw new Error('sort_order boom');
       },
     });
-    const v1 = makeVariant('v1', { sort_order: 2, storage_gb: 256, variant_key: 'b' });
-    const v2 = makeVariant('v2', { sort_order: 1, storage_gb: 128, variant_key: 'a' });
+    const v1 = makeVariant('v1', {
+      sort_order: 2,
+      storage_gb: 256,
+      variant_key: 'b',
+    });
+    const v2 = makeVariant('v2', {
+      sort_order: 1,
+      storage_gb: 128,
+      variant_key: 'a',
+    });
     const sorted = sortItemVariants([
       v1,
       null as unknown as RateItemVariant,
@@ -523,7 +523,11 @@ describe('rate-api guards', () => {
     assert.equal(riskResult.breakdown.seeding_fake_count, 1);
 
     const sparseOffers = new Array<MerchantOffer>(10_000_000);
-    sparseOffers[9_999_999] = makeMerchantOffer('sparse-1', 15_000_000, 'shop-s');
+    sparseOffers[9_999_999] = makeMerchantOffer(
+      'sparse-1',
+      15_000_000,
+      'shop-s'
+    );
     const selectedOffer = selectOfferForUrlInspection(
       watch.track(sparseOffers),
       { id: 'shop-s', platform_shop_id: 'shop-s' }
@@ -611,7 +615,11 @@ describe('rate-api guards', () => {
                 throw new Error(`polluted ${key}`);
               }
             : key === '0'
-              ? { id: 'polluted-merchant', name: 'Polluted Shop', is_official: true }
+              ? {
+                  id: 'polluted-merchant',
+                  name: 'Polluted Shop',
+                  is_official: true,
+                }
               : 'polluted',
         configurable: true,
         writable: true,
@@ -621,7 +629,11 @@ describe('rate-api guards', () => {
 
     try {
       const normalized = normalizeMasterProductRow(
-        { id: 'p-1', slug: 'iphone-16-pro', metadata: { foo: 'bar' } } as unknown as MasterProduct,
+        {
+          id: 'p-1',
+          slug: 'iphone-16-pro',
+          metadata: { foo: 'bar' },
+        } as unknown as MasterProduct,
         'smartphones'
       );
       assert.equal(

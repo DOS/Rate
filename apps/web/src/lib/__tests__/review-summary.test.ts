@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { NextIntlClientProvider } from 'next-intl';
-import csMessages from '../../../locales/cs.json';
 import enMessages from '../../../locales/en.json';
 import viMessages from '../../../locales/vi.json';
 import JReviewsSection, {
@@ -16,8 +15,8 @@ import type { ReviewItem } from '../rate-domain';
 // Trustpilot boxes, one muted line when nothing is rated, and every rating as
 // stars (JOY, 2026-12-01), the expert one included.
 
-type Locale = 'vi' | 'en' | 'cs';
-const LOCALES: Locale[] = ['vi', 'en', 'cs'];
+type Locale = 'vi' | 'en';
+const LOCALES: Locale[] = ['vi', 'en'];
 
 function makeReview(id: string, overrides: Partial<ReviewItem> = {}) {
   const review: ReviewItem = {
@@ -46,8 +45,7 @@ function makeReview(id: string, overrides: Partial<ReviewItem> = {}) {
 }
 
 function render(locale: Locale, overrides: Partial<JReviewsSectionProps>) {
-  const full =
-    locale === 'en' ? enMessages : locale === 'cs' ? csMessages : viMessages;
+  const full = locale === 'en' ? enMessages : viMessages;
   const messages = pickClientMessages(
     full as unknown as Record<string, unknown>,
     'productDetail'
@@ -117,11 +115,11 @@ function main() {
 
   for (const loc of LOCALES) {
     const dict = (
-      (loc === 'en' ? enMessages : loc === 'cs' ? csMessages : viMessages) as {
+      (loc === 'en' ? enMessages : viMessages) as {
         reviews: Record<string, string>;
       }
     ).reviews;
-    const comma = loc === 'cs';
+    const comma = false;
 
     // With data: ONE summary card, no legacy scoreboard, no boxed cards.
     const data = render(loc, {

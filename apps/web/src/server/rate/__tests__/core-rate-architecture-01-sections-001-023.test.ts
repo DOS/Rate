@@ -16,7 +16,6 @@ import {
   categorySlugOnly as categorySlugOnly1366,
   foreignCategoryProductHref,
 } from '../../../lib/rate-domain-core';
-import csMessages from '../../../../locales/cs.json';
 import enMessages from '../../../../locales/en.json';
 import viMessages from '../../../../locales/vi.json';
 import { normalizeRateLocale } from '../../../lib/rate-i18n';
@@ -300,29 +299,28 @@ async function runPart01() {
 
   console.log('  ✅ [4/7] 10-Field-Groups Category Filter Registry passed');
 
-  // 5. Multi-locale dictionary (vi, en, cs)
+  // 5. Multi-locale dictionary (vi, en)
   assert.equal(normalizeRateLocale('vi'), 'vi');
 
   assert.equal(normalizeRateLocale('en'), 'en');
 
-  assert.equal(normalizeRateLocale('cs'), 'cs');
+  assert.equal(normalizeRateLocale('cs'), 'vi');
 
   assert.equal(normalizeRateLocale('unknown'), 'vi');
 
   const localeCatalogs = {
     vi: viMessages,
     en: enMessages,
-    cs: csMessages,
   } as const;
 
-  for (const loc of ['vi', 'en', 'cs'] as const) {
+  for (const loc of ['vi', 'en'] as const) {
     const copy = localeCatalogs[loc].rate;
     assert.ok(copy.seo.siteTitle.includes('Rate.vn'));
     assert.ok(copy.nav.developers.length > 0);
     assert.ok(copy.footer.links.smartwatches.length > 0);
   }
 
-  console.log('  ✅ [5/7] Multi-Locale Dictionary (vi/en/cs) passed');
+  console.log('  ✅ [5/7] Multi-Locale Dictionary (vi/en) passed');
 
   // 6. Extension gatekeeper, URL canonicalization, and 10-Field-Groups Zod schema
   const canon = canonicalizeProductUrl(
@@ -539,7 +537,7 @@ async function runPart01() {
     'https://rate.vn/compare'
   );
 
-  assert.equal(redirectCsCompare.cookies.get('NEXT_LOCALE')?.value, 'cs');
+  assert.equal(redirectCsCompare.cookies.get('NEXT_LOCALE')?.value, 'vi');
 
   // A doubled slash after the locale stays on the site (no "//host" target).
   const redirectEnDoubleSlash = middleware(
@@ -586,7 +584,7 @@ async function runPart01() {
 
   assert.equal(
     unprefixedCsRes.headers.get('x-middleware-rewrite'),
-    'https://rate.vn/cs/smartwatches'
+    'https://rate.vn/vi/smartwatches'
   );
 
   const defaultViWithEnAcceptHeader = middleware(
@@ -817,7 +815,7 @@ async function runPart01() {
     'LeaderboardExplorer must follow DESIGN.md v3.0 Dual-Rating tokens and lock 1-click Top 3 compare to activeCategory'
   );
 
-  for (const locale of ['vi', 'en', 'cs'] as const) {
+  for (const locale of ['vi', 'en'] as const) {
     const dict = localeCatalogs[locale].rate;
     assert.ok(
       dict.nav.leaderboard && dict.nav.leaderboard.length > 0,
@@ -830,7 +828,7 @@ async function runPart01() {
   );
 
   // 12. Multi-Locale 10-Group Specification Localizer (vi / en / cs) & 28/28 Studio Images
-  for (const loc of ['vi', 'en', 'cs'] as const) {
+  for (const loc of ['vi', 'en'] as const) {
     const specDict = getSpecUiDictionary(loc);
     assert.equal(Object.keys(specDict.groups).length, 10);
     assert.ok(specDict.fields.mainCamera.length > 0);
@@ -849,11 +847,12 @@ async function runPart01() {
     `Expected Vietnamese localized camera spec, got: ${camVi}`
   );
 
-  const camCs = localizeSpecValue(rawCamEn, 'cs');
+  const camCsFallback = localizeSpecValue(rawCamEn, 'cs');
 
-  assert.ok(
-    camCs.includes('(širokoúhlý)') && camCs.includes('optický zoom'),
-    `Expected Czech localized camera spec, got: ${camCs}`
+  assert.equal(
+    camCsFallback,
+    camVi,
+    `Expected unsupported 'cs' locale to fall back to Vietnamese spec, got: ${camCsFallback}`
   );
 
   const rawVi =

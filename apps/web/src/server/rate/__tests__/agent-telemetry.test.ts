@@ -1209,7 +1209,7 @@ describe('Non-PII MCP/API custom metrics, freshness header & /developers Early A
     }
 
     const catalogs = Object.fromEntries(
-      (['vi', 'en', 'cs'] as const).map((locale) => [
+      (['vi', 'en'] as const).map((locale) => [
         locale,
         JSON.parse(
           fs.readFileSync(path.join(webRoot, `locales/${locale}.json`), 'utf8')
@@ -1217,7 +1217,7 @@ describe('Non-PII MCP/API custom metrics, freshness header & /developers Early A
       ])
     );
 
-    for (const locale of ['vi', 'en', 'cs'] as const) {
+    for (const locale of ['vi', 'en'] as const) {
       const dev = catalogs[locale]!.developers!;
       for (const key of commercialKeys) {
         const val = dev[key];
@@ -1244,8 +1244,8 @@ describe('Non-PII MCP/API custom metrics, freshness header & /developers Early A
       );
     }
 
-    // Verify prose localization (not left in English on vi and cs).
-    for (const locale of ['vi', 'cs'] as const) {
+    // Verify prose localization (not left in English on vi).
+    for (const locale of ['vi'] as const) {
       for (const proseKey of [
         'commercialBadge',
         'commercialSubtitle',

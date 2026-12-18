@@ -6,7 +6,6 @@ import { fileURLToPath } from 'node:url';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { NextIntlClientProvider } from 'next-intl';
-import csMessages from '../../../../locales/cs.json';
 import enMessages from '../../../../locales/en.json';
 import viMessages from '../../../../locales/vi.json';
 import { pickClientMessages } from '../../../lib/client-messages';
@@ -18,8 +17,8 @@ import JReviewsSection, { type JReviewsSectionProps } from '../JReviewsSection';
 // together on any Rate.vn surface, User rating must always render first
 // (left/top) and Expert rating second (right/bottom).
 
-type Locale = 'vi' | 'en' | 'cs';
-const LOCALES: readonly Locale[] = ['vi', 'en', 'cs'];
+type Locale = 'vi' | 'en';
+const LOCALES: readonly Locale[] = ['vi', 'en'];
 
 const TEST_DIR = dirname(fileURLToPath(import.meta.url));
 const WEB_SRC_ROOT = join(TEST_DIR, '..', '..', '..');
@@ -180,11 +179,7 @@ const PAIRED_USER_EXPERT_SURFACES: readonly PairedRatingGuardSpec[] = [
 ];
 
 function getMessages(locale: Locale) {
-  return locale === 'en'
-    ? enMessages
-    : locale === 'cs'
-      ? csMessages
-      : viMessages;
+  return locale === 'en' ? enMessages : viMessages;
 }
 
 function makeReview(id: string): ReviewItem {

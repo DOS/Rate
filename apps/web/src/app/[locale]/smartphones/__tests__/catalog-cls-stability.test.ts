@@ -12,7 +12,6 @@ import {
   type AppRouterInstance,
 } from 'next/dist/shared/lib/app-router-context.shared-runtime';
 import * as sass from 'sass';
-import csMessages from '../../../../../locales/cs.json';
 import enMessages from '../../../../../locales/en.json';
 import viMessages from '../../../../../locales/vi.json';
 import ProductCard from '@/components/product/ProductCard';
@@ -26,7 +25,7 @@ const catalogEntryPath = join(webSrcDir, 'app/style/scss/catalog.scss');
 const styleEntryPath = join(webSrcDir, 'app/style/scss/style.scss');
 const selfPath = fileURLToPath(import.meta.url);
 
-const LOCALES = ['vi', 'en', 'cs'] as const;
+const LOCALES = ['vi', 'en'] as const;
 type Locale = (typeof LOCALES)[number];
 
 const IntlProvider = NextIntlClientProvider as unknown as React.ComponentType<{
@@ -47,11 +46,10 @@ const mockRouter: AppRouterInstance = {
 };
 
 function messagesForLocale(locale: Locale): Record<string, unknown> {
-  return (locale === 'vi'
-    ? viMessages
-    : locale === 'en'
-      ? enMessages
-      : csMessages) as unknown as Record<string, unknown>;
+  return (locale === 'vi' ? viMessages : enMessages) as unknown as Record<
+    string,
+    unknown
+  >;
 }
 
 function stripTagContent(html: string, tagName: string): string {

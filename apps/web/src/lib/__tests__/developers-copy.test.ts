@@ -38,7 +38,7 @@ const playgroundSrc = fs.readFileSync(
   'utf8'
 );
 const fullCatalogs = Object.fromEntries(
-  (['vi', 'en', 'cs'] as const).map((locale) => [
+  (['vi', 'en'] as const).map((locale) => [
     locale,
     JSON.parse(
       fs.readFileSync(path.join(root, `locales/${locale}.json`), 'utf8')
@@ -46,7 +46,7 @@ const fullCatalogs = Object.fromEntries(
   ])
 );
 const messages = Object.fromEntries(
-  (['vi', 'en', 'cs'] as const).map((locale) => [
+  (['vi', 'en'] as const).map((locale) => [
     locale,
     fullCatalogs[locale]!.developers as Record<string, unknown>,
   ])
@@ -86,7 +86,7 @@ const groups = [
   'battery',
   'misc',
 ];
-for (const locale of ['vi', 'en', 'cs']) {
+for (const locale of ['vi', 'en']) {
   const dev = messages[locale]!;
   const titles = dev.groupTitles as Record<string, string>;
   for (const key of keys) {
@@ -114,7 +114,7 @@ assert.ok(page.includes('t(`groupTitles.${group.key}`)'), 'group titles');
 assert.doesNotMatch(page, /\((?:Ultrawide|Telephoto)\)/, 'no English notes');
 // The Czech and Vietnamese text differs from the English wherever words,
 // not identifiers, carry the meaning.
-for (const locale of ['vi', 'cs']) {
+for (const locale of ['vi']) {
   const dev = messages[locale]!;
   for (const key of ['authPublic', 'authOptIn', 'cacheNoStoreQueue']) {
     assert.notEqual(dev[key], messages.en![key], `${locale}.${key}`);
@@ -224,7 +224,7 @@ assert.deepEqual(
 );
 
 const enDevTopKeys = Object.keys(messages.en!).sort();
-for (const locale of ['vi', 'en', 'cs'] as const) {
+for (const locale of ['vi', 'en'] as const) {
   const dev = messages[locale]!;
   assert.deepEqual(
     Object.keys(dev).sort(),
@@ -308,7 +308,7 @@ for (const locale of ['vi', 'en', 'cs'] as const) {
   }
 }
 
-for (const locale of ['vi', 'cs'] as const) {
+for (const locale of ['vi'] as const) {
   const dev = messages[locale]!;
   for (const proseKey of [
     'authPublicMcp',
@@ -354,7 +354,7 @@ for (const locale of ['vi', 'cs'] as const) {
 // DOS/Rate#2080: developers.ep22Summary and MCP tool copy stay category-agnostic.
 const staleDevelopersCopyRe =
   /5 categories|5 tech categories|5 ngành hàng|5 kategoriích|5 technologických kategoriích|mẫu máy/i;
-for (const locale of ['vi', 'en', 'cs'] as const) {
+for (const locale of ['vi', 'en'] as const) {
   const dev = messages[locale]!;
   const mcpTools = dev.mcpTools as Record<string, string>;
   for (const [label, value] of [
@@ -952,7 +952,7 @@ const IntlProvider = NextIntlClientProvider as React.ComponentType<{
   children?: React.ReactNode;
 }>;
 
-for (const locale of ['vi', 'en', 'cs'] as const) {
+for (const locale of ['vi', 'en'] as const) {
   const clientScoped = {
     ...pickClientMessages(fullCatalogs[locale]!),
     developers: messages[locale]!,
@@ -1283,7 +1283,7 @@ assert.ok(
   'ApiPlaygroundClient formats latencyMs with formatNumber(latencyMs, locale)'
 );
 assert.equal(formatNumber(12_345, 'vi'), '12.345');
-assert.equal(formatNumber(12_345, 'cs'), '12\u00a0345');
+assert.equal(formatNumber(12_345, 'en'), '12,345');
 
 // 5. Async unit tests for executePlaygroundRequest (400 validation, non-JSON 404/429/502/204,
 //    200 JSON, and network failure clearing latencyMs).
@@ -1433,7 +1433,7 @@ async function runAsyncPlaygroundTests() {
   // DOS/Rate#2095: Generalized non-5-category/criteria copy and 5-star CSV label across vi/en/cs.
   const staleCopyRe =
     /5 criteria|5-criteria|5 sub-criteria|5 tiêu chí|5 kritéri|phones, laptops, tablets|điện thoại, laptop, máy tính bảng|telefonů, notebooků, tabletů|10 scale\)|thang 10|škála 10/i;
-  for (const locale of ['vi', 'en', 'cs'] as const) {
+  for (const locale of ['vi', 'en'] as const) {
     const cat = fullCatalogs[locale] as Record<string, Record<string, unknown>>;
     const targets: Array<[string, string]> = [
       ['authPortal.feature2Desc', String(cat.authPortal?.feature2Desc ?? '')],
@@ -1497,7 +1497,7 @@ async function runAsyncPlaygroundTests() {
   }
 
   // DOS/Rate#4281: /developers /deals summary documents in-band priceSpreadLeaders platformCount semantics.
-  for (const locale of ['vi', 'en', 'cs'] as const) {
+  for (const locale of ['vi', 'en'] as const) {
     const ep18Summary = String(messages[locale]!.ep18Summary ?? '');
     assert.ok(
       ep18Summary.includes('priceSpreadLeaders') &&
@@ -1516,11 +1516,6 @@ async function runAsyncPlaygroundTests() {
     messages.vi!.ep18Summary,
     messages.en!.ep18Summary,
     'vi.developers.ep18Summary must be localized'
-  );
-  assert.notEqual(
-    messages.cs!.ep18Summary,
-    messages.en!.ep18Summary,
-    'cs.developers.ep18Summary must be localized'
   );
 
   // DOS/Rate#3729: Brand & agentic search accuracy on /developers

@@ -5,7 +5,6 @@ import { fileURLToPath } from 'node:url';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { NextIntlClientProvider } from 'next-intl';
-import csMessages from '../../../../locales/cs.json';
 import enMessages from '../../../../locales/en.json';
 import viMessages from '../../../../locales/vi.json';
 import { pickClientMessages } from '../../../lib/client-messages';
@@ -30,7 +29,6 @@ const IntlProvider = NextIntlClientProvider as React.ComponentType<{
 const localeCatalogs = {
   vi: viMessages as unknown as Record<string, unknown>,
   en: enMessages as unknown as Record<string, unknown>,
-  cs: csMessages as unknown as Record<string, unknown>,
 } as const;
 
 const FORBIDDEN_PATTERNS: ReadonlyArray<readonly [string, RegExp]> = [
@@ -124,7 +122,7 @@ function buildAuthenticatedSummary(): RewardsHubSummary {
 }
 
 function renderRewards(
-  locale: 'vi' | 'en' | 'cs',
+  locale: 'vi' | 'en',
   summary: RewardsHubSummary
 ): string {
   const messages = pickClientMessages(localeCatalogs[locale], 'rewards');
@@ -163,7 +161,7 @@ function main(): void {
   const anon = buildAnonymousSummary();
   const authed = buildAuthenticatedSummary();
 
-  for (const locale of ['vi', 'en', 'cs'] as const) {
+  for (const locale of ['vi', 'en'] as const) {
     const anonHtml = renderRewards(locale, anon);
     const authedHtml = renderRewards(locale, authed);
 

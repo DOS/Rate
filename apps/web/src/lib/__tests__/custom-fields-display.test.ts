@@ -105,7 +105,7 @@ async function main() {
   );
 
   for (const [key, meta] of Object.entries(CUSTOM_FIELD_METADATA)) {
-    for (const locale of ['vi', 'en', 'cs'] as const) {
+    for (const locale of ['vi', 'en'] as const) {
       const label = meta.labels[locale];
       assert.ok(label && label.trim().length > 0, `${key}.${locale} label`);
       assert.doesNotMatch(
@@ -117,7 +117,7 @@ async function main() {
   }
 
   // 2. Group headings & section eyebrow invariants (#1529, no leading digit, no `(` in VI).
-  for (const locale of ['vi', 'en', 'cs'] as const) {
+  for (const locale of ['vi', 'en'] as const) {
     const eyebrow = customFieldsSectionEyebrow(locale);
     assert.ok(eyebrow.length > 0);
     assert.doesNotMatch(eyebrow, /[\u2013\u2014]|&\x6ddash;/);
@@ -459,7 +459,7 @@ async function main() {
     'cream',
     'wash',
   ] as const) {
-    for (const locale of ['vi', 'en', 'cs'] as const) {
+    for (const locale of ['vi', 'en'] as const) {
       const row = buildCustomFieldDisplayRows(
         { product_form: form },
         'cosmetics',
@@ -1210,7 +1210,7 @@ async function main() {
       Object.hasOwn(CUSTOM_FIELD_METADATA, resolvedKey),
       `Emitted key "${emittedKey}" (resolved: "${resolvedKey}") is missing from CUSTOM_FIELD_METADATA`
     );
-    for (const locale of ['vi', 'en', 'cs'] as const) {
+    for (const locale of ['vi', 'en'] as const) {
       const label = customFieldLabel(emittedKey, locale);
       assert.ok(
         label.trim().length > 0 && !label.includes('_'),
@@ -1298,7 +1298,7 @@ async function main() {
     'hotpot_bbq',
     'vietnamese',
   ] as const) {
-    for (const locale of ['vi', 'en', 'cs'] as const) {
+    for (const locale of ['vi', 'en'] as const) {
       const row = buildCustomFieldDisplayRows(
         { cuisine_type: cuisine },
         'restaurants',
@@ -1315,7 +1315,7 @@ async function main() {
     'a_la_carte',
     'street_food',
   ] as const) {
-    for (const locale of ['vi', 'en', 'cs'] as const) {
+    for (const locale of ['vi', 'en'] as const) {
       const row = buildCustomFieldDisplayRows(
         { service_style: style },
         'restaurants',
@@ -1365,7 +1365,7 @@ async function main() {
     'bakery_cafe',
     'pet_cafe',
   ] as const) {
-    for (const locale of ['vi', 'en', 'cs'] as const) {
+    for (const locale of ['vi', 'en'] as const) {
       const row = buildCustomFieldDisplayRows(
         { cafe_style: style },
         'cafes',
@@ -1406,7 +1406,7 @@ async function main() {
     'business_hotel',
     'hotel',
   ] as const) {
-    for (const locale of ['vi', 'en', 'cs'] as const) {
+    for (const locale of ['vi', 'en'] as const) {
       const row = buildCustomFieldDisplayRows(
         { property_type: ptype },
         'hotels',
@@ -1476,7 +1476,7 @@ async function main() {
     'serviced_apartment',
     'homestay',
   ] as const) {
-    for (const locale of ['vi', 'en', 'cs'] as const) {
+    for (const locale of ['vi', 'en'] as const) {
       const row = buildCustomFieldDisplayRows(
         { lodging_type: lodging },
         'homestays',
@@ -1668,7 +1668,7 @@ async function main() {
     'atm_kiosk',
     'priority_lounge',
   ] as const) {
-    for (const locale of ['vi', 'en', 'cs'] as const) {
+    for (const locale of ['vi', 'en'] as const) {
       const row = buildCustomFieldDisplayRows(
         { branch_type: branchType },
         'bank-branches',
@@ -1691,7 +1691,7 @@ async function main() {
     'business_banking',
     'mortgage',
   ] as const) {
-    for (const locale of ['vi', 'en', 'cs'] as const) {
+    for (const locale of ['vi', 'en'] as const) {
       const row = buildCustomFieldDisplayRows(
         { services: service },
         'bank-branches',

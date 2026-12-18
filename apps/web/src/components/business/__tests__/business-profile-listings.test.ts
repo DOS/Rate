@@ -58,10 +58,7 @@ const IntlProvider = NextIntlClientProvider as unknown as React.ComponentType<{
   readonly children?: React.ReactNode;
 }>;
 
-function renderWithIntl(
-  locale: 'vi' | 'en' | 'cs',
-  element: React.ReactElement
-) {
+function renderWithIntl(locale: 'vi' | 'en', element: React.ReactElement) {
   return renderToStaticMarkup(
     React.createElement(
       IntlProvider,
@@ -235,7 +232,7 @@ function testCategoryLocalization() {
     'BUSINESS_CANONICAL_CATEGORY_SLUGS must cover every CanonicalCategorySlug'
   );
 
-  for (const locale of ['vi', 'en', 'cs'] as const) {
+  for (const locale of ['vi', 'en'] as const) {
     const messages = JSON.parse(
       readFileSync(path.join(localesDir, `${locale}.json`), 'utf8')
     ) as { rate?: { nav?: Record<string, string> } };
@@ -262,7 +259,7 @@ function testCategoryLocalization() {
     }
   }
 
-  // 2. Spot-check high-profile categories across vi, en, cs.
+  // 2. Spot-check high-profile categories across vi and en (and cs fallback to vi).
   assert.equal(
     getLocalizedBusinessCategoryLabel('air-conditioners', 'vi'),
     'Điều hòa'
@@ -273,7 +270,7 @@ function testCategoryLocalization() {
   );
   assert.equal(
     getLocalizedBusinessCategoryLabel('air-conditioners', 'cs'),
-    'Klimatizace'
+    'Điều hòa'
   );
   assert.equal(
     getLocalizedBusinessCategoryLabel('dental-clinics', 'vi'),
@@ -284,16 +281,8 @@ function testCategoryLocalization() {
     'Dental clinics'
   );
   assert.equal(
-    getLocalizedBusinessCategoryLabel('dental-clinics', 'cs'),
-    'Zubní kliniky'
-  );
-  assert.equal(
     getLocalizedBusinessCategoryLabel('bank-savings', 'vi'),
     'Tiết kiệm'
-  );
-  assert.equal(
-    getLocalizedBusinessCategoryLabel('bank-savings', 'cs'),
-    'Spoření v bankách'
   );
 
   // 3. Normalization of paths, case, underscores, and aliases.
@@ -552,10 +541,10 @@ function testPriceAndRateFormatting() {
   const vpsUsd = SAMPLE_LISTINGS[3]!;
   const phone = SAMPLE_LISTINGS[4]!;
 
-  // 1. bank-savings formats as percentage rate per year across vi/en/cs (NEVER ₫).
+  // 1. bank-savings formats as percentage rate per year across vi/en (NEVER ₫).
   assert.equal(formatBusinessListingPrice(savings, 'vi'), '5,45%/năm');
   assert.equal(formatBusinessListingPrice(savings, 'en'), '5.45%/yr');
-  assert.equal(formatBusinessListingPrice(savings, 'cs'), `5,45${NBSP}%/rok`);
+  assert.equal(formatBusinessListingPrice(savings, 'cs'), '5,45%/năm');
   assert.equal(formatBusinessListingPrice(savings, 'vi').includes('₫'), false);
 
   // 2. bank-savings fallback when min_price is null and price_vnd holds a rate (<= 100) vs deposit (> 100).
@@ -590,29 +579,22 @@ function testPriceAndRateFormatting() {
   // 3. Standard VND listings across locales.
   assert.equal(formatBusinessListingPrice(ac, 'vi'), '9.490.000 ₫');
   assert.equal(formatBusinessListingPrice(ac, 'en'), '9,490,000 ₫');
-  assert.equal(
-    formatBusinessListingPrice(ac, 'cs'),
-    `9${NBSP}490${NBSP}000${NBSP}₫`
-  );
   assert.equal(formatBusinessListingPrice(phone, 'en'), '29,990,000 ₫');
 
   // 4. Non-VND explicit currency (USD, CZK, EUR) never forces VND symbol.
   const vpsEn = formatBusinessListingPrice(vpsUsd, 'en');
   const vpsVi = formatBusinessListingPrice(vpsUsd, 'vi');
-  const vpsCs = formatBusinessListingPrice(vpsUsd, 'cs');
   assert.equal(vpsEn.includes('₫'), false);
   assert.equal(vpsVi.includes('₫'), false);
-  assert.equal(vpsCs.includes('₫'), false);
   assert.ok(vpsEn.includes('$12.50') && vpsEn.endsWith('/mo'));
   assert.ok(vpsVi.endsWith('/tháng'));
-  assert.ok(vpsCs.endsWith('/měs.'));
 
   const czkListing: PublicBusinessListingWithMeta = {
     ...phone,
     min_price: 24_990,
     price_currency: 'CZK',
   };
-  const czkFormatted = formatBusinessListingPrice(czkListing, 'cs');
+  const czkFormatted = formatBusinessListingPrice(czkListing, 'en');
   assert.equal(czkFormatted.includes('₫'), false);
   assert.ok(czkFormatted.includes('Kč') || czkFormatted.includes('CZK'));
 
@@ -630,10 +612,6 @@ function testPriceAndRateFormatting() {
   assert.equal(
     formatBusinessListingPrice(internetListing, 'en'),
     '220,000 ₫/mo'
-  );
-  assert.equal(
-    formatBusinessListingPrice(internetListing, 'cs'),
-    `220${NBSP}000${NBSP}₫/měs.`
   );
 
   // 6. Unpriced / invalid prices return empty string.
@@ -673,13 +651,13 @@ function testFilteringSortingAndFacets() {
     ['listing-ac-1']
   );
 
-  const dentalSearchCs = filterAndSortBusinessListings(
+  const dentalSearchEn = filterAndSortBusinessListings(
     SAMPLE_LISTINGS,
-    { q: 'zubni', role: 'all', kind: 'all', sort: 'newest' },
-    'cs'
+    { q: 'dental', role: 'all', kind: 'all', sort: 'newest' },
+    'en'
   );
   assert.deepEqual(
-    dentalSearchCs.map((l) => l.id),
+    dentalSearchEn.map((l) => l.id),
     ['listing-dental-3']
   );
 
@@ -808,7 +786,7 @@ function testFilteringSortingAndFacets() {
 }
 
 function testSsrRenderingAndCompliance() {
-  const expectedByLocale: Record<'vi' | 'en' | 'cs', readonly string[]> = {
+  const expectedByLocale: Record<'vi' | 'en', readonly string[]> = {
     vi: ['Điều hòa', 'Tiết kiệm', 'Nha khoa', '5,45%/năm', '9.490.000 ₫'],
     en: [
       'Air conditioners',
@@ -817,15 +795,9 @@ function testSsrRenderingAndCompliance() {
       '5.45%/yr',
       '9,490,000 ₫',
     ],
-    cs: [
-      'Klimatizace',
-      'Spoření v bankách',
-      'Zubní kliniky',
-      `5,45${NBSP}%/rok`,
-    ],
   };
 
-  for (const locale of ['vi', 'en', 'cs'] as const) {
+  for (const locale of ['vi', 'en'] as const) {
     const html = renderWithIntl(
       locale,
       React.createElement(BusinessListingsExplorer, {

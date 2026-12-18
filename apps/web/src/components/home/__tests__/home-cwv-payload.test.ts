@@ -5,7 +5,6 @@ import { fileURLToPath } from 'node:url';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { NextIntlClientProvider, useTranslations } from 'next-intl';
-import csMessages from '../../../../locales/cs.json';
 import enMessages from '../../../../locales/en.json';
 import viMessages from '../../../../locales/vi.json';
 import { getCategorySpecTemplate } from '@repo/shared-data/rules';
@@ -50,7 +49,6 @@ const IntlProvider = NextIntlClientProvider as React.ComponentType<{
 const LOCALE_MESSAGES = [
   ['vi', viMessages as unknown as Record<string, unknown>],
   ['en', enMessages as unknown as Record<string, unknown>],
-  ['cs', csMessages as unknown as Record<string, unknown>],
 ] as const;
 
 const EXPECTED_HERO_VERDICT_KEYS = [
@@ -361,7 +359,7 @@ async function runTests() {
   // Verify TV display title parity when model === name (P1 regression guard).
   const tvOriginal = inputProducts[2]!;
   const tvCompacted = compacted[2]!;
-  for (const locale of ['vi', 'en', 'cs'] as const) {
+  for (const locale of ['vi', 'en'] as const) {
     assert.equal(
       formatProductDisplayTitle(tvCompacted, locale, { categorySlug: 'tvs' }),
       formatProductDisplayTitle(tvOriginal, locale, { categorySlug: 'tvs' }),

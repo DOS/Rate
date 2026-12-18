@@ -55,10 +55,6 @@ const RAW_MESSAGES = {
     string,
     unknown
   >,
-  cs: JSON.parse(readFileSync(join(localesDir, 'cs.json'), 'utf8')) as Record<
-    string,
-    unknown
-  >,
 } as const;
 
 function stripHtmlTags(html: string): string {
@@ -423,7 +419,7 @@ function makeNotFoundInspection(): UrlInspectionResult {
 }
 
 function renderFacade(
-  locale: 'vi' | 'en' | 'cs',
+  locale: 'vi' | 'en',
   props: {
     initialQuery?: string;
     initialInspection?: UrlInspectionResult | null;
@@ -718,7 +714,7 @@ describe('LazyDeepInspectWorkspace architecture & payload guards (DOS/Rate#3998)
 describe('DeepInspectSsrFacade SSR rendering parity across locales', () => {
   const richInspection = makeRichInspection();
 
-  for (const locale of ['vi', 'en', 'cs'] as const) {
+  for (const locale of ['vi', 'en'] as const) {
     it(`renders SSR-parity hero, sample pills, ExportMenu, Buyer-before-Expert stars, offers, and zero jargon (${locale})`, () => {
       const html = renderFacade(locale, {
         initialQuery: '',

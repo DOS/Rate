@@ -20,7 +20,6 @@ import type {
   SavedShoppingIntent,
   ShoppingIntentMatchPayload,
 } from '@/lib/shopping-intent-types';
-import csMessages from '../../../../locales/cs.json';
 import enMessages from '../../../../locales/en.json';
 import viMessages from '../../../../locales/vi.json';
 import { pickClientMessages } from '../../../lib/client-messages';
@@ -93,7 +92,6 @@ const IntlProvider = NextIntlClientProvider as unknown as React.ComponentType<{
 const localeCatalogs = {
   vi: viMessages as unknown as Record<string, unknown>,
   en: enMessages as unknown as Record<string, unknown>,
-  cs: csMessages as unknown as Record<string, unknown>,
 } as const;
 
 function makeMasterProduct(
@@ -232,25 +230,11 @@ describe('Shopping Intent natural-language parser (DOS/Rate#4166)', () => {
     assert.equal(rangeEn.criteria.trustedMerchantsOnly, true);
     assert.equal(rangeEn.criteria.minStars5, 4.5);
 
-    // Czech "pod 25000" literal bound and "pod 25 mil" million shorthand
-    const czPodLiteral = parseShoppingIntent(
-      'Hledám sluchátka pod 25000, ověřeno',
-      'cs'
+    // Unsupported 'cs' locale is rejected strictly
+    assert.throws(
+      () => parseShoppingIntent('Laptop under 25M', 'cs'),
+      PublicApiError
     );
-    assert.equal(czPodLiteral.criteria.categorySlug, 'earbuds');
-    assert.equal(czPodLiteral.criteria.maxPriceVnd, 25_000);
-    assert.equal(czPodLiteral.criteria.trustedMerchantsOnly, true);
-
-    const czPod = parseShoppingIntent(
-      'Hledám notebook pod 25 mil, alespoň 16GB RAM, ověřeno, skutečná sleva, alespoň 4,5 hvězdy',
-      'cs'
-    );
-    assert.equal(czPod.criteria.categorySlug, 'laptops');
-    assert.equal(czPod.criteria.maxPriceVnd, 25_000_000);
-    assert.equal(czPod.criteria.minRamGb, 16);
-    assert.equal(czPod.criteria.trustedMerchantsOnly, true);
-    assert.equal(czPod.criteria.genuineDealsOnly, true);
-    assert.equal(czPod.criteria.minStars5, 4.5);
   });
 
   it('disambiguates RAM vs storage, canonical brands, 2-digit model tokens, and 5-star ratings', () => {
@@ -331,18 +315,10 @@ describe('Shopping Intent natural-language parser (DOS/Rate#4166)', () => {
     assert.equal(viPurifier.criteria.maxPriceVnd, 5_000_000);
     assert.deepEqual(viPurifier.criteria.keywords, []);
 
-    const csPurifier = parseShoppingIntent(
-      'Hledám čističku vzduchu pod 5 mil',
-      'cs'
-    );
-    assert.equal(csPurifier.criteria.categorySlug, 'air-purifiers');
-    assert.equal(csPurifier.criteria.maxPriceVnd, 5_000_000);
-    assert.deepEqual(csPurifier.criteria.keywords, []);
-
-    const csWasher = parseShoppingIntent('Hledám pračku pod 12 mil', 'cs');
-    assert.equal(csWasher.criteria.categorySlug, 'washing-machines');
-    assert.equal(csWasher.criteria.maxPriceVnd, 12_000_000);
-    assert.deepEqual(csWasher.criteria.keywords, []);
+    const enWasher = parseShoppingIntent('Washing machine under 12M', 'en');
+    assert.equal(enWasher.criteria.categorySlug, 'washing-machines');
+    assert.equal(enWasher.criteria.maxPriceVnd, 12_000_000);
+    assert.deepEqual(enWasher.criteria.keywords, []);
 
     const gamingMonitor = parseShoppingIntent(
       'Tìm màn hình gaming dưới 8 triệu',
@@ -438,9 +414,9 @@ describe('Shopping Intent natural-language parser (DOS/Rate#4166)', () => {
     );
 
     for (const [foreignQuery, loc] of [
-      ['notebook pod 30 000 Kč', 'cs'],
-      ['notebook do 25 tis. Kč', 'cs'],
-      ['notebook za 25 tisíc korun', 'cs'],
+      ['notebook pod 30 000 Kč', 'en'],
+      ['notebook do 25 tis. Kč', 'en'],
+      ['notebook za 25 tisíc korun', 'en'],
       ['laptop under $1000', 'en'],
       ['900 EUR laptop', 'en'],
       ['smartphone under £700', 'en'],
@@ -457,11 +433,7 @@ describe('Shopping Intent natural-language parser (DOS/Rate#4166)', () => {
       );
     }
 
-    // Valid Czech VND query and model numbers containing "KC-" must succeed
-    const csVnd = parseShoppingIntent('Hledám notebook pod 25 mil. ₫', 'cs');
-    assert.equal(csVnd.criteria.categorySlug, 'laptops');
-    assert.equal(csVnd.criteria.maxPriceVnd, 25_000_000);
-
+    // Model numbers containing "KC-" must succeed
     const sharpKcModel = parseShoppingIntent(
       'Máy lọc không khí Sharp KC-G40 dưới 8 triệu',
       'vi'
@@ -496,16 +468,9 @@ describe('Shopping Intent natural-language parser (DOS/Rate#4166)', () => {
     );
     assert.deepEqual(canonEosR.criteria.keywords, ['eos', 'r']);
 
-    // Single-letter stopwords and prepositions ("I", "a", Czech "z", "s", Vietnamese "ở") must be filtered
+    // Single-letter stopwords and prepositions ("I", "a", Vietnamese "ở") must be filtered
     assert.deepEqual(
       parseShoppingIntent('I want a laptop under 25M', 'en').criteria.keywords,
-      []
-    );
-    assert.deepEqual(
-      parseShoppingIntent(
-        'Hledám telefon z oficiálního obchodu s 256GB pod 20 mil',
-        'cs'
-      ).criteria.keywords,
       []
     );
     assert.deepEqual(
@@ -656,11 +621,11 @@ describe('Shopping Intent natural-language parser (DOS/Rate#4166)', () => {
     assert.equal(decimalTbVi.criteria.maxPriceVnd, 35_000_000);
     assert.deepEqual(decimalTbVi.criteria.keywords, []);
 
-    const decimalTbCs = parseShoppingIntent('Notebook 1,5TB pod 35 mil', 'cs');
-    assert.equal(decimalTbCs.criteria.categorySlug, 'laptops');
-    assert.equal(decimalTbCs.criteria.minStorageGb, 1536);
-    assert.equal(decimalTbCs.criteria.maxPriceVnd, 35_000_000);
-    assert.deepEqual(decimalTbCs.criteria.keywords, []);
+    const decimalTbEn = parseShoppingIntent('Laptop 1.5TB under 35M', 'en');
+    assert.equal(decimalTbEn.criteria.categorySlug, 'laptops');
+    assert.equal(decimalTbEn.criteria.minStorageGb, 1536);
+    assert.equal(decimalTbEn.criteria.maxPriceVnd, 35_000_000);
+    assert.deepEqual(decimalTbEn.criteria.keywords, []);
 
     const mixedRangeEn = parseShoppingIntent(
       'Laptop between 10,000,000 and 20M',
@@ -1101,18 +1066,18 @@ describe('Zero-token live catalog matcher (DOS/Rate#4166)', () => {
   });
 
   it('retrieves keyword matches outside the top-500 popularity snapshot under a 2-read DB budget, enforces whole-token single-char keyword boundaries, reuses coarse cache keys, and binds deal verdicts strictly to the selected offer', async () => {
-    // 1. Czech "mil. ₫" currency range phrasing parses cleanly without leaking keywords
-    const csRange = parseShoppingIntent(
-      'Telefon od 10 mil. ₫ do 18 mil. ₫, úložiště 256GB, oficiální obchod, alespoň 4,5 hvězdy',
-      'cs'
+    // 1. Vietnamese currency range phrasing parses cleanly without leaking keywords
+    const viRange = parseShoppingIntent(
+      'Điện thoại từ 10 triệu đến 18 triệu, bộ nhớ 256GB, chính hãng, từ 4.5 sao',
+      'vi'
     );
-    assert.equal(csRange.criteria.categorySlug, 'smartphones');
-    assert.equal(csRange.criteria.minPriceVnd, 10_000_000);
-    assert.equal(csRange.criteria.maxPriceVnd, 18_000_000);
-    assert.equal(csRange.criteria.minStorageGb, 256);
-    assert.equal(csRange.criteria.trustedMerchantsOnly, true);
-    assert.equal(csRange.criteria.minStars5, 4.5);
-    assert.deepEqual(csRange.criteria.keywords, []);
+    assert.equal(viRange.criteria.categorySlug, 'smartphones');
+    assert.equal(viRange.criteria.minPriceVnd, 10_000_000);
+    assert.equal(viRange.criteria.maxPriceVnd, 18_000_000);
+    assert.equal(viRange.criteria.minStorageGb, 256);
+    assert.equal(viRange.criteria.trustedMerchantsOnly, true);
+    assert.equal(viRange.criteria.minStars5, 4.5);
+    assert.deepEqual(viRange.criteria.keywords, []);
 
     // 2. Niche model ranked #507 (outside top-500 coarse snapshot) + stale-only product + split-offer deal test
     const fillerCatalog: MasterProduct[] = Array.from(
@@ -2309,7 +2274,7 @@ describe('Shopping Intent localStorage store and SSR UI panel (DOS/Rate#4166)', 
       },
     ];
 
-    for (const locale of ['vi', 'en', 'cs'] as const) {
+    for (const locale of ['vi', 'en'] as const) {
       const chips = buildShoppingIntentSummary(sampleCriteria, locale);
       const matchPayload: ShoppingIntentMatchPayload = {
         locale,

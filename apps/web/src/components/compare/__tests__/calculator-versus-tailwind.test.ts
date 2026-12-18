@@ -9,7 +9,6 @@ import {
   AppRouterContext,
   type AppRouterInstance,
 } from 'next/dist/shared/lib/app-router-context.shared-runtime';
-import csMessages from '../../../../locales/cs.json';
 import enMessages from '../../../../locales/en.json';
 import viMessages from '../../../../locales/vi.json';
 import { pickClientMessages } from '../../../lib/client-messages';
@@ -19,7 +18,7 @@ import type { EffectivePriceOfferCandidate } from '../../../lib/effective-price'
 import ProductValueCalculator from '../../leaderboard/ProductValueCalculator';
 import VersusInteractiveScoreboard from '../VersusInteractiveScoreboard';
 
-type Locale = 'vi' | 'en' | 'cs';
+type Locale = 'vi' | 'en';
 
 const LEGACY_BOOTSTRAP_PATTERNS: ReadonlyArray<readonly [string, RegExp]> = [
   [
@@ -150,8 +149,7 @@ function stripElementByTestId(html: string, testId: string): string {
 }
 
 function messagesFor(locale: Locale, scope: 'productDetail' | 'compare') {
-  const full =
-    locale === 'en' ? enMessages : locale === 'cs' ? csMessages : viMessages;
+  const full = locale === 'en' ? enMessages : viMessages;
   return pickClientMessages(full as unknown as Record<string, unknown>, scope);
 }
 
@@ -368,7 +366,7 @@ function main() {
     0
   );
 
-  for (const locale of ['vi', 'en', 'cs'] as const) {
+  for (const locale of ['vi', 'en'] as const) {
     const pdMessages = messagesFor(locale, 'productDetail');
     const cmpMessages = messagesFor(locale, 'compare');
 

@@ -397,7 +397,7 @@ function runTests() {
     xiaomiPurifier,
   ];
   for (const fixture of allFixtures) {
-    for (const locale of ['vi', 'en', 'cs'] as const) {
+    for (const locale of ['vi', 'en'] as const) {
       const first = formatProductDisplayTitle(fixture, locale);
       const second = formatProductDisplayTitle(
         { ...fixture, name: first },
@@ -447,7 +447,7 @@ function runTests() {
     ['restaurants', 'Pho Thin Bo Ho'],
     ['hotels', 'JW Marriott Hanoi'],
   ] as const) {
-    for (const locale of ['vi', 'en', 'cs'] as const) {
+    for (const locale of ['vi', 'en'] as const) {
       assert.equal(
         formatProductDisplayTitle(
           { name: rawName, category_slug: catSlug },
@@ -474,7 +474,7 @@ function runTests() {
   ] as const) {
     assert.deepEqual(
       buildLocalizedDisplayNames({ name: rawName, category_slug: catSlug }),
-      { vi: rawName, en: rawName, cs: rawName }
+      { vi: rawName, en: rawName }
     );
   }
 
@@ -954,7 +954,7 @@ function runTests() {
     washerDryerFallback,
     purifierNameFallback,
   ]) {
-    for (const locale of ['vi', 'en', 'cs'] as const) {
+    for (const locale of ['vi', 'en'] as const) {
       const first = formatProductDisplayTitle(fixture, locale);
       assert.equal(
         formatProductDisplayTitle({ ...fixture, name: first }, locale),
@@ -982,7 +982,7 @@ function runTests() {
     };
     const categorySlug =
       typed.specifications?.category_slug ?? typed.metadata?.category_slug;
-    for (const locale of ['vi', 'en', 'cs'] as const) {
+    for (const locale of ['vi', 'en'] as const) {
       const first = formatProductDisplayTitle(fixture, locale);
       const strippedSecond = formatProductDisplayTitle(
         {
@@ -1023,7 +1023,6 @@ function runTests() {
   assert.deepEqual(buildLocalizedDisplayNames(macbookM4Bare), {
     vi: 'Laptop Apple MacBook Pro 14 M4',
     en: 'Apple MacBook Pro 14 M4',
-    cs: 'Notebook Apple MacBook Pro 14 M4',
   });
 
   const macbookM4ProSpecs = {
@@ -1505,7 +1504,7 @@ function runTests() {
     }
     const viTitle: string = expectedLocalized.vi;
 
-    for (const locale of ['vi', 'en', 'cs'] as const) {
+    for (const locale of ['vi', 'en'] as const) {
       const first = formatProductDisplayTitle(fixture, locale);
       assert.equal(
         formatProductDisplayTitle({ ...fixture, name: first }, locale),
@@ -1572,7 +1571,6 @@ function runTests() {
   assert.deepEqual(buildLocalizedDisplayNames(ipadAirNoisy), {
     vi: 'Máy tính bảng Apple iPad Air M2 11 inch Wi-Fi 128GB',
     en: 'Apple iPad Air M2 11" Wi-Fi 128GB',
-    cs: 'Tablet Apple iPad Air M2 11" Wi-Fi 128GB',
   });
 
   // Does not strip "iPad" or double "Máy tính bảng" when brand is absent
@@ -2137,7 +2135,7 @@ function runTests() {
       throw new Error(`Expected buildLocalizedDisplayNames for ${catSlug}`);
     }
 
-    for (const locale of ['vi', 'en', 'cs'] as const) {
+    for (const locale of ['vi', 'en'] as const) {
       const first = formatProductDisplayTitle(fixture, locale);
       assert.equal(
         formatProductDisplayTitle({ ...fixture, name: first }, locale),
@@ -2166,7 +2164,7 @@ function runTests() {
         `idempotent without specs (${locale}): ${first}`
       );
 
-      for (const sourceLocale of ['vi', 'en', 'cs'] as const) {
+      for (const sourceLocale of ['vi', 'en'] as const) {
         assert.equal(
           formatProductDisplayTitle(
             {
@@ -2196,7 +2194,6 @@ function runTests() {
       expected: {
         vi: 'Tivi LG 43 inch 43UA7350PSB',
         en: 'LG 43" TV 43UA7350PSB',
-        cs: 'Televize LG 43" 43UA7350PSB',
       },
     },
     {
@@ -2209,7 +2206,6 @@ function runTests() {
       expected: {
         vi: 'Tivi LG 4K 43 inch 43UA7350PSB',
         en: 'LG 4K 43" TV 43UA7350PSB',
-        cs: 'Televize LG 4K 43" 43UA7350PSB',
       },
     },
     {
@@ -2222,7 +2218,6 @@ function runTests() {
       expected: {
         vi: 'Điều hòa Panasonic IFC09M1',
         en: 'Panasonic Air Conditioner IFC09M1',
-        cs: 'Klimatizace Panasonic IFC09M1',
       },
     },
     {
@@ -2235,7 +2230,6 @@ function runTests() {
       expected: {
         vi: 'Điều hòa Panasonic Inverter 1 HP IFC09M1',
         en: 'Panasonic Inverter 1 HP Air Conditioner IFC09M1',
-        cs: 'Klimatizace Panasonic Inverter 1 HP IFC09M1',
       },
     },
     {
@@ -2248,7 +2242,6 @@ function runTests() {
       expected: {
         vi: 'Máy lọc không khí Sharp FP-S40V-T',
         en: 'Sharp Air Purifier FP-S40V-T',
-        cs: 'Čistička vzduchu Sharp FP-S40V-T',
       },
     },
     {
@@ -2261,7 +2254,6 @@ function runTests() {
       expected: {
         vi: 'Máy lọc không khí Sharp FP-S40V-T',
         en: 'Sharp Air Purifier FP-S40V-T',
-        cs: 'Čistička vzduchu Sharp FP-S40V-T',
       },
     },
     {
@@ -2274,7 +2266,6 @@ function runTests() {
       expected: {
         vi: 'Máy lọc không khí Sharp FP-S40V-T',
         en: 'Sharp Air Purifier FP-S40V-T',
-        cs: 'Čistička vzduchu Sharp FP-S40V-T',
       },
     },
     {
@@ -2287,13 +2278,12 @@ function runTests() {
       expected: {
         vi: 'Tivi Sharp 32 inch 2T-C32BD1X',
         en: 'Sharp 32" TV 2T-C32BD1X',
-        cs: 'Televize Sharp 32" 2T-C32BD1X',
       },
     },
   ] as const;
 
   for (const { product, expected } of trailingHyphenFixtures) {
-    for (const locale of ['vi', 'en', 'cs'] as const) {
+    for (const locale of ['vi', 'en'] as const) {
       assert.equal(
         formatProductDisplayTitle(product, locale),
         expected[locale],
@@ -2358,7 +2348,6 @@ function runTests() {
       expected: {
         vi: 'Tivi LG QNED 65 inch 65QNED80BSA',
         en: 'LG QNED 65" TV 65QNED80BSA',
-        cs: 'Televize LG QNED 65" 65QNED80BSA',
       },
     },
     {
@@ -2372,7 +2361,6 @@ function runTests() {
       expected: {
         vi: 'Tivi LG QNED 65 inch 65QNED70BSA',
         en: 'LG QNED 65" TV 65QNED70BSA',
-        cs: 'Televize LG QNED 65" 65QNED70BSA',
       },
     },
     {
@@ -2386,7 +2374,6 @@ function runTests() {
       expected: {
         vi: 'Tivi LG OLED 55 inch OLED55C4PSA',
         en: 'LG OLED 55" TV OLED55C4PSA',
-        cs: 'Televize LG OLED 55" OLED55C4PSA',
       },
     },
     {
@@ -2400,7 +2387,6 @@ function runTests() {
       expected: {
         vi: 'Tivi LG NanoCell 55 inch 55NANO76SQA',
         en: 'LG NanoCell 55" TV 55NANO76SQA',
-        cs: 'Televize LG NanoCell 55" 55NANO76SQA',
       },
     },
     {
@@ -2414,7 +2400,6 @@ function runTests() {
       expected: {
         vi: 'Tivi Samsung QLED 43 inch QA43Q5FAAKXXV',
         en: 'Samsung QLED 43" TV QA43Q5FAAKXXV',
-        cs: 'Televize Samsung QLED 43" QA43Q5FAAKXXV',
       },
     },
     {
@@ -2428,7 +2413,6 @@ function runTests() {
       expected: {
         vi: 'Tivi Samsung Neo QLED 65 inch QA65QN70H',
         en: 'Samsung Neo QLED 65" TV QA65QN70H',
-        cs: 'Televize Samsung Neo QLED 65" QA65QN70H',
       },
     },
     {
@@ -2442,13 +2426,12 @@ function runTests() {
       expected: {
         vi: 'Tivi Samsung OLED 65 inch QA65S90H',
         en: 'Samsung OLED 65" TV QA65S90H',
-        cs: 'Televize Samsung OLED 65" QA65S90H',
       },
     },
   ] as const;
 
   for (const { product, expected } of inferredTvFixtures) {
-    for (const locale of ['vi', 'en', 'cs'] as const) {
+    for (const locale of ['vi', 'en'] as const) {
       const formatted = formatProductDisplayTitle(product, locale);
       assert.equal(
         formatted,
@@ -2580,7 +2563,6 @@ function runTests() {
       expected: {
         vi: 'Màn hình LG 27GR95QE',
         en: 'LG 27GR95QE',
-        cs: 'Monitor LG 27GR95QE',
       },
     },
     {
@@ -2593,7 +2575,6 @@ function runTests() {
       expected: {
         vi: 'Tivi Samsung 43 inch UA43DU7000',
         en: 'Samsung 43" TV UA43DU7000',
-        cs: 'Televize Samsung 43" UA43DU7000',
       },
     },
     {
@@ -2606,13 +2587,12 @@ function runTests() {
       expected: {
         vi: 'Samsung QA65QN70H',
         en: 'Samsung QA65QN70H',
-        cs: 'Samsung QA65QN70H',
       },
     },
   ] as const;
 
   for (const { product, expected } of untouchedNonTv) {
-    for (const locale of ['vi', 'en', 'cs'] as const) {
+    for (const locale of ['vi', 'en'] as const) {
       assert.equal(
         formatProductDisplayTitle(product, locale),
         expected[locale],
@@ -2640,7 +2620,6 @@ function runTests() {
       expected: {
         vi: 'Sữa bột Nestlé NAN OPTIPRO PLUS 1 với 5HMO Sản Xuất 800g',
         en: 'Nestlé NAN OPTIPRO PLUS 1 5HMO Infant Formula 800g',
-        cs: 'Kojenecké mléko Nestlé NAN OPTIPRO PLUS 1 5HMO 800g',
       },
     },
     {
@@ -2660,7 +2639,6 @@ function runTests() {
       expected: {
         vi: 'Sữa bột Friso Frisolac Gold 3 800g',
         en: 'Friso Frisolac Gold 3 Infant Formula 800g',
-        cs: 'Kojenecké mléko Friso Frisolac Gold 3 800g',
       },
     },
     {
@@ -2680,7 +2658,6 @@ function runTests() {
       expected: {
         vi: 'Sữa bột Nestlé NAN Optipro Plus 6HMO Số 3 1500g',
         en: 'Nestlé NAN Optipro Plus 6HMO Infant Formula Stage 3 1500g',
-        cs: 'Kojenecké mléko Nestlé NAN Optipro Plus 6HMO Stupeň 3 1500g',
       },
     },
     {
@@ -2700,7 +2677,6 @@ function runTests() {
       expected: {
         vi: 'Sữa bột Nestlé NAN Optipro Plus 6HMO Số 3 1.5kg',
         en: 'Nestlé NAN Optipro Plus 6HMO Infant Formula Stage 3 1.5kg',
-        cs: 'Kojenecké mléko Nestlé NAN Optipro Plus 6HMO Stupeň 3 1,5kg',
       },
     },
     {
@@ -2720,7 +2696,6 @@ function runTests() {
       expected: {
         vi: 'Sữa bột Nestlé NAN Optipro Plus 6HMO Số 4 800g',
         en: 'Nestlé NAN Optipro Plus 6HMO Infant Formula Stage 4 800g',
-        cs: 'Kojenecké mléko Nestlé NAN Optipro Plus 6HMO Stupeň 4 800g',
       },
     },
     {
@@ -2740,13 +2715,12 @@ function runTests() {
       expected: {
         vi: 'Sữa bột Nestlé NAN SUPREMEPRO 1 nhập khẩu Đức với 5HMO 800g',
         en: 'Nestlé NAN SUPREMEPRO 1 5HMO Infant Formula 800g',
-        cs: 'Kojenecké mléko Nestlé NAN SUPREMEPRO 1 5HMO 800g',
       },
     },
   ] as const;
 
   for (const { product, expected } of motherBaby2522Fixtures) {
-    for (const locale of ['vi', 'en', 'cs'] as const) {
+    for (const locale of ['vi', 'en'] as const) {
       const formatted = formatProductDisplayTitle(product, locale);
       assert.equal(
         formatted,
@@ -3007,7 +2981,6 @@ function runTests() {
   assert.deepEqual(buildLocalizedDisplayNames(livespoAmpoules), {
     vi: 'Dạng lỏng Livespo Colon 20 ống',
     en: 'Livespo Colon Liquid 20 ampoules',
-    cs: 'Tekutá forma Livespo Colon 20 ampulí',
   });
 
   for (const [rawSuffix, servingSize, enSize, csSize] of [
@@ -3030,7 +3003,6 @@ function runTests() {
     assert.deepEqual(buildLocalizedDisplayNames(prod), {
       vi: `Viên uống Livespo Navax D3/K2 ${servingSize}`,
       en: `Livespo Navax D3/K2 ${enSize}`,
-      cs: `Livespo Navax D3/K2 ${csSize}`,
     });
   }
 
@@ -3050,7 +3022,6 @@ function runTests() {
   assert.deepEqual(buildLocalizedDisplayNames(now120), {
     vi: 'Viên nang mềm NOW Vitamin D3 5000 IU 120 Viên',
     en: 'NOW Vitamin D3 5000 IU 120 pcs Softgel',
-    cs: 'Měkká tobolka NOW Vitamin D3 5000 IU 120 ks',
   });
 
   const blackmores90 = {
@@ -3068,7 +3039,6 @@ function runTests() {
   assert.deepEqual(buildLocalizedDisplayNames(blackmores90), {
     vi: 'Viên nang Blackmores Evening Primrose Oil 90 viên',
     en: 'Blackmores Evening Primrose Oil 90 pcs Capsule',
-    cs: 'Kapsle Blackmores Evening Primrose Oil 90 ks',
   });
 
   const kirkland200 = {
@@ -3086,7 +3056,6 @@ function runTests() {
   assert.deepEqual(buildLocalizedDisplayNames(kirkland200), {
     vi: 'Viên nang mềm Kirkland Signature Fish Oil 200 Viên',
     en: 'Kirkland Signature Fish Oil 200 pcs Softgel',
-    cs: 'Měkká tobolka Kirkland Signature Fish Oil 200 ks',
   });
 
   const bottleOf90 = {
@@ -3104,7 +3073,6 @@ function runTests() {
   assert.deepEqual(buildLocalizedDisplayNames(bottleOf90), {
     vi: 'Viên nang mềm NOW Foods Vitamin D3 90 Softgels',
     en: 'NOW Foods Vitamin D3 90 Softgels',
-    cs: 'Měkká tobolka NOW Foods Vitamin D3 90 Softgels',
   });
 
   // 18c. Supplements redundant trailing bare count stripped before appending serving_size
@@ -3123,7 +3091,6 @@ function runTests() {
   assert.deepEqual(buildLocalizedDisplayNames(berocca10), {
     vi: 'Viên sủi Berocca Performance bổ sung vitamin và khoáng chất 10 viên',
     en: 'Berocca Performance vitamin Effervescent Tablet 10 pcs',
-    cs: 'Šumivá tableta Berocca Performance vitamin 10 ks',
   });
 
   const kudos30 = {
@@ -3140,7 +3107,6 @@ function runTests() {
   assert.deepEqual(buildLocalizedDisplayNames(kudos30), {
     vi: 'Viên uống Kudos Giảm Căng Thẳng 30 viên',
     en: 'Kudos 30 pcs',
-    cs: 'Kudos 30 ks',
   });
 
   const blackmores50 = {
@@ -3158,7 +3124,6 @@ function runTests() {
   assert.deepEqual(buildLocalizedDisplayNames(blackmores50), {
     vi: 'Viên nén Blackmores Multivitamin for men 50 viên',
     en: 'Blackmores Multivitamin for men Tablet 50 pcs',
-    cs: 'Tableta Blackmores Multivitamin for men 50 ks',
   });
 
   // Negative cases for trailing bare count stripping (nutrient/code markers & punctuation)
@@ -3201,7 +3166,6 @@ function runTests() {
   assert.deepEqual(buildLocalizedDisplayNames(anTamMask), {
     vi: 'An Tâm Khẩu Trang Vải Chống Nắng Tia UV',
     en: 'An Tam UV',
-    cs: 'An Tam UV',
   });
 
   for (const maskPhrase of ['Medical Mask', 'Surgical Mask'] as const) {
@@ -3213,7 +3177,6 @@ function runTests() {
     assert.deepEqual(buildLocalizedDisplayNames(faceMask), {
       vi: `An Tâm ${maskPhrase} Chống Nắng`,
       en: `An Tam ${maskPhrase}`,
-      cs: `An Tam ${maskPhrase}`,
     });
   }
 
@@ -3234,7 +3197,6 @@ function runTests() {
   assert.deepEqual(buildLocalizedDisplayNames(formulaTrong1), {
     vi: 'Sữa bột Abbott Similac 2 trong 1 Số 1 800g',
     en: 'Abbott Similac 2-in-1 Infant Formula Stage 1 800g',
-    cs: 'Kojenecké mléko Abbott Similac 2v1 Stupeň 1 800g',
   });
 
   const formulaLongUnits = {
@@ -3252,7 +3214,6 @@ function runTests() {
   assert.deepEqual(buildLocalizedDisplayNames(formulaLongUnits), {
     vi: 'Sữa pha sẵn Nestlé NAN Optipro 1.5L',
     en: 'Nestlé NAN Optipro Ready-to-Feed Milk 1.5L',
-    cs: 'Tekuté kojenecké mléko Nestlé NAN Optipro 1,5L',
   });
 
   const formulaGramsUnit = {
@@ -3270,7 +3231,6 @@ function runTests() {
   assert.deepEqual(buildLocalizedDisplayNames(formulaGramsUnit), {
     vi: 'Sữa bột Abbott Ensure Gold 850g',
     en: 'Abbott Ensure Gold Infant Formula 850g',
-    cs: 'Kojenecké mléko Abbott Ensure Gold 850g',
   });
 
   // Idempotency across vi/en/cs for #2545 fixtures
@@ -3288,7 +3248,7 @@ function runTests() {
     formulaLongUnits,
     formulaGramsUnit,
   ]) {
-    for (const locale of ['vi', 'en', 'cs'] as const) {
+    for (const locale of ['vi', 'en'] as const) {
       const first = formatProductDisplayTitle(fixture, locale);
       assert.equal(
         formatProductDisplayTitle({ ...fixture, name: first }, locale),
@@ -3317,7 +3277,6 @@ function runTests() {
   assert.deepEqual(buildLocalizedDisplayNames(macbookM4ProLive), {
     vi: 'Laptop Apple MacBook Pro M4 Pro 16-core GPU 14 inch 24GB/512GB',
     en: 'Apple MacBook Pro M4 Pro 16-core GPU 14" 24GB/512GB',
-    cs: 'Notebook Apple MacBook Pro M4 Pro 16-core GPU 14" 24GB/512GB',
   });
 
   // Without explicit model field on the same live MacBook M4 Pro record
@@ -3326,7 +3285,6 @@ function runTests() {
     {
       vi: 'Laptop Apple MacBook Pro M4 Pro 16-core GPU 14 inch 24GB/512GB',
       en: 'Apple MacBook Pro M4 Pro 16-core GPU 14" 24GB/512GB',
-      cs: 'Notebook Apple MacBook Pro M4 Pro 16-core GPU 14" 24GB/512GB',
     }
   );
 
@@ -3349,7 +3307,6 @@ function runTests() {
   assert.deepEqual(buildLocalizedDisplayNames(macbookChipNotInModel), {
     vi: 'Laptop Apple MacBook Pro 14 M4 Pro 16-core GPU 24GB/512GB',
     en: 'Apple MacBook Pro 14 M4 Pro 16-core GPU 24GB/512GB',
-    cs: 'Notebook Apple MacBook Pro 14 M4 Pro 16-core GPU 24GB/512GB',
   });
 
   // M5 Max 32-core GPU deduplication
@@ -3371,7 +3328,6 @@ function runTests() {
   assert.deepEqual(buildLocalizedDisplayNames(macbookM5MaxLive), {
     vi: 'Laptop Apple MacBook Pro M5 Max 32-core GPU 16 inch 64GB/2TB',
     en: 'Apple MacBook Pro M5 Max 32-core GPU 16" 64GB/2TB',
-    cs: 'Notebook Apple MacBook Pro M5 Max 32-core GPU 16" 64GB/2TB',
   });
 
   // Asus Zenbook S 14: compact Lunar Lake NPU parenthetical, redundant Processor, and Xe2 cores
@@ -3393,7 +3349,6 @@ function runTests() {
   assert.deepEqual(buildLocalizedDisplayNames(zenbookS14Live), {
     vi: 'Laptop Asus Zenbook S 14 Intel Core Ultra 7 258V Intel Arc 140V GPU 32GB/1TB',
     en: 'Asus Zenbook S 14 Intel Core Ultra 7 258V Intel Arc 140V GPU 32GB/1TB',
-    cs: 'Notebook Asus Zenbook S 14 Intel Core Ultra 7 258V Intel Arc 140V GPU 32GB/1TB',
   });
 
   // Plain GPU/CPU values and non-matching GPU names (GeForce RTX 4060, Ryzen 7) remain intact
@@ -3437,7 +3392,6 @@ function runTests() {
   assert.deepEqual(buildLocalizedDisplayNames(deepLongLaptopHardware), {
     vi: 'Laptop Apple MacBook Pro M4 Max 40-core GPU 16 inch 48GB/1TB',
     en: 'Apple MacBook Pro M4 Max 40-core GPU 16" 48GB/1TB',
-    cs: 'Notebook Apple MacBook Pro M4 Max 40-core GPU 16" 48GB/1TB',
   });
 
   // Pathological whitespace / nested paren inputs complete in linear time (growth ratio,
@@ -3602,13 +3556,11 @@ function runTests() {
     assert.deepEqual(buildLocalizedDisplayNames(item), {
       vi: item.expectedVi,
       en: item.expectedEn,
-      cs: item.expectedCs,
     });
     // Also when model is omitted and SKU comes from name
     assert.deepEqual(buildLocalizedDisplayNames({ ...item, model: '' }), {
       vi: item.expectedVi,
       en: item.expectedEn,
-      cs: item.expectedCs,
     });
     // Already-balanced parentheses stay unchanged
     assert.equal(
@@ -3642,7 +3594,6 @@ function runTests() {
   assert.deepEqual(buildLocalizedDisplayNames(aquaInverterFridge), {
     vi: 'Tủ lạnh Aqua Inverter 549 lít Side by Side AQR-S633XA(SL)',
     en: 'Aqua Inverter 549L Side-by-Side Refrigerator AQR-S633XA(SL)',
-    cs: 'Lednice Aqua Inverter 549 l Side-by-Side AQR-S633XA(SL)',
   });
 
   // Internet-telecom: strip truncated prose clause vs close complete speed token
@@ -3665,7 +3616,6 @@ function runTests() {
       {
         vi: expectedName,
         en: expectedName,
-        cs: expectedName,
       }
     );
   }
@@ -3684,7 +3634,6 @@ function runTests() {
   assert.deepEqual(buildLocalizedDisplayNames(fptSuper500Biz), {
     vi: 'FPT Telecom Super500 Biz Plus (500Mbps)',
     en: 'FPT Telecom Super500 Biz Plus (500Mbps)',
-    cs: 'FPT Telecom Super500 Biz Plus (500Mbps)',
   });
 
   const fptSuper300Biz = {
@@ -3701,7 +3650,6 @@ function runTests() {
   assert.deepEqual(buildLocalizedDisplayNames(fptSuper300Biz), {
     vi: 'FPT Telecom Super300 Biz Plus (300Mbps)',
     en: 'FPT Telecom Super300 Biz Plus (300Mbps)',
-    cs: 'FPT Telecom Super300 Biz Plus (300Mbps)',
   });
 
   // Balanced internet-telecom parenthesis remains untouched
@@ -3728,7 +3676,7 @@ function runTests() {
     fptSuper500Biz,
     fptSuper300Biz,
   ]) {
-    for (const locale of ['vi', 'en', 'cs'] as const) {
+    for (const locale of ['vi', 'en'] as const) {
       const first = formatProductDisplayTitle(fixture, locale);
       assert.equal(
         formatProductDisplayTitle({ ...fixture, name: first }, locale),
@@ -4634,7 +4582,7 @@ function runTests() {
       buildLocalizedDisplayNames(plainProduct),
       `null-proto localized names parity (${label})`
     );
-    for (const locale of ['vi', 'en', 'cs'] as const) {
+    for (const locale of ['vi', 'en'] as const) {
       assert.equal(
         formatProductDisplayTitle(nullProtoProduct, locale),
         formatProductDisplayTitle(plainProduct, locale),

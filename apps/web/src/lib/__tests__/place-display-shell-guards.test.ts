@@ -8,7 +8,6 @@ import * as placeDetails from '../place-details';
 import * as placeDisplay from '../place-display';
 import {
   VIETNAM_DISTRICT_LABELS,
-  VIETNAM_PROVINCE_CS_OVERRIDES,
   VIETNAM_PROVINCE_EN_OVERRIDES,
   VIETNAM_PROVINCE_LABELS,
   formatPlaceBrandLabel,
@@ -539,7 +538,6 @@ describe('place-display client slice boundary & guard suite (DOS/Rate#4010)', ()
 
     assert.equal(Object.isFrozen(VIETNAM_PROVINCE_LABELS), true);
     assert.equal(Object.isFrozen(VIETNAM_PROVINCE_EN_OVERRIDES), true);
-    assert.equal(Object.isFrozen(VIETNAM_PROVINCE_CS_OVERRIDES), true);
     assert.equal(Object.isFrozen(VIETNAM_DISTRICT_LABELS), true);
     assert.equal(VIETNAM_PROVINCE_LABELS['ho-chi-minh'], 'TP. Hồ Chí Minh');
     assert.equal(
@@ -547,7 +545,6 @@ describe('place-display client slice boundary & guard suite (DOS/Rate#4010)', ()
       'Bà Rịa - Vũng Tàu'
     );
     assert.equal(VIETNAM_PROVINCE_EN_OVERRIDES['ha-noi'], 'Hanoi');
-    assert.equal(VIETNAM_PROVINCE_CS_OVERRIDES['ha-noi'], 'Hanoj');
     assert.equal(VIETNAM_DISTRICT_LABELS['thu-duc'], 'TP. Thủ Đức');
   });
 
@@ -600,7 +597,7 @@ describe('place-display client slice boundary & guard suite (DOS/Rate#4010)', ()
     assert.equal(formatPlaceBrandLabel(null, 'vi'), '');
     assert.equal(formatPlaceBrandLabel('  independent  ', 'vi'), 'Độc lập');
     assert.equal(formatPlaceBrandLabel('Independent', 'en-US'), 'Independent');
-    assert.equal(formatPlaceBrandLabel('INDEPENDENT', 'cs-CZ'), 'Nezávislé');
+    assert.equal(formatPlaceBrandLabel('INDEPENDENT', 'cs-CZ'), 'Độc lập');
     assert.equal(
       formatPlaceBrandLabel('  Highlands Coffee  ', 'vi'),
       'Highlands Coffee'
@@ -609,7 +606,7 @@ describe('place-display client slice boundary & guard suite (DOS/Rate#4010)', ()
     assert.equal(formatVietnamProvinceLabel('vn', 'vi'), null);
     assert.equal(formatVietnamProvinceLabel('hanoi', 'vi'), 'Hà Nội');
     assert.equal(formatVietnamProvinceLabel('hanoi', 'en'), 'Hanoi');
-    assert.equal(formatVietnamProvinceLabel('hanoi', 'cs'), 'Hanoj');
+    assert.equal(formatVietnamProvinceLabel('hanoi', 'cs'), 'Hà Nội');
     assert.equal(
       formatVietnamProvinceLabel('bariavungtau', 'vi'),
       'Bà Rịa - Vũng Tàu'
@@ -621,15 +618,15 @@ describe('place-display client slice boundary & guard suite (DOS/Rate#4010)', ()
 
     assert.equal(formatVietnamDistrictLabel('q1', 'vi'), 'Quận 1');
     assert.equal(formatVietnamDistrictLabel('q1', 'en'), 'District 1');
-    assert.equal(formatVietnamDistrictLabel('q1', 'cs'), 'Obvod 1');
+    assert.equal(formatVietnamDistrictLabel('q1', 'cs'), 'Quận 1');
     assert.equal(formatVietnamDistrictLabel('phuong-5', 'vi'), 'Phường 5');
     assert.equal(formatVietnamDistrictLabel('phuong-5', 'en'), 'Ward 5');
     assert.equal(formatVietnamDistrictLabel('thuduc', 'vi'), 'TP. Thủ Đức');
     assert.equal(formatVietnamDistrictLabel('thu-duc', 'en'), 'Thu Duc City');
-    assert.equal(formatVietnamDistrictLabel('thu-duc', 'cs'), 'Město Thu Duc');
+    assert.equal(formatVietnamDistrictLabel('thu-duc', 'cs'), 'TP. Thủ Đức');
     assert.equal(
       formatVietnamDistrictLabel('binhthanh', 'cs'),
-      'Obvod Binh Thanh'
+      'Quận Bình Thạnh'
     );
 
     assert.equal(

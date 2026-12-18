@@ -6,7 +6,6 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { NextIntlClientProvider } from 'next-intl';
 
-import csMessages from '../../../../locales/cs.json';
 import enMessages from '../../../../locales/en.json';
 import viMessages from '../../../../locales/vi.json';
 import ReviewerProfileClient, {
@@ -41,7 +40,7 @@ import {
   type ReviewerRankTier,
 } from '../../../server/rate/reviewer-profiles';
 
-const catalogs = { vi: viMessages, en: enMessages, cs: csMessages } as const;
+const catalogs = { vi: viMessages, en: enMessages } as const;
 
 const Provider = NextIntlClientProvider as unknown as React.ComponentType<{
   locale: string;
@@ -202,7 +201,7 @@ const FORBIDDEN_PATTERNS: ReadonlyArray<{ label: string; re: RegExp }> = [
 const RAW_RANK_EMOJIS = ['🥉', '🥈', '🥇', '💠', '💎'] as const;
 
 test('SSR renders rate_member mode cleanly across vi, en, cs with zero forbidden copy', () => {
-  for (const locale of ['vi', 'en', 'cs'] as const) {
+  for (const locale of ['vi', 'en'] as const) {
     const html = render(locale, MEMBER_PROFILE);
     assert.ok(
       html.includes('data-testid="reviewer-profile-member"'),
@@ -238,7 +237,7 @@ test('SSR renders rate_member mode cleanly across vi, en, cs with zero forbidden
 });
 
 test('SSR renders external_expert mode across vi, en, cs using ExpertStarRating (never /10)', () => {
-  for (const locale of ['vi', 'en', 'cs'] as const) {
+  for (const locale of ['vi', 'en'] as const) {
     const html = render(locale, EXPERT_PROFILE);
     assert.ok(
       html.includes('data-testid="reviewer-profile-expert"'),
@@ -277,7 +276,7 @@ test('SSR renders external_expert mode across vi, en, cs using ExpertStarRating 
 });
 
 test('SSR hides dead expert claim form and shows honest rollout notice when claimEnabled is false (default)', () => {
-  for (const locale of ['vi', 'en', 'cs'] as const) {
+  for (const locale of ['vi', 'en'] as const) {
     const defaultHtml = render(locale, EXPERT_PROFILE);
     assert.ok(
       defaultHtml.includes('data-testid="expert-claim-card"'),
@@ -338,10 +337,9 @@ function extractPlaceholders(value: string): string[] {
   return [...value.matchAll(/\{([a-zA-Z0-9_]+)\}/g)].map((m) => m[1]!).sort();
 }
 
-test('reviewers locale catalogs across vi, en, cs have matching nested keys, ICU placeholders, and zero forbidden copy', () => {
+test('reviewers locale catalogs across vi and en have matching nested keys, ICU placeholders, and zero forbidden copy', () => {
   const viFlat = flattenCatalogStrings(catalogs.vi.reviewers);
   const enFlat = flattenCatalogStrings(catalogs.en.reviewers);
-  const csFlat = flattenCatalogStrings(catalogs.cs.reviewers);
 
   const viKeys = Object.keys(viFlat).sort();
   assert.deepEqual(
@@ -349,25 +347,15 @@ test('reviewers locale catalogs across vi, en, cs have matching nested keys, ICU
     viKeys,
     'en.json reviewers nested keys must match vi.json'
   );
-  assert.deepEqual(
-    Object.keys(csFlat).sort(),
-    viKeys,
-    'cs.json reviewers nested keys must match vi.json'
-  );
   for (const key of viKeys) {
     assert.deepEqual(
       extractPlaceholders(enFlat[key]!),
       extractPlaceholders(viFlat[key]!),
       `en.json reviewers.${key} ICU placeholders must match vi.json`
     );
-    assert.deepEqual(
-      extractPlaceholders(csFlat[key]!),
-      extractPlaceholders(viFlat[key]!),
-      `cs.json reviewers.${key} ICU placeholders must match vi.json`
-    );
   }
 
-  for (const locale of ['vi', 'en', 'cs'] as const) {
+  for (const locale of ['vi', 'en'] as const) {
     const serialized = JSON.stringify(catalogs[locale].reviewers);
     for (const rule of FORBIDDEN_PATTERNS) {
       assert.equal(

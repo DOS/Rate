@@ -871,7 +871,7 @@ async function main() {
     assert.ok(localeParam, `${apiPath} must declare optional locale parameter`);
     assert.equal(localeParam.in, 'query');
     assert.notEqual(localeParam.required, true);
-    assert.deepEqual(localeParam.schema.enum, ['vi', 'en', 'cs']);
+    assert.deepEqual(localeParam.schema.enum, ['vi', 'en']);
     assert.equal(localeParam.schema.default, 'vi');
   }
 
@@ -989,7 +989,7 @@ async function main() {
 
   const merchantByIdGet = spec.paths['/api/v1/rate/merchants/{id}']?.get;
   assert.ok(merchantByIdGet, 'GET /api/v1/rate/merchants/{id} must exist');
-  assert.match(merchantByIdGet.description, /\?locale=vi\|en\|cs/);
+  assert.match(merchantByIdGet.description, /\?locale=vi\|en/);
   assert.match(merchantByIdGet.description, /listings\[\]\.master_product/);
   assert.match(merchantByIdGet.description, /display_name/);
   assert.match(merchantByIdGet.description, /recent_reviews\[\]/);
@@ -1031,7 +1031,6 @@ async function main() {
   assert.deepEqual(comboCart200DataProps.query?.properties?.locale?.enum, [
     'vi',
     'en',
-    'cs',
   ]);
   assert.equal(
     comboCart200DataProps.items?.items?.properties?.display_name?.type,

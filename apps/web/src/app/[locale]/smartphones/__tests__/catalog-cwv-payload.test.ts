@@ -11,7 +11,6 @@ import {
 } from 'next/dist/shared/lib/app-router-context.shared-runtime';
 import type { ProductSpecifications } from '@repo/shared-data';
 import { applyCategorySpecTemplate } from '@repo/shared-data/rules';
-import csMessages from '../../../../../locales/cs.json';
 import enMessages from '../../../../../locales/en.json';
 import viMessages from '../../../../../locales/vi.json';
 import {
@@ -74,7 +73,7 @@ import { saleStateOfMaster } from '@/lib/sale-state';
 const testDir = dirname(fileURLToPath(import.meta.url));
 const webSrcDir = join(testDir, '..', '..', '..', '..');
 
-const LOCALES = ['vi', 'en', 'cs'] as const;
+const LOCALES = ['vi', 'en'] as const;
 type Locale = (typeof LOCALES)[number];
 
 const IntlProvider = NextIntlClientProvider as unknown as React.ComponentType<{
@@ -95,11 +94,10 @@ const mockRouter: AppRouterInstance = {
 };
 
 function messagesForLocale(locale: Locale): Record<string, unknown> {
-  return (locale === 'vi'
-    ? viMessages
-    : locale === 'en'
-      ? enMessages
-      : csMessages) as unknown as Record<string, unknown>;
+  return (locale === 'vi' ? viMessages : enMessages) as unknown as Record<
+    string,
+    unknown
+  >;
 }
 
 function renderCardHtml(locale: Locale, props: ProductCardProps): string {

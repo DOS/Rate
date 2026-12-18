@@ -4,7 +4,6 @@ import zlib from 'node:zlib';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { NextIntlClientProvider } from 'next-intl';
-import csMessages from '../../../../locales/cs.json';
 import enMessages from '../../../../locales/en.json';
 import viMessages from '../../../../locales/vi.json';
 import { pickClientMessages } from '../../../lib/client-messages';
@@ -13,7 +12,7 @@ import JReviewsSection, { type JReviewsSectionProps } from '../JReviewsSection';
 import ReviewFormV2 from '../ReviewFormV2';
 import { ReportReasonDialog } from '../ReviewReportDialog';
 
-type Locale = 'vi' | 'en' | 'cs';
+type Locale = 'vi' | 'en';
 
 function makeReview(
   id: string,
@@ -54,8 +53,7 @@ function makeReview(
 }
 
 function getMessages(locale: Locale) {
-  const full =
-    locale === 'en' ? enMessages : locale === 'cs' ? csMessages : viMessages;
+  const full = locale === 'en' ? enMessages : viMessages;
   return pickClientMessages(
     full as unknown as Record<string, unknown>,
     'productDetail'
@@ -262,7 +260,7 @@ function main() {
 
   // 2. Rendered SSR HTML preserves testids, shadcn primitives, Tailwind utilities,
   //    5-star rule, and zero legacy Bootstrap classes across all locales.
-  for (const locale of ['vi', 'en', 'cs'] as const) {
+  for (const locale of ['vi', 'en'] as const) {
     const sectionHtml = renderSection(locale, {
       defaultReportReviewId: '44444444-4444-4444-8444-444444444400',
       expertCitations: [

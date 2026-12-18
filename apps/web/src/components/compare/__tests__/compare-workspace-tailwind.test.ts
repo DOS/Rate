@@ -9,13 +9,12 @@ import {
   type AppRouterInstance,
 } from 'next/dist/shared/lib/app-router-context.shared-runtime';
 import type { MasterProduct } from '@repo/shared-data';
-import csMessages from '../../../../locales/cs.json';
 import enMessages from '../../../../locales/en.json';
 import viMessages from '../../../../locales/vi.json';
 import { pickClientMessages } from '../../../lib/client-messages';
 import CompareWorkspace from '../CompareWorkspace';
 
-type Locale = 'vi' | 'en' | 'cs';
+type Locale = 'vi' | 'en';
 
 const LEGACY_BOOTSTRAP_PATTERNS: ReadonlyArray<readonly [string, RegExp]> = [
   [
@@ -209,8 +208,7 @@ function readAttr(tagOpening: string, attrName: string): string | null {
 }
 
 function messagesFor(locale: Locale) {
-  const full =
-    locale === 'en' ? enMessages : locale === 'cs' ? csMessages : viMessages;
+  const full = locale === 'en' ? enMessages : viMessages;
   return pickClientMessages(
     full as unknown as Record<string, unknown>,
     'compare'
@@ -373,7 +371,7 @@ function main() {
     5000
   );
 
-  for (const locale of ['vi', 'en', 'cs'] as const) {
+  for (const locale of ['vi', 'en'] as const) {
     const messages = messagesFor(locale);
     const html = renderToStaticMarkup(
       React.createElement(
@@ -474,8 +472,8 @@ function main() {
     );
 
     // 5-star expert ratings, never bare /10 numbers
-    const expectedStarA = locale === 'cs' ? '3,1' : '3.1';
-    const expectedStarB = locale === 'cs' ? '4,2' : '4.2';
+    const expectedStarA = '3.1';
+    const expectedStarB = '4.2';
     assert.ok(
       html.includes(`data-rating="${expectedStarA}"`),
       `${locale}: 6.2/10 expert rating must display as ${expectedStarA} stars`

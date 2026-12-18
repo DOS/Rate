@@ -9,7 +9,6 @@ import {
   type AppRouterInstance,
 } from 'next/dist/shared/lib/app-router-context.shared-runtime';
 import type { MasterProduct } from '@repo/shared-data';
-import csMessages from '../../../../locales/cs.json';
 import enMessages from '../../../../locales/en.json';
 import viMessages from '../../../../locales/vi.json';
 import { pickClientMessages } from '../../../lib/client-messages';
@@ -55,7 +54,6 @@ const IntlProvider = NextIntlClientProvider as React.ComponentType<{
 const localeCatalogs = {
   vi: viMessages as unknown as Record<string, unknown>,
   en: enMessages as unknown as Record<string, unknown>,
-  cs: csMessages as unknown as Record<string, unknown>,
 } as const;
 
 function makeProduct(
@@ -105,7 +103,7 @@ function makeItem(
 }
 
 function renderWorkspace(
-  locale: 'vi' | 'en' | 'cs',
+  locale: 'vi' | 'en',
   props: React.ComponentProps<typeof WatchlistWorkspace>
 ): string {
   const messages = pickClientMessages(localeCatalogs[locale], 'watchlist');
@@ -492,7 +490,7 @@ test('SSR renders buyer & expert 5-star ratings (including muted gray unrated ex
     }),
   ];
 
-  for (const locale of ['vi', 'en', 'cs'] as const) {
+  for (const locale of ['vi', 'en'] as const) {
     const copy = getWatchlistControlsCopy(locale);
 
     // 1. Populated watchlist: rated + unrated cards + filter/sort bar
@@ -520,8 +518,8 @@ test('SSR renders buyer & expert 5-star ratings (including muted gray unrated ex
     );
 
     // Buyer 5-star rating (4.8) and expert 5-star rating (8.6 -> 4.3)
-    const expectedBuyerAttr = locale === 'cs' ? '4,8' : '4.8';
-    const expectedExpertAttr = locale === 'cs' ? '4,3' : '4.3';
+    const expectedBuyerAttr = '4.8';
+    const expectedExpertAttr = '4.3';
     assert.ok(
       html.includes(`data-rating="${expectedBuyerAttr}"`),
       `${locale}: must render buyer 5-star rating ${expectedBuyerAttr}`
@@ -694,7 +692,7 @@ test('watchlist-store preserves legacy localStorage items and sanitizes optional
 
 test('touched watchlist files contain zero em-dashes, en-dashes, or jargon in localized controls copy', () => {
   const jargon = ['radar', 'audit', 'kiểm toán', 'kiểm định', 'seeding'];
-  for (const locale of ['vi', 'en', 'cs'] as const) {
+  for (const locale of ['vi', 'en'] as const) {
     const copy = getWatchlistControlsCopy(locale);
     for (const value of Object.values(copy)) {
       const lower = value.toLowerCase();

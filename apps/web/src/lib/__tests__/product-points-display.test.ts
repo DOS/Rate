@@ -3,7 +3,6 @@ import path from 'node:path';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { NextIntlClientProvider, createTranslator } from 'next-intl';
-import csMessages from '../../../locales/cs.json';
 import enMessages from '../../../locales/en.json';
 import viMessages from '../../../locales/vi.json';
 import ProductPointsBlock from '../../components/reviews/ProductPointsBlock';
@@ -48,11 +47,10 @@ function makeRow(
 }
 
 function renderWithLocale(
-  locale: 'vi' | 'en' | 'cs',
+  locale: 'vi' | 'en',
   element: React.ReactElement
 ): string {
-  const full =
-    locale === 'en' ? enMessages : locale === 'cs' ? csMessages : viMessages;
+  const full = locale === 'en' ? enMessages : viMessages;
   const messages = pickClientMessages(
     full as unknown as Record<string, unknown>,
     'productDetail'
@@ -930,7 +928,6 @@ export async function runProductPointsDisplaySuite(): Promise<void> {
     for (const [loc, dict] of [
       ['vi', viMessages.reviews],
       ['en', enMessages.reviews],
-      ['cs', csMessages.reviews],
     ] as const) {
       const val = (dict as Record<string, unknown>)[key];
       assert.equal(typeof val, 'string', `${loc}.reviews.${key} must exist`);
@@ -944,7 +941,6 @@ export async function runProductPointsDisplaySuite(): Promise<void> {
   }
   const tVi = createTranslator({ locale: 'vi', messages: viMessages });
   const tEn = createTranslator({ locale: 'en', messages: enMessages });
-  const tCs = createTranslator({ locale: 'cs', messages: csMessages });
   assert.equal(
     tVi('reviews.pointsMentionCount', { count: 1200 }),
     '· 1.200 người'
@@ -958,19 +954,9 @@ export async function runProductPointsDisplaySuite(): Promise<void> {
   );
   assert.equal(tEn('reviews.pointsMentionCount', { count: 1 }), '· 1 person');
   assert.equal(tEn('reviews.pointsMentionCount', { count: 18 }), '· 18 people');
-  assert.equal(tCs('reviews.pointsMentionCount', { count: 1 }), '· 1 člověk');
-  assert.equal(tCs('reviews.pointsMentionCount', { count: 3 }), '· 3 lidé');
-  assert.equal(tCs('reviews.pointsMentionCount', { count: 18 }), '· 18 lidí');
   assert.equal(
     tEn('reviews.pointsUpdatedWithReviews', { date: '31/10/2026', count: 1 }),
     'Updated 31/10/2026 · from 1 review'
-  );
-  assert.equal(
-    tCs('reviews.pointsUpdatedWithReviews', {
-      date: '31. 10. 2026',
-      count: 12,
-    }),
-    'Aktualizováno 31. 10. 2026 · z 12 recenzí'
   );
 
   // 7. Component render tests (ProductPointsBlock & JReviewsSection):
@@ -1016,18 +1002,6 @@ export async function runProductPointsDisplaySuite(): Promise<void> {
   assert.match(enHtml, /Updated Nov 2, 2026 · from 128 reviews/);
   assert.match(enHtml, /· 18 people/);
   assert.match(enHtml, /lang="vi">Ảnh đêm rõ nét, ít nhiễu</);
-
-  const csHtml = renderWithLocale(
-    'cs',
-    React.createElement(ProductPointsBlock, {
-      points: mixedRows,
-      categorySlug: 'smartphones',
-      pointsReviewCount: 128,
-    })
-  );
-  assert.match(csHtml, /Aktualizováno 2\.\s*11\.\s*2026 · z 128 recenzí/);
-  assert.match(csHtml, /· 18 lidí/);
-  assert.match(csHtml, /lang="vi">Ảnh đêm rõ nét, ít nhiễu</);
 
   // - Criterion selected with pros only: renders pros column only, no empty cons
   //   column, no "0".
@@ -1122,7 +1096,6 @@ export async function runProductPointsDisplaySuite(): Promise<void> {
     for (const [localeCode, bundle] of [
       ['vi', viMessages],
       ['en', enMessages],
-      ['cs', csMessages],
     ] as const) {
       const value = (bundle.reviews as Record<string, unknown>)[leaf];
       assert.equal(

@@ -28,13 +28,11 @@ const PHONE_MASTER_ID = '33333333-3333-4333-8333-333333332467';
 const EXPECTED_TV_DISPLAY_NAMES = {
   vi: 'Tivi Samsung Neo QLED 4K 65 inch QA65QN70H',
   en: 'Samsung Neo QLED 4K 65" TV QA65QN70H',
-  cs: 'Televize Samsung Neo QLED 4K 65" QA65QN70H',
 } as const;
 
 const TV_FALLBACK_DISPLAY_NAMES = {
   vi: 'Tivi LG OLED 55 inch OLED55C4PSA',
   en: 'LG OLED 55" TV OLED55C4PSA',
-  cs: 'Televize LG OLED 55" OLED55C4PSA',
 } as const;
 
 const jsonResponse = (status: number, body: unknown) =>
@@ -101,7 +99,7 @@ function testResolveMerchantReviewProductTitle() {
   );
   assert.equal(
     resolveMerchantReviewProductTitle(clusteredReview, 'cs'),
-    EXPECTED_TV_DISPLAY_NAMES.cs
+    EXPECTED_TV_DISPLAY_NAMES.vi
   );
   assert.equal(
     resolveMerchantReviewProductTitle(clusteredReview, 'en-US'),
@@ -109,7 +107,7 @@ function testResolveMerchantReviewProductTitle() {
   );
   assert.equal(
     resolveMerchantReviewProductTitle(clusteredReview, 'cs-CZ'),
-    EXPECTED_TV_DISPLAY_NAMES.cs
+    EXPECTED_TV_DISPLAY_NAMES.vi
   );
 
   // Invalid or missing locale falls back to vi.
@@ -132,7 +130,6 @@ function testResolveMerchantReviewProductTitle() {
     product_display_names: {
       vi: '   ',
       en: 'Localized English Title',
-      cs: '',
     },
   };
   assert.equal(
@@ -398,7 +395,7 @@ async function testEndToEndRouteWithFetchStub() {
     for (const [queryLocale, expectedLoc, usePlainRequest] of [
       ['vi', 'vi', false],
       ['en', 'en', false],
-      ['cs', 'cs', false],
+      ['cs', 'vi', false],
       [undefined, 'vi', false],
       ['fr-FR', 'vi', false],
       ['en', 'en', true],
@@ -724,7 +721,7 @@ async function testCachedProfileNonMutationAndFallback() {
     const isolatedRoute =
       require('../merchants/[id]/route') as typeof import('../merchants/[id]/route');
 
-    for (const loc of ['vi', 'en', 'cs'] as const) {
+    for (const loc of ['vi', 'en'] as const) {
       const res = await isolatedRoute.GET(
         new Request(
           `http://localhost/api/v1/rate/merchants/${MERCHANT_ID}?locale=${loc}`

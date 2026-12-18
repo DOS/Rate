@@ -504,8 +504,8 @@ async function main() {
       'GET must never trigger Resend or webhook side effects on scanner prefetch'
     );
 
-    // Locale-aware internal paths (vi/en/cs) and open-redirect immunity on GET
-    for (const loc of ['vi', 'en', 'cs'] as const) {
+    // Locale-aware internal paths (vi/en) and open-redirect immunity on GET
+    for (const loc of ['vi', 'en'] as const) {
       const getLocRes = await GET(
         new NextRequest(
           `https://rate.vn/api/v1/rate/watchlist/unsubscribe?token=${encodeURIComponent(liveToken)}&locale=${loc}`
@@ -516,6 +516,17 @@ async function main() {
         `https://rate.vn/${loc}/watchlist?unsubscribe=${encodeURIComponent(liveToken)}`
       );
     }
+
+    // Legacy unsupported locale=cs safely strips to unprefixed /watchlist
+    const getLegacyCsRes = await GET(
+      new NextRequest(
+        `https://rate.vn/api/v1/rate/watchlist/unsubscribe?token=${encodeURIComponent(liveToken)}&locale=cs`
+      )
+    );
+    assert.equal(
+      getLegacyCsRes.headers.get('location'),
+      `https://rate.vn/watchlist?unsubscribe=${encodeURIComponent(liveToken)}`
+    );
 
     const getSpoofedHostRes = await GET(
       new NextRequest(
@@ -1094,7 +1105,7 @@ async function main() {
     children?: React.ReactNode;
   }>;
 
-  for (const locale of ['vi', 'en', 'cs'] as const) {
+  for (const locale of ['vi', 'en'] as const) {
     const rawLocaleJson = readFileSync(
       new URL(`../../../../../../locales/${locale}.json`, import.meta.url),
       'utf8'
