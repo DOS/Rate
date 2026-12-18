@@ -6,10 +6,17 @@ import ExpertStarRating from '@/components/elementary/ExpertStarRating';
 import ImagePlaceholder from '@/components/elementary/ImagePlaceholder';
 import ProductImage from '@/components/elementary/ProductImage';
 import StarRating from '@/components/elementary/StarRating';
+import { Badge } from '@/components/ui/badge';
 import type { CanonicalCategorySlug } from '@/lib/rate-domain';
 import { cn } from '@/lib/utils';
 import scrollStyles from '@/components/elementary/scroll-affordance.module.css';
 import styles from './CompareWorkspace.module.css';
+
+export interface CompareInlineDiscountDelta {
+  readonly label: string;
+  readonly ariaLabel: string;
+  readonly variant: 'success' | 'danger';
+}
 
 export interface CompareStickyHeaderItem {
   readonly id: string;
@@ -21,6 +28,7 @@ export interface CompareStickyHeaderItem {
   readonly thumbUrl: string | null;
   readonly categorySlug: CanonicalCategorySlug;
   readonly priceFormatted: string | null;
+  readonly discountDelta?: CompareInlineDiscountDelta | null;
   readonly userRating: number | null;
   readonly reviewCount: number;
   readonly expertRating10: number | null;
@@ -153,6 +161,18 @@ export default function CompareStickyHeader({
                       <span className={styles.floatingColPrice}>
                         {item.priceFormatted}
                       </span>
+                    )}
+                    {item.discountDelta && (
+                      <Badge
+                        variant={item.discountDelta.variant}
+                        role="img"
+                        data-testid="compare-sticky-discount-delta"
+                        title={item.discountDelta.ariaLabel}
+                        aria-label={item.discountDelta.ariaLabel}
+                        className="rate-tabular text-[13px] font-semibold"
+                      >
+                        {item.discountDelta.label}
+                      </Badge>
                     )}
                     <IntentLink
                       href={item.reviewsHref}
