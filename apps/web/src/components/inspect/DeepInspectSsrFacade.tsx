@@ -1545,7 +1545,7 @@ export default function DeepInspectSsrFacade({
                 size="default"
                 wrap
                 data-inspect-facade-submit="true"
-                className="min-h-12 w-full"
+                className="min-h-12 w-full motion-reduce:transition-none"
               >
                 <InspectIcon name="search" aria-hidden="true" />
                 <span>{t('inspectBtn')}</span>
@@ -1554,8 +1554,8 @@ export default function DeepInspectSsrFacade({
           </form>
 
           {/* Sample quick-test pills */}
-          <div className="flex flex-wrap items-center gap-[8px] pt-[8px]">
-            <span className="text-[13px] text-fg-secondary">
+          <div className="flex max-w-full min-w-0 flex-nowrap items-center gap-[8px] overflow-x-auto pt-[8px] pb-[4px] snap-x snap-proximity [scrollbar-width:thin] sm:flex-wrap sm:overflow-visible sm:pb-[0px]">
+            <span className="shrink-0 text-[13px] text-fg-secondary">
               {t('sampleLabel')}
             </span>
             {SAMPLE_AUDIT_URLS.map((s, idx) => (
@@ -1564,9 +1564,8 @@ export default function DeepInspectSsrFacade({
                 type="button"
                 variant="outline"
                 size="sm"
-                wrap
                 data-inspect-facade-sample={String(idx)}
-                className="min-h-[44px] sm:min-h-9"
+                className="min-h-[44px] shrink-0 snap-start whitespace-nowrap motion-reduce:transition-none sm:min-h-9"
               >
                 {s.label}
               </Button>
@@ -1941,7 +1940,7 @@ export default function DeepInspectSsrFacade({
                         <a
                           href="/deals"
                           data-slot="link"
-                          className="inline-flex min-h-[44px] items-center text-[13px] font-semibold text-ink-primary no-underline hover:underline sm:min-h-[24px]"
+                          className="inline-flex min-h-[44px] items-center text-[13px] font-semibold text-ink-primary no-underline transition-colors hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none sm:min-h-[24px]"
                         >
                           {t('openDealRadarLink')}
                         </a>
@@ -2178,7 +2177,7 @@ export default function DeepInspectSsrFacade({
                       variant="primary"
                       size="sm"
                       wrap
-                      className="min-h-[44px] sm:min-h-9"
+                      className="min-h-[44px] motion-reduce:transition-none sm:min-h-9"
                       asChild
                     >
                       <a href={productHref}>
@@ -2205,7 +2204,7 @@ export default function DeepInspectSsrFacade({
                       role="region"
                       tabIndex={0}
                       aria-labelledby="inspect-offers-heading"
-                      className="rounded-[10px] border-[1px] border-solid border-border-subtle bg-surface"
+                      className="rounded-[10px] border-[1px] border-solid border-border-subtle bg-surface focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
                     >
                       <table className="w-full border-collapse text-left text-[13px] text-fg-primary">
                         <thead>
@@ -2375,7 +2374,7 @@ export default function DeepInspectSsrFacade({
                                       variant="outline"
                                       size="sm"
                                       wrap
-                                      className="min-h-[44px] sm:min-h-9"
+                                      className="min-h-[44px] motion-reduce:transition-none sm:min-h-9"
                                       asChild
                                     >
                                       <a href={offerMerchantHref}>
@@ -2444,9 +2443,16 @@ export default function DeepInspectSsrFacade({
                       )}
                     </div>
                     {dosafeDisplay != null && (
-                      <div className="h-[8px] w-full overflow-hidden rounded-[6px] bg-elevated">
+                      <div
+                        role="progressbar"
+                        aria-label={t('dosafeRiskLabel')}
+                        aria-valuemin={0}
+                        aria-valuemax={100}
+                        aria-valuenow={Math.round(Number(dosafeDisplay.score))}
+                        className="h-[8px] w-full overflow-hidden rounded-[6px] bg-elevated"
+                      >
                         <div
-                          className={`h-full rounded-[6px] ${dosafeTailwind?.barClass ?? ''}`}
+                          className={`h-full rounded-[6px] transition-[width] duration-200 motion-reduce:transition-none ${dosafeTailwind?.barClass ?? ''}`}
                           style={{ width: `${dosafeDisplay.widthPct}%` }}
                         />
                       </div>
@@ -2471,9 +2477,18 @@ export default function DeepInspectSsrFacade({
                       )}
                     </div>
                     {reviewRiskDisplay != null && (
-                      <div className="h-[8px] w-full overflow-hidden rounded-[6px] bg-elevated">
+                      <div
+                        role="progressbar"
+                        aria-label={t('reviewRiskLabel')}
+                        aria-valuemin={0}
+                        aria-valuemax={100}
+                        aria-valuenow={Math.round(
+                          Number(reviewRiskDisplay.score)
+                        )}
+                        className="h-[8px] w-full overflow-hidden rounded-[6px] bg-elevated"
+                      >
                         <div
-                          className={`h-full rounded-[6px] ${reviewRiskTailwind?.barClass ?? ''}`}
+                          className={`h-full rounded-[6px] transition-[width] duration-200 motion-reduce:transition-none ${reviewRiskTailwind?.barClass ?? ''}`}
                           style={{ width: `${reviewRiskDisplay.widthPct}%` }}
                         />
                       </div>
@@ -2486,7 +2501,7 @@ export default function DeepInspectSsrFacade({
                       size="default"
                       wrap
                       asChild
-                      className="min-h-[44px] w-full sm:min-h-10"
+                      className="min-h-[44px] w-full motion-reduce:transition-none sm:min-h-10"
                     >
                       <a href={merchantProfileHref}>
                         <InspectIcon name="shieldCheck" aria-hidden="true" />
@@ -2622,7 +2637,7 @@ export default function DeepInspectSsrFacade({
                       variant="outline-primary"
                       size="sm"
                       wrap
-                      className="min-h-[44px] sm:min-h-9"
+                      className="min-h-[44px] motion-reduce:transition-none sm:min-h-9"
                       asChild
                     >
                       <a href={itemHref}>

@@ -2297,6 +2297,7 @@ export default function ApiPlaygroundClient({
               href="/api/v1/rate/openapi.json"
               target="_blank"
               rel="noopener noreferrer"
+              className="transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none"
             >
               <RouteUiIcon name="fileEarmarkCode" aria-hidden="true" /> OpenAPI
               3.1 JSON
@@ -2311,6 +2312,7 @@ export default function ApiPlaygroundClient({
             wrap
             onClick={handleCopyShareLink}
             data-testid="copy-api-share-link-btn"
+            className="min-h-11 motion-reduce:transition-none sm:min-h-9"
           >
             {copiedShareLink
               ? t('pgCopyShareLinkDone')
@@ -2323,6 +2325,7 @@ export default function ApiPlaygroundClient({
             wrap
             onClick={handleCopyApiCatalogMarkdown}
             data-testid="copy-api-catalog-md-btn"
+            className="min-h-11 motion-reduce:transition-none sm:min-h-9"
           >
             {copiedCatalogMd ? t('pgCopyMdDone') : t('pgCopyMdBtn')}
           </Button>
@@ -2333,6 +2336,7 @@ export default function ApiPlaygroundClient({
             wrap
             onClick={handleDownloadApiCatalogCsv}
             data-testid="download-api-catalog-csv-btn"
+            className="min-h-11 motion-reduce:transition-none sm:min-h-9"
           >
             {t('pgExportCsvBtn')}
           </Button>
@@ -2353,7 +2357,8 @@ export default function ApiPlaygroundClient({
             className={cn(
               scrollStyles.scrollFadeX,
               scrollStyles.scrollFadeRail,
-              'flex flex-nowrap gap-[8px] overflow-x-auto pb-[6px]'
+              'flex flex-nowrap gap-[8px] overflow-x-auto pb-[6px]',
+              'max-w-full min-w-0 snap-x snap-proximity [scrollbar-width:thin]'
             )}
             role="group"
             aria-labelledby={`${fieldId}-presets`}
@@ -2366,7 +2371,7 @@ export default function ApiPlaygroundClient({
                   type="button"
                   variant={isSelected ? 'primary' : 'outline'}
                   size="sm"
-                  className="shrink-0 whitespace-nowrap"
+                  className="min-h-11 shrink-0 snap-start whitespace-nowrap motion-reduce:transition-none sm:min-h-9"
                   aria-pressed={isSelected}
                   onClick={() => handleSelectPreset(preset)}
                 >
@@ -2414,7 +2419,7 @@ export default function ApiPlaygroundClient({
                 hasUserMutatedRef.current = true;
                 setCustomMethod(sanitizePlaygroundMethod(e.target.value));
               }}
-              className="shrink-0 bg-elevated font-bold sm:w-[105px]"
+              className="min-h-11 shrink-0 bg-elevated font-bold sm:min-h-10 sm:w-[105px]"
               aria-label={t('pgHttpMethodAria')}
             >
               <option value="GET">GET</option>
@@ -2427,7 +2432,7 @@ export default function ApiPlaygroundClient({
                 hasUserMutatedRef.current = true;
                 setCustomPath(e.target.value);
               }}
-              className="w-full font-mono sm:w-auto sm:flex-1"
+              className="min-h-11 w-full font-mono sm:min-h-10 sm:w-auto sm:flex-1"
               placeholder="/api/v1/rate/products?limit=5"
               aria-label={t('pgEndpointPathAria')}
             />
@@ -2435,7 +2440,7 @@ export default function ApiPlaygroundClient({
               type="submit"
               variant="primary"
               disabled={isLoading}
-              className="shrink-0 px-[20px]"
+              className="min-h-11 shrink-0 px-[20px] motion-reduce:transition-none sm:min-h-10"
             >
               <RouteUiIcon
                 name="playFill"
@@ -2461,7 +2466,7 @@ export default function ApiPlaygroundClient({
                 onChange={(e) =>
                   setRequestBody(sanitizePlaygroundRequestBody(e.target.value))
                 }
-                className="w-full min-w-0 rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-[var(--rate-input-border)] bg-surface p-[12px] font-mono text-[13px] text-fg-primary placeholder:text-fg-muted focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring"
+                className="w-full min-w-0 rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-[var(--rate-input-border)] bg-surface p-[12px] font-mono text-[13px] text-fg-primary placeholder:text-fg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
                 placeholder='{"userConsentOptIn": true, ...}'
               />
             </div>
@@ -2482,7 +2487,7 @@ export default function ApiPlaygroundClient({
                     {t('pgCodeLabel')}
                   </span>
                   <div
-                    className="inline-flex flex-wrap gap-[4px]"
+                    className="inline-flex max-w-full min-w-0 flex-nowrap gap-[4px] overflow-x-auto pb-[4px] snap-x snap-proximity [scrollbar-width:thin] sm:flex-wrap sm:overflow-visible sm:pb-[0px]"
                     role="group"
                     aria-labelledby={`${fieldId}-code`}
                   >
@@ -2495,6 +2500,7 @@ export default function ApiPlaygroundClient({
                         hasUserMutatedRef.current = true;
                         setSnippetMode('curl');
                       }}
+                      className="min-h-11 shrink-0 snap-start whitespace-nowrap motion-reduce:transition-none sm:min-h-9"
                     >
                       cURL
                     </Button>
@@ -2507,6 +2513,7 @@ export default function ApiPlaygroundClient({
                         hasUserMutatedRef.current = true;
                         setSnippetMode('fetch');
                       }}
+                      className="min-h-11 shrink-0 snap-start whitespace-nowrap motion-reduce:transition-none sm:min-h-9"
                     >
                       TS fetch()
                     </Button>
@@ -2519,6 +2526,7 @@ export default function ApiPlaygroundClient({
                         hasUserMutatedRef.current = true;
                         setSnippetMode('python');
                       }}
+                      className="min-h-11 shrink-0 snap-start whitespace-nowrap motion-reduce:transition-none sm:min-h-9"
                     >
                       Python
                     </Button>
@@ -2530,6 +2538,7 @@ export default function ApiPlaygroundClient({
                   size="sm"
                   onClick={handleCopySnippet}
                   data-testid="copy-api-snippet-btn"
+                  className="min-h-11 motion-reduce:transition-none sm:min-h-9"
                 >
                   {copiedSnippet ? (
                     <>
@@ -2583,6 +2592,7 @@ export default function ApiPlaygroundClient({
                     disabled={!hasResponse}
                     onClick={handleCopyResponseJson}
                     data-testid="copy-api-response-btn"
+                    className="min-h-11 motion-reduce:transition-none sm:min-h-9"
                   >
                     {copiedResponse ? t('pgCopyJsonDone') : t('pgCopyJsonBtn')}
                   </Button>
@@ -2593,6 +2603,7 @@ export default function ApiPlaygroundClient({
                     disabled={!hasResponse}
                     onClick={handleDownloadResponseJson}
                     data-testid="download-api-response-btn"
+                    className="min-h-11 motion-reduce:transition-none sm:min-h-9"
                   >
                     {t('pgDownloadJsonBtn')}
                   </Button>

@@ -1508,6 +1508,7 @@ export default function WatchlistComboOptimizer({
                                   size="sm"
                                   wrap
                                   asChild
+                                  className="min-h-11 motion-reduce:transition-none sm:min-h-9"
                                 >
                                   {(() => {
                                     const outbound = buildAffiliateOutboundLink(
@@ -1584,6 +1585,7 @@ export default function WatchlistComboOptimizer({
               wrap
               onClick={handleClearSelection}
               data-testid="combo-clear-btn"
+              className="min-h-11 motion-reduce:transition-none sm:min-h-9"
             >
               {t('comboClearBtn')}
             </Button>
@@ -1600,6 +1602,7 @@ export default function WatchlistComboOptimizer({
               showOgGatingHint ? `${sectionId}-og-gating-hint` : undefined
             }
             data-testid="combo-export-og-png-btn"
+            className="min-h-11 motion-reduce:transition-none sm:min-h-9"
           >
             <CatalogUiIcon name="download" aria-hidden="true" />
             {t('comboExportOgPngBtn')}
@@ -1616,6 +1619,7 @@ export default function WatchlistComboOptimizer({
             disabled={selectedSlugs.length < COMBO_CART_MIN_ITEMS}
             onClick={() => void handleCopyShareLink()}
             data-testid="combo-copy-share-btn"
+            className="min-h-11 motion-reduce:transition-none sm:min-h-9"
           >
             <CatalogUiIcon name="link45Deg" aria-hidden="true" />
             {copiedShareLink
@@ -1644,7 +1648,7 @@ export default function WatchlistComboOptimizer({
 
         {selectedSlugs.length > 0 && (
           <div
-            className="mb-[16px] flex flex-wrap gap-[8px]"
+            className="mb-[16px] flex max-w-full min-w-0 flex-nowrap gap-[8px] overflow-x-auto pb-[4px] snap-x snap-proximity [scrollbar-width:thin] sm:flex-wrap sm:overflow-visible sm:pb-[0px]"
             data-testid="combo-selected-chips"
           >
             {selectedSlugs.map((slug) => {
@@ -1654,14 +1658,14 @@ export default function WatchlistComboOptimizer({
                 <Badge
                   key={slug}
                   variant="brand"
-                  className="max-w-full text-left whitespace-normal"
+                  className="max-w-full shrink-0 snap-start text-left whitespace-normal"
                 >
                   <span>{displayName}</span>
                   <button
                     type="button"
                     onClick={() => handleToggleSlug(slug)}
                     aria-label={`${t('comboRemoveChipAria')}: ${displayName}`}
-                    className="inline-flex h-6 min-h-6 w-6 min-w-6 cursor-pointer items-center justify-center rounded-[var(--rate-radius-btn)] border-none bg-[transparent] p-[0px] text-current hover:bg-fg-primary/10 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring"
+                    className="inline-flex min-h-11 min-w-11 cursor-pointer items-center justify-center rounded-[var(--rate-radius-btn)] border-none bg-[transparent] p-[0px] text-current transition-colors hover:bg-fg-primary/10 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none sm:h-7 sm:min-h-0 sm:w-7 sm:min-w-0"
                   >
                     <CatalogUiIcon name="x" aria-hidden="true" />
                   </button>
@@ -1692,7 +1696,7 @@ export default function WatchlistComboOptimizer({
                 setInputError(null);
               }}
               placeholder={t('comboInputPlaceholder')}
-              className="h-9 bg-elevated px-[10px] text-[13px]"
+              className="min-h-11 bg-elevated px-[10px] text-[13px] sm:h-9 sm:min-h-9"
             />
             <datalist id={`${sectionId}-catalog-datalist`}>
               {catalogProducts.slice(0, 40).map((p) => (
@@ -1708,7 +1712,10 @@ export default function WatchlistComboOptimizer({
             size="sm"
             wrap
             disabled={selectedSlugs.length >= COMBO_CART_MAX_ITEMS}
-            className="w-full shrink-0 sm:w-auto"
+            className={cn(
+              'w-full shrink-0 sm:w-auto',
+              'min-h-11 motion-reduce:transition-none sm:min-h-9'
+            )}
           >
             <CatalogUiIcon name="plus" aria-hidden="true" />
             {t('comboAddBtn')}
@@ -1738,6 +1745,7 @@ export default function WatchlistComboOptimizer({
               className={cn(
                 scrollStyles.scrollFadeX,
                 scrollStyles.scrollFadeRail,
+                'max-w-full min-w-0 snap-x snap-proximity [scrollbar-width:thin]',
                 'flex flex-nowrap gap-[8px] overflow-x-auto pb-[4px]'
               )}
               role="group"
@@ -1758,7 +1766,10 @@ export default function WatchlistComboOptimizer({
                     aria-pressed={isSelected}
                     disabled={disabled}
                     onClick={() => handleToggleSlug(cand.slug)}
-                    className="shrink-0 whitespace-nowrap"
+                    className={cn(
+                      'shrink-0 whitespace-nowrap',
+                      'min-h-11 snap-start motion-reduce:transition-none sm:min-h-9'
+                    )}
                   >
                     {cand.name}
                     {cand.minPrice > 0 &&
@@ -1773,7 +1784,7 @@ export default function WatchlistComboOptimizer({
 
       {/* Optimizer Controls */}
       <div className="mb-[16px] grid grid-cols-1 items-end gap-[16px] sm:grid-cols-2 lg:grid-cols-4">
-        <div className="flex min-h-9 min-w-0 items-center gap-[8px]">
+        <div className="flex min-h-11 min-w-0 items-center gap-[8px] sm:min-h-9">
           <input
             id={`${sectionId}-official-only`}
             type="checkbox"
@@ -1781,7 +1792,7 @@ export default function WatchlistComboOptimizer({
             onChange={(e) =>
               applyComboUpdate({ officialOnly: e.target.checked })
             }
-            className="h-4 w-4 shrink-0 cursor-pointer accent-brand"
+            className="h-4 w-4 shrink-0 cursor-pointer accent-brand focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
           />
           <label
             htmlFor={`${sectionId}-official-only`}
@@ -1811,7 +1822,7 @@ export default function WatchlistComboOptimizer({
             onChange={(e) =>
               applyComboUpdate({ minTrust: clampComboMinTrust(e.target.value) })
             }
-            className="block h-9 w-full cursor-pointer accent-brand"
+            className="block h-11 w-full cursor-pointer accent-brand focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:h-9"
           />
         </div>
 
@@ -1831,7 +1842,7 @@ export default function WatchlistComboOptimizer({
                 maxStores: clampComboMaxStores(e.target.value),
               })
             }
-            className="bg-elevated"
+            className="min-h-11 bg-elevated sm:min-h-9"
           >
             {[1, 2, 3, 4, 5].map((n) => (
               <option key={n} value={n}>
@@ -1864,7 +1875,7 @@ export default function WatchlistComboOptimizer({
               });
             }}
             onBlur={() => setShippingDraft(String(shippingVnd))}
-            className="rate-tabular h-9 bg-elevated px-[10px] text-[13px]"
+            className="rate-tabular min-h-11 bg-elevated px-[10px] text-[13px] sm:h-9 sm:min-h-9"
           />
           <datalist id={`${sectionId}-shipping-presets`}>
             {OG_COMBO_SHIPPING_PRESETS.map((preset) => (
@@ -1893,6 +1904,7 @@ export default function WatchlistComboOptimizer({
                 wrap
                 data-testid="combo-og-snap-mintrust-btn"
                 onClick={() => applyComboUpdate({ minTrust: snappedMinTrust })}
+                className="min-h-11 motion-reduce:transition-none sm:min-h-9"
               >
                 {t('comboOgSnapMinTrustBtn', { target: snappedMinTrust })}
               </Button>
@@ -1915,7 +1927,7 @@ export default function WatchlistComboOptimizer({
                       setShippingDraft(String(preset));
                       applyComboUpdate({ shippingVnd: preset });
                     }}
-                    className="rate-tabular"
+                    className="rate-tabular min-h-11 motion-reduce:transition-none sm:min-h-9"
                   >
                     {preset === 0
                       ? formatPriceVnd(0, locale)
@@ -1968,6 +1980,7 @@ export default function WatchlistComboOptimizer({
             size="sm"
             wrap
             onClick={handleRetry}
+            className="min-h-11 motion-reduce:transition-none sm:min-h-9"
           >
             {t('comboRetryBtn')}
           </Button>
@@ -2017,7 +2030,7 @@ export default function WatchlistComboOptimizer({
                         <IntentLink
                           href={diag.productHref}
                           data-slot="link"
-                          className="text-[13px] font-semibold text-status-warn-fg underline hover:text-fg-primary"
+                          className="text-[13px] font-semibold text-status-warn-fg underline transition-colors hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none"
                         >
                           {diag.retiredVariant
                             ? t('comboChooseLiveVariantLink')

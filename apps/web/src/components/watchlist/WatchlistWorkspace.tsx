@@ -2939,6 +2939,7 @@ export default function WatchlistWorkspace({
                   size="sm"
                   wrap
                   onClick={handleCopyPortfolioMarkdown}
+                  className="min-h-11 motion-reduce:transition-none sm:min-h-9"
                 >
                   {copiedPortfolioMd
                     ? t('copiedPortfolioMdBtn')
@@ -2950,6 +2951,7 @@ export default function WatchlistWorkspace({
                   size="sm"
                   wrap
                   onClick={handleDownloadPortfolioCsv}
+                  className="min-h-11 motion-reduce:transition-none sm:min-h-9"
                 >
                   {t('exportCsvBtn')}
                 </Button>
@@ -2960,6 +2962,7 @@ export default function WatchlistWorkspace({
                   wrap
                   onClick={handleDownloadPortfolioJson}
                   data-testid="download-watchlist-json-btn"
+                  className="min-h-11 motion-reduce:transition-none sm:min-h-9"
                 >
                   {t('exportJsonBtn')}
                 </Button>
@@ -2981,7 +2984,13 @@ export default function WatchlistWorkspace({
               if (sameCatItems.length < 2) return null;
               const catSlug = firstCat.replace(/^\//, '') || 'smartphones';
               return (
-                <Button variant="primary" size="sm" wrap asChild>
+                <Button
+                  variant="primary"
+                  size="sm"
+                  wrap
+                  asChild
+                  className="min-h-11 motion-reduce:transition-none sm:min-h-9"
+                >
                   <IntentLink
                     href={`/compare?cat=${catSlug}&slugs=${sameCatItems
                       .slice(0, 4)
@@ -3124,7 +3133,7 @@ export default function WatchlistWorkspace({
                 size="sm"
                 wrap
                 disabled={isSyncingCloud}
-                className="w-full"
+                className="min-h-11 w-full motion-reduce:transition-none sm:min-h-9"
               >
                 {isSyncingCloud ? t('cloudSyncingBtn') : t('cloudSyncBtn')}
               </Button>
@@ -3155,7 +3164,7 @@ export default function WatchlistWorkspace({
                   <IntentLink
                     href={buildWatchlistSignInHref()}
                     data-testid="watchlist-cloud-signin-cta"
-                    className="font-semibold text-ink-primary underline hover:opacity-90"
+                    className="inline-flex min-h-11 items-center font-semibold text-ink-primary underline hover:opacity-90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none sm:min-h-0"
                   >
                     {t('cloudSignInCta')}
                   </IntentLink>
@@ -3271,6 +3280,7 @@ export default function WatchlistWorkspace({
                       disabled={unsubBanner.status === 'submitting'}
                       onClick={() => void handleConfirmUnsubscribe()}
                       data-testid="watchlist-unsubscribe-confirm-btn"
+                      className="min-h-11 motion-reduce:transition-none sm:min-h-9"
                     >
                       {unsubBanner.status === 'submitting'
                         ? t('unsubSubmittingBtn')
@@ -3285,6 +3295,7 @@ export default function WatchlistWorkspace({
                   wrap
                   onClick={handleDismissUnsubscribe}
                   data-testid="watchlist-unsubscribe-dismiss-btn"
+                  className="min-h-11 motion-reduce:transition-none sm:min-h-9"
                 >
                   {t('unsubDismissBtn')}
                 </Button>
@@ -3428,7 +3439,7 @@ export default function WatchlistWorkspace({
             data-testid="watchlist-controls-bar"
           >
             <div
-              className="flex flex-wrap items-center gap-[8px]"
+              className="flex max-w-full min-w-0 flex-nowrap items-center gap-[8px] overflow-x-auto pb-[4px] snap-x snap-proximity [scrollbar-width:thin] sm:flex-wrap sm:overflow-visible sm:pb-[0px]"
               role="group"
               aria-label={controlsCopy.filterGroupLabel}
             >
@@ -3436,10 +3447,10 @@ export default function WatchlistWorkspace({
                 type="button"
                 variant={filterMode === 'all' ? 'primary' : 'outline'}
                 size="sm"
-                wrap
                 aria-pressed={filterMode === 'all'}
                 onClick={() => setFilterMode('all')}
                 data-testid="watchlist-filter-all"
+                className="min-h-11 shrink-0 snap-start whitespace-nowrap motion-reduce:transition-none sm:min-h-9"
               >
                 {controlsCopy.filterAll} ({formatNumber(items.length, locale)})
               </Button>
@@ -3449,10 +3460,10 @@ export default function WatchlistWorkspace({
                   filterMode === 'target_reached' ? 'primary' : 'outline'
                 }
                 size="sm"
-                wrap
                 aria-pressed={filterMode === 'target_reached'}
                 onClick={() => setFilterMode('target_reached')}
                 data-testid="watchlist-filter-reached"
+                className="min-h-11 shrink-0 snap-start whitespace-nowrap motion-reduce:transition-none sm:min-h-9"
               >
                 {controlsCopy.filterReached} (
                 {formatNumber(reachedCount, locale)})
@@ -3476,7 +3487,7 @@ export default function WatchlistWorkspace({
                   )
                 }
                 data-testid="watchlist-sort-select"
-                className="h-[34px] rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-[var(--rate-input-border)] bg-surface px-[10px] text-[13px] font-medium text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink-primary"
+                className="min-h-11 rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-[var(--rate-input-border)] bg-surface px-[10px] text-[13px] font-medium text-fg-primary transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none sm:h-9 sm:min-h-9"
               >
                 <option value="newest">{controlsCopy.sortNewest}</option>
                 <option value="biggest_drop">
@@ -3504,6 +3515,7 @@ export default function WatchlistWorkspace({
                 wrap
                 onClick={() => setFilterMode('all')}
                 data-testid="watchlist-filter-reset-btn"
+                className="min-h-11 motion-reduce:transition-none sm:min-h-9"
               >
                 {controlsCopy.resetFilterBtn}
               </Button>
@@ -3743,7 +3755,7 @@ export default function WatchlistWorkspace({
                             <IntentLink
                               href={detailHref}
                               data-slot="link"
-                              className="text-fg-primary no-underline hover:text-ink-primary"
+                              className="text-fg-primary no-underline transition-colors hover:text-ink-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none"
                             >
                               {itemDisplayName}
                             </IntentLink>
@@ -3934,7 +3946,7 @@ export default function WatchlistWorkspace({
                                 )
                               );
                             }}
-                            className="mt-[4px]"
+                            className="mt-[4px] min-h-11 motion-reduce:transition-none sm:min-h-9"
                           >
                             {t('editTargetBtn')}
                           </Button>
@@ -3961,7 +3973,7 @@ export default function WatchlistWorkspace({
                               <IntentLink
                                 href={detailHref}
                                 data-slot="link"
-                                className="font-semibold text-status-warn-fg underline hover:text-fg-primary"
+                                className="font-semibold text-status-warn-fg underline transition-colors hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none"
                                 aria-label={t('labelWithItem', {
                                   label: t('sizeRequiredProductLink'),
                                   name: itemDisplayName,
@@ -3985,6 +3997,7 @@ export default function WatchlistWorkspace({
                                   size="sm"
                                   wrap
                                   onClick={() => void chooseSize(item, choice)}
+                                  className="min-h-11 motion-reduce:transition-none sm:min-h-9"
                                 >
                                   {choice.label}
                                   {choice.minPrice > 0 &&
@@ -4003,6 +4016,7 @@ export default function WatchlistWorkspace({
                                 label: t('sizeRequiredCta'),
                                 name: itemDisplayName,
                               })}
+                              className="min-h-11 motion-reduce:transition-none sm:min-h-9"
                             >
                               {t('sizeRequiredCta')}
                             </Button>
@@ -4091,7 +4105,7 @@ export default function WatchlistWorkspace({
                                     : 'noopener noreferrer'
                                 }
                                 data-slot="link"
-                                className="text-[13px] font-semibold text-ink-primary no-underline hover:underline"
+                                className="inline-flex min-h-11 items-center text-[13px] font-semibold text-ink-primary no-underline transition-colors hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none sm:min-h-0"
                                 aria-label={t('labelWithItem', {
                                   label: openDealText,
                                   name: itemDisplayName,
@@ -4145,7 +4159,7 @@ export default function WatchlistWorkspace({
                                 editBtnRefs.current.get(item.slug)?.focus(),
                             });
                           }}
-                          className="h-9 flex-1 font-semibold"
+                          className="min-h-11 flex-1 font-semibold sm:h-9 sm:min-h-9"
                         />
                         <Button
                           type="button"
@@ -4160,6 +4174,7 @@ export default function WatchlistWorkspace({
                               editBtnRefs.current.get(item.slug)?.focus();
                             }
                           }}
+                          className="min-h-11 motion-reduce:transition-none sm:min-h-9"
                         >
                           {t('saveBtn')}
                         </Button>
@@ -4179,6 +4194,7 @@ export default function WatchlistWorkspace({
                               editBtnRefs.current.get(item.slug)?.focus();
                             }
                           }}
+                          className="min-h-11 motion-reduce:transition-none sm:min-h-9"
                         >
                           {t('cancelBtn')}
                         </Button>
@@ -4195,6 +4211,7 @@ export default function WatchlistWorkspace({
                         aria-label={t('removeFromWatchlistAria', {
                           name: itemDisplayName,
                         })}
+                        className="min-h-11 motion-reduce:transition-none sm:min-h-9"
                       >
                         {t('removeFromWatchlistBtn')}
                       </Button>
@@ -4205,6 +4222,7 @@ export default function WatchlistWorkspace({
                             size="sm"
                             wrap
                             asChild
+                            className="min-h-11 motion-reduce:transition-none sm:min-h-9"
                           >
                             <IntentLink
                               href={`${detailHref}#price-history-section`}
@@ -4216,7 +4234,13 @@ export default function WatchlistWorkspace({
                             </IntentLink>
                           </Button>
                         )}
-                        <Button variant="primary" size="sm" wrap asChild>
+                        <Button
+                          variant="primary"
+                          size="sm"
+                          wrap
+                          asChild
+                          className="min-h-11 motion-reduce:transition-none sm:min-h-9"
+                        >
                           <IntentLink
                             href={detailHref}
                             aria-label={t('viewBestSellersAria', {
