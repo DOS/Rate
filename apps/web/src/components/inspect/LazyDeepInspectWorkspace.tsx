@@ -271,7 +271,9 @@ export type InspectFacadeControlDescriptor =
   | { readonly kind: 'copy-link' }
   | { readonly kind: 'compare' }
   | { readonly kind: 'watchlist' }
-  | { readonly kind: 'price-watch' };
+  | { readonly kind: 'price-watch' }
+  | { readonly kind: 'origin-mode' }
+  | { readonly kind: 'open-camera' };
 
 export interface PendingInspectInteraction {
   query: string | null;
@@ -285,6 +287,8 @@ export interface PendingInspectInteraction {
   toggleCompare: boolean;
   toggleWatchlist: boolean;
   openPriceWatch: boolean;
+  openOriginMode: boolean;
+  openCameraScanner: boolean;
   focusControl: InspectFacadeControlDescriptor | null;
 }
 
@@ -301,6 +305,8 @@ export function createEmptyPendingInspectInteraction(): PendingInspectInteractio
     toggleCompare: false,
     toggleWatchlist: false,
     openPriceWatch: false,
+    openOriginMode: false,
+    openCameraScanner: false,
     focusControl: null,
   };
 }
@@ -517,6 +523,8 @@ export function detectInspectFacadeControl(
   if (controlHint === 'compare') return { kind: 'compare' };
   if (controlHint === 'watchlist') return { kind: 'watchlist' };
   if (controlHint === 'price-watch') return { kind: 'price-watch' };
+  if (controlHint === 'origin-mode') return { kind: 'origin-mode' };
+  if (controlHint === 'open-camera') return { kind: 'open-camera' };
 
   return null;
 }
@@ -779,6 +787,10 @@ export function observeInspectFacadeInteraction(
       pending.toggleWatchlist = !pending.toggleWatchlist;
     } else if (control.kind === 'price-watch') {
       pending.openPriceWatch = true;
+    } else if (control.kind === 'origin-mode') {
+      pending.openOriginMode = true;
+    } else if (control.kind === 'open-camera') {
+      pending.openCameraScanner = true;
     }
 
     setPointerDown(false);
@@ -934,6 +946,16 @@ function queryLiveControlElement(
       'button[data-slot="button"][aria-controls$="-editor"]'
     );
   }
+  if (control.kind === 'origin-mode') {
+    return container.querySelector<HTMLElement>(
+      '[data-testid="inspect-mode-origin"]'
+    );
+  }
+  if (control.kind === 'open-camera') {
+    return container.querySelector<HTMLElement>(
+      '[data-testid="inspect-open-camera-btn"]'
+    );
+  }
   if (control.kind === 'compare' || control.kind === 'watchlist') {
     if (typeof container.querySelectorAll !== 'function') return null;
     const toggleButtons = Array.from(
@@ -973,6 +995,8 @@ export function replayPendingInspectInteraction(
   pending.toggleCompare = false;
   pending.toggleWatchlist = false;
   pending.openPriceWatch = false;
+  pending.openOriginMode = false;
+  pending.openCameraScanner = false;
   pending.focusControl = null;
 
   if (!container || container.isConnected === false) {
@@ -1088,6 +1112,22 @@ export function replayPendingInspectInteraction(
   if (snapshot.openPriceWatch) {
     actionQueue.push(() => {
       const btn = queryLiveControlElement(container, { kind: 'price-watch' });
+      if (btn && typeof btn.click === 'function') {
+        btn.click();
+      }
+    });
+  }
+
+  if (snapshot.openCameraScanner) {
+    actionQueue.push(() => {
+      const btn = queryLiveControlElement(container, { kind: 'open-camera' });
+      if (btn && typeof btn.click === 'function') {
+        btn.click();
+      }
+    });
+  } else if (snapshot.openOriginMode) {
+    actionQueue.push(() => {
+      const btn = queryLiveControlElement(container, { kind: 'origin-mode' });
       if (btn && typeof btn.click === 'function') {
         btn.click();
       }
