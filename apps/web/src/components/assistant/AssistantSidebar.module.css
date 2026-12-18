@@ -350,12 +350,34 @@
   background-color: var(--rate-bg-surface);
 }
 
+.citationHeaderRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.25rem 0.5rem;
+}
+
 .citationItemLink {
   color: var(--rate-fg-primary);
   font-size: 0.8125rem;
   font-weight: 700;
   line-height: 1.35;
   text-decoration: none;
+}
+
+.citationFreshnessBadge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.125rem 0.4375rem;
+  border-radius: 999px;
+  border: 1px solid var(--rate-border-subtle);
+  background-color: var(--rate-bg-elevated);
+  color: var(--rate-fg-secondary);
+  font-size: 0.6875rem;
+  font-weight: 600;
+  line-height: 1.3;
+  white-space: nowrap;
 }
 
 .citationItemLink:hover {

@@ -1811,6 +1811,7 @@ export default function ShoppingIntentPanel({
 
   return (
     <section
+      id="shopping-intent"
       aria-labelledby={`${sectionId}-title`}
       aria-busy={isMatching}
       data-testid="watchlist-shopping-intent"

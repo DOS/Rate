@@ -433,6 +433,7 @@ export default async function WatchlistPage({
       </Card>
 
       <div
+        id="shopping-intent"
         className="rate-scoreboard-dark rate-surface-dark mb-[24px] min-h-[540px] p-[16px] sm:min-h-[450px] md:p-[24px] lg:min-h-[410px]"
         aria-busy="true"
         data-testid="watchlist-shopping-intent"

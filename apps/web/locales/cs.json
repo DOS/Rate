@@ -1592,7 +1592,11 @@
     "filterSheetCloseAria": "Zavřít filtry nabídek",
     "filterSheetActiveBadge": "{count, plural, one {# aktivní} few {# aktivní} other {# aktivních}}",
     "filterSheetResetBtn": "Obnovit",
-    "filterSheetApplyBtn": "Zobrazit {count, plural, one {# nabídku} few {# nabídky} other {# nabídek}}"
+    "filterSheetApplyBtn": "Zobrazit {count, plural, one {# nabídku} few {# nabídky} other {# nabídek}}",
+    "intentStripEyebrow": "Nákupní záměr",
+    "intentStripTitle": "Spusťte rychlé hlídání slev podle záměru",
+    "intentStripSubtitle": "Vyberte rychlou předvolbu nebo zadejte vlastní kritéria v seznamu sledování bez přihlášení.",
+    "intentStripCustomCta": "Vlastní záměr →"
   },
   "inspect": {
     "metaTitle": "Kontrola odkazu na produkt a falešných slev | Rate.vn",

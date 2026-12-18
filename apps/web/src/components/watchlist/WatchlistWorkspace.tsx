@@ -321,6 +321,7 @@ const COMBO_OPTIMIZER_FALLBACK = (
 
 const SHOPPING_INTENT_FALLBACK = (
   <div
+    id="shopping-intent"
     className="rate-scoreboard-dark rate-surface-dark mb-[24px] min-h-[540px] p-[16px] sm:min-h-[450px] md:p-[24px] lg:min-h-[410px]"
     aria-busy="true"
     data-testid="watchlist-shopping-intent"
@@ -2258,6 +2259,17 @@ export default function WatchlistWorkspace({
       return;
     }
     try {
+      if (
+        typeof window !== 'undefined' &&
+        window.location?.hash === '#shopping-intent'
+      ) {
+        setShoppingIntentMounted(true);
+        return;
+      }
+    } catch {
+      // Ignore location hash errors in restricted environments.
+    }
+    try {
       const rawSavedIntents =
         typeof window !== 'undefined' && window.localStorage
           ? window.localStorage.getItem('rate_shopping_intents_v1')
@@ -2876,6 +2888,7 @@ export default function WatchlistWorkspace({
         </Suspense>
       ) : (
         <div
+          id="shopping-intent"
           ref={shoppingIntentSentinelRef}
           className="rate-scoreboard-dark rate-surface-dark mb-[24px] min-h-[540px] p-[16px] sm:min-h-[450px] md:p-[24px] lg:min-h-[410px]"
           aria-busy="true"
