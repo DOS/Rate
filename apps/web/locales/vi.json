@@ -1592,7 +1592,11 @@
     "filterSheetCloseAria": "Đóng bộ lọc deal",
     "filterSheetActiveBadge": "{count} đang chọn",
     "filterSheetResetBtn": "Đặt lại",
-    "filterSheetApplyBtn": "Xem {count} deal"
+    "filterSheetApplyBtn": "Xem {count} deal",
+    "intentStripEyebrow": "Săn deal tự động",
+    "intentStripTitle": "Đặt mục tiêu săn deal nhanh theo nhu cầu",
+    "intentStripSubtitle": "Chọn nhanh tiêu chí mẫu hoặc tự nhập nhu cầu trên Watchlist, không cần đăng nhập.",
+    "intentStripCustomCta": "Tự nhập nhu cầu →"
   },
   "inspect": {
     "metaTitle": "Kiểm tra link sản phẩm và giảm giá ảo | Rate.vn",

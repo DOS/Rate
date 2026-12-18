@@ -4746,12 +4746,88 @@ export async function handleAssistantSendMessage(
       return null;
     };
     const replyText = extractReplyText(sanitizedData);
+    const extractReplyCitations = (
+      node: unknown
+    ): Array<Record<string, unknown>> => {
+      if (!isPlainRecord(node)) return [];
+      const candidates: unknown[] = [readSafeOwnProp(node, 'citations')];
+      for (const containerKey of ['payload', 'message', 'data']) {
+        const nested = readSafeOwnProp(node, containerKey);
+        if (isPlainRecord(nested)) {
+          candidates.push(readSafeOwnProp(nested, 'citations'));
+        }
+      }
+      const SAFE_CITATION_SLUG_RE = /^[a-z0-9][a-z0-9-]{0,159}$/i;
+      const SAFE_CITATION_VARIANT_RE = /^[a-z0-9][a-z0-9._-]{0,79}$/i;
+      const SAFE_CITATION_URL_RE =
+        /^(?:https:\/\/(?:www\.)?rate\.vn\/[^\s"'<>]{1,480}|\/(?!\/)[^\s"'<>]{1,480})$/i;
+      const out: Array<Record<string, unknown>> = [];
+      for (const candidate of candidates) {
+        if (!safeIsArray(candidate)) continue;
+        for (let i = 0; i < candidate.length && out.length < 32; i += 1) {
+          const item = candidate[i];
+          if (!isPlainRecord(item)) continue;
+          const cleanItem: Record<string, unknown> = {};
+          for (const field of [
+            'slug',
+            'href',
+            'canonical_citation_url',
+            'url',
+            'variant_key',
+            'variantKey',
+            'observed_at',
+            'price_observed_at',
+          ]) {
+            const val = readSafeOwnProp(item, field);
+            if (typeof val !== 'string') continue;
+            const trimmed = val.trim();
+            if (!trimmed) continue;
+            if (field === 'observed_at' || field === 'price_observed_at') {
+              const lower = trimmed.toLowerCase();
+              if (
+                trimmed.length > 64 ||
+                lower === 'unknown' ||
+                lower === 'null' ||
+                lower === 'n/a' ||
+                !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?(?:Z|[+-]\d{2}:?\d{2})$/i.test(
+                  trimmed
+                )
+              ) {
+                continue;
+              }
+            } else if (field === 'slug') {
+              if (!SAFE_CITATION_SLUG_RE.test(trimmed)) continue;
+            } else if (field === 'variant_key' || field === 'variantKey') {
+              if (!SAFE_CITATION_VARIANT_RE.test(trimmed)) continue;
+            } else if (
+              field === 'href' ||
+              field === 'url' ||
+              field === 'canonical_citation_url'
+            ) {
+              if (trimmed.length > 512 || !SAFE_CITATION_URL_RE.test(trimmed)) {
+                continue;
+              }
+            }
+            setOwnProp(cleanItem, field, trimmed);
+          }
+          if (Object.keys(cleanItem).length > 0) {
+            out.push(cleanItem);
+          }
+        }
+        if (out.length > 0) break;
+      }
+      return out;
+    };
+    const replyCitations = extractReplyCitations(sanitizedData);
     const jsonPayload: Record<string, unknown> = {
       ok: true,
       data: sanitizedData,
     };
     if (replyText) {
       setOwnProp(jsonPayload, 'text', replyText);
+    }
+    if (replyCitations.length > 0) {
+      setOwnProp(jsonPayload, 'citations', replyCitations);
     }
 
     return finishWithMetric(

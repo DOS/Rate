@@ -1592,7 +1592,11 @@
     "filterSheetCloseAria": "Close deal filters",
     "filterSheetActiveBadge": "{count} active",
     "filterSheetResetBtn": "Reset",
-    "filterSheetApplyBtn": "Show {count, plural, one {# deal} other {# deals}}"
+    "filterSheetApplyBtn": "Show {count, plural, one {# deal} other {# deals}}",
+    "intentStripEyebrow": "Shopping Intent",
+    "intentStripTitle": "Launch a Shopping Intent deal watch",
+    "intentStripSubtitle": "Pick a quick preset or enter your own criteria on Watchlist, no sign-in required.",
+    "intentStripCustomCta": "Custom intent →"
   },
   "inspect": {
     "metaTitle": "Check a product link and fake discounts | Rate.vn",
