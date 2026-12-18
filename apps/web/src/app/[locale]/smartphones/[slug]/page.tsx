@@ -2020,7 +2020,7 @@ export async function ProductDetailView({
           : undefined
       }
       fallback={
-        <div className="rate-pdv-noimage">
+        <div className="flex items-center justify-center py-[24px]">
           <ImagePlaceholder
             category={categorySlug}
             entityType={product.entity_type}
@@ -2512,9 +2512,14 @@ export async function ProductDetailView({
                     )}
 
                     {heroAboutSummary && (
-                      <p className="rate-pdv-about hidden md:block">
-                        <ContentText text={heroAboutSummary} locale={locale} />
-                      </p>
+                      <div className="hidden md:block">
+                        <p className="m-[0px]! line-clamp-3 text-[14px]! leading-[1.5]! text-fg-secondary!">
+                          <ContentText
+                            text={heroAboutSummary}
+                            locale={locale}
+                          />
+                        </p>
+                      </div>
                     )}
 
                     {isOrganization &&
@@ -2654,7 +2659,7 @@ export async function ProductDetailView({
                     heroStats.minPrice > 0 &&
                     heroStats.sellerCount > 0 ? (
                       <div className="flex flex-wrap items-center gap-[8px]">
-                        <p className="rate-pdv-price-line m-[0px]!">
+                        <p className="rate-pdv-price-line m-[0px]! text-[15px]! text-fg-secondary!">
                           {t.rich(
                             effectiveHasUnitSuffix
                               ? 'heroPriceLineCurrency'
@@ -2663,7 +2668,7 @@ export async function ProductDetailView({
                               price: heroMinPriceFormatted,
                               count: heroStats.sellerCount,
                               strong: (chunks) => (
-                                <strong className="rate-tabular">
+                                <strong className="rate-tabular text-[18px] text-fg-primary">
                                   {chunks}
                                 </strong>
                               ),
@@ -2679,8 +2684,8 @@ export async function ProductDetailView({
                     ) : (
                       isPlace &&
                       heroPlacePriceFormatted && (
-                        <p className="rate-pdv-price-line m-[0px]!">
-                          <strong className="rate-tabular">
+                        <p className="rate-pdv-price-line m-[0px]! text-[15px]! text-fg-secondary!">
+                          <strong className="rate-tabular text-[18px] text-fg-primary">
                             {heroPlacePriceFormatted}
                           </strong>
                         </p>
@@ -2759,9 +2764,9 @@ export async function ProductDetailView({
                           />
                         )}
                         {singleVariantLabel && (
-                          <div className="rate-pdv-variant-row">
+                          <div className="flex flex-wrap items-center gap-[6px]">
                             <span
-                              className="rate-pdv-variant-chip is-current"
+                              className="inline-flex min-h-[26px] items-center rounded-[6px] border border-solid border-border-strong bg-elevated px-[10px] py-[4px] text-[13px] leading-[1.25] font-semibold text-fg-primary"
                               data-testid="pdv-single-variant-chip"
                             >
                               <ContentText
@@ -2773,11 +2778,11 @@ export async function ProductDetailView({
                         )}
                         {productColors.length > 0 && (
                           <div
-                            className="rate-pdv-colors"
+                            className="rate-pdv-colors flex flex-wrap items-center gap-[6px]"
                             role="group"
                             aria-label={t('availableColors')}
                           >
-                            <span className="rate-pdv-colors-label">
+                            <span className="text-[13px] font-medium text-fg-secondary">
                               {t('availableColors')}
                             </span>
                             {productColors.map((c, i) => (
@@ -2834,9 +2839,11 @@ export async function ProductDetailView({
                     })}
 
                 {!isNonRetailEntity && (
-                  <details className="rate-pdv-devinfo mt-[8px]">
-                    <summary>{t('devInfoToggle')}</summary>
-                    <p>
+                  <details className="mt-[8px] text-xs text-fg-muted">
+                    <summary className="cursor-pointer font-semibold">
+                      {t('devInfoToggle')}
+                    </summary>
+                    <p className="mt-[8px]! mb-[0px]!">
                       {t('canonicalModelKeyLabel')}{' '}
                       <code>{product.model_key}</code>
                     </p>
@@ -3298,19 +3305,20 @@ export async function ProductDetailView({
                             className="flex h-full flex-col overflow-hidden p-[16px]"
                           >
                             <div className="mb-[16px] flex items-center gap-[12px]">
-                              <div className={specStyles.pr}>
+                              <div className="flex h-16 w-16 shrink-0 items-center justify-center rounded-[8px] border border-solid border-border-subtle bg-surface p-[8px]">
                                 {/* A dropped store image gives way to the category icon
                                 (DOS/Rate#2915), like the main image above. */}
                                 <ProductImage
                                   loading="lazy"
                                   decoding="async"
+                                  className="max-h-full max-w-full object-contain"
                                   srcSet={
                                     peerThumb
                                       ? (deviceImageSrcSet(peerThumb) ??
                                         undefined)
                                       : undefined
                                   }
-                                  // 68 px box less padding and border.
+                                  // 64 px box less padding and border.
                                   sizes="50px"
                                   src={peerThumb}
                                   alt={peerDisplayName}
@@ -3322,7 +3330,7 @@ export async function ProductDetailView({
                                   }
                                 />
                               </div>
-                              <div className="rate-pdv-peer-body">
+                              <div className="rate-pdv-peer-body min-w-0 flex-1 overflow-hidden">
                                 <div className="mb-[4px] flex flex-wrap items-center gap-[4px]">
                                   <Badge variant="secondary">
                                     {formatPlaceBrandLabel(peer.brand, locale)}
@@ -3339,12 +3347,11 @@ export async function ProductDetailView({
                                     )}
                                   />
                                 </div>
-                                <h4
-                                  className={`rate-pdv-peer-title mt-[0px]! ${specStyles.pt}`}
-                                >
+                                <h4 className="rate-pdv-peer-title mt-[0px]! mb-[4px]! line-clamp-2 text-[15px]! leading-[1.35]! font-bold! text-fg-primary!">
                                   <IntentLink
                                     href={peerDetailHref}
                                     data-slot="link"
+                                    className="text-fg-primary no-underline hover:underline"
                                   >
                                     {peerDisplayName}
                                   </IntentLink>
@@ -3458,7 +3465,10 @@ export async function ProductDetailView({
               data-testid="pdv-sidebar"
             >
               {/* Card 1: Pixel-Aligned Scorebox */}
-              <div className="rate-sb-card" data-testid="pdv-sidebar-score">
+              <div
+                className="rate-sb-card flex flex-col gap-[10px] rounded-[12px] border border-solid border-border-subtle bg-surface p-[14px]"
+                data-testid="pdv-sidebar-score"
+              >
                 <div className="rate-pdv-score-grid">
                   <div className="rate-pdv-score-grid-row">
                     <span className="rate-pdv-score-role is-user">
@@ -3607,7 +3617,7 @@ export async function ProductDetailView({
 
               {/* Card 2: Yelp-Style Contact & Actions */}
               <div
-                className={`rate-sb-card flex flex-col gap-[8px]! ${specStyles.ct}`}
+                className={`rate-sb-card rounded-[12px] border border-solid border-border-subtle bg-surface p-[14px] flex flex-col gap-[8px]! ${specStyles.ct}`}
                 data-testid="pdv-sidebar-contact"
               >
                 {sidebarWebsite && sidebarWebsiteLabel && (
@@ -3679,10 +3689,16 @@ export async function ProductDetailView({
 
               {/* Card 3: Cheapest Sellers (max 3) */}
               {sidebarCheapestOffers.length > 0 && (
-                <div className="rate-sb-card" data-testid="pdv-sidebar-sellers">
-                  <h2 className="rate-sb-title">
+                <div
+                  className="rate-sb-card flex flex-col gap-[10px] rounded-[12px] border border-solid border-border-subtle bg-surface p-[14px]"
+                  data-testid="pdv-sidebar-sellers"
+                >
+                  <h2 className="m-[0px]! flex items-center justify-between gap-[8px] text-[12px]! font-bold! tracking-[0.03em] text-fg-secondary! uppercase">
                     <span>{t('sidebarCheapestSellersTitle')}</span>
-                    <a href="#offers-table" className="rate-sb-more">
+                    <a
+                      href="#offers-table"
+                      className="inline-flex min-h-[26px] items-center text-xs font-bold whitespace-nowrap text-ink-primary no-underline hover:underline"
+                    >
                       {t('sidebarAllSellersLink', { count: heroSellerCount })}
                     </a>
                   </h2>
@@ -3731,7 +3747,7 @@ export async function ProductDetailView({
                                       : 'noopener noreferrer'
                                   }
                                   data-slot="link"
-                                  className="rate-sb-link"
+                                  className="block max-w-full truncate py-[4px] text-fg-primary no-underline hover:underline"
                                 >
                                   <ContentText
                                     text={merchantDisplayName}
@@ -3745,7 +3761,7 @@ export async function ProductDetailView({
                                 />
                               )}
                             </div>
-                            <div className="rate-sb-sub">
+                            <div className="mt-[2px] flex flex-wrap items-center gap-[6px] text-xs text-fg-secondary">
                               {(() => {
                                 const offerBrand = resolveStoreBrand(
                                   offer.platform
@@ -3795,10 +3811,10 @@ export async function ProductDetailView({
               {/* Card 4: Most Helpful Review (max 1, <= 140 chars) */}
               {sidebarTopReview && sidebarTopReviewExcerpt && (
                 <div
-                  className="rate-sb-card"
+                  className="rate-sb-card flex flex-col gap-[10px] rounded-[12px] border border-solid border-border-subtle bg-surface p-[14px]"
                   data-testid="pdv-sidebar-top-review"
                 >
-                  <h2 className="rate-sb-title">
+                  <h2 className="m-[0px]! flex items-center justify-between gap-[8px] text-[12px]! font-bold! tracking-[0.03em] text-fg-secondary! uppercase">
                     <span>{t('sidebarMostHelpfulTitle')}</span>
                     {(sidebarTopReview.upvotes ?? 0) > 0 && (
                       <Badge variant="success" className="rate-tabular">
@@ -3826,7 +3842,10 @@ export async function ProductDetailView({
                     &ldquo;{sidebarTopReviewExcerpt}&rdquo;
                   </p>
                   <div className="flex justify-end">
-                    <a href="#jreviews-section" className="rate-sb-more">
+                    <a
+                      href="#jreviews-section"
+                      className="inline-flex min-h-[26px] items-center text-xs font-bold whitespace-nowrap text-ink-primary no-underline hover:underline"
+                    >
                       {t('sidebarReadMoreReviews')} -&gt;
                     </a>
                   </div>
@@ -3836,10 +3855,10 @@ export async function ProductDetailView({
               {/* Card 5: Related Products (max 3) */}
               {sidebarRelatedPeers.length > 0 && (
                 <div
-                  className="rate-sb-card rate-cv-auto rate-cv-auto-sm"
+                  className="flex flex-col gap-[10px] rounded-[12px] border border-solid border-border-subtle bg-surface p-[14px] rate-sb-card rate-cv-auto rate-cv-auto-sm"
                   data-testid="pdv-sidebar-related"
                 >
-                  <h2 className="rate-sb-title">
+                  <h2 className="m-[0px]! flex items-center justify-between gap-[8px] text-[12px]! font-bold! tracking-[0.03em] text-fg-secondary! uppercase">
                     <span>{t('sidebarRelatedProductsTitle')}</span>
                   </h2>
                   <div>
@@ -3877,7 +3896,7 @@ export async function ProductDetailView({
                       );
                       return (
                         <div key={peer.id} className="rate-sb-row">
-                          <div className="rate-sb-thumb">
+                          <div className="flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-[8px] border border-solid border-border-subtle bg-[#ffffff] p-[3px]">
                             <ProductImage
                               loading="lazy"
                               decoding="async"
@@ -3898,11 +3917,11 @@ export async function ProductDetailView({
                             <IntentLink
                               href={peerDetailHref}
                               data-slot="link"
-                              className="rate-sb-link font-semibold"
+                              className="block max-w-full truncate py-[4px] font-semibold text-fg-primary no-underline hover:underline"
                             >
                               {peerDisplayName}
                             </IntentLink>
-                            <div className="rate-tabular rate-sb-sub">
+                            <div className="rate-tabular mt-[2px] flex flex-wrap items-center gap-[6px] text-xs text-fg-secondary">
                               {peerRating > 0 && (
                                 <StarRating
                                   variant="single"
@@ -3928,7 +3947,7 @@ export async function ProductDetailView({
                           {peerVersusHref && (
                             <IntentLink
                               href={peerVersusHref}
-                              className="rate-sb-btn"
+                              className="relative z-1 inline-flex min-h-[32px] min-w-11 shrink-0 items-center justify-center rounded-[8px] border border-solid border-border-strong bg-elevated px-[10px] py-[4px] text-xs font-semibold text-fg-primary no-underline hover:border-brand hover:text-ink-primary"
                             >
                               {t('sidebarCompareShort')}
                             </IntentLink>

@@ -2755,7 +2755,7 @@ export default function DeepInspectWorkspace({
                 size="default"
                 wrap
                 disabled={loading}
-                className="min-h-12 w-full"
+                className="min-h-12 w-full motion-reduce:transition-none"
               >
                 <InspectIcon name="search" aria-hidden="true" />
                 <span>{loading ? t('inspectingBtn') : t('inspectBtn')}</span>
@@ -2764,8 +2764,8 @@ export default function DeepInspectWorkspace({
           </form>
 
           {/* Sample quick-test pills */}
-          <div className="flex flex-wrap items-center gap-[8px] pt-[8px]">
-            <span className="text-[13px] text-fg-secondary">
+          <div className="flex max-w-full min-w-0 flex-nowrap items-center gap-[8px] overflow-x-auto pt-[8px] pb-[4px] snap-x snap-proximity [scrollbar-width:thin] sm:flex-wrap sm:overflow-visible sm:pb-[0px]">
+            <span className="shrink-0 text-[13px] text-fg-secondary">
               {t('sampleLabel')}
             </span>
             {SAMPLE_AUDIT_URLS.map((s) => (
@@ -2774,8 +2774,7 @@ export default function DeepInspectWorkspace({
                 type="button"
                 variant="outline"
                 size="sm"
-                wrap
-                className="min-h-[44px] sm:min-h-9"
+                className="min-h-[44px] shrink-0 snap-start whitespace-nowrap motion-reduce:transition-none sm:min-h-9"
                 onClick={() => handleSelectSample(s.query)}
               >
                 {s.label}
@@ -3150,7 +3149,7 @@ export default function DeepInspectWorkspace({
                         <IntentLink
                           href="/deals"
                           data-slot="link"
-                          className="inline-flex min-h-[44px] items-center text-[13px] font-semibold text-ink-primary no-underline hover:underline sm:min-h-[24px]"
+                          className="inline-flex min-h-[44px] items-center text-[13px] font-semibold text-ink-primary no-underline transition-colors hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none sm:min-h-[24px]"
                         >
                           {t('openDealRadarLink')}
                         </IntentLink>
@@ -3390,7 +3389,7 @@ export default function DeepInspectWorkspace({
                       variant="primary"
                       size="sm"
                       wrap
-                      className="min-h-[44px] sm:min-h-9"
+                      className="min-h-[44px] motion-reduce:transition-none sm:min-h-9"
                       asChild
                     >
                       <IntentLink href={productHref}>
@@ -3417,7 +3416,7 @@ export default function DeepInspectWorkspace({
                       role="region"
                       tabIndex={0}
                       aria-labelledby="inspect-offers-heading"
-                      className="rounded-[10px] border-[1px] border-solid border-border-subtle bg-surface"
+                      className="rounded-[10px] border-[1px] border-solid border-border-subtle bg-surface focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
                     >
                       <table className="w-full border-collapse text-left text-[13px] text-fg-primary">
                         <thead>
@@ -3587,7 +3586,7 @@ export default function DeepInspectWorkspace({
                                     variant="outline"
                                     size="sm"
                                     wrap
-                                    className="min-h-[44px] sm:min-h-9"
+                                    className="min-h-[44px] motion-reduce:transition-none sm:min-h-9"
                                     asChild
                                   >
                                     <IntentLink
@@ -3660,9 +3659,16 @@ export default function DeepInspectWorkspace({
                       )}
                     </div>
                     {dosafeDisplay != null && (
-                      <div className="h-[8px] w-full overflow-hidden rounded-[6px] bg-elevated">
+                      <div
+                        role="progressbar"
+                        aria-label={t('dosafeRiskLabel')}
+                        aria-valuemin={0}
+                        aria-valuemax={100}
+                        aria-valuenow={Math.round(Number(dosafeDisplay.score))}
+                        className="h-[8px] w-full overflow-hidden rounded-[6px] bg-elevated"
+                      >
                         <div
-                          className={`h-full rounded-[6px] ${dosafeTailwind?.barClass ?? ''}`}
+                          className={`h-full rounded-[6px] transition-[width] duration-200 motion-reduce:transition-none ${dosafeTailwind?.barClass ?? ''}`}
                           style={{
                             width: `${dosafeDisplay.widthPct}%`,
                           }}
@@ -3690,9 +3696,18 @@ export default function DeepInspectWorkspace({
                       )}
                     </div>
                     {reviewRiskDisplay != null && (
-                      <div className="h-[8px] w-full overflow-hidden rounded-[6px] bg-elevated">
+                      <div
+                        role="progressbar"
+                        aria-label={t('reviewRiskLabel')}
+                        aria-valuemin={0}
+                        aria-valuemax={100}
+                        aria-valuenow={Math.round(
+                          Number(reviewRiskDisplay.score)
+                        )}
+                        className="h-[8px] w-full overflow-hidden rounded-[6px] bg-elevated"
+                      >
                         <div
-                          className={`h-full rounded-[6px] ${reviewRiskTailwind?.barClass ?? ''}`}
+                          className={`h-full rounded-[6px] transition-[width] duration-200 motion-reduce:transition-none ${reviewRiskTailwind?.barClass ?? ''}`}
                           style={{
                             width: `${reviewRiskDisplay.widthPct}%`,
                           }}
@@ -3706,7 +3721,7 @@ export default function DeepInspectWorkspace({
                     size="default"
                     wrap
                     asChild
-                    className="min-h-[44px] w-full sm:min-h-10"
+                    className="min-h-[44px] w-full motion-reduce:transition-none sm:min-h-10"
                   >
                     <IntentLink href={`/merchants/${merchant.id}`}>
                       <InspectIcon name="shieldCheck" aria-hidden="true" />
@@ -3835,7 +3850,7 @@ export default function DeepInspectWorkspace({
                       variant="outline-primary"
                       size="sm"
                       wrap
-                      className="min-h-[44px] sm:min-h-9"
+                      className="min-h-[44px] motion-reduce:transition-none sm:min-h-9"
                       asChild
                     >
                       <IntentLink

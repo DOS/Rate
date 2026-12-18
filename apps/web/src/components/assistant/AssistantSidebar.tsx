@@ -2840,12 +2840,15 @@ export default function AssistantSidebar({
           role="log"
           aria-live="polite"
           aria-relevant="additions text"
+          aria-busy={streaming ? 'true' : undefined}
         >
           {messages.length === 0 ? (
             <div className={styles.emptyState}>
               <p className={styles.emptyHint}>{t('emptyHint')}</p>
               <div
                 className={styles.quickPrompts}
+                role="group"
+                aria-label={t('emptyHint')}
                 data-testid="assistant-quick-prompts"
               >
                 {quickPrompts.map((prompt) => (
@@ -2983,7 +2986,11 @@ export default function AssistantSidebar({
                                     >
                                       {item.name}
                                     </IntentLink>
-                                    <div className={styles.citationChips}>
+                                    <div
+                                      className={styles.citationChips}
+                                      role="group"
+                                      aria-label={item.name}
+                                    >
                                       <button
                                         type="button"
                                         data-testid="assistant-citation-compare-btn"
@@ -3364,6 +3371,8 @@ export default function AssistantSidebar({
                   {intentCriteria ? (
                     <div
                       className={styles.intentPreviewControls}
+                      role="group"
+                      aria-label={intentCopy.previewTitle}
                       data-testid="assistant-intent-controls"
                     >
                       {intentCriteria.maxPriceVnd !== null ? (

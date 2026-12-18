@@ -815,13 +815,13 @@ export default function JReviewsSsrFacade({
     showLegacyProsCons;
 
   const authenticityInlineBlock = hasAnalyzedReviews ? (
-    <div className={styles.au}>
-      <div className={styles.ah}>
-        <span className={styles.at}>
+    <div className="border-t border-border-subtle pt-[10px]">
+      <div className={`${styles.cr} mb-[6px] gap-[6px] text-xs`}>
+        <span className="inline-flex items-center gap-[5px] font-bold text-fg-secondary">
           <ProductUiIcon name="robot" aria-hidden="true" />
           {t('authenticityCompactHeading')}
         </span>
-        <div className={styles.ap}>
+        <div className="flex flex-wrap gap-[6px]">
           <Badge variant="success">
             {t('authenticPctBadge', {
               pct: formatPlainPercent(
@@ -850,7 +850,7 @@ export default function JReviewsSsrFacade({
       </div>
       <div
         data-testid="review-authenticity-bar"
-        className={styles.ab}
+        className="flex h-[6px] w-full overflow-hidden rounded-full bg-elevated"
         aria-hidden="true"
       >
         <div
@@ -952,14 +952,14 @@ export default function JReviewsSsrFacade({
       {/* Part 1: Compact 2-Column Score Overview */}
       {hasSummaryData ? (
         <section
-          className={`rate-rv-summary ${styles.s}`}
+          className="rate-rv-summary"
           aria-label={t('summaryAria')}
           data-testid="review-summary"
         >
           <div className={styles.top}>
             <div className={styles.lc}>
               <div className={`rate-rehub-total-tile ${styles.tl}`}>
-                <div className="rate-rv-big">
+                <div className="rate-rv-big flex shrink-0 items-baseline gap-1 leading-none">
                   {overallStars != null && (
                     <>
                       <span
@@ -968,11 +968,13 @@ export default function JReviewsSsrFacade({
                       >
                         {formatRatingValue(overallStars, locale, 1)}
                       </span>
-                      <span className="rate-rv-big-den">/ 5</span>
+                      <span className="text-[14px] font-semibold text-fg-secondary rate-rv-big-den">
+                        / 5
+                      </span>
                     </>
                   )}
                 </div>
-                <div className={styles.sm}>
+                <div className="flex min-w-0 flex-col gap-[2px]">
                   <StarRating
                     value={dualScore.overall}
                     size="sm"
@@ -981,7 +983,7 @@ export default function JReviewsSsrFacade({
                     testId="jreviews-overall-score"
                   />
                   {effectiveStarCounts.total > 0 && (
-                    <div className="rate-rv-count">
+                    <div className="rate-rv-count text-xs leading-[1.3] text-fg-secondary">
                       {t('summaryReviewCount', {
                         count: effectiveStarCounts.total,
                       })}
@@ -1050,7 +1052,7 @@ export default function JReviewsSsrFacade({
             <div className={styles.rc}>
               {/* Buyer rating ALWAYS before Expert rating */}
               <div
-                className={`rate-rehub-dual-grid${hasExpertData ? ' is-dual' : ''} ${styles.dg}`}
+                className={`rate-rehub-dual-grid${hasExpertData ? ' is-dual md:grid-cols-2' : ''} mt-4 grid grid-cols-1 gap-[20px] border-t border-border-subtle pt-[16px]`}
                 data-testid="review-dual-score-grid"
               >
                 <div
@@ -1058,7 +1060,7 @@ export default function JReviewsSsrFacade({
                   data-testid="review-summary-buyer"
                 >
                   <div className="rate-rehub-col-head is-user">
-                    <span className="rate-rehub-col-title">
+                    <span className="text-xs font-bold tracking-[0.05em] text-fg-secondary uppercase">
                       {t('authenticUserScoreTitle')}
                     </span>
                     <StarRating
@@ -1083,10 +1085,7 @@ export default function JReviewsSsrFacade({
                   </div>
 
                   {summaryCriteria.length > 0 && (
-                    <div
-                      className="rate-rv-criteria"
-                      data-testid="review-criteria"
-                    >
+                    <div className="mt-3" data-testid="review-criteria">
                       {availablePointCriteria.size > 0 && (
                         <span
                           id={`${fieldId}-points-filter-desc`}
@@ -1095,7 +1094,7 @@ export default function JReviewsSsrFacade({
                           {t('pointsCriterionHint')}
                         </span>
                       )}
-                      <div className={`rate-rv-criteria-grid ${styles.cg}`}>
+                      <div className="rate-rv-criteria-grid mt-[8px] grid grid-cols-1 gap-x-[18px] gap-y-[6px] sm:grid-cols-2">
                         {summaryCriteria.map((crit) => {
                           const pct =
                             crit.score != null
@@ -1176,7 +1175,7 @@ export default function JReviewsSsrFacade({
                     data-testid="review-summary-expert"
                   >
                     <div className="rate-rehub-col-head is-expert">
-                      <span className="rate-rehub-col-title">
+                      <span className="text-xs font-bold tracking-[0.05em] text-fg-secondary uppercase">
                         {expertHeadingLabel}
                       </span>
                       <StarRating
@@ -1195,7 +1194,7 @@ export default function JReviewsSsrFacade({
                     </div>
                     {expertReviewSummary && computedExpert != null && (
                       <p
-                        className="rate-rv-expert-note mt-[6px]! mb-0! text-[12.5px] text-fg-secondary!"
+                        className="mt-[6px]! mb-0! line-clamp-2 text-[12.5px] text-fg-secondary!"
                         title={expertReviewSummary}
                       >
                         <span lang={contentLang(expertReviewSummary, locale)}>
@@ -1205,10 +1204,10 @@ export default function JReviewsSsrFacade({
                     )}
                     {automatedObjectiveCriteriaRows.length > 0 && (
                       <div
-                        className="rate-rv-criteria"
+                        className="mt-3"
                         data-testid="automated-benchmark-objective-criteria"
                       >
-                        <div className={`rate-rv-criteria-grid ${styles.cg}`}>
+                        <div className="rate-rv-criteria-grid mt-[8px] grid grid-cols-1 gap-x-[18px] gap-y-[6px] sm:grid-cols-2">
                           {automatedObjectiveCriteriaRows.map((crit) => {
                             const pct = Math.min(
                               100,
@@ -1255,8 +1254,8 @@ export default function JReviewsSsrFacade({
                       </div>
                     )}
                     {safeExpertCitations.length > 0 && (
-                      <details className="rate-rv-sources">
-                        <summary>
+                      <details className="rate-rv-sources mt-3 border-t border-border-subtle pt-[8px] text-xs">
+                        <summary className="flex cursor-pointer flex-wrap items-center gap-2 text-fg-secondary">
                           <span>{expertHeadingLabel}</span>
                           <span data-testid="expert-sources-count-badge">
                             {t('expertSourcesCountBadge', {
@@ -1277,7 +1276,7 @@ export default function JReviewsSsrFacade({
                             return (
                               <li
                                 key={citation.id}
-                                className="rate-rv-source text-[12.5px]"
+                                className="rate-rv-source flex flex-wrap items-center gap-x-[12px] gap-y-[4px] text-[12.5px]"
                                 data-testid={`expert-citation-row-${citation.sourceSlug}`}
                               >
                                 <span className="truncate font-semibold">
@@ -1340,10 +1339,10 @@ export default function JReviewsSsrFacade({
           </div>
 
           <div
-            className={`rate-rv-meta-bar ${styles.mb}`}
+            className={`${styles.pb} gap-x-[16px] gap-y-[6px]`}
             data-testid="review-summary-meta-bar"
           >
-            <div className="rate-rv-meta">
+            <div className="flex flex-wrap items-center gap-2">
               <Badge
                 variant={
                   confidenceTier === 'high'
@@ -1373,7 +1372,7 @@ export default function JReviewsSsrFacade({
               )}
             </div>
             <p
-              className="rate-rv-blend"
+              className="mb-0! line-clamp-3 text-[12px]! text-fg-secondary!"
               title={t(
                 blendNoteKey(dualScore.blendMode, {
                   isAutomatedBenchmark: effectiveAutomatedBenchmarkOnly,
@@ -1390,7 +1389,7 @@ export default function JReviewsSsrFacade({
         </section>
       ) : (
         <p
-          className="rate-rv-empty mb-[12px]! text-[13px]! text-fg-secondary!"
+          className="mb-[12px]! py-2 text-[13px]! text-fg-secondary!"
           data-testid="review-summary-empty"
         >
           {t('summaryEmpty')}
@@ -1399,11 +1398,14 @@ export default function JReviewsSsrFacade({
 
       {/* Part 2: AI Summary + Static ProductPointsBlock Parity Markup */}
       {hasAiSummarySection && (
-        <div className={styles.ai} data-testid="review-ai-summary-section">
+        <div
+          className={`border-b border-border-subtle py-[14px] ${styles.ai}`}
+          data-testid="review-ai-summary-section"
+        >
           {!hasSummaryData && authenticityInlineBlock}
           {!hasAnalyzedReviews && (
-            <div className={styles.aer}>
-              <span className={styles.at}>
+            <div className={`mb-2 ${styles.cr}`}>
+              <span className="inline-flex items-center gap-[5px] font-bold text-fg-secondary">
                 <ProductUiIcon name="robot" aria-hidden="true" />
                 {t('authenticityCompactHeading')}
               </span>
@@ -1425,7 +1427,7 @@ export default function JReviewsSsrFacade({
           {effectiveAiSummary && (
             <p
               data-testid="review-ai-verdict"
-              className={`${styles.av}${showLegacyProsCons || pointsOverview ? ` ${styles.avs}` : ''}`}
+              className={`${showLegacyProsCons || pointsOverview ? 'mt-[0px]! mb-[12px]!' : 'm-[0px]!'} text-[13.5px] leading-[1.55]!`}
             >
               <strong>{t('aiSummaryPrefix')}</strong>{' '}
               {renderAnalyzerCopy(effectiveAiSummary, tAnalyzer, locale)}
@@ -1438,9 +1440,9 @@ export default function JReviewsSsrFacade({
               data-testid="product-points-block"
               data-points-method={pointsOverview.method}
             >
-              <div className="rate-points-head">
+              <div className="rate-points-head mb-[12px] flex flex-wrap items-center justify-between gap-x-[12px] gap-y-[6px]">
                 <p
-                  className="rate-points-meta rate-tabular"
+                  className="rate-points-meta rate-tabular m-[0px]! text-[12px]! text-fg-secondary!"
                   data-testid="product-points-updated"
                 >
                   {formattedPointsUpdatedDate
@@ -1494,17 +1496,17 @@ export default function JReviewsSsrFacade({
               >
                 {pointsOverview.pros.length > 0 && (
                   <div
-                    className="rate-points-col"
+                    className="rate-points-col min-w-0 py-[4px]"
                     data-testid="product-points-pros"
                   >
-                    <h3 className="rate-points-title is-pro">
+                    <h3 className="rate-points-title is-pro mt-[0px]! mb-[8px]! text-[12px]! font-bold! tracking-[0.04em] uppercase">
                       {t('pointsProsHeading')}
                     </h3>
-                    <ul className="rate-points-list is-pro">
+                    <ul className="rate-points-list is-pro m-[0px]! flex list-none flex-col gap-[6px] p-[0px]">
                       {pointsOverview.pros.map((point) => (
                         <li
                           key={point.id}
-                          className="rate-points-item"
+                          className="rate-points-item flex min-w-0 items-baseline gap-[8px] text-[15px] leading-[1.5] text-fg-primary"
                           data-testid="product-point-pro"
                         >
                           <span
@@ -1518,7 +1520,7 @@ export default function JReviewsSsrFacade({
                               text={sanitizeDisplayText(point.label)}
                               locale={locale}
                             />{' '}
-                            <span className="rate-points-count rate-tabular">
+                            <span className="rate-points-count rate-tabular whitespace-nowrap text-[12px] text-fg-secondary">
                               {t('pointsMentionCount', {
                                 count:
                                   safePositiveInt(point.reviewerCount) ?? 1,
@@ -1533,17 +1535,17 @@ export default function JReviewsSsrFacade({
 
                 {pointsOverview.cons.length > 0 && (
                   <div
-                    className="rate-points-col"
+                    className="rate-points-col min-w-0 py-[4px]"
                     data-testid="product-points-cons"
                   >
-                    <h3 className="rate-points-title is-con">
+                    <h3 className="rate-points-title is-con mt-[0px]! mb-[8px]! text-[12px]! font-bold! tracking-[0.04em] uppercase">
                       {t('pointsConsHeading')}
                     </h3>
-                    <ul className="rate-points-list is-con">
+                    <ul className="rate-points-list is-con m-[0px]! flex list-none flex-col gap-[6px] p-[0px]">
                       {pointsOverview.cons.map((point) => (
                         <li
                           key={point.id}
-                          className="rate-points-item"
+                          className="rate-points-item flex min-w-0 items-baseline gap-[8px] text-[15px] leading-[1.5] text-fg-primary"
                           data-testid="product-point-con"
                         >
                           <span
@@ -1557,7 +1559,7 @@ export default function JReviewsSsrFacade({
                               text={sanitizeDisplayText(point.label)}
                               locale={locale}
                             />{' '}
-                            <span className="rate-points-count rate-tabular">
+                            <span className="rate-points-count rate-tabular whitespace-nowrap text-[12px] text-fg-secondary">
                               {t('pointsMentionCount', {
                                 count:
                                   safePositiveInt(point.reviewerCount) ?? 1,
@@ -1572,21 +1574,29 @@ export default function JReviewsSsrFacade({
               </div>
 
               {pointsOverview.availableCriteria.length > 0 && (
-                <p className="rate-points-hint">{t('pointsCriterionHint')}</p>
+                <p className="rate-points-hint mt-[12px]! mb-[0px]! text-[12px]! text-fg-secondary!">
+                  {t('pointsCriterionHint')}
+                </p>
               )}
             </div>
           )}
 
           {showLegacyProsCons && (
-            <div className={styles.lpc}>
-              <div className={styles.lpcl}>
-                <div className={styles.pcp}>{t('prosHeading')}</div>
+            <div className="rate-points-grid is-dual border-t border-border-subtle pt-[12px]">
+              <div className="rate-points-col min-w-0">
+                <div
+                  className={`${styles.cpct} ${styles.cpcp} mb-[6px] text-xs`}
+                >
+                  {t('prosHeading')}
+                </div>
                 {effectivePros.length === 0 ? (
                   <div className="text-[13px] text-fg-secondary">
                     {t('prosEmpty')}
                   </div>
                 ) : (
-                  <ul className={`list-none ${styles.pcu}`}>
+                  <ul
+                    className={`list-none ${styles.cpcl} gap-[6px] text-[13px] leading-[1.45] text-fg-primary`}
+                  >
                     {effectivePros.map((pro, idx) => (
                       <li key={idx} className={styles.cpci}>
                         <span
@@ -1603,14 +1613,20 @@ export default function JReviewsSsrFacade({
                   </ul>
                 )}
               </div>
-              <div className={styles.lpcr}>
-                <div className={styles.pcc}>{t('consHeading')}</div>
+              <div className="rate-points-col min-w-0">
+                <div
+                  className={`${styles.cpct} ${styles.cpcc} mb-[6px] text-xs`}
+                >
+                  {t('consHeading')}
+                </div>
                 {effectiveCons.length === 0 ? (
                   <div className="text-[13px] text-fg-secondary">
                     {t('consEmpty')}
                   </div>
                 ) : (
-                  <ul className={`list-none ${styles.pcu}`}>
+                  <ul
+                    className={`list-none ${styles.cpcl} gap-[6px] text-[13px] leading-[1.45] text-fg-primary`}
+                  >
                     {effectiveCons.map((con, idx) => (
                       <li key={idx} className={styles.cpci}>
                         <span
@@ -1658,7 +1674,10 @@ export default function JReviewsSsrFacade({
       )}
 
       {/* Part 3: Filter Bar */}
-      <div className={styles.cb} data-testid="reviews-filter-bar">
+      <div
+        className="flex flex-col gap-[10px] pt-[14px] pb-[12px]"
+        data-testid="reviews-filter-bar"
+      >
         <div className={styles.cr}>
           {counts.expert > 0 && (
             <div
@@ -1724,7 +1743,11 @@ export default function JReviewsSsrFacade({
               aria-label={t('mostMentionedGroupAria')}
               data-testid="reviews-most-mentioned"
             >
-              <span className={styles.ml}>{t('mostMentionedLabel')}</span>
+              <span
+                className={`${styles.ml} text-xs font-bold text-fg-secondary`}
+              >
+                {t('mostMentionedLabel')}
+              </span>
               {mostMentionedChips.map((chip, chipIdx) => (
                 <button
                   key={chip.keyword}
@@ -2109,12 +2132,12 @@ export default function JReviewsSsrFacade({
 
                   {/* Card Part 4: Criteria Strip */}
                   {reviewCriterionBadges.length > 0 && (
-                    <div className={`rate-rv-inline-crit ${styles.cs}`}>
+                    <div className="rate-rv-inline-crit">
                       {reviewCriterionBadges.map((badge) => (
                         <span
                           key={badge.key}
                           data-testid={`review-criterion-badge-${badge.key}`}
-                          className={`rate-rv-inline-item ${styles.ci}`}
+                          className="rate-rv-inline-item"
                         >
                           <span className="rate-rv-inline-label">
                             {badge.label}
@@ -2243,8 +2266,14 @@ export default function JReviewsSsrFacade({
 
       {/* Part 5: Pagination Controls + Cursor Load-More */}
       {(totalPages > 1 || activeNextCursor) && (
-        <div className={styles.pb} data-testid="reviews-pagination">
-          <nav className={styles.pn} aria-label={t('paginationAria')}>
+        <div
+          className={`${styles.pb} gap-[10px]`}
+          data-testid="reviews-pagination"
+        >
+          <nav
+            className="inline-flex flex-wrap items-center gap-1"
+            aria-label={t('paginationAria')}
+          >
             <button
               type="button"
               className={styles.pg}
@@ -2258,7 +2287,7 @@ export default function JReviewsSsrFacade({
               item === 'ellipsis' ? (
                 <span
                   key={`ellipsis-${idx}`}
-                  className={styles.pe}
+                  className="px-[4px] text-xs text-fg-muted"
                   aria-hidden="true"
                 >
                   ...
@@ -2289,7 +2318,7 @@ export default function JReviewsSsrFacade({
 
           <div className="flex flex-wrap items-center gap-2">
             {filteredAndSortedReviews.length > 0 && (
-              <span className={styles.ps}>
+              <span className="text-xs text-fg-secondary">
                 {t('paginationStatus', {
                   from: formatPlainNumber(pageStartIndex + 1, locale),
                   to: formatPlainNumber(

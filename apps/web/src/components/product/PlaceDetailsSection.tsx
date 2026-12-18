@@ -769,9 +769,12 @@ export default async function PlaceDetailsSection({
               data-testid="place-location-hours-block"
             >
               {hasLocationColumn && (
-                <div className={styles.plcol}>
+                <div className="min-w-0 max-w-full">
                   {(cleanAddress || coords) && (
-                    <div className={styles.mc} aria-hidden="true">
+                    <div
+                      className={`relative mb-[10px] flex h-[116px] items-center justify-center overflow-hidden rounded-[10px] border-[1px] border-solid border-border-subtle ${styles.mc}`}
+                      aria-hidden="true"
+                    >
                       <svg
                         viewBox="0 0 290 116"
                         width="100%"
@@ -888,7 +891,7 @@ export default async function PlaceDetailsSection({
               )}
 
               {hasHoursOrPriceColumn && (
-                <div className={styles.plcol}>
+                <div className="min-w-0 max-w-full">
                   {hoursRows.length > 0 && (
                     <div className={formattedPriceRange ? 'mb-[12px]' : ''}>
                       <div className="mb-[6px] flex items-center gap-[6px] text-[13px] font-bold text-fg-primary">
@@ -899,7 +902,10 @@ export default async function PlaceDetailsSection({
                         />
                         <span>{t('openingHoursLabel')}</span>
                       </div>
-                      <table className={styles.ht} data-testid="place-hours">
+                      <table
+                        className={`w-full border-collapse text-[13px] leading-[1.45] ${styles.ht}`}
+                        data-testid="place-hours"
+                      >
                         <tbody>
                           {hoursRows.map((entry, idx) => (
                             <tr key={`${entry.day}-${idx}`}>
@@ -907,8 +913,8 @@ export default async function PlaceDetailsSection({
                               <td
                                 className={
                                   entry.isClosed
-                                    ? `${styles.htv} ${styles.htc}`
-                                    : styles.htv
+                                    ? 'break-words font-semibold text-ink-danger'
+                                    : 'break-words font-medium text-fg-primary'
                                 }
                               >
                                 {entry.hours}
@@ -939,7 +945,10 @@ export default async function PlaceDetailsSection({
           )}
 
           {safeAmenities.length > 0 && (
-            <div className={styles.amsec} data-testid="place-amenities-section">
+            <div
+              className="mt-[16px] min-w-0 max-w-full border-t-[1px] border-solid border-border-subtle pt-[16px]"
+              data-testid="place-amenities-section"
+            >
               <h3 className="mt-[0px]! mb-[10px]! text-[14px]! leading-[1.4]! font-bold! text-fg-primary!">
                 {t('amenitiesHeading')}
               </h3>
@@ -952,19 +961,23 @@ export default async function PlaceDetailsSection({
                 })}
                 showLessLabel={t('amenitiesShowLess')}
               >
-                <div className={styles.amg}>
+                <div className="grid min-w-0 max-w-full grid-cols-1 gap-x-[18px] gap-y-[12px] text-[13px] leading-[1.45] sm:grid-cols-2">
                   {safeAmenities.map((item) => (
                     <div
                       key={item.key}
                       className={
                         item.available
-                          ? styles.ami
-                          : `${styles.ami} ${styles.amino}`
+                          ? 'flex min-w-0 items-center gap-[8px] text-fg-primary'
+                          : 'flex min-w-0 items-center gap-[8px] text-fg-secondary'
                       }
                       data-amenity-available={item.available ? 'true' : 'false'}
                     >
                       <span
-                        className={item.available ? styles.amy : styles.amn}
+                        className={
+                          item.available
+                            ? 'w-[16px] shrink-0 text-center font-bold text-ink-success'
+                            : 'w-[16px] shrink-0 text-center font-bold text-fg-secondary'
+                        }
                         aria-hidden="true"
                       >
                         {item.available ? '✓' : '✕'}
@@ -974,7 +987,7 @@ export default async function PlaceDetailsSection({
                           ? t('amenityAvailable')
                           : t('amenityUnavailable')}
                       </span>
-                      <span className={styles.aml}>{item.label}</span>
+                      <span className="min-w-0 break-words">{item.label}</span>
                     </div>
                   ))}
                 </div>
