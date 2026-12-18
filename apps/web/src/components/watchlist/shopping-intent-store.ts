@@ -603,6 +603,7 @@ export function selectIntentsForBackgroundCheck(
     readonly nowMs?: number;
     readonly cooldownMs?: number;
     readonly forceAll?: boolean;
+    readonly includePaused?: boolean;
     readonly maxBatch?: number;
   }
 ): SavedShoppingIntent[] {
@@ -617,6 +618,7 @@ export function selectIntentsForBackgroundCheck(
       ? options.cooldownMs
       : SHOPPING_INTENT_AUTO_CHECK_COOLDOWN_MS;
   const forceAll = options?.forceAll === true;
+  const includePaused = options?.includePaused === true;
   const maxBatch =
     typeof options?.maxBatch === 'number' &&
     Number.isInteger(options.maxBatch) &&
@@ -638,6 +640,10 @@ export function selectIntentsForBackgroundCheck(
     const item = sanitizeSavedIntentRecord(entry);
     if (!item || seenIds.has(item.id)) return;
     seenIds.add(item.id);
+    if (!includePaused && item.paused === true) {
+      idx += 1;
+      return;
+    }
     const enabled = item.alertsEnabled !== false;
     if (!forceAll) {
       if (
@@ -676,8 +682,12 @@ export function selectIntentsForBackgroundCheck(
 }
 
 export function selectAllIntentsForManualCheck(
-  intents: readonly SavedShoppingIntent[]
+  intents: readonly SavedShoppingIntent[],
+  options?: {
+    readonly includePaused?: boolean;
+  }
 ): SavedShoppingIntent[] {
+  const includePaused = options?.includePaused === true;
   const candidates: Array<{
     readonly item: SavedShoppingIntent;
     readonly checkedMs: number;
@@ -690,6 +700,10 @@ export function selectAllIntentsForManualCheck(
     const item = sanitizeSavedIntentRecord(entry);
     if (!item || seenIds.has(item.id)) return;
     seenIds.add(item.id);
+    if (!includePaused && item.paused === true) {
+      idx += 1;
+      return;
+    }
     const checkedMs = item.lastCheckedAt
       ? Date.parse(item.lastCheckedAt)
       : Number.NEGATIVE_INFINITY;
@@ -711,6 +725,22 @@ export function selectAllIntentsForManualCheck(
   });
 
   return candidates.map((c) => c.item);
+}
+
+export function countPausedShoppingIntents(
+  intents: readonly SavedShoppingIntent[]
+): number {
+  const seenIds = new Set<string>();
+  let pausedCount = 0;
+  iterateDenseOwnArray(intents, MAX_SAVED_SHOPPING_INTENTS, (entry) => {
+    const item = sanitizeSavedIntentRecord(entry);
+    if (!item || seenIds.has(item.id)) return;
+    seenIds.add(item.id);
+    if (item.paused === true) {
+      pausedCount += 1;
+    }
+  });
+  return pausedCount;
 }
 
 function sanitizeSavedIntentRecord(raw: unknown): SavedShoppingIntent | null {
@@ -741,6 +771,7 @@ function sanitizeSavedIntentRecord(raw: unknown): SavedShoppingIntent | null {
   const rawAlertsEnabled = ownProp(raw, 'alertsEnabled');
   const alertsEnabled =
     typeof rawAlertsEnabled === 'boolean' ? rawAlertsEnabled : true;
+  const paused = ownProp(raw, 'paused') === true;
   const lastCheckedAt = sanitizeOptionalIsoString(
     ownProp(raw, 'lastCheckedAt')
   );
@@ -755,6 +786,7 @@ function sanitizeSavedIntentRecord(raw: unknown): SavedShoppingIntent | null {
     updatedAt,
     syncState,
     alertsEnabled,
+    paused,
     lastCheckedAt,
     lastSeenPricesByProductId,
   };
@@ -851,6 +883,7 @@ export function saveShoppingIntent(input: {
   readonly query: string;
   readonly criteria: ShoppingIntentCriteria;
   readonly alertsEnabled?: boolean;
+  readonly paused?: boolean;
   readonly lastCheckedAt?: string | null;
   readonly lastSeenPricesByProductId?: Readonly<Record<string, number>> | null;
 }): ShoppingIntentStorageWriteResult {
@@ -907,6 +940,12 @@ export function saveShoppingIntent(input: {
       ? rawAlertsEnabled
       : (existingMatch?.alertsEnabled ?? true);
 
+  const rawPaused = ownProp(input, 'paused');
+  const paused =
+    typeof rawPaused === 'boolean'
+      ? rawPaused
+      : (existingMatch?.paused ?? false);
+
   const rawLastCheckedAt = ownProp(input, 'lastCheckedAt');
   const lastCheckedAt =
     rawLastCheckedAt === null
@@ -935,6 +974,7 @@ export function saveShoppingIntent(input: {
     updatedAt: nowIso,
     syncState: 'local_only',
     alertsEnabled,
+    paused,
     lastCheckedAt,
     lastSeenPricesByProductId,
   };
@@ -982,11 +1022,224 @@ export function setShoppingIntentAlertsEnabled(
   return { persisted: true, items: next };
 }
 
+function sanitizeSavedIntentList(
+  intents: readonly SavedShoppingIntent[]
+): SavedShoppingIntent[] {
+  const out: SavedShoppingIntent[] = [];
+  const seenIds = new Set<string>();
+  iterateDenseOwnArray(intents, MAX_SAVED_SHOPPING_INTENTS, (entry) => {
+    const item = sanitizeSavedIntentRecord(entry);
+    if (!item || seenIds.has(item.id)) return;
+    seenIds.add(item.id);
+    appendItem(out, item);
+  });
+  return out;
+}
+
+export function toggleSavedShoppingIntentPausedInList(
+  intents: readonly SavedShoppingIntent[],
+  id: string,
+  nextPaused?: boolean,
+  nowIso?: string
+): {
+  readonly changed: boolean;
+  readonly found: boolean;
+  readonly items: SavedShoppingIntent[];
+} {
+  const sanitized = sanitizeSavedIntentList(intents);
+  const cleanId = cleanBoundedText(id, 64);
+  if (
+    !cleanId ||
+    !SAFE_INTENT_ID_RE.test(cleanId) ||
+    UNSAFE_KEYS.has(cleanId.toLowerCase())
+  ) {
+    return { changed: false, found: false, items: sanitized };
+  }
+  if (nextPaused !== undefined && typeof nextPaused !== 'boolean') {
+    return { changed: false, found: false, items: sanitized };
+  }
+  const resolvedNow = sanitizeIsoString(nowIso, new Date().toISOString());
+  let found = false;
+  let changed = false;
+  const next = sanitized.map((item) => {
+    if (item.id !== cleanId) return item;
+    found = true;
+    const currentPaused = item.paused === true;
+    const targetPaused =
+      typeof nextPaused === 'boolean' ? nextPaused : !currentPaused;
+    if (currentPaused === targetPaused) return item;
+    changed = true;
+    return {
+      ...item,
+      paused: targetPaused,
+      updatedAt: resolvedNow,
+    };
+  });
+  return { changed, found, items: changed ? next : sanitized };
+}
+
+export function setShoppingIntentPaused(
+  id: string,
+  paused: boolean
+): ShoppingIntentStorageWriteResult {
+  if (typeof paused !== 'boolean') {
+    return { persisted: false, items: getSavedShoppingIntents() };
+  }
+  const current = getSavedShoppingIntents();
+  const result = toggleSavedShoppingIntentPausedInList(current, id, paused);
+  if (!result.found) {
+    return { persisted: false, items: current };
+  }
+  if (!result.changed) {
+    return { persisted: true, items: current };
+  }
+  if (!writeLocalStorageList(result.items)) {
+    return { persisted: false, items: current };
+  }
+  return { persisted: true, items: result.items };
+}
+
+export function toggleShoppingIntentPaused(
+  id: string
+): ShoppingIntentStorageWriteResult {
+  const current = getSavedShoppingIntents();
+  const result = toggleSavedShoppingIntentPausedInList(current, id);
+  if (!result.found) {
+    return { persisted: false, items: current };
+  }
+  if (!result.changed) {
+    return { persisted: true, items: current };
+  }
+  if (!writeLocalStorageList(result.items)) {
+    return { persisted: false, items: current };
+  }
+  return { persisted: true, items: result.items };
+}
+
+export interface UpdateSavedShoppingIntentInput {
+  readonly id: string;
+  readonly query: string;
+  readonly criteria: ShoppingIntentCriteria;
+  readonly paused?: boolean;
+  readonly alertsEnabled?: boolean;
+  readonly lastCheckedAt?: string | null;
+  readonly lastSeenPricesByProductId?: Readonly<Record<string, number>> | null;
+  readonly updatedAt?: string;
+}
+
+export function updateSavedShoppingIntentInList(
+  intents: readonly SavedShoppingIntent[],
+  input: UpdateSavedShoppingIntentInput
+): {
+  readonly updated: boolean;
+  readonly item: SavedShoppingIntent | null;
+  readonly items: SavedShoppingIntent[];
+} {
+  const sanitized = sanitizeSavedIntentList(intents);
+  if (!isPlainRecord(input)) {
+    return { updated: false, item: null, items: sanitized };
+  }
+  const cleanId = cleanBoundedText(ownProp(input, 'id'), 64);
+  if (
+    !cleanId ||
+    !SAFE_INTENT_ID_RE.test(cleanId) ||
+    UNSAFE_KEYS.has(cleanId.toLowerCase())
+  ) {
+    return { updated: false, item: null, items: sanitized };
+  }
+  const query = cleanBoundedText(
+    ownProp(input, 'query'),
+    MAX_SHOPPING_INTENT_QUERY_LENGTH
+  );
+  const criteria = sanitizeShoppingIntentCriteriaClient(
+    ownProp(input, 'criteria')
+  );
+  if (!query || !criteria || !hasActiveShoppingIntentCriteria(criteria)) {
+    return { updated: false, item: null, items: sanitized };
+  }
+
+  const resolvedNow = sanitizeIsoString(
+    ownProp(input, 'updatedAt'),
+    new Date().toISOString()
+  );
+  const nextSig = buildCriteriaSignature(criteria);
+  const rawPaused = ownProp(input, 'paused');
+  const rawAlertsEnabled = ownProp(input, 'alertsEnabled');
+  const rawLastCheckedAt = ownProp(input, 'lastCheckedAt');
+  const rawLastSeen = ownProp(input, 'lastSeenPricesByProductId');
+
+  let updatedItem: SavedShoppingIntent | null = null;
+  const next = sanitized.map((existing) => {
+    if (existing.id !== cleanId) return existing;
+    const criteriaUnchanged =
+      buildCriteriaSignature(existing.criteria) === nextSig;
+
+    const paused =
+      typeof rawPaused === 'boolean' ? rawPaused : existing.paused === true;
+    const alertsEnabled =
+      typeof rawAlertsEnabled === 'boolean'
+        ? rawAlertsEnabled
+        : existing.alertsEnabled !== false;
+    const lastCheckedAt =
+      rawLastCheckedAt === null
+        ? null
+        : rawLastCheckedAt !== undefined
+          ? sanitizeOptionalIsoString(rawLastCheckedAt)
+          : criteriaUnchanged
+            ? (existing.lastCheckedAt ?? null)
+            : null;
+    const lastSeenPricesByProductId =
+      rawLastSeen === null
+        ? {}
+        : rawLastSeen !== undefined
+          ? sanitizeLastSeenPricesMap(rawLastSeen)
+          : criteriaUnchanged
+            ? sanitizeLastSeenPricesMap(existing.lastSeenPricesByProductId)
+            : {};
+
+    updatedItem = {
+      id: existing.id,
+      query,
+      criteria,
+      createdAt: existing.createdAt,
+      updatedAt: resolvedNow,
+      syncState: existing.syncState ?? 'local_only',
+      alertsEnabled,
+      paused,
+      lastCheckedAt,
+      lastSeenPricesByProductId,
+    };
+    return updatedItem;
+  });
+
+  if (!updatedItem) {
+    return { updated: false, item: null, items: sanitized };
+  }
+  return { updated: true, item: updatedItem, items: next };
+}
+
+export function updateSavedShoppingIntent(
+  input: UpdateSavedShoppingIntentInput
+): ShoppingIntentStorageWriteResult & {
+  readonly updatedItem: SavedShoppingIntent | null;
+} {
+  const current = getSavedShoppingIntents();
+  const result = updateSavedShoppingIntentInList(current, input);
+  if (!result.updated || !result.item) {
+    return { persisted: false, items: current, updatedItem: null };
+  }
+  if (!writeLocalStorageList(result.items)) {
+    return { persisted: false, items: current, updatedItem: null };
+  }
+  return { persisted: true, items: result.items, updatedItem: result.item };
+}
+
 export function recordShoppingIntentCheckSnapshots(
   updates: ReadonlyArray<{
     readonly id: string;
     readonly checkedAt?: string | null;
     readonly matches: readonly ShoppingIntentMatchItem[];
+    readonly expectedCriteriaSignature?: string;
   }>
 ): ShoppingIntentStorageWriteResult {
   let storageReadable = false;
@@ -1007,6 +1260,7 @@ export function recordShoppingIntentCheckSnapshots(
     {
       readonly checkedAt: string;
       readonly currentSnapshot: Record<string, number>;
+      readonly expectedCriteriaSignature: string | null;
     }
   >();
   const nowIso = new Date().toISOString();
@@ -1024,10 +1278,19 @@ export function recordShoppingIntentCheckSnapshots(
     if (!safeIsArray(rawMatches)) return;
     const checkedAt =
       sanitizeOptionalIsoString(ownProp(entry, 'checkedAt')) ?? nowIso;
+    const rawExpectedSig = ownProp(entry, 'expectedCriteriaSignature');
+    const expectedCriteriaSignature =
+      typeof rawExpectedSig === 'string' && rawExpectedSig.length > 0
+        ? rawExpectedSig
+        : null;
     const currentSnapshot = buildShoppingIntentPricesSnapshot(
       rawMatches as readonly ShoppingIntentMatchItem[]
     );
-    updatesById.set(cleanId, { checkedAt, currentSnapshot });
+    updatesById.set(cleanId, {
+      checkedAt,
+      currentSnapshot,
+      expectedCriteriaSignature,
+    });
   });
 
   const current = getSavedShoppingIntents();
@@ -1039,6 +1302,12 @@ export function recordShoppingIntentCheckSnapshots(
   const next = current.map((item) => {
     const patch = updatesById.get(item.id);
     if (!patch) return item;
+    if (
+      patch.expectedCriteriaSignature !== null &&
+      buildCriteriaSignature(item.criteria) !== patch.expectedCriteriaSignature
+    ) {
+      return item;
+    }
     matchedAny = true;
     return {
       ...item,

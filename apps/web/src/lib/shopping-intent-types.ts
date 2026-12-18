@@ -135,6 +135,7 @@ export interface SavedShoppingIntent {
   readonly updatedAt: string;
   readonly syncState?: 'local_only' | 'synced';
   readonly alertsEnabled?: boolean;
+  readonly paused?: boolean;
   readonly lastCheckedAt?: string | null;
   readonly lastSeenPricesByProductId?: Readonly<Record<string, number>>;
 }
