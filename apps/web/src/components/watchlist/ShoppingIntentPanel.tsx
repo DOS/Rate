@@ -45,7 +45,9 @@ import {
   MAX_SAVED_SHOPPING_INTENTS,
   MAX_SHOPPING_INTENT_QUERY_LENGTH,
   SHOPPING_INTENT_AUTO_CHECK_COOLDOWN_MS,
+  buildCriteriaSignature,
   buildShoppingIntentPricesSnapshot,
+  countPausedShoppingIntents,
   diffShoppingIntentMatches,
   getSavedShoppingIntents,
   hasActiveShoppingIntentCriteria,
@@ -55,7 +57,9 @@ import {
   selectAllIntentsForManualCheck,
   selectIntentsForBackgroundCheck,
   setShoppingIntentAlertsEnabled,
+  setShoppingIntentPaused,
   subscribeShoppingIntents,
+  updateSavedShoppingIntent,
 } from './shopping-intent-store';
 import {
   applyWatchlistIntentHandoffOverrides,
@@ -85,6 +89,15 @@ export interface ShoppingIntentPanelProps {
   readonly initialBatchCheckProgress?: {
     readonly checked: number;
     readonly total: number;
+  } | null;
+  readonly initialEditingSavedIntentId?: string | null;
+  readonly initialExpandedSavedIntentIds?: readonly string[];
+  readonly initialSavedMatchesById?: Readonly<
+    Record<string, readonly ShoppingIntentMatchItem[]>
+  >;
+  readonly initialBatchSkippedPausedSummary?: {
+    readonly checked: number;
+    readonly paused: number;
   } | null;
   readonly handoffIntent?: AssistantIntentWatchHandoffParams | null;
   readonly onHandoffConsumed?: () => void;
@@ -355,10 +368,221 @@ function normalizeGoalQueryText(raw: string): string {
     .slice(0, MAX_SHOPPING_INTENT_QUERY_LENGTH);
 }
 
+export function computeCompactDiscountPct(
+  match: ShoppingIntentMatchItem
+): number | null {
+  if (
+    typeof match.savingsVsMedianPct === 'number' &&
+    Number.isFinite(match.savingsVsMedianPct) &&
+    match.savingsVsMedianPct >= 1
+  ) {
+    return Math.min(95, Math.round(match.savingsVsMedianPct));
+  }
+  const offer = match.bestOffer;
+  if (
+    offer &&
+    !offer.baitPriceWarning &&
+    typeof offer.originalPriceVnd === 'number' &&
+    Number.isFinite(offer.originalPriceVnd) &&
+    offer.originalPriceVnd > match.lowestVerifiedPriceVnd &&
+    match.lowestVerifiedPriceVnd > 0
+  ) {
+    const pct = Math.round(
+      ((offer.originalPriceVnd - match.lowestVerifiedPriceVnd) /
+        offer.originalPriceVnd) *
+        100
+    );
+    if (pct >= 1 && pct <= 95) {
+      return pct;
+    }
+  }
+  return null;
+}
+
+export function mergeInlineEditCriteria(input: {
+  readonly original: ShoppingIntentCriteria;
+  readonly edited: ShoppingIntentCriteria;
+  readonly parsedFromQuery: ShoppingIntentCriteria | null;
+  readonly queryChanged: boolean;
+  readonly criteriaTouched: boolean;
+}): ShoppingIntentCriteria {
+  if (!input.queryChanged || !input.parsedFromQuery) {
+    return input.edited;
+  }
+  if (!input.criteriaTouched) {
+    return input.parsedFromQuery;
+  }
+  const base = input.parsedFromQuery;
+  const maxChanged = input.edited.maxPriceVnd !== input.original.maxPriceVnd;
+  const minChanged = input.edited.minPriceVnd !== input.original.minPriceVnd;
+  const nextMaxPriceVnd = maxChanged
+    ? input.edited.maxPriceVnd
+    : base.maxPriceVnd;
+  let nextMinPriceVnd = minChanged
+    ? input.edited.minPriceVnd
+    : base.minPriceVnd;
+  if (
+    nextMinPriceVnd !== null &&
+    nextMaxPriceVnd !== null &&
+    nextMinPriceVnd > nextMaxPriceVnd
+  ) {
+    nextMinPriceVnd = null;
+  }
+
+  return {
+    ...base,
+    minPriceVnd: nextMinPriceVnd,
+    maxPriceVnd: nextMaxPriceVnd,
+    minRamGb:
+      input.edited.minRamGb !== input.original.minRamGb
+        ? input.edited.minRamGb
+        : base.minRamGb,
+    minStorageGb:
+      input.edited.minStorageGb !== input.original.minStorageGb
+        ? input.edited.minStorageGb
+        : base.minStorageGb,
+    trustedMerchantsOnly:
+      input.edited.trustedMerchantsOnly !== input.original.trustedMerchantsOnly
+        ? input.edited.trustedMerchantsOnly
+        : base.trustedMerchantsOnly,
+    genuineDealsOnly:
+      input.edited.genuineDealsOnly !== input.original.genuineDealsOnly
+        ? input.edited.genuineDealsOnly
+        : base.genuineDealsOnly,
+  };
+}
+
+function classifyHttpErrorKind(status: number): IntentErrorKind {
+  if (status === 429) return 'rate_limit';
+  if (status === 400 || status === 413) return 'invalid';
+  return 'generic';
+}
+
+function isAbortLikeError(err: unknown, signal: AbortSignal): boolean {
+  return (
+    signal.aborted ||
+    (err instanceof Error && err.name === 'AbortError') ||
+    (typeof err === 'object' &&
+      err !== null &&
+      (err as { name?: unknown }).name === 'AbortError')
+  );
+}
+
+async function fetchShoppingIntentParse(input: {
+  readonly query: string;
+  readonly locale: 'vi' | 'en' | 'cs';
+  readonly signal: AbortSignal;
+}): Promise<
+  | { readonly ok: true; readonly data: ShoppingIntentParsePayload }
+  | {
+      readonly ok: false;
+      readonly aborted?: boolean;
+      readonly errorKind: IntentErrorKind;
+    }
+> {
+  try {
+    const parseRes = await fetch('/api/v1/rate/watchlist/intent-parse', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        query: input.query,
+        locale: input.locale,
+      }),
+      redirect: 'error',
+      signal: input.signal,
+    });
+
+    if (input.signal.aborted) {
+      cancelUnreadResponseBody(parseRes);
+      return { ok: false, aborted: true, errorKind: 'none' };
+    }
+
+    const contentType = parseRes.headers.get('content-type') ?? '';
+    if (!contentType.toLowerCase().includes('application/json')) {
+      cancelUnreadResponseBody(parseRes);
+      return { ok: false, errorKind: classifyHttpErrorKind(parseRes.status) };
+    }
+
+    const parsedJson = (await parseRes.json()) as {
+      readonly ok?: boolean;
+      readonly data?: ShoppingIntentParsePayload;
+    };
+    if (input.signal.aborted) {
+      return { ok: false, aborted: true, errorKind: 'none' };
+    }
+    if (!parseRes.ok || parsedJson?.ok !== true || !parsedJson.data) {
+      return { ok: false, errorKind: classifyHttpErrorKind(parseRes.status) };
+    }
+    return { ok: true, data: parsedJson.data };
+  } catch (err) {
+    if (isAbortLikeError(err, input.signal)) {
+      return { ok: false, aborted: true, errorKind: 'none' };
+    }
+    return { ok: false, errorKind: 'generic' };
+  }
+}
+
+async function fetchShoppingIntentMatch(input: {
+  readonly criteria: ShoppingIntentCriteria;
+  readonly locale: 'vi' | 'en' | 'cs';
+  readonly signal: AbortSignal;
+}): Promise<
+  | { readonly ok: true; readonly data: ShoppingIntentMatchPayload }
+  | {
+      readonly ok: false;
+      readonly aborted?: boolean;
+      readonly errorKind: IntentErrorKind;
+    }
+> {
+  try {
+    const response = await fetch('/api/v1/rate/watchlist/intent-match', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        criteria: input.criteria,
+        locale: input.locale,
+        limit: MATCH_RESULT_LIMIT,
+      }),
+      redirect: 'error',
+      signal: input.signal,
+    });
+
+    if (input.signal.aborted) {
+      cancelUnreadResponseBody(response);
+      return { ok: false, aborted: true, errorKind: 'none' };
+    }
+
+    const contentType = response.headers.get('content-type') ?? '';
+    if (!contentType.toLowerCase().includes('application/json')) {
+      cancelUnreadResponseBody(response);
+      return { ok: false, errorKind: classifyHttpErrorKind(response.status) };
+    }
+
+    const json = (await response.json()) as {
+      readonly ok?: boolean;
+      readonly data?: ShoppingIntentMatchPayload;
+    };
+    if (input.signal.aborted) {
+      return { ok: false, aborted: true, errorKind: 'none' };
+    }
+    if (!response.ok || json?.ok !== true || !json.data) {
+      return { ok: false, errorKind: classifyHttpErrorKind(response.status) };
+    }
+    return { ok: true, data: json.data };
+  } catch (err) {
+    if (isAbortLikeError(err, input.signal)) {
+      return { ok: false, aborted: true, errorKind: 'none' };
+    }
+    return { ok: false, errorKind: 'generic' };
+  }
+}
+
 export async function executeShoppingIntentBatchCheck(input: {
   readonly intents: readonly SavedShoppingIntent[];
   readonly currentSavedIntents?: readonly SavedShoppingIntent[];
+  readonly getCurrentSavedIntents?: () => readonly SavedShoppingIntent[];
   readonly locale: 'vi' | 'en' | 'cs';
+  readonly includePaused?: boolean;
   readonly signal: AbortSignal;
   readonly fetchImpl?: typeof fetch;
 }): Promise<
@@ -368,16 +592,30 @@ export async function executeShoppingIntentBatchCheck(input: {
       readonly diffsById: Record<string, ShoppingIntentDiffSummary>;
       readonly resultsById: Record<string, ShoppingIntentCheckResultItem>;
       readonly updatedSavedIntents: SavedShoppingIntent[];
+      readonly skippedPausedCount: number;
     }
   | {
       readonly ok: false;
       readonly aborted?: boolean;
       readonly errorKind: IntentErrorKind;
+      readonly skippedPausedCount: number;
     }
 > {
-  const batch = input.intents.slice(0, MAX_BATCH_CHECK_SHOPPING_INTENTS);
+  const includePaused = input.includePaused === true;
+  let skippedPausedCount = 0;
+  const eligible: SavedShoppingIntent[] = [];
+  for (let i = 0; i < input.intents.length; i += 1) {
+    const item = input.intents[i];
+    if (!item) continue;
+    if (!includePaused && item.paused === true) {
+      skippedPausedCount += 1;
+      continue;
+    }
+    eligible.push(item);
+  }
+  const batch = eligible.slice(0, MAX_BATCH_CHECK_SHOPPING_INTENTS);
   if (batch.length === 0) {
-    return { ok: false, errorKind: 'none' };
+    return { ok: false, errorKind: 'none', skippedPausedCount };
   }
   const doFetch = input.fetchImpl ?? fetch;
   try {
@@ -398,7 +636,12 @@ export async function executeShoppingIntentBatchCheck(input: {
 
     if (input.signal.aborted) {
       cancelUnreadResponseBody(response);
-      return { ok: false, aborted: true, errorKind: 'none' };
+      return {
+        ok: false,
+        aborted: true,
+        errorKind: 'none',
+        skippedPausedCount,
+      };
     }
 
     const statusErrorKind: IntentErrorKind =
@@ -414,7 +657,7 @@ export async function executeShoppingIntentBatchCheck(input: {
       !contentType.toLowerCase().includes('application/json')
     ) {
       cancelUnreadResponseBody(response);
-      return { ok: false, errorKind: statusErrorKind };
+      return { ok: false, errorKind: statusErrorKind, skippedPausedCount };
     }
 
     const json = (await response.json()) as {
@@ -422,17 +665,24 @@ export async function executeShoppingIntentBatchCheck(input: {
       readonly data?: ShoppingIntentCheckPayload;
     };
     if (input.signal.aborted) {
-      return { ok: false, aborted: true, errorKind: 'none' };
+      return {
+        ok: false,
+        aborted: true,
+        errorKind: 'none',
+        skippedPausedCount,
+      };
     }
     if (json?.ok !== true || !json.data || !Array.isArray(json.data.results)) {
-      return { ok: false, errorKind: statusErrorKind };
+      return { ok: false, errorKind: statusErrorKind, skippedPausedCount };
     }
 
     const savedById = new Map<string, SavedShoppingIntent>();
+    const expectedSigById = new Map<string, string>();
     for (let i = 0; i < batch.length; i += 1) {
       const item = batch[i]!;
       if (isSafeRecordKey(item.id)) {
         savedById.set(item.id, item);
+        expectedSigById.set(item.id, buildCriteriaSignature(item.criteria));
       }
     }
 
@@ -442,6 +692,7 @@ export async function executeShoppingIntentBatchCheck(input: {
       readonly id: string;
       readonly checkedAt: string;
       readonly matches: readonly ShoppingIntentMatchItem[];
+      readonly expectedCriteriaSignature: string;
     }> = [];
 
     const checkedAt =
@@ -460,7 +711,8 @@ export async function executeShoppingIntentBatchCheck(input: {
         continue;
       }
       const saved = savedById.get(resItem.id);
-      if (!saved) continue;
+      const expectedSig = expectedSigById.get(resItem.id);
+      if (!saved || !expectedSig) continue;
       const diff = diffShoppingIntentMatches(
         saved.lastSeenPricesByProductId,
         resItem.matches
@@ -471,17 +723,27 @@ export async function executeShoppingIntentBatchCheck(input: {
         id: resItem.id,
         checkedAt,
         matches: resItem.matches,
+        expectedCriteriaSignature: expectedSig,
       });
     }
 
     const writeResult = recordShoppingIntentCheckSnapshots(snapshotUpdates);
     const fallbackBaseList = writeResult.storageReadable
       ? writeResult.items
-      : (input.currentSavedIntents ?? input.intents);
+      : (input.getCurrentSavedIntents?.() ??
+        input.currentSavedIntents ??
+        input.intents);
     const updatedSavedIntents = writeResult.persisted
       ? writeResult.items
       : fallbackBaseList.map((item) => {
           if (!Object.hasOwn(diffsById, item.id)) return item;
+          const expectedSig = expectedSigById.get(item.id);
+          if (
+            expectedSig &&
+            buildCriteriaSignature(item.criteria) !== expectedSig
+          ) {
+            return item;
+          }
           return {
             ...item,
             lastCheckedAt: checkedAt,
@@ -490,17 +752,27 @@ export async function executeShoppingIntentBatchCheck(input: {
           };
         });
 
-    const survivingIds = new Set(updatedSavedIntents.map((item) => item.id));
+    const survivingSigById = new Map<string, string>();
+    for (let i = 0; i < updatedSavedIntents.length; i += 1) {
+      const item = updatedSavedIntents[i]!;
+      survivingSigById.set(item.id, buildCriteriaSignature(item.criteria));
+    }
     const filteredDiffsById: Record<string, ShoppingIntentDiffSummary> = {};
     const filteredResultsById: Record<string, ShoppingIntentCheckResultItem> =
       {};
     for (const key of Object.keys(diffsById)) {
-      if (survivingIds.has(key) && Object.hasOwn(diffsById, key)) {
+      if (
+        Object.hasOwn(diffsById, key) &&
+        survivingSigById.get(key) === expectedSigById.get(key)
+      ) {
         setOwnRecordProp(filteredDiffsById, key, diffsById[key]!);
       }
     }
     for (const key of Object.keys(resultsById)) {
-      if (survivingIds.has(key) && Object.hasOwn(resultsById, key)) {
+      if (
+        Object.hasOwn(resultsById, key) &&
+        survivingSigById.get(key) === expectedSigById.get(key)
+      ) {
         setOwnRecordProp(filteredResultsById, key, resultsById[key]!);
       }
     }
@@ -511,18 +783,18 @@ export async function executeShoppingIntentBatchCheck(input: {
       diffsById: filteredDiffsById,
       resultsById: filteredResultsById,
       updatedSavedIntents,
+      skippedPausedCount,
     };
   } catch (err) {
-    if (
-      input.signal.aborted ||
-      (err instanceof Error && err.name === 'AbortError') ||
-      (typeof err === 'object' &&
-        err !== null &&
-        (err as { name?: unknown }).name === 'AbortError')
-    ) {
-      return { ok: false, aborted: true, errorKind: 'none' };
+    if (isAbortLikeError(err, input.signal)) {
+      return {
+        ok: false,
+        aborted: true,
+        errorKind: 'none',
+        skippedPausedCount,
+      };
     }
-    return { ok: false, errorKind: 'generic' };
+    return { ok: false, errorKind: 'generic', skippedPausedCount };
   }
 }
 
@@ -539,6 +811,7 @@ export async function executeShoppingIntentMultiBatchCheck(input: {
   readonly currentSavedIntents?: readonly SavedShoppingIntent[];
   readonly getCurrentSavedIntents?: () => readonly SavedShoppingIntent[];
   readonly locale: 'vi' | 'en' | 'cs';
+  readonly includePaused?: boolean;
   readonly signal: AbortSignal;
   readonly fetchImpl?: typeof fetch;
   readonly onChunkSuccess?: (
@@ -549,6 +822,7 @@ export async function executeShoppingIntentMultiBatchCheck(input: {
       readonly ok: true;
       readonly checkedCount: number;
       readonly totalCount: number;
+      readonly skippedPausedCount: number;
       readonly diffsById: Record<string, ShoppingIntentDiffSummary>;
       readonly resultsById: Record<string, ShoppingIntentCheckResultItem>;
       readonly updatedSavedIntents: SavedShoppingIntent[];
@@ -559,29 +833,37 @@ export async function executeShoppingIntentMultiBatchCheck(input: {
       readonly errorKind: IntentErrorKind;
       readonly checkedCount: number;
       readonly totalCount: number;
+      readonly skippedPausedCount: number;
       readonly diffsById: Record<string, ShoppingIntentDiffSummary>;
       readonly resultsById: Record<string, ShoppingIntentCheckResultItem>;
       readonly updatedSavedIntents: SavedShoppingIntent[];
     }
 > {
+  const includePaused = input.includePaused === true;
   const queue: SavedShoppingIntent[] = [];
   const seenQueueIds = new Set<string>();
+  let skippedPausedCount = 0;
   for (
     let i = 0;
     i < input.intents.length && queue.length < MAX_SAVED_SHOPPING_INTENTS;
     i += 1
   ) {
     const item = input.intents[i];
-    if (item && isSafeRecordKey(item.id) && !seenQueueIds.has(item.id)) {
-      seenQueueIds.add(item.id);
-      queue.push(item);
+    if (!item || !isSafeRecordKey(item.id) || seenQueueIds.has(item.id)) {
+      continue;
     }
+    seenQueueIds.add(item.id);
+    if (!includePaused && item.paused === true) {
+      skippedPausedCount += 1;
+      continue;
+    }
+    queue.push(item);
   }
 
   let latestSavedIntents: SavedShoppingIntent[] = [
     ...(input.getCurrentSavedIntents
       ? input.getCurrentSavedIntents()
-      : (input.currentSavedIntents ?? queue)),
+      : (input.currentSavedIntents ?? input.intents)),
   ];
   if (queue.length === 0) {
     return {
@@ -589,6 +871,7 @@ export async function executeShoppingIntentMultiBatchCheck(input: {
       errorKind: 'none',
       checkedCount: 0,
       totalCount: 0,
+      skippedPausedCount,
       diffsById: {},
       resultsById: {},
       updatedSavedIntents: latestSavedIntents,
@@ -603,6 +886,7 @@ export async function executeShoppingIntentMultiBatchCheck(input: {
     {
       readonly checkedAt: string;
       readonly prices: Readonly<Record<string, number>>;
+      readonly criteriaSignature: string;
     }
   > = {};
   let checkedCount = 0;
@@ -620,6 +904,7 @@ export async function executeShoppingIntentMultiBatchCheck(input: {
         errorKind: 'none',
         checkedCount,
         totalCount,
+        skippedPausedCount,
         diffsById: accumulatedDiffsById,
         resultsById: accumulatedResultsById,
         updatedSavedIntents: latestSavedIntents,
@@ -645,9 +930,12 @@ export async function executeShoppingIntentMultiBatchCheck(input: {
     for (let i = 0; i < rawSlice.length; i += 1) {
       const candidate = rawSlice[i]!;
       const liveItem = liveById.get(candidate.id);
-      if (liveItem) {
+      if (liveItem && (includePaused || liveItem.paused !== true)) {
         liveChunk.push(liveItem);
       } else {
+        if (liveItem && !includePaused && liveItem.paused === true) {
+          skippedPausedCount += 1;
+        }
         totalCount = Math.max(checkedCount, totalCount - 1);
       }
     }
@@ -663,10 +951,21 @@ export async function executeShoppingIntentMultiBatchCheck(input: {
       continue;
     }
 
+    const chunkExpectedSigById = new Map<string, string>();
+    for (let i = 0; i < liveChunk.length; i += 1) {
+      const liveItem = liveChunk[i]!;
+      chunkExpectedSigById.set(
+        liveItem.id,
+        buildCriteriaSignature(liveItem.criteria)
+      );
+    }
+
     const outcome = await executeShoppingIntentBatchCheck({
       intents: liveChunk,
       currentSavedIntents: currentList,
+      getCurrentSavedIntents: input.getCurrentSavedIntents,
       locale: input.locale,
+      includePaused,
       signal: input.signal,
       fetchImpl: input.fetchImpl,
     });
@@ -678,6 +977,7 @@ export async function executeShoppingIntentMultiBatchCheck(input: {
         errorKind: outcome.errorKind,
         checkedCount,
         totalCount,
+        skippedPausedCount,
         diffsById: accumulatedDiffsById,
         resultsById: accumulatedResultsById,
         updatedSavedIntents: latestSavedIntents,
@@ -690,12 +990,27 @@ export async function executeShoppingIntentMultiBatchCheck(input: {
         ? outcome.payload.checkedAt
         : new Date().toISOString();
     for (const key of Object.keys(outcome.diffsById)) {
-      if (isSafeRecordKey(key) && Object.hasOwn(outcome.diffsById, key)) {
+      const expectedSig = chunkExpectedSigById.get(key);
+      if (
+        isSafeRecordKey(key) &&
+        expectedSig &&
+        Object.hasOwn(outcome.diffsById, key)
+      ) {
         setOwnRecordProp(checkedSnapshotsById, key, {
           checkedAt: chunkCheckedAt,
           prices: outcome.diffsById[key]!.nextPricesByProductId,
+          criteriaSignature: expectedSig,
         });
       }
+    }
+
+    const postChunkList = input.getCurrentSavedIntents
+      ? input.getCurrentSavedIntents()
+      : outcome.updatedSavedIntents;
+    const postChunkSigById = new Map<string, string>();
+    for (let i = 0; i < postChunkList.length; i += 1) {
+      const item = postChunkList[i]!;
+      postChunkSigById.set(item.id, buildCriteriaSignature(item.criteria));
     }
 
     const mergedSavedIntents = outcome.updatedSavedIntents.map((item) => {
@@ -706,6 +1021,13 @@ export async function executeShoppingIntentMultiBatchCheck(input: {
         return item;
       }
       const snap = checkedSnapshotsById[item.id]!;
+      const itemSig = buildCriteriaSignature(item.criteria);
+      if (
+        itemSig !== snap.criteriaSignature ||
+        postChunkSigById.get(item.id) !== snap.criteriaSignature
+      ) {
+        return item;
+      }
       if (item.lastCheckedAt === snap.checkedAt) {
         return item;
       }
@@ -727,7 +1049,22 @@ export async function executeShoppingIntentMultiBatchCheck(input: {
       };
     });
 
-    const survivingIds = new Set(mergedSavedIntents.map((item) => item.id));
+    const survivingSigById = new Map<string, string>();
+    for (let i = 0; i < mergedSavedIntents.length; i += 1) {
+      const item = mergedSavedIntents[i]!;
+      survivingSigById.set(item.id, buildCriteriaSignature(item.criteria));
+    }
+    const isFreshForKey = (key: string): boolean => {
+      const snap = Object.hasOwn(checkedSnapshotsById, key)
+        ? checkedSnapshotsById[key]
+        : undefined;
+      if (!snap) return false;
+      return (
+        survivingSigById.get(key) === snap.criteriaSignature &&
+        postChunkSigById.get(key) === snap.criteriaSignature
+      );
+    };
+
     const nextDiffs = mergeSafeRecord(accumulatedDiffsById, outcome.diffsById);
     const nextResults = mergeSafeRecord(
       accumulatedResultsById,
@@ -735,14 +1072,27 @@ export async function executeShoppingIntentMultiBatchCheck(input: {
     );
     const filteredDiffs: Record<string, ShoppingIntentDiffSummary> = {};
     const filteredResults: Record<string, ShoppingIntentCheckResultItem> = {};
+    const chunkFilteredDiffs: Record<string, ShoppingIntentDiffSummary> = {};
+    const chunkFilteredResults: Record<string, ShoppingIntentCheckResultItem> =
+      {};
     for (const key of Object.keys(nextDiffs)) {
-      if (survivingIds.has(key) && Object.hasOwn(nextDiffs, key)) {
+      if (isFreshForKey(key) && Object.hasOwn(nextDiffs, key)) {
         setOwnRecordProp(filteredDiffs, key, nextDiffs[key]!);
       }
     }
     for (const key of Object.keys(nextResults)) {
-      if (survivingIds.has(key) && Object.hasOwn(nextResults, key)) {
+      if (isFreshForKey(key) && Object.hasOwn(nextResults, key)) {
         setOwnRecordProp(filteredResults, key, nextResults[key]!);
+      }
+    }
+    for (const key of Object.keys(outcome.diffsById)) {
+      if (isFreshForKey(key) && Object.hasOwn(outcome.diffsById, key)) {
+        setOwnRecordProp(chunkFilteredDiffs, key, outcome.diffsById[key]!);
+      }
+    }
+    for (const key of Object.keys(outcome.resultsById)) {
+      if (isFreshForKey(key) && Object.hasOwn(outcome.resultsById, key)) {
+        setOwnRecordProp(chunkFilteredResults, key, outcome.resultsById[key]!);
       }
     }
 
@@ -754,8 +1104,8 @@ export async function executeShoppingIntentMultiBatchCheck(input: {
     input.onChunkSuccess?.({
       checked: checkedCount,
       total: totalCount,
-      diffsById: outcome.diffsById,
-      resultsById: outcome.resultsById,
+      diffsById: chunkFilteredDiffs,
+      resultsById: chunkFilteredResults,
       updatedSavedIntents: latestSavedIntents,
     });
   }
@@ -764,6 +1114,7 @@ export async function executeShoppingIntentMultiBatchCheck(input: {
     ok: true,
     checkedCount,
     totalCount,
+    skippedPausedCount,
     diffsById: accumulatedDiffsById,
     resultsById: accumulatedResultsById,
     updatedSavedIntents: latestSavedIntents,
@@ -807,6 +1158,7 @@ export function reconcileSavedIntentSingleRefresh(input: {
   readonly checkedAt?: string;
 }): {
   readonly surviving: boolean;
+  readonly staleCriteria: boolean;
   readonly diff: ShoppingIntentDiffSummary | null;
   readonly updatedSavedIntents: SavedShoppingIntent[];
 } {
@@ -814,13 +1166,31 @@ export function reconcileSavedIntentSingleRefresh(input: {
   if (!isSafeRecordKey(savedIntent.id)) {
     return {
       surviving: false,
+      staleCriteria: false,
       diff: null,
       updatedSavedIntents: [...currentSavedIntents],
     };
   }
-  const latestSaved =
-    currentSavedIntents.find((item) => item.id === savedIntent.id) ??
-    savedIntent;
+  const expectedCriteriaSignature = buildCriteriaSignature(
+    savedIntent.criteria
+  );
+  const existingCurrent = currentSavedIntents.find(
+    (item) => item.id === savedIntent.id
+  );
+  if (
+    existingCurrent &&
+    buildCriteriaSignature(existingCurrent.criteria) !==
+      expectedCriteriaSignature
+  ) {
+    return {
+      surviving: false,
+      staleCriteria: true,
+      diff: null,
+      updatedSavedIntents: [...currentSavedIntents],
+    };
+  }
+
+  const latestSaved = existingCurrent ?? savedIntent;
   const diff = diffShoppingIntentMatches(
     latestSaved.lastSeenPricesByProductId,
     payload.matches
@@ -835,6 +1205,7 @@ export function reconcileSavedIntentSingleRefresh(input: {
       id: savedIntent.id,
       checkedAt,
       matches: payload.matches,
+      expectedCriteriaSignature,
     },
   ]);
 
@@ -845,6 +1216,11 @@ export function reconcileSavedIntentSingleRefresh(input: {
     ? writeResult.items
     : fallbackBaseList.map((item) => {
         if (item.id !== savedIntent.id) return item;
+        if (
+          buildCriteriaSignature(item.criteria) !== expectedCriteriaSignature
+        ) {
+          return item;
+        }
         return {
           ...item,
           lastCheckedAt: checkedAt,
@@ -852,11 +1228,17 @@ export function reconcileSavedIntentSingleRefresh(input: {
         };
       });
 
-  const surviving = updatedSavedIntents.some(
+  const finalItem = updatedSavedIntents.find(
     (item) => item.id === savedIntent.id
   );
+  const staleCriteria = Boolean(
+    finalItem &&
+    buildCriteriaSignature(finalItem.criteria) !== expectedCriteriaSignature
+  );
+  const surviving = Boolean(finalItem && !staleCriteria);
   return {
     surviving,
+    staleCriteria,
     diff: surviving ? diff : null,
     updatedSavedIntents,
   };
@@ -1039,6 +1421,10 @@ export default function ShoppingIntentPanel({
   initialIntentDiffsById,
   initialIsBatchChecking = false,
   initialBatchCheckProgress = null,
+  initialEditingSavedIntentId = null,
+  initialExpandedSavedIntentIds,
+  initialSavedMatchesById,
+  initialBatchSkippedPausedSummary = null,
   handoffIntent = null,
   onHandoffConsumed,
 }: ShoppingIntentPanelProps) {
@@ -1053,6 +1439,13 @@ export default function ShoppingIntentPanel({
       : null;
   const initialHandoffCriteriaAction =
     initialHandoffAction?.mode === 'criteria' ? initialHandoffAction : null;
+
+  const initialEditingTarget =
+    initialEditingSavedIntentId && initialSavedIntents
+      ? (initialSavedIntents.find(
+          (item) => item.id === initialEditingSavedIntentId
+        ) ?? null)
+      : null;
 
   const [query, setQuery] = useState<string>(
     initialQuery || handoffIntent?.query || ''
@@ -1094,6 +1487,10 @@ export default function ShoppingIntentPanel({
     readonly checked: number;
     readonly total: number;
   } | null>(initialBatchCheckProgress);
+  const [batchSkippedPausedSummary, setBatchSkippedPausedSummary] = useState<{
+    readonly checked: number;
+    readonly paused: number;
+  } | null>(initialBatchSkippedPausedSummary);
   const [activeSavedIntentId, setActiveSavedIntentId] = useState<string | null>(
     initialActiveSavedIntentId
   );
@@ -1102,6 +1499,34 @@ export default function ShoppingIntentPanel({
   >(() =>
     initialIntentDiffsById ? mergeSafeRecord({}, initialIntentDiffsById) : {}
   );
+  const [savedMatchesById, setSavedMatchesById] = useState<
+    Readonly<Record<string, readonly ShoppingIntentMatchItem[]>>
+  >(() =>
+    initialSavedMatchesById ? mergeSafeRecord({}, initialSavedMatchesById) : {}
+  );
+  const [expandedSavedIntentIds, setExpandedSavedIntentIds] = useState<
+    ReadonlySet<string>
+  >(() => new Set(initialExpandedSavedIntentIds ?? []));
+  const [loadingDrawerById, setLoadingDrawerById] = useState<
+    Readonly<Record<string, boolean>>
+  >({});
+  const [drawerErrorById, setDrawerErrorById] = useState<
+    Readonly<Record<string, IntentErrorKind>>
+  >({});
+  const [editingSavedIntentId, setEditingSavedIntentId] = useState<
+    string | null
+  >(initialEditingTarget?.id ?? null);
+  const [editQuery, setEditQuery] = useState<string>(
+    initialEditingTarget?.query ?? ''
+  );
+  const [editCriteria, setEditCriteria] =
+    useState<ShoppingIntentCriteria | null>(
+      initialEditingTarget?.criteria ?? null
+    );
+  const [editCriteriaTouched, setEditCriteriaTouched] =
+    useState<boolean>(false);
+  const [editErrorKind, setEditErrorKind] = useState<IntentErrorKind>('none');
+  const [isSavingEdit, setIsSavingEdit] = useState<boolean>(false);
   const [errorKind, setErrorKind] = useState<IntentErrorKind>('none');
   const [savedFeedback, setSavedFeedback] = useState<boolean>(false);
   const [handoffNotice, setHandoffNotice] = useState<boolean>(
@@ -1115,6 +1540,10 @@ export default function ShoppingIntentPanel({
   const abortRef = useRef<AbortController | null>(null);
   const consumedHandoffSigRef = useRef<string | null>(null);
   const batchAbortRef = useRef<AbortController | null>(null);
+  const editAbortRef = useRef<AbortController | null>(null);
+  const drawerAbortControllersRef = useRef<Map<string, AbortController>>(
+    new Map()
+  );
   const promoAbortControllersRef = useRef<Set<AbortController>>(new Set());
   const batchResultsByIdRef = useRef<
     Record<
@@ -1138,9 +1567,15 @@ export default function ShoppingIntentPanel({
 
   useEffect(() => {
     const promoSet = promoAbortControllersRef.current;
+    const drawerMap = drawerAbortControllersRef.current;
     return () => {
       abortRef.current?.abort();
       batchAbortRef.current?.abort();
+      editAbortRef.current?.abort();
+      for (const ctrl of drawerMap.values()) {
+        ctrl.abort();
+      }
+      drawerMap.clear();
       for (const ctrl of promoSet) {
         ctrl.abort();
       }
@@ -1179,6 +1614,7 @@ export default function ShoppingIntentPanel({
       intentsToCheck: readonly SavedShoppingIntent[],
       options?: {
         readonly manual?: boolean;
+        readonly pausedCount?: number;
         readonly onSettled?: () => void;
       }
     ): AbortController | null => {
@@ -1193,6 +1629,7 @@ export default function ShoppingIntentPanel({
       });
       if (options?.manual) {
         setErrorKind('none');
+        setBatchSkippedPausedSummary(null);
       }
 
       void (async () => {
@@ -1214,6 +1651,14 @@ export default function ShoppingIntentPanel({
                 total: progress.total,
               });
               const nowMs = Date.now();
+              const latestSigById = new Map<string, string>();
+              for (let i = 0; i < progress.updatedSavedIntents.length; i += 1) {
+                const entry = progress.updatedSavedIntents[i]!;
+                latestSigById.set(
+                  entry.id,
+                  buildCriteriaSignature(entry.criteria)
+                );
+              }
               const stampedResults: Record<
                 string,
                 {
@@ -1221,20 +1666,44 @@ export default function ShoppingIntentPanel({
                   readonly cachedAtMs: number;
                 }
               > = {};
+              const matchesPatch: Record<
+                string,
+                readonly ShoppingIntentMatchItem[]
+              > = {};
+              const freshDiffsPatch: Record<string, ShoppingIntentDiffSummary> =
+                {};
               for (const key of Object.keys(progress.resultsById)) {
                 if (Object.hasOwn(progress.resultsById, key)) {
+                  const resItem = progress.resultsById[key]!;
+                  if (
+                    latestSigById.get(key) !==
+                    buildCriteriaSignature(resItem.criteria)
+                  ) {
+                    continue;
+                  }
                   setOwnRecordProp(stampedResults, key, {
-                    item: progress.resultsById[key]!,
+                    item: resItem,
                     cachedAtMs: nowMs,
                   });
+                  setOwnRecordProp(matchesPatch, key, resItem.matches);
+                  if (Object.hasOwn(progress.diffsById, key)) {
+                    setOwnRecordProp(
+                      freshDiffsPatch,
+                      key,
+                      progress.diffsById[key]!
+                    );
+                  }
                 }
               }
               batchResultsByIdRef.current = mergeSafeRecord(
                 batchResultsByIdRef.current,
                 stampedResults
               );
+              setSavedMatchesById((prev) =>
+                mergeSafeRecord(prev, matchesPatch)
+              );
               setIntentDiffsById((prev) =>
-                mergeSafeRecord(prev, progress.diffsById)
+                mergeSafeRecord(prev, freshDiffsPatch)
               );
               savedIntentsRef.current = progress.updatedSavedIntents;
               setSavedIntents(progress.updatedSavedIntents);
@@ -1244,9 +1713,9 @@ export default function ShoppingIntentPanel({
                 currentActiveId &&
                 !isMatchingRef.current &&
                 isSafeRecordKey(currentActiveId) &&
-                Object.hasOwn(progress.resultsById, currentActiveId)
+                Object.hasOwn(stampedResults, currentActiveId)
               ) {
-                const fresh = progress.resultsById[currentActiveId]!;
+                const fresh = stampedResults[currentActiveId]!.item;
                 setActiveCriteria(fresh.criteria);
                 setSummaryChips(fresh.summaryChips);
                 setMatchResult({
@@ -1269,6 +1738,15 @@ export default function ShoppingIntentPanel({
           }
           if (!outcome.ok && !outcome.aborted && options?.manual) {
             setErrorKind(outcome.errorKind);
+          } else if (outcome.ok && options?.manual) {
+            const totalPausedSkipped =
+              (options.pausedCount ?? 0) + outcome.skippedPausedCount;
+            if (totalPausedSkipped > 0) {
+              setBatchSkippedPausedSummary({
+                checked: outcome.checkedCount,
+                paused: totalPausedSkipped,
+              });
+            }
           }
         } finally {
           if (
@@ -1313,64 +1791,31 @@ export default function ShoppingIntentPanel({
       controller: AbortController,
       savedIntent?: SavedShoppingIntent
     ) => {
-      const response = await fetch('/api/v1/rate/watchlist/intent-match', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          criteria: criteriaToMatch,
-          locale: resolvedLocale,
-          limit: MATCH_RESULT_LIMIT,
-        }),
-        redirect: 'error',
+      const outcome = await fetchShoppingIntentMatch({
+        criteria: criteriaToMatch,
+        locale: resolvedLocale,
         signal: controller.signal,
       });
-
-      if (controller.signal.aborted) {
-        cancelUnreadResponseBody(response);
+      if (!outcome.ok) {
+        if (!outcome.aborted) {
+          setErrorKind(outcome.errorKind);
+        }
         return;
       }
-
-      const contentType = response.headers.get('content-type') ?? '';
-      if (!contentType.toLowerCase().includes('application/json')) {
-        cancelUnreadResponseBody(response);
-        setErrorKind(
-          response.status === 429
-            ? 'rate_limit'
-            : response.status === 400 || response.status === 413
-              ? 'invalid'
-              : 'generic'
-        );
-        return;
-      }
-
-      const json = (await response.json()) as {
-        readonly ok?: boolean;
-        readonly data?: ShoppingIntentMatchPayload;
-      };
-      if (controller.signal.aborted) return;
-
-      if (!response.ok || json?.ok !== true || !json.data) {
-        setErrorKind(
-          response.status === 429
-            ? 'rate_limit'
-            : response.status === 400 || response.status === 413
-              ? 'invalid'
-              : 'generic'
-        );
-        return;
-      }
-
-      setActiveCriteria(json.data.criteria);
-      setSummaryChips(json.data.summaryChips);
-      setMatchResult(json.data);
-      setErrorKind('none');
 
       if (savedIntent && isSafeRecordKey(savedIntent.id)) {
         const reconciled = reconcileSavedIntentSingleRefresh({
           savedIntent,
           currentSavedIntents: savedIntentsRef.current,
-          payload: json.data,
+          payload: outcome.data,
         });
+        if (reconciled.staleCriteria) {
+          return;
+        }
+        setActiveCriteria(outcome.data.criteria);
+        setSummaryChips(outcome.data.summaryChips);
+        setMatchResult(outcome.data);
+        setErrorKind('none');
         savedIntentsRef.current = reconciled.updatedSavedIntents;
         setSavedIntents(reconciled.updatedSavedIntents);
         batchResultsByIdRef.current = omitSafeRecordKey(
@@ -1384,10 +1829,25 @@ export default function ShoppingIntentPanel({
             setOwnRecordProp(patch, savedIntent.id, freshDiff);
             return mergeSafeRecord(prev, patch);
           });
+          setSavedMatchesById((prev) => {
+            const patch: Record<string, readonly ShoppingIntentMatchItem[]> =
+              {};
+            setOwnRecordProp(patch, savedIntent.id, outcome.data.matches);
+            return mergeSafeRecord(prev, patch);
+          });
         } else {
           setIntentDiffsById((prev) => omitSafeRecordKey(prev, savedIntent.id));
+          setSavedMatchesById((prev) =>
+            omitSafeRecordKey(prev, savedIntent.id)
+          );
         }
+        return;
       }
+
+      setActiveCriteria(outcome.data.criteria);
+      setSummaryChips(outcome.data.summaryChips);
+      setMatchResult(outcome.data);
+      setErrorKind('none');
     },
     [resolvedLocale]
   );
@@ -1474,54 +1934,20 @@ export default function ShoppingIntentPanel({
       setErrorKind('none');
 
       try {
-        const parseRes = await fetch('/api/v1/rate/watchlist/intent-parse', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            query: trimmed,
-            locale: resolvedLocale,
-          }),
-          redirect: 'error',
+        const parseOutcome = await fetchShoppingIntentParse({
+          query: trimmed,
+          locale: resolvedLocale,
           signal: controller.signal,
         });
-
-        if (controller.signal.aborted) {
-          cancelUnreadResponseBody(parseRes);
-          return;
-        }
-
-        const contentType = parseRes.headers.get('content-type') ?? '';
-        if (!contentType.toLowerCase().includes('application/json')) {
-          cancelUnreadResponseBody(parseRes);
-          setErrorKind(
-            parseRes.status === 429
-              ? 'rate_limit'
-              : parseRes.status === 400 || parseRes.status === 413
-                ? 'invalid'
-                : 'generic'
-          );
-          return;
-        }
-
-        const parsedJson = (await parseRes.json()) as {
-          readonly ok?: boolean;
-          readonly data?: ShoppingIntentParsePayload;
-        };
-        if (controller.signal.aborted) return;
-
-        if (!parseRes.ok || parsedJson?.ok !== true || !parsedJson.data) {
-          setErrorKind(
-            parseRes.status === 429
-              ? 'rate_limit'
-              : parseRes.status === 400 || parseRes.status === 413
-                ? 'invalid'
-                : 'generic'
-          );
+        if (!parseOutcome.ok) {
+          if (!parseOutcome.aborted) {
+            setErrorKind(parseOutcome.errorKind);
+          }
           return;
         }
 
         const overridden = applyWatchlistIntentHandoffOverrides(
-          parsedJson.data.criteria,
+          parseOutcome.data.criteria,
           handoffOverrides
         );
         const nextCriteria = overridden.criteria;
@@ -1542,7 +1968,7 @@ export default function ShoppingIntentPanel({
             buildShoppingIntentSummary(nextCriteria, resolvedLocale)
           );
         } else {
-          setSummaryChips(parsedJson.data.summaryChips);
+          setSummaryChips(parseOutcome.data.summaryChips);
         }
 
         await executeMatchRequest(nextCriteria, controller);
@@ -1672,7 +2098,15 @@ export default function ShoppingIntentPanel({
       setErrorKind('generic');
       return;
     }
-    setActiveSavedIntentId(writeResult.items[0]?.id ?? null);
+    const savedId = writeResult.items[0]?.id ?? null;
+    setActiveSavedIntentId(savedId);
+    if (savedId && isSafeRecordKey(savedId)) {
+      setSavedMatchesById((prev) => {
+        const patch: Record<string, readonly ShoppingIntentMatchItem[]> = {};
+        setOwnRecordProp(patch, savedId, matchResult.matches);
+        return mergeSafeRecord(prev, patch);
+      });
+    }
 
     if (criteriaModifiedFromQuery) {
       setQuery(effectiveQuery);
@@ -1694,9 +2128,10 @@ export default function ShoppingIntentPanel({
 
   const handleCheckAllSaved = () => {
     if (isBatchChecking || savedIntents.length === 0) return;
-    const allIntents = selectAllIntentsForManualCheck(savedIntents);
-    if (allIntents.length > 0) {
-      startBatchCheck(allIntents, { manual: true });
+    const activeIntents = selectAllIntentsForManualCheck(savedIntents);
+    const pausedCount = countPausedShoppingIntents(savedIntents);
+    if (activeIntents.length > 0) {
+      startBatchCheck(activeIntents, { manual: true, pausedCount });
     }
   };
 
@@ -1716,6 +2151,279 @@ export default function ShoppingIntentPanel({
     setSavedIntents(writeResult.items);
     if (!writeResult.persisted) {
       setErrorKind('generic');
+    }
+  };
+
+  const handleToggleSavedPaused = (item: SavedShoppingIntent) => {
+    const nextPaused = item.paused !== true;
+    const writeResult = setShoppingIntentPaused(item.id, nextPaused);
+    if (!writeResult.persisted) {
+      setErrorKind('generic');
+      return;
+    }
+    savedIntentsRef.current = writeResult.items;
+    setSavedIntents(writeResult.items);
+    setBatchSkippedPausedSummary(null);
+  };
+
+  const fetchMatchesForSavedCard = useCallback(
+    async (savedItem: SavedShoppingIntent) => {
+      if (!isSafeRecordKey(savedItem.id)) return;
+      const drawerMap = drawerAbortControllersRef.current;
+      drawerMap.get(savedItem.id)?.abort();
+      const controller = new AbortController();
+      drawerMap.set(savedItem.id, controller);
+
+      setLoadingDrawerById((prev) => {
+        const patch: Record<string, boolean> = {};
+        setOwnRecordProp(patch, savedItem.id, true);
+        return mergeSafeRecord(prev, patch);
+      });
+      setDrawerErrorById((prev) => omitSafeRecordKey(prev, savedItem.id));
+
+      try {
+        const outcome = await fetchShoppingIntentMatch({
+          criteria: savedItem.criteria,
+          locale: resolvedLocale,
+          signal: controller.signal,
+        });
+        if (
+          drawerMap.get(savedItem.id) !== controller ||
+          controller.signal.aborted
+        ) {
+          return;
+        }
+        if (!outcome.ok) {
+          if (!outcome.aborted) {
+            setDrawerErrorById((prev) => {
+              const patch: Record<string, IntentErrorKind> = {};
+              setOwnRecordProp(patch, savedItem.id, outcome.errorKind);
+              return mergeSafeRecord(prev, patch);
+            });
+          }
+          return;
+        }
+
+        const reconciled = reconcileSavedIntentSingleRefresh({
+          savedIntent: savedItem,
+          currentSavedIntents: savedIntentsRef.current,
+          payload: outcome.data,
+        });
+        if (reconciled.staleCriteria) {
+          return;
+        }
+        savedIntentsRef.current = reconciled.updatedSavedIntents;
+        setSavedIntents(reconciled.updatedSavedIntents);
+        batchResultsByIdRef.current = omitSafeRecordKey(
+          batchResultsByIdRef.current,
+          savedItem.id
+        );
+
+        if (reconciled.surviving) {
+          setSavedMatchesById((prev) => {
+            const patch: Record<string, readonly ShoppingIntentMatchItem[]> =
+              {};
+            setOwnRecordProp(patch, savedItem.id, outcome.data.matches);
+            return mergeSafeRecord(prev, patch);
+          });
+          if (reconciled.diff) {
+            const freshDiff = reconciled.diff;
+            setIntentDiffsById((prev) => {
+              const patch: Record<string, ShoppingIntentDiffSummary> = {};
+              setOwnRecordProp(patch, savedItem.id, freshDiff);
+              return mergeSafeRecord(prev, patch);
+            });
+          }
+          if (
+            activeSavedIntentIdRef.current === savedItem.id &&
+            !isMatchingRef.current
+          ) {
+            setActiveCriteria(outcome.data.criteria);
+            setSummaryChips(outcome.data.summaryChips);
+            setMatchResult(outcome.data);
+          }
+        } else {
+          setSavedMatchesById((prev) => omitSafeRecordKey(prev, savedItem.id));
+          setIntentDiffsById((prev) => omitSafeRecordKey(prev, savedItem.id));
+        }
+      } finally {
+        if (drawerMap.get(savedItem.id) === controller) {
+          drawerMap.delete(savedItem.id);
+          setLoadingDrawerById((prev) => omitSafeRecordKey(prev, savedItem.id));
+        }
+      }
+    },
+    [resolvedLocale]
+  );
+
+  const handleToggleExpandSaved = (item: SavedShoppingIntent) => {
+    if (!isSafeRecordKey(item.id)) return;
+    const isCurrentlyExpanded = expandedSavedIntentIds.has(item.id);
+    if (isCurrentlyExpanded) {
+      drawerAbortControllersRef.current.get(item.id)?.abort();
+      drawerAbortControllersRef.current.delete(item.id);
+      setLoadingDrawerById((prev) => omitSafeRecordKey(prev, item.id));
+      setExpandedSavedIntentIds((prev) => {
+        const next = new Set(prev);
+        next.delete(item.id);
+        return next;
+      });
+      return;
+    }
+
+    setExpandedSavedIntentIds((prev) => {
+      const next = new Set(prev);
+      next.add(item.id);
+      return next;
+    });
+
+    if (Object.hasOwn(savedMatchesById, item.id)) {
+      return;
+    }
+
+    if (Object.hasOwn(batchResultsByIdRef.current, item.id)) {
+      const cachedEntry = batchResultsByIdRef.current[item.id]!;
+      if (
+        Date.now() - cachedEntry.cachedAtMs <
+        SHOPPING_INTENT_AUTO_CHECK_COOLDOWN_MS
+      ) {
+        setSavedMatchesById((prev) => {
+          const patch: Record<string, readonly ShoppingIntentMatchItem[]> = {};
+          setOwnRecordProp(patch, item.id, cachedEntry.item.matches);
+          return mergeSafeRecord(prev, patch);
+        });
+        return;
+      }
+    }
+
+    void fetchMatchesForSavedCard(item);
+  };
+
+  const handleCancelInlineEdit = () => {
+    editAbortRef.current?.abort();
+    editAbortRef.current = null;
+    setEditingSavedIntentId(null);
+    setEditQuery('');
+    setEditCriteria(null);
+    setEditCriteriaTouched(false);
+    setEditErrorKind('none');
+    setIsSavingEdit(false);
+  };
+
+  const handleStartEditSaved = (item: SavedShoppingIntent) => {
+    if (editingSavedIntentId === item.id) {
+      handleCancelInlineEdit();
+      return;
+    }
+    editAbortRef.current?.abort();
+    editAbortRef.current = null;
+    setEditingSavedIntentId(item.id);
+    setEditQuery(item.query);
+    setEditCriteria(item.criteria);
+    setEditCriteriaTouched(false);
+    setEditErrorKind('none');
+    setIsSavingEdit(false);
+  };
+
+  const handleSaveInlineEdit = async (
+    event: React.FormEvent<HTMLFormElement>,
+    item: SavedShoppingIntent
+  ) => {
+    event.preventDefault();
+    if (isSavingEdit || !editCriteria) return;
+    const normalizedQuery = normalizeGoalQueryText(editQuery);
+    if (!normalizedQuery) {
+      setEditErrorKind('invalid');
+      return;
+    }
+
+    editAbortRef.current?.abort();
+    const controller = new AbortController();
+    editAbortRef.current = controller;
+    setIsSavingEdit(true);
+    setEditErrorKind('none');
+
+    try {
+      const queryChanged =
+        normalizedQuery !== normalizeGoalQueryText(item.query);
+      let finalCriteria: ShoppingIntentCriteria = editCriteria;
+
+      if (queryChanged) {
+        const parseOutcome = await fetchShoppingIntentParse({
+          query: normalizedQuery,
+          locale: resolvedLocale,
+          signal: controller.signal,
+        });
+        if (editAbortRef.current !== controller || controller.signal.aborted) {
+          return;
+        }
+        if (!parseOutcome.ok) {
+          if (!parseOutcome.aborted) {
+            setEditErrorKind(parseOutcome.errorKind);
+          }
+          return;
+        }
+        finalCriteria = mergeInlineEditCriteria({
+          original: item.criteria,
+          edited: editCriteria,
+          parsedFromQuery: parseOutcome.data.criteria,
+          queryChanged: true,
+          criteriaTouched: editCriteriaTouched,
+        });
+      }
+
+      if (!hasActiveShoppingIntentCriteria(finalCriteria)) {
+        setEditErrorKind('invalid');
+        return;
+      }
+
+      const writeResult = updateSavedShoppingIntent({
+        id: item.id,
+        query: normalizedQuery,
+        criteria: finalCriteria,
+      });
+      if (!writeResult.persisted || !writeResult.updatedItem) {
+        setEditErrorKind('generic');
+        return;
+      }
+
+      const updatedItem = writeResult.updatedItem;
+      savedIntentsRef.current = writeResult.items;
+      setSavedIntents(writeResult.items);
+
+      if (isSafeRecordKey(updatedItem.id)) {
+        batchResultsByIdRef.current = omitSafeRecordKey(
+          batchResultsByIdRef.current,
+          updatedItem.id
+        );
+        setSavedMatchesById((prev) => omitSafeRecordKey(prev, updatedItem.id));
+        setIntentDiffsById((prev) => omitSafeRecordKey(prev, updatedItem.id));
+      }
+
+      if (activeSavedIntentIdRef.current === updatedItem.id) {
+        abortRef.current?.abort();
+        setIsMatching(false);
+        setQuery(updatedItem.query);
+        setMatchedQuery(normalizeGoalQueryText(updatedItem.query));
+        setCriteriaModifiedFromQuery(false);
+      }
+
+      setEditingSavedIntentId(null);
+      setEditQuery('');
+      setEditCriteria(null);
+      setEditCriteriaTouched(false);
+      setEditErrorKind('none');
+      setExpandedSavedIntentIds((prev) => {
+        const next = new Set(prev);
+        next.add(updatedItem.id);
+        return next;
+      });
+      void fetchMatchesForSavedCard(updatedItem);
+    } finally {
+      if (editAbortRef.current === controller) {
+        editAbortRef.current = null;
+        setIsSavingEdit(false);
+      }
     }
   };
 
@@ -1763,15 +2471,30 @@ export default function ShoppingIntentPanel({
     savedIntentsRef.current = writeResult.items;
     setSavedIntents(writeResult.items);
     if (isSafeRecordKey(id)) {
+      drawerAbortControllersRef.current.get(id)?.abort();
+      drawerAbortControllersRef.current.delete(id);
       batchResultsByIdRef.current = omitSafeRecordKey(
         batchResultsByIdRef.current,
         id
       );
       setIntentDiffsById((prev) => omitSafeRecordKey(prev, id));
+      setSavedMatchesById((prev) => omitSafeRecordKey(prev, id));
+      setLoadingDrawerById((prev) => omitSafeRecordKey(prev, id));
+      setDrawerErrorById((prev) => omitSafeRecordKey(prev, id));
+      setExpandedSavedIntentIds((prev) => {
+        if (!prev.has(id)) return prev;
+        const next = new Set(prev);
+        next.delete(id);
+        return next;
+      });
+    }
+    if (editingSavedIntentId === id) {
+      handleCancelInlineEdit();
     }
     if (activeSavedIntentId === id) {
       setActiveSavedIntentId(null);
     }
+    setBatchSkippedPausedSummary(null);
     if (!writeResult.persisted) {
       setErrorKind('generic');
     }
@@ -1808,6 +2531,11 @@ export default function ShoppingIntentPanel({
     !hasUnparsedQueryDraft &&
     errorKind === 'none' &&
     matchResult !== null;
+  const pausedSavedCount = useMemo(
+    () => countPausedShoppingIntents(savedIntents),
+    [savedIntents]
+  );
+  const activeSavedCount = Math.max(0, savedIntents.length - pausedSavedCount);
 
   return (
     <section
@@ -2161,6 +2889,14 @@ export default function ShoppingIntentPanel({
               <span className="text-[13px] font-semibold text-fg-primary">
                 {t('intentSavedListTitle', { count: savedIntents.length })}
               </span>
+              {pausedSavedCount > 0 && (
+                <Badge
+                  variant="warning"
+                  data-testid="shopping-intent-paused-summary"
+                >
+                  {t('intentPausedSummary', { count: pausedSavedCount })}
+                </Badge>
+              )}
               <span className="text-[12px] text-fg-secondary">
                 {t('intentSavedLocalHint')}
               </span>
@@ -2171,7 +2907,9 @@ export default function ShoppingIntentPanel({
                 variant="outline-primary"
                 size="sm"
                 wrap
-                disabled={isBatchChecking || isMatching}
+                disabled={
+                  isBatchChecking || isMatching || activeSavedCount === 0
+                }
                 onClick={handleCheckAllSaved}
                 data-testid="shopping-intent-check-all-btn"
                 className="min-h-11 motion-reduce:transition-none sm:min-h-9"
@@ -2200,107 +2938,725 @@ export default function ShoppingIntentPanel({
             </div>
           </div>
 
+          {batchSkippedPausedSummary &&
+            batchSkippedPausedSummary.paused > 0 && (
+              <div
+                role="status"
+                className="mb-[10px] rounded-[6px] border-[1px] border-solid border-border-subtle bg-surface px-[10px] py-[6px] text-[12px] text-fg-secondary"
+                data-testid="shopping-intent-batch-paused-notice"
+              >
+                {t('intentBatchSkippedPausedNotice', {
+                  checked: batchSkippedPausedSummary.checked,
+                  paused: batchSkippedPausedSummary.paused,
+                })}
+              </div>
+            )}
+
           <ul className="m-[0px]! flex list-none flex-col gap-[8px] p-[0px]">
             {savedIntents.map((saved) => {
               const alertsOn = saved.alertsEnabled !== false;
+              const isPaused = saved.paused === true;
+              const isEditing =
+                editingSavedIntentId === saved.id && editCriteria !== null;
+              const isExpanded = expandedSavedIntentIds.has(saved.id);
+              const safeId = isSafeRecordKey(saved.id);
               const diff =
-                isSafeRecordKey(saved.id) &&
-                Object.hasOwn(intentDiffsById, saved.id)
+                safeId && Object.hasOwn(intentDiffsById, saved.id)
                   ? intentDiffsById[saved.id]
                   : undefined;
+              const hasCachedMatches =
+                safeId && Object.hasOwn(savedMatchesById, saved.id);
+              const cachedMatches = hasCachedMatches
+                ? savedMatchesById[saved.id]!
+                : undefined;
+              const isDrawerLoading =
+                safeId &&
+                Object.hasOwn(loadingDrawerById, saved.id) &&
+                loadingDrawerById[saved.id] === true;
+              const drawerError =
+                safeId && Object.hasOwn(drawerErrorById, saved.id)
+                  ? drawerErrorById[saved.id]!
+                  : 'none';
+              const drawerId = `${sectionId}-saved-drawer-${saved.id}`;
+              const editorId = `${sectionId}-saved-editor-${saved.id}`;
+              const editChips =
+                isEditing && editCriteria
+                  ? buildShoppingIntentSummary(editCriteria, resolvedLocale)
+                  : [];
 
               return (
                 <li
                   key={saved.id}
-                  className="flex flex-col justify-between gap-[8px] rounded-[8px] border-[1px] border-solid border-border-subtle bg-surface p-[12px] sm:flex-row sm:items-center"
+                  className="flex flex-col gap-[10px] rounded-[8px] border-[1px] border-solid border-border-subtle bg-surface p-[12px]"
                   data-testid="shopping-intent-saved-item"
+                  data-paused={isPaused ? 'true' : 'false'}
                 >
-                  <div className="min-w-0 flex-1">
-                    <div className="text-[13px] font-semibold text-fg-primary">
-                      {saved.query}
-                    </div>
-                    {diff && (
-                      <div
-                        className="mt-[6px] flex flex-wrap gap-[6px]"
-                        data-testid="shopping-intent-diff-badges"
-                      >
-                        {diff.newMatchesCount > 0 && (
+                  <div className="flex flex-col justify-between gap-[8px] sm:flex-row sm:items-center">
+                    <div
+                      className={
+                        isPaused
+                          ? 'min-w-0 flex-1 opacity-75'
+                          : 'min-w-0 flex-1'
+                      }
+                    >
+                      <div className="flex flex-wrap items-center gap-[6px]">
+                        <span className="text-[13px] font-semibold text-fg-primary">
+                          {saved.query}
+                        </span>
+                        {isPaused && (
                           <Badge
-                            variant="success"
-                            data-testid="shopping-intent-new-matches-badge"
+                            variant="warning"
+                            data-testid="shopping-intent-paused-badge"
                           >
-                            {t('intentNewMatchesBadge', {
-                              count: diff.newMatchesCount,
-                            })}
+                            {t('intentPausedBadge')}
                           </Badge>
                         )}
-                        {diff.newPriceDropsCount > 0 && (
-                          <Badge
-                            variant="info"
-                            data-testid="shopping-intent-price-drops-badge"
-                          >
-                            {t('intentPriceDropsBadge', {
-                              count: diff.newPriceDropsCount,
-                            })}
-                          </Badge>
-                        )}
-                        {diff.newMatchesCount === 0 &&
-                          diff.newPriceDropsCount === 0 && (
+                      </div>
+                      {diff && (
+                        <div
+                          className="mt-[6px] flex flex-wrap gap-[6px]"
+                          data-testid="shopping-intent-diff-badges"
+                        >
+                          {diff.newMatchesCount > 0 && (
                             <Badge
-                              variant="secondary"
-                              data-testid="shopping-intent-no-new-deals-badge"
+                              variant="success"
+                              data-testid="shopping-intent-new-matches-badge"
                             >
-                              {t('intentNoNewDealsBadge')}
+                              {t('intentNewMatchesBadge', {
+                                count: diff.newMatchesCount,
+                              })}
                             </Badge>
                           )}
+                          {diff.newPriceDropsCount > 0 && (
+                            <Badge
+                              variant="info"
+                              data-testid="shopping-intent-price-drops-badge"
+                            >
+                              {t('intentPriceDropsBadge', {
+                                count: diff.newPriceDropsCount,
+                              })}
+                            </Badge>
+                          )}
+                          {diff.newMatchesCount === 0 &&
+                            diff.newPriceDropsCount === 0 && (
+                              <Badge
+                                variant="secondary"
+                                data-testid="shopping-intent-no-new-deals-badge"
+                              >
+                                {t('intentNoNewDealsBadge')}
+                              </Badge>
+                            )}
+                        </div>
+                      )}
+                    </div>
+                    <div className="flex shrink-0 flex-wrap gap-[8px]">
+                      <Button
+                        type="button"
+                        variant={isExpanded ? 'outline-primary' : 'outline'}
+                        size="sm"
+                        wrap
+                        aria-expanded={isExpanded}
+                        aria-controls={drawerId}
+                        aria-label={t('intentExpandDealsAria', {
+                          query: saved.query,
+                        })}
+                        onClick={() => handleToggleExpandSaved(saved)}
+                        data-testid="shopping-intent-expand-deals-btn"
+                        className="min-h-11 motion-reduce:transition-none sm:min-h-9"
+                      >
+                        <CatalogUiIcon
+                          name="chevronDown"
+                          aria-hidden="true"
+                          className={
+                            isExpanded
+                              ? 'rotate-180 transition-transform motion-reduce:transition-none'
+                              : 'transition-transform motion-reduce:transition-none'
+                          }
+                        />
+                        {hasCachedMatches
+                          ? t('intentExpandDealsWithCountBtn', {
+                              count: cachedMatches!.length,
+                            })
+                          : t('intentExpandDealsBtn')}
+                      </Button>
+                      <Button
+                        type="button"
+                        variant={isPaused ? 'warning' : 'outline'}
+                        size="sm"
+                        wrap
+                        aria-pressed={isPaused}
+                        aria-label={
+                          isPaused
+                            ? t('intentResumeSavedAria', {
+                                query: saved.query,
+                              })
+                            : t('intentPauseSavedAria', {
+                                query: saved.query,
+                              })
+                        }
+                        onClick={() => handleToggleSavedPaused(saved)}
+                        data-testid="shopping-intent-toggle-pause-btn"
+                        className="min-h-11 motion-reduce:transition-none sm:min-h-9"
+                      >
+                        {isPaused
+                          ? t('intentResumeSavedBtn')
+                          : t('intentPauseSavedBtn')}
+                      </Button>
+                      <Button
+                        type="button"
+                        variant={alertsOn ? 'outline-success' : 'outline'}
+                        size="sm"
+                        wrap
+                        aria-pressed={alertsOn}
+                        aria-label={t('intentAlertsToggleAria', {
+                          query: saved.query,
+                        })}
+                        onClick={() => handleToggleSavedAlerts(saved)}
+                        data-testid="shopping-intent-toggle-alerts-btn"
+                        className="min-h-11 motion-reduce:transition-none sm:min-h-9"
+                      >
+                        <CatalogUiIcon name="bell" aria-hidden="true" />
+                        {alertsOn
+                          ? t('intentAlertsOnBtn')
+                          : t('intentAlertsOffBtn')}
+                      </Button>
+                      <Button
+                        type="button"
+                        variant={isEditing ? 'outline-primary' : 'outline'}
+                        size="sm"
+                        wrap
+                        aria-expanded={isEditing}
+                        aria-controls={editorId}
+                        aria-label={t('intentEditSavedAria', {
+                          query: saved.query,
+                        })}
+                        onClick={() => handleStartEditSaved(saved)}
+                        data-testid="shopping-intent-edit-saved-btn"
+                        className="min-h-11 motion-reduce:transition-none sm:min-h-9"
+                      >
+                        {t('intentEditSavedBtn')}
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="outline-primary"
+                        size="sm"
+                        wrap
+                        onClick={() => handleRefreshSaved(saved)}
+                        data-testid="shopping-intent-refresh-saved-btn"
+                        className="min-h-11 motion-reduce:transition-none sm:min-h-9"
+                      >
+                        {t('intentRefreshSavedBtn')}
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        wrap
+                        aria-label={t('intentRemoveSavedAria', {
+                          query: saved.query,
+                        })}
+                        onClick={() => handleRemoveSaved(saved.id)}
+                        data-testid="shopping-intent-remove-saved-btn"
+                        className="min-h-11 motion-reduce:transition-none sm:min-h-9"
+                      >
+                        {t('intentRemoveSavedBtn')}
+                      </Button>
+                    </div>
+                  </div>
+
+                  {/* Inline Saved Intent Editor */}
+                  {isEditing && editCriteria && (
+                    <form
+                      id={editorId}
+                      onSubmit={(event) =>
+                        void handleSaveInlineEdit(event, saved)
+                      }
+                      className="rounded-[8px] border-[1px] border-solid border-border-strong bg-elevated p-[12px]"
+                      data-testid="shopping-intent-inline-editor"
+                    >
+                      <div className="mb-[10px]">
+                        <label
+                          htmlFor={`${editorId}-query`}
+                          className="mb-[6px] block text-[12px] font-semibold text-fg-primary"
+                        >
+                          {t('intentEditQueryLabel')}
+                        </label>
+                        <Input
+                          id={`${editorId}-query`}
+                          type="text"
+                          disabled={isSavingEdit}
+                          maxLength={MAX_SHOPPING_INTENT_QUERY_LENGTH}
+                          value={editQuery}
+                          onChange={(event) => setEditQuery(event.target.value)}
+                          onKeyDown={(event) => {
+                            if (event.key === 'Escape') {
+                              event.preventDefault();
+                              handleCancelInlineEdit();
+                            }
+                          }}
+                          placeholder={t('intentInputPlaceholder')}
+                          data-testid="shopping-intent-edit-query-input"
+                          className="min-h-11 sm:min-h-9"
+                        />
                       </div>
-                    )}
-                  </div>
-                  <div className="flex shrink-0 flex-wrap gap-[8px]">
-                    <Button
-                      type="button"
-                      variant={alertsOn ? 'outline-success' : 'outline'}
-                      size="sm"
-                      wrap
-                      aria-pressed={alertsOn}
-                      aria-label={t('intentAlertsToggleAria', {
+
+                      {editChips.length > 0 && (
+                        <div className="mb-[10px] flex max-w-full min-w-0 flex-wrap gap-[6px]">
+                          {editChips.map((chip) => (
+                            <Badge
+                              key={chip.key}
+                              variant="brand"
+                              className="inline-flex items-center gap-[4px] py-[2px] pr-[4px] pl-[8px]"
+                            >
+                              <span>{chip.label}</span>
+                              <button
+                                type="button"
+                                disabled={isSavingEdit}
+                                onClick={() => {
+                                  setEditCriteria((prev) =>
+                                    prev
+                                      ? removeChipFromShoppingIntentCriteria(
+                                          prev,
+                                          chip
+                                        )
+                                      : prev
+                                  );
+                                  setEditCriteriaTouched(true);
+                                }}
+                                aria-label={t('intentRemoveChipAria', {
+                                  label: chip.label,
+                                })}
+                                className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-[4px] bg-[transparent] p-[0px] text-ink-primary transition-colors hover:bg-brand-bg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none sm:h-6 sm:min-h-0 sm:w-6 sm:min-w-0"
+                              >
+                                <CatalogUiIcon
+                                  name="x"
+                                  size={12}
+                                  aria-hidden="true"
+                                />
+                              </button>
+                            </Badge>
+                          ))}
+                        </div>
+                      )}
+
+                      <div
+                        className="mb-[10px] flex max-w-full min-w-0 flex-nowrap gap-[8px] overflow-x-auto pb-[4px] snap-x snap-proximity [scrollbar-width:thin] sm:flex-wrap sm:overflow-visible sm:pb-[0px]"
+                        data-testid="shopping-intent-edit-toggles"
+                      >
+                        {editCriteria.maxPriceVnd !== null ? (
+                          <>
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              disabled={
+                                isSavingEdit ||
+                                editCriteria.maxPriceVnd <= MIN_STEP_BUDGET_VND
+                              }
+                              onClick={() => {
+                                setEditCriteria((prev) =>
+                                  prev
+                                    ? adjustShoppingIntentBudget(
+                                        prev,
+                                        -BUDGET_STEP_VND
+                                      )
+                                    : prev
+                                );
+                                setEditCriteriaTouched(true);
+                              }}
+                              data-testid="shopping-intent-edit-budget-down"
+                              className="min-h-11 shrink-0 snap-start whitespace-nowrap motion-reduce:transition-none sm:min-h-9"
+                            >
+                              {t('intentToggleBudgetDown')}
+                            </Button>
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              disabled={isSavingEdit}
+                              onClick={() => {
+                                setEditCriteria((prev) =>
+                                  prev
+                                    ? adjustShoppingIntentBudget(
+                                        prev,
+                                        BUDGET_STEP_VND
+                                      )
+                                    : prev
+                                );
+                                setEditCriteriaTouched(true);
+                              }}
+                              data-testid="shopping-intent-edit-budget-up"
+                              className="min-h-11 shrink-0 snap-start whitespace-nowrap motion-reduce:transition-none sm:min-h-9"
+                            >
+                              {t('intentToggleBudgetUp')}
+                            </Button>
+                          </>
+                        ) : (
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            disabled={isSavingEdit}
+                            onClick={() => {
+                              setEditCriteria((prev) =>
+                                prev
+                                  ? adjustShoppingIntentBudget(prev, 0)
+                                  : prev
+                              );
+                              setEditCriteriaTouched(true);
+                            }}
+                            data-testid="shopping-intent-edit-budget-preset"
+                            className="min-h-11 shrink-0 snap-start whitespace-nowrap motion-reduce:transition-none sm:min-h-9"
+                          >
+                            {t('intentToggleBudgetSet20M')}
+                          </Button>
+                        )}
+
+                        <Button
+                          type="button"
+                          variant={
+                            editCriteria.minRamGb !== null
+                              ? 'outline-primary'
+                              : 'outline'
+                          }
+                          size="sm"
+                          disabled={isSavingEdit}
+                          aria-pressed={editCriteria.minRamGb !== null}
+                          onClick={() => {
+                            setEditCriteria((prev) =>
+                              prev
+                                ? {
+                                    ...prev,
+                                    minRamGb: cycleRamRequirement(
+                                      prev.minRamGb
+                                    ),
+                                  }
+                                : prev
+                            );
+                            setEditCriteriaTouched(true);
+                          }}
+                          data-testid="shopping-intent-edit-ram"
+                          className="min-h-11 shrink-0 snap-start whitespace-nowrap motion-reduce:transition-none sm:min-h-9"
+                        >
+                          {editCriteria.minRamGb !== null
+                            ? t('intentToggleRamValue', {
+                                gb: editCriteria.minRamGb,
+                              })
+                            : t('intentToggleRamAny')}
+                        </Button>
+
+                        <Button
+                          type="button"
+                          variant={
+                            editCriteria.minStorageGb !== null
+                              ? 'outline-primary'
+                              : 'outline'
+                          }
+                          size="sm"
+                          disabled={isSavingEdit}
+                          aria-pressed={editCriteria.minStorageGb !== null}
+                          onClick={() => {
+                            setEditCriteria((prev) =>
+                              prev
+                                ? {
+                                    ...prev,
+                                    minStorageGb: cycleStorageRequirement(
+                                      prev.minStorageGb
+                                    ),
+                                  }
+                                : prev
+                            );
+                            setEditCriteriaTouched(true);
+                          }}
+                          data-testid="shopping-intent-edit-storage"
+                          className="min-h-11 shrink-0 snap-start whitespace-nowrap motion-reduce:transition-none sm:min-h-9"
+                        >
+                          {editCriteria.minStorageGb !== null
+                            ? t('intentToggleStorageValue', {
+                                label: formatStorageToggleValue(
+                                  editCriteria.minStorageGb
+                                ),
+                              })
+                            : t('intentToggleStorageAny')}
+                        </Button>
+
+                        <Button
+                          type="button"
+                          variant={
+                            editCriteria.trustedMerchantsOnly
+                              ? 'outline-success'
+                              : 'outline'
+                          }
+                          size="sm"
+                          disabled={isSavingEdit}
+                          aria-pressed={editCriteria.trustedMerchantsOnly}
+                          onClick={() => {
+                            setEditCriteria((prev) =>
+                              prev
+                                ? {
+                                    ...prev,
+                                    trustedMerchantsOnly:
+                                      !prev.trustedMerchantsOnly,
+                                  }
+                                : prev
+                            );
+                            setEditCriteriaTouched(true);
+                          }}
+                          data-testid="shopping-intent-edit-trusted"
+                          className="min-h-11 shrink-0 snap-start whitespace-nowrap motion-reduce:transition-none sm:min-h-9"
+                        >
+                          <CatalogUiIcon
+                            name="shieldCheck"
+                            aria-hidden="true"
+                          />
+                          {t('intentToggleTrusted')}
+                        </Button>
+
+                        <Button
+                          type="button"
+                          variant={
+                            editCriteria.genuineDealsOnly
+                              ? 'outline-success'
+                              : 'outline'
+                          }
+                          size="sm"
+                          disabled={isSavingEdit}
+                          aria-pressed={editCriteria.genuineDealsOnly}
+                          onClick={() => {
+                            setEditCriteria((prev) =>
+                              prev
+                                ? {
+                                    ...prev,
+                                    genuineDealsOnly: !prev.genuineDealsOnly,
+                                  }
+                                : prev
+                            );
+                            setEditCriteriaTouched(true);
+                          }}
+                          data-testid="shopping-intent-edit-genuine-deal"
+                          className="min-h-11 shrink-0 snap-start whitespace-nowrap motion-reduce:transition-none sm:min-h-9"
+                        >
+                          <CatalogUiIcon
+                            name="graphDownArrow"
+                            aria-hidden="true"
+                          />
+                          {t('intentToggleGenuineDeal')}
+                        </Button>
+                      </div>
+
+                      {editErrorKind !== 'none' && (
+                        <div
+                          role="alert"
+                          className="mb-[10px] flex items-center gap-[6px] rounded-[6px] border-[1px] border-solid border-status-bad-fg/25 bg-status-bad-bg px-[10px] py-[6px] text-[12px] font-medium text-status-bad-fg"
+                          data-testid="shopping-intent-edit-error"
+                        >
+                          <CatalogUiIcon
+                            name="exclamationTriangle"
+                            aria-hidden="true"
+                            className="shrink-0"
+                          />
+                          <span>
+                            {editErrorKind === 'rate_limit'
+                              ? t('intentErrorRateLimit')
+                              : editErrorKind === 'invalid'
+                                ? t('intentErrorInvalid')
+                                : t('intentErrorGeneric')}
+                          </span>
+                        </div>
+                      )}
+
+                      <div className="flex flex-wrap items-center gap-[8px]">
+                        <Button
+                          type="submit"
+                          variant="primary"
+                          size="sm"
+                          wrap
+                          disabled={
+                            isSavingEdit || editQuery.trim().length === 0
+                          }
+                          data-testid="shopping-intent-edit-save-btn"
+                          className="min-h-11 motion-reduce:transition-none sm:min-h-9"
+                        >
+                          {isSavingEdit
+                            ? t('intentEditSavingBtn')
+                            : t('intentEditSaveBtn')}
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          wrap
+                          onClick={handleCancelInlineEdit}
+                          data-testid="shopping-intent-edit-cancel-btn"
+                          className="min-h-11 motion-reduce:transition-none sm:min-h-9"
+                        >
+                          {t('intentEditCancelBtn')}
+                        </Button>
+                      </div>
+                    </form>
+                  )}
+
+                  {/* Inline Expandable Matched Deals Drawer */}
+                  {isExpanded && (
+                    <div
+                      id={drawerId}
+                      role="region"
+                      aria-label={t('intentDrawerAria', {
                         query: saved.query,
                       })}
-                      onClick={() => handleToggleSavedAlerts(saved)}
-                      data-testid="shopping-intent-toggle-alerts-btn"
-                      className="min-h-11 motion-reduce:transition-none sm:min-h-9"
+                      className="rounded-[8px] border-[1px] border-solid border-border-subtle bg-elevated p-[12px]"
+                      data-testid="shopping-intent-saved-deals-drawer"
                     >
-                      <CatalogUiIcon name="bell" aria-hidden="true" />
-                      {alertsOn
-                        ? t('intentAlertsOnBtn')
-                        : t('intentAlertsOffBtn')}
-                    </Button>
-                    <Button
-                      type="button"
-                      variant="outline-primary"
-                      size="sm"
-                      wrap
-                      onClick={() => handleRefreshSaved(saved)}
-                      data-testid="shopping-intent-refresh-saved-btn"
-                      className="min-h-11 motion-reduce:transition-none sm:min-h-9"
-                    >
-                      {t('intentRefreshSavedBtn')}
-                    </Button>
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      wrap
-                      aria-label={t('intentRemoveSavedAria', {
-                        query: saved.query,
-                      })}
-                      onClick={() => handleRemoveSaved(saved.id)}
-                      data-testid="shopping-intent-remove-saved-btn"
-                      className="min-h-11 motion-reduce:transition-none sm:min-h-9"
-                    >
-                      {t('intentRemoveSavedBtn')}
-                    </Button>
-                  </div>
+                      {isDrawerLoading ? (
+                        <div
+                          className="text-[12px] text-fg-secondary"
+                          data-testid="shopping-intent-drawer-loading"
+                        >
+                          {t('intentDrawerLoading')}
+                        </div>
+                      ) : drawerError !== 'none' ? (
+                        <div
+                          role="alert"
+                          className="flex flex-wrap items-center justify-between gap-[8px] text-[12px] text-status-bad-fg"
+                          data-testid="shopping-intent-drawer-error"
+                        >
+                          <span>
+                            {drawerError === 'rate_limit'
+                              ? t('intentErrorRateLimit')
+                              : drawerError === 'invalid'
+                                ? t('intentErrorInvalid')
+                                : t('intentErrorGeneric')}
+                          </span>
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            wrap
+                            onClick={() => void fetchMatchesForSavedCard(saved)}
+                            data-testid="shopping-intent-drawer-retry-btn"
+                            className="min-h-11 motion-reduce:transition-none sm:min-h-9"
+                          >
+                            {t('intentDrawerRetryBtn')}
+                          </Button>
+                        </div>
+                      ) : !cachedMatches || cachedMatches.length === 0 ? (
+                        <div
+                          className="text-[12px] text-fg-secondary"
+                          data-testid="shopping-intent-drawer-empty"
+                        >
+                          {t('intentDrawerEmpty')}
+                        </div>
+                      ) : (
+                        <ul className="m-[0px]! flex list-none flex-col gap-[8px] p-[0px]">
+                          {cachedMatches.map((deal) => {
+                            const isPinned = watchedSlugs.has(
+                              deal.slug.toLowerCase()
+                            );
+                            const safeDealHref = sanitizeInternalProductHref(
+                              deal.productHref,
+                              deal.categorySlug,
+                              deal.slug
+                            );
+                            const formattedDealPrice = formatListingPrice(
+                              deal.lowestVerifiedPriceVnd,
+                              deal.currency,
+                              resolvedLocale,
+                              { categorySlug: deal.categorySlug }
+                            );
+                            const compactDiscountPct =
+                              computeCompactDiscountPct(deal);
+
+                            return (
+                              <li
+                                key={deal.masterProductId}
+                                className="flex flex-col justify-between gap-[8px] rounded-[6px] border-[1px] border-solid border-border-subtle bg-surface p-[10px] sm:flex-row sm:items-center"
+                                data-testid="shopping-intent-drawer-deal-item"
+                              >
+                                <div className="flex min-w-0 flex-1 items-start gap-[10px]">
+                                  <ThumbImage
+                                    src={deal.imageUrl}
+                                    alt={deal.displayName || deal.name}
+                                    category={deal.categorySlug}
+                                    className="shrink-0 rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-border-subtle bg-elevated p-[2px]"
+                                    size={40}
+                                  />
+                                  <div className="min-w-0 flex-1">
+                                    <div className="truncate text-[13px] font-semibold text-fg-primary">
+                                      <IntentLink
+                                        href={safeDealHref}
+                                        data-slot="link"
+                                        className="text-fg-primary no-underline transition-colors hover:text-ink-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none"
+                                      >
+                                        <ContentText
+                                          text={deal.displayName || deal.name}
+                                          locale={resolvedLocale}
+                                        />
+                                      </IntentLink>
+                                    </div>
+                                    <div className="mt-[4px] flex flex-wrap items-center gap-[8px]">
+                                      <span className="rate-tabular text-[13px] font-bold text-ink-danger">
+                                        {formattedDealPrice}
+                                      </span>
+                                      {compactDiscountPct !== null && (
+                                        <Badge
+                                          variant="success"
+                                          data-testid="shopping-intent-drawer-delta-badge"
+                                        >
+                                          {`-${compactDiscountPct}%`}
+                                        </Badge>
+                                      )}
+                                      <StarRating
+                                        value={deal.buyerStars5}
+                                        count={deal.reviewCount ?? undefined}
+                                        size="sm"
+                                      />
+                                      <ExpertStarRating
+                                        score10={
+                                          deal.expertStars5 !== null
+                                            ? deal.expertStars5 * 2
+                                            : null
+                                        }
+                                        size="sm"
+                                        showEmptyStars
+                                        isAutomatedBenchmark={
+                                          deal.expertScoreOrigin ===
+                                          'automated_benchmark'
+                                        }
+                                      />
+                                    </div>
+                                  </div>
+                                </div>
+                                <div className="shrink-0">
+                                  <Button
+                                    type="button"
+                                    variant={
+                                      isPinned ? 'outline-success' : 'primary'
+                                    }
+                                    size="sm"
+                                    wrap
+                                    disabled={isPinned}
+                                    onClick={() =>
+                                      handlePinMatchToWatchlist(deal)
+                                    }
+                                    data-testid="shopping-intent-drawer-pin-btn"
+                                    className="min-h-11 motion-reduce:transition-none sm:min-h-9"
+                                  >
+                                    <CatalogUiIcon
+                                      name={isPinned ? 'checkCircle' : 'plus'}
+                                      aria-hidden="true"
+                                    />
+                                    {isPinned
+                                      ? t('intentPinnedPriceAlertBtn')
+                                      : t('intentDrawerAddWatchlistBtn')}
+                                  </Button>
+                                </div>
+                              </li>
+                            );
+                          })}
+                        </ul>
+                      )}
+                    </div>
+                  )}
                 </li>
               );
             })}
