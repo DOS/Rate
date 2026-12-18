@@ -399,6 +399,39 @@ export function computeCompactDiscountPct(
   return null;
 }
 
+function mergeTokenListEdit(
+  original: readonly string[],
+  edited: readonly string[],
+  parsedFromQuery: readonly string[]
+): string[] {
+  const toKey = (token: string) => token.trim().toLowerCase();
+  const originalKeys = new Set(original.map(toKey).filter(Boolean));
+  const editedKeys = new Set(edited.map(toKey).filter(Boolean));
+
+  const removedKeys = new Set<string>();
+  for (const key of originalKeys) {
+    if (!editedKeys.has(key)) {
+      removedKeys.add(key);
+    }
+  }
+
+  const result: string[] = [];
+  const seenKeys = new Set<string>();
+  for (const token of parsedFromQuery) {
+    const key = toKey(token);
+    if (!key || removedKeys.has(key) || seenKeys.has(key)) continue;
+    seenKeys.add(key);
+    result.push(token);
+  }
+  for (const token of edited) {
+    const key = toKey(token);
+    if (!key || originalKeys.has(key) || seenKeys.has(key)) continue;
+    seenKeys.add(key);
+    result.push(token);
+  }
+  return result;
+}
+
 export function mergeInlineEditCriteria(input: {
   readonly original: ShoppingIntentCriteria;
   readonly edited: ShoppingIntentCriteria;
@@ -431,6 +464,10 @@ export function mergeInlineEditCriteria(input: {
 
   return {
     ...base,
+    categorySlug:
+      input.edited.categorySlug !== input.original.categorySlug
+        ? input.edited.categorySlug
+        : base.categorySlug,
     minPriceVnd: nextMinPriceVnd,
     maxPriceVnd: nextMaxPriceVnd,
     minRamGb:
@@ -441,6 +478,11 @@ export function mergeInlineEditCriteria(input: {
       input.edited.minStorageGb !== input.original.minStorageGb
         ? input.edited.minStorageGb
         : base.minStorageGb,
+    brands: mergeTokenListEdit(
+      input.original.brands,
+      input.edited.brands,
+      base.brands
+    ),
     trustedMerchantsOnly:
       input.edited.trustedMerchantsOnly !== input.original.trustedMerchantsOnly
         ? input.edited.trustedMerchantsOnly
@@ -449,6 +491,76 @@ export function mergeInlineEditCriteria(input: {
       input.edited.genuineDealsOnly !== input.original.genuineDealsOnly
         ? input.edited.genuineDealsOnly
         : base.genuineDealsOnly,
+    minStars5:
+      input.edited.minStars5 !== input.original.minStars5
+        ? input.edited.minStars5
+        : base.minStars5,
+    keywords: mergeTokenListEdit(
+      input.original.keywords,
+      input.edited.keywords,
+      base.keywords
+    ),
+  };
+}
+
+export function computeCanSaveActiveIntent(input: {
+  readonly activeCriteria: ShoppingIntentCriteria | null;
+  readonly isMatching: boolean;
+  readonly hasUnparsedQueryDraft: boolean;
+  readonly errorKind: IntentErrorKind;
+  readonly matchResult: ShoppingIntentMatchPayload | null;
+}): boolean {
+  return (
+    input.activeCriteria !== null &&
+    hasActiveShoppingIntentCriteria(input.activeCriteria) &&
+    !input.isMatching &&
+    !input.hasUnparsedQueryDraft &&
+    input.errorKind === 'none' &&
+    input.matchResult !== null
+  );
+}
+
+export function reconcileActivePanelStateOnInlineEdit(input: {
+  readonly activeSavedIntentId: string | null;
+  readonly updatedItem: SavedShoppingIntent;
+  readonly locale: 'vi' | 'en' | 'cs';
+  readonly current: {
+    readonly query: string;
+    readonly matchedQuery: string;
+    readonly criteriaModifiedFromQuery: boolean;
+    readonly activeCriteria: ShoppingIntentCriteria | null;
+    readonly summaryChips: readonly ShoppingIntentSummaryChip[];
+    readonly matchResult: ShoppingIntentMatchPayload | null;
+    readonly errorKind: IntentErrorKind;
+  };
+}): {
+  readonly matchedActiveIntent: boolean;
+  readonly query: string;
+  readonly matchedQuery: string;
+  readonly criteriaModifiedFromQuery: boolean;
+  readonly activeCriteria: ShoppingIntentCriteria | null;
+  readonly summaryChips: readonly ShoppingIntentSummaryChip[];
+  readonly matchResult: ShoppingIntentMatchPayload | null;
+  readonly errorKind: IntentErrorKind;
+} {
+  if (input.activeSavedIntentId !== input.updatedItem.id) {
+    return {
+      matchedActiveIntent: false,
+      ...input.current,
+    };
+  }
+  return {
+    matchedActiveIntent: true,
+    query: input.updatedItem.query,
+    matchedQuery: normalizeGoalQueryText(input.updatedItem.query),
+    criteriaModifiedFromQuery: false,
+    activeCriteria: input.updatedItem.criteria,
+    summaryChips: buildShoppingIntentSummary(
+      input.updatedItem.criteria,
+      input.locale
+    ),
+    matchResult: null,
+    errorKind: 'none',
   };
 }
 
@@ -2241,6 +2353,7 @@ export default function ShoppingIntentPanel({
             setActiveCriteria(outcome.data.criteria);
             setSummaryChips(outcome.data.summaryChips);
             setMatchResult(outcome.data);
+            setErrorKind('none');
           }
         } else {
           setSavedMatchesById((prev) => omitSafeRecordKey(prev, savedItem.id));
@@ -2400,12 +2513,32 @@ export default function ShoppingIntentPanel({
         setIntentDiffsById((prev) => omitSafeRecordKey(prev, updatedItem.id));
       }
 
-      if (activeSavedIntentIdRef.current === updatedItem.id) {
+      const nextActivePanel = reconcileActivePanelStateOnInlineEdit({
+        activeSavedIntentId: activeSavedIntentIdRef.current,
+        updatedItem,
+        locale: resolvedLocale,
+        current: {
+          query,
+          matchedQuery,
+          criteriaModifiedFromQuery,
+          activeCriteria,
+          summaryChips,
+          matchResult,
+          errorKind,
+        },
+      });
+      if (nextActivePanel.matchedActiveIntent) {
         abortRef.current?.abort();
+        isMatchingRef.current = false;
         setIsMatching(false);
-        setQuery(updatedItem.query);
-        setMatchedQuery(normalizeGoalQueryText(updatedItem.query));
-        setCriteriaModifiedFromQuery(false);
+        setSavedFeedback(false);
+        setQuery(nextActivePanel.query);
+        setMatchedQuery(nextActivePanel.matchedQuery);
+        setCriteriaModifiedFromQuery(nextActivePanel.criteriaModifiedFromQuery);
+        setActiveCriteria(nextActivePanel.activeCriteria);
+        setSummaryChips(nextActivePanel.summaryChips);
+        setMatchResult(nextActivePanel.matchResult);
+        setErrorKind(nextActivePanel.errorKind);
       }
 
       setEditingSavedIntentId(null);
@@ -2525,12 +2658,13 @@ export default function ShoppingIntentPanel({
 
   const hasActiveFilters =
     activeCriteria !== null && hasActiveShoppingIntentCriteria(activeCriteria);
-  const canSaveActiveIntent =
-    hasActiveFilters &&
-    !isMatching &&
-    !hasUnparsedQueryDraft &&
-    errorKind === 'none' &&
-    matchResult !== null;
+  const canSaveActiveIntent = computeCanSaveActiveIntent({
+    activeCriteria,
+    isMatching,
+    hasUnparsedQueryDraft,
+    errorKind,
+    matchResult,
+  });
   const pausedSavedCount = useMemo(
     () => countPausedShoppingIntents(savedIntents),
     [savedIntents]

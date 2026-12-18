@@ -24,10 +24,12 @@ import {
   parseShoppingIntent,
 } from '../../../server/rate/shopping-intent';
 import ShoppingIntentPanel, {
+  computeCanSaveActiveIntent,
   computeCompactDiscountPct,
   executeShoppingIntentBatchCheck,
   executeShoppingIntentMultiBatchCheck,
   mergeInlineEditCriteria,
+  reconcileActivePanelStateOnInlineEdit,
   reconcileSavedIntentSingleRefresh,
   scheduleShoppingIntentAutoCheck,
 } from '../ShoppingIntentPanel';
@@ -626,6 +628,41 @@ describe('Shopping Intent Phase 5 - Pause toggle, inline edit, and matched deals
     assert.equal(combined.trustedMerchantsOnly, true);
     assert.equal(combined.minRamGb, 8);
 
+    // Chip removals for categorySlug, brands, keywords, and minStars5 are preserved even when query text also changes
+    const originalWithChips = makeCriteria({
+      categorySlug: 'laptops',
+      brands: ['ASUS', 'Lenovo'],
+      keywords: ['oled', 'gaming'],
+      minStars5: 4.5,
+      maxPriceVnd: 25_000_000,
+    });
+    const editedWithRemovals = {
+      ...originalWithChips,
+      categorySlug: null,
+      brands: ['Lenovo'],
+      keywords: ['gaming'],
+      minStars5: null,
+    };
+    const reparsedFromEditedQuery = makeCriteria({
+      categorySlug: 'laptops',
+      brands: ['ASUS', 'Lenovo', 'Dell'],
+      keywords: ['oled', 'gaming', '14inch'],
+      minStars5: 4.5,
+      maxPriceVnd: 22_000_000,
+    });
+    const mergedChipRemovals = mergeInlineEditCriteria({
+      original: originalWithChips,
+      edited: editedWithRemovals,
+      parsedFromQuery: reparsedFromEditedQuery,
+      queryChanged: true,
+      criteriaTouched: true,
+    });
+    assert.equal(mergedChipRemovals.categorySlug, null);
+    assert.equal(mergedChipRemovals.minStars5, null);
+    assert.equal(mergedChipRemovals.maxPriceVnd, 22_000_000);
+    assert.deepEqual(mergedChipRemovals.brands, ['Lenovo', 'Dell']);
+    assert.deepEqual(mergedChipRemovals.keywords, ['gaming', '14inch']);
+
     // Compact discount percentage helper
     const withSavings = makeMatchItem({
       masterProductId: 'mp-pct-1',
@@ -1050,6 +1087,127 @@ describe('Shopping Intent Phase 5 - Pause toggle, inline edit, and matched deals
       )!;
       assert.equal(afterSingle.lastCheckedAt, null);
       assert.deepEqual(afterSingle.lastSeenPricesByProductId, {});
+    } finally {
+      (globalThis as unknown as { window: typeof originalWindow }).window =
+        originalWindow;
+    }
+  });
+
+  it('immediately syncs active panel criteria and clears stale matchResult when editing the active saved intent', () => {
+    const originalWindow = globalThis.window;
+    const { mockWindow } = createMockWindowStorage();
+    (globalThis as unknown as { window: typeof mockWindow }).window =
+      mockWindow;
+
+    try {
+      const oldCriteria = makeCriteria({
+        categorySlug: 'laptops',
+        maxPriceVnd: 25_000_000,
+        brands: ['ASUS'],
+      });
+      const editedCriteria = makeCriteria({
+        categorySlug: 'laptops',
+        maxPriceVnd: 32_000_000,
+        brands: ['Lenovo'],
+      });
+      const oldChips = buildShoppingIntentSummary(oldCriteria, 'en');
+      const oldMatchResult = {
+        locale: 'en' as const,
+        criteria: oldCriteria,
+        summaryChips: oldChips,
+        totalCandidatesScanned: 12,
+        count: 1,
+        matches: [
+          makeMatchItem({
+            masterProductId: 'mp-old-active',
+            slug: 'asus-old-active',
+            lowestVerifiedPriceVnd: 23_500_000,
+          }),
+        ],
+        freshness: '2026-12-18T09:00:00.000Z',
+      };
+
+      saveShoppingIntent({
+        id: 'intent-active-edit',
+        query: 'ASUS laptop under 25M',
+        criteria: oldCriteria,
+      });
+
+      const updatedWrite = updateSavedShoppingIntent({
+        id: 'intent-active-edit',
+        query: 'Lenovo laptop under 32M',
+        criteria: editedCriteria,
+      });
+      assert.equal(updatedWrite.persisted, true);
+      assert.ok(updatedWrite.updatedItem);
+      const updatedItem = updatedWrite.updatedItem!;
+
+      // Before refresh resolves (or if drawer refresh fails), active panel must sync immediately
+      const synced = reconcileActivePanelStateOnInlineEdit({
+        activeSavedIntentId: 'intent-active-edit',
+        updatedItem,
+        locale: 'en',
+        current: {
+          query: 'ASUS laptop under 25M',
+          matchedQuery: 'ASUS laptop under 25M',
+          criteriaModifiedFromQuery: true,
+          activeCriteria: oldCriteria,
+          summaryChips: oldChips,
+          matchResult: oldMatchResult,
+          errorKind: 'generic',
+        },
+      });
+      assert.equal(synced.matchedActiveIntent, true);
+      assert.equal(synced.query, 'Lenovo laptop under 32M');
+      assert.equal(synced.matchedQuery, 'Lenovo laptop under 32M');
+      assert.equal(synced.criteriaModifiedFromQuery, false);
+      assert.deepEqual(synced.activeCriteria, editedCriteria);
+      assert.deepEqual(
+        synced.summaryChips,
+        buildShoppingIntentSummary(editedCriteria, 'en')
+      );
+      assert.equal(synced.matchResult, null);
+      assert.equal(synced.errorKind, 'none');
+
+      // Save button MUST remain disabled while refresh is pending or failed (prevents mismatched duplicate)
+      assert.equal(
+        computeCanSaveActiveIntent({
+          activeCriteria: synced.activeCriteria,
+          isMatching: false,
+          hasUnparsedQueryDraft: false,
+          errorKind: synced.errorKind,
+          matchResult: synced.matchResult,
+        }),
+        false
+      );
+
+      // Even after refresh succeeds with the updated criteria, re-saving deduplicates cleanly
+      const saveAfterRefresh = saveShoppingIntent({
+        query: synced.query,
+        criteria: synced.activeCriteria!,
+      });
+      assert.equal(saveAfterRefresh.persisted, true);
+      assert.equal(saveAfterRefresh.items.length, 1);
+      assert.equal(saveAfterRefresh.items[0]!.id, 'intent-active-edit');
+
+      // Editing a non-active saved intent leaves active panel untouched
+      const untouched = reconcileActivePanelStateOnInlineEdit({
+        activeSavedIntentId: 'intent-some-other-id',
+        updatedItem,
+        locale: 'en',
+        current: {
+          query: 'ASUS laptop under 25M',
+          matchedQuery: 'ASUS laptop under 25M',
+          criteriaModifiedFromQuery: false,
+          activeCriteria: oldCriteria,
+          summaryChips: oldChips,
+          matchResult: oldMatchResult,
+          errorKind: 'none',
+        },
+      });
+      assert.equal(untouched.matchedActiveIntent, false);
+      assert.deepEqual(untouched.activeCriteria, oldCriteria);
+      assert.equal(untouched.matchResult, oldMatchResult);
     } finally {
       (globalThis as unknown as { window: typeof originalWindow }).window =
         originalWindow;
