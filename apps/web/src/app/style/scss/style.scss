@@ -98,24 +98,22 @@ ul {
 
 .navigation {
   width: 100%;
-  display: table;
+  display: flex;
+  align-items: center;
   position: relative;
   font-family: inherit;
 }
 
-.align-to-right {
-  float: right;
-}
-
 .nav-header {
-  float: left;
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
 }
 
 .nav-brand {
-  padding: 0 15px 0 0;
+  padding: 0;
   font-size: 24px;
-  margin-right: 1rem;
-  margin-top: 2px;
+  margin-right: 0.75rem;
   text-decoration: none !important;
 }
 
@@ -222,7 +220,7 @@ nav a:where(:not([data-slot])) {
 }
 
 .nav-menu > li > a:where(:not([data-slot])) {
-  padding: 11px 12px;
+  padding: 11px 10px;
   display: inline-block;
   transition:
     color 0.3s,
@@ -308,6 +306,38 @@ Responsiveness Start
 /* The desktop menu starts at 992px; the theme hid the phone icons only from
    993px, so at exactly 992px both showed (DOS/Rate#515). */
 @media (min-width: 992px) {
+  // Single-row desktop flexbox navbar (DOS/Rate#4280) replaces legacy float
+  // placement so primary links and toolbar controls never drop to a second row.
+  .navigation .nav-menus-wrapper {
+    display: flex;
+    align-items: center;
+    flex: 1;
+    min-width: 0;
+    gap: 0.5rem;
+  }
+
+  .navigation .nav-menu {
+    display: flex;
+    align-items: center;
+    flex-wrap: nowrap;
+    min-width: 0;
+  }
+
+  .navigation .nav-menu > li {
+    float: none;
+    flex-shrink: 0;
+  }
+
+  .nav-menu > li > a:where(:not([data-slot])) {
+    white-space: nowrap;
+  }
+
+  .navigation .nav-menu.nav-menu-social {
+    float: none;
+    flex-shrink: 0;
+    margin-left: auto;
+  }
+
   .navigation .mobile_nav {
     display: none;
   }
@@ -324,15 +354,9 @@ Responsiveness Start
     box-shadow: 0 0.5rem 2rem -0.25rem hsl(224.29deg 100% 16.47% / 10%);
   }
 
-  .header.header-light .nav-menu > li:focus > a:where(:not([data-slot])),
-  .header.header-light .nav-menu > li:hover > a:where(:not([data-slot])),
-  .header.header-light.header-fixed
+  .header.header-light
     .nav-menu
-    > li:focus
-    > a:where(:not([data-slot])),
-  .header.header-light.header-fixed
-    .nav-menu
-    > li:hover
+    > li:is(:focus, :hover)
     > a:where(:not([data-slot])) {
     color: var(--rate-crimson-text);
   }
@@ -485,9 +509,6 @@ Responsiveness Start
   }
 
   .nav-header {
-    display: flex;
-    align-items: center;
-    float: left;
     width: 100%;
   }
 
@@ -510,7 +531,6 @@ Responsiveness Start
 
   .nav-brand img {
     max-width: 135px;
-    position: relative;
   }
 
   // 8px clear of the 30px menu toggle, whose tap area reaches 7px past
@@ -523,7 +543,6 @@ Responsiveness Start
 @media (max-width: 600px) {
   .nav-brand img {
     max-width: 120px;
-    position: relative;
   }
 
   h1 {
@@ -532,13 +551,8 @@ Responsiveness Start
 }
 
 @media (max-width: 575px) {
-  .nav-brand {
-    padding-right: 0;
-  }
-
   .nav-brand img {
     max-width: 110px;
-    position: relative;
   }
 }
 

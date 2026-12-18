@@ -140,7 +140,7 @@ export function AssistantTrigger({
       onClick={handleClick}
       className={
         className ??
-        'inline-flex min-h-[36px] cursor-pointer items-center gap-[6px] rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-border-strong bg-surface px-[10px] py-[4px] text-[13px] font-semibold whitespace-nowrap text-fg-primary transition-colors hover:border-[var(--rate-crimson-text)] hover:bg-[var(--rate-brand-bg)] hover:text-crimson focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring'
+        'inline-flex min-h-[36px] cursor-pointer items-center gap-[6px] rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-border-strong bg-surface px-[8px] py-[4px] text-[13px] font-semibold whitespace-nowrap text-fg-primary transition-colors hover:border-[var(--rate-crimson-text)] hover:bg-[var(--rate-brand-bg)] hover:text-crimson focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring min-[1400px]:px-[10px]'
       }
     >
       <SpriteIcon
