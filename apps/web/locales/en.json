@@ -1993,7 +1993,7 @@
     "sidebarSuggestEdit": "Suggest an edit",
     "sidebarDirections": "Directions",
     "sidebarCheapestSellersTitle": "Cheapest sellers",
-    "sidebarAllSellersLink": "{count} sellers",
+    "sidebarAllSellersLink": "{count, plural, one {# seller} other {# sellers}}",
     "sidebarMostHelpfulTitle": "Most helpful review",
     "sidebarReadMoreReviews": "Read more",
     "sidebarRelatedProductsTitle": "Related products",

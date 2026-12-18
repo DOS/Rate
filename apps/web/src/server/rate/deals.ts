@@ -1110,7 +1110,11 @@ function selectBestComparableSpreadPair(
   platformFilter: string,
   marketMedianPrice: number,
   pricedOfferCount: number = sortedByPrice.length
-): { cheapestOffer: MerchantOffer; priciestOffer: MerchantOffer } | null {
+): {
+  cheapestOffer: MerchantOffer;
+  priciestOffer: MerchantOffer;
+  eligiblePlatformCount: number;
+} | null {
   if (sortedByPrice.length < 2) return null;
 
   const applyMedianBandGuard =
@@ -1148,6 +1152,11 @@ function selectBestComparableSpreadPair(
       variant: extractOfferVariantTokens(offer),
     })
   );
+
+  const eligiblePlatformCount = new Set(
+    candidates.map((candidate) => candidate.platformKey)
+  ).size;
+  if (eligiblePlatformCount < 2) return null;
 
   const maxOverallPrice =
     candidates[candidates.length - 1]!.offer.price_current;
@@ -1187,7 +1196,7 @@ function selectBestComparableSpreadPair(
     }
   }
 
-  return bestPair;
+  return bestPair ? { ...bestPair, eligiblePlatformCount } : null;
 }
 
 function normalizeCategorySlugMap(raw: unknown): Map<string, string> {
@@ -1530,11 +1539,11 @@ export function computeCrossPlatformDealRadarFromData(
     const sortedByPrice = [...validOffers].sort(
       (a, b) => a.price_current - b.price_current
     );
-    const platformCount = new Set(
+    const clusterPlatformCount = new Set(
       validOffers.map((o) => o.platform.toLowerCase())
     ).size;
     const bestSpreadPair =
-      platformCount >= 2
+      clusterPlatformCount >= 2
         ? selectBestComparableSpreadPair(
             sortedByPrice,
             platformFilter,
@@ -1544,7 +1553,8 @@ export function computeCrossPlatformDealRadarFromData(
         : null;
 
     if (bestSpreadPair) {
-      const { cheapestOffer, priciestOffer } = bestSpreadPair;
+      const { cheapestOffer, priciestOffer, eligiblePlatformCount } =
+        bestSpreadPair;
       const pairMinPrice = normalizeFiniteNumber(
         sanitizeCurrencyPriceValue(cheapestOffer.price_current, offerCurrency)
       );
@@ -1579,9 +1589,11 @@ export function computeCrossPlatformDealRadarFromData(
           productHref,
           imageUrl,
           currency: offerCurrency,
-          // Cluster-level totals across all valid offers (consistent with medianPrice),
-          // while minPrice/maxPrice/spread reflect the selected comparable in-band pair.
-          platformCount,
+          // platformCount reflects distinct in-band platforms participating in
+          // spread comparison (excluding outlier-only platforms rejected by
+          // the #4262 median-band guard), while offerCount and medianPrice stay
+          // cluster-wide across all valid offers (DOS/Rate#4271).
+          platformCount: eligiblePlatformCount,
           offerCount: validOffers.length,
           minPrice: pairMinPrice,
           maxPrice: pairMaxPrice,
