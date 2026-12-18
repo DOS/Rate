@@ -2739,6 +2739,178 @@ function buildBaseRateOpenApiSpec(
           },
         },
       },
+      '/api/v1/rate/origin-lookup': {
+        get: {
+          operationId: 'lookupProductOriginByGtin',
+          summary:
+            'Look up a master product, origin identifiers, and Vietnam regulatory filings by GTIN/EAN/UPC barcode',
+          description:
+            'Validates an 8, 12, 13, or 14-digit GTIN/EAN/UPC retail barcode with GS1 Mod-10 checksum verification and returns any matched Rate.vn master product (strictly 5-star ratings only), SKU origin identifiers, and Vietnam regulatory certifications. Strictly rejects 15/16-digit IMEIs and device serial strings with HTTP 400 (`IMEI_NOT_ALLOWED`) for privacy. Degrades gracefully before origin tables roll out (`schemaReady: false`). Limited to 30 requests per minute per client IP (shared with `/lookup` and `/inspect`).',
+          tags: ['URL Inspector & Extension MV3'],
+          parameters: [
+            {
+              name: 'code',
+              in: 'query',
+              required: true,
+              description:
+                'Retail barcode digits only (EAN-8, UPC-A, EAN-13, or GTIN-14; 8, 12, 13, or 14 digits). IMEIs and device serials are rejected with HTTP 400.',
+              schema: {
+                type: 'string',
+                maxLength: 32,
+              },
+            },
+          ],
+          responses: {
+            '200': {
+              description:
+                'GTIN catalog lookup result (`matched: true` with master product summary, identifiers, and certifications, or `matched: false` when not indexed yet).',
+              content: jsonBody({
+                type: 'object',
+                required: ['ok', 'data'],
+                properties: {
+                  ok: { type: 'boolean', example: true },
+                  data: {
+                    type: 'object',
+                    required: [
+                      'matched',
+                      'schemaReady',
+                      'gtin',
+                      'gtinKind',
+                      'match',
+                    ],
+                    properties: {
+                      matched: { type: 'boolean' },
+                      schemaReady: { type: 'boolean' },
+                      gtin: { type: 'string' },
+                      gtinKind: {
+                        type: 'string',
+                        enum: ['ean8', 'upc_a', 'ean13', 'gtin14'],
+                      },
+                      match: {
+                        type: ['object', 'null'],
+                        required: [
+                          'masterProductId',
+                          'slug',
+                          'name',
+                          'brand',
+                          'categorySlug',
+                          'href',
+                          'userRating5',
+                          'expertRating5',
+                          'totalReviews',
+                          'minPriceVnd',
+                          'matchedIdentifier',
+                          'certifications',
+                        ],
+                        properties: {
+                          masterProductId: { type: 'string' },
+                          slug: { type: 'string' },
+                          name: { type: 'string' },
+                          brand: { type: ['string', 'null'] },
+                          categorySlug: { type: ['string', 'null'] },
+                          href: { type: 'string' },
+                          userRating5: {
+                            type: ['number', 'null'],
+                            minimum: 0,
+                            maximum: 5,
+                          },
+                          expertRating5: {
+                            type: ['number', 'null'],
+                            minimum: 0,
+                            maximum: 5,
+                          },
+                          totalReviews: { type: 'integer', minimum: 0 },
+                          minPriceVnd: { type: ['number', 'null'] },
+                          matchedIdentifier: {
+                            type: 'object',
+                            required: [
+                              'id',
+                              'masterProductId',
+                              'itemId',
+                              'identifierType',
+                              'identifierValue',
+                              'normalizedValue',
+                              'marketCode',
+                              'gs1PrefixCountry',
+                              'countryOfOrigin',
+                              'authorizedDistributor',
+                              'provenance',
+                              'sourceUrl',
+                              'verifiedAt',
+                            ],
+                            properties: {
+                              id: { type: 'string' },
+                              masterProductId: { type: 'string' },
+                              itemId: { type: ['string', 'null'] },
+                              identifierType: { type: 'string' },
+                              identifierValue: { type: 'string' },
+                              normalizedValue: { type: 'string' },
+                              marketCode: { type: ['string', 'null'] },
+                              gs1PrefixCountry: { type: ['string', 'null'] },
+                              countryOfOrigin: { type: ['string', 'null'] },
+                              authorizedDistributor: {
+                                type: ['string', 'null'],
+                              },
+                              provenance: { type: 'string' },
+                              sourceUrl: { type: ['string', 'null'] },
+                              verifiedAt: { type: ['string', 'null'] },
+                            },
+                          },
+                          certifications: {
+                            type: 'array',
+                            items: {
+                              type: 'object',
+                              required: [
+                                'id',
+                                'masterProductId',
+                                'itemId',
+                                'certType',
+                                'certNumber',
+                                'issuingAuthority',
+                                'holderName',
+                                'holderBusinessId',
+                                'issuedAt',
+                                'expiresAt',
+                                'vietnameseSubLabelRequired',
+                                'officialLookupUrl',
+                                'verificationStatus',
+                                'provenance',
+                                'notes',
+                              ],
+                              properties: {
+                                id: { type: 'string' },
+                                masterProductId: { type: ['string', 'null'] },
+                                itemId: { type: ['string', 'null'] },
+                                certType: { type: 'string' },
+                                certNumber: { type: 'string' },
+                                issuingAuthority: { type: 'string' },
+                                holderName: { type: ['string', 'null'] },
+                                holderBusinessId: { type: ['string', 'null'] },
+                                issuedAt: { type: ['string', 'null'] },
+                                expiresAt: { type: ['string', 'null'] },
+                                vietnameseSubLabelRequired: { type: 'boolean' },
+                                officialLookupUrl: { type: ['string', 'null'] },
+                                verificationStatus: { type: 'string' },
+                                provenance: { type: 'string' },
+                                notes: { type: ['string', 'null'] },
+                              },
+                            },
+                          },
+                        },
+                      },
+                    },
+                  },
+                },
+              }),
+            },
+            '400': errorResponse(
+              'Missing, malformed, invalid-checksum GTIN, or rejected IMEI/serial code.'
+            ),
+            '429': inspectRateLimitedResponse(),
+            '500': errorResponse('Origin lookup failed unexpectedly.'),
+          },
+        },
+      },
       '/api/v1/rate/inspect': {
         get: {
           operationId: 'inspectProductUrlAndVerdict',
