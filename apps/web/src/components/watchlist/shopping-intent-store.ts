@@ -24,6 +24,10 @@ export const MAX_SHOPPING_INTENT_KEYWORDS = 8;
 export const MAX_BATCH_CHECK_SHOPPING_INTENTS = 5;
 export const SHOPPING_INTENT_AUTO_CHECK_COOLDOWN_MS = 15 * 60 * 1000;
 export const MAX_LAST_SEEN_PRODUCTS_PER_INTENT = 32;
+export const MIN_RAM_GB = 1;
+export const MAX_RAM_GB = 2048;
+export const MIN_STORAGE_GB = 1;
+export const MAX_STORAGE_GB = 65536;
 
 const CONTROL_CHAR_RE = /\p{Cc}+/gu;
 const HAS_LONE_SURROGATE_RE =
@@ -53,8 +57,6 @@ const UNSAFE_KEYS: ReadonlySet<string> = new Set([
 const MAX_STORAGE_BYTES = 131_072;
 const MAX_JSON_DEPTH = 24;
 const MAX_INSPECTED_ARRAY_ITEMS = 200;
-const MAX_RAM_GB = 2048;
-const MAX_STORAGE_GB = 65536;
 
 function normalizeZero(value: number): number {
   return Object.is(value, -0) ? 0 : value;
@@ -317,12 +319,12 @@ export function sanitizeShoppingIntentCriteriaClient(
   }
   const minRamGb = parseOptionalBoundedInt(
     ownProp(raw, 'minRamGb'),
-    1,
+    MIN_RAM_GB,
     MAX_RAM_GB
   );
   const minStorageGb = parseOptionalBoundedInt(
     ownProp(raw, 'minStorageGb'),
-    1,
+    MIN_STORAGE_GB,
     MAX_STORAGE_GB
   );
   const brands = sanitizeTokenList(
