@@ -82,7 +82,6 @@ assert.equal(displayRating('4.5'), 4.5);
 // One decimal by default, the locale's decimal mark; the value is unchanged.
 assert.equal(formatRatingValue(4.62, 'vi'), '4,6');
 assert.equal(formatRatingValue(4.62, 'en'), '4.6');
-assert.equal(formatRatingValue(4.62, 'cs'), '4,6');
 assert.equal(formatRatingValue(4.625, 'vi', 2), '4,63');
 // Decimal-safe two-decimal half-up rounding (#1647): neither toFixed(2) nor
 // Math.round(x * 100) / 100 rounds both 1.005 and 4.345 half up.
@@ -97,9 +96,7 @@ assert.equal(formatScoreFixed(1e-9, 2), '0.00');
 assert.equal(roundScore(1.005, 2), 1.01);
 assert.equal(roundScore(4.345, 2), 4.35);
 assert.equal(formatRatingValue(1.005, 'vi', 2), '1,01');
-assert.equal(formatRatingValue(1.005, 'cs', 2), '1,01');
 assert.equal(formatRatingValue(4.345, 'vi', 2), '4,35');
-assert.equal(formatRatingValue(4.345, 'cs', 2), '4,35');
 for (let thousandths = 1; thousandths <= 5000; thousandths++) {
   assert.equal(
     roundScore(thousandths / 1000, 2),
@@ -111,7 +108,6 @@ for (let thousandths = 1; thousandths <= 5000; thousandths++) {
 // minRating filter: a stored 4.350 prints 4.4, never 4.3 (#1631).
 assert.equal(formatRatingValue(4.35, 'vi'), '4,4');
 assert.equal(formatRatingValue(4.35, 'en'), '4.4');
-assert.equal(formatRatingValue(4.35, 'cs'), '4,4');
 assert.equal(formatRatingValue(4.05, 'vi'), '4,1');
 assert.equal(formatRatingValue(4.55, 'vi'), '4,6');
 assert.equal(formatRatingValue(4.349, 'vi'), '4,3');
@@ -122,14 +118,13 @@ assert.ok(ratingFillPercent(4.35) > ratingFillPercent(4.3));
 // The count takes the locale's thousands separator.
 assert.equal(formatRatingCount(11204, 'vi'), '11.204');
 assert.equal(formatRatingCount(11204, 'en'), '11,204');
-assert.equal(formatRatingCount(11204, 'cs'), '11 204');
 assert.equal(formatRatingCount(6, 'vi'), '6');
 assert.equal(formatRatingCount(-3, 'vi'), '0');
 
 // The verbose words are gone from every on-screen rating message, and each
 // locale has the component's messages.
 const localesDir = join(__dirname, '..', '..', '..', 'locales');
-for (const locale of ['vi', 'en', 'cs'] as const) {
+for (const locale of ['vi', 'en'] as const) {
   const raw = readFileSync(join(localesDir, `${locale}.json`), 'utf8');
   const messages = JSON.parse(raw);
   for (const key of ['aria', 'ariaWithCount', 'empty']) {
@@ -213,9 +208,8 @@ void (async () => {
   assert.equal(row.screenValue?.(product(4.35)), '★ 4,4');
   for (const [loc, expected] of [
     ['en', '★ 4.5'],
-    ['cs', '★ 4,5'],
     ['vi-VN', '★ 4,5'],
-    ['cs-CZ', '★ 4,5'],
+    ['en-US', '★ 4.5'],
   ] as const) {
     const localeRow = buildSpecGroups(t, loc)
       .flatMap((g) => g.rows)

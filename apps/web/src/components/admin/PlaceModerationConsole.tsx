@@ -302,7 +302,7 @@ interface ModerationCopy {
   readonly batchFailedItemsHeading: string;
 }
 
-const COPY_BY_LOCALE: Record<'vi' | 'en' | 'cs', ModerationCopy> = {
+const COPY_BY_LOCALE: Record<'vi' | 'en', ModerationCopy> = {
   vi: {
     eyebrow: 'Kiểm duyệt nội bộ Rate',
     pageTitle: 'Bảng kiểm duyệt ảnh địa điểm và xác minh chủ sở hữu',
@@ -697,204 +697,10 @@ const COPY_BY_LOCALE: Record<'vi' | 'en' | 'cs', ModerationCopy> = {
     batchMoreItemsLabel: (n) => `... and ${n} more`,
     batchFailedItemsHeading: 'Failed items:',
   },
-  cs: {
-    eyebrow: 'Interní moderace Rate',
-    pageTitle: 'Konzole moderace fotek míst a žádostí majitelů',
-    pageSubtitle:
-      'Správa fronty nahraných i nahlášených fotek míst a ověřování žádostí majitelů podniků.',
-    unlockTitle: 'Odemknout moderační relaci',
-    unlockDescription:
-      'Zadejte moderační tajný klíč pro přístup k frontám. Klíč se posílá pouze v hlavičce X-Rate-Moderation-Secret a nikdy v URL.',
-    secretLabel: 'Moderační klíč',
-    secretPlaceholder: 'Zadejte moderační klíč...',
-    memoryOnlyHint:
-      'Klíč zůstává pouze v paměti aktuální stránky (neukládá se do úložiště prohlížeče) a smaže se po obnovení, zavření karty nebo kliknutí na Zamknout relaci.',
-    unlockButton: 'Odemknout konzoli',
-    unlockingButton: 'Ověřování...',
-    lockSessionButton: 'Zamknout relaci',
-    refreshButton: 'Obnovit',
-    refreshingButton: 'Načítání...',
-    tabPhotos: 'Fotky míst',
-    tabClaims: 'Žádosti majitelů',
-    tabBusinesses: 'Firmy a nabídky',
-    businessSubTabBusinesses: 'Firemní profily',
-    businessSubTabListings: 'Firemní položky',
-    emptyBusinesses: 'Pro tento filtr nejsou žádné firemní profily.',
-    emptyBusinessListings: 'Pro tento filtr nejsou žádné firemní položky.',
-    verifyBusinessWithDomainButton: 'Ověřit + Doménu',
-    verifyBusinessButton: 'Ověřit profil',
-    suspendBusinessButton: 'Pozastavit',
-    domainVerifiedBadge: 'Doména ověřena',
-    optionalLinkItemIdLabel: 'UUID položky katalogu (volitelné)',
-    optionalLinkItemIdPlaceholder: 'Volitelné UUID položky k propojení...',
-    listingNotePlaceholder: 'Volitelná poznámka moderátora...',
-    approveListingButton: 'Schválit položku',
-    archiveListingButton: 'Archivovat',
-    businessUpdatedSuccess: 'Stav ověření firmy byl aktualizován.',
-    businessListingUpdatedSuccess: 'Stav firemní položky byl aktualizován.',
-    businessDomainConflictError:
-      'Tato doména je již ověřena pro jinou firmu (409 DOMAIN_ALREADY_VERIFIED).',
-    listingExclusiveRoleConflictError:
-      'Tato výhradní role je již schválena pro jinou firmu u stejné položky (409 EXCLUSIVE_ROLE_CONFLICT).',
-    contactLabel: 'Kontakt',
-    taxIdLabel: 'DIČ / IČO',
-    businessDomainLabel: 'Hlavní doména',
-    photoFilterLabels: {
-      queue: 'Ke zpracování',
-      pending: 'Čeká na schválení',
-      reported: 'Nahlášené',
-      approved: 'Schválené',
-      rejected: 'Zamítnuté',
-    },
-    claimFilterLabels: {
-      pending: 'Čeká na schválení',
-      verified: 'Ověřené',
-      rejected: 'Zamítnuté',
-      revoked: 'Odvolané',
-    },
-    photoStatusLabels: {
-      pending: 'Čeká',
-      approved: 'Schváleno',
-      rejected: 'Zamítnuto',
-    },
-    photoSourceLabels: {
-      owner: 'Majitel',
-      review: 'Recenzent',
-    },
-    claimStatusLabels: {
-      pending: 'Čeká',
-      verified: 'Ověřeno',
-      rejected: 'Zamítnuto',
-      revoked: 'Odvoláno',
-    },
-    claimMethodLabels: {
-      domain_email: 'Doménový e-mail',
-      dns_txt: 'DNS TXT záznam',
-      manual_docs: 'Ruční dokumenty',
-      platform_oauth: 'Platform OAuth',
-    },
-    primaryBadge: 'Hlavní fotka',
-    reportCountBadge: (n) => `Hlášení: ${n}`,
-    placeIdLabel: 'ID místa',
-    uploaderLabel: 'Nahrál',
-    dimensionsLabel: 'Rozměry',
-    createdAtLabel: 'Vytvořeno',
-    verifiedAtLabel: 'Ověřeno',
-    revokedAtLabel: 'Odvoláno',
-    reviewedByLabel: 'Zkontroloval',
-    itemIdLabel: 'ID položky',
-    claimantUserLabel: 'Žadatel',
-    dnsHostLabel: 'Doména DNS TXT',
-    dnsVerifiedBadge: 'DNS TXT ověřeno',
-    evidenceNoteLabel: 'Poznámka žadatele',
-    reviewNoteLabel: 'Poznámka moderátora',
-    moderationReasonLabel: 'Důvod moderace (volitelné)',
-    moderationReasonPlaceholder: 'Důvod zamítnutí nebo interní poznámka...',
-    claimNotePlaceholder: 'Volitelná poznámka ke schválení...',
-    approveButton: 'Schválit',
-    rejectButton: 'Zamítnout',
-    deleteButton: 'Smazat',
-    verifyButton: 'Ověřit',
-    revokeButton: 'Odvolat',
-    terminalBadge: 'Konečný stav (pouze pro čtení)',
-    workingButton: 'Zpracování...',
-    previewOpenAria: 'Zobrazit fotku v plné velikosti',
-    previewTitle: 'Náhled fotky místa',
-    closeLabel: 'Zavřít',
-    cancelLabel: 'Zrušit',
-    deleteDialogTitle: 'Trvale smazat fotku?',
-    deleteDialogDescription:
-      'Tato akce odstraní záznam z databáze i soubory z úložiště a nelze ji vrátit zpět.',
-    deleteConfirmButton: 'Trvale smazat',
-    revokeDialogTitle: 'Odvolat ověřené vlastnictví?',
-    revokeDialogDescription:
-      'Majitel ztratí ověřený status a žádost přejde do konečného odvolaného stavu.',
-    revokeReasonLabel: 'Důvod odvolání (volitelné)',
-    revokeReasonPlaceholder: 'Uveďte důvod odvolání vlastnictví...',
-    revokeConfirmButton: 'Odvolat vlastnictví',
-    emptyPhotos: 'Pro tento filtr nejsou žádné fotky míst.',
-    emptyClaims: 'Pro tento filtr nejsou žádné žádosti majitelů.',
-    loadingQueue: 'Načítání moderační fronty...',
-    secretRequiredError: 'Zadejte prosím moderační klíč.',
-    unauthorizedError: 'Neplatný moderační klíč (401). Zkuste to prosím znovu.',
-    notConfiguredError: 'Moderační klíč není na serveru nakonfigurován (503).',
-    genericError: 'Požadavek se nepodařilo dokončit. Zkuste to prosím znovu.',
-    photoApprovedSuccess: 'Fotka byla schválena a zveřejněna.',
-    photoRejectedSuccess: 'Fotka byla zamítnuta a skryta.',
-    photoDeletedSuccess: 'Fotka i soubory v úložišti byly trvale smazány.',
-    claimVerifiedSuccess: 'Žádost o vlastnictví byla úspěšně ověřena.',
-    claimRejectedSuccess: 'Žádost o vlastnictví byla zamítnuta.',
-    claimRevokedSuccess: 'Vlastnictví místa bylo odvoláno.',
-    claimDnsNotVerifiedError:
-      'Požadovaný DNS TXT záznam nebyl u této domény nalezen (409 DNS_TXT_NOT_VERIFIED). Ověřte DNS před schválením.',
-    claimAlreadyVerifiedError:
-      'Pro toto místo již existuje jiný ověřený majitel (409 ALREADY_VERIFIED). Nejprve odvolejte předchozí žádost.',
-    claimInvalidTransitionError:
-      'Neplatný přechod stavu žádosti (409 INVALID_STATE_TRANSITION). Obnovte frontu.',
-    claimStateConflictError:
-      'Stav žádosti byl mezitím změněn (409). Obnovte frontu a zkuste to znovu.',
-    sessionLockedNotice: 'Relace byla zamčena a klíč byl vymazán z prohlížeče.',
-    countLabel: (n) => `${n} položek`,
-    searchLabel: 'Hledat ve frontě moderace',
-    searchPlaceholder:
-      'Filtrovat podle domény, firmy, názvu položky, slugu, žadatele...',
-    searchClearButton: 'Vymazat',
-    searchClearAria: 'Vymazat vyhledávání',
-    searchMatchCount: (shown, total) => `${shown} z ${total} odpovídá`,
-    searchEmptyMessage: (query) =>
-      `Žádné položky neodpovídají dotazu "${query}".`,
-    selectAllVisibleButton: 'Vybrat vše zobrazené',
-    clearSelectionButton: 'Zrušit výběr',
-    selectedCountLabel: (n) => `Vybráno: ${n}`,
-    selectedCountWithHiddenLabel: (visible, total) =>
-      `Vybráno: ${visible} (celkem ${total})`,
-    batchApproveButton: (n) => `Schválit vybrané (${n})`,
-    batchRejectButton: (n) => `Zamítnout vybrané (${n})`,
-    selectItemAria: (label) => `Vybrat ${label}`,
-    batchDialogApproveTitle: (n) => `Schválit ${n} vybraných položek?`,
-    batchDialogRejectTitle: (n) => `Zamítnout ${n} vybraných položek?`,
-    batchDialogDescription: (scope, action) => {
-      if (scope === 'businesses') {
-        return action === 'approve'
-          ? 'Vybrané firemní profily budou ověřeny (pouze profil; ověření domény provádějte jednotlivě u každé firmy).'
-          : 'Vybrané firemní profily budou pozastaveny.';
-      }
-      if (scope === 'claims') {
-        return action === 'approve'
-          ? 'Vybrané čekající žádosti majitelů budou ověřeny.'
-          : 'Vybrané čekající žádosti majitelů budou zamítnuty.';
-      }
-      if (scope === 'listings') {
-        return action === 'approve'
-          ? 'Vybrané firemní položky budou schváleny.'
-          : 'Vybrané firemní položky budou zamítnuty.';
-      }
-      return action === 'approve'
-        ? 'Vybrané fotky míst budou schváleny a zveřejněny.'
-        : 'Vybrané fotky míst budou zamítnuty a skryty.';
-    },
-    batchNoteLabel: 'Společná poznámka moderátora (volitelné)',
-    batchNotePlaceholder: 'Použije se u položek bez vlastní poznámky...',
-    batchConfirmApproveButton: 'Potvrdit schválení',
-    batchConfirmRejectButton: 'Potvrdit zamítnutí',
-    batchProgressLabel: (completed, total) =>
-      `Zpracování ${completed}/${total}...`,
-    batchSummaryAllSucceeded: (action, count) =>
-      action === 'approve'
-        ? `Úspěšně schváleno položek: ${count}.`
-        : `Úspěšně zamítnuto položek: ${count}.`,
-    batchSummaryPartialFailure: (succeeded, failed, total) =>
-      `Dávka dokončena (${total} položek): ${succeeded} úspěšných, ${failed} selhalo. Neúspěšné položky zbývající v této frontě zůstávají vybrané.`,
-    batchSummaryAuthAborted: (succeeded, failed, unattempted, total) =>
-      `Dávka přerušena uzamčením relace (${total} položek): ${succeeded} úspěšných, ${failed} selhalo, ${unattempted} neodesláno.`,
-    batchMoreItemsLabel: (n) => `... a dalších ${n}`,
-    batchFailedItemsHeading: 'Neúspěšné položky:',
-  },
 };
 
 function resolveCopy(locale: string): ModerationCopy {
   if (locale === 'en') return COPY_BY_LOCALE.en;
-  if (locale === 'cs') return COPY_BY_LOCALE.cs;
   return COPY_BY_LOCALE.vi;
 }
 
@@ -923,7 +729,7 @@ function formatTimestamp(iso: string | null, locale: string): string {
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return iso;
   try {
-    const tag = locale === 'en' ? 'en-US' : locale === 'cs' ? 'cs-CZ' : 'vi-VN';
+    const tag = locale === 'en' ? 'en-US' : 'vi-VN';
     return new Intl.DateTimeFormat(tag, {
       dateStyle: 'medium',
       timeStyle: 'short',

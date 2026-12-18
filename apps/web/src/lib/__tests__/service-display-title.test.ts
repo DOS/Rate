@@ -35,7 +35,7 @@ function runTests() {
   assert.equal(isServiceDisplayCategory('smartphones'), false);
   assert.equal(isServiceDisplayCategory('cosmetics'), false);
 
-  // 2. Bank savings across vi/en/cs + channel & term_months aliases + pluralization
+  // 2. Bank savings across vi/en + channel & term_months aliases + pluralization
   const vcbSavings = {
     name: 'Vietcombank Tiết kiệm Phát Lộc',
     brand: 'Vietcombank',
@@ -57,17 +57,12 @@ function runTests() {
     formatProductDisplayTitle(vcbSavings, 'en'),
     'Vietcombank Tiết kiệm Phát Lộc 12 months Online'
   );
-  assert.equal(
-    formatProductDisplayTitle(vcbSavings, 'cs'),
-    'Vietcombank Tiết kiệm Phát Lộc 12 měsíců Online'
-  );
   assert.deepEqual(buildLocalizedDisplayNames(vcbSavings), {
     vi: 'Vietcombank Tiết kiệm Phát Lộc 12 tháng Online',
     en: 'Vietcombank Tiết kiệm Phát Lộc 12 months Online',
-    cs: 'Vietcombank Tiết kiệm Phát Lộc 12 měsíců Online',
   });
 
-  // Counter channel + term_months alias + Czech singular/few pluralization
+  // Counter channel + term_months alias + singular/plural formatting
   const bidvCounter1m = {
     name: 'Tiết kiệm An Sinh',
     brand: 'BIDV',
@@ -88,10 +83,6 @@ function runTests() {
     formatProductDisplayTitle(bidvCounter1m, 'en'),
     'BIDV Tiết kiệm An Sinh 1 month Over-the-counter'
   );
-  assert.equal(
-    formatProductDisplayTitle(bidvCounter1m, 'cs'),
-    'BIDV Tiết kiệm An Sinh 1 měsíc Na pobočce'
-  );
 
   const acbCounter3m = {
     name: 'ACB Tiết kiệm',
@@ -106,8 +97,8 @@ function runTests() {
     },
   };
   assert.equal(
-    formatProductDisplayTitle(acbCounter3m, 'cs'),
-    'ACB Spoření 3 měsíce Na pobočce'
+    formatProductDisplayTitle(acbCounter3m, 'en'),
+    'ACB Savings 3 months Over-the-counter'
   );
 
   // Bank savings: brand dedup (leading duplicate + mid-title + NFD/NFC) and NFD term dedup
@@ -129,14 +120,10 @@ function runTests() {
     formatProductDisplayTitle(bankDupNfd, 'vi'),
     'Vietcombank Tiết kiệm Trực tuyến 12 tháng'
   );
-  // en and cs read the stored Vietnamese words in the page language (#2635).
+  // en reads the stored Vietnamese words in the page language (#2635).
   assert.equal(
     formatProductDisplayTitle(bankDupNfd, 'en'),
     'Vietcombank Online savings 12 months'
-  );
-  assert.equal(
-    formatProductDisplayTitle(bankDupNfd, 'cs'),
-    'Vietcombank Online spoření 12 měsíců'
   );
 
   // Bank savings: shorthand 12M, 1 năm, and Counter / Over-the-counter dedup
@@ -186,7 +173,7 @@ function runTests() {
     'Tiết kiệm Phát Lộc Techcombank 6 tháng'
   );
 
-  // 3. Internet & telecom across vi/en/cs + speed formatting & dedup
+  // 3. Internet & telecom across vi/en + speed formatting & dedup
   const fptGiga = {
     name: 'FPT Telecom Internet Giga',
     brand: 'FPT Telecom',
@@ -202,7 +189,6 @@ function runTests() {
   assert.deepEqual(buildLocalizedDisplayNames(fptGiga), {
     vi: 'FPT Telecom Internet Giga 1Gbps',
     en: 'FPT Telecom Internet Giga 1Gbps',
-    cs: 'FPT Telecom Internet Giga 1Gbps',
   });
 
   const vnptHome = {
@@ -219,7 +205,6 @@ function runTests() {
   assert.deepEqual(buildLocalizedDisplayNames(vnptHome), {
     vi: 'VNPT Home Net 3 300Mbps',
     en: 'VNPT Home Net 3 300Mbps',
-    cs: 'VNPT Home Net 3 300Mbps',
   });
 
   // Real stored custom_fields.speed string ('500 Mbps', '1 Gbps', '1.5 Gbps') + dedup
@@ -264,12 +249,12 @@ function runTests() {
           custom_fields: { download_mbps: 1000 },
         },
       },
-      'cs'
+      'en'
     ),
     'VNPT Home Net 1000 Mbps'
   );
 
-  // 4. Credit cards across vi/en/cs + network/tier formatting & dedup
+  // 4. Credit cards across vi/en + network/tier formatting & dedup
   const vpbankCard = {
     name: 'VPBank StepUp',
     brand: 'VPBank',
@@ -286,7 +271,6 @@ function runTests() {
   assert.deepEqual(buildLocalizedDisplayNames(vpbankCard), {
     vi: 'VPBank StepUp Mastercard Platinum',
     en: 'VPBank StepUp Mastercard Platinum',
-    cs: 'VPBank StepUp Mastercard Platinum',
   });
 
   // Network/tier synonym dedup (NFD Hạng Vàng, American Express, Master Card, NAPAS)
@@ -331,7 +315,7 @@ function runTests() {
           custom_fields: { card_network: 'Visa', card_tier: 'Signature' },
         },
       },
-      'cs'
+      'en'
     ),
     'Thẻ tín dụng Vietcombank Visa Signature'
   );
@@ -351,7 +335,7 @@ function runTests() {
     'TPBank Cashback NAPAS World'
   );
 
-  // 5. VPS & hosting across vi/en/cs + infra token formatting & dedup
+  // 5. VPS & hosting across vi/en + infra token formatting & dedup
   const nhanHoaVps = {
     name: 'Cloud VPS Pro',
     brand: 'Nhân Hòa',
@@ -370,10 +354,9 @@ function runTests() {
   assert.deepEqual(buildLocalizedDisplayNames(nhanHoaVps), {
     vi: 'Nhân Hòa Cloud VPS Pro 2 vCPU 4GB RAM 80GB NVMe',
     en: 'Nhân Hòa Cloud VPS Pro 2 vCPU 4GB RAM 80GB NVMe',
-    cs: 'Nhân Hòa Cloud VPS Pro 2 vCPU 4GB RAM 80GB NVMe',
   });
 
-  // Decimal RAM localization on cs + TB storage formatting
+  // Decimal RAM + TB storage formatting
   const fractionalVps = {
     name: 'Mini VPS',
     brand: 'HOSTVN',
@@ -393,8 +376,8 @@ function runTests() {
     'HOSTVN Mini VPS 1 vCPU 0.5GB RAM 1TB SSD'
   );
   assert.equal(
-    formatProductDisplayTitle(fractionalVps, 'cs'),
-    'HOSTVN Mini VPS 1 vCPU 0,5GB RAM 1TB SSD'
+    formatProductDisplayTitle(fractionalVps, 'en'),
+    'HOSTVN Mini VPS 1 vCPU 0.5GB RAM 1TB SSD'
   );
 
   // VPS dedup: NFD accented brand, Core/nhân, shorthand 4GB 80GB, 1TB SSD
@@ -472,7 +455,7 @@ function runTests() {
     fractionalVps,
   ];
   for (const fixture of serviceFixtures) {
-    for (const locale of ['vi', 'en', 'cs'] as const) {
+    for (const locale of ['vi', 'en'] as const) {
       const first = formatProductDisplayTitle(fixture, locale);
       assert.equal(
         formatProductDisplayTitle({ ...fixture, name: first }, locale),
@@ -595,7 +578,7 @@ function runTests() {
           },
         },
       },
-      'cs'
+      'en'
     ),
     'AZDIGI VPS'
   );
@@ -688,7 +671,7 @@ function runTests() {
   // Warm up regex compilation before timing
   formatProductDisplayTitle(vcbSavings, 'vi');
   formatProductDisplayTitle(fptGiga, 'en');
-  formatProductDisplayTitle(vpbankCard, 'cs');
+  formatProductDisplayTitle(vpbankCard, 'en');
   formatProductDisplayTitle(nhanHoaVps, 'vi');
 
   let slowestLinearRatio = 0;
@@ -704,7 +687,7 @@ function runTests() {
             'credit-cards',
             'vps-hosting',
           ] as const) {
-            for (const locale of ['vi', 'en', 'cs'] as const) {
+            for (const locale of ['vi', 'en'] as const) {
               const res = formatProductDisplayTitle(
                 {
                   name: payload,

@@ -52,14 +52,9 @@ function runTests() {
     formatProductDisplayTitle(larocheSunscreen, 'en'),
     'La Roche-Posay Anthelios UVMune 400 Sunscreen SPF 50+ PA++++ 50ml'
   );
-  assert.equal(
-    formatProductDisplayTitle(larocheSunscreen, 'cs'),
-    'Opalovací krém La Roche-Posay Anthelios UVMune 400 SPF 50+ PA++++ 50ml'
-  );
   assert.deepEqual(buildLocalizedDisplayNames(larocheSunscreen), {
     vi: 'Kem chống nắng La Roche-Posay Anthelios UVMune 400 SPF 50+ PA++++ 50ml',
     en: 'La Roche-Posay Anthelios UVMune 400 Sunscreen SPF 50+ PA++++ 50ml',
-    cs: 'Opalovací krém La Roche-Posay Anthelios UVMune 400 SPF 50+ PA++++ 50ml',
   });
 
   // Cosmetics enum coverage + decimal localization on cs
@@ -83,10 +78,6 @@ function runTests() {
     formatProductDisplayTitle(bodyWash, 'en'),
     'Bioderma Atoderm Wash 1.5L'
   );
-  assert.equal(
-    formatProductDisplayTitle(bodyWash, 'cs'),
-    'Mycí gel Bioderma Atoderm 1,5L'
-  );
 
   // Cosmetics: leading brand duplication + NFD/NFC + form/SPF/PA/volume dedup
   const anuaDupBrand = {
@@ -108,10 +99,6 @@ function runTests() {
   assert.equal(
     formatProductDisplayTitle(anuaDupBrand, 'en'),
     'Anua Heartleaf 77% Soothing Toner 250ml'
-  );
-  assert.equal(
-    formatProductDisplayTitle(anuaDupBrand, 'cs'),
-    'Tonikum Anua Heartleaf 77% Soothing Toner 250ml'
   );
 
   const cosmeticsRawDupNfd = {
@@ -137,10 +124,6 @@ function runTests() {
   assert.equal(
     formatProductDisplayTitle(cosmeticsRawDupNfd, 'en'),
     'La Roche-Posay Anthelios UVMune 400 Sunscreen SPF 50+ PA++++ 50ml'
-  );
-  assert.equal(
-    formatProductDisplayTitle(cosmeticsRawDupNfd, 'cs'),
-    'Opalovací krém La Roche-Posay Anthelios UVMune 400 SPF 50+ PA++++ 50ml'
   );
 
   // Cosmetics accented brand in NFD vs NFC must not duplicate
@@ -201,10 +184,6 @@ function runTests() {
     formatProductDisplayTitle(blackmoresOmega, 'en'),
     'Blackmores Omega 3 Fish Oil 1000mg Softgel 2 pcs/day'
   );
-  assert.equal(
-    formatProductDisplayTitle(blackmoresOmega, 'cs'),
-    'Měkká tobolka Blackmores Omega 3 Fish Oil 1000mg 2 ks/den'
-  );
 
   // Supplements: raw title already contains "60 viên" (both NFC and NFD)
   const suppCountDup = {
@@ -251,10 +230,6 @@ function runTests() {
     formatProductDisplayTitle(suppGenericPill, 'en'),
     'Kirkland Vitamin E 400IU'
   );
-  assert.equal(
-    formatProductDisplayTitle(suppGenericPill, 'cs'),
-    'Kirkland Vitamin E 400IU'
-  );
 
   // 4. Mother & Baby across vi/en/cs + deduplication
   const aptamilFormula = {
@@ -279,10 +254,6 @@ function runTests() {
     formatProductDisplayTitle(aptamilFormula, 'en'),
     'Aptamil Profutura Infant Formula Stage 1 800g'
   );
-  assert.equal(
-    formatProductDisplayTitle(aptamilFormula, 'cs'),
-    'Kojenecké mléko Aptamil Profutura Stupeň 1 800g'
-  );
 
   // Mother & Baby: raw title already has "Số 1", "Stage 1", and "800g" in NFC and NFD
   const aptamilWithStageNfd = {
@@ -305,10 +276,6 @@ function runTests() {
   assert.equal(
     formatProductDisplayTitle(aptamilWithStageNfd, 'en'),
     'Aptamil Profutura Infant Formula Stage 1 800g'
-  );
-  assert.equal(
-    formatProductDisplayTitle(aptamilWithStageNfd, 'cs'),
-    'Kojenecké mléko Aptamil Profutura Stupeň 1 800g'
   );
 
   // Stage 1 in explicit model must not duplicate
@@ -355,10 +322,6 @@ function runTests() {
     formatProductDisplayTitle(merriesDiaper, 'en'),
     'Merries Diaper Size M 72 pcs'
   );
-  assert.equal(
-    formatProductDisplayTitle(merriesDiaper, 'cs'),
-    'Plenky Merries Size M 72 ks'
-  );
 
   const merriesShorthand = {
     name: 'Bỉm quần Merries L54',
@@ -380,10 +343,6 @@ function runTests() {
   assert.equal(
     formatProductDisplayTitle(merriesShorthand, 'en'),
     'Merries Diaper Size L 54 pcs'
-  );
-  assert.equal(
-    formatProductDisplayTitle(merriesShorthand, 'cs'),
-    'Plenky Merries Size L 54 ks'
   );
 
   // Diaper with explicit formula_stage noise ignores formula_stage
@@ -420,7 +379,7 @@ function runTests() {
     merriesShorthand,
   ];
   for (const fixture of consumableFixtures) {
-    for (const locale of ['vi', 'en', 'cs'] as const) {
+    for (const locale of ['vi', 'en'] as const) {
       const first = formatProductDisplayTitle(fixture, locale);
       assert.equal(
         formatProductDisplayTitle({ ...fixture, name: first }, locale),
@@ -584,7 +543,7 @@ function runTests() {
             'supplements',
             'mother-baby',
           ] as const) {
-            for (const locale of ['vi', 'en', 'cs'] as const) {
+            for (const locale of ['vi', 'en'] as const) {
               const res = formatProductDisplayTitle(
                 {
                   name: payload,

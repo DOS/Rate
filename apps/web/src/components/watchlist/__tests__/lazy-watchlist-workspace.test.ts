@@ -12,7 +12,6 @@ import {
   type AppRouterInstance,
 } from 'next/dist/shared/lib/app-router-context.shared-runtime';
 import type { MasterProduct } from '@repo/shared-data';
-import csMessages from '../../../../locales/cs.json';
 import enMessages from '../../../../locales/en.json';
 import viMessages from '../../../../locales/vi.json';
 import { pickClientMessages } from '../../../lib/client-messages';
@@ -41,7 +40,7 @@ const comboOptimizerPath = join(
 const watchlistPagePath = join(webSrcDir, 'app/[locale]/watchlist/page.tsx');
 const testFilePath = fileURLToPath(import.meta.url);
 
-const LOCALES = ['vi', 'en', 'cs'] as const;
+const LOCALES = ['vi', 'en'] as const;
 
 const mockRouter: AppRouterInstance = {
   back: () => {},
@@ -61,11 +60,7 @@ const IntlProvider = NextIntlClientProvider as unknown as React.ComponentType<{
 }>;
 
 function messagesForLocale(locale: (typeof LOCALES)[number]) {
-  return locale === 'vi'
-    ? viMessages
-    : locale === 'en'
-      ? enMessages
-      : csMessages;
+  return locale === 'vi' ? viMessages : enMessages;
 }
 
 function makeCatalogProduct(
@@ -377,8 +372,7 @@ describe('LazyWatchlistWorkspace code-splitting and SSR parity (DOS/Rate#3993)',
             locale: string;
             namespace: string;
           }) => {
-            const safeLocale =
-              locale === 'en' || locale === 'cs' ? locale : 'vi';
+            const safeLocale = locale === 'en' ? 'en' : 'vi';
             return createTranslator({
               locale: safeLocale,
               messages: messagesForLocale(safeLocale) as unknown as Record<

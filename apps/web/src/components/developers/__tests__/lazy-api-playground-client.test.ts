@@ -6,7 +6,6 @@ import { fileURLToPath } from 'node:url';
 import React from 'react';
 import { renderToStaticMarkup, renderToString } from 'react-dom/server';
 import { NextIntlClientProvider } from 'next-intl';
-import csMessages from '../../../../locales/cs.json';
 import enMessages from '../../../../locales/en.json';
 import viMessages from '../../../../locales/vi.json';
 import { pickClientMessages } from '../../../lib/client-messages';
@@ -38,7 +37,6 @@ const IntlProvider = NextIntlClientProvider as React.ComponentType<{
 const localeCatalogs = {
   vi: viMessages as unknown as Record<string, unknown>,
   en: enMessages as unknown as Record<string, unknown>,
-  cs: csMessages as unknown as Record<string, unknown>,
 } as const;
 
 interface MockObserverRecord {
@@ -225,7 +223,7 @@ describe('LazyApiPlaygroundClient viewport code-splitting (DOS/Rate#3959)', () =
   });
 
   it('renders CLS-safe aria-busy placeholder cleanly across vi, en, and cs during SSR without hydrating ApiPlaygroundClient', () => {
-    for (const locale of ['vi', 'en', 'cs'] as const) {
+    for (const locale of ['vi', 'en'] as const) {
       const messages = pickClientMessages(localeCatalogs[locale], 'developers');
       const element = React.createElement(
         IntlProvider,

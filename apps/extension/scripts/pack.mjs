@@ -10,7 +10,7 @@ const DEFAULT_ROOT_DIR = path.resolve(__dirname, '..');
 
 const SEMVER_RE = /^\d+\.\d+\.\d+(?:\.\d+)?$/;
 const PNG_MAGIC = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
-const REQUIRED_LOCALES = ['vi', 'en', 'cs'];
+const REQUIRED_LOCALES = ['vi', 'en'];
 const FORBIDDEN_BASENAMES = new Set([
   '.git',
   'node_modules',

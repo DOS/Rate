@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { NextIntlClientProvider } from 'next-intl';
-import csMessages from '../../../../locales/cs.json';
 import enMessages from '../../../../locales/en.json';
 import viMessages from '../../../../locales/vi.json';
 import { pickClientMessages } from '../../../lib/client-messages';
@@ -18,7 +17,7 @@ import PriceHistorySection, {
   isStableMerchantVerdict,
 } from '../PriceHistorySection';
 
-type Locale = 'vi' | 'en' | 'cs';
+type Locale = 'vi' | 'en';
 
 const Provider = NextIntlClientProvider as React.ComponentType<{
   locale: string;
@@ -28,8 +27,7 @@ const Provider = NextIntlClientProvider as React.ComponentType<{
 }>;
 
 function messagesForLocale(locale: Locale) {
-  const full =
-    locale === 'en' ? enMessages : locale === 'cs' ? csMessages : viMessages;
+  const full = locale === 'en' ? enMessages : viMessages;
   return pickClientMessages(
     full as unknown as Record<string, unknown>,
     'productDetail'
@@ -324,12 +322,12 @@ function main() {
         categorySlug: 'bank-savings',
         locale: 'cs',
       }),
-      '5,5\u00A0%/rok'
+      '5,5%/năm'
     );
   }
 
   // 3. SSR: All-stable scenario -> collapsed by default, deduplicated, zero redundant prose
-  for (const locale of ['vi', 'en', 'cs'] as const) {
+  for (const locale of ['vi', 'en'] as const) {
     const messages = messagesForLocale(locale);
     const stableHistory: MasterProductPriceHistorySummary = {
       points: [
@@ -423,11 +421,7 @@ function main() {
       `${locale}: details element must expose data-testid`
     );
     const expectedStableSummary =
-      locale === 'en'
-        ? '2 stores · Stable prices'
-        : locale === 'cs'
-          ? '2 prodejci · Stabilní ceny'
-          : '2 nơi bán · Giá ổn định';
+      locale === 'en' ? '2 stores · Stable prices' : '2 nơi bán · Giá ổn định';
     assert.ok(
       detailsHtml.includes(expectedStableSummary),
       `${locale}: all-stable summary must include "${expectedStableSummary}"`
@@ -455,12 +449,7 @@ function main() {
     );
 
     // Identical price for FPTSHOP (20_990_000) appears at most twice (current + range), never 4-6x
-    const fptPriceText =
-      locale === 'en'
-        ? '20,990,000 ₫'
-        : locale === 'cs'
-          ? '20\u00A0990\u00A0000\u00A0₫'
-          : '20.990.000 ₫';
+    const fptPriceText = locale === 'en' ? '20,990,000 ₫' : '20.990.000 ₫';
     const fptPriceCount = countOccurrences(detailsHtml, fptPriceText);
     assert.equal(
       fptPriceCount,
@@ -481,7 +470,7 @@ function main() {
   }
 
   // 4. SSR: Notable verdict scenario -> auto-expanded, anomalous sorted first, explanation only on anomalous rows
-  for (const locale of ['vi', 'en', 'cs'] as const) {
+  for (const locale of ['vi', 'en'] as const) {
     const messages = messagesForLocale(locale);
     const notableHistory: MasterProductPriceHistorySummary = {
       points: [
@@ -641,12 +630,7 @@ function main() {
     assert.equal(rowHtmls[2]!.includes('line-through'), false);
 
     // Omnibus 30d floor (21_500_000) is shown on fpt-fake because it differs from current (22_490_000) and min (20_990_000)
-    const omnibusFloorText =
-      locale === 'en'
-        ? '21,500,000 ₫'
-        : locale === 'cs'
-          ? '21\u00A0500\u00A0000\u00A0₫'
-          : '21.500.000 ₫';
+    const omnibusFloorText = locale === 'en' ? '21,500,000 ₫' : '21.500.000 ₫';
     assert.ok(
       rowHtmls[0]!.includes(omnibusFloorText),
       `${locale}: distinct Omnibus prior floor must be shown on row`
@@ -820,13 +804,13 @@ function main() {
       'Alias real_deal must render success verdict badge'
     );
 
-    // PCT currency (bank-savings) SSR rendering in cs locale (with NBSP before %, no VND symbol)
+    // PCT currency (bank-savings) SSR rendering in vi locale (comma decimal, no VND symbol)
     const pctHtml = renderToStaticMarkup(
       React.createElement(
         Provider,
         {
-          locale: 'cs',
-          messages: messagesForLocale('cs'),
+          locale: 'vi',
+          messages: messagesForLocale('vi'),
           timeZone: 'Asia/Ho_Chi_Minh',
         },
         React.createElement(PriceHistorySection, {
@@ -861,12 +845,12 @@ function main() {
     );
     const pctDetails = extractAuditDetailsMarkup(pctHtml);
     assert.ok(
-      pctDetails.includes('5,8\u00A0%/rok'),
-      'cs PCT current rate must format with comma, NBSP, and /rok'
+      pctDetails.includes('5,8%/năm'),
+      'vi PCT current rate must format with comma and /năm'
     );
     assert.ok(
-      pctDetails.includes('5,2\u00A0%/rok - 6,1\u00A0%/rok'),
-      'cs PCT range must format with comma, NBSP, /rok, and ASCII hyphen'
+      pctDetails.includes('5,2%/năm - 6,1%/năm'),
+      'vi PCT range must format with comma, /năm, and ASCII hyphen'
     );
     assert.equal(
       pctDetails.includes('₫'),

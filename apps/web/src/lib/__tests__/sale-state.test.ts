@@ -132,7 +132,7 @@ async function main() {
   );
 
   // Every state but on_sale has a label and a hint in every locale.
-  for (const locale of ['vi', 'en', 'cs']) {
+  for (const locale of ['vi', 'en']) {
     const messages = JSON.parse(
       readFileSync(
         new URL(`../../../locales/${locale}.json`, import.meta.url),
@@ -669,7 +669,7 @@ async function main() {
     children?: React.ReactNode;
   }>;
 
-  for (const locale of ['vi', 'en', 'cs'] as const) {
+  for (const locale of ['vi', 'en'] as const) {
     const rawCatalog = JSON.parse(
       readFileSync(
         new URL(`../../../locales/${locale}.json`, import.meta.url),
@@ -1395,7 +1395,7 @@ async function main() {
   // SSR PriceHistorySection WITHOUT `offers` prop: sold-out/discontinued
   // normal_price offers priced >= currentMinPrice are excluded from Omnibus
   // prior-floor and 90-day cycle inputs via OfferDiscountAnalysis.availability.
-  for (const locale of ['vi', 'en', 'cs'] as const) {
+  for (const locale of ['vi', 'en'] as const) {
     const rawCatalog = JSON.parse(
       readFileSync(
         new URL(`../../../locales/${locale}.json`, import.meta.url),

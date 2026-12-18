@@ -436,10 +436,10 @@ test('catalog toolbar, sort, product cards, and home hero search use unified 8px
   expect(homeMetrics.pillButtons).toEqual([]);
 });
 
-// 320px phone reflow check across vi and cs locales (DOS/Rate#2003):
+// 320px phone reflow check across vi and en locales (DOS/Rate#2003):
 // HeroSearchInspector mode switcher buttons wrap cleanly inside the viewport
 // with zero clipping or horizontal overflow.
-for (const locale of ['vi', 'cs'] as const) {
+for (const locale of ['vi', 'en'] as const) {
   test(`home hero search mode buttons fit a 320px screen in ${locale} (#2003)`, async ({
     page,
     baseURL,

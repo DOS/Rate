@@ -7,7 +7,6 @@ import { NextRequest } from 'next/server';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { NextIntlClientProvider } from 'next-intl';
-import csMessages from '../../../../locales/cs.json';
 import enMessages from '../../../../locales/en.json';
 import viMessages from '../../../../locales/vi.json';
 import { pickClientMessages } from '../../../lib/client-messages';
@@ -37,8 +36,8 @@ import {
 const here = dirname(fileURLToPath(import.meta.url));
 const webSrcDir = join(here, '..', '..', '..');
 
-type Locale = 'vi' | 'en' | 'cs';
-const LOCALES: readonly Locale[] = ['vi', 'en', 'cs'];
+type Locale = 'vi' | 'en';
+const LOCALES: readonly Locale[] = ['vi', 'en'];
 
 const IntlProvider = NextIntlClientProvider as unknown as React.ComponentType<{
   readonly locale: string;
@@ -48,8 +47,7 @@ const IntlProvider = NextIntlClientProvider as unknown as React.ComponentType<{
 }>;
 
 function sharedMessagesFor(locale: Locale): Record<string, unknown> {
-  const full =
-    locale === 'en' ? enMessages : locale === 'cs' ? csMessages : viMessages;
+  const full = locale === 'en' ? enMessages : viMessages;
   return pickClientMessages(
     full as unknown as Record<string, unknown>,
     'shared'
@@ -109,10 +107,10 @@ describe('assistant citation observed_at freshness helper (DOS/Rate#4272)', () =
     }
   });
 
-  it('formats localized freshness badges across vi, en, cs for relative and absolute ages', () => {
+  it('formats localized freshness badges across vi and en for relative and absolute ages', () => {
     assert.equal(normalizeAssistantFreshnessLocale('vi-VN'), 'vi');
     assert.equal(normalizeAssistantFreshnessLocale('en-GB'), 'en');
-    assert.equal(normalizeAssistantFreshnessLocale('cs'), 'cs');
+    assert.equal(normalizeAssistantFreshnessLocale('cs'), 'vi');
     assert.equal(normalizeAssistantFreshnessLocale(undefined), 'vi');
 
     // Just now (< 2m) and slight clock skew (+2m and exact +5m boundary ahead)
@@ -131,7 +129,7 @@ describe('assistant citation observed_at freshness helper (DOS/Rate#4272)', () =
       );
       assert.equal(
         formatCitationFreshnessBadge(iso, 'cs', FIXED_NOW_MS)?.label,
-        'Cena ověřena právě teď'
+        'Giá kiểm tra vừa xong'
       );
     }
 
@@ -146,11 +144,6 @@ describe('assistant citation observed_at freshness helper (DOS/Rate#4272)', () =
         ?.label,
       'Price checked 15m ago'
     );
-    assert.equal(
-      formatCitationFreshnessBadge('2026-12-18T09:45:00Z', 'cs', FIXED_NOW_MS)
-        ?.label,
-      'Cena ověřena před 15 min'
-    );
 
     // Hours ago (3h)
     assert.equal(
@@ -163,11 +156,6 @@ describe('assistant citation observed_at freshness helper (DOS/Rate#4272)', () =
         ?.label,
       'Price checked 3h ago'
     );
-    assert.equal(
-      formatCitationFreshnessBadge('2026-12-18T07:00:00Z', 'cs', FIXED_NOW_MS)
-        ?.label,
-      'Cena ověřena před 3 h'
-    );
 
     // Days ago (2d)
     assert.equal(
@@ -179,11 +167,6 @@ describe('assistant citation observed_at freshness helper (DOS/Rate#4272)', () =
       formatCitationFreshnessBadge('2026-12-16T08:00:00Z', 'en', FIXED_NOW_MS)
         ?.label,
       'Price checked 2d ago'
-    );
-    assert.equal(
-      formatCitationFreshnessBadge('2026-12-16T08:00:00Z', 'cs', FIXED_NOW_MS)
-        ?.label,
-      'Cena ověřena před 2 d'
     );
 
     // Older (>= 7d) falls back to localized date; far future (> 5m ahead) returns null (DOS/Rate#4281)

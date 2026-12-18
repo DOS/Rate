@@ -316,7 +316,7 @@ export default function UseCaseWeightBar({
 
   const resolvePresetLabel = (
     presetId: UseCasePresetId,
-    fallbackObj: { label: { vi: string; en: string; cs: string } }
+    fallbackObj: { label: { vi: string; en: string } }
   ) => {
     const customText = readSafeWeightBarLabel(presetLabelsMap, presetId);
     return customText ?? getRatingUseCasePresetLabel(fallbackObj, locale);
@@ -324,7 +324,7 @@ export default function UseCaseWeightBar({
 
   const resolveCriterionText = (
     criterionKey: RatingCriterionKey,
-    fallbackObj: { label: { vi: string; en: string; cs: string } }
+    fallbackObj: { label: { vi: string; en: string } }
   ) => {
     const customText = readSafeWeightBarLabel(criterionLabelsMap, criterionKey);
     return customText ?? getRatingCriterionLabel(fallbackObj, locale);

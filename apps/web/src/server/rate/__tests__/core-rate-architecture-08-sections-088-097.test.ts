@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import csMessages from '../../../../locales/cs.json';
 import enMessages from '../../../../locales/en.json';
 import viMessages from '../../../../locales/vi.json';
 import { normalizeRateLocale } from '../../../lib/rate-i18n';
@@ -331,7 +330,6 @@ async function runPart08() {
     for (const [locale, messages] of Object.entries({
       vi: viMessages,
       en: enMessages,
-      cs: csMessages,
     })) {
       for (const [ns, node] of Object.entries(messages)) {
         if (ns !== 'developers') walk(node, ns, locale);
@@ -1117,7 +1115,7 @@ async function runPart08() {
     assert.deepEqual(heroProducts856[0]?.specifications, {});
 
     assert.equal(normalizeRateLocale(' EN-US '), 'en');
-    assert.equal(normalizeRateLocale('cs_CZ\u0000'), 'cs');
+    assert.equal(normalizeRateLocale('cs_CZ\u0000'), 'vi');
     assert.equal(normalizeRateLocale('vi-VN'), 'vi');
     assert.equal(normalizeRateLocale('fr-FR'), 'vi');
     console.log(

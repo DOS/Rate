@@ -1,5 +1,4 @@
 import { isVietnamese } from './content-lang';
-import { localizeMeasuredDecimals } from './locale-format';
 
 /*
  * The small, client-safe part of the spec localizer (DOS/Rate#2633): the
@@ -18,7 +17,6 @@ const HAS_LINK_REMOVED_RE = /\[link-removed\]/i;
 const LINK_REMOVED_QUOTED_RE =
   /\(?\s?\[link-removed\]\s*:\s*(?:"[^"]{0,200}"|'[^']{0,200}')\s*\)?/gi;
 const LINK_REMOVED_BARE_RE = /\s?\[link-removed\]/gi;
-const CS_PAUCAL_DIGIT_RE = /^[234]$/;
 
 function sanitizeLoneSurrogates(value: string): string {
   if (!HAS_LONE_SURROGATE_RE.test(value)) return value;
@@ -122,71 +120,14 @@ export function stripSourceMarkup(raw: string): string {
     .trim();
 }
 
-/**
- * The Czech reading of the chip, screen and battery phrases (DOS/Rate#2799),
- * in the order they apply. Shared with the server glossary
- * (`spec-localizer-cs.ts`); small on purpose, since the leaderboard and hero
- * components bundle it.
- */
-export const CS_KEY_SPEC_RULES: Array<
-  [RegExp, string | ((...match: string[]) => string)]
-> = [
-  [
-    /(?<!\d)(\d+)\s*nhân(?![\p{L}\p{M}])/giu,
-    // Czech counts: 1 jádro, 2 to 4 jádra, 5 and more jader.
-    (_m, count = '') =>
-      `${count} ${count === '1' ? 'jádro' : CS_PAUCAL_DIGIT_RE.test(count) ? 'jádra' : 'jader'}`,
-  ],
-  [/(?<![\p{L}\p{M}])tối\s+đa(?![\p{L}\p{M}])/giu, 'až'],
-  [/\(ngoài trời\)/giu, '(venku)'],
-  [/\(ngoài\)/giu, '(vnější)'],
-  [/\(trong\)/giu, '(vnitřní)'],
-  [/\(màn hình ngoài\)/giu, '(vnější displej)'],
-  [/\(màn hình trong\)/giu, '(vnitřní displej)'],
-  [/(?<![\p{L}\p{M}])gập(?![\p{L}\p{M}])/giu, 'skládací'],
-  [/(?<![\p{L}\p{M}])Chính(?=\s*[\d"“])/gu, 'Hlavní'],
-  [/(?<![\p{L}\p{M}])phụ(?=\s*[\d"“])/giu, 'vedlejší'],
-  [
-    /(?<![\p{L}\p{M}])xem\s+video\s+đến(?![\p{L}\p{M}])/giu,
-    'přehrávání videa až',
-  ],
-  [/(?<!\d)(\d+(?:[.,]\d+)?)\s*giờ(?![\p{L}\p{M}])/giu, '$1 h'],
-  [/(?<!\d)(\d+)\s*phút(?![\p{L}\p{M}])/giu, '$1 min'],
-  [
-    /(?<![\p{L}\p{M}])sạc\s+(\d+)\s*%\s+trong\s+(\d+ min)/giu,
-    'nabití na $1 % za $2',
-  ],
-  [/(?<![\p{L}\p{M}\d])(\d+)\s*%\s+trong\s+(\d+ min)/giu, '$1 % za $2'],
-  [/\(bộ sạc\s+(\d+W(?:\s+AVS)?)\s+trở lên\)/giu, '(adaptér $1 a výše)'],
-  [/\(bộ sạc từ\s+(\d+W)\)/giu, '(adaptér od $1)'],
-  [/\(bộ sạc\s+(\d+W(?:\s+AVS)?)\)/giu, '(adaptér $1)'],
-  [
-    /(?<![\p{L}\p{M}])sạc\s+không\s+dây(?![\p{L}\p{M}])/giu,
-    'bezdrátové nabíjení',
-  ],
-  [/(?<![\p{L}\p{M}])sạc\s+nhanh(?![\p{L}\p{M}])/giu, 'rychlé nabíjení'],
-  [/(?<![\p{L}\p{M}])sạc(?![\p{L}\p{M}])/giu, 'nabíjení'],
-  [/(?<![\p{L}\p{M}])không\s+dây(?![\p{L}\p{M}])/giu, 'bezdrátově'],
-  [/(?<![\p{L}\p{M}])có\s+dây(?![\p{L}\p{M}])/giu, 'kabelem'],
-  [/\(bản nano SIM\)/giu, '(verze s nano SIM)'],
-  [/\(điển hình\)/giu, '(typicky)'],
-  [/(?<![\p{L}\p{M}])Pin silicon-carbon/giu, 'Křemíko-uhlíková baterie'],
-  [/\(typ\)/giu, '(typ.)'],
-  [/\(typical(?=[;)])/giu, '(typicky'],
-  [/\breverse wired\b/giu, 'zpětně kabelem'],
-  [/\breverse wireless\b/giu, 'zpětně bezdrátově'],
-  [/(\d\s?W)\s+wired\b/giu, '$1 kabelem'],
-  [/(\d\s?W)\s+wireless\b/giu, '$1 bezdrátově'],
-];
-
 /** Vietnamese letters or Vietnamese words with acute vowels only. */
 const VI_LEFTOVER_RE =
   /(?<![\p{L}\p{M}])(?:Chính|phụ|trước|Sau)(?![\p{L}\p{M}])/u;
 
 /**
  * A key-spec value for a client component: in the `en` locale the recurring
- * Vietnamese phrases read in English, in `cs` in Czech, and the crawler
- * fragment is dropped; `vi` shows the stored text. `lang` is set when Vietnamese remains.
+ * Vietnamese phrases read in English, and the crawler fragment is dropped;
+ * `vi` shows the stored text. `lang` is set when Vietnamese remains.
  */
 export function localizeKeySpecText(
   raw: string,
@@ -195,25 +136,15 @@ export function localizeKeySpecText(
   const safeRaw = typeof raw === 'string' ? sanitizeLoneSurrogates(raw) : '';
   const safeLocale =
     typeof locale === 'string' ? sanitizeLoneSurrogates(locale) : '';
-  if (safeLocale !== 'en' && safeLocale !== 'cs') {
+  if (safeLocale !== 'en') {
     return createKeySpecResult(safeRaw);
   }
   const stored = stripSourceMarkup(safeRaw)
     .replace(WHITESPACE_RUN_RE, ' ')
     .trim();
-  let text = stored;
-  if (safeLocale === 'en') {
-    text = applyRecurringViToEn(stored);
-  } else {
-    for (let i = 0; i < CS_KEY_SPEC_RULES.length; i += 1) {
-      const entry = CS_KEY_SPEC_RULES[i];
-      if (!entry) continue;
-      text = text.replace(entry[0], entry[1] as string);
-    }
-  }
+  const text = applyRecurringViToEn(stored);
   // Vietnamese left over: show the stored value whole, not half translated.
-  // A measured number takes the Czech decimal comma either way (DOS/Rate#2937).
   return isVietnamese(text) || VI_LEFTOVER_RE.test(text)
-    ? createKeySpecResult(localizeMeasuredDecimals(stored, safeLocale), 'vi')
-    : createKeySpecResult(localizeMeasuredDecimals(text, safeLocale));
+    ? createKeySpecResult(stored, 'vi')
+    : createKeySpecResult(text);
 }

@@ -437,7 +437,7 @@ export const UUIDv7Schema = hardenStringSchema(z.string().uuid());
 export const StatusSchema = z.enum(['draft', 'published', 'archived']);
 
 // Language codes
-export const LanguageSchema = z.enum(['vi', 'en', 'cs']);
+export const LanguageSchema = z.enum(['vi', 'en']);
 
 export type Pagination = z.infer<typeof PaginationSchema>;
 export type DateRange = z.infer<typeof DateRangeSchema>;

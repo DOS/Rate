@@ -9,7 +9,6 @@ import {
   AppRouterContext,
   type AppRouterInstance,
 } from 'next/dist/shared/lib/app-router-context.shared-runtime';
-import csMessages from '../../../../locales/cs.json';
 import enMessages from '../../../../locales/en.json';
 import viMessages from '../../../../locales/vi.json';
 import { pickClientMessages } from '../../../lib/client-messages';
@@ -73,7 +72,7 @@ const testDir = dirname(fileURLToPath(import.meta.url));
 const assistantDir = join(testDir, '..');
 const webSrcDir = join(assistantDir, '..', '..');
 
-const LOCALES = ['vi', 'en', 'cs'] as const;
+const LOCALES = ['vi', 'en'] as const;
 
 const mockRouter: AppRouterInstance = {
   back: () => {},
@@ -93,11 +92,7 @@ const IntlProvider = NextIntlClientProvider as React.ComponentType<{
 }>;
 
 function messagesForLocale(locale: (typeof LOCALES)[number]) {
-  return locale === 'vi'
-    ? viMessages
-    : locale === 'en'
-      ? enMessages
-      : csMessages;
+  return locale === 'vi' ? viMessages : enMessages;
 }
 
 function renderWithIntl(
@@ -380,9 +375,9 @@ function testPageContextExtractionAndQuickPrompts(): void {
     { pathname: '/smartphones/iphone-16-pro' },
     'cs'
   );
-  assert.equal(csUnprefixedCtx.locale, 'cs');
+  assert.equal(csUnprefixedCtx.locale, 'vi');
   assert.equal(csUnprefixedCtx.pageType, 'pdv');
-  assert.match(getAssistantQuickPrompts(csUnprefixedCtx)[0]!, /cena|hvězd/i);
+  assert.match(getAssistantQuickPrompts(csUnprefixedCtx)[0]!, /giá|sao/i);
 
   const businessCtx = extractAssistantPageContext({
     pathname: '/businesses/pho-thin-lo-duc',
@@ -400,8 +395,8 @@ function testPageContextExtractionAndQuickPrompts(): void {
   assert.equal(merchantCtx.slug, 'cellphones-official');
 
   const chainCtx = extractAssistantPageContext({
-    pathname: '/cs/chains/the-gioi-di-dong',
-    locale: 'cs',
+    pathname: '/en/chains/the-gioi-di-dong',
+    locale: 'en',
   });
   assert.equal(chainCtx.pageType, 'chain');
   assert.equal(chainCtx.slug, 'the-gioi-di-dong');
@@ -434,7 +429,7 @@ function testPageContextExtractionAndQuickPrompts(): void {
 
   const categoryCtx = extractAssistantPageContext({
     pathname: '/earbuds',
-    locale: 'cs',
+    locale: 'en',
   });
   assert.equal(categoryCtx.pageType, 'category');
   assert.equal(categoryCtx.category, 'earbuds');
@@ -996,15 +991,12 @@ function testSidebarSsrAndStaticGuards(): void {
   // Locale parity & size budget (< 1200 B raw per locale).
   const viAssistant = viMessages.rate.assistant as Record<string, string>;
   const enAssistant = enMessages.rate.assistant as Record<string, string>;
-  const csAssistant = csMessages.rate.assistant as Record<string, string>;
   const viKeys = Object.keys(viAssistant).sort();
   assert.deepEqual(Object.keys(enAssistant).sort(), viKeys);
-  assert.deepEqual(Object.keys(csAssistant).sort(), viKeys);
   assert.ok(viKeys.length >= 15);
   for (const [loc, obj] of [
     ['vi', viAssistant],
     ['en', enAssistant],
-    ['cs', csAssistant],
   ] as const) {
     const rawBytes = Buffer.byteLength(JSON.stringify(obj), 'utf8');
     assert.ok(
@@ -2671,7 +2663,6 @@ async function testCitationInlineActionChips(): Promise<void> {
     const expectedVersusLabels = {
       vi: 'So sánh 1v1',
       en: 'Compare 1v1',
-      cs: 'Porovnat 1v1',
     } as const;
 
     for (const locale of LOCALES) {

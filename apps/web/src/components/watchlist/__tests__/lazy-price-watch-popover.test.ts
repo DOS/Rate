@@ -10,7 +10,6 @@ import {
   AppRouterContext,
   type AppRouterInstance,
 } from 'next/dist/shared/lib/app-router-context.shared-runtime';
-import csMessages from '../../../../locales/cs.json';
 import enMessages from '../../../../locales/en.json';
 import viMessages from '../../../../locales/vi.json';
 import { pickClientMessages } from '../../../lib/client-messages';
@@ -55,10 +54,9 @@ const IntlProvider = NextIntlClientProvider as React.ComponentType<{
 const localeCatalogs = {
   vi: viMessages as unknown as Record<string, unknown>,
   en: enMessages as unknown as Record<string, unknown>,
-  cs: csMessages as unknown as Record<string, unknown>,
 } as const;
 
-const LOCALES = ['vi', 'en', 'cs'] as const;
+const LOCALES = ['vi', 'en'] as const;
 
 describe('PriceWatchButton lazy PriceWatchPopover code-split (DOS/Rate#3975)', () => {
   it('code-splits PriceWatchPopover via React.lazy with zero static runtime import and drops @/lib/rate-domain', () => {

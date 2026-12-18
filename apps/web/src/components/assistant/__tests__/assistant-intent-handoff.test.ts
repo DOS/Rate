@@ -10,7 +10,6 @@ import {
   AppRouterContext,
   type AppRouterInstance,
 } from 'next/dist/shared/lib/app-router-context.shared-runtime';
-import csMessages from '../../../../locales/cs.json';
 import enMessages from '../../../../locales/en.json';
 import viMessages from '../../../../locales/vi.json';
 import { pickClientMessages } from '../../../lib/client-messages';
@@ -57,7 +56,7 @@ const testDir = dirname(fileURLToPath(import.meta.url));
 const assistantDir = join(testDir, '..');
 const watchlistDir = join(assistantDir, '..', 'watchlist');
 
-const LOCALES = ['vi', 'en', 'cs'] as const;
+const LOCALES = ['vi', 'en'] as const;
 
 const mockRouter: AppRouterInstance = {
   back: () => {},
@@ -77,11 +76,7 @@ const IntlProvider = NextIntlClientProvider as React.ComponentType<{
 }>;
 
 function messagesForLocale(locale: (typeof LOCALES)[number]) {
-  return locale === 'vi'
-    ? viMessages
-    : locale === 'en'
-      ? enMessages
-      : csMessages;
+  return locale === 'vi' ? viMessages : enMessages;
 }
 
 function renderWithIntl(
@@ -1055,26 +1050,23 @@ describe('AssistantSidebar & ShoppingIntentPanel SSR integration', () => {
 });
 
 describe('i18n parity, budgets, and static safety guards', () => {
-  it('enforces full vi/en/cs copy parity, genuine Czech localization, zero /10, and zero dashes', () => {
+  it('enforces full vi/en copy parity, safe cs fallback, zero /10, and zero dashes', () => {
     assert.equal(normalizeAssistantIntentLocale('en-US'), 'en');
-    assert.equal(normalizeAssistantIntentLocale('cs-CZ'), 'cs');
+    assert.equal(normalizeAssistantIntentLocale('cs-CZ'), 'vi');
     assert.equal(normalizeAssistantIntentLocale('vi-VN'), 'vi');
     assert.equal(normalizeAssistantIntentLocale('unknown'), 'vi');
 
     const viCopy = getAssistantIntentCopy('vi');
     const enCopy = getAssistantIntentCopy('en');
-    const csCopy = getAssistantIntentCopy('cs');
 
     const viKeys = Object.keys(viCopy).sort();
     assert.deepEqual(Object.keys(enCopy).sort(), viKeys);
-    assert.deepEqual(Object.keys(csCopy).sort(), viKeys);
 
     for (const key of viKeys) {
       const k = key as keyof typeof viCopy;
       for (const [loc, val] of [
         ['vi', viCopy[k]],
         ['en', enCopy[k]],
-        ['cs', csCopy[k]],
       ] as const) {
         assert.ok(val.trim().length > 0, `${loc}.${k} must be non-empty`);
         assert.doesNotMatch(val, /[\u2013\u2014]/, `${loc}.${k} has dash`);
@@ -1085,24 +1077,14 @@ describe('i18n parity, budgets, and static safety guards', () => {
           `${loc}.${k} has thang 10`
         );
       }
-      assert.notEqual(
-        csCopy[k],
-        enCopy[k],
-        `Czech copy key ${k} must be translated, not copied from English`
-      );
     }
 
-    assert.match(csCopy.budgetDownBtn, /mil\. ₫/);
-    assert.match(csCopy.budgetUpBtn, /mil\. ₫/);
-    assert.doesNotMatch(csCopy.queryPlaceholder, /M VND/);
-
-    // Watchlist handoff notice exists in all 3 locales and stays translated
+    // Watchlist handoff notice exists in all supported locales
     const viNotice = viMessages.watchlist.intentFromAssistantNotice;
     const enNotice = enMessages.watchlist.intentFromAssistantNotice;
-    const csNotice = csMessages.watchlist.intentFromAssistantNotice;
-    assert.ok(viNotice && enNotice && csNotice);
-    assert.notEqual(csNotice, enNotice);
-    for (const notice of [viNotice, enNotice, csNotice]) {
+    assert.ok(viNotice && enNotice);
+    assert.notEqual(viNotice, enNotice);
+    for (const notice of [viNotice, enNotice]) {
       assert.doesNotMatch(notice, /[\u2013\u2014]/);
       assert.doesNotMatch(notice, /\/\s?10(?![\d])/);
     }

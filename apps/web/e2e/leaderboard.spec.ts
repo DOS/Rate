@@ -127,12 +127,12 @@ test('a criterion click keeps the chosen brand', async ({ page }) => {
   }).toPass();
 });
 
-test('leaderboard uses unified 8px button radius and fits 320px in cs', async ({
+test('leaderboard uses unified 8px button radius and fits 320px in en', async ({
   page,
 }) => {
   await page.setViewportSize({ width: 320, height: 640 });
-  expect((await page.goto('/cs/leaderboard'))?.status()).toBe(200);
-  await expect(page.locator('html')).toHaveAttribute('lang', 'cs');
+  expect((await page.goto('/en/leaderboard'))?.status()).toBe(200);
+  await expect(page.locator('html')).toHaveAttribute('lang', 'en');
   await page.evaluate(() => document.fonts.ready);
   const scrollWidth = await page.evaluate(
     () => document.documentElement.scrollWidth

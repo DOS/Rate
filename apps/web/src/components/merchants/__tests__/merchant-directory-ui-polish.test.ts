@@ -21,7 +21,7 @@ const testDir = dirname(fileURLToPath(import.meta.url));
 const srcRoot = resolve(testDir, '../../..');
 const localesDir = join(testDir, '../../../../locales');
 
-function readLocaleMessages(locale: 'vi' | 'en' | 'cs') {
+function readLocaleMessages(locale: 'vi' | 'en') {
   const raw = JSON.parse(
     readFileSync(join(localesDir, `${locale}.json`), 'utf8')
   ) as Record<string, unknown>;
@@ -89,7 +89,7 @@ function makeMerchant(
 }
 
 function renderExplorer(
-  locale: 'vi' | 'en' | 'cs' = 'vi',
+  locale: 'vi' | 'en' = 'vi',
   options: {
     items?: MerchantDirectoryExplorerItem[];
     matched?: number;
@@ -425,7 +425,7 @@ describe('MerchantDirectoryExplorer UI polish (#3409, #3783)', () => {
     );
   });
 
-  test('new Shop Lookup locale keys have full vi/en/cs parity with no em-dashes or /10 ratings', () => {
+  test('new Shop Lookup locale keys have full vi/en parity with no em-dashes or /10 ratings', () => {
     const newKeys = [
       'dirHeroTitle',
       'dirHeroSubtitle',
@@ -442,7 +442,7 @@ describe('MerchantDirectoryExplorer UI polish (#3409, #3783)', () => {
       'lookupInspectPastedUrlCta',
     ] as const;
 
-    const locales = (['vi', 'en', 'cs'] as const).map((locale) => {
+    const locales = (['vi', 'en'] as const).map((locale) => {
       const raw = JSON.parse(
         readFileSync(join(localesDir, `${locale}.json`), 'utf8')
       ) as { merchants: Record<string, string> };
@@ -473,13 +473,13 @@ describe('MerchantDirectoryExplorer UI polish (#3409, #3783)', () => {
           `no /10 rating copy allowed in ${locale}.merchants.${key}: ${text}`
         );
       }
-      // Verify cs never leaks identical English text.
+      // Verify vi never leaks identical English text.
+      const viVal = locales[0]!.merchants[key];
       const enVal = locales[1]!.merchants[key];
-      const csVal = locales[2]!.merchants[key];
       assert.notEqual(
-        csVal,
+        viVal,
         enVal,
-        `expected Czech translation to differ from English for merchants.${key}`
+        `expected Vietnamese translation to differ from English for merchants.${key}`
       );
     }
   });

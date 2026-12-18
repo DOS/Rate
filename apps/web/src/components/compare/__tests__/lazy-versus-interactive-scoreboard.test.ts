@@ -40,7 +40,7 @@ const versusPagePath = join(
   'app/[locale]/compare/[versus]/page.tsx'
 );
 
-const LOCALES = ['vi', 'en', 'cs'] as const;
+const LOCALES = ['vi', 'en'] as const;
 
 const IntlProvider = NextIntlClientProvider as React.ComponentType<{
   readonly locale: string;
@@ -55,10 +55,6 @@ const RAW_MESSAGES = {
     unknown
   >,
   en: JSON.parse(readFileSync(join(localesDir, 'en.json'), 'utf8')) as Record<
-    string,
-    unknown
-  >,
-  cs: JSON.parse(readFileSync(join(localesDir, 'cs.json'), 'utf8')) as Record<
     string,
     unknown
   >,

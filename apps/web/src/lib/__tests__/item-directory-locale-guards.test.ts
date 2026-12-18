@@ -692,11 +692,11 @@ describe('item-directory, locale-format, and bank-savings-locale guards (DOS/Rat
           });
         }
 
-        assert.equal(formatNumber(1_550_000, 'cs'), `1${NBSP}550${NBSP}000`);
+        assert.equal(formatNumber(1_550_000, 'vi'), '1.550.000');
         assert.equal(formatPriceVnd(1_550_000, 'vi'), '1.550.000 ₫');
         assert.equal(formatPriceVnd(1_550_000, 'en'), '1,550,000 ₫');
-        assert.equal(formatListingPrice(5.4, 'PCT', 'cs'), `5,4${NBSP}%/rok`);
-        assert.equal(formatDecimal(4.92, 'cs', 2), '4,92');
+        assert.equal(formatListingPrice(5.4, 'PCT', 'vi'), '5,4%/năm');
+        assert.equal(formatDecimal(4.92, 'vi', 2), '4,92');
         assert.equal(formatDecimalMachine(4.92, 'en', 2), '4.92');
         assert.equal(formatPercent(13.1, 'vi'), '13,1%');
         assert.equal(formatDate(sampleDate, 'en'), 'Oct 29, 2026');
@@ -771,7 +771,7 @@ describe('item-directory, locale-format, and bank-savings-locale guards (DOS/Rat
       assert.equal(
         formatDecimal(
           1234.5,
-          'cs',
+          'vi',
           1,
           customOpts as unknown as { grouping?: boolean }
         ),
@@ -786,7 +786,7 @@ describe('item-directory, locale-format, and bank-savings-locale guards (DOS/Rat
         '13.1%'
       );
       assert.equal(
-        formatPlainNumber(revokedObj as unknown as string, 'cs'),
+        formatPlainNumber(revokedObj as unknown as string, 'vi'),
         ''
       );
       assert.equal(
@@ -810,26 +810,25 @@ describe('item-directory, locale-format, and bank-savings-locale guards (DOS/Rat
         'Oct 29, 2026'
       );
       assert.equal(
-        localizeDecimalPoints(revokedObj as unknown as string, 'cs'),
+        localizeDecimalPoints(revokedObj as unknown as string, 'vi'),
         ''
       );
       assert.equal(
-        localizeMeasuredDecimals(revokedObj as unknown as string, 'cs'),
+        localizeMeasuredDecimals(revokedObj as unknown as string, 'vi'),
         ''
       );
       assert.equal(
-        collapseWhitespace(revokedObj as unknown as string, 'cs'),
+        collapseWhitespace(revokedObj as unknown as string, 'vi'),
         ''
       );
-      assert.equal(collapseRun(revokedObj as unknown as string, 'cs'), ' ');
+      assert.equal(collapseRun(revokedObj as unknown as string, 'vi'), ' ');
     });
 
     it('guards -0, non-finite numbers, out-of-range digits, lone surrogates, and consecutive regex calls', () => {
       assert.equal(formatNumber(-0, 'vi'), '0');
       assert.equal(formatNumber(-0, 'en'), '0');
-      assert.equal(formatNumber(-0, 'cs'), '0');
       assert.equal(formatNumber(Number.POSITIVE_INFINITY, 'en'), 'Infinity');
-      assert.equal(formatNumber(Number.NaN, 'cs'), 'NaN');
+      assert.equal(formatNumber(Number.NaN, 'vi'), 'NaN');
 
       assert.equal(Object.is(sanitizeCurrencyPriceValue(-0, 'VND'), -0), false);
       assert.equal(sanitizeCurrencyPriceValue(-0, 'VND'), 0);
@@ -841,21 +840,17 @@ describe('item-directory, locale-format, and bank-savings-locale guards (DOS/Rat
 
       assert.equal(formatDecimal(-0, 'en', 1), '0.0');
       assert.equal(formatDecimal(-0, 'vi', 1), '0,0');
-      assert.equal(formatDecimal(-0, 'cs', 1), '0,0');
       assert.equal(formatDecimal(4.5, 'en', -5), '5');
       assert.equal(formatDecimal(4.5, 'en', Number.NaN), '5');
-      assert.equal(formatDecimal(4.5, 'cs', 999), formatDecimal(4.5, 'cs', 20));
+      assert.equal(formatDecimal(4.5, 'vi', 999), formatDecimal(4.5, 'vi', 20));
       assert.equal(formatDecimalMachine(-0, 'en', 2), '0.00');
 
       assert.equal(formatPlainNumber(-0, 'en'), '0');
-      assert.equal(formatPlainNumber(-0, 'cs'), '0');
+      assert.equal(formatPlainNumber(-0, 'vi'), '0');
       assert.equal(formatPlainDecimal('4.5\uD800', 'vi'), '4,5');
       assert.equal(formatPlainPercent('12.5\uDC00', 'vi'), '12,5');
       assert.equal(formatPercent(-0, 'vi'), '0%');
-      assert.equal(
-        formatPercent(Number.POSITIVE_INFINITY, 'cs'),
-        `Infinity${NBSP}%`
-      );
+      assert.equal(formatPercent(Number.POSITIVE_INFINITY, 'vi'), 'Infinity%');
 
       assert.equal(toFormatLocale('en\uD800-US'), 'en');
       assert.equal(normalizePriceCurrency('pct\uDC00'), 'PCT');
@@ -873,18 +868,18 @@ describe('item-directory, locale-format, and bank-savings-locale guards (DOS/Rat
 
       for (let i = 0; i < 4; i += 1) {
         assert.equal(
-          localizeDecimalPoints('6.1"\uD800 OLED', 'cs'),
-          '6,1" OLED'
+          localizeDecimalPoints('6.1"\uD800 OLED', 'vi'),
+          '6.1" OLED'
         );
         assert.equal(
-          localizeMeasuredDecimals('2.6GHz\uDC00 f/1.8 Bluetooth 5.3', 'cs'),
-          '2,6GHz f/1,8 Bluetooth 5.3'
+          localizeMeasuredDecimals('2.6GHz\uDC00 f/1.8 Bluetooth 5.3', 'vi'),
+          '2.6GHz f/1.8 Bluetooth 5.3'
         );
         assert.equal(
-          collapseWhitespace(`1${NBSP}${NBSP}000\uD800  x`, 'cs'),
-          `1${NBSP}000 x`
+          collapseWhitespace(`1${NBSP}${NBSP}000\uD800  x`, 'vi'),
+          '1 000 x'
         );
-        assert.equal(collapseRun(`${NBSP}${NBSP}`, 'cs'), NBSP);
+        assert.equal(collapseRun(`${NBSP}${NBSP}`, 'vi'), ' ');
       }
     });
   });
@@ -916,7 +911,7 @@ describe('item-directory, locale-format, and bank-savings-locale guards (DOS/Rat
           });
         }
         assert.equal(localizeBankTenorLabel('12 tháng', 'en'), '12 months');
-        assert.equal(localizeBankTenorLabel('3 tháng', 'cs'), `3${NBSP}měsíce`);
+        assert.equal(localizeBankTenorLabel('3 tháng', 'en'), '3 months');
         assert.equal(localizeBankTenorLabel('Không kỳ hạn', 'en'), 'No term');
         assert.equal(
           localizeBankSavingsText('BIDV Tiết kiệm VND 12 tháng', 'en'),

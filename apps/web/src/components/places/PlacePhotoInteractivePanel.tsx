@@ -130,7 +130,7 @@ interface GalleryCopy {
   claimDnsNotVerified: string;
 }
 
-const COPY_BY_LOCALE: Record<'vi' | 'en' | 'cs', GalleryCopy> = {
+const COPY_BY_LOCALE: Record<'vi' | 'en', GalleryCopy> = {
   vi: {
     eyebrow: 'Hình ảnh thực tế',
     heading: 'Ảnh từ người dùng và chủ địa điểm',
@@ -353,122 +353,10 @@ const COPY_BY_LOCALE: Record<'vi' | 'en' | 'cs', GalleryCopy> = {
     claimDnsNotVerified:
       'Matching DNS TXT record was not found yet. Confirm your DNS record is published and try again shortly.',
   },
-  cs: {
-    eyebrow: 'Fotky komunity a majitele',
-    heading: 'Fotky tohoto místa',
-    photoCount: (n) => `${n} fotek`,
-    emptyState:
-      'Pro toto místo zatím nejsou schválené fotky. Nahrajte první reálnou fotku.',
-    ownerBadge: 'Ověřený majitel',
-    primaryBadge: 'Hlavní',
-    photoBy: (name) => `Autor: ${name}`,
-    reportButton: 'Nahlásit',
-    deleteButton: 'Smazat',
-    deletingButton: 'Mazání...',
-    setPrimaryButton: 'Nastavit jako hlavní',
-    settingPrimaryButton: 'Aktualizace...',
-    myPendingHeading: 'Vaše nahrané fotky čekající na schválení',
-    statusPending: 'Čeká na schválení',
-    statusRejected: 'Zamítnuto',
-    uploadHeading: 'Nahrát fotky',
-    uploadHint:
-      'Až 6 fotek najednou (JPEG, PNG nebo WebP, max 5 MB). EXIF a GPS metadata jsou automaticky odstraněna.',
-    selectFilesLabel: 'Vybrat fotky (JPEG, PNG, WebP)',
-    selectedCount: (n) => `Vybráno souborů: ${n}`,
-    uploadSourceLegend: 'Nahrát jako',
-    uploadSourceOwner: 'Ověřený majitel (ihned veřejné)',
-    uploadSourceReview: 'Recenzent (čeká na schválení)',
-    rightsLabel:
-      'Potvrzuji, že mám práva k těmto fotkám a uděluji Rate souhlas k jejich veřejnému zobrazení.',
-    moderationNote:
-      'Fotky od recenzentů čekají na schválení moderátora před veřejným zobrazením.',
-    ownerModerationNote:
-      'Fotky nahrané ověřeným majitelem se zobrazí veřejně okamžitě.',
-    uploadSubmit: 'Nahrát fotky',
-    uploadingSubmit: 'Nahrávání...',
-    uploadSuccess: (n) =>
-      `Nahráno ${n} fotek. Po schválení se zobrazí veřejně.`,
-    ownerUploadSuccess: (n) =>
-      `Nahráno ${n} fotek majitele. Jsou ihned veřejné.`,
-    signInRequired: 'Pro nahrání nebo nahlášení fotek se prosím přihlaste.',
-    signInLink: 'Přihlásit se',
-    maxFilesError: `Najednou lze nahrát maximálně ${REVIEW_IMAGES_MAX} fotek.`,
-    invalidFileError:
-      'Povolené jsou pouze obrázky JPEG, PNG nebo WebP do velikosti 5 MB.',
-    genericError: 'Požadavek se nepodařilo dokončit. Zkuste to prosím znovu.',
-    reportModalTitle: 'Nahlásit fotku místa',
-    reportModalDescription:
-      'Napište nám, proč tato fotka nepatří na tuto stránku.',
-    reportReasonLegend: 'Vyberte důvod',
-    reportNoteLabel: 'Poznámka (volitelné, max 280 znaků)',
-    reportNotePlaceholder: 'Stručně popište problém...',
-    reportSubmit: 'Odeslat hlášení',
-    reportSubmitting: 'Odesílání...',
-    reportSuccess: 'Hlášení bylo odesláno. Děkujeme.',
-    reportAlreadyReported: 'Tuto fotku jste již nahlásili.',
-    closeLabel: 'Zavřít',
-    reasons: {
-      inappropriate: 'Nevhodný obsah',
-      wrong_place: 'Jiné místo',
-      copyright: 'Porušení autorských práv',
-      privacy: 'Soukromí / osobní údaje',
-      spam: 'Spam nebo reklama',
-    },
-    claimTrigger: 'Vlastníte toto místo? Ověřit vlastnictví',
-    claimVerifiedPill: 'Ověřený majitel',
-    claimPendingPill: 'Žádost o ověření čeká na schválení',
-    claimModalTitle: 'Ověření vlastnictví místa',
-    claimModalDescription:
-      'Odešlete žádost o ověření, abyste mohli nahrávat oficiální fotky majitele a nastavit hlavní fotku.',
-    claimMethodLegend: 'Způsob ověření',
-    claimMethodLabels: {
-      domain_email: 'Firemní e-mail na doméně webu',
-      dns_txt: 'DNS TXT záznam',
-      manual_docs: 'Ruční ověření dokumentů',
-    },
-    claimMethodHints: {
-      domain_email: (host) =>
-        host
-          ? `Použijte e-mailovou adresu na doméně ${host}.`
-          : 'Místo nemá evidovaný web; zvolte DNS TXT nebo ruční ověření.',
-      dns_txt: (host) =>
-        host
-          ? `Přidejte vygenerovaný TXT záznam do DNS pro ${host}.`
-          : 'Přidejte vygenerovaný TXT záznam do DNS vaší domény.',
-      manual_docs: () =>
-        'Náš tým vás kontaktuje na firemním e-mailu pro doložení dokumentů.',
-    },
-    claimEmailLabel: 'Firemní e-mail',
-    claimEmailPlaceholder: (host) =>
-      host ? `majitel@${host}` : 'majitel@domena.cz',
-    claimNoteLabel: 'Poznámka (volitelné, max 500 znaků)',
-    claimNotePlaceholder:
-      'Uveďte vaši roli, kontaktní telefon nebo odkaz na oficiální profil...',
-    claimSubmit: 'Odeslat žádost',
-    claimSubmitting: 'Odesílání...',
-    claimSuccess:
-      'Žádost o ověření vlastnictví byla odeslána a čeká na schválení.',
-    claimSignInRequired:
-      'Pro odeslání žádosti o ověření vlastnictví se prosím přihlaste.',
-    claimDnsHeading: 'Váš DNS TXT záznam (zobrazen pouze jednou)',
-    claimDnsInstructions: (host) =>
-      host
-        ? `Přidejte níže uvedený TXT záznam do DNS domény ${host} a ponechte jej aktivní do dokončení ověření.`
-        : 'Přidejte níže uvedený TXT záznam do DNS vaší domény a ponechte jej aktivní do dokončení ověření.',
-    claimAuthExpiredNotice:
-      'Vaše relace vypršela. Přihlaste se prosím znovu pro zobrazení stavu vlastnictví místa.',
-    claimVerifyDnsButton: 'Ověřit DNS TXT nyní',
-    claimVerifyingDnsButton: 'Ověřování DNS...',
-    claimDnsVerifiedSuccess:
-      'DNS TXT záznam byl úspěšně ověřen! Nyní jste ověřeným majitelem tohoto místa.',
-    claimDnsNotVerified:
-      'Odpovídající DNS TXT záznam zatím nebyl nalezen. Zkontrolujte publikování v DNS a zkuste to znovu.',
-  },
 };
 
 function resolveCopy(locale: string): GalleryCopy {
   if (locale === 'en') return COPY_BY_LOCALE.en;
-  if (locale === 'cs') return COPY_BY_LOCALE.cs;
   return COPY_BY_LOCALE.vi;
 }
 

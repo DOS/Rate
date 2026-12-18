@@ -90,15 +90,12 @@ export function stripVietnameseDiacritics(input: string): string {
     .replace(/Đ/g, 'D');
 }
 
-export function resolvePlaceAdminLocale(
-  locale?: string | null
-): 'vi' | 'en' | 'cs' {
+export function resolvePlaceAdminLocale(locale?: string | null): 'vi' | 'en' {
   const cleaned =
     typeof locale === 'string'
       ? locale.replace(CONTROL_CHARS_RE, '').trim().toLowerCase()
       : '';
   if (cleaned.startsWith('en')) return 'en';
-  if (cleaned.startsWith('cs')) return 'cs';
   return 'vi';
 }
 
@@ -190,18 +187,6 @@ export const VIETNAM_PROVINCE_EN_OVERRIDES: Readonly<Record<string, string>> =
     'can-tho': 'Can Tho',
     'hai-phong': 'Hai Phong',
     hue: 'Hue',
-  });
-
-/** Czech exonyms. Any other province falls back to the English name. */
-export const VIETNAM_PROVINCE_CS_OVERRIDES: Readonly<Record<string, string>> =
-  Object.freeze({
-    'ho-chi-minh': 'Ho Či Minovo Město',
-    'tp-ho-chi-minh': 'Ho Či Minovo Město',
-    'tp-hcm': 'Ho Či Minovo Město',
-    tphcm: 'Ho Či Minovo Město',
-    hcm: 'Ho Či Minovo Město',
-    'ha-noi': 'Hanoj',
-    hn: 'Hanoj',
   });
 
 export const VIETNAM_DISTRICT_LABELS: Readonly<Record<string, string>> =
@@ -349,7 +334,6 @@ const STANDALONE_PLACE_BRAND = 'Independent';
 const STANDALONE_PLACE_BRAND_LABELS = {
   vi: 'Độc lập',
   en: 'Independent',
-  cs: 'Nezávislé',
 } as const;
 
 const NUMBERED_VIETNAM_DISTRICT_RE = /^(?:quan[-_]*|q[-_]*)(\d+)$/;
@@ -400,8 +384,8 @@ export function sanitizePlacePriceUnit(value: unknown): PlacePriceUnit | null {
 }
 
 /**
- * Localize the stored brand of a place. `Independent` becomes `Độc lập` (vi) or
- * `Nezávislé` (cs); every other brand is returned unchanged.
+ * Localize the stored brand of a place. `Independent` becomes `Độc lập` (vi);
+ * every other brand is returned unchanged.
  */
 export function formatPlaceBrandLabel(
   brand: string | null | undefined,
@@ -424,9 +408,6 @@ export function formatVietnamProvinceLabel(
     ? VIETNAM_PROVINCE_LABELS[clean]!
     : humanizeAdminCode(clean);
   if (lang === 'vi') return viLabel;
-  if (lang === 'cs' && Object.hasOwn(VIETNAM_PROVINCE_CS_OVERRIDES, clean)) {
-    return VIETNAM_PROVINCE_CS_OVERRIDES[clean]!;
-  }
   if (Object.hasOwn(VIETNAM_PROVINCE_EN_OVERRIDES, clean)) {
     return VIETNAM_PROVINCE_EN_OVERRIDES[clean]!;
   }
@@ -446,9 +427,7 @@ export function formatVietnamDistrictLabel(
     if (numberedDistrict === null) return null;
     return lang === 'vi'
       ? `Quận ${numberedDistrict}`
-      : lang === 'cs'
-        ? `Obvod ${numberedDistrict}`
-        : `District ${numberedDistrict}`;
+      : `District ${numberedDistrict}`;
   }
   const phuongMatch = /^phuong-(\d{1,3})$/.exec(clean);
   if (phuongMatch) {
@@ -464,12 +443,11 @@ export function formatVietnamDistrictLabel(
   // The Vietnamese `TP.` prefix marks a city under a province (TP. Thủ Đức).
   const cityMatch = /^TP\.\s*(.+)$/.exec(plain);
   if (cityMatch) {
-    return lang === 'cs' ? `Město ${cityMatch[1]}` : `${cityMatch[1]} City`;
+    return `${cityMatch[1]} City`;
   }
-  // One rule per locale: cs names the unit for every district (`Obvod 1`,
-  // `Obvod Ba Dinh`); en shows a bare name for a named district and
-  // `District n` for a numbered one, where a bare number says nothing.
-  return lang === 'cs' ? `Obvod ${plain}` : plain;
+  // en shows a bare name for a named district and `District n` for a numbered
+  // one, where a bare number says nothing.
+  return plain;
 }
 
 export function formatPlaceLocationDisplay(

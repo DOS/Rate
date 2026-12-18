@@ -46,7 +46,7 @@ process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY = 'anon-test-key';
 
 const testDir = dirname(fileURLToPath(import.meta.url));
 
-function readLocaleMessages(locale: 'vi' | 'en' | 'cs') {
+function readLocaleMessages(locale: 'vi' | 'en') {
   return JSON.parse(
     readFileSync(join(testDir, `../../../locales/${locale}.json`), 'utf8')
   ) as Record<string, unknown>;
@@ -754,7 +754,7 @@ async function main() {
     priceSpreadLeaders: [iphoneSpread!, airpodsSpread!],
   };
 
-  for (const locale of ['vi', 'en', 'cs'] as const) {
+  for (const locale of ['vi', 'en'] as const) {
     const allMessages = readLocaleMessages(locale);
     function HomeRadarHarness() {
       const tHome = useTranslations('homePage');

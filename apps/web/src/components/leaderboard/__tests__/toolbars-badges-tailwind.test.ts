@@ -8,7 +8,6 @@ import zlib from 'node:zlib';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { createTranslator, NextIntlClientProvider } from 'next-intl';
-import csMessages from '../../../../locales/cs.json';
 import enMessages from '../../../../locales/en.json';
 import viMessages from '../../../../locales/vi.json';
 import { pickClientMessages } from '../../../lib/client-messages';
@@ -21,7 +20,7 @@ import MerchantShareAuditButton from '../../merchants/MerchantShareAuditButton';
 const testDir = dirname(fileURLToPath(import.meta.url));
 const webSrcDir = join(testDir, '..', '..', '..');
 
-const LOCALES = ['vi', 'en', 'cs'] as const;
+const LOCALES = ['vi', 'en'] as const;
 type Locale = (typeof LOCALES)[number];
 
 const IntlProvider = NextIntlClientProvider as React.ComponentType<{
@@ -72,11 +71,7 @@ const LEGACY_BOOTSTRAP_PATTERNS: ReadonlyArray<readonly [string, RegExp]> = [
 ];
 
 function messagesForLocale(locale: Locale) {
-  return locale === 'en'
-    ? enMessages
-    : locale === 'cs'
-      ? csMessages
-      : viMessages;
+  return locale === 'en' ? enMessages : viMessages;
 }
 
 function extractHtmlClasses(html: string): string[] {

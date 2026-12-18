@@ -46,7 +46,7 @@ const IntlProvider = NextIntlClientProvider as React.ComponentType<{
   children?: React.ReactNode;
 }>;
 
-function readLocaleMessages(locale: 'vi' | 'en' | 'cs') {
+function readLocaleMessages(locale: 'vi' | 'en') {
   const raw = JSON.parse(
     readFileSync(join(localesDir, `${locale}.json`), 'utf8')
   ) as Record<string, unknown>;
@@ -97,7 +97,7 @@ function makeMerchant(
 function renderDirectory(
   items: MerchantDirectoryExplorerItem[],
   options: {
-    locale?: 'vi' | 'en' | 'cs';
+    locale?: 'vi' | 'en';
     initialBrowseAll?: boolean;
     matched?: number;
   } = {}
@@ -291,7 +291,7 @@ describe('/merchants MerchantDirectoryExplorer CWV LCP priority and screen conta
   it('wires loading="eager" for first 2 cards, single fetchPriority="high" for card 0, and lazy for the rest', () => {
     const items = Array.from({ length: 12 }, (_, idx) => makeMerchant(idx));
 
-    for (const locale of ['vi', 'en', 'cs'] as const) {
+    for (const locale of ['vi', 'en'] as const) {
       for (const initialBrowseAll of [false, true] as const) {
         const html = renderDirectory(items, { locale, initialBrowseAll });
         const cards = extractMerchantCards(html);
@@ -478,7 +478,7 @@ describe('/merchants MerchantDirectoryExplorer CWV LCP priority and screen conta
   it('preserves 5-star ratings only, buyer-before-expert ordering, and SSR ItemList JSON-LD', () => {
     const items = Array.from({ length: 8 }, (_, idx) => makeMerchant(idx));
 
-    for (const locale of ['vi', 'en', 'cs'] as const) {
+    for (const locale of ['vi', 'en'] as const) {
       const html = renderDirectory(items, { locale });
 
       // Strictly 5-star ratings only: never display 10-point scores.

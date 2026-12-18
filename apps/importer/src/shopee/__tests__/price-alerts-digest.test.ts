@@ -322,7 +322,7 @@ test('unsubscribe token signer and verifier fail closed on padded/NUL inputs, ma
   assert.equal(normalizeAlertSubscriberEmail('bad..dots@example.com'), null);
 });
 
-test('localized email renderer covers vi/en/cs + fallback, escapes HTML, strips CRLF, sanitizes surrogates, and enforces https URLs', () => {
+test('localized email renderer covers vi/en + fallback, escapes HTML, strips CRLF, sanitizes surrogates, and enforces https URLs', () => {
   const maliciousName = 'iPhone 17 <script>alert("xss")</script>\r\nBcc: leak@evil.example';
   const maliciousMerchant = 'Shop "Mall" & \'Friends\' <img src=x onerror=alert(1)>';
 
@@ -376,8 +376,8 @@ test('localized email renderer covers vi/en/cs + fallback, escapes HTML, strips 
       )
   );
 
-  const csMail = renderPriceAlertEmail({
-    locale: 'cs',
+  const legacyCsMail = renderPriceAlertEmail({
+    locale: 'cs' as 'vi',
     productName: 'MacBook Air M4',
     targetPrice: 29_000_000,
     bestPrice: 27_500_000,
@@ -386,9 +386,8 @@ test('localized email renderer covers vi/en/cs + fallback, escapes HTML, strips 
     unsubscribeToken: EXPECTED_SHARED_WIRE_VALUE,
     isAllTimeLow90d: true,
   });
-  assert.equal(csMail.locale, 'cs');
-  assert.ok(csMail.html.includes('27 500 000 VND'));
-  assert.ok(csMail.html.includes('Ověřené 90denní cenové minimum (ATL)'));
+  assert.equal(legacyCsMail.locale, 'vi');
+  assert.ok(legacyCsMail.html.includes('27.500.000 ₫'));
 
   // UTF-16 surrogate pair boundary + lone surrogate sanitization (#1853)
   const cutAstral = sanitizeUtf16WellFormed('abcd😀', 5);
@@ -1041,7 +1040,7 @@ test('digest filters out bait listings, out-of-stock offers, non-crawl rows, sub
         master_product_id: masterEligibleAtl,
         subscriber_email: 'winner@example.com',
         target_price: 18_500_000,
-        locale: 'cs',
+        locale: 'en',
         is_active: true,
         last_triggered_at: sevenDaysAgoExact,
         created_at: '2026-11-01T10:00:00Z',
@@ -1134,7 +1133,7 @@ test('--apply skips Resend Audience unsubscribed contacts, fails closed on suppr
         master_product_id: masterId,
         subscriber_email: 'delivered@example.com',
         target_price: 26_000_000,
-        locale: 'cs',
+        locale: 'en',
         is_active: true,
         last_triggered_at: null,
         created_at: '2026-11-03T00:00:00.000Z',

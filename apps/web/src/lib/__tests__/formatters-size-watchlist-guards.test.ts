@@ -138,8 +138,8 @@ describe('formatters, item-size, and watchlist guards (DOS/Rate#3177)', () => {
         'Vietnam Hosting & VPS'
       );
       assert.equal(
-        formatHostingProviderTypeLabel('global_cloud', 'cs'),
-        'Globální cloud (Hyperscaler)'
+        formatHostingProviderTypeLabel('global_cloud', 'en'),
+        'Global Cloud (Hyperscaler)'
       );
       assert.equal(formatHostingProviderTypeLabel('__proto__', 'en'), null);
 
@@ -162,7 +162,10 @@ describe('formatters, item-size, and watchlist guards (DOS/Rate#3177)', () => {
       assert.equal(sanitizeBankType('constructor'), null);
       assert.equal(sanitizeBankType('prototype'), null);
       assert.equal(formatBankTypeLabel('digital_bank', 'en'), 'Digital bank');
-      assert.equal(formatBankTypeLabel('foreign', 'cs'), 'Zahraniční banka');
+      assert.equal(
+        formatBankTypeLabel('foreign', 'en'),
+        'Wholly foreign-owned bank'
+      );
       assert.equal(formatBankTypeLabel('constructor', 'en'), null);
 
       // compare-cell
@@ -608,10 +611,10 @@ describe('formatters, item-size, and watchlist guards (DOS/Rate#3177)', () => {
       'Vietnam Hosting & VPS'
     );
     assert.equal(sanitizeTelecomProviderType('\uD800fixed_isp\uDC00'), null);
-    assert.equal(formatTelecomProviderTypeLabel('fixed_isp\uD800', 'cs'), null);
+    assert.equal(formatTelecomProviderTypeLabel('fixed_isp\uD800', 'en'), null);
     assert.equal(
-      formatTelecomProviderTypeLabel('fixed_isp', 'cs\uDC00'),
-      'Poskytovatel pevného internetu'
+      formatTelecomProviderTypeLabel('fixed_isp', 'en\uDC00'),
+      'Fixed Internet ISP'
     );
     assert.equal(sanitizeBankType('\uD800digital_bank\uDC00'), null);
     assert.equal(formatBankTypeLabel('digital_bank\uD800', 'en'), null);
@@ -634,9 +637,9 @@ describe('formatters, item-size, and watchlist guards (DOS/Rate#3177)', () => {
     ]);
 
     // item-size-panel: encodeURIComponent must not throw URIError on lone surrogates
-    const panelUrl = itemSizePanelPath('iphone-\uD80016-\uDC00pro', 'cs\uD800');
+    const panelUrl = itemSizePanelPath('iphone-\uD80016-\uDC00pro', 'en\uD800');
     assert.equal(LONE_SURROGATE_RE.test(panelUrl), false);
-    assert.equal(panelUrl, '/api/v1/rate/item-size/iphone-16-pro?locale=cs');
+    assert.equal(panelUrl, '/api/v1/rate/item-size/iphone-16-pro?locale=en');
 
     // watchlist-sizes: name, variant_key, and formatStorage output
     const choices = watchlistSizeChoices(

@@ -44,23 +44,6 @@ const CATEGORY_LABELS: Readonly<
     supplements: 'Supplements',
     'mother-baby': 'Mother & baby',
   },
-  cs: {
-    smartphones: 'Smartphony',
-    laptops: 'Notebooky',
-    tablets: 'Tablety',
-    earbuds: 'Sluchátka',
-    smartwatches: 'Chytré hodinky',
-    tvs: 'Chytré televize',
-    monitors: 'Monitory',
-    cameras: 'Fotoaparáty',
-    'air-purifiers': 'Čističky vzduchu',
-    'air-conditioners': 'Klimatizace',
-    refrigerators: 'Ledničky',
-    'washing-machines': 'Pračky',
-    cosmetics: 'Kosmetika',
-    supplements: 'Doplňky stravy',
-    'mother-baby': 'Matka a dítě',
-  },
 };
 
 export function formatStorageChipValue(gb: number): string {
@@ -89,11 +72,7 @@ export function buildShoppingIntentSummary(
         ? (localeLabels[criteria.categorySlug] ?? criteria.categorySlug)
         : criteria.categorySlug;
     const label =
-      locale === 'en'
-        ? `Category: ${catName}`
-        : locale === 'cs'
-          ? `Kategorie: ${catName}`
-          : `Danh mục: ${catName}`;
+      locale === 'en' ? `Category: ${catName}` : `Danh mục: ${catName}`;
     chips.push({
       key: `category:${criteria.categorySlug}`,
       kind: 'category',
@@ -108,15 +87,14 @@ export function buildShoppingIntentSummary(
       label: `${formatPriceVnd(criteria.minPriceVnd, locale)} - ${formatPriceVnd(criteria.maxPriceVnd, locale)}`,
     });
   } else if (criteria.maxPriceVnd !== null) {
-    const prefix =
-      locale === 'en' ? 'Max' : locale === 'cs' ? 'Max.' : 'Tối đa';
+    const prefix = locale === 'en' ? 'Max' : 'Tối đa';
     chips.push({
       key: `budget:max-${criteria.maxPriceVnd}`,
       kind: 'budget',
       label: `${prefix} ${formatPriceVnd(criteria.maxPriceVnd, locale)}`,
     });
   } else if (criteria.minPriceVnd !== null) {
-    const prefix = locale === 'en' ? 'Min' : locale === 'cs' ? 'Min.' : 'Từ';
+    const prefix = locale === 'en' ? 'Min' : 'Từ';
     chips.push({
       key: `budget:min-${criteria.minPriceVnd}`,
       kind: 'budget',
@@ -134,8 +112,7 @@ export function buildShoppingIntentSummary(
 
   if (criteria.minStorageGb !== null) {
     const storageVal = formatStorageChipValue(criteria.minStorageGb);
-    const prefix =
-      locale === 'en' ? 'Storage' : locale === 'cs' ? 'Úložiště' : 'Bộ nhớ';
+    const prefix = locale === 'en' ? 'Storage' : 'Bộ nhớ';
     chips.push({
       key: `storage:${criteria.minStorageGb}`,
       kind: 'storage',
@@ -153,12 +130,7 @@ export function buildShoppingIntentSummary(
   }
 
   if (criteria.trustedMerchantsOnly) {
-    const label =
-      locale === 'en'
-        ? 'Trusted merchants'
-        : locale === 'cs'
-          ? 'Ověření prodejci'
-          : 'Gian hàng uy tín';
+    const label = locale === 'en' ? 'Trusted merchants' : 'Gian hàng uy tín';
     chips.push({
       key: 'trusted:true',
       kind: 'trusted',
@@ -167,12 +139,7 @@ export function buildShoppingIntentSummary(
   }
 
   if (criteria.genuineDealsOnly) {
-    const label =
-      locale === 'en'
-        ? 'Genuine deals only'
-        : locale === 'cs'
-          ? 'Pouze skutečné slevy'
-          : 'Giá giảm thật';
+    const label = locale === 'en' ? 'Genuine deals only' : 'Giá giảm thật';
     chips.push({
       key: 'deal:true',
       kind: 'deal',

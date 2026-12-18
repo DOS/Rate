@@ -296,7 +296,7 @@ const BUSINESS_CTA_CASES: readonly {
   readonly cardSelector: string;
   readonly headingSelector: string;
   readonly expectedName: string;
-  readonly visibleByLocale: Record<'vi' | 'en' | 'cs', string>;
+  readonly visibleByLocale: Record<'vi' | 'en', string>;
 }[] = [
   {
     path: '/businesses',
@@ -306,7 +306,6 @@ const BUSINESS_CTA_CASES: readonly {
     visibleByLocale: {
       vi: 'Xem hồ sơ & mục liên kết',
       en: 'View profile & related items',
-      cs: 'Zobrazit profil a položky',
     },
   },
   {
@@ -317,12 +316,11 @@ const BUSINESS_CTA_CASES: readonly {
     visibleByLocale: {
       vi: 'Xem trang đánh giá trên Rate.vn',
       en: 'View on Rate.vn',
-      cs: 'Zobrazit na Rate.vn',
     },
   },
 ];
 
-for (const lang of ['vi', 'en', 'cs'] as const) {
+for (const lang of ['vi', 'en'] as const) {
   for (const {
     path,
     cardSelector,

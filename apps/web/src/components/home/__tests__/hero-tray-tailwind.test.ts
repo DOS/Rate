@@ -10,7 +10,6 @@ import {
   AppRouterContext,
   type AppRouterInstance,
 } from 'next/dist/shared/lib/app-router-context.shared-runtime';
-import csMessages from '../../../../locales/cs.json';
 import enMessages from '../../../../locales/en.json';
 import viMessages from '../../../../locales/vi.json';
 import { pickClientMessages } from '../../../lib/client-messages';
@@ -23,7 +22,7 @@ import {
 } from '../../../lib/rate-domain';
 import type { CompareTrayItem } from '../../compare/compare-tray';
 
-const LOCALES = ['vi', 'en', 'cs'] as const;
+const LOCALES = ['vi', 'en'] as const;
 
 const mockRouter: AppRouterInstance = {
   back: () => {},
@@ -43,11 +42,7 @@ const IntlProvider = NextIntlClientProvider as React.ComponentType<{
 }>;
 
 function messagesForLocale(locale: (typeof LOCALES)[number]) {
-  return locale === 'vi'
-    ? viMessages
-    : locale === 'en'
-      ? enMessages
-      : csMessages;
+  return locale === 'vi' ? viMessages : enMessages;
 }
 
 const LEGACY_BOOTSTRAP_PATTERNS: readonly [string, RegExp][] = [

@@ -16,7 +16,6 @@ import {
   fitDescription,
   fitTitle,
 } from '@/lib/seo';
-import csMessages from '../../../../locales/cs.json';
 import enMessages from '../../../../locales/en.json';
 import viMessages from '../../../../locales/vi.json';
 
@@ -29,19 +28,17 @@ const rewardsCssPath = join(
   'components/rewards/RewardsHub.module.css'
 );
 
-const LOCALES = ['vi', 'en', 'cs'] as const;
+const LOCALES = ['vi', 'en'] as const;
 type Locale = (typeof LOCALES)[number];
 
 const OG_LOCALE_BY_LANG: Readonly<Record<Locale, string>> = {
   vi: 'vi_VN',
   en: 'en_US',
-  cs: 'cs_CZ',
 };
 
 const MESSAGES_BY_LOCALE: Record<Locale, Record<string, unknown>> = {
   vi: viMessages as unknown as Record<string, unknown>,
   en: enMessages as unknown as Record<string, unknown>,
-  cs: csMessages as unknown as Record<string, unknown>,
 };
 
 function extractJsonLdScripts(html: string): Record<string, unknown>[] {
@@ -197,8 +194,7 @@ describe('/rewards SEO parity and @media screen containment (DOS/Rate#3968)', ()
             if (failTranslations) {
               throw new Error('simulated translation outage');
             }
-            const safeLocale: Locale =
-              locale === 'en' || locale === 'cs' ? locale : 'vi';
+            const safeLocale: Locale = locale === 'en' ? 'en' : 'vi';
             return createTranslator({
               locale: safeLocale,
               messages: MESSAGES_BY_LOCALE[safeLocale],

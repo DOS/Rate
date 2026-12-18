@@ -63,10 +63,6 @@ const RAW_MESSAGES = {
     string,
     unknown
   >,
-  cs: JSON.parse(readFileSync(join(localesDir, 'cs.json'), 'utf8')) as Record<
-    string,
-    unknown
-  >,
 } as const;
 
 function makeMerchantSummary(
@@ -169,7 +165,7 @@ let activeMockMerchants: readonly MerchantSummary[] = [];
 
 async function renderMerchantsPageFacade(
   merchants: readonly MerchantSummary[],
-  locale: 'vi' | 'en' | 'cs'
+  locale: 'vi' | 'en'
 ): Promise<string> {
   activeMockMerchants = [...merchants];
   const moduleInternals = Module as unknown as {
@@ -211,8 +207,7 @@ async function renderMerchantsPageFacade(
           locale: string;
           namespace: string;
         }) => {
-          const safeLocale: 'vi' | 'en' | 'cs' =
-            reqLocale === 'en' || reqLocale === 'cs' ? reqLocale : 'vi';
+          const safeLocale: 'vi' | 'en' = reqLocale === 'en' ? reqLocale : 'vi';
           return createTranslator({
             locale: safeLocale,
             messages: RAW_MESSAGES[safeLocale],
@@ -476,7 +471,7 @@ describe('LazyMerchantDirectoryExplorer code-splitting and SSR facade (DOS/Rate#
       }),
     ];
 
-    for (const locale of ['vi', 'en', 'cs'] as const) {
+    for (const locale of ['vi', 'en'] as const) {
       const html = await renderMerchantsPageFacade(merchants, locale);
 
       // Wrapper & curated highlights limit (<= 8 cards).

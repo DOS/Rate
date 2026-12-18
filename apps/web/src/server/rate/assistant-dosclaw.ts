@@ -561,7 +561,7 @@ const ALLOWLISTED_PAGE_TYPES = [
   'other',
 ] as const;
 
-const ALLOWLISTED_LOCALES = ['vi', 'en', 'cs'] as const;
+const ALLOWLISTED_LOCALES = ['vi', 'en'] as const;
 
 const PageContextFilterValueSchema = z.union([
   z.string().max(120),
@@ -1474,7 +1474,6 @@ const LOCALE_LANGUAGE_NAMES: Readonly<
 > = {
   vi: 'Vietnamese',
   en: 'English',
-  cs: 'Czech',
 };
 
 const ASSISTANT_RATING_SCALE_NOTE =

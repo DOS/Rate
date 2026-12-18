@@ -4,7 +4,6 @@ import { readFileSync } from 'node:fs';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { NextIntlClientProvider } from 'next-intl';
-import csMessages from '../../../locales/cs.json';
 import enMessages from '../../../locales/en.json';
 import viMessages from '../../../locales/vi.json';
 import ProductValueCalculator from '../../components/leaderboard/ProductValueCalculator';
@@ -326,7 +325,7 @@ function testLocaleParityAndZeroDashes(): void {
     'effNote',
   ] as const;
 
-  const readLocale = (loc: 'vi' | 'en' | 'cs') =>
+  const readLocale = (loc: 'vi' | 'en') =>
     JSON.parse(
       readFileSync(
         new URL(`../../../locales/${loc}.json`, import.meta.url),
@@ -337,7 +336,6 @@ function testLocaleParityAndZeroDashes(): void {
   const catalogs = {
     vi: readLocale('vi').productDetail,
     en: readLocale('en').productDetail,
-    cs: readLocale('cs').productDetail,
   };
 
   const placeholders = (s: string) =>
@@ -346,7 +344,7 @@ function testLocaleParityAndZeroDashes(): void {
   for (const key of newKeys) {
     const viVal = catalogs.vi[key];
     assert.ok(viVal && viVal.trim().length > 0, `vi.productDetail.${key}`);
-    for (const loc of ['vi', 'en', 'cs'] as const) {
+    for (const loc of ['vi', 'en'] as const) {
       const val = catalogs[loc][key];
       assert.ok(
         val && val.trim().length > 0,
@@ -552,29 +550,6 @@ async function testUiSsrIntegration(): Promise<void> {
   );
   assert.ok(calcViHtml.includes(viMessages.productDetail.effNote));
   assert.ok(calcViHtml.includes('26.500.000'));
-
-  const calcCsHtml = renderToStaticMarkup(
-    React.createElement(
-      IntlProvider,
-      { locale: 'cs', messages: csMessages, timeZone: 'Asia/Ho_Chi_Minh' },
-      React.createElement(ProductValueCalculator, {
-        productName: 'iPhone 16 Pro Max 256GB',
-        brand: 'Apple',
-        categorySlug: 'smartphones',
-        minPriceVnd: 26_500_000,
-        maxPriceVnd: 29_990_000,
-        userScore5: 4.8,
-        expertScore10: 9.2,
-        valueCriterionScore5: 4.5,
-        offers: sampleOffers,
-        initialEffectivePanelOpen: true,
-        initialTradeInEnabled: true,
-      })
-    )
-  );
-  assert.ok(calcCsHtml.includes(csMessages.productDetail.effNote));
-  assert.ok(calcCsHtml.includes('26\u00a0500\u00a0000'));
-  assert.ok(calcCsHtml.includes('70\u00a0%'));
 
   // Verify Vietnamese merchant name receives lang="vi" inside boundOfferSourceMeta on en locale,
   // and offers === undefined fallback renders cleanly without crashing.

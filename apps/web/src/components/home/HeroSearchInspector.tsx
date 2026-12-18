@@ -606,8 +606,6 @@ function formatHeroTvFallbackTitle(
   const parts: string[] = [];
   if (fmtLocale === 'vi') {
     parts.push('Tivi');
-  } else if (fmtLocale === 'cs') {
-    parts.push('Televize');
   }
   if (brand) parts.push(brand);
   if (panelTech && !hasInModel(panelTech)) parts.push(panelTech);

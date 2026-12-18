@@ -8,7 +8,7 @@ const COMMENT = 'Máy dùng rất mượt, pin trâu suốt cả ngày';
 const VI_TITLE = 'iPhone 16 Pro Max 256GB chính hãng';
 const PLAIN_TITLE = 'iPhone 16 Pro Max 256GB VN/A';
 
-for (const locale of ['en', 'cs', 'vi']) {
+for (const locale of ['en', 'vi']) {
   test(`marketplace text language is marked in ${locale}`, async ({
     page,
     baseURL,

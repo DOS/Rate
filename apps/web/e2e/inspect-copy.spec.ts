@@ -23,7 +23,6 @@ const inspectLabels = (lang: string) =>
 for (const [prefix, lang] of [
   ['', 'vi'],
   ['/en', 'en'],
-  ['/cs', 'cs'],
 ] as const) {
   test(`link checker and nav are plain on ${lang}`, async ({ page }) => {
     await page.goto(`${prefix}/inspect`);

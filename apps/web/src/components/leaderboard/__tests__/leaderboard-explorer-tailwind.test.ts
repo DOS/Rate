@@ -10,7 +10,6 @@ import {
   type AppRouterInstance,
 } from 'next/dist/shared/lib/app-router-context.shared-runtime';
 import { PathnameContext } from 'next/dist/shared/lib/hooks-client-context.shared-runtime';
-import csMessages from '../../../../locales/cs.json';
 import enMessages from '../../../../locales/en.json';
 import viMessages from '../../../../locales/vi.json';
 import { pickClientMessages } from '../../../lib/client-messages';
@@ -29,7 +28,7 @@ import { buildLeaderboardHubPreviews } from '../../../server/rate/leaderboard-ro
 const testDir = dirname(fileURLToPath(import.meta.url));
 const webSrcDir = join(testDir, '..', '..', '..');
 
-const LOCALES = ['vi', 'en', 'cs'] as const;
+const LOCALES = ['vi', 'en'] as const;
 type Locale = (typeof LOCALES)[number];
 
 const IntlProvider = NextIntlClientProvider as React.ComponentType<{
@@ -101,11 +100,7 @@ const SOURCE_AMBIGUOUS_BOOTSTRAP_PATTERNS: ReadonlyArray<
 ];
 
 function fullMessages(locale: Locale) {
-  return locale === 'en'
-    ? enMessages
-    : locale === 'cs'
-      ? csMessages
-      : viMessages;
+  return locale === 'en' ? enMessages : viMessages;
 }
 
 function extractHtmlClasses(html: string): string[] {
@@ -1240,11 +1235,10 @@ async function main() {
     'samsung-galaxy-s25-ultra',
   ]);
 
-  // WCAG 2.5.3 Label-in-Name check on rendered Compare Top CTAs across vi / en / cs
+  // WCAG 2.5.3 Label-in-Name check on rendered Compare Top CTAs across vi / en
   for (const [loc, expectedHubPrefix, expectedDetailPrefix] of [
     ['vi', 'So sánh top 2', 'So sánh top 3 ngành này'],
     ['en', 'Compare top 2', 'Compare top 3 in category'],
-    ['cs', 'Porovnat top 2', 'Porovnat Top 3 v kategorii'],
   ] as const) {
     const locHubHtml = renderExplorer(loc, {
       products: retailProducts,
@@ -1299,7 +1293,6 @@ async function main() {
   for (const [loc, msgs] of [
     ['vi', viMessages],
     ['en', enMessages],
-    ['cs', csMessages],
   ] as const) {
     const lb = msgs.leaderboard as Record<string, string>;
     for (const key of [

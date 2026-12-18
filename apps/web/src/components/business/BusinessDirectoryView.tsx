@@ -215,47 +215,6 @@ const COPY_BY_LOCALE: Record<BusinessUiLocale, DirectoryCopy> = {
       developer_contractor: 'Developers & Contractors',
     },
   },
-  cs: {
-    eyebrow: 'Ověřený adresář firem',
-    title: 'Adresář firem na Rate.vn - Oficiální identita podle webové domény',
-    subtitle:
-      'Vyhledejte ověřené firmy podle jejich oficiální domény nebo názvu značky. Každý ověřený profil zobrazuje role firmy a schválené související produkty, služby a místa.',
-    searchLabel: 'Hledat podle domény webu nebo názvu firmy',
-    searchPlaceholder: 'Např. alza.cz, cellphones.com.vn, VinFast...',
-    searchSubmit: 'Hledat',
-    clearSearchAria: 'Vymazat vyhledávání',
-    ownerCtaTitle: 'Jste majitel firmy?',
-    ownerCtaDescription:
-      'Zaregistrujte firemní profil navázaný na vaši doménu, spravujte více produktů, služeb či provozoven a oficiálně odpovídejte na recenze.',
-    ownerCtaButton: 'Registrovat a spravovat nabídky',
-    verifiedBadge: 'Ověřeno',
-    domainVerifiedBadge: 'Ověřená doména',
-    relatedListingsCount: (n) =>
-      n === 1 ? '1 propojená položka' : `${n} propojených položek`,
-    viewProfileCta: 'Zobrazit profil a položky',
-    viewProfileCtaAria: (name) => {
-      const trimmed = name.trim();
-      return trimmed
-        ? `Zobrazit profil a položky: ${trimmed}`
-        : 'Zobrazit profil a položky';
-    },
-    resultsSummary: (shown, total) =>
-      `Zobrazeno ${shown} z ${total} ověřených firem`,
-    loadingLabel: 'Načítání ověřených firem...',
-    errorLabel: 'Adresář firem se nepodařilo načíst. Zkuste to prosím znovu.',
-    emptyTitle: 'Zatím nebyly nalezeny žádné odpovídající ověřené firmy',
-    emptyDescription:
-      'Zkuste jinou webovou doménu, zrušte filtr rolí nebo zaregistrujte svou firmu do oficiálního adresáře.',
-    emptyCta: 'Registrovat firemní profil',
-    filterLabels: {
-      all: 'Vše',
-      manufacturer_brand: 'Výrobci a značky',
-      seller_distributor: 'Prodejci a distributoři',
-      service_provider: 'Poskytovatelé služeb',
-      place_operator: 'Místa a řetězce',
-      developer_contractor: 'Developeři a dodavatelé',
-    },
-  },
 };
 
 export default function BusinessDirectoryView({

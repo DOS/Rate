@@ -282,8 +282,8 @@ function main(): void {
     assert.ok(viMd.includes('- District: Quận 7'));
     assert.ok(viMd.includes('- City / Province: TP. Hồ Chí Minh'));
 
-    const csMd = renderProductMarkdown({
-      locale: 'cs',
+    const enMd = renderProductMarkdown({
+      locale: 'en',
       observedAt: '2026-12-13T00:00:00Z',
       product: makePlaceProduct({ brand: 'Independent' }),
       categorySlug: 'cafes',
@@ -293,9 +293,9 @@ function main(): void {
         province_code: 'hcm',
       }),
     });
-    assertCleanTruthCard(csMd, 'cs place localization');
-    assert.ok(csMd.includes('- Brand: Nezávislé'));
-    assert.ok(csMd.includes('- District: Obvod 12'));
+    assertCleanTruthCard(enMd, 'en place localization');
+    assert.ok(enMd.includes('- Brand: Independent'));
+    assert.ok(enMd.includes('- District: District 12'));
   }
 
   // 3. Chain & Real Estate relations (deduplicated, self-reference filtered, no duplicate Brand)

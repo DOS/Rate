@@ -5,7 +5,6 @@ import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import React from 'react';
 import { renderToStaticMarkup, renderToString } from 'react-dom/server';
-import csMessages from '../../../../../locales/cs.json';
 import enMessages from '../../../../../locales/en.json';
 import viMessages from '../../../../../locales/vi.json';
 import LazyListSidebarOne, {
@@ -293,7 +292,6 @@ describe('LazyListSidebarOne code-splitting & SSR facade (DOS/Rate#3974)', () =>
     const localeFixtures = [
       ['vi', viMessages],
       ['en', enMessages],
-      ['cs', csMessages],
     ] as const;
 
     for (const [locale, messages] of localeFixtures) {

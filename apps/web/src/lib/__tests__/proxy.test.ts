@@ -423,9 +423,9 @@ async function main() {
   for (const [p, cookieLocale, expectedLocale] of [
     ['/merchants/anker.vn', undefined, 'vi'],
     ['/merchants/anker.vn', 'en', 'en'],
-    ['/merchants/viettel.store', 'cs', 'cs'],
+    ['/merchants/viettel.store', 'cs', 'vi'],
     ['/smartphones/nokia-8.1', 'en', 'en'],
-    ['/compare/nokia-7.2-vs-nokia-8.1', 'cs', 'cs'],
+    ['/compare/nokia-7.2-vs-nokia-8.1', 'cs', 'vi'],
   ] as const) {
     const headers: Record<string, string> = {
       host: 'rate.vn',
@@ -470,11 +470,12 @@ async function main() {
     );
   }
 
-  // Runtime localeProxy behavior on locale-prefixed dotted dynamic routes.
+  // Runtime localeProxy behavior on locale-prefixed dotted dynamic routes
+  // (including legacy /cs/... prefixes, which redirect cleanly to default vi).
   for (const [prefixed, expectedPath, expectedCookie] of [
     ['/vi/merchants/anker.vn', '/merchants/anker.vn', 'vi'],
     ['/en/merchants/anker.vn', '/merchants/anker.vn', 'en'],
-    ['/cs/merchants/anker.vn', '/merchants/anker.vn', 'cs'],
+    ['/cs/merchants/anker.vn', '/merchants/anker.vn', 'vi'],
     ['/EN/merchants/anker.vn', '/merchants/anker.vn', 'en'],
     [
       '/en/smartphones/nokia-8.1?tab=specs',
@@ -484,16 +485,16 @@ async function main() {
     [
       '/cs/compare/nokia-7.2-vs-nokia-8.1',
       '/compare/nokia-7.2-vs-nokia-8.1',
-      'cs',
+      'vi',
     ],
     ['/en/developers', '/developers', 'en'],
     ['/en/compare', '/compare', 'en'],
-    ['/cs/compare', '/compare', 'cs'],
+    ['/cs/compare', '/compare', 'vi'],
     ['/en/inspect', '/inspect', 'en'],
     ['/en/faq', '/faq', 'en'],
-    ['/cs/about-us', '/about-us', 'cs'],
+    ['/cs/about-us', '/about-us', 'vi'],
     ['/en/privacy-policy', '/privacy-policy', 'en'],
-    ['/cs/contact-us', '/contact-us', 'cs'],
+    ['/cs/contact-us', '/contact-us', 'vi'],
   ] as const) {
     const res = localeProxy(
       new NextRequest(`https://rate.vn${prefixed}`, {
@@ -647,22 +648,22 @@ async function main() {
     ['/deals', 'en', 'en'],
     ['/compare', undefined, 'vi'],
     ['/compare', 'en', 'en'],
-    ['/compare', 'cs', 'cs'],
+    ['/compare', 'vi', 'vi'],
     ['/inspect', undefined, 'vi'],
     ['/inspect', 'en', 'en'],
-    ['/inspect', 'cs', 'cs'],
-    ['/leaderboard', 'cs', 'cs'],
+    ['/inspect', 'vi', 'vi'],
+    ['/leaderboard', 'en', 'en'],
     ['/merchants', undefined, 'vi'],
     ['/developers', 'en', 'en'],
     ['/faq', undefined, 'vi'],
-    ['/about-us', 'cs', 'cs'],
+    ['/about-us', 'vi', 'vi'],
     ['/privacy-policy', undefined, 'vi'],
     ['/terms', undefined, 'vi'],
     ['/terms', 'en', 'en'],
-    ['/terms', 'cs', 'cs'],
+    ['/terms', 'vi', 'vi'],
     ['/contact-us', 'en', 'en'],
     ['/merchants/anker.vn', 'en', 'en'],
-    ['/compare/nokia-7.2-vs-nokia-8.1', 'cs', 'cs'],
+    ['/compare/nokia-7.2-vs-nokia-8.1', 'vi', 'vi'],
     ['/smartphones', undefined, 'vi'],
     ['/smartphones/nokia-8.1', 'en', 'en'],
   ] as const) {
@@ -1082,8 +1083,9 @@ async function main() {
   // Accept-Language applies ONLY to Accept: text/markdown when NEXT_LOCALE is absent.
   for (const [acceptLang, expectedLocale] of [
     ['en-US,en;q=0.9,vi;q=0.5', 'en'],
-    ['fr-FR,cs-CZ;q=0.8,en;q=0.6', 'cs'],
-    ['en;q=0.8,cs;q=0.9', 'cs'],
+    ['fr-FR,cs-CZ;q=0.8,en;q=0.6', 'en'],
+    ['en;q=0.8,cs;q=0.9', 'en'],
+    ['cs-CZ,cs;q=0.9', 'vi'],
     ['vi-VN,en;q=0.7', 'vi'],
     ['en;q=0,fr;q=0.9', 'vi'],
     ['de-DE,fr-FR;q=0.8', 'vi'],
@@ -1127,13 +1129,13 @@ async function main() {
         'x-forwarded-proto': 'https',
         accept: 'text/markdown',
         'accept-language': 'en-US,en;q=0.9',
-        cookie: 'NEXT_LOCALE=cs',
+        cookie: 'NEXT_LOCALE=vi',
       },
     })
   );
   assert.equal(
     cookieWinsRes.headers.get('x-middleware-rewrite'),
-    'https://rate.vn/api/v1/rate/markdown?path=%2Fcompare&locale=cs'
+    'https://rate.vn/api/v1/rate/markdown?path=%2Fcompare&locale=vi'
   );
   assert.equal(cookieWinsRes.headers.get('vary'), 'Accept');
   assert.equal(
@@ -1148,7 +1150,7 @@ async function main() {
         `x-middleware-request-${MARKDOWN_NEGOTIATED_HEADER}`
       ),
       '/compare',
-      'cs',
+      'vi',
       true
     ),
     true
@@ -1159,10 +1161,30 @@ async function main() {
         `x-middleware-request-${MARKDOWN_NEGOTIATED_HEADER}`
       ),
       '/compare',
-      'cs',
+      'vi',
       false
     ),
     false
+  );
+
+  // Legacy NEXT_LOCALE=cs cookie is treated as unsupported and falls back cleanly.
+  const legacyCsCookieRes = localeProxy(
+    new NextRequest('https://rate.vn/compare', {
+      headers: {
+        host: 'rate.vn',
+        'x-forwarded-proto': 'https',
+        accept: 'text/markdown',
+        cookie: 'NEXT_LOCALE=cs',
+      },
+    })
+  );
+  assert.equal(
+    legacyCsCookieRes.headers.get('x-middleware-rewrite'),
+    'https://rate.vn/api/v1/rate/markdown?path=%2Fcompare&locale=vi'
+  );
+  assert.equal(
+    legacyCsCookieRes.headers.get('vary'),
+    'Accept, Accept-Language'
   );
 
   // HTML requests without NEXT_LOCALE keep strict 'vi' default even with Accept-Language: en-US.

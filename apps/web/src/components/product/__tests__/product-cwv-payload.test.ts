@@ -11,7 +11,6 @@ import {
   useTimeZone,
   useTranslations,
 } from 'next-intl';
-import csMessages from '../../../../locales/cs.json';
 import enMessages from '../../../../locales/en.json';
 import viMessages from '../../../../locales/vi.json';
 import { pickClientMessages } from '@/lib/client-messages';
@@ -74,7 +73,6 @@ const webSrcDir = join(testDir, '..', '..', '..');
 const LOCALE_MESSAGES = {
   vi: viMessages,
   en: enMessages,
-  cs: csMessages,
 } as const;
 
 const IntlProvider = NextIntlClientProvider as React.ComponentType<{
@@ -529,7 +527,7 @@ async function run() {
     radarExportFields(bloatedSignal)
   );
   assert.deepEqual(radarCsvCells(compact), radarCsvCells(bloatedSignal));
-  for (const loc of ['vi', 'en', 'cs'] as const) {
+  for (const loc of ['vi', 'en'] as const) {
     assert.equal(
       radarLabel(compact, 0, loc),
       radarLabel(bloatedSignal, 0, loc)

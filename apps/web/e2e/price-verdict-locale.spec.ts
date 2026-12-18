@@ -21,12 +21,6 @@ const LABELS = {
     'Real discount',
     'Stable price',
   ],
-  cs: [
-    'Varování: falešná sleva',
-    'Podezření na navýšenou původní cenu',
-    'Skutečná sleva',
-    'Stabilní cena',
-  ],
 };
 
 for (const [locale, labels] of Object.entries(LABELS)) {

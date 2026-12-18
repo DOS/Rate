@@ -10,7 +10,6 @@ import {
   AppRouterContext,
   type AppRouterInstance,
 } from 'next/dist/shared/lib/app-router-context.shared-runtime';
-import csMessages from '../../../../locales/cs.json';
 import enMessages from '../../../../locales/en.json';
 import viMessages from '../../../../locales/vi.json';
 import type { ItemSizePanelData } from '../../../lib/item-size-panel';
@@ -18,7 +17,7 @@ import type { ItemSizePanelData } from '../../../lib/item-size-panel';
 const testDir = dirname(fileURLToPath(import.meta.url));
 const webSrcDir = join(testDir, '..', '..', '..');
 
-const LOCALES = ['vi', 'en', 'cs'] as const;
+const LOCALES = ['vi', 'en'] as const;
 type Locale = (typeof LOCALES)[number];
 
 const TARGET_FILES = [
@@ -85,11 +84,7 @@ const LEGACY_BOOTSTRAP_PATTERNS: ReadonlyArray<readonly [string, RegExp]> = [
 ];
 
 function fullMessages(locale: Locale) {
-  return locale === 'en'
-    ? enMessages
-    : locale === 'cs'
-      ? csMessages
-      : viMessages;
+  return locale === 'en' ? enMessages : viMessages;
 }
 
 function clientMessages(locale: Locale) {
@@ -142,7 +137,6 @@ function makeSizePanelData(offerCount: number): ItemSizePanelData {
       display_names: {
         vi: 'iPhone 16 256GB',
         en: 'iPhone 16 256GB',
-        cs: 'iPhone 16 256GB',
       },
       brand: 'Apple',
       model_key: 'apple:iphone-16:256gb',

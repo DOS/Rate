@@ -1593,7 +1593,7 @@ async function main(): Promise<void> {
       }),
     ];
 
-    for (const locale of ['vi', 'en', 'cs'] as const) {
+    for (const locale of ['vi', 'en'] as const) {
       const enriched = buildBusinessDetailJsonLd({
         business,
         listings: mixedListings,

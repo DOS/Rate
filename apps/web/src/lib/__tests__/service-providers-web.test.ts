@@ -17,7 +17,6 @@ import {
   type ForwardItemRelation,
   type ReverseItemRelation,
 } from '@repo/shared-data/rules';
-import csMessages from '../../../locales/cs.json';
 import enMessages from '../../../locales/en.json';
 import viMessages from '../../../locales/vi.json';
 import { isCanonicalTrayCategorySlug } from '../../components/compare/compare-tray';
@@ -343,7 +342,7 @@ async function main() {
   );
   assert.equal(telecomRowsEn[5]?.value, 'AS7552');
 
-  for (const locale of ['vi', 'en', 'cs'] as const) {
+  for (const locale of ['vi', 'en'] as const) {
     assert.ok(customFieldsGroupHeading(locale, 'hosting-providers').length > 0);
     assert.ok(customFieldsGroupHeading(locale, 'telecom-providers').length > 0);
   }
@@ -469,8 +468,8 @@ async function main() {
     'Global Cloud (Hyperscaler)'
   );
   assert.equal(
-    formatTelecomProviderTypeLabel('mobile_mvno', 'cs'),
-    'Virtuální mobilní operátor (MVNO)'
+    formatTelecomProviderTypeLabel('mobile_mvno', 'en'),
+    'Mobile MVNO'
   );
 
   // Exact Phase 5A SQL signature (`DOS/DOS.Me#2157`): TABLE(provider_type text, item_count bigint)
@@ -1280,13 +1279,13 @@ async function main() {
     kind: 'monthly_price',
     formatted: '165,000 ₫ - 250,000 ₫/mo',
   });
-  const vpsCs = formatReverseItemPriceLabel(
+  const vpsVi = formatReverseItemPriceLabel(
     { category_slug: 'vps-hosting', min_price: 200_000, max_price: 200_000 },
-    'cs',
-    { freeAnnualFee: 'Zdarma' }
+    'vi',
+    { freeAnnualFee: 'Miễn phí' }
   );
-  assert.equal(vpsCs?.kind, 'monthly_price');
-  assert.ok(vpsCs?.formatted.endsWith('/měs.'));
+  assert.equal(vpsVi?.kind, 'monthly_price');
+  assert.ok(vpsVi?.formatted.endsWith('/tháng'));
 
   const reversePlans: ReverseItemRelation[] = [
     {
@@ -1323,7 +1322,6 @@ async function main() {
   for (const [loc, msg] of [
     ['vi', viMessages],
     ['en', enMessages],
-    ['cs', csMessages],
   ] as const) {
     const revHtml = renderToStaticMarkup(
       React.createElement(
@@ -1363,7 +1361,6 @@ async function main() {
     );
     if (loc === 'vi') assert.ok(revHtml.includes('/tháng'));
     if (loc === 'en') assert.ok(revHtml.includes('/mo'));
-    if (loc === 'cs') assert.ok(revHtml.includes('/měs.'));
   }
 
   // Defensive ReverseRelatedItemsSection sourceHref fallback when item.category_slug is absent

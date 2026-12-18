@@ -10,7 +10,6 @@ import {
   AppRouterContext,
   type AppRouterInstance,
 } from 'next/dist/shared/lib/app-router-context.shared-runtime';
-import csMessages from '../../../../../../locales/cs.json';
 import enMessages from '../../../../../../locales/en.json';
 import viMessages from '../../../../../../locales/vi.json';
 import StarRating from '../../../../../components/elementary/StarRating';
@@ -19,7 +18,7 @@ import { expertScore10ToStars5 } from '../../../../../lib/rating-display';
 const testDir = dirname(fileURLToPath(import.meta.url));
 const webSrcDir = join(testDir, '..', '..', '..', '..', '..');
 
-const LOCALES = ['vi', 'en', 'cs'] as const;
+const LOCALES = ['vi', 'en'] as const;
 type Locale = (typeof LOCALES)[number];
 
 const IntlProvider = NextIntlClientProvider as React.ComponentType<{
@@ -40,11 +39,7 @@ const mockRouter: AppRouterInstance = {
 };
 
 function messagesForLocale(locale: Locale) {
-  return locale === 'vi'
-    ? viMessages
-    : locale === 'en'
-      ? enMessages
-      : csMessages;
+  return locale === 'vi' ? viMessages : enMessages;
 }
 
 const LEGACY_BOOTSTRAP_PATTERNS: readonly [string, RegExp][] = [
@@ -378,7 +373,7 @@ async function main() {
     assert.ok(srEnd > srIdx);
     assert.ok(ratedHtml.slice(srIdx, srEnd).includes(tooltip));
     assert.ok(ratedHtml.includes('role="img"'));
-    const expectedRating = locale === 'cs' ? '4,7' : '4.7';
+    const expectedRating = '4.7';
     assert.ok(ratedHtml.includes(`data-rating="${expectedRating}"`));
 
     const emptyHtml = renderToStaticMarkup(

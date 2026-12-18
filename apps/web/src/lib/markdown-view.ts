@@ -232,16 +232,12 @@ export function prefersMarkdownAccept(acceptHeader: string | null): boolean {
   return true;
 }
 
-const SUPPORTED_MARKDOWN_LOCALES = new Set<SupportedRateLocale>([
-  'vi',
-  'en',
-  'cs',
-]);
+const SUPPORTED_MARKDOWN_LOCALES = new Set<SupportedRateLocale>(['vi', 'en']);
 
 /**
  * RFC 9110 `Accept-Language` q-weight parser used ONLY for `Accept: text/markdown`
  * negotiation when no `NEXT_LOCALE` cookie is set. Matches primary subtags
- * (e.g. `en-US` -> `'en'`, `cs-CZ` -> `'cs'`, `vi-VN` -> `'vi'`), ignores `q=0`
+ * (e.g. `en-US` -> `'en'`, `vi-VN` -> `'vi'`), ignores `q=0`
  * and invalid entries, and falls back to `defaultLocale` (`'vi'`).
  */
 export function resolvePreferredMarkdownLocale(
@@ -1215,13 +1211,11 @@ function formatAutomatedBenchmarkScoreLabel(
   locale: SupportedRateLocale
 ): string {
   if (locale === 'vi') return 'Điểm benchmark tự động';
-  if (locale === 'cs') return 'Automatické benchmarkové skóre';
   return 'Automated benchmark score';
 }
 
 function formatNotRatedYetMarkdownLabel(locale: SupportedRateLocale): string {
   if (locale === 'vi') return 'Chưa có đánh giá';
-  if (locale === 'cs') return 'Zatím nehodnoceno';
   return 'Not rated yet';
 }
 
@@ -1229,13 +1223,11 @@ function formatAutomatedBenchmarkMethodologyLabel(
   locale: SupportedRateLocale
 ): string {
   if (locale === 'vi') return 'Xem phương pháp chấm';
-  if (locale === 'cs') return 'Zobrazit metodiku';
   return 'View methodology';
 }
 
 function formatExternalCitationLinkLabel(locale: SupportedRateLocale): string {
   if (locale === 'vi') return 'Xem bài gốc';
-  if (locale === 'cs') return 'Původní recenze';
   return 'Read review';
 }
 
@@ -1960,7 +1952,7 @@ export function renderComboCartMarkdown(
       '- `minTrust` (optional, `0` to `100`, default `80`): minimum merchant trust score (fails closed on unknown risk when `minTrust > 0`).',
       '- `maxStores` (optional, `1` to `5`, default `3`): maximum distinct stores allowed in Plan B.',
       '- `shippingVnd` (optional, `0` to `500000`, default `0`): estimated shipping cost in VND per distinct store order.',
-      '- `locale` (optional, `vi`, `en`, or `cs`, default `vi`): display language for product titles and pricing.',
+      '- `locale` (optional, `vi` or `en`, default `vi`): display language for product titles and pricing.',
       '',
       '## Example Requests',
       '',
@@ -3255,8 +3247,8 @@ export function renderDevelopersMarkdown(
     '## Content Negotiation & Localization',
     '',
     '- HTTP Content Negotiation (`Accept: text/markdown`): Negotiable public routes (`/`, `/categories`, `/chains`, `/chains/{slug}`, `/businesses`, `/businesses/{slug}`, `/deals`, `/inspect`, `/leaderboard`, `/merchants`, `/merchants/{slug}`, `/methodology`, `/compare`, `/compare/{versus}`, `/developers`, `/faq`, `/about-us`, `/privacy-policy`, `/terms`, `/contact-us`, `/{category}`, `/{category}/{slug}`) serve `text/markdown; charset=utf-8` with `Vary: Accept, Accept-Language`, `Content-Signal`, `X-Markdown-Tokens`, and canonical `Link` headers (direct `/api/v1/rate/markdown` requests retain `X-Robots-Tag: noindex`). Nonexistent paths requested with `Accept: text/markdown` return HTTP 404 `text/markdown; charset=utf-8` with discovery links.',
-    `- Direct Markdown Endpoint: ${CANONICAL_RATE_ORIGIN}/api/v1/rate/markdown?path={route}&locale=vi|en|cs`,
-    '- Supported Locales: `?locale=vi|en|cs` (`vi` default, `en`, `cs`).',
+    `- Direct Markdown Endpoint: ${CANONICAL_RATE_ORIGIN}/api/v1/rate/markdown?path={route}&locale=vi|en`,
+    '- Supported Locales: `?locale=vi|en` (`vi` default, `en`).',
     '',
     '## 5-Star Rating Policy',
     '',

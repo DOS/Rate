@@ -77,9 +77,6 @@ function formatGroupCount(
   if (count === 1) {
     return formatTemplate(copy.groupCountOneTemplate, { count: formatted });
   }
-  if (locale === 'cs' && count >= 2 && count <= 4) {
-    return formatTemplate(copy.groupCountFewTemplate, { count: formatted });
-  }
   return formatTemplate(copy.groupCountTemplate, { count: formatted });
 }
 

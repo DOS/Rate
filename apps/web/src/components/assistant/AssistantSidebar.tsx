@@ -1640,9 +1640,7 @@ export async function toggleAssistantCitedWatchlistItem(
 
   const rawLocale = options?.locale;
   const safeLocale =
-    rawLocale === 'en' || rawLocale === 'cs' || rawLocale === 'vi'
-      ? rawLocale
-      : 'vi';
+    rawLocale === 'en' || rawLocale === 'vi' ? rawLocale : 'vi';
   const fetchFn =
     options?.fetchImpl ?? (typeof fetch === 'function' ? fetch : undefined);
   const signal = options?.signal;

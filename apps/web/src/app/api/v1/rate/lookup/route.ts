@@ -386,14 +386,10 @@ function buildOpenSearchProductDescription(
       const scoreLabel = isRecordAutomatedBenchmarkOnly(product)
         ? locale === 'vi'
           ? 'Điểm benchmark tự động'
-          : locale === 'cs'
-            ? 'Automatické benchmarkové skóre'
-            : 'Automated benchmark score'
+          : 'Automated benchmark score'
         : locale === 'vi'
           ? 'Chuyên gia'
-          : locale === 'cs'
-            ? 'Experti'
-            : 'Expert';
+          : 'Expert';
       appendItem(
         parts,
         `${scoreLabel} ★ ${formatRatingValue(expertStars, locale, 1)}/5`

@@ -837,9 +837,9 @@ describe('seo.ts shell migration & og-truth-card-path extraction (DOS/Rate#4009)
       ogPath.buildOgTruthCardPath({
         type: 'versus',
         versus: 'iphone-16-pro-vs-galaxy-s24-ultra',
-        locale: 'cs',
+        locale: 'vi',
       }),
-      '/api/v1/rate/og?type=versus&versus=iphone-16-pro-vs-galaxy-s24-ultra&locale=cs'
+      '/api/v1/rate/og?type=versus&versus=iphone-16-pro-vs-galaxy-s24-ultra&locale=vi'
     );
     assert.equal(
       ogPath.buildOgTruthCardPath({ type: 'deals', locale: 'unknown' }),
@@ -866,8 +866,8 @@ describe('seo.ts shell migration & og-truth-card-path extraction (DOS/Rate#4009)
       '/api/v1/rate/og?type=business&slug=cellphones-com-vn&locale=en&format=social&download=1'
     );
     assert.equal(
-      ogPath.buildBusinessOgTruthCardPath('cellphones-com-vn', 'cs'),
-      '/api/v1/rate/og?type=business&slug=cellphones-com-vn&locale=cs'
+      ogPath.buildBusinessOgTruthCardPath('cellphones-com-vn', 'vi'),
+      '/api/v1/rate/og?type=business&slug=cellphones-com-vn&locale=vi'
     );
     assert.deepEqual(ogPath.parseOgVersusPair('Apple-iPhone-vs-Galaxy-S26'), [
       'apple-iphone',
@@ -958,7 +958,7 @@ describe('seo.ts shell migration & og-truth-card-path extraction (DOS/Rate#4009)
       locale: 'vi',
     };
     const bizOptions: ogPath.BusinessOgTruthCardPathOptions = {
-      locale: 'cs',
+      locale: 'en',
       format: 'social',
       download: true,
     };
@@ -986,7 +986,7 @@ describe('seo.ts shell migration & og-truth-card-path extraction (DOS/Rate#4009)
       );
       assert.equal(
         ogPath.buildBusinessOgTruthCardPath('cellphones-com-vn', bizOptions),
-        '/api/v1/rate/og?type=business&slug=cellphones-com-vn&locale=cs&format=social&download=1'
+        '/api/v1/rate/og?type=business&slug=cellphones-com-vn&locale=en&format=social&download=1'
       );
       assert.equal(
         resolveShareAuditOgDownloadUrl(shareInput),

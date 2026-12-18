@@ -13,7 +13,6 @@ import {
   SITE_URL,
   buildRobotsMetadata,
 } from '@/lib/seo';
-import csMessages from '../../../../locales/cs.json';
 import enMessages from '../../../../locales/en.json';
 import viMessages from '../../../../locales/vi.json';
 
@@ -21,19 +20,17 @@ const testDir = dirname(fileURLToPath(import.meta.url));
 const localeDir = join(testDir, '..');
 const webRootDir = join(localeDir, '..', '..', '..');
 
-const LOCALES = ['vi', 'en', 'cs'] as const;
+const LOCALES = ['vi', 'en'] as const;
 type Locale = (typeof LOCALES)[number];
 
 const OG_LOCALE_BY_LANG: Readonly<Record<Locale, string>> = {
   vi: 'vi_VN',
   en: 'en_US',
-  cs: 'cs_CZ',
 };
 
 const MESSAGES_BY_LOCALE: Record<Locale, Record<string, unknown>> = {
   vi: viMessages as unknown as Record<string, unknown>,
   en: enMessages as unknown as Record<string, unknown>,
-  cs: csMessages as unknown as Record<string, unknown>,
 };
 
 interface TrustPageSpec {
@@ -275,8 +272,7 @@ describe('Trust pages OpenGraph, Twitter card & robots SEO parity (DOS/Rate#4008
             namespace: string;
           }) => {
             requestedLocales.push(`${namespace}:${locale}`);
-            const safeLocale: Locale =
-              locale === 'en' || locale === 'cs' ? locale : 'vi';
+            const safeLocale: Locale = locale === 'en' ? 'en' : 'vi';
             return createTranslator({
               locale: safeLocale,
               messages: MESSAGES_BY_LOCALE[safeLocale],
@@ -385,7 +381,7 @@ describe('Trust pages OpenGraph, Twitter card & robots SEO parity (DOS/Rate#4008
       const fallbackCases: readonly [string, Locale][] = [
         ['fr', 'vi'],
         ['EN-US', 'en'],
-        ['cs_CZ', 'cs'],
+        ['cs_CZ', 'vi'],
         ['__proto__', 'vi'],
         ['', 'vi'],
       ];

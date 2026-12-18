@@ -144,8 +144,8 @@ describe('spec-localizer, color-names, and key-spec-text guards (DOS/Rate#3144)'
 
       assert.equal(localizeColorName('Đen', 'en'), 'Black');
       assert.equal(
-        localizeColorName('Vàng Hồng Titan', 'cs'),
-        'Růžově zlatý titan'
+        localizeColorName('Vàng Hồng Titan', 'en'),
+        'Rose Gold Titanium'
       );
       assert.deepEqual(
         localizeColorNames(['Đen Graphite', 'Xanh Da Trời'], 'en'),
@@ -362,12 +362,11 @@ describe('spec-localizer, color-names, and key-spec-text guards (DOS/Rate#3144)'
 
   it('guards -0, NaN, Infinity, -Infinity, and negative counts', () => {
     const enUi = getSpecUiDictionary('en');
-    const csUi = getSpecUiDictionary('cs');
     const viUi = getSpecUiDictionary('vi');
 
     assert.equal(localizeSpecValue(-0, 'vi'), '0');
     assert.equal(localizeSpecValue(Number.NaN, 'en'), '-');
-    assert.equal(localizeSpecValue(Number.POSITIVE_INFINITY, 'cs'), '-');
+    assert.equal(localizeSpecValue(Number.POSITIVE_INFINITY, 'en'), '-');
     assert.equal(localizeSpecValue(Number.NEGATIVE_INFINITY, 'vi'), '-');
 
     assert.equal(specSectionBadge(enUi, -0), '0 spec groups');
@@ -378,8 +377,8 @@ describe('spec-localizer, color-names, and key-spec-text guards (DOS/Rate#3144)'
     );
     assert.equal(specSectionBadge(enUi, 1.9), '1 spec group');
     assert.equal(
-      specSectionBadge(csUi, Number.NEGATIVE_INFINITY),
-      '0 skupin parametrů'
+      specSectionBadge(viUi, Number.NEGATIVE_INFINITY),
+      '0 nhóm thông số'
     );
     assert.equal(specSectionBadge(viUi, -5), '0 nhóm thông số');
   });
@@ -447,8 +446,8 @@ describe('spec-localizer, color-names, and key-spec-text guards (DOS/Rate#3144)'
         text: 'Chính hãng',
         lang: 'vi',
       });
-      assert.deepEqual(localizeKeySpecText('CPU 3 nhân', 'cs'), {
-        text: 'CPU 3 jádra',
+      assert.deepEqual(localizeKeySpecText('45W có dây', 'en'), {
+        text: '45W wired',
       });
       assert.equal(
         localizeSpecValue('2.5x optical zoom', 'vi'),

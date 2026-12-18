@@ -349,7 +349,7 @@ test('alert-mailer UTF-16 surrogate-pair truncation, numeric normalization, CRLF
   // Numeric edge cases for formatAlertVndPrice: -0, NaN, Infinity, huge values, invalid locale.
   assert.equal(formatAlertVndPrice(-0, 'vi'), '0 ₫');
   assert.equal(formatAlertVndPrice(Number.NaN, 'en'), '0 VND');
-  assert.equal(formatAlertVndPrice(Number.POSITIVE_INFINITY, 'cs'), '0 VND');
+  assert.equal(formatAlertVndPrice(Number.POSITIVE_INFINITY, 'cs' as 'vi'), '0 ₫');
   assert.equal(formatAlertVndPrice(Number.NEGATIVE_INFINITY, 'vi'), '0 ₫');
   assert.equal(formatAlertVndPrice(1e30, 'en'), '9,007,199,254,740,991 VND');
   assert.equal(formatAlertVndPrice(1234567, 'invalid-locale' as 'vi'), '1.234.567 ₫');

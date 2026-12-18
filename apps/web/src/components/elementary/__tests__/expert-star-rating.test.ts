@@ -5,7 +5,6 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { NextIntlClientProvider } from 'next-intl';
 
-import csMessages from '../../../../locales/cs.json';
 import enMessages from '../../../../locales/en.json';
 import viMessages from '../../../../locales/vi.json';
 import ExpertStarRating from '../ExpertStarRating';
@@ -20,7 +19,7 @@ import {
 // An expert / lab / criteria score stored on 0-10 is shown as score / 2 stars
 // next to its "Chuyên gia" / "Expert" label, never as "6.2" or "6.2/10".
 
-const catalogs = { vi: viMessages, en: enMessages, cs: csMessages } as const;
+const catalogs = { vi: viMessages, en: enMessages } as const;
 
 const Provider = NextIntlClientProvider as unknown as React.ComponentType<{
   locale: string;
@@ -63,7 +62,6 @@ assert.equal(formatExpertStarsText(0, 'vi'), null);
 for (const [locale, label, stars, aria, forbidden] of [
   ['vi', 'Chuyên gia', '3.1', '3,1 trên 5 sao', ['6,2', '6.2', '/10']],
   ['en', 'Expert', '3.1', '3.1 out of 5 stars', ['6.2', '/10']],
-  ['cs', 'Experti', '3,1', '3,1 z 5 hvězdiček', ['6,2', '/10']],
 ] as const) {
   const html = render(
     locale,
@@ -160,11 +158,10 @@ assert.ok(emptyHtml.includes('Not rated by experts'));
 assert.equal(emptyHtml.includes('rate-stars-fill'), false);
 
 // DOS/Rate#3797, #3838: showEmptyStars renders borderless muted gray icon +
-// 5-star tiles with zero fill and accessible empty aria-label across vi, en, and cs.
+// 5-star tiles with zero fill and accessible empty aria-label across vi and en.
 for (const [locale, expectedAria] of [
   ['vi', 'Chuyên gia: Chưa có đánh giá'],
   ['en', 'Expert: No reviews yet'],
-  ['cs', 'Experti: Zatím bez hodnocení'],
 ] as const) {
   const emptyStarsHtml = render(
     locale,

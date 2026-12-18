@@ -310,7 +310,7 @@ export function catalogRobotsMetadata(
   return undefined;
 }
 
-/** Localized page label (`Trang N` / `Page N` / `Strana N`) for paginated catalog pages. */
+/** Localized page label (`Trang N` / `Page N`) for paginated catalog pages. */
 export function formatCatalogPageLabel(
   page: number,
   locale?: string | null
@@ -318,9 +318,8 @@ export function formatCatalogPageLabel(
   if (typeof page !== 'number' || !Number.isSafeInteger(page) || page < 1) {
     return '';
   }
-  const safeLocale = locale === 'en' || locale === 'cs' ? locale : 'vi';
+  const safeLocale = locale === 'en' ? 'en' : 'vi';
   if (safeLocale === 'en') return `Page ${page}`;
-  if (safeLocale === 'cs') return `Strana ${page}`;
   return `Trang ${page}`;
 }
 

@@ -40,22 +40,6 @@ const LISTING_CTA_COPY_BY_LOCALE: Record<BusinessUiLocale, ListingCtaCopy> = {
         : 'Visit listing link';
     },
   },
-  cs: {
-    viewItemPage: 'Zobrazit na Rate.vn',
-    viewItemPageAria: (name) => {
-      const trimmed = name.trim();
-      return trimmed
-        ? `Zobrazit na Rate.vn: ${trimmed}`
-        : 'Zobrazit na Rate.vn';
-    },
-    externalListingLink: 'Otevřít odkaz nabídky',
-    externalListingLinkAria: (name) => {
-      const trimmed = name.trim();
-      return trimmed
-        ? `Otevřít odkaz nabídky: ${trimmed}`
-        : 'Otevřít odkaz nabídky';
-    },
-  },
 };
 
 export interface BusinessListingCtaLinkProps {

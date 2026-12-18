@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import csMessages from '../../../../locales/cs.json';
 import enMessages from '../../../../locales/en.json';
 import viMessages from '../../../../locales/vi.json';
 import { installCssStub } from './core-rate-architecture-helpers';
@@ -775,7 +774,6 @@ async function runPart07() {
     for (const [locale, messages] of Object.entries({
       vi: viMessages,
       en: enMessages,
-      cs: csMessages,
     })) {
       for (const ns of ['productDetail', 'deals', 'watchlist'] as const) {
         const entries = Object.entries(
@@ -842,7 +840,6 @@ async function runPart07() {
     for (const [locale, messages] of Object.entries({
       vi: viMessages,
       en: enMessages,
-      cs: csMessages,
     })) {
       for (const [ns, node] of Object.entries(messages)) {
         if (!technicalNamespaces.has(ns)) walk(node, ns, locale);

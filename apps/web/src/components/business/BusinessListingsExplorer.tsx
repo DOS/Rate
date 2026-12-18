@@ -958,12 +958,11 @@ const INTL_LOCALE_BY_FORMAT_LOCALE: Readonly<Record<BusinessUiLocale, string>> =
   Object.freeze({
     vi: 'vi-VN',
     en: 'en-US',
-    cs: 'cs-CZ',
   });
 
 /**
- * Formats a business listing's price or interest rate cleanly for `vi`, `en`,
- * and `cs` without forcing `formatPriceVnd()` on `bank-savings` percentages
+ * Formats a business listing's price or interest rate cleanly for `vi` and `en`
+ * without forcing `formatPriceVnd()` on `bank-savings` percentages
  * or non-VND currencies.
  */
 export function formatBusinessListingPrice(

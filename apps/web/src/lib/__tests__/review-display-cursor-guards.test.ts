@@ -147,7 +147,7 @@ describe('review-display, review-value-display, and review-cursor guards (DOS/Ra
     );
     assert.match(
       reviewDisplaySrc,
-      /import\s+\{\s*formatDecimal,\s*toFormatLocale\s*\}\s+from\s+'\.\/locale-format'/,
+      /import\s+\{\s*formatDecimal\s*\}\s+from\s+'\.\/locale-format'/,
       'review-display.ts must preserve locale-format import contract'
     );
   });
@@ -808,9 +808,9 @@ describe('review-display, review-value-display, and review-cursor guards (DOS/Ra
             weight: 1.2,
             explanationVi: 'A=1 · B=1 · C=1.2 -> 1.20x',
           },
-          'cs'
+          'vi'
         ),
-        { text: 'A=1 · B=1 · C=1,2 -> 1,20x' }
+        { text: 'A=1 · B=1 · C=1.2 -> 1.20x' }
       );
       assert.equal(isReviewId(VALID_UUID_1), true);
       assert.equal(hasSessionCookie('sb-prod-auth-token=abc123'), true);

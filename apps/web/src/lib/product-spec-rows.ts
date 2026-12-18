@@ -4,13 +4,11 @@ import {
   type CategorySpecTemplate,
   type SpecGroupKey,
 } from '@repo/shared-data/rules';
-import { isVietnamese } from './content-lang';
 import {
   localizedSpecValue,
   normalizeStorageExpansion,
   type SpecUiDictionary,
 } from './spec-localizer';
-import { normalizeRateLocale } from './rate-i18n';
 import { localizeDecimalPoints } from './locale-format';
 
 interface ProductSpecRow {
@@ -283,41 +281,9 @@ export function known5g(nested: unknown, flat: unknown): boolean | null {
   return readKnown5g(nested) ?? readKnown5g(flat);
 }
 
-const specPartKey = (text: string): string =>
-  text
-    .toLowerCase()
-    .replace(/[^\p{L}\p{N}]+/gu, ' ')
-    .trim();
-
-/** A value's comma clauses; commas inside brackets do not split. */
-function splitSpecClauses(text: string): string[] {
-  const clauses: string[] = [];
-  let depth = 0;
-  let start = 0;
-  for (let i = 0; i < text.length; i += 1) {
-    const ch = text[i];
-    if (ch === '(' || ch === '[') depth += 1;
-    else if (ch === ')' || ch === ']') depth = Math.max(0, depth - 1);
-    else if (ch === ',' && depth === 0) {
-      const piece = text.slice(start, i).trim();
-      if (piece) appendItem(clauses, piece);
-      start = i + 1;
-    }
-  }
-  const tail = text.slice(start).trim();
-  if (tail) appendItem(clauses, tail);
-  return clauses;
-}
-
 /**
  * One row built from several stored values (materials and build, video and
- * flash, ...). On a Czech page each value is localized on its
- * own, then a value that repeats another one is shown once, and a value that
- * stays Vietnamese next to one that does not is left out: it is the same
- * thing in the source language, and the page never joins a raw value to its
- * translation with " | " (DOS/Rate#2937). Values that all stay in one
- * language keep the " | " join and that language's mark. Vietnamese and
- * English pages localize the joined text as before.
+ * flash, ...), joined with " | " and localized for the active page locale.
  */
 export function localizeSpecParts(
   parts: ReadonlyArray<string | number | boolean | null | undefined>,
@@ -340,74 +306,12 @@ export function localizeSpecParts(
   }
   if (raws.length === 0) return { value: '' };
   const cleanLocale = safeLocale(locale);
-  const page = normalizeRateLocale(cleanLocale);
-  if (page !== 'cs' || raws.length === 1) {
-    const { text, lang } = localizedSpecValue(
-      raws.join(SPEC_JOIN_SEPARATOR),
-      cleanLocale
-    );
-    const cleanText = sanitizeLoneSurrogates(text);
-    return lang ? { value: cleanText, lang } : { value: cleanText };
-  }
-  const localized: Array<{ text: string; lang?: 'en' | 'vi' }> = [];
-  let vietnameseCount = 0;
-  for (let i = 0; i < raws.length; i += 1) {
-    const loc = localizedSpecValue(raws[i], cleanLocale);
-    const cleanText = sanitizeLoneSurrogates(loc.text);
-    const item = loc.lang
-      ? { text: cleanText, lang: loc.lang }
-      : { text: cleanText };
-    if (isVietnamese(cleanText)) vietnameseCount += 1;
-    appendItem(localized, item);
-  }
-  const candidates: Array<{ text: string; lang?: 'en' | 'vi' }> = [];
-  const dropVietnamese =
-    vietnameseCount > 0 && vietnameseCount < localized.length;
-  for (let i = 0; i < localized.length; i += 1) {
-    const item = localized[i]!;
-    if (dropVietnamese && isVietnamese(item.text)) continue;
-    appendItem(candidates, item);
-  }
-  const kept: Array<{ text: string; lang?: 'en' | 'vi' }> = [];
-  const seen = new Set<string>();
-  let text = '';
-  let lastClause = '';
-  for (let i = 0; i < candidates.length; i += 1) {
-    const part = candidates[i]!;
-    const clauses = splitSpecClauses(part.text);
-    const fresh: string[] = [];
-    for (let j = 0; j < clauses.length; j += 1) {
-      const clause = clauses[j]!;
-      if (!seen.has(specPartKey(clause))) {
-        appendItem(fresh, clause);
-      }
-    }
-    if (fresh.length === 0) continue;
-    // The later value repeats the earlier one's last clause as its first:
-    // "..., Grade 5 Titanium frame" then "Titanium frame grade 5, super
-    // strong", so the second continues the first instead of restating it.
-    const continues =
-      fresh.length < clauses.length &&
-      seen.size > 0 &&
-      specPartKey(clauses[0] ?? '') === specPartKey(lastClause);
-    for (let j = 0; j < fresh.length; j += 1) {
-      seen.add(specPartKey(fresh[j]!));
-    }
-    const piece = fresh.join(', ');
-    text = text
-      ? `${text}${continues ? ', ' : SPEC_JOIN_SEPARATOR}${piece}`
-      : piece;
-    lastClause = fresh[fresh.length - 1] ?? '';
-    appendItem(kept, part);
-  }
-  const langs = new Set<string>();
-  for (let i = 0; i < kept.length; i += 1) {
-    langs.add(kept[i]!.lang ?? '');
-  }
-  const onlyLang = langs.size === 1 ? (langs.values().next().value ?? '') : '';
-  return onlyLang
-    ? { value: text, lang: onlyLang as 'en' | 'vi' }
-    : { value: text };
+  const { text, lang } = localizedSpecValue(
+    raws.join(SPEC_JOIN_SEPARATOR),
+    cleanLocale
+  );
+  const cleanText = sanitizeLoneSurrogates(text);
+  return lang ? { value: cleanText, lang } : { value: cleanText };
 }
 
 function collectNonEmptyRows(

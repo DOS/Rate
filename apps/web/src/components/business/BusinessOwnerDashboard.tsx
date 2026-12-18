@@ -490,155 +490,6 @@ const COPY_BY_LOCALE: Record<BusinessUiLocale, DashboardCopy> = {
     roleReadOnlyHint:
       'Your current member role has read or review-reply access only.',
   },
-  cs: {
-    eyebrow: 'Firemní portál Rate.vn',
-    pageTitle: 'Ovládací panel majitele firmy',
-    pageSubtitle:
-      'Jedna firma může spravovat a propojovat více produktů, služeb a míst v různých rolích (výrobce, značka, prodejce, distributor, provozovatel).',
-    refreshButton: 'Obnovit',
-    loadingWorkspace: 'Načítání firemního prostoru...',
-    unauthTitle: 'Přihlaste se pro správu firemního profilu na Rate.vn',
-    unauthSubtitle:
-      'Propojte identitu firmy s oficiální webovou doménou ve stylu Trustpilot, spravujte položky a odpovídejte na recenze zákazníků.',
-    unauthBenefits: [
-      {
-        title: 'Oficiální identita podle webové domény',
-        description:
-          'Webová doména slouží jako hlavní důvěryhodný prvek pro rozpoznání skutečné firmy.',
-      },
-      {
-        title: '1 firma - více položek a kombinované role',
-        description:
-          'Přidávejte nebo propojujte produkty, služby a místa s rolemi výrobce, autorizovaný prodejce, distributor či provozovatel.',
-      },
-      {
-        title: 'Oficiální odpovědi na recenze',
-        description:
-          'Reagujte veřejně na hodnocení zákazníků jako ověřená firma a udržujte galerii místa aktuální.',
-      },
-    ],
-    loginCta: 'Přihlásit se',
-    registerCta: 'Vytvořit účet',
-    directoryCta: 'Prohlédnout adresář firem',
-    schemaUnavailableTitle: 'Firemní portál se synchronizuje',
-    schemaUnavailableDescription:
-      'Databázové schéma firemních profilů se právě nasazuje. Zkuste to prosím za několik minut.',
-    emptyWorkspaceTitle: 'Zatím nemáte žádný firemní profil',
-    emptyWorkspaceDescription:
-      'Vytvořte svůj první firemní profil s oficiální webovou doménou a začněte přidávat nebo propojovat položky.',
-    createBusinessButton: 'Vytvořit firemní profil',
-    editBusinessButton: 'Upravit profil',
-    viewPublicProfile: 'Veřejný profil',
-    domainVerifiedBadge: 'Doména ověřena',
-    switcherLabel: 'Vyberte aktivní firmu',
-    statTotal: 'Celkem položek',
-    statApproved: 'Schváleno',
-    statPending: 'Čeká na schválení',
-    statDraft: 'Koncepty',
-    tabListings: 'Položky a propojení',
-    tabClaims: 'Starší žádosti (Claims)',
-    tabReviews: 'Odpovědi na recenze',
-    allStatusesLabel: 'Vše',
-    createListingButton: 'Vytvořit novou položku',
-    linkExistingButton: 'Propojit existující položku',
-    loadingListings: 'Načítání firemních položek...',
-    emptyListings:
-      'Tomuto filtru neodpovídají žádné položky. Vytvořte novou nebo propojte existující položku katalogu.',
-    submitForReviewButton: 'Odeslat ke schválení',
-    editDraftButton: 'Upravit',
-    archiveButton: 'Archivovat',
-    viewLivePageButton: 'Otevřít veřejnou stránku',
-    managePhotosButton: 'Správa fotek',
-    moderationNoteLabel: 'Poznámka moderátora',
-    linkedItemLabel: 'Položka katalogu',
-    priceLabel: 'Orientační cena',
-    emptyClaims:
-      'Zatím nemáte žádné starší žádosti o vlastnictví místa. Ověřené žádosti lze zde propojit jedním kliknutím.',
-    linkClaimToBusinessButton: 'Propojit s touto firmou',
-    claimLinkedBadge: 'Propojeno s firmou',
-    claimEmailLabel: 'Firemní e-mail',
-    claimMethodLabel: 'Metoda',
-    emptyReviews:
-      'U schválených položek této firmy zatím nejsou žádné recenze zákazníků.',
-    verifyBeforeReplyHint:
-      'Před odesláním oficiální odpovědi musí mít firma stav Ověřeno.',
-    officialReplyLabel: 'Oficiální odpověď firmy',
-    replyPlaceholder: 'Napište oficiální odpověď zákazníkovi...',
-    sendReplyButton: 'Odeslat odpověď',
-    updateReplyButton: 'Aktualizovat odpověď',
-    replySavedSuccess: 'Oficiální odpověď firmy byla uložena.',
-    replyTooShortError: `Odpověď musí mít alespoň ${SELLER_REPLY_MIN} znaky.`,
-    createBusinessDialogTitle: 'Registrovat nový firemní profil',
-    editBusinessDialogTitle: 'Upravit firemní profil',
-    businessDialogDescription:
-      'Zadejte oficiální webovou doménu a vyberte všechny role, ve kterých vaše firma působí.',
-    websiteUrlLabel: 'Oficiální webová adresa',
-    websiteUrlPlaceholder: 'https://vasefirma.cz',
-    normalizedDomainPreview: (domain) => `Identifikační doména: ${domain}`,
-    invalidDomainPreview:
-      'Zadejte platnou veřejnou doménu (localhost ani IP adresy nejsou povoleny).',
-    businessNameLabel: 'Název firmy / značky',
-    businessNamePlaceholder: 'Např. CellphoneS, Škoda...',
-    legalNameLabel: 'Právní název (volitelné)',
-    legalNamePlaceholder: 'Oficiální název společnosti...',
-    primaryTypeLabel: 'Hlavní typ firmy',
-    hybridRolesLegend: 'Firemní role (lze vybrat více)',
-    hybridRolesHint: 'Hlavní typ firmy je vždy součástí vybraných rolí.',
-    contactEmailLabel: 'Kontaktní e-mail (volitelné)',
-    contactPhoneLabel: 'Telefon (volitelné)',
-    taxIdLabel: 'DIČ / IČO (volitelné)',
-    descriptionLabel: 'Popis firmy',
-    descriptionPlaceholder:
-      'Popište hlavní produkty, služby nebo provozovaná místa...',
-    saveBusinessButton: 'Uložit firemní profil',
-    savingButton: 'Ukládání...',
-    closeLabel: 'Zavřít',
-    cancelLabel: 'Zrušit',
-    createListingDialogTitle: 'Vytvořit novou firemní položku',
-    editListingDialogTitle: 'Upravit firemní položku',
-    listingDialogDescription:
-      'Uložte koncept nebo odešlete ke schválení nový produkt, službu nebo místo.',
-    listingKindLabel: 'Typ položky',
-    relationshipRoleLabel: 'Vztahová role firmy',
-    listingTitleLabel: 'Název položky',
-    listingTitlePlaceholder: 'Např. Autorizovaný servis 24h...',
-    categorySlugLabel: 'Slug kategorie (volitelné)',
-    categorySlugPlaceholder: 'smartphones, cafes, restaurants...',
-    summaryLabel: 'Stručný popis',
-    summaryPlaceholder: 'Hlavní výhody, rozsah služeb nebo nabídky...',
-    listingWebsiteLabel: 'URL položky (volitelné)',
-    addressLabel: 'Adresa (volitelné)',
-    provinceLabel: 'Kraj / Město (volitelné)',
-    priceVndLabel: 'Orientační cena (VND, volitelné)',
-    saveDraftButton: 'Uložit koncept',
-    submitListingButton: 'Odeslat ke schválení',
-    saveChangesButton: 'Uložit změny',
-    linkItemDialogTitle: 'Propojit existující položku katalogu',
-    linkItemDialogDescription:
-      'Zadejte slug nebo UUID existujícího produktu, služby či místa a přiřaďte roli firmy.',
-    itemSlugOrIdLabel: 'Slug nebo UUID položky',
-    itemSlugOrIdPlaceholder: 'iphone-16-pro-max nebo UUID...',
-    optionalTitleLabel: 'Vlastní název (volitelné)',
-    confirmLinkButton: 'Propojit položku',
-    businessCreatedSuccess:
-      'Firemní profil byl vytvořen se stavem Čeká na schválení.',
-    businessUpdatedSuccess: 'Firemní profil byl úspěšně aktualizován.',
-    listingCreatedSuccess: 'Firemní položka byla vytvořena.',
-    listingUpdatedSuccess: 'Firemní položka byla aktualizována.',
-    listingSubmittedSuccess: 'Položka byla odeslána k moderaci.',
-    listingArchivedSuccess: 'Položka byla archivována.',
-    domainConflictError:
-      'Tato webová doména je již ověřena pro jinou firmu (409).',
-    exclusiveRoleConflictError:
-      'Tato výhradní role je již schválena pro jinou firmu u stejné položky (409).',
-    listingExistsError:
-      'Firma již má položku se stejným předmětem a rolí (409).',
-    itemNotFoundError:
-      'V katalogu Rate.vn nebyla nalezena odpovídající položka.',
-    genericError: 'Požadavek se nepodařilo dokončit. Zkuste to prosím znovu.',
-    roleReadOnlyHint:
-      'Vaše současná role člena umožňuje pouze prohlížení nebo odpovědi na recenze.',
-  },
 };
 
 function formatPriceVnd(
@@ -646,7 +497,7 @@ function formatPriceVnd(
   locale: BusinessUiLocale
 ): string {
   if (price === null || !Number.isFinite(price)) return '-';
-  const tag = locale === 'en' ? 'en-US' : locale === 'cs' ? 'cs-CZ' : 'vi-VN';
+  const tag = locale === 'en' ? 'en-US' : 'vi-VN';
   try {
     return `${new Intl.NumberFormat(tag).format(price)} VND`;
   } catch {
@@ -658,7 +509,7 @@ function formatDate(iso: string | null, locale: BusinessUiLocale): string {
   if (!iso) return '-';
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return iso;
-  const tag = locale === 'en' ? 'en-US' : locale === 'cs' ? 'cs-CZ' : 'vi-VN';
+  const tag = locale === 'en' ? 'en-US' : 'vi-VN';
   try {
     return new Intl.DateTimeFormat(tag, {
       dateStyle: 'medium',

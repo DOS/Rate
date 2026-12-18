@@ -6,7 +6,6 @@ import zlib from 'node:zlib';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { NextIntlClientProvider } from 'next-intl';
-import csMessages from '../../../../locales/cs.json';
 import enMessages from '../../../../locales/en.json';
 import viMessages from '../../../../locales/vi.json';
 import { pickClientMessages } from '../../../lib/client-messages';
@@ -16,7 +15,7 @@ import type {
 } from '../../../lib/rate-domain';
 import PriceHistorySection from '../PriceHistorySection';
 
-type Locale = 'vi' | 'en' | 'cs';
+type Locale = 'vi' | 'en';
 
 const LEGACY_BOOTSTRAP_PATTERNS: ReadonlyArray<readonly [string, RegExp]> = [
   [
@@ -68,8 +67,7 @@ const LEGACY_BOOTSTRAP_PATTERNS: ReadonlyArray<readonly [string, RegExp]> = [
 ];
 
 function messagesForLocale(locale: Locale) {
-  const full =
-    locale === 'en' ? enMessages : locale === 'cs' ? csMessages : viMessages;
+  const full = locale === 'en' ? enMessages : viMessages;
   return pickClientMessages(
     full as unknown as Record<string, unknown>,
     'productDetail'
@@ -346,7 +344,7 @@ async function main() {
   }>;
   const { offers, byOffer, history } = makeFixtureData();
 
-  for (const locale of ['vi', 'en', 'cs'] as const) {
+  for (const locale of ['vi', 'en'] as const) {
     const messages = messagesForLocale(locale);
 
     const phHtml = renderToStaticMarkup(

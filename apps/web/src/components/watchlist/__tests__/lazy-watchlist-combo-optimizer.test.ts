@@ -11,7 +11,6 @@ import {
   type AppRouterInstance,
 } from 'next/dist/shared/lib/app-router-context.shared-runtime';
 import type { MasterProduct } from '@repo/shared-data';
-import csMessages from '../../../../locales/cs.json';
 import enMessages from '../../../../locales/en.json';
 import viMessages from '../../../../locales/vi.json';
 import { pickClientMessages } from '../../../lib/client-messages';
@@ -45,7 +44,6 @@ const IntlProvider = NextIntlClientProvider as React.ComponentType<{
 const localeCatalogs = {
   vi: viMessages as unknown as Record<string, unknown>,
   en: enMessages as unknown as Record<string, unknown>,
-  cs: csMessages as unknown as Record<string, unknown>,
 } as const;
 
 function makeCatalogProduct(
@@ -214,7 +212,7 @@ describe('WatchlistWorkspace lazy WatchlistComboOptimizer code-splitting (DOS/Ra
       makeCatalogProduct('2', 'laptop-1', 'Laptop 1', 'laptops', 22_000_000),
     ];
 
-    for (const locale of ['vi', 'en', 'cs'] as const) {
+    for (const locale of ['vi', 'en'] as const) {
       const messages = pickClientMessages(localeCatalogs[locale], 'watchlist');
       const emptyTitle = (
         localeCatalogs[locale] as { watchlist: { emptyTitle: string } }

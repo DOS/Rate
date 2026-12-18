@@ -42,7 +42,7 @@ export {
   type MerchantShareAuditLabelsTuple,
 };
 
-type SupportedAuditLocale = 'vi' | 'en' | 'cs';
+type SupportedAuditLocale = 'vi' | 'en';
 
 const cachedTranslators: Partial<
   Record<SupportedAuditLocale, MerchantAuditTranslateFn>
@@ -52,7 +52,7 @@ const inflightTranslators: Partial<
 > = {};
 
 function normalizeAuditLocale(rawLocale: unknown): SupportedAuditLocale {
-  return rawLocale === 'en' || rawLocale === 'cs' ? rawLocale : 'vi';
+  return rawLocale === 'en' ? 'en' : 'vi';
 }
 
 function loadMerchantAuditTranslator(
@@ -67,9 +67,7 @@ function loadMerchantAuditTranslator(
   const loader =
     locale === 'en'
       ? import('./merchant-audit-locale-en')
-      : locale === 'cs'
-        ? import('./merchant-audit-locale-cs')
-        : import('./merchant-audit-locale-vi');
+      : import('./merchant-audit-locale-vi');
 
   const promise = loader
     .then((mod) => {

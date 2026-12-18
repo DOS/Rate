@@ -4,7 +4,6 @@ import { describe, test } from 'node:test';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { NextIntlClientProvider } from 'next-intl';
-import csMessages from '../../../../locales/cs.json';
 import enMessages from '../../../../locales/en.json';
 import viMessages from '../../../../locales/vi.json';
 import { pickClientMessages } from '../../../lib/client-messages';
@@ -18,8 +17,8 @@ import JReviewsSection, {
   type JReviewsSectionProps,
 } from '../JReviewsSection';
 
-type Locale = 'vi' | 'en' | 'cs';
-const LOCALES: readonly Locale[] = ['vi', 'en', 'cs'];
+type Locale = 'vi' | 'en';
+const LOCALES: readonly Locale[] = ['vi', 'en'];
 
 function makeReview(
   id: string,
@@ -58,8 +57,7 @@ function renderSection(
   locale: Locale,
   overrides: Partial<JReviewsSectionProps> = {}
 ): string {
-  const full =
-    locale === 'en' ? enMessages : locale === 'cs' ? csMessages : viMessages;
+  const full = locale === 'en' ? enMessages : viMessages;
   const messages = pickClientMessages(
     full as unknown as Record<string, unknown>,
     'productDetail'
@@ -408,7 +406,6 @@ describe('Compact score block, tight histogram, icon-only vote buttons, and hidd
     const dicts = {
       vi: viMessages.reviews,
       en: enMessages.reviews,
-      cs: csMessages.reviews,
     } as const;
     const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
@@ -475,14 +472,12 @@ describe('Compact score block, tight histogram, icon-only vote buttons, and hidd
     const dicts = {
       vi: viMessages.reviews,
       en: enMessages.reviews,
-      cs: csMessages.reviews,
     } as const;
     const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
     const expectedBlockedOne: Record<Locale, string> = {
       vi: 'Đã lọc 1 đánh giá ảo hoặc spam',
       en: 'Filtered 1 fake or spam review',
-      cs: 'Odfiltrována 1 falešná nebo spamová recenze',
     };
     const expectedBlockedZeroRe =
       /Đã lọc 0 đánh giá ảo|Filtered 0 fake or spam|Odfiltrováno 0 falešných/;

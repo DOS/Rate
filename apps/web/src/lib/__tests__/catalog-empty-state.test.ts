@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import csMessages from '../../../locales/cs.json';
 import enMessages from '../../../locales/en.json';
 import viMessages from '../../../locales/vi.json';
 
@@ -13,7 +12,6 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const locales = {
   vi: viMessages,
   en: enMessages,
-  cs: csMessages,
 } as const;
 
 function page(messages: unknown): Record<string, string> {

@@ -28,13 +28,6 @@ export const GLOBAL_ERROR_CATALOG: Record<
     somethingWentWrong: 'Something went wrong',
     goHome: 'Rate.vn home',
   },
-  cs: {
-    title: 'Nastala neznámá chyba',
-    tryAgain: 'Zkusit znovu',
-    invalidContent: 'Tenhle obsah se nepodařilo načíst',
-    somethingWentWrong: 'Něco se pokazilo',
-    goHome: 'Domů na Rate.vn',
-  },
 };
 
 function stripLoneSurrogates(value: string): string {
@@ -165,7 +158,7 @@ export function captureSafeGlobalError(
 function detectBrowserLocale(): SupportedRateLocale {
   try {
     if (typeof document !== 'undefined') {
-      const match = document.cookie.match(/(?:^|;\s*)NEXT_LOCALE=(vi|en|cs)\b/);
+      const match = document.cookie.match(/(?:^|;\s*)NEXT_LOCALE=(vi|en)\b/);
       if (match?.[1]) {
         return normalizeRateLocale(match[1]);
       }
@@ -176,7 +169,6 @@ function detectBrowserLocale(): SupportedRateLocale {
   try {
     if (typeof navigator !== 'undefined' && navigator.language) {
       const lang = navigator.language.toLowerCase();
-      if (lang.startsWith('cs')) return 'cs';
       if (lang.startsWith('en')) return 'en';
     }
   } catch {

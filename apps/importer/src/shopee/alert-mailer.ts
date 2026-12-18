@@ -1,7 +1,7 @@
 /**
  * Localized Price-Alert Email Renderer, Resend HTTP Sender & Audience Suppression (DOS/Rate#1874)
  *
- * Delivers dark-mode-friendly HTML + plain-text alert emails in `vi`, `en`, and `cs`
+ * Delivers dark-mode-friendly HTML + plain-text alert emails in `vi` and `en`
  * (falling back to `vi`) with RFC 8058 one-click `List-Unsubscribe` headers, strict HTML
  * escaping, CR/LF header stripping, UTF-16 surrogate sanitization (#1853), and `https://` URLs.
  */
@@ -9,7 +9,7 @@ import { isIP } from 'node:net';
 import { MAX_VALID_VND_PRICE } from '@repo/shared-data';
 import { normalizeAlertSubscriberEmail } from './alert-unsubscribe-token.js';
 
-export type AlertLocale = 'vi' | 'en' | 'cs';
+export type AlertLocale = 'vi' | 'en';
 
 export const DEFAULT_RATE_SITE_ORIGIN = 'https://rate.vn';
 export const RESEND_API_BASE_URL = 'https://api.resend.com';
@@ -162,7 +162,7 @@ export function escapeHtml(raw: unknown): string {
 export function normalizeAlertLocale(raw: unknown): AlertLocale {
   if (typeof raw !== 'string') return 'vi';
   const cleaned = raw.trim().toLowerCase();
-  if (cleaned === 'en' || cleaned === 'cs') return cleaned;
+  if (cleaned === 'en') return 'en';
   return 'vi';
 }
 
@@ -410,7 +410,7 @@ export function formatAlertVndPrice(amountVnd: number, locale: AlertLocale): str
       : 0;
   const rounded = Object.is(clamped, -0) ? 0 : clamped;
   const digits = String(rounded);
-  const sep = safeLocale === 'en' ? ',' : safeLocale === 'cs' ? ' ' : '.';
+  const sep = safeLocale === 'en' ? ',' : '.';
   const grouped = digits.replace(/\B(?=(\d{3})+(?!\d))/g, sep);
   return safeLocale === 'vi' ? `${grouped} ₫` : `${grouped} VND`;
 }
@@ -471,26 +471,6 @@ const COPY_BY_LOCALE: Record<AlertLocale, LocalizedCopy> = {
     footerReason:
       'You received this email because you subscribed to a verified price alert on Rate.vn.',
     unsubLabel: 'Unsubscribe from this alert',
-  },
-  cs: {
-    subject: (product, bestPrice, isAtl) =>
-      isAtl
-        ? `[Rate.vn] 90denní minimum: ${product} za ${bestPrice}`
-        : `[Rate.vn] Cílová cena dosažena: ${product} za ${bestPrice}`,
-    badgeBrand: 'HLÍDÁNÍ CENY RATE.VN',
-    badgeAtl: 'Ověřené 90denní cenové minimum (ATL)',
-    heading: 'Sledovaný produkt dosáhl vaší cílové ceny',
-    intro: product =>
-      `Systém Rate.vn ověřil dostupnou nabídku skladem, která splňuje vaši cílovou cenu pro ${product}.`,
-    labelBestPrice: 'Nejlepší ověřená cena skladem',
-    labelTargetPrice: 'Vaše cílová cena',
-    labelSavings: 'Úspora oproti cíli',
-    savingsExactTarget: '0 VND (Přesně na cílové ceně)',
-    labelMerchant: 'Ověřený prodejce',
-    ctaLabel: 'Zobrazit ověřené nabídky na Rate.vn',
-    footerReason:
-      'Tento e-mail jste obdrželi, protože jste si na Rate.vn nastavili ověřené hlídání ceny.',
-    unsubLabel: 'Zrušit hlídání ceny',
   },
 };
 

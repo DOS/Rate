@@ -6,7 +6,6 @@ import { fileURLToPath } from 'node:url';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { NextIntlClientProvider } from 'next-intl';
-import csMessages from '../../../../locales/cs.json';
 import enMessages from '../../../../locales/en.json';
 import viMessages from '../../../../locales/vi.json';
 import { pickClientMessages } from '../../../lib/client-messages';
@@ -29,7 +28,7 @@ import {
 const here = dirname(fileURLToPath(import.meta.url));
 const webSrcDir = join(here, '..', '..', '..');
 
-type Locale = 'vi' | 'en' | 'cs';
+type Locale = 'vi' | 'en';
 
 const IntlProvider = NextIntlClientProvider as unknown as React.ComponentType<{
   readonly locale: string;
@@ -39,8 +38,7 @@ const IntlProvider = NextIntlClientProvider as unknown as React.ComponentType<{
 }>;
 
 function compareMessagesFor(locale: Locale): Record<string, unknown> {
-  const full =
-    locale === 'en' ? enMessages : locale === 'cs' ? csMessages : viMessages;
+  const full = locale === 'en' ? enMessages : viMessages;
   return pickClientMessages(
     full as unknown as Record<string, unknown>,
     'compare'
@@ -302,7 +300,7 @@ describe('Modern Web Wave D - filter sheets & sticky compare header (DOS/Rate#42
     );
     assert.equal(hiddenHtml, '');
 
-    for (const locale of ['vi', 'en', 'cs'] as const) {
+    for (const locale of ['vi', 'en'] as const) {
       const html = renderToStaticMarkup(
         React.createElement(
           IntlProvider,
@@ -445,15 +443,11 @@ describe('Modern Web Wave D - filter sheets & sticky compare header (DOS/Rate#42
   it('enforces i18n parity, reduced-motion, safe-area inset, opaque sticky surface, and zero dashes', () => {
     const vi = viMessages as Record<string, Record<string, unknown>>;
     const en = enMessages as Record<string, Record<string, unknown>>;
-    const cs = csMessages as Record<string, Record<string, unknown>>;
 
     const viSidebar = vi.catalog?.sidebar as Record<string, string>;
     const enSidebar = en.catalog?.sidebar as Record<string, string>;
-    const csSidebar = cs.catalog?.sidebar as Record<string, string>;
     assert.match(viSidebar.activeFiltersBadge ?? '', /\{count[,}]/);
     assert.match(enSidebar.activeFiltersBadge ?? '', /\{count[,}]/);
-    assert.match(csSidebar.activeFiltersBadge ?? '', /\{count[,}]/);
-    assert.notEqual(csSidebar.activeFiltersBadge, enSidebar.activeFiltersBadge);
 
     const dealsKeys = [
       'filterSheetOpenBtn',
@@ -467,16 +461,9 @@ describe('Modern Web Wave D - filter sheets & sticky compare header (DOS/Rate#42
     for (const key of dealsKeys) {
       const viVal = String(vi.deals?.[key] ?? '');
       const enVal = String(en.deals?.[key] ?? '');
-      const csVal = String(cs.deals?.[key] ?? '');
       assert.ok(viVal.length > 0, `Missing vi.deals.${key}`);
       assert.ok(enVal.length > 0, `Missing en.deals.${key}`);
-      assert.ok(csVal.length > 0, `Missing cs.deals.${key}`);
-      assert.notEqual(
-        csVal,
-        enVal,
-        `cs.deals.${key} must be localized Czech, not English`
-      );
-      for (const val of [viVal, enVal, csVal]) {
+      for (const val of [viVal, enVal]) {
         assert.doesNotMatch(val, /[—–]/, `Dash violation in deals.${key}`);
         assert.doesNotMatch(val, /\/10\b/, `5-star violation in deals.${key}`);
       }

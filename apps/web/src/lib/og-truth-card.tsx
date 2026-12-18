@@ -109,53 +109,29 @@ export function resolveOgOrganizationCategoryLabel(
   if (catSlug === 'real-estate-developers') {
     return locale === 'en'
       ? 'Real estate developer'
-      : locale === 'cs'
-        ? 'Developer nemovitostí'
-        : 'Chủ đầu tư bất động sản';
+      : 'Chủ đầu tư bất động sản';
   }
   if (catSlug === 'real-estate-contractors') {
-    return locale === 'en'
-      ? 'Construction contractor'
-      : locale === 'cs'
-        ? 'Stavební dodavatel'
-        : 'Nhà thầu xây dựng';
+    return locale === 'en' ? 'Construction contractor' : 'Nhà thầu xây dựng';
   }
   if (catSlug === 'property-management') {
-    return locale === 'en'
-      ? 'Property management'
-      : locale === 'cs'
-        ? 'Správa nemovitostí'
-        : 'Quản lý vận hành tòa nhà';
+    return locale === 'en' ? 'Property management' : 'Quản lý vận hành tòa nhà';
   }
   if (catSlug === 'chains') {
-    return locale === 'en'
-      ? 'Chain brand'
-      : locale === 'cs'
-        ? 'Značkový řetězec'
-        : 'Chuỗi thương hiệu';
+    return locale === 'en' ? 'Chain brand' : 'Chuỗi thương hiệu';
   }
   if (catSlug === 'banks') {
-    return locale === 'en' ? 'Bank' : locale === 'cs' ? 'Banka' : 'Ngân hàng';
+    return locale === 'en' ? 'Bank' : 'Ngân hàng';
   }
   if (catSlug === 'hosting-providers') {
     return locale === 'en'
       ? 'Hosting & Cloud provider'
-      : locale === 'cs'
-        ? 'Poskytovatel hostingu a cloudu'
-        : 'Nhà cung cấp Hosting & Cloud';
+      : 'Nhà cung cấp Hosting & Cloud';
   }
   if (catSlug === 'telecom-providers') {
-    return locale === 'en'
-      ? 'Telecom & ISP provider'
-      : locale === 'cs'
-        ? 'Telekomunikační operátor'
-        : 'Nhà mạng & Viễn thông';
+    return locale === 'en' ? 'Telecom & ISP provider' : 'Nhà mạng & Viễn thông';
   }
-  return locale === 'en'
-    ? 'Verified organization'
-    : locale === 'cs'
-      ? 'Ověřená organizace'
-      : 'Tổ chức đã kiểm chứng';
+  return locale === 'en' ? 'Verified organization' : 'Tổ chức đã kiểm chứng';
 }
 
 const GENERIC_STANDALONE_BRAND_TOKENS: ReadonlySet<string> = new Set([
@@ -186,24 +162,20 @@ const OG_SERVICE_CATEGORY_LABELS: Readonly<
   'bank-savings': {
     vi: 'Tiết kiệm ngân hàng',
     en: 'Bank savings',
-    cs: 'Spoření v bankách',
   },
   'internet-telecom': {
     vi: 'Internet & viễn thông',
     en: 'Internet & telecom',
-    cs: 'Internet a telekom',
   },
   'credit-cards': {
     vi: 'Thẻ tín dụng',
     en: 'Credit card',
-    cs: 'Kreditní karta',
   },
   'vps-hosting': {
     vi: 'VPS & hosting',
     en: 'VPS & hosting',
-    cs: 'VPS a hosting',
   },
-  services: { vi: 'Dịch vụ', en: 'Services', cs: 'Služby' },
+  services: { vi: 'Dịch vụ', en: 'Services' },
 };
 
 /**
@@ -587,7 +559,7 @@ export function parseOgTruthCardQuery(
   const rawLocale = searchParams.get('locale');
   let locale: OgTruthCardLocale = 'vi';
   if (rawLocale !== null) {
-    if (rawLocale === 'vi' || rawLocale === 'en' || rawLocale === 'cs') {
+    if (rawLocale === 'vi' || rawLocale === 'en') {
       locale = rawLocale;
     } else {
       return null;
@@ -849,17 +821,6 @@ function formatOgPriceVndOrZero(
   return formatOgPriceVnd(safe, locale, maxVnd);
 }
 
-function csPlural(
-  count: number,
-  one: string,
-  few: string,
-  other: string
-): string {
-  if (count === 1) return one;
-  if (count >= 2 && count <= 4) return few;
-  return other;
-}
-
 function formatComboSnapshotStamp(iso: string): string {
   const parsedMs = Date.parse(iso);
   if (!Number.isFinite(parsedMs)) return '';
@@ -1077,24 +1038,13 @@ const OG_BUSINESS_TYPE_LABELS: Readonly<
     developer_contractor: 'Developer & Contractor',
     other: 'Verified Business',
   },
-  cs: {
-    manufacturer: 'Výrobce',
-    brand: 'Značka',
-    seller: 'Prodejce',
-    distributor: 'Distributor',
-    service_provider: 'Poskytovatel služeb',
-    place_operator: 'Provozovatel místa',
-    developer_contractor: 'Developer a dodavatel',
-    other: 'Ověřená firma',
-  },
 };
 
 export function resolveOgBusinessTypeLabel(
   primaryType: unknown,
   locale: OgTruthCardLocale
 ): string {
-  const safeLocale: OgTruthCardLocale =
-    locale === 'en' || locale === 'cs' ? locale : 'vi';
+  const safeLocale: OgTruthCardLocale = locale === 'en' ? 'en' : 'vi';
   const safeType: BusinessType = isBusinessType(primaryType)
     ? primaryType
     : 'other';
@@ -1331,121 +1281,6 @@ const OG_COPY: Record<OgTruthCardLocale, OgCopyDict> = {
     businessListingsCountPill: (count, formatted) =>
       count === 1 ? '1 approved listing' : `${formatted} approved listings`,
     businessDirectoryPill: 'Independent verified profile',
-  },
-  cs: {
-    headerAudit22: `OVĚŘENO NAPŘÍČ ${TOTAL_TRACKED_PLATFORMS} OBCHODY`,
-    headerOrganization: 'NEZÁVISLÝ AUDIT SUBJEKTU',
-    headerPlace: 'NEZÁVISLÝ AUDIT MÍSTA',
-    headerService: 'NEZÁVISLÝ AUDIT SLUŽBY',
-    headerVersus: 'PŘÍMÝ SOUBOJ 1V1',
-    headerDeals: `DEAL RADAR (${TOTAL_TRACKED_PLATFORMS} ŘETĚZCŮ)`,
-    radarFloor: (pct) =>
-      pct ? `Minimum napříč trhem (-${pct} %)` : 'Minimum napříč trhem',
-    radarBelowMedian: (pct) =>
-      pct ? `Pod mediánem (-${pct} %)` : 'Pod mediánem',
-    radarFakeTrap: (pct) =>
-      pct ? `Varování falešná sleva (+${pct} %)` : 'Varování falešná sleva',
-    radarVerified: 'Ověřený cenový audit',
-    radarEntityVerified: 'Ověřený subjekt',
-    floorPriceLabel: (stores) =>
-      `NEJNIŽŠÍ OVĚŘENÁ CENA (${stores}/${TOTAL_TRACKED_PLATFORMS} OBCHODŮ)`,
-    nonRetailReferencePriceLabel: 'OVĚŘENÁ REFERENČNÍ CENA',
-    serviceReferenceRateLabel: 'OVĚŘENÁ REFERENČNÍ SAZBA',
-    nonRetailSourcesLine: (stores) => `Ověřeno napříč ${stores} zdroji`,
-    nonRetailTrackingLine: 'Nezávislé sledování tržních dat',
-    unpricedEntityBoxLabel: 'HODNOCENÍ A REFERENČNÍ ÚDAJE',
-    unpricedEntityValue: 'Referenční cena neuvedena',
-    nonRetailCommunityFocusLine: 'Aktivní hodnocení komunity a expertů',
-    nonRetailAutomatedFocusLine:
-      'Aktivní hodnocení komunity a automatický benchmark',
-    orgTrustBoxLabel: 'HODNOCENÍ DŮVĚRYHODNOSTI (5HVĚZDIČKOVÁ ŠKÁLA)',
-    orgAutomatedTrustBoxLabel: 'HODNOCENÍ DŮVĚRYHODNOSTI (5HVĚZDIČKOVÁ ŠKÁLA)',
-    orgReviewSplitLine: (authenticCount, filteredCount, authenticPct) =>
-      `${authenticCount} pravých · ${filteredCount} vyfiltrováno (${authenticPct} %)`,
-    filteredNoisePill: (count) => `${count} šumových recenzí odfiltrováno`,
-    independentAuditPill: 'Nezávislý 6osý audit v2',
-    outOfStock: 'Momentálně vyprodáno u sledovaných prodejců',
-    spreadLine: (stores, spreadPrice) =>
-      `Cenový rozdíl mezi ${stores} prodejci: až ${spreadPrice}`,
-    noSpreadLine: (stores) =>
-      stores > 0
-        ? `Ověřeno napříč ${stores}/${TOTAL_TRACKED_PLATFORMS} prodejními sítěmi`
-        : 'Nezávislé sledování cenové historie',
-    bayesianNote: '(Bayes)',
-    unratedPill: 'Zatím málo hodnocení',
-    expertLabel: 'Experti',
-    automatedBenchmarkLabel: 'Automatické benchmarkové skóre',
-    authenticPctPill: (pct, count) =>
-      `${pct} % pravých recenzí (${count} 6osých v2)`,
-    collectingReviewsPill: 'Aktivní 6osý filtr falešných recenzí',
-    zeroTrapsPill: '0 pastí s umělou původní cenou',
-    trapDetectedPill: (pct) =>
-      pct ? `Uměle navýšená cena +${pct} %` : 'Varování umělá sleva',
-    footerIndependent: 'Nezávislá data - Hodnocení bez vlivu provizí',
-    versusWinnerBadge: (name) => `Celkový vítěz: ${name}`,
-    versusTieBadge: 'Vyrovnaný souboj (shodné skóre)',
-    versusScoreLabel: 'Celkové skóre',
-    versusUnrated: 'Nehodnoceno',
-    versusCriteriaWins: (count) =>
-      count === 1 ? 'Výhra v 1 kritériu' : `Výhra v ${count} kritériích`,
-    versusFloorLabel: (stores) =>
-      `Minimum (${stores}/${TOTAL_TRACKED_PLATFORMS} obchodů)`,
-    versusReferencePriceLabel: 'Referenční cena',
-    versusReferenceRateLabel: 'Referenční sazba',
-    versusCommunityReviewsLabel: 'Recenze komunity',
-    versusAuthenticReviewsValue: (count) => `${count} pravých recenzí`,
-    versusIndependentEntity: 'Nezávislý audit',
-    unpricedVersusValue: 'Cena neuvedena',
-    versusFallbackPlace: 'MÍSTO',
-    versusFallbackService: 'SLUŽBA',
-    versusLeadingTag: 'VÍTĚZ',
-    dealsHeadline: `Ověřená cenová minima napříč ${TOTAL_TRACKED_PLATFORMS} obchody`,
-    dealsSubheadline:
-      'Automatické porovnání s tržním mediánem odhaluje falešné přeškrtnuté slevy.',
-    dealsKpiGenuine: 'Ověřené slevy',
-    dealsKpiTraps: 'Odhalené falešné slevy',
-    dealsKpiOffers: 'Zkontrolované nabídky',
-    dealsTopListLabel: 'NEJLEPŠÍ OVĚŘENÉ NABÍDKY',
-    dealsSavingsBadge: (pct) => `-${pct} % oproti mediánu`,
-    dealsEmptyHint: `Průběžná kontrola cen napříč ${TOTAL_TRACKED_PLATFORMS} prodejci.`,
-    headerCombo: (itemCount) =>
-      `KOMBINOVANÝ KOŠÍK (${itemCount} ${csPlural(itemCount, 'POLOŽKA', 'POLOŽKY', 'POLOŽEK')}, ${TOTAL_TRACKED_PLATFORMS} SÍTÍ)`,
-    comboBadgeSavings: (amount, pct) =>
-      pct ? `Úspora -${amount} (-${pct} %)` : `Úspora -${amount}`,
-    comboBadgeSingleOptimal: 'Jeden obchod už je nejvýhodnější',
-    comboBadgeMultiOnly: 'Dostupné jen rozdělení mezi obchody',
-    comboBadgeUnavailable: 'Pro zvolené filtry není kombinace',
-    comboFilterOfficial: 'Jen Official Mall',
-    comboFilterAllSellers: 'Všichni prodejci',
-    comboFilterMinTrust: (trust) => `Důvěra >= ${trust}/100`,
-    comboFilterMaxStores: (stores) =>
-      `<= ${stores} ${csPlural(stores, 'obchod', 'obchody', 'obchodů')}`,
-    comboFilterShipping: (amount) => `Doprava ${amount}/obj.`,
-    comboPlanATitle: 'PLÁN A - 1 OBCHOD',
-    comboPlanBTitle: 'PLÁN B - OPTIMÁLNÍ ROZDĚLENÍ',
-    comboPlanAEmpty: (itemCount) =>
-      `Žádný 1 obchod nemá skladem všech ${itemCount} položek`,
-    comboPlanBEmpty: 'Žádná kombinace obchodů nesplňuje filtry',
-    comboPlanStoresMeta: (stores, safeCount) =>
-      `${stores} ${csPlural(stores, 'obchod', 'obchody', 'obchodů')} - ${safeCount}/${stores} Verified Safe`,
-    comboPlanAvgTrust: (score) => `Prům. důvěra ${score}/100`,
-    comboPlanBreakdown: (subtotal, shipping) =>
-      `Zboží ${subtotal} + Doprava ${shipping}`,
-    comboFooterNote: (stamp) =>
-      stamp
-        ? `${stamp} - Ověřená dostupnost`
-        : 'Nezávislá data - Ověřená dostupnost',
-    headerBusiness: 'OVĚŘENÝ ADRESÁŘ FIREM',
-    businessVerifiedBadge: 'Ověřená firma',
-    businessDomainVerifiedPill: 'Ověřená doména',
-    businessRatingBoxLabel: 'HODNOCENÍ ORGANIZACE (5HVĚZDIČKOVÁ ŠKÁLA)',
-    businessProfileBoxLabel: 'VEŘEJNÝ PROFIL FIRMY',
-    businessReviewsCount: (_count, formatted) => `${formatted} hodnocení`,
-    businessUnratedHeadline: 'Zatím málo hodnocení',
-    businessUnratedSubtitle: 'Transparentní profil firmy na Rate.vn',
-    businessListingsCountPill: (count, formatted) =>
-      `${formatted} ${csPlural(count, 'schválená položka', 'schválené položky', 'schválených položek')}`,
-    businessDirectoryPill: 'Nezávisle ověřený profil',
   },
 };
 
@@ -3543,10 +3378,7 @@ function createOgTruthCardResponse(
 ): ImageResponse {
   const format: OgTruthCardFormat =
     options?.format === 'social' ? 'social' : 'og';
-  const locale: OgTruthCardLocale =
-    options?.locale === 'en' || options?.locale === 'cs'
-      ? options.locale
-      : 'vi';
+  const locale: OgTruthCardLocale = options?.locale === 'en' ? 'en' : 'vi';
   const width =
     format === 'social' ? SOCIAL_TRUTH_CARD_WIDTH : OG_TRUTH_CARD_WIDTH;
   const height =

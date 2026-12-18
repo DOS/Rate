@@ -3,15 +3,14 @@ import { describe, test } from 'node:test';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { NextIntlClientProvider } from 'next-intl';
-import csMessages from '../../../../locales/cs.json';
 import enMessages from '../../../../locales/en.json';
 import viMessages from '../../../../locales/vi.json';
 import { pickClientMessages } from '../../../lib/client-messages';
 import type { ReviewItem } from '../../../lib/rate-domain';
 import JReviewsSection, { type JReviewsSectionProps } from '../JReviewsSection';
 
-type Locale = 'vi' | 'en' | 'cs';
-const LOCALES: readonly Locale[] = ['vi', 'en', 'cs'];
+type Locale = 'vi' | 'en';
+const LOCALES: readonly Locale[] = ['vi', 'en'];
 
 function makeReview(
   id: string,
@@ -49,8 +48,7 @@ function renderSummary(
   locale: Locale,
   overrides: Partial<JReviewsSectionProps> = {}
 ): string {
-  const full =
-    locale === 'en' ? enMessages : locale === 'cs' ? csMessages : viMessages;
+  const full = locale === 'en' ? enMessages : viMessages;
   const messages = pickClientMessages(
     full as unknown as Record<string, unknown>,
     'productDetail'

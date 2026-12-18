@@ -617,7 +617,7 @@ async function main() {
         arguments: {
           category: 'smartphones',
           budget_vnd: '15000000',
-          locale: 'cs',
+          locale: 'en',
         },
       },
     }),
@@ -634,7 +634,7 @@ async function main() {
   assert.ok(dealsFilteredText.includes('maxPriceVnd: 15000000'));
   assert.ok(dealsFilteredText.includes('market_median_price_vnd'));
   assert.ok(dealsFilteredText.includes('inflated_fake_sale'));
-  assert.ok(dealsFilteredText.includes('locale: "cs"'));
+  assert.ok(dealsFilteredText.includes('locale: "en"'));
   assert.ok(dealsFilteredText.includes('EU Omnibus'));
   assert.ok(dealsFilteredText.includes('DOSafe'));
   assert.equal(/[\u2013\u2014]/.test(dealsFilteredText), false);

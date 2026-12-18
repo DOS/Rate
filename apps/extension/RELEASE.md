@@ -24,7 +24,7 @@ Release-readiness check of the extension built from `dev` at `fc9b820d` on 2026-
 3. Build and package from a clean checkout of the release commit with `pnpm install --frozen-lockfile` then `pnpm --filter @repo/extension run package:zip`. This validates `apps/extension/dist/` (MV3 manifest, real PNG icons, locales, zero forbidden dev files) and writes `apps/extension/release/rate-extension-v<version>.zip` with `manifest.json` at the top of the zip.
 4. Test the unpacked build in Chrome (`chrome://extensions`, Developer mode, Load unpacked `dist/`):
    - **Product pages:** on one product page each of Shopee, Tiki and CellphoneS, the pill appears and the side panel opens.
-   - **Language:** set Chrome to English, then Czech. The panel and the verdict follow the browser language, and en/cs never show the Vietnamese review summary (#1385).
+   - **Language:** set Chrome to English. The panel and the verdict follow the browser language, and en never shows the Vietnamese review summary (#1385).
    - **Opt-in:** the crowd opt-in is off by default, and its label names the fields it sends (#1230, #1241).
    - **Contribution erasure:** with the observation routes on, opt in, open a product page, then turn the opt-in off: the server holds no observation for the install's id afterwards, and with the network off the erasure is retried at the next start (#1606).
    - **Consent page:** a fresh install opens the consent page once, with "No" focused. Closing it leaves the opt-in off; "Yes" turns on the side panel toggle; reloading or updating the extension does not open it again (#1603).
@@ -33,7 +33,7 @@ Release-readiness check of the extension built from `dev` at `fc9b820d` on 2026-
    - Description and screenshots match the panel as it is now (the price list and the states from #1319).
    - The changelog below.
    - Privacy fields and the permission justifications are copied from `CHROMEWEBSTORE.md` sections 2 and 3, with https://rate.vn/privacy as the privacy policy.
-   - Optional: add the en listing text, since the extension now ships en and cs.
+   - Optional: add the en listing text, since the extension ships vi and en.
 6. Upload and submit for review. Watch for reviewer questions about the host permissions; section 2 of `CHROMEWEBSTORE.md` has the answers.
 
 ## 3. Store listing changelog
@@ -65,7 +65,7 @@ Release-readiness check of the extension built from `dev` at `fc9b820d` on 2026-
 
 **What's new (since 2.0.0, 2026-10-14)**
 
-- Vietnamese, English and Czech, following your browser language. The price verdict is shown in that language too.
+- Vietnamese and English, following your browser language. The price verdict is shown in that language too.
 - A clearer list of where to buy, with empty and error states. When a lookup is rate-limited or the network fails, press "Retry" to look it up again.
 - The toolbar badge shows at a glance whether the price you see is a good one. Sold-out listings no longer count towards the price comparison.
 - More accurate product matching: "iPhone 16" no longer matches the iPhone 16e. Category and brand pages are no longer mistaken for product pages.

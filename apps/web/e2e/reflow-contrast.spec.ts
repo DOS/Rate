@@ -9,14 +9,10 @@ const PHONE_PAGES = [
   '/smartphones/iphone-16-pro-max-256gb',
   '/merchants',
   '/compare',
-  // Longer sort labels pushed the catalog sideways in en and cs
-  // (DOS/Rate#1082).
+  // Longer sort labels pushed the catalog sideways in en (DOS/Rate#1082).
   '/en/smartphones',
-  '/cs/smartphones',
-  // Czech copy is the longest; the merchant rating line did not wrap
-  // (DOS/Rate#1084).
-  '/cs/leaderboard',
-  '/cs/merchants/excluded-review-store',
+  '/en/leaderboard',
+  '/en/merchants/excluded-review-store',
   // A long unbroken store name wraps in the header (DOS/Rate#1472).
   '/merchants/unbroken-name-store',
 ];

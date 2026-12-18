@@ -93,9 +93,10 @@ async function loadNavigationProgress() {
 function testLocaleSwitcherGuards(): void {
   // Locale allowlist, lone surrogates, control chars, and prototype-pollution keys.
   assert.equal(sanitizeSwitcherLocale('en'), 'en');
-  assert.equal(sanitizeSwitcherLocale(`  CS\u0000${LONE_HI}  `), 'cs');
+  assert.equal(sanitizeSwitcherLocale(`  EN\u0000${LONE_HI}  `), 'en');
+  assert.equal(sanitizeSwitcherLocale('cs'), 'vi');
   assert.equal(sanitizeSwitcherLocale('__proto__', 'en'), 'en');
-  assert.equal(sanitizeSwitcherLocale('constructor', 'cs'), 'cs');
+  assert.equal(sanitizeSwitcherLocale('constructor', 'vi'), 'vi');
   assert.equal(sanitizeSwitcherLocale('prototype', 'vi'), 'vi');
   assert.equal(sanitizeSwitcherLocale('toString', 'en'), 'en');
   assert.equal(sanitizeSwitcherLocale('fr; path=/evil', 'vi'), 'vi');
@@ -108,7 +109,7 @@ function testLocaleSwitcherGuards(): void {
   // Prototype-safe short code lookup.
   assert.equal(getSwitcherShortCode('vi'), 'VI');
   assert.equal(getSwitcherShortCode('en'), 'EN');
-  assert.equal(getSwitcherShortCode('cs'), 'CS');
+  assert.equal(getSwitcherShortCode('cs'), 'VI');
   assert.equal(getSwitcherShortCode('__proto__'), 'VI');
   assert.equal(getSwitcherShortCode('constructor'), 'VI');
   assert.equal(getSwitcherShortCode('toString'), 'VI');

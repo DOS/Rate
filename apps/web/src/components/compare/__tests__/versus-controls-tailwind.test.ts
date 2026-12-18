@@ -10,7 +10,6 @@ import {
   type AppRouterInstance,
 } from 'next/dist/shared/lib/app-router-context.shared-runtime';
 import { SearchParamsContext } from 'next/dist/shared/lib/hooks-client-context.shared-runtime';
-import csMessages from '../../../../locales/cs.json';
 import enMessages from '../../../../locales/en.json';
 import viMessages from '../../../../locales/vi.json';
 import { pickClientMessages } from '../../../lib/client-messages';
@@ -19,7 +18,7 @@ import UseCaseWeightBar, {
   type UseCaseWeightBarCopy,
 } from '../UseCaseWeightBar';
 
-type Locale = 'vi' | 'en' | 'cs';
+type Locale = 'vi' | 'en';
 
 const LEGACY_BOOTSTRAP_PATTERNS: ReadonlyArray<readonly [string, RegExp]> = [
   [
@@ -178,15 +177,12 @@ function assertCleanClasses(
 }
 
 function messagesFor(locale: Locale, scope: 'compare') {
-  const full =
-    locale === 'en' ? enMessages : locale === 'cs' ? csMessages : viMessages;
+  const full = locale === 'en' ? enMessages : viMessages;
   return pickClientMessages(full as unknown as Record<string, unknown>, scope);
 }
 
 function makeWeightCopy(locale: Locale): UseCaseWeightBarCopy {
-  const msgs = (
-    locale === 'en' ? enMessages : locale === 'cs' ? csMessages : viMessages
-  ).compare;
+  const msgs = (locale === 'en' ? enMessages : viMessages).compare;
   return {
     groupLabel: msgs.useCaseLabel,
     customizeBtn: msgs.customWeightsBtn,
@@ -690,7 +686,7 @@ async function main() {
   assert.equal(resolved.effectiveSlugA, 'iphone-16-pro-max');
   assert.equal(resolved.effectiveSlugB, 'galaxy-s25-ultra');
 
-  for (const locale of ['vi', 'en', 'cs'] as const) {
+  for (const locale of ['vi', 'en'] as const) {
     const copy = makeWeightCopy(locale);
     const cmpMessages = messagesFor(locale, 'compare');
 

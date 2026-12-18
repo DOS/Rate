@@ -338,12 +338,11 @@ export type MerchantAuditTranslateFn = (
 ) => string;
 
 function resolvePluralCategory(
-  locale: 'vi' | 'en' | 'cs',
+  locale: 'vi' | 'en',
   count: number
 ): 'one' | 'few' | 'other' {
   if (locale === 'vi' || !Number.isInteger(count)) return 'other';
   if (count === 1) return 'one';
-  if (locale === 'cs' && count >= 2 && count <= 4) return 'few';
   return 'other';
 }
 
@@ -354,7 +353,7 @@ function resolvePluralCategory(
  * bloat the shared i18n chunk across every route (DOS/Rate#3741).
  */
 export function createMerchantAuditTranslator(
-  locale: 'vi' | 'en' | 'cs',
+  locale: 'vi' | 'en',
   messages: Readonly<Record<string, string>>
 ): MerchantAuditTranslateFn {
   const numFmt =

@@ -187,8 +187,8 @@ function sanitizeAriaSegment(raw: unknown): string {
 
 /**
  * Formats one verdict parameter in the active catalogue language: VND prices
- * through `formatSafeExtensionVnd` (Czech NBSP grouping under `cs`, `en-US` commas under `en`, `vi-VN`
- * dots otherwise) and percentages with a decimal comma under `cs`. Returns
+ * through `formatSafeExtensionVnd` (`en-US` commas under `en`, `vi-VN`
+ * dots otherwise) and percentages with a decimal comma under `vi`. Returns
  * `null` when the value is missing or out of bounds.
  */
 function formatVerdictParam(
@@ -214,7 +214,7 @@ function formatVerdictParam(
       return formatted || null;
     }
     case 'pct': {
-      // en prints the server's decimal point; Czech and Vietnamese write a comma,
+      // en prints the server's decimal point; Vietnamese writes a comma,
       // as the site does (DOS/Rate#1326, #2376). The catalogue's own language decides,
       // so nothing is read from the browser.
       if (
@@ -225,7 +225,7 @@ function formatVerdictParam(
         return null;
       }
       const normalized = value === 0 ? 0 : value;
-      return t('langCode') === 'cs' || t('langCode') === 'vi'
+      return t('langCode') === 'vi'
         ? String(normalized).replace('.', ',')
         : String(normalized);
     }

@@ -128,7 +128,7 @@ function main() {
   ];
   const placeholders = (s: string) =>
     [...new Set([...s.matchAll(/\{(\w+)(?=[},])/g)].map((m) => m[1]))].sort();
-  for (const locale of ['en', 'cs']) {
+  for (const locale of ['en']) {
     const messages = readLocale(locale).productDetail!;
     for (const key of keys) {
       assert.ok(messages[key], `${locale}.productDetail.${key} is missing`);
@@ -281,7 +281,7 @@ function main() {
   );
 
   // DOS/Rate#1865: 1-click Truth Card PNG download copy & URL resolver across vi/en/cs
-  for (const locale of ['vi', 'en', 'cs'] as const) {
+  for (const locale of ['vi', 'en'] as const) {
     const pd = readLocale(locale).productDetail!;
     for (const k of [
       'shareAuditDownloadPngBtn',
@@ -308,7 +308,7 @@ function main() {
       pathname: '/smartphones/samsung-galaxy-s26-ultra-256gb',
       locale: 'cs',
     }),
-    '/api/v1/rate/og?type=product&slug=samsung-galaxy-s26-ultra-256gb&locale=cs&format=social&download=1'
+    '/api/v1/rate/og?type=product&slug=samsung-galaxy-s26-ultra-256gb&locale=vi&format=social&download=1'
   );
   assert.equal(
     resolveShareAuditOgDownloadUrl({
@@ -353,7 +353,7 @@ function main() {
 
   // DOS/Rate#1945: Decluttered hero UX, aligned seller count, collapsed empty
   // scoreboard boxes, variant strip under price, and single trophy icon.
-  for (const locale of ['vi', 'en', 'cs'] as const) {
+  for (const locale of ['vi', 'en'] as const) {
     const pd = readLocale(locale).productDetail!;
     for (const k of [
       'critEmpty',

@@ -438,7 +438,7 @@ type RouteContext = {
  * GET /api/v1/rate/merchants/[id]
  * Returns detailed Merchant Trust Profile, Dual Risk Breakdown, Listings with Fake Discount verdicts,
  * and recent buyer reviews with AI flags.
- * Accepts optional `?locale=vi|en|cs` (defaults to `vi`) to attach additive `display_name`
+ * Accepts optional `?locale=vi|en` (defaults to `vi`) to attach additive `display_name`
  * on each listing's `master_product` and `product_display_name` on each entry in `recent_reviews`
  * without mutating cached profile data or raw `name` / `product_title`.
  */

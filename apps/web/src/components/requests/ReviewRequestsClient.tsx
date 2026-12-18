@@ -58,13 +58,11 @@ const LONE_SURROGATE_RE =
 const ALL_CATEGORY_LABEL_BY_LOCALE: Readonly<Record<FormatLocale, string>> = {
   vi: 'Tất cả',
   en: 'All',
-  cs: 'Vše',
 };
 
 const CATEGORY_FILTER_ARIA_BY_LOCALE: Readonly<Record<FormatLocale, string>> = {
   vi: 'Danh mục',
   en: 'Categories',
-  cs: 'Kategorie',
 };
 
 export interface ReviewRequestsUrlState {

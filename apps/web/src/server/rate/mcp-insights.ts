@@ -876,7 +876,7 @@ const MCP_INSIGHTS_LOCALE_FIELD = z
   .max(32)
   .optional()
   .describe(
-    'Optional display language (`vi`, `en`, or `cs`; defaults to `vi`) for the additive `display_name` field while keeping raw `name` unchanged.'
+    'Optional display language (`vi` or `en`; defaults to `vi`) for the additive `display_name` field while keeping raw `name` unchanged.'
   );
 
 export const GetPriceHistorySummaryInputSchema = z.strictObject({

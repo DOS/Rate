@@ -26,7 +26,6 @@ import {
   type ForwardItemRelation,
   type ReverseItemRelation,
 } from '@repo/shared-data/rules';
-import csMessages from '../../../locales/cs.json';
 import enMessages from '../../../locales/en.json';
 import viMessages from '../../../locales/vi.json';
 import { isCanonicalTrayCategorySlug } from '../../components/compare/compare-tray';
@@ -192,38 +191,22 @@ async function main() {
   assert.ok(BANK_BRANCH_SERVICE_CODES.includes(rulesServiceSample));
 
   const branchTypeChecks = [
-    ['headquarters', 'Hội sở chính', 'Headquarters', 'Centrála'],
-    [
-      'main_branch',
-      'Chi nhánh chính / Sở giao dịch',
-      'Main branch',
-      'Hlavní pobočka',
-    ],
-    ['branch', 'Chi nhánh / Sở giao dịch', 'Branch', 'Pobočka'],
-    [
-      'transaction_office',
-      'Phòng giao dịch',
-      'Transaction Office',
-      'Obchodní místo',
-    ],
-    [
-      'atm_kiosk',
-      'Điểm ATM / Kiosk tự động',
-      'ATM / Self-service kiosk',
-      'Bankomat / Samoobslužný kiosek',
-    ],
+    ['headquarters', 'Hội sở chính', 'Headquarters'],
+    ['main_branch', 'Chi nhánh chính / Sở giao dịch', 'Main branch'],
+    ['branch', 'Chi nhánh / Sở giao dịch', 'Branch'],
+    ['transaction_office', 'Phòng giao dịch', 'Transaction Office'],
+    ['atm_kiosk', 'Điểm ATM / Kiosk tự động', 'ATM / Self-service kiosk'],
     [
       'priority_lounge',
       'Trung tâm khách hàng ưu tiên',
       'Priority banking lounge',
-      'Prémiová pobočka',
     ],
   ] as const;
   assert.deepEqual(
     branchTypeChecks.map(([code]) => code),
     [...BANK_BRANCH_TYPE_CODES]
   );
-  for (const [code, viVal, enVal, csVal] of branchTypeChecks) {
+  for (const [code, viVal, enVal] of branchTypeChecks) {
     assert.equal(
       buildCustomFieldDisplayRows(
         { branch_type: code },
@@ -240,18 +223,10 @@ async function main() {
       )[0]?.value,
       enVal
     );
-    assert.equal(
-      buildCustomFieldDisplayRows(
-        { branch_type: code },
-        'bank-branches',
-        'cs'
-      )[0]?.value,
-      csVal
-    );
   }
 
   for (const code of BANK_BRANCH_TYPE_CODES) {
-    for (const locale of ['vi', 'en', 'cs'] as const) {
+    for (const locale of ['vi', 'en'] as const) {
       const row = buildCustomFieldDisplayRows(
         { branch_type: code },
         'bank-branches',
@@ -265,7 +240,7 @@ async function main() {
   }
 
   for (const serviceCode of BANK_BRANCH_SERVICE_CODES) {
-    for (const locale of ['vi', 'en', 'cs'] as const) {
+    for (const locale of ['vi', 'en'] as const) {
       const row = buildCustomFieldDisplayRows(
         { services: serviceCode },
         'bank-branches',
@@ -747,7 +722,6 @@ async function main() {
   for (const [locale, rawMsgs, expectedLabel] of [
     ['vi', viMessages, 'Thuộc ngân hàng'],
     ['en', enMessages, 'Bank'],
-    ['cs', csMessages, 'Banka'],
   ] as const) {
     const forwardHtml = renderToStaticMarkup(
       React.createElement(
@@ -844,7 +818,6 @@ async function main() {
     'chi nhánh ngân hàng'
   );
   assert.equal(formatPlaceKindLabel('bank-branches', 'en'), 'bank branch');
-  assert.equal(formatPlaceKindLabel('bank-branches', 'cs'), 'pobočka banky');
   assert.ok(
     buildPlaceTitleCandidates({
       name: 'Vietcombank CN Bến Thành',
@@ -869,7 +842,6 @@ async function main() {
   for (const [locale, msgs] of [
     ['vi', viMessages],
     ['en', enMessages],
-    ['cs', csMessages],
   ] as const) {
     assert.ok(msgs.rate.nav['bank-branches']);
     assert.ok(msgs.rate.footer.links['bank-branches']);

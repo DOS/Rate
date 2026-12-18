@@ -19,7 +19,6 @@ const JARGON = [
 for (const [path, lang] of [
   [PRODUCT, 'vi'],
   [`/en${PRODUCT}`, 'en'],
-  [`/cs${PRODUCT}`, 'cs'],
 ] as const) {
   test(`product headings are plain on ${lang}`, async ({ page }) => {
     await page.goto(path);

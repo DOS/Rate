@@ -10,7 +10,6 @@ import {
   type AppRouterInstance,
 } from 'next/dist/shared/lib/app-router-context.shared-runtime';
 
-import csMessages from '../../../../locales/cs.json';
 import enMessages from '../../../../locales/en.json';
 import viMessages from '../../../../locales/vi.json';
 import { pickClientMessages } from '../../../lib/client-messages';
@@ -94,7 +93,6 @@ function isAxeLabelContainedInName(
 const localeCatalogs = {
   vi: viMessages,
   en: enMessages,
-  cs: csMessages,
 } as const;
 
 const sampleProducts = [
@@ -102,7 +100,7 @@ const sampleProducts = [
   'Samsung Galaxy S25 Ultra (5G, 256GB)',
 ] as const;
 
-const locales = ['vi', 'en', 'cs'] as const;
+const locales = ['vi', 'en'] as const;
 
 for (const locale of locales) {
   const fullMessages = localeCatalogs[locale];

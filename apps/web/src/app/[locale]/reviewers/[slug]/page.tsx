@@ -1414,7 +1414,7 @@ export default async function ReviewerProfilePage({
 
   const safeSlug = isValidReviewerSlug(profile.slug) ? profile.slug : slug;
   const { title, description } = buildReviewerSeoCopy(profile, t);
-  let homeLabel = lang === 'vi' ? 'Trang chủ' : lang === 'cs' ? 'Domů' : 'Home';
+  let homeLabel = lang === 'vi' ? 'Trang chủ' : 'Home';
   if (tNav) {
     try {
       const translatedHome = tNav('home');

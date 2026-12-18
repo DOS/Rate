@@ -14,7 +14,6 @@ import type { LeaderboardHubCategoryPreview } from '@/lib/leaderboard-hub';
 import { pickClientMessages } from '@/lib/client-messages';
 import viMessages from '../../../../locales/vi.json';
 import enMessages from '../../../../locales/en.json';
-import csMessages from '../../../../locales/cs.json';
 import {
   LeaderboardIcon,
   getLeaderboardCategoryIconName,
@@ -33,7 +32,6 @@ const webSrcDir = join(here, '..', '..', '..');
 const MESSAGES_BY_LOCALE = {
   vi: viMessages,
   en: enMessages,
-  cs: csMessages,
 } as const;
 
 function readWebSrc(relPath: string): string {
@@ -689,7 +687,7 @@ async function runTests() {
         .replace(/aria-controls="[^"]*"/g, 'aria-controls="POPOVER_ID"')
         .replace(/id="[^"]*"/g, 'id="POPOVER_ID"');
 
-    for (const locale of ['vi', 'en', 'cs'] as const) {
+    for (const locale of ['vi', 'en'] as const) {
       const messages = pickClientMessages(
         MESSAGES_BY_LOCALE[locale],
         'leaderboard'

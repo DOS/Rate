@@ -13,7 +13,6 @@ import { SearchParamsContext } from 'next/dist/shared/lib/hooks-client-context.s
 import type { MasterProduct } from '@repo/shared-data';
 import viMessages from '../../../../locales/vi.json';
 import enMessages from '../../../../locales/en.json';
-import csMessages from '../../../../locales/cs.json';
 import { pickClientMessages } from '@/lib/client-messages';
 import {
   COMPARE_HOME_SPRITE_ICON_NAMES,
@@ -30,12 +29,11 @@ import VersusMatchupSwitcher from '../VersusMatchupSwitcher';
 const here = dirname(fileURLToPath(import.meta.url));
 const webSrcDir = join(here, '..', '..', '..');
 
-type Locale = 'vi' | 'en' | 'cs';
+type Locale = 'vi' | 'en';
 
 const MESSAGES_BY_LOCALE = {
   vi: viMessages,
   en: enMessages,
-  cs: csMessages,
 } as const;
 
 const IntlProvider = NextIntlClientProvider as React.ComponentType<{
@@ -334,11 +332,7 @@ function runTests() {
     8.4
   );
 
-  for (const locale of [
-    'vi',
-    'en',
-    'cs',
-  ] as const satisfies readonly Locale[]) {
+  for (const locale of ['vi', 'en'] as const satisfies readonly Locale[]) {
     const messages = pickClientMessages(
       MESSAGES_BY_LOCALE[locale] as unknown as Record<string, unknown>,
       'compare'

@@ -15,12 +15,6 @@ const COPY = {
     radar: /(Below median|Cross-platform low)\s*\(-4\.9%\)/,
     tier: /^(High|Medium|Low) confidence|^Few verified samples|^Not enough verified samples/,
   },
-  cs: {
-    radar:
-      // Czech numbers group with a no-break space and use a decimal comma (#1369).
-      /(Pod mediánem|Minimum napříč obchody)\s*\(-4,9\s%\)/,
-    tier: /důvěryhodnost|^Málo ověřených vzorků|^Nedostatek ověřených vzorků/,
-  },
 };
 
 for (const [locale, copy] of Object.entries(COPY)) {

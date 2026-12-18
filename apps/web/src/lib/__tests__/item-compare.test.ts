@@ -1009,8 +1009,6 @@ async function main() {
     require('next-intl') as typeof import('next-intl');
   const { AppRouterContext } =
     require('next/dist/shared/lib/app-router-context.shared-runtime') as typeof import('next/dist/shared/lib/app-router-context.shared-runtime');
-  const csMessages =
-    require('../../../locales/cs.json') as typeof import('../../../locales/cs.json');
   const enMessages =
     require('../../../locales/en.json') as typeof import('../../../locales/en.json');
   const { pickClientMessages } =
@@ -1612,82 +1610,34 @@ async function main() {
     '/compare/[versus] generateMetadata passes lang to fitDescription'
   );
 
-  const tCompareCs = createTranslator({
-    locale: 'cs',
-    messages: csMessages,
+  const tCompareEn = createTranslator({
+    locale: 'en',
+    messages: enMessages,
     namespace: 'compare',
   });
   const nbspNameA = 'iPhone\u00A016';
   const nbspNameB = 'Pixel\u00A09';
-  const csNames = `${nbspNameA} vs ${nbspNameB}`;
-  const csCompareTitle = fitTitle(
-    [
-      tCompareCs('compareMetaTitleWithNames', { names: csNames }),
-      tCompareCs('compareMetaTitleWithNamesShort', { names: csNames }),
-      csNames,
-    ],
-    undefined,
-    'cs'
-  );
+  const enNames = `${nbspNameA} vs ${nbspNameB}`;
   const viCollapsedCompareTitle = fitTitle(
     [
-      tCompareCs('compareMetaTitleWithNames', { names: csNames }),
-      tCompareCs('compareMetaTitleWithNamesShort', { names: csNames }),
-      csNames,
+      tCompareEn('compareMetaTitleWithNames', { names: enNames }),
+      tCompareEn('compareMetaTitleWithNamesShort', { names: enNames }),
+      enNames,
     ],
     undefined,
     'vi'
   );
-  const csCompareDesc = fitDescription(
-    tCompareCs('compareMetaDescWithNames', { names: csNames }),
-    'cs'
-  );
   const enCollapsedCompareDesc = fitDescription(
-    tCompareCs('compareMetaDescWithNames', { names: csNames }),
+    tCompareEn('compareMetaDescWithNames', { names: enNames }),
     'en'
   );
   assert.ok(
-    csCompareTitle.includes('\u00A0'),
-    'Czech /compare title preserves U+00A0 non-breaking spaces'
-  );
-  assert.ok(
     !viCollapsedCompareTitle.includes('\u00A0'),
-    'Non-Czech /compare title collapses U+00A0 to ASCII spaces'
-  );
-  assert.ok(
-    csCompareDesc.includes('\u00A0'),
-    'Czech /compare description preserves U+00A0 non-breaking spaces'
+    'vi /compare title collapses U+00A0 to ASCII spaces'
   );
   assert.ok(
     !enCollapsedCompareDesc.includes('\u00A0'),
-    'Non-Czech /compare description collapses U+00A0 to ASCII spaces'
-  );
-  const csVersusTitle = fitTitle(
-    [
-      tCompareCs('versusMetaTitle', { nameA: nbspNameA, nameB: nbspNameB }),
-      tCompareCs('versusMetaTitleShort', {
-        nameA: nbspNameA,
-        nameB: nbspNameB,
-      }),
-      `${nbspNameA} vs ${nbspNameB}`,
-    ],
-    undefined,
-    'cs'
-  );
-  const csVersusDesc = fitDescription(
-    tCompareCs('versusMetaDescription', {
-      nameA: nbspNameA,
-      nameB: nbspNameB,
-    }),
-    'cs'
-  );
-  assert.ok(
-    csVersusTitle.includes('\u00A0'),
-    'Czech /compare/[versus] title preserves U+00A0 non-breaking spaces'
-  );
-  assert.ok(
-    csVersusDesc.includes('\u00A0'),
-    'Czech /compare/[versus] description preserves U+00A0 non-breaking spaces'
+    'en /compare description collapses U+00A0 to ASCII spaces'
   );
 
   // Guard decodeURIComponent in parseVersusSlugs against malformed % sequences (#1820).

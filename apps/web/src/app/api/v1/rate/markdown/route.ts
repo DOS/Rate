@@ -117,7 +117,6 @@ import {
   renderVersusMarkdown,
   verifyMarkdownNegotiationProof,
 } from '@/lib/markdown-view';
-import csMessages from '../../../../../../locales/cs.json';
 import enMessages from '../../../../../../locales/en.json';
 import viMessages from '../../../../../../locales/vi.json';
 import { isOfferCurrent } from '@/lib/product-market-stats';
@@ -148,7 +147,6 @@ import { normalizeRateLocale } from '@/lib/rate-i18n';
 const LOCALE_MESSAGES = {
   vi: viMessages,
   en: enMessages,
-  cs: csMessages,
 } as const;
 
 type LocaleMessagesEntry =
@@ -665,7 +663,7 @@ export async function OPTIONS() {
 }
 
 /**
- * GET /api/v1/rate/markdown?path=<negotiable-path>&locale=vi|en|cs
+ * GET /api/v1/rate/markdown?path=<negotiable-path>&locale=vi|en
  * Renders clean, bounded Markdown views of public Rate.vn routes using cached
  * server loaders only (no outbound untrusted fetches).
  */

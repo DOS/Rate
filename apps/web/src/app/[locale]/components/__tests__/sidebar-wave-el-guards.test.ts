@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import csMessages from '../../../../../locales/cs.json';
 import enMessages from '../../../../../locales/en.json';
 import viMessages from '../../../../../locales/vi.json';
 
@@ -67,7 +66,6 @@ test('sidebar.jreviewsRatingHeader omits internal JReviews jargon across vi, en,
   const expected = {
     vi: { messages: viMessages, header: 'Điểm đánh giá' },
     en: { messages: enMessages, header: 'Rating' },
-    cs: { messages: csMessages, header: 'Hodnocení' },
   } as const;
 
   for (const [locale, { messages, header }] of Object.entries(expected)) {

@@ -11,7 +11,6 @@ import {
   AppRouterContext,
   type AppRouterInstance,
 } from 'next/dist/shared/lib/app-router-context.shared-runtime';
-import csMessages from '../../../../locales/cs.json';
 import enMessages from '../../../../locales/en.json';
 import viMessages from '../../../../locales/vi.json';
 import { pickClientMessages } from '@/lib/client-messages';
@@ -30,11 +29,10 @@ import {
 const here = dirname(fileURLToPath(import.meta.url));
 const webSrcDir = join(here, '..', '..', '..');
 
-const LOCALES = ['vi', 'en', 'cs'] as const;
+const LOCALES = ['vi', 'en'] as const;
 const MESSAGES_BY_LOCALE = {
   vi: viMessages,
   en: enMessages,
-  cs: csMessages,
 } as const;
 
 const mockRouter: AppRouterInstance = {

@@ -266,7 +266,7 @@ describe('seo metadata and json-ld guards (DOS/Rate#3136)', () => {
         productJsonLdImagesOrCard(['https://rate.vn/a.png'], SHARE_IMAGE.url),
         ['https://rate.vn/a.png']
       );
-      assert.equal(defaultOpenGraph('cs').locale, 'cs_CZ');
+      assert.equal(defaultOpenGraph('en').locale, 'en_US');
       assert.equal(defaultTwitterCard().card, 'summary_large_image');
 
       const notes = buildProductNotesItemList(['Fast', 'Quiet']);

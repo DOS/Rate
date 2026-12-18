@@ -24,7 +24,7 @@ assert.equal(
 );
 assert.equal(resolveOgCardName(CJK, '/hotels', 'place', 'en', 72), 'Hotel');
 assert.equal(resolveOgCardName(CJK, '/hotels', 'place', 'vi', 72), 'Khách sạn');
-assert.equal(resolveOgCardName('酒店', '/hotels', 'place', 'cs', 72), 'Hotel');
+assert.equal(resolveOgCardName('酒店', '/hotels', 'place', 'en', 72), 'Hotel');
 // A mixed name keeps its drawable part.
 assert.match(
   resolveOgCardName(`Eastin ${CJK}`, '/hotels', 'place', 'en', 72),
@@ -80,12 +80,8 @@ assert.equal(
   resolveOgCardName(CJK, '/services', 'service', 'en', 60),
   'Services'
 );
-assert.equal(
-  resolveOgCardName(CJK, '/services', 'service', 'cs', 60),
-  'Služby'
-);
-// Slug and category fallbacks in vi and cs, location fallback in cs.
-for (const locale of ['vi', 'cs'] as const) {
+// Slug, category, and location fallbacks in vi and en.
+for (const locale of ['vi', 'en'] as const) {
   assert.equal(
     resolveOgCardName(CJK, '/smartphones', null, locale, 72, {
       slug: 'iphone-16-pro',
@@ -116,7 +112,7 @@ for (const cat of [
   'laptops',
   'deals',
 ]) {
-  for (const locale of ['vi', 'en', 'cs'] as const) {
+  for (const locale of ['vi', 'en'] as const) {
     assert.ok(
       resolveOgCardName(CJK, `/${cat}`, null, locale, 60),
       `${cat}/${locale}`
@@ -145,7 +141,7 @@ const place = (name: string): ProductTruthCardData =>
     hasFakeSaleTrap: false,
   }) as unknown as ProductTruthCardData;
 
-for (const locale of ['vi', 'en', 'cs'] as const) {
+for (const locale of ['vi', 'en'] as const) {
   for (const format of ['og', 'social'] as const) {
     const html = renderToStaticMarkup(
       buildOgTruthCardElement(place(CJK), format, locale)

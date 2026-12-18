@@ -14,7 +14,6 @@ import {
 // DOS/Rate#2195: importer codes without hyphens must print localized names.
 assert.equal(formatVietnamProvinceLabel('hanoi', 'vi'), 'Hà Nội');
 assert.equal(formatVietnamProvinceLabel('hanoi', 'en'), 'Hanoi');
-assert.equal(formatVietnamProvinceLabel('hanoi', 'cs'), 'Hanoj');
 assert.equal(formatVietnamProvinceLabel('hcm', 'vi'), 'TP. Hồ Chí Minh');
 assert.equal(formatVietnamProvinceLabel('danang', 'vi'), 'Đà Nẵng');
 assert.equal(formatVietnamProvinceLabel('danang', 'en'), 'Da Nang');
@@ -57,7 +56,6 @@ assert.equal(
 assert.equal(formatPlaceBrandLabel('Independent', 'vi'), 'Độc lập');
 assert.equal(formatPlaceBrandLabel(' independent ', 'vi'), 'Độc lập');
 assert.equal(formatPlaceBrandLabel('Independent', 'en'), 'Independent');
-assert.equal(formatPlaceBrandLabel('Independent', 'cs'), 'Nezávislé');
 assert.equal(formatPlaceBrandLabel('Starbucks', 'vi'), 'Starbucks');
 assert.equal(formatPlaceBrandLabel(null, 'vi'), '');
 assert.equal(formatPlaceBrandLabel(undefined), '');
@@ -65,9 +63,8 @@ assert.equal(formatPlaceBrandLabel(undefined), '');
 // DOS/Rate#3748 (related to #3636): numbered Vietnam districts are strictly
 // 1..12 (TP.HCM). Street-number parsing artifacts like `q43` from "43 Quan Su"
 // must return null instead of polluting titles, badges, facets, or JSON-LD.
-for (const locale of ['vi', 'en', 'cs'] as const) {
-  const prefix =
-    locale === 'vi' ? 'Quận' : locale === 'cs' ? 'Obvod' : 'District';
+for (const locale of ['vi', 'en'] as const) {
+  const prefix = locale === 'vi' ? 'Quận' : 'District';
   assert.equal(formatVietnamDistrictLabel('q1', locale), `${prefix} 1`);
   assert.equal(formatVietnamDistrictLabel('quan-1', locale), `${prefix} 1`);
   assert.equal(formatVietnamDistrictLabel('q12', locale), `${prefix} 12`);
@@ -122,7 +119,6 @@ for (const valid of [
 
 assert.equal(formatPlaceLocationDisplay('q43', 'ha-noi', 'vi'), 'Hà Nội');
 assert.equal(formatPlaceLocationDisplay('quan-43', 'ha-noi', 'en'), 'Hanoi');
-assert.equal(formatPlaceLocationDisplay('q43', 'ha-noi', 'cs'), 'Hanoj');
 assert.equal(formatPlaceLocationDisplay('q43', null, 'vi'), null);
 assert.equal(formatPlaceLocationBadge('q43', null, 'vi'), null);
 assert.equal(formatPlaceLocationBadge('q43', 'ha-noi', 'vi'), 'Hà Nội');

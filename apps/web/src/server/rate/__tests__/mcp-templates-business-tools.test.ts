@@ -194,7 +194,6 @@ function makeMerchantProfile(
           display_names: {
             vi: 'Điện thoại iPhone 16 Pro Max 256GB',
             en: 'Apple iPhone 16 Pro Max 256GB',
-            cs: 'Apple iPhone 16 Pro Max 256GB (CZ)',
           },
           brand: 'Apple',
           category_slug: 'smartphones',

@@ -7,10 +7,8 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { createTranslator } from 'next-intl';
 import { baitReport as baitReportVi } from '../bait-report-locale-vi';
 import { baitReport as baitReportEn } from '../bait-report-locale-en';
-import { baitReport as baitReportCs } from '../bait-report-locale-cs';
 import { merchantAuditMessages as merchantAuditVi } from '../merchant-audit-locale-vi';
 import { merchantAuditMessages as merchantAuditEn } from '../merchant-audit-locale-en';
-import { merchantAuditMessages as merchantAuditCs } from '../merchant-audit-locale-cs';
 import { MerchantIcon, type MerchantIconName } from '../MerchantIcon';
 import { BaitPriceReportDialog } from '../BaitPriceReportModal';
 import MerchantBaitReportButton from '../MerchantBaitReportButton';
@@ -27,7 +25,7 @@ import MerchantShareAuditButton, {
 
 const WEB_ROOT = resolve(import.meta.dirname, '../../../..');
 
-function readLocaleJson(locale: 'vi' | 'en' | 'cs'): {
+function readLocaleJson(locale: 'vi' | 'en'): {
   baitReport: Record<string, string>;
   merchants: Record<string, string>;
 } {
@@ -54,7 +52,6 @@ describe('Merchant Detail CWV HTML payload guards (DOS/Rate#3741)', () => {
   it('keeps lean bait-report and merchant-audit locale modules in exact parity with locales/*.json', () => {
     assert.deepEqual(baitReportVi, readLocaleJson('vi').baitReport);
     assert.deepEqual(baitReportEn, readLocaleJson('en').baitReport);
-    assert.deepEqual(baitReportCs, readLocaleJson('cs').baitReport);
 
     const auditKeys = Object.keys(merchantAuditVi);
     assert.deepEqual(
@@ -65,21 +62,16 @@ describe('Merchant Detail CWV HTML payload guards (DOS/Rate#3741)', () => {
       merchantAuditEn,
       pickKeys(readLocaleJson('en').merchants, auditKeys)
     );
-    assert.deepEqual(
-      merchantAuditCs,
-      pickKeys(readLocaleJson('cs').merchants, auditKeys)
-    );
   });
 
-  it('matches next-intl createTranslator output byte-for-byte across vi, en, and cs plural counts', () => {
+  it('matches next-intl createTranslator output byte-for-byte across vi and en plural counts', () => {
     const localeMaps = {
       vi: merchantAuditVi,
       en: merchantAuditEn,
-      cs: merchantAuditCs,
     } as const;
     const sampleCounts = [0, 1, 2, 3, 4, 5, 11, 42, 1234] as const;
 
-    for (const locale of ['vi', 'en', 'cs'] as const) {
+    for (const locale of ['vi', 'en'] as const) {
       const leanTranslator = createMerchantAuditTranslator(
         locale,
         localeMaps[locale]
@@ -328,15 +320,15 @@ describe('Merchant Detail CWV HTML payload guards (DOS/Rate#3741)', () => {
     );
   });
 
-  it('guards createMerchantAuditTranslator against non-finite counts, fractional cs plurals, malformed braces, and prototype keys', () => {
-    const csFn = createMerchantAuditTranslator('cs', merchantAuditCs);
+  it('guards createMerchantAuditTranslator against non-finite counts, fractional plurals, malformed braces, and prototype keys', () => {
+    const enFn = createMerchantAuditTranslator('en', merchantAuditEn);
     assert.equal(
-      csFn('mdProductsLine', { count: 'Infinity' }),
-      '- **Sledované standardizované modely:** 0 modelů'
+      enFn('mdProductsLine', { count: 'Infinity' }),
+      '- **Tracked canonical products:** 0 models'
     );
     assert.equal(
-      csFn('mdProductsLine', { count: 2.5 }),
-      '- **Sledované standardizované modely:** 2,5 modelů'
+      enFn('mdProductsLine', { count: 2.5 }),
+      '- **Tracked canonical products:** 2.5 models'
     );
     const edgeFn = createMerchantAuditTranslator('en', {
       mdHeading: '{name} {count, plural, __proto__ {bad} other {# ok}}',
@@ -432,13 +424,11 @@ describe('Merchant Detail CWV HTML payload guards (DOS/Rate#3741)', () => {
       'src/components/merchants/merchant-audit-export.ts',
       'src/components/merchants/merchant-audit-locale-vi.ts',
       'src/components/merchants/merchant-audit-locale-en.ts',
-      'src/components/merchants/merchant-audit-locale-cs.ts',
       'src/components/merchants/MerchantShareAuditButton.tsx',
       'src/components/merchants/MerchantBaitReportButton.tsx',
       'src/components/merchants/BaitPriceReportDialogLoader.tsx',
       'src/components/merchants/bait-report-locale-vi.ts',
       'src/components/merchants/bait-report-locale-en.ts',
-      'src/components/merchants/bait-report-locale-cs.ts',
     ];
     for (const relPath of files) {
       const content = readFileSync(resolve(WEB_ROOT, relPath), 'utf8');

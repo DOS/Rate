@@ -625,82 +625,56 @@ export default function ReverseRelatedItemsSection({
     'relatedTrackRecordBankHeading',
     locale === 'vi'
       ? 'Tổng quan hệ sinh thái sản phẩm của {name}'
-      : locale === 'cs'
-        ? 'Přehled finančních produktů banky {name}'
-        : 'Financial product track record for {name}'
+      : 'Financial product track record for {name}'
   );
   const bankProductCountLabel = readBankDetailString(
     allMessages,
     'relatedKpiBankProductCountLabel',
-    locale === 'vi'
-      ? 'Sản phẩm phát hành'
-      : locale === 'cs'
-        ? 'Vydané produkty'
-        : 'Issued products'
+    locale === 'vi' ? 'Sản phẩm phát hành' : 'Issued products'
   );
   const allCategoriesLabel = readBankDetailString(
     allMessages,
     'relatedAllCategories',
-    locale === 'vi' ? 'Tất cả' : locale === 'cs' ? 'Vše' : 'All'
+    locale === 'vi' ? 'Tất cả' : 'All'
   );
   const annualFeeFreeLabel = readBankDetailString(
     allMessages,
     'relatedAnnualFeeFree',
-    locale === 'vi' ? 'Miễn phí' : locale === 'cs' ? 'Zdarma' : 'Free'
+    locale === 'vi' ? 'Miễn phí' : 'Free'
   );
   const annualFeeTpl = readBankDetailString(
     allMessages,
     'relatedAnnualFeeLabel',
-    locale === 'vi'
-      ? 'Phí thường niên: {fee}'
-      : locale === 'cs'
-        ? 'Roční poplatek: {fee}'
-        : 'Annual fee: {fee}'
+    locale === 'vi' ? 'Phí thường niên: {fee}' : 'Annual fee: {fee}'
   );
   const interestRateTpl = readBankDetailString(
     allMessages,
     'relatedInterestRateLabel',
-    locale === 'vi'
-      ? 'Lãi suất: {rate}'
-      : locale === 'cs'
-        ? 'Úroková sazba: {rate}'
-        : 'Interest rate: {rate}'
+    locale === 'vi' ? 'Lãi suất: {rate}' : 'Interest rate: {rate}'
   );
   const monthlyPriceTpl = readBankDetailString(
     allMessages,
     'relatedMonthlyPriceLabel',
-    locale === 'vi'
-      ? 'Giá cước: {price}'
-      : locale === 'cs'
-        ? 'Cena: {price}'
-        : 'Price: {price}'
+    locale === 'vi' ? 'Giá cước: {price}' : 'Price: {price}'
   );
   const hostingHeadingTpl = readBankDetailString(
     allMessages,
     'relatedTrackRecordHostingHeading',
     locale === 'vi'
       ? 'Tổng quan dịch vụ hosting & cloud của {name}'
-      : locale === 'cs'
-        ? 'Přehled hostingových a cloudových tarifů {name}'
-        : 'Hosting & cloud plans for {name}'
+      : 'Hosting & cloud plans for {name}'
   );
   const telecomHeadingTpl = readBankDetailString(
     allMessages,
     'relatedTrackRecordTelecomHeading',
     locale === 'vi'
       ? 'Tổng quan gói cước viễn thông của {name}'
-      : locale === 'cs'
-        ? 'Přehled telekomunikačních tarifů {name}'
-        : 'Telecom & internet plans for {name}'
+      : 'Telecom & internet plans for {name}'
   );
   const servicePlanCountLabel = readBankDetailString(
     allMessages,
     'relatedKpiServicePlanCountLabel',
-    locale === 'vi'
-      ? 'Gói dịch vụ cung cấp'
-      : locale === 'cs'
-        ? 'Poskytované služby'
-        : 'Services provided'
+    locale === 'vi' ? 'Gói dịch vụ cung cấp' : 'Services provided'
   );
 
   const safeEntityName = sanitizeInlineText(entityName, MAX_TEXT_LEN, true);

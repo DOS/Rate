@@ -162,7 +162,7 @@ function testValidLookupsAndScoring(): void {
   );
   assert.equal(
     getRatingUseCasePresetLabel(presets[0]!, 'cs-CZ'),
-    presets[0]!.label.cs
+    presets[0]!.label.en
   );
   assert.equal(
     getRatingUseCasePresetLabel(presets[0]!, null),
@@ -218,10 +218,9 @@ function testPrototypePollutionAndUnsafeKeys(): void {
     ['software', 5],
     ['value', 5],
     ['screen', 5],
-    ['label', { vi: 'Polluted VI', en: 'Polluted EN', cs: 'Polluted CS' }],
+    ['label', { vi: 'Polluted VI', en: 'Polluted EN' }],
     ['vi', 'Polluted VI'],
     ['en', 'Polluted EN'],
-    ['cs', 'Polluted CS'],
   ];
   for (const [k, v] of polluted) {
     Object.defineProperty(objProto, k, {
@@ -326,7 +325,7 @@ function testDescriptorAndArrayPrototypePollution(): void {
 
 function testRevokedProxiesNonPlainAndSparseArrays(): void {
   const revokedObj = makeRevokedProxy({ ...makeValidSmartphoneRatings() });
-  const revokedLabel = makeRevokedProxy({ vi: 'a', en: 'b', cs: 'c' });
+  const revokedLabel = makeRevokedProxy({ vi: 'a', en: 'b' });
   const revokedStr = makeRevokedProxy({}) as unknown as string;
   const hostile = makeHostileObject();
 
@@ -394,15 +393,12 @@ function testRevokedProxiesNonPlainAndSparseArrays(): void {
     ''
   );
   assert.equal(
-    getRatingCriterionLabel(
-      { label: { vi: 'OK', en: 'OK', cs: 'OK' } },
-      revokedStr
-    ),
+    getRatingCriterionLabel({ label: { vi: 'OK', en: 'OK' } }, revokedStr),
     'OK'
   );
   assert.equal(
     getRatingCriterionLabel(
-      { label: { vi: 'OK', en: 'OK', cs: 'OK' } },
+      { label: { vi: 'OK', en: 'OK' } },
       hostile as unknown as string
     ),
     'OK'
@@ -549,7 +545,7 @@ function testThrowingGettersNonFiniteNumbersAndLoneSurrogates(): void {
   );
   assert.equal(
     getRatingCriterionLabel(
-      { label: { vi: 'Pin\uD800 tốt\uDFFF', en: 'Good', cs: 'Dobré' } },
+      { label: { vi: 'Pin\uD800 tốt\uDFFF', en: 'Good' } },
       '\uD800vi-VN\uDFFF'
     ),
     'Pin tốt'

@@ -18,20 +18,18 @@ import {
   sanitizePublicHttpsUrl,
   serializeJsonLd,
 } from '@/lib/seo';
-import csMessages from '../../../../locales/cs.json';
 import enMessages from '../../../../locales/en.json';
 import viMessages from '../../../../locales/vi.json';
 
 const testDir = dirname(fileURLToPath(import.meta.url));
 const localeDir = join(testDir, '..');
 
-const LOCALES = ['vi', 'en', 'cs'] as const;
+const LOCALES = ['vi', 'en'] as const;
 type Locale = (typeof LOCALES)[number];
 
 const MESSAGES_BY_LOCALE: Record<Locale, Record<string, unknown>> = {
   vi: viMessages as unknown as Record<string, unknown>,
   en: enMessages as unknown as Record<string, unknown>,
-  cs: csMessages as unknown as Record<string, unknown>,
 };
 
 function extractJsonLdScripts(html: string): Record<string, unknown>[] {
@@ -423,8 +421,7 @@ describe('E-E-A-T & social card SEO parity (DOS/Rate#3778)', () => {
             locale: string;
             namespace: string;
           }) => {
-            const safeLocale: Locale =
-              locale === 'en' || locale === 'cs' ? locale : 'vi';
+            const safeLocale: Locale = locale === 'en' ? 'en' : 'vi';
             return createTranslator({
               locale: safeLocale,
               messages: MESSAGES_BY_LOCALE[safeLocale],

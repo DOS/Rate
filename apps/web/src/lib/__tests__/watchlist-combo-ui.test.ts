@@ -11,11 +11,10 @@ import {
 } from 'next/dist/shared/lib/app-router-context.shared-runtime';
 import type { MasterProduct } from '@repo/shared-data';
 
-import csMessages from '../../../locales/cs.json';
 import enMessages from '../../../locales/en.json';
 import viMessages from '../../../locales/vi.json';
 import { pickClientMessages } from '../client-messages';
-import { NBSP, formatPriceVnd } from '../locale-format';
+import { formatPriceVnd } from '../locale-format';
 import { evaluateMerchantTrustBadge } from '../merchant-trust-badge';
 import type { CrossPlatformDealRadarResponse } from '../../server/rate/deals';
 import WatchlistWorkspace, {
@@ -72,7 +71,6 @@ const IntlProvider = NextIntlClientProvider as React.ComponentType<{
 const localeCatalogs = {
   vi: viMessages,
   en: enMessages,
-  cs: csMessages,
 } as const;
 
 function collectPlaceholders(template: string): string[] {
@@ -669,7 +667,7 @@ async function main() {
   assert.equal(formatComboTrustScore(92.4, 'cs'), '92,4');
   assert.equal(formatComboTrustScore(92, 'en'), '92');
 
-  for (const loc of ['vi', 'en', 'cs'] as const) {
+  for (const loc of ['vi', 'en'] as const) {
     const messages = pickClientMessages(localeCatalogs[loc], 'watchlist');
     const workspaceHtml = renderToStaticMarkup(
       React.createElement(
@@ -752,14 +750,8 @@ async function main() {
         `${loc}: watchlist workspace HTML must not include banned jargon "${banned}"`
       );
     }
-    if (loc === 'cs') {
-      assert.ok(html.includes(`2${NBSP}470${NBSP}000${NBSP}₫`));
-      assert.ok(html.includes(`9,5${NBSP}%`));
-      assert.ok(html.includes('2 obchody'));
-    } else {
-      assert.ok(html.includes(loc === 'vi' ? '2.470.000 ₫' : '2,470,000 ₫'));
-      assert.ok(html.includes(loc === 'vi' ? '9,5%' : '9.5%'));
-    }
+    assert.ok(html.includes(loc === 'vi' ? '2.470.000 ₫' : '2,470,000 ₫'));
+    assert.ok(html.includes(loc === 'vi' ? '9,5%' : '9.5%'));
     const svgs = [
       ...(workspaceHtml.match(/<svg\b[^>]*>/g) ?? []),
       ...(html.match(/<svg\b[^>]*>/g) ?? []),
@@ -923,7 +915,7 @@ async function main() {
     ['m-clean']
   );
 
-  for (const loc of ['vi', 'en', 'cs'] as const) {
+  for (const loc of ['vi', 'en'] as const) {
     const messages = pickClientMessages(localeCatalogs[loc], 'merchants');
     const dirHtml = renderToStaticMarkup(
       React.createElement(
@@ -1049,17 +1041,14 @@ async function main() {
   }
 
   // =========================================================================
-  // 5. vi / en / cs key parity, placeholders, Czech plurals & zero em/en-dashes
+  // 5. vi / en key parity, placeholders & zero em/en-dashes
   // =========================================================================
   for (const ns of ['watchlist', 'merchants'] as const) {
     const viNs = viMessages[ns] as Record<string, string>;
     const enNs = enMessages[ns] as Record<string, string>;
-    const csNs = csMessages[ns] as Record<string, string>;
     const viKeys = Object.keys(viNs).sort();
     const enKeys = Object.keys(enNs).sort();
-    const csKeys = Object.keys(csNs).sort();
     assert.deepEqual(viKeys, enKeys, `${ns}: vi/en keys must match`);
-    assert.deepEqual(csKeys, enKeys, `${ns}: cs/en keys must match`);
     for (const key of enKeys) {
       const enPh = collectPlaceholders(enNs[key]!);
       assert.deepEqual(
@@ -1067,15 +1056,9 @@ async function main() {
         enPh,
         `${ns}.${key}: vi placeholders must match en`
       );
-      assert.deepEqual(
-        collectPlaceholders(csNs[key]!),
-        enPh,
-        `${ns}.${key}: cs placeholders must match en`
-      );
       for (const [locName, val] of [
         ['vi', viNs[key]!],
         ['en', enNs[key]!],
-        ['cs', csNs[key]!],
       ] as const) {
         assert.equal(
           val.includes('\u2014') || val.includes('\u2013'),
@@ -1086,21 +1069,8 @@ async function main() {
     }
   }
 
-  // Czech pluralization check for comboStoresCount
-  const csTranslator = createTranslator({ locale: 'cs', messages: csMessages });
+  // English pluralization check for comboStoresCount
   const enTranslator = createTranslator({ locale: 'en', messages: enMessages });
-  assert.equal(
-    csTranslator('watchlist.comboStoresCount' as never, { count: 1 } as never),
-    '1 obchod'
-  );
-  assert.equal(
-    csTranslator('watchlist.comboStoresCount' as never, { count: 3 } as never),
-    '3 obchody'
-  );
-  assert.equal(
-    csTranslator('watchlist.comboStoresCount' as never, { count: 5 } as never),
-    '5 obchodů'
-  );
   assert.equal(
     enTranslator('watchlist.comboStoresCount' as never, { count: 1 } as never),
     '1 store'
@@ -1234,7 +1204,7 @@ async function main() {
     false
   );
 
-  for (const loc of ['vi', 'en', 'cs'] as const) {
+  for (const loc of ['vi', 'en'] as const) {
     const messages = pickClientMessages(localeCatalogs[loc], 'watchlist');
     const wlMsgs = messages.watchlist as Record<string, string>;
     const incompleteNullHtml = renderToStaticMarkup(
@@ -1575,16 +1545,10 @@ async function main() {
   for (const ns of ['compare', 'productDetail'] as const) {
     const viNs = viMessages[ns] as Record<string, string>;
     const enNs = enMessages[ns] as Record<string, string>;
-    const csNs = csMessages[ns] as Record<string, string>;
     assert.deepEqual(
       Object.keys(viNs).sort(),
       Object.keys(enNs).sort(),
       `${ns}: vi/en keys must match`
-    );
-    assert.deepEqual(
-      Object.keys(csNs).sort(),
-      Object.keys(enNs).sort(),
-      `${ns}: cs/en keys must match`
     );
   }
   for (const [locName, cat] of Object.entries(localeCatalogs)) {
@@ -1762,7 +1726,7 @@ async function main() {
   assert.equal(offPresetShipEval.shippingPresetValid, false);
 
   // Guard 3 SSR checks: enabled button, disabled + hint on minTrust=81 / shippingVnd=12345 / stale query
-  for (const loc of ['vi', 'en', 'cs'] as const) {
+  for (const loc of ['vi', 'en'] as const) {
     const messages = pickClientMessages(localeCatalogs[loc], 'watchlist');
     const wlMsgs = messages.watchlist as Record<string, string>;
 
@@ -2004,7 +1968,7 @@ async function main() {
         addedAt: '2026-11-26T00:00:00.000Z',
       },
     ];
-    for (const loc of ['vi', 'en', 'cs'] as const) {
+    for (const loc of ['vi', 'en'] as const) {
       const messages = pickClientMessages(localeCatalogs[loc], 'watchlist');
       const comboHtml = renderToStaticMarkup(
         React.createElement(
