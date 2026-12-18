@@ -1481,7 +1481,10 @@
     "intentDrawerCompareAddAria": "Thêm {name} vào khay so sánh",
     "intentDrawerCompareRemoveAria": "Bỏ {name} khỏi khay so sánh",
     "intentDrawerCompareLimitNotice": "Khay so sánh đã đủ {max} sản phẩm. Bỏ bớt 1 sản phẩm để thêm mới.",
-    "intentDrawerCompareCategorySwitchedNotice": "Đã chuyển khay so sánh sang danh mục này để so sánh các sản phẩm cùng loại."
+    "intentDrawerCompareCategorySwitchedNotice": "Đã chuyển khay so sánh sang danh mục này để so sánh các sản phẩm cùng loại.",
+    "intentHeaderNewDealsBadge": "+{count} deal mới",
+    "intentDrawerNewBadge": "Mới",
+    "intentDrawerPriceDropBadge": "Giảm thêm -{amount}"
   },
   "deals": {
     "metaTitle": "Deal đáng tiền đã kiểm tra trên 22 sàn | Rate.vn",

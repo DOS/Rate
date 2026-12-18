@@ -1481,7 +1481,10 @@
     "intentDrawerCompareAddAria": "Add {name} to compare tray",
     "intentDrawerCompareRemoveAria": "Remove {name} from compare tray",
     "intentDrawerCompareLimitNotice": "Compare tray is full ({max} items max). Remove one item to add another.",
-    "intentDrawerCompareCategorySwitchedNotice": "Switched the compare tray to this category to compare matching products."
+    "intentDrawerCompareCategorySwitchedNotice": "Switched the compare tray to this category to compare matching products.",
+    "intentHeaderNewDealsBadge": "+{count} new",
+    "intentDrawerNewBadge": "New",
+    "intentDrawerPriceDropBadge": "Dropped -{amount}"
   },
   "deals": {
     "metaTitle": "Best-value deals, checked across 22 stores | Rate.vn",
