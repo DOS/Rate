@@ -3,7 +3,59 @@ import { contrastOf, expectReadable, settled } from './contrast-helpers';
 
 // Visual craft, composited WCAG 2.1 AA contrast (>= 4.5:1), and responsive
 // geometry guards for Desktop 1440x900 and Mobile 390x844 across /, /deals,
-// /watchlist, and the Compare Tray -> /compare flow (DOS/Rate#4292, #4308).
+// /watchlist, and the Compare Tray -> /compare flow (DOS/Rate#4292, #4308, #4315).
+
+async function waitForFullyOpaque(locator: Locator, where: string) {
+  await expect
+    .poll(
+      async () =>
+        locator.evaluateAll((els) => {
+          const visible = els.filter((el) => {
+            const r = el.getBoundingClientRect();
+            return r.width > 0 && r.height > 0;
+          });
+          if (visible.length === 0) return 'no visible elements';
+          for (const el of visible) {
+            for (let n: Element | null = el; n; n = n.parentElement) {
+              const opacity = Number(getComputedStyle(n).opacity);
+              if (!Number.isFinite(opacity) || opacity < 0.999) {
+                const tag = n.tagName.toLowerCase();
+                const testId = n.getAttribute('data-testid');
+                return `opacity=${opacity} on ${tag}${testId ? `[data-testid="${testId}"]` : ''}`;
+              }
+              if (typeof n.getAnimations === 'function') {
+                const active = n.getAnimations().find((anim) => {
+                  // Ignore scroll-driven animations (e.g. .scrollFadeX ScrollTimeline)
+                  // whose playState remains "running" indefinitely while idle.
+                  if (anim.timeline !== document.timeline) return false;
+                  if (anim.playState !== 'running' && !anim.pending) {
+                    return false;
+                  }
+                  const iterations = anim.effect?.getTiming().iterations;
+                  return iterations !== Infinity;
+                });
+                if (active) {
+                  const tag = n.tagName.toLowerCase();
+                  const testId = n.getAttribute('data-testid');
+                  const animName =
+                    'animationName' in active &&
+                    typeof active.animationName === 'string'
+                      ? active.animationName
+                      : active.id || 'transition';
+                  return `anim=${animName} on ${tag}${testId ? `[data-testid="${testId}"]` : ''}`;
+                }
+              }
+            }
+          }
+          return 'ready';
+        }),
+      {
+        message: `${where}: wait for computed opacity === 1 and finite animations to finish`,
+        timeout: 3_000,
+      }
+    )
+    .toBe('ready');
+}
 
 const COMPARE_TRAY_SEED_ITEMS = [
   {
@@ -439,6 +491,10 @@ for (const colorScheme of ['light', 'dark'] as const) {
       await expect(trayBar).toBeVisible();
       const trayCard = trayBar.locator('[data-slot="card"]').first();
       await expect(trayCard).toBeVisible();
+      await waitForFullyOpaque(
+        trayCard,
+        `desktop CompareTray (${colorScheme})`
+      );
 
       const trayBox = await trayCard.boundingBox();
       expect(trayBox).not.toBeNull();
@@ -542,11 +598,14 @@ for (const colorScheme of ['light', 'dark'] as const) {
         `/compare sticky header 1440px (${colorScheme})`
       );
 
-      const stickyMeasures = await contrastOf(
-        stickyHeader.locator(
-          'a[data-slot="link"], button[aria-label], [data-testid="compare-sticky-discount-delta"]'
-        )
+      const stickyControls = stickyHeader.locator(
+        'a[data-slot="link"], button[aria-label], [data-testid="compare-sticky-discount-delta"]'
       );
+      await waitForFullyOpaque(
+        stickyControls,
+        `/compare sticky header 1440px (${colorScheme})`
+      );
+      const stickyMeasures = await contrastOf(stickyControls);
       expect(
         stickyMeasures.length,
         `/compare sticky header controls (${colorScheme})`
@@ -748,6 +807,10 @@ for (const colorScheme of ['light', 'dark'] as const) {
       await expect(trayBar).toBeVisible();
       const trayCard = trayBar.locator('[data-slot="card"]').first();
       await expect(trayCard).toBeVisible();
+      await waitForFullyOpaque(
+        trayCard,
+        `mobile 390px CompareTray (${colorScheme})`
+      );
 
       const trayBox = await trayCard.boundingBox();
       expect(trayBox).not.toBeNull();
