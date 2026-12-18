@@ -5258,6 +5258,24 @@ export async function getMerchantProfileById(
     : null;
 }
 
+export interface MerchantDiscountAnalysisWindow {
+  /** Zero-based index into `base.profile.listings` (default 0). */
+  readonly offset?: number;
+  /** Maximum number of listings in `base.profile.listings` to analyse. */
+  readonly limit: number;
+}
+
+export interface AttachMerchantDiscountAnalysisOptions {
+  /**
+   * When provided, computes discount analysis only for buyable listings in
+   * `[offset, offset + limit)` of `base.profile.listings` instead of every
+   * master on the merchant (DOS/Rate#4302). Listings outside the window stay
+   * in base stored-price order with `discount_analysis: null` so pagination
+   * boundaries never drift across pages.
+   */
+  readonly window?: MerchantDiscountAnalysisWindow;
+}
+
 /**
  * Adds each listing's discount analysis, read per master through `readers`.
  * Runs outside the profile's own cache entry: a nested unstable_cache skips
@@ -5267,9 +5285,46 @@ export async function getMerchantProfileById(
  */
 export async function attachMerchantDiscountAnalysis(
   base: MerchantProfileBase,
-  readers: MerchantProfileMasterReaders
+  readers: MerchantProfileMasterReaders,
+  options?: AttachMerchantDiscountAnalysisOptions
 ): Promise<MerchantProfileDetail> {
-  const masterIds = Array.from(new Set(Object.values(base.listingMasterIds)));
+  const rawWindow =
+    isPlainRecord(options) && isPlainRecord(safeGetOwn(options, 'window'))
+      ? (safeGetOwn(options, 'window') as Record<string, unknown>)
+      : null;
+  const rawLimit = rawWindow
+    ? safeFiniteNumber(safeGetOwn(rawWindow, 'limit'))
+    : null;
+  const hasWindow = rawLimit !== null && rawLimit >= 0;
+  const totalListings = base.profile.listings.length;
+  const rawOffset =
+    hasWindow && rawWindow
+      ? safeFiniteNumber(safeGetOwn(rawWindow, 'offset'))
+      : null;
+  const windowStart = hasWindow
+    ? Math.min(
+        totalListings,
+        rawOffset !== null && rawOffset >= 0 ? Math.floor(rawOffset) : 0
+      )
+    : 0;
+  const windowEnd = hasWindow
+    ? Math.min(totalListings, windowStart + Math.floor(rawLimit))
+    : totalListings;
+
+  const targetListings = hasWindow
+    ? base.profile.listings.slice(windowStart, windowEnd)
+    : base.profile.listings;
+  const masterIdSet = new Set<string>();
+  for (const listing of targetListings) {
+    // A sold-out listing gets no verdict (DOS/Rate#1248): skip reading
+    // offers/price history for masters that only have unavailable listings.
+    if (isOfferUnavailable(listing)) continue;
+    const masterId = Object.hasOwn(base.listingMasterIds, listing.id)
+      ? base.listingMasterIds[listing.id]
+      : undefined;
+    if (masterId) masterIdSet.add(masterId);
+  }
+  const masterIds = Array.from(masterIdSet);
   const discountByOfferId = new Map<string, OfferDiscountAnalysis>();
   await forEachWithConcurrency(
     masterIds,
@@ -5287,30 +5342,43 @@ export async function attachMerchantDiscountAnalysis(
   // next to a verdict quoting the new one would contradict itself
   // (DOS/Rate#1240). A verdict's price is always a valid one. Stock, rating
   // and title stay as the profile read them.
-  const listings = base.profile.listings
-    .map((listing) => {
-      // A sold-out listing's last price is no deal and no historical low
-      // (DOS/Rate#1248): it gets no verdict.
-      const analysis = isOfferUnavailable(listing)
-        ? null
-        : discountByOfferId.get(listing.id) || null;
-      return {
-        ...listing,
-        ...(analysis
-          ? {
-              price_current: analysis.price_current,
-              price_original: analysis.price_original,
-            }
-          : {}),
-        discount_analysis: analysis,
-      };
-    })
-    // Stable: equal prices keep the profile's id order. Sold-out last.
-    .sort(
-      (a, b) =>
-        Number(isOfferUnavailable(a)) - Number(isOfferUnavailable(b)) ||
-        a.price_current - b.price_current
-    );
+  const applyAnalysis = (listing: MerchantProductListing) => {
+    // A sold-out listing's last price is no deal and no historical low
+    // (DOS/Rate#1248): it gets no verdict.
+    const analysis = isOfferUnavailable(listing)
+      ? null
+      : discountByOfferId.get(listing.id) || null;
+    return {
+      ...listing,
+      ...(analysis
+        ? {
+            price_current: analysis.price_current,
+            price_original: analysis.price_original,
+          }
+        : {}),
+      discount_analysis: analysis,
+    };
+  };
+  const compareListings = (
+    a: MerchantProductListing,
+    b: MerchantProductListing
+  ) =>
+    Number(isOfferUnavailable(a)) - Number(isOfferUnavailable(b)) ||
+    a.price_current - b.price_current;
+
+  const listings = hasWindow
+    ? [
+        ...base.profile.listings.slice(0, windowStart),
+        // Windowed mode (DOS/Rate#4302): keep page boundaries anchored to the
+        // base stored-price order while sorting displayed prices inside the
+        // analyzed window.
+        ...targetListings.map(applyAnalysis).sort(compareListings),
+        ...base.profile.listings.slice(windowEnd),
+      ]
+    : base.profile.listings
+        .map(applyAnalysis)
+        // Stable: equal prices keep the profile's id order. Sold-out last.
+        .sort(compareListings);
   const prices = listings
     .filter((l) => !isOfferUnavailable(l))
     .map((l) => l.price_current)

@@ -97,9 +97,11 @@ import {
   RateDataUnavailableError,
   computeJReviewsWeight,
   filterAndSortMerchants,
+  type AttachMerchantDiscountAnalysisOptions,
   type MasterProduct,
   type MasterProductFilterParams,
   type MasterProductReviewsPage,
+  type MerchantDiscountAnalysisWindow,
   type MerchantListFilterParams,
   type ReviewKeysetCursor,
   type ReviewStarCounts,
@@ -1432,17 +1434,56 @@ const CACHED_MASTER_READERS = {
   priceHistory: getCachedMasterProductPriceHistory,
 };
 
-const _getCachedMerchantProfileByIdKey = cache(async (cleanId: string) => {
-  const base = await _getCachedMerchantProfileBaseByKey(cleanId);
-  return base
-    ? _attachMerchantDiscountAnalysis(base, CACHED_MASTER_READERS)
-    : null;
-});
+const _getCachedMerchantProfileByIdKey = cache(
+  async (
+    cleanId: string,
+    windowOffset: number | undefined,
+    windowLimit: number | undefined
+  ) => {
+    const base = await _getCachedMerchantProfileBaseByKey(cleanId);
+    const options: AttachMerchantDiscountAnalysisOptions | undefined =
+      windowLimit !== undefined
+        ? {
+            window: {
+              offset: windowOffset ?? 0,
+              limit: windowLimit,
+            },
+          }
+        : undefined;
+    return base
+      ? _attachMerchantDiscountAnalysis(base, CACHED_MASTER_READERS, options)
+      : null;
+  }
+);
 
-export function getCachedMerchantProfileById(merchantId: string) {
+export function getCachedMerchantProfileById(
+  merchantId: string,
+  options?: AttachMerchantDiscountAnalysisOptions
+) {
   const cleanId = sanitizeCachedEntityId(merchantId);
   if (!cleanId) return Promise.resolve(null);
-  return _getCachedMerchantProfileByIdKey(cleanId);
+  const rawWindow =
+    isPlainRecord(options) && isPlainRecord(ownProp(options, 'window'))
+      ? (ownProp(options, 'window') as Record<string, unknown>)
+      : null;
+  const rawLimit = rawWindow ? ownProp(rawWindow, 'limit') : undefined;
+  const windowLimit =
+    typeof rawLimit === 'number' && Number.isFinite(rawLimit) && rawLimit >= 0
+      ? normalizeZero(Math.floor(rawLimit))
+      : undefined;
+  const rawOffset =
+    windowLimit !== undefined && rawWindow
+      ? ownProp(rawWindow, 'offset')
+      : undefined;
+  const windowOffset =
+    windowLimit !== undefined
+      ? typeof rawOffset === 'number' &&
+        Number.isFinite(rawOffset) &&
+        rawOffset >= 0
+        ? normalizeZero(Math.floor(rawOffset))
+        : 0
+      : undefined;
+  return _getCachedMerchantProfileByIdKey(cleanId, windowOffset, windowLimit);
 }
 
 export const getCachedRatePlatformStats = cache(async () => {
@@ -1694,6 +1735,8 @@ export {
   _getMerchantProfileById as getMerchantProfileById,
   _getRatePlatformStats as getRatePlatformStats,
   inspectProductOrShopUrlWithRadar as inspectProductOrShopUrl,
+  type AttachMerchantDiscountAnalysisOptions,
+  type MerchantDiscountAnalysisWindow,
 };
 
 export {

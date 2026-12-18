@@ -634,7 +634,9 @@ export async function generateMetadata({
   const { locale: rawLocale, id } = await params;
   const locale = normalizeRateLocale(rawLocale);
   const t = await getTranslations({ locale, namespace: 'merchants' });
-  const merchant = await getCachedMerchantProfileById(id);
+  const merchant = await getCachedMerchantProfileById(id, {
+    window: { offset: 0, limit: MERCHANT_LISTINGS_PAGE_SIZE },
+  });
   if (!merchant) {
     return {
       title: t('notFoundTitle'),
@@ -776,7 +778,12 @@ export default async function MerchantProfilePage({
   // cut short: any string reaches this page.
   const timing = startRenderTiming('merchant', id.slice(0, 64));
   const [merchant, dealRadar, populatedCategorySlugs] = await Promise.all([
-    timing.time('merchant', getCachedMerchantProfileById(id)),
+    timing.time(
+      'merchant',
+      getCachedMerchantProfileById(id, {
+        window: { offset: 0, limit: MERCHANT_LISTINGS_PAGE_SIZE },
+      })
+    ),
     timing.time(
       'dealRadar',
       getCrossPlatformDealRadar({ categorySlug: 'all', limit: 50 })
