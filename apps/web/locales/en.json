@@ -1743,7 +1743,7 @@
     "originGs1Unknown": "Outside common GS1 country prefix ranges",
     "originImeiPrivacyBadge": "Local only - IMEI never stored",
     "originImeiPrivacyNote": "Once the page is interactive, your IMEI is checked purely in browser memory using the Luhn algorithm; Rate.vn does not send it to backend inspect APIs or store it.",
-    "originImeiTacLabel": "Type Allocation Code (TAC - first 8 digits)",
+    "originImeiTacLabel": "Type allocation code (TAC - first 8 digits)",
     "originImeiFormatLabel": "15-digit IMEI format",
     "originImeiValidDetail": "This IMEI passes the 15-digit Luhn checksum. To verify activation status and warranty for this specific device, check directly on the official brand portal below.",
     "originBrandPortalsHeading": "Official brand warranty & IMEI portals",
