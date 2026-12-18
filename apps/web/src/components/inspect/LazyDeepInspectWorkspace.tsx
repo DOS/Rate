@@ -1339,7 +1339,11 @@ export default function LazyDeepInspectWorkspace({
   const resolvedFallback = ssrFallback ?? children ?? DEFAULT_INSPECT_FALLBACK;
 
   return (
-    <div ref={containerRef} data-lazy-section="deep-inspect-workspace">
+    <div
+      ref={containerRef}
+      data-lazy-section="deep-inspect-workspace"
+      data-inspect-hydrated={hasCommitted ? 'true' : undefined}
+    >
       {shouldMount ? (
         <InspectErrorBoundary fallback={resolvedFallback}>
           <Suspense fallback={resolvedFallback}>

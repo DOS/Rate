@@ -661,6 +661,12 @@ describe('LazyDeepInspectWorkspace architecture & payload guards (DOS/Rate#3998)
       'LazyDeepInspectWorkspace.tsx must skip facade listener attachment once WorkspaceMountCommitEffect has committed'
     );
     assert.ok(
+      lazySrc.includes(
+        "data-inspect-hydrated={hasCommitted ? 'true' : undefined}"
+      ),
+      'LazyDeepInspectWorkspace.tsx must expose data-inspect-hydrated only after WorkspaceMountCommitEffect commits'
+    );
+    assert.ok(
       !/[\u2013\u2014]|&[mn]dash;/i.test(lazySrc),
       'LazyDeepInspectWorkspace.tsx must not contain em-dashes or en-dashes'
     );
