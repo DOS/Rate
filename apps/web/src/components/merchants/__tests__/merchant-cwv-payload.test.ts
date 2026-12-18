@@ -324,11 +324,11 @@ describe('Merchant Detail CWV HTML payload guards (DOS/Rate#3741)', () => {
     const enFn = createMerchantAuditTranslator('en', merchantAuditEn);
     assert.equal(
       enFn('mdProductsLine', { count: 'Infinity' }),
-      '- **Tracked standardized models:** 0 models'
+      '- **Tracked canonical products:** 0 models'
     );
     assert.equal(
       enFn('mdProductsLine', { count: 2.5 }),
-      '- **Tracked standardized models:** 2.5 models'
+      '- **Tracked canonical products:** 2.5 models'
     );
     const edgeFn = createMerchantAuditTranslator('en', {
       mdHeading: '{name} {count, plural, __proto__ {bad} other {# ok}}',
@@ -424,13 +424,11 @@ describe('Merchant Detail CWV HTML payload guards (DOS/Rate#3741)', () => {
       'src/components/merchants/merchant-audit-export.ts',
       'src/components/merchants/merchant-audit-locale-vi.ts',
       'src/components/merchants/merchant-audit-locale-en.ts',
-      'src/components/merchants/merchant-audit-locale-cs.ts',
       'src/components/merchants/MerchantShareAuditButton.tsx',
       'src/components/merchants/MerchantBaitReportButton.tsx',
       'src/components/merchants/BaitPriceReportDialogLoader.tsx',
       'src/components/merchants/bait-report-locale-vi.ts',
       'src/components/merchants/bait-report-locale-en.ts',
-      'src/components/merchants/bait-report-locale-cs.ts',
     ];
     for (const relPath of files) {
       const content = readFileSync(resolve(WEB_ROOT, relPath), 'utf8');
