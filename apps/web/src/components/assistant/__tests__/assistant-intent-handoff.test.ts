@@ -23,6 +23,10 @@ import ShoppingIntentPanel, {
   resolveShoppingIntentHandoffAction,
 } from '../../watchlist/ShoppingIntentPanel';
 import {
+  MAX_RAM_GB,
+  MAX_STORAGE_GB,
+  MIN_RAM_GB,
+  MIN_STORAGE_GB,
   getSavedShoppingIntents,
   setShoppingIntentAlertsEnabled,
   SHOPPING_INTENT_STORAGE_KEY,
@@ -36,6 +40,7 @@ import {
   ASSISTANT_INTENT_MIN_BUDGET_VND,
   adjustAssistantIntentBudget,
   applyWatchlistIntentHandoffOverrides,
+  buildActiveAssistantIntentHandoffHref,
   buildWatchlistIntentHandoffHref,
   extractLatestAssistantShoppingQuery,
   getAssistantIntentCopy,
@@ -321,6 +326,172 @@ describe('assistant-intent-handoff pure helpers', () => {
       trustedMerchantsOnly: false,
       genuineDealsOnly: true,
     });
+  });
+
+  it('aligns ram and storage handoff bounds with shopping-intent-store (1..2048 RAM, 1..65536 storage)', () => {
+    assert.equal(MIN_RAM_GB, 1);
+    assert.equal(MAX_RAM_GB, 2048);
+    assert.equal(MIN_STORAGE_GB, 1);
+    assert.equal(MAX_STORAGE_GB, 65536);
+
+    // High-capacity workstation RAM (1024GB, 2048GB) and 64TB storage (65536GB) survive round-trip
+    const workstation1024 = makeSampleCriteria({
+      minRamGb: 1024,
+      minStorageGb: 65536,
+    });
+    const href1024 = buildWatchlistIntentHandoffHref({
+      query: 'Workstation 1024GB RAM 64TB SSD',
+      criteria: workstation1024,
+      criteriaEdited: true,
+    });
+    const parsed1024 = parseWatchlistIntentHandoffParams(
+      href1024.slice(href1024.indexOf('?'))
+    );
+    assert.equal(parsed1024?.edited, true);
+    assert.equal(parsed1024?.criteria?.minRamGb, 1024);
+    assert.equal(parsed1024?.criteria?.minStorageGb, 65536);
+
+    const parsedMax = parseWatchlistIntentHandoffParams(
+      '?intent=Workstation+max&edited=1&ram=2048&storage=65536'
+    );
+    assert.equal(parsedMax?.edited, true);
+    assert.equal(parsedMax?.criteria?.minRamGb, 2048);
+    assert.equal(parsedMax?.criteria?.minStorageGb, 65536);
+
+    // Lower bounds (1GB RAM, 1GB and 8GB storage) match store sanitization
+    const parsedMin = parseWatchlistIntentHandoffParams(
+      '?intent=Compact+device&edited=1&ram=1&storage=1'
+    );
+    assert.equal(parsedMin?.edited, true);
+    assert.equal(parsedMin?.criteria?.minRamGb, 1);
+    assert.equal(parsedMin?.criteria?.minStorageGb, 1);
+
+    const parsedSmallStorage = parseWatchlistIntentHandoffParams(
+      '?intent=Mini+device&edited=1&storage=8'
+    );
+    assert.equal(parsedSmallStorage?.edited, true);
+    assert.equal(parsedSmallStorage?.criteria?.minStorageGb, 8);
+
+    // Out-of-range values (> 2048 RAM, > 65536 storage, or 0) are rejected
+    const parsedOverMax = parseWatchlistIntentHandoffParams(
+      '?intent=Workstation+overflow&edited=1&cat=laptops&ram=2049&storage=65537'
+    );
+    assert.equal(parsedOverMax?.edited, true);
+    assert.equal(parsedOverMax?.criteria?.categorySlug, 'laptops');
+    assert.equal(parsedOverMax?.criteria?.minRamGb, null);
+    assert.equal(parsedOverMax?.criteria?.minStorageGb, null);
+
+    // Out-of-range-only params do not produce empty active criteria
+    const parsedOnlyOverRam = parseWatchlistIntentHandoffParams(
+      '?intent=Server+overflow&edited=1&ram=2049'
+    );
+    assert.deepEqual(parsedOnlyOverRam, { query: 'Server overflow' });
+
+    const parsedOnlyOverStorage = parseWatchlistIntentHandoffParams(
+      '?intent=NAS+overflow&edited=1&storage=65537'
+    );
+    assert.deepEqual(parsedOnlyOverStorage, { query: 'NAS overflow' });
+
+    const parsedZeros = parseWatchlistIntentHandoffParams(
+      '?intent=Zero+specs&edited=1&cat=laptops&ram=0&storage=0'
+    );
+    assert.equal(parsedZeros?.criteria?.minRamGb, null);
+    assert.equal(parsedZeros?.criteria?.minStorageGb, null);
+  });
+
+  it('omits stale criteria and edited=1 in Open Watchlist href when draft query diverges from parsedQuery', () => {
+    const parsedQuery = 'Laptop under 25M VND 32GB RAM';
+    const editedCriteria = makeSampleCriteria({
+      maxPriceVnd: 20_000_000,
+      trustedMerchantsOnly: true,
+    });
+
+    // Matching draft preserves edited criteria and edited=1
+    const matchingHref = buildActiveAssistantIntentHandoffHref({
+      activeQuery: parsedQuery,
+      parsedQuery,
+      criteria: editedCriteria,
+      criteriaEdited: true,
+    });
+    assert.match(matchingHref, /edited=1/);
+    assert.match(matchingHref, /cat=laptops/);
+    assert.match(matchingHref, /maxPrice=20000000/);
+
+    // Whitespace-only draft differences normalize to matching parsedQuery
+    const trimmedMatchHref = buildActiveAssistantIntentHandoffHref({
+      activeQuery: `  ${parsedQuery}  `,
+      parsedQuery,
+      criteria: editedCriteria,
+      criteriaEdited: true,
+    });
+    assert.equal(trimmedMatchHref, matchingHref);
+
+    // Matching draft without inline edits links cleanly without edited=1
+    const matchingUneditedHref = buildActiveAssistantIntentHandoffHref({
+      activeQuery: parsedQuery,
+      parsedQuery,
+      criteria: editedCriteria,
+      criteriaEdited: false,
+    });
+    assert.equal(
+      matchingUneditedHref,
+      `/watchlist?intent=${encodeURIComponent(parsedQuery).replace(/%20/g, '+')}`
+    );
+
+    // Diverged draft drops stale criteria and edited=1 so /watchlist parses the new query cleanly
+    const divergedDraft = 'iPhone 16 Pro 256GB under 30M';
+    const divergedHref = buildActiveAssistantIntentHandoffHref({
+      activeQuery: divergedDraft,
+      parsedQuery,
+      criteria: editedCriteria,
+      criteriaEdited: true,
+    });
+    assert.equal(
+      divergedHref,
+      `/watchlist?intent=${encodeURIComponent(divergedDraft).replace(/%20/g, '+')}`
+    );
+    assert.doesNotMatch(divergedHref, /edited=1/);
+    assert.doesNotMatch(divergedHref, /cat=/);
+    assert.doesNotMatch(divergedHref, /maxPrice=/);
+
+    const parsedDiverged = parseWatchlistIntentHandoffParams(
+      divergedHref.slice(divergedHref.indexOf('?'))
+    );
+    assert.deepEqual(parsedDiverged, { query: divergedDraft });
+    const divergedAction = resolveShoppingIntentHandoffAction(
+      parsedDiverged!,
+      'en'
+    );
+    assert.equal(divergedAction.mode, 'parse');
+    assert.equal(divergedAction.query, divergedDraft);
+
+    // Null criteria or empty parsedQuery also omit edited=1
+    const nullCriteriaHref = buildActiveAssistantIntentHandoffHref({
+      activeQuery: parsedQuery,
+      parsedQuery,
+      criteria: null,
+      criteriaEdited: true,
+    });
+    assert.equal(nullCriteriaHref, matchingUneditedHref);
+
+    const unparsedHref = buildActiveAssistantIntentHandoffHref({
+      activeQuery: divergedDraft,
+      parsedQuery: '',
+      criteria: editedCriteria,
+      criteriaEdited: true,
+    });
+    assert.equal(unparsedHref, divergedHref);
+
+    // Empty active query falls back to /watchlist
+    assert.equal(
+      buildActiveAssistantIntentHandoffHref({
+        activeQuery: '   ',
+        parsedQuery,
+        criteria: editedCriteria,
+        criteriaEdited: true,
+      }),
+      '/watchlist'
+    );
   });
 
   it('applies bounded handoff overrides onto server-parsed criteria cleanly', () => {
@@ -759,6 +930,41 @@ describe('AssistantSidebar & ShoppingIntentPanel SSR integration', () => {
     assert.match(html, /data-testid="assistant-intent-save-btn"/);
     assert.match(html, /href="\/watchlist\?intent=/);
     assert.match(html, /edited=1/);
+    assert.doesNotMatch(html, /[\u2013\u2014]/);
+  });
+
+  it('drops stale edited criteria from Open Watchlist CTA when sidebar draft query diverges', () => {
+    const newDraft = 'Sony WH-1000XM5 under 7M';
+    const html = renderWithIntl(
+      'en',
+      'shared',
+      React.createElement(AssistantSidebar, {
+        onClose: () => {},
+        initialCallerTier: 'guest',
+        initialMessages: [
+          {
+            id: 'u1',
+            role: 'user',
+            content: 'Laptop under 25M VND verified stores',
+          },
+        ],
+        initialIntentPreviewOpen: true,
+        initialIntentPreview: {
+          query: 'Laptop under 25M VND verified stores',
+          draftQuery: newDraft,
+          criteria: makeSampleCriteria(),
+          summaryChips: makeSampleChips(),
+          criteriaEdited: true,
+        },
+      })
+    );
+    const expectedHref = `/watchlist?intent=${encodeURIComponent(newDraft).replace(/%20/g, '+')}`;
+    assert.ok(
+      html.includes(`href="${expectedHref}"`),
+      `Expected clean diverged href="${expectedHref}" in AssistantSidebar markup`
+    );
+    assert.doesNotMatch(html, /edited=1/);
+    assert.doesNotMatch(html, /cat=laptops/);
     assert.doesNotMatch(html, /[\u2013\u2014]/);
   });
 

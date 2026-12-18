@@ -71,7 +71,7 @@ import {
   ASSISTANT_INTENT_MIN_BUDGET_VND,
   MAX_ASSISTANT_INTENT_QUERY_LEN,
   adjustAssistantIntentBudget,
-  buildWatchlistIntentHandoffHref,
+  buildActiveAssistantIntentHandoffHref,
   extractLatestAssistantShoppingQuery,
   getAssistantIntentCopy,
   normalizeAssistantIntentLocale,
@@ -629,6 +629,7 @@ function restoreTriggerFocus(previousFocus: HTMLElement | null): void {
 
 export interface AssistantIntentPreviewFixture {
   readonly query: string;
+  readonly draftQuery?: string;
   readonly criteria: ShoppingIntentCriteria;
   readonly summaryChips: readonly ShoppingIntentSummaryChip[];
   readonly criteriaEdited?: boolean;
@@ -2044,7 +2045,7 @@ export default function AssistantSidebar({
     initialIntentPreviewOpen
   );
   const [intentQueryDraft, setIntentQueryDraft] = useState<string>(
-    initialIntentPreview?.query ?? ''
+    initialIntentPreview?.draftQuery ?? initialIntentPreview?.query ?? ''
   );
   const [intentParsedQuery, setIntentParsedQuery] = useState<string>(
     initialIntentPreview?.query ?? ''
@@ -2566,8 +2567,9 @@ export default function AssistantSidebar({
   const latestShoppingQuery = extractLatestAssistantShoppingQuery(messages);
   const activeIntentQuery =
     sanitizeAssistantIntentQuery(intentQueryDraft) || latestShoppingQuery || '';
-  const intentHandoffHref = buildWatchlistIntentHandoffHref({
-    query: activeIntentQuery,
+  const intentHandoffHref = buildActiveAssistantIntentHandoffHref({
+    activeQuery: activeIntentQuery,
+    parsedQuery: intentParsedQuery,
     criteria: intentCriteria,
     criteriaEdited: intentCriteriaEdited,
   });
