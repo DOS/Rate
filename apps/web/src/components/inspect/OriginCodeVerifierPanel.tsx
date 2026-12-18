@@ -5,12 +5,14 @@ import { useTranslations } from 'next-intl';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
-import { Input } from '@/components/ui/input';
-import { IntentLink } from '@/components/elementary/IntentLink';
-import StarRating from '@/components/elementary/StarRating';
-import ExpertStarRating from '@/components/elementary/ExpertStarRating';
 import { InspectIcon } from '@/components/inspect/InspectIcon';
-import { cancelUnreadResponseBody } from '@/lib/fetch-response';
+import OriginCatalogMatchCard from '@/components/inspect/OriginCatalogMatchCard';
+import {
+  extractCatalogLookupGtin,
+  fetchOriginCatalogLookup,
+  parseStandaloneGtin14,
+  type OriginCatalogLookupOutcome,
+} from '@/components/inspect/origin-catalog-lookup';
 import {
   OFFICIAL_BRAND_WARRANTY_PORTALS,
   VIETNAM_REGULATORY_PORTALS,
@@ -37,35 +39,6 @@ import {
   recordOriginHistory,
   type OriginHistoryEntry,
 } from '@/lib/origin-history';
-import {
-  getMasterProductCategorySlug,
-  getMasterProductHref,
-  resolveCompareEffectiveUserRating,
-  resolveCompareExpertRating10,
-  resolveListingPriceCurrency,
-} from '@/lib/rate-domain-shell';
-import { formatListingPrice, toFormatLocale } from '@/lib/locale-format';
-import { formatProductDisplayTitle } from '@/lib/product-display-title';
-
-interface CatalogMatchItem {
-  readonly id: string;
-  readonly slug: string;
-  readonly name: string;
-  readonly display_name?: string | null;
-  readonly brand?: string | null;
-  readonly model?: string | null;
-  readonly entity_type?: string | null;
-  readonly min_price?: number | null;
-  readonly rating_score?: number | null;
-  readonly average_rating?: number | null;
-  readonly user_rating_weighted?: number | null;
-  readonly authentic_review_count?: number | null;
-  readonly total_reviews?: number | null;
-  readonly expert_rating?: number | null;
-  readonly expert_criteria_scores?: Record<string, number> | null;
-  readonly category_slug?: string | null;
-  readonly metadata?: Record<string, unknown> | null;
-}
 
 export interface OriginCodeVerifierPanelProps {
   readonly verification: OriginVerificationResult | null;
@@ -121,11 +94,8 @@ export default function OriginCodeVerifierPanel({
   const t = useTranslations('inspect');
   const isVi = locale.toLowerCase().startsWith('vi');
 
-  const [catalogMatches, setCatalogMatches] = useState<
-    readonly CatalogMatchItem[]
-  >([]);
-  const [catalogLoading, setCatalogLoading] = useState(false);
-  const [catalogError, setCatalogError] = useState(false);
+  const [catalogLookup, setCatalogLookup] =
+    useState<OriginCatalogLookupOutcome>({ status: 'idle' });
   const [quickSearchName, setQuickSearchName] = useState('');
   // `verification` is held in React state by the parent workspace (referentially
   // stable across unrelated re-renders, new object identity on each explicit
@@ -172,16 +142,19 @@ export default function OriginCodeVerifierPanel({
     [activeVerification]
   );
 
-  const catalogToken =
-    activeVerification &&
-    (activeVerification.kind === 'ean13' ||
-      activeVerification.kind === 'ean8' ||
-      activeVerification.kind === 'upca') &&
-    activeVerification.validChecksum
-      ? activeVerification.catalogSearchToken
-      : gs1DigitalLink && gs1DigitalLink.gtin.validChecksum
-        ? gs1DigitalLink.gtin.catalogSearchToken
-        : null;
+  const standaloneGtin14 = useMemo(
+    () =>
+      activeVerification?.kind === 'qr_text' &&
+      activeVerification.subtype === 'plain_text'
+        ? parseStandaloneGtin14(activeVerification.rawInput)
+        : null,
+    [activeVerification]
+  );
+
+  const catalogLookupGtin = useMemo(
+    () => extractCatalogLookupGtin(activeVerification, gs1DigitalLink),
+    [activeVerification, gs1DigitalLink]
+  );
 
   useEffect(() => {
     setHistoryEntries(readOriginHistory());
@@ -207,10 +180,8 @@ export default function OriginCodeVerifierPanel({
     abortRef.current?.abort();
     abortRef.current = null;
 
-    if (!catalogToken) {
-      setCatalogMatches([]);
-      setCatalogLoading(false);
-      setCatalogError(false);
+    if (!catalogLookupGtin) {
+      setCatalogLookup({ status: 'idle' });
       return;
     }
 
@@ -218,67 +189,24 @@ export default function OriginCodeVerifierPanel({
     abortRef.current = controller;
     let active = true;
 
-    const loadMatches = async () => {
-      setCatalogLoading(true);
-      setCatalogError(false);
-      try {
-        const res = await fetch(
-          `/api/v1/rate/products?category=all&q=${encodeURIComponent(catalogToken)}&limit=4&locale=${encodeURIComponent(toFormatLocale(locale))}`,
-          { redirect: 'error', signal: controller.signal }
-        );
-        if (!active || controller.signal.aborted) {
-          cancelUnreadResponseBody(res);
-          return;
-        }
-        if (!res.ok) {
-          cancelUnreadResponseBody(res);
-          setCatalogMatches([]);
-          setCatalogError(true);
-          return;
-        }
-        const json = (await res.json()) as {
-          ok?: boolean;
-          data?: unknown;
-        };
-        if (!active || controller.signal.aborted) return;
-        const rows = Array.isArray(json.data)
-          ? (json.data as CatalogMatchItem[]).filter(
-              (item) =>
-                item &&
-                typeof item === 'object' &&
-                typeof item.id === 'string' &&
-                typeof item.slug === 'string' &&
-                typeof item.name === 'string'
-            )
-          : [];
-        setCatalogMatches(rows);
-      } catch (err) {
-        if (
-          err &&
-          typeof err === 'object' &&
-          'name' in err &&
-          (err as { name?: unknown }).name === 'AbortError'
-        ) {
-          return;
-        }
-        if (active) {
-          setCatalogMatches([]);
-          setCatalogError(true);
-        }
-      } finally {
-        if (active && !controller.signal.aborted) {
-          setCatalogLoading(false);
-        }
+    const loadLookup = async () => {
+      setCatalogLookup({ status: 'loading', gtin: catalogLookupGtin });
+      const outcome = await fetchOriginCatalogLookup(catalogLookupGtin, {
+        signal: controller.signal,
+      });
+      if (!active || controller.signal.aborted || outcome === null) {
+        return;
       }
+      setCatalogLookup(outcome);
     };
 
-    void loadMatches();
+    void loadLookup();
 
     return () => {
       active = false;
       controller.abort();
     };
-  }, [catalogToken, locale]);
+  }, [catalogLookupGtin]);
 
   const handleQuickNameSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -359,140 +287,13 @@ export default function OriginCodeVerifierPanel({
   };
 
   const renderCatalogCrossCheck = () => (
-    <div
-      className="rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated p-[16px]"
-      data-testid="origin-catalog-crosscheck"
-    >
-      <h3 className="mt-[0px]! mb-[10px]! text-[15px]! leading-[1.3]! font-bold! text-fg-primary!">
-        {t('originCatalogMatchHeading')}
-      </h3>
-
-      {catalogLoading ? (
-        <p className="m-[0px]! text-[13px]! text-fg-secondary!">
-          {t('originCatalogSearching')}
-        </p>
-      ) : catalogError ? (
-        <p className="m-[0px]! text-[13px]! text-fg-secondary!">
-          {t('originCatalogMatchError')}
-        </p>
-      ) : catalogMatches.length > 0 ? (
-        <div className="grid grid-cols-1 gap-[12px] sm:grid-cols-2">
-          {catalogMatches.map((item) => {
-            const categorySlug = getMasterProductCategorySlug(
-              item as Parameters<typeof getMasterProductCategorySlug>[0]
-            );
-            const href = getMasterProductHref(
-              item as Parameters<typeof getMasterProductHref>[0]
-            );
-            const title =
-              (typeof item.display_name === 'string' &&
-                item.display_name.trim()) ||
-              formatProductDisplayTitle(
-                item as Parameters<typeof formatProductDisplayTitle>[0],
-                locale,
-                { categorySlug }
-              );
-            const userRating5 = resolveCompareEffectiveUserRating(
-              item as Parameters<typeof resolveCompareEffectiveUserRating>[0]
-            );
-            const expertRating10 = resolveCompareExpertRating10(
-              item as Parameters<typeof resolveCompareExpertRating10>[0]
-            );
-            const currency = resolveListingPriceCurrency({
-              categorySlug,
-              metadata: item.metadata,
-            });
-            const safePrice =
-              typeof item.min_price === 'number' &&
-              Number.isFinite(item.min_price) &&
-              item.min_price > 0
-                ? item.min_price
-                : null;
-
-            return (
-              <div
-                key={item.id}
-                className="flex flex-col justify-between gap-[10px] rounded-[10px] border-[1px] border-solid border-border-subtle bg-surface p-[14px]"
-              >
-                <div>
-                  <div className="mb-[6px] text-[14px] font-bold text-fg-primary">
-                    {title}
-                  </div>
-                  <div className="flex flex-wrap items-center gap-[10px]">
-                    {userRating5 > 0 ? (
-                      <StarRating
-                        value={userRating5}
-                        count={
-                          item.authentic_review_count ??
-                          item.total_reviews ??
-                          undefined
-                        }
-                        size="sm"
-                      />
-                    ) : (
-                      <span className="text-[12px] text-fg-secondary">
-                        {t('userNoScore')}
-                      </span>
-                    )}
-                    {expertRating10 != null && (
-                      <ExpertStarRating score10={expertRating10} size="sm" />
-                    )}
-                  </div>
-                  {safePrice != null && (
-                    <div className="rate-tabular mt-[6px] text-[14px] font-bold text-ink-danger">
-                      {formatListingPrice(safePrice, currency, locale)}
-                    </div>
-                  )}
-                </div>
-                <Button
-                  asChild
-                  variant="outline-primary"
-                  size="sm"
-                  className="min-h-[44px] w-full sm:min-h-9"
-                >
-                  <IntentLink href={href}>
-                    {t('originCatalogViewProductBtn')}
-                  </IntentLink>
-                </Button>
-              </div>
-            );
-          })}
-        </div>
-      ) : (
-        <div className="flex flex-col gap-[12px]">
-          <div>
-            <div className="mb-[4px] text-[14px] font-semibold text-fg-primary">
-              {t('originCatalogNoMatchTitle')}
-            </div>
-            <p className="m-[0px]! text-[13px]! leading-[1.5]! text-fg-secondary!">
-              {t('originCatalogNoMatchDesc')}
-            </p>
-          </div>
-          <form
-            onSubmit={handleQuickNameSubmit}
-            className="flex flex-col gap-[8px] sm:flex-row"
-          >
-            <Input
-              type="text"
-              value={quickSearchName}
-              onChange={(e) => setQuickSearchName(e.target.value)}
-              placeholder={t('originCatalogQuickSearchPlaceholder')}
-              aria-label={t('originCatalogQuickSearchPlaceholder')}
-              className="h-11 min-w-0 flex-1 text-[14px]"
-            />
-            <Button
-              type="submit"
-              variant="primary"
-              size="default"
-              className="min-h-[44px] shrink-0 sm:min-h-11"
-            >
-              <InspectIcon name="search" aria-hidden="true" />
-              <span>{t('originCatalogQuickSearchBtn')}</span>
-            </Button>
-          </form>
-        </div>
-      )}
-    </div>
+    <OriginCatalogMatchCard
+      outcome={catalogLookup}
+      locale={locale}
+      quickSearchName={quickSearchName}
+      onQuickSearchNameChange={setQuickSearchName}
+      onQuickSearchSubmit={handleQuickNameSubmit}
+    />
   );
 
   return (
@@ -1166,7 +967,93 @@ export default function OriginCodeVerifierPanel({
             </div>
           )}
 
-          {activeVerification.kind === 'qr_text' && (
+          {activeVerification.kind === 'qr_text' && standaloneGtin14 && (
+            <div className="flex flex-col gap-[16px]">
+              <div className="flex flex-wrap items-center justify-between gap-[8px]">
+                <h2 className="m-[0px]! flex items-center gap-[8px] text-[18px]! leading-[1.3]! font-bold! text-fg-primary!">
+                  <InspectIcon
+                    name="shieldCheck"
+                    aria-hidden="true"
+                    className="shrink-0 text-ink-primary"
+                  />
+                  <span>{t('originPanelHeading')}</span>
+                </h2>
+                <Badge
+                  variant="success"
+                  className="max-w-full text-left whitespace-normal"
+                  data-testid="origin-checksum-badge"
+                >
+                  <InspectIcon name="checkCircleFill" aria-hidden="true" />
+                  {t('originChecksumValidBadge')}
+                </Badge>
+              </div>
+
+              <div className="grid grid-cols-1 gap-[12px] md:grid-cols-3">
+                <div className="rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated p-[14px]">
+                  <div className="mb-[4px] text-[13px] text-fg-secondary">
+                    {t('originBarcodeFormatLabel')}
+                  </div>
+                  <div className="text-[15px] font-bold text-fg-primary">
+                    {barcodeKindLabel('gtin14')}
+                  </div>
+                </div>
+
+                <div className="rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated p-[14px]">
+                  <div className="mb-[4px] text-[13px] text-fg-secondary">
+                    {t('originNormalizedCodeLabel')}
+                  </div>
+                  <div
+                    className="rate-tabular break-all font-mono text-[15px] font-bold text-fg-primary"
+                    data-testid="origin-formatted-code"
+                  >
+                    {standaloneGtin14.formattedCode}
+                  </div>
+                </div>
+
+                <div className="rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated p-[14px]">
+                  <div className="mb-[4px] text-[13px] text-fg-secondary">
+                    {t('originGs1CountryLabel')}
+                  </div>
+                  <div
+                    className="text-[15px] font-bold text-fg-primary"
+                    data-testid="origin-gs1-country"
+                  >
+                    {standaloneGtin14.gs1Prefix
+                      ? `${isVi ? standaloneGtin14.gs1Prefix.countryNameVi : standaloneGtin14.gs1Prefix.countryNameEn} (${standaloneGtin14.gs1Prefix.prefix})`
+                      : t('originGs1Unknown')}
+                  </div>
+                  {standaloneGtin14.gs1Prefix && (
+                    <div className="mt-[4px] text-[12px] leading-[1.45] text-fg-secondary">
+                      {t('originGs1PrefixNote', {
+                        prefix: standaloneGtin14.gs1Prefix.prefix,
+                      })}
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {/* Explicit anti-misleading disclaimer */}
+              <div
+                className="rounded-[10px] border-[1px] border-solid border-status-warn-fg/30 bg-status-warn-bg p-[14px] text-[13px] leading-[1.55] text-status-warn-fg"
+                data-testid="origin-honest-disclaimer"
+              >
+                <div className="mb-[4px] flex items-center gap-[8px] font-bold">
+                  <InspectIcon
+                    name="exclamationTriangleFill"
+                    aria-hidden="true"
+                    className="shrink-0"
+                  />
+                  <span>{t('originDisclaimerTitle')}</span>
+                </div>
+                <p className="m-[0px]!">{t('originDisclaimerBody')}</p>
+              </div>
+
+              {/* Rate.vn catalog cross-check */}
+              {renderCatalogCrossCheck()}
+            </div>
+          )}
+
+          {activeVerification.kind === 'qr_text' && !standaloneGtin14 && (
             <div className="flex flex-col gap-[14px]">
               <div className="flex flex-wrap items-center justify-between gap-[8px]">
                 <h2 className="m-[0px]! flex items-center gap-[8px] text-[18px]! leading-[1.3]! font-bold! text-fg-primary!">
