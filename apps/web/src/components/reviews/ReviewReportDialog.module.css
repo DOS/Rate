@@ -1,33 +1,16 @@
 /* Scoped styles for ReviewReportDialog (extracted from _product.scss in DOS/Rate#4046). */
 .dialog {
-  width: 100%;
   max-width: 460px;
   max-height: calc(100vh - 2rem);
-  overflow-y: auto;
-  padding: 1.25rem;
-  border-radius: 1rem;
-  border: 1px solid var(--rate-border-strong);
   box-shadow: 0 20px 50px
     color-mix(in srgb, var(--rate-fg-primary) 24%, transparent);
 }
 
-.dialogDesc,
-.optionDesc {
-  color: var(--rate-fg-secondary);
-}
-
 .option {
-  position: relative;
-  display: flex;
-  align-items: flex-start;
-  gap: 0.625rem;
-  min-height: 44px;
   padding: 0.625rem 0.75rem;
-  border-radius: 0.625rem;
   border: 1px solid var(--rate-border-subtle);
   background-color: var(--rate-bg-surface);
   color: var(--rate-fg-primary);
-  cursor: pointer;
   transition:
     border-color 0.15s ease,
     background-color 0.15s ease;
@@ -37,7 +20,8 @@
   border-color: var(--rate-border-strong);
 }
 
-.option:active {
+.option:active,
+.option.optionSelected {
   background-color: var(--rate-bg-elevated);
 }
 
@@ -47,7 +31,6 @@
 }
 
 .option.optionSelected {
-  background-color: var(--rate-bg-elevated);
   border-color: var(--rate-fg-primary);
 }
 

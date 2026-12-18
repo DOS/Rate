@@ -125,9 +125,9 @@ export default function ProductPointsBlock({
       data-testid="product-points-block"
       data-points-method={selection.method}
     >
-      <div className="rate-points-head">
+      <div className="rate-points-head mb-[12px] flex flex-wrap items-center justify-between gap-x-[12px] gap-y-[6px]">
         <p
-          className="rate-points-meta rate-tabular"
+          className="rate-points-meta rate-tabular m-[0px]! text-[12px]! text-fg-secondary!"
           data-testid="product-points-updated"
         >
           {formattedUpdatedDate
@@ -176,15 +176,18 @@ export default function ProductPointsBlock({
 
       <div className={`rate-points-grid${hasBothSides ? ' is-dual' : ''}`}>
         {selection.pros.length > 0 && (
-          <div className="rate-points-col" data-testid="product-points-pros">
-            <h3 className="rate-points-title is-pro">
+          <div
+            className="rate-points-col min-w-0 py-[4px]"
+            data-testid="product-points-pros"
+          >
+            <h3 className="rate-points-title is-pro mt-[0px]! mb-[8px]! text-[12px]! font-bold! tracking-[0.04em] uppercase">
               {t('pointsProsHeading')}
             </h3>
-            <ul className="rate-points-list is-pro">
+            <ul className="rate-points-list is-pro m-[0px]! flex list-none flex-col gap-[6px] p-[0px]">
               {selection.pros.map((point) => (
                 <li
                   key={point.id}
-                  className="rate-points-item"
+                  className="rate-points-item flex min-w-0 items-baseline gap-[8px] text-[15px] leading-[1.5] text-fg-primary"
                   data-testid="product-point-pro"
                 >
                   <span className="rate-points-sign is-pro" aria-hidden="true">
@@ -195,7 +198,7 @@ export default function ProductPointsBlock({
                       text={sanitizePointText(point.label)}
                       locale={locale}
                     />{' '}
-                    <span className="rate-points-count rate-tabular">
+                    <span className="rate-points-count rate-tabular whitespace-nowrap text-[12px] text-fg-secondary">
                       {t('pointsMentionCount', {
                         count: safePositiveInt(point.reviewerCount) ?? 1,
                       })}
@@ -208,15 +211,18 @@ export default function ProductPointsBlock({
         )}
 
         {selection.cons.length > 0 && (
-          <div className="rate-points-col" data-testid="product-points-cons">
-            <h3 className="rate-points-title is-con">
+          <div
+            className="rate-points-col min-w-0 py-[4px]"
+            data-testid="product-points-cons"
+          >
+            <h3 className="rate-points-title is-con mt-[0px]! mb-[8px]! text-[12px]! font-bold! tracking-[0.04em] uppercase">
               {t('pointsConsHeading')}
             </h3>
-            <ul className="rate-points-list is-con">
+            <ul className="rate-points-list is-con m-[0px]! flex list-none flex-col gap-[6px] p-[0px]">
               {selection.cons.map((point) => (
                 <li
                   key={point.id}
-                  className="rate-points-item"
+                  className="rate-points-item flex min-w-0 items-baseline gap-[8px] text-[15px] leading-[1.5] text-fg-primary"
                   data-testid="product-point-con"
                 >
                   <span className="rate-points-sign is-con" aria-hidden="true">
@@ -227,7 +233,7 @@ export default function ProductPointsBlock({
                       text={sanitizePointText(point.label)}
                       locale={locale}
                     />{' '}
-                    <span className="rate-points-count rate-tabular">
+                    <span className="rate-points-count rate-tabular whitespace-nowrap text-[12px] text-fg-secondary">
                       {t('pointsMentionCount', {
                         count: safePositiveInt(point.reviewerCount) ?? 1,
                       })}
@@ -242,7 +248,9 @@ export default function ProductPointsBlock({
 
       {selection.availableCriteria.length > 0 &&
         selection.activeCriterion === null && (
-          <p className="rate-points-hint">{t('pointsCriterionHint')}</p>
+          <p className="rate-points-hint mt-[12px]! mb-[0px]! text-[12px]! text-fg-secondary!">
+            {t('pointsCriterionHint')}
+          </p>
         )}
     </div>
   );

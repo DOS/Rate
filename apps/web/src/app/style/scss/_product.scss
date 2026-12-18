@@ -4,50 +4,26 @@
 
 // Shared layout / text-safety primitives across PDV and review blocks.
 .rate-pdv-wrap-heading,
-.rate-pdv-peer-body,
 .rate-pdv-peer-title,
-.rate-points-col,
 .rate-points-body,
 .rate-rehub-col,
-.rate-rv-crit-label,
 .rate-rv-inline-item,
 .rate-fc,
-.rate-rv-crit {
+.rate-rv-crit,
+.rate-rv-crit-label {
   min-width: 0;
 }
 
 .rate-pdv-wrap-heading,
 .rate-pdv-peer-title,
-.rate-points-body,
-.rate-spec-value {
+.rate-points-body {
   overflow-wrap: anywhere;
 }
 
-.rate-pdv-peer-title,
-.rate-pdv-about,
-.rate-rv-expert-note,
-.rate-rv-blend {
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-}
-
-.rate-pdv-peer-title,
-.rate-pdv-about,
-.rate-rv-expert-note {
-  -webkit-line-clamp: 2;
-}
-
-.rate-rv-blend {
-  margin-bottom: 0;
-  font-size: var(--rate-text-min);
-  color: var(--rate-fg-secondary);
-  -webkit-line-clamp: 3;
-}
-
-.rate-rv-crit-label,
 .rate-rv-inline-label,
-.rate-rv-hist-row.is-empty .rate-rv-hist-meta {
+.rate-rv-crit-label,
+.rate-rv-hist-row.is-empty .rate-rv-hist-meta,
+.rate-pdv-hero-score {
   color: var(--rate-fg-secondary);
 }
 
@@ -76,27 +52,8 @@
 
 // Lower PDV Alternatives section: prevent unbroken slash-separated product
 // names from overflowing adjacent cards or widening 320-375px viewports.
-.rate-pdv-peer-body {
-  flex: 1 1 0%;
-  overflow: hidden;
-}
-
 .rate-pdv-peer-title a:focus-visible {
   outline-offset: -2px !important;
-}
-
-.rate-pdv-devinfo {
-  font-size: var(--rate-text-min);
-  color: var(--rate-fg-muted);
-
-  summary {
-    cursor: pointer;
-    font-weight: 600;
-  }
-
-  p {
-    margin: 0.5rem 0 0;
-  }
 }
 
 .rate-pdv-media {
@@ -129,53 +86,15 @@
     0 8px 24px rgba(0, 0, 0, 0.28);
 }
 
-.rate-pdv-noimage {
+.rate-pdv-variant-strip,
+.rate-rv-crit {
   display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 1.5rem 0;
+  flex-direction: column;
 }
 
 .rate-pdv-variant-strip {
-  display: flex;
-  flex-direction: column;
   gap: 0.25rem;
   margin-bottom: 0.75rem;
-}
-
-.rate-pdv-variant-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.375rem;
-}
-
-.rate-pdv-variant-chip {
-  display: inline-flex;
-  align-items: center;
-  min-height: 28px;
-  padding: 0.2rem 0.65rem;
-  font-size: 0.8125rem;
-  font-weight: 600;
-  line-height: 1.25;
-  border-radius: 6px;
-  border: 1px solid var(--rate-border-strong);
-  background-color: var(--rate-bg-elevated);
-  color: var(--rate-fg-primary);
-}
-
-.rate-pdv-colors {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.35rem;
-}
-
-.rate-pdv-colors-label {
-  font-size: 0.8125rem;
-  font-weight: 500;
-  color: var(--rate-fg-secondary);
-  margin-right: 0.1rem;
 }
 
 .rate-pdv-color-chip {
@@ -184,8 +103,8 @@
   min-height: 26px;
   padding: 0.15rem 0.6rem;
   font-size: 0.8125rem;
-  font-weight: 500;
   line-height: 1.25;
+  font-weight: 500;
   border-radius: 6px;
   border: 1px solid var(--rate-border-strong);
   background-color: var(--rate-bg-surface);
@@ -195,16 +114,6 @@
   &:hover {
     border-color: var(--rate-fg-primary);
     background-color: var(--rate-bg-elevated);
-    color: var(--rate-fg-primary);
-  }
-}
-
-.rate-pdv-price-line {
-  font-size: 0.9375rem;
-  color: var(--rate-fg-secondary);
-
-  strong {
-    font-size: 1.125rem;
     color: var(--rate-fg-primary);
   }
 }
@@ -220,30 +129,6 @@
   font-size: 0.875rem;
   line-height: 1.35;
   font-variant-numeric: tabular-nums;
-  color: var(--rate-fg-secondary);
-}
-
-.rate-sb-card {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  padding: 14px;
-  border-radius: 12px;
-  border: 1px solid var(--rate-border-subtle);
-  background-color: var(--rate-bg-surface);
-}
-
-.rate-sb-title {
-  margin: 0 !important;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  font-size: 12px !important;
-  font-weight: 800 !important;
-  letter-spacing: 0.03em;
-  text-transform: uppercase;
-  color: var(--rate-fg-secondary) !important;
 }
 
 .rate-sb-row {
@@ -265,85 +150,6 @@
   }
 }
 
-.rate-sb-link {
-  display: block;
-  max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  min-height: 28px;
-  line-height: 28px;
-  color: var(--rate-fg-primary);
-  text-decoration: none;
-
-  &:hover {
-    text-decoration: underline;
-  }
-}
-
-.rate-sb-more {
-  display: inline-flex;
-  align-items: center;
-  min-height: 28px;
-  white-space: nowrap;
-  font-size: 12px;
-  font-weight: 700;
-  color: var(--rate-ink-primary);
-  text-decoration: none;
-
-  &:hover {
-    text-decoration: underline;
-  }
-}
-
-.rate-sb-btn {
-  position: relative;
-  z-index: 1;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
-  min-height: 32px;
-  min-width: 44px;
-  padding: 4px 10px;
-  border-radius: 8px;
-  border: 1px solid var(--rate-border-strong);
-  background-color: var(--rate-bg-elevated);
-  color: var(--rate-fg-primary);
-  font-size: 12px;
-  font-weight: 600;
-  text-decoration: none;
-
-  &:hover {
-    border-color: var(--rate-brand);
-    color: var(--rate-ink-primary);
-  }
-}
-
-.rate-sb-thumb {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 40px;
-  height: 40px;
-  flex-shrink: 0;
-  overflow: hidden;
-  border-radius: 7px;
-  border: 1px solid var(--rate-border-subtle);
-  background: #fff;
-  padding: 3px;
-}
-
-.rate-sb-sub {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-  margin-top: 2px;
-  font-size: 12px;
-  color: var(--rate-fg-secondary);
-}
-
 .rate-pdv-role-ico {
   display: inline-flex;
   align-items: center;
@@ -362,13 +168,6 @@
     background-color: rgba(99, 102, 241, 0.15);
     color: var(--rate-ink-expert);
   }
-}
-
-.rate-pdv-about {
-  margin: 0;
-  font-size: 0.875rem;
-  line-height: 1.5;
-  color: var(--rate-fg-secondary);
 }
 
 .rate-pdv-score-grid {
@@ -517,21 +316,6 @@
   border-radius: 1rem;
 }
 
-.rate-points-head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.5rem 0.75rem;
-  margin-bottom: 0.75rem;
-}
-
-.rate-points-meta {
-  margin: 0;
-  font-size: var(--rate-text-min);
-  color: var(--rate-fg-secondary);
-}
-
 .rate-points-criteria {
   display: flex;
   flex-wrap: wrap;
@@ -575,45 +359,6 @@
   gap: 0.75rem;
 }
 
-.rate-points-col {
-  padding: 0.25rem 0;
-}
-
-.rate-points-title {
-  margin: 0 0 0.5rem;
-  font-size: var(--rate-text-min);
-  font-weight: 700;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-
-  &.is-pro {
-    color: var(--rate-ink-success);
-  }
-
-  &.is-con {
-    color: var(--rate-ink-danger);
-  }
-}
-
-.rate-points-list {
-  display: flex;
-  flex-direction: column;
-  gap: 0.45rem;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.rate-points-item {
-  display: flex;
-  align-items: baseline;
-  gap: 0.5rem;
-  min-width: 0;
-  font-size: 0.9375rem;
-  line-height: 1.5;
-  color: var(--rate-fg-primary);
-}
-
 .rate-points-sign,
 .rate-verdict-sign {
   display: inline-flex;
@@ -628,7 +373,11 @@
   line-height: 1;
   flex: 0 0 auto;
   margin-top: 0.175rem;
+}
 
+.rate-points-title,
+.rate-points-sign,
+.rate-verdict-sign {
   &.is-pro {
     color: var(--rate-ink-success);
   }
@@ -636,18 +385,6 @@
   &.is-con {
     color: var(--rate-ink-danger);
   }
-}
-
-.rate-points-count {
-  font-size: var(--rate-text-min);
-  color: var(--rate-fg-secondary);
-  white-space: nowrap;
-}
-
-.rate-points-hint {
-  margin: 0.75rem 0 0;
-  font-size: var(--rate-text-min);
-  color: var(--rate-fg-secondary);
 }
 
 .rate-review-photo-thumb {
@@ -676,50 +413,38 @@
   background-color: var(--rate-bg-surface);
   padding: 1.25rem 1.5rem;
   color: var(--rate-fg-primary);
+
+  .is-star-5,
+  .is-high {
+    --rv-c: var(--rate-hist-5);
+  }
+
+  .is-star-4 {
+    --rv-c: var(--rate-hist-4);
+  }
+
+  .is-star-3,
+  .is-mid {
+    --rv-c: var(--rate-hist-3);
+  }
+
+  .is-star-2 {
+    --rv-c: var(--rate-hist-2);
+  }
+
+  .is-star-1,
+  .is-low {
+    --rv-c: var(--rate-hist-1);
+  }
 }
 
-.rate-rv-meta-bar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.5rem 1rem;
-  margin-top: 1rem;
-  padding-top: 0.75rem;
-  border-top: 1px solid var(--rate-border-subtle);
-}
-
-.rate-rv-meta {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.5rem;
-}
-
-// 5..1 histogram interactive rows share button styling with criteria rows below.
 .rate-rv-hist-label {
   font-weight: 600;
   white-space: nowrap;
 }
 
 .rate-rv-hist-star {
-  color: var(--rate-star-fair);
-
-  &.is-star-5 {
-    color: var(--rate-hist-5);
-  }
-  &.is-star-4 {
-    color: var(--rate-hist-4);
-  }
-  &.is-star-3 {
-    color: var(--rate-hist-3);
-  }
-  &.is-star-2 {
-    color: var(--rate-hist-2);
-  }
-  &.is-star-1 {
-    color: var(--rate-hist-1);
-  }
+  color: var(--rv-c, var(--rate-star-fair));
 }
 
 // Thin rating bar, shared by the histogram and criteria rows.
@@ -735,42 +460,7 @@
   display: block;
   height: 100%;
   border-radius: inherit;
-  background-color: var(--rate-star-fair);
-
-  &.is-star-5 {
-    background-color: var(--rate-hist-5);
-  }
-  &.is-star-4 {
-    background-color: var(--rate-hist-4);
-  }
-  &.is-star-3 {
-    background-color: var(--rate-hist-3);
-  }
-  &.is-star-2 {
-    background-color: var(--rate-hist-2);
-  }
-  &.is-star-1 {
-    background-color: var(--rate-hist-1);
-  }
-}
-
-.rate-rv-criteria {
-  margin-top: 0.75rem;
-}
-
-.rate-rv-criteria-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 0.5rem 1.5rem;
-}
-
-.rate-rehub-dual-grid {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 1.25rem;
-  margin-top: 1rem;
-  padding-top: 1rem;
-  border-top: 1px solid var(--rate-border-subtle);
+  background-color: var(--rv-c, var(--rate-star-fair));
 }
 
 .rate-rehub-col-head {
@@ -791,30 +481,8 @@
   }
 }
 
-.rate-rehub-col-title {
-  font-size: 0.75rem;
-  font-weight: 700;
-  letter-spacing: 0.05em;
-  text-transform: uppercase;
-  color: var(--rate-fg-secondary);
-}
-
 .rate-rehub-crit-bar.is-thin {
   height: 5px;
-
-  .rate-rv-bar-fill {
-    &.is-high {
-      background-color: var(--rate-hist-5);
-    }
-
-    &.is-mid {
-      background-color: var(--rate-hist-3);
-    }
-
-    &.is-low {
-      background-color: var(--rate-hist-1);
-    }
-  }
 }
 
 .rate-rv-hist-row,
@@ -829,16 +497,14 @@
 }
 
 .rate-rv-crit {
-  display: flex;
-  flex-direction: column;
   gap: 0.25rem;
   padding: 0.25rem 0.375rem;
 }
 
 .rate-rv-crit-head {
   display: flex;
-  justify-content: space-between;
   align-items: baseline;
+  justify-content: space-between;
   gap: 0.5rem;
 }
 
@@ -858,29 +524,15 @@
   border-color: var(--rate-fg-primary);
 }
 
+// display:flex on summary drops the native marker, so draw the disclosure chevron.
 .rate-rv-sources {
-  margin-top: 0.75rem;
-  padding-top: 0.5rem;
-  border-top: 1px solid var(--rate-border-subtle);
-  font-size: var(--rate-text-min);
-
-  summary {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 0.5rem;
-    cursor: pointer;
-    color: var(--rate-fg-secondary);
-
-    // display:flex drops the native marker, so draw the disclosure chevron.
-    &::after {
-      content: '';
-      width: 0.4rem;
-      height: 0.4rem;
-      border-right: 2px solid currentColor;
-      border-bottom: 2px solid currentColor;
-      transform: rotate(45deg) translateY(-0.1rem);
-    }
+  summary::after {
+    content: '';
+    width: 0.4rem;
+    height: 0.4rem;
+    border-right: 2px solid currentColor;
+    border-bottom: 2px solid currentColor;
+    transform: rotate(45deg) translateY(-0.1rem);
   }
 
   &[open] summary::after {
@@ -888,23 +540,16 @@
   }
 }
 
-.rate-rv-source {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.25rem 0.75rem;
-}
-
-.rate-rv-empty {
-  padding: 0.5rem 0;
-}
-
 // Per-review criteria, inline: "Easy ▬ 5.0 · Tasty ▬ 5.0".
 .rate-rv-inline-crit {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   gap: 0.25rem 1rem;
+  padding-top: 6px;
+  border-top: 1px solid var(--rate-border-subtle);
   font-size: var(--rate-text-min);
+  color: var(--rate-fg-secondary);
 }
 
 .rate-rv-inline-item {
@@ -990,10 +635,6 @@
     padding-bottom: 0.625rem;
   }
 
-  .rate-pdv-about {
-    -webkit-line-clamp: 3;
-  }
-
   .rate-points-block {
     padding: 1.25rem;
   }
@@ -1011,10 +652,6 @@
       border-left: 1px solid var(--rate-border-subtle);
     }
   }
-
-  .rate-rehub-dual-grid.is-dual {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
 }
 
 @media (max-width: 767.98px) {
@@ -1031,10 +668,6 @@
 @media (max-width: 575.98px) {
   .rate-rv-summary {
     padding: 0.875rem;
-  }
-
-  .rate-rv-criteria-grid {
-    grid-template-columns: minmax(0, 1fr);
   }
 }
 
