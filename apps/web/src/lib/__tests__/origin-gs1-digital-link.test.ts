@@ -9,7 +9,7 @@ import {
   sanitizeOriginQrUrl,
 } from '../origin-gs1-digital-link';
 
-const FIXED_NOW = new Date('2026-12-18T12:00:00Z');
+const FIXED_NOW = new Date(2026, 11, 18, 12, 0, 0);
 
 describe('origin-gs1-digital-link: GS1 Digital Link URI parser', () => {
   test('parses full path-format GS1 Digital Link with GTIN-14 -> EAN-13, lot, mfg, expiry, and masked serial', () => {
@@ -283,5 +283,38 @@ describe('origin-gs1-digital-link: GS1 Digital Link URI parser', () => {
     assert.equal(imeiHash.hasSensitiveData, true);
     assert.equal(imeiHash.maskedUrl.includes('490154203237518'), false);
     assert.equal(imeiHash.safeHandoffUrl.includes('490154203237518'), false);
+  });
+
+  test('preserves ordinary non-GS1 URLs verbatim for DOSafe handoff when no explicit serial/IMEI or credentials exist', () => {
+    const ordinaryUrls = [
+      'https://news.example/2026/12/21/article-slug',
+      'https://news.example/2026/12/21/article-slug/',
+      'https://social.example/permalink.php?story_fbid=123456789012345&id=987654321&sig=abc123',
+      'https://tiki.vn/item/123456789012345?token=public_ref&key=promo#section-1',
+    ];
+
+    for (const url of ordinaryUrls) {
+      const sanitized = sanitizeOriginQrUrl(url);
+      assert.equal(
+        sanitized.hasSerial,
+        false,
+        `unexpected hasSerial for: ${url}`
+      );
+      assert.equal(
+        sanitized.hasSensitiveData,
+        false,
+        `unexpected hasSensitiveData for: ${url}`
+      );
+      assert.equal(
+        sanitized.maskedUrl,
+        url,
+        `maskedUrl mutated ordinary URL: ${url}`
+      );
+      assert.equal(
+        sanitized.safeHandoffUrl,
+        url,
+        `safeHandoffUrl mutated ordinary URL: ${url}`
+      );
+    }
   });
 });

@@ -4,10 +4,14 @@
  *
  * Security & privacy invariants:
  * - Zero network calls, zero DOM/Node dependencies, zero side effects.
- * - AI `21` (serial number) and sensitive serial/IMEI URL parameters or
- *   fragments are NEVER exposed unmasked in results, NEVER written into
- *   `maskedUrl` or `safeHandoffUrl`, and NEVER eligible for URL or
+ * - On GS1-anchored URLs, AI `21` / `ser` (serial number) and explicit
+ *   serial/IMEI parameters or fragments are NEVER exposed unmasked in results,
+ *   NEVER written into `maskedUrl` or `safeHandoffUrl`, and NEVER eligible for
  *   `localStorage` persistence.
+ * - On non-GS1 ordinary URLs (e.g. `/2026/12/21/slug`, `?story_fbid=123...`,
+ *   `?sig=...`), DOSafe handoff preserves the exact URL unchanged unless
+ *   explicit serial/IMEI keys (`serial*`, `imei*`, `meid`) or credentials are
+ *   present, preventing false-clean phishing verdicts.
  * - Iterative percent-decoding (bounded) prevents `%2532%2531` / `%73erial`
  *   encoding bypasses.
  * - Anti-misleading invariant: GTIN prefix decoding ALWAYS sets
@@ -24,44 +28,17 @@ import {
 const PURE_DIGITS_RE = /^[0-9]+$/;
 const HTTP_SCHEME_RE = /^https?:\/\//i;
 const GS1_NUMERIC_AI_RE = /^[0-9]{2,4}$/;
+const EXPLICIT_IMEI_LABEL_RE = /^(?:IMEISV|IMEI)\s*[:#-]?\s*[0-9\s-]{15,24}$/i;
 const MAX_LOT_LENGTH = 64;
 export const MAX_GS1_PATH_SEGMENTS = 64;
 export const MAX_GS1_QUERY_ENTRIES = 128;
 const MAX_DECODE_PASSES = 3;
 
-const SENSITIVE_URL_KEY_TOKENS = new Set([
-  '21',
-  'ser',
+const EXPLICIT_SERIAL_IMEI_KEYS = new Set([
   'serial',
   'serialno',
   'serialnum',
   'serialnumber',
-  'sn',
-  'imei',
-  'imeisv',
-  'meid',
-  'token',
-  'accesstoken',
-  'auth',
-  'password',
-  'passwd',
-  'pwd',
-  'secret',
-  'apikey',
-  'key',
-  'otp',
-  'session',
-  'sig',
-]);
-
-const SENSITIVE_PATH_KEY_TOKENS = new Set([
-  '21',
-  'ser',
-  'serial',
-  'serialno',
-  'serialnum',
-  'serialnumber',
-  'sn',
   'imei',
   'imeisv',
   'meid',
@@ -107,7 +84,7 @@ export interface Gs1DigitalLinkResult {
   readonly maskedSerial: string | null;
   /** Safe URL preview with credentials stripped and sensitive serial/IMEI masked. */
   readonly maskedUrl: string;
-  /** Safe URL for /inspect & DOSafe handoff with credentials, fragment, and serial/IMEI stripped. */
+  /** Safe URL for /inspect & DOSafe handoff with credentials and sensitive serial/IMEI stripped. */
   readonly safeHandoffUrl: string;
 }
 
@@ -158,14 +135,16 @@ function normalizeAiKey(rawKey: string): string | null {
   return Object.hasOwn(KNOWN_ALPHA_AIS, lower) ? KNOWN_ALPHA_AIS[lower]! : null;
 }
 
-function isSensitiveKeyToken(rawKey: string): boolean {
+function isExplicitSerialOrImeiKey(rawKey: string): boolean {
   const compact = normalizeCompactKey(rawKey);
-  return compact.length > 0 && SENSITIVE_URL_KEY_TOKENS.has(compact);
+  return compact.length > 0 && EXPLICIT_SERIAL_IMEI_KEYS.has(compact);
 }
 
-function isSensitivePathKeyToken(rawKey: string): boolean {
-  const compact = normalizeCompactKey(rawKey);
-  return compact.length > 0 && SENSITIVE_PATH_KEY_TOKENS.has(compact);
+function isExplicitlyLabeledImei(rawValue: string): boolean {
+  const decoded = sanitizeOriginInput(safeDecodeIterative(rawValue));
+  return (
+    EXPLICIT_IMEI_LABEL_RE.test(decoded) && isSensitiveSerialOrImei(decoded)
+  );
 }
 
 function isValidGtinLength(digits: string): boolean {
@@ -174,6 +153,31 @@ function isValidGtinLength(digits: string): boolean {
     PURE_DIGITS_RE.test(digits) &&
     (len === 8 || len === 12 || len === 13 || len === 14)
   );
+}
+
+/**
+ * Returns `true` when the URL contains a GS1 primary identification key
+ * (`01`/`gtin`) in path or query, distinguishing GS1 Digital Link URLs (even
+ * with malformed GTINs) from ordinary news/blog/e-commerce URLs such as
+ * `/2026/12/21/article-slug`.
+ */
+function hasGs1AnchorInUrl(parsed: URL): boolean {
+  const segments = parsed.pathname.split('/').filter((s) => s.length > 0);
+  for (let i = 0; i + 1 < segments.length; i += 1) {
+    const ai = normalizeAiKey(segments[i]!);
+    const nextVal = sanitizeOriginInput(safeDecodeIterative(segments[i + 1]!));
+    if (ai === '01' && nextVal) {
+      return true;
+    }
+  }
+  for (const [key, rawVal] of parsed.searchParams.entries()) {
+    const ai = normalizeAiKey(key);
+    const val = sanitizeOriginInput(safeDecodeIterative(rawVal));
+    if (ai === '01' && val) {
+      return true;
+    }
+  }
+  return false;
 }
 
 /**
@@ -320,7 +324,7 @@ export function parseGs1Date(
     };
   }
 
-  const refYear = now.getUTCFullYear();
+  const refYear = now.getFullYear();
   const fullYear = resolveGs1Year(yy, refYear);
   const maxDay = daysInMonth(fullYear, mm);
   const pad2 = (n: number) => String(n).padStart(2, '0');
@@ -375,9 +379,7 @@ function evaluateExpiryStatus(expiry: Gs1DateInfo, now: Date): Gs1ExpiryStatus {
   const expiryYmd =
     expiry.year * 10_000 + expiry.month * 100 + expiry.effectiveDay;
   const todayYmd =
-    now.getUTCFullYear() * 10_000 +
-    (now.getUTCMonth() + 1) * 100 +
-    now.getUTCDate();
+    now.getFullYear() * 10_000 + (now.getMonth() + 1) * 100 + now.getDate();
   return expiryYmd < todayYmd ? 'expired' : 'valid';
 }
 
@@ -400,7 +402,10 @@ interface FragmentInspection {
   readonly serialValue: string | null;
 }
 
-function inspectUrlFragment(rawHash: string): FragmentInspection {
+function inspectUrlFragment(
+  rawHash: string,
+  hasGs1Anchor: boolean
+): FragmentInspection {
   const stripped = rawHash.startsWith('#') ? rawHash.slice(1) : rawHash;
   const clean = sanitizeOriginInput(stripped);
   if (!clean) {
@@ -411,18 +416,14 @@ function inspectUrlFragment(rawHash: string): FragmentInspection {
   let hasSensitiveData = false;
   let serialValue: string | null = null;
 
-  const decodedWhole = sanitizeOriginInput(safeDecodeIterative(clean));
-  if (isSensitiveSerialOrImei(decodedWhole)) {
+  if (isExplicitlyLabeledImei(clean)) {
     hasSensitiveData = true;
   }
 
-  // Check path-like fragments such as `#/21/SN998877` or `#/serial/XYZ`.
+  // Check path-like fragments such as `#/21/SN998877` (on GS1 URLs) or `#/serial/XYZ`.
   const fragSegments = clean.split('/').filter((s) => s.length > 0);
   for (let i = 0; i < fragSegments.length; i += 1) {
-    const segDecoded = sanitizeOriginInput(
-      safeDecodeIterative(fragSegments[i]!)
-    );
-    if (isSensitiveSerialOrImei(segDecoded)) {
+    if (isExplicitlyLabeledImei(fragSegments[i]!)) {
       hasSensitiveData = true;
     }
     if (i + 1 < fragSegments.length) {
@@ -430,17 +431,17 @@ function inspectUrlFragment(rawHash: string): FragmentInspection {
       const nextVal = sanitizeOriginInput(
         safeDecodeIterative(fragSegments[i + 1]!)
       );
-      if (ai === '21' && nextVal) {
+      if (hasGs1Anchor && ai === '21' && nextVal) {
         hasSerial = true;
         hasSensitiveData = true;
         if (serialValue === null) serialValue = nextVal;
-      } else if (isSensitivePathKeyToken(fragSegments[i]!) && nextVal) {
+      } else if (isExplicitSerialOrImeiKey(fragSegments[i]!) && nextVal) {
         hasSensitiveData = true;
       }
     }
   }
 
-  // Check query-like fragments such as `#21=SN998877&10=LOT1` or `#serial=XYZ`.
+  // Check query-like fragments such as `#21=SN998877` (on GS1 URLs) or `#serial=XYZ` / `#imei=...`.
   const queryCandidate = clean.includes('?')
     ? clean.slice(clean.indexOf('?') + 1)
     : clean;
@@ -450,18 +451,18 @@ function inspectUrlFragment(rawHash: string): FragmentInspection {
     for (const [k, v] of params.entries()) {
       count += 1;
       if (count > MAX_GS1_QUERY_ENTRIES) {
-        hasSensitiveData = true;
+        if (hasGs1Anchor) hasSensitiveData = true;
         break;
       }
       const ai = normalizeAiKey(k);
       const decodedVal = sanitizeOriginInput(safeDecodeIterative(v));
-      if (ai === '21' && decodedVal) {
+      if (hasGs1Anchor && ai === '21' && decodedVal) {
         hasSerial = true;
         hasSensitiveData = true;
         if (serialValue === null) serialValue = decodedVal;
       } else if (
-        isSensitiveKeyToken(k) ||
-        (decodedVal && isSensitiveSerialOrImei(decodedVal))
+        isExplicitSerialOrImeiKey(k) ||
+        isExplicitlyLabeledImei(decodedVal)
       ) {
         hasSensitiveData = true;
       }
@@ -472,13 +473,17 @@ function inspectUrlFragment(rawHash: string): FragmentInspection {
 }
 
 /**
- * Sanitizes ANY `http(s)` QR URL for UI preview (`maskedUrl`) and DOSafe /
- * `/inspect` handoff (`safeHandoffUrl`), even when the URL is NOT a valid GS1
- * Digital Link (e.g., malformed GTIN, `/21/` before `/01/`, `?serial=`,
- * `?imei=`, or sensitive `#` fragments).
+ * Sanitizes an `http(s)` QR URL for UI preview (`maskedUrl`) and DOSafe /
+ * `/inspect` handoff (`safeHandoffUrl`).
  *
- * Excess path segments beyond `MAX_GS1_PATH_SEGMENTS` and excess query params
- * beyond `MAX_GS1_QUERY_ENTRIES` are dropped rather than passed unsanitized.
+ * - For GS1-anchored URLs (containing AI `01`/`gtin`, even if the GTIN digits
+ *   are malformed), masks/strips AI `21`/`ser` in any position (path, query,
+ *   or fragment), explicit serial/IMEI keys, and excess tail segments/params.
+ * - For ordinary non-GS1 URLs, masks/strips ONLY explicitly named serial/IMEI
+ *   keys (`serial*`, `imei*`, `meid`), `IMEI:`-labeled values, and credentials;
+ *   when none are present, returns the exact normalized URL unchanged (preserving
+ *   dates like `/2026/12/21/slug`, trailing slashes, numeric post IDs, and
+ *   signed query params so DOSafe checks the exact target URL).
  */
 export function sanitizeOriginQrUrl(rawInput: string): SanitizedOriginQrUrl {
   const clean = sanitizeOriginInput(rawInput);
@@ -512,43 +517,61 @@ export function sanitizeOriginQrUrl(rawInput: string): SanitizedOriginQrUrl {
     };
   }
 
-  let hasSerial = false;
-  let hasSensitiveData = Boolean(parsed.username || parsed.password);
+  const hadCredentials = Boolean(parsed.username || parsed.password);
   parsed.username = '';
   parsed.password = '';
+  const canonicalUrl = parsed.toString();
 
+  const isGs1Anchored = hasGs1AnchorInUrl(parsed);
+  let hasSerial = false;
+  let hasSensitiveData = hadCredentials;
+  let mutated = hadCredentials;
+
+  const hasTrailingSlash =
+    parsed.pathname.length > 1 && parsed.pathname.endsWith('/');
   const allSegments = parsed.pathname
     .split('/')
     .filter((seg) => seg.length > 0);
-  if (allSegments.length > MAX_GS1_PATH_SEGMENTS) {
+  const pathExceedsCap =
+    isGs1Anchored && allSegments.length > MAX_GS1_PATH_SEGMENTS;
+  if (pathExceedsCap) {
     hasSensitiveData = true;
+    mutated = true;
   }
-  const boundedSegments = allSegments.slice(0, MAX_GS1_PATH_SEGMENTS);
+  const segmentsToProcess = isGs1Anchored
+    ? allSegments.slice(0, MAX_GS1_PATH_SEGMENTS)
+    : allSegments;
 
   const maskedSegments: string[] = [];
   const strippedSegments: string[] = [];
 
-  for (let i = 0; i < boundedSegments.length; i += 1) {
-    const rawSeg = boundedSegments[i]!;
+  for (let i = 0; i < segmentsToProcess.length; i += 1) {
+    const rawSeg = segmentsToProcess[i]!;
     const decodedSeg = sanitizeOriginInput(safeDecodeIterative(rawSeg));
 
-    if (isSensitiveSerialOrImei(decodedSeg)) {
+    if (
+      isExplicitlyLabeledImei(rawSeg) ||
+      (isGs1Anchored && isSensitiveSerialOrImei(decodedSeg))
+    ) {
       hasSensitiveData = true;
+      mutated = true;
       maskedSegments.push('****');
       continue;
     }
 
     const ai = normalizeAiKey(rawSeg);
-    if (ai === '21' && i + 1 < boundedSegments.length) {
+    if (isGs1Anchored && ai === '21' && i + 1 < segmentsToProcess.length) {
       hasSerial = true;
       hasSensitiveData = true;
+      mutated = true;
       maskedSegments.push(rawSeg, '****');
       i += 1;
       continue;
     }
 
-    if (isSensitivePathKeyToken(rawSeg) && i + 1 < boundedSegments.length) {
+    if (isExplicitSerialOrImeiKey(rawSeg) && i + 1 < segmentsToProcess.length) {
       hasSensitiveData = true;
+      mutated = true;
       maskedSegments.push(rawSeg, '****');
       i += 1;
       continue;
@@ -560,32 +583,40 @@ export function sanitizeOriginQrUrl(rawInput: string): SanitizedOriginQrUrl {
 
   const maskedUrlObj = new URL(parsed.origin);
   maskedUrlObj.pathname =
-    maskedSegments.length > 0 ? `/${maskedSegments.join('/')}` : '/';
+    maskedSegments.length > 0
+      ? `/${maskedSegments.join('/')}${hasTrailingSlash ? '/' : ''}`
+      : '/';
 
   const strippedUrlObj = new URL(parsed.origin);
   strippedUrlObj.pathname =
-    strippedSegments.length > 0 ? `/${strippedSegments.join('/')}` : '/';
+    strippedSegments.length > 0
+      ? `/${strippedSegments.join('/')}${hasTrailingSlash ? '/' : ''}`
+      : '/';
 
   let queryCount = 0;
   for (const [key, value] of parsed.searchParams.entries()) {
     queryCount += 1;
-    if (queryCount > MAX_GS1_QUERY_ENTRIES) {
+    if (isGs1Anchored && queryCount > MAX_GS1_QUERY_ENTRIES) {
       hasSensitiveData = true;
+      mutated = true;
       break;
     }
     const ai = normalizeAiKey(key);
     const decodedVal = sanitizeOriginInput(safeDecodeIterative(value));
-    if (ai === '21') {
+    if (isGs1Anchored && ai === '21') {
       hasSerial = true;
       hasSensitiveData = true;
+      mutated = true;
       maskedUrlObj.searchParams.append(key, '****');
       continue;
     }
     if (
-      isSensitiveKeyToken(key) ||
-      (decodedVal && isSensitiveSerialOrImei(decodedVal))
+      isExplicitSerialOrImeiKey(key) ||
+      isExplicitlyLabeledImei(value) ||
+      (isGs1Anchored && decodedVal && isSensitiveSerialOrImei(decodedVal))
     ) {
       hasSensitiveData = true;
+      mutated = true;
       maskedUrlObj.searchParams.append(key, '****');
       continue;
     }
@@ -593,23 +624,34 @@ export function sanitizeOriginQrUrl(rawInput: string): SanitizedOriginQrUrl {
     strippedUrlObj.searchParams.append(key, value);
   }
 
-  const fragmentCheck = inspectUrlFragment(parsed.hash);
+  const fragmentCheck = inspectUrlFragment(parsed.hash, isGs1Anchored);
   if (fragmentCheck.hasSerial) {
     hasSerial = true;
     hasSensitiveData = true;
+    mutated = true;
   } else if (fragmentCheck.hasSensitiveData) {
     hasSensitiveData = true;
+    mutated = true;
+  }
+
+  if (!mutated) {
+    return {
+      maskedUrl: canonicalUrl,
+      safeHandoffUrl: canonicalUrl,
+      hasSerial: false,
+      hasSensitiveData: false,
+    };
   }
 
   if (parsed.hash) {
     if (fragmentCheck.hasSensitiveData || fragmentCheck.hasSerial) {
       maskedUrlObj.hash = '#****';
+      strippedUrlObj.hash = '';
     } else {
       maskedUrlObj.hash = parsed.hash;
+      strippedUrlObj.hash = isGs1Anchored ? '' : parsed.hash;
     }
   }
-  // Always strip fragment from safeHandoffUrl (fragments are client-only and may carry sensitive state).
-  strippedUrlObj.hash = '';
 
   return {
     maskedUrl: maskedUrlObj.toString(),
@@ -703,7 +745,6 @@ export function parseGs1DigitalLink(
   }
 
   // 2. Scan query parameters for AI `01` (if not in path) and additional AIs.
-  // Security pass keeps scanning for AI `21` even past MAX_GS1_QUERY_ENTRIES.
   let queryScanned = 0;
   for (const [key, rawVal] of parsed.searchParams.entries()) {
     queryScanned += 1;
@@ -728,7 +769,7 @@ export function parseGs1DigitalLink(
   }
 
   // 3. Inspect fragment for AI `21` serial so `#21=...` cannot bypass privacy masking.
-  const fragmentInfo = inspectUrlFragment(parsed.hash);
+  const fragmentInfo = inspectUrlFragment(parsed.hash, true);
   if (fragmentInfo.hasSerial && serialRaw === null) {
     serialRaw = fragmentInfo.serialValue ?? '****';
   }
@@ -784,38 +825,26 @@ export function hasGs1DigitalLinkSerial(rawInput: string): boolean {
     return false;
   }
 
-  const segments = parsed.pathname.split('/').filter((seg) => seg.length > 0);
-  let hasGs1Anchor = false;
-  let hasSerialMarker = false;
+  if (!hasGs1AnchorInUrl(parsed)) {
+    return false;
+  }
 
+  const segments = parsed.pathname.split('/').filter((seg) => seg.length > 0);
   for (let i = 0; i + 1 < segments.length; i += 1) {
     const ai = normalizeAiKey(segments[i]!);
     const nextVal = sanitizeOriginInput(safeDecodeIterative(segments[i + 1]!));
-    if (!ai || !nextVal) continue;
-    if (ai === '01' || ai === '10' || ai === '11' || ai === '17') {
-      hasGs1Anchor = true;
-    }
-    if (ai === '21') {
-      hasSerialMarker = true;
+    if (ai === '21' && nextVal) {
+      return true;
     }
   }
 
   for (const [key, rawVal] of parsed.searchParams.entries()) {
     const ai = normalizeAiKey(key);
     const val = sanitizeOriginInput(safeDecodeIterative(rawVal));
-    if (!ai || !val) continue;
-    if (ai === '01' || ai === '10' || ai === '11' || ai === '17') {
-      hasGs1Anchor = true;
-    }
-    if (ai === '21') {
-      hasSerialMarker = true;
+    if (ai === '21' && val) {
+      return true;
     }
   }
 
-  const fragmentInfo = inspectUrlFragment(parsed.hash);
-  if (fragmentInfo.hasSerial) {
-    hasSerialMarker = true;
-  }
-
-  return hasGs1Anchor && hasSerialMarker;
+  return inspectUrlFragment(parsed.hash, true).hasSerial;
 }

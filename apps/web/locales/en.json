@@ -1815,7 +1815,7 @@
     "originGs1DlMonthEndNote": "Valid through end of month ({iso})",
     "originGs1DlSerialLabel": "Serial number (AI 21)",
     "originGs1DlSerialPrivacyBadge": "Masked - never stored",
-    "originGs1DlSerialPrivacyNote": "Serial AI 21 is masked in the UI, stripped before DOSafe link inspection, and never saved to the URL or local history.",
+    "originGs1DlSerialPrivacyNote": "In this panel, serial AI 21 is masked in the preview, stripped when using the DOSafe link-check button below, and never saved to local history.",
     "originHistoryHeading": "Recent local checks",
     "originHistoryPrivacyNote": "Saved only in your browser (up to 8 public codes). IMEI, raw serials, and GS1 serial URLs are never stored.",
     "originHistoryClearBtn": "Clear history"

@@ -5,8 +5,9 @@
  * Security & privacy invariants:
  * - Image bytes NEVER leave the browser (zero `fetch`, zero `XMLHttpRequest`,
  *   zero `sendBeacon`, zero external uploads).
- * - Strict allowlist of raster image MIME types (`PNG`, `JPEG`, `WebP`) and
- *   strict 10 MB upper size limit before decoding.
+ * - Strict allowlist of raster image MIME types (`PNG`, `JPEG`, `WebP`),
+ *   10 MB file size cap, 25 MP decoded pixel budget (guards against PNG
+ *   decompression bombs), and 10s decode timeout (prevents hung buttons).
  * - Always releases decoded `ImageBitmap` memory via `.close()` in `finally`.
  * - Decoded payloads are sanitized via `sanitizeOriginInput` before returning
  *   and are never auto-navigated.
@@ -15,6 +16,8 @@
 import { sanitizeOriginInput } from './origin-code-verify';
 
 export const ORIGIN_IMAGE_MAX_BYTES = 10 * 1024 * 1024; // 10 MB
+export const ORIGIN_IMAGE_MAX_PIXELS = 25_000_000; // 25 megapixels
+export const ORIGIN_IMAGE_DECODE_TIMEOUT_MS = 10_000; // 10 seconds
 
 export const ORIGIN_IMAGE_ACCEPTED_MIME_TYPES = [
   'image/png',
@@ -57,6 +60,8 @@ export interface ImageBarcodeDetectorConstructor {
 }
 
 export interface ImageBitmapLike {
+  readonly width?: number;
+  readonly height?: number;
   close?: () => void;
 }
 
@@ -89,6 +94,7 @@ export type OriginImageDecodeResult =
 export interface DecodeOriginImageOptions {
   readonly detectorCtor?: ImageBarcodeDetectorConstructor | null;
   readonly createBitmap?: ((source: Blob) => Promise<ImageBitmapLike>) | null;
+  readonly timeoutMs?: number;
 }
 
 /**
@@ -155,9 +161,47 @@ export function isClientImageBarcodeDecodeSupported(
   return Boolean(detectorCtor && createBitmapFn);
 }
 
+function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
+  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
+    return promise;
+  }
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      reject(new Error('origin-image-decode-timeout'));
+    }, timeoutMs);
+    promise.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
+      }
+    );
+  });
+}
+
+function exceedsPixelBudget(bitmap: ImageBitmapLike): boolean {
+  const w = bitmap.width;
+  const h = bitmap.height;
+  if (
+    typeof w === 'number' &&
+    typeof h === 'number' &&
+    Number.isFinite(w) &&
+    Number.isFinite(h) &&
+    w > 0 &&
+    h > 0
+  ) {
+    return w * h > ORIGIN_IMAGE_MAX_PIXELS;
+  }
+  return false;
+}
+
 /**
  * Decodes a barcode or QR code from a local image file strictly in browser
- * memory using `createImageBitmap` + `BarcodeDetector`.
+ * memory using `createImageBitmap` + `BarcodeDetector`, bounded by a pixel
+ * budget and decode timeout.
  */
 export async function decodeOriginImageFile(
   file: Blob & OriginImageFileLike,
@@ -184,10 +228,20 @@ export async function decodeOriginImageFile(
     return { ok: false, reason: 'unsupported_browser' };
   }
 
+  const timeoutMs =
+    typeof options?.timeoutMs === 'number' &&
+    Number.isFinite(options.timeoutMs) &&
+    options.timeoutMs > 0
+      ? options.timeoutMs
+      : ORIGIN_IMAGE_DECODE_TIMEOUT_MS;
+
   let formats: readonly string[] = ORIGIN_IMAGE_BARCODE_FORMATS;
   if (typeof detectorCtor.getSupportedFormats === 'function') {
     try {
-      const supported = await detectorCtor.getSupportedFormats();
+      const supported = await withTimeout(
+        detectorCtor.getSupportedFormats(),
+        timeoutMs
+      );
       const matched = ORIGIN_IMAGE_BARCODE_FORMATS.filter((fmt) =>
         supported.includes(fmt)
       );
@@ -201,10 +255,27 @@ export async function decodeOriginImageFile(
   }
 
   let bitmap: ImageBitmapLike | null = null;
+  let timedOutOrAborted = false;
   try {
-    bitmap = await createBitmapFn(file);
+    const bitmapPromise = createBitmapFn(file).then((created) => {
+      if (timedOutOrAborted) {
+        try {
+          created?.close?.();
+        } catch {
+          // Ignore cleanup errors on late-settled bitmaps.
+        }
+      }
+      return created;
+    });
+    bitmap = await withTimeout(bitmapPromise, timeoutMs);
+    if (exceedsPixelBudget(bitmap)) {
+      return { ok: false, reason: 'decode_failed' };
+    }
     const detector = new detectorCtor({ formats });
-    const hits = await detector.detect(bitmap as ImageBitmapSource);
+    const hits = await withTimeout(
+      detector.detect(bitmap as ImageBitmapSource),
+      timeoutMs
+    );
     for (const hit of hits) {
       const clean = sanitizeOriginInput(hit?.rawValue);
       if (clean) {
@@ -217,6 +288,7 @@ export async function decodeOriginImageFile(
     }
     return { ok: false, reason: 'no_code_found' };
   } catch {
+    timedOutOrAborted = true;
     return { ok: false, reason: 'decode_failed' };
   } finally {
     try {

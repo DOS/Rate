@@ -2,10 +2,12 @@ import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import {
   ORIGIN_IMAGE_MAX_BYTES,
+  ORIGIN_IMAGE_MAX_PIXELS,
   decodeOriginImageFile,
   isClientImageBarcodeDecodeSupported,
   validateOriginImageFile,
   type ImageBarcodeDetectorConstructor,
+  type ImageBitmapLike,
 } from '../origin-image-decode';
 
 function makeMockBlobFile(options: {
@@ -194,5 +196,78 @@ describe('origin-image-decode: client-side barcode/QR image upload decoder', () 
     });
     assert.deepEqual(res, { ok: false, reason: 'file_too_large' });
     assert.equal(bitmapCalled, false);
+  });
+
+  test('rejects images exceeding pixel budget and closes bitmap cleanly', async () => {
+    let closed = false;
+    let detectCalled = false;
+
+    class GuardedDetector {
+      async detect() {
+        detectCalled = true;
+        return [{ rawValue: '8934588012112', format: 'ean_13' }];
+      }
+    }
+
+    const file = makeMockBlobFile({
+      size: 4096,
+      type: 'image/png',
+      name: 'bomb.png',
+    });
+
+    const side = Math.ceil(Math.sqrt(ORIGIN_IMAGE_MAX_PIXELS)) + 100;
+    const res = await decodeOriginImageFile(file, {
+      detectorCtor:
+        GuardedDetector as unknown as ImageBarcodeDetectorConstructor,
+      createBitmap: async () => ({
+        width: side,
+        height: side,
+        close: () => {
+          closed = true;
+        },
+      }),
+    });
+
+    assert.deepEqual(res, { ok: false, reason: 'decode_failed' });
+    assert.equal(closed, true);
+    assert.equal(detectCalled, false);
+  });
+
+  test('times out stalled decodes and closes late-settled ImageBitmap', async () => {
+    let lateClosed = false;
+    let resolveBitmap!: (value: ImageBitmapLike) => void;
+
+    class SlowDetector {
+      async detect() {
+        return [{ rawValue: '8934588012112', format: 'ean_13' }];
+      }
+    }
+
+    const file = makeMockBlobFile({
+      size: 2048,
+      type: 'image/png',
+      name: 'slow.png',
+    });
+
+    const res = await decodeOriginImageFile(file, {
+      timeoutMs: 25,
+      detectorCtor: SlowDetector as unknown as ImageBarcodeDetectorConstructor,
+      createBitmap: () =>
+        new Promise<ImageBitmapLike>((resolve) => {
+          resolveBitmap = resolve;
+        }),
+    });
+
+    assert.deepEqual(res, { ok: false, reason: 'decode_failed' });
+
+    resolveBitmap({
+      width: 100,
+      height: 100,
+      close: () => {
+        lateClosed = true;
+      },
+    });
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(lateClosed, true);
   });
 });

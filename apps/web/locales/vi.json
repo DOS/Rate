@@ -1815,7 +1815,7 @@
     "originGs1DlMonthEndNote": "Hiệu lực đến hết tháng ({iso})",
     "originGs1DlSerialLabel": "Số seri thiết bị (AI 21)",
     "originGs1DlSerialPrivacyBadge": "Đã ẩn bớt - không lưu",
-    "originGs1DlSerialPrivacyNote": "Số seri AI 21 được ẩn bớt trên giao diện, tự động gỡ bỏ trước khi soi link DOSafe và không bao giờ lưu vào URL hay lịch sử cục bộ.",
+    "originGs1DlSerialPrivacyNote": "Trong khung này, số seri AI 21 được ẩn bớt khi hiển thị, tự động gỡ bỏ khi bấm nút kiểm tra link DOSafe bên dưới và không bao giờ lưu vào lịch sử cục bộ.",
     "originHistoryHeading": "Mã vừa kiểm tra trên thiết bị này",
     "originHistoryPrivacyNote": "Chỉ lưu trên trình duyệt của bạn (tối đa 8 mã công khai). Không bao giờ lưu IMEI, số seri hoặc link GS1 chứa AI 21.",
     "originHistoryClearBtn": "Xóa lịch sử"
