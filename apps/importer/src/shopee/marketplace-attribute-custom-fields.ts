@@ -200,7 +200,7 @@ class FieldAccumulator {
 // ---------------------------------------------------------------------------
 
 const INVERTER_NEG_PHRASE_RE =
-  /(?<![a-z0-9])(?:non[\s-]{0,2}(?:inverter|bien\s{1,2}tan)|khong(?:\s{1,2}(?:co|dung|trang\s{1,2}bi|su\s{1,2}dung|phai))?\s{1,2}(?:inverter|bien\s{1,2}tan)|(?:may|dieu\s{1,2}hoa|may\s{1,2}lanh|tu\s{1,2}lanh|may\s{1,2}giat|loai)\s{1,2}thuong|mono)(?![a-z0-9])/gi;
+  /(?<![a-z0-9])(?:non[\s-]{0,2}(?:inverter|bien\s{1,2}tan)|khong(?:\s{1,2}(?:co|dung|trang\s{1,2}bi|su\s{1,2}dung|phai))?\s{1,2}(?:inverter|bien\s{1,2}tan)|(?:may|dieu\s{1,2}hoa|may\s{1,2}lanh|tu\s{1,2}lanh|may\s{1,2}giat|loai|(?:1|2|mot|hai)[\s-]{1,2}chieu)\s{1,2}thuong|mono)(?![a-z0-9])/gi;
 
 const INVERTER_POS_PHRASE_RE =
   /(?<![a-z0-9])(?:(?:eco|twin|smart|dual|digital|pro|turbo|ai|super)?inverter|bien\s{1,2}tan)(?![a-z0-9])/i;
@@ -462,6 +462,7 @@ const AC_TYPE_ATTR_NAMES: ReadonlySet<string> = new Set([
   'chieu lam lanh',
   'loai may lanh / dieu hoa',
   'loai dieu hoa / may lanh',
+  'cong suat suoi am',
 ]);
 
 const AC_INVERTER_ATTR_NAMES: ReadonlySet<string> = new Set([
@@ -478,6 +479,26 @@ const AC_COOLING_CAP_ATTR_NAMES: ReadonlySet<string> = new Set([
   'cong suat',
 ]);
 
+function hasPositiveAcHeatingCapacity(foldedValue: string): boolean {
+  for (const m of foldedValue.matchAll(
+    /(?<![a-z0-9.])(\d{1,3}(?:[.,]\d{3})+|\d{4,6})\s{0,2}btu(?:\/h)?(?![a-z0-9])/gi
+  )) {
+    const btu = Number.parseInt(m[1]!.replace(/[.,]/g, ''), 10);
+    if (Number.isInteger(btu) && btu >= 3000 && btu <= 100_000) return true;
+  }
+  for (const m of foldedValue.matchAll(
+    /(?<![a-z0-9.])(\d{1,2}(?:[.,]\d{1,2})?)\s{0,2}(?:hp|ngua)(?![a-z0-9])/gi
+  )) {
+    if (parseBoundedNumber(m[1], 0.5, 10) !== undefined) return true;
+  }
+  for (const m of foldedValue.matchAll(
+    /(?<![a-z0-9.])(\d{1,2}(?:[.,]\d{1,2})?)\s{0,2}kw(?![a-z0-9])/gi
+  )) {
+    if (parseBoundedNumber(m[1], 0.5, 30) !== undefined) return true;
+  }
+  return false;
+}
+
 function extractAirConditionerAttributes(
   attrs: readonly NormalizedAttribute[]
 ): MarketplaceAttributeExtractionResult {
@@ -485,14 +506,21 @@ function extractAirConditionerAttributes(
   for (const attr of attrs) {
     if (AC_TYPE_ATTR_NAMES.has(attr.foldedName)) {
       if (!isGenericSentinel(attr.foldedValue)) {
+        const hasNoHeating =
+          /(?<![a-z0-9])khong(?:\s{1,2}(?:co|ho\s{1,2}tro|trang\s{1,2}bi))?(?:\s{1,2}chuc\s{1,2}nang)?\s{1,2}suoi(?:\s{1,2}am)?(?![a-z0-9])/i.test(
+            attr.foldedValue
+          );
         const hasOneWay =
+          hasNoHeating ||
           /(?<![a-z0-9])(?:(?:1|mot)[\s-]{0,2}(?:chieu|way)|chi\s{1,2}lam\s{1,2}lanh)(?![a-z0-9])/i.test(
             attr.foldedValue
           );
         const hasTwoWay =
-          /(?<![a-z0-9])(?:(?:2|hai)[\s-]{0,2}(?:chieu|way)|nong[\s&-]{0,3}lanh|lam\s{1,2}lanh\s{0,2}(?:&|va|\+|\/)\s{0,2}suoi|chieu\s{1,2}suoi|co\s{1,2}suoi)(?![a-z0-9])/i.test(
+          /(?<![a-z0-9])(?:(?:2|hai)[\s-]{0,2}(?:chieu|way)|nong[\s&-]{0,3}lanh|lam\s{1,2}lanh\s{0,2}(?:&|va|\+|\/)\s{0,2}suoi|chieu\s{1,2}suoi|(?<!khong\s)co\s{1,2}suoi)(?![a-z0-9])/i.test(
             attr.foldedValue
-          );
+          ) ||
+          (attr.foldedName === 'cong suat suoi am' &&
+            hasPositiveAcHeatingCapacity(attr.foldedValue));
         if (hasOneWay && !hasTwoWay) {
           acc.record('two_way', false);
         } else if (hasTwoWay && !hasOneWay) {
@@ -811,6 +839,8 @@ const PURIFIER_CADR_ATTR_NAMES: ReadonlySet<string> = new Set([
   'luu luong gio cao nhat',
   'luu luong gio toi da',
   'luu luong khong khi',
+  'luu luong khi',
+  'luong gio thoi ra',
   'cadr',
   'chi so cadr',
   'cong suat loc',
@@ -842,17 +872,53 @@ const AREA_INCOMPATIBLE_UNIT_RE =
 const CADR_EXPLICIT_UNIT_RE =
   /(?:m\s{0,2}[3³]\s{0,2}\/\s{0,2}(?:hrs?|h|gio)(?![a-z0-9])|(?<![a-z0-9])cadr(?![a-z0-9]))/i;
 
+const PURIFIER_AIRFLOW_LABEL_RE =
+  /(?<![a-z0-9])(?:luu\s{1,2}luong\s{1,2}(?:khong\s{1,2})?(?:khi|gio)|luong\s{1,2}gio(?:\s{1,2}thoi\s{1,2}ra)?|chi\s{1,2}so\s{1,2}cadr|cadr)(?![a-z0-9])/i;
+
+const PURIFIER_NON_AIRFLOW_CLAUSE_RE =
+  /(?<![a-z0-9])(?:cong\s{1,2}suat(?!\s{1,2}loc)|dien\s{1,2}nang\s{1,2}tieu\s{1,2}thu|do\s{1,2}on|dien\s{1,2}tich|pham\s{1,2}vi|kich\s{1,2}thuoc|trong\s{1,2}luong|khoi\s{1,2}luong|dien\s{1,2}ap|nguon\s{1,2}dien)(?![a-z0-9])/i;
+
+const PURIFIER_M3H_UNIT_RE = /m\s{0,2}[3³]\s{0,2}\/\s{0,2}(?:hrs?|h|gio)(?![a-z0-9])/i;
+
+function isolatePurifierAirflowClause(foldedVal: string): string {
+  const startMatch = PURIFIER_AIRFLOW_LABEL_RE.exec(foldedVal);
+  if (startMatch) {
+    const afterLabel = foldedVal.slice(startMatch.index);
+    const stopOffset = afterLabel
+      .slice(startMatch[0].length)
+      .search(PURIFIER_NON_AIRFLOW_CLAUSE_RE);
+    const candidate =
+      stopOffset >= 0
+        ? afterLabel.slice(0, startMatch[0].length + stopOffset).trim()
+        : afterLabel.trim();
+    if (PURIFIER_M3H_UNIT_RE.test(candidate)) {
+      return candidate;
+    }
+    return foldedVal;
+  }
+
+  const stopOffset = foldedVal.search(PURIFIER_NON_AIRFLOW_CLAUSE_RE);
+  if (stopOffset > 0) {
+    const candidate = foldedVal.slice(0, stopOffset).trim();
+    if (PURIFIER_M3H_UNIT_RE.test(candidate)) {
+      return candidate;
+    }
+  }
+  return foldedVal;
+}
+
 function parsePurifierCadrM3h(
   foldedVal: string,
   requireExplicitUnit = false
 ): number | undefined {
   if (isGenericSentinel(foldedVal)) return undefined;
-  if (CADR_INCOMPATIBLE_UNIT_RE.test(foldedVal)) return undefined;
-  if (requireExplicitUnit && !CADR_EXPLICIT_UNIT_RE.test(foldedVal)) return undefined;
+  const target = isolatePurifierAirflowClause(foldedVal);
+  if (CADR_INCOMPATIBLE_UNIT_RE.test(target)) return undefined;
+  if (requireExplicitUnit && !CADR_EXPLICIT_UNIT_RE.test(target)) return undefined;
 
   // Strip valid m3/h unit expressions and PM labels before checking for unknown slash-units
   // and extracting multi-speed numbers like "180/120/60" or "Cao 240 - Thấp 60 m³/h".
-  const stripped = foldedVal
+  const stripped = target
     .replace(/m\s{0,2}[3³]\s{0,2}\/\s{0,2}(?:hrs?|h|gio)(?![a-z0-9])/gi, ' ')
     .replace(/(?<![a-z0-9])pm\s{0,2}(?:2[.,]5|10|1[.,]0)(?![a-z0-9])/gi, ' ');
 
@@ -982,12 +1048,32 @@ const CAMERA_SENSOR_RULES: ReadonlyArray<readonly [RegExp, string]> = [
     'micro_four_thirds',
   ],
   [
-    /(?<![a-z0-9.])1\/1\.1(?:[\s-]{0,2}(?:inch(?:es)?|in(?![a-z0-9])|type|"))?(?![a-z0-9.])/i,
+    /(?<![a-z0-9./])1\/1[.,]1(?:[\s-]{0,2}(?:inch(?:es)?|in(?![a-z0-9])|type|"))?(?![a-z0-9./]|,\d)/i,
     '1_1_1_inch',
   ],
   [
-    /(?<![a-z0-9.])1\/1\.3(?:[\s-]{0,2}(?:inch(?:es)?|in(?![a-z0-9])|type|"))?(?![a-z0-9.])/i,
+    /(?<![a-z0-9./])1\/1[.,]28(?:[\s-]{0,2}(?:inch(?:es)?|in(?![a-z0-9])|type|"))?(?![a-z0-9./]|,\d)/i,
+    '1_1_28_inch',
+  ],
+  [
+    /(?<![a-z0-9./])1\/1[.,]3(?:[\s-]{0,2}(?:inch(?:es)?|in(?![a-z0-9])|type|"))?(?![a-z0-9./]|,\d)/i,
     '1_1_3_inch',
+  ],
+  [
+    /(?<![a-z0-9./])1\/1[.,]7(?:[\s-]{0,2}(?:inch(?:es)?|in(?![a-z0-9])|type|"))?(?![a-z0-9./]|,\d)/i,
+    '1_1_7_inch',
+  ],
+  [
+    /(?<![a-z0-9./])1\/1[.,]9(?:[\s-]{0,2}(?:inch(?:es)?|in(?![a-z0-9])|type|"))?(?![a-z0-9./]|,\d)/i,
+    '1_1_9_inch',
+  ],
+  [
+    /(?<![a-z0-9./])1\/2[.,]3(?:[\s-]{0,2}(?:inch(?:es)?|in(?![a-z0-9])|type|"))?(?![a-z0-9./]|,\d)/i,
+    '1_2_3_inch',
+  ],
+  [
+    /(?<![a-z0-9./])1\/2(?:[.,]0)?(?:[\s-]{0,2}(?:inch(?:es)?|in(?![a-z0-9])|type|"))?(?![a-z0-9./]|,\d)/i,
+    '1_2_inch',
   ],
   [/(?<![a-z0-9./])1(?:\.0)?[\s-]{0,2}(?:inch(?:es)?|type|")(?!\d)/i, '1_inch'],
 ];

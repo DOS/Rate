@@ -873,6 +873,22 @@ async function main() {
     )[0]?.value,
     '1/1.7-inch'
   );
+  for (const [code, label] of [
+    ['1_1_28_inch', '1/1.28-inch'],
+    ['1_1_7_inch', '1/1.7-inch'],
+    ['1_1_9_inch', '1/1.9-inch'],
+    ['1_2_inch', '1/2-inch'],
+    ['1_2_3_inch', '1/2.3-inch'],
+  ] as const) {
+    assert.equal(
+      buildCustomFieldDisplayRows({ sensor_format: code }, 'cameras', 'vi')[0]?.value,
+      label
+    );
+    assert.equal(
+      buildCustomFieldDisplayRows({ sensor_format: code }, 'cameras', 'en')[0]?.value,
+      label
+    );
+  }
   // Multi-value enums split on comma/semicolon only when at least one part matches
   assert.equal(
     buildCustomFieldDisplayRows(
