@@ -7,6 +7,8 @@
     align-items: center;
     justify-content: space-between;
     gap: 10px;
+    min-width: 0;
+    max-width: 100%;
   }
 
   .toolbarLeft {
@@ -15,6 +17,7 @@
     align-items: center;
     gap: 8px;
     min-width: 0;
+    max-width: 100%;
   }
 
   .toolbarRight {
@@ -22,17 +25,22 @@
     flex-wrap: wrap;
     align-items: center;
     gap: 8px;
+    min-width: 0;
+    max-width: 100%;
   }
 
   /* Grouped searchable category picker popover */
   .catPickerWrap {
     position: relative;
+    min-width: 0;
+    max-width: 100%;
   }
 
   .catPickerBtn {
     display: inline-flex;
     align-items: center;
     gap: 8px;
+    max-width: 100%;
     min-height: 44px;
     padding: 6px 12px;
     border-radius: var(--rate-radius-btn);
@@ -62,6 +70,8 @@
     flex-wrap: wrap;
     align-items: center;
     gap: 6px;
+    min-width: 0;
+    max-width: 100%;
   }
 
   .catPopover {
@@ -178,7 +188,9 @@
 
   /* Matrix card & sticky compact product header (~104px tall) */
   .matrixCard {
-    overflow: visible;
+    min-width: 0;
+    max-width: 100%;
+    overflow-x: clip;
   }
 
   .matrixHeaderBar {
@@ -192,6 +204,8 @@
 
   .tableWrap {
     width: 100%;
+    min-width: 0;
+    max-width: 100%;
     overflow-x: auto;
   }
 
@@ -373,6 +387,9 @@
     position: fixed;
     left: 0;
     right: 0;
+    width: 100%;
+    max-width: 100%;
+    overflow-x: clip;
     z-index: 40;
     border-bottom: 1px solid var(--rate-border-subtle);
     background: var(--rate-bg-surface);
@@ -418,6 +435,7 @@
 
   .floatingStickyInner {
     width: 100%;
+    min-width: 0;
     max-width: 1320px;
     margin: 0 auto;
     padding: 6px 12px 8px;
@@ -428,6 +446,8 @@
     align-items: center;
     justify-content: space-between;
     gap: 8px;
+    min-width: 0;
+    max-width: 100%;
     margin-bottom: 4px;
     min-height: 18px;
     line-height: 18px;
@@ -454,6 +474,8 @@
 
   .floatingStickyScroll {
     width: 100%;
+    min-width: 0;
+    max-width: 100%;
     overflow-x: auto;
     scrollbar-width: thin;
     -webkit-overflow-scrolling: touch;
@@ -848,6 +870,21 @@
    every compared product cell displays its product name cleanly on phones
    without horizontal overflow or low-contrast winner tinting (DOS/Rate#4308). */
 @media (max-width: 991.98px) {
+  .specMatrix {
+    max-width: 100%;
+  }
+
+  .specMatrix tbody tr {
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .specMatrix tbody td {
+    min-width: 0;
+    max-width: 100%;
+    overflow-wrap: anywhere;
+  }
+
   .specMatrix tbody td[data-label] {
     display: flex;
     flex-wrap: wrap;
@@ -856,6 +893,11 @@
     gap: 4px 12px;
     text-align: right;
     overflow-wrap: anywhere;
+  }
+
+  .specMatrix tbody td[data-label] > * {
+    min-width: 0;
+    max-width: 100%;
   }
 
   .specMatrix tbody td[data-label]::before {

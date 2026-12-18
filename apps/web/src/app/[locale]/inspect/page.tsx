@@ -14,6 +14,7 @@ import DeepInspectSsrFacade from '@/components/inspect/DeepInspectSsrFacade';
 import LazyDeepInspectWorkspace from '@/components/inspect/LazyDeepInspectWorkspace';
 import ClientMessages from '@/components/providers/ClientMessages';
 import { SAMPLE_AUDIT_URLS } from '@/lib/inspect-samples';
+import { isSensitiveSerialOrImei } from '@/lib/origin-code-verify';
 
 // Reads searchParams, so it renders per request. The [locale] layout's
 // generateStaticParams would otherwise make it static, and the searchParams
@@ -74,14 +75,18 @@ export default async function InspectPage({
   const sp = await searchParams;
   const rawQ = sp.q ?? sp.url ?? '';
   const initialQuery = (Array.isArray(rawQ) ? rawQ[0] : rawQ)?.trim() || '';
+  const skipServerLookup = isSensitiveSerialOrImei(initialQuery);
 
   // Without ?q= the workspace shows the first sample link. Inspect it here too,
   // so the result renders with the page instead of growing after hydration
-  // and pushing the footer down (DOS/Rate#763).
+  // and pushing the footer down (DOS/Rate#763). Raw 15-digit IMEIs are never
+  // passed to backend inspect lookups (DOS/Rate#4320).
   const [initialInspection, populatedCategorySlugs] = await Promise.all([
-    getCachedInspectProductOrShopUrl(
-      initialQuery || SAMPLE_AUDIT_URLS[0]!.query
-    ).catch(() => null),
+    skipServerLookup
+      ? Promise.resolve(null)
+      : getCachedInspectProductOrShopUrl(
+          initialQuery || SAMPLE_AUDIT_URLS[0]!.query
+        ).catch(() => null),
     getCachedPopulatedCategorySlugs(),
   ]);
 

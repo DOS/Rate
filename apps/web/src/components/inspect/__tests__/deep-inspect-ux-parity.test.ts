@@ -566,6 +566,51 @@ describe('DeepInspectWorkspace URL & History API helpers (DOS/Rate#3828)', () =>
       }),
       { kind: 'ignore' }
     );
+
+    // Back/Forward to a 15-digit IMEI, prefixed IMEI, or 16-digit IMEISV switches
+    // to local origin mode and strips the history URL without backend inspect.
+    assert.deepEqual(
+      resolveInspectPopStateAction({
+        pathname: '/inspect',
+        search: '?q=490154203237518',
+        currentCommittedQuery: 'galaxy s25',
+        initialQuery: '',
+        hasInitialInspection: true,
+      }),
+      { kind: 'origin', query: '490154203237518', stripHistory: true }
+    );
+    assert.deepEqual(
+      resolveInspectPopStateAction({
+        pathname: '/inspect',
+        search: '?q=IMEI%3A+490154203237518',
+        currentCommittedQuery: '',
+        initialQuery: '',
+        hasInitialInspection: true,
+      }),
+      { kind: 'origin', query: 'IMEI: 490154203237518', stripHistory: true }
+    );
+    assert.deepEqual(
+      resolveInspectPopStateAction({
+        pathname: '/inspect',
+        search: '?q=4901542032375101',
+        currentCommittedQuery: '',
+        initialQuery: '',
+        hasInitialInspection: true,
+      }),
+      { kind: 'origin', query: '4901542032375101', stripHistory: true }
+    );
+
+    // Back/Forward to a retail barcode switches to origin mode without backend inspect.
+    assert.deepEqual(
+      resolveInspectPopStateAction({
+        pathname: '/inspect',
+        search: '?q=8934588012112',
+        currentCommittedQuery: 'galaxy s25',
+        initialQuery: '',
+        hasInitialInspection: true,
+      }),
+      { kind: 'origin', query: '8934588012112', stripHistory: false }
+    );
   });
 });
 

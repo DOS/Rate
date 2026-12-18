@@ -4287,7 +4287,7 @@ export default function CompareWorkspace({
   const controlsBlock = (
     <>
       {/* Compact Grouped Searchable Category Picker & Top Toolbar (v5.3) */}
-      <Card className="rate-card mb-[16px] p-[16px]">
+      <Card className="rate-card mb-[16px] min-w-0 max-w-full p-[16px]">
         <div className={styles.toolbarTop}>
           <div className={styles.toolbarLeft}>
             <div
@@ -4452,7 +4452,7 @@ export default function CompareWorkspace({
       </Card>
 
       {/* Top Interactive Autocomplete Search & Control Bar */}
-      <Card className="rate-card mb-[24px] p-[16px] md:p-[24px]">
+      <Card className="rate-card mb-[24px] min-w-0 max-w-full p-[16px] md:p-[24px]">
         <div className="grid grid-cols-1 items-center gap-[16px] lg:grid-cols-12">
           {/* Autocomplete Input */}
           <div
@@ -4929,7 +4929,7 @@ export default function CompareWorkspace({
       {/* RTINGS-style Use-Case Presets & Custom Weight Sliders (#1864) */}
       {canWeighCompare && (
         <Card
-          className="rate-card mb-[24px] p-[16px] md:p-[24px]"
+          className="rate-card mb-[24px] min-w-0 max-w-full p-[16px] md:p-[24px]"
           data-testid="compare-use-case-card"
         >
           <UseCaseWeightBar
@@ -5018,7 +5018,7 @@ export default function CompareWorkspace({
       {/* Popular 1v1 Head-to-Head Battles Hub for Active Category */}
       {popularBattles.length > 0 && (
         <Card
-          className={`rate-card mb-[24px] p-[16px] md:p-[24px] ${styles.popularSection}${
+          className={`rate-card mb-[24px] min-w-0 max-w-full p-[16px] md:p-[24px] ${styles.popularSection}${
             layout === 'versus' ? ` ${styles.popularSectionBelowFold}` : ''
           }`}
         >
@@ -5178,7 +5178,7 @@ export default function CompareWorkspace({
       {/* Automated Head-to-Head 10-Group Verdict Summary Card */}
       {headToHeadSummary && (
         <Card
-          className={`rate-scoreboard-dark mb-[24px] p-[16px] shadow-xs md:p-[24px] ${styles.summarySection}`}
+          className={`rate-scoreboard-dark mb-[24px] min-w-0 max-w-full p-[16px] shadow-xs md:p-[24px] ${styles.summarySection}`}
         >
           <div className="mb-[16px] flex flex-wrap items-center justify-between gap-[8px]">
             <div className="flex flex-wrap items-center gap-[8px]">
@@ -5435,7 +5435,7 @@ export default function CompareWorkspace({
           </div>
         </Card>
       ) : (
-        <div ref={matrixCardRef}>
+        <div ref={matrixCardRef} className="min-w-0 max-w-full">
           <CompareStickyHeader
             visible={stickyHeaderVisible}
             elevated={stickyElevated}
@@ -5457,13 +5457,13 @@ export default function CompareWorkspace({
             onScroll={handleStickyHorizontalScroll}
           />
           <Card
-            className={`rate-card p-[16px] md:p-[24px] ${styles.matrixCard}`}
+            className={`rate-card min-w-0 max-w-full p-[16px] md:p-[24px] ${styles.matrixCard}`}
           >
             {/* Phone card header (DOS/Rate#2337): the table header is clipped
               below 992px, so the Replace, Remove and Add controls get their
               own compact cards here. Desktop keeps the compact sticky table header. */}
             <ul
-              className="m-[0px]! mb-[16px]! grid! list-none! gap-[8px] p-[0px]! min-[992px]:hidden!"
+              className="m-[0px]! mb-[16px]! grid! min-w-0 max-w-full list-none! gap-[8px] p-[0px]! min-[992px]:hidden!"
               data-testid="compare-phone-cards"
               aria-label={t('phoneCardsLabel')}
             >
@@ -5503,7 +5503,7 @@ export default function CompareWorkspace({
                   <li
                     key={p.id}
                     data-testid="compare-phone-card"
-                    className="flex flex-col gap-[8px] rounded-[10px] border-[1px] border-solid border-border-subtle bg-surface p-[12px]"
+                    className="flex min-w-0 max-w-full flex-col gap-[8px] rounded-[10px] border-[1px] border-solid border-border-subtle bg-surface p-[12px]"
                   >
                     <div className="flex items-start gap-[8px]">
                       <div className="flex h-[52px] w-[52px] shrink-0 items-center justify-center rounded-[10px] border-[1px] border-solid border-border-subtle bg-surface p-[4px]">
@@ -6270,16 +6270,16 @@ export default function CompareWorkspace({
   // second summary stays on /compare only (DOS/Rate#1473).
   if (layout === 'versus') {
     return (
-      <div>
+      <div className="min-w-0 max-w-full">
         {matrixBlock}
-        <div className="mt-[24px]">{controlsBlock}</div>
+        <div className="mt-[24px] min-w-0 max-w-full">{controlsBlock}</div>
         {popularBlock}
       </div>
     );
   }
 
   return (
-    <div>
+    <div className="min-w-0 max-w-full">
       <Suspense fallback={null}>
         <CompareUrlWeightsSync
           categorySlug={activeCategory}

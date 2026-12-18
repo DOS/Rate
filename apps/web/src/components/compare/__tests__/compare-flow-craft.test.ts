@@ -568,6 +568,62 @@ async function run() {
     assert.match(css, /\.specMatrix tbody td\[data-label\]/);
     assert.match(css, /content:\s*attr\(data-label\)/);
     assert.match(css, /\[data-compare-winner='true'\]::before/);
+
+    // 7. Mobile 390px horizontal overflow containment (DOS/Rate#4321):
+    //    page wrapper uses overflow-x-clip (preserving sticky/fixed), matrix &
+    //    sticky dock clip horizontal bleed, and tableWrap / floatingStickyScroll
+    //    contain wide tables strictly inside overflow-x: auto scroll boxes.
+    const matrixCardBlock = css.match(/\.matrixCard\s*\{[^}]*\}/);
+    assert.ok(
+      matrixCardBlock,
+      'CompareWorkspace.module.css defines .matrixCard'
+    );
+    assert.match(matrixCardBlock[0], /min-width:\s*0;/);
+    assert.match(matrixCardBlock[0], /max-width:\s*100%;/);
+    assert.match(matrixCardBlock[0], /overflow-x:\s*clip;/);
+
+    const tableWrapBlock = css.match(/\.tableWrap\s*\{[^}]*\}/);
+    assert.ok(tableWrapBlock, 'CompareWorkspace.module.css defines .tableWrap');
+    assert.match(tableWrapBlock[0], /min-width:\s*0;/);
+    assert.match(tableWrapBlock[0], /max-width:\s*100%;/);
+    assert.match(tableWrapBlock[0], /overflow-x:\s*auto;/);
+
+    const stickyDockBlock = css.match(/\.floatingStickyDock\s*\{[^}]*\}/);
+    assert.ok(
+      stickyDockBlock,
+      'CompareWorkspace.module.css defines .floatingStickyDock'
+    );
+    assert.match(stickyDockBlock[0], /max-width:\s*100%;/);
+    assert.match(stickyDockBlock[0], /overflow-x:\s*clip;/);
+
+    const stickyScrollBlock = css.match(/\.floatingStickyScroll\s*\{[^}]*\}/);
+    assert.ok(
+      stickyScrollBlock,
+      'CompareWorkspace.module.css defines .floatingStickyScroll'
+    );
+    assert.match(stickyScrollBlock[0], /min-width:\s*0;/);
+    assert.match(stickyScrollBlock[0], /max-width:\s*100%;/);
+    assert.match(stickyScrollBlock[0], /overflow-x:\s*auto;/);
+
+    assert.match(
+      css,
+      /\.specMatrix tbody td\s*\{[^}]*overflow-wrap:\s*anywhere;/
+    );
+    assert.match(
+      css,
+      /\.specMatrix tbody td\[data-label\] > \*\s*\{[^}]*min-width:\s*0;/
+    );
+
+    const comparePagePath = join(
+      __dirname,
+      '../../../app/[locale]/compare/page.tsx'
+    );
+    const comparePageSrc = readFileSync(comparePagePath, 'utf8');
+    assert.match(
+      comparePageSrc,
+      /min-w-0 max-w-full overflow-x-clip/,
+      '/compare page wrapper must contain horizontal overflow via overflow-x-clip'
+    );
   }
 
   console.log('✅ compare-flow-craft suite passed');

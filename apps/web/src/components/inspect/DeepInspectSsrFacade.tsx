@@ -1510,9 +1510,65 @@ export default function DeepInspectSsrFacade({
           <h1 className="mt-[0px]! mb-[8px]! text-[26px]! leading-[1.2]! font-bold! text-fg-primary! sm:text-[32px]!">
             {t('title')}
           </h1>
-          <p className="mb-[24px]! text-[15px]! leading-[1.6]! text-fg-secondary!">
+          <p className="mb-[16px]! text-[15px]! leading-[1.6]! text-fg-secondary!">
             {t('subtitle')}
           </p>
+
+          {/* Mode tabs & progressive camera trigger (SSR facade parity) */}
+          <div className="mb-[16px] flex flex-wrap items-center gap-[8px]">
+            <div
+              className="flex flex-wrap items-center gap-[8px]"
+              role="tablist"
+              aria-label={t('badge')}
+            >
+              <Button
+                type="button"
+                role="tab"
+                aria-selected="true"
+                variant="primary"
+                size="sm"
+                data-testid="inspect-mode-url"
+                className="min-h-[44px] max-w-full whitespace-normal text-left motion-reduce:transition-none sm:min-h-9"
+              >
+                <InspectIcon name="link45Deg" aria-hidden="true" />
+                <span>{t('originModeUrlTab')}</span>
+              </Button>
+              <Button
+                type="button"
+                role="tab"
+                aria-selected="false"
+                variant="outline"
+                size="sm"
+                data-testid="inspect-mode-origin"
+                data-inspect-facade-control="origin-mode"
+                className="min-h-[44px] max-w-full whitespace-normal text-left motion-reduce:transition-none sm:min-h-9"
+              >
+                <InspectIcon name="shieldCheck" aria-hidden="true" />
+                <span>{t('originModeCodeTab')}</span>
+              </Button>
+            </div>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              data-testid="inspect-open-camera-btn"
+              data-inspect-facade-control="open-camera"
+              className="min-h-[44px] max-w-full whitespace-normal text-left motion-reduce:transition-none sm:min-h-9"
+            >
+              <svg
+                viewBox="0 0 16 16"
+                width="14"
+                height="14"
+                fill="currentColor"
+                aria-hidden="true"
+                className="shrink-0"
+              >
+                <path d="M10.5 8.5a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0" />
+                <path d="M2 4a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2h-1.172a2 2 0 0 1-1.414-.586l-.828-.828A2 2 0 0 0 9.172 2H6.828a2 2 0 0 0-1.414.586l-.828.828A2 2 0 0 1 3.172 4zm.5 2a.5.5 0 1 1 0-1 .5.5 0 0 1 0 1m9 2.5a3.5 3.5 0 1 1-7 0 3.5 3.5 0 0 1 7 0" />
+              </svg>
+              <span>{t('originCameraBtn')}</span>
+            </Button>
+          </div>
 
           <form
             method="get"

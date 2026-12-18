@@ -913,6 +913,83 @@ for (const colorScheme of ['light', 'dark'] as const) {
         `/compare mobile 390px (${colorScheme})`
       );
 
+      // Expand full spec matrix and scroll down to spec rows on mobile 390px
+      // (DOS/Rate#4321): document scrollWidth, sticky header dock, and table
+      // scroll container must all remain strictly <= 390px.
+      const expandBtn = page.getByTestId('compare-spec-collapse-btn');
+      if (await expandBtn.isVisible()) {
+        await expandBtn.click();
+        await expect(expandBtn).toHaveAttribute('aria-expanded', 'true');
+      }
+      await page.evaluate(() => {
+        const tbody = document.querySelector('table tbody');
+        if (!tbody) return;
+        const rect = tbody.getBoundingClientRect();
+        const offset = Math.min(
+          180,
+          Math.max(80, Math.floor(rect.height * 0.25))
+        );
+        window.scrollTo({
+          top: Math.max(0, window.scrollY + rect.top + offset),
+          behavior: 'instant',
+        });
+      });
+
+      const stickyHeader = page.getByTestId('compare-sticky-header');
+      await expect(stickyHeader).toBeVisible();
+      await waitForFullyOpaque(
+        stickyHeader,
+        `/compare mobile 390px sticky header (${colorScheme})`
+      );
+      await settled(page);
+
+      await assertZeroHorizontalOverflow(
+        page,
+        390,
+        `/compare mobile 390px scrolled spec rows (${colorScheme})`
+      );
+
+      const mobileScrolledWidths = await page.evaluate(() => ({
+        innerWidth: window.innerWidth,
+        docScrollWidth: document.documentElement.scrollWidth,
+      }));
+      expect(
+        mobileScrolledWidths.docScrollWidth,
+        `/compare mobile 390px scrolled docScrollWidth <= innerWidth (${colorScheme})`
+      ).toBeLessThanOrEqual(mobileScrolledWidths.innerWidth);
+
+      const stickyBox = await stickyHeader.boundingBox();
+      expect(stickyBox).not.toBeNull();
+      expect(stickyBox!.x).toBeGreaterThanOrEqual(0);
+      expect(stickyBox!.x + stickyBox!.width).toBeLessThanOrEqual(390.5);
+
+      const stickyScroll = page.getByTestId('compare-sticky-scroll');
+      await expect(stickyScroll).toBeVisible();
+      const stickyScrollBox = await stickyScroll.boundingBox();
+      expect(stickyScrollBox).not.toBeNull();
+      expect(stickyScrollBox!.x).toBeGreaterThanOrEqual(0);
+      expect(stickyScrollBox!.x + stickyScrollBox!.width).toBeLessThanOrEqual(
+        390.5
+      );
+
+      const tableContainer = page
+        .locator('[data-slot="table-container"]')
+        .first();
+      await expect(tableContainer).toBeVisible();
+      const tableContainerBox = await tableContainer.boundingBox();
+      expect(tableContainerBox).not.toBeNull();
+      expect(tableContainerBox!.x).toBeGreaterThanOrEqual(0);
+      expect(
+        tableContainerBox!.x + tableContainerBox!.width
+      ).toBeLessThanOrEqual(390.5);
+
+      // Scroll back to top before clicking Clear All so the fixed sticky header
+      // never intercepts the action button.
+      await page.evaluate(() =>
+        window.scrollTo({ top: 0, behavior: 'instant' })
+      );
+      await expect(stickyHeader).toBeHidden();
+
       // Clear All resets /compare cleanly on mobile without overflow.
       await clearAllBtn.click();
       await expect(page).toHaveURL(/empty=1/);

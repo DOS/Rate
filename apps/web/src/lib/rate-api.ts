@@ -5271,7 +5271,9 @@ export interface AttachMerchantDiscountAnalysisOptions {
    * `[offset, offset + limit)` of `base.profile.listings` instead of every
    * master on the merchant (DOS/Rate#4302). Listings outside the window stay
    * in base stored-price order with `discount_analysis: null` so pagination
-   * boundaries never drift across pages.
+   * boundaries never drift across pages. Merchant-level `min_price` and
+   * `max_price` still span all valid buyable listings (analyzed prices inside
+   * the window, stored base prices outside) (DOS/Rate#4322).
    */
   readonly window?: MerchantDiscountAnalysisWindow;
 }
@@ -5389,11 +5391,11 @@ export async function attachMerchantDiscountAnalysis(
         .map(applyAnalysis)
         // Stable: equal prices keep the profile's id order. Sold-out last.
         .sort(compareListings);
-  // In windowed mode, compute min_price/max_price strictly from the analyzed
-  // window so stale stored prices from out-of-window rows never mix with
-  // newly analyzed prices (DOS/Rate#4309).
-  const priceSource = hasWindow ? analyzedWindow : listings;
-  const prices = priceSource
+  // Compute merchant-level min_price/max_price across all valid buyable
+  // listings (analyzed prices inside the active window, stored base prices
+  // outside it) so paginated requests report a consistent whole-merchant price
+  // range while preserving windowed discount analysis (DOS/Rate#4322).
+  const prices = listings
     .filter((l) => !isOfferUnavailable(l))
     .map((l) => l.price_current)
     .filter((p) => Number.isFinite(p) && p > 0 && p <= MAX_VALID_VND_PRICE);
