@@ -125,6 +125,10 @@ import {
   type SafeDealRadarPayload,
   type SeasonalSaleFilterMode,
 } from './deals-scoring';
+import {
+  DEALS_SHOPPING_INTENT_ANCHOR_HREF,
+  buildDealsShoppingIntentPresets,
+} from './deals-intent-presets';
 import styles from './DealFinderWorkspace.module.css';
 
 export {
@@ -300,6 +304,11 @@ export default function DealFinderWorkspace({
   const categoryLabelId = useId();
   const personaLabelId = useId();
   const campaignLabelId = useId();
+  const intentStripLabelId = useId();
+  const shoppingIntentPresets = useMemo(
+    () => buildDealsShoppingIntentPresets(locale),
+    [locale]
+  );
   const resolvedInitialState = normalizeDealsUrlState({
     cat:
       (readSafeOwnProp(initialUrlState, 'cat') as
@@ -1484,6 +1493,67 @@ export default function DealFinderWorkspace({
               aria-label={t('maxBudgetAria')}
               data-testid="deals-budget-slider"
             />
+          </div>
+        </div>
+
+        {/* Row 4: Shopping Intent quick-launch strip */}
+        <div
+          className="mt-[16px] border-t-[1px] border-solid border-border-subtle pt-[12px]"
+          role="region"
+          aria-labelledby={intentStripLabelId}
+          data-testid="deals-shopping-intent-strip"
+        >
+          <div className="mb-[8px] flex flex-wrap items-center justify-between gap-[8px]">
+            <div className="flex flex-wrap items-center gap-[8px]">
+              <Badge variant="default" className="shrink-0">
+                {t('intentStripEyebrow')}
+              </Badge>
+              <span
+                id={intentStripLabelId}
+                className="text-[13px] font-semibold text-fg-primary"
+              >
+                {t('intentStripTitle')}
+              </span>
+              <span className="text-[12px] text-fg-secondary">
+                {t('intentStripSubtitle')}
+              </span>
+            </div>
+            <Button
+              variant="outline-primary"
+              size="sm"
+              wrap
+              asChild
+              className="min-h-[44px] shrink-0 sm:min-h-9"
+            >
+              <IntentLink
+                href={DEALS_SHOPPING_INTENT_ANCHOR_HREF}
+                data-testid="deals-shopping-intent-custom-cta"
+              >
+                {t('intentStripCustomCta')}
+              </IntentLink>
+            </Button>
+          </div>
+          <div
+            className="flex flex-wrap items-center gap-[8px]"
+            data-testid="deals-shopping-intent-presets"
+          >
+            {shoppingIntentPresets.map((preset) => (
+              <Button
+                key={preset.key}
+                variant="outline"
+                size="sm"
+                wrap
+                asChild
+                className="min-h-[44px] sm:min-h-9"
+              >
+                <IntentLink
+                  href={preset.href}
+                  data-testid={`deals-shopping-intent-preset-${preset.key}`}
+                >
+                  {preset.label}
+                </IntentLink>
+              </Button>
+            ))}
           </div>
         </div>
       </Card>

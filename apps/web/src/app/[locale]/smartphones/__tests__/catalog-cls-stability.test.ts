@@ -306,31 +306,48 @@ describe('category catalog CLS stability (DOS/Rate#3965)', () => {
       'compiled catalog.scss must reserve 2.75rem min-height with align-content:flex-start on .rate-catalog-grid .rate-product-card-scores'
     );
 
-    // 2. Reclaim inline padding on .rate-product-card-body at >= 768px and tighten .rate-product-card-radar horizontal padding without shrinking font-size below 12px.
+    // 2. Reclaim inline padding on .rate-product-card-body at >= 768px and keep compact inline price delta readable (>= 12px) in product-card.css.
     assert.match(
       compiledCatalog,
       /@media\(min-width:\s*768px\)\{[^}]*\.rate-catalog-grid \.rate-product-card-body\{[^}]*padding-inline:1rem[^}]*\}[^}]*\}/,
       'compiled catalog.scss must set padding-inline:1rem on .rate-catalog-grid .rate-product-card-body at >= 768px'
     );
-    const radarRuleMatch = compiledCatalog.match(
-      /\.rate-catalog-grid \.rate-product-card-radar\{([^}]+)\}/
+    assert.equal(
+      compiledCatalog.includes('.rate-product-card-radar'),
+      false,
+      'compiled catalog.scss must drop dead .rate-catalog-grid .rate-product-card-radar rule (DOS/Rate#4274)'
+    );
+    const productCardCssPath = join(
+      webSrcDir,
+      'components/product/product-card.css'
+    );
+    const compiledProductCard = sass.compileString(
+      readFileSync(productCardCssPath, 'utf8'),
+      { style: 'compressed' }
+    ).css;
+    const deltaRuleMatch = compiledProductCard.match(
+      /\.rate-product-card-price-delta\{([^}]+)\}/
     );
     assert.ok(
-      radarRuleMatch?.[1],
-      'compiled catalog.scss must include .rate-catalog-grid .rate-product-card-radar rule'
+      deltaRuleMatch?.[1],
+      'compiled product-card.css must include .rate-product-card-price-delta rule'
     );
-    assert.match(
-      radarRuleMatch[1],
-      /padding-inline:\s*0?\.375rem/,
-      'compiled .rate-catalog-grid .rate-product-card-radar must set padding-inline: 0.375rem'
-    );
-    const radarFontSizeMatch = radarRuleMatch[1].match(
+    const deltaFontSizeMatch = deltaRuleMatch[1].match(
       /font-size:\s*([0-9.]+)(px|rem|em)/
     );
-    if (radarFontSizeMatch) {
-      const value = Number(radarFontSizeMatch[1]);
-      const px = radarFontSizeMatch[2] === 'px' ? value : value * 16;
-      assert.ok(px >= 12, `radar badge font-size (${px}px) must stay >= 12px`);
+    if (deltaFontSizeMatch) {
+      const value = Number(deltaFontSizeMatch[1]);
+      const px = deltaFontSizeMatch[2] === 'px' ? value : value * 16;
+      assert.ok(
+        px >= 12,
+        `compact price delta font-size (${px}px) must stay >= 12px`
+      );
+    } else {
+      assert.match(
+        deltaRuleMatch[1],
+        /font-size:\s*var\(--rate-text-min\)/,
+        'compact price delta must keep font-size >= 12px via var(--rate-text-min)'
+      );
     }
 
     // 3. Layout + style containment and offscreen content-visibility must be strictly inside @media screen (zero print clipping).
@@ -683,10 +700,19 @@ describe('category catalog CLS stability (DOS/Rate#3965)', () => {
             expertStarsIdx > userStarsIdx,
           `${locale}: ProductCard must render buyer stars before expert stars inside .rate-product-card-scores`
         );
+        const priceStart = cardHtml.indexOf('class="rate-product-card-price"');
+        const badgeIdx = cardHtml.indexOf('data-testid="radar-badge"');
         assert.ok(
-          cardHtml.includes('rate-product-card-radar') &&
-            cardHtml.includes('data-testid="radar-badge"'),
-          `${locale}: ProductCard must render the radar badge with .rate-product-card-radar`
+          priceStart > -1 &&
+            badgeIdx > priceStart &&
+            cardHtml.includes('rate-product-card-price-delta') &&
+            cardHtml.includes('data-radar-compact="true"'),
+          `${locale}: ProductCard must render compact inline price-delta RadarBadge inside .rate-product-card-price`
+        );
+        assert.equal(
+          cardHtml.includes('rate-product-card-radar'),
+          false,
+          `${locale}: ProductCard must not render legacy bulky .rate-product-card-radar pill`
         );
       }
     } finally {

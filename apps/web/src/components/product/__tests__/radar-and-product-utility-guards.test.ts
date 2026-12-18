@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import {
+  formatCompactRadarAccessibleLabel,
   readSafeRadarSignal,
   sanitizeRadarMinSpreadPct,
   sanitizeRadarPercentage,
@@ -203,6 +204,29 @@ const throwingValueOf = {
   assert.equal(readSafeRadarSignal(null).verdict, 'none');
   assert.equal(readSafeRadarSignal(['genuine_deal']).verdict, 'none');
   assert.equal(readSafeRadarSignal(Symbol('sig')).verdict, 'none');
+
+  // 3b. RadarBadge: formatCompactRadarAccessibleLabel strips leading emojis safely
+  assert.equal(
+    formatCompactRadarAccessibleLabel('🔥 Đáy giá đa sàn (-12,8%)'),
+    'Đáy giá đa sàn (-12,8%)'
+  );
+  assert.equal(
+    formatCompactRadarAccessibleLabel('✅ Below median (-12.8%)'),
+    'Below median (-12.8%)'
+  );
+  assert.equal(
+    formatCompactRadarAccessibleLabel('🚨 Cảnh báo giảm giá ảo (+21,0%)'),
+    'Cảnh báo giảm giá ảo (+21,0%)'
+  );
+  assert.equal(
+    formatCompactRadarAccessibleLabel('  🔥   Cross-platform low (-15.0%)  '),
+    'Cross-platform low (-15.0%)'
+  );
+  assert.equal(formatCompactRadarAccessibleLabel('🔥'), '🔥');
+  assert.equal(formatCompactRadarAccessibleLabel('   '), '');
+  assert.equal(formatCompactRadarAccessibleLabel(null), '');
+  assert.equal(formatCompactRadarAccessibleLabel(undefined), '');
+  assert.equal(formatCompactRadarAccessibleLabel(Symbol('lbl')), '');
 }
 
 // 4. PhoneCollapsible: sanitizeOpenOnHash & sanitizeCollapsibleText

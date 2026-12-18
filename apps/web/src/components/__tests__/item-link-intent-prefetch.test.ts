@@ -17,7 +17,7 @@ function main() {
 
   const deals = read('../deals/DealFinderWorkspace.tsx');
   assert.doesNotMatch(deals, /<Link\b/, 'every deal link is an IntentLink');
-  assert.equal((deals.match(/<IntentLink\b/g) ?? []).length, 5);
+  assert.equal((deals.match(/<IntentLink\b/g) ?? []).length, 7);
 
   const scoreboard = read('../compare/VersusInteractiveScoreboard.tsx');
   assert.match(

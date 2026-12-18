@@ -1732,12 +1732,37 @@ test('DOS/Rate#4262 priceSpreadLeaders rejects median-band outliers on >= 5 offe
   assert.equal(djiRes.priceSpreadLeaders.length, 1);
   const djiLeader = djiRes.priceSpreadLeaders[0]!;
   assert.equal(djiLeader.medianPrice, 16_090_000);
+  assert.equal(djiLeader.offerCount, 12);
+  // 10 distinct platforms in cluster, but lazada only has the 1.93x excluded outlier -> 9 in-band platforms (DOS/Rate#4271)
+  assert.equal(djiLeader.platformCount, 9);
   assert.equal(djiLeader.cheapestPlatform, 'phongvu');
   assert.equal(djiLeader.minPrice, 15_990_000);
   assert.equal(djiLeader.maxPrice, 16_090_000);
   assert.notEqual(djiLeader.priciestPlatform, 'lazada');
   assert.equal(djiLeader.spreadVnd, 100_000);
   assert.equal(djiLeader.spreadPct, 0.6);
+
+  // When a platform has BOTH an in-band offer and an outlier offer, it remains counted in platformCount
+  const djiMixedLazadaRes = computeCrossPlatformDealRadarFromData([
+    {
+      master: djiMaster,
+      offers: [
+        ...djiOffers,
+        makeOffer('dji-lzd-inband', 'lazada', 16_090_000, null, 8, {
+          merchant: {
+            id: 'merchant-lzd-inband',
+            name: 'Lazada Official Store',
+            platform: 'lazada',
+            risk_score: 8,
+          },
+        }),
+      ],
+    },
+  ]);
+  assert.equal(djiMixedLazadaRes.priceSpreadLeaders.length, 1);
+  assert.equal(djiMixedLazadaRes.priceSpreadLeaders[0]?.offerCount, 13);
+  assert.equal(djiMixedLazadaRes.priceSpreadLeaders[0]?.platformCount, 10);
+  assert.equal(djiMixedLazadaRes.priceSpreadLeaders[0]?.maxPrice, 16_090_000);
 
   // When filtered to lazada, the only lazada listing is an outlier so no spread is fabricated
   const djiLazadaRes = computeCrossPlatformDealRadarFromData(
@@ -1776,6 +1801,8 @@ test('DOS/Rate#4262 priceSpreadLeaders rejects median-band outliers on >= 5 offe
   assert.equal(iphoneAirRes.priceSpreadLeaders.length, 1);
   const airLeader = iphoneAirRes.priceSpreadLeaders[0]!;
   assert.equal(airLeader.medianPrice, 23_390_000);
+  assert.equal(airLeader.offerCount, 11);
+  assert.equal(airLeader.platformCount, 10);
   assert.equal(airLeader.cheapestPlatform, 'didongviet');
   assert.equal(airLeader.priciestPlatform, 'lazada');
   assert.equal(airLeader.minPrice, 22_990_000);
@@ -1802,6 +1829,8 @@ test('DOS/Rate#4262 priceSpreadLeaders rejects median-band outliers on >= 5 offe
   assert.equal(lowOutlierRes.priceSpreadLeaders.length, 1);
   const lowLeader = lowOutlierRes.priceSpreadLeaders[0]!;
   assert.equal(lowLeader.medianPrice, 20_000_000);
+  assert.equal(lowLeader.offerCount, 5);
+  assert.equal(lowLeader.platformCount, 4);
   assert.equal(lowLeader.cheapestPlatform, 'phongvu');
   assert.equal(lowLeader.priciestPlatform, 'fptshop');
   assert.equal(lowLeader.minPrice, 19_500_000);
@@ -1825,6 +1854,8 @@ test('DOS/Rate#4262 priceSpreadLeaders rejects median-band outliers on >= 5 offe
     },
   ]);
   assert.equal(exactBoundaryRes.priceSpreadLeaders.length, 1);
+  assert.equal(exactBoundaryRes.priceSpreadLeaders[0]?.offerCount, 5);
+  assert.equal(exactBoundaryRes.priceSpreadLeaders[0]?.platformCount, 5);
   assert.equal(exactBoundaryRes.priceSpreadLeaders[0]?.minPrice, 12_000_000);
   assert.equal(exactBoundaryRes.priceSpreadLeaders[0]?.maxPrice, 29_000_000);
 
@@ -1868,6 +1899,8 @@ test('DOS/Rate#4262 priceSpreadLeaders rejects median-band outliers on >= 5 offe
     },
   ]);
   assert.equal(justOutsideBoundaryRes.priceSpreadLeaders.length, 1);
+  assert.equal(justOutsideBoundaryRes.priceSpreadLeaders[0]?.offerCount, 5);
+  assert.equal(justOutsideBoundaryRes.priceSpreadLeaders[0]?.platformCount, 3);
   assert.equal(
     justOutsideBoundaryRes.priceSpreadLeaders[0]?.minPrice,
     19_000_000
@@ -1893,6 +1926,8 @@ test('DOS/Rate#4262 priceSpreadLeaders rejects median-band outliers on >= 5 offe
     },
   ]);
   assert.equal(smallCluster4Res.priceSpreadLeaders.length, 1);
+  assert.equal(smallCluster4Res.priceSpreadLeaders[0]?.offerCount, 4);
+  assert.equal(smallCluster4Res.priceSpreadLeaders[0]?.platformCount, 4);
   assert.equal(smallCluster4Res.priceSpreadLeaders[0]?.minPrice, 15_990_000);
   assert.equal(smallCluster4Res.priceSpreadLeaders[0]?.maxPrice, 31_093_000);
 

@@ -85,6 +85,10 @@ import {
   type AssistantIntentParseResult,
 } from './assistant-intent-handoff';
 import {
+  formatCitationFreshnessBadge,
+  parseVerifiedObservedAtIso,
+} from './assistant-citation-freshness';
+import {
   extractAssistantPageContext,
   getAssistantContextLabel,
   getAssistantQuickPrompts,
@@ -112,10 +116,20 @@ const MAX_CHAT_MESSAGES = 40;
 const PAGE_CONTEXT_OPEN_MARKER = '[PAGE_CONTEXT_JSON]';
 const PAGE_CONTEXT_CLOSE_MARKER = '[/PAGE_CONTEXT_JSON]';
 
+export interface AssistantCitationMeta {
+  readonly slug?: string;
+  readonly href?: string;
+  readonly canonical_citation_url?: string;
+  readonly variantKey?: string;
+  readonly observed_at?: string | null;
+  readonly price_observed_at?: string | null;
+}
+
 export interface AssistantChatMessage {
   readonly id: string;
   readonly role: 'user' | 'assistant';
   readonly content: string;
+  readonly citations?: readonly AssistantCitationMeta[];
 }
 
 export type AssistantNoticeKind =
@@ -419,13 +433,30 @@ export function parseAssistantHistoryEvents(
   if (!safeIsArray(rawList)) return [];
 
   const messages: AssistantChatMessage[] = [];
+  let pendingTurnCitations: AssistantCitationMeta[] = [];
   for (let i = 0; i < rawList.length; i += 1) {
     const entry = rawList[i];
     if (!isPlainRecord(entry)) continue;
     const type = readSafeOwnProp(entry, 'type');
+    if (
+      type === 'tool.result' ||
+      type === 'tool_result' ||
+      type === 'citations' ||
+      type === 'agent.citations'
+    ) {
+      const extracted = extractAssistantCitationMetadata(entry);
+      if (extracted.length > 0) {
+        pendingTurnCitations = mergeAssistantCitationMetaLists(
+          pendingTurnCitations,
+          extracted
+        );
+      }
+      continue;
+    }
     let role: 'user' | 'assistant' | null = null;
     if (type === 'user.message') {
       role = 'user';
+      pendingTurnCitations = [];
     } else if (type === 'agent.message') {
       role = 'assistant';
     }
@@ -442,7 +473,20 @@ export function parseAssistantHistoryEvents(
       typeof rawId === 'string' && rawId.trim().length > 0
         ? `hist_${rawId.trim().slice(0, 64)}`
         : `hist_${role}_${i}`;
-    messages.push({ id, role, content: cleaned });
+    if (role === 'assistant') {
+      const messageCitations = mergeAssistantCitationMetaLists(
+        pendingTurnCitations,
+        extractAssistantCitationMetadata(entry)
+      );
+      pendingTurnCitations = [];
+      messages.push(
+        messageCitations.length > 0
+          ? { id, role, content: cleaned, citations: messageCitations }
+          : { id, role, content: cleaned }
+      );
+    } else {
+      messages.push({ id, role, content: cleaned });
+    }
   }
 
   return messages.slice(-MAX_CHAT_MESSAGES);
@@ -454,6 +498,7 @@ export interface AssistantStreamReducerState {
   readonly errorKind: AssistantNoticeKind | null;
   readonly runId?: string | null;
   readonly tier?: 'guest' | 'user' | null;
+  readonly citations?: readonly AssistantCitationMeta[];
 }
 
 export function reduceAssistantSseEvent(
@@ -476,11 +521,37 @@ export function reduceAssistantSseEvent(
     case 'agent.message_snapshot':
     case 'agent.message': {
       const fullText = readEventText(ev.data);
+      const extractedCitations = extractAssistantCitationMetadata(ev.data);
+      const nextCitations =
+        extractedCitations.length > 0
+          ? mergeAssistantCitationMetaLists(state.citations, extractedCitations)
+          : state.citations;
       return {
         ...state,
         content: fullText || state.content,
         running: ev.event === 'agent.message_snapshot' ? state.running : false,
         ...(nextRunId !== undefined ? { runId: nextRunId } : {}),
+        ...(nextCitations && nextCitations.length > 0
+          ? { citations: nextCitations }
+          : {}),
+      };
+    }
+    case 'citations':
+    case 'agent.citations':
+    case 'tool.result':
+    case 'tool_result': {
+      const extractedCitations = extractAssistantCitationMetadata(ev.data);
+      if (extractedCitations.length === 0) {
+        return nextRunId !== undefined ? { ...state, runId: nextRunId } : state;
+      }
+      const nextCitations = mergeAssistantCitationMetaLists(
+        state.citations,
+        extractedCitations
+      );
+      return {
+        ...state,
+        ...(nextRunId !== undefined ? { runId: nextRunId } : {}),
+        citations: nextCitations,
       };
     }
     case 'session.status_running':
@@ -647,6 +718,7 @@ export interface AssistantSidebarProps {
     readonly handoffHref: string;
     readonly duplicate?: boolean;
   } | null;
+  readonly nowMs?: number;
 }
 
 export type CanonicalCitedCategorySlug = NonNullable<
@@ -660,6 +732,7 @@ export interface AssistantCitedCatalogItem {
   readonly categoryPath: string;
   readonly href: string;
   readonly variantKey?: string;
+  readonly observed_at?: string;
 }
 
 export interface AssistantWatchlistDraftMeta {
@@ -702,6 +775,8 @@ export interface AssistantCitedVersusTarget {
 const MAX_CITATION_SCAN_CHARS = 24_000;
 const DEFAULT_MAX_CITED_ITEMS = 6;
 const HARD_MAX_CITED_ITEMS = 12;
+const MAX_CITATION_META_ITEMS = 32;
+const MAX_CITATION_META_DEPTH = 5;
 const UNIFIED_CITATION_TOKEN_RE =
   /\[([^\]\r\n]{1,240})\]\(([^)\s\r\n]{1,360})\)|(https?:\/\/(?:www\.)?rate\.vn\/[^\s<>()"'[\]`]{1,320})/gi;
 
@@ -843,10 +918,314 @@ function stripMarkdownCodeRegions(raw: string): string {
   return raw.replace(/```[\s\S]*?```/g, ' ').replace(/`[^`\r\n]*`/g, ' ');
 }
 
+function pickFresherObservedAtIso(
+  existingIso: string | undefined,
+  candidateIso: string | null | undefined
+): string | undefined {
+  const validCandidate = parseVerifiedObservedAtIso(candidateIso);
+  if (!validCandidate) return existingIso;
+  if (!existingIso) return validCandidate;
+  const existingMs = Date.parse(existingIso);
+  const candidateMs = Date.parse(validCandidate);
+  if (!Number.isFinite(existingMs)) return validCandidate;
+  return candidateMs >= existingMs ? validCandidate : existingIso;
+}
+
+function readObservedAtFromRecord(rec: Record<string, unknown>): string | null {
+  const directCandidates: unknown[] = [
+    readSafeOwnProp(rec, 'observed_at'),
+    readSafeOwnProp(rec, 'price_observed_at'),
+    readSafeOwnProp(rec, 'observedAt'),
+    readSafeOwnProp(rec, 'priceObservedAt'),
+  ];
+  for (const candidate of directCandidates) {
+    const valid = parseVerifiedObservedAtIso(candidate);
+    if (valid) return valid;
+  }
+  for (const nestedKey of [
+    'best_offer',
+    'bestOffer',
+    'price_freshness',
+    'priceFreshness',
+    'freshness',
+  ]) {
+    const nested = readSafeOwnProp(rec, nestedKey);
+    if (!isPlainRecord(nested)) continue;
+    const nestedObserved =
+      parseVerifiedObservedAtIso(readSafeOwnProp(nested, 'observed_at')) ??
+      parseVerifiedObservedAtIso(
+        readSafeOwnProp(nested, 'price_observed_at')
+      ) ??
+      parseVerifiedObservedAtIso(readSafeOwnProp(nested, 'observedAt'));
+    if (nestedObserved) return nestedObserved;
+  }
+  return null;
+}
+
+function resolveCitationMetaLookupKey(meta: AssistantCitationMeta): {
+  readonly exactKey: string;
+  readonly baseSlug: string;
+} | null {
+  const rawExplicitVariant =
+    typeof meta.variantKey === 'string'
+      ? meta.variantKey.trim().toLowerCase()
+      : '';
+  const explicitVariant =
+    rawExplicitVariant && SAFE_CITED_VARIANT_KEY_RE.test(rawExplicitVariant)
+      ? rawExplicitVariant
+      : undefined;
+  const urlCandidate = meta.canonical_citation_url ?? meta.href ?? undefined;
+  if (typeof urlCandidate === 'string' && urlCandidate.trim()) {
+    const parsed = parseCitedCatalogPath(urlCandidate);
+    if (parsed) {
+      const resolvedVariant = parsed.variantKey ?? explicitVariant;
+      const exactKey = resolvedVariant
+        ? `${parsed.slug}?v=${resolvedVariant}`
+        : parsed.slug;
+      return { exactKey, baseSlug: parsed.slug };
+    }
+  }
+  const rawSlug =
+    typeof meta.slug === 'string' ? meta.slug.trim().toLowerCase() : '';
+  const slug = sanitizeTraySlug(rawSlug);
+  if (!slug) return null;
+  return {
+    exactKey: explicitVariant ? `${slug}?v=${explicitVariant}` : slug,
+    baseSlug: slug,
+  };
+}
+
+function mergeAssistantCitationMetaLists(
+  prev: readonly AssistantCitationMeta[] | undefined,
+  incoming: readonly AssistantCitationMeta[] | undefined
+): AssistantCitationMeta[] {
+  const byKey = new Map<string, AssistantCitationMeta>();
+  const addList = (list: readonly AssistantCitationMeta[] | undefined) => {
+    if (!safeIsArray(list)) return;
+    for (let i = 0; i < list.length; i += 1) {
+      const entry = list[i];
+      if (!isPlainRecord(entry)) continue;
+      const meta = entry as AssistantCitationMeta;
+      const observedAt =
+        parseVerifiedObservedAtIso(readSafeOwnProp(entry, 'observed_at')) ??
+        parseVerifiedObservedAtIso(readSafeOwnProp(entry, 'price_observed_at'));
+      if (!observedAt) continue;
+      const resolved = resolveCitationMetaLookupKey(meta);
+      if (!resolved) continue;
+      const existing = byKey.get(resolved.exactKey);
+      const bestIso = pickFresherObservedAtIso(
+        existing?.observed_at ?? undefined,
+        observedAt
+      );
+      if (!bestIso) continue;
+      if (!existing && byKey.size >= MAX_CITATION_META_ITEMS) continue;
+      const rawVariant =
+        typeof meta.variantKey === 'string' &&
+        SAFE_CITED_VARIANT_KEY_RE.test(meta.variantKey.trim())
+          ? meta.variantKey.trim().toLowerCase()
+          : resolved.exactKey.includes('?v=')
+            ? resolved.exactKey.split('?v=', 2)[1]
+            : undefined;
+      byKey.set(resolved.exactKey, {
+        slug: resolved.baseSlug,
+        ...(typeof meta.href === 'string' && meta.href.trim()
+          ? { href: meta.href.trim() }
+          : {}),
+        ...(typeof meta.canonical_citation_url === 'string' &&
+        meta.canonical_citation_url.trim()
+          ? { canonical_citation_url: meta.canonical_citation_url.trim() }
+          : {}),
+        ...(rawVariant ? { variantKey: rawVariant } : {}),
+        observed_at: bestIso,
+      });
+    }
+  };
+  addList(prev);
+  addList(incoming);
+  return Array.from(byKey.values());
+}
+
+/**
+ * Extracts bounded, validated citation freshness metadata (`observed_at`) from
+ * structured upstream assistant responses, SSE frames, or MCP tool results.
+ * Never fabricates timestamps when `observed_at` is missing, `'unknown'`, or invalid.
+ */
+export function extractAssistantCitationMetadata(
+  payload: unknown
+): AssistantCitationMeta[] {
+  const collected: AssistantCitationMeta[] = [];
+  const seen = new Set<object>();
+
+  const visit = (node: unknown, depth: number) => {
+    if (
+      depth > MAX_CITATION_META_DEPTH ||
+      collected.length >= MAX_CITATION_META_ITEMS ||
+      node === null ||
+      node === undefined
+    ) {
+      return;
+    }
+    if (typeof node === 'string') {
+      const trimmed = node.trim();
+      if (
+        depth < MAX_CITATION_META_DEPTH &&
+        (trimmed.startsWith('{') || trimmed.startsWith('[')) &&
+        trimmed.length <= 65_536
+      ) {
+        const parsed = safeParseJson(trimmed, 65_536);
+        if (parsed !== null) {
+          visit(parsed, depth + 1);
+        }
+      }
+      return;
+    }
+    if (typeof node !== 'object') return;
+    if (seen.has(node)) return;
+    seen.add(node);
+
+    if (safeIsArray(node)) {
+      const limit = Math.min(node.length, MAX_CITATION_META_ITEMS);
+      for (let i = 0; i < limit; i += 1) {
+        visit(node[i], depth + 1);
+      }
+      return;
+    }
+
+    if (!isPlainRecord(node)) return;
+
+    const observedAt = readObservedAtFromRecord(node);
+    if (observedAt) {
+      const rawUrl =
+        readSafeOwnProp(node, 'canonical_citation_url') ??
+        readSafeOwnProp(node, 'href') ??
+        readSafeOwnProp(node, 'url') ??
+        readSafeOwnProp(node, 'product_href') ??
+        readSafeOwnProp(node, 'productHref');
+      const rawSlug =
+        readSafeOwnProp(node, 'slug') ??
+        readSafeOwnProp(node, 'product_slug') ??
+        readSafeOwnProp(node, 'productSlug');
+      const rawVariant =
+        readSafeOwnProp(node, 'variant_key') ??
+        readSafeOwnProp(node, 'variantKey');
+      const parsedUrl =
+        typeof rawUrl === 'string' ? parseCitedCatalogPath(rawUrl) : null;
+      const safeSlug =
+        parsedUrl?.slug ??
+        (typeof rawSlug === 'string'
+          ? sanitizeTraySlug(rawSlug.trim().toLowerCase())
+          : null);
+      const safeVariant =
+        parsedUrl?.variantKey ??
+        (typeof rawVariant === 'string' &&
+        SAFE_CITED_VARIANT_KEY_RE.test(rawVariant.trim())
+          ? rawVariant.trim().toLowerCase()
+          : undefined);
+      if (safeSlug) {
+        collected.push({
+          slug: safeSlug,
+          ...(parsedUrl ? { href: parsedUrl.href } : {}),
+          ...(typeof rawUrl === 'string' && rawUrl.trim()
+            ? { canonical_citation_url: rawUrl.trim() }
+            : {}),
+          ...(safeVariant ? { variantKey: safeVariant } : {}),
+          observed_at: observedAt,
+        });
+      }
+    }
+
+    for (const containerKey of [
+      'citations',
+      'sources',
+      'items',
+      'products',
+      'deals',
+      'offers',
+      'results',
+      'payload',
+      'data',
+      'message',
+      'metadata',
+      'output',
+      'tool_result',
+      'result',
+    ]) {
+      const child = readSafeOwnProp(node, containerKey);
+      if (child !== undefined && child !== null) {
+        visit(child, depth + 1);
+      }
+    }
+  };
+
+  visit(payload, 0);
+  return mergeAssistantCitationMetaLists(undefined, collected);
+}
+
+/**
+ * Merges validated `observed_at` timestamps from structured message citations
+ * onto extracted catalog citation cards (exact `slug?v=variant` takes priority
+ * over base `slug`, and structured timestamps take priority over inline Markdown
+ * timestamps). Never fabricates timestamps.
+ */
+export function mergeAssistantCitationFreshness(
+  items: readonly AssistantCitedCatalogItem[],
+  citations?: readonly AssistantCitationMeta[] | null
+): AssistantCitedCatalogItem[] {
+  if (!safeIsArray(items) || items.length === 0) return [];
+  const exactMap = new Map<string, string>();
+  const baseMap = new Map<string, string>();
+
+  if (safeIsArray(citations)) {
+    for (let i = 0; i < citations.length; i += 1) {
+      const entry = citations[i];
+      if (!isPlainRecord(entry)) continue;
+      const meta = entry as AssistantCitationMeta;
+      const observedAt =
+        parseVerifiedObservedAtIso(readSafeOwnProp(entry, 'observed_at')) ??
+        parseVerifiedObservedAtIso(readSafeOwnProp(entry, 'price_observed_at'));
+      if (!observedAt) continue;
+      const resolved = resolveCitationMetaLookupKey(meta);
+      if (!resolved) continue;
+      const nextExact = pickFresherObservedAtIso(
+        exactMap.get(resolved.exactKey),
+        observedAt
+      );
+      if (nextExact) exactMap.set(resolved.exactKey, nextExact);
+      if (resolved.exactKey === resolved.baseSlug) {
+        const nextBase = pickFresherObservedAtIso(
+          baseMap.get(resolved.baseSlug),
+          observedAt
+        );
+        if (nextBase) baseMap.set(resolved.baseSlug, nextBase);
+      }
+    }
+  }
+
+  return items.map((item) => {
+    const exactKey = item.variantKey
+      ? `${item.slug}?v=${item.variantKey}`
+      : item.slug;
+    const resolvedIso = item.variantKey
+      ? (exactMap.get(exactKey) ?? parseVerifiedObservedAtIso(item.observed_at))
+      : (exactMap.get(exactKey) ??
+        baseMap.get(item.slug) ??
+        parseVerifiedObservedAtIso(item.observed_at));
+    if (!resolvedIso) {
+      if (item.observed_at === undefined) return item;
+      const { observed_at: _drop, ...rest } = item;
+      return rest;
+    }
+    if (item.observed_at === resolvedIso) return item;
+    return { ...item, observed_at: resolvedIso };
+  });
+}
+
 /**
  * Extracts deduplicated canonical Rate.vn catalog item citations (`/{category}/{slug}`)
  * from an assistant Markdown reply while ignoring code blocks, external domains,
  * non-catalog routes (`/compare`, `/deals`, `/merchants`, `/businesses`), and unsafe slugs.
+ * Verified `observed_at` timestamps are merged exclusively from structured citation
+ * metadata via `mergeAssistantCitationFreshness` (never inferred from model prose).
  */
 export function extractAssistantCitedCatalogItems(
   markdown: unknown,
@@ -870,55 +1249,47 @@ export function extractAssistantCitedCatalogItems(
   for (const match of scrubbed.matchAll(UNIFIED_CITATION_TOKEN_RE)) {
     const matchIdx = match.index ?? 0;
     const mdTarget = match[2];
+    let parsed: ReturnType<typeof parseCitedCatalogPath> = null;
+    let explicitLabel: string | null = null;
+
     if (typeof mdTarget === 'string' && mdTarget.length > 0) {
       if (matchIdx > 0 && scrubbed.charAt(matchIdx - 1) === '!') {
         continue;
       }
-      const parsed = parseCitedCatalogPath(mdTarget);
+      parsed = parseCitedCatalogPath(mdTarget);
       if (!parsed) continue;
-      const citationKey = parsed.variantKey
-        ? `${parsed.slug}?v=${parsed.variantKey}`
-        : parsed.slug;
-      const explicitLabel = cleanCitationLinkLabel(match[1] ?? '');
-      const existing = byCitationKey.get(citationKey);
-      if (existing) {
-        if (!existing.hasExplicitLabel && explicitLabel) {
-          byCitationKey.set(citationKey, {
-            item: { ...existing.item, name: explicitLabel },
-            hasExplicitLabel: true,
-          });
-        }
-        continue;
+      explicitLabel = cleanCitationLinkLabel(match[1] ?? '');
+    } else {
+      const bareUrl = match[3];
+      if (typeof bareUrl !== 'string' || bareUrl.length === 0) continue;
+      const cleanedBare = bareUrl.replace(/[).,;:!?]+$/, '');
+      parsed = parseCitedCatalogPath(cleanedBare);
+      if (!parsed) continue;
+    }
+
+    const citationKey = parsed.variantKey
+      ? `${parsed.slug}?v=${parsed.variantKey}`
+      : parsed.slug;
+
+    const existing = byCitationKey.get(citationKey);
+    if (existing) {
+      if (!existing.hasExplicitLabel && explicitLabel) {
+        byCitationKey.set(citationKey, {
+          item: { ...existing.item, name: explicitLabel },
+          hasExplicitLabel: true,
+        });
       }
-      if (byCitationKey.size >= cap) continue;
-      byCitationKey.set(citationKey, {
-        item: {
-          ...parsed,
-          name: explicitLabel ?? humanizeCitedCatalogSlug(parsed.slug),
-        },
-        hasExplicitLabel: explicitLabel !== null,
-      });
       continue;
     }
 
-    const bareUrl = match[3];
-    if (typeof bareUrl === 'string' && bareUrl.length > 0) {
-      const cleanedBare = bareUrl.replace(/[).,;:!?]+$/, '');
-      const parsed = parseCitedCatalogPath(cleanedBare);
-      if (!parsed) continue;
-      const citationKey = parsed.variantKey
-        ? `${parsed.slug}?v=${parsed.variantKey}`
-        : parsed.slug;
-      if (byCitationKey.has(citationKey)) continue;
-      if (byCitationKey.size >= cap) continue;
-      byCitationKey.set(citationKey, {
-        item: {
-          ...parsed,
-          name: humanizeCitedCatalogSlug(parsed.slug),
-        },
-        hasExplicitLabel: false,
-      });
-    }
+    if (byCitationKey.size >= cap) continue;
+    byCitationKey.set(citationKey, {
+      item: {
+        ...parsed,
+        name: explicitLabel ?? humanizeCitedCatalogSlug(parsed.slug),
+      },
+      hasExplicitLabel: explicitLabel !== null,
+    });
   }
 
   return Array.from(byCitationKey.values(), (entry) => entry.item);
@@ -1753,12 +2124,23 @@ export async function sendAssistantChatMessage(
 
   let streamedChars = 0;
 
-  const updateAssistantMessage = (nextText: string) => {
+  const updateAssistantMessage = (
+    nextText: string,
+    nextCitations?: readonly AssistantCitationMeta[]
+  ) => {
     if (isStale()) return;
     streamedChars = nextText.length;
     setMessages((prev) =>
       prev.map((m) =>
-        m.id === assistantMsgId ? { ...m, content: nextText } : m
+        m.id === assistantMsgId
+          ? {
+              ...m,
+              content: nextText,
+              ...(nextCitations && nextCitations.length > 0
+                ? { citations: nextCitations }
+                : {}),
+            }
+          : m
       )
     );
   };
@@ -1877,8 +2259,9 @@ export async function sendAssistantChatMessage(
       const jsonBody = await msgRes.json().catch(() => null);
       if (isStale()) return;
       const replyText = readEventText(jsonBody);
+      const replyCitations = extractAssistantCitationMetadata(jsonBody);
       if (replyText) {
-        updateAssistantMessage(replyText);
+        updateAssistantMessage(replyText, replyCitations);
       } else {
         rollbackZeroOutputSend();
         setNotice('generic');
@@ -1919,7 +2302,7 @@ export async function sendAssistantChatMessage(
           activeRunIdRef.current = reducerState.runId;
         }
         if (reducerState.content) {
-          updateAssistantMessage(reducerState.content);
+          updateAssistantMessage(reducerState.content, reducerState.citations);
         }
         if (reducerState.errorKind) {
           setNotice(reducerState.errorKind);
@@ -1942,7 +2325,7 @@ export async function sendAssistantChatMessage(
           activeRunIdRef.current = reducerState.runId;
         }
         if (reducerState.content) {
-          updateAssistantMessage(reducerState.content);
+          updateAssistantMessage(reducerState.content, reducerState.citations);
         }
         if (reducerState.errorKind) {
           setNotice(reducerState.errorKind);
@@ -1984,6 +2367,7 @@ export default function AssistantSidebar({
   initialIntentPreviewOpen = false,
   initialIntentPreview = null,
   initialIntentSaved = null,
+  nowMs,
 }: AssistantSidebarProps) {
   const t = useTranslations('rate.assistant');
   const tCompare = useTranslations('compare');
@@ -2076,6 +2460,22 @@ export default function AssistantSidebar({
         }
       : null
   );
+
+  const [liveNowMs, setLiveNowMs] = useState<number | undefined>(nowMs);
+  useEffect(() => {
+    if (nowMs !== undefined) {
+      setLiveNowMs(nowMs);
+      return;
+    }
+    setLiveNowMs(Date.now());
+    const timer = setInterval(() => {
+      setLiveNowMs(Date.now());
+    }, 60_000);
+    return () => {
+      clearInterval(timer);
+    };
+  }, [nowMs]);
+  const effectiveNowMs = nowMs ?? liveNowMs;
 
   const panelRef = useRef<HTMLElement>(null);
   const backdropRef = useRef<HTMLButtonElement>(null);
@@ -2874,7 +3274,10 @@ export default function AssistantSidebar({
                 msg.role === 'assistant' &&
                 msg.content &&
                 !isActivelyStreamingReply
-                  ? extractAssistantCitedCatalogItems(msg.content)
+                  ? mergeAssistantCitationFreshness(
+                      extractAssistantCitedCatalogItems(msg.content),
+                      msg.citations
+                    )
                   : [];
               const versusTarget =
                 citedItems.length >= 2
@@ -2960,6 +3363,13 @@ export default function AssistantSidebar({
                                   ? tWatchlist('quickToggleTitleWatched')
                                   : tWatchlist('quickToggleTitleUnwatched');
 
+                                const freshnessBadge =
+                                  formatCitationFreshnessBadge(
+                                    item.observed_at,
+                                    normalizedLocale,
+                                    effectiveNowMs
+                                  );
+
                                 return (
                                   <div
                                     key={watchKey || item.slug}
@@ -2967,25 +3377,40 @@ export default function AssistantSidebar({
                                     data-testid="assistant-citation-item"
                                     data-slug={item.slug}
                                   >
-                                    <IntentLink
-                                      href={item.href}
-                                      data-slot="link"
-                                      className={styles.citationItemLink}
-                                      onClick={(event) => {
-                                        if (
-                                          !isDesktop &&
-                                          event.button === 0 &&
-                                          !event.metaKey &&
-                                          !event.ctrlKey &&
-                                          !event.shiftKey &&
-                                          !event.altKey
-                                        ) {
-                                          handleClose();
-                                        }
-                                      }}
-                                    >
-                                      {item.name}
-                                    </IntentLink>
+                                    <div className={styles.citationHeaderRow}>
+                                      <IntentLink
+                                        href={item.href}
+                                        data-slot="link"
+                                        className={styles.citationItemLink}
+                                        onClick={(event) => {
+                                          if (
+                                            !isDesktop &&
+                                            event.button === 0 &&
+                                            !event.metaKey &&
+                                            !event.ctrlKey &&
+                                            !event.shiftKey &&
+                                            !event.altKey
+                                          ) {
+                                            handleClose();
+                                          }
+                                        }}
+                                      >
+                                        {item.name}
+                                      </IntentLink>
+                                      {freshnessBadge ? (
+                                        <time
+                                          dateTime={freshnessBadge.iso}
+                                          title={freshnessBadge.ariaLabel}
+                                          aria-label={freshnessBadge.ariaLabel}
+                                          data-testid="assistant-citation-freshness"
+                                          className={
+                                            styles.citationFreshnessBadge
+                                          }
+                                        >
+                                          {freshnessBadge.label}
+                                        </time>
+                                      ) : null}
+                                    </div>
                                     <div
                                       className={styles.citationChips}
                                       role="group"

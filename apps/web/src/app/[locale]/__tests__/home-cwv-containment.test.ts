@@ -151,7 +151,7 @@ function makeHomeCwvFixtures(options?: {
   /** Optional per-index thumbnail overrides for testing mixed local WebP vs external retail CDN Row 1 cards (DOS/Rate#4125). */
   thumbnailByIndex?: Readonly<Record<number, string | null>>;
 }) {
-  const count = options?.productCount ?? 6;
+  const count = options?.productCount ?? 8;
   const firstCardHasThumbnail = options?.firstCardHasThumbnail ?? true;
   const imagelessRow1Count = options?.imagelessRow1Count ?? 0;
   const firstCardRawThumbnail = options?.firstCardRawThumbnail;
@@ -164,6 +164,8 @@ function makeHomeCwvFixtures(options?: {
     'smartwatches',
     'earbuds',
     'tvs',
+    'monitors',
+    'cameras',
   ].map((slug, idx) => ({
     id: `cat-${idx + 1}`,
     slug,
@@ -449,9 +451,9 @@ async function renderHomeSsr(
   }
 }
 
-describe('Home (/) CWV featured LCP priority and screen-only CSS containment (DOS/Rate#3940, #4065)', () => {
-  it('wires eager + fetchPriority="high" on featured card #0, eager on Row 1 cards #1..#2, and lazy on cards #3+ across vi/en/cs with 5-star ratings intact', async () => {
-    const fixtures = makeHomeCwvFixtures({ productCount: 6 });
+describe('Home (/) CWV featured LCP priority and screen-only CSS containment (DOS/Rate#3940, #4065, #4274)', () => {
+  it('wires 4-column desktop grid (8 featured cards), eager + fetchPriority="high" on card #0, eager on Row 1 cards #1..#3, and lazy on cards #4..#7 across vi/en/cs with 5-star ratings intact', async () => {
+    const fixtures = makeHomeCwvFixtures({ productCount: 8 });
 
     for (const locale of LOCALES) {
       const { html, consoleErrors } = await renderHomeSsr(locale, fixtures);
@@ -460,12 +462,18 @@ describe('Home (/) CWV featured LCP priority and screen-only CSS containment (DO
         0,
         `${locale}: homepage SSR must not log console.error`
       );
+      assert.ok(
+        html.includes(
+          'grid grid-cols-1 gap-[16px] sm:grid-cols-2 lg:grid-cols-4'
+        ),
+        `${locale}: homepage featured product grid must use 4-column desktop grid (lg:grid-cols-4)`
+      );
 
       const cards = extractProductCardBlocks(html);
       assert.equal(
         cards.length,
-        6,
-        `${locale}: expected 6 featured ProductCard articles`
+        8,
+        `${locale}: expected 8 featured ProductCard articles (2 full desktop rows of 4)`
       );
 
       let highPriorityCount = 0;
@@ -510,7 +518,7 @@ describe('Home (/) CWV featured LCP priority and screen-only CSS containment (DO
               sizesIdx < srcIdx,
             `${locale}: card #0 loading, fetchPriority, srcSet, and sizes must precede src`
           );
-        } else if (i < 3) {
+        } else if (i < 4) {
           assert.match(
             imgTag,
             /\bloading="eager"/,
@@ -598,7 +606,7 @@ describe('Home (/) CWV featured LCP priority and screen-only CSS containment (DO
     }
   });
 
-  it('handles edge cases: single featured product and fallback of fetchPriority="high" to Row 1 card #1 or #2 when leading cards lack thumbnails', async () => {
+  it('handles edge cases: single featured product and fallback of fetchPriority="high" to Row 1 cards #1..#3 when leading cards lack thumbnails', async () => {
     const singleFixtures = makeHomeCwvFixtures({ productCount: 1 });
     const { html: singleHtml, consoleErrors: singleErrors } =
       await renderHomeSsr('en', singleFixtures);
@@ -636,16 +644,16 @@ describe('Home (/) CWV featured LCP priority and screen-only CSS containment (DO
         return img !== null && /\bfetchpriority="high"/i.test(img);
       }).length;
 
-    // Card #0 lacks a thumbnail -> fetchPriority="high" falls back to card #1, card #2 stays eager, card #3 stays lazy.
+    // Card #0 lacks a thumbnail -> fetchPriority="high" falls back to card #1, Row 1 cards #2..#3 stay eager, card #4 stays lazy.
     const fallback1Fixtures = makeHomeCwvFixtures({
-      productCount: 4,
+      productCount: 5,
       imagelessRow1Count: 1,
     });
     const { html: fallback1Html, consoleErrors: fallback1Errors } =
       await renderHomeSsr('vi', fallback1Fixtures);
     assert.equal(fallback1Errors.length, 0);
     const fallback1Cards = extractProductCardBlocks(fallback1Html);
-    assert.equal(fallback1Cards.length, 4);
+    assert.equal(fallback1Cards.length, 5);
     assert.equal(countHighPriorityImgs(fallback1Cards), 1);
     assert.equal(extractFirstImgTag(fallback1Cards[0]!), null);
     assert.ok(fallback1Cards[0]!.includes('rate-image-placeholder'));
@@ -664,19 +672,23 @@ describe('Home (/) CWV featured LCP priority and screen-only CSS containment (DO
     assert.doesNotMatch(f1Img2, /\bfetchpriority=/i);
     const f1Img3 = extractFirstImgTag(fallback1Cards[3]!);
     assert.ok(f1Img3);
-    assert.match(f1Img3, /\bloading="lazy"/);
+    assert.match(f1Img3, /\bloading="eager"/);
     assert.doesNotMatch(f1Img3, /\bfetchpriority=/i);
+    const f1Img4 = extractFirstImgTag(fallback1Cards[4]!);
+    assert.ok(f1Img4);
+    assert.match(f1Img4, /\bloading="lazy"/);
+    assert.doesNotMatch(f1Img4, /\bfetchpriority=/i);
 
-    // Cards #0 and #1 lack thumbnails -> fetchPriority="high" falls back to Row 1 card #2, card #3 stays lazy.
+    // Cards #0 and #1 lack thumbnails -> fetchPriority="high" falls back to Row 1 card #2, card #3 stays eager, card #4 stays lazy.
     const fallback2Fixtures = makeHomeCwvFixtures({
-      productCount: 4,
+      productCount: 5,
       imagelessRow1Count: 2,
     });
     const { html: fallback2Html, consoleErrors: fallback2Errors } =
       await renderHomeSsr('en', fallback2Fixtures);
     assert.equal(fallback2Errors.length, 0);
     const fallback2Cards = extractProductCardBlocks(fallback2Html);
-    assert.equal(fallback2Cards.length, 4);
+    assert.equal(fallback2Cards.length, 5);
     assert.equal(countHighPriorityImgs(fallback2Cards), 1);
     assert.equal(extractFirstImgTag(fallback2Cards[0]!), null);
     assert.equal(extractFirstImgTag(fallback2Cards[1]!), null);
@@ -691,20 +703,24 @@ describe('Home (/) CWV featured LCP priority and screen-only CSS containment (DO
     );
     const f2Img3 = extractFirstImgTag(fallback2Cards[3]!);
     assert.ok(f2Img3);
-    assert.match(f2Img3, /\bloading="lazy"/);
+    assert.match(f2Img3, /\bloading="eager"/);
     assert.doesNotMatch(f2Img3, /\bfetchpriority=/i);
+    const f2Img4 = extractFirstImgTag(fallback2Cards[4]!);
+    assert.ok(f2Img4);
+    assert.match(f2Img4, /\bloading="lazy"/);
+    assert.doesNotMatch(f2Img4, /\bfetchpriority=/i);
 
     // Card #0 has a protocol-relative `//...` URL with no fallback candidates -> ProductImage renders
     // ImagePlaceholder, so fetchPriority="high" must skip card #0 and promote card #1.
     const protoRelFixtures = makeHomeCwvFixtures({
-      productCount: 4,
+      productCount: 5,
       firstCardRawThumbnail: '//cdn.example.com/proto-rel.jpg',
     });
     const { html: protoRelHtml, consoleErrors: protoRelErrors } =
       await renderHomeSsr('en', protoRelFixtures);
     assert.equal(protoRelErrors.length, 0);
     const protoRelCards = extractProductCardBlocks(protoRelHtml);
-    assert.equal(protoRelCards.length, 4);
+    assert.equal(protoRelCards.length, 5);
     assert.equal(countHighPriorityImgs(protoRelCards), 1);
     assert.equal(extractFirstImgTag(protoRelCards[0]!), null);
     assert.ok(protoRelCards[0]!.includes('rate-image-placeholder'));
@@ -718,28 +734,32 @@ describe('Home (/) CWV featured LCP priority and screen-only CSS containment (DO
     assert.doesNotMatch(protoImg2, /\bfetchpriority=/i);
     const protoImg3 = extractFirstImgTag(protoRelCards[3]!);
     assert.ok(protoImg3);
-    assert.match(protoImg3, /\bloading="lazy"/);
+    assert.match(protoImg3, /\bloading="eager"/);
     assert.doesNotMatch(protoImg3, /\bfetchpriority=/i);
+    const protoImg4 = extractFirstImgTag(protoRelCards[4]!);
+    assert.ok(protoImg4);
+    assert.match(protoImg4, /\bloading="lazy"/);
+    assert.doesNotMatch(protoImg4, /\bfetchpriority=/i);
 
-    // All Row 1 cards (#0..#2) lack thumbnails -> 0 fetchPriority="high" images, card #3 stays lazy.
+    // All Row 1 cards (#0..#3) lack thumbnails -> 0 fetchPriority="high" images, card #4 stays lazy.
     const noRow1ThumbFixtures = makeHomeCwvFixtures({
-      productCount: 4,
-      imagelessRow1Count: 3,
+      productCount: 5,
+      imagelessRow1Count: 4,
     });
     const { html: noRow1Html, consoleErrors: noRow1Errors } =
       await renderHomeSsr('cs', noRow1ThumbFixtures);
     assert.equal(noRow1Errors.length, 0);
     const noRow1Cards = extractProductCardBlocks(noRow1Html);
-    assert.equal(noRow1Cards.length, 4);
+    assert.equal(noRow1Cards.length, 5);
     assert.equal(countHighPriorityImgs(noRow1Cards), 0);
-    for (const idx of [0, 1, 2]) {
+    for (const idx of [0, 1, 2, 3]) {
       assert.equal(extractFirstImgTag(noRow1Cards[idx]!), null);
       assert.ok(noRow1Cards[idx]!.includes('rate-image-placeholder'));
     }
-    const noRow1Img3 = extractFirstImgTag(noRow1Cards[3]!);
-    assert.ok(noRow1Img3);
-    assert.match(noRow1Img3, /\bloading="lazy"/);
-    assert.doesNotMatch(noRow1Img3, /\bfetchpriority=/i);
+    const noRow1Img4 = extractFirstImgTag(noRow1Cards[4]!);
+    assert.ok(noRow1Img4);
+    assert.match(noRow1Img4, /\bloading="lazy"/);
+    assert.doesNotMatch(noRow1Img4, /\bfetchpriority=/i);
 
     // Non-primary Row 1 external retail CDN thumbnails (cdn2.fptshop.com.vn, cdn.mediamart.vn)
     // stay loading="lazy" so React 19 never hoists third-party <link rel="preload" as="image"> (DOS/Rate#4125).
@@ -751,12 +771,13 @@ describe('Home (/) CWV featured LCP priority and screen-only CSS containment (DO
       '/img/devices/apple-macbook-air-m3-13-inch-256gb.jpg';
 
     const mixedExternalRow1Fixtures = makeHomeCwvFixtures({
-      productCount: 4,
+      productCount: 5,
       thumbnailByIndex: {
         0: localDeviceThumb,
         1: fptExternalThumb,
         2: mediamartExternalThumb,
         3: localDeviceThumb,
+        4: localDeviceThumb,
       },
     });
     for (const locale of LOCALES) {
@@ -764,7 +785,7 @@ describe('Home (/) CWV featured LCP priority and screen-only CSS containment (DO
         await renderHomeSsr(locale, mixedExternalRow1Fixtures);
       assert.equal(mixedErrors.length, 0);
       const mixedCards = extractProductCardBlocks(mixedHtml);
-      assert.equal(mixedCards.length, 4);
+      assert.equal(mixedCards.length, 5);
       assert.equal(countHighPriorityImgs(mixedCards), 1);
       const mixedImg0 = extractFirstImgTag(mixedCards[0]!);
       assert.ok(mixedImg0);
@@ -786,7 +807,11 @@ describe('Home (/) CWV featured LCP priority and screen-only CSS containment (DO
       }
       const mixedImg3 = extractFirstImgTag(mixedCards[3]!);
       assert.ok(mixedImg3);
-      assert.match(mixedImg3, /\bloading="lazy"/);
+      assert.match(mixedImg3, /\bloading="eager"/);
+      assert.doesNotMatch(mixedImg3, /\bfetchpriority=/i);
+      const mixedImg4 = extractFirstImgTag(mixedCards[4]!);
+      assert.ok(mixedImg4);
+      assert.match(mixedImg4, /\bloading="lazy"/);
     }
 
     // When primary LCP card #0 itself uses an external CDN URL, card #0 keeps loading="eager" + fetchPriority="high",
@@ -849,8 +874,8 @@ describe('Home (/) CWV featured LCP priority and screen-only CSS containment (DO
     );
     assert.match(
       pageSrc,
-      /const\s+firstThumbCardIndex\s*=\s*featuredGridProducts\s*\.slice\(\s*0\s*,\s*3\s*\)\s*\.findIndex\(\s*\(\s*item\s*\)\s*=>\s*\{[\s\S]*?const\s+thumb\s*=\s*productImageUrl\(\s*item\s*\);[\s\S]*?!thumb\.startsWith\(\s*'\/\/'\s*\)\s*\|\|[\s\S]*?imageCandidates\(\s*item\.thumbnail,\s*item\.images\s*\)\.length\s*>\s*0/,
-      'Home must pre-compute firstThumbCardIndex across Desktop Row 1 cards 0..2 with ProductImage protocol-relative parity'
+      /const\s+firstThumbCardIndex\s*=\s*featuredGridProducts\s*\.slice\(\s*0\s*,\s*4\s*\)\s*\.findIndex\(\s*\(\s*item\s*\)\s*=>\s*\{[\s\S]*?const\s+thumb\s*=\s*productImageUrl\(\s*item\s*\);[\s\S]*?!thumb\.startsWith\(\s*'\/\/'\s*\)\s*\|\|[\s\S]*?imageCandidates\(\s*item\.thumbnail,\s*item\.images\s*\)\.length\s*>\s*0/,
+      'Home must pre-compute firstThumbCardIndex across Desktop Row 1 cards 0..3 with ProductImage protocol-relative parity'
     );
     assert.match(
       pageSrc,
@@ -859,8 +884,8 @@ describe('Home (/) CWV featured LCP priority and screen-only CSS containment (DO
     );
     assert.match(
       pageSrc,
-      /imageLoading=\{\s*cardIndex\s*===\s*firstThumbCardIndex\s*\|\|\s*\(\s*cardIndex\s*<\s*3\s*&&\s*deviceImageSrcSet\(\s*thumb\s*\)\s*!==\s*null\s*\)\s*\?\s*'eager'\s*:\s*undefined\s*\}/,
-      'Home must restrict eager imageLoading to firstThumbCardIndex or Row 1 cards with local pre-sized WebP renditions (DOS/Rate#4125)'
+      /imageLoading=\{\s*cardIndex\s*===\s*firstThumbCardIndex\s*\|\|\s*\(\s*cardIndex\s*<\s*4\s*&&\s*deviceImageSrcSet\(\s*thumb\s*\)\s*!==\s*null\s*\)\s*\?\s*'eager'\s*:\s*undefined\s*\}/,
+      'Home must restrict eager imageLoading to firstThumbCardIndex or Row 1 cards (0..3) with local pre-sized WebP renditions (DOS/Rate#4125, #4274)'
     );
     assert.match(
       pageSrc,
