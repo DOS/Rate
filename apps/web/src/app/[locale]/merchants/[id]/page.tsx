@@ -976,7 +976,7 @@ export default async function MerchantProfilePage({
     });
   }
   if (sidebarTopDeals.length < 3) {
-    const pricedInStock = merchant.listings
+    const pricedInStock = pagedListings
       .filter((item) => {
         if (isOfferUnavailable(item)) return false;
         const currency = resolveListingPriceCurrency({
@@ -2173,6 +2173,8 @@ export default async function MerchantProfilePage({
                           totalPages: '{totalPages}',
                           total: '{total}',
                         })}
+                        loadErrorLabel={t('paginationLoadError')}
+                        retryLabel={t('paginationRetry')}
                       />
                     )}
                   </>
