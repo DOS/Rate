@@ -61,6 +61,7 @@ import {
   updateSavedShoppingIntent,
 } from './shopping-intent-store';
 import {
+  MAX_AUTO_REFRESHES_PER_SESSION,
   SHOPPING_INTENT_STALE_REFRESH_MS,
   buildDiffSummaryFromDeltas,
   computeShoppingIntentDeltas,
@@ -1987,6 +1988,7 @@ export default function ShoppingIntentPanel({
   savedIntentsRef.current = savedIntents;
   const isBatchCheckingRef = useRef<boolean>(initialIsBatchChecking);
   isBatchCheckingRef.current = isBatchChecking;
+  const autoRefreshCountRef = useRef<number>(0);
   const activeSavedIntentIdRef = useRef<string | null>(
     initialActiveSavedIntentId
   );
@@ -2231,6 +2233,8 @@ export default function ShoppingIntentPanel({
         typeof document === 'undefined' ||
         document.visibilityState !== 'hidden',
       staleAfterMs: SHOPPING_INTENT_STALE_REFRESH_MS,
+      maxAutoRefreshesPerSession: MAX_AUTO_REFRESHES_PER_SESSION,
+      sessionRefreshCountRef: autoRefreshCountRef,
       startCheck: (staleBatch, onSettled) => {
         const started = startBatchCheck(staleBatch, {
           manual: false,

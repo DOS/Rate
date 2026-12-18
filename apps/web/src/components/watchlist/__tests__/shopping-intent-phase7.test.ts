@@ -26,6 +26,7 @@ import ShoppingIntentPanel, {
   reconcileSavedIntentSingleRefresh,
 } from '../ShoppingIntentPanel';
 import {
+  MAX_AUTO_REFRESHES_PER_SESSION,
   SHOPPING_INTENT_STALE_REFRESH_MS,
   buildDiffSummaryFromDeltas,
   computeShoppingIntentDeltas,
@@ -42,6 +43,7 @@ import {
   buildShoppingIntentPricesSnapshot,
   getSavedShoppingIntents,
   saveShoppingIntent,
+  selectAllIntentsForManualCheck,
 } from '../shopping-intent-store';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -472,6 +474,197 @@ describe('Shopping Intent Phase 7 - New-deal delta badges and 30m refresh (DOS/R
     coordinator.dispose();
     assert.equal(startedControllers[1]?.signal.aborted, true);
     assert.equal(coordinator.maybeTrigger('focus'), false);
+  });
+
+  it('caps automatic staleness refreshes per session while keeping manual re-check unrestricted', async () => {
+    assert.equal(MAX_AUTO_REFRESHES_PER_SESSION, 6);
+
+    const fixedNowMs = Date.parse('2026-12-18T12:00:00.000Z');
+    let currentNowMs = fixedNowMs;
+    const staleIntent = makeSavedIntent({
+      id: 'intent-session-cap',
+      query: 'Long-lived tab laptop goal',
+      lastCheckedAt: new Date(
+        fixedNowMs - SHOPPING_INTENT_STALE_REFRESH_MS - 60_000
+      ).toISOString(),
+    });
+    let intentsState: SavedShoppingIntent[] = [staleIntent];
+    const sessionRefreshCountRef = { current: 0 };
+    let autoCalls = 0;
+    let manualCalls = 0;
+    let shouldReturnNull = false;
+    let shouldThrow = false;
+
+    const makeCoordinator = () =>
+      createShoppingIntentVisibilityRefreshController({
+        getSourceIntents: () => intentsState,
+        getIsInFlight: () => false,
+        getIsVisible: () => true,
+        getNowMs: () => currentNowMs,
+        staleAfterMs: SHOPPING_INTENT_STALE_REFRESH_MS,
+        attemptCooldownMs: 60_000,
+        maxAutoRefreshesPerSession: MAX_AUTO_REFRESHES_PER_SESSION,
+        sessionRefreshCountRef,
+        startCheck: (_batch, onSettled) => {
+          if (shouldThrow) {
+            throw new Error('transient start error');
+          }
+          if (shouldReturnNull) {
+            return null;
+          }
+          autoCalls += 1;
+          const ctrl = new AbortController();
+          // Simulate settling after updating lastCheckedAt
+          intentsState = [
+            {
+              ...staleIntent,
+              lastCheckedAt: new Date(currentNowMs).toISOString(),
+            },
+          ];
+          onSettled();
+          return ctrl;
+        },
+      });
+
+    // 1. StrictMode double-mount dispose while in-flight rolls back the counter
+    //    so it does not waste a session slot.
+    let strictModeSettled: (() => void) | null = null;
+    const strictCoordinator = createShoppingIntentVisibilityRefreshController({
+      getSourceIntents: () => intentsState,
+      getIsInFlight: () => false,
+      getIsVisible: () => true,
+      getNowMs: () => currentNowMs,
+      staleAfterMs: SHOPPING_INTENT_STALE_REFRESH_MS,
+      attemptCooldownMs: 60_000,
+      maxAutoRefreshesPerSession: MAX_AUTO_REFRESHES_PER_SESSION,
+      sessionRefreshCountRef,
+      startCheck: (_batch, onSettled) => {
+        strictModeSettled = onSettled;
+        return new AbortController();
+      },
+    });
+    assert.equal(strictCoordinator.maybeTrigger('mount'), true);
+    assert.equal(strictCoordinator.getAutoRefreshCount(), 1);
+    strictCoordinator.dispose();
+    assert.equal(strictCoordinator.getAutoRefreshCount(), 0);
+    assert.equal(sessionRefreshCountRef.current, 0);
+    assert.ok(strictModeSettled !== null);
+
+    // 2. Null return or thrown error from startCheck does not burn a session slot.
+    const coordinator = makeCoordinator();
+    shouldReturnNull = true;
+    assert.equal(coordinator.maybeTrigger('mount'), false);
+    assert.equal(coordinator.getAutoRefreshCount(), 0);
+    shouldReturnNull = false;
+
+    currentNowMs += 60_000;
+    shouldThrow = true;
+    assert.equal(coordinator.maybeTrigger('visibility'), false);
+    assert.equal(coordinator.getAutoRefreshCount(), 0);
+    shouldThrow = false;
+
+    // Advance past attemptCooldownMs before starting the counted auto-refresh cycles.
+    currentNowMs += 60_000;
+
+    // 3. Exhaust all MAX_AUTO_REFRESHES_PER_SESSION (6) automatic triggers across
+    //    mount, visibility, and focus events separated by >30 minutes.
+    const reasons: ReadonlyArray<'mount' | 'visibility' | 'focus'> = [
+      'mount',
+      'visibility',
+      'focus',
+      'visibility',
+      'focus',
+      'visibility',
+    ];
+    for (let i = 0; i < MAX_AUTO_REFRESHES_PER_SESSION; i += 1) {
+      if (i > 0) {
+        currentNowMs += SHOPPING_INTENT_STALE_REFRESH_MS + 60_000;
+      }
+      assert.equal(coordinator.maybeTrigger(reasons[i]), true);
+      assert.equal(coordinator.getAutoRefreshCount(), i + 1);
+    }
+    assert.equal(autoCalls, MAX_AUTO_REFRESHES_PER_SESSION);
+
+    // 4. Subsequent automatic triggers (7th, 8th) are blocked even after staleness elapses.
+    currentNowMs += SHOPPING_INTENT_STALE_REFRESH_MS + 60_000;
+    assert.equal(coordinator.maybeTrigger('visibility'), false);
+    assert.equal(coordinator.maybeTrigger('focus'), false);
+    assert.equal(autoCalls, MAX_AUTO_REFRESHES_PER_SESSION);
+
+    // 5. Recreating the controller (e.g. effect re-run on locale switch) with the
+    //    shared sessionRefreshCountRef still honors the session cap.
+    coordinator.dispose();
+    const recreated = makeCoordinator();
+    currentNowMs += SHOPPING_INTENT_STALE_REFRESH_MS + 60_000;
+    assert.equal(recreated.maybeTrigger('mount'), false);
+    assert.equal(recreated.maybeTrigger('visibility'), false);
+    assert.equal(
+      recreated.getAutoRefreshCount(),
+      MAX_AUTO_REFRESHES_PER_SESSION
+    );
+    assert.equal(autoCalls, MAX_AUTO_REFRESHES_PER_SESSION);
+    recreated.dispose();
+
+    // 6. Explicit manual "Re-check" / "Kiem tra lai" ALWAYS bypasses the auto-refresh cap.
+    const manualTargets = selectAllIntentsForManualCheck(intentsState);
+    assert.deepEqual(
+      manualTargets.map((item) => item.id),
+      ['intent-session-cap']
+    );
+    const manualResult = await executeShoppingIntentBatchCheck({
+      intents: manualTargets,
+      locale: 'en',
+      signal: new AbortController().signal,
+      fetchImpl: (async () => {
+        manualCalls += 1;
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            data: {
+              locale: 'en',
+              count: 1,
+              checkedAt: new Date(currentNowMs).toISOString(),
+              freshness: new Date(currentNowMs).toISOString(),
+              results: [
+                {
+                  id: staleIntent.id,
+                  criteria: staleIntent.criteria,
+                  summaryChips: buildShoppingIntentSummary(
+                    staleIntent.criteria,
+                    'en'
+                  ),
+                  totalCandidatesScanned: 5,
+                  count: 0,
+                  matches: [],
+                  dealSignature: 'manual-after-cap',
+                  freshness: new Date(currentNowMs).toISOString(),
+                },
+              ],
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }) as typeof fetch,
+    });
+    assert.equal(manualResult.ok, true);
+    assert.equal(manualCalls, 1);
+    assert.equal(
+      sessionRefreshCountRef.current,
+      MAX_AUTO_REFRESHES_PER_SESSION
+    );
+
+    // 7. Wiring check in ShoppingIntentPanel.tsx: auto controller binds the session cap
+    //    and ref counter, while handleCheckAllSaved calls startBatchCheck with manual: true.
+    const panelSrc = readFileSync(panelPath, 'utf8');
+    assert.match(
+      panelSrc,
+      /maxAutoRefreshesPerSession:\s*MAX_AUTO_REFRESHES_PER_SESSION/
+    );
+    assert.match(panelSrc, /sessionRefreshCountRef:\s*autoRefreshCountRef/);
+    assert.match(
+      panelSrc,
+      /const handleCheckAllSaved = \(\) => \{[\s\S]{0,400}startBatchCheck\(activeIntents,\s*\{\s*manual:\s*true,\s*pausedCount\s*\}\)/
+    );
   });
 
   it('migrates legacy localStorage records safely and tracks snapshots across reloads and re-checks', async () => {
