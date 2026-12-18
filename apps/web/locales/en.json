@@ -1469,7 +1469,19 @@
     "intentDrawerLoading": "Loading matched deals...",
     "intentDrawerEmpty": "No live deals match this saved intent right now.",
     "intentDrawerRetryBtn": "Retry",
-    "intentDrawerAddWatchlistBtn": "+ Watchlist"
+    "intentDrawerAddWatchlistBtn": "Watchlist",
+    "intentDrawerSortLabel": "Sort:",
+    "intentDrawerSortAria": "Sort matched deals",
+    "intentDrawerSortDefault": "Default",
+    "intentDrawerSortPriceAsc": "Lowest price",
+    "intentDrawerSortDiscountDesc": "Biggest discount",
+    "intentDrawerSortRatingDesc": "Highest rated",
+    "intentDrawerCompareBtn": "Compare",
+    "intentDrawerComparingBtn": "Comparing",
+    "intentDrawerCompareAddAria": "Add {name} to compare tray",
+    "intentDrawerCompareRemoveAria": "Remove {name} from compare tray",
+    "intentDrawerCompareLimitNotice": "Compare tray is full ({max} items max). Remove one item to add another.",
+    "intentDrawerCompareCategorySwitchedNotice": "Switched the compare tray to this category to compare matching products."
   },
   "deals": {
     "metaTitle": "Best-value deals, checked across 22 stores | Rate.vn",
