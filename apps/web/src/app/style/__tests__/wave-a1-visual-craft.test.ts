@@ -421,10 +421,11 @@ describe('Wave A1 visual craft, spring motion, typography & subgrid (DOS/Rate#41
       style: 'compressed',
     }).css;
     assert.ok(
-      compiledStyle.includes(
-        '.navigation{width:100%;display:flex;align-items:center'
-      ),
-      'compiled style.scss must lay out .navigation with Flexbox instead of legacy display:table'
+      compiledStyle.includes('.navigation{width:100%;display:table;') &&
+        compiledStyle.includes(
+          '@media(min-width: 992px){.navigation{display:flex;align-items:center}'
+        ),
+      'compiled style.scss must preserve base display:table for 320px phone reflow and switch .navigation to Flexbox at >= 992px'
     );
     assert.ok(
       compiledStyle.includes(

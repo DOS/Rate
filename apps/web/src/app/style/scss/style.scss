@@ -98,8 +98,7 @@ ul {
 
 .navigation {
   width: 100%;
-  display: flex;
-  align-items: center;
+  display: table;
   position: relative;
   font-family: inherit;
 }
@@ -107,7 +106,6 @@ ul {
 .nav-header {
   display: flex;
   align-items: center;
-  flex-shrink: 0;
 }
 
 .nav-brand {
@@ -196,13 +194,10 @@ nav a:where(:not([data-slot])) {
 }
 
 .mobLogos {
-  width: auto;
-  height: auto;
   margin: 10px 0;
   display: none;
   float: left;
   color: var(--rate-crimson-text);
-  background-color: transparent;
   font-size: 13px;
   cursor: pointer;
   padding-left: 1rem;
@@ -227,7 +222,6 @@ nav a:where(:not([data-slot])) {
     background 0.3s;
   font-weight: 600;
   letter-spacing: 0.2px;
-  text-transform: none;
   font-size: 13px;
   line-height: 1;
 }
@@ -307,7 +301,17 @@ Responsiveness Start
    993px, so at exactly 992px both showed (DOS/Rate#515). */
 @media (min-width: 992px) {
   // Single-row desktop flexbox navbar (DOS/Rate#4280) replaces legacy float
-  // placement so primary links and toolbar controls never drop to a second row.
+  // placement so primary links and toolbar controls never drop to a second row,
+  // while keeping base display:table intact for 320px phone reflow (#809).
+  .navigation {
+    display: flex;
+    align-items: center;
+  }
+
+  .nav-header {
+    flex-shrink: 0;
+  }
+
   .navigation .nav-menus-wrapper {
     display: flex;
     align-items: center;
@@ -509,6 +513,7 @@ Responsiveness Start
   }
 
   .nav-header {
+    float: left;
     width: 100%;
   }
 
