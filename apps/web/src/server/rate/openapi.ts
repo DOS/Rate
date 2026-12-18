@@ -2795,10 +2795,12 @@ function buildBaseRateOpenApiSpec(
                           'brand',
                           'categorySlug',
                           'href',
+                          'thumbnailUrl',
                           'userRating5',
                           'expertRating5',
                           'totalReviews',
                           'minPriceVnd',
+                          'merchantCount',
                           'matchedIdentifier',
                           'certifications',
                         ],
@@ -2809,6 +2811,7 @@ function buildBaseRateOpenApiSpec(
                           brand: { type: ['string', 'null'] },
                           categorySlug: { type: ['string', 'null'] },
                           href: { type: 'string' },
+                          thumbnailUrl: { type: ['string', 'null'] },
                           userRating5: {
                             type: ['number', 'null'],
                             minimum: 0,
@@ -2821,6 +2824,10 @@ function buildBaseRateOpenApiSpec(
                           },
                           totalReviews: { type: 'integer', minimum: 0 },
                           minPriceVnd: { type: ['number', 'null'] },
+                          merchantCount: {
+                            type: ['integer', 'null'],
+                            minimum: 1,
+                          },
                           matchedIdentifier: {
                             type: 'object',
                             required: [
