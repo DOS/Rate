@@ -172,34 +172,63 @@ function isLikelyGs1AnchorValue(
   return hasAdjacentGs1Ai && !PURE_DIGITS_RE.test(rawVal) && rawVal.length >= 4;
 }
 
+function isGs1PathAnchorAt(
+  segments: readonly string[],
+  index: number
+): boolean {
+  if (index + 1 >= segments.length) return false;
+  const rawKey = segments[index]!;
+  if (normalizeAiKey(rawKey) !== '01') return false;
+  const decodedKey = sanitizeOriginInput(safeDecodeIterative(rawKey))
+    .trim()
+    .toLowerCase();
+  const keyIsExplicitGtin = decodedKey === 'gtin';
+  const nextVal = sanitizeOriginInput(
+    safeDecodeIterative(segments[index + 1]!)
+  );
+  if (!nextVal) return false;
+
+  if (keyIsExplicitGtin) return true;
+
+  // 12-, 13-, or 14-digit pure numeric GTINs cannot collide with DD or
+  // YYYYMMDD date segments, so keep them anchored even under `/YYYY/01/...`.
+  if (
+    PURE_DIGITS_RE.test(nextVal) &&
+    (nextVal.length === 12 || nextVal.length === 13 || nextVal.length === 14)
+  ) {
+    return true;
+  }
+
+  const prevSeg =
+    index > 0
+      ? sanitizeOriginInput(safeDecodeIterative(segments[index - 1]!))
+      : '';
+  if (YEAR_SEGMENT_RE.test(prevSeg)) {
+    return false;
+  }
+
+  if (PURE_DIGITS_RE.test(nextVal) && nextVal.length === 8) {
+    return true;
+  }
+
+  const afterNextAi =
+    index + 2 < segments.length ? normalizeAiKey(segments[index + 2]!) : null;
+  const hasAdjacentGs1Ai =
+    afterNextAi !== null &&
+    (afterNextAi === '21' || PUBLIC_GS1_PATH_AIS.has(afterNextAi));
+  return isLikelyGs1AnchorValue(nextVal, false, hasAdjacentGs1Ai);
+}
+
 /**
  * Returns `true` when the URL contains a GS1 primary identification key
  * (`01`/`gtin`) in path or query, distinguishing GS1 Digital Link URLs (even
  * with malformed GTINs) from ordinary news/blog/e-commerce URLs such as
- * `/2026/01/21/article-slug` or `/2026/12/21/article-slug`.
+ * `/2026/01/21/article-slug` or `/2026/01/20260115/slug`.
  */
 function hasGs1AnchorInUrl(parsed: URL): boolean {
   const segments = parsed.pathname.split('/').filter((s) => s.length > 0);
   for (let i = 0; i + 1 < segments.length; i += 1) {
-    const rawKey = segments[i]!;
-    const ai = normalizeAiKey(rawKey);
-    if (ai !== '01') continue;
-    const decodedKey = sanitizeOriginInput(safeDecodeIterative(rawKey))
-      .trim()
-      .toLowerCase();
-    const keyIsExplicitGtin = decodedKey === 'gtin';
-    const prevSeg =
-      i > 0 ? sanitizeOriginInput(safeDecodeIterative(segments[i - 1]!)) : '';
-    if (!keyIsExplicitGtin && YEAR_SEGMENT_RE.test(prevSeg)) {
-      continue;
-    }
-    const nextVal = sanitizeOriginInput(safeDecodeIterative(segments[i + 1]!));
-    const afterNextAi =
-      i + 2 < segments.length ? normalizeAiKey(segments[i + 2]!) : null;
-    const hasAdjacentGs1Ai =
-      afterNextAi !== null &&
-      (afterNextAi === '21' || PUBLIC_GS1_PATH_AIS.has(afterNextAi));
-    if (isLikelyGs1AnchorValue(nextVal, keyIsExplicitGtin, hasAdjacentGs1Ai)) {
+    if (isGs1PathAnchorAt(segments, i)) {
       return true;
     }
   }
@@ -770,19 +799,18 @@ export function parseGs1DigitalLink(
   let expRaw: string | null = null;
   let serialRaw: string | null = null;
 
-  // 1. Scan path segments for primary identification key `01` (or `gtin`) + valid GTIN digits.
+  // 1. Scan path segments for primary identification key `01` (or `gtin`) + valid GTIN digits
+  // using the exact same path-anchor guard as `hasGs1AnchorInUrl` so parser and sanitizer never diverge.
   let gtinSegmentIndex = -1;
   for (let i = 0; i + 1 < rawSegments.length; i += 1) {
-    const ai = normalizeAiKey(rawSegments[i]!);
-    if (ai === '01') {
-      const candidate = sanitizeOriginInput(
-        safeDecodeIterative(rawSegments[i + 1]!)
-      );
-      if (isValidGtinLength(candidate)) {
-        gtinValue = candidate;
-        gtinSegmentIndex = i;
-        break;
-      }
+    if (!isGs1PathAnchorAt(rawSegments, i)) continue;
+    const candidate = sanitizeOriginInput(
+      safeDecodeIterative(rawSegments[i + 1]!)
+    );
+    if (isValidGtinLength(candidate)) {
+      gtinValue = candidate;
+      gtinSegmentIndex = i;
+      break;
     }
   }
 

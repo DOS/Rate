@@ -190,6 +190,10 @@ describe('origin-gs1-digital-link: GS1 Digital Link URI parser', () => {
       parseGs1DigitalLink('https://example.com/2026/01/new-year-post'),
       null
     );
+    assert.equal(
+      parseGs1DigitalLink('https://blog.example/2026/01/20260115/slug'),
+      null
+    );
     assert.equal(parseGs1DigitalLink('https://example.com/01/12345'), null);
     assert.equal(parseGs1DigitalLink('javascript:alert(1)'), null);
     assert.equal(parseGs1DigitalLink('8934588012112'), null);
@@ -252,6 +256,8 @@ describe('origin-gs1-digital-link: GS1 Digital Link URI parser', () => {
       'https://example.com/01/08934588012112/%2532%2531/SECRET99',
       'https://example.com/01/08934588012112?%2532%2531=SECRET99',
       'https://example.com/01/badgtin/21/SECRET99',
+      'https://example.com/2026/01/08934588012112/21/SECRET99',
+      'https://example.com/2026/01/08934588012112?21=SECRET99',
       'https://brand.example/%73erial/SECRET99',
       'https://brand.example/warranty?serial-no=SECRET99',
       'https://brand.example/product#serial=SECRET99',
@@ -328,6 +334,7 @@ describe('origin-gs1-digital-link: GS1 Digital Link URI parser', () => {
     const ordinaryUrls = [
       'https://news.example/2026/01/21/article-slug',
       'https://news.example/2026/01/21/article-slug/',
+      'https://blog.example/2026/01/20260115/slug',
       'https://news.example/2026/12/21/article-slug',
       'https://news.example/2026/12/21/article-slug/',
       'https://social.example/permalink.php?story_fbid=123456789012345&id=987654321&sig=abc123',
