@@ -18,6 +18,7 @@ import {
 export const SHOPPING_INTENT_STALE_REFRESH_MS = 30 * 60 * 1000;
 export const MAX_SNAPSHOT_KEYS_PER_INTENT = MAX_LAST_SEEN_PRODUCTS_PER_INTENT;
 export const DEFAULT_VISIBILITY_REFRESH_COOLDOWN_MS = 60 * 1000;
+export const MAX_AUTO_REFRESHES_PER_SESSION = 6;
 
 const SAFE_KEY_RE = /^[a-zA-Z0-9._:-]{1,96}$/;
 const UNSAFE_KEYS: ReadonlySet<string> = new Set([
@@ -81,6 +82,8 @@ export interface ShoppingIntentVisibilityRefreshControllerOptions {
   readonly staleAfterMs?: number;
   readonly attemptCooldownMs?: number;
   readonly maxBatch?: number;
+  readonly maxAutoRefreshesPerSession?: number;
+  readonly sessionRefreshCountRef?: { current: number };
   readonly startCheck: (
     staleBatch: readonly SavedShoppingIntent[],
     onSettled: () => void
@@ -90,6 +93,7 @@ export interface ShoppingIntentVisibilityRefreshControllerOptions {
 export interface ShoppingIntentVisibilityRefreshController {
   readonly maybeTrigger: (reason?: 'mount' | 'visibility' | 'focus') => boolean;
   readonly dispose: () => void;
+  readonly getAutoRefreshCount: () => number;
 }
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
@@ -615,15 +619,32 @@ export function createShoppingIntentVisibilityRefreshController(
     options.attemptCooldownMs >= 0
       ? options.attemptCooldownMs
       : DEFAULT_VISIBILITY_REFRESH_COOLDOWN_MS;
+  const safeMaxAutoRefreshes =
+    typeof options.maxAutoRefreshesPerSession === 'number' &&
+    Number.isFinite(options.maxAutoRefreshesPerSession) &&
+    options.maxAutoRefreshesPerSession >= 0
+      ? Math.floor(options.maxAutoRefreshesPerSession)
+      : MAX_AUTO_REFRESHES_PER_SESSION;
+  const counterRef = options.sessionRefreshCountRef ?? { current: 0 };
+  const readSessionCount = (): number =>
+    typeof counterRef.current === 'number' &&
+    Number.isFinite(counterRef.current) &&
+    counterRef.current >= 0
+      ? Math.floor(counterRef.current)
+      : 0;
 
   let disposed = false;
   let localInFlight = false;
   let settled = true;
+  let countedCurrentAttempt = false;
   let activeController: AbortController | null = null;
   let lastAttemptMs: number | null = null;
 
   const maybeTrigger = (): boolean => {
     if (disposed) return false;
+    if (readSessionCount() >= safeMaxAutoRefreshes) {
+      return false;
+    }
 
     const isVisible = options.getIsVisible ? options.getIsVisible() : true;
     if (!isVisible) return false;
@@ -655,6 +676,7 @@ export function createShoppingIntentVisibilityRefreshController(
 
     localInFlight = true;
     settled = false;
+    countedCurrentAttempt = false;
     lastAttemptMs = nowMs;
 
     let startedController: AbortController | null = null;
@@ -663,11 +685,13 @@ export function createShoppingIntentVisibilityRefreshController(
         settled = true;
         localInFlight = false;
         activeController = null;
+        countedCurrentAttempt = false;
       });
     } catch {
       localInFlight = false;
       settled = true;
       activeController = null;
+      countedCurrentAttempt = false;
       return false;
     }
 
@@ -675,23 +699,36 @@ export function createShoppingIntentVisibilityRefreshController(
       localInFlight = false;
       settled = true;
       activeController = null;
+      countedCurrentAttempt = false;
       return false;
     }
 
-    activeController = startedController;
+    counterRef.current = readSessionCount() + 1;
+    countedCurrentAttempt = !settled;
+    if (!settled) {
+      activeController = startedController;
+    }
     return true;
   };
 
   const dispose = (): void => {
     disposed = true;
     if (!settled && activeController) {
+      const abortedByDispose = !activeController.signal.aborted;
       activeController.abort();
-      lastAttemptMs = null;
+      if (abortedByDispose) {
+        lastAttemptMs = null;
+        if (countedCurrentAttempt) {
+          counterRef.current = Math.max(0, readSessionCount() - 1);
+          countedCurrentAttempt = false;
+        }
+      }
     }
     localInFlight = false;
     settled = true;
     activeController = null;
+    countedCurrentAttempt = false;
   };
 
-  return { maybeTrigger, dispose };
+  return { maybeTrigger, dispose, getAutoRefreshCount: readSessionCount };
 }

@@ -977,11 +977,12 @@ async function main() {
     }
   }
 
-  // 9. Windowed discount analysis & sold-out-only master skipping (DOS/Rate#4302, #4309):
+  // 9. Windowed discount analysis & sold-out-only master skipping (DOS/Rate#4302, #4309, #4322):
   //    only buyable listings in [offset, offset + limit) trigger per-master reads,
   //    page boundaries stay anchored to stored price order, out-of-window rows
-  //    explicitly carry `discount_analysis: null` and do not pollute windowed
-  //    min/max price, and #329/#1240/#1248 guarantees hold.
+  //    explicitly carry `discount_analysis: null`, merchant-level min/max price
+  //    spans all valid buyable listings (analyzed inside window, stored outside),
+  //    and #329/#1240/#1248 guarantees hold.
   {
     const makeUuid = (prefix: string, idx: number) =>
       `00000000-0000-4000-${prefix}-${String(idx).padStart(12, '0')}`;
@@ -1014,7 +1015,8 @@ async function main() {
 
     // 9a. Window [0, 10) reads ONLY the first 10 masters, preserves page boundary
     //     even when a verdict raises listing #1's price past listing #11, keeps
-    //     #1240 verdict-price consistency, and isolates min/max to the analyzed window.
+    //     #1240 verdict-price consistency, and computes min/max across all valid
+    //     merchant listings (analyzed inside window + stored outside, excluding sold-out).
     const page1Masters: string[] = [];
     const page1Profile = await attachMerchantDiscountAnalysis(
       base,
@@ -1072,10 +1074,11 @@ async function main() {
     );
     assert.equal(page1Profile.listings[10]?.discount_analysis, null);
     assert.notEqual(page1Profile.listings[10], base.profile.listings[10]);
-    // Windowed min/max price covers ONLY the analyzed window (2M from #2 up to 15M from #1),
-    // never mixing with stale out-of-window stored prices (e.g. 22M from #22).
+    // Whole-merchant min/max spans all valid buyable listings: #1 jumped to 15M
+    // inside the window so #2 (2M) is the effective min, while #22 (22M) outside
+    // the window remains the merchant max and sold-out #999 (500k) is excluded.
     assert.equal(page1Profile.min_price, 2_000_000);
-    assert.equal(page1Profile.max_price, 15_000_000);
+    assert.equal(page1Profile.max_price, 22_000_000);
     // Base profile remains unmutated.
     assert.equal(base.profile.listings[0]?.discount_analysis, null);
     assert.equal(base.profile.listings[0]?.price_current, 1_000_000);
@@ -1131,9 +1134,81 @@ async function main() {
       true
     );
     assert.equal(page2Profile.listings[20]?.discount_analysis, null);
-    // Page 2 windowed min/max is isolated to [10, 20) (11M..20M), not polluted by #1 (1M) or #22 (22M).
-    assert.equal(page2Profile.min_price, 11_000_000);
-    assert.equal(page2Profile.max_price, 20_000_000);
+    // Page 2 still reports the consistent whole-merchant price range (1M from #1
+    // up to 22M from #22, excluding sold-out #999 at 500k) while reading only 10 masters.
+    assert.equal(page2Profile.min_price, 1_000_000);
+    assert.equal(page2Profile.max_price, 22_000_000);
+
+    // 9b1. Paginated page 1 and page 2 report identical merchant-wide min/max when
+    //      analyzed prices match stored prices, and reflect analyzed prices inside
+    //      the window when they extend beyond out-of-window stored bounds (DOS/Rate#4322).
+    {
+      const consistentPage1Masters: string[] = [];
+      const consistentPage1 = await attachMerchantDiscountAnalysis(
+        base,
+        {
+          offers: async (masterId) => {
+            consistentPage1Masters.push(masterId);
+            return [];
+          },
+          priceHistory: async (masterId) => {
+            const idx = Number(masterId.slice(-12));
+            const listingId = makeUuid('a430', idx);
+            return {
+              ...emptyHistory,
+              byOffer: {
+                [listingId]: {
+                  ...analysis,
+                  product_id: listingId,
+                  price_current: idx * 1_000_000,
+                  price_original: idx * 1_200_000,
+                  verdict: 'genuine_deal',
+                },
+              },
+            };
+          },
+        },
+        { window: { offset: 0, limit: 10 } }
+      );
+      assert.equal(consistentPage1Masters.length, 10);
+      assert.equal(consistentPage1.min_price, page2Profile.min_price);
+      assert.equal(consistentPage1.max_price, page2Profile.max_price);
+      assert.equal(consistentPage1.min_price, 1_000_000);
+      assert.equal(consistentPage1.max_price, 22_000_000);
+
+      const extendedMasters: string[] = [];
+      const extendedPage1 = await attachMerchantDiscountAnalysis(
+        base,
+        {
+          offers: async (masterId) => {
+            extendedMasters.push(masterId);
+            return [];
+          },
+          priceHistory: async (masterId) => {
+            const idx = Number(masterId.slice(-12));
+            const listingId = makeUuid('a430', idx);
+            const effectivePrice =
+              idx === 2 ? 750_000 : idx === 3 ? 25_000_000 : idx * 1_000_000;
+            return {
+              ...emptyHistory,
+              byOffer: {
+                [listingId]: {
+                  ...analysis,
+                  product_id: listingId,
+                  price_current: effectivePrice,
+                  price_original: effectivePrice + 1_000_000,
+                  verdict: 'genuine_deal',
+                },
+              },
+            };
+          },
+        },
+        { window: { offset: 0, limit: 10 } }
+      );
+      assert.equal(extendedMasters.length, 10);
+      assert.equal(extendedPage1.min_price, 750_000);
+      assert.equal(extendedPage1.max_price, 25_000_000);
+    }
 
     // 9b2. Out-of-window base listings lacking a `discount_analysis` key are explicitly mapped
     //      to `{ ...l, discount_analysis: null }` (DOS/Rate#4309).
@@ -1172,8 +1247,8 @@ async function main() {
           'stripped base listing must remain unmutated'
         );
       }
-      assert.equal(windowed.min_price, 6_000_000);
-      assert.equal(windowed.max_price, 8_000_000);
+      assert.equal(windowed.min_price, 1_000_000);
+      assert.equal(windowed.max_price, 22_000_000);
     }
 
     // 9c. Sold-out-only master is skipped in BOTH windowed and full modes (#1248).
@@ -1215,8 +1290,9 @@ async function main() {
       'sold-out-only master must not be read in full mode'
     );
 
-    // 9d. Empty / out-of-range windows make zero reader calls and yield null windowed min/max;
-    //     window read errors throw (#329, #4309).
+    // 9d. Empty / out-of-range windows make zero reader calls while preserving
+    //     merchant-wide stored min/max (null only when no buyable listings exist);
+    //     window read errors throw (#329, #4309, #4322).
     let zeroReads = 0;
     const outOfRangeProfile = await attachMerchantDiscountAnalysis(
       base,
@@ -1241,10 +1317,32 @@ async function main() {
       { window: { offset: 0, limit: 0 } }
     );
     assert.equal(zeroReads, 0);
-    assert.equal(outOfRangeProfile.min_price, null);
-    assert.equal(outOfRangeProfile.max_price, null);
-    assert.equal(zeroLimitProfile.min_price, null);
-    assert.equal(zeroLimitProfile.max_price, null);
+    assert.equal(outOfRangeProfile.min_price, 1_000_000);
+    assert.equal(outOfRangeProfile.max_price, 22_000_000);
+    assert.equal(zeroLimitProfile.min_price, 1_000_000);
+    assert.equal(zeroLimitProfile.max_price, 22_000_000);
+
+    const allSoldOutBase = {
+      ...base,
+      profile: {
+        ...base.profile,
+        listings: [base.profile.listings.at(-1)!],
+      },
+    };
+    const allSoldOutProfile = await attachMerchantDiscountAnalysis(
+      allSoldOutBase,
+      {
+        offers: async () => {
+          zeroReads += 1;
+          return [];
+        },
+        priceHistory: async () => ({ ...emptyHistory, byOffer: {} }),
+      },
+      { window: { offset: 0, limit: 10 } }
+    );
+    assert.equal(zeroReads, 0);
+    assert.equal(allSoldOutProfile.min_price, null);
+    assert.equal(allSoldOutProfile.max_price, null);
 
     await assert.rejects(
       attachMerchantDiscountAnalysis(
@@ -1396,8 +1494,10 @@ async function main() {
       };
       assert.equal(body.ok, true);
       assert.equal(body.data.product_count, totalBuyable + 1);
-      assert.equal(body.data.min_price, 11_000_000);
-      assert.equal(body.data.max_price, 20_000_000);
+      // Paginated API still reports the full merchant-wide price range (1M..22M)
+      // while running discount analysis only on the requested [10, 20) window.
+      assert.equal(body.data.min_price, 1_000_000);
+      assert.equal(body.data.max_price, 22_000_000);
       assert.equal(body.data.listings.length, 10);
       assert.deepEqual(
         Array.from(queriedTrustClusterIds).sort(),
