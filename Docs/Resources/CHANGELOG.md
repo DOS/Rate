@@ -3,7 +3,7 @@
 > **Last updated:** 2026-12-18  
 > **Lộ trình kiến trúc & các hạng mục tiếp theo (Phase 6 & 7):** Xem [`Docs/Resources/ROADMAP.md`](./ROADMAP.md)  
 > **GitHub Project Board (Multi-Agent Queue):** [https://github.com/orgs/DOS/projects/9](https://github.com/orgs/DOS/projects/9)  
-> **Status:** Complete historical implementation log for Phases 1 to 5 (`4.1 -> 4.78` & `5.1 -> 5.20`), Phase 6 & 7 entries `6.1 -> 6.20` (up to `2026-11-12`), and December 2026 Phase 7 milestones `7.1 -> 7.7` (Waves 58B-58H, promoted to `main` `c4318ebf`). CHANGELOG numbers are their own and do not match ROADMAP item numbers.
+> **Status:** Complete historical implementation log for Phases 1 to 5 (`4.1 -> 4.78` & `5.1 -> 5.20`), Phase 6 & 7 entries `6.1 -> 6.20` (up to `2026-11-12`), and December 2026 Phase 7 milestones `7.1 -> 7.8` (Waves 58B-58I, promoted to `main` `cb639eee`). CHANGELOG numbers are their own and do not match ROADMAP item numbers.
 
 ---
 
@@ -378,9 +378,9 @@ Hệ thống **Rate Platform (`rate.vn`)** vận hành trên kiến trúc **4 T�
   - DOS-Me drift migrations mirrored (#1169, #1612).
   - Next.js 16.3.8 -> 16.4.1 (#728); **merged to dev, awaiting promotion:** Next.js 16.4.5 (#1338), `@swc/core` 1.16.20 with the matching win32 pin (#1337, #1629), the `pnpm-lock.yaml` repair after Dependabot merges (#1622), and two minor tooling bumps (#1335, #1336).
 
-### Phase 7 Milestones: December 2026 (Waves 58B-58H, Promoted to `main` `c4318ebf`)
+### Phase 7 Milestones: December 2026 (Waves 58B-58I, Promoted to `main` `cb639eee`)
 
-> Promoted to Production (`main` `c4318ebf`, `2026-12-18`) across promotion PRs `#4222`, `#4229`, `#4232`, `#4239`, `#4244`, `#4251`, `#4258`, `#4266`, and `#4270`. For earlier Phase 7 milestones between `2026-11-12` and Wave 58A (38 canonical categories, 22 Vietnamese retail platforms, Ask Rate AI DOS Claw, Shopping Intent Watch Phases 1-2, dedicated `api.rate.vn` / `mcp.rate.vn`, Modern Web Wave A, and sub-5-minute warm PR CI), see [`Docs/Resources/ROADMAP.md`](./ROADMAP.md).
+> Promoted to Production (`main` `cb639eee`, `2026-12-18`) across promotion PRs `#4222`, `#4229`, `#4232`, `#4239`, `#4244`, `#4251`, `#4258`, `#4266`, `#4270`, and `#4279`. For earlier Phase 7 milestones between `2026-11-12` and Wave 58A (38 canonical categories, 22 Vietnamese retail platforms, Ask Rate AI DOS Claw, Shopping Intent Watch Phases 1-2, dedicated `api.rate.vn` / `mcp.rate.vn`, Modern Web Wave A, and sub-5-minute warm PR CI), see [`Docs/Resources/ROADMAP.md`](./ROADMAP.md).
 
 - [x] **7.1. Wave 58B - 100% Sourced Electronics Seeds, Modern Web Wave B, MCP 18 Tools & 25-SKU Re-Probe (Promoted via PR #4222, `38204f65`):**
   - **100% Sourced Electronics Catalog (PR #4214, Refs #2646; PR #4218; PR #4224, Refs #4223):** Converted the last unsourced electronics hand seed (`xiaomi:17-pro-max:512gb`) into a brand-sourced Wave 6d seed (`mi.com`, bringing `seed_not_sourced` electronics to `0`), added Wave 8 pilot 25/25 exact-variant and PROLED XDR seeds plus an Asus monitor MPN guard, and eliminated a polynomial ReDoS pattern in the Redmi Pad 2 RAM/ROM regex.
@@ -416,3 +416,9 @@ Hệ thống **Rate Platform (`rate.vn`)** vận hành trên kiến trúc **4 T�
   - **Wave 58G Documentation Sync (PR #4268, Refs #4267):** Synced `Docs/Resources/ROADMAP.md` and `Docs/Resources/CHANGELOG.md` with Wave 58G Production milestones (`main` `df33688c`).
   - **Live Production Browser Visual & Interactive UX Audit:** Verified `https://rate.vn` across Desktop (`1440x900`) and Mobile (`390x844`) viewports after Modern Web Waves A-G (`PASS - 0 P0/P1/P2 defects`: `0` console errors, `0` first-party 4xx/5xx responses, `0` horizontal overflow, `0` broken images, and `0` 10-point score leaks across `/`, PDP, `/deals`, `/compare`, `/watchlist`, `/inspect`, `/developers`, `Cmd+K`, Light/Dark theme toggle, and Ask Rate AI sidebar).
   - **Production Promotion & Live Verification (PR #4270):** Promoted `dev` `a5e9b4f8eb` -> `main` `c4318ebfd4` and verified live on `https://rate.vn` (`verify-live.mjs` OK, 7/7 live routes `200`, `main` CI `50219365818` green with `0` flakes, `CodeQL` `50219365981` green 3/3).
+- [x] **7.8. Wave 58I - 4-Column Homepage Grid, `/deals` Intent Presets, Rate AI Citation Freshness & PDP Pluralization (Promoted via PR #4279, `cb639eee`, `2026-12-18`):**
+  - **4-Column Desktop Homepage Grid & Inline Price-Delta `RadarBadge` (PR #4277, Refs #4274):** Upgraded the desktop homepage `ProductCard` grid to 4 columns (8 featured cards across 2 full rows) and refined `RadarBadge` into a compact, emoji-free inline price-delta pill (`-12,8%` / `+21,0%`) placed next to the price.
+  - **`/deals` Shopping Intent Presets & Ask Rate AI Citation Freshness (PR #4278, Refs #4272):** Added a Shopping Intent quick-launch preset strip on `/deals` (with SSR facade parity) and `observed_at` verified price freshness badges on Ask Rate AI citation cards.
+  - **PDP Seller Pluralization & In-Band Spread `platformCount` Parity (PR #4276, Refs #4271):** Fixed EN/CS singular seller count pluralization on PDP (`1 SELLER`) and aligned `priceSpreadLeaders` `platformCount` in `apps/web/src/server/rate/deals.ts` with in-band comparable offers.
+  - **Wave 58H Documentation Sync (PR #4275, Refs #4273):** Synced `Docs/Resources/ROADMAP.md` and `Docs/Resources/CHANGELOG.md` with Wave 58H Production milestones (`main` `c4318ebf`).
+  - **Production Promotion & Live Verification (PR #4279):** Promoted `dev` `9cb19dca` -> `main` `cb639eee` and verified live on `https://rate.vn` (`verify-live.mjs` OK, `Production perf budget` `50227988194` 4/4 green with `0` headroom warnings, `main` CI `50227762685` green with `0` flakes, `CodeQL` `50227762731` green, and live `1440x900` browser visual verification PASS).
