@@ -15,27 +15,32 @@ const clipped = () =>
     })
     .map((el) => el.textContent!.trim().slice(0, 60));
 
-// The seed has product cards with short descriptions on /smartphones (DOS/Rate#4163).
+// Product cards omit short description paragraphs (DOS/Rate#4339); card titles
+// wrap cleanly and radar rows wrap on phones while staying one line on desktop.
 for (const path of ['/smartphones']) {
   test(`no ellipsis-clipped text on ${path} at 375px`, async ({ page }) => {
     await page.setViewportSize({ width: 375, height: 812 });
     await page.goto(path);
     await page.waitForLoadState('networkidle');
-    await expect(page.locator('.rate-product-card-desc').first()).toBeVisible();
+    await expect(
+      page.locator('.rate-product-card-title').first()
+    ).toBeVisible();
+    await expect(page.locator('.rate-product-card-desc')).toHaveCount(0);
     expect(await page.evaluate(clipped)).toEqual([]);
   });
 }
 
-test('card descriptions wrap cleanly and radar rows wrap on phones while staying one line on desktop', async ({
+test('card titles wrap cleanly without short descriptions and radar rows wrap on phones while staying one line on desktop', async ({
   page,
 }) => {
   await page.setViewportSize({ width: 375, height: 812 });
   await page.goto('/smartphones');
   await page.waitForLoadState('networkidle');
-  const desc = page.locator('.rate-product-card-desc');
-  await expect(desc.first()).toBeVisible();
+  const title = page.locator('.rate-product-card-title');
+  await expect(title.first()).toBeVisible();
+  await expect(page.locator('.rate-product-card-desc')).toHaveCount(0);
   expect(
-    await desc.first().evaluate((el) => getComputedStyle(el).whiteSpace)
+    await title.first().evaluate((el) => getComputedStyle(el).whiteSpace)
   ).toBe('normal');
 
   await page.goto('/');

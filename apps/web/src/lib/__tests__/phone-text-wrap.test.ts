@@ -18,7 +18,7 @@ assert.match(block, /overflow-wrap:\s*anywhere/);
 const marked: Array<[string, RegExp]> = [
   [
     '../../components/product/ProductCard.tsx',
-    /className="rate-product-card-desc"/,
+    /className="rate-product-card-title"/,
   ],
   [
     '../../app/[locale]/page.tsx',
@@ -40,5 +40,12 @@ const marked: Array<[string, RegExp]> = [
 for (const [file, re] of marked) {
   assert.match(read(file), re, `${file} wraps on phones`);
 }
+assert.equal(
+  read('../../components/product/ProductCard.tsx').includes(
+    'rate-product-card-desc'
+  ),
+  false,
+  'ProductCard.tsx must omit .rate-product-card-desc (DOS/Rate#4339)'
+);
 
 console.log('✅ phone-text-wrap passed');

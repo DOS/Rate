@@ -8,8 +8,7 @@
 
 /* Product card (home grid and category catalogs). Fixed regions keep the
  * cards in one row aligned: fixed-height media, meta line, two-line title,
- * scores, radar signal, two-line short description, then the footer pinned to
- * the bottom.
+ * scores, optional variant chips, then the footer pinned to the bottom.
  */
 .rate-product-card {
   display: flex;
@@ -171,7 +170,7 @@
   align-items: center;
   gap: 0.25rem 0.5rem;
   min-height: 1.75rem;
-  margin-bottom: 0.5rem;
+  margin-bottom: 0.75rem;
   font-variant-numeric: tabular-nums;
 }
 
@@ -182,7 +181,7 @@
 
 /* Preserve track-4/track-5 subgrid hooks for Wave A1 guard compatibility while
  * ProductCard renders compact inline RadarBadge beside the price (DOS/Rate#4274)
- * and .rate-product-card-desc in body row 5 (DOS/Rate#4163).
+ * and omits the legacy short description paragraph (DOS/Rate#4339).
  */
 .rate-product-card-radar {
   grid-row: 4;
@@ -191,21 +190,6 @@
 
 .rate-product-card-specs {
   grid-row: 5;
-}
-
-.rate-product-card-desc {
-  grid-row: 5;
-  display: -webkit-box;
-  margin: 0 0 0.75rem;
-  font-size: 0.8125rem;
-  line-height: 1.45;
-  min-height: calc(0.8125rem * 1.45 * 2);
-  color: var(--rate-fg-paragraph);
-  overflow-wrap: anywhere;
-  -webkit-line-clamp: 2;
-  line-clamp: 2;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
 }
 
 .rate-product-card-sizes [data-slot='badge']:hover {
