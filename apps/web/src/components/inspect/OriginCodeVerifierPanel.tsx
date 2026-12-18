@@ -96,12 +96,6 @@ type ImageUploadStatus =
   | { readonly kind: 'success' }
   | { readonly kind: 'error'; readonly reason: OriginImageDecodeError };
 
-function getVerificationKey(
-  result: OriginVerificationResult | null | undefined
-): string {
-  return result ? `${result.kind}:${result.rawInput}` : '';
-}
-
 function qrSubtypeTranslationKey(subtype: QrTextSubtype): string {
   switch (subtype) {
     case 'wifi':
@@ -133,8 +127,12 @@ export default function OriginCodeVerifierPanel({
   const [catalogLoading, setCatalogLoading] = useState(false);
   const [catalogError, setCatalogError] = useState(false);
   const [quickSearchName, setQuickSearchName] = useState('');
+  // `verification` is held in React state by the parent workspace (referentially
+  // stable across unrelated re-renders, new object identity on each explicit
+  // Verify/Clear). Keying `localOverride` on `verification` identity ensures
+  // re-submitting the same code A after an image/history override resets back to A.
   const [localOverride, setLocalOverride] = useState<{
-    readonly basePropKey: string;
+    readonly baseProp: OriginVerificationResult | null;
     readonly source: 'image' | 'history';
     readonly result: OriginVerificationResult;
   } | null>(null);
@@ -149,11 +147,10 @@ export default function OriginCodeVerifierPanel({
   const abortRef = useRef<AbortController | null>(null);
   const imageInputRef = useRef<HTMLInputElement | null>(null);
   const imageDecodeSeqRef = useRef(0);
-  const verificationKey = getVerificationKey(verification);
-  const latestVerificationKeyRef = useRef(verificationKey);
+  const latestVerificationRef = useRef(verification);
 
   const isLocalOverrideActive =
-    localOverride !== null && localOverride.basePropKey === verificationKey;
+    localOverride !== null && localOverride.baseProp === verification;
   const activeVerification = isLocalOverrideActive
     ? localOverride.result
     : verification;
@@ -194,12 +191,12 @@ export default function OriginCodeVerifierPanel({
   }, []);
 
   useEffect(() => {
-    latestVerificationKeyRef.current = verificationKey;
+    latestVerificationRef.current = verification;
     imageDecodeSeqRef.current += 1;
     setImageDecoding(false);
     setImageStatus(null);
     setLocalOverride(null);
-  }, [verificationKey]);
+  }, [verification]);
 
   useEffect(() => {
     if (!activeVerification || activeSource === 'history') return;
@@ -312,7 +309,7 @@ export default function OriginCodeVerifierPanel({
     }
 
     setLocalOverride({
-      basePropKey: latestVerificationKeyRef.current,
+      baseProp: latestVerificationRef.current,
       source: 'image',
       result: verified,
     });
@@ -349,7 +346,7 @@ export default function OriginCodeVerifierPanel({
     imageDecodeSeqRef.current += 1;
     setImageDecoding(false);
     setLocalOverride({
-      basePropKey: latestVerificationKeyRef.current,
+      baseProp: latestVerificationRef.current,
       source: 'history',
       result: verified,
     });
