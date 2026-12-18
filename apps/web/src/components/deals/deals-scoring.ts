@@ -1685,12 +1685,10 @@ function sanitizeDisplayNamesRecord(
   if (!isPlainRecord(raw)) return undefined;
   const vi = sanitizeInlineText(readSafeOwnProp(raw, 'vi'), 180, true);
   const en = sanitizeInlineText(readSafeOwnProp(raw, 'en'), 180, true);
-  const cs = sanitizeInlineText(readSafeOwnProp(raw, 'cs'), 180, true);
-  if (!vi && !en && !cs) return undefined;
+  if (!vi && !en) return undefined;
   return {
-    vi: vi || en || cs,
-    en: en || vi || cs,
-    cs: cs || en || vi,
+    vi: vi || en,
+    en: en || vi,
   };
 }
 

@@ -1,6 +1,6 @@
 import { formatDate } from '@/lib/locale-format';
 
-export type AssistantFreshnessLocale = 'vi' | 'en' | 'cs';
+export type AssistantFreshnessLocale = 'vi' | 'en';
 
 export interface AssistantCitationFreshnessBadge {
   readonly iso: string;
@@ -39,7 +39,7 @@ export function normalizeAssistantFreshnessLocale(
 ): AssistantFreshnessLocale {
   if (typeof locale !== 'string') return 'vi';
   const base = locale.trim().toLowerCase().split(/[-_]/, 1)[0];
-  if (base === 'en' || base === 'cs' || base === 'vi') return base;
+  if (base === 'en' || base === 'vi') return base;
   return 'vi';
 }
 
@@ -130,7 +130,7 @@ export function parseVerifiedObservedAtIso(raw: unknown): string | null {
 
 /**
  * Formats a verified `observed_at` ISO timestamp into a subtle, accessible
- * localized freshness badge (`vi`, `en`, `cs`) for Ask Rate AI citation cards.
+ * localized freshness badge (`vi`, `en`) for Ask Rate AI citation cards.
  * Returns `null` when `observedAt` is missing, `'unknown'`, invalid, or more
  * than 5 minutes in the future relative to `nowMs`.
  */
@@ -154,11 +154,7 @@ export function formatCitationFreshnessBadge(
 
   if (diffMs >= -MAX_CLOCK_SKEW_FUTURE_MS && diffMs < TWO_MINUTES_MS) {
     const label =
-      lang === 'en'
-        ? 'Price checked just now'
-        : lang === 'cs'
-          ? 'Cena ověřena právě teď'
-          : 'Giá kiểm tra vừa xong';
+      lang === 'en' ? 'Price checked just now' : 'Giá kiểm tra vừa xong';
     return {
       iso,
       label,
@@ -171,9 +167,7 @@ export function formatCitationFreshnessBadge(
     const label =
       lang === 'en'
         ? `Price checked ${mins}m ago`
-        : lang === 'cs'
-          ? `Cena ověřena před ${mins} min`
-          : `Giá kiểm tra ${mins} phút trước`;
+        : `Giá kiểm tra ${mins} phút trước`;
     return {
       iso,
       label,
@@ -186,9 +180,7 @@ export function formatCitationFreshnessBadge(
     const label =
       lang === 'en'
         ? `Price checked ${hours}h ago`
-        : lang === 'cs'
-          ? `Cena ověřena před ${hours} h`
-          : `Giá kiểm tra ${hours} giờ trước`;
+        : `Giá kiểm tra ${hours} giờ trước`;
     return {
       iso,
       label,
@@ -201,9 +193,7 @@ export function formatCitationFreshnessBadge(
     const label =
       lang === 'en'
         ? `Price checked ${days}d ago`
-        : lang === 'cs'
-          ? `Cena ověřena před ${days} d`
-          : `Giá kiểm tra ${days} ngày trước`;
+        : `Giá kiểm tra ${days} ngày trước`;
     return {
       iso,
       label,
@@ -214,9 +204,7 @@ export function formatCitationFreshnessBadge(
   const label =
     lang === 'en'
       ? `Price checked ${dateStr}`
-      : lang === 'cs'
-        ? `Cena ověřena ${dateStr}`
-        : `Giá kiểm tra ${dateStr}`;
+      : `Giá kiểm tra ${dateStr}`;
   return {
     iso,
     label,

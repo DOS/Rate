@@ -334,11 +334,7 @@ function resolveRelationLabel(
     rel.relation_type === 'part_of_chain' &&
     rel.item.category_slug === 'banks'
   ) {
-    return safeLocale === 'vi'
-      ? 'Thuộc ngân hàng'
-      : safeLocale === 'cs'
-        ? 'Banka'
-        : 'Bank';
+    return safeLocale === 'vi' ? 'Thuộc ngân hàng' : 'Bank';
   }
   const msgKey = `relatedForward_${rel.relation_type}` as const;
   try {

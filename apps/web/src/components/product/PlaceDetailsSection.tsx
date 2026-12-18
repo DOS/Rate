@@ -186,14 +186,13 @@ function isArrayIndexKey(key: string, length: number): boolean {
   return Number.isSafeInteger(idx) && idx >= 0 && idx < length;
 }
 
-export function sanitizePlaceLocale(rawLocale: unknown): 'vi' | 'en' | 'cs' {
+export function sanitizePlaceLocale(rawLocale: unknown): 'vi' | 'en' {
   if (typeof rawLocale !== 'string') return 'vi';
   const cleaned = stripLoneSurrogates(rawLocale)
     .replace(CONTROL_CHARS_GLOBAL_RE, '')
     .trim()
     .toLowerCase();
   if (cleaned === 'en' || cleaned.startsWith('en-')) return 'en';
-  if (cleaned === 'cs' || cleaned.startsWith('cs-')) return 'cs';
   return 'vi';
 }
 

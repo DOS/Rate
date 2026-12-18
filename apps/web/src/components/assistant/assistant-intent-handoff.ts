@@ -29,7 +29,7 @@ import type {
 } from '@/lib/shopping-intent-types';
 import type { AssistantChatMessage } from './AssistantSidebar';
 
-export type AssistantIntentLocale = 'vi' | 'en' | 'cs';
+export type AssistantIntentLocale = 'vi' | 'en';
 export type AssistantIntentCallerTier = 'guest' | 'user' | null;
 export type AssistantIntentParseErrorKind =
   'invalid' | 'rate_limit' | 'generic';
@@ -259,45 +259,6 @@ const ASSISTANT_INTENT_COPY: Readonly<
     chipBudgetRangeSep: 'to',
     chipBudgetMinPrefix: 'From',
   },
-  cs: {
-    triggerBtn: 'Uložit hlídání slev',
-    triggerAria: 'Uložit aktuální nákupní dotaz do hlídání slev',
-    previewTitle: 'Hlídání slev z chatu',
-    previewRegionAria: 'Náhled kritérií hlídání slev',
-    queryInputAria: 'Upravit nákupní dotaz pro hlídání',
-    queryPlaceholder:
-      'Například: Notebook pod 25 mil. ₫, 32GB RAM, ověřené obchody',
-    parseBtn: 'Aktualizovat',
-    parsingStatus: 'Rozpoznávám kritéria slev...',
-    budgetDownBtn: '-5 mil. ₫',
-    budgetUpBtn: '+5 mil. ₫',
-    budgetSet20MBtn: '<= 20 mil. ₫',
-    trustedToggleBtn: 'Ověřené obchody',
-    genuineToggleBtn: 'Reálné slevy',
-    saveBtn: 'Uložit v prohlížeči',
-    savingBtn: 'Ukládám...',
-    guestSaveLocalBtn: 'Uložit v prohlížeči',
-    openWatchlistBtn: 'Otevřít sledování',
-    guestOpenWatchlistBtn: 'Otevřít hlídání ve sledování',
-    guestHint:
-      'Otevřete přímo ve sledování cen nebo uložte v tomto prohlížeči bez přihlášení.',
-    savedBanner: 'Hlídání slev uloženo v tomto prohlížeči.',
-    savedDuplicateBanner: 'Hlídání slev aktualizováno v tomto prohlížeči.',
-    savedWatchlistLink: 'Přejít na sledování ->',
-    storageFallbackError:
-      'Úložiště prohlížeče je blokováno. Otevřete sledování přímo se zadanými kritérii.',
-    errorInvalid:
-      'Kritéria nejsou dostatečně konkrétní. Přidejte produkt, rozpočet nebo parametry.',
-    errorRateLimit: 'Příliš mnoho požadavků. Zkuste to za pár sekund znovu.',
-    errorGeneric:
-      'Kritéria se teď nepodařilo zpracovat. Dotaz můžete otevřít přímo ve sledování.',
-    removeChipAriaPrefix: 'Odebrat kritérium',
-    chipTrustedLabel: 'Jen ověřené obchody',
-    chipGenuineLabel: 'Jen reálné slevy',
-    chipBudgetMaxPrefix: 'Do',
-    chipBudgetRangeSep: 'až',
-    chipBudgetMinPrefix: 'Od',
-  },
 };
 
 export function normalizeAssistantIntentLocale(
@@ -306,7 +267,6 @@ export function normalizeAssistantIntentLocale(
   if (typeof raw === 'string') {
     const clean = raw.trim().toLowerCase();
     if (clean.startsWith('en')) return 'en';
-    if (clean.startsWith('cs')) return 'cs';
   }
   return 'vi';
 }

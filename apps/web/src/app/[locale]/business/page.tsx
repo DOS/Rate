@@ -18,11 +18,6 @@ const METADATA_BY_LOCALE = {
     description:
       'Register your business by official website domain, manage related products, services, and places, and reply officially to customer reviews on Rate.vn.',
   },
-  cs: {
-    title: 'Portál pro majitele firem | Rate.vn',
-    description:
-      'Zaregistrujte svou firmu podle oficiální webové domény, spravujte propojené produkty, služby a místa a odpovídejte na recenze zákazníků na Rate.vn.',
-  },
 } as const;
 
 export async function generateMetadata({

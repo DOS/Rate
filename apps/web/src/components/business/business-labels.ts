@@ -8,10 +8,10 @@ import type {
 } from '@/lib/business-directory';
 import type { CanonicalCategorySlug } from '@/lib/rate-domain-core';
 
-export type BusinessUiLocale = 'vi' | 'en' | 'cs';
+export type BusinessUiLocale = 'vi' | 'en';
 
 export function normalizeBusinessUiLocale(locale: string): BusinessUiLocale {
-  if (locale === 'en' || locale === 'cs') return locale;
+  if (locale === 'en') return 'en';
   return 'vi';
 }
 
@@ -128,57 +128,6 @@ export const BUSINESS_LABELS_BY_LOCALE: Record<
       admin: 'Admin',
       manager: 'Manager',
       responder: 'Responder',
-    },
-  },
-  cs: {
-    businessTypes: {
-      manufacturer: 'Výrobce',
-      brand: 'Značka',
-      seller: 'Prodejce',
-      distributor: 'Distributor',
-      service_provider: 'Poskytovatel služeb',
-      place_operator: 'Provozovatel místa',
-      developer_contractor: 'Developer a dodavatel',
-      other: 'Jiná firma',
-    },
-    listingKinds: {
-      product: 'Produkt',
-      service: 'Služba',
-      place: 'Místo',
-      organization: 'Organizace',
-      digital: 'Digitální produkt',
-    },
-    relationshipRoles: {
-      owner: 'Majitel',
-      manufacturer: 'Výrobce',
-      brand_owner: 'Vlastník značky',
-      authorized_seller: 'Autorizovaný prodejce',
-      seller: 'Prodejce',
-      distributor: 'Distributor',
-      operator: 'Provozovatel',
-      service_provider: 'Poskytovatel služeb',
-      developer: 'Developer',
-      contractor: 'Dodavatel',
-    },
-    verificationStatuses: {
-      unverified: 'Neověřeno',
-      pending: 'Čeká na schválení',
-      verified: 'Ověřeno',
-      suspended: 'Pozastaveno',
-      revoked: 'Zrušeno',
-    },
-    listingStatuses: {
-      draft: 'Koncept',
-      pending_review: 'Čeká na kontrolu',
-      approved: 'Schváleno',
-      rejected: 'Zamítnuto',
-      archived: 'Archivováno',
-    },
-    memberRoles: {
-      owner: 'Majitel',
-      admin: 'Správce',
-      manager: 'Manažer',
-      responder: 'Odpovídající',
     },
   },
 };
@@ -299,46 +248,6 @@ export const BUSINESS_CATEGORY_LABELS_BY_LOCALE: Readonly<
     'hospitals-clinics': 'Hospitals & clinics',
     schools: 'Schools',
   }),
-  cs: Object.freeze({
-    smartphones: 'Telefony',
-    tablets: 'Tablety',
-    laptops: 'Notebooky',
-    smartwatches: 'Hodinky',
-    earbuds: 'Sluchátka',
-    tvs: 'Televize',
-    'air-conditioners': 'Klimatizace',
-    refrigerators: 'Ledničky',
-    'washing-machines': 'Pračky',
-    'air-purifiers': 'Čističky vzduchu',
-    'bank-savings': 'Spoření v bankách',
-    'internet-telecom': 'Internet a telekom',
-    supplements: 'Doplňky',
-    cosmetics: 'Kosmetika',
-    'mother-baby': 'Matka a dítě',
-    restaurants: 'Restaurace',
-    cafes: 'Kavárny',
-    hotels: 'Hotely',
-    homestays: 'Homestaye',
-    'dental-clinics': 'Zubní kliniky',
-    'gyms-fitness': 'Posilovny a fitness',
-    'spas-aesthetics': 'Spa a estetika',
-    'english-centers': 'Jazykové školy',
-    'credit-cards': 'Kreditní karty',
-    monitors: 'Monitory',
-    cameras: 'Fotoaparáty',
-    'vps-hosting': 'VPS a hosting',
-    'real-estate-projects': 'Realitní projekty',
-    'real-estate-developers': 'Developeři',
-    'real-estate-contractors': 'Stavební firmy',
-    'property-management': 'Správa nemovitostí',
-    chains: 'Řetězce',
-    banks: 'Banky',
-    'bank-branches': 'Pobočky bank',
-    'hosting-providers': 'Hosting a cloud',
-    'telecom-providers': 'Operátoři',
-    'hospitals-clinics': 'Nemocnice a kliniky',
-    schools: 'Školy',
-  }),
 });
 
 export const BUSINESS_CANONICAL_CATEGORY_SLUGS: readonly CanonicalCategorySlug[] =
@@ -423,11 +332,6 @@ const CATEGORY_LABEL_MAPS: Readonly<
       [CanonicalCategorySlug, string]
     >
   ),
-  cs: new Map(
-    Object.entries(BUSINESS_CATEGORY_LABELS_BY_LOCALE.cs) as Array<
-      [CanonicalCategorySlug, string]
-    >
-  ),
 });
 
 /**
@@ -456,9 +360,9 @@ export function normalizeBusinessCategorySlug(
 }
 
 /**
- * Resolves a localized category badge label in `vi`, `en`, or `cs`.
+ * Resolves a localized category badge label in `vi` or `en`.
  * Returns `null` for unknown/unmapped slugs so raw English slugs never leak
- * verbatim to Vietnamese or Czech users.
+ * verbatim to Vietnamese users.
  */
 export function getLocalizedBusinessCategoryLabel(
   categorySlug: unknown,
@@ -551,38 +455,5 @@ export const BUSINESS_EXPLORER_COPY_BY_LOCALE: Readonly<
     noMatchesTitle: 'No listings match your current filters',
     noMatchesDescription:
       'Try another search keyword or reset the role and category filters to view all approved listings.',
-  }),
-  cs: Object.freeze({
-    relatedItemsHeading: 'Související položky a nabídky',
-    relatedItemsCount: (n: number) =>
-      n === 1
-        ? '1 schválená položka'
-        : n >= 2 && n <= 4
-          ? `${n} schválené položky`
-          : `${n} schválených položek`,
-    emptyListings:
-      'Tato ověřená firma zatím nemá žádné veřejně schválené položky.',
-    searchLabel: 'Hledat v propojených položkách',
-    searchPlaceholder: 'Hledat podle názvu, kategorie nebo lokality...',
-    searchSubmit: 'Hledat',
-    clearSearchAria: 'Vymazat vyhledávání',
-    roleFilterLabel: 'Filtrovat podle role firmy',
-    kindFilterLabel: 'Filtrovat podle typu a kategorie',
-    sortLabel: 'Řazení položek',
-    allOption: 'Vše',
-    sortOptions: Object.freeze({
-      newest: 'Nejnovější',
-      rating: 'Nejlépe hodnocené',
-      reviews: 'Nejvíce recenzí',
-      price_asc: 'Cena / sazba: od nejnižší',
-      price_desc: 'Cena / sazba: od nejvyšší',
-      name: 'Název A-Z',
-    }),
-    resultsSummary: (shown: number, total: number) =>
-      `Zobrazeno ${shown} z ${total} schválených položek`,
-    resetFilters: 'Obnovit filtry',
-    noMatchesTitle: 'Aktuálním filtrům neodpovídá žádná položka',
-    noMatchesDescription:
-      'Zkuste jiné klíčové slovo nebo obnovte filtry rolí a kategorií pro zobrazení všech položek.',
   }),
 });

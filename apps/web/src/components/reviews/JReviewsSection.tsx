@@ -1033,7 +1033,7 @@ export default function JReviewsSection({
       })),
     [t]
   );
-  // Category criteria from shared RATING_CRITERIA, localized for vi/en/cs.
+  // Category criteria from shared RATING_CRITERIA, localized for vi/en.
   const shownCriteriaMeta = useMemo(
     () =>
       getRatingCriteria(effectiveCategorySlug).map((c) => ({

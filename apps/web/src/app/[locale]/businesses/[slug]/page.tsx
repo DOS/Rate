@@ -92,7 +92,6 @@ const INTL_LOCALE_BY_FORMAT_LOCALE: Readonly<Record<BusinessUiLocale, string>> =
   Object.freeze({
     vi: 'vi-VN',
     en: 'en-US',
-    cs: 'cs-CZ',
   });
 
 function ownProp(obj: Record<string, unknown>, key: string): unknown {
@@ -381,23 +380,6 @@ const PROFILE_COPY_BY_LOCALE: Record<BusinessUiLocale, ProfileCopy> = {
     metaTitleSuffix: 'Business Profile | Rate.vn',
     metaDescFallback: (name, domain) =>
       `Verified business profile for ${name}${domain ? ` (${domain})` : ''} and its approved related products, services, and venues on Rate.vn.`,
-  },
-  cs: {
-    homeLabel: 'Domů',
-    directoryLabel: 'Adresář firem',
-    backToDirectory: 'Zpět do adresáře firem',
-    verifiedBusinessBadge: 'Ověřená firma',
-    domainVerifiedBadge: 'Ověřená doména',
-    visitWebsite: 'Navštívit oficiální web',
-    countryLabel: 'Země',
-    primaryTypeLabel: 'Hlavní typ',
-    rolesHeading: 'Role firmy',
-    ownerCtaText: 'Zastupujete tuto firmu?',
-    ownerCtaButton: 'Otevřít firemní panel',
-    legalNameLabel: 'Právní název',
-    metaTitleSuffix: 'Profil firmy | Rate.vn',
-    metaDescFallback: (name, domain) =>
-      `Ověřený profil firmy ${name}${domain ? ` (${domain})` : ''} a její schválené produkty, služby a místa na Rate.vn.`,
   },
 };
 

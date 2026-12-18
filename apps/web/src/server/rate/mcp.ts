@@ -841,7 +841,7 @@ const MCP_LOCALE_FIELD = z
   .max(32)
   .optional()
   .describe(
-    'Optional display language (`vi`, `en`, or `cs`; defaults to `vi`) for the additive `display_name` field while keeping raw `name` unchanged.'
+    'Optional display language (`vi` or `en`; defaults to `vi`) for the additive `display_name` field while keeping raw `name` unchanged.'
   );
 
 const SearchVerifiedCatalogInputSchema = z
@@ -2489,7 +2489,7 @@ export const MCP_PROMPT_DEFINITIONS: readonly McpPromptDefinition[] = [
       {
         name: 'locale',
         description:
-          'Optional output language ("vi", "en", or "cs"; defaults to "vi").',
+          'Optional output language ("vi" or "en"; defaults to "vi").',
         required: false,
       },
     ],
@@ -2515,7 +2515,7 @@ export const MCP_PROMPT_DEFINITIONS: readonly McpPromptDefinition[] = [
       {
         name: 'locale',
         description:
-          'Optional output language ("vi", "en", or "cs"; defaults to "vi").',
+          'Optional output language ("vi" or "en"; defaults to "vi").',
         required: false,
       },
     ],
@@ -2535,7 +2535,7 @@ export const MCP_PROMPT_DEFINITIONS: readonly McpPromptDefinition[] = [
       {
         name: 'locale',
         description:
-          'Optional output language ("vi", "en", or "cs"; defaults to "vi").',
+          'Optional output language ("vi" or "en"; defaults to "vi").',
         required: false,
       },
     ],
@@ -2554,7 +2554,6 @@ const MCP_PROMPT_BUDGET_VND_RE = /^[1-9]\d{0,11}$/;
 const MCP_PROMPT_SUPPORTED_LOCALES = new Set<SupportedRateLocale>([
   'vi',
   'en',
-  'cs',
 ]);
 
 const CATEGORY_GROUP_LABEL_BY_SLUG: ReadonlyMap<string, string> = new Map(
@@ -2615,7 +2614,7 @@ export function buildRateCategoriesResourcePayload(): Record<string, unknown> {
       developers: `${CANONICAL_RATE_ORIGIN}${RATE_ROUTES.DEVELOPERS}`,
       rest_api_base: `${CANONICAL_RATE_ORIGIN}${RATE_API_V1_ENDPOINTS.BASE}`,
       openapi: `${CANONICAL_RATE_ORIGIN}${RATE_API_V1_ENDPOINTS.OPENAPI_JSON}`,
-      markdown_api: `${CANONICAL_RATE_ORIGIN}${RATE_API_V1_ENDPOINTS.BASE}/markdown?path={route}&locale={vi|en|cs}`,
+      markdown_api: `${CANONICAL_RATE_ORIGIN}${RATE_API_V1_ENDPOINTS.BASE}/markdown?path={route}&locale={vi|en}`,
       mcp: `${CANONICAL_RATE_ORIGIN}/api/mcp`,
     },
     groups: MCP_SUPPORTED_CATEGORY_GROUPS.map((group) => ({
@@ -3988,7 +3987,7 @@ function parseOptionalPromptLocale(
   if (!MCP_PROMPT_SUPPORTED_LOCALES.has(lower as SupportedRateLocale)) {
     return {
       ok: false,
-      message: 'Invalid params: prompt argument "locale" must be vi, en, or cs',
+      message: 'Invalid params: prompt argument "locale" must be vi or en',
     };
   }
   return { ok: true, value: lower as SupportedRateLocale };
@@ -9948,14 +9947,10 @@ async function executeGetCategoryLeaderboard(
         : expertScoreOrigin === 'automated_benchmark'
           ? locale === 'vi'
             ? 'Điểm benchmark tự động'
-            : locale === 'cs'
-              ? 'Automatické benchmarkové skóre'
-              : 'Automated benchmark score'
+            : 'Automated benchmark score'
           : locale === 'vi'
             ? 'Điểm chuyên gia'
-            : locale === 'cs'
-              ? 'Hodnocení expertů'
-              : 'Expert score';
+            : 'Expert score';
 
     return {
       rank: idx + 1,
@@ -12522,7 +12517,7 @@ export function buildRateLlmsTxt(): string {
       '',
       '### Read-Only MCP Tools (`POST /api/mcp`)',
       '',
-      'The 13 localized tools (`search_verified_catalog`, `get_22_store_offers_and_price_truth`, `compare_devices_by_use_case`, `audit_listing_url`, `get_genuine_deals`, `optimize_combo_cart`, `calculate_effective_price`, `get_chain_branches`, `get_item_relations`, `get_merchant_trust_profile`, `get_category_leaderboard`, `get_price_history_summary`, `get_item_review_highlights`) accept optional `locale` (`vi`, `en`, `cs`; defaults to `vi`) and return an additive canonical `display_name` while keeping raw `name` unchanged.',
+      'The 13 localized tools (`search_verified_catalog`, `get_22_store_offers_and_price_truth`, `compare_devices_by_use_case`, `audit_listing_url`, `get_genuine_deals`, `optimize_combo_cart`, `calculate_effective_price`, `get_chain_branches`, `get_item_relations`, `get_merchant_trust_profile`, `get_category_leaderboard`, `get_price_history_summary`, `get_item_review_highlights`) accept optional `locale` (`vi`, `en`; defaults to `vi`) and return an additive canonical `display_name` while keeping raw `name` unchanged.',
       '',
       '1. `search_verified_catalog`: Search normalized products and items across all 38 category slugs (see "38 Canonical Categories" below) with brand, price floor/ceiling (VND, or PCT rates for `bank-savings`), place location (`province`, `district`), chain `sector`, `bankType`, and rating sort (`limit <= 10`). Excludes sold-out and implausibly low bait-price listings. A category with no published items yet returns empty results.',
       '2. `get_22_store_offers_and_price_truth`: Fetch verified in-stock offers across all 22 Vietnamese retail platforms, historical floor/median price truth, Deal Radar fake-sale flags, Bayesian rating (`k = 3`, prior `4.2`), and 6-axis Review Trust Model v2 summary for a product slug (`limit <= 10`).',
@@ -12585,16 +12580,16 @@ export function buildRateLlmsTxt(): string {
       '',
       '## REST API v1 & Developer Documentation',
       '',
-      '- Localized Display Names (`?locale=vi|en|cs`): Product-bearing and chain REST API v1 endpoints accept optional `locale` (`vi`, `en`, `cs`; defaults to `vi`) and return additive canonical `display_name` while keeping raw `name` unchanged; `/stats` (`recentReviewsSample`) and `/merchants/{id}` (`recent_reviews`) return additive `product_display_name`.',
+      '- Localized Display Names (`?locale=vi|en`): Product-bearing and chain REST API v1 endpoints accept optional `locale` (`vi`, `en`; defaults to `vi`) and return additive canonical `display_name` while keeping raw `name` unchanged; `/stats` (`recentReviewsSample`) and `/merchants/{id}` (`recent_reviews`) return additive `product_display_name`.',
       '- [Scoring Methodology & Automated Benchmarks](https://rate.vn/methodology): Public methodology for 6-axis Review Trust Model v2, external expert ratings, and first-party automated telemetry benchmarks (`/methodology#automated-benchmark`).',
       '- [Developer Portal & Interactive Playground](https://rate.vn/developers): Live Rate.vn API (REST v1) playground, category-scoped spec schema docs, and Rate.vn MCP Server quick-connect snippets.',
-      '- [OpenAPI 3.1.0 Specification](https://rate.vn/api/v1/rate/openapi.json): Full machine-readable specification for `/api/v1/rate/*` endpoints (`/products`, `/products/{slug}`, `/item-size/{slug}`, `/chains/{slug}/branches`, `/businesses`, `/businesses/{slug}`, `/compare`, `/versus`, `/combo-cart`, `/deals`, `/inspect`, `/lookup`, `/watchlist`, `/extension/lookup`, `/leaderboard`, `/merchants`, `/merchants/{id}`, `/stats`), with optional `?locale=vi|en|cs` returning `display_name` and `/stats` (`recentReviewsSample`) / `/merchants/{id}` (`recent_reviews`) returning `product_display_name`.',
+      '- [OpenAPI 3.1.0 Specification](https://rate.vn/api/v1/rate/openapi.json): Full machine-readable specification for `/api/v1/rate/*` endpoints (`/products`, `/products/{slug}`, `/item-size/{slug}`, `/chains/{slug}/branches`, `/businesses`, `/businesses/{slug}`, `/compare`, `/versus`, `/combo-cart`, `/deals`, `/inspect`, `/lookup`, `/watchlist`, `/extension/lookup`, `/leaderboard`, `/merchants`, `/merchants/{id}`, `/stats`), with optional `?locale=vi|en` returning `display_name` and `/stats` (`recentReviewsSample`) / `/merchants/{id}` (`recent_reviews`) returning `product_display_name`.',
       '- [Categories Directory](https://rate.vn/categories): Browse all 38 canonical product, service, place, and organization categories grouped by macro sector with live item counts.',
       '- [Brand Chains Hub](https://rate.vn/chains): Multi-branch brand chain directory (`/chains`, `/chains/{slug}`) with sector metadata, branch counts, and 5-star ratings.',
       '- [Verified Businesses Directory & Profile Pages](https://rate.vn/businesses): Public directory (`/businesses`) and verified business profiles (`/businesses/{slug}`), backed by `GET /api/v1/rate/businesses` and `GET /api/v1/rate/businesses/{slug}` with domain verification, approved listings, and 5-star aggregate ratings.',
-      '- [Chain Branches API](https://rate.vn/api/v1/rate/chains/highlands-coffee/branches): Paginated, province/district-filterable published Place branches for a published Chain Brand or Bank Item (`GET /api/v1/rate/chains/{slug}/branches`), with optional `?locale=vi|en|cs` returning additive `display_name` on `chain` and `data.branches[]` while keeping raw `name` unchanged.',
+      '- [Chain Branches API](https://rate.vn/api/v1/rate/chains/highlands-coffee/branches): Paginated, province/district-filterable published Place branches for a published Chain Brand or Bank Item (`GET /api/v1/rate/chains/{slug}/branches`), with optional `?locale=vi|en` returning additive `display_name` on `chain` and `data.branches[]` while keeping raw `name` unchanged.',
       '- **Combo Cart Optimizer API** (`GET https://rate.vn/api/v1/rate/combo-cart`): Solve single-store and bounded multi-store cart splits across 2 to 5 slugs (`?items=slug1,slug2`) with live merchant-wide `verified_safe` trust badges.',
-      '- [Truth Card OG Image API](https://rate.vn/api/v1/rate/og?type=deals): Render verified PNG social/OG truth cards for products (`type=product`), head-to-head versus (`type=versus`), deal radar (`type=deals`), and Combo Cart Optimizer (`type=combo` with `items`), with optional `?locale=vi|en|cs`, via `GET /api/v1/rate/og`.',
+      '- [Truth Card OG Image API](https://rate.vn/api/v1/rate/og?type=deals): Render verified PNG social/OG truth cards for products (`type=product`), head-to-head versus (`type=versus`), deal radar (`type=deals`), and Combo Cart Optimizer (`type=combo` with `items`), with optional `?locale=vi|en`, via `GET /api/v1/rate/og`.',
       '- [Deal Hub](https://rate.vn/deals): Cross-platform genuine deals and inflated list-price warnings.',
       '- [URL & Fake-Discount Inspector](https://rate.vn/inspect): Verify any listing URL across the 22 supported Vietnamese stores.',
       '- [Category Leaderboard](https://rate.vn/leaderboard): Rate dual-rating rankings across all 38 categories (category filters with no published items yet show empty rankings).',
@@ -12608,7 +12603,7 @@ export function buildRateLlmsTxt(): string {
       `- [OpenSearch 1.1 Site Search Descriptor](${CANONICAL_RATE_ORIGIN}/opensearch.xml): Browser and agent site-search template (\`${CANONICAL_RATE_ORIGIN}/inspect?q={searchTerms}\`) and JSON autocomplete suggestions (\`${CANONICAL_RATE_ORIGIN}/api/v1/rate/lookup?q={searchTerms}&format=opensearch\`).`,
       `- [RFC 9116 Vulnerability Disclosure Policy (security.txt)](${CANONICAL_RATE_ORIGIN}/.well-known/security.txt): Responsible security disclosure contact and policy.`,
       `- [Web App Manifest](${CANONICAL_RATE_ORIGIN}/manifest.webmanifest): Progressive Web App metadata, icons, and display configuration.`,
-      '- Markdown Content Negotiation (`Accept: text/markdown` & `GET /api/v1/rate/markdown`): Request `Accept: text/markdown` on `/`, `/categories`, `/chains`, `/chains/{slug}`, `/businesses`, `/businesses/{slug}`, `/deals`, `/inspect`, `/leaderboard`, `/merchants`, `/merchants/{slug}`, `/requests`, `/reviewers/{slug}`, `/compare`, `/compare/{versus}`, `/developers`, `/methodology`, `/faq`, `/about-us`, `/privacy-policy`, `/terms`, `/contact-us`, `/{category}`, or `/{category}/{slug}` (or query `GET https://rate.vn/api/v1/rate/markdown?path=/&locale=vi|en|cs`) for token-efficient Markdown views with canonical URLs, `Observed At` timestamps, VND pricing, and 5-star ratings. Nonexistent paths requested with `Accept: text/markdown` return HTTP 404 `text/markdown; charset=utf-8` with discovery links.',
+      '- Markdown Content Negotiation (`Accept: text/markdown` & `GET /api/v1/rate/markdown`): Request `Accept: text/markdown` on `/`, `/categories`, `/chains`, `/chains/{slug}`, `/businesses`, `/businesses/{slug}`, `/deals`, `/inspect`, `/leaderboard`, `/merchants`, `/merchants/{slug}`, `/requests`, `/reviewers/{slug}`, `/compare`, `/compare/{versus}`, `/developers`, `/methodology`, `/faq`, `/about-us`, `/privacy-policy`, `/terms`, `/contact-us`, `/{category}`, or `/{category}/{slug}` (or query `GET https://rate.vn/api/v1/rate/markdown?path=/&locale=vi|en`) for token-efficient Markdown views with canonical URLs, `Observed At` timestamps, VND pricing, and 5-star ratings. Nonexistent paths requested with `Accept: text/markdown` return HTTP 404 `text/markdown; charset=utf-8` with discovery links.',
       '',
     ].join('\n')
   );
@@ -12635,7 +12630,7 @@ export function buildRateLlmsFullTxt(): string {
       '',
       '## 1. Platform Overview',
       '',
-      `Rate.vn is an independent open-core Vietnamese, English, and Czech (\`vi\`, \`en\`, \`cs\`) consumer intelligence, verified price comparison, and anti-fake-discount platform with zero sponsored rankings, covering 22 retail platforms across ${MCP_SUPPORTED_CATEGORY_COUNT} canonical categories (tech hardware, home appliances, financial & telecom services, retail, local places, real estate, brand chains, banks, healthcare, education, and service provider organizations).`,
+      `Rate.vn is an independent open-core Vietnamese and English (\`vi\`, \`en\`) consumer intelligence, verified price comparison, and anti-fake-discount platform with zero sponsored rankings, covering 22 retail platforms across ${MCP_SUPPORTED_CATEGORY_COUNT} canonical categories (tech hardware, home appliances, financial & telecom services, retail, local places, real estate, brand chains, banks, healthcare, education, and service provider organizations).`,
       '',
       '## 2. Strict 5-Star Rating Scale Policy',
       '',
@@ -12670,7 +12665,7 @@ export function buildRateLlmsFullTxt(): string {
       `- Descriptor: ${CANONICAL_RATE_ORIGIN}/.well-known/mcp.json`,
       `- Supported Protocol Versions: ${SUPPORTED_MCP_PROTOCOL_VERSIONS.map((v) => `\`${v}\``).join(', ')}`,
       `- Limits: Public read-only, no API key required, body <= ${MAX_MCP_BODY_BYTES} bytes, max ${MAX_MCP_RESULT_ITEMS} items per call, ${MCP_RATE_LIMIT_MAX_REQUESTS} req/min per IP.`,
-      '- Localization: The 13 localized tools accept optional `locale` (`vi`, `en`, `cs`; defaults to `vi`) and add localized `display_name` while preserving raw `name`.',
+      '- Localization: The 13 localized tools accept optional `locale` (`vi`, `en`; defaults to `vi`) and add localized `display_name` while preserving raw `name`.',
       '',
       ...toolDetails,
       '',
@@ -12701,13 +12696,13 @@ export function buildRateLlmsFullTxt(): string {
         return `- \`${prompt.name}\` (${argList}) - ${prompt.title}: ${prompt.description}`;
       }),
       '',
-      '## 6. REST API v1 Endpoints & Localization (`?locale=vi|en|cs`)',
+      '## 6. REST API v1 Endpoints & Localization (`?locale=vi|en`)',
       '',
       `- OpenAPI 3.1.0 Spec: ${CANONICAL_RATE_ORIGIN}/api/v1/rate/openapi.json`,
       `- Developer Portal: ${CANONICAL_RATE_ORIGIN}/developers`,
       `- RFC 9727 API Catalog: ${CANONICAL_RATE_ORIGIN}/.well-known/api-catalog`,
       `- Health Status: ${CANONICAL_RATE_ORIGIN}/api/health`,
-      '- Core Read Endpoints (`GET`, public CORS `*`, `?locale=vi|en|cs` supported on product, deal, leaderboard, compare, versus, combo-cart, chain, merchant, stats, og, and markdown endpoints):',
+      '- Core Read Endpoints (`GET`, public CORS `*`, `?locale=vi|en` supported on product, deal, leaderboard, compare, versus, combo-cart, chain, merchant, stats, og, and markdown endpoints):',
       '  - `/api/v1/rate/products` and `/api/v1/rate/products/{slug}`',
       '  - `/api/v1/rate/item-size/{slug}`',
       '  - `/api/v1/rate/chains/{slug}/branches`',
@@ -12720,7 +12715,7 @@ export function buildRateLlmsFullTxt(): string {
       '  - `/api/v1/rate/inspect` and `/api/v1/rate/lookup`',
       '  - `/api/v1/rate/stats`',
       '  - `/api/v1/rate/og` (`type=product|versus|deals|combo`)',
-      '  - `/api/v1/rate/markdown` (`?path=<route>&locale=vi|en|cs`)',
+      '  - `/api/v1/rate/markdown` (`?path=<route>&locale=vi|en`)',
       '',
       '## 7. Markdown Content Negotiation (`Accept: text/markdown`)',
       '',

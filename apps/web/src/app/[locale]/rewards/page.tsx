@@ -28,7 +28,6 @@ const REWARDS_CANONICAL_URL = `${SITE_URL}${REWARDS_PATH}`;
 const HOME_FALLBACK_BY_LOCALE: Readonly<Record<SupportedRateLocale, string>> = {
   vi: 'Trang chủ',
   en: 'Home',
-  cs: 'Domů',
 };
 
 const REWARDS_TITLE_FALLBACK_BY_LOCALE: Readonly<
@@ -36,7 +35,6 @@ const REWARDS_TITLE_FALLBACK_BY_LOCALE: Readonly<
 > = {
   vi: 'Nhiệm vụ & RATE',
   en: 'Quests & RATE',
-  cs: 'Úkoly a RATE',
 };
 
 export async function generateMetadata({

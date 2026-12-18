@@ -65,7 +65,7 @@ Release-readiness check of the extension built from `dev` at `fc9b820d` on 2026-
 
 **What's new (since 2.0.0, 2026-10-14)**
 
-- Vietnamese, English and Czech, following your browser language. The price verdict is shown in that language too.
+- Vietnamese and English, following your browser language. The price verdict is shown in that language too.
 - A clearer list of where to buy, with empty and error states. When a lookup is rate-limited or the network fails, press "Retry" to look it up again.
 - The toolbar badge shows at a glance whether the price you see is a good one. Sold-out listings no longer count towards the price comparison.
 - More accurate product matching: "iPhone 16" no longer matches the iPhone 16e. Category and brand pages are no longer mistaken for product pages.

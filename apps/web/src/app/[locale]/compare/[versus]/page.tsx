@@ -289,16 +289,14 @@ export function buildVersusItemListSchema(
   };
 }
 
-const HOME_BREADCRUMB_FALLBACK: Record<'vi' | 'en' | 'cs', string> = {
+const HOME_BREADCRUMB_FALLBACK: Record<'vi' | 'en', string> = {
   vi: 'Trang chủ',
   en: 'Home',
-  cs: 'Domů',
 };
 
-const COMPARE_BREADCRUMB_FALLBACK: Record<'vi' | 'en' | 'cs', string> = {
+const COMPARE_BREADCRUMB_FALLBACK: Record<'vi' | 'en', string> = {
   vi: 'So sánh',
   en: 'Compare',
-  cs: 'Porovnat',
 };
 
 const COMPARE_CATEGORY_KEY_BY_SLUG: Readonly<Record<string, string>> = {

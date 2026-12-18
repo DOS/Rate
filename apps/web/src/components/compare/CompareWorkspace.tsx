@@ -1697,18 +1697,11 @@ export function buildSpecGroups(
   options?: { readonly isAutomatedBenchmarkOnly?: boolean }
 ): SpecGroupDef[] {
   const fmtLocale = toFormatLocale(locale);
-  const expertPrefix =
-    fmtLocale === 'vi'
-      ? 'Chuyên gia'
-      : fmtLocale === 'cs'
-        ? 'Experti'
-        : 'Expert';
+  const expertPrefix = fmtLocale === 'vi' ? 'Chuyên gia' : 'Expert';
   const automatedPrefix =
     fmtLocale === 'vi'
       ? 'Điểm benchmark tự động'
-      : fmtLocale === 'cs'
-        ? 'Automatické benchmarkové skóre'
-        : 'Automated benchmark score';
+      : 'Automated benchmark score';
   return withPlainValues([
     {
       id: 'market_trust',
@@ -2609,18 +2602,11 @@ export default function CompareWorkspace({
   const t = useTranslations('compare');
   const router = useRouter();
   const fmtLocale = toFormatLocale(locale);
-  const expertPrefix =
-    fmtLocale === 'vi'
-      ? 'Chuyên gia'
-      : fmtLocale === 'cs'
-        ? 'Experti'
-        : 'Expert';
+  const expertPrefix = fmtLocale === 'vi' ? 'Chuyên gia' : 'Expert';
   const automatedPrefix =
     fmtLocale === 'vi'
       ? 'Điểm benchmark tự động'
-      : fmtLocale === 'cs'
-        ? 'Automatické benchmarkové skóre'
-        : 'Automated benchmark score';
+      : 'Automated benchmark score';
   const specDict = useMemo(() => getSpecUiDictionary(locale), [locale]);
   const categoryTabs = useMemo(() => buildCategoryTabs(t), [t]);
   const [activeCategory, setActiveCategory] = useState<CanonicalCategorySlug>(

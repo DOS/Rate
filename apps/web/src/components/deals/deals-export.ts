@@ -550,18 +550,11 @@ export function buildDealsMarkdown(params: {
   } = params;
   const safeBudget = sanitizeDealFinderBudgetVnd(maxBudgetVnd);
   const fmtLocale = toFormatLocale(locale);
-  const expertPrefix =
-    fmtLocale === 'vi'
-      ? 'Chuyên gia'
-      : fmtLocale === 'cs'
-        ? 'Experti'
-        : 'Expert';
+  const expertPrefix = fmtLocale === 'vi' ? 'Chuyên gia' : 'Expert';
   const automatedPrefix =
     fmtLocale === 'vi'
       ? 'Điểm benchmark tự động'
-      : fmtLocale === 'cs'
-        ? 'Automatické benchmarkové skóre'
-        : 'Automated benchmark score';
+      : 'Automated benchmark score';
   const safeUrl =
     sanitizeDealFinderExternalUrl(url) ?? sanitizeDealFinderPath(url) ?? '';
   const safeRanked: RankedDealRow[] = [];

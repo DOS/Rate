@@ -9,7 +9,7 @@ import {
   sanitizeInlineText,
 } from '@/lib/client-guards';
 
-export type AssistantLocale = 'vi' | 'en' | 'cs';
+export type AssistantLocale = 'vi' | 'en';
 
 export type AssistantPageType =
   | 'pdv'
@@ -44,7 +44,7 @@ export interface AssistantPageContextInput {
   readonly locale?: unknown;
 }
 
-const VALID_LOCALES: ReadonlySet<string> = new Set(['vi', 'en', 'cs']);
+const VALID_LOCALES: ReadonlySet<string> = new Set(['vi', 'en']);
 const SAFE_SEGMENT_RE = /^[a-z0-9][a-z0-9._-]{0,159}$/i;
 const ALLOWED_FILTER_KEYS: ReadonlySet<string> = new Set([
   'cat',
@@ -340,19 +340,6 @@ const PAGE_TYPE_LABELS: Readonly<
     inspect: 'Link inspector',
     home: 'Rate.vn Home',
   },
-  cs: {
-    pdv: 'Detail produktu',
-    compare: 'Porovnání',
-    category: 'Kategorie',
-    leaderboard: 'Žebříček',
-    deals: 'Reálné slevy',
-    business: 'Podnik',
-    merchant: 'Obchod',
-    chain: 'Řetězec',
-    reviewer: 'Recenzent',
-    inspect: 'Kontrola odkazu',
-    home: 'Domů Rate.vn',
-  },
 };
 
 export function getAssistantContextLabel(ctx: AssistantPageContext): string {
@@ -484,63 +471,6 @@ const QUICK_PROMPTS: Readonly<
       'Best smartphones under 15M VND right now?',
       'Show top genuine deals on Rate.vn today',
       'Compare iPhone 16 Pro Max vs Galaxy S25 Ultra',
-    ],
-  },
-  cs: {
-    pdv: [
-      'Je dnešní cena reálná sleva, nebo umělé zdražení?',
-      'Shrň skutečné výtky a pochvaly kupujících',
-      'Porovnej s nejbližšími soupeři v této ceně',
-    ],
-    compare: [
-      'Který model nabízí nejlepší poměr cena a výkon?',
-      'Porovnej nejdříve hodnocení kupujících a pak expertů',
-      'Jak se liší reálné ceny napříč ověřenými obchody?',
-    ],
-    category: [
-      'Doporuč 3 nejlepší volby v této kategorii',
-      'Které modely mají reálnou slevu pod mediánem?',
-      'Které položky mají nejvíce autentických recenzí?',
-    ],
-    leaderboard: [
-      'Vysvětli hlavní rozdíly mezi nejlepšími v žebříčku',
-      'Který model nejlépe vyvažuje cenu a hodnocení?',
-      'Jak si stojí hodnocení kupujících vůči expertům?',
-    ],
-    deals: [
-      'Které dnešní slevy přinášejí největší reálnou úsporu?',
-      'Upozorni na podezřelé nafouknuté slevy',
-      'Vyber nabídky od ověřených oficiálních obchodů',
-    ],
-    business: [
-      'Zhodnoť důvěryhodnost a riziko tohoto podniku',
-      'Co ověření zákazníci nejvíce chválí a kritizují?',
-      'Porovnej s podobnými podniky v segmentu',
-    ],
-    merchant: [
-      'Je tento obchod spolehlivý a jaké má autentické recenze?',
-      'Jsou tu známky falešných slev nebo placených recenzí?',
-      'Vyplatí se koupit tady, nebo v jiném ověřeném obchodě?',
-    ],
-    chain: [
-      'Jak stabilní je kvalita služeb napříč pobočkami?',
-      'Které pobočky mají nejvyšší hodnocení zákazníků?',
-      'Porovnej ceny a kvalitu s konkurenčními řetězci',
-    ],
-    reviewer: [
-      'Na jaká kritéria se tento recenzent nejvíce zaměřuje?',
-      'Ukaž nedávno nejlépe hodnocené produkty',
-      'Jak moc se hodnocení shoduje s kupujícími?',
-    ],
-    inspect: [
-      'Jak poznat falešnou slevu na e-shopech',
-      'Jaké signály potvrzují důvěryhodnou nabídku?',
-      'Jak Rate.vn filtruje placené a umělé recenze?',
-    ],
-    home: [
-      'Jaké telefony mají dnes nejlepší poměr cena a výkon?',
-      'Ukaž dnešní nejvýhodnější reálné slevy na Rate.vn',
-      'Porovnej iPhone 16 Pro Max a Galaxy S25 Ultra',
     ],
   },
 };

@@ -338,14 +338,13 @@ function isCrossSiteFetchMetadata(request: Request): boolean {
 
 function resolveLocalizedWatchlistPath(
   rawLocale: string | null | undefined
-): '/watchlist' | '/vi/watchlist' | '/en/watchlist' | '/cs/watchlist' {
+): '/watchlist' | '/vi/watchlist' | '/en/watchlist' {
   if (typeof rawLocale !== 'string' || HAS_LONE_SURROGATE_RE.test(rawLocale)) {
     return '/watchlist';
   }
   const cleaned = rawLocale.trim().toLowerCase();
   if (cleaned === 'vi') return '/vi/watchlist';
   if (cleaned === 'en') return '/en/watchlist';
-  if (cleaned === 'cs') return '/cs/watchlist';
   return '/watchlist';
 }
 

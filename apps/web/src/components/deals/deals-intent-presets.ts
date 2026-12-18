@@ -1,4 +1,4 @@
-export type DealsIntentLocale = 'vi' | 'en' | 'cs';
+export type DealsIntentLocale = 'vi' | 'en';
 
 export type DealsIntentPresetKey =
   'laptop_32gb' | 'flagship_phone' | 'quiet_air_purifier';
@@ -38,7 +38,7 @@ function sliceUtf16Safe(value: string, maxLen: number): string {
 export function normalizeDealsIntentLocale(locale: unknown): DealsIntentLocale {
   if (typeof locale !== 'string') return 'vi';
   const base = locale.trim().toLowerCase().split(/[-_]/, 1)[0];
-  if (base === 'en' || base === 'cs' || base === 'vi') return base;
+  if (base === 'en' || base === 'vi') return base;
   return 'vi';
 }
 
@@ -112,25 +112,6 @@ const PRESET_DEFINITIONS: Readonly<
       key: 'quiet_air_purifier',
       label: 'Air purifier · under 10M',
       query: 'Air purifier under 10M VND, trusted stores, genuine deals',
-    },
-  ],
-  cs: [
-    {
-      key: 'laptop_32gb',
-      label: 'Notebook pod 25 mil. · 32GB RAM',
-      query:
-        'Notebook pod 25 mil. VND, RAM 32GB, ověřený obchod, skutečná sleva',
-    },
-    {
-      key: 'flagship_phone',
-      label: 'Telefon 256GB · pod 25 mil.',
-      query:
-        'Telefon pod 25 mil. VND, úložiště 256GB, ověřený obchod, skutečná sleva',
-    },
-    {
-      key: 'quiet_air_purifier',
-      label: 'Čistička vzduchu · pod 10 mil.',
-      query: 'Čistička vzduchu pod 10 mil. VND, ověřený obchod, skutečná sleva',
     },
   ],
 };

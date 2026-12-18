@@ -241,7 +241,7 @@ function safeDisplayLocale(request: Request): SupportedRateLocale {
 
 type DealDisplayItem = {
   readonly productName: string;
-  readonly displayNames?: Partial<Record<'vi' | 'en' | 'cs', string>>;
+  readonly displayNames?: Partial<Record<'vi' | 'en', string>>;
 };
 
 function attachDealDisplayName<T extends DealDisplayItem>(

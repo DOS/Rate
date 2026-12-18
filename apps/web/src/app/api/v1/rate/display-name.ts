@@ -136,7 +136,7 @@ function readNextUrlLocale(request: object): string | null | undefined {
 
 /**
  * Parses `?locale=` from an API v1 request and normalizes it to a supported
- * Rate locale (`vi`, `en`, or `cs`), defaulting safely to `'vi'`.
+ * Rate locale (`vi` or `en`), defaulting safely to `'vi'`.
  */
 export function parseApiDisplayLocale(
   request: Request | NextRequest

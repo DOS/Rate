@@ -13,16 +13,14 @@ const localeCache = new Map<string, BaitReportMessages>();
 async function loadBaitReportMessages(
   locale: string
 ): Promise<BaitReportMessages> {
-  const safeLocale = locale === 'en' || locale === 'cs' ? locale : 'vi';
+  const safeLocale = locale === 'en' ? 'en' : 'vi';
   const cached = localeCache.get(safeLocale);
   if (cached) return cached;
 
   const mod =
     safeLocale === 'en'
       ? await import('./bait-report-locale-en')
-      : safeLocale === 'cs'
-        ? await import('./bait-report-locale-cs')
-        : await import('./bait-report-locale-vi');
+      : await import('./bait-report-locale-vi');
 
   const messages = mod.baitReport as BaitReportMessages;
   localeCache.set(safeLocale, messages);
@@ -45,7 +43,7 @@ export default function BaitPriceReportDialogLoader({
   onClose,
   ...dialogProps
 }: BaitPriceReportDialogLoaderProps) {
-  const safeLocale = locale === 'en' || locale === 'cs' ? locale : 'vi';
+  const safeLocale = locale === 'en' ? 'en' : 'vi';
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
 

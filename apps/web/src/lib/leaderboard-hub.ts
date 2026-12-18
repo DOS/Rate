@@ -117,7 +117,7 @@ export function formatCompactViewCount(
   return String(rounded);
 }
 
-/** Accent-insensitive normalization for fast Vietnamese/Czech/English search. */
+/** Accent-insensitive normalization for fast Vietnamese/English search. */
 export function normalizeCategorySearchText(value: string): string {
   return value
     .normalize('NFD')
