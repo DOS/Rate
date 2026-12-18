@@ -7,6 +7,7 @@ import {
   PUBLIC_API_CORS_HEADERS,
   withPublicReviewRisk,
   jsonApiError,
+  parseBoundedIntParam,
 } from '@/server/rate/api-handler';
 import { parseApiDisplayLocale } from '../../display-name';
 
@@ -23,8 +24,12 @@ const LONE_SURROGATE_GLOBAL_RE =
   /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
 
 const MAX_PROFILE_ARRAY_ITEMS = 50_000;
+const DEFAULT_OVERFLOW_LISTINGS_LIMIT = 10;
+const MAX_OVERFLOW_LISTINGS_LIMIT = 100;
 const MAX_SANITIZE_DEPTH = 6;
 const MAX_SANITIZE_KEYS = 128;
+const CONTROL_CHAR_RE = /\p{Cc}/gu;
+const RADIX_PREFIX_RE = /^0[xXoObB]/;
 
 const ERROR_HEADERS: Record<string, string> = {
   ...PUBLIC_API_CORS_HEADERS,
@@ -208,6 +213,74 @@ function sanitizeJsonValue(value: unknown, depth = 0): unknown {
   return undefined;
 }
 
+function extractSearchParams(request: unknown): URLSearchParams {
+  if (request === null || typeof request !== 'object') {
+    return new URLSearchParams();
+  }
+  try {
+    const nextUrl = (request as { nextUrl?: { searchParams?: unknown } })
+      .nextUrl;
+    if (nextUrl && nextUrl.searchParams instanceof URLSearchParams) {
+      return nextUrl.searchParams;
+    }
+  } catch {
+    // Fall through to request.url
+  }
+  try {
+    const rawUrl = (request as { url?: unknown }).url;
+    if (typeof rawUrl === 'string' && rawUrl.length > 0) {
+      return new URL(rawUrl, 'https://rate.vn').searchParams;
+    }
+  } catch {
+    return new URLSearchParams();
+  }
+  return new URLSearchParams();
+}
+
+function safeSearchParam(sp: URLSearchParams, key: string): string | null {
+  try {
+    const raw = sp.get(key);
+    return typeof raw === 'string' ? sanitizeLoneSurrogates(raw) : null;
+  } catch {
+    return null;
+  }
+}
+
+function safeDecimalParam(raw: string | null): string | null {
+  if (raw === null) return null;
+  const cleaned = raw.replace(CONTROL_CHAR_RE, '').trim();
+  if (!cleaned || RADIX_PREFIX_RE.test(cleaned)) return null;
+  return cleaned;
+}
+
+function safeParseListingPagination(
+  request: unknown
+): { readonly offset: number; readonly limit: number } | undefined {
+  const sp = extractSearchParams(request);
+  const rawOffset = safeSearchParam(sp, 'offset');
+  const rawLimit = safeSearchParam(sp, 'limit');
+  if (rawOffset === null && rawLimit === null) {
+    return undefined;
+  }
+  const offset = normalizeZero(
+    parseBoundedIntParam(
+      safeDecimalParam(rawOffset),
+      0,
+      0,
+      MAX_PROFILE_ARRAY_ITEMS
+    )
+  );
+  const limit = normalizeZero(
+    parseBoundedIntParam(
+      safeDecimalParam(rawLimit),
+      DEFAULT_OVERFLOW_LISTINGS_LIMIT,
+      1,
+      MAX_OVERFLOW_LISTINGS_LIMIT
+    )
+  );
+  return { offset, limit };
+}
+
 function safeParseDisplayLocale(request: unknown): SupportedRateLocale {
   if (request === null || typeof request !== 'object') {
     return 'vi';
@@ -242,9 +315,16 @@ async function safeResolveMerchantId(context: unknown): Promise<string | null> {
 
 function localizeListings(
   rawListings: unknown,
-  locale: SupportedRateLocale
+  locale: SupportedRateLocale,
+  window?: { readonly offset: number; readonly limit: number }
 ): Record<string, unknown>[] {
-  const items = denseArrayItems<unknown>(rawListings, MAX_PROFILE_ARRAY_ITEMS);
+  const allItems = denseArrayItems<unknown>(
+    rawListings,
+    MAX_PROFILE_ARRAY_ITEMS
+  );
+  const items = window
+    ? allItems.slice(window.offset, window.offset + window.limit)
+    : allItems;
   const out: Record<string, unknown>[] = [];
   for (let i = 0; i < items.length; i += 1) {
     const rawListing = items[i];
@@ -365,6 +445,7 @@ type RouteContext = {
 export async function GET(request: Request, context: RouteContext) {
   try {
     const locale = safeParseDisplayLocale(request);
+    const listingPagination = safeParseListingPagination(request);
     const cleanId = await safeResolveMerchantId(context);
     if (!cleanId) {
       return jsonApiError(
@@ -375,7 +456,11 @@ export async function GET(request: Request, context: RouteContext) {
       );
     }
 
-    const profile = await getCachedMerchantProfileById(cleanId);
+    const profile = listingPagination
+      ? await getCachedMerchantProfileById(cleanId, {
+          window: listingPagination,
+        })
+      : await getCachedMerchantProfileById(cleanId);
 
     if (!isPlainRecord(profile)) {
       const notFoundBody: Record<string, unknown> = {};
@@ -401,7 +486,11 @@ export async function GET(request: Request, context: RouteContext) {
     setOwnProperty(
       localizedProfile,
       'listings',
-      localizeListings(safeGetOwn(publicProfile, 'listings'), locale)
+      localizeListings(
+        safeGetOwn(publicProfile, 'listings'),
+        locale,
+        listingPagination
+      )
     );
     setOwnProperty(
       localizedProfile,
