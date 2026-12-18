@@ -7,9 +7,15 @@
  * - NEVER stores raw serial numbers or non-URL `qr_text` payloads (which can
  *   hold device serials, Wi-Fi passwords, personal contacts, or unsafe schemes).
  * - NEVER stores any GS1 Digital Link URL containing AI `21` (serial) or any
- *   URL with embedded credentials or sensitive serial/IMEI/token query params.
- * - Allowlist-first: only public retail barcodes (`ean13`, `ean8`, `upca`) and
- *   non-sensitive public `http(s)` QR / GS1 Digital Link URLs are persisted.
+ *   URL with embedded credentials, sensitive path/query/fragment tokens, or
+ *   oversized/encoded bypass patterns.
+ * - Allowlist-first:
+ *   - Public retail barcodes (`ean13`, `ean8`, `upca`).
+ *   - Clean GS1 Digital Link URLs keeping only public GS1 AIs (`01`, `10`, `11`,
+ *     `17`) with fragment stripped.
+ *   - Clean non-GS1 public `http(s)` URLs stored as `origin + pathname` only
+ *     (query string and fragment stripped so one-time tokens/order IDs are
+ *     never persisted).
  */
 
 import {
@@ -19,8 +25,12 @@ import {
   type OriginVerificationResult,
 } from './origin-code-verify';
 import {
+  MAX_GS1_PATH_SEGMENTS,
+  MAX_GS1_QUERY_ENTRIES,
   hasGs1DigitalLinkSerial,
   parseGs1DigitalLink,
+  safeDecodeIterative,
+  sanitizeOriginQrUrl,
 } from './origin-gs1-digital-link';
 
 export const ORIGIN_HISTORY_STORAGE_KEY = 'rate:origin-verify-history:v1';
@@ -29,34 +39,14 @@ const MAX_STORED_JSON_LENGTH = 16_384;
 const MAX_HISTORY_URL_LENGTH = 512;
 const MAX_DISPLAY_LABEL_LENGTH = 64;
 
-const SENSITIVE_QUERY_KEYS = new Set([
-  '21',
-  'ser',
-  'serial',
-  'serialno',
-  'serial_no',
-  'serialnum',
-  'serial_num',
-  'serialnumber',
-  'serial_number',
-  'sn',
-  'imei',
-  'imeisv',
-  'meid',
-  'token',
-  'access_token',
-  'auth',
-  'password',
-  'passwd',
-  'pwd',
-  'secret',
-  'apikey',
-  'api_key',
-  'key',
+const ALLOWED_GS1_HISTORY_QUERY_KEYS = new Set([
+  '01',
+  'gtin',
+  '10',
+  'lot',
+  '11',
+  '17',
 ]);
-
-const SENSITIVE_PATH_SEGMENT_RE =
-  /^(?:serial|serial[-_]?no|serial[-_]?number|imei|imeisv|sn)$/i;
 
 export type OriginHistoryKind =
   'ean13' | 'ean8' | 'upca' | 'qr_url' | 'gs1_digital_link';
@@ -88,6 +78,11 @@ function isUrlSafeForHistory(rawUrl: string): boolean {
   if (!clean || clean.length > MAX_HISTORY_URL_LENGTH) return false;
   if (hasGs1DigitalLinkSerial(clean)) return false;
 
+  const sanitized = sanitizeOriginQrUrl(clean);
+  if (sanitized.hasSerial || sanitized.hasSensitiveData) {
+    return false;
+  }
+
   let parsed: URL;
   try {
     parsed = new URL(clean);
@@ -101,31 +96,66 @@ function isUrlSafeForHistory(rawUrl: string): boolean {
     return false;
   }
 
-  // Reject URLs carrying explicit serial/IMEI/token query parameters.
-  for (const [key, val] of parsed.searchParams.entries()) {
-    const lowerKey = key.trim().toLowerCase();
-    if (SENSITIVE_QUERY_KEYS.has(lowerKey)) {
-      return false;
-    }
-    if (val && isSensitiveSerialOrImei(val)) {
+  const segments = parsed.pathname.split('/').filter((s) => s.length > 0);
+  if (segments.length > MAX_GS1_PATH_SEGMENTS) {
+    return false;
+  }
+  for (const seg of segments) {
+    const decoded = sanitizeOriginInput(safeDecodeIterative(seg));
+    if (decoded && isSensitiveSerialOrImei(decoded)) {
       return false;
     }
   }
 
-  // Reject URLs whose path pairs look like `/serial/<value>` or `/imei/<value>`
-  // or contain a standalone 15-16 digit IMEI segment.
-  const segments = parsed.pathname.split('/').filter((s) => s.length > 0);
-  for (let i = 0; i < segments.length; i += 1) {
-    const seg = segments[i]!;
-    if (isSensitiveSerialOrImei(seg)) {
+  let queryCount = 0;
+  for (const [, val] of parsed.searchParams.entries()) {
+    queryCount += 1;
+    if (queryCount > MAX_GS1_QUERY_ENTRIES) {
       return false;
     }
-    if (SENSITIVE_PATH_SEGMENT_RE.test(seg) && i + 1 < segments.length) {
+    const decoded = sanitizeOriginInput(safeDecodeIterative(val));
+    if (decoded && isSensitiveSerialOrImei(decoded)) {
       return false;
     }
   }
 
   return true;
+}
+
+/**
+ * Strips non-allowlisted query params and fragments before persisting a
+ * verified public URL into `localStorage`.
+ */
+function buildStoredSafeUrl(
+  normalizedUrl: string,
+  isGs1: boolean
+): string | null {
+  let parsed: URL;
+  try {
+    parsed = new URL(normalizedUrl);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    return null;
+  }
+
+  const cleanObj = new URL(parsed.origin);
+  cleanObj.pathname = parsed.pathname;
+  cleanObj.hash = '';
+
+  if (isGs1) {
+    for (const [key, val] of parsed.searchParams.entries()) {
+      const normalizedKey = sanitizeOriginInput(safeDecodeIterative(key))
+        .trim()
+        .toLowerCase();
+      if (ALLOWED_GS1_HISTORY_QUERY_KEYS.has(normalizedKey)) {
+        cleanObj.searchParams.append(key, val);
+      }
+    }
+  }
+
+  return cleanObj.toString();
 }
 
 /**
@@ -203,16 +233,20 @@ export function buildOriginHistoryEntry(
     const gs1 = parseGs1DigitalLink(result.normalizedUrl);
     if (gs1) {
       if (gs1.hasSerial) return null;
+      const storedUrl = buildStoredSafeUrl(result.normalizedUrl, true);
+      if (!storedUrl) return null;
       return {
-        code: result.normalizedUrl,
+        code: storedUrl,
         displayLabel: truncateLabel(`GS1 ${gs1.gtin.formattedCode}`),
         kind: 'gs1_digital_link',
         checkedAt: safeNow,
       };
     }
+    const storedUrl = buildStoredSafeUrl(result.normalizedUrl, false);
+    if (!storedUrl) return null;
     return {
-      code: result.normalizedUrl,
-      displayLabel: truncateLabel(result.hostname || result.normalizedUrl),
+      code: storedUrl,
+      displayLabel: truncateLabel(result.hostname || storedUrl),
       kind: 'qr_url',
       checkedAt: safeNow,
     };

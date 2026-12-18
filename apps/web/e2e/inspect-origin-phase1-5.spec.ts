@@ -96,6 +96,21 @@ for (const colorScheme of ['light', 'dark'] as const) {
     // DOSafe handoff CTA remains available.
     await expect(workspace.getByTestId('origin-qr-handoff-btn')).toBeVisible();
 
+    // 1b. Malformed GTIN + AI 21 and /21/-before-/01/ also mask serial in UI & never hit localStorage.
+    await codeInput.fill(`https://example.com/01/badgtin/21/${SERIAL_RAW}`);
+    await submitBtn.click();
+    await expect(workspace.getByTestId('origin-qr-url-preview')).toContainText(
+      '/21/****'
+    );
+    expect(
+      await workspace.getByTestId('origin-result-card').innerText()
+    ).not.toContain(SERIAL_RAW);
+    expect(
+      await page.evaluate(() =>
+        window.localStorage.getItem('rate:origin-verify-history:v1')
+      )
+    ).toBeNull();
+
     // 2. Public GS1 Digital Link (no AI 21) with expired date IS recorded in history.
     await codeInput.fill(GS1_EXPIRED_PUBLIC);
     await submitBtn.click();

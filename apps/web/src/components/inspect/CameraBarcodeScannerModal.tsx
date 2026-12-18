@@ -92,7 +92,6 @@ export default function CameraBarcodeScannerModal({
 
   const stopCamera = useCallback(() => {
     activeRunIdRef.current += 1;
-    imageDecodeSeqRef.current += 1;
     if (timerRef.current !== null) {
       clearTimeout(timerRef.current);
       timerRef.current = null;
@@ -142,7 +141,14 @@ export default function CameraBarcodeScannerModal({
   };
 
   useEffect(() => {
+    return () => {
+      imageDecodeSeqRef.current += 1;
+    };
+  }, []);
+
+  useEffect(() => {
     if (!open) {
+      imageDecodeSeqRef.current += 1;
       stopCamera();
       setImageDecoding(false);
       setImageError(null);

@@ -96,6 +96,16 @@ describe('origin-history: privacy-safe localStorage verification history', () =>
       'https://brand.example/warranty?serial=XYZ998877', // serial query param
       'https://brand.example/warranty?imei=490154203237518', // imei query param
       'https://brand.example/serial/XYZ998877', // serial path pair
+      'https://brand.example/%73erial/XYZ998877', // percent-encoded serial path
+      'https://brand.example/device/IMEI%20490154203237518', // percent-encoded IMEI path
+      'https://brand.example/warranty?serial-no=XYZ998877', // hyphenated serial query key
+      'https://example.com/01/08934588012112/%2532%2531/SN998877', // double-encoded AI 21 path
+      'https://example.com/01/08934588012112?%2532%2531=SN998877', // double-encoded AI 21 query
+      'https://example.com/01/08934588012112#21=SN998877', // fragment AI 21
+      'https://example.com/01/08934588012112/10/LOT1#serial=SN998877', // fragment serial
+      'https://brand.example/product#imei=490154203237518', // fragment IMEI
+      'https://example.com/01/badgtin/21/SN998877', // malformed GTIN with AI 21
+      'https://example.com/21/SN998877/01/08934588012112', // AI 21 before AI 01
       'https://user:pass@brand.example/check', // URL with embedded credentials
       'http://127.0.0.1:8080/internal', // private/local URL
     ];
@@ -111,6 +121,21 @@ describe('origin-history: privacy-safe localStorage verification history', () =>
       assert.equal(after.length, 0);
       assert.equal(storage.dump(), null);
     }
+  });
+
+  test('strips arbitrary query parameters and fragments before persisting public non-GS1 QR URLs', () => {
+    const storage = createMemoryStorage();
+    const verified = verifyOriginCode(
+      'https://shopee.vn/item-i.88201679.27110898667?order_id=ORD999&utm_source=qr#section'
+    );
+    const after = recordOriginHistory(verified, storage, 1_700_000_000_000);
+    assert.equal(after.length, 1);
+    assert.equal(
+      after[0]?.code,
+      'https://shopee.vn/item-i.88201679.27110898667'
+    );
+    assert.equal(storage.dump()?.includes('ORD999'), false);
+    assert.equal(storage.dump()?.includes('section'), false);
   });
 
   test('re-validates and filters tampered or corrupted localStorage payloads on read', () => {

@@ -21,6 +21,7 @@ import {
 } from '@/lib/origin-code-verify';
 import {
   parseGs1DigitalLink,
+  sanitizeOriginQrUrl,
   type Gs1DateInfo,
   type Gs1GtinFormat,
 } from '@/lib/origin-gs1-digital-link';
@@ -157,6 +158,7 @@ export default function OriginCodeVerifierPanel({
   const abortRef = useRef<AbortController | null>(null);
   const imageInputRef = useRef<HTMLInputElement | null>(null);
   const imageDecodeSeqRef = useRef(0);
+  const latestVerificationRef = useRef(verification);
 
   const activeVerification =
     localOverride && localOverride.baseProp === verification
@@ -167,6 +169,14 @@ export default function OriginCodeVerifierPanel({
     () =>
       activeVerification?.kind === 'qr_url'
         ? parseGs1DigitalLink(activeVerification.normalizedUrl)
+        : null,
+    [activeVerification]
+  );
+
+  const sanitizedQrUrl = useMemo(
+    () =>
+      activeVerification?.kind === 'qr_url'
+        ? sanitizeOriginQrUrl(activeVerification.normalizedUrl)
         : null,
     [activeVerification]
   );
@@ -188,6 +198,14 @@ export default function OriginCodeVerifierPanel({
       imageDecodeSeqRef.current += 1;
     };
   }, []);
+
+  useEffect(() => {
+    latestVerificationRef.current = verification;
+    imageDecodeSeqRef.current += 1;
+    setImageDecoding(false);
+    setImageStatus(null);
+    setLocalOverride(null);
+  }, [verification]);
 
   useEffect(() => {
     if (!activeVerification) return;
@@ -299,7 +317,10 @@ export default function OriginCodeVerifierPanel({
       return;
     }
 
-    setLocalOverride({ baseProp: verification, result: verified });
+    setLocalOverride({
+      baseProp: latestVerificationRef.current,
+      result: verified,
+    });
     setImageStatus({ kind: 'success' });
   };
 
@@ -330,7 +351,12 @@ export default function OriginCodeVerifierPanel({
   const handleSelectHistoryEntry = (entry: OriginHistoryEntry) => {
     const verified = verifyOriginCode(entry.code);
     if (!verified) return;
-    setLocalOverride({ baseProp: verification, result: verified });
+    imageDecodeSeqRef.current += 1;
+    setImageDecoding(false);
+    setLocalOverride({
+      baseProp: latestVerificationRef.current,
+      result: verified,
+    });
     setImageStatus(null);
   };
 
@@ -421,7 +447,7 @@ export default function OriginCodeVerifierPanel({
                   </div>
                   {safePrice != null && (
                     <div className="rate-tabular mt-[6px] text-[14px] font-bold text-ink-danger">
-                      {formatListingPrice(safePrice, locale, currency)}
+                      {formatListingPrice(safePrice, currency, locale)}
                     </div>
                   )}
                 </div>
@@ -971,9 +997,7 @@ export default function OriginCodeVerifierPanel({
                                 gs1DigitalLink.expiryDate,
                                 isVi
                               )
-                            : t('originGs1DlDateInvalid', {
-                                raw: gs1DigitalLink.expiryDate.raw,
-                              })}
+                            : gs1DigitalLink.expiryDate.raw}
                         </div>
                         {gs1DigitalLink.expiryDate.valid &&
                           gs1DigitalLink.expiryDate.monthOnly &&
@@ -1077,18 +1101,29 @@ export default function OriginCodeVerifierPanel({
               )}
 
               <div className="rounded-[10px] border-[1px] border-solid border-border-strong bg-elevated p-[14px]">
-                <div className="mb-[6px] text-[12px] font-semibold text-fg-secondary">
+                <div className="mb-[6px] break-all text-[12px] font-semibold text-fg-secondary">
                   {t('originQrUrlHostnameLabel')}: {activeVerification.hostname}
                 </div>
                 <div
                   className="break-all font-mono text-[13px] text-fg-primary"
                   data-testid="origin-qr-url-preview"
                 >
-                  {gs1DigitalLink?.hasSerial
-                    ? gs1DigitalLink.maskedUrl
+                  {sanitizedQrUrl
+                    ? sanitizedQrUrl.maskedUrl
                     : activeVerification.normalizedUrl}
                 </div>
               </div>
+
+              {!gs1DigitalLink &&
+                (sanitizedQrUrl?.hasSerial ||
+                  sanitizedQrUrl?.hasSensitiveData) && (
+                  <div
+                    className="rounded-[10px] border-[1px] border-solid border-status-info-fg/25 bg-status-info-bg p-[12px] text-[13px] leading-[1.5] text-status-info-fg"
+                    data-testid="origin-qr-sensitive-privacy-note"
+                  >
+                    {t('originGs1DlSerialPrivacyNote')}
+                  </div>
+                )}
 
               {(activeVerification.isPunycode ||
                 activeVerification.isIpHost ||
@@ -1124,8 +1159,8 @@ export default function OriginCodeVerifierPanel({
                     data-testid="origin-qr-handoff-btn"
                     onClick={() =>
                       onInspectUrl(
-                        gs1DigitalLink?.hasSerial
-                          ? gs1DigitalLink.safeHandoffUrl
+                        sanitizedQrUrl
+                          ? sanitizedQrUrl.safeHandoffUrl
                           : activeVerification.normalizedUrl
                       )
                     }

@@ -6,6 +6,7 @@ import {
   maskGs1Serial,
   parseGs1Date,
   parseGs1DigitalLink,
+  sanitizeOriginQrUrl,
 } from '../origin-gs1-digital-link';
 
 const FIXED_NOW = new Date('2026-12-18T12:00:00Z');
@@ -203,5 +204,84 @@ describe('origin-gs1-digital-link: GS1 Digital Link URI parser', () => {
     assert.equal(res.maskedUrl.includes('user:pass'), false);
     assert.equal(res.safeHandoffUrl.includes('user:pass'), false);
     assert.equal(res.safeHandoffUrl.includes('SECRET99'), false);
+  });
+
+  test('preserves 12-digit UPC-A and 13-digit EAN-13 starting with zeros instead of misclassifying as EAN-8', () => {
+    const upcaZeros = parseGs1DigitalLink(
+      'https://example.com/01/000012345670',
+      FIXED_NOW
+    );
+    assert.ok(upcaZeros);
+    assert.equal(upcaZeros.gtin.format, 'upca');
+    assert.equal(upcaZeros.gtin.normalizedCode, '000012345670');
+    assert.equal(upcaZeros.gtin.gs1Prefix?.prefix, '000');
+    assert.equal(upcaZeros.gtin.gs1Prefix?.countryCode, 'US/CA');
+
+    const ean13Zeros = parseGs1DigitalLink(
+      'https://example.com/01/0000089345671',
+      FIXED_NOW
+    );
+    assert.ok(ean13Zeros);
+    assert.equal(ean13Zeros.gtin.format, 'ean13');
+    assert.equal(ean13Zeros.gtin.normalizedCode, '0000089345671');
+    assert.equal(ean13Zeros.gtin.gs1Prefix?.prefix, '000');
+    assert.equal(ean13Zeros.gtin.gs1Prefix?.countryCode, 'US/CA');
+  });
+
+  test('masks and strips AI 21 serials and sensitive tokens across adversarial URL shapes', () => {
+    const fillerPath = Array.from({ length: 65 }, (_, i) => `p${i}`).join('/');
+    const fillerQuery = Array.from({ length: 130 }, (_, i) => `k${i}=1`).join(
+      '&'
+    );
+    const adversarialUrls = [
+      'https://example.com/21/SECRET99?01=08934588012112',
+      'https://example.com/21/SECRET99/01/08934588012112',
+      'https://example.com/01/08934588012112/extra/21/SECRET99',
+      `https://example.com/01/08934588012112/${fillerPath}/21/SECRET99`,
+      `https://example.com/01/08934588012112?${fillerQuery}&21=SECRET99`,
+      'https://example.com/01/08934588012112#21=SECRET99',
+      'https://example.com/01/08934588012112/%2532%2531/SECRET99',
+      'https://example.com/01/08934588012112?%2532%2531=SECRET99',
+      'https://example.com/01/badgtin/21/SECRET99',
+      'https://brand.example/%73erial/SECRET99',
+      'https://brand.example/warranty?serial-no=SECRET99',
+      'https://brand.example/product#serial=SECRET99',
+    ];
+
+    for (const url of adversarialUrls) {
+      const sanitized = sanitizeOriginQrUrl(url);
+      assert.equal(
+        sanitized.maskedUrl.includes('SECRET99'),
+        false,
+        `maskedUrl leaked secret for: ${url}`
+      );
+      assert.equal(
+        sanitized.safeHandoffUrl.includes('SECRET99'),
+        false,
+        `safeHandoffUrl leaked secret for: ${url}`
+      );
+      assert.equal(
+        sanitized.hasSensitiveData || sanitized.hasSerial,
+        true,
+        `expected sensitive flag for: ${url}`
+      );
+
+      const parsed = parseGs1DigitalLink(url, FIXED_NOW);
+      if (parsed) {
+        assert.equal(parsed.hasSerial, true, `expected hasSerial for: ${url}`);
+        assert.equal(
+          JSON.stringify(parsed).includes('SECRET99'),
+          false,
+          `parsed GS1 leaked secret for: ${url}`
+        );
+      }
+    }
+
+    const imeiHash = sanitizeOriginQrUrl(
+      'https://brand.example/device/IMEI%20490154203237518#imei=490154203237518'
+    );
+    assert.equal(imeiHash.hasSensitiveData, true);
+    assert.equal(imeiHash.maskedUrl.includes('490154203237518'), false);
+    assert.equal(imeiHash.safeHandoffUrl.includes('490154203237518'), false);
   });
 });
