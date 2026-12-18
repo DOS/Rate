@@ -513,7 +513,7 @@ async function main() {
       false
     );
 
-    // 2. Responsive sizes attribute matches .rate-product-card-media box (152px phone / 176px desktop)
+    // 2. Responsive sizes attribute matches .rate-product-card-media box (148px phone / 156px desktop)
     const squareImg = extractCardImgTag(
       renderWithZeroConsoleErrors(
         'vi',
@@ -521,8 +521,8 @@ async function main() {
       )
     );
     assert.ok(
-      squareImg.includes('sizes="(max-width: 767.98px) 152px, 176px"'),
-      `Square multi-width device photo must use responsive 152px/176px sizes: ${squareImg}`
+      squareImg.includes('sizes="(max-width: 767.98px) 148px, 156px"'),
+      `Square multi-width device photo must use responsive 148px/156px sizes: ${squareImg}`
     );
     assert.ok(
       squareImg.indexOf('sizes=') < squareImg.indexOf(' src="') &&
@@ -542,7 +542,7 @@ async function main() {
       )
     );
     assert.ok(
-      landscapeImg.includes('sizes="(max-width: 767.98px) 228px, 264px"'),
+      landscapeImg.includes('sizes="(max-width: 767.98px) 222px, 234px"'),
       `Landscape multi-width device photo must scale sizes by aspect ratio: ${landscapeImg}`
     );
 

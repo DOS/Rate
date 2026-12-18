@@ -1312,15 +1312,15 @@ export default async function Home({
   );
   const featuredGridProducts = selectHomeFeaturedProducts(
     gridProducts,
-    6,
+    8,
     catSlugById
   );
-  // Desktop Row 1 renders 3 cards in `lg:grid-cols-3`; target the first
-  // renderable thumbnail in 0..2 so fetchPriority="high" is never wasted on a
-  // placeholder card (DOS/Rate#4065). ProductImage drops protocol-relative
+  // Desktop Row 1 renders 4 cards in `lg:grid-cols-4`; target the first
+  // renderable thumbnail in 0..3 so fetchPriority="high" is never wasted on a
+  // placeholder card (DOS/Rate#4065, #4274). ProductImage drops protocol-relative
   // `//...` URLs unless an http(s) or root-relative fallback candidate exists.
   const firstThumbCardIndex = featuredGridProducts
-    .slice(0, 3)
+    .slice(0, 4)
     .findIndex((item) => {
       const thumb = productImageUrl(item);
       return (
@@ -1490,9 +1490,9 @@ export default async function Home({
               <LazyHeroSearchInspector
                 initialProducts={compactHomeHeroProducts(
                   toHeroProductSuggestions(
-                    // One suggestion per Item (#1155), capped to the 6 featured
+                    // One suggestion per Item (#1155), capped to the 8 featured
                     // products already shown on the homepage so RSC does not
-                    // ship 24 unshown rows on first paint (DOS/Rate#3742).
+                    // ship 24 unshown rows on first paint (DOS/Rate#3742, #4274).
                     featuredGridProducts.map((item) => {
                       const placeSummary = homePlaceDetailsByMaster.get(
                         item.id
@@ -1642,7 +1642,7 @@ export default async function Home({
               </div>
             </div>
 
-            <div className="grid grid-cols-1 gap-[24px] md:grid-cols-2 lg:grid-cols-3">
+            <div className="grid grid-cols-1 gap-[16px] sm:grid-cols-2 lg:grid-cols-4">
               {featuredGridProducts.length > 0 &&
                 featuredGridProducts.map((storedItem, cardIndex) => {
                   // An earbud card carries no RAM, storage or screen chip
@@ -1717,7 +1717,7 @@ export default async function Home({
                         ).filter((url) => url !== thumb)}
                         imageLoading={
                           cardIndex === firstThumbCardIndex ||
-                          (cardIndex < 3 && deviceImageSrcSet(thumb) !== null)
+                          (cardIndex < 4 && deviceImageSrcSet(thumb) !== null)
                             ? 'eager'
                             : undefined
                         }

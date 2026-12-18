@@ -7,7 +7,7 @@ import {
   isMultiPlatformFloor,
   type RadarSignal,
 } from '@/lib/deal-radar-format';
-import { formatDecimal } from '@/lib/locale-format';
+import { formatDecimal, formatPercent } from '@/lib/locale-format';
 import {
   isPlainRecord,
   normalizeZero,
@@ -70,10 +70,28 @@ export function readSafeRadarSignal(signal: unknown): RadarSignal {
   };
 }
 
+const LEADING_RADAR_EMOJI_RE =
+  /^(?:[\p{Extended_Pictographic}\uFE0F\u200D]+\s*)+/u;
+
+export function formatCompactRadarAccessibleLabel(label: unknown): string {
+  if (typeof label !== 'string') return '';
+  const trimmed = label.trim();
+  if (!trimmed) return '';
+  const stripped = trimmed.replace(LEADING_RADAR_EMOJI_RE, '').trim();
+  return stripped || trimmed;
+}
+
 interface RadarBadgeProps {
   readonly signal: RadarSignal;
   /** Hide the spread-only badge below this percentage (default 10). */
   readonly minSpreadPct?: number;
+  /**
+   * Compact inline percentage delta mode for dense cards such as ProductCard
+   * (DOS/Rate#4274): renders `-12,8%` (genuine deal) or `+21,0%` (fake-sale
+   * trap) with zero emojis while preserving the full localized label in
+   * `title` and `aria-label`. Spread-only signals render `emptyFallback`.
+   */
+  readonly compact?: boolean;
   readonly className?: string;
   /** Rendered when the product has no radar signal. */
   readonly emptyFallback?: React.ReactNode;
@@ -87,6 +105,7 @@ interface RadarBadgeProps {
 export default function RadarBadge({
   signal,
   minSpreadPct = 10,
+  compact = false,
   className = '',
   emptyFallback = null,
   style,
@@ -98,6 +117,7 @@ export default function RadarBadge({
   const safeFakeMarkupPct = sig.fakeMarkupPct;
   const safeSpreadPct = sig.spreadPct;
   const safeMinSpreadPct = sanitizeRadarMinSpreadPct(minSpreadPct, 10);
+  const isCompact = compact === true;
   const safeClassName = typeof className === 'string' ? className : '';
   let label = '';
   if (sig.verdict === 'genuine_deal' && safeSavingsPct > 0) {
@@ -117,6 +137,33 @@ export default function RadarBadge({
     });
   }
   if (!label) return <>{emptyFallback}</>;
+  if (isCompact) {
+    let compactDelta = '';
+    if (sig.verdict === 'genuine_deal' && safeSavingsPct > 0) {
+      compactDelta = `-${formatPercent(safeSavingsPct, locale, { digits: 1 })}`;
+    } else if (sig.verdict === 'fake_sale_trap' && safeFakeMarkupPct > 0) {
+      compactDelta = `+${formatPercent(safeFakeMarkupPct, locale, { digits: 1 })}`;
+    }
+    if (!compactDelta) return <>{emptyFallback}</>;
+    const accessibleLabel = formatCompactRadarAccessibleLabel(label);
+    const compactVariant =
+      sig.verdict === 'genuine_deal' ? 'success' : 'danger';
+    return (
+      <Badge
+        variant={compactVariant}
+        role="img"
+        data-testid="radar-badge"
+        data-radar-verdict={sig.verdict}
+        data-radar-compact="true"
+        title={accessibleLabel}
+        aria-label={accessibleLabel}
+        className={cn('rate-tabular', safeClassName)}
+        style={style}
+      >
+        {compactDelta}
+      </Badge>
+    );
+  }
   const variant =
     sig.verdict === 'genuine_deal'
       ? 'success'

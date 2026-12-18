@@ -921,13 +921,9 @@
 @supports (grid-template-rows: subgrid) {
   @media (min-width: 768px) {
     :is(.rate-catalog-grid, .grid):has(> div > .rate-product-card) {
-      --rate-card-row-gap: 1.5rem;
+      --rate-card-row-gap: 1rem;
       row-gap: 0;
       margin-block-end: calc(-1 * var(--rate-card-row-gap));
-    }
-
-    .rate-catalog-grid.rate-catalog-grid:has(> div > .rate-product-card) {
-      --rate-card-row-gap: 1rem;
     }
 
     :is(.rate-catalog-grid.rate-catalog-grid, .grid.grid)

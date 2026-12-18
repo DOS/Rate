@@ -196,8 +196,9 @@ export function sanitizeProductCardCount(value: unknown): number {
 
 /**
  * Product tile for the home grid and the category catalogs. Fixed regions
- * (media, meta, two-line title, scores, radar badge, two-line description,
- * price, actions) keep every card in a row aligned whatever data a product has.
+ * (media, meta, two-line title, scores, two-line description, price with
+ * compact inline delta, actions) keep every card in a row aligned whatever
+ * data a product has.
  */
 export default function ProductCard({
   slug,
@@ -281,7 +282,7 @@ export default function ProductCard({
       ? imageFallbacks
       : undefined;
   const cardSizes = thumbnail
-    ? deviceImageSizesForHeight(thumbnail, { phone: 152, other: 176 })
+    ? deviceImageSizesForHeight(thumbnail, { phone: 148, other: 156 })
     : undefined;
   const safeImageLoading: 'lazy' | 'eager' =
     imageLoading === 'eager' ? 'eager' : 'lazy';
@@ -393,8 +394,8 @@ export default function ProductCard({
     >
       {thumbnail ? (
         // Pre-sized WebP for local device photos; .rate-product-card-media
-        // caps the image box at 152 px tall on phones and 176 px on
-        // tablet/desktop (DOS/Rate#1332, #3924). loading, fetchPriority,
+        // caps the image box at 148 px tall on phones and 156 px on
+        // tablet/desktop (DOS/Rate#1332, #3924, #4274). loading, fetchPriority,
         // srcSet and sizes come before src, so an image React creates never
         // starts the JPEG (#1413). A dropped store image gives way to the
         // next stored one, then to the category tile (#2197).
@@ -471,8 +472,6 @@ export default function ProductCard({
           />
         </div>
 
-        <RadarBadge signal={radarSignal} className="rate-product-card-radar" />
-
         <p
           className="rate-product-card-desc"
           {...(cleanDescription
@@ -484,7 +483,7 @@ export default function ProductCard({
 
         {sizeChips.length > 0 && (
           <ul
-            className="rate-product-card-sizes list-none"
+            className="rate-product-card-sizes"
             aria-label={variantChipsAriaLabel}
           >
             {sizeChips.map((chip) => (
@@ -521,6 +520,11 @@ export default function ProductCard({
                         categoryPath,
                         priceUnit
                       )}
+                      <RadarBadge
+                        signal={radarSignal}
+                        compact
+                        className="rate-product-card-price-delta"
+                      />
                     </div>
                   </>
                 ) : hasUpToOnly ? (
@@ -538,6 +542,11 @@ export default function ProductCard({
                           priceUnit
                         ),
                       })}
+                      <RadarBadge
+                        signal={radarSignal}
+                        compact
+                        className="rate-product-card-price-delta"
+                      />
                     </div>
                   </>
                 ) : (isPlace || isService) &&
