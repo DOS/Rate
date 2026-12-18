@@ -14,35 +14,47 @@ async function waitForFullyOpaque(locator: Locator, where: string) {
             const r = el.getBoundingClientRect();
             return r.width > 0 && r.height > 0;
           });
-          if (visible.length === 0) return false;
-          return visible.every((el) => {
+          if (visible.length === 0) return 'no visible elements';
+          for (const el of visible) {
             for (let n: Element | null = el; n; n = n.parentElement) {
               const opacity = Number(getComputedStyle(n).opacity);
               if (!Number.isFinite(opacity) || opacity < 0.999) {
-                return false;
+                const tag = n.tagName.toLowerCase();
+                const testId = n.getAttribute('data-testid');
+                return `opacity=${opacity} on ${tag}${testId ? `[data-testid="${testId}"]` : ''}`;
               }
               if (typeof n.getAnimations === 'function') {
-                const hasActiveFiniteAnim = n.getAnimations().some((anim) => {
+                const active = n.getAnimations().find((anim) => {
+                  // Ignore scroll-driven animations (e.g. .scrollFadeX ScrollTimeline)
+                  // whose playState remains "running" indefinitely while idle.
+                  if (anim.timeline !== document.timeline) return false;
                   if (anim.playState !== 'running' && !anim.pending) {
                     return false;
                   }
                   const iterations = anim.effect?.getTiming().iterations;
                   return iterations !== Infinity;
                 });
-                if (hasActiveFiniteAnim) {
-                  return false;
+                if (active) {
+                  const tag = n.tagName.toLowerCase();
+                  const testId = n.getAttribute('data-testid');
+                  const animName =
+                    'animationName' in active &&
+                    typeof active.animationName === 'string'
+                      ? active.animationName
+                      : active.id || 'transition';
+                  return `anim=${animName} on ${tag}${testId ? `[data-testid="${testId}"]` : ''}`;
                 }
               }
             }
-            return true;
-          });
+          }
+          return 'ready';
         }),
       {
         message: `${where}: wait for computed opacity === 1 and finite animations to finish`,
         timeout: 3_000,
       }
     )
-    .toBe(true);
+    .toBe('ready');
 }
 
 const COMPARE_TRAY_SEED_ITEMS = [
