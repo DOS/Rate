@@ -2843,7 +2843,7 @@ export async function ProductDetailView({
                     <summary className="cursor-pointer font-semibold">
                       {t('devInfoToggle')}
                     </summary>
-                    <p className="mt-[8px]! mb-0!">
+                    <p className="mt-[8px]! mb-[0px]!">
                       {t('canonicalModelKeyLabel')}{' '}
                       <code>{product.model_key}</code>
                     </p>
@@ -3693,7 +3693,7 @@ export async function ProductDetailView({
                   className="rate-sb-card flex flex-col gap-[10px] rounded-[12px] border border-solid border-border-subtle bg-surface p-[14px]"
                   data-testid="pdv-sidebar-sellers"
                 >
-                  <h2 className="m-[0px]! flex items-center justify-between gap-2 text-[12px]! font-bold! tracking-[0.03em] text-fg-secondary! uppercase">
+                  <h2 className="m-[0px]! flex items-center justify-between gap-[8px] text-[12px]! font-bold! tracking-[0.03em] text-fg-secondary! uppercase">
                     <span>{t('sidebarCheapestSellersTitle')}</span>
                     <a
                       href="#offers-table"
@@ -3814,7 +3814,7 @@ export async function ProductDetailView({
                   className="rate-sb-card flex flex-col gap-[10px] rounded-[12px] border border-solid border-border-subtle bg-surface p-[14px]"
                   data-testid="pdv-sidebar-top-review"
                 >
-                  <h2 className="m-[0px]! flex items-center justify-between gap-2 text-[12px]! font-bold! tracking-[0.03em] text-fg-secondary! uppercase">
+                  <h2 className="m-[0px]! flex items-center justify-between gap-[8px] text-[12px]! font-bold! tracking-[0.03em] text-fg-secondary! uppercase">
                     <span>{t('sidebarMostHelpfulTitle')}</span>
                     {(sidebarTopReview.upvotes ?? 0) > 0 && (
                       <Badge variant="success" className="rate-tabular">
@@ -3858,7 +3858,7 @@ export async function ProductDetailView({
                   className="flex flex-col gap-[10px] rounded-[12px] border border-solid border-border-subtle bg-surface p-[14px] rate-sb-card rate-cv-auto rate-cv-auto-sm"
                   data-testid="pdv-sidebar-related"
                 >
-                  <h2 className="m-[0px]! flex items-center justify-between gap-2 text-[12px]! font-bold! tracking-[0.03em] text-fg-secondary! uppercase">
+                  <h2 className="m-[0px]! flex items-center justify-between gap-[8px] text-[12px]! font-bold! tracking-[0.03em] text-fg-secondary! uppercase">
                     <span>{t('sidebarRelatedProductsTitle')}</span>
                   </h2>
                   <div>
@@ -3896,7 +3896,7 @@ export async function ProductDetailView({
                       );
                       return (
                         <div key={peer.id} className="rate-sb-row">
-                          <div className="flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-[8px] border border-solid border-border-subtle bg-white p-[3px]">
+                          <div className="flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-[8px] border border-solid border-border-subtle bg-[#ffffff] p-[3px]">
                             <ProductImage
                               loading="lazy"
                               decoding="async"
