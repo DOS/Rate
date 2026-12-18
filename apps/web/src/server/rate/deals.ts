@@ -594,6 +594,28 @@ const SAFE_PLATFORM_FILTER_REGEX = /^[a-z0-9_-]{1,40}$/;
 const MAX_DEAL_ENTITY_ID_LEN = 128;
 export const FAKE_MARKUP_THRESHOLD_PCT = 11;
 export const MAX_DEAL_RADAR_CLUSTERS = 500;
+/**
+ * Minimum valid offers in a cluster before applying the median-band outlier
+ * guard to `priceSpreadLeaders` pair selection (DOS/Rate#4262). Smaller
+ * clusters (2-4 offers) have an unstable median and rely on comparability
+ * checks alone.
+ */
+export const SPREAD_OUTLIER_MIN_OFFERS = 5;
+/**
+ * Credible price ratio band around `marketMedianPrice` for
+ * `priceSpreadLeaders` candidates when a cluster has at least
+ * `SPREAD_OUTLIER_MIN_OFFERS` offers (DOS/Rate#4262). Excludes single-listing
+ * high outliers (e.g. 1.5x-2x mis-linked bundles or stale prices) and low bait
+ * listings below 0.6x median so one odd listing cannot hijack the spread block.
+ */
+export const SPREAD_OUTLIER_MIN_MEDIAN_RATIO = 0.6;
+export const SPREAD_OUTLIER_MAX_MEDIAN_RATIO = 1.45;
+const SPREAD_OUTLIER_MIN_MEDIAN_PCT = Math.round(
+  SPREAD_OUTLIER_MIN_MEDIAN_RATIO * 100
+);
+const SPREAD_OUTLIER_MAX_MEDIAN_PCT = Math.round(
+  SPREAD_OUTLIER_MAX_MEDIAN_RATIO * 100
+);
 
 function sanitizeDealEntityId(raw: unknown): string {
   if (typeof raw !== 'string' || raw.length > 512) return '';
@@ -1085,16 +1107,47 @@ function areSpreadOffersComparableAndDistinct(
 
 function selectBestComparableSpreadPair(
   sortedByPrice: readonly MerchantOffer[],
-  platformFilter: string
+  platformFilter: string,
+  marketMedianPrice: number,
+  pricedOfferCount: number = sortedByPrice.length
 ): { cheapestOffer: MerchantOffer; priciestOffer: MerchantOffer } | null {
   if (sortedByPrice.length < 2) return null;
-  const candidates: SpreadOfferCandidateMeta[] = sortedByPrice.map((offer) => ({
-    offer,
-    platformKey: offer.platform.toLowerCase(),
-    merchantIdKey: offer.merchant.id.trim().toLowerCase(),
-    merchantNameKey: normalizeMerchantIdentityText(offer.merchant.name),
-    variant: extractOfferVariantTokens(offer),
-  }));
+
+  const applyMedianBandGuard =
+    pricedOfferCount >= SPREAD_OUTLIER_MIN_OFFERS &&
+    sortedByPrice.length >= SPREAD_OUTLIER_MIN_OFFERS &&
+    Number.isFinite(marketMedianPrice) &&
+    marketMedianPrice > 0;
+  // Scale by 100 to compare exact integer-safe bounds against 60%/145% of
+  // marketMedianPrice without float-product ulp drift (DOS/Rate#4262).
+  const minCrediblePriceScaled = applyMedianBandGuard
+    ? marketMedianPrice * SPREAD_OUTLIER_MIN_MEDIAN_PCT
+    : Number.NEGATIVE_INFINITY;
+  const maxCrediblePriceScaled = applyMedianBandGuard
+    ? marketMedianPrice * SPREAD_OUTLIER_MAX_MEDIAN_PCT
+    : Number.POSITIVE_INFINITY;
+
+  const eligibleOffers = applyMedianBandGuard
+    ? sortedByPrice.filter((offer) => {
+        const scaledPrice = offer.price_current * 100;
+        return (
+          scaledPrice >= minCrediblePriceScaled &&
+          scaledPrice <= maxCrediblePriceScaled
+        );
+      })
+    : sortedByPrice;
+
+  if (eligibleOffers.length < 2) return null;
+
+  const candidates: SpreadOfferCandidateMeta[] = eligibleOffers.map(
+    (offer) => ({
+      offer,
+      platformKey: offer.platform.toLowerCase(),
+      merchantIdKey: offer.merchant.id.trim().toLowerCase(),
+      merchantNameKey: normalizeMerchantIdentityText(offer.merchant.name),
+      variant: extractOfferVariantTokens(offer),
+    })
+  );
 
   const maxOverallPrice =
     candidates[candidates.length - 1]!.offer.price_current;
@@ -1482,7 +1535,12 @@ export function computeCrossPlatformDealRadarFromData(
     ).size;
     const bestSpreadPair =
       platformCount >= 2
-        ? selectBestComparableSpreadPair(sortedByPrice, platformFilter)
+        ? selectBestComparableSpreadPair(
+            sortedByPrice,
+            platformFilter,
+            marketMedianPrice,
+            prices.length
+          )
         : null;
 
     if (bestSpreadPair) {
@@ -1521,6 +1579,8 @@ export function computeCrossPlatformDealRadarFromData(
           productHref,
           imageUrl,
           currency: offerCurrency,
+          // Cluster-level totals across all valid offers (consistent with medianPrice),
+          // while minPrice/maxPrice/spread reflect the selected comparable in-band pair.
           platformCount,
           offerCount: validOffers.length,
           minPrice: pairMinPrice,

@@ -11,6 +11,9 @@ import {
 } from '@/lib/rate-api';
 import { EMPTY_RADAR_SIGNAL } from '@/lib/deal-radar';
 import {
+  SPREAD_OUTLIER_MAX_MEDIAN_RATIO,
+  SPREAD_OUTLIER_MIN_MEDIAN_RATIO,
+  SPREAD_OUTLIER_MIN_OFFERS,
   computeCrossPlatformDealRadarFromData,
   computeProductRadarSignal,
   getCrossPlatformDealRadar,
@@ -1606,4 +1609,326 @@ test('DOS/Rate#4115 priceSpreadLeaders enforces cross-platform, distinct-merchan
   assert.equal(proledLeader.minPrice, 124_000_000);
   assert.equal(proledLeader.maxPrice, 136_000_000);
   assert.equal(proledLeader.spreadVnd, 12_000_000);
+});
+
+test('DOS/Rate#4262 priceSpreadLeaders rejects median-band outliers on >= 5 offer clusters and falls back cleanly', () => {
+  assert.equal(SPREAD_OUTLIER_MIN_OFFERS, 5);
+  assert.equal(SPREAD_OUTLIER_MIN_MEDIAN_RATIO, 0.6);
+  assert.equal(SPREAD_OUTLIER_MAX_MEDIAN_RATIO, 1.45);
+
+  const djiMaster = makeMaster({
+    id: '22222222-2222-4222-8222-222222224262',
+    slug: 'dji-osmo-pocket-4p',
+    name: 'DJI Osmo Pocket 4P',
+    brand: 'DJI',
+    model: 'Osmo Pocket 4P',
+    metadata: { category_slug: 'accessories' },
+    specifications: { category_slug: 'accessories' },
+  });
+
+  // 1. Exact DJI Osmo Pocket 4P 12-offer cluster: 11 offers at 15.99M-16.09M + 1 Lazada outlier at 31.093M (1.93x median)
+  const djiOffers: MerchantOffer[] = [
+    makeOffer('dji-pv', 'phongvu', 15_990_000, null, 8, {
+      merchant: {
+        id: 'merchant-pv',
+        name: 'Phong Vũ',
+        platform: 'phongvu',
+        risk_score: 8,
+      },
+    }),
+    makeOffer('dji-hh-1', 'hoanghamobile', 16_090_000, null, 8, {
+      merchant: {
+        id: 'merchant-hh',
+        name: 'Hoàng Hà Mobile',
+        platform: 'hoanghamobile',
+        risk_score: 8,
+      },
+    }),
+    makeOffer('dji-cps-1', 'cellphones', 16_090_000, null, 8, {
+      merchant: {
+        id: 'merchant-cps',
+        name: 'CellphoneS',
+        platform: 'cellphones',
+        risk_score: 8,
+      },
+    }),
+    makeOffer('dji-fpt-1', 'fptshop', 16_090_000, null, 8, {
+      merchant: {
+        id: 'merchant-fpt',
+        name: 'FPT Shop',
+        platform: 'fptshop',
+        risk_score: 8,
+      },
+    }),
+    makeOffer('dji-ddv-1', 'didongviet', 16_090_000, null, 8, {
+      merchant: {
+        id: 'merchant-ddv',
+        name: 'Di Động Việt',
+        platform: 'didongviet',
+        risk_score: 8,
+      },
+    }),
+    makeOffer('dji-tgdd-1', 'tgdd', 16_090_000, null, 8, {
+      merchant: {
+        id: 'merchant-tgdd',
+        name: 'Thế Giới Di Động',
+        platform: 'tgdd',
+        risk_score: 8,
+      },
+    }),
+    makeOffer('dji-shp-1', 'shopee', 16_090_000, null, 8, {
+      merchant: {
+        id: 'merchant-shp-1',
+        name: 'DJI Official Store',
+        platform: 'shopee',
+        risk_score: 8,
+      },
+    }),
+    makeOffer('dji-shp-2', 'shopee', 16_090_000, null, 8, {
+      merchant: {
+        id: 'merchant-shp-2',
+        name: 'TechPro Mall',
+        platform: 'shopee',
+        risk_score: 8,
+      },
+    }),
+    makeOffer('dji-tiki-1', 'tiki', 16_090_000, null, 8, {
+      merchant: {
+        id: 'merchant-tiki',
+        name: 'Tiki Trading',
+        platform: 'tiki',
+        risk_score: 8,
+      },
+    }),
+    makeOffer('dji-pv-2', 'phongvu', 16_090_000, null, 8, {
+      merchant: {
+        id: 'merchant-pv-2',
+        name: 'Phong Vũ Pro',
+        platform: 'phongvu',
+        risk_score: 8,
+      },
+    }),
+    makeOffer('dji-dmx-1', 'dienmayxanh', 16_090_000, null, 8, {
+      merchant: {
+        id: 'merchant-dmx',
+        name: 'Điện Máy Xanh',
+        platform: 'dienmayxanh',
+        risk_score: 8,
+      },
+    }),
+    makeOffer('dji-lzd-outlier', 'lazada', 31_093_000, null, 12, {
+      merchant: {
+        id: 'merchant-lzd-outlier',
+        name: 'Lazada Odd Bundle',
+        platform: 'lazada',
+        risk_score: 12,
+      },
+    }),
+  ];
+
+  const djiRes = computeCrossPlatformDealRadarFromData([
+    { master: djiMaster, offers: djiOffers },
+  ]);
+  assert.equal(djiRes.priceSpreadLeaders.length, 1);
+  const djiLeader = djiRes.priceSpreadLeaders[0]!;
+  assert.equal(djiLeader.medianPrice, 16_090_000);
+  assert.equal(djiLeader.cheapestPlatform, 'phongvu');
+  assert.equal(djiLeader.minPrice, 15_990_000);
+  assert.equal(djiLeader.maxPrice, 16_090_000);
+  assert.notEqual(djiLeader.priciestPlatform, 'lazada');
+  assert.equal(djiLeader.spreadVnd, 100_000);
+  assert.equal(djiLeader.spreadPct, 0.6);
+
+  // When filtered to lazada, the only lazada listing is an outlier so no spread is fabricated
+  const djiLazadaRes = computeCrossPlatformDealRadarFromData(
+    [{ master: djiMaster, offers: djiOffers }],
+    { platform: 'lazada' }
+  );
+  assert.equal(djiLazadaRes.priceSpreadLeaders.length, 0);
+
+  // 2. Exact Apple iPhone Air 256GB 11-offer cluster: 10 offers at 22.99M-26.99M (median 23.39M) + 1 Shopee outlier at 34.999M (1.496x)
+  const iphoneAirMaster = makeMaster({
+    id: '22222222-2222-4222-8222-222222224263',
+    slug: 'apple-iphone-air-256gb',
+    name: 'Apple iPhone Air 256GB',
+    brand: 'Apple',
+    model: 'iPhone Air',
+    metadata: { category_slug: 'smartphones' },
+    specifications: { category_slug: 'smartphones' },
+  });
+  const iphoneAirOffers: MerchantOffer[] = [
+    makeOffer('air-1', 'didongviet', 22_990_000, null, 8),
+    makeOffer('air-2', 'hoanghamobile', 23_090_000, null, 8),
+    makeOffer('air-3', 'cellphones', 23_190_000, null, 8),
+    makeOffer('air-4', 'fptshop', 23_290_000, null, 8),
+    makeOffer('air-5', 'tgdd', 23_350_000, null, 8),
+    makeOffer('air-6', 'topzone', 23_390_000, null, 8),
+    makeOffer('air-7', 'phongvu', 23_990_000, null, 8),
+    makeOffer('air-8', 'tiki', 24_990_000, null, 8),
+    makeOffer('air-9', 'dienmayxanh', 25_990_000, null, 8),
+    makeOffer('air-10', 'lazada', 26_990_000, null, 8),
+    makeOffer('air-11-outlier', 'shopee', 34_999_000, null, 12),
+  ];
+
+  const iphoneAirRes = computeCrossPlatformDealRadarFromData([
+    { master: iphoneAirMaster, offers: iphoneAirOffers },
+  ]);
+  assert.equal(iphoneAirRes.priceSpreadLeaders.length, 1);
+  const airLeader = iphoneAirRes.priceSpreadLeaders[0]!;
+  assert.equal(airLeader.medianPrice, 23_390_000);
+  assert.equal(airLeader.cheapestPlatform, 'didongviet');
+  assert.equal(airLeader.priciestPlatform, 'lazada');
+  assert.equal(airLeader.minPrice, 22_990_000);
+  assert.equal(airLeader.maxPrice, 26_990_000);
+  assert.equal(airLeader.spreadVnd, 4_000_000);
+  assert.equal(airLeader.spreadPct, 17.4);
+
+  // 3. Low-side bait/outlier (< 0.6x median on >= 5 offers, while >= 0.4x so it passes plausibleOffers)
+  const lowOutlierRes = computeCrossPlatformDealRadarFromData([
+    {
+      master: makeMaster({
+        id: '22222222-2222-4222-8222-222222224264',
+        slug: 'low-outlier-phone',
+      }),
+      offers: [
+        makeOffer('low-bait', 'shopee', 10_000_000, null, 15), // 0.5x median 20M
+        makeOffer('low-pv', 'phongvu', 19_500_000, null, 8),
+        makeOffer('low-hh', 'hoanghamobile', 20_000_000, null, 8),
+        makeOffer('low-cps', 'cellphones', 20_500_000, null, 8),
+        makeOffer('low-fpt', 'fptshop', 22_000_000, null, 8),
+      ],
+    },
+  ]);
+  assert.equal(lowOutlierRes.priceSpreadLeaders.length, 1);
+  const lowLeader = lowOutlierRes.priceSpreadLeaders[0]!;
+  assert.equal(lowLeader.medianPrice, 20_000_000);
+  assert.equal(lowLeader.cheapestPlatform, 'phongvu');
+  assert.equal(lowLeader.priciestPlatform, 'fptshop');
+  assert.equal(lowLeader.minPrice, 19_500_000);
+  assert.equal(lowLeader.maxPrice, 22_000_000);
+  assert.equal(lowLeader.spreadVnd, 2_500_000);
+
+  // 4. Exact inclusive band boundaries (0.6x and 1.45x are kept; 1 VND outside is rejected)
+  const exactBoundaryRes = computeCrossPlatformDealRadarFromData([
+    {
+      master: makeMaster({
+        id: '22222222-2222-4222-8222-222222224265',
+        slug: 'exact-band-boundary',
+      }),
+      offers: [
+        makeOffer('b-low', 'shopee', 12_000_000, null, 8), // exact 0.6x
+        makeOffer('b-mid-1', 'phongvu', 19_000_000, null, 8),
+        makeOffer('b-mid-2', 'hoanghamobile', 20_000_000, null, 8),
+        makeOffer('b-mid-3', 'cellphones', 21_000_000, null, 8),
+        makeOffer('b-high', 'lazada', 29_000_000, null, 8), // exact 1.45x
+      ],
+    },
+  ]);
+  assert.equal(exactBoundaryRes.priceSpreadLeaders.length, 1);
+  assert.equal(exactBoundaryRes.priceSpreadLeaders[0]?.minPrice, 12_000_000);
+  assert.equal(exactBoundaryRes.priceSpreadLeaders[0]?.maxPrice, 29_000_000);
+
+  // Integer-safe boundary check: 1_150_000 * 1.45 has float drift (1667499.9999999998),
+  // but exact 145% (1_667_500) must remain in-band.
+  const floatDriftBoundaryRes = computeCrossPlatformDealRadarFromData([
+    {
+      master: makeMaster({
+        id: '22222222-2222-4222-8222-222222224270',
+        slug: 'float-drift-band-boundary',
+      }),
+      offers: [
+        makeOffer('fd-low', 'shopee', 690_000, null, 8), // exact 60% of 1_150_000
+        makeOffer('fd-mid-1', 'phongvu', 1_100_000, null, 8),
+        makeOffer('fd-mid-2', 'hoanghamobile', 1_150_000, null, 8),
+        makeOffer('fd-mid-3', 'cellphones', 1_200_000, null, 8),
+        makeOffer('fd-high', 'lazada', 1_667_500, null, 8), // exact 145% of 1_150_000
+      ],
+    },
+  ]);
+  assert.equal(floatDriftBoundaryRes.priceSpreadLeaders.length, 1);
+  assert.equal(floatDriftBoundaryRes.priceSpreadLeaders[0]?.minPrice, 690_000);
+  assert.equal(
+    floatDriftBoundaryRes.priceSpreadLeaders[0]?.maxPrice,
+    1_667_500
+  );
+
+  const justOutsideBoundaryRes = computeCrossPlatformDealRadarFromData([
+    {
+      master: makeMaster({
+        id: '22222222-2222-4222-8222-222222224266',
+        slug: 'just-outside-band-boundary',
+      }),
+      offers: [
+        makeOffer('o-low', 'shopee', 11_999_999, null, 8), // < 0.6x
+        makeOffer('o-mid-1', 'phongvu', 19_000_000, null, 8),
+        makeOffer('o-mid-2', 'hoanghamobile', 20_000_000, null, 8),
+        makeOffer('o-mid-3', 'cellphones', 21_000_000, null, 8),
+        makeOffer('o-high', 'lazada', 29_000_001, null, 8), // > 1.45x
+      ],
+    },
+  ]);
+  assert.equal(justOutsideBoundaryRes.priceSpreadLeaders.length, 1);
+  assert.equal(
+    justOutsideBoundaryRes.priceSpreadLeaders[0]?.minPrice,
+    19_000_000
+  );
+  assert.equal(
+    justOutsideBoundaryRes.priceSpreadLeaders[0]?.maxPrice,
+    21_000_000
+  );
+
+  // 5. Small cluster (< 5 offers, e.g. 4 offers): band guard must NOT falsely suppress small clusters
+  const smallCluster4Res = computeCrossPlatformDealRadarFromData([
+    {
+      master: makeMaster({
+        id: '22222222-2222-4222-8222-222222224267',
+        slug: 'small-cluster-4-offers',
+      }),
+      offers: [
+        makeOffer('sm-1', 'phongvu', 15_990_000, null, 8),
+        makeOffer('sm-2', 'hoanghamobile', 16_090_000, null, 8),
+        makeOffer('sm-3', 'cellphones', 16_090_000, null, 8),
+        makeOffer('sm-4', 'lazada', 31_093_000, null, 8),
+      ],
+    },
+  ]);
+  assert.equal(smallCluster4Res.priceSpreadLeaders.length, 1);
+  assert.equal(smallCluster4Res.priceSpreadLeaders[0]?.minPrice, 15_990_000);
+  assert.equal(smallCluster4Res.priceSpreadLeaders[0]?.maxPrice, 31_093_000);
+
+  // 6a. All-outlier fallback: only 1 offer inside band returns null cleanly (no spread leader)
+  const singleInBandRes = computeCrossPlatformDealRadarFromData([
+    {
+      master: makeMaster({
+        id: '22222222-2222-4222-8222-222222224268',
+        slug: 'all-outlier-single-in-band',
+      }),
+      offers: [
+        makeOffer('ao-1', 'shopee', 1_000_000, null, 8),
+        makeOffer('ao-2', 'lazada', 1_100_000, null, 8),
+        makeOffer('ao-3', 'phongvu', 2_000_000, null, 8), // median = 2M, band = [1.2M, 2.9M]
+        makeOffer('ao-4', 'cellphones', 3_500_000, null, 8),
+        makeOffer('ao-5', 'fptshop', 4_000_000, null, 8),
+      ],
+    },
+  ]);
+  assert.equal(singleInBandRes.priceSpreadLeaders.length, 0);
+
+  // 6b. In-band offers all on the same platform while cross-platform offers are outliers -> returns null cleanly
+  const samePlatformInBandOnlyRes = computeCrossPlatformDealRadarFromData([
+    {
+      master: makeMaster({
+        id: '22222222-2222-4222-8222-222222224269',
+        slug: 'same-platform-in-band-only',
+      }),
+      offers: [
+        makeOffer('sp-1', 'lazada', 10_000_000, null, 8), // < 0.6x median 20M
+        makeOffer('sp-2', 'shopee', 19_500_000, null, 8),
+        makeOffer('sp-3', 'shopee', 20_000_000, null, 8),
+        makeOffer('sp-4', 'shopee', 20_500_000, null, 8),
+        makeOffer('sp-5', 'tiki', 35_000_000, null, 8), // > 1.45x median 20M
+      ],
+    },
+  ]);
+  assert.equal(samePlatformInBandOnlyRes.priceSpreadLeaders.length, 0);
 });

@@ -108,8 +108,9 @@ INSERT INTO rate.merchants (platform, platform_shop_id, name, slug, follower_cou
 VALUES ('shopee', 'last_ranked_shop', 'Last Ranked Shop', 'last-ranked-shop', 0);
 
 -- A phone with 1050 offers past PostgREST's 1000-row cap: 1000 on Shopee from
--- Many Offers Store at 1,000,000 plus 50 on Lazada at 2,000,000 so a truncated
--- (price-ordered) read loses the whole cross-platform price spread (#366, #4115).
+-- Many Offers Store at 1,000,000 plus 50 on Lazada at 1,200,000 (1.2x median,
+-- inside the credible spread band) so a truncated (price-ordered) read loses
+-- the whole cross-platform price spread (#366, #4115, #4262).
 -- Many Offers Store also carries 50 unclustered listings (1050 total) so the
 -- merchant endpoint still exercises paging past 1000 listings.
 INSERT INTO rate.merchants (id, platform, platform_shop_id, name, slug, is_official)
@@ -119,14 +120,14 @@ VALUES
 INSERT INTO rate.master_products
   (id, category_id, brand, model, model_key, name, slug, min_price, max_price, merchant_count, status, metadata)
 VALUES ('22222222-2222-4222-8222-222222221050', 'c0000000-0000-4000-8000-000000000001', 'E2E', 'Many Offers Phone',
-  'e2e_many_offers_phone', 'E2E Many Offers Phone', 'e2e-many-offers-phone', 1000000, 2000000, 2, 'published',
+  'e2e_many_offers_phone', 'E2E Many Offers Phone', 'e2e-many-offers-phone', 1000000, 1200000, 2, 'published',
   '{"category_slug": "smartphones"}');
 INSERT INTO rate.products (merchant_id, platform, platform_item_id, title, category_id, price_current, url, cluster_id)
 SELECT
   CASE WHEN g <= 1000 THEN 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaa1050'::uuid ELSE 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaa1051'::uuid END,
   CASE WHEN g <= 1000 THEN 'shopee' ELSE 'lazada' END,
   'many_' || g, 'E2E Many Offers Phone #' || g,
-  'c0000000-0000-4000-8000-000000000001', CASE WHEN g <= 1000 THEN 1000000 ELSE 2000000 END,
+  'c0000000-0000-4000-8000-000000000001', CASE WHEN g <= 1000 THEN 1000000 ELSE 1200000 END,
   CASE WHEN g <= 1000 THEN 'https://shopee.vn/many-' || g ELSE 'https://lazada.vn/many-' || g END,
   '22222222-2222-4222-8222-222222221050'
 FROM generate_series(1, 1050) AS g;
