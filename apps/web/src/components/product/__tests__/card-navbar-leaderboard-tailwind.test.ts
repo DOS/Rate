@@ -457,6 +457,7 @@ async function main() {
 
   try {
     const { default: ProductCard } = await import('../ProductCard');
+    const { default: RadarBadge } = await import('../../radar/RadarBadge');
     const { default: NavbarDarkDynamic } =
       await import('../../../app/[locale]/components/navbar/NavbarDarkDynamic');
     const { default: LeaderboardPage } =
@@ -516,6 +517,150 @@ async function main() {
         retailCardHtml.includes('rate-product-card-specs'),
         false,
         `${locale}: ProductCard must replace 3-line hardware spec list with short description (#4163)`
+      );
+      assert.equal(
+        retailCardHtml.includes('rate-product-card-radar'),
+        false,
+        `${locale}: ProductCard must not render bulky .rate-product-card-radar pill between scores and description (#4274)`
+      );
+      const scoresIdx = retailCardHtml.indexOf(
+        'class="rate-product-card-scores"'
+      );
+      const descIdx = retailCardHtml.indexOf('class="rate-product-card-desc"');
+      const priceIdx = retailCardHtml.indexOf(
+        'class="rate-product-card-price"'
+      );
+      const radarIdx = retailCardHtml.indexOf('data-testid="radar-badge"');
+      assert.ok(
+        scoresIdx > -1 &&
+          descIdx > scoresIdx &&
+          priceIdx > descIdx &&
+          radarIdx > priceIdx &&
+          retailCardHtml.includes('rate-product-card-price-delta') &&
+          retailCardHtml.includes('data-radar-compact="true"'),
+        `${locale}: ProductCard must render compact inline price-delta RadarBadge inside .rate-product-card-price (#4274)`
+      );
+      const expectedCompactGenuine =
+        locale === 'vi'
+          ? '-12,0%'
+          : locale === 'cs'
+            ? '-12,0\u00A0%'
+            : '-12.0%';
+      assert.ok(
+        retailCardHtml.includes(`>${expectedCompactGenuine}<`),
+        `${locale}: ProductCard compact genuine delta must render "${expectedCompactGenuine}" with zero emojis`
+      );
+      assert.equal(
+        /🔥|🚨|✅|📊/.test(
+          retailCardHtml.slice(
+            priceIdx,
+            retailCardHtml.indexOf('</div>', priceIdx)
+          )
+        ),
+        false,
+        `${locale}: ProductCard compact price-delta badge must contain zero emojis`
+      );
+
+      // RadarBadge compact mode unit assertions across vi/en/cs (DOS/Rate#4274)
+      const compactGenuineHtml = renderWithIntl(
+        locale,
+        React.createElement(RadarBadge, {
+          compact: true,
+          signal: {
+            ...EMPTY_RADAR_SIGNAL,
+            verdict: 'genuine_deal',
+            savingsPct: 12.8,
+            genuineDeal: {
+              verdict: 'genuine_all_time_low',
+            } as unknown as typeof EMPTY_RADAR_SIGNAL.genuineDeal,
+          },
+        })
+      );
+      const expectedCompact128 =
+        locale === 'vi'
+          ? '-12,8%'
+          : locale === 'cs'
+            ? '-12,8\u00A0%'
+            : '-12.8%';
+      assert.ok(
+        compactGenuineHtml.includes('data-testid="radar-badge"') &&
+          compactGenuineHtml.includes('role="img"') &&
+          compactGenuineHtml.includes('data-radar-verdict="genuine_deal"') &&
+          compactGenuineHtml.includes('data-radar-compact="true"') &&
+          compactGenuineHtml.includes(`>${expectedCompact128}<`) &&
+          compactGenuineHtml.includes('title="') &&
+          compactGenuineHtml.includes('aria-label="'),
+        `${locale}: compact genuine RadarBadge must render ${expectedCompact128} with role="img", title, and aria-label`
+      );
+      assert.equal(
+        /🔥|🚨|✅|📊/.test(compactGenuineHtml),
+        false,
+        `${locale}: compact genuine RadarBadge must omit emojis from visible text and accessible labels`
+      );
+
+      const compactFakeHtml = renderWithIntl(
+        locale,
+        React.createElement(RadarBadge, {
+          compact: true,
+          signal: {
+            ...EMPTY_RADAR_SIGNAL,
+            verdict: 'fake_sale_trap',
+            fakeMarkupPct: 21,
+          },
+        })
+      );
+      const expectedCompact210 =
+        locale === 'vi'
+          ? '+21,0%'
+          : locale === 'cs'
+            ? '+21,0\u00A0%'
+            : '+21.0%';
+      assert.ok(
+        compactFakeHtml.includes('data-testid="radar-badge"') &&
+          compactFakeHtml.includes('data-radar-verdict="fake_sale_trap"') &&
+          compactFakeHtml.includes('data-radar-compact="true"') &&
+          compactFakeHtml.includes(`>${expectedCompact210}<`) &&
+          compactFakeHtml.includes('title="') &&
+          compactFakeHtml.includes('aria-label="'),
+        `${locale}: compact fake-sale RadarBadge must render ${expectedCompact210} with danger tone and accessible labels`
+      );
+      assert.equal(
+        /🔥|🚨|✅|📊/.test(compactFakeHtml),
+        false,
+        `${locale}: compact fake-sale RadarBadge must omit emojis`
+      );
+
+      const compactSpreadOnlyHtml = renderWithIntl(
+        locale,
+        React.createElement(RadarBadge, {
+          compact: true,
+          signal: {
+            ...EMPTY_RADAR_SIGNAL,
+            verdict: 'none',
+            spreadPct: 35,
+          },
+        })
+      );
+      assert.equal(
+        compactSpreadOnlyHtml,
+        '',
+        `${locale}: compact RadarBadge must omit spread-only signals`
+      );
+
+      const fullGenuineHtml = renderWithIntl(
+        locale,
+        React.createElement(RadarBadge, {
+          signal: {
+            ...EMPTY_RADAR_SIGNAL,
+            verdict: 'genuine_deal',
+            savingsPct: 12.8,
+          },
+        })
+      );
+      assert.equal(
+        fullGenuineHtml.includes('data-radar-compact'),
+        false,
+        `${locale}: default RadarBadge must preserve full pill mode without data-radar-compact`
       );
       const visibleCard = stripTagContent(
         stripTagContent(retailCardHtml, 'script'),
