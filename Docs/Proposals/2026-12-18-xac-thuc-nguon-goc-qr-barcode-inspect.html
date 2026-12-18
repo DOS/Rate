@@ -1047,10 +1047,11 @@
       <nav class="nav-links" aria-label="Điều hướng mục">
         <a href="#thuc-te">1. Thực tế kỹ thuật</a>
         <a href="#du-lieu">2. Kiến trúc Dữ liệu</a>
-        <a href="#kien-truc">3. Lộ trình 3 Phase</a>
-        <a href="#mockup">4. Demo UI tương tác</a>
-        <a href="#canh-tranh">5. Cạnh tranh VN</a>
-        <a href="#chi-phi">6. Chi phí &amp; Duyệt</a>
+        <a href="#dos-chain">3. DOS Chain &amp; OrgVerify</a>
+        <a href="#kien-truc">4. Lộ trình 3 Phase</a>
+        <a href="#mockup">5. Demo UI tương tác</a>
+        <a href="#canh-tranh">6. Cạnh tranh VN</a>
+        <a href="#chi-phi">7. Chi phí &amp; Duyệt</a>
       </nav>
     </div>
   </header>
@@ -1266,7 +1267,7 @@
             </li>
             <li>
               <span class="bullet bullet-amber">3</span>
-              <span><strong>Phát hiện tem QR bị sao chép (Anomaly Detection):</strong> Với <code>rate.origin_units</code>, nếu 1 mã <code>qr_token</code> bị quét lặp bất thường nhiều lần từ nhiều thiết bị/khu vực khác nhau, Rate lập tức bật cảnh báo "Mã này đã bị quét lặp - nghi ngờ tem in nhân bản".</span>
+              <span><strong>Phát hiện tem QR bị sao chép (Anomaly Detection):</strong> Với <code>rate.origin_units</code>, nếu 1 mã <code>qr_token</code> bị quét lặp bất thường nhiều lần ở nhiều địa điểm khác nhau, Rate lập tức bật cảnh báo "nghi ngờ tem in nhân bản". Để bảo vệ quyền riêng tư, hệ thống chỉ lưu vùng địa lý cấp tỉnh/thành và mã băm thiết bị xoay vòng có salt (tự động xóa sau 90 ngày; thiết kế Phase 3 có bước duyệt quyền riêng tư riêng).</span>
             </li>
           </ul>
         </div>
@@ -1373,9 +1374,103 @@
       </div>
     </section>
 
-    <!-- SECTION 3: 3-PHASE ARCHITECTURE -->
+    <!-- SECTION 3: DOS CHAIN (EAS STAMP & ATTEST) + DOS.ME ORGVERIFY -->
+    <section id="dos-chain">
+      <div class="section-kicker">Mục 3 · Tích hợp Hệ sinh thái DOS Chain (EAS Stamp &amp; Attest) + DOS.Me OrgVerify</div>
+      <h2>Đóng dấu minh bạch bất biến trên DOS Chain Mainnet &amp; Xác minh Pháp nhân qua <code>DOS.Me</code></h2>
+      <p class="section-desc">
+        Lợi thế chiến lược mà không đối thủ nào tại Việt Nam sở hữu: toàn bộ hạ tầng chứng thực on-chain (<strong>DOS Chain Mainnet - Chain ID 7979</strong>) và xác minh pháp nhân doanh nghiệp (<strong><code>DOS.Me OrgVerify</code></strong>) đều <strong>đã hoạt động sẵn trong hệ sinh thái DOS</strong>. Rate.vn có thể tái sử dụng trực tiếp để nâng cấp hồ sơ sản phẩm từ "thông tin tự khai" thành "chứng thực có thể kiểm chứng công khai và thu hồi theo thời gian thực".
+      </p>
+
+      <div class="grid-2" style="margin-bottom: 22px;">
+        <div class="card card-good">
+          <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 10px;">
+            <h3 style="margin: 0;"><span class="text-emerald">Hạ tầng ĐÃ LIVE sẵn trên DOS Chain Mainnet</span></h3>
+            <span class="pill pill-emerald">Chain ID 7979 · doscan.io</span>
+          </div>
+          <ul class="list-clean">
+            <li>
+              <span class="bullet bullet-good">✓</span>
+              <span><strong>Bộ hợp đồng EAS đầy đủ trên <code>main.doschain.com</code>:</strong> <code>SchemaRegistry</code> (<code>0x7979E91c...9999</code>), <code>EAS</code> (<code>0x79799066...0EA5</code>), <code>Indexer</code> (<code>0x79790d42...1D96</code>), <code>DOSResolver</code>, <code>DOSAttester</code> (hỗ trợ <code>attest</code>, <code>revoke</code>, <code>expirationTime</code>, chuỗi <code>refUID</code>) và <code>DOSVerifier</code>.</span>
+            </li>
+            <li>
+              <span class="bullet bullet-good">✓</span>
+              <span><strong>Cổng kiểm chứng công khai đã có sẵn:</strong> DOS Chain Web đã mở sẵn trang <code>/attestation/[uid]</code> và API <code>/api/v1/attestation</code> trả trạng thái thời gian thực <code>valid | revoked | expired</code> để <code>rate.vn/inspect</code> nhúng kiểm tra trực tiếp.</span>
+            </li>
+            <li>
+              <span class="bullet bullet-good">✓</span>
+              <span><strong>5 Schema Mainnet đang chạy:</strong> <code>IDENTITY</code>, <code>KYC</code>, <code>TRUST_SCORE</code>, <code>DECISION_RECEIPT</code> và đặc biệt là <strong><code>ENTITY_FLAG</code></strong> (<code>entityType</code>, <code>entityId</code>, <code>category</code>, <code>riskScore</code>, <code>evidenceHash</code>, <code>flaggedAt</code>).</span>
+            </li>
+            <li>
+              <span class="bullet bullet-good">✓</span>
+              <span><strong><code>DOS.Me OrgVerification</code> (<code>org-verify.service.ts</code>):</strong> Đã xác minh sẵn pháp nhân doanh nghiệp qua Mã số thuế Việt Nam (<code>vn_mst</code>), mã định danh toàn cầu <code>GLEIF LEI</code> và quyền sở hữu tên miền (<code>domain_verified</code> / <code>verified_owner</code>).</span>
+            </li>
+          </ul>
+        </div>
+
+        <div class="card" style="border-top: 3px solid var(--sky);">
+          <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 10px;">
+            <h3 style="margin: 0;"><span class="text-sky">Dùng ngay (0 Contract mới) + 2 Schema đề xuất</span></h3>
+            <span class="pill pill-sky">Phase 2 - 3 · Cần JOY duyệt cross-repo</span>
+          </div>
+          <ul class="list-clean">
+            <li>
+              <span class="bullet bullet-sky">0</span>
+              <span><strong>Tái sử dụng ngay <code>ENTITY_FLAG</code> &amp; <code>OrgVerify</code> (0 smart contract mới):</strong> Dùng thẳng <code>ENTITY_FLAG</code> để đóng dấu cảnh báo on-chain cho mã GTIN hoặc lô hàng bị xác nhận làm giả / thu hồi (<code>entityType: "product_gtin" | "product_batch"</code>), đồng thời nối đơn vị nhập khẩu/sản xuất trên bao bì với hồ sơ <code>vn_mst</code> / <code>GLEIF LEI</code> đã xác minh trên <code>DOS.Me</code>.</span>
+            </li>
+            <li>
+              <span class="bullet bullet-sky">1</span>
+              <span><strong>Schema mới 1 - <code>rate.product.passport</code> (Cấp SKU -&gt; <code>master_product_id</code>):</strong> Lưu <code>rateProductId</code>, <code>gtin</code>, <code>originCountry</code>, <code>marketCode</code>, <code>certBundleHash</code> (SHA-256 của bộ giấy phép ĐKSP/CBMP/CR/C-O), <code>issuerOrgHash</code> (<code>vn_mst</code>/LEI), <code>issuedAt</code>. Hỗ trợ <code>revoke</code> ngay lập tức nếu giấy phép hết hạn hoặc bị thu hồi.</span>
+            </li>
+            <li>
+              <span class="bullet bullet-sky">2</span>
+              <span><strong>Schema mới 2 - <code>rate.product.batch</code> (Cấp Lô -&gt; nối <code>refUID</code> về <code>passportUID</code>):</strong> Lưu <code>batchId</code>, <code>lotNumber</code>, <code>mfgDate</code>, <code>expDate</code> và <strong><code>unitMerkleRoot</code></strong> (gốc Merkle của danh sách <code>serial</code>/<code>qr_token</code> đã băm có salt) -&gt; <strong>1 giao dịch on-chain duy nhất bảo chứng cho 100.000+ sản phẩm vật lý</strong> mà không làm lộ bất kỳ số Serial nào lên chuỗi công khai.</span>
+            </li>
+          </ul>
+        </div>
+      </div>
+
+      <!-- On-Chain vs Off-Chain Split Table -->
+      <div class="table-wrap" style="margin-bottom: 18px;">
+        <table>
+          <thead>
+            <tr>
+              <th>Phân lớp lưu trữ</th>
+              <th>Dữ liệu nắm giữ</th>
+              <th>Lý do kiến trúc (Chi phí &amp; Quyền riêng tư)</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong class="text-emerald">On-Chain (DOS Chain EAS)</strong></td>
+              <td><code>rateProductId</code>, <code>gtin</code>, <code>originCountry</code>, <code>marketCode</code>, <code>certBundleHash</code>, <code>issuerOrgHash</code>, <code>unitMerkleRoot</code>, cờ thu hồi <code>ENTITY_FLAG</code>, trạng thái <code>valid | revoked | expired</code>.</td>
+              <td>Gọn nhẹ, minh bạch bất biến trên <code>doscan.io</code>; 1 giao dịch Merkle root bảo chứng cả trăm nghìn hộp; có thể thu hồi tức thì khi giấy phép hết hiệu lực.</td>
+            </tr>
+            <tr>
+              <td><strong class="text-sky">Off-Chain (Supabase <code>rate.*</code>)</strong></td>
+              <td>Mô tả, ảnh sản phẩm, giá sàn, đánh giá 5 sao, file PDF giấy phép gốc (đã hash vào <code>certBundleHash</code>), dữ liệu phát hiện quét lặp chống nhân bản tem, toàn bộ PII.</td>
+              <td>Tốc độ truy vấn dưới 150ms, cập nhật giá/review liên tục không tốn gas, tuyệt đối không đưa thông tin cá nhân hay số Serial trần lên blockchain công khai.</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="callout callout-warn" style="margin-bottom: 0;">
+        <div class="callout-icon" style="background: var(--amber-soft); color: #fbbf24;">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect><path d="M7 11V7a5 5 0 0 1 10 0v4"></path></svg>
+        </div>
+        <div>
+          <strong style="color: #fde68a; display: block; margin-bottom: 4px;">Chốt kiểm soát Cross-Repo (Bảo vệ nguyên tắc của anh JOY)</strong>
+          <span style="color: var(--fg-secondary); font-size: 0.9rem;">
+            <strong>Phase 1 trong <code>DOS/Rate</code> không thực hiện bất kỳ thao tác ghi nào sang <code>DOS-Chain</code> hay <code>DOS.Me</code></strong> (chỉ đọc API công khai nếu có). Mọi bước đăng ký 2 EAS Schema mới trên <code>DOS-Chain</code> hay chạy migration / nối <code>OrgVerify</code> trên <code>DOS.Me</code> ở Phase 2-3 đều sẽ trình xin phép riêng anh JOY trước khi mở PR cross-repo.
+          </span>
+        </div>
+      </div>
+    </section>
+
+    <!-- SECTION 4: 3-PHASE ARCHITECTURE -->
     <section id="kien-truc">
-      <div class="section-kicker">Mục 3 · Lộ trình triển khai 3 Giai đoạn</div>
+      <div class="section-kicker">Mục 4 · Lộ trình triển khai 3 Giai đoạn</div>
       <h2>Từ <code>$0</code> ra mắt ngay tới Hệ sinh thái Xác thực Thương hiệu</h2>
       <p class="section-desc">
         Thiết kế tách bạch 3 giai đoạn độc lập để Phase 1 có thể ra mắt ngay trên <code>DOS/Rate</code> mà không chạm vào Shared Prod Supabase (<code>DOS-Me</code>), kiểm chứng nhu cầu thực tế của người dùng rồi mới đầu tư mở rộng dữ liệu và B2B.
@@ -1512,9 +1607,9 @@
       </div>
     </section>
 
-    <!-- SECTION 4: INTERACTIVE UI MOCKUP -->
+    <!-- SECTION 5: INTERACTIVE UI MOCKUP -->
     <section id="mockup">
-      <div class="section-kicker">Mục 4 · Bản mẫu Giao diện Tương tác (Live Interactive Preview)</div>
+      <div class="section-kicker">Mục 5 · Bản mẫu Giao diện Tương tác (Live Interactive Preview)</div>
       <h2>Trải nghiệm 3 trạng thái kết quả quét trên <code>rate.vn/inspect</code></h2>
       <p class="section-desc">
         Anh JOY bấm trực tiếp vào 3 nút kịch bản bên dưới và chuyển qua lại giữa khung <strong>Desktop / Mobile</strong> để xem trước chính xác cách người dùng sẽ nhìn thấy kết quả quét trên giao diện tối của Rate.vn. Toàn bộ điểm đánh giá đều tuân thủ tuyệt đối chuẩn <strong>5 sao (★)</strong>.
@@ -1630,7 +1725,7 @@
                       <span class="pill pill-red">✕ NGUY HIỂM · ĐÃ CHẶN TỰ ĐỘNG MỞ LINK</span>
                       <span class="pill pill-neutral">Bảo vệ bởi DOSafe</span>
                     </div>
-                    <span style="font-size: 0.8rem; font-weight: 800; color: #ff7b77;">Mức rủi ro DOSafe: Cao (88%)</span>
+                    <span style="font-size: 0.8rem; font-weight: 800; color: #ff7b77;">Mức rủi ro DOSafe: Cảnh báo cao (88 điểm)</span>
                   </div>
 
                   <div>
@@ -1727,9 +1822,9 @@
       </div>
     </section>
 
-    <!-- SECTION 5: COMPETITIVE LANDSCAPE -->
+    <!-- SECTION 6: COMPETITIVE LANDSCAPE -->
     <section id="canh-tranh">
-      <div class="section-kicker">Mục 5 · Phân tích Cạnh tranh tại Thị trường Việt Nam</div>
+      <div class="section-kicker">Mục 6 · Phân tích Cạnh tranh tại Thị trường Việt Nam</div>
       <h2>Rate.vn <code>/inspect</code> đứng ở đâu so với iCheck, Barcode Việt và Google Lens?</h2>
       <p class="section-desc">
         Rate.vn không cạnh tranh trực diện để trở thành công ty in tem chống giả (thế mạnh của iCheck). Thay vào đó, Rate kết hợp <strong>quét mã không cần tải app</strong> với lợi thế độc nhất chưa đối thủ nào tại Việt Nam có trọn bộ: <strong>Giá sàn thật đa sàn + Review 5 sao lọc ảo + DOSafe chặn QR lừa đảo</strong>.
@@ -1794,9 +1889,9 @@
       </div>
     </section>
 
-    <!-- SECTION 6: EFFORT, COST, RISKS & OWNER DECISIONS -->
+    <!-- SECTION 7: EFFORT, COST, RISKS & OWNER DECISIONS -->
     <section id="chi-phi">
-      <div class="section-kicker">Mục 6 · Công sức, Chi phí, Rủi ro &amp; Quyết định cần JOY duyệt</div>
+      <div class="section-kicker">Mục 7 · Công sức, Chi phí, Rủi ro &amp; Quyết định cần JOY duyệt</div>
       <h2>Bảng ước lượng nguồn lực, hàng rào pháp lý và chốt duyệt triển khai</h2>
       <p class="section-desc">
         Thiết kế giữ chi phí vận hành Phase 1 bằng <strong>$0</strong>, bảo vệ tuyệt đối quyền riêng tư camera người dùng và tuân thủ nghiêm ngặt quy tắc sổ cái <code>DOS-Me</code> cho mọi thay đổi cơ sở dữ liệu sau này.
@@ -1830,7 +1925,7 @@
             </tr>
             <tr>
               <td><strong>Phase 3 (B2B Monetization)</strong></td>
-              <td>Brand Partner Verification Hub qua <code>rate.businesses</code> + bảng <code>rate.origin_batches</code> / <code>rate.origin_units</code> (<code>serial_hash</code>, <code>qr_token</code>), phát hiện quét lặp bất thường &amp; huy hiệu "Verified by Brand".</td>
+              <td>Brand Partner Verification Hub qua <code>rate.businesses</code> + <code>DOS.Me OrgVerify</code> + bảng <code>rate.origin_batches</code> / <code>rate.origin_units</code> + đóng dấu <code>rate.product.passport</code> / <code>rate.product.batch</code> (Merkle root) trên DOS Chain EAS.</td>
               <td><strong>Lập đề xuất riêng</strong> sau khi Phase 1-2 đạt lưu lượng ổn định.</td>
               <td>Tạo doanh thu B2B định kỳ từ nhãn hàng.</td>
               <td><strong>Có</strong> (bảng đối tác riêng qua <code>DOS-Me</code>).</td>
@@ -1891,7 +1986,7 @@
             <span class="pill pill-amber">Khuyến nghị: Đo số liệu 2 tuần sau Phase 1</span>
           </div>
           <p style="margin: 0; font-size: 0.9rem; color: var(--fg-secondary);">
-            Chưa đụng <code>DOS-Me</code> ngay lúc này. Sau khi Phase 1 lên production và có dữ liệu các ngành hàng được quét nhiều nhất, PO sẽ báo cáo lại để anh JOY duyệt riêng PR migration tạo bảng <code>rate.product_identifiers</code> và <code>rate.product_certifications</code> gắn vào <code>rate.master_products.id</code>.
+            Chưa đụng <code>DOS-Me</code> hay <code>DOS-Chain</code> ngay lúc này. Sau khi Phase 1 lên production và có dữ liệu các ngành hàng được quét nhiều nhất, PO sẽ báo cáo lại để anh JOY duyệt riêng PR migration tạo bảng <code>rate.product_identifiers</code> / <code>rate.product_certifications</code> trên <code>DOS-Me</code> và đăng ký 2 EAS schema trên <code>DOS-Chain</code>.
           </p>
         </div>
       </div>
