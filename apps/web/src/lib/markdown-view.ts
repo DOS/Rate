@@ -367,6 +367,7 @@ const STATIC_NEGOTIABLE_PATHS = new Set([
 const KNOWN_HTML_ONLY_EXACT_PATHS = new Set([
   '/admin/moderation',
   '/business',
+  '/email/unsubscribed',
   '/forgot-password',
   '/login',
   '/privacy',

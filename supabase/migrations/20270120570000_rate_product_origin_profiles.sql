@@ -47,7 +47,7 @@ SET LOCAL lock_timeout = '5s';
 CREATE TABLE IF NOT EXISTS rate.product_origin_profiles (
   master_product_id     uuid PRIMARY KEY REFERENCES rate.master_products(id) ON DELETE CASCADE,
   country_of_origin     text NULL,
-  origin_status         text NOT NULL DEFAULT 'resolved',
+  origin_status         text NOT NULL DEFAULT 'unknown',
   conflicting_countries text[] NULL,
   provenance            text NOT NULL DEFAULT 'open_catalog',
   source_url            text NULL,
@@ -99,6 +99,11 @@ CREATE TABLE IF NOT EXISTS rate.product_origin_profiles (
     source_listing_count >= 0
   )
 );
+
+-- Ensure pre-existing tables created with the legacy 'resolved' default align
+-- with the fail-closed 'unknown' default (DOS/DOS.Me#3059, DOS/Rate#4426).
+ALTER TABLE rate.product_origin_profiles
+  ALTER COLUMN origin_status SET DEFAULT 'unknown';
 
 CREATE INDEX IF NOT EXISTS idx_product_origin_profiles_resolved_country
   ON rate.product_origin_profiles (country_of_origin)
@@ -246,6 +251,23 @@ BEGIN
       AND c.contype = 'p'
   ) THEN
     RAISE EXCEPTION 'Missing primary key on rate.product_origin_profiles';
+  END IF;
+
+  -- Verify origin_status default is fail-closed 'unknown'
+  IF NOT EXISTS (
+    SELECT 1
+    FROM pg_catalog.pg_attrdef d
+    JOIN pg_catalog.pg_attribute a
+      ON a.attrelid = d.adrelid
+     AND a.attnum = d.adnum
+    JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
+    JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+    WHERE n.nspname = 'rate'
+      AND c.relname = 'product_origin_profiles'
+      AND a.attname = 'origin_status'
+      AND pg_catalog.pg_get_expr(d.adbin, d.adrelid) = '''unknown''::text'
+  ) THEN
+    RAISE EXCEPTION 'rate.product_origin_profiles.origin_status default must be unknown';
   END IF;
 
   -- Verify all expected CHECK constraints exist

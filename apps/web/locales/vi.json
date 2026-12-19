@@ -4586,5 +4586,27 @@
     "dosChainLinkDoscanTx": "Giao dịch DOScan",
     "dosChainLinkEvidenceJson": "Gói bằng chứng JSON",
     "dosChainHonestyNote": "Lưu ý: Chứng thực xác nhận hồ sơ nguồn gốc cấp SKU/mẫu sản phẩm tại thời điểm ghi nhận và không chứa IMEI, số serial hay thông tin cá nhân."
+  },
+  "emailUnsubscribed": {
+    "metaTitle": "Hủy đăng ký email | Rate.vn",
+    "metaDescription": "Xác nhận hủy đăng ký email chào mừng và cập nhật sản phẩm từ Rate.vn.",
+    "badge": "Email Rate.vn",
+    "readyTitle": "Hủy nhận email chào mừng và cập nhật từ Rate.vn?",
+    "readyDescription": "Sau khi xác nhận, Rate.vn (hello@rate.vn) sẽ ngừng gửi email chào mừng và thông tin sản phẩm. Tài khoản Rate.vn và dữ liệu bạn đã lưu vẫn hoạt động bình thường.",
+    "confirmButton": "Xác nhận hủy đăng ký",
+    "submittingButton": "Đang lưu lựa chọn...",
+    "confirmedTitle": "Đã hủy đăng ký nhận email",
+    "confirmedDescription": "Bạn đã hủy đăng ký thành công email chào mừng và cập nhật sản phẩm từ Rate.vn. Chúng tôi sẽ không gửi thêm email loại này từ hello@rate.vn nữa.",
+    "invalidTitle": "Liên kết hủy đăng ký không hợp lệ",
+    "invalidDescription": "Liên kết này bị thiếu thông tin hoặc đã bị chỉnh sửa. Vui lòng mở lại liên kết gốc từ email của Rate.vn hoặc liên hệ đội ngũ hỗ trợ.",
+    "rateLimitedTitle": "Quá nhiều lượt thử trong thời gian ngắn",
+    "rateLimitedDescription": "Vui lòng đợi khoảng một phút rồi nhấn xác nhận hủy đăng ký lại.",
+    "unavailableTitle": "Chưa thể lưu lựa chọn lúc này",
+    "unavailableDescription": "Hệ thống lưu trạng thái hủy đăng ký đang tạm gián đoạn. Vui lòng thử lại sau ít phút.",
+    "retryButton": "Thử lại",
+    "dosIdNoteTitle": "Email bảo mật DOS.ID không bị ảnh hưởng",
+    "dosIdNoteBody": "Thao tác này chỉ áp dụng cho email sản phẩm từ Rate.vn (hello@rate.vn). Các email bảo mật quan trọng của tài khoản DOS.ID như đặt lại mật khẩu, mã xác minh và 2FA từ no-reply@dos.me vẫn được gửi bình thường.",
+    "supportNote": "Cần hỗ trợ? Liên hệ chúng tôi tại",
+    "backHomeButton": "Quay về Rate.vn"
   }
 }

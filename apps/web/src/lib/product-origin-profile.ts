@@ -1317,16 +1317,20 @@ export function formatOriginCountryLabel(
 
 /**
  * Resolves the canonical manufacturing origin to display on a product detail
- * page with clear precedence and fail-closed conflict handling (DOS/Rate#4419):
+ * page with clear precedence and fail-closed conflict handling (DOS/Rate#4419,
+ * DOS/Rate#4428):
  *
  * 1. Authoritative identifier-backed origin (`brand_official` or
  *    `regulatory_registry`) with a non-empty `countryOfOrigin`.
- * 2. Standalone `rate.product_origin_profiles` row:
+ * 2. Standalone `rate.product_origin_profiles` row, only when no higher-trust
+ *    identifier with origin exists (`PROVENANCE_PRIORITY[standalone.provenance]
+ *    >= PROVENANCE_PRIORITY[identifiersWithOrigin[0].provenance]`):
  *    - `origin_status === 'resolved'` with strict uppercase ISO-2 code ->
  *      resolved master-level origin.
  *    - `origin_status === 'conflicted'` -> fail-closed `conflicted` state
- *      (`countryOfOrigin: null`), blocking fall-through to lower-trust
- *      `open_catalog` identifiers.
+ *      (`countryOfOrigin: null`), blocking fall-through to equal- or
+ *      lower-trust identifiers without hiding higher-trust
+ *      `authorized_distributor` or `community_verified` identifier origins.
  *    - `origin_status === 'unknown'` -> falls through to Step 3.
  * 3. Remaining identifier-backed origin (`authorized_distributor` >
  *    `community_verified` > `open_catalog`) with a non-empty `countryOfOrigin`.
@@ -1362,9 +1366,16 @@ export function resolveCanonicalDisplayOrigin(
     }
   }
 
-  // 2. Standalone master-level product_origin_profiles row
+  // 2. Standalone master-level product_origin_profiles row (only when its
+  //    provenance is at least as trustworthy as the top identifier with origin)
+  const topIdentifier = identifiersWithOrigin[0];
   const standalone = profile.originProfile ?? null;
-  if (standalone) {
+  if (
+    standalone &&
+    (!topIdentifier ||
+      PROVENANCE_PRIORITY[standalone.provenance] >=
+        PROVENANCE_PRIORITY[topIdentifier.provenance])
+  ) {
     if (standalone.originStatus === 'resolved') {
       const strictCountry = parseStrictIso2Country(standalone.countryOfOrigin);
       if (strictCountry) {
@@ -1396,18 +1407,17 @@ export function resolveCanonicalDisplayOrigin(
   }
 
   // 3. Remaining identifier-backed origin (authorized_distributor / community_verified / open_catalog)
-  const fallbackId = identifiersWithOrigin[0];
-  if (fallbackId) {
-    const country = sanitizeText(fallbackId.countryOfOrigin, 64);
+  if (topIdentifier) {
+    const country = sanitizeText(topIdentifier.countryOfOrigin, 64);
     if (country) {
       return {
         status: 'resolved',
         countryOfOrigin: country,
-        provenance: fallbackId.provenance,
+        provenance: topIdentifier.provenance,
         source: 'identifier',
-        sourceUrl: fallbackId.sourceUrl,
+        sourceUrl: topIdentifier.sourceUrl,
         sourceListingCount: null,
-        verifiedAt: fallbackId.verifiedAt,
+        verifiedAt: topIdentifier.verifiedAt,
         conflictingCountries: [],
       };
     }
