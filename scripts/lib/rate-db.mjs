@@ -5,6 +5,7 @@
 import { spawnSync } from 'node:child_process';
 import { readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
+import { performance } from 'node:perf_hooks';
 import { fileURLToPath } from 'node:url';
 
 export const repoRoot = path.resolve(
@@ -169,6 +170,8 @@ const MAX_PULL_ATTEMPTS = 10;
 const DEFAULT_PULL_RETRY_DELAY_MS = 2_000;
 const DEFAULT_IMAGE_INSPECT_TIMEOUT_MS = 15_000;
 const DEFAULT_IMAGE_PULL_TIMEOUT_MS = 90_000;
+const DEFAULT_IMAGE_PULL_TOTAL_BUDGET_MS = 180_000;
+const MIN_PULL_ATTEMPT_BUDGET_MS = 1_000;
 const DEFAULT_ERROR_MAX_LEN = 4_000;
 const MAX_MARKER_LABEL_LEN = 200;
 const MAX_RETRY_DIAG_LEN = 240;
@@ -180,7 +183,7 @@ const DAEMON_UNAVAILABLE_RE =
 const NON_TRANSIENT_DOCKER_PULL_RE =
   /(?:manifest unknown|pull access denied|requested access to the resource is denied|repository does not exist|unauthorized|authentication required|invalid reference format|no matching manifest|cannot connect to the docker daemon|is the docker daemon running|docker daemon is not running|failed to connect to the docker api|permission denied while trying to connect to the docker daemon|error during connect)/i;
 const TRANSIENT_DOCKER_PULL_RE =
-  /(?:\b(?:429|502|503|504)\b|bad gateway|service unavailable|gateway timeout|too many requests|toomanyrequests|tls handshake timeout|i\/o timeout|unexpected eof|connection reset|failed to copy|httpreadseeker|client\.timeout exceeded|context deadline exceeded|\btimed out\b|\bETIMEDOUT\b|\bECONNRESET\b|\bEAI_AGAIN\b)/i;
+  /(?:\bhttp(?:\/\d+(?:\.\d+)?)?\s+(?:(?:status(?:\s+code)?|code)(?:\s*[:=]\s*|\s+))?(?:429|502|503|504)\b|\bunexpected\s+(?:http\s+)?status(?:\s+code)?(?:\s+(?:from\s+\S+(?:\s+\S+){0,4}|for\s+\S+|https?:\/\/\S+))?(?:\s*[:=]\s*|\s+)(?:429|502|503|504)\b|(?<!\bexit(?:ed)?(?:\s+with)?\s+)\bstatus\s+code(?:\s*[:=]\s*|\s+)(?:429|502|503|504)\b|(?<!\bexit(?:ed)?(?:\s+with)?\s+)\bstatus\s*[:=]\s*(?:429|502|503|504)\b|bad gateway|service unavailable|gateway timeout|too many requests|toomanyrequests|tls handshake timeout|i\/o timeout|unexpected eof|connection reset|failed to copy|httpreadseeker|client\.timeout exceeded|context deadline exceeded|\btimed out\b|\bETIMEDOUT\b|\bECONNRESET\b|\bEAI_AGAIN\b)/i;
 
 function hasLoneSurrogate(str) {
   for (let i = 0; i < str.length; i += 1) {
@@ -702,6 +705,8 @@ const defaultStderrWrite = (line) => {
   process.stderr.write(line);
 };
 
+const defaultNow = () => performance.now();
+
 function formatDockerFailureMessage(result, fallbackAction) {
   const parts = [
     typeof result?.error?.message === 'string' ? result.error.message : '',
@@ -715,6 +720,30 @@ function formatDockerFailureMessage(result, fallbackAction) {
   return sanitizeErrorText(raw);
 }
 
+function readClockMs(nowImpl) {
+  const value = nowImpl();
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    throw new RangeError(
+      'ensureDockerImage runtime.nowImpl must return a finite number'
+    );
+  }
+  return value;
+}
+
+function computeBudgetWindow(startMs, nowMs, totalBudgetMs, minElapsedMs = 0) {
+  const rawElapsed = nowMs - startMs;
+  if (!Number.isFinite(rawElapsed)) {
+    return { elapsedMs: totalBudgetMs, remainingMs: 0 };
+  }
+  const effectiveElapsed = Math.max(minElapsedMs, rawElapsed);
+  if (effectiveElapsed <= 0) {
+    return { elapsedMs: 0, remainingMs: totalBudgetMs };
+  }
+  const elapsedMs = Math.floor(effectiveElapsed);
+  const remainingMs = Math.max(0, Math.floor(totalBudgetMs - effectiveElapsed));
+  return { elapsedMs, remainingMs };
+}
+
 function validateEnsureDockerImageOptions(options = {}) {
   if (options === undefined) {
     return {
@@ -722,6 +751,7 @@ function validateEnsureDockerImageOptions(options = {}) {
       retryDelayMs: DEFAULT_PULL_RETRY_DELAY_MS,
       inspectTimeoutMs: DEFAULT_IMAGE_INSPECT_TIMEOUT_MS,
       pullTimeoutMs: DEFAULT_IMAGE_PULL_TIMEOUT_MS,
+      totalBudgetMs: DEFAULT_IMAGE_PULL_TOTAL_BUDGET_MS,
     };
   }
   if (!isPlainObject(options)) {
@@ -786,7 +816,27 @@ function validateEnsureDockerImageOptions(options = {}) {
           'ensureDockerImage options.pullTimeoutMs'
         );
 
-  return { maxAttempts, retryDelayMs, inspectTimeoutMs, pullTimeoutMs };
+  const rawTotalBudgetMs = readOwnProp(
+    options,
+    'totalBudgetMs',
+    'ensureDockerImage options'
+  );
+  const totalBudgetMs =
+    rawTotalBudgetMs === undefined
+      ? DEFAULT_IMAGE_PULL_TOTAL_BUDGET_MS
+      : assertSafePositiveInt(
+          rawTotalBudgetMs,
+          MAX_TIMEOUT_MS,
+          'ensureDockerImage options.totalBudgetMs'
+        );
+
+  return {
+    maxAttempts,
+    retryDelayMs,
+    inspectTimeoutMs,
+    pullTimeoutMs,
+    totalBudgetMs,
+  };
 }
 
 function validateEnsureDockerImageRuntime(runtime = {}) {
@@ -794,6 +844,7 @@ function validateEnsureDockerImageRuntime(runtime = {}) {
     return {
       spawnSyncImpl: spawnSync,
       sleepImpl: sleep,
+      nowImpl: defaultNow,
       stderrWriteImpl: defaultStderrWrite,
     };
   }
@@ -826,6 +877,12 @@ function validateEnsureDockerImageRuntime(runtime = {}) {
     );
   }
 
+  const rawNow = readOwnProp(runtime, 'nowImpl', 'ensureDockerImage runtime');
+  const nowImpl = rawNow === undefined ? defaultNow : rawNow;
+  if (typeof nowImpl !== 'function') {
+    throw new TypeError('ensureDockerImage runtime.nowImpl must be a function');
+  }
+
   const rawStderrWrite = readOwnProp(
     runtime,
     'stderrWriteImpl',
@@ -839,20 +896,25 @@ function validateEnsureDockerImageRuntime(runtime = {}) {
     );
   }
 
-  return { spawnSyncImpl, sleepImpl, stderrWriteImpl };
+  return { spawnSyncImpl, sleepImpl, nowImpl, stderrWriteImpl };
 }
 
 /**
  * Ensures a Docker image is cached locally before `docker run`, checking
  * `docker image inspect` first (zero network calls on cache hit) and retrying
- * `docker pull` with bounded exponential backoff only on transient registry or
- * network failures.
+ * `docker pull` with bounded exponential backoff and a total wall-clock budget
+ * only on transient registry or network failures.
  */
 export function ensureDockerImage(image, options = {}, runtime = {}) {
   const safeImage = validateDockerImageRef(image);
-  const { maxAttempts, retryDelayMs, inspectTimeoutMs, pullTimeoutMs } =
-    validateEnsureDockerImageOptions(options);
-  const { spawnSyncImpl, sleepImpl, stderrWriteImpl } =
+  const {
+    maxAttempts,
+    retryDelayMs,
+    inspectTimeoutMs,
+    pullTimeoutMs,
+    totalBudgetMs,
+  } = validateEnsureDockerImageOptions(options);
+  const { spawnSyncImpl, sleepImpl, nowImpl, stderrWriteImpl } =
     validateEnsureDockerImageRuntime(runtime);
 
   const inspectResult = spawnSyncImpl(
@@ -880,11 +942,38 @@ export function ensureDockerImage(image, options = {}, runtime = {}) {
     );
   }
 
+  const startMs = readClockMs(nowImpl);
+  const minNextAttemptMs = Math.min(
+    MIN_PULL_ATTEMPT_BUDGET_MS,
+    pullTimeoutMs,
+    Math.max(1, Math.floor(totalBudgetMs / 4))
+  );
+  let maxElapsedMs = 0;
+  let lastErrMsg = '';
+
   for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    const attemptNowMs = attempt === 1 ? startMs : readClockMs(nowImpl);
+    const { elapsedMs, remainingMs } = computeBudgetWindow(
+      startMs,
+      attemptNowMs,
+      totalBudgetMs,
+      maxElapsedMs
+    );
+    maxElapsedMs = Math.max(maxElapsedMs, elapsedMs);
+    if (remainingMs <= 0) {
+      const detail = lastErrMsg ? `: ${lastErrMsg}` : '';
+      throw new Error(
+        sanitizeErrorText(
+          `docker pull ${safeImage} exceeded total budget (${elapsedMs}ms/${totalBudgetMs}ms) before attempt ${attempt}${detail}`
+        )
+      );
+    }
+
+    const attemptTimeoutMs = Math.min(pullTimeoutMs, remainingMs);
     const pullResult = spawnSyncImpl(
       'docker',
       ['pull', safeImage],
-      validateDockerOptions({ encoding: 'utf8', timeout: pullTimeoutMs })
+      validateDockerOptions({ encoding: 'utf8', timeout: attemptTimeoutMs })
     );
     if (pullResult && !pullResult.error && pullResult.status === 0) {
       return { image: safeImage, pulled: true, attempts: attempt };
@@ -893,6 +982,7 @@ export function ensureDockerImage(image, options = {}, runtime = {}) {
     const errCode =
       typeof pullResult?.error?.code === 'string' ? pullResult.error.code : '';
     const errMsg = formatDockerFailureMessage(pullResult, 'docker pull');
+    lastErrMsg = errMsg;
     const transient =
       errCode === 'ETIMEDOUT' || isTransientDockerPullError(errMsg);
 
@@ -911,6 +1001,24 @@ export function ensureDockerImage(image, options = {}, runtime = {}) {
     }
 
     const delayMs = Math.min(MAX_SLEEP_MS, retryDelayMs * 2 ** (attempt - 1));
+    const afterFailNowMs = readClockMs(nowImpl);
+    const {
+      elapsedMs: elapsedAfterFailMs,
+      remainingMs: remainingAfterFailMs,
+    } = computeBudgetWindow(startMs, afterFailNowMs, totalBudgetMs, maxElapsedMs);
+    maxElapsedMs = Math.max(maxElapsedMs, elapsedAfterFailMs);
+    if (remainingAfterFailMs - delayMs < minNextAttemptMs) {
+      const budgetReason =
+        remainingAfterFailMs <= 0
+          ? `exceeded total budget (${elapsedAfterFailMs}ms/${totalBudgetMs}ms)`
+          : `exhausted total budget (${elapsedAfterFailMs}ms/${totalBudgetMs}ms elapsed, ${remainingAfterFailMs}ms remaining, retry delay ${delayMs}ms)`;
+      throw new Error(
+        sanitizeErrorText(
+          `docker pull ${safeImage} ${budgetReason} after ${attempt} attempt${attempt === 1 ? '' : 's'}: ${errMsg}`
+        )
+      );
+    }
+
     const diagSummary = sanitizeSingleLine(errMsg, MAX_RETRY_DIAG_LEN);
     stderrWriteImpl(
       `[rate-db] docker pull ${safeImage} failed (attempt ${attempt}/${maxAttempts}, retrying in ${delayMs}ms): ${diagSummary}\n`
@@ -1153,7 +1261,7 @@ function validateStartRateDbRuntime(runtime = {}) {
     return {
       spawnSyncImpl: spawnSync,
       sleepImpl: sleep,
-      nowImpl: Date.now,
+      nowImpl: defaultNow,
       stderrWriteImpl: defaultStderrWrite,
     };
   }
@@ -1179,7 +1287,7 @@ function validateStartRateDbRuntime(runtime = {}) {
   }
 
   const rawNow = readOwnProp(runtime, 'nowImpl', 'startRateDb runtime');
-  const nowImpl = rawNow === undefined ? Date.now : rawNow;
+  const nowImpl = rawNow === undefined ? defaultNow : rawNow;
   if (typeof nowImpl !== 'function') {
     throw new TypeError('startRateDb runtime.nowImpl must be a function');
   }
@@ -1251,7 +1359,7 @@ export function startRateDb(config, runtime = {}) {
   ensureDockerImage(
     POSTGRES_IMAGE,
     {},
-    { spawnSyncImpl, sleepImpl, stderrWriteImpl }
+    { spawnSyncImpl, sleepImpl, nowImpl, stderrWriteImpl }
   );
 
   docker(
