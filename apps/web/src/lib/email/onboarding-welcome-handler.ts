@@ -15,6 +15,7 @@ import { createLogger } from '@/lib/logger';
 import {
   DEFAULT_ONBOARDING_EMAIL_FROM,
   DEFAULT_ONBOARDING_EMAIL_REPLY_TO,
+  parseEmailAddress,
   sendBrevoOnboardingEmail,
   type BrevoSendInput,
   type BrevoSendOptions,
@@ -55,6 +56,7 @@ const MISSING_SCHEMA_ERROR_CODES: ReadonlySet<string> = new Set([
 
 const VALID_CLAIM_STATUSES: ReadonlySet<string> = new Set([
   'pending',
+  'sending',
   'sent',
   'failed',
   'unknown',
@@ -367,7 +369,22 @@ export async function handleOnboardingWelcomePost(
       ? envSource.RATE_EMAIL_UNSUBSCRIBE_SECRET
       : undefined
   );
-  if (!apiKey || !unsubSecret) {
+  const publicOrigin = normalizeOpenApiServerOrigin(
+    readEnvString(envSource, 'APP_PUBLIC_URL') || 'https://rate.vn'
+  );
+  const fromAddress =
+    readEnvString(envSource, 'RATE_ONBOARDING_EMAIL_FROM') ||
+    DEFAULT_ONBOARDING_EMAIL_FROM;
+  const replyToAddress =
+    readEnvString(envSource, 'RATE_ONBOARDING_EMAIL_REPLY_TO') ||
+    DEFAULT_ONBOARDING_EMAIL_REPLY_TO;
+  if (
+    !apiKey ||
+    !unsubSecret ||
+    !publicOrigin.startsWith('https://') ||
+    !parseEmailAddress(fromAddress) ||
+    !parseEmailAddress(replyToAddress)
+  ) {
     return jsonPrivateNoStore(200, {
       ok: true,
       status: 'skipped',
@@ -456,16 +473,6 @@ export async function handleOnboardingWelcomePost(
     });
   }
 
-  const publicOrigin = normalizeOpenApiServerOrigin(
-    readEnvString(envSource, 'APP_PUBLIC_URL') || 'https://rate.vn'
-  );
-  const fromAddress =
-    readEnvString(envSource, 'RATE_ONBOARDING_EMAIL_FROM') ||
-    DEFAULT_ONBOARDING_EMAIL_FROM;
-  const replyToAddress =
-    readEnvString(envSource, 'RATE_ONBOARDING_EMAIL_REPLY_TO') ||
-    DEFAULT_ONBOARDING_EMAIL_REPLY_TO;
-
   let unsubscribeToken: string;
   try {
     unsubscribeToken = signEmailUnsubscribeToken(
@@ -486,32 +493,54 @@ export async function handleOnboardingWelcomePost(
     return jsonPrivateNoStore(202, {
       ok: true,
       status: 'failed',
+      locale,
       errorCode: 'TOKEN_SIGN_ERROR',
     });
   }
 
   const unsubscribeUrl = `${publicOrigin}/api/v1/rate/email/unsubscribe?token=${encodeURIComponent(unsubscribeToken)}&locale=${locale}`;
   const displayName = extractUserDisplayName(auth.user);
-  const rendered = renderOnboardingEmail({
-    locale,
-    displayName,
-    unsubscribeUrl,
-    siteUrl: publicOrigin,
-  });
+  let rendered: ReturnType<typeof renderOnboardingEmail>;
+  try {
+    rendered = renderOnboardingEmail({
+      locale,
+      displayName,
+      unsubscribeUrl,
+      siteUrl: publicOrigin,
+    });
+  } catch {
+    await completeClaimSafely(rpcClient, {
+      p_claim_nonce: claim.claim_nonce,
+      p_status: 'failed',
+      p_provider_message_id: null,
+      p_last_error_code: 'RENDER_ERROR',
+    });
+    return jsonPrivateNoStore(202, {
+      ok: true,
+      status: 'failed',
+      locale,
+      errorCode: 'RENDER_ERROR',
+    });
+  }
 
   const sendEmail = deps?.sendEmail ?? sendBrevoOnboardingEmail;
-  const outcome = await sendEmail({
-    apiKey,
-    from: fromAddress,
-    replyTo: replyToAddress,
-    toEmail: recipientEmail,
-    toName: displayName,
-    subject: rendered.subject,
-    htmlContent: rendered.html,
-    textContent: rendered.text,
-    unsubscribeUrl,
-    locale,
-  });
+  let outcome: BrevoSendOutcome;
+  try {
+    outcome = await sendEmail({
+      apiKey,
+      from: fromAddress,
+      replyTo: replyToAddress,
+      toEmail: recipientEmail,
+      toName: displayName,
+      subject: rendered.subject,
+      htmlContent: rendered.html,
+      textContent: rendered.text,
+      unsubscribeUrl,
+      locale,
+    });
+  } catch {
+    outcome = { status: 'unknown', errorCode: 'SEND_THREW' };
+  }
 
   await completeClaimSafely(rpcClient, {
     p_claim_nonce: claim.claim_nonce,

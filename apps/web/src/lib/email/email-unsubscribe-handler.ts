@@ -51,6 +51,13 @@ const UNSAFE_KEYS: ReadonlySet<string> = new Set([
 export const emailUnsubscribePostRateLimiter =
   new BoundedSlidingWindowRateLimiter({
     windowMs: 60_000,
+    maxRequests: 120,
+    maxBuckets: 5_000,
+  });
+
+export const emailUnsubscribeUidRateLimiter =
+  new BoundedSlidingWindowRateLimiter({
+    windowMs: 60_000,
     maxRequests: 20,
     maxBuckets: 5_000,
   });
@@ -60,6 +67,7 @@ export interface EmailUnsubscribeDeps {
   fetchImpl?: typeof fetch;
   dnsLookup?: WebhookDnsLookupAllFn;
   rateLimiter?: Pick<BoundedSlidingWindowRateLimiter, 'allow'>;
+  uidRateLimiter?: Pick<BoundedSlidingWindowRateLimiter, 'allow'>;
   nowIso?: () => string;
 }
 
@@ -841,7 +849,7 @@ export async function handleEmailUnsubscribePost(
   const clientKey = extractClientRateLimitKey(request.headers);
   if (!limiter.allow(clientKey)) {
     return rateLimitExceededResponse(
-      'Rate limit exceeded. Maximum 20 unsubscribe requests per minute.',
+      'Rate limit exceeded. Maximum 120 unsubscribe requests per minute per client IP.',
       EMAIL_UNSUBSCRIBE_NO_STORE_HEADERS,
       60
     );
@@ -870,6 +878,15 @@ export async function handleEmailUnsubscribePost(
       code: verified.code,
       error: verified.error,
     });
+  }
+
+  const uidLimiter = deps?.uidRateLimiter ?? emailUnsubscribeUidRateLimiter;
+  if (!uidLimiter.allow(verified.payload.uid)) {
+    return rateLimitExceededResponse(
+      'Rate limit exceeded. Maximum 20 unsubscribe requests per minute per account.',
+      EMAIL_UNSUBSCRIBE_NO_STORE_HEADERS,
+      60
+    );
   }
 
   const rawWebhook = readEnvString(

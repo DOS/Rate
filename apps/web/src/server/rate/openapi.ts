@@ -2369,7 +2369,7 @@ function buildBaseRateOpenApiSpec(
               'Request body exceeds 4,096 bytes (`code: "PAYLOAD_TOO_LARGE"`).'
             ),
             '429': rateLimitedResponse(
-              'More than 20 unsubscribe requests per minute from this client IP.'
+              'More than 120 unsubscribe requests per minute from this client IP or 20 per minute per account.'
             ),
             '502': errorResponse(
               'Unsubscribe persistence webhook failed (`code: "PERSIST_FAILED"`).'

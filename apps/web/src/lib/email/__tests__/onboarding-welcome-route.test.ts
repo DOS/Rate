@@ -151,10 +151,13 @@ async function runTests() {
     assert.deepEqual(json, { ok: true, status: 'skipped', reason: 'disabled' });
   }
 
-  // 4. Missing BREVO_API_KEY or RATE_EMAIL_UNSUBSCRIBE_SECRET -> skipped/unconfigured
+  // 4. Missing or invalid config (BREVO_API_KEY, secret, non-HTTPS APP_PUBLIC_URL, invalid From/Reply-To) skips BEFORE calling claim RPC
   for (const overrides of [
     { BREVO_API_KEY: '' },
     { RATE_EMAIL_UNSUBSCRIBE_SECRET: '' },
+    { APP_PUBLIC_URL: 'http://rate.vn' },
+    { RATE_ONBOARDING_EMAIL_FROM: 'not-an-email' },
+    { RATE_ONBOARDING_EMAIL_REPLY_TO: 'not-an-email' },
   ]) {
     const fake = createFakeRateClient({});
     const res = await handleOnboardingWelcomePost(makeRequest(), {
@@ -163,6 +166,7 @@ async function runTests() {
       authenticate: async () => makeAuth(fake),
     });
     assert.equal(res.status, 200);
+    assert.equal(fake.calls.length, 0);
     const json = (await res.json()) as Record<string, unknown>;
     assert.deepEqual(json, {
       ok: true,
@@ -241,7 +245,7 @@ async function runTests() {
   {
     const fake = createFakeRateClient({
       claimData: [
-        { claimed: true, claim_nonce: TEST_CLAIM_NONCE, status: 'sending' },
+        { claimed: true, claim_nonce: TEST_CLAIM_NONCE, status: 'pending' },
       ],
     });
     let sentPayload: BrevoSendInput | null = null;
@@ -317,7 +321,7 @@ async function runTests() {
       claimData: {
         claimed: true,
         claim_nonce: TEST_CLAIM_NONCE,
-        status: 'sending',
+        status: 'pending',
       },
     });
     const res = await handleOnboardingWelcomePost(
@@ -345,6 +349,46 @@ async function runTests() {
         p_status: outcome.status,
         p_provider_message_id: null,
         p_last_error_code: outcome.errorCode,
+      },
+    });
+  }
+
+  // 10. Unexpected throw from sendEmail completes claim as unknown (never stuck in pending)
+  {
+    const fake = createFakeRateClient({
+      claimData: {
+        claimed: true,
+        claim_nonce: TEST_CLAIM_NONCE,
+        status: 'pending',
+      },
+    });
+    const res = await handleOnboardingWelcomePost(
+      makeRequest({ locale: 'vi' }),
+      {
+        env: makeEnv(),
+        rateLimiter: ALLOW_ALL_LIMITER,
+        authenticate: async () => makeAuth(fake),
+        sendEmail: async () => {
+          throw new Error('unexpected crash');
+        },
+      }
+    );
+    assert.equal(res.status, 202);
+    const json = (await res.json()) as Record<string, unknown>;
+    assert.deepEqual(json, {
+      ok: true,
+      status: 'unknown',
+      locale: 'vi',
+      errorCode: 'SEND_THREW',
+    });
+    assert.equal(fake.calls.length, 2);
+    assert.deepEqual(fake.calls[1], {
+      fn: 'complete_onboarding_email',
+      args: {
+        p_claim_nonce: TEST_CLAIM_NONCE,
+        p_status: 'unknown',
+        p_provider_message_id: null,
+        p_last_error_code: 'SEND_THREW',
       },
     });
   }

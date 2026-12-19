@@ -276,7 +276,7 @@ async function runTests() {
     assert.equal(json.code, 'PERSIST_FAILED');
   }
 
-  // 8. Rate limiter returns 429
+  // 8. Both IP rate limiter and per-UID rate limiter return 429
   {
     const req = new Request('https://rate.vn/api/v1/rate/email/unsubscribe', {
       method: 'POST',
@@ -286,6 +286,21 @@ async function runTests() {
       rateLimiter: { allow: () => false },
     });
     assert.equal(res.status, 429);
+
+    const uidReq = new Request(
+      `https://rate.vn/api/v1/rate/email/unsubscribe?token=${encodeURIComponent(token)}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: 'List-Unsubscribe=One-Click',
+      }
+    );
+    const uidRes = await handleEmailUnsubscribePost(uidReq, {
+      env: makeEnv(),
+      rateLimiter: ALLOW_ALL_LIMITER,
+      uidRateLimiter: { allow: () => false },
+    });
+    assert.equal(uidRes.status, 429);
   }
 
   console.warn('✅ email-unsubscribe-route.test.ts passed');

@@ -48,7 +48,7 @@ export interface ParsedEmailAddress {
 }
 
 const MAX_RESPONSE_BODY_BYTES = 4_096;
-const MAX_PROVIDER_MESSAGE_ID_LEN = 256;
+const MAX_PROVIDER_MESSAGE_ID_LEN = 255;
 const CONTROL_CHARS_RE = /\p{Cc}/u;
 const CONTROL_CHARS_GLOBAL_RE = /\p{Cc}+/gu;
 const HAS_LONE_SURROGATE_RE =
