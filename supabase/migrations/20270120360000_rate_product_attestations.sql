@@ -66,8 +66,8 @@ CREATE TABLE IF NOT EXISTS rate.product_attestations (
   expires_at           timestamptz NULL,
   created_at           timestamptz NOT NULL DEFAULT now(),
   updated_at           timestamptz NOT NULL DEFAULT now(),
-  CONSTRAINT uq_rate_product_attestations_uid UNIQUE (attestation_uid),
-  CONSTRAINT uq_rate_product_attestations_identity UNIQUE (id, attestation_uid, chain_id, schema_uid),
+  CONSTRAINT uq_rate_product_attestations_chain_uid UNIQUE (chain_id, attestation_uid),
+  CONSTRAINT uq_rate_product_attestations_identity UNIQUE (id, chain_id, attestation_uid, schema_uid),
   CONSTRAINT product_attestations_chain_id_check CHECK (
     chain_id IN (7979, 3939)
   ),
@@ -159,8 +159,8 @@ CREATE TABLE IF NOT EXISTS rate.product_attestation_revocation_outbox (
   created_at         timestamptz NOT NULL DEFAULT now(),
   updated_at         timestamptz NOT NULL DEFAULT now(),
   CONSTRAINT product_attestation_outbox_attestation_fk
-    FOREIGN KEY (attestation_id, attestation_uid, chain_id, schema_uid)
-    REFERENCES rate.product_attestations(id, attestation_uid, chain_id, schema_uid)
+    FOREIGN KEY (attestation_id, chain_id, attestation_uid, schema_uid)
+    REFERENCES rate.product_attestations(id, chain_id, attestation_uid, schema_uid)
     ON DELETE RESTRICT,
   CONSTRAINT product_attestation_outbox_chain_id_check CHECK (
     chain_id IN (7979, 3939)
@@ -191,8 +191,8 @@ CREATE TABLE IF NOT EXISTS rate.product_attestation_revocation_outbox (
   )
 );
 
-CREATE UNIQUE INDEX IF NOT EXISTS uq_rate_product_attestation_outbox_inflight_uid
-  ON rate.product_attestation_revocation_outbox (attestation_uid)
+CREATE UNIQUE INDEX IF NOT EXISTS uq_rate_product_attestation_outbox_inflight_chain_uid
+  ON rate.product_attestation_revocation_outbox (chain_id, attestation_uid)
   WHERE status IN ('pending', 'processing');
 
 CREATE INDEX IF NOT EXISTS idx_rate_product_attestation_outbox_poll
@@ -212,48 +212,54 @@ LANGUAGE plpgsql
 SET search_path = ''
 AS $$
 BEGIN
-  IF NEW.id IS DISTINCT FROM OLD.id
-     OR NEW.master_product_id IS DISTINCT FROM OLD.master_product_id
-     OR NEW.chain_id IS DISTINCT FROM OLD.chain_id
-     OR NEW.schema_uid IS DISTINCT FROM OLD.schema_uid
-     OR NEW.attestation_uid IS DISTINCT FROM OLD.attestation_uid
-     OR NEW.evidence_bundle_hash IS DISTINCT FROM OLD.evidence_bundle_hash
-     OR NEW.canonical_jcs_bytes IS DISTINCT FROM OLD.canonical_jcs_bytes
-     OR NEW.tx_hash IS DISTINCT FROM OLD.tx_hash
-     OR NEW.verifier_tier IS DISTINCT FROM OLD.verifier_tier
-     OR NEW.active_cert_count IS DISTINCT FROM OLD.active_cert_count
-     OR NEW.expires_at IS DISTINCT FROM OLD.expires_at THEN
-    RAISE EXCEPTION 'Immutable attestation proof columns on rate.product_attestations cannot be modified';
+  IF TG_OP = 'UPDATE' THEN
+    IF NEW.id IS DISTINCT FROM OLD.id
+       OR NEW.master_product_id IS DISTINCT FROM OLD.master_product_id
+       OR NEW.chain_id IS DISTINCT FROM OLD.chain_id
+       OR NEW.schema_uid IS DISTINCT FROM OLD.schema_uid
+       OR NEW.attestation_uid IS DISTINCT FROM OLD.attestation_uid
+       OR NEW.evidence_bundle_hash IS DISTINCT FROM OLD.evidence_bundle_hash
+       OR NEW.canonical_jcs_bytes IS DISTINCT FROM OLD.canonical_jcs_bytes
+       OR NEW.tx_hash IS DISTINCT FROM OLD.tx_hash
+       OR NEW.verifier_tier IS DISTINCT FROM OLD.verifier_tier
+       OR NEW.active_cert_count IS DISTINCT FROM OLD.active_cert_count
+       OR NEW.expires_at IS DISTINCT FROM OLD.expires_at THEN
+      RAISE EXCEPTION 'Immutable attestation proof columns on rate.product_attestations cannot be modified';
+    END IF;
+    IF OLD.status IN ('superseded', 'regulatory_revoked')
+       AND NEW.status IS DISTINCT FROM OLD.status THEN
+      RAISE EXCEPTION 'Terminal revocation status % on rate.product_attestations cannot be changed', OLD.status;
+    END IF;
+    IF OLD.status = 'expired'
+       AND NEW.status = 'active' THEN
+      RAISE EXCEPTION 'Expired attestation on rate.product_attestations cannot transition back to active';
+    END IF;
+    IF OLD.revoked_at IS NOT NULL
+       AND NEW.revoked_at IS DISTINCT FROM OLD.revoked_at THEN
+      RAISE EXCEPTION 'revoked_at on rate.product_attestations cannot be modified once set';
+    END IF;
+    IF OLD.superseded_by_uid IS NOT NULL
+       AND NEW.superseded_by_uid IS DISTINCT FROM OLD.superseded_by_uid THEN
+      RAISE EXCEPTION 'superseded_by_uid on rate.product_attestations cannot be modified once set';
+    END IF;
   END IF;
-  IF OLD.status IN ('superseded', 'regulatory_revoked')
-     AND NEW.status IS DISTINCT FROM OLD.status THEN
-    RAISE EXCEPTION 'Terminal revocation status % on rate.product_attestations cannot be changed', OLD.status;
-  END IF;
-  IF OLD.status = 'expired'
-     AND NEW.status = 'active' THEN
-    RAISE EXCEPTION 'Expired attestation on rate.product_attestations cannot transition back to active';
-  END IF;
-  IF OLD.revoked_at IS NOT NULL
-     AND NEW.revoked_at IS DISTINCT FROM OLD.revoked_at THEN
-    RAISE EXCEPTION 'revoked_at on rate.product_attestations cannot be modified once set';
-  END IF;
-  IF OLD.superseded_by_uid IS NOT NULL
-     AND NEW.superseded_by_uid IS DISTINCT FROM OLD.superseded_by_uid THEN
-    RAISE EXCEPTION 'superseded_by_uid on rate.product_attestations cannot be modified once set';
-  END IF;
+
   IF NEW.superseded_by_uid IS NOT NULL
      AND NOT EXISTS (
        SELECT 1
        FROM rate.product_attestations p
-       WHERE p.attestation_uid = NEW.superseded_by_uid
-         AND p.chain_id = NEW.chain_id
+       WHERE p.chain_id = NEW.chain_id
+         AND p.attestation_uid = NEW.superseded_by_uid
          AND p.schema_uid = NEW.schema_uid
      ) THEN
     RAISE EXCEPTION 'superseded_by_uid % must reference an existing attestation on chain_id % and schema_uid %',
       NEW.superseded_by_uid, NEW.chain_id, NEW.schema_uid;
   END IF;
-  NEW.created_at := OLD.created_at;
-  NEW.updated_at := now();
+
+  IF TG_OP = 'UPDATE' THEN
+    NEW.created_at := OLD.created_at;
+    NEW.updated_at := now();
+  END IF;
   RETURN NEW;
 END;
 $$;
@@ -325,7 +331,7 @@ $revoke_attestation_guard_extra_roles$;
 
 DROP TRIGGER IF EXISTS trg_product_attestations_guard ON rate.product_attestations;
 CREATE TRIGGER trg_product_attestations_guard
-  BEFORE UPDATE ON rate.product_attestations
+  BEFORE INSERT OR UPDATE ON rate.product_attestations
   FOR EACH ROW
   EXECUTE FUNCTION rate.product_attestations_guard();
 
@@ -435,12 +441,12 @@ BEGIN
 
   -- Verify expected indexes exist
   FOREACH v_idx IN ARRAY ARRAY[
-    'uq_rate_product_attestations_uid',
+    'uq_rate_product_attestations_chain_uid',
     'uq_rate_product_attestations_identity',
     'idx_rate_product_attestations_master_status',
     'idx_rate_product_attestations_chain_schema',
     'idx_rate_product_attestations_active_expires',
-    'uq_rate_product_attestation_outbox_inflight_uid',
+    'uq_rate_product_attestation_outbox_inflight_chain_uid',
     'idx_rate_product_attestation_outbox_poll',
     'idx_rate_product_attestation_outbox_attestation_id'
   ] LOOP
@@ -453,6 +459,23 @@ BEGIN
       RAISE EXCEPTION 'Missing expected index rate.%', v_idx;
     END IF;
   END LOOP;
+
+  -- Verify trg_product_attestations_guard fires on BEFORE INSERT OR UPDATE
+  IF NOT EXISTS (
+    SELECT 1
+    FROM pg_catalog.pg_trigger t
+    JOIN pg_catalog.pg_class c ON c.oid = t.tgrelid
+    JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+    WHERE n.nspname = 'rate'
+      AND c.relname = 'product_attestations'
+      AND t.tgname = 'trg_product_attestations_guard'
+      AND NOT t.tgisinternal
+      AND (t.tgtype & 2) <> 0
+      AND (t.tgtype & 4) <> 0
+      AND (t.tgtype & 16) <> 0
+  ) THEN
+    RAISE EXCEPTION 'Trigger trg_product_attestations_guard must fire on BEFORE INSERT OR UPDATE';
+  END IF;
 
   -- Verify zero EXECUTE on trigger functions for runtime roles
   FOREACH v_fn_oid IN ARRAY ARRAY[

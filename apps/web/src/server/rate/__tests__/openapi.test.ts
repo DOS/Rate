@@ -1816,8 +1816,29 @@ async function main() {
     /cluster-wide.*median price.*all valid offers/i
   );
 
+  // DOS/Rate#4366: GET /api/v1/rate/origin-evidence/{uid} documents optional chain selector defaulting to Mainnet 7979.
+  const originEvidenceGet =
+    spec.paths['/api/v1/rate/origin-evidence/{uid}']?.get;
+  assert.ok(
+    originEvidenceGet,
+    'GET /api/v1/rate/origin-evidence/{uid} must exist'
+  );
+  const originEvidenceChainParam = originEvidenceGet.parameters?.find(
+    (param) => param.name === 'chain'
+  );
+  assert.ok(
+    originEvidenceChainParam,
+    'origin-evidence endpoint must document optional chain query parameter'
+  );
+  assert.equal(originEvidenceChainParam.in, 'query');
+  assert.equal(originEvidenceChainParam.required, false);
+  assert.deepEqual(
+    (originEvidenceChainParam.schema as { enum?: unknown })?.enum,
+    ['mainnet', 'testnet', '7979', '3939']
+  );
+
   console.warn(
-    `✅ OpenAPI ReviewItem schema, >=80% response coverage (${(totalCoverage * 100).toFixed(1)}% total, ${(twoXxCoverage * 100).toFixed(1)}% 2xx) & endpoint parity suite passed (#2041, #2080, #2095, #2122, #2173, #2444, #2456, #2467, #2547, #2552, #3729, #4281)`
+    `✅ OpenAPI ReviewItem schema, >=80% response coverage (${(totalCoverage * 100).toFixed(1)}% total, ${(twoXxCoverage * 100).toFixed(1)}% 2xx) & endpoint parity suite passed (#2041, #2080, #2095, #2122, #2173, #2444, #2456, #2467, #2547, #2552, #3729, #4281, #4366)`
   );
 }
 

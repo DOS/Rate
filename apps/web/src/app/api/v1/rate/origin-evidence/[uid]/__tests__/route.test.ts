@@ -279,7 +279,83 @@ describe('GET /api/v1/rate/origin-evidence/[uid] (DOS/Rate#4358)', () => {
     assert.equal(queriedUrls.length, 2);
     for (const url of queriedUrls) {
       assert.equal(url.pathname, '/rest/v1/product_attestations');
+      assert.equal(url.searchParams.get('chain_id'), 'eq.7979');
       assert.equal(url.searchParams.get('attestation_uid'), `eq.${SAMPLE_UID}`);
+    }
+  });
+
+  it('filters by chain_id for ?chain=mainnet|testnet|7979|3939 (DOS/Rate#4366)', async () => {
+    const cases: Array<{ query: string; expectedChainId: string }> = [
+      { query: '', expectedChainId: 'eq.7979' },
+      { query: '?chain=mainnet', expectedChainId: 'eq.7979' },
+      { query: '?chain=MAINNET', expectedChainId: 'eq.7979' },
+      { query: '?chain=7979', expectedChainId: 'eq.7979' },
+      { query: '?chain=testnet', expectedChainId: 'eq.3939' },
+      { query: '?chain=Testnet', expectedChainId: 'eq.3939' },
+      { query: '?chain=3939', expectedChainId: 'eq.3939' },
+    ];
+
+    for (const [idx, testCase] of cases.entries()) {
+      const queriedUrls: URL[] = [];
+      await withStubbedSupabase(
+        (url) => {
+          queriedUrls.push(url);
+          return jsonResponse(200, {
+            attestation_uid: SAMPLE_UID,
+            evidence_bundle_hash: SAMPLE_BUILT.payload.certBundleHash,
+            canonical_jcs_bytes: SAMPLE_BUILT.canonicalJcsJson,
+          });
+        },
+        async () => {
+          const req = new NextRequest(
+            `https://rate.vn/api/v1/rate/origin-evidence/${SAMPLE_UID}.json${testCase.query}`,
+            { headers: { 'x-forwarded-for': `203.0.113.${30 + idx}` } }
+          );
+          const res = await route.GET(req, {
+            params: Promise.resolve({ uid: `${SAMPLE_UID}.json` }),
+          });
+          assert.equal(
+            res.status,
+            200,
+            `query=${testCase.query} must return 200`
+          );
+        }
+      );
+      assert.equal(queriedUrls.length, 1);
+      assert.equal(
+        queriedUrls[0]?.searchParams.get('chain_id'),
+        testCase.expectedChainId,
+        `query=${testCase.query} must filter chain_id=${testCase.expectedChainId}`
+      );
+      assert.equal(
+        queriedUrls[0]?.searchParams.get('attestation_uid'),
+        `eq.${SAMPLE_UID}`
+      );
+    }
+  });
+
+  it('rejects invalid or duplicate ?chain query parameters with 400 INVALID_CHAIN_PARAM + Cache-Control: no-store', async () => {
+    const invalidQueries = [
+      '?chain=',
+      '?chain=sepolia',
+      '?chain=1',
+      '?chain=7979.0',
+      '?chain=0x1f2b',
+      '?chain=mainnet&chain=testnet',
+    ];
+    for (const [idx, query] of invalidQueries.entries()) {
+      const req = new NextRequest(
+        `https://rate.vn/api/v1/rate/origin-evidence/${SAMPLE_UID}.json${query}`,
+        { headers: { 'x-forwarded-for': `203.0.113.${50 + idx}` } }
+      );
+      const res = await route.GET(req, {
+        params: Promise.resolve({ uid: `${SAMPLE_UID}.json` }),
+      });
+      assert.equal(res.status, 400, `query=${query} must return 400`);
+      assert.equal(res.headers.get('cache-control'), 'no-store');
+      const body = (await res.json()) as { ok: boolean; code: string };
+      assert.equal(body.ok, false);
+      assert.equal(body.code, 'INVALID_CHAIN_PARAM');
     }
   });
 });
