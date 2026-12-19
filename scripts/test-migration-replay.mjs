@@ -450,6 +450,261 @@ try {
     '15-digit IMEI must fail GTIN normalized_value CHECK constraint'
   );
 
+  // Product Origin Phase 3 attestation tables (20270120360000, DOS/Rate#4358):
+  // public read-only SELECT on rate.product_attestations, zero access on
+  // rate.product_attestation_revocation_outbox for anon/authenticated, zero
+  // access on both for authenticator/rate_worker, and immutability guard.
+  for (const role of ['authenticator', 'rate_worker']) {
+    for (const tbl of [
+      'rate.product_attestations',
+      'rate.product_attestation_revocation_outbox',
+    ]) {
+      assert.throws(
+        () => asRole(role, `SELECT id FROM ${tbl}`),
+        /permission denied/,
+        `${role} must not read ${tbl}`
+      );
+    }
+  }
+  for (const role of ['anon', 'authenticated']) {
+    assert.equal(
+      asRole(role, 'SELECT count(*) FROM rate.product_attestations'),
+      '0'
+    );
+    assert.throws(
+      () =>
+        asRole(
+          role,
+          'SELECT count(*) FROM rate.product_attestation_revocation_outbox'
+        ),
+      /permission denied/,
+      `${role} must not read rate.product_attestation_revocation_outbox`
+    );
+    assert.throws(
+      () =>
+        asRole(
+          role,
+          `INSERT INTO rate.product_attestations (
+             master_product_id, chain_id, schema_uid, attestation_uid,
+             evidence_bundle_hash, canonical_jcs_bytes, tx_hash,
+             verifier_tier, active_cert_count
+           ) VALUES (
+             '55555555-5555-4555-8555-555555554334', 7979,
+             '0x' || repeat('a', 64), '0x' || repeat('b', 64),
+             '0x' || repeat('c', 64), '{"ok":true}', '0x' || repeat('d', 64),
+             1, 1
+           )`
+        ),
+      /permission denied/,
+      `${role} must not write rate.product_attestations`
+    );
+  }
+  const attId = asRole(
+    'service_role',
+    `INSERT INTO rate.product_attestations (
+       master_product_id, chain_id, schema_uid, attestation_uid,
+       evidence_bundle_hash, canonical_jcs_bytes, tx_hash,
+       verifier_tier, active_cert_count
+     ) VALUES (
+       '55555555-5555-4555-8555-555555554334', 7979,
+       '0x' || repeat('a', 64), '0x' || repeat('b', 64),
+       '0x' || repeat('c', 64), '{"gtin14":"08934563138165"}', '0x' || repeat('d', 64),
+       1, 1
+     ) RETURNING id`
+  );
+  assert.equal(
+    asRole(
+      'anon',
+      `SELECT canonical_jcs_bytes FROM rate.product_attestations WHERE attestation_uid = '0x' || repeat('b', 64)`
+    ),
+    '{"gtin14":"08934563138165"}'
+  );
+  assert.throws(
+    () =>
+      asRole(
+        'service_role',
+        `UPDATE rate.product_attestations
+         SET canonical_jcs_bytes = '{"tampered":true}'
+         WHERE id = '${attId}'`
+      ),
+    /Immutable attestation proof columns/,
+    'canonical_jcs_bytes must be immutable after insert'
+  );
+  assert.throws(
+    () =>
+      asRole(
+        'service_role',
+        `DELETE FROM rate.product_attestations WHERE id = '${attId}'`
+      ),
+    /immutable audit proofs and cannot be deleted/,
+    'attestation proofs must not be deletable'
+  );
+  assert.throws(
+    () =>
+      asRole(
+        'service_role',
+        `DELETE FROM rate.master_products WHERE id = '55555555-5555-4555-8555-555555554334'`
+      ),
+    /foreign key constraint|violates foreign key/,
+    'deleting a master_product with attestations must be blocked by ON DELETE RESTRICT'
+  );
+  assert.throws(
+    () =>
+      asRole(
+        'service_role',
+        `INSERT INTO rate.product_attestation_revocation_outbox (
+           attestation_id, chain_id, schema_uid, attestation_uid, revocation_reason
+         ) VALUES (
+           '${attId}', 7979, '0x' || repeat('a', 64), '0x' || repeat('f', 64), 'regulatory_revoked'
+         )`
+      ),
+    /product_attestation_outbox_attestation_fk|violates foreign key/,
+    'outbox composite FK must reject mismatched attestation_uid'
+  );
+  asRole(
+    'service_role',
+    `INSERT INTO rate.product_attestation_revocation_outbox (
+       attestation_id, chain_id, schema_uid, attestation_uid, revocation_reason
+     ) VALUES (
+       '${attId}', 7979, '0x' || repeat('a', 64), '0x' || repeat('b', 64), 'regulatory_revoked'
+     )`
+  );
+  assert.equal(
+    asRole(
+      'service_role',
+      `SELECT status FROM rate.product_attestation_revocation_outbox WHERE attestation_id = '${attId}'`
+    ),
+    'pending'
+  );
+  // Exercise outbox BEFORE UPDATE trigger (pending -> processing -> completed + immutability guards)
+  asRole(
+    'service_role',
+    `UPDATE rate.product_attestation_revocation_outbox
+     SET status = 'processing', attempt_count = attempt_count + 1
+     WHERE attestation_id = '${attId}'`
+  );
+  assert.equal(
+    asRole(
+      'service_role',
+      `SELECT status || ':' || attempt_count::text FROM rate.product_attestation_revocation_outbox WHERE attestation_id = '${attId}'`
+    ),
+    'processing:1'
+  );
+  assert.throws(
+    () =>
+      asRole(
+        'service_role',
+        `UPDATE rate.product_attestation_revocation_outbox
+         SET attestation_uid = '0x' || repeat('f', 64)
+         WHERE attestation_id = '${attId}'`
+      ),
+    /Immutable target columns/,
+    'outbox target columns must be immutable after insert'
+  );
+  asRole(
+    'service_role',
+    `UPDATE rate.product_attestation_revocation_outbox
+     SET status = 'completed',
+         revocation_tx_hash = '0x' || repeat('e', 64),
+         processed_at = now()
+     WHERE attestation_id = '${attId}'`
+  );
+  assert.throws(
+    () =>
+      asRole(
+        'service_role',
+        `UPDATE rate.product_attestation_revocation_outbox
+         SET status = 'pending'
+         WHERE attestation_id = '${attId}'`
+      ),
+    /Completed revocation outbox job/,
+    'completed outbox row must not change status'
+  );
+  assert.throws(
+    () =>
+      asRole(
+        'service_role',
+        `UPDATE rate.product_attestation_revocation_outbox
+         SET revocation_tx_hash = '0x' || repeat('9', 64)
+         WHERE attestation_id = '${attId}'`
+      ),
+    /revocation_tx_hash on rate\.product_attestation_revocation_outbox cannot be modified once set/,
+    'outbox revocation_tx_hash must be immutable once set'
+  );
+  assert.throws(
+    () =>
+      asRole(
+        'service_role',
+        `UPDATE rate.product_attestations
+         SET expires_at = now() + interval '365 days'
+         WHERE id = '${attId}'`
+      ),
+    /Immutable attestation proof columns/,
+    'expires_at must be immutable after insert'
+  );
+  assert.throws(
+    () =>
+      asRole(
+        'service_role',
+        `UPDATE rate.product_attestations
+         SET status = 'regulatory_revoked', revocation_reason = 'regulatory_revoked'
+         WHERE id = '${attId}'`
+      ),
+    /product_attestations_revocation_state_check/,
+    'revoked status must require revoked_at IS NOT NULL'
+  );
+  assert.throws(
+    () =>
+      asRole(
+        'service_role',
+        `UPDATE rate.product_attestations
+         SET status = 'superseded',
+             revocation_reason = 'superseded',
+             revoked_at = now(),
+             superseded_by_uid = '0x' || repeat('7', 64)
+         WHERE id = '${attId}'`
+      ),
+    /superseded_by_uid .* must reference an existing attestation/,
+    'superseded_by_uid must reference an existing attestation on the same chain and schema'
+  );
+  asRole(
+    'service_role',
+    `UPDATE rate.product_attestations
+     SET status = 'regulatory_revoked', revocation_reason = 'regulatory_revoked', revoked_at = now()
+     WHERE id = '${attId}'`
+  );
+  assert.throws(
+    () =>
+      asRole(
+        'service_role',
+        `UPDATE rate.product_attestations
+         SET status = 'active', revocation_reason = NULL, revoked_at = NULL
+         WHERE id = '${attId}'`
+      ),
+    /Terminal revocation status/,
+    'revoked attestation must not transition back to active'
+  );
+  assert.throws(
+    () =>
+      asRole(
+        'service_role',
+        `UPDATE rate.product_attestations
+         SET revoked_at = now() + interval '1 hour'
+         WHERE id = '${attId}'`
+      ),
+    /revoked_at on rate\.product_attestations cannot be modified once set/,
+    'revoked_at must be immutable once set'
+  );
+  assert.throws(
+    () =>
+      asRole(
+        'service_role',
+        `DELETE FROM rate.product_attestations WHERE id = '${attId}'`
+      ),
+    /immutable audit proofs and cannot be deleted|product_attestation_outbox_attestation_fk|violates foreign key/,
+    'revoked attestation must remain non-deletable'
+  );
+
   console.log(
     `Rate migration replay passed: ${migrations.length} migrations applied twice on PostgreSQL 17, catalog/queue/vote RPCs exercised`
   );

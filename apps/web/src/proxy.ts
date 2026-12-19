@@ -129,6 +129,7 @@ const DYNAMIC_RATE_API_PATTERNS: readonly RegExp[] = [
   /^item-size\/[^/]+$/,
   /^merchants\/[^/]+$/,
   /^merchants\/[^/]+\/bait-report$/,
+  /^origin-evidence\/[^/]+$/,
   /^places\/[^/]+\/claim$/,
   /^places\/[^/]+\/google-photos$/,
   /^places\/[^/]+\/photos$/,
