@@ -881,11 +881,13 @@ async function main() {
     ['1_2_3_inch', '1/2.3-inch'],
   ] as const) {
     assert.equal(
-      buildCustomFieldDisplayRows({ sensor_format: code }, 'cameras', 'vi')[0]?.value,
+      buildCustomFieldDisplayRows({ sensor_format: code }, 'cameras', 'vi')[0]
+        ?.value,
       label
     );
     assert.equal(
-      buildCustomFieldDisplayRows({ sensor_format: code }, 'cameras', 'en')[0]?.value,
+      buildCustomFieldDisplayRows({ sensor_format: code }, 'cameras', 'en')[0]
+        ?.value,
       label
     );
   }
@@ -1601,6 +1603,72 @@ async function main() {
   assert.equal(
     customFieldsGroupHeading('en', 'bank-branches'),
     'Branch details'
+  );
+
+  // DOS/Rate#4419: FMCG plain spec row `origin_country` deduplication when
+  // ProductOriginRegulatorySection already renders structured origin, while
+  // keeping plain `origin_country` intact when `excludeKeys` is omitted.
+  const fmcgFields = {
+    dosage_form: 'softgel',
+    serving_size: '2 viên/ngày',
+    origin_country: 'Japan',
+  };
+  const fmcgDefaultVi = buildCustomFieldDisplayRows(
+    fmcgFields,
+    'supplements',
+    'vi'
+  );
+  assert.deepEqual(
+    fmcgDefaultVi.map((r) => r.key),
+    ['dosage_form', 'serving_size', 'origin_country']
+  );
+  assert.equal(fmcgDefaultVi[2]?.value, 'Nhật Bản');
+
+  const fmcgDedupedArray = buildCustomFieldDisplayRows(
+    fmcgFields,
+    'supplements',
+    'vi',
+    { excludeKeys: ['origin_country'] }
+  );
+  assert.deepEqual(
+    fmcgDedupedArray.map((r) => r.key),
+    ['dosage_form', 'serving_size']
+  );
+
+  const fmcgDedupedSet = buildCustomFieldDisplayRows(
+    fmcgFields,
+    'supplements',
+    'en',
+    { excludeKeys: new Set(['origin_country']) }
+  );
+  assert.deepEqual(
+    fmcgDedupedSet.map((r) => r.key),
+    ['dosage_form', 'serving_size']
+  );
+
+  // When `origin_country` is the ONLY custom field and deduplicated, returns [] (no empty spec card)
+  assert.deepEqual(
+    buildCustomFieldDisplayRows(
+      { origin_country: 'New Zealand' },
+      'mother-baby',
+      'vi',
+      {
+        excludeKeys: ['origin_country'],
+      }
+    ),
+    []
+  );
+
+  // Inherited/non-plain options must be ignored safely
+  const inheritedOptions = Object.create({ excludeKeys: ['origin_country'] });
+  assert.deepEqual(
+    buildCustomFieldDisplayRows(
+      fmcgFields,
+      'supplements',
+      'vi',
+      inheritedOptions
+    ).map((r) => r.key),
+    ['dosage_form', 'serving_size', 'origin_country']
   );
 
   console.warn('✅ Category custom_fields display & compare suite passed');

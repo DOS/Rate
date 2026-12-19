@@ -1,11 +1,16 @@
 import type {
+  CanonicalDisplayOrigin,
   ProductCertificationRecord,
   ProductCertificationVerificationStatus,
   ProductIdentifierRecord,
   ProductOriginProfile,
   ProductOriginProvenance,
 } from '@/lib/product-origin-profile';
-import { getCategoryRegulatoryChecklist } from '@/lib/product-origin-profile';
+import {
+  formatOriginCountryLabel,
+  getCategoryRegulatoryChecklist,
+  resolveCanonicalDisplayOrigin,
+} from '@/lib/product-origin-profile';
 import { buildDosChainVerifyLabels } from '@/lib/product-origin-verify-client';
 import { Badge, type BadgeProps } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -18,6 +23,7 @@ export interface ProductOriginRegulatorySectionProps {
   readonly profile: ProductOriginProfile;
   readonly categorySlug: string | null;
   readonly masterProductId?: string | null;
+  readonly locale?: string | null;
   readonly t: OriginTranslator;
 }
 
@@ -66,8 +72,135 @@ function certStatusBadgeVariant(
   }
 }
 
+function renderStandaloneOriginCard(
+  origin: CanonicalDisplayOrigin,
+  identifierCount: number,
+  locale: string | null | undefined,
+  t: OriginTranslator
+) {
+  if (origin.status === 'conflicted') {
+    return (
+      <div className="mb-[16px]">
+        <h3 className="mt-[0px]! mb-[10px]! text-[15px]! leading-[1.35]! font-semibold! text-fg-primary!">
+          {t('standaloneOriginHeading')}
+        </h3>
+        <div
+          className="flex min-w-0 flex-col gap-[8px] rounded-[12px] border border-solid border-border-subtle bg-surface p-[16px]"
+          data-testid="pdv-origin-standalone-card"
+          data-origin-status="conflicted"
+          data-origin-source={origin.source}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-[6px]">
+            <Badge variant="warning">{t('originStatusConflicted')}</Badge>
+            <Badge variant={provenanceBadgeVariant(origin.provenance)}>
+              {t(`prov_${origin.provenance}`)}
+            </Badge>
+          </div>
+          <p className="m-[0px]! text-[13px]! leading-[1.5]! text-fg-secondary!">
+            {t('originConflictedNote')}
+          </p>
+          {(origin.conflictingCountries.length >= 2 ||
+            origin.sourceListingCount > 0) && (
+            <dl className="m-[0px] grid grid-cols-1 gap-[4px] text-[13px] leading-[1.45]">
+              {origin.conflictingCountries.length >= 2 && (
+                <div className="flex flex-wrap gap-x-[6px]">
+                  <dt className="text-fg-secondary">
+                    {t('fieldReportedCountries')}:
+                  </dt>
+                  <dd
+                    className="m-[0px] font-medium text-fg-primary"
+                    data-testid="pdv-origin-conflicting-countries"
+                  >
+                    {origin.conflictingCountries
+                      .map((code) => formatOriginCountryLabel(code, locale))
+                      .join(', ')}
+                  </dd>
+                </div>
+              )}
+              {origin.sourceListingCount > 0 && (
+                <div className="flex flex-wrap gap-x-[6px]">
+                  <dt className="text-fg-secondary">
+                    {t('fieldConflictingListingCount')}:
+                  </dt>
+                  <dd className="rate-tabular m-[0px] font-medium text-fg-primary">
+                    {origin.sourceListingCount}
+                  </dd>
+                </div>
+              )}
+            </dl>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  const countryLabel = formatOriginCountryLabel(origin.countryOfOrigin, locale);
+
+  return (
+    <div className="mb-[16px]">
+      <h3 className="mt-[0px]! mb-[10px]! text-[15px]! leading-[1.35]! font-semibold! text-fg-primary!">
+        {t('standaloneOriginHeading')}
+      </h3>
+      <div
+        className="flex min-w-0 flex-col gap-[8px] rounded-[12px] border border-solid border-border-subtle bg-surface p-[16px]"
+        data-testid="pdv-origin-standalone-card"
+        data-origin-status="resolved"
+        data-origin-source={origin.source}
+        data-origin-country={origin.countryOfOrigin}
+      >
+        <div className="flex flex-wrap items-center justify-between gap-[6px]">
+          <Badge variant="default">{t('originStatusResolved')}</Badge>
+          <Badge variant={provenanceBadgeVariant(origin.provenance)}>
+            {t(`prov_${origin.provenance}`)}
+          </Badge>
+        </div>
+        <dl className="m-[0px] grid grid-cols-1 gap-[4px] text-[13px] leading-[1.45]">
+          <div className="flex flex-wrap gap-x-[6px]">
+            <dt className="text-fg-secondary">{t('fieldCountryOfOrigin')}:</dt>
+            <dd
+              className="m-[0px] font-semibold text-fg-primary"
+              data-testid="pdv-origin-country-value"
+            >
+              {countryLabel}
+            </dd>
+          </div>
+          {origin.sourceListingCount !== null &&
+            origin.sourceListingCount > 0 && (
+              <div className="flex flex-wrap gap-x-[6px]">
+                <dt className="text-fg-secondary">
+                  {t('fieldSourceListingCount')}:
+                </dt>
+                <dd className="rate-tabular m-[0px] font-medium text-fg-primary">
+                  {origin.sourceListingCount}
+                </dd>
+              </div>
+            )}
+        </dl>
+        {origin.sourceUrl && (
+          <div className="pt-[2px]">
+            <a
+              href={origin.sourceUrl}
+              target="_blank"
+              rel="noopener noreferrer nofollow"
+              className="text-[12px] font-medium text-ink-primary underline underline-offset-2"
+            >
+              {t('sourceLink')}
+            </a>
+          </div>
+        )}
+      </div>
+      {identifierCount === 0 && (
+        <p className="mt-[10px]! mb-[0px]! text-[12px]! leading-[1.45]! text-fg-secondary!">
+          {t('standaloneOriginHonestyNote')}
+        </p>
+      )}
+    </div>
+  );
+}
+
 function renderIdentifierCard(
   item: ProductIdentifierRecord,
+  locale: string | null | undefined,
   t: OriginTranslator
 ) {
   return (
@@ -98,7 +231,7 @@ function renderIdentifierCard(
           <div className="flex flex-wrap gap-x-[6px]">
             <dt className="text-fg-secondary">{t('fieldCountryOfOrigin')}:</dt>
             <dd className="m-[0px] font-medium text-fg-primary">
-              {item.countryOfOrigin}
+              {formatOriginCountryLabel(item.countryOfOrigin, locale)}
             </dd>
           </div>
         )}
@@ -222,13 +355,18 @@ export default function ProductOriginRegulatorySection({
   profile,
   categorySlug,
   masterProductId,
+  locale,
   t,
 }: ProductOriginRegulatorySectionProps) {
   const attestation = profile.attestation ?? null;
+  const canonicalOrigin = resolveCanonicalDisplayOrigin(profile);
+  const showStandaloneOrigin =
+    canonicalOrigin !== null && canonicalOrigin.source === 'origin_profile';
   const hasRecords =
     profile.identifiers.length > 0 ||
     profile.certifications.length > 0 ||
-    attestation !== null;
+    attestation !== null ||
+    canonicalOrigin !== null;
 
   if (!hasRecords) {
     const guide = getCategoryRegulatoryChecklist(categorySlug);
@@ -341,13 +479,23 @@ export default function ProductOriginRegulatorySection({
         </div>
       )}
 
+      {showStandaloneOrigin &&
+        renderStandaloneOriginCard(
+          canonicalOrigin,
+          profile.identifiers.length,
+          locale,
+          t
+        )}
+
       {profile.identifiers.length > 0 && (
         <div className="mb-[16px]">
           <h3 className="mt-[0px]! mb-[10px]! text-[15px]! leading-[1.35]! font-semibold! text-fg-primary!">
             {t('identifiersHeading')}
           </h3>
           <div className="grid grid-cols-1 gap-[12px] sm:grid-cols-2">
-            {profile.identifiers.map((item) => renderIdentifierCard(item, t))}
+            {profile.identifiers.map((item) =>
+              renderIdentifierCard(item, locale, t)
+            )}
           </div>
           <p className="mt-[10px]! mb-[0px]! text-[12px]! leading-[1.45]! text-fg-secondary!">
             {t('gs1HonestyNote')}

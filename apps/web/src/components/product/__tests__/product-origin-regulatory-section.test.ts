@@ -600,4 +600,306 @@ describe('ProductOriginRegulatorySection (DOS/Rate#4334)', () => {
     assert.equal(revokedOutcome.status, 'revoked');
     assert.equal(revokedOutcome.reason, 'DB_REGULATORY_REVOKED');
   });
+
+  it('renders standalone resolved origin + provenance badge with 0 identifiers and alongside FMCG certifications (DOS/Rate#4419)', () => {
+    const tVi = makeTranslator(
+      viMessages.productOrigin as Record<string, string>
+    );
+    const tEn = makeTranslator(
+      enMessages.productOrigin as Record<string, string>
+    );
+    const masterId = '22222222-2222-4222-8222-222222224419';
+
+    // 1. Standalone resolved origin with 0 identifiers + VN DKSP certification (FMCG case)
+    const fmcgViHtml = renderToStaticMarkup(
+      React.createElement(ProductOriginRegulatorySection, {
+        profile: {
+          schemaReady: true,
+          identifiers: [],
+          certifications: [
+            {
+              id: '20000000-0000-4000-8000-000000004419',
+              masterProductId: masterId,
+              itemId: null,
+              certType: 'vn_attp_dksp',
+              certNumber: '7221/2019/DKSP',
+              issuingAuthority: 'Cục ATTP (Bộ Y tế)',
+              holderName: null,
+              holderBusinessId: null,
+              issuedAt: '2019-06-01',
+              expiresAt: null,
+              vietnameseSubLabelRequired: true,
+              officialLookupUrl: 'https://nghidinh15.vfa.gov.vn',
+              verificationStatus: 'authority_matched',
+              provenance: 'regulatory_registry',
+              notes: null,
+            },
+          ],
+          originProfile: {
+            masterProductId: masterId,
+            countryOfOrigin: 'JP',
+            originStatus: 'resolved',
+            conflictingCountries: [],
+            provenance: 'open_catalog',
+            sourceUrl: 'https://catalog.example/jp-supplement',
+            sourceListingCount: 3,
+            verifiedAt: null,
+          },
+        },
+        categorySlug: 'supplements',
+        masterProductId: masterId,
+        locale: 'vi',
+        t: tVi,
+      })
+    );
+
+    assert.ok(fmcgViHtml.includes('data-state="populated"'));
+    assert.ok(fmcgViHtml.includes('data-testid="pdv-origin-standalone-card"'));
+    assert.ok(fmcgViHtml.includes('data-origin-status="resolved"'));
+    assert.ok(fmcgViHtml.includes('data-origin-source="origin_profile"'));
+    assert.ok(fmcgViHtml.includes('data-origin-country="JP"'));
+    assert.ok(fmcgViHtml.includes('data-testid="pdv-origin-country-value"'));
+    assert.ok(fmcgViHtml.includes('Nhật Bản (JP)'));
+    assert.ok(fmcgViHtml.includes('Danh mục mở'));
+    assert.ok(fmcgViHtml.includes('Số nguồn đồng thuận'));
+    assert.ok(fmcgViHtml.includes('7221/2019/DKSP'));
+    assert.ok(fmcgViHtml.includes('https://catalog.example/jp-supplement'));
+    assert.ok(fmcgViHtml.includes('rel="noopener noreferrer nofollow"'));
+
+    // 2. Standalone resolved origin with 0 identifiers and 0 certifications (identifier-less electronics/appliances)
+    const enStandaloneHtml = renderToStaticMarkup(
+      React.createElement(ProductOriginRegulatorySection, {
+        profile: {
+          schemaReady: true,
+          identifiers: [],
+          certifications: [],
+          originProfile: {
+            masterProductId: masterId,
+            countryOfOrigin: 'TH',
+            originStatus: 'resolved',
+            conflictingCountries: [],
+            provenance: 'authorized_distributor',
+            sourceUrl: null,
+            sourceListingCount: 2,
+            verifiedAt: null,
+          },
+        },
+        categorySlug: 'air-conditioners',
+        masterProductId: masterId,
+        locale: 'en',
+        t: tEn,
+      })
+    );
+
+    assert.ok(enStandaloneHtml.includes('data-state="populated"'));
+    assert.ok(enStandaloneHtml.includes('data-origin-country="TH"'));
+    assert.ok(enStandaloneHtml.includes('Thailand (TH)'));
+    assert.ok(enStandaloneHtml.includes('Authorized distributor'));
+    assert.ok(enStandaloneHtml.includes('Product-level manufacturing origin'));
+  });
+
+  it('renders conflicted originProfile strictly fail-closed without any single country value (DOS/Rate#4419)', () => {
+    const tVi = makeTranslator(
+      viMessages.productOrigin as Record<string, string>
+    );
+    const tEn = makeTranslator(
+      enMessages.productOrigin as Record<string, string>
+    );
+    const masterId = '22222222-2222-4222-8222-222222224420';
+
+    const conflictedHtml = renderToStaticMarkup(
+      React.createElement(ProductOriginRegulatorySection, {
+        profile: {
+          schemaReady: true,
+          identifiers: [],
+          certifications: [],
+          originProfile: {
+            masterProductId: masterId,
+            countryOfOrigin: null,
+            originStatus: 'conflicted',
+            conflictingCountries: ['CN', 'VN'],
+            provenance: 'open_catalog',
+            sourceUrl: null,
+            sourceListingCount: 2,
+            verifiedAt: null,
+          },
+        },
+        categorySlug: 'air-purifiers',
+        masterProductId: masterId,
+        locale: 'en',
+        t: tEn,
+      })
+    );
+
+    assert.ok(conflictedHtml.includes('data-state="populated"'));
+    assert.ok(
+      conflictedHtml.includes('data-testid="pdv-origin-standalone-card"')
+    );
+    assert.ok(conflictedHtml.includes('data-origin-status="conflicted"'));
+    assert.equal(
+      conflictedHtml.includes('data-origin-country='),
+      false,
+      'conflicted state must never emit a single resolved data-origin-country'
+    );
+    assert.equal(
+      conflictedHtml.includes('data-testid="pdv-origin-country-value"'),
+      false,
+      'conflicted state must never render a single resolved country element'
+    );
+    assert.ok(conflictedHtml.includes('Conflicting origin sources'));
+    assert.ok(
+      conflictedHtml.includes('data-testid="pdv-origin-conflicting-countries"')
+    );
+    assert.ok(conflictedHtml.includes('China (CN), Vietnam (VN)'));
+    assert.ok(conflictedHtml.includes('Retail sources checked'));
+    assert.equal(
+      conflictedHtml.includes('Agreeing retail sources'),
+      false,
+      'conflicted state must never claim sources agree'
+    );
+
+    // Unknown originProfile with 0 identifiers/certs falls back to checklist card
+    const unknownHtml = renderToStaticMarkup(
+      React.createElement(ProductOriginRegulatorySection, {
+        profile: {
+          schemaReady: true,
+          identifiers: [],
+          certifications: [],
+          originProfile: {
+            masterProductId: masterId,
+            countryOfOrigin: null,
+            originStatus: 'unknown',
+            conflictingCountries: [],
+            provenance: 'open_catalog',
+            sourceUrl: null,
+            sourceListingCount: 0,
+            verifiedAt: null,
+          },
+        },
+        categorySlug: 'cosmetics',
+        masterProductId: masterId,
+        locale: 'vi',
+        t: tVi,
+      })
+    );
+    assert.ok(unknownHtml.includes('data-state="checklist"'));
+    assert.equal(
+      unknownHtml.includes('data-testid="pdv-origin-standalone-card"'),
+      false
+    );
+  });
+
+  it('respects provenance precedence in UI and wires PDV spec-row origin_country deduplication (DOS/Rate#4419)', () => {
+    const tEn = makeTranslator(
+      enMessages.productOrigin as Record<string, string>
+    );
+    const masterId = '22222222-2222-4222-8222-222222224421';
+
+    // 1. Authoritative brand_official identifier wins -> rendered inside identifier card (no redundant standalone card)
+    const brandOfficialHtml = renderToStaticMarkup(
+      React.createElement(ProductOriginRegulatorySection, {
+        profile: {
+          schemaReady: true,
+          identifiers: [
+            {
+              id: '10000000-0000-4000-8000-000000004421',
+              masterProductId: masterId,
+              itemId: null,
+              identifierType: 'brand_mpn',
+              identifierValue: 'MODEL-VN',
+              normalizedValue: 'MODEL-VN',
+              marketCode: 'VN',
+              gs1PrefixCountry: null,
+              countryOfOrigin: 'VN',
+              authorizedDistributor: 'Official VN',
+              provenance: 'brand_official',
+              sourceUrl: 'https://brand.example/vn',
+              verifiedAt: '2026-12-19T00:00:00Z',
+            },
+          ],
+          certifications: [],
+          originProfile: {
+            masterProductId: masterId,
+            countryOfOrigin: 'CN',
+            originStatus: 'resolved',
+            conflictingCountries: [],
+            provenance: 'open_catalog',
+            sourceUrl: null,
+            sourceListingCount: 2,
+            verifiedAt: null,
+          },
+        },
+        categorySlug: 'smartphones',
+        masterProductId: masterId,
+        locale: 'en',
+        t: tEn,
+      })
+    );
+    assert.ok(brandOfficialHtml.includes('Vietnam (VN)'));
+    assert.equal(
+      brandOfficialHtml.includes('data-testid="pdv-origin-standalone-card"'),
+      false,
+      'authoritative identifier origin should not render a duplicate standalone origin card'
+    );
+
+    // 2. Standalone originProfile takes precedence over open_catalog identifier
+    const profileOverOpenHtml = renderToStaticMarkup(
+      React.createElement(ProductOriginRegulatorySection, {
+        profile: {
+          schemaReady: true,
+          identifiers: [
+            {
+              id: '10000000-0000-4000-8000-000000004422',
+              masterProductId: masterId,
+              itemId: null,
+              identifierType: 'sku',
+              identifierValue: 'SKU-123',
+              normalizedValue: 'SKU-123',
+              marketCode: null,
+              gs1PrefixCountry: null,
+              countryOfOrigin: 'CN',
+              authorizedDistributor: null,
+              provenance: 'open_catalog',
+              sourceUrl: null,
+              verifiedAt: null,
+            },
+          ],
+          certifications: [],
+          originProfile: {
+            masterProductId: masterId,
+            countryOfOrigin: 'JP',
+            originStatus: 'resolved',
+            conflictingCountries: [],
+            provenance: 'authorized_distributor',
+            sourceUrl: null,
+            sourceListingCount: 3,
+            verifiedAt: null,
+          },
+        },
+        categorySlug: 'cosmetics',
+        masterProductId: masterId,
+        locale: 'en',
+        t: tEn,
+      })
+    );
+    assert.ok(
+      profileOverOpenHtml.includes('data-testid="pdv-origin-standalone-card"')
+    );
+    assert.ok(profileOverOpenHtml.includes('data-origin-country="JP"'));
+    assert.ok(profileOverOpenHtml.includes('Japan (JP)'));
+
+    // 3. PDV page wires hasStructuredDisplayOrigin(originProfile) to deduplicate origin_country
+    const pdvPageSrc = readFileSync(
+      join(TEST_DIR, '../../../app/[locale]/smartphones/[slug]/page.tsx'),
+      'utf8'
+    );
+    assert.ok(
+      pdvPageSrc.includes('hasStructuredDisplayOrigin(originProfile)'),
+      'PDV page must gate origin_country spec-row deduplication on hasStructuredDisplayOrigin(originProfile)'
+    );
+    assert.ok(
+      pdvPageSrc.includes("excludeKeys: ['origin_country']"),
+      'PDV page must omit plain origin_country custom-field row when structured origin is displayed'
+    );
+  });
 });

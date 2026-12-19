@@ -3933,6 +3933,55 @@ export function formatCustomFieldEntry(
   );
 }
 
+export interface BuildCustomFieldDisplayRowsOptions {
+  /**
+   * Custom-field keys to omit from the rendered spec table (for example
+   * `origin_country` when `ProductOriginRegulatorySection` already renders a
+   * structured origin profile for the product).
+   */
+  readonly excludeKeys?: readonly string[] | ReadonlySet<string>;
+}
+
+const MAX_EXCLUDED_CUSTOM_FIELD_KEYS = 64;
+
+function buildExcludedKeySet(
+  options: BuildCustomFieldDisplayRowsOptions | null | undefined
+): ReadonlySet<string> | null {
+  if (!isPlainRecord(options) || !Object.hasOwn(options, 'excludeKeys')) {
+    return null;
+  }
+  const rawExclude = options.excludeKeys;
+  if (rawExclude === null || rawExclude === undefined) return null;
+  const out = new Set<string>();
+  if (rawExclude instanceof Set) {
+    try {
+      Set.prototype.forEach.call(rawExclude, (entry: unknown) => {
+        if (out.size >= MAX_EXCLUDED_CUSTOM_FIELD_KEYS) return;
+        if (typeof entry !== 'string') return;
+        const clean = sanitizeLoneSurrogates(entry).trim();
+        if (clean && !UNSAFE_KEYS.has(clean)) {
+          out.add(clean);
+        }
+      });
+    } catch {
+      return out.size > 0 ? out : null;
+    }
+    return out.size > 0 ? out : null;
+  }
+  if (safeIsArray(rawExclude)) {
+    forEachOwnArrayItem(rawExclude, (entry) => {
+      if (out.size >= MAX_EXCLUDED_CUSTOM_FIELD_KEYS) return false;
+      if (typeof entry !== 'string') return;
+      const clean = sanitizeLoneSurrogates(entry).trim();
+      if (clean && !UNSAFE_KEYS.has(clean)) {
+        out.add(clean);
+      }
+    });
+    return out.size > 0 ? out : null;
+  }
+  return null;
+}
+
 /**
  * Builds ordered, localized display rows for `specifications.custom_fields`.
  * Returns `[]` when `customFields` is empty or undefined (zero smartphone overhead).
@@ -3940,17 +3989,25 @@ export function formatCustomFieldEntry(
 export function buildCustomFieldDisplayRows(
   customFields: CustomFields | Record<string, unknown> | null | undefined,
   categorySlug?: string | null,
-  locale?: string | null
+  locale?: string | null,
+  options?: BuildCustomFieldDisplayRowsOptions | null
 ): CustomFieldDisplayRow[] {
   if (!isPlainRecord(customFields)) return [];
   const safe = sanitizeCustomFields(customFields);
   if (!safe) return [];
   const lang = safeNormalizeLocale(locale);
+  const excludedKeys = buildExcludedKeySet(options);
   const orderedKeys = orderCustomFieldKeys(Object.keys(safe), categorySlug);
   const rows: CustomFieldDisplayRow[] = [];
   for (let i = 0; i < orderedKeys.length; i += 1) {
     const key = orderedKeys[i]!;
-    if (INTERNAL_CUSTOM_FIELD_KEYS.has(key) || UNSAFE_KEYS.has(key)) continue;
+    if (
+      INTERNAL_CUSTOM_FIELD_KEYS.has(key) ||
+      UNSAFE_KEYS.has(key) ||
+      excludedKeys?.has(key)
+    ) {
+      continue;
+    }
     if (!Object.hasOwn(safe, key)) continue;
     const row = formatCustomFieldEntry(key, safe[key], lang);
     if (row) appendItem(rows, row);
