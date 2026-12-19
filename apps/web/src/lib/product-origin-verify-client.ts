@@ -483,6 +483,7 @@ function cleanOptionalTimestamp(value: unknown): string | null {
   if (
     !trimmed ||
     trimmed.length > 64 ||
+    /^\d+$/.test(trimmed) ||
     CONTROL_CHARS_RE.test(trimmed) ||
     LONE_SURROGATE_RE.test(trimmed)
   ) {
@@ -1442,6 +1443,17 @@ export async function verifyOriginProofClient(
     }
   }
 
+  // 3a. On-chain revocation check (runs before DB summary drift checks once
+  // cryptographic chain, attester, schema, bundle hash & product bindings pass)
+  if (onChainStatus === 'revoked' || revocationTime !== null) {
+    return makeResult({
+      ...baseDetails,
+      status: 'revoked',
+      ok: false,
+      reason: 'ONCHAIN_REVOKED',
+    });
+  }
+
   // 2i. Verify DB summary verifierTier & activeCertCount match on-chain truth
   if (
     onChainVerifierTier !== normalizedSummary.verifierTier ||
@@ -1455,16 +1467,7 @@ export async function verifyOriginProofClient(
     });
   }
 
-  // 3. Revocation & expiration checks (fail-closed on both on-chain & DB state)
-  if (onChainStatus === 'revoked' || revocationTime !== null) {
-    return makeResult({
-      ...baseDetails,
-      status: 'revoked',
-      ok: false,
-      reason: 'ONCHAIN_REVOKED',
-    });
-  }
-
+  // 3b. DB revocation & expiration checks (fail-closed on both on-chain & DB state)
   if (normalizedSummary.status === 'regulatory_revoked') {
     return makeResult({
       ...baseDetails,

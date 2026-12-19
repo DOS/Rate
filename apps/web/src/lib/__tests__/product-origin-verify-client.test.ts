@@ -630,4 +630,44 @@ describe('product-origin-verify-client (DOS/Rate#4365)', () => {
     assert.equal(r5.status, 'unavailable');
     assert.equal(r5.reason, 'CRYPTO_UNAVAILABLE');
   });
+
+  it('ignores numeric "0" EAS sentinel timestamps and prioritizes on-chain revocation over DB summary drift', async () => {
+    const sentinel = buildFixture({
+      attestationPayload: {
+        revocationTime: '0',
+        expirationTime: '0',
+      },
+    });
+    const r1 = await verifyOriginProofClient({
+      summary: sentinel.summary,
+      expectedMasterProductId: MASTER_PRODUCT_ID,
+      expectedGtin: GTIN13,
+      fetchImpl: sentinel.fetchImpl,
+      nowMs: NOW_MS,
+    });
+    assert.equal(r1.status, 'verified');
+    assert.equal(r1.ok, true);
+    assert.equal(r1.revocationTime, null);
+    assert.equal(r1.expirationTime, null);
+
+    const revokedWithDriftedSummary = buildFixture({
+      attestationPayload: {
+        status: 'revoked',
+        revocationTime: '2026-04-12T01:00:00.000Z',
+      },
+      summary: {
+        activeCertCount: 2,
+      },
+    });
+    const r2 = await verifyOriginProofClient({
+      summary: revokedWithDriftedSummary.summary,
+      expectedMasterProductId: MASTER_PRODUCT_ID,
+      expectedGtin: GTIN13,
+      fetchImpl: revokedWithDriftedSummary.fetchImpl,
+      nowMs: NOW_MS,
+    });
+    assert.equal(r2.status, 'revoked');
+    assert.equal(r2.ok, false);
+    assert.equal(r2.reason, 'ONCHAIN_REVOKED');
+  });
 });
