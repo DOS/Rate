@@ -25,11 +25,16 @@ import http from 'node:http';
 import net from 'node:net';
 import path from 'node:path';
 
-import { docker, repoRoot, startRateDb } from '../lib/rate-db.mjs';
+import {
+  docker,
+  ensureDockerImage,
+  repoRoot,
+  startRateDb,
+} from '../lib/rate-db.mjs';
 import { isMain } from '../ops/lib.mjs';
 import { pruneStaleStacks } from './stale-stacks.mjs';
 
-const POSTGREST_IMAGE =
+export const POSTGREST_IMAGE =
   'postgrest/postgrest:v16.4@sha256:d155c6718ed9a9f990d159a2ab7c0a3f16944dbb6d0a0344557421042acfe0df';
 // Not a secret: it only signs tokens for the throwaway PostgREST below. Fixed so
 // that a --skip-build rerun matches the anon key inlined by the last build.
@@ -770,6 +775,7 @@ async function main() {
       );
     }
 
+    ensureDockerImage(POSTGREST_IMAGE);
     docker(
       [
         // No --rm: keep a crashed PostgREST around for its logs; cleanup() removes it.

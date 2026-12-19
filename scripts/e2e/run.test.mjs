@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
 import test from 'node:test';
 
+import { ensureDockerImage, repoRoot } from '../lib/rate-db.mjs';
 import {
+  POSTGREST_IMAGE,
   buildNextEnv,
   countMissingMessages,
   filterProxyHeaders,
@@ -492,5 +496,76 @@ test('waitForHttp validates inputs, retries until healthy, and fails fast on chi
   await assert.rejects(
     waitForHttp('http://127.0.0.1/health', 'svc', NaN, null),
     RangeError
+  );
+});
+
+test('POSTGREST_IMAGE is ensured before docker run and retries transient Docker Hub pulls', () => {
+  assert.match(POSTGREST_IMAGE, /^postgrest\/postgrest:v\d+\.\d+@sha256:[0-9a-f]{64}$/);
+
+  // Cached locally: skips pull with zero sleeps.
+  const cached = ensureDockerImage(
+    POSTGREST_IMAGE,
+    {},
+    {
+      spawnSyncImpl: (_cmd, args) => {
+        assert.deepEqual(args, ['image', 'inspect', POSTGREST_IMAGE]);
+        return { status: 0, stdout: '[{"Id":"sha256:cached"}]\n', stderr: '' };
+      },
+      sleepImpl: () => {
+        throw new Error('must not sleep on cache hit');
+      },
+      stderrWriteImpl: () => {},
+    }
+  );
+  assert.deepEqual(cached, {
+    image: POSTGREST_IMAGE,
+    pulled: false,
+    attempts: 0,
+  });
+
+  // Missing locally + transient 502: retries and succeeds.
+  let pulls = 0;
+  const sleeps = [];
+  const pulled = ensureDockerImage(
+    POSTGREST_IMAGE,
+    { maxAttempts: 3, retryDelayMs: 1_500 },
+    {
+      spawnSyncImpl: (_cmd, args) => {
+        if (args[0] === 'image' && args[1] === 'inspect') {
+          return { status: 1, stdout: '', stderr: 'No such image' };
+        }
+        assert.deepEqual(args, ['pull', POSTGREST_IMAGE]);
+        pulls += 1;
+        if (pulls === 1) {
+          return {
+            status: 1,
+            stdout: '',
+            stderr: 'received unexpected HTTP status: 502 Bad Gateway',
+          };
+        }
+        return { status: 0, stdout: 'Pulled\n', stderr: '' };
+      },
+      sleepImpl: (ms) => sleeps.push(ms),
+      stderrWriteImpl: () => {},
+    }
+  );
+  assert.deepEqual(pulled, {
+    image: POSTGREST_IMAGE,
+    pulled: true,
+    attempts: 2,
+  });
+  assert.deepEqual(sleeps, [1_500]);
+
+  // Verify scripts/e2e/run.mjs ensures POSTGREST_IMAGE immediately before running it.
+  const runSrc = readFileSync(
+    path.join(repoRoot, 'scripts', 'e2e', 'run.mjs'),
+    'utf8'
+  );
+  const ensureIdx = runSrc.indexOf('ensureDockerImage(POSTGREST_IMAGE)');
+  const runIdx = runSrc.lastIndexOf('POSTGREST_IMAGE,');
+  assert.ok(ensureIdx > 0, 'run.mjs must call ensureDockerImage(POSTGREST_IMAGE)');
+  assert.ok(
+    runIdx > ensureIdx,
+    'ensureDockerImage(POSTGREST_IMAGE) must run before docker run POSTGREST_IMAGE'
   );
 });
