@@ -1,0 +1,1705 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="color-scheme" content="dark" />
+  <title>Đề xuất Kiến trúc: Lưu trữ &amp; Hiển thị Xuất xứ cho Sản phẩm FMCG và Sản phẩm Chưa Có Mã Định Danh (Rate.vn)</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg-canvas: #0f1113;
+      --bg-surface: #16191d;
+      --bg-elevated: #1c2026;
+      --bg-code: #121519;
+      --border-subtle: #22262c;
+      --border-strong: #323842;
+      --fg-primary: #f3f4f6;
+      --fg-secondary: #a1a9b7;
+      --fg-muted: #788292;
+      --brand-red: #FF2E29;
+      --brand-red-soft: rgba(255, 46, 41, 0.14);
+      --brand-red-border: rgba(255, 46, 41, 0.40);
+      --emerald: #22c55e;
+      --emerald-soft: rgba(34, 197, 94, 0.14);
+      --emerald-border: rgba(34, 197, 94, 0.36);
+      --amber: #f59e0b;
+      --amber-soft: rgba(245, 158, 11, 0.14);
+      --amber-border: rgba(245, 158, 11, 0.36);
+      --sky: #38bdf8;
+      --sky-soft: rgba(56, 189, 248, 0.14);
+      --sky-border: rgba(56, 189, 248, 0.34);
+      --violet: #a78bfa;
+      --violet-soft: rgba(167, 139, 250, 0.14);
+      --violet-border: rgba(167, 139, 250, 0.34);
+      --radius-sm: 8px;
+      --radius-md: 12px;
+      --radius-lg: 18px;
+      --font-sans: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+      --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    }
+
+    * { box-sizing: border-box; }
+
+    html {
+      scroll-behavior: smooth;
+      background: var(--bg-canvas);
+      color: var(--fg-primary);
+      font-family: var(--font-sans);
+      line-height: 1.62;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    body {
+      margin: 0;
+      min-height: 100vh;
+      background:
+        radial-gradient(960px 440px at 12% -6%, rgba(255, 46, 41, 0.13), transparent 62%),
+        radial-gradient(760px 380px at 88% 2%, rgba(56, 189, 248, 0.08), transparent 60%),
+        var(--bg-canvas);
+    }
+
+    .scroll-progress {
+      position: fixed;
+      inset: 0 0 auto 0;
+      height: 3px;
+      background: linear-gradient(90deg, var(--brand-red), #ff6b66 55%, var(--emerald));
+      transform-origin: 0 50%;
+      transform: scaleX(0);
+      z-index: 100;
+    }
+
+    @supports (animation-timeline: scroll()) {
+      .scroll-progress {
+        animation: grow-progress linear both;
+        animation-timeline: scroll(root block);
+      }
+      @keyframes grow-progress {
+        from { transform: scaleX(0); }
+        to { transform: scaleX(1); }
+      }
+    }
+
+    .container {
+      max-width: 1180px;
+      margin: 0 auto;
+      padding: 0 20px;
+    }
+
+    /* Sticky Topbar */
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 50;
+      background: rgba(15, 17, 19, 0.88);
+      backdrop-filter: blur(14px);
+      -webkit-backdrop-filter: blur(14px);
+      border-bottom: 1px solid var(--border-subtle);
+    }
+
+    .topbar-inner {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      min-height: 60px;
+      padding: 8px 0;
+    }
+
+    .brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      color: var(--fg-primary);
+      text-decoration: none;
+      font-weight: 800;
+      font-size: 0.96rem;
+      letter-spacing: -0.02em;
+      white-space: nowrap;
+    }
+
+    .brand-dot {
+      width: 26px;
+      height: 26px;
+      border-radius: 7px;
+      background: var(--brand-red);
+      display: inline-grid;
+      place-items: center;
+      color: #fff;
+      font-size: 0.85rem;
+      font-weight: 900;
+      box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.14);
+    }
+
+    .nav-links {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      overflow-x: auto;
+      scrollbar-width: none;
+    }
+
+    .nav-links::-webkit-scrollbar { display: none; }
+
+    .nav-links a {
+      color: var(--fg-secondary);
+      text-decoration: none;
+      font-size: 0.83rem;
+      font-weight: 600;
+      padding: 6px 10px;
+      border-radius: var(--radius-sm);
+      white-space: nowrap;
+      transition: color 150ms ease, background-color 150ms ease;
+    }
+
+    .nav-links a:hover,
+    .nav-links a:focus-visible {
+      color: var(--fg-primary);
+      background: rgba(255, 255, 255, 0.07);
+      outline: none;
+    }
+
+    /* Hero */
+    .hero {
+      padding: 44px 0 28px;
+    }
+
+    .eyebrow-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+      margin-bottom: 14px;
+    }
+
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-size: 0.76rem;
+      font-weight: 700;
+      letter-spacing: 0.02em;
+      border: 1px solid var(--border-strong);
+      background: var(--bg-elevated);
+      color: var(--fg-secondary);
+    }
+
+    .badge-red {
+      background: var(--brand-red-soft);
+      border-color: var(--brand-red-border);
+      color: #ff807c;
+    }
+
+    .badge-green {
+      background: var(--emerald-soft);
+      border-color: var(--emerald-border);
+      color: #6ee7b7;
+    }
+
+    .badge-amber {
+      background: var(--amber-soft);
+      border-color: var(--amber-border);
+      color: #fcd34d;
+    }
+
+    .badge-sky {
+      background: var(--sky-soft);
+      border-color: var(--sky-border);
+      color: #7dd3fc;
+    }
+
+    .badge-violet {
+      background: var(--violet-soft);
+      border-color: var(--violet-border);
+      color: #c4b5fd;
+    }
+
+    h1 {
+      margin: 0 0 14px;
+      font-size: clamp(1.75rem, 3.2vw, 2.55rem);
+      line-height: 1.2;
+      letter-spacing: -0.025em;
+      color: var(--fg-primary);
+    }
+
+    .hero-lead {
+      margin: 0 0 24px;
+      max-width: 920px;
+      font-size: 1.03rem;
+      color: var(--fg-secondary);
+    }
+
+    .hero-lead strong {
+      color: var(--fg-primary);
+    }
+
+    /* KPI Grid */
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 14px;
+      margin-bottom: 24px;
+    }
+
+    .kpi-card {
+      background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-md);
+      padding: 18px 18px 16px;
+      position: relative;
+      overflow: hidden;
+    }
+
+    .kpi-card::before {
+      content: '';
+      position: absolute;
+      inset: 0 0 auto 0;
+      height: 3px;
+      background: var(--border-strong);
+    }
+
+    .kpi-card.kpi-red::before { background: var(--brand-red); }
+    .kpi-card.kpi-amber::before { background: var(--amber); }
+    .kpi-card.kpi-green::before { background: var(--emerald); }
+    .kpi-card.kpi-sky::before { background: var(--sky); }
+
+    .kpi-label {
+      font-size: 0.78rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--fg-muted);
+      margin-bottom: 6px;
+    }
+
+    .kpi-value {
+      font-size: 1.95rem;
+      font-weight: 800;
+      letter-spacing: -0.03em;
+      font-variant-numeric: tabular-nums;
+      line-height: 1.15;
+      color: var(--fg-primary);
+    }
+
+    .kpi-red .kpi-value { color: #ff706c; }
+    .kpi-amber .kpi-value { color: #fbbf24; }
+    .kpi-green .kpi-value { color: #4ade80; }
+    .kpi-sky .kpi-value { color: #7dd3fc; }
+
+    .kpi-sub {
+      margin-top: 6px;
+      font-size: 0.83rem;
+      color: var(--fg-secondary);
+      line-height: 1.45;
+    }
+
+    /* Callouts */
+    .callout {
+      border-radius: var(--radius-md);
+      padding: 18px 20px;
+      border: 1px solid var(--border-subtle);
+      background: var(--bg-surface);
+      margin: 18px 0;
+    }
+
+    .callout-rec {
+      background: linear-gradient(135deg, rgba(34, 197, 94, 0.10), rgba(22, 25, 29, 0.96) 55%);
+      border-color: var(--emerald-border);
+    }
+
+    .callout-warn {
+      background: linear-gradient(135deg, rgba(255, 46, 41, 0.11), rgba(22, 25, 29, 0.96) 55%);
+      border-color: var(--brand-red-border);
+    }
+
+    .callout-info {
+      background: linear-gradient(135deg, rgba(56, 189, 248, 0.10), rgba(22, 25, 29, 0.96) 55%);
+      border-color: var(--sky-border);
+    }
+
+    .callout-title {
+      font-weight: 800;
+      font-size: 0.98rem;
+      margin: 0 0 8px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      color: var(--fg-primary);
+    }
+
+    .callout p {
+      margin: 0 0 8px;
+      font-size: 0.93rem;
+      color: var(--fg-secondary);
+    }
+
+    .callout p:last-child { margin-bottom: 0; }
+    .callout strong { color: var(--fg-primary); }
+
+    /* Sections */
+    section {
+      padding: 28px 0;
+      border-top: 1px solid var(--border-subtle);
+      scroll-margin-top: 72px;
+    }
+
+    .section-eyebrow {
+      font-size: 0.76rem;
+      font-weight: 800;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: var(--brand-red);
+      margin-bottom: 6px;
+    }
+
+    h2 {
+      margin: 0 0 10px;
+      font-size: 1.5rem;
+      line-height: 1.28;
+      letter-spacing: -0.02em;
+    }
+
+    h3 {
+      margin: 20px 0 10px;
+      font-size: 1.12rem;
+      line-height: 1.35;
+      color: var(--fg-primary);
+    }
+
+    .section-intro {
+      margin: 0 0 18px;
+      color: var(--fg-secondary);
+      max-width: 920px;
+      font-size: 0.96rem;
+    }
+
+    /* Cards & Grids */
+    .grid-2 {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 16px;
+    }
+
+    .grid-3 {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 16px;
+    }
+
+    .card {
+      background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-md);
+      padding: 20px;
+    }
+
+    .card-elevated {
+      background: var(--bg-elevated);
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius-md);
+      padding: 20px;
+    }
+
+    .card-recommended {
+      border-color: var(--emerald-border);
+      box-shadow: 0 0 0 1px rgba(34, 197, 94, 0.16);
+    }
+
+    .card-danger {
+      border-color: var(--brand-red-border);
+    }
+
+    .card h3 {
+      margin-top: 0;
+    }
+
+    .card p, .card li {
+      font-size: 0.92rem;
+      color: var(--fg-secondary);
+    }
+
+    .card strong { color: var(--fg-primary); }
+
+    ul.clean-list {
+      margin: 8px 0 0;
+      padding-left: 18px;
+    }
+
+    ul.clean-list li {
+      margin-bottom: 6px;
+    }
+
+    /* Tables */
+    .table-wrap {
+      width: 100%;
+      overflow-x: auto;
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-md);
+      background: var(--bg-surface);
+      margin: 14px 0;
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.88rem;
+      font-variant-numeric: tabular-nums;
+    }
+
+    thead th {
+      text-align: left;
+      padding: 12px 14px;
+      background: var(--bg-elevated);
+      color: var(--fg-secondary);
+      font-size: 0.78rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      border-bottom: 1px solid var(--border-strong);
+      white-space: nowrap;
+    }
+
+    tbody td {
+      padding: 11px 14px;
+      border-bottom: 1px solid var(--border-subtle);
+      color: var(--fg-primary);
+      vertical-align: top;
+    }
+
+    tbody tr:last-child td { border-bottom: none; }
+
+    tbody tr:hover {
+      background: rgba(255, 255, 255, 0.025);
+    }
+
+    tr.row-fmcg {
+      background: rgba(255, 46, 41, 0.06);
+    }
+
+    tr.row-fmcg:hover {
+      background: rgba(255, 46, 41, 0.10);
+    }
+
+    tr.row-total td {
+      background: var(--bg-elevated);
+      font-weight: 700;
+      border-top: 1px solid var(--border-strong);
+    }
+
+    .num { text-align: right; white-space: nowrap; }
+    .muted { color: var(--fg-secondary); }
+    .text-red { color: #ff7a76; font-weight: 700; }
+    .text-green { color: #4ade80; font-weight: 700; }
+    .text-amber { color: #fbbf24; font-weight: 700; }
+    .text-sky { color: #7dd3fc; font-weight: 700; }
+
+    /* Progress Bars */
+    .bar-cell {
+      min-width: 135px;
+    }
+
+    .bar-track {
+      height: 8px;
+      border-radius: 999px;
+      background: #232830;
+      overflow: hidden;
+      margin-top: 5px;
+    }
+
+    .bar-fill {
+      height: 100%;
+      border-radius: 999px;
+      background: var(--emerald);
+    }
+
+    .bar-fill.fill-red { background: var(--brand-red); }
+    .bar-fill.fill-amber { background: var(--amber); }
+    .bar-fill.fill-sky { background: var(--sky); }
+
+    /* Country drop chips */
+    .country-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+      gap: 10px;
+      margin: 14px 0;
+    }
+
+    .country-chip {
+      background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-sm);
+      padding: 10px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+
+    .country-chip.chip-lost {
+      border-color: var(--brand-red-border);
+      background: rgba(255, 46, 41, 0.06);
+    }
+
+    .country-chip-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-weight: 700;
+      font-size: 0.88rem;
+    }
+
+    .country-chip-sub {
+      font-size: 0.78rem;
+      color: var(--fg-secondary);
+      font-variant-numeric: tabular-nums;
+    }
+
+    /* Code & Monospace */
+    code {
+      font-family: var(--font-mono);
+      font-size: 0.84em;
+      background: var(--bg-code);
+      border: 1px solid var(--border-subtle);
+      padding: 1px 6px;
+      border-radius: 5px;
+      color: #e5e7eb;
+    }
+
+    pre {
+      margin: 12px 0;
+      padding: 14px 16px;
+      background: var(--bg-code);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-sm);
+      overflow-x: auto;
+      font-family: var(--font-mono);
+      font-size: 0.81rem;
+      line-height: 1.55;
+      color: #d1d5db;
+    }
+
+    /* Flow Diagram */
+    .flow-row {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 12px;
+      margin: 16px 0;
+    }
+
+    .flow-step {
+      background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-md);
+      padding: 16px;
+      position: relative;
+    }
+
+    .flow-step-num {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 24px;
+      height: 24px;
+      border-radius: 999px;
+      background: var(--brand-red-soft);
+      border: 1px solid var(--brand-red-border);
+      color: #ff807c;
+      font-size: 0.78rem;
+      font-weight: 800;
+      margin-bottom: 8px;
+    }
+
+    .flow-step h4 {
+      margin: 0 0 6px;
+      font-size: 0.94rem;
+      color: var(--fg-primary);
+    }
+
+    .flow-step p {
+      margin: 0;
+      font-size: 0.84rem;
+      color: var(--fg-secondary);
+    }
+
+    /* Option headers */
+    .option-header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 12px;
+      padding-bottom: 12px;
+      border-bottom: 1px solid var(--border-subtle);
+    }
+
+    .option-title {
+      margin: 0;
+      font-size: 1.18rem;
+      font-weight: 800;
+      color: var(--fg-primary);
+    }
+
+    .pros-cons {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 14px;
+      margin-top: 14px;
+    }
+
+    .pros-box, .cons-box {
+      background: var(--bg-code);
+      border-radius: var(--radius-sm);
+      padding: 14px 16px;
+      border: 1px solid var(--border-subtle);
+    }
+
+    .pros-box { border-left: 3px solid var(--emerald); }
+    .cons-box { border-left: 3px solid var(--brand-red); }
+
+    .pros-box h4, .cons-box h4 {
+      margin: 0 0 8px;
+      font-size: 0.85rem;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }
+
+    .pros-box h4 { color: #6ee7b7; }
+    .cons-box h4 { color: #ff807c; }
+
+    /* Roadmap Steps */
+    .roadmap-list {
+      display: grid;
+      gap: 12px;
+      margin: 16px 0;
+    }
+
+    .roadmap-item {
+      display: grid;
+      grid-template-columns: 110px 1fr;
+      gap: 16px;
+      background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-md);
+      padding: 16px 18px;
+      align-items: start;
+    }
+
+    .roadmap-tag {
+      font-size: 0.78rem;
+      font-weight: 800;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      padding: 5px 10px;
+      border-radius: var(--radius-sm);
+      background: var(--bg-elevated);
+      border: 1px solid var(--border-strong);
+      color: var(--fg-primary);
+      text-align: center;
+    }
+
+    .roadmap-tag.tag-red {
+      background: var(--brand-red-soft);
+      border-color: var(--brand-red-border);
+      color: #ff807c;
+    }
+
+    .roadmap-tag.tag-green {
+      background: var(--emerald-soft);
+      border-color: var(--emerald-border);
+      color: #6ee7b7;
+    }
+
+    .roadmap-tag.tag-sky {
+      background: var(--sky-soft);
+      border-color: var(--sky-border);
+      color: #7dd3fc;
+    }
+
+    .roadmap-item h4 {
+      margin: 0 0 6px;
+      font-size: 0.98rem;
+      color: var(--fg-primary);
+    }
+
+    .roadmap-item p {
+      margin: 0;
+      font-size: 0.89rem;
+      color: var(--fg-secondary);
+    }
+
+    footer {
+      margin-top: 36px;
+      padding: 24px 0 42px;
+      border-top: 1px solid var(--border-subtle);
+      color: var(--fg-muted);
+      font-size: 0.83rem;
+    }
+
+    @media (max-width: 960px) {
+      .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .grid-3 { grid-template-columns: 1fr; }
+      .flow-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
+
+    @media (max-width: 680px) {
+      .kpi-grid, .grid-2, .pros-cons, .flow-row { grid-template-columns: 1fr; }
+      .roadmap-item { grid-template-columns: 1fr; gap: 8px; }
+      .topbar-inner { flex-wrap: wrap; }
+    }
+  </style>
+</head>
+<body>
+  <div class="scroll-progress" aria-hidden="true"></div>
+
+  <header class="topbar">
+    <div class="container topbar-inner">
+      <a href="#top" class="brand">
+        <span class="brand-dot">R</span>
+        <span>Rate.vn · Đề xuất Kiến trúc #4412</span>
+      </a>
+      <nav class="nav-links" aria-label="Điều hướng tài liệu">
+        <a href="#evidence">1. Bằng chứng DB</a>
+        <a href="#root-cause">2. Gốc rễ nút thắt</a>
+        <a href="#options">3. So sánh 3 phương án</a>
+        <a href="#matrix">4. Ma trận quyết định</a>
+        <a href="#roadmap">5. Khuyến nghị &amp; Lộ trình</a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="top" class="container">
+    <div class="hero">
+      <div class="eyebrow-row">
+        <span class="badge badge-red">Cần JOY Quyết định Kiến trúc</span>
+        <span class="badge badge-sky">DOS/Rate#4412</span>
+        <span class="badge">Phase 2.5 -> Phase 3 Origin Verification</span>
+        <span class="badge">Ngày lập: 2026-12-19</span>
+      </div>
+      <h1>Lưu trữ &amp; Hiển thị Xuất xứ (Country of Origin) cho Sản phẩm FMCG và Sản phẩm Chưa Có Mã Định Danh</h1>
+      <p class="hero-lead">
+        Sau khi hoàn tất đợt backfill Batch 1 lên Production Supabase (<code>gulptwduchsjcsbndmua</code>), bộ trích xuất xuất xứ đã xác định chính xác <code>country_of_origin</code> cho <strong>360 master products</strong> trên <strong>21 quốc gia</strong>. Tuy nhiên, kiến trúc bảng hiện tại chỉ cho phép gắn xuất xứ lên một dòng mã định danh (<code>rate.product_identifiers</code>), khiến <strong>225 sản phẩm (62.5% dữ liệu xuất xứ đã trích xuất thành công)</strong> bị rơi rớt hoàn toàn, đặc biệt đẩy 3 ngành hàng FMCG thiết yếu (Mẹ &amp; Bé, Thực phẩm chức năng, Mỹ phẩm) xuống mức độ phủ gần như bằng <strong>0% (1/196 masters)</strong>.
+      </p>
+
+      <div class="kpi-grid">
+        <div class="kpi-card kpi-sky">
+          <div class="kpi-label">Batch 1 đã trích xuất</div>
+          <div class="kpi-value">360</div>
+          <div class="kpi-sub">Master products có đồng thuận xuất xứ chắc chắn trên <strong>21 quốc gia</strong> (46.2% trong 780 sản phẩm vật lý).</div>
+        </div>
+        <div class="kpi-card kpi-green">
+          <div class="kpi-label">Đang lưu được trên DB</div>
+          <div class="kpi-value">135</div>
+          <div class="kpi-sub">Distinct masters (<strong>133</strong> published, <strong>172</strong> dòng identifier) chỉ còn <strong>8 quốc gia</strong> hiển thị được.</div>
+        </div>
+        <div class="kpi-card kpi-red">
+          <div class="kpi-label">Bị rơi rớt do thiếu mã</div>
+          <div class="kpi-value">225</div>
+          <div class="kpi-sub">Chiếm <strong>62.5%</strong> dữ liệu xuất xứ đã giải mã thành công (<strong>146</strong> FMCG + <strong>79</strong> điện tử &amp; gia dụng).</div>
+        </div>
+        <div class="kpi-card kpi-amber">
+          <div class="kpi-label">FMCG có chứng nhận nhưng khuyết Origin ở Khối Pháp lý</div>
+          <div class="kpi-value">9 / 9</div>
+          <div class="kpi-sub"><strong>100%</strong> sản phẩm đã có số ĐKSP / ISO vẫn trống xuất xứ trong khối <code>ProductOriginRegulatorySection</code> (chỉ có dòng chữ thô ở bảng thông số kỹ thuật).</div>
+        </div>
+      </div>
+
+      <div class="callout callout-rec">
+        <div class="callout-title">
+          <span class="badge badge-green">Tóm tắt Khuyến nghị cho JOY</span>
+          Chọn Phương án A2 (Bảng sidecar 1-1 <code>rate.product_origin_profiles</code> qua migration <code>DOS-Me</code>)
+        </div>
+        <p>
+          <strong>Đề xuất chuẩn bền vững (Option A2 - Khuyến nghị đi thẳng):</strong> Tạo bảng chuyên biệt <code>rate.product_origin_profiles</code> (1 dòng mỗi sản phẩm vật lý, chuẩn hóa mã quốc gia ISO 3166-1 alpha-2 như <code>VN</code>, <code>JP</code>, <code>IE</code>, <code>NZ</code>, có cột <code>origin_status</code> và <code>provenance</code> 5 cấp) đi đúng đường migration <code>DOS-Me</code> (<code>preview -> beta -> prod</code>). Vì trang chi tiết FMCG hiện đã có dòng "Xuất xứ" dạng văn bản thô trong bảng thông số (<code>custom-fields-display.ts</code>), đi thẳng Option A2 giúp tránh viết lớp vá tạm không cần thiết, không đụng/lock bảng lõi <code>rate.master_products</code> (chứa 79.6% địa điểm &amp; dịch vụ), mở khóa trọn vẹn toàn bộ <strong>360 masters</strong> (gồm cả <strong>79 sản phẩm điện tử/gia dụng</strong> chưa hề có xuất xứ ở đâu trên trang), sẵn sàng lọc SQL/SEO và tương thích 1-1 với Phase 3 DOS Chain.
+        </p>
+        <p>
+          <strong>Tùy chọn chạy nhanh song song (Hybrid B -> A2):</strong> Chỉ cân nhắc nếu anh muốn đưa sớm <strong>142 sản phẩm FMCG published</strong> từ bảng thông số lên hiển thị ngay cạnh thẻ ĐKSP/ISO trong khối <code>ProductOriginRegulatorySection</code> kèm badge nguồn trước khi <code>DOS-Me</code> duyệt migration (cần ẩn/đồng bộ dòng "Xuất xứ" ở bảng thông số để tránh hiện trùng 2 lần trên cùng trang), sau đó chuyển nguồn chính sang <code>rate.product_origin_profiles</code> khi Option A2 lên production.
+        </p>
+      </div>
+    </div>
+
+    <!-- SECTION 1: LIVE EVIDENCE -->
+    <section id="evidence">
+      <div class="section-eyebrow">Phần 1 · Số liệu Thực tế (Read-Only)</div>
+      <h2>Bằng chứng từ Production Supabase &amp; Báo cáo Batch 1</h2>
+      <p class="section-intro">
+        Toàn bộ số liệu dưới đây được truy vấn trực tiếp bằng lệnh <code>SELECT</code> chỉ đọc trên Production Supabase (<code>gulptwduchsjcsbndmua</code>) và đối chiếu nguyên văn với báo cáo <code>phase25-batch1-apply-report.json</code> + <code>phase25-backfill-dry-run-v2-report.json</code> ngày 2026-12-19.
+      </p>
+
+      <div class="grid-2">
+        <div class="card">
+          <h3>Toàn cảnh Danh mục &amp; Kết quả Batch 1</h3>
+          <div class="table-wrap" style="margin-bottom: 0;">
+            <table>
+              <thead>
+                <tr>
+                  <th>Chỉ số hệ thống</th>
+                  <th class="num">Dry-run v2</th>
+                  <th class="num">Batch 1 Apply</th>
+                  <th class="num">Live Prod DB</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td>Tổng <code>rate.master_products</code> (mọi loại)</td>
+                  <td class="num">3,485</td>
+                  <td class="num">3,826</td>
+                  <td class="num">3,826 <span class="muted">(3,434 pub)</span></td>
+                </tr>
+                <tr>
+                  <td>Trong đó: Sản phẩm vật lý (<code>entity_type = product</code>)</td>
+                  <td class="num muted">-</td>
+                  <td class="num muted">-</td>
+                  <td class="num"><strong>780</strong> <span class="muted">(624 pub)</span></td>
+                </tr>
+                <tr>
+                  <td>Phi vật lý (<code>place</code> 2,639 · <code>service</code> 310 · <code>org</code> 97)</td>
+                  <td class="num muted">-</td>
+                  <td class="num muted">-</td>
+                  <td class="num">3,046 <span class="muted">(79.6%)</span></td>
+                </tr>
+                <tr>
+                  <td>Tổng <code>rate.products</code> (retailer listings)</td>
+                  <td class="num">6,061 <span class="muted">(tổng in)</span></td>
+                  <td class="num">6,458 <span class="muted">(tổng in)</span></td>
+                  <td class="num">2,633 listings</td>
+                </tr>
+                <tr>
+                  <td><code>rate.product_identifiers</code> đã ghi</td>
+                  <td class="num">223 <span class="muted">(plan)</span></td>
+                  <td class="num">224</td>
+                  <td class="num"><strong>224</strong> <span class="muted">(182 masters)</span></td>
+                </tr>
+                <tr>
+                  <td>Identifiers có <code>country_of_origin</code></td>
+                  <td class="num">171 <span class="muted">(plan)</span></td>
+                  <td class="num">172</td>
+                  <td class="num"><strong>172</strong> <span class="muted">(135 masters)</span></td>
+                </tr>
+                <tr>
+                  <td><code>rate.product_certifications</code> đã ghi</td>
+                  <td class="num">9 <span class="muted">(plan)</span></td>
+                  <td class="num">11</td>
+                  <td class="num"><strong>11</strong> <span class="muted">(9 masters pub)</span></td>
+                </tr>
+                <tr>
+                  <td><code>master_origin_consensus</code> giải mã được</td>
+                  <td class="num">354</td>
+                  <td class="num text-sky">360</td>
+                  <td class="num text-red">Chỉ lưu 135 (37.5%)</td>
+                </tr>
+                <tr>
+                  <td>Xung đột xuất xứ bị fail-closed thành <code>null</code></td>
+                  <td class="num">3</td>
+                  <td class="num">3</td>
+                  <td class="num">3 <span class="muted">(chưa lưu vết)</span></td>
+                </tr>
+                <tr>
+                  <td>Chặn Zero-PII &amp; rác (<code>0</code> vi phạm trên 78 probes)</td>
+                  <td class="num">156 <span class="muted">(143 PII)</span></td>
+                  <td class="num">158 <span class="muted">(145 PII)</span></td>
+                  <td class="num text-green">PASSED (0 lỗi)</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="card">
+          <h3>Phân bố Mã định danh &amp; Chứng nhận Sau Batch 1</h3>
+          <p>
+            Điểm mấu chốt giải thích vì sao FMCG không lưu được xuất xứ vào hệ thống Origin: trong toàn bộ <strong>224 dòng</strong> của <code>rate.product_identifiers</code> hiện nay, <strong>chưa có bất kỳ mã vạch bán lẻ GTIN/EAN/UPC nào (0 dòng)</strong>. Toàn bộ mã định danh hiện tại đều là mã model hoặc mã thị trường vốn chỉ phổ biến ở đồ điện tử và điện lạnh:
+          </p>
+          <div class="table-wrap" style="margin-bottom: 12px;">
+            <table>
+              <thead>
+                <tr>
+                  <th>Bảng <code>rate.product_identifiers</code> (Tổng 224 dòng)</th>
+                  <th class="num">Số dòng</th>
+                  <th class="num">Masters</th>
+                  <th class="num">Có <code>country_of_origin</code></th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td><code>brand_mpn</code> (Mã model hãng, VD: ENR156BLU)</td>
+                  <td class="num">141</td>
+                  <td class="num">129</td>
+                  <td class="num">129 dòng (118 masters)</td>
+                </tr>
+                <tr>
+                  <td><code>market_code</code> (Mã thị trường, VD: VN/A, LL/A)</td>
+                  <td class="num">83</td>
+                  <td class="num">70</td>
+                  <td class="num">43 dòng (33 masters)</td>
+                </tr>
+                <tr>
+                  <td><code>ean13 / ean8 / upc_a / gtin14</code> (Mã vạch GTIN)</td>
+                  <td class="num text-red">0</td>
+                  <td class="num text-red">0</td>
+                  <td class="num muted">0</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <div class="table-wrap" style="margin-top: 0;">
+            <table>
+              <thead>
+                <tr>
+                  <th>Bảng Pháp lý &amp; Chứng thực (Độc lập với 224 dòng trên)</th>
+                  <th class="num">Số dòng</th>
+                  <th class="num">Masters</th>
+                  <th class="num">Identifiers gắn kèm</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td><code>rate.product_certifications</code> · <code>vn_attp_dksp</code> (<code>format_valid</code>)</td>
+                  <td class="num">9</td>
+                  <td class="num">7</td>
+                  <td class="num text-red">0 (không có mã để gắn origin)</td>
+                </tr>
+                <tr>
+                  <td><code>rate.product_certifications</code> · <code>gmp_haccp_iso</code> (<code>format_valid</code>)</td>
+                  <td class="num">2</td>
+                  <td class="num">2</td>
+                  <td class="num text-red">0 (không có mã để gắn origin)</td>
+                </tr>
+                <tr>
+                  <td><code>rate.product_attestations</code> (DOS Chain Phase 3)</td>
+                  <td class="num">0</td>
+                  <td class="num">0</td>
+                  <td class="num muted">Chờ Mainnet</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <p class="muted" style="font-size: 0.84rem; margin-top: 10px;">
+            Ghi chú: Bảng <code>rate.product_certifications</code> lưu giấy công bố/tiêu chuẩn (không có cột <code>country_of_origin</code>). Trong 182 distinct masters có identifier có 169 published + 13 draft; 135 distinct masters có <code>country_of_origin</code> gồm 133 published + 2 draft (118 + 33 trùng 16 masters = 135 distinct).
+          </p>
+        </div>
+      </div>
+
+      <h3>13 Quốc gia Biến mất Hoàn toàn khỏi <code>rate.product_identifiers</code></h3>
+      <p class="section-intro">
+        Batch 1 giải mã thành công <strong>360 masters</strong> thuộc <strong>21 quốc gia</strong>, nhưng chỉ có <strong>8 quốc gia</strong> (chủ yếu là nhà máy điện tử/điện lạnh tại Trung Quốc, Thái Lan, Việt Nam) có MPN/market code để lưu. Toàn bộ <strong>13 quốc gia còn lại</strong> (nơi sản xuất sữa công thức, vitamin, mỹ phẩm nhập khẩu như Ireland, Úc, Đức, Pháp, Thụy Sĩ, New Zealand...) biến mất 100%, còn Nhật Bản mất 16/17 và Mỹ mất 8/9:
+      </p>
+
+      <div class="country-grid">
+        <div class="country-chip"><div class="country-chip-top"><span>CN · Trung Quốc</span><span class="text-amber">59 / 99</span></div><div class="country-chip-sub">Rơi 40 masters (40.4%)</div></div>
+        <div class="country-chip"><div class="country-chip-top"><span>VN · Việt Nam</span><span class="text-amber">30 / 98</span></div><div class="country-chip-sub">Rơi 68 masters (69.4%)</div></div>
+        <div class="country-chip"><div class="country-chip-top"><span>TH · Thái Lan</span><span class="text-amber">31 / 55</span></div><div class="country-chip-sub">Rơi 24 masters (43.6%)</div></div>
+        <div class="country-chip chip-lost"><div class="country-chip-top"><span>JP · Nhật Bản</span><span class="text-red">1 / 17</span></div><div class="country-chip-sub">Rơi 16 masters (94.1%)</div></div>
+        <div class="country-chip chip-lost"><div class="country-chip-top"><span>IE · Ireland</span><span class="text-red">0 / 12</span></div><div class="country-chip-sub">Mất 100% (sữa công thức)</div></div>
+        <div class="country-chip"><div class="country-chip-top"><span>MY · Malaysia</span><span class="text-amber">4 / 10</span></div><div class="country-chip-sub">Rơi 6 masters (60.0%)</div></div>
+        <div class="country-chip chip-lost"><div class="country-chip-top"><span>AU · Úc</span><span class="text-red">0 / 9</span></div><div class="country-chip-sub">Mất 100% (TPCN, sữa)</div></div>
+        <div class="country-chip chip-lost"><div class="country-chip-top"><span>DE · Đức</span><span class="text-red">0 / 9</span></div><div class="country-chip-sub">Mất 100% (sữa, mỹ phẩm)</div></div>
+        <div class="country-chip chip-lost"><div class="country-chip-top"><span>US · Mỹ</span><span class="text-red">1 / 9</span></div><div class="country-chip-sub">Rơi 8 masters (88.9%)</div></div>
+        <div class="country-chip"><div class="country-chip-top"><span>KR · Hàn Quốc</span><span class="text-amber">3 / 8</span></div><div class="country-chip-sub">Rơi 5 masters (62.5%)</div></div>
+        <div class="country-chip"><div class="country-chip-top"><span>ID · Indonesia</span><span class="text-green">6 / 7</span></div><div class="country-chip-sub">Rơi 1 master (14.3%)</div></div>
+        <div class="country-chip chip-lost"><div class="country-chip-top"><span>FR · Pháp</span><span class="text-red">0 / 6</span></div><div class="country-chip-sub">Mất 100% (mỹ phẩm)</div></div>
+        <div class="country-chip chip-lost"><div class="country-chip-top"><span>CH · Thụy Sĩ</span><span class="text-red">0 / 5</span></div><div class="country-chip-sub">Mất 100% (Nestlé NAN)</div></div>
+        <div class="country-chip chip-lost"><div class="country-chip-top"><span>NZ · New Zealand</span><span class="text-red">0 / 5</span></div><div class="country-chip-sub">Mất 100% (GO Healthy)</div></div>
+        <div class="country-chip chip-lost"><div class="country-chip-top"><span>IT, NL, PL, TW</span><span class="text-red">0 / 8</span></div><div class="country-chip-sub">Mỗi nước 2 masters - mất 100%</div></div>
+        <div class="country-chip chip-lost"><div class="country-chip-top"><span>GB, SE, SG</span><span class="text-red">0 / 3</span></div><div class="country-chip-sub">Mỗi nước 1 master - mất 100%</div></div>
+      </div>
+
+      <h3>Độ phủ Xuất xứ theo Từng Danh mục Sản phẩm Vật lý (15 Danh mục)</h3>
+      <p class="section-intro">
+        Bảng dưới đây phân rã toàn bộ <strong>780 sản phẩm vật lý</strong> (624 published). Ba danh mục FMCG tô nền đỏ chiếm tới <strong>146/225 masters</strong> bị rơi rớt từ <code>specifications.custom_fields.origin_country</code>, trong khi nhóm điện tử và gia dụng cũng rơi thêm <strong>79 masters</strong> có tín hiệu xuất xứ từ thuộc tính gian hàng (MediaMart, Nguyễn Kim, Tiki, Pico) nhưng thiếu MPN/market code.
+      </p>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Danh mục</th>
+              <th class="num">Tổng Masters</th>
+              <th class="num">Published</th>
+              <th class="num">Listings</th>
+              <th class="num">Có Identifier</th>
+              <th class="num">Lưu được Origin</th>
+              <th class="num">Có <code>cf.origin_country</code></th>
+              <th class="num">Có Chứng nhận</th>
+              <th>Độ phủ Origin Hiện tại</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr class="row-fmcg">
+              <td><strong>Mẹ &amp; Bé</strong> <code>mother-baby</code> <span class="badge badge-red">FMCG</span></td>
+              <td class="num">79</td>
+              <td class="num">61</td>
+              <td class="num">62</td>
+              <td class="num text-red">0</td>
+              <td class="num text-red">0</td>
+              <td class="num text-sky">60 <span class="muted">(55 pub)</span></td>
+              <td class="num">0</td>
+              <td class="bar-cell"><span class="text-red">0.0%</span> <span class="muted">(rơi 60)</span><div class="bar-track"><div class="bar-fill fill-red" style="width: 1%;"></div></div></td>
+            </tr>
+            <tr class="row-fmcg">
+              <td><strong>Thực phẩm chức năng</strong> <code>supplements</code> <span class="badge badge-red">FMCG</span></td>
+              <td class="num">62</td>
+              <td class="num">54</td>
+              <td class="num">53</td>
+              <td class="num text-red">0</td>
+              <td class="num text-red">0</td>
+              <td class="num text-sky">48 <span class="muted">(48 pub)</span></td>
+              <td class="num text-amber">7</td>
+              <td class="bar-cell"><span class="text-red">0.0%</span> <span class="muted">(rơi 48)</span><div class="bar-track"><div class="bar-fill fill-red" style="width: 1%;"></div></div></td>
+            </tr>
+            <tr class="row-fmcg">
+              <td><strong>Mỹ phẩm</strong> <code>cosmetics</code> <span class="badge badge-red">FMCG</span></td>
+              <td class="num">55</td>
+              <td class="num">40</td>
+              <td class="num">40</td>
+              <td class="num text-red">1</td>
+              <td class="num text-red">1</td>
+              <td class="num text-sky">39 <span class="muted">(39 pub)</span></td>
+              <td class="num text-amber">2</td>
+              <td class="bar-cell"><span class="text-red">1.8%</span> <span class="muted">(rơi 38)</span><div class="bar-track"><div class="bar-fill fill-red" style="width: 2%;"></div></div></td>
+            </tr>
+            <tr>
+              <td><strong>Máy giặt</strong> <code>washing-machines</code></td>
+              <td class="num">47</td>
+              <td class="num">45</td>
+              <td class="num">79</td>
+              <td class="num">21</td>
+              <td class="num text-green">20</td>
+              <td class="num muted">0</td>
+              <td class="num">0</td>
+              <td class="bar-cell"><span class="text-green">42.6%</span> <span class="muted">(+7 tín hiệu)</span><div class="bar-track"><div class="bar-fill" style="width: 43%;"></div></div></td>
+            </tr>
+            <tr>
+              <td><strong>Máy lạnh</strong> <code>air-conditioners</code></td>
+              <td class="num">40</td>
+              <td class="num">34</td>
+              <td class="num">54</td>
+              <td class="num">17</td>
+              <td class="num text-green">17</td>
+              <td class="num muted">0</td>
+              <td class="num">0</td>
+              <td class="bar-cell"><span class="text-green">42.5%</span> <span class="muted">(+5 tín hiệu)</span><div class="bar-track"><div class="bar-fill" style="width: 43%;"></div></div></td>
+            </tr>
+            <tr>
+              <td><strong>Tủ lạnh</strong> <code>refrigerators</code></td>
+              <td class="num">62</td>
+              <td class="num">58</td>
+              <td class="num">109</td>
+              <td class="num">26</td>
+              <td class="num text-green">24</td>
+              <td class="num muted">0</td>
+              <td class="num">0</td>
+              <td class="bar-cell"><span class="text-green">38.7%</span> <span class="muted">(+15 tín hiệu)</span><div class="bar-track"><div class="bar-fill" style="width: 39%;"></div></div></td>
+            </tr>
+            <tr>
+              <td><strong>Máy lọc không khí</strong> <code>air-purifiers</code></td>
+              <td class="num">36</td>
+              <td class="num">33</td>
+              <td class="num">63</td>
+              <td class="num">15</td>
+              <td class="num text-green">13</td>
+              <td class="num muted">0</td>
+              <td class="num">0</td>
+              <td class="bar-cell"><span class="text-green">36.1%</span> <span class="muted">(+8 tín hiệu)</span><div class="bar-track"><div class="bar-fill" style="width: 36%;"></div></div></td>
+            </tr>
+            <tr>
+              <td><strong>Tivi</strong> <code>tvs</code></td>
+              <td class="num">40</td>
+              <td class="num">34</td>
+              <td class="num">56</td>
+              <td class="num">13</td>
+              <td class="num text-green">13</td>
+              <td class="num muted">0</td>
+              <td class="num">0</td>
+              <td class="bar-cell"><span class="text-green">32.5%</span> <span class="muted">(+9 tín hiệu)</span><div class="bar-track"><div class="bar-fill" style="width: 33%;"></div></div></td>
+            </tr>
+            <tr>
+              <td><strong>Máy tính bảng</strong> <code>tablets</code></td>
+              <td class="num">53</td>
+              <td class="num">39</td>
+              <td class="num">284</td>
+              <td class="num">22</td>
+              <td class="num text-amber">13</td>
+              <td class="num muted">0</td>
+              <td class="num">0</td>
+              <td class="bar-cell"><span class="text-amber">24.5%</span> <span class="muted">(+8 tín hiệu)</span><div class="bar-track"><div class="bar-fill fill-amber" style="width: 25%;"></div></div></td>
+            </tr>
+            <tr>
+              <td><strong>Tai nghe</strong> <code>earbuds</code></td>
+              <td class="num">18</td>
+              <td class="num">15</td>
+              <td class="num">135</td>
+              <td class="num">8</td>
+              <td class="num text-amber">4</td>
+              <td class="num muted">0</td>
+              <td class="num">0</td>
+              <td class="bar-cell"><span class="text-amber">22.2%</span><div class="bar-track"><div class="bar-fill fill-amber" style="width: 22%;"></div></div></td>
+            </tr>
+            <tr>
+              <td><strong>Điện thoại</strong> <code>smartphones</code></td>
+              <td class="num">103</td>
+              <td class="num">68</td>
+              <td class="num">587</td>
+              <td class="num">32</td>
+              <td class="num text-amber">21</td>
+              <td class="num muted">0</td>
+              <td class="num">0</td>
+              <td class="bar-cell"><span class="text-amber">20.4%</span> <span class="muted">(+9 tín hiệu)</span><div class="bar-track"><div class="bar-fill fill-amber" style="width: 20%;"></div></div></td>
+            </tr>
+            <tr>
+              <td><strong>Máy tính xách tay</strong> <code>laptops</code></td>
+              <td class="num">66</td>
+              <td class="num">39</td>
+              <td class="num">253</td>
+              <td class="num">13</td>
+              <td class="num text-amber">5</td>
+              <td class="num muted">0</td>
+              <td class="num">0</td>
+              <td class="bar-cell"><span class="text-amber">7.6%</span> <span class="muted">(+7 tín hiệu)</span><div class="bar-track"><div class="bar-fill fill-amber" style="width: 8%;"></div></div></td>
+            </tr>
+            <tr>
+              <td><strong>Màn hình máy tính</strong> <code>monitors</code></td>
+              <td class="num">55</td>
+              <td class="num">50</td>
+              <td class="num">205</td>
+              <td class="num">6</td>
+              <td class="num text-amber">3</td>
+              <td class="num muted">0</td>
+              <td class="num">0</td>
+              <td class="bar-cell"><span class="text-amber">5.5%</span> <span class="muted">(+9 tín hiệu)</span><div class="bar-track"><div class="bar-fill fill-amber" style="width: 6%;"></div></div></td>
+            </tr>
+            <tr>
+              <td><strong>Đồng hồ thông minh</strong> <code>smartwatches</code></td>
+              <td class="num">31</td>
+              <td class="num">25</td>
+              <td class="num">207</td>
+              <td class="num">8</td>
+              <td class="num text-red">1</td>
+              <td class="num muted">0</td>
+              <td class="num">0</td>
+              <td class="bar-cell"><span class="text-red">3.2%</span> <span class="muted">(+6 tín hiệu)</span><div class="bar-track"><div class="bar-fill fill-red" style="width: 3%;"></div></div></td>
+            </tr>
+            <tr>
+              <td><strong>Máy ảnh &amp; Action Cam</strong> <code>cameras</code></td>
+              <td class="num">33</td>
+              <td class="num">29</td>
+              <td class="num">149</td>
+              <td class="num text-red">0</td>
+              <td class="num text-red">0</td>
+              <td class="num muted">0</td>
+              <td class="num">0</td>
+              <td class="bar-cell"><span class="text-red">0.0%</span> <span class="muted">(+1 tín hiệu)</span><div class="bar-track"><div class="bar-fill fill-red" style="width: 1%;"></div></div></td>
+            </tr>
+            <tr class="row-total">
+              <td>Tổng 3 danh mục FMCG</td>
+              <td class="num">196</td>
+              <td class="num">155</td>
+              <td class="num">155</td>
+              <td class="num text-red">1</td>
+              <td class="num text-red">1 (0.5%)</td>
+              <td class="num text-sky">147 (142 pub)</td>
+              <td class="num text-amber">9</td>
+              <td class="bar-cell"><span class="text-red">0.5%</span> -> tiềm năng <span class="text-green">75.0%</span></td>
+            </tr>
+            <tr class="row-total">
+              <td>Tổng toàn bộ 15 danh mục Vật lý</td>
+              <td class="num">780</td>
+              <td class="num">624</td>
+              <td class="num">2,336</td>
+              <td class="num">182</td>
+              <td class="num">135 (17.3%)</td>
+              <td class="num text-sky">147 (142 pub)</td>
+              <td class="num">9</td>
+              <td class="bar-cell"><span class="text-amber">17.3%</span> -> tiềm năng <span class="text-green">46.2% (360)</span></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="muted" style="font-size: 0.84rem; margin-top: 8px;">
+        <strong>Giải thích đối chiếu số liệu:</strong> (1) Tổng <code>2,633</code> dòng <code>rate.products</code> gồm <strong>2,336</strong> listings gắn vào 15 danh mục sản phẩm vật lý ở trên, <strong>296</strong> listings thuộc thực thể phi vật lý (dịch vụ/gói cước), và <strong>1</strong> listing chưa gắn cluster (<code>cluster_id IS NULL</code>). (2) Cột <code>(+N tín hiệu)</code> ở 12 danh mục điện tử &amp; gia dụng cộng lại bằng <strong>84</strong> masters có chuỗi khớp tín hiệu xuất xứ thô trên thuộc tính listing; sau khi bộ trích xuất Batch 1 loại bỏ các trường hợp mơ hồ/xung đột (<code>ambiguous_origin</code>, <code>origin_conflicts_nulled</code>), còn đúng <strong>79</strong> masters đạt đồng thuận chắc chắn (<code>146</code> FMCG + <code>79</code> điện tử/gia dụng = <strong>225</strong> masters bị rơi rớt so với <code>360</code> resolved).
+      </p>
+
+      <h3>Ví dụ Sản phẩm Thực tế Đang Thiếu Xuất xứ Chuẩn hóa trong Khối Nguồn gốc &amp; Pháp lý</h3>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Danh mục</th>
+              <th>Sản phẩm thực tế (<code>published</code>)</th>
+              <th>Nguồn xuất xứ sẵn có</th>
+              <th>Trạng thái hiện tại trên trang chi tiết <code>rate.vn</code></th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><span class="badge badge-amber">supplements</span></td>
+              <td><strong>Genki Fami</strong> Combo 3 Hộp Viên Uống Bổ Gan Kanzo Ukon Nhật</td>
+              <td><code>cf.origin_country = "Japan"</code> + ĐKSP <code>7221/2019/ĐKSP</code></td>
+              <td><span class="text-amber">Bảng thông số có dòng chữ thô, nhưng Khối Nguồn gốc chỉ hiện ĐKSP và trống Origin</span> (<code>0</code> identifier)</td>
+            </tr>
+            <tr>
+              <td><span class="badge badge-amber">supplements</span></td>
+              <td><strong>GO Healthy</strong> Viên uống cho tuổi teen nhập khẩu New Zealand 30v</td>
+              <td><code>cf.origin_country = "New Zealand"</code> + 2 số ĐKSP (<code>11211/2020/ĐKSP</code>)</td>
+              <td><span class="text-amber">Bảng thông số có dòng chữ thô, nhưng Khối Nguồn gốc chỉ hiện ĐKSP và trống Origin</span> (<code>0</code> identifier)</td>
+            </tr>
+            <tr>
+              <td><span class="badge badge-amber">supplements</span></td>
+              <td><strong>NOW Foods</strong> L-Lysine 1000mg &amp; <strong>Mason Natural</strong> Daily Multiple Vitamins</td>
+              <td><code>cf.origin_country = "USA"</code> + ĐKSP (<code>1827/2022/ĐKSP</code>, <code>3202/2020/ĐKSP</code>)</td>
+              <td><span class="text-amber">Bảng thông số có dòng chữ thô, nhưng Khối Nguồn gốc chỉ hiện ĐKSP và trống Origin</span> (<code>0</code> identifier)</td>
+            </tr>
+            <tr>
+              <td><span class="badge badge-red">mother-baby</span></td>
+              <td><strong>Similac</strong> Combo 2 Sữa 2+ 1,6kg · <strong>Nestlé NAN</strong> Supreme Pro số 3 · <strong>Moony</strong> Tã Quần L44</td>
+              <td><code>cf.origin_country</code>: <code>Ireland</code>, <code>Germany</code>, <code>Japan</code>, <code>Switzerland</code>, <code>Netherlands</code></td>
+              <td><span class="text-amber">Chỉ có dòng chữ thô ở bảng thông số; Khối Nguồn gốc rơi về Checklist chung</span> (chưa chuẩn hóa/lọc SQL)</td>
+            </tr>
+            <tr>
+              <td><span class="badge badge-red">cosmetics</span></td>
+              <td><strong>An Tâm</strong> Khẩu Trang Y Tế Kháng Khuẩn · <strong>Anessa</strong> Kem chống nắng · <strong>Cocoon</strong> Nước tẩy trang</td>
+              <td><code>cf.origin_country</code>: <code>Vietnam</code> (+ <code>ISO 13485:2016</code>), <code>Japan</code></td>
+              <td><span class="text-amber">Chỉ 1/55 mỹ phẩm có Origin trong Khối Nguồn gốc</span> (LocknLock <code>ENR156BLU</code>, <code>CN</code>); 38 sản phẩm còn lại chỉ hiện ở bảng thông số</td>
+            </tr>
+            <tr>
+              <td><span class="badge badge-sky">smartphones / tvs</span></td>
+              <td><strong>Xiaomi Redmi Note 14 128GB</strong> · <strong>Samsung Galaxy A57 128GB</strong> · <strong>Sharp 2T-C32BD1X</strong></td>
+              <td>Thuộc tính listing MediaMart / Tiki / Nguyễn Kim: <code>"Trung Quốc"</code>, <code>"Việt Nam"</code>, <code>"Nhật Bản"</code></td>
+              <td><span class="text-red">Mất trắng xuất xứ trên toàn trang</span> (không có ở bảng thông số lẫn Khối Nguồn gốc vì thiếu MPN/market code)</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- SECTION 2: ROOT CAUSE & ARCHITECTURE -->
+    <section id="root-cause">
+      <div class="section-eyebrow">Phần 2 · Giải phẫu Mã nguồn &amp; Schema</div>
+      <h2>Gốc rễ Nút thắt trong Kiến trúc Hiện tại</h2>
+      <p class="section-intro">
+        Nguyên nhân không nằm ở bộ trích xuất (vốn đã chạy chính xác và an toàn Zero-PII), mà nằm ở <strong>điểm neo lưu trữ (storage anchor)</strong>: cột <code>country_of_origin</code> hiện chỉ tồn tại duy nhất trong bảng mã định danh <code>rate.product_identifiers</code>.
+      </p>
+
+      <div class="flow-row">
+        <div class="flow-step">
+          <div class="flow-step-num">1</div>
+          <h4>Extractor đã giải mã xong</h4>
+          <p><code>apps/importer/src/origin/product-origin-extractor.ts</code> và <code>resolveMasterOriginConsensus()</code> đã chuẩn hóa thành công <strong>360 masters</strong> về mã ISO-2 (21 nước) và fail-closed 3 master xung đột.</p>
+        </div>
+        <div class="flow-step">
+          <div class="flow-step-num">2</div>
+          <h4>Bảng DB khóa chặt theo mã</h4>
+          <p><code>rate.product_identifiers</code> (từ <code>DOS/DOS.Me#2995</code>) bắt buộc <code>identifier_type</code> thuộc 8 loại và <code>identifier_value</code> / <code>normalized_value</code> <code>NOT NULL</code>. Không có mã -> không thể tạo dòng.</p>
+        </div>
+        <div class="flow-step">
+          <div class="flow-step-num">3</div>
+          <h4>Web Data Layer chỉ đọc 3 bảng</h4>
+          <p><code>apps/web/src/lib/product-origin-profile.ts</code> gọi song song <code>product_identifiers</code>, <code>product_certifications</code>, <code>product_attestations</code> (có 60s TTL an toàn khi thiếu bảng <code>PGRST205</code>).</p>
+        </div>
+        <div class="flow-step">
+          <div class="flow-step-num">4</div>
+          <h4>UI chỉ vẽ Origin trong thẻ mã</h4>
+          <p><code>ProductOriginRegulatorySection.tsx</code> chỉ render <code>item.countryOfOrigin</code> bên trong <code>renderIdentifierCard()</code>. Không có identifier -> toàn bộ 225 masters không hiện xuất xứ trong khối Nguồn gốc &amp; Pháp lý (và 79 sản phẩm điện tử/gia dụng mất xuất xứ hoàn toàn trên trang).</p>
+        </div>
+      </div>
+
+      <div class="grid-2">
+        <div class="card">
+          <h3>Thực trạng dữ liệu <code>specifications.custom_fields.origin_country</code></h3>
+          <ul class="clean-list">
+            <li>Đang có mặt trên đúng <strong>147 masters</strong> (142 published), tập trung 100% ở 3 ngành FMCG (60 Mẹ &amp; Bé, 48 Thực phẩm chức năng, 39 Mỹ phẩm), và <strong>hiện đã được hiển thị dạng 1 dòng "Xuất xứ" trong thẻ Thông số kỹ thuật</strong> (<code>custom-fields-spec-card</code> qua <code>apps/web/src/lib/custom-fields-display.ts</code> &amp; <code>smartphones/[slug]/page.tsx</code>).</li>
+            <li>Lưu ở dạng <strong>tên tiếng Anh tự do</strong> (<code>"Vietnam"</code>: 45, <code>"Japan"</code>: 15, <code>"Thailand"</code>: 13, <code>"Ireland"</code>: 12, <code>"Australia"</code>: 9, <code>"Germany"</code>: 8, <code>"USA"</code>: 7, <code>"France"</code>: 6, <code>"Switzerland"</code>: 5, <code>"New Zealand"</code>: 5, <code>"South Korea"</code>: 4...) thay vì chuẩn ISO-2 (<code>VN</code>, <code>JP</code>, <code>US</code>, <code>KR</code>).</li>
+            <li><strong>Không có cột provenance</strong> (không phân biệt nguồn crawler mở vs hãng xác thực), <strong>không có cờ xung đột đa nguồn</strong>, không có SQL <code>CHECK</code>/index để lọc, và <strong>0/12 danh mục điện tử &amp; gia dụng</strong> dùng trường này.</li>
+          </ul>
+        </div>
+        <div class="card">
+          <h3>Ràng buộc Hệ sinh thái &amp; Phase 3 DOS Chain</h3>
+          <ul class="clean-list">
+            <li><strong>Ranh giới Migration (<code>AGENTS.md</code> Mục 0.1):</strong> Production Supabase <code>gulptwduchsjcsbndmua</code> dùng chung toàn hệ sinh thái DOS. Mọi DDL mới trên schema <code>rate</code> bắt buộc đi qua PR bên <code>DOS-Me/supabase/migrations/</code> (<code>preview -> beta -> prod</code>) sau khi JOY duyệt.</li>
+            <li><strong>Khớp Phase 3 DOS Chain (<code>product-origin-attestation.ts</code>):</strong> Schema EAS <code>rate.product.origin.v1</code> định nghĩa <code>bytes2 originCountry</code> (bắt buộc đúng 2 ký tự ISO-2 viết hoa), kèm <code>gtin14</code> hợp lệ và chứng nhận <code>authority_matched</code> / <code>brand_attested</code>.</li>
+            <li><strong>Bất biến Column-Drift:</strong> <code>isOriginSchemaMissingError()</code> chỉ nuốt lỗi thiếu bảng (<code>PGRST205</code> / <code>42P01</code>), <strong>cố tình không nuốt lỗi thiếu cột (<code>42703</code>)</strong> để không che giấu lỗi schema regression.</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <!-- SECTION 3: 3 ARCHITECTURAL OPTIONS -->
+    <section id="options">
+      <div class="section-eyebrow">Phần 3 · Phân tích Chuyên sâu</div>
+      <h2>So sánh 3 Phương án Kiến trúc</h2>
+      <p class="section-intro">
+        Dưới đây là phân tích công bằng, minh bạch ưu nhược điểm của từng phương án để JOY quyết định tốc độ ra mắt và độ bền kiến trúc phù hợp nhất cho Rate.vn.
+      </p>
+
+      <!-- OPTION A -->
+      <div class="card card-recommended" style="margin-bottom: 18px;">
+        <div class="option-header">
+          <h3 class="option-title">Phương án A: Lưu trữ Xuất xứ Cấp Master Chuyên biệt qua <code>DOS-Me</code> Migration</h3>
+          <div>
+            <span class="badge badge-green">Khuyến nghị chính (Biến thể A2)</span>
+            <span class="badge badge-sky">Cần 1 PR Migration bên DOS-Me</span>
+          </div>
+        </div>
+        <p>
+          Tách khái niệm <strong>Xuất xứ sản xuất cấp sản phẩm (Master-Level Origin)</strong> khỏi <strong>Mã định danh SKU (<code>product_identifiers</code>)</strong>. Một sản phẩm sữa công thức hay thực phẩm chức năng hoàn toàn có thể có xuất xứ sản xuất rõ ràng và số ĐKSP ngay cả khi chưa có mã vạch GTIN/EAN.
+        </p>
+
+        <h4 style="margin: 14px 0 8px; font-size: 0.94rem; color: var(--fg-primary);">Chọn Biến thể nào trong Phương án A: Thêm cột vào <code>rate.master_products</code> (A1) hay Tạo bảng Sidecar 1-1 <code>rate.product_origin_profiles</code> (A2)?</h4>
+        <div class="grid-2" style="margin-top: 8px;">
+          <div class="card-elevated">
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:8px;">
+              <strong>Biến thể A1: Thêm cột lên <code>rate.master_products</code></strong>
+              <span class="badge badge-amber">Kém tối ưu hơn</span>
+            </div>
+            <ul class="clean-list">
+              <li><code>rate.master_products</code> hiện đã là bảng lớn <strong>42 cột, 18 index</strong>.</li>
+              <li><strong>79.6% số dòng (3,046/3,826)</strong> là khách sạn, trường học, bệnh viện, ngân hàng, thẻ tín dụng - không bao giờ có xuất xứ sản xuất, tạo toàn NULL dư thừa.</li>
+              <li><code>ALTER TABLE</code> trực tiếp trên bảng nóng cần lock ngắn và tiềm ẩn rủi ro lỗi <code>42703</code> (column-drift) nếu Web deploy trước khi <code>DOS-Me</code> chạy migration.</li>
+              <li>Khó mở rộng thêm siêu dữ liệu đối chiếu (danh sách quốc gia xung đột, số nguồn đồng thuận, <code>source_url</code>, <code>verified_at</code>) mà không làm phình bảng lõi thêm 5-6 cột.</li>
+            </ul>
+          </div>
+          <div class="card-elevated" style="border-color: var(--emerald-border);">
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:8px;">
+              <strong>Biến thể A2 (Đề xuất): Bảng 1-1 <code>rate.product_origin_profiles</code></strong>
+              <span class="badge badge-green">Sạch &amp; An toàn nhất</span>
+            </div>
+            <ul class="clean-list">
+              <li><strong>0 thay đổi, 0 lock</strong> trên bảng lõi <code>rate.master_products</code>; chỉ chứa dòng cho sản phẩm vật lý (tối đa 780 dòng hiện tại, 0 dòng rác phi vật lý).</li>
+              <li><strong>An toàn deploy 100%:</strong> Khớp nguyên vẹn cơ chế <code>PGRST205 / 42P01</code> 60s TTL cache đã kiểm chứng trong <code>product-origin-profile.ts</code> (gọi song song thứ 4 trong <code>Promise.all</code>).</li>
+              <li><strong>Chuẩn hóa tuyệt đối bằng SQL <code>CHECK</code>:</strong> <code>country_of_origin ~ '^[A-Z]{2}$'</code> (ISO-2 khớp <code>bytes2</code> DOS Chain), <code>origin_status</code> (<code>resolved</code> / <code>conflicted</code> / <code>unknown</code>), <code>conflicting_countries</code> lưu minh bạch 3 master xung đột.</li>
+              <li><strong>Bảo toàn nguyên tắc không hạ cấp nguồn:</strong> <code>open_catalog</code> không bao giờ ghi đè <code>brand_official</code> / <code>authorized_distributor</code> / <code>regulatory_registry</code>.</li>
+            </ul>
+          </div>
+        </div>
+
+        <h4 style="margin: 16px 0 8px; font-size: 0.92rem; color: var(--fg-primary);">Thiết kế cấu trúc bảng đề xuất: <code>rate.product_origin_profiles</code> (Biến thể A2)</h4>
+        <div class="table-wrap" style="margin-bottom: 10px;">
+          <table>
+            <thead>
+              <tr>
+                <th>Cột</th>
+                <th>Kiểu dữ liệu &amp; Ràng buộc</th>
+                <th>Vai trò nghiệp vụ</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><code>master_product_id</code></td>
+                <td><code>uuid PRIMARY KEY</code> (FK -> <code>rate.master_products</code> CASCADE)</td>
+                <td>Đảm bảo đúng 1 hồ sơ xuất xứ chuẩn hóa cho mỗi master product.</td>
+              </tr>
+              <tr>
+                <td><code>item_id</code></td>
+                <td><code>uuid NULL</code> (FK -> <code>rate.items</code> SET NULL)</td>
+                <td>Liên kết tùy chọn với mô hình Item thống nhất (tương đồng <code>product_identifiers</code>).</td>
+              </tr>
+              <tr>
+                <td><code>country_of_origin</code></td>
+                <td><code>text NULL</code> · <code>CHECK (~ '^[A-Z]{2}$')</code></td>
+                <td>Mã quốc gia sản xuất ISO 3166-1 alpha-2 (<code>VN</code>, <code>JP</code>, <code>IE</code>, <code>NZ</code>...). <code>NULL</code> khi <code>conflicted</code> hoặc <code>unknown</code>.</td>
+              </tr>
+              <tr>
+                <td><code>origin_status</code></td>
+                <td><code>text NOT NULL</code> · <code>resolved | conflicted | unknown</code></td>
+                <td>Phân biệt rạch ròi giữa "đã xác định", "đang có xung đột đa nguồn" (fail-closed) và "chưa rõ".</td>
+              </tr>
+              <tr>
+                <td><code>conflicting_countries</code></td>
+                <td><code>text[] NOT NULL DEFAULT '{}'</code> (tối đa 10 mã ISO-2)</td>
+                <td>Lưu vết minh bạch các nước mâu thuẫn (như 3 master xung đột ở Batch 1) để QA / hãng đối chiếu.</td>
+              </tr>
+              <tr>
+                <td><code>provenance</code></td>
+                <td><code>text NOT NULL DEFAULT 'open_catalog'</code> (5 cấp chuẩn)</td>
+                <td>Dùng chung 5 cấp độ tin cậy (<code>brand_official</code> -> <code>open_catalog</code>) với <code>product_identifiers</code> &amp; <code>product_certifications</code>.</td>
+              </tr>
+              <tr>
+                <td><code>source_count</code> &amp; <code>source_url</code></td>
+                <td><code>smallint >= 1</code> · <code>text NULL</code> (<code>^https?://</code>)</td>
+                <td>Số nguồn đồng thuận &amp; liên kết nguồn công khai (đã kiểm duyệt Zero-PII, không chứa email/SĐT).</td>
+              </tr>
+              <tr>
+                <td><code>verified_at / created_at / updated_at</code></td>
+                <td><code>timestamptz</code> + trigger <code>product_origin_tables_guard()</code></td>
+                <td>Tái sử dụng trigger &amp; RLS chuẩn (<code>anon</code>/<code>authenticated</code> chỉ <code>SELECT</code>; <code>service_role</code> toàn quyền; 0 quyền cho <code>PUBLIC</code>/<code>authenticator</code>/<code>rate_worker</code>).</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="muted" style="font-size: 0.84rem; margin: 0 0 12px;">
+          <strong>Quy tắc chuẩn hóa &amp; phân giải khi có cả <code>product_origin_profiles</code> và <code>product_identifiers.country_of_origin</code>:</strong> Lưu ý bảng <code>rate.product_identifiers.country_of_origin</code> hiện chỉ kiểm tra độ dài 2-64 ký tự (<code>20270120100000_rate_product_identifiers_and_certifications.sql:85-87</code>), dù toàn bộ 172 dòng hiện có trên Production đều đã là mã ISO-2 (<code>CN</code>, <code>TH</code>, <code>VN</code>, <code>ID</code>, <code>MY</code>, <code>KR</code>, <code>JP</code>, <code>US</code>). Trong cùng PR migration <code>DOS-Me</code> của Option A2, nên siết luôn <code>country_of_origin</code> của cả hai bảng về ISO-2 (hoặc chuẩn hóa qua hàm ISO-2 chung ở tầng đọc/attestation). Khi một sản phẩm có đồng thời xuất xứ cấp master và cấp SKU identifier: ưu tiên bản ghi có <code>provenance</code> cao hơn (<code>brand_official</code> &gt; <code>regulatory_registry</code> &gt; <code>authorized_distributor</code> &gt; <code>community_verified</code> &gt; <code>open_catalog</code>); nếu cùng cấp provenance, bản ghi SKU-level thắng cho đúng biến thể/mã thị trường tương ứng (ví dụ điện thoại lắp ráp khác nước theo <code>market_code</code>), còn master-level làm giá trị mặc định chuẩn cho toàn sản phẩm.
+        </p>
+
+        <div class="pros-cons">
+          <div class="pros-box">
+            <h4>Ưu điểm nổi bật (Option A2)</h4>
+            <ul class="clean-list">
+              <li>Mở khóa trọn vẹn <strong>360/780 masters (46.2%)</strong> trên tất cả <strong>21 quốc gia</strong> (cả 146 FMCG lẫn 79 điện tử/gia dụng).</li>
+              <li>Partial B-tree index <code>(country_of_origin)</code> sẵn sàng cho bộ lọc sản phẩm theo xuất xứ và trang SEO chuyên đề.</li>
+              <li>Phục vụ trực tiếp <code>bytes2 originCountry</code> &amp; provenance gating của Phase 3 DOS Chain mà không phải viết lại schema.</li>
+              <li>An toàn tuyệt đối khi deploy độc lập giữa <code>DOS-Me</code> và <code>Rate</code> nhờ 60s TTL <code>PGRST205</code>.</li>
+            </ul>
+          </div>
+          <div class="cons-box">
+            <h4>Hạn chế cần lưu ý</h4>
+            <ul class="clean-list">
+              <li>Cần 1 PR migration bên repo <code>DOS-Me</code> đi qua chu trình <code>preview -> beta -> prod</code> kết hợp PR cập nhật Importer + Web UI ở <code>Rate</code> (tổng thời gian điều phối khoảng 2-3 ngày).</li>
+              <li>Cần thêm 1 query song song cực nhẹ (tra khóa chính <code>master_product_id</code>, tốn &lt;2ms) trong <code>getProductOriginProfile()</code>.</li>
+              <li>Cần cập nhật <code>backfill-origin-records.ts</code> để ghi <code>master_origin_consensus</code> vào bảng mới rồi chạy lại Batch 1 apply (idempotent).</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+
+      <!-- OPTION B -->
+      <div class="card" style="margin-bottom: 18px;">
+        <div class="option-header">
+          <h3 class="option-title">Phương án B: Đường nhanh Zero-Migration - Đọc Fallback từ <code>specifications.custom_fields.origin_country</code></h3>
+          <div>
+            <span class="badge badge-amber">Nhanh nhất (Chỉ 1 PR ở Rate)</span>
+            <span class="badge">Không cần Migration DOS-Me</span>
+          </div>
+        </div>
+        <p>
+          Không thay đổi database. Vì trang chi tiết FMCG hiện <strong>đã hiển thị</strong> <code>custom_fields.origin_country</code> dưới dạng 1 dòng "Xuất xứ" trong bảng thông số kỹ thuật (<code>custom-fields-display.ts</code>), Phương án B thực chất là <strong>đưa lại giá trị đó lên khối <code>ProductOriginRegulatorySection</code></strong> (ngay cạnh thẻ ĐKSP/ISO cho 9 sản phẩm có chứng nhận và trên 142 sản phẩm FMCG published) thông qua hàm allowlist chuẩn hóa về ISO-2 kèm badge nguồn <em>"Từ thông số danh mục - chưa đối chiếu mã vạch"</em>. Để tránh lặp thông tin "Xuất xứ" hai lần trên cùng một trang, PR này cũng phải ẩn hoặc đồng bộ dòng <code>origin_country</code> trong <code>custom-fields-spec-card</code> khi đã hiển thị ở khối Nguồn gốc. Có thể tùy chọn cho importer backfill thêm 79 masters điện tử/gia dụng vào <code>custom_fields</code>.
+        </p>
+
+        <div class="pros-cons">
+          <div class="pros-box">
+            <h4>Ưu điểm</h4>
+            <ul class="clean-list">
+              <li><strong>Tốc độ lên production nhanh nhất:</strong> Zero migration, không phụ thuộc <code>DOS-Me</code>, có thể merge trong 1 PR tại <code>DOS/Rate</code>.</li>
+              <li><strong>Đồng bộ UX khối Pháp lý ngay cho 142 sản phẩm FMCG published:</strong> Gom xuất xứ từ bảng thông số lên đứng cạnh thẻ ĐKSP/ISO (gồm cả 9 sản phẩm đã có chứng nhận) với badge nguồn rõ ràng.</li>
+              <li><strong>Zero query DB phát sinh:</strong> Cột <code>specifications</code> đã được tải sẵn cùng <code>master_products</code> trên trang chi tiết.</li>
+            </ul>
+          </div>
+          <div class="cons-box">
+            <h4>Nhược điểm &amp; Rủi ro nếu dùng lâu dài</h4>
+            <ul class="clean-list">
+              <li><strong>Giá trị gia tăng thực tế cho FMCG hẹp hơn tưởng tượng:</strong> Người dùng FMCG vốn đã thấy "Xuất xứ" ở bảng thông số kỹ thuật; nếu không khử trùng lặp thì cùng 1 trang sẽ hiện "Xuất xứ" hai lần, còn <strong>79 masters điện tử/gia dụng</strong> (nhóm đang thực sự mất trắng xuất xứ) vẫn không được phủ trừ khi ghi ngược vào JSONB <code>specifications</code> (gây trộn lẫn thông số kỹ thuật với hồ sơ pháp lý và dễ bị crawler ghi đè).</li>
+              <li><strong>Không có cột provenance hay cờ xung đột:</strong> Chuỗi hiện tại là tiếng Anh tự do (<code>"Vietnam"</code>, <code>"USA"</code>, <code>"New Zealand"</code>), không có SQL <code>CHECK</code>, không phân biệt được dữ liệu do hãng xác nhận vs dữ liệu crawl.</li>
+              <li><strong>Khó lọc SQL &amp; làm SEO:</strong> Truy vấn <code>specifications->'custom_fields'->>'origin_country'</code> trên JSONB không chuẩn hóa vừa chậm vừa không nối sạch vào <code>search_master_products</code> RPC.</li>
+              <li><strong>Lệch pha với Phase 3 DOS Chain:</strong> Pipeline đóng dấu on-chain không nên đọc nguồn bán cấu trúc từ JSONB tự do mà cần bản ghi có audit trail và <code>verified_at</code>.</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+
+      <!-- OPTION C -->
+      <div class="card card-danger">
+        <div class="option-header">
+          <h3 class="option-title">Phương án C: Chèn Dòng Giả (Synthetic Placeholder Row) vào <code>rate.product_identifiers</code></h3>
+          <div>
+            <span class="badge badge-red">Không khuyến nghị (Anti-pattern)</span>
+          </div>
+        </div>
+        <p>
+          Chèn dòng giả vào <code>rate.product_identifiers</code> chỉ để có chỗ gắn cột <code>country_of_origin</code> theo 1 trong 2 cách: (C1) thêm một loại mới như <code>identifier_type = 'standalone_origin'</code>, hoặc (C2) lách migration bằng cách nhồi mã giả <code>identifier_value = 'ORIGIN_ONLY'</code> vào loại <code>'sku'</code> đang có sẵn trong <code>product_identifiers_type_check</code>.
+        </p>
+
+        <div class="pros-cons">
+          <div class="pros-box">
+            <h4>Điểm tưởng chừng tiện lợi</h4>
+            <ul class="clean-list">
+              <li>Tái sử dụng lại 100% bảng <code>rate.product_identifiers</code> sẵn có, không tạo bảng mới.</li>
+              <li>Không cần thêm query thứ 4 trong <code>getProductOriginProfile()</code>; nhánh lách qua <code>'sku'</code> thậm chí không cần chạy migration.</li>
+            </ul>
+          </div>
+          <div class="cons-box">
+            <h4>Tại sao đây là phương án kém nhất ở mọi chiều</h4>
+            <ul class="clean-list">
+              <li><strong>Tiến thoái lưỡng nan giữa Migration và Ô nhiễm dữ liệu:</strong> Nếu tạo loại riêng <code>'standalone_origin'</code> thì <strong>vẫn bắt buộc chạy migration <code>DOS-Me</code></strong> để sửa <code>product_identifiers_type_check</code> (không hề tiết kiệm bước migration so với Option A2). Còn nếu lách bằng cách nhồi giá trị giả vào <code>identifier_type = 'sku'</code>, ta trực tiếp làm nhiễm bẩn toàn bộ dữ liệu SKU thật.</li>
+              <li><strong>Làm ô nhiễm bảng mã định danh:</strong> Trộn lẫn dữ liệu mã vạch/MPN/SKU thật với dòng giả. Mọi thống kê độ phủ mã định danh, trang <code>/inspect?tab=origin</code>, <code>lookupMasterProductByGtin()</code>, và UI <code>renderIdentifierCard()</code> đều phải gắn điều kiện lọc ngoại lệ <code>!= 'standalone_origin'</code> hoặc loại trừ chuỗi <code>'ORIGIN_ONLY'</code>.</li>
+              <li><strong>Rủi ro lộ rác ra giao diện &amp; lỗi nghiệp vụ:</strong> Chỉ cần 1 chỗ quên lọc, người dùng sẽ thấy mã giả <code>ORIGIN_ONLY</code> hiện như mã SKU thật. Ngoài ra khi sau này crawler thu thập được <code>EAN-13</code> thật, hệ thống lại phải viết logic dọn dẹp dòng giả thừa.</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- SECTION 4: DECISION MATRIX -->
+    <section id="matrix">
+      <div class="section-eyebrow">Phần 4 · Bảng Tổng hợp So sánh</div>
+      <h2>Ma trận Quyết định Kiến trúc</h2>
+      <p class="section-intro">
+        Đánh giá trực diện 5 hướng đi (gồm cả 2 biến thể của Option A và phương án kết hợp Hybrid B -> A2) trên 7 tiêu chí quan trọng nhất với sản phẩm và vận hành Rate.vn.
+      </p>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Tiêu chí đánh giá</th>
+              <th>Option A2 (Đề xuất)<br /><span class="muted" style="text-transform:none;">Bảng <code>product_origin_profiles</code></span></th>
+              <th>Option A1<br /><span class="muted" style="text-transform:none;">Cột trên <code>master_products</code></span></th>
+              <th>Option B<br /><span class="muted" style="text-transform:none;">Fallback <code>custom_fields</code></span></th>
+              <th>Option C<br /><span class="muted" style="text-transform:none;">Dòng giả <code>identifiers</code></span></th>
+              <th>Hybrid (B -> A2)<br /><span class="muted" style="text-transform:none;">Đọc nhanh rồi lên A2</span></th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>Trải nghiệm người dùng trên <code>rate.vn</code></strong></td>
+              <td><span class="text-green">Rất cao</span> - phủ trọn 360 masters (21 quốc gia), gồm cả 79 điện tử/gia dụng đang mất trắng xuất xứ</td>
+              <td><span class="text-green">Rất cao</span> - phủ trọn 360 masters</td>
+              <td><span class="text-amber">Hẹp</span> - chỉ dời dòng "Xuất xứ" sẵn có của 142 FMCG sang khối Pháp lý (phải khử trùng lặp), vẫn mất 79 điện tử/gia dụng</td>
+              <td><span class="text-red">Rủi ro</span> - dễ lộ mã giả nếu thiếu bộ lọc ở UI/API</td>
+              <td><span class="text-green">Cao</span> - dời 142 FMCG sang khối Pháp lý ngày 1, sau đó lên đủ 360</td>
+            </tr>
+            <tr>
+              <td><strong>Tốc độ &amp; Phụ thuộc <code>DOS-Me</code></strong></td>
+              <td><span class="text-amber">Trung bình (2-3 ngày)</span> - cần 1 migration <code>preview -> beta -> prod</code></td>
+              <td><span class="text-amber">Trung bình (2-3 ngày)</span> - cần migration + lock nhẹ bảng lõi</td>
+              <td><span class="text-green">Nhanh nhất (&lt;1 ngày)</span> - 0 migration, chỉ 1 PR tại <code>Rate</code></td>
+              <td><span class="text-red">Đánh đổi tệ</span> - loại mới vẫn cần migration <code>DOS-Me</code>; lách qua <code>sku</code> thì phá sạch dữ liệu SKU</td>
+              <td><span class="text-green">Linh hoạt</span> - giao giá trị ngày 1, hoàn thiện gốc ngày 3</td>
+            </tr>
+            <tr>
+              <td><strong>An toàn deploy (Zero-Downtime)</strong></td>
+              <td><span class="text-green">Tuyệt đối</span> - khớp <code>PGRST205</code> 60s TTL, 0 lỗi <code>42703</code></td>
+              <td><span class="text-red">Nhạy cảm</span> - có rủi ro <code>42703</code> column-drift nếu lệch thứ tự deploy</td>
+              <td><span class="text-green">Tuyệt đối</span> - chỉ đọc JSONB sẵn có</td>
+              <td><span class="text-amber">Trung bình</span> - phải kiểm soát <code>CHECK</code> constraint trước khi ghi</td>
+              <td><span class="text-green">Tuyệt đối</span> - cả 2 bước đều zero-downtime</td>
+            </tr>
+            <tr>
+              <td><strong>Độ sạch Schema &amp; Chống ghi đè nguồn</strong></td>
+              <td><span class="text-green">Xuất sắc</span> - ISO-2 <code>CHECK</code>, 5 cấp <code>provenance</code>, lưu vết <code>conflicted</code></td>
+              <td><span class="text-amber">Khá</span> - phình bảng 42 cột với 79.6% dòng phi vật lý là NULL</td>
+              <td><span class="text-red">Thấp</span> - chữ tiếng Anh tự do, không có provenance, dễ bị crawler ghi đè</td>
+              <td><span class="text-red">Kém</span> - ô nhiễm bảng <code>product_identifiers</code></td>
+              <td><span class="text-green">Xuất sắc</span> sau khi hoàn tất chuyển sang A2 (và gỡ nhánh B)</td>
+            </tr>
+            <tr>
+              <td><strong>Lọc SQL &amp; SEO theo Xuất xứ</strong></td>
+              <td><span class="text-green">Sẵn sàng ngay</span> - B-tree index trực tiếp trên mã ISO-2</td>
+              <td><span class="text-green">Sẵn sàng ngay</span> - B-tree index trên <code>master_products</code></td>
+              <td><span class="text-red">Không phù hợp</span> - quét JSONB tự do, không đồng nhất</td>
+              <td><span class="text-amber">Khó bảo trì</span> - phải lọc trùng nhiều dòng/master</td>
+              <td><span class="text-green">Sẵn sàng</span> ngay sau pha A2</td>
+            </tr>
+            <tr>
+              <td><strong>Zero-PII &amp; Trung thực Pháp lý</strong></td>
+              <td><span class="text-green">Rất cao</span> - giữ nguyên audit 0-PII, tách bạch <code>open_catalog</code> vs <code>brand_official</code></td>
+              <td><span class="text-green">Cao</span> - cần thêm cột <code>origin_provenance</code> để giữ trung thực</td>
+              <td><span class="text-amber">Đạt (chỉ đọc)</span> nếu gắn badge cảnh báo rõ nguồn thông số</td>
+              <td><span class="text-red">Thấp</span> - dễ gây hiểu nhầm sản phẩm đã có mã định danh</td>
+              <td><span class="text-green">Rất cao</span> - luôn hiển thị đúng nhãn độ tin cậy ở cả 2 pha</td>
+            </tr>
+            <tr>
+              <td><strong>Tương thích Phase 3 DOS Chain</strong></td>
+              <td><span class="text-green">Khớp 1-1</span> - <code>country_of_origin</code> ISO-2 nối thẳng vào <code>bytes2 originCountry</code></td>
+              <td><span class="text-green">Tốt</span> - nếu ép chuẩn ISO-2 và giữ provenance</td>
+              <td><span class="text-red">Không tương thích</span> - không có audit trail để cấp attestation</td>
+              <td><span class="text-red">Xung đột</span> - làm nhiễu logic kiểm tra <code>gtin14</code> bắt buộc</td>
+              <td><span class="text-green">Khớp 1-1</span> sau pha A2</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- SECTION 5: RECOMMENDATION & ROLLOUT -->
+    <section id="roadmap">
+      <div class="section-eyebrow">Phần 5 · Khuyến nghị &amp; Hành động Tiếp theo</div>
+      <h2>Đề xuất Triển khai &amp; Cộng hưởng với Làm giàu Mã vạch (P1 GTIN)</h2>
+      <p class="section-intro">
+        Để tránh tạo nợ kỹ thuật trên bảng lõi và đồng thời mở khóa giá trị sớm nhất cho người dùng <code>rate.vn</code>, nhóm đề xuất JOY chọn giữa 2 phương án hành động rõ ràng dưới đây (và bác bỏ hoàn toàn Option C).
+      </p>
+
+      <div class="grid-2">
+        <div class="card card-recommended">
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:10px;">
+            <h3 style="margin:0;">Lựa chọn 1 (Khuyến nghị): Đi thẳng Option A2</h3>
+            <span class="badge badge-green">Sạch nhất · 0 nợ kỹ thuật</span>
+          </div>
+          <p>Phù hợp khi JOY ưu tiên kiến trúc gọn gàng một lần ăn ngay, không cần viết rồi xóa lớp đọc tạm từ <code>custom_fields</code>.</p>
+          <ul class="clean-list">
+            <li><strong>Bước 1 (DOS-Me):</strong> Tạo 1 PR migration idempotent thêm bảng <code>rate.product_origin_profiles</code> (RLS + index + guard trigger) và deploy tuần tự <code>preview -> beta -> prod</code>.</li>
+            <li><strong>Bước 2 (Rate Importer):</strong> Mở rộng <code>backfill-origin-records.ts</code> ghi kết quả <code>master_origin_consensus</code> vào <code>rate.product_origin_profiles</code> (kèm trạng thái <code>conflicted</code> cho 3 master xung đột, không hạ cấp nguồn cao hơn). Chạy apply lại để lấp đủ <strong>360 masters</strong>.</li>
+            <li><strong>Bước 3 (Rate Web UI):</strong> Cập nhật <code>product-origin-profile.ts</code> (đọc thêm <code>product_origin_profiles</code> song song với 60s TTL an toàn) và <code>ProductOriginRegulatorySection.tsx</code> hiển thị thẻ <strong>"Xuất xứ sản xuất"</strong> độc lập ngay cả khi <code>identifiers</code> trống - ưu tiên hiện ngay cạnh thẻ ĐKSP/ISO cho 9 sản phẩm FMCG đã có chứng nhận, đồng thời tránh lặp dòng <code>origin_country</code> với bảng thông số <code>custom-fields-spec-card</code> khi cùng giá trị.</li>
+            <li><strong>Bước 4 (Kiểm chứng):</strong> Unit test + E2E Playwright xác nhận sản phẩm Mẹ &amp; Bé, TPCN, Mỹ phẩm hiển thị đúng tên quốc gia, badge nguồn <code>open_catalog</code> trung thực, và 0 rò rỉ PII.</li>
+          </ul>
+        </div>
+
+        <div class="card">
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:10px;">
+            <h3 style="margin:0;">Lựa chọn 2 (Tùy chọn dự phòng): Hybrid Option B -> A2</h3>
+            <span class="badge badge-sky">Đưa lên khối Pháp lý ngay ngày 1</span>
+          </div>
+          <p>Chỉ cần thiết nếu JOY muốn gom sớm dòng "Xuất xứ" của 142 sản phẩm FMCG từ bảng thông số lên khối <code>ProductOriginRegulatorySection</code> ngay trong 24 giờ tới trước khi đợi migration <code>DOS-Me</code>.</p>
+          <ul class="clean-list">
+            <li><strong>Pha 1 (Ngay lập tức ở Rate - Chỉ đọc):</strong> Đọc fallback từ <code>specifications.custom_fields.origin_country</code> qua hàm allowlist chuẩn hóa về ISO-2 để hiện trong khối Nguồn gốc kèm badge <em>"Theo thông số danh mục"</em>, đồng thời ẩn dòng <code>origin_country</code> ở bảng thông số (<code>custom-fields-spec-card</code>) để tránh lặp 2 lần. Tuyệt đối <strong>không ghi ngược</strong> dữ liệu điện tử vào <code>specifications</code>.</li>
+            <li><strong>Pha 2 (Song song bên DOS-Me):</strong> Vẫn mở migration tạo bảng <code>rate.product_origin_profiles</code> theo đúng thiết kế Option A2.</li>
+            <li><strong>Pha 3 (Chuyển mạch &amp; Dọn sạch):</strong> Sau khi Option A2 lên production và backfill xong 360 masters, chuyển nguồn đọc ưu tiên sang <code>rate.product_origin_profiles</code> và gỡ bỏ nhánh đọc fallback JSONB trong <code>apps/web</code>.</li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="callout callout-info" style="margin-top: 20px;">
+        <div class="callout-title">
+          <span class="badge badge-violet">Tầm nhìn Dài hạn</span>
+          Cộng hưởng với P1 Crawler Làm giàu Mã vạch GTIN / EAN (OpenFoodFacts &amp; Nhà bán lẻ)
+        </div>
+        <p>
+          Bảng <code>rate.product_origin_profiles</code> (Option A2) <strong>không thay thế</strong> việc thu thập mã vạch thật (<code>EAN-13</code> / <code>GTIN-14</code> hiện đang bằng <code>0</code> dòng), mà tạo thành <strong>kiến trúc 2 lớp bổ trợ nhau</strong>:
+        </p>
+        <div class="roadmap-list" style="margin: 12px 0 0;">
+          <div class="roadmap-item">
+            <div class="roadmap-tag tag-green">Lớp 1 · Ngay lập tức</div>
+            <div>
+              <h4>Hồ sơ Xuất xứ Cấp Master (<code>rate.product_origin_profiles</code>)</h4>
+              <p>Phủ tức thì <strong>360/780 sản phẩm vật lý (46.2%)</strong> và <strong>147/196 sản phẩm FMCG (75.0%)</strong> bằng dữ liệu xuất xứ đã có sẵn trong catalog, giúp người tiêu dùng kiểm tra nơi sản xuất trên trang chi tiết và mở khóa bộ lọc/SEO theo xuất xứ mà không phải chờ nhà bán lẻ công bố mã vạch.</p>
+            </div>
+          </div>
+          <div class="roadmap-item">
+            <div class="roadmap-tag tag-sky">Lớp 2 · P1 Enrichment</div>
+            <div>
+              <h4>Mã vạch GTIN/EAN Thật (<code>rate.product_identifiers</code>)</h4>
+              <p>Crawler P1 bổ sung dần mã <code>EAN-13</code> / <code>GTIN-14</code> chuẩn GS1 từ OpenFoodFacts, JSON-LD / schema.org của nhà bán lẻ (Hasaki, Concung, Long Châu, Pharmacity...) và cổng xác thực hãng. Lớp này mở khóa tính năng quét mã vạch tại <code>/inspect?tab=origin</code> và giữ nghiêm quy tắc tách biệt <code>gs1_prefix_country</code> (nơi đăng ký mã vạch) với <code>country_of_origin</code> (nơi sản xuất).</p>
+            </div>
+          </div>
+          <div class="roadmap-item">
+            <div class="roadmap-tag tag-red">Lớp 3 · Phase 3 Chain</div>
+            <div>
+              <h4>Chứng thực On-Chain trên DOS Chain (<code>rate.product_attestations</code>)</h4>
+              <p>Khi một sản phẩm FMCG hội tụ đủ: <code>country_of_origin</code> chuẩn ISO-2 (từ Lớp 1), <code>gtin14</code> hợp lệ (từ Lớp 2), và ít nhất 1 giấy ĐKSP/CBMP ở trạng thái <code>authority_matched</code> hoặc <code>brand_attested</code>, pipeline Phase 3 sẽ tự động đóng dấu lên EAS schema <code>rate.product.origin.v1</code> (<code>bytes2 originCountry</code>) mà không cần chuyển đổi lại dữ liệu.</p>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="callout callout-warn" style="margin-top: 16px;">
+        <div class="callout-title">
+          <span class="badge badge-red">Điểm chốt cần JOY duyệt</span>
+          Xác nhận Phương án để Đội Core Triển khai Đợt Tiếp theo
+        </div>
+        <p>
+          1. <strong>Duyệt Option A2 (khuyến nghị):</strong> Cho phép mở PR migration tạo bảng <code>rate.product_origin_profiles</code> bên <code>DOS-Me</code> (<code>preview -> beta -> prod</code>), kèm PR cập nhật Importer + Web UI ở <code>DOS/Rate</code> để phủ ngay toàn bộ <strong>360 masters</strong>.
+        </p>
+        <p>
+          2. <strong>Hoặc duyệt Hybrid (Option B -> A2):</strong> Cho phép merge nhanh PR chỉ đọc từ <code>custom_fields.origin_country</code> (có khử trùng lặp với bảng thông số kỹ thuật) để đưa <strong>142 sản phẩm FMCG</strong> lên khối Nguồn gốc trước trong khi song song chạy migration Option A2 bên <code>DOS-Me</code>.
+        </p>
+      </div>
+    </section>
+
+    <footer>
+      <div class="container" style="padding: 0;">
+        <strong>Nguồn bằng chứng &amp; Tham chiếu kỹ thuật:</strong>
+        Production Supabase <code>gulptwduchsjcsbndmua</code> (read-only <code>SELECT</code> ngày 2026-12-19) ·
+        <code>phase25-batch1-apply-report.json</code> ·
+        <code>phase25-backfill-dry-run-v2-report.json</code> ·
+        <code>supabase/migrations/20270120100000_rate_product_identifiers_and_certifications.sql</code> ·
+        <code>apps/importer/src/origin/backfill-origin-records.ts</code> ·
+        <code>apps/importer/src/origin/product-origin-extractor.ts</code> ·
+        <code>apps/web/src/lib/product-origin-profile.ts</code> ·
+        <code>apps/web/src/lib/product-origin-attestation.ts</code> ·
+        <code>apps/web/src/components/product/ProductOriginRegulatorySection.tsx</code> ·
+        <code>apps/web/src/lib/custom-fields-display.ts</code> ·
+        <code>apps/web/src/app/[locale]/smartphones/[slug]/page.tsx</code>.
+      </div>
+    </footer>
+  </main>
+</body>
+</html>
