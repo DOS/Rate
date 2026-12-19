@@ -327,11 +327,15 @@ export default function ProductOriginRegulatorySection({
             expectedMasterProductId={
               masterProductId ?? profile.identifiers[0]?.masterProductId ?? null
             }
-            expectedGtin={
-              profile.identifiers.find((item) =>
-                GTIN_IDENTIFIER_TYPES.has(item.identifierType)
-              )?.normalizedValue ?? null
-            }
+            expectedGtins={Array.from(
+              new Set(
+                profile.identifiers
+                  .filter((item) =>
+                    GTIN_IDENTIFIER_TYPES.has(item.identifierType)
+                  )
+                  .map((item) => item.normalizedValue)
+              )
+            )}
             labels={buildDosChainVerifyLabels(t, 'dosChain')}
           />
         </div>

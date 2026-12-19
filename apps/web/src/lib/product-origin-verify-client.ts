@@ -547,6 +547,8 @@ export function normalizeProductAttestationSummary(
     1,
     3
   ) as OriginVerifierTier | null;
+  // Mirrors DB CHECK (active_cert_count >= 1 AND active_cert_count <= 255)
+  // and buildOriginAttestationPayload() write-time invariant.
   const activeCertCount = parseSmallIntRange(
     readOwn(raw, 'activeCertCount') ?? readOwn(raw, 'active_cert_count'),
     1,
@@ -635,6 +637,7 @@ export type OriginProofFailureReason =
   | 'SCHEMA_MISMATCH'
   | 'MASTER_PRODUCT_HASH_MISMATCH'
   | 'GTIN_MISMATCH'
+  | 'SUMMARY_MISMATCH'
   | 'BUNDLE_HASH_MISMATCH'
   | 'ONCHAIN_REVOKED'
   | 'DB_REGULATORY_REVOKED'
@@ -645,6 +648,7 @@ export interface VerifyOriginProofClientInput {
   readonly summary: ProductAttestationSummary;
   readonly expectedMasterProductId?: string | null;
   readonly expectedGtin?: string | null;
+  readonly expectedGtins?: readonly string[] | null;
   readonly evidenceBaseUrl?: string;
   readonly timeoutMs?: number;
   readonly signal?: AbortSignal;
@@ -1409,12 +1413,26 @@ export async function verifyOriginProofClient(
     });
   }
 
+  const expectedGtinCandidates: string[] = [];
   if (
     typeof input.expectedGtin === 'string' &&
     input.expectedGtin.trim().length > 0
   ) {
-    const expectedGtin14 = normalizeExpectedGtin14(input.expectedGtin);
-    if (!expectedGtin14 || expectedGtin14 !== onChainGtin14) {
+    expectedGtinCandidates.push(input.expectedGtin);
+  }
+  if (Array.isArray(input.expectedGtins)) {
+    for (const candidate of input.expectedGtins) {
+      if (typeof candidate === 'string' && candidate.trim().length > 0) {
+        expectedGtinCandidates.push(candidate);
+      }
+    }
+  }
+  if (expectedGtinCandidates.length > 0) {
+    const matchedExpected = expectedGtinCandidates.some((candidate) => {
+      const normalized = normalizeExpectedGtin14(candidate);
+      return normalized !== null && normalized === onChainGtin14;
+    });
+    if (!matchedExpected) {
       return makeResult({
         ...baseDetails,
         status: 'mismatch',
@@ -1422,6 +1440,19 @@ export async function verifyOriginProofClient(
         reason: 'GTIN_MISMATCH',
       });
     }
+  }
+
+  // 2i. Verify DB summary verifierTier & activeCertCount match on-chain truth
+  if (
+    onChainVerifierTier !== normalizedSummary.verifierTier ||
+    onChainActiveCertCount !== normalizedSummary.activeCertCount
+  ) {
+    return makeResult({
+      ...baseDetails,
+      status: 'mismatch',
+      ok: false,
+      reason: 'SUMMARY_MISMATCH',
+    });
   }
 
   // 3. Revocation & expiration checks (fail-closed on both on-chain & DB state)

@@ -32,6 +32,7 @@ export interface DosChainOriginVerifyDrawerProps {
   readonly attestation: ProductAttestationSummary;
   readonly expectedMasterProductId?: string | null;
   readonly expectedGtin?: string | null;
+  readonly expectedGtins?: readonly string[] | null;
   readonly labels: DosChainOriginVerifyLabels;
   readonly compact?: boolean;
 }
@@ -186,6 +187,7 @@ export default function DosChainOriginVerifyDrawer({
   attestation,
   expectedMasterProductId,
   expectedGtin,
+  expectedGtins,
   labels,
   compact = false,
 }: DosChainOriginVerifyDrawerProps) {
@@ -235,6 +237,7 @@ export default function DosChainOriginVerifyDrawer({
         summary: attestation,
         expectedMasterProductId,
         expectedGtin,
+        expectedGtins,
         signal: controller.signal,
       });
       if (controller.signal.aborted) return;
@@ -245,7 +248,13 @@ export default function DosChainOriginVerifyDrawer({
         setVerifying(false);
       }
     }
-  }, [attestation, expectedMasterProductId, expectedGtin, cancelInFlight]);
+  }, [
+    attestation,
+    expectedMasterProductId,
+    expectedGtin,
+    expectedGtins,
+    cancelInFlight,
+  ]);
 
   const handleOpenAndVerify = useCallback(() => {
     setOpen(true);
@@ -442,14 +451,16 @@ export default function DosChainOriginVerifyDrawer({
                 </dd>
               </div>
 
-              <div className="flex flex-col gap-[2px]">
-                <dt className="font-medium text-fg-secondary">
-                  {labels.fieldAttester}
-                </dt>
-                <dd className="rate-tabular m-[0px] break-all font-mono text-fg-primary">
-                  {result?.attester ?? cfg.contracts.DOSAttester}
-                </dd>
-              </div>
+              {result?.attester && (
+                <div className="flex flex-col gap-[2px]">
+                  <dt className="font-medium text-fg-secondary">
+                    {labels.fieldAttester}
+                  </dt>
+                  <dd className="rate-tabular m-[0px] break-all font-mono text-fg-primary">
+                    {result.attester}
+                  </dd>
+                </div>
+              )}
 
               <div className="flex flex-col gap-[2px]">
                 <dt className="font-medium text-fg-secondary">

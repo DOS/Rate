@@ -357,7 +357,6 @@ export default function OriginCatalogMatchCard({
                 <DosChainOriginVerifyDrawer
                   attestation={outcome.match.attestation}
                   expectedMasterProductId={outcome.match.masterProductId}
-                  expectedGtin={outcome.gtin}
                   labels={buildDosChainVerifyLabels(t, 'originCatalogDosChain')}
                   compact
                 />

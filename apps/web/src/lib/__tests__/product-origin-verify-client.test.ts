@@ -432,6 +432,66 @@ describe('product-origin-verify-client (DOS/Rate#4365)', () => {
     });
     assert.equal(wrongGtin.status, 'mismatch');
     assert.equal(wrongGtin.reason, 'GTIN_MISMATCH');
+
+    // Multi-GTIN product: succeeds when attested GTIN is the 2nd identifier in expectedGtins
+    const multiGtinMatch = await verifyOriginProofClient({
+      summary: fx.summary,
+      expectedMasterProductId: MASTER_PRODUCT_ID,
+      expectedGtins: ['8934588012112', GTIN13],
+      fetchImpl: fx.fetchImpl,
+      nowMs: NOW_MS,
+    });
+    assert.equal(multiGtinMatch.status, 'verified');
+    assert.equal(multiGtinMatch.ok, true);
+
+    // Multi-GTIN product: fails closed when NONE of expectedGtins match on-chain GTIN
+    const multiGtinMiss = await verifyOriginProofClient({
+      summary: fx.summary,
+      expectedMasterProductId: MASTER_PRODUCT_ID,
+      expectedGtins: ['8934588012112', '036000291452'],
+      fetchImpl: fx.fetchImpl,
+      nowMs: NOW_MS,
+    });
+    assert.equal(multiGtinMiss.status, 'mismatch');
+    assert.equal(multiGtinMiss.reason, 'GTIN_MISMATCH');
+
+    // Sibling GTIN scan on /inspect (bound on expectedMasterProductId without expectedGtin): succeeds
+    const masterIdOnly = await verifyOriginProofClient({
+      summary: fx.summary,
+      expectedMasterProductId: MASTER_PRODUCT_ID,
+      fetchImpl: fx.fetchImpl,
+      nowMs: NOW_MS,
+    });
+    assert.equal(masterIdOnly.status, 'verified');
+    assert.equal(masterIdOnly.ok, true);
+  });
+
+  it('fails closed (SUMMARY_MISMATCH) when DB summary verifierTier or activeCertCount disagrees with on-chain truth', async () => {
+    const wrongTier = buildFixture({
+      summary: { verifierTier: 2 },
+    });
+    const r1 = await verifyOriginProofClient({
+      summary: wrongTier.summary,
+      expectedMasterProductId: MASTER_PRODUCT_ID,
+      fetchImpl: wrongTier.fetchImpl,
+      nowMs: NOW_MS,
+    });
+    assert.equal(r1.status, 'mismatch');
+    assert.equal(r1.ok, false);
+    assert.equal(r1.reason, 'SUMMARY_MISMATCH');
+
+    const wrongCertCount = buildFixture({
+      summary: { activeCertCount: 3 },
+    });
+    const r2 = await verifyOriginProofClient({
+      summary: wrongCertCount.summary,
+      expectedMasterProductId: MASTER_PRODUCT_ID,
+      fetchImpl: wrongCertCount.fetchImpl,
+      nowMs: NOW_MS,
+    });
+    assert.equal(r2.status, 'mismatch');
+    assert.equal(r2.ok, false);
+    assert.equal(r2.reason, 'SUMMARY_MISMATCH');
   });
 
   it('fails closed on ONCHAIN_REVOKED, DB_REGULATORY_REVOKED, DB_SUPERSEDED, and ONCHAIN_EXPIRED', async () => {
