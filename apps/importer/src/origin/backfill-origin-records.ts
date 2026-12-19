@@ -197,11 +197,20 @@ export interface OriginBackfillFetchOptions {
   readonly afterMasterId?: string | null;
 }
 
+export interface OriginBackfillFetchResult {
+  readonly records: readonly OriginBackfillListingRecord[];
+  readonly nextAfterProductId: string | null;
+  readonly nextAfterMasterId: string | null;
+  readonly productsExhausted: boolean;
+  readonly mastersExhausted: boolean;
+  readonly skippedOrphanedProducts: number;
+}
+
 export interface OriginBackfillRepository {
   /** Read-only listing fetcher used when `--from-db` is selected. */
   readonly fetchListingRecords?: (
     options: OriginBackfillFetchOptions
-  ) => Promise<readonly OriginBackfillListingRecord[]>;
+  ) => Promise<OriginBackfillFetchResult>;
   /**
    * Idempotently writes one chunk of validated `rate.product_identifiers` rows
    * using conflict target `(master_product_id, identifier_type, normalized_value)`.
@@ -296,6 +305,14 @@ export interface OriginBackfillOptions {
   readonly afterProductId?: string | null;
   /** Optional keyset cursor recorded in summary reports (`rate.master_products.id`). */
   readonly afterMasterId?: string | null;
+  /** Next keyset cursor returned by `--from-db` scan (`rate.products.id`). */
+  readonly nextAfterProductId?: string | null;
+  /** Next keyset cursor returned by `--from-db` top-up scan (`rate.master_products.id`). */
+  readonly nextAfterMasterId?: string | null;
+  /** Whether the `--from-db` scan reached the end of `rate.products`. */
+  readonly productsExhausted?: boolean | null;
+  /** Whether the `--from-db` top-up scan reached the end of `rate.master_products`. */
+  readonly mastersExhausted?: boolean | null;
   /** Human-readable label for input source in summary reports. */
   readonly inputSource?: string;
   /** Additional raw PII probe strings to assert absent from payloads and reports. */
@@ -307,6 +324,10 @@ export interface OriginBackfillOptions {
 export interface OriginBackfillCursorsSummary {
   readonly after_product_id: string | null;
   readonly after_master_id: string | null;
+  readonly next_after_product_id: string | null;
+  readonly next_after_master_id: string | null;
+  readonly products_exhausted: boolean | null;
+  readonly masters_exhausted: boolean | null;
 }
 
 export interface OriginBackfillFailureDetail {
@@ -745,6 +766,13 @@ function certificationConflictKey(row: ProductCertificationBackfillRow): string 
   ].join('\0');
 }
 
+function certificationMasterDedupKey(row: ProductCertificationBackfillRow): string {
+  if (row.master_product_id !== null) {
+    return [row.master_product_id, row.cert_type, row.cert_number.trim().toUpperCase()].join('\0');
+  }
+  return certificationConflictKey(row);
+}
+
 function compareLex(a: string | null, b: string | null): number {
   const left = a ?? '';
   const right = b ?? '';
@@ -915,7 +943,7 @@ function reduceCertificationBucket(
 
   return {
     master_product_id: primary.row.master_product_id,
-    item_id: primary.row.item_id,
+    item_id: pickBestTierNonNullValue(sorted, c => c.row.item_id),
     cert_type: primary.row.cert_type,
     cert_number: primary.row.cert_number.trim().toUpperCase(),
     issuing_authority: concreteAuthority ?? primary.row.issuing_authority,
@@ -1098,7 +1126,7 @@ export function planOriginBackfill(
         confidence,
         hasConcreteAuthority: normalizedCertRow.issuing_authority !== UNKNOWN_ISSUING_AUTHORITY,
       };
-      const key = certificationConflictKey(normalizedCertRow);
+      const key = certificationMasterDedupKey(normalizedCertRow);
       const bucket = certificationBuckets.get(key);
       if (!bucket) {
         certificationBuckets.set(key, [candidate]);
@@ -1188,6 +1216,12 @@ export async function runOriginBackfill(
   const inputSource = sanitizeLabel(options.inputSource, 'in_memory');
   const afterProductId = normalizeOptionalUuid(options.afterProductId);
   const afterMasterId = normalizeOptionalUuid(options.afterMasterId);
+  const nextAfterProductId = normalizeOptionalUuid(options.nextAfterProductId);
+  const nextAfterMasterId = normalizeOptionalUuid(options.nextAfterMasterId);
+  const productsExhausted =
+    typeof options.productsExhausted === 'boolean' ? options.productsExhausted : null;
+  const mastersExhausted =
+    typeof options.mastersExhausted === 'boolean' ? options.mastersExhausted : null;
 
   const rawBatchSize = options.batchSize ?? DEFAULT_ORIGIN_BACKFILL_BATCH_SIZE;
   const batchBound = parseBoundedPositiveInt(
@@ -1247,18 +1281,23 @@ export async function runOriginBackfill(
 
   const buildReport = (
     status: 'ok' | 'partial_failure',
-    failure: OriginBackfillFailureDetail | null
+    failure: OriginBackfillFailureDetail | null,
+    overrideInputSource?: string
   ): OriginBackfillReport => {
     const baseReport: Omit<OriginBackfillReport, 'zero_pii_audit'> = {
       status,
       mode: apply ? 'apply' : 'dry_run',
       apply,
-      input_source: inputSource,
+      input_source: overrideInputSource ?? inputSource,
       batch_size: batchSize,
       limit,
       cursors: {
         after_product_id: afterProductId,
         after_master_id: afterMasterId,
+        next_after_product_id: nextAfterProductId,
+        next_after_master_id: nextAfterMasterId,
+        products_exhausted: productsExhausted,
+        masters_exhausted: mastersExhausted,
       },
       input_summary: plan.input_summary,
       deduplication: plan.deduplication,
@@ -1355,7 +1394,30 @@ export async function runOriginBackfill(
     }
   }
 
-  return buildReport('ok', null);
+  try {
+    return buildReport('ok', null);
+  } catch (err) {
+    if (apply && (identifierChunksExecuted > 0 || certificationChunksExecuted > 0)) {
+      const safeReport = buildReport(
+        'partial_failure',
+        {
+          table: certificationChunksExecuted > 0 ? 'product_certifications' : 'product_identifiers',
+          chunk_index:
+            certificationChunksExecuted > 0
+              ? certificationChunksExecuted - 1
+              : identifierChunksExecuted - 1,
+          chunk_size: 0,
+          message: 'Final report Zero-PII audit failed after commits; metadata redacted',
+        },
+        'redacted'
+      );
+      throw new OriginBackfillExecutionError(
+        `Origin backfill committed chunks but final report audit failed: ${redactSupabaseErrorMessage(err)}`,
+        safeReport
+      );
+    }
+    throw err;
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -1455,15 +1517,44 @@ async function resolveValidItemIds(
   return valid;
 }
 
-function certificationKeyFromExistingRow(row: SupabaseExistingCertRow): string | null {
+async function resolveValidMasterProductIds(
+  rateClient: RateSupabaseClient,
+  masterIds: readonly string[]
+): Promise<ReadonlySet<string>> {
+  const uniqueIds = [...new Set(masterIds)].sort();
+  const valid = new Set<string>();
+  for (let i = 0; i < uniqueIds.length; i += DB_MASTER_IN_CHUNK_SIZE) {
+    const idChunk = uniqueIds.slice(i, i + DB_MASTER_IN_CHUNK_SIZE);
+    const { data, error } = await rateClient.from('master_products').select('id').in('id', idChunk);
+    if (error) {
+      throw new Error(
+        `Failed to validate master_product_id references in rate.master_products: ${redactSupabaseErrorMessage(error)}`
+      );
+    }
+    const rows = Array.isArray(data) ? (data as ReadonlyArray<{ readonly id?: unknown }>) : [];
+    for (const row of rows) {
+      const normalized = normalizeOptionalUuid(row.id);
+      if (normalized) valid.add(normalized);
+    }
+  }
+  return valid;
+}
+
+function certificationKeysFromExistingRow(row: SupabaseExistingCertRow): readonly string[] {
   const masterId = normalizeOptionalUuid(row.master_product_id);
   const itemId = normalizeOptionalUuid(row.item_id);
-  if (masterId === null && itemId === null) return null;
-  if (typeof row.cert_type !== 'string' || !ALLOWED_DB_CERT_TYPES.has(row.cert_type)) return null;
-  if (typeof row.cert_number !== 'string') return null;
+  if (masterId === null && itemId === null) return [];
+  if (typeof row.cert_type !== 'string' || !ALLOWED_DB_CERT_TYPES.has(row.cert_type)) return [];
+  if (typeof row.cert_number !== 'string') return [];
   const normalizedNum = row.cert_number.trim().toUpperCase();
-  if (!normalizedNum) return null;
-  return [masterId ?? ZERO_UUID, itemId ?? ZERO_UUID, row.cert_type, normalizedNum].join('\0');
+  if (!normalizedNum) return [];
+  const keys = [
+    [masterId ?? ZERO_UUID, itemId ?? ZERO_UUID, row.cert_type, normalizedNum].join('\0'),
+  ];
+  if (masterId !== null) {
+    keys.push([masterId, row.cert_type, normalizedNum].join('\0'));
+  }
+  return keys;
 }
 
 /**
@@ -1488,7 +1579,7 @@ export function createSupabaseOriginBackfillRepository(
   return {
     async fetchListingRecords(
       options: OriginBackfillFetchOptions
-    ): Promise<readonly OriginBackfillListingRecord[]> {
+    ): Promise<OriginBackfillFetchResult> {
       const bound = parseBoundedPositiveInt(options.limit, 'limit', 1, MAX_ORIGIN_BACKFILL_RECORDS);
       if (!bound.ok) {
         throw new RangeError(bound.error);
@@ -1515,6 +1606,7 @@ export function createSupabaseOriginBackfillRepository(
 
       const productRows: SupabaseProductRow[] = [];
       let lastProductId: string | null = initialAfterProductId;
+      let productsExhausted = false;
       const seenProductCursors = new Set<string>();
 
       while (productRows.length < limit) {
@@ -1535,20 +1627,32 @@ export function createSupabaseOriginBackfillRepository(
           );
         }
         const page = Array.isArray(data) ? (data as SupabaseProductRow[]) : [];
-        if (page.length === 0) break;
+        if (page.length === 0) {
+          productsExhausted = true;
+          break;
+        }
 
+        let lastTakenId: string | null = null;
         for (const row of page) {
           productRows.push(row);
+          const rowId = normalizeOptionalUuid(row.id);
+          if (rowId) lastTakenId = rowId;
           if (productRows.length >= limit) break;
         }
-        const tailId = page[page.length - 1]?.id;
-        if (typeof tailId !== 'string' || !tailId.trim()) break;
+        const tailId = lastTakenId ?? normalizeOptionalUuid(page[page.length - 1]?.id);
+        if (tailId === null) {
+          productsExhausted = true;
+          break;
+        }
         if (seenProductCursors.has(tailId)) {
           throw new Error('rate.products keyset pagination cursor did not advance');
         }
         seenProductCursors.add(tailId);
         lastProductId = tailId;
-        if (page.length < pageSize) break;
+        if (page.length < pageSize) {
+          productsExhausted = true;
+          break;
+        }
       }
 
       const masterIdsNeeded = new Set<string>();
@@ -1578,21 +1682,28 @@ export function createSupabaseOriginBackfillRepository(
       }
 
       const records: OriginBackfillListingRecord[] = [];
+      let skippedOrphanedProducts = 0;
       for (const row of productRows) {
         const masterId = normalizeOptionalUuid(row.cluster_id);
         if (!masterId) continue;
+        // rate.products.cluster_id FK to rate.master_products was added NOT VALID;
+        // skip orphaned cluster_id rows so downstream writes never hit 23503.
         const master = masterById.get(masterId);
+        if (!master) {
+          skippedOrphanedProducts += 1;
+          continue;
+        }
         records.push({
           id: typeof row.id === 'string' ? row.id : undefined,
           master_product_id: masterId,
-          item_id: normalizeOptionalUuid(row.item_id) ?? normalizeOptionalUuid(master?.item_id),
+          item_id: normalizeOptionalUuid(row.item_id) ?? normalizeOptionalUuid(master.item_id),
           title: typeof row.title === 'string' ? row.title : null,
           description: typeof row.description === 'string' ? row.description : null,
           attributes:
             Array.isArray(row.attributes) || isPlainRecord(row.attributes)
               ? (row.attributes as OriginBackfillListingRecord['attributes'])
               : null,
-          specifications: isPlainRecord(master?.specifications)
+          specifications: isPlainRecord(master.specifications)
             ? (master.specifications as Readonly<Record<string, unknown>>)
             : null,
           source_url: normalizeSafeSourceUrl(row.url),
@@ -1600,10 +1711,11 @@ export function createSupabaseOriginBackfillRepository(
         });
       }
 
-      // If rate.products had fewer than `limit` linked rows, top up from rate.master_products
+      // If rate.products had fewer than `limit` valid linked rows, top up from rate.master_products
       // so catalogs with master-level specs/descriptions are still covered within `--limit`.
+      let lastMasterId: string | null = initialAfterMasterId;
+      let mastersExhausted = false;
       if (records.length < limit) {
-        let lastMasterId: string | null = initialAfterMasterId;
         const seenMasterCursors = new Set<string>();
         while (records.length < limit) {
           const pageSize = DB_FETCH_PAGE_SIZE;
@@ -1620,13 +1732,18 @@ export function createSupabaseOriginBackfillRepository(
             );
           }
           const page = Array.isArray(data) ? (data as SupabaseMasterProductRow[]) : [];
-          if (page.length === 0) break;
+          if (page.length === 0) {
+            mastersExhausted = true;
+            break;
+          }
 
+          let hitLimitMidPage = false;
+          let lastExaminedId: string | null = null;
           for (const master of page) {
-            if (records.length >= limit) break;
             const masterId = normalizeOptionalUuid(master.id);
-            if (!masterId || masterIdsNeeded.has(masterId)) continue;
-            masterIdsNeeded.add(masterId);
+            if (masterId) lastExaminedId = masterId;
+            if (!masterId || masterById.has(masterId)) continue;
+            masterById.set(masterId, master);
             records.push({
               id: masterId,
               master_product_id: masterId,
@@ -1639,20 +1756,37 @@ export function createSupabaseOriginBackfillRepository(
               source_url: null,
               source_priority: 2,
             });
+            if (records.length >= limit) {
+              hitLimitMidPage = true;
+              break;
+            }
           }
 
-          const tailId = page[page.length - 1]?.id;
-          if (typeof tailId !== 'string' || !tailId.trim()) break;
+          const tailId = lastExaminedId ?? normalizeOptionalUuid(page[page.length - 1]?.id);
+          if (tailId === null) {
+            mastersExhausted = true;
+            break;
+          }
           if (seenMasterCursors.has(tailId)) {
             throw new Error('rate.master_products keyset pagination cursor did not advance');
           }
           seenMasterCursors.add(tailId);
           lastMasterId = tailId;
-          if (page.length < pageSize) break;
+          if (!hitLimitMidPage && page.length < pageSize) {
+            mastersExhausted = true;
+            break;
+          }
         }
       }
 
-      return records;
+      return {
+        records,
+        nextAfterProductId: lastProductId,
+        nextAfterMasterId: lastMasterId,
+        productsExhausted,
+        mastersExhausted,
+        skippedOrphanedProducts,
+      };
     },
 
     async upsertIdentifiers(
@@ -1662,13 +1796,23 @@ export function createSupabaseOriginBackfillRepository(
         return { attempted: 0, inserted: 0, skippedDuplicates: 0 };
       }
 
-      const referencedItemIds = rows
+      const validMasterIds = await resolveValidMasterProductIds(
+        rateClient,
+        rows.map(row => row.master_product_id)
+      );
+      let sanitizedRows: readonly ProductIdentifierBackfillRow[] = rows.filter(row =>
+        validMasterIds.has(row.master_product_id)
+      );
+      if (sanitizedRows.length === 0) {
+        return { attempted: rows.length, inserted: 0, skippedDuplicates: rows.length };
+      }
+
+      const referencedItemIds = sanitizedRows
         .map(row => row.item_id)
         .filter((id): id is string => id !== null);
-      let sanitizedRows: readonly ProductIdentifierBackfillRow[] = rows;
       if (referencedItemIds.length > 0) {
         const validItemIds = await resolveValidItemIds(rateClient, referencedItemIds);
-        sanitizedRows = rows.map(row =>
+        sanitizedRows = sanitizedRows.map(row =>
           row.item_id !== null && !validItemIds.has(row.item_id) ? { ...row, item_id: null } : row
         );
       }
@@ -1700,14 +1844,24 @@ export function createSupabaseOriginBackfillRepository(
         return { attempted: 0, inserted: 0, skippedDuplicates: 0 };
       }
 
-      // 1. Guard optional item_id foreign keys against dangling rate.items references.
-      const referencedItemIds = rows
-        .map(row => row.item_id)
+      // 1. Guard master_product_id and optional item_id foreign keys against dangling rows.
+      const referencedMasterIds = rows
+        .map(row => row.master_product_id)
         .filter((id): id is string => id !== null);
       let sanitizedRows: ProductCertificationBackfillRow[] = [...rows];
+      if (referencedMasterIds.length > 0) {
+        const validMasterIds = await resolveValidMasterProductIds(rateClient, referencedMasterIds);
+        sanitizedRows = sanitizedRows.filter(
+          row => row.master_product_id === null || validMasterIds.has(row.master_product_id)
+        );
+      }
+
+      const referencedItemIds = sanitizedRows
+        .map(row => row.item_id)
+        .filter((id): id is string => id !== null);
       if (referencedItemIds.length > 0) {
         const validItemIds = await resolveValidItemIds(rateClient, referencedItemIds);
-        sanitizedRows = rows
+        sanitizedRows = sanitizedRows
           .map(row =>
             row.item_id !== null && !validItemIds.has(row.item_id) ? { ...row, item_id: null } : row
           )
@@ -1739,8 +1893,9 @@ export function createSupabaseOriginBackfillRepository(
         }
         const existingRows = Array.isArray(data) ? (data as SupabaseExistingCertRow[]) : [];
         for (const existing of existingRows) {
-          const key = certificationKeyFromExistingRow(existing);
-          if (key) existingKeys.add(key);
+          for (const key of certificationKeysFromExistingRow(existing)) {
+            existingKeys.add(key);
+          }
         }
       }
 
@@ -1765,20 +1920,28 @@ export function createSupabaseOriginBackfillRepository(
         }
         const existingRows = Array.isArray(data) ? (data as SupabaseExistingCertRow[]) : [];
         for (const existing of existingRows) {
-          const key = certificationKeyFromExistingRow(existing);
-          if (key) existingKeys.add(key);
+          for (const key of certificationKeysFromExistingRow(existing)) {
+            existingKeys.add(key);
+          }
         }
       }
 
-      // 3. Filter out pre-existing and within-chunk duplicates.
+      // 3. Filter out pre-existing and within-chunk duplicates (both exact anchor and master-level).
       const missingRows: ProductCertificationBackfillRow[] = [];
       const seenBatchKeys = new Set<string>();
       for (const row of sanitizedRows) {
-        const key = certificationConflictKey(row);
-        if (existingKeys.has(key) || seenBatchKeys.has(key)) {
+        const exactKey = certificationConflictKey(row);
+        const masterKey = certificationMasterDedupKey(row);
+        if (
+          existingKeys.has(exactKey) ||
+          existingKeys.has(masterKey) ||
+          seenBatchKeys.has(exactKey) ||
+          seenBatchKeys.has(masterKey)
+        ) {
           continue;
         }
-        seenBatchKeys.add(key);
+        seenBatchKeys.add(exactKey);
+        seenBatchKeys.add(masterKey);
         missingRows.push(row);
       }
 
@@ -2133,6 +2296,10 @@ export async function runOriginBackfillCli(
   let repository: OriginBackfillRepository | undefined;
   let records: readonly OriginBackfillListingRecord[];
   let inputSource: string;
+  let nextAfterProductId: string | null = null;
+  let nextAfterMasterId: string | null = null;
+  let productsExhausted: boolean | null = null;
+  let mastersExhausted: boolean | null = null;
 
   if (parsed.fromDb) {
     repository = await createRepository({ apply: parsed.apply });
@@ -2140,11 +2307,16 @@ export async function runOriginBackfillCli(
       throw new Error('Configured OriginBackfillRepository does not support --from-db reads');
     }
     const dbLimit = parsed.limit ?? DEFAULT_ORIGIN_BACKFILL_DB_LIMIT;
-    records = await repository.fetchListingRecords({
+    const fetched = await repository.fetchListingRecords({
       limit: dbLimit,
       afterProductId: parsed.afterProductId,
       afterMasterId: parsed.afterMasterId,
     });
+    records = fetched.records;
+    nextAfterProductId = fetched.nextAfterProductId;
+    nextAfterMasterId = fetched.nextAfterMasterId;
+    productsExhausted = fetched.productsExhausted;
+    mastersExhausted = fetched.mastersExhausted;
     inputSource = 'supabase:rate';
   } else if (parsed.inputPath !== null) {
     const resolvedPath = path.resolve(parsed.inputPath);
@@ -2202,6 +2374,10 @@ export async function runOriginBackfillCli(
       limit: effectiveLimit,
       afterProductId: parsed.afterProductId,
       afterMasterId: parsed.afterMasterId,
+      nextAfterProductId,
+      nextAfterMasterId,
+      productsExhausted,
+      mastersExhausted,
       inputSource,
       repository,
     });

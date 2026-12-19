@@ -39,9 +39,11 @@ import {
 const MASTER_1 = '11111111-1111-4111-8111-111111111111';
 const MASTER_2 = '22222222-2222-4222-8222-222222222222';
 const MASTER_3 = '33333333-3333-4333-8333-333333333333';
+const MASTER_ORPHAN = '44444444-4444-4444-8444-444444444444';
 const ITEM_1 = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 const ITEM_DANGLING = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
 const PROD_1 = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+const PROD_2 = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
 
 function createRecordingRepository(options?: {
   readonly listings?: readonly OriginBackfillListingRecord[];
@@ -50,6 +52,8 @@ function createRecordingRepository(options?: {
   readonly failOnIdentifierChunkIndex?: number;
   readonly failOnCertificationChunkIndex?: number;
   readonly failureMessage?: string;
+  readonly nextAfterProductId?: string | null;
+  readonly nextAfterMasterId?: string | null;
 }) {
   const identifierChunks: (readonly ProductIdentifierBackfillRow[])[] = [];
   const certificationChunks: (readonly ProductCertificationBackfillRow[])[] = [];
@@ -58,7 +62,15 @@ function createRecordingRepository(options?: {
   const repository: OriginBackfillRepository = {
     async fetchListingRecords(opts) {
       fetchOptions.push(opts);
-      return (options?.listings ?? []).slice(0, opts.limit);
+      const sliced = (options?.listings ?? []).slice(0, opts.limit);
+      return {
+        records: sliced,
+        nextAfterProductId: options?.nextAfterProductId ?? PROD_1,
+        nextAfterMasterId: options?.nextAfterMasterId ?? MASTER_2,
+        productsExhausted: true,
+        mastersExhausted: true,
+        skippedOrphanedProducts: 0,
+      };
     },
     async upsertIdentifiers(rows) {
       const idx = identifierChunks.length;
@@ -333,9 +345,12 @@ describe('backfill-origin-records (Phase 2.5 backfill writer & CLI, DOS/Rate#437
       assert.equal(mergedId.country_of_origin, 'VN');
       assert.equal(mergedId.source_url, 'https://a-official.example.vn/item-high');
 
-      // Note: listingLow has item_id=null while listingHigh has item_id=ITEM_1, which are
-      // distinct anchors in uq_rate_product_certifications_anchor_type_num.
-      assert.equal(planForward.certifications.length, 2);
+      // Both listings share MASTER_1 + same cert number (different case, one null item_id and one ITEM_1):
+      // master-level deduplication merges them into 1 canonical certification preserving ITEM_1.
+      assert.equal(planForward.certifications.length, 1);
+      assert.equal(planForward.certifications[0]?.item_id, ITEM_1);
+      assert.equal(planForward.certifications[0]?.cert_number, '5432/2021/ĐKSP');
+      assert.equal(planForward.deduplication.duplicate_certifications_merged, 1);
     });
 
     it('deduplicates certifications sharing the same anchor/type/case-insensitive cert_number', () => {
@@ -853,16 +868,30 @@ describe('backfill-origin-records (Phase 2.5 backfill writer & CLI, DOS/Rate#437
                       error: null,
                     });
                   }
-                  return Promise.resolve({
-                    data: [
+                  if (table === 'master_products') {
+                    const knownMasters = [
                       {
                         id: MASTER_1,
                         item_id: ITEM_1,
                         specifications: { 'Mã vạch': '8934588012112' },
                       },
-                    ],
-                    error: null,
-                  });
+                      {
+                        id: MASTER_2,
+                        item_id: ITEM_DANGLING,
+                        specifications: { 'EAN-13': '3337875597388' },
+                      },
+                      {
+                        id: MASTER_3,
+                        item_id: null,
+                        specifications: {},
+                      },
+                    ];
+                    return Promise.resolve({
+                      data: knownMasters.filter(m => vals.includes(m.id)),
+                      error: null,
+                    });
+                  }
+                  return Promise.resolve({ data: [], error: null });
                 },
                 order() {
                   return builder;
@@ -876,43 +905,56 @@ describe('backfill-origin-records (Phase 2.5 backfill writer & CLI, DOS/Rate#437
                     gtId: state.gtId,
                   });
                   if (table === 'products') {
+                    const allProducts = [
+                      {
+                        id: PROD_1,
+                        cluster_id: MASTER_1,
+                        item_id: null,
+                        title: 'Listing 1 VN/A',
+                        description: 'Số ĐKSP: 5432/2021/ĐKSP',
+                        attributes: [{ name: 'Xuất xứ', value: 'Việt Nam' }],
+                        url: 'https://shop.example.vn/p1',
+                      },
+                      {
+                        id: PROD_2,
+                        cluster_id: MASTER_ORPHAN,
+                        item_id: null,
+                        title: 'Orphaned listing pointing to deleted master',
+                        description: 'Số CBMP: 999999/22/CBMP-QLD',
+                        attributes: [],
+                        url: 'https://shop.example.vn/orphan',
+                      },
+                    ];
+                    const filtered = state.gtId
+                      ? allProducts.filter(p => p.id > state.gtId!)
+                      : allProducts;
                     return Promise.resolve({
-                      data: state.gtId
-                        ? []
-                        : [
-                            {
-                              id: PROD_1,
-                              cluster_id: MASTER_1,
-                              item_id: null,
-                              title: 'Listing 1 VN/A',
-                              description: 'Số ĐKSP: 5432/2021/ĐKSP',
-                              attributes: [{ name: 'Xuất xứ', value: 'Việt Nam' }],
-                              url: 'https://shop.example.vn/p1',
-                            },
-                          ],
+                      data: filtered.slice(0, n),
                       error: null,
                     });
                   }
                   if (table === 'master_products') {
+                    const allMasters = [
+                      {
+                        id: MASTER_1,
+                        item_id: ITEM_1,
+                        name: 'Master 1',
+                        description: null,
+                        specifications: {},
+                      },
+                      {
+                        id: MASTER_2,
+                        item_id: ITEM_DANGLING,
+                        name: 'Master 2 Only',
+                        description: 'Số CBMP: 189456/22/CBMP-QLD',
+                        specifications: { 'EAN-13': '3337875597388' },
+                      },
+                    ];
+                    const filtered = state.gtId
+                      ? allMasters.filter(m => m.id > state.gtId!)
+                      : allMasters;
                     return Promise.resolve({
-                      data: state.gtId
-                        ? []
-                        : [
-                            {
-                              id: MASTER_1,
-                              item_id: ITEM_1,
-                              name: 'Master 1',
-                              description: null,
-                              specifications: {},
-                            },
-                            {
-                              id: MASTER_2,
-                              item_id: ITEM_DANGLING,
-                              name: 'Master 2 Only',
-                              description: 'Số CBMP: 189456/22/CBMP-QLD',
-                              specifications: { 'EAN-13': '3337875597388' },
-                            },
-                          ],
+                      data: filtered.slice(0, n),
                       error: null,
                     });
                   }
@@ -935,12 +977,36 @@ describe('backfill-origin-records (Phase 2.5 backfill writer & CLI, DOS/Rate#437
       const repo = createSupabaseOriginBackfillRepository(rootClient);
       assert.equal(schemaRequested, 'rate');
 
+      // Page 1 with limit=1: takes PROD_1 only, returns nextAfterProductId=PROD_1 and productsExhausted=false.
+      const page1 = await repo.fetchListingRecords!({ limit: 1 });
+      assert.equal(page1.records.length, 1);
+      assert.equal(page1.records[0]?.master_product_id, MASTER_1);
+      assert.equal(page1.nextAfterProductId, PROD_1);
+      assert.equal(page1.productsExhausted, false);
+
+      // Page 2 resumes from page1.nextAfterProductId: scans PROD_2 (orphaned, skipped), tops up MASTER_1/MASTER_2.
+      const page2 = await repo.fetchListingRecords!({
+        limit: 5,
+        afterProductId: page1.nextAfterProductId,
+      });
+      assert.equal(page2.skippedOrphanedProducts, 1);
+      assert.equal(page2.nextAfterProductId, PROD_2);
+      assert.equal(page2.productsExhausted, true);
+      assert.equal(page2.nextAfterMasterId, MASTER_2);
+      assert.equal(page2.mastersExhausted, true);
+
+      // Full single scan with limit=5: skips PROD_2 (orphaned master) and yields MASTER_1 + MASTER_2.
       const fetched = await repo.fetchListingRecords!({ limit: 5 });
-      assert.equal(fetched.length, 2);
-      assert.equal(fetched[0]?.master_product_id, MASTER_1);
-      assert.equal(fetched[0]?.item_id, ITEM_1);
-      assert.equal(fetched[1]?.master_product_id, MASTER_2);
-      assert.equal(fetched[1]?.item_id, ITEM_DANGLING);
+      assert.equal(fetched.records.length, 2);
+      assert.equal(fetched.skippedOrphanedProducts, 1);
+      assert.equal(fetched.records[0]?.master_product_id, MASTER_1);
+      assert.equal(fetched.records[0]?.item_id, ITEM_1);
+      assert.equal(fetched.records[1]?.master_product_id, MASTER_2);
+      assert.equal(fetched.records[1]?.item_id, ITEM_DANGLING);
+      assert.equal(fetched.nextAfterProductId, PROD_2);
+      assert.equal(fetched.nextAfterMasterId, MASTER_2);
+      assert.equal(fetched.productsExhausted, true);
+      assert.equal(fetched.mastersExhausted, true);
 
       // Verify rate.products query enforces `.eq('origin', 'crawl')`.
       const productsPageCall = calls.find(c => c.table === 'products' && c.op === 'select-page');
@@ -961,9 +1027,40 @@ describe('backfill-origin-records (Phase 2.5 backfill writer & CLI, DOS/Rate#437
         .at(-1);
       assert.equal(resumedMasterCall?.gtId, MASTER_1);
 
-      const plan = planOriginBackfill(fetched);
+      const plan = planOriginBackfill(fetched.records);
       const idRes = await repo.upsertIdentifiers(plan.identifiers);
       const certRes = await repo.upsertCertifications(plan.certifications);
+
+      // Also verify upsertIdentifiers / upsertCertifications skip dangling master_product_id rows cleanly.
+      const orphanIdRes = await repo.upsertIdentifiers([
+        {
+          master_product_id: MASTER_ORPHAN,
+          item_id: null,
+          identifier_type: 'ean13',
+          identifier_value: '8934588012112',
+          normalized_value: '8934588012112',
+          market_code: null,
+          gs1_prefix_country: 'VN',
+          country_of_origin: 'VN',
+          provenance: 'open_catalog',
+          source_url: null,
+          verified_at: null,
+        },
+      ]);
+      assert.deepEqual(orphanIdRes, { attempted: 1, inserted: 0, skippedDuplicates: 1 });
+
+      const orphanCertRes = await repo.upsertCertifications([
+        {
+          master_product_id: MASTER_ORPHAN,
+          item_id: null,
+          cert_type: 'vn_cbmp',
+          cert_number: '999999/22/CBMP-QLD',
+          issuing_authority: 'Drug Administration of Vietnam (CBMP-QLD)',
+          verification_status: 'format_valid',
+          provenance: 'open_catalog',
+        },
+      ]);
+      assert.deepEqual(orphanCertRes, { attempted: 1, inserted: 0, skippedDuplicates: 1 });
 
       assert.equal(idRes.attempted, plan.identifiers.length);
       assert.equal(idRes.inserted, plan.identifiers.length - 1);
@@ -1187,6 +1284,14 @@ describe('backfill-origin-records (Phase 2.5 backfill writer & CLI, DOS/Rate#437
       assert.ok(applyReport);
       assert.equal(applyReport.mode, 'apply');
       assert.equal(applyReport.input_source, 'supabase:rate');
+      assert.deepEqual(applyReport.cursors, {
+        after_product_id: null,
+        after_master_id: null,
+        next_after_product_id: PROD_1,
+        next_after_master_id: MASTER_2,
+        products_exhausted: true,
+        masters_exhausted: true,
+      });
       assert.deepEqual(spy.fetchLimits, [10]);
       assert.equal(spy.identifierChunks.length, 2);
       assert.equal(spy.certificationChunks.length, 2);
