@@ -140,6 +140,7 @@ export async function GET(request: NextRequest | Request) {
           status: 400,
           headers: {
             ...PUBLIC_API_ERROR_HEADERS,
+            ...buildPublicPolicyRateLimitHeaders(rateLimitCheck.limit, 60),
             ...buildRateLimitHeaders(rateLimitCheck),
           },
         }
@@ -177,6 +178,7 @@ export async function GET(request: NextRequest | Request) {
           status: 400,
           headers: {
             ...PUBLIC_API_ERROR_HEADERS,
+            ...buildPublicPolicyRateLimitHeaders(rateLimitCheck.limit, 60),
             ...buildRateLimitHeaders(rateLimitCheck),
           },
         }

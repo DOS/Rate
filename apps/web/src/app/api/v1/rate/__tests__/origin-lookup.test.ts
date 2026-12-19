@@ -748,8 +748,12 @@ describe('GET /api/v1/rate/origin-lookup (DOS/Rate#4334)', () => {
   });
 
   it('validates GTIN before consuming ?fresh=1 quota so invalid/IMEI requests return 400 without burning the 10 req/min live budget (DOS/Rate#4390)', async () => {
+    let supabaseCalls = 0;
     await withStubbedSupabase(
-      () => jsonResponse(200, []),
+      () => {
+        supabaseCalls += 1;
+        return jsonResponse(200, []);
+      },
       async () => {
         const clientIp = '203.0.113.24';
         const invalidCases = [
@@ -780,10 +784,16 @@ describe('GET /api/v1/rate/origin-lookup (DOS/Rate#4334)', () => {
           assert.equal(res.headers.get('cache-control'), 'no-store');
           // General inspect limiter (30/min) applies, NOT the 10/min fresh limiter
           assert.equal(res.headers.get('ratelimit-limit'), '30');
+          assert.equal(res.headers.get('ratelimit-policy'), '30;w=60');
           const body = (await res.json()) as { ok: boolean; code: string };
           assert.equal(body.ok, false);
           assert.equal(body.code, expectedCode);
         }
+        assert.equal(
+          supabaseCalls,
+          0,
+          'invalid ?fresh=1 requests must never hit Supabase'
+        );
 
         // All 10 valid ?fresh=1 requests from the exact same IP must still succeed
         for (let i = 0; i < 10; i += 1) {

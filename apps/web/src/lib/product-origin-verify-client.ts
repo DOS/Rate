@@ -1675,9 +1675,10 @@ function computeGtinMod10CheckDigitBrowser(
  * will probe within a single refresh budget when an earlier candidate resolves
  * to a different legacy `masterProductId` or is unmatched (DOS/Rate#4390).
  *
- * Kept strictly bounded (4 <= 10 req/min `?fresh=1` limit) to prevent fan-out.
+ * Kept strictly bounded (3 candidates -> 3 retries = 9 <= 10 req/min `?fresh=1`
+ * limit) to prevent fan-out and protect shared-IP live refresh budgets.
  */
-export const MAX_REFRESH_LOOKUP_GTIN_CANDIDATES = 4;
+export const MAX_REFRESH_LOOKUP_GTIN_CANDIDATES = 3;
 
 /**
  * Selects up to `maxCandidates` unique, privacy-safe retail GTINs (8/12/13/14
@@ -1957,8 +1958,19 @@ export async function refreshAttestationSummaryFromOriginLookup(
         redirect: 'error',
         signal: controller.signal,
       });
-      if (externalSignal?.aborted || controller.signal.aborted || !res.ok) {
+      if (externalSignal?.aborted || controller.signal.aborted) {
         cancelBodyQuietly(res);
+        return unchanged;
+      }
+      if (!res.ok) {
+        cancelBodyQuietly(res);
+        // Server-side 400 (e.g. INVALID_GTIN) does not burn `?fresh=1` quota
+        // and only invalidates this single candidate; stop immediately on
+        // 429/5xx/other errors so we never fan out against a throttled or
+        // unhealthy origin.
+        if (res.status === 400) {
+          continue;
+        }
         return unchanged;
       }
 

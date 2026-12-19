@@ -1439,7 +1439,7 @@ describe('product-origin-verify-client (DOS/Rate#4365)', () => {
       ],
       99
     );
-    assert.deepEqual(selected, [GTIN13, gtin2, gtin3, gtin4]);
+    assert.deepEqual(selected, [GTIN13, gtin2, gtin3]);
     assert.equal(selected.length, MAX_REFRESH_LOOKUP_GTIN_CANDIDATES);
 
     // 2. Falls through to second candidate when first GTIN resolves to a different masterProductId
@@ -1616,6 +1616,82 @@ describe('product-origin-verify-client (DOS/Rate#4365)', () => {
     });
     assert.equal(rateLimitedResult.refreshed, false);
     assert.equal(rateLimitedCalls, 1);
+
+    // 5b. HTTP 429 on candidate N>1 after a mismatch keeps currentSummary without probing candidate 3
+    let laterRateLimitCalls = 0;
+    const laterRateLimitResult =
+      await refreshAttestationSummaryFromOriginLookup({
+        currentSummary: base.summary,
+        expectedMasterProductId: MASTER_PRODUCT_ID,
+        expectedGtins: [GTIN13, gtin2, gtin3],
+        nowMs: NOW_MS,
+        fetchImpl: (async (input) => {
+          laterRateLimitCalls += 1;
+          if (String(input).includes(`code=${GTIN13}`)) {
+            return new Response(
+              JSON.stringify({
+                ok: true,
+                data: {
+                  matched: true,
+                  schemaReady: true,
+                  match: {
+                    masterProductId: otherMasterId,
+                    attestation: base.summary,
+                  },
+                },
+              }),
+              { status: 200 }
+            );
+          }
+          return new Response(
+            JSON.stringify({ ok: false, code: 'RATE_LIMIT_EXCEEDED' }),
+            { status: 429 }
+          );
+        }) as typeof fetch,
+      });
+    assert.equal(laterRateLimitResult.refreshed, false);
+    assert.equal(laterRateLimitResult.summary, base.summary);
+    assert.equal(laterRateLimitCalls, 2);
+
+    // 5c. HTTP 400 on candidate 1 falls through to candidate 2
+    let badRequestFallbackCalls = 0;
+    const badRequestFallback = await refreshAttestationSummaryFromOriginLookup({
+      currentSummary: base.summary,
+      expectedMasterProductId: MASTER_PRODUCT_ID,
+      expectedGtins: [GTIN13, gtin2],
+      nowMs: NOW_MS,
+      fetchImpl: (async (input) => {
+        badRequestFallbackCalls += 1;
+        if (String(input).includes(`code=${GTIN13}`)) {
+          return new Response(
+            JSON.stringify({ ok: false, code: 'INVALID_GTIN' }),
+            { status: 400 }
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            data: {
+              matched: true,
+              schemaReady: true,
+              match: {
+                masterProductId: MASTER_PRODUCT_ID,
+                attestation: {
+                  ...base.summary,
+                  status: 'regulatory_revoked',
+                  revokedAt: '2026-12-19T05:00:00Z',
+                  revocationReason: 'regulatory_revoked',
+                },
+              },
+            },
+          }),
+          { status: 200 }
+        );
+      }) as typeof fetch,
+    });
+    assert.equal(badRequestFallback.refreshed, true);
+    assert.equal(badRequestFallback.summary.status, 'regulatory_revoked');
+    assert.equal(badRequestFallbackCalls, 2);
 
     // 6. Honors external AbortSignal mid-loop and does not probe next candidate
     const externalController = new AbortController();
