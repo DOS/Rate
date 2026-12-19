@@ -346,6 +346,8 @@ describe('product-origin-extractor (Phase 2.5 dry-run, DOS/Rate#4357)', () => {
           'Số ĐKSP: 0909123456',
           'Số ĐKSP: 490154203237518',
           'Chứng nhận hợp quy: CBMP-079092001233',
+          'Chứng nhận hợp quy ICT: A079092001233',
+          'Chứng nhận hợp quy: X123456789',
         ].join('\n'),
       });
 
@@ -474,6 +476,12 @@ describe('product-origin-extractor (Phase 2.5 dry-run, DOS/Rate#4357)', () => {
         'Thủ Đức',
         'Sản xuất tại Đức Hòa',
         'Đức Trọng',
+        'Mỹ Tho',
+        'Nơi sản xuất: Mỹ Tho',
+        'KCN Mỹ Phước',
+        'Sản xuất tại Mỹ Phước',
+        'Nga Sơn',
+        'Ý Yên',
         'Xuất xứ: cập nhật sau',
         'Quần áo trẻ em',
         'Tiếng Anh',
@@ -482,6 +490,12 @@ describe('product-origin-extractor (Phase 2.5 dry-run, DOS/Rate#4357)', () => {
         assert.equal(normalizeOriginCountryIso2(bad), null, `Expected null for: ${bad}`);
       }
       assert.equal(normalizeOriginCountryIso2('Sản xuất tại Đức Hòa - Việt Nam'), 'VN');
+      assert.equal(
+        extractProductOrigin({ description: 'Xuất xứ:Việt Nam' }).country_of_origin,
+        'VN'
+      );
+      assert.equal(extractProductOrigin({ description: 'Made in:Japan' }).country_of_origin, 'JP');
+      assert.equal(extractProductOrigin({ description: 'Xuất xứ:Ý' }).country_of_origin, 'IT');
     });
 
     it('keeps gs1_prefix_country strictly separate from country_of_origin and ignores brand origin', () => {

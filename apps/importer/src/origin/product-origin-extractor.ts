@@ -654,54 +654,52 @@ const ORIGIN_ISO2_DIRECT: Readonly<Record<string, string>> = Object.freeze({
 const ORIGIN_COUNTRY_RULES: ReadonlyArray<readonly [RegExp, string]> = [
   [/(?<![\p{L}\d])(?:vi[eệ]t\s{0,2}nam|viet\s{0,2}nam)(?![\p{L}\d])/iu, 'VN'],
   [/(?<![\p{L}\d])(?:nh[aậ]t\s{1,2}b[aả]n|japan)(?![\p{L}\d])/iu, 'JP'],
-  [/(?<![\p{L}\d])nh[aậ]t(?![\p{L}\d])/iu, 'JP'],
   [
     /(?<![\p{L}\d])(?:h[aà]n\s{1,2}qu[oố]c|south\s{1,2}korea|republic\s{1,2}of\s{1,2}korea|korea)(?![\p{L}\d])/iu,
     'KR',
   ],
-  [/(?<![\p{L}\d])h[aà]n(?![\p{L}\d])/iu, 'KR'],
   [/(?<![\p{L}\d])(?:trung\s{1,2}qu[oố]c|china|p\.?r\.?c\.?)(?![\p{L}\d])/iu, 'CN'],
-  [/(?<![\p{L}\d])(?:chlb\s{1,2}đ[uứ]c|germany|đ[uứ]c)(?![\p{L}\d])/iu, 'DE'],
+  [
+    /(?<![\p{L}\d])(?:chlb\s{1,2}đ[uứ]c|c[oộ]ng\s{1,2}h[oò]a\s{1,2}li[eê]n\s{1,2}bang\s{1,2}đ[uứ]c|germany)(?![\p{L}\d])/iu,
+    'DE',
+  ],
   [
     /(?<![\p{L}\d])(?:u\.?s\.?a\.?|united\s{1,2}states(?:\s{1,2}of\s{1,2}america)?|america|hoa\s{1,2}k[yỳ])(?![\p{L}\d])/iu,
     'US',
   ],
-  [/(?<![\p{L}\d])m[ỹĩ](?![\p{L}\d])/iu, 'US'],
   [/(?<![\p{L}\d])(?:th[aá]i\s{1,2}lan|thailand)(?![\p{L}\d])/iu, 'TH'],
   [/(?<![\p{L}\d])(?:[đd][aà]i\s{1,2}loan|taiwan)(?![\p{L}\d])/iu, 'TW'],
   [/(?<![\p{L}\d])(?:malaysia|m[aã]\s{1,2}lai)(?![\p{L}\d])/iu, 'MY'],
   [/(?<![\p{L}\d])(?:indonesia|in-?[đd][oô]-?n[eê]-?xi-?a)(?![\p{L}\d])/iu, 'ID'],
-  [/(?<![\p{L}\d])(?:france|ph[aá]p)(?![\p{L}\d])/iu, 'FR'],
+  [/(?<![\p{L}\d])(?:france|c[oộ]ng\s{1,2}h[oò]a\s{1,2}ph[aá]p)(?![\p{L}\d])/iu, 'FR'],
   [/(?<![\p{L}\d])(?:italy|italia)(?![\p{L}\d])/iu, 'IT'],
-  [/(?<![\p{L}\d])ý(?![\p{L}\d])/iu, 'IT'],
   [/(?<![\p{L}\d])(?:th[uụ]y\s{1,2}s[iĩy]|switzerland|swiss)(?![\p{L}\d])/iu, 'CH'],
   [
     /(?<![\p{L}\d])(?:united\s{1,2}kingdom|great\s{1,2}britain|v[uư][oơ]ng\s{1,2}qu[oố]c\s{1,2}anh|anh\s{1,2}qu[oố]c|england|scotland|u\.?k\.?)(?![\p{L}\d])/iu,
     'GB',
   ],
-  [/(?<![\p{L}\d])anh(?![\p{L}\d])/iu, 'GB'],
   [/(?<![\p{L}\d])singapore(?![\p{L}\d])/iu, 'SG'],
-  [/(?<![\p{L}\d])(?:australia|úc)(?![\p{L}\d])/iu, 'AU'],
+  [/(?<![\p{L}\d])australia(?![\p{L}\d])/iu, 'AU'],
   [/(?<![\p{L}\d])new\s{1,2}zealand(?![\p{L}\d])/iu, 'NZ'],
   [/(?<![\p{L}\d])canada(?![\p{L}\d])/iu, 'CA'],
   [/(?<![\p{L}\d])(?:h[aà]\s{1,2}lan|netherlands|holland)(?![\p{L}\d])/iu, 'NL'],
   [/(?<![\p{L}\d])(?:t[aâ]y\s{1,2}ban\s{1,2}nha|spain)(?![\p{L}\d])/iu, 'ES'],
   [/(?<![\p{L}\d])(?:ba\s{1,2}lan|poland)(?![\p{L}\d])/iu, 'PL'],
-  [/(?<![\p{L}\d])(?:belgium|bỉ)(?![\p{L}\d])/iu, 'BE'],
+  [/(?<![\p{L}\d])belgium(?![\p{L}\d])/iu, 'BE'],
   [/(?<![\p{L}\d])(?:th[uụ]y\s{1,2}[đd]i[eể]n|sweden)(?![\p{L}\d])/iu, 'SE'],
-  [/(?<![\p{L}\d])(?:austria|áo)(?![\p{L}\d])/iu, 'AT'],
+  [/(?<![\p{L}\d])austria(?![\p{L}\d])/iu, 'AT'],
   [/(?<![\p{L}\d])(?:[đd]an\s{1,2}m[aạ]ch|denmark)(?![\p{L}\d])/iu, 'DK'],
   [/(?<![\p{L}\d])(?:na\s{1,2}uy|norway)(?![\p{L}\d])/iu, 'NO'],
   [/(?<![\p{L}\d])(?:ph[aầ]n\s{1,2}lan|finland)(?![\p{L}\d])/iu, 'FI'],
   [/(?<![\p{L}\d])ireland(?![\p{L}\d])/iu, 'IE'],
   [
-    /(?<![\p{L}\d])(?:c[oộ]ng\s{1,2}h[oò]a\s{1,2}s[eé]c|czech\s{1,2}republic|czechia|s[eé]c)(?![\p{L}\d])/iu,
+    /(?<![\p{L}\d])(?:c[oộ]ng\s{1,2}h[oò]a\s{1,2}s[eé]c|czech\s{1,2}republic|czechia)(?![\p{L}\d])/iu,
     'CZ',
   ],
   [/(?<![\p{L}\d])(?:[aấ]n\s{1,2}[đd][oộ]|india)(?![\p{L}\d])/iu, 'IN'],
   [/(?<![\p{L}\d])philippines(?![\p{L}\d])/iu, 'PH'],
   [/(?<![\p{L}\d])(?:h[oồ]ng\s{1,2}k[oô]ng|hong\s{1,2}kong)(?![\p{L}\d])/iu, 'HK'],
-  [/(?<![\p{L}\d])(?:russia|nga)(?![\p{L}\d])/iu, 'RU'],
+  [/(?<![\p{L}\d])(?:russia|li[eê]n\s{1,2}bang\s{1,2}nga)(?![\p{L}\d])/iu, 'RU'],
   [/(?<![\p{L}\d])(?:th[oổ]\s{1,2}nh[iĩ]\s{1,2}k[yỳ]|turkey|t[uü]rkiye)(?![\p{L}\d])/iu, 'TR'],
   [/(?<![\p{L}\d])mexico(?![\p{L}\d])/iu, 'MX'],
   [/(?<![\p{L}\d])brazil(?![\p{L}\d])/iu, 'BR'],
@@ -716,15 +714,27 @@ const ORIGIN_COUNTRY_RULES: ReadonlyArray<readonly [RegExp, string]> = [
   [/(?<![\p{L}\d])argentina(?![\p{L}\d])/iu, 'AR'],
 ];
 
+// Single-syllable Vietnamese country names collide with domestic place names
+// (e.g. Mỹ Tho, Mỹ Phước, Đức Hòa, Nga Sơn, Ý Yên) and common nouns, so they
+// only match when the entire cleaned origin segment is that exact country name
+// (optionally preceded by "nước" or followed by "quốc").
+const ORIGIN_EXACT_SHORT_RULES: ReadonlyArray<readonly [RegExp, string]> = [
+  [/^(?:n[uư][oơớ]c\s{1,2})?nh[aậ]t(?:\s{1,2}qu[oố]c)?$/iu, 'JP'],
+  [/^(?:n[uư][oơớ]c\s{1,2})?h[aà]n(?:\s{1,2}qu[oố]c)?$/iu, 'KR'],
+  [/^(?:n[uư][oơớ]c\s{1,2})?đ[uứ]c(?:\s{1,2}qu[oố]c)?$/iu, 'DE'],
+  [/^(?:n[uư][oơớ]c\s{1,2})?m[ỹĩ](?:\s{1,2}qu[oố]c)?$/iu, 'US'],
+  [/^(?:n[uư][oơớ]c\s{1,2})?ph[aá]p(?:\s{1,2}qu[oố]c)?$/iu, 'FR'],
+  [/^(?:n[uư][oơớ]c\s{1,2})?ý(?:\s{1,2}qu[oố]c)?$/iu, 'IT'],
+  [/^(?:n[uư][oơớ]c\s{1,2})?anh(?:\s{1,2}qu[oố]c)?$/iu, 'GB'],
+  [/^(?:n[uư][oơớ]c\s{1,2})?úc(?:\s{1,2}qu[oố]c)?$/iu, 'AU'],
+  [/^(?:n[uư][oơớ]c\s{1,2})?bỉ(?:\s{1,2}qu[oố]c)?$/iu, 'BE'],
+  [/^(?:n[uư][oơớ]c\s{1,2})?áo(?:\s{1,2}qu[oố]c)?$/iu, 'AT'],
+  [/^(?:n[uư][oơớ]c\s{1,2})?s[eé]c(?:\s{1,2}qu[oố]c)?$/iu, 'CZ'],
+  [/^(?:n[uư][oơớ]c\s{1,2})?nga(?:\s{1,2}qu[oố]c)?$/iu, 'RU'],
+];
+
 const ORIGIN_FALSE_CONTEXT_RULES: Readonly<Record<string, RegExp>> = {
-  JP: /(?<![\p{L}\d])(?:c[aậ]p\s{1,2}nh[aậ]t|ch[uủ]\s{1,2}nh[aậ]t|sinh\s{1,2}nh[aậ]t)(?![\p{L}\d])/iu,
   KR: /(?<![\p{L}\d])(?:north\s{1,2}korea|dprk|b[aắ]c\s{1,2}h[aà]n|tri[eề]u\s{1,2}ti[eê]n)(?![\p{L}\d])/iu,
-  FR: /(?<![\p{L}\d])(?:bi[eệ]n|gi[aả]i|ph[uư][oơ]ng|li[eệ]u|lu[aậ]t)\s{1,2}ph[aá]p(?![\p{L}\d])/iu,
-  US: /(?<![\p{L}\d])m[ỹĩ]\s{1,2}ph[aẩ]m(?![\p{L}\d])/iu,
-  DE: /(?<![\p{L}\d])(?:(?:th[uủ]|[đd][aạ]o)\s{1,2}đ[uứ]c|đ[uứ]c\s{1,2}(?:h[oò]a|tr[oọ]ng|linh|ph[oổ]|c[oơ]|hu[eệ]|th[oọ]))(?![\p{L}\d])/iu,
-  AT: /(?<![\p{L}\d])(?:qu[aầ]n\s{1,2}áo|áo\s{1,2}(?:s[oơ]|kho[aá]c|thun))(?![\p{L}\d])/iu,
-  GB: /(?<![\p{L}\d])ti[eế]ng\s{1,2}anh(?![\p{L}\d])/iu,
-  IT: /(?<![\p{L}\d])(?:l[uư]u\s{1,2}ý|ch[uú]\s{1,2}ý|ý\s{1,2}ngh[iĩ]a|[đd][oồ]ng\s{1,2}ý)(?![\p{L}\d])/iu,
 };
 
 const ORIGIN_LEADING_PREFIX_RE =
@@ -742,6 +752,13 @@ function matchIso2InOriginSegment(segment: string): Set<string> {
   if (Object.prototype.hasOwnProperty.call(ORIGIN_ISO2_DIRECT, exactLower)) {
     matched.add(ORIGIN_ISO2_DIRECT[exactLower]!);
     return matched;
+  }
+
+  for (const [pattern, iso2] of ORIGIN_EXACT_SHORT_RULES) {
+    if (pattern.test(cleaned)) {
+      matched.add(iso2);
+      return matched;
+    }
   }
 
   for (const [pattern, iso2] of ORIGIN_COUNTRY_RULES) {
@@ -1049,11 +1066,18 @@ const ISO_KNOWN_CERT_NUMBER_RE =
 const FSC_LICENSE_RE = /(?<![A-Z0-9/])(FSC[\s-]{1,2}C\d{6})(?![A-Z0-9])/gi;
 
 const EMBEDDED_DIGIT_RUN_RE = /(?<![A-Za-z0-9])(\d(?:[\s.-]?\d){7,19})(?![A-Za-z0-9])/g;
+// For certification numbers, also catch PII digit runs immediately preceded by a letter
+// (e.g. A079092001233 or A123456789) while preserving trailing alphanumeric boundaries so
+// genuine MIC/BTTTT ICT certificates such as A012345678924A04A2 are not falsely rejected.
+const CERT_EMBEDDED_DIGIT_RUN_RE = /(?<![0-9])(\d(?:[\s.-]?\d){7,19})(?![A-Za-z0-9])/g;
 const CERT_FALLBACK_STRUCTURED_TOKEN_RE = /^[A-Z0-9Đ][A-Z0-9Đ._/:-]{4,63}$/iu;
 const CERT_FALLBACK_HAS_DELIMITER_RE = /[/:_-]/;
 const ICT_ALPHANUMERIC_CERT_TOKEN_RE = /^[A-Z][A-Z0-9]{11,23}$/i;
 
-function classifySensitiveDigitRun(text: string): IdentifierRejectionReason | null {
+function classifySensitiveDigitRun(
+  text: string,
+  scanLetterPrefixedDigits = false
+): IdentifierRejectionReason | null {
   if (IMEI_VALUE_PREFIX_RE.test(text)) {
     return 'imei_rejected';
   }
@@ -1072,10 +1096,11 @@ function classifySensitiveDigitRun(text: string): IdentifierRejectionReason | nu
     return 'phone_rejected';
   }
 
-  EMBEDDED_DIGIT_RUN_RE.lastIndex = 0;
+  const runRe = scanLetterPrefixedDigits ? CERT_EMBEDDED_DIGIT_RUN_RE : EMBEDDED_DIGIT_RUN_RE;
+  runRe.lastIndex = 0;
   let count = 0;
   let match: RegExpExecArray | null;
-  while ((match = EMBEDDED_DIGIT_RUN_RE.exec(text)) !== null) {
+  while ((match = runRe.exec(text)) !== null) {
     count += 1;
     if (count > MAX_REGEX_MATCHES) break;
     const rawRun = match[1];
@@ -1104,8 +1129,8 @@ function classifySensitiveDigitRun(text: string): IdentifierRejectionReason | nu
   return null;
 }
 
-function containsSensitiveDigitRun(text: string): boolean {
-  return classifySensitiveDigitRun(text) !== null;
+function containsSensitiveDigitRun(text: string, scanLetterPrefixedDigits = false): boolean {
+  return classifySensitiveDigitRun(text, scanLetterPrefixedDigits) !== null;
 }
 
 function isValidCertFallbackToken(certType: ExtractedCertificationType, value: string): boolean {
@@ -1154,7 +1179,7 @@ function normalizeCertNumber(raw: string): string | null {
       return null;
     }
   }
-  if (containsSensitiveDigitRun(cleaned)) return null;
+  if (containsSensitiveDigitRun(cleaned, true)) return null;
   return cleaned.toUpperCase();
 }
 
@@ -1501,7 +1526,7 @@ const LABELED_BARCODE_IN_TEXT_RE =
   /(?<![\p{L}\d])(?:gtin(?:-?(?:8|12|13|14))?|ean(?:-?(?:8|13))?|upc(?:-?a)?|jan(?:[ \t]{1,2}code)?|barcode|bar[ \t]{1,2}code|m[aã][ \t]{1,2}(?:v[aạ]ch|gtin|ean|upc|jan))[ \t]{0,2}[:#=-][ \t]{0,2}([0-9]{1,20}(?:[ -][0-9]{1,20}){0,5})(?![0-9])/giu;
 
 const LABELED_ORIGIN_IN_TEXT_RE =
-  /(?<![\p{L}\d])(?:xu[aấ]t[ \t]{1,2}x[uứ](?:[ \t]{1,2}(?:s[aả]n[ \t]{1,2}ph[aẩ]m|h[aà]ng[ \t]{1,2}h[oó]a))?|n[oơ]i[ \t]{1,2}s[aả]n[ \t]{1,2}xu[aấ]t|n[uư][oơớ]c[ \t]{1,2}s[aả]n[ \t]{1,2}xu[aấ]t|qu[oố]c[ \t]{1,2}gia[ \t]{1,2}s[aả]n[ \t]{1,2}xu[aấ]t|s[aả]n[ \t]{1,2}xu[aấ]t[ \t]{1,2}t[aạ]i|l[aắ]p[ \t]{1,2}r[aá]p[ \t]{1,2}t[aạ]i|made[ \t]{1,2}in|manufactured[ \t]{1,2}in|assembled[ \t]{1,2}in|product[ \t]{1,2}of|country[ \t]{1,2}of[ \t]{1,2}origin)[ \t]{0,2}[:=-]?[ \t]{1,2}([^\n.;|()]{2,64})/giu;
+  /(?<![\p{L}\d])(?:xu[aấ]t[ \t]{1,2}x[uứ](?:[ \t]{1,2}(?:s[aả]n[ \t]{1,2}ph[aẩ]m|h[aà]ng[ \t]{1,2}h[oó]a))?|n[oơ]i[ \t]{1,2}s[aả]n[ \t]{1,2}xu[aấ]t|n[uư][oơớ]c[ \t]{1,2}s[aả]n[ \t]{1,2}xu[aấ]t|qu[oố]c[ \t]{1,2}gia[ \t]{1,2}s[aả]n[ \t]{1,2}xu[aấ]t|s[aả]n[ \t]{1,2}xu[aấ]t[ \t]{1,2}t[aạ]i|l[aắ]p[ \t]{1,2}r[aá]p[ \t]{1,2}t[aạ]i|made[ \t]{1,2}in|manufactured[ \t]{1,2}in|assembled[ \t]{1,2}in|product[ \t]{1,2}of|country[ \t]{1,2}of[ \t]{1,2}origin)(?:[ \t]{0,2}[:=-][ \t]{0,2}|[ \t]{1,2})([^\n.;|()]{1,64})/giu;
 
 const BRAND_ORIGIN_PREFIX_GUARD_RE =
   /(?:xu[aấ]t[ \t]{1,2}x[uứ][ \t]{1,2}th[uư][oơ]ng[ \t]{1,2}hi[eệ]u|brand[ \t]{1,2}origin)/iu;
