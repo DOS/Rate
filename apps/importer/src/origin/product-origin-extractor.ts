@@ -1104,12 +1104,13 @@ const EXCLUDED_NON_CERT_ISO_NUMBERS: ReadonlySet<string> = new Set([
   '15693', // Vicinity cards (NFC/RFID)
 ]);
 // Extract the numeric ISO standard identifier via an unanchored prefix match so
-// dash-year spellings (e.g. ISO-22810-2010, ISO 6425-1996) or revision suffixes
-// cannot bypass EXCLUDED_NON_CERT_ISO_NUMBERS, while bare numeric tokens only
-// match ISO-style delimiters (:, -, _) or end-of-string so VN GMP slash numbers
-// (e.g. 6425/2024/ATTP-CNGMP) are not falsely treated as ISO numbers.
+// dash-year spellings (e.g. ISO-22810-2010, ISO 6425-1996), alternative separators
+// (ISO.22810-2010, ISO:6425-1996), or revision suffixes cannot bypass
+// EXCLUDED_NON_CERT_ISO_NUMBERS. Bare numeric tokens require an ISO-shaped suffix
+// so Vietnamese GMP certs (e.g. 6425/2024/ATTP-CNGMP, 6425-2024/ATTP-CNGMP) are
+// not falsely excluded.
 const ISO_NUMBER_EXTRACT_RE =
-  /^(?:ISO(?:\/(?:IEC|TS|TR))?[\s_-]?(\d{3,5})(?!\d)|(\d{3,5})(?:[-_:]\d{1,4}(?!\d)|$))/i;
+  /^(?:ISO(?:\/(?:IEC|TS|TR))?[\s_.:/-]?(\d{3,5})(?!\d)|(\d{3,5})(?:(?:[-_:]\d{1,4}){1,2}(?:\/(?:AMD|COR)\d{1,2})?)?$)/i;
 const PURE_DATE_TOKEN_RE =
   /^(?:\d{1,2}[./-]\d{1,2}[./-](?:19|20)\d{2}|(?:19|20)\d{2}[./-]\d{1,2}[./-]\d{1,2})$/;
 const ISO_YEAR_STANDARD_RE =
@@ -1129,7 +1130,7 @@ const CERT_FALLBACK_STRUCTURED_TOKEN_RE = /^[A-Z0-9Đ][A-Z0-9Đ._/:-]{4,63}$/iu;
 const CERT_FALLBACK_HAS_DELIMITER_RE = /[/:_-]/;
 const ICT_ALPHANUMERIC_CERT_TOKEN_RE = /^[A-Z][A-Z0-9]{11,23}$/i;
 const ISO_FALLBACK_TOKEN_RE =
-  /^ISO(?:\/(?:IEC|TS|TR))?\s+\d{4,5}(?:-\d{1,3})?[-:](?:19|20)\d{2}(?:\/[A-Z0-9._-]{1,24})?$/i;
+  /^ISO(?:\/(?:IEC|TS|TR))?\s+(?:9001|14001|13485|22000|22716|45001|27001|17025|10993|50001|15378|16128|16949)(?:-\d{1,3})?[-:](?:19|20)\d{2}(?:\/[A-Z0-9._-]{1,24})?$/i;
 
 function classifySensitiveDigitRun(
   text: string,
@@ -1250,11 +1251,16 @@ function normalizeIsoOrFscCert(raw: string): string | null {
   if (base.startsWith('FSC')) {
     return base.replace(/^FSC[\s-]+/, 'FSC-');
   }
-  const normalized = base.replace(/^ISO(\/(?:IEC|TS|TR))?[\s_-]+/, 'ISO$1 ');
+  const normalized = base.replace(/^ISO(\/(?:IEC|TS|TR))?(?:[\s_.:-]+|\/(?=\d))/, 'ISO$1 ');
   const isoMatch = ISO_NUMBER_EXTRACT_RE.exec(normalized);
   const isoNumber = isoMatch?.[1] ?? isoMatch?.[2];
   if (isoNumber && EXCLUDED_NON_CERT_ISO_NUMBERS.has(isoNumber)) {
     return null;
+  }
+  // Canonicalize ISO dash-year spellings (e.g. ISO 9001-2015 -> ISO 9001:2015) so
+  // dash and colon forms of the same standard dedupe onto one gmp_haccp_iso row.
+  if (/^ISO(?:\/(?:IEC|TS|TR))? \d{3,5}(?:-\d{1,3})?-(?:19|20)\d{2}(?:\/|$)/i.test(normalized)) {
+    return normalized.replace(/-(19\d{2}|20\d{2})(?=\/|$)/, ':$1');
   }
   return normalized;
 }
@@ -1585,33 +1591,41 @@ function collectAttributes(input: ProductOriginExtractionInput): NormalizedAttri
   const pushRecordEntries = (
     record: Record<string, unknown>,
     flatBudget: number,
-    nestedBudget: number
+    nestedBudgetPerContainer: number
   ): void => {
     let flatCount = 0;
-    let nestedCount = 0;
+    const nestedCountsByContainer = new Map<string, number>();
     const processedNestedKeys = new Set<string>();
 
-    const collectNestedContainer = (containerKey: string, containerVal: unknown): void => {
-      if (nestedCount >= nestedBudget) return;
+    const collectNestedContainer = (
+      containerKey: string,
+      normalizedContainerKey: string,
+      containerVal: unknown
+    ): void => {
+      const currentNestedCount = nestedCountsByContainer.get(normalizedContainerKey) ?? 0;
+      if (currentNestedCount >= nestedBudgetPerContainer) return;
       if (!isPlainRecord(containerVal)) return;
       processedNestedKeys.add(containerKey);
+      let nestedCount = currentNestedCount;
       let nestedScanned = 0;
       for (const nestedKey in containerVal) {
         if (!Object.prototype.hasOwnProperty.call(containerVal, nestedKey)) continue;
-        if (nestedCount >= nestedBudget || nestedScanned >= MAX_RECORD_KEY_SCAN) break;
+        if (nestedCount >= nestedBudgetPerContainer || nestedScanned >= MAX_RECORD_KEY_SCAN) break;
         nestedScanned += 1;
         if (FORBIDDEN_NESTED_KEYS.has(nestedKey)) continue;
         if (pushEntry(nestedKey, containerVal[nestedKey])) {
           nestedCount += 1;
         }
       }
+      nestedCountsByContainer.set(normalizedContainerKey, nestedCount);
     };
 
     // Prioritize canonical nested containers (custom_fields, customfields, specs) via
-    // O(1) own-property lookup so large flat attribute/spec maps never starve them.
+    // O(1) own-property lookup with independent per-container budgets so neither flat
+    // keys nor a large custom_fields object can starve specs (or vice versa).
     for (const canonicalKey of NESTED_SPEC_CONTAINER_KEYS) {
       if (Object.prototype.hasOwnProperty.call(record, canonicalKey)) {
-        collectNestedContainer(canonicalKey, record[canonicalKey]);
+        collectNestedContainer(canonicalKey, canonicalKey, record[canonicalKey]);
       }
     }
 
@@ -1619,12 +1633,12 @@ function collectAttributes(input: ProductOriginExtractionInput): NormalizedAttri
     for (const k in record) {
       if (!Object.prototype.hasOwnProperty.call(record, k)) continue;
       if (keysScanned >= MAX_RECORD_KEY_SCAN) break;
-      if (flatCount >= flatBudget && nestedCount >= nestedBudget) break;
       keysScanned += 1;
       if (FORBIDDEN_NESTED_KEYS.has(k) || processedNestedKeys.has(k)) continue;
       const v = record[k];
-      if (NESTED_SPEC_CONTAINER_KEYS.has(k.trim().toLowerCase()) && isPlainRecord(v)) {
-        collectNestedContainer(k, v);
+      const normalizedKey = k.trim().toLowerCase();
+      if (NESTED_SPEC_CONTAINER_KEYS.has(normalizedKey) && isPlainRecord(v)) {
+        collectNestedContainer(k, normalizedKey, v);
         continue;
       }
       if (flatCount < flatBudget && pushEntry(k, v)) {
