@@ -93,6 +93,7 @@ const MAX_LABEL_LENGTH = 128;
 const MAX_SOURCE_URL_LENGTH = 1000;
 const DB_FETCH_PAGE_SIZE = 500;
 const DB_MASTER_IN_CHUNK_SIZE = 200;
+const DB_PRECHECK_IN_CHUNK_SIZE = 100;
 const MAX_EXTRA_PII_PROBES = 20_000;
 
 const FORBIDDEN_KEYS: ReadonlySet<string> = new Set(['__proto__', 'constructor', 'prototype']);
@@ -100,6 +101,9 @@ const FORBIDDEN_KEYS: ReadonlySet<string> = new Set(['__proto__', 'constructor',
 const CONTROL_CHAR_RE = /[\u0000-\u001F\u007F-\u009F]/;
 // eslint-disable-next-line no-control-regex
 const CONTROL_CHAR_GLOBAL_RE = /[\u0000-\u001F\u007F-\u009F]+/g;
+const NON_ASCII_WHITESPACE_RE = /[^\S ]/;
+const NON_ASCII_WHITESPACE_GLOBAL_RE = /[^\S ]+/g;
+const ASCII_EDGE_SPACES_RE = /^ +| +$/g;
 const UNSIGNED_INT_RE = /^[0-9]+$/;
 const NUMERIC_GTIN_VALUE_RE = /^[0-9]{8,14}$/;
 const UNREDACTED_HINT_DIGITS_RE = /\d{8,}/;
@@ -183,11 +187,19 @@ export interface ProductIdentifierBackfillRow extends ProductIdentifierDbInsertR
 
 export type ProductCertificationBackfillRow = ProductCertificationDbInsertRow;
 
+export type OriginBackfillRejectionReason = OriginRejectionReason | 'cross_master_gtin_conflict';
+
+export const ALL_BACKFILL_REJECTION_REASONS: readonly OriginBackfillRejectionReason[] = [
+  ...ALL_ORIGIN_REJECTION_REASONS,
+  'cross_master_gtin_conflict',
+] as const;
+
 export interface OriginBackfillUpsertResult {
   readonly attempted: number;
   readonly inserted: number;
   readonly skippedDuplicates: number;
   readonly skippedOrphaned?: number;
+  readonly skippedCrossMasterConflicts?: number;
 }
 
 export interface OriginBackfillFetchOptions {
@@ -246,6 +258,7 @@ export interface OriginBackfillDeduplicationSummary {
   readonly raw_identifier_candidates: number;
   readonly planned_identifier_rows: number;
   readonly duplicate_identifiers_merged: number;
+  readonly cross_master_gtin_conflicts_dropped: number;
   readonly origin_conflicts_nulled: number;
   readonly raw_certification_candidates: number;
   readonly planned_certification_rows: number;
@@ -261,7 +274,7 @@ export interface OriginBackfillRejectionsSummary {
   readonly total: number;
   readonly zero_pii_total: number;
   readonly zero_pii_by_reason: Readonly<Record<ZeroPiiRejectionReason, number>>;
-  readonly by_reason: Readonly<Record<OriginRejectionReason, number>>;
+  readonly by_reason: Readonly<Record<OriginBackfillRejectionReason, number>>;
 }
 
 export interface OriginBackfillWritesSummary {
@@ -270,6 +283,7 @@ export interface OriginBackfillWritesSummary {
   readonly identifier_rows_inserted: number;
   readonly identifier_rows_skipped_duplicates: number;
   readonly identifier_rows_skipped_orphaned: number;
+  readonly identifier_rows_skipped_cross_master_conflicts: number;
   readonly certification_chunks_executed: number;
   readonly certification_rows_attempted: number;
   readonly certification_rows_inserted: number;
@@ -616,6 +630,50 @@ function assertTrimmedSafeText(value: string, minLen: number, maxLen: number, la
   }
 }
 
+/**
+ * Normalizes a planned `cert_number` before deduplication and DB write:
+ * replaces all non-ASCII whitespace (NBSP, tabs, ideographic spaces, BOM)
+ * with ASCII space (`U+0020`), trims strictly leading/trailing ASCII spaces
+ * (matching PostgreSQL `trim(cert_number)`), and uppercases.
+ */
+export function normalizeCertNumberForBackfill(raw: string): string {
+  return raw
+    .replace(NON_ASCII_WHITESPACE_GLOBAL_RE, ' ')
+    .replace(ASCII_EDGE_SPACES_RE, '')
+    .toUpperCase();
+}
+
+/**
+ * Computes the exact key evaluated by PostgreSQL's unique index expression
+ * `upper(trim(cert_number))` (`uq_rate_product_certifications_anchor_type_num`),
+ * where single-argument PostgreSQL `trim()` strips strictly ASCII space (`U+0020`).
+ */
+export function pgTrimUpperCertNumber(raw: string): string {
+  return raw.replace(ASCII_EDGE_SPACES_RE, '').toUpperCase();
+}
+
+function canonicalizeGtin14(normalizedValue: string): string {
+  return normalizedValue.padStart(14, '0');
+}
+
+function expandEquivalentGtinNormalizedValues(normalizedValue: string): readonly string[] {
+  if (!NUMERIC_GTIN_VALUE_RE.test(normalizedValue)) {
+    return [normalizedValue];
+  }
+  const gtin14 = canonicalizeGtin14(normalizedValue);
+  const values = new Set<string>([normalizedValue, gtin14]);
+  if (gtin14.startsWith('0')) {
+    values.add(gtin14.slice(1));
+  }
+  if (gtin14.startsWith('00')) {
+    values.add(gtin14.slice(2));
+  }
+  if (gtin14.startsWith('000000')) {
+    values.add(gtin14.slice(6));
+  }
+  return [...values];
+}
+
 // ---------------------------------------------------------------------------
 // Schema CHECK validation & Zero-PII payload gate
 // ---------------------------------------------------------------------------
@@ -687,11 +745,12 @@ export function validateCertificationBackfillRow(row: ProductCertificationBackfi
   if (!ALLOWED_DB_CERT_TYPES.has(row.cert_type)) {
     throw new Error('Planned product_certifications row has disallowed cert_type');
   }
-  const normalizedCert = row.cert_number.trim().toUpperCase();
+  const normalizedCert = pgTrimUpperCertNumber(row.cert_number);
   if (
     normalizedCert.length < 1 ||
     normalizedCert.length > 128 ||
     row.cert_number !== normalizedCert ||
+    NON_ASCII_WHITESPACE_RE.test(row.cert_number) ||
     CONTROL_CHAR_RE.test(row.cert_number) ||
     hasLoneSurrogate(row.cert_number)
   ) {
@@ -765,13 +824,15 @@ function certificationConflictKey(row: ProductCertificationBackfillRow): string 
     row.master_product_id ?? ZERO_UUID,
     row.item_id ?? ZERO_UUID,
     row.cert_type,
-    row.cert_number.trim().toUpperCase(),
+    pgTrimUpperCertNumber(row.cert_number),
   ].join('\0');
 }
 
 function certificationMasterDedupKey(row: ProductCertificationBackfillRow): string {
   if (row.master_product_id !== null) {
-    return [row.master_product_id, row.cert_type, row.cert_number.trim().toUpperCase()].join('\0');
+    return [row.master_product_id, row.cert_type, pgTrimUpperCertNumber(row.cert_number)].join(
+      '\0'
+    );
   }
   return certificationConflictKey(row);
 }
@@ -948,7 +1009,7 @@ function reduceCertificationBucket(
     master_product_id: primary.row.master_product_id,
     item_id: pickBestTierNonNullValue(sorted, c => c.row.item_id),
     cert_type: primary.row.cert_type,
-    cert_number: primary.row.cert_number.trim().toUpperCase(),
+    cert_number: normalizeCertNumberForBackfill(primary.row.cert_number),
     issuing_authority: concreteAuthority ?? primary.row.issuing_authority,
     verification_status: DB_CERTIFICATION_VERIFICATION_STATUS,
     provenance: DB_EXTRACTED_PROVENANCE,
@@ -1012,7 +1073,7 @@ export function planOriginBackfill(
   const certificationBuckets = new Map<string, RankedCertificationCandidate[]>();
 
   const zeroPiiByReason = buildZeroRecord(ZERO_PII_REJECTION_REASONS);
-  const rejectionByReason = buildZeroRecord(ALL_ORIGIN_REJECTION_REASONS);
+  const rejectionByReason = buildZeroRecord(ALL_BACKFILL_REJECTION_REASONS);
 
   let recordsProcessed = 0;
   let skippedMissingMasterId = 0;
@@ -1021,6 +1082,7 @@ export function planOriginBackfill(
   let listingsWithCertifications = 0;
   let rawIdentifierCandidates = 0;
   let duplicateIdentifiersMerged = 0;
+  let crossMasterGtinConflictsDropped = 0;
   let originConflictsNulled = 0;
   let rawCertificationCandidates = 0;
   let duplicateCertificationsMerged = 0;
@@ -1121,7 +1183,7 @@ export function planOriginBackfill(
       });
       const normalizedCertRow: ProductCertificationBackfillRow = {
         ...baseRow,
-        cert_number: baseRow.cert_number.trim().toUpperCase(),
+        cert_number: normalizeCertNumberForBackfill(baseRow.cert_number),
       };
       const candidate: RankedCertificationCandidate = {
         row: normalizedCertRow,
@@ -1140,15 +1202,48 @@ export function planOriginBackfill(
     }
   }
 
-  const plannedIdentifiers: ProductIdentifierBackfillRow[] = [];
+  const reducedIdentifiers: Array<{
+    readonly row: ProductIdentifierBackfillRow;
+    readonly originConflictNulled: boolean;
+  }> = [];
   for (const [, bucket] of [...identifierBuckets.entries()].sort(([a], [b]) =>
     a < b ? -1 : a > b ? 1 : 0
   )) {
-    const reduced = reduceIdentifierBucket(bucket);
-    if (reduced.originConflictNulled) {
+    reducedIdentifiers.push(reduceIdentifierBucket(bucket));
+  }
+
+  // Fail closed on cross-master GTIN collisions across the batch: group all GTIN
+  // barcode rows by canonical 14-digit GTIN (covering both exact (identifier_type,
+  // normalized_value) duplicates and zero-padded equivalences across ean8/upc_a/
+  // ean13/jan/gtin14) and drop every conflicting row whenever >1 distinct
+  // master_product_id claims the same GTIN.
+  const mastersByCanonicalGtin = new Map<string, Set<string>>();
+  for (const item of reducedIdentifiers) {
+    if (!NUMERIC_DB_IDENTIFIER_TYPES.has(item.row.identifier_type)) continue;
+    const canonical = canonicalizeGtin14(item.row.normalized_value);
+    let owners = mastersByCanonicalGtin.get(canonical);
+    if (!owners) {
+      owners = new Set<string>();
+      mastersByCanonicalGtin.set(canonical, owners);
+    }
+    owners.add(item.row.master_product_id);
+  }
+
+  const plannedIdentifiers: ProductIdentifierBackfillRow[] = [];
+  for (const item of reducedIdentifiers) {
+    if (NUMERIC_DB_IDENTIFIER_TYPES.has(item.row.identifier_type)) {
+      const canonical = canonicalizeGtin14(item.row.normalized_value);
+      if ((mastersByCanonicalGtin.get(canonical)?.size ?? 0) > 1) {
+        crossMasterGtinConflictsDropped += 1;
+        rejectionByReason.cross_master_gtin_conflict += 1;
+        totalRejections += 1;
+        continue;
+      }
+    }
+    if (item.originConflictNulled) {
       originConflictsNulled += 1;
     }
-    plannedIdentifiers.push(reduced.row);
+    plannedIdentifiers.push(item.row);
   }
 
   const plannedCertifications: ProductCertificationBackfillRow[] = [];
@@ -1186,6 +1281,7 @@ export function planOriginBackfill(
       raw_identifier_candidates: rawIdentifierCandidates,
       planned_identifier_rows: plannedIdentifiers.length,
       duplicate_identifiers_merged: duplicateIdentifiersMerged,
+      cross_master_gtin_conflicts_dropped: crossMasterGtinConflictsDropped,
       origin_conflicts_nulled: originConflictsNulled,
       raw_certification_candidates: rawCertificationCandidates,
       planned_certification_rows: plannedCertifications.length,
@@ -1277,6 +1373,7 @@ export async function runOriginBackfill(
   let identifierRowsInserted = 0;
   let identifierRowsSkippedDuplicates = 0;
   let identifierRowsSkippedOrphaned = 0;
+  let identifierRowsSkippedCrossMasterConflicts = 0;
 
   let certificationChunksExecuted = 0;
   let certificationRowsAttempted = 0;
@@ -1318,6 +1415,7 @@ export async function runOriginBackfill(
         identifier_rows_inserted: identifierRowsInserted,
         identifier_rows_skipped_duplicates: identifierRowsSkippedDuplicates,
         identifier_rows_skipped_orphaned: identifierRowsSkippedOrphaned,
+        identifier_rows_skipped_cross_master_conflicts: identifierRowsSkippedCrossMasterConflicts,
         certification_chunks_executed: certificationChunksExecuted,
         certification_rows_attempted: certificationRowsAttempted,
         certification_rows_inserted: certificationRowsInserted,
@@ -1386,6 +1484,7 @@ export async function runOriginBackfill(
         identifierRowsInserted += res.inserted;
         identifierRowsSkippedDuplicates += res.skippedDuplicates;
         identifierRowsSkippedOrphaned += res.skippedOrphaned ?? 0;
+        identifierRowsSkippedCrossMasterConflicts += res.skippedCrossMasterConflicts ?? 0;
       } catch (err) {
         throwPartialFailure('product_identifiers', idx, chunk.length, err);
       }
@@ -1461,6 +1560,13 @@ interface SupabaseExistingCertRow {
   readonly item_id?: unknown;
   readonly cert_type?: unknown;
   readonly cert_number?: unknown;
+}
+
+interface SupabaseExistingIdentifierRow {
+  readonly id?: unknown;
+  readonly master_product_id?: unknown;
+  readonly identifier_type?: unknown;
+  readonly normalized_value?: unknown;
 }
 
 function redactSupabaseErrorMessage(error: unknown): string {
@@ -1560,7 +1666,7 @@ function certificationKeysFromExistingRow(row: SupabaseExistingCertRow): readonl
   if (masterId === null && itemId === null) return [];
   if (typeof row.cert_type !== 'string' || !ALLOWED_DB_CERT_TYPES.has(row.cert_type)) return [];
   if (typeof row.cert_number !== 'string') return [];
-  const normalizedNum = row.cert_number.trim().toUpperCase();
+  const normalizedNum = pgTrimUpperCertNumber(row.cert_number);
   if (!normalizedNum) return [];
   const keys = [
     [masterId ?? ZERO_UUID, itemId ?? ZERO_UUID, row.cert_type, normalizedNum].join('\0'),
@@ -1569,6 +1675,76 @@ function certificationKeysFromExistingRow(row: SupabaseExistingCertRow): readonl
     keys.push([masterId, row.cert_type, normalizedNum].join('\0'));
   }
   return keys;
+}
+
+async function resolveExistingGtinOwners(
+  rateClient: RateSupabaseClient,
+  gtinRows: readonly ProductIdentifierBackfillRow[]
+): Promise<ReadonlyMap<string, ReadonlySet<string>>> {
+  const ownersByCanonicalGtin = new Map<string, Set<string>>();
+  if (gtinRows.length === 0) return ownersByCanonicalGtin;
+
+  const lookupValues = new Set<string>();
+  for (const row of gtinRows) {
+    for (const candidate of expandEquivalentGtinNormalizedValues(row.normalized_value)) {
+      lookupValues.add(candidate);
+    }
+  }
+  const sortedLookupValues = [...lookupValues].sort();
+  const gtinTypes = [...NUMERIC_DB_IDENTIFIER_TYPES];
+
+  for (let i = 0; i < sortedLookupValues.length; i += DB_PRECHECK_IN_CHUNK_SIZE) {
+    const valueChunk = sortedLookupValues.slice(i, i + DB_PRECHECK_IN_CHUNK_SIZE);
+    let lastIdentifierId: string | null = null;
+    const seenCursors = new Set<string>();
+    while (true) {
+      let query = rateClient
+        .from('product_identifiers')
+        .select('id, master_product_id, identifier_type, normalized_value')
+        .in('identifier_type', gtinTypes)
+        .in('normalized_value', valueChunk);
+      if (lastIdentifierId !== null) {
+        query = query.gt('id', lastIdentifierId);
+      }
+      const { data, error } = await query.order('id').limit(DB_FETCH_PAGE_SIZE);
+      if (error) {
+        throw new Error(
+          `Failed to pre-check existing GTINs in rate.product_identifiers: ${redactSupabaseErrorMessage(error)}`
+        );
+      }
+      const existingRows = Array.isArray(data) ? (data as SupabaseExistingIdentifierRow[]) : [];
+      for (const existing of existingRows) {
+        const existingMasterId = normalizeOptionalUuid(existing.master_product_id);
+        const existingType =
+          typeof existing.identifier_type === 'string' ? existing.identifier_type : '';
+        const existingVal =
+          typeof existing.normalized_value === 'string' ? existing.normalized_value.trim() : '';
+        if (
+          existingMasterId === null ||
+          !NUMERIC_DB_IDENTIFIER_TYPES.has(existingType) ||
+          !NUMERIC_GTIN_VALUE_RE.test(existingVal)
+        ) {
+          continue;
+        }
+        const canonical = canonicalizeGtin14(existingVal);
+        let owners = ownersByCanonicalGtin.get(canonical);
+        if (!owners) {
+          owners = new Set<string>();
+          ownersByCanonicalGtin.set(canonical, owners);
+        }
+        owners.add(existingMasterId);
+      }
+      if (existingRows.length < DB_FETCH_PAGE_SIZE) break;
+      const tailId = normalizeOptionalUuid(existingRows[existingRows.length - 1]?.id);
+      if (tailId === null || seenCursors.has(tailId)) {
+        throw new Error('rate.product_identifiers GTIN pre-check cursor did not advance');
+      }
+      seenCursors.add(tailId);
+      lastIdentifierId = tailId;
+    }
+  }
+
+  return ownersByCanonicalGtin;
 }
 
 /**
@@ -1808,7 +1984,13 @@ export function createSupabaseOriginBackfillRepository(
       rows: readonly ProductIdentifierBackfillRow[]
     ): Promise<OriginBackfillUpsertResult> {
       if (rows.length === 0) {
-        return { attempted: 0, inserted: 0, skippedDuplicates: 0, skippedOrphaned: 0 };
+        return {
+          attempted: 0,
+          inserted: 0,
+          skippedDuplicates: 0,
+          skippedOrphaned: 0,
+          skippedCrossMasterConflicts: 0,
+        };
       }
 
       const validMasterIds = await resolveValidMasterProductIds(
@@ -1816,7 +1998,7 @@ export function createSupabaseOriginBackfillRepository(
         rows.map(row => row.master_product_id)
       );
       let sanitizedRows: readonly ProductIdentifierBackfillRow[] = rows.filter(row =>
-        validMasterIds.has(row.master_product_id)
+        validMasterIds.has(row.master_product_id.toLowerCase())
       );
       const skippedOrphaned = rows.length - sanitizedRows.length;
       if (sanitizedRows.length === 0) {
@@ -1825,6 +2007,68 @@ export function createSupabaseOriginBackfillRepository(
           inserted: 0,
           skippedDuplicates: 0,
           skippedOrphaned,
+          skippedCrossMasterConflicts: 0,
+        };
+      }
+
+      // Guard against cross-master GTIN collisions both within the chunk and
+      // against pre-existing rows in rate.product_identifiers (keyset-paginated).
+      const gtinRows = sanitizedRows.filter(row =>
+        NUMERIC_DB_IDENTIFIER_TYPES.has(row.identifier_type)
+      );
+      let skippedCrossMasterConflicts = 0;
+      if (gtinRows.length > 0) {
+        const chunkOwnersByCanonicalGtin = new Map<string, Set<string>>();
+        for (const row of gtinRows) {
+          const canonical = canonicalizeGtin14(row.normalized_value);
+          let owners = chunkOwnersByCanonicalGtin.get(canonical);
+          if (!owners) {
+            owners = new Set<string>();
+            chunkOwnersByCanonicalGtin.set(canonical, owners);
+          }
+          owners.add(row.master_product_id.toLowerCase());
+        }
+
+        const existingOwnersByCanonicalGtin = await resolveExistingGtinOwners(rateClient, gtinRows);
+        const nonConflictingRows: ProductIdentifierBackfillRow[] = [];
+        for (const row of sanitizedRows) {
+          if (!NUMERIC_DB_IDENTIFIER_TYPES.has(row.identifier_type)) {
+            nonConflictingRows.push(row);
+            continue;
+          }
+          const canonical = canonicalizeGtin14(row.normalized_value);
+          const rowMasterId = row.master_product_id.toLowerCase();
+          const chunkOwners = chunkOwnersByCanonicalGtin.get(canonical);
+          if (chunkOwners && chunkOwners.size > 1) {
+            skippedCrossMasterConflicts += 1;
+            continue;
+          }
+          const existingOwners = existingOwnersByCanonicalGtin.get(canonical);
+          let hasDifferentExistingMaster = false;
+          if (existingOwners) {
+            for (const ownerMasterId of existingOwners) {
+              if (ownerMasterId !== rowMasterId) {
+                hasDifferentExistingMaster = true;
+                break;
+              }
+            }
+          }
+          if (hasDifferentExistingMaster) {
+            skippedCrossMasterConflicts += 1;
+            continue;
+          }
+          nonConflictingRows.push(row);
+        }
+        sanitizedRows = nonConflictingRows;
+      }
+
+      if (sanitizedRows.length === 0) {
+        return {
+          attempted: rows.length,
+          inserted: 0,
+          skippedDuplicates: 0,
+          skippedOrphaned,
+          skippedCrossMasterConflicts,
         };
       }
 
@@ -1856,6 +2100,7 @@ export function createSupabaseOriginBackfillRepository(
         inserted,
         skippedDuplicates: Math.max(0, sanitizedRows.length - inserted),
         skippedOrphaned,
+        skippedCrossMasterConflicts,
       };
     },
 
