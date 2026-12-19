@@ -107,6 +107,7 @@ const MAX_CLI_ARGS = 64;
 const MAX_PATH_LENGTH = 4096;
 const MAX_LABEL_LENGTH = 128;
 const MAX_SOURCE_URL_LENGTH = 1000;
+const PG_INT4_MAX = 2_147_483_647;
 const DB_FETCH_PAGE_SIZE = 500;
 const DB_MASTER_IN_CHUNK_SIZE = 200;
 const DB_PRECHECK_IN_CHUNK_SIZE = 100;
@@ -945,10 +946,11 @@ export function validateOriginProfileBackfillRow(row: ProductOriginProfileBackfi
     typeof row.source_listing_count !== 'number' ||
     !Number.isSafeInteger(row.source_listing_count) ||
     Object.is(row.source_listing_count, -0) ||
-    row.source_listing_count < 0
+    row.source_listing_count < 0 ||
+    row.source_listing_count > PG_INT4_MAX
   ) {
     throw new Error(
-      'Planned product_origin_profiles row requires a non-negative integer source_listing_count'
+      'Planned product_origin_profiles row requires a non-negative 32-bit integer source_listing_count'
     );
   }
   if (row.verified_at !== null) {
@@ -1345,6 +1347,9 @@ export function planOriginBackfill(
   let totalZeroPiiRejections = 0;
   let unredactedRejectionDetected = false;
 
+  // Pre-pass to detect non-physical masters (service/place/organization) across all
+  // sibling records permutation-invariantly before collecting origin signals or
+  // master consensus stats.
   for (let i = 0; i < slicedRecords.length; i += 1) {
     const rawRecord = slicedRecords[i];
     if (!isPlainRecord(rawRecord) || hasForbiddenOwnKey(rawRecord)) {
@@ -1352,15 +1357,23 @@ export function planOriginBackfill(
     }
     const record = rawRecord as OriginBackfillListingRecord;
     const masterProductId = normalizeOptionalUuid(record.master_product_id ?? record.cluster_id);
+    if (masterProductId !== null && isNonPhysicalEntityType(record.entity_type)) {
+      nonPhysicalMasterIds.add(masterProductId);
+    }
+  }
+
+  for (let i = 0; i < slicedRecords.length; i += 1) {
+    const record = slicedRecords[i] as OriginBackfillListingRecord;
+    const masterProductId = normalizeOptionalUuid(record.master_product_id ?? record.cluster_id);
     if (masterProductId === null) {
       skippedMissingMasterId += 1;
       continue;
     }
 
     recordsProcessed += 1;
-    evaluatedMasterIds.add(masterProductId);
-    if (isNonPhysicalEntityType(record.entity_type)) {
-      nonPhysicalMasterIds.add(masterProductId);
+    const isPhysicalMaster = !nonPhysicalMasterIds.has(masterProductId);
+    if (isPhysicalMaster) {
+      evaluatedMasterIds.add(masterProductId);
     }
     const itemId = normalizeOptionalUuid(record.item_id);
     const sourceUrl = normalizeSafeSourceUrl(record.source_url ?? record.url);
@@ -1380,7 +1393,8 @@ export function planOriginBackfill(
       specifications: record.specifications ?? null,
     });
 
-    if (extracted.country_of_origin !== null) {
+    const effectiveOrigin = isPhysicalMaster ? extracted.country_of_origin : null;
+    if (effectiveOrigin !== null) {
       listingsWithOrigin += 1;
       let signals = masterOriginSignals.get(masterProductId);
       if (!signals) {
@@ -1388,7 +1402,7 @@ export function planOriginBackfill(
         masterOriginSignals.set(masterProductId, signals);
       }
       signals.push({
-        countryOfOrigin: extracted.country_of_origin,
+        countryOfOrigin: effectiveOrigin,
         sourcePriority,
         confidence,
         sourceUrl,
@@ -1413,7 +1427,7 @@ export function planOriginBackfill(
     if (
       extracted.identifiers.length === 0 &&
       extracted.certifications.length === 0 &&
-      extracted.country_of_origin === null
+      effectiveOrigin === null
     ) {
       skippedNoSignals += 1;
       continue;
@@ -1430,7 +1444,7 @@ export function planOriginBackfill(
       const baseRow = mapExtractedIdentifierToDbRow(identifier, {
         master_product_id: masterProductId,
         item_id: itemId,
-        country_of_origin: extracted.country_of_origin,
+        country_of_origin: effectiveOrigin,
         source_url: sourceUrl,
       });
       const row: ProductIdentifierBackfillRow = {
@@ -1490,51 +1504,46 @@ export function planOriginBackfill(
     const signals = masterOriginSignals.get(masterId) ?? [];
     const consensus = resolveMasterOriginConsensus(signals);
     masterConsensusById.set(masterId, consensus);
-    const isPhysicalMaster = !nonPhysicalMasterIds.has(masterId);
     if (consensus.countryOfOrigin !== null) {
       mastersResolved += 1;
       masterCountryCounts.set(
         consensus.countryOfOrigin,
         (masterCountryCounts.get(consensus.countryOfOrigin) ?? 0) + 1
       );
-      if (isPhysicalMaster) {
-        const agreeingSignals = signals.filter(
-          signal => signal.countryOfOrigin === consensus.countryOfOrigin
-        );
-        plannedOriginProfiles.push({
-          master_product_id: masterId,
-          country_of_origin: consensus.countryOfOrigin,
-          origin_status: 'resolved',
-          conflicting_countries: null,
-          provenance: DB_EXTRACTED_PROVENANCE,
-          source_url: pickBestTierNonNullValue(agreeingSignals, signal => signal.sourceUrl),
-          source_listing_count: agreeingSignals.length,
-          verified_at: null,
-        });
-      }
+      const agreeingSignals = signals.filter(
+        signal => signal.countryOfOrigin === consensus.countryOfOrigin
+      );
+      plannedOriginProfiles.push({
+        master_product_id: masterId,
+        country_of_origin: consensus.countryOfOrigin,
+        origin_status: 'resolved',
+        conflicting_countries: null,
+        provenance: DB_EXTRACTED_PROVENANCE,
+        source_url: pickBestTierNonNullValue(agreeingSignals, signal => signal.sourceUrl),
+        source_listing_count: agreeingSignals.length,
+        verified_at: null,
+      });
     } else if (consensus.conflictInWinningTier && consensus.winningTier !== null) {
       mastersConflicted += 1;
-      if (isPhysicalMaster) {
-        const winningTier = consensus.winningTier;
-        const winningTierSignals = signals.filter(
-          signal =>
-            signal.sourcePriority === winningTier.sourcePriority &&
-            signal.confidence === winningTier.confidence
-        );
-        const conflictingCountries = [
-          ...new Set(winningTierSignals.map(signal => signal.countryOfOrigin)),
-        ].sort();
-        plannedOriginProfiles.push({
-          master_product_id: masterId,
-          country_of_origin: null,
-          origin_status: 'conflicted',
-          conflicting_countries: conflictingCountries,
-          provenance: DB_EXTRACTED_PROVENANCE,
-          source_url: pickBestTierNonNullValue(winningTierSignals, signal => signal.sourceUrl),
-          source_listing_count: winningTierSignals.length,
-          verified_at: null,
-        });
-      }
+      const winningTier = consensus.winningTier;
+      const winningTierSignals = signals.filter(
+        signal =>
+          signal.sourcePriority === winningTier.sourcePriority &&
+          signal.confidence === winningTier.confidence
+      );
+      const conflictingCountries = [
+        ...new Set(winningTierSignals.map(signal => signal.countryOfOrigin)),
+      ].sort();
+      plannedOriginProfiles.push({
+        master_product_id: masterId,
+        country_of_origin: null,
+        origin_status: 'conflicted',
+        conflicting_countries: conflictingCountries,
+        provenance: DB_EXTRACTED_PROVENANCE,
+        source_url: pickBestTierNonNullValue(winningTierSignals, signal => signal.sourceUrl),
+        source_listing_count: winningTierSignals.length,
+        verified_at: null,
+      });
     } else {
       mastersMissing += 1;
     }
@@ -2155,20 +2164,30 @@ async function resolveValidItemIds(
 
 async function resolveValidMasterProductIds(
   rateClient: RateSupabaseClient,
-  masterIds: readonly string[]
+  masterIds: readonly string[],
+  options: { readonly physicalOnly?: boolean } = {}
 ): Promise<ReadonlySet<string>> {
   const uniqueIds = [...new Set(masterIds)].sort();
   const valid = new Set<string>();
+  const selectCols = options.physicalOnly ? 'id, entity_type' : 'id';
   for (let i = 0; i < uniqueIds.length; i += DB_MASTER_IN_CHUNK_SIZE) {
     const idChunk = uniqueIds.slice(i, i + DB_MASTER_IN_CHUNK_SIZE);
-    const { data, error } = await rateClient.from('master_products').select('id').in('id', idChunk);
+    const { data, error } = await rateClient
+      .from('master_products')
+      .select(selectCols)
+      .in('id', idChunk);
     if (error) {
       throw new Error(
         `Failed to validate master_product_id references in rate.master_products: ${redactSupabaseErrorMessage(error)}`
       );
     }
-    const rows = Array.isArray(data) ? (data as ReadonlyArray<{ readonly id?: unknown }>) : [];
+    const rows = Array.isArray(data)
+      ? (data as ReadonlyArray<{ readonly id?: unknown; readonly entity_type?: unknown }>)
+      : [];
     for (const row of rows) {
+      if (options.physicalOnly && isNonPhysicalEntityType(row.entity_type)) {
+        continue;
+      }
       const normalized = normalizeOptionalUuid(row.id);
       if (normalized) valid.add(normalized);
     }
@@ -2955,7 +2974,8 @@ export function createSupabaseOriginBackfillRepository(
 
       const validMasterIds = await resolveValidMasterProductIds(
         rateClient,
-        rows.map(row => row.master_product_id)
+        rows.map(row => row.master_product_id),
+        { physicalOnly: true }
       );
       const sanitizedRows = rows.filter(row =>
         validMasterIds.has(row.master_product_id.toLowerCase())

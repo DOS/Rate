@@ -1082,7 +1082,27 @@ try {
     /product_origin_profiles_source_listing_count_check/,
     'source_listing_count must reject negative numbers'
   );
-  // Guard trigger preserves created_at and updates updated_at on UPDATE
+  assert.throws(
+    () =>
+      asRole(
+        'service_role',
+        `INSERT INTO rate.product_origin_profiles (master_product_id, country_of_origin, origin_status, conflicting_countries)
+         VALUES ('55555555-5555-4555-8555-555555554334', NULL, 'conflicted', ARRAY[['CN','VN'],['JP','KR']])`
+      ),
+    /product_origin_profiles_conflicting_countries_check|uppercase ISO-2 code/,
+    'conflicting_countries must reject multi-dimensional arrays'
+  );
+  assert.throws(
+    () =>
+      asRole(
+        'service_role',
+        `INSERT INTO rate.product_origin_profiles (master_product_id, country_of_origin, origin_status, conflicting_countries)
+         VALUES ('55555555-5555-4555-8555-555555554334', NULL, 'unknown', ARRAY['CN', 'VN'])`
+      ),
+    /product_origin_profiles_non_conflicted_null_countries_check/,
+    'unknown origin_status must reject non-null conflicting_countries'
+  );
+  // Guard trigger preserves created_at, refreshes updated_at, and validates conflicting_countries on UPDATE
   const createdBefore = asRole(
     'service_role',
     `SELECT created_at::text FROM rate.product_origin_profiles WHERE master_product_id = '66666666-6666-4666-8666-666666664418'`
@@ -1092,6 +1112,7 @@ try {
     `UPDATE rate.product_origin_profiles
      SET provenance = 'brand_official',
          created_at = '2000-01-01T00:00:00Z'::timestamptz,
+         updated_at = '2020-01-01T00:00:00Z'::timestamptz,
          verified_at = now()
      WHERE master_product_id = '66666666-6666-4666-8666-666666664418'`
   );
@@ -1102,6 +1123,27 @@ try {
     ),
     createdBefore,
     'trg_product_origin_profiles_guard must preserve created_at on UPDATE'
+  );
+  assert.equal(
+    asRole(
+      'service_role',
+      `SELECT (updated_at > '2020-01-01T00:00:00Z'::timestamptz)::text
+       FROM rate.product_origin_profiles
+       WHERE master_product_id = '66666666-6666-4666-8666-666666664418'`
+    ),
+    'true',
+    'trg_product_origin_profiles_guard must refresh updated_at on UPDATE'
+  );
+  assert.throws(
+    () =>
+      asRole(
+        'service_role',
+        `UPDATE rate.product_origin_profiles
+         SET conflicting_countries = ARRAY['cn', 'VN']
+         WHERE master_product_id = '77777777-7777-4777-8777-777777774418'`
+      ),
+    /uppercase ISO-2 code/,
+    'trg_product_origin_profiles_guard must reject invalid conflicting_countries on UPDATE'
   );
   // Deleting master_products cascades to product_origin_profiles
   asRole(

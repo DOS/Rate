@@ -2434,6 +2434,10 @@ describe('backfill-origin-records (Phase 2.5 backfill writer & CLI, DOS/Rate#437
         validateOriginProfileBackfillRow({ ...validResolved, source_listing_count: 1.5 })
       );
       assert.throws(() =>
+        validateOriginProfileBackfillRow({ ...validResolved, source_listing_count: 2_147_483_648 })
+      );
+      validateOriginProfileBackfillRow({ ...validResolved, source_listing_count: 2_147_483_647 });
+      assert.throws(() =>
         validateOriginProfileBackfillRow({
           ...validResolved,
           verified_at: '2026-12-19T00:00:00Z' as unknown as null,
@@ -2852,11 +2856,11 @@ describe('backfill-origin-records (Phase 2.5 backfill writer & CLI, DOS/Rate#437
       );
     });
 
-    it('excludes non-physical masters (service/place/organization) from planned origin_profiles', () => {
+    it('excludes non-physical masters (service/place/organization) from origin consensus, identifiers, and origin_profiles permutation-invariantly', () => {
       const MASTER_SVC = '55555555-5555-4555-8555-555555555551';
       const MASTER_PLACE = '55555555-5555-4555-8555-555555555552';
       const MASTER_ORG = '55555555-5555-4555-8555-555555555553';
-      const plan = planOriginBackfill([
+      const records: readonly OriginBackfillListingRecord[] = [
         {
           id: 'phys-explicit',
           master_product_id: MASTER_1,
@@ -2871,13 +2875,24 @@ describe('backfill-origin-records (Phase 2.5 backfill writer & CLI, DOS/Rate#437
           title: 'Sữa Meiji 800g',
           attributes: [{ name: 'Xuất xứ', value: 'Nhật Bản' }],
         },
+        // Sibling with omitted entity_type paired with sibling declaring entity_type='service'
         {
-          id: 'svc-1',
+          id: 'svc-listing-omitted-entity',
+          master_product_id: MASTER_SVC,
+          title: 'Thẻ tín dụng Visa Platinum',
+          attributes: [
+            { name: 'Xuất xứ', value: 'Hoa Kỳ' },
+            { name: 'Model', value: 'VISA-PLAT-2026' },
+          ],
+        },
+        {
+          id: 'svc-master-explicit-entity',
           master_product_id: MASTER_SVC,
           entity_type: 'service',
           title: 'Thẻ tín dụng Visa Platinum',
           attributes: [{ name: 'Xuất xứ', value: 'Hoa Kỳ' }],
         },
+        // Conflicted non-physical place master must NOT pollute conflicted counts
         {
           id: 'place-1',
           master_product_id: MASTER_PLACE,
@@ -2886,21 +2901,199 @@ describe('backfill-origin-records (Phase 2.5 backfill writer & CLI, DOS/Rate#437
           attributes: [{ name: 'Xuất xứ', value: 'Đức' }],
         },
         {
+          id: 'place-2',
+          master_product_id: MASTER_PLACE,
+          entity_type: 'place',
+          title: 'Nha khoa Quốc tế',
+          attributes: [{ name: 'Xuất xứ', value: 'Nhật Bản' }],
+        },
+        {
           id: 'org-1',
           master_product_id: MASTER_ORG,
           entity_type: 'organization',
           title: 'Trung tâm Anh ngữ ABC',
           attributes: [{ name: 'Xuất xứ', value: 'Anh' }],
         },
-      ]);
+      ];
 
-      assert.deepEqual(
-        plan.origin_profiles.map(p => ({ id: p.master_product_id, country: p.country_of_origin })),
-        [
-          { id: MASTER_1, country: 'VN' },
-          { id: MASTER_2, country: 'JP' },
-        ]
-      );
+      const forward = planOriginBackfill(records);
+      const reversed = planOriginBackfill([...records].reverse());
+
+      for (const plan of [forward, reversed]) {
+        assert.deepEqual(
+          plan.origin_profiles.map(p => ({
+            id: p.master_product_id,
+            country: p.country_of_origin,
+          })),
+          [
+            { id: MASTER_1, country: 'VN' },
+            { id: MASTER_2, country: 'JP' },
+          ]
+        );
+        // Consensus counters stay strictly aligned with physical origin_profiles
+        assert.equal(plan.master_origin_consensus.masters_evaluated, 2);
+        assert.equal(plan.master_origin_consensus.masters_resolved, 2);
+        assert.equal(plan.master_origin_consensus.masters_conflicted, 0);
+        assert.equal(plan.master_origin_consensus.masters_missing, 0);
+        assert.deepEqual(plan.master_origin_consensus.by_country, { JP: 1, VN: 1 });
+        assert.equal(
+          plan.master_origin_consensus.masters_resolved,
+          plan.planned_breakdown.origin_profiles_by_status.resolved
+        );
+        assert.equal(
+          plan.master_origin_consensus.masters_conflicted,
+          plan.planned_breakdown.origin_profiles_by_status.conflicted
+        );
+        assert.equal(plan.deduplication.planned_origin_profile_rows, 2);
+        assert.equal(plan.input_summary.listings_with_origin, 2);
+        // Any identifier extracted on a non-physical master never receives physical country_of_origin
+        const svcIdent = plan.identifiers.find(r => r.master_product_id === MASTER_SVC);
+        if (svcIdent) {
+          assert.equal(svcIdent.country_of_origin, null);
+        }
+      }
+    });
+
+    it('propagates master_products.entity_type in fetchListingRecords and filters DB non-physical masters in upsertOriginProfiles', async () => {
+      const MASTER_PHYS = '77777777-7777-4777-8777-777777777701';
+      const MASTER_SERVICE = '77777777-7777-4777-8777-777777777702';
+      const PROD_SVC = '88888888-8888-4888-8888-888888888802';
+
+      const masterCatalog = [
+        {
+          id: MASTER_PHYS,
+          item_id: null,
+          name: 'Dầu ăn Neptune',
+          description: 'Xuất xứ: Việt Nam',
+          specifications: null,
+          entity_type: 'product',
+        },
+        {
+          id: MASTER_SERVICE,
+          item_id: null,
+          name: 'Gói vay tiêu dùng',
+          description: 'Xuất xứ: Hoa Kỳ',
+          specifications: null,
+          entity_type: 'service',
+        },
+      ];
+      const productCatalog = [
+        {
+          id: PROD_SVC,
+          cluster_id: MASTER_SERVICE,
+          item_id: null,
+          title: 'Gói vay tiêu dùng',
+          description: 'Xuất xứ: Hoa Kỳ',
+          attributes: null,
+          url: 'https://bank.example.vn/loan',
+        },
+      ];
+      const upsertedMasterIds: string[] = [];
+
+      const mockRateClient = {
+        from(table: string) {
+          return {
+            select(_cols?: string) {
+              const state: { inIds?: string[]; gtId?: string } = {};
+              const builder = {
+                eq() {
+                  return builder;
+                },
+                not() {
+                  return builder;
+                },
+                in(_col: string, vals: string[]) {
+                  state.inIds = vals;
+                  if (table === 'master_products') {
+                    return Promise.resolve({
+                      data: masterCatalog.filter(m => vals.includes(m.id)),
+                      error: null,
+                    });
+                  }
+                  return builder;
+                },
+                gt(_col: string, val: string) {
+                  state.gtId = val;
+                  return builder;
+                },
+                order() {
+                  return builder;
+                },
+                limit(n: number) {
+                  if (table === 'products') {
+                    const scoped = state.inIds
+                      ? productCatalog.filter(p => state.inIds!.includes(p.cluster_id))
+                      : productCatalog;
+                    const filtered = state.gtId ? scoped.filter(p => p.id > state.gtId!) : scoped;
+                    return Promise.resolve({ data: filtered.slice(0, n), error: null });
+                  }
+                  if (table === 'master_products') {
+                    const filtered = state.gtId
+                      ? masterCatalog.filter(m => m.id > state.gtId!)
+                      : masterCatalog;
+                    return Promise.resolve({ data: filtered.slice(0, n), error: null });
+                  }
+                  return Promise.resolve({ data: [], error: null });
+                },
+              };
+              return builder;
+            },
+            upsert(rows: readonly ProductOriginProfileBackfillRow[]) {
+              for (const row of rows) {
+                upsertedMasterIds.push(row.master_product_id);
+              }
+              return {
+                select() {
+                  return Promise.resolve({
+                    data: rows.map(r => ({ master_product_id: r.master_product_id })),
+                    error: null,
+                  });
+                },
+              };
+            },
+          };
+        },
+      } as unknown as SupabaseClient;
+
+      const repo = createSupabaseOriginBackfillRepository(mockRateClient);
+      const fetched = await repo.fetchListingRecords!({ limit: 10 });
+      const svcRecords = fetched.records.filter(r => r.master_product_id === MASTER_SERVICE);
+      const physRecords = fetched.records.filter(r => r.master_product_id === MASTER_PHYS);
+      assert.ok(svcRecords.length >= 2);
+      assert.ok(svcRecords.every(r => r.entity_type === 'service'));
+      assert.ok(physRecords.length >= 1);
+      assert.ok(physRecords.every(r => r.entity_type === 'product'));
+
+      // Even if a JSON snapshot omitted entity_type, upsertOriginProfiles filters DB service masters
+      const writeRes = await repo.upsertOriginProfiles([
+        {
+          master_product_id: MASTER_PHYS,
+          country_of_origin: 'VN',
+          origin_status: 'resolved',
+          conflicting_countries: null,
+          provenance: DB_EXTRACTED_PROVENANCE,
+          source_url: null,
+          source_listing_count: 1,
+          verified_at: null,
+        },
+        {
+          master_product_id: MASTER_SERVICE,
+          country_of_origin: 'US',
+          origin_status: 'resolved',
+          conflicting_countries: null,
+          provenance: DB_EXTRACTED_PROVENANCE,
+          source_url: null,
+          source_listing_count: 1,
+          verified_at: null,
+        },
+      ]);
+      assert.deepEqual(writeRes, {
+        attempted: 2,
+        inserted: 1,
+        skippedDuplicates: 0,
+        skippedOrphaned: 1,
+      });
+      assert.deepEqual(upsertedMasterIds, [MASTER_PHYS]);
     });
   });
 });
