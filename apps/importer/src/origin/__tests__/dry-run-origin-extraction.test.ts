@@ -653,5 +653,37 @@ describe('dry-run-origin-extraction (Phase 2.5 benchmark & CLI, DOS/Rate#4367)',
       assert.ok(report.zero_pii_audit.checked_probe_count >= 1);
       assert.ok(!JSON.stringify(report).includes('18001068'));
     });
+
+    it('extracts custom_fields.origin_country and audits nested PII even with 205+ flat attributes', () => {
+      const manyFlatAttrs = Array.from({ length: 210 }, (_, idx) => ({
+        name: `Spec ${idx}`,
+        value: `Val ${idx}`,
+      }));
+      const report = runOriginExtractionDryRun(
+        [
+          {
+            id: 'many-flat-attrs-with-custom-fields',
+            master_product_id: '00000000-0000-4000-8000-0000000000c1',
+            attributes: manyFlatAttrs,
+            specifications: {
+              custom_fields: {
+                origin_country: 'Switzerland',
+                IMEI: '490154203237518',
+                'Số điện thoại': '0909123456',
+              },
+            },
+          },
+        ],
+        { includeListings: true, includeDbRows: true, strictZeroPii: true }
+      );
+
+      assert.equal(report.zero_pii_audit.passed, true);
+      assert.ok(report.zero_pii_audit.checked_probe_count >= 2);
+      assert.equal(report.country_of_origin.by_country.CH, 1);
+      assert.equal(report.master_origin_consensus.by_country.CH, 1);
+      const serialized = JSON.stringify(report);
+      assert.ok(!serialized.includes('490154203237518'));
+      assert.ok(!serialized.includes('0909123456'));
+    });
   });
 });

@@ -1067,4 +1067,140 @@ describe('product-origin-extractor (Phase 2.5 dry-run, DOS/Rate#4357)', () => {
       assert.deepEqual(nanForward.winningTier, { sourcePriority: 1, confidence: 0.5 });
     });
   });
+
+  describe('Wave 58Y P2 hardening: dash-year ISO exclusion & isolated custom_fields budget (DOS/Rate#4407)', () => {
+    it('rejects dash-year excluded ISO standards in inline and fallback attribute paths while preserving valid QMS ISO certs', () => {
+      const excludedWatchRes = extractRegulatoryCertifications({
+        title: 'Đồng hồ lặn chuyên nghiệp chống nước ISO-22810-2010 và ISO 6425-1996',
+        description: [
+          'Chuẩn chống nước 50m ISO-22810-2010 và chuẩn đồng hồ lặn ISO 6425-1996.',
+          'Chứng nhận GMP: ISO-22810-2010',
+          'Chứng nhận GMP: ISO-6425-1996',
+          'NFC chuẩn ISO/IEC 14443-1-2018 và IP68 ISO-20653-2013.',
+          'Dải ISO 100-2000 và ISO 100-6400 trên cảm biến máy ảnh.',
+        ].join('\n'),
+        attributes: [
+          { name: 'Chứng nhận ISO', value: 'ISO-22810-2010' },
+          { name: 'Chứng nhận ISO', value: 'ISO 22810-2010' },
+          { name: 'Chứng nhận ISO', value: '22810-2010' },
+          { name: 'Tiêu chuẩn ISO', value: 'ISO 6425-1996' },
+          { name: 'Tiêu chuẩn ISO', value: 'ISO-6425-1996' },
+          { name: 'Tiêu chuẩn ISO', value: '6425-1996' },
+          { name: 'ISO Standard', value: 'ISO-22810-2010-REV2' },
+          { name: 'ISO Standard', value: 'ISO/IEC-14443-1-2018' },
+          { name: 'Tiêu chuẩn ISO', value: 'ISO 100-2000' },
+        ],
+      });
+      assert.deepEqual(excludedWatchRes, []);
+
+      const acceptedQmsRes = extractRegulatoryCertifications({
+        title: 'Thiết bị y tế chuẩn ISO 13485:2016',
+        description: [
+          'Hệ thống quản lý chất lượng đạt chuẩn ISO 9001:2015 và ISO 13485:2016.',
+          'Chứng nhận GMP số 6425/2024/ATTP-CNGMP.',
+        ].join('\n'),
+        attributes: [
+          { name: 'Chứng nhận ISO', value: 'ISO-9001-2015' },
+          { name: 'Tiêu chuẩn ISO', value: 'ISO 9001-2015' },
+          { name: 'ISO Standard', value: 'ISO 13485:2016' },
+        ],
+      });
+      assert.deepEqual(
+        acceptedQmsRes.map(c => [c.cert_type, c.db_cert_type, c.cert_number]),
+        [
+          ['iso_standard', 'gmp_haccp_iso', 'ISO 9001-2015'],
+          ['iso_standard', 'gmp_haccp_iso', 'ISO 13485:2016'],
+          ['iso_standard', 'gmp_haccp_iso', 'ISO 9001:2015'],
+          ['iso_standard', 'gmp_haccp_iso', '6425/2024/ATTP-CNGMP'],
+        ]
+      );
+
+      const inlineDashYearRes = extractRegulatoryCertifications({
+        description: 'Nhà máy đạt tiêu chuẩn ISO 9001-2015 và ISO 9001.',
+      });
+      assert.deepEqual(
+        inlineDashYearRes.map(c => [c.cert_type, c.db_cert_type, c.cert_number]),
+        [['iso_standard', 'gmp_haccp_iso', 'ISO 9001-2015']]
+      );
+    });
+
+    it('never starves specifications.custom_fields.origin_country when a listing has 205+ flat attributes', () => {
+      const flatArrayAttrs = Array.from({ length: 210 }, (_, idx) => ({
+        name: `Flat Spec ${idx}`,
+        value: `Value ${idx}`,
+      }));
+
+      const arrayStarveRes = extractProductOrigin({
+        title: 'Sữa dinh dưỡng cao cấp 800g',
+        attributes: flatArrayAttrs,
+        specifications: {
+          custom_fields: {
+            origin_country: 'Switzerland',
+            IMEI: '490154203237518',
+          },
+          specs: {
+            'Mã sản phẩm': 'VA1650',
+          },
+        },
+      });
+      assert.equal(arrayStarveRes.country_of_origin, 'CH');
+      assert.ok(
+        arrayStarveRes.identifiers.some(
+          i => i.identifier_type === 'brand_mpn' && i.normalized_value === 'VA1650'
+        )
+      );
+      assert.ok(arrayStarveRes.rejected.some(r => r.reason === 'imei_rejected'));
+
+      // Also guard against 205+ flat keys inside `specifications` itself and prototype-pollution keys.
+      const flatRecordAttrs: Record<string, string> = {};
+      const hugeSpecs: Record<string, unknown> = {};
+      for (let idx = 0; idx < 220; idx += 1) {
+        flatRecordAttrs[`attr_${idx}`] = `val_${idx}`;
+        hugeSpecs[`spec_${idx}`] = `spec_val_${idx}`;
+      }
+      const pollutedSpecs = JSON.parse(
+        JSON.stringify({
+          ...hugeSpecs,
+          custom_fields: {
+            origin_country: 'Japan',
+          },
+        })
+      ) as Record<string, unknown>;
+      Object.defineProperty(pollutedSpecs, '__proto__', {
+        value: { origin_country: 'Germany' },
+        enumerable: true,
+        configurable: true,
+      });
+      Object.defineProperty(pollutedSpecs, 'constructor', {
+        value: { origin_country: 'France' },
+        enumerable: true,
+        configurable: true,
+      });
+
+      const recordStarveRes = extractProductOrigin({
+        title: 'Máy lọc không khí nội địa',
+        attributes: flatRecordAttrs,
+        specifications: pollutedSpecs,
+      });
+      assert.equal(recordStarveRes.country_of_origin, 'JP');
+
+      // Bounded DoS check: thousands of flat keys + custom_fields must still complete quickly.
+      const hostileSpecs: Record<string, unknown> = {};
+      for (let idx = 0; idx < 5000; idx += 1) {
+        hostileSpecs[`k_${idx}`] = `v_${idx}`;
+      }
+      hostileSpecs.custom_fields = { origin_country: 'Germany' };
+      const startedAt = performance.now();
+      const hostileRes = extractProductOrigin({
+        attributes: Array.from({ length: 5000 }, (_, idx) => ({
+          name: `attr_${idx}`,
+          value: `val_${idx}`,
+        })),
+        specifications: hostileSpecs,
+      });
+      const elapsedMs = performance.now() - startedAt;
+      assert.equal(hostileRes.country_of_origin, 'DE');
+      assert.ok(elapsedMs < 1000, `Large attribute budget check took too long: ${elapsedMs}ms`);
+    });
+  });
 });
