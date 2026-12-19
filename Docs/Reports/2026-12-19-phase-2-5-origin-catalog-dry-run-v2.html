@@ -1,0 +1,1116 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="color-scheme" content="dark" />
+  <title>Báo cáo Dry-Run v2 Phase 2.5: Kiểm chứng Độ chính xác Nguồn gốc &amp; Chứng nhận (Rate.vn)</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg-canvas: #0f1113;
+      --bg-surface: #161a1f;
+      --bg-elevated: #1d2229;
+      --bg-subtle: #121519;
+      --border-subtle: rgba(255, 255, 255, 0.08);
+      --border-strong: rgba(255, 255, 255, 0.16);
+      --fg-primary: #f3f4f6;
+      --fg-secondary: #9ca3af;
+      --fg-muted: #76808f;
+      --brand-red: #FF2E29;
+      --brand-red-soft: rgba(255, 46, 41, 0.14);
+      --brand-red-border: rgba(255, 46, 41, 0.38);
+      --emerald: #22c55e;
+      --emerald-soft: rgba(34, 197, 94, 0.14);
+      --emerald-border: rgba(34, 197, 94, 0.36);
+      --amber: #f59e0b;
+      --amber-soft: rgba(245, 158, 11, 0.14);
+      --amber-border: rgba(245, 158, 11, 0.36);
+      --sky: #38bdf8;
+      --sky-soft: rgba(56, 189, 248, 0.14);
+      --sky-border: rgba(56, 189, 248, 0.34);
+      --violet: #a78bfa;
+      --violet-soft: rgba(167, 139, 250, 0.14);
+      --violet-border: rgba(167, 139, 250, 0.34);
+      --radius-sm: 8px;
+      --radius-md: 12px;
+      --radius-lg: 18px;
+      --font-sans: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+      --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    }
+
+    * { box-sizing: border-box; }
+
+    html {
+      scroll-behavior: smooth;
+      background: var(--bg-canvas);
+      color: var(--fg-primary);
+      font-family: var(--font-sans);
+      line-height: 1.62;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    body {
+      margin: 0;
+      min-height: 100vh;
+      background:
+        radial-gradient(960px 440px at 8% -4%, rgba(255, 46, 41, 0.14), transparent 62%),
+        radial-gradient(760px 380px at 92% 2%, rgba(34, 197, 94, 0.10), transparent 60%),
+        var(--bg-canvas);
+    }
+
+    .container {
+      max-width: 1200px;
+      margin: 0 auto;
+      padding: 0 20px;
+    }
+
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 50;
+      background: rgba(15, 17, 19, 0.92);
+      backdrop-filter: blur(14px);
+      -webkit-backdrop-filter: blur(14px);
+      border-bottom: 1px solid var(--border-subtle);
+    }
+
+    .topbar-inner {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      min-height: 60px;
+      padding: 8px 0;
+      flex-wrap: wrap;
+    }
+
+    .brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      color: var(--fg-primary);
+      text-decoration: none;
+      font-weight: 800;
+      font-size: 0.96rem;
+      letter-spacing: -0.02em;
+      white-space: nowrap;
+    }
+
+    .brand-dot {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      background: var(--brand-red);
+      box-shadow: 0 0 12px rgba(255, 46, 41, 0.7);
+    }
+
+    .nav-links {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+
+    .nav-links a {
+      color: var(--fg-secondary);
+      text-decoration: none;
+      font-size: 0.84rem;
+      font-weight: 500;
+      padding: 6px 10px;
+      border-radius: var(--radius-sm);
+      transition: background 0.15s ease, color 0.15s ease;
+    }
+
+    .nav-links a:hover {
+      background: var(--bg-elevated);
+      color: var(--fg-primary);
+    }
+
+    main {
+      padding: 36px 0 72px;
+    }
+
+    .hero {
+      background: linear-gradient(180deg, rgba(22, 26, 31, 0.96), rgba(18, 21, 25, 0.98));
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius-lg);
+      padding: 28px 32px;
+      margin-bottom: 28px;
+      position: relative;
+      overflow: hidden;
+    }
+
+    .hero::before {
+      content: '';
+      position: absolute;
+      inset: 0 0 auto 0;
+      height: 3px;
+      background: linear-gradient(90deg, var(--brand-red), var(--emerald), var(--sky));
+    }
+
+    .badge-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-bottom: 14px;
+    }
+
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 0.78rem;
+      font-weight: 700;
+      padding: 4px 10px;
+      border-radius: 999px;
+      border: 1px solid var(--border-subtle);
+      background: var(--bg-elevated);
+      color: var(--fg-secondary);
+      letter-spacing: 0.01em;
+    }
+
+    .badge.green {
+      color: #86efac;
+      background: var(--emerald-soft);
+      border-color: var(--emerald-border);
+    }
+
+    .badge.red {
+      color: #fca5a5;
+      background: var(--brand-red-soft);
+      border-color: var(--brand-red-border);
+    }
+
+    .badge.sky {
+      color: #7dd3fc;
+      background: var(--sky-soft);
+      border-color: var(--sky-border);
+    }
+
+    .badge.amber {
+      color: #fcd34d;
+      background: var(--amber-soft);
+      border-color: var(--amber-border);
+    }
+
+    h1 {
+      margin: 0 0 10px;
+      font-size: clamp(1.55rem, 2.8vw, 2.2rem);
+      line-height: 1.24;
+      letter-spacing: -0.025em;
+      color: var(--fg-primary);
+    }
+
+    .hero-sub {
+      margin: 0;
+      color: var(--fg-secondary);
+      font-size: 0.98rem;
+      max-width: 920px;
+    }
+
+    .meta-strip {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 18px;
+      margin-top: 18px;
+      padding-top: 16px;
+      border-top: 1px solid var(--border-subtle);
+      font-size: 0.84rem;
+      color: var(--fg-muted);
+    }
+
+    .meta-strip strong {
+      color: var(--fg-primary);
+      font-weight: 600;
+    }
+
+    .verdict-banner {
+      display: grid;
+      grid-template-columns: auto 1fr;
+      gap: 16px;
+      align-items: start;
+      background: linear-gradient(135deg, rgba(34, 197, 94, 0.14), rgba(22, 26, 31, 0.96));
+      border: 1px solid var(--emerald-border);
+      border-radius: var(--radius-md);
+      padding: 20px 24px;
+      margin-bottom: 28px;
+    }
+
+    .verdict-icon {
+      width: 44px;
+      height: 44px;
+      border-radius: 12px;
+      background: var(--emerald-soft);
+      border: 1px solid var(--emerald-border);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 1.35rem;
+      font-weight: 800;
+      color: var(--emerald);
+      flex-shrink: 0;
+    }
+
+    .verdict-banner h2 {
+      margin: 0 0 6px;
+      font-size: 1.12rem;
+      color: #bbf7d0;
+    }
+
+    .verdict-banner p {
+      margin: 0;
+      color: var(--fg-secondary);
+      font-size: 0.94rem;
+    }
+
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      gap: 14px;
+      margin-bottom: 32px;
+    }
+
+    .kpi-card {
+      background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-md);
+      padding: 18px 20px;
+    }
+
+    .kpi-card.highlight-green {
+      border-color: var(--emerald-border);
+      background: linear-gradient(180deg, rgba(34, 197, 94, 0.08), var(--bg-surface));
+    }
+
+    .kpi-card.highlight-red {
+      border-color: var(--brand-red-border);
+      background: linear-gradient(180deg, rgba(255, 46, 41, 0.08), var(--bg-surface));
+    }
+
+    .kpi-label {
+      font-size: 0.8rem;
+      font-weight: 600;
+      color: var(--fg-secondary);
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      margin-bottom: 8px;
+    }
+
+    .kpi-value {
+      font-size: 1.9rem;
+      font-weight: 800;
+      letter-spacing: -0.03em;
+      line-height: 1.15;
+      color: var(--fg-primary);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .kpi-delta {
+      margin-top: 6px;
+      font-size: 0.84rem;
+      color: var(--fg-muted);
+    }
+
+    .kpi-delta .up {
+      color: var(--emerald);
+      font-weight: 700;
+    }
+
+    .kpi-delta .clean {
+      color: #7dd3fc;
+      font-weight: 700;
+    }
+
+    section {
+      margin-bottom: 36px;
+    }
+
+    .section-head {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      margin-bottom: 14px;
+    }
+
+    .section-head h2 {
+      margin: 0;
+      font-size: 1.28rem;
+      letter-spacing: -0.02em;
+      color: var(--fg-primary);
+    }
+
+    .section-head .section-note {
+      font-size: 0.85rem;
+      color: var(--fg-muted);
+    }
+
+    .card {
+      background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-md);
+      padding: 20px 22px;
+    }
+
+    .table-wrap {
+      overflow-x: auto;
+      background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-md);
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.9rem;
+    }
+
+    th, td {
+      padding: 12px 14px;
+      text-align: left;
+      border-bottom: 1px solid var(--border-subtle);
+      vertical-align: top;
+    }
+
+    th {
+      font-size: 0.78rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--fg-secondary);
+      background: var(--bg-subtle);
+    }
+
+    tr:last-child td {
+      border-bottom: none;
+    }
+
+    td.num, th.num {
+      text-align: right;
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+    }
+
+    code {
+      font-family: var(--font-mono);
+      font-size: 0.84em;
+      background: rgba(255, 255, 255, 0.06);
+      padding: 2px 6px;
+      border-radius: 5px;
+      color: #e5e7eb;
+    }
+
+    .pill {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 0.76rem;
+      font-weight: 700;
+      white-space: nowrap;
+    }
+
+    .pill.pass {
+      background: var(--emerald-soft);
+      color: #86efac;
+      border: 1px solid var(--emerald-border);
+    }
+
+    .pill.info {
+      background: var(--sky-soft);
+      color: #7dd3fc;
+      border: 1px solid var(--sky-border);
+    }
+
+    .pill.warn {
+      background: var(--amber-soft);
+      color: #fcd34d;
+      border: 1px solid var(--amber-border);
+    }
+
+    .pill.fail {
+      background: var(--brand-red-soft);
+      color: #fca5a5;
+      border: 1px solid var(--brand-red-border);
+    }
+
+    .grid-2 {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
+      gap: 16px;
+    }
+
+    .fix-card {
+      background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-md);
+      padding: 18px 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .fix-card-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+
+    .fix-card h3 {
+      margin: 0;
+      font-size: 1rem;
+      color: var(--fg-primary);
+    }
+
+    .fix-card p {
+      margin: 0;
+      font-size: 0.89rem;
+      color: var(--fg-secondary);
+    }
+
+    .bar-list {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .bar-row {
+      display: grid;
+      grid-template-columns: 118px 1fr 68px;
+      align-items: center;
+      gap: 12px;
+      font-size: 0.88rem;
+    }
+
+    .bar-label {
+      color: var(--fg-primary);
+      font-weight: 600;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .bar-track {
+      height: 10px;
+      background: var(--bg-elevated);
+      border-radius: 999px;
+      overflow: hidden;
+      border: 1px solid var(--border-subtle);
+    }
+
+    .bar-fill {
+      height: 100%;
+      border-radius: 999px;
+      background: linear-gradient(90deg, var(--brand-red), #ff6b66);
+    }
+
+    .bar-fill.green {
+      background: linear-gradient(90deg, #16a34a, var(--emerald));
+    }
+
+    .bar-fill.sky {
+      background: linear-gradient(90deg, #0284c7, var(--sky));
+    }
+
+    .bar-num {
+      text-align: right;
+      font-variant-numeric: tabular-nums;
+      color: var(--fg-secondary);
+      font-weight: 600;
+    }
+
+    .callout {
+      border-radius: var(--radius-md);
+      padding: 16px 20px;
+      border: 1px solid var(--border-subtle);
+      background: var(--bg-elevated);
+      font-size: 0.9rem;
+      color: var(--fg-secondary);
+    }
+
+    .callout.amber {
+      background: var(--amber-soft);
+      border-color: var(--amber-border);
+      color: #fde68a;
+    }
+
+    .callout strong {
+      color: var(--fg-primary);
+    }
+
+    .callout.amber strong {
+      color: #fef3c7;
+    }
+
+    ul.clean-list {
+      margin: 8px 0 0;
+      padding-left: 20px;
+      color: var(--fg-secondary);
+      font-size: 0.92rem;
+    }
+
+    ul.clean-list li {
+      margin-bottom: 6px;
+    }
+
+    footer {
+      margin-top: 48px;
+      padding-top: 20px;
+      border-top: 1px solid var(--border-subtle);
+      color: var(--fg-muted);
+      font-size: 0.83rem;
+      display: flex;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 10px;
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="container topbar-inner">
+      <a class="brand" href="#top">
+        <span class="brand-dot" aria-hidden="true"></span>
+        <span>Rate.vn · Phase 2.5 Dry-Run v2 (DOS/Rate#4402)</span>
+      </a>
+      <nav class="nav-links" aria-label="Điều hướng báo cáo">
+        <a href="#before-after">So sánh v1 vs v2</a>
+        <a href="#fixes">5 bản sửa P0</a>
+        <a href="#origins">Xuất xứ &amp; Đồng thuận</a>
+        <a href="#categories">Theo Danh mục</a>
+        <a href="#certs-pii">Chứng nhận &amp; Zero-PII</a>
+        <a href="#next">Bước tiếp theo</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="container" id="top">
+    <section class="hero">
+      <div class="badge-row">
+        <span class="badge green">READ-ONLY DRY-RUN v2 · 0 GHI DB</span>
+        <span class="badge green">ZERO-PII PASSED · 0 VI PHẠM / 78 PROBE</span>
+        <span class="badge sky">ISO 22810 FALSE POSITIVE: 0</span>
+        <span class="badge sky">HACOM SKU LEAK: 0</span>
+        <span class="badge red">ISSUE #4402 · WAVE 58X</span>
+      </div>
+      <h1>Báo cáo Dry-Run v2 Phase 2.5: Sau khi sửa triệt để lỗi độ chính xác P0 &amp; Mở rộng Xuất xứ Master</h1>
+      <p class="hero-sub">
+        Kết quả kiểm chứng trực tiếp (chỉ đọc <code>SELECT</code>, tuyệt đối không chạy <code>--apply</code>) trên toàn bộ catalog Production hiện hành của <strong>Rate.vn</strong> sau khi áp dụng 5 bản sửa P0 &amp; Quick-Win trong issue <code>DOS/Rate#4402</code>. Toàn bộ dương tính giả từ đợt v1 đã giảm về 0, đồng thời độ phủ xuất xứ sản phẩm vật lý tăng từ 29.2% lên 52.4%.
+      </p>
+      <div class="meta-strip">
+        <div><strong>Ngày chạy:</strong> 19/12/2026</div>
+        <div><strong>Phạm vi live (chỉ đọc):</strong> 3,433 <code>master_products</code> (published) + 2,628 <code>products</code> (crawl đã gắn cụm) = 6,061 bản ghi (3,485 Master, gồm 675 sản phẩm vật lý)</div>
+        <div><strong>Dữ liệu tạm:</strong> Đã xóa ngay lập tức sau khi chạy CLI</div>
+      </div>
+    </section>
+
+    <div class="verdict-banner">
+      <div class="verdict-icon" aria-hidden="true">&#10003;</div>
+      <div>
+        <h2>Kết luận v2: Đạt chuẩn độ chính xác 100% ở mọi cổng P0 - Sẵn sàng cho Backfill đợt 1 khi JOY duyệt</h2>
+        <p>
+          Cả hai lỗi chặn P0 của báo cáo v1 đã được xử lý dứt điểm: <strong>17/17</strong> dòng chứng nhận sai chuẩn chống nước đồng hồ (<code>ISO 22810:2010</code>) đã giảm về <strong>0</strong>, và <strong>9/9</strong> mã SKU nội bộ HACOM (<code>DTAP0341</code>, <code>LTAU0913</code>, v.v.) đã bị chặn sạch (<code>invalid_mpn = 9</code>). Tổng cộng có <strong>223 dòng định danh sạch</strong> (<code>140 brand_mpn</code> + <code>83 market_code</code>, trong đó <strong>171 dòng = 76.7%</strong> đã gắn xuất xứ chuẩn) và <strong>9 dòng chứng nhận hợp lệ 100%</strong> (<code>7 vn_attp_dksp</code> + <code>2 ISO 13485:2016</code>). Toàn bộ pipeline vẫn giữ nguyên chế độ chỉ đọc (0 dòng ghi xuống database) cho tới khi có phê duyệt chạy <code>--apply</code> từ JOY.
+        </p>
+      </div>
+    </div>
+
+    <section class="kpi-grid" aria-label="Chỉ số trọng yếu v2">
+      <div class="kpi-card highlight-green">
+        <div class="kpi-label">Chứng nhận hợp lệ</div>
+        <div class="kpi-value">9 / 9</div>
+        <div class="kpi-delta"><span class="up">100% chính xác</span> (v1: 9/26, bỏ sạch 17 ISO 22810)</div>
+      </div>
+      <div class="kpi-card highlight-green">
+        <div class="kpi-label">Lọt SKU nội bộ HACOM</div>
+        <div class="kpi-value">0</div>
+        <div class="kpi-delta"><span class="up">-100% nhiễu</span> (v1: 8 dòng kế hoạch / 9 bản ghi gốc)</div>
+      </div>
+      <div class="kpi-card highlight-green">
+        <div class="kpi-label">Master vật lý có Xuất xứ</div>
+        <div class="kpi-value">354 / 675</div>
+        <div class="kpi-delta"><span class="up">52.4%</span> (+157 Master / +79.7% so với 197 ở v1)</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Định danh sạch (Planned)</div>
+        <div class="kpi-value">223</div>
+        <div class="kpi-delta"><span class="up">+8 net</span> (140 <code>brand_mpn</code> + 83 <code>market_code</code>)</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Mã thị trường Apple SA/A</div>
+        <div class="kpi-value">17</div>
+        <div class="kpi-delta"><span class="clean">Mới phát hiện</span> (tổng market_code: 66 -&gt; 83, +25.8%)</div>
+      </div>
+      <div class="kpi-card highlight-green">
+        <div class="kpi-label">Cổng Zero-PII Audit</div>
+        <div class="kpi-value">PASS</div>
+        <div class="kpi-delta"><span class="up">0 vi phạm</span> trên 78 probe (chặn 143 PII)</div>
+      </div>
+    </section>
+
+    <section id="before-after">
+      <div class="section-head">
+        <h2>1. Bảng đối chiếu trực tiếp Trước / Sau (Dry-Run v1 vs Dry-Run v2)</h2>
+        <span class="section-note">Cùng phạm vi live Production (v1: 6,060 bản ghi; v2: 6,061 bản ghi, +1 sản phẩm mới crawl)</span>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Chỉ số đánh giá</th>
+              <th class="num">Dry-Run v1</th>
+              <th class="num">Dry-Run v2</th>
+              <th class="num">Thay đổi</th>
+              <th>Đánh giá</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>Tổng bản ghi đưa vào kiểm tra (<code>master_products</code> + <code>products</code>)</td>
+              <td class="num">6,060</td>
+              <td class="num">6,061</td>
+              <td class="num">+1</td>
+              <td><span class="pill info">Tương đương tuyệt đối</span></td>
+            </tr>
+            <tr>
+              <td>Chứng nhận giả chuẩn chống nước (<code>ISO 22810:2010</code> / <code>ISO 6425</code>)</td>
+              <td class="num">17</td>
+              <td class="num"><strong>0</strong></td>
+              <td class="num">-17 (-100%)</td>
+              <td><span class="pill pass">Đạt P0</span></td>
+            </tr>
+            <tr>
+              <td>Tổng dòng chứng nhận dự kiến (<code>product_certifications</code>)</td>
+              <td class="num">26</td>
+              <td class="num"><strong>9</strong></td>
+              <td class="num">-17</td>
+              <td><span class="pill pass">7 ĐKSP + 2 ISO 13485</span></td>
+            </tr>
+            <tr>
+              <td>SKU nội bộ nhà bán lẻ lọt vào <code>brand_mpn</code> (HACOM / An Phát)</td>
+              <td class="num">8 (9 thô)</td>
+              <td class="num"><strong>0</strong></td>
+              <td class="num">-8 (-100%)</td>
+              <td><span class="pill pass">Đạt P0 (9 invalid_mpn)</span></td>
+            </tr>
+            <tr>
+              <td>Dòng <code>brand_mpn</code> sạch dự kiến</td>
+              <td class="num">149</td>
+              <td class="num"><strong>140</strong></td>
+              <td class="num">-9</td>
+              <td><span class="pill pass">100% mã hãng (gỡ đúng 9 SKU nội bộ)</span></td>
+            </tr>
+            <tr>
+              <td>Dòng <code>market_code</code> dự kiến (<code>VN/A</code>, <code>SA/A</code>, <code>ZA/A</code>, <code>ZP/A</code>, <code>X/A</code>)</td>
+              <td class="num">66</td>
+              <td class="num"><strong>83</strong></td>
+              <td class="num">+17 (+25.8%)</td>
+              <td><span class="pill pass">Bổ sung 17 mã Apple SA/A</span></td>
+            </tr>
+            <tr>
+              <td>Tổng dòng định danh dự kiến (<code>product_identifiers</code>)</td>
+              <td class="num">215</td>
+              <td class="num"><strong>223</strong></td>
+              <td class="num">+8 (+3.7%)</td>
+              <td><span class="pill pass">Sạch hơn &amp; rộng hơn</span></td>
+            </tr>
+            <tr>
+              <td>Định danh dự kiến đã có <code>country_of_origin</code></td>
+              <td class="num">Chưa đồng thuận</td>
+              <td class="num"><strong>171 / 223 (76.7%)</strong></td>
+              <td class="num">+21 từ đồng thuận Master</td>
+              <td><span class="pill pass">Đồng thuận đa listing</span></td>
+            </tr>
+            <tr>
+              <td>Số Master có xuất xứ chuẩn (<code>master_origin_consensus</code>)</td>
+              <td class="num">197</td>
+              <td class="num"><strong>354</strong></td>
+              <td class="num">+157 (+79.7%)</td>
+              <td><span class="pill pass">52.4% sản phẩm vật lý</span></td>
+            </tr>
+            <tr>
+              <td>Từ chối <code>ambiguous_origin</code> (giảm nhờ hỗ trợ "Thụy Sỹ" -&gt; CH)</td>
+              <td class="num">5</td>
+              <td class="num"><strong>4</strong></td>
+              <td class="num">-1</td>
+              <td><span class="pill pass">5 Master Thụy Sĩ (CH)</span></td>
+            </tr>
+            <tr>
+              <td>Xung đột đa quốc gia cùng mức ưu tiên bị chặn fail-closed</td>
+              <td class="num">2</td>
+              <td class="num"><strong>3</strong></td>
+              <td class="num">+1</td>
+              <td><span class="pill info">Fail-closed nghiêm ngặt</span></td>
+            </tr>
+            <tr>
+              <td>Tổng PII bị chặn (<code>phone_rejected</code> + <code>pii_mst_cccd_rejected</code>)</td>
+              <td class="num">117 (115 + 2)</td>
+              <td class="num"><strong>143 (141 + 2)</strong></td>
+              <td class="num">+26 hotline</td>
+              <td><span class="pill pass">Quét cả nested custom_fields</span></td>
+            </tr>
+            <tr>
+              <td>Kiểm định Zero-PII (<code>zero_pii_audit</code>)</td>
+              <td class="num">PASS (52 probe)</td>
+              <td class="num"><strong>PASS (78 probe)</strong></td>
+              <td class="num">+26 probe, 0 vi phạm</td>
+              <td><span class="pill pass">An toàn tuyệt đối</span></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="fixes">
+      <div class="section-head">
+        <h2>2. Xác minh chi tiết 5 nhóm sửa lỗi P0 &amp; Quick-Win (DOS/Rate#4402)</h2>
+        <span class="section-note">74/74 unit test pass, TypeScript build &amp; ESLint 0 warning</span>
+      </div>
+      <div class="grid-2">
+        <div class="fix-card">
+          <div class="fix-card-head">
+            <h3>P0-1. Loại chuẩn ISO chống nước / kỹ thuật tiêu dùng</h3>
+            <span class="pill pass">17 -&gt; 0</span>
+          </div>
+          <p>
+            Bổ sung tập chặn <code>EXCLUDED_NON_CERT_ISO_NUMBERS</code> trong <code>normalizeIsoOrFscCert</code> (gồm <code>22810</code>, <code>2281</code>, <code>6425</code>, <code>20653</code>, <code>12232</code>, <code>8601</code>, <code>14443</code>, v.v.), chặn sạch cả văn bản tự do lẫn thuộc tính <code>Chứng nhận ISO</code>. Đồng thời bảo toàn toàn bộ chuẩn QMS/GMP/HACCP có số chứng nhận thực (<code>ISO 9001</code>, <code>ISO 13485</code>, <code>ISO 22000</code>, <code>ISO 22716</code>, <code>GMP</code>, <code>HACCP</code>, <code>WHO-GMP</code>, <code>cGMP</code>) và vẫn từ chối câu quảng cáo chung chung không có số chứng nhận.
+          </p>
+        </div>
+
+        <div class="fix-card">
+          <div class="fix-card-head">
+            <h3>P0-2. Chặn SKU nội bộ nhà bán lẻ khỏi <code>brand_mpn</code></h3>
+            <span class="pill pass">9 -&gt; 0</span>
+          </div>
+          <p>
+            Thêm bộ lọc <code>RETAILER_INTERNAL_SKU_RE</code> nhận diện chuẩn mã ERP HuraSoft 4 chữ + 4 số của HACOM / An Phát PC (<code>DTAP0341</code>, <code>DTAP0266</code>, <code>LTAU0913</code>, <code>MTBP0324</code>, <code>TNSO0311</code>, <code>NBAP0267</code>, <code>IPAD0088</code>...) và mã có tiền tố tên siêu thị, ghi nhận lỗi ẩn danh <code>invalid_mpn</code> mà không làm rơi bất kỳ MPN thật nào của hãng (<code>CPH2859</code>, <code>VA1650</code>, <code>U2424H</code>, <code>SM-X526B</code>, <code>MDHA4SA/A</code>, <code>WF-1000XM5</code>).
+          </p>
+        </div>
+
+        <div class="fix-card">
+          <div class="fix-card-head">
+            <h3>P0-3. Đọc <code>specifications.custom_fields.origin_country</code></h3>
+            <span class="pill pass">+157 Master</span>
+          </div>
+          <p>
+            Mở rộng <code>collectAttributes</code> để giải phẳng an toàn các nhánh con <code>custom_fields</code> và <code>specs</code> trên cả <code>master_products.specifications</code> lẫn <code>products.attributes</code> (bảo vệ khóa <code>__proto__</code>, giới hạn <code>MAX_ATTR_COUNT</code>), đồng thời hỗ trợ nhãn <code>custom:origin_country</code> và đồng bộ quét PII probe cho các trường lồng nhau trong <code>dry-run-origin-extraction.ts</code>.
+          </p>
+        </div>
+
+        <div class="fix-card">
+          <div class="fix-card-head">
+            <h3>P0-4. Hỗ trợ "Thụy Sỹ" -&gt; <code>CH</code> &amp; Apple <code>SA/A</code></h3>
+            <span class="pill pass">+17 SA/A · 5 CH</span>
+          </div>
+          <p>
+            Bổ sung chính tả tiếng Việt <code>Thụy Sỹ</code> (cả NFC và NFD) vào bộ quy tắc chuẩn hóa <code>CH</code> và thêm mã thị trường <code>SA/A</code> (dòng MacBook / Apple Watch phân phối tại Việt Nam như <code>MDHA4SA/A</code>, <code>MHWT4SA/A</code>, <code>MHFH4SA/A</code>) vào <code>TWO_LETTER_MARKET_CODES</code>, mang lại thêm 17 dòng <code>market_code</code> chính xác.
+          </p>
+        </div>
+
+        <div class="fix-card" style="grid-column: 1 / -1;">
+          <div class="fix-card-head">
+            <h3>P0-5. Đồng thuận Xuất xứ cấp Master bất biến theo thứ tự đầu vào</h3>
+            <span class="pill pass">+21 định danh · 3 fail-closed</span>
+          </div>
+          <p>
+            Xây dựng hàm dùng chung <code>resolveMasterOriginConsensus</code> cho cả <code>backfill-origin-records.ts</code> và <code>dry-run-origin-extraction.ts</code>. Mọi tín hiệu <code>country_of_origin</code> của từng <code>master_product_id</code> (kể cả từ listing anh em chỉ có xuất xứ hoặc từ dòng Master <code>source_priority = 2</code> có <code>custom_fields.origin_country</code>) được tổng hợp theo tầng <code>(source_priority, confidence)</code> cao nhất. Nếu tầng cao nhất đồng thuận 1 quốc gia, mọi dòng định danh của Master đó được điền xuất xứ sạch (21 dòng định danh mới được lấp đầy); nếu cùng tầng ưu tiên mà xuất hiện 2 quốc gia trở lên, hệ thống vẫn fail-closed nghiêm ngặt về <code>null</code> (3 Master xung đột). Kết quả hoàn toàn bất biến trên mọi hoán vị thứ tự bản ghi.
+          </p>
+        </div>
+      </div>
+    </section>
+
+    <section id="origins">
+      <div class="section-head">
+        <h2>3. Phân bố Xuất xứ Master (354 sản phẩm trên 21 quốc gia) &amp; Mã thị trường</h2>
+        <span class="section-note">Chỉ tính Master đã đồng thuận rõ ràng; 3 Master xung đột giữ nguyên null</span>
+      </div>
+      <div class="grid-2">
+        <div class="card">
+          <h3 style="margin: 0 0 14px; font-size: 1rem;">Top quốc gia sản xuất theo Master (tổng 354 Master)</h3>
+          <div class="bar-list">
+            <div class="bar-row"><span class="bar-label">CN - Trung Quốc</span><div class="bar-track"><div class="bar-fill" style="width: 100%"></div></div><span class="bar-num">99</span></div>
+            <div class="bar-row"><span class="bar-label">VN - Việt Nam</span><div class="bar-track"><div class="bar-fill green" style="width: 95%"></div></div><span class="bar-num">94</span></div>
+            <div class="bar-row"><span class="bar-label">TH - Thái Lan</span><div class="bar-track"><div class="bar-fill sky" style="width: 55.6%"></div></div><span class="bar-num">55</span></div>
+            <div class="bar-row"><span class="bar-label">JP - Nhật Bản</span><div class="bar-track"><div class="bar-fill sky" style="width: 17.2%"></div></div><span class="bar-num">17</span></div>
+            <div class="bar-row"><span class="bar-label">IE - Ireland</span><div class="bar-track"><div class="bar-fill sky" style="width: 11.1%"></div></div><span class="bar-num">11</span></div>
+            <div class="bar-row"><span class="bar-label">MY - Malaysia</span><div class="bar-track"><div class="bar-fill sky" style="width: 10.1%"></div></div><span class="bar-num">10</span></div>
+            <div class="bar-row"><span class="bar-label">DE - Đức</span><div class="bar-track"><div class="bar-fill sky" style="width: 9.1%"></div></div><span class="bar-num">9</span></div>
+            <div class="bar-row"><span class="bar-label">US - Mỹ</span><div class="bar-track"><div class="bar-fill sky" style="width: 9.1%"></div></div><span class="bar-num">9</span></div>
+            <div class="bar-row"><span class="bar-label">AU - Úc</span><div class="bar-track"><div class="bar-fill sky" style="width: 8.1%"></div></div><span class="bar-num">8</span></div>
+            <div class="bar-row"><span class="bar-label">KR - Hàn Quốc</span><div class="bar-track"><div class="bar-fill sky" style="width: 8.1%"></div></div><span class="bar-num">8</span></div>
+            <div class="bar-row"><span class="bar-label">ID - Indonesia</span><div class="bar-track"><div class="bar-fill sky" style="width: 7.1%"></div></div><span class="bar-num">7</span></div>
+            <div class="bar-row"><span class="bar-label">FR - Pháp</span><div class="bar-track"><div class="bar-fill sky" style="width: 6.1%"></div></div><span class="bar-num">6</span></div>
+            <div class="bar-row"><span class="bar-label">CH - Thụy Sĩ</span><div class="bar-track"><div class="bar-fill green" style="width: 5.1%"></div></div><span class="bar-num">5</span></div>
+            <div class="bar-row"><span class="bar-label">NZ - New Zealand</span><div class="bar-track"><div class="bar-fill sky" style="width: 5.1%"></div></div><span class="bar-num">5</span></div>
+            <div class="bar-row"><span class="bar-label">Khác (IT, NL, PL, TW, GB, SE, SG)</span><div class="bar-track"><div class="bar-fill sky" style="width: 11.1%"></div></div><span class="bar-num">11</span></div>
+          </div>
+        </div>
+
+        <div class="card" style="display: flex; flex-direction: column; gap: 20px;">
+          <div>
+            <h3 style="margin: 0 0 14px; font-size: 1rem;">Phân bố Mã thị trường (83 dòng <code>market_code</code>)</h3>
+            <div class="bar-list">
+              <div class="bar-row"><span class="bar-label"><code>VN/A</code> (Việt Nam)</span><div class="bar-track"><div class="bar-fill green" style="width: 100%"></div></div><span class="bar-num">33</span></div>
+              <div class="bar-row"><span class="bar-label"><code>SA/A</code> (Mới - VN)</span><div class="bar-track"><div class="bar-fill" style="width: 51.5%"></div></div><span class="bar-num">17</span></div>
+              <div class="bar-row"><span class="bar-label"><code>ZA/A</code> (SG / HK)</span><div class="bar-track"><div class="bar-fill sky" style="width: 45.5%"></div></div><span class="bar-num">15</span></div>
+              <div class="bar-row"><span class="bar-label"><code>ZP/A</code> (HK / MO)</span><div class="bar-track"><div class="bar-fill sky" style="width: 36.4%"></div></div><span class="bar-num">12</span></div>
+              <div class="bar-row"><span class="bar-label"><code>X/A</code> (AU / NZ)</span><div class="bar-track"><div class="bar-fill sky" style="width: 18.2%"></div></div><span class="bar-num">6</span></div>
+            </div>
+          </div>
+
+          <div>
+            <h3 style="margin: 0 0 10px; font-size: 1rem;">Xuất xứ gắn trên 223 dòng định danh kế hoạch</h3>
+            <div class="bar-list">
+              <div class="bar-row"><span class="bar-label">Đã gắn xuất xứ</span><div class="bar-track"><div class="bar-fill green" style="width: 76.7%"></div></div><span class="bar-num">171 (76.7%)</span></div>
+              <div class="bar-row"><span class="bar-label">Chưa có / Xung đột</span><div class="bar-track"><div class="bar-fill" style="width: 23.3%"></div></div><span class="bar-num">52 (23.3%)</span></div>
+            </div>
+            <p style="margin: 12px 0 0; font-size: 0.85rem; color: var(--fg-muted);">
+              Trong 171 dòng định danh đã gắn xuất xứ: <code>CN: 91</code>, <code>VN: 33</code>, <code>TH: 32</code>, <code>ID: 6</code>, <code>MY: 4</code>, <code>KR: 3</code>, <code>JP: 1</code>, <code>US: 1</code>. Có 21 dòng được điền nhờ cơ chế đồng thuận Master mới.
+            </p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="categories">
+      <div class="section-head">
+        <h2>4. Độ phủ theo từng danh mục sản phẩm vật lý (675 Master)</h2>
+        <span class="section-note">2,810 Master thuộc nhóm địa điểm / dịch vụ / tổ chức (place, service, organization) giữ đúng 0 định danh sản phẩm</span>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Danh mục (slug)</th>
+              <th class="num">Số Master</th>
+              <th class="num">Tổng bản ghi (Master+Crawl)</th>
+              <th class="num">Bản ghi có Xuất xứ</th>
+              <th class="num">Master có Định danh</th>
+              <th class="num">Master có Chứng nhận</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><code>cosmetics</code> (Mỹ phẩm)</td>
+              <td class="num">40</td>
+              <td class="num">80</td>
+              <td class="num"><strong>77</strong> (96.3%)</td>
+              <td class="num">1</td>
+              <td class="num">2 (ISO 13485)</td>
+            </tr>
+            <tr>
+              <td><code>mother-baby</code> (Mẹ &amp; Bé)</td>
+              <td class="num">61</td>
+              <td class="num">123</td>
+              <td class="num"><strong>112</strong> (91.1%)</td>
+              <td class="num">0</td>
+              <td class="num">0</td>
+            </tr>
+            <tr>
+              <td><code>supplements</code> (Thực phẩm BVSK)</td>
+              <td class="num">54</td>
+              <td class="num">106</td>
+              <td class="num"><strong>95</strong> (89.6%)</td>
+              <td class="num">0</td>
+              <td class="num">6 (7 số ĐKSP)</td>
+            </tr>
+            <tr>
+              <td><code>smartphones</code> (Điện thoại)</td>
+              <td class="num">90</td>
+              <td class="num">654</td>
+              <td class="num">53</td>
+              <td class="num"><strong>32</strong></td>
+              <td class="num">0</td>
+            </tr>
+            <tr>
+              <td><code>refrigerators</code> (Tủ lạnh)</td>
+              <td class="num">58</td>
+              <td class="num">167</td>
+              <td class="num">60</td>
+              <td class="num"><strong>26</strong></td>
+              <td class="num">0</td>
+            </tr>
+            <tr>
+              <td><code>tablets</code> (Máy tính bảng)</td>
+              <td class="num">48</td>
+              <td class="num">323</td>
+              <td class="num">32</td>
+              <td class="num"><strong>22</strong></td>
+              <td class="num">0</td>
+            </tr>
+            <tr>
+              <td><code>washing-machines</code> (Máy giặt)</td>
+              <td class="num">45</td>
+              <td class="num">123</td>
+              <td class="num">44</td>
+              <td class="num"><strong>20</strong></td>
+              <td class="num">0</td>
+            </tr>
+            <tr>
+              <td><code>air-conditioners</code> (Máy lạnh)</td>
+              <td class="num">35</td>
+              <td class="num">88</td>
+              <td class="num">31</td>
+              <td class="num"><strong>17</strong></td>
+              <td class="num">0</td>
+            </tr>
+            <tr>
+              <td><code>air-purifiers</code> (Máy lọc không khí)</td>
+              <td class="num">33</td>
+              <td class="num">96</td>
+              <td class="num">37</td>
+              <td class="num"><strong>15</strong></td>
+              <td class="num">0</td>
+            </tr>
+            <tr>
+              <td><code>laptops</code> (Laptop)</td>
+              <td class="num">50</td>
+              <td class="num">292</td>
+              <td class="num">20</td>
+              <td class="num"><strong>13</strong></td>
+              <td class="num">0</td>
+            </tr>
+            <tr>
+              <td><code>tvs</code> (Tivi)</td>
+              <td class="num">34</td>
+              <td class="num">90</td>
+              <td class="num">29</td>
+              <td class="num"><strong>13</strong></td>
+              <td class="num">0</td>
+            </tr>
+            <tr>
+              <td><code>smartwatches</code> (Đồng hồ thông minh)</td>
+              <td class="num">28</td>
+              <td class="num">232</td>
+              <td class="num">9</td>
+              <td class="num">8</td>
+              <td class="num"><strong>0</strong> (sạch 17 ISO 22810)</td>
+            </tr>
+            <tr>
+              <td><code>earbuds</code> (Tai nghe)</td>
+              <td class="num">18</td>
+              <td class="num">149</td>
+              <td class="num">6</td>
+              <td class="num">8</td>
+              <td class="num">0</td>
+            </tr>
+            <tr>
+              <td><code>monitors</code> (Màn hình)</td>
+              <td class="num">51</td>
+              <td class="num">254</td>
+              <td class="num">11</td>
+              <td class="num">6</td>
+              <td class="num">0</td>
+            </tr>
+            <tr>
+              <td><code>cameras</code> (Máy ảnh)</td>
+              <td class="num">30</td>
+              <td class="num">178</td>
+              <td class="num">1</td>
+              <td class="num">0</td>
+              <td class="num">0</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="certs-pii">
+      <div class="section-head">
+        <h2>5. Danh sách đầy đủ 9 Chứng nhận hợp lệ &amp; Bằng chứng Zero-PII</h2>
+        <span class="section-note">Mọi chứng nhận giữ đúng trạng thái format_valid + provenance open_catalog</span>
+      </div>
+      <div class="grid-2">
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Loại DB (<code>cert_type</code>)</th>
+                <th>Số chứng nhận</th>
+                <th class="num">Số dòng</th>
+                <th>Trạng thái</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><code>vn_attp_dksp</code></td>
+                <td><code>1827/2022/ĐKSP</code></td>
+                <td class="num">2</td>
+                <td><span class="pill pass">Hợp lệ</span></td>
+              </tr>
+              <tr>
+                <td><code>vn_attp_dksp</code></td>
+                <td><code>3202/2020/ĐKSP</code></td>
+                <td class="num">1</td>
+                <td><span class="pill pass">Hợp lệ</span></td>
+              </tr>
+              <tr>
+                <td><code>vn_attp_dksp</code></td>
+                <td><code>7221/2019/ĐKSP</code></td>
+                <td class="num">1</td>
+                <td><span class="pill pass">Hợp lệ</span></td>
+              </tr>
+              <tr>
+                <td><code>vn_attp_dksp</code></td>
+                <td><code>11211/2020/ĐKSP</code></td>
+                <td class="num">1</td>
+                <td><span class="pill pass">Hợp lệ</span></td>
+              </tr>
+              <tr>
+                <td><code>vn_attp_dksp</code></td>
+                <td><code>12651/2019/ĐKSP</code></td>
+                <td class="num">1</td>
+                <td><span class="pill pass">Hợp lệ</span></td>
+              </tr>
+              <tr>
+                <td><code>vn_attp_dksp</code></td>
+                <td><code>25634/2017/ATTP-XNCB</code></td>
+                <td class="num">1</td>
+                <td><span class="pill pass">Hợp lệ</span></td>
+              </tr>
+              <tr>
+                <td><code>gmp_haccp_iso</code></td>
+                <td><code>ISO 13485:2016</code></td>
+                <td class="num">2</td>
+                <td><span class="pill pass">Hợp lệ (Y tế)</span></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="card">
+          <h3 style="margin: 0 0 12px; font-size: 1rem;">Kiểm định An toàn Dữ liệu &amp; Zero-PII</h3>
+          <ul class="clean-list">
+            <li><strong>Chế độ thực thi:</strong> <code>mode: "dry_run"</code>, <code>apply: false</code>, <code>identifier_chunks_executed: 0</code>, <code>certification_chunks_executed: 0</code>.</li>
+            <li><strong>Cổng Zero-PII Audit:</strong> <code>passed: true</code>, <code>planned_payload_checked: true</code>, <code>report_checked: true</code>, <code>violation_count: 0</code> trên <strong>78</strong> probe nhạy cảm được tự động thu thập (bao gồm cả nested <code>custom_fields</code>).</li>
+            <li><strong>PII đã bị chặn triệt để (143 lượt):</strong> <code>141</code> số hotline / điện thoại (bao gồm 26 hotline ngân hàng và nhà mạng nằm trong <code>custom_fields</code> mới quét) + <code>2</code> mã số thuế / CCCD 12 chữ số. Không có bất kỳ IMEI, số serial cá nhân hay email nào lọt qua.</li>
+            <li><strong>Xóa ảnh chụp tạm:</strong> Tệp snapshot tạm phục vụ CLI trong thư mục scratch đã bị xóa ngay trong khối <code>finally</code> ngay khi tạo xong báo cáo JSON ẩn danh.</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <section id="next">
+      <div class="section-head">
+        <h2>6. Giới hạn dữ liệu hiện tại &amp; Lộ trình tiếp theo</h2>
+      </div>
+      <div class="callout amber" style="margin-bottom: 16px;">
+        <strong>Lưu ý về GTIN / EAN / UPC (= 0 dòng):</strong> Extractor đã qua đầy đủ unit test cho GTIN-14 / EAN-13 / EAN-8 / UPC-A (kèm kiểm tra checksum GS1 Mod-10), tuy nhiên các crawler hiện có trên <code>Rate-Services</code> chưa trích xuất trường mã vạch (<code>gtin13</code> / <code>sku</code> / JSON-LD <code>gtin</code>) từ trang sản phẩm của các nhà bán lẻ. Đây là bước mở rộng ở tầng crawler (không phải lỗi của extractor).
+      </div>
+      <div class="card">
+        <ul class="clean-list" style="margin-top: 0;">
+          <li><strong>Bước 1 (Ngay sau khi merge PR #4402):</strong> Chạy backfill đợt 1 có kiểm soát (<code>--apply</code> với <code>--batch-size 100</code>, single-writer) sau khi JOY phê duyệt, nạp <strong>223 định danh sạch</strong> và <strong>9 chứng nhận hợp lệ</strong> vào <code>rate.product_identifiers</code> và <code>rate.product_certifications</code>.</li>
+          <li><strong>Bước 2 (Tiếp theo trên <code>Rate-Services</code>):</strong> Bổ sung trích xuất <code>gtin</code> / <code>ean</code> từ JSON-LD và bảng thông số của các crawler bán lẻ (FPTShop, CellphoneS, Pharmacity, Hasaki, Con Cưng, KidsPlaza) để kích hoạt độ phủ mã vạch GS1.</li>
+          <li><strong>Bước 3 (UI / API):</strong> Hiển thị đồng bộ huy hiệu xuất xứ và chứng nhận (giữ nguyên nhãn trung thực <code>format_valid</code> / chưa xác thực cơ quan nhà nước) trên trang chi tiết sản phẩm Rate.vn.</li>
+        </ul>
+      </div>
+    </section>
+
+    <footer>
+      <div>Rate.vn · Phase 2.5 Product Origin &amp; Certifications · Issue DOS/Rate#4402</div>
+      <div>Dry-Run v2 Read-Only Verification · Zero-PII Passed (0 violations)</div>
+    </footer>
+  </main>
+</body>
+</html>

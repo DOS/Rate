@@ -69,8 +69,11 @@ import {
   extractProductOrigin,
   mapExtractedCertificationToDbRow,
   mapExtractedIdentifierToDbRow,
+  resolveMasterOriginConsensus,
   type DbProductCertificationType,
   type ExtractedIdentifierType,
+  type MasterOriginConsensus,
+  type MasterOriginSignal,
   type OriginRejectionReason,
   type ProductCertificationDbInsertRow,
   type ProductIdentifierDbInsertRow,
@@ -260,9 +263,19 @@ export interface OriginBackfillDeduplicationSummary {
   readonly duplicate_identifiers_merged: number;
   readonly cross_master_gtin_conflicts_dropped: number;
   readonly origin_conflicts_nulled: number;
+  readonly master_origin_consensus_resolved: number;
   readonly raw_certification_candidates: number;
   readonly planned_certification_rows: number;
   readonly duplicate_certifications_merged: number;
+}
+
+export interface OriginBackfillMasterConsensusSummary {
+  readonly masters_evaluated: number;
+  readonly masters_resolved: number;
+  readonly masters_conflicted: number;
+  readonly masters_missing: number;
+  readonly planned_identifiers_with_origin: number;
+  readonly by_country: Readonly<Record<string, number>>;
 }
 
 export interface OriginBackfillPlannedBreakdown {
@@ -306,6 +319,7 @@ export interface OriginBackfillPlan {
   readonly raw_pii_probes: readonly string[];
   readonly input_summary: OriginBackfillInputSummary;
   readonly deduplication: OriginBackfillDeduplicationSummary;
+  readonly master_origin_consensus: OriginBackfillMasterConsensusSummary;
   readonly planned_breakdown: OriginBackfillPlannedBreakdown;
   readonly rejections: OriginBackfillRejectionsSummary;
   readonly unredacted_rejection_detected: boolean;
@@ -318,6 +332,12 @@ export interface OriginBackfillOptions {
   readonly batchSize?: number;
   /** Optional upper bound on records processed from the input set. */
   readonly limit?: number | null;
+  /**
+   * When true, `limit` is recorded in summary metadata (e.g. `--from-db` scan cap)
+   * without slicing `records` inside `planOriginBackfill`, preserving complete
+   * hydrated master clusters returned by `fetchListingRecords`.
+   */
+  readonly skipPlanLimitSlice?: boolean;
   /** Optional keyset cursor recorded in summary reports (`rate.products.id`). */
   readonly afterProductId?: string | null;
   /** Optional keyset cursor recorded in summary reports (`rate.master_products.id`). */
@@ -364,6 +384,7 @@ export interface OriginBackfillReport {
   readonly cursors: OriginBackfillCursorsSummary;
   readonly input_summary: OriginBackfillInputSummary;
   readonly deduplication: OriginBackfillDeduplicationSummary;
+  readonly master_origin_consensus: OriginBackfillMasterConsensusSummary;
   readonly planned_breakdown: OriginBackfillPlannedBreakdown;
   readonly rejections: OriginBackfillRejectionsSummary;
   readonly writes: OriginBackfillWritesSummary;
@@ -966,9 +987,13 @@ function pickBestTierNonNullValue<
  * closed to `null` (never resurrected by a third listing) and field selection is
  * strictly independent of input ordering.
  */
-function reduceIdentifierBucket(bucket: readonly RankedIdentifierCandidate[]): {
+function reduceIdentifierBucket(
+  bucket: readonly RankedIdentifierCandidate[],
+  masterConsensus?: MasterOriginConsensus
+): {
   readonly row: ProductIdentifierBackfillRow;
   readonly originConflictNulled: boolean;
+  readonly masterConsensusApplied: boolean;
 } {
   const sorted = [...bucket].sort(compareIdentifierCandidatesDesc);
   const primary = sorted[0]!;
@@ -997,12 +1022,51 @@ function reduceIdentifierBucket(bucket: readonly RankedIdentifierCandidate[]): {
 
   let countryOfOrigin: string | null = null;
   let originConflictNulled = false;
+  let masterConsensusApplied = false;
+
   if (bestTierOrigins.size === 1) {
     countryOfOrigin = [...bestTierOrigins][0]!;
   } else if (bestTierOrigins.size > 1) {
     // Equal-strength sources in the winning tier disagree on manufacturing origin: fail closed.
     countryOfOrigin = null;
     originConflictNulled = true;
+  }
+
+  // Apply permutation-invariant master-level origin consensus across sibling listings
+  // and higher-priority master specifications (e.g. master_products.specifications.custom_fields.origin_country).
+  // True multi-country conflicts in the winning tier ALWAYS stay fail-closed (null + diagnostic).
+  if (masterConsensus && masterConsensus.winningTier !== null) {
+    if (bestOriginTier === null) {
+      if (masterConsensus.conflictInWinningTier) {
+        countryOfOrigin = null;
+        originConflictNulled = true;
+      } else if (masterConsensus.countryOfOrigin !== null) {
+        countryOfOrigin = masterConsensus.countryOfOrigin;
+        originConflictNulled = false;
+        masterConsensusApplied = true;
+      }
+    } else {
+      const tierDiff = compareStrength(masterConsensus.winningTier, bestOriginTier);
+      if (tierDiff > 0) {
+        if (masterConsensus.conflictInWinningTier) {
+          countryOfOrigin = null;
+          originConflictNulled = true;
+        } else if (masterConsensus.countryOfOrigin !== null) {
+          const previousBucketOrigin = bestTierOrigins.size === 1 ? [...bestTierOrigins][0]! : null;
+          countryOfOrigin = masterConsensus.countryOfOrigin;
+          originConflictNulled = false;
+          masterConsensusApplied = previousBucketOrigin !== countryOfOrigin;
+        }
+      } else if (tierDiff === 0) {
+        if (masterConsensus.conflictInWinningTier) {
+          countryOfOrigin = null;
+          originConflictNulled = true;
+        } else if (masterConsensus.countryOfOrigin !== null) {
+          countryOfOrigin = masterConsensus.countryOfOrigin;
+          originConflictNulled = false;
+        }
+      }
+    }
   }
 
   return {
@@ -1020,6 +1084,7 @@ function reduceIdentifierBucket(bucket: readonly RankedIdentifierCandidate[]): {
       verified_at: null,
     },
     originConflictNulled,
+    masterConsensusApplied,
   };
 }
 
@@ -1112,6 +1177,8 @@ export function planOriginBackfill(
 
   const identifierBuckets = new Map<string, RankedIdentifierCandidate[]>();
   const certificationBuckets = new Map<string, RankedCertificationCandidate[]>();
+  const evaluatedMasterIds = new Set<string>();
+  const masterOriginSignals = new Map<string, MasterOriginSignal[]>();
 
   const zeroPiiByReason = buildZeroRecord(ZERO_PII_REJECTION_REASONS);
   const rejectionByReason = buildZeroRecord(ALL_BACKFILL_REJECTION_REASONS);
@@ -1125,6 +1192,7 @@ export function planOriginBackfill(
   let duplicateIdentifiersMerged = 0;
   let crossMasterGtinConflictsDropped = 0;
   let originConflictsNulled = 0;
+  let masterOriginConsensusResolved = 0;
   let rawCertificationCandidates = 0;
   let duplicateCertificationsMerged = 0;
   let totalRejections = 0;
@@ -1144,6 +1212,7 @@ export function planOriginBackfill(
     }
 
     recordsProcessed += 1;
+    evaluatedMasterIds.add(masterProductId);
     const itemId = normalizeOptionalUuid(record.item_id);
     const sourceUrl = normalizeSafeSourceUrl(record.source_url ?? record.url);
     const sourcePriority = normalizeSourcePriority(record.source_priority);
@@ -1161,6 +1230,19 @@ export function planOriginBackfill(
       attributes: record.attributes ?? null,
       specifications: record.specifications ?? null,
     });
+
+    if (extracted.country_of_origin !== null) {
+      let signals = masterOriginSignals.get(masterProductId);
+      if (!signals) {
+        signals = [];
+        masterOriginSignals.set(masterProductId, signals);
+      }
+      signals.push({
+        countryOfOrigin: extracted.country_of_origin,
+        sourcePriority,
+        confidence,
+      });
+    }
 
     for (const rej of extracted.rejected) {
       totalRejections += 1;
@@ -1243,14 +1325,39 @@ export function planOriginBackfill(
     }
   }
 
+  const masterConsensusById = new Map<string, MasterOriginConsensus>();
+  const masterCountryCounts = new Map<string, number>();
+  let mastersResolved = 0;
+  let mastersConflicted = 0;
+  let mastersMissing = 0;
+  for (const masterId of [...evaluatedMasterIds].sort()) {
+    const signals = masterOriginSignals.get(masterId) ?? [];
+    const consensus = resolveMasterOriginConsensus(signals);
+    masterConsensusById.set(masterId, consensus);
+    if (consensus.countryOfOrigin !== null) {
+      mastersResolved += 1;
+      masterCountryCounts.set(
+        consensus.countryOfOrigin,
+        (masterCountryCounts.get(consensus.countryOfOrigin) ?? 0) + 1
+      );
+    } else if (consensus.conflictInWinningTier) {
+      mastersConflicted += 1;
+    } else {
+      mastersMissing += 1;
+    }
+  }
+
   const reducedIdentifiers: Array<{
     readonly row: ProductIdentifierBackfillRow;
     readonly originConflictNulled: boolean;
+    readonly masterConsensusApplied: boolean;
   }> = [];
   for (const [, bucket] of [...identifierBuckets.entries()].sort(([a], [b]) =>
     a < b ? -1 : a > b ? 1 : 0
   )) {
-    reducedIdentifiers.push(reduceIdentifierBucket(bucket));
+    const masterId = bucket[0]?.row.master_product_id;
+    const masterConsensus = masterId ? masterConsensusById.get(masterId) : undefined;
+    reducedIdentifiers.push(reduceIdentifierBucket(bucket, masterConsensus));
   }
 
   // Fail closed on cross-master GTIN collisions across the batch: group all GTIN
@@ -1284,6 +1391,9 @@ export function planOriginBackfill(
     if (item.originConflictNulled) {
       originConflictsNulled += 1;
     }
+    if (item.masterConsensusApplied) {
+      masterOriginConsensusResolved += 1;
+    }
     plannedIdentifiers.push(item.row);
   }
 
@@ -1295,9 +1405,18 @@ export function planOriginBackfill(
   }
 
   const identifiersByType = buildZeroRecord(EXTRACTED_IDENTIFIER_TYPES);
+  let plannedIdentifiersWithOrigin = 0;
   for (const row of plannedIdentifiers) {
     validateIdentifierBackfillRow(row);
     identifiersByType[row.identifier_type] += 1;
+    if (row.country_of_origin !== null) {
+      plannedIdentifiersWithOrigin += 1;
+    }
+  }
+
+  const masterOriginByCountrySorted: Record<string, number> = {};
+  for (const countryCode of [...masterCountryCounts.keys()].sort()) {
+    masterOriginByCountrySorted[countryCode] = masterCountryCounts.get(countryCode)!;
   }
 
   const certificationsByDbType = buildZeroRecord(ALL_DB_CERTIFICATION_TYPES);
@@ -1324,9 +1443,18 @@ export function planOriginBackfill(
       duplicate_identifiers_merged: duplicateIdentifiersMerged,
       cross_master_gtin_conflicts_dropped: crossMasterGtinConflictsDropped,
       origin_conflicts_nulled: originConflictsNulled,
+      master_origin_consensus_resolved: masterOriginConsensusResolved,
       raw_certification_candidates: rawCertificationCandidates,
       planned_certification_rows: plannedCertifications.length,
       duplicate_certifications_merged: duplicateCertificationsMerged,
+    },
+    master_origin_consensus: {
+      masters_evaluated: evaluatedMasterIds.size,
+      masters_resolved: mastersResolved,
+      masters_conflicted: mastersConflicted,
+      masters_missing: mastersMissing,
+      planned_identifiers_with_origin: plannedIdentifiersWithOrigin,
+      by_country: masterOriginByCountrySorted,
     },
     planned_breakdown: {
       identifiers_by_type: identifiersByType,
@@ -1394,7 +1522,7 @@ export async function runOriginBackfill(
   }
 
   const plan = planOriginBackfill(records, {
-    limit,
+    limit: options.skipPlanLimitSlice ? null : limit,
     forbiddenPiiProbes: options.forbiddenPiiProbes,
   });
 
@@ -1448,6 +1576,7 @@ export async function runOriginBackfill(
       },
       input_summary: plan.input_summary,
       deduplication: plan.deduplication,
+      master_origin_consensus: plan.master_origin_consensus,
       planned_breakdown: plan.planned_breakdown,
       rejections: plan.rejections,
       writes: {
@@ -1887,6 +2016,84 @@ export function createSupabaseOriginBackfillRepository(
     throw new Error('Rate Supabase client must expose a .from() method');
   }
 
+  const fetchCrawledProductsForMasters = async (
+    masterIds: readonly string[]
+  ): Promise<readonly SupabaseProductRow[]> => {
+    const uniqueIds = [...new Set(masterIds)].sort();
+    if (uniqueIds.length === 0) return [];
+    const hydrated: SupabaseProductRow[] = [];
+    for (let i = 0; i < uniqueIds.length; i += DB_MASTER_IN_CHUNK_SIZE) {
+      const idChunk = uniqueIds.slice(i, i + DB_MASTER_IN_CHUNK_SIZE);
+      let lastSiblingId: string | null = null;
+      const seenSiblingCursors = new Set<string>();
+      for (;;) {
+        let query = rateClient
+          .from('products')
+          .select('id, cluster_id, item_id, title, description, attributes, url')
+          .eq('origin', 'crawl')
+          .in('cluster_id', idChunk);
+        if (lastSiblingId !== null) {
+          query = query.gt('id', lastSiblingId);
+        }
+        const { data, error } = await query.order('id').limit(DB_FETCH_PAGE_SIZE);
+        if (error) {
+          throw new Error(
+            `Failed to read sibling rate.products for origin backfill: ${redactSupabaseErrorMessage(error)}`
+          );
+        }
+        const page = Array.isArray(data) ? (data as SupabaseProductRow[]) : [];
+        if (page.length === 0) break;
+        hydrated.push(...page);
+        const tailId = normalizeOptionalUuid(page[page.length - 1]?.id);
+        if (tailId === null || page.length < DB_FETCH_PAGE_SIZE) break;
+        if (seenSiblingCursors.has(tailId)) {
+          throw new Error('Sibling rate.products keyset pagination cursor did not advance');
+        }
+        seenSiblingCursors.add(tailId);
+        lastSiblingId = tailId;
+      }
+    }
+    return hydrated;
+  };
+
+  const toProductListingRecord = (
+    row: SupabaseProductRow,
+    masterId: string,
+    master: SupabaseMasterProductRow
+  ): OriginBackfillListingRecord => ({
+    id: typeof row.id === 'string' ? row.id : undefined,
+    master_product_id: masterId,
+    item_id: normalizeOptionalUuid(row.item_id) ?? normalizeOptionalUuid(master.item_id),
+    title: typeof row.title === 'string' ? row.title : null,
+    description: typeof row.description === 'string' ? row.description : null,
+    attributes:
+      Array.isArray(row.attributes) || isPlainRecord(row.attributes)
+        ? (row.attributes as OriginBackfillListingRecord['attributes'])
+        : null,
+    // Keep product records strictly separate from master specifications (which are emitted
+    // as their own source_priority: 2 record) so differing listing vs master origins never
+    // self-destruct into an intra-record ambiguous_origin rejection.
+    specifications: null,
+    source_url: normalizeSafeSourceUrl(row.url),
+    source_priority: 1,
+  });
+
+  const toMasterListingRecord = (
+    masterId: string,
+    master: SupabaseMasterProductRow
+  ): OriginBackfillListingRecord => ({
+    id: masterId,
+    master_product_id: masterId,
+    item_id: normalizeOptionalUuid(master.item_id),
+    title: typeof master.name === 'string' ? master.name : null,
+    description: typeof master.description === 'string' ? master.description : null,
+    specifications: isPlainRecord(master.specifications)
+      ? (master.specifications as Readonly<Record<string, unknown>>)
+      : null,
+    source_url: null,
+    source_priority: 2,
+  });
+
   return {
     async fetchListingRecords(
       options: OriginBackfillFetchOptions
@@ -1978,7 +2185,7 @@ export function createSupabaseOriginBackfillRepository(
         const idChunk = neededList.slice(i, i + DB_MASTER_IN_CHUNK_SIZE);
         const { data, error } = await rateClient
           .from('master_products')
-          .select('id, item_id, specifications')
+          .select('id, item_id, name, description, specifications')
           .in('id', idChunk);
         if (error) {
           throw new Error(
@@ -1993,7 +2200,15 @@ export function createSupabaseOriginBackfillRepository(
       }
 
       const records: OriginBackfillListingRecord[] = [];
+      const emittedMasterIds = new Set<string>();
+      const emittedProductIds = new Set<string>();
       let skippedOrphanedProducts = 0;
+
+      const validPrimaryProductRows: Array<{
+        readonly row: SupabaseProductRow;
+        readonly masterId: string;
+        readonly master: SupabaseMasterProductRow;
+      }> = [];
       for (const row of productRows) {
         const masterId = normalizeOptionalUuid(row.cluster_id);
         if (!masterId) continue;
@@ -2004,31 +2219,49 @@ export function createSupabaseOriginBackfillRepository(
           skippedOrphanedProducts += 1;
           continue;
         }
-        records.push({
-          id: typeof row.id === 'string' ? row.id : undefined,
-          master_product_id: masterId,
-          item_id: normalizeOptionalUuid(row.item_id) ?? normalizeOptionalUuid(master.item_id),
-          title: typeof row.title === 'string' ? row.title : null,
-          description: typeof row.description === 'string' ? row.description : null,
-          attributes:
-            Array.isArray(row.attributes) || isPlainRecord(row.attributes)
-              ? (row.attributes as OriginBackfillListingRecord['attributes'])
-              : null,
-          specifications: isPlainRecord(master.specifications)
-            ? (master.specifications as Readonly<Record<string, unknown>>)
-            : null,
-          source_url: normalizeSafeSourceUrl(row.url),
-          source_priority: 1,
-        });
+        validPrimaryProductRows.push({ row, masterId, master });
+      }
+
+      // Hydrate ALL crawled sibling listings for every valid master referenced in this
+      // page so master-level origin consensus is always computed over complete clusters
+      // even when `--limit` splits a cluster's product IDs across runs.
+      const validPrimaryMasterIds = [...masterById.keys()].sort();
+      const hydratedPrimarySiblings = await fetchCrawledProductsForMasters(validPrimaryMasterIds);
+
+      for (const { row, masterId, master } of validPrimaryProductRows) {
+        const prodId = normalizeOptionalUuid(row.id);
+        if (prodId) {
+          if (emittedProductIds.has(prodId)) continue;
+          emittedProductIds.add(prodId);
+        }
+        records.push(toProductListingRecord(row, masterId, master));
+      }
+      for (const sibling of hydratedPrimarySiblings) {
+        const masterId = normalizeOptionalUuid(sibling.cluster_id);
+        if (!masterId) continue;
+        const master = masterById.get(masterId);
+        if (!master) continue;
+        const prodId = normalizeOptionalUuid(sibling.id);
+        if (prodId) {
+          if (emittedProductIds.has(prodId)) continue;
+          emittedProductIds.add(prodId);
+        }
+        records.push(toProductListingRecord(sibling, masterId, master));
+      }
+      for (const masterId of validPrimaryMasterIds) {
+        const master = masterById.get(masterId);
+        if (!master || emittedMasterIds.has(masterId)) continue;
+        emittedMasterIds.add(masterId);
+        records.push(toMasterListingRecord(masterId, master));
       }
 
       // If rate.products had fewer than `limit` valid linked rows, top up from rate.master_products
-      // so catalogs with master-level specs/descriptions are still covered within `--limit`.
+      // so catalogs with master-level specs/descriptions are still covered within `--limit`,
+      // hydrating all crawled siblings for each top-up master to keep clusters complete.
       let lastMasterId: string | null = initialAfterMasterId;
       let mastersExhausted = false;
       if (records.length < limit) {
         const seenMasterCursors = new Set<string>();
-        const seenTopUpMasterIds = new Set<string>();
         while (records.length < limit) {
           const pageSize = DB_FETCH_PAGE_SIZE;
           let query = rateClient
@@ -2051,26 +2284,42 @@ export function createSupabaseOriginBackfillRepository(
 
           let hitLimitMidPage = false;
           let lastExaminedId: string | null = null;
+          const pageNewMasters: Array<{
+            readonly masterId: string;
+            readonly master: SupabaseMasterProductRow;
+          }> = [];
+          const pageMasterById = new Map<string, SupabaseMasterProductRow>();
           for (const master of page) {
             const masterId = normalizeOptionalUuid(master.id);
             if (masterId) lastExaminedId = masterId;
-            if (!masterId || seenTopUpMasterIds.has(masterId)) continue;
-            seenTopUpMasterIds.add(masterId);
-            records.push({
-              id: masterId,
-              master_product_id: masterId,
-              item_id: normalizeOptionalUuid(master.item_id),
-              title: typeof master.name === 'string' ? master.name : null,
-              description: typeof master.description === 'string' ? master.description : null,
-              specifications: isPlainRecord(master.specifications)
-                ? (master.specifications as Readonly<Record<string, unknown>>)
-                : null,
-              source_url: null,
-              source_priority: 2,
-            });
-            if (records.length >= limit) {
+            if (!masterId || emittedMasterIds.has(masterId)) continue;
+            emittedMasterIds.add(masterId);
+            pageNewMasters.push({ masterId, master });
+            pageMasterById.set(masterId, master);
+            if (records.length + pageNewMasters.length >= limit) {
               hitLimitMidPage = true;
               break;
+            }
+          }
+
+          if (pageNewMasters.length > 0) {
+            const topUpSiblings = await fetchCrawledProductsForMasters(
+              pageNewMasters.map(entry => entry.masterId)
+            );
+            for (const sibling of topUpSiblings) {
+              const masterId = normalizeOptionalUuid(sibling.cluster_id);
+              if (!masterId) continue;
+              const master = pageMasterById.get(masterId);
+              if (!master) continue;
+              const prodId = normalizeOptionalUuid(sibling.id);
+              if (prodId) {
+                if (emittedProductIds.has(prodId)) continue;
+                emittedProductIds.add(prodId);
+              }
+              records.push(toProductListingRecord(sibling, masterId, master));
+            }
+            for (const { masterId, master } of pageNewMasters) {
+              records.push(toMasterListingRecord(masterId, master));
             }
           }
 
@@ -2782,7 +3031,8 @@ export async function runOriginBackfillCli(
 
   const effectiveLimit =
     parsed.fromDb && parsed.limit === null ? DEFAULT_ORIGIN_BACKFILL_DB_LIMIT : parsed.limit;
-  const slicedForProbes = effectiveLimit !== null ? records.slice(0, effectiveLimit) : records;
+  const slicedForProbes =
+    !parsed.fromDb && effectiveLimit !== null ? records.slice(0, effectiveLimit) : records;
   const rawPiiProbes = collectExtraRecordPiiProbes(slicedForProbes);
 
   const emitAuditedReport = (report: OriginBackfillPartialReport): void => {
@@ -2812,6 +3062,7 @@ export async function runOriginBackfillCli(
       apply: parsed.apply,
       batchSize: parsed.batchSize,
       limit: effectiveLimit,
+      skipPlanLimitSlice: parsed.fromDb,
       afterProductId: parsed.afterProductId,
       afterMasterId: parsed.afterMasterId,
       nextAfterProductId,
