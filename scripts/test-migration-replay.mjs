@@ -1233,6 +1233,8 @@ try {
     c: '33333333-3333-4333-8333-333333334426',
     d: '44444444-4444-4444-8444-444444444426',
     e: '55555555-5555-4555-8555-555555554426',
+    f: '66666666-6666-4666-8666-666666664426',
+    g: '77777777-7777-4777-8777-777777774426',
   };
   sql(`
     INSERT INTO auth.users (id)
@@ -1241,11 +1243,31 @@ try {
       ('${onboardingUsers.b}'),
       ('${onboardingUsers.c}'),
       ('${onboardingUsers.d}'),
-      ('${onboardingUsers.e}')
+      ('${onboardingUsers.e}'),
+      ('${onboardingUsers.f}'),
+      ('${onboardingUsers.g}')
     ON CONFLICT (id) DO NOTHING;
   `);
 
-  // Direct table writes are denied to authenticated (must go through RPCs).
+  // Direct table writes and claim_nonce reads are denied to authenticated.
+  assert.throws(
+    () =>
+      asAuthUser(
+        onboardingUsers.a,
+        `SELECT claim_nonce FROM rate.user_onboarding_emails`
+      ),
+    /permission denied/,
+    'authenticated must not select claim_nonce from rate.user_onboarding_emails'
+  );
+  assert.throws(
+    () =>
+      asAuthUser(
+        onboardingUsers.a,
+        `SELECT * FROM rate.user_onboarding_emails`
+      ),
+    /permission denied/,
+    'authenticated must not run table-wide SELECT * on rate.user_onboarding_emails'
+  );
   assert.throws(
     () =>
       asAuthUser(
@@ -1260,11 +1282,47 @@ try {
     () =>
       asAuthUser(
         onboardingUsers.a,
+        `UPDATE rate.user_onboarding_emails SET status = 'sent' WHERE user_id = '${onboardingUsers.a}'`
+      ),
+    /permission denied/,
+    'authenticated must not directly update rate.user_onboarding_emails'
+  );
+  assert.throws(
+    () =>
+      asAuthUser(
+        onboardingUsers.a,
+        `DELETE FROM rate.user_onboarding_emails WHERE user_id = '${onboardingUsers.a}'`
+      ),
+    /permission denied/,
+    'authenticated must not directly delete from rate.user_onboarding_emails'
+  );
+  assert.throws(
+    () =>
+      asAuthUser(
+        onboardingUsers.a,
         `INSERT INTO rate.user_email_preferences (user_id, marketing_unsubscribed_at)
          VALUES ('${onboardingUsers.a}', now())`
       ),
     /permission denied/,
     'authenticated must not directly insert into rate.user_email_preferences'
+  );
+  assert.throws(
+    () =>
+      asAuthUser(
+        onboardingUsers.a,
+        `UPDATE rate.user_email_preferences SET marketing_unsubscribed_at = NULL WHERE user_id = '${onboardingUsers.a}'`
+      ),
+    /permission denied/,
+    'authenticated must not directly update rate.user_email_preferences'
+  );
+  assert.throws(
+    () =>
+      asAuthUser(
+        onboardingUsers.a,
+        `DELETE FROM rate.user_email_preferences WHERE user_id = '${onboardingUsers.a}'`
+      ),
+    /permission denied/,
+    'authenticated must not directly delete from rate.user_email_preferences'
   );
 
   // Unauthenticated (NULL auth.uid()) and anonymous JWTs are rejected by both RPCs.
@@ -1426,6 +1484,31 @@ try {
     ),
     'false|NULL|sent|1',
     'sent row must never be reclaimed'
+  );
+  // Unsubscribing AFTER already sent must preserve 'sent' in DB and return status = 'sent'.
+  asRole(
+    'service_role',
+    `INSERT INTO rate.user_email_preferences (user_id, marketing_unsubscribed_at)
+     VALUES ('${onboardingUsers.a}', now())
+     ON CONFLICT (user_id) DO UPDATE SET marketing_unsubscribed_at = EXCLUDED.marketing_unsubscribed_at`
+  );
+  assert.equal(
+    asAuthUser(
+      onboardingUsers.a,
+      `SELECT claimed || '|' || coalesce(claim_nonce::text, 'NULL') || '|' || status || '|' || attempt_count::text
+       FROM rate.claim_onboarding_email('vi')`
+    ),
+    'false|NULL|sent|1',
+    'unsubscribed user with existing sent row must still report status = sent'
+  );
+  assert.equal(
+    asAuthUser(
+      onboardingUsers.a,
+      `SELECT status || '|' || (sent_at IS NOT NULL)::text
+       FROM rate.user_onboarding_emails WHERE user_id = '${onboardingUsers.a}'`
+    ),
+    'sent|true',
+    'unsubscribing after sent must not overwrite stored sent status or sent_at'
   );
 
   // User B: unknown locale normalizes to 'vi'; status = 'unknown' is never reclaimed.
@@ -1701,6 +1784,94 @@ try {
       `SELECT status FROM rate.user_onboarding_emails WHERE user_id = '${onboardingUsers.e}'`
     ),
     'skipped'
+  );
+
+  // User F & G: default-arg claim_onboarding_email(), NULL locale fallback,
+  // overlong provider_message_id/last_error_code truncation, and whitespace -> NULL.
+  const claimF = asAuthUser(
+    onboardingUsers.f,
+    `SELECT claimed || '|' || coalesce(claim_nonce::text, 'NULL') || '|' || status || '|' || attempt_count::text
+     FROM rate.claim_onboarding_email()`
+  ).split('|');
+  assert.equal(claimF[0], 'true');
+  assert.equal(
+    asAuthUser(
+      onboardingUsers.f,
+      `SELECT locale FROM rate.user_onboarding_emails WHERE user_id = '${onboardingUsers.f}'`
+    ),
+    'vi',
+    'default-arg claim_onboarding_email() must default locale to vi'
+  );
+  assert.equal(
+    asAuthUser(
+      onboardingUsers.f,
+      `SELECT rate.complete_onboarding_email('${claimF[1]}'::uuid, 'sent', repeat('m', 300), NULL)`
+    ),
+    't',
+    'overlong provider_message_id must truncate cleanly to 255 chars'
+  );
+  assert.equal(
+    asAuthUser(
+      onboardingUsers.f,
+      `SELECT char_length(provider_message_id)::text FROM rate.user_onboarding_emails WHERE user_id = '${onboardingUsers.f}'`
+    ),
+    '255'
+  );
+  const claimG = asAuthUser(
+    onboardingUsers.g,
+    `SELECT claimed || '|' || coalesce(claim_nonce::text, 'NULL') || '|' || status || '|' || attempt_count::text
+     FROM rate.claim_onboarding_email(NULL)`
+  ).split('|');
+  assert.equal(claimG[0], 'true');
+  assert.equal(
+    asAuthUser(
+      onboardingUsers.g,
+      `SELECT locale FROM rate.user_onboarding_emails WHERE user_id = '${onboardingUsers.g}'`
+    ),
+    'vi',
+    'NULL p_locale must fall back to vi'
+  );
+  assert.equal(
+    asAuthUser(
+      onboardingUsers.g,
+      `SELECT rate.complete_onboarding_email('${claimG[1]}'::uuid, 'failed', NULL, repeat('E', 100))`
+    ),
+    't',
+    'overlong last_error_code must truncate cleanly to 64 chars'
+  );
+  assert.equal(
+    asAuthUser(
+      onboardingUsers.g,
+      `SELECT char_length(last_error_code)::text FROM rate.user_onboarding_emails WHERE user_id = '${onboardingUsers.g}'`
+    ),
+    '64'
+  );
+  asRole(
+    'service_role',
+    `UPDATE rate.user_onboarding_emails
+     SET updated_at = now() - interval '20 minutes'
+     WHERE user_id = '${onboardingUsers.g}'`
+  );
+  const claimG2 = asAuthUser(
+    onboardingUsers.g,
+    `SELECT claimed || '|' || coalesce(claim_nonce::text, 'NULL') || '|' || status || '|' || attempt_count::text
+     FROM rate.claim_onboarding_email('vi')`
+  ).split('|');
+  assert.equal(claimG2[0], 'true');
+  assert.equal(
+    asAuthUser(
+      onboardingUsers.g,
+      `SELECT rate.complete_onboarding_email('${claimG2[1]}'::uuid, 'unknown', NULL, '   ')`
+    ),
+    't',
+    'whitespace-only last_error_code must normalize to NULL'
+  );
+  assert.equal(
+    asAuthUser(
+      onboardingUsers.g,
+      `SELECT (last_error_code IS NULL)::text FROM rate.user_onboarding_emails WHERE user_id = '${onboardingUsers.g}'`
+    ),
+    'true'
   );
 
   // Deleting an auth.users row cascades cleanly to both onboarding tables.

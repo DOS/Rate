@@ -11,9 +11,10 @@
 --   2. Table `rate.user_email_preferences`: RFC 8058 unsubscribe source of
 --      truth per `user_id` (`marketing_unsubscribed_at`).
 --   3. Strict `auth.uid()` read-only RLS and least-privilege grants on both
---      tables: `authenticated` may only SELECT its own row; zero direct writes
---      for `authenticated` or `anon`; zero access for `anon`, `authenticator`,
---      and `rate_worker`; full CRUD for `service_role`.
+--      tables: `authenticated` may only SELECT its own row (column-level
+--      SELECT excluding `claim_nonce` on `rate.user_onboarding_emails`); zero
+--      direct writes for `authenticated` or `anon`; zero access for `anon`,
+--      `authenticator`, and `rate_worker`; full CRUD for `service_role`.
 --   4. Two `SECURITY DEFINER` RPCs with `SET search_path = ''`, `REVOKE ALL`
 --      from `PUBLIC, anon, authenticator, rate_worker, service_role`, and
 --      `GRANT EXECUTE TO authenticated`:
@@ -120,7 +121,18 @@ BEGIN
 END
 $revoke_onboarding_tables_extra_roles$;
 
-GRANT SELECT ON TABLE rate.user_onboarding_emails
+GRANT SELECT (
+  user_id,
+  locale,
+  status,
+  provider,
+  provider_message_id,
+  attempt_count,
+  last_error_code,
+  sent_at,
+  created_at,
+  updated_at
+) ON TABLE rate.user_onboarding_emails
   TO authenticated;
 GRANT SELECT ON TABLE rate.user_email_preferences
   TO authenticated;
@@ -228,12 +240,12 @@ BEGIN
     WHERE e.user_id = v_uid
       AND e.status = 'failed';
 
-    SELECT e.attempt_count
-    INTO v_attempt_count
+    SELECT e.status, e.attempt_count
+    INTO v_status, v_attempt_count
     FROM rate.user_onboarding_emails e
     WHERE e.user_id = v_uid;
 
-    RETURN QUERY SELECT false, NULL::uuid, 'skipped'::text, COALESCE(v_attempt_count, 1);
+    RETURN QUERY SELECT false, NULL::uuid, COALESCE(v_status, 'skipped'::text), COALESCE(v_attempt_count, 1);
     RETURN;
   END IF;
 
@@ -328,12 +340,12 @@ BEGIN
     WHERE e.user_id = v_uid
       AND e.status = 'failed';
 
-    SELECT e.attempt_count
-    INTO v_attempt_count
+    SELECT e.status, e.attempt_count
+    INTO v_status, v_attempt_count
     FROM rate.user_onboarding_emails e
     WHERE e.user_id = v_uid;
 
-    RETURN QUERY SELECT false, NULL::uuid, 'skipped'::text, COALESCE(v_attempt_count, 1);
+    RETURN QUERY SELECT false, NULL::uuid, COALESCE(v_status, 'skipped'::text), COALESCE(v_attempt_count, 1);
     RETURN;
   END IF;
 
@@ -543,11 +555,8 @@ BEGIN
       END IF;
     END LOOP;
 
-    -- authenticated has SELECT only (zero direct writes)
+    -- authenticated has zero direct writes on either table
     IF v_auth_user_oid IS NOT NULL THEN
-      IF NOT pg_catalog.has_table_privilege(v_auth_user_oid, v_tbl, 'SELECT') THEN
-        RAISE EXCEPTION 'authenticated must have SELECT on %', v_tbl;
-      END IF;
       IF pg_catalog.has_table_privilege(v_auth_user_oid, v_tbl, 'INSERT')
          OR pg_catalog.has_table_privilege(v_auth_user_oid, v_tbl, 'UPDATE')
          OR pg_catalog.has_table_privilege(v_auth_user_oid, v_tbl, 'DELETE') THEN
@@ -567,6 +576,34 @@ BEGIN
       END IF;
     END IF;
   END LOOP;
+
+  -- Verify authenticated column-level SELECT on user_onboarding_emails (no claim_nonce)
+  -- and table-level SELECT on user_email_preferences
+  IF v_auth_user_oid IS NOT NULL THEN
+    IF pg_catalog.has_table_privilege(v_auth_user_oid, 'rate.user_onboarding_emails', 'SELECT') THEN
+      RAISE EXCEPTION 'authenticated must not have table-wide SELECT on rate.user_onboarding_emails';
+    END IF;
+    IF pg_catalog.has_column_privilege(v_auth_user_oid, 'rate.user_onboarding_emails', 'claim_nonce', 'SELECT') THEN
+      RAISE EXCEPTION 'authenticated must not have SELECT on rate.user_onboarding_emails.claim_nonce';
+    END IF;
+    IF NOT (
+      pg_catalog.has_column_privilege(v_auth_user_oid, 'rate.user_onboarding_emails', 'user_id', 'SELECT')
+      AND pg_catalog.has_column_privilege(v_auth_user_oid, 'rate.user_onboarding_emails', 'locale', 'SELECT')
+      AND pg_catalog.has_column_privilege(v_auth_user_oid, 'rate.user_onboarding_emails', 'status', 'SELECT')
+      AND pg_catalog.has_column_privilege(v_auth_user_oid, 'rate.user_onboarding_emails', 'provider', 'SELECT')
+      AND pg_catalog.has_column_privilege(v_auth_user_oid, 'rate.user_onboarding_emails', 'provider_message_id', 'SELECT')
+      AND pg_catalog.has_column_privilege(v_auth_user_oid, 'rate.user_onboarding_emails', 'attempt_count', 'SELECT')
+      AND pg_catalog.has_column_privilege(v_auth_user_oid, 'rate.user_onboarding_emails', 'last_error_code', 'SELECT')
+      AND pg_catalog.has_column_privilege(v_auth_user_oid, 'rate.user_onboarding_emails', 'sent_at', 'SELECT')
+      AND pg_catalog.has_column_privilege(v_auth_user_oid, 'rate.user_onboarding_emails', 'created_at', 'SELECT')
+      AND pg_catalog.has_column_privilege(v_auth_user_oid, 'rate.user_onboarding_emails', 'updated_at', 'SELECT')
+    ) THEN
+      RAISE EXCEPTION 'authenticated must have SELECT on safe columns of rate.user_onboarding_emails';
+    END IF;
+    IF NOT pg_catalog.has_table_privilege(v_auth_user_oid, 'rate.user_email_preferences', 'SELECT') THEN
+      RAISE EXCEPTION 'authenticated must have SELECT on rate.user_email_preferences';
+    END IF;
+  END IF;
 
   -- Verify both SECURITY DEFINER RPCs have SET search_path = '' and strict ACLs
   FOREACH v_fn_oid IN ARRAY ARRAY[v_claim_oid, v_complete_oid] LOOP
