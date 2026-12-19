@@ -5,6 +5,12 @@ import {
   validatePublicWebhookUrl,
   type WebhookDnsLookupAllFn,
 } from '@/lib/alert-unsubscribe-webhook';
+
+export {
+  validatePublicWebhookUrl,
+  type WebhookDnsLookupAllFn,
+  type WebhookDnsLookupAllFn as DnsLookupFn,
+};
 import { cancelUnreadResponseBody } from '@/lib/fetch-response';
 import { createLogger, serializeError } from '@/lib/logger';
 import {
@@ -67,7 +73,8 @@ export interface EmailUnsubscribeDeps {
   fetchImpl?: typeof fetch;
   dnsLookup?: WebhookDnsLookupAllFn;
   rateLimiter?: Pick<BoundedSlidingWindowRateLimiter, 'allow'>;
-  uidRateLimiter?: Pick<BoundedSlidingWindowRateLimiter, 'allow'>;
+  uidRateLimiter?: Pick<BoundedSlidingWindowRateLimiter, 'allow'> &
+    Partial<Pick<BoundedSlidingWindowRateLimiter, 'peek'>>;
   nowIso?: () => string;
 }
 
@@ -900,7 +907,11 @@ export async function handleEmailUnsubscribePost(
   // string and share small egress IP pools (Gmail, Yahoo, Apple Mail) that do
   // not retry 429. Verify the query token before reading the body:
   // - Verified form POSTs (not explicit cross-site) bypass the per-IP limiter
-  //   and enforce the per-verified-uid limiter before touching the body.
+  //   before body parsing. A non-mutating peek rejects already-exhausted UIDs
+  //   pre-body, while charging uidLimiter is deferred until token extraction
+  //   succeeds so malformed bodies cannot burn a victim account's quota.
+  // - If token extraction fails on a pre-verified query-token request, charge
+  //   the per-IP limiter (returning 429 if exceeded) without touching uidLimiter.
   // - All other POSTs enforce the per-IP limiter before reading the body so
   //   throttled IPs never spend CPU/memory parsing request payloads.
   const preVerifiedQuery =
@@ -911,32 +922,46 @@ export async function handleEmailUnsubscribePost(
       ? verifyEmailUnsubscribeToken(queryToken, secret)
       : null;
 
+  const ipLimiter = deps?.rateLimiter ?? emailUnsubscribePostRateLimiter;
   const uidLimiter = deps?.uidRateLimiter ?? emailUnsubscribeUidRateLimiter;
-  let rateLimitedUid: string | null = null;
-
-  if (preVerifiedQuery?.ok) {
-    if (!uidLimiter.allow(preVerifiedQuery.payload.uid)) {
-      return rateLimitExceededResponse(
-        'Rate limit exceeded. Maximum 20 unsubscribe requests per minute per account.',
-        EMAIL_UNSUBSCRIBE_NO_STORE_HEADERS,
-        60
-      );
-    }
-    rateLimitedUid = preVerifiedQuery.payload.uid;
-  } else {
-    const limiter = deps?.rateLimiter ?? emailUnsubscribePostRateLimiter;
+  const checkIpRateLimit = (): NextResponse | null => {
     const clientKey = extractClientRateLimitKey(request.headers);
-    if (!limiter.allow(clientKey)) {
+    if (!ipLimiter.allow(clientKey)) {
       return rateLimitExceededResponse(
         'Rate limit exceeded. Maximum 120 unverified unsubscribe requests per minute per client IP.',
         EMAIL_UNSUBSCRIBE_NO_STORE_HEADERS,
         60
       );
     }
+    return null;
+  };
+
+  if (preVerifiedQuery?.ok) {
+    if (
+      typeof uidLimiter.peek === 'function' &&
+      !uidLimiter.peek(preVerifiedQuery.payload.uid).allowed
+    ) {
+      return rateLimitExceededResponse(
+        'Rate limit exceeded. Maximum 20 unsubscribe requests per minute per account.',
+        EMAIL_UNSUBSCRIBE_NO_STORE_HEADERS,
+        60
+      );
+    }
+  } else {
+    const ipLimitResponse = checkIpRateLimit();
+    if (ipLimitResponse) {
+      return ipLimitResponse;
+    }
   }
 
   const extracted = await extractPostUnsubscribeToken(request, envSource);
   if (!extracted.ok) {
+    if (preVerifiedQuery?.ok) {
+      const ipLimitResponse = checkIpRateLimit();
+      if (ipLimitResponse) {
+        return ipLimitResponse;
+      }
+    }
     return extracted.response;
   }
 
@@ -945,6 +970,12 @@ export async function handleEmailUnsubscribePost(
       ? preVerifiedQuery
       : verifyEmailUnsubscribeToken(extracted.token, secret);
   if (!verified.ok) {
+    if (preVerifiedQuery?.ok) {
+      const ipLimitResponse = checkIpRateLimit();
+      if (ipLimitResponse) {
+        return ipLimitResponse;
+      }
+    }
     return jsonNoStore(400, {
       ok: false,
       code: verified.code,
@@ -952,14 +983,12 @@ export async function handleEmailUnsubscribePost(
     });
   }
 
-  if (rateLimitedUid !== verified.payload.uid) {
-    if (!uidLimiter.allow(verified.payload.uid)) {
-      return rateLimitExceededResponse(
-        'Rate limit exceeded. Maximum 20 unsubscribe requests per minute per account.',
-        EMAIL_UNSUBSCRIBE_NO_STORE_HEADERS,
-        60
-      );
-    }
+  if (!uidLimiter.allow(verified.payload.uid)) {
+    return rateLimitExceededResponse(
+      'Rate limit exceeded. Maximum 20 unsubscribe requests per minute per account.',
+      EMAIL_UNSUBSCRIBE_NO_STORE_HEADERS,
+      60
+    );
   }
 
   const rawWebhook = readEnvString(
