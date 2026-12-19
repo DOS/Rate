@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import {
+  MAX_CERTIFICATIONS_PER_PRODUCT,
   ORIGIN_SCHEMA_MISSING_CACHE_TTL_MS,
   computeGtinCheckDigit,
   getCategoryRegulatoryChecklist,
@@ -21,6 +22,8 @@ interface MockResponse {
 interface MockRateClientOptions {
   readonly onFrom?: (table: string) => void;
   readonly onIn?: (table: string, column: string, values: unknown[]) => void;
+  readonly onOrder?: (table: string, column: string, options?: unknown) => void;
+  readonly onLimit?: (table: string, count: number) => void;
 }
 
 function createMockRateClient(
@@ -45,7 +48,14 @@ function createMockRateClient(
         return builder;
       },
       or: () => builder,
-      limit: () => builder,
+      order: (column: string, options?: unknown) => {
+        hooks?.onOrder?.(table, column, options);
+        return builder;
+      },
+      limit: (count: number) => {
+        hooks?.onLimit?.(table, count);
+        return builder;
+      },
       then: (
         onFulfilled: (val: MockResponse) => unknown,
         onRejected?: (err: unknown) => unknown
@@ -136,6 +146,8 @@ describe('product-origin-profile (DOS/Rate#4334)', () => {
       assert.equal(ean8.kind, 'ean8');
       assert.deepEqual(ean8.candidateNormalizedValues, [
         '96385074',
+        '000096385074',
+        '0000096385074',
         '00000096385074',
       ]);
     }
@@ -355,6 +367,10 @@ describe('product-origin-profile (DOS/Rate#4334)', () => {
       certifications: [],
       schemaReady: false,
     });
+
+    // Reset shared missing-schema TTL so the cold-cache lookup hits missingClient
+    // and emits the structured warn log tested below.
+    resetOriginSchemaCacheForTests();
 
     const { result: lookup, lines: lookupWarnLines } =
       await captureConsoleErrors(() =>
@@ -809,7 +825,12 @@ describe('product-origin-profile (DOS/Rate#4334)', () => {
     assert.ok(fromEan8 && fromEan8.matched);
     assert.equal(fromEan8.gtinKind, 'ean8');
     assert.equal(fromEan8.match.slug, 'compact-snack-pack');
-    assert.deepEqual(queriedValues[0], ['96385074', '00000096385074']);
+    assert.deepEqual(queriedValues[0], [
+      '96385074',
+      '000096385074',
+      '0000096385074',
+      '00000096385074',
+    ]);
 
     const fromGtin14 = await lookupMasterProductByGtin('00000096385074', {
       client,
@@ -1307,5 +1328,433 @@ describe('product-origin-profile (DOS/Rate#4334)', () => {
       else process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY = prevKey;
       resetRateClientForTests();
     }
+  });
+
+  it('matches EAN-8 scans against 12-digit and 13-digit zero-padded catalog rows (DOS/Rate#4356)', async () => {
+    for (const [identifierType, storedValue] of [
+      ['upc_a', '000096385074'],
+      ['ean13', '0000096385074'],
+    ] as const) {
+      let matchedCandidates: unknown[] = [];
+      const client = createMockRateClient(
+        {
+          product_identifiers: {
+            data: [
+              {
+                id: '10000000-0000-4000-8000-000000000188',
+                master_product_id: '22222222-2222-4222-8222-222222222188',
+                item_id: null,
+                identifier_type: identifierType,
+                identifier_value: storedValue,
+                normalized_value: storedValue,
+                market_code: null,
+                gs1_prefix_country: null,
+                country_of_origin: 'VN',
+                authorized_distributor: null,
+                provenance: 'brand_official',
+                source_url: null,
+                verified_at: null,
+              },
+            ],
+            error: null,
+          },
+          master_products: {
+            data: [
+              {
+                id: '22222222-2222-4222-8222-222222222188',
+                slug: `padded-${identifierType}-item`,
+                name: `Padded ${identifierType} Item`,
+                brand: 'RateBrand',
+                model: null,
+                category_id: null,
+                status: 'published',
+                rating_score: 4.6,
+                user_rating_weighted: 4.6,
+                average_rating: 4.6,
+                expert_rating: null,
+                total_reviews: 8,
+                authentic_review_count: 8,
+                min_price: 30000,
+                metadata: { category_slug: 'supplements' },
+                specifications: null,
+              },
+            ],
+            error: null,
+          },
+          product_certifications: { data: [], error: null },
+        },
+        {
+          onIn: (table, column, values) => {
+            if (
+              table === 'product_identifiers' &&
+              column === 'normalized_value'
+            ) {
+              matchedCandidates = values;
+            }
+          },
+        }
+      );
+
+      const res = await lookupMasterProductByGtin('96385074', { client });
+      assert.ok(res && res.matched);
+      assert.equal(res.gtin, '96385074');
+      assert.equal(res.gtinKind, 'ean8');
+      assert.equal(res.match.matchedIdentifier.normalizedValue, storedValue);
+      assert.equal(
+        matchedCandidates.includes(storedValue),
+        true,
+        `EAN-8 lookup must include ${storedValue}`
+      );
+    }
+  });
+
+  it('orders lookupMasterProductByGtin certification queries deterministically with MAX_CERTIFICATIONS_PER_PRODUCT limit (DOS/Rate#4356)', async () => {
+    assert.equal(MAX_CERTIFICATIONS_PER_PRODUCT, 50);
+
+    for (const itemId of [null, '33333333-3333-4333-8333-333333333333']) {
+      const certOrders: string[] = [];
+      const certLimits: number[] = [];
+
+      const client = createMockRateClient(
+        {
+          product_identifiers: {
+            data: [
+              {
+                id: '10000000-0000-4000-8000-000000000201',
+                master_product_id: '22222222-2222-4222-8222-222222222201',
+                item_id: itemId,
+                identifier_type: 'ean13',
+                identifier_value: '8934563138165',
+                normalized_value: '8934563138165',
+                market_code: null,
+                gs1_prefix_country: 'VN',
+                country_of_origin: 'VN',
+                authorized_distributor: null,
+                provenance: 'brand_official',
+                source_url: null,
+                verified_at: null,
+              },
+            ],
+            error: null,
+          },
+          master_products: {
+            data: [
+              {
+                id: '22222222-2222-4222-8222-222222222201',
+                slug: 'certified-product',
+                name: 'Certified Product',
+                brand: 'RateBrand',
+                model: null,
+                category_id: null,
+                status: 'published',
+                rating_score: 4.5,
+                user_rating_weighted: 4.5,
+                average_rating: 4.5,
+                expert_rating: null,
+                total_reviews: 5,
+                authentic_review_count: 5,
+                min_price: 100000,
+                metadata: { category_slug: 'smartphones' },
+                specifications: null,
+              },
+            ],
+            error: null,
+          },
+          product_certifications: { data: [], error: null },
+        },
+        {
+          onOrder: (table, column) => {
+            if (table === 'product_certifications') {
+              certOrders.push(column);
+            }
+          },
+          onLimit: (table, count) => {
+            if (table === 'product_certifications') {
+              certLimits.push(count);
+            }
+          },
+        }
+      );
+
+      const res = await lookupMasterProductByGtin('8934563138165', { client });
+      assert.ok(res && res.matched);
+      assert.deepEqual(certOrders, ['verification_status', 'id']);
+      assert.deepEqual(certLimits, [MAX_CERTIFICATIONS_PER_PRODUCT]);
+    }
+  });
+
+  it('shares the 60s missing-table TTL short-circuit between lookupMasterProductByGtin and getProductOriginProfile (DOS/Rate#4356)', async () => {
+    let fakeNow = 1_700_000_000_000;
+    const origDateNow = Date.now;
+    Date.now = () => fakeNow;
+
+    try {
+      let queryCount = 0;
+      let schemaDeployed = false;
+
+      const dynamicClient = createMockRateClient(
+        {
+          product_identifiers: () =>
+            schemaDeployed
+              ? {
+                  data: [
+                    {
+                      id: '10000000-0000-4000-8000-000000000301',
+                      master_product_id: '22222222-2222-4222-8222-222222222301',
+                      item_id: null,
+                      identifier_type: 'ean13',
+                      identifier_value: '8934563138165',
+                      normalized_value: '8934563138165',
+                      market_code: null,
+                      gs1_prefix_country: 'VN',
+                      country_of_origin: 'VN',
+                      authorized_distributor: null,
+                      provenance: 'brand_official',
+                      source_url: null,
+                      verified_at: null,
+                    },
+                  ],
+                  error: null,
+                }
+              : {
+                  data: null,
+                  error: {
+                    code: 'PGRST205',
+                    message: 'Could not find the table in the schema cache',
+                  },
+                },
+          master_products: {
+            data: [
+              {
+                id: '22222222-2222-4222-8222-222222222301',
+                slug: 'ttl-recovered-product',
+                name: 'TTL Recovered Product',
+                brand: 'RateBrand',
+                model: null,
+                category_id: null,
+                status: 'published',
+                rating_score: 4.6,
+                user_rating_weighted: 4.6,
+                average_rating: 4.6,
+                expert_rating: null,
+                total_reviews: 4,
+                authentic_review_count: 4,
+                min_price: 200000,
+                metadata: { category_slug: 'smartphones' },
+                specifications: null,
+              },
+            ],
+            error: null,
+          },
+          product_certifications: () =>
+            schemaDeployed
+              ? { data: [], error: null }
+              : {
+                  data: null,
+                  error: {
+                    code: 'PGRST205',
+                    message: 'Could not find the table in the schema cache',
+                  },
+                },
+        },
+        {
+          onFrom: () => {
+            queryCount += 1;
+          },
+        }
+      );
+
+      // 1. Cold lookupMasterProductByGtin hits PostgREST, logs warn, and arms 60s TTL
+      const { result: firstLookup, lines: firstWarnLines } =
+        await captureConsoleErrors(() =>
+          lookupMasterProductByGtin('8934563138165', { client: dynamicClient })
+        );
+      assert.deepEqual(firstLookup, {
+        matched: false,
+        schemaReady: false,
+        gtin: '8934563138165',
+        gtinKind: 'ean13',
+        match: null,
+      });
+      assert.equal(queryCount, 1);
+      assert.equal(firstWarnLines.length, 1);
+
+      // 2. Within TTL, both lookupMasterProductByGtin and getProductOriginProfile skip DB
+      schemaDeployed = true;
+      fakeNow += ORIGIN_SCHEMA_MISSING_CACHE_TTL_MS - 1;
+
+      const { result: cachedLookup, lines: cachedWarnLines } =
+        await captureConsoleErrors(() =>
+          lookupMasterProductByGtin('8934563138165', { client: dynamicClient })
+        );
+      assert.deepEqual(cachedLookup, {
+        matched: false,
+        schemaReady: false,
+        gtin: '8934563138165',
+        gtinKind: 'ean13',
+        match: null,
+      });
+      assert.equal(queryCount, 1);
+      assert.equal(cachedWarnLines.length, 0);
+
+      const cachedProfile = await getProductOriginProfile({
+        masterProductId: '22222222-2222-4222-8222-222222222301',
+        client: dynamicClient,
+      });
+      assert.equal(cachedProfile.schemaReady, false);
+      assert.equal(queryCount, 1);
+
+      // Invalid GTIN / IMEI still returns null even while TTL is active
+      assert.equal(
+        await lookupMasterProductByGtin('356938035643809', {
+          client: dynamicClient,
+        }),
+        null
+      );
+
+      // 3. After TTL expires, lookupMasterProductByGtin resumes and matches deployed schema
+      fakeNow += 1;
+      const recovered = await lookupMasterProductByGtin('8934563138165', {
+        client: dynamicClient,
+      });
+      assert.ok(recovered && recovered.matched);
+      assert.equal(recovered.match.slug, 'ttl-recovered-product');
+      assert.equal(queryCount, 4); // product_identifiers + master_products + product_certifications
+
+      // 4. Thrown missing-relation error in lookupMasterProductByGtin also arms shared TTL
+      let thrownCalls = 0;
+      const throwingClient = createMockRateClient(
+        {
+          product_identifiers: () => {
+            throw {
+              code: '42P01',
+              message: 'relation "rate.product_identifiers" does not exist',
+            };
+          },
+        },
+        {
+          onFrom: () => {
+            thrownCalls += 1;
+          },
+        }
+      );
+
+      const { result: thrownFirst } = await captureConsoleErrors(() =>
+        lookupMasterProductByGtin('8934563138165', { client: throwingClient })
+      );
+      assert.equal(thrownFirst?.schemaReady, false);
+      assert.equal(thrownCalls, 1);
+
+      const thrownSecond = await lookupMasterProductByGtin('8934563138165', {
+        client: throwingClient,
+      });
+      assert.equal(thrownSecond?.schemaReady, false);
+      assert.equal(thrownCalls, 1);
+
+      // 5. Missing-schema TTL armed by getProductOriginProfile also short-circuits lookupMasterProductByGtin
+      resetOriginSchemaCacheForTests();
+      schemaDeployed = false;
+      const beforeProfileCount = queryCount;
+      const missingProfile = await getProductOriginProfile({
+        masterProductId: '22222222-2222-4222-8222-222222222301',
+        client: dynamicClient,
+      });
+      assert.equal(missingProfile.schemaReady, false);
+      assert.equal(queryCount, beforeProfileCount + 2);
+
+      const skippedLookup = await lookupMasterProductByGtin('8934563138165', {
+        client: dynamicClient,
+      });
+      assert.equal(skippedLookup?.schemaReady, false);
+      assert.equal(queryCount, beforeProfileCount + 2);
+    } finally {
+      Date.now = origDateNow;
+    }
+  });
+
+  it('isolates missing product_certifications TTL from GTIN identifier lookups on partial rollout (DOS/Rate#4356)', async () => {
+    let certQueries = 0;
+    const partialRolloutClient = createMockRateClient(
+      {
+        product_identifiers: {
+          data: [
+            {
+              id: '10000000-0000-4000-8000-000000000401',
+              master_product_id: '22222222-2222-4222-8222-222222222401',
+              item_id: null,
+              identifier_type: 'ean13',
+              identifier_value: '8934563138165',
+              normalized_value: '8934563138165',
+              market_code: null,
+              gs1_prefix_country: 'VN',
+              country_of_origin: 'VN',
+              authorized_distributor: null,
+              provenance: 'brand_official',
+              source_url: null,
+              verified_at: null,
+            },
+          ],
+          error: null,
+        },
+        master_products: {
+          data: [
+            {
+              id: '22222222-2222-4222-8222-222222222401',
+              slug: 'partial-rollout-product',
+              name: 'Partial Rollout Product',
+              brand: 'RateBrand',
+              model: null,
+              category_id: null,
+              status: 'published',
+              rating_score: 4.5,
+              user_rating_weighted: 4.5,
+              average_rating: 4.5,
+              expert_rating: null,
+              total_reviews: 3,
+              authentic_review_count: 3,
+              min_price: 150000,
+              metadata: { category_slug: 'smartphones' },
+              specifications: null,
+            },
+          ],
+          error: null,
+        },
+        product_certifications: () => {
+          throw {
+            code: 'PGRST205',
+            message:
+              'Could not find the table rate.product_certifications in the schema cache',
+          };
+        },
+      },
+      {
+        onFrom: (table) => {
+          if (table === 'product_certifications') {
+            certQueries += 1;
+          }
+        },
+      }
+    );
+
+    // First lookup tolerates thrown missing-cert-table error, matches product, and caches cert-only TTL
+    const { result: first, lines: warnLines } = await captureConsoleErrors(() =>
+      lookupMasterProductByGtin('8934563138165', {
+        client: partialRolloutClient,
+      })
+    );
+    assert.ok(first && first.matched);
+    assert.equal(first.match.slug, 'partial-rollout-product');
+    assert.deepEqual(first.match.certifications, []);
+    assert.equal(certQueries, 1);
+    assert.equal(warnLines.length, 1);
+
+    // Second lookup STILL matches from product_identifiers and skips product_certifications query
+    const second = await lookupMasterProductByGtin('8934563138165', {
+      client: partialRolloutClient,
+    });
+    assert.ok(second && second.matched);
+    assert.equal(second.match.slug, 'partial-rollout-product');
+    assert.deepEqual(second.match.certifications, []);
+    assert.equal(certQueries, 1);
   });
 });

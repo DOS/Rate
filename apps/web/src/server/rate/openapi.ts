@@ -2739,6 +2739,108 @@ function buildBaseRateOpenApiSpec(
           },
         },
       },
+      '/api/v1/rate/origin-evidence/{uid}': {
+        get: {
+          operationId: 'getProductOriginEvidenceBundle',
+          summary:
+            'Fetch immutable RFC 8785 (JCS) canonical evidence bundle for a DOS Chain product origin attestation',
+          description:
+            'Returns the exact stored RFC 8785 (JCS) canonical UTF-8 JSON evidence bundle for a DOS Chain EAS attestation UID (`0x` + 64 lowercase or uppercase hex characters, with optional `.json` suffix) verbatim without re-serialization. Recomputes SHA-256 over the exact response bytes and fails closed with HTTP 500 if the stored bytes do not match `evidence_bundle_hash`. Returns HTTP 404 gracefully when the attestation does not exist or before `rate.product_attestations` rolls out. Public evidence bundles contain zero PII (no IMEIs, device serials, user IPs, or 12-digit personal CCCD tax IDs).',
+          tags: ['URL Inspector & Extension MV3'],
+          parameters: [
+            {
+              name: 'uid',
+              in: 'path',
+              required: true,
+              description:
+                'DOS Chain EAS attestation UID (`0x` + 64 hex characters), optionally suffixed with `.json`.',
+              schema: {
+                type: 'string',
+                maxLength: 71,
+              },
+            },
+          ],
+          responses: {
+            '200': {
+              description:
+                'Immutable RFC 8785 (JCS) canonical JSON evidence bundle returned verbatim with `Cache-Control: public, max-age=31536000, immutable` and `X-Content-SHA256: 0x<64-hex>`.',
+              headers: {
+                'X-Content-SHA256': {
+                  description:
+                    'Lowercase `0x`-prefixed SHA-256 digest computed over the exact UTF-8 RFC 8785 response bytes, matching on-chain `certBundleHash`.',
+                  schema: {
+                    type: 'string',
+                    example:
+                      '0x0000000000000000000000000000000000000000000000000000000000000000',
+                  },
+                },
+              },
+              content: jsonBody({
+                type: 'object',
+                required: [
+                  'schema',
+                  'masterProductHash',
+                  'issuerOrgHash',
+                  'gtin14',
+                  'originCountry',
+                  'verifierTier',
+                  'activeCertCount',
+                  'verifiedAt',
+                  'expirationTime',
+                  'certifications',
+                ],
+                properties: {
+                  schema: {
+                    type: 'string',
+                    enum: ['rate.product.origin.v1'],
+                  },
+                  masterProductHash: { type: 'string' },
+                  issuerOrgHash: { type: 'string' },
+                  gtin14: { type: 'string' },
+                  originCountry: { type: 'string' },
+                  verifierTier: { type: 'integer', enum: [1, 2, 3] },
+                  activeCertCount: { type: 'integer', minimum: 1 },
+                  verifiedAt: { type: 'integer', minimum: 1 },
+                  expirationTime: { type: 'integer', minimum: 1 },
+                  certifications: {
+                    type: 'array',
+                    items: {
+                      type: 'object',
+                      required: [
+                        'certType',
+                        'certNumber',
+                        'issuingAuthority',
+                        'verificationStatus',
+                        'provenance',
+                      ],
+                      properties: {
+                        certType: { type: 'string' },
+                        certNumber: { type: 'string' },
+                        issuingAuthority: { type: 'string' },
+                        holderName: { type: 'string' },
+                        issuedAt: { type: 'string' },
+                        expiresAt: { type: 'string' },
+                        officialLookupUrl: { type: 'string' },
+                        verificationStatus: { type: 'string' },
+                        provenance: { type: 'string' },
+                      },
+                    },
+                  },
+                },
+              }),
+            },
+            '400': errorResponse(
+              'Invalid attestation UID format (expected 0x followed by 64 hex characters, optional .json suffix).'
+            ),
+            '404': errorResponse(
+              'Origin evidence bundle not found or attestation storage not provisioned yet.'
+            ),
+            '500': errorResponse(
+              'Evidence bundle integrity hash mismatch or unexpected read failure.'
+            ),
+          },
+        },
+      },
       '/api/v1/rate/origin-lookup': {
         get: {
           operationId: 'lookupProductOriginByGtin',
