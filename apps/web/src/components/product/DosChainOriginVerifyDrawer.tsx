@@ -99,7 +99,7 @@ function bannerStyleForStatus(result: OriginProofVerificationResult): string {
   return 'border-status-warn-fg/30 bg-status-warn-bg text-status-warn-fg';
 }
 
-function resolveResultCopy(
+export function resolveDosChainVerifyResultCopy(
   result: OriginProofVerificationResult,
   labels: DosChainOriginVerifyLabels
 ): { title: string; description: string } {
@@ -133,10 +133,84 @@ function resolveResultCopy(
       description: labels.resultMismatchDesc,
     };
   }
+  if (result.reason === 'REFRESH_RATE_LIMITED') {
+    return {
+      title: labels.resultRateLimitedTitle,
+      description: labels.resultRateLimitedDesc,
+    };
+  }
   return {
     title: labels.resultUnavailableTitle,
     description: labels.resultUnavailableDesc,
   };
+}
+
+/**
+ * Coordinates live DB revocation refresh and fail-closed on-chain verification
+ * for `DosChainOriginVerifyDrawer` (DOS/Rate#4374, DOS/Rate#4395).
+ *
+ * When `?fresh=1` returns HTTP 429 (`refreshThrottled: true`), fails closed to
+ * `unavailable` (`REFRESH_RATE_LIMITED`) instead of verifying a potentially
+ * stale ISR-cached `active` summary.
+ */
+export async function verifyDosChainOriginWithRefresh(params: {
+  readonly currentSummary: ProductAttestationSummary;
+  readonly expectedMasterProductId?: string | null;
+  readonly expectedGtin?: string | null;
+  readonly expectedGtins?: readonly string[] | null;
+  readonly signal?: AbortSignal;
+  readonly fetchImpl?: typeof fetch;
+  readonly subtleImpl?: Pick<SubtleCrypto, 'digest'>;
+  readonly nowMs?: number;
+  readonly onSummaryRefreshed?: (summary: ProductAttestationSummary) => void;
+}): Promise<OriginProofVerificationResult | null> {
+  const {
+    currentSummary,
+    expectedMasterProductId,
+    expectedGtin,
+    expectedGtins,
+    signal,
+    fetchImpl,
+    subtleImpl,
+    nowMs,
+    onSummaryRefreshed,
+  } = params;
+
+  const refreshed = await refreshAttestationSummaryFromOriginLookup({
+    currentSummary,
+    expectedMasterProductId,
+    expectedGtin,
+    expectedGtins,
+    signal,
+    fetchImpl,
+    nowMs,
+  });
+  if (signal?.aborted) return null;
+
+  if (refreshed.refreshThrottled) {
+    return buildUnavailableOriginProofResult(
+      currentSummary,
+      'REFRESH_RATE_LIMITED'
+    );
+  }
+
+  const activeSummary = refreshed.summary;
+  if (refreshed.refreshed) {
+    onSummaryRefreshed?.(activeSummary);
+  }
+
+  const outcome = await verifyOriginProofClient({
+    summary: activeSummary,
+    expectedMasterProductId,
+    expectedGtin,
+    expectedGtins,
+    signal,
+    fetchImpl,
+    subtleImpl,
+    nowMs,
+  });
+  if (signal?.aborted) return null;
+  return outcome;
 }
 
 function ShieldIcon() {
@@ -323,29 +397,19 @@ export default function DosChainOriginVerifyDrawer({
     let activeSummary = liveAttestationRef.current;
 
     try {
-      const refreshed = await refreshAttestationSummaryFromOriginLookup({
+      const outcome = await verifyDosChainOriginWithRefresh({
         currentSummary: activeSummary,
         expectedMasterProductId,
         expectedGtin,
         expectedGtins,
         signal: controller.signal,
+        onSummaryRefreshed: (nextSummary) => {
+          activeSummary = nextSummary;
+          liveAttestationRef.current = nextSummary;
+          setLiveAttestation(nextSummary);
+        },
       });
-      if (controller.signal.aborted) return;
-
-      activeSummary = refreshed.summary;
-      if (refreshed.refreshed) {
-        liveAttestationRef.current = activeSummary;
-        setLiveAttestation(activeSummary);
-      }
-
-      const outcome = await verifyOriginProofClient({
-        summary: activeSummary,
-        expectedMasterProductId,
-        expectedGtin,
-        expectedGtins,
-        signal: controller.signal,
-      });
-      if (controller.signal.aborted) return;
+      if (controller.signal.aborted || !outcome) return;
       setResult(outcome);
     } catch {
       if (controller.signal.aborted) return;
@@ -384,7 +448,9 @@ export default function DosChainOriginVerifyDrawer({
       ? 'border-status-warn-fg/35 bg-status-warn-bg/40'
       : 'border-border-subtle bg-elevated';
 
-  const resultCopy = result ? resolveResultCopy(result, labels) : null;
+  const resultCopy = result
+    ? resolveDosChainVerifyResultCopy(result, labels)
+    : null;
 
   return (
     <div

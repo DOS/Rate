@@ -9,7 +9,17 @@ import enMessages from '../../../../locales/en.json';
 import viMessages from '../../../../locales/vi.json';
 import { CLIENT_MESSAGE_SCOPES } from '@/lib/client-messages';
 import { EMPTY_PRODUCT_ORIGIN_PROFILE } from '@/lib/product-origin-profile';
-import { buildDosChainAttestationPropKey } from '../DosChainOriginVerifyDrawer';
+import {
+  buildDosChainVerifyLabels,
+  computeMasterProductHashBrowser,
+  DOS_CHAIN_MAINNET_CONFIG,
+  RATE_PRODUCT_ORIGIN_SCHEMA_NAME,
+} from '@/lib/product-origin-verify-client';
+import {
+  buildDosChainAttestationPropKey,
+  resolveDosChainVerifyResultCopy,
+  verifyDosChainOriginWithRefresh,
+} from '../DosChainOriginVerifyDrawer';
 import ProductOriginRegulatorySection from '../ProductOriginRegulatorySection';
 
 const TEST_DIR = dirname(fileURLToPath(import.meta.url));
@@ -388,5 +398,206 @@ describe('ProductOriginRegulatorySection (DOS/Rate#4334)', () => {
     assert.notEqual(keySingle, keyEmptyGtins);
     assert.notEqual(keyMultiAdded, keyDifferentGtin);
     assert.notEqual(keySingle, keyWithExpectedGtin);
+  });
+
+  it('fails closed to unavailable (REFRESH_RATE_LIMITED) in DosChainOriginVerifyDrawer when ?fresh=1 refresh returns HTTP 429 (DOS/Rate#4395)', async () => {
+    const sampleUid =
+      '0x9a4f1b2c3d4e5f60718293a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2e81c' as const;
+    const masterId = '22222222-2222-4222-8222-222222222221';
+    const gtin13 = '8934563138165';
+    const baseAtt = {
+      attestationUid: sampleUid,
+      chainId: 7979 as const,
+      schemaUid:
+        '0x111122223333444455556666777788889999aaaabbbbccccddddeeeeffff0001' as const,
+      evidenceBundleHash:
+        '0x2ba68d369f4f38a6d28e0472cc31a14af6d73b38a9fbd32de42fd96bb95ba9b8' as const,
+      txHash:
+        '0x4c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b7b2f' as const,
+      verifierTier: 1 as const,
+      activeCertCount: 2,
+      status: 'active' as const,
+      revokedAt: null,
+      revocationReason: null,
+      supersededByUid: null,
+      expiresAt: '2028-12-19T00:00:00Z',
+    };
+
+    // 1. When ?fresh=1 returns HTTP 429, drawer verification fails closed to unavailable
+    //    (REFRESH_RATE_LIMITED) without calling DOS Chain / evidence endpoints or returning verified
+    const requestedUrls: string[] = [];
+    let refreshedCallbackCount = 0;
+    const throttledOutcome = await verifyDosChainOriginWithRefresh({
+      currentSummary: baseAtt,
+      expectedMasterProductId: masterId,
+      expectedGtin: gtin13,
+      nowMs: Date.parse('2026-12-19T00:00:00Z'),
+      onSummaryRefreshed: () => {
+        refreshedCallbackCount += 1;
+      },
+      fetchImpl: (async (input) => {
+        const url = String(input);
+        requestedUrls.push(url);
+        if (url.includes('/api/v1/rate/origin-lookup')) {
+          return new Response(
+            JSON.stringify({ ok: false, code: 'RATE_LIMIT_EXCEEDED' }),
+            { status: 429, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
+        throw new Error(
+          `must not fetch on-chain or evidence endpoint after ?fresh=1 429: ${url}`
+        );
+      }) as typeof fetch,
+    });
+
+    assert.ok(throttledOutcome);
+    assert.equal(throttledOutcome.status, 'unavailable');
+    assert.equal(throttledOutcome.ok, false);
+    assert.equal(throttledOutcome.reason, 'REFRESH_RATE_LIMITED');
+    assert.equal(refreshedCallbackCount, 0);
+    assert.equal(requestedUrls.length, 1);
+    assert.ok(
+      requestedUrls[0]!.includes(
+        `/api/v1/rate/origin-lookup?code=${gtin13}&fresh=1`
+      )
+    );
+
+    // 2. Dedicated localized vi/en rate-limited copy resolves for both productOrigin & inspect label sets
+    const labelSets = [
+      buildDosChainVerifyLabels(
+        makeTranslator(viMessages.productOrigin as Record<string, string>),
+        'dosChain'
+      ),
+      buildDosChainVerifyLabels(
+        makeTranslator(enMessages.productOrigin as Record<string, string>),
+        'dosChain'
+      ),
+      buildDosChainVerifyLabels(
+        makeTranslator(viMessages.inspect as Record<string, string>),
+        'originCatalogDosChain'
+      ),
+      buildDosChainVerifyLabels(
+        makeTranslator(enMessages.inspect as Record<string, string>),
+        'originCatalogDosChain'
+      ),
+    ];
+
+    for (const labels of labelSets) {
+      const rateLimitedCopy = resolveDosChainVerifyResultCopy(
+        throttledOutcome,
+        labels
+      );
+      assert.equal(rateLimitedCopy.title, labels.resultRateLimitedTitle);
+      assert.equal(rateLimitedCopy.description, labels.resultRateLimitedDesc);
+      assert.notEqual(rateLimitedCopy.title, labels.resultUnavailableTitle);
+      assert.equal(rateLimitedCopy.title.includes('\u2014'), false);
+      assert.equal(rateLimitedCopy.title.includes('\u2013'), false);
+      assert.equal(rateLimitedCopy.description.includes('\u2014'), false);
+      assert.equal(rateLimitedCopy.description.includes('\u2013'), false);
+
+      // Generic unavailable reason still uses standard unavailable copy
+      const genericCopy = resolveDosChainVerifyResultCopy(
+        { ...throttledOutcome, reason: 'NETWORK_ERROR' },
+        labels
+      );
+      assert.equal(genericCopy.title, labels.resultUnavailableTitle);
+      assert.equal(genericCopy.description, labels.resultUnavailableDesc);
+    }
+
+    // 3. When ?fresh=1 succeeds with DB revocation, drawer adopts refreshed summary and fails closed
+    const expectedProductHash = computeMasterProductHashBrowser(masterId);
+    assert.ok(expectedProductHash);
+    const encoder = new TextEncoder();
+    const rawEvidence = JSON.stringify({
+      schema: RATE_PRODUCT_ORIGIN_SCHEMA_NAME,
+      masterProductId: masterId,
+      masterProductHash: expectedProductHash,
+      gtin14: `0${gtin13}`,
+      certifications: [],
+    });
+    const rawEvidenceBytes = encoder.encode(rawEvidence);
+    const digest = await globalThis.crypto.subtle.digest(
+      'SHA-256',
+      rawEvidenceBytes
+    );
+    const digestHex = `0x${Array.from(new Uint8Array(digest))
+      .map((b) => b.toString(16).padStart(2, '0'))
+      .join('')}` as `0x${string}`;
+
+    const refreshedSummaries: string[] = [];
+    const revokedOutcome = await verifyDosChainOriginWithRefresh({
+      currentSummary: {
+        ...baseAtt,
+        evidenceBundleHash: digestHex,
+      },
+      expectedMasterProductId: masterId,
+      expectedGtin: gtin13,
+      nowMs: Date.parse('2026-12-19T00:00:00Z'),
+      onSummaryRefreshed: (next) => {
+        refreshedSummaries.push(next.status);
+      },
+      fetchImpl: (async (input) => {
+        const url = String(input);
+        if (url.includes('/api/v1/rate/origin-lookup')) {
+          return new Response(
+            JSON.stringify({
+              ok: true,
+              data: {
+                matched: true,
+                schemaReady: true,
+                match: {
+                  masterProductId: masterId,
+                  attestation: {
+                    ...baseAtt,
+                    evidenceBundleHash: digestHex,
+                    status: 'regulatory_revoked',
+                    revokedAt: '2026-12-19T01:00:00Z',
+                    revocationReason: 'regulatory_revoked',
+                  },
+                },
+              },
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
+        if (url.includes('/api/v1/rate/origin-evidence/')) {
+          return new Response(rawEvidenceBytes, {
+            status: 200,
+            headers: {
+              'Content-Type': 'application/json',
+              'X-Content-Sha256': digestHex,
+            },
+          });
+        }
+        return new Response(
+          JSON.stringify({
+            uid: sampleUid,
+            status: 'valid',
+            chainId: 7979,
+            attester: DOS_CHAIN_MAINNET_CONFIG.contracts.DOSAttester,
+            schemaUid: baseAtt.schemaUid,
+            schemaName: RATE_PRODUCT_ORIGIN_SCHEMA_NAME,
+            expirationTime: 0,
+            revocationTime: 0,
+            decodedPayload: {
+              masterProductHash: expectedProductHash,
+              gtin14: `0${gtin13}`,
+              originCountry: 'VN',
+              certBundleHash: digestHex,
+              verifierTier: 1,
+              activeCertCount: 2,
+              verifiedAt: 1766102400,
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }) as typeof fetch,
+    });
+
+    assert.deepEqual(refreshedSummaries, ['regulatory_revoked']);
+    assert.ok(revokedOutcome);
+    assert.equal(revokedOutcome.ok, false);
+    assert.equal(revokedOutcome.status, 'revoked');
+    assert.equal(revokedOutcome.reason, 'DB_REGULATORY_REVOKED');
   });
 });

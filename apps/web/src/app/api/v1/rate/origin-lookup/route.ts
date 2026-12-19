@@ -28,13 +28,16 @@ const FRESH_ORIGIN_LOOKUP_WINDOW_SECONDS = 60;
 
 /**
  * Stricter per-IP, per-instance in-memory burst-limiter bucket for `?fresh=1`
- * requests that bypass edge CDN caching (DOS/Rate#4385, DOS/Rate#4390).
+ * requests that bypass edge CDN caching (DOS/Rate#4385, DOS/Rate#4390,
+ * DOS/Rate#4395).
  *
  * Caveat: `BoundedSlidingWindowRateLimiter` holds state in process memory per
  * warm serverless instance rather than a globally synchronized store across
  * regions/instances. It provides a zero-dependency burst-protection guard in
- * front of live Supabase reads (applied only after GTIN input validation passes
- * so malformed queries cannot burn a client's live refresh quota); sustained
+ * front of live Supabase reads: applied only after GTIN input validation passes
+ * (so malformed queries cannot burn live refresh quota) and checked before
+ * `inspectRateLimiter` on valid `?fresh=1` requests (so `?fresh=1` 429 bursts
+ * do not drain the client's 30 req/min cached lookup budget); sustained
  * distributed abuse is mitigated at the edge/WAF layer.
  */
 const freshOriginLookupRateLimiter = new BoundedSlidingWindowRateLimiter({
@@ -84,6 +87,33 @@ function extractLookupParams(request: NextRequest | Request): {
   }
 }
 
+function invalidGtinResponse(
+  reason: string,
+  rateLimitCheck: RateLimitCheckResult
+): NextResponse {
+  const isImei = reason === 'imei_rejected';
+  const errorMessage = isImei
+    ? 'IMEI and serial numbers are verified locally in your browser only and are never accepted by this catalog lookup endpoint.'
+    : 'Invalid GTIN code. Provide a valid 8, 12, 13, or 14-digit EAN/UPC/GTIN retail barcode with a valid GS1 check digit.';
+
+  return NextResponse.json(
+    {
+      ok: false,
+      code: isImei ? 'IMEI_NOT_ALLOWED' : 'INVALID_GTIN',
+      reason,
+      error: errorMessage,
+    },
+    {
+      status: 400,
+      headers: {
+        ...PUBLIC_API_ERROR_HEADERS,
+        ...buildPublicPolicyRateLimitHeaders(rateLimitCheck.limit, 60),
+        ...buildRateLimitHeaders(rateLimitCheck),
+      },
+    }
+  );
+}
+
 export async function OPTIONS() {
   return new NextResponse(null, {
     status: 204,
@@ -115,39 +145,27 @@ export async function GET(request: NextRequest | Request) {
     const rawCode = lookupParams.code;
     bypassEdgeCache = lookupParams.fresh;
 
-    const inspectCheck = inspectRateLimiter.check(clientKey);
-    rateLimitCheck = inspectCheck;
-    if (!inspectCheck.allowed) {
-      return inspectRateLimitResponse(PUBLIC_API_ERROR_HEADERS, inspectCheck);
-    }
-
-    const validation = normalizeGtinQuery(rawCode ?? '');
-
-    if (!validation.ok) {
-      const isImei = validation.reason === 'imei_rejected';
-      const errorMessage = isImei
-        ? 'IMEI and serial numbers are verified locally in your browser only and are never accepted by this catalog lookup endpoint.'
-        : 'Invalid GTIN code. Provide a valid 8, 12, 13, or 14-digit EAN/UPC/GTIN retail barcode with a valid GS1 check digit.';
-
-      return NextResponse.json(
-        {
-          ok: false,
-          code: isImei ? 'IMEI_NOT_ALLOWED' : 'INVALID_GTIN',
-          reason: validation.reason,
-          error: errorMessage,
-        },
-        {
-          status: 400,
-          headers: {
-            ...PUBLIC_API_ERROR_HEADERS,
-            ...buildPublicPolicyRateLimitHeaders(rateLimitCheck.limit, 60),
-            ...buildRateLimitHeaders(rateLimitCheck),
-          },
-        }
-      );
-    }
+    let validation: ReturnType<typeof normalizeGtinQuery>;
 
     if (bypassEdgeCache) {
+      // Validate GTIN first so malformed/IMEI ?fresh=1 queries never touch the
+      // 10 req/min live bucket, and check freshOriginLookupRateLimiter before
+      // charging inspectRateLimiter so ?fresh=1 429 bursts do not drain the
+      // client's 30 req/min normal cached lookup budget (DOS/Rate#4395).
+      validation = normalizeGtinQuery(rawCode ?? '');
+
+      if (!validation.ok) {
+        const inspectCheck = inspectRateLimiter.check(clientKey);
+        rateLimitCheck = inspectCheck;
+        if (!inspectCheck.allowed) {
+          return inspectRateLimitResponse(
+            PUBLIC_API_ERROR_HEADERS,
+            inspectCheck
+          );
+        }
+        return invalidGtinResponse(validation.reason, inspectCheck);
+      }
+
       const freshCheck = freshOriginLookupRateLimiter.check(clientKey);
       if (!freshCheck.allowed) {
         rateLimitCheck = freshCheck;
@@ -158,10 +176,29 @@ export async function GET(request: NextRequest | Request) {
           freshCheck
         );
       }
+
+      const inspectCheck = inspectRateLimiter.check(clientKey);
+      if (!inspectCheck.allowed) {
+        rateLimitCheck = inspectCheck;
+        return inspectRateLimitResponse(PUBLIC_API_ERROR_HEADERS, inspectCheck);
+      }
+
       rateLimitCheck =
         inspectCheck.remaining < freshCheck.remaining
           ? inspectCheck
           : freshCheck;
+    } else {
+      const inspectCheck = inspectRateLimiter.check(clientKey);
+      rateLimitCheck = inspectCheck;
+      if (!inspectCheck.allowed) {
+        return inspectRateLimitResponse(PUBLIC_API_ERROR_HEADERS, inspectCheck);
+      }
+
+      validation = normalizeGtinQuery(rawCode ?? '');
+
+      if (!validation.ok) {
+        return invalidGtinResponse(validation.reason, inspectCheck);
+      }
     }
 
     const result = await lookupMasterProductByGtin(validation.normalized);
