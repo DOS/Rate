@@ -72,7 +72,8 @@ export interface EmailUnsubscribeDeps {
   env?: Record<string, string | undefined>;
   fetchImpl?: typeof fetch;
   dnsLookup?: WebhookDnsLookupAllFn;
-  rateLimiter?: Pick<BoundedSlidingWindowRateLimiter, 'allow'>;
+  rateLimiter?: Pick<BoundedSlidingWindowRateLimiter, 'allow'> &
+    Partial<Pick<BoundedSlidingWindowRateLimiter, 'peek'>>;
   uidRateLimiter?: Pick<BoundedSlidingWindowRateLimiter, 'allow'> &
     Partial<Pick<BoundedSlidingWindowRateLimiter, 'peek'>>;
   nowIso?: () => string;
@@ -906,10 +907,11 @@ export async function handleEmailUnsubscribePost(
   // RFC 8058 One-Click mail-provider POSTs carry the signed token in the query
   // string and share small egress IP pools (Gmail, Yahoo, Apple Mail) that do
   // not retry 429. Verify the query token before reading the body:
-  // - Verified form POSTs (not explicit cross-site) bypass the per-IP limiter
-  //   before body parsing. A non-mutating peek rejects already-exhausted UIDs
-  //   pre-body, while charging uidLimiter is deferred until token extraction
-  //   succeeds so malformed bodies cannot burn a victim account's quota.
+  // - Verified form POSTs (not explicit cross-site) never increment the per-IP
+  //   limiter on valid requests. Non-mutating peeks reject already-exhausted
+  //   IPs and already-exhausted UIDs pre-body, while charging uidLimiter is
+  //   deferred until token extraction succeeds so malformed bodies cannot burn
+  //   a victim account's quota.
   // - If token extraction fails on a pre-verified query-token request, charge
   //   the per-IP limiter (returning 429 if exceeded) without touching uidLimiter.
   // - All other POSTs enforce the per-IP limiter before reading the body so
@@ -924,19 +926,27 @@ export async function handleEmailUnsubscribePost(
 
   const ipLimiter = deps?.rateLimiter ?? emailUnsubscribePostRateLimiter;
   const uidLimiter = deps?.uidRateLimiter ?? emailUnsubscribeUidRateLimiter;
+  const clientKey = extractClientRateLimitKey(request.headers);
+  const ipRateLimitExceeded = () =>
+    rateLimitExceededResponse(
+      'Rate limit exceeded. Maximum 120 unverified unsubscribe requests per minute per client IP.',
+      EMAIL_UNSUBSCRIBE_NO_STORE_HEADERS,
+      60
+    );
   const checkIpRateLimit = (): NextResponse | null => {
-    const clientKey = extractClientRateLimitKey(request.headers);
     if (!ipLimiter.allow(clientKey)) {
-      return rateLimitExceededResponse(
-        'Rate limit exceeded. Maximum 120 unverified unsubscribe requests per minute per client IP.',
-        EMAIL_UNSUBSCRIBE_NO_STORE_HEADERS,
-        60
-      );
+      return ipRateLimitExceeded();
     }
     return null;
   };
 
   if (preVerifiedQuery?.ok) {
+    if (
+      typeof ipLimiter.peek === 'function' &&
+      !ipLimiter.peek(clientKey).allowed
+    ) {
+      return ipRateLimitExceeded();
+    }
     if (
       typeof uidLimiter.peek === 'function' &&
       !uidLimiter.peek(preVerifiedQuery.payload.uid).allowed

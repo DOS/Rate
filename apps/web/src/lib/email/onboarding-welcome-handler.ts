@@ -403,6 +403,16 @@ export async function handleOnboardingWelcomePost(
     });
   }
 
+  const recipientEmail =
+    typeof auth.email === 'string' ? auth.email.trim().toLowerCase() : '';
+  if (!recipientEmail || !hasConfirmedEmail(auth.user)) {
+    return jsonPrivateNoStore(200, {
+      ok: true,
+      status: 'skipped',
+      reason: 'email_unconfirmed',
+    });
+  }
+
   const webhookDns = await validatePublicWebhookUrl(
     unsubscribeWebhookUrl,
     deps?.dnsLookup ? { lookup: deps.dnsLookup } : undefined
@@ -418,16 +428,6 @@ export async function handleOnboardingWelcomePost(
       ok: true,
       status: 'skipped',
       reason: 'unconfigured',
-    });
-  }
-
-  const recipientEmail =
-    typeof auth.email === 'string' ? auth.email.trim().toLowerCase() : '';
-  if (!recipientEmail || !hasConfirmedEmail(auth.user)) {
-    return jsonPrivateNoStore(200, {
-      ok: true,
-      status: 'skipped',
-      reason: 'email_unconfirmed',
     });
   }
 
