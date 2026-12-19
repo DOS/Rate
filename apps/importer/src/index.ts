@@ -16,3 +16,4 @@ export * from './shopee/item-model-flag.js';
 export * from './shopee/model-code-conflict.js';
 export * from './shopee/brand-mismatch.js';
 export * from './shopee/publish-predicate.js';
+export * from './origin/product-origin-extractor.js';
