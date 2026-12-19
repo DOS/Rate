@@ -101,6 +101,8 @@ export const DEFAULT_ORIGIN_BACKFILL_DB_LIMIT = 1000;
 export const MAX_ORIGIN_BACKFILL_RECORDS = 100_000;
 
 const ZERO_UUID = '00000000-0000-0000-0000-000000000000';
+const PRODUCT_LISTING_SOURCE_PRIORITY = 1;
+const MASTER_SPEC_SOURCE_PRIORITY = 2;
 const UNKNOWN_ISSUING_AUTHORITY = 'unknown (crawler_extracted)';
 const MAX_INPUT_FILE_BYTES = 20 * 1024 * 1024;
 const MAX_CLI_ARGS = 64;
@@ -623,6 +625,61 @@ function normalizeConfidence(raw: unknown): number {
 function normalizeSourcePriority(raw: unknown): number {
   if (typeof raw !== 'number' || !Number.isFinite(raw)) return 0;
   return Math.trunc(raw);
+}
+
+/**
+ * Returns true when an origin signal came from a product listing record
+ * (`source_priority: 1` from `rate.products` or omitted/`0` in snapshot rows)
+ * rather than a master-level specification row (`source_priority >= 2`).
+ */
+function isListingOriginSignal(signal: { readonly sourcePriority: number }): boolean {
+  return signal.sourcePriority < MASTER_SPEC_SOURCE_PRIORITY;
+}
+
+/**
+ * Slices `records` using `limit` as the seed record budget, then expands to
+ * include all remaining records belonging to any `master_product_id` (or
+ * `cluster_id`) present in that prefix so multi-listing master clusters are
+ * never split mid-way under `--input` + `--limit`.
+ */
+function sliceRecordsAtMasterClusterBoundary(
+  records: readonly OriginBackfillListingRecord[],
+  limit: number
+): readonly OriginBackfillListingRecord[] {
+  if (limit >= records.length) {
+    return records;
+  }
+
+  const includedMasterIds = new Set<string>();
+  const sliced: OriginBackfillListingRecord[] = [];
+
+  for (let i = 0; i < limit; i += 1) {
+    const rawRecord = records[i]!;
+    sliced.push(rawRecord);
+    if (isPlainRecord(rawRecord) && !hasForbiddenOwnKey(rawRecord)) {
+      const masterId = normalizeOptionalUuid(rawRecord.master_product_id ?? rawRecord.cluster_id);
+      if (masterId !== null) {
+        includedMasterIds.add(masterId);
+      }
+    }
+  }
+
+  if (includedMasterIds.size === 0) {
+    return sliced;
+  }
+
+  for (let i = limit; i < records.length; i += 1) {
+    const rawRecord = records[i]!;
+    if (!isPlainRecord(rawRecord) || hasForbiddenOwnKey(rawRecord)) {
+      continue;
+    }
+    const masterId = normalizeOptionalUuid(rawRecord.master_product_id ?? rawRecord.cluster_id);
+    if (masterId !== null && includedMasterIds.has(masterId)) {
+      sliced.push(rawRecord);
+    }
+  }
+
+  return sliced;
 }
 
 function buildZeroRecord<K extends string>(keys: readonly K[]): Record<K, number> {
@@ -1315,7 +1372,10 @@ export function planOriginBackfill(
     effectiveLimit = parsedLimit.value;
   }
 
-  const slicedRecords = effectiveLimit !== null ? records.slice(0, effectiveLimit) : records;
+  const slicedRecords =
+    effectiveLimit !== null
+      ? sliceRecordsAtMasterClusterBoundary(records, effectiveLimit)
+      : records;
   const rawPiiProbes = collectExtraRecordPiiProbes(slicedRecords, options.forbiddenPiiProbes ?? []);
 
   const identifierBuckets = new Map<string, RankedIdentifierCandidate[]>();
@@ -1513,6 +1573,7 @@ export function planOriginBackfill(
       const agreeingSignals = signals.filter(
         signal => signal.countryOfOrigin === consensus.countryOfOrigin
       );
+      const agreeingListingSignalCount = agreeingSignals.filter(isListingOriginSignal).length;
       plannedOriginProfiles.push({
         master_product_id: masterId,
         country_of_origin: consensus.countryOfOrigin,
@@ -1520,7 +1581,7 @@ export function planOriginBackfill(
         conflicting_countries: null,
         provenance: DB_EXTRACTED_PROVENANCE,
         source_url: pickBestTierNonNullValue(agreeingSignals, signal => signal.sourceUrl),
-        source_listing_count: agreeingSignals.length,
+        source_listing_count: agreeingListingSignalCount,
         verified_at: null,
       });
     } else if (consensus.conflictInWinningTier && consensus.winningTier !== null) {
@@ -1534,6 +1595,7 @@ export function planOriginBackfill(
       const conflictingCountries = [
         ...new Set(winningTierSignals.map(signal => signal.countryOfOrigin)),
       ].sort();
+      const winningListingSignalCount = winningTierSignals.filter(isListingOriginSignal).length;
       plannedOriginProfiles.push({
         master_product_id: masterId,
         country_of_origin: null,
@@ -1541,7 +1603,7 @@ export function planOriginBackfill(
         conflicting_countries: conflictingCountries,
         provenance: DB_EXTRACTED_PROVENANCE,
         source_url: pickBestTierNonNullValue(winningTierSignals, signal => signal.sourceUrl),
-        source_listing_count: winningTierSignals.length,
+        source_listing_count: winningListingSignalCount,
         verified_at: null,
       });
     } else {
@@ -2361,7 +2423,7 @@ export function createSupabaseOriginBackfillRepository(
     specifications: null,
     entity_type: typeof master.entity_type === 'string' ? master.entity_type : null,
     source_url: normalizeSafeSourceUrl(row.url),
-    source_priority: 1,
+    source_priority: PRODUCT_LISTING_SOURCE_PRIORITY,
   });
 
   const toMasterListingRecord = (
@@ -2378,7 +2440,7 @@ export function createSupabaseOriginBackfillRepository(
       : null,
     entity_type: typeof master.entity_type === 'string' ? master.entity_type : null,
     source_url: null,
-    source_priority: 2,
+    source_priority: MASTER_SPEC_SOURCE_PRIORITY,
   });
 
   return {
@@ -3373,7 +3435,9 @@ export async function runOriginBackfillCli(
   const effectiveLimit =
     parsed.fromDb && parsed.limit === null ? DEFAULT_ORIGIN_BACKFILL_DB_LIMIT : parsed.limit;
   const slicedForProbes =
-    !parsed.fromDb && effectiveLimit !== null ? records.slice(0, effectiveLimit) : records;
+    !parsed.fromDb && effectiveLimit !== null
+      ? sliceRecordsAtMasterClusterBoundary(records, effectiveLimit)
+      : records;
   const rawPiiProbes = collectExtraRecordPiiProbes(slicedForProbes);
 
   const emitAuditedReport = (report: OriginBackfillPartialReport): void => {

@@ -2545,7 +2545,7 @@ describe('backfill-origin-records (Phase 2.5 backfill writer & CLI, DOS/Rate#437
         conflicting_countries: null,
         provenance: DB_EXTRACTED_PROVENANCE,
         source_url: 'https://concung.com/sua-meiji-step-800g',
-        source_listing_count: 2, // priority-2 master + corroborating JP listing (excludes CN listing)
+        source_listing_count: 1, // only corroborating JP listing (excludes priority-2 master spec and CN listing)
         verified_at: null,
       });
 
@@ -3094,6 +3094,241 @@ describe('backfill-origin-records (Phase 2.5 backfill writer & CLI, DOS/Rate#437
         skippedOrphaned: 1,
       });
       assert.deepEqual(upsertedMasterIds, [MASTER_PHYS]);
+    });
+
+    it('counts only listing signals for source_listing_count so master specs never inflate counts by +1 (DOS/Rate#4428)', () => {
+      const MASTER_WITH_2_LISTINGS = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaa4428';
+      const MASTER_SPEC_ONLY = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbb4428';
+      const MASTER_SPEC_CONFLICT = 'cccccccc-cccc-4ccc-8ccc-cccccccc4428';
+      const MASTER_SNAPSHOT_DEFAULT = 'dddddddd-dddd-4ddd-8ddd-dddddddd4428';
+
+      const plan = planOriginBackfill([
+        // Master spec (priority 2) + 2 corroborating listings (priority 1) + 1 disagreeing listing
+        {
+          id: 'master-2l-spec',
+          master_product_id: MASTER_WITH_2_LISTINGS,
+          name: 'Sữa Meiji Infant Formula',
+          specifications: { custom_fields: { origin_country: 'Nhật Bản' } },
+          source_priority: 2,
+        },
+        {
+          id: 'master-2l-listing-1',
+          master_product_id: MASTER_WITH_2_LISTINGS,
+          title: 'Sữa Meiji 800g',
+          attributes: [{ name: 'Xuất xứ', value: 'Japan' }],
+          source_url: 'https://shop-a.example.vn/meiji',
+          source_priority: 1,
+        },
+        {
+          id: 'master-2l-listing-2',
+          master_product_id: MASTER_WITH_2_LISTINGS,
+          title: 'Sữa Meiji nội địa Nhật',
+          attributes: [{ name: 'Xuất xứ', value: 'Nhật Bản' }],
+          source_url: 'https://shop-b.example.vn/meiji',
+          source_priority: 1,
+        },
+        {
+          id: 'master-2l-listing-disagree',
+          master_product_id: MASTER_WITH_2_LISTINGS,
+          title: 'Sữa Meiji',
+          attributes: [{ name: 'Xuất xứ', value: 'Trung Quốc' }],
+          source_priority: 1,
+        },
+        // Master spec only (0 corroborating listings) -> source_listing_count === 0
+        {
+          id: 'master-only-spec',
+          master_product_id: MASTER_SPEC_ONLY,
+          name: 'Dầu cá Blackmores',
+          specifications: { custom_fields: { origin_country: 'Úc' } },
+          source_priority: 2,
+        },
+        // Conflicting master specs (priority 2) -> winning tier has 0 listing signals
+        {
+          id: 'master-conflict-spec-a',
+          master_product_id: MASTER_SPEC_CONFLICT,
+          name: 'Kem chống nắng Anessa',
+          specifications: { custom_fields: { origin_country: 'Nhật Bản' } },
+          source_priority: 2,
+        },
+        {
+          id: 'master-conflict-spec-b',
+          master_product_id: MASTER_SPEC_CONFLICT,
+          name: 'Kem chống nắng Anessa',
+          specifications: { custom_fields: { origin_country: 'Việt Nam' } },
+          source_priority: 2,
+        },
+        {
+          id: 'master-conflict-listing-lower',
+          master_product_id: MASTER_SPEC_CONFLICT,
+          title: 'Kem chống nắng Anessa',
+          attributes: [{ name: 'Xuất xứ', value: 'Nhật Bản' }],
+          source_priority: 1,
+        },
+        // Snapshot listings with omitted source_priority (normalized to 0) still count as listings
+        {
+          id: 'snapshot-listing-1',
+          master_product_id: MASTER_SNAPSHOT_DEFAULT,
+          title: 'Nước mắm Phú Quốc',
+          attributes: [{ name: 'Xuất xứ', value: 'Việt Nam' }],
+        },
+        {
+          id: 'snapshot-listing-2',
+          master_product_id: MASTER_SNAPSHOT_DEFAULT,
+          title: 'Nước mắm Phú Quốc 500ml',
+          attributes: [{ name: 'Xuất xứ', value: 'Vietnam' }],
+        },
+      ]);
+
+      const withTwoListings = plan.origin_profiles.find(
+        p => p.master_product_id === MASTER_WITH_2_LISTINGS
+      );
+      assert.ok(withTwoListings);
+      assert.equal(withTwoListings.origin_status, 'resolved');
+      assert.equal(withTwoListings.country_of_origin, 'JP');
+      assert.equal(withTwoListings.source_listing_count, 2);
+
+      const specOnly = plan.origin_profiles.find(p => p.master_product_id === MASTER_SPEC_ONLY);
+      assert.ok(specOnly);
+      assert.equal(specOnly.origin_status, 'resolved');
+      assert.equal(specOnly.country_of_origin, 'AU');
+      assert.equal(specOnly.source_listing_count, 0);
+
+      const specConflict = plan.origin_profiles.find(
+        p => p.master_product_id === MASTER_SPEC_CONFLICT
+      );
+      assert.ok(specConflict);
+      assert.equal(specConflict.origin_status, 'conflicted');
+      assert.deepEqual(specConflict.conflicting_countries, ['JP', 'VN']);
+      assert.equal(specConflict.source_listing_count, 0);
+
+      const snapshotDefault = plan.origin_profiles.find(
+        p => p.master_product_id === MASTER_SNAPSHOT_DEFAULT
+      );
+      assert.ok(snapshotDefault);
+      assert.equal(snapshotDefault.origin_status, 'resolved');
+      assert.equal(snapshotDefault.country_of_origin, 'VN');
+      assert.equal(snapshotDefault.source_listing_count, 2);
+    });
+
+    it('slices --input + --limit at master_product_id cluster boundaries without splitting multi-listing clusters (DOS/Rate#4428)', async () => {
+      const CLUSTER_A = '11111111-1111-4111-8111-111111114428';
+      const CLUSTER_B = '22222222-2222-4222-8222-222222224428';
+      const CLUSTER_C = '33333333-3333-4333-8333-333333334428';
+
+      // Interleaved snapshot: CLUSTER_A has rows at indices 0, 2, 4 (conflicting CN vs VN),
+      // CLUSTER_B has rows at indices 1, 3 (both JP), CLUSTER_C at index 5 (TH).
+      const snapshotRecords: OriginBackfillListingRecord[] = [
+        {
+          id: 'a-1',
+          master_product_id: CLUSTER_A,
+          title: 'Bỉm Merries Size M',
+          attributes: [{ name: 'Xuất xứ', value: 'Trung Quốc' }],
+          source_url: 'https://shop-1.example.vn/merries',
+          source_priority: 1,
+        },
+        {
+          id: 'b-1',
+          master_product_id: CLUSTER_B,
+          title: 'Sữa Meiji Step 800g',
+          attributes: [{ name: 'Xuất xứ', value: 'Nhật Bản' }],
+          source_url: 'https://shop-1.example.vn/meiji',
+          source_priority: 1,
+        },
+        {
+          id: 'a-2',
+          // Uppercase UUID via cluster_id alias must still stay in CLUSTER_A
+          cluster_id: CLUSTER_A.toUpperCase(),
+          title: 'Bỉm Merries Size M nội địa',
+          attributes: [{ name: 'Xuất xứ', value: 'Việt Nam' }],
+          source_url: 'https://shop-2.example.vn/merries',
+          source_priority: 1,
+        },
+        {
+          id: 'b-2',
+          master_product_id: CLUSTER_B,
+          title: 'Sữa Meiji Step 800g chính hãng',
+          attributes: [{ name: 'Xuất xứ', value: 'Japan' }],
+          source_url: 'https://shop-2.example.vn/meiji',
+          source_priority: 1,
+        },
+        {
+          id: 'a-3-pii-sibling',
+          master_product_id: CLUSTER_A,
+          title: 'Bỉm Merries Size M',
+          description: 'Liên hệ mua sỉ: wholesale.contact@example.vn',
+          attributes: [{ name: 'Xuất xứ', value: 'Việt Nam' }],
+          source_priority: 1,
+        },
+        {
+          id: 'c-1',
+          master_product_id: CLUSTER_C,
+          title: 'Dầu gội Thái Lan',
+          attributes: [{ name: 'Xuất xứ', value: 'Thái Lan' }],
+          source_priority: 1,
+        },
+      ];
+
+      // limit = 1 seeds CLUSTER_A and pulls ALL CLUSTER_A rows (indices 0, 2, 4),
+      // keeping CLUSTER_B and CLUSTER_C excluded while detecting CLUSTER_A's CN/VN conflict.
+      const limitOnePlan = planOriginBackfill(snapshotRecords, { limit: 1 });
+      assert.equal(limitOnePlan.input_summary.total_records_received, 6);
+      assert.equal(limitOnePlan.input_summary.records_processed, 3);
+      assert.equal(limitOnePlan.origin_profiles.length, 1);
+      assert.deepEqual(limitOnePlan.origin_profiles[0], {
+        master_product_id: CLUSTER_A,
+        country_of_origin: null,
+        origin_status: 'conflicted',
+        conflicting_countries: ['CN', 'VN'],
+        provenance: DB_EXTRACTED_PROVENANCE,
+        source_url: 'https://shop-1.example.vn/merries',
+        source_listing_count: 3,
+        verified_at: null,
+      });
+
+      // limit = 2 seeds CLUSTER_A and CLUSTER_B, pulling all 5 rows for both masters
+      // while excluding CLUSTER_C.
+      const limitTwoPlan = planOriginBackfill(snapshotRecords, { limit: 2 });
+      assert.equal(limitTwoPlan.input_summary.records_processed, 5);
+      assert.deepEqual(
+        limitTwoPlan.origin_profiles.map(p => ({
+          id: p.master_product_id,
+          status: p.origin_status,
+          country: p.country_of_origin,
+          count: p.source_listing_count,
+        })),
+        [
+          { id: CLUSTER_A, status: 'conflicted', country: null, count: 3 },
+          { id: CLUSTER_B, status: 'resolved', country: 'JP', count: 2 },
+        ]
+      );
+
+      // Verify end-to-end CLI --input + --limit preserves full cluster and Zero-PII audit
+      // over expanded sibling rows (a-3-pii-sibling email probe beyond raw limit index).
+      let stdoutText = '';
+      let cliProbes: readonly string[] = [];
+      const cliReport = await runOriginBackfillCli(
+        ['--input', 'fmcg-clusters.json', '--limit', '1', '--compact'],
+        {
+          statSync: () => ({ isFile: () => true, isDirectory: () => false, size: 2048 }),
+          readFileSync: () => JSON.stringify(snapshotRecords),
+          writeStdout: chunk => {
+            stdoutText += chunk;
+          },
+          assertZeroPii: (serialized, probes) => {
+            cliProbes = probes ?? [];
+            return assertZeroPiiSerializedReport(serialized, probes);
+          },
+        }
+      );
+      assert.ok(cliReport);
+      assert.equal(cliReport.limit, 1);
+      assert.equal(cliReport.input_summary.total_records_received, 6);
+      assert.equal(cliReport.input_summary.records_processed, 3);
+      assert.equal(cliReport.planned_breakdown.origin_profiles_by_status.conflicted, 1);
+      assert.equal(cliReport.planned_breakdown.origin_profiles_by_status.resolved, 0);
+      assert.equal(cliReport.zero_pii_audit.passed, true);
+      assert.ok(cliProbes.includes('wholesale.contact@example.vn'));
+      assert.equal(stdoutText.includes('wholesale.contact@example.vn'), false);
     });
   });
 });

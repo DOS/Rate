@@ -2893,4 +2893,206 @@ describe('product-origin-profile (DOS/Rate#4334)', () => {
     assert.equal(formatOriginCountryLabel('JP'), 'JP');
     assert.equal(formatOriginCountryLabel('ZZ', 'en'), 'ZZ');
   });
+
+  it('guards standalone origin_profiles overrides by provenance priority (DOS/Rate#4428)', () => {
+    const masterId = '22222222-2222-4222-8222-222222224428';
+
+    const makeId = (
+      overrides: Partial<ProductIdentifierRecord>
+    ): ProductIdentifierRecord => ({
+      id: '10000000-0000-4000-8000-000000004428',
+      masterProductId: masterId,
+      itemId: null,
+      identifierType: 'ean13',
+      identifierValue: '8934563138165',
+      normalizedValue: '8934563138165',
+      marketCode: null,
+      gs1PrefixCountry: 'VN',
+      countryOfOrigin: 'VN',
+      authorizedDistributor: null,
+      provenance: 'authorized_distributor',
+      sourceUrl: 'https://distributor.example/product',
+      verifiedAt: '2026-12-19T00:00:00Z',
+      ...overrides,
+    });
+
+    const makeStandalone = (
+      overrides: Partial<StandaloneOriginProfileRecord>
+    ): StandaloneOriginProfileRecord => ({
+      masterProductId: masterId,
+      countryOfOrigin: 'JP',
+      originStatus: 'resolved',
+      conflictingCountries: [],
+      provenance: 'open_catalog',
+      sourceUrl: 'https://catalog.example/jp',
+      sourceListingCount: 3,
+      verifiedAt: null,
+      ...overrides,
+    });
+
+    // 1. Higher-trust identifier (authorized_distributor / community_verified) is retained
+    //    when standalone origin_profiles is lower-trust open_catalog (both resolved and conflicted)
+    for (const higherProv of [
+      'authorized_distributor',
+      'community_verified',
+    ] as const) {
+      for (const standaloneCase of [
+        makeStandalone({ originStatus: 'resolved', countryOfOrigin: 'JP' }),
+        makeStandalone({
+          originStatus: 'conflicted',
+          countryOfOrigin: null,
+          conflictingCountries: ['CN', 'JP'],
+        }),
+      ]) {
+        const retained = resolveCanonicalDisplayOrigin({
+          schemaReady: true,
+          identifiers: [
+            makeId({ countryOfOrigin: 'VN', provenance: higherProv }),
+          ],
+          certifications: [],
+          originProfile: standaloneCase,
+        });
+        assert.ok(retained && retained.status === 'resolved');
+        assert.equal(retained.countryOfOrigin, 'VN');
+        assert.equal(retained.provenance, higherProv);
+        assert.equal(retained.source, 'identifier');
+      }
+    }
+
+    // Also retains authorized_distributor over lower-trust community_verified standalone
+    const retainedDistributorOverCommunity = resolveCanonicalDisplayOrigin({
+      schemaReady: true,
+      identifiers: [
+        makeId({ countryOfOrigin: 'DE', provenance: 'authorized_distributor' }),
+      ],
+      certifications: [],
+      originProfile: makeStandalone({
+        originStatus: 'conflicted',
+        countryOfOrigin: null,
+        conflictingCountries: ['CN', 'DE'],
+        provenance: 'community_verified',
+      }),
+    });
+    assert.ok(
+      retainedDistributorOverCommunity &&
+        retainedDistributorOverCommunity.status === 'resolved'
+    );
+    assert.equal(retainedDistributorOverCommunity.countryOfOrigin, 'DE');
+    assert.equal(
+      retainedDistributorOverCommunity.provenance,
+      'authorized_distributor'
+    );
+    assert.equal(retainedDistributorOverCommunity.source, 'identifier');
+
+    // 2. Equal-trust standalone overrides identifier (both resolved and conflicted)
+    const equalResolved = resolveCanonicalDisplayOrigin({
+      schemaReady: true,
+      identifiers: [
+        makeId({ countryOfOrigin: 'VN', provenance: 'community_verified' }),
+      ],
+      certifications: [],
+      originProfile: makeStandalone({
+        originStatus: 'resolved',
+        countryOfOrigin: 'JP',
+        provenance: 'community_verified',
+      }),
+    });
+    assert.ok(equalResolved && equalResolved.status === 'resolved');
+    assert.equal(equalResolved.countryOfOrigin, 'JP');
+    assert.equal(equalResolved.provenance, 'community_verified');
+    assert.equal(equalResolved.source, 'origin_profile');
+
+    const equalConflicted = resolveCanonicalDisplayOrigin({
+      schemaReady: true,
+      identifiers: [
+        makeId({ countryOfOrigin: 'VN', provenance: 'authorized_distributor' }),
+      ],
+      certifications: [],
+      originProfile: makeStandalone({
+        originStatus: 'conflicted',
+        countryOfOrigin: null,
+        conflictingCountries: ['JP', 'VN'],
+        provenance: 'authorized_distributor',
+      }),
+    });
+    assert.ok(equalConflicted && equalConflicted.status === 'conflicted');
+    assert.equal(equalConflicted.countryOfOrigin, null);
+    assert.deepEqual(equalConflicted.conflictingCountries, ['JP', 'VN']);
+    assert.equal(equalConflicted.provenance, 'authorized_distributor');
+    assert.equal(equalConflicted.source, 'origin_profile');
+
+    // 3. Higher-trust standalone overrides lower-trust identifier (both resolved and conflicted)
+    const higherStandaloneResolved = resolveCanonicalDisplayOrigin({
+      schemaReady: true,
+      identifiers: [
+        makeId({ countryOfOrigin: 'CN', provenance: 'community_verified' }),
+      ],
+      certifications: [],
+      originProfile: makeStandalone({
+        originStatus: 'resolved',
+        countryOfOrigin: 'KR',
+        provenance: 'authorized_distributor',
+      }),
+    });
+    assert.ok(
+      higherStandaloneResolved && higherStandaloneResolved.status === 'resolved'
+    );
+    assert.equal(higherStandaloneResolved.countryOfOrigin, 'KR');
+    assert.equal(higherStandaloneResolved.provenance, 'authorized_distributor');
+    assert.equal(higherStandaloneResolved.source, 'origin_profile');
+
+    const higherStandaloneConflicted = resolveCanonicalDisplayOrigin({
+      schemaReady: true,
+      identifiers: [
+        makeId({ countryOfOrigin: 'CN', provenance: 'community_verified' }),
+      ],
+      certifications: [],
+      originProfile: makeStandalone({
+        originStatus: 'conflicted',
+        countryOfOrigin: null,
+        conflictingCountries: ['CN', 'KR'],
+        provenance: 'regulatory_registry',
+      }),
+    });
+    assert.ok(
+      higherStandaloneConflicted &&
+        higherStandaloneConflicted.status === 'conflicted'
+    );
+    assert.equal(higherStandaloneConflicted.countryOfOrigin, null);
+    assert.deepEqual(higherStandaloneConflicted.conflictingCountries, [
+      'CN',
+      'KR',
+    ]);
+    assert.equal(higherStandaloneConflicted.provenance, 'regulatory_registry');
+    assert.equal(higherStandaloneConflicted.source, 'origin_profile');
+
+    // 4. Higher-trust identifier WITHOUT countryOfOrigin does not block open_catalog standalone
+    const nullOriginDistributorDoesNotBlock = resolveCanonicalDisplayOrigin({
+      schemaReady: true,
+      identifiers: [
+        makeId({
+          id: '10000000-0000-4000-8000-000000004429',
+          countryOfOrigin: null,
+          provenance: 'authorized_distributor',
+        }),
+        makeId({
+          id: '10000000-0000-4000-8000-000000004430',
+          countryOfOrigin: 'CN',
+          provenance: 'open_catalog',
+        }),
+      ],
+      certifications: [],
+      originProfile: makeStandalone({
+        originStatus: 'resolved',
+        countryOfOrigin: 'JP',
+        provenance: 'open_catalog',
+      }),
+    });
+    assert.ok(
+      nullOriginDistributorDoesNotBlock &&
+        nullOriginDistributorDoesNotBlock.status === 'resolved'
+    );
+    assert.equal(nullOriginDistributorDoesNotBlock.countryOfOrigin, 'JP');
+    assert.equal(nullOriginDistributorDoesNotBlock.source, 'origin_profile');
+  });
 });
