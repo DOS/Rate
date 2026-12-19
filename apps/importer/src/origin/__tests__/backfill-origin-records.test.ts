@@ -7,6 +7,7 @@ import {
   DEFAULT_ORIGIN_BACKFILL_BATCH_SIZE,
   OriginBackfillExecutionError,
   PRODUCT_IDENTIFIERS_CONFLICT_TARGET,
+  PRODUCT_ORIGIN_PROFILES_CONFLICT_TARGET,
   assertZeroPiiBackfillPayload,
   chunkRows,
   createSupabaseOriginBackfillRepository,
@@ -20,12 +21,14 @@ import {
   runOriginBackfillCli,
   validateCertificationBackfillRow,
   validateIdentifierBackfillRow,
+  validateOriginProfileBackfillRow,
   type OriginBackfillFetchOptions,
   type OriginBackfillListingRecord,
   type OriginBackfillReport,
   type OriginBackfillRepository,
   type ProductCertificationBackfillRow,
   type ProductIdentifierBackfillRow,
+  type ProductOriginProfileBackfillRow,
 } from '../backfill-origin-records.js';
 import {
   BUILTIN_ORIGIN_DRY_RUN_FIXTURES,
@@ -52,14 +55,17 @@ function createRecordingRepository(options?: {
   readonly listings?: readonly OriginBackfillListingRecord[];
   readonly identifierDuplicateCount?: number;
   readonly certificationDuplicateCount?: number;
+  readonly originProfileDuplicateCount?: number;
   readonly failOnIdentifierChunkIndex?: number;
   readonly failOnCertificationChunkIndex?: number;
+  readonly failOnOriginProfileChunkIndex?: number;
   readonly failureMessage?: string;
   readonly nextAfterProductId?: string | null;
   readonly nextAfterMasterId?: string | null;
 }) {
   const identifierChunks: (readonly ProductIdentifierBackfillRow[])[] = [];
   const certificationChunks: (readonly ProductCertificationBackfillRow[])[] = [];
+  const originProfileChunks: (readonly ProductOriginProfileBackfillRow[])[] = [];
   const fetchOptions: OriginBackfillFetchOptions[] = [];
 
   const repository: OriginBackfillRepository = {
@@ -101,12 +107,26 @@ function createRecordingRepository(options?: {
         skippedDuplicates: dupes,
       };
     },
+    async upsertOriginProfiles(rows) {
+      const idx = originProfileChunks.length;
+      if (options?.failOnOriginProfileChunkIndex === idx) {
+        throw new Error(options.failureMessage ?? 'simulated origin profile chunk failure');
+      }
+      originProfileChunks.push(rows);
+      const dupes = Math.min(rows.length, options?.originProfileDuplicateCount ?? 0);
+      return {
+        attempted: rows.length,
+        inserted: rows.length - dupes,
+        skippedDuplicates: dupes,
+      };
+    },
   };
 
   return {
     repository,
     identifierChunks,
     certificationChunks,
+    originProfileChunks,
     fetchOptions,
     get fetchLimits() {
       return fetchOptions.map(o => o.limit);
@@ -2296,6 +2316,591 @@ describe('backfill-origin-records (Phase 2.5 backfill writer & CLI, DOS/Rate#437
       assert.equal(cliReport.input_summary.records_processed, 3);
       assert.equal(cliReport.deduplication.origin_conflicts_nulled, 1);
       assert.equal(cliReport.master_origin_consensus.masters_conflicted, 1);
+      assert.equal(cliReport.deduplication.planned_origin_profile_rows, 1);
+      assert.equal(cliReport.planned_breakdown.origin_profiles_by_status.conflicted, 1);
+    });
+  });
+
+  describe('Standalone rate.product_origin_profiles backfill writer (Option A2, DOS/Rate#4418)', () => {
+    it('validates product_origin_profiles rows strictly against all SQL CHECK and trigger invariants', () => {
+      const validResolved: ProductOriginProfileBackfillRow = {
+        master_product_id: MASTER_1,
+        country_of_origin: 'JP',
+        origin_status: 'resolved',
+        conflicting_countries: null,
+        provenance: DB_EXTRACTED_PROVENANCE,
+        source_url: 'https://rate.vn/products/meiji-step-800g',
+        source_listing_count: 3,
+        verified_at: null,
+      };
+      const validConflicted: ProductOriginProfileBackfillRow = {
+        master_product_id: MASTER_2,
+        country_of_origin: null,
+        origin_status: 'conflicted',
+        conflicting_countries: ['CN', 'VN'],
+        provenance: DB_EXTRACTED_PROVENANCE,
+        source_url: null,
+        source_listing_count: 2,
+        verified_at: null,
+      };
+      const validUnknown: ProductOriginProfileBackfillRow = {
+        master_product_id: MASTER_3,
+        country_of_origin: null,
+        origin_status: 'unknown',
+        conflicting_countries: null,
+        provenance: DB_EXTRACTED_PROVENANCE,
+        source_url: null,
+        source_listing_count: 0,
+        verified_at: null,
+      };
+
+      assert.doesNotThrow(() => validateOriginProfileBackfillRow(validResolved));
+      assert.doesNotThrow(() => validateOriginProfileBackfillRow(validConflicted));
+      assert.doesNotThrow(() => validateOriginProfileBackfillRow(validUnknown));
+
+      // Invalid UUID
+      assert.throws(() =>
+        validateOriginProfileBackfillRow({ ...validResolved, master_product_id: 'bad-uuid' })
+      );
+      // Disallowed origin_status
+      assert.throws(() =>
+        validateOriginProfileBackfillRow({
+          ...validResolved,
+          origin_status: 'pending' as ProductOriginProfileBackfillRow['origin_status'],
+        })
+      );
+      // Resolved requires uppercase ISO-2 country_of_origin and null conflicting_countries
+      assert.throws(() =>
+        validateOriginProfileBackfillRow({ ...validResolved, country_of_origin: null })
+      );
+      assert.throws(() =>
+        validateOriginProfileBackfillRow({ ...validResolved, country_of_origin: 'jp' })
+      );
+      assert.throws(() =>
+        validateOriginProfileBackfillRow({ ...validResolved, country_of_origin: 'JPN' })
+      );
+      assert.throws(() =>
+        validateOriginProfileBackfillRow({ ...validResolved, conflicting_countries: ['CN', 'JP'] })
+      );
+      // Conflicted requires null country_of_origin and sorted unique ISO-2 array len >= 2
+      assert.throws(() =>
+        validateOriginProfileBackfillRow({ ...validConflicted, country_of_origin: 'CN' })
+      );
+      assert.throws(() =>
+        validateOriginProfileBackfillRow({ ...validConflicted, conflicting_countries: null })
+      );
+      assert.throws(() =>
+        validateOriginProfileBackfillRow({ ...validConflicted, conflicting_countries: ['CN'] })
+      );
+      assert.throws(() =>
+        validateOriginProfileBackfillRow({
+          ...validConflicted,
+          conflicting_countries: ['VN', 'CN'],
+        })
+      );
+      assert.throws(() =>
+        validateOriginProfileBackfillRow({
+          ...validConflicted,
+          conflicting_countries: ['CN', 'CN'],
+        })
+      );
+      assert.throws(() =>
+        validateOriginProfileBackfillRow({
+          ...validConflicted,
+          conflicting_countries: ['cn', 'VN'],
+        })
+      );
+      // Unknown requires both country_of_origin and conflicting_countries to be null
+      assert.throws(() =>
+        validateOriginProfileBackfillRow({ ...validUnknown, country_of_origin: 'VN' })
+      );
+      assert.throws(() =>
+        validateOriginProfileBackfillRow({ ...validUnknown, conflicting_countries: ['CN', 'VN'] })
+      );
+      // Provenance, source_listing_count, verified_at, source_url guards
+      assert.throws(() =>
+        validateOriginProfileBackfillRow({
+          ...validResolved,
+          provenance: 'brand_official' as ProductOriginProfileBackfillRow['provenance'],
+        })
+      );
+      assert.throws(() =>
+        validateOriginProfileBackfillRow({ ...validResolved, source_listing_count: -1 })
+      );
+      assert.throws(() =>
+        validateOriginProfileBackfillRow({ ...validResolved, source_listing_count: -0 })
+      );
+      assert.throws(() =>
+        validateOriginProfileBackfillRow({ ...validResolved, source_listing_count: 1.5 })
+      );
+      assert.throws(() =>
+        validateOriginProfileBackfillRow({
+          ...validResolved,
+          verified_at: '2026-12-19T00:00:00Z' as unknown as null,
+        })
+      );
+      assert.throws(() =>
+        validateOriginProfileBackfillRow({
+          ...validResolved,
+          source_url: 'https://user:secret@rate.vn/p/1',
+        })
+      );
+      assert.throws(() =>
+        validateOriginProfileBackfillRow({
+          ...validResolved,
+          source_url: 'https://shop.example.vn/?contact=owner@example.vn',
+        })
+      );
+    });
+
+    it('plans standalone FMCG resolved profiles, permutation-invariant multi-country conflicts, and skips missing masters', () => {
+      const fmcgResolvedRecord: OriginBackfillListingRecord = {
+        id: 'fmcg-standalone-1',
+        master_product_id: MASTER_1,
+        name: 'Sữa bột Meiji Step 800g',
+        specifications: {
+          custom_fields: {
+            origin_country: 'Nhật Bản',
+          },
+        },
+        source_priority: 2,
+      };
+      const fmcgCorroboratingListing: OriginBackfillListingRecord = {
+        id: 'fmcg-listing-1',
+        master_product_id: MASTER_1,
+        title: 'Sữa Meiji Step 800g nội địa Nhật',
+        attributes: [{ name: 'Xuất xứ', value: 'Japan' }],
+        source_url: 'https://concung.com/sua-meiji-step-800g',
+        source_priority: 1,
+      };
+      const fmcgDisagreeingLowerListing: OriginBackfillListingRecord = {
+        id: 'fmcg-listing-2-disagree',
+        master_product_id: MASTER_1,
+        title: 'Sữa Meiji Step 800g',
+        attributes: [{ name: 'Xuất xứ', value: 'Trung Quốc' }],
+        source_url: 'https://wrong-origin.example.vn/should-not-attach',
+        source_priority: 1,
+      };
+
+      const conflictA: OriginBackfillListingRecord = {
+        id: 'conflict-a',
+        master_product_id: MASTER_2,
+        title: 'Bỉm Merries Size M',
+        attributes: [{ name: 'Xuất xứ', value: 'Việt Nam' }],
+        source_url: 'https://z-shop.example.vn/merries',
+        source_priority: 1,
+      };
+      const conflictB: OriginBackfillListingRecord = {
+        id: 'conflict-b',
+        master_product_id: MASTER_2,
+        title: 'Bỉm Merries Size M',
+        attributes: [{ name: 'Xuất xứ', value: 'Trung Quốc' }],
+        source_url: 'https://a-shop.example.vn/merries',
+        source_priority: 1,
+      };
+      const conflictC: OriginBackfillListingRecord = {
+        id: 'conflict-c',
+        master_product_id: MASTER_2,
+        title: 'Bỉm Merries Size M',
+        attributes: [{ name: 'Xuất xứ', value: 'Nhật Bản' }],
+        source_url: 'https://m-shop.example.vn/merries',
+        source_priority: 1,
+      };
+      const missingOriginMaster: OriginBackfillListingRecord = {
+        id: 'missing-origin-master',
+        master_product_id: MASTER_3,
+        title: 'Dịch vụ khám tổng quát (no physical origin)',
+        source_priority: 2,
+      };
+
+      const basePlan = planOriginBackfill([
+        fmcgResolvedRecord,
+        fmcgCorroboratingListing,
+        fmcgDisagreeingLowerListing,
+        conflictA,
+        conflictB,
+        conflictC,
+        missingOriginMaster,
+      ]);
+
+      // Zero identifiers/certifications on standalone FMCG masters, yet origin_profiles are planned!
+      assert.equal(basePlan.identifiers.length, 0);
+      assert.equal(basePlan.certifications.length, 0);
+      assert.equal(basePlan.input_summary.skipped_no_extractable_signals, 1);
+      assert.equal(basePlan.input_summary.listings_with_origin, 6);
+      assert.equal(basePlan.deduplication.planned_origin_profile_rows, 2);
+      assert.equal(basePlan.planned_breakdown.origin_profiles_by_status.resolved, 1);
+      assert.equal(basePlan.planned_breakdown.origin_profiles_by_status.conflicted, 1);
+      assert.equal(basePlan.planned_breakdown.origin_profiles_by_status.unknown, 0);
+
+      const resolvedProfile = basePlan.origin_profiles.find(p => p.master_product_id === MASTER_1);
+      assert.deepEqual(resolvedProfile, {
+        master_product_id: MASTER_1,
+        country_of_origin: 'JP',
+        origin_status: 'resolved',
+        conflicting_countries: null,
+        provenance: DB_EXTRACTED_PROVENANCE,
+        source_url: 'https://concung.com/sua-meiji-step-800g',
+        source_listing_count: 2, // priority-2 master + corroborating JP listing (excludes CN listing)
+        verified_at: null,
+      });
+
+      const conflictedProfile = basePlan.origin_profiles.find(
+        p => p.master_product_id === MASTER_2
+      );
+      assert.deepEqual(conflictedProfile, {
+        master_product_id: MASTER_2,
+        country_of_origin: null,
+        origin_status: 'conflicted',
+        conflicting_countries: ['CN', 'JP', 'VN'],
+        provenance: DB_EXTRACTED_PROVENANCE,
+        source_url: 'https://a-shop.example.vn/merries',
+        source_listing_count: 3,
+        verified_at: null,
+      });
+
+      assert.equal(
+        basePlan.origin_profiles.find(p => p.master_product_id === MASTER_3),
+        undefined
+      );
+
+      // Permutation invariance across all 6 orderings of the 3 conflicting listings
+      for (const perm of permutations3([conflictA, conflictB, conflictC])) {
+        const permPlan = planOriginBackfill([...perm]);
+        assert.deepEqual(permPlan.origin_profiles, [conflictedProfile]);
+      }
+    });
+
+    it('persists origin_profiles idempotently via --apply and reports partial failure cleanly', async () => {
+      const records: OriginBackfillListingRecord[] = [
+        {
+          id: 'fmcg-1',
+          master_product_id: MASTER_1,
+          title: 'Sữa Meiji 800g',
+          attributes: [{ name: 'Xuất xứ', value: 'Nhật Bản' }],
+          source_url: 'https://concung.com/meiji',
+        },
+        {
+          id: 'conflict-1',
+          master_product_id: MASTER_2,
+          title: 'Máy lọc không khí',
+          attributes: [{ name: 'Xuất xứ', value: 'Trung Quốc' }],
+        },
+        {
+          id: 'conflict-2',
+          master_product_id: MASTER_2,
+          title: 'Máy lọc không khí',
+          attributes: [{ name: 'Xuất xứ', value: 'Thái Lan' }],
+        },
+      ];
+
+      // Dry-run performs zero origin_profiles writes
+      const drySpy = createRecordingRepository();
+      const dryReport = await runOriginBackfill(records, { repository: drySpy.repository });
+      assert.equal(drySpy.originProfileChunks.length, 0);
+      assert.equal(dryReport.deduplication.planned_origin_profile_rows, 2);
+      assert.equal(dryReport.writes.origin_profile_chunks_executed, 0);
+      assert.equal(dryReport.writes.origin_profile_rows_attempted, 0);
+
+      // Apply with batchSize=1 writes 2 chunks and counts duplicates cleanly on idempotent re-run
+      const applySpy = createRecordingRepository({ originProfileDuplicateCount: 1 });
+      const applyReport = await runOriginBackfill(records, {
+        apply: true,
+        batchSize: 1,
+        repository: applySpy.repository,
+      });
+      assert.equal(applySpy.originProfileChunks.length, 2);
+      assert.equal(applyReport.writes.origin_profile_chunks_executed, 2);
+      assert.equal(applyReport.writes.origin_profile_rows_attempted, 2);
+      assert.equal(applyReport.writes.origin_profile_rows_inserted, 0);
+      assert.equal(applyReport.writes.origin_profile_rows_skipped_duplicates, 2);
+      assert.equal(applyReport.zero_pii_audit.passed, true);
+
+      // Partial failure on chunk 1 preserves chunk 0 committed count and non-advancing cursors
+      const failSpy = createRecordingRepository({
+        failOnOriginProfileChunkIndex: 1,
+        failureMessage: 'simulated origin profile write timeout',
+      });
+      await assert.rejects(
+        () =>
+          runOriginBackfill(records, {
+            apply: true,
+            batchSize: 1,
+            afterProductId: PROD_1,
+            nextAfterProductId: PROD_2,
+            productsExhausted: true,
+            repository: failSpy.repository,
+          }),
+        (err: unknown) => {
+          assert.ok(err instanceof OriginBackfillExecutionError);
+          assert.equal(err.partialReport.status, 'partial_failure');
+          assert.equal(err.partialReport.failure?.table, 'product_origin_profiles');
+          assert.equal(err.partialReport.failure?.chunk_index, 1);
+          assert.equal(err.partialReport.writes.origin_profile_chunks_executed, 1);
+          assert.equal(err.partialReport.writes.origin_profile_rows_inserted, 1);
+          assert.equal(err.partialReport.cursors.next_after_product_id, PROD_1);
+          assert.equal(err.partialReport.cursors.products_exhausted, false);
+          assert.equal(err.partialReport.zero_pii_audit.passed, true);
+          return true;
+        }
+      );
+    });
+
+    it('upserts product_origin_profiles with ignoreDuplicates=true, filters orphans, and surfaces clear PGRST205/42P01 diagnostics', async () => {
+      assert.equal(PRODUCT_ORIGIN_PROFILES_CONFLICT_TARGET, 'master_product_id');
+
+      const existingProfiles = new Map<string, ProductOriginProfileBackfillRow>([
+        [
+          MASTER_1,
+          {
+            master_product_id: MASTER_1,
+            country_of_origin: 'JP',
+            origin_status: 'resolved',
+            conflicting_countries: null,
+            provenance: 'brand_official' as unknown as typeof DB_EXTRACTED_PROVENANCE,
+            source_url: 'https://meiji.co.jp/official',
+            source_listing_count: 1,
+            verified_at: null,
+          },
+        ],
+      ]);
+      const upsertCalls: Array<{
+        rows: readonly ProductOriginProfileBackfillRow[];
+        options: { onConflict: string; ignoreDuplicates: boolean };
+      }> = [];
+      let simulatedError: { code: string; message: string } | null = null;
+
+      const mockRateClient = {
+        from(table: string) {
+          if (table === 'master_products') {
+            return {
+              select() {
+                return {
+                  in(_col: string, vals: string[]) {
+                    const valid = vals.filter(id => id === MASTER_1 || id === MASTER_2);
+                    return Promise.resolve({ data: valid.map(id => ({ id })), error: null });
+                  },
+                };
+              },
+            };
+          }
+          if (table === 'product_origin_profiles') {
+            return {
+              upsert(
+                rows: readonly ProductOriginProfileBackfillRow[],
+                options: { onConflict: string; ignoreDuplicates: boolean }
+              ) {
+                upsertCalls.push({ rows, options });
+                return {
+                  select() {
+                    if (simulatedError) {
+                      return Promise.resolve({ data: null, error: simulatedError });
+                    }
+                    const inserted: Array<{ master_product_id: string }> = [];
+                    for (const row of rows) {
+                      if (!existingProfiles.has(row.master_product_id)) {
+                        existingProfiles.set(row.master_product_id, row);
+                        inserted.push({ master_product_id: row.master_product_id });
+                      }
+                    }
+                    return Promise.resolve({ data: inserted, error: null });
+                  },
+                };
+              },
+            };
+          }
+          throw new Error(`Unexpected table: ${table}`);
+        },
+      };
+
+      const repo = createSupabaseOriginBackfillRepository({
+        schema: () => mockRateClient,
+      } as unknown as SupabaseClient);
+
+      const batch: ProductOriginProfileBackfillRow[] = [
+        {
+          master_product_id: MASTER_1,
+          country_of_origin: 'CN',
+          origin_status: 'resolved',
+          conflicting_countries: null,
+          provenance: DB_EXTRACTED_PROVENANCE,
+          source_url: 'https://crawler.example.vn/item-1',
+          source_listing_count: 2,
+          verified_at: null,
+        },
+        {
+          master_product_id: MASTER_2,
+          country_of_origin: null,
+          origin_status: 'conflicted',
+          conflicting_countries: ['DE', 'NZ'],
+          provenance: DB_EXTRACTED_PROVENANCE,
+          source_url: null,
+          source_listing_count: 2,
+          verified_at: null,
+        },
+        {
+          master_product_id: MASTER_ORPHAN,
+          country_of_origin: 'VN',
+          origin_status: 'resolved',
+          conflicting_countries: null,
+          provenance: DB_EXTRACTED_PROVENANCE,
+          source_url: null,
+          source_listing_count: 1,
+          verified_at: null,
+        },
+      ];
+
+      const res = await repo.upsertOriginProfiles(batch);
+      assert.deepEqual(res, {
+        attempted: 3,
+        inserted: 1,
+        skippedDuplicates: 1,
+        skippedOrphaned: 1,
+      });
+      assert.equal(upsertCalls.length, 1);
+      assert.deepEqual(upsertCalls[0]?.options, {
+        onConflict: 'master_product_id',
+        ignoreDuplicates: true,
+      });
+      // Existing brand_official record for MASTER_1 must NEVER be downgraded
+      assert.equal(existingProfiles.get(MASTER_1)?.country_of_origin, 'JP');
+      assert.equal(existingProfiles.get(MASTER_1)?.provenance as string, 'brand_official');
+      assert.deepEqual(existingProfiles.get(MASTER_2)?.conflicting_countries, ['DE', 'NZ']);
+
+      // Re-running is 100% idempotent (0 new inserts, 2 duplicates skipped)
+      const secondRes = await repo.upsertOriginProfiles(batch.slice(0, 2));
+      assert.deepEqual(secondRes, {
+        attempted: 2,
+        inserted: 0,
+        skippedDuplicates: 2,
+        skippedOrphaned: 0,
+      });
+
+      // PGRST205 (schema cache miss before DOS/DOS.Me#3059 deploy) produces a clear, Zero-PII diagnostic
+      simulatedError = {
+        code: 'PGRST205',
+        message: "Could not find the table 'rate.product_origin_profiles' in the schema cache",
+      };
+      await assert.rejects(
+        () => repo.upsertOriginProfiles(batch.slice(0, 1)),
+        /rate\.product_origin_profiles is unavailable \(PGRST205\): deploy migration DOS\/DOS\.Me#3059/
+      );
+
+      // 42P01 (PostgreSQL undefined table) produces a clear, Zero-PII diagnostic
+      simulatedError = {
+        code: '42P01',
+        message: 'relation "rate.product_origin_profiles" does not exist',
+      };
+      await assert.rejects(
+        () => repo.upsertOriginProfiles(batch.slice(0, 1)),
+        /rate\.product_origin_profiles is unavailable \(42P01\): deploy migration DOS\/DOS\.Me#3059/
+      );
+
+      // End-to-end via runOriginBackfill: PGRST205 message survives Zero-PII audit without digit redaction
+      simulatedError = {
+        code: 'PGRST205',
+        message: "Could not find the table 'rate.product_origin_profiles' in the schema cache",
+      };
+      await assert.rejects(
+        () =>
+          runOriginBackfill(
+            [
+              {
+                id: 'fmcg-pre-deploy',
+                master_product_id: MASTER_1,
+                title: 'Sữa Meiji 800g',
+                attributes: [{ name: 'Xuất xứ', value: 'Nhật Bản' }],
+              },
+            ],
+            { apply: true, repository: repo }
+          ),
+        (err: unknown) => {
+          assert.ok(err instanceof OriginBackfillExecutionError);
+          assert.equal(err.partialReport.failure?.table, 'product_origin_profiles');
+          assert.match(
+            err.partialReport.failure?.message ?? '',
+            /rate\.product_origin_profiles is unavailable \(PGRST205\): deploy migration DOS\/DOS\.Me#3059/
+          );
+          assert.equal(err.partialReport.zero_pii_audit.passed, true);
+          return true;
+        }
+      );
+    });
+
+    it('enforces Zero-PII payload audit across planned origin_profiles rows', () => {
+      const piiProbe = '0912345678';
+      assert.throws(
+        () =>
+          assertZeroPiiBackfillPayload(
+            [],
+            [],
+            [piiProbe],
+            [
+              {
+                master_product_id: MASTER_1,
+                country_of_origin: 'VN',
+                origin_status: 'resolved',
+                conflicting_countries: null,
+                provenance: DB_EXTRACTED_PROVENANCE,
+                source_url: `https://shop.example.vn/item/${piiProbe}`,
+                source_listing_count: 1,
+                verified_at: null,
+              },
+            ]
+          ),
+        /Zero-PII audit failed/
+      );
+    });
+
+    it('excludes non-physical masters (service/place/organization) from planned origin_profiles', () => {
+      const MASTER_SVC = '55555555-5555-4555-8555-555555555551';
+      const MASTER_PLACE = '55555555-5555-4555-8555-555555555552';
+      const MASTER_ORG = '55555555-5555-4555-8555-555555555553';
+      const plan = planOriginBackfill([
+        {
+          id: 'phys-explicit',
+          master_product_id: MASTER_1,
+          entity_type: 'product',
+          title: 'Dầu ăn Neptune 1L',
+          attributes: [{ name: 'Xuất xứ', value: 'Việt Nam' }],
+        },
+        {
+          id: 'phys-null',
+          master_product_id: MASTER_2,
+          entity_type: null,
+          title: 'Sữa Meiji 800g',
+          attributes: [{ name: 'Xuất xứ', value: 'Nhật Bản' }],
+        },
+        {
+          id: 'svc-1',
+          master_product_id: MASTER_SVC,
+          entity_type: 'service',
+          title: 'Thẻ tín dụng Visa Platinum',
+          attributes: [{ name: 'Xuất xứ', value: 'Hoa Kỳ' }],
+        },
+        {
+          id: 'place-1',
+          master_product_id: MASTER_PLACE,
+          entity_type: 'place',
+          title: 'Nha khoa Quốc tế',
+          attributes: [{ name: 'Xuất xứ', value: 'Đức' }],
+        },
+        {
+          id: 'org-1',
+          master_product_id: MASTER_ORG,
+          entity_type: 'organization',
+          title: 'Trung tâm Anh ngữ ABC',
+          attributes: [{ name: 'Xuất xứ', value: 'Anh' }],
+        },
+      ]);
+
+      assert.deepEqual(
+        plan.origin_profiles.map(p => ({ id: p.master_product_id, country: p.country_of_origin })),
+        [
+          { id: MASTER_1, country: 'VN' },
+          { id: MASTER_2, country: 'JP' },
+        ]
+      );
     });
   });
 });

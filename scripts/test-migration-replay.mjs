@@ -896,6 +896,227 @@ try {
     'revoked attestation must remain non-deletable'
   );
 
+  // Product Origin Profiles sidecar table (20270120570000, DOS/Rate#4418 / DOS/DOS.Me#3059):
+  // public read-only SELECT for anon/authenticated, zero writes, zero access
+  // for authenticator/rate_worker, strict ISO-2 & fail-closed row-level CHECKs,
+  // guard trigger enforcing ISO-2 array elements, distinctness, and created_at immutability.
+  for (const role of ['authenticator', 'rate_worker']) {
+    assert.throws(
+      () =>
+        asRole(role, 'SELECT master_product_id FROM rate.product_origin_profiles'),
+      /permission denied/,
+      `${role} must not read rate.product_origin_profiles`
+    );
+  }
+  for (const role of ['anon', 'authenticated']) {
+    assert.equal(
+      asRole(role, 'SELECT count(*) FROM rate.product_origin_profiles'),
+      '0'
+    );
+    assert.throws(
+      () =>
+        asRole(
+          role,
+          `INSERT INTO rate.product_origin_profiles (master_product_id, country_of_origin, origin_status)
+           VALUES ('55555555-5555-4555-8555-555555554334', 'VN', 'resolved')`
+        ),
+      /permission denied/,
+      `${role} must not write rate.product_origin_profiles`
+    );
+  }
+  sql(`
+    INSERT INTO rate.master_products (id, brand, model, model_key, name, slug, status)
+    VALUES
+      ('66666666-6666-4666-8666-666666664418', 'Meiji', 'Step 800g', 'meiji_step_800g_4418', 'Sua bot Meiji Step 800g', 'meiji-step-800g-4418', 'published'),
+      ('77777777-7777-4777-8777-777777774418', 'Aptamil', 'Profutura 800g', 'aptamil_profutura_800g_4418', 'Sua bot Aptamil Profutura 800g', 'aptamil-profutura-800g-4418', 'published'),
+      ('88888888-8888-4888-8888-888888884418', 'UnknownOrigin', 'Test SKU', 'unknown_origin_test_4418', 'Unknown Origin Test', 'unknown-origin-test-4418', 'published')
+    ON CONFLICT (id) DO NOTHING;
+  `);
+  // Valid resolved, conflicted, and unknown rows
+  asRole(
+    'service_role',
+    `INSERT INTO rate.product_origin_profiles (
+       master_product_id, country_of_origin, origin_status, conflicting_countries,
+       provenance, source_url, source_listing_count
+     ) VALUES
+       ('66666666-6666-4666-8666-666666664418', 'JP', 'resolved', NULL, 'open_catalog', 'https://rate.vn/products/meiji-step-800g', 3),
+       ('77777777-7777-4777-8777-777777774418', NULL, 'conflicted', ARRAY['DE', 'NZ'], 'open_catalog', NULL, 2),
+       ('88888888-8888-4888-8888-888888884418', NULL, 'unknown', NULL, 'open_catalog', NULL, 0)`
+  );
+  assert.equal(
+    asRole(
+      'anon',
+      `SELECT country_of_origin || ':' || origin_status || ':' || source_listing_count::text
+       FROM rate.product_origin_profiles
+       WHERE master_product_id = '66666666-6666-4666-8666-666666664418'`
+    ),
+    'JP:resolved:3'
+  );
+  assert.equal(
+    asRole(
+      'authenticated',
+      `SELECT origin_status || ':' || array_to_string(conflicting_countries, ',')
+       FROM rate.product_origin_profiles
+       WHERE master_product_id = '77777777-7777-4777-8777-777777774418'`
+    ),
+    'conflicted:DE,NZ'
+  );
+  // Fail-closed row-level CHECK constraints
+  assert.throws(
+    () =>
+      asRole(
+        'service_role',
+        `INSERT INTO rate.product_origin_profiles (master_product_id, country_of_origin, origin_status)
+         VALUES ('55555555-5555-4555-8555-555555554334', NULL, 'resolved')`
+      ),
+    /product_origin_profiles_resolved_country_check/,
+    'resolved status must require non-null country_of_origin'
+  );
+  assert.throws(
+    () =>
+      asRole(
+        'service_role',
+        `INSERT INTO rate.product_origin_profiles (master_product_id, country_of_origin, origin_status, conflicting_countries)
+         VALUES ('55555555-5555-4555-8555-555555554334', 'VN', 'conflicted', ARRAY['CN', 'VN'])`
+      ),
+    /product_origin_profiles_resolved_country_check/,
+    'conflicted status must require country_of_origin IS NULL'
+  );
+  assert.throws(
+    () =>
+      asRole(
+        'service_role',
+        `INSERT INTO rate.product_origin_profiles (master_product_id, country_of_origin, origin_status)
+         VALUES ('55555555-5555-4555-8555-555555554334', 'VN', 'unknown')`
+      ),
+    /product_origin_profiles_resolved_country_check/,
+    'unknown status must require country_of_origin IS NULL'
+  );
+  assert.throws(
+    () =>
+      asRole(
+        'service_role',
+        `INSERT INTO rate.product_origin_profiles (master_product_id, country_of_origin, origin_status, conflicting_countries)
+         VALUES ('55555555-5555-4555-8555-555555554334', NULL, 'conflicted', NULL)`
+      ),
+    /product_origin_profiles_conflicted_requires_countries_check/,
+    'conflicted status must require non-null conflicting_countries'
+  );
+  assert.throws(
+    () =>
+      asRole(
+        'service_role',
+        `INSERT INTO rate.product_origin_profiles (master_product_id, country_of_origin, origin_status, conflicting_countries)
+         VALUES ('55555555-5555-4555-8555-555555554334', NULL, 'conflicted', ARRAY['VN'])`
+      ),
+    /product_origin_profiles_conflicting_countries_check|product_origin_profiles_conflicted_requires_countries_check/,
+    'conflicted status must require at least 2 conflicting countries'
+  );
+  assert.throws(
+    () =>
+      asRole(
+        'service_role',
+        `INSERT INTO rate.product_origin_profiles (master_product_id, country_of_origin, origin_status, conflicting_countries)
+         VALUES ('55555555-5555-4555-8555-555555554334', 'VN', 'resolved', ARRAY['CN', 'VN'])`
+      ),
+    /product_origin_profiles_non_conflicted_null_countries_check/,
+    'resolved status must require conflicting_countries IS NULL'
+  );
+  assert.throws(
+    () =>
+      asRole(
+        'service_role',
+        `INSERT INTO rate.product_origin_profiles (master_product_id, country_of_origin, origin_status, conflicting_countries)
+         VALUES ('55555555-5555-4555-8555-555555554334', NULL, 'conflicted', ARRAY['CN', NULL])`
+      ),
+    /product_origin_profiles_conflicting_countries_check|uppercase ISO-2 code/,
+    'conflicting_countries must reject NULL array elements'
+  );
+  assert.throws(
+    () =>
+      asRole(
+        'service_role',
+        `INSERT INTO rate.product_origin_profiles (master_product_id, country_of_origin, origin_status)
+         VALUES ('55555555-5555-4555-8555-555555554334', 'vn', 'resolved')`
+      ),
+    /product_origin_profiles_country_of_origin_check/,
+    'country_of_origin must enforce uppercase ISO-2 regex'
+  );
+  assert.throws(
+    () =>
+      asRole(
+        'service_role',
+        `INSERT INTO rate.product_origin_profiles (master_product_id, country_of_origin, origin_status, conflicting_countries)
+         VALUES ('55555555-5555-4555-8555-555555554334', NULL, 'conflicted', ARRAY['cn', 'VN'])`
+      ),
+    /uppercase ISO-2 code/,
+    'conflicting_countries elements must enforce uppercase ISO-2 regex'
+  );
+  assert.throws(
+    () =>
+      asRole(
+        'service_role',
+        `INSERT INTO rate.product_origin_profiles (master_product_id, country_of_origin, origin_status, conflicting_countries)
+         VALUES ('55555555-5555-4555-8555-555555554334', NULL, 'conflicted', ARRAY['VN', 'VN'])`
+      ),
+    /must not contain duplicate country codes/,
+    'conflicting_countries must reject duplicate ISO-2 entries'
+  );
+  assert.throws(
+    () =>
+      asRole(
+        'service_role',
+        `INSERT INTO rate.product_origin_profiles (master_product_id, country_of_origin, origin_status, source_url)
+         VALUES ('55555555-5555-4555-8555-555555554334', 'VN', 'resolved', 'javascript:alert(1)')`
+      ),
+    /product_origin_profiles_source_url_check/,
+    'source_url must enforce http(s):// scheme'
+  );
+  assert.throws(
+    () =>
+      asRole(
+        'service_role',
+        `INSERT INTO rate.product_origin_profiles (master_product_id, country_of_origin, origin_status, source_listing_count)
+         VALUES ('55555555-5555-4555-8555-555555554334', 'VN', 'resolved', -1)`
+      ),
+    /product_origin_profiles_source_listing_count_check/,
+    'source_listing_count must reject negative numbers'
+  );
+  // Guard trigger preserves created_at and updates updated_at on UPDATE
+  const createdBefore = asRole(
+    'service_role',
+    `SELECT created_at::text FROM rate.product_origin_profiles WHERE master_product_id = '66666666-6666-4666-8666-666666664418'`
+  );
+  asRole(
+    'service_role',
+    `UPDATE rate.product_origin_profiles
+     SET provenance = 'brand_official',
+         created_at = '2000-01-01T00:00:00Z'::timestamptz,
+         verified_at = now()
+     WHERE master_product_id = '66666666-6666-4666-8666-666666664418'`
+  );
+  assert.equal(
+    asRole(
+      'service_role',
+      `SELECT created_at::text FROM rate.product_origin_profiles WHERE master_product_id = '66666666-6666-4666-8666-666666664418'`
+    ),
+    createdBefore,
+    'trg_product_origin_profiles_guard must preserve created_at on UPDATE'
+  );
+  // Deleting master_products cascades to product_origin_profiles
+  asRole(
+    'service_role',
+    `DELETE FROM rate.master_products WHERE id = '88888888-8888-4888-8888-888888884418'`
+  );
+  assert.equal(
+    asRole(
+      'service_role',
+      `SELECT count(*) FROM rate.product_origin_profiles WHERE master_product_id = '88888888-8888-4888-8888-888888884418'`
+    ),
+    '0',
+    'deleting rate.master_products must cascade to rate.product_origin_profiles'
+  );
+
   console.log(
     `Rate migration replay passed: ${migrations.length} migrations applied twice on PostgreSQL 17, catalog/queue/vote RPCs exercised`
   );
