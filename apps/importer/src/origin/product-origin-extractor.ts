@@ -930,6 +930,73 @@ const ISO_KNOWN_CERT_NUMBER_RE =
   /(?<![A-Z0-9/])(ISO(?:\/(?:IEC|TS))?\s{1,2}(?:9001|14001|13485|22000|22716|45001|27001|17025|10993|50001|15378|16128|16949))(?![0-9:-])/gi;
 const FSC_LICENSE_RE = /(?<![A-Z0-9/])(FSC[\s-]{1,2}C\d{6})(?![A-Z0-9])/gi;
 
+const EMBEDDED_DIGIT_RUN_RE = /(?<![A-Za-z0-9])(\d(?:[\s.-]?\d){7,19})(?![A-Za-z0-9])/g;
+const CERT_FALLBACK_STRUCTURED_TOKEN_RE = /^[A-Z0-9Đ][A-Z0-9Đ._/:-]{4,63}$/iu;
+const CERT_FALLBACK_HAS_DELIMITER_RE = /[/:_-]/;
+const ICT_ALPHANUMERIC_CERT_TOKEN_RE = /^[A-Z][A-Z0-9]{11,23}$/i;
+
+function containsSensitiveDigitRun(text: string): boolean {
+  if (
+    IMEI_VALUE_PREFIX_RE.test(text) ||
+    MST_CCCD_VALUE_PREFIX_RE.test(text) ||
+    SERIAL_VALUE_PREFIX_RE.test(text) ||
+    PHONE_VALUE_PREFIX_RE.test(text) ||
+    VN_BRANCH_MST_FORMAT_RE.test(text) ||
+    INTL_PHONE_PREFIX_RE.test(text) ||
+    VN_INTL_PHONE_RE.test(text) ||
+    DOT_PHONE_FORMAT_RE.test(text)
+  ) {
+    return true;
+  }
+
+  EMBEDDED_DIGIT_RUN_RE.lastIndex = 0;
+  let count = 0;
+  let match: RegExpExecArray | null;
+  while ((match = EMBEDDED_DIGIT_RUN_RE.exec(text)) !== null) {
+    count += 1;
+    if (count > MAX_REGEX_MATCHES) break;
+    const rawRun = match[1];
+    if (!rawRun) continue;
+    if (VN_BRANCH_MST_FORMAT_RE.test(rawRun) || DOT_PHONE_FORMAT_RE.test(rawRun)) {
+      return true;
+    }
+    const digits = rawRun.replace(/[\s.-]+/g, '');
+    if (
+      digits.length === 9 ||
+      digits.length === 12 ||
+      digits.length === 15 ||
+      digits.length === 16 ||
+      VN_HOTLINE_8_RE.test(digits) ||
+      VN_MOBILE_10_RE.test(digits) ||
+      VN_LANDLINE_10_11_RE.test(digits)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isValidCertFallbackToken(certType: ExtractedCertificationType, value: string): boolean {
+  const trimmed = sanitizeText(value, MAX_CERT_NUMBER_LENGTH);
+  if (!trimmed) return false;
+  if (
+    CERT_FALLBACK_STRUCTURED_TOKEN_RE.test(trimmed) &&
+    CERT_FALLBACK_HAS_DELIMITER_RE.test(trimmed) &&
+    /[0-9]/.test(trimmed)
+  ) {
+    return true;
+  }
+  if (
+    certType === 'ict_conformity' &&
+    ICT_ALPHANUMERIC_CERT_TOKEN_RE.test(trimmed) &&
+    /[0-9]/.test(trimmed) &&
+    /[A-Z].*[A-Z]/i.test(trimmed)
+  ) {
+    return true;
+  }
+  return false;
+}
+
 function normalizeCertNumber(raw: string): string | null {
   const cleaned = sanitizeText(raw, MAX_CERT_NUMBER_LENGTH)
     .replace(/\s+/g, ' ')
@@ -939,20 +1006,23 @@ function normalizeCertNumber(raw: string): string | null {
     return null;
   }
   if (!/[0-9]/.test(cleaned)) return null;
-  // Never accept PII/IMEI/phone tokens as certification numbers.
-  const digitsOnly = cleaned.replace(/[\s-]+/g, '');
+  // Never accept pure-digit PII (9-digit CMND, 10-digit MST/mobile, 11-digit landline,
+  // 12-digit CCCD/personal MST, 15/16-digit IMEI) or embedded phone/PII digit runs.
+  const digitsOnly = cleaned.replace(/[\s.-]+/g, '');
   if (PURE_DIGITS_RE.test(digitsOnly)) {
     if (
+      digitsOnly.length === 9 ||
+      digitsOnly.length === 10 ||
+      digitsOnly.length === 11 ||
+      digitsOnly.length === 12 ||
       digitsOnly.length === 15 ||
       digitsOnly.length === 16 ||
-      VN_HOTLINE_8_RE.test(digitsOnly) ||
-      VN_MOBILE_10_RE.test(digitsOnly) ||
-      VN_LANDLINE_10_11_RE.test(digitsOnly)
+      VN_HOTLINE_8_RE.test(digitsOnly)
     ) {
       return null;
     }
   }
-  if (VN_BRANCH_MST_FORMAT_RE.test(cleaned)) return null;
+  if (containsSensitiveDigitRun(cleaned)) return null;
   return cleaned.toUpperCase();
 }
 
@@ -1112,6 +1182,7 @@ interface NormalizedAttributeEntry {
   readonly rawName: string;
   readonly foldedName: string;
   readonly rawValue: string;
+  readonly wasNumeric: boolean;
 }
 
 const BARCODE_ATTR_NAMES: ReadonlySet<string> = new Set([
@@ -1235,16 +1306,19 @@ function collectAttributes(input: ProductOriginExtractionInput): NormalizedAttri
     const name = sanitizeText(rawName, MAX_ATTR_NAME_LENGTH);
     if (!name) return;
     let valueStr = '';
+    let wasNumeric = false;
     if (typeof rawValue === 'string') {
       valueStr = sanitizeText(rawValue, MAX_ATTR_VALUE_LENGTH);
     } else if (typeof rawValue === 'number' && Number.isFinite(rawValue)) {
       valueStr = String(rawValue);
+      wasNumeric = true;
     }
     if (!valueStr) return;
     out.push({
       rawName: name,
       foldedName: foldDiacritics(name),
       rawValue: valueStr,
+      wasNumeric,
     });
   };
 
@@ -1321,7 +1395,7 @@ export function extractRegulatoryCertifications(
       // First parse any explicit structured tokens inside the attribute value.
       const beforeCount = certs.length;
       extractCertsFromFreeText(attr.rawValue, certs, seen);
-      if (certs.length === beforeCount) {
+      if (certs.length === beforeCount && isValidCertFallbackToken(explicitType, attr.rawValue)) {
         addCert(certs, seen, explicitType, attr.rawValue);
       }
     } else {
@@ -1386,7 +1460,7 @@ export function extractProductOrigin(
     });
   };
 
-  const tryMpn = (raw: unknown, field: string): void => {
+  const tryMpn = (raw: unknown, field: string, marketCodeBucket: Set<string>): void => {
     if (raw === null || raw === undefined || typeof raw !== 'string') return;
     const trimmed = sanitizeText(raw, MAX_MPN_LENGTH + 16);
     if (!trimmed) return;
@@ -1490,7 +1564,7 @@ export function extractProductOrigin(
       source: EXTRACTOR_SOURCE,
     });
     for (const mc of embeddedMarketCodes) {
-      structuredMarketCodes.add(mc);
+      marketCodeBucket.add(mc);
     }
   };
 
@@ -1504,7 +1578,7 @@ export function extractProductOrigin(
   tryGtin(input.barcode, 'barcode');
   tryGtin(input.ean, 'ean');
   tryGtin(input.upc, 'upc');
-  tryMpn(input.mpn, 'mpn');
+  tryMpn(input.mpn, 'mpn', structuredMarketCodes);
 
   if (typeof input.sku === 'string' && input.sku.trim()) {
     for (const mc of extractMarketCodes(input.sku)) {
@@ -1529,12 +1603,23 @@ export function extractProductOrigin(
     }
 
     if (BARCODE_ATTR_NAMES.has(attr.foldedName)) {
+      // GTIN/EAN/UPC values must be passed as strings so leading zeros (e.g. UPC-A 036...)
+      // are never silently stripped by JavaScript number parsing.
+      if (attr.wasNumeric) {
+        rejected.push({
+          kind: 'identifier',
+          reason: 'non_gtin_format',
+          field: `attribute:${attr.rawName}`,
+          redacted_hint: redactHint(attr.rawValue, 'numeric_barcode_rejected'),
+        });
+        continue;
+      }
       tryGtin(attr.rawValue, `attribute:${attr.rawName}`, attr.rawName);
       continue;
     }
 
     if (MPN_ATTR_NAMES.has(attr.foldedName)) {
-      tryMpn(attr.rawValue, `attribute:${attr.rawName}`);
+      tryMpn(attr.rawValue, `attribute:${attr.rawName}`, structuredMarketCodes);
       continue;
     }
 
@@ -1633,7 +1718,11 @@ export function extractProductOrigin(
       if (mpnMatches > MAX_REGEX_MATCHES) break;
       const captured = mpnMatch[1];
       if (!captured) continue;
-      tryMpn(captured, 'description');
+      const prefixWindow = description.slice(Math.max(0, mpnMatch.index - 28), mpnMatch.index);
+      if (NEGATED_OR_COMPARISON_MARKET_PREFIX_RE.test(prefixWindow)) {
+        continue;
+      }
+      tryMpn(captured, 'description', descriptionMarketCodes);
     }
 
     LABELED_ORIGIN_IN_TEXT_RE.lastIndex = 0;

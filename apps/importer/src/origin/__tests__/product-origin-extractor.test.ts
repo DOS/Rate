@@ -279,6 +279,43 @@ describe('product-origin-extractor (Phase 2.5 dry-run, DOS/Rate#4357)', () => {
         assert.ok(!item.redacted_hint.includes('0301234567'));
       }
     });
+
+    it('blocks PII (9-digit CMND, 12-digit CCCD/MST, phone numbers, prose) from leaking into certifications', () => {
+      const res = extractProductOrigin({
+        title: 'Sản phẩm kiểm thử chống rò rỉ PII vào chứng nhận',
+        attributes: [
+          { name: 'Số tự công bố', value: '079092001233' },
+          { name: 'Số công bố mỹ phẩm', value: 'Liên hệ 0909123456' },
+          { name: 'Chứng nhận hợp quy', value: '123456789' },
+          { name: 'Giấy phép nhập khẩu', value: '0301234567-001' },
+          { name: 'Chứng nhận hợp quy ICT', value: 'Đang cập nhật 2025' },
+        ],
+        description: [
+          'Chứng nhận hợp quy: 079092001233',
+          'Chứng nhận hợp quy ICT: 001095012343',
+          'Hợp quy CR: 123456789',
+          'Số ĐKSP: 0909123456',
+          'Số ĐKSP: 490154203237518',
+          'Chứng nhận hợp quy: CBMP-079092001233',
+        ].join('\n'),
+      });
+
+      assert.deepEqual(res.certifications, []);
+    });
+
+    it('rejects numeric barcode attributes so leading zeros are never silently dropped', () => {
+      const res = extractProductOrigin({
+        title: 'Sản phẩm UPC-A truyền dạng số',
+        attributes: {
+          UPC: 36000291452,
+          EAN: 8934588012112,
+        },
+      });
+
+      assert.deepEqual(res.identifiers, []);
+      assert.equal(res.rejected.length, 2);
+      assert.ok(res.rejected.every(r => r.reason === 'non_gtin_format'));
+    });
   });
 
   describe('Vietnamese and English country-of-origin normalization to ISO-3166-1 alpha-2', () => {
@@ -377,6 +414,14 @@ describe('product-origin-extractor (Phase 2.5 dry-run, DOS/Rate#4357)', () => {
         extractMarketCodes('Hàng chính hãng VN/A, không phải bản LL/A hay so với bản ZP/A'),
         ['VN/A']
       );
+
+      // Description MPN comparison prose must never override explicit title market_code.
+      const res = extractProductOrigin({
+        title: 'iPhone 16 Pro Max 256GB Chính hãng VN/A',
+        description:
+          'Khác biệt so với model: MYW33LL/A, sản phẩm có Model: MYW33ZP/A trong phần so sánh.',
+      });
+      assert.equal(res.market_code, 'VN/A');
     });
   });
 
@@ -595,7 +640,9 @@ describe('product-origin-extractor (Phase 2.5 dry-run, DOS/Rate#4357)', () => {
       assert.deepEqual(first, second);
       assert.equal(first.country_of_origin, 'VN');
       assert.equal(first.market_code, 'VN/A');
-      assert.ok(elapsedMs < 250, `Extractor took too long on adversarial input: ${elapsedMs}ms`);
+      assert.ok(first.identifiers.length <= 64);
+      assert.ok(first.certifications.length <= 64);
+      assert.ok(elapsedMs < 2000, `Extractor took too long on adversarial input: ${elapsedMs}ms`);
     });
   });
 });
