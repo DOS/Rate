@@ -1822,5 +1822,55 @@ describe('backfill-origin-records (Phase 2.5 backfill writer & CLI, DOS/Rate#437
       assert.equal(insertedPayloads[0]?.[0]?.master_product_id, MASTER_2);
       assert.equal(insertedPayloads[0]?.[0]?.cert_number, '189456/22/CBMP-QLD');
     });
+
+    it('trims ASCII spaces in linear time for long space-padded strings while preserving PostgreSQL trim() semantics (DOS/Rate#4383)', () => {
+      // Edge cases: empty, all-spaces, internal spaces, and ASCII spaces wrapping non-ASCII whitespace.
+      assert.equal(pgTrimUpperCertNumber(''), '');
+      assert.equal(pgTrimUpperCertNumber('     '), '');
+      assert.equal(pgTrimUpperCertNumber('  5432  /  2021  '), '5432  /  2021');
+      assert.equal(
+        pgTrimUpperCertNumber('   \u00A0189456/22/cbmp-qld\t   '),
+        '\u00A0189456/22/CBMP-QLD\t'
+      );
+      assert.equal(
+        pgTrimUpperCertNumber('  \u3000\uFEFF5432/2021/đksp\n  '),
+        '\u3000\uFEFF5432/2021/ĐKSP\n'
+      );
+
+      assert.equal(normalizeCertNumberForBackfill(''), '');
+      assert.equal(normalizeCertNumberForBackfill('   \u00A0\t\u3000\uFEFF  '), '');
+      assert.equal(
+        normalizeCertNumberForBackfill('   \u00A0189456/22/cbmp-qld\t   '),
+        '189456/22/CBMP-QLD'
+      );
+
+      // Pathological polynomial-ReDoS inputs (long runs of ASCII spaces with non-space suffixes/prefixes)
+      // must execute in linear O(n) time instead of quadratic backtracking.
+      const pad = ' '.repeat(100_000);
+      const paddedBoth = `${pad}189456/22/cbmp-qld${pad}`;
+      const leadingOnly = `${pad}189456/22/cbmp-qld`;
+      const trailingOnly = `189456/22/cbmp-qld${pad}`;
+      const allSpaces = `${pad}${pad}`;
+      const nonAsciiWrapped = `${pad}\u00A0189456/22/cbmp-qld\u3000${pad}`;
+
+      const startMs = performance.now();
+      assert.equal(pgTrimUpperCertNumber(paddedBoth), '189456/22/CBMP-QLD');
+      assert.equal(pgTrimUpperCertNumber(leadingOnly), '189456/22/CBMP-QLD');
+      assert.equal(pgTrimUpperCertNumber(trailingOnly), '189456/22/CBMP-QLD');
+      assert.equal(pgTrimUpperCertNumber(allSpaces), '');
+      assert.equal(pgTrimUpperCertNumber(nonAsciiWrapped), '\u00A0189456/22/CBMP-QLD\u3000');
+
+      assert.equal(normalizeCertNumberForBackfill(paddedBoth), '189456/22/CBMP-QLD');
+      assert.equal(normalizeCertNumberForBackfill(leadingOnly), '189456/22/CBMP-QLD');
+      assert.equal(normalizeCertNumberForBackfill(trailingOnly), '189456/22/CBMP-QLD');
+      assert.equal(normalizeCertNumberForBackfill(allSpaces), '');
+      assert.equal(normalizeCertNumberForBackfill(nonAsciiWrapped), '189456/22/CBMP-QLD');
+      const elapsedMs = performance.now() - startMs;
+
+      assert.ok(
+        elapsedMs < 1000,
+        `Expected linear-time ASCII trimming on 100k+ padded strings (<1000ms), got ${elapsedMs.toFixed(1)}ms`
+      );
+    });
   });
 });
