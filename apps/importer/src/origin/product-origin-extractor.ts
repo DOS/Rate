@@ -673,7 +673,7 @@ const ORIGIN_COUNTRY_RULES: ReadonlyArray<readonly [RegExp, string]> = [
   [/(?<![\p{L}\d])(?:indonesia|in-?[đd][oô]-?n[eê]-?xi-?a)(?![\p{L}\d])/iu, 'ID'],
   [/(?<![\p{L}\d])(?:france|c[oộ]ng\s{1,2}h[oò]a\s{1,2}ph[aá]p)(?![\p{L}\d])/iu, 'FR'],
   [/(?<![\p{L}\d])(?:italy|italia)(?![\p{L}\d])/iu, 'IT'],
-  [/(?<![\p{L}\d])(?:th[uụ]y\s{1,2}s[iĩy]|switzerland|swiss)(?![\p{L}\d])/iu, 'CH'],
+  [/(?<![\p{L}\d])(?:th[uụ][yỵ]\s{1,2}s[iĩyỹ]|switzerland|swiss)(?![\p{L}\d])/iu, 'CH'],
   [
     /(?<![\p{L}\d])(?:united\s{1,2}kingdom|great\s{1,2}britain|v[uư][oơ]ng\s{1,2}qu[oố]c\s{1,2}anh|anh\s{1,2}qu[oố]c|england|scotland|u\.?k\.?)(?![\p{L}\d])/iu,
     'GB',
@@ -818,6 +818,7 @@ const TWO_LETTER_MARKET_CODES: ReadonlySet<string> = new Set([
   'KH/A',
   'TH/A',
   'MY/A',
+  'SA/A',
   'SG/A',
   'TA/A',
   'ID/A',
@@ -905,8 +906,25 @@ const MPN_HAS_DIGIT_RE = /[0-9]/;
 const MPN_NON_MPN_SPEC_RE =
   /^(?:\d{1,5}(?:\.\d{1,2})?(?:gb|tb|mb|ml|l|g|kg|mg|mcg|w|kw|v|hz|mah|wh|mm|cm|m|inch|btu|fps|mp|nm|db|rpm|k)|(?:19|20)\d{2}[-/]\d{1,2}[-/]\d{1,2}|\d{1,2}[-/]\d{1,2}[-/](?:19|20)\d{2}|https?:\/\/.*)$/i;
 const MPN_URL_OR_EMAIL_RE = /(?:https?:\/\/|@|www\.)/i;
+// Internal Vietnamese retailer ERP SKUs (e.g. HuraSoft / HACOM / An Phát PC:
+// 2-letter category prefix + 2-letter brand code + 4-digit sequence such as
+// DTAP0341, LTAU0913, MTBP0324, TNSO0311, NBAP0267, MOAS0186, IPAD0088) and
+// explicit retailer-prefixed SKU codes. Kept narrow so genuine manufacturer
+// MPNs (e.g. CPH2859, VA1650, U2424H, GS25F2A, SM-X526B, MDHA4SA/A) pass.
+const RETAILER_INTERNAL_SKU_RE =
+  /^(?:(?:(?:DT|LT|LA|NB|MT|TN|MO|CM|DH|KB|VG|MB|OC|PK)[A-Z]{2}|IPAD)\d{4}|(?:HACOM|ANPHAT|ANPHATPC|PHONGVU|TGDD|FPTSHOP|CELLPHONES|GEARVN|MEDIAMART|HOANGHA|VIETTELSTORE)[-_]?\d{3,10}|(?:CPS|DMX)[-_]\d{5,10})$/i;
 const MPN_LABELED_TEXT_RE =
   /(?<![\p{L}\d])(?:mpn|brand[\s_-]{0,2}mpn|part\s{1,2}(?:number|no\.?)|model(?:\s{1,2}(?:number|code|no\.?))?|m[aã]\s{1,2}(?:model|s[aả]n\s{1,2}ph[aẩ]m|hi[eệ]u|nh[aà]\s{1,2}s[aả]n\s{1,2}xu[aấ]t))\s{0,2}[:#=-]\s{0,2}([A-Za-z0-9][A-Za-z0-9._/-]{2,63})(?![\p{L}\d._/-])/giu;
+
+/**
+ * Returns true when a candidate token matches a known retailer-internal SKU
+ * format rather than a manufacturer part number (MPN).
+ */
+export function isRetailerInternalSku(raw: string): boolean {
+  const clean = sanitizeText(raw, MAX_MPN_LENGTH + 8);
+  if (!clean) return false;
+  return RETAILER_INTERNAL_SKU_RE.test(clean);
+}
 
 function normalizeBrandMpn(raw: unknown): string | null {
   const clean = sanitizeText(raw, MAX_MPN_LENGTH + 8);
@@ -922,8 +940,11 @@ function normalizeBrandMpn(raw: unknown): string | null {
   if (!MPN_HAS_LETTER_RE.test(compact) || !MPN_HAS_DIGIT_RE.test(compact)) return null;
   if (MPN_NON_MPN_SPEC_RE.test(compact)) return null;
 
-  // Do not classify standalone market codes or certification tokens as brand MPNs.
+  // Do not classify standalone market codes, internal retailer SKUs, or certification tokens as brand MPNs.
   const upper = compact.toUpperCase();
+  if (RETAILER_INTERNAL_SKU_RE.test(upper)) {
+    return null;
+  }
   if (TWO_LETTER_MARKET_CODES.has(upper) || SINGLE_LETTER_MARKET_CODES.has(upper)) {
     return null;
   }
@@ -1058,11 +1079,37 @@ const TCCS_TOKEN_RE =
 const TCCS_LABELED_RE =
   /(?<![\p{L}\d])(?:ti[eê]u\s{1,2}chu[aẩ]n\s{1,2}c[oơ]\s{1,2}s[oở]|s[oố]\s{1,2}tccs|tccs)\s{0,2}[:#=-]\s{0,2}((?:TCCS\s{0,2})?\d{1,4}:\d{4}(?:\/[A-Z0-9Đ][A-Z0-9Đ._-]{1,24})?)(?![\p{L}\d/-])/giu;
 
-// ISO standards (strictly avoiding camera sensitivity like ISO 100 / ISO 6400 / ISO 12800)
+// ISO standards (strictly avoiding camera sensitivity like ISO 100 / ISO 6400 / ISO 12800
+// and non-certification consumer/physical/IT specs such as watch water-resistance ISO 22810 / ISO 6425).
+const EXCLUDED_NON_CERT_ISO_NUMBERS: ReadonlySet<string> = new Set([
+  '22810', // Horology - Water-resistant watches (e.g. ISO 22810:2010)
+  '2281', // Legacy watch water-resistance standard replaced by ISO 22810
+  '6425', // Horology - Divers' watches
+  '20653', // Road vehicles - Degrees of protection (IP code)
+  '12232', // Photography - Digital still cameras - Exposure index / ISO speed
+  '2813', // Paints and varnishes - Gloss value
+  '9241', // Ergonomics of human-system interaction
+  '13406', // Flat-panel visual display ergonomics
+  '8601', // Date and time format
+  '3166', // Country codes
+  '4217', // Currency codes
+  '8859', // Character encodings
+  '10646', // Universal Coded Character Set
+  '7810', // Identification cards - Physical characteristics
+  '7816', // Identification cards - Integrated circuit cards
+  '14443', // Contactless smart cards (NFC)
+  '15693', // Vicinity cards (NFC/RFID)
+]);
+const ISO_NUMBER_EXTRACT_RE =
+  /^(?:ISO(?:\/(?:IEC|TS|TR))?[\s_-]?(\d{3,5})(?:-\d{1,3})?(?::\d{4})?(?:\/[A-Z0-9._-]{1,24})?|(\d{3,5})(?:-\d{1,3}(?::\d{4})?|:\d{4})(?:\/[A-Z0-9._-]{1,24})?)$/i;
+const PURE_DATE_TOKEN_RE =
+  /^(?:\d{1,2}[./-]\d{1,2}[./-](?:19|20)\d{2}|(?:19|20)\d{2}[./-]\d{1,2}[./-]\d{1,2})$/;
 const ISO_YEAR_STANDARD_RE =
   /(?<![A-Z0-9/])(ISO(?:\/(?:IEC|TS|TR))?\s{1,2}\d{3,5}(?:-\d{1,2})?:\d{4})(?![A-Z0-9/-])/gi;
 const ISO_KNOWN_CERT_NUMBER_RE =
   /(?<![A-Z0-9/])(ISO(?:\/(?:IEC|TS))?\s{1,2}(?:9001|14001|13485|22000|22716|45001|27001|17025|10993|50001|15378|16128|16949))(?![0-9:-])/gi;
+const GMP_HACCP_LABELED_RE =
+  /(?<![\p{L}\d])(?:(?:s[oố]\s{1,2})?(?:gi[aấ]y\s{1,2})?ch[uứ]ng\s{1,2}nh[aậ]n\s{1,2}(?:who[- ]?gmp|cgmp|gmp|haccp)|(?:who[- ]?gmp|cgmp|gmp|haccp)\s{1,2}(?:s[oố]|cert(?:ificate)?(?:\s{1,2}(?:no\.?|number))?))(?:[ \t]{0,2}s[oố][ \t]{0,2}[:#=-]?[ \t]{1,2}|[ \t]{0,2}[:#=-][ \t]{0,2}|[ \t]{1,2})([A-Z0-9Đ][A-Z0-9Đ._/:-]{4,48})(?![A-Z0-9Đ/_-])/giu;
 const FSC_LICENSE_RE = /(?<![A-Z0-9/])(FSC[\s-]{1,2}C\d{6})(?![A-Z0-9])/gi;
 
 const EMBEDDED_DIGIT_RUN_RE = /(?<![A-Za-z0-9])(\d(?:[\s.-]?\d){7,19})(?![A-Za-z0-9])/g;
@@ -1163,6 +1210,7 @@ function normalizeCertNumber(raw: string): string | null {
     return null;
   }
   if (!/[0-9]/.test(cleaned)) return null;
+  if (PURE_DATE_TOKEN_RE.test(cleaned)) return null;
   // Never accept pure-digit PII (9-digit CMND, 10-digit MST/mobile, 11-digit landline,
   // 12-digit CCCD/personal MST, 15/16-digit IMEI) or embedded phone/PII digit runs.
   const digitsOnly = cleaned.replace(/[\s.-]+/g, '');
@@ -1189,7 +1237,13 @@ function normalizeIsoOrFscCert(raw: string): string | null {
   if (base.startsWith('FSC')) {
     return base.replace(/^FSC[\s-]+/, 'FSC-');
   }
-  return base.replace(/^ISO(\/(?:IEC|TS|TR))?\s+/, 'ISO$1 ');
+  const normalized = base.replace(/^ISO(\/(?:IEC|TS|TR))?[\s_-]+/, 'ISO$1 ');
+  const isoMatch = ISO_NUMBER_EXTRACT_RE.exec(normalized);
+  const isoNumber = isoMatch?.[1] ?? isoMatch?.[2];
+  if (isoNumber && EXCLUDED_NON_CERT_ISO_NUMBERS.has(isoNumber)) {
+    return null;
+  }
+  return normalized;
 }
 
 function normalizeTccsCert(raw: string): string | null {
@@ -1324,7 +1378,7 @@ function extractCertsFromFreeText(
   scan(TCCS_TOKEN_RE, token => addCert(certs, seen, 'tccs', token));
   scan(TCCS_LABELED_RE, token => addCert(certs, seen, 'tccs', token));
 
-  // 8. ISO & FSC standards
+  // 8. ISO, numbered GMP/HACCP/WHO-GMP/cGMP, & FSC standards
   scan(ISO_YEAR_STANDARD_RE, token => addCert(certs, seen, 'iso_standard', token));
   scan(ISO_KNOWN_CERT_NUMBER_RE, token => {
     // Avoid duplicating e.g. "ISO 9001" if "ISO 9001:2015" was already extracted.
@@ -1336,6 +1390,11 @@ function extractCertsFromFreeText(
     );
     if (!alreadyHasYearVersion) {
       addCert(certs, seen, 'iso_standard', normalized);
+    }
+  });
+  scan(GMP_HACCP_LABELED_RE, token => {
+    if (isValidCertFallbackToken('iso_standard', token)) {
+      addCert(certs, seen, 'iso_standard', token);
     }
   });
   scan(FSC_LICENSE_RE, token =>
@@ -1427,6 +1486,8 @@ const ORIGIN_ATTR_NAMES: ReadonlySet<string> = new Set([
   'origin',
   'origin country',
   'origin_country',
+  'custom:origin_country',
+  'custom_fields.origin_country',
 ]);
 
 function isBrandOriginAttr(foldedName: string): boolean {
@@ -1462,7 +1523,7 @@ function classifyCertAttributeName(foldedName: string): ExtractedCertificationTy
     return 'tccs';
   }
   if (
-    /(?:chung\s{1,2}nhan\s{1,2}iso|tieu\s{1,2}chuan\s{1,2}iso|\bfsc\b|iso\s{1,2}standard)/.test(
+    /(?:chung\s{1,2}nhan\s{1,2}iso|tieu\s{1,2}chuan\s{1,2}iso|\bfsc\b|iso\s{1,2}standard|(?:chung\s{1,2}nhan\s{1,2}|so\s{1,2})?(?:who[- ]?gmp|cgmp|\bgmp\b|\bhaccp\b))/.test(
       foldedName
     )
   ) {
@@ -1470,6 +1531,17 @@ function classifyCertAttributeName(foldedName: string): ExtractedCertificationTy
   }
   return null;
 }
+
+const NESTED_SPEC_CONTAINER_KEYS: ReadonlySet<string> = new Set([
+  'custom_fields',
+  'customfields',
+  'specs',
+]);
+const FORBIDDEN_NESTED_KEYS: ReadonlySet<string> = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+]);
 
 function collectAttributes(input: ProductOriginExtractionInput): NormalizedAttributeEntry[] {
   const out: NormalizedAttributeEntry[] = [];
@@ -1494,6 +1566,22 @@ function collectAttributes(input: ProductOriginExtractionInput): NormalizedAttri
     });
   };
 
+  const pushRecordEntries = (record: Record<string, unknown>): void => {
+    for (const [k, v] of Object.entries(record)) {
+      if (out.length >= MAX_ATTR_COUNT) break;
+      if (FORBIDDEN_NESTED_KEYS.has(k)) continue;
+      if (NESTED_SPEC_CONTAINER_KEYS.has(k.trim().toLowerCase()) && isPlainRecord(v)) {
+        for (const [nestedKey, nestedVal] of Object.entries(v)) {
+          if (out.length >= MAX_ATTR_COUNT) break;
+          if (FORBIDDEN_NESTED_KEYS.has(nestedKey)) continue;
+          pushEntry(nestedKey, nestedVal);
+        }
+        continue;
+      }
+      pushEntry(k, v);
+    }
+  };
+
   if (Array.isArray(input.attributes)) {
     for (const entry of input.attributes) {
       if (out.length >= MAX_ATTR_COUNT) break;
@@ -1502,17 +1590,11 @@ function collectAttributes(input: ProductOriginExtractionInput): NormalizedAttri
       pushEntry(rec.name, rec.value);
     }
   } else if (isPlainRecord(input.attributes)) {
-    for (const [k, v] of Object.entries(input.attributes)) {
-      if (out.length >= MAX_ATTR_COUNT) break;
-      pushEntry(k, v);
-    }
+    pushRecordEntries(input.attributes);
   }
 
   if (isPlainRecord(input.specifications)) {
-    for (const [k, v] of Object.entries(input.specifications)) {
-      if (out.length >= MAX_ATTR_COUNT) break;
-      pushEntry(k, v);
-    }
+    pushRecordEntries(input.specifications);
   }
 
   return out;
@@ -1669,6 +1751,16 @@ export function extractProductOrigin(
           });
         }
       }
+      return;
+    }
+
+    if (isRetailerInternalSku(trimmed)) {
+      rejected.push({
+        kind: 'identifier',
+        reason: 'invalid_mpn',
+        field,
+        redacted_hint: redactHint(trimmed, 'retailer_sku_rejected'),
+      });
       return;
     }
 
@@ -1956,5 +2048,88 @@ export function extractProductOrigin(
     market_code: resolvedMarketCode,
     certifications,
     rejected,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Permutation-invariant master-level origin consensus across sibling listings
+// ---------------------------------------------------------------------------
+
+export interface MasterOriginSignal {
+  readonly countryOfOrigin: string;
+  readonly sourcePriority: number;
+  readonly confidence: number;
+}
+
+export interface MasterOriginConsensus {
+  readonly countryOfOrigin: string | null;
+  readonly winningTier: {
+    readonly sourcePriority: number;
+    readonly confidence: number;
+  } | null;
+  readonly conflictInWinningTier: boolean;
+}
+
+/**
+ * Resolves a master product's physical `country_of_origin` across all sibling
+ * listings and explicit master specifications in a strictly permutation-invariant
+ * manner. Selects the highest `(sourcePriority, confidence)` tier with non-null
+ * origins; resolves cleanly when that tier agrees on a single ISO-2 country,
+ * and fails closed (`countryOfOrigin: null`, `conflictInWinningTier: true`)
+ * when equal-strength sources in the winning tier disagree.
+ */
+export function resolveMasterOriginConsensus(
+  signals: readonly MasterOriginSignal[]
+): MasterOriginConsensus {
+  let bestTier: { readonly sourcePriority: number; readonly confidence: number } | null = null;
+  const bestTierOrigins = new Set<string>();
+
+  for (const signal of signals) {
+    const origin = typeof signal.countryOfOrigin === 'string' ? signal.countryOfOrigin.trim() : '';
+    if (!origin) continue;
+    const sourcePriority = Number.isFinite(signal.sourcePriority) ? signal.sourcePriority : 0;
+    const confidence = Number.isFinite(signal.confidence) ? signal.confidence : 0;
+    if (bestTier === null) {
+      bestTier = { sourcePriority, confidence };
+      bestTierOrigins.add(origin);
+      continue;
+    }
+    const tierDiff =
+      sourcePriority !== bestTier.sourcePriority
+        ? sourcePriority > bestTier.sourcePriority
+          ? 1
+          : -1
+        : confidence !== bestTier.confidence
+          ? confidence > bestTier.confidence
+            ? 1
+            : -1
+          : 0;
+    if (tierDiff > 0) {
+      bestTier = { sourcePriority, confidence };
+      bestTierOrigins.clear();
+      bestTierOrigins.add(origin);
+    } else if (tierDiff === 0) {
+      bestTierOrigins.add(origin);
+    }
+  }
+
+  if (bestTier === null) {
+    return {
+      countryOfOrigin: null,
+      winningTier: null,
+      conflictInWinningTier: false,
+    };
+  }
+  if (bestTierOrigins.size === 1) {
+    return {
+      countryOfOrigin: [...bestTierOrigins][0] ?? null,
+      winningTier: bestTier,
+      conflictInWinningTier: false,
+    };
+  }
+  return {
+    countryOfOrigin: null,
+    winningTier: bestTier,
+    conflictInWinningTier: true,
   };
 }

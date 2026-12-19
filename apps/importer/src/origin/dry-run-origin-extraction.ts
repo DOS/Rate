@@ -34,11 +34,13 @@ import {
   extractProductOrigin,
   mapExtractedCertificationToDbRow,
   mapExtractedIdentifierToDbRow,
+  resolveMasterOriginConsensus,
   validateAndNormalizeGtin,
   type DbProductCertificationType,
   type ExtractedCertificationType,
   type ExtractedIdentifierType,
   type GtinFormatType,
+  type MasterOriginSignal,
   type OriginRejectionReason,
   type ProductCertificationDbInsertRow,
   type ProductIdentifierDbInsertRow,
@@ -88,10 +90,18 @@ export interface OriginDryRunListingRecord extends ProductOriginExtractionInput 
   readonly category?: string;
   /** Optional catalog UUID for in-memory DB-row mapping (synthetic deterministic UUID used if omitted). */
   readonly master_product_id?: string | null;
+  /** Optional `rate.products.cluster_id` alias for `master_product_id`. */
+  readonly cluster_id?: string | null;
+  /** Optional `rate.master_products.name` alias for `title`. */
+  readonly name?: string | null;
   /** Optional item UUID for in-memory DB-row mapping. */
   readonly item_id?: string | null;
   /** Optional source URL attached to mapped `rate.product_identifiers` rows. */
   readonly source_url?: string | null;
+  /** Optional upstream extraction confidence in `[0, 1]` used for master consensus tie-breaking. */
+  readonly confidence?: number | null;
+  /** Optional source precedence tier (higher wins during master origin consensus). */
+  readonly source_priority?: number | null;
   /**
    * Optional raw sensitive values present in this fixture that MUST NEVER appear
    * in serialized dry-run output. Probes themselves are never echoed into reports.
@@ -178,6 +188,13 @@ export interface OriginDryRunReport {
     readonly missing_count: number;
     readonly by_country: Readonly<Record<string, number>>;
     readonly gs1_prefix_by_country: Readonly<Record<string, number>>;
+  };
+  readonly master_origin_consensus: {
+    readonly masters_evaluated: number;
+    readonly masters_resolved: number;
+    readonly masters_conflicted: number;
+    readonly masters_missing: number;
+    readonly by_country: Readonly<Record<string, number>>;
   };
   readonly certifications: {
     readonly total: number;
@@ -393,17 +410,39 @@ function harvestRecordSensitiveProbes(
   }
 
   const scanAttr = (rawName: unknown, rawValue: unknown): void => {
-    if (typeof rawName !== 'string' || typeof rawValue !== 'string') return;
-    if (RAW_EMAIL_VALUE_RE.test(rawValue.trim())) {
-      addProbe(probes, rawValue);
+    if (typeof rawName !== 'string') return;
+    const valueStr =
+      typeof rawValue === 'string'
+        ? rawValue
+        : typeof rawValue === 'number' && Number.isFinite(rawValue)
+          ? String(rawValue)
+          : null;
+    if (valueStr === null) return;
+    if (RAW_EMAIL_VALUE_RE.test(valueStr.trim())) {
+      addProbe(probes, valueStr);
     }
     if (SENSITIVE_ATTR_PROBE_RE.test(foldDiacritics(rawName))) {
-      addProbe(probes, rawValue);
+      addProbe(probes, valueStr);
       KEY_EMBEDDED_SENSITIVE_DIGITS_RE.lastIndex = 0;
       let keyMatch: RegExpExecArray | null;
       while ((keyMatch = KEY_EMBEDDED_SENSITIVE_DIGITS_RE.exec(rawName)) !== null) {
         addProbe(probes, keyMatch[0]);
       }
+    }
+  };
+
+  const nestedSpecContainerKeys = new Set(['custom_fields', 'customfields', 'specs']);
+  const scanRecordAttrs = (obj: Record<string, unknown>): void => {
+    for (const [k, v] of Object.entries(obj)) {
+      if (FORBIDDEN_KEYS.has(k)) continue;
+      if (nestedSpecContainerKeys.has(k.trim().toLowerCase()) && isPlainRecord(v)) {
+        for (const [nestedKey, nestedVal] of Object.entries(v)) {
+          if (FORBIDDEN_KEYS.has(nestedKey)) continue;
+          scanAttr(nestedKey, nestedVal);
+        }
+        continue;
+      }
+      scanAttr(k, v);
     }
   };
 
@@ -414,15 +453,11 @@ function harvestRecordSensitiveProbes(
       scanAttr(rec.name, rec.value);
     }
   } else if (isPlainRecord(record.attributes)) {
-    for (const [k, v] of Object.entries(record.attributes)) {
-      scanAttr(k, v);
-    }
+    scanRecordAttrs(record.attributes);
   }
 
   if (isPlainRecord(record.specifications)) {
-    for (const [k, v] of Object.entries(record.specifications)) {
-      scanAttr(k, v);
-    }
+    scanRecordAttrs(record.specifications);
   }
 
   if (typeof record.description === 'string' && record.description.trim()) {
@@ -818,6 +853,14 @@ export function runOriginExtractionDryRun(
   let unredactedRejectionDetected = false;
 
   const allDbIdentifierRows: ProductIdentifierDbInsertRow[] = [];
+  const pendingDbIdentifierEntries: Array<{
+    readonly masterProductId: string;
+    readonly sourcePriority: number;
+    readonly confidence: number;
+    readonly row: ProductIdentifierDbInsertRow;
+  }> = [];
+  const masterOriginSignals = new Map<string, MasterOriginSignal[]>();
+  const evaluatedMasterIds = new Set<string>();
   const allDbCertificationRows: ProductCertificationDbInsertRow[] = [];
   const allListingOutcomes: OriginDryRunListingOutcome[] = [];
   const allProbes = new Set<string>();
@@ -839,10 +882,14 @@ export function runOriginExtractionDryRun(
 
     const id = sanitizeLabel(listingRecord.id, `listing-${i + 1}`);
     const category = sanitizeLabel(listingRecord.category, 'uncategorized');
-    const masterProductId =
-      typeof listingRecord.master_product_id === 'string' && listingRecord.master_product_id.trim()
-        ? listingRecord.master_product_id.trim()
-        : syntheticMasterProductId(i);
+    const rawMasterId = listingRecord.master_product_id ?? listingRecord.cluster_id;
+    const trimmedMasterId = typeof rawMasterId === 'string' ? rawMasterId.trim() : '';
+    const masterProductId = trimmedMasterId
+      ? /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(trimmedMasterId)
+        ? trimmedMasterId.toLowerCase()
+        : trimmedMasterId
+      : syntheticMasterProductId(i);
+    evaluatedMasterIds.add(masterProductId);
     const itemId =
       typeof listingRecord.item_id === 'string' && listingRecord.item_id.trim()
         ? listingRecord.item_id.trim()
@@ -851,8 +898,33 @@ export function runOriginExtractionDryRun(
       typeof listingRecord.source_url === 'string' && listingRecord.source_url.trim()
         ? listingRecord.source_url.trim()
         : null;
+    const sourcePriority =
+      typeof listingRecord.source_priority === 'number' &&
+      Number.isFinite(listingRecord.source_priority)
+        ? Math.trunc(listingRecord.source_priority)
+        : 0;
+    const confidence =
+      typeof listingRecord.confidence === 'number' && Number.isFinite(listingRecord.confidence)
+        ? Math.max(0, Math.min(1, listingRecord.confidence))
+        : 0;
 
-    const extracted = extractProductOrigin(listingRecord);
+    const extracted = extractProductOrigin({
+      ...listingRecord,
+      title: listingRecord.title ?? listingRecord.name ?? null,
+    });
+
+    if (extracted.country_of_origin !== null) {
+      let signals = masterOriginSignals.get(masterProductId);
+      if (!signals) {
+        signals = [];
+        masterOriginSignals.set(masterProductId, signals);
+      }
+      signals.push({
+        countryOfOrigin: extracted.country_of_origin,
+        sourcePriority,
+        confidence,
+      });
+    }
 
     let catEntry = categoryStats.get(category);
     if (!catEntry) {
@@ -891,7 +963,12 @@ export function runOriginExtractionDryRun(
         allIdentifierProvenanceValid = false;
       }
       listingIdentifierRows.push(dbRow);
-      allDbIdentifierRows.push(dbRow);
+      pendingDbIdentifierEntries.push({
+        masterProductId,
+        sourcePriority,
+        confidence,
+        row: dbRow,
+      });
     }
     if (hasGtin) {
       listingsWithGtin += 1;
@@ -981,6 +1058,57 @@ export function runOriginExtractionDryRun(
     });
   }
 
+  const masterConsensusById = new Map<string, ReturnType<typeof resolveMasterOriginConsensus>>();
+  const masterCountryMap = new Map<string, number>();
+  let mastersResolved = 0;
+  let mastersConflicted = 0;
+  let mastersMissing = 0;
+  for (const masterId of evaluatedMasterIds) {
+    const signals = masterOriginSignals.get(masterId) ?? [];
+    const consensus = resolveMasterOriginConsensus(signals);
+    masterConsensusById.set(masterId, consensus);
+    if (consensus.countryOfOrigin !== null) {
+      mastersResolved += 1;
+      masterCountryMap.set(
+        consensus.countryOfOrigin,
+        (masterCountryMap.get(consensus.countryOfOrigin) ?? 0) + 1
+      );
+    } else if (consensus.conflictInWinningTier) {
+      mastersConflicted += 1;
+    } else {
+      mastersMissing += 1;
+    }
+  }
+
+  for (const entry of pendingDbIdentifierEntries) {
+    const consensus = masterConsensusById.get(entry.masterProductId);
+    let resolvedOrigin = entry.row.country_of_origin;
+    if (consensus && consensus.winningTier !== null) {
+      if (resolvedOrigin === null) {
+        resolvedOrigin = consensus.conflictInWinningTier ? null : consensus.countryOfOrigin;
+      } else {
+        const tierDiff =
+          consensus.winningTier.sourcePriority !== entry.sourcePriority
+            ? consensus.winningTier.sourcePriority > entry.sourcePriority
+              ? 1
+              : -1
+            : consensus.winningTier.confidence !== entry.confidence
+              ? consensus.winningTier.confidence > entry.confidence
+                ? 1
+                : -1
+              : 0;
+        if (tierDiff >= 0) {
+          resolvedOrigin = consensus.conflictInWinningTier ? null : consensus.countryOfOrigin;
+        }
+      }
+    }
+    allDbIdentifierRows.push(
+      resolvedOrigin === entry.row.country_of_origin
+        ? entry.row
+        : { ...entry.row, country_of_origin: resolvedOrigin }
+    );
+  }
+
   const byCategorySorted: Record<string, OriginDryRunCategorySummary> = {};
   for (const catKey of [...categoryStats.keys()].sort()) {
     const entry = categoryStats.get(catKey)!;
@@ -1021,6 +1149,13 @@ export function runOriginExtractionDryRun(
       missing_count: totalListings - listingsWithCountryOfOrigin,
       by_country: sortNumericRecord(countryMap),
       gs1_prefix_by_country: sortNumericRecord(gs1CountryMap),
+    },
+    master_origin_consensus: {
+      masters_evaluated: evaluatedMasterIds.size,
+      masters_resolved: mastersResolved,
+      masters_conflicted: mastersConflicted,
+      masters_missing: mastersMissing,
+      by_country: sortNumericRecord(masterCountryMap),
     },
     certifications: {
       total: totalCertifications,
