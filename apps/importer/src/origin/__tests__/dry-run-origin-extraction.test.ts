@@ -335,6 +335,42 @@ describe('dry-run-origin-extraction (Phase 2.5 benchmark & CLI, DOS/Rate#4367)',
       assert.equal(report.identifiers.total, 0);
       assert.ok(report.rejections.zero_pii_total >= 4);
     });
+
+    it('allows marketplace numeric IDs in source_url and supports chunked probe batches', () => {
+      const report = runOriginExtractionDryRun(
+        [
+          {
+            id: 'shopee-numeric-url-item',
+            category: 'phones',
+            ean: '8934588012112',
+            source_url: 'https://shopee.vn/item-i.0909123456.123456789012345',
+            attributes: { 'Xuất xứ': 'Việt Nam' },
+          },
+        ],
+        { includeListings: true, includeDbRows: true, strictZeroPii: true }
+      );
+      assert.equal(report.zero_pii_audit.passed, true);
+      assert.equal(
+        report.db_rows?.identifiers[0]?.source_url,
+        'https://shopee.vn/item-i.0909123456.123456789012345'
+      );
+
+      // Chunked probe audit (> 500 probes) still catches a leaked probe in chunk 2.
+      const manyProbes = Array.from(
+        { length: 650 },
+        (_, idx) => `SN-BATCH-${String(idx).padStart(6, '0')}`
+      );
+      const cleanAudit = auditSerializedOutputForPii(JSON.stringify({ ok: true }), manyProbes);
+      assert.equal(cleanAudit.passed, true);
+      assert.equal(cleanAudit.checked_probe_count, 650);
+
+      const leakedAudit = auditSerializedOutputForPii(
+        JSON.stringify({ leak: 'SN-BATCH-000600' }),
+        manyProbes
+      );
+      assert.equal(leakedAudit.passed, false);
+      assert.ok(leakedAudit.violation_categories.includes('forbidden_probe_matched'));
+    });
   });
 
   describe('Input validation, JSON fixture parsing, and CLI argument handling', () => {

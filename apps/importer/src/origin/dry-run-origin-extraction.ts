@@ -261,6 +261,8 @@ const RAW_VN_PHONE_LEAK_RE =
   /(?<![A-Za-z0-9])(?:0(?:3[2-9]|5[25689]|7[06-9]|8[1-9]|9[0-9])\d{7}|02\d{8,9}|\+84[\s.-]?(?:2(?:[\s.-]?\d){8,9}|[35789](?:[\s.-]?\d){8}))(?![A-Za-z0-9])/;
 const RAW_DOT_PHONE_LEAK_RE = /(?<![A-Za-z0-9])0\d{2,3}\.\d{3,4}\.\d{3,4}(?![A-Za-z0-9])/;
 const UNREDACTED_HINT_DIGITS_RE = /\d{8,}/;
+const SOURCE_URL_JSON_FIELD_RE = /"source_url"\s*:\s*"https?:\/\/[^"\\]*"/g;
+const PROBE_REGEX_CHUNK_SIZE = 500;
 
 function hasLoneSurrogate(value: string): boolean {
   for (let i = 0; i < value.length; i += 1) {
@@ -440,7 +442,8 @@ export function auditSerializedOutputForPii(
   const violationCategories = new Set<string>();
   let violationCount = 0;
 
-  const lowerSerialized = serializedJson.toLowerCase();
+  const rawProbeList: string[] = [];
+  const digitProbeSet = new Set<string>();
   const checkedProbes = new Set<string>();
 
   for (const rawProbe of forbiddenProbes) {
@@ -449,23 +452,38 @@ export function auditSerializedOutputForPii(
     if (trimmed.length < MIN_PROBE_LENGTH) continue;
     if (checkedProbes.has(trimmed)) continue;
     checkedProbes.add(trimmed);
-
-    const lowerProbe = trimmed.toLowerCase();
-    if (lowerSerialized.includes(lowerProbe)) {
-      violationCount += 1;
-      violationCategories.add('forbidden_probe_matched');
-      continue;
-    }
+    rawProbeList.push(trimmed);
 
     const digitsOnly = trimmed.replace(/[\s.-]+/g, '');
     if (digitsOnly.length >= 8 && /^[0-9]+$/.test(digitsOnly) && digitsOnly !== trimmed) {
-      const boundedDigitsRe = new RegExp(`(?<![0-9])${escapeRegExp(digitsOnly)}(?![0-9])`);
-      if (boundedDigitsRe.test(serializedJson)) {
-        violationCount += 1;
-        violationCategories.add('forbidden_probe_digits_matched');
-      }
+      digitProbeSet.add(digitsOnly);
     }
   }
+
+  // Batch probes into chunked alternation regexes so large crawl dry-runs stay fast.
+  for (let i = 0; i < rawProbeList.length; i += PROBE_REGEX_CHUNK_SIZE) {
+    const chunk = rawProbeList.slice(i, i + PROBE_REGEX_CHUNK_SIZE);
+    const chunkRe = new RegExp(chunk.map(escapeRegExp).join('|'), 'i');
+    if (chunkRe.test(serializedJson)) {
+      violationCount += 1;
+      violationCategories.add('forbidden_probe_matched');
+    }
+  }
+
+  const digitProbeList = [...digitProbeSet];
+  for (let i = 0; i < digitProbeList.length; i += PROBE_REGEX_CHUNK_SIZE) {
+    const chunk = digitProbeList.slice(i, i + PROBE_REGEX_CHUNK_SIZE);
+    const chunkRe = new RegExp(`(?<![0-9])(?:${chunk.map(escapeRegExp).join('|')})(?![0-9])`);
+    if (chunkRe.test(serializedJson)) {
+      violationCount += 1;
+      violationCategories.add('forbidden_probe_digits_matched');
+    }
+  }
+
+  // Mask `source_url` fields for structural digit-pattern checks only so legitimate
+  // marketplace numeric item IDs (e.g. Shopee `-i.<shopid>.<itemid>`) do not trigger
+  // false positives, while still keeping `source_url` covered by the probe checks above.
+  const structuralTarget = serializedJson.replace(SOURCE_URL_JSON_FIELD_RE, '"source_url":"<url>"');
 
   const structuralChecks: ReadonlyArray<readonly [RegExp, string]> = [
     [RAW_IMEI_LEAK_RE, 'raw_imei_pattern'],
@@ -476,7 +494,7 @@ export function auditSerializedOutputForPii(
   ];
 
   for (const [pattern, category] of structuralChecks) {
-    if (pattern.test(serializedJson)) {
+    if (pattern.test(structuralTarget)) {
       violationCount += 1;
       violationCategories.add(category);
     }
@@ -898,7 +916,7 @@ export function runOriginExtractionDryRun(
       }
       if (
         UNREDACTED_HINT_DIGITS_RE.test(rej.redacted_hint) ||
-        UNREDACTED_HINT_DIGITS_RE.test(rej.field)
+        (ZERO_PII_REASON_SET.has(rej.reason) && UNREDACTED_HINT_DIGITS_RE.test(rej.field))
       ) {
         unredactedRejectionDetected = true;
       }
