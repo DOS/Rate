@@ -219,6 +219,7 @@ export interface DryRunCliDependencies {
   readonly statSync?: (filePath: string) => { isFile(): boolean; size: number };
   readonly writeStdout?: (chunk: string) => void;
   readonly writeStderr?: (chunk: string) => void;
+  readonly assertZeroPii?: typeof assertZeroPiiSerializedReport;
 }
 
 // ---------------------------------------------------------------------------
@@ -244,14 +245,16 @@ const ZERO_PII_REASON_SET: ReadonlySet<string> = new Set<ZeroPiiRejectionReason>
 
 // Sensitive attribute name classifiers used to auto-harvest PII probes from inputs.
 const SENSITIVE_ATTR_PROBE_RE =
-  /(?<![a-z0-9])(?:imeisv|imei\s{0,2}[12]?|meid|esn|eid|iccid|serial(?:\s{1,2}(?:no|num|number))?|s\/n|so\s{1,2}se-?ri|ma\s{1,2}se-?ri|service\s{1,2}tag|udid|hotline|sdt|so\s{1,2}dien\s{1,2}thoai|dien\s{1,2}thoai|tong\s{1,2}dai|cskh|zalo|tel|telephone|phone|mobile|fax|mst|ma\s{1,2}so\s{1,2}thue|so\s{1,2}thue|tax\s{1,2}(?:id|code|no|number)|cccd|cmnd|can\s{1,2}cuoc|so\s{1,2}dinh\s{1,2}danh|dinh\s{1,2}danh\s{1,2}ca\s{1,2}nhan|citizen\s{1,2}id|personal\s{1,2}id|gpkd|dkkd|msdn|ho\s{1,2}kinh\s{1,2}doanh|hkd)(?![a-z0-9])/i;
+  /(?<![a-z0-9])(?:imeisv|imei\s{0,2}[12]?|meid|esn|eid|iccid|serial(?:\s{1,2}(?:no|num|number))?|s\/n|so\s{1,2}se-?ri|ma\s{1,2}se-?ri|service\s{1,2}tag|udid|hotline|sdt|so\s{1,2}dien\s{1,2}thoai|dien\s{1,2}thoai|tong\s{1,2}dai|cskh|zalo|tel|telephone|phone|mobile|fax|e-?mail|mail|mst|ma\s{1,2}so\s{1,2}thue|so\s{1,2}thue|tax\s{1,2}(?:id|code|no|number)|cccd|cmnd|can\s{1,2}cuoc|so\s{1,2}dinh\s{1,2}danh|dinh\s{1,2}danh\s{1,2}ca\s{1,2}nhan|citizen\s{1,2}id|personal\s{1,2}id|gpkd|dkkd|msdn|ho\s{1,2}kinh\s{1,2}doanh|hkd)(?![a-z0-9])/i;
 const SENSITIVE_DESC_PROBE_PATTERNS: readonly RegExp[] = [
   /(?<![\p{L}\d])(?:imeisv|imei[ \t]{0,2}[12]?|meid)[ \t]{0,2}[:#=-][ \t]{0,2}([0-9]{8,20}(?:[ -][0-9]{1,20}){0,5})(?![0-9])/giu,
   /(?<![\p{L}\d])(?:mst|m[aã][ \t]{1,2}s[oố][ \t]{1,2}thu[eế]|cccd|cmnd|c[aă]n[ \t]{1,2}c[uư][oớ]c(?:[ \t]{1,2}c[oô]ng[ \t]{1,2}d[aâ]n)?|s[oố][ \t]{1,2}[đd][iị]nh[ \t]{1,2}danh)(?:[ \t]{1,2}(?:c[aá][ \t]{1,2}nh[aâ]n|h[oộ][ \t]{1,2}kinh[ \t]{1,2}doanh|ch[uủ][ \t]{1,2}h[oộ]|doanh[ \t]{1,2}nghi[eệ]p))?[ \t]{0,2}[:#=-][ \t]{0,2}([0-9]{8,16}(?:[ -][0-9]{1,16}){0,4})(?![0-9])/giu,
   /(?<![\p{L}\d])(?:serial(?:[ \t]{1,2}(?:no\.?|number))?|s\/n|s[oố][ \t]{1,2}s[eê]-?ri)[ \t]{0,2}[:#=-][ \t]{0,2}([A-Za-z0-9-]{6,32})(?![A-Za-z0-9-])/giu,
   /(?<![\p{L}\d])(?:hotline(?:\s{1,2}cskh|\s{1,2}h[oỗ]\s{1,2}tr[oợ])?|zalo|tel|s[đd]t)[ \t]{0,2}[:#=-][ \t]{0,2}(\+?[0-9][0-9\s.-]{6,18}[0-9])(?![0-9])/giu,
+  /(?<![A-Za-z0-9._%+-])([A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,253}\.[A-Za-z]{2,24})(?![A-Za-z0-9.-])/g,
 ];
 const KEY_EMBEDDED_SENSITIVE_DIGITS_RE = /\d(?:[\s.-]?\d){7,15}/g;
+const RAW_EMAIL_VALUE_RE = /^[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,253}\.[A-Za-z]{2,24}$/;
 
 // Structural Zero-PII leak detectors on serialized JSON outputs.
 const RAW_IMEI_LEAK_RE = /(?<![A-Za-z0-9])\d{15,16}(?![A-Za-z0-9])/;
@@ -260,6 +263,8 @@ const RAW_VN_HOTLINE_LEAK_RE = /(?<![A-Za-z0-9])1[89]00\d{4}(?![A-Za-z0-9])/;
 const RAW_VN_PHONE_LEAK_RE =
   /(?<![A-Za-z0-9])(?:0(?:3[2-9]|5[25689]|7[06-9]|8[1-9]|9[0-9])\d{7}|02\d{8,9}|\+84[\s.-]?(?:2(?:[\s.-]?\d){8,9}|[35789](?:[\s.-]?\d){8}))(?![A-Za-z0-9])/;
 const RAW_DOT_PHONE_LEAK_RE = /(?<![A-Za-z0-9])0\d{2,3}\.\d{3,4}\.\d{3,4}(?![A-Za-z0-9])/;
+const RAW_EMAIL_LEAK_RE =
+  /(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,253}\.[A-Za-z]{2,24}(?![A-Za-z0-9.-])/;
 const UNREDACTED_HINT_DIGITS_RE = /\d{8,}/;
 const SOURCE_URL_JSON_FIELD_RE = /"source_url"\s*:\s*"https?:\/\/[^"\\]*"/g;
 const PROBE_REGEX_CHUNK_SIZE = 500;
@@ -376,14 +381,22 @@ function harvestRecordSensitiveProbes(
 
   for (const rawField of [record.gtin, record.barcode, record.ean, record.upc, record.mpn]) {
     if (typeof rawField !== 'string' || !rawField.trim()) continue;
-    const parsed = validateAndNormalizeGtin(rawField);
+    const trimmedField = rawField.trim();
+    if (RAW_EMAIL_VALUE_RE.test(trimmedField)) {
+      addProbe(probes, trimmedField);
+      continue;
+    }
+    const parsed = validateAndNormalizeGtin(trimmedField);
     if (!parsed.ok && ZERO_PII_REASON_SET.has(parsed.reason)) {
-      addProbe(probes, rawField);
+      addProbe(probes, trimmedField);
     }
   }
 
   const scanAttr = (rawName: unknown, rawValue: unknown): void => {
     if (typeof rawName !== 'string' || typeof rawValue !== 'string') return;
+    if (RAW_EMAIL_VALUE_RE.test(rawValue.trim())) {
+      addProbe(probes, rawValue);
+    }
     if (SENSITIVE_ATTR_PROBE_RE.test(foldDiacritics(rawName))) {
       addProbe(probes, rawValue);
       KEY_EMBEDDED_SENSITIVE_DIGITS_RE.lastIndex = 0;
@@ -426,6 +439,31 @@ function harvestRecordSensitiveProbes(
       }
     }
   }
+}
+
+/**
+ * Deterministically collects sensitive raw PII probes (IMEI, serial, phone/hotline,
+ * 12-digit personal MST/CCCD, 10+3 branch MST, and email) from a batch of listing
+ * records plus any caller-supplied forbidden probes. Never echoes probes into logs.
+ */
+export function collectSensitivePiiProbes(
+  records: readonly OriginDryRunListingRecord[],
+  extraProbes: readonly string[] = []
+): readonly string[] {
+  const probes = new Set<string>();
+  if (Array.isArray(extraProbes)) {
+    for (const probe of extraProbes) {
+      addProbe(probes, probe);
+    }
+  }
+  if (Array.isArray(records)) {
+    for (const record of records) {
+      if (isPlainRecord(record) && !hasForbiddenOwnKey(record)) {
+        harvestRecordSensitiveProbes(record as OriginDryRunListingRecord, probes);
+      }
+    }
+  }
+  return [...probes].sort();
 }
 
 /**
@@ -491,6 +529,7 @@ export function auditSerializedOutputForPii(
     [RAW_VN_HOTLINE_LEAK_RE, 'raw_vn_hotline_pattern'],
     [RAW_VN_PHONE_LEAK_RE, 'raw_vn_phone_pattern'],
     [RAW_DOT_PHONE_LEAK_RE, 'raw_dot_phone_pattern'],
+    [RAW_EMAIL_LEAK_RE, 'raw_email_pattern'],
   ];
 
   for (const [pattern, category] of structuralChecks) {
@@ -1226,6 +1265,7 @@ export function runOriginExtractionDryRunCli(
     deps.readFileSync ??
     ((filePath: string, encoding: BufferEncoding) => fs.readFileSync(filePath, encoding));
   const statFile = deps.statSync ?? ((filePath: string) => fs.statSync(filePath));
+  const assertZeroPii = deps.assertZeroPii ?? assertZeroPiiSerializedReport;
 
   const parsed = parseDryRunCliArgs(argv);
   if (!parsed.ok) {
@@ -1266,8 +1306,9 @@ export function runOriginExtractionDryRunCli(
     strictZeroPii: true,
   });
 
+  const rawPiiProbes = collectSensitivePiiProbes(records);
   const serialized = parsed.compact ? JSON.stringify(report) : JSON.stringify(report, null, 2);
-  assertZeroPiiSerializedReport(serialized);
+  assertZeroPii(serialized, rawPiiProbes);
   writeStdout(`${serialized}\n`);
   return report;
 }

@@ -46,12 +46,24 @@ for (const name of [
   'mapExtractedCertificationToDbRow',
   'extractProductOrigin',
   'runOriginExtractionDryRun',
+  'collectSensitivePiiProbes',
   'auditSerializedOutputForPii',
   'assertZeroPiiSerializedReport',
   'parseDryRunFixturesJson',
   'parseDryRunCliArgs',
   'runOriginExtractionDryRunCli',
   'isOriginDryRunDirectExecution',
+  'planOriginBackfill',
+  'runOriginBackfill',
+  'assertZeroPiiBackfillPayload',
+  'validateIdentifierBackfillRow',
+  'validateCertificationBackfillRow',
+  'normalizeSafeSourceUrl',
+  'chunkRows',
+  'createSupabaseOriginBackfillRepository',
+  'parseOriginBackfillCliArgs',
+  'runOriginBackfillCli',
+  'isOriginBackfillDirectExecution',
 ]) {
   assert.equal(typeof crawlers[name], 'function', `@repo/crawlers is missing export ${name}`);
 }
@@ -252,6 +264,30 @@ assert.equal(
   assert.ok(dryRunReport.db_row_mapping.certification_rows_count > 0);
 }
 
+{
+  const backfillMod = await import('@repo/crawlers/origin/backfill-origin-records');
+  assert.equal(
+    typeof backfillMod.runOriginBackfill,
+    'function',
+    'origin/backfill-origin-records subpath export is broken'
+  );
+  assert.equal(
+    backfillMod.PRODUCT_IDENTIFIERS_CONFLICT_TARGET,
+    'master_product_id,identifier_type,normalized_value'
+  );
+  const dryBackfill = await backfillMod.runOriginBackfill(
+    crawlers.BUILTIN_ORIGIN_DRY_RUN_FIXTURES,
+    { inputSource: 'smoke_test' }
+  );
+  assert.equal(dryBackfill.mode, 'dry_run');
+  assert.equal(dryBackfill.apply, false);
+  assert.equal(dryBackfill.writes.identifier_chunks_executed, 0);
+  assert.equal(dryBackfill.writes.certification_chunks_executed, 0);
+  assert.equal(dryBackfill.zero_pii_audit.passed, true);
+  assert.ok(dryBackfill.deduplication.planned_identifier_rows > 0);
+  assert.ok(dryBackfill.deduplication.planned_certification_rows > 0);
+}
+
 const {
   ProductSpecificationsSchema,
   CustomFieldsSchema,
@@ -338,6 +374,7 @@ for (const dts of [
   'dist/shopee/publish-predicate.d.ts',
   'dist/origin/product-origin-extractor.d.ts',
   'dist/origin/dry-run-origin-extraction.d.ts',
+  'dist/origin/backfill-origin-records.d.ts',
 ]) {
   assert.ok(fs.existsSync(pkgDir + dts), `Missing type declarations: ${dts}`);
 }
