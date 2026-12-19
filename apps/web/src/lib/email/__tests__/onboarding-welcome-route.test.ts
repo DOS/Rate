@@ -105,6 +105,20 @@ function makeRequest(
 }
 
 const ALLOW_ALL_LIMITER = { allow: () => true };
+const PUBLIC_DNS_LOOKUP = async () => [{ address: '93.184.216.34', family: 4 }];
+const PRIVATE_DNS_LOOKUPS = [
+  async () => [{ address: '127.0.0.1', family: 4 }],
+  async () => [
+    { address: '93.184.216.34', family: 4 },
+    { address: '10.0.0.5', family: 4 },
+  ],
+  async () => [{ address: '169.254.169.254', family: 4 }],
+  async () => [{ address: '::1', family: 6 }],
+  async () => [],
+  async () => {
+    throw new Error('ENOTFOUND');
+  },
+];
 
 async function runTests() {
   // 1. Unauthenticated request returns 401 with private, no-store
@@ -176,10 +190,15 @@ async function runTests() {
     { RATE_ONBOARDING_EMAIL_REPLY_TO: 'not-an-email' },
   ]) {
     let brevoCalled = false;
+    let dnsLookupCalls = 0;
     const fake = createFakeRateClient({});
     const res = await handleOnboardingWelcomePost(makeRequest(), {
       env: makeEnv(overrides),
       rateLimiter: ALLOW_ALL_LIMITER,
+      dnsLookup: async () => {
+        dnsLookupCalls += 1;
+        return [{ address: '93.184.216.34', family: 4 }];
+      },
       authenticate: async () => makeAuth(fake),
       sendEmail: async () => {
         brevoCalled = true;
@@ -187,6 +206,37 @@ async function runTests() {
       },
     });
     assert.equal(res.status, 200);
+    assert.equal(dnsLookupCalls, 0);
+    assert.equal(fake.calls.length, 0);
+    assert.equal(brevoCalled, false);
+    const json = (await res.json()) as Record<string, unknown>;
+    assert.deepEqual(json, {
+      ok: true,
+      status: 'skipped',
+      reason: 'unconfigured',
+    });
+  }
+
+  // 4b. Webhook URL resolving to loopback/private/link-local/empty/failing DNS skips BEFORE calling claim RPC or Brevo
+  for (const failingDnsLookup of PRIVATE_DNS_LOOKUPS) {
+    let brevoCalled = false;
+    let dnsLookupCalledWith = '';
+    const fake = createFakeRateClient({});
+    const res = await handleOnboardingWelcomePost(makeRequest(), {
+      env: makeEnv(),
+      rateLimiter: ALLOW_ALL_LIMITER,
+      dnsLookup: async (hostname) => {
+        dnsLookupCalledWith = hostname;
+        return failingDnsLookup();
+      },
+      authenticate: async () => makeAuth(fake),
+      sendEmail: async () => {
+        brevoCalled = true;
+        return { status: 'sent', httpStatus: 201, providerMessageId: 'x' };
+      },
+    });
+    assert.equal(res.status, 200);
+    assert.equal(dnsLookupCalledWith, 'example-project.supabase.co');
     assert.equal(fake.calls.length, 0);
     assert.equal(brevoCalled, false);
     const json = (await res.json()) as Record<string, unknown>;
@@ -203,6 +253,7 @@ async function runTests() {
     const res = await handleOnboardingWelcomePost(makeRequest(), {
       env: makeEnv(),
       rateLimiter: ALLOW_ALL_LIMITER,
+      dnsLookup: PUBLIC_DNS_LOOKUP,
       authenticate: async () =>
         makeAuth(fake, { email_confirmed_at: undefined }),
     });
@@ -226,6 +277,7 @@ async function runTests() {
       {
         env: makeEnv(),
         rateLimiter: ALLOW_ALL_LIMITER,
+        dnsLookup: PUBLIC_DNS_LOOKUP,
         authenticate: async () => makeAuth(fake),
       }
     );
@@ -249,6 +301,7 @@ async function runTests() {
       {
         env: makeEnv(),
         rateLimiter: ALLOW_ALL_LIMITER,
+        dnsLookup: PUBLIC_DNS_LOOKUP,
         authenticate: async () => makeAuth(fake),
         sendEmail: async () => {
           brevoCalled = true;
@@ -263,7 +316,7 @@ async function runTests() {
     assert.deepEqual(json, { ok: true, status: 'sent', claimed: false });
   }
 
-  // 8. Happy path: claimed -> Brevo sent -> complete_onboarding_email('sent') + valid signed unsubscribe link + zero PII in response
+  // 8. Happy path: public DNS + claimed -> Brevo sent -> complete_onboarding_email('sent') + valid signed unsubscribe link + zero PII in response
   {
     const fake = createFakeRateClient({
       claimData: [
@@ -271,11 +324,16 @@ async function runTests() {
       ],
     });
     let sentPayload: BrevoSendInput | null = null;
+    let resolvedHost = '';
     const res = await handleOnboardingWelcomePost(
       makeRequest({ locale: 'cs' }),
       {
         env: makeEnv(),
         rateLimiter: ALLOW_ALL_LIMITER,
+        dnsLookup: async (hostname) => {
+          resolvedHost = hostname;
+          return [{ address: '93.184.216.34', family: 4 }];
+        },
         nowSec: () => 1_766_000_000,
         authenticate: async () => makeAuth(fake),
         sendEmail: async (input) => {
@@ -290,6 +348,7 @@ async function runTests() {
     );
 
     assert.equal(res.status, 200);
+    assert.equal(resolvedHost, 'example-project.supabase.co');
     assert.equal(res.headers.get('cache-control'), 'private, no-store');
     const bodyText = await res.text();
     assert.equal(bodyText.includes('buyer@example.com'), false);
@@ -351,6 +410,7 @@ async function runTests() {
       {
         env: makeEnv(),
         rateLimiter: ALLOW_ALL_LIMITER,
+        dnsLookup: PUBLIC_DNS_LOOKUP,
         authenticate: async () => makeAuth(fake),
         sendEmail: async () => outcome,
       }
@@ -389,6 +449,7 @@ async function runTests() {
       {
         env: makeEnv(),
         rateLimiter: ALLOW_ALL_LIMITER,
+        dnsLookup: PUBLIC_DNS_LOOKUP,
         authenticate: async () => makeAuth(fake),
         sendEmail: async () => {
           throw new Error('unexpected crash');
