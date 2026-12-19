@@ -624,10 +624,24 @@ test('validateDockerImageRef and isTransientDockerPullError validate image refs 
 
   for (const transientMsg of [
     'Error response from daemon: Head "https://registry-1.docker.io/v2/library/postgres/manifests/17-alpine": received unexpected HTTP status: 502 Bad Gateway',
+    'Error response from daemon: received unexpected HTTP status: 502',
     'Error response from daemon: received unexpected HTTP status: 503 Service Unavailable',
+    'Error response from daemon: received unexpected HTTP status: 503',
     'Error response from daemon: received unexpected HTTP status: 504 Gateway Timeout',
+    'Error response from daemon: received unexpected HTTP status: 504',
+    'Error response from daemon: received unexpected HTTP status: 429',
     'Error response from daemon: toomanyrequests: You have reached your pull rate limit.',
     'Error response from daemon: HTTP 429 Too Many Requests',
+    'Error response from daemon: HTTP 503',
+    'Error response from daemon: HTTP/1.1 502',
+    'Error response from daemon: HTTP/2 429',
+    'Error response from daemon: HTTP status code: 504',
+    'Error response from daemon: unexpected status from GET request to https://registry-1.docker.io/v2/library/postgres/manifests/17-alpine: 502',
+    'Error response from daemon: unexpected status from HEAD request to https://registry-1.docker.io/v2/postgrest/postgrest/manifests/v16.4: 503',
+    'unexpected status code https://registry-1.docker.io/v2/library/postgres/blobs/sha256:abc: 504',
+    'registry returned status code: 503',
+    'registry response status=502',
+    'registry response status: 429',
     'Error response from daemon: Get "https://registry-1.docker.io/v2/": net/http: TLS handshake timeout',
     'dial tcp 1.2.3.4:443: i/o timeout',
     'unexpected EOF',
@@ -665,6 +679,25 @@ test('validateDockerImageRef and isTransientDockerPullError validate image refs 
     'invalid reference format',
     'no matching manifest for linux/arm64/v8 in the manifest list entries',
     'spawnSync docker ENOENT',
+    // Bare numbers in non-HTTP pull output must not false-match HTTP status codes.
+    'downloaded 502 MB of 504 MB before disk full',
+    'layer 503 of 504 failed to extract: no space left on device',
+    'extracting 429 MB layer failed: write /var/lib/docker/overlay2/502/diff: no space left on device',
+    'docker pull failed with exit code 502',
+    'docker pull exited with status 502',
+    'docker pull exited with status code 502',
+    'process exited with status code 503',
+    'command terminated with exit status 503',
+    'process exit status code 502',
+    'exit status code: 503',
+    'exit status: 504',
+    'failed verifying digest sha256:5020503050404290',
+    'error on line 429 of layer metadata (503 bytes)',
+    '502 MB',
+    '429',
+    '502',
+    '503',
+    '504',
     '',
     null,
     undefined,
@@ -938,13 +971,17 @@ test('ensureDockerImage skips pull on local cache hit, retries transient errors 
       RangeError
     );
   }
-  for (const badTimeout of [-0, 0, -1, 600_001, NaN, '100']) {
+  for (const badTimeout of [-0, 0, -1, 1.5, 600_001, NaN, Infinity, '100']) {
     assert.throws(
       () => ensureDockerImage(POSTGRES_IMAGE, { inspectTimeoutMs: badTimeout }),
       RangeError
     );
     assert.throws(
       () => ensureDockerImage(POSTGRES_IMAGE, { pullTimeoutMs: badTimeout }),
+      RangeError
+    );
+    assert.throws(
+      () => ensureDockerImage(POSTGRES_IMAGE, { totalBudgetMs: badTimeout }),
       RangeError
     );
   }
@@ -957,15 +994,294 @@ test('ensureDockerImage skips pull on local cache hit, retries transient errors 
     TypeError
   );
   assert.throws(
+    () => ensureDockerImage(POSTGRES_IMAGE, {}, { nowImpl: 'bad' }),
+    TypeError
+  );
+  assert.throws(
     () => ensureDockerImage(POSTGRES_IMAGE, {}, { stderrWriteImpl: 'bad' }),
     TypeError
   );
+  for (const badClockValue of [NaN, Infinity, -Infinity, '100', null]) {
+    assert.throws(
+      () =>
+        ensureDockerImage(
+          POSTGRES_IMAGE,
+          {},
+          {
+            spawnSyncImpl: (_cmd, args) => {
+              if (args[0] === 'image') {
+                return { status: 1, stdout: '', stderr: 'No such image' };
+              }
+              return { status: 0, stdout: '', stderr: '' };
+            },
+            nowImpl: () => badClockValue,
+          }
+        ),
+      RangeError
+    );
+  }
   const pollutedOpts = {};
   Object.defineProperty(pollutedOpts, '__proto__', {
     value: {},
     enumerable: true,
   });
   assert.throws(() => ensureDockerImage(POSTGRES_IMAGE, pollutedOpts), TypeError);
+});
+
+test('ensureDockerImage enforces totalBudgetMs deterministically across attempts, timeouts, and sleeps', () => {
+  // 1. Caps per-attempt spawnSync timeout to Math.min(pullTimeoutMs, remainingBudgetMs).
+  let clock = 10_000;
+  const pullTimeouts = [];
+  const sleeps = [];
+  const cappedRes = ensureDockerImage(
+    POSTGRES_IMAGE,
+    {
+      maxAttempts: 4,
+      retryDelayMs: 2_000,
+      pullTimeoutMs: 9_000,
+      totalBudgetMs: 12_000,
+    },
+    {
+      spawnSyncImpl: (_cmd, args, opts) => {
+        if (args[0] === 'image' && args[1] === 'inspect') {
+          return { status: 1, stdout: '', stderr: 'No such image' };
+        }
+        pullTimeouts.push(opts.timeout);
+        if (pullTimeouts.length === 1) {
+          clock += 5_000;
+          return {
+            status: 1,
+            stdout: '',
+            stderr: 'received unexpected HTTP status: 502',
+          };
+        }
+        clock += 2_000;
+        return { status: 0, stdout: 'Pulled\n', stderr: '' };
+      },
+      sleepImpl: (ms) => {
+        sleeps.push(ms);
+        clock += ms;
+      },
+      nowImpl: () => clock,
+      stderrWriteImpl: () => {},
+    }
+  );
+  assert.deepEqual(cappedRes, {
+    image: POSTGRES_IMAGE,
+    pulled: true,
+    attempts: 2,
+  });
+  // Attempt 1 sees full 12_000 remaining -> capped to pullTimeoutMs (9_000).
+  // Attempt 2 starts after 5_000 pull + 2_000 sleep -> 5_000 remaining -> capped to 5_000.
+  assert.deepEqual(pullTimeouts, [9_000, 5_000]);
+  assert.deepEqual(sleeps, [2_000]);
+
+  // 2. Also caps attempt 1 timeout when totalBudgetMs < pullTimeoutMs.
+  const smallBudgetTimeouts = [];
+  ensureDockerImage(
+    POSTGRES_IMAGE,
+    {
+      pullTimeoutMs: 90_000,
+      totalBudgetMs: 15_000,
+    },
+    {
+      spawnSyncImpl: (_cmd, args, opts) => {
+        if (args[0] === 'image') {
+          return { status: 1, stdout: '', stderr: 'No such image' };
+        }
+        smallBudgetTimeouts.push(opts.timeout);
+        return { status: 0, stdout: '', stderr: '' };
+      },
+      nowImpl: () => 500,
+      stderrWriteImpl: () => {},
+    }
+  );
+  assert.deepEqual(smallBudgetTimeouts, [15_000]);
+
+  // 3. Fails immediately before backoff sleep when budget is already exhausted (no wasted sleep).
+  let exhaustedClock = 0;
+  let exhaustedPullCalls = 0;
+  const exhaustedSleeps = [];
+  assert.throws(
+    () =>
+      ensureDockerImage(
+        POSTGRES_IMAGE,
+        {
+          maxAttempts: 4,
+          retryDelayMs: 2_000,
+          pullTimeoutMs: 10_000,
+          totalBudgetMs: 10_000,
+        },
+        {
+          spawnSyncImpl: (_cmd, args) => {
+            if (args[0] === 'image') {
+              return { status: 1, stdout: '', stderr: 'No such image' };
+            }
+            exhaustedPullCalls += 1;
+            exhaustedClock += 10_000;
+            return {
+              status: 1,
+              stdout: '',
+              stderr: 'received unexpected HTTP status: 503 Service Unavailable',
+            };
+          },
+          sleepImpl: (ms) => exhaustedSleeps.push(ms),
+          nowImpl: () => exhaustedClock,
+          stderrWriteImpl: () => {
+            throw new Error('must not log retry when budget is already exhausted');
+          },
+        }
+      ),
+    /docker pull postgres:17-alpine exceeded total budget \(10000ms\/10000ms\) after 1 attempt:.*503 Service Unavailable/
+  );
+  assert.equal(exhaustedPullCalls, 1);
+  assert.deepEqual(exhaustedSleeps, []);
+
+  // 4. Fails immediately before backoff sleep when sleeping would exhaust or leave insufficient budget for next attempt.
+  for (const elapsedOnFail of [8_500, 8_000, 7_500]) {
+    let preSleepClock = 0;
+    let preSleepPulls = 0;
+    const preSleepCalls = [];
+    assert.throws(
+      () =>
+        ensureDockerImage(
+          POSTGRES_IMAGE,
+          {
+            maxAttempts: 4,
+            retryDelayMs: 2_000,
+            pullTimeoutMs: 9_000,
+            totalBudgetMs: 10_000,
+          },
+          {
+            spawnSyncImpl: (_cmd, args) => {
+              if (args[0] === 'image') {
+                return { status: 1, stdout: '', stderr: 'No such image' };
+              }
+              preSleepPulls += 1;
+              preSleepClock += elapsedOnFail;
+              return {
+                status: 1,
+                stdout: '',
+                stderr: 'unexpected status from GET request to https://registry-1.docker.io/v2/library/postgres/manifests/17-alpine: 502',
+              };
+            },
+            sleepImpl: (ms) => preSleepCalls.push(ms),
+            nowImpl: () => preSleepClock,
+            stderrWriteImpl: () => {
+              throw new Error('must not log retry when sleep would exhaust budget');
+            },
+          }
+        ),
+      new RegExp(
+        `docker pull postgres:17-alpine exhausted total budget \\(${elapsedOnFail}ms/10000ms elapsed, ${10_000 - elapsedOnFail}ms remaining, retry delay 2000ms\\) after 1 attempt:`
+      )
+    );
+    assert.equal(preSleepPulls, 1);
+    assert.deepEqual(preSleepCalls, []);
+  }
+
+  // 5. Fails before starting the next pull attempt if clock advances past budget during sleep (e.g. scheduler delay).
+  let overshootClock = 0;
+  let overshootPulls = 0;
+  const overshootSleeps = [];
+  assert.throws(
+    () =>
+      ensureDockerImage(
+        POSTGRES_IMAGE,
+        {
+          maxAttempts: 4,
+          retryDelayMs: 2_000,
+          pullTimeoutMs: 9_000,
+          totalBudgetMs: 10_000,
+        },
+        {
+          spawnSyncImpl: (_cmd, args) => {
+            if (args[0] === 'image') {
+              return { status: 1, stdout: '', stderr: 'No such image' };
+            }
+            overshootPulls += 1;
+            overshootClock += 5_000;
+            return {
+              status: 1,
+              stdout: '',
+              stderr: 'received unexpected HTTP status: 504 Gateway Timeout',
+            };
+          },
+          sleepImpl: (ms) => {
+            overshootSleeps.push(ms);
+            // Simulate sleep overshooting the remaining 5_000ms budget.
+            overshootClock += 5_500;
+          },
+          nowImpl: () => overshootClock,
+          stderrWriteImpl: () => {},
+        }
+      ),
+    /docker pull postgres:17-alpine exceeded total budget \(10500ms\/10000ms\) before attempt 2:.*504 Gateway Timeout/
+  );
+  assert.equal(overshootPulls, 1);
+  assert.deepEqual(overshootSleeps, [2_000]);
+
+  // 6. Never refunds already-spent budget if an injected clock steps backward (e.g. Date.now during NTP adjustment).
+  let backwardClock = 50_000;
+  const backwardTimeouts = [];
+  const backwardRes = ensureDockerImage(
+    POSTGRES_IMAGE,
+    {
+      maxAttempts: 3,
+      retryDelayMs: 1_000,
+      pullTimeoutMs: 20_000,
+      totalBudgetMs: 10_000,
+    },
+    {
+      spawnSyncImpl: (_cmd, args, opts) => {
+        if (args[0] === 'image') {
+          return { status: 1, stdout: '', stderr: 'No such image' };
+        }
+        backwardTimeouts.push(opts.timeout);
+        if (backwardTimeouts.length === 1) {
+          // Attempt 1 consumes 4_000ms before failing transiently.
+          backwardClock = 54_000;
+          return { status: 1, stdout: '', stderr: 'HTTP 503' };
+        }
+        return { status: 0, stdout: 'Pulled\n', stderr: '' };
+      },
+      sleepImpl: () => {
+        // Clock jumps backward below startMs during sleep; spent 4_000ms must stay deducted.
+        backwardClock = 30_000;
+      },
+      nowImpl: () => backwardClock,
+      stderrWriteImpl: () => {},
+    }
+  );
+  assert.deepEqual(backwardRes, {
+    image: POSTGRES_IMAGE,
+    pulled: true,
+    attempts: 2,
+  });
+  assert.deepEqual(backwardTimeouts, [10_000, 6_000]);
+
+  // 7. Cache hit fast-path skips clock and pull completely.
+  let clockCalledOnCacheHit = false;
+  const cacheHit = ensureDockerImage(
+    POSTGRES_IMAGE,
+    { totalBudgetMs: 10_000 },
+    {
+      spawnSyncImpl: (_cmd, args) => {
+        assert.deepEqual(args, ['image', 'inspect', POSTGRES_IMAGE]);
+        return { status: 0, stdout: '[{"Id":"sha256:cached"}]\n', stderr: '' };
+      },
+      nowImpl: () => {
+        clockCalledOnCacheHit = true;
+        return 0;
+      },
+    }
+  );
+  assert.deepEqual(cacheHit, {
+    image: POSTGRES_IMAGE,
+    pulled: false,
+    attempts: 0,
+  });
+  assert.equal(clockCalledOnCacheHit, false);
 });
 
 test('startRateDb boots with <= 2 docker exec calls and attributes batched psql errors', () => {
