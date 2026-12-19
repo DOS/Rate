@@ -203,6 +203,9 @@ const MAX_TITLE_LENGTH = 512;
 const MAX_DESCRIPTION_LENGTH = 32_768;
 const MAX_GTIN_RAW_LENGTH = 64;
 const MAX_ATTR_COUNT = 200;
+const MAX_SPEC_ATTR_COUNT = 200;
+const MAX_NESTED_SPEC_ATTR_COUNT = 100;
+const MAX_RECORD_KEY_SCAN = 1000;
 const MAX_ATTR_NAME_LENGTH = 128;
 const MAX_ATTR_VALUE_LENGTH = 512;
 const MAX_CERT_NUMBER_LENGTH = 128;
@@ -1100,14 +1103,20 @@ const EXCLUDED_NON_CERT_ISO_NUMBERS: ReadonlySet<string> = new Set([
   '14443', // Contactless smart cards (NFC)
   '15693', // Vicinity cards (NFC/RFID)
 ]);
+// Extract the numeric ISO standard identifier via an unanchored prefix match so
+// dash-year spellings (e.g. ISO-22810-2010, ISO 6425-1996), alternative separators
+// (ISO.22810-2010, ISO:6425-1996), or revision suffixes cannot bypass
+// EXCLUDED_NON_CERT_ISO_NUMBERS. Bare numeric tokens require an ISO-shaped suffix
+// so Vietnamese GMP certs (e.g. 6425/2024/ATTP-CNGMP, 6425-2024/ATTP-CNGMP) are
+// not falsely excluded.
 const ISO_NUMBER_EXTRACT_RE =
-  /^(?:ISO(?:\/(?:IEC|TS|TR))?[\s_-]?(\d{3,5})(?:-\d{1,3})?(?::\d{4})?(?:\/[A-Z0-9._-]{1,24})?|(\d{3,5})(?:-\d{1,3}(?::\d{4})?|:\d{4})(?:\/[A-Z0-9._-]{1,24})?)$/i;
+  /^(?:ISO(?:\/(?:IEC|TS|TR))?[\s_.:/-]?(\d{3,5})(?!\d)|(\d{3,5})(?:(?:[-_:]\d{1,4}){1,2}(?:\/(?:AMD|COR)\d{1,2})?)?$)/i;
 const PURE_DATE_TOKEN_RE =
   /^(?:\d{1,2}[./-]\d{1,2}[./-](?:19|20)\d{2}|(?:19|20)\d{2}[./-]\d{1,2}[./-]\d{1,2})$/;
 const ISO_YEAR_STANDARD_RE =
   /(?<![A-Z0-9/])(ISO(?:\/(?:IEC|TS|TR))?\s{1,2}\d{3,5}(?:-\d{1,2})?:\d{4})(?![A-Z0-9/-])/gi;
 const ISO_KNOWN_CERT_NUMBER_RE =
-  /(?<![A-Z0-9/])(ISO(?:\/(?:IEC|TS))?\s{1,2}(?:9001|14001|13485|22000|22716|45001|27001|17025|10993|50001|15378|16128|16949))(?![0-9:-])/gi;
+  /(?<![A-Z0-9/])(ISO(?:\/(?:IEC|TS))?\s{1,2}(?:9001|14001|13485|22000|22716|45001|27001|17025|10993|50001|15378|16128|16949)(?:-(?:19|20)\d{2})?)(?![0-9:-])/gi;
 const GMP_HACCP_LABELED_RE =
   /(?<![\p{L}\d])(?:(?:s[oố]\s{1,2})?(?:gi[aấ]y\s{1,2})?ch[uứ]ng\s{1,2}nh[aậ]n\s{1,2}(?:who[- ]?gmp|cgmp|gmp|haccp)|(?:who[- ]?gmp|cgmp|gmp|haccp)\s{1,2}(?:s[oố]|cert(?:ificate)?(?:\s{1,2}(?:no\.?|number))?))(?:[ \t]{0,2}s[oố][ \t]{0,2}[:#=-]?[ \t]{1,2}|[ \t]{0,2}[:#=-][ \t]{0,2}|[ \t]{1,2})([A-Z0-9Đ][A-Z0-9Đ._/:-]{4,48})(?![A-Z0-9Đ/_-])/giu;
 const FSC_LICENSE_RE = /(?<![A-Z0-9/])(FSC[\s-]{1,2}C\d{6})(?![A-Z0-9])/gi;
@@ -1120,6 +1129,8 @@ const CERT_EMBEDDED_DIGIT_RUN_RE = /(?<![0-9])(\d(?:[\s.-]?\d){7,19})(?![A-Za-z0
 const CERT_FALLBACK_STRUCTURED_TOKEN_RE = /^[A-Z0-9Đ][A-Z0-9Đ._/:-]{4,63}$/iu;
 const CERT_FALLBACK_HAS_DELIMITER_RE = /[/:_-]/;
 const ICT_ALPHANUMERIC_CERT_TOKEN_RE = /^[A-Z][A-Z0-9]{11,23}$/i;
+const ISO_FALLBACK_TOKEN_RE =
+  /^ISO(?:\/(?:IEC|TS|TR))?\s+(?:9001|14001|13485|22000|22716|45001|27001|17025|10993|50001|15378|16128|16949)(?:-\d{1,3})?[-:](?:19|20)\d{2}(?:\/[A-Z0-9._-]{1,24})?$/i;
 
 function classifySensitiveDigitRun(
   text: string,
@@ -1198,6 +1209,9 @@ function isValidCertFallbackToken(certType: ExtractedCertificationType, value: s
   ) {
     return true;
   }
+  if (certType === 'iso_standard' && ISO_FALLBACK_TOKEN_RE.test(trimmed)) {
+    return true;
+  }
   return false;
 }
 
@@ -1237,11 +1251,16 @@ function normalizeIsoOrFscCert(raw: string): string | null {
   if (base.startsWith('FSC')) {
     return base.replace(/^FSC[\s-]+/, 'FSC-');
   }
-  const normalized = base.replace(/^ISO(\/(?:IEC|TS|TR))?[\s_-]+/, 'ISO$1 ');
+  const normalized = base.replace(/^ISO(\/(?:IEC|TS|TR))?(?:[\s_.:-]+|\/(?=\d))/, 'ISO$1 ');
   const isoMatch = ISO_NUMBER_EXTRACT_RE.exec(normalized);
   const isoNumber = isoMatch?.[1] ?? isoMatch?.[2];
   if (isoNumber && EXCLUDED_NON_CERT_ISO_NUMBERS.has(isoNumber)) {
     return null;
+  }
+  // Canonicalize ISO dash-year spellings (e.g. ISO 9001-2015 -> ISO 9001:2015) so
+  // dash and colon forms of the same standard dedupe onto one gmp_haccp_iso row.
+  if (/^ISO(?:\/(?:IEC|TS|TR))? \d{3,5}(?:-\d{1,3})?-(?:19|20)\d{2}(?:\/|$)/i.test(normalized)) {
+    return normalized.replace(/-(19\d{2}|20\d{2})(?=\/|$)/, ':$1');
   }
   return normalized;
 }
@@ -1381,12 +1400,15 @@ function extractCertsFromFreeText(
   // 8. ISO, numbered GMP/HACCP/WHO-GMP/cGMP, & FSC standards
   scan(ISO_YEAR_STANDARD_RE, token => addCert(certs, seen, 'iso_standard', token));
   scan(ISO_KNOWN_CERT_NUMBER_RE, token => {
-    // Avoid duplicating e.g. "ISO 9001" if "ISO 9001:2015" was already extracted.
+    // Avoid duplicating e.g. "ISO 9001" if "ISO 9001:2015" or "ISO 9001-2015" was already extracted.
     const normalized = normalizeIsoOrFscCert(token);
     if (!normalized) return;
-    const prefix = `${normalized}:`;
+    const colonPrefix = `${normalized}:`;
+    const dashPrefix = `${normalized}-`;
     const alreadyHasYearVersion = certs.some(
-      c => c.cert_type === 'iso_standard' && c.cert_number.startsWith(prefix)
+      c =>
+        c.cert_type === 'iso_standard' &&
+        (c.cert_number.startsWith(colonPrefix) || c.cert_number.startsWith(dashPrefix))
     );
     if (!alreadyHasYearVersion) {
       addCert(certs, seen, 'iso_standard', normalized);
@@ -1545,10 +1567,9 @@ const FORBIDDEN_NESTED_KEYS: ReadonlySet<string> = new Set([
 
 function collectAttributes(input: ProductOriginExtractionInput): NormalizedAttributeEntry[] {
   const out: NormalizedAttributeEntry[] = [];
-  const pushEntry = (rawName: unknown, rawValue: unknown): void => {
-    if (out.length >= MAX_ATTR_COUNT) return;
+  const pushEntry = (rawName: unknown, rawValue: unknown): boolean => {
     const name = sanitizeText(rawName, MAX_ATTR_NAME_LENGTH);
-    if (!name) return;
+    if (!name) return false;
     let valueStr = '';
     let wasNumeric = false;
     if (typeof rawValue === 'string') {
@@ -1557,44 +1578,95 @@ function collectAttributes(input: ProductOriginExtractionInput): NormalizedAttri
       valueStr = String(rawValue);
       wasNumeric = true;
     }
-    if (!valueStr) return;
+    if (!valueStr) return false;
     out.push({
       rawName: name,
       foldedName: foldDiacritics(name),
       rawValue: valueStr,
       wasNumeric,
     });
+    return true;
   };
 
-  const pushRecordEntries = (record: Record<string, unknown>): void => {
-    for (const [k, v] of Object.entries(record)) {
-      if (out.length >= MAX_ATTR_COUNT) break;
-      if (FORBIDDEN_NESTED_KEYS.has(k)) continue;
-      if (NESTED_SPEC_CONTAINER_KEYS.has(k.trim().toLowerCase()) && isPlainRecord(v)) {
-        for (const [nestedKey, nestedVal] of Object.entries(v)) {
-          if (out.length >= MAX_ATTR_COUNT) break;
-          if (FORBIDDEN_NESTED_KEYS.has(nestedKey)) continue;
-          pushEntry(nestedKey, nestedVal);
+  const pushRecordEntries = (
+    record: Record<string, unknown>,
+    flatBudget: number,
+    nestedBudgetPerContainer: number
+  ): void => {
+    let flatCount = 0;
+    const nestedCountsByContainer = new Map<string, number>();
+    const processedNestedKeys = new Set<string>();
+
+    const collectNestedContainer = (
+      containerKey: string,
+      normalizedContainerKey: string,
+      containerVal: unknown
+    ): void => {
+      const currentNestedCount = nestedCountsByContainer.get(normalizedContainerKey) ?? 0;
+      if (currentNestedCount >= nestedBudgetPerContainer) return;
+      if (!isPlainRecord(containerVal)) return;
+      processedNestedKeys.add(containerKey);
+      let nestedCount = currentNestedCount;
+      let nestedScanned = 0;
+      for (const nestedKey in containerVal) {
+        if (!Object.prototype.hasOwnProperty.call(containerVal, nestedKey)) continue;
+        if (nestedCount >= nestedBudgetPerContainer || nestedScanned >= MAX_RECORD_KEY_SCAN) break;
+        nestedScanned += 1;
+        if (FORBIDDEN_NESTED_KEYS.has(nestedKey)) continue;
+        if (pushEntry(nestedKey, containerVal[nestedKey])) {
+          nestedCount += 1;
         }
+      }
+      nestedCountsByContainer.set(normalizedContainerKey, nestedCount);
+    };
+
+    // Prioritize canonical nested containers (custom_fields, customfields, specs) via
+    // O(1) own-property lookup with independent per-container budgets so neither flat
+    // keys nor a large custom_fields object can starve specs (or vice versa).
+    for (const canonicalKey of NESTED_SPEC_CONTAINER_KEYS) {
+      if (Object.prototype.hasOwnProperty.call(record, canonicalKey)) {
+        collectNestedContainer(canonicalKey, canonicalKey, record[canonicalKey]);
+      }
+    }
+
+    let keysScanned = 0;
+    for (const k in record) {
+      if (!Object.prototype.hasOwnProperty.call(record, k)) continue;
+      if (keysScanned >= MAX_RECORD_KEY_SCAN) break;
+      keysScanned += 1;
+      if (FORBIDDEN_NESTED_KEYS.has(k) || processedNestedKeys.has(k)) continue;
+      const v = record[k];
+      const normalizedKey = k.trim().toLowerCase();
+      if (NESTED_SPEC_CONTAINER_KEYS.has(normalizedKey) && isPlainRecord(v)) {
+        collectNestedContainer(k, normalizedKey, v);
         continue;
       }
-      pushEntry(k, v);
+      if (flatCount < flatBudget && pushEntry(k, v)) {
+        flatCount += 1;
+      }
     }
   };
 
   if (Array.isArray(input.attributes)) {
+    let attrCount = 0;
+    let scanned = 0;
     for (const entry of input.attributes) {
-      if (out.length >= MAX_ATTR_COUNT) break;
+      if (attrCount >= MAX_ATTR_COUNT || scanned >= MAX_RECORD_KEY_SCAN) break;
+      scanned += 1;
       if (!entry || typeof entry !== 'object') continue;
       const rec = entry as unknown as Record<string, unknown>;
-      pushEntry(rec.name, rec.value);
+      if (pushEntry(rec.name, rec.value)) {
+        attrCount += 1;
+      }
     }
   } else if (isPlainRecord(input.attributes)) {
-    pushRecordEntries(input.attributes);
+    pushRecordEntries(input.attributes, MAX_ATTR_COUNT, MAX_NESTED_SPEC_ATTR_COUNT);
   }
 
+  // Give `specifications` and its nested containers their own isolated bounded budget
+  // so listings with >= MAX_ATTR_COUNT flat attributes never starve them.
   if (isPlainRecord(input.specifications)) {
-    pushRecordEntries(input.specifications);
+    pushRecordEntries(input.specifications, MAX_SPEC_ATTR_COUNT, MAX_NESTED_SPEC_ATTR_COUNT);
   }
 
   return out;
