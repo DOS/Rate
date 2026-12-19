@@ -42,6 +42,8 @@ for (const name of [
   'extractMarketCodes',
   'extractRegulatoryCertifications',
   'mapCertificationTypeToDb',
+  'mapExtractedIdentifierToDbRow',
+  'mapExtractedCertificationToDbRow',
   'extractProductOrigin',
 ]) {
   assert.equal(typeof crawlers[name], 'function', `@repo/crawlers is missing export ${name}`);

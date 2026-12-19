@@ -3,6 +3,8 @@ import { describe, it } from 'node:test';
 import {
   computeGs1Mod10CheckDigit,
   DB_CERTIFICATION_TYPE_MAP,
+  DB_CERTIFICATION_VERIFICATION_STATUS,
+  DB_EXTRACTED_PROVENANCE,
   EXTRACTOR_SOURCE,
   EXTRACTOR_VERIFICATION_STATUS,
   extractMarketCodes,
@@ -10,6 +12,8 @@ import {
   extractRegulatoryCertifications,
   lookupGs1PrefixCountry,
   mapCertificationTypeToDb,
+  mapExtractedCertificationToDbRow,
+  mapExtractedIdentifierToDbRow,
   normalizeOriginCountryIso2,
   validateAndNormalizeGtin,
 } from '../product-origin-extractor.js';
@@ -129,6 +133,9 @@ describe('product-origin-extractor (Phase 2.5 dry-run, DOS/Rate#4357)', () => {
       assert.equal(lookupGs1PrefixCountry('4901777284302'), 'JP');
       assert.equal(lookupGs1PrefixCountry('3337875597388'), 'FR');
       assert.equal(lookupGs1PrefixCountry('00000089345887'), 'VN');
+      assert.equal(lookupGs1PrefixCountry('01234565'), null);
+      assert.equal(lookupGs1PrefixCountry('20123457'), null);
+      assert.equal(lookupGs1PrefixCountry('00000001234565'), null);
       assert.equal(lookupGs1PrefixCountry('2001234567890'), null);
       assert.equal(lookupGs1PrefixCountry('9780131103627'), null);
     });
@@ -316,6 +323,22 @@ describe('product-origin-extractor (Phase 2.5 dry-run, DOS/Rate#4357)', () => {
       assert.equal(res.rejected.length, 2);
       assert.ok(res.rejected.every(r => r.reason === 'non_gtin_format'));
     });
+
+    it('redacts sensitive attribute key names in rejected diagnostics to prevent PII leaks', () => {
+      const res = extractProductOrigin({
+        attributes: {
+          'Hotline 1800 1068': '18001068',
+          'MST 079092001233': '079092001233',
+        },
+      });
+      assert.equal(res.identifiers.length, 0);
+      assert.equal(res.rejected.length, 2);
+      for (const item of res.rejected) {
+        assert.equal(item.field, 'attribute:<redacted>');
+        assert.ok(!item.field.includes('1800'));
+        assert.ok(!item.field.includes('079092001233'));
+      }
+    });
   });
 
   describe('Vietnamese and English country-of-origin normalization to ISO-3166-1 alpha-2', () => {
@@ -422,6 +445,9 @@ describe('product-origin-extractor (Phase 2.5 dry-run, DOS/Rate#4357)', () => {
           'Khác biệt so với model: MYW33LL/A, sản phẩm có Model: MYW33ZP/A trong phần so sánh.',
       });
       assert.equal(res.market_code, 'VN/A');
+
+      // Characters whose uppercase changes length (e.g. German sharp s -> SS) must not skew prefix window.
+      assert.deepEqual(extractMarketCodes('Straße không phải bản LL/A mà là VN/A'), ['VN/A']);
     });
   });
 
@@ -500,21 +526,29 @@ describe('product-origin-extractor (Phase 2.5 dry-run, DOS/Rate#4357)', () => {
           market_code: null,
           gs1_prefix_country: 'FR',
           source: 'crawler_extracted',
+          db_provenance: 'open_catalog',
         },
       ]);
 
       assert.deepEqual(
-        res.certifications.map(c => [c.cert_type, c.cert_number]),
+        res.certifications.map(c => [c.cert_type, c.db_cert_type, c.cert_number]),
         [
-          ['cosmetic_notification', '189456/22/CBMP-QLD'],
-          ['iso_standard', 'ISO 22716'],
-          ['iso_standard', 'FSC-C012345'],
+          ['cosmetic_notification', 'vn_cbmp', '189456/22/CBMP-QLD'],
+          ['iso_standard', 'gmp_haccp_iso', 'ISO 22716'],
+          ['iso_standard', 'other', 'FSC-C012345'],
         ]
       );
+      assert.equal(
+        res.certifications[0]?.issuing_authority,
+        'Drug Administration of Vietnam (CBMP-QLD)'
+      );
+      assert.equal(res.certifications[1]?.issuing_authority, 'unknown (crawler_extracted)');
+      assert.equal(res.certifications[2]?.issuing_authority, 'Forest Stewardship Council (FSC)');
       for (const cert of res.certifications) {
         assert.equal(cert.verification_status, 'unverified');
+        assert.equal(cert.db_verification_status, DB_CERTIFICATION_VERIFICATION_STATUS);
         assert.equal(cert.source, 'crawler_extracted');
-        assert.equal(cert.db_cert_type, mapCertificationTypeToDb(cert.cert_type));
+        assert.equal(cert.db_provenance, DB_EXTRACTED_PROVENANCE);
       }
     });
 
@@ -596,7 +630,7 @@ describe('product-origin-extractor (Phase 2.5 dry-run, DOS/Rate#4357)', () => {
       assert.deepEqual(certs, []);
     });
 
-    it('maps every extracted certification type cleanly to its database enum', () => {
+    it('maps every extracted certification type cleanly to its database enum and DB insert rows', () => {
       assert.equal(DB_CERTIFICATION_TYPE_MAP.attp_registration, 'vn_attp_dksp');
       assert.equal(DB_CERTIFICATION_TYPE_MAP.attp_self_declaration, 'vn_attp_self_decl');
       assert.equal(DB_CERTIFICATION_TYPE_MAP.cosmetic_notification, 'vn_cbmp');
@@ -605,6 +639,53 @@ describe('product-origin-extractor (Phase 2.5 dry-run, DOS/Rate#4357)', () => {
       assert.equal(DB_CERTIFICATION_TYPE_MAP.import_permit, 'vn_import_permit');
       assert.equal(DB_CERTIFICATION_TYPE_MAP.tccs, 'other');
       assert.equal(DB_CERTIFICATION_TYPE_MAP.iso_standard, 'gmp_haccp_iso');
+      assert.equal(mapCertificationTypeToDb('cosmetic_notification'), 'vn_cbmp');
+
+      const res = extractProductOrigin({
+        ean: '8934588012112',
+        description: 'Xuất xứ: Việt Nam\nSố ĐKSP: 5432/2021/ĐKSP',
+      });
+      const idRow = mapExtractedIdentifierToDbRow(res.identifiers[0]!, {
+        master_product_id: '11111111-1111-4111-8111-111111111111',
+        country_of_origin: res.country_of_origin,
+      });
+      assert.equal(idRow.provenance, 'open_catalog');
+      assert.equal(idRow.country_of_origin, 'VN');
+      assert.equal(idRow.gs1_prefix_country, 'VN');
+
+      const certRow = mapExtractedCertificationToDbRow(res.certifications[0]!, {
+        master_product_id: '11111111-1111-4111-8111-111111111111',
+      });
+      assert.equal(certRow.cert_type, 'vn_attp_dksp');
+      assert.equal(certRow.verification_status, 'format_valid');
+      assert.equal(certRow.provenance, 'open_catalog');
+      assert.equal(certRow.issuing_authority, 'unknown (crawler_extracted)');
+    });
+
+    it('dedupes identical cert numbers across CR and ICT labels onto a single vn_cr_ict row', () => {
+      const res = extractProductOrigin({
+        description: ['Chứng nhận hợp quy: ABC-12345', 'Chứng nhận hợp quy ICT: ABC-12345'].join(
+          '\n'
+        ),
+      });
+      assert.equal(res.certifications.length, 1);
+      assert.equal(res.certifications[0]?.db_cert_type, 'vn_cr_ict');
+      assert.equal(res.certifications[0]?.cert_number, 'ABC-12345');
+    });
+
+    it('handles NFD-decomposed Vietnamese text identically to NFC text', () => {
+      const nfdOrigin = 'Việt Nam'.normalize('NFD');
+      const nfdDesc =
+        'Xuất xứ: Việt Nam\nSố công bố mỹ phẩm: 189456/22/CBMP-QLD\nMã số thuế: 079092001233'.normalize(
+          'NFD'
+        );
+      assert.equal(normalizeOriginCountryIso2(nfdOrigin), 'VN');
+      const res = extractProductOrigin({ description: nfdDesc });
+      assert.equal(res.country_of_origin, 'VN');
+      assert.equal(res.certifications.length, 1);
+      assert.equal(res.certifications[0]?.cert_number, '189456/22/CBMP-QLD');
+      assert.equal(res.identifiers.length, 0);
+      assert.ok(res.rejected.some(r => r.reason === 'pii_mst_cccd_rejected'));
     });
   });
 

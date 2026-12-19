@@ -71,6 +71,16 @@ export const DB_CERTIFICATION_TYPE_MAP: Readonly<
 export const EXTRACTOR_VERIFICATION_STATUS = 'unverified' as const;
 export const EXTRACTOR_SOURCE = 'crawler_extracted' as const;
 
+/**
+ * Database CHECK-compatible values for `rate.product_identifiers` and
+ * `rate.product_certifications` (DOS/DOS.Me#2995). Writers persisting
+ * crawler-extracted rows MUST use these constants (or the provided
+ * `mapExtracted*ToDbRow` helpers) rather than passing `'unverified'` or
+ * `'crawler_extracted'` directly into CHECK-constrained SQL columns.
+ */
+export const DB_CERTIFICATION_VERIFICATION_STATUS = 'format_valid' as const;
+export const DB_EXTRACTED_PROVENANCE = 'open_catalog' as const;
+
 export type IdentifierRejectionReason =
   | 'empty'
   | 'too_long'
@@ -94,6 +104,7 @@ export interface ExtractedProductIdentifier {
   readonly market_code: string | null;
   readonly gs1_prefix_country: string | null;
   readonly source: typeof EXTRACTOR_SOURCE;
+  readonly db_provenance: typeof DB_EXTRACTED_PROVENANCE;
 }
 
 export interface ExtractedProductCertification {
@@ -102,7 +113,32 @@ export interface ExtractedProductCertification {
   readonly cert_number: string;
   readonly issuing_authority: string;
   readonly verification_status: typeof EXTRACTOR_VERIFICATION_STATUS;
+  readonly db_verification_status: typeof DB_CERTIFICATION_VERIFICATION_STATUS;
   readonly source: typeof EXTRACTOR_SOURCE;
+  readonly db_provenance: typeof DB_EXTRACTED_PROVENANCE;
+}
+
+export interface ProductIdentifierDbInsertRow {
+  readonly master_product_id: string;
+  readonly item_id: string | null;
+  readonly identifier_type: ExtractedIdentifierType;
+  readonly identifier_value: string;
+  readonly normalized_value: string;
+  readonly market_code: string | null;
+  readonly gs1_prefix_country: string | null;
+  readonly country_of_origin: string | null;
+  readonly provenance: typeof DB_EXTRACTED_PROVENANCE;
+  readonly source_url: string | null;
+}
+
+export interface ProductCertificationDbInsertRow {
+  readonly master_product_id: string | null;
+  readonly item_id: string | null;
+  readonly cert_type: DbProductCertificationType;
+  readonly cert_number: string;
+  readonly issuing_authority: string;
+  readonly verification_status: typeof DB_CERTIFICATION_VERIFICATION_STATUS;
+  readonly provenance: typeof DB_EXTRACTED_PROVENANCE;
 }
 
 export interface RejectedOriginCandidate {
@@ -186,6 +222,7 @@ function sanitizeText(raw: unknown, maxLen: number): string {
   if (typeof raw !== 'string') return '';
   const bounded = raw.length > maxLen ? raw.slice(0, maxLen) : raw;
   return bounded
+    .normalize('NFC')
     .replace(LONE_SURROGATE_RE, '')
     .replace(BIDI_AND_FORMAT_RE, '')
     .replace(CONTROL_CHARS_RE, ' ')
@@ -197,6 +234,7 @@ function sanitizeMultilineText(raw: unknown, maxLen: number): string {
   if (typeof raw !== 'string') return '';
   const bounded = raw.length > maxLen ? raw.slice(0, maxLen) : raw;
   return bounded
+    .normalize('NFC')
     .replace(LONE_SURROGATE_RE, '')
     .replace(BIDI_AND_FORMAT_RE, '')
     .replace(/[\r\n]+/g, '\n')
@@ -357,13 +395,23 @@ export function lookupGs1PrefixCountry(gtinDigits: string): string | null {
     return null;
   }
   let prefixStr: string;
-  if (gtinDigits.length === 8 || gtinDigits.length === 13) {
+  if (gtinDigits.length === 8) {
+    // GS1-8 codes starting with 0 or 2 are velocity / restricted circulation ranges, not country prefixes.
+    if (gtinDigits.startsWith('0') || gtinDigits.startsWith('2')) {
+      return null;
+    }
+    prefixStr = gtinDigits.slice(0, 3);
+  } else if (gtinDigits.length === 13) {
     prefixStr = gtinDigits.slice(0, 3);
   } else if (gtinDigits.length === 12) {
     prefixStr = `0${gtinDigits.slice(0, 2)}`;
   } else if (gtinDigits.length === 14) {
     if (gtinDigits.startsWith('000000')) {
-      prefixStr = gtinDigits.slice(6, 9);
+      const ean8Body = gtinDigits.slice(6);
+      if (ean8Body.startsWith('0') || ean8Body.startsWith('2')) {
+        return null;
+      }
+      prefixStr = ean8Body.slice(0, 3);
     } else {
       prefixStr = gtinDigits.slice(1, 4);
     }
@@ -768,9 +816,11 @@ const SINGLE_LETTER_MARKET_CODES: ReadonlySet<string> = new Set([
   'C/A',
 ]);
 
-const STANDALONE_MARKET_CODE_RE = /(?<![A-Z0-9/])([A-Z]{2}\/A)(?![A-Z0-9/])/g;
-const MPN_SUFFIX_2L_MARKET_CODE_RE = /(?<![A-Z0-9/])[A-Z0-9]{4,7}([A-Z]{2}\/A)(?![A-Z0-9/])/g;
-const MPN_SUFFIX_1L_MARKET_CODE_RE = /(?<![A-Z0-9/])[A-Z0-9]{4,6}([JBDFXC]\/A)(?![A-Z0-9/])/g;
+const STANDALONE_MARKET_CODE_RE = /(?<![A-Za-z0-9/])([A-Za-z]{2}\/[Aa])(?![A-Za-z0-9/])/g;
+const MPN_SUFFIX_2L_MARKET_CODE_RE =
+  /(?<![A-Za-z0-9/])[A-Za-z0-9]{4,7}([A-Za-z]{2}\/[Aa])(?![A-Za-z0-9/])/g;
+const MPN_SUFFIX_1L_MARKET_CODE_RE =
+  /(?<![A-Za-z0-9/])[A-Za-z0-9]{4,6}([JBDFXCjbdfxc]\/[Aa])(?![A-Za-z0-9/])/g;
 const NEGATED_OR_COMPARISON_MARKET_PREFIX_RE =
   /(?:kh[oô]ng\s{1,2}ph[aả]i|so\s{1,2}v[oớ]i|kh[aá]c\s{1,2}v[oớ]i|thay\s{1,2}v[iì]|instead\s{1,2}of|unlike)\s{1,2}(?:b[aả]n\s{1,2}|m[aã]\s{1,2})?$/iu;
 
@@ -782,23 +832,23 @@ const NEGATED_OR_COMPARISON_MARKET_PREFIX_RE =
 export function extractMarketCodes(rawText: string): readonly string[] {
   const text = sanitizeText(rawText, MAX_DESCRIPTION_LENGTH);
   if (!text) return [];
-  const upper = text.toUpperCase();
   const found = new Set<string>();
 
   const collect = (regex: RegExp, allowSingleLetter: boolean): void => {
     regex.lastIndex = 0;
     let matches = 0;
     let match: RegExpExecArray | null;
-    while ((match = regex.exec(upper)) !== null) {
+    while ((match = regex.exec(text)) !== null) {
       matches += 1;
       if (matches > MAX_REGEX_MATCHES) break;
-      const code = match[1];
-      if (!code) continue;
+      const rawCode = match[1];
+      if (!rawCode) continue;
+      const code = rawCode.toUpperCase();
       if (allowSingleLetter) {
         if (!SINGLE_LETTER_MARKET_CODES.has(code)) continue;
         // Skip single-letter suffix when the trailing 2-letter code (e.g. ZD/A) is a known 2L code.
         const matchEnd = match.index + match[0].length;
-        const twoLetterCandidate = upper.slice(Math.max(0, matchEnd - 4), matchEnd);
+        const twoLetterCandidate = text.slice(Math.max(0, matchEnd - 4), matchEnd).toUpperCase();
         if (TWO_LETTER_MARKET_CODES.has(twoLetterCandidate)) continue;
       } else if (!TWO_LETTER_MARKET_CODES.has(code)) {
         continue;
@@ -873,23 +923,85 @@ function normalizeBrandMpn(raw: unknown): string | null {
 // Vietnamese regulatory certification extraction
 // ---------------------------------------------------------------------------
 
-const DEFAULT_ISSUING_AUTHORITY: Readonly<Record<ExtractedCertificationType, string>> =
-  Object.freeze({
-    attp_registration: 'Vietnam Food Administration (VFA - MOH)',
-    attp_self_declaration: 'Self-Declaration Filing (Decree 15/2018/ND-CP)',
-    cosmetic_notification: 'Drug Administration of Vietnam (DAV - MOH)',
-    cr_conformity: 'Vietnam Conformity Certification Body (CR / QCVN)',
-    ict_conformity: 'Vietnam Telecommunications Authority (VNTA - MIC)',
-    import_permit: 'Vietnam Import Licensing Authority',
-    tccs: 'Manufacturer Basic Standard (TCCS)',
-    iso_standard: 'ISO / Accredited Certification Body',
-  });
+const UNKNOWN_ISSUING_AUTHORITY = 'unknown (crawler_extracted)';
+
+function inferEvidencedIssuingAuthority(normalizedCertNumber: string): string {
+  if (/\/CBMP-QLD$/i.test(normalizedCertNumber)) {
+    return 'Drug Administration of Vietnam (CBMP-QLD)';
+  }
+  if (/\/BTTTT$/i.test(normalizedCertNumber)) {
+    return 'Ministry of Information and Communications (BTTTT)';
+  }
+  if (/\/BKHCN$/i.test(normalizedCertNumber)) {
+    return 'Ministry of Science and Technology (BKHCN)';
+  }
+  if (/\/QUATEST3$/i.test(normalizedCertNumber)) {
+    return 'QUATEST 3';
+  }
+  if (/\/BYT(?:-[A-Z0-9-]+)?$/i.test(normalizedCertNumber) || /-BYT$/i.test(normalizedCertNumber)) {
+    return 'Ministry of Health (BYT)';
+  }
+  if (/^FSC-C\d{6}$/i.test(normalizedCertNumber)) {
+    return 'Forest Stewardship Council (FSC)';
+  }
+  return UNKNOWN_ISSUING_AUTHORITY;
+}
 
 /** Maps an extractor certification type to the `rate.product_certifications.cert_type` enum. */
 export function mapCertificationTypeToDb(
   certType: ExtractedCertificationType
 ): DbProductCertificationType {
   return DB_CERTIFICATION_TYPE_MAP[certType];
+}
+
+/**
+ * Maps an extracted identifier into a CHECK-compliant insert payload for
+ * `rate.product_identifiers` (`provenance = 'open_catalog'`).
+ */
+export function mapExtractedIdentifierToDbRow(
+  identifier: ExtractedProductIdentifier,
+  anchor: {
+    readonly master_product_id: string;
+    readonly item_id?: string | null;
+    readonly country_of_origin?: string | null;
+    readonly source_url?: string | null;
+  }
+): ProductIdentifierDbInsertRow {
+  return {
+    master_product_id: anchor.master_product_id,
+    item_id: anchor.item_id ?? null,
+    identifier_type: identifier.identifier_type,
+    identifier_value: identifier.identifier_value,
+    normalized_value: identifier.normalized_value,
+    market_code: identifier.market_code,
+    gs1_prefix_country: identifier.gs1_prefix_country,
+    country_of_origin: anchor.country_of_origin ?? null,
+    provenance: DB_EXTRACTED_PROVENANCE,
+    source_url: anchor.source_url ?? null,
+  };
+}
+
+/**
+ * Maps an extracted certification into a CHECK-compliant insert payload for
+ * `rate.product_certifications` (`verification_status = 'format_valid'`,
+ * `provenance = 'open_catalog'`).
+ */
+export function mapExtractedCertificationToDbRow(
+  cert: ExtractedProductCertification,
+  anchor: {
+    readonly master_product_id?: string | null;
+    readonly item_id?: string | null;
+  }
+): ProductCertificationDbInsertRow {
+  return {
+    master_product_id: anchor.master_product_id ?? null,
+    item_id: anchor.item_id ?? null,
+    cert_type: cert.db_cert_type,
+    cert_number: cert.cert_number,
+    issuing_authority: cert.issuing_authority,
+    verification_status: DB_CERTIFICATION_VERIFICATION_STATUS,
+    provenance: DB_EXTRACTED_PROVENANCE,
+  };
 }
 
 // Unambiguous self-identifying Vietnamese regulatory tokens (ReDoS-safe bounded patterns)
@@ -1049,7 +1161,10 @@ function addCert(
   seen: Set<string>,
   certType: ExtractedCertificationType,
   rawNumber: string,
-  authorityOverride?: string
+  options?: {
+    readonly authorityOverride?: string;
+    readonly dbCertTypeOverride?: DbProductCertificationType;
+  }
 ): void {
   let normalized: string | null;
   if (certType === 'iso_standard') {
@@ -1061,17 +1176,26 @@ function addCert(
   }
   if (!normalized) return;
 
-  const dedupeKey = `${certType}:${normalized.toUpperCase()}`;
+  const isFsc = /^FSC-C\d{6}$/i.test(normalized);
+  const dbCertType: DbProductCertificationType =
+    options?.dbCertTypeOverride ?? (isFsc ? 'other' : mapCertificationTypeToDb(certType));
+
+  // Dedupe on the exact DB unique key (db_cert_type + upper(cert_number)) so
+  // shared DB buckets such as cr_conformity + ict_conformity -> vn_cr_ict never
+  // emit duplicate rows that violate uq_rate_product_certifications_anchor_type_num.
+  const dedupeKey = `${dbCertType}:${normalized.toUpperCase()}`;
   if (seen.has(dedupeKey)) return;
   seen.add(dedupeKey);
 
   certs.push({
     cert_type: certType,
-    db_cert_type: mapCertificationTypeToDb(certType),
+    db_cert_type: dbCertType,
     cert_number: normalized,
-    issuing_authority: authorityOverride ?? DEFAULT_ISSUING_AUTHORITY[certType],
+    issuing_authority: options?.authorityOverride ?? inferEvidencedIssuingAuthority(normalized),
     verification_status: EXTRACTOR_VERIFICATION_STATUS,
+    db_verification_status: DB_CERTIFICATION_VERIFICATION_STATUS,
     source: EXTRACTOR_SOURCE,
+    db_provenance: DB_EXTRACTED_PROVENANCE,
   });
 }
 
@@ -1170,7 +1294,10 @@ function extractCertsFromFreeText(
     }
   });
   scan(FSC_LICENSE_RE, token =>
-    addCert(certs, seen, 'iso_standard', token, 'Forest Stewardship Council (FSC)')
+    addCert(certs, seen, 'iso_standard', token, {
+      authorityOverride: 'Forest Stewardship Council (FSC)',
+      dbCertTypeOverride: 'other',
+    })
   );
 }
 
@@ -1457,6 +1584,7 @@ export function extractProductOrigin(
       market_code: null,
       gs1_prefix_country: parsed.gs1_prefix_country,
       source: EXTRACTOR_SOURCE,
+      db_provenance: DB_EXTRACTED_PROVENANCE,
     });
   };
 
@@ -1544,6 +1672,7 @@ export function extractProductOrigin(
             market_code: null,
             gs1_prefix_country: gtinCheck.gs1_prefix_country,
             source: EXTRACTOR_SOURCE,
+            db_provenance: DB_EXTRACTED_PROVENANCE,
           });
         }
       }
@@ -1562,6 +1691,7 @@ export function extractProductOrigin(
       market_code: embeddedMarket,
       gs1_prefix_country: null,
       source: EXTRACTOR_SOURCE,
+      db_provenance: DB_EXTRACTED_PROVENANCE,
     });
     for (const mc of embeddedMarketCodes) {
       marketCodeBucket.add(mc);
@@ -1596,7 +1726,7 @@ export function extractProductOrigin(
       rejected.push({
         kind: 'identifier',
         reason: sensitiveReason,
-        field: `attribute:${attr.rawName}`,
+        field: 'attribute:<redacted>',
         redacted_hint: redactHint(attr.rawValue, sensitiveReason),
       });
       continue;
@@ -1784,6 +1914,7 @@ export function extractProductOrigin(
       market_code: mc,
       gs1_prefix_country: null,
       source: EXTRACTOR_SOURCE,
+      db_provenance: DB_EXTRACTED_PROVENANCE,
     });
   }
   const resolvedMarketCode =
