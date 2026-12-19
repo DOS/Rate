@@ -34,6 +34,7 @@ import { resolveCompareExpertRating5Shown } from './rate-domain';
 import { displayedScore5 } from './rating-display';
 import {
   normalizeProductAttestationSummary,
+  type DosChainId,
   type ProductAttestationStatus,
   type ProductAttestationSummary,
 } from './product-origin-verify-client';
@@ -340,7 +341,7 @@ const PROVENANCE_PRIORITY: Readonly<Record<ProductOriginProvenance, number>> = {
 };
 
 const IDENTIFIER_SELECT_COLUMNS =
-  'id, master_product_id, item_id, identifier_type, identifier_value, normalized_value, market_code, gs1_prefix_country, country_of_origin, authorized_distributor, provenance, source_url, verified_at';
+  'id, master_product_id, item_id, identifier_type, identifier_value, normalized_value, market_code, gs1_prefix_country, country_of_origin, authorized_distributor, provenance, source_url, verified_at, created_at';
 
 const CERTIFICATION_SELECT_COLUMNS =
   'id, master_product_id, item_id, cert_type, cert_number, issuing_authority, holder_name, holder_business_id, issued_at, expires_at, vietnamese_sub_label_required, official_lookup_url, verification_status, provenance, notes';
@@ -787,19 +788,150 @@ function dedupeById<T extends { readonly id: string }>(
   return out;
 }
 
-function sortByProvenanceDesc<
-  T extends { readonly provenance: ProductOriginProvenance },
->(items: readonly T[]): T[] {
-  return [...items].sort(
-    (a, b) =>
-      PROVENANCE_PRIORITY[b.provenance] - PROVENANCE_PRIORITY[a.provenance]
-  );
+function compareAsciiAsc(a: string, b: string): number {
+  if (a < b) return -1;
+  if (a > b) return 1;
+  return 0;
 }
 
-function selectLatestAttestationSummary(
+function parseIsoTimestampMs(raw: unknown): number | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const parsed = Date.parse(trimmed);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+interface RankedIdentifierLookupCandidate {
+  readonly record: ProductIdentifierRecord;
+  readonly verifiedAtMs: number | null;
+  readonly createdAtMs: number | null;
+}
+
+function compareIdentifierLookupCandidates(
+  a: RankedIdentifierLookupCandidate,
+  b: RankedIdentifierLookupCandidate
+): number {
+  const provenanceDiff =
+    PROVENANCE_PRIORITY[b.record.provenance] -
+    PROVENANCE_PRIORITY[a.record.provenance];
+  if (provenanceDiff !== 0) return provenanceDiff;
+
+  const aHasVerified = a.verifiedAtMs !== null ? 1 : 0;
+  const bHasVerified = b.verifiedAtMs !== null ? 1 : 0;
+  if (bHasVerified !== aHasVerified) {
+    return bHasVerified - aHasVerified;
+  }
+  if (
+    a.verifiedAtMs !== null &&
+    b.verifiedAtMs !== null &&
+    b.verifiedAtMs !== a.verifiedAtMs
+  ) {
+    return b.verifiedAtMs - a.verifiedAtMs;
+  }
+
+  const aHasCreated = a.createdAtMs !== null ? 1 : 0;
+  const bHasCreated = b.createdAtMs !== null ? 1 : 0;
+  if (bHasCreated !== aHasCreated) {
+    return bHasCreated - aHasCreated;
+  }
+  if (
+    a.createdAtMs !== null &&
+    b.createdAtMs !== null &&
+    a.createdAtMs !== b.createdAtMs
+  ) {
+    return a.createdAtMs - b.createdAtMs;
+  }
+
+  return compareAsciiAsc(a.record.id, b.record.id);
+}
+
+function sortByProvenanceDesc<
+  T extends {
+    readonly id: string;
+    readonly provenance: ProductOriginProvenance;
+  },
+>(items: readonly T[]): T[] {
+  return [...items].sort((a, b) => {
+    const provenanceDiff =
+      PROVENANCE_PRIORITY[b.provenance] - PROVENANCE_PRIORITY[a.provenance];
+    if (provenanceDiff !== 0) return provenanceDiff;
+    return compareAsciiAsc(a.id, b.id);
+  });
+}
+
+function readOwnEnvString(
+  env: Readonly<Record<string, string | undefined>>,
+  key: string
+): string | undefined {
+  if (!Object.prototype.hasOwnProperty.call(env, key)) return undefined;
+  const value = env[key];
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
+}
+
+export const DEFAULT_DOS_CHAIN_ID: DosChainId = 7979;
+
+/**
+ * Resolves the target DOS Chain ID for server attestation lookups.
+ * Always forces Mainnet (`7979`) in Production (`VERCEL_ENV === 'production'`,
+ * or `APP_ENV === 'production'` when `VERCEL_ENV` is unset) so Testnet (`3939`)
+ * rows in the shared `rate.product_attestations` table never leak onto
+ * Production `rate.vn` even if `NEXT_PUBLIC_DOS_CHAIN_ID` or `DOS_CHAIN_ID`
+ * is misconfigured. Non-production environments can opt into Testnet via
+ * `DOS_CHAIN_ID=3939` (or `testnet`) or `NEXT_PUBLIC_DOS_CHAIN_ID=3939`.
+ */
+export function resolveTargetDosChainId(
+  env: Readonly<Record<string, string | undefined>> = process.env
+): DosChainId {
+  const vercelEnv = readOwnEnvString(env, 'VERCEL_ENV')?.toLowerCase();
+  const appEnv = readOwnEnvString(env, 'APP_ENV')?.toLowerCase();
+  if (
+    vercelEnv === 'production' ||
+    (vercelEnv === undefined && appEnv === 'production')
+  ) {
+    return DEFAULT_DOS_CHAIN_ID;
+  }
+
+  const raw =
+    readOwnEnvString(env, 'DOS_CHAIN_ID') ??
+    readOwnEnvString(env, 'NEXT_PUBLIC_DOS_CHAIN_ID');
+  if (raw) {
+    const normalized = raw.toLowerCase();
+    if (normalized === '3939' || normalized === 'testnet') {
+      return 3939;
+    }
+    if (normalized === '7979' || normalized === 'mainnet') {
+      return 7979;
+    }
+  }
+  return DEFAULT_DOS_CHAIN_ID;
+}
+
+export interface SelectLatestAttestationOptions {
+  readonly nowMs?: number;
+  readonly preferredChainId?: DosChainId;
+  readonly strictChainFilter?: boolean;
+}
+
+export function selectLatestAttestationSummary(
   rows: readonly unknown[],
-  nowMs: number = Date.now()
+  nowMsOrOptions: number | SelectLatestAttestationOptions = Date.now()
 ): ProductAttestationSummary | null {
+  const nowMs =
+    typeof nowMsOrOptions === 'number'
+      ? nowMsOrOptions
+      : (nowMsOrOptions.nowMs ?? Date.now());
+  const preferredChainId: DosChainId =
+    typeof nowMsOrOptions === 'number'
+      ? DEFAULT_DOS_CHAIN_ID
+      : (nowMsOrOptions.preferredChainId ?? DEFAULT_DOS_CHAIN_ID);
+  const strictChainFilter =
+    typeof nowMsOrOptions === 'number'
+      ? false
+      : (nowMsOrOptions.strictChainFilter ?? false);
+
   const candidates: Array<{
     readonly summary: ProductAttestationSummary;
     readonly createdAtMs: number;
@@ -808,6 +940,9 @@ function selectLatestAttestationSummary(
   for (const raw of rows) {
     const summary = normalizeProductAttestationSummary(raw, nowMs);
     if (!summary) continue;
+    if (strictChainFilter && summary.chainId !== preferredChainId) {
+      continue;
+    }
     let createdAtMs = 0;
     if (raw && typeof raw === 'object') {
       const rawCreatedAt = (raw as Record<string, unknown>).created_at;
@@ -824,6 +959,14 @@ function selectLatestAttestationSummary(
   if (candidates.length === 0) return null;
 
   candidates.sort((a, b) => {
+    const aPreferred = a.summary.chainId === preferredChainId ? 1 : 0;
+    const bPreferred = b.summary.chainId === preferredChainId ? 1 : 0;
+    if (bPreferred !== aPreferred) {
+      return bPreferred - aPreferred;
+    }
+    if (b.summary.chainId !== a.summary.chainId) {
+      return b.summary.chainId - a.summary.chainId;
+    }
     if (b.createdAtMs !== a.createdAtMs) {
       return b.createdAtMs - a.createdAtMs;
     }
@@ -839,7 +982,8 @@ function selectLatestAttestationSummary(
 
 /**
  * Fetches the latest non-PII DOS Chain attestation summary for a master
- * product from `rate.product_attestations`.
+ * product from `rate.product_attestations`, filtered to the environment's
+ * target chain (`7979` Mainnet by default).
  *
  * Isolated missing-table resilience: if `rate.product_attestations` has not
  * rolled out yet (`PGRST205` / `42P01`), arms ONLY
@@ -848,7 +992,8 @@ function selectLatestAttestationSummary(
  */
 async function fetchLatestProductAttestation(
   client: RateSchemaClient,
-  masterProductId: string | null
+  masterProductId: string | null,
+  targetChainId: DosChainId = resolveTargetDosChainId()
 ): Promise<ProductAttestationSummary | null> {
   if (!masterProductId || isOriginAttestationsSchemaMissingCached()) {
     return null;
@@ -859,6 +1004,7 @@ async function fetchLatestProductAttestation(
       .from('product_attestations')
       .select(ATTESTATION_SELECT_COLUMNS)
       .eq('master_product_id', masterProductId)
+      .eq('chain_id', targetChainId)
       .order('created_at', { ascending: false })
       .order('attestation_uid', { ascending: false })
       .limit(MAX_ATTESTATIONS_PER_PRODUCT);
@@ -874,6 +1020,7 @@ async function fetchLatestProductAttestation(
           : 'product_attestations query failed',
         {
           masterProductId,
+          chainId: targetChainId,
           error: serializeError(res.error),
         }
       );
@@ -884,7 +1031,10 @@ async function fetchLatestProductAttestation(
       return null;
     }
 
-    return selectLatestAttestationSummary(res.data);
+    return selectLatestAttestationSummary(res.data, {
+      preferredChainId: targetChainId,
+      strictChainFilter: true,
+    });
   } catch (error) {
     const schemaMissing = isOriginSchemaMissingError(error);
     if (schemaMissing) {
@@ -896,6 +1046,7 @@ async function fetchLatestProductAttestation(
         : 'product_attestations query failed',
       {
         masterProductId,
+        chainId: targetChainId,
         error: serializeError(error),
       }
     );
@@ -928,6 +1079,9 @@ async function fetchProductOriginProfile(
     const idQuery = client
       .from('product_identifiers')
       .select(IDENTIFIER_SELECT_COLUMNS)
+      .order('verified_at', { ascending: false, nullsFirst: false })
+      .order('created_at', { ascending: true })
+      .order('id', { ascending: true })
       .limit(MAX_IDENTIFIERS_PER_PRODUCT);
 
     const certQuery = client
@@ -1122,6 +1276,9 @@ export async function lookupMasterProductByGtin(
       .select(IDENTIFIER_SELECT_COLUMNS)
       .in('identifier_type', [...GTIN_IDENTIFIER_TYPES])
       .in('normalized_value', [...validated.candidateNormalizedValues])
+      .order('verified_at', { ascending: false, nullsFirst: false })
+      .order('created_at', { ascending: true })
+      .order('id', { ascending: true })
       .limit(MAX_GTIN_LOOKUP_CANDIDATES);
 
     if (idRes.error) {
@@ -1142,11 +1299,23 @@ export async function lookupMasterProductByGtin(
       throw idRes.error;
     }
 
-    const candidates = sortByProvenanceDesc(
-      (Array.isArray(idRes.data) ? idRes.data : [])
-        .map(normalizeIdentifierRow)
-        .filter((row): row is ProductIdentifierRecord => row !== null)
-    );
+    const rankedCandidates: RankedIdentifierLookupCandidate[] = [];
+    for (const rawRow of Array.isArray(idRes.data) ? idRes.data : []) {
+      const record = normalizeIdentifierRow(rawRow);
+      if (!record) continue;
+      const createdAtMs =
+        rawRow && typeof rawRow === 'object'
+          ? parseIsoTimestampMs((rawRow as Record<string, unknown>).created_at)
+          : null;
+      rankedCandidates.push({
+        record,
+        verifiedAtMs: parseIsoTimestampMs(record.verifiedAt),
+        createdAtMs,
+      });
+    }
+    const candidates = rankedCandidates
+      .sort(compareIdentifierLookupCandidates)
+      .map((entry) => entry.record);
 
     if (candidates.length === 0) {
       return {

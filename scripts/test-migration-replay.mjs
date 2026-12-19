@@ -623,6 +623,42 @@ try {
     /superseded_by_uid .* must reference an existing attestation/,
     'cross-chain superseded_by_uid must be rejected on INSERT'
   );
+  // Insert an active attestation on chain 7979 with the same schema_uid for a
+  // different master_product_id so we can verify cross-product superseding is blocked.
+  asRole(
+    'service_role',
+    `INSERT INTO rate.product_attestations (
+       master_product_id, chain_id, schema_uid, attestation_uid,
+       evidence_bundle_hash, canonical_jcs_bytes, tx_hash,
+       verifier_tier, active_cert_count
+     ) VALUES (
+       '22222222-2222-4222-8222-222222222222', 7979,
+       '0x' || repeat('a', 64), '0x' || repeat('4', 64),
+       '0x' || repeat('c', 64), '{"gtin14":"08934563138172"}', '0x' || repeat('d', 64),
+       1, 1
+     )`
+  );
+  // Cross-product superseded_by_uid (exists on same chain & schema, but for another master_product_id) must be rejected on INSERT.
+  assert.throws(
+    () =>
+      asRole(
+        'service_role',
+        `INSERT INTO rate.product_attestations (
+           master_product_id, chain_id, schema_uid, attestation_uid,
+           evidence_bundle_hash, canonical_jcs_bytes, tx_hash,
+           verifier_tier, active_cert_count,
+           status, revocation_reason, revoked_at, superseded_by_uid
+         ) VALUES (
+           '55555555-5555-4555-8555-555555554334', 7979,
+           '0x' || repeat('a', 64), '0x' || repeat('3', 64),
+           '0x' || repeat('c', 64), '{"gtin14":"08934563138165"}', '0x' || repeat('d', 64),
+           1, 1,
+           'superseded', 'superseded', now(), '0x' || repeat('4', 64)
+         )`
+      ),
+    /superseded_by_uid .* must reference an existing attestation/,
+    'cross-product superseded_by_uid must be rejected on INSERT'
+  );
   assert.throws(
     () =>
       asRole(
@@ -806,6 +842,21 @@ try {
       ),
     /superseded_by_uid .* must reference an existing attestation/,
     'superseded_by_uid must reference an existing attestation on the same chain and schema'
+  );
+  // Cross-product superseded_by_uid must also be rejected on UPDATE.
+  assert.throws(
+    () =>
+      asRole(
+        'service_role',
+        `UPDATE rate.product_attestations
+         SET status = 'superseded',
+             revocation_reason = 'superseded',
+             revoked_at = now(),
+             superseded_by_uid = '0x' || repeat('4', 64)
+         WHERE id = '${attId}'`
+      ),
+    /superseded_by_uid .* must reference an existing attestation/,
+    'cross-product superseded_by_uid must be rejected on UPDATE'
   );
   asRole(
     'service_role',

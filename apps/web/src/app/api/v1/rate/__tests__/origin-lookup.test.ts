@@ -584,4 +584,65 @@ describe('GET /api/v1/rate/origin-lookup (DOS/Rate#4334)', () => {
       }
     );
   });
+
+  it('sets Cache-Control: no-store when fresh=1 is passed so live verification bypasses edge CDN cache (DOS/Rate#4374)', async () => {
+    await withStubbedSupabase(
+      (url) => {
+        if (url.pathname === '/rest/v1/product_identifiers') {
+          return jsonResponse(200, [
+            {
+              id: '10000000-0000-4000-8000-000000000399',
+              master_product_id: '22222222-2222-4222-8222-222222222399',
+              item_id: null,
+              identifier_type: 'ean13',
+              identifier_value: '8934563138165',
+              normalized_value: '8934563138165',
+              market_code: 'VN/A',
+              gs1_prefix_country: 'VN',
+              country_of_origin: 'CN',
+              authorized_distributor: null,
+              provenance: 'brand_official',
+              source_url: null,
+              verified_at: null,
+            },
+          ]);
+        }
+        if (url.pathname === '/rest/v1/master_products') {
+          return jsonResponse(200, [
+            {
+              id: '22222222-2222-4222-8222-222222222399',
+              slug: 'fresh-check-device',
+              name: 'Fresh Check Device',
+              brand: 'Apple',
+              model: null,
+              category_id: null,
+              status: 'published',
+              rating_score: 4.8,
+              user_rating_weighted: 4.8,
+              average_rating: 4.8,
+              expert_rating: null,
+              total_reviews: 10,
+              authentic_review_count: 10,
+              min_price: 20000000,
+              merchant_count: 2,
+              thumbnail: null,
+              images: null,
+              metadata: { category_slug: 'smartphones' },
+              specifications: null,
+            },
+          ]);
+        }
+        return jsonResponse(200, []);
+      },
+      async () => {
+        const req = new NextRequest(
+          'https://rate.vn/api/v1/rate/origin-lookup?code=8934563138165&fresh=1',
+          { headers: { 'x-forwarded-for': '203.0.113.20' } }
+        );
+        const res = await route.GET(req);
+        assert.equal(res.status, 200);
+        assert.equal(res.headers.get('cache-control'), 'no-store');
+      }
+    );
+  });
 });

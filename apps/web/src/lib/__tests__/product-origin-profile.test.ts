@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import {
+  DEFAULT_DOS_CHAIN_ID,
   MAX_CERTIFICATIONS_PER_PRODUCT,
   ORIGIN_SCHEMA_MISSING_CACHE_TTL_MS,
   computeGtinCheckDigit,
@@ -10,7 +11,9 @@ import {
   lookupMasterProductByGtin,
   normalizeGtinQuery,
   resetOriginSchemaCacheForTests,
+  resolveTargetDosChainId,
   sanitizeExternalHttpUrl,
+  selectLatestAttestationSummary,
 } from '../product-origin-profile';
 import { resetRateClientForTests, type RateSchemaClient } from '../rate-api';
 
@@ -21,6 +24,7 @@ interface MockResponse {
 
 interface MockRateClientOptions {
   readonly onFrom?: (table: string) => void;
+  readonly onEq?: (table: string, column: string, value: unknown) => void;
   readonly onIn?: (table: string, column: string, values: unknown[]) => void;
   readonly onOrder?: (table: string, column: string, options?: unknown) => void;
   readonly onLimit?: (table: string, count: number) => void;
@@ -42,7 +46,10 @@ function createMockRateClient(
     };
     const builder: Record<string, unknown> = {
       select: () => builder,
-      eq: () => builder,
+      eq: (column: string, value: unknown) => {
+        hooks?.onEq?.(table, column, value);
+        return builder;
+      },
       in: (column: string, values: unknown[]) => {
         hooks?.onIn?.(table, column, values);
         return builder;
@@ -1928,6 +1935,463 @@ describe('product-origin-profile (DOS/Rate#4334)', () => {
       assert.equal(attQueries, 3);
     } finally {
       Date.now = origDateNow;
+    }
+  });
+
+  it('resolves environment-aware target DOS Chain ID and prefers Mainnet 7979 over Testnet 3939 (DOS/Rate#4374)', async () => {
+    assert.equal(DEFAULT_DOS_CHAIN_ID, 7979);
+    assert.equal(resolveTargetDosChainId({}), 7979);
+    assert.equal(resolveTargetDosChainId({ DOS_CHAIN_ID: '7979' }), 7979);
+    assert.equal(resolveTargetDosChainId({ DOS_CHAIN_ID: '3939' }), 3939);
+    assert.equal(resolveTargetDosChainId({ DOS_CHAIN_ID: 'testnet' }), 3939);
+    assert.equal(
+      resolveTargetDosChainId({ NEXT_PUBLIC_DOS_CHAIN_ID: '3939' }),
+      3939
+    );
+    assert.equal(
+      resolveTargetDosChainId({
+        DOS_CHAIN_ID: '7979',
+        NEXT_PUBLIC_DOS_CHAIN_ID: '3939',
+      }),
+      7979
+    );
+    assert.equal(
+      resolveTargetDosChainId({
+        DOS_CHAIN_ID: '   ',
+        NEXT_PUBLIC_DOS_CHAIN_ID: '3939',
+      }),
+      3939
+    );
+    assert.equal(resolveTargetDosChainId({ DOS_CHAIN_ID: 'invalid' }), 7979);
+    assert.equal(resolveTargetDosChainId({ DOS_CHAIN_ID: '1' }), 7979);
+
+    const mainnetUid =
+      '0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+    const testnetUid =
+      '0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+    const schemaUid =
+      '0x111122223333444455556666777788889999aaaabbbbccccddddeeeeffff0001';
+    const bundleHash =
+      '0x2ba68d369f4f38a6d28e0472cc31a14af6d73b38a9fbd32de42fd96bb95ba9b8';
+    const txHash =
+      '0x4c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b7b2f';
+
+    const mixedRows = [
+      {
+        attestation_uid: testnetUid,
+        chain_id: 3939,
+        schema_uid: schemaUid,
+        evidence_bundle_hash: bundleHash,
+        tx_hash: txHash,
+        verifier_tier: 1,
+        active_cert_count: 1,
+        status: 'active',
+        revoked_at: null,
+        revocation_reason: null,
+        superseded_by_uid: null,
+        expires_at: '2029-12-19T00:00:00Z',
+        created_at: '2026-12-20T00:00:00Z',
+      },
+      {
+        attestation_uid: mainnetUid,
+        chain_id: 7979,
+        schema_uid: schemaUid,
+        evidence_bundle_hash: bundleHash,
+        tx_hash: txHash,
+        verifier_tier: 1,
+        active_cert_count: 1,
+        status: 'active',
+        revoked_at: null,
+        revocation_reason: null,
+        superseded_by_uid: null,
+        expires_at: '2029-12-19T00:00:00Z',
+        created_at: '2026-12-18T00:00:00Z',
+      },
+    ];
+
+    // Even when Testnet 3939 row is newer, default selector prefers Mainnet 7979.
+    const defaultPick = selectLatestAttestationSummary(mixedRows);
+    assert.equal(defaultPick?.chainId, 7979);
+    assert.equal(defaultPick?.attestationUid, mainnetUid);
+
+    // Explicit Testnet preference selects 3939.
+    const testnetPick = selectLatestAttestationSummary(mixedRows, {
+      preferredChainId: 3939,
+    });
+    assert.equal(testnetPick?.chainId, 3939);
+    assert.equal(testnetPick?.attestationUid, testnetUid);
+
+    // Strict chain filter never leaks Testnet-only rows onto Mainnet.
+    const strictMainnet = selectLatestAttestationSummary([mixedRows[0]!], {
+      preferredChainId: 7979,
+      strictChainFilter: true,
+    });
+    assert.equal(strictMainnet, null);
+
+    // DB query layer passes `.eq('chain_id', targetChainId)` and strips wrong-chain rows.
+    const origDosChainId = process.env.DOS_CHAIN_ID;
+    const origNextPublicDosChainId = process.env.NEXT_PUBLIC_DOS_CHAIN_ID;
+    const origVercelEnv = process.env.VERCEL_ENV;
+    const origAppEnv = process.env.APP_ENV;
+    try {
+      delete process.env.DOS_CHAIN_ID;
+      delete process.env.NEXT_PUBLIC_DOS_CHAIN_ID;
+      delete process.env.VERCEL_ENV;
+      delete process.env.APP_ENV;
+
+      const eqCalls: Array<{ table: string; column: string; value: unknown }> =
+        [];
+      const testnetOnlyClient = createMockRateClient(
+        {
+          product_identifiers: { data: [], error: null },
+          product_certifications: { data: [], error: null },
+          product_attestations: { data: [mixedRows[0]!], error: null },
+        },
+        {
+          onEq: (table, column, value) => {
+            eqCalls.push({ table, column, value });
+          },
+        }
+      );
+
+      const prodProfile = await getProductOriginProfile({
+        masterProductId: '22222222-2222-4222-8222-222222222502',
+        client: testnetOnlyClient,
+      });
+      assert.equal(prodProfile.attestation, null);
+      assert.ok(
+        eqCalls.some(
+          (call) =>
+            call.table === 'product_attestations' &&
+            call.column === 'chain_id' &&
+            call.value === 7979
+        )
+      );
+
+      // Switching DOS_CHAIN_ID=3939 queries Testnet 3939 and accepts the Testnet row.
+      process.env.DOS_CHAIN_ID = '3939';
+      eqCalls.length = 0;
+      const testnetProfile = await getProductOriginProfile({
+        masterProductId: '22222222-2222-4222-8222-222222222502',
+        client: testnetOnlyClient,
+      });
+      assert.equal(testnetProfile.attestation?.chainId, 3939);
+      assert.equal(testnetProfile.attestation?.attestationUid, testnetUid);
+      assert.ok(
+        eqCalls.some(
+          (call) =>
+            call.table === 'product_attestations' &&
+            call.column === 'chain_id' &&
+            call.value === 3939
+        )
+      );
+    } finally {
+      if (origDosChainId === undefined) {
+        delete process.env.DOS_CHAIN_ID;
+      } else {
+        process.env.DOS_CHAIN_ID = origDosChainId;
+      }
+      if (origNextPublicDosChainId === undefined) {
+        delete process.env.NEXT_PUBLIC_DOS_CHAIN_ID;
+      } else {
+        process.env.NEXT_PUBLIC_DOS_CHAIN_ID = origNextPublicDosChainId;
+      }
+      if (origVercelEnv === undefined) {
+        delete process.env.VERCEL_ENV;
+      } else {
+        process.env.VERCEL_ENV = origVercelEnv;
+      }
+      if (origAppEnv === undefined) {
+        delete process.env.APP_ENV;
+      } else {
+        process.env.APP_ENV = origAppEnv;
+      }
+    }
+  });
+
+  it('orders product_identifiers lookup deterministically and tie-breaks candidates by provenance, verified_at, created_at, and id (DOS/Rate#4380)', async () => {
+    const idOrders: Array<{ column: string; options?: unknown }> = [];
+    const masterA = '22222222-2222-4222-8222-222222222901';
+    const masterB = '22222222-2222-4222-8222-222222222902';
+    const masterC = '22222222-2222-4222-8222-222222222903';
+
+    const makeMaster = (id: string, slug: string) => ({
+      id,
+      slug,
+      name: `Product ${slug}`,
+      brand: 'RateBrand',
+      model: null,
+      category_id: null,
+      status: 'published',
+      rating_score: 4.5,
+      user_rating_weighted: 4.5,
+      average_rating: 4.5,
+      expert_rating: null,
+      total_reviews: 5,
+      authentic_review_count: 5,
+      min_price: 100000,
+      merchant_count: 2,
+      thumbnail: null,
+      images: null,
+      metadata: { category_slug: 'smartphones' },
+      specifications: null,
+    });
+
+    const makeIdentifier = (overrides: Record<string, unknown>) => ({
+      id: '10000000-0000-4000-8000-000000000901',
+      master_product_id: masterA,
+      item_id: null,
+      identifier_type: 'ean13',
+      identifier_value: '8934563138165',
+      normalized_value: '8934563138165',
+      market_code: null,
+      gs1_prefix_country: 'VN',
+      country_of_origin: 'VN',
+      authorized_distributor: null,
+      provenance: 'open_catalog',
+      source_url: null,
+      verified_at: null,
+      created_at: '2026-12-10T00:00:00Z',
+      ...overrides,
+    });
+
+    // 1. Query sends deterministic .order() chain before .limit(10) and verified_at desc wins within same provenance.
+    const verifiedCandidate = makeIdentifier({
+      id: '10000000-0000-4000-8000-000000000999',
+      master_product_id: masterB,
+      verified_at: '2026-12-18T12:00:00Z',
+      created_at: '2026-12-15T00:00:00Z',
+    });
+    const unverifiedCandidate = makeIdentifier({
+      id: '10000000-0000-4000-8000-000000000001',
+      master_product_id: masterA,
+      verified_at: null,
+      created_at: '2026-12-01T00:00:00Z',
+    });
+
+    for (const orderedRows of [
+      [unverifiedCandidate, verifiedCandidate],
+      [verifiedCandidate, unverifiedCandidate],
+    ]) {
+      idOrders.length = 0;
+      const client = createMockRateClient(
+        {
+          product_identifiers: { data: orderedRows, error: null },
+          master_products: {
+            data: [
+              makeMaster(masterA, 'master-a'),
+              makeMaster(masterB, 'master-b'),
+            ],
+            error: null,
+          },
+          product_certifications: { data: [], error: null },
+        },
+        {
+          onOrder: (table, column, options) => {
+            if (table === 'product_identifiers') {
+              idOrders.push({ column, options });
+            }
+          },
+        }
+      );
+
+      const res = await lookupMasterProductByGtin('8934563138165', { client });
+      assert.ok(res && res.matched);
+      assert.equal(res.match.masterProductId, masterB);
+      assert.deepEqual(idOrders, [
+        {
+          column: 'verified_at',
+          options: { ascending: false, nullsFirst: false },
+        },
+        { column: 'created_at', options: { ascending: true } },
+        { column: 'id', options: { ascending: true } },
+      ]);
+    }
+
+    // 2. When provenance and verified_at tie, earlier created_at wins regardless of input order.
+    const olderCreated = makeIdentifier({
+      id: '10000000-0000-4000-8000-000000000950',
+      master_product_id: masterC,
+      verified_at: null,
+      created_at: '2026-12-01T00:00:00Z',
+    });
+    const newerCreated = makeIdentifier({
+      id: '10000000-0000-4000-8000-000000000100',
+      master_product_id: masterA,
+      verified_at: null,
+      created_at: '2026-12-12T00:00:00Z',
+    });
+    for (const orderedRows of [
+      [newerCreated, olderCreated],
+      [olderCreated, newerCreated],
+    ]) {
+      const client = createMockRateClient({
+        product_identifiers: { data: orderedRows, error: null },
+        master_products: {
+          data: [
+            makeMaster(masterA, 'master-a'),
+            makeMaster(masterC, 'master-c'),
+          ],
+          error: null,
+        },
+        product_certifications: { data: [], error: null },
+      });
+      const res = await lookupMasterProductByGtin('8934563138165', { client });
+      assert.ok(res && res.matched);
+      assert.equal(res.match.masterProductId, masterC);
+    }
+
+    // 3. When provenance, verified_at, and created_at all tie, smaller id ascending wins.
+    const smallerId = makeIdentifier({
+      id: '10000000-0000-4000-8000-000000000111',
+      master_product_id: masterA,
+      verified_at: null,
+      created_at: '2026-12-10T00:00:00Z',
+    });
+    const largerId = makeIdentifier({
+      id: '10000000-0000-4000-8000-000000000222',
+      master_product_id: masterB,
+      verified_at: null,
+      created_at: '2026-12-10T00:00:00Z',
+    });
+    for (const orderedRows of [
+      [largerId, smallerId],
+      [smallerId, largerId],
+    ]) {
+      const client = createMockRateClient({
+        product_identifiers: { data: orderedRows, error: null },
+        master_products: {
+          data: [
+            makeMaster(masterA, 'master-a'),
+            makeMaster(masterB, 'master-b'),
+          ],
+          error: null,
+        },
+        product_certifications: { data: [], error: null },
+      });
+      const res = await lookupMasterProductByGtin('8934563138165', { client });
+      assert.ok(res && res.matched);
+      assert.equal(res.match.masterProductId, masterA);
+    }
+  });
+
+  it('forces Mainnet 7979 in Production regardless of NEXT_PUBLIC_DOS_CHAIN_ID or DOS_CHAIN_ID (DOS/Rate#4380)', async () => {
+    assert.equal(
+      resolveTargetDosChainId({
+        VERCEL_ENV: 'production',
+        NEXT_PUBLIC_DOS_CHAIN_ID: '3939',
+      }),
+      7979
+    );
+    assert.equal(
+      resolveTargetDosChainId({
+        VERCEL_ENV: 'production',
+        DOS_CHAIN_ID: '3939',
+      }),
+      7979
+    );
+    assert.equal(
+      resolveTargetDosChainId({
+        VERCEL_ENV: 'PRODUCTION',
+        DOS_CHAIN_ID: 'testnet',
+        NEXT_PUBLIC_DOS_CHAIN_ID: '3939',
+      }),
+      7979
+    );
+    assert.equal(
+      resolveTargetDosChainId({
+        APP_ENV: 'production',
+        NEXT_PUBLIC_DOS_CHAIN_ID: '3939',
+      }),
+      7979
+    );
+    // Non-production Preview / Development environments still allow Testnet opt-in.
+    assert.equal(
+      resolveTargetDosChainId({
+        VERCEL_ENV: 'preview',
+        NEXT_PUBLIC_DOS_CHAIN_ID: '3939',
+      }),
+      3939
+    );
+    assert.equal(
+      resolveTargetDosChainId({
+        VERCEL_ENV: 'development',
+        DOS_CHAIN_ID: '3939',
+      }),
+      3939
+    );
+
+    // End-to-end DB guard: VERCEL_ENV=production queries chain_id=7979 and blocks Testnet rows
+    // even if NEXT_PUBLIC_DOS_CHAIN_ID=3939 and DOS_CHAIN_ID=3939 are set.
+    const origVercelEnv = process.env.VERCEL_ENV;
+    const origDosChainId = process.env.DOS_CHAIN_ID;
+    const origNextPublicDosChainId = process.env.NEXT_PUBLIC_DOS_CHAIN_ID;
+    try {
+      process.env.VERCEL_ENV = 'production';
+      process.env.DOS_CHAIN_ID = '3939';
+      process.env.NEXT_PUBLIC_DOS_CHAIN_ID = '3939';
+
+      const eqCalls: Array<{ table: string; column: string; value: unknown }> =
+        [];
+      const client = createMockRateClient(
+        {
+          product_identifiers: { data: [], error: null },
+          product_certifications: { data: [], error: null },
+          product_attestations: {
+            data: [
+              {
+                attestation_uid:
+                  '0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
+                chain_id: 3939,
+                schema_uid:
+                  '0x111122223333444455556666777788889999aaaabbbbccccddddeeeeffff0001',
+                evidence_bundle_hash:
+                  '0x2ba68d369f4f38a6d28e0472cc31a14af6d73b38a9fbd32de42fd96bb95ba9b8',
+                tx_hash:
+                  '0x4c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b7b2f',
+                verifier_tier: 1,
+                active_cert_count: 1,
+                status: 'active',
+                revoked_at: null,
+                revocation_reason: null,
+                superseded_by_uid: null,
+                expires_at: '2029-12-19T00:00:00Z',
+                created_at: '2026-12-20T00:00:00Z',
+              },
+            ],
+            error: null,
+          },
+        },
+        {
+          onEq: (table, column, value) => {
+            eqCalls.push({ table, column, value });
+          },
+        }
+      );
+
+      const profile = await getProductOriginProfile({
+        masterProductId: '22222222-2222-4222-8222-222222222599',
+        client,
+      });
+      assert.equal(profile.attestation, null);
+      assert.ok(
+        eqCalls.some(
+          (call) =>
+            call.table === 'product_attestations' &&
+            call.column === 'chain_id' &&
+            call.value === 7979
+        )
+      );
+    } finally {
+      if (origVercelEnv === undefined) delete process.env.VERCEL_ENV;
+      else process.env.VERCEL_ENV = origVercelEnv;
+      if (origDosChainId === undefined) delete process.env.DOS_CHAIN_ID;
+      else process.env.DOS_CHAIN_ID = origDosChainId;
+      if (origNextPublicDosChainId === undefined) {
+        delete process.env.NEXT_PUBLIC_DOS_CHAIN_ID;
+      } else {
+        process.env.NEXT_PUBLIC_DOS_CHAIN_ID = origNextPublicDosChainId;
+      }
     }
   });
 });
