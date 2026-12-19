@@ -32,7 +32,10 @@ function safeRequestHeaders(request: NextRequest | Request): Headers {
   }
 }
 
-function extractRawCodeParam(request: NextRequest | Request): string | null {
+function extractLookupParams(request: NextRequest | Request): {
+  readonly code: string | null;
+  readonly fresh: boolean;
+} {
   try {
     const urlStr =
       typeof request.url === 'string' && request.url.length > 0
@@ -48,12 +51,15 @@ function extractRawCodeParam(request: NextRequest | Request): string | null {
     let count = 0;
     for (const _ of sp.keys()) {
       count += 1;
-      if (count > MAX_QUERY_PARAMS) return null;
+      if (count > MAX_QUERY_PARAMS) return { code: null, fresh: false };
     }
 
-    return sp.get('code');
+    return {
+      code: sp.get('code'),
+      fresh: sp.get('fresh') === '1',
+    };
   } catch {
-    return null;
+    return { code: null, fresh: false };
   }
 }
 
@@ -89,7 +95,8 @@ export async function GET(request: NextRequest | Request) {
       return inspectRateLimitResponse(PUBLIC_API_ERROR_HEADERS, rateLimitCheck);
     }
 
-    const rawCode = extractRawCodeParam(request);
+    const { code: rawCode, fresh: bypassEdgeCache } =
+      extractLookupParams(request);
     const validation = normalizeGtinQuery(rawCode ?? '');
 
     if (!validation.ok) {
@@ -141,11 +148,13 @@ export async function GET(request: NextRequest | Request) {
       result.matched &&
       result.match.attestation !== null &&
       result.match.attestation !== undefined;
-    const cacheControl = !result.schemaReady
-      ? 'public, s-maxage=60, stale-while-revalidate=120'
-      : hasCertifications || hasAttestation
-        ? 'public, s-maxage=60, stale-while-revalidate=60'
-        : 'public, s-maxage=300, stale-while-revalidate=900';
+    const cacheControl = bypassEdgeCache
+      ? 'no-store'
+      : !result.schemaReady
+        ? 'public, s-maxage=60, stale-while-revalidate=120'
+        : hasCertifications || hasAttestation
+          ? 'public, s-maxage=60, stale-while-revalidate=60'
+          : 'public, s-maxage=300, stale-while-revalidate=900';
 
     return NextResponse.json(
       {

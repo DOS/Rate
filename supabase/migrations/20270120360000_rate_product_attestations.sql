@@ -251,9 +251,10 @@ BEGIN
        WHERE p.chain_id = NEW.chain_id
          AND p.attestation_uid = NEW.superseded_by_uid
          AND p.schema_uid = NEW.schema_uid
+         AND p.master_product_id = NEW.master_product_id
      ) THEN
-    RAISE EXCEPTION 'superseded_by_uid % must reference an existing attestation on chain_id % and schema_uid %',
-      NEW.superseded_by_uid, NEW.chain_id, NEW.schema_uid;
+    RAISE EXCEPTION 'superseded_by_uid % must reference an existing attestation for master_product_id % on chain_id % and schema_uid %',
+      NEW.superseded_by_uid, NEW.master_product_id, NEW.chain_id, NEW.schema_uid;
   END IF;
 
   IF TG_OP = 'UPDATE' THEN

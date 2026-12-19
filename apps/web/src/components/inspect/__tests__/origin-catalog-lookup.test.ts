@@ -533,5 +533,15 @@ describe('OriginCatalogMatchCard & OriginCodeVerifierPanel rendering (DOS/Rate#4
       htmlWithoutAtt.includes('data-testid="doschain-origin-badge-card"'),
       false
     );
+
+    // DOS/Rate#4374: OriginCatalogMatchCard must pass normalized scanned GTIN as expectedGtin into DosChainOriginVerifyDrawer
+    const matchCardSrc = readFileSync(
+      join(INSPECT_DIR, 'OriginCatalogMatchCard.tsx'),
+      'utf8'
+    );
+    assert.ok(
+      matchCardSrc.includes('expectedGtin={outcome.gtin}'),
+      'OriginCatalogMatchCard must pass expectedGtin={outcome.gtin} into DosChainOriginVerifyDrawer'
+    );
   });
 });

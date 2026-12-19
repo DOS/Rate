@@ -238,6 +238,10 @@ describe('ProductOriginRegulatorySection (DOS/Rate#4334)', () => {
       false,
       'drawer must never import server DB runtime from product-origin-profile'
     );
+    assert.ok(
+      drawerSrc.includes('refreshAttestationSummaryFromOriginLookup'),
+      'drawer must best-effort refresh live DB attestation state before on-chain proof verification (DOS/Rate#4374)'
+    );
 
     const sampleUid =
       '0x9a4f1b2c3d4e5f60718293a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2e81c' as const;

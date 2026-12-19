@@ -96,6 +96,7 @@ export interface DosChainNetworkConfig {
   readonly verifyApiUrl: string;
   readonly attestationExplorerBaseUrl: string;
   readonly contracts: DosChainContractAddresses;
+  readonly registeredSchemaUid: Hex32 | null;
   readonly schemas: {
     readonly entityFlag: Hex32;
   };
@@ -125,6 +126,8 @@ export const DOS_CHAIN_MAINNET_CONFIG: DosChainNetworkConfig = {
     DOSResolver: '0x79792c983a052A24165E988b91690C34f815b055',
     DOSVerifier: '0x797945b5d4bd23c83efe81ca652e66eafd2dc0de',
   },
+  // Populated once `rate.product.origin.v1` is registered on DOS Chain Mainnet (DOS/DOS.Me#3008).
+  registeredSchemaUid: null,
   schemas: {
     entityFlag:
       '0x59a2a28a81d3ddf7a90c71239597d5ee2dd178f89ac60094a4d1298781241749',
@@ -156,6 +159,8 @@ export const DOS_CHAIN_TESTNET_CONFIG: DosChainNetworkConfig = {
     DOSResolver: '0x39399217BeA8ad60756b6e258Bb453cbD619b055',
     DOSVerifier: '0x3939880B183b8dC3a8b809F7BFEdcF8AfCB0C0de',
   },
+  // Populated once `rate.product.origin.v1` is registered on DOS Chain Testnet (DOS/DOS.Me#3008).
+  registeredSchemaUid: null,
   schemas: {
     entityFlag:
       '0xca43cc67ca52f8c3ffb1674481ea7741b47c8d7ae4f6baed7685e2ed58172c65',
@@ -210,7 +215,13 @@ const REVOCATION_REASON_SET: ReadonlySet<string> = new Set(
 );
 
 const DEFAULT_VERIFY_TIMEOUT_MS = 10_000;
+const DEFAULT_LOOKUP_REFRESH_TIMEOUT_MS = 4_000;
 const MAX_EVIDENCE_BYTES = 512 * 1024;
+// Upper bound for unix-second timestamps (~year 5138) so 13-digit millisecond
+// values are never misparsed as far-future seconds and allowed to bypass expiry.
+const MAX_UNIX_SECONDS_FOR_DATE = 100_000_000_000;
+const PURE_DIGITS_RE = /^\d+$/;
+const SIGNED_INTEGER_RE = /^-?\d+$/;
 const utf8Encoder = new TextEncoder();
 
 export function parseOriginEvidenceUidParam(rawUid: unknown): Hex32 | null {
@@ -477,17 +488,63 @@ function readOwn(record: Record<string, unknown>, key: string): unknown {
     : undefined;
 }
 
-function cleanOptionalTimestamp(value: unknown): string | null {
+function isEmptyOrZeroSentinelTimestamp(value: unknown): boolean {
+  if (value === null || value === undefined || value === 0) return true;
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    return trimmed === '' || /^0+$/.test(trimmed);
+  }
+  return false;
+}
+
+/**
+ * Parses an optional ISO-8601 timestamp or native EAS `uint64` unix-second
+ * timestamp (number or numeric string).
+ *
+ * - Treats `0`, `"0"`, negative numbers, and invalid/out-of-range values as
+ *   `null` (EAS uses `0` as the sentinel for "no expiration" / "not revoked").
+ * - Converts positive unix-second integers via `* 1000` into canonical ISO-8601
+ *   UTC strings.
+ */
+export function cleanOptionalTimestamp(value: unknown): string | null {
+  if (typeof value === 'number') {
+    if (
+      !Number.isSafeInteger(value) ||
+      value <= 0 ||
+      value > MAX_UNIX_SECONDS_FOR_DATE
+    ) {
+      return null;
+    }
+    const date = new Date(value * 1000);
+    return Number.isFinite(date.getTime()) ? date.toISOString() : null;
+  }
   if (typeof value !== 'string') return null;
   const trimmed = value.trim();
   if (
     !trimmed ||
     trimmed.length > 64 ||
-    /^\d+$/.test(trimmed) ||
     CONTROL_CHARS_RE.test(trimmed) ||
     LONE_SURROGATE_RE.test(trimmed)
   ) {
     return null;
+  }
+  if (SIGNED_INTEGER_RE.test(trimmed)) {
+    if (trimmed.startsWith('-') || /^0+$/.test(trimmed)) {
+      return null;
+    }
+    if (trimmed.length > 11) {
+      return null;
+    }
+    const seconds = Number(trimmed);
+    if (
+      !Number.isSafeInteger(seconds) ||
+      seconds <= 0 ||
+      seconds > MAX_UNIX_SECONDS_FOR_DATE
+    ) {
+      return null;
+    }
+    const date = new Date(seconds * 1000);
+    return Number.isFinite(date.getTime()) ? date.toISOString() : null;
   }
   const parsed = Date.parse(trimmed);
   if (!Number.isFinite(parsed) || parsed <= 0) return null;
@@ -650,6 +707,7 @@ export interface VerifyOriginProofClientInput {
   readonly expectedMasterProductId?: string | null;
   readonly expectedGtin?: string | null;
   readonly expectedGtins?: readonly string[] | null;
+  readonly registeredSchemaUid?: string | null;
   readonly evidenceBaseUrl?: string;
   readonly timeoutMs?: number;
   readonly signal?: AbortSignal;
@@ -1177,15 +1235,20 @@ export async function verifyOriginProofClient(
       readOwn(attestationRawJson, 'schema')
   );
   const rawSchemaString = readOwn(attestationRawJson, 'schemaString');
+  const rawSchemaName = readOwn(attestationRawJson, 'schemaName');
   const timeCreated = cleanOptionalTimestamp(
     readOwn(attestationRawJson, 'timeCreated')
   );
-  const expirationTime = cleanOptionalTimestamp(
-    readOwn(attestationRawJson, 'expirationTime')
-  );
-  const revocationTime = cleanOptionalTimestamp(
-    readOwn(attestationRawJson, 'revocationTime')
-  );
+  const rawExpirationTime = readOwn(attestationRawJson, 'expirationTime');
+  const rawRevocationTime = readOwn(attestationRawJson, 'revocationTime');
+  const expirationTime = cleanOptionalTimestamp(rawExpirationTime);
+  const revocationTime = cleanOptionalTimestamp(rawRevocationTime);
+  const hasUnparseableExpirationTime =
+    !isEmptyOrZeroSentinelTimestamp(rawExpirationTime) &&
+    expirationTime === null;
+  const hasUnparseableRevocationTime =
+    !isEmptyOrZeroSentinelTimestamp(rawRevocationTime) &&
+    revocationTime === null;
 
   const decodedPayloadRaw = readOwn(attestationRawJson, 'decodedPayload');
   const decodedPayload = isPlainObject(decodedPayloadRaw)
@@ -1306,7 +1369,7 @@ export async function verifyOriginProofClient(
     });
   }
 
-  // 2d. Schema UID and schema definition check
+  // 2d. Schema UID, optional registeredSchemaUid pin, and schemaString/schemaName check
   if (!onChainSchemaUid || onChainSchemaUid !== normalizedSummary.schemaUid) {
     return makeResult({
       ...baseDetails,
@@ -1315,12 +1378,71 @@ export async function verifyOriginProofClient(
       reason: 'SCHEMA_MISMATCH',
     });
   }
+  if (onChainSchemaUid === cfg.schemas.entityFlag.toLowerCase()) {
+    return makeResult({
+      ...baseDetails,
+      status: 'mismatch',
+      ok: false,
+      reason: 'SCHEMA_MISMATCH',
+    });
+  }
+  const configuredSchemaUid =
+    input.registeredSchemaUid !== undefined
+      ? input.registeredSchemaUid
+      : cfg.registeredSchemaUid;
+  if (configuredSchemaUid !== undefined && configuredSchemaUid !== null) {
+    if (typeof configuredSchemaUid !== 'string') {
+      return makeResult({
+        ...baseDetails,
+        status: 'mismatch',
+        ok: false,
+        reason: 'SCHEMA_MISMATCH',
+      });
+    }
+    const trimmedConfigured = configuredSchemaUid.trim();
+    if (trimmedConfigured.length > 0) {
+      const normalizedRegistered = normalizeHex32(trimmedConfigured);
+      if (
+        !normalizedRegistered ||
+        onChainSchemaUid !== normalizedRegistered ||
+        normalizedSummary.schemaUid !== normalizedRegistered
+      ) {
+        return makeResult({
+          ...baseDetails,
+          status: 'mismatch',
+          ok: false,
+          reason: 'SCHEMA_MISMATCH',
+        });
+      }
+    }
+  }
+  if (rawSchemaString !== undefined && rawSchemaString !== null) {
+    if (typeof rawSchemaString !== 'string') {
+      return makeResult({
+        ...baseDetails,
+        status: 'mismatch',
+        ok: false,
+        reason: 'SCHEMA_MISMATCH',
+      });
+    }
+    const normalizedSchemaStr = normalizeSchemaString(rawSchemaString);
+    if (
+      normalizedSchemaStr !== RATE_PRODUCT_ORIGIN_SCHEMA_NAME &&
+      normalizedSchemaStr !== RATE_PRODUCT_ORIGIN_SCHEMA_DEFINITION
+    ) {
+      return makeResult({
+        ...baseDetails,
+        status: 'mismatch',
+        ok: false,
+        reason: 'SCHEMA_MISMATCH',
+      });
+    }
+  }
   if (
-    rawSchemaString !== undefined &&
-    rawSchemaString !== null &&
-    (typeof rawSchemaString !== 'string' ||
-      normalizeSchemaString(rawSchemaString) !==
-        RATE_PRODUCT_ORIGIN_SCHEMA_DEFINITION)
+    rawSchemaName !== undefined &&
+    rawSchemaName !== null &&
+    (typeof rawSchemaName !== 'string' ||
+      rawSchemaName.trim() !== RATE_PRODUCT_ORIGIN_SCHEMA_NAME)
   ) {
     return makeResult({
       ...baseDetails,
@@ -1453,6 +1575,14 @@ export async function verifyOriginProofClient(
       reason: 'ONCHAIN_REVOKED',
     });
   }
+  if (hasUnparseableRevocationTime) {
+    return makeResult({
+      ...baseDetails,
+      status: 'mismatch',
+      ok: false,
+      reason: 'INVALID_ATTESTATION_PAYLOAD',
+    });
+  }
 
   // 2i. Verify DB summary verifierTier & activeCertCount match on-chain truth
   if (
@@ -1503,6 +1633,14 @@ export async function verifyOriginProofClient(
       reason: 'ONCHAIN_EXPIRED',
     });
   }
+  if (hasUnparseableExpirationTime) {
+    return makeResult({
+      ...baseDetails,
+      status: 'mismatch',
+      ok: false,
+      reason: 'INVALID_ATTESTATION_PAYLOAD',
+    });
+  }
 
   return makeResult({
     ...baseDetails,
@@ -1510,6 +1648,245 @@ export async function verifyOriginProofClient(
     ok: true,
     reason: null,
   });
+}
+
+// =============================================================================
+// Best-Effort Live DB Attestation Refresh (ISR Freshness for Verify Drawer)
+// =============================================================================
+
+function computeGtinMod10CheckDigitBrowser(
+  digitsWithoutCheck: string
+): number | null {
+  if (!PURE_DIGITS_RE.test(digitsWithoutCheck)) return null;
+  const len = digitsWithoutCheck.length;
+  if (len !== 7 && len !== 11 && len !== 12 && len !== 13) return null;
+  let sum = 0;
+  for (let i = len - 1, posFromRight = 1; i >= 0; i -= 1, posFromRight += 1) {
+    const digit = digitsWithoutCheck.charCodeAt(i) - 48;
+    sum += posFromRight % 2 === 1 ? digit * 3 : digit;
+  }
+  return (10 - (sum % 10)) % 10;
+}
+
+/**
+ * Selects the first privacy-safe retail GTIN (8/12/13/14 digits with valid GS1
+ * Mod-10 check digit) from `expectedGtin` / `expectedGtins`. Strictly rejects
+ * 15-digit IMEIs, 16-digit IMEISVs, serial numbers, and malformed codes.
+ */
+export function selectRefreshLookupGtin(
+  expectedGtin?: string | null,
+  expectedGtins?: readonly string[] | null
+): string | null {
+  const candidates: string[] = [];
+  if (typeof expectedGtin === 'string' && expectedGtin.trim().length > 0) {
+    candidates.push(expectedGtin);
+  }
+  if (Array.isArray(expectedGtins)) {
+    for (const candidate of expectedGtins) {
+      if (typeof candidate === 'string' && candidate.trim().length > 0) {
+        candidates.push(candidate);
+      }
+    }
+  }
+  for (const raw of candidates) {
+    const digits = raw.replace(/[\s-]+/g, '');
+    if (!PURE_DIGITS_RE.test(digits)) continue;
+    if (
+      digits.length !== 8 &&
+      digits.length !== 12 &&
+      digits.length !== 13 &&
+      digits.length !== 14
+    ) {
+      continue;
+    }
+    const expectedCheck = computeGtinMod10CheckDigitBrowser(
+      digits.slice(0, -1)
+    );
+    const actualCheck = digits.charCodeAt(digits.length - 1) - 48;
+    if (expectedCheck !== null && expectedCheck === actualCheck) {
+      return digits;
+    }
+  }
+  return null;
+}
+
+export interface RefreshAttestationLookupInput {
+  readonly currentSummary: ProductAttestationSummary;
+  readonly expectedMasterProductId?: string | null;
+  readonly expectedGtin?: string | null;
+  readonly expectedGtins?: readonly string[] | null;
+  readonly baseUrl?: string;
+  readonly timeoutMs?: number;
+  readonly signal?: AbortSignal;
+  readonly fetchImpl?: typeof fetch;
+  readonly nowMs?: number;
+}
+
+export interface RefreshAttestationLookupResult {
+  readonly summary: ProductAttestationSummary;
+  readonly refreshed: boolean;
+  readonly uidChanged: boolean;
+}
+
+/**
+ * Best-effort live DB freshness check against `/api/v1/rate/origin-lookup`
+ * when verifying from ISR-cached product pages (`revalidate = 300`).
+ *
+ * - Immediately detects DB-only `revoked` / `regulatory_revoked`, `superseded`,
+ *   or `expired` transitions, as well as a newer replacement attestation UID.
+ * - Strictly preserves product & chain binding (`expectedMasterProductId` and
+ *   `chainId`) before adopting a refreshed summary.
+ * - Fails safe on network/HTTP/timeout/malformed lookup errors by returning the
+ *   original summary so fail-closed on-chain verification still runs.
+ */
+export async function refreshAttestationSummaryFromOriginLookup(
+  input: RefreshAttestationLookupInput
+): Promise<RefreshAttestationLookupResult> {
+  const unchanged: RefreshAttestationLookupResult = {
+    summary: input.currentSummary,
+    refreshed: false,
+    uidChanged: false,
+  };
+
+  const expectedId =
+    typeof input.expectedMasterProductId === 'string' &&
+    input.expectedMasterProductId.trim().length > 0
+      ? input.expectedMasterProductId.trim().toLowerCase()
+      : null;
+  if (!expectedId) {
+    return unchanged;
+  }
+
+  const lookupGtin = selectRefreshLookupGtin(
+    input.expectedGtin,
+    input.expectedGtins
+  );
+  if (!lookupGtin || input.signal?.aborted) {
+    return unchanged;
+  }
+
+  const fetchFn = input.fetchImpl ?? globalThis.fetch;
+  if (typeof fetchFn !== 'function') {
+    return unchanged;
+  }
+
+  const base =
+    typeof input.baseUrl === 'string' && input.baseUrl.trim().length > 0
+      ? input.baseUrl.trim().replace(/\/+$/, '')
+      : '';
+  const lookupUrl = `${base}/api/v1/rate/origin-lookup?code=${encodeURIComponent(lookupGtin)}&fresh=1`;
+
+  const timeoutMs =
+    typeof input.timeoutMs === 'number' &&
+    Number.isFinite(input.timeoutMs) &&
+    input.timeoutMs > 0
+      ? input.timeoutMs
+      : DEFAULT_LOOKUP_REFRESH_TIMEOUT_MS;
+
+  const controller = new AbortController();
+  const externalSignal = input.signal;
+  const onExternalAbort = () => {
+    controller.abort();
+  };
+  if (externalSignal) {
+    externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+  }
+  const timer = setTimeout(() => {
+    controller.abort();
+  }, timeoutMs);
+
+  let res: Response | undefined;
+  try {
+    res = await fetchFn(lookupUrl, {
+      method: 'GET',
+      headers: { Accept: 'application/json' },
+      cache: 'no-store',
+      redirect: 'error',
+      signal: controller.signal,
+    });
+    if (externalSignal?.aborted || !res.ok) {
+      cancelBodyQuietly(res);
+      return unchanged;
+    }
+
+    const payload: unknown = await res.json();
+    if (externalSignal?.aborted || !isPlainObject(payload)) {
+      return unchanged;
+    }
+    if (readOwn(payload, 'ok') !== true) {
+      return unchanged;
+    }
+    const data = readOwn(payload, 'data');
+    if (!isPlainObject(data) || readOwn(data, 'matched') !== true) {
+      return unchanged;
+    }
+    const match = readOwn(data, 'match');
+    if (!isPlainObject(match)) {
+      return unchanged;
+    }
+
+    const rawMatchId = readOwn(match, 'masterProductId');
+    const matchId =
+      typeof rawMatchId === 'string' && rawMatchId.trim().length > 0
+        ? rawMatchId.trim().toLowerCase()
+        : null;
+    if (!matchId || matchId !== expectedId) {
+      return unchanged;
+    }
+
+    const rawAtt = readOwn(match, 'attestation');
+    if (!isPlainObject(rawAtt)) {
+      return unchanged;
+    }
+
+    const rawStatus = readOwn(rawAtt, 'status');
+    const normalizedInput =
+      typeof rawStatus === 'string' &&
+      rawStatus.trim().toLowerCase() === 'revoked'
+        ? { ...rawAtt, status: 'regulatory_revoked' }
+        : rawAtt;
+
+    const freshSummary = normalizeProductAttestationSummary(
+      normalizedInput,
+      input.nowMs
+    );
+    if (
+      !freshSummary ||
+      freshSummary.chainId !== input.currentSummary.chainId
+    ) {
+      return unchanged;
+    }
+
+    // Fail closed against downgrade from a terminal revocation/superseding
+    // state back to active (even across different UIDs), and never regress an
+    // expired status back to active for the same attestation UID.
+    const currentIsTerminal =
+      input.currentSummary.status === 'regulatory_revoked' ||
+      input.currentSummary.status === 'superseded';
+    if (currentIsTerminal && freshSummary.status === 'active') {
+      return unchanged;
+    }
+    if (
+      freshSummary.attestationUid === input.currentSummary.attestationUid &&
+      input.currentSummary.status !== 'active' &&
+      freshSummary.status === 'active'
+    ) {
+      return unchanged;
+    }
+
+    return {
+      summary: freshSummary,
+      refreshed: true,
+      uidChanged:
+        freshSummary.attestationUid !== input.currentSummary.attestationUid,
+    };
+  } catch {
+    cancelBodyQuietly(res);
+    return unchanged;
+  } finally {
+    clearTimeout(timer);
+    externalSignal?.removeEventListener('abort', onExternalAbort);
+  }
 }
 
 // =============================================================================
