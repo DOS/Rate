@@ -1503,6 +1503,52 @@ export type Database = {
           },
         ];
       };
+      product_origin_profiles: {
+        Row: {
+          conflicting_countries: string[] | null;
+          country_of_origin: string | null;
+          created_at: string;
+          master_product_id: string;
+          origin_status: string;
+          provenance: string;
+          source_listing_count: number;
+          source_url: string | null;
+          updated_at: string;
+          verified_at: string | null;
+        };
+        Insert: {
+          conflicting_countries?: string[] | null;
+          country_of_origin?: string | null;
+          created_at?: string;
+          master_product_id: string;
+          origin_status?: string;
+          provenance?: string;
+          source_listing_count?: number;
+          source_url?: string | null;
+          updated_at?: string;
+          verified_at?: string | null;
+        };
+        Update: {
+          conflicting_countries?: string[] | null;
+          country_of_origin?: string | null;
+          created_at?: string;
+          master_product_id?: string;
+          origin_status?: string;
+          provenance?: string;
+          source_listing_count?: number;
+          source_url?: string | null;
+          updated_at?: string;
+          verified_at?: string | null;
+        };
+        Relationships: [
+          {
+            foreignKeyName: 'product_origin_profiles_master_product_id_fkey';
+            columns: ['master_product_id'];
+            referencedRelation: 'master_products';
+            referencedColumns: ['id'];
+          },
+        ];
+      };
       product_points: {
         Row: {
           criterion_key: string | null;

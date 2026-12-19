@@ -168,6 +168,7 @@ import ProductVariantLinks from '@/components/product/ProductVariantLinks';
 import {
   EMPTY_PRODUCT_ORIGIN_PROFILE,
   getProductOriginProfile,
+  hasStructuredDisplayOrigin,
 } from '@/lib/product-origin-profile';
 import {
   buildProductVariantLinks,
@@ -2002,10 +2003,15 @@ export async function ProductDetailView({
     ui: specUi,
     locale,
   });
+  const deduplicateOriginCountrySpec =
+    showOriginRegulatorySection && hasStructuredDisplayOrigin(originProfile);
   const customFieldRows = buildCustomFieldDisplayRows(
     specs?.custom_fields,
     categorySlug,
-    locale
+    locale,
+    deduplicateOriginCountrySpec
+      ? { excludeKeys: ['origin_country'] }
+      : undefined
   );
   const hasCustomFields = customFieldRows.length > 0;
   const totalSpecGroups = specGroups.length + (hasCustomFields ? 1 : 0);
@@ -3206,12 +3212,13 @@ export async function ProductDetailView({
                   );
                 })()}
 
-              {/* Product Origin Identifiers & Vietnam Regulatory Profile (DOS/Rate#4334, #4365) */}
+              {/* Product Origin Identifiers & Vietnam Regulatory Profile (DOS/Rate#4334, #4365, #4419) */}
               {showOriginRegulatorySection && (
                 <ProductOriginRegulatorySection
                   profile={originProfile}
                   categorySlug={categorySlug}
                   masterProductId={storedProduct.id}
+                  locale={locale}
                   t={tOrigin}
                 />
               )}

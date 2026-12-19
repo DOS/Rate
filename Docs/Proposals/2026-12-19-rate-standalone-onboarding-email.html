@@ -1,0 +1,1757 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="color-scheme" content="dark" />
+  <title>Đề xuất Kiến trúc: Email Chào Mừng Độc Lập cho Rate.vn qua Brevo &amp; Bản Xem Trước HTML</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg-canvas: #0f1113;
+      --bg-surface: #16191d;
+      --bg-elevated: #1c2026;
+      --bg-code: #121519;
+      --border-subtle: #232830;
+      --border-strong: #323944;
+      --fg-primary: #f3f4f6;
+      --fg-secondary: #a1a9b7;
+      --fg-muted: #7b8494;
+      --brand-red: #FF2E29;
+      --brand-red-hover: #e62621;
+      --brand-red-soft: rgba(255, 46, 41, 0.14);
+      --brand-red-border: rgba(255, 46, 41, 0.40);
+      --emerald: #22c55e;
+      --emerald-soft: rgba(34, 197, 94, 0.14);
+      --emerald-border: rgba(34, 197, 94, 0.36);
+      --amber: #f59e0b;
+      --amber-soft: rgba(245, 158, 11, 0.14);
+      --amber-border: rgba(245, 158, 11, 0.36);
+      --sky: #38bdf8;
+      --sky-soft: rgba(56, 189, 248, 0.14);
+      --sky-border: rgba(56, 189, 248, 0.34);
+      --violet: #a78bfa;
+      --violet-soft: rgba(167, 139, 250, 0.14);
+      --violet-border: rgba(167, 139, 250, 0.34);
+      --radius-sm: 8px;
+      --radius-md: 12px;
+      --radius-lg: 18px;
+      --font-sans: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+      --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    }
+
+    * { box-sizing: border-box; }
+
+    html {
+      scroll-behavior: smooth;
+      background: var(--bg-canvas);
+      color: var(--fg-primary);
+      font-family: var(--font-sans);
+      line-height: 1.62;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    body {
+      margin: 0;
+      min-height: 100vh;
+      background:
+        radial-gradient(960px 440px at 10% -6%, rgba(255, 46, 41, 0.13), transparent 62%),
+        radial-gradient(760px 380px at 90% 2%, rgba(56, 189, 248, 0.08), transparent 60%),
+        var(--bg-canvas);
+    }
+
+    .scroll-progress {
+      position: fixed;
+      inset: 0 0 auto 0;
+      height: 3px;
+      background: linear-gradient(90deg, var(--brand-red), #ff6b66 55%, var(--emerald));
+      transform-origin: 0 50%;
+      transform: scaleX(0);
+      z-index: 100;
+    }
+
+    @supports (animation-timeline: scroll()) {
+      .scroll-progress {
+        animation: grow-progress linear both;
+        animation-timeline: scroll(root block);
+      }
+      @keyframes grow-progress {
+        from { transform: scaleX(0); }
+        to { transform: scaleX(1); }
+      }
+    }
+
+    .container {
+      max-width: 1180px;
+      margin: 0 auto;
+      padding: 0 20px;
+    }
+
+    /* Sticky Topbar */
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 50;
+      background: rgba(15, 17, 19, 0.90);
+      backdrop-filter: blur(14px);
+      -webkit-backdrop-filter: blur(14px);
+      border-bottom: 1px solid var(--border-subtle);
+    }
+
+    .topbar-inner {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      min-height: 60px;
+      padding: 8px 0;
+    }
+
+    .brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      color: var(--fg-primary);
+      text-decoration: none;
+      font-weight: 800;
+      font-size: 0.96rem;
+      letter-spacing: -0.02em;
+      white-space: nowrap;
+    }
+
+    .brand-dot {
+      width: 26px;
+      height: 26px;
+      border-radius: 7px;
+      background: var(--brand-red);
+      display: inline-grid;
+      place-items: center;
+      color: #ffffff;
+      font-size: 0.85rem;
+      font-weight: 900;
+      box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.14);
+    }
+
+    .nav-links {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      overflow-x: auto;
+      scrollbar-width: none;
+    }
+
+    .nav-links::-webkit-scrollbar { display: none; }
+
+    .nav-links a {
+      color: var(--fg-secondary);
+      text-decoration: none;
+      font-size: 0.82rem;
+      font-weight: 600;
+      padding: 6px 10px;
+      border-radius: var(--radius-sm);
+      white-space: nowrap;
+      transition: color 150ms ease, background-color 150ms ease;
+    }
+
+    .nav-links a:hover,
+    .nav-links a:focus-visible {
+      color: var(--fg-primary);
+      background: rgba(255, 255, 255, 0.07);
+      outline: none;
+    }
+
+    /* Hero */
+    .hero {
+      padding: 44px 0 28px;
+    }
+
+    .eyebrow-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+      margin-bottom: 14px;
+    }
+
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-size: 0.76rem;
+      font-weight: 700;
+      letter-spacing: 0.02em;
+      border: 1px solid var(--border-strong);
+      background: var(--bg-elevated);
+      color: var(--fg-secondary);
+    }
+
+    .badge-red {
+      background: var(--brand-red-soft);
+      border-color: var(--brand-red-border);
+      color: #ff807c;
+    }
+
+    .badge-green {
+      background: var(--emerald-soft);
+      border-color: var(--emerald-border);
+      color: #6ee7b7;
+    }
+
+    .badge-amber {
+      background: var(--amber-soft);
+      border-color: var(--amber-border);
+      color: #fcd34d;
+    }
+
+    .badge-sky {
+      background: var(--sky-soft);
+      border-color: var(--sky-border);
+      color: #7dd3fc;
+    }
+
+    .badge-violet {
+      background: var(--violet-soft);
+      border-color: var(--violet-border);
+      color: #c4b5fd;
+    }
+
+    h1 {
+      margin: 0 0 14px;
+      font-size: clamp(1.75rem, 3.2vw, 2.5rem);
+      line-height: 1.2;
+      letter-spacing: -0.025em;
+      color: var(--fg-primary);
+    }
+
+    .hero-lead {
+      margin: 0 0 24px;
+      max-width: 940px;
+      font-size: 1.02rem;
+      color: var(--fg-secondary);
+    }
+
+    .hero-lead strong {
+      color: var(--fg-primary);
+    }
+
+    /* KPI Grid */
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 14px;
+      margin-bottom: 24px;
+    }
+
+    .kpi-card {
+      background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-md);
+      padding: 18px 18px 16px;
+      position: relative;
+      overflow: hidden;
+    }
+
+    .kpi-card::before {
+      content: '';
+      position: absolute;
+      inset: 0 0 auto 0;
+      height: 3px;
+      background: var(--border-strong);
+    }
+
+    .kpi-card.kpi-red::before { background: var(--brand-red); }
+    .kpi-card.kpi-amber::before { background: var(--amber); }
+    .kpi-card.kpi-green::before { background: var(--emerald); }
+    .kpi-card.kpi-sky::before { background: var(--sky); }
+
+    .kpi-label {
+      font-size: 0.77rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--fg-muted);
+      margin-bottom: 6px;
+    }
+
+    .kpi-value {
+      font-size: 1.75rem;
+      font-weight: 800;
+      letter-spacing: -0.03em;
+      font-variant-numeric: tabular-nums;
+      line-height: 1.18;
+      color: var(--fg-primary);
+    }
+
+    .kpi-red .kpi-value { color: #ff706c; }
+    .kpi-amber .kpi-value { color: #fbbf24; }
+    .kpi-green .kpi-value { color: #4ade80; }
+    .kpi-sky .kpi-value { color: #7dd3fc; }
+
+    .kpi-sub {
+      margin-top: 6px;
+      font-size: 0.83rem;
+      color: var(--fg-secondary);
+      line-height: 1.45;
+    }
+
+    /* Callouts */
+    .callout {
+      border-radius: var(--radius-md);
+      padding: 18px 20px;
+      border: 1px solid var(--border-subtle);
+      background: var(--bg-surface);
+      margin: 18px 0;
+    }
+
+    .callout-rec {
+      background: linear-gradient(135deg, rgba(34, 197, 94, 0.10), rgba(22, 25, 29, 0.96) 55%);
+      border-color: var(--emerald-border);
+    }
+
+    .callout-warn {
+      background: linear-gradient(135deg, rgba(255, 46, 41, 0.11), rgba(22, 25, 29, 0.96) 55%);
+      border-color: var(--brand-red-border);
+    }
+
+    .callout-info {
+      background: linear-gradient(135deg, rgba(56, 189, 248, 0.10), rgba(22, 25, 29, 0.96) 55%);
+      border-color: var(--sky-border);
+    }
+
+    .callout-title {
+      font-weight: 800;
+      font-size: 0.98rem;
+      margin: 0 0 8px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      color: var(--fg-primary);
+    }
+
+    .callout p {
+      margin: 0 0 8px;
+      font-size: 0.93rem;
+      color: var(--fg-secondary);
+    }
+
+    .callout p:last-child { margin-bottom: 0; }
+    .callout strong { color: var(--fg-primary); }
+
+    /* Sections */
+    section {
+      padding: 28px 0;
+      border-top: 1px solid var(--border-subtle);
+      scroll-margin-top: 72px;
+    }
+
+    .section-eyebrow {
+      font-size: 0.76rem;
+      font-weight: 800;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: var(--brand-red);
+      margin-bottom: 6px;
+    }
+
+    h2 {
+      margin: 0 0 10px;
+      font-size: 1.5rem;
+      line-height: 1.28;
+      letter-spacing: -0.02em;
+    }
+
+    h3 {
+      margin: 20px 0 10px;
+      font-size: 1.12rem;
+      line-height: 1.35;
+      color: var(--fg-primary);
+    }
+
+    .section-intro {
+      margin: 0 0 18px;
+      color: var(--fg-secondary);
+      max-width: 940px;
+      font-size: 0.96rem;
+    }
+
+    /* Grids & Cards */
+    .grid-2 {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 16px;
+    }
+
+    .grid-3 {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 16px;
+    }
+
+    .card {
+      background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-md);
+      padding: 20px;
+    }
+
+    .card-elevated {
+      background: var(--bg-elevated);
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius-md);
+      padding: 20px;
+    }
+
+    .card-green {
+      border-color: var(--emerald-border);
+      box-shadow: 0 0 0 1px rgba(34, 197, 94, 0.14);
+    }
+
+    .card-red {
+      border-color: var(--brand-red-border);
+      box-shadow: 0 0 0 1px rgba(255, 46, 41, 0.14);
+    }
+
+    .card-sky {
+      border-color: var(--sky-border);
+    }
+
+    .card h3 { margin-top: 0; }
+
+    .card p, .card li {
+      font-size: 0.92rem;
+      color: var(--fg-secondary);
+    }
+
+    .card strong { color: var(--fg-primary); }
+
+    ul.clean-list {
+      margin: 8px 0 0;
+      padding-left: 18px;
+    }
+
+    ul.clean-list li {
+      margin-bottom: 7px;
+    }
+
+    /* Tables */
+    .table-wrap {
+      width: 100%;
+      overflow-x: auto;
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-md);
+      background: var(--bg-surface);
+      margin: 14px 0;
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.88rem;
+      font-variant-numeric: tabular-nums;
+    }
+
+    thead th {
+      text-align: left;
+      padding: 12px 14px;
+      background: var(--bg-elevated);
+      color: var(--fg-secondary);
+      font-size: 0.77rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      border-bottom: 1px solid var(--border-strong);
+      white-space: nowrap;
+    }
+
+    tbody td {
+      padding: 11px 14px;
+      border-bottom: 1px solid var(--border-subtle);
+      color: var(--fg-primary);
+      vertical-align: top;
+    }
+
+    tbody tr:last-child td { border-bottom: none; }
+
+    tbody tr:hover {
+      background: rgba(255, 255, 255, 0.025);
+    }
+
+    .muted { color: var(--fg-secondary); }
+    .text-red { color: #ff7a76; font-weight: 700; }
+    .text-green { color: #4ade80; font-weight: 700; }
+    .text-amber { color: #fbbf24; font-weight: 700; }
+    .text-sky { color: #7dd3fc; font-weight: 700; }
+
+    /* Code */
+    code {
+      font-family: var(--font-mono);
+      font-size: 0.84em;
+      background: var(--bg-code);
+      border: 1px solid var(--border-subtle);
+      padding: 1px 6px;
+      border-radius: 5px;
+      color: #e5e7eb;
+    }
+
+    pre {
+      margin: 12px 0;
+      padding: 14px 16px;
+      background: var(--bg-code);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-sm);
+      overflow-x: auto;
+      font-family: var(--font-mono);
+      font-size: 0.81rem;
+      line-height: 1.55;
+      color: #d1d5db;
+    }
+
+    /* Flow Steps */
+    .flow-row {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 12px;
+      margin: 16px 0;
+    }
+
+    .flow-step {
+      background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-md);
+      padding: 16px;
+    }
+
+    .flow-step-num {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 24px;
+      height: 24px;
+      border-radius: 999px;
+      background: var(--brand-red-soft);
+      border: 1px solid var(--brand-red-border);
+      color: #ff807c;
+      font-size: 0.78rem;
+      font-weight: 800;
+      margin-bottom: 8px;
+    }
+
+    .flow-step h4 {
+      margin: 0 0 6px;
+      font-size: 0.94rem;
+      color: var(--fg-primary);
+    }
+
+    .flow-step p {
+      margin: 0;
+      font-size: 0.84rem;
+      color: var(--fg-secondary);
+    }
+
+    /* Pill / Status tags */
+    .status-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 2px 9px;
+      border-radius: 999px;
+      font-size: 0.75rem;
+      font-weight: 700;
+      white-space: nowrap;
+    }
+
+    .pill-ok {
+      background: var(--emerald-soft);
+      border: 1px solid var(--emerald-border);
+      color: #6ee7b7;
+    }
+
+    .pill-warn {
+      background: var(--amber-soft);
+      border: 1px solid var(--amber-border);
+      color: #fcd34d;
+    }
+
+    .pill-miss {
+      background: var(--brand-red-soft);
+      border: 1px solid var(--brand-red-border);
+      color: #ff807c;
+    }
+
+    .pill-info {
+      background: var(--sky-soft);
+      border: 1px solid var(--sky-border);
+      color: #7dd3fc;
+    }
+
+    /* Realistic Embedded Inbox Preview */
+    .preview-shell {
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius-lg);
+      background: #121519;
+      overflow: hidden;
+      margin: 18px 0;
+      box-shadow: 0 18px 48px rgba(0, 0, 0, 0.45);
+    }
+
+    .preview-toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 12px 16px;
+      background: var(--bg-elevated);
+      border-bottom: 1px solid var(--border-subtle);
+    }
+
+    .window-dots {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+    }
+
+    .window-dot {
+      width: 10px;
+      height: 10px;
+      border-radius: 999px;
+      background: #3a424e;
+    }
+
+    .window-dot.dot-r { background: #ef4444; }
+    .window-dot.dot-y { background: #f59e0b; }
+    .window-dot.dot-g { background: #22c55e; }
+
+    .preview-title {
+      font-size: 0.83rem;
+      font-weight: 700;
+      color: var(--fg-secondary);
+      margin-left: 8px;
+    }
+
+    .preview-controls {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .seg-group {
+      display: inline-flex;
+      background: #111418;
+      border: 1px solid var(--border-strong);
+      border-radius: 9px;
+      padding: 3px;
+      gap: 3px;
+    }
+
+    .seg-btn {
+      appearance: none;
+      border: 0;
+      background: transparent;
+      color: var(--fg-secondary);
+      font-family: var(--font-sans);
+      font-size: 0.78rem;
+      font-weight: 700;
+      padding: 5px 11px;
+      border-radius: 6px;
+      cursor: pointer;
+      transition: background-color 140ms ease, color 140ms ease;
+    }
+
+    .seg-btn:hover {
+      color: var(--fg-primary);
+    }
+
+    .seg-btn.is-active {
+      background: var(--brand-red);
+      color: #ffffff;
+    }
+
+    .inbox-meta {
+      padding: 14px 20px;
+      border-bottom: 1px solid var(--border-subtle);
+      background: #15191e;
+      font-size: 0.84rem;
+    }
+
+    .inbox-meta-row {
+      display: grid;
+      grid-template-columns: 92px 1fr;
+      gap: 8px;
+      margin-bottom: 5px;
+      align-items: baseline;
+    }
+
+    .inbox-meta-row:last-child { margin-bottom: 0; }
+
+    .inbox-meta-key {
+      color: var(--fg-muted);
+      font-weight: 700;
+      font-size: 0.78rem;
+      text-transform: uppercase;
+      letter-spacing: 0.03em;
+    }
+
+    .inbox-meta-val {
+      color: var(--fg-primary);
+      word-break: break-word;
+    }
+
+    .inbox-subject {
+      font-weight: 800;
+      font-size: 0.98rem;
+      color: #ffffff;
+    }
+
+    .inbox-security-strip {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-top: 8px;
+      padding-top: 8px;
+      border-top: 1px dashed var(--border-subtle);
+      font-size: 0.76rem;
+      color: var(--fg-secondary);
+    }
+
+    /* Email Viewport - Light & Dark Inbox Themes */
+    .email-viewport {
+      padding: 28px 18px 34px;
+      transition: background-color 180ms ease;
+    }
+
+    .email-viewport[data-inbox-theme="light"] {
+      background: #eceff3;
+      color: #111827;
+    }
+
+    .email-viewport[data-inbox-theme="dark"] {
+      background: #0b0d10;
+      color: #f3f4f6;
+    }
+
+    .email-card {
+      max-width: 600px;
+      margin: 0 auto;
+      border-radius: 14px;
+      overflow: hidden;
+      transition: background-color 180ms ease, border-color 180ms ease;
+    }
+
+    .email-viewport[data-inbox-theme="light"] .email-card {
+      background: #ffffff;
+      border: 1px solid #d9dfe8;
+      box-shadow: 0 8px 26px rgba(15, 23, 42, 0.08);
+    }
+
+    .email-viewport[data-inbox-theme="dark"] .email-card {
+      background: #161a20;
+      border: 1px solid #282f3a;
+      box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+    }
+
+    .email-header {
+      padding: 22px 28px;
+      background: #111317;
+      border-bottom: 3px solid #FF2E29;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    .email-logo {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      color: #ffffff;
+      font-weight: 900;
+      font-size: 1.12rem;
+      letter-spacing: -0.02em;
+    }
+
+    .email-logo-mark {
+      width: 30px;
+      height: 30px;
+      border-radius: 8px;
+      background: #FF2E29;
+      color: #ffffff;
+      display: inline-grid;
+      place-items: center;
+      font-size: 0.95rem;
+      font-weight: 900;
+    }
+
+    .email-header-tag {
+      font-size: 0.74rem;
+      font-weight: 700;
+      color: #ffb3b1;
+      background: rgba(255, 46, 41, 0.16);
+      border: 1px solid rgba(255, 46, 41, 0.42);
+      padding: 4px 10px;
+      border-radius: 999px;
+      white-space: nowrap;
+    }
+
+    .email-body {
+      padding: 28px 28px 24px;
+    }
+
+    .email-greeting {
+      margin: 0 0 10px;
+      font-size: 1.32rem;
+      font-weight: 800;
+      line-height: 1.3;
+      letter-spacing: -0.02em;
+    }
+
+    .email-viewport[data-inbox-theme="light"] .email-greeting { color: #111827; }
+    .email-viewport[data-inbox-theme="dark"] .email-greeting { color: #f9fafb; }
+
+    .email-intro {
+      margin: 0 0 20px;
+      font-size: 0.94rem;
+      line-height: 1.6;
+    }
+
+    .email-viewport[data-inbox-theme="light"] .email-intro { color: #4b5563; }
+    .email-viewport[data-inbox-theme="dark"] .email-intro { color: #b5bdc9; }
+
+    .email-value-list {
+      display: grid;
+      gap: 12px;
+      margin: 0 0 22px;
+    }
+
+    .email-value-item {
+      display: grid;
+      grid-template-columns: 38px 1fr;
+      gap: 12px;
+      padding: 14px 15px;
+      border-radius: 10px;
+      align-items: start;
+    }
+
+    .email-viewport[data-inbox-theme="light"] .email-value-item {
+      background: #f8fafc;
+      border: 1px solid #e5e7eb;
+    }
+
+    .email-viewport[data-inbox-theme="dark"] .email-value-item {
+      background: #1d222a;
+      border: 1px solid #2b323d;
+    }
+
+    .email-value-icon {
+      width: 36px;
+      height: 36px;
+      border-radius: 9px;
+      display: inline-grid;
+      place-items: center;
+      font-size: 0.92rem;
+      font-weight: 900;
+      flex-shrink: 0;
+    }
+
+    .evi-red { background: rgba(255, 46, 41, 0.14); color: #FF2E29; }
+    .evi-sky { background: rgba(14, 165, 233, 0.14); color: #0284c7; }
+    .evi-green { background: rgba(34, 197, 94, 0.14); color: #16a34a; }
+
+    .email-viewport[data-inbox-theme="dark"] .evi-sky { color: #38bdf8; }
+    .email-viewport[data-inbox-theme="dark"] .evi-green { color: #4ade80; }
+
+    .email-value-title {
+      margin: 0 0 3px;
+      font-size: 0.93rem;
+      font-weight: 800;
+    }
+
+    .email-viewport[data-inbox-theme="light"] .email-value-title { color: #111827; }
+    .email-viewport[data-inbox-theme="dark"] .email-value-title { color: #f3f4f6; }
+
+    .email-value-desc {
+      margin: 0;
+      font-size: 0.85rem;
+      line-height: 1.5;
+    }
+
+    .email-viewport[data-inbox-theme="light"] .email-value-desc { color: #4b5563; }
+    .email-viewport[data-inbox-theme="dark"] .email-value-desc { color: #9ca3af; }
+
+    .email-cta-wrap {
+      text-align: center;
+      margin: 22px 0 18px;
+    }
+
+    .email-cta-btn {
+      display: inline-block;
+      background: #FF2E29;
+      color: #ffffff;
+      text-decoration: none;
+      font-weight: 800;
+      font-size: 0.95rem;
+      padding: 13px 28px;
+      border-radius: 10px;
+      letter-spacing: -0.01em;
+      box-shadow: 0 6px 18px rgba(255, 46, 41, 0.28);
+    }
+
+    .email-cta-btn:hover {
+      background: #e62621;
+    }
+
+    .email-ext-box {
+      padding: 13px 16px;
+      border-radius: 10px;
+      font-size: 0.84rem;
+      line-height: 1.5;
+      margin-top: 16px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+
+    .email-viewport[data-inbox-theme="light"] .email-ext-box {
+      background: #fff5f5;
+      border: 1px solid #fecaca;
+      color: #374151;
+    }
+
+    .email-viewport[data-inbox-theme="dark"] .email-ext-box {
+      background: rgba(255, 46, 41, 0.10);
+      border: 1px solid rgba(255, 46, 41, 0.30);
+      color: #d1d5db;
+    }
+
+    .email-ext-link {
+      color: #FF2E29;
+      font-weight: 800;
+      text-decoration: underline;
+      white-space: nowrap;
+    }
+
+    .email-footer {
+      padding: 18px 28px 22px;
+      font-size: 0.77rem;
+      line-height: 1.55;
+      border-top: 1px solid transparent;
+    }
+
+    .email-viewport[data-inbox-theme="light"] .email-footer {
+      background: #f9fafb;
+      border-top-color: #e5e7eb;
+      color: #6b7280;
+    }
+
+    .email-viewport[data-inbox-theme="dark"] .email-footer {
+      background: #12151a;
+      border-top-color: #252b34;
+      color: #8b94a3;
+    }
+
+    .email-footer-links {
+      margin-top: 8px;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+    }
+
+    .email-footer-links a {
+      color: inherit;
+      text-decoration: underline;
+    }
+
+    /* Roadmap */
+    .roadmap-list {
+      display: grid;
+      gap: 12px;
+      margin: 16px 0;
+    }
+
+    .roadmap-item {
+      display: grid;
+      grid-template-columns: 122px 1fr;
+      gap: 16px;
+      background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-md);
+      padding: 16px 18px;
+      align-items: start;
+    }
+
+    .roadmap-tag {
+      font-size: 0.77rem;
+      font-weight: 800;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      padding: 5px 10px;
+      border-radius: var(--radius-sm);
+      background: var(--bg-elevated);
+      border: 1px solid var(--border-strong);
+      color: var(--fg-primary);
+      text-align: center;
+    }
+
+    .roadmap-tag.tag-red {
+      background: var(--brand-red-soft);
+      border-color: var(--brand-red-border);
+      color: #ff807c;
+    }
+
+    .roadmap-tag.tag-green {
+      background: var(--emerald-soft);
+      border-color: var(--emerald-border);
+      color: #6ee7b7;
+    }
+
+    .roadmap-tag.tag-sky {
+      background: var(--sky-soft);
+      border-color: var(--sky-border);
+      color: #7dd3fc;
+    }
+
+    .roadmap-tag.tag-amber {
+      background: var(--amber-soft);
+      border-color: var(--amber-border);
+      color: #fcd34d;
+    }
+
+    .roadmap-item h4 {
+      margin: 0 0 6px;
+      font-size: 0.98rem;
+      color: var(--fg-primary);
+    }
+
+    .roadmap-item p {
+      margin: 0;
+      font-size: 0.89rem;
+      color: var(--fg-secondary);
+    }
+
+    footer.doc-footer {
+      margin-top: 36px;
+      padding: 24px 0 42px;
+      border-top: 1px solid var(--border-subtle);
+      color: var(--fg-muted);
+      font-size: 0.83rem;
+    }
+
+    @media (max-width: 960px) {
+      .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .grid-3 { grid-template-columns: 1fr; }
+      .flow-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
+
+    @media (max-width: 680px) {
+      .kpi-grid, .grid-2, .flow-row { grid-template-columns: 1fr; }
+      .roadmap-item { grid-template-columns: 1fr; gap: 8px; }
+      .topbar-inner { flex-wrap: wrap; }
+      .inbox-meta-row { grid-template-columns: 1fr; gap: 2px; }
+      .email-header, .email-body, .email-footer { padding-left: 18px; padding-right: 18px; }
+    }
+  </style>
+</head>
+<body>
+  <div class="scroll-progress" aria-hidden="true"></div>
+
+  <header class="topbar">
+    <div class="container topbar-inner">
+      <a href="#top" class="brand">
+        <span class="brand-dot">R</span>
+        <span>Rate.vn · Đề xuất Kiến trúc #4417</span>
+      </a>
+      <nav class="nav-links" aria-label="Điều hướng tài liệu">
+        <a href="#audit">1. Kiểm toán hiện trạng</a>
+        <a href="#separation">2. Tách biệt DOS.ID &amp; Rate</a>
+        <a href="#architecture">3. Trigger &amp; Data Model</a>
+        <a href="#preview">4. Xem trước Email</a>
+        <a href="#compliance">5. Bảo mật &amp; RFC 8058</a>
+        <a href="#rollout">6. Chi phí &amp; Lộ trình</a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="top" class="container">
+    <div class="hero">
+      <div class="eyebrow-row">
+        <span class="badge badge-red">Cần JOY Duyệt Kiến trúc</span>
+        <span class="badge badge-sky">DOS/Rate#4417</span>
+        <span class="badge badge-green">Brevo Transactional API</span>
+        <span class="badge">Ngày lập: 2026-12-19</span>
+      </div>
+      <h1>Email Chào Mừng Độc Lập cho Rate.vn (Onboarding Email) qua Brevo</h1>
+      <p class="hero-lead">
+        Tài liệu này đề xuất kiến trúc gửi <strong>email chào mừng riêng mang thương hiệu Rate.vn</strong> (<code>Rate.vn &lt;hello@rate.vn&gt;</code>) bằng <strong>Brevo Transactional Email API</strong>, tách biệt hoàn toàn với luồng email đăng ký/bảo mật dùng chung của <strong>DOS.ID</strong> (<code>no-reply@dos.me</code> qua AWS SES bên <code>DOS.Me</code>). Thiết kế bao phủ cả <strong>người đăng ký mới trên rate.vn</strong> lẫn <strong>người dùng DOS.ID cũ từ DOS.Me / DOSafe / Bexly lần đầu ghé rate.vn</strong>, chống gửi trùng tuyệt đối, fail-open không bao giờ chặn đăng nhập, và kèm bản xem trước hộp thư Sáng/Tối ngay bên dưới.
+      </p>
+
+      <div class="kpi-grid">
+        <div class="kpi-card kpi-green">
+          <div class="kpi-label">DNS Brevo trên rate.vn</div>
+          <div class="kpi-value">Đã xác thực</div>
+          <div class="kpi-sub">Đã có TXT <code>brevo-code</code>, DKIM <code>brevo1._domainkey.rate.vn</code>, DMARC và MX Google Workspace.</div>
+        </div>
+        <div class="kpi-card kpi-amber">
+          <div class="kpi-label">Biến Email trên Vercel</div>
+          <div class="kpi-value">0 / 6</div>
+          <div class="kpi-sub">Project <code>metados/rate</code> hiện chưa cài <code>BREVO_API_KEY</code> hay bộ biến onboarding; hệ thống tự tắt an toàn cho tới khi cấp key.</div>
+        </div>
+        <div class="kpi-card kpi-sky">
+          <div class="kpi-label">Hạn mức Brevo Free</div>
+          <div class="kpi-value">300 / ngày</div>
+          <div class="kpi-sub">Tương đương ~9.000 email chào mừng/tháng miễn phí trọn đời, đủ cho giai đoạn tăng trưởng đầu.</div>
+        </div>
+        <div class="kpi-card kpi-red">
+          <div class="kpi-label">Nguyên tắc Chống Trùng</div>
+          <div class="kpi-value">Tối đa 1 lần</div>
+          <div class="kpi-sub">Claim nguyên tử theo <code>user_id</code> trước khi gửi; trạng thái <code>pending</code> / <code>unknown</code> (timeout) không bao giờ tự retry để tuyệt đối tránh gửi trùng.</div>
+        </div>
+      </div>
+
+      <div class="callout callout-rec">
+        <div class="callout-title">Tóm tắt quyết định dành cho JOY (đọc trong 30 giây)</div>
+        <p>
+          <strong>1. Không đụng tới email của DOS.ID:</strong> Email xác minh tài khoản, mã OTP và đặt lại mật khẩu giữ nguyên 100% từ <code>no-reply@dos.me</code> (AWS SES bên <code>DOS.Me</code>) để dùng chung ổn định cho toàn hệ sinh thái DOS.
+        </p>
+        <p>
+          <strong>2. Bổ sung email chào mừng riêng của Rate.vn qua Brevo:</strong> Gửi từ <code>Rate.vn &lt;hello@rate.vn&gt;</code> ngay ở <strong>phiên đăng nhập xác thực đầu tiên trên rate.vn</strong>. Hỗ trợ đủ 3 ngôn ngữ <code>vi</code>, <code>en</code>, <code>cs</code> và hủy đăng ký 1 chạm chuẩn RFC 8058.
+        </p>
+        <p>
+          <strong>3. Việc duy nhất cần JOY thao tác khi bật chạy thật:</strong> Tạo 1 <code>BREVO_API_KEY</code> trong Brevo Dashboard để nạp vào Vercel, và duyệt 1 PR bên <code>DOS-Me</code> (gồm 2 bảng <code>rate.user_onboarding_emails</code> + <code>rate.user_email_preferences</code>, 2 RPC và Edge Function <code>rate-email-unsubscribe</code>).
+        </p>
+      </div>
+    </div>
+
+    <!-- SECTION 1: EVIDENCE-BASED AUDIT -->
+    <section id="audit">
+      <div class="section-eyebrow">Phần 1 · Bằng chứng từ mã nguồn &amp; hạ tầng</div>
+      <h2>Kiểm toán hiện trạng Auth, Email &amp; DNS của Rate.vn</h2>
+      <p class="section-intro">
+        Trước khi thiết kế, hệ thống đã kiểm tra trực tiếp mã nguồn <code>DOS/Rate</code>, bản ghi DNS của tên miền <code>rate.vn</code> và cấu hình môi trường của project Vercel <code>metados/rate</code> để mọi đề xuất khớp 100% với hạ tầng thực tế.
+      </p>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Hạng mục kiểm toán</th>
+              <th>Nguồn xác minh</th>
+              <th>Trạng thái</th>
+              <th>Ghi nhận thực tế &amp; hàm ý kiến trúc</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>Cổng Auth Rate.vn</strong></td>
+              <td><code>apps/web/src/components/auth/RateAuthPortal.tsx</code></td>
+              <td><span class="status-pill pill-info">Đang dùng DOS.ID</span></td>
+              <td>Gọi trực tiếp <code>supabase.auth.signUp</code>, <code>signInWithPassword</code>, <code>signInWithOtp</code>, <code>verifyOtp</code>, <code>resetPasswordForEmail</code> lên Shared Supabase <code>dos</code>. Chưa có hook gửi email chào mừng riêng cho Rate.vn.</td>
+            </tr>
+            <tr>
+              <td><strong>Quy tắc bảo mật Web App</strong></td>
+              <td><code>apps/web/.env.example</code><br /><code>apps/web/src/server/rate/request-auth.ts</code></td>
+              <td><span class="status-pill pill-ok">Không dùng Service Key</span></td>
+              <td><code>apps/web</code> cấm đọc <code>SUPABASE_SECRET_KEY</code> ở mức ESLint. Mọi ghi DB đi qua <code>authenticateRateRequest()</code> bằng JWT người dùng (<code>auth.uid()</code>). Do đó bảng onboarding phải chạy qua RLS + RPC <code>SECURITY DEFINER</code> theo <code>auth.uid()</code>.</td>
+            </tr>
+            <tr>
+              <td><strong>Chuẩn Unsubscribe RFC 8058</strong></td>
+              <td><code>apps/web/src/app/api/v1/rate/watchlist/unsubscribe/route.ts</code><br /><code>apps/web/src/lib/alert-unsubscribe-token.ts</code></td>
+              <td><span class="status-pill pill-ok">Đã có sẵn nền tảng</span></td>
+              <td>Đã có token ký HMAC-SHA256 stateless cho cảnh báo giá (<code>v1.&lt;payload&gt;.&lt;sig&gt;</code>, tiền tố <code>rate-alert-unsub-v1.</code>, payload bắt buộc <code>aid</code>/<code>mid</code> UUID + email, dùng <code>RATE_ALERT_UNSUBSCRIBE_SECRET</code>), <code>GET</code> an toàn trước mail scanner và <code>POST</code> 1-click. Với email chào mừng Rate.vn (không có <code>aid</code>/<code>mid</code>), đề xuất tách module ký riêng (<code>email-unsubscribe-token.ts</code>, tiền tố <code>rate-email-unsub-v1.</code>, khóa <code>RATE_EMAIL_UNSUBSCRIBE_SECRET</code>, payload chỉ chứa <code>uid</code> và <code>purpose</code>) để tránh lẫn phạm vi và không lộ email trong URL log.</td>
+            </tr>
+            <tr>
+              <td><strong>DNS Brevo TXT &amp; DKIM 1</strong></td>
+              <td>DNS thực tế <code>rate.vn</code></td>
+              <td><span class="status-pill pill-ok">Sẵn sàng</span></td>
+              <td>Đã có bản ghi xác minh <code>brevo-code</code> và CNAME DKIM <code>brevo1._domainkey.rate.vn -&gt; b1.rate-vn.dkim.brevo.com</code>.</td>
+            </tr>
+            <tr>
+              <td><strong>DNS DKIM 2 &amp; DMARC</strong></td>
+              <td>DNS thực tế <code>rate.vn</code></td>
+              <td><span class="status-pill pill-warn">Cần tối ưu thêm</span></td>
+              <td><code>_dmarc.rate.vn</code> đang ở <code>p=none</code> (chỉ giám sát). Nên xác nhận bổ sung <code>brevo2._domainkey.rate.vn</code> (khóa dự phòng xoay vòng DKIM của Brevo) và lên lộ trình nâng DMARC lên <code>p=quarantine</code> sau 2-4 tuần theo dõi.</td>
+            </tr>
+            <tr>
+              <td><strong>DNS MX nhận thư</strong></td>
+              <td>DNS thực tế <code>rate.vn</code></td>
+              <td><span class="status-pill pill-ok">Google Workspace</span></td>
+              <td>MX Google Workspace đã chạy ổn định, nhận được thư người dùng bấm Reply về <code>support@rate.vn</code> hoặc <code>hello@rate.vn</code>.</td>
+            </tr>
+            <tr>
+              <td><strong>Biến môi trường Vercel</strong></td>
+              <td>Vercel project <code>metados/rate</code></td>
+              <td><span class="status-pill pill-miss">Chưa cấu hình (0 key)</span></td>
+              <td>Chưa có <code>BREVO_API_KEY</code>, <code>RATE_ONBOARDING_EMAIL_FROM</code> hay <code>RATE_EMAIL_UNSUBSCRIBE_SECRET</code> trên Production/Preview. Cần cơ chế fail-open để deploy code an toàn trước khi nạp key.</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- SECTION 2: ARCHITECTURAL SEPARATION -->
+    <section id="separation">
+      <div class="section-eyebrow">Phần 2 · Tách biệt rạch ròi 2 lớp email</div>
+      <h2>DOS.ID (Xác thực Hệ sinh thái) vs Rate.vn (Chào mừng Sản phẩm)</h2>
+      <p class="section-intro">
+        Vì tài khoản của người dùng là <strong>DOS.ID dùng chung</strong> cho 6 sản phẩm (DOS.Me, DOS.AI, DOSafe, Bexly, An-Nhan, Rate.vn), việc sửa mẫu email của Supabase Auth sang giao diện Rate.vn sẽ làm hỏng trải nghiệm của 5 sản phẩm còn lại. Tách làm 2 lớp độc lập giải quyết triệt để vấn đề này.
+      </p>
+
+      <div class="grid-2">
+        <div class="card card-sky">
+          <div class="eyebrow-row" style="margin-bottom: 10px;">
+            <span class="badge badge-sky">Lớp 1 · Giữ nguyên 100%</span>
+            <span class="badge">Quản lý tại DOS.Me</span>
+          </div>
+          <h3>Email Xác Thực Hệ Sinh Thái (DOS.ID)</h3>
+          <ul class="clean-list">
+            <li><strong>Người gửi:</strong> <code>DOS.ID &lt;no-reply@dos.me&gt;</code></li>
+            <li><strong>Hạ tầng gửi:</strong> AWS SES cấu hình tập trung trong <code>DOS.Me</code> / Shared Supabase Auth (<code>gulptwduchsjcsbndmua</code>).</li>
+            <li><strong>Phạm vi:</strong> Xác minh email đăng ký, mã OTP 2FA/Magic Link, đặt lại mật khẩu, cảnh báo đổi mật khẩu hoặc bảo mật tài khoản.</li>
+            <li><strong>Tính chất:</strong> Email giao dịch bảo mật bắt buộc (không có nút hủy đăng ký marketing), giữ nhận diện trung tính của hệ sinh thái DOS.</li>
+          </ul>
+        </div>
+
+        <div class="card card-red">
+          <div class="eyebrow-row" style="margin-bottom: 10px;">
+            <span class="badge badge-red">Lớp 2 · Xây mới độc lập</span>
+            <span class="badge badge-green">Quản lý tại DOS/Rate</span>
+          </div>
+          <h3>Email Chào Mừng Riêng (Rate.vn Onboarding)</h3>
+          <ul class="clean-list">
+            <li><strong>Người gửi:</strong> <code>Rate.vn &lt;hello@rate.vn&gt;</code> (<code>Reply-To: support@rate.vn</code>)</li>
+            <li><strong>Hạ tầng gửi:</strong> Brevo Transactional Email API (<code>POST https://api.brevo.com/v3/smtp/email</code>), ký DKIM chính chủ <code>rate.vn</code>.</li>
+            <li><strong>Phạm vi:</strong> Gửi đúng 1 lần chào mừng khi người dùng lần đầu đăng nhập vào <code>rate.vn</code>, giới thiệu 3 giá trị cốt lõi và tiện ích trình duyệt.</li>
+            <li><strong>Tính chất:</strong> Độc lập hoàn toàn với auth; nếu Brevo gặp sự cố, đăng nhập vẫn thành công bình thường; hỗ trợ hủy nhận tin 1 chạm chuẩn RFC 8058.</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <!-- SECTION 3: TRIGGER, FLOW & DATA MODEL -->
+    <section id="architecture">
+      <div class="section-eyebrow">Phần 3 · Thiết kế Trigger, Chống trùng &amp; CSDL</div>
+      <h2>Luồng Kích Hoạt &amp; Mô Hình Dữ Liệu (Idempotent + Fail-Open)</h2>
+      <p class="section-intro">
+        Thay vì gắn cứng email chào mừng vào nút "Đăng ký" (sẽ bỏ sót người dùng DOS.ID cũ lần đầu sang Rate.vn, hoặc gửi nhầm tới email chưa xác minh), hệ thống kích hoạt ở <strong>phiên đăng nhập xác thực đầu tiên trên rate.vn</strong>.
+      </p>
+
+      <div class="flow-row">
+        <div class="flow-step">
+          <div class="flow-step-num">1</div>
+          <h4>Phiên đăng nhập đầu tiên</h4>
+          <p>Hook nhẹ trong <code>AppProviders</code> phát hiện phiên Supabase hợp lệ trên <code>rate.vn</code> (cả user mới lẫn user DOS.ID cũ từ app khác sang), gắn cờ <code>sessionStorage</code> để không gọi lặp trong cùng phiên.</p>
+        </div>
+        <div class="flow-step">
+          <div class="flow-step-num">2</div>
+          <h4>Xác thực &amp; Kiểm tra điều kiện</h4>
+          <p><code>POST /api/v1/rate/onboarding/welcome</code> xác thực JWT qua <code>authenticateRateRequest()</code>, kiểm tra có <code>email</code> và <code>email_confirmed_at != null</code>. Nếu chưa bật <code>BREVO_API_KEY</code> thì trả <code>200 skipped</code>.</p>
+        </div>
+        <div class="flow-step">
+          <div class="flow-step-num">3</div>
+          <h4>Claim nguyên tử trước khi gửi</h4>
+          <p>Gọi RPC <code>rate.claim_onboarding_email(locale)</code>: nếu user đã có <code>marketing_unsubscribed_at</code> trong <code>rate.user_email_preferences</code> thì ghi <code>status = 'skipped'</code> và dừng; ngược lại thực hiện <code>INSERT ... ON CONFLICT DO NOTHING</code> theo <code>auth.uid()</code> để đúng 1 request thắng khóa <code>pending</code>.</p>
+        </div>
+        <div class="flow-step">
+          <div class="flow-step-num">4</div>
+          <h4>Gửi Brevo &amp; Chốt trạng thái</h4>
+          <p>Gọi Brevo API (timeout 5 giây). Thành công -> <code>sent</code> + lưu <code>provider_message_id</code>. Lỗi <code>4xx</code> (400/401/403/429) hoặc lỗi DNS/TLS/từ chối kết nối trước khi gửi byte -> <code>failed</code> (tối đa 3 lần thử). Mọi lỗi <code>5xx</code> hoặc timeout -> <code>unknown</code>; function chết giữa chừng giữ nguyên <code>pending</code> vĩnh viễn (<strong>không bao giờ tự retry</strong>) và <strong>luôn fail-open</strong>.</p>
+        </div>
+      </div>
+
+      <div class="grid-2" style="margin-top: 18px;">
+        <div class="card">
+          <h3>Các trường hợp biên (Edge Cases) được xử lý sẵn</h3>
+          <ul class="clean-list">
+            <li><strong>Người dùng đăng ký mới trên rate.vn:</strong> Sau khi bấm link xác minh từ <code>no-reply@dos.me</code> và quay lại <code>rate.vn</code>, phiên xác thực đầu tiên lập tức kích hoạt email chào mừng Rate.vn.</li>
+            <li><strong>Người dùng DOS.ID cũ từ DOS.Me / DOSafe / Bexly:</strong> Đã có tài khoản từ trước nhưng chưa từng vào <code>rate.vn</code> -> chưa có dòng trong <code>rate.user_onboarding_emails</code> -> tự động nhận đúng 1 email chào mừng Rate.vn.</li>
+            <li><strong>Mở nhiều tab / 2 thiết bị cùng lúc:</strong> Khóa chính <code>user_id PRIMARY KEY</code> + <code>ON CONFLICT DO NOTHING</code> đảm bảo chỉ 1 yêu cầu được phép gọi Brevo; yêu cầu còn lại dừng ngay mà không gửi trùng.</li>
+            <li><strong>Email chưa xác minh hoặc tài khoản không có email:</strong> Bỏ qua (không tốn quota Brevo, không gửi spam tới hộp thư chưa xác thực quyền sở hữu).</li>
+            <li><strong>Phân loại lỗi <code>failed</code> (được retry) vs <code>unknown</code> / <code>pending</code> (cấm retry):</strong> Chỉ khi Brevo trả về lỗi <code>4xx</code> (400/401/403/429) hoặc lỗi DNS/TLS/từ chối kết nối trước khi gửi request body thì mới lưu <code>status = 'failed'</code>, trả HTTP 202 fail-open và cho phép thử lại tối đa tổng 3 lần (cách nhau ít nhất 15 phút). Mọi phản hồi <strong><code>5xx</code> (500/502/503/504) hoặc timeout 5 giây</strong> (không chứng minh được Brevo chưa xếp hàng gửi) đều lưu <code>status = 'unknown'</code> và không tự retry. Riêng trường hợp <strong>function chết đột ngột giữa chừng</strong> không kịp cập nhật DB, dòng sẽ giữ nguyên <code>status = 'pending'</code> vĩnh viễn và không bao giờ bị reclaim (chấp nhận chủ đích đánh đổi rất hiếm: nếu chết đúng khoảng giữa <code>claim</code> và lời gọi Brevo thì user không nhận email chào mừng, đổi lại giữ tuyệt đối cam kết <strong>at-most-once / không bao giờ gửi trùng</strong>).</li>
+          </ul>
+        </div>
+
+        <div class="card">
+          <h3>Đặc tả bảng <code>rate.user_onboarding_emails</code> (PR Migration bên <code>DOS-Me</code>)</h3>
+          <p>Tuân thủ quy chuẩn hệ sinh thái: DDL được viết idempotent và gửi PR vào <code>DOS-Me/supabase/migrations/</code>, kiểm thử trên <code>beta</code> trước khi lên <code>prod</code>. Toàn bộ thao tác từ <code>apps/web</code> dùng JWT người dùng, không cần <code>SUPABASE_SECRET_KEY</code>.</p>
+<pre>CREATE TABLE IF NOT EXISTS rate.user_onboarding_emails (
+  user_id             uuid PRIMARY KEY
+                      REFERENCES auth.users(id) ON DELETE CASCADE,
+  locale              text NOT NULL DEFAULT 'vi'
+                      CHECK (locale IN ('vi', 'en', 'cs')),
+  status              text NOT NULL
+                      CHECK (status IN ('pending', 'sent', 'failed', 'unknown', 'skipped')),
+  claim_nonce         uuid NOT NULL DEFAULT gen_random_uuid(),
+  provider            text NOT NULL DEFAULT 'brevo',
+  provider_message_id text,
+  attempt_count       integer NOT NULL DEFAULT 1
+                      CHECK (attempt_count BETWEEN 1 AND 3),
+  last_error_code     text,
+  sent_at             timestamptz,
+  created_at          timestamptz NOT NULL DEFAULT now(),
+  updated_at          timestamptz NOT NULL DEFAULT now()
+);
+
+-- Nguon su that (source of truth) luu trang thai huy dang ky RFC 8058 theo user_id:
+CREATE TABLE IF NOT EXISTS rate.user_email_preferences (
+  user_id                   uuid PRIMARY KEY
+                            REFERENCES auth.users(id) ON DELETE CASCADE,
+  marketing_unsubscribed_at timestamptz,
+  updated_at                timestamptz NOT NULL DEFAULT now()
+);
+
+-- RLS: User chi doc trang thai cua chinh minh; moi ghi onboarding di qua 2 RPC SECURITY DEFINER
+-- (bat buoc SET search_path = ''; REVOKE EXECUTE FROM PUBLIC, anon; GRANT EXECUTE TO authenticated):
+-- 1) rate.claim_onboarding_email(p_locale text)
+--      -> kiem tra rate.user_email_preferences.marketing_unsubscribed_at: neu da huy -> ghi status = 'skipped' va dung
+--      -> INSERT ON CONFLICT DO NOTHING, tra ve claim_nonce; KHONG reclaim pending/unknown/sent/skipped
+--      -> khi reclaim failed (attempt_count &lt; 3 va qua cooldown 15 phut): cung 1 lenh UPDATE
+--         dat status = 'pending', sinh claim_nonce = gen_random_uuid() moi,
+--         tang attempt_count = attempt_count + 1, cap nhat updated_at = now()
+-- 2) rate.complete_onboarding_email(p_claim_nonce uuid, p_status text, ...)
+--      -> chi chap nhan p_status IN ('sent', 'failed', 'unknown')
+--      -> chi cap nhat dung dong (user_id = auth.uid(), status = 'pending', claim_nonce)</pre>
+        </div>
+      </div>
+
+      <div class="callout callout-info">
+        <div class="callout-title">Giới hạn bảo mật thực tế của cặp RPC <code>SECURITY DEFINER</code> khi Web App không dùng Service Key</div>
+        <p>
+          Vì <code>apps/web</code> gọi Supabase bằng JWT của chính người dùng (cấm <code>SUPABASE_SECRET_KEY</code>), việc khóa bảng bằng RLS chỉ đọc và ép ghi qua 2 RPC giúp chặn hoàn toàn thao tác sửa trực tiếp bảng. <strong>Nêu rõ biên độ rủi ro:</strong> về lý thuyết, người dùng đã đăng nhập vẫn có thể tự gọi PostgREST RPC cho chính <code>auth.uid()</code> của họ; tuy nhiên tác động bị <strong>cô lập tuyệt đối vào đúng địa chỉ email của chính họ</strong> (không bao giờ đụng tài khoản khác), đồng thời bị chặn cứng bởi 3 chốt: (1) <code>CHECK (attempt_count BETWEEN 1 AND 3)</code> ngay ở mức bảng, (2) khoảng nghỉ bắt buộc 15 phút giữa các lần retry <code>failed</code>, và (3) mỗi lần reclaim đều sinh <code>claim_nonce = gen_random_uuid()</code> mới đồng thời với việc tăng <code>attempt_count</code>, còn <code>rate.complete_onboarding_email()</code> yêu cầu khớp chính xác <code>claim_nonce</code> đó nên request cũ đến trễ không thể ghi đè phiên gửi mới.
+        </p>
+      </div>
+    </section>
+
+    <!-- SECTION 4: EMBEDDED REALISTIC VISUAL EMAIL PREVIEW -->
+    <section id="preview">
+      <div class="section-eyebrow">Phần 4 · Bản xem trước trực quan ngay trong đề xuất</div>
+      <h2>Mô phỏng Email Chào Mừng Rate.vn trong Hộp Thư Thật</h2>
+      <p class="section-intro">
+        Dưới đây là bản thiết kế HTML thực tế của email chào mừng Rate.vn (dùng bảng layout tương thích Gmail, Apple Mail và Outlook; không nhúng font ngoài hay ảnh nặng để mở tức thì). JOY có thể bấm nút chuyển <strong>Hộp thư Sáng / Tối</strong> và chuyển đổi ngôn ngữ <strong>VI / EN / CS</strong> để kiểm tra trực tiếp.
+      </p>
+
+      <div class="preview-shell">
+        <div class="preview-toolbar">
+          <div style="display: flex; align-items: center;">
+            <span class="window-dots" aria-hidden="true">
+              <span class="window-dot dot-r"></span>
+              <span class="window-dot dot-y"></span>
+              <span class="window-dot dot-g"></span>
+            </span>
+            <span class="preview-title">Trình xem trước hộp thư (Dữ liệu minh họa mẫu)</span>
+          </div>
+          <div class="preview-controls">
+            <div class="seg-group" role="group" aria-label="Chọn giao diện hộp thư">
+              <button type="button" class="seg-btn is-active" data-set-theme="light" aria-pressed="true">Hộp thư Sáng</button>
+              <button type="button" class="seg-btn" data-set-theme="dark" aria-pressed="false">Hộp thư Tối</button>
+            </div>
+            <div class="seg-group" role="group" aria-label="Chọn ngôn ngữ email">
+              <button type="button" class="seg-btn is-active" data-set-locale="vi" aria-pressed="true">VI</button>
+              <button type="button" class="seg-btn" data-set-locale="en" aria-pressed="false">EN</button>
+              <button type="button" class="seg-btn" data-set-locale="cs" aria-pressed="false">CS</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="inbox-meta">
+          <div class="inbox-meta-row">
+            <span class="inbox-meta-key">Tiêu đề</span>
+            <span class="inbox-meta-val inbox-subject" id="preview-subject">Chào mừng bạn đến với Rate.vn - Mua sắm minh bạch, tránh giảm giá ảo</span>
+          </div>
+          <div class="inbox-meta-row">
+            <span class="inbox-meta-key">Người gửi</span>
+            <span class="inbox-meta-val">Rate.vn &lt;hello@rate.vn&gt; &nbsp;<span class="muted">· Trả lời tới: support@rate.vn</span></span>
+          </div>
+          <div class="inbox-meta-row">
+            <span class="inbox-meta-key">Người nhận</span>
+            <span class="inbox-meta-val">Minh Anh &lt;ban@example.com&gt; <span class="muted">(tài khoản minh họa)</span></span>
+          </div>
+          <div class="inbox-security-strip">
+            <span><strong class="text-green">DKIM:</strong> PASS (<code>rate.vn</code> via Brevo)</span>
+            <span>·</span>
+            <span><strong class="text-sky">List-Unsubscribe:</strong> <code>&lt;https://rate.vn/api/v1/rate/email/unsubscribe?token=...&gt;</code></span>
+            <span>·</span>
+            <span><strong class="text-sky">RFC 8058:</strong> <code>One-Click</code></span>
+          </div>
+        </div>
+
+        <div class="email-viewport" id="email-viewport" data-inbox-theme="light">
+          <div class="email-card" role="region" aria-label="Nội dung email chào mừng Rate.vn">
+            <div class="email-header">
+              <div class="email-logo">
+                <span class="email-logo-mark">R</span>
+                <span>Rate.vn</span>
+              </div>
+              <span class="email-header-tag" id="em-tag">Mua sắm minh bạch</span>
+            </div>
+
+            <div class="email-body">
+              <h3 class="email-greeting" id="em-greeting">Chào Minh Anh, mừng bạn đến với Rate.vn!</h3>
+              <p class="email-intro" id="em-intro">
+                Tài khoản DOS.ID của bạn đã sẵn sàng trên <strong>Rate.vn</strong>. Từ hôm nay, bạn có thể kiểm tra giá thật, nguồn gốc sản phẩm và đánh giá người mua trước mọi quyết định chi tiêu chỉ trong vài giây.
+              </p>
+
+              <div class="email-value-list">
+                <div class="email-value-item">
+                  <div class="email-value-icon evi-red" aria-hidden="true">₫</div>
+                  <div>
+                    <p class="email-value-title" id="em-v1-title">Lọc giảm giá ảo &amp; Xem lịch sử giá thật</p>
+                    <p class="email-value-desc" id="em-v1-desc">Theo dõi biểu đồ biến động giá thực tế nhiều tháng từ các sàn và nhà bán lẻ uy tín để phân biệt ngay deal hời thật với chiêu trò nâng giá rồi giảm.</p>
+                  </div>
+                </div>
+
+                <div class="email-value-item">
+                  <div class="email-value-icon evi-sky" aria-hidden="true">AI</div>
+                  <div>
+                    <p class="email-value-title" id="em-v2-title">Canh giá mục tiêu &amp; Hỏi trợ lý Ask Rate AI</p>
+                    <p class="email-value-desc" id="em-v2-desc">Lưu sản phẩm vào Watchlist để nhận thông báo khi chạm mức giá mong muốn, hoặc hỏi trực tiếp Ask Rate AI để so sánh ưu nhược điểm nhanh gọn trước khi mua.</p>
+                  </div>
+                </div>
+
+                <div class="email-value-item">
+                  <div class="email-value-icon evi-green" aria-hidden="true">★</div>
+                  <div>
+                    <p class="email-value-title" id="em-v3-title">Kiểm chứng xuất xứ &amp; Đánh giá nhận thưởng</p>
+                    <p class="email-value-desc" id="em-v3-desc">Tra cứu xuất xứ sản phẩm có bằng chứng rõ ràng, xem xếp hạng cộng đồng chuẩn 5 sao (★ 4.8) và tích điểm đổi quà tại Rewards khi chia sẻ trải nghiệm mua thật.</p>
+                  </div>
+                </div>
+              </div>
+
+              <div class="email-cta-wrap">
+                <a class="email-cta-btn" href="#preview" id="em-cta" onclick="return false;">Khám phá Rate.vn ngay</a>
+              </div>
+
+              <div class="email-ext-box">
+                <span id="em-ext-text"><strong>Mẹo mua sắm nhanh hơn:</strong> Cài đặt tiện ích trình duyệt Rate Extension để soi lịch sử giá ngay khi đang lướt Shopee, Lazada, Tiki.</span>
+                <a class="email-ext-link" href="#preview" id="em-ext-link" onclick="return false;">Xem Rate Extension -&gt;</a>
+              </div>
+            </div>
+
+            <div class="email-footer">
+              <div id="em-footer-note">
+                Đây là email chào mừng gửi 1 lần duy nhất từ <strong>Rate.vn</strong> (<code>hello@rate.vn</code>) khi bạn lần đầu đăng nhập, hoàn toàn tách biệt với email xác thực/bảo mật tài khoản DOS.ID (<code>no-reply@dos.me</code>). Nếu cần hỗ trợ, chỉ cần trả lời trực tiếp email này tới <code>support@rate.vn</code>.
+              </div>
+              <div class="email-footer-links">
+                <a href="#preview" id="em-unsub-link" onclick="return false;">Hủy đăng ký nhận tin trong 1 chạm</a>
+                <a href="#preview" id="em-privacy-link" onclick="return false;">Chính sách bảo mật</a>
+                <a href="#preview" id="em-rewards-link" onclick="return false;">Trung tâm Rewards</a>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <h3>Tóm tắt nội dung đa ngôn ngữ (<code>vi</code> · <code>en</code> · <code>cs</code>)</h3>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Locale</th>
+              <th>Tiêu đề (Subject)</th>
+              <th>Preheader (Xem trước hộp thư)</th>
+              <th>Nút CTA chính</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><code>vi</code> (Mặc định)</td>
+              <td>Chào mừng bạn đến với Rate.vn - Mua sắm minh bạch, tránh giảm giá ảo</td>
+              <td>Xem lịch sử giá thật, canh deal tự động, hỏi Ask Rate AI và kiểm chứng xuất xứ sản phẩm.</td>
+              <td><strong>Khám phá Rate.vn ngay</strong></td>
+            </tr>
+            <tr>
+              <td><code>en</code></td>
+              <td>Welcome to Rate.vn - Shop smarter with real price history</td>
+              <td>Track real price drops, verify product origin, ask Rate AI, and read 5-star buyer reviews.</td>
+              <td><strong>Explore Rate.vn</strong></td>
+            </tr>
+            <tr>
+              <td><code>cs</code></td>
+              <td>Vítejte na Rate.vn - Nakupujte chytře se skutečnou historií cen</td>
+              <td>Odhalte falešné slevy, sledujte cílové ceny, zeptejte se Ask Rate AI a ověřte původ zboží.</td>
+              <td><strong>Prozkoumat Rate.vn</strong></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- SECTION 5: SECURITY, PRIVACY & RFC 8058 -->
+    <section id="compliance">
+      <div class="section-eyebrow">Phần 5 · Bảo mật, Quyền riêng tư &amp; Deliverability</div>
+      <h2>Chống lộ PII, Hủy đăng ký 1 chạm (RFC 8058) &amp; Kiểm chuẩn DNS</h2>
+
+      <div class="grid-3">
+        <div class="card">
+          <h3>Zero PII trong Log, URL &amp; DB</h3>
+          <ul class="clean-list">
+            <li>Tuyệt đối <strong>không ghi địa chỉ email hay họ tên</strong> vào Vercel Runtime Logs, Sentry, cột <code>last_error_code</code> hay tham số query <code>?token=...</code>.</li>
+            <li>Token hủy đăng ký chỉ chứa <code>uid</code> (UUID người dùng) + <code>purpose</code>, <strong>không mã hóa email plaintext trong URL</strong>, nên access log của Vercel và mail scanner không bao giờ ghi lại email người dùng.</li>
+            <li>Log kỹ thuật chỉ ghi <code>status</code>, <code>locale</code>, <code>provider_message_id</code> (ID do Brevo cấp) và mã lỗi chuẩn hóa (<code>HTTP_429</code>, <code>TIMEOUT</code>); bảng DB chỉ lưu <code>user_id</code> (UUID).</li>
+          </ul>
+        </div>
+
+        <div class="card">
+          <h3>Hủy đăng ký RFC 8058 (Tách riêng Token, Không hết hạn &amp; 1 Nguồn Sự Thật)</h3>
+          <ul class="clean-list">
+            <li>Mọi email gửi qua Brevo đều đính kèm cặp header <code>List-Unsubscribe</code> và <code>List-Unsubscribe-Post: List-Unsubscribe=One-Click</code> trỏ về endpoint riêng <code>/api/v1/rate/email/unsubscribe</code>.</li>
+            <li><strong>Tách biệt hoàn toàn với <code>alert-unsubscribe-token.ts</code>:</strong> dùng module riêng <code>email-unsubscribe-token.ts</code>, tiền tố ký <code>rate-email-unsub-v1.</code>, khóa bí mật riêng <code>RATE_EMAIL_UNSUBSCRIBE_SECRET</code> và payload <strong>không đặt <code>exp</code></strong> <code>{ v: 1, uid, purpose, iat }</code> để email chào mừng nằm trong hộp thư nhiều tháng hay nhiều năm sau vẫn hủy đăng ký 1 chạm thành công (đáp ứng yêu cầu Gmail/Yahoo).</li>
+            <li><strong>Một nguồn sự thật rõ ràng &amp; chống replay:</strong> <code>GET</code> an toàn trước mail scanner (chỉ xác thực chữ ký + redirect 303); <code>POST</code> xác thực chữ ký token rồi ký payload <code>{ uid, purpose, unsubscribedAt }</code> bằng tiền tố tách biệt <code>rate-email-unsub-webhook-v1.</code> gửi tới Edge Function <code>rate-email-unsubscribe</code> bên <code>DOS-Me</code> (qua <code>RATE_EMAIL_UNSUBSCRIBE_WEBHOOK_URL</code>). Edge Function từ chối mọi yêu cầu có <code>unsubscribedAt</code> lệch quá 5 phút (chống replay), ghi <code>marketing_unsubscribed_at = now()</code> vào <code>rate.user_email_preferences</code> (nguồn sự thật DB được kiểm tra ngay trong <code>claim_onboarding_email</code>) và tra email nội bộ từ <code>auth.users</code> để đồng bộ <code>emailBlacklisted: true</code> lên Brevo Contacts API mà <code>apps/web</code> vẫn không cần Service Key.</li>
+          </ul>
+        </div>
+
+        <div class="card">
+          <h3>Kiểm chuẩn DNS &amp; Khả năng vào Inbox</h3>
+          <ul class="clean-list">
+            <li><strong>Đã đạt:</strong> <code>brevo-code</code> TXT, <code>brevo1._domainkey.rate.vn</code> DKIM, MX Google Workspace.</li>
+            <li><strong>Nên bổ sung:</strong> Xác minh thêm khóa DKIM dự phòng <code>brevo2._domainkey.rate.vn</code> và kiểm tra SPF có bao phủ Brevo nếu cần.</li>
+            <li><strong>Nâng cấp DMARC dần:</strong> Giữ <code>p=none</code> trong 2-4 tuần đầu để theo dõi báo cáo không có lỗi giả, sau đó nâng lên <code>p=quarantine</code> để chống giả mạo tên miền <code>rate.vn</code>.</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <!-- SECTION 6: COST, ENV VARS & ROLLOUT -->
+    <section id="rollout">
+      <div class="section-eyebrow">Phần 6 · Biến môi trường, Chi phí &amp; Lộ trình triển khai</div>
+      <h2>Cấu hình Brevo, Chi phí Dự kiến &amp; Checklist Thực thi</h2>
+      <p class="section-intro">
+        Kiến trúc tối giản chi phí về <strong>0 đồng</strong> ở giai đoạn đầu nhờ gói Free vĩnh viễn của Brevo, đồng thời có kill-switch để bật/tắt ngay trên Vercel mà không cần deploy lại code.
+      </p>
+
+      <div class="grid-2">
+        <div class="card">
+          <h3>Danh sách Biến Môi trường (Vercel <code>metados/rate</code>)</h3>
+          <div class="table-wrap" style="margin-top: 10px;">
+            <table>
+              <thead>
+                <tr>
+                  <th>Biến môi trường</th>
+                  <th>Loại</th>
+                  <th>Giá trị mặc định / Ghi chú</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td><code>BREVO_API_KEY</code></td>
+                  <td><span class="status-pill pill-miss">Secret</span></td>
+                  <td>API Key Brevo (chỉ cấp quyền Transactional Email). Bỏ trống = tự tắt an toàn.</td>
+                </tr>
+                <tr>
+                  <td><code>RATE_ONBOARDING_EMAIL_ENABLED</code></td>
+                  <td><span class="status-pill pill-info">Config</span></td>
+                  <td><code>false</code> mặc định; bật <code>true</code> sau khi test gửi thành công trên Preview.</td>
+                </tr>
+                <tr>
+                  <td><code>RATE_ONBOARDING_EMAIL_FROM</code></td>
+                  <td><span class="status-pill pill-info">Config</span></td>
+                  <td>Mặc định <code>Rate.vn &lt;hello@rate.vn&gt;</code>.</td>
+                </tr>
+                <tr>
+                  <td><code>RATE_ONBOARDING_EMAIL_REPLY_TO</code></td>
+                  <td><span class="status-pill pill-info">Config</span></td>
+                  <td>Mặc định <code>support@rate.vn</code>.</td>
+                </tr>
+                <tr>
+                  <td><code>RATE_EMAIL_UNSUBSCRIBE_SECRET</code></td>
+                  <td><span class="status-pill pill-miss">Secret</span></td>
+                  <td>Chuỗi ngẫu nhiên 32..1024 bytes dùng riêng cho hệ thống email Rate (tách domain bằng 2 tiền tố <code>rate-email-unsub-v1.</code> cho token và <code>rate-email-unsub-webhook-v1.</code> + kiểm tra lệch giờ 5 phút cho webhook, tách biệt hoàn toàn với Watchlist).</td>
+                </tr>
+                <tr>
+                  <td><code>RATE_EMAIL_UNSUBSCRIBE_WEBHOOK_URL</code></td>
+                  <td><span class="status-pill pill-info">Config</span></td>
+                  <td>URL HTTPS của Edge Function <code>rate-email-unsubscribe</code> bên <code>DOS-Me</code> để ghi <code>rate.user_email_preferences</code> và đồng bộ Brevo blocklist.</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="card card-green">
+          <h3>Bài toán Chi phí &amp; Hạn mức Brevo</h3>
+          <ul class="clean-list">
+            <li><strong>Gói Free (hiện tại):</strong> <strong>0 USD/tháng</strong>, giới hạn <strong>300 email/ngày</strong> (~9.000 người dùng mới/tháng). Không hết hạn thử nghiệm, đủ dùng cho toàn bộ giai đoạn khởi đầu.</li>
+            <li><strong>Ngưỡng nâng cấp:</strong> Chỉ cần cân nhắc gói Starter (~9 USD/tháng cho 5.000 email không giới hạn ngày, hoặc mở rộng theo lưu lượng) khi lượng người dùng mới trên Rate.vn vượt mốc 250-300 người/ngày thường xuyên.</li>
+            <li><strong>Bảo vệ hạn mức:</strong> Vì mỗi tài khoản chỉ gửi đúng 1 lần duy nhất và yêu cầu <code>email_confirmed_at != null</code>, bot đăng ký rác chưa xác minh email sẽ <strong>không tiêu tốn 1 email Brevo nào</strong>.</li>
+          </ul>
+          <div class="callout callout-warn" style="margin: 14px 0 0; padding: 13px 15px;">
+            <div class="callout-title" style="font-size: 0.9rem;">Thao tác tối thiểu cần JOY hỗ trợ</div>
+            <p style="font-size: 0.85rem;">
+              <strong>1)</strong> Tạo 1 API Key trong Brevo Dashboard và cung cấp để nạp vào Vercel <code>metados/rate</code>.<br />
+              <strong>2)</strong> Duyệt PR bên <code>DOS-Me</code> (2 bảng <code>rate.user_onboarding_emails</code> + <code>rate.user_email_preferences</code>, 2 RPC và Edge Function <code>rate-email-unsubscribe</code>).<br />
+              <strong>3)</strong> (Tùy chọn khuyến nghị) Xác nhận thêm <code>brevo2._domainkey.rate.vn</code> và lịch nâng DMARC lên <code>p=quarantine</code> sau khi chạy ổn định.
+            </p>
+          </div>
+        </div>
+      </div>
+
+      <h3>Lộ trình triển khai 4 bước (PR-by-PR, không ảnh hưởng hệ thống đang chạy)</h3>
+      <div class="roadmap-list">
+        <div class="roadmap-item">
+          <span class="roadmap-tag tag-red">Bước 1 · DOS-Me</span>
+          <div>
+            <h4>PR Migration Schema <code>rate</code> (2 bảng + 2 RPC + Edge Function Unsubscribe)</h4>
+            <p>Tạo migration idempotent thêm bảng <code>rate.user_onboarding_emails</code> và <code>rate.user_email_preferences</code>, bật RLS chỉ đọc theo <code>auth.uid()</code>, 2 RPC <code>rate.claim_onboarding_email</code> / <code>rate.complete_onboarding_email</code> (xoay <code>claim_nonce</code> mỗi lần reclaim), cùng Edge Function <code>rate-email-unsubscribe</code>. Test trên nhánh <code>beta</code> trước khi merge lên <code>prod</code>.</p>
+          </div>
+        </div>
+        <div class="roadmap-item">
+          <span class="roadmap-tag tag-sky">Bước 2 · Backend</span>
+          <div>
+            <h4>PR API Route &amp; Brevo Template đa ngôn ngữ (<code>DOS/Rate</code>)</h4>
+            <p>Xây module gọi Brevo API (timeout 5 giây, phân loại rõ <code>4xx</code>/lỗi kết nối trước khi gửi -> <code>failed</code> còn mọi <code>5xx</code>/timeout -> <code>unknown</code> cấm retry, không log PII), module ký riêng <code>email-unsubscribe-token.ts</code> (payload không hết hạn <code>{ v, uid, purpose, iat }</code>, tiền tố <code>rate-email-unsub-v1.</code>), template HTML + text thuần 3 ngôn ngữ (<code>vi</code>, <code>en</code>, <code>cs</code>), endpoint <code>POST /api/v1/rate/onboarding/welcome</code> + <code>/api/v1/rate/email/unsubscribe</code> và bộ unit test đầy đủ (mock Brevo, race condition, <code>5xx -> unknown</code>, timeout <code>unknown</code>, fail-open).</p>
+          </div>
+        </div>
+        <div class="roadmap-item">
+          <span class="roadmap-tag tag-amber">Bước 3 · Frontend</span>
+          <div>
+            <h4>PR Hook Kích Hoạt Nhẹ trên Phiên Đăng Nhập Đầu Tiên</h4>
+            <p>Gắn component/hook non-blocking vào <code>AppProviders</code> (<code>apps/web/src/app/providers.tsx</code>) kiểm tra phiên Supabase + cờ <code>sessionStorage</code>, gọi fire-and-forget tới API onboarding mà không làm chậm tốc độ tải trang hay gián đoạn luồng đăng nhập.</p>
+          </div>
+        </div>
+        <div class="roadmap-item">
+          <span class="roadmap-tag tag-green">Bước 4 · Go-Live</span>
+          <div>
+            <h4>Nạp <code>BREVO_API_KEY</code>, Test Hộp Thư Thật &amp; Bật Production</h4>
+            <p>Nạp biến môi trường lên Vercel Preview -> kiểm thử thực tế trên Gmail Web/Mobile (Sáng &amp; Tối), Apple Mail và Outlook (kiểm tra DKIM PASS, không rơi vào Spam, nút 1-click Unsubscribe hoạt động) -> bật <code>RATE_ONBOARDING_EMAIL_ENABLED=true</code> trên Production.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <footer class="doc-footer">
+      <strong>Rate.vn Architecture Proposal · DOS/Rate#4417</strong> · Ngày lập: 2026-12-19 · Tài liệu nội bộ định dạng HTML tự chứa (Dark Theme, không dùng CDN ngoài, không chứa PII hay khóa bí mật). Mọi thay đổi CSDL phải đi qua sổ cái migration <code>DOS-Me/supabase/migrations/</code>.
+    </footer>
+  </main>
+
+  <script>
+    (function () {
+      var COPY = {
+        vi: {
+          subject: 'Chào mừng bạn đến với Rate.vn - Mua sắm minh bạch, tránh giảm giá ảo',
+          tag: 'Mua sắm minh bạch',
+          greeting: 'Chào Minh Anh, mừng bạn đến với Rate.vn!',
+          intro: 'Tài khoản DOS.ID của bạn đã sẵn sàng trên <strong>Rate.vn</strong>. Từ hôm nay, bạn có thể kiểm tra giá thật, nguồn gốc sản phẩm và đánh giá người mua trước mọi quyết định chi tiêu chỉ trong vài giây.',
+          v1Title: 'Lọc giảm giá ảo & Xem lịch sử giá thật',
+          v1Desc: 'Theo dõi biểu đồ biến động giá thực tế nhiều tháng từ các sàn và nhà bán lẻ uy tín để phân biệt ngay deal hời thật với chiêu trò nâng giá rồi giảm.',
+          v2Title: 'Canh giá mục tiêu & Hỏi trợ lý Ask Rate AI',
+          v2Desc: 'Lưu sản phẩm vào Watchlist để nhận thông báo khi chạm mức giá mong muốn, hoặc hỏi trực tiếp Ask Rate AI để so sánh ưu nhược điểm nhanh gọn trước khi mua.',
+          v3Title: 'Kiểm chứng xuất xứ & Đánh giá nhận thưởng',
+          v3Desc: 'Tra cứu xuất xứ sản phẩm có bằng chứng rõ ràng, xem xếp hạng cộng đồng chuẩn 5 sao (★ 4.8) và tích điểm đổi quà tại Rewards khi chia sẻ trải nghiệm mua thật.',
+          cta: 'Khám phá Rate.vn ngay',
+          extText: '<strong>Mẹo mua sắm nhanh hơn:</strong> Cài đặt tiện ích trình duyệt Rate Extension để soi lịch sử giá ngay khi đang lướt Shopee, Lazada, Tiki.',
+          extLink: 'Xem Rate Extension ->',
+          footerNote: 'Đây là email chào mừng gửi 1 lần duy nhất từ <strong>Rate.vn</strong> (<code>hello@rate.vn</code>) khi bạn lần đầu đăng nhập, hoàn toàn tách biệt với email xác thực/bảo mật tài khoản DOS.ID (<code>no-reply@dos.me</code>). Nếu cần hỗ trợ, chỉ cần trả lời trực tiếp email này tới <code>support@rate.vn</code>.',
+          unsubLink: 'Hủy đăng ký nhận tin trong 1 chạm',
+          privacyLink: 'Chính sách bảo mật',
+          rewardsLink: 'Trung tâm Rewards'
+        },
+        en: {
+          subject: 'Welcome to Rate.vn - Shop smarter with real price history',
+          tag: 'Transparent Shopping',
+          greeting: 'Hi Minh Anh, welcome to Rate.vn!',
+          intro: 'Your DOS.ID account is ready on <strong>Rate.vn</strong>. Starting today, you can check real price history, verified product origin, and authentic buyer reviews before every purchase in seconds.',
+          v1Title: 'Spot fake discounts & real price history',
+          v1Desc: 'Inspect multi-month price charts across major marketplaces and trusted retailers so you immediately know whether a deal is genuine.',
+          v2Title: 'Target price alerts & Ask Rate AI',
+          v2Desc: 'Save products to your Watchlist for automatic drop alerts, or ask Rate AI to compare specs, pros, and cons before buying.',
+          v3Title: 'Verified product origin & review rewards',
+          v3Desc: 'Check evidence-backed country of origin, browse 5-star community ratings (★ 4.8), and earn Rewards points when sharing real buyer reviews.',
+          cta: 'Explore Rate.vn',
+          extText: '<strong>Shop even faster:</strong> Install the Rate Browser Extension to see real price history right while browsing online stores.',
+          extLink: 'Get Rate Extension ->',
+          footerNote: 'This is a one-time welcome email from <strong>Rate.vn</strong> (<code>hello@rate.vn</code>) on your first visit, completely separate from DOS.ID account security emails (<code>no-reply@dos.me</code>). Reply directly to reach <code>support@rate.vn</code>.',
+          unsubLink: 'One-click unsubscribe',
+          privacyLink: 'Privacy Policy',
+          rewardsLink: 'Rewards Hub'
+        },
+        cs: {
+          subject: 'Vítejte na Rate.vn - Nakupujte chytře se skutečnou historií cen',
+          tag: 'Transparentní nákupy',
+          greeting: 'Ahoj Minh Anh, vítejte na Rate.vn!',
+          intro: 'Váš účet DOS.ID je na <strong>Rate.vn</strong> připraven. Ode dneška můžete během pár sekund ověřit skutečnou historii cen, původ produktu i hodnocení reálných kupujících.',
+          v1Title: 'Odhalte falešné slevy a reálnou historii cen',
+          v1Desc: 'Prohlédněte si dlouhodobý vývoj cen u ověřených prodejců a okamžitě rozlište skutečnou slevu od uměle navýšené ceny.',
+          v2Title: 'Hlídání cílové ceny a Ask Rate AI',
+          v2Desc: 'Uložte si produkty do Watchlistu pro upozornění na pokles ceny, nebo se zeptejte asistenta Ask Rate AI na rychlé srovnání před nákupem.',
+          v3Title: 'Ověření původu a odměny za recenze',
+          v3Desc: 'Zkontrolujte doložený původ zboží, prohlédněte si 5hvězdičková hodnocení komunity (★ 4.8) a sbírejte body v Rewards za pravdivé recenze.',
+          cta: 'Prozkoumat Rate.vn',
+          extText: '<strong>Nakupujte ještě rychleji:</strong> Nainstalujte si rozšíření Rate Extension a sledujte historii cen přímo při prohlížení e-shopů.',
+          extLink: 'Zobrazit Rate Extension ->',
+          footerNote: 'Toto je jednorázový uvítací e-mail od <strong>Rate.vn</strong> (<code>hello@rate.vn</code>) při vašem prvním přihlášení, zcela oddělený od bezpečnostních e-mailů DOS.ID (<code>no-reply@dos.me</code>). Odpovědi směřují na <code>support@rate.vn</code>.',
+          unsubLink: 'Odhlásit jedním kliknutím',
+          privacyLink: 'Ochrana soukromí',
+          rewardsLink: 'Centrum Rewards'
+        }
+      };
+
+      var viewport = document.getElementById('email-viewport');
+      var themeBtns = document.querySelectorAll('[data-set-theme]');
+      var localeBtns = document.querySelectorAll('[data-set-locale]');
+
+      function setTheme(theme) {
+        if (!viewport) return;
+        viewport.setAttribute('data-inbox-theme', theme);
+        themeBtns.forEach(function (btn) {
+          var active = btn.getAttribute('data-set-theme') === theme;
+          btn.classList.toggle('is-active', active);
+          btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+        });
+      }
+
+      function setLocale(loc) {
+        var c = COPY[loc] || COPY.vi;
+        var textMap = {
+          'preview-subject': c.subject,
+          'em-tag': c.tag,
+          'em-greeting': c.greeting,
+          'em-v1-title': c.v1Title,
+          'em-v1-desc': c.v1Desc,
+          'em-v2-title': c.v2Title,
+          'em-v2-desc': c.v2Desc,
+          'em-v3-title': c.v3Title,
+          'em-v3-desc': c.v3Desc,
+          'em-cta': c.cta,
+          'em-ext-link': c.extLink,
+          'em-unsub-link': c.unsubLink,
+          'em-privacy-link': c.privacyLink,
+          'em-rewards-link': c.rewardsLink
+        };
+        Object.keys(textMap).forEach(function (id) {
+          var el = document.getElementById(id);
+          if (el) el.textContent = textMap[id];
+        });
+        var htmlMap = {
+          'em-intro': c.intro,
+          'em-ext-text': c.extText,
+          'em-footer-note': c.footerNote
+        };
+        Object.keys(htmlMap).forEach(function (id) {
+          var el = document.getElementById(id);
+          if (el) el.innerHTML = htmlMap[id];
+        });
+        localeBtns.forEach(function (btn) {
+          var active = btn.getAttribute('data-set-locale') === loc;
+          btn.classList.toggle('is-active', active);
+          btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+        });
+      }
+
+      themeBtns.forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          setTheme(btn.getAttribute('data-set-theme'));
+        });
+      });
+
+      localeBtns.forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          setLocale(btn.getAttribute('data-set-locale'));
+        });
+      });
+    })();
+  </script>
+</body>
+</html>

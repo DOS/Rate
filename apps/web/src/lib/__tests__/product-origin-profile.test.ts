@@ -2,18 +2,25 @@ import assert from 'node:assert/strict';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import {
   DEFAULT_DOS_CHAIN_ID,
+  EMPTY_PRODUCT_ORIGIN_PROFILE,
   MAX_CERTIFICATIONS_PER_PRODUCT,
   ORIGIN_SCHEMA_MISSING_CACHE_TTL_MS,
   computeGtinCheckDigit,
+  formatOriginCountryLabel,
   getCategoryRegulatoryChecklist,
   getProductOriginProfile,
+  hasStructuredDisplayOrigin,
   isOriginSchemaMissingError,
   lookupMasterProductByGtin,
   normalizeGtinQuery,
+  normalizeOriginProfileRow,
   resetOriginSchemaCacheForTests,
+  resolveCanonicalDisplayOrigin,
   resolveTargetDosChainId,
   sanitizeExternalHttpUrl,
   selectLatestAttestationSummary,
+  type ProductIdentifierRecord,
+  type StandaloneOriginProfileRecord,
 } from '../product-origin-profile';
 import { resetRateClientForTests, type RateSchemaClient } from '../rate-api';
 
@@ -373,6 +380,7 @@ describe('product-origin-profile (DOS/Rate#4334)', () => {
       identifiers: [],
       certifications: [],
       attestation: null,
+      originProfile: null,
       schemaReady: false,
     });
 
@@ -888,6 +896,7 @@ describe('product-origin-profile (DOS/Rate#4334)', () => {
       identifiers: [],
       certifications: [],
       attestation: null,
+      originProfile: null,
       schemaReady: false,
     });
     assert.equal(profileErrorLines.length, 1);
@@ -917,7 +926,7 @@ describe('product-origin-profile (DOS/Rate#4334)', () => {
       masterProductId: '22222222-2222-4222-8222-222222222221',
       client: healthyClient,
     });
-    assert.equal(probeCalls, 3);
+    assert.equal(probeCalls, 4);
     assert.equal(afterDrift.schemaReady, true);
 
     // 2. lookupMasterProductByGtin logs error and rejects instead of returning schemaReady: false
@@ -1011,9 +1020,10 @@ describe('product-origin-profile (DOS/Rate#4334)', () => {
       identifiers: [],
       certifications: [],
       attestation: null,
+      originProfile: null,
       schemaReady: false,
     });
-    assert.equal(fromCalls, 3);
+    assert.equal(fromCalls, 4);
     assert.equal(rlsLines.length, 1);
     const parsedRls = JSON.parse(rlsLines[0]!) as {
       level: string;
@@ -1043,7 +1053,7 @@ describe('product-origin-profile (DOS/Rate#4334)', () => {
       masterProductId: '22222222-2222-4222-8222-222222222221',
       client: healthyClient,
     });
-    assert.equal(healthyCalls, 3);
+    assert.equal(healthyCalls, 4);
     assert.equal(recovered.schemaReady, true);
 
     // Thrown unexpected error also logs and degrades to schemaReady: false
@@ -1064,6 +1074,7 @@ describe('product-origin-profile (DOS/Rate#4334)', () => {
       identifiers: [],
       certifications: [],
       attestation: null,
+      originProfile: null,
       schemaReady: false,
     });
     assert.equal(thrownLines.length, 1);
@@ -1241,7 +1252,7 @@ describe('product-origin-profile (DOS/Rate#4334)', () => {
         }
       );
 
-      // 1st call hits PostgREST (3 parallel queries) and caches missing-schema state without error logs
+      // 1st call hits PostgREST (4 parallel queries) and caches missing-schema state without error logs
       const { result: first, lines: firstLines } = await captureConsoleErrors(
         () =>
           getProductOriginProfile({
@@ -1250,7 +1261,7 @@ describe('product-origin-profile (DOS/Rate#4334)', () => {
           })
       );
       assert.equal(first.schemaReady, false);
-      assert.equal(queryCount, 3);
+      assert.equal(queryCount, 4);
       assert.equal(firstLines.length, 0);
 
       // Even if migration deploys mid-TTL, repeated calls within TTL skip DB queries
@@ -1261,7 +1272,7 @@ describe('product-origin-profile (DOS/Rate#4334)', () => {
         client: dynamicClient,
       });
       assert.equal(second.schemaReady, false);
-      assert.equal(queryCount, 3);
+      assert.equal(queryCount, 4);
 
       // Once TTL expires, querying resumes and picks up deployed schema
       fakeNow += 1;
@@ -1271,7 +1282,7 @@ describe('product-origin-profile (DOS/Rate#4334)', () => {
       });
       assert.equal(third.schemaReady, true);
       assert.equal(third.identifiers.length, 1);
-      assert.equal(queryCount, 6);
+      assert.equal(queryCount, 8);
 
       // Verify resetOriginSchemaCacheForTests clears an active TTL immediately
       schemaDeployed = false;
@@ -1280,7 +1291,7 @@ describe('product-origin-profile (DOS/Rate#4334)', () => {
         client: dynamicClient,
       });
       assert.equal(fourth.schemaReady, false);
-      assert.equal(queryCount, 9);
+      assert.equal(queryCount, 12);
 
       schemaDeployed = true;
       resetOriginSchemaCacheForTests();
@@ -1289,7 +1300,7 @@ describe('product-origin-profile (DOS/Rate#4334)', () => {
         client: dynamicClient,
       });
       assert.equal(fifth.schemaReady, true);
-      assert.equal(queryCount, 12);
+      assert.equal(queryCount, 16);
     } finally {
       Date.now = origDateNow;
     }
@@ -1323,13 +1334,13 @@ describe('product-origin-profile (DOS/Rate#4334)', () => {
         masterProductId: '22222222-2222-4222-8222-222222222221',
       });
       assert.equal(first.schemaReady, false);
-      assert.equal(fetchCalls, 3);
+      assert.equal(fetchCalls, 4);
 
       const second = await getProductOriginProfile({
         masterProductId: '22222222-2222-4222-8222-222222222221',
       });
       assert.equal(second.schemaReady, false);
-      assert.equal(fetchCalls, 3);
+      assert.equal(fetchCalls, 4);
     } finally {
       globalThis.fetch = prevFetch;
       if (prevUrl === undefined) delete process.env.NEXT_PUBLIC_SUPABASE_URL;
@@ -1671,13 +1682,13 @@ describe('product-origin-profile (DOS/Rate#4334)', () => {
         client: dynamicClient,
       });
       assert.equal(missingProfile.schemaReady, false);
-      assert.equal(queryCount, beforeProfileCount + 3);
+      assert.equal(queryCount, beforeProfileCount + 4);
 
       const skippedLookup = await lookupMasterProductByGtin('8934563138165', {
         client: dynamicClient,
       });
       assert.equal(skippedLookup?.schemaReady, false);
-      assert.equal(queryCount, beforeProfileCount + 3);
+      assert.equal(queryCount, beforeProfileCount + 4);
     } finally {
       Date.now = origDateNow;
     }
@@ -2393,5 +2404,493 @@ describe('product-origin-profile (DOS/Rate#4334)', () => {
         process.env.NEXT_PUBLIC_DOS_CHAIN_ID = origNextPublicDosChainId;
       }
     }
+  });
+
+  it('degrades product_origin_profiles PGRST205/42P01 cleanly with isolated 60s TTL and logs 42703 column drift (DOS/Rate#4419)', async () => {
+    const masterId = '22222222-2222-4222-8222-222222224419';
+    const origDateNow = Date.now;
+    let fakeNow = 1_800_000_000_000;
+    Date.now = () => fakeNow;
+
+    let originProfileQueries = 0;
+    let tableDeployed = false;
+
+    const client = createMockRateClient(
+      {
+        product_identifiers: { data: [], error: null },
+        product_certifications: {
+          data: [
+            {
+              id: '20000000-0000-4000-8000-000000004419',
+              master_product_id: masterId,
+              item_id: null,
+              cert_type: 'vn_attp_dksp',
+              cert_number: '7221/2019/DKSP',
+              issuing_authority: 'VFA (MOH Vietnam)',
+              holder_name: 'Importer Co',
+              holder_business_id: null,
+              issued_at: '2019-06-01',
+              expires_at: null,
+              vietnamese_sub_label_required: true,
+              official_lookup_url: 'https://nghidinh15.vfa.gov.vn',
+              verification_status: 'authority_matched',
+              provenance: 'regulatory_registry',
+              notes: null,
+            },
+          ],
+          error: null,
+        },
+        product_attestations: { data: [], error: null },
+        product_origin_profiles: () =>
+          tableDeployed
+            ? {
+                data: [
+                  {
+                    master_product_id: masterId,
+                    country_of_origin: 'JP',
+                    origin_status: 'resolved',
+                    conflicting_countries: null,
+                    provenance: 'open_catalog',
+                    source_url: 'https://example.com/product',
+                    source_listing_count: 3,
+                    verified_at: '2026-12-19T10:00:00Z',
+                  },
+                ],
+                error: null,
+              }
+            : {
+                data: null,
+                error: {
+                  code: 'PGRST205',
+                  message:
+                    'Could not find the table rate.product_origin_profiles in the schema cache',
+                },
+              },
+      },
+      {
+        onFrom: (table) => {
+          if (table === 'product_origin_profiles') {
+            originProfileQueries += 1;
+          }
+        },
+      }
+    );
+
+    try {
+      // 1. Missing product_origin_profiles degrades ONLY originProfile -> null;
+      //    schemaReady stays true and certifications stay intact.
+      const { result: preRollout, lines: warnLines } =
+        await captureConsoleErrors(() =>
+          getProductOriginProfile({ masterProductId: masterId, client })
+        );
+      assert.equal(preRollout.schemaReady, true);
+      assert.equal(preRollout.identifiers.length, 0);
+      assert.equal(preRollout.certifications.length, 1);
+      assert.equal(preRollout.originProfile, null);
+      assert.equal(originProfileQueries, 1);
+      assert.equal(warnLines.length, 1);
+      const parsedWarn = JSON.parse(warnLines[0]!) as {
+        level: string;
+        msg: string;
+      };
+      assert.equal(parsedWarn.level, 'warn');
+      assert.equal(
+        parsedWarn.msg,
+        'product_origin_profiles schema unavailable'
+      );
+
+      // 2. Within 60s isolated TTL, product_origin_profiles is skipped without affecting other tables.
+      tableDeployed = true;
+      fakeNow += ORIGIN_SCHEMA_MISSING_CACHE_TTL_MS - 1;
+      const withinTtl = await getProductOriginProfile({
+        masterProductId: masterId,
+        client,
+      });
+      assert.equal(withinTtl.schemaReady, true);
+      assert.equal(withinTtl.originProfile, null);
+      assert.equal(originProfileQueries, 1);
+
+      // 3. After TTL expires, product_origin_profiles recovers and returns resolved JP row.
+      fakeNow += 1;
+      const postRollout = await getProductOriginProfile({
+        masterProductId: masterId,
+        client,
+      });
+      assert.equal(postRollout.schemaReady, true);
+      assert.equal(originProfileQueries, 2);
+      assert.deepEqual(postRollout.originProfile, {
+        masterProductId: masterId,
+        countryOfOrigin: 'JP',
+        originStatus: 'resolved',
+        conflictingCountries: [],
+        provenance: 'open_catalog',
+        sourceUrl: 'https://example.com/product',
+        sourceListingCount: 3,
+        verifiedAt: '2026-12-19T10:00:00Z',
+      });
+
+      // 4. Column-drift error (42703) MUST log at error level and NOT arm missing-table TTL.
+      let driftQueries = 0;
+      const driftClient = createMockRateClient(
+        {
+          product_identifiers: { data: [], error: null },
+          product_certifications: { data: [], error: null },
+          product_attestations: { data: [], error: null },
+          product_origin_profiles: {
+            data: null,
+            error: {
+              code: '42703',
+              message:
+                'column product_origin_profiles.source_listing_count does not exist',
+            },
+          },
+        },
+        {
+          onFrom: (table) => {
+            if (table === 'product_origin_profiles') {
+              driftQueries += 1;
+            }
+          },
+        }
+      );
+
+      const { result: driftRes, lines: driftLines } =
+        await captureConsoleErrors(() =>
+          getProductOriginProfile({
+            masterProductId: masterId,
+            client: driftClient,
+          })
+        );
+      assert.equal(driftRes.schemaReady, true);
+      assert.equal(driftRes.originProfile, null);
+      assert.equal(driftQueries, 1);
+      assert.equal(driftLines.length, 1);
+      const parsedDrift = JSON.parse(driftLines[0]!) as {
+        level: string;
+        msg: string;
+        error?: { code?: string };
+      };
+      assert.equal(parsedDrift.level, 'error');
+      assert.equal(parsedDrift.msg, 'product_origin_profiles query failed');
+      assert.equal(parsedDrift.error?.code, '42703');
+
+      // Immediate next request still hits DB because 42703 did NOT trip missing-schema TTL.
+      const afterDrift = await getProductOriginProfile({
+        masterProductId: masterId,
+        client,
+      });
+      assert.equal(afterDrift.originProfile?.countryOfOrigin, 'JP');
+      assert.equal(originProfileQueries, 3);
+    } finally {
+      Date.now = origDateNow;
+    }
+  });
+
+  it('validates strict uppercase ISO-2 codes and fails closed on non-resolved origin profiles (DOS/Rate#4419)', () => {
+    const masterId = '22222222-2222-4222-8222-222222224420';
+
+    // Valid resolved row
+    const resolved = normalizeOriginProfileRow({
+      master_product_id: masterId.toUpperCase(),
+      country_of_origin: 'NZ',
+      origin_status: 'resolved',
+      conflicting_countries: ['CN', 'VN'], // ignored on resolved
+      provenance: 'brand_official',
+      source_url: 'https://brand.example/origin',
+      source_listing_count: 4,
+      verified_at: '2026-12-19T12:00:00Z',
+    });
+    assert.deepEqual(resolved, {
+      masterProductId: masterId,
+      countryOfOrigin: 'NZ',
+      originStatus: 'resolved',
+      conflictingCountries: [],
+      provenance: 'brand_official',
+      sourceUrl: 'https://brand.example/origin',
+      sourceListingCount: 4,
+      verifiedAt: '2026-12-19T12:00:00Z',
+    });
+
+    // Reject lowercase, full country names, 3-letter codes, whitespace, or null on resolved
+    for (const badCountry of [
+      'nz',
+      'New Zealand',
+      'NZL',
+      ' NZ ',
+      '',
+      null,
+      12,
+    ]) {
+      assert.equal(
+        normalizeOriginProfileRow({
+          master_product_id: masterId,
+          country_of_origin: badCountry,
+          origin_status: 'resolved',
+          provenance: 'open_catalog',
+          source_listing_count: 1,
+        }),
+        null,
+        `must reject invalid resolved country_of_origin: ${String(badCountry)}`
+      );
+    }
+
+    // Conflicted MUST fail closed: strip any leaked country_of_origin, sort/dedupe valid ISO-2 list
+    const conflicted = normalizeOriginProfileRow({
+      master_product_id: masterId,
+      country_of_origin: 'CN', // corrupted/leaked country MUST be dropped
+      origin_status: 'conflicted',
+      conflicting_countries: ['VN', 'CN', 'vn', 'China', 'CN', 'TH'],
+      provenance: 'open_catalog',
+      source_url: 'javascript:alert(1)',
+      source_listing_count: 2,
+      verified_at: null,
+    });
+    assert.deepEqual(conflicted, {
+      masterProductId: masterId,
+      countryOfOrigin: null,
+      originStatus: 'conflicted',
+      conflictingCountries: ['CN', 'TH', 'VN'],
+      provenance: 'open_catalog',
+      sourceUrl: null,
+      sourceListingCount: 2,
+      verifiedAt: null,
+    });
+
+    // Unknown MUST fail closed: countryOfOrigin is always null and conflictingCountries empty
+    const unknown = normalizeOriginProfileRow({
+      master_product_id: masterId,
+      country_of_origin: 'US',
+      origin_status: 'unknown',
+      conflicting_countries: ['US', 'CN'],
+      provenance: 'open_catalog',
+      source_listing_count: -5,
+      verified_at: null,
+    });
+    assert.deepEqual(unknown, {
+      masterProductId: masterId,
+      countryOfOrigin: null,
+      originStatus: 'unknown',
+      conflictingCountries: [],
+      provenance: 'open_catalog',
+      sourceUrl: null,
+      sourceListingCount: 0,
+      verifiedAt: null,
+    });
+
+    // Reject invalid status or invalid master UUID
+    assert.equal(
+      normalizeOriginProfileRow({
+        master_product_id: masterId,
+        country_of_origin: 'VN',
+        origin_status: 'guessed',
+      }),
+      null
+    );
+    assert.equal(
+      normalizeOriginProfileRow({
+        master_product_id: 'not-a-uuid',
+        country_of_origin: 'VN',
+        origin_status: 'resolved',
+      }),
+      null
+    );
+  });
+
+  it('enforces canonical display origin precedence and fail-closed conflict blocking (DOS/Rate#4419)', () => {
+    const masterId = '22222222-2222-4222-8222-222222224421';
+
+    const makeId = (
+      overrides: Partial<ProductIdentifierRecord>
+    ): ProductIdentifierRecord => ({
+      id: '10000000-0000-4000-8000-000000004421',
+      masterProductId: masterId,
+      itemId: null,
+      identifierType: 'ean13',
+      identifierValue: '8934563138165',
+      normalizedValue: '8934563138165',
+      marketCode: null,
+      gs1PrefixCountry: 'VN',
+      countryOfOrigin: 'CN',
+      authorizedDistributor: null,
+      provenance: 'open_catalog',
+      sourceUrl: null,
+      verifiedAt: null,
+      ...overrides,
+    });
+
+    const resolvedStandalone: StandaloneOriginProfileRecord = {
+      masterProductId: masterId,
+      countryOfOrigin: 'JP',
+      originStatus: 'resolved',
+      conflictingCountries: [],
+      provenance: 'open_catalog',
+      sourceUrl: 'https://catalog.example/jp',
+      sourceListingCount: 3,
+      verifiedAt: null,
+    };
+
+    const conflictedStandalone: StandaloneOriginProfileRecord = {
+      masterProductId: masterId,
+      countryOfOrigin: null,
+      originStatus: 'conflicted',
+      conflictingCountries: ['CN', 'VN'],
+      provenance: 'open_catalog',
+      sourceUrl: null,
+      sourceListingCount: 2,
+      verifiedAt: null,
+    };
+
+    // 1. Authoritative identifier (brand_official / regulatory_registry) beats product_origin_profiles
+    for (const authProv of ['brand_official', 'regulatory_registry'] as const) {
+      const res = resolveCanonicalDisplayOrigin({
+        schemaReady: true,
+        identifiers: [
+          makeId({
+            countryOfOrigin: 'VN',
+            provenance: authProv,
+            sourceUrl: 'https://official.example',
+          }),
+        ],
+        certifications: [],
+        originProfile: resolvedStandalone,
+      });
+      assert.ok(res && res.status === 'resolved');
+      assert.equal(res.countryOfOrigin, 'VN');
+      assert.equal(res.provenance, authProv);
+      assert.equal(res.source, 'identifier');
+    }
+
+    // 2. product_origin_profiles (resolved) beats open_catalog identifier
+    const profileOverOpenCatalog = resolveCanonicalDisplayOrigin({
+      schemaReady: true,
+      identifiers: [
+        makeId({ countryOfOrigin: 'CN', provenance: 'open_catalog' }),
+      ],
+      certifications: [],
+      originProfile: resolvedStandalone,
+    });
+    assert.ok(
+      profileOverOpenCatalog && profileOverOpenCatalog.status === 'resolved'
+    );
+    assert.equal(profileOverOpenCatalog.countryOfOrigin, 'JP');
+    assert.equal(profileOverOpenCatalog.provenance, 'open_catalog');
+    assert.equal(profileOverOpenCatalog.source, 'origin_profile');
+    assert.equal(profileOverOpenCatalog.sourceListingCount, 3);
+
+    // 3. product_origin_profiles (resolved) works with 0 identifiers (FMCG + identifier-less)
+    const standaloneOnly = resolveCanonicalDisplayOrigin({
+      schemaReady: true,
+      identifiers: [],
+      certifications: [],
+      originProfile: resolvedStandalone,
+    });
+    assert.ok(standaloneOnly && standaloneOnly.status === 'resolved');
+    assert.equal(standaloneOnly.countryOfOrigin, 'JP');
+    assert.equal(standaloneOnly.source, 'origin_profile');
+    assert.equal(
+      hasStructuredDisplayOrigin({
+        schemaReady: true,
+        identifiers: [],
+        certifications: [],
+        originProfile: resolvedStandalone,
+      }),
+      true
+    );
+
+    // 4. product_origin_profiles (conflicted) fails closed and blocks open_catalog identifier fallback
+    const conflictedBlocked = resolveCanonicalDisplayOrigin({
+      schemaReady: true,
+      identifiers: [
+        makeId({ countryOfOrigin: 'CN', provenance: 'open_catalog' }),
+      ],
+      certifications: [],
+      originProfile: conflictedStandalone,
+    });
+    assert.ok(conflictedBlocked && conflictedBlocked.status === 'conflicted');
+    assert.equal(conflictedBlocked.countryOfOrigin, null);
+    assert.deepEqual(conflictedBlocked.conflictingCountries, ['CN', 'VN']);
+    assert.equal(conflictedBlocked.source, 'origin_profile');
+
+    // 5. Authoritative brand_official identifier still resolves even if open_catalog profile is conflicted
+    const authOverridesConflict = resolveCanonicalDisplayOrigin({
+      schemaReady: true,
+      identifiers: [
+        makeId({ countryOfOrigin: 'VN', provenance: 'brand_official' }),
+      ],
+      certifications: [],
+      originProfile: conflictedStandalone,
+    });
+    assert.ok(
+      authOverridesConflict && authOverridesConflict.status === 'resolved'
+    );
+    assert.equal(authOverridesConflict.countryOfOrigin, 'VN');
+    assert.equal(authOverridesConflict.provenance, 'brand_official');
+
+    // 6. When originProfile is null (PGRST205 pre-rollout) or unknown, falls back to open_catalog identifier
+    const fallbackOpenCatalog = resolveCanonicalDisplayOrigin({
+      schemaReady: true,
+      identifiers: [
+        makeId({ countryOfOrigin: 'TH', provenance: 'open_catalog' }),
+      ],
+      certifications: [],
+      originProfile: null,
+    });
+    assert.ok(fallbackOpenCatalog && fallbackOpenCatalog.status === 'resolved');
+    assert.equal(fallbackOpenCatalog.countryOfOrigin, 'TH');
+    assert.equal(fallbackOpenCatalog.source, 'identifier');
+
+    // 7. Empty or unknown with 0 identifiers -> null and hasStructuredDisplayOrigin === false
+    assert.equal(
+      resolveCanonicalDisplayOrigin(EMPTY_PRODUCT_ORIGIN_PROFILE),
+      null
+    );
+    assert.equal(
+      hasStructuredDisplayOrigin(EMPTY_PRODUCT_ORIGIN_PROFILE),
+      false
+    );
+    assert.equal(
+      hasStructuredDisplayOrigin({
+        schemaReady: true,
+        identifiers: [],
+        certifications: [],
+        originProfile: {
+          masterProductId: masterId,
+          countryOfOrigin: null,
+          originStatus: 'unknown',
+          conflictingCountries: [],
+          provenance: 'open_catalog',
+          sourceUrl: null,
+          sourceListingCount: 0,
+          verifiedAt: null,
+        },
+      }),
+      false
+    );
+
+    // 8. Defense-in-depth: malformed manually constructed originProfile fails closed
+    assert.equal(
+      resolveCanonicalDisplayOrigin({
+        schemaReady: true,
+        identifiers: [],
+        certifications: [],
+        originProfile: {
+          masterProductId: masterId,
+          countryOfOrigin: 'jp', // lowercase invalid
+          originStatus: 'resolved',
+          conflictingCountries: [],
+          provenance: 'open_catalog',
+          sourceUrl: null,
+          sourceListingCount: 1,
+          verifiedAt: null,
+        },
+      }),
+      null
+    );
+
+    // 9. Country label formatting
+    assert.equal(formatOriginCountryLabel('JP', 'vi'), 'Nhật Bản (JP)');
+    assert.equal(formatOriginCountryLabel('JP', 'en'), 'Japan (JP)');
+    assert.equal(formatOriginCountryLabel('JP'), 'JP');
+    assert.equal(formatOriginCountryLabel('ZZ', 'en'), 'ZZ');
   });
 });
