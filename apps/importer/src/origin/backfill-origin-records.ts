@@ -187,6 +187,7 @@ export interface OriginBackfillUpsertResult {
   readonly attempted: number;
   readonly inserted: number;
   readonly skippedDuplicates: number;
+  readonly skippedOrphaned?: number;
 }
 
 export interface OriginBackfillFetchOptions {
@@ -268,10 +269,12 @@ export interface OriginBackfillWritesSummary {
   readonly identifier_rows_attempted: number;
   readonly identifier_rows_inserted: number;
   readonly identifier_rows_skipped_duplicates: number;
+  readonly identifier_rows_skipped_orphaned: number;
   readonly certification_chunks_executed: number;
   readonly certification_rows_attempted: number;
   readonly certification_rows_inserted: number;
   readonly certification_rows_skipped_duplicates: number;
+  readonly certification_rows_skipped_orphaned: number;
 }
 
 export interface OriginBackfillZeroPiiAudit {
@@ -1273,17 +1276,20 @@ export async function runOriginBackfill(
   let identifierRowsAttempted = 0;
   let identifierRowsInserted = 0;
   let identifierRowsSkippedDuplicates = 0;
+  let identifierRowsSkippedOrphaned = 0;
 
   let certificationChunksExecuted = 0;
   let certificationRowsAttempted = 0;
   let certificationRowsInserted = 0;
   let certificationRowsSkippedDuplicates = 0;
+  let certificationRowsSkippedOrphaned = 0;
 
   const buildReport = (
     status: 'ok' | 'partial_failure',
     failure: OriginBackfillFailureDetail | null,
     overrideInputSource?: string
   ): OriginBackfillReport => {
+    const isPartialFailure = status === 'partial_failure';
     const baseReport: Omit<OriginBackfillReport, 'zero_pii_audit'> = {
       status,
       mode: apply ? 'apply' : 'dry_run',
@@ -1294,10 +1300,13 @@ export async function runOriginBackfill(
       cursors: {
         after_product_id: afterProductId,
         after_master_id: afterMasterId,
-        next_after_product_id: nextAfterProductId,
-        next_after_master_id: nextAfterMasterId,
-        products_exhausted: productsExhausted,
-        masters_exhausted: mastersExhausted,
+        // On partial_failure, never advance next cursors past failed/uncommitted chunks:
+        // resuming from the batch start is safe because all writes are idempotent.
+        next_after_product_id: isPartialFailure ? afterProductId : nextAfterProductId,
+        next_after_master_id: isPartialFailure ? afterMasterId : nextAfterMasterId,
+        products_exhausted:
+          isPartialFailure && productsExhausted !== null ? false : productsExhausted,
+        masters_exhausted: isPartialFailure && mastersExhausted !== null ? false : mastersExhausted,
       },
       input_summary: plan.input_summary,
       deduplication: plan.deduplication,
@@ -1308,10 +1317,12 @@ export async function runOriginBackfill(
         identifier_rows_attempted: identifierRowsAttempted,
         identifier_rows_inserted: identifierRowsInserted,
         identifier_rows_skipped_duplicates: identifierRowsSkippedDuplicates,
+        identifier_rows_skipped_orphaned: identifierRowsSkippedOrphaned,
         certification_chunks_executed: certificationChunksExecuted,
         certification_rows_attempted: certificationRowsAttempted,
         certification_rows_inserted: certificationRowsInserted,
         certification_rows_skipped_duplicates: certificationRowsSkippedDuplicates,
+        certification_rows_skipped_orphaned: certificationRowsSkippedOrphaned,
       },
       failure,
     };
@@ -1374,6 +1385,7 @@ export async function runOriginBackfill(
         identifierRowsAttempted += res.attempted;
         identifierRowsInserted += res.inserted;
         identifierRowsSkippedDuplicates += res.skippedDuplicates;
+        identifierRowsSkippedOrphaned += res.skippedOrphaned ?? 0;
       } catch (err) {
         throwPartialFailure('product_identifiers', idx, chunk.length, err);
       }
@@ -1388,6 +1400,7 @@ export async function runOriginBackfill(
         certificationRowsAttempted += res.attempted;
         certificationRowsInserted += res.inserted;
         certificationRowsSkippedDuplicates += res.skippedDuplicates;
+        certificationRowsSkippedOrphaned += res.skippedOrphaned ?? 0;
       } catch (err) {
         throwPartialFailure('product_certifications', idx, chunk.length, err);
       }
@@ -1443,6 +1456,7 @@ interface SupabaseMasterProductRow {
 }
 
 interface SupabaseExistingCertRow {
+  readonly id?: unknown;
   readonly master_product_id?: unknown;
   readonly item_id?: unknown;
   readonly cert_type?: unknown;
@@ -1717,6 +1731,7 @@ export function createSupabaseOriginBackfillRepository(
       let mastersExhausted = false;
       if (records.length < limit) {
         const seenMasterCursors = new Set<string>();
+        const seenTopUpMasterIds = new Set<string>();
         while (records.length < limit) {
           const pageSize = DB_FETCH_PAGE_SIZE;
           let query = rateClient
@@ -1742,8 +1757,8 @@ export function createSupabaseOriginBackfillRepository(
           for (const master of page) {
             const masterId = normalizeOptionalUuid(master.id);
             if (masterId) lastExaminedId = masterId;
-            if (!masterId || masterById.has(masterId)) continue;
-            masterById.set(masterId, master);
+            if (!masterId || seenTopUpMasterIds.has(masterId)) continue;
+            seenTopUpMasterIds.add(masterId);
             records.push({
               id: masterId,
               master_product_id: masterId,
@@ -1793,7 +1808,7 @@ export function createSupabaseOriginBackfillRepository(
       rows: readonly ProductIdentifierBackfillRow[]
     ): Promise<OriginBackfillUpsertResult> {
       if (rows.length === 0) {
-        return { attempted: 0, inserted: 0, skippedDuplicates: 0 };
+        return { attempted: 0, inserted: 0, skippedDuplicates: 0, skippedOrphaned: 0 };
       }
 
       const validMasterIds = await resolveValidMasterProductIds(
@@ -1803,8 +1818,14 @@ export function createSupabaseOriginBackfillRepository(
       let sanitizedRows: readonly ProductIdentifierBackfillRow[] = rows.filter(row =>
         validMasterIds.has(row.master_product_id)
       );
+      const skippedOrphaned = rows.length - sanitizedRows.length;
       if (sanitizedRows.length === 0) {
-        return { attempted: rows.length, inserted: 0, skippedDuplicates: rows.length };
+        return {
+          attempted: rows.length,
+          inserted: 0,
+          skippedDuplicates: 0,
+          skippedOrphaned,
+        };
       }
 
       const referencedItemIds = sanitizedRows
@@ -1833,7 +1854,8 @@ export function createSupabaseOriginBackfillRepository(
       return {
         attempted: rows.length,
         inserted,
-        skippedDuplicates: Math.max(0, rows.length - inserted),
+        skippedDuplicates: Math.max(0, sanitizedRows.length - inserted),
+        skippedOrphaned,
       };
     },
 
@@ -1841,7 +1863,7 @@ export function createSupabaseOriginBackfillRepository(
       rows: readonly ProductCertificationBackfillRow[]
     ): Promise<OriginBackfillUpsertResult> {
       if (rows.length === 0) {
-        return { attempted: 0, inserted: 0, skippedDuplicates: 0 };
+        return { attempted: 0, inserted: 0, skippedDuplicates: 0, skippedOrphaned: 0 };
       }
 
       // 1. Guard master_product_id and optional item_id foreign keys against dangling rows.
@@ -1868,12 +1890,20 @@ export function createSupabaseOriginBackfillRepository(
           .filter(row => row.master_product_id !== null || row.item_id !== null);
       }
 
+      const skippedOrphaned = rows.length - sanitizedRows.length;
       if (sanitizedRows.length === 0) {
-        return { attempted: rows.length, inserted: 0, skippedDuplicates: rows.length };
+        return {
+          attempted: rows.length,
+          inserted: 0,
+          skippedDuplicates: 0,
+          skippedOrphaned,
+        };
       }
 
-      // 2. Pre-select existing anchor rows because uq_rate_product_certifications_anchor_type_num
-      //    is an expression unique index that PostgREST cannot target via `onConflict`.
+      // 2. Keyset-paginated pre-select of existing anchor rows because
+      //    uq_rate_product_certifications_anchor_type_num is an expression unique index
+      //    that PostgREST cannot target via `onConflict`, and unpaginated `.in()` could
+      //    hit PostgREST's default 1000-row cap.
       const existingKeys = new Set<string>();
       const masterIds = [
         ...new Set(
@@ -1882,20 +1912,35 @@ export function createSupabaseOriginBackfillRepository(
       ].sort();
       for (let i = 0; i < masterIds.length; i += 100) {
         const idChunk = masterIds.slice(i, i + 100);
-        const { data, error } = await rateClient
-          .from('product_certifications')
-          .select('master_product_id, item_id, cert_type, cert_number')
-          .in('master_product_id', idChunk);
-        if (error) {
-          throw new Error(
-            `Failed to pre-check rate.product_certifications: ${redactSupabaseErrorMessage(error)}`
-          );
-        }
-        const existingRows = Array.isArray(data) ? (data as SupabaseExistingCertRow[]) : [];
-        for (const existing of existingRows) {
-          for (const key of certificationKeysFromExistingRow(existing)) {
-            existingKeys.add(key);
+        let lastCertId: string | null = null;
+        const seenCertCursors = new Set<string>();
+        while (true) {
+          let query = rateClient
+            .from('product_certifications')
+            .select('id, master_product_id, item_id, cert_type, cert_number')
+            .in('master_product_id', idChunk);
+          if (lastCertId !== null) {
+            query = query.gt('id', lastCertId);
           }
+          const { data, error } = await query.order('id').limit(DB_FETCH_PAGE_SIZE);
+          if (error) {
+            throw new Error(
+              `Failed to pre-check rate.product_certifications: ${redactSupabaseErrorMessage(error)}`
+            );
+          }
+          const existingRows = Array.isArray(data) ? (data as SupabaseExistingCertRow[]) : [];
+          for (const existing of existingRows) {
+            for (const key of certificationKeysFromExistingRow(existing)) {
+              existingKeys.add(key);
+            }
+          }
+          if (existingRows.length < DB_FETCH_PAGE_SIZE) break;
+          const tailId = normalizeOptionalUuid(existingRows[existingRows.length - 1]?.id);
+          if (tailId === null || seenCertCursors.has(tailId)) {
+            throw new Error('rate.product_certifications pre-check cursor did not advance');
+          }
+          seenCertCursors.add(tailId);
+          lastCertId = tailId;
         }
       }
 
@@ -1908,21 +1953,38 @@ export function createSupabaseOriginBackfillRepository(
       ].sort();
       for (let i = 0; i < itemOnlyIds.length; i += 100) {
         const idChunk = itemOnlyIds.slice(i, i + 100);
-        const { data, error } = await rateClient
-          .from('product_certifications')
-          .select('master_product_id, item_id, cert_type, cert_number')
-          .is('master_product_id', null)
-          .in('item_id', idChunk);
-        if (error) {
-          throw new Error(
-            `Failed to pre-check item-anchored rate.product_certifications: ${redactSupabaseErrorMessage(error)}`
-          );
-        }
-        const existingRows = Array.isArray(data) ? (data as SupabaseExistingCertRow[]) : [];
-        for (const existing of existingRows) {
-          for (const key of certificationKeysFromExistingRow(existing)) {
-            existingKeys.add(key);
+        let lastCertId: string | null = null;
+        const seenCertCursors = new Set<string>();
+        while (true) {
+          let query = rateClient
+            .from('product_certifications')
+            .select('id, master_product_id, item_id, cert_type, cert_number')
+            .is('master_product_id', null)
+            .in('item_id', idChunk);
+          if (lastCertId !== null) {
+            query = query.gt('id', lastCertId);
           }
+          const { data, error } = await query.order('id').limit(DB_FETCH_PAGE_SIZE);
+          if (error) {
+            throw new Error(
+              `Failed to pre-check item-anchored rate.product_certifications: ${redactSupabaseErrorMessage(error)}`
+            );
+          }
+          const existingRows = Array.isArray(data) ? (data as SupabaseExistingCertRow[]) : [];
+          for (const existing of existingRows) {
+            for (const key of certificationKeysFromExistingRow(existing)) {
+              existingKeys.add(key);
+            }
+          }
+          if (existingRows.length < DB_FETCH_PAGE_SIZE) break;
+          const tailId = normalizeOptionalUuid(existingRows[existingRows.length - 1]?.id);
+          if (tailId === null || seenCertCursors.has(tailId)) {
+            throw new Error(
+              'item-anchored rate.product_certifications pre-check cursor did not advance'
+            );
+          }
+          seenCertCursors.add(tailId);
+          lastCertId = tailId;
         }
       }
 
@@ -1946,7 +2008,12 @@ export function createSupabaseOriginBackfillRepository(
       }
 
       if (missingRows.length === 0) {
-        return { attempted: rows.length, inserted: 0, skippedDuplicates: rows.length };
+        return {
+          attempted: rows.length,
+          inserted: 0,
+          skippedDuplicates: sanitizedRows.length,
+          skippedOrphaned,
+        };
       }
 
       // 4. Bulk insert missing rows; fall back to row-by-row inserts on 23505 concurrent race.
@@ -1959,7 +2026,8 @@ export function createSupabaseOriginBackfillRepository(
         return {
           attempted: rows.length,
           inserted,
-          skippedDuplicates: Math.max(0, rows.length - inserted),
+          skippedDuplicates: Math.max(0, sanitizedRows.length - inserted),
+          skippedOrphaned,
         };
       }
 
@@ -1990,7 +2058,8 @@ export function createSupabaseOriginBackfillRepository(
       return {
         attempted: rows.length,
         inserted,
-        skippedDuplicates: Math.max(0, rows.length - inserted),
+        skippedDuplicates: Math.max(0, sanitizedRows.length - inserted),
+        skippedOrphaned,
       };
     },
   };

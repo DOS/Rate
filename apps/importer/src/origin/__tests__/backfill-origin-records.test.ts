@@ -577,6 +577,12 @@ describe('backfill-origin-records (Phase 2.5 backfill writer & CLI, DOS/Rate#437
         await runOriginBackfill(records, {
           apply: true,
           batchSize: 1,
+          afterProductId: PROD_1,
+          afterMasterId: MASTER_1,
+          nextAfterProductId: PROD_2,
+          nextAfterMasterId: MASTER_2,
+          productsExhausted: true,
+          mastersExhausted: true,
           inputSource: 'partial_fail_test',
           repository: spy.repository,
         });
@@ -586,6 +592,14 @@ describe('backfill-origin-records (Phase 2.5 backfill writer & CLI, DOS/Rate#437
 
       assert.ok(caught instanceof OriginBackfillExecutionError);
       assert.equal(caught.partialReport.status, 'partial_failure');
+      assert.deepEqual(caught.partialReport.cursors, {
+        after_product_id: PROD_1,
+        after_master_id: MASTER_1,
+        next_after_product_id: PROD_1,
+        next_after_master_id: MASTER_1,
+        products_exhausted: false,
+        masters_exhausted: false,
+      });
       assert.equal(caught.partialReport.writes.identifier_chunks_executed, 1);
       assert.equal(caught.partialReport.writes.identifier_rows_inserted, 1);
       assert.equal(caught.partialReport.writes.certification_chunks_executed, 0);
@@ -853,20 +867,8 @@ describe('backfill-origin-records (Phase 2.5 backfill writer & CLI, DOS/Rate#437
                     });
                   }
                   if (table === 'product_certifications') {
-                    // Simulate MASTER_1's ĐKSP cert already existing in DB (different case).
-                    return Promise.resolve({
-                      data: vals.includes(MASTER_1)
-                        ? [
-                            {
-                              master_product_id: MASTER_1,
-                              item_id: ITEM_1,
-                              cert_type: 'vn_attp_dksp',
-                              cert_number: '5432/2021/đksp',
-                            },
-                          ]
-                        : [],
-                      error: null,
-                    });
+                    // Keyset-paginated pre-check chains `.in(...).order('id').limit(...)`.
+                    return builder;
                   }
                   if (table === 'master_products') {
                     const knownMasters = [
@@ -958,6 +960,28 @@ describe('backfill-origin-records (Phase 2.5 backfill writer & CLI, DOS/Rate#437
                       error: null,
                     });
                   }
+                  if (table === 'product_certifications') {
+                    // Simulate MASTER_1's ĐKSP cert already existing in DB (different case).
+                    const inIds = state.inIds ?? [];
+                    const existing = inIds.includes(MASTER_1)
+                      ? [
+                          {
+                            id: 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee',
+                            master_product_id: MASTER_1,
+                            item_id: ITEM_1,
+                            cert_type: 'vn_attp_dksp',
+                            cert_number: '5432/2021/đksp',
+                          },
+                        ]
+                      : [];
+                    const filtered = state.gtId
+                      ? existing.filter(r => r.id > state.gtId!)
+                      : existing;
+                    return Promise.resolve({
+                      data: filtered.slice(0, n),
+                      error: null,
+                    });
+                  }
                   return Promise.resolve({ data: [], error: null });
                 },
               };
@@ -995,14 +1019,15 @@ describe('backfill-origin-records (Phase 2.5 backfill writer & CLI, DOS/Rate#437
       assert.equal(page2.nextAfterMasterId, MASTER_2);
       assert.equal(page2.mastersExhausted, true);
 
-      // Full single scan with limit=5: skips PROD_2 (orphaned master) and yields MASTER_1 + MASTER_2.
+      // Full single scan with limit=5: skips PROD_2 (orphaned master) and yields PROD_1 + MASTER_1 (top-up) + MASTER_2.
       const fetched = await repo.fetchListingRecords!({ limit: 5 });
-      assert.equal(fetched.records.length, 2);
+      assert.equal(fetched.records.length, 3);
       assert.equal(fetched.skippedOrphanedProducts, 1);
       assert.equal(fetched.records[0]?.master_product_id, MASTER_1);
       assert.equal(fetched.records[0]?.item_id, ITEM_1);
-      assert.equal(fetched.records[1]?.master_product_id, MASTER_2);
-      assert.equal(fetched.records[1]?.item_id, ITEM_DANGLING);
+      assert.equal(fetched.records[1]?.master_product_id, MASTER_1);
+      assert.equal(fetched.records[2]?.master_product_id, MASTER_2);
+      assert.equal(fetched.records[2]?.item_id, ITEM_DANGLING);
       assert.equal(fetched.nextAfterProductId, PROD_2);
       assert.equal(fetched.nextAfterMasterId, MASTER_2);
       assert.equal(fetched.productsExhausted, true);
@@ -1047,7 +1072,12 @@ describe('backfill-origin-records (Phase 2.5 backfill writer & CLI, DOS/Rate#437
           verified_at: null,
         },
       ]);
-      assert.deepEqual(orphanIdRes, { attempted: 1, inserted: 0, skippedDuplicates: 1 });
+      assert.deepEqual(orphanIdRes, {
+        attempted: 1,
+        inserted: 0,
+        skippedDuplicates: 0,
+        skippedOrphaned: 1,
+      });
 
       const orphanCertRes = await repo.upsertCertifications([
         {
@@ -1060,7 +1090,12 @@ describe('backfill-origin-records (Phase 2.5 backfill writer & CLI, DOS/Rate#437
           provenance: 'open_catalog',
         },
       ]);
-      assert.deepEqual(orphanCertRes, { attempted: 1, inserted: 0, skippedDuplicates: 1 });
+      assert.deepEqual(orphanCertRes, {
+        attempted: 1,
+        inserted: 0,
+        skippedDuplicates: 0,
+        skippedOrphaned: 1,
+      });
 
       assert.equal(idRes.attempted, plan.identifiers.length);
       assert.equal(idRes.inserted, plan.identifiers.length - 1);
