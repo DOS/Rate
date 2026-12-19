@@ -103,7 +103,7 @@ const CONTROL_CHAR_RE = /[\u0000-\u001F\u007F-\u009F]/;
 const CONTROL_CHAR_GLOBAL_RE = /[\u0000-\u001F\u007F-\u009F]+/g;
 const NON_ASCII_WHITESPACE_RE = /[^\S ]/;
 const NON_ASCII_WHITESPACE_GLOBAL_RE = /[^\S ]+/g;
-const ASCII_EDGE_SPACES_RE = /^ +| +$/g;
+const ASCII_SPACE_CODE = 0x20;
 const UNSIGNED_INT_RE = /^[0-9]+$/;
 const NUMERIC_GTIN_VALUE_RE = /^[0-9]{8,14}$/;
 const UNREDACTED_HINT_DIGITS_RE = /\d{8,}/;
@@ -631,16 +631,29 @@ function assertTrimmedSafeText(value: string, minLen: number, maxLen: number, la
 }
 
 /**
+ * Trims strictly leading and trailing ASCII space (`U+0020`) characters in O(n)
+ * time, matching PostgreSQL single-argument `trim()`.
+ */
+function trimAsciiSpaces(value: string): string {
+  let start = 0;
+  let end = value.length;
+  while (start < end && value.charCodeAt(start) === ASCII_SPACE_CODE) {
+    start += 1;
+  }
+  while (end > start && value.charCodeAt(end - 1) === ASCII_SPACE_CODE) {
+    end -= 1;
+  }
+  return start === 0 && end === value.length ? value : value.slice(start, end);
+}
+
+/**
  * Normalizes a planned `cert_number` before deduplication and DB write:
  * replaces all non-ASCII whitespace (NBSP, tabs, ideographic spaces, BOM)
  * with ASCII space (`U+0020`), trims strictly leading/trailing ASCII spaces
  * (matching PostgreSQL `trim(cert_number)`), and uppercases.
  */
 export function normalizeCertNumberForBackfill(raw: string): string {
-  return raw
-    .replace(NON_ASCII_WHITESPACE_GLOBAL_RE, ' ')
-    .replace(ASCII_EDGE_SPACES_RE, '')
-    .toUpperCase();
+  return trimAsciiSpaces(raw.replace(NON_ASCII_WHITESPACE_GLOBAL_RE, ' ')).toUpperCase();
 }
 
 /**
@@ -649,7 +662,7 @@ export function normalizeCertNumberForBackfill(raw: string): string {
  * where single-argument PostgreSQL `trim()` strips strictly ASCII space (`U+0020`).
  */
 export function pgTrimUpperCertNumber(raw: string): string {
-  return raw.replace(ASCII_EDGE_SPACES_RE, '').toUpperCase();
+  return trimAsciiSpaces(raw).toUpperCase();
 }
 
 function canonicalizeGtin14(normalizedValue: string): string {
