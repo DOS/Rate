@@ -2166,6 +2166,220 @@ function buildBaseRateOpenApiSpec(
           },
         },
       },
+      '/api/v1/rate/onboarding/welcome': {
+        post: {
+          operationId: 'sendRateOnboardingWelcomeEmail',
+          summary:
+            'Trigger at-most-once Rate.vn standalone onboarding welcome email',
+          description:
+            'Authenticated endpoint invoked non-blockingly on a user first login to Rate.vn (`DOS/Rate#4427`). Enforces the `RATE_ONBOARDING_EMAIL_ENABLED` kill-switch, claims delivery atomically via `rate.claim_onboarding_email`, sends a localized (`vi`, `en`, `cs`) welcome email through Brevo with RFC 8058 one-click unsubscribe headers, and records the final status (`sent`, `failed`, or `unknown`) via `rate.complete_onboarding_email`. Fails open when onboarding RPCs are not yet deployed and never leaks email PII in logs or responses. Always responds with `Cache-Control: private, no-store`.',
+          tags: ['Platform Telemetry'],
+          security: [{ SupabaseBearerAuth: [] }, { SupabaseCookieAuth: [] }],
+          requestBody: {
+            required: false,
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  properties: {
+                    locale: {
+                      type: 'string',
+                      enum: ['vi', 'en', 'cs'],
+                      description:
+                        'Preferred onboarding email locale (`vi`, `en`, or `cs`). Defaults to `vi`.',
+                    },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            '200': {
+              description:
+                'Email sent or intentionally skipped (kill-switch disabled, unconfigured, unconfirmed email, already claimed, or RPC unavailable).',
+              content: jsonBody({
+                type: 'object',
+                required: ['ok', 'status'],
+                properties: {
+                  ok: { type: 'boolean', example: true },
+                  status: { type: 'string', example: 'sent' },
+                  locale: { type: 'string', enum: ['vi', 'en', 'cs'] },
+                  claimed: { type: 'boolean' },
+                  reason: { type: 'string' },
+                },
+              }),
+            },
+            '202': {
+              description:
+                'Delivery attempt recorded as `failed`, `unknown`, or `deferred` without blocking login.',
+              content: jsonBody({
+                type: 'object',
+                required: ['ok', 'status'],
+                properties: {
+                  ok: { type: 'boolean', example: true },
+                  status: {
+                    type: 'string',
+                    enum: ['failed', 'unknown', 'deferred'],
+                  },
+                  locale: { type: 'string', enum: ['vi', 'en', 'cs'] },
+                  errorCode: { type: 'string' },
+                  reason: { type: 'string' },
+                },
+              }),
+            },
+            '401': errorResponse('Authentication required.'),
+            '413': errorResponse('Request body exceeds 4,096 bytes.'),
+            '429': rateLimitedResponse(
+              'Too many onboarding welcome requests from this client IP.'
+            ),
+          },
+        },
+      },
+      '/api/v1/rate/email/unsubscribe': {
+        get: {
+          operationId: 'verifyRateEmailUnsubscribe',
+          summary:
+            'Mail-scanner safe RFC 8058 unsubscribe redirect for Rate.vn emails',
+          description:
+            'Verifies the dedicated HMAC-SHA256 `v1.<payloadB64>.<sigB64>` Rate.vn email unsubscribe token (`RATE_EMAIL_UNSUBSCRIBE_SECRET`, signing prefix `rate-email-unsub-v1.`) without mutating state on `GET`. Valid tokens receive a `303 See Other` (`Cache-Control: no-store`) redirect to the localized `/email/unsubscribed` confirmation page with zero email PII in the URL.',
+          tags: ['Platform Telemetry'],
+          parameters: [
+            {
+              name: 'token',
+              in: 'query',
+              required: true,
+              description:
+                'Non-expiring signed `v1.<payloadB64>.<sigB64>` Rate.vn email unsubscribe token.',
+              schema: { type: 'string', maxLength: 2048 },
+            },
+            {
+              name: 'locale',
+              in: 'query',
+              required: false,
+              description:
+                'Optional UI locale (`vi`, `en`, or `cs`) for the confirmation page.',
+              schema: { type: 'string', enum: ['vi', 'en', 'cs'] },
+            },
+          ],
+          responses: {
+            '303': {
+              description:
+                'Token verified; `Location` points to the confirmation page on the approved Rate origin with `Cache-Control: no-store`.',
+              headers: {
+                Location: {
+                  description: 'Approved confirmation page URL.',
+                  schema: {
+                    type: 'string',
+                    example:
+                      'https://rate.vn/vi/email/unsubscribed?token=v1.example.sig',
+                  },
+                },
+              },
+            },
+            '400': errorResponse(
+              'Missing, malformed, or invalid unsubscribe token.'
+            ),
+            '503': errorResponse(
+              'Unsubscribe verification secret is not configured (`code: "UNSUBSCRIBE_BACKEND_UNCONFIGURED"`).'
+            ),
+          },
+        },
+        post: {
+          operationId: 'unsubscribeRateEmail',
+          summary:
+            'Execute RFC 8058 one-click unsubscribe or browser confirmation for Rate.vn emails',
+          description:
+            'Verifies a signed `v1.<payloadB64>.<sigB64>` Rate.vn email unsubscribe token (`RATE_EMAIL_UNSUBSCRIBE_SECRET`), signs a `rate-email-unsub-webhook-v1.` payload (`{ uid, purpose, unsubscribedAt }`), and forwards it to the configured public HTTPS webhook (`RATE_EMAIL_UNSUBSCRIBE_WEBHOOK_URL`). Supports RFC 8058 `List-Unsubscribe=One-Click` form posts and same-origin JSON confirmation requests. Fails closed with `503` when persistence is unconfigured.',
+          tags: ['Platform Telemetry'],
+          parameters: [
+            {
+              name: 'token',
+              in: 'query',
+              required: false,
+              description:
+                'Signed `v1.<payloadB64>.<sigB64>` token (required for RFC 8058 `List-Unsubscribe=One-Click` form posts).',
+              schema: { type: 'string', maxLength: 2048 },
+            },
+          ],
+          requestBody: {
+            required: true,
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  required: ['token'],
+                  properties: {
+                    token: {
+                      type: 'string',
+                      maxLength: 2048,
+                    },
+                  },
+                },
+              },
+              'application/x-www-form-urlencoded': {
+                schema: {
+                  type: 'object',
+                  required: ['List-Unsubscribe'],
+                  properties: {
+                    'List-Unsubscribe': {
+                      type: 'string',
+                      enum: ['One-Click'],
+                    },
+                  },
+                },
+              },
+              'multipart/form-data': {
+                schema: {
+                  type: 'object',
+                  required: ['List-Unsubscribe'],
+                  properties: {
+                    'List-Unsubscribe': {
+                      type: 'string',
+                      enum: ['One-Click'],
+                    },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            '200': {
+              description:
+                'Unsubscribe preference persisted (`Cache-Control: no-store`).',
+              content: jsonBody({
+                type: 'object',
+                required: ['ok', 'unsubscribed', 'purpose'],
+                properties: {
+                  ok: { type: 'boolean', example: true },
+                  unsubscribed: { type: 'boolean', example: true },
+                  purpose: {
+                    type: 'string',
+                    enum: ['onboarding', 'marketing'],
+                  },
+                },
+              }),
+            },
+            '400': errorResponse(
+              'Missing/invalid/mismatched token or malformed request body.'
+            ),
+            '403': errorResponse(
+              'Cross-site request rejected (`code: "CROSS_SITE"`).'
+            ),
+            '413': errorResponse(
+              'Request body exceeds 4,096 bytes (`code: "PAYLOAD_TOO_LARGE"`).'
+            ),
+            '429': rateLimitedResponse(
+              'More than 20 unsubscribe requests per minute from this client IP.'
+            ),
+            '502': errorResponse(
+              'Unsubscribe persistence webhook failed (`code: "PERSIST_FAILED"`).'
+            ),
+            '503': errorResponse(
+              'Unsubscribe verification or persistence webhook is not configured (`code: "UNSUBSCRIBE_BACKEND_UNCONFIGURED"`).'
+            ),
+          },
+        },
+      },
       '/api/v1/rate/watchlist/intent-parse': {
         post: {
           operationId: 'parseWatchlistShoppingIntent',

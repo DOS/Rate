@@ -1,6 +1,7 @@
 'use client';
 
 import React, { Suspense } from 'react';
+import { OnboardingEmailTrigger } from '@/components/auth/OnboardingEmailTrigger';
 import { NavigationProgress } from '@/components/elementary/NavigationProgress';
 
 export function AppProviders({ children }: { children: React.ReactNode }) {
@@ -10,6 +11,7 @@ export function AppProviders({ children }: { children: React.ReactNode }) {
       <Suspense fallback={null}>
         <NavigationProgress />
       </Suspense>
+      <OnboardingEmailTrigger />
       {children}
     </>
   );
