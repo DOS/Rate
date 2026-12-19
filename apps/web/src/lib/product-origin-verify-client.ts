@@ -159,8 +159,10 @@ export const DOS_CHAIN_TESTNET_CONFIG: DosChainNetworkConfig = {
     DOSResolver: '0x39399217BeA8ad60756b6e258Bb453cbD619b055',
     DOSVerifier: '0x3939880B183b8dC3a8b809F7BFEdcF8AfCB0C0de',
   },
-  // Populated once `rate.product.origin.v1` is registered on DOS Chain Testnet (DOS/DOS.Me#3008).
-  registeredSchemaUid: null,
+  // Live registered on Testnet SchemaRegistry (block 424) & allowlisted on
+  // DOSAttester (block 425) via DOS/DOS.Me#3008 (pinned in DOS/Rate#4385).
+  registeredSchemaUid:
+    '0x3d3991323a7deff5d6f4f856145e952ca135a7d5c10b974a2ad80d2f2c6758f2',
   schemas: {
     entityFlag:
       '0xca43cc67ca52f8c3ffb1674481ea7741b47c8d7ae4f6baed7685e2ed58172c65',
@@ -1728,6 +1730,107 @@ export interface RefreshAttestationLookupResult {
   readonly uidChanged: boolean;
 }
 
+export function buildUnavailableOriginProofResult(
+  summary: ProductAttestationSummary,
+  reason: OriginProofFailureReason = 'NETWORK_ERROR'
+): OriginProofVerificationResult {
+  const fallbackChainId: DosChainId = summary.chainId === 3939 ? 3939 : 7979;
+  const fallbackCfg = getDosChainConfig(fallbackChainId);
+  const zeroHex32 =
+    '0x0000000000000000000000000000000000000000000000000000000000000000' as Hex32;
+  const uid = normalizeHex32(summary.attestationUid) ?? zeroHex32;
+  const txHash = normalizeHex32(summary.txHash) ?? zeroHex32;
+
+  return {
+    status: 'unavailable',
+    ok: false,
+    reason,
+    network: fallbackCfg.network,
+    chainId: fallbackCfg.chainId,
+    attestationUid: uid,
+    computedSha256: null,
+    onChainCertBundleHash: null,
+    onChainStatus: null,
+    attester: null,
+    schemaUid: null,
+    gtin14: null,
+    originCountry: null,
+    verifierTier: null,
+    activeCertCount: null,
+    verifiedAt: null,
+    timeCreated: null,
+    expirationTime: null,
+    revocationTime: null,
+    attestationUrl: buildDosChainAttestationUrl(uid, fallbackCfg.network),
+    txUrl: buildDosChainTxUrl(txHash, fallbackCfg.network),
+    evidenceUrl: buildOriginEvidencePath(uid, fallbackCfg.network),
+    evidenceCertificationsCount: null,
+  };
+}
+
+/**
+ * Pure fail-closed state-transition guard for live DB attestation refreshes
+ * (DOS/Rate#4374, DOS/Rate#4385).
+ *
+ * - Rejects cross-chain swaps (`freshSummary.chainId !== currentSummary.chainId`).
+ * - Blocks any non-active -> active regression for the same attestation UID.
+ * - Blocks every terminal revocation (`regulatory_revoked` / `revoked`) -> `active`
+ *   transition (even across different UIDs).
+ * - Allows `superseded` -> `active` ONLY when `currentSummary.supersededByUid`
+ *   is a valid non-empty 32-byte hex UID matching `freshSummary.attestationUid`
+ *   (case-insensitively) and distinct from `currentSummary.attestationUid`.
+ */
+export function resolveRefreshedAttestationSummary(
+  currentSummary: ProductAttestationSummary,
+  freshSummary: ProductAttestationSummary
+): RefreshAttestationLookupResult {
+  const unchanged: RefreshAttestationLookupResult = {
+    summary: currentSummary,
+    refreshed: false,
+    uidChanged: false,
+  };
+
+  if (freshSummary.chainId !== currentSummary.chainId) {
+    return unchanged;
+  }
+
+  const currentUidLower = currentSummary.attestationUid.toLowerCase();
+  const freshUidLower = freshSummary.attestationUid.toLowerCase();
+  const sameUid = freshUidLower === currentUidLower;
+
+  const currentStatus =
+    typeof currentSummary.status === 'string'
+      ? currentSummary.status.trim().toLowerCase()
+      : '';
+  const freshStatus =
+    typeof freshSummary.status === 'string'
+      ? freshSummary.status.trim().toLowerCase()
+      : '';
+
+  if (freshStatus === 'active') {
+    if (sameUid && currentStatus !== 'active') {
+      return unchanged;
+    }
+
+    if (currentStatus === 'superseded') {
+      const expectedReplacementUid = normalizeHex32(
+        currentSummary.supersededByUid
+      );
+      if (!expectedReplacementUid || freshUidLower !== expectedReplacementUid) {
+        return unchanged;
+      }
+    } else if (currentStatus !== 'active' && currentStatus !== 'expired') {
+      return unchanged;
+    }
+  }
+
+  return {
+    summary: freshSummary,
+    refreshed: true,
+    uidChanged: !sameUid,
+  };
+}
+
 /**
  * Best-effort live DB freshness check against `/api/v1/rate/origin-lookup`
  * when verifying from ISR-cached product pages (`revalidate = 300`).
@@ -1850,36 +1953,14 @@ export async function refreshAttestationSummaryFromOriginLookup(
       normalizedInput,
       input.nowMs
     );
-    if (
-      !freshSummary ||
-      freshSummary.chainId !== input.currentSummary.chainId
-    ) {
+    if (!freshSummary) {
       return unchanged;
     }
 
-    // Fail closed against downgrade from a terminal revocation/superseding
-    // state back to active (even across different UIDs), and never regress an
-    // expired status back to active for the same attestation UID.
-    const currentIsTerminal =
-      input.currentSummary.status === 'regulatory_revoked' ||
-      input.currentSummary.status === 'superseded';
-    if (currentIsTerminal && freshSummary.status === 'active') {
-      return unchanged;
-    }
-    if (
-      freshSummary.attestationUid === input.currentSummary.attestationUid &&
-      input.currentSummary.status !== 'active' &&
-      freshSummary.status === 'active'
-    ) {
-      return unchanged;
-    }
-
-    return {
-      summary: freshSummary,
-      refreshed: true,
-      uidChanged:
-        freshSummary.attestationUid !== input.currentSummary.attestationUid,
-    };
+    return resolveRefreshedAttestationSummary(
+      input.currentSummary,
+      freshSummary
+    );
   } catch {
     cancelBodyQuietly(res);
     return unchanged;

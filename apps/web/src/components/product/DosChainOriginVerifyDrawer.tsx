@@ -16,6 +16,7 @@ import {
   buildDosChainAttestationUrl,
   buildDosChainTxUrl,
   buildOriginEvidencePath,
+  buildUnavailableOriginProofResult,
   getDosChainConfig,
   refreshAttestationSummaryFromOriginLookup,
   truncateHexMiddle,
@@ -270,9 +271,11 @@ export default function DosChainOriginVerifyDrawer({
     setVerifying(true);
     setResult(null);
 
+    let activeSummary = liveAttestationRef.current;
+
     try {
       const refreshed = await refreshAttestationSummaryFromOriginLookup({
-        currentSummary: liveAttestationRef.current,
+        currentSummary: activeSummary,
         expectedMasterProductId,
         expectedGtin,
         expectedGtins,
@@ -280,7 +283,7 @@ export default function DosChainOriginVerifyDrawer({
       });
       if (controller.signal.aborted) return;
 
-      const activeSummary = refreshed.summary;
+      activeSummary = refreshed.summary;
       if (refreshed.refreshed) {
         liveAttestationRef.current = activeSummary;
         setLiveAttestation(activeSummary);
@@ -295,6 +298,9 @@ export default function DosChainOriginVerifyDrawer({
       });
       if (controller.signal.aborted) return;
       setResult(outcome);
+    } catch {
+      if (controller.signal.aborted) return;
+      setResult(buildUnavailableOriginProofResult(activeSummary));
     } finally {
       if (abortRef.current === controller) {
         abortRef.current = null;

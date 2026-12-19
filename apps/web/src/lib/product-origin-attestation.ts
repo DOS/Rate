@@ -154,7 +154,10 @@ export const DOS_CHAIN_TESTNET_CONFIG: DosChainNetworkConfig = {
     entityFlag:
       '0xca43cc67ca52f8c3ffb1674481ea7741b47c8d7ae4f6baed7685e2ed58172c65',
   },
-  registeredSchemaUid: null,
+  // Live registered on Testnet SchemaRegistry (block 424) & allowlisted on
+  // DOSAttester (block 425) via DOS/DOS.Me#3008 (pinned in DOS/Rate#4385).
+  registeredSchemaUid:
+    '0x3d3991323a7deff5d6f4f856145e952ca135a7d5c10b974a2ad80d2f2c6758f2',
 } as const;
 
 export const DOS_CHAIN_NETWORKS: Readonly<

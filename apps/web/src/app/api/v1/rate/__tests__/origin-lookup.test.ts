@@ -642,6 +642,107 @@ describe('GET /api/v1/rate/origin-lookup (DOS/Rate#4334)', () => {
         const res = await route.GET(req);
         assert.equal(res.status, 200);
         assert.equal(res.headers.get('cache-control'), 'no-store');
+        assert.equal(res.headers.get('ratelimit-limit'), '10');
+        assert.equal(res.headers.get('ratelimit-policy'), '10;w=60');
+      }
+    );
+  });
+
+  it('enforces a dedicated stricter 10 req/min rate limit on ?fresh=1 CDN bypass while preserving 429/Retry-After and normal cached lookups (DOS/Rate#4385)', async () => {
+    await withStubbedSupabase(
+      () => jsonResponse(200, []),
+      async () => {
+        const attackerIp = '203.0.113.21';
+        for (let i = 0; i < 10; i += 1) {
+          const req = new NextRequest(
+            'https://rate.vn/api/v1/rate/origin-lookup?code=8934563138165&fresh=1',
+            { headers: { 'x-forwarded-for': attackerIp } }
+          );
+          const res = await route.GET(req);
+          assert.equal(res.status, 200, `fresh request #${i + 1} should pass`);
+          assert.equal(res.headers.get('cache-control'), 'no-store');
+          assert.equal(res.headers.get('ratelimit-limit'), '10');
+          assert.equal(res.headers.get('ratelimit-remaining'), String(9 - i));
+        }
+
+        // 11th ?fresh=1 request hits the dedicated 10 req/min wall with 429 + no-store + Retry-After
+        const blockedReq = new NextRequest(
+          'https://rate.vn/api/v1/rate/origin-lookup?code=8934563138165&fresh=1',
+          { headers: { 'x-forwarded-for': attackerIp } }
+        );
+        const blockedRes = await route.GET(blockedReq);
+        assert.equal(blockedRes.status, 429);
+        assert.equal(blockedRes.headers.get('cache-control'), 'no-store');
+        assert.equal(blockedRes.headers.get('ratelimit-limit'), '10');
+        assert.equal(blockedRes.headers.get('ratelimit-remaining'), '0');
+        const retryAfter = Number(blockedRes.headers.get('retry-after'));
+        assert.ok(
+          Number.isFinite(retryAfter) && retryAfter >= 1 && retryAfter <= 60
+        );
+        assert.ok(
+          blockedRes.headers
+            .get('access-control-expose-headers')
+            ?.includes('Retry-After')
+        );
+        const blockedBody = (await blockedRes.json()) as {
+          ok: boolean;
+          code: string;
+        };
+        assert.equal(blockedBody.ok, false);
+        assert.equal(blockedBody.code, 'RATE_LIMIT_EXCEEDED');
+
+        // Normal cached lookup from the same IP still passes (inspect bucket has remaining capacity)
+        const cachedReq = new NextRequest(
+          'https://rate.vn/api/v1/rate/origin-lookup?code=8934563138165',
+          { headers: { 'x-forwarded-for': attackerIp } }
+        );
+        const cachedRes = await route.GET(cachedReq);
+        assert.equal(cachedRes.status, 200);
+        assert.equal(
+          cachedRes.headers.get('cache-control'),
+          'public, s-maxage=300, stale-while-revalidate=900'
+        );
+        assert.equal(cachedRes.headers.get('ratelimit-limit'), '30');
+
+        // Different IP still has its own fresh=1 bucket
+        const otherIpReq = new NextRequest(
+          'https://rate.vn/api/v1/rate/origin-lookup?code=8934563138165&fresh=1',
+          { headers: { 'x-forwarded-for': '203.0.113.22' } }
+        );
+        const otherIpRes = await route.GET(otherIpReq);
+        assert.equal(otherIpRes.status, 200);
+        assert.equal(otherIpRes.headers.get('cache-control'), 'no-store');
+        assert.equal(otherIpRes.headers.get('ratelimit-remaining'), '9');
+      }
+    );
+  });
+
+  it('emits consistent tighter-bucket headers when general inspect quota is tighter than ?fresh=1 (DOS/Rate#4385)', async () => {
+    await withStubbedSupabase(
+      () => jsonResponse(200, []),
+      async () => {
+        const heavyIp = '203.0.113.23';
+        for (let i = 0; i < 25; i += 1) {
+          const req = new NextRequest(
+            'https://rate.vn/api/v1/rate/origin-lookup?code=8934563138165',
+            { headers: { 'x-forwarded-for': heavyIp } }
+          );
+          const res = await route.GET(req);
+          assert.equal(res.status, 200);
+        }
+
+        // Now inspect has 5 remaining (becomes 4 after this request) while fresh has 10 (becomes 9).
+        // The response must emit consistent RateLimit-Limit/Policy/Remaining from the tighter inspect bucket.
+        const freshReq = new NextRequest(
+          'https://rate.vn/api/v1/rate/origin-lookup?code=8934563138165&fresh=1',
+          { headers: { 'x-forwarded-for': heavyIp } }
+        );
+        const freshRes = await route.GET(freshReq);
+        assert.equal(freshRes.status, 200);
+        assert.equal(freshRes.headers.get('cache-control'), 'no-store');
+        assert.equal(freshRes.headers.get('ratelimit-limit'), '30');
+        assert.equal(freshRes.headers.get('ratelimit-policy'), '30;w=60');
+        assert.equal(freshRes.headers.get('ratelimit-remaining'), '4');
       }
     );
   });

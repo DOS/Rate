@@ -242,6 +242,16 @@ describe('ProductOriginRegulatorySection (DOS/Rate#4334)', () => {
       drawerSrc.includes('refreshAttestationSummaryFromOriginLookup'),
       'drawer must best-effort refresh live DB attestation state before on-chain proof verification (DOS/Rate#4374)'
     );
+    assert.ok(
+      drawerSrc.includes('buildUnavailableOriginProofResult'),
+      'drawer must catch unexpected verification errors fail-closed to unavailable state (DOS/Rate#4385)'
+    );
+    assert.ok(
+      /} catch \{\s*if \(controller\.signal\.aborted\) return;\s*setResult\(buildUnavailableOriginProofResult\(activeSummary\)\);/.test(
+        drawerSrc
+      ),
+      'runVerification must guard unexpected throws with an abort-aware fail-closed catch block (DOS/Rate#4385)'
+    );
 
     const sampleUid =
       '0x9a4f1b2c3d4e5f60718293a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2e81c' as const;
