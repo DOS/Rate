@@ -225,15 +225,17 @@ export const EMPTY_PRODUCT_ORIGIN_PROFILE: ProductOriginProfile = {
 
 /**
  * Duration (in ms) to remember missing-relation (`PGRST205` / `42P01`) errors
- * for `getProductOriginProfile` so product detail SSR renders skip redundant
- * failing PostgREST queries before the schema migration lands while still
- * auto-recovering within 60 seconds after deployment.
+ * shared by `getProductOriginProfile` and `lookupMasterProductByGtin` so SSR
+ * renders and barcode lookups skip redundant failing PostgREST queries before
+ * the schema migration lands while still auto-recovering within 60 seconds
+ * after deployment.
  */
 export const ORIGIN_SCHEMA_MISSING_CACHE_TTL_MS = 60_000;
 
 const log = createLogger('lib.product-origin-profile');
 
 let originSchemaMissingUntilMs = 0;
+let originCertsSchemaMissingUntilMs = 0;
 
 function isOriginSchemaMissingCached(nowMs: number = Date.now()): boolean {
   if (originSchemaMissingUntilMs <= 0) return false;
@@ -248,12 +250,27 @@ function markOriginSchemaMissing(nowMs: number = Date.now()): void {
   originSchemaMissingUntilMs = nowMs + ORIGIN_SCHEMA_MISSING_CACHE_TTL_MS;
 }
 
+function isOriginCertsSchemaMissingCached(nowMs: number = Date.now()): boolean {
+  if (originCertsSchemaMissingUntilMs <= 0) return false;
+  if (nowMs >= originCertsSchemaMissingUntilMs) {
+    originCertsSchemaMissingUntilMs = 0;
+    return false;
+  }
+  return true;
+}
+
+function markOriginCertsSchemaMissing(nowMs: number = Date.now()): void {
+  originCertsSchemaMissingUntilMs = nowMs + ORIGIN_SCHEMA_MISSING_CACHE_TTL_MS;
+}
+
 /**
- * Resets the in-memory missing-schema TTL cache used by
- * `getProductOriginProfile`. Intended for unit tests.
+ * Resets the in-memory missing-schema TTL caches shared by
+ * `getProductOriginProfile` and `lookupMasterProductByGtin`. Intended for unit
+ * tests.
  */
 export function resetOriginSchemaCacheForTests(): void {
   originSchemaMissingUntilMs = 0;
+  originCertsSchemaMissingUntilMs = 0;
 }
 
 const UUID_RE =
@@ -269,7 +286,7 @@ const CONTROL_CHARS_RE = /\p{Cc}+/gu;
 
 const MAX_GTIN_RAW_LEN = 64;
 const MAX_IDENTIFIERS_PER_PRODUCT = 50;
-const MAX_CERTIFICATIONS_PER_PRODUCT = 50;
+export const MAX_CERTIFICATIONS_PER_PRODUCT = 50;
 const MAX_GTIN_LOOKUP_CANDIDATES = 10;
 const MAX_PRODUCT_IMAGE_CANDIDATES = 20;
 const MISSING_RELATION_MESSAGE_RE =
@@ -572,7 +589,10 @@ export function normalizeGtinQuery(rawInput: unknown): GtinValidationResult {
 
   const candidates = new Set<string>([digits]);
   if (kind === 'ean8') {
-    // Expand canonical 14-digit zero-padded GTIN-14 representation for EAN-8.
+    // Expand canonical 12/13/14-digit zero-padded GTIN representations for EAN-8
+    // (symmetric with zero-padded upc_a / ean13 / gtin14 -> ean8 expansion).
+    candidates.add(digits.padStart(12, '0'));
+    candidates.add(digits.padStart(13, '0'));
     candidates.add(digits.padStart(14, '0'));
   } else if (kind === 'upc_a' || kind === 'ean13' || kind === 'gtin14') {
     // Expand canonical leading-zero GTIN equivalences across 12/13/14-digit forms.
@@ -740,7 +760,7 @@ async function fetchProductOriginProfile(
   itemId: string | null,
   clientOverride?: RateSchemaClient
 ): Promise<ProductOriginProfile> {
-  if (isOriginSchemaMissingCached()) {
+  if (isOriginSchemaMissingCached() || isOriginCertsSchemaMissingCached()) {
     return EMPTY_PRODUCT_ORIGIN_PROFILE;
   }
 
@@ -803,8 +823,13 @@ async function fetchProductOriginProfile(
       });
     }
 
-    if (idMissing || certMissing) {
+    if (idMissing) {
       markOriginSchemaMissing();
+    }
+    if (certMissing) {
+      markOriginCertsSchemaMissing();
+    }
+    if (idMissing || certMissing) {
       return EMPTY_PRODUCT_ORIGIN_PROFILE;
     }
 
@@ -900,7 +925,8 @@ export function getProductOriginProfile(params: {
  * barcode. Returns ratings strictly on the 5-star scale.
  *
  * Pre-rollout safe: returns `{ matched: false, schemaReady: false }` when the
- * origin tables do not yet exist in the database.
+ * origin tables do not yet exist in the database, sharing the 60s missing-table
+ * TTL short-circuit cache with `getProductOriginProfile`.
  */
 export async function lookupMasterProductByGtin(
   rawGtin: string,
@@ -908,6 +934,16 @@ export async function lookupMasterProductByGtin(
 ): Promise<GtinCatalogLookupResult | null> {
   const validated = normalizeGtinQuery(rawGtin);
   if (!validated.ok) return null;
+
+  if (isOriginSchemaMissingCached()) {
+    return {
+      matched: false,
+      schemaReady: false,
+      gtin: validated.normalized,
+      gtinKind: validated.kind,
+      match: null,
+    };
+  }
 
   let client: RateSchemaClient;
   try {
@@ -936,6 +972,7 @@ export async function lookupMasterProductByGtin(
 
     if (idRes.error) {
       if (isOriginSchemaMissingError(idRes.error)) {
+        markOriginSchemaMissing();
         log.warn('lookupMasterProductByGtin origin schema unavailable', {
           gtinKind: validated.kind,
           error: serializeError(idRes.error),
@@ -1006,44 +1043,72 @@ export async function lookupMasterProductByGtin(
 
     const masterRow = publishedById.get(matchedIdentifier.masterProductId)!;
 
-    // Fetch certifications gracefully (never fail lookup if cert table is missing).
+    // Fetch certifications gracefully (never fail lookup if cert table is missing
+    // or throws). Deterministic verification_status + id ordering stabilizes
+    // truncation at MAX_CERTIFICATIONS_PER_PRODUCT before provenance sorting.
     let certifications: ProductCertificationRecord[] = [];
-    const certQuery = client
-      .from('product_certifications')
-      .select(CERTIFICATION_SELECT_COLUMNS)
-      .limit(20);
-    if (
-      matchedIdentifier.itemId &&
-      isValidUuid(matchedIdentifier.itemId) &&
-      isValidUuid(masterRow.id)
-    ) {
-      certQuery.or(
-        `master_product_id.eq.${masterRow.id},item_id.eq.${matchedIdentifier.itemId}`
-      );
-    } else {
-      certQuery.eq('master_product_id', masterRow.id);
-    }
-    const certRes = await certQuery;
-
-    if (certRes.error) {
-      log.warn(
-        isOriginSchemaMissingError(certRes.error)
-          ? 'lookupMasterProductByGtin certifications schema unavailable'
-          : 'lookupMasterProductByGtin certifications query failed',
-        {
-          masterProductId: masterRow.id,
-          error: serializeError(certRes.error),
+    if (!isOriginCertsSchemaMissingCached()) {
+      try {
+        let certQuery = client
+          .from('product_certifications')
+          .select(CERTIFICATION_SELECT_COLUMNS);
+        if (
+          matchedIdentifier.itemId &&
+          isValidUuid(matchedIdentifier.itemId) &&
+          isValidUuid(masterRow.id)
+        ) {
+          certQuery = certQuery.or(
+            `master_product_id.eq.${masterRow.id},item_id.eq.${matchedIdentifier.itemId}`
+          );
+        } else {
+          certQuery = certQuery.eq('master_product_id', masterRow.id);
         }
-      );
-    } else if (Array.isArray(certRes.data)) {
-      const todayVn = getTodayIsoDateVn();
-      certifications = sortByProvenanceDesc(
-        dedupeById(
-          certRes.data
-            .map((row) => normalizeCertificationRow(row, todayVn))
-            .filter((row): row is ProductCertificationRecord => row !== null)
-        )
-      );
+        const certRes = await certQuery
+          .order('verification_status')
+          .order('id')
+          .limit(MAX_CERTIFICATIONS_PER_PRODUCT);
+
+        if (certRes.error) {
+          const certsSchemaMissing = isOriginSchemaMissingError(certRes.error);
+          if (certsSchemaMissing) {
+            markOriginCertsSchemaMissing();
+          }
+          log.warn(
+            certsSchemaMissing
+              ? 'lookupMasterProductByGtin certifications schema unavailable'
+              : 'lookupMasterProductByGtin certifications query failed',
+            {
+              masterProductId: masterRow.id,
+              error: serializeError(certRes.error),
+            }
+          );
+        } else if (Array.isArray(certRes.data)) {
+          const todayVn = getTodayIsoDateVn();
+          certifications = sortByProvenanceDesc(
+            dedupeById(
+              certRes.data
+                .map((row) => normalizeCertificationRow(row, todayVn))
+                .filter(
+                  (row): row is ProductCertificationRecord => row !== null
+                )
+            )
+          );
+        }
+      } catch (certError) {
+        const certsSchemaMissing = isOriginSchemaMissingError(certError);
+        if (certsSchemaMissing) {
+          markOriginCertsSchemaMissing();
+        }
+        log.warn(
+          certsSchemaMissing
+            ? 'lookupMasterProductByGtin certifications schema unavailable'
+            : 'lookupMasterProductByGtin certifications query failed',
+          {
+            masterProductId: masterRow.id,
+            error: serializeError(certError),
+          }
+        );
+      }
     }
 
     const categorySlug = getMasterProductCategorySlug(masterRow);
@@ -1091,6 +1156,7 @@ export async function lookupMasterProductByGtin(
     };
   } catch (error) {
     if (isOriginSchemaMissingError(error)) {
+      markOriginSchemaMissing();
       log.warn('lookupMasterProductByGtin origin schema unavailable', {
         gtinKind: validated.kind,
         error: serializeError(error),

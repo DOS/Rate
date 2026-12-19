@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
-import { describe, it } from 'node:test';
+import { afterEach, beforeEach, describe, it } from 'node:test';
 import { NextRequest } from 'next/server';
+import { resetOriginSchemaCacheForTests } from '@/lib/product-origin-profile';
 import { resetRateClientForTests } from '@/lib/rate-api';
 import * as route from '../origin-lookup/route';
 
@@ -42,10 +43,18 @@ async function withStubbedSupabase<T>(
     if (prevKey === undefined) delete process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
     else process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY = prevKey;
     resetRateClientForTests();
+    resetOriginSchemaCacheForTests();
   }
 }
 
 describe('GET /api/v1/rate/origin-lookup (DOS/Rate#4334)', () => {
+  beforeEach(() => {
+    resetOriginSchemaCacheForTests();
+  });
+
+  afterEach(() => {
+    resetOriginSchemaCacheForTests();
+  });
   it('returns 204 CORS headers on OPTIONS', async () => {
     const res = await route.OPTIONS();
     assert.equal(res.status, 204);
@@ -220,6 +229,169 @@ describe('GET /api/v1/rate/origin-lookup (DOS/Rate#4334)', () => {
         const res = await route.GET(req);
         assert.equal(res.status, 500);
         assert.equal(res.headers.get('cache-control'), 'no-store');
+      }
+    );
+  });
+
+  it('lowers matched CDN cache to s-maxage=60, stale-while-revalidate=60 when certifications are present and orders cert query deterministically (DOS/Rate#4356)', async () => {
+    let certRequestUrl: URL | null = null;
+    await withStubbedSupabase(
+      (url) => {
+        if (url.pathname === '/rest/v1/product_identifiers') {
+          return jsonResponse(200, [
+            {
+              id: '10000000-0000-4000-8000-000000000199',
+              master_product_id: '22222222-2222-4222-8222-222222222199',
+              item_id: null,
+              identifier_type: 'ean13',
+              identifier_value: '8934563138165',
+              normalized_value: '8934563138165',
+              market_code: 'VN/A',
+              gs1_prefix_country: 'VN',
+              country_of_origin: 'VN',
+              authorized_distributor: 'Official VN',
+              provenance: 'brand_official',
+              source_url: null,
+              verified_at: null,
+            },
+          ]);
+        }
+        if (url.pathname === '/rest/v1/master_products') {
+          return jsonResponse(200, [
+            {
+              id: '22222222-2222-4222-8222-222222222199',
+              slug: 'certified-serum-50ml',
+              name: 'Certified Serum 50ml',
+              brand: 'RateBrand',
+              model: null,
+              category_id: null,
+              status: 'published',
+              rating_score: 4.6,
+              user_rating_weighted: 4.6,
+              average_rating: 4.6,
+              expert_rating: null,
+              total_reviews: 12,
+              authentic_review_count: 12,
+              min_price: 450000,
+              merchant_count: 3,
+              thumbnail: null,
+              images: null,
+              metadata: { category_slug: 'cosmetics' },
+              specifications: null,
+            },
+          ]);
+        }
+        if (url.pathname === '/rest/v1/product_certifications') {
+          certRequestUrl = url;
+          return jsonResponse(200, [
+            {
+              id: '20000000-0000-4000-8000-000000000199',
+              master_product_id: '22222222-2222-4222-8222-222222222199',
+              item_id: null,
+              cert_type: 'vn_cbmp',
+              cert_number: '123456/26/CBMP-QLD',
+              issuing_authority: 'DAV (MOH Vietnam)',
+              holder_name: 'RateBrand VN',
+              holder_business_id: null,
+              issued_at: '2026-01-10',
+              expires_at: '2031-01-10',
+              vietnamese_sub_label_required: true,
+              official_lookup_url: 'https://dav.gov.vn/lookup',
+              verification_status: 'authority_matched',
+              provenance: 'regulatory_registry',
+              notes: null,
+            },
+          ]);
+        }
+        return jsonResponse(200, []);
+      },
+      async () => {
+        const req = new NextRequest(
+          'https://rate.vn/api/v1/rate/origin-lookup?code=8934563138165',
+          { headers: { 'x-forwarded-for': '203.0.113.14' } }
+        );
+        const res = await route.GET(req);
+        assert.equal(res.status, 200);
+        assert.equal(
+          res.headers.get('cache-control'),
+          'public, s-maxage=60, stale-while-revalidate=60'
+        );
+        const body = (await res.json()) as {
+          ok: boolean;
+          data: {
+            matched: boolean;
+            schemaReady: boolean;
+            match: { certifications: { certNumber: string }[] };
+          };
+        };
+        assert.equal(body.ok, true);
+        assert.equal(body.data.matched, true);
+        assert.equal(body.data.match.certifications.length, 1);
+        assert.equal(
+          body.data.match.certifications[0]?.certNumber,
+          '123456/26/CBMP-QLD'
+        );
+        assert.ok(certRequestUrl);
+        assert.equal(certRequestUrl.searchParams.get('limit'), '50');
+        assert.equal(
+          certRequestUrl.searchParams.get('order'),
+          'verification_status.asc,id.asc'
+        );
+      }
+    );
+  });
+
+  it('keeps standard 300s CDN cache for unmatched schema-ready lookups and short-circuits repeated PGRST205 lookups within TTL (DOS/Rate#4356)', async () => {
+    await withStubbedSupabase(
+      () => jsonResponse(200, []),
+      async () => {
+        const req = new NextRequest(
+          'https://rate.vn/api/v1/rate/origin-lookup?code=8934563138165',
+          { headers: { 'x-forwarded-for': '203.0.113.15' } }
+        );
+        const res = await route.GET(req);
+        assert.equal(res.status, 200);
+        assert.equal(
+          res.headers.get('cache-control'),
+          'public, s-maxage=300, stale-while-revalidate=900'
+        );
+      }
+    );
+
+    let fetchCalls = 0;
+    await withStubbedSupabase(
+      () => {
+        fetchCalls += 1;
+        return jsonResponse(404, {
+          code: 'PGRST205',
+          message:
+            'Could not find the table rate.product_identifiers in the schema cache',
+        });
+      },
+      async () => {
+        const req1 = new NextRequest(
+          'https://rate.vn/api/v1/rate/origin-lookup?code=8934563138165',
+          { headers: { 'x-forwarded-for': '203.0.113.16' } }
+        );
+        const res1 = await route.GET(req1);
+        assert.equal(res1.status, 200);
+        assert.equal(
+          res1.headers.get('cache-control'),
+          'public, s-maxage=60, stale-while-revalidate=120'
+        );
+        assert.equal(fetchCalls, 1);
+
+        const req2 = new NextRequest(
+          'https://rate.vn/api/v1/rate/origin-lookup?code=8934563138165',
+          { headers: { 'x-forwarded-for': '203.0.113.17' } }
+        );
+        const res2 = await route.GET(req2);
+        assert.equal(res2.status, 200);
+        assert.equal(
+          res2.headers.get('cache-control'),
+          'public, s-maxage=60, stale-while-revalidate=120'
+        );
+        assert.equal(fetchCalls, 1);
       }
     );
   });

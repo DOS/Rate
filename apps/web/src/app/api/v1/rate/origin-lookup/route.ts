@@ -135,9 +135,13 @@ export async function GET(request: NextRequest | Request) {
       );
     }
 
-    const cacheControl = result.schemaReady
-      ? 'public, s-maxage=300, stale-while-revalidate=900'
-      : 'public, s-maxage=60, stale-while-revalidate=120';
+    const hasCertifications =
+      result.matched && result.match.certifications.length > 0;
+    const cacheControl = !result.schemaReady
+      ? 'public, s-maxage=60, stale-while-revalidate=120'
+      : hasCertifications
+        ? 'public, s-maxage=60, stale-while-revalidate=60'
+        : 'public, s-maxage=300, stale-while-revalidate=900';
 
     return NextResponse.json(
       {
