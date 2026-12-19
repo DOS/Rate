@@ -17,6 +17,7 @@ import {
   buildDosChainTxUrl,
   buildOriginEvidencePath,
   getDosChainConfig,
+  refreshAttestationSummaryFromOriginLookup,
   truncateHexMiddle,
   verifyOriginProofClient,
   type DosChainOriginVerifyLabels,
@@ -193,24 +194,13 @@ export default function DosChainOriginVerifyDrawer({
 }: DosChainOriginVerifyDrawerProps) {
   const [open, setOpen] = useState(false);
   const [verifying, setVerifying] = useState(false);
+  const [liveAttestation, setLiveAttestation] =
+    useState<ProductAttestationSummary>(attestation);
   const [result, setResult] = useState<OriginProofVerificationResult | null>(
     null
   );
   const abortRef = useRef<AbortController | null>(null);
-
-  const cfg = getDosChainConfig(attestation.chainId);
-  const staticAttestationUrl = buildDosChainAttestationUrl(
-    attestation.attestationUid,
-    cfg.network
-  );
-  const staticTxUrl = buildDosChainTxUrl(attestation.txHash, cfg.network);
-  const staticEvidenceUrl = buildOriginEvidencePath(
-    attestation.attestationUid,
-    cfg.network
-  );
-  const supersededByUrl = attestation.supersededByUid
-    ? buildDosChainAttestationUrl(attestation.supersededByUid, cfg.network)
-    : null;
+  const liveAttestationRef = useRef<ProductAttestationSummary>(attestation);
 
   const cancelInFlight = useCallback(() => {
     if (abortRef.current) {
@@ -218,6 +208,54 @@ export default function DosChainOriginVerifyDrawer({
       abortRef.current = null;
     }
   }, []);
+
+  const attestationPropKey = [
+    attestation.attestationUid,
+    String(attestation.chainId),
+    attestation.schemaUid,
+    attestation.status,
+    attestation.revokedAt ?? '',
+    attestation.revocationReason ?? '',
+    attestation.supersededByUid ?? '',
+    attestation.evidenceBundleHash,
+    attestation.txHash,
+    String(attestation.verifierTier),
+    String(attestation.activeCertCount),
+    attestation.expiresAt ?? '',
+    expectedMasterProductId ?? '',
+    expectedGtin ?? '',
+  ].join('|');
+  const prevAttestationPropKeyRef = useRef(attestationPropKey);
+
+  useEffect(() => {
+    liveAttestationRef.current = liveAttestation;
+  }, [liveAttestation]);
+
+  useEffect(() => {
+    if (prevAttestationPropKeyRef.current === attestationPropKey) {
+      return;
+    }
+    prevAttestationPropKeyRef.current = attestationPropKey;
+    cancelInFlight();
+    setVerifying(false);
+    liveAttestationRef.current = attestation;
+    setLiveAttestation(attestation);
+    setResult(null);
+  }, [attestation, attestationPropKey, cancelInFlight]);
+
+  const cfg = getDosChainConfig(liveAttestation.chainId);
+  const staticAttestationUrl = buildDosChainAttestationUrl(
+    liveAttestation.attestationUid,
+    cfg.network
+  );
+  const staticTxUrl = buildDosChainTxUrl(liveAttestation.txHash, cfg.network);
+  const staticEvidenceUrl = buildOriginEvidencePath(
+    liveAttestation.attestationUid,
+    cfg.network
+  );
+  const supersededByUrl = liveAttestation.supersededByUid
+    ? buildDosChainAttestationUrl(liveAttestation.supersededByUid, cfg.network)
+    : null;
 
   useEffect(() => {
     return () => {
@@ -233,8 +271,23 @@ export default function DosChainOriginVerifyDrawer({
     setResult(null);
 
     try {
+      const refreshed = await refreshAttestationSummaryFromOriginLookup({
+        currentSummary: liveAttestationRef.current,
+        expectedMasterProductId,
+        expectedGtin,
+        expectedGtins,
+        signal: controller.signal,
+      });
+      if (controller.signal.aborted) return;
+
+      const activeSummary = refreshed.summary;
+      if (refreshed.refreshed) {
+        liveAttestationRef.current = activeSummary;
+        setLiveAttestation(activeSummary);
+      }
+
       const outcome = await verifyOriginProofClient({
-        summary: attestation,
+        summary: activeSummary,
         expectedMasterProductId,
         expectedGtin,
         expectedGtins,
@@ -248,13 +301,7 @@ export default function DosChainOriginVerifyDrawer({
         setVerifying(false);
       }
     }
-  }, [
-    attestation,
-    expectedMasterProductId,
-    expectedGtin,
-    expectedGtins,
-    cancelInFlight,
-  ]);
+  }, [expectedMasterProductId, expectedGtin, expectedGtins, cancelInFlight]);
 
   const handleOpenAndVerify = useCallback(() => {
     setOpen(true);
@@ -272,9 +319,10 @@ export default function DosChainOriginVerifyDrawer({
     [cancelInFlight]
   );
 
-  const isDangerStatus = attestation.status === 'regulatory_revoked';
+  const isDangerStatus = liveAttestation.status === 'regulatory_revoked';
   const isWarningStatus =
-    attestation.status === 'superseded' || attestation.status === 'expired';
+    liveAttestation.status === 'superseded' ||
+    liveAttestation.status === 'expired';
   const containerToneClass = isDangerStatus
     ? 'border-status-bad-fg/35 bg-status-bad-bg/40'
     : isWarningStatus
@@ -287,18 +335,18 @@ export default function DosChainOriginVerifyDrawer({
     <div
       className={`flex flex-col gap-[10px] rounded-[10px] border-[1px] border-solid ${containerToneClass} ${compact ? 'p-[12px]' : 'p-[14px]'}`}
       data-testid="doschain-origin-badge-card"
-      data-attestation-status={attestation.status}
-      data-chain-id={String(attestation.chainId)}
+      data-attestation-status={liveAttestation.status}
+      data-chain-id={String(liveAttestation.chainId)}
     >
       <div className="flex flex-wrap items-center justify-between gap-[10px]">
         <div className="flex min-w-0 flex-1 flex-wrap items-center gap-[6px]">
           <Badge
-            variant={statusBadgeVariant(attestation.status)}
+            variant={statusBadgeVariant(liveAttestation.status)}
             className="max-w-full text-left whitespace-normal"
             data-testid="doschain-origin-status-badge"
           >
             <ShieldIcon />
-            <span>{statusBadgeText(attestation.status, labels)}</span>
+            <span>{statusBadgeText(liveAttestation.status, labels)}</span>
           </Badge>
           <Badge
             variant="secondary"
@@ -310,7 +358,7 @@ export default function DosChainOriginVerifyDrawer({
             variant="info"
             className="max-w-full text-left whitespace-normal"
           >
-            {tierBadgeText(attestation.verifierTier, labels)}
+            {tierBadgeText(liveAttestation.verifierTier, labels)}
           </Badge>
         </div>
 
@@ -335,7 +383,7 @@ export default function DosChainOriginVerifyDrawer({
 
       <div className="flex flex-wrap items-center justify-between gap-x-[12px] gap-y-[4px] text-[12px] leading-[1.45] text-fg-secondary">
         <span className="rate-tabular font-mono">
-          UID: {truncateHexMiddle(attestation.attestationUid)}
+          UID: {truncateHexMiddle(liveAttestation.attestationUid)}
         </span>
         <div className="flex flex-wrap items-center gap-x-[12px] gap-y-[2px]">
           <a
@@ -420,7 +468,7 @@ export default function DosChainOriginVerifyDrawer({
                   {labels.fieldUid}
                 </dt>
                 <dd className="rate-tabular m-[0px] break-all font-mono text-fg-primary">
-                  {attestation.attestationUid}
+                  {liveAttestation.attestationUid}
                 </dd>
               </div>
 
@@ -447,7 +495,7 @@ export default function DosChainOriginVerifyDrawer({
                   data-testid="doschain-verify-onchain-hash"
                 >
                   {result?.onChainCertBundleHash ??
-                    attestation.evidenceBundleHash}
+                    liveAttestation.evidenceBundleHash}
                 </dd>
               </div>
 
@@ -467,7 +515,7 @@ export default function DosChainOriginVerifyDrawer({
                   {labels.fieldSchemaUid}
                 </dt>
                 <dd className="rate-tabular m-[0px] break-all font-mono text-fg-primary">
-                  {result?.schemaUid ?? attestation.schemaUid}
+                  {result?.schemaUid ?? liveAttestation.schemaUid}
                 </dd>
               </div>
 
@@ -498,33 +546,33 @@ export default function DosChainOriginVerifyDrawer({
                   {labels.fieldCertCount}
                 </dt>
                 <dd className="rate-tabular m-[0px] font-semibold text-fg-primary">
-                  {result?.activeCertCount ?? attestation.activeCertCount}
+                  {result?.activeCertCount ?? liveAttestation.activeCertCount}
                 </dd>
               </div>
 
-              {(result?.expirationTime ?? attestation.expiresAt) && (
+              {(result?.expirationTime ?? liveAttestation.expiresAt) && (
                 <div className="flex flex-col gap-[2px]">
                   <dt className="font-medium text-fg-secondary">
                     {labels.fieldExpiresAt}
                   </dt>
                   <dd className="rate-tabular m-[0px] font-mono text-fg-primary">
-                    {result?.expirationTime ?? attestation.expiresAt}
+                    {result?.expirationTime ?? liveAttestation.expiresAt}
                   </dd>
                 </div>
               )}
 
-              {(result?.revocationTime ?? attestation.revokedAt) && (
+              {(result?.revocationTime ?? liveAttestation.revokedAt) && (
                 <div className="flex flex-col gap-[2px]">
                   <dt className="font-medium text-fg-secondary">
                     {labels.fieldRevokedAt}
                   </dt>
                   <dd className="rate-tabular m-[0px] font-mono text-status-bad-fg">
-                    {result?.revocationTime ?? attestation.revokedAt}
+                    {result?.revocationTime ?? liveAttestation.revokedAt}
                   </dd>
                 </div>
               )}
 
-              {attestation.supersededByUid && supersededByUrl && (
+              {liveAttestation.supersededByUid && supersededByUrl && (
                 <div className="flex flex-col gap-[2px]">
                   <dt className="font-medium text-fg-secondary">
                     {labels.fieldSupersededBy}
@@ -536,7 +584,7 @@ export default function DosChainOriginVerifyDrawer({
                       rel="noopener noreferrer nofollow"
                       className="text-ink-primary underline underline-offset-2"
                     >
-                      {attestation.supersededByUid}
+                      {liveAttestation.supersededByUid}
                     </a>
                   </dd>
                 </div>

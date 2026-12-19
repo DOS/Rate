@@ -34,6 +34,7 @@ import { resolveCompareExpertRating5Shown } from './rate-domain';
 import { displayedScore5 } from './rating-display';
 import {
   normalizeProductAttestationSummary,
+  type DosChainId,
   type ProductAttestationStatus,
   type ProductAttestationSummary,
 } from './product-origin-verify-client';
@@ -796,10 +797,54 @@ function sortByProvenanceDesc<
   );
 }
 
-function selectLatestAttestationSummary(
+export const DEFAULT_DOS_CHAIN_ID: DosChainId = 7979;
+
+/**
+ * Resolves the target DOS Chain ID for server attestation lookups.
+ * Defaults to Mainnet (`7979`) so Testnet (`3939`) rows in the shared
+ * `rate.product_attestations` table never leak onto Production `rate.vn`.
+ * Non-production environments can opt into Testnet via `DOS_CHAIN_ID=3939`
+ * (or `testnet`) or `NEXT_PUBLIC_DOS_CHAIN_ID=3939`.
+ */
+export function resolveTargetDosChainId(
+  env: Readonly<Record<string, string | undefined>> = process.env
+): DosChainId {
+  const raw = env.DOS_CHAIN_ID?.trim() || env.NEXT_PUBLIC_DOS_CHAIN_ID?.trim();
+  if (raw) {
+    const normalized = raw.toLowerCase();
+    if (normalized === '3939' || normalized === 'testnet') {
+      return 3939;
+    }
+    if (normalized === '7979' || normalized === 'mainnet') {
+      return 7979;
+    }
+  }
+  return DEFAULT_DOS_CHAIN_ID;
+}
+
+export interface SelectLatestAttestationOptions {
+  readonly nowMs?: number;
+  readonly preferredChainId?: DosChainId;
+  readonly strictChainFilter?: boolean;
+}
+
+export function selectLatestAttestationSummary(
   rows: readonly unknown[],
-  nowMs: number = Date.now()
+  nowMsOrOptions: number | SelectLatestAttestationOptions = Date.now()
 ): ProductAttestationSummary | null {
+  const nowMs =
+    typeof nowMsOrOptions === 'number'
+      ? nowMsOrOptions
+      : (nowMsOrOptions.nowMs ?? Date.now());
+  const preferredChainId: DosChainId =
+    typeof nowMsOrOptions === 'number'
+      ? DEFAULT_DOS_CHAIN_ID
+      : (nowMsOrOptions.preferredChainId ?? DEFAULT_DOS_CHAIN_ID);
+  const strictChainFilter =
+    typeof nowMsOrOptions === 'number'
+      ? false
+      : (nowMsOrOptions.strictChainFilter ?? false);
+
   const candidates: Array<{
     readonly summary: ProductAttestationSummary;
     readonly createdAtMs: number;
@@ -808,6 +853,9 @@ function selectLatestAttestationSummary(
   for (const raw of rows) {
     const summary = normalizeProductAttestationSummary(raw, nowMs);
     if (!summary) continue;
+    if (strictChainFilter && summary.chainId !== preferredChainId) {
+      continue;
+    }
     let createdAtMs = 0;
     if (raw && typeof raw === 'object') {
       const rawCreatedAt = (raw as Record<string, unknown>).created_at;
@@ -824,6 +872,14 @@ function selectLatestAttestationSummary(
   if (candidates.length === 0) return null;
 
   candidates.sort((a, b) => {
+    const aPreferred = a.summary.chainId === preferredChainId ? 1 : 0;
+    const bPreferred = b.summary.chainId === preferredChainId ? 1 : 0;
+    if (bPreferred !== aPreferred) {
+      return bPreferred - aPreferred;
+    }
+    if (b.summary.chainId !== a.summary.chainId) {
+      return b.summary.chainId - a.summary.chainId;
+    }
     if (b.createdAtMs !== a.createdAtMs) {
       return b.createdAtMs - a.createdAtMs;
     }
@@ -839,7 +895,8 @@ function selectLatestAttestationSummary(
 
 /**
  * Fetches the latest non-PII DOS Chain attestation summary for a master
- * product from `rate.product_attestations`.
+ * product from `rate.product_attestations`, filtered to the environment's
+ * target chain (`7979` Mainnet by default).
  *
  * Isolated missing-table resilience: if `rate.product_attestations` has not
  * rolled out yet (`PGRST205` / `42P01`), arms ONLY
@@ -848,7 +905,8 @@ function selectLatestAttestationSummary(
  */
 async function fetchLatestProductAttestation(
   client: RateSchemaClient,
-  masterProductId: string | null
+  masterProductId: string | null,
+  targetChainId: DosChainId = resolveTargetDosChainId()
 ): Promise<ProductAttestationSummary | null> {
   if (!masterProductId || isOriginAttestationsSchemaMissingCached()) {
     return null;
@@ -859,6 +917,7 @@ async function fetchLatestProductAttestation(
       .from('product_attestations')
       .select(ATTESTATION_SELECT_COLUMNS)
       .eq('master_product_id', masterProductId)
+      .eq('chain_id', targetChainId)
       .order('created_at', { ascending: false })
       .order('attestation_uid', { ascending: false })
       .limit(MAX_ATTESTATIONS_PER_PRODUCT);
@@ -874,6 +933,7 @@ async function fetchLatestProductAttestation(
           : 'product_attestations query failed',
         {
           masterProductId,
+          chainId: targetChainId,
           error: serializeError(res.error),
         }
       );
@@ -884,7 +944,10 @@ async function fetchLatestProductAttestation(
       return null;
     }
 
-    return selectLatestAttestationSummary(res.data);
+    return selectLatestAttestationSummary(res.data, {
+      preferredChainId: targetChainId,
+      strictChainFilter: true,
+    });
   } catch (error) {
     const schemaMissing = isOriginSchemaMissingError(error);
     if (schemaMissing) {
@@ -896,6 +959,7 @@ async function fetchLatestProductAttestation(
         : 'product_attestations query failed',
       {
         masterProductId,
+        chainId: targetChainId,
         error: serializeError(error),
       }
     );

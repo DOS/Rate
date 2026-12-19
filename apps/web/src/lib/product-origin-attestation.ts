@@ -86,6 +86,12 @@ export interface DosChainNetworkConfig {
   readonly schemas: {
     readonly entityFlag: Hex32;
   };
+  /**
+   * Optional registered EAS schema UID for `rate.product.origin.v1` on this
+   * network (pinned once `DOS/DOS.Me#3008` deploys the schema on-chain).
+   * When non-null, fail-closed client verification rejects any mismatch.
+   */
+  readonly registeredSchemaUid: Hex32 | null;
 }
 
 /**
@@ -116,6 +122,7 @@ export const DOS_CHAIN_MAINNET_CONFIG: DosChainNetworkConfig = {
     entityFlag:
       '0x59a2a28a81d3ddf7a90c71239597d5ee2dd178f89ac60094a4d1298781241749',
   },
+  registeredSchemaUid: null,
 } as const;
 
 /**
@@ -147,6 +154,7 @@ export const DOS_CHAIN_TESTNET_CONFIG: DosChainNetworkConfig = {
     entityFlag:
       '0xca43cc67ca52f8c3ffb1674481ea7741b47c8d7ae4f6baed7685e2ed58172c65',
   },
+  registeredSchemaUid: null,
 } as const;
 
 export const DOS_CHAIN_NETWORKS: Readonly<

@@ -5,12 +5,16 @@ import {
   buildDosChainTxUrl,
   buildDosChainVerifyApiUrl,
   buildOriginEvidencePath,
+  cleanOptionalTimestamp,
   computeMasterProductHashBrowser,
   DOS_CHAIN_MAINNET_CONFIG,
   DOS_CHAIN_TESTNET_CONFIG,
   DOS_CHAIN_VERIFY_ORIGIN,
   normalizeProductAttestationSummary,
   RATE_PRODUCT_ORIGIN_SCHEMA_DEFINITION,
+  RATE_PRODUCT_ORIGIN_SCHEMA_NAME,
+  refreshAttestationSummaryFromOriginLookup,
+  selectRefreshLookupGtin,
   verifyOriginProofClient,
   type ProductAttestationSummary,
 } from '@/lib/product-origin-verify-client';
@@ -669,5 +673,519 @@ describe('product-origin-verify-client (DOS/Rate#4365)', () => {
     assert.equal(r2.status, 'revoked');
     assert.equal(r2.ok, false);
     assert.equal(r2.reason, 'ONCHAIN_REVOKED');
+  });
+
+  it('parses native EAS uint64 unix-second numeric strings and numbers in cleanOptionalTimestamp and verifyOriginProofClient (DOS/Rate#4374)', async () => {
+    assert.equal(cleanOptionalTimestamp('0'), null);
+    assert.equal(cleanOptionalTimestamp(0), null);
+    assert.equal(cleanOptionalTimestamp(-100), null);
+    assert.equal(cleanOptionalTimestamp('-100'), null);
+    // Reject 13-digit millisecond timestamps so they never fail open on expiry
+    assert.equal(cleanOptionalTimestamp('1797642000000'), null);
+    assert.equal(cleanOptionalTimestamp(1797642000000), null);
+    assert.equal(cleanOptionalTimestamp('999999999999999'), null);
+    assert.equal(cleanOptionalTimestamp('not-a-timestamp'), null);
+    assert.equal(
+      cleanOptionalTimestamp('1797642000'),
+      new Date(1797642000 * 1000).toISOString()
+    );
+    assert.equal(
+      cleanOptionalTimestamp(1797642000),
+      new Date(1797642000 * 1000).toISOString()
+    );
+    assert.equal(
+      cleanOptionalTimestamp('2026-12-19T01:00:00Z'),
+      '2026-12-19T01:00:00Z'
+    );
+
+    // 1. Native EAS uint64 unix-second string for revocationTime -> ONCHAIN_REVOKED
+    const unixRevSec = Math.floor(Date.parse('2026-12-19T01:00:00Z') / 1000);
+    const unixRevoked = buildFixture({
+      attestationPayload: {
+        status: 'valid',
+        revocationTime: String(unixRevSec),
+      },
+    });
+    const rRevoked = await verifyOriginProofClient({
+      summary: unixRevoked.summary,
+      expectedMasterProductId: MASTER_PRODUCT_ID,
+      expectedGtin: GTIN13,
+      fetchImpl: unixRevoked.fetchImpl,
+      nowMs: NOW_MS,
+    });
+    assert.equal(rRevoked.status, 'revoked');
+    assert.equal(rRevoked.ok, false);
+    assert.equal(rRevoked.reason, 'ONCHAIN_REVOKED');
+    assert.equal(rRevoked.revocationTime, '2026-12-19T01:00:00.000Z');
+
+    // 2. Native EAS uint64 unix-second string for past expirationTime -> ONCHAIN_EXPIRED
+    const unixPastExpSec = Math.floor(Date.parse(PAST_EXPIRES_AT) / 1000);
+    const unixExpired = buildFixture({
+      attestationPayload: {
+        status: 'valid',
+        revocationTime: '0',
+        expirationTime: String(unixPastExpSec),
+      },
+    });
+    const rExpired = await verifyOriginProofClient({
+      summary: unixExpired.summary,
+      expectedMasterProductId: MASTER_PRODUCT_ID,
+      expectedGtin: GTIN13,
+      fetchImpl: unixExpired.fetchImpl,
+      nowMs: NOW_MS,
+    });
+    assert.equal(rExpired.status, 'expired');
+    assert.equal(rExpired.ok, false);
+    assert.equal(rExpired.reason, 'ONCHAIN_EXPIRED');
+    assert.equal(rExpired.expirationTime, '2026-12-01T00:00:00.000Z');
+
+    // 3. Native EAS uint64 unix-second string for future expirationTime + 0 revocationTime -> verified
+    const unixFutureExpSec = Math.floor(Date.parse(FUTURE_EXPIRES_AT) / 1000);
+    const unixValid = buildFixture({
+      attestationPayload: {
+        status: 'valid',
+        revocationTime: 0,
+        expirationTime: String(unixFutureExpSec),
+      },
+    });
+    const rValid = await verifyOriginProofClient({
+      summary: unixValid.summary,
+      expectedMasterProductId: MASTER_PRODUCT_ID,
+      expectedGtin: GTIN13,
+      fetchImpl: unixValid.fetchImpl,
+      nowMs: NOW_MS,
+    });
+    assert.equal(rValid.status, 'verified');
+    assert.equal(rValid.ok, true);
+    assert.equal(rValid.revocationTime, null);
+    assert.equal(rValid.expirationTime, '2027-12-19T00:00:00.000Z');
+
+    // 4. Non-zero unparseable or wrong-unit (millisecond) revocationTime fails closed (never verifies)
+    for (const badRevTime of ['1797642000000', 1797642000000, 'garbage', -1]) {
+      const badRevFixture = buildFixture({
+        attestationPayload: {
+          status: 'valid',
+          revocationTime: badRevTime,
+        },
+      });
+      const rBadRev = await verifyOriginProofClient({
+        summary: badRevFixture.summary,
+        expectedMasterProductId: MASTER_PRODUCT_ID,
+        expectedGtin: GTIN13,
+        fetchImpl: badRevFixture.fetchImpl,
+        nowMs: NOW_MS,
+      });
+      assert.equal(rBadRev.status, 'mismatch');
+      assert.equal(rBadRev.ok, false);
+      assert.equal(rBadRev.reason, 'INVALID_ATTESTATION_PAYLOAD');
+    }
+
+    // 5. Non-zero unparseable or wrong-unit (millisecond) expirationTime fails closed (never verifies)
+    for (const badExpTime of ['1796083200000', 1796083200000, 'garbage', -1]) {
+      const badExpFixture = buildFixture({
+        attestationPayload: {
+          status: 'valid',
+          revocationTime: '0',
+          expirationTime: badExpTime,
+        },
+      });
+      const rBadExp = await verifyOriginProofClient({
+        summary: badExpFixture.summary,
+        expectedMasterProductId: MASTER_PRODUCT_ID,
+        expectedGtin: GTIN13,
+        fetchImpl: badExpFixture.fetchImpl,
+        nowMs: NOW_MS,
+      });
+      assert.equal(rBadExp.status, 'mismatch');
+      assert.equal(rBadExp.ok, false);
+      assert.equal(rBadExp.reason, 'INVALID_ATTESTATION_PAYLOAD');
+    }
+  });
+
+  it('enforces strict schemaString, schemaName, entityFlag rejection, and optional registeredSchemaUid validation (DOS/Rate#4374)', async () => {
+    // 1. Canonical schema name in schemaString passes
+    const schemaByName = buildFixture({
+      attestationPayload: {
+        schemaString: RATE_PRODUCT_ORIGIN_SCHEMA_NAME,
+        schemaName: RATE_PRODUCT_ORIGIN_SCHEMA_NAME,
+      },
+    });
+    const rNameOk = await verifyOriginProofClient({
+      summary: schemaByName.summary,
+      expectedMasterProductId: MASTER_PRODUCT_ID,
+      expectedGtin: GTIN13,
+      registeredSchemaUid: SAMPLE_SCHEMA_UID,
+      fetchImpl: schemaByName.fetchImpl,
+      nowMs: NOW_MS,
+    });
+    assert.equal(rNameOk.status, 'verified');
+    assert.equal(rNameOk.ok, true);
+
+    // 2. Wrong schemaName fails closed
+    const badSchemaName = buildFixture({
+      attestationPayload: {
+        schemaName: 'rate.entity.flag.v1',
+      },
+    });
+    const rBadName = await verifyOriginProofClient({
+      summary: badSchemaName.summary,
+      fetchImpl: badSchemaName.fetchImpl,
+      nowMs: NOW_MS,
+    });
+    assert.equal(rBadName.status, 'mismatch');
+    assert.equal(rBadName.reason, 'SCHEMA_MISMATCH');
+
+    // 3. EntityFlag schema UID on the same chain is rejected fail-closed
+    const entityFlagSchema = buildFixture({
+      summary: { schemaUid: DOS_CHAIN_MAINNET_CONFIG.schemas.entityFlag },
+      attestationPayload: {
+        schemaUid: DOS_CHAIN_MAINNET_CONFIG.schemas.entityFlag,
+      },
+    });
+    const rEntityFlag = await verifyOriginProofClient({
+      summary: entityFlagSchema.summary,
+      fetchImpl: entityFlagSchema.fetchImpl,
+      nowMs: NOW_MS,
+    });
+    assert.equal(rEntityFlag.status, 'mismatch');
+    assert.equal(rEntityFlag.reason, 'SCHEMA_MISMATCH');
+
+    // 4. Configured registeredSchemaUid mismatch fails closed
+    const base = buildFixture();
+    const rRegisteredMismatch = await verifyOriginProofClient({
+      summary: base.summary,
+      registeredSchemaUid:
+        '0x9999999999999999999999999999999999999999999999999999999999999999',
+      fetchImpl: base.fetchImpl,
+      nowMs: NOW_MS,
+    });
+    assert.equal(rRegisteredMismatch.status, 'mismatch');
+    assert.equal(rRegisteredMismatch.reason, 'SCHEMA_MISMATCH');
+
+    // 5. Malformed non-empty registeredSchemaUid fails closed
+    const rRegisteredMalformed = await verifyOriginProofClient({
+      summary: base.summary,
+      registeredSchemaUid: 'not-a-hex32',
+      fetchImpl: base.fetchImpl,
+      nowMs: NOW_MS,
+    });
+    assert.equal(rRegisteredMalformed.status, 'mismatch');
+    assert.equal(rRegisteredMalformed.reason, 'SCHEMA_MISMATCH');
+    assert.equal(DOS_CHAIN_MAINNET_CONFIG.registeredSchemaUid, null);
+    assert.equal(DOS_CHAIN_TESTNET_CONFIG.registeredSchemaUid, null);
+  });
+
+  it('refreshes stale ISR attestation state via origin-lookup and detects DB-only revocation or superseding safely (DOS/Rate#4374)', async () => {
+    // selectRefreshLookupGtin accepts valid GTINs and rejects IMEIs/serials/bad checksums
+    assert.equal(selectRefreshLookupGtin(GTIN13, null), GTIN13);
+    assert.equal(
+      selectRefreshLookupGtin('356938035643809', ['BAD', GTIN13]),
+      GTIN13
+    );
+    assert.equal(
+      selectRefreshLookupGtin('356938035643809', ['8934563138164']),
+      null
+    );
+
+    const base = buildFixture();
+
+    // 1. Stale ISR page has active summary; live origin-lookup reports DB-only regulatory_revoked
+    let calledUrl = '';
+    const revokedRefresh = await refreshAttestationSummaryFromOriginLookup({
+      currentSummary: base.summary,
+      expectedMasterProductId: MASTER_PRODUCT_ID,
+      expectedGtin: GTIN13,
+      nowMs: NOW_MS,
+      fetchImpl: (async (input: string | URL | Request) => {
+        calledUrl =
+          typeof input === 'string'
+            ? input
+            : input instanceof URL
+              ? input.toString()
+              : input.url;
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            data: {
+              matched: true,
+              schemaReady: true,
+              match: {
+                masterProductId: MASTER_PRODUCT_ID,
+                attestation: {
+                  ...base.summary,
+                  status: 'regulatory_revoked',
+                  revokedAt: '2026-12-19T02:00:00Z',
+                  revocationReason: 'regulatory_revoked',
+                },
+              },
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }) as typeof fetch,
+    });
+    assert.equal(
+      calledUrl,
+      `/api/v1/rate/origin-lookup?code=${GTIN13}&fresh=1`
+    );
+    assert.equal(revokedRefresh.refreshed, true);
+    assert.equal(revokedRefresh.uidChanged, false);
+    assert.equal(revokedRefresh.summary.status, 'regulatory_revoked');
+
+    // Passing refreshed summary into verifyOriginProofClient immediately fails closed with DB_REGULATORY_REVOKED
+    const verifyAfterRefresh = await verifyOriginProofClient({
+      summary: revokedRefresh.summary,
+      expectedMasterProductId: MASTER_PRODUCT_ID,
+      expectedGtin: GTIN13,
+      fetchImpl: base.fetchImpl,
+      nowMs: NOW_MS,
+    });
+    assert.equal(verifyAfterRefresh.status, 'revoked');
+    assert.equal(verifyAfterRefresh.reason, 'DB_REGULATORY_REVOKED');
+
+    // 2. Also normalizes defensive "revoked" status alias to "regulatory_revoked"
+    const aliasRefresh = await refreshAttestationSummaryFromOriginLookup({
+      currentSummary: base.summary,
+      expectedMasterProductId: MASTER_PRODUCT_ID,
+      expectedGtins: [GTIN13],
+      nowMs: NOW_MS,
+      fetchImpl: (async () =>
+        new Response(
+          JSON.stringify({
+            ok: true,
+            data: {
+              matched: true,
+              match: {
+                masterProductId: MASTER_PRODUCT_ID,
+                attestation: {
+                  ...base.summary,
+                  status: 'revoked',
+                  revokedAt: '2026-12-19T02:05:00Z',
+                },
+              },
+            },
+          }),
+          { status: 200 }
+        )) as typeof fetch,
+    });
+    assert.equal(aliasRefresh.refreshed, true);
+    assert.equal(aliasRefresh.summary.status, 'regulatory_revoked');
+
+    // 3. Superseded attestation replaced by a new UID cleanly updates summary & marks uidChanged
+    const replacementUid =
+      '0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee' as const;
+    const supersededRefresh = await refreshAttestationSummaryFromOriginLookup({
+      currentSummary: base.summary,
+      expectedMasterProductId: MASTER_PRODUCT_ID,
+      expectedGtin: GTIN13,
+      nowMs: NOW_MS,
+      fetchImpl: (async () =>
+        new Response(
+          JSON.stringify({
+            ok: true,
+            data: {
+              matched: true,
+              match: {
+                masterProductId: MASTER_PRODUCT_ID,
+                attestation: {
+                  ...base.summary,
+                  attestationUid: replacementUid,
+                },
+              },
+            },
+          }),
+          { status: 200 }
+        )) as typeof fetch,
+    });
+    assert.equal(supersededRefresh.refreshed, true);
+    assert.equal(supersededRefresh.uidChanged, true);
+    assert.equal(supersededRefresh.summary.attestationUid, replacementUid);
+
+    // 4. Rejects mismatched masterProductId, cross-chain swap, or stale active regression for same UID
+    const wrongProductRefresh = await refreshAttestationSummaryFromOriginLookup(
+      {
+        currentSummary: base.summary,
+        expectedMasterProductId: MASTER_PRODUCT_ID,
+        expectedGtin: GTIN13,
+        nowMs: NOW_MS,
+        fetchImpl: (async () =>
+          new Response(
+            JSON.stringify({
+              ok: true,
+              data: {
+                matched: true,
+                match: {
+                  masterProductId: '99999999-9999-4999-8999-999999999999',
+                  attestation: {
+                    ...base.summary,
+                    status: 'regulatory_revoked',
+                  },
+                },
+              },
+            }),
+            { status: 200 }
+          )) as typeof fetch,
+      }
+    );
+    assert.equal(wrongProductRefresh.refreshed, false);
+    assert.equal(wrongProductRefresh.summary.status, 'active');
+
+    const crossChainRefresh = await refreshAttestationSummaryFromOriginLookup({
+      currentSummary: base.summary,
+      expectedMasterProductId: MASTER_PRODUCT_ID,
+      expectedGtin: GTIN13,
+      nowMs: NOW_MS,
+      fetchImpl: (async () =>
+        new Response(
+          JSON.stringify({
+            ok: true,
+            data: {
+              matched: true,
+              match: {
+                masterProductId: MASTER_PRODUCT_ID,
+                attestation: { ...base.summary, chainId: 3939 },
+              },
+            },
+          }),
+          { status: 200 }
+        )) as typeof fetch,
+    });
+    assert.equal(crossChainRefresh.refreshed, false);
+
+    const noRegressionRefresh = await refreshAttestationSummaryFromOriginLookup(
+      {
+        currentSummary: {
+          ...base.summary,
+          status: 'regulatory_revoked',
+          revokedAt: '2026-12-19T02:00:00Z',
+          revocationReason: 'regulatory_revoked',
+        },
+        expectedMasterProductId: MASTER_PRODUCT_ID,
+        expectedGtin: GTIN13,
+        nowMs: NOW_MS,
+        fetchImpl: (async () =>
+          new Response(
+            JSON.stringify({
+              ok: true,
+              data: {
+                matched: true,
+                match: {
+                  masterProductId: MASTER_PRODUCT_ID,
+                  attestation: { ...base.summary, status: 'active' },
+                },
+              },
+            }),
+            { status: 200 }
+          )) as typeof fetch,
+      }
+    );
+    assert.equal(noRegressionRefresh.refreshed, false);
+    assert.equal(noRegressionRefresh.summary.status, 'regulatory_revoked');
+
+    // 4b. Never downgrade terminal regulatory_revoked or superseded back to active even on a different UID
+    const staleDifferentUid =
+      '0xdddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd' as const;
+    const noCrossUidRevokedDowngrade =
+      await refreshAttestationSummaryFromOriginLookup({
+        currentSummary: {
+          ...base.summary,
+          status: 'regulatory_revoked',
+          revokedAt: '2026-12-19T02:00:00Z',
+          revocationReason: 'regulatory_revoked',
+        },
+        expectedMasterProductId: MASTER_PRODUCT_ID,
+        expectedGtin: GTIN13,
+        nowMs: NOW_MS,
+        fetchImpl: (async () =>
+          new Response(
+            JSON.stringify({
+              ok: true,
+              data: {
+                matched: true,
+                match: {
+                  masterProductId: MASTER_PRODUCT_ID,
+                  attestation: {
+                    ...base.summary,
+                    attestationUid: staleDifferentUid,
+                    status: 'active',
+                  },
+                },
+              },
+            }),
+            { status: 200 }
+          )) as typeof fetch,
+      });
+    assert.equal(noCrossUidRevokedDowngrade.refreshed, false);
+    assert.equal(
+      noCrossUidRevokedDowngrade.summary.attestationUid,
+      base.summary.attestationUid
+    );
+    assert.equal(
+      noCrossUidRevokedDowngrade.summary.status,
+      'regulatory_revoked'
+    );
+
+    const noCrossUidSupersededDowngrade =
+      await refreshAttestationSummaryFromOriginLookup({
+        currentSummary: {
+          ...base.summary,
+          status: 'superseded',
+          revokedAt: '2026-12-19T02:00:00Z',
+          revocationReason: 'superseded',
+          supersededByUid: replacementUid,
+        },
+        expectedMasterProductId: MASTER_PRODUCT_ID,
+        expectedGtin: GTIN13,
+        nowMs: NOW_MS,
+        fetchImpl: (async () =>
+          new Response(
+            JSON.stringify({
+              ok: true,
+              data: {
+                matched: true,
+                match: {
+                  masterProductId: MASTER_PRODUCT_ID,
+                  attestation: {
+                    ...base.summary,
+                    attestationUid: staleDifferentUid,
+                    status: 'active',
+                  },
+                },
+              },
+            }),
+            { status: 200 }
+          )) as typeof fetch,
+      });
+    assert.equal(noCrossUidSupersededDowngrade.refreshed, false);
+    assert.equal(noCrossUidSupersededDowngrade.summary.status, 'superseded');
+
+    // 4c. Missing expectedMasterProductId skips refresh without calling fetch
+    let missingExpectedIdFetched = false;
+    const missingExpectedIdRefresh =
+      await refreshAttestationSummaryFromOriginLookup({
+        currentSummary: base.summary,
+        expectedMasterProductId: null,
+        expectedGtin: GTIN13,
+        nowMs: NOW_MS,
+        fetchImpl: (async () => {
+          missingExpectedIdFetched = true;
+          throw new Error('must not fetch without expectedMasterProductId');
+        }) as typeof fetch,
+      });
+    assert.equal(missingExpectedIdRefresh.refreshed, false);
+    assert.equal(missingExpectedIdFetched, false);
+
+    // 5. Fails safe on HTTP 500 or network error (keeps currentSummary for fail-closed on-chain check)
+    const errorRefresh = await refreshAttestationSummaryFromOriginLookup({
+      currentSummary: base.summary,
+      expectedMasterProductId: MASTER_PRODUCT_ID,
+      expectedGtin: GTIN13,
+      nowMs: NOW_MS,
+      fetchImpl: (async () => {
+        throw new Error('offline');
+      }) as typeof fetch,
+    });
+    assert.equal(errorRefresh.refreshed, false);
+    assert.equal(errorRefresh.summary, base.summary);
   });
 });
