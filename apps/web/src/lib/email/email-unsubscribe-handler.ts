@@ -288,6 +288,17 @@ function isTrustedSameOriginPost(
   return effectiveOrigin !== null && parsedOrigin.origin === effectiveOrigin;
 }
 
+function isExplicitCrossSiteFetchMetadata(request: Request): boolean {
+  const rawSecFetchSite = safeHeaderGet(request, 'sec-fetch-site');
+  if (rawSecFetchSite === null) return false;
+  if (HAS_LONE_SURROGATE_RE.test(rawSecFetchSite)) return true;
+  const values = rawSecFetchSite
+    .split(',')
+    .map((part) => part.trim().toLowerCase())
+    .filter((part) => part.length > 0);
+  return values.includes('cross-site');
+}
+
 function isCrossSiteFetchMetadata(
   request: Request,
   envSource: Record<string, string | undefined>
@@ -610,6 +621,17 @@ async function extractPostUnsubscribeToken(
     mediaType === 'application/x-www-form-urlencoded' ||
     mediaType === 'multipart/form-data'
   ) {
+    if (isExplicitCrossSiteFetchMetadata(request)) {
+      return {
+        ok: false,
+        response: jsonNoStore(403, {
+          ok: false,
+          code: 'CROSS_SITE',
+          error: 'Cross-site unsubscribe request rejected',
+        }),
+      };
+    }
+
     const bodyRead = await readBoundedRawBody(request);
     if (bodyRead.kind === 'too_large') {
       return {
@@ -845,16 +867,6 @@ export async function handleEmailUnsubscribePost(
   deps?: EmailUnsubscribeDeps
 ): Promise<NextResponse> {
   const envSource = deps?.env ?? process.env;
-  const limiter = deps?.rateLimiter ?? emailUnsubscribePostRateLimiter;
-  const clientKey = extractClientRateLimitKey(request.headers);
-  if (!limiter.allow(clientKey)) {
-    return rateLimitExceededResponse(
-      'Rate limit exceeded. Maximum 120 unsubscribe requests per minute per client IP.',
-      EMAIL_UNSUBSCRIBE_NO_STORE_HEADERS,
-      60
-    );
-  }
-
   const secret = normalizeEmailUnsubscribeSecret(
     readEnvString(envSource, 'RATE_EMAIL_UNSUBSCRIBE_SECRET')
   );
@@ -866,12 +878,72 @@ export async function handleEmailUnsubscribePost(
     });
   }
 
+  const rawContentType = safeHeaderGet(request, 'content-type') ?? '';
+  const contentTypeSafe =
+    rawContentType.length <= MAX_CONTENT_TYPE_HEADER_LENGTH &&
+    !HAS_LONE_SURROGATE_RE.test(rawContentType);
+  const mediaType = contentTypeSafe
+    ? (rawContentType.split(';')[0]?.trim().toLowerCase() ?? '')
+    : '';
+  const isFormMediaType =
+    mediaType === 'application/x-www-form-urlencoded' ||
+    mediaType === 'multipart/form-data';
+
+  let queryToken = '';
+  try {
+    queryToken = new URL(request.url).searchParams.get('token')?.trim() ?? '';
+  } catch {
+    queryToken = '';
+  }
+
+  // RFC 8058 One-Click mail-provider POSTs carry the signed token in the query
+  // string and share small egress IP pools (Gmail, Yahoo, Apple Mail) that do
+  // not retry 429. Verify the query token before reading the body:
+  // - Verified form POSTs (not explicit cross-site) bypass the per-IP limiter
+  //   and enforce the per-verified-uid limiter before touching the body.
+  // - All other POSTs enforce the per-IP limiter before reading the body so
+  //   throttled IPs never spend CPU/memory parsing request payloads.
+  const preVerifiedQuery =
+    isFormMediaType &&
+    !isExplicitCrossSiteFetchMetadata(request) &&
+    queryToken &&
+    !HAS_LONE_SURROGATE_RE.test(queryToken)
+      ? verifyEmailUnsubscribeToken(queryToken, secret)
+      : null;
+
+  const uidLimiter = deps?.uidRateLimiter ?? emailUnsubscribeUidRateLimiter;
+  let rateLimitedUid: string | null = null;
+
+  if (preVerifiedQuery?.ok) {
+    if (!uidLimiter.allow(preVerifiedQuery.payload.uid)) {
+      return rateLimitExceededResponse(
+        'Rate limit exceeded. Maximum 20 unsubscribe requests per minute per account.',
+        EMAIL_UNSUBSCRIBE_NO_STORE_HEADERS,
+        60
+      );
+    }
+    rateLimitedUid = preVerifiedQuery.payload.uid;
+  } else {
+    const limiter = deps?.rateLimiter ?? emailUnsubscribePostRateLimiter;
+    const clientKey = extractClientRateLimitKey(request.headers);
+    if (!limiter.allow(clientKey)) {
+      return rateLimitExceededResponse(
+        'Rate limit exceeded. Maximum 120 unverified unsubscribe requests per minute per client IP.',
+        EMAIL_UNSUBSCRIBE_NO_STORE_HEADERS,
+        60
+      );
+    }
+  }
+
   const extracted = await extractPostUnsubscribeToken(request, envSource);
   if (!extracted.ok) {
     return extracted.response;
   }
 
-  const verified = verifyEmailUnsubscribeToken(extracted.token, secret);
+  const verified =
+    preVerifiedQuery?.ok && extracted.token === queryToken
+      ? preVerifiedQuery
+      : verifyEmailUnsubscribeToken(extracted.token, secret);
   if (!verified.ok) {
     return jsonNoStore(400, {
       ok: false,
@@ -880,13 +952,14 @@ export async function handleEmailUnsubscribePost(
     });
   }
 
-  const uidLimiter = deps?.uidRateLimiter ?? emailUnsubscribeUidRateLimiter;
-  if (!uidLimiter.allow(verified.payload.uid)) {
-    return rateLimitExceededResponse(
-      'Rate limit exceeded. Maximum 20 unsubscribe requests per minute per account.',
-      EMAIL_UNSUBSCRIBE_NO_STORE_HEADERS,
-      60
-    );
+  if (rateLimitedUid !== verified.payload.uid) {
+    if (!uidLimiter.allow(verified.payload.uid)) {
+      return rateLimitExceededResponse(
+        'Rate limit exceeded. Maximum 20 unsubscribe requests per minute per account.',
+        EMAIL_UNSUBSCRIBE_NO_STORE_HEADERS,
+        60
+      );
+    }
   }
 
   const rawWebhook = readEnvString(
