@@ -135,8 +135,12 @@ export const BOOTSTRAP_SQL = `CREATE ROLE anon; CREATE ROLE authenticated; CREAT
 export const SESSION_RESET_SQL =
   'RESET ROLE;\nRESET SESSION AUTHORIZATION;\nDISCARD ALL;\n\\set ON_ERROR_STOP 1';
 
+export const POSTGRES_IMAGE = 'postgres:17-alpine';
+
 // eslint-disable-next-line no-control-regex
 const CONTROL_CHAR_RE = /[\u0000-\u001F\u007F-\u009F]/;
+// eslint-disable-next-line no-control-regex
+const CONTROL_CHAR_GLOBAL_RE = /[\u0000-\u001F\u007F-\u009F]/g;
 // eslint-disable-next-line no-control-regex
 const NON_WS_CONTROL_CHAR_RE =
   /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F]/;
@@ -145,6 +149,7 @@ const NON_WS_CONTROL_CHAR_GLOBAL_RE =
   /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F]/g;
 
 const CONTAINER_NAME_RE = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$/;
+const DOCKER_IMAGE_REF_RE = /^[a-zA-Z0-9][a-zA-Z0-9._/:@-]{0,511}$/;
 const SQL_ROLE_RE = /^[a-zA-Z_][a-zA-Z0-9_$]{0,62}$/;
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const ALLOWED_ENCODINGS = new Set(['utf8', 'utf-8']);
@@ -158,11 +163,24 @@ const DEFAULT_MIGRATION_TIMEOUT_MS = 180_000;
 const MAX_BUFFER_BYTES = 256 * 1024 * 1024;
 const DEFAULT_BATCH_MAX_BUFFER_BYTES = 16 * 1024 * 1024;
 const MAX_SLEEP_MS = 60_000;
+const MAX_IMAGE_REF_LEN = 512;
+const DEFAULT_PULL_MAX_ATTEMPTS = 4;
+const MAX_PULL_ATTEMPTS = 10;
+const DEFAULT_PULL_RETRY_DELAY_MS = 2_000;
+const DEFAULT_IMAGE_INSPECT_TIMEOUT_MS = 15_000;
+const DEFAULT_IMAGE_PULL_TIMEOUT_MS = 90_000;
 const DEFAULT_ERROR_MAX_LEN = 4_000;
 const MAX_MARKER_LABEL_LEN = 200;
+const MAX_RETRY_DIAG_LEN = 240;
 const STEP_MARKER_LINE_RE = /^=== MIGRATION \[(\d+)\] [^\r\n]* ===\r?$/gm;
 const BATCH_COMPLETE_LINE_RE =
   /^=== RATE_DB_BATCH_COMPLETE \[(\d+)\] ===\r?$/gm;
+const DAEMON_UNAVAILABLE_RE =
+  /(?:cannot connect to the docker daemon|is the docker daemon running|docker daemon is not running|failed to connect to the docker api|permission denied while trying to connect to the docker daemon|error during connect)/i;
+const NON_TRANSIENT_DOCKER_PULL_RE =
+  /(?:manifest unknown|pull access denied|requested access to the resource is denied|repository does not exist|unauthorized|authentication required|invalid reference format|no matching manifest|cannot connect to the docker daemon|is the docker daemon running|docker daemon is not running|failed to connect to the docker api|permission denied while trying to connect to the docker daemon|error during connect)/i;
+const TRANSIENT_DOCKER_PULL_RE =
+  /(?:\b(?:429|502|503|504)\b|bad gateway|service unavailable|gateway timeout|too many requests|toomanyrequests|tls handshake timeout|i\/o timeout|unexpected eof|connection reset|failed to copy|httpreadseeker|client\.timeout exceeded|context deadline exceeded|\btimed out\b|\bETIMEDOUT\b|\bECONNRESET\b|\bEAI_AGAIN\b)/i;
 
 function hasLoneSurrogate(str) {
   for (let i = 0; i < str.length; i += 1) {
@@ -279,6 +297,51 @@ export function sanitizeErrorText(value, maxLen = DEFAULT_ERROR_MAX_LEN) {
     ''
   );
   return truncateSafe(cleaned, maxLen);
+}
+
+function sanitizeSingleLine(value, maxLen = MAX_RETRY_DIAG_LEN) {
+  if (typeof value !== 'string') return '';
+  const cleaned = stripLoneSurrogates(value)
+    .replace(CONTROL_CHAR_GLOBAL_RE, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return truncateSafe(cleaned, maxLen);
+}
+
+export function validateDockerImageRef(image) {
+  if (
+    typeof image !== 'string' ||
+    image.length === 0 ||
+    image.length > MAX_IMAGE_REF_LEN ||
+    hasControlOrLoneSurrogate(image) ||
+    !DOCKER_IMAGE_REF_RE.test(image) ||
+    /[/:@]$/.test(image) ||
+    /\/\/|::|@@|:@|@:/.test(image) ||
+    /(?:^|\/)\.\.(?:\/|$)/.test(image)
+  ) {
+    throw new TypeError(
+      'Docker image reference must be a valid non-empty image ref without control characters or leading dashes'
+    );
+  }
+  return image;
+}
+
+export function isTransientDockerPullError(error) {
+  let text = '';
+  if (typeof error === 'string') {
+    text = error;
+  } else {
+    try {
+      if (error instanceof Error && typeof error.message === 'string') {
+        text = error.message;
+      }
+    } catch {
+      return false;
+    }
+  }
+  if (!text) return false;
+  if (NON_TRANSIENT_DOCKER_PULL_RE.test(text)) return false;
+  return TRANSIENT_DOCKER_PULL_RE.test(text);
 }
 
 export function validateContainerName(name) {
@@ -635,6 +698,227 @@ const sleep = (ms) => {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 };
 
+const defaultStderrWrite = (line) => {
+  process.stderr.write(line);
+};
+
+function formatDockerFailureMessage(result, fallbackAction) {
+  const parts = [
+    typeof result?.error?.message === 'string' ? result.error.message : '',
+    typeof result?.stderr === 'string' ? result.stderr : '',
+    typeof result?.stdout === 'string' ? result.stdout : '',
+  ].filter((part) => part.trim().length > 0);
+  const raw =
+    parts.length > 0
+      ? parts.join('\n')
+      : `${fallbackAction} exited with status ${String(result?.status)}`;
+  return sanitizeErrorText(raw);
+}
+
+function validateEnsureDockerImageOptions(options = {}) {
+  if (options === undefined) {
+    return {
+      maxAttempts: DEFAULT_PULL_MAX_ATTEMPTS,
+      retryDelayMs: DEFAULT_PULL_RETRY_DELAY_MS,
+      inspectTimeoutMs: DEFAULT_IMAGE_INSPECT_TIMEOUT_MS,
+      pullTimeoutMs: DEFAULT_IMAGE_PULL_TIMEOUT_MS,
+    };
+  }
+  if (!isPlainObject(options)) {
+    throw new TypeError('ensureDockerImage options must be a plain object');
+  }
+  assertNoForbiddenOwnKeys(options, 'ensureDockerImage options');
+
+  const rawMaxAttempts = readOwnProp(
+    options,
+    'maxAttempts',
+    'ensureDockerImage options'
+  );
+  const maxAttempts =
+    rawMaxAttempts === undefined
+      ? DEFAULT_PULL_MAX_ATTEMPTS
+      : assertSafePositiveInt(
+          rawMaxAttempts,
+          MAX_PULL_ATTEMPTS,
+          'ensureDockerImage options.maxAttempts'
+        );
+
+  const rawRetryDelayMs = readOwnProp(
+    options,
+    'retryDelayMs',
+    'ensureDockerImage options'
+  );
+  let retryDelayMs = DEFAULT_PULL_RETRY_DELAY_MS;
+  if (rawRetryDelayMs !== undefined) {
+    if (!isSafeIntInRange(rawRetryDelayMs, 0, MAX_SLEEP_MS)) {
+      throw new RangeError(
+        `ensureDockerImage options.retryDelayMs must be a safe integer between 0 and ${MAX_SLEEP_MS}`
+      );
+    }
+    retryDelayMs = rawRetryDelayMs;
+  }
+
+  const rawInspectTimeoutMs = readOwnProp(
+    options,
+    'inspectTimeoutMs',
+    'ensureDockerImage options'
+  );
+  const inspectTimeoutMs =
+    rawInspectTimeoutMs === undefined
+      ? DEFAULT_IMAGE_INSPECT_TIMEOUT_MS
+      : assertSafePositiveInt(
+          rawInspectTimeoutMs,
+          MAX_TIMEOUT_MS,
+          'ensureDockerImage options.inspectTimeoutMs'
+        );
+
+  const rawPullTimeoutMs = readOwnProp(
+    options,
+    'pullTimeoutMs',
+    'ensureDockerImage options'
+  );
+  const pullTimeoutMs =
+    rawPullTimeoutMs === undefined
+      ? DEFAULT_IMAGE_PULL_TIMEOUT_MS
+      : assertSafePositiveInt(
+          rawPullTimeoutMs,
+          MAX_TIMEOUT_MS,
+          'ensureDockerImage options.pullTimeoutMs'
+        );
+
+  return { maxAttempts, retryDelayMs, inspectTimeoutMs, pullTimeoutMs };
+}
+
+function validateEnsureDockerImageRuntime(runtime = {}) {
+  if (runtime === undefined) {
+    return {
+      spawnSyncImpl: spawnSync,
+      sleepImpl: sleep,
+      stderrWriteImpl: defaultStderrWrite,
+    };
+  }
+  if (!isPlainObject(runtime)) {
+    throw new TypeError('ensureDockerImage runtime must be a plain object');
+  }
+  assertNoForbiddenOwnKeys(runtime, 'ensureDockerImage runtime');
+
+  const rawSpawnSync = readOwnProp(
+    runtime,
+    'spawnSyncImpl',
+    'ensureDockerImage runtime'
+  );
+  const spawnSyncImpl = rawSpawnSync === undefined ? spawnSync : rawSpawnSync;
+  if (typeof spawnSyncImpl !== 'function') {
+    throw new TypeError(
+      'ensureDockerImage runtime.spawnSyncImpl must be a function'
+    );
+  }
+
+  const rawSleep = readOwnProp(
+    runtime,
+    'sleepImpl',
+    'ensureDockerImage runtime'
+  );
+  const sleepImpl = rawSleep === undefined ? sleep : rawSleep;
+  if (typeof sleepImpl !== 'function') {
+    throw new TypeError(
+      'ensureDockerImage runtime.sleepImpl must be a function'
+    );
+  }
+
+  const rawStderrWrite = readOwnProp(
+    runtime,
+    'stderrWriteImpl',
+    'ensureDockerImage runtime'
+  );
+  const stderrWriteImpl =
+    rawStderrWrite === undefined ? defaultStderrWrite : rawStderrWrite;
+  if (typeof stderrWriteImpl !== 'function') {
+    throw new TypeError(
+      'ensureDockerImage runtime.stderrWriteImpl must be a function'
+    );
+  }
+
+  return { spawnSyncImpl, sleepImpl, stderrWriteImpl };
+}
+
+/**
+ * Ensures a Docker image is cached locally before `docker run`, checking
+ * `docker image inspect` first (zero network calls on cache hit) and retrying
+ * `docker pull` with bounded exponential backoff only on transient registry or
+ * network failures.
+ */
+export function ensureDockerImage(image, options = {}, runtime = {}) {
+  const safeImage = validateDockerImageRef(image);
+  const { maxAttempts, retryDelayMs, inspectTimeoutMs, pullTimeoutMs } =
+    validateEnsureDockerImageOptions(options);
+  const { spawnSyncImpl, sleepImpl, stderrWriteImpl } =
+    validateEnsureDockerImageRuntime(runtime);
+
+  const inspectResult = spawnSyncImpl(
+    'docker',
+    ['image', 'inspect', safeImage],
+    validateDockerOptions({ encoding: 'utf8', timeout: inspectTimeoutMs })
+  );
+  if (inspectResult && !inspectResult.error && inspectResult.status === 0) {
+    return { image: safeImage, pulled: false, attempts: 0 };
+  }
+
+  const inspectErrCode =
+    typeof inspectResult?.error?.code === 'string'
+      ? inspectResult.error.code
+      : '';
+  const inspectMsg = formatDockerFailureMessage(
+    inspectResult,
+    'docker image inspect'
+  );
+  if (inspectErrCode === 'ENOENT' || DAEMON_UNAVAILABLE_RE.test(inspectMsg)) {
+    throw new Error(
+      sanitizeErrorText(
+        `docker image inspect ${safeImage} failed: ${inspectMsg}`
+      )
+    );
+  }
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    const pullResult = spawnSyncImpl(
+      'docker',
+      ['pull', safeImage],
+      validateDockerOptions({ encoding: 'utf8', timeout: pullTimeoutMs })
+    );
+    if (pullResult && !pullResult.error && pullResult.status === 0) {
+      return { image: safeImage, pulled: true, attempts: attempt };
+    }
+
+    const errCode =
+      typeof pullResult?.error?.code === 'string' ? pullResult.error.code : '';
+    const errMsg = formatDockerFailureMessage(pullResult, 'docker pull');
+    const transient =
+      errCode === 'ETIMEDOUT' || isTransientDockerPullError(errMsg);
+
+    if (!transient) {
+      throw new Error(
+        sanitizeErrorText(`docker pull ${safeImage} failed: ${errMsg}`)
+      );
+    }
+
+    if (attempt >= maxAttempts) {
+      throw new Error(
+        sanitizeErrorText(
+          `docker pull ${safeImage} failed after ${attempt} attempt${attempt === 1 ? '' : 's'}: ${errMsg}`
+        )
+      );
+    }
+
+    const delayMs = Math.min(MAX_SLEEP_MS, retryDelayMs * 2 ** (attempt - 1));
+    const diagSummary = sanitizeSingleLine(errMsg, MAX_RETRY_DIAG_LEN);
+    stderrWriteImpl(
+      `[rate-db] docker pull ${safeImage} failed (attempt ${attempt}/${maxAttempts}, retrying in ${delayMs}ms): ${diagSummary}\n`
+    );
+    sleepImpl(delayMs);
+  }
+}
+
 // Keep `\warn` marker labels strictly within safe ASCII identifier/punctuation
 // characters (no `:`, `\`, quotes, backticks, or `$`) so `psql`'s meta-command
 // scanner can never evaluate shell backticks or `:var` interpolations.
@@ -866,7 +1150,12 @@ export function parseMigrationBatchFailure({ result, steps } = {}) {
 
 function validateStartRateDbRuntime(runtime = {}) {
   if (runtime === undefined) {
-    return { spawnSyncImpl: spawnSync, sleepImpl: sleep, nowImpl: Date.now };
+    return {
+      spawnSyncImpl: spawnSync,
+      sleepImpl: sleep,
+      nowImpl: Date.now,
+      stderrWriteImpl: defaultStderrWrite,
+    };
   }
   if (!isPlainObject(runtime)) {
     throw new TypeError('startRateDb runtime must be a plain object');
@@ -895,7 +1184,20 @@ function validateStartRateDbRuntime(runtime = {}) {
     throw new TypeError('startRateDb runtime.nowImpl must be a function');
   }
 
-  return { spawnSyncImpl, sleepImpl, nowImpl };
+  const rawStderrWrite = readOwnProp(
+    runtime,
+    'stderrWriteImpl',
+    'startRateDb runtime'
+  );
+  const stderrWriteImpl =
+    rawStderrWrite === undefined ? defaultStderrWrite : rawStderrWrite;
+  if (typeof stderrWriteImpl !== 'function') {
+    throw new TypeError(
+      'startRateDb runtime.stderrWriteImpl must be a function'
+    );
+  }
+
+  return { spawnSyncImpl, sleepImpl, nowImpl, stderrWriteImpl };
 }
 
 /**
@@ -916,7 +1218,7 @@ export function startRateDb(config, runtime = {}) {
     migrationTimeoutMs,
     migrations: validatedMigrations,
   } = validateStartRateDbConfig(config);
-  const { spawnSyncImpl, sleepImpl, nowImpl } =
+  const { spawnSyncImpl, sleepImpl, nowImpl, stderrWriteImpl } =
     validateStartRateDbRuntime(runtime);
   const migrations = validatedMigrations ?? readMigrations();
 
@@ -946,6 +1248,12 @@ export function startRateDb(config, runtime = {}) {
   const stop = () =>
     spawnSyncImpl('docker', ['rm', '--force', name], { timeout: 30_000 });
 
+  ensureDockerImage(
+    POSTGRES_IMAGE,
+    {},
+    { spawnSyncImpl, sleepImpl, stderrWriteImpl }
+  );
+
   docker(
     [
       'run',
@@ -956,7 +1264,7 @@ export function startRateDb(config, runtime = {}) {
       '-e',
       'POSTGRES_PASSWORD=local-test-only',
       ...runArgs,
-      'postgres:17-alpine',
+      POSTGRES_IMAGE,
     ],
     {
       timeout: runTimeoutMs,

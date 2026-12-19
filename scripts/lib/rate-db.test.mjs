@@ -15,10 +15,13 @@ import {
   BUSINESS_CLAIMS_PREREQ_SQL,
   BUSINESS_PROFILES_MIGRATION,
   NOT_REPLAYED,
+  POSTGRES_IMAGE,
   SESSION_RESET_SQL,
   buildMigrationBatchStream,
   docker,
+  ensureDockerImage,
   hasMigrationBatchCompletionMarker,
+  isTransientDockerPullError,
   normalizeSqlBody,
   parseMigrationBatchFailure,
   readMigrations,
@@ -29,6 +32,7 @@ import {
   truncateSafe,
   validateContainerName,
   validateDockerArgs,
+  validateDockerImageRef,
   validateDockerOptions,
   validateMigrationsList,
   validateSqlInput,
@@ -581,11 +585,397 @@ test('parseMigrationBatchFailure attributes exact failing migration, pass, prere
   );
 });
 
+test('validateDockerImageRef and isTransientDockerPullError validate image refs and classify pull errors accurately', () => {
+  assert.equal(POSTGRES_IMAGE, 'postgres:17-alpine');
+
+  for (const ok of [
+    POSTGRES_IMAGE,
+    'postgrest/postgrest:v16.4@sha256:d155c6718ed9a9f990d159a2ab7c0a3f16944dbb6d0a0344557421042acfe0df',
+    'ghcr.io/org/repo:1.0_rc1',
+    'localhost:5000/app/service:v2',
+    'alpine',
+  ]) {
+    assert.equal(validateDockerImageRef(ok), ok);
+  }
+
+  for (const bad of [
+    '',
+    null,
+    undefined,
+    42,
+    '-q',
+    '--platform=linux/amd64',
+    'postgres:17 alpine',
+    'postgres:17-alpine\n',
+    'postgres:17-alpine\0',
+    'postgres:17-alpine\uD800',
+    'postgres:',
+    'postgres@',
+    'repo/',
+    'repo//img',
+    'repo::tag',
+    'repo@@sha256:abc',
+    'repo/../img:1',
+    'bad;cmd',
+    'a'.repeat(513),
+  ]) {
+    assert.throws(() => validateDockerImageRef(bad), TypeError);
+  }
+
+  for (const transientMsg of [
+    'Error response from daemon: Head "https://registry-1.docker.io/v2/library/postgres/manifests/17-alpine": received unexpected HTTP status: 502 Bad Gateway',
+    'Error response from daemon: received unexpected HTTP status: 503 Service Unavailable',
+    'Error response from daemon: received unexpected HTTP status: 504 Gateway Timeout',
+    'Error response from daemon: toomanyrequests: You have reached your pull rate limit.',
+    'Error response from daemon: HTTP 429 Too Many Requests',
+    'Error response from daemon: Get "https://registry-1.docker.io/v2/": net/http: TLS handshake timeout',
+    'dial tcp 1.2.3.4:443: i/o timeout',
+    'unexpected EOF',
+    'read tcp 10.0.0.1:1234->1.2.3.4:443: read: connection reset by peer',
+    'failed to copy: httpReadSeeker: failed open: unexpected status code https://registry-1.docker.io/v2/library/postgres/blobs/sha256:abc: 502 Bad Gateway',
+    'spawnSync docker ETIMEDOUT',
+    'read ECONNRESET',
+    'getaddrinfo EAI_AGAIN registry-1.docker.io',
+    new Error('received unexpected HTTP status: 502 Bad Gateway'),
+  ]) {
+    assert.equal(
+      isTransientDockerPullError(transientMsg),
+      true,
+      `expected transient: ${String(transientMsg)}`
+    );
+  }
+
+  const { proxy: revokedErr, revoke } = Proxy.revocable(new Error('502'), {});
+  revoke();
+  const throwingErr = {};
+  Object.defineProperty(throwingErr, 'message', {
+    get() {
+      throw new Error('boom');
+    },
+  });
+
+  for (const nonTransient of [
+    'Error response from daemon: manifest for postgres:502 not found: manifest unknown',
+    'Error response from daemon: pull access denied for private/repo, repository does not exist or may require docker login',
+    'Error response from daemon: requested access to the resource is denied',
+    'Error response from daemon: Head "https://registry-1.docker.io/v2/": unauthorized: incorrect username or password',
+    'failed to copy: httpReadSeeker: failed open: unexpected status code https://registry-1.docker.io/v2/...: 401 Unauthorized',
+    'Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?',
+    'error during connect: Get "http://%2F%2F.%2Fpipe%2FdockerDesktopLinuxEngine": file not found',
+    'invalid reference format',
+    'no matching manifest for linux/arm64/v8 in the manifest list entries',
+    'spawnSync docker ENOENT',
+    '',
+    null,
+    undefined,
+    123,
+    {},
+    revokedErr,
+    throwingErr,
+  ]) {
+    assert.equal(
+      isTransientDockerPullError(nonTransient),
+      false,
+      `expected non-transient: ${typeof nonTransient === 'string' ? nonTransient : typeof nonTransient}`
+    );
+  }
+});
+
+test('ensureDockerImage skips pull on local cache hit, retries transient errors with capped backoff, and fails fast on permanent errors', () => {
+  // 1. Locally cached image incurs zero pull calls and zero sleep.
+  const cachedCalls = [];
+  const cachedSleeps = [];
+  const cachedLogs = [];
+  const cachedRes = ensureDockerImage(
+    POSTGRES_IMAGE,
+    {},
+    {
+      spawnSyncImpl: (cmd, args, opts) => {
+        cachedCalls.push({ cmd, args, opts });
+        return { status: 0, stdout: '[{"Id":"sha256:abc"}]\n', stderr: '' };
+      },
+      sleepImpl: (ms) => cachedSleeps.push(ms),
+      stderrWriteImpl: (line) => cachedLogs.push(line),
+    }
+  );
+  assert.deepEqual(cachedRes, {
+    image: POSTGRES_IMAGE,
+    pulled: false,
+    attempts: 0,
+  });
+  assert.equal(cachedCalls.length, 1);
+  assert.deepEqual(cachedCalls[0].args, ['image', 'inspect', POSTGRES_IMAGE]);
+  assert.deepEqual(cachedSleeps, []);
+  assert.deepEqual(cachedLogs, []);
+
+  // 2. Missing locally, pulls once and succeeds on attempt 1.
+  const singleCalls = [];
+  const singleSleeps = [];
+  const singleRes = ensureDockerImage(
+    POSTGRES_IMAGE,
+    {},
+    {
+      spawnSyncImpl: (_cmd, args) => {
+        singleCalls.push(args);
+        if (args[0] === 'image' && args[1] === 'inspect') {
+          return {
+            status: 1,
+            stdout: '[]\n',
+            stderr: `Error response from daemon: No such image: ${POSTGRES_IMAGE}\n`,
+          };
+        }
+        return { status: 0, stdout: 'Status: Downloaded newer image\n', stderr: '' };
+      },
+      sleepImpl: (ms) => singleSleeps.push(ms),
+      stderrWriteImpl: () => {
+        throw new Error('should not log retry on first-attempt success');
+      },
+    }
+  );
+  assert.deepEqual(singleRes, {
+    image: POSTGRES_IMAGE,
+    pulled: true,
+    attempts: 1,
+  });
+  assert.deepEqual(singleCalls, [
+    ['image', 'inspect', POSTGRES_IMAGE],
+    ['pull', POSTGRES_IMAGE],
+  ]);
+  assert.deepEqual(singleSleeps, []);
+
+  // 3. Transient 502 and unexpected EOF retry with exponential backoff and sanitized stderr diagnostics.
+  let pullAttempt = 0;
+  const retrySleeps = [];
+  const retryLogs = [];
+  const retryRes = ensureDockerImage(
+    POSTGRES_IMAGE,
+    { maxAttempts: 4, retryDelayMs: 2_000 },
+    {
+      spawnSyncImpl: (_cmd, args) => {
+        if (args[0] === 'image' && args[1] === 'inspect') {
+          return { status: 1, stdout: '', stderr: 'No such image' };
+        }
+        pullAttempt += 1;
+        if (pullAttempt === 1) {
+          return {
+            status: 1,
+            stdout: '',
+            stderr:
+              'Error response from daemon:\r\n\u001b[31mreceived unexpected HTTP status: 502 Bad Gateway\u0000\uD800\n',
+          };
+        }
+        if (pullAttempt === 2) {
+          return {
+            status: 1,
+            stdout: '',
+            stderr: 'unexpected EOF\n',
+          };
+        }
+        return { status: 0, stdout: 'Pulled\n', stderr: '' };
+      },
+      sleepImpl: (ms) => retrySleeps.push(ms),
+      stderrWriteImpl: (line) => retryLogs.push(line),
+    }
+  );
+  assert.deepEqual(retryRes, {
+    image: POSTGRES_IMAGE,
+    pulled: true,
+    attempts: 3,
+  });
+  assert.deepEqual(retrySleeps, [2_000, 4_000]);
+  assert.equal(retryLogs.length, 2);
+  for (const line of retryLogs) {
+    assert.ok(line.endsWith('\n'));
+    const body = line.slice(0, -1);
+    // eslint-disable-next-line no-control-regex
+    assert.equal(/[\u0000-\u001F\u007F-\u009F]/.test(body), false);
+    assert.equal(body.includes('\uD800'), false);
+  }
+  assert.match(retryLogs[0], /attempt 1\/4, retrying in 2000ms.*502 Bad Gateway/);
+  assert.match(retryLogs[1], /attempt 2\/4, retrying in 4000ms.*unexpected EOF/);
+
+  // 4. Spawn timeout (ETIMEDOUT) is treated as transient and retried.
+  let timeoutAttempt = 0;
+  const timeoutSleeps = [];
+  const timeoutRes = ensureDockerImage(
+    POSTGRES_IMAGE,
+    { maxAttempts: 3, retryDelayMs: 1_000 },
+    {
+      spawnSyncImpl: (_cmd, args) => {
+        if (args[0] === 'image') return { status: 1, stdout: '', stderr: '' };
+        timeoutAttempt += 1;
+        if (timeoutAttempt === 1) {
+          const err = Object.assign(new Error('spawnSync docker ETIMEDOUT'), {
+            code: 'ETIMEDOUT',
+          });
+          return { status: null, error: err, stdout: '', stderr: '' };
+        }
+        return { status: 0, stdout: '', stderr: '' };
+      },
+      sleepImpl: (ms) => timeoutSleeps.push(ms),
+      stderrWriteImpl: () => {},
+    }
+  );
+  assert.equal(timeoutRes.attempts, 2);
+  assert.deepEqual(timeoutSleeps, [1_000]);
+
+  // 5. Non-transient pull errors (manifest unknown, unauthorized, pull access denied) fail fast on attempt 1.
+  for (const permanentErr of [
+    'Error response from daemon: manifest for postgres:999 not found: manifest unknown',
+    'Error response from daemon: unauthorized: authentication required',
+    'Error response from daemon: pull access denied for private/img',
+  ]) {
+    let pulls = 0;
+    const sleeps = [];
+    assert.throws(
+      () =>
+        ensureDockerImage(
+          POSTGRES_IMAGE,
+          { maxAttempts: 4, retryDelayMs: 500 },
+          {
+            spawnSyncImpl: (_cmd, args) => {
+              if (args[0] === 'image') return { status: 1, stdout: '', stderr: '' };
+              pulls += 1;
+              return { status: 1, stdout: '', stderr: permanentErr };
+            },
+            sleepImpl: (ms) => sleeps.push(ms),
+            stderrWriteImpl: () => {
+              throw new Error('must not log retry for non-transient error');
+            },
+          }
+        ),
+      /docker pull postgres:17-alpine failed:/
+    );
+    assert.equal(pulls, 1);
+    assert.deepEqual(sleeps, []);
+  }
+
+  // 6. Daemon unreachable or ENOENT during inspect fails immediately without calling docker pull.
+  for (const inspectFail of [
+    {
+      status: 1,
+      stdout: '',
+      stderr:
+        'Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?',
+    },
+    {
+      status: null,
+      error: Object.assign(new Error('spawnSync docker ENOENT'), {
+        code: 'ENOENT',
+      }),
+      stdout: '',
+      stderr: '',
+    },
+  ]) {
+    let pullCalled = false;
+    assert.throws(
+      () =>
+        ensureDockerImage(
+          POSTGRES_IMAGE,
+          {},
+          {
+            spawnSyncImpl: (_cmd, args) => {
+              if (args[0] === 'pull') pullCalled = true;
+              return inspectFail;
+            },
+            sleepImpl: () => {},
+            stderrWriteImpl: () => {},
+          }
+        ),
+      /docker image inspect postgres:17-alpine failed:/
+    );
+    assert.equal(pullCalled, false);
+  }
+
+  // 7. Exhausting all attempts caps backoff at MAX_SLEEP_MS (60_000) and throws sanitized error.
+  let exhaustedPulls = 0;
+  const cappedSleeps = [];
+  assert.throws(
+    () =>
+      ensureDockerImage(
+        POSTGRES_IMAGE,
+        { maxAttempts: 4, retryDelayMs: 30_000 },
+        {
+          spawnSyncImpl: (_cmd, args) => {
+            if (args[0] === 'image') return { status: 1, stdout: '', stderr: '' };
+            exhaustedPulls += 1;
+            return {
+              status: 1,
+              stdout: '',
+              stderr: '503 Service Unavailable\u0007\uD800',
+            };
+          },
+          sleepImpl: (ms) => cappedSleeps.push(ms),
+          stderrWriteImpl: () => {},
+        }
+      ),
+    (err) => {
+      assert.match(
+        err.message,
+        /docker pull postgres:17-alpine failed after 4 attempts: 503 Service Unavailable/
+      );
+      assert.equal(err.message.includes('\u0007'), false);
+      assert.equal(err.message.includes('\uD800'), false);
+      return true;
+    }
+  );
+  assert.equal(exhaustedPulls, 4);
+  assert.deepEqual(cappedSleeps, [30_000, 60_000, 60_000]);
+
+  // 8. Validates options and runtime strictly.
+  assert.throws(() => ensureDockerImage('-bad-image'), TypeError);
+  assert.throws(() => ensureDockerImage(POSTGRES_IMAGE, null), TypeError);
+  assert.throws(() => ensureDockerImage(POSTGRES_IMAGE, {}, null), TypeError);
+  for (const badAttempts of [-0, 0, -1, 1.5, 11, NaN, Infinity, '4']) {
+    assert.throws(
+      () => ensureDockerImage(POSTGRES_IMAGE, { maxAttempts: badAttempts }),
+      RangeError
+    );
+  }
+  for (const badDelay of [-0, -1, 1.5, 60_001, NaN, Infinity, '100']) {
+    assert.throws(
+      () => ensureDockerImage(POSTGRES_IMAGE, { retryDelayMs: badDelay }),
+      RangeError
+    );
+  }
+  for (const badTimeout of [-0, 0, -1, 600_001, NaN, '100']) {
+    assert.throws(
+      () => ensureDockerImage(POSTGRES_IMAGE, { inspectTimeoutMs: badTimeout }),
+      RangeError
+    );
+    assert.throws(
+      () => ensureDockerImage(POSTGRES_IMAGE, { pullTimeoutMs: badTimeout }),
+      RangeError
+    );
+  }
+  assert.throws(
+    () => ensureDockerImage(POSTGRES_IMAGE, {}, { spawnSyncImpl: 'bad' }),
+    TypeError
+  );
+  assert.throws(
+    () => ensureDockerImage(POSTGRES_IMAGE, {}, { sleepImpl: 'bad' }),
+    TypeError
+  );
+  assert.throws(
+    () => ensureDockerImage(POSTGRES_IMAGE, {}, { stderrWriteImpl: 'bad' }),
+    TypeError
+  );
+  const pollutedOpts = {};
+  Object.defineProperty(pollutedOpts, '__proto__', {
+    value: {},
+    enumerable: true,
+  });
+  assert.throws(() => ensureDockerImage(POSTGRES_IMAGE, pollutedOpts), TypeError);
+});
+
 test('startRateDb boots with <= 2 docker exec calls and attributes batched psql errors', () => {
   const calls = [];
   let logPolls = 0;
   const mockSpawnSync = (cmd, args, options) => {
     calls.push({ cmd, args, options });
+    if (args[0] === 'image' && args[1] === 'inspect') {
+      return { status: 0, stdout: '[{"Id":"sha256:cached"}]\n', stderr: '' };
+    }
     if (args[0] === 'run') {
       return { status: 0, stdout: 'container-id\n', stderr: '' };
     }
@@ -636,6 +1026,10 @@ test('startRateDb boots with <= 2 docker exec calls and attributes batched psql 
     }
   );
 
+  assert.deepEqual(calls[0].args, ['image', 'inspect', POSTGRES_IMAGE]);
+  assert.equal(calls[1].args[0], 'run');
+  assert.equal(calls[1].args.at(-1), POSTGRES_IMAGE);
+
   const execCalls = calls.filter((c) => c.args[0] === 'exec');
   assert.equal(
     execCalls.length,
@@ -658,6 +1052,66 @@ test('startRateDb boots with <= 2 docker exec calls and attributes batched psql 
   assert.equal(db.asRole('anon', 'SELECT 1'), 'ok');
   db.stop();
 
+  // startRateDb retries a transient 502 docker pull before calling docker run.
+  let startPulls = 0;
+  const startPullSleeps = [];
+  const startPullLogs = [];
+  const recoveredDb = startRateDb(
+    {
+      name: 'rate-pull-retry-db',
+      migrations: [],
+    },
+    {
+      spawnSyncImpl: (_cmd, args, options) => {
+        if (args[0] === 'image' && args[1] === 'inspect') {
+          return { status: 1, stdout: '', stderr: 'No such image' };
+        }
+        if (args[0] === 'pull') {
+          startPulls += 1;
+          if (startPulls === 1) {
+            return {
+              status: 1,
+              stdout: '',
+              stderr: 'received unexpected HTTP status: 502 Bad Gateway',
+            };
+          }
+          return { status: 0, stdout: 'Pulled\n', stderr: '' };
+        }
+        if (args[0] === 'run') return { status: 0, stdout: 'id', stderr: '' };
+        if (args[0] === 'logs') {
+          return {
+            status: 0,
+            stdout:
+              'database system is ready to accept connections\ndatabase system is ready to accept connections\n',
+            stderr: '',
+          };
+        }
+        if (args[0] === 'exec' && args.some((a) => a.includes('pg_isready'))) {
+          return { status: 0, stdout: '', stderr: '' };
+        }
+        if (args[0] === 'exec' && args.includes('psql')) {
+          const sentinelMatch = /=== RATE_DB_BATCH_COMPLETE \[\d+\] ===/.exec(
+            options?.input ?? ''
+          );
+          return {
+            status: 0,
+            stdout: '',
+            stderr: sentinelMatch ? `${sentinelMatch[0]}\n` : '',
+          };
+        }
+        return { status: 0, stdout: '', stderr: '' };
+      },
+      sleepImpl: (ms) => startPullSleeps.push(ms),
+      nowImpl: () => 0,
+      stderrWriteImpl: (line) => startPullLogs.push(line),
+    }
+  );
+  assert.equal(startPulls, 2);
+  assert.deepEqual(startPullSleeps, [2_000]);
+  assert.equal(startPullLogs.length, 1);
+  assert.match(startPullLogs[0], /502 Bad Gateway/);
+  recoveredDb.stop();
+
   // Failing batched psql throws exact migration + pass attribution.
   assert.throws(
     () =>
@@ -672,6 +1126,9 @@ test('startRateDb boots with <= 2 docker exec calls and attributes batched psql 
         },
         {
           spawnSyncImpl: (_cmd, args) => {
+            if (args[0] === 'image' && args[1] === 'inspect') {
+              return { status: 0, stdout: '[]\n', stderr: '' };
+            }
             if (args[0] === 'run') return { status: 0, stdout: 'id', stderr: '' };
             if (args[0] === 'logs') {
               return {
