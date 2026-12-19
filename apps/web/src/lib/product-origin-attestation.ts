@@ -400,6 +400,30 @@ export function parseOriginEvidenceUidParam(rawUid: unknown): Hex32 | null {
   return match[1].toLowerCase() as Hex32;
 }
 
+/**
+ * Parses an optional `chain` query parameter for `/api/v1/rate/origin-evidence/[uid]`.
+ * - `null` or `undefined` (omitted): defaults to DOS Chain Mainnet (`7979`).
+ * - `'mainnet'` or `'7979'` (case-insensitive, trimmed): `7979`.
+ * - `'testnet'` or `'3939'` (case-insensitive, trimmed): `3939`.
+ * - Any other value (including empty string `""` when `?chain=` is passed): `null`.
+ */
+export function parseOriginEvidenceChainParam(
+  rawChain: unknown
+): DosChainId | null {
+  if (rawChain === null || rawChain === undefined) {
+    return DOS_CHAIN_MAINNET_CONFIG.chainId;
+  }
+  if (typeof rawChain !== 'string') return null;
+  const normalized = rawChain.trim().toLowerCase();
+  if (normalized === 'mainnet' || normalized === '7979') {
+    return DOS_CHAIN_MAINNET_CONFIG.chainId;
+  }
+  if (normalized === 'testnet' || normalized === '3939') {
+    return DOS_CHAIN_TESTNET_CONFIG.chainId;
+  }
+  return null;
+}
+
 export function normalizeHex32(raw: unknown): Hex32 | null {
   if (typeof raw !== 'string') return null;
   const trimmed = raw.trim();
@@ -407,7 +431,10 @@ export function normalizeHex32(raw: unknown): Hex32 | null {
   return trimmed.toLowerCase() as Hex32;
 }
 
-export function buildOriginEvidencePath(uid: Hex32): string {
+export function buildOriginEvidencePath(
+  uid: Hex32,
+  network: DosChainNetworkName = 'mainnet'
+): string {
   const normalized = normalizeHex32(uid);
   if (!normalized) {
     throw new OriginAttestationValidationError(
@@ -415,7 +442,9 @@ export function buildOriginEvidencePath(uid: Hex32): string {
       'Attestation UID must be a 32-byte 0x-prefixed hex string.'
     );
   }
-  return `/api/v1/rate/origin-evidence/${normalized}.json`;
+  const cfg = getDosChainConfig(network);
+  const basePath = `/api/v1/rate/origin-evidence/${normalized}.json`;
+  return cfg.network === 'testnet' ? `${basePath}?chain=testnet` : basePath;
 }
 
 export function buildDosChainVerifyApiUrl(
