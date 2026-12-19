@@ -35,6 +35,9 @@ const GTIN_IDENTIFIER_TYPES = new Set([
   'jan',
 ]);
 
+const AUTHORITATIVE_ORIGIN_PROVENANCES: ReadonlySet<ProductOriginProvenance> =
+  new Set(['brand_official', 'regulatory_registry']);
+
 const INSPECT_ORIGIN_HREF = '/inspect?tab=origin';
 
 function provenanceBadgeVariant(
@@ -164,7 +167,8 @@ function renderStandaloneOriginCard(
               {countryLabel}
             </dd>
           </div>
-          {origin.sourceListingCount !== null &&
+          {origin.provenance === 'open_catalog' &&
+            origin.sourceListingCount !== null &&
             origin.sourceListingCount > 0 && (
               <div className="flex flex-wrap gap-x-[6px]">
                 <dt className="text-fg-secondary">
@@ -200,9 +204,16 @@ function renderStandaloneOriginCard(
 
 function renderIdentifierCard(
   item: ProductIdentifierRecord,
+  canonicalOrigin: CanonicalDisplayOrigin | null,
   locale: string | null | undefined,
   t: OriginTranslator
 ) {
+  const showIdentifierOriginCountry =
+    Boolean(item.countryOfOrigin) &&
+    !(
+      canonicalOrigin?.source === 'origin_profile' &&
+      !AUTHORITATIVE_ORIGIN_PROVENANCES.has(item.provenance)
+    );
   return (
     <div
       key={item.id}
@@ -227,7 +238,7 @@ function renderIdentifierCard(
             </dd>
           </div>
         )}
-        {item.countryOfOrigin && (
+        {showIdentifierOriginCountry && item.countryOfOrigin && (
           <div className="flex flex-wrap gap-x-[6px]">
             <dt className="text-fg-secondary">{t('fieldCountryOfOrigin')}:</dt>
             <dd className="m-[0px] font-medium text-fg-primary">
@@ -494,7 +505,7 @@ export default function ProductOriginRegulatorySection({
           </h3>
           <div className="grid grid-cols-1 gap-[12px] sm:grid-cols-2">
             {profile.identifiers.map((item) =>
-              renderIdentifierCard(item, locale, t)
+              renderIdentifierCard(item, canonicalOrigin, locale, t)
             )}
           </div>
           <p className="mt-[10px]! mb-[0px]! text-[12px]! leading-[1.45]! text-fg-secondary!">

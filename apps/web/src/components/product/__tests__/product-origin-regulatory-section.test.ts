@@ -695,6 +695,11 @@ describe('ProductOriginRegulatorySection (DOS/Rate#4334)', () => {
     assert.ok(enStandaloneHtml.includes('data-origin-country="TH"'));
     assert.ok(enStandaloneHtml.includes('Thailand (TH)'));
     assert.ok(enStandaloneHtml.includes('Authorized distributor'));
+    assert.equal(
+      enStandaloneHtml.includes('Agreeing retail sources'),
+      false,
+      'authorized_distributor provenance must not show open-catalog retail agreement label'
+    );
     assert.ok(enStandaloneHtml.includes('Product-level manufacturing origin'));
   });
 
@@ -843,6 +848,7 @@ describe('ProductOriginRegulatorySection (DOS/Rate#4334)', () => {
     );
 
     // 2. Standalone originProfile takes precedence over open_catalog identifier
+    //    and suppresses the superseded open_catalog identifier's country row
     const profileOverOpenHtml = renderToStaticMarkup(
       React.createElement(ProductOriginRegulatorySection, {
         profile: {
@@ -887,6 +893,67 @@ describe('ProductOriginRegulatorySection (DOS/Rate#4334)', () => {
     );
     assert.ok(profileOverOpenHtml.includes('data-origin-country="JP"'));
     assert.ok(profileOverOpenHtml.includes('Japan (JP)'));
+    assert.equal(
+      profileOverOpenHtml.includes('China (CN)'),
+      false,
+      'superseded open_catalog identifier must not render a contradicting country row'
+    );
+
+    // 2b. Conflicted originProfile paired with open_catalog identifier MUST stay
+    //     strictly fail-closed and hide the identifier's single country row
+    const conflictedWithOpenIdHtml = renderToStaticMarkup(
+      React.createElement(ProductOriginRegulatorySection, {
+        profile: {
+          schemaReady: true,
+          identifiers: [
+            {
+              id: '10000000-0000-4000-8000-000000004423',
+              masterProductId: masterId,
+              itemId: null,
+              identifierType: 'sku',
+              identifierValue: 'SKU-CONFLICT',
+              normalizedValue: 'SKU-CONFLICT',
+              marketCode: null,
+              gs1PrefixCountry: null,
+              countryOfOrigin: 'DE',
+              authorizedDistributor: null,
+              provenance: 'open_catalog',
+              sourceUrl: null,
+              verifiedAt: null,
+            },
+          ],
+          certifications: [],
+          originProfile: {
+            masterProductId: masterId,
+            countryOfOrigin: null,
+            originStatus: 'conflicted',
+            conflictingCountries: ['CN', 'VN'],
+            provenance: 'open_catalog',
+            sourceUrl: null,
+            sourceListingCount: 2,
+            verifiedAt: null,
+          },
+        },
+        categorySlug: 'air-purifiers',
+        masterProductId: masterId,
+        locale: 'en',
+        t: tEn,
+      })
+    );
+    assert.ok(
+      conflictedWithOpenIdHtml.includes('data-origin-status="conflicted"')
+    );
+    assert.ok(conflictedWithOpenIdHtml.includes('SKU-CONFLICT'));
+    assert.equal(
+      conflictedWithOpenIdHtml.includes('Germany (DE)'),
+      false,
+      'conflicted state must suppress open_catalog identifier single country row'
+    );
+    assert.equal(
+      conflictedWithOpenIdHtml.includes('Manufacturing country on box'),
+      false,
+      'conflicted state must not render any single Manufacturing country on box row'
+    );
 
     // 3. PDV page wires hasStructuredDisplayOrigin(originProfile) to deduplicate origin_country
     const pdvPageSrc = readFileSync(
