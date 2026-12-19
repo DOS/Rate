@@ -1521,6 +1521,70 @@ export class BoundedSlidingWindowRateLimiter {
     };
   }
 
+  /**
+   * Non-mutating check of whether a request of `cost` would be allowed for
+   * `clientKey` at `now` without consuming quota or creating/evicting buckets.
+   */
+  public peek(
+    clientKey: string,
+    now = Date.now(),
+    cost = 1
+  ): RateLimitCheckResult {
+    const safeNow =
+      typeof now === 'number' && Number.isFinite(now) ? now : Date.now();
+    const safeCost =
+      typeof cost === 'number' &&
+      Number.isInteger(cost) &&
+      cost >= 1 &&
+      cost <= 100_000
+        ? cost
+        : 1;
+    const normalizedKey =
+      (typeof clientKey === 'string'
+        ? stripLoneSurrogates(clientKey)
+            .replace(/\p{Cc}+/gu, '')
+            .trim()
+            .slice(0, 128)
+        : '') || 'anon';
+    const existing = this.buckets.get(normalizedKey);
+    if (existing && safeNow < existing.windowResetAt) {
+      const resetSeconds = Math.max(
+        1,
+        Math.ceil((existing.windowResetAt - safeNow) / 1000)
+      );
+      if (existing.count + safeCost > this.maxRequests) {
+        return {
+          allowed: false,
+          limit: this.maxRequests,
+          remaining: 0,
+          resetSeconds,
+        };
+      }
+      return {
+        allowed: true,
+        limit: this.maxRequests,
+        remaining: Math.max(0, this.maxRequests - existing.count),
+        resetSeconds,
+      };
+    }
+
+    const windowSeconds = Math.max(1, Math.ceil(this.windowMs / 1000));
+    if (safeCost > this.maxRequests) {
+      return {
+        allowed: false,
+        limit: this.maxRequests,
+        remaining: 0,
+        resetSeconds: windowSeconds,
+      };
+    }
+    return {
+      allowed: true,
+      limit: this.maxRequests,
+      remaining: this.maxRequests,
+      resetSeconds: windowSeconds,
+    };
+  }
+
   public allow(clientKey: string, now = Date.now()): boolean {
     return this.check(clientKey, now).allowed;
   }

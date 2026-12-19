@@ -166,6 +166,15 @@ export async function GET(request: NextRequest | Request) {
         return invalidGtinResponse(validation.reason, inspectCheck);
       }
 
+      const inspectPreview = inspectRateLimiter.peek(clientKey);
+      if (!inspectPreview.allowed) {
+        rateLimitCheck = inspectPreview;
+        return inspectRateLimitResponse(
+          PUBLIC_API_ERROR_HEADERS,
+          inspectPreview
+        );
+      }
+
       const freshCheck = freshOriginLookupRateLimiter.check(clientKey);
       if (!freshCheck.allowed) {
         rateLimitCheck = freshCheck;
