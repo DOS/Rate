@@ -746,4 +746,82 @@ describe('GET /api/v1/rate/origin-lookup (DOS/Rate#4334)', () => {
       }
     );
   });
+
+  it('validates GTIN before consuming ?fresh=1 quota so invalid/IMEI requests return 400 without burning the 10 req/min live budget (DOS/Rate#4390)', async () => {
+    let supabaseCalls = 0;
+    await withStubbedSupabase(
+      () => {
+        supabaseCalls += 1;
+        return jsonResponse(200, []);
+      },
+      async () => {
+        const clientIp = '203.0.113.24';
+        const invalidCases = [
+          ['', 'INVALID_GTIN'],
+          ['356938035643809', 'IMEI_NOT_ALLOWED'],
+          ['IMEI:356938035643809', 'IMEI_NOT_ALLOWED'],
+          ['3569380356438091', 'IMEI_NOT_ALLOWED'],
+          ['8934563138164', 'INVALID_GTIN'],
+          ['F2LZN123ABCD', 'INVALID_GTIN'],
+          ['1234', 'INVALID_GTIN'],
+        ] as const;
+
+        // Send 7 malformed/IMEI ?fresh=1 requests (including missing code)
+        for (const [code, expectedCode] of invalidCases) {
+          const url =
+            code === ''
+              ? 'https://rate.vn/api/v1/rate/origin-lookup?fresh=1'
+              : `https://rate.vn/api/v1/rate/origin-lookup?code=${encodeURIComponent(code)}&fresh=1`;
+          const req = new NextRequest(url, {
+            headers: { 'x-forwarded-for': clientIp },
+          });
+          const res = await route.GET(req);
+          assert.equal(
+            res.status,
+            400,
+            `fresh invalid code=${code} must return 400`
+          );
+          assert.equal(res.headers.get('cache-control'), 'no-store');
+          // General inspect limiter (30/min) applies, NOT the 10/min fresh limiter
+          assert.equal(res.headers.get('ratelimit-limit'), '30');
+          assert.equal(res.headers.get('ratelimit-policy'), '30;w=60');
+          const body = (await res.json()) as { ok: boolean; code: string };
+          assert.equal(body.ok, false);
+          assert.equal(body.code, expectedCode);
+        }
+        assert.equal(
+          supabaseCalls,
+          0,
+          'invalid ?fresh=1 requests must never hit Supabase'
+        );
+
+        // All 10 valid ?fresh=1 requests from the exact same IP must still succeed
+        for (let i = 0; i < 10; i += 1) {
+          const req = new NextRequest(
+            'https://rate.vn/api/v1/rate/origin-lookup?code=8934563138165&fresh=1',
+            { headers: { 'x-forwarded-for': clientIp } }
+          );
+          const res = await route.GET(req);
+          assert.equal(
+            res.status,
+            200,
+            `valid fresh request #${i + 1} must still have full fresh quota`
+          );
+          assert.equal(res.headers.get('cache-control'), 'no-store');
+          assert.equal(res.headers.get('ratelimit-limit'), '10');
+          assert.equal(res.headers.get('ratelimit-remaining'), String(9 - i));
+        }
+
+        // 11th valid ?fresh=1 request hits the 10/min live quota wall
+        const blockedReq = new NextRequest(
+          'https://rate.vn/api/v1/rate/origin-lookup?code=8934563138165&fresh=1',
+          { headers: { 'x-forwarded-for': clientIp } }
+        );
+        const blockedRes = await route.GET(blockedReq);
+        assert.equal(blockedRes.status, 429);
+        assert.equal(blockedRes.headers.get('ratelimit-limit'), '10');
+        assert.equal(blockedRes.headers.get('ratelimit-remaining'), '0');
+      }
+    );
+  });
 });

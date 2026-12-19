@@ -1671,14 +1671,35 @@ function computeGtinMod10CheckDigitBrowser(
 }
 
 /**
- * Selects the first privacy-safe retail GTIN (8/12/13/14 digits with valid GS1
- * Mod-10 check digit) from `expectedGtin` / `expectedGtins`. Strictly rejects
- * 15-digit IMEIs, 16-digit IMEISVs, serial numbers, and malformed codes.
+ * Maximum number of unique candidate GTINs `refreshAttestationSummaryFromOriginLookup`
+ * will probe within a single refresh budget when an earlier candidate resolves
+ * to a different legacy `masterProductId` or is unmatched (DOS/Rate#4390).
+ *
+ * Kept strictly bounded (3 candidates -> 3 retries = 9 <= 10 req/min `?fresh=1`
+ * limit) to prevent fan-out and protect shared-IP live refresh budgets.
  */
-export function selectRefreshLookupGtin(
+export const MAX_REFRESH_LOOKUP_GTIN_CANDIDATES = 3;
+
+/**
+ * Selects up to `maxCandidates` unique, privacy-safe retail GTINs (8/12/13/14
+ * digits with valid GS1 Mod-10 check digit) from `expectedGtin` /
+ * `expectedGtins` in priority order, deduplicated by canonical 14-digit form.
+ * Strictly rejects 15-digit IMEIs, 16-digit IMEISVs, serial numbers, and
+ * malformed codes so sensitive device identifiers never leave the browser.
+ */
+export function selectRefreshLookupGtins(
   expectedGtin?: string | null,
-  expectedGtins?: readonly string[] | null
-): string | null {
+  expectedGtins?: readonly string[] | null,
+  maxCandidates: number = MAX_REFRESH_LOOKUP_GTIN_CANDIDATES
+): readonly string[] {
+  const limit =
+    typeof maxCandidates === 'number' &&
+    Number.isFinite(maxCandidates) &&
+    maxCandidates > 0
+      ? Math.min(Math.trunc(maxCandidates), MAX_REFRESH_LOOKUP_GTIN_CANDIDATES)
+      : 0;
+  if (limit === 0) return [];
+
   const candidates: string[] = [];
   if (typeof expectedGtin === 'string' && expectedGtin.trim().length > 0) {
     candidates.push(expectedGtin);
@@ -1690,7 +1711,11 @@ export function selectRefreshLookupGtin(
       }
     }
   }
+
+  const seenGtin14 = new Set<string>();
+  const selected: string[] = [];
   for (const raw of candidates) {
+    if (selected.length >= limit) break;
     const digits = raw.replace(/[\s-]+/g, '');
     if (!PURE_DIGITS_RE.test(digits)) continue;
     if (
@@ -1705,11 +1730,27 @@ export function selectRefreshLookupGtin(
       digits.slice(0, -1)
     );
     const actualCheck = digits.charCodeAt(digits.length - 1) - 48;
-    if (expectedCheck !== null && expectedCheck === actualCheck) {
-      return digits;
+    if (expectedCheck === null || expectedCheck !== actualCheck) {
+      continue;
     }
+    const canonicalGtin14 = digits.padStart(14, '0');
+    if (seenGtin14.has(canonicalGtin14)) continue;
+    seenGtin14.add(canonicalGtin14);
+    selected.push(digits);
   }
-  return null;
+  return selected;
+}
+
+/**
+ * Selects the first privacy-safe retail GTIN (8/12/13/14 digits with valid GS1
+ * Mod-10 check digit) from `expectedGtin` / `expectedGtins`. Strictly rejects
+ * 15-digit IMEIs, 16-digit IMEISVs, serial numbers, and malformed codes.
+ */
+export function selectRefreshLookupGtin(
+  expectedGtin?: string | null,
+  expectedGtins?: readonly string[] | null
+): string | null {
+  return selectRefreshLookupGtins(expectedGtin, expectedGtins, 1)[0] ?? null;
 }
 
 export interface RefreshAttestationLookupInput {
@@ -1837,6 +1878,10 @@ export function resolveRefreshedAttestationSummary(
  *
  * - Immediately detects DB-only `revoked` / `regulatory_revoked`, `superseded`,
  *   or `expired` transitions, as well as a newer replacement attestation UID.
+ * - Iterates up to `MAX_REFRESH_LOOKUP_GTIN_CANDIDATES` deduplicated valid
+ *   GTINs from `expectedGtin` + `expectedGtins` sharing a single AbortSignal
+ *   and timeout budget when an earlier candidate matches a different legacy
+ *   `masterProductId` or is unmatched, failing closed if none match.
  * - Strictly preserves product & chain binding (`expectedMasterProductId` and
  *   `chainId`) before adopting a refreshed summary.
  * - Fails safe on network/HTTP/timeout/malformed lookup errors by returning the
@@ -1860,11 +1905,11 @@ export async function refreshAttestationSummaryFromOriginLookup(
     return unchanged;
   }
 
-  const lookupGtin = selectRefreshLookupGtin(
+  const lookupGtins = selectRefreshLookupGtins(
     input.expectedGtin,
     input.expectedGtins
   );
-  if (!lookupGtin || input.signal?.aborted) {
+  if (lookupGtins.length === 0 || input.signal?.aborted) {
     return unchanged;
   }
 
@@ -1877,7 +1922,6 @@ export async function refreshAttestationSummaryFromOriginLookup(
     typeof input.baseUrl === 'string' && input.baseUrl.trim().length > 0
       ? input.baseUrl.trim().replace(/\/+$/, '')
       : '';
-  const lookupUrl = `${base}/api/v1/rate/origin-lookup?code=${encodeURIComponent(lookupGtin)}&fresh=1`;
 
   const timeoutMs =
     typeof input.timeoutMs === 'number' &&
@@ -1900,67 +1944,100 @@ export async function refreshAttestationSummaryFromOriginLookup(
 
   let res: Response | undefined;
   try {
-    res = await fetchFn(lookupUrl, {
-      method: 'GET',
-      headers: { Accept: 'application/json' },
-      cache: 'no-store',
-      redirect: 'error',
-      signal: controller.signal,
-    });
-    if (externalSignal?.aborted || !res.ok) {
-      cancelBodyQuietly(res);
-      return unchanged;
+    for (const lookupGtin of lookupGtins) {
+      if (externalSignal?.aborted || controller.signal.aborted) {
+        return unchanged;
+      }
+
+      const lookupUrl = `${base}/api/v1/rate/origin-lookup?code=${encodeURIComponent(lookupGtin)}&fresh=1`;
+      res = undefined;
+      res = await fetchFn(lookupUrl, {
+        method: 'GET',
+        headers: { Accept: 'application/json' },
+        cache: 'no-store',
+        redirect: 'error',
+        signal: controller.signal,
+      });
+      if (externalSignal?.aborted || controller.signal.aborted) {
+        cancelBodyQuietly(res);
+        return unchanged;
+      }
+      if (!res.ok) {
+        cancelBodyQuietly(res);
+        // Server-side 400 (e.g. INVALID_GTIN) does not burn `?fresh=1` quota
+        // and only invalidates this single candidate; stop immediately on
+        // 429/5xx/other errors so we never fan out against a throttled or
+        // unhealthy origin.
+        if (res.status === 400) {
+          continue;
+        }
+        return unchanged;
+      }
+
+      const payload: unknown = await res.json();
+      if (
+        externalSignal?.aborted ||
+        controller.signal.aborted ||
+        !isPlainObject(payload)
+      ) {
+        return unchanged;
+      }
+      if (readOwn(payload, 'ok') !== true) {
+        return unchanged;
+      }
+      const data = readOwn(payload, 'data');
+      if (!isPlainObject(data)) {
+        return unchanged;
+      }
+      if (readOwn(data, 'schemaReady') === false) {
+        return unchanged;
+      }
+      if (readOwn(data, 'matched') !== true) {
+        continue;
+      }
+      const match = readOwn(data, 'match');
+      if (!isPlainObject(match)) {
+        return unchanged;
+      }
+
+      const rawMatchId = readOwn(match, 'masterProductId');
+      const matchId =
+        typeof rawMatchId === 'string' && rawMatchId.trim().length > 0
+          ? rawMatchId.trim().toLowerCase()
+          : null;
+      if (!matchId || matchId !== expectedId) {
+        // Legacy cross-master identifier row: fall through to the next bounded
+        // candidate GTIN sharing the same AbortSignal/timeout budget.
+        continue;
+      }
+
+      const rawAtt = readOwn(match, 'attestation');
+      if (!isPlainObject(rawAtt)) {
+        return unchanged;
+      }
+
+      const rawStatus = readOwn(rawAtt, 'status');
+      const normalizedInput =
+        typeof rawStatus === 'string' &&
+        rawStatus.trim().toLowerCase() === 'revoked'
+          ? { ...rawAtt, status: 'regulatory_revoked' }
+          : rawAtt;
+
+      const freshSummary = normalizeProductAttestationSummary(
+        normalizedInput,
+        input.nowMs
+      );
+      if (!freshSummary) {
+        return unchanged;
+      }
+
+      return resolveRefreshedAttestationSummary(
+        input.currentSummary,
+        freshSummary
+      );
     }
 
-    const payload: unknown = await res.json();
-    if (externalSignal?.aborted || !isPlainObject(payload)) {
-      return unchanged;
-    }
-    if (readOwn(payload, 'ok') !== true) {
-      return unchanged;
-    }
-    const data = readOwn(payload, 'data');
-    if (!isPlainObject(data) || readOwn(data, 'matched') !== true) {
-      return unchanged;
-    }
-    const match = readOwn(data, 'match');
-    if (!isPlainObject(match)) {
-      return unchanged;
-    }
-
-    const rawMatchId = readOwn(match, 'masterProductId');
-    const matchId =
-      typeof rawMatchId === 'string' && rawMatchId.trim().length > 0
-        ? rawMatchId.trim().toLowerCase()
-        : null;
-    if (!matchId || matchId !== expectedId) {
-      return unchanged;
-    }
-
-    const rawAtt = readOwn(match, 'attestation');
-    if (!isPlainObject(rawAtt)) {
-      return unchanged;
-    }
-
-    const rawStatus = readOwn(rawAtt, 'status');
-    const normalizedInput =
-      typeof rawStatus === 'string' &&
-      rawStatus.trim().toLowerCase() === 'revoked'
-        ? { ...rawAtt, status: 'regulatory_revoked' }
-        : rawAtt;
-
-    const freshSummary = normalizeProductAttestationSummary(
-      normalizedInput,
-      input.nowMs
-    );
-    if (!freshSummary) {
-      return unchanged;
-    }
-
-    return resolveRefreshedAttestationSummary(
-      input.currentSummary,
-      freshSummary
-    );
+    return unchanged;
   } catch {
     cancelBodyQuietly(res);
     return unchanged;

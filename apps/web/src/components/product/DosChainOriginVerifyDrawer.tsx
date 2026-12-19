@@ -178,6 +178,65 @@ function CloseIcon() {
   );
 }
 
+function normalizeExpectedGtinKeyToken(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const compact = trimmed.replace(/[\s-]+/g, '');
+  if (/^\d+$/.test(compact)) {
+    return compact;
+  }
+  return trimmed;
+}
+
+/**
+ * Builds a deterministic prop-change key for `DosChainOriginVerifyDrawer` so
+ * client-side navigation or prop updates on single- and multi-GTIN PDPs always
+ * reset stale verification state without spurious resets from fresh array
+ * references holding the same GTIN set (DOS/Rate#4390).
+ */
+export function buildDosChainAttestationPropKey(params: {
+  readonly attestation: ProductAttestationSummary;
+  readonly expectedMasterProductId?: string | null;
+  readonly expectedGtin?: string | null;
+  readonly expectedGtins?: readonly string[] | null;
+}): string {
+  const { attestation, expectedMasterProductId, expectedGtin, expectedGtins } =
+    params;
+
+  const normalizedExpectedGtin =
+    normalizeExpectedGtinKeyToken(expectedGtin) ?? '';
+  const normalizedExpectedGtins = Array.isArray(expectedGtins)
+    ? Array.from(
+        new Set(
+          expectedGtins
+            .map((entry) => normalizeExpectedGtinKeyToken(entry))
+            .filter((entry): entry is string => entry !== null)
+        )
+      ).sort()
+    : [];
+
+  return JSON.stringify([
+    attestation.attestationUid,
+    attestation.chainId,
+    attestation.schemaUid,
+    attestation.status,
+    attestation.revokedAt ?? '',
+    attestation.revocationReason ?? '',
+    attestation.supersededByUid ?? '',
+    attestation.evidenceBundleHash,
+    attestation.txHash,
+    attestation.verifierTier,
+    attestation.activeCertCount,
+    attestation.expiresAt ?? '',
+    typeof expectedMasterProductId === 'string'
+      ? expectedMasterProductId.trim().toLowerCase()
+      : '',
+    normalizedExpectedGtin,
+    normalizedExpectedGtins,
+  ]);
+}
+
 /**
  * Consumer-facing 1-click DOS Chain verification badge and fail-closed proof
  * drawer (DOS/Rate#4365).
@@ -210,22 +269,12 @@ export default function DosChainOriginVerifyDrawer({
     }
   }, []);
 
-  const attestationPropKey = [
-    attestation.attestationUid,
-    String(attestation.chainId),
-    attestation.schemaUid,
-    attestation.status,
-    attestation.revokedAt ?? '',
-    attestation.revocationReason ?? '',
-    attestation.supersededByUid ?? '',
-    attestation.evidenceBundleHash,
-    attestation.txHash,
-    String(attestation.verifierTier),
-    String(attestation.activeCertCount),
-    attestation.expiresAt ?? '',
-    expectedMasterProductId ?? '',
-    expectedGtin ?? '',
-  ].join('|');
+  const attestationPropKey = buildDosChainAttestationPropKey({
+    attestation,
+    expectedMasterProductId,
+    expectedGtin,
+    expectedGtins,
+  });
   const prevAttestationPropKeyRef = useRef(attestationPropKey);
 
   useEffect(() => {

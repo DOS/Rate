@@ -9,6 +9,7 @@ import enMessages from '../../../../locales/en.json';
 import viMessages from '../../../../locales/vi.json';
 import { CLIENT_MESSAGE_SCOPES } from '@/lib/client-messages';
 import { EMPTY_PRODUCT_ORIGIN_PROFILE } from '@/lib/product-origin-profile';
+import { buildDosChainAttestationPropKey } from '../DosChainOriginVerifyDrawer';
 import ProductOriginRegulatorySection from '../ProductOriginRegulatorySection';
 
 const TEST_DIR = dirname(fileURLToPath(import.meta.url));
@@ -298,5 +299,94 @@ describe('ProductOriginRegulatorySection (DOS/Rate#4334)', () => {
       assert.ok(html.includes(`https://doschain.com/attestation/${sampleUid}`));
       assert.ok(html.includes(`https://doscan.io/tx/${baseAtt.txHash}`));
     }
+  });
+
+  it('tracks normalized expectedGtins in DosChainOriginVerifyDrawer attestationPropKey so multi-GTIN updates reset state (DOS/Rate#4390)', () => {
+    const drawerSrc = readFileSync(
+      join(TEST_DIR, '../DosChainOriginVerifyDrawer.tsx'),
+      'utf8'
+    );
+    assert.ok(
+      drawerSrc.includes('buildDosChainAttestationPropKey({'),
+      'drawer must compute attestationPropKey via buildDosChainAttestationPropKey'
+    );
+    assert.ok(
+      drawerSrc.includes('expectedGtins,'),
+      'drawer must pass expectedGtins into attestationPropKey'
+    );
+
+    const baseAtt = {
+      attestationUid:
+        '0x9a4f1b2c3d4e5f60718293a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2e81c' as const,
+      chainId: 7979 as const,
+      schemaUid:
+        '0x111122223333444455556666777788889999aaaabbbbccccddddeeeeffff0001' as const,
+      evidenceBundleHash:
+        '0x2ba68d369f4f38a6d28e0472cc31a14af6d73b38a9fbd32de42fd96bb95ba9b8' as const,
+      txHash:
+        '0x4c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b7b2f' as const,
+      verifierTier: 1 as const,
+      activeCertCount: 2,
+      status: 'active' as const,
+      revokedAt: null,
+      revocationReason: null,
+      supersededByUid: null,
+      expiresAt: '2027-12-19T00:00:00Z',
+    };
+    const masterId = '22222222-2222-4222-8222-222222222221';
+
+    const keySingle = buildDosChainAttestationPropKey({
+      attestation: baseAtt,
+      expectedMasterProductId: masterId,
+      expectedGtins: ['8934563138165'],
+    });
+    const keySingleSameContentNewArray = buildDosChainAttestationPropKey({
+      attestation: baseAtt,
+      expectedMasterProductId: masterId,
+      expectedGtins: [' 893-4563-138165 ', '8934563138165', ''],
+    });
+    const keyMultiAdded = buildDosChainAttestationPropKey({
+      attestation: baseAtt,
+      expectedMasterProductId: masterId,
+      expectedGtins: ['8934563138165', '0195949035937'],
+    });
+    const keyMultiReordered = buildDosChainAttestationPropKey({
+      attestation: baseAtt,
+      expectedMasterProductId: masterId,
+      expectedGtins: ['0195949035937', '8934563138165'],
+    });
+    const keyDifferentGtin = buildDosChainAttestationPropKey({
+      attestation: baseAtt,
+      expectedMasterProductId: masterId,
+      expectedGtins: ['0195949035937'],
+    });
+    const keyEmptyGtins = buildDosChainAttestationPropKey({
+      attestation: baseAtt,
+      expectedMasterProductId: masterId,
+      expectedGtins: [],
+    });
+    const keyNullGtins = buildDosChainAttestationPropKey({
+      attestation: baseAtt,
+      expectedMasterProductId: masterId,
+      expectedGtins: null,
+    });
+    const keyWithExpectedGtin = buildDosChainAttestationPropKey({
+      attestation: baseAtt,
+      expectedMasterProductId: masterId,
+      expectedGtin: '8934563138165',
+      expectedGtins: ['8934563138165'],
+    });
+
+    // Equivalent GTIN sets stay stable across re-renders (no spurious resets)
+    assert.equal(keySingle, keySingleSameContentNewArray);
+    assert.equal(keyMultiAdded, keyMultiReordered);
+    assert.equal(keyEmptyGtins, keyNullGtins);
+
+    // Meaningful expectedGtins / expectedGtin changes always produce a new key
+    assert.notEqual(keySingle, keyMultiAdded);
+    assert.notEqual(keySingle, keyDifferentGtin);
+    assert.notEqual(keySingle, keyEmptyGtins);
+    assert.notEqual(keyMultiAdded, keyDifferentGtin);
+    assert.notEqual(keySingle, keyWithExpectedGtin);
   });
 });
