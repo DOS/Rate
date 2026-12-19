@@ -247,18 +247,32 @@ async function runTests() {
     });
   }
 
-  // 5. Unconfirmed email -> skipped/email_unconfirmed
-  {
+  // 5. Unconfirmed or missing email -> skipped/email_unconfirmed without invoking dnsLookup, RPC, or Brevo
+  for (const userOverrides of [
+    { email_confirmed_at: undefined },
+    { email: '' },
+    { email: '   ' },
+  ] satisfies Partial<User>[]) {
+    let dnsLookupCalls = 0;
+    let brevoCalled = false;
     const fake = createFakeRateClient({});
     const res = await handleOnboardingWelcomePost(makeRequest(), {
       env: makeEnv(),
       rateLimiter: ALLOW_ALL_LIMITER,
-      dnsLookup: PUBLIC_DNS_LOOKUP,
-      authenticate: async () =>
-        makeAuth(fake, { email_confirmed_at: undefined }),
+      dnsLookup: async () => {
+        dnsLookupCalls += 1;
+        return [{ address: '93.184.216.34', family: 4 }];
+      },
+      authenticate: async () => makeAuth(fake, userOverrides),
+      sendEmail: async () => {
+        brevoCalled = true;
+        return { status: 'sent', httpStatus: 201, providerMessageId: 'x' };
+      },
     });
     assert.equal(res.status, 200);
+    assert.equal(dnsLookupCalls, 0);
     assert.equal(fake.calls.length, 0);
+    assert.equal(brevoCalled, false);
     const json = (await res.json()) as Record<string, unknown>;
     assert.deepEqual(json, {
       ok: true,
