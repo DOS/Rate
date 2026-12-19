@@ -372,14 +372,42 @@ export interface OriginBackfillReport {
 }
 
 /**
+ * Minimal pre-redacted partial-failure report emitted when even the redacted
+ * full report trips the final Zero-PII audit after `--apply` chunks have
+ * already committed (DOS/Rate#4385). Drops `deduplication`, `planned_breakdown`,
+ * and `rejections` details while always preserving committed write counts and
+ * safe resume cursors.
+ *
+ * Programmatic callers must still check `zero_pii_audit.passed` before logging
+ * or emitting this report externally (matching `emitAuditedReport` in the CLI).
+ */
+export interface OriginBackfillRedactedPartialReport {
+  readonly status: 'partial_failure';
+  readonly mode: 'dry_run' | 'apply';
+  readonly apply: boolean;
+  readonly input_source: 'redacted';
+  readonly batch_size: number;
+  readonly limit: number | null;
+  readonly cursors: OriginBackfillCursorsSummary;
+  readonly input_summary: OriginBackfillInputSummary;
+  readonly writes: OriginBackfillWritesSummary;
+  readonly failure: OriginBackfillFailureDetail;
+  readonly redacted_fallback: true;
+  readonly zero_pii_audit: OriginBackfillZeroPiiAudit;
+}
+
+export type OriginBackfillPartialReport =
+  OriginBackfillReport | OriginBackfillRedactedPartialReport;
+
+/**
  * Thrown when an `--apply` write chunk fails mid-run after zero or more earlier
  * chunks have already committed. Carries a Zero-PII-audited `partialReport` so
  * callers and CLI operators have exact visibility into committed vs. failed work.
  */
 export class OriginBackfillExecutionError extends Error {
-  readonly partialReport: OriginBackfillReport;
+  readonly partialReport: OriginBackfillPartialReport;
 
-  constructor(message: string, partialReport: OriginBackfillReport) {
+  constructor(message: string, partialReport: OriginBackfillPartialReport) {
     super(message);
     this.name = 'OriginBackfillExecutionError';
     this.partialReport = partialReport;
@@ -1461,6 +1489,71 @@ export async function runOriginBackfill(
     };
   };
 
+  const buildMinimalRedactedPartialReport = (
+    failure: OriginBackfillFailureDetail,
+    fallbackMessage = 'Final report Zero-PII audit failed after commits; metadata redacted'
+  ): OriginBackfillRedactedPartialReport => {
+    const safeFailure: OriginBackfillFailureDetail = {
+      table: failure.table,
+      chunk_index: failure.chunk_index,
+      chunk_size: failure.chunk_size,
+      message: fallbackMessage,
+    };
+    const minimalBase: Omit<OriginBackfillRedactedPartialReport, 'zero_pii_audit'> = {
+      status: 'partial_failure',
+      mode: apply ? 'apply' : 'dry_run',
+      apply,
+      input_source: 'redacted',
+      batch_size: batchSize,
+      limit,
+      cursors: {
+        after_product_id: afterProductId,
+        after_master_id: afterMasterId,
+        next_after_product_id: afterProductId,
+        next_after_master_id: afterMasterId,
+        products_exhausted: productsExhausted !== null ? false : null,
+        masters_exhausted: mastersExhausted !== null ? false : null,
+      },
+      input_summary: plan.input_summary,
+      writes: {
+        identifier_chunks_executed: identifierChunksExecuted,
+        identifier_rows_attempted: identifierRowsAttempted,
+        identifier_rows_inserted: identifierRowsInserted,
+        identifier_rows_skipped_duplicates: identifierRowsSkippedDuplicates,
+        identifier_rows_skipped_orphaned: identifierRowsSkippedOrphaned,
+        identifier_rows_skipped_cross_master_conflicts: identifierRowsSkippedCrossMasterConflicts,
+        certification_chunks_executed: certificationChunksExecuted,
+        certification_rows_attempted: certificationRowsAttempted,
+        certification_rows_inserted: certificationRowsInserted,
+        certification_rows_skipped_duplicates: certificationRowsSkippedDuplicates,
+        certification_rows_skipped_orphaned: certificationRowsSkippedOrphaned,
+      },
+      failure: safeFailure,
+      redacted_fallback: true,
+    };
+
+    const minimalAudit = auditSerializedOutputForPii(
+      JSON.stringify(minimalBase),
+      plan.raw_pii_probes
+    );
+    return {
+      ...minimalBase,
+      zero_pii_audit: {
+        passed: payloadAudit.passed && minimalAudit.passed,
+        checked_probe_count: Math.max(
+          payloadAudit.checked_probe_count,
+          minimalAudit.checked_probe_count
+        ),
+        planned_payload_checked: true,
+        report_checked: true,
+        violation_count: payloadAudit.violation_count + minimalAudit.violation_count,
+        violation_categories: [
+          ...new Set([...payloadAudit.violation_categories, ...minimalAudit.violation_categories]),
+        ].sort(),
+      },
+    };
+  };
+
   const throwPartialFailure = (
     table: 'product_identifiers' | 'product_certifications',
     chunkIndex: number,
@@ -1473,12 +1566,25 @@ export async function runOriginBackfill(
       plan.raw_pii_probes
     );
     const safeMsg = probeAudit.passed ? rawMsg : 'redacted write error';
-    const partialReport = buildReport('partial_failure', {
+    const failureDetail: OriginBackfillFailureDetail = {
       table,
       chunk_index: chunkIndex,
       chunk_size: chunkSize,
       message: safeMsg,
-    });
+    };
+    let partialReport: OriginBackfillPartialReport;
+    try {
+      partialReport = buildReport('partial_failure', failureDetail);
+    } catch {
+      try {
+        partialReport = buildReport('partial_failure', failureDetail, 'redacted');
+      } catch {
+        partialReport = buildMinimalRedactedPartialReport(
+          failureDetail,
+          'Partial failure report Zero-PII audit failed; metadata redacted'
+        );
+      }
+    }
     throw new OriginBackfillExecutionError(
       `Origin backfill failed on ${table} chunk ${chunkIndex} (${chunkSize} row(s)): ${safeMsg}`,
       partialReport
@@ -1523,19 +1629,21 @@ export async function runOriginBackfill(
     return buildReport('ok', null);
   } catch (err) {
     if (apply && (identifierChunksExecuted > 0 || certificationChunksExecuted > 0)) {
-      const safeReport = buildReport(
-        'partial_failure',
-        {
-          table: certificationChunksExecuted > 0 ? 'product_certifications' : 'product_identifiers',
-          chunk_index:
-            certificationChunksExecuted > 0
-              ? certificationChunksExecuted - 1
-              : identifierChunksExecuted - 1,
-          chunk_size: 0,
-          message: 'Final report Zero-PII audit failed after commits; metadata redacted',
-        },
-        'redacted'
-      );
+      const failureDetail: OriginBackfillFailureDetail = {
+        table: certificationChunksExecuted > 0 ? 'product_certifications' : 'product_identifiers',
+        chunk_index:
+          certificationChunksExecuted > 0
+            ? certificationChunksExecuted - 1
+            : identifierChunksExecuted - 1,
+        chunk_size: 0,
+        message: 'Final report Zero-PII audit failed after commits; metadata redacted',
+      };
+      let safeReport: OriginBackfillPartialReport;
+      try {
+        safeReport = buildReport('partial_failure', failureDetail, 'redacted');
+      } catch {
+        safeReport = buildMinimalRedactedPartialReport(failureDetail);
+      }
       throw new OriginBackfillExecutionError(
         `Origin backfill committed chunks but final report audit failed: ${redactSupabaseErrorMessage(err)}`,
         safeReport
@@ -2585,6 +2693,11 @@ const CLI_HELP_TEXT = [
   '  --compact                  Emit single-line JSON on stdout',
   '  -h, --help                 Show this help text',
   '',
+  'Concurrency:',
+  '  Single-writer operation only: run at most one --apply writer at a time',
+  '  against the same database (cross-master GTIN conflict pre-checks are not',
+  '  serialized across concurrent --apply processes).',
+  '',
 ].join('\n');
 
 /**
@@ -2672,7 +2785,7 @@ export async function runOriginBackfillCli(
   const slicedForProbes = effectiveLimit !== null ? records.slice(0, effectiveLimit) : records;
   const rawPiiProbes = collectExtraRecordPiiProbes(slicedForProbes);
 
-  const emitAuditedReport = (report: OriginBackfillReport): void => {
+  const emitAuditedReport = (report: OriginBackfillPartialReport): void => {
     const serialized = parsed.compact ? JSON.stringify(report) : JSON.stringify(report, null, 2);
     assertZeroPii(serialized, rawPiiProbes);
 
@@ -2712,7 +2825,11 @@ export async function runOriginBackfillCli(
     return report;
   } catch (err) {
     if (err instanceof OriginBackfillExecutionError) {
-      emitAuditedReport(err.partialReport);
+      try {
+        emitAuditedReport(err.partialReport);
+      } catch {
+        // Keep fail-closed stdout/file suppression while preserving OriginBackfillExecutionError.
+      }
     }
     throw err;
   }

@@ -1873,4 +1873,140 @@ describe('backfill-origin-records (Phase 2.5 backfill writer & CLI, DOS/Rate#437
       );
     });
   });
+
+  describe('Wave 58T Opus P2 hardening: resilient redacted partial_failure fallback & single-writer help (DOS/Rate#4385)', () => {
+    it('falls back to a minimal pre-redacted count+cursor report when the final Zero-PII audit throws after --apply commits', async () => {
+      const records: OriginBackfillListingRecord[] = [
+        {
+          master_product_id: MASTER_1,
+          ean: '8934588012112',
+          description: 'Số ĐKSP: 5432/2021/ĐKSP',
+        },
+      ];
+
+      // Case 1: input_source triggers the final Zero-PII report audit after commits ->
+      // first redacted fallback (`input_source: 'redacted'`) succeeds and preserves counts + cursors.
+      const spy1 = createRecordingRepository();
+      let err1: unknown = null;
+      try {
+        await runOriginBackfill(records, {
+          apply: true,
+          batchSize: 10,
+          afterProductId: PROD_1,
+          afterMasterId: MASTER_1,
+          nextAfterProductId: PROD_2,
+          nextAfterMasterId: MASTER_2,
+          productsExhausted: true,
+          mastersExhausted: true,
+          inputSource: 'file:export-user@example.vn.json',
+          repository: spy1.repository,
+        });
+      } catch (err) {
+        err1 = err;
+      }
+      assert.ok(err1 instanceof OriginBackfillExecutionError);
+      assert.equal(err1.partialReport.status, 'partial_failure');
+      assert.equal(err1.partialReport.input_source, 'redacted');
+      assert.equal(err1.partialReport.writes.identifier_chunks_executed, 1);
+      assert.equal(err1.partialReport.writes.identifier_rows_inserted, 1);
+      assert.equal(err1.partialReport.writes.certification_chunks_executed, 1);
+      assert.equal(err1.partialReport.writes.certification_rows_inserted, 1);
+      assert.deepEqual(err1.partialReport.cursors, {
+        after_product_id: PROD_1,
+        after_master_id: MASTER_1,
+        next_after_product_id: PROD_1,
+        next_after_master_id: MASTER_1,
+        products_exhausted: false,
+        masters_exhausted: false,
+      });
+      assert.equal(err1.partialReport.zero_pii_audit.passed, true);
+
+      // Case 2: a probe collides with rejections/deduplication metadata so BOTH `buildReport('ok')`
+      // AND `buildReport('partial_failure', ..., 'redacted')` throw -> falls back to minimal
+      // pre-redacted count+cursor report dropping rejections/deduplication/planned_breakdown.
+      const spy2 = createRecordingRepository();
+      let err2: unknown = null;
+      try {
+        await runOriginBackfill(records, {
+          apply: true,
+          batchSize: 10,
+          afterProductId: PROD_1,
+          afterMasterId: MASTER_1,
+          nextAfterProductId: PROD_2,
+          nextAfterMasterId: MASTER_2,
+          productsExhausted: true,
+          mastersExhausted: true,
+          inputSource: 'supabase:rate',
+          forbiddenPiiProbes: ['duplicate_identifiers_merged'],
+          repository: spy2.repository,
+        });
+      } catch (err) {
+        err2 = err;
+      }
+      assert.ok(err2 instanceof OriginBackfillExecutionError);
+      assert.equal(err2.partialReport.status, 'partial_failure');
+      assert.equal(err2.partialReport.input_source, 'redacted');
+      assert.equal('redacted_fallback' in err2.partialReport, true);
+      assert.equal('deduplication' in err2.partialReport, false);
+      assert.equal('rejections' in err2.partialReport, false);
+      assert.equal('planned_breakdown' in err2.partialReport, false);
+      assert.equal(err2.partialReport.writes.identifier_chunks_executed, 1);
+      assert.equal(err2.partialReport.writes.identifier_rows_inserted, 1);
+      assert.equal(err2.partialReport.writes.certification_chunks_executed, 1);
+      assert.equal(err2.partialReport.writes.certification_rows_inserted, 1);
+      assert.deepEqual(err2.partialReport.cursors, {
+        after_product_id: PROD_1,
+        after_master_id: MASTER_1,
+        next_after_product_id: PROD_1,
+        next_after_master_id: MASTER_1,
+        products_exhausted: false,
+        masters_exhausted: false,
+      });
+      assert.equal(err2.partialReport.zero_pii_audit.passed, true);
+
+      // Case 3: extreme probe colliding even with minimal report keys STILL throws
+      // OriginBackfillExecutionError preserving committed counts and resume cursors.
+      const spy3 = createRecordingRepository();
+      let err3: unknown = null;
+      try {
+        await runOriginBackfill(records, {
+          apply: true,
+          batchSize: 10,
+          afterProductId: PROD_1,
+          afterMasterId: MASTER_1,
+          nextAfterProductId: PROD_2,
+          nextAfterMasterId: MASTER_2,
+          productsExhausted: false,
+          mastersExhausted: false,
+          inputSource: 'supabase:rate',
+          forbiddenPiiProbes: ['partial_failure', 'duplicate_identifiers_merged'],
+          repository: spy3.repository,
+        });
+      } catch (err) {
+        err3 = err;
+      }
+      assert.ok(err3 instanceof OriginBackfillExecutionError);
+      assert.equal(err3.partialReport.status, 'partial_failure');
+      assert.equal('redacted_fallback' in err3.partialReport, true);
+      assert.equal('deduplication' in err3.partialReport, false);
+      assert.equal('rejections' in err3.partialReport, false);
+      assert.equal(err3.partialReport.writes.identifier_rows_inserted, 1);
+      assert.equal(err3.partialReport.writes.certification_rows_inserted, 1);
+      assert.equal(err3.partialReport.cursors.after_product_id, PROD_1);
+      assert.equal(err3.partialReport.cursors.next_after_product_id, PROD_1);
+      assert.equal(err3.partialReport.zero_pii_audit.passed, false);
+    });
+
+    it('documents single-writer --apply requirement clearly in CLI --help text', async () => {
+      let helpOut = '';
+      const res = await runOriginBackfillCli(['--help'], {
+        writeStdout: chunk => {
+          helpOut += chunk;
+        },
+      });
+      assert.equal(res, null);
+      assert.match(helpOut, /single-writer/i);
+      assert.match(helpOut, /one --apply writer at a time/i);
+    });
+  });
 });

@@ -5,6 +5,7 @@ import {
   buildDosChainTxUrl,
   buildDosChainVerifyApiUrl,
   buildOriginEvidencePath,
+  buildUnavailableOriginProofResult,
   cleanOptionalTimestamp,
   computeMasterProductHashBrowser,
   DOS_CHAIN_MAINNET_CONFIG,
@@ -14,11 +15,14 @@ import {
   RATE_PRODUCT_ORIGIN_SCHEMA_DEFINITION,
   RATE_PRODUCT_ORIGIN_SCHEMA_NAME,
   refreshAttestationSummaryFromOriginLookup,
+  resolveRefreshedAttestationSummary,
   selectRefreshLookupGtin,
   verifyOriginProofClient,
   type ProductAttestationSummary,
 } from '@/lib/product-origin-verify-client';
 import {
+  DOS_CHAIN_MAINNET_CONFIG as ATTESTATION_MAINNET_CONFIG,
+  DOS_CHAIN_TESTNET_CONFIG as ATTESTATION_TESTNET_CONFIG,
   buildOriginAttestationPayload,
   computeMasterProductHash,
 } from '@/lib/product-origin-attestation';
@@ -32,6 +36,8 @@ const SAMPLE_TX_HASH =
   '0x4c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b7b2f' as const;
 const SAMPLE_SCHEMA_UID =
   '0x111122223333444455556666777788889999aaaabbbbccccddddeeeeffff0001' as const;
+const PINNED_TESTNET_SCHEMA_UID =
+  '0x3d3991323a7deff5d6f4f856145e952ca135a7d5c10b974a2ad80d2f2c6758f2' as const;
 const NOW_MS = Date.parse('2026-12-19T12:00:00Z');
 const FUTURE_EXPIRES_AT = '2027-12-19T00:00:00Z';
 const PAST_EXPIRES_AT = '2026-12-01T00:00:00Z';
@@ -76,10 +82,12 @@ function buildFixture(overrides?: {
   };
   const masterProductHash = built.payload.masterProductHash;
 
+  const defaultSchemaUid = cfg.registeredSchemaUid ?? SAMPLE_SCHEMA_UID;
+
   const summary: ProductAttestationSummary = {
     attestationUid: SAMPLE_UID,
     chainId,
-    schemaUid: SAMPLE_SCHEMA_UID,
+    schemaUid: defaultSchemaUid,
     evidenceBundleHash: jcs.sha256Hex,
     txHash: SAMPLE_TX_HASH,
     verifierTier: 1,
@@ -95,7 +103,7 @@ function buildFixture(overrides?: {
   const attestationPayload: Record<string, unknown> = {
     uid: SAMPLE_UID,
     status: 'valid',
-    schemaUid: SAMPLE_SCHEMA_UID,
+    schemaUid: defaultSchemaUid,
     schemaString: RATE_PRODUCT_ORIGIN_SCHEMA_DEFINITION,
     attester: cfg.contracts.DOSAttester,
     recipient: '0x0000000000000000000000000000000000000000',
@@ -872,7 +880,32 @@ describe('product-origin-verify-client (DOS/Rate#4365)', () => {
     assert.equal(rRegisteredMalformed.status, 'mismatch');
     assert.equal(rRegisteredMalformed.reason, 'SCHEMA_MISMATCH');
     assert.equal(DOS_CHAIN_MAINNET_CONFIG.registeredSchemaUid, null);
-    assert.equal(DOS_CHAIN_TESTNET_CONFIG.registeredSchemaUid, null);
+    assert.equal(ATTESTATION_MAINNET_CONFIG.registeredSchemaUid, null);
+    assert.equal(
+      DOS_CHAIN_TESTNET_CONFIG.registeredSchemaUid,
+      PINNED_TESTNET_SCHEMA_UID
+    );
+    assert.equal(
+      ATTESTATION_TESTNET_CONFIG.registeredSchemaUid,
+      PINNED_TESTNET_SCHEMA_UID
+    );
+
+    // 6. Testnet 3939 automatically enforces pinned registeredSchemaUid without caller override (DOS/Rate#4385)
+    const testnetWrongSchema = buildFixture({
+      chainId: 3939,
+      summary: { schemaUid: SAMPLE_SCHEMA_UID },
+      attestationPayload: { schemaUid: SAMPLE_SCHEMA_UID },
+    });
+    const rTestnetUnpinned = await verifyOriginProofClient({
+      summary: testnetWrongSchema.summary,
+      expectedMasterProductId: MASTER_PRODUCT_ID,
+      expectedGtin: GTIN13,
+      fetchImpl: testnetWrongSchema.fetchImpl,
+      nowMs: NOW_MS,
+    });
+    assert.equal(rTestnetUnpinned.status, 'mismatch');
+    assert.equal(rTestnetUnpinned.ok, false);
+    assert.equal(rTestnetUnpinned.reason, 'SCHEMA_MISMATCH');
   });
 
   it('refreshes stale ISR attestation state via origin-lookup and detects DB-only revocation or superseding safely (DOS/Rate#4374)', async () => {
@@ -1187,5 +1220,194 @@ describe('product-origin-verify-client (DOS/Rate#4365)', () => {
     });
     assert.equal(errorRefresh.refreshed, false);
     assert.equal(errorRefresh.summary, base.summary);
+  });
+
+  it('allows legitimate superseded_by_uid replacement transition while blocking all other terminal-to-active transitions (DOS/Rate#4385)', async () => {
+    const base = buildFixture();
+    const replacementUid =
+      '0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee' as const;
+    const replacementUidUpper =
+      `0x${replacementUid.slice(2).toUpperCase()}` as `0x${string}`;
+    const unrelatedUid =
+      '0xdddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd' as const;
+
+    const supersededCurrent: ProductAttestationSummary = {
+      ...base.summary,
+      status: 'superseded',
+      revokedAt: '2026-12-19T02:00:00Z',
+      revocationReason: 'superseded',
+      supersededByUid: replacementUidUpper,
+    };
+
+    // 1. Legitimate replacement UID matching supersededByUid (case-insensitive) -> active is ALLOWED
+    const allowedReplacement = resolveRefreshedAttestationSummary(
+      supersededCurrent,
+      {
+        ...base.summary,
+        attestationUid: replacementUid,
+        status: 'active',
+        revokedAt: null,
+        revocationReason: null,
+        supersededByUid: null,
+      }
+    );
+    assert.equal(allowedReplacement.refreshed, true);
+    assert.equal(allowedReplacement.uidChanged, true);
+    assert.equal(allowedReplacement.summary.attestationUid, replacementUid);
+    assert.equal(allowedReplacement.summary.status, 'active');
+
+    // End-to-end via refreshAttestationSummaryFromOriginLookup as well
+    const liveSupersededRefresh =
+      await refreshAttestationSummaryFromOriginLookup({
+        currentSummary: supersededCurrent,
+        expectedMasterProductId: MASTER_PRODUCT_ID,
+        expectedGtin: GTIN13,
+        nowMs: NOW_MS,
+        fetchImpl: (async () =>
+          new Response(
+            JSON.stringify({
+              ok: true,
+              data: {
+                matched: true,
+                match: {
+                  masterProductId: MASTER_PRODUCT_ID,
+                  attestation: {
+                    ...base.summary,
+                    attestationUid: replacementUid,
+                    status: 'active',
+                  },
+                },
+              },
+            }),
+            { status: 200 }
+          )) as typeof fetch,
+      });
+    assert.equal(liveSupersededRefresh.refreshed, true);
+    assert.equal(liveSupersededRefresh.uidChanged, true);
+    assert.equal(liveSupersededRefresh.summary.attestationUid, replacementUid);
+    assert.equal(liveSupersededRefresh.summary.status, 'active');
+
+    // 2. Unrelated UID on superseded -> active stays BLOCKED
+    const blockedUnrelated = resolveRefreshedAttestationSummary(
+      supersededCurrent,
+      {
+        ...base.summary,
+        attestationUid: unrelatedUid,
+        status: 'active',
+      }
+    );
+    assert.equal(blockedUnrelated.refreshed, false);
+    assert.equal(blockedUnrelated.summary, supersededCurrent);
+
+    // 3. Superseded with missing/empty supersededByUid -> active stays BLOCKED
+    const supersededWithoutTarget: ProductAttestationSummary = {
+      ...supersededCurrent,
+      supersededByUid: null,
+    };
+    const blockedMissingTarget = resolveRefreshedAttestationSummary(
+      supersededWithoutTarget,
+      {
+        ...base.summary,
+        attestationUid: replacementUid,
+        status: 'active',
+      }
+    );
+    assert.equal(blockedMissingTarget.refreshed, false);
+    assert.equal(blockedMissingTarget.summary, supersededWithoutTarget);
+
+    // 4. Self-referential supersededByUid === attestationUid -> active stays BLOCKED
+    const selfSuperseded: ProductAttestationSummary = {
+      ...supersededCurrent,
+      supersededByUid: base.summary.attestationUid,
+    };
+    const blockedSelfRef = resolveRefreshedAttestationSummary(selfSuperseded, {
+      ...base.summary,
+      attestationUid: base.summary.attestationUid,
+      status: 'active',
+    });
+    assert.equal(blockedSelfRef.refreshed, false);
+    assert.equal(blockedSelfRef.summary, selfSuperseded);
+
+    // 5. regulatory_revoked -> active stays BLOCKED even if supersededByUid matches
+    const revokedWithTarget: ProductAttestationSummary = {
+      ...base.summary,
+      status: 'regulatory_revoked',
+      revokedAt: '2026-12-19T02:00:00Z',
+      revocationReason: 'regulatory_revoked',
+      supersededByUid: replacementUid,
+    };
+    const blockedRevoked = resolveRefreshedAttestationSummary(
+      revokedWithTarget,
+      {
+        ...base.summary,
+        attestationUid: replacementUid,
+        status: 'active',
+      }
+    );
+    assert.equal(blockedRevoked.refreshed, false);
+    assert.equal(blockedRevoked.summary, revokedWithTarget);
+
+    // 6. Defensive raw 'revoked' status -> active stays BLOCKED
+    const rawRevoked = {
+      ...revokedWithTarget,
+      status: 'revoked' as unknown as ProductAttestationSummary['status'],
+    };
+    const blockedRawRevoked = resolveRefreshedAttestationSummary(rawRevoked, {
+      ...base.summary,
+      attestationUid: replacementUid,
+      status: 'active',
+    });
+    assert.equal(blockedRawRevoked.refreshed, false);
+    assert.equal(blockedRawRevoked.summary, rawRevoked);
+  });
+
+  it('builds fail-closed unavailable verification results without throwing for drawer catch guard (DOS/Rate#4385)', () => {
+    const mainnetFx = buildFixture({ chainId: 7979 });
+    const mainnetUnavailable = buildUnavailableOriginProofResult(
+      mainnetFx.summary
+    );
+    assert.equal(mainnetUnavailable.status, 'unavailable');
+    assert.equal(mainnetUnavailable.ok, false);
+    assert.equal(mainnetUnavailable.reason, 'NETWORK_ERROR');
+    assert.equal(mainnetUnavailable.network, 'mainnet');
+    assert.equal(mainnetUnavailable.chainId, 7979);
+    assert.equal(
+      mainnetUnavailable.attestationUrl,
+      `https://doschain.com/attestation/${SAMPLE_UID}`
+    );
+    assert.equal(
+      mainnetUnavailable.txUrl,
+      `https://doscan.io/tx/${SAMPLE_TX_HASH}`
+    );
+    assert.equal(
+      mainnetUnavailable.evidenceUrl,
+      `/api/v1/rate/origin-evidence/${SAMPLE_UID}.json?chain=mainnet`
+    );
+
+    const testnetFx = buildFixture({ chainId: 3939 });
+    const testnetUnavailable = buildUnavailableOriginProofResult(
+      testnetFx.summary
+    );
+    assert.equal(testnetUnavailable.status, 'unavailable');
+    assert.equal(testnetUnavailable.ok, false);
+    assert.equal(testnetUnavailable.network, 'testnet');
+    assert.equal(testnetUnavailable.chainId, 3939);
+    assert.equal(
+      testnetUnavailable.txUrl,
+      `https://test.doscan.io/tx/${SAMPLE_TX_HASH}`
+    );
+
+    // Never throws even if summary has malformed hex fields
+    const malformedUnavailable = buildUnavailableOriginProofResult({
+      ...mainnetFx.summary,
+      attestationUid: 'not-hex' as `0x${string}`,
+      txHash: 'not-hex' as `0x${string}`,
+    });
+    assert.equal(malformedUnavailable.status, 'unavailable');
+    assert.equal(malformedUnavailable.ok, false);
+    assert.equal(
+      malformedUnavailable.attestationUid,
+      '0x0000000000000000000000000000000000000000000000000000000000000000'
+    );
   });
 });

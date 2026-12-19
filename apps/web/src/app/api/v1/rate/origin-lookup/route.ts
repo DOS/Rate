@@ -4,6 +4,7 @@ import {
   normalizeGtinQuery,
 } from '@/lib/product-origin-profile';
 import {
+  BoundedSlidingWindowRateLimiter,
   PUBLIC_API_CORS_HEADERS,
   buildPublicPolicyRateLimitHeaders,
   buildRateLimitHeaders,
@@ -11,6 +12,7 @@ import {
   inspectRateLimitResponse,
   inspectRateLimiter,
   jsonApiError,
+  rateLimitExceededResponse,
   type RateLimitCheckResult,
 } from '@/server/rate/api-handler';
 
@@ -21,6 +23,18 @@ const PUBLIC_API_ERROR_HEADERS: Record<string, string> = {
 };
 
 const MAX_QUERY_PARAMS = 16;
+const FRESH_ORIGIN_LOOKUP_MAX_REQUESTS = 10;
+const FRESH_ORIGIN_LOOKUP_WINDOW_SECONDS = 60;
+
+/**
+ * Stricter per-IP rate-limit bucket for `?fresh=1` requests that bypass edge
+ * CDN caching (DOS/Rate#4385) so external scrapers cannot bypass CDN freely.
+ */
+const freshOriginLookupRateLimiter = new BoundedSlidingWindowRateLimiter({
+  windowMs: FRESH_ORIGIN_LOOKUP_WINDOW_SECONDS * 1000,
+  maxRequests: FRESH_ORIGIN_LOOKUP_MAX_REQUESTS,
+  maxBuckets: 5_000,
+});
 
 function safeRequestHeaders(request: NextRequest | Request): Headers {
   try {
@@ -87,16 +101,36 @@ export async function OPTIONS() {
  */
 export async function GET(request: NextRequest | Request) {
   let rateLimitCheck: RateLimitCheckResult | null = null;
+  let bypassEdgeCache = false;
   try {
-    rateLimitCheck = inspectRateLimiter.check(
-      extractClientRateLimitKey(safeRequestHeaders(request))
-    );
-    if (!rateLimitCheck.allowed) {
-      return inspectRateLimitResponse(PUBLIC_API_ERROR_HEADERS, rateLimitCheck);
+    const clientKey = extractClientRateLimitKey(safeRequestHeaders(request));
+    const lookupParams = extractLookupParams(request);
+    const rawCode = lookupParams.code;
+    bypassEdgeCache = lookupParams.fresh;
+
+    const inspectCheck = inspectRateLimiter.check(clientKey);
+    rateLimitCheck = inspectCheck;
+    if (!inspectCheck.allowed) {
+      return inspectRateLimitResponse(PUBLIC_API_ERROR_HEADERS, inspectCheck);
     }
 
-    const { code: rawCode, fresh: bypassEdgeCache } =
-      extractLookupParams(request);
+    if (bypassEdgeCache) {
+      const freshCheck = freshOriginLookupRateLimiter.check(clientKey);
+      if (!freshCheck.allowed) {
+        rateLimitCheck = freshCheck;
+        return rateLimitExceededResponse(
+          'Rate limit exceeded. Maximum 10 live origin lookups per minute.',
+          PUBLIC_API_ERROR_HEADERS,
+          FRESH_ORIGIN_LOOKUP_WINDOW_SECONDS,
+          freshCheck
+        );
+      }
+      rateLimitCheck =
+        inspectCheck.remaining < freshCheck.remaining
+          ? inspectCheck
+          : freshCheck;
+    }
+
     const validation = normalizeGtinQuery(rawCode ?? '');
 
     if (!validation.ok) {
@@ -156,6 +190,16 @@ export async function GET(request: NextRequest | Request) {
           ? 'public, s-maxage=60, stale-while-revalidate=60'
           : 'public, s-maxage=300, stale-while-revalidate=900';
 
+    const rateLimitHeaders = bypassEdgeCache
+      ? {
+          ...buildPublicPolicyRateLimitHeaders(
+            rateLimitCheck.limit,
+            FRESH_ORIGIN_LOOKUP_WINDOW_SECONDS
+          ),
+          ...buildRateLimitHeaders(rateLimitCheck),
+        }
+      : buildPublicPolicyRateLimitHeaders(rateLimitCheck.limit, 60);
+
     return NextResponse.json(
       {
         ok: true,
@@ -165,7 +209,7 @@ export async function GET(request: NextRequest | Request) {
         status: 200,
         headers: {
           ...PUBLIC_API_CORS_HEADERS,
-          ...buildPublicPolicyRateLimitHeaders(rateLimitCheck.limit, 60),
+          ...rateLimitHeaders,
           'Cache-Control': cacheControl,
           'X-Content-Type-Options': 'nosniff',
         },
@@ -180,7 +224,10 @@ export async function GET(request: NextRequest | Request) {
         ...PUBLIC_API_ERROR_HEADERS,
         ...(rateLimitCheck
           ? buildRateLimitHeaders(rateLimitCheck)
-          : buildPublicPolicyRateLimitHeaders(30, 60)),
+          : buildPublicPolicyRateLimitHeaders(
+              bypassEdgeCache ? FRESH_ORIGIN_LOOKUP_MAX_REQUESTS : 30,
+              60
+            )),
       }
     );
   }
