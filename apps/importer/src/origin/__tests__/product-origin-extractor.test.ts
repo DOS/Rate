@@ -91,6 +91,37 @@ describe('product-origin-extractor (Phase 2.5 dry-run, DOS/Rate#4357)', () => {
         gtin14: '00000089345887',
         gs1_prefix_country: 'VN',
       });
+
+      // Pure-digit US UPC-A starting with 842 and zero-padded 0084* GTINs must not collide with VN +84 phones.
+      const us842Upca = validateAndNormalizeGtin('842000123453');
+      assert.deepEqual(us842Upca, {
+        ok: true,
+        identifier_type: 'upc_a',
+        identifier_value: '842000123453',
+        normalized_value: '842000123453',
+        gtin14: '00842000123453',
+        gs1_prefix_country: 'US',
+      });
+
+      const us842Gtin14 = validateAndNormalizeGtin('00842000123453');
+      assert.deepEqual(us842Gtin14, {
+        ok: true,
+        identifier_type: 'gtin14',
+        identifier_value: '00842000123453',
+        normalized_value: '00842000123453',
+        gtin14: '00842000123453',
+        gs1_prefix_country: 'US',
+      });
+
+      const us0084Ean13 = validateAndNormalizeGtin('0084300012345');
+      assert.deepEqual(us0084Ean13, {
+        ok: true,
+        identifier_type: 'ean13',
+        identifier_value: '0084300012345',
+        normalized_value: '0084300012345',
+        gtin14: '00084300012345',
+        gs1_prefix_country: 'US',
+      });
     });
 
     it('rejects invalid check digits, all-zero placeholders, and unsupported lengths', () => {
@@ -133,8 +164,11 @@ describe('product-origin-extractor (Phase 2.5 dry-run, DOS/Rate#4357)', () => {
       assert.equal(lookupGs1PrefixCountry('4901777284302'), 'JP');
       assert.equal(lookupGs1PrefixCountry('3337875597388'), 'FR');
       assert.equal(lookupGs1PrefixCountry('00000089345887'), 'VN');
+      assert.equal(lookupGs1PrefixCountry('0000089345887'), 'VN');
+      assert.equal(lookupGs1PrefixCountry('10000089345884'), 'VN');
       assert.equal(lookupGs1PrefixCountry('01234565'), null);
       assert.equal(lookupGs1PrefixCountry('20123457'), null);
+      assert.equal(lookupGs1PrefixCountry('0000001234565'), null);
       assert.equal(lookupGs1PrefixCountry('00000001234565'), null);
       assert.equal(lookupGs1PrefixCountry('2001234567890'), null);
       assert.equal(lookupGs1PrefixCountry('9780131103627'), null);
@@ -215,6 +249,14 @@ describe('product-origin-extractor (Phase 2.5 dry-run, DOS/Rate#4357)', () => {
         reason: 'phone_rejected',
       });
       assert.deepEqual(validateAndNormalizeGtin('+84 28 3812 3456'), {
+        ok: false,
+        reason: 'phone_rejected',
+      });
+      assert.deepEqual(validateAndNormalizeGtin('84-2838123456'), {
+        ok: false,
+        reason: 'phone_rejected',
+      });
+      assert.deepEqual(validateAndNormalizeGtin('0084 909123456'), {
         ok: false,
         reason: 'phone_rejected',
       });
@@ -339,6 +381,39 @@ describe('product-origin-extractor (Phase 2.5 dry-run, DOS/Rate#4357)', () => {
         assert.ok(!item.field.includes('079092001233'));
       }
     });
+
+    it('rejects embedded PII inside MPN values while accepting valid MPNs like DTX-200 and ESN-123', () => {
+      const piiMpnRes = extractProductOrigin({
+        attributes: {
+          'Mã sản phẩm': 'SP-0909123456',
+          Model: 'HKD-079092001233',
+        },
+        description: 'Mã sản phẩm: SP-0909123456\nModel: HKD-079092001233',
+      });
+      assert.deepEqual(piiMpnRes.identifiers, []);
+      assert.ok(piiMpnRes.rejected.some(r => r.reason === 'phone_rejected'));
+      assert.ok(piiMpnRes.rejected.some(r => r.reason === 'pii_mst_cccd_rejected'));
+      for (const item of piiMpnRes.rejected) {
+        assert.ok(!item.redacted_hint.includes('0909123456'));
+        assert.ok(!item.redacted_hint.includes('079092001233'));
+      }
+
+      const validMpnRes = extractProductOrigin({
+        attributes: {
+          Model: 'DTX-200',
+          MPN: 'ESN-123',
+        },
+        description: 'Part Number: FAX-2840',
+      });
+      assert.deepEqual(
+        validMpnRes.identifiers.map(id => [id.identifier_type, id.normalized_value]),
+        [
+          ['brand_mpn', 'DTX-200'],
+          ['brand_mpn', 'ESN-123'],
+          ['brand_mpn', 'FAX-2840'],
+        ]
+      );
+    });
   });
 
   describe('Vietnamese and English country-of-origin normalization to ISO-3166-1 alpha-2', () => {
@@ -397,12 +472,16 @@ describe('product-origin-extractor (Phase 2.5 dry-run, DOS/Rate#4357)', () => {
         'Mỹ phẩm cao cấp',
         'Biện pháp bảo vệ',
         'Thủ Đức',
+        'Sản xuất tại Đức Hòa',
+        'Đức Trọng',
+        'Xuất xứ: cập nhật sau',
         'Quần áo trẻ em',
         'Tiếng Anh',
         'Lưu ý khi sử dụng',
       ]) {
         assert.equal(normalizeOriginCountryIso2(bad), null, `Expected null for: ${bad}`);
       }
+      assert.equal(normalizeOriginCountryIso2('Sản xuất tại Đức Hòa - Việt Nam'), 'VN');
     });
 
     it('keeps gs1_prefix_country strictly separate from country_of_origin and ignores brand origin', () => {

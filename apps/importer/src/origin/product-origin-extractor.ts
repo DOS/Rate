@@ -402,11 +402,19 @@ export function lookupGs1PrefixCountry(gtinDigits: string): string | null {
     }
     prefixStr = gtinDigits.slice(0, 3);
   } else if (gtinDigits.length === 13) {
-    prefixStr = gtinDigits.slice(0, 3);
+    if (gtinDigits.startsWith('00000')) {
+      const ean8Body = gtinDigits.slice(5);
+      if (ean8Body.startsWith('0') || ean8Body.startsWith('2')) {
+        return null;
+      }
+      prefixStr = ean8Body.slice(0, 3);
+    } else {
+      prefixStr = gtinDigits.slice(0, 3);
+    }
   } else if (gtinDigits.length === 12) {
     prefixStr = `0${gtinDigits.slice(0, 2)}`;
   } else if (gtinDigits.length === 14) {
-    if (gtinDigits.startsWith('000000')) {
+    if (gtinDigits.slice(1, 6) === '00000') {
       const ean8Body = gtinDigits.slice(6);
       if (ean8Body.startsWith('0') || ean8Body.startsWith('2')) {
         return null;
@@ -446,16 +454,18 @@ const VN_HOTLINE_8_RE = /^1[89]00\d{4}$/;
 const VN_MOBILE_10_RE = /^0(?:3[2-9]|5[25689]|7[06-9]|8[1-9]|9[0-9])\d{7}$/;
 const VN_LANDLINE_10_11_RE = /^02\d{8,9}$/;
 const INTL_PHONE_PREFIX_RE = /^(?:\+|\(\+?84\))/;
-const VN_INTL_PHONE_RE = /^(?:\+?84|0084)[\s.-]?(?:2\d{8,9}|[35789]\d{8})$/;
+const VN_INTL_PHONE_RE =
+  /^(?:\+84[\s.-]?|(?:0084|84)[\s.-])(?:2(?:[\s.-]?\d){8,9}|[35789](?:[\s.-]?\d){8})$/;
 const DOT_PHONE_FORMAT_RE = /^0\d{2,3}\.\d{3,4}\.\d{3,4}$/;
 
-const IMEI_VALUE_PREFIX_RE = /^(?:imeisv|imei\s{0,2}[12]?|meid|esn|eid)\s{0,2}[:#-]?\s{0,2}/i;
+const IMEI_VALUE_PREFIX_RE =
+  /^(?:imeisv|imei(?:\s{0,2}[12])?|meid|esn|eid)(?![\p{L}\d])(?:\s{0,2}[:#]\s{0,2}|\s{1,2})/iu;
 const SERIAL_VALUE_PREFIX_RE =
-  /^(?:serial(?:\s{1,2}(?:no|num|number))?|s\/n|sn|s[oố]\s{1,2}s[eê]-?ri)\s{0,2}[:#-]\s{0,2}/iu;
+  /^(?:serial(?:\s{1,2}(?:no\.?|num|number))?|s\/n|sn|s[oố]\s{1,2}s[eê]-?ri)(?![\p{L}\d])(?:\s{0,2}[:#]\s{0,2}|\s{1,2})/iu;
 const MST_CCCD_VALUE_PREFIX_RE =
-  /^(?:mst|m[aã]\s{1,2}s[oố]\s{1,2}thu[eế]|cccd|cmnd|c[aă]n\s{1,2}c[uư][oớ]c|tax\s{1,2}(?:id|code)|gpkd|dkkd|msdn)\s{0,2}[:#-]?\s{0,2}/iu;
+  /^(?:mst|m[aã]\s{1,2}s[oố]\s{1,2}thu[eế]|cccd|cmnd|c[aă]n\s{1,2}c[uư][oớ]c|s[oố]\s{1,2}[đd][iị]nh\s{1,2}danh|tax\s{1,2}(?:id|code)|gpkd|dkkd|msdn|hkd|h[oộ]\s{1,2}kinh\s{1,2}doanh)(?![\p{L}\d])(?:\s{0,2}[:#]\s{0,2}|\s{1,2})/iu;
 const PHONE_VALUE_PREFIX_RE =
-  /^(?:hotline|s[đd]t|[đd]t|tel|phone|zalo|fax|cskh|t[oổ]ng\s{1,2}[đd][aà]i)\s{0,2}[:#-]?\s{0,2}/iu;
+  /^(?:hotline|s[đd]t|[đd]t|tel|phone|zalo|fax|cskh|t[oổ]ng\s{1,2}[đd][aà]i)(?![\p{L}\d])(?:\s{0,2}[:#]\s{0,2}|\s{1,2})/iu;
 
 function classifySensitiveContext(foldedLabel: string): IdentifierRejectionReason | null {
   if (!foldedLabel) return null;
@@ -584,7 +594,7 @@ export function validateAndNormalizeGtin(
 // ---------------------------------------------------------------------------
 
 const ORIGIN_SENTINEL_RE =
-  /(?<![\p{L}\d])(?:nhi[eề]u\s{1,2}(?:n[uư][oơớ]c|qu[oố]c\s{1,2}gia)|t[uù]y\s{1,2}(?:theo\s{1,2})?(?:l[oô](?:\s{1,2}h[aà]ng)?|[đd][oơợ]t)|[đd]ang\s{1,2}c[aậ]p\s{1,2}nh[aậ]t|ch[uư]a\s{1,2}(?:c[aậ]p\s{1,2}nh[aậ]t|r[oõ])|kh[oô]ng\s{1,2}r[oõ]|kh[aá]c|ch[aâ]u\s{1,2}[aâ]u|europe|eu|various|multiple|unknown|others?|n\/?a)(?![\p{L}\d])/iu;
+  /(?<![\p{L}\d])(?:nhi[eề]u\s{1,2}(?:n[uư][oơớ]c|qu[oố]c\s{1,2}gia)|t[uù]y\s{1,2}(?:theo\s{1,2})?(?:l[oô](?:\s{1,2}h[aà]ng)?|[đd][oơợ]t)|(?:[đd]ang\s{1,2})?c[aậ]p\s{1,2}nh[aậ]t(?:\s{1,2}sau)?|ch[uư]a\s{1,2}(?:c[aậ]p\s{1,2}nh[aậ]t|r[oõ])|kh[oô]ng\s{1,2}r[oõ]|kh[aá]c|ch[aâ]u\s{1,2}[aâ]u|europe|eu|various|multiple|unknown|others?|n\/?a)(?![\p{L}\d])/iu;
 
 const ORIGIN_SPLIT_RE = /[,;/|&]|(?<![\p{L}\d])(?:ho[aặ]c|v[aà]|or|and)(?![\p{L}\d])/iu;
 
@@ -707,10 +717,11 @@ const ORIGIN_COUNTRY_RULES: ReadonlyArray<readonly [RegExp, string]> = [
 ];
 
 const ORIGIN_FALSE_CONTEXT_RULES: Readonly<Record<string, RegExp>> = {
+  JP: /(?<![\p{L}\d])(?:c[aậ]p\s{1,2}nh[aậ]t|ch[uủ]\s{1,2}nh[aậ]t|sinh\s{1,2}nh[aậ]t)(?![\p{L}\d])/iu,
   KR: /(?<![\p{L}\d])(?:north\s{1,2}korea|dprk|b[aắ]c\s{1,2}h[aà]n|tri[eề]u\s{1,2}ti[eê]n)(?![\p{L}\d])/iu,
   FR: /(?<![\p{L}\d])(?:bi[eệ]n|gi[aả]i|ph[uư][oơ]ng|li[eệ]u|lu[aậ]t)\s{1,2}ph[aá]p(?![\p{L}\d])/iu,
   US: /(?<![\p{L}\d])m[ỹĩ]\s{1,2}ph[aẩ]m(?![\p{L}\d])/iu,
-  DE: /(?<![\p{L}\d])(?:th[uủ]|[đd][aạ]o)\s{1,2}đ[uứ]c(?![\p{L}\d])/iu,
+  DE: /(?<![\p{L}\d])(?:(?:th[uủ]|[đd][aạ]o)\s{1,2}đ[uứ]c|đ[uứ]c\s{1,2}(?:h[oò]a|tr[oọ]ng|linh|ph[oổ]|c[oơ]|hu[eệ]|th[oọ]))(?![\p{L}\d])/iu,
   AT: /(?<![\p{L}\d])(?:qu[aầ]n\s{1,2}áo|áo\s{1,2}(?:s[oơ]|kho[aá]c|thun))(?![\p{L}\d])/iu,
   GB: /(?<![\p{L}\d])ti[eế]ng\s{1,2}anh(?![\p{L}\d])/iu,
   IT: /(?<![\p{L}\d])(?:l[uư]u\s{1,2}ý|ch[uú]\s{1,2}ý|ý\s{1,2}ngh[iĩ]a|[đd][oồ]ng\s{1,2}ý)(?![\p{L}\d])/iu,
@@ -883,12 +894,7 @@ const MPN_LABELED_TEXT_RE =
 function normalizeBrandMpn(raw: unknown): string | null {
   const clean = sanitizeText(raw, MAX_MPN_LENGTH + 8);
   if (!clean || clean.length > MAX_MPN_LENGTH) return null;
-  if (
-    IMEI_VALUE_PREFIX_RE.test(clean) ||
-    SERIAL_VALUE_PREFIX_RE.test(clean) ||
-    MST_CCCD_VALUE_PREFIX_RE.test(clean) ||
-    PHONE_VALUE_PREFIX_RE.test(clean)
-  ) {
+  if (containsSensitiveDigitRun(clean)) {
     return null;
   }
   if (MPN_URL_OR_EMAIL_RE.test(clean)) return null;
@@ -1047,18 +1053,23 @@ const CERT_FALLBACK_STRUCTURED_TOKEN_RE = /^[A-Z0-9Đ][A-Z0-9Đ._/:-]{4,63}$/iu;
 const CERT_FALLBACK_HAS_DELIMITER_RE = /[/:_-]/;
 const ICT_ALPHANUMERIC_CERT_TOKEN_RE = /^[A-Z][A-Z0-9]{11,23}$/i;
 
-function containsSensitiveDigitRun(text: string): boolean {
+function classifySensitiveDigitRun(text: string): IdentifierRejectionReason | null {
+  if (IMEI_VALUE_PREFIX_RE.test(text)) {
+    return 'imei_rejected';
+  }
+  if (MST_CCCD_VALUE_PREFIX_RE.test(text) || VN_BRANCH_MST_FORMAT_RE.test(text)) {
+    return 'pii_mst_cccd_rejected';
+  }
+  if (SERIAL_VALUE_PREFIX_RE.test(text)) {
+    return 'serial_rejected';
+  }
   if (
-    IMEI_VALUE_PREFIX_RE.test(text) ||
-    MST_CCCD_VALUE_PREFIX_RE.test(text) ||
-    SERIAL_VALUE_PREFIX_RE.test(text) ||
     PHONE_VALUE_PREFIX_RE.test(text) ||
-    VN_BRANCH_MST_FORMAT_RE.test(text) ||
     INTL_PHONE_PREFIX_RE.test(text) ||
     VN_INTL_PHONE_RE.test(text) ||
     DOT_PHONE_FORMAT_RE.test(text)
   ) {
-    return true;
+    return 'phone_rejected';
   }
 
   EMBEDDED_DIGIT_RUN_RE.lastIndex = 0;
@@ -1069,23 +1080,32 @@ function containsSensitiveDigitRun(text: string): boolean {
     if (count > MAX_REGEX_MATCHES) break;
     const rawRun = match[1];
     if (!rawRun) continue;
-    if (VN_BRANCH_MST_FORMAT_RE.test(rawRun) || DOT_PHONE_FORMAT_RE.test(rawRun)) {
-      return true;
+    if (VN_BRANCH_MST_FORMAT_RE.test(rawRun)) {
+      return 'pii_mst_cccd_rejected';
+    }
+    if (DOT_PHONE_FORMAT_RE.test(rawRun)) {
+      return 'phone_rejected';
     }
     const digits = rawRun.replace(/[\s.-]+/g, '');
+    if (digits.length === 15 || digits.length === 16) {
+      return 'imei_rejected';
+    }
     if (
-      digits.length === 9 ||
-      digits.length === 12 ||
-      digits.length === 15 ||
-      digits.length === 16 ||
       VN_HOTLINE_8_RE.test(digits) ||
       VN_MOBILE_10_RE.test(digits) ||
       VN_LANDLINE_10_11_RE.test(digits)
     ) {
-      return true;
+      return 'phone_rejected';
+    }
+    if (digits.length === 9 || digits.length === 12) {
+      return 'pii_mst_cccd_rejected';
     }
   }
-  return false;
+  return null;
+}
+
+function containsSensitiveDigitRun(text: string): boolean {
+  return classifySensitiveDigitRun(text) !== null;
 }
 
 function isValidCertFallbackToken(certType: ExtractedCertificationType, value: string): boolean {
@@ -1593,45 +1613,15 @@ export function extractProductOrigin(
     const trimmed = sanitizeText(raw, MAX_MPN_LENGTH + 16);
     if (!trimmed) return;
 
-    // If an MPN field actually carries a sensitive token, record rejection and drop it.
-    if (IMEI_VALUE_PREFIX_RE.test(trimmed)) {
+    // If an MPN field actually carries a sensitive token or embedded PII digit run,
+    // record a redacted rejection and drop it.
+    const sensitiveReason = classifySensitiveDigitRun(trimmed);
+    if (sensitiveReason) {
       rejected.push({
         kind: 'identifier',
-        reason: 'imei_rejected',
+        reason: sensitiveReason,
         field,
-        redacted_hint: redactHint(trimmed, 'imei_rejected'),
-      });
-      return;
-    }
-    if (MST_CCCD_VALUE_PREFIX_RE.test(trimmed) || VN_BRANCH_MST_FORMAT_RE.test(trimmed)) {
-      rejected.push({
-        kind: 'identifier',
-        reason: 'pii_mst_cccd_rejected',
-        field,
-        redacted_hint: redactHint(trimmed, 'pii_mst_cccd_rejected'),
-      });
-      return;
-    }
-    if (SERIAL_VALUE_PREFIX_RE.test(trimmed)) {
-      rejected.push({
-        kind: 'identifier',
-        reason: 'serial_rejected',
-        field,
-        redacted_hint: redactHint(trimmed, 'serial_rejected'),
-      });
-      return;
-    }
-    if (
-      PHONE_VALUE_PREFIX_RE.test(trimmed) ||
-      INTL_PHONE_PREFIX_RE.test(trimmed) ||
-      VN_INTL_PHONE_RE.test(trimmed) ||
-      DOT_PHONE_FORMAT_RE.test(trimmed)
-    ) {
-      rejected.push({
-        kind: 'identifier',
-        reason: 'phone_rejected',
-        field,
-        redacted_hint: redactHint(trimmed, 'phone_rejected'),
+        redacted_hint: redactHint(trimmed, sensitiveReason),
       });
       return;
     }
@@ -1639,28 +1629,6 @@ export function extractProductOrigin(
     // If an MPN attribute actually contains a pure-digit barcode, route to GTIN validator.
     const digitsOnly = trimmed.replace(/[\s-]+/g, '');
     if (PURE_DIGITS_RE.test(digitsOnly)) {
-      if (digitsOnly.length === 15 || digitsOnly.length === 16) {
-        rejected.push({
-          kind: 'identifier',
-          reason: 'imei_rejected',
-          field,
-          redacted_hint: redactHint(trimmed, 'imei_rejected'),
-        });
-        return;
-      }
-      if (
-        VN_HOTLINE_8_RE.test(digitsOnly) ||
-        VN_MOBILE_10_RE.test(digitsOnly) ||
-        VN_LANDLINE_10_11_RE.test(digitsOnly)
-      ) {
-        rejected.push({
-          kind: 'identifier',
-          reason: 'phone_rejected',
-          field,
-          redacted_hint: redactHint(trimmed, 'phone_rejected'),
-        });
-        return;
-      }
       if (digitsOnly.length === 8 || digitsOnly.length === 13 || digitsOnly.length === 14) {
         const gtinCheck = validateAndNormalizeGtin(trimmed);
         if (gtinCheck.ok) {
