@@ -514,12 +514,12 @@ async function main() {
   const longValidSupabaseUrl = `https://abc.supabase.co/${'a'.repeat(1000)}`;
   assert.match(
     buildContentSecurityPolicy('n0nce', { supabaseUrl: longValidSupabaseUrl }),
-    /connect-src 'self' https:\/\/abc\.supabase\.co wss:\/\/abc\.supabase\.co/
+    /connect-src 'self' https:\/\/doschain\.com https:\/\/abc\.supabase\.co wss:\/\/abc\.supabase\.co/
   );
   const oversizedSupabaseUrl = `https://abc.supabase.co/${'a'.repeat(2050)}`;
   assert.match(
     buildContentSecurityPolicy('n0nce', { supabaseUrl: oversizedSupabaseUrl }),
-    /connect-src 'self';/
+    /connect-src 'self' https:\/\/doschain\.com;/
   );
 
   // CSP_HEADER (enforced by default, #3793), emergency rollback parser, sentryDsn, and preview guards.
@@ -568,7 +568,7 @@ async function main() {
     buildContentSecurityPolicy('n0nce', {
       sentryDsn: 'https://secretKey123@o450.ingest.us.sentry.io/4501234',
     }),
-    /connect-src 'self' https:\/\/o450\.ingest\.us\.sentry\.io;/
+    /connect-src 'self' https:\/\/doschain\.com https:\/\/o450\.ingest\.us\.sentry\.io;/
   );
   assert.doesNotMatch(
     buildContentSecurityPolicy('n0nce', {
@@ -586,7 +586,7 @@ async function main() {
   ]) {
     assert.match(
       buildContentSecurityPolicy('n0nce', { sentryDsn: badDsn }),
-      /connect-src 'self';/,
+      /connect-src 'self' https:\/\/doschain\.com;/,
       `malformed sentryDsn ${JSON.stringify(badDsn)} must be ignored`
     );
   }

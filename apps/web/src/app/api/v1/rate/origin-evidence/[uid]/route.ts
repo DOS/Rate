@@ -4,7 +4,9 @@ import { createLogger, serializeError } from '@/lib/logger';
 import {
   computeSha256Hex,
   normalizeHex32,
+  parseOriginEvidenceChainParam,
   parseOriginEvidenceUidParam,
+  type DosChainId,
 } from '@/lib/product-origin-attestation';
 import { isOriginSchemaMissingError } from '@/lib/product-origin-profile';
 import { getRateClient } from '@/lib/rate-api';
@@ -36,6 +38,7 @@ const PUBLIC_API_ERROR_HEADERS: Record<string, string> = {
 const NOT_FOUND_CACHE_CONTROL =
   'public, s-maxage=60, stale-while-revalidate=120';
 const IMMUTABLE_CACHE_CONTROL = 'public, max-age=31536000, immutable';
+const MAX_QUERY_PARAMS = 16;
 const utf8Encoder = new TextEncoder();
 
 interface OriginEvidenceRouteContext {
@@ -72,6 +75,38 @@ async function resolveUidParam(
     return typeof rawUid === 'string' ? rawUid : '';
   } catch {
     return '';
+  }
+}
+
+function resolveChainParam(request: NextRequest | Request): DosChainId | null {
+  try {
+    const urlStr =
+      typeof request.url === 'string' && request.url.length > 0
+        ? request.url
+        : '';
+    const sp =
+      'nextUrl' in request && request.nextUrl?.searchParams
+        ? request.nextUrl.searchParams
+        : urlStr
+          ? new URL(urlStr, 'https://rate.vn').searchParams
+          : new URLSearchParams();
+
+    let count = 0;
+    for (const _ of sp.keys()) {
+      count += 1;
+      if (count > MAX_QUERY_PARAMS) return null;
+    }
+
+    const values = sp.getAll('chain');
+    if (values.length === 0) {
+      return parseOriginEvidenceChainParam(null);
+    }
+    if (values.length > 1) {
+      return null;
+    }
+    return parseOriginEvidenceChainParam(values[0]);
+  } catch {
+    return null;
   }
 }
 
@@ -115,15 +150,19 @@ export async function OPTIONS() {
 }
 
 /**
- * GET /api/v1/rate/origin-evidence/[uid]
+ * GET /api/v1/rate/origin-evidence/[uid]?chain=mainnet|testnet|7979|3939
  *
  * Serves the immutable RFC 8785 (JCS) canonical evidence UTF-8 bytes for a
- * DOS Chain EAS product origin attestation (DOS/Rate#4358).
+ * DOS Chain EAS product origin attestation (DOS/Rate#4358, DOS/Rate#4366).
  * - Accepts `0x<64-hex>` or `0x<64-hex>.json` UID parameter; returns 400 on
  *   invalid format.
- * - Reads `canonical_jcs_bytes` from `rate.product_attestations` via the
- *   read-only anon client; gracefully returns 404 with short CDN cache if the
- *   table has not yet rolled out or no row exists.
+ * - Accepts optional `?chain=mainnet|testnet` (or `7979`/`3939`) query
+ *   parameter, defaulting to DOS Chain Mainnet (`7979`) and returning 400
+ *   (`INVALID_CHAIN_PARAM`) on invalid or duplicate values.
+ * - Reads `canonical_jcs_bytes` from `rate.product_attestations` filtered by
+ *   `(chain_id, attestation_uid)` via the read-only anon client; gracefully
+ *   returns 404 with short CDN cache if the table has not yet rolled out or
+ *   no row exists.
  * - Fail-closed integrity verification: recomputes SHA-256 over the exact raw
  *   UTF-8 bytes and verifies it matches `evidence_bundle_hash` (returns 500 on
  *   any mismatch or corruption).
@@ -163,10 +202,30 @@ export async function GET(
       );
     }
 
+    const chainId = resolveChainParam(request);
+    if (chainId === null) {
+      return NextResponse.json(
+        {
+          ok: false,
+          code: 'INVALID_CHAIN_PARAM',
+          error:
+            'Invalid chain parameter. Expected mainnet, testnet, 7979, or 3939.',
+        },
+        {
+          status: 400,
+          headers: {
+            ...PUBLIC_API_ERROR_HEADERS,
+            ...buildRateLimitHeaders(rateLimitCheck),
+          },
+        }
+      );
+    }
+
     const client = getRateClient();
     const { data, error } = await client
       .from('product_attestations')
       .select('attestation_uid, evidence_bundle_hash, canonical_jcs_bytes')
+      .eq('chain_id', chainId)
       .eq('attestation_uid', normalizedUid)
       .maybeSingle();
 
@@ -175,6 +234,7 @@ export async function GET(
         return buildNotFoundResponse(rateLimitCheck.limit);
       }
       log.error('origin-evidence query failed', {
+        chainId,
         attestationUid: normalizedUid,
         error: serializeError(error),
       });
@@ -201,6 +261,7 @@ export async function GET(
 
     if (!expectedHash || rawCanonicalJcs.length === 0) {
       log.error('origin-evidence row missing canonical bytes or hash', {
+        chainId,
         attestationUid: normalizedUid,
       });
       return NextResponse.json(
@@ -224,6 +285,7 @@ export async function GET(
 
     if (!hashesMatchConstantTime(actualHash, expectedHash)) {
       log.error('origin-evidence SHA-256 integrity mismatch', {
+        chainId,
         attestationUid: normalizedUid,
         expectedHash,
         actualHash,

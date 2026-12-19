@@ -515,9 +515,113 @@ try {
   assert.equal(
     asRole(
       'anon',
-      `SELECT canonical_jcs_bytes FROM rate.product_attestations WHERE attestation_uid = '0x' || repeat('b', 64)`
+      `SELECT canonical_jcs_bytes FROM rate.product_attestations WHERE chain_id = 7979 AND attestation_uid = '0x' || repeat('b', 64)`
     ),
     '{"gtin14":"08934563138165"}'
+  );
+  // DOS/Rate#4366: INSERT-path superseded_by_uid must reference an existing attestation
+  // on the same chain_id and schema_uid.
+  assert.throws(
+    () =>
+      asRole(
+        'service_role',
+        `INSERT INTO rate.product_attestations (
+           master_product_id, chain_id, schema_uid, attestation_uid,
+           evidence_bundle_hash, canonical_jcs_bytes, tx_hash,
+           verifier_tier, active_cert_count,
+           status, revocation_reason, revoked_at, superseded_by_uid
+         ) VALUES (
+           '55555555-5555-4555-8555-555555554334', 7979,
+           '0x' || repeat('a', 64), '0x' || repeat('8', 64),
+           '0x' || repeat('c', 64), '{"gtin14":"08934563138165"}', '0x' || repeat('d', 64),
+           1, 1,
+           'superseded', 'superseded', now(), '0x' || repeat('7', 64)
+         )`
+      ),
+    /superseded_by_uid .* must reference an existing attestation/,
+    'INSERT with nonexistent superseded_by_uid must be rejected by BEFORE INSERT OR UPDATE guard'
+  );
+  // DOS/Rate#4366: Identical attestation_uid must coexist cleanly across Testnet 3939 and Mainnet 7979.
+  const testnetAttId = asRole(
+    'service_role',
+    `INSERT INTO rate.product_attestations (
+       master_product_id, chain_id, schema_uid, attestation_uid,
+       evidence_bundle_hash, canonical_jcs_bytes, tx_hash,
+       verifier_tier, active_cert_count
+     ) VALUES (
+       '55555555-5555-4555-8555-555555554334', 3939,
+       '0x' || repeat('a', 64), '0x' || repeat('b', 64),
+       '0x' || repeat('c', 64), '{"gtin14":"08934563138165","net":"testnet"}', '0x' || repeat('d', 64),
+       1, 1
+     ) RETURNING id`
+  );
+  assert.notEqual(
+    testnetAttId,
+    attId,
+    'Testnet 3939 and Mainnet 7979 attestations with identical UID must be distinct rows'
+  );
+  assert.equal(
+    asRole(
+      'anon',
+      `SELECT canonical_jcs_bytes FROM rate.product_attestations WHERE chain_id = 3939 AND attestation_uid = '0x' || repeat('b', 64)`
+    ),
+    '{"gtin14":"08934563138165","net":"testnet"}'
+  );
+  // Duplicate (chain_id, attestation_uid) on the same chain must still fail uniqueness.
+  assert.throws(
+    () =>
+      asRole(
+        'service_role',
+        `INSERT INTO rate.product_attestations (
+           master_product_id, chain_id, schema_uid, attestation_uid,
+           evidence_bundle_hash, canonical_jcs_bytes, tx_hash,
+           verifier_tier, active_cert_count
+         ) VALUES (
+           '55555555-5555-4555-8555-555555554334', 7979,
+           '0x' || repeat('a', 64), '0x' || repeat('b', 64),
+           '0x' || repeat('c', 64), '{"dup":true}', '0x' || repeat('d', 64),
+           1, 1
+         )`
+      ),
+    /uq_rate_product_attestations_chain_uid|duplicate key/,
+    'duplicate (chain_id, attestation_uid) on the same chain must fail'
+  );
+  // Valid INSERT with status = superseded referencing an existing UID on the same chain & schema succeeds.
+  asRole(
+    'service_role',
+    `INSERT INTO rate.product_attestations (
+       master_product_id, chain_id, schema_uid, attestation_uid,
+       evidence_bundle_hash, canonical_jcs_bytes, tx_hash,
+       verifier_tier, active_cert_count,
+       status, revocation_reason, revoked_at, superseded_by_uid
+     ) VALUES (
+       '55555555-5555-4555-8555-555555554334', 3939,
+       '0x' || repeat('a', 64), '0x' || repeat('6', 64),
+       '0x' || repeat('c', 64), '{"gtin14":"08934563138165","v":1}', '0x' || repeat('d', 64),
+       1, 1,
+       'superseded', 'superseded', now(), '0x' || repeat('b', 64)
+     )`
+  );
+  // Cross-chain superseded_by_uid (exists only on 3939, not 7979) must be rejected on INSERT.
+  assert.throws(
+    () =>
+      asRole(
+        'service_role',
+        `INSERT INTO rate.product_attestations (
+           master_product_id, chain_id, schema_uid, attestation_uid,
+           evidence_bundle_hash, canonical_jcs_bytes, tx_hash,
+           verifier_tier, active_cert_count,
+           status, revocation_reason, revoked_at, superseded_by_uid
+         ) VALUES (
+           '55555555-5555-4555-8555-555555554334', 7979,
+           '0x' || repeat('a', 64), '0x' || repeat('5', 64),
+           '0x' || repeat('c', 64), '{"gtin14":"08934563138165"}', '0x' || repeat('d', 64),
+           1, 1,
+           'superseded', 'superseded', now(), '0x' || repeat('6', 64)
+         )`
+      ),
+    /superseded_by_uid .* must reference an existing attestation/,
+    'cross-chain superseded_by_uid must be rejected on INSERT'
   );
   assert.throws(
     () =>
@@ -561,6 +665,19 @@ try {
     /product_attestation_outbox_attestation_fk|violates foreign key/,
     'outbox composite FK must reject mismatched attestation_uid'
   );
+  assert.throws(
+    () =>
+      asRole(
+        'service_role',
+        `INSERT INTO rate.product_attestation_revocation_outbox (
+           attestation_id, chain_id, schema_uid, attestation_uid, revocation_reason
+         ) VALUES (
+           '${attId}', 3939, '0x' || repeat('a', 64), '0x' || repeat('b', 64), 'regulatory_revoked'
+         )`
+      ),
+    /product_attestation_outbox_attestation_fk|violates foreign key/,
+    'outbox composite FK must reject mismatched chain_id'
+  );
   asRole(
     'service_role',
     `INSERT INTO rate.product_attestation_revocation_outbox (
@@ -568,6 +685,29 @@ try {
      ) VALUES (
        '${attId}', 7979, '0x' || repeat('a', 64), '0x' || repeat('b', 64), 'regulatory_revoked'
      )`
+  );
+  // Same attestation_uid can have an in-flight outbox job on Testnet 3939 simultaneously with Mainnet 7979.
+  asRole(
+    'service_role',
+    `INSERT INTO rate.product_attestation_revocation_outbox (
+       attestation_id, chain_id, schema_uid, attestation_uid, revocation_reason
+     ) VALUES (
+       '${testnetAttId}', 3939, '0x' || repeat('a', 64), '0x' || repeat('b', 64), 'regulatory_revoked'
+     )`
+  );
+  // Duplicate in-flight outbox job for the same (chain_id, attestation_uid) must still fail.
+  assert.throws(
+    () =>
+      asRole(
+        'service_role',
+        `INSERT INTO rate.product_attestation_revocation_outbox (
+           attestation_id, chain_id, schema_uid, attestation_uid, revocation_reason
+         ) VALUES (
+           '${testnetAttId}', 3939, '0x' || repeat('a', 64), '0x' || repeat('b', 64), 'regulatory_revoked'
+         )`
+      ),
+    /uq_rate_product_attestation_outbox_inflight_chain_uid|duplicate key/,
+    'duplicate in-flight outbox job on the same (chain_id, attestation_uid) must fail'
   );
   assert.equal(
     asRole(

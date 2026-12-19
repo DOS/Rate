@@ -137,9 +137,13 @@ export async function GET(request: NextRequest | Request) {
 
     const hasCertifications =
       result.matched && result.match.certifications.length > 0;
+    const hasAttestation =
+      result.matched &&
+      result.match.attestation !== null &&
+      result.match.attestation !== undefined;
     const cacheControl = !result.schemaReady
       ? 'public, s-maxage=60, stale-while-revalidate=120'
-      : hasCertifications
+      : hasCertifications || hasAttestation
         ? 'public, s-maxage=60, stale-while-revalidate=60'
         : 'public, s-maxage=300, stale-while-revalidate=900';
 

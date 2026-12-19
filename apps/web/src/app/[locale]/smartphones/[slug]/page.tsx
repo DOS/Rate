@@ -3206,11 +3206,12 @@ export async function ProductDetailView({
                   );
                 })()}
 
-              {/* Product Origin Identifiers & Vietnam Regulatory Profile (DOS/Rate#4334) */}
+              {/* Product Origin Identifiers & Vietnam Regulatory Profile (DOS/Rate#4334, #4365) */}
               {showOriginRegulatorySection && (
                 <ProductOriginRegulatorySection
                   profile={originProfile}
                   categorySlug={categorySlug}
+                  masterProductId={storedProduct.id}
                   t={tOrigin}
                 />
               )}

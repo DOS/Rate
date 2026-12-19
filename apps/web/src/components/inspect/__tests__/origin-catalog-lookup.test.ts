@@ -474,4 +474,64 @@ describe('OriginCatalogMatchCard & OriginCodeVerifierPanel rendering (DOS/Rate#4
       assert.equal(/<Link[\s>]/.test(src), false);
     }
   });
+
+  it('parses optional DOS Chain attestation from origin-lookup and renders compact verify card only when present (DOS/Rate#4365)', () => {
+    const sampleUid =
+      '0x9a4f1b2c3d4e5f60718293a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2e81c' as const;
+    const parsed = parseOriginLookupPayload('8934563138165', {
+      ok: true,
+      data: {
+        matched: true,
+        schemaReady: true,
+        match: {
+          masterProductId: '22222222-2222-4222-8222-222222222221',
+          slug: 'iphone-16-pro-max-256gb',
+          name: 'iPhone 16 Pro Max 256GB',
+          brand: 'Apple',
+          categorySlug: 'smartphones',
+          href: '/smartphones/iphone-16-pro-max-256gb',
+          userRating5: 4.8,
+          expertRating5: 4.3,
+          totalReviews: 24,
+          minPriceVnd: 28990000,
+          merchantCount: 5,
+          matchedIdentifier: null,
+          certifications: [],
+          attestation: {
+            attestationUid: sampleUid,
+            chainId: 7979,
+            schemaUid:
+              '0x111122223333444455556666777788889999aaaabbbbccccddddeeeeffff0001',
+            evidenceBundleHash:
+              '0x2ba68d369f4f38a6d28e0472cc31a14af6d73b38a9fbd32de42fd96bb95ba9b8',
+            txHash:
+              '0x4c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b7b2f',
+            verifierTier: 1,
+            activeCertCount: 1,
+            status: 'active',
+            revokedAt: null,
+            revocationReason: null,
+            supersededByUid: null,
+            expiresAt: '2028-12-19T00:00:00Z',
+          },
+        },
+      },
+    });
+    assert.equal(parsed.status, 'matched');
+    if (parsed.status !== 'matched') throw new Error('expected matched');
+    assert.equal(parsed.match.attestation?.attestationUid, sampleUid);
+
+    const htmlWithAtt = renderMatchCard('vi', parsed);
+    assert.ok(htmlWithAtt.includes('data-testid="doschain-origin-badge-card"'));
+    assert.ok(htmlWithAtt.includes('data-attestation-status="active"'));
+    assert.ok(
+      htmlWithAtt.includes(`https://doschain.com/attestation/${sampleUid}`)
+    );
+
+    const htmlWithoutAtt = renderMatchCard('vi', fullMatchedOutcome);
+    assert.equal(
+      htmlWithoutAtt.includes('data-testid="doschain-origin-badge-card"'),
+      false
+    );
+  });
 });

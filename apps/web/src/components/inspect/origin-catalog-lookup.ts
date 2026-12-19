@@ -16,6 +16,10 @@ import type {
   ProductIdentifierType,
   ProductOriginProvenance,
 } from '@/lib/product-origin-profile';
+import {
+  normalizeProductAttestationSummary,
+  type ProductAttestationSummary,
+} from '@/lib/product-origin-verify-client';
 
 const PURE_DIGITS_RE = /^[0-9]+$/;
 const GTIN14_INPUT_RE = /^[0-9][0-9\s-]{13,27}$/;
@@ -113,6 +117,7 @@ export interface OriginCatalogMatchData {
   readonly merchantCount: number | null;
   readonly matchedIdentifier: OriginCatalogIdentifierSummary | null;
   readonly certifications: readonly OriginCatalogCertBadge[];
+  readonly attestation?: ProductAttestationSummary | null;
 }
 
 export type OriginCatalogLookupOutcome =
@@ -439,6 +444,7 @@ export function parseOriginLookupPayload(
       ),
       matchedIdentifier: parseMatchedIdentifier(matchRec.matchedIdentifier),
       certifications: parseCertificationBadges(matchRec.certifications),
+      attestation: normalizeProductAttestationSummary(matchRec.attestation),
     },
   };
 }
