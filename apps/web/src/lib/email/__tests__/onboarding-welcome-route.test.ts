@@ -12,6 +12,8 @@ import { verifyEmailUnsubscribeToken } from '../email-unsubscribe-token';
 
 const TEST_SECRET = ['a1b2c3d4', 'e5f60718'].join('').repeat(2);
 const TEST_BREVO_KEY = ['xkeysib', 'synthetic', 'route', 'key'].join('-');
+const TEST_WEBHOOK_URL =
+  'https://example-project.supabase.co/functions/v1/rate-email-unsubscribe';
 const TEST_USER_ID = '11111111-2222-4333-8444-555555555555';
 const TEST_CLAIM_NONCE = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
 
@@ -83,6 +85,7 @@ function makeEnv(overrides: Record<string, string | undefined> = {}) {
     RATE_ONBOARDING_EMAIL_ENABLED: 'true',
     BREVO_API_KEY: TEST_BREVO_KEY,
     RATE_EMAIL_UNSUBSCRIBE_SECRET: TEST_SECRET,
+    RATE_EMAIL_UNSUBSCRIBE_WEBHOOK_URL: TEST_WEBHOOK_URL,
     ...overrides,
   };
 }
@@ -151,22 +154,41 @@ async function runTests() {
     assert.deepEqual(json, { ok: true, status: 'skipped', reason: 'disabled' });
   }
 
-  // 4. Missing or invalid config (BREVO_API_KEY, secret, non-HTTPS APP_PUBLIC_URL, invalid From/Reply-To) skips BEFORE calling claim RPC
+  // 4. Missing or invalid config (BREVO_API_KEY, secret, unsubscribe webhook URL, non-HTTPS APP_PUBLIC_URL, invalid From/Reply-To) skips BEFORE calling claim RPC or Brevo
   for (const overrides of [
     { BREVO_API_KEY: '' },
     { RATE_EMAIL_UNSUBSCRIBE_SECRET: '' },
+    { RATE_EMAIL_UNSUBSCRIBE_WEBHOOK_URL: undefined },
+    { RATE_EMAIL_UNSUBSCRIBE_WEBHOOK_URL: '' },
+    {
+      RATE_EMAIL_UNSUBSCRIBE_WEBHOOK_URL:
+        'http://example-project.supabase.co/functions/v1/rate-email-unsubscribe',
+    },
+    { RATE_EMAIL_UNSUBSCRIBE_WEBHOOK_URL: 'https://127.0.0.1/hook' },
+    { RATE_EMAIL_UNSUBSCRIBE_WEBHOOK_URL: 'https://localhost/hook' },
+    { RATE_EMAIL_UNSUBSCRIBE_WEBHOOK_URL: 'https://internal.local/hook' },
+    {
+      RATE_EMAIL_UNSUBSCRIBE_WEBHOOK_URL: 'https://user:pass@example.com/hook',
+    },
+    { RATE_EMAIL_UNSUBSCRIBE_WEBHOOK_URL: 'https://example.com:8443/hook' },
     { APP_PUBLIC_URL: 'http://rate.vn' },
     { RATE_ONBOARDING_EMAIL_FROM: 'not-an-email' },
     { RATE_ONBOARDING_EMAIL_REPLY_TO: 'not-an-email' },
   ]) {
+    let brevoCalled = false;
     const fake = createFakeRateClient({});
     const res = await handleOnboardingWelcomePost(makeRequest(), {
       env: makeEnv(overrides),
       rateLimiter: ALLOW_ALL_LIMITER,
       authenticate: async () => makeAuth(fake),
+      sendEmail: async () => {
+        brevoCalled = true;
+        return { status: 'sent', httpStatus: 201, providerMessageId: 'x' };
+      },
     });
     assert.equal(res.status, 200);
     assert.equal(fake.calls.length, 0);
+    assert.equal(brevoCalled, false);
     const json = (await res.json()) as Record<string, unknown>;
     assert.deepEqual(json, {
       ok: true,

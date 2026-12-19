@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { isSafeUnsubscribeWebhookUrl } from '@/lib/alert-unsubscribe-webhook';
 import {
   BoundedSlidingWindowRateLimiter,
   extractClientRateLimitKey,
@@ -369,6 +370,10 @@ export async function handleOnboardingWelcomePost(
       ? envSource.RATE_EMAIL_UNSUBSCRIBE_SECRET
       : undefined
   );
+  const unsubscribeWebhookUrl = readEnvString(
+    envSource,
+    'RATE_EMAIL_UNSUBSCRIBE_WEBHOOK_URL'
+  );
   const publicOrigin = normalizeOpenApiServerOrigin(
     readEnvString(envSource, 'APP_PUBLIC_URL') || 'https://rate.vn'
   );
@@ -381,6 +386,7 @@ export async function handleOnboardingWelcomePost(
   if (
     !apiKey ||
     !unsubSecret ||
+    !isSafeUnsubscribeWebhookUrl(unsubscribeWebhookUrl) ||
     !publicOrigin.startsWith('https://') ||
     !parseEmailAddress(fromAddress) ||
     !parseEmailAddress(replyToAddress)
