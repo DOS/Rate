@@ -351,10 +351,12 @@ async function runTests() {
       assert.equal(res.status, 200);
     }
     assert.equal(webhookCalls, 130);
+    assert.equal(ipLimiter.peek(sharedProviderIp).remaining, 120);
 
-    // Valid verified RFC 8058 POST still succeeds even if the shared IP limiter is exhausted
+    // Clean IP with valid RFC 8058 token succeeds via non-mutating peek without ever calling ipLimiter.allow()
     const extraToken = makeValidToken('onboarding', makeUuidForIndex(999));
-    const resAfterExhaustedIp = await handleEmailUnsubscribePost(
+    let ipAllowCalled = false;
+    const resCleanPeek = await handleEmailUnsubscribePost(
       new Request(
         `https://rate.vn/api/v1/rate/email/unsubscribe?token=${encodeURIComponent(extraToken)}`,
         {
@@ -368,13 +370,25 @@ async function runTests() {
       ),
       {
         env: makeEnv(),
-        rateLimiter: { allow: () => false },
+        rateLimiter: {
+          peek: () => ({
+            allowed: true,
+            limit: 120,
+            remaining: 120,
+            resetSeconds: 60,
+          }),
+          allow: () => {
+            ipAllowCalled = true;
+            return false;
+          },
+        },
         uidRateLimiter: uidLimiter,
         dnsLookup: PUBLIC_DNS_LOOKUP,
         fetchImpl: async () => new Response('ok', { status: 200 }),
       }
     );
-    assert.equal(resAfterExhaustedIp.status, 200);
+    assert.equal(resCleanPeek.status, 200);
+    assert.equal(ipAllowCalled, false);
   }
 
   // 10. Repeated invalid-token or malformed POSTs from one IP are throttled with 429
@@ -802,6 +816,57 @@ async function runTests() {
       const json = (await res.json()) as Record<string, unknown>;
       assert.equal(json.code, 'CROSS_SITE');
     }
+
+    // 13d. Already-exhausted IP on pre-verified RFC 8058 One-Click POST returns 429 before reading body (via non-mutating ipLimiter.peek)
+    {
+      let bodyReadAttempted = false;
+      let uidLimiterCalled = false;
+      let fetchCalled = false;
+      const exhaustedIp = '198.51.100.77';
+      const exhaustedIpLimiter = new BoundedSlidingWindowRateLimiter({
+        windowMs: 60_000,
+        maxRequests: 1,
+        maxBuckets: 100,
+      });
+      assert.equal(exhaustedIpLimiter.allow(exhaustedIp), true);
+      const req = new Request(
+        `https://rate.vn/api/v1/rate/email/unsubscribe?token=${encodeURIComponent(token)}`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/x-www-form-urlencoded',
+            'x-forwarded-for': exhaustedIp,
+          },
+          body: makeThrowingBodyStream(() => {
+            bodyReadAttempted = true;
+          }),
+          // @ts-expect-error Node fetch RequestInit supports duplex for streaming bodies
+          duplex: 'half',
+        }
+      );
+      const res = await handleEmailUnsubscribePost(req, {
+        env: makeEnv(),
+        rateLimiter: exhaustedIpLimiter,
+        uidRateLimiter: {
+          allow: () => {
+            uidLimiterCalled = true;
+            return true;
+          },
+        },
+        dnsLookup: PUBLIC_DNS_LOOKUP,
+        fetchImpl: async () => {
+          fetchCalled = true;
+          return new Response('ok', { status: 200 });
+        },
+      });
+      assert.equal(res.status, 429);
+      assert.equal(res.headers.get('cache-control'), 'no-store');
+      assert.equal(res.headers.get('retry-after'), '60');
+      assert.equal(bodyReadAttempted, false);
+      assert.equal(req.bodyUsed, false);
+      assert.equal(uidLimiterCalled, false);
+      assert.equal(fetchCalled, false);
+    }
   }
 
   // 14. Deferred uidLimiter charge: malformed POST bodies with a valid query token NEVER exhaust uidLimiter, charge IP limiter instead, and valid POSTs charge uidLimiter exactly once
@@ -972,9 +1037,9 @@ async function runTests() {
     assert.equal(uidAllowCalls, 0);
     assert.equal(uidLimiter.peek(victimUid).remaining, 20);
 
-    // 14c. Valid RFC 8058 One-Click POST still succeeds even from the exhausted IP and charges uidLimiter exactly once
+    // 14c. Exhausted IP with valid RFC 8058 One-Click POST is rejected pre-body with 429, while a clean IP succeeds, charges uidLimiter once, and consumes zero IP quota
     let webhookCalls = 0;
-    const validOneClickRes = await handleEmailUnsubscribePost(
+    const exhaustedIpValidOneClickRes = await handleEmailUnsubscribePost(
       new Request(
         `https://rate.vn/api/v1/rate/email/unsubscribe?token=${encodeURIComponent(victimToken)}`,
         {
@@ -997,10 +1062,40 @@ async function runTests() {
         },
       }
     );
+    assert.equal(exhaustedIpValidOneClickRes.status, 429);
+    assert.equal(webhookCalls, 0);
+    assert.equal(uidAllowCalls, 0);
+    assert.equal(uidLimiter.peek(victimUid).remaining, 20);
+
+    const cleanProviderIp = '209.85.220.43';
+    const validOneClickRes = await handleEmailUnsubscribePost(
+      new Request(
+        `https://rate.vn/api/v1/rate/email/unsubscribe?token=${encodeURIComponent(victimToken)}`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/x-www-form-urlencoded',
+            'x-forwarded-for': cleanProviderIp,
+          },
+          body: 'List-Unsubscribe=One-Click',
+        }
+      ),
+      {
+        env: makeEnv(),
+        rateLimiter: ipLimiter,
+        uidRateLimiter: trackedUidLimiter,
+        dnsLookup: PUBLIC_DNS_LOOKUP,
+        fetchImpl: async () => {
+          webhookCalls += 1;
+          return new Response('ok', { status: 200 });
+        },
+      }
+    );
     assert.equal(validOneClickRes.status, 200);
     assert.equal(webhookCalls, 1);
     assert.equal(uidAllowCalls, 1);
     assert.equal(uidLimiter.peek(victimUid).remaining, 19);
+    assert.equal(ipLimiter.peek(cleanProviderIp).remaining, 3);
 
     // 14d. Valid same-origin JSON POST also charges uidLimiter exactly once
     const validJsonRes = await handleEmailUnsubscribePost(
