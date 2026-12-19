@@ -2380,6 +2380,66 @@ export type Database = {
           },
         ];
       };
+      user_email_preferences: {
+        Row: {
+          marketing_unsubscribed_at: string | null;
+          updated_at: string;
+          user_id: string;
+        };
+        Insert: {
+          marketing_unsubscribed_at?: string | null;
+          updated_at?: string;
+          user_id: string;
+        };
+        Update: {
+          marketing_unsubscribed_at?: string | null;
+          updated_at?: string;
+          user_id?: string;
+        };
+        Relationships: [];
+      };
+      user_onboarding_emails: {
+        Row: {
+          attempt_count: number;
+          claim_nonce: string;
+          created_at: string;
+          last_error_code: string | null;
+          locale: string;
+          provider: string;
+          provider_message_id: string | null;
+          sent_at: string | null;
+          status: string;
+          updated_at: string;
+          user_id: string;
+        };
+        Insert: {
+          attempt_count?: number;
+          claim_nonce?: string;
+          created_at?: string;
+          last_error_code?: string | null;
+          locale?: string;
+          provider?: string;
+          provider_message_id?: string | null;
+          sent_at?: string | null;
+          status: string;
+          updated_at?: string;
+          user_id: string;
+        };
+        Update: {
+          attempt_count?: number;
+          claim_nonce?: string;
+          created_at?: string;
+          last_error_code?: string | null;
+          locale?: string;
+          provider?: string;
+          provider_message_id?: string | null;
+          sent_at?: string | null;
+          status?: string;
+          updated_at?: string;
+          user_id?: string;
+        };
+        Relationships: [];
+      };
     };
     Views: {
       v_products_with_merchant_trust: {
@@ -2454,6 +2514,15 @@ export type Database = {
         Args: { p_claim_token: string; p_id: string; p_progress: Json };
         Returns: boolean;
       };
+      claim_onboarding_email: {
+        Args: { p_locale?: string };
+        Returns: {
+          attempt_count: number;
+          claim_nonce: string;
+          claimed: boolean;
+          status: string;
+        }[];
+      };
       commit_review_verdict: {
         Args: {
           p_detector: string;
@@ -2464,6 +2533,15 @@ export type Database = {
           p_review_id: string;
           p_signals: Json;
           p_verdict: string;
+        };
+        Returns: boolean;
+      };
+      complete_onboarding_email: {
+        Args: {
+          p_claim_nonce: string;
+          p_last_error_code?: string;
+          p_provider_message_id?: string;
+          p_status: string;
         };
         Returns: boolean;
       };
