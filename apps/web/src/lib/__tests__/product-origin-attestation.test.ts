@@ -129,6 +129,11 @@ describe('product-origin-attestation (DOS/Rate#4358)', () => {
         DOS_CHAIN_TESTNET_CONFIG.contracts.DOSVerifier,
         '0x3939880B183b8dC3a8b809F7BFEdcF8AfCB0C0de'
       );
+      assert.equal(DOS_CHAIN_MAINNET_CONFIG.registeredSchemaUid, null);
+      assert.equal(
+        DOS_CHAIN_TESTNET_CONFIG.registeredSchemaUid,
+        '0x3d3991323a7deff5d6f4f856145e952ca135a7d5c10b974a2ad80d2f2c6758f2'
+      );
 
       assert.equal(getDosChainConfig(7979), DOS_CHAIN_MAINNET_CONFIG);
       assert.equal(getDosChainConfig('mainnet'), DOS_CHAIN_MAINNET_CONFIG);
