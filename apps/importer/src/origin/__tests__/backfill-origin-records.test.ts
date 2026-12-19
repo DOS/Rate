@@ -11,8 +11,10 @@ import {
   chunkRows,
   createSupabaseOriginBackfillRepository,
   isOriginBackfillDirectExecution,
+  normalizeCertNumberForBackfill,
   normalizeSafeSourceUrl,
   parseOriginBackfillCliArgs,
+  pgTrimUpperCertNumber,
   planOriginBackfill,
   runOriginBackfill,
   runOriginBackfillCli,
@@ -866,7 +868,7 @@ describe('backfill-origin-records (Phase 2.5 backfill writer & CLI, DOS/Rate#437
                       error: null,
                     });
                   }
-                  if (table === 'product_certifications') {
+                  if (table === 'product_certifications' || table === 'product_identifiers') {
                     // Keyset-paginated pre-check chains `.in(...).order('id').limit(...)`.
                     return builder;
                   }
@@ -1077,6 +1079,7 @@ describe('backfill-origin-records (Phase 2.5 backfill writer & CLI, DOS/Rate#437
         inserted: 0,
         skippedDuplicates: 0,
         skippedOrphaned: 1,
+        skippedCrossMasterConflicts: 0,
       });
 
       const orphanCertRes = await repo.upsertCertifications([
@@ -1413,6 +1416,411 @@ describe('backfill-origin-records (Phase 2.5 backfill writer & CLI, DOS/Rate#437
       ]);
       assert.ok(helperProbes.includes('helper@example.vn'));
       assert.ok(helperProbes.includes('001095012343'));
+    });
+  });
+
+  describe('Wave 58T Opus P1/P2 fixes: cross-master GTIN guard & PG trim alignment (DOS/Rate#4380)', () => {
+    it('drops all conflicting rows with cross_master_gtin_conflict when distinct masters claim the same or equivalent GTIN', () => {
+      const recA: OriginBackfillListingRecord = {
+        master_product_id: MASTER_1,
+        ean: '8934588012112',
+        mpn: 'MYW33VN/A',
+      };
+      const recB: OriginBackfillListingRecord = {
+        master_product_id: MASTER_2,
+        ean: '8934588012112',
+        mpn: 'MW123VN/A',
+      };
+      const recC: OriginBackfillListingRecord = {
+        master_product_id: MASTER_3,
+        ean: '4901777284302',
+      };
+
+      const planForward = planOriginBackfill([recA, recB, recC]);
+      const planReverse = planOriginBackfill([recC, recB, recA]);
+      assert.deepEqual(planForward.identifiers, planReverse.identifiers);
+
+      // Conflicting GTIN 8934588012112 is dropped for BOTH MASTER_1 and MASTER_2,
+      // while MASTER_3's unique GTIN and non-GTIN identifiers (brand_mpn, market_code) remain intact.
+      assert.equal(
+        planForward.identifiers.some(r => r.normalized_value === '8934588012112'),
+        false
+      );
+      assert.equal(
+        planForward.identifiers.some(
+          r => r.master_product_id === MASTER_3 && r.normalized_value === '4901777284302'
+        ),
+        true
+      );
+      assert.equal(
+        planForward.identifiers.some(
+          r => r.master_product_id === MASTER_1 && r.identifier_type === 'brand_mpn'
+        ),
+        true
+      );
+      assert.equal(
+        planForward.identifiers.some(
+          r => r.master_product_id === MASTER_2 && r.identifier_type === 'brand_mpn'
+        ),
+        true
+      );
+      assert.equal(planForward.deduplication.cross_master_gtin_conflicts_dropped, 2);
+      assert.equal(planForward.rejections.by_reason.cross_master_gtin_conflict, 2);
+      assert.equal(planForward.rejections.total, 2);
+
+      // Equivalent zero-padded GTIN representations across barcode types (upc_a vs ean13, ean8 vs gtin14)
+      // on distinct masters must also fail closed and drop both rows.
+      const equivalentConflict = planOriginBackfill([
+        { master_product_id: MASTER_1, upc: '036000291452' },
+        { master_product_id: MASTER_2, ean: '0036000291452' },
+        { master_product_id: MASTER_1, ean: '96385074' },
+        { master_product_id: MASTER_3, gtin: '00000096385074' },
+      ]);
+      assert.equal(equivalentConflict.identifiers.length, 0);
+      assert.equal(equivalentConflict.deduplication.cross_master_gtin_conflicts_dropped, 4);
+      assert.equal(equivalentConflict.rejections.by_reason.cross_master_gtin_conflict, 4);
+
+      // Same master claiming equivalent GTIN forms is NOT a cross-master conflict.
+      const sameMasterPlan = planOriginBackfill([
+        { master_product_id: MASTER_1, upc: '036000291452' },
+        { master_product_id: MASTER_1, ean: '0036000291452' },
+      ]);
+      assert.equal(sameMasterPlan.identifiers.length, 2);
+      assert.equal(sameMasterPlan.deduplication.cross_master_gtin_conflicts_dropped, 0);
+      assert.equal(sameMasterPlan.rejections.by_reason.cross_master_gtin_conflict, 0);
+    });
+
+    it('skips GTIN rows already owned by another master_product_id in DB and within direct upsertIdentifiers chunks', async () => {
+      const upsertedBatches: ProductIdentifierBackfillRow[][] = [];
+      const existingDbIdentifiers = [
+        {
+          id: '10000000-0000-4000-8000-000000000001',
+          master_product_id: MASTER_1,
+          identifier_type: 'ean13',
+          normalized_value: '8934588012112',
+        },
+        {
+          id: '10000000-0000-4000-8000-000000000002',
+          master_product_id: MASTER_1,
+          identifier_type: 'upc_a',
+          normalized_value: '036000291452',
+        },
+        {
+          id: '10000000-0000-4000-8000-000000000003',
+          master_product_id: MASTER_1,
+          identifier_type: 'ean13',
+          normalized_value: '3337875597388',
+        },
+      ];
+
+      const mockRateClient = {
+        from(table: string) {
+          return {
+            upsert(payload: unknown) {
+              const rows = Array.isArray(payload)
+                ? (payload as ProductIdentifierBackfillRow[])
+                : [];
+              upsertedBatches.push(rows);
+              return {
+                select() {
+                  return Promise.resolve({
+                    data: rows.map((_, idx) => ({ id: `id-${idx}` })),
+                    error: null,
+                  });
+                },
+              };
+            },
+            select() {
+              let inNormalizedValues: string[] | null = null;
+              let gtId: string | null = null;
+              const builder = {
+                in(col: string, vals: string[]) {
+                  if (table === 'master_products') {
+                    return Promise.resolve({
+                      data: [MASTER_1, MASTER_2, MASTER_3]
+                        .filter(id => vals.includes(id))
+                        .map(id => ({ id })),
+                      error: null,
+                    });
+                  }
+                  if (table === 'items') {
+                    return Promise.resolve({ data: [], error: null });
+                  }
+                  if (table === 'product_identifiers') {
+                    if (col === 'normalized_value') {
+                      inNormalizedValues = vals;
+                    }
+                    return builder;
+                  }
+                  return Promise.resolve({ data: [], error: null });
+                },
+                gt(_col: string, val: string) {
+                  gtId = val;
+                  return builder;
+                },
+                order() {
+                  return builder;
+                },
+                limit(n: number) {
+                  if (table === 'product_identifiers') {
+                    const matched = existingDbIdentifiers.filter(row => {
+                      if (
+                        inNormalizedValues &&
+                        !inNormalizedValues.includes(row.normalized_value)
+                      ) {
+                        return false;
+                      }
+                      if (gtId && row.id <= gtId) return false;
+                      return true;
+                    });
+                    return Promise.resolve({
+                      data: matched.slice(0, n),
+                      error: null,
+                    });
+                  }
+                  return Promise.resolve({ data: [], error: null });
+                },
+              };
+              return builder;
+            },
+          };
+        },
+      };
+
+      const repo = createSupabaseOriginBackfillRepository(
+        mockRateClient as unknown as SupabaseClient
+      );
+
+      const makeRow = (
+        masterId: string,
+        type: ProductIdentifierBackfillRow['identifier_type'],
+        value: string
+      ): ProductIdentifierBackfillRow => ({
+        master_product_id: masterId,
+        item_id: null,
+        identifier_type: type,
+        identifier_value: value,
+        normalized_value: value,
+        market_code: type === 'market_code' ? value : null,
+        gs1_prefix_country: null,
+        country_of_origin: null,
+        provenance: 'open_catalog',
+        source_url: null,
+        verified_at: null,
+      });
+
+      const res = await repo.upsertIdentifiers([
+        // Conflict with existing DB row (MASTER_1 owns 8934588012112)
+        makeRow(MASTER_2, 'ean13', '8934588012112'),
+        // Equivalent zero-padded conflict with existing DB row (MASTER_1 owns upc_a 036000291452)
+        makeRow(MASTER_2, 'ean13', '0036000291452'),
+        // Same owner as existing DB row (MASTER_1 owns 3337875597388) -> allowed through to idempotent upsert
+        makeRow(MASTER_1, 'ean13', '3337875597388'),
+        // Non-GTIN market_code shared across masters -> allowed
+        makeRow(MASTER_2, 'market_code', 'VN/A'),
+        // Unclaimed GTIN on MASTER_3 -> allowed
+        makeRow(MASTER_3, 'ean13', '4901777284302'),
+      ]);
+
+      assert.deepEqual(res, {
+        attempted: 5,
+        inserted: 3,
+        skippedDuplicates: 0,
+        skippedOrphaned: 0,
+        skippedCrossMasterConflicts: 2,
+      });
+      assert.equal(upsertedBatches.length, 1);
+      assert.deepEqual(
+        upsertedBatches[0]!.map(
+          r => `${r.master_product_id}:${r.identifier_type}:${r.normalized_value}`
+        ),
+        [
+          `${MASTER_1}:ean13:3337875597388`,
+          `${MASTER_2}:market_code:VN/A`,
+          `${MASTER_3}:ean13:4901777284302`,
+        ]
+      );
+
+      // Direct call with a within-chunk cross-master GTIN conflict must drop both and skip upsert.
+      const directConflictRes = await repo.upsertIdentifiers([
+        makeRow(MASTER_2, 'ean8', '89345887'),
+        makeRow(MASTER_3, 'ean8', '89345887'),
+      ]);
+      assert.deepEqual(directConflictRes, {
+        attempted: 2,
+        inserted: 0,
+        skippedDuplicates: 0,
+        skippedOrphaned: 0,
+        skippedCrossMasterConflicts: 2,
+      });
+      assert.equal(upsertedBatches.length, 1);
+
+      // runOriginBackfill aggregates DB-side skippedCrossMasterConflicts into writes summary.
+      const report = await runOriginBackfill(
+        [
+          {
+            master_product_id: MASTER_2,
+            ean: '8934588012112',
+          },
+        ],
+        {
+          apply: true,
+          repository: repo,
+        }
+      );
+      assert.equal(report.writes.identifier_rows_skipped_cross_master_conflicts, 1);
+      assert.equal(report.writes.identifier_rows_inserted, 0);
+    });
+
+    it('aligns cert_number normalization and validation with PostgreSQL trim() (NBSP/tab handling)', async () => {
+      assert.equal(
+        normalizeCertNumberForBackfill('\u00A0 189456/22/cbmp-qld\t\u3000 '),
+        '189456/22/CBMP-QLD'
+      );
+      assert.equal(normalizeCertNumberForBackfill('  5432/2021\u00A0\tđksp  '), '5432/2021 ĐKSP');
+
+      // pgTrimUpperCertNumber strips ONLY ASCII spaces (U+0020), matching PostgreSQL trim().
+      assert.equal(pgTrimUpperCertNumber('   189456/22/cbmp-qld   '), '189456/22/CBMP-QLD');
+      assert.equal(pgTrimUpperCertNumber('\u00A0189456/22/cbmp-qld'), '\u00A0189456/22/CBMP-QLD');
+      assert.equal(pgTrimUpperCertNumber('\t189456/22/cbmp-qld\t'), '\t189456/22/CBMP-QLD\t');
+
+      const baseCert: ProductCertificationBackfillRow = {
+        master_product_id: MASTER_1,
+        item_id: null,
+        cert_type: 'vn_cbmp',
+        cert_number: '189456/22/CBMP-QLD',
+        issuing_authority: 'Drug Administration of Vietnam (CBMP-QLD)',
+        verification_status: 'format_valid',
+        provenance: 'open_catalog',
+      };
+      assert.doesNotThrow(() => validateCertificationBackfillRow(baseCert));
+      assert.throws(() =>
+        validateCertificationBackfillRow({ ...baseCert, cert_number: ' 189456/22/CBMP-QLD ' })
+      );
+      assert.throws(() =>
+        validateCertificationBackfillRow({ ...baseCert, cert_number: '\u00A0189456/22/CBMP-QLD' })
+      );
+      assert.throws(() =>
+        validateCertificationBackfillRow({ ...baseCert, cert_number: '189456\u00A0/22/CBMP-QLD' })
+      );
+      assert.throws(() =>
+        validateCertificationBackfillRow({ ...baseCert, cert_number: '189456/22/CBMP-QLD\t' })
+      );
+
+      // Listings with NBSP / tab around cert numbers normalize identically and dedup to 1 clean row.
+      const certPlan = planOriginBackfill([
+        {
+          master_product_id: MASTER_1,
+          description: 'Số CBMP:\u00A0189456/22/cbmp-qld\t',
+        },
+        {
+          master_product_id: MASTER_1,
+          description: 'Số CBMP: 189456/22/CBMP-QLD',
+        },
+      ]);
+      assert.equal(certPlan.certifications.length, 1);
+      assert.equal(certPlan.certifications[0]?.cert_number, '189456/22/CBMP-QLD');
+
+      // Repository pre-check matches PostgreSQL upper(trim(cert_number)):
+      // ASCII-padded existing row deduplicates, while NBSP-prefixed existing row has a distinct PG key.
+      const insertedPayloads: ProductCertificationBackfillRow[][] = [];
+      const certMockClient = {
+        from(table: string) {
+          return {
+            insert(payload: unknown) {
+              const rows = Array.isArray(payload)
+                ? (payload as ProductCertificationBackfillRow[])
+                : [];
+              insertedPayloads.push(rows);
+              return {
+                select() {
+                  return Promise.resolve({
+                    data: rows.map((_, idx) => ({ id: `cert-${idx}` })),
+                    error: null,
+                  });
+                },
+              };
+            },
+            select() {
+              const builder = {
+                in(_col: string, vals: string[]) {
+                  if (table === 'master_products') {
+                    return Promise.resolve({
+                      data: vals.map(id => ({ id })),
+                      error: null,
+                    });
+                  }
+                  return builder;
+                },
+                is() {
+                  return builder;
+                },
+                gt() {
+                  return builder;
+                },
+                order() {
+                  return builder;
+                },
+                limit() {
+                  if (table === 'product_certifications') {
+                    return Promise.resolve({
+                      data: [
+                        {
+                          id: 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeee1',
+                          master_product_id: MASTER_1,
+                          item_id: null,
+                          cert_type: 'vn_attp_dksp',
+                          cert_number: '  5432/2021/đksp  ',
+                        },
+                        {
+                          id: 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeee2',
+                          master_product_id: MASTER_2,
+                          item_id: null,
+                          cert_type: 'vn_cbmp',
+                          cert_number: '\u00A0189456/22/CBMP-QLD',
+                        },
+                      ],
+                      error: null,
+                    });
+                  }
+                  return Promise.resolve({ data: [], error: null });
+                },
+              };
+              return builder;
+            },
+          };
+        },
+      };
+
+      const certRepo = createSupabaseOriginBackfillRepository(
+        certMockClient as unknown as SupabaseClient
+      );
+      const certRes = await certRepo.upsertCertifications([
+        {
+          master_product_id: MASTER_1,
+          item_id: null,
+          cert_type: 'vn_attp_dksp',
+          cert_number: '5432/2021/ĐKSP',
+          issuing_authority: 'VFA (MOH Vietnam)',
+          verification_status: 'format_valid',
+          provenance: 'open_catalog',
+        },
+        {
+          master_product_id: MASTER_2,
+          item_id: null,
+          cert_type: 'vn_cbmp',
+          cert_number: '189456/22/CBMP-QLD',
+          issuing_authority: 'Drug Administration of Vietnam (CBMP-QLD)',
+          verification_status: 'format_valid',
+          provenance: 'open_catalog',
+        },
+      ]);
+      assert.equal(certRes.attempted, 2);
+      assert.equal(certRes.skippedDuplicates, 1);
+      assert.equal(certRes.inserted, 1);
+      assert.equal(insertedPayloads.length, 1);
+      assert.equal(insertedPayloads[0]?.[0]?.master_product_id, MASTER_2);
+      assert.equal(insertedPayloads[0]?.[0]?.cert_number, '189456/22/CBMP-QLD');
     });
   });
 });

@@ -32,6 +32,7 @@
     "SUPABASE_ANON_KEY",
     "SUPABASE_URL",
     "TURBOPACK",
+    "VERCEL_ENV",
     "WEBPACK_CACHE_TYPE"
   ],
   "globalPassThroughEnv": [
