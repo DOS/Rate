@@ -45,6 +45,13 @@ for (const name of [
   'mapExtractedIdentifierToDbRow',
   'mapExtractedCertificationToDbRow',
   'extractProductOrigin',
+  'runOriginExtractionDryRun',
+  'auditSerializedOutputForPii',
+  'assertZeroPiiSerializedReport',
+  'parseDryRunFixturesJson',
+  'parseDryRunCliArgs',
+  'runOriginExtractionDryRunCli',
+  'isOriginDryRunDirectExecution',
 ]) {
   assert.equal(typeof crawlers[name], 'function', `@repo/crawlers is missing export ${name}`);
 }
@@ -220,6 +227,31 @@ assert.equal(
   assert.equal(sample.certifications[0]?.source, 'crawler_extracted');
 }
 
+{
+  const dryRunMod = await import('@repo/crawlers/origin/dry-run-origin-extraction');
+  assert.equal(
+    typeof dryRunMod.runOriginExtractionDryRun,
+    'function',
+    'origin/dry-run-origin-extraction subpath export is broken'
+  );
+  assert.ok(
+    Array.isArray(dryRunMod.BUILTIN_ORIGIN_DRY_RUN_FIXTURES) &&
+      dryRunMod.BUILTIN_ORIGIN_DRY_RUN_FIXTURES.length >= 8,
+    'BUILTIN_ORIGIN_DRY_RUN_FIXTURES must export multi-category fixtures'
+  );
+  const dryRunReport = dryRunMod.runOriginExtractionDryRun(
+    dryRunMod.BUILTIN_ORIGIN_DRY_RUN_FIXTURES,
+    { fixtureSource: 'smoke_test', strictZeroPii: true }
+  );
+  assert.equal(dryRunReport.mode, 'dry_run_read_only');
+  assert.equal(dryRunReport.db_writes, 0);
+  assert.equal(dryRunReport.network_calls, 0);
+  assert.equal(dryRunReport.zero_pii_audit.passed, true);
+  assert.equal(dryRunReport.zero_pii_audit.violation_count, 0);
+  assert.ok(dryRunReport.db_row_mapping.identifier_rows_count > 0);
+  assert.ok(dryRunReport.db_row_mapping.certification_rows_count > 0);
+}
+
 const {
   ProductSpecificationsSchema,
   CustomFieldsSchema,
@@ -305,6 +337,7 @@ for (const dts of [
   'dist/shopee/product-points-ai-prompt.d.ts',
   'dist/shopee/publish-predicate.d.ts',
   'dist/origin/product-origin-extractor.d.ts',
+  'dist/origin/dry-run-origin-extraction.d.ts',
 ]) {
   assert.ok(fs.existsSync(pkgDir + dts), `Missing type declarations: ${dts}`);
 }
