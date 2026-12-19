@@ -1,0 +1,573 @@
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import {
+  buildDosChainAttestationUrl,
+  buildDosChainTxUrl,
+  buildDosChainVerifyApiUrl,
+  buildOriginEvidencePath,
+  computeMasterProductHashBrowser,
+  DOS_CHAIN_MAINNET_CONFIG,
+  DOS_CHAIN_TESTNET_CONFIG,
+  DOS_CHAIN_VERIFY_ORIGIN,
+  normalizeProductAttestationSummary,
+  RATE_PRODUCT_ORIGIN_SCHEMA_DEFINITION,
+  verifyOriginProofClient,
+  type ProductAttestationSummary,
+} from '@/lib/product-origin-verify-client';
+import {
+  buildOriginAttestationPayload,
+  computeMasterProductHash,
+} from '@/lib/product-origin-attestation';
+
+const MASTER_PRODUCT_ID = '22222222-2222-4222-8222-222222222221';
+const GTIN13 = '8934563138165';
+const GTIN14 = '08934563138165';
+const SAMPLE_UID =
+  '0x9a4f1b2c3d4e5f60718293a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2e81c' as const;
+const SAMPLE_TX_HASH =
+  '0x4c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b7b2f' as const;
+const SAMPLE_SCHEMA_UID =
+  '0x111122223333444455556666777788889999aaaabbbbccccddddeeeeffff0001' as const;
+const NOW_MS = Date.parse('2026-12-19T12:00:00Z');
+const FUTURE_EXPIRES_AT = '2027-12-19T00:00:00Z';
+const PAST_EXPIRES_AT = '2026-12-01T00:00:00Z';
+
+function buildFixture(overrides?: {
+  readonly chainId?: 7979 | 3939;
+  readonly summary?: Partial<ProductAttestationSummary>;
+  readonly attestationPayload?: Record<string, unknown>;
+  readonly attestationHttpStatus?: number;
+  readonly evidenceHttpStatus?: number;
+  readonly evidenceBodyOverride?: string;
+  readonly evidenceShaHeaderOverride?: string | null;
+}) {
+  const chainId = overrides?.chainId ?? 7979;
+  const cfg =
+    chainId === 3939 ? DOS_CHAIN_TESTNET_CONFIG : DOS_CHAIN_MAINNET_CONFIG;
+  const built = buildOriginAttestationPayload({
+    masterProductId: MASTER_PRODUCT_ID,
+    dosOrgId: '33333333-3333-4333-8333-333333333331',
+    gtin14: GTIN13,
+    originCountry: 'CN',
+    verifierTier: 1,
+    verifiedAt: Math.floor(NOW_MS / 1000) - 3600,
+    expirationTime: Math.floor(Date.parse(FUTURE_EXPIRES_AT) / 1000),
+    now: Math.floor(NOW_MS / 1000),
+    certifications: [
+      {
+        certType: 'vn_cr_ict',
+        certNumber: 'A0123456789',
+        issuingAuthority: 'VNTA',
+        issuedAt: '2026-09-10',
+        expiresAt: '2029-09-10',
+        officialLookupUrl: 'https://vnta.gov.vn/lookup',
+        verificationStatus: 'authority_matched',
+        provenance: 'regulatory_registry',
+      },
+    ],
+  });
+  const jcs = {
+    canonicalJson: built.canonicalJcsJson,
+    sha256Hex: built.payload.certBundleHash,
+  };
+  const masterProductHash = built.payload.masterProductHash;
+
+  const summary: ProductAttestationSummary = {
+    attestationUid: SAMPLE_UID,
+    chainId,
+    schemaUid: SAMPLE_SCHEMA_UID,
+    evidenceBundleHash: jcs.sha256Hex,
+    txHash: SAMPLE_TX_HASH,
+    verifierTier: 1,
+    activeCertCount: 1,
+    status: 'active',
+    revokedAt: null,
+    revocationReason: null,
+    supersededByUid: null,
+    expiresAt: FUTURE_EXPIRES_AT,
+    ...overrides?.summary,
+  };
+
+  const attestationPayload: Record<string, unknown> = {
+    uid: SAMPLE_UID,
+    status: 'valid',
+    schemaUid: SAMPLE_SCHEMA_UID,
+    schemaString: RATE_PRODUCT_ORIGIN_SCHEMA_DEFINITION,
+    attester: cfg.contracts.DOSAttester,
+    recipient: '0x0000000000000000000000000000000000000000',
+    revocable: true,
+    revocationTime: null,
+    expirationTime: FUTURE_EXPIRES_AT,
+    timeCreated: '2026-12-18T00:05:00Z',
+    decodedPayload: {
+      masterProductHash,
+      gtin14: GTIN14,
+      originCountry: 'CN',
+      verifierTier: 1,
+      activeCertCount: 1,
+      certBundleHash: jcs.sha256Hex,
+      verifiedAt: 1797552000,
+    },
+    links: {
+      easContract: `${cfg.explorerUrl}/address/${cfg.contracts.EAS}`,
+      attester: `${cfg.explorerUrl}/address/${cfg.contracts.DOSAttester}`,
+      recipient: null,
+      schemaRegistry: `${cfg.explorerUrl}/address/${cfg.contracts.SchemaRegistry}`,
+    },
+    ...overrides?.attestationPayload,
+  };
+
+  const requestedUrls: string[] = [];
+  const fetchImpl = (async (input: RequestInfo | URL) => {
+    const urlStr =
+      typeof input === 'string'
+        ? input
+        : input instanceof URL
+          ? input.href
+          : input.url;
+    requestedUrls.push(urlStr);
+
+    if (urlStr.startsWith(`${DOS_CHAIN_VERIFY_ORIGIN}/api/v1/attestation`)) {
+      return new Response(JSON.stringify(attestationPayload), {
+        status: overrides?.attestationHttpStatus ?? 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+
+    if (urlStr.includes('/api/v1/rate/origin-evidence/')) {
+      const headers = new Headers({
+        'Content-Type': 'application/json; charset=utf-8',
+      });
+      const shaHeader =
+        overrides?.evidenceShaHeaderOverride !== undefined
+          ? overrides.evidenceShaHeaderOverride
+          : jcs.sha256Hex;
+      if (shaHeader !== null) {
+        headers.set('X-Content-SHA256', shaHeader);
+      }
+      return new Response(
+        overrides?.evidenceBodyOverride ?? jcs.canonicalJson,
+        {
+          status: overrides?.evidenceHttpStatus ?? 200,
+          headers,
+        }
+      );
+    }
+
+    return new Response('Not found', { status: 404 });
+  }) as typeof fetch;
+
+  return { summary, jcs, masterProductHash, fetchImpl, requestedUrls };
+}
+
+describe('product-origin-verify-client (DOS/Rate#4365)', () => {
+  it('computes identical Keccak-256 masterProductHash in pure TS browser helper as Node helper', () => {
+    for (const id of [
+      MASTER_PRODUCT_ID,
+      '00000000-0000-4000-8000-000000000001',
+      'a1b2c3d4-e5f6-4789-abcd-ef0123456789',
+    ]) {
+      assert.equal(
+        computeMasterProductHashBrowser(id),
+        computeMasterProductHash(id)
+      );
+    }
+    assert.equal(computeMasterProductHashBrowser('not-a-uuid'), null);
+  });
+
+  it('builds deterministic DOS Chain verify API, explorer, tx, and evidence URLs for mainnet and testnet', () => {
+    assert.equal(
+      buildDosChainVerifyApiUrl(SAMPLE_UID, 'mainnet'),
+      `https://doschain.com/api/v1/attestation?uid=${SAMPLE_UID}&network=mainnet`
+    );
+    assert.equal(
+      buildDosChainVerifyApiUrl(SAMPLE_UID, 'testnet'),
+      `https://doschain.com/api/v1/attestation?uid=${SAMPLE_UID}&network=testnet`
+    );
+    assert.equal(
+      buildDosChainAttestationUrl(SAMPLE_UID, 'mainnet'),
+      `https://doschain.com/attestation/${SAMPLE_UID}`
+    );
+    assert.equal(
+      buildDosChainAttestationUrl(SAMPLE_UID, 'testnet'),
+      `https://doschain.com/attestation/${SAMPLE_UID}`
+    );
+    assert.equal(
+      buildDosChainTxUrl(SAMPLE_TX_HASH, 'mainnet'),
+      `https://doscan.io/tx/${SAMPLE_TX_HASH}`
+    );
+    assert.equal(
+      buildDosChainTxUrl(SAMPLE_TX_HASH, 'testnet'),
+      `https://test.doscan.io/tx/${SAMPLE_TX_HASH}`
+    );
+    assert.equal(
+      buildOriginEvidencePath(SAMPLE_UID, 'mainnet'),
+      `/api/v1/rate/origin-evidence/${SAMPLE_UID}.json?chain=mainnet`
+    );
+    assert.equal(
+      buildOriginEvidencePath(SAMPLE_UID, 'testnet'),
+      `/api/v1/rate/origin-evidence/${SAMPLE_UID}.json?chain=testnet`
+    );
+  });
+
+  it('normalizes snake_case and camelCase summaries and promotes expired active rows to expired', () => {
+    const normalized = normalizeProductAttestationSummary(
+      {
+        attestation_uid: `0x${SAMPLE_UID.slice(2).toUpperCase()}`,
+        chain_id: 7979,
+        schema_uid: SAMPLE_SCHEMA_UID,
+        evidence_bundle_hash: SAMPLE_SCHEMA_UID,
+        tx_hash: SAMPLE_TX_HASH,
+        verifier_tier: 1,
+        active_cert_count: 2,
+        status: 'active',
+        revoked_at: null,
+        revocation_reason: null,
+        superseded_by_uid: null,
+        expires_at: PAST_EXPIRES_AT,
+      },
+      NOW_MS
+    );
+    assert.ok(normalized);
+    assert.equal(normalized.attestationUid, SAMPLE_UID);
+    assert.equal(normalized.status, 'expired');
+
+    // Rejects invalid chain_id or missing hashes
+    assert.equal(
+      normalizeProductAttestationSummary({
+        attestation_uid: SAMPLE_UID,
+        chain_id: 1,
+        schema_uid: SAMPLE_SCHEMA_UID,
+        evidence_bundle_hash: SAMPLE_SCHEMA_UID,
+        tx_hash: SAMPLE_TX_HASH,
+        verifier_tier: 1,
+        active_cert_count: 0,
+        status: 'active',
+      }),
+      null
+    );
+  });
+
+  it('verifies a valid active mainnet proof and a valid active testnet proof end-to-end', async () => {
+    for (const chainId of [7979, 3939] as const) {
+      const fx = buildFixture({ chainId });
+      const res = await verifyOriginProofClient({
+        summary: fx.summary,
+        expectedMasterProductId: MASTER_PRODUCT_ID,
+        expectedGtin: GTIN13,
+        fetchImpl: fx.fetchImpl,
+        nowMs: NOW_MS,
+      });
+
+      assert.equal(res.status, 'verified');
+      assert.equal(res.ok, true);
+      assert.equal(res.reason, null);
+      assert.equal(res.chainId, chainId);
+      assert.equal(res.network, chainId === 3939 ? 'testnet' : 'mainnet');
+      assert.equal(res.computedSha256, fx.jcs.sha256Hex);
+      assert.equal(res.onChainCertBundleHash, fx.jcs.sha256Hex);
+      assert.equal(res.gtin14, GTIN14);
+      assert.equal(res.originCountry, 'CN');
+      assert.equal(res.evidenceCertificationsCount, 1);
+      assert.equal(fx.requestedUrls.length, 2);
+      assert.ok(
+        fx.requestedUrls[0]!.includes(
+          `network=${chainId === 3939 ? 'testnet' : 'mainnet'}`
+        )
+      );
+      assert.ok(
+        fx.requestedUrls[1]!.includes(
+          `chain=${chainId === 3939 ? 'testnet' : 'mainnet'}`
+        )
+      );
+    }
+  });
+
+  it('fails closed (BUNDLE_HASH_MISMATCH) when raw JCS evidence bytes are tampered even by 1 whitespace byte', async () => {
+    const fx = buildFixture();
+    const tampered = buildFixture({
+      evidenceBodyOverride: `${fx.jcs.canonicalJson} `,
+      // Even if a tampered server lies in X-Content-SHA256, Web Crypto SHA-256 over raw bytes catches it!
+      evidenceShaHeaderOverride: fx.jcs.sha256Hex,
+    });
+    const res = await verifyOriginProofClient({
+      summary: tampered.summary,
+      expectedMasterProductId: MASTER_PRODUCT_ID,
+      expectedGtin: GTIN13,
+      fetchImpl: tampered.fetchImpl,
+      nowMs: NOW_MS,
+    });
+    assert.equal(res.status, 'mismatch');
+    assert.equal(res.ok, false);
+    assert.equal(res.reason, 'BUNDLE_HASH_MISMATCH');
+    assert.notEqual(res.computedSha256, res.onChainCertBundleHash);
+  });
+
+  it('fails closed (BUNDLE_HASH_MISMATCH) when X-Content-SHA256 header disagrees with computed bytes', async () => {
+    const fx = buildFixture({
+      evidenceShaHeaderOverride:
+        '0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+    });
+    const res = await verifyOriginProofClient({
+      summary: fx.summary,
+      expectedMasterProductId: MASTER_PRODUCT_ID,
+      expectedGtin: GTIN13,
+      fetchImpl: fx.fetchImpl,
+      nowMs: NOW_MS,
+    });
+    assert.equal(res.status, 'mismatch');
+    assert.equal(res.ok, false);
+    assert.equal(res.reason, 'BUNDLE_HASH_MISMATCH');
+  });
+
+  it('fails closed (CHAIN_MISMATCH) on wrong chainId, wrong EAS link, or missing chain proof', async () => {
+    // 1. Explicit wrong chainId (e.g. testnet proof served for mainnet summary)
+    const wrongChainId = buildFixture({
+      chainId: 7979,
+      attestationPayload: { chainId: 3939 },
+    });
+    const res1 = await verifyOriginProofClient({
+      summary: wrongChainId.summary,
+      fetchImpl: wrongChainId.fetchImpl,
+      nowMs: NOW_MS,
+    });
+    assert.equal(res1.status, 'mismatch');
+    assert.equal(res1.reason, 'CHAIN_MISMATCH');
+
+    // 2. Wrong links.easContract (pointing at testnet explorer for mainnet summary)
+    const wrongEasLink = buildFixture({
+      chainId: 7979,
+      attestationPayload: {
+        links: {
+          easContract: `${DOS_CHAIN_TESTNET_CONFIG.explorerUrl}/address/${DOS_CHAIN_TESTNET_CONFIG.contracts.EAS}`,
+        },
+      },
+    });
+    const res2 = await verifyOriginProofClient({
+      summary: wrongEasLink.summary,
+      fetchImpl: wrongEasLink.fetchImpl,
+      nowMs: NOW_MS,
+    });
+    assert.equal(res2.status, 'mismatch');
+    assert.equal(res2.reason, 'CHAIN_MISMATCH');
+
+    // 3. Neither chainId nor links.easContract present -> fail-closed!
+    const missingChainProof = buildFixture({
+      chainId: 7979,
+      attestationPayload: { links: {} },
+    });
+    const res3 = await verifyOriginProofClient({
+      summary: missingChainProof.summary,
+      fetchImpl: missingChainProof.fetchImpl,
+      nowMs: NOW_MS,
+    });
+    assert.equal(res3.status, 'mismatch');
+    assert.equal(res3.reason, 'CHAIN_MISMATCH');
+  });
+
+  it('fails closed (ATTESTER_MISMATCH) when attester is not the canonical DOSAttester address', async () => {
+    const fx = buildFixture({
+      attestationPayload: {
+        attester: '0xdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef',
+      },
+    });
+    const res = await verifyOriginProofClient({
+      summary: fx.summary,
+      fetchImpl: fx.fetchImpl,
+      nowMs: NOW_MS,
+    });
+    assert.equal(res.status, 'mismatch');
+    assert.equal(res.ok, false);
+    assert.equal(res.reason, 'ATTESTER_MISMATCH');
+  });
+
+  it('fails closed (SCHEMA_MISMATCH) when schemaUid or schemaString mismatches', async () => {
+    const badSchemaUid = buildFixture({
+      attestationPayload: {
+        schemaUid:
+          '0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff',
+      },
+    });
+    const res1 = await verifyOriginProofClient({
+      summary: badSchemaUid.summary,
+      fetchImpl: badSchemaUid.fetchImpl,
+      nowMs: NOW_MS,
+    });
+    assert.equal(res1.status, 'mismatch');
+    assert.equal(res1.reason, 'SCHEMA_MISMATCH');
+
+    const badSchemaString = buildFixture({
+      attestationPayload: {
+        schemaString: 'string fakeSchema',
+      },
+    });
+    const res2 = await verifyOriginProofClient({
+      summary: badSchemaString.summary,
+      fetchImpl: badSchemaString.fetchImpl,
+      nowMs: NOW_MS,
+    });
+    assert.equal(res2.status, 'mismatch');
+    assert.equal(res2.reason, 'SCHEMA_MISMATCH');
+  });
+
+  it('fails closed on MASTER_PRODUCT_HASH_MISMATCH and GTIN_MISMATCH (wrong product proof replay)', async () => {
+    const fx = buildFixture();
+
+    const wrongProduct = await verifyOriginProofClient({
+      summary: fx.summary,
+      expectedMasterProductId: '99999999-9999-4999-8999-999999999999',
+      expectedGtin: GTIN13,
+      fetchImpl: fx.fetchImpl,
+      nowMs: NOW_MS,
+    });
+    assert.equal(wrongProduct.status, 'mismatch');
+    assert.equal(wrongProduct.reason, 'MASTER_PRODUCT_HASH_MISMATCH');
+
+    const wrongGtin = await verifyOriginProofClient({
+      summary: fx.summary,
+      expectedMasterProductId: MASTER_PRODUCT_ID,
+      expectedGtin: '8934588012112',
+      fetchImpl: fx.fetchImpl,
+      nowMs: NOW_MS,
+    });
+    assert.equal(wrongGtin.status, 'mismatch');
+    assert.equal(wrongGtin.reason, 'GTIN_MISMATCH');
+  });
+
+  it('fails closed on ONCHAIN_REVOKED, DB_REGULATORY_REVOKED, DB_SUPERSEDED, and ONCHAIN_EXPIRED', async () => {
+    // 1. On-chain revoked
+    const onChainRevoked = buildFixture({
+      attestationPayload: {
+        status: 'revoked',
+        revocationTime: '2026-12-19T01:00:00Z',
+      },
+    });
+    const r1 = await verifyOriginProofClient({
+      summary: onChainRevoked.summary,
+      expectedMasterProductId: MASTER_PRODUCT_ID,
+      expectedGtin: GTIN13,
+      fetchImpl: onChainRevoked.fetchImpl,
+      nowMs: NOW_MS,
+    });
+    assert.equal(r1.status, 'revoked');
+    assert.equal(r1.ok, false);
+    assert.equal(r1.reason, 'ONCHAIN_REVOKED');
+
+    // 2. DB regulatory_revoked even when on-chain still reports valid (e.g. during on-chain pause)
+    const dbRevoked = buildFixture({
+      summary: {
+        status: 'regulatory_revoked',
+        revokedAt: '2026-12-19T01:30:00Z',
+        revocationReason: 'regulatory_revoked',
+      },
+    });
+    const r2 = await verifyOriginProofClient({
+      summary: dbRevoked.summary,
+      expectedMasterProductId: MASTER_PRODUCT_ID,
+      expectedGtin: GTIN13,
+      fetchImpl: dbRevoked.fetchImpl,
+      nowMs: NOW_MS,
+    });
+    assert.equal(r2.status, 'revoked');
+    assert.equal(r2.ok, false);
+    assert.equal(r2.reason, 'DB_REGULATORY_REVOKED');
+
+    // 3. DB superseded
+    const dbSuperseded = buildFixture({
+      summary: {
+        status: 'superseded',
+        revocationReason: 'superseded',
+        supersededByUid:
+          '0x22223333444455556666777788889999aaaabbbbccccddddeeeeffff00001111',
+      },
+    });
+    const r3 = await verifyOriginProofClient({
+      summary: dbSuperseded.summary,
+      expectedMasterProductId: MASTER_PRODUCT_ID,
+      expectedGtin: GTIN13,
+      fetchImpl: dbSuperseded.fetchImpl,
+      nowMs: NOW_MS,
+    });
+    assert.equal(r3.status, 'revoked');
+    assert.equal(r3.ok, false);
+    assert.equal(r3.reason, 'DB_SUPERSEDED');
+
+    // 4. On-chain expired
+    const expired = buildFixture({
+      attestationPayload: {
+        status: 'expired',
+        expirationTime: PAST_EXPIRES_AT,
+      },
+    });
+    const r4 = await verifyOriginProofClient({
+      summary: expired.summary,
+      expectedMasterProductId: MASTER_PRODUCT_ID,
+      expectedGtin: GTIN13,
+      fetchImpl: expired.fetchImpl,
+      nowMs: NOW_MS,
+    });
+    assert.equal(r4.status, 'expired');
+    assert.equal(r4.ok, false);
+    assert.equal(r4.reason, 'ONCHAIN_EXPIRED');
+  });
+
+  it('fails closed on 404/not_found, HTTP 503, network failure, and missing Web Crypto', async () => {
+    // 1. 404 from DOS Chain API -> ATTESTATION_NOT_FOUND
+    const notFound = buildFixture({
+      attestationHttpStatus: 404,
+      attestationPayload: { status: 'not_found' },
+    });
+    const r1 = await verifyOriginProofClient({
+      summary: notFound.summary,
+      fetchImpl: notFound.fetchImpl,
+      nowMs: NOW_MS,
+    });
+    assert.equal(r1.status, 'mismatch');
+    assert.equal(r1.ok, false);
+    assert.equal(r1.reason, 'ATTESTATION_NOT_FOUND');
+
+    // 2. 503 from DOS Chain API -> unavailable / ATTESTATION_HTTP_ERROR
+    const unavailable = buildFixture({ attestationHttpStatus: 503 });
+    const r2 = await verifyOriginProofClient({
+      summary: unavailable.summary,
+      fetchImpl: unavailable.fetchImpl,
+      nowMs: NOW_MS,
+    });
+    assert.equal(r2.status, 'unavailable');
+    assert.equal(r2.ok, false);
+    assert.equal(r2.reason, 'ATTESTATION_HTTP_ERROR');
+
+    // 3. Network error -> unavailable / NETWORK_ERROR
+    const base = buildFixture();
+    const r3 = await verifyOriginProofClient({
+      summary: base.summary,
+      fetchImpl: (async () => {
+        throw new Error('Failed to fetch');
+      }) as typeof fetch,
+      nowMs: NOW_MS,
+    });
+    assert.equal(r3.status, 'unavailable');
+    assert.equal(r3.ok, false);
+    assert.equal(r3.reason, 'NETWORK_ERROR');
+
+    // 4. Missing Web Crypto -> unavailable / CRYPTO_UNAVAILABLE
+    const r4 = await verifyOriginProofClient({
+      summary: base.summary,
+      fetchImpl: base.fetchImpl,
+      subtleImpl: undefined as unknown as Pick<SubtleCrypto, 'digest'>,
+      nowMs: NOW_MS,
+    });
+    // Node 24 has globalThis.crypto.subtle; explicitly pass broken subtleImpl to test guard
+    assert.equal(r4.status, 'verified');
+    const r5 = await verifyOriginProofClient({
+      summary: base.summary,
+      fetchImpl: base.fetchImpl,
+      subtleImpl: {
+        digest: async () => new ArrayBuffer(16), // wrong digest length
+      },
+      nowMs: NOW_MS,
+    });
+    assert.equal(r5.status, 'unavailable');
+    assert.equal(r5.reason, 'CRYPTO_UNAVAILABLE');
+  });
+});

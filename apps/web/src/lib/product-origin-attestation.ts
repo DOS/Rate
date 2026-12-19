@@ -407,13 +407,37 @@ export function normalizeHex32(raw: unknown): Hex32 | null {
   return trimmed.toLowerCase() as Hex32;
 }
 
-export function buildOriginEvidencePath(uid: Hex32): string {
+export {
+  DOS_CHAIN_VERIFY_ORIGIN,
+  PRODUCT_ATTESTATION_REVOCATION_REASONS,
+  PRODUCT_ATTESTATION_STATUSES,
+  getDosChainNetworkFromChainId,
+  normalizeProductAttestationSummary,
+  truncateHexMiddle,
+  verifyOriginProofClient,
+  type OriginProofFailureReason,
+  type OriginProofVerificationResult,
+  type OriginProofVerificationStatus,
+  type ProductAttestationRevocationReason,
+  type ProductAttestationStatus,
+  type ProductAttestationSummary,
+  type VerifyOriginProofClientInput,
+} from './product-origin-verify-client';
+
+export function buildOriginEvidencePath(
+  uid: Hex32,
+  network?: DosChainNetworkName
+): string {
   const normalized = normalizeHex32(uid);
   if (!normalized) {
     throw new OriginAttestationValidationError(
       'INVALID_ATTESTATION_UID',
       'Attestation UID must be a 32-byte 0x-prefixed hex string.'
     );
+  }
+  if (network !== undefined) {
+    const cfg = getDosChainConfig(network);
+    return `/api/v1/rate/origin-evidence/${normalized}.json?chain=${cfg.network}`;
   }
   return `/api/v1/rate/origin-evidence/${normalized}.json`;
 }
@@ -449,6 +473,21 @@ export function buildDosChainAttestationUrl(
   }
   const cfg = getDosChainConfig(network);
   return `${cfg.attestationExplorerBaseUrl}/${normalized}`;
+}
+
+export function buildDosChainTxUrl(
+  txHash: Hex32,
+  network: DosChainNetworkName = 'mainnet'
+): string {
+  const normalized = normalizeHex32(txHash);
+  if (!normalized) {
+    throw new OriginAttestationValidationError(
+      'INVALID_ATTESTATION_UID',
+      'Transaction hash must be a 32-byte 0x-prefixed hex string.'
+    );
+  }
+  const cfg = getDosChainConfig(network);
+  return `${cfg.explorerUrl}/tx/${normalized}`;
 }
 
 // =============================================================================

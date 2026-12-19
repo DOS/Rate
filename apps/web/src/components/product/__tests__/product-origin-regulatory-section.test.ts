@@ -192,5 +192,97 @@ describe('ProductOriginRegulatorySection (DOS/Rate#4334)', () => {
     assert.ok(html.includes('https://vnta.gov.vn/lookup'));
     assert.ok(html.includes('rel="noopener noreferrer nofollow"'));
     assert.ok(html.includes('href="/inspect?tab=origin"'));
+    assert.equal(
+      html.includes('data-testid="doschain-origin-badge-card"'),
+      false
+    );
+  });
+
+  it('renders DOS Chain 1-click verify badge & status variants ONLY when attestation exists (DOS/Rate#4365)', () => {
+    const tVi = makeTranslator(
+      viMessages.productOrigin as Record<string, string>
+    );
+    const tEn = makeTranslator(
+      enMessages.productOrigin as Record<string, string>
+    );
+    const drawerSrc = readFileSync(
+      join(TEST_DIR, '../DosChainOriginVerifyDrawer.tsx'),
+      'utf8'
+    );
+    assert.equal(
+      drawerSrc.includes('\u2014'),
+      false,
+      'drawer must not contain em-dash'
+    );
+    assert.equal(
+      drawerSrc.includes('\u2013'),
+      false,
+      'drawer must not contain en-dash'
+    );
+    assert.equal(
+      drawerSrc.includes('/10'),
+      false,
+      'drawer must not mention /10'
+    );
+    assert.equal(
+      drawerSrc.includes('bg-white'),
+      false,
+      'drawer must use semantic tokens'
+    );
+    assert.equal(drawerSrc.includes('object-cover'), false);
+    assert.equal(drawerSrc.includes('react-icons'), false);
+    assert.equal(
+      /import\s+(?!type\b)[^;]*['"]@\/lib\/product-origin-profile['"]/.test(
+        drawerSrc
+      ),
+      false,
+      'drawer must never import server DB runtime from product-origin-profile'
+    );
+
+    const sampleUid =
+      '0x9a4f1b2c3d4e5f60718293a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2e81c' as const;
+    const baseAtt = {
+      attestationUid: sampleUid,
+      chainId: 7979 as const,
+      schemaUid:
+        '0x111122223333444455556666777788889999aaaabbbbccccddddeeeeffff0001' as const,
+      evidenceBundleHash:
+        '0x2ba68d369f4f38a6d28e0472cc31a14af6d73b38a9fbd32de42fd96bb95ba9b8' as const,
+      txHash:
+        '0x4c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b7b2f' as const,
+      verifierTier: 1 as const,
+      activeCertCount: 2,
+      revokedAt: null,
+      revocationReason: null,
+      supersededByUid: null,
+      expiresAt: '2027-12-19T00:00:00Z',
+    };
+
+    for (const status of [
+      'active',
+      'regulatory_revoked',
+      'superseded',
+      'expired',
+    ] as const) {
+      const html = renderToStaticMarkup(
+        React.createElement(ProductOriginRegulatorySection, {
+          profile: {
+            schemaReady: true,
+            identifiers: [],
+            certifications: [],
+            attestation: { ...baseAtt, status },
+          },
+          categorySlug: 'smartphones',
+          masterProductId: '22222222-2222-4222-8222-222222222221',
+          t: status === 'active' ? tVi : tEn,
+        })
+      );
+      assert.ok(html.includes('data-state="populated"'));
+      assert.ok(html.includes('data-testid="doschain-origin-badge-card"'));
+      assert.ok(html.includes(`data-attestation-status="${status}"`));
+      assert.ok(html.includes('data-testid="doschain-origin-verify-btn"'));
+      assert.ok(html.includes(`https://doschain.com/attestation/${sampleUid}`));
+      assert.ok(html.includes(`https://doscan.io/tx/${baseAtt.txHash}`));
+    }
   });
 });

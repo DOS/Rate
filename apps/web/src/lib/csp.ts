@@ -3,6 +3,7 @@ import {
   GA_SCRIPT_ORIGIN,
   sanitizeGaMeasurementId,
 } from './analytics';
+import { DOS_CHAIN_VERIFY_ORIGIN } from './product-origin-verify-client';
 import { THEME_INIT_SCRIPT_HASH } from './theme';
 
 const MAX_CSP_NONCE_LENGTH = 256;
@@ -248,7 +249,9 @@ export interface InlineScriptPolicyOptions {
  * - Styles stay `'unsafe-inline'`: React `style` attributes and Next.js inline
  *   styles have no nonce.
  * - Images come from any HTTPS shop CDN (as `images.remotePatterns`).
- * - `connect-src` adds the Supabase project (and optional Sentry ingest origin).
+ * - `connect-src` adds the DOS Chain public read-only verification API origin
+ *   (`https://doschain.com`), the Supabase project, and optional Sentry ingest
+ *   origin.
  */
 export const CSP_ENFORCE_HEADER = 'Content-Security-Policy';
 export const CSP_REPORT_ONLY_HEADER = 'Content-Security-Policy-Report-Only';
@@ -538,7 +541,7 @@ export function buildContentSecurityPolicy(
     safeOptions &&
     sanitizeGaMeasurementId(safeGetOwn(safeOptions, 'gaMeasurementId'))
   );
-  const connect = ["'self'"];
+  const connect = ["'self'", DOS_CHAIN_VERIFY_ORIGIN];
   const pushUniqueConnect = (entry: string) => {
     if (!connect.includes(entry)) connect.push(entry);
   };

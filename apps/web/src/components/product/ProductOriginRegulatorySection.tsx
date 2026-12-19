@@ -6,17 +6,28 @@ import type {
   ProductOriginProvenance,
 } from '@/lib/product-origin-profile';
 import { getCategoryRegulatoryChecklist } from '@/lib/product-origin-profile';
+import { buildDosChainVerifyLabels } from '@/lib/product-origin-verify-client';
 import { Badge, type BadgeProps } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
+import DosChainOriginVerifyDrawer from '@/components/product/DosChainOriginVerifyDrawer';
 
 export type OriginTranslator = (key: string) => string;
 
 export interface ProductOriginRegulatorySectionProps {
   readonly profile: ProductOriginProfile;
   readonly categorySlug: string | null;
+  readonly masterProductId?: string | null;
   readonly t: OriginTranslator;
 }
+
+const GTIN_IDENTIFIER_TYPES = new Set([
+  'ean13',
+  'ean8',
+  'upc_a',
+  'gtin14',
+  'jan',
+]);
 
 const INSPECT_ORIGIN_HREF = '/inspect?tab=origin';
 
@@ -210,10 +221,14 @@ function renderCertificationCard(
 export default function ProductOriginRegulatorySection({
   profile,
   categorySlug,
+  masterProductId,
   t,
 }: ProductOriginRegulatorySectionProps) {
+  const attestation = profile.attestation ?? null;
   const hasRecords =
-    profile.identifiers.length > 0 || profile.certifications.length > 0;
+    profile.identifiers.length > 0 ||
+    profile.certifications.length > 0 ||
+    attestation !== null;
 
   if (!hasRecords) {
     const guide = getCategoryRegulatoryChecklist(categorySlug);
@@ -304,6 +319,23 @@ export default function ProductOriginRegulatorySection({
           </a>
         </Button>
       </div>
+
+      {attestation && (
+        <div className="mb-[16px]">
+          <DosChainOriginVerifyDrawer
+            attestation={attestation}
+            expectedMasterProductId={
+              masterProductId ?? profile.identifiers[0]?.masterProductId ?? null
+            }
+            expectedGtin={
+              profile.identifiers.find((item) =>
+                GTIN_IDENTIFIER_TYPES.has(item.identifierType)
+              )?.normalizedValue ?? null
+            }
+            labels={buildDosChainVerifyLabels(t, 'dosChain')}
+          />
+        </div>
+      )}
 
       {profile.identifiers.length > 0 && (
         <div className="mb-[16px]">

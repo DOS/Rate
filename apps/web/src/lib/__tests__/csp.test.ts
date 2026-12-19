@@ -58,7 +58,7 @@ async function main() {
   });
   assert.match(
     withSentry,
-    /connect-src 'self' https:\/\/abc\.supabase\.co wss:\/\/abc\.supabase\.co https:\/\/o456\.ingest\.us\.sentry\.io;/
+    /connect-src 'self' https:\/\/doschain\.com https:\/\/abc\.supabase\.co wss:\/\/abc\.supabase\.co https:\/\/o456\.ingest\.us\.sentry\.io;/
   );
   assert.doesNotMatch(withSentry, /publicKey123/);
   // Hostile or password-bearing Sentry DSNs are ignored.
@@ -70,7 +70,7 @@ async function main() {
   ]) {
     assert.match(
       buildContentSecurityPolicy('n0nce', { sentryDsn: badDsn }),
-      /connect-src 'self';/
+      /connect-src 'self' https:\/\/doschain\.com;/
     );
   }
 
@@ -93,7 +93,7 @@ async function main() {
   );
   assert.match(
     previewCached,
-    /connect-src 'self' https:\/\/vercel\.live wss:\/\/ws-us3\.pusher\.com;/
+    /connect-src 'self' https:\/\/doschain\.com https:\/\/vercel\.live wss:\/\/ws-us3\.pusher\.com;/
   );
   assert.match(previewCached, /frame-src 'self' https:\/\/vercel\.live;/);
   const prodCached = buildContentSecurityPolicy('', { cached: true });
@@ -129,7 +129,7 @@ async function main() {
   assert.equal(directive('default-src'), "'self'");
   assert.equal(
     directive('connect-src'),
-    "'self' https://abc.supabase.co wss://abc.supabase.co"
+    "'self' https://doschain.com https://abc.supabase.co wss://abc.supabase.co"
   );
   assert.equal(directive('object-src'), "'none'");
   assert.equal(directive('frame-ancestors'), "'self'");
@@ -1102,6 +1102,7 @@ async function main() {
     });
     assert.deepEqual(parsePolicyDirectives(built).get('connect-src'), [
       "'self'",
+      'https://doschain.com',
     ]);
   }
 
@@ -1359,7 +1360,7 @@ async function main() {
       const [mainPolicy] = ro.split(', ');
       assert.deepEqual(
         parsePolicyDirectives(mainPolicy!).get('connect-src'),
-        ["'self'"],
+        ["'self'", 'https://doschain.com'],
         `buildReportOnlyCsp must reject supabaseUrl ${JSON.stringify(badSupabaseUrl)}`
       );
     }
