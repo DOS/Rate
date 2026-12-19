@@ -1,0 +1,1662 @@
+/**
+ * Browser-safe Phase 3 DOS Chain Product Origin Verification library
+ * (DOS/Rate#4365, paired with DOS/Rate#4358).
+ *
+ * Strictly zero Node-only imports (`node:crypto`, `Buffer`) and zero server DB
+ * imports so it can be imported safely by Client Components, API helpers, and
+ * Node unit tests alike.
+ *
+ * Security & privacy invariants:
+ * - Fail-closed on ANY mismatch or error (wrong chainId/EAS link, wrong
+ *   DOSAttester address, wrong schemaUid/schemaString, mismatched
+ *   masterProductHash or gtin14, tampered raw JCS bytes failing Web Crypto
+ *   SHA-256 against on-chain `certBundleHash`, revoked/superseded/expired
+ *   states, HTTP failures, or timeouts).
+ * - Computes SHA-256 directly over exact raw `ArrayBuffer` bytes from
+ *   `/api/v1/rate/origin-evidence/<uid>.json?chain=mainnet|testnet` without
+ *   re-serializing JSON.
+ * - Zero wallets, zero gas, zero PII.
+ */
+
+export type Hex32 = `0x${string}`;
+export type HexAddress = `0x${string}`;
+export type HexBytes2 = `0x${string}`;
+export type DosChainNetworkName = 'mainnet' | 'testnet';
+export type DosChainId = 7979 | 3939;
+
+/**
+ * EAS verifierTier scale for `rate.product.origin.v1`:
+ * - `1`: Matched against Vietnam regulatory authority registry (`authority_matched`)
+ * - `2`: Attested by verified brand/distributor via DOS.Me OrgVerify (`brand_attested`)
+ * - `3`: Matched against both authority registry and verified brand/distributor
+ */
+export type OriginVerifierTier = 1 | 2 | 3;
+
+export const RATE_PRODUCT_ORIGIN_SCHEMA_NAME =
+  'rate.product.origin.v1' as const;
+
+export const RATE_PRODUCT_ORIGIN_SCHEMA_DEFINITION =
+  'bytes32 masterProductHash,string gtin14,bytes2 originCountry,bytes32 certBundleHash,bytes32 issuerOrgHash,uint8 verifierTier,uint8 activeCertCount,uint64 verifiedAt' as const;
+
+export const MASTER_PRODUCT_HASH_PREFIX = 'RATE_PRODUCT_V1:' as const;
+export const ISSUER_ORG_HASH_PREFIX = 'DOS_ORG_V1:' as const;
+
+export const DOS_CHAIN_VERIFY_ORIGIN = 'https://doschain.com' as const;
+
+export const PRODUCT_ATTESTATION_STATUSES = [
+  'active',
+  'superseded',
+  'regulatory_revoked',
+  'expired',
+] as const;
+
+export type ProductAttestationStatus =
+  (typeof PRODUCT_ATTESTATION_STATUSES)[number];
+
+export const PRODUCT_ATTESTATION_REVOCATION_REASONS = [
+  'superseded',
+  'regulatory_revoked',
+] as const;
+
+export type ProductAttestationRevocationReason =
+  (typeof PRODUCT_ATTESTATION_REVOCATION_REASONS)[number];
+
+export interface ProductAttestationSummary {
+  readonly attestationUid: Hex32;
+  readonly chainId: DosChainId;
+  readonly schemaUid: Hex32;
+  readonly evidenceBundleHash: Hex32;
+  readonly txHash: Hex32;
+  readonly verifierTier: OriginVerifierTier;
+  readonly activeCertCount: number;
+  readonly status: ProductAttestationStatus;
+  readonly revokedAt: string | null;
+  readonly revocationReason: ProductAttestationRevocationReason | null;
+  readonly supersededByUid: Hex32 | null;
+  readonly expiresAt: string | null;
+}
+
+export interface DosChainContractAddresses {
+  readonly EAS: HexAddress;
+  readonly SchemaRegistry: HexAddress;
+  readonly Indexer: HexAddress;
+  readonly DOSAttester: HexAddress;
+  readonly DOSResolver: HexAddress;
+  readonly DOSVerifier: HexAddress;
+}
+
+export interface DosChainNetworkConfig {
+  readonly network: DosChainNetworkName;
+  readonly label: string;
+  readonly chainId: DosChainId;
+  readonly caip2: `eip155:${DosChainId}`;
+  readonly genesisHash: Hex32;
+  readonly rpcUrl: string;
+  readonly explorerUrl: string;
+  readonly verifyApiUrl: string;
+  readonly attestationExplorerBaseUrl: string;
+  readonly contracts: DosChainContractAddresses;
+  readonly schemas: {
+    readonly entityFlag: Hex32;
+  };
+}
+
+/**
+ * Canonical DOS Chain Mainnet (7979) constants verified against
+ * `DOS-Chain/packages/agent-sdk/src/chains.ts` and
+ * `DOS.Me/apps/api/src/modules/attestation/constants/index.ts`.
+ */
+export const DOS_CHAIN_MAINNET_CONFIG: DosChainNetworkConfig = {
+  network: 'mainnet',
+  label: 'DOS Chain Mainnet',
+  chainId: 7979,
+  caip2: 'eip155:7979',
+  genesisHash:
+    '0x3b5fbd6089c79e21843f16384316ad75de4951f8bb2d0f26e3ce12e984e2e82b',
+  rpcUrl: 'https://main.doschain.com',
+  explorerUrl: 'https://doscan.io',
+  verifyApiUrl: 'https://doschain.com/api/v1/attestation',
+  attestationExplorerBaseUrl: 'https://doschain.com/attestation',
+  contracts: {
+    EAS: '0x79799066b2b5072E4B154Bedde14Dbc22caa0EA5',
+    SchemaRegistry: '0x7979E91c465d3dde4faA7a6601b5b2c1C66c9999',
+    Indexer: '0x79790d42648B9Cb2EC1Cda9BAAE9c04cBD731D96',
+    DOSAttester: '0x7979f1310d4e608f7E0f75C44228de40DAeAa77E',
+    DOSResolver: '0x79792c983a052A24165E988b91690C34f815b055',
+    DOSVerifier: '0x797945b5d4bd23c83efe81ca652e66eafd2dc0de',
+  },
+  schemas: {
+    entityFlag:
+      '0x59a2a28a81d3ddf7a90c71239597d5ee2dd178f89ac60094a4d1298781241749',
+  },
+} as const;
+
+/**
+ * Canonical DOS Chain Testnet (3939) constants verified against
+ * `DOS-Chain/packages/agent-sdk/src/chains.ts` and
+ * `DOS.Me/apps/api/src/modules/attestation/constants/index.ts`.
+ */
+export const DOS_CHAIN_TESTNET_CONFIG: DosChainNetworkConfig = {
+  network: 'testnet',
+  label: 'DOS Chain Testnet',
+  chainId: 3939,
+  caip2: 'eip155:3939',
+  genesisHash:
+    '0x36f98b2e8b3084d57efc46622a065c2a96ed51aca86ac229bce998be6b8abd2c',
+  rpcUrl:
+    'https://test.doschain.com/ext/bc/JASJZyVTWR7aviy4eY5yE8AVfdXtH33c1AinvzhLcVBARhcm9/rpc',
+  explorerUrl: 'https://test.doscan.io',
+  verifyApiUrl: 'https://doschain.com/api/v1/attestation',
+  attestationExplorerBaseUrl: 'https://doschain.com/attestation',
+  contracts: {
+    EAS: '0x393914754BfE6f08915eB4ec5321ADBD5Cff0EA5',
+    SchemaRegistry: '0x39396aB64CFC0434C8C75043c2223609e5895C4e',
+    Indexer: '0x3939e683a7f898A68CbA74D157222b0e8E8C1d96',
+    DOSAttester: '0x3939Fa6941dd1e5F0859a7eDD79B12192159a77E',
+    DOSResolver: '0x39399217BeA8ad60756b6e258Bb453cbD619b055',
+    DOSVerifier: '0x3939880B183b8dC3a8b809F7BFEdcF8AfCB0C0de',
+  },
+  schemas: {
+    entityFlag:
+      '0xca43cc67ca52f8c3ffb1674481ea7741b47c8d7ae4f6baed7685e2ed58172c65',
+  },
+} as const;
+
+export const DOS_CHAIN_NETWORKS: Readonly<
+  Record<DosChainNetworkName, DosChainNetworkConfig>
+> = {
+  mainnet: DOS_CHAIN_MAINNET_CONFIG,
+  testnet: DOS_CHAIN_TESTNET_CONFIG,
+};
+
+export function getDosChainConfig(
+  networkOrChainId: DosChainNetworkName | DosChainId
+): DosChainNetworkConfig {
+  if (networkOrChainId === 'mainnet' || networkOrChainId === 7979) {
+    return DOS_CHAIN_MAINNET_CONFIG;
+  }
+  if (networkOrChainId === 'testnet' || networkOrChainId === 3939) {
+    return DOS_CHAIN_TESTNET_CONFIG;
+  }
+  throw new Error(
+    `Unsupported DOS Chain network or chainId: ${String(networkOrChainId)}`
+  );
+}
+
+export function getDosChainNetworkFromChainId(
+  chainId: unknown
+): DosChainNetworkName | null {
+  if (chainId === 7979) return 'mainnet';
+  if (chainId === 3939) return 'testnet';
+  return null;
+}
+
+const ATTESTATION_UID_PARAM_RE = /^(0x[0-9a-fA-F]{64})(?:\.json)?$/;
+const HEX32_RE = /^0x[0-9a-fA-F]{64}$/;
+const HEX_BYTES2_RE = /^0x([0-9a-fA-F]{2})([0-9a-fA-F]{2})$/;
+const ISO2_COUNTRY_RE = /^[A-Za-z]{2}$/;
+const UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const GTIN14_DIGITS_RE = /^\d{14}$/;
+const LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+const CONTROL_CHARS_RE = /\p{Cc}/u;
+
+const ATTESTATION_STATUS_SET: ReadonlySet<string> = new Set(
+  PRODUCT_ATTESTATION_STATUSES
+);
+const REVOCATION_REASON_SET: ReadonlySet<string> = new Set(
+  PRODUCT_ATTESTATION_REVOCATION_REASONS
+);
+
+const DEFAULT_VERIFY_TIMEOUT_MS = 10_000;
+const MAX_EVIDENCE_BYTES = 512 * 1024;
+const utf8Encoder = new TextEncoder();
+
+export function parseOriginEvidenceUidParam(rawUid: unknown): Hex32 | null {
+  if (typeof rawUid !== 'string') return null;
+  const match = ATTESTATION_UID_PARAM_RE.exec(rawUid);
+  if (!match || !match[1]) return null;
+  return match[1].toLowerCase() as Hex32;
+}
+
+export function normalizeHex32(raw: unknown): Hex32 | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!HEX32_RE.test(trimmed)) return null;
+  return trimmed.toLowerCase() as Hex32;
+}
+
+export function truncateHexMiddle(hex: string, head = 10, tail = 8): string {
+  if (hex.length <= head + tail + 3) return hex;
+  return `${hex.slice(0, head)}...${hex.slice(-tail)}`;
+}
+
+export function buildOriginEvidencePath(
+  uid: Hex32,
+  network?: DosChainNetworkName
+): string {
+  const normalized = normalizeHex32(uid);
+  if (!normalized) {
+    throw new Error(
+      'Attestation UID must be a 32-byte 0x-prefixed hex string.'
+    );
+  }
+  if (network !== undefined) {
+    const cfg = getDosChainConfig(network);
+    return `/api/v1/rate/origin-evidence/${normalized}.json?chain=${cfg.network}`;
+  }
+  return `/api/v1/rate/origin-evidence/${normalized}.json`;
+}
+
+export function buildDosChainVerifyApiUrl(
+  uid: Hex32,
+  network: DosChainNetworkName = 'mainnet'
+): string {
+  const normalized = normalizeHex32(uid);
+  if (!normalized) {
+    throw new Error(
+      'Attestation UID must be a 32-byte 0x-prefixed hex string.'
+    );
+  }
+  const cfg = getDosChainConfig(network);
+  const url = new URL(cfg.verifyApiUrl);
+  url.searchParams.set('uid', normalized);
+  url.searchParams.set('network', cfg.network);
+  return url.toString();
+}
+
+export function buildDosChainAttestationUrl(
+  uid: Hex32,
+  network: DosChainNetworkName = 'mainnet'
+): string {
+  const normalized = normalizeHex32(uid);
+  if (!normalized) {
+    throw new Error(
+      'Attestation UID must be a 32-byte 0x-prefixed hex string.'
+    );
+  }
+  const cfg = getDosChainConfig(network);
+  return `${cfg.attestationExplorerBaseUrl}/${normalized}`;
+}
+
+export function buildDosChainTxUrl(
+  txHash: Hex32,
+  network: DosChainNetworkName = 'mainnet'
+): string {
+  const normalized = normalizeHex32(txHash);
+  if (!normalized) {
+    throw new Error(
+      'Transaction hash must be a 32-byte 0x-prefixed hex string.'
+    );
+  }
+  const cfg = getDosChainConfig(network);
+  return `${cfg.explorerUrl}/tx/${normalized}`;
+}
+
+// =============================================================================
+// Pure TypeScript Ethereum Keccak-256 (Browser-safe, zero Node dependencies)
+// =============================================================================
+
+const MASK64 = 0xffffffffffffffffn;
+
+const KECCAK_RC: readonly bigint[] = [
+  0x0000000000000001n,
+  0x0000000000008082n,
+  0x800000000000808an,
+  0x8000000080008000n,
+  0x000000000000808bn,
+  0x0000000080000001n,
+  0x8000000080008081n,
+  0x8000000000008009n,
+  0x000000000000008an,
+  0x0000000000000088n,
+  0x0000000080008009n,
+  0x000000008000000an,
+  0x000000008000808bn,
+  0x800000000000008bn,
+  0x8000000000008089n,
+  0x8000000000008003n,
+  0x8000000000008002n,
+  0x8000000000000080n,
+  0x000000000000800an,
+  0x800000008000000an,
+  0x8000000080008081n,
+  0x8000000000008080n,
+  0x0000000080000001n,
+  0x8000000080008008n,
+];
+
+const KECCAK_ROT: readonly bigint[] = [
+  0n,
+  1n,
+  62n,
+  28n,
+  27n,
+  36n,
+  44n,
+  6n,
+  55n,
+  20n,
+  3n,
+  10n,
+  43n,
+  25n,
+  39n,
+  41n,
+  45n,
+  15n,
+  21n,
+  8n,
+  18n,
+  2n,
+  61n,
+  56n,
+  14n,
+];
+
+function rotl64(value: bigint, shift: bigint): bigint {
+  if (shift === 0n) return value;
+  return ((value << shift) | (value >> (64n - shift))) & MASK64;
+}
+
+function keccakF1600(state: BigUint64Array): void {
+  const c = new BigUint64Array(5);
+  const d = new BigUint64Array(5);
+  const b = new BigUint64Array(25);
+
+  for (let round = 0; round < 24; round += 1) {
+    for (let x = 0; x < 5; x += 1) {
+      c[x] =
+        state[x]! ^
+        state[x + 5]! ^
+        state[x + 10]! ^
+        state[x + 15]! ^
+        state[x + 20]!;
+    }
+    for (let x = 0; x < 5; x += 1) {
+      d[x] = c[(x + 4) % 5]! ^ rotl64(c[(x + 1) % 5]!, 1n);
+    }
+    for (let x = 0; x < 5; x += 1) {
+      const dx = d[x]!;
+      for (let y = 0; y < 25; y += 5) {
+        state[x + y] = state[x + y]! ^ dx;
+      }
+    }
+
+    for (let x = 0; x < 5; x += 1) {
+      for (let y = 0; y < 5; y += 1) {
+        const srcIdx = x + 5 * y;
+        const dstIdx = y + 5 * ((2 * x + 3 * y) % 5);
+        b[dstIdx] = rotl64(state[srcIdx]!, KECCAK_ROT[srcIdx]!);
+      }
+    }
+
+    for (let y = 0; y < 25; y += 5) {
+      for (let x = 0; x < 5; x += 1) {
+        state[x + y] =
+          b[x + y]! ^ (~b[((x + 1) % 5) + y]! & MASK64 & b[((x + 2) % 5) + y]!);
+      }
+    }
+
+    state[0] = state[0]! ^ KECCAK_RC[round]!;
+  }
+}
+
+export function keccak256Bytes(bytes: Uint8Array): Hex32 {
+  const rate = 136;
+  const state = new BigUint64Array(25);
+
+  const absorbBlock = (block: Uint8Array, offset: number): void => {
+    for (let lane = 0; lane < 17; lane += 1) {
+      const base = offset + lane * 8;
+      let v = 0n;
+      for (let b = 0; b < 8; b += 1) {
+        v |= BigInt(block[base + b]!) << BigInt(b * 8);
+      }
+      state[lane] = state[lane]! ^ v;
+    }
+    keccakF1600(state);
+  };
+
+  let offset = 0;
+  while (offset + rate <= bytes.length) {
+    absorbBlock(bytes, offset);
+    offset += rate;
+  }
+
+  const finalBlock = new Uint8Array(rate);
+  const remaining = bytes.length - offset;
+  if (remaining > 0) {
+    finalBlock.set(bytes.subarray(offset), 0);
+  }
+  finalBlock[remaining] = (finalBlock[remaining] ?? 0) | 0x01;
+  finalBlock[rate - 1] = (finalBlock[rate - 1] ?? 0) | 0x80;
+  absorbBlock(finalBlock, 0);
+
+  let hex = '0x';
+  for (let lane = 0; lane < 4; lane += 1) {
+    const v = state[lane]!;
+    for (let b = 0; b < 8; b += 1) {
+      const byte = Number((v >> BigInt(b * 8)) & 0xffn);
+      hex += byte.toString(16).padStart(2, '0');
+    }
+  }
+  return hex as Hex32;
+}
+
+export function keccak256Utf8Browser(input: string): Hex32 | null {
+  if (typeof input !== 'string' || LONE_SURROGATE_RE.test(input)) {
+    return null;
+  }
+  return keccak256Bytes(utf8Encoder.encode(input));
+}
+
+export function computeMasterProductHashBrowser(
+  masterProductId: string
+): Hex32 | null {
+  if (typeof masterProductId !== 'string') return null;
+  const normalized = masterProductId.trim().toLowerCase();
+  if (!UUID_RE.test(normalized)) return null;
+  return keccak256Utf8Browser(`${MASTER_PRODUCT_HASH_PREFIX}${normalized}`);
+}
+
+// =============================================================================
+// Defensive Summary Normalizer (supports both DB snake_case & API camelCase)
+// =============================================================================
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+function readOwn(record: Record<string, unknown>, key: string): unknown {
+  return Object.prototype.hasOwnProperty.call(record, key)
+    ? record[key]
+    : undefined;
+}
+
+function cleanOptionalTimestamp(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  if (
+    !trimmed ||
+    trimmed.length > 64 ||
+    /^\d+$/.test(trimmed) ||
+    CONTROL_CHARS_RE.test(trimmed) ||
+    LONE_SURROGATE_RE.test(trimmed)
+  ) {
+    return null;
+  }
+  const parsed = Date.parse(trimmed);
+  if (!Number.isFinite(parsed) || parsed <= 0) return null;
+  return trimmed;
+}
+
+function parseSmallIntRange(
+  value: unknown,
+  min: number,
+  max: number
+): number | null {
+  if (typeof value === 'number') {
+    if (!Number.isInteger(value) || value < min || value > max) return null;
+    return value;
+  }
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (!/^\d{1,5}$/.test(trimmed)) return null;
+    const parsed = Number(trimmed);
+    if (!Number.isInteger(parsed) || parsed < min || parsed > max) return null;
+    return parsed;
+  }
+  return null;
+}
+
+/**
+ * Defensively validates and normalizes a non-PII `ProductAttestationSummary`
+ * from either snake_case DB rows (`rate.product_attestations`) or camelCase
+ * API JSON (`/api/v1/rate/origin-lookup`). Returns `null` on malformed records.
+ */
+export function normalizeProductAttestationSummary(
+  raw: unknown,
+  nowMs: number = Date.now()
+): ProductAttestationSummary | null {
+  if (!isPlainObject(raw)) return null;
+
+  const attestationUid = normalizeHex32(
+    readOwn(raw, 'attestationUid') ?? readOwn(raw, 'attestation_uid')
+  );
+  const rawChainId = readOwn(raw, 'chainId') ?? readOwn(raw, 'chain_id');
+  const chainId =
+    rawChainId === 7979 || rawChainId === '7979'
+      ? 7979
+      : rawChainId === 3939 || rawChainId === '3939'
+        ? 3939
+        : null;
+  const schemaUid = normalizeHex32(
+    readOwn(raw, 'schemaUid') ?? readOwn(raw, 'schema_uid')
+  );
+  const evidenceBundleHash = normalizeHex32(
+    readOwn(raw, 'evidenceBundleHash') ?? readOwn(raw, 'evidence_bundle_hash')
+  );
+  const txHash = normalizeHex32(
+    readOwn(raw, 'txHash') ?? readOwn(raw, 'tx_hash')
+  );
+  const verifierTier = parseSmallIntRange(
+    readOwn(raw, 'verifierTier') ?? readOwn(raw, 'verifier_tier'),
+    1,
+    3
+  ) as OriginVerifierTier | null;
+  // Mirrors DB CHECK (active_cert_count >= 1 AND active_cert_count <= 255)
+  // and buildOriginAttestationPayload() write-time invariant.
+  const activeCertCount = parseSmallIntRange(
+    readOwn(raw, 'activeCertCount') ?? readOwn(raw, 'active_cert_count'),
+    1,
+    255
+  );
+
+  const rawStatus = readOwn(raw, 'status');
+  const statusStr =
+    typeof rawStatus === 'string' ? rawStatus.trim().toLowerCase() : '';
+  if (
+    !attestationUid ||
+    chainId === null ||
+    !schemaUid ||
+    !evidenceBundleHash ||
+    !txHash ||
+    verifierTier === null ||
+    activeCertCount === null ||
+    !ATTESTATION_STATUS_SET.has(statusStr)
+  ) {
+    return null;
+  }
+
+  const revokedAt = cleanOptionalTimestamp(
+    readOwn(raw, 'revokedAt') ?? readOwn(raw, 'revoked_at')
+  );
+  const rawReason =
+    readOwn(raw, 'revocationReason') ?? readOwn(raw, 'revocation_reason');
+  const reasonStr =
+    typeof rawReason === 'string' ? rawReason.trim().toLowerCase() : '';
+  const revocationReason: ProductAttestationRevocationReason | null =
+    REVOCATION_REASON_SET.has(reasonStr)
+      ? (reasonStr as ProductAttestationRevocationReason)
+      : null;
+
+  const supersededByUid = normalizeHex32(
+    readOwn(raw, 'supersededByUid') ?? readOwn(raw, 'superseded_by_uid')
+  );
+  const expiresAt = cleanOptionalTimestamp(
+    readOwn(raw, 'expiresAt') ?? readOwn(raw, 'expires_at')
+  );
+
+  let status = statusStr as ProductAttestationStatus;
+  if (status === 'active' && expiresAt !== null) {
+    const expMs = Date.parse(expiresAt);
+    if (Number.isFinite(expMs) && expMs <= nowMs) {
+      status = 'expired';
+    }
+  }
+
+  return {
+    attestationUid,
+    chainId,
+    schemaUid,
+    evidenceBundleHash,
+    txHash,
+    verifierTier,
+    activeCertCount,
+    status,
+    revokedAt,
+    revocationReason,
+    supersededByUid,
+    expiresAt,
+  };
+}
+
+// =============================================================================
+// Fail-Closed Client-Side 1-Click Cryptographic Verification
+// =============================================================================
+
+export type OriginProofVerificationStatus =
+  'verified' | 'revoked' | 'expired' | 'mismatch' | 'unavailable';
+
+export type OriginProofFailureReason =
+  | 'INVALID_SUMMARY'
+  | 'CRYPTO_UNAVAILABLE'
+  | 'NETWORK_ERROR'
+  | 'TIMEOUT'
+  | 'ATTESTATION_HTTP_ERROR'
+  | 'EVIDENCE_HTTP_ERROR'
+  | 'ATTESTATION_NOT_FOUND'
+  | 'INVALID_ATTESTATION_PAYLOAD'
+  | 'INVALID_EVIDENCE_JSON'
+  | 'UID_MISMATCH'
+  | 'CHAIN_MISMATCH'
+  | 'ATTESTER_MISMATCH'
+  | 'SCHEMA_MISMATCH'
+  | 'MASTER_PRODUCT_HASH_MISMATCH'
+  | 'GTIN_MISMATCH'
+  | 'SUMMARY_MISMATCH'
+  | 'BUNDLE_HASH_MISMATCH'
+  | 'ONCHAIN_REVOKED'
+  | 'DB_REGULATORY_REVOKED'
+  | 'DB_SUPERSEDED'
+  | 'ONCHAIN_EXPIRED';
+
+export interface VerifyOriginProofClientInput {
+  readonly summary: ProductAttestationSummary;
+  readonly expectedMasterProductId?: string | null;
+  readonly expectedGtin?: string | null;
+  readonly expectedGtins?: readonly string[] | null;
+  readonly evidenceBaseUrl?: string;
+  readonly timeoutMs?: number;
+  readonly signal?: AbortSignal;
+  readonly fetchImpl?: typeof fetch;
+  readonly subtleImpl?: Pick<SubtleCrypto, 'digest'>;
+  readonly nowMs?: number;
+}
+
+export interface OriginProofVerificationResult {
+  readonly status: OriginProofVerificationStatus;
+  readonly ok: boolean;
+  readonly reason: OriginProofFailureReason | null;
+  readonly network: DosChainNetworkName;
+  readonly chainId: DosChainId;
+  readonly attestationUid: Hex32;
+  readonly computedSha256: Hex32 | null;
+  readonly onChainCertBundleHash: Hex32 | null;
+  readonly onChainStatus: 'valid' | 'revoked' | 'expired' | 'not_found' | null;
+  readonly attester: string | null;
+  readonly schemaUid: Hex32 | null;
+  readonly gtin14: string | null;
+  readonly originCountry: string | null;
+  readonly verifierTier: OriginVerifierTier | null;
+  readonly activeCertCount: number | null;
+  readonly verifiedAt: number | null;
+  readonly timeCreated: string | null;
+  readonly expirationTime: string | null;
+  readonly revocationTime: string | null;
+  readonly attestationUrl: string;
+  readonly txUrl: string;
+  readonly evidenceUrl: string;
+  readonly evidenceCertificationsCount: number | null;
+}
+
+function bytesToHex32(buffer: ArrayBuffer): Hex32 | null {
+  const bytes = new Uint8Array(buffer);
+  if (bytes.length !== 32) return null;
+  let hex = '0x';
+  for (let i = 0; i < bytes.length; i += 1) {
+    hex += bytes[i]!.toString(16).padStart(2, '0');
+  }
+  return hex as Hex32;
+}
+
+function normalizeSchemaString(raw: string): string {
+  return raw
+    .trim()
+    .replace(/\s*,\s*/g, ',')
+    .replace(/\s+/g, ' ');
+}
+
+function decodeOriginCountryField(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (ISO2_COUNTRY_RE.test(trimmed)) {
+    return trimmed.toUpperCase();
+  }
+  const hexMatch = HEX_BYTES2_RE.exec(trimmed);
+  if (hexMatch && hexMatch[1] && hexMatch[2]) {
+    const c0 = Number.parseInt(hexMatch[1], 16);
+    const c1 = Number.parseInt(hexMatch[2], 16);
+    const str = String.fromCharCode(c0, c1);
+    if (ISO2_COUNTRY_RE.test(str)) {
+      return str.toUpperCase();
+    }
+  }
+  return null;
+}
+
+function parsePositiveUnixSeconds(raw: unknown): number | null {
+  if (typeof raw === 'number') {
+    return Number.isSafeInteger(raw) && raw > 0 ? raw : null;
+  }
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!/^\d{1,15}$/.test(trimmed)) return null;
+    const parsed = Number(trimmed);
+    return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
+  }
+  return null;
+}
+
+function normalizeExpectedGtin14(raw: string): string | null {
+  const digits = raw.replace(/[\s-]+/g, '');
+  if (
+    !/^\d+$/.test(digits) ||
+    (digits.length !== 8 &&
+      digits.length !== 12 &&
+      digits.length !== 13 &&
+      digits.length !== 14)
+  ) {
+    return null;
+  }
+  return digits.padStart(14, '0');
+}
+
+function parseChainIdValue(raw: unknown): number | null {
+  if (typeof raw === 'number') {
+    return Number.isInteger(raw) && raw > 0 ? raw : null;
+  }
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (/^0x[0-9a-fA-F]+$/.test(trimmed)) {
+      const parsed = Number.parseInt(trimmed, 16);
+      return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
+    }
+    if (/^\d{1,10}$/.test(trimmed)) {
+      const parsed = Number(trimmed);
+      return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
+    }
+  }
+  return null;
+}
+
+function matchesExpectedEasContractLink(
+  rawLink: unknown,
+  cfg: DosChainNetworkConfig
+): boolean {
+  if (typeof rawLink !== 'string') return false;
+  const trimmed = rawLink.trim();
+  if (!trimmed) return false;
+  try {
+    const parsed = new URL(trimmed);
+    const expected = new URL(`${cfg.explorerUrl}/address/${cfg.contracts.EAS}`);
+    return (
+      parsed.origin.toLowerCase() === expected.origin.toLowerCase() &&
+      parsed.pathname.toLowerCase() === expected.pathname.toLowerCase()
+    );
+  } catch {
+    return false;
+  }
+}
+
+function cancelBodyQuietly(res: Response | undefined): void {
+  try {
+    if (res && res.body && !res.bodyUsed) {
+      void res.body.cancel().catch(() => undefined);
+    }
+  } catch {
+    // ignore
+  }
+}
+
+/**
+ * Pure, testable, fail-closed client verifier for Phase 3 DOS Chain product
+ * origin attestations (0 wallets, 0 gas).
+ *
+ * Fetches:
+ * 1. `https://doschain.com/api/v1/attestation?uid=<uid>&network=mainnet|testnet`
+ * 2. `/api/v1/rate/origin-evidence/<uid>.json?chain=mainnet|testnet` as raw `ArrayBuffer`
+ *
+ * Verifies:
+ * - `uid`, `chainId` (and/or `links.easContract`), `attester === DOSAttester`,
+ *   `schemaUid`, and `schemaString`
+ * - `SHA-256(rawEvidenceBytes) === decodedPayload.certBundleHash === summary.evidenceBundleHash`
+ * - `masterProductHash` and `gtin14` binding against both evidence JSON and
+ *   optional caller expectations (`expectedMasterProductId`, `expectedGtin`)
+ * - On-chain & DB revocation / expiration states (fail-closed, never green if
+ *   revoked, superseded, expired, tampered, or unreachable).
+ */
+export async function verifyOriginProofClient(
+  input: VerifyOriginProofClientInput
+): Promise<OriginProofVerificationResult> {
+  const nowMs =
+    typeof input.nowMs === 'number' && Number.isFinite(input.nowMs)
+      ? input.nowMs
+      : Date.now();
+  const normalizedSummary = normalizeProductAttestationSummary(
+    input.summary,
+    nowMs
+  );
+
+  const fallbackChainId: DosChainId =
+    input.summary?.chainId === 3939 ? 3939 : 7979;
+  const fallbackConfig = getDosChainConfig(fallbackChainId);
+  const fallbackUid =
+    normalizeHex32(input.summary?.attestationUid) ??
+    ('0x0000000000000000000000000000000000000000000000000000000000000000' as Hex32);
+
+  const makeResult = (
+    partial: Partial<OriginProofVerificationResult> & {
+      readonly status: OriginProofVerificationStatus;
+      readonly ok: boolean;
+      readonly reason: OriginProofFailureReason | null;
+    }
+  ): OriginProofVerificationResult => {
+    const cfg = normalizedSummary
+      ? getDosChainConfig(normalizedSummary.chainId)
+      : fallbackConfig;
+    const uid = normalizedSummary?.attestationUid ?? fallbackUid;
+    const txHash = normalizedSummary?.txHash ?? fallbackUid;
+    const evidencePath = buildOriginEvidencePath(uid, cfg.network);
+    const base =
+      typeof input.evidenceBaseUrl === 'string' &&
+      input.evidenceBaseUrl.trim().length > 0
+        ? input.evidenceBaseUrl.trim().replace(/\/+$/, '')
+        : '';
+    return {
+      network: cfg.network,
+      chainId: cfg.chainId,
+      attestationUid: uid,
+      computedSha256: null,
+      onChainCertBundleHash: null,
+      onChainStatus: null,
+      attester: null,
+      schemaUid: null,
+      gtin14: null,
+      originCountry: null,
+      verifierTier: null,
+      activeCertCount: null,
+      verifiedAt: null,
+      timeCreated: null,
+      expirationTime: null,
+      revocationTime: null,
+      attestationUrl: buildDosChainAttestationUrl(uid, cfg.network),
+      txUrl: buildDosChainTxUrl(txHash, cfg.network),
+      evidenceUrl: `${base}${evidencePath}`,
+      evidenceCertificationsCount: null,
+      ...partial,
+    };
+  };
+
+  if (!normalizedSummary) {
+    return makeResult({
+      status: 'mismatch',
+      ok: false,
+      reason: 'INVALID_SUMMARY',
+    });
+  }
+
+  const subtle =
+    input.subtleImpl ??
+    (typeof globalThis.crypto !== 'undefined'
+      ? globalThis.crypto.subtle
+      : undefined);
+  if (!subtle || typeof subtle.digest !== 'function') {
+    return makeResult({
+      status: 'unavailable',
+      ok: false,
+      reason: 'CRYPTO_UNAVAILABLE',
+    });
+  }
+
+  const cfg = getDosChainConfig(normalizedSummary.chainId);
+  const verifyApiUrl = buildDosChainVerifyApiUrl(
+    normalizedSummary.attestationUid,
+    cfg.network
+  );
+  const evidencePath = buildOriginEvidencePath(
+    normalizedSummary.attestationUid,
+    cfg.network
+  );
+  const base =
+    typeof input.evidenceBaseUrl === 'string' &&
+    input.evidenceBaseUrl.trim().length > 0
+      ? input.evidenceBaseUrl.trim().replace(/\/+$/, '')
+      : '';
+  const evidenceUrl = `${base}${evidencePath}`;
+
+  const fetchFn = input.fetchImpl ?? globalThis.fetch;
+  if (typeof fetchFn !== 'function') {
+    return makeResult({
+      status: 'unavailable',
+      ok: false,
+      reason: 'NETWORK_ERROR',
+    });
+  }
+
+  const timeoutMs =
+    typeof input.timeoutMs === 'number' &&
+    Number.isFinite(input.timeoutMs) &&
+    input.timeoutMs > 0
+      ? input.timeoutMs
+      : DEFAULT_VERIFY_TIMEOUT_MS;
+
+  const controller = new AbortController();
+  let timedOut = false;
+  const externalSignal = input.signal;
+
+  const onExternalAbort = () => {
+    controller.abort();
+  };
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      return makeResult({
+        status: 'unavailable',
+        ok: false,
+        reason: 'NETWORK_ERROR',
+      });
+    }
+    externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+  }
+
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, timeoutMs);
+
+  let attestationRes: Response;
+  let evidenceRes: Response;
+  try {
+    [attestationRes, evidenceRes] = await Promise.all([
+      fetchFn(verifyApiUrl, {
+        method: 'GET',
+        headers: { Accept: 'application/json' },
+        cache: 'no-store',
+        redirect: 'error',
+        signal: controller.signal,
+      }),
+      fetchFn(evidenceUrl, {
+        method: 'GET',
+        headers: { Accept: 'application/json' },
+        redirect: 'error',
+        signal: controller.signal,
+      }),
+    ]);
+  } catch {
+    clearTimeout(timer);
+    externalSignal?.removeEventListener('abort', onExternalAbort);
+    return makeResult({
+      status: 'unavailable',
+      ok: false,
+      reason: timedOut ? 'TIMEOUT' : 'NETWORK_ERROR',
+    });
+  }
+
+  let attestationRawJson: unknown;
+  let rawEvidenceBuffer: ArrayBuffer;
+  let evidenceHeaderHash: Hex32 | null = null;
+  let evidenceErrorCode: string | null = null;
+
+  try {
+    if (attestationRes.status === 404) {
+      cancelBodyQuietly(attestationRes);
+      cancelBodyQuietly(evidenceRes);
+      return makeResult({
+        status: 'mismatch',
+        ok: false,
+        reason: 'ATTESTATION_NOT_FOUND',
+        onChainStatus: 'not_found',
+      });
+    }
+    if (!attestationRes.ok) {
+      cancelBodyQuietly(attestationRes);
+      cancelBodyQuietly(evidenceRes);
+      return makeResult({
+        status: 'unavailable',
+        ok: false,
+        reason: 'ATTESTATION_HTTP_ERROR',
+      });
+    }
+
+    if (!evidenceRes.ok) {
+      cancelBodyQuietly(attestationRes);
+      try {
+        const errBody: unknown = await evidenceRes.json();
+        if (isPlainObject(errBody) && typeof errBody.code === 'string') {
+          evidenceErrorCode = errBody.code;
+        }
+      } catch {
+        // ignore parse errors on error body
+      }
+      if (evidenceErrorCode === 'EVIDENCE_INTEGRITY_MISMATCH') {
+        return makeResult({
+          status: 'mismatch',
+          ok: false,
+          reason: 'BUNDLE_HASH_MISMATCH',
+        });
+      }
+      return makeResult({
+        status: 'unavailable',
+        ok: false,
+        reason: 'EVIDENCE_HTTP_ERROR',
+      });
+    }
+
+    const rawHeaderSha = evidenceRes.headers?.get?.('x-content-sha256') ?? null;
+    if (rawHeaderSha !== null && rawHeaderSha.trim() !== '') {
+      evidenceHeaderHash = normalizeHex32(rawHeaderSha);
+      if (!evidenceHeaderHash) {
+        cancelBodyQuietly(attestationRes);
+        cancelBodyQuietly(evidenceRes);
+        return makeResult({
+          status: 'mismatch',
+          ok: false,
+          reason: 'BUNDLE_HASH_MISMATCH',
+        });
+      }
+    }
+
+    [attestationRawJson, rawEvidenceBuffer] = await Promise.all([
+      attestationRes.json(),
+      evidenceRes.arrayBuffer(),
+    ]);
+  } catch {
+    return makeResult({
+      status: 'unavailable',
+      ok: false,
+      reason: timedOut ? 'TIMEOUT' : 'NETWORK_ERROR',
+    });
+  } finally {
+    clearTimeout(timer);
+    externalSignal?.removeEventListener('abort', onExternalAbort);
+  }
+
+  // 1. Validate raw evidence bytes & compute SHA-256 via Web Crypto over exact ArrayBuffer
+  if (
+    !(rawEvidenceBuffer instanceof ArrayBuffer) ||
+    rawEvidenceBuffer.byteLength < 2 ||
+    rawEvidenceBuffer.byteLength > MAX_EVIDENCE_BYTES
+  ) {
+    return makeResult({
+      status: 'mismatch',
+      ok: false,
+      reason: 'INVALID_EVIDENCE_JSON',
+    });
+  }
+
+  let computedSha256: Hex32 | null = null;
+  try {
+    const digest = await subtle.digest('SHA-256', rawEvidenceBuffer);
+    computedSha256 = bytesToHex32(digest);
+  } catch {
+    return makeResult({
+      status: 'unavailable',
+      ok: false,
+      reason: 'CRYPTO_UNAVAILABLE',
+    });
+  }
+
+  if (!computedSha256) {
+    return makeResult({
+      status: 'unavailable',
+      ok: false,
+      reason: 'CRYPTO_UNAVAILABLE',
+    });
+  }
+
+  if (evidenceHeaderHash && evidenceHeaderHash !== computedSha256) {
+    return makeResult({
+      status: 'mismatch',
+      ok: false,
+      reason: 'BUNDLE_HASH_MISMATCH',
+      computedSha256,
+    });
+  }
+
+  let evidenceObj: Record<string, unknown>;
+  try {
+    const decodedText = new TextDecoder('utf-8', { fatal: true }).decode(
+      rawEvidenceBuffer
+    );
+    const parsed: unknown = JSON.parse(decodedText);
+    if (
+      !isPlainObject(parsed) ||
+      readOwn(parsed, 'schema') !== RATE_PRODUCT_ORIGIN_SCHEMA_NAME
+    ) {
+      return makeResult({
+        status: 'mismatch',
+        ok: false,
+        reason: 'INVALID_EVIDENCE_JSON',
+        computedSha256,
+      });
+    }
+    evidenceObj = parsed;
+  } catch {
+    return makeResult({
+      status: 'mismatch',
+      ok: false,
+      reason: 'INVALID_EVIDENCE_JSON',
+      computedSha256,
+    });
+  }
+
+  const evidenceCerts = readOwn(evidenceObj, 'certifications');
+  const evidenceCertificationsCount = Array.isArray(evidenceCerts)
+    ? evidenceCerts.length
+    : null;
+
+  // 2. Parse & fail-closed validate on-chain attestation response
+  if (!isPlainObject(attestationRawJson)) {
+    return makeResult({
+      status: 'mismatch',
+      ok: false,
+      reason: 'INVALID_ATTESTATION_PAYLOAD',
+      computedSha256,
+      evidenceCertificationsCount,
+    });
+  }
+
+  const rawOnChainStatus = readOwn(attestationRawJson, 'status');
+  if (rawOnChainStatus === 'not_found') {
+    return makeResult({
+      status: 'mismatch',
+      ok: false,
+      reason: 'ATTESTATION_NOT_FOUND',
+      onChainStatus: 'not_found',
+      computedSha256,
+      evidenceCertificationsCount,
+    });
+  }
+  if (
+    rawOnChainStatus !== 'valid' &&
+    rawOnChainStatus !== 'revoked' &&
+    rawOnChainStatus !== 'expired'
+  ) {
+    return makeResult({
+      status: 'mismatch',
+      ok: false,
+      reason: 'INVALID_ATTESTATION_PAYLOAD',
+      computedSha256,
+      evidenceCertificationsCount,
+    });
+  }
+
+  const onChainStatus: 'valid' | 'revoked' | 'expired' = rawOnChainStatus;
+  const onChainUid = normalizeHex32(readOwn(attestationRawJson, 'uid'));
+  const rawAttester = readOwn(attestationRawJson, 'attester');
+  const attester =
+    typeof rawAttester === 'string' && rawAttester.trim().length > 0
+      ? rawAttester.trim()
+      : null;
+  const onChainSchemaUid = normalizeHex32(
+    readOwn(attestationRawJson, 'schemaUid') ??
+      readOwn(attestationRawJson, 'schema')
+  );
+  const rawSchemaString = readOwn(attestationRawJson, 'schemaString');
+  const timeCreated = cleanOptionalTimestamp(
+    readOwn(attestationRawJson, 'timeCreated')
+  );
+  const expirationTime = cleanOptionalTimestamp(
+    readOwn(attestationRawJson, 'expirationTime')
+  );
+  const revocationTime = cleanOptionalTimestamp(
+    readOwn(attestationRawJson, 'revocationTime')
+  );
+
+  const decodedPayloadRaw = readOwn(attestationRawJson, 'decodedPayload');
+  const decodedPayload = isPlainObject(decodedPayloadRaw)
+    ? decodedPayloadRaw
+    : null;
+
+  const onChainMasterProductHash = decodedPayload
+    ? normalizeHex32(readOwn(decodedPayload, 'masterProductHash'))
+    : null;
+  const rawOnChainGtin14 = decodedPayload
+    ? readOwn(decodedPayload, 'gtin14')
+    : null;
+  const onChainGtin14 =
+    typeof rawOnChainGtin14 === 'string' &&
+    GTIN14_DIGITS_RE.test(rawOnChainGtin14.trim())
+      ? rawOnChainGtin14.trim()
+      : null;
+  const onChainCertBundleHash = decodedPayload
+    ? normalizeHex32(readOwn(decodedPayload, 'certBundleHash'))
+    : null;
+  const onChainOriginCountry = decodedPayload
+    ? decodeOriginCountryField(readOwn(decodedPayload, 'originCountry'))
+    : null;
+  const onChainVerifierTier = decodedPayload
+    ? (parseSmallIntRange(
+        readOwn(decodedPayload, 'verifierTier'),
+        1,
+        3
+      ) as OriginVerifierTier | null)
+    : null;
+  const onChainActiveCertCount = decodedPayload
+    ? parseSmallIntRange(readOwn(decodedPayload, 'activeCertCount'), 1, 255)
+    : null;
+  const onChainVerifiedAt = decodedPayload
+    ? parsePositiveUnixSeconds(readOwn(decodedPayload, 'verifiedAt'))
+    : null;
+
+  const baseDetails = {
+    computedSha256,
+    onChainCertBundleHash,
+    onChainStatus,
+    attester,
+    schemaUid: onChainSchemaUid,
+    gtin14: onChainGtin14,
+    originCountry: onChainOriginCountry,
+    verifierTier: onChainVerifierTier,
+    activeCertCount: onChainActiveCertCount,
+    verifiedAt: onChainVerifiedAt,
+    timeCreated,
+    expirationTime,
+    revocationTime,
+    evidenceCertificationsCount,
+  };
+
+  // 2a. UID match
+  if (!onChainUid || onChainUid !== normalizedSummary.attestationUid) {
+    return makeResult({
+      ...baseDetails,
+      status: 'mismatch',
+      ok: false,
+      reason: 'UID_MISMATCH',
+    });
+  }
+
+  // 2b. Chain identity verification (explicit chainId and/or EAS contract link)
+  const rawChainIdField = readOwn(attestationRawJson, 'chainId');
+  const hasExplicitChainId =
+    rawChainIdField !== undefined && rawChainIdField !== null;
+  const parsedChainId = hasExplicitChainId
+    ? parseChainIdValue(rawChainIdField)
+    : null;
+
+  const rawLinks = readOwn(attestationRawJson, 'links');
+  const rawEasContractLink = isPlainObject(rawLinks)
+    ? readOwn(rawLinks, 'easContract')
+    : undefined;
+  const hasEasContractLink =
+    typeof rawEasContractLink === 'string' && rawEasContractLink.trim() !== '';
+
+  if (hasExplicitChainId && parsedChainId !== cfg.chainId) {
+    return makeResult({
+      ...baseDetails,
+      status: 'mismatch',
+      ok: false,
+      reason: 'CHAIN_MISMATCH',
+    });
+  }
+  if (
+    hasEasContractLink &&
+    !matchesExpectedEasContractLink(rawEasContractLink, cfg)
+  ) {
+    return makeResult({
+      ...baseDetails,
+      status: 'mismatch',
+      ok: false,
+      reason: 'CHAIN_MISMATCH',
+    });
+  }
+  if (!hasExplicitChainId && !hasEasContractLink) {
+    return makeResult({
+      ...baseDetails,
+      status: 'mismatch',
+      ok: false,
+      reason: 'CHAIN_MISMATCH',
+    });
+  }
+
+  // 2c. Attester must strictly match canonical DOSAttester for the target chain
+  if (
+    !attester ||
+    attester.toLowerCase() !== cfg.contracts.DOSAttester.toLowerCase()
+  ) {
+    return makeResult({
+      ...baseDetails,
+      status: 'mismatch',
+      ok: false,
+      reason: 'ATTESTER_MISMATCH',
+    });
+  }
+
+  // 2d. Schema UID and schema definition check
+  if (!onChainSchemaUid || onChainSchemaUid !== normalizedSummary.schemaUid) {
+    return makeResult({
+      ...baseDetails,
+      status: 'mismatch',
+      ok: false,
+      reason: 'SCHEMA_MISMATCH',
+    });
+  }
+  if (
+    rawSchemaString !== undefined &&
+    rawSchemaString !== null &&
+    (typeof rawSchemaString !== 'string' ||
+      normalizeSchemaString(rawSchemaString) !==
+        RATE_PRODUCT_ORIGIN_SCHEMA_DEFINITION)
+  ) {
+    return makeResult({
+      ...baseDetails,
+      status: 'mismatch',
+      ok: false,
+      reason: 'SCHEMA_MISMATCH',
+    });
+  }
+
+  // 2e. Required decoded payload fields
+  if (
+    !decodedPayload ||
+    !onChainMasterProductHash ||
+    !onChainGtin14 ||
+    !onChainCertBundleHash
+  ) {
+    return makeResult({
+      ...baseDetails,
+      status: 'mismatch',
+      ok: false,
+      reason: 'INVALID_ATTESTATION_PAYLOAD',
+    });
+  }
+
+  // 2f. Cryptographic SHA-256 verification over exact raw evidence bytes
+  if (
+    computedSha256 !== onChainCertBundleHash ||
+    computedSha256 !== normalizedSummary.evidenceBundleHash
+  ) {
+    return makeResult({
+      ...baseDetails,
+      status: 'mismatch',
+      ok: false,
+      reason: 'BUNDLE_HASH_MISMATCH',
+    });
+  }
+
+  // 2g. masterProductHash binding against evidence bundle & optional product UUID
+  const evidenceMasterProductHash = normalizeHex32(
+    readOwn(evidenceObj, 'masterProductHash')
+  );
+  if (
+    !evidenceMasterProductHash ||
+    evidenceMasterProductHash !== onChainMasterProductHash
+  ) {
+    return makeResult({
+      ...baseDetails,
+      status: 'mismatch',
+      ok: false,
+      reason: 'MASTER_PRODUCT_HASH_MISMATCH',
+    });
+  }
+
+  if (
+    typeof input.expectedMasterProductId === 'string' &&
+    input.expectedMasterProductId.trim().length > 0
+  ) {
+    const expectedNormalizedId = input.expectedMasterProductId
+      .trim()
+      .toLowerCase();
+    const expectedHash = computeMasterProductHashBrowser(expectedNormalizedId);
+    const evidenceProductIdRaw = readOwn(evidenceObj, 'masterProductId');
+    const evidenceProductId =
+      typeof evidenceProductIdRaw === 'string'
+        ? evidenceProductIdRaw.trim().toLowerCase()
+        : null;
+    if (
+      !expectedHash ||
+      expectedHash !== onChainMasterProductHash ||
+      (evidenceProductId !== null && evidenceProductId !== expectedNormalizedId)
+    ) {
+      return makeResult({
+        ...baseDetails,
+        status: 'mismatch',
+        ok: false,
+        reason: 'MASTER_PRODUCT_HASH_MISMATCH',
+      });
+    }
+  }
+
+  // 2h. gtin14 binding against evidence bundle & optional expected GTIN
+  const evidenceGtin14Raw = readOwn(evidenceObj, 'gtin14');
+  const evidenceGtin14 =
+    typeof evidenceGtin14Raw === 'string' ? evidenceGtin14Raw.trim() : '';
+  if (!evidenceGtin14 || evidenceGtin14 !== onChainGtin14) {
+    return makeResult({
+      ...baseDetails,
+      status: 'mismatch',
+      ok: false,
+      reason: 'GTIN_MISMATCH',
+    });
+  }
+
+  const expectedGtinCandidates: string[] = [];
+  if (
+    typeof input.expectedGtin === 'string' &&
+    input.expectedGtin.trim().length > 0
+  ) {
+    expectedGtinCandidates.push(input.expectedGtin);
+  }
+  if (Array.isArray(input.expectedGtins)) {
+    for (const candidate of input.expectedGtins) {
+      if (typeof candidate === 'string' && candidate.trim().length > 0) {
+        expectedGtinCandidates.push(candidate);
+      }
+    }
+  }
+  if (expectedGtinCandidates.length > 0) {
+    const matchedExpected = expectedGtinCandidates.some((candidate) => {
+      const normalized = normalizeExpectedGtin14(candidate);
+      return normalized !== null && normalized === onChainGtin14;
+    });
+    if (!matchedExpected) {
+      return makeResult({
+        ...baseDetails,
+        status: 'mismatch',
+        ok: false,
+        reason: 'GTIN_MISMATCH',
+      });
+    }
+  }
+
+  // 3a. On-chain revocation check (runs before DB summary drift checks once
+  // cryptographic chain, attester, schema, bundle hash & product bindings pass)
+  if (onChainStatus === 'revoked' || revocationTime !== null) {
+    return makeResult({
+      ...baseDetails,
+      status: 'revoked',
+      ok: false,
+      reason: 'ONCHAIN_REVOKED',
+    });
+  }
+
+  // 2i. Verify DB summary verifierTier & activeCertCount match on-chain truth
+  if (
+    onChainVerifierTier !== normalizedSummary.verifierTier ||
+    onChainActiveCertCount !== normalizedSummary.activeCertCount
+  ) {
+    return makeResult({
+      ...baseDetails,
+      status: 'mismatch',
+      ok: false,
+      reason: 'SUMMARY_MISMATCH',
+    });
+  }
+
+  // 3b. DB revocation & expiration checks (fail-closed on both on-chain & DB state)
+  if (normalizedSummary.status === 'regulatory_revoked') {
+    return makeResult({
+      ...baseDetails,
+      status: 'revoked',
+      ok: false,
+      reason: 'DB_REGULATORY_REVOKED',
+    });
+  }
+
+  if (normalizedSummary.status === 'superseded') {
+    return makeResult({
+      ...baseDetails,
+      status: 'revoked',
+      ok: false,
+      reason: 'DB_SUPERSEDED',
+    });
+  }
+
+  const onChainExpMs = expirationTime ? Date.parse(expirationTime) : NaN;
+  const summaryExpMs = normalizedSummary.expiresAt
+    ? Date.parse(normalizedSummary.expiresAt)
+    : NaN;
+  if (
+    onChainStatus === 'expired' ||
+    normalizedSummary.status === 'expired' ||
+    (Number.isFinite(onChainExpMs) && onChainExpMs <= nowMs) ||
+    (Number.isFinite(summaryExpMs) && summaryExpMs <= nowMs)
+  ) {
+    return makeResult({
+      ...baseDetails,
+      status: 'expired',
+      ok: false,
+      reason: 'ONCHAIN_EXPIRED',
+    });
+  }
+
+  return makeResult({
+    ...baseDetails,
+    status: 'verified',
+    ok: true,
+    reason: null,
+  });
+}
+
+// =============================================================================
+// Shared UI Labels Contract (Server + Client safe)
+// =============================================================================
+
+export interface DosChainOriginVerifyLabels {
+  readonly badgeActive: string;
+  readonly badgeRevoked: string;
+  readonly badgeSuperseded: string;
+  readonly badgeExpired: string;
+  readonly verifyBtn: string;
+  readonly verifyAgainBtn: string;
+  readonly zeroGasHint: string;
+  readonly tier1: string;
+  readonly tier2: string;
+  readonly tier3: string;
+  readonly drawerTitle: string;
+  readonly drawerSubtitle: string;
+  readonly closeBtn: string;
+  readonly verifying: string;
+  readonly resultVerifiedTitle: string;
+  readonly resultVerifiedDesc: string;
+  readonly resultRevokedTitle: string;
+  readonly resultRevokedDesc: string;
+  readonly resultSupersededTitle: string;
+  readonly resultSupersededDesc: string;
+  readonly resultExpiredTitle: string;
+  readonly resultExpiredDesc: string;
+  readonly resultMismatchTitle: string;
+  readonly resultMismatchDesc: string;
+  readonly resultUnavailableTitle: string;
+  readonly resultUnavailableDesc: string;
+  readonly fieldNetwork: string;
+  readonly fieldUid: string;
+  readonly fieldLocalSha256: string;
+  readonly fieldOnChainHash: string;
+  readonly fieldAttester: string;
+  readonly fieldSchemaUid: string;
+  readonly fieldGtin14: string;
+  readonly fieldOriginCountry: string;
+  readonly fieldCertCount: string;
+  readonly fieldExpiresAt: string;
+  readonly fieldRevokedAt: string;
+  readonly fieldSupersededBy: string;
+  readonly fieldFailureCode: string;
+  readonly linkDosChain: string;
+  readonly linkDoscanTx: string;
+  readonly linkEvidenceJson: string;
+  readonly honestyNote: string;
+}
+
+export const DOS_CHAIN_VERIFY_LABEL_SUFFIXES = [
+  'BadgeActive',
+  'BadgeRevoked',
+  'BadgeSuperseded',
+  'BadgeExpired',
+  'VerifyBtn',
+  'VerifyAgainBtn',
+  'ZeroGasHint',
+  'Tier1',
+  'Tier2',
+  'Tier3',
+  'DrawerTitle',
+  'DrawerSubtitle',
+  'CloseBtn',
+  'Verifying',
+  'ResultVerifiedTitle',
+  'ResultVerifiedDesc',
+  'ResultRevokedTitle',
+  'ResultRevokedDesc',
+  'ResultSupersededTitle',
+  'ResultSupersededDesc',
+  'ResultExpiredTitle',
+  'ResultExpiredDesc',
+  'ResultMismatchTitle',
+  'ResultMismatchDesc',
+  'ResultUnavailableTitle',
+  'ResultUnavailableDesc',
+  'FieldNetwork',
+  'FieldUid',
+  'FieldLocalSha256',
+  'FieldOnChainHash',
+  'FieldAttester',
+  'FieldSchemaUid',
+  'FieldGtin14',
+  'FieldOriginCountry',
+  'FieldCertCount',
+  'FieldExpiresAt',
+  'FieldRevokedAt',
+  'FieldSupersededBy',
+  'FieldFailureCode',
+  'LinkDosChain',
+  'LinkDoscanTx',
+  'LinkEvidenceJson',
+  'HonestyNote',
+] as const;
+
+export function buildDosChainVerifyLabels(
+  t: (key: string) => string,
+  prefix: string
+): DosChainOriginVerifyLabels {
+  const k = (suffix: (typeof DOS_CHAIN_VERIFY_LABEL_SUFFIXES)[number]) =>
+    t(`${prefix}${suffix}`);
+  return {
+    badgeActive: k('BadgeActive'),
+    badgeRevoked: k('BadgeRevoked'),
+    badgeSuperseded: k('BadgeSuperseded'),
+    badgeExpired: k('BadgeExpired'),
+    verifyBtn: k('VerifyBtn'),
+    verifyAgainBtn: k('VerifyAgainBtn'),
+    zeroGasHint: k('ZeroGasHint'),
+    tier1: k('Tier1'),
+    tier2: k('Tier2'),
+    tier3: k('Tier3'),
+    drawerTitle: k('DrawerTitle'),
+    drawerSubtitle: k('DrawerSubtitle'),
+    closeBtn: k('CloseBtn'),
+    verifying: k('Verifying'),
+    resultVerifiedTitle: k('ResultVerifiedTitle'),
+    resultVerifiedDesc: k('ResultVerifiedDesc'),
+    resultRevokedTitle: k('ResultRevokedTitle'),
+    resultRevokedDesc: k('ResultRevokedDesc'),
+    resultSupersededTitle: k('ResultSupersededTitle'),
+    resultSupersededDesc: k('ResultSupersededDesc'),
+    resultExpiredTitle: k('ResultExpiredTitle'),
+    resultExpiredDesc: k('ResultExpiredDesc'),
+    resultMismatchTitle: k('ResultMismatchTitle'),
+    resultMismatchDesc: k('ResultMismatchDesc'),
+    resultUnavailableTitle: k('ResultUnavailableTitle'),
+    resultUnavailableDesc: k('ResultUnavailableDesc'),
+    fieldNetwork: k('FieldNetwork'),
+    fieldUid: k('FieldUid'),
+    fieldLocalSha256: k('FieldLocalSha256'),
+    fieldOnChainHash: k('FieldOnChainHash'),
+    fieldAttester: k('FieldAttester'),
+    fieldSchemaUid: k('FieldSchemaUid'),
+    fieldGtin14: k('FieldGtin14'),
+    fieldOriginCountry: k('FieldOriginCountry'),
+    fieldCertCount: k('FieldCertCount'),
+    fieldExpiresAt: k('FieldExpiresAt'),
+    fieldRevokedAt: k('FieldRevokedAt'),
+    fieldSupersededBy: k('FieldSupersededBy'),
+    fieldFailureCode: k('FieldFailureCode'),
+    linkDosChain: k('LinkDosChain'),
+    linkDoscanTx: k('LinkDoscanTx'),
+    linkEvidenceJson: k('LinkEvidenceJson'),
+    honestyNote: k('HonestyNote'),
+  };
+}

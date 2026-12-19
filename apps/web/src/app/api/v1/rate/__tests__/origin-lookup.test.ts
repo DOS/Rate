@@ -395,4 +395,193 @@ describe('GET /api/v1/rate/origin-lookup (DOS/Rate#4334)', () => {
       }
     );
   });
+
+  it('exposes optional DOS Chain attestation summary with 60s CDN cache and degrades gracefully on PGRST205 (DOS/Rate#4365)', async () => {
+    const sampleUid =
+      '0x9a4f1b2c3d4e5f60718293a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2e81c';
+    const sampleSchemaUid =
+      '0x111122223333444455556666777788889999aaaabbbbccccddddeeeeffff0001';
+    const sampleBundleHash =
+      '0x2ba68d369f4f38a6d28e0472cc31a14af6d73b38a9fbd32de42fd96bb95ba9b8';
+    const sampleTxHash =
+      '0x4c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b7b2f';
+
+    // 1. With active DOS Chain attestation row (and zero certifications): lowers cache to 60s and returns attestation
+    await withStubbedSupabase(
+      (url) => {
+        if (url.pathname === '/rest/v1/product_identifiers') {
+          return jsonResponse(200, [
+            {
+              id: '10000000-0000-4000-8000-000000000299',
+              master_product_id: '22222222-2222-4222-8222-222222222299',
+              item_id: null,
+              identifier_type: 'ean13',
+              identifier_value: '8934563138165',
+              normalized_value: '8934563138165',
+              market_code: 'VN/A',
+              gs1_prefix_country: 'VN',
+              country_of_origin: 'CN',
+              authorized_distributor: 'Apple Vietnam LLC',
+              provenance: 'brand_official',
+              source_url: null,
+              verified_at: null,
+            },
+          ]);
+        }
+        if (url.pathname === '/rest/v1/master_products') {
+          return jsonResponse(200, [
+            {
+              id: '22222222-2222-4222-8222-222222222299',
+              slug: 'attested-device',
+              name: 'Attested Device',
+              brand: 'Apple',
+              model: null,
+              category_id: null,
+              status: 'published',
+              rating_score: 4.9,
+              user_rating_weighted: 4.9,
+              average_rating: 4.9,
+              expert_rating: 9.0,
+              total_reviews: 40,
+              authentic_review_count: 40,
+              min_price: 25990000,
+              merchant_count: 4,
+              thumbnail: null,
+              images: null,
+              metadata: { category_slug: 'smartphones' },
+              specifications: null,
+            },
+          ]);
+        }
+        if (url.pathname === '/rest/v1/product_attestations') {
+          return jsonResponse(200, [
+            {
+              attestation_uid: sampleUid,
+              chain_id: 7979,
+              schema_uid: sampleSchemaUid,
+              evidence_bundle_hash: sampleBundleHash,
+              tx_hash: sampleTxHash,
+              verifier_tier: 1,
+              active_cert_count: 1,
+              status: 'active',
+              revoked_at: null,
+              revocation_reason: null,
+              superseded_by_uid: null,
+              expires_at: '2028-12-19T00:00:00Z',
+              created_at: '2026-12-19T00:00:00Z',
+            },
+          ]);
+        }
+        return jsonResponse(200, []);
+      },
+      async () => {
+        const req = new NextRequest(
+          'https://rate.vn/api/v1/rate/origin-lookup?code=8934563138165',
+          { headers: { 'x-forwarded-for': '203.0.113.18' } }
+        );
+        const res = await route.GET(req);
+        assert.equal(res.status, 200);
+        assert.equal(
+          res.headers.get('cache-control'),
+          'public, s-maxage=60, stale-while-revalidate=60'
+        );
+        const body = (await res.json()) as {
+          ok: boolean;
+          data: {
+            matched: boolean;
+            match: {
+              attestation: {
+                attestationUid: string;
+                chainId: number;
+                status: string;
+              } | null;
+            };
+          };
+        };
+        assert.equal(body.ok, true);
+        assert.equal(body.data.matched, true);
+        assert.equal(body.data.match.attestation?.attestationUid, sampleUid);
+        assert.equal(body.data.match.attestation?.chainId, 7979);
+        assert.equal(body.data.match.attestation?.status, 'active');
+      }
+    );
+
+    // 2. When product_attestations returns PGRST205, lookup still returns 200 matched with attestation: null
+    await withStubbedSupabase(
+      (url) => {
+        if (url.pathname === '/rest/v1/product_identifiers') {
+          return jsonResponse(200, [
+            {
+              id: '10000000-0000-4000-8000-000000000299',
+              master_product_id: '22222222-2222-4222-8222-222222222299',
+              item_id: null,
+              identifier_type: 'ean13',
+              identifier_value: '8934563138165',
+              normalized_value: '8934563138165',
+              market_code: 'VN/A',
+              gs1_prefix_country: 'VN',
+              country_of_origin: 'CN',
+              authorized_distributor: null,
+              provenance: 'brand_official',
+              source_url: null,
+              verified_at: null,
+            },
+          ]);
+        }
+        if (url.pathname === '/rest/v1/master_products') {
+          return jsonResponse(200, [
+            {
+              id: '22222222-2222-4222-8222-222222222299',
+              slug: 'pre-att-table-device',
+              name: 'Pre Att Table Device',
+              brand: 'Apple',
+              model: null,
+              category_id: null,
+              status: 'published',
+              rating_score: 4.7,
+              user_rating_weighted: 4.7,
+              average_rating: 4.7,
+              expert_rating: null,
+              total_reviews: 5,
+              authentic_review_count: 5,
+              min_price: 20000000,
+              merchant_count: 2,
+              thumbnail: null,
+              images: null,
+              metadata: { category_slug: 'smartphones' },
+              specifications: null,
+            },
+          ]);
+        }
+        if (url.pathname === '/rest/v1/product_attestations') {
+          return jsonResponse(404, {
+            code: 'PGRST205',
+            message:
+              'Could not find the table rate.product_attestations in the schema cache',
+          });
+        }
+        return jsonResponse(200, []);
+      },
+      async () => {
+        const req = new NextRequest(
+          'https://rate.vn/api/v1/rate/origin-lookup?code=8934563138165',
+          { headers: { 'x-forwarded-for': '203.0.113.19' } }
+        );
+        const res = await route.GET(req);
+        assert.equal(res.status, 200);
+        const body = (await res.json()) as {
+          ok: boolean;
+          data: {
+            matched: boolean;
+            schemaReady: boolean;
+            match: { attestation: unknown };
+          };
+        };
+        assert.equal(body.ok, true);
+        assert.equal(body.data.matched, true);
+        assert.equal(body.data.schemaReady, true);
+        assert.equal(body.data.match.attestation, null);
+      }
+    );
+  });
 });

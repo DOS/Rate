@@ -32,6 +32,13 @@ import {
 import { resolveCompareEffectiveUserRating } from './rate-domain-core';
 import { resolveCompareExpertRating5Shown } from './rate-domain';
 import { displayedScore5 } from './rating-display';
+import {
+  normalizeProductAttestationSummary,
+  type ProductAttestationStatus,
+  type ProductAttestationSummary,
+} from './product-origin-verify-client';
+
+export type { ProductAttestationSummary };
 
 export const PRODUCT_IDENTIFIER_TYPES = [
   'ean13',
@@ -131,6 +138,7 @@ export interface ProductCertificationRecord {
 export interface ProductOriginProfile {
   readonly identifiers: readonly ProductIdentifierRecord[];
   readonly certifications: readonly ProductCertificationRecord[];
+  readonly attestation?: ProductAttestationSummary | null;
   readonly schemaReady: boolean;
 }
 
@@ -171,6 +179,7 @@ export interface GtinCatalogLookupMatch {
   readonly merchantCount: number | null;
   readonly matchedIdentifier: ProductIdentifierRecord;
   readonly certifications: readonly ProductCertificationRecord[];
+  readonly attestation?: ProductAttestationSummary | null;
 }
 
 export type GtinCatalogLookupResult =
@@ -220,6 +229,7 @@ export interface CategoryRegulatoryChecklist {
 export const EMPTY_PRODUCT_ORIGIN_PROFILE: ProductOriginProfile = {
   identifiers: [],
   certifications: [],
+  attestation: null,
   schemaReady: false,
 };
 
@@ -236,6 +246,7 @@ const log = createLogger('lib.product-origin-profile');
 
 let originSchemaMissingUntilMs = 0;
 let originCertsSchemaMissingUntilMs = 0;
+let originAttestationsSchemaMissingUntilMs = 0;
 
 function isOriginSchemaMissingCached(nowMs: number = Date.now()): boolean {
   if (originSchemaMissingUntilMs <= 0) return false;
@@ -263,6 +274,22 @@ function markOriginCertsSchemaMissing(nowMs: number = Date.now()): void {
   originCertsSchemaMissingUntilMs = nowMs + ORIGIN_SCHEMA_MISSING_CACHE_TTL_MS;
 }
 
+function isOriginAttestationsSchemaMissingCached(
+  nowMs: number = Date.now()
+): boolean {
+  if (originAttestationsSchemaMissingUntilMs <= 0) return false;
+  if (nowMs >= originAttestationsSchemaMissingUntilMs) {
+    originAttestationsSchemaMissingUntilMs = 0;
+    return false;
+  }
+  return true;
+}
+
+function markOriginAttestationsSchemaMissing(nowMs: number = Date.now()): void {
+  originAttestationsSchemaMissingUntilMs =
+    nowMs + ORIGIN_SCHEMA_MISSING_CACHE_TTL_MS;
+}
+
 /**
  * Resets the in-memory missing-schema TTL caches shared by
  * `getProductOriginProfile` and `lookupMasterProductByGtin`. Intended for unit
@@ -271,6 +298,7 @@ function markOriginCertsSchemaMissing(nowMs: number = Date.now()): void {
 export function resetOriginSchemaCacheForTests(): void {
   originSchemaMissingUntilMs = 0;
   originCertsSchemaMissingUntilMs = 0;
+  originAttestationsSchemaMissingUntilMs = 0;
 }
 
 const UUID_RE =
@@ -287,6 +315,7 @@ const CONTROL_CHARS_RE = /\p{Cc}+/gu;
 const MAX_GTIN_RAW_LEN = 64;
 const MAX_IDENTIFIERS_PER_PRODUCT = 50;
 export const MAX_CERTIFICATIONS_PER_PRODUCT = 50;
+const MAX_ATTESTATIONS_PER_PRODUCT = 10;
 const MAX_GTIN_LOOKUP_CANDIDATES = 10;
 const MAX_PRODUCT_IMAGE_CANDIDATES = 20;
 const MISSING_RELATION_MESSAGE_RE =
@@ -315,6 +344,18 @@ const IDENTIFIER_SELECT_COLUMNS =
 
 const CERTIFICATION_SELECT_COLUMNS =
   'id, master_product_id, item_id, cert_type, cert_number, issuing_authority, holder_name, holder_business_id, issued_at, expires_at, vietnamese_sub_label_required, official_lookup_url, verification_status, provenance, notes';
+
+const ATTESTATION_SELECT_COLUMNS =
+  'attestation_uid, chain_id, schema_uid, evidence_bundle_hash, tx_hash, verifier_tier, active_cert_count, status, revoked_at, revocation_reason, superseded_by_uid, expires_at, created_at';
+
+const ATTESTATION_STATUS_PRIORITY: Readonly<
+  Record<ProductAttestationStatus, number>
+> = {
+  active: 4,
+  regulatory_revoked: 3,
+  expired: 2,
+  superseded: 1,
+};
 
 const MASTER_PRODUCT_LOOKUP_COLUMNS =
   'id, slug, name, brand, model, category_id, status, thumbnail, images, rating_score, user_rating_weighted, average_rating, expert_rating, total_reviews, authentic_review_count, min_price, merchant_count, metadata, specifications';
@@ -755,6 +796,113 @@ function sortByProvenanceDesc<
   );
 }
 
+function selectLatestAttestationSummary(
+  rows: readonly unknown[],
+  nowMs: number = Date.now()
+): ProductAttestationSummary | null {
+  const candidates: Array<{
+    readonly summary: ProductAttestationSummary;
+    readonly createdAtMs: number;
+  }> = [];
+
+  for (const raw of rows) {
+    const summary = normalizeProductAttestationSummary(raw, nowMs);
+    if (!summary) continue;
+    let createdAtMs = 0;
+    if (raw && typeof raw === 'object') {
+      const rawCreatedAt = (raw as Record<string, unknown>).created_at;
+      if (typeof rawCreatedAt === 'string') {
+        const parsed = Date.parse(rawCreatedAt);
+        if (Number.isFinite(parsed) && parsed > 0) {
+          createdAtMs = parsed;
+        }
+      }
+    }
+    candidates.push({ summary, createdAtMs });
+  }
+
+  if (candidates.length === 0) return null;
+
+  candidates.sort((a, b) => {
+    if (b.createdAtMs !== a.createdAtMs) {
+      return b.createdAtMs - a.createdAtMs;
+    }
+    const prioDiff =
+      ATTESTATION_STATUS_PRIORITY[b.summary.status] -
+      ATTESTATION_STATUS_PRIORITY[a.summary.status];
+    if (prioDiff !== 0) return prioDiff;
+    return b.summary.attestationUid.localeCompare(a.summary.attestationUid);
+  });
+
+  return candidates[0]?.summary ?? null;
+}
+
+/**
+ * Fetches the latest non-PII DOS Chain attestation summary for a master
+ * product from `rate.product_attestations`.
+ *
+ * Isolated missing-table resilience: if `rate.product_attestations` has not
+ * rolled out yet (`PGRST205` / `42P01`), arms ONLY
+ * `originAttestationsSchemaMissingUntilMs` and returns `null` without affecting
+ * `product_identifiers` or `product_certifications`.
+ */
+async function fetchLatestProductAttestation(
+  client: RateSchemaClient,
+  masterProductId: string | null
+): Promise<ProductAttestationSummary | null> {
+  if (!masterProductId || isOriginAttestationsSchemaMissingCached()) {
+    return null;
+  }
+
+  try {
+    const res = await client
+      .from('product_attestations')
+      .select(ATTESTATION_SELECT_COLUMNS)
+      .eq('master_product_id', masterProductId)
+      .order('created_at', { ascending: false })
+      .order('attestation_uid', { ascending: false })
+      .limit(MAX_ATTESTATIONS_PER_PRODUCT);
+
+    if (res.error) {
+      const schemaMissing = isOriginSchemaMissingError(res.error);
+      if (schemaMissing) {
+        markOriginAttestationsSchemaMissing();
+      }
+      log.warn(
+        schemaMissing
+          ? 'product_attestations schema unavailable'
+          : 'product_attestations query failed',
+        {
+          masterProductId,
+          error: serializeError(res.error),
+        }
+      );
+      return null;
+    }
+
+    if (!Array.isArray(res.data) || res.data.length === 0) {
+      return null;
+    }
+
+    return selectLatestAttestationSummary(res.data);
+  } catch (error) {
+    const schemaMissing = isOriginSchemaMissingError(error);
+    if (schemaMissing) {
+      markOriginAttestationsSchemaMissing();
+    }
+    log.warn(
+      schemaMissing
+        ? 'product_attestations schema unavailable'
+        : 'product_attestations query failed',
+      {
+        masterProductId,
+        error: serializeError(error),
+      }
+    );
+    return null;
+  }
+}
+
 async function fetchProductOriginProfile(
   masterId: string | null,
   itemId: string | null,
@@ -798,7 +946,11 @@ async function fetchProductOriginProfile(
       certQuery.eq('item_id', itemId);
     }
 
-    const [idRes, certRes] = await Promise.all([idQuery, certQuery]);
+    const [idRes, certRes, attestation] = await Promise.all([
+      idQuery,
+      certQuery,
+      fetchLatestProductAttestation(client, masterId),
+    ]);
 
     const idMissing = Boolean(
       idRes.error && isOriginSchemaMissingError(idRes.error)
@@ -859,6 +1011,7 @@ async function fetchProductOriginProfile(
     return {
       identifiers,
       certifications,
+      attestation,
       schemaReady: true,
     };
   } catch (error) {
@@ -909,6 +1062,7 @@ export function getProductOriginProfile(params: {
     return Promise.resolve({
       identifiers: [],
       certifications: [],
+      attestation: null,
       schemaReady: true,
     });
   }
@@ -1043,11 +1197,12 @@ export async function lookupMasterProductByGtin(
 
     const masterRow = publishedById.get(matchedIdentifier.masterProductId)!;
 
-    // Fetch certifications gracefully (never fail lookup if cert table is missing
-    // or throws). Deterministic verification_status + id ordering stabilizes
+    // Fetch certifications and latest DOS Chain attestation in parallel
+    // gracefully (never fail lookup if either optional table is missing or
+    // throws). Deterministic verification_status + id ordering stabilizes
     // truncation at MAX_CERTIFICATIONS_PER_PRODUCT before provenance sorting.
-    let certifications: ProductCertificationRecord[] = [];
-    if (!isOriginCertsSchemaMissingCached()) {
+    const certsPromise = (async (): Promise<ProductCertificationRecord[]> => {
+      if (isOriginCertsSchemaMissingCached()) return [];
       try {
         let certQuery = client
           .from('product_certifications')
@@ -1082,9 +1237,11 @@ export async function lookupMasterProductByGtin(
               error: serializeError(certRes.error),
             }
           );
-        } else if (Array.isArray(certRes.data)) {
+          return [];
+        }
+        if (Array.isArray(certRes.data)) {
           const todayVn = getTodayIsoDateVn();
-          certifications = sortByProvenanceDesc(
+          return sortByProvenanceDesc(
             dedupeById(
               certRes.data
                 .map((row) => normalizeCertificationRow(row, todayVn))
@@ -1094,6 +1251,7 @@ export async function lookupMasterProductByGtin(
             )
           );
         }
+        return [];
       } catch (certError) {
         const certsSchemaMissing = isOriginSchemaMissingError(certError);
         if (certsSchemaMissing) {
@@ -1108,8 +1266,17 @@ export async function lookupMasterProductByGtin(
             error: serializeError(certError),
           }
         );
+        return [];
       }
-    }
+    })();
+
+    const [certifications, attestation] = await Promise.all([
+      certsPromise,
+      fetchLatestProductAttestation(
+        client,
+        isValidUuid(masterRow.id) ? masterRow.id.trim().toLowerCase() : null
+      ),
+    ]);
 
     const categorySlug = getMasterProductCategorySlug(masterRow);
     const href = getMasterProductHref(masterRow);
@@ -1152,6 +1319,7 @@ export async function lookupMasterProductByGtin(
         merchantCount,
         matchedIdentifier,
         certifications,
+        attestation,
       },
     };
   } catch (error) {

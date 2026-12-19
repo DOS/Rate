@@ -16,6 +16,8 @@ import type {
   ProductCertificationVerificationStatus,
   ProductOriginProvenance,
 } from '@/lib/product-origin-profile';
+import { buildDosChainVerifyLabels } from '@/lib/product-origin-verify-client';
+import DosChainOriginVerifyDrawer from '@/components/product/DosChainOriginVerifyDrawer';
 import type { OriginCatalogLookupOutcome } from './origin-catalog-lookup';
 
 export interface OriginCatalogMatchCardProps {
@@ -349,6 +351,15 @@ export default function OriginCatalogMatchCard({
                     ))}
                   </div>
                 </div>
+              )}
+
+              {outcome.match.attestation && (
+                <DosChainOriginVerifyDrawer
+                  attestation={outcome.match.attestation}
+                  expectedMasterProductId={outcome.match.masterProductId}
+                  labels={buildDosChainVerifyLabels(t, 'originCatalogDosChain')}
+                  compact
+                />
               )}
 
               <div className="pt-[2px]">

@@ -365,6 +365,7 @@ describe('product-origin-profile (DOS/Rate#4334)', () => {
     assert.deepEqual(profile, {
       identifiers: [],
       certifications: [],
+      attestation: null,
       schemaReady: false,
     });
 
@@ -879,6 +880,7 @@ describe('product-origin-profile (DOS/Rate#4334)', () => {
     assert.deepEqual(driftProfile, {
       identifiers: [],
       certifications: [],
+      attestation: null,
       schemaReady: false,
     });
     assert.equal(profileErrorLines.length, 1);
@@ -908,7 +910,7 @@ describe('product-origin-profile (DOS/Rate#4334)', () => {
       masterProductId: '22222222-2222-4222-8222-222222222221',
       client: healthyClient,
     });
-    assert.equal(probeCalls, 2);
+    assert.equal(probeCalls, 3);
     assert.equal(afterDrift.schemaReady, true);
 
     // 2. lookupMasterProductByGtin logs error and rejects instead of returning schemaReady: false
@@ -1001,9 +1003,10 @@ describe('product-origin-profile (DOS/Rate#4334)', () => {
     assert.deepEqual(rlsProfile, {
       identifiers: [],
       certifications: [],
+      attestation: null,
       schemaReady: false,
     });
-    assert.equal(fromCalls, 2);
+    assert.equal(fromCalls, 3);
     assert.equal(rlsLines.length, 1);
     const parsedRls = JSON.parse(rlsLines[0]!) as {
       level: string;
@@ -1033,7 +1036,7 @@ describe('product-origin-profile (DOS/Rate#4334)', () => {
       masterProductId: '22222222-2222-4222-8222-222222222221',
       client: healthyClient,
     });
-    assert.equal(healthyCalls, 2);
+    assert.equal(healthyCalls, 3);
     assert.equal(recovered.schemaReady, true);
 
     // Thrown unexpected error also logs and degrades to schemaReady: false
@@ -1053,6 +1056,7 @@ describe('product-origin-profile (DOS/Rate#4334)', () => {
     assert.deepEqual(thrownProfile, {
       identifiers: [],
       certifications: [],
+      attestation: null,
       schemaReady: false,
     });
     assert.equal(thrownLines.length, 1);
@@ -1230,7 +1234,7 @@ describe('product-origin-profile (DOS/Rate#4334)', () => {
         }
       );
 
-      // 1st call hits PostgREST (2 queries) and caches missing-schema state without error logs
+      // 1st call hits PostgREST (3 parallel queries) and caches missing-schema state without error logs
       const { result: first, lines: firstLines } = await captureConsoleErrors(
         () =>
           getProductOriginProfile({
@@ -1239,7 +1243,7 @@ describe('product-origin-profile (DOS/Rate#4334)', () => {
           })
       );
       assert.equal(first.schemaReady, false);
-      assert.equal(queryCount, 2);
+      assert.equal(queryCount, 3);
       assert.equal(firstLines.length, 0);
 
       // Even if migration deploys mid-TTL, repeated calls within TTL skip DB queries
@@ -1250,7 +1254,7 @@ describe('product-origin-profile (DOS/Rate#4334)', () => {
         client: dynamicClient,
       });
       assert.equal(second.schemaReady, false);
-      assert.equal(queryCount, 2);
+      assert.equal(queryCount, 3);
 
       // Once TTL expires, querying resumes and picks up deployed schema
       fakeNow += 1;
@@ -1260,7 +1264,7 @@ describe('product-origin-profile (DOS/Rate#4334)', () => {
       });
       assert.equal(third.schemaReady, true);
       assert.equal(third.identifiers.length, 1);
-      assert.equal(queryCount, 4);
+      assert.equal(queryCount, 6);
 
       // Verify resetOriginSchemaCacheForTests clears an active TTL immediately
       schemaDeployed = false;
@@ -1269,7 +1273,7 @@ describe('product-origin-profile (DOS/Rate#4334)', () => {
         client: dynamicClient,
       });
       assert.equal(fourth.schemaReady, false);
-      assert.equal(queryCount, 6);
+      assert.equal(queryCount, 9);
 
       schemaDeployed = true;
       resetOriginSchemaCacheForTests();
@@ -1278,7 +1282,7 @@ describe('product-origin-profile (DOS/Rate#4334)', () => {
         client: dynamicClient,
       });
       assert.equal(fifth.schemaReady, true);
-      assert.equal(queryCount, 8);
+      assert.equal(queryCount, 12);
     } finally {
       Date.now = origDateNow;
     }
@@ -1312,13 +1316,13 @@ describe('product-origin-profile (DOS/Rate#4334)', () => {
         masterProductId: '22222222-2222-4222-8222-222222222221',
       });
       assert.equal(first.schemaReady, false);
-      assert.equal(fetchCalls, 2);
+      assert.equal(fetchCalls, 3);
 
       const second = await getProductOriginProfile({
         masterProductId: '22222222-2222-4222-8222-222222222221',
       });
       assert.equal(second.schemaReady, false);
-      assert.equal(fetchCalls, 2);
+      assert.equal(fetchCalls, 3);
     } finally {
       globalThis.fetch = prevFetch;
       if (prevUrl === undefined) delete process.env.NEXT_PUBLIC_SUPABASE_URL;
@@ -1619,7 +1623,7 @@ describe('product-origin-profile (DOS/Rate#4334)', () => {
       });
       assert.ok(recovered && recovered.matched);
       assert.equal(recovered.match.slug, 'ttl-recovered-product');
-      assert.equal(queryCount, 4); // product_identifiers + master_products + product_certifications
+      assert.equal(queryCount, 5); // product_identifiers + master_products + product_certifications + product_attestations
 
       // 4. Thrown missing-relation error in lookupMasterProductByGtin also arms shared TTL
       let thrownCalls = 0;
@@ -1660,13 +1664,13 @@ describe('product-origin-profile (DOS/Rate#4334)', () => {
         client: dynamicClient,
       });
       assert.equal(missingProfile.schemaReady, false);
-      assert.equal(queryCount, beforeProfileCount + 2);
+      assert.equal(queryCount, beforeProfileCount + 3);
 
       const skippedLookup = await lookupMasterProductByGtin('8934563138165', {
         client: dynamicClient,
       });
       assert.equal(skippedLookup?.schemaReady, false);
-      assert.equal(queryCount, beforeProfileCount + 2);
+      assert.equal(queryCount, beforeProfileCount + 3);
     } finally {
       Date.now = origDateNow;
     }
@@ -1756,5 +1760,174 @@ describe('product-origin-profile (DOS/Rate#4334)', () => {
     assert.equal(second.match.slug, 'partial-rollout-product');
     assert.deepEqual(second.match.certifications, []);
     assert.equal(certQueries, 1);
+  });
+
+  it('isolates missing product_attestations TTL from identifiers & certifications and surfaces latest attestation summary (DOS/Rate#4365)', async () => {
+    const origDateNow = Date.now;
+    let fakeNow = Date.parse('2026-12-19T12:00:00Z');
+    Date.now = () => fakeNow;
+
+    let attTableDeployed = false;
+    let attQueries = 0;
+    const sampleUid =
+      '0x9a4f1b2c3d4e5f60718293a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2e81c';
+    const sampleSchemaUid =
+      '0x111122223333444455556666777788889999aaaabbbbccccddddeeeeffff0001';
+    const sampleBundleHash =
+      '0x2ba68d369f4f38a6d28e0472cc31a14af6d73b38a9fbd32de42fd96bb95ba9b8';
+    const sampleTxHash =
+      '0x4c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b7b2f';
+
+    const dynamicClient = createMockRateClient(
+      {
+        product_identifiers: {
+          data: [
+            {
+              id: '10000000-0000-4000-8000-000000000501',
+              master_product_id: '22222222-2222-4222-8222-222222222501',
+              item_id: null,
+              identifier_type: 'ean13',
+              identifier_value: '8934563138165',
+              normalized_value: '8934563138165',
+              market_code: 'VN/A',
+              gs1_prefix_country: 'VN',
+              country_of_origin: 'CN',
+              authorized_distributor: 'Apple Vietnam LLC',
+              provenance: 'brand_official',
+              source_url: 'https://www.apple.com/vn/',
+              verified_at: '2026-12-18T00:00:00Z',
+            },
+          ],
+          error: null,
+        },
+        product_certifications: { data: [], error: null },
+        master_products: {
+          data: [
+            {
+              id: '22222222-2222-4222-8222-222222222501',
+              slug: 'attested-phone',
+              name: 'Attested Phone',
+              brand: 'RateBrand',
+              model: null,
+              category_id: null,
+              status: 'published',
+              rating_score: 4.8,
+              user_rating_weighted: 4.8,
+              average_rating: 4.8,
+              expert_rating: 8.8,
+              total_reviews: 10,
+              authentic_review_count: 10,
+              min_price: 15000000,
+              merchant_count: 2,
+              thumbnail: null,
+              images: null,
+              metadata: { category_slug: 'smartphones' },
+              specifications: null,
+            },
+          ],
+          error: null,
+        },
+        product_attestations: () =>
+          attTableDeployed
+            ? {
+                data: [
+                  {
+                    attestation_uid:
+                      '0x0000000000000000000000000000000000000000000000000000000000000001',
+                    chain_id: 7979,
+                    schema_uid: sampleSchemaUid,
+                    evidence_bundle_hash: sampleBundleHash,
+                    tx_hash: sampleTxHash,
+                    verifier_tier: 2,
+                    active_cert_count: 1,
+                    status: 'superseded',
+                    revoked_at: null,
+                    revocation_reason: 'superseded',
+                    superseded_by_uid: sampleUid,
+                    expires_at: '2027-12-18T00:00:00Z',
+                    created_at: '2026-12-18T00:00:00Z',
+                  },
+                  {
+                    attestation_uid: sampleUid,
+                    chain_id: 7979,
+                    schema_uid: sampleSchemaUid,
+                    evidence_bundle_hash: sampleBundleHash,
+                    tx_hash: sampleTxHash,
+                    verifier_tier: 1,
+                    active_cert_count: 2,
+                    status: 'active',
+                    revoked_at: null,
+                    revocation_reason: null,
+                    superseded_by_uid: null,
+                    expires_at: '2027-12-19T00:00:00Z',
+                    created_at: '2026-12-19T00:00:00Z',
+                  },
+                ],
+                error: null,
+              }
+            : {
+                data: null,
+                error: {
+                  code: 'PGRST205',
+                  message:
+                    'Could not find the table rate.product_attestations in the schema cache',
+                },
+              },
+      },
+      {
+        onFrom: (table) => {
+          if (table === 'product_attestations') {
+            attQueries += 1;
+          }
+        },
+      }
+    );
+
+    try {
+      // 1. Missing product_attestations MUST NOT degrade schemaReady or drop identifiers
+      const profile1 = await getProductOriginProfile({
+        masterProductId: '22222222-2222-4222-8222-222222222501',
+        client: dynamicClient,
+      });
+      assert.equal(profile1.schemaReady, true);
+      assert.equal(profile1.identifiers.length, 1);
+      assert.equal(profile1.attestation, null);
+      assert.equal(attQueries, 1);
+
+      // 2. Within isolated 60s TTL, both getProductOriginProfile and lookupMasterProductByGtin skip product_attestations
+      attTableDeployed = true;
+      fakeNow += ORIGIN_SCHEMA_MISSING_CACHE_TTL_MS - 1;
+
+      const lookupWithinTtl = await lookupMasterProductByGtin('8934563138165', {
+        client: dynamicClient,
+      });
+      assert.ok(lookupWithinTtl && lookupWithinTtl.matched);
+      assert.equal(lookupWithinTtl.match.attestation, null);
+      assert.equal(attQueries, 1);
+
+      // 3. Once TTL expires, querying resumes and selects newest active attestation
+      fakeNow += 1;
+      const profileAfterTtl = await getProductOriginProfile({
+        masterProductId: '22222222-2222-4222-8222-222222222501',
+        client: dynamicClient,
+      });
+      assert.equal(profileAfterTtl.schemaReady, true);
+      assert.ok(profileAfterTtl.attestation);
+      assert.equal(profileAfterTtl.attestation.attestationUid, sampleUid);
+      assert.equal(profileAfterTtl.attestation.status, 'active');
+      assert.equal(profileAfterTtl.attestation.verifierTier, 1);
+      assert.equal(profileAfterTtl.attestation.activeCertCount, 2);
+      assert.equal(attQueries, 2);
+
+      // 4. lookupMasterProductByGtin also surfaces the attestation summary
+      const lookupAfterTtl = await lookupMasterProductByGtin('8934563138165', {
+        client: dynamicClient,
+      });
+      assert.ok(lookupAfterTtl && lookupAfterTtl.matched);
+      assert.equal(lookupAfterTtl.match.attestation?.attestationUid, sampleUid);
+      assert.equal(attQueries, 3);
+    } finally {
+      Date.now = origDateNow;
+    }
   });
 });
