@@ -1,21 +1,28 @@
 /**
  * Phase 2.5 dry-run-by-default, idempotent backfill writer and CLI for
- * `rate.product_identifiers` and `rate.product_certifications` (DOS/Rate#4375,
- * schema migration `20270120100000_rate_product_identifiers_and_certifications.sql`
- * deployed via DOS/DOS.Me#2995).
+ * `rate.product_identifiers`, `rate.product_certifications`, and
+ * `rate.product_origin_profiles` (DOS/Rate#4375, DOS/Rate#4418,
+ * schema migrations `20270120100000_rate_product_identifiers_and_certifications.sql`
+ * deployed via DOS/DOS.Me#2995 and `20270120570000_rate_product_origin_profiles.sql`
+ * paired with DOS/DOS.Me#3059).
  *
  * Safety, privacy, and idempotency invariants:
  * - Dry-run by default (`apply = false`): zero database mutations unless `--apply`
  *   is explicitly passed AND an explicit `--input` or `--from-db` source is selected.
  * - Schema-exact mapping: every planned row is validated against the SQL CHECK
- *   constraints of `rate.product_identifiers` and `rate.product_certifications`
- *   before any batch write is attempted.
+ *   constraints of `rate.product_identifiers`, `rate.product_certifications`, and
+ *   `rate.product_origin_profiles` before any batch write is attempted.
  * - Non-downgrading idempotent writes:
  *   - `rate.product_identifiers` uses conflict target
  *     `(master_product_id, identifier_type, normalized_value)` with
  *     `ignoreDuplicates: true` (`ON CONFLICT (...) DO NOTHING`) so re-runs are
  *     idempotent and higher-trust rows (`brand_official`, `regulatory_registry`,
  *     `authorized_distributor`, `community_verified`) are never overwritten.
+ *   - `rate.product_origin_profiles` uses conflict target `master_product_id`
+ *     with `ignoreDuplicates: true` (`ON CONFLICT (master_product_id) DO NOTHING`)
+ *     so re-runs are idempotent and existing verified/official records are never
+ *     downgraded. Surfaces a clear diagnostic error on `PGRST205`/`42P01` when
+ *     `--apply` runs before `DOS/DOS.Me#3059` is deployed.
  *   - `rate.product_certifications` has an expression unique index
  *     `uq_rate_product_certifications_anchor_type_num` on
  *     `(COALESCE(master_product_id, zero_uuid), COALESCE(item_id, zero_uuid),
@@ -82,6 +89,12 @@ import {
 export const PRODUCT_IDENTIFIERS_CONFLICT_TARGET =
   'master_product_id,identifier_type,normalized_value' as const;
 
+export const PRODUCT_ORIGIN_PROFILES_CONFLICT_TARGET = 'master_product_id' as const;
+
+export const PRODUCT_ORIGIN_PROFILE_STATUSES = ['resolved', 'conflicted', 'unknown'] as const;
+
+export type ProductOriginProfileStatus = (typeof PRODUCT_ORIGIN_PROFILE_STATUSES)[number];
+
 export const DEFAULT_ORIGIN_BACKFILL_BATCH_SIZE = 100;
 export const MAX_ORIGIN_BACKFILL_BATCH_SIZE = 500;
 export const DEFAULT_ORIGIN_BACKFILL_DB_LIMIT = 1000;
@@ -94,6 +107,7 @@ const MAX_CLI_ARGS = 64;
 const MAX_PATH_LENGTH = 4096;
 const MAX_LABEL_LENGTH = 128;
 const MAX_SOURCE_URL_LENGTH = 1000;
+const PG_INT4_MAX = 2_147_483_647;
 const DB_FETCH_PAGE_SIZE = 500;
 const DB_MASTER_IN_CHUNK_SIZE = 200;
 const DB_PRECHECK_IN_CHUNK_SIZE = 100;
@@ -109,6 +123,10 @@ const NON_ASCII_WHITESPACE_GLOBAL_RE = /[^\S ]+/g;
 const ASCII_SPACE_CODE = 0x20;
 const UNSIGNED_INT_RE = /^[0-9]+$/;
 const NUMERIC_GTIN_VALUE_RE = /^[0-9]{8,14}$/;
+const ISO2_COUNTRY_CODE_RE = /^[A-Z]{2}$/;
+const ALLOWED_ORIGIN_PROFILE_STATUSES: ReadonlySet<string> = new Set(
+  PRODUCT_ORIGIN_PROFILE_STATUSES
+);
 const UNREDACTED_HINT_DIGITS_RE = /\d{8,}/;
 const REDACT_DIGIT_RUN_RE = /\d{8,}/g;
 const REDACT_URL_CREDENTIALS_RE = /(https?:\/\/)([^/\s@]+)@/gi;
@@ -178,6 +196,13 @@ export interface OriginBackfillListingRecord extends OriginDryRunListingRecord {
   readonly url?: string | null;
   /** Optional `rate.master_products.name` alias for `title`. */
   readonly name?: string | null;
+  /**
+   * Optional `rate.master_products.entity_type` (`product`, `service`, `place`,
+   * `organization`). Non-physical entity types are excluded from
+   * `rate.product_origin_profiles` planning; omitted/`null`/`product` are treated
+   * as physical products.
+   */
+  readonly entity_type?: string | null;
   /** Optional upstream extraction confidence in `[0, 1]` used for deduplication tie-breaking. */
   readonly confidence?: number | null;
   /** Optional source precedence tier (higher wins when deduplicating across multiple sources). */
@@ -189,6 +214,17 @@ export interface ProductIdentifierBackfillRow extends ProductIdentifierDbInsertR
 }
 
 export type ProductCertificationBackfillRow = ProductCertificationDbInsertRow;
+
+export interface ProductOriginProfileBackfillRow {
+  readonly master_product_id: string;
+  readonly country_of_origin: string | null;
+  readonly origin_status: ProductOriginProfileStatus;
+  readonly conflicting_countries: readonly string[] | null;
+  readonly provenance: typeof DB_EXTRACTED_PROVENANCE;
+  readonly source_url: string | null;
+  readonly source_listing_count: number;
+  readonly verified_at: null;
+}
 
 export type OriginBackfillRejectionReason = OriginRejectionReason | 'cross_master_gtin_conflict';
 
@@ -241,6 +277,13 @@ export interface OriginBackfillRepository {
   readonly upsertCertifications: (
     rows: readonly ProductCertificationBackfillRow[]
   ) => Promise<OriginBackfillUpsertResult>;
+  /**
+   * Idempotently writes one chunk of validated `rate.product_origin_profiles` rows
+   * using conflict target `master_product_id` (`ignoreDuplicates: true`).
+   */
+  readonly upsertOriginProfiles: (
+    rows: readonly ProductOriginProfileBackfillRow[]
+  ) => Promise<OriginBackfillUpsertResult>;
 }
 
 export interface OriginBackfillPlanOptions {
@@ -255,6 +298,7 @@ export interface OriginBackfillInputSummary {
   readonly skipped_no_extractable_signals: number;
   readonly listings_with_identifiers: number;
   readonly listings_with_certifications: number;
+  readonly listings_with_origin: number;
 }
 
 export interface OriginBackfillDeduplicationSummary {
@@ -267,6 +311,7 @@ export interface OriginBackfillDeduplicationSummary {
   readonly raw_certification_candidates: number;
   readonly planned_certification_rows: number;
   readonly duplicate_certifications_merged: number;
+  readonly planned_origin_profile_rows: number;
 }
 
 export interface OriginBackfillMasterConsensusSummary {
@@ -281,6 +326,7 @@ export interface OriginBackfillMasterConsensusSummary {
 export interface OriginBackfillPlannedBreakdown {
   readonly identifiers_by_type: Readonly<Record<ExtractedIdentifierType, number>>;
   readonly certifications_by_db_type: Readonly<Record<DbProductCertificationType, number>>;
+  readonly origin_profiles_by_status: Readonly<Record<ProductOriginProfileStatus, number>>;
 }
 
 export interface OriginBackfillRejectionsSummary {
@@ -302,6 +348,11 @@ export interface OriginBackfillWritesSummary {
   readonly certification_rows_inserted: number;
   readonly certification_rows_skipped_duplicates: number;
   readonly certification_rows_skipped_orphaned: number;
+  readonly origin_profile_chunks_executed: number;
+  readonly origin_profile_rows_attempted: number;
+  readonly origin_profile_rows_inserted: number;
+  readonly origin_profile_rows_skipped_duplicates: number;
+  readonly origin_profile_rows_skipped_orphaned: number;
 }
 
 export interface OriginBackfillZeroPiiAudit {
@@ -316,6 +367,7 @@ export interface OriginBackfillZeroPiiAudit {
 export interface OriginBackfillPlan {
   readonly identifiers: readonly ProductIdentifierBackfillRow[];
   readonly certifications: readonly ProductCertificationBackfillRow[];
+  readonly origin_profiles: readonly ProductOriginProfileBackfillRow[];
   readonly raw_pii_probes: readonly string[];
   readonly input_summary: OriginBackfillInputSummary;
   readonly deduplication: OriginBackfillDeduplicationSummary;
@@ -368,7 +420,7 @@ export interface OriginBackfillCursorsSummary {
 }
 
 export interface OriginBackfillFailureDetail {
-  readonly table: 'product_identifiers' | 'product_certifications';
+  readonly table: 'product_identifiers' | 'product_certifications' | 'product_origin_profiles';
   readonly chunk_index: number;
   readonly chunk_size: number;
   readonly message: string;
@@ -521,6 +573,12 @@ function sanitizeLabel(raw: unknown, fallback: string): string {
     return fallback;
   }
   return trimmed.length > MAX_LABEL_LENGTH ? trimmed.slice(0, MAX_LABEL_LENGTH) : trimmed;
+}
+
+function isNonPhysicalEntityType(value: unknown): boolean {
+  if (typeof value !== 'string') return false;
+  const normalized = value.trim().toLowerCase();
+  return normalized.length > 0 && normalized !== 'product';
 }
 
 function normalizeOptionalUuid(raw: unknown): string | null {
@@ -831,13 +889,91 @@ export function validateCertificationBackfillRow(row: ProductCertificationBackfi
 }
 
 /**
+ * Validates a planned `rate.product_origin_profiles` row against every SQL CHECK
+ * constraint and trigger invariant in migration
+ * `20270120570000_rate_product_origin_profiles.sql` (DOS/DOS.Me#3059).
+ */
+export function validateOriginProfileBackfillRow(row: ProductOriginProfileBackfillRow): void {
+  if (!STRICT_UUID_REGEX.test(row.master_product_id)) {
+    throw new Error('Planned product_origin_profiles row has invalid master_product_id UUID');
+  }
+  if (!ALLOWED_ORIGIN_PROFILE_STATUSES.has(row.origin_status)) {
+    throw new Error('Planned product_origin_profiles row has disallowed origin_status');
+  }
+  if (row.origin_status === 'resolved') {
+    if (
+      typeof row.country_of_origin !== 'string' ||
+      !ISO2_COUNTRY_CODE_RE.test(row.country_of_origin)
+    ) {
+      throw new Error(
+        'Planned product_origin_profiles resolved row requires an uppercase ISO-2 country_of_origin'
+      );
+    }
+  } else if (row.country_of_origin !== null) {
+    throw new Error(
+      'Planned product_origin_profiles non-resolved row must keep country_of_origin null'
+    );
+  }
+  if (row.origin_status === 'conflicted') {
+    if (!Array.isArray(row.conflicting_countries) || row.conflicting_countries.length < 2) {
+      throw new Error(
+        'Planned product_origin_profiles conflicted row requires at least 2 conflicting_countries'
+      );
+    }
+    let prev: string | null = null;
+    for (const code of row.conflicting_countries) {
+      if (typeof code !== 'string' || !ISO2_COUNTRY_CODE_RE.test(code)) {
+        throw new Error(
+          'Planned product_origin_profiles conflicting_countries must contain only uppercase ISO-2 codes'
+        );
+      }
+      if (prev !== null && prev >= code) {
+        throw new Error(
+          'Planned product_origin_profiles conflicting_countries must be strictly sorted and unique'
+        );
+      }
+      prev = code;
+    }
+  } else if (row.conflicting_countries !== null) {
+    throw new Error(
+      'Planned product_origin_profiles non-conflicted row must keep conflicting_countries null'
+    );
+  }
+  if (row.provenance !== DB_EXTRACTED_PROVENANCE) {
+    throw new Error('Planned product_origin_profiles row must use open_catalog provenance');
+  }
+  if (
+    typeof row.source_listing_count !== 'number' ||
+    !Number.isSafeInteger(row.source_listing_count) ||
+    Object.is(row.source_listing_count, -0) ||
+    row.source_listing_count < 0 ||
+    row.source_listing_count > PG_INT4_MAX
+  ) {
+    throw new Error(
+      'Planned product_origin_profiles row requires a non-negative 32-bit integer source_listing_count'
+    );
+  }
+  if (row.verified_at !== null) {
+    throw new Error(
+      'Planned product_origin_profiles row must keep verified_at null for crawler rows'
+    );
+  }
+  if (row.source_url !== null) {
+    if (normalizeSafeSourceUrl(row.source_url) === null || RAW_EMAIL_TEST_RE.test(row.source_url)) {
+      throw new Error('Planned product_origin_profiles row violates source_url safety constraints');
+    }
+  }
+}
+
+/**
  * Runs a fail-closed, probe-backed Zero-PII audit across planned upsert rows
  * before any database write is permitted. Never echoes raw PII in thrown errors.
  */
 export function assertZeroPiiBackfillPayload(
   identifiers: readonly ProductIdentifierBackfillRow[],
   certifications: readonly ProductCertificationBackfillRow[],
-  forbiddenProbes: readonly string[] = []
+  forbiddenProbes: readonly string[] = [],
+  originProfiles: readonly ProductOriginProfileBackfillRow[] = []
 ): ReturnType<typeof auditSerializedOutputForPii> {
   for (const row of identifiers) {
     validateIdentifierBackfillRow(row);
@@ -845,7 +981,14 @@ export function assertZeroPiiBackfillPayload(
   for (const row of certifications) {
     validateCertificationBackfillRow(row);
   }
-  const serialized = JSON.stringify({ identifiers, certifications });
+  for (const row of originProfiles) {
+    validateOriginProfileBackfillRow(row);
+  }
+  const serialized = JSON.stringify({
+    identifiers,
+    certifications,
+    origin_profiles: originProfiles,
+  });
   return assertZeroPiiSerializedReport(serialized, forbiddenProbes);
 }
 
@@ -1178,7 +1321,11 @@ export function planOriginBackfill(
   const identifierBuckets = new Map<string, RankedIdentifierCandidate[]>();
   const certificationBuckets = new Map<string, RankedCertificationCandidate[]>();
   const evaluatedMasterIds = new Set<string>();
-  const masterOriginSignals = new Map<string, MasterOriginSignal[]>();
+  const nonPhysicalMasterIds = new Set<string>();
+  const masterOriginSignals = new Map<
+    string,
+    Array<MasterOriginSignal & { readonly sourceUrl: string | null }>
+  >();
 
   const zeroPiiByReason = buildZeroRecord(ZERO_PII_REJECTION_REASONS);
   const rejectionByReason = buildZeroRecord(ALL_BACKFILL_REJECTION_REASONS);
@@ -1188,6 +1335,7 @@ export function planOriginBackfill(
   let skippedNoSignals = 0;
   let listingsWithIdentifiers = 0;
   let listingsWithCertifications = 0;
+  let listingsWithOrigin = 0;
   let rawIdentifierCandidates = 0;
   let duplicateIdentifiersMerged = 0;
   let crossMasterGtinConflictsDropped = 0;
@@ -1199,6 +1347,9 @@ export function planOriginBackfill(
   let totalZeroPiiRejections = 0;
   let unredactedRejectionDetected = false;
 
+  // Pre-pass to detect non-physical masters (service/place/organization) across all
+  // sibling records permutation-invariantly before collecting origin signals or
+  // master consensus stats.
   for (let i = 0; i < slicedRecords.length; i += 1) {
     const rawRecord = slicedRecords[i];
     if (!isPlainRecord(rawRecord) || hasForbiddenOwnKey(rawRecord)) {
@@ -1206,13 +1357,24 @@ export function planOriginBackfill(
     }
     const record = rawRecord as OriginBackfillListingRecord;
     const masterProductId = normalizeOptionalUuid(record.master_product_id ?? record.cluster_id);
+    if (masterProductId !== null && isNonPhysicalEntityType(record.entity_type)) {
+      nonPhysicalMasterIds.add(masterProductId);
+    }
+  }
+
+  for (let i = 0; i < slicedRecords.length; i += 1) {
+    const record = slicedRecords[i] as OriginBackfillListingRecord;
+    const masterProductId = normalizeOptionalUuid(record.master_product_id ?? record.cluster_id);
     if (masterProductId === null) {
       skippedMissingMasterId += 1;
       continue;
     }
 
     recordsProcessed += 1;
-    evaluatedMasterIds.add(masterProductId);
+    const isPhysicalMaster = !nonPhysicalMasterIds.has(masterProductId);
+    if (isPhysicalMaster) {
+      evaluatedMasterIds.add(masterProductId);
+    }
     const itemId = normalizeOptionalUuid(record.item_id);
     const sourceUrl = normalizeSafeSourceUrl(record.source_url ?? record.url);
     const sourcePriority = normalizeSourcePriority(record.source_priority);
@@ -1231,16 +1393,19 @@ export function planOriginBackfill(
       specifications: record.specifications ?? null,
     });
 
-    if (extracted.country_of_origin !== null) {
+    const effectiveOrigin = isPhysicalMaster ? extracted.country_of_origin : null;
+    if (effectiveOrigin !== null) {
+      listingsWithOrigin += 1;
       let signals = masterOriginSignals.get(masterProductId);
       if (!signals) {
         signals = [];
         masterOriginSignals.set(masterProductId, signals);
       }
       signals.push({
-        countryOfOrigin: extracted.country_of_origin,
+        countryOfOrigin: effectiveOrigin,
         sourcePriority,
         confidence,
+        sourceUrl,
       });
     }
 
@@ -1259,7 +1424,11 @@ export function planOriginBackfill(
       }
     }
 
-    if (extracted.identifiers.length === 0 && extracted.certifications.length === 0) {
+    if (
+      extracted.identifiers.length === 0 &&
+      extracted.certifications.length === 0 &&
+      effectiveOrigin === null
+    ) {
       skippedNoSignals += 1;
       continue;
     }
@@ -1275,7 +1444,7 @@ export function planOriginBackfill(
       const baseRow = mapExtractedIdentifierToDbRow(identifier, {
         master_product_id: masterProductId,
         item_id: itemId,
-        country_of_origin: extracted.country_of_origin,
+        country_of_origin: effectiveOrigin,
         source_url: sourceUrl,
       });
       const row: ProductIdentifierBackfillRow = {
@@ -1327,6 +1496,7 @@ export function planOriginBackfill(
 
   const masterConsensusById = new Map<string, MasterOriginConsensus>();
   const masterCountryCounts = new Map<string, number>();
+  const plannedOriginProfiles: ProductOriginProfileBackfillRow[] = [];
   let mastersResolved = 0;
   let mastersConflicted = 0;
   let mastersMissing = 0;
@@ -1340,8 +1510,40 @@ export function planOriginBackfill(
         consensus.countryOfOrigin,
         (masterCountryCounts.get(consensus.countryOfOrigin) ?? 0) + 1
       );
-    } else if (consensus.conflictInWinningTier) {
+      const agreeingSignals = signals.filter(
+        signal => signal.countryOfOrigin === consensus.countryOfOrigin
+      );
+      plannedOriginProfiles.push({
+        master_product_id: masterId,
+        country_of_origin: consensus.countryOfOrigin,
+        origin_status: 'resolved',
+        conflicting_countries: null,
+        provenance: DB_EXTRACTED_PROVENANCE,
+        source_url: pickBestTierNonNullValue(agreeingSignals, signal => signal.sourceUrl),
+        source_listing_count: agreeingSignals.length,
+        verified_at: null,
+      });
+    } else if (consensus.conflictInWinningTier && consensus.winningTier !== null) {
       mastersConflicted += 1;
+      const winningTier = consensus.winningTier;
+      const winningTierSignals = signals.filter(
+        signal =>
+          signal.sourcePriority === winningTier.sourcePriority &&
+          signal.confidence === winningTier.confidence
+      );
+      const conflictingCountries = [
+        ...new Set(winningTierSignals.map(signal => signal.countryOfOrigin)),
+      ].sort();
+      plannedOriginProfiles.push({
+        master_product_id: masterId,
+        country_of_origin: null,
+        origin_status: 'conflicted',
+        conflicting_countries: conflictingCountries,
+        provenance: DB_EXTRACTED_PROVENANCE,
+        source_url: pickBestTierNonNullValue(winningTierSignals, signal => signal.sourceUrl),
+        source_listing_count: winningTierSignals.length,
+        verified_at: null,
+      });
     } else {
       mastersMissing += 1;
     }
@@ -1425,9 +1627,16 @@ export function planOriginBackfill(
     certificationsByDbType[row.cert_type] += 1;
   }
 
+  const originProfilesByStatus = buildZeroRecord(PRODUCT_ORIGIN_PROFILE_STATUSES);
+  for (const row of plannedOriginProfiles) {
+    validateOriginProfileBackfillRow(row);
+    originProfilesByStatus[row.origin_status] += 1;
+  }
+
   return {
     identifiers: plannedIdentifiers,
     certifications: plannedCertifications,
+    origin_profiles: plannedOriginProfiles,
     raw_pii_probes: rawPiiProbes,
     input_summary: {
       total_records_received: records.length,
@@ -1436,6 +1645,7 @@ export function planOriginBackfill(
       skipped_no_extractable_signals: skippedNoSignals,
       listings_with_identifiers: listingsWithIdentifiers,
       listings_with_certifications: listingsWithCertifications,
+      listings_with_origin: listingsWithOrigin,
     },
     deduplication: {
       raw_identifier_candidates: rawIdentifierCandidates,
@@ -1447,6 +1657,7 @@ export function planOriginBackfill(
       raw_certification_candidates: rawCertificationCandidates,
       planned_certification_rows: plannedCertifications.length,
       duplicate_certifications_merged: duplicateCertificationsMerged,
+      planned_origin_profile_rows: plannedOriginProfiles.length,
     },
     master_origin_consensus: {
       masters_evaluated: evaluatedMasterIds.size,
@@ -1459,6 +1670,7 @@ export function planOriginBackfill(
     planned_breakdown: {
       identifiers_by_type: identifiersByType,
       certifications_by_db_type: certificationsByDbType,
+      origin_profiles_by_status: originProfilesByStatus,
     },
     rejections: {
       total: totalRejections,
@@ -1534,7 +1746,8 @@ export async function runOriginBackfill(
   const payloadAudit = assertZeroPiiBackfillPayload(
     plan.identifiers,
     plan.certifications,
-    plan.raw_pii_probes
+    plan.raw_pii_probes,
+    plan.origin_profiles
   );
 
   let identifierChunksExecuted = 0;
@@ -1549,6 +1762,12 @@ export async function runOriginBackfill(
   let certificationRowsInserted = 0;
   let certificationRowsSkippedDuplicates = 0;
   let certificationRowsSkippedOrphaned = 0;
+
+  let originProfileChunksExecuted = 0;
+  let originProfileRowsAttempted = 0;
+  let originProfileRowsInserted = 0;
+  let originProfileRowsSkippedDuplicates = 0;
+  let originProfileRowsSkippedOrphaned = 0;
 
   const buildReport = (
     status: 'ok' | 'partial_failure',
@@ -1591,6 +1810,11 @@ export async function runOriginBackfill(
         certification_rows_inserted: certificationRowsInserted,
         certification_rows_skipped_duplicates: certificationRowsSkippedDuplicates,
         certification_rows_skipped_orphaned: certificationRowsSkippedOrphaned,
+        origin_profile_chunks_executed: originProfileChunksExecuted,
+        origin_profile_rows_attempted: originProfileRowsAttempted,
+        origin_profile_rows_inserted: originProfileRowsInserted,
+        origin_profile_rows_skipped_duplicates: originProfileRowsSkippedDuplicates,
+        origin_profile_rows_skipped_orphaned: originProfileRowsSkippedOrphaned,
       },
       failure,
     };
@@ -1656,6 +1880,11 @@ export async function runOriginBackfill(
         certification_rows_inserted: certificationRowsInserted,
         certification_rows_skipped_duplicates: certificationRowsSkippedDuplicates,
         certification_rows_skipped_orphaned: certificationRowsSkippedOrphaned,
+        origin_profile_chunks_executed: originProfileChunksExecuted,
+        origin_profile_rows_attempted: originProfileRowsAttempted,
+        origin_profile_rows_inserted: originProfileRowsInserted,
+        origin_profile_rows_skipped_duplicates: originProfileRowsSkippedDuplicates,
+        origin_profile_rows_skipped_orphaned: originProfileRowsSkippedOrphaned,
       },
       failure: safeFailure,
       redacted_fallback: true,
@@ -1684,7 +1913,7 @@ export async function runOriginBackfill(
   };
 
   const throwPartialFailure = (
-    table: 'product_identifiers' | 'product_certifications',
+    table: 'product_identifiers' | 'product_certifications' | 'product_origin_profiles',
     chunkIndex: number,
     chunkSize: number,
     err: unknown
@@ -1752,18 +1981,47 @@ export async function runOriginBackfill(
         throwPartialFailure('product_certifications', idx, chunk.length, err);
       }
     }
+
+    const originProfileChunks = chunkRows(plan.origin_profiles, batchSize);
+    for (let idx = 0; idx < originProfileChunks.length; idx += 1) {
+      const chunk = originProfileChunks[idx]!;
+      try {
+        const res = await repo.upsertOriginProfiles(chunk);
+        originProfileChunksExecuted += 1;
+        originProfileRowsAttempted += res.attempted;
+        originProfileRowsInserted += res.inserted;
+        originProfileRowsSkippedDuplicates += res.skippedDuplicates;
+        originProfileRowsSkippedOrphaned += res.skippedOrphaned ?? 0;
+      } catch (err) {
+        throwPartialFailure('product_origin_profiles', idx, chunk.length, err);
+      }
+    }
   }
 
   try {
     return buildReport('ok', null);
   } catch (err) {
-    if (apply && (identifierChunksExecuted > 0 || certificationChunksExecuted > 0)) {
-      const failureDetail: OriginBackfillFailureDetail = {
-        table: certificationChunksExecuted > 0 ? 'product_certifications' : 'product_identifiers',
-        chunk_index:
-          certificationChunksExecuted > 0
+    if (
+      apply &&
+      (identifierChunksExecuted > 0 ||
+        certificationChunksExecuted > 0 ||
+        originProfileChunksExecuted > 0)
+    ) {
+      const lastTable: OriginBackfillFailureDetail['table'] =
+        originProfileChunksExecuted > 0
+          ? 'product_origin_profiles'
+          : certificationChunksExecuted > 0
+            ? 'product_certifications'
+            : 'product_identifiers';
+      const lastChunkIndex =
+        originProfileChunksExecuted > 0
+          ? originProfileChunksExecuted - 1
+          : certificationChunksExecuted > 0
             ? certificationChunksExecuted - 1
-            : identifierChunksExecuted - 1,
+            : identifierChunksExecuted - 1;
+      const failureDetail: OriginBackfillFailureDetail = {
+        table: lastTable,
+        chunk_index: lastChunkIndex,
         chunk_size: 0,
         message: 'Final report Zero-PII audit failed after commits; metadata redacted',
       };
@@ -1802,6 +2060,7 @@ interface SupabaseMasterProductRow {
   readonly name?: unknown;
   readonly description?: unknown;
   readonly specifications?: unknown;
+  readonly entity_type?: unknown;
 }
 
 interface SupabaseExistingCertRow {
@@ -1856,6 +2115,22 @@ function isUniqueViolationError(error: unknown): boolean {
   return false;
 }
 
+function getMissingRelationErrorCode(error: unknown): 'PGRST205' | '42P01' | null {
+  if (!error || typeof error !== 'object') return null;
+  const code = (error as { code?: unknown }).code;
+  if (code === 'PGRST205' || code === '42P01') return code;
+  const msg = (error as { message?: unknown }).message;
+  if (typeof msg === 'string') {
+    if (/\bPGRST205\b/i.test(msg) || /could not find the table .* in the schema cache/i.test(msg)) {
+      return 'PGRST205';
+    }
+    if (/\b42P01\b/i.test(msg) || /relation .* does not exist/i.test(msg)) {
+      return '42P01';
+    }
+  }
+  return null;
+}
+
 function isObjectWithFunction(value: unknown, method: string): boolean {
   return (
     typeof value === 'object' &&
@@ -1889,20 +2164,30 @@ async function resolveValidItemIds(
 
 async function resolveValidMasterProductIds(
   rateClient: RateSupabaseClient,
-  masterIds: readonly string[]
+  masterIds: readonly string[],
+  options: { readonly physicalOnly?: boolean } = {}
 ): Promise<ReadonlySet<string>> {
   const uniqueIds = [...new Set(masterIds)].sort();
   const valid = new Set<string>();
+  const selectCols = options.physicalOnly ? 'id, entity_type' : 'id';
   for (let i = 0; i < uniqueIds.length; i += DB_MASTER_IN_CHUNK_SIZE) {
     const idChunk = uniqueIds.slice(i, i + DB_MASTER_IN_CHUNK_SIZE);
-    const { data, error } = await rateClient.from('master_products').select('id').in('id', idChunk);
+    const { data, error } = await rateClient
+      .from('master_products')
+      .select(selectCols)
+      .in('id', idChunk);
     if (error) {
       throw new Error(
         `Failed to validate master_product_id references in rate.master_products: ${redactSupabaseErrorMessage(error)}`
       );
     }
-    const rows = Array.isArray(data) ? (data as ReadonlyArray<{ readonly id?: unknown }>) : [];
+    const rows = Array.isArray(data)
+      ? (data as ReadonlyArray<{ readonly id?: unknown; readonly entity_type?: unknown }>)
+      : [];
     for (const row of rows) {
+      if (options.physicalOnly && isNonPhysicalEntityType(row.entity_type)) {
+        continue;
+      }
       const normalized = normalizeOptionalUuid(row.id);
       if (normalized) valid.add(normalized);
     }
@@ -2074,6 +2359,7 @@ export function createSupabaseOriginBackfillRepository(
     // as their own source_priority: 2 record) so differing listing vs master origins never
     // self-destruct into an intra-record ambiguous_origin rejection.
     specifications: null,
+    entity_type: typeof master.entity_type === 'string' ? master.entity_type : null,
     source_url: normalizeSafeSourceUrl(row.url),
     source_priority: 1,
   });
@@ -2090,6 +2376,7 @@ export function createSupabaseOriginBackfillRepository(
     specifications: isPlainRecord(master.specifications)
       ? (master.specifications as Readonly<Record<string, unknown>>)
       : null,
+    entity_type: typeof master.entity_type === 'string' ? master.entity_type : null,
     source_url: null,
     source_priority: 2,
   });
@@ -2185,7 +2472,7 @@ export function createSupabaseOriginBackfillRepository(
         const idChunk = neededList.slice(i, i + DB_MASTER_IN_CHUNK_SIZE);
         const { data, error } = await rateClient
           .from('master_products')
-          .select('id, item_id, name, description, specifications')
+          .select('id, item_id, name, description, specifications, entity_type')
           .in('id', idChunk);
         if (error) {
           throw new Error(
@@ -2266,7 +2553,7 @@ export function createSupabaseOriginBackfillRepository(
           const pageSize = DB_FETCH_PAGE_SIZE;
           let query = rateClient
             .from('master_products')
-            .select('id, item_id, name, description, specifications');
+            .select('id, item_id, name, description, specifications, entity_type');
           if (lastMasterId !== null) {
             query = query.gt('id', lastMasterId);
           }
@@ -2677,6 +2964,59 @@ export function createSupabaseOriginBackfillRepository(
         skippedOrphaned,
       };
     },
+
+    async upsertOriginProfiles(
+      rows: readonly ProductOriginProfileBackfillRow[]
+    ): Promise<OriginBackfillUpsertResult> {
+      if (rows.length === 0) {
+        return { attempted: 0, inserted: 0, skippedDuplicates: 0, skippedOrphaned: 0 };
+      }
+
+      const validMasterIds = await resolveValidMasterProductIds(
+        rateClient,
+        rows.map(row => row.master_product_id),
+        { physicalOnly: true }
+      );
+      const sanitizedRows = rows.filter(row =>
+        validMasterIds.has(row.master_product_id.toLowerCase())
+      );
+      const skippedOrphaned = rows.length - sanitizedRows.length;
+      if (sanitizedRows.length === 0) {
+        return {
+          attempted: rows.length,
+          inserted: 0,
+          skippedDuplicates: 0,
+          skippedOrphaned,
+        };
+      }
+
+      const { data, error } = await rateClient
+        .from('product_origin_profiles')
+        .upsert([...sanitizedRows], {
+          onConflict: PRODUCT_ORIGIN_PROFILES_CONFLICT_TARGET,
+          ignoreDuplicates: true,
+        })
+        .select('master_product_id');
+      if (error) {
+        const missingCode = getMissingRelationErrorCode(error);
+        if (missingCode !== null) {
+          throw new Error(
+            `Table rate.product_origin_profiles is unavailable (${missingCode}): deploy migration DOS/DOS.Me#3059 (rate_product_origin_profiles) before running --apply`
+          );
+        }
+        throw new Error(
+          `Failed to upsert rate.product_origin_profiles chunk (${rows.length} row(s)): ${redactSupabaseErrorMessage(error)}`
+        );
+      }
+
+      const inserted = Array.isArray(data) ? data.length : 0;
+      return {
+        attempted: rows.length,
+        inserted,
+        skippedDuplicates: Math.max(0, sanitizedRows.length - inserted),
+        skippedOrphaned,
+      };
+    },
   };
 }
 
@@ -2928,7 +3268,8 @@ const CLI_HELP_TEXT = [
   'Usage: origin:backfill [options]',
   '',
   'Dry-run-by-default idempotent Phase 2.5 backfill writer for',
-  'rate.product_identifiers and rate.product_certifications (Zero-PII enforced).',
+  'rate.product_identifiers, rate.product_certifications, and',
+  'rate.product_origin_profiles (Zero-PII enforced).',
   '',
   'Options:',
   '  --input <path>             Read product listing records from a JSON snapshot/fixture file',
