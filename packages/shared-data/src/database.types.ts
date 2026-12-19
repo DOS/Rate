@@ -1276,15 +1276,15 @@ export type Database = {
             foreignKeyName: 'product_attestation_outbox_attestation_fk';
             columns: [
               'attestation_id',
-              'attestation_uid',
               'chain_id',
+              'attestation_uid',
               'schema_uid',
             ];
             referencedRelation: 'product_attestations';
             referencedColumns: [
               'id',
-              'attestation_uid',
               'chain_id',
+              'attestation_uid',
               'schema_uid',
             ];
           },

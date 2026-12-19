@@ -2745,7 +2745,7 @@ function buildBaseRateOpenApiSpec(
           summary:
             'Fetch immutable RFC 8785 (JCS) canonical evidence bundle for a DOS Chain product origin attestation',
           description:
-            'Returns the exact stored RFC 8785 (JCS) canonical UTF-8 JSON evidence bundle for a DOS Chain EAS attestation UID (`0x` + 64 lowercase or uppercase hex characters, with optional `.json` suffix) verbatim without re-serialization. Recomputes SHA-256 over the exact response bytes and fails closed with HTTP 500 if the stored bytes do not match `evidence_bundle_hash`. Returns HTTP 404 gracefully when the attestation does not exist or before `rate.product_attestations` rolls out. Public evidence bundles contain zero PII (no IMEIs, device serials, user IPs, or 12-digit personal CCCD tax IDs).',
+            'Returns the exact stored RFC 8785 (JCS) canonical UTF-8 JSON evidence bundle for a DOS Chain EAS attestation UID (`0x` + 64 lowercase or uppercase hex characters, with optional `.json` suffix) verbatim without re-serialization. Supports optional `?chain=mainnet|testnet` (or `7979`/`3939`), defaulting to DOS Chain Mainnet (`7979`) and returning HTTP 400 (`INVALID_CHAIN_PARAM`) for unknown or duplicate chain values. Recomputes SHA-256 over the exact response bytes and fails closed with HTTP 500 if the stored bytes do not match `evidence_bundle_hash`. Returns HTTP 404 gracefully when the attestation does not exist or before `rate.product_attestations` rolls out. Public evidence bundles contain zero PII (no IMEIs, device serials, user IPs, or 12-digit personal CCCD tax IDs).',
           tags: ['URL Inspector & Extension MV3'],
           parameters: [
             {
@@ -2757,6 +2757,18 @@ function buildBaseRateOpenApiSpec(
               schema: {
                 type: 'string',
                 maxLength: 71,
+              },
+            },
+            {
+              name: 'chain',
+              in: 'query',
+              required: false,
+              description:
+                'Optional DOS Chain selector (`mainnet` / `7979` or `testnet` / `3939`). Defaults to DOS Chain Mainnet (`7979`). Invalid or duplicate values return HTTP 400 (`INVALID_CHAIN_PARAM`).',
+              schema: {
+                type: 'string',
+                enum: ['mainnet', 'testnet', '7979', '3939'],
+                default: 'mainnet',
               },
             },
           ],
@@ -2830,7 +2842,7 @@ function buildBaseRateOpenApiSpec(
               }),
             },
             '400': errorResponse(
-              'Invalid attestation UID format (expected 0x followed by 64 hex characters, optional .json suffix).'
+              'Invalid attestation UID format (expected 0x followed by 64 hex characters, optional .json suffix) or invalid chain query parameter (expected mainnet, testnet, 7979, or 3939).'
             ),
             '404': errorResponse(
               'Origin evidence bundle not found or attestation storage not provisioned yet.'

@@ -22,6 +22,7 @@ import {
   getDosChainConfig,
   isPersonalOrHouseholdMst,
   keccak256Utf8,
+  parseOriginEvidenceChainParam,
   parseOriginEvidenceUidParam,
   validateEnterpriseTaxId,
   type BuildOriginAttestationInput,
@@ -138,6 +139,29 @@ describe('product-origin-attestation (DOS/Rate#4358)', () => {
         buildOriginEvidencePath(SAMPLE_UID),
         `/api/v1/rate/origin-evidence/${SAMPLE_UID}.json`
       );
+      assert.equal(
+        buildOriginEvidencePath(SAMPLE_UID, 'mainnet'),
+        `/api/v1/rate/origin-evidence/${SAMPLE_UID}.json`
+      );
+      assert.equal(
+        buildOriginEvidencePath(SAMPLE_UID, 'testnet'),
+        `/api/v1/rate/origin-evidence/${SAMPLE_UID}.json?chain=testnet`
+      );
+      assert.equal(parseOriginEvidenceChainParam(undefined), 7979);
+      assert.equal(parseOriginEvidenceChainParam(null), 7979);
+      assert.equal(parseOriginEvidenceChainParam('mainnet'), 7979);
+      assert.equal(parseOriginEvidenceChainParam('MAINNET'), 7979);
+      assert.equal(parseOriginEvidenceChainParam('7979'), 7979);
+      assert.equal(parseOriginEvidenceChainParam('testnet'), 3939);
+      assert.equal(parseOriginEvidenceChainParam('Testnet'), 3939);
+      assert.equal(parseOriginEvidenceChainParam('3939'), 3939);
+      for (const badChain of ['', ' ', '1', 'sepolia', '7979.0', 7979]) {
+        assert.equal(
+          parseOriginEvidenceChainParam(badChain),
+          null,
+          `Expected null for invalid chain ${String(badChain)}`
+        );
+      }
       assert.equal(
         buildDosChainVerifyApiUrl(SAMPLE_UID, 'mainnet'),
         `https://doschain.com/api/v1/attestation?uid=${SAMPLE_UID}&network=mainnet`
