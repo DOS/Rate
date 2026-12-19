@@ -69,8 +69,11 @@ import {
   extractProductOrigin,
   mapExtractedCertificationToDbRow,
   mapExtractedIdentifierToDbRow,
+  resolveMasterOriginConsensus,
   type DbProductCertificationType,
   type ExtractedIdentifierType,
+  type MasterOriginConsensus,
+  type MasterOriginSignal,
   type OriginRejectionReason,
   type ProductCertificationDbInsertRow,
   type ProductIdentifierDbInsertRow,
@@ -260,9 +263,19 @@ export interface OriginBackfillDeduplicationSummary {
   readonly duplicate_identifiers_merged: number;
   readonly cross_master_gtin_conflicts_dropped: number;
   readonly origin_conflicts_nulled: number;
+  readonly master_origin_consensus_resolved: number;
   readonly raw_certification_candidates: number;
   readonly planned_certification_rows: number;
   readonly duplicate_certifications_merged: number;
+}
+
+export interface OriginBackfillMasterConsensusSummary {
+  readonly masters_evaluated: number;
+  readonly masters_resolved: number;
+  readonly masters_conflicted: number;
+  readonly masters_missing: number;
+  readonly planned_identifiers_with_origin: number;
+  readonly by_country: Readonly<Record<string, number>>;
 }
 
 export interface OriginBackfillPlannedBreakdown {
@@ -306,6 +319,7 @@ export interface OriginBackfillPlan {
   readonly raw_pii_probes: readonly string[];
   readonly input_summary: OriginBackfillInputSummary;
   readonly deduplication: OriginBackfillDeduplicationSummary;
+  readonly master_origin_consensus: OriginBackfillMasterConsensusSummary;
   readonly planned_breakdown: OriginBackfillPlannedBreakdown;
   readonly rejections: OriginBackfillRejectionsSummary;
   readonly unredacted_rejection_detected: boolean;
@@ -364,6 +378,7 @@ export interface OriginBackfillReport {
   readonly cursors: OriginBackfillCursorsSummary;
   readonly input_summary: OriginBackfillInputSummary;
   readonly deduplication: OriginBackfillDeduplicationSummary;
+  readonly master_origin_consensus: OriginBackfillMasterConsensusSummary;
   readonly planned_breakdown: OriginBackfillPlannedBreakdown;
   readonly rejections: OriginBackfillRejectionsSummary;
   readonly writes: OriginBackfillWritesSummary;
@@ -966,9 +981,13 @@ function pickBestTierNonNullValue<
  * closed to `null` (never resurrected by a third listing) and field selection is
  * strictly independent of input ordering.
  */
-function reduceIdentifierBucket(bucket: readonly RankedIdentifierCandidate[]): {
+function reduceIdentifierBucket(
+  bucket: readonly RankedIdentifierCandidate[],
+  masterConsensus?: MasterOriginConsensus
+): {
   readonly row: ProductIdentifierBackfillRow;
   readonly originConflictNulled: boolean;
+  readonly masterConsensusApplied: boolean;
 } {
   const sorted = [...bucket].sort(compareIdentifierCandidatesDesc);
   const primary = sorted[0]!;
@@ -997,12 +1016,51 @@ function reduceIdentifierBucket(bucket: readonly RankedIdentifierCandidate[]): {
 
   let countryOfOrigin: string | null = null;
   let originConflictNulled = false;
+  let masterConsensusApplied = false;
+
   if (bestTierOrigins.size === 1) {
     countryOfOrigin = [...bestTierOrigins][0]!;
   } else if (bestTierOrigins.size > 1) {
     // Equal-strength sources in the winning tier disagree on manufacturing origin: fail closed.
     countryOfOrigin = null;
     originConflictNulled = true;
+  }
+
+  // Apply permutation-invariant master-level origin consensus across sibling listings
+  // and higher-priority master specifications (e.g. master_products.specifications.custom_fields.origin_country).
+  // True multi-country conflicts in the winning tier ALWAYS stay fail-closed (null + diagnostic).
+  if (masterConsensus && masterConsensus.winningTier !== null) {
+    if (bestOriginTier === null) {
+      if (masterConsensus.conflictInWinningTier) {
+        countryOfOrigin = null;
+        originConflictNulled = true;
+      } else if (masterConsensus.countryOfOrigin !== null) {
+        countryOfOrigin = masterConsensus.countryOfOrigin;
+        originConflictNulled = false;
+        masterConsensusApplied = true;
+      }
+    } else {
+      const tierDiff = compareStrength(masterConsensus.winningTier, bestOriginTier);
+      if (tierDiff > 0) {
+        if (masterConsensus.conflictInWinningTier) {
+          countryOfOrigin = null;
+          originConflictNulled = true;
+        } else if (masterConsensus.countryOfOrigin !== null) {
+          const previousBucketOrigin = bestTierOrigins.size === 1 ? [...bestTierOrigins][0]! : null;
+          countryOfOrigin = masterConsensus.countryOfOrigin;
+          originConflictNulled = false;
+          masterConsensusApplied = previousBucketOrigin !== countryOfOrigin;
+        }
+      } else if (tierDiff === 0) {
+        if (masterConsensus.conflictInWinningTier) {
+          countryOfOrigin = null;
+          originConflictNulled = true;
+        } else if (masterConsensus.countryOfOrigin !== null) {
+          countryOfOrigin = masterConsensus.countryOfOrigin;
+          originConflictNulled = false;
+        }
+      }
+    }
   }
 
   return {
@@ -1020,6 +1078,7 @@ function reduceIdentifierBucket(bucket: readonly RankedIdentifierCandidate[]): {
       verified_at: null,
     },
     originConflictNulled,
+    masterConsensusApplied,
   };
 }
 
@@ -1112,6 +1171,8 @@ export function planOriginBackfill(
 
   const identifierBuckets = new Map<string, RankedIdentifierCandidate[]>();
   const certificationBuckets = new Map<string, RankedCertificationCandidate[]>();
+  const evaluatedMasterIds = new Set<string>();
+  const masterOriginSignals = new Map<string, MasterOriginSignal[]>();
 
   const zeroPiiByReason = buildZeroRecord(ZERO_PII_REJECTION_REASONS);
   const rejectionByReason = buildZeroRecord(ALL_BACKFILL_REJECTION_REASONS);
@@ -1125,6 +1186,7 @@ export function planOriginBackfill(
   let duplicateIdentifiersMerged = 0;
   let crossMasterGtinConflictsDropped = 0;
   let originConflictsNulled = 0;
+  let masterOriginConsensusResolved = 0;
   let rawCertificationCandidates = 0;
   let duplicateCertificationsMerged = 0;
   let totalRejections = 0;
@@ -1144,6 +1206,7 @@ export function planOriginBackfill(
     }
 
     recordsProcessed += 1;
+    evaluatedMasterIds.add(masterProductId);
     const itemId = normalizeOptionalUuid(record.item_id);
     const sourceUrl = normalizeSafeSourceUrl(record.source_url ?? record.url);
     const sourcePriority = normalizeSourcePriority(record.source_priority);
@@ -1161,6 +1224,19 @@ export function planOriginBackfill(
       attributes: record.attributes ?? null,
       specifications: record.specifications ?? null,
     });
+
+    if (extracted.country_of_origin !== null) {
+      let signals = masterOriginSignals.get(masterProductId);
+      if (!signals) {
+        signals = [];
+        masterOriginSignals.set(masterProductId, signals);
+      }
+      signals.push({
+        countryOfOrigin: extracted.country_of_origin,
+        sourcePriority,
+        confidence,
+      });
+    }
 
     for (const rej of extracted.rejected) {
       totalRejections += 1;
@@ -1243,14 +1319,39 @@ export function planOriginBackfill(
     }
   }
 
+  const masterConsensusById = new Map<string, MasterOriginConsensus>();
+  const masterCountryCounts = new Map<string, number>();
+  let mastersResolved = 0;
+  let mastersConflicted = 0;
+  let mastersMissing = 0;
+  for (const masterId of [...evaluatedMasterIds].sort()) {
+    const signals = masterOriginSignals.get(masterId) ?? [];
+    const consensus = resolveMasterOriginConsensus(signals);
+    masterConsensusById.set(masterId, consensus);
+    if (consensus.countryOfOrigin !== null) {
+      mastersResolved += 1;
+      masterCountryCounts.set(
+        consensus.countryOfOrigin,
+        (masterCountryCounts.get(consensus.countryOfOrigin) ?? 0) + 1
+      );
+    } else if (consensus.conflictInWinningTier) {
+      mastersConflicted += 1;
+    } else {
+      mastersMissing += 1;
+    }
+  }
+
   const reducedIdentifiers: Array<{
     readonly row: ProductIdentifierBackfillRow;
     readonly originConflictNulled: boolean;
+    readonly masterConsensusApplied: boolean;
   }> = [];
   for (const [, bucket] of [...identifierBuckets.entries()].sort(([a], [b]) =>
     a < b ? -1 : a > b ? 1 : 0
   )) {
-    reducedIdentifiers.push(reduceIdentifierBucket(bucket));
+    const masterId = bucket[0]?.row.master_product_id;
+    const masterConsensus = masterId ? masterConsensusById.get(masterId) : undefined;
+    reducedIdentifiers.push(reduceIdentifierBucket(bucket, masterConsensus));
   }
 
   // Fail closed on cross-master GTIN collisions across the batch: group all GTIN
@@ -1284,6 +1385,9 @@ export function planOriginBackfill(
     if (item.originConflictNulled) {
       originConflictsNulled += 1;
     }
+    if (item.masterConsensusApplied) {
+      masterOriginConsensusResolved += 1;
+    }
     plannedIdentifiers.push(item.row);
   }
 
@@ -1295,9 +1399,18 @@ export function planOriginBackfill(
   }
 
   const identifiersByType = buildZeroRecord(EXTRACTED_IDENTIFIER_TYPES);
+  let plannedIdentifiersWithOrigin = 0;
   for (const row of plannedIdentifiers) {
     validateIdentifierBackfillRow(row);
     identifiersByType[row.identifier_type] += 1;
+    if (row.country_of_origin !== null) {
+      plannedIdentifiersWithOrigin += 1;
+    }
+  }
+
+  const masterOriginByCountrySorted: Record<string, number> = {};
+  for (const countryCode of [...masterCountryCounts.keys()].sort()) {
+    masterOriginByCountrySorted[countryCode] = masterCountryCounts.get(countryCode)!;
   }
 
   const certificationsByDbType = buildZeroRecord(ALL_DB_CERTIFICATION_TYPES);
@@ -1324,9 +1437,18 @@ export function planOriginBackfill(
       duplicate_identifiers_merged: duplicateIdentifiersMerged,
       cross_master_gtin_conflicts_dropped: crossMasterGtinConflictsDropped,
       origin_conflicts_nulled: originConflictsNulled,
+      master_origin_consensus_resolved: masterOriginConsensusResolved,
       raw_certification_candidates: rawCertificationCandidates,
       planned_certification_rows: plannedCertifications.length,
       duplicate_certifications_merged: duplicateCertificationsMerged,
+    },
+    master_origin_consensus: {
+      masters_evaluated: evaluatedMasterIds.size,
+      masters_resolved: mastersResolved,
+      masters_conflicted: mastersConflicted,
+      masters_missing: mastersMissing,
+      planned_identifiers_with_origin: plannedIdentifiersWithOrigin,
+      by_country: masterOriginByCountrySorted,
     },
     planned_breakdown: {
       identifiers_by_type: identifiersByType,
@@ -1448,6 +1570,7 @@ export async function runOriginBackfill(
       },
       input_summary: plan.input_summary,
       deduplication: plan.deduplication,
+      master_origin_consensus: plan.master_origin_consensus,
       planned_breakdown: plan.planned_breakdown,
       rejections: plan.rejections,
       writes: {

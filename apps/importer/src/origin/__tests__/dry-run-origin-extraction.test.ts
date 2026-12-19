@@ -538,4 +538,84 @@ describe('dry-run-origin-extraction (Phase 2.5 benchmark & CLI, DOS/Rate#4367)',
       assert.equal(isOriginDryRunDirectExecution(undefined, targetUrl), false);
     });
   });
+
+  describe('Wave 58X nested custom_fields PII probes & master origin consensus (DOS/Rate#4402)', () => {
+    it('harvests sensitive PII probes from nested specifications.custom_fields and rejects them cleanly', () => {
+      const report = runOriginExtractionDryRun(
+        [
+          {
+            id: 'nested-pii-1',
+            master_product_id: '00000000-0000-4000-8000-0000000000a1',
+            specifications: {
+              custom_fields: {
+                origin_country: 'Japan',
+                IMEI: '490154203237518',
+                'Số điện thoại': '0909123456',
+              },
+            },
+          },
+        ],
+        { includeListings: true, includeDbRows: true, strictZeroPii: true }
+      );
+      assert.equal(report.zero_pii_audit.passed, true);
+      assert.ok(report.zero_pii_audit.checked_probe_count >= 2);
+      assert.equal(report.country_of_origin.by_country.JP, 1);
+      assert.equal(report.master_origin_consensus.masters_resolved, 1);
+      const serialized = JSON.stringify(report);
+      assert.ok(!serialized.includes('490154203237518'));
+      assert.ok(!serialized.includes('0909123456'));
+    });
+
+    it('applies master-level origin consensus across sibling listings and fails closed on conflicts', () => {
+      const masterA = '00000000-0000-4000-8000-0000000000b1';
+      const masterB = '00000000-0000-4000-8000-0000000000b2';
+      const report = runOriginExtractionDryRun(
+        [
+          {
+            id: 'a-mpn',
+            master_product_id: masterA,
+            source_priority: 1,
+            attributes: [{ name: 'Model', value: 'MDHA4SA/A' }],
+          },
+          {
+            id: 'a-master',
+            master_product_id: masterA,
+            source_priority: 2,
+            specifications: { custom_fields: { origin_country: 'Vietnam' } },
+          },
+          {
+            id: 'b-mpn-vn',
+            master_product_id: masterB,
+            source_priority: 1,
+            attributes: [
+              { name: 'Model', value: 'VA1650' },
+              { name: 'Xuất xứ', value: 'Việt Nam' },
+            ],
+          },
+          {
+            id: 'b-sibling-cn',
+            master_product_id: masterB,
+            source_priority: 1,
+            attributes: [{ name: 'Xuất xứ', value: 'Trung Quốc' }],
+          },
+        ],
+        { includeDbRows: true, strictZeroPii: true }
+      );
+
+      assert.equal(report.master_origin_consensus.masters_evaluated, 2);
+      assert.equal(report.master_origin_consensus.masters_resolved, 1);
+      assert.equal(report.master_origin_consensus.masters_conflicted, 1);
+      assert.equal(report.master_origin_consensus.by_country.VN, 1);
+
+      const masterARows = report.db_rows!.identifiers.filter(r => r.master_product_id === masterA);
+      assert.equal(masterARows.length, 2);
+      for (const row of masterARows) {
+        assert.equal(row.country_of_origin, 'VN');
+      }
+
+      const masterBRows = report.db_rows!.identifiers.filter(r => r.master_product_id === masterB);
+      assert.equal(masterBRows.length, 1);
+      assert.equal(masterBRows[0]?.country_of_origin, null);
+    });
+  });
 });

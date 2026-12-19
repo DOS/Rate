@@ -10,11 +10,13 @@ import {
   extractMarketCodes,
   extractProductOrigin,
   extractRegulatoryCertifications,
+  isRetailerInternalSku,
   lookupGs1PrefixCountry,
   mapCertificationTypeToDb,
   mapExtractedCertificationToDbRow,
   mapExtractedIdentifierToDbRow,
   normalizeOriginCountryIso2,
+  resolveMasterOriginConsensus,
   validateAndNormalizeGtin,
 } from '../product-origin-extractor.js';
 
@@ -817,6 +819,220 @@ describe('product-origin-extractor (Phase 2.5 dry-run, DOS/Rate#4357)', () => {
       assert.ok(first.identifiers.length <= 64);
       assert.ok(first.certifications.length <= 64);
       assert.ok(elapsedMs < 2000, `Extractor took too long on adversarial input: ${elapsedMs}ms`);
+    });
+  });
+
+  describe('Wave 58X P0 precision & coverage fixes (DOS/Rate#4402)', () => {
+    it('excludes consumer watch water-resistance and ingress ISO specs while preserving QMS/GMP/HACCP standards', () => {
+      const watchRes = extractRegulatoryCertifications({
+        title: 'Apple Watch Series 10 42mm GPS Chống nước 50m ISO 22810:2010',
+        description: [
+          'Chuẩn chống nước 50m theo ISO 22810:2010 và chuẩn lặn ISO 6425:2018.',
+          'Tiêu chuẩn chống bụi nước IP68 theo ISO 20653:2013 và ISO 2281.',
+          'Hỗ trợ NFC ISO 14443:2018 và ngày giờ ISO 8601:2019.',
+          'Đạt chuẩn GMP và cGMP Độ uy tín thương hiệu hàng đầu (marketing prose without cert number).',
+        ].join('\n'),
+        attributes: [
+          { name: 'Chứng nhận ISO', value: 'ISO 22810:2010' },
+          { name: 'Tiêu chuẩn ISO', value: 'ISO 6425' },
+          { name: 'ISO Standard', value: 'ISO-22810:2010' },
+        ],
+      });
+      assert.deepEqual(watchRes, []);
+
+      const qmsRes = extractRegulatoryCertifications({
+        title: 'Máy đo huyết áp & Thực phẩm bảo vệ sức khỏe',
+        description: [
+          'Nhà máy đạt chứng nhận ISO 9001:2015, ISO 13485:2016, ISO 22000:2018 và ISO 22716.',
+          'Chứng nhận GMP số 123/2024/ATTP-CNGMP.',
+          'Chứng nhận WHO-GMP: 0456/2024/QLD.',
+          'HACCP cert no: HACCP-2024-001.',
+        ].join('\n'),
+        attributes: [{ name: 'Chứng nhận cGMP', value: 'CGMP-2024-889' }],
+      });
+      assert.deepEqual(
+        qmsRes.map(c => [c.cert_type, c.db_cert_type, c.cert_number]),
+        [
+          ['iso_standard', 'gmp_haccp_iso', 'CGMP-2024-889'],
+          ['iso_standard', 'gmp_haccp_iso', 'ISO 9001:2015'],
+          ['iso_standard', 'gmp_haccp_iso', 'ISO 13485:2016'],
+          ['iso_standard', 'gmp_haccp_iso', 'ISO 22000:2018'],
+          ['iso_standard', 'gmp_haccp_iso', 'ISO 22716'],
+          ['iso_standard', 'gmp_haccp_iso', '123/2024/ATTP-CNGMP'],
+          ['iso_standard', 'gmp_haccp_iso', '0456/2024/QLD'],
+          ['iso_standard', 'gmp_haccp_iso', 'HACCP-2024-001'],
+        ]
+      );
+    });
+
+    it('filters internal retailer SKUs from brand_mpn while preserving genuine manufacturer MPNs', () => {
+      const retailerSkus = [
+        'DTAP0341',
+        'DTAP0266',
+        'DTAP0274',
+        'DTAP0281',
+        'DTAP0286',
+        'DTAP0357',
+        'LTAU0913',
+        'MTBP0324',
+        'TNSO0311',
+        'LAHP0320',
+        'LTAC1055',
+        'MOAS0337',
+        'NBAP0267',
+        'MOAS0186',
+        'IPAD0088',
+        'HACOM-0341',
+        'TGDD-123456',
+      ];
+      for (const sku of retailerSkus) {
+        assert.equal(isRetailerInternalSku(sku), true, `Expected retailer SKU rejected: ${sku}`);
+        const res = extractProductOrigin({
+          attributes: [{ name: 'Mã sản phẩm', value: sku }],
+        });
+        assert.deepEqual(res.identifiers, [], `Retailer SKU ${sku} must not become brand_mpn`);
+        assert.equal(res.rejected.length, 1);
+        assert.equal(res.rejected[0]?.reason, 'invalid_mpn');
+        assert.ok(
+          !res.rejected[0]!.redacted_hint.includes(sku),
+          'Rejection hint must stay redacted'
+        );
+      }
+
+      const genuineMpns = [
+        'CPH2859',
+        'VA1650',
+        'U2424H',
+        'GS25F2A',
+        'SM-X526B',
+        'AC0650/10',
+        'ATKB35ZVMV',
+        'MDHA4SA/A',
+        'MHWT4SA/A',
+        'DTX-200',
+        'ESN-123',
+        'WF-1000XM5',
+        'CU-XU9ZKH-8',
+        'F2515RNTG',
+      ];
+      for (const mpn of genuineMpns) {
+        assert.equal(isRetailerInternalSku(mpn), false, `Expected genuine MPN preserved: ${mpn}`);
+        const res = extractProductOrigin({
+          attributes: [{ name: 'Mã sản phẩm', value: mpn }],
+        });
+        assert.ok(
+          res.identifiers.some(
+            i => i.identifier_type === 'brand_mpn' && i.normalized_value === mpn
+          ),
+          `Genuine MPN ${mpn} must be preserved`
+        );
+      }
+    });
+
+    it('reads nested specifications.custom_fields.origin_country and custom:origin_country safely', () => {
+      const masterRes = extractProductOrigin({
+        title: 'Nestle Nutren Junior 800g',
+        specifications: {
+          custom_fields: {
+            origin_country: 'Switzerland',
+          },
+        },
+      });
+      assert.equal(masterRes.country_of_origin, 'CH');
+
+      const listingRes = extractProductOrigin({
+        title: 'Sữa bột Nutren Junior',
+        attributes: [
+          { name: 'custom:origin_country', value: 'Vietnam' },
+          { name: 'Nơi sản xuất', value: 'Việt Nam' },
+        ],
+      });
+      assert.equal(listingRes.country_of_origin, 'VN');
+
+      const specsNestedRes = extractProductOrigin({
+        specifications: {
+          specs: {
+            'Xuất xứ': 'Nhật Bản',
+          },
+          custom_fields: {
+            IMEI: '490154203237518',
+          },
+        },
+      });
+      assert.equal(specsNestedRes.country_of_origin, 'JP');
+      assert.deepEqual(specsNestedRes.identifiers, []);
+      assert.ok(specsNestedRes.rejected.some(r => r.reason === 'imei_rejected'));
+    });
+
+    it('supports Vietnamese spelling variant "Thụy Sỹ" -> CH and Apple regional market code SA/A', () => {
+      assert.equal(normalizeOriginCountryIso2('Thụy Sỹ'), 'CH');
+      assert.equal(normalizeOriginCountryIso2('Thụy Sỹ'.normalize('NFD')), 'CH');
+      assert.equal(normalizeOriginCountryIso2('Thụy Sĩ'), 'CH');
+
+      assert.deepEqual(extractMarketCodes('MacBook Air M4 MDHA4SA/A Chính hãng SA/A'), ['SA/A']);
+      assert.deepEqual(extractMarketCodes('Hàng VN/A, không phải bản SA/A'), ['VN/A']);
+
+      const macRes = extractProductOrigin({
+        title: 'MacBook Air M4 13 inch 16GB/256GB',
+        attributes: [
+          { name: 'Mã sản phẩm', value: 'MDHA4SA/A' },
+          { name: 'Xuất xứ', value: 'Thụy Sỹ' },
+        ],
+      });
+      assert.equal(macRes.country_of_origin, 'CH');
+      assert.equal(macRes.market_code, 'SA/A');
+      assert.deepEqual(
+        macRes.identifiers.map(i => [i.identifier_type, i.normalized_value, i.market_code]),
+        [
+          ['brand_mpn', 'MDHA4SA/A', 'SA/A'],
+          ['market_code', 'SA/A', 'SA/A'],
+        ]
+      );
+    });
+
+    it('computes permutation-invariant master origin consensus and fails closed on equal-tier conflicts', () => {
+      assert.deepEqual(resolveMasterOriginConsensus([]), {
+        countryOfOrigin: null,
+        winningTier: null,
+        conflictInWinningTier: false,
+      });
+
+      assert.deepEqual(
+        resolveMasterOriginConsensus([
+          { countryOfOrigin: 'CN', sourcePriority: 1, confidence: 0 },
+          { countryOfOrigin: 'CN', sourcePriority: 1, confidence: 0 },
+        ]),
+        {
+          countryOfOrigin: 'CN',
+          winningTier: { sourcePriority: 1, confidence: 0 },
+          conflictInWinningTier: false,
+        }
+      );
+
+      assert.deepEqual(
+        resolveMasterOriginConsensus([
+          { countryOfOrigin: 'VN', sourcePriority: 2, confidence: 0 },
+          { countryOfOrigin: 'CN', sourcePriority: 1, confidence: 0 },
+          { countryOfOrigin: 'TH', sourcePriority: 1, confidence: 0 },
+        ]),
+        {
+          countryOfOrigin: 'VN',
+          winningTier: { sourcePriority: 2, confidence: 0 },
+          conflictInWinningTier: false,
+        }
+      );
+
+      assert.deepEqual(
+        resolveMasterOriginConsensus([
+          { countryOfOrigin: 'VN', sourcePriority: 1, confidence: 0 },
+          { countryOfOrigin: 'CN', sourcePriority: 1, confidence: 0 },
+        ]),
+        {
+          countryOfOrigin: null,
+          winningTier: { sourcePriority: 1, confidence: 0 },
+          conflictInWinningTier: true,
+        }
+      );
     });
   });
 });

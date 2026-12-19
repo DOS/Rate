@@ -2009,4 +2009,110 @@ describe('backfill-origin-records (Phase 2.5 backfill writer & CLI, DOS/Rate#437
       assert.match(helpOut, /one --apply writer at a time/i);
     });
   });
+
+  describe('Wave 58X master-level origin consensus across sibling listings (DOS/Rate#4402)', () => {
+    it('resolves identifier origin from sibling listings and master custom_fields.origin_country permutation-invariantly', () => {
+      const mpnOnlyListing: OriginBackfillListingRecord = {
+        master_product_id: MASTER_1,
+        source_priority: 1,
+        source_url: 'https://shop-a.example.vn/p1',
+        attributes: [{ name: 'Model', value: 'AC0650/10' }],
+      };
+      const originOnlySibling: OriginBackfillListingRecord = {
+        master_product_id: MASTER_1,
+        source_priority: 1,
+        source_url: 'https://shop-b.example.vn/p1',
+        attributes: [{ name: 'Xuất xứ', value: 'Trung Quốc' }],
+      };
+
+      const forward = planOriginBackfill([mpnOnlyListing, originOnlySibling]);
+      const reverse = planOriginBackfill([originOnlySibling, mpnOnlyListing]);
+
+      assert.deepEqual(forward.identifiers, reverse.identifiers);
+      assert.equal(forward.identifiers.length, 1);
+      assert.equal(forward.identifiers[0]?.normalized_value, 'AC0650/10');
+      assert.equal(forward.identifiers[0]?.country_of_origin, 'CN');
+      assert.equal(forward.deduplication.master_origin_consensus_resolved, 1);
+      assert.equal(forward.deduplication.origin_conflicts_nulled, 0);
+      assert.equal(forward.master_origin_consensus.masters_resolved, 1);
+      assert.equal(forward.master_origin_consensus.masters_conflicted, 0);
+      assert.equal(forward.master_origin_consensus.planned_identifiers_with_origin, 1);
+    });
+
+    it('lets explicit higher-priority master custom_fields.origin_country resolve over noisy lower-priority listings', () => {
+      const masterRecord: OriginBackfillListingRecord = {
+        master_product_id: MASTER_1,
+        source_priority: 2,
+        specifications: {
+          custom_fields: {
+            origin_country: 'Switzerland',
+          },
+        },
+      };
+      const listingCn: OriginBackfillListingRecord = {
+        master_product_id: MASTER_1,
+        source_priority: 1,
+        source_url: 'https://shop-a.example.vn/p',
+        attributes: [
+          { name: 'Mã sản phẩm', value: 'MDHA4SA/A' },
+          { name: 'Xuất xứ', value: 'Trung Quốc' },
+        ],
+      };
+      const listingVn: OriginBackfillListingRecord = {
+        master_product_id: MASTER_1,
+        source_priority: 1,
+        source_url: 'https://shop-b.example.vn/p',
+        attributes: [{ name: 'Xuất xứ', value: 'Việt Nam' }],
+      };
+
+      const baseline = planOriginBackfill([masterRecord, listingCn, listingVn]);
+      assert.equal(baseline.identifiers.length, 2); // brand_mpn + market_code SA/A
+      for (const row of baseline.identifiers) {
+        assert.equal(row.country_of_origin, 'CH');
+      }
+      assert.equal(baseline.deduplication.origin_conflicts_nulled, 0);
+      assert.equal(baseline.master_origin_consensus.masters_resolved, 1);
+      assert.equal(baseline.master_origin_consensus.masters_conflicted, 0);
+
+      for (const perm of permutations3([masterRecord, listingCn, listingVn])) {
+        const res = planOriginBackfill(perm);
+        assert.deepEqual(res.identifiers, baseline.identifiers);
+        assert.equal(res.deduplication.origin_conflicts_nulled, 0);
+      }
+    });
+
+    it('keeps equal-priority multi-country sibling conflicts strictly fail-closed across all permutations', () => {
+      const listingMpn: OriginBackfillListingRecord = {
+        master_product_id: MASTER_1,
+        source_priority: 1,
+        source_url: 'https://shop-a.example.vn/p',
+        attributes: [{ name: 'Model', value: 'VA1650' }],
+      };
+      const siblingCn: OriginBackfillListingRecord = {
+        master_product_id: MASTER_1,
+        source_priority: 1,
+        source_url: 'https://shop-b.example.vn/p',
+        attributes: [{ name: 'Xuất xứ', value: 'Trung Quốc' }],
+      };
+      const siblingVn: OriginBackfillListingRecord = {
+        master_product_id: MASTER_1,
+        source_priority: 1,
+        source_url: 'https://shop-c.example.vn/p',
+        attributes: [{ name: 'Xuất xứ', value: 'Việt Nam' }],
+      };
+
+      const baseline = planOriginBackfill([listingMpn, siblingCn, siblingVn]);
+      assert.equal(baseline.identifiers.length, 1);
+      assert.equal(baseline.identifiers[0]?.country_of_origin, null);
+      assert.equal(baseline.deduplication.origin_conflicts_nulled, 1);
+      assert.equal(baseline.master_origin_consensus.masters_resolved, 0);
+      assert.equal(baseline.master_origin_consensus.masters_conflicted, 1);
+
+      for (const perm of permutations3([listingMpn, siblingCn, siblingVn])) {
+        const res = planOriginBackfill(perm);
+        assert.deepEqual(res.identifiers, baseline.identifiers);
+        assert.equal(res.deduplication.origin_conflicts_nulled, 1);
+      }
+    });
+  });
 });
