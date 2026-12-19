@@ -136,10 +136,54 @@ export interface ProductCertificationRecord {
   readonly notes: string | null;
 }
 
+export const PRODUCT_ORIGIN_STATUSES = [
+  'resolved',
+  'conflicted',
+  'unknown',
+] as const;
+
+export type ProductOriginStatus = (typeof PRODUCT_ORIGIN_STATUSES)[number];
+
+export interface StandaloneOriginProfileRecord {
+  readonly masterProductId: string;
+  readonly countryOfOrigin: string | null;
+  readonly originStatus: ProductOriginStatus;
+  readonly conflictingCountries: readonly string[];
+  readonly provenance: ProductOriginProvenance;
+  readonly sourceUrl: string | null;
+  readonly sourceListingCount: number;
+  readonly verifiedAt: string | null;
+}
+
+export type CanonicalDisplayOriginSource = 'identifier' | 'origin_profile';
+
+export type CanonicalDisplayOrigin =
+  | {
+      readonly status: 'resolved';
+      readonly countryOfOrigin: string;
+      readonly provenance: ProductOriginProvenance;
+      readonly source: CanonicalDisplayOriginSource;
+      readonly sourceUrl: string | null;
+      readonly sourceListingCount: number | null;
+      readonly verifiedAt: string | null;
+      readonly conflictingCountries: readonly [];
+    }
+  | {
+      readonly status: 'conflicted';
+      readonly countryOfOrigin: null;
+      readonly provenance: ProductOriginProvenance;
+      readonly source: 'origin_profile';
+      readonly sourceUrl: string | null;
+      readonly sourceListingCount: number;
+      readonly verifiedAt: string | null;
+      readonly conflictingCountries: readonly string[];
+    };
+
 export interface ProductOriginProfile {
   readonly identifiers: readonly ProductIdentifierRecord[];
   readonly certifications: readonly ProductCertificationRecord[];
   readonly attestation?: ProductAttestationSummary | null;
+  readonly originProfile?: StandaloneOriginProfileRecord | null;
   readonly schemaReady: boolean;
 }
 
@@ -231,6 +275,7 @@ export const EMPTY_PRODUCT_ORIGIN_PROFILE: ProductOriginProfile = {
   identifiers: [],
   certifications: [],
   attestation: null,
+  originProfile: null,
   schemaReady: false,
 };
 
@@ -248,6 +293,7 @@ const log = createLogger('lib.product-origin-profile');
 let originSchemaMissingUntilMs = 0;
 let originCertsSchemaMissingUntilMs = 0;
 let originAttestationsSchemaMissingUntilMs = 0;
+let originProfilesSchemaMissingUntilMs = 0;
 
 function isOriginSchemaMissingCached(nowMs: number = Date.now()): boolean {
   if (originSchemaMissingUntilMs <= 0) return false;
@@ -291,6 +337,22 @@ function markOriginAttestationsSchemaMissing(nowMs: number = Date.now()): void {
     nowMs + ORIGIN_SCHEMA_MISSING_CACHE_TTL_MS;
 }
 
+function isOriginProfilesSchemaMissingCached(
+  nowMs: number = Date.now()
+): boolean {
+  if (originProfilesSchemaMissingUntilMs <= 0) return false;
+  if (nowMs >= originProfilesSchemaMissingUntilMs) {
+    originProfilesSchemaMissingUntilMs = 0;
+    return false;
+  }
+  return true;
+}
+
+function markOriginProfilesSchemaMissing(nowMs: number = Date.now()): void {
+  originProfilesSchemaMissingUntilMs =
+    nowMs + ORIGIN_SCHEMA_MISSING_CACHE_TTL_MS;
+}
+
 /**
  * Resets the in-memory missing-schema TTL caches shared by
  * `getProductOriginProfile` and `lookupMasterProductByGtin`. Intended for unit
@@ -300,6 +362,7 @@ export function resetOriginSchemaCacheForTests(): void {
   originSchemaMissingUntilMs = 0;
   originCertsSchemaMissingUntilMs = 0;
   originAttestationsSchemaMissingUntilMs = 0;
+  originProfilesSchemaMissingUntilMs = 0;
 }
 
 const UUID_RE =
@@ -319,6 +382,9 @@ export const MAX_CERTIFICATIONS_PER_PRODUCT = 50;
 const MAX_ATTESTATIONS_PER_PRODUCT = 10;
 const MAX_GTIN_LOOKUP_CANDIDATES = 10;
 const MAX_PRODUCT_IMAGE_CANDIDATES = 20;
+const MAX_CONFLICTING_COUNTRIES = 10;
+const MAX_CONFLICTING_COUNTRIES_SCAN = 32;
+const ISO2_COUNTRY_RE = /^[A-Z]{2}$/;
 const MISSING_RELATION_MESSAGE_RE =
   /\brelation\b[^\n]{0,200}\bdoes not exist\b/i;
 const COLUMN_DRIFT_MESSAGE_RE = /\bcolumn\b/i;
@@ -327,6 +393,7 @@ const IDENTIFIER_TYPE_SET: ReadonlySet<string> = new Set(
   PRODUCT_IDENTIFIER_TYPES
 );
 const PROVENANCE_SET: ReadonlySet<string> = new Set(PRODUCT_ORIGIN_PROVENANCES);
+const ORIGIN_STATUS_SET: ReadonlySet<string> = new Set(PRODUCT_ORIGIN_STATUSES);
 const CERT_TYPE_SET: ReadonlySet<string> = new Set(PRODUCT_CERTIFICATION_TYPES);
 const CERT_STATUS_SET: ReadonlySet<string> = new Set(
   PRODUCT_CERTIFICATION_STATUSES
@@ -340,6 +407,9 @@ const PROVENANCE_PRIORITY: Readonly<Record<ProductOriginProvenance, number>> = {
   open_catalog: 1,
 };
 
+const AUTHORITATIVE_IDENTIFIER_PROVENANCES: ReadonlySet<ProductOriginProvenance> =
+  new Set(['brand_official', 'regulatory_registry']);
+
 const IDENTIFIER_SELECT_COLUMNS =
   'id, master_product_id, item_id, identifier_type, identifier_value, normalized_value, market_code, gs1_prefix_country, country_of_origin, authorized_distributor, provenance, source_url, verified_at, created_at';
 
@@ -348,6 +418,24 @@ const CERTIFICATION_SELECT_COLUMNS =
 
 const ATTESTATION_SELECT_COLUMNS =
   'attestation_uid, chain_id, schema_uid, evidence_bundle_hash, tx_hash, verifier_tier, active_cert_count, status, revoked_at, revocation_reason, superseded_by_uid, expires_at, created_at';
+
+const ORIGIN_PROFILE_SELECT_COLUMNS =
+  'master_product_id, country_of_origin, origin_status, conflicting_countries, provenance, source_url, source_listing_count, verified_at';
+
+interface ProductOriginProfilesQueryResult {
+  readonly data: readonly unknown[] | null;
+  readonly error: unknown;
+}
+
+interface ProductOriginProfilesQueryBuilder {
+  select(columns: string): ProductOriginProfilesQueryBuilder;
+  eq(column: string, value: string): ProductOriginProfilesQueryBuilder;
+  limit(count: number): PromiseLike<ProductOriginProfilesQueryResult>;
+}
+
+interface RateOriginProfilesTableClient {
+  from(table: 'product_origin_profiles'): ProductOriginProfilesQueryBuilder;
+}
 
 const ATTESTATION_STATUS_PRIORITY: Readonly<
   Record<ProductAttestationStatus, number>
@@ -1054,6 +1142,363 @@ async function fetchLatestProductAttestation(
   }
 }
 
+function parseStrictIso2Country(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  return ISO2_COUNTRY_RE.test(value) ? value : null;
+}
+
+function parseStrictIso2CountryList(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  const limit = Math.min(value.length, MAX_CONFLICTING_COUNTRIES_SCAN);
+  for (let i = 0; i < limit; i += 1) {
+    if (!Object.hasOwn(value, i)) continue;
+    const code = parseStrictIso2Country(value[i]);
+    if (!code || seen.has(code)) continue;
+    seen.add(code);
+    out.push(code);
+    if (out.length >= MAX_CONFLICTING_COUNTRIES) break;
+  }
+  return out.sort(compareAsciiAsc);
+}
+
+function parseNonNegativeIntegerCount(value: unknown): number {
+  if (typeof value === 'number') {
+    if (!Number.isSafeInteger(value) || value < 0 || value > 1_000_000) {
+      return 0;
+    }
+    return value;
+  }
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (!/^\d{1,7}$/.test(trimmed)) return 0;
+    const parsed = Number(trimmed);
+    return Number.isSafeInteger(parsed) && parsed >= 0 && parsed <= 1_000_000
+      ? parsed
+      : 0;
+  }
+  return 0;
+}
+
+/**
+ * Strictly validates and normalizes a row from `rate.product_origin_profiles`
+ * (DOS/Rate#4419, paired with DOS/DOS.Me#3059).
+ *
+ * Fail-closed invariants:
+ * - `country_of_origin` MUST match strict uppercase ISO-2 (`^[A-Z]{2}$`).
+ * - Never emits a `countryOfOrigin` when `origin_status !== 'resolved'`.
+ * - Rejects `resolved` rows whose `country_of_origin` is null or invalid ISO-2.
+ */
+export function normalizeOriginProfileRow(
+  raw: unknown
+): StandaloneOriginProfileRecord | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const row = raw as Record<string, unknown>;
+
+  const rawMasterId = readOwnProperty(row, 'master_product_id');
+  if (!isValidUuid(rawMasterId)) return null;
+  const masterProductId = rawMasterId.trim().toLowerCase();
+
+  const rawStatus = sanitizeText(readOwnProperty(row, 'origin_status'), 32);
+  if (!rawStatus || !ORIGIN_STATUS_SET.has(rawStatus)) {
+    return null;
+  }
+  const originStatus = rawStatus as ProductOriginStatus;
+
+  const rawProvenance =
+    sanitizeText(readOwnProperty(row, 'provenance'), 32) ?? 'open_catalog';
+  const provenance: ProductOriginProvenance = PROVENANCE_SET.has(rawProvenance)
+    ? (rawProvenance as ProductOriginProvenance)
+    : 'open_catalog';
+
+  const sourceUrl = sanitizeExternalHttpUrl(readOwnProperty(row, 'source_url'));
+  const sourceListingCount = parseNonNegativeIntegerCount(
+    readOwnProperty(row, 'source_listing_count')
+  );
+  const verifiedAt = sanitizeText(readOwnProperty(row, 'verified_at'), 64);
+
+  if (originStatus === 'resolved') {
+    const countryOfOrigin = parseStrictIso2Country(
+      readOwnProperty(row, 'country_of_origin')
+    );
+    if (!countryOfOrigin) {
+      return null;
+    }
+    return {
+      masterProductId,
+      countryOfOrigin,
+      originStatus: 'resolved',
+      conflictingCountries: [],
+      provenance,
+      sourceUrl,
+      sourceListingCount,
+      verifiedAt,
+    };
+  }
+
+  if (originStatus === 'conflicted') {
+    const conflictingCountries = parseStrictIso2CountryList(
+      readOwnProperty(row, 'conflicting_countries')
+    );
+    return {
+      masterProductId,
+      countryOfOrigin: null,
+      originStatus: 'conflicted',
+      conflictingCountries,
+      provenance,
+      sourceUrl,
+      sourceListingCount,
+      verifiedAt,
+    };
+  }
+
+  return {
+    masterProductId,
+    countryOfOrigin: null,
+    originStatus: 'unknown',
+    conflictingCountries: [],
+    provenance,
+    sourceUrl,
+    sourceListingCount,
+    verifiedAt,
+  };
+}
+
+const REGION_DISPLAY_NAMES_CACHE = new Map<string, Intl.DisplayNames | null>();
+
+function getRegionDisplayNames(locale: string): Intl.DisplayNames | null {
+  if (REGION_DISPLAY_NAMES_CACHE.has(locale)) {
+    return REGION_DISPLAY_NAMES_CACHE.get(locale) ?? null;
+  }
+  try {
+    const formatter = new Intl.DisplayNames([locale], {
+      type: 'region',
+      fallback: 'none',
+    });
+    REGION_DISPLAY_NAMES_CACHE.set(locale, formatter);
+    return formatter;
+  } catch {
+    REGION_DISPLAY_NAMES_CACHE.set(locale, null);
+    return null;
+  }
+}
+
+/**
+ * Formats an ISO-2 manufacturing country code for display (e.g. `"JP"` ->
+ * `"Nhật Bản (JP)"` in `vi`, `"Japan (JP)"` in `en`). Falls back cleanly to
+ * the raw value when `locale` is omitted or the value is not a recognized
+ * ISO-2 region code.
+ */
+export function formatOriginCountryLabel(
+  countryCode: string,
+  locale?: string | null
+): string {
+  const cleaned = sanitizeText(countryCode, 64);
+  if (!cleaned) return '';
+  if (!locale || !ISO2_COUNTRY_RE.test(cleaned) || cleaned === 'ZZ') {
+    return cleaned;
+  }
+  const primaryLocale = locale.trim().toLowerCase().startsWith('en')
+    ? 'en'
+    : 'vi';
+  const formatter = getRegionDisplayNames(primaryLocale);
+  if (!formatter) return cleaned;
+  try {
+    const localized = formatter.of(cleaned);
+    if (localized && localized !== cleaned) {
+      return `${localized} (${cleaned})`;
+    }
+  } catch {
+    // Fall back to raw ISO-2 code if runtime ICU rejects the region tag.
+  }
+  return cleaned;
+}
+
+/**
+ * Resolves the canonical manufacturing origin to display on a product detail
+ * page with clear precedence and fail-closed conflict handling (DOS/Rate#4419):
+ *
+ * 1. Authoritative identifier-backed origin (`brand_official` or
+ *    `regulatory_registry`) with a non-empty `countryOfOrigin`.
+ * 2. Standalone `rate.product_origin_profiles` row:
+ *    - `origin_status === 'resolved'` with strict uppercase ISO-2 code ->
+ *      resolved master-level origin.
+ *    - `origin_status === 'conflicted'` -> fail-closed `conflicted` state
+ *      (`countryOfOrigin: null`), blocking fall-through to lower-trust
+ *      `open_catalog` identifiers.
+ *    - `origin_status === 'unknown'` -> falls through to Step 3.
+ * 3. Remaining identifier-backed origin (`authorized_distributor` >
+ *    `community_verified` > `open_catalog`) with a non-empty `countryOfOrigin`.
+ */
+export function resolveCanonicalDisplayOrigin(
+  profile: ProductOriginProfile | null | undefined
+): CanonicalDisplayOrigin | null {
+  if (!profile) return null;
+
+  const identifiersWithOrigin = sortByProvenanceDesc(
+    profile.identifiers.filter(
+      (item) => sanitizeText(item.countryOfOrigin, 64) !== null
+    )
+  );
+
+  // 1. Authoritative identifier-backed origin (brand_official / regulatory_registry)
+  const authoritativeId = identifiersWithOrigin.find((item) =>
+    AUTHORITATIVE_IDENTIFIER_PROVENANCES.has(item.provenance)
+  );
+  if (authoritativeId) {
+    const country = sanitizeText(authoritativeId.countryOfOrigin, 64);
+    if (country) {
+      return {
+        status: 'resolved',
+        countryOfOrigin: country,
+        provenance: authoritativeId.provenance,
+        source: 'identifier',
+        sourceUrl: authoritativeId.sourceUrl,
+        sourceListingCount: null,
+        verifiedAt: authoritativeId.verifiedAt,
+        conflictingCountries: [],
+      };
+    }
+  }
+
+  // 2. Standalone master-level product_origin_profiles row
+  const standalone = profile.originProfile ?? null;
+  if (standalone) {
+    if (standalone.originStatus === 'resolved') {
+      const strictCountry = parseStrictIso2Country(standalone.countryOfOrigin);
+      if (strictCountry) {
+        return {
+          status: 'resolved',
+          countryOfOrigin: strictCountry,
+          provenance: standalone.provenance,
+          source: 'origin_profile',
+          sourceUrl: standalone.sourceUrl,
+          sourceListingCount: standalone.sourceListingCount,
+          verifiedAt: standalone.verifiedAt,
+          conflictingCountries: [],
+        };
+      }
+    } else if (standalone.originStatus === 'conflicted') {
+      return {
+        status: 'conflicted',
+        countryOfOrigin: null,
+        provenance: standalone.provenance,
+        source: 'origin_profile',
+        sourceUrl: standalone.sourceUrl,
+        sourceListingCount: standalone.sourceListingCount,
+        verifiedAt: standalone.verifiedAt,
+        conflictingCountries: parseStrictIso2CountryList(
+          standalone.conflictingCountries
+        ),
+      };
+    }
+  }
+
+  // 3. Remaining identifier-backed origin (authorized_distributor / community_verified / open_catalog)
+  const fallbackId = identifiersWithOrigin[0];
+  if (fallbackId) {
+    const country = sanitizeText(fallbackId.countryOfOrigin, 64);
+    if (country) {
+      return {
+        status: 'resolved',
+        countryOfOrigin: country,
+        provenance: fallbackId.provenance,
+        source: 'identifier',
+        sourceUrl: fallbackId.sourceUrl,
+        sourceListingCount: null,
+        verifiedAt: fallbackId.verifiedAt,
+        conflictingCountries: [],
+      };
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Returns true when `ProductOriginRegulatorySection` renders a structured
+ * origin (either `resolved` or fail-closed `conflicted`) for the product,
+ * allowing PDV spec tables to omit the redundant plain `origin_country`
+ * custom-field row. Returns `false` when `originProfile` is absent, `unknown`,
+ * or unavailable pre-rollout (`PGRST205`) and no identifier carries origin.
+ */
+export function hasStructuredDisplayOrigin(
+  profile: ProductOriginProfile | null | undefined
+): boolean {
+  return resolveCanonicalDisplayOrigin(profile) !== null;
+}
+
+/**
+ * Fetches the standalone master-level origin profile from
+ * `rate.product_origin_profiles` (DOS/Rate#4419, paired with DOS/DOS.Me#3059).
+ *
+ * Isolated missing-table resilience: if `rate.product_origin_profiles` has not
+ * rolled out yet (`PGRST205` / `42P01`), arms ONLY
+ * `originProfilesSchemaMissingUntilMs` and returns `null` without affecting
+ * `product_identifiers`, `product_certifications`, or `product_attestations`.
+ * Column-drift errors (`42703`, `PGRST204`) are NOT swallowed into the
+ * missing-table TTL and are logged at `error` level for visibility.
+ */
+async function fetchStandaloneOriginProfile(
+  client: RateSchemaClient,
+  masterProductId: string | null
+): Promise<StandaloneOriginProfileRecord | null> {
+  if (!masterProductId || isOriginProfilesSchemaMissingCached()) {
+    return null;
+  }
+
+  try {
+    const res = await (client as unknown as RateOriginProfilesTableClient)
+      .from('product_origin_profiles')
+      .select(ORIGIN_PROFILE_SELECT_COLUMNS)
+      .eq('master_product_id', masterProductId)
+      .limit(1);
+
+    if (res.error) {
+      const schemaMissing = isOriginSchemaMissingError(res.error);
+      if (schemaMissing) {
+        markOriginProfilesSchemaMissing();
+        log.warn('product_origin_profiles schema unavailable', {
+          masterProductId,
+          error: serializeError(res.error),
+        });
+      } else {
+        log.error('product_origin_profiles query failed', {
+          masterProductId,
+          error: serializeError(res.error),
+        });
+      }
+      return null;
+    }
+
+    if (!Array.isArray(res.data) || res.data.length === 0) {
+      return null;
+    }
+
+    const normalized = normalizeOriginProfileRow(res.data[0]);
+    if (!normalized || normalized.masterProductId !== masterProductId) {
+      return null;
+    }
+    return normalized;
+  } catch (error) {
+    const schemaMissing = isOriginSchemaMissingError(error);
+    if (schemaMissing) {
+      markOriginProfilesSchemaMissing();
+      log.warn('product_origin_profiles schema unavailable', {
+        masterProductId,
+        error: serializeError(error),
+      });
+    } else {
+      log.error('product_origin_profiles query failed', {
+        masterProductId,
+        error: serializeError(error),
+      });
+    }
+    return null;
+  }
+}
+
 async function fetchProductOriginProfile(
   masterId: string | null,
   itemId: string | null,
@@ -1100,10 +1545,11 @@ async function fetchProductOriginProfile(
       certQuery.eq('item_id', itemId);
     }
 
-    const [idRes, certRes, attestation] = await Promise.all([
+    const [idRes, certRes, attestation, originProfile] = await Promise.all([
       idQuery,
       certQuery,
       fetchLatestProductAttestation(client, masterId),
+      fetchStandaloneOriginProfile(client, masterId),
     ]);
 
     const idMissing = Boolean(
@@ -1166,6 +1612,7 @@ async function fetchProductOriginProfile(
       identifiers,
       certifications,
       attestation,
+      originProfile,
       schemaReady: true,
     };
   } catch (error) {
@@ -1191,8 +1638,9 @@ const getCachedProductOriginProfile = cache(
 );
 
 /**
- * Fetches SKU identifiers and Vietnam regulatory certifications for a product
- * by `masterProductId` and optional `itemId`.
+ * Fetches SKU identifiers, standalone master-level origin profiles, DOS Chain
+ * attestations, and Vietnam regulatory certifications for a product by
+ * `masterProductId` and optional `itemId`.
  *
  * Pre-rollout safe: gracefully catches genuine missing-relation errors
  * (`PGRST205` / `42P01`), remembers the missing-schema state for
@@ -1217,6 +1665,7 @@ export function getProductOriginProfile(params: {
       identifiers: [],
       certifications: [],
       attestation: null,
+      originProfile: null,
       schemaReady: true,
     });
   }
