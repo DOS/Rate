@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, it } from 'node:test';
 import { NextRequest } from 'next/server';
 import { resetOriginSchemaCacheForTests } from '@/lib/product-origin-profile';
 import { resetRateClientForTests } from '@/lib/rate-api';
+import { BoundedSlidingWindowRateLimiter } from '@/server/rate/api-handler';
 import * as route from '../origin-lookup/route';
 
 function jsonResponse(status: number, body: unknown): Response {
@@ -821,6 +822,142 @@ describe('GET /api/v1/rate/origin-lookup (DOS/Rate#4334)', () => {
         assert.equal(blockedRes.status, 429);
         assert.equal(blockedRes.headers.get('ratelimit-limit'), '10');
         assert.equal(blockedRes.headers.get('ratelimit-remaining'), '0');
+      }
+    );
+  });
+
+  it('does not charge general inspect quota when valid ?fresh=1 requests hit 429, while invalid ?fresh=1 still charges inspect and returns 400 (DOS/Rate#4395)', async () => {
+    let supabaseCalls = 0;
+    await withStubbedSupabase(
+      () => {
+        supabaseCalls += 1;
+        return jsonResponse(200, []);
+      },
+      async () => {
+        const clientIp = '203.0.113.25';
+
+        // 1. Consume all 10 valid ?fresh=1 requests (uses 10/10 fresh + 10/30 inspect)
+        for (let i = 0; i < 10; i += 1) {
+          const req = new NextRequest(
+            'https://rate.vn/api/v1/rate/origin-lookup?code=8934563138165&fresh=1',
+            { headers: { 'x-forwarded-for': clientIp } }
+          );
+          const res = await route.GET(req);
+          assert.equal(res.status, 200);
+          assert.equal(res.headers.get('cache-control'), 'no-store');
+          assert.equal(res.headers.get('ratelimit-limit'), '10');
+          assert.equal(res.headers.get('ratelimit-remaining'), String(9 - i));
+        }
+        assert.equal(supabaseCalls, 10);
+
+        // 2. Burst 25 more valid ?fresh=1 requests that all hit 429 on fresh limiter;
+        //    none of these may charge inspectRateLimiter or hit Supabase.
+        for (let i = 0; i < 25; i += 1) {
+          const req = new NextRequest(
+            'https://rate.vn/api/v1/rate/origin-lookup?code=8934563138165&fresh=1',
+            { headers: { 'x-forwarded-for': clientIp } }
+          );
+          const res = await route.GET(req);
+          assert.equal(res.status, 429);
+          assert.equal(res.headers.get('cache-control'), 'no-store');
+          assert.equal(res.headers.get('ratelimit-limit'), '10');
+          assert.equal(res.headers.get('ratelimit-remaining'), '0');
+        }
+        assert.equal(
+          supabaseCalls,
+          10,
+          'throttled ?fresh=1 burst must never hit Supabase'
+        );
+
+        // 3. All 20 remaining normal cached lookups (30 - 10) from the exact same IP must still pass!
+        for (let i = 0; i < 20; i += 1) {
+          const req = new NextRequest(
+            'https://rate.vn/api/v1/rate/origin-lookup?code=8934563138165',
+            { headers: { 'x-forwarded-for': clientIp } }
+          );
+          const res = await route.GET(req);
+          assert.equal(
+            res.status,
+            200,
+            `cached lookup #${i + 1} must retain full remaining inspect quota after ?fresh=1 429 burst`
+          );
+          assert.equal(res.headers.get('ratelimit-limit'), '30');
+        }
+
+        // 4. Only the 21st cached lookup (31st inspect call) hits the 30/min inspect wall
+        const inspectBlockedRes = await route.GET(
+          new NextRequest(
+            'https://rate.vn/api/v1/rate/origin-lookup?code=8934563138165',
+            { headers: { 'x-forwarded-for': clientIp } }
+          )
+        );
+        assert.equal(inspectBlockedRes.status, 429);
+        assert.equal(inspectBlockedRes.headers.get('ratelimit-limit'), '30');
+        assert.equal(inspectBlockedRes.headers.get('ratelimit-remaining'), '0');
+
+        // 5. Invalid ?fresh=1 once inspect quota is exhausted also returns 429 from inspectRateLimiter
+        const invalidAfterExhaustionRes = await route.GET(
+          new NextRequest(
+            'https://rate.vn/api/v1/rate/origin-lookup?code=BAD&fresh=1',
+            { headers: { 'x-forwarded-for': clientIp } }
+          )
+        );
+        assert.equal(invalidAfterExhaustionRes.status, 429);
+        assert.equal(
+          invalidAfterExhaustionRes.headers.get('ratelimit-limit'),
+          '30'
+        );
+
+        // 6. Reverse direction: when inspect quota is exhausted first on another IP,
+        //    valid ?fresh=1 fails with inspect 429 via peek() without charging the fresh bucket
+        const inspectFirstIp = '203.0.113.26';
+        for (let i = 0; i < 30; i += 1) {
+          const res = await route.GET(
+            new NextRequest(
+              'https://rate.vn/api/v1/rate/origin-lookup?code=8934563138165',
+              { headers: { 'x-forwarded-for': inspectFirstIp } }
+            )
+          );
+          assert.equal(res.status, 200);
+        }
+        const blockedFreshByInspect = await route.GET(
+          new NextRequest(
+            'https://rate.vn/api/v1/rate/origin-lookup?code=8934563138165&fresh=1',
+            { headers: { 'x-forwarded-for': inspectFirstIp } }
+          )
+        );
+        assert.equal(blockedFreshByInspect.status, 429);
+        assert.equal(
+          blockedFreshByInspect.headers.get('ratelimit-limit'),
+          '30'
+        );
+        assert.equal(
+          blockedFreshByInspect.headers.get('ratelimit-remaining'),
+          '0'
+        );
+
+        // 7. Direct unit check of BoundedSlidingWindowRateLimiter.peek() non-mutating semantics
+        const limiter = new BoundedSlidingWindowRateLimiter({
+          windowMs: 60_000,
+          maxRequests: 2,
+          maxBuckets: 10,
+        });
+        const t0 = 1_700_000_000_000;
+        const p0 = limiter.peek('ip:1', t0);
+        assert.equal(p0.allowed, true);
+        assert.equal(p0.remaining, 2);
+        assert.equal(limiter.size, 0, 'peek() must not allocate buckets');
+
+        assert.equal(limiter.check('ip:1', t0).allowed, true);
+        assert.equal(limiter.check('ip:1', t0 + 1_000).allowed, true);
+        const pFull = limiter.peek('ip:1', t0 + 2_000);
+        assert.equal(pFull.allowed, false);
+        assert.equal(pFull.remaining, 0);
+        assert.equal(pFull.resetSeconds, 58);
+
+        const pExpired = limiter.peek('ip:1', t0 + 60_000);
+        assert.equal(pExpired.allowed, true);
+        assert.equal(pExpired.remaining, 2);
       }
     );
   });

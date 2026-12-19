@@ -1,0 +1,1611 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="color-scheme" content="dark" />
+  <title>Báo cáo Dry-Run Phase 2.5: Quét Nguồn gốc, GTIN &amp; Chứng nhận trên Catalog Production (Rate.vn)</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg-canvas: #0f1113;
+      --bg-surface: #161a1f;
+      --bg-elevated: #1d2229;
+      --bg-subtle: #121519;
+      --border-subtle: rgba(255, 255, 255, 0.08);
+      --border-strong: rgba(255, 255, 255, 0.16);
+      --fg-primary: #f3f4f6;
+      --fg-secondary: #9ca3af;
+      --fg-muted: #76808f;
+      --brand-red: #FF2E29;
+      --brand-red-soft: rgba(255, 46, 41, 0.14);
+      --brand-red-border: rgba(255, 46, 41, 0.38);
+      --emerald: #22c55e;
+      --emerald-soft: rgba(34, 197, 94, 0.14);
+      --emerald-border: rgba(34, 197, 94, 0.36);
+      --amber: #f59e0b;
+      --amber-soft: rgba(245, 158, 11, 0.14);
+      --amber-border: rgba(245, 158, 11, 0.36);
+      --sky: #38bdf8;
+      --sky-soft: rgba(56, 189, 248, 0.14);
+      --sky-border: rgba(56, 189, 248, 0.34);
+      --violet: #a78bfa;
+      --violet-soft: rgba(167, 139, 250, 0.14);
+      --violet-border: rgba(167, 139, 250, 0.34);
+      --radius-sm: 8px;
+      --radius-md: 12px;
+      --radius-lg: 18px;
+      --font-sans: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+      --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    }
+
+    * { box-sizing: border-box; }
+
+    html {
+      scroll-behavior: smooth;
+      background: var(--bg-canvas);
+      color: var(--fg-primary);
+      font-family: var(--font-sans);
+      line-height: 1.62;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    body {
+      margin: 0;
+      min-height: 100vh;
+      background:
+        radial-gradient(960px 440px at 8% -4%, rgba(255, 46, 41, 0.13), transparent 62%),
+        radial-gradient(760px 380px at 92% 2%, rgba(56, 189, 248, 0.08), transparent 60%),
+        var(--bg-canvas);
+    }
+
+    .container {
+      max-width: 1200px;
+      margin: 0 auto;
+      padding: 0 20px;
+    }
+
+    /* Sticky Topbar */
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 50;
+      background: rgba(15, 17, 19, 0.9);
+      backdrop-filter: blur(14px);
+      -webkit-backdrop-filter: blur(14px);
+      border-bottom: 1px solid var(--border-subtle);
+    }
+
+    .topbar-inner {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      min-height: 60px;
+      padding: 8px 0;
+      flex-wrap: wrap;
+    }
+
+    .brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      color: var(--fg-primary);
+      text-decoration: none;
+      font-weight: 800;
+      font-size: 0.96rem;
+      letter-spacing: -0.02em;
+      white-space: nowrap;
+    }
+
+    .brand-dot {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      background: var(--brand-red);
+      box-shadow: 0 0 12px rgba(255, 46, 41, 0.7);
+    }
+
+    .nav-links {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+
+    .nav-links a {
+      color: var(--fg-secondary);
+      text-decoration: none;
+      font-size: 0.84rem;
+      font-weight: 500;
+      padding: 6px 10px;
+      border-radius: var(--radius-sm);
+      transition: color 0.15s ease, background 0.15s ease;
+    }
+
+    .nav-links a:hover {
+      color: var(--fg-primary);
+      background: rgba(255, 255, 255, 0.06);
+    }
+
+    /* Hero */
+    .hero {
+      padding: 36px 0 24px;
+    }
+
+    .badge-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-bottom: 14px;
+    }
+
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 0.76rem;
+      font-weight: 600;
+      padding: 4px 10px;
+      border-radius: 999px;
+      border: 1px solid var(--border-subtle);
+      background: var(--bg-surface);
+      color: var(--fg-secondary);
+    }
+
+    .badge-red {
+      background: var(--brand-red-soft);
+      border-color: var(--brand-red-border);
+      color: #ff8b88;
+    }
+
+    .badge-green {
+      background: var(--emerald-soft);
+      border-color: var(--emerald-border);
+      color: #86efac;
+    }
+
+    .badge-amber {
+      background: var(--amber-soft);
+      border-color: var(--amber-border);
+      color: #fcd34d;
+    }
+
+    .badge-sky {
+      background: var(--sky-soft);
+      border-color: var(--sky-border);
+      color: #7dd3fc;
+    }
+
+    .badge-violet {
+      background: var(--violet-soft);
+      border-color: var(--violet-border);
+      color: #c4b5fd;
+    }
+
+    h1 {
+      margin: 0 0 12px;
+      font-size: clamp(1.65rem, 3.2vw, 2.35rem);
+      line-height: 1.2;
+      letter-spacing: -0.025em;
+      font-weight: 800;
+    }
+
+    .lead {
+      margin: 0 0 22px;
+      color: var(--fg-secondary);
+      font-size: 1rem;
+      max-width: 900px;
+    }
+
+    /* Verdict Banner */
+    .verdict-banner {
+      display: grid;
+      grid-template-columns: auto 1fr;
+      gap: 16px;
+      align-items: start;
+      padding: 20px 22px;
+      border-radius: var(--radius-lg);
+      background: linear-gradient(135deg, rgba(245, 158, 11, 0.14), rgba(255, 46, 41, 0.1));
+      border: 1px solid var(--amber-border);
+      margin-bottom: 24px;
+    }
+
+    .verdict-icon {
+      width: 44px;
+      height: 44px;
+      border-radius: 12px;
+      background: rgba(245, 158, 11, 0.2);
+      border: 1px solid var(--amber-border);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 1.3rem;
+      flex-shrink: 0;
+    }
+
+    .verdict-title {
+      margin: 0 0 6px;
+      font-size: 1.08rem;
+      font-weight: 800;
+      color: #fde68a;
+    }
+
+    .verdict-body {
+      margin: 0;
+      font-size: 0.93rem;
+      color: var(--fg-primary);
+    }
+
+    /* Sections */
+    section {
+      padding: 24px 0;
+      border-top: 1px solid var(--border-subtle);
+    }
+
+    .section-head {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      margin-bottom: 18px;
+    }
+
+    h2 {
+      margin: 0;
+      font-size: 1.32rem;
+      font-weight: 800;
+      letter-spacing: -0.02em;
+    }
+
+    .section-sub {
+      color: var(--fg-secondary);
+      font-size: 0.88rem;
+      margin: 4px 0 0;
+    }
+
+    h3 {
+      margin: 0 0 10px;
+      font-size: 1.02rem;
+      font-weight: 700;
+      color: var(--fg-primary);
+    }
+
+    /* Cards & Grids */
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+      gap: 14px;
+    }
+
+    .grid-2 {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
+      gap: 16px;
+    }
+
+    .grid-3 {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(290px, 1fr));
+      gap: 16px;
+    }
+
+    .card {
+      background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-md);
+      padding: 18px 20px;
+    }
+
+    .card-elevated {
+      background: var(--bg-elevated);
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius-md);
+      padding: 18px 20px;
+    }
+
+    .kpi-label {
+      font-size: 0.78rem;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--fg-secondary);
+      margin-bottom: 8px;
+    }
+
+    .kpi-value {
+      font-size: 1.85rem;
+      font-weight: 800;
+      line-height: 1.1;
+      letter-spacing: -0.03em;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .kpi-meta {
+      margin-top: 8px;
+      font-size: 0.82rem;
+      color: var(--fg-secondary);
+    }
+
+    .text-green { color: var(--emerald); }
+    .text-amber { color: var(--amber); }
+    .text-red { color: var(--brand-red); }
+    .text-sky { color: var(--sky); }
+    .text-violet { color: var(--violet); }
+    .text-muted { color: var(--fg-secondary); }
+
+    /* Bar Charts */
+    .bar-list {
+      display: flex;
+      flex-direction: column;
+      gap: 11px;
+    }
+
+    .bar-item {
+      display: grid;
+      grid-template-columns: 165px 1fr 96px;
+      align-items: center;
+      gap: 12px;
+      font-size: 0.86rem;
+    }
+
+    .bar-item-wide {
+      grid-template-columns: 190px 1fr 120px;
+    }
+
+    .bar-label {
+      color: var(--fg-primary);
+      font-weight: 600;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .bar-track {
+      height: 10px;
+      background: rgba(255, 255, 255, 0.07);
+      border-radius: 999px;
+      overflow: hidden;
+    }
+
+    .bar-fill {
+      height: 100%;
+      border-radius: 999px;
+      background: linear-gradient(90deg, var(--brand-red), #ff6864);
+    }
+
+    .bar-fill-sky {
+      background: linear-gradient(90deg, #0284c7, var(--sky));
+    }
+
+    .bar-fill-green {
+      background: linear-gradient(90deg, #16a34a, var(--emerald));
+    }
+
+    .bar-fill-amber {
+      background: linear-gradient(90deg, #d97706, var(--amber));
+    }
+
+    .bar-fill-violet {
+      background: linear-gradient(90deg, #7c3aed, var(--violet));
+    }
+
+    .bar-val {
+      text-align: right;
+      font-family: var(--font-mono);
+      font-size: 0.81rem;
+      color: var(--fg-secondary);
+      font-variant-numeric: tabular-nums;
+    }
+
+    /* Stacked bar */
+    .stacked-bar {
+      display: flex;
+      height: 22px;
+      border-radius: 999px;
+      overflow: hidden;
+      background: rgba(255, 255, 255, 0.06);
+      border: 1px solid var(--border-subtle);
+      margin: 12px 0;
+    }
+
+    .stacked-seg {
+      height: 100%;
+    }
+
+    .legend {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 14px;
+      font-size: 0.82rem;
+      color: var(--fg-secondary);
+    }
+
+    .legend-item {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .swatch {
+      width: 10px;
+      height: 10px;
+      border-radius: 3px;
+      display: inline-block;
+    }
+
+    /* Tables */
+    .table-wrap {
+      overflow-x: auto;
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-md);
+      background: var(--bg-surface);
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.85rem;
+    }
+
+    th, td {
+      padding: 10px 12px;
+      text-align: left;
+      border-bottom: 1px solid var(--border-subtle);
+      vertical-align: middle;
+    }
+
+    th {
+      background: var(--bg-subtle);
+      color: var(--fg-secondary);
+      font-weight: 700;
+      font-size: 0.76rem;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      white-space: nowrap;
+    }
+
+    tr:last-child td {
+      border-bottom: none;
+    }
+
+    tbody tr:hover {
+      background: rgba(255, 255, 255, 0.025);
+    }
+
+    .num {
+      text-align: right;
+      font-family: var(--font-mono);
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+    }
+
+    .pill {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 0.74rem;
+      font-weight: 700;
+      white-space: nowrap;
+    }
+
+    .pill-green { background: var(--emerald-soft); color: #86efac; border: 1px solid var(--emerald-border); }
+    .pill-amber { background: var(--amber-soft); color: #fcd34d; border: 1px solid var(--amber-border); }
+    .pill-red { background: var(--brand-red-soft); color: #fca5a5; border: 1px solid var(--brand-red-border); }
+    .pill-sky { background: var(--sky-soft); color: #7dd3fc; border: 1px solid var(--sky-border); }
+    .pill-muted { background: rgba(255, 255, 255, 0.06); color: var(--fg-secondary); border: 1px solid var(--border-subtle); }
+
+    code {
+      font-family: var(--font-mono);
+      font-size: 0.82em;
+      background: rgba(255, 255, 255, 0.07);
+      padding: 2px 6px;
+      border-radius: 5px;
+      color: #e5e7eb;
+    }
+
+    /* Callouts & Finding cards */
+    .callout {
+      padding: 15px 18px;
+      border-radius: var(--radius-md);
+      border: 1px solid var(--border-subtle);
+      background: var(--bg-subtle);
+      font-size: 0.89rem;
+    }
+
+    .callout-red {
+      border-left: 3px solid var(--brand-red);
+      background: rgba(255, 46, 41, 0.06);
+    }
+
+    .callout-amber {
+      border-left: 3px solid var(--amber);
+      background: rgba(245, 158, 11, 0.07);
+    }
+
+    .callout-green {
+      border-left: 3px solid var(--emerald);
+      background: rgba(34, 197, 94, 0.07);
+    }
+
+    .callout-sky {
+      border-left: 3px solid var(--sky);
+      background: rgba(56, 189, 248, 0.07);
+    }
+
+    .finding-list {
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .finding-card {
+      background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-md);
+      padding: 18px 20px;
+    }
+
+    .finding-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      margin-bottom: 8px;
+    }
+
+    .finding-title {
+      font-size: 1rem;
+      font-weight: 700;
+      margin: 0;
+    }
+
+    .finding-body {
+      margin: 0;
+      color: var(--fg-secondary);
+      font-size: 0.9rem;
+    }
+
+    .finding-body strong {
+      color: var(--fg-primary);
+    }
+
+    /* Roadmap */
+    .roadmap-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+      gap: 16px;
+    }
+
+    .step-card {
+      background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-md);
+      padding: 20px;
+      position: relative;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .step-num {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      padding: 3px 10px;
+      border-radius: 999px;
+      font-size: 0.75rem;
+      font-weight: 800;
+      width: fit-content;
+    }
+
+    .step-card ul {
+      margin: 0;
+      padding-left: 18px;
+      color: var(--fg-secondary);
+      font-size: 0.87rem;
+    }
+
+    .step-card li {
+      margin-bottom: 6px;
+    }
+
+    .step-card li strong {
+      color: var(--fg-primary);
+    }
+
+    .mini-bar {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 110px;
+    }
+
+    .mini-track {
+      width: 56px;
+      height: 6px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.08);
+      overflow: hidden;
+      flex-shrink: 0;
+    }
+
+    .mini-fill {
+      height: 100%;
+      border-radius: 999px;
+    }
+
+    footer {
+      padding: 28px 0 44px;
+      border-top: 1px solid var(--border-subtle);
+      color: var(--fg-muted);
+      font-size: 0.82rem;
+    }
+
+    @media (max-width: 680px) {
+      .bar-item, .bar-item-wide {
+        grid-template-columns: 120px 1fr 78px;
+        gap: 8px;
+      }
+      .verdict-banner {
+        grid-template-columns: 1fr;
+      }
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="container topbar-inner">
+      <a class="brand" href="#tong-quan">
+        <span class="brand-dot" aria-hidden="true"></span>
+        <span>Rate.vn · Báo cáo Dry-Run Phase 2.5</span>
+      </a>
+      <nav class="nav-links" aria-label="Điều hướng báo cáo">
+        <a href="#tong-quan">Tổng quan</a>
+        <a href="#pham-vi">Phạm vi Catalog</a>
+        <a href="#do-phu">Độ phủ Dữ liệu</a>
+        <a href="#zero-pii">Zero-PII</a>
+        <a href="#danh-muc">Theo Danh mục</a>
+        <a href="#nen-tang">Theo Nguồn Crawl</a>
+        <a href="#nguyen-nhan">Nguyên nhân Gốc</a>
+        <a href="#khuyen-nghi">Khuyến nghị</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- HERO -->
+    <div class="hero" id="tong-quan">
+      <div class="badge-row">
+        <span class="badge badge-red">Phase 2.5 · Xác thực Nguồn gốc</span>
+        <span class="badge badge-green">Read-Only Dry-Run · 0 DB Writes</span>
+        <span class="badge badge-green">Zero-PII Audit: PASSED (0 rò rỉ)</span>
+        <span class="badge badge-sky">Ngày chụp dữ liệu: 19/12/2026</span>
+        <span class="badge">DOS/Rate#4396</span>
+      </div>
+      <h1>Đo lường thực tế độ phủ Nguồn gốc, GTIN/Barcode &amp; Chứng nhận trên toàn bộ Catalog Production</h1>
+      <p class="lead">
+        Chạy thử nghiệm hoàn toàn chỉ đọc (read-only dry-run, <code>apply = false</code>) bộ trích xuất Phase 2.5 (<code>@repo/crawlers</code>: <code>origin:backfill</code> và <code>origin:dry-run</code>) trên toàn bộ <strong>6.060 bản ghi thật</strong> từ Production Supabase (<code>rate.products</code> + <code>rate.master_products</code>) trước khi quyết định có bật ghi dữ liệu <code>--apply</code> hay không.
+      </p>
+
+      <div class="verdict-banner" role="region" aria-label="Khuyến nghị điều hành">
+        <div class="verdict-icon" aria-hidden="true">!</div>
+        <div>
+          <p class="verdict-title">KHUYẾN NGHỊ CHO JOY: CHƯA CHẠY <code>--apply</code> NGAY - CẦN 3 BƯỚC SỬA &amp; LÀM GIÀU DỮ LIỆU TRƯỚC</p>
+          <p class="verdict-body">
+            Bộ bảo vệ <strong>Zero-PII hoạt động xuất sắc</strong> (chặn sạch <strong>117</strong> dữ liệu nhạy cảm thật và đạt <strong>0 rò rỉ</strong>). Tuy nhiên, chạy dry-run đã phát hiện kịp thời <strong>3 điểm nghẽn lớn</strong> nếu ghi thẳng vào Production ngay lúc này: (1) <strong>0 mã GTIN/EAN/UPC</strong> trên toàn bộ catalog vì crawler hiện tại chưa thu thập mã vạch; (2) <strong>17/26 chứng nhận dự kiến ghi (65,4%) là dương tính giả</strong> từ thông số chống nước đồng hồ <code>ISO 22810:2010</code> bị xếp nhầm vào <code>gmp_haccp_iso</code>; và (3) <strong>216/341 sản phẩm vật lý có xuất xứ hợp lệ (63,3% - gồm 206 sản phẩm chưa có mã định danh và 10 bị ghi <code>NULL</code>)</strong>, trong đó có gần như toàn bộ Mẹ &amp; Bé, Thực phẩm chức năng và Mỹ phẩm, sẽ bị rơi mất trường <code>country_of_origin</code>.
+          </p>
+        </div>
+      </div>
+
+      <!-- KPI CARDS -->
+      <div class="kpi-grid">
+        <div class="card">
+          <div class="kpi-label">Tổng bản ghi đã quét</div>
+          <div class="kpi-value">6.060</div>
+          <div class="kpi-meta">3.433 master published + 2.627 listing crawl (3.484 master duy nhất)</div>
+        </div>
+        <div class="card">
+          <div class="kpi-label">Sản phẩm vật lý mục tiêu</div>
+          <div class="kpi-value text-sky">674</div>
+          <div class="kpi-meta">623 published + 51 draft có listing; <strong>387/674 (57,4%)</strong> đã có ít nhất 1 tín hiệu</div>
+        </div>
+        <div class="card">
+          <div class="kpi-label">GTIN / EAN / UPC trích xuất</div>
+          <div class="kpi-value text-red">0</div>
+          <div class="kpi-meta">0 EAN-13, 0 EAN-8, 0 UPC-A, 0 GTIN-14 (0 xung đột chéo master)</div>
+        </div>
+        <div class="card">
+          <div class="kpi-label">Định danh dự kiến ghi</div>
+          <div class="kpi-value">215</div>
+          <div class="kpi-meta">149 <code>brand_mpn</code> + 66 <code>market_code</code> (phủ 170/674 SP vật lý = 25,2%)</div>
+        </div>
+        <div class="card">
+          <div class="kpi-label">SP có Xuất xứ (Origin)</div>
+          <div class="kpi-value text-amber">341</div>
+          <div class="kpi-meta">50,6% SP vật lý, nhưng chỉ <strong>125</strong> được lưu kèm định danh (rơi <strong>216</strong>)</div>
+        </div>
+        <div class="card">
+          <div class="kpi-label">Chứng nhận dự kiến ghi</div>
+          <div class="kpi-value text-violet">26</div>
+          <div class="kpi-meta">7 <code>vn_attp_dksp</code> chuẩn + 2 <code>ISO 13485</code> + <strong>17</strong> lỗi <code>ISO 22810</code></div>
+        </div>
+        <div class="card">
+          <div class="kpi-label">Kiểm toán Zero-PII</div>
+          <div class="kpi-value text-green">PASS</div>
+          <div class="kpi-meta"><strong>0 vi phạm</strong> trên 52 probe nhạy cảm; chặn 115 SĐT + 2 MST/CCCD</div>
+        </div>
+        <div class="card">
+          <div class="kpi-label">Ghi xuống Database</div>
+          <div class="kpi-value text-green">0</div>
+          <div class="kpi-meta">Bảng <code>product_identifiers</code> &amp; <code>product_certifications</code> vẫn 0 dòng</div>
+        </div>
+      </div>
+    </div>
+
+    <!-- SECTION 1: CATALOG SCOPE -->
+    <section id="pham-vi">
+      <div class="section-head">
+        <div>
+          <h2>1. Phân tách phạm vi Catalog Production thực tế</h2>
+          <p class="section-sub">
+            Vì sao tỷ lệ phủ trên toàn bộ 6.060 bản ghi có vẻ nhỏ (4,7% định danh, 7,6% xuất xứ), nhưng khi lọc đúng nhóm sản phẩm vật lý thì đạt tới 57,4%.
+          </p>
+        </div>
+        <span class="badge badge-sky">4 loại thực thể (entity_type)</span>
+      </div>
+
+      <div class="grid-2">
+        <div class="card">
+          <h3>Cơ cấu 3.433 Master đã xuất bản (<code>status = 'published'</code>)</h3>
+          <div class="stacked-bar" aria-label="Biểu đồ cơ cấu loại thực thể">
+            <div class="stacked-seg" style="width: 70.46%; background: #475569;" title="Địa điểm (place): 2.419 (70,46%)"></div>
+            <div class="stacked-seg" style="width: 18.15%; background: #FF2E29;" title="Sản phẩm vật lý (product): 623 (18,15%)"></div>
+            <div class="stacked-seg" style="width: 8.56%; background: #38bdf8;" title="Dịch vụ (service): 294 (8,56%)"></div>
+            <div class="stacked-seg" style="width: 2.83%; background: #a78bfa;" title="Tổ chức (organization): 97 (2,83%)"></div>
+          </div>
+          <div class="legend">
+            <span class="legend-item"><span class="swatch" style="background: #475569;"></span>Địa điểm (<code>place</code>): <strong>2.419</strong> (70,5%)</span>
+            <span class="legend-item"><span class="swatch" style="background: #FF2E29;"></span>Sản phẩm vật lý (<code>product</code>): <strong>623</strong> (18,1%)</span>
+            <span class="legend-item"><span class="swatch" style="background: #38bdf8;"></span>Dịch vụ (<code>service</code>): <strong>294</strong> (8,6%)</span>
+            <span class="legend-item"><span class="swatch" style="background: #a78bfa;"></span>Tổ chức (<code>organization</code>): <strong>97</strong> (2,8%)</span>
+          </div>
+          <div class="callout callout-sky" style="margin-top: 14px;">
+            <strong>Điểm quan trọng:</strong> Toàn bộ <strong>2.810</strong> master thuộc nhóm Địa điểm (khách sạn, trường học, bệnh viện, chi nhánh ngân hàng...), Dịch vụ (tiết kiệm, thẻ tín dụng, internet, VPS...) và Tổ chức đều trả về đúng <strong>0</strong> tín hiệu nguồn gốc/mã vạch (không có nhiễu chéo loại thực thể). Phạm vi mục tiêu thực sự của Phase 2.5 là <strong>674 master sản phẩm vật lý</strong> (623 published + 51 draft đang có 114 listing crawl gắn vào).
+          </div>
+        </div>
+
+        <div class="card">
+          <h3>Nguồn dữ liệu đầu vào: <code>rate.products</code> vs <code>rate.master_products</code></h3>
+          <div class="table-wrap" style="margin-top: 10px;">
+            <table>
+              <thead>
+                <tr>
+                  <th>Bảng nguồn</th>
+                  <th class="num">Bản ghi</th>
+                  <th class="num">Có định danh</th>
+                  <th class="num">Có xuất xứ</th>
+                  <th class="num">Có chứng nhận</th>
+                  <th class="num">Chặn PII</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td><code>rate.products</code> (crawl, có <code>cluster_id</code>)</td>
+                  <td class="num">2.627</td>
+                  <td class="num text-sky">284</td>
+                  <td class="num text-green">459</td>
+                  <td class="num text-violet">64</td>
+                  <td class="num text-amber">117</td>
+                </tr>
+                <tr>
+                  <td><code>rate.master_products</code> (published)</td>
+                  <td class="num">3.433</td>
+                  <td class="num">1</td>
+                  <td class="num">3</td>
+                  <td class="num">0</td>
+                  <td class="num">0</td>
+                </tr>
+                <tr style="background: rgba(255,255,255,0.03); font-weight: 700;">
+                  <td>Tổng đầu vào Dry-Run</td>
+                  <td class="num">6.060</td>
+                  <td class="num">285</td>
+                  <td class="num">462</td>
+                  <td class="num">64</td>
+                  <td class="num">117</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <p class="section-sub" style="margin-top: 12px;">
+            Hơn <strong>99%</strong> tín hiệu trích xuất đến từ bảng <code>rate.products</code> (các trang bán lẻ đã crawl). Bảng <code>rate.master_products</code> hầu như chỉ đóng góp <strong>1</strong> định danh và <strong>3</strong> xuất xứ, dù có tới <strong>140</strong> bản ghi đang lưu sẵn <code>specifications.custom_fields.origin_country</code> nhưng bộ trích xuất hiện chưa đọc khóa lồng này.
+          </p>
+        </div>
+      </div>
+    </section>
+
+    <!-- SECTION 2: COVERAGE BREAKDOWN -->
+    <section id="do-phu">
+      <div class="section-head">
+        <div>
+          <h2>2. Phân rã chi tiết độ phủ Định danh, Xuất xứ &amp; Chứng nhận</h2>
+          <p class="section-sub">Đối chiếu số ứng viên thô (<code>origin:dry-run</code>) với số dòng dự kiến ghi sau khi khử trùng lặp (<code>origin:backfill</code>).</p>
+        </div>
+      </div>
+
+      <div class="grid-3">
+        <!-- Identifiers -->
+        <div class="card">
+          <h3>A. Định danh (<code>rate.product_identifiers</code>)</h3>
+          <p class="section-sub" style="margin-bottom: 14px;">307 ứng viên thô -> khử trùng 92 -> <strong>215 dòng dự kiến ghi</strong> (170 master).</p>
+          <div class="bar-list">
+            <div class="bar-item">
+              <span class="bar-label"><code>brand_mpn</code></span>
+              <div class="bar-track"><div class="bar-fill bar-fill-sky" style="width: 69.3%;"></div></div>
+              <span class="bar-val">149 (69,3%)</span>
+            </div>
+            <div class="bar-item">
+              <span class="bar-label"><code>market_code</code></span>
+              <div class="bar-track"><div class="bar-fill bar-fill-violet" style="width: 30.7%;"></div></div>
+              <span class="bar-val">66 (30,7%)</span>
+            </div>
+            <div class="bar-item">
+              <span class="bar-label"><code>ean13</code></span>
+              <div class="bar-track"><div class="bar-fill" style="width: 0%;"></div></div>
+              <span class="bar-val text-red">0 (0,0%)</span>
+            </div>
+            <div class="bar-item">
+              <span class="bar-label"><code>ean8</code></span>
+              <div class="bar-track"><div class="bar-fill" style="width: 0%;"></div></div>
+              <span class="bar-val text-red">0 (0,0%)</span>
+            </div>
+            <div class="bar-item">
+              <span class="bar-label"><code>upc_a</code></span>
+              <div class="bar-track"><div class="bar-fill" style="width: 0%;"></div></div>
+              <span class="bar-val text-red">0 (0,0%)</span>
+            </div>
+            <div class="bar-item">
+              <span class="bar-label"><code>gtin14</code></span>
+              <div class="bar-track"><div class="bar-fill" style="width: 0%;"></div></div>
+              <span class="bar-val text-red">0 (0,0%)</span>
+            </div>
+          </div>
+          <div class="callout callout-amber" style="margin-top: 14px;">
+            <strong>Phân bố mã thị trường (139 thô -> 66 dòng):</strong> <code>VN/A</code> (68), <code>ZA/A</code> (30), <code>ZP/A</code> (27), <code>X/A</code> (14). Lưu ý mã MacBook chính hãng VN <code>SA/A</code> đang rơi vào <code>brand_mpn</code> chứ chưa tách ra <code>market_code</code>.
+          </div>
+          <div class="callout callout-green" style="margin-top: 10px;">
+            <strong>Chống xung đột GTIN chéo master:</strong> <code>0</code> xung đột (cơ chế bảo vệ đã chạy bình thường; hiện chưa có GTIN đầu vào).
+          </div>
+        </div>
+
+        <!-- Country of Origin -->
+        <div class="card">
+          <h3>B. Xuất xứ (<code>country_of_origin</code>)</h3>
+          <p class="section-sub" style="margin-bottom: 14px;"><strong>341</strong> master vật lý (462 listing) thuộc <strong>21 quốc gia</strong> (3 master có 2 quốc gia giữa các listing).</p>
+          <div class="bar-list">
+            <div class="bar-item">
+              <span class="bar-label">Trung Quốc (<code>CN</code>)</span>
+              <div class="bar-track"><div class="bar-fill" style="width: 100%;"></div></div>
+              <span class="bar-val">102 SP (163)</span>
+            </div>
+            <div class="bar-item">
+              <span class="bar-label">Việt Nam (<code>VN</code>)</span>
+              <div class="bar-track"><div class="bar-fill bar-fill-green" style="width: 92.2%;"></div></div>
+              <span class="bar-val">94 SP (114)</span>
+            </div>
+            <div class="bar-item">
+              <span class="bar-label">Thái Lan (<code>TH</code>)</span>
+              <div class="bar-track"><div class="bar-fill bar-fill-sky" style="width: 54.9%;"></div></div>
+              <span class="bar-val">56 SP (85)</span>
+            </div>
+            <div class="bar-item">
+              <span class="bar-label">Nhật Bản (<code>JP</code>)</span>
+              <div class="bar-track"><div class="bar-fill bar-fill-sky" style="width: 14.7%;"></div></div>
+              <span class="bar-val">15 SP (17)</span>
+            </div>
+            <div class="bar-item">
+              <span class="bar-label">Ireland (<code>IE</code>)</span>
+              <div class="bar-track"><div class="bar-fill bar-fill-violet" style="width: 9.8%;"></div></div>
+              <span class="bar-val">10 SP (10)</span>
+            </div>
+            <div class="bar-item">
+              <span class="bar-label">Malaysia (<code>MY</code>)</span>
+              <div class="bar-track"><div class="bar-fill bar-fill-violet" style="width: 9.8%;"></div></div>
+              <span class="bar-val">10 SP (13)</span>
+            </div>
+            <div class="bar-item">
+              <span class="bar-label">Indonesia (<code>ID</code>)</span>
+              <div class="bar-track"><div class="bar-fill bar-fill-amber" style="width: 7.8%;"></div></div>
+              <span class="bar-val">8 SP (11)</span>
+            </div>
+            <div class="bar-item">
+              <span class="bar-label">Mỹ/Đức/Hàn/Úc</span>
+              <div class="bar-track"><div class="bar-fill bar-fill-amber" style="width: 27.5%;"></div></div>
+              <span class="bar-val">28 SP (7 mỗi)</span>
+            </div>
+            <div class="bar-item">
+              <span class="bar-label">Pháp (<code>FR</code>) &amp; <code>NZ</code></span>
+              <div class="bar-track"><div class="bar-fill bar-fill-amber" style="width: 8.8%;"></div></div>
+              <span class="bar-val">9 SP (5+4)</span>
+            </div>
+            <div class="bar-item">
+              <span class="bar-label">8 nước khác</span>
+              <div class="bar-track"><div class="bar-fill" style="width: 11.8%; background: #64748b;"></div></div>
+              <span class="bar-val">12 SP (12)</span>
+            </div>
+          </div>
+          <p class="section-sub" style="margin-top: 10px;">
+            8 nước khác: <code>NL</code> (2), <code>CH</code> (2), <code>IT</code> (2), <code>PL</code> (2), <code>GB</code> (1), <code>SG</code> (1), <code>SE</code> (1), <code>TW</code> (1). Trong 215 dòng định danh dự kiến ghi: <strong>145</strong> dòng có <code>country_of_origin</code>, <strong>70</strong> dòng là <code>NULL</code> (gồm 2 trường hợp bị đặt <code>NULL</code> do xung đột xuất xứ giữa các listing).
+          </p>
+        </div>
+
+        <!-- Certifications -->
+        <div class="card">
+          <h3>C. Chứng nhận VN (<code>rate.product_certifications</code>)</h3>
+          <p class="section-sub" style="margin-bottom: 14px;">65 ứng viên thô -> khử trùng 39 -> <strong>26 dòng dự kiến ghi</strong> (25 master; 100% <code>unverified</code>).</p>
+          <div class="bar-list">
+            <div class="bar-item">
+              <span class="bar-label"><code>gmp_haccp_iso</code></span>
+              <div class="bar-track"><div class="bar-fill bar-fill-amber" style="width: 73.1%;"></div></div>
+              <span class="bar-val">19 (17 nhiễu)</span>
+            </div>
+            <div class="bar-item">
+              <span class="bar-label"><code>vn_attp_dksp</code></span>
+              <div class="bar-track"><div class="bar-fill bar-fill-green" style="width: 26.9%;"></div></div>
+              <span class="bar-val">7 (100% đúng)</span>
+            </div>
+            <div class="bar-item">
+              <span class="bar-label"><code>vn_cbmp</code></span>
+              <div class="bar-track"><div class="bar-fill" style="width: 0%;"></div></div>
+              <span class="bar-val text-muted">0</span>
+            </div>
+            <div class="bar-item">
+              <span class="bar-label"><code>vn_cr_ict</code></span>
+              <div class="bar-track"><div class="bar-fill" style="width: 0%;"></div></div>
+              <span class="bar-val text-muted">0</span>
+            </div>
+            <div class="bar-item">
+              <span class="bar-label"><code>vn_attp_self_decl</code></span>
+              <div class="bar-track"><div class="bar-fill" style="width: 0%;"></div></div>
+              <span class="bar-val text-muted">0</span>
+            </div>
+            <div class="bar-item">
+              <span class="bar-label"><code>vn_import_permit</code></span>
+              <div class="bar-track"><div class="bar-fill" style="width: 0%;"></div></div>
+              <span class="bar-val text-muted">0</span>
+            </div>
+          </div>
+          <div class="callout callout-red" style="margin-top: 14px;">
+            <strong>Cảnh báo chất lượng chứng nhận:</strong> <strong>17/19</strong> dòng <code>gmp_haccp_iso</code> thực chất là chuẩn chống nước đồng hồ <code>ISO 22810:2010</code> trên danh mục <code>smartwatches</code>. Chỉ có <strong>2</strong> dòng <code>ISO 13485:2016</code> (mỹ phẩm/thiết bị y tế) và <strong>7</strong> dòng đăng ký Cục ATTP (6 mã duy nhất trên 6 sản phẩm: <code>1827/2022/ĐKSP</code> [2 dòng], <code>3202/2020/ĐKSP</code>, <code>11211/2020/ĐKSP</code>, <code>25634/2017/ATTP-XNCB</code>, <code>7221/2019/ĐKSP</code>, <code>12651/2019/ĐKSP</code>) là chứng nhận hợp lệ thực sự.
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- SECTION 3: ZERO-PII & REJECTIONS -->
+    <section id="zero-pii">
+      <div class="section-head">
+        <div>
+          <h2>3. Kiểm toán Bảo mật Zero-PII &amp; Thống kê Từ chối</h2>
+          <p class="section-sub">Xác minh bằng bằng chứng thực thi rằng không có bất kỳ IMEI, số seri cá nhân, SĐT/hotline, email hay CCCD/MST 12 số nào lọt vào payload dự kiến ghi hoặc báo cáo JSON.</p>
+        </div>
+        <span class="badge badge-green">zero_pii_audit.passed = true</span>
+      </div>
+
+      <div class="grid-2">
+        <div class="card">
+          <h3>Kết quả Kiểm toán Zero-PII (cả 2 CLI)</h3>
+          <div class="table-wrap" style="margin-top: 10px;">
+            <table>
+              <thead>
+                <tr>
+                  <th>Tiêu chí kiểm toán</th>
+                  <th class="num"><code>origin:backfill</code></th>
+                  <th class="num"><code>origin:dry-run</code></th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td>Trạng thái tổng thể (<code>passed</code>)</td>
+                  <td class="num"><span class="pill pill-green">TRUE</span></td>
+                  <td class="num"><span class="pill pill-green">TRUE</span></td>
+                </tr>
+                <tr>
+                  <td>Số probe nhạy cảm tự động thu hoạch</td>
+                  <td class="num">52</td>
+                  <td class="num">52</td>
+                </tr>
+                <tr>
+                  <td>Kiểm tra payload dự kiến ghi DB</td>
+                  <td class="num"><span class="pill pill-green">Đã kiểm</span></td>
+                  <td class="num"><span class="pill pill-green">Đã kiểm</span></td>
+                </tr>
+                <tr>
+                  <td>Kiểm tra báo cáo JSON xuất ra</td>
+                  <td class="num"><span class="pill pill-green">Đã kiểm</span></td>
+                  <td class="num"><span class="pill pill-green">Đã kiểm</span></td>
+                </tr>
+                <tr>
+                  <td>Số vi phạm rò rỉ PII (<code>violation_count</code>)</td>
+                  <td class="num text-green"><strong>0</strong></td>
+                  <td class="num text-green"><strong>0</strong></td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <div class="callout callout-green" style="margin-top: 14px;">
+            <strong>Phân bố 117 lần chặn Zero-PII theo nguồn crawl:</strong> Shopee (<strong>57</strong> SĐT/hotline: 52 điện thoại + 5 máy tính bảng), Điện Máy Xanh (<strong>40</strong> SĐT/hotline ở Tivi), MediaMart (<strong>12</strong> SĐT/hotline ở Tivi), Tiki (<strong>3</strong> SĐT/hotline ở Tivi + <strong>2</strong> chuỗi MST/CCCD ở Thực phẩm chức năng &amp; Máy lọc không khí), CellphoneS (<strong>3</strong> SĐT/hotline ở Tivi). Toàn bộ bị chặn ở bước trích xuất và không xuất hiện trong output.
+          </div>
+        </div>
+
+        <div class="card">
+          <h3>Phân loại 122 ứng viên bị từ chối (Rejections)</h3>
+          <div class="bar-list" style="margin-top: 12px;">
+            <div class="bar-item bar-item-wide">
+              <span class="bar-label"><code>phone_rejected</code> (Zero-PII)</span>
+              <div class="bar-track"><div class="bar-fill bar-fill-amber" style="width: 94.3%;"></div></div>
+              <span class="bar-val">115 (94,3%)</span>
+            </div>
+            <div class="bar-item bar-item-wide">
+              <span class="bar-label"><code>ambiguous_origin</code></span>
+              <div class="bar-track"><div class="bar-fill bar-fill-sky" style="width: 4.1%;"></div></div>
+              <span class="bar-val">5 (4,1%)</span>
+            </div>
+            <div class="bar-item bar-item-wide">
+              <span class="bar-label"><code>pii_mst_cccd_rejected</code> (Zero-PII)</span>
+              <div class="bar-track"><div class="bar-fill" style="width: 1.6%;"></div></div>
+              <span class="bar-val">2 (1,6%)</span>
+            </div>
+            <div class="bar-item bar-item-wide">
+              <span class="bar-label"><code>imei_rejected</code> / <code>serial_rejected</code></span>
+              <div class="bar-track"><div class="bar-fill" style="width: 0%;"></div></div>
+              <span class="bar-val text-muted">0 (0,0%)</span>
+            </div>
+            <div class="bar-item bar-item-wide">
+              <span class="bar-label"><code>invalid_checksum</code> / <code>cross_master_gtin</code></span>
+              <div class="bar-track"><div class="bar-fill" style="width: 0%;"></div></div>
+              <span class="bar-val text-muted">0 (0,0%)</span>
+            </div>
+          </div>
+          <div class="callout callout-sky" style="margin-top: 14px;">
+            <strong>Chi tiết 5 trường hợp <code>ambiguous_origin</code>:</strong> 4 trường hợp bị chặn hoàn toàn hợp lý (chuỗi nhiều quốc gia như <em>"Anh, Việt Nam"</em>, <em>"Việt Nam/Trung Quốc/Thái Lan/Indonesia..."</em>, <em>"Mỹ, Anh,..."</em> và 1 địa chỉ nhà máy Pháp đầy đủ trên Pharmacity). Duy nhất <strong>1</strong> trường hợp có thể sửa dễ là chính tả <em>"Thụy Sỹ"</em> (dùng chữ <code>y</code> thay vì <code>Thụy Sĩ</code>) trên Tiki Mẹ &amp; Bé.
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- SECTION 4: PER-CATEGORY BREAKDOWN -->
+    <section id="danh-muc">
+      <div class="section-head">
+        <div>
+          <h2>4. Độ phủ theo từng Danh mục Sản phẩm Vật lý (15 danh mục)</h2>
+          <p class="section-sub">
+            Tính theo số <strong>master duy nhất</strong> (674 SP vật lý: 623 published + 51 draft có listing) để thấy rõ tỷ lệ xuất xứ bị rơi khi không có định danh đi kèm.
+          </p>
+        </div>
+        <span class="badge badge-amber">23 danh mục Place/Service/Org = 0% (đúng thiết kế)</span>
+      </div>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Danh mục</th>
+              <th class="num">Master (Pub)</th>
+              <th class="num">Có định danh</th>
+              <th class="num">MPN / Market</th>
+              <th class="num">Có Xuất xứ</th>
+              <th class="num">Lưu được Xuất xứ</th>
+              <th class="num">Chứng nhận</th>
+              <th>Độ phủ tín hiệu bất kỳ</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>Mỹ phẩm</strong> (<code>cosmetics</code>)</td>
+              <td class="num">40 (40)</td>
+              <td class="num text-red">1 (2,5%)</td>
+              <td class="num">1 / 0</td>
+              <td class="num text-green"><strong>37 (92,5%)</strong></td>
+              <td class="num text-red">1 (rơi 36)</td>
+              <td class="num text-green">2</td>
+              <td>
+                <div class="mini-bar">
+                  <div class="mini-track"><div class="mini-fill" style="width: 92.5%; background: var(--emerald);"></div></div>
+                  <span>92,5%</span>
+                </div>
+              </td>
+            </tr>
+            <tr>
+              <td><strong>Mẹ &amp; Bé</strong> (<code>mother-baby</code>)</td>
+              <td class="num">61 (61)</td>
+              <td class="num text-red">0 (0,0%)</td>
+              <td class="num">0 / 0</td>
+              <td class="num text-green"><strong>49 (80,3%)</strong></td>
+              <td class="num text-red">0 (rơi 49)</td>
+              <td class="num">0</td>
+              <td>
+                <div class="mini-bar">
+                  <div class="mini-track"><div class="mini-fill" style="width: 80.3%; background: var(--emerald);"></div></div>
+                  <span>80,3%</span>
+                </div>
+              </td>
+            </tr>
+            <tr>
+              <td><strong>Thực phẩm chức năng</strong> (<code>supplements</code>)</td>
+              <td class="num">53 (53)</td>
+              <td class="num text-red">0 (0,0%)</td>
+              <td class="num">0 / 0</td>
+              <td class="num text-green"><strong>41 (77,4%)</strong></td>
+              <td class="num text-red">0 (rơi 41)</td>
+              <td class="num text-green"><strong>6</strong></td>
+              <td>
+                <div class="mini-bar">
+                  <div class="mini-track"><div class="mini-fill" style="width: 77.4%; background: var(--emerald);"></div></div>
+                  <span>77,4%</span>
+                </div>
+              </td>
+            </tr>
+            <tr>
+              <td><strong>Đồng hồ thông minh</strong> (<code>smartwatches</code>)</td>
+              <td class="num">28 (25)</td>
+              <td class="num">3 (10,7%)</td>
+              <td class="num">0 / 3</td>
+              <td class="num">7 (25,0%)</td>
+              <td class="num text-amber">0 (rơi 7)</td>
+              <td class="num text-amber">17*</td>
+              <td>
+                <div class="mini-bar">
+                  <div class="mini-track"><div class="mini-fill" style="width: 75%; background: var(--amber);"></div></div>
+                  <span>75,0%*</span>
+                </div>
+              </td>
+            </tr>
+            <tr>
+              <td><strong>Tủ lạnh</strong> (<code>refrigerators</code>)</td>
+              <td class="num">58 (58)</td>
+              <td class="num text-sky">26 (44,8%)</td>
+              <td class="num">26 / 0</td>
+              <td class="num text-green">38 (65,5%)</td>
+              <td class="num text-green">25 (rơi 13)</td>
+              <td class="num">0</td>
+              <td>
+                <div class="mini-bar">
+                  <div class="mini-track"><div class="mini-fill" style="width: 67.2%; background: var(--sky);"></div></div>
+                  <span>67,2%</span>
+                </div>
+              </td>
+            </tr>
+            <tr>
+              <td><strong>Tivi</strong> (<code>tvs</code>)</td>
+              <td class="num">34 (34)</td>
+              <td class="num text-sky">13 (38,2%)</td>
+              <td class="num">13 / 0</td>
+              <td class="num text-green">22 (64,7%)</td>
+              <td class="num text-green">13 (rơi 9)</td>
+              <td class="num">0</td>
+              <td>
+                <div class="mini-bar">
+                  <div class="mini-track"><div class="mini-fill" style="width: 64.7%; background: var(--sky);"></div></div>
+                  <span>64,7%</span>
+                </div>
+              </td>
+            </tr>
+            <tr>
+              <td><strong>Máy lọc không khí</strong> (<code>air-purifiers</code>)</td>
+              <td class="num">33 (33)</td>
+              <td class="num text-sky">15 (45,5%)</td>
+              <td class="num">15 / 0</td>
+              <td class="num text-green">20 (60,6%)</td>
+              <td class="num text-green">13 (rơi 7)</td>
+              <td class="num">0</td>
+              <td>
+                <div class="mini-bar">
+                  <div class="mini-track"><div class="mini-fill" style="width: 63.6%; background: var(--sky);"></div></div>
+                  <span>63,6%</span>
+                </div>
+              </td>
+            </tr>
+            <tr>
+              <td><strong>Máy lạnh</strong> (<code>air-conditioners</code>)</td>
+              <td class="num">35 (34)</td>
+              <td class="num text-sky">17 (48,6%)</td>
+              <td class="num">17 / 0</td>
+              <td class="num text-green">22 (62,9%)</td>
+              <td class="num text-green">17 (rơi 5)</td>
+              <td class="num">0</td>
+              <td>
+                <div class="mini-bar">
+                  <div class="mini-track"><div class="mini-fill" style="width: 62.9%; background: var(--sky);"></div></div>
+                  <span>62,9%</span>
+                </div>
+              </td>
+            </tr>
+            <tr>
+              <td><strong>Máy tính bảng</strong> (<code>tablets</code>)</td>
+              <td class="num">48 (39)</td>
+              <td class="num text-sky">22 (45,8%)</td>
+              <td class="num">11 / 18</td>
+              <td class="num">21 (43,8%)</td>
+              <td class="num">10 (rơi 11)</td>
+              <td class="num">0</td>
+              <td>
+                <div class="mini-bar">
+                  <div class="mini-track"><div class="mini-fill" style="width: 62.5%; background: var(--sky);"></div></div>
+                  <span>62,5%</span>
+                </div>
+              </td>
+            </tr>
+            <tr>
+              <td><strong>Máy giặt</strong> (<code>washing-machines</code>)</td>
+              <td class="num">45 (45)</td>
+              <td class="num text-sky">20 (44,4%)</td>
+              <td class="num">20 / 0</td>
+              <td class="num">26 (57,8%)</td>
+              <td class="num text-green">19 (rơi 7)</td>
+              <td class="num">0</td>
+              <td>
+                <div class="mini-bar">
+                  <div class="mini-track"><div class="mini-fill" style="width: 57.8%; background: var(--sky);"></div></div>
+                  <span>57,8%</span>
+                </div>
+              </td>
+            </tr>
+            <tr>
+              <td><strong>Điện thoại</strong> (<code>smartphones</code>)</td>
+              <td class="num">90 (68)</td>
+              <td class="num text-sky">32 (35,6%)</td>
+              <td class="num">16 / 26</td>
+              <td class="num">30 (33,3%)</td>
+              <td class="num">17 (rơi 13)</td>
+              <td class="num">0</td>
+              <td>
+                <div class="mini-bar">
+                  <div class="mini-track"><div class="mini-fill" style="width: 45.6%; background: var(--amber);"></div></div>
+                  <span>45,6%</span>
+                </div>
+              </td>
+            </tr>
+            <tr>
+              <td><strong>Tai nghe</strong> (<code>earbuds</code>)</td>
+              <td class="num">18 (15)</td>
+              <td class="num text-sky">8 (44,4%)</td>
+              <td class="num">2 / 6</td>
+              <td class="num">4 (22,2%)</td>
+              <td class="num">3 (rơi 1)</td>
+              <td class="num">0</td>
+              <td>
+                <div class="mini-bar">
+                  <div class="mini-track"><div class="mini-fill" style="width: 44.4%; background: var(--amber);"></div></div>
+                  <span>44,4%</span>
+                </div>
+              </td>
+            </tr>
+            <tr>
+              <td><strong>Laptop</strong> (<code>laptops</code>)</td>
+              <td class="num">50 (39)</td>
+              <td class="num text-amber">7 (14,0%)</td>
+              <td class="num">7 / 0</td>
+              <td class="num text-amber">12 (24,0%)</td>
+              <td class="num text-amber">4 (rơi 8)</td>
+              <td class="num">0</td>
+              <td>
+                <div class="mini-bar">
+                  <div class="mini-track"><div class="mini-fill" style="width: 30%; background: var(--amber);"></div></div>
+                  <span>30,0%</span>
+                </div>
+              </td>
+            </tr>
+            <tr>
+              <td><strong>Màn hình</strong> (<code>monitors</code>)</td>
+              <td class="num">51 (50)</td>
+              <td class="num text-amber">6 (11,8%)</td>
+              <td class="num">6 / 0</td>
+              <td class="num text-amber">11 (21,6%)</td>
+              <td class="num text-amber">3 (rơi 8)</td>
+              <td class="num">0</td>
+              <td>
+                <div class="mini-bar">
+                  <div class="mini-track"><div class="mini-fill" style="width: 27.5%; background: var(--brand-red);"></div></div>
+                  <span>27,5%</span>
+                </div>
+              </td>
+            </tr>
+            <tr>
+              <td><strong>Máy ảnh &amp; Action Cam</strong> (<code>cameras</code>)</td>
+              <td class="num">30 (29)</td>
+              <td class="num text-red">0 (0,0%)</td>
+              <td class="num">0 / 0</td>
+              <td class="num text-red">1 (3,3%)</td>
+              <td class="num text-red">0 (rơi 1)</td>
+              <td class="num">0</td>
+              <td>
+                <div class="mini-bar">
+                  <div class="mini-track"><div class="mini-fill" style="width: 3.3%; background: var(--brand-red);"></div></div>
+                  <span>3,3%</span>
+                </div>
+              </td>
+            </tr>
+            <tr style="background: rgba(255,255,255,0.035); font-weight: 700;">
+              <td>Tổng 15 danh mục Sản phẩm Vật lý</td>
+              <td class="num">674 (623)</td>
+              <td class="num text-sky">170 (25,2%)</td>
+              <td class="num">134 / 53**</td>
+              <td class="num text-green">341 (50,6%)</td>
+              <td class="num text-amber">125 (rơi 216)</td>
+              <td class="num text-violet">25</td>
+              <td><strong>387 / 674 (57,4%)</strong></td>
+            </tr>
+            <tr style="color: var(--fg-muted);">
+              <td>23 danh mục Phi-sản phẩm (Place/Service/Org)</td>
+              <td class="num">2.810 (2.810)</td>
+              <td class="num">0 (0,0%)</td>
+              <td class="num">0 / 0</td>
+              <td class="num">0 (0,0%)</td>
+              <td class="num">0</td>
+              <td class="num">0</td>
+              <td>0 / 2.810 (đúng thiết kế)</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="section-sub" style="margin-top: 10px;">
+        * Lưu ý <code>smartwatches</code>: toàn bộ 17 chứng nhận là <code>ISO 22810:2010</code> (thông số chống nước 50m/5ATM), nếu loại bỏ lỗi này thì độ phủ thực tế của <code>smartwatches</code> chỉ còn tối đa 35,7% (3 master có mã thị trường và 7 master có xuất xứ trên 28 master).<br />
+        ** Một số master ở <code>smartphones</code> và <code>tablets</code> có đồng thời cả <code>brand_mpn</code> lẫn <code>market_code</code> nên tổng 134 + 53 &gt; 170 master duy nhất. Nếu tính riêng trên <strong>623 master vật lý đã published</strong>: <strong>158</strong> có định danh (25,4%), <strong>336</strong> có xuất xứ (53,9%), <strong>123</strong> lưu được xuất xứ (19,7%), <strong>22</strong> có chứng nhận (3,5%), <strong>369</strong> có ít nhất 1 tín hiệu (59,2%).
+      </p>
+    </section>
+
+    <!-- SECTION 5: PLATFORM BREAKDOWN -->
+    <section id="nen-tang">
+      <div class="section-head">
+        <div>
+          <h2>5. Hiệu suất trích xuất theo từng Nguồn Crawl Sản phẩm Vật lý</h2>
+          <p class="section-sub">Phân tích trên 2.331 listing sản phẩm vật lý (từ 22 nhà bán lẻ/sàn TMĐT) để xác định cần nâng cấp crawler nào trước.</p>
+        </div>
+      </div>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Nguồn Crawl (Platform)</th>
+              <th class="num">Listing</th>
+              <th class="num">Có định danh</th>
+              <th class="num">Có Xuất xứ</th>
+              <th class="num">Có Chứng nhận</th>
+              <th class="num">Chặn Zero-PII</th>
+              <th>Đánh giá hiện trạng dữ liệu</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>MediaMart</strong> (<code>mediamart</code>)</td>
+              <td class="num">158</td>
+              <td class="num text-green"><strong>105 (66,5%)</strong></td>
+              <td class="num text-green"><strong>153 (96,8%)</strong></td>
+              <td class="num">0</td>
+              <td class="num text-amber">12</td>
+              <td><span class="pill pill-green">Tốt nhất về MPN &amp; Xuất xứ</span> (đóng góp 103/149 MPN)</td>
+            </tr>
+            <tr>
+              <td><strong>Tiki</strong> (<code>tiki</code>)</td>
+              <td class="num">183</td>
+              <td class="num text-sky">45 (24,6%)</td>
+              <td class="num text-green"><strong>157 (85,8%)</strong></td>
+              <td class="num text-green"><strong>8</strong></td>
+              <td class="num text-amber">5</td>
+              <td><span class="pill pill-green">Giàu Xuất xứ &amp; ĐKSP</span> (nguồn chính của 7 số ATTP)</td>
+            </tr>
+            <tr>
+              <td><strong>Nguyễn Kim</strong> (<code>nguyenkim</code>)</td>
+              <td class="num">60</td>
+              <td class="num text-sky">10 (16,7%)</td>
+              <td class="num text-green"><strong>49 (81,7%)</strong></td>
+              <td class="num">1</td>
+              <td class="num">0</td>
+              <td><span class="pill pill-sky">Tốt về Xuất xứ điện máy</span></td>
+            </tr>
+            <tr>
+              <td><strong>Pico</strong> (<code>pico</code>)</td>
+              <td class="num">49</td>
+              <td class="num">3 (6,1%)</td>
+              <td class="num text-green"><strong>42 (85,7%)</strong></td>
+              <td class="num">0</td>
+              <td class="num">0</td>
+              <td><span class="pill pill-sky">Tốt về Xuất xứ</span>, thiếu MPN/GTIN</td>
+            </tr>
+            <tr>
+              <td><strong>AVAKids / Con Cưng / KidsPlaza / Pharmacity</strong></td>
+              <td class="num">53</td>
+              <td class="num text-red"><strong>0 (0,0%)</strong></td>
+              <td class="num text-green"><strong>40 (75,5%)</strong></td>
+              <td class="num text-red"><strong>0</strong></td>
+              <td class="num">0</td>
+              <td><span class="pill pill-amber">Thiếu hoàn toàn GTIN &amp; CBMP/ĐKSP</span> (AVAKids 15/15, Con Cưng 11/11 có xuất xứ)</td>
+            </tr>
+            <tr>
+              <td><strong>CellphoneS</strong> (<code>cellphones</code>)</td>
+              <td class="num">331</td>
+              <td class="num text-amber">18 (5,4%)</td>
+              <td class="num text-red">6 (1,8%)</td>
+              <td class="num text-amber">8*</td>
+              <td class="num">3</td>
+              <td><span class="pill pill-red">Nguồn lớn nhất nhưng gần như trống Xuất xứ/GTIN</span></td>
+            </tr>
+            <tr>
+              <td><strong>Điện Máy Xanh / TGDD / TopZone</strong></td>
+              <td class="num">429</td>
+              <td class="num text-red"><strong>0 (0,0%)</strong></td>
+              <td class="num text-red"><strong>0 (0,0%)</strong></td>
+              <td class="num text-amber">33*</td>
+              <td class="num text-amber">40</td>
+              <td><span class="pill pill-red">0 định danh, 0 xuất xứ</span> (33 chứng nhận đều là ISO 22810)</td>
+            </tr>
+            <tr>
+              <td><strong>FPT Shop / Hoàng Hà / Di Động Việt / Clickbuy</strong></td>
+              <td class="num">544</td>
+              <td class="num text-amber">27 (5,0%)</td>
+              <td class="num text-red"><strong>0 (0,0%)</strong></td>
+              <td class="num">0</td>
+              <td class="num">0</td>
+              <td><span class="pill pill-red">Thiếu cấu trúc attributes</span> (Di Động Việt 0/120, FPT 7/187, Hoàng Hà 6/122 có attributes)</td>
+            </tr>
+            <tr>
+              <td><strong>Phong Vũ / HACOM / An Phát PC / ShopDunk</strong></td>
+              <td class="num">252</td>
+              <td class="num text-sky">62 (24,6%)</td>
+              <td class="num text-amber">12 (4,8%)</td>
+              <td class="num text-amber">2*</td>
+              <td class="num">0</td>
+              <td><span class="pill pill-amber">Có MPN/Market code</span> (HACOM có 8 mã SKU nội bộ lọt vào MPN)</td>
+            </tr>
+            <tr>
+              <td><strong>Viettel Store</strong> (<code>viettelstore</code>)</td>
+              <td class="num">114</td>
+              <td class="num">3 (2,6%)</td>
+              <td class="num text-red">0 (0,0%)</td>
+              <td class="num text-amber">12*</td>
+              <td class="num">0</td>
+              <td><span class="pill pill-red">Thiếu GTIN/Xuất xứ</span> (12 chứng nhận là ISO 22810)</td>
+            </tr>
+            <tr>
+              <td><strong>Shopee &amp; Lazada</strong> (<code>shopee</code>, <code>lazada</code>)</td>
+              <td class="num">145</td>
+              <td class="num text-amber">10 (6,9%)</td>
+              <td class="num text-red"><strong>0 (0,0%)</strong></td>
+              <td class="num">0</td>
+              <td class="num text-amber">57</td>
+              <td><span class="pill pill-red">0 xuất xứ, 0 GTIN</span>; Shopee nhiều hotline trong mô tả (57 chặn PII)</td>
+            </tr>
+            <tr>
+              <td><strong>GearVN &amp; MemoryZone</strong></td>
+              <td class="num">13</td>
+              <td class="num">1 (7,7%)</td>
+              <td class="num">0 (0,0%)</td>
+              <td class="num">0</td>
+              <td class="num">0</td>
+              <td><span class="pill pill-muted">Mẫu nhỏ, thiếu trường nguồn gốc</span></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="section-sub" style="margin-top: 8px;">* Các số chứng nhận đánh dấu sao ở CellphoneS, DMX, TGDD, TopZone, ViettelStore, ShopDunk đều là thông số chống nước đồng hồ <code>ISO 22810:2010</code>.</p>
+    </section>
+
+    <!-- SECTION 6: ROOT-CAUSE GAP ANALYSIS -->
+    <section id="nguyen-nhan">
+      <div class="section-head">
+        <div>
+          <h2>6. Phân tích 5 Nguyên nhân Gốc (Root-Cause Gap Analysis)</h2>
+          <p class="section-sub">Tách bạch lỗi do dữ liệu crawler chưa thu thập với lỗi do luật trích xuất/kiến trúc lưu trữ.</p>
+        </div>
+      </div>
+
+      <div class="finding-list">
+        <div class="finding-card">
+          <div class="finding-head">
+            <h3 class="finding-title">1. [Crawler Gap - P0] 0 mã GTIN/EAN/UPC trên toàn bộ 6.060 bản ghi</h3>
+            <span class="pill pill-red">Ảnh hưởng: 100% tính năng quét mã vạch</span>
+          </div>
+          <p class="finding-body">
+            Kiểm kê toàn bộ tên khóa thuộc tính trong <code>rate.products.attributes</code> và <code>rate.master_products.specifications</code> xác nhận <strong>không có bất kỳ khóa nào tên EAN, GTIN, UPC, JAN hay Mã vạch</strong>. Các crawler hiện tại chỉ lưu <code>Model Key</code> (660), <code>SKU</code> (429), <code>Mã sản phẩm</code> (165), <code>Model</code> (69), <code>MPN</code> (45). Ngay cả trong phần mô tả dài, 19 đoạn khớp chuỗi con "ean" đều là từ tiếng Anh thông thường (<em>Jean</em>, <em>Clean</em>, <em>Ocean</em>, <em>Cleanser</em>, <em>L-Theanine</em>), hoàn toàn không có mã vạch thật. Đây <strong>không phải lỗi extractor</strong> mà là do crawler chưa đọc thẻ JSON-LD <code>gtin13</code>/<code>gtin</code> hoặc API trường mã vạch của sàn.
+          </p>
+        </div>
+
+        <div class="finding-card">
+          <div class="finding-head">
+            <h3 class="finding-title">2. [Architecture Gap - P0] 216/341 sản phẩm có xuất xứ hợp lệ (63,3%) bị rơi khi chạy <code>origin:backfill</code></h3>
+            <span class="pill pill-red">Mất 100% Mẹ &amp; Bé, 100% TPCN, 97,3% Mỹ phẩm</span>
+          </div>
+          <p class="finding-body">
+            Bộ trích xuất tìm ra <code>country_of_origin</code> chuẩn cho <strong>341</strong> master vật lý (gồm <strong>92,5%</strong> Mỹ phẩm, <strong>80,3%</strong> Mẹ &amp; Bé, <strong>77,4%</strong> Thực phẩm chức năng). Tuy nhiên, bảng <code>rate.product_identifiers</code> chỉ lưu <code>country_of_origin</code> đi kèm một dòng định danh. Kết quả là: (a) <strong>206</strong> master có xuất xứ nhưng không có GTIN/MPN/market_code bị bỏ qua hoàn toàn; (b) <strong>10</strong> master có cả xuất xứ lẫn định danh vẫn bị ghi <code>NULL</code> (<strong>8</strong> master do xuất xứ và định danh nằm trên 2 listing khác nhau của cùng 1 master mà planner chưa gộp xuất xứ đồng thuận ở cấp master; <strong>2</strong> master bị chủ động đặt <code>NULL</code> do xung đột quốc gia <code>VN</code> vs <code>CN</code>).
+          </p>
+        </div>
+
+        <div class="finding-card">
+          <div class="finding-head">
+            <h3 class="finding-title">3. [Extractor Precision Bug - P0] Dương tính giả <code>ISO 22810:2010</code> (65,4% chứng nhận) &amp; SKU nội bộ HACOM (5,4% MPN)</h3>
+            <span class="pill pill-amber">Phát hiện kịp thời trước khi ghi Production</span>
+          </div>
+          <p class="finding-body">
+            (a) <strong>Chứng nhận:</strong> <strong>17/26</strong> dòng dự kiến ghi vào <code>rate.product_certifications</code> là <code>ISO 22810:2010</code> (tiêu chuẩn kiểm thử chống nước 50m/5ATM của Apple Watch/smartwatch), không phải chứng nhận hệ thống sản xuất GMP/HACCP/ISO. Cần loại trừ nhóm ISO thông số vật lý (như <code>ISO 22810</code>, <code>ISO 2813</code>, dải nhạy sáng camera ISO...) khỏi <code>gmp_haccp_iso</code>.<br />
+            (b) <strong>MPN:</strong> <strong>8/149</strong> dòng <code>brand_mpn</code> đến từ <code>hacom.vn</code> mang mã SKU nội bộ nhà bán lẻ (<code>DTAP0341</code>, <code>DTAP0281</code>, <code>MTBP0324</code>, <code>TNSO0311</code>...) nằm trong thuộc tính <code>Mã sản phẩm</code>. Cần bổ sung bộ lọc tiền tố SKU nội bộ nhà bán lẻ trước khi ghi vào <code>brand_mpn</code>.
+          </p>
+        </div>
+
+        <div class="finding-card">
+          <div class="finding-head">
+            <h3 class="finding-title">4. [Extractor Quick-Win - P1] Bỏ sót 140 master có sẵn <code>custom_fields.origin_country</code> + mã MacBook <code>SA/A</code> + chính tả <em>"Thụy Sỹ"</em></h3>
+            <span class="pill pill-sky">Tăng ngay độ phủ mà không cần crawl lại</span>
+          </div>
+          <p class="finding-body">
+            Trong <code>rate.master_products.specifications</code> hiện đã có sẵn <strong>140</strong> bản ghi chứa <code>custom_fields.origin_country</code> (và <strong>134</strong> bản ghi có <code>custom:origin_country</code>), nhưng bộ trích xuất chỉ đọc khóa phẳng cấp 1 nên trích xuất được <strong>0/140</strong>. Ngoài ra, bổ sung mã thị trường chính hãng Việt Nam cho MacBook/Apple Watch (<code>SA/A</code>, ví dụ <code>MDHA4SA/A</code>, <code>MF0J4SA/A</code>) và biến thể chính tả <em>"Thụy Sỹ"</em> -> <code>CH</code> sẽ tăng ngay độ phủ sạch.
+          </p>
+        </div>
+
+        <div class="finding-card">
+          <div class="finding-head">
+            <h3 class="finding-title">5. [Crawler Gap - P1] 0 chứng nhận CBMP Mỹ phẩm &amp; 0 hợp quy CR/ICT Điện tử</h3>
+            <span class="pill pill-amber">Thiếu dữ liệu nguồn ở mô tả &amp; thuộc tính</span>
+          </div>
+          <p class="finding-body">
+            Các mô tả crawl hiện tại có <strong>0</strong> lần nhắc tới số công bố mỹ phẩm (<code>CBMP</code>) và <strong>0</strong> lần nhắc tới mã hợp quy <code>QCVN</code>/<code>ICT</code> trên sản phẩm vật lý (4 lần khớp chữ "hợp quy" trong mô tả là cụm <em>"phức hợp quy mô..."</em> ở danh mục Dự án BĐS). Riêng nhóm <code>supplements</code> đã có sẵn <strong>7</strong> số đăng ký Cục ATTP chuẩn xác từ Tiki (ví dụ <code>1827/2022/ĐKSP</code>, <code>25634/2017/ATTP-XNCB</code>) chứng tỏ regex ATTP hoạt động rất chuẩn khi dữ liệu nguồn có mặt.
+          </p>
+        </div>
+      </div>
+    </section>
+
+    <!-- SECTION 7: RECOMMENDATIONS & ROADMAP -->
+    <section id="khuyen-nghi">
+      <div class="section-head">
+        <div>
+          <h2>7. Lộ trình Đề xuất cho Wave 2.5 trước khi bật <code>--apply</code></h2>
+          <p class="section-sub">Thực hiện tuần tự 3 bước gọn để đạt dữ liệu sạch 100% và có GTIN thật trước khi ghi xuống Production.</p>
+        </div>
+        <span class="badge badge-red">Ưu tiên theo tác động</span>
+      </div>
+
+      <div class="roadmap-grid">
+        <div class="step-card">
+          <span class="step-num pill-red">BƯỚC 1 · P0 (0,5 ngày)</span>
+          <h3>Khóa lỗi chính xác &amp; hốt nhanh Quick-Win ở Extractor</h3>
+          <ul>
+            <li><strong>Chặn dương tính giả chứng nhận:</strong> Loại <code>ISO 22810</code> (chống nước đồng hồ) và thông số độ nhạy sáng camera ISO khỏi <code>gmp_haccp_iso</code>.</li>
+            <li><strong>Lọc SKU nội bộ khỏi <code>brand_mpn</code>:</strong> Loại mẫu SKU nội bộ bán lẻ (<code>DTAP*</code>, <code>MTBP*</code>, <code>TNSO*</code> từ HACOM).</li>
+            <li><strong>Đọc khóa lồng &amp; mở rộng chuẩn hóa:</strong> Hỗ trợ <code>specifications.custom_fields.origin_country</code> (140 master sẵn có), thêm biến thể <em>"Thụy Sỹ"</em> -> <code>CH</code>, và bổ sung <code>SA/A</code> vào <code>market_code</code>.</li>
+            <li><strong>Gộp xuất xứ đồng thuận cấp master:</strong> Kế thừa <code>country_of_origin</code> không mâu thuẫn giữa các listing cùng <code>master_product_id</code> trong <code>planOriginBackfill</code> (cứu 8 trên 10 master đang bị <code>NULL</code>).</li>
+          </ul>
+        </div>
+
+        <div class="step-card">
+          <span class="step-num pill-amber">BƯỚC 2 · P1 (1 - 2 ngày)</span>
+          <h3>Làm giàu GTIN/Barcode &amp; CBMP/ĐKSP ở tầng Crawler</h3>
+          <ul>
+            <li><strong>Thu thập JSON-LD &amp; API mã vạch:</strong> Bổ sung lấy <code>gtin13</code>/<code>gtin</code>/<code>mpn</code>/<code>sku</code> từ Schema.org JSON-LD và trường thuộc tính của Tiki, CellphoneS, TGDD/DMX, FPT Shop, Pharmacity, AVAKids, Con Cưng, KidsPlaza.</li>
+            <li><strong>Ưu tiên nhóm rủi ro hàng giả cao (FMCG):</strong> Tập trung trước vào <code>cosmetics</code> (40 SP), <code>supplements</code> (53 SP), <code>mother-baby</code> (61 SP) để lấy đồng thời <strong>EAN-13</strong> + <strong>Số CBMP / ĐKSP</strong>.</li>
+            <li><strong>Bổ sung thuộc tính cho nhóm công nghệ lớn:</strong> Khắc phục việc Di Động Việt, FPT Shop, Hoàng Hà, TGDD/DMX, Shopee hiện gần như chưa lưu mục <code>Xuất xứ</code> và <code>Mã sản phẩm</code> vào <code>rate.products.attributes</code>.</li>
+          </ul>
+        </div>
+
+        <div class="step-card">
+          <span class="step-num pill-green">BƯỚC 3 · P2 (Quyết định &amp; Rollout)</span>
+          <h3>Chốt cách lưu Xuất xứ cho 206 SP chưa có mã &amp; Chạy <code>--apply</code> theo lô</h3>
+          <ul>
+            <li><strong>Giữ lại 206 master có xuất xứ:</strong> Sau khi có GTIN từ Bước 2, tỷ lệ master có định danh sẽ tăng mạnh. Với nhóm FMCG vẫn chưa có mã vạch, cân nhắc lưu xuất xứ đồng thuận lên thuộc tính chuẩn ở cấp master (hoặc qua migration <code>DOS-Me</code> khi JOY duyệt) thay vì bỏ rơi.</li>
+            <li><strong>Chạy lại Dry-Run kiểm chứng:</strong> Chỉ cấp phép chạy <code>--apply</code> khi <code>zero_pii_audit.passed === true</code>, tỷ lệ chứng nhận lỗi = <strong>0%</strong>, và <code>ean13/gtin</code> &gt; 0.</li>
+            <li><strong>Ghi theo lô có kiểm soát (chỉ chạy 1 tiến trình <code>--apply</code> tại một thời điểm):</strong> Chạy <code>pnpm --filter @repo/crawlers origin:backfill -- --from-db --limit 500 --batch-size 100 --apply</code>, sau đó nối lô tiếp theo bằng <code>--after-product-id &lt;next_cursor&gt;</code> (và <code>--after-master-id &lt;next_cursor&gt;</code> khi chuyển sang bảng master) lấy từ báo cáo lô trước (idempotent: <code>product_identifiers</code> dùng <code>ON CONFLICT DO NOTHING</code>; <code>product_certifications</code> pre-query rồi insert), kiểm tra trực tiếp trên <code>rate.vn</code> sau mỗi lô.</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="container">
+      <strong>Ghi chú phương pháp &amp; Bằng chứng thực thi:</strong> Dữ liệu được chụp chỉ đọc từ Production Supabase (<code>gulptwduchsjcsbndmua</code>) vào ngày 19/12/2026 qua truy vấn <code>SELECT</code> phân trang keyset (0 lệnh DDL/DML). Đã chạy trực tiếp <code>pnpm --filter @repo/crawlers origin:backfill</code> (mặc định <code>apply = false</code>) và <code>pnpm --filter @repo/crawlers origin:dry-run</code> trên tệp tạm ngoài git (đã xóa sau khi tổng hợp). Xác nhận <code>zero_pii_audit.passed === true</code>, <code>violation_count === 0</code>, không chứa bất kỳ PII thô nào. Tài liệu thuộc issue <code>DOS/Rate#4396</code>.
+    </div>
+  </footer>
+</body>
+</html>

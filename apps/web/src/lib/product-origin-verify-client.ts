@@ -686,6 +686,7 @@ export type OriginProofFailureReason =
   | 'CRYPTO_UNAVAILABLE'
   | 'NETWORK_ERROR'
   | 'TIMEOUT'
+  | 'REFRESH_RATE_LIMITED'
   | 'ATTESTATION_HTTP_ERROR'
   | 'EVIDENCE_HTTP_ERROR'
   | 'ATTESTATION_NOT_FOUND'
@@ -1680,12 +1681,37 @@ function computeGtinMod10CheckDigitBrowser(
  */
 export const MAX_REFRESH_LOOKUP_GTIN_CANDIDATES = 3;
 
+function validateRefreshLookupGtin(raw: string): string | null {
+  const digits = raw.replace(/[\s-]+/g, '');
+  if (!PURE_DIGITS_RE.test(digits)) return null;
+  if (
+    digits.length !== 8 &&
+    digits.length !== 12 &&
+    digits.length !== 13 &&
+    digits.length !== 14
+  ) {
+    return null;
+  }
+  const expectedCheck = computeGtinMod10CheckDigitBrowser(digits.slice(0, -1));
+  const actualCheck = digits.charCodeAt(digits.length - 1) - 48;
+  if (expectedCheck === null || expectedCheck !== actualCheck) {
+    return null;
+  }
+  return digits;
+}
+
 /**
  * Selects up to `maxCandidates` unique, privacy-safe retail GTINs (8/12/13/14
- * digits with valid GS1 Mod-10 check digit) from `expectedGtin` /
- * `expectedGtins` in priority order, deduplicated by canonical 14-digit form.
- * Strictly rejects 15-digit IMEIs, 16-digit IMEISVs, serial numbers, and
- * malformed codes so sensitive device identifiers never leave the browser.
+ * digits with valid GS1 Mod-10 check digit) for live DB attestation refresh.
+ *
+ * - When an explicit valid `expectedGtin` (e.g. a scanned barcode) is provided,
+ *   returns ONLY that validated GTIN without fanning out to extra
+ *   `expectedGtins` candidates (DOS/Rate#4395).
+ * - Otherwise selects up to `maxCandidates` deduplicated valid GTINs from
+ *   `expectedGtins` in priority order (capped at
+ *   `MAX_REFRESH_LOOKUP_GTIN_CANDIDATES`) for multi-GTIN PDP callers.
+ * - Strictly rejects 15-digit IMEIs, 16-digit IMEISVs, serial numbers, and
+ *   malformed codes so sensitive device identifiers never leave the browser.
  */
 export function selectRefreshLookupGtins(
   expectedGtin?: string | null,
@@ -1700,43 +1726,28 @@ export function selectRefreshLookupGtins(
       : 0;
   if (limit === 0) return [];
 
-  const candidates: string[] = [];
   if (typeof expectedGtin === 'string' && expectedGtin.trim().length > 0) {
-    candidates.push(expectedGtin);
-  }
-  if (Array.isArray(expectedGtins)) {
-    for (const candidate of expectedGtins) {
-      if (typeof candidate === 'string' && candidate.trim().length > 0) {
-        candidates.push(candidate);
-      }
+    const validatedExplicit = validateRefreshLookupGtin(expectedGtin);
+    if (validatedExplicit !== null) {
+      return [validatedExplicit];
     }
   }
 
   const seenGtin14 = new Set<string>();
   const selected: string[] = [];
-  for (const raw of candidates) {
-    if (selected.length >= limit) break;
-    const digits = raw.replace(/[\s-]+/g, '');
-    if (!PURE_DIGITS_RE.test(digits)) continue;
-    if (
-      digits.length !== 8 &&
-      digits.length !== 12 &&
-      digits.length !== 13 &&
-      digits.length !== 14
-    ) {
-      continue;
+  if (Array.isArray(expectedGtins)) {
+    for (const candidate of expectedGtins) {
+      if (selected.length >= limit) break;
+      if (typeof candidate !== 'string' || candidate.trim().length === 0) {
+        continue;
+      }
+      const digits = validateRefreshLookupGtin(candidate);
+      if (digits === null) continue;
+      const canonicalGtin14 = digits.padStart(14, '0');
+      if (seenGtin14.has(canonicalGtin14)) continue;
+      seenGtin14.add(canonicalGtin14);
+      selected.push(digits);
     }
-    const expectedCheck = computeGtinMod10CheckDigitBrowser(
-      digits.slice(0, -1)
-    );
-    const actualCheck = digits.charCodeAt(digits.length - 1) - 48;
-    if (expectedCheck === null || expectedCheck !== actualCheck) {
-      continue;
-    }
-    const canonicalGtin14 = digits.padStart(14, '0');
-    if (seenGtin14.has(canonicalGtin14)) continue;
-    seenGtin14.add(canonicalGtin14);
-    selected.push(digits);
   }
   return selected;
 }
@@ -1769,6 +1780,7 @@ export interface RefreshAttestationLookupResult {
   readonly summary: ProductAttestationSummary;
   readonly refreshed: boolean;
   readonly uidChanged: boolean;
+  readonly refreshThrottled: boolean;
 }
 
 export function buildUnavailableOriginProofResult(
@@ -1829,6 +1841,7 @@ export function resolveRefreshedAttestationSummary(
     summary: currentSummary,
     refreshed: false,
     uidChanged: false,
+    refreshThrottled: false,
   };
 
   if (freshSummary.chainId !== currentSummary.chainId) {
@@ -1869,6 +1882,7 @@ export function resolveRefreshedAttestationSummary(
     summary: freshSummary,
     refreshed: true,
     uidChanged: !sameUid,
+    refreshThrottled: false,
   };
 }
 
@@ -1878,13 +1892,16 @@ export function resolveRefreshedAttestationSummary(
  *
  * - Immediately detects DB-only `revoked` / `regulatory_revoked`, `superseded`,
  *   or `expired` transitions, as well as a newer replacement attestation UID.
- * - Iterates up to `MAX_REFRESH_LOOKUP_GTIN_CANDIDATES` deduplicated valid
- *   GTINs from `expectedGtin` + `expectedGtins` sharing a single AbortSignal
+ * - When an explicit valid `expectedGtin` is provided, probes only that
+ *   validated GTIN; otherwise iterates up to `MAX_REFRESH_LOOKUP_GTIN_CANDIDATES`
+ *   deduplicated valid GTINs from `expectedGtins` sharing a single AbortSignal
  *   and timeout budget when an earlier candidate matches a different legacy
  *   `masterProductId` or is unmatched, failing closed if none match.
  * - Strictly preserves product & chain binding (`expectedMasterProductId` and
  *   `chainId`) before adopting a refreshed summary.
- * - Fails safe on network/HTTP/timeout/malformed lookup errors by returning the
+ * - Propagates `refreshThrottled: true` on HTTP 429 so callers fail closed
+ *   rather than verifying a potentially stale cached summary (DOS/Rate#4395);
+ *   other transient lookup errors return `refreshThrottled: false` with the
  *   original summary so fail-closed on-chain verification still runs.
  */
 export async function refreshAttestationSummaryFromOriginLookup(
@@ -1894,6 +1911,7 @@ export async function refreshAttestationSummaryFromOriginLookup(
     summary: input.currentSummary,
     refreshed: false,
     uidChanged: false,
+    refreshThrottled: false,
   };
 
   const expectedId =
@@ -1967,9 +1985,19 @@ export async function refreshAttestationSummaryFromOriginLookup(
         // Server-side 400 (e.g. INVALID_GTIN) does not burn `?fresh=1` quota
         // and only invalidates this single candidate; stop immediately on
         // 429/5xx/other errors so we never fan out against a throttled or
-        // unhealthy origin.
+        // unhealthy origin. Propagate `refreshThrottled: true` on 429 so
+        // callers fail closed instead of verifying a potentially stale summary
+        // (DOS/Rate#4395).
         if (res.status === 400) {
           continue;
+        }
+        if (res.status === 429) {
+          return {
+            summary: input.currentSummary,
+            refreshed: false,
+            uidChanged: false,
+            refreshThrottled: true,
+          };
         }
         return unchanged;
       }
@@ -2078,6 +2106,8 @@ export interface DosChainOriginVerifyLabels {
   readonly resultMismatchDesc: string;
   readonly resultUnavailableTitle: string;
   readonly resultUnavailableDesc: string;
+  readonly resultRateLimitedTitle: string;
+  readonly resultRateLimitedDesc: string;
   readonly fieldNetwork: string;
   readonly fieldUid: string;
   readonly fieldLocalSha256: string;
@@ -2124,6 +2154,8 @@ export const DOS_CHAIN_VERIFY_LABEL_SUFFIXES = [
   'ResultMismatchDesc',
   'ResultUnavailableTitle',
   'ResultUnavailableDesc',
+  'ResultRateLimitedTitle',
+  'ResultRateLimitedDesc',
   'FieldNetwork',
   'FieldUid',
   'FieldLocalSha256',
@@ -2176,6 +2208,8 @@ export function buildDosChainVerifyLabels(
     resultMismatchDesc: k('ResultMismatchDesc'),
     resultUnavailableTitle: k('ResultUnavailableTitle'),
     resultUnavailableDesc: k('ResultUnavailableDesc'),
+    resultRateLimitedTitle: k('ResultRateLimitedTitle'),
+    resultRateLimitedDesc: k('ResultRateLimitedDesc'),
     fieldNetwork: k('FieldNetwork'),
     fieldUid: k('FieldUid'),
     fieldLocalSha256: k('FieldLocalSha256'),
