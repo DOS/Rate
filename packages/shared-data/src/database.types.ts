@@ -1219,6 +1219,144 @@ export type Database = {
           },
         ];
       };
+      product_attestation_revocation_outbox: {
+        Row: {
+          attempt_count: number;
+          attestation_id: string;
+          attestation_uid: string;
+          chain_id: number;
+          created_at: string;
+          evidence_hash: string | null;
+          id: string;
+          last_error: string | null;
+          next_attempt_at: string;
+          processed_at: string | null;
+          revocation_reason: string;
+          revocation_tx_hash: string | null;
+          schema_uid: string;
+          status: string;
+          updated_at: string;
+        };
+        Insert: {
+          attempt_count?: number;
+          attestation_id: string;
+          attestation_uid: string;
+          chain_id: number;
+          created_at?: string;
+          evidence_hash?: string | null;
+          id?: string;
+          last_error?: string | null;
+          next_attempt_at?: string;
+          processed_at?: string | null;
+          revocation_reason: string;
+          revocation_tx_hash?: string | null;
+          schema_uid: string;
+          status?: string;
+          updated_at?: string;
+        };
+        Update: {
+          attempt_count?: number;
+          attestation_id?: string;
+          attestation_uid?: string;
+          chain_id?: number;
+          created_at?: string;
+          evidence_hash?: string | null;
+          id?: string;
+          last_error?: string | null;
+          next_attempt_at?: string;
+          processed_at?: string | null;
+          revocation_reason?: string;
+          revocation_tx_hash?: string | null;
+          schema_uid?: string;
+          status?: string;
+          updated_at?: string;
+        };
+        Relationships: [
+          {
+            foreignKeyName: 'product_attestation_outbox_attestation_fk';
+            columns: [
+              'attestation_id',
+              'attestation_uid',
+              'chain_id',
+              'schema_uid',
+            ];
+            referencedRelation: 'product_attestations';
+            referencedColumns: [
+              'id',
+              'attestation_uid',
+              'chain_id',
+              'schema_uid',
+            ];
+          },
+        ];
+      };
+      product_attestations: {
+        Row: {
+          active_cert_count: number;
+          attestation_uid: string;
+          canonical_jcs_bytes: string;
+          chain_id: number;
+          created_at: string;
+          evidence_bundle_hash: string;
+          expires_at: string | null;
+          id: string;
+          master_product_id: string;
+          revocation_reason: string | null;
+          revoked_at: string | null;
+          schema_uid: string;
+          status: string;
+          superseded_by_uid: string | null;
+          tx_hash: string;
+          updated_at: string;
+          verifier_tier: number;
+        };
+        Insert: {
+          active_cert_count: number;
+          attestation_uid: string;
+          canonical_jcs_bytes: string;
+          chain_id: number;
+          created_at?: string;
+          evidence_bundle_hash: string;
+          expires_at?: string | null;
+          id?: string;
+          master_product_id: string;
+          revocation_reason?: string | null;
+          revoked_at?: string | null;
+          schema_uid: string;
+          status?: string;
+          superseded_by_uid?: string | null;
+          tx_hash: string;
+          updated_at?: string;
+          verifier_tier: number;
+        };
+        Update: {
+          active_cert_count?: number;
+          attestation_uid?: string;
+          canonical_jcs_bytes?: string;
+          chain_id?: number;
+          created_at?: string;
+          evidence_bundle_hash?: string;
+          expires_at?: string | null;
+          id?: string;
+          master_product_id?: string;
+          revocation_reason?: string | null;
+          revoked_at?: string | null;
+          schema_uid?: string;
+          status?: string;
+          superseded_by_uid?: string | null;
+          tx_hash?: string;
+          updated_at?: string;
+          verifier_tier?: number;
+        };
+        Relationships: [
+          {
+            foreignKeyName: 'product_attestations_master_product_id_fkey';
+            columns: ['master_product_id'];
+            referencedRelation: 'master_products';
+            referencedColumns: ['id'];
+          },
+        ];
+      };
       product_certifications: {
         Row: {
           cert_number: string;

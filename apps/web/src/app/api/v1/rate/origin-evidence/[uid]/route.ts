@@ -1,0 +1,274 @@
+import { timingSafeEqual } from 'node:crypto';
+import { NextRequest, NextResponse } from 'next/server';
+import { createLogger, serializeError } from '@/lib/logger';
+import {
+  computeSha256Hex,
+  normalizeHex32,
+  parseOriginEvidenceUidParam,
+} from '@/lib/product-origin-attestation';
+import { isOriginSchemaMissingError } from '@/lib/product-origin-profile';
+import { getRateClient } from '@/lib/rate-api';
+import {
+  PUBLIC_API_CORS_HEADERS,
+  buildPublicPolicyRateLimitHeaders,
+  buildRateLimitHeaders,
+  extractClientRateLimitKey,
+  inspectRateLimitResponse,
+  inspectRateLimiter,
+  jsonApiError,
+  type RateLimitCheckResult,
+} from '@/server/rate/api-handler';
+
+const log = createLogger('api.rate.origin-evidence');
+
+const EVIDENCE_CORS_HEADERS: Record<string, string> = {
+  ...PUBLIC_API_CORS_HEADERS,
+  'Access-Control-Expose-Headers':
+    'RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy, X-Rate-Data-Freshness, X-Content-SHA256',
+};
+
+const PUBLIC_API_ERROR_HEADERS: Record<string, string> = {
+  ...EVIDENCE_CORS_HEADERS,
+  'Cache-Control': 'no-store',
+  'X-Content-Type-Options': 'nosniff',
+};
+
+const NOT_FOUND_CACHE_CONTROL =
+  'public, s-maxage=60, stale-while-revalidate=120';
+const IMMUTABLE_CACHE_CONTROL = 'public, max-age=31536000, immutable';
+const utf8Encoder = new TextEncoder();
+
+interface OriginEvidenceRouteContext {
+  params: Promise<{ uid: string }>;
+}
+
+function safeRequestHeaders(request: NextRequest | Request): Headers {
+  try {
+    const raw = (request as { headers?: unknown }).headers;
+    if (raw instanceof Headers) return raw;
+    return new Headers(raw as HeadersInit | undefined);
+  } catch {
+    return new Headers();
+  }
+}
+
+async function resolveUidParam(
+  context: OriginEvidenceRouteContext | undefined | null
+): Promise<string> {
+  try {
+    const paramsPromise = context?.params;
+    if (!paramsPromise) return '';
+    const resolved = await paramsPromise;
+    if (
+      resolved === null ||
+      typeof resolved !== 'object' ||
+      Array.isArray(resolved)
+    ) {
+      return '';
+    }
+    const rawUid = Object.prototype.hasOwnProperty.call(resolved, 'uid')
+      ? (resolved as Record<string, unknown>).uid
+      : undefined;
+    return typeof rawUid === 'string' ? rawUid : '';
+  } catch {
+    return '';
+  }
+}
+
+function hashesMatchConstantTime(
+  actualHex: string,
+  expectedHex: string
+): boolean {
+  const a = Buffer.from(actualHex, 'ascii');
+  const b = Buffer.from(expectedHex, 'ascii');
+  if (a.length !== b.length) return false;
+  return timingSafeEqual(a, b);
+}
+
+function buildNotFoundResponse(rateLimitLimit: number): NextResponse {
+  return NextResponse.json(
+    {
+      ok: false,
+      code: 'EVIDENCE_NOT_FOUND',
+      error: 'Attestation evidence not found.',
+    },
+    {
+      status: 404,
+      headers: {
+        ...EVIDENCE_CORS_HEADERS,
+        ...buildPublicPolicyRateLimitHeaders(rateLimitLimit, 60),
+        'Cache-Control': NOT_FOUND_CACHE_CONTROL,
+        'X-Content-Type-Options': 'nosniff',
+      },
+    }
+  );
+}
+
+export async function OPTIONS() {
+  return new NextResponse(null, {
+    status: 204,
+    headers: {
+      ...EVIDENCE_CORS_HEADERS,
+      'X-Content-Type-Options': 'nosniff',
+    },
+  });
+}
+
+/**
+ * GET /api/v1/rate/origin-evidence/[uid]
+ *
+ * Serves the immutable RFC 8785 (JCS) canonical evidence UTF-8 bytes for a
+ * DOS Chain EAS product origin attestation (DOS/Rate#4358).
+ * - Accepts `0x<64-hex>` or `0x<64-hex>.json` UID parameter; returns 400 on
+ *   invalid format.
+ * - Reads `canonical_jcs_bytes` from `rate.product_attestations` via the
+ *   read-only anon client; gracefully returns 404 with short CDN cache if the
+ *   table has not yet rolled out or no row exists.
+ * - Fail-closed integrity verification: recomputes SHA-256 over the exact raw
+ *   UTF-8 bytes and verifies it matches `evidence_bundle_hash` (returns 500 on
+ *   any mismatch or corruption).
+ * - Returns raw bytes verbatim without re-serialization, along with immutable
+ *   CDN caching and `X-Content-SHA256`.
+ */
+export async function GET(
+  request: NextRequest | Request,
+  context: OriginEvidenceRouteContext
+) {
+  let rateLimitCheck: RateLimitCheckResult | null = null;
+  try {
+    rateLimitCheck = inspectRateLimiter.check(
+      extractClientRateLimitKey(safeRequestHeaders(request))
+    );
+    if (!rateLimitCheck.allowed) {
+      return inspectRateLimitResponse(PUBLIC_API_ERROR_HEADERS, rateLimitCheck);
+    }
+
+    const rawUid = await resolveUidParam(context);
+    const normalizedUid = parseOriginEvidenceUidParam(rawUid);
+    if (!normalizedUid) {
+      return NextResponse.json(
+        {
+          ok: false,
+          code: 'INVALID_ATTESTATION_UID',
+          error:
+            'Invalid attestation UID. Expected a 32-byte 0x-prefixed hex UID with optional .json suffix.',
+        },
+        {
+          status: 400,
+          headers: {
+            ...PUBLIC_API_ERROR_HEADERS,
+            ...buildRateLimitHeaders(rateLimitCheck),
+          },
+        }
+      );
+    }
+
+    const client = getRateClient();
+    const { data, error } = await client
+      .from('product_attestations')
+      .select('attestation_uid, evidence_bundle_hash, canonical_jcs_bytes')
+      .eq('attestation_uid', normalizedUid)
+      .maybeSingle();
+
+    if (error) {
+      if (isOriginSchemaMissingError(error)) {
+        return buildNotFoundResponse(rateLimitCheck.limit);
+      }
+      log.error('origin-evidence query failed', {
+        attestationUid: normalizedUid,
+        error: serializeError(error),
+      });
+      return jsonApiError(
+        500,
+        'Failed to load attestation evidence',
+        error instanceof Error ? error : undefined,
+        {
+          ...PUBLIC_API_ERROR_HEADERS,
+          ...buildRateLimitHeaders(rateLimitCheck),
+        }
+      );
+    }
+
+    if (!data) {
+      return buildNotFoundResponse(rateLimitCheck.limit);
+    }
+
+    const expectedHash = normalizeHex32(data.evidence_bundle_hash);
+    const rawCanonicalJcs =
+      typeof data.canonical_jcs_bytes === 'string'
+        ? data.canonical_jcs_bytes
+        : '';
+
+    if (!expectedHash || rawCanonicalJcs.length === 0) {
+      log.error('origin-evidence row missing canonical bytes or hash', {
+        attestationUid: normalizedUid,
+      });
+      return NextResponse.json(
+        {
+          ok: false,
+          code: 'EVIDENCE_INTEGRITY_MISMATCH',
+          error: 'Stored attestation evidence failed integrity verification.',
+        },
+        {
+          status: 500,
+          headers: {
+            ...PUBLIC_API_ERROR_HEADERS,
+            ...buildRateLimitHeaders(rateLimitCheck),
+          },
+        }
+      );
+    }
+
+    const rawBytes = utf8Encoder.encode(rawCanonicalJcs);
+    const actualHash = computeSha256Hex(rawBytes);
+
+    if (!hashesMatchConstantTime(actualHash, expectedHash)) {
+      log.error('origin-evidence SHA-256 integrity mismatch', {
+        attestationUid: normalizedUid,
+        expectedHash,
+        actualHash,
+      });
+      return NextResponse.json(
+        {
+          ok: false,
+          code: 'EVIDENCE_INTEGRITY_MISMATCH',
+          error: 'Stored attestation evidence failed integrity verification.',
+        },
+        {
+          status: 500,
+          headers: {
+            ...PUBLIC_API_ERROR_HEADERS,
+            ...buildRateLimitHeaders(rateLimitCheck),
+          },
+        }
+      );
+    }
+
+    return new NextResponse(rawBytes, {
+      status: 200,
+      headers: {
+        ...EVIDENCE_CORS_HEADERS,
+        ...buildPublicPolicyRateLimitHeaders(rateLimitCheck.limit, 60),
+        'Content-Type': 'application/json; charset=utf-8',
+        'Cache-Control': IMMUTABLE_CACHE_CONTROL,
+        'X-Content-SHA256': actualHash,
+        'X-Content-Type-Options': 'nosniff',
+      },
+    });
+  } catch (error) {
+    log.error('origin-evidence unexpected error', {
+      error: serializeError(error),
+    });
+    return jsonApiError(
+      500,
+      'Failed to load attestation evidence',
+      error instanceof Error ? error : undefined,
+      {
+        ...PUBLIC_API_ERROR_HEADERS,
+        ...(rateLimitCheck
+          ? buildRateLimitHeaders(rateLimitCheck)
+          : buildPublicPolicyRateLimitHeaders(30, 60)),
+      }
+    );
+  }
+}
