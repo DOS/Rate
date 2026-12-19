@@ -733,9 +733,15 @@ async function runTests() {
       assert.equal(req.bodyUsed, false);
     }
 
-    // 13b. Throttled verified UID on RFC 8058 One-Click POST returns 429 before reading body
+    // 13b. Already-throttled verified UID on RFC 8058 One-Click POST returns 429 before reading body (via non-mutating peek)
     {
       let bodyReadAttempted = false;
+      const exhaustedUidLimiter = new BoundedSlidingWindowRateLimiter({
+        windowMs: 60_000,
+        maxRequests: 1,
+        maxBuckets: 100,
+      });
+      assert.equal(exhaustedUidLimiter.allow(TEST_USER_ID), true);
       const req = new Request(
         `https://rate.vn/api/v1/rate/email/unsubscribe?token=${encodeURIComponent(token)}`,
         {
@@ -753,7 +759,7 @@ async function runTests() {
       const res = await handleEmailUnsubscribePost(req, {
         env: makeEnv(),
         rateLimiter: ALLOW_ALL_LIMITER,
-        uidRateLimiter: { allow: () => false },
+        uidRateLimiter: exhaustedUidLimiter,
       });
       assert.equal(res.status, 429);
       assert.equal(bodyReadAttempted, false);
@@ -796,6 +802,234 @@ async function runTests() {
       const json = (await res.json()) as Record<string, unknown>;
       assert.equal(json.code, 'CROSS_SITE');
     }
+  }
+
+  // 14. Deferred uidLimiter charge: malformed POST bodies with a valid query token NEVER exhaust uidLimiter, charge IP limiter instead, and valid POSTs charge uidLimiter exactly once
+  {
+    const victimUid = makeUuidForIndex(500);
+    const victimToken = makeValidToken('onboarding', victimUid);
+    const uidLimiter = new BoundedSlidingWindowRateLimiter({
+      windowMs: 60_000,
+      maxRequests: 20,
+      maxBuckets: 100,
+    });
+    let uidAllowCalls = 0;
+    const trackedUidLimiter = {
+      peek: (key: string) => uidLimiter.peek(key),
+      allow: (key: string) => {
+        uidAllowCalls += 1;
+        return uidLimiter.allow(key);
+      },
+    };
+    const ipLimiter = new BoundedSlidingWindowRateLimiter({
+      windowMs: 60_000,
+      maxRequests: 3,
+      maxBuckets: 100,
+    });
+
+    // 14a. Repeated malformed form POSTs (missing List-Unsubscribe=One-Click, oversized Content-Length, bad multipart) from different IPs never charge uidLimiter
+    for (let i = 0; i < 25; i += 1) {
+      const attackerIp = `198.51.100.${10 + i}`;
+      const res = await handleEmailUnsubscribePost(
+        new Request(
+          `https://rate.vn/api/v1/rate/email/unsubscribe?token=${encodeURIComponent(victimToken)}`,
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/x-www-form-urlencoded',
+              'x-forwarded-for': attackerIp,
+            },
+            body: 'not-one-click=1',
+          }
+        ),
+        {
+          env: makeEnv(),
+          rateLimiter: ipLimiter,
+          uidRateLimiter: trackedUidLimiter,
+          dnsLookup: PUBLIC_DNS_LOOKUP,
+        }
+      );
+      assert.equal(res.status, 400);
+    }
+
+    // Oversized Content-Length with valid query token returns 413 without consuming body stream or charging uidLimiter
+    {
+      let bodyPulled = false;
+      const oversizedStream = new ReadableStream<Uint8Array>(
+        {
+          pull() {
+            bodyPulled = true;
+            throw new Error('oversized body stream must not be read');
+          },
+        },
+        { highWaterMark: 0 }
+      );
+      const oversizedRes = await handleEmailUnsubscribePost(
+        new Request(
+          `https://rate.vn/api/v1/rate/email/unsubscribe?token=${encodeURIComponent(victimToken)}`,
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/x-www-form-urlencoded',
+              'Content-Length': '5000',
+              'x-forwarded-for': '198.51.100.90',
+            },
+            body: oversizedStream,
+            // @ts-expect-error Node fetch RequestInit supports duplex for streaming bodies
+            duplex: 'half',
+          }
+        ),
+        {
+          env: makeEnv(),
+          rateLimiter: ipLimiter,
+          uidRateLimiter: trackedUidLimiter,
+          dnsLookup: PUBLIC_DNS_LOOKUP,
+        }
+      );
+      assert.equal(oversizedRes.status, 413);
+      assert.equal(bodyPulled, false);
+    }
+
+    // Unsupported Content-Type with valid query token does not charge uidLimiter
+    {
+      const unsupportedRes = await handleEmailUnsubscribePost(
+        new Request(
+          `https://rate.vn/api/v1/rate/email/unsubscribe?token=${encodeURIComponent(victimToken)}`,
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'text/plain',
+              'x-forwarded-for': '198.51.100.91',
+            },
+            body: 'List-Unsubscribe=One-Click',
+          }
+        ),
+        {
+          env: makeEnv(),
+          rateLimiter: ipLimiter,
+          uidRateLimiter: trackedUidLimiter,
+          dnsLookup: PUBLIC_DNS_LOOKUP,
+        }
+      );
+      assert.equal(unsupportedRes.status, 400);
+    }
+
+    assert.equal(uidAllowCalls, 0);
+    assert.equal(uidLimiter.peek(victimUid).remaining, 20);
+
+    // 14b. Repeated malformed form POSTs with valid query token from one IP ARE throttled by per-IP limiter at 429 without charging uidLimiter
+    const repeatAttackerIp = '198.51.100.99';
+    for (let i = 0; i < 3; i += 1) {
+      const res = await handleEmailUnsubscribePost(
+        new Request(
+          `https://rate.vn/api/v1/rate/email/unsubscribe?token=${encodeURIComponent(victimToken)}`,
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/x-www-form-urlencoded',
+              'x-forwarded-for': repeatAttackerIp,
+            },
+            body: 'bad-body=1',
+          }
+        ),
+        {
+          env: makeEnv(),
+          rateLimiter: ipLimiter,
+          uidRateLimiter: trackedUidLimiter,
+          dnsLookup: PUBLIC_DNS_LOOKUP,
+        }
+      );
+      assert.equal(res.status, 400);
+    }
+    const throttledMalformedWithValidToken = await handleEmailUnsubscribePost(
+      new Request(
+        `https://rate.vn/api/v1/rate/email/unsubscribe?token=${encodeURIComponent(victimToken)}`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/x-www-form-urlencoded',
+            'x-forwarded-for': repeatAttackerIp,
+          },
+          body: 'bad-body=1',
+        }
+      ),
+      {
+        env: makeEnv(),
+        rateLimiter: ipLimiter,
+        uidRateLimiter: trackedUidLimiter,
+        dnsLookup: PUBLIC_DNS_LOOKUP,
+      }
+    );
+    assert.equal(throttledMalformedWithValidToken.status, 429);
+    assert.equal(
+      throttledMalformedWithValidToken.headers.get('cache-control'),
+      'no-store'
+    );
+    assert.equal(
+      throttledMalformedWithValidToken.headers.get('retry-after'),
+      '60'
+    );
+    assert.equal(uidAllowCalls, 0);
+    assert.equal(uidLimiter.peek(victimUid).remaining, 20);
+
+    // 14c. Valid RFC 8058 One-Click POST still succeeds even from the exhausted IP and charges uidLimiter exactly once
+    let webhookCalls = 0;
+    const validOneClickRes = await handleEmailUnsubscribePost(
+      new Request(
+        `https://rate.vn/api/v1/rate/email/unsubscribe?token=${encodeURIComponent(victimToken)}`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/x-www-form-urlencoded',
+            'x-forwarded-for': repeatAttackerIp,
+          },
+          body: 'List-Unsubscribe=One-Click',
+        }
+      ),
+      {
+        env: makeEnv(),
+        rateLimiter: ipLimiter,
+        uidRateLimiter: trackedUidLimiter,
+        dnsLookup: PUBLIC_DNS_LOOKUP,
+        fetchImpl: async () => {
+          webhookCalls += 1;
+          return new Response('ok', { status: 200 });
+        },
+      }
+    );
+    assert.equal(validOneClickRes.status, 200);
+    assert.equal(webhookCalls, 1);
+    assert.equal(uidAllowCalls, 1);
+    assert.equal(uidLimiter.peek(victimUid).remaining, 19);
+
+    // 14d. Valid same-origin JSON POST also charges uidLimiter exactly once
+    const validJsonRes = await handleEmailUnsubscribePost(
+      new Request('https://rate.vn/api/v1/rate/email/unsubscribe', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Origin: 'https://rate.vn',
+          Host: 'rate.vn',
+          'Sec-Fetch-Site': 'same-origin',
+          'x-forwarded-for': '198.51.100.120',
+        },
+        body: JSON.stringify({ token: victimToken }),
+      }),
+      {
+        env: makeEnv(),
+        rateLimiter: ipLimiter,
+        uidRateLimiter: trackedUidLimiter,
+        dnsLookup: PUBLIC_DNS_LOOKUP,
+        fetchImpl: async () => {
+          webhookCalls += 1;
+          return new Response('ok', { status: 200 });
+        },
+      }
+    );
+    assert.equal(validJsonRes.status, 200);
+    assert.equal(webhookCalls, 2);
+    assert.equal(uidAllowCalls, 2);
+    assert.equal(uidLimiter.peek(victimUid).remaining, 18);
   }
 
   console.warn('✅ email-unsubscribe-route.test.ts passed');

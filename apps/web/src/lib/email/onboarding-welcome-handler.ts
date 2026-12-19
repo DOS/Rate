@@ -27,6 +27,10 @@ import {
   signEmailUnsubscribeToken,
 } from './email-unsubscribe-token';
 import {
+  validatePublicWebhookUrl,
+  type WebhookDnsLookupAllFn,
+} from './email-unsubscribe-handler';
+import {
   normalizeOnboardingEmailLocale,
   renderOnboardingEmail,
   sanitizeEmailDisplayName,
@@ -130,6 +134,7 @@ export interface OnboardingWelcomeDeps {
     options?: BrevoSendOptions
   ) => Promise<BrevoSendOutcome>;
   rateLimiter?: Pick<BoundedSlidingWindowRateLimiter, 'allow'>;
+  dnsLookup?: WebhookDnsLookupAllFn;
   env?: Record<string, string | undefined>;
   nowSec?: () => number;
 }
@@ -391,6 +396,24 @@ export async function handleOnboardingWelcomePost(
     !parseEmailAddress(fromAddress) ||
     !parseEmailAddress(replyToAddress)
   ) {
+    return jsonPrivateNoStore(200, {
+      ok: true,
+      status: 'skipped',
+      reason: 'unconfigured',
+    });
+  }
+
+  const webhookDns = await validatePublicWebhookUrl(
+    unsubscribeWebhookUrl,
+    deps?.dnsLookup ? { lookup: deps.dnsLookup } : undefined
+  );
+  if (!webhookDns.ok) {
+    log.warn(
+      'Onboarding unsubscribe webhook URL failed pre-send DNS/IP check',
+      {
+        reason: webhookDns.reason,
+      }
+    );
     return jsonPrivateNoStore(200, {
       ok: true,
       status: 'skipped',
