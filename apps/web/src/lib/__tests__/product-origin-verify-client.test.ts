@@ -11,12 +11,14 @@ import {
   DOS_CHAIN_MAINNET_CONFIG,
   DOS_CHAIN_TESTNET_CONFIG,
   DOS_CHAIN_VERIFY_ORIGIN,
+  MAX_REFRESH_LOOKUP_GTIN_CANDIDATES,
   normalizeProductAttestationSummary,
   RATE_PRODUCT_ORIGIN_SCHEMA_DEFINITION,
   RATE_PRODUCT_ORIGIN_SCHEMA_NAME,
   refreshAttestationSummaryFromOriginLookup,
   resolveRefreshedAttestationSummary,
   selectRefreshLookupGtin,
+  selectRefreshLookupGtins,
   verifyOriginProofClient,
   type ProductAttestationSummary,
 } from '@/lib/product-origin-verify-client';
@@ -1409,5 +1411,241 @@ describe('product-origin-verify-client (DOS/Rate#4365)', () => {
       malformedUnavailable.attestationUid,
       '0x0000000000000000000000000000000000000000000000000000000000000000'
     );
+  });
+
+  it('deduplicates, filters, and bounds multi-GTIN candidate selection and falls through cross-master mismatches (DOS/Rate#4390)', async () => {
+    const base = buildFixture();
+    const gtin2 = '0195949035937';
+    const gtin3 = '4006381333931';
+    const gtin4 = '96385074';
+    const gtin5 = '036000291452';
+    const gtin6 = '8934563138172';
+    const otherMasterId = '99999999-9999-4999-8999-999999999999';
+
+    // 1. selectRefreshLookupGtins deduplicates exact + zero-padded GTIN-14 equivalences,
+    //    strips IMEIs/invalid codes, preserves priority order, and caps at MAX_REFRESH_LOOKUP_GTIN_CANDIDATES
+    const selected = selectRefreshLookupGtins(
+      '893-4563-138165',
+      [
+        GTIN13,
+        GTIN14, // zero-padded GTIN-14 form of GTIN13 -> deduplicated
+        '356938035643809', // 15-digit IMEI -> rejected
+        '8934563138164', // invalid checksum -> rejected
+        gtin2,
+        gtin3,
+        gtin4,
+        gtin5,
+        gtin6,
+      ],
+      99
+    );
+    assert.deepEqual(selected, [GTIN13, gtin2, gtin3, gtin4]);
+    assert.equal(selected.length, MAX_REFRESH_LOOKUP_GTIN_CANDIDATES);
+
+    // 2. Falls through to second candidate when first GTIN resolves to a different masterProductId
+    const seenUrls: string[] = [];
+    const seenSignals: (AbortSignal | null | undefined)[] = [];
+    const fallbackRefresh = await refreshAttestationSummaryFromOriginLookup({
+      currentSummary: base.summary,
+      expectedMasterProductId: MASTER_PRODUCT_ID,
+      expectedGtin: GTIN13,
+      expectedGtins: [GTIN13, gtin2, gtin3],
+      nowMs: NOW_MS,
+      fetchImpl: (async (input, init) => {
+        const url = String(input);
+        seenUrls.push(url);
+        seenSignals.push(init?.signal);
+        if (url.includes(`code=${GTIN13}`)) {
+          return new Response(
+            JSON.stringify({
+              ok: true,
+              data: {
+                matched: true,
+                schemaReady: true,
+                match: {
+                  masterProductId: otherMasterId,
+                  attestation: {
+                    ...base.summary,
+                    status: 'active',
+                  },
+                },
+              },
+            }),
+            { status: 200 }
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            data: {
+              matched: true,
+              schemaReady: true,
+              match: {
+                masterProductId: MASTER_PRODUCT_ID,
+                attestation: {
+                  ...base.summary,
+                  status: 'regulatory_revoked',
+                  revokedAt: '2026-12-19T04:00:00Z',
+                  revocationReason: 'regulatory_revoked',
+                },
+              },
+            },
+          }),
+          { status: 200 }
+        );
+      }) as typeof fetch,
+    });
+    assert.equal(fallbackRefresh.refreshed, true);
+    assert.equal(fallbackRefresh.summary.status, 'regulatory_revoked');
+    assert.equal(seenUrls.length, 2);
+    assert.ok(seenUrls[0]!.includes(`code=${GTIN13}&fresh=1`));
+    assert.ok(seenUrls[1]!.includes(`code=${gtin2}&fresh=1`));
+    // Both attempts share the exact same AbortSignal/timeout controller
+    assert.ok(seenSignals[0]);
+    assert.equal(seenSignals[0], seenSignals[1]);
+
+    // 3. Falls through when first GTIN is unmatched (schemaReady: true) and second matches expected masterProductId
+    const unmatchedUrls: string[] = [];
+    const unmatchedFallback = await refreshAttestationSummaryFromOriginLookup({
+      currentSummary: base.summary,
+      expectedMasterProductId: MASTER_PRODUCT_ID,
+      expectedGtins: [GTIN13, gtin2],
+      nowMs: NOW_MS,
+      fetchImpl: (async (input) => {
+        const url = String(input);
+        unmatchedUrls.push(url);
+        if (url.includes(`code=${GTIN13}`)) {
+          return new Response(
+            JSON.stringify({
+              ok: true,
+              data: { matched: false, schemaReady: true, match: null },
+            }),
+            { status: 200 }
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            data: {
+              matched: true,
+              schemaReady: true,
+              match: {
+                masterProductId: MASTER_PRODUCT_ID,
+                attestation: {
+                  ...base.summary,
+                  status: 'expired',
+                  expiresAt: PAST_EXPIRES_AT,
+                },
+              },
+            },
+          }),
+          { status: 200 }
+        );
+      }) as typeof fetch,
+    });
+    assert.equal(unmatchedFallback.refreshed, true);
+    assert.equal(unmatchedFallback.summary.status, 'expired');
+    assert.equal(unmatchedUrls.length, 2);
+
+    // 4. Fails closed and respects candidate cap when all GTINs belong to other master products
+    let mismatchCalls = 0;
+    const allMismatch = await refreshAttestationSummaryFromOriginLookup({
+      currentSummary: base.summary,
+      expectedMasterProductId: MASTER_PRODUCT_ID,
+      expectedGtins: [GTIN13, gtin2, gtin3, gtin4, gtin5, gtin6],
+      nowMs: NOW_MS,
+      fetchImpl: (async () => {
+        mismatchCalls += 1;
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            data: {
+              matched: true,
+              schemaReady: true,
+              match: {
+                masterProductId: otherMasterId,
+                attestation: {
+                  ...base.summary,
+                  status: 'regulatory_revoked',
+                },
+              },
+            },
+          }),
+          { status: 200 }
+        );
+      }) as typeof fetch,
+    });
+    assert.equal(allMismatch.refreshed, false);
+    assert.equal(allMismatch.summary, base.summary);
+    assert.equal(mismatchCalls, MAX_REFRESH_LOOKUP_GTIN_CANDIDATES);
+
+    // 5. Short-circuits immediately on schemaReady: false or HTTP 429 without probing remaining GTINs
+    let preRolloutCalls = 0;
+    const preRolloutResult = await refreshAttestationSummaryFromOriginLookup({
+      currentSummary: base.summary,
+      expectedMasterProductId: MASTER_PRODUCT_ID,
+      expectedGtins: [GTIN13, gtin2, gtin3],
+      nowMs: NOW_MS,
+      fetchImpl: (async () => {
+        preRolloutCalls += 1;
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            data: { matched: false, schemaReady: false, match: null },
+          }),
+          { status: 200 }
+        );
+      }) as typeof fetch,
+    });
+    assert.equal(preRolloutResult.refreshed, false);
+    assert.equal(preRolloutCalls, 1);
+
+    let rateLimitedCalls = 0;
+    const rateLimitedResult = await refreshAttestationSummaryFromOriginLookup({
+      currentSummary: base.summary,
+      expectedMasterProductId: MASTER_PRODUCT_ID,
+      expectedGtins: [GTIN13, gtin2, gtin3],
+      nowMs: NOW_MS,
+      fetchImpl: (async () => {
+        rateLimitedCalls += 1;
+        return new Response(
+          JSON.stringify({ ok: false, code: 'RATE_LIMIT_EXCEEDED' }),
+          { status: 429 }
+        );
+      }) as typeof fetch,
+    });
+    assert.equal(rateLimitedResult.refreshed, false);
+    assert.equal(rateLimitedCalls, 1);
+
+    // 6. Honors external AbortSignal mid-loop and does not probe next candidate
+    const externalController = new AbortController();
+    let abortLoopCalls = 0;
+    const abortedMidLoop = await refreshAttestationSummaryFromOriginLookup({
+      currentSummary: base.summary,
+      expectedMasterProductId: MASTER_PRODUCT_ID,
+      expectedGtins: [GTIN13, gtin2],
+      signal: externalController.signal,
+      nowMs: NOW_MS,
+      fetchImpl: (async () => {
+        abortLoopCalls += 1;
+        externalController.abort();
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            data: {
+              matched: true,
+              schemaReady: true,
+              match: {
+                masterProductId: otherMasterId,
+                attestation: base.summary,
+              },
+            },
+          }),
+          { status: 200 }
+        );
+      }) as typeof fetch,
+    });
+    assert.equal(abortedMidLoop.refreshed, false);
+    assert.equal(abortLoopCalls, 1);
   });
 });

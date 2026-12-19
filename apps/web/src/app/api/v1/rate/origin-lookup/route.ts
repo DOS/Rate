@@ -27,8 +27,15 @@ const FRESH_ORIGIN_LOOKUP_MAX_REQUESTS = 10;
 const FRESH_ORIGIN_LOOKUP_WINDOW_SECONDS = 60;
 
 /**
- * Stricter per-IP rate-limit bucket for `?fresh=1` requests that bypass edge
- * CDN caching (DOS/Rate#4385) so external scrapers cannot bypass CDN freely.
+ * Stricter per-IP, per-instance in-memory burst-limiter bucket for `?fresh=1`
+ * requests that bypass edge CDN caching (DOS/Rate#4385, DOS/Rate#4390).
+ *
+ * Caveat: `BoundedSlidingWindowRateLimiter` holds state in process memory per
+ * warm serverless instance rather than a globally synchronized store across
+ * regions/instances. It provides a zero-dependency burst-protection guard in
+ * front of live Supabase reads (applied only after GTIN input validation passes
+ * so malformed queries cannot burn a client's live refresh quota); sustained
+ * distributed abuse is mitigated at the edge/WAF layer.
  */
 const freshOriginLookupRateLimiter = new BoundedSlidingWindowRateLimiter({
   windowMs: FRESH_ORIGIN_LOOKUP_WINDOW_SECONDS * 1000,
@@ -114,23 +121,6 @@ export async function GET(request: NextRequest | Request) {
       return inspectRateLimitResponse(PUBLIC_API_ERROR_HEADERS, inspectCheck);
     }
 
-    if (bypassEdgeCache) {
-      const freshCheck = freshOriginLookupRateLimiter.check(clientKey);
-      if (!freshCheck.allowed) {
-        rateLimitCheck = freshCheck;
-        return rateLimitExceededResponse(
-          'Rate limit exceeded. Maximum 10 live origin lookups per minute.',
-          PUBLIC_API_ERROR_HEADERS,
-          FRESH_ORIGIN_LOOKUP_WINDOW_SECONDS,
-          freshCheck
-        );
-      }
-      rateLimitCheck =
-        inspectCheck.remaining < freshCheck.remaining
-          ? inspectCheck
-          : freshCheck;
-    }
-
     const validation = normalizeGtinQuery(rawCode ?? '');
 
     if (!validation.ok) {
@@ -154,6 +144,23 @@ export async function GET(request: NextRequest | Request) {
           },
         }
       );
+    }
+
+    if (bypassEdgeCache) {
+      const freshCheck = freshOriginLookupRateLimiter.check(clientKey);
+      if (!freshCheck.allowed) {
+        rateLimitCheck = freshCheck;
+        return rateLimitExceededResponse(
+          'Rate limit exceeded. Maximum 10 live origin lookups per minute.',
+          PUBLIC_API_ERROR_HEADERS,
+          FRESH_ORIGIN_LOOKUP_WINDOW_SECONDS,
+          freshCheck
+        );
+      }
+      rateLimitCheck =
+        inspectCheck.remaining < freshCheck.remaining
+          ? inspectCheck
+          : freshCheck;
     }
 
     const result = await lookupMasterProductByGtin(validation.normalized);
