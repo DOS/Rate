@@ -520,7 +520,12 @@ export function auditSerializedOutputForPii(
 
   // Mask `source_url` fields for structural digit-pattern checks only so legitimate
   // marketplace numeric item IDs (e.g. Shopee `-i.<shopid>.<itemid>`) do not trigger
-  // false positives, while still keeping `source_url` covered by the probe checks above.
+  // false positives, while keeping raw email checks running against the unmasked JSON.
+  if (RAW_EMAIL_LEAK_RE.test(serializedJson)) {
+    violationCount += 1;
+    violationCategories.add('raw_email_pattern');
+  }
+
   const structuralTarget = serializedJson.replace(SOURCE_URL_JSON_FIELD_RE, '"source_url":"<url>"');
 
   const structuralChecks: ReadonlyArray<readonly [RegExp, string]> = [
@@ -529,7 +534,6 @@ export function auditSerializedOutputForPii(
     [RAW_VN_HOTLINE_LEAK_RE, 'raw_vn_hotline_pattern'],
     [RAW_VN_PHONE_LEAK_RE, 'raw_vn_phone_pattern'],
     [RAW_DOT_PHONE_LEAK_RE, 'raw_dot_phone_pattern'],
-    [RAW_EMAIL_LEAK_RE, 'raw_email_pattern'],
   ];
 
   for (const [pattern, category] of structuralChecks) {

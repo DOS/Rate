@@ -10,23 +10,29 @@
  * - Schema-exact mapping: every planned row is validated against the SQL CHECK
  *   constraints of `rate.product_identifiers` and `rate.product_certifications`
  *   before any batch write is attempted.
- * - Non-downgrading idempotent upserts:
+ * - Non-downgrading idempotent writes:
  *   - `rate.product_identifiers` uses conflict target
  *     `(master_product_id, identifier_type, normalized_value)` with
  *     `ignoreDuplicates: true` (`ON CONFLICT (...) DO NOTHING`) so re-runs are
  *     idempotent and higher-trust rows (`brand_official`, `regulatory_registry`,
  *     `authorized_distributor`, `community_verified`) are never overwritten.
- *   - `rate.product_certifications` uses `ignoreDuplicates: true`
- *     (`ON CONFLICT DO NOTHING`) without a column-list `onConflict` target because
- *     `uq_rate_product_certifications_anchor_type_num` is a functional/expression
- *     unique index on `(COALESCE(master_product_id, zero_uuid), COALESCE(item_id,
- *     zero_uuid), cert_type, upper(trim(cert_number)))`. PostgreSQL enforces the
- *     expression index cleanly without raising `42P10`, while preserving any
- *     existing `authority_matched` or `brand_attested` rows.
+ *   - `rate.product_certifications` has an expression unique index
+ *     `uq_rate_product_certifications_anchor_type_num` on
+ *     `(COALESCE(master_product_id, zero_uuid), COALESCE(item_id, zero_uuid),
+ *     cert_type, upper(trim(cert_number)))` that PostgREST cannot target via
+ *     `onConflict`. The repository therefore pre-queries existing anchor rows,
+ *     filters out already-present keys, performs a bulk `.insert()`, and falls
+ *     back to row-by-row `.insert()` on PostgreSQL `23505` concurrent-write
+ *     races while never overwriting existing `authority_matched` or
+ *     `brand_attested` rows.
+ *   - Before writing any chunk that references non-null `item_id` values, the
+ *     repository verifies those IDs exist in `rate.items` and clears dangling
+ *     `item_id` values to `null` so a single stale FK never aborts a chunk.
  * - Strict Zero-PII enforcement: rejects IMEI, IMEISV, personal device serials,
  *   12-digit CCCD / personal MST (Circular 86/2024), 10+3 branch MST, phone/hotline
- *   numbers, and email addresses. Runs a probe-backed Zero-PII assertion over BOTH
- *   the planned upsert batches (before any write) and the serialized summary report.
+ *   numbers, and email addresses (including inside `source_url`). Runs a
+ *   probe-backed Zero-PII assertion over BOTH the planned upsert batches (before
+ *   any write) and the serialized summary report (including partial-failure reports).
  * - Safe on import: CLI execution runs ONLY when this file is invoked directly.
  *
  * Usage:
@@ -34,7 +40,7 @@
  *   pnpm --filter @repo/crawlers origin:backfill -- --input path/to/listings.json
  *   pnpm --filter @repo/crawlers origin:backfill -- --input path/to/listings.json --json-out /tmp/report.json
  *   pnpm --filter @repo/crawlers origin:backfill -- --from-db --limit 500 --batch-size 100
- *   pnpm --filter @repo/crawlers origin:backfill -- --from-db --limit 500 --batch-size 100 --apply
+ *   pnpm --filter @repo/crawlers origin:backfill -- --from-db --after-product-id <uuid> --limit 500 --apply
  */
 
 import fs from 'node:fs';
@@ -87,17 +93,43 @@ const MAX_LABEL_LENGTH = 128;
 const MAX_SOURCE_URL_LENGTH = 1000;
 const DB_FETCH_PAGE_SIZE = 500;
 const DB_MASTER_IN_CHUNK_SIZE = 200;
+const MAX_EXTRA_PII_PROBES = 20_000;
 
 const FORBIDDEN_KEYS: ReadonlySet<string> = new Set(['__proto__', 'constructor', 'prototype']);
 // eslint-disable-next-line no-control-regex
 const CONTROL_CHAR_RE = /[\u0000-\u001F\u007F-\u009F]/;
+// eslint-disable-next-line no-control-regex
+const CONTROL_CHAR_GLOBAL_RE = /[\u0000-\u001F\u007F-\u009F]+/g;
 const UNSIGNED_INT_RE = /^[0-9]+$/;
 const NUMERIC_GTIN_VALUE_RE = /^[0-9]{8,14}$/;
 const UNREDACTED_HINT_DIGITS_RE = /\d{8,}/;
+const REDACT_DIGIT_RUN_RE = /\d{8,}/g;
+const REDACT_URL_CREDENTIALS_RE = /(https?:\/\/)([^/\s@]+)@/gi;
 const RAW_EMAIL_IN_TEXT_RE =
   /(?<![A-Za-z0-9._%+-])([A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,253}\.[A-Za-z]{2,24})(?![A-Za-z0-9.-])/g;
 const RAW_EMAIL_TEST_RE =
   /(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,253}\.[A-Za-z]{2,24}(?![A-Za-z0-9.-])/;
+const KNOWN_CLI_FLAGS: ReadonlySet<string> = new Set([
+  '--help',
+  '-h',
+  '--from-db',
+  '--apply',
+  '--compact',
+  '--input',
+  '--json-out',
+  '--limit',
+  '--batch-size',
+  '--after-product-id',
+  '--after-master-id',
+]);
+const KNOWN_CLI_FLAG_PREFIXES: readonly string[] = [
+  '--input=',
+  '--json-out=',
+  '--limit=',
+  '--batch-size=',
+  '--after-product-id=',
+  '--after-master-id=',
+];
 
 const ALLOWED_DB_IDENTIFIER_TYPES: ReadonlySet<string> = new Set([
   'ean13',
@@ -159,6 +191,10 @@ export interface OriginBackfillUpsertResult {
 
 export interface OriginBackfillFetchOptions {
   readonly limit: number;
+  /** Optional keyset resume cursor (`rate.products.id > afterProductId`). */
+  readonly afterProductId?: string | null;
+  /** Optional keyset resume cursor (`rate.master_products.id > afterMasterId`). */
+  readonly afterMasterId?: string | null;
 }
 
 export interface OriginBackfillRepository {
@@ -256,6 +292,10 @@ export interface OriginBackfillOptions {
   readonly batchSize?: number;
   /** Optional upper bound on records processed from the input set. */
   readonly limit?: number | null;
+  /** Optional keyset cursor recorded in summary reports (`rate.products.id`). */
+  readonly afterProductId?: string | null;
+  /** Optional keyset cursor recorded in summary reports (`rate.master_products.id`). */
+  readonly afterMasterId?: string | null;
   /** Human-readable label for input source in summary reports. */
   readonly inputSource?: string;
   /** Additional raw PII probe strings to assert absent from payloads and reports. */
@@ -264,18 +304,48 @@ export interface OriginBackfillOptions {
   readonly repository?: OriginBackfillRepository;
 }
 
+export interface OriginBackfillCursorsSummary {
+  readonly after_product_id: string | null;
+  readonly after_master_id: string | null;
+}
+
+export interface OriginBackfillFailureDetail {
+  readonly table: 'product_identifiers' | 'product_certifications';
+  readonly chunk_index: number;
+  readonly chunk_size: number;
+  readonly message: string;
+}
+
 export interface OriginBackfillReport {
+  readonly status: 'ok' | 'partial_failure';
   readonly mode: 'dry_run' | 'apply';
   readonly apply: boolean;
   readonly input_source: string;
   readonly batch_size: number;
   readonly limit: number | null;
+  readonly cursors: OriginBackfillCursorsSummary;
   readonly input_summary: OriginBackfillInputSummary;
   readonly deduplication: OriginBackfillDeduplicationSummary;
   readonly planned_breakdown: OriginBackfillPlannedBreakdown;
   readonly rejections: OriginBackfillRejectionsSummary;
   readonly writes: OriginBackfillWritesSummary;
+  readonly failure: OriginBackfillFailureDetail | null;
   readonly zero_pii_audit: OriginBackfillZeroPiiAudit;
+}
+
+/**
+ * Thrown when an `--apply` write chunk fails mid-run after zero or more earlier
+ * chunks have already committed. Carries a Zero-PII-audited `partialReport` so
+ * callers and CLI operators have exact visibility into committed vs. failed work.
+ */
+export class OriginBackfillExecutionError extends Error {
+  readonly partialReport: OriginBackfillReport;
+
+  constructor(message: string, partialReport: OriginBackfillReport) {
+    super(message);
+    this.name = 'OriginBackfillExecutionError';
+    this.partialReport = partialReport;
+  }
 }
 
 export type OriginBackfillCliArgsResult =
@@ -286,6 +356,8 @@ export type OriginBackfillCliArgsResult =
       readonly fromDb: boolean;
       readonly limit: number | null;
       readonly batchSize: number;
+      readonly afterProductId: string | null;
+      readonly afterMasterId: string | null;
       readonly apply: boolean;
       readonly jsonOutPath: string | null;
       readonly compact: boolean;
@@ -416,10 +488,19 @@ function buildZeroRecord<K extends string>(keys: readonly K[]): Record<K, number
   return out;
 }
 
+function safeDecodeUrlComponent(raw: string): string {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return raw;
+  }
+}
+
 /**
  * Validates and normalizes a `source_url` value against the `rate.product_identifiers`
  * CHECK constraint (`<= 1000` chars, `http(s)://`) while rejecting embedded credentials,
- * control characters, and lone surrogates. Returns `null` when invalid or absent.
+ * raw or percent-encoded email addresses, control characters, and lone surrogates.
+ * Returns `null` when invalid or absent.
  */
 export function normalizeSafeSourceUrl(raw: unknown): string | null {
   if (typeof raw !== 'string') return null;
@@ -428,7 +509,8 @@ export function normalizeSafeSourceUrl(raw: unknown): string | null {
     !trimmed ||
     trimmed.length > MAX_SOURCE_URL_LENGTH ||
     CONTROL_CHAR_RE.test(trimmed) ||
-    hasLoneSurrogate(trimmed)
+    hasLoneSurrogate(trimmed) ||
+    RAW_EMAIL_TEST_RE.test(trimmed)
   ) {
     return null;
   }
@@ -445,8 +527,27 @@ export function normalizeSafeSourceUrl(raw: unknown): string | null {
     return null;
   }
   const normalized = parsed.toString();
-  if (normalized.length > MAX_SOURCE_URL_LENGTH || !/^https?:\/\//i.test(normalized)) {
+  if (
+    normalized.length > MAX_SOURCE_URL_LENGTH ||
+    !/^https?:\/\//i.test(normalized) ||
+    RAW_EMAIL_TEST_RE.test(normalized)
+  ) {
     return null;
+  }
+  const decodedCandidates = [
+    safeDecodeUrlComponent(normalized),
+    safeDecodeUrlComponent(parsed.pathname),
+    safeDecodeUrlComponent(parsed.search),
+    safeDecodeUrlComponent(parsed.hash),
+  ];
+  for (const candidate of decodedCandidates) {
+    if (
+      CONTROL_CHAR_RE.test(candidate) ||
+      hasLoneSurrogate(candidate) ||
+      RAW_EMAIL_TEST_RE.test(candidate)
+    ) {
+      return null;
+    }
   }
   return normalized;
 }
@@ -456,7 +557,8 @@ function collectExtraRecordPiiProbes(
   extraProbes: readonly string[] = []
 ): readonly string[] {
   const combined = new Set<string>(collectSensitivePiiProbes(records, extraProbes));
-  for (const record of records) {
+  outer: for (const record of records) {
+    if (combined.size >= MAX_EXTRA_PII_PROBES) break;
     if (!isPlainRecord(record) || hasForbiddenOwnKey(record)) continue;
     for (const field of [record.title, record.name, record.sku, record.source_url, record.url]) {
       if (typeof field !== 'string' || !field.trim()) continue;
@@ -469,11 +571,25 @@ function collectExtraRecordPiiProbes(
         if (matchCount > 32) break;
         if (match[1] && match[1].length >= 6 && match[1].length <= 128) {
           combined.add(match[1]);
+          if (combined.size >= MAX_EXTRA_PII_PROBES) break outer;
         }
       }
     }
   }
   return [...combined].sort();
+}
+
+function assertTrimmedSafeText(value: string, minLen: number, maxLen: number, label: string): void {
+  const trimmed = value.trim();
+  if (
+    value !== trimmed ||
+    trimmed.length < minLen ||
+    trimmed.length > maxLen ||
+    CONTROL_CHAR_RE.test(value) ||
+    hasLoneSurrogate(value)
+  ) {
+    throw new Error(`Planned row violates ${label} safety/length bounds`);
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -494,37 +610,22 @@ export function validateIdentifierBackfillRow(row: ProductIdentifierBackfillRow)
   if (!ALLOWED_DB_IDENTIFIER_TYPES.has(row.identifier_type)) {
     throw new Error('Planned product_identifiers row has disallowed identifier_type');
   }
-  const trimmedValue = row.identifier_value.trim();
-  if (trimmedValue.length < 1 || trimmedValue.length > 128) {
-    throw new Error('Planned product_identifiers row violates identifier_value length bounds');
-  }
-  const trimmedNormalized = row.normalized_value.trim();
-  if (trimmedNormalized.length < 1 || trimmedNormalized.length > 128) {
-    throw new Error('Planned product_identifiers row violates normalized_value length bounds');
-  }
+  assertTrimmedSafeText(row.identifier_value, 1, 128, 'identifier_value');
+  assertTrimmedSafeText(row.normalized_value, 1, 128, 'normalized_value');
   if (
     NUMERIC_DB_IDENTIFIER_TYPES.has(row.identifier_type) &&
-    !NUMERIC_GTIN_VALUE_RE.test(trimmedNormalized)
+    !NUMERIC_GTIN_VALUE_RE.test(row.normalized_value)
   ) {
     throw new Error('Planned product_identifiers GTIN row violates numeric normalized_value check');
   }
   if (row.market_code !== null) {
-    const len = row.market_code.trim().length;
-    if (len < 1 || len > 32) {
-      throw new Error('Planned product_identifiers row violates market_code length bounds');
-    }
+    assertTrimmedSafeText(row.market_code, 1, 32, 'market_code');
   }
   if (row.gs1_prefix_country !== null) {
-    const len = row.gs1_prefix_country.trim().length;
-    if (len < 2 || len > 64) {
-      throw new Error('Planned product_identifiers row violates gs1_prefix_country length bounds');
-    }
+    assertTrimmedSafeText(row.gs1_prefix_country, 2, 64, 'gs1_prefix_country');
   }
   if (row.country_of_origin !== null) {
-    const len = row.country_of_origin.trim().length;
-    if (len < 2 || len > 64) {
-      throw new Error('Planned product_identifiers row violates country_of_origin length bounds');
-    }
+    assertTrimmedSafeText(row.country_of_origin, 2, 64, 'country_of_origin');
   }
   if (row.provenance !== DB_EXTRACTED_PROVENANCE) {
     throw new Error('Planned product_identifiers row must use open_catalog provenance');
@@ -533,7 +634,7 @@ export function validateIdentifierBackfillRow(row: ProductIdentifierBackfillRow)
     throw new Error('Planned product_identifiers row must keep verified_at null for crawler rows');
   }
   if (row.source_url !== null) {
-    if (normalizeSafeSourceUrl(row.source_url) === null) {
+    if (normalizeSafeSourceUrl(row.source_url) === null || RAW_EMAIL_TEST_RE.test(row.source_url)) {
       throw new Error('Planned product_identifiers row violates source_url safety constraints');
     }
   }
@@ -566,14 +667,13 @@ export function validateCertificationBackfillRow(row: ProductCertificationBackfi
   if (
     normalizedCert.length < 1 ||
     normalizedCert.length > 128 ||
-    row.cert_number !== normalizedCert
+    row.cert_number !== normalizedCert ||
+    CONTROL_CHAR_RE.test(row.cert_number) ||
+    hasLoneSurrogate(row.cert_number)
   ) {
     throw new Error('Planned product_certifications row violates normalized cert_number check');
   }
-  const trimmedAuthority = row.issuing_authority.trim();
-  if (trimmedAuthority.length < 1 || trimmedAuthority.length > 200) {
-    throw new Error('Planned product_certifications row violates issuing_authority length bounds');
-  }
+  assertTrimmedSafeText(row.issuing_authority, 1, 200, 'issuing_authority');
   if (row.verification_status !== DB_CERTIFICATION_VERIFICATION_STATUS) {
     throw new Error('Planned product_certifications row must use format_valid verification_status');
   }
@@ -670,129 +770,157 @@ function compareStrength(
   return 0;
 }
 
-function compareIdentifierCandidates(
-  incoming: RankedIdentifierCandidate,
-  existing: RankedIdentifierCandidate
+/**
+ * Comparator for sorting candidates descending by rank (best candidate first).
+ */
+function compareIdentifierCandidatesDesc(
+  a: RankedIdentifierCandidate,
+  b: RankedIdentifierCandidate
 ): number {
-  const strengthDiff = compareStrength(incoming, existing);
+  const strengthDiff = compareStrength(b, a);
   if (strengthDiff !== 0) return strengthDiff;
-  if (incoming.completeness !== existing.completeness) {
-    return incoming.completeness > existing.completeness ? 1 : -1;
+  if (a.completeness !== b.completeness) {
+    return b.completeness - a.completeness;
   }
-  const urlDiff = compareLex(existing.row.source_url, incoming.row.source_url);
+  const urlDiff = compareLex(a.row.source_url, b.row.source_url);
   if (urlDiff !== 0) return urlDiff;
-  const itemDiff = compareLex(existing.row.item_id, incoming.row.item_id);
+  const itemDiff = compareLex(a.row.item_id, b.row.item_id);
   if (itemDiff !== 0) return itemDiff;
-  return compareLex(existing.row.identifier_value, incoming.row.identifier_value);
+  const valDiff = compareLex(a.row.identifier_value, b.row.identifier_value);
+  if (valDiff !== 0) return valDiff;
+  const originDiff = compareLex(a.row.country_of_origin, b.row.country_of_origin);
+  if (originDiff !== 0) return originDiff;
+  const marketDiff = compareLex(a.row.market_code, b.row.market_code);
+  if (marketDiff !== 0) return marketDiff;
+  return compareLex(a.row.gs1_prefix_country, b.row.gs1_prefix_country);
 }
 
-function mergeIdentifierCandidates(
-  existing: RankedIdentifierCandidate,
-  incoming: RankedIdentifierCandidate
-): { readonly merged: RankedIdentifierCandidate; readonly originConflictNulled: boolean } {
-  const strengthDiff = compareStrength(incoming, existing);
-  const incomingWins = compareIdentifierCandidates(incoming, existing) > 0;
-  const primary = incomingWins ? incoming : existing;
-  const secondary = incomingWins ? existing : incoming;
+/**
+ * Picks the deterministic non-null field value from the highest `(sourcePriority, confidence)`
+ * tier that provides a non-null value. When multiple distinct non-null values exist within
+ * that winning tier, selects the lexicographically smallest value so reduction is 100%
+ * permutation-invariant across any number of listings.
+ */
+function pickBestTierNonNullValue<
+  T extends { readonly sourcePriority: number; readonly confidence: number },
+>(candidates: readonly T[], getter: (candidate: T) => string | null): string | null {
+  let bestTier: { readonly sourcePriority: number; readonly confidence: number } | null = null;
+  let bestValue: string | null = null;
 
-  let countryOfOrigin = primary.row.country_of_origin ?? secondary.row.country_of_origin;
-  let originConflictNulled = false;
-  if (
-    existing.row.country_of_origin !== null &&
-    incoming.row.country_of_origin !== null &&
-    existing.row.country_of_origin !== incoming.row.country_of_origin
-  ) {
-    if (strengthDiff === 0) {
-      // Equal-strength sources disagree on manufacturing origin: fail closed to null.
-      countryOfOrigin = null;
-      originConflictNulled = true;
-    } else {
-      countryOfOrigin = primary.row.country_of_origin;
+  for (const candidate of candidates) {
+    const val = getter(candidate);
+    if (val === null) continue;
+    if (bestTier === null) {
+      bestTier = candidate;
+      bestValue = val;
+      continue;
+    }
+    const tierDiff = compareStrength(candidate, bestTier);
+    if (tierDiff > 0) {
+      bestTier = candidate;
+      bestValue = val;
+    } else if (tierDiff === 0 && bestValue !== null && val < bestValue) {
+      bestValue = val;
+    }
+  }
+  return bestValue;
+}
+
+/**
+ * Permutation-invariant bucket reduction for `rate.product_identifiers`.
+ * Evaluates the full multiset of candidates sharing one conflict key in a single
+ * pass so `country_of_origin` conflicts in the winning strength tier always fail
+ * closed to `null` (never resurrected by a third listing) and field selection is
+ * strictly independent of input ordering.
+ */
+function reduceIdentifierBucket(bucket: readonly RankedIdentifierCandidate[]): {
+  readonly row: ProductIdentifierBackfillRow;
+  readonly originConflictNulled: boolean;
+} {
+  const sorted = [...bucket].sort(compareIdentifierCandidatesDesc);
+  const primary = sorted[0]!;
+
+  // Find the highest (sourcePriority, confidence) tier that provides a non-null country_of_origin.
+  let bestOriginTier: { readonly sourcePriority: number; readonly confidence: number } | null =
+    null;
+  const bestTierOrigins = new Set<string>();
+  for (const candidate of sorted) {
+    const origin = candidate.row.country_of_origin;
+    if (origin === null) continue;
+    if (bestOriginTier === null) {
+      bestOriginTier = candidate;
+      bestTierOrigins.add(origin);
+      continue;
+    }
+    const tierDiff = compareStrength(candidate, bestOriginTier);
+    if (tierDiff > 0) {
+      bestOriginTier = candidate;
+      bestTierOrigins.clear();
+      bestTierOrigins.add(origin);
+    } else if (tierDiff === 0) {
+      bestTierOrigins.add(origin);
     }
   }
 
-  let sourceUrl = primary.row.source_url ?? secondary.row.source_url;
-  if (
-    strengthDiff === 0 &&
-    primary.row.source_url !== null &&
-    secondary.row.source_url !== null &&
-    primary.row.source_url !== secondary.row.source_url
-  ) {
-    // Keep lexicographically smallest URL on equal strength so merge is order-independent.
-    sourceUrl =
-      primary.row.source_url < secondary.row.source_url
-        ? primary.row.source_url
-        : secondary.row.source_url;
+  let countryOfOrigin: string | null = null;
+  let originConflictNulled = false;
+  if (bestTierOrigins.size === 1) {
+    countryOfOrigin = [...bestTierOrigins][0]!;
+  } else if (bestTierOrigins.size > 1) {
+    // Equal-strength sources in the winning tier disagree on manufacturing origin: fail closed.
+    countryOfOrigin = null;
+    originConflictNulled = true;
   }
 
-  const mergedRow: ProductIdentifierBackfillRow = {
-    master_product_id: primary.row.master_product_id,
-    item_id: primary.row.item_id ?? secondary.row.item_id,
-    identifier_type: primary.row.identifier_type,
-    identifier_value: primary.row.identifier_value,
-    normalized_value: primary.row.normalized_value,
-    market_code: primary.row.market_code ?? secondary.row.market_code,
-    gs1_prefix_country: primary.row.gs1_prefix_country ?? secondary.row.gs1_prefix_country,
-    country_of_origin: countryOfOrigin,
-    provenance: DB_EXTRACTED_PROVENANCE,
-    source_url: sourceUrl,
-    verified_at: null,
-  };
-
   return {
-    merged: {
-      row: mergedRow,
-      sourcePriority: primary.sourcePriority,
-      confidence: primary.confidence,
-      completeness: identifierCompleteness(mergedRow),
+    row: {
+      master_product_id: primary.row.master_product_id,
+      item_id: pickBestTierNonNullValue(sorted, c => c.row.item_id),
+      identifier_type: primary.row.identifier_type,
+      identifier_value: primary.row.identifier_value,
+      normalized_value: primary.row.normalized_value,
+      market_code: pickBestTierNonNullValue(sorted, c => c.row.market_code),
+      gs1_prefix_country: pickBestTierNonNullValue(sorted, c => c.row.gs1_prefix_country),
+      country_of_origin: countryOfOrigin,
+      provenance: DB_EXTRACTED_PROVENANCE,
+      source_url: pickBestTierNonNullValue(sorted, c => c.row.source_url),
+      verified_at: null,
     },
     originConflictNulled,
   };
 }
 
-function compareCertificationCandidates(
-  incoming: RankedCertificationCandidate,
-  existing: RankedCertificationCandidate
+function compareCertificationCandidatesDesc(
+  a: RankedCertificationCandidate,
+  b: RankedCertificationCandidate
 ): number {
-  const strengthDiff = compareStrength(incoming, existing);
+  const strengthDiff = compareStrength(b, a);
   if (strengthDiff !== 0) return strengthDiff;
-  if (incoming.hasConcreteAuthority !== existing.hasConcreteAuthority) {
-    return incoming.hasConcreteAuthority ? 1 : -1;
+  if (a.hasConcreteAuthority !== b.hasConcreteAuthority) {
+    return a.hasConcreteAuthority ? -1 : 1;
   }
-  const authDiff = compareLex(existing.row.issuing_authority, incoming.row.issuing_authority);
+  const authDiff = compareLex(a.row.issuing_authority, b.row.issuing_authority);
   if (authDiff !== 0) return authDiff;
-  return compareLex(existing.row.cert_number, incoming.row.cert_number);
+  return compareLex(a.row.cert_number, b.row.cert_number);
 }
 
-function mergeCertificationCandidates(
-  existing: RankedCertificationCandidate,
-  incoming: RankedCertificationCandidate
-): RankedCertificationCandidate {
-  const incomingWins = compareCertificationCandidates(incoming, existing) > 0;
-  const primary = incomingWins ? incoming : existing;
-  const secondary = incomingWins ? existing : incoming;
+function reduceCertificationBucket(
+  bucket: readonly RankedCertificationCandidate[]
+): ProductCertificationBackfillRow {
+  const sorted = [...bucket].sort(compareCertificationCandidatesDesc);
+  const primary = sorted[0]!;
+  const concreteAuthority = pickBestTierNonNullValue(sorted, c =>
+    c.hasConcreteAuthority ? c.row.issuing_authority : null
+  );
 
-  const issuingAuthority = primary.hasConcreteAuthority
-    ? primary.row.issuing_authority
-    : secondary.hasConcreteAuthority
-      ? secondary.row.issuing_authority
-      : primary.row.issuing_authority;
-
-  const mergedRow: ProductCertificationBackfillRow = {
+  return {
     master_product_id: primary.row.master_product_id,
     item_id: primary.row.item_id,
     cert_type: primary.row.cert_type,
     cert_number: primary.row.cert_number.trim().toUpperCase(),
-    issuing_authority: issuingAuthority,
+    issuing_authority: concreteAuthority ?? primary.row.issuing_authority,
     verification_status: DB_CERTIFICATION_VERIFICATION_STATUS,
     provenance: DB_EXTRACTED_PROVENANCE,
-  };
-
-  return {
-    row: mergedRow,
-    sourcePriority: primary.sourcePriority,
-    confidence: primary.confidence,
-    hasConcreteAuthority: issuingAuthority !== UNKNOWN_ISSUING_AUTHORITY,
   };
 }
 
@@ -849,9 +977,8 @@ export function planOriginBackfill(
   const slicedRecords = effectiveLimit !== null ? records.slice(0, effectiveLimit) : records;
   const rawPiiProbes = collectExtraRecordPiiProbes(slicedRecords, options.forbiddenPiiProbes ?? []);
 
-  const identifierMap = new Map<string, RankedIdentifierCandidate>();
-  const certificationMap = new Map<string, RankedCertificationCandidate>();
-  const originConflictKeys = new Set<string>();
+  const identifierBuckets = new Map<string, RankedIdentifierCandidate[]>();
+  const certificationBuckets = new Map<string, RankedCertificationCandidate[]>();
 
   const zeroPiiByReason = buildZeroRecord(ZERO_PII_REJECTION_REASONS);
   const rejectionByReason = buildZeroRecord(ALL_ORIGIN_REJECTION_REASONS);
@@ -863,6 +990,7 @@ export function planOriginBackfill(
   let listingsWithCertifications = 0;
   let rawIdentifierCandidates = 0;
   let duplicateIdentifiersMerged = 0;
+  let originConflictsNulled = 0;
   let rawCertificationCandidates = 0;
   let duplicateCertificationsMerged = 0;
   let totalRejections = 0;
@@ -945,18 +1073,12 @@ export function planOriginBackfill(
         completeness: identifierCompleteness(row),
       };
       const key = identifierConflictKey(row);
-      const existing = identifierMap.get(key);
-      if (!existing) {
-        identifierMap.set(key, candidate);
+      const bucket = identifierBuckets.get(key);
+      if (!bucket) {
+        identifierBuckets.set(key, [candidate]);
       } else {
         duplicateIdentifiersMerged += 1;
-        const { merged, originConflictNulled } = mergeIdentifierCandidates(existing, candidate);
-        if (originConflictNulled) {
-          originConflictKeys.add(key);
-        } else if (merged.row.country_of_origin !== null) {
-          originConflictKeys.delete(key);
-        }
-        identifierMap.set(key, merged);
+        bucket.push(candidate);
       }
     }
 
@@ -977,22 +1099,33 @@ export function planOriginBackfill(
         hasConcreteAuthority: normalizedCertRow.issuing_authority !== UNKNOWN_ISSUING_AUTHORITY,
       };
       const key = certificationConflictKey(normalizedCertRow);
-      const existing = certificationMap.get(key);
-      if (!existing) {
-        certificationMap.set(key, candidate);
+      const bucket = certificationBuckets.get(key);
+      if (!bucket) {
+        certificationBuckets.set(key, [candidate]);
       } else {
         duplicateCertificationsMerged += 1;
-        certificationMap.set(key, mergeCertificationCandidates(existing, candidate));
+        bucket.push(candidate);
       }
     }
   }
 
-  const plannedIdentifiers = [...identifierMap.entries()]
-    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
-    .map(([, entry]) => entry.row);
-  const plannedCertifications = [...certificationMap.entries()]
-    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
-    .map(([, entry]) => entry.row);
+  const plannedIdentifiers: ProductIdentifierBackfillRow[] = [];
+  for (const [, bucket] of [...identifierBuckets.entries()].sort(([a], [b]) =>
+    a < b ? -1 : a > b ? 1 : 0
+  )) {
+    const reduced = reduceIdentifierBucket(bucket);
+    if (reduced.originConflictNulled) {
+      originConflictsNulled += 1;
+    }
+    plannedIdentifiers.push(reduced.row);
+  }
+
+  const plannedCertifications: ProductCertificationBackfillRow[] = [];
+  for (const [, bucket] of [...certificationBuckets.entries()].sort(([a], [b]) =>
+    a < b ? -1 : a > b ? 1 : 0
+  )) {
+    plannedCertifications.push(reduceCertificationBucket(bucket));
+  }
 
   const identifiersByType = buildZeroRecord(EXTRACTED_IDENTIFIER_TYPES);
   for (const row of plannedIdentifiers) {
@@ -1022,7 +1155,7 @@ export function planOriginBackfill(
       raw_identifier_candidates: rawIdentifierCandidates,
       planned_identifier_rows: plannedIdentifiers.length,
       duplicate_identifiers_merged: duplicateIdentifiersMerged,
-      origin_conflicts_nulled: originConflictKeys.size,
+      origin_conflicts_nulled: originConflictsNulled,
       raw_certification_candidates: rawCertificationCandidates,
       planned_certification_rows: plannedCertifications.length,
       duplicate_certifications_merged: duplicateCertificationsMerged,
@@ -1044,7 +1177,8 @@ export function planOriginBackfill(
 /**
  * Executes the Phase 2.5 origin backfill pipeline in dry-run (default) or
  * `--apply` mode. Always runs probe-backed Zero-PII assertions over planned
- * upsert batches before any database write and over the final summary report.
+ * upsert batches before any database write and over the final summary report
+ * (including partial-failure reports when a write chunk throws mid-run).
  */
 export async function runOriginBackfill(
   records: readonly OriginBackfillListingRecord[],
@@ -1052,6 +1186,8 @@ export async function runOriginBackfill(
 ): Promise<OriginBackfillReport> {
   const apply = options.apply === true;
   const inputSource = sanitizeLabel(options.inputSource, 'in_memory');
+  const afterProductId = normalizeOptionalUuid(options.afterProductId);
+  const afterMasterId = normalizeOptionalUuid(options.afterMasterId);
 
   const rawBatchSize = options.batchSize ?? DEFAULT_ORIGIN_BACKFILL_BATCH_SIZE;
   const batchBound = parseBoundedPositiveInt(
@@ -1109,70 +1245,117 @@ export async function runOriginBackfill(
   let certificationRowsInserted = 0;
   let certificationRowsSkippedDuplicates = 0;
 
+  const buildReport = (
+    status: 'ok' | 'partial_failure',
+    failure: OriginBackfillFailureDetail | null
+  ): OriginBackfillReport => {
+    const baseReport: Omit<OriginBackfillReport, 'zero_pii_audit'> = {
+      status,
+      mode: apply ? 'apply' : 'dry_run',
+      apply,
+      input_source: inputSource,
+      batch_size: batchSize,
+      limit,
+      cursors: {
+        after_product_id: afterProductId,
+        after_master_id: afterMasterId,
+      },
+      input_summary: plan.input_summary,
+      deduplication: plan.deduplication,
+      planned_breakdown: plan.planned_breakdown,
+      rejections: plan.rejections,
+      writes: {
+        identifier_chunks_executed: identifierChunksExecuted,
+        identifier_rows_attempted: identifierRowsAttempted,
+        identifier_rows_inserted: identifierRowsInserted,
+        identifier_rows_skipped_duplicates: identifierRowsSkippedDuplicates,
+        certification_chunks_executed: certificationChunksExecuted,
+        certification_rows_attempted: certificationRowsAttempted,
+        certification_rows_inserted: certificationRowsInserted,
+        certification_rows_skipped_duplicates: certificationRowsSkippedDuplicates,
+      },
+      failure,
+    };
+
+    const reportAudit = assertZeroPiiSerializedReport(
+      JSON.stringify(baseReport),
+      plan.raw_pii_probes
+    );
+
+    return {
+      ...baseReport,
+      zero_pii_audit: {
+        passed: payloadAudit.passed && reportAudit.passed,
+        checked_probe_count: Math.max(
+          payloadAudit.checked_probe_count,
+          reportAudit.checked_probe_count
+        ),
+        planned_payload_checked: true,
+        report_checked: true,
+        violation_count: payloadAudit.violation_count + reportAudit.violation_count,
+        violation_categories: [
+          ...new Set([...payloadAudit.violation_categories, ...reportAudit.violation_categories]),
+        ].sort(),
+      },
+    };
+  };
+
+  const throwPartialFailure = (
+    table: 'product_identifiers' | 'product_certifications',
+    chunkIndex: number,
+    chunkSize: number,
+    err: unknown
+  ): never => {
+    const rawMsg = redactSupabaseErrorMessage(err);
+    const probeAudit = auditSerializedOutputForPii(
+      JSON.stringify({ message: rawMsg }),
+      plan.raw_pii_probes
+    );
+    const safeMsg = probeAudit.passed ? rawMsg : 'redacted write error';
+    const partialReport = buildReport('partial_failure', {
+      table,
+      chunk_index: chunkIndex,
+      chunk_size: chunkSize,
+      message: safeMsg,
+    });
+    throw new OriginBackfillExecutionError(
+      `Origin backfill failed on ${table} chunk ${chunkIndex} (${chunkSize} row(s)): ${safeMsg}`,
+      partialReport
+    );
+  };
+
   if (apply) {
     const repo = options.repository!;
     const identifierChunks = chunkRows(plan.identifiers, batchSize);
-    for (const chunk of identifierChunks) {
-      const res = await repo.upsertIdentifiers(chunk);
-      identifierChunksExecuted += 1;
-      identifierRowsAttempted += res.attempted;
-      identifierRowsInserted += res.inserted;
-      identifierRowsSkippedDuplicates += res.skippedDuplicates;
+    for (let idx = 0; idx < identifierChunks.length; idx += 1) {
+      const chunk = identifierChunks[idx]!;
+      try {
+        const res = await repo.upsertIdentifiers(chunk);
+        identifierChunksExecuted += 1;
+        identifierRowsAttempted += res.attempted;
+        identifierRowsInserted += res.inserted;
+        identifierRowsSkippedDuplicates += res.skippedDuplicates;
+      } catch (err) {
+        throwPartialFailure('product_identifiers', idx, chunk.length, err);
+      }
     }
 
     const certificationChunks = chunkRows(plan.certifications, batchSize);
-    for (const chunk of certificationChunks) {
-      const res = await repo.upsertCertifications(chunk);
-      certificationChunksExecuted += 1;
-      certificationRowsAttempted += res.attempted;
-      certificationRowsInserted += res.inserted;
-      certificationRowsSkippedDuplicates += res.skippedDuplicates;
+    for (let idx = 0; idx < certificationChunks.length; idx += 1) {
+      const chunk = certificationChunks[idx]!;
+      try {
+        const res = await repo.upsertCertifications(chunk);
+        certificationChunksExecuted += 1;
+        certificationRowsAttempted += res.attempted;
+        certificationRowsInserted += res.inserted;
+        certificationRowsSkippedDuplicates += res.skippedDuplicates;
+      } catch (err) {
+        throwPartialFailure('product_certifications', idx, chunk.length, err);
+      }
     }
   }
 
-  const reportWithoutFinalAudit: Omit<OriginBackfillReport, 'zero_pii_audit'> = {
-    mode: apply ? 'apply' : 'dry_run',
-    apply,
-    input_source: inputSource,
-    batch_size: batchSize,
-    limit,
-    input_summary: plan.input_summary,
-    deduplication: plan.deduplication,
-    planned_breakdown: plan.planned_breakdown,
-    rejections: plan.rejections,
-    writes: {
-      identifier_chunks_executed: identifierChunksExecuted,
-      identifier_rows_attempted: identifierRowsAttempted,
-      identifier_rows_inserted: identifierRowsInserted,
-      identifier_rows_skipped_duplicates: identifierRowsSkippedDuplicates,
-      certification_chunks_executed: certificationChunksExecuted,
-      certification_rows_attempted: certificationRowsAttempted,
-      certification_rows_inserted: certificationRowsInserted,
-      certification_rows_skipped_duplicates: certificationRowsSkippedDuplicates,
-    },
-  };
-
-  const reportAudit = assertZeroPiiSerializedReport(
-    JSON.stringify(reportWithoutFinalAudit),
-    plan.raw_pii_probes
-  );
-
-  return {
-    ...reportWithoutFinalAudit,
-    zero_pii_audit: {
-      passed: payloadAudit.passed && reportAudit.passed,
-      checked_probe_count: Math.max(
-        payloadAudit.checked_probe_count,
-        reportAudit.checked_probe_count
-      ),
-      planned_payload_checked: true,
-      report_checked: true,
-      violation_count: payloadAudit.violation_count + reportAudit.violation_count,
-      violation_categories: [
-        ...new Set([...payloadAudit.violation_categories, ...reportAudit.violation_categories]),
-      ].sort(),
-    },
-  };
+  return buildReport('ok', null);
 }
 
 // ---------------------------------------------------------------------------
@@ -1197,14 +1380,48 @@ interface SupabaseMasterProductRow {
   readonly specifications?: unknown;
 }
 
-function readSupabaseErrorMessage(error: unknown): string {
-  if (!error) return '';
-  if (typeof error === 'string') return error.slice(0, 300);
-  if (typeof error === 'object' && error !== null && 'message' in error) {
+interface SupabaseExistingCertRow {
+  readonly master_product_id?: unknown;
+  readonly item_id?: unknown;
+  readonly cert_type?: unknown;
+  readonly cert_number?: unknown;
+}
+
+function redactSupabaseErrorMessage(error: unknown): string {
+  let raw = '';
+  if (typeof error === 'string') {
+    raw = error;
+  } else if (error instanceof Error) {
+    raw = error.message;
+  } else if (typeof error === 'object' && error !== null && 'message' in error) {
     const msg = (error as { message?: unknown }).message;
-    if (typeof msg === 'string') return msg.slice(0, 300);
+    if (typeof msg === 'string') raw = msg;
   }
-  return 'unknown Supabase error';
+  if (!raw.trim()) {
+    return 'unknown Supabase error';
+  }
+  const redacted = raw
+    .replace(CONTROL_CHAR_GLOBAL_RE, ' ')
+    .replace(REDACT_URL_CREDENTIALS_RE, '$1<redacted>@')
+    .replace(RAW_EMAIL_IN_TEXT_RE, '<redacted-email>')
+    .replace(REDACT_DIGIT_RUN_RE, '<redacted-digits>')
+    .trim();
+  if (!redacted) return 'unknown Supabase error';
+  return redacted.length > 300 ? redacted.slice(0, 300) : redacted;
+}
+
+function isUniqueViolationError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const code = (error as { code?: unknown }).code;
+  if (code === '23505') return true;
+  const msg = (error as { message?: unknown }).message;
+  if (
+    typeof msg === 'string' &&
+    /23505|duplicate key value violates unique constraint/i.test(msg)
+  ) {
+    return true;
+  }
+  return false;
 }
 
 function isObjectWithFunction(value: unknown, method: string): boolean {
@@ -1213,6 +1430,40 @@ function isObjectWithFunction(value: unknown, method: string): boolean {
     value !== null &&
     typeof (value as Record<string, unknown>)[method] === 'function'
   );
+}
+
+async function resolveValidItemIds(
+  rateClient: RateSupabaseClient,
+  itemIds: readonly string[]
+): Promise<ReadonlySet<string>> {
+  const uniqueIds = [...new Set(itemIds)].sort();
+  const valid = new Set<string>();
+  for (let i = 0; i < uniqueIds.length; i += DB_MASTER_IN_CHUNK_SIZE) {
+    const idChunk = uniqueIds.slice(i, i + DB_MASTER_IN_CHUNK_SIZE);
+    const { data, error } = await rateClient.from('items').select('id').in('id', idChunk);
+    if (error) {
+      throw new Error(
+        `Failed to validate item_id references in rate.items: ${redactSupabaseErrorMessage(error)}`
+      );
+    }
+    const rows = Array.isArray(data) ? (data as ReadonlyArray<{ readonly id?: unknown }>) : [];
+    for (const row of rows) {
+      const normalized = normalizeOptionalUuid(row.id);
+      if (normalized) valid.add(normalized);
+    }
+  }
+  return valid;
+}
+
+function certificationKeyFromExistingRow(row: SupabaseExistingCertRow): string | null {
+  const masterId = normalizeOptionalUuid(row.master_product_id);
+  const itemId = normalizeOptionalUuid(row.item_id);
+  if (masterId === null && itemId === null) return null;
+  if (typeof row.cert_type !== 'string' || !ALLOWED_DB_CERT_TYPES.has(row.cert_type)) return null;
+  if (typeof row.cert_number !== 'string') return null;
+  const normalizedNum = row.cert_number.trim().toUpperCase();
+  if (!normalizedNum) return null;
+  return [masterId ?? ZERO_UUID, itemId ?? ZERO_UUID, row.cert_type, normalizedNum].join('\0');
 }
 
 /**
@@ -1244,8 +1495,26 @@ export function createSupabaseOriginBackfillRepository(
       }
       const limit = bound.value;
 
+      let initialAfterProductId: string | null = null;
+      if (options.afterProductId !== undefined && options.afterProductId !== null) {
+        const normalized = normalizeOptionalUuid(options.afterProductId);
+        if (normalized === null) {
+          throw new RangeError('afterProductId must be a valid UUID');
+        }
+        initialAfterProductId = normalized;
+      }
+
+      let initialAfterMasterId: string | null = null;
+      if (options.afterMasterId !== undefined && options.afterMasterId !== null) {
+        const normalized = normalizeOptionalUuid(options.afterMasterId);
+        if (normalized === null) {
+          throw new RangeError('afterMasterId must be a valid UUID');
+        }
+        initialAfterMasterId = normalized;
+      }
+
       const productRows: SupabaseProductRow[] = [];
-      let lastProductId: string | null = null;
+      let lastProductId: string | null = initialAfterProductId;
       const seenProductCursors = new Set<string>();
 
       while (productRows.length < limit) {
@@ -1254,6 +1523,7 @@ export function createSupabaseOriginBackfillRepository(
         let query = rateClient
           .from('products')
           .select('id, cluster_id, item_id, title, description, attributes, url')
+          .eq('origin', 'crawl')
           .not('cluster_id', 'is', null);
         if (lastProductId !== null) {
           query = query.gt('id', lastProductId);
@@ -1261,7 +1531,7 @@ export function createSupabaseOriginBackfillRepository(
         const { data, error } = await query.order('id').limit(pageSize);
         if (error) {
           throw new Error(
-            `Failed to read rate.products for origin backfill: ${readSupabaseErrorMessage(error)}`
+            `Failed to read rate.products for origin backfill: ${redactSupabaseErrorMessage(error)}`
           );
         }
         const page = Array.isArray(data) ? (data as SupabaseProductRow[]) : [];
@@ -1293,11 +1563,11 @@ export function createSupabaseOriginBackfillRepository(
         const idChunk = neededList.slice(i, i + DB_MASTER_IN_CHUNK_SIZE);
         const { data, error } = await rateClient
           .from('master_products')
-          .select('id, item_id, name, description, specifications')
+          .select('id, item_id, specifications')
           .in('id', idChunk);
         if (error) {
           throw new Error(
-            `Failed to read rate.master_products for origin backfill: ${readSupabaseErrorMessage(error)}`
+            `Failed to read rate.master_products for origin backfill: ${redactSupabaseErrorMessage(error)}`
           );
         }
         const rows = Array.isArray(data) ? (data as SupabaseMasterProductRow[]) : [];
@@ -1333,11 +1603,10 @@ export function createSupabaseOriginBackfillRepository(
       // If rate.products had fewer than `limit` linked rows, top up from rate.master_products
       // so catalogs with master-level specs/descriptions are still covered within `--limit`.
       if (records.length < limit) {
-        let lastMasterId: string | null = null;
+        let lastMasterId: string | null = initialAfterMasterId;
         const seenMasterCursors = new Set<string>();
         while (records.length < limit) {
-          const remaining = limit - records.length;
-          const pageSize = Math.min(DB_FETCH_PAGE_SIZE, remaining);
+          const pageSize = DB_FETCH_PAGE_SIZE;
           let query = rateClient
             .from('master_products')
             .select('id, item_id, name, description, specifications');
@@ -1347,7 +1616,7 @@ export function createSupabaseOriginBackfillRepository(
           const { data, error } = await query.order('id').limit(pageSize);
           if (error) {
             throw new Error(
-              `Failed to page rate.master_products for origin backfill: ${readSupabaseErrorMessage(error)}`
+              `Failed to page rate.master_products for origin backfill: ${redactSupabaseErrorMessage(error)}`
             );
           }
           const page = Array.isArray(data) ? (data as SupabaseMasterProductRow[]) : [];
@@ -1392,19 +1661,31 @@ export function createSupabaseOriginBackfillRepository(
       if (rows.length === 0) {
         return { attempted: 0, inserted: 0, skippedDuplicates: 0 };
       }
+
+      const referencedItemIds = rows
+        .map(row => row.item_id)
+        .filter((id): id is string => id !== null);
+      let sanitizedRows: readonly ProductIdentifierBackfillRow[] = rows;
+      if (referencedItemIds.length > 0) {
+        const validItemIds = await resolveValidItemIds(rateClient, referencedItemIds);
+        sanitizedRows = rows.map(row =>
+          row.item_id !== null && !validItemIds.has(row.item_id) ? { ...row, item_id: null } : row
+        );
+      }
+
       const { data, error } = await rateClient
         .from('product_identifiers')
-        .upsert([...rows], {
+        .upsert([...sanitizedRows], {
           onConflict: PRODUCT_IDENTIFIERS_CONFLICT_TARGET,
           ignoreDuplicates: true,
         })
         .select('id');
       if (error) {
         throw new Error(
-          `Failed to upsert rate.product_identifiers chunk (${rows.length} row(s)): ${readSupabaseErrorMessage(error)}`
+          `Failed to upsert rate.product_identifiers chunk (${rows.length} row(s)): ${redactSupabaseErrorMessage(error)}`
         );
       }
-      const inserted = Array.isArray(data) ? data.length : rows.length;
+      const inserted = Array.isArray(data) ? data.length : 0;
       return {
         attempted: rows.length,
         inserted,
@@ -1418,24 +1699,131 @@ export function createSupabaseOriginBackfillRepository(
       if (rows.length === 0) {
         return { attempted: 0, inserted: 0, skippedDuplicates: 0 };
       }
-      // `uq_rate_product_certifications_anchor_type_num` is an expression unique index
-      // on (COALESCE(master_product_id, zero_uuid), COALESCE(item_id, zero_uuid),
-      // cert_type, upper(trim(cert_number))). Using `ignoreDuplicates: true` without
-      // `onConflict` emits `ON CONFLICT DO NOTHING`, which enforces the expression
-      // unique index without raising PostgreSQL 42P10 and never downgrades existing
-      // authority_matched or brand_attested certifications.
+
+      // 1. Guard optional item_id foreign keys against dangling rate.items references.
+      const referencedItemIds = rows
+        .map(row => row.item_id)
+        .filter((id): id is string => id !== null);
+      let sanitizedRows: ProductCertificationBackfillRow[] = [...rows];
+      if (referencedItemIds.length > 0) {
+        const validItemIds = await resolveValidItemIds(rateClient, referencedItemIds);
+        sanitizedRows = rows
+          .map(row =>
+            row.item_id !== null && !validItemIds.has(row.item_id) ? { ...row, item_id: null } : row
+          )
+          .filter(row => row.master_product_id !== null || row.item_id !== null);
+      }
+
+      if (sanitizedRows.length === 0) {
+        return { attempted: rows.length, inserted: 0, skippedDuplicates: rows.length };
+      }
+
+      // 2. Pre-select existing anchor rows because uq_rate_product_certifications_anchor_type_num
+      //    is an expression unique index that PostgREST cannot target via `onConflict`.
+      const existingKeys = new Set<string>();
+      const masterIds = [
+        ...new Set(
+          sanitizedRows.map(row => row.master_product_id).filter((id): id is string => id !== null)
+        ),
+      ].sort();
+      for (let i = 0; i < masterIds.length; i += 100) {
+        const idChunk = masterIds.slice(i, i + 100);
+        const { data, error } = await rateClient
+          .from('product_certifications')
+          .select('master_product_id, item_id, cert_type, cert_number')
+          .in('master_product_id', idChunk);
+        if (error) {
+          throw new Error(
+            `Failed to pre-check rate.product_certifications: ${redactSupabaseErrorMessage(error)}`
+          );
+        }
+        const existingRows = Array.isArray(data) ? (data as SupabaseExistingCertRow[]) : [];
+        for (const existing of existingRows) {
+          const key = certificationKeyFromExistingRow(existing);
+          if (key) existingKeys.add(key);
+        }
+      }
+
+      const itemOnlyIds = [
+        ...new Set(
+          sanitizedRows
+            .filter(row => row.master_product_id === null && row.item_id !== null)
+            .map(row => row.item_id!)
+        ),
+      ].sort();
+      for (let i = 0; i < itemOnlyIds.length; i += 100) {
+        const idChunk = itemOnlyIds.slice(i, i + 100);
+        const { data, error } = await rateClient
+          .from('product_certifications')
+          .select('master_product_id, item_id, cert_type, cert_number')
+          .is('master_product_id', null)
+          .in('item_id', idChunk);
+        if (error) {
+          throw new Error(
+            `Failed to pre-check item-anchored rate.product_certifications: ${redactSupabaseErrorMessage(error)}`
+          );
+        }
+        const existingRows = Array.isArray(data) ? (data as SupabaseExistingCertRow[]) : [];
+        for (const existing of existingRows) {
+          const key = certificationKeyFromExistingRow(existing);
+          if (key) existingKeys.add(key);
+        }
+      }
+
+      // 3. Filter out pre-existing and within-chunk duplicates.
+      const missingRows: ProductCertificationBackfillRow[] = [];
+      const seenBatchKeys = new Set<string>();
+      for (const row of sanitizedRows) {
+        const key = certificationConflictKey(row);
+        if (existingKeys.has(key) || seenBatchKeys.has(key)) {
+          continue;
+        }
+        seenBatchKeys.add(key);
+        missingRows.push(row);
+      }
+
+      if (missingRows.length === 0) {
+        return { attempted: rows.length, inserted: 0, skippedDuplicates: rows.length };
+      }
+
+      // 4. Bulk insert missing rows; fall back to row-by-row inserts on 23505 concurrent race.
       const { data, error } = await rateClient
         .from('product_certifications')
-        .upsert([...rows], {
-          ignoreDuplicates: true,
-        })
+        .insert([...missingRows])
         .select('id');
-      if (error) {
+      if (!error) {
+        const inserted = Array.isArray(data) ? data.length : 0;
+        return {
+          attempted: rows.length,
+          inserted,
+          skippedDuplicates: Math.max(0, rows.length - inserted),
+        };
+      }
+
+      if (!isUniqueViolationError(error)) {
         throw new Error(
-          `Failed to upsert rate.product_certifications chunk (${rows.length} row(s)): ${readSupabaseErrorMessage(error)}`
+          `Failed to insert rate.product_certifications chunk (${rows.length} row(s)): ${redactSupabaseErrorMessage(error)}`
         );
       }
-      const inserted = Array.isArray(data) ? data.length : rows.length;
+
+      let inserted = 0;
+      for (const row of missingRows) {
+        const { data: rowData, error: rowError } = await rateClient
+          .from('product_certifications')
+          .insert([row])
+          .select('id');
+        if (!rowError) {
+          inserted += Array.isArray(rowData) ? rowData.length : 0;
+          continue;
+        }
+        if (isUniqueViolationError(rowError)) {
+          continue;
+        }
+        throw new Error(
+          `Failed to insert rate.product_certifications row during 23505 fallback: ${redactSupabaseErrorMessage(rowError)}`
+        );
+      }
+
       return {
         attempted: rows.length,
         inserted,
@@ -1478,6 +1866,11 @@ async function createDefaultSupabaseRepository(options: {
 // CLI argument parsing & execution
 // ---------------------------------------------------------------------------
 
+function looksLikeCliFlag(value: string): boolean {
+  if (KNOWN_CLI_FLAGS.has(value)) return true;
+  return KNOWN_CLI_FLAG_PREFIXES.some(prefix => value.startsWith(prefix));
+}
+
 /**
  * Parses and validates CLI arguments for `origin:backfill`.
  * Dry-run is the default; `--apply` requires an explicit `--input` or `--from-db`.
@@ -1492,6 +1885,8 @@ export function parseOriginBackfillCliArgs(argv: readonly string[]): OriginBackf
   let fromDb = false;
   let limit: number | null = null;
   let batchSize = DEFAULT_ORIGIN_BACKFILL_BATCH_SIZE;
+  let afterProductId: string | null = null;
+  let afterMasterId: string | null = null;
   let apply = false;
   let jsonOutPath: string | null = null;
   let compact = false;
@@ -1500,6 +1895,8 @@ export function parseOriginBackfillCliArgs(argv: readonly string[]): OriginBackf
   let seenFromDb = false;
   let seenLimit = false;
   let seenBatchSize = false;
+  let seenAfterProductId = false;
+  let seenAfterMasterId = false;
   let seenApply = false;
   let seenJsonOut = false;
 
@@ -1517,6 +1914,9 @@ export function parseOriginBackfillCliArgs(argv: readonly string[]): OriginBackf
       const nextVal = argv[index + 1];
       if (!isSafeString(nextVal, MAX_PATH_LENGTH)) {
         return { ok: false, error: `${flagName} value is invalid` };
+      }
+      if (looksLikeCliFlag(nextVal)) {
+        return { ok: false, error: `${flagName} requires a value (got CLI flag ${nextVal})` };
       }
       return { ok: true, value: nextVal, nextIndex: index + 1 };
     }
@@ -1609,6 +2009,36 @@ export function parseOriginBackfillCliArgs(argv: readonly string[]): OriginBackf
       i = parsed.nextIndex;
       continue;
     }
+    if (arg === '--after-product-id' || arg.startsWith('--after-product-id=')) {
+      if (seenAfterProductId) {
+        return { ok: false, error: '--after-product-id must not be repeated' };
+      }
+      const parsed = readFlagValue(arg, '--after-product-id', i);
+      if (!parsed.ok) return parsed;
+      const normalizedUuid = normalizeOptionalUuid(parsed.value);
+      if (normalizedUuid === null) {
+        return { ok: false, error: '--after-product-id must be a valid UUID' };
+      }
+      seenAfterProductId = true;
+      afterProductId = normalizedUuid;
+      i = parsed.nextIndex;
+      continue;
+    }
+    if (arg === '--after-master-id' || arg.startsWith('--after-master-id=')) {
+      if (seenAfterMasterId) {
+        return { ok: false, error: '--after-master-id must not be repeated' };
+      }
+      const parsed = readFlagValue(arg, '--after-master-id', i);
+      if (!parsed.ok) return parsed;
+      const normalizedUuid = normalizeOptionalUuid(parsed.value);
+      if (normalizedUuid === null) {
+        return { ok: false, error: '--after-master-id must be a valid UUID' };
+      }
+      seenAfterMasterId = true;
+      afterMasterId = normalizedUuid;
+      i = parsed.nextIndex;
+      continue;
+    }
 
     return { ok: false, error: `Unknown CLI argument: ${arg.slice(0, 64)}` };
   }
@@ -1616,6 +2046,12 @@ export function parseOriginBackfillCliArgs(argv: readonly string[]): OriginBackf
   if (!help) {
     if (inputPath !== null && fromDb) {
       return { ok: false, error: '--input and --from-db cannot be combined' };
+    }
+    if ((afterProductId !== null || afterMasterId !== null) && !fromDb) {
+      return {
+        ok: false,
+        error: '--after-product-id and --after-master-id require --from-db',
+      };
     }
     if (apply && inputPath === null && !fromDb) {
       return {
@@ -1633,6 +2069,8 @@ export function parseOriginBackfillCliArgs(argv: readonly string[]): OriginBackf
     fromDb,
     limit,
     batchSize,
+    afterProductId,
+    afterMasterId,
     apply,
     jsonOutPath,
     compact,
@@ -1646,14 +2084,16 @@ const CLI_HELP_TEXT = [
   'rate.product_identifiers and rate.product_certifications (Zero-PII enforced).',
   '',
   'Options:',
-  '  --input <path>      Read product listing records from a JSON snapshot/fixture file',
-  '  --from-db           Read listings from rate.products / rate.master_products (read-only)',
-  `  --limit <n>         Cap number of records processed (1..${MAX_ORIGIN_BACKFILL_RECORDS}, default ${DEFAULT_ORIGIN_BACKFILL_DB_LIMIT} for --from-db)`,
-  `  --batch-size <n>    Rows per upsert chunk (1..${MAX_ORIGIN_BACKFILL_BATCH_SIZE}, default ${DEFAULT_ORIGIN_BACKFILL_BATCH_SIZE})`,
-  '  --apply             Explicit opt-in to perform chunked database upserts (default: dry-run)',
-  '  --json-out <path>   Write the Zero-PII-audited summary JSON report to a file',
-  '  --compact           Emit single-line JSON on stdout',
-  '  -h, --help          Show this help text',
+  '  --input <path>             Read product listing records from a JSON snapshot/fixture file',
+  '  --from-db                  Read crawled listings from rate.products / rate.master_products',
+  '  --after-product-id <uuid>  Resume --from-db keyset scan after rate.products.id',
+  '  --after-master-id <uuid>   Resume --from-db top-up scan after rate.master_products.id',
+  `  --limit <n>                Cap number of records processed (1..${MAX_ORIGIN_BACKFILL_RECORDS}, default ${DEFAULT_ORIGIN_BACKFILL_DB_LIMIT} for --from-db)`,
+  `  --batch-size <n>           Rows per upsert chunk (1..${MAX_ORIGIN_BACKFILL_BATCH_SIZE}, default ${DEFAULT_ORIGIN_BACKFILL_BATCH_SIZE})`,
+  '  --apply                    Explicit opt-in to perform chunked database writes (default: dry-run)',
+  '  --json-out <path>          Write the Zero-PII-audited summary JSON report to a file',
+  '  --compact                  Emit single-line JSON on stdout',
+  '  -h, --help                 Show this help text',
   '',
 ].join('\n');
 
@@ -1700,7 +2140,11 @@ export async function runOriginBackfillCli(
       throw new Error('Configured OriginBackfillRepository does not support --from-db reads');
     }
     const dbLimit = parsed.limit ?? DEFAULT_ORIGIN_BACKFILL_DB_LIMIT;
-    records = await repository.fetchListingRecords({ limit: dbLimit });
+    records = await repository.fetchListingRecords({
+      limit: dbLimit,
+      afterProductId: parsed.afterProductId,
+      afterMasterId: parsed.afterMasterId,
+    });
     inputSource = 'supabase:rate';
   } else if (parsed.inputPath !== null) {
     const resolvedPath = path.resolve(parsed.inputPath);
@@ -1726,37 +2170,49 @@ export async function runOriginBackfillCli(
 
   const effectiveLimit =
     parsed.fromDb && parsed.limit === null ? DEFAULT_ORIGIN_BACKFILL_DB_LIMIT : parsed.limit;
-
-  const report = await runOriginBackfill(records, {
-    apply: parsed.apply,
-    batchSize: parsed.batchSize,
-    limit: effectiveLimit,
-    inputSource,
-    repository,
-  });
-
   const slicedForProbes = effectiveLimit !== null ? records.slice(0, effectiveLimit) : records;
   const rawPiiProbes = collectExtraRecordPiiProbes(slicedForProbes);
-  const serialized = parsed.compact ? JSON.stringify(report) : JSON.stringify(report, null, 2);
-  assertZeroPii(serialized, rawPiiProbes);
 
-  if (parsed.jsonOutPath !== null) {
-    const resolvedOut = path.resolve(parsed.jsonOutPath);
-    let existingIsDir = false;
-    try {
-      existingIsDir = statFile(resolvedOut).isDirectory();
-    } catch {
-      existingIsDir = false;
+  const emitAuditedReport = (report: OriginBackfillReport): void => {
+    const serialized = parsed.compact ? JSON.stringify(report) : JSON.stringify(report, null, 2);
+    assertZeroPii(serialized, rawPiiProbes);
+
+    if (parsed.jsonOutPath !== null) {
+      const resolvedOut = path.resolve(parsed.jsonOutPath);
+      let existingIsDir = false;
+      try {
+        existingIsDir = statFile(resolvedOut).isDirectory();
+      } catch {
+        existingIsDir = false;
+      }
+      if (existingIsDir) {
+        throw new Error(`--json-out target is a directory: ${path.basename(resolvedOut)}`);
+      }
+      makeDir(path.dirname(resolvedOut), { recursive: true });
+      writeFile(resolvedOut, `${serialized}\n`, 'utf8');
     }
-    if (existingIsDir) {
-      throw new Error(`--json-out target is a directory: ${path.basename(resolvedOut)}`);
+
+    writeStdout(`${serialized}\n`);
+  };
+
+  try {
+    const report = await runOriginBackfill(records, {
+      apply: parsed.apply,
+      batchSize: parsed.batchSize,
+      limit: effectiveLimit,
+      afterProductId: parsed.afterProductId,
+      afterMasterId: parsed.afterMasterId,
+      inputSource,
+      repository,
+    });
+    emitAuditedReport(report);
+    return report;
+  } catch (err) {
+    if (err instanceof OriginBackfillExecutionError) {
+      emitAuditedReport(err.partialReport);
     }
-    makeDir(path.dirname(resolvedOut), { recursive: true });
-    writeFile(resolvedOut, `${serialized}\n`, 'utf8');
+    throw err;
   }
-
-  writeStdout(`${serialized}\n`);
-  return report;
 }
 
 /**

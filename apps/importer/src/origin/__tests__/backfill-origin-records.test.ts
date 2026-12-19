@@ -5,6 +5,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import {
   DEFAULT_ORIGIN_BACKFILL_BATCH_SIZE,
+  OriginBackfillExecutionError,
   PRODUCT_IDENTIFIERS_CONFLICT_TARGET,
   assertZeroPiiBackfillPayload,
   chunkRows,
@@ -17,6 +18,7 @@ import {
   runOriginBackfillCli,
   validateCertificationBackfillRow,
   validateIdentifierBackfillRow,
+  type OriginBackfillFetchOptions,
   type OriginBackfillListingRecord,
   type OriginBackfillRepository,
   type ProductCertificationBackfillRow,
@@ -38,22 +40,31 @@ const MASTER_1 = '11111111-1111-4111-8111-111111111111';
 const MASTER_2 = '22222222-2222-4222-8222-222222222222';
 const MASTER_3 = '33333333-3333-4333-8333-333333333333';
 const ITEM_1 = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+const ITEM_DANGLING = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+const PROD_1 = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
 
 function createRecordingRepository(options?: {
   readonly listings?: readonly OriginBackfillListingRecord[];
   readonly identifierDuplicateCount?: number;
   readonly certificationDuplicateCount?: number;
+  readonly failOnIdentifierChunkIndex?: number;
+  readonly failOnCertificationChunkIndex?: number;
+  readonly failureMessage?: string;
 }) {
   const identifierChunks: (readonly ProductIdentifierBackfillRow[])[] = [];
   const certificationChunks: (readonly ProductCertificationBackfillRow[])[] = [];
-  const fetchLimits: number[] = [];
+  const fetchOptions: OriginBackfillFetchOptions[] = [];
 
   const repository: OriginBackfillRepository = {
-    async fetchListingRecords({ limit }) {
-      fetchLimits.push(limit);
-      return (options?.listings ?? []).slice(0, limit);
+    async fetchListingRecords(opts) {
+      fetchOptions.push(opts);
+      return (options?.listings ?? []).slice(0, opts.limit);
     },
     async upsertIdentifiers(rows) {
+      const idx = identifierChunks.length;
+      if (options?.failOnIdentifierChunkIndex === idx) {
+        throw new Error(options.failureMessage ?? 'simulated identifier chunk failure');
+      }
       identifierChunks.push(rows);
       const dupes = Math.min(rows.length, options?.identifierDuplicateCount ?? 0);
       return {
@@ -63,6 +74,10 @@ function createRecordingRepository(options?: {
       };
     },
     async upsertCertifications(rows) {
+      const idx = certificationChunks.length;
+      if (options?.failOnCertificationChunkIndex === idx) {
+        throw new Error(options.failureMessage ?? 'simulated certification chunk failure');
+      }
       certificationChunks.push(rows);
       const dupes = Math.min(rows.length, options?.certificationDuplicateCount ?? 0);
       return {
@@ -77,8 +92,23 @@ function createRecordingRepository(options?: {
     repository,
     identifierChunks,
     certificationChunks,
-    fetchLimits,
+    fetchOptions,
+    get fetchLimits() {
+      return fetchOptions.map(o => o.limit);
+    },
   };
+}
+
+function permutations3<T>(items: readonly [T, T, T]): readonly (readonly [T, T, T])[] {
+  const [a, b, c] = items;
+  return [
+    [a, b, c],
+    [a, c, b],
+    [b, a, c],
+    [b, c, a],
+    [c, a, b],
+    [c, b, a],
+  ];
 }
 
 describe('backfill-origin-records (Phase 2.5 backfill writer & CLI, DOS/Rate#4375)', () => {
@@ -184,6 +214,11 @@ describe('backfill-origin-records (Phase 2.5 backfill writer & CLI, DOS/Rate#437
       assert.equal(normalizeSafeSourceUrl('ftp://rate.vn/file'), null);
       assert.equal(normalizeSafeSourceUrl('javascript:alert(1)'), null);
       assert.equal(normalizeSafeSourceUrl('https://user:pass@rate.vn/p'), null);
+      assert.equal(normalizeSafeSourceUrl('https://shop.example.vn/?email=owner@example.vn'), null);
+      assert.equal(
+        normalizeSafeSourceUrl('https://shop.example.vn/?email=owner%40example.vn'),
+        null
+      );
       assert.equal(normalizeSafeSourceUrl(`https://rate.vn/${'a'.repeat(1000)}`), null);
 
       const validIdRow: ProductIdentifierBackfillRow = {
@@ -205,6 +240,18 @@ describe('backfill-origin-records (Phase 2.5 backfill writer & CLI, DOS/Rate#437
       );
       assert.throws(() =>
         validateIdentifierBackfillRow({ ...validIdRow, normalized_value: 'ABC12345' })
+      );
+      assert.throws(() =>
+        validateIdentifierBackfillRow({ ...validIdRow, normalized_value: ' 8934588012112 ' })
+      );
+      assert.throws(() =>
+        validateIdentifierBackfillRow({ ...validIdRow, identifier_value: '8934588012112\u0007' })
+      );
+      assert.throws(() =>
+        validateIdentifierBackfillRow({
+          ...validIdRow,
+          source_url: 'https://shop.example.vn/?contact=owner@example.vn',
+        })
       );
       assert.throws(() =>
         validateIdentifierBackfillRow({
@@ -337,6 +384,94 @@ describe('backfill-origin-records (Phase 2.5 backfill writer & CLI, DOS/Rate#437
       assert.equal(strongerPlan.identifiers[0]?.country_of_origin, 'VN');
       assert.equal(strongerPlan.deduplication.origin_conflicts_nulled, 0);
     });
+
+    it('is 100% permutation-invariant across 3+ conflicting listings and never resurrects nulled origins', () => {
+      // Case 1: ['VN', 'CN', 'VN'] all equal strength must always fail closed to null.
+      const eqVn1: OriginBackfillListingRecord = {
+        master_product_id: MASTER_1,
+        ean: '8934588012112',
+        source_url: 'https://shop-c.example.vn/p',
+        attributes: [{ name: 'Xuất xứ', value: 'Việt Nam' }],
+      };
+      const eqCn: OriginBackfillListingRecord = {
+        master_product_id: MASTER_1,
+        ean: '8934588012112',
+        source_url: 'https://shop-a.example.vn/p',
+        attributes: [{ name: 'Xuất xứ', value: 'Trung Quốc' }],
+      };
+      const eqVn2: OriginBackfillListingRecord = {
+        master_product_id: MASTER_1,
+        ean: '8934588012112',
+        source_url: 'https://shop-b.example.vn/p',
+        attributes: [{ name: 'Xuất xứ', value: 'Việt Nam' }],
+      };
+
+      const baselineEq = planOriginBackfill([eqVn1, eqCn, eqVn2]);
+      assert.equal(baselineEq.identifiers[0]?.country_of_origin, null);
+      assert.equal(baselineEq.identifiers[0]?.source_url, 'https://shop-a.example.vn/p');
+      assert.equal(baselineEq.deduplication.origin_conflicts_nulled, 1);
+      for (const perm of permutations3([eqVn1, eqCn, eqVn2])) {
+        const result = planOriginBackfill(perm);
+        assert.deepEqual(result.identifiers, baselineEq.identifiers);
+        assert.equal(result.deduplication.origin_conflicts_nulled, 1);
+      }
+
+      // Case 2: [Low('CN'), High(null), Low('VN')] must never promote a low-tier origin over a conflict.
+      const lowCn: OriginBackfillListingRecord = {
+        master_product_id: MASTER_1,
+        ean: '8934588012112',
+        confidence: 0.4,
+        source_priority: 1,
+        attributes: [{ name: 'Xuất xứ', value: 'Trung Quốc' }],
+      };
+      const highNull: OriginBackfillListingRecord = {
+        master_product_id: MASTER_1,
+        item_id: ITEM_1,
+        ean: '8934588012112',
+        confidence: 0.95,
+        source_priority: 2,
+        source_url: 'https://official.example.vn/p',
+      };
+      const lowVn: OriginBackfillListingRecord = {
+        master_product_id: MASTER_1,
+        ean: '8934588012112',
+        confidence: 0.4,
+        source_priority: 1,
+        attributes: [{ name: 'Xuất xứ', value: 'Việt Nam' }],
+      };
+
+      const baselineMixed = planOriginBackfill([lowCn, highNull, lowVn]);
+      assert.equal(baselineMixed.identifiers[0]?.country_of_origin, null);
+      assert.equal(baselineMixed.identifiers[0]?.item_id, ITEM_1);
+      assert.equal(baselineMixed.identifiers[0]?.source_url, 'https://official.example.vn/p');
+      assert.equal(baselineMixed.deduplication.origin_conflicts_nulled, 1);
+      for (const perm of permutations3([lowCn, highNull, lowVn])) {
+        const result = planOriginBackfill(perm);
+        assert.deepEqual(result.identifiers, baselineMixed.identifiers);
+        assert.equal(result.deduplication.origin_conflicts_nulled, 1);
+      }
+
+      // Case 3: [High('VN'), Low('CN'), Low('US')] lets the unambiguous higher tier win.
+      const highVn: OriginBackfillListingRecord = {
+        master_product_id: MASTER_1,
+        ean: '8934588012112',
+        confidence: 0.95,
+        source_priority: 2,
+        attributes: [{ name: 'Xuất xứ', value: 'Việt Nam' }],
+      };
+      const lowUs: OriginBackfillListingRecord = {
+        master_product_id: MASTER_1,
+        ean: '8934588012112',
+        confidence: 0.4,
+        source_priority: 1,
+        attributes: [{ name: 'Xuất xứ', value: 'Mỹ' }],
+      };
+      for (const perm of permutations3([highVn, lowCn, lowUs])) {
+        const result = planOriginBackfill(perm);
+        assert.equal(result.identifiers[0]?.country_of_origin, 'VN');
+        assert.equal(result.deduplication.origin_conflicts_nulled, 0);
+      }
+    });
   });
 
   describe('--apply chunked upserts with mocked repository', () => {
@@ -402,6 +537,81 @@ describe('backfill-origin-records (Phase 2.5 backfill writer & CLI, DOS/Rate#437
       await assert.rejects(() => runOriginBackfill([], { batchSize: 0 }), RangeError);
       await assert.rejects(() => runOriginBackfill([], { batchSize: 501 }), RangeError);
       assert.throws(() => chunkRows([], 0), RangeError);
+    });
+
+    it('emits a Zero-PII-audited partial_failure report when an --apply chunk fails mid-run', async () => {
+      const records: OriginBackfillListingRecord[] = [
+        {
+          master_product_id: MASTER_1,
+          ean: '8934588012112',
+          description: 'Số ĐKSP: 5432/2021/ĐKSP',
+        },
+        {
+          master_product_id: MASTER_2,
+          ean: '4901777284302',
+          description: 'Số CBMP: 189456/22/CBMP-QLD',
+        },
+      ];
+      const spy = createRecordingRepository({
+        failOnIdentifierChunkIndex: 1,
+        failureMessage: 'db error for user@example.vn phone 0909123456',
+      });
+
+      let caught: unknown = null;
+      try {
+        await runOriginBackfill(records, {
+          apply: true,
+          batchSize: 1,
+          inputSource: 'partial_fail_test',
+          repository: spy.repository,
+        });
+      } catch (err) {
+        caught = err;
+      }
+
+      assert.ok(caught instanceof OriginBackfillExecutionError);
+      assert.equal(caught.partialReport.status, 'partial_failure');
+      assert.equal(caught.partialReport.writes.identifier_chunks_executed, 1);
+      assert.equal(caught.partialReport.writes.identifier_rows_inserted, 1);
+      assert.equal(caught.partialReport.writes.certification_chunks_executed, 0);
+      assert.deepEqual(caught.partialReport.failure, {
+        table: 'product_identifiers',
+        chunk_index: 1,
+        chunk_size: 1,
+        message: 'db error for <redacted-email> phone <redacted-digits>',
+      });
+      assert.equal(caught.partialReport.zero_pii_audit.passed, true);
+      assert.ok(!JSON.stringify(caught.partialReport).includes('user@example.vn'));
+      assert.ok(!JSON.stringify(caught.partialReport).includes('0909123456'));
+
+      // CLI also emits the audited partial report to --json-out and stdout before rethrowing.
+      let cliOut = '';
+      let cliFileOut = '';
+      await assert.rejects(
+        () =>
+          runOriginBackfillCli(
+            ['--from-db', '--batch-size', '1', '--apply', '--json-out', 'reports/partial.json'],
+            {
+              createRepository: async () =>
+                createRecordingRepository({
+                  listings: records,
+                  failOnCertificationChunkIndex: 1,
+                  failureMessage: 'connection reset by peer',
+                }).repository,
+              mkdirSync: () => {},
+              writeFileSync: (_p, data) => {
+                cliFileOut = data;
+              },
+              writeStdout: chunk => {
+                cliOut += chunk;
+              },
+            }
+          ),
+        OriginBackfillExecutionError
+      );
+      assert.ok(cliOut.includes('"status": "partial_failure"'));
+      assert.ok(cliOut.includes('"table": "product_certifications"'));
+      assert.equal(cliFileOut, cliOut);
     });
   });
 
@@ -493,12 +703,18 @@ describe('backfill-origin-records (Phase 2.5 backfill writer & CLI, DOS/Rate#437
       assert.equal(spy.certificationChunks.length, 0);
     });
 
-    it('detects raw email patterns in serialized reports and planned payloads', () => {
+    it('detects raw email patterns in serialized reports (including inside source_url) and planned payloads', () => {
       const emailAudit = auditSerializedOutputForPii(
         JSON.stringify({ leak: 'owner.contact@example.vn' })
       );
       assert.equal(emailAudit.passed, false);
       assert.ok(emailAudit.violation_categories.includes('raw_email_pattern'));
+
+      const urlEmailAudit = auditSerializedOutputForPii(
+        JSON.stringify({ source_url: 'https://shop.example.vn/?contact=owner@example.vn' })
+      );
+      assert.equal(urlEmailAudit.passed, false);
+      assert.ok(urlEmailAudit.violation_categories.includes('raw_email_pattern'));
 
       assert.throws(
         () =>
@@ -530,14 +746,17 @@ describe('backfill-origin-records (Phase 2.5 backfill writer & CLI, DOS/Rate#437
   });
 
   describe('Concrete Supabase repository adapter (100% offline mocked client)', () => {
-    it('scopes to rate schema, targets exact conflict strategy, and pages products + master_products read-only', async () => {
+    it('scopes to rate schema, filters origin=crawl, validates item_id FKs, pre-filters certs, and handles 23505 race fallback', async () => {
       const calls: Array<{
         table: string;
         op: string;
         payload?: unknown;
         options?: unknown;
+        eqFilters?: ReadonlyArray<readonly [string, unknown]>;
+        gtId?: string;
       }> = [];
       let schemaRequested: string | null = null;
+      let simulateCertRaceOnce = false;
 
       const mockRateClient = {
         from(table: string) {
@@ -556,9 +775,51 @@ describe('backfill-origin-records (Phase 2.5 backfill writer & CLI, DOS/Rate#437
                 },
               };
             },
+            insert(payload: unknown) {
+              calls.push({ table, op: 'insert', payload });
+              return {
+                select() {
+                  const rows = Array.isArray(payload) ? payload : [];
+                  if (table === 'product_certifications' && simulateCertRaceOnce) {
+                    if (rows.length > 1) {
+                      return Promise.resolve({
+                        data: null,
+                        error: {
+                          code: '23505',
+                          message: 'duplicate key value violates unique constraint',
+                        },
+                      });
+                    }
+                    const single = rows[0] as ProductCertificationBackfillRow | undefined;
+                    if (single?.cert_number === '189456/22/CBMP-QLD') {
+                      return Promise.resolve({
+                        data: null,
+                        error: { code: '23505', message: 'duplicate key' },
+                      });
+                    }
+                  }
+                  return Promise.resolve({
+                    data: rows.map((_, idx) => ({ id: `ins-${idx}` })),
+                    error: null,
+                  });
+                },
+              };
+            },
             select() {
-              const state: { inIds?: string[]; gtId?: string; limit?: number } = {};
+              const state: {
+                eqFilters: Array<readonly [string, unknown]>;
+                inIds?: string[];
+                gtId?: string;
+                limit?: number;
+              } = { eqFilters: [] };
               const builder = {
+                eq(col: string, val: unknown) {
+                  state.eqFilters.push([col, val]);
+                  return builder;
+                },
+                is() {
+                  return builder;
+                },
                 not() {
                   return builder;
                 },
@@ -568,13 +829,35 @@ describe('backfill-origin-records (Phase 2.5 backfill writer & CLI, DOS/Rate#437
                 },
                 in(_col: string, vals: string[]) {
                   state.inIds = vals;
+                  calls.push({ table, op: 'select-in', payload: vals });
+                  if (table === 'items') {
+                    // Only ITEM_1 exists; ITEM_DANGLING is missing and must be nulled.
+                    return Promise.resolve({
+                      data: vals.includes(ITEM_1) ? [{ id: ITEM_1 }] : [],
+                      error: null,
+                    });
+                  }
+                  if (table === 'product_certifications') {
+                    // Simulate MASTER_1's ĐKSP cert already existing in DB (different case).
+                    return Promise.resolve({
+                      data: vals.includes(MASTER_1)
+                        ? [
+                            {
+                              master_product_id: MASTER_1,
+                              item_id: ITEM_1,
+                              cert_type: 'vn_attp_dksp',
+                              cert_number: '5432/2021/đksp',
+                            },
+                          ]
+                        : [],
+                      error: null,
+                    });
+                  }
                   return Promise.resolve({
                     data: [
                       {
                         id: MASTER_1,
                         item_id: ITEM_1,
-                        name: 'Master 1',
-                        description: 'Xuất xứ: Việt Nam',
                         specifications: { 'Mã vạch': '8934588012112' },
                       },
                     ],
@@ -586,13 +869,19 @@ describe('backfill-origin-records (Phase 2.5 backfill writer & CLI, DOS/Rate#437
                 },
                 limit(n: number) {
                   state.limit = n;
+                  calls.push({
+                    table,
+                    op: 'select-page',
+                    eqFilters: [...state.eqFilters],
+                    gtId: state.gtId,
+                  });
                   if (table === 'products') {
                     return Promise.resolve({
                       data: state.gtId
                         ? []
                         : [
                             {
-                              id: 'prod-1',
+                              id: PROD_1,
                               cluster_id: MASTER_1,
                               item_id: null,
                               title: 'Listing 1 VN/A',
@@ -618,7 +907,7 @@ describe('backfill-origin-records (Phase 2.5 backfill writer & CLI, DOS/Rate#437
                             },
                             {
                               id: MASTER_2,
-                              item_id: null,
+                              item_id: ITEM_DANGLING,
                               name: 'Master 2 Only',
                               description: 'Số CBMP: 189456/22/CBMP-QLD',
                               specifications: { 'EAN-13': '3337875597388' },
@@ -651,6 +940,26 @@ describe('backfill-origin-records (Phase 2.5 backfill writer & CLI, DOS/Rate#437
       assert.equal(fetched[0]?.master_product_id, MASTER_1);
       assert.equal(fetched[0]?.item_id, ITEM_1);
       assert.equal(fetched[1]?.master_product_id, MASTER_2);
+      assert.equal(fetched[1]?.item_id, ITEM_DANGLING);
+
+      // Verify rate.products query enforces `.eq('origin', 'crawl')`.
+      const productsPageCall = calls.find(c => c.table === 'products' && c.op === 'select-page');
+      assert.deepEqual(productsPageCall?.eqFilters, [['origin', 'crawl']]);
+
+      // Verify cursor forwarding works on --from-db resume.
+      await repo.fetchListingRecords!({
+        limit: 5,
+        afterProductId: PROD_1,
+        afterMasterId: MASTER_1,
+      });
+      const resumedProductsCall = calls
+        .filter(c => c.table === 'products' && c.op === 'select-page')
+        .at(-1);
+      assert.equal(resumedProductsCall?.gtId, PROD_1);
+      const resumedMasterCall = calls
+        .filter(c => c.table === 'master_products' && c.op === 'select-page')
+        .at(-1);
+      assert.equal(resumedMasterCall?.gtId, MASTER_1);
 
       const plan = planOriginBackfill(fetched);
       const idRes = await repo.upsertIdentifiers(plan.identifiers);
@@ -659,21 +968,59 @@ describe('backfill-origin-records (Phase 2.5 backfill writer & CLI, DOS/Rate#437
       assert.equal(idRes.attempted, plan.identifiers.length);
       assert.equal(idRes.inserted, plan.identifiers.length - 1);
       assert.equal(idRes.skippedDuplicates, 1);
-      assert.equal(certRes.attempted, plan.certifications.length);
-      assert.equal(certRes.skippedDuplicates, 1);
 
+      // Verify dangling ITEM_DANGLING was nulled out before writing to product_identifiers.
       const idUpsertCall = calls.find(c => c.table === 'product_identifiers' && c.op === 'upsert');
       assert.deepEqual(idUpsertCall?.options, {
         onConflict: PRODUCT_IDENTIFIERS_CONFLICT_TARGET,
         ignoreDuplicates: true,
       });
+      const writtenIdRows = idUpsertCall?.payload as ProductIdentifierBackfillRow[];
+      assert.ok(writtenIdRows.some(r => r.master_product_id === MASTER_1 && r.item_id === ITEM_1));
+      assert.ok(writtenIdRows.some(r => r.master_product_id === MASTER_2 && r.item_id === null));
 
-      const certUpsertCall = calls.find(
-        c => c.table === 'product_certifications' && c.op === 'upsert'
+      // Verify product_certifications NEVER calls .upsert() without onConflict;
+      // it pre-filters MASTER_1's existing ĐKSP cert and bulk-inserts only MASTER_2's CBMP cert (with item_id nulled).
+      assert.equal(
+        calls.filter(c => c.table === 'product_certifications' && c.op === 'upsert').length,
+        0
       );
-      assert.deepEqual(certUpsertCall?.options, {
-        ignoreDuplicates: true,
-      });
+      const certInsertCall = calls.find(
+        c => c.table === 'product_certifications' && c.op === 'insert'
+      );
+      const insertedCerts = certInsertCall?.payload as ProductCertificationBackfillRow[];
+      assert.equal(insertedCerts.length, 1);
+      assert.equal(insertedCerts[0]?.master_product_id, MASTER_2);
+      assert.equal(insertedCerts[0]?.item_id, null);
+      assert.equal(certRes.attempted, 2);
+      assert.equal(certRes.inserted, 1);
+      assert.equal(certRes.skippedDuplicates, 1);
+
+      // Verify 23505 concurrent-race fallback inserts non-conflicting rows one by one.
+      simulateCertRaceOnce = true;
+      const raceRes = await repo.upsertCertifications([
+        {
+          master_product_id: MASTER_2,
+          item_id: null,
+          cert_type: 'vn_cbmp',
+          cert_number: '189456/22/CBMP-QLD',
+          issuing_authority: 'Drug Administration of Vietnam (CBMP-QLD)',
+          verification_status: 'format_valid',
+          provenance: 'open_catalog',
+        },
+        {
+          master_product_id: MASTER_3,
+          item_id: null,
+          cert_type: 'vn_attp_self_decl',
+          cert_number: '01/VINAMILK/2023',
+          issuing_authority: 'Self-Declaration (TCB)',
+          verification_status: 'format_valid',
+          provenance: 'open_catalog',
+        },
+      ]);
+      assert.equal(raceRes.attempted, 2);
+      assert.equal(raceRes.inserted, 1);
+      assert.equal(raceRes.skippedDuplicates, 1);
     });
   });
 
@@ -686,6 +1033,8 @@ describe('backfill-origin-records (Phase 2.5 backfill writer & CLI, DOS/Rate#437
         fromDb: false,
         limit: null,
         batchSize: DEFAULT_ORIGIN_BACKFILL_BATCH_SIZE,
+        afterProductId: null,
+        afterMasterId: null,
         apply: false,
         jsonOutPath: null,
         compact: false,
@@ -711,15 +1060,47 @@ describe('backfill-origin-records (Phase 2.5 backfill writer & CLI, DOS/Rate#437
           fromDb: false,
           limit: 50,
           batchSize: 25,
+          afterProductId: null,
+          afterMasterId: null,
           apply: true,
           jsonOutPath: 'out/report.json',
           compact: true,
         }
       );
 
+      assert.deepEqual(
+        parseOriginBackfillCliArgs([
+          '--from-db',
+          '--after-product-id',
+          PROD_1.toUpperCase(),
+          '--after-master-id',
+          MASTER_1.toUpperCase(),
+          '--apply',
+        ]),
+        {
+          ok: true,
+          help: false,
+          inputPath: null,
+          fromDb: true,
+          limit: null,
+          batchSize: DEFAULT_ORIGIN_BACKFILL_BATCH_SIZE,
+          afterProductId: PROD_1,
+          afterMasterId: MASTER_1,
+          apply: true,
+          jsonOutPath: null,
+          compact: false,
+        }
+      );
+
       assert.equal(parseOriginBackfillCliArgs(['--from-db', '--apply']).ok, true);
       assert.equal(parseOriginBackfillCliArgs(['--apply']).ok, false);
+      assert.equal(parseOriginBackfillCliArgs(['--input', '--apply']).ok, false);
       assert.equal(parseOriginBackfillCliArgs(['--input', 'a.json', '--from-db']).ok, false);
+      assert.equal(parseOriginBackfillCliArgs(['--after-product-id', PROD_1]).ok, false);
+      assert.equal(
+        parseOriginBackfillCliArgs(['--from-db', '--after-product-id', 'bad']).ok,
+        false
+      );
       assert.equal(parseOriginBackfillCliArgs(['--batch-size', '0']).ok, false);
       assert.equal(parseOriginBackfillCliArgs(['--batch-size', '501']).ok, false);
       assert.equal(parseOriginBackfillCliArgs(['--limit', '0']).ok, false);
