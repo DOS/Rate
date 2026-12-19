@@ -59,6 +59,10 @@
       "types": "./dist/origin/dry-run-origin-extraction.d.ts",
       "import": "./dist/origin/dry-run-origin-extraction.js"
     },
+    "./origin/backfill-origin-records": {
+      "types": "./dist/origin/backfill-origin-records.d.ts",
+      "import": "./dist/origin/backfill-origin-records.js"
+    },
     "./package.json": "./package.json"
   },
   "scripts": {
@@ -84,6 +88,7 @@
     "review-ai-points": "tsx src/shopee/jobs/review-ai-points.ts",
     "alerts:digest": "tsx src/shopee/jobs/price-alerts-digest.ts",
     "origin:dry-run": "tsx src/origin/dry-run-origin-extraction.ts",
+    "origin:backfill": "tsx src/origin/backfill-origin-records.ts",
     "test": "node Scripts/run-tests.mjs",
     "test:dist": "node src/shopee/__tests__/dist-exports.smoke.mjs",
     "lint": "eslint . --max-warnings 0",
