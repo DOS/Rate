@@ -96,6 +96,7 @@ export const CLIENT_MESSAGE_SCOPES = {
   rewards: ['rewards'],
   developers: ['developers'],
   auth: ['authPortal'],
+  emailUnsubscribed: ['emailUnsubscribed'],
   requests: ['requests'],
   reviewers: ['reviewers'],
 } as const satisfies Record<string, readonly string[]>;

@@ -4586,5 +4586,27 @@
     "dosChainLinkDoscanTx": "DOScan transaction",
     "dosChainLinkEvidenceJson": "Raw evidence JSON",
     "dosChainHonestyNote": "Note: This attestation covers SKU-level origin and regulatory records at signing time and contains zero IMEI, serial number, or personal data."
+  },
+  "emailUnsubscribed": {
+    "metaTitle": "Unsubscribe from emails | Rate.vn",
+    "metaDescription": "Confirm unsubscribing from Rate.vn welcome and product update emails.",
+    "badge": "Rate.vn Emails",
+    "readyTitle": "Unsubscribe from Rate.vn welcome and product emails?",
+    "readyDescription": "Once confirmed, Rate.vn (hello@rate.vn) will stop sending welcome and product update emails. Your Rate.vn account and saved data remain unaffected.",
+    "confirmButton": "Confirm unsubscribe",
+    "submittingButton": "Saving preference...",
+    "confirmedTitle": "You have been unsubscribed",
+    "confirmedDescription": "Your preference has been saved. You will no longer receive welcome or product update emails from hello@rate.vn.",
+    "invalidTitle": "Invalid unsubscribe link",
+    "invalidDescription": "This unsubscribe link is incomplete or corrupted. Please open the original link directly from your Rate.vn email or contact support.",
+    "rateLimitedTitle": "Too many attempts",
+    "rateLimitedDescription": "Please wait about a minute and try confirming your unsubscribe request again.",
+    "unavailableTitle": "Could not save your preference right now",
+    "unavailableDescription": "The unsubscribe service is temporarily unavailable. Please try again in a moment.",
+    "retryButton": "Try again",
+    "dosIdNoteTitle": "DOS.ID security emails remain active",
+    "dosIdNoteBody": "This only applies to Rate.vn product emails from hello@rate.vn. Important DOS.ID account security notices (password resets, verification, and 2FA from no-reply@dos.me) are unaffected.",
+    "supportNote": "Need help? Contact us at",
+    "backHomeButton": "Back to Rate.vn"
   }
 }
