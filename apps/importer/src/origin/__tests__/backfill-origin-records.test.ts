@@ -22,6 +22,7 @@ import {
   validateIdentifierBackfillRow,
   type OriginBackfillFetchOptions,
   type OriginBackfillListingRecord,
+  type OriginBackfillReport,
   type OriginBackfillRepository,
   type ProductCertificationBackfillRow,
   type ProductIdentifierBackfillRow,
@@ -868,8 +869,12 @@ describe('backfill-origin-records (Phase 2.5 backfill writer & CLI, DOS/Rate#437
                       error: null,
                     });
                   }
-                  if (table === 'product_certifications' || table === 'product_identifiers') {
-                    // Keyset-paginated pre-check chains `.in(...).order('id').limit(...)`.
+                  if (
+                    table === 'products' ||
+                    table === 'product_certifications' ||
+                    table === 'product_identifiers'
+                  ) {
+                    // Keyset-paginated lookup chains `.in(...).order('id').limit(...)`.
                     return builder;
                   }
                   if (table === 'master_products') {
@@ -904,7 +909,7 @@ describe('backfill-origin-records (Phase 2.5 backfill writer & CLI, DOS/Rate#437
                   state.limit = n;
                   calls.push({
                     table,
-                    op: 'select-page',
+                    op: state.inIds ? 'select-in-page' : 'select-page',
                     eqFilters: [...state.eqFilters],
                     gtId: state.gtId,
                   });
@@ -929,9 +934,12 @@ describe('backfill-origin-records (Phase 2.5 backfill writer & CLI, DOS/Rate#437
                         url: 'https://shop.example.vn/orphan',
                       },
                     ];
-                    const filtered = state.gtId
-                      ? allProducts.filter(p => p.id > state.gtId!)
+                    const byCluster = state.inIds
+                      ? allProducts.filter(p => state.inIds!.includes(p.cluster_id))
                       : allProducts;
+                    const filtered = state.gtId
+                      ? byCluster.filter(p => p.id > state.gtId!)
+                      : byCluster;
                     return Promise.resolve({
                       data: filtered.slice(0, n),
                       error: null,
@@ -1003,10 +1011,15 @@ describe('backfill-origin-records (Phase 2.5 backfill writer & CLI, DOS/Rate#437
       const repo = createSupabaseOriginBackfillRepository(rootClient);
       assert.equal(schemaRequested, 'rate');
 
-      // Page 1 with limit=1: takes PROD_1 only, returns nextAfterProductId=PROD_1 and productsExhausted=false.
+      // Page 1 with limit=1: takes PROD_1 and hydrates MASTER_1 at source_priority: 2
+      // (keeping PROD_1 specifications null so listing vs master origins never collide intra-record).
       const page1 = await repo.fetchListingRecords!({ limit: 1 });
-      assert.equal(page1.records.length, 1);
+      assert.equal(page1.records.length, 2);
       assert.equal(page1.records[0]?.master_product_id, MASTER_1);
+      assert.equal(page1.records[0]?.source_priority, 1);
+      assert.equal(page1.records[0]?.specifications, null);
+      assert.equal(page1.records[1]?.master_product_id, MASTER_1);
+      assert.equal(page1.records[1]?.source_priority, 2);
       assert.equal(page1.nextAfterProductId, PROD_1);
       assert.equal(page1.productsExhausted, false);
 
@@ -2113,6 +2126,176 @@ describe('backfill-origin-records (Phase 2.5 backfill writer & CLI, DOS/Rate#437
         assert.deepEqual(res.identifiers, baseline.identifiers);
         assert.equal(res.deduplication.origin_conflicts_nulled, 1);
       }
+    });
+
+    it('hydrates complete sibling clusters across --limit splits and keeps master priority 2 separate from product rows', async () => {
+      const PROD_3 = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee';
+      const allProducts = [
+        {
+          id: PROD_1,
+          cluster_id: MASTER_1,
+          item_id: ITEM_1,
+          title: 'Conflicting cluster sibling CN',
+          description: null,
+          attributes: [
+            { name: 'Mã sản phẩm', value: 'VA1650' },
+            { name: 'Xuất xứ', value: 'Trung Quốc' },
+          ],
+          url: 'https://shop-a.example.vn/p1',
+        },
+        {
+          id: PROD_2,
+          cluster_id: MASTER_2,
+          item_id: null,
+          title: 'Master priority override listing',
+          description: null,
+          attributes: [
+            { name: 'Mã sản phẩm', value: 'MDHA4SA/A' },
+            { name: 'Xuất xứ', value: 'Trung Quốc' },
+          ],
+          url: 'https://shop-b.example.vn/p2',
+        },
+        {
+          id: PROD_3,
+          cluster_id: MASTER_1,
+          item_id: ITEM_1,
+          title: 'Conflicting cluster sibling VN',
+          description: null,
+          attributes: [{ name: 'Xuất xứ', value: 'Việt Nam' }],
+          url: 'https://shop-c.example.vn/p3',
+        },
+      ];
+      const allMasters = [
+        {
+          id: MASTER_1,
+          item_id: ITEM_1,
+          name: 'Master 1 Conflict Cluster',
+          description: null,
+          specifications: {},
+        },
+        {
+          id: MASTER_2,
+          item_id: null,
+          name: 'Master 2 Swiss Override',
+          description: null,
+          specifications: {
+            custom_fields: {
+              origin_country: 'Switzerland',
+            },
+          },
+        },
+      ];
+
+      const mockRateClient = {
+        from(table: string) {
+          return {
+            select() {
+              const state: { inIds?: string[]; gtId?: string } = {};
+              const builder = {
+                eq() {
+                  return builder;
+                },
+                not() {
+                  return builder;
+                },
+                gt(_col: string, val: string) {
+                  state.gtId = val;
+                  return builder;
+                },
+                in(_col: string, vals: string[]) {
+                  state.inIds = vals;
+                  if (table === 'master_products') {
+                    return Promise.resolve({
+                      data: allMasters.filter(m => vals.includes(m.id)),
+                      error: null,
+                    });
+                  }
+                  return builder;
+                },
+                order() {
+                  return builder;
+                },
+                limit(n: number) {
+                  if (table === 'products') {
+                    const scoped = state.inIds
+                      ? allProducts.filter(p => state.inIds!.includes(p.cluster_id))
+                      : allProducts;
+                    const filtered = state.gtId ? scoped.filter(p => p.id > state.gtId!) : scoped;
+                    return Promise.resolve({ data: filtered.slice(0, n), error: null });
+                  }
+                  if (table === 'master_products') {
+                    const filtered = state.gtId
+                      ? allMasters.filter(m => m.id > state.gtId!)
+                      : allMasters;
+                    return Promise.resolve({ data: filtered.slice(0, n), error: null });
+                  }
+                  return Promise.resolve({ data: [], error: null });
+                },
+              };
+              return builder;
+            },
+          };
+        },
+      };
+
+      const repo = createSupabaseOriginBackfillRepository({
+        schema: () => mockRateClient,
+      } as unknown as SupabaseClient);
+
+      // Run 1 (--limit 1): primary scan sees ONLY PROD_1 (CN), but sibling hydration pulls PROD_3 (VN)
+      // plus MASTER_1 (priority 2) so the equal-tier conflict fails closed immediately.
+      const run1Fetch = await repo.fetchListingRecords!({ limit: 1 });
+      assert.equal(run1Fetch.nextAfterProductId, PROD_1);
+      assert.equal(run1Fetch.productsExhausted, false);
+      const run1Plan = planOriginBackfill(run1Fetch.records);
+      assert.equal(run1Plan.identifiers.length, 1);
+      assert.equal(run1Plan.identifiers[0]?.normalized_value, 'VA1650');
+      assert.equal(run1Plan.identifiers[0]?.country_of_origin, null);
+      assert.equal(run1Plan.deduplication.origin_conflicts_nulled, 1);
+
+      // Run 2 (--limit 1 --after-product-id PROD_1): sees PROD_2 (CN) + MASTER_2 (priority 2, CH).
+      // Because master.specifications is NOT embedded on PROD_2, there is ZERO intra-record
+      // ambiguous_origin rejection, and priority-2 master CH cleanly wins over listing CN.
+      const run2Fetch = await repo.fetchListingRecords!({
+        limit: 1,
+        afterProductId: run1Fetch.nextAfterProductId,
+      });
+      assert.equal(run2Fetch.nextAfterProductId, PROD_2);
+      const run2ProductRec = run2Fetch.records.find(r => r.source_priority === 1);
+      const run2MasterRec = run2Fetch.records.find(r => r.source_priority === 2);
+      assert.equal(run2ProductRec?.specifications, null);
+      assert.ok(run2MasterRec?.specifications);
+      const run2Plan = planOriginBackfill(run2Fetch.records);
+      assert.equal(run2Plan.rejections.by_reason.ambiguous_origin ?? 0, 0);
+      assert.equal(run2Plan.identifiers.length, 2); // MDHA4SA/A + SA/A
+      for (const row of run2Plan.identifiers) {
+        assert.equal(row.country_of_origin, 'CH');
+      }
+
+      // Run 3 (--limit 1 --after-product-id PROD_2): primary scan sees ONLY PROD_3 (VN),
+      // hydrates PROD_1 (CN) + MASTER_1, and plans the exact same fail-closed result as Run 1.
+      const run3Fetch = await repo.fetchListingRecords!({
+        limit: 1,
+        afterProductId: run2Fetch.nextAfterProductId,
+      });
+      assert.equal(run3Fetch.nextAfterProductId, PROD_3);
+      const run3Plan = planOriginBackfill(run3Fetch.records);
+      assert.deepEqual(run3Plan.identifiers, run1Plan.identifiers);
+      assert.equal(run3Plan.deduplication.origin_conflicts_nulled, 1);
+
+      // CLI --from-db --limit 1 must NOT slice away hydrated siblings/master before planning!
+      let cliStdout = '';
+      await runOriginBackfillCli(['--from-db', '--limit', '1'], {
+        createRepository: async () => repo,
+        writeStdout: chunk => {
+          cliStdout += chunk;
+        },
+      });
+      const cliReport = JSON.parse(cliStdout) as OriginBackfillReport;
+      assert.equal(cliReport.limit, 1);
+      assert.equal(cliReport.input_summary.records_processed, 3);
+      assert.equal(cliReport.deduplication.origin_conflicts_nulled, 1);
+      assert.equal(cliReport.master_origin_consensus.masters_conflicted, 1);
     });
   });
 });

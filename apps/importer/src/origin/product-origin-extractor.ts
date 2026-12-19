@@ -912,7 +912,7 @@ const MPN_URL_OR_EMAIL_RE = /(?:https?:\/\/|@|www\.)/i;
 // explicit retailer-prefixed SKU codes. Kept narrow so genuine manufacturer
 // MPNs (e.g. CPH2859, VA1650, U2424H, GS25F2A, SM-X526B, MDHA4SA/A) pass.
 const RETAILER_INTERNAL_SKU_RE =
-  /^(?:(?:(?:DT|LT|LA|NB|MT|TN|MO|CM|DH|KB|VG|MB|OC|PK)[A-Z]{2}|IPAD)\d{4}|(?:HACOM|ANPHAT|ANPHATPC|PHONGVU|TGDD|DMX|FPTSHOP|CELLPHONES|CPS|GEARVN|MEDIAMART|HOANGHA|VIETTELSTORE)[-_]?\d{3,10})$/i;
+  /^(?:(?:(?:DT|LT|LA|NB|MT|TN|MO|CM|DH|KB|VG|MB|OC|PK)[A-Z]{2}|IPAD)\d{4}|(?:HACOM|ANPHAT|ANPHATPC|PHONGVU|TGDD|FPTSHOP|CELLPHONES|GEARVN|MEDIAMART|HOANGHA|VIETTELSTORE)[-_]?\d{3,10}|(?:CPS|DMX)[-_]\d{5,10})$/i;
 const MPN_LABELED_TEXT_RE =
   /(?<![\p{L}\d])(?:mpn|brand[\s_-]{0,2}mpn|part\s{1,2}(?:number|no\.?)|model(?:\s{1,2}(?:number|code|no\.?))?|m[aã]\s{1,2}(?:model|s[aả]n\s{1,2}ph[aẩ]m|hi[eệ]u|nh[aà]\s{1,2}s[aả]n\s{1,2}xu[aấ]t))\s{0,2}[:#=-]\s{0,2}([A-Za-z0-9][A-Za-z0-9._/-]{2,63})(?![\p{L}\d._/-])/giu;
 
@@ -1100,7 +1100,10 @@ const EXCLUDED_NON_CERT_ISO_NUMBERS: ReadonlySet<string> = new Set([
   '14443', // Contactless smart cards (NFC)
   '15693', // Vicinity cards (NFC/RFID)
 ]);
-const ISO_NUMBER_EXTRACT_RE = /^ISO(?:\/(?:IEC|TS|TR))?[\s-]?(\d{3,5})(?:-\d{1,2})?(?::\d{4})?$/i;
+const ISO_NUMBER_EXTRACT_RE =
+  /^(?:ISO(?:\/(?:IEC|TS|TR))?[\s_-]?(\d{3,5})(?:-\d{1,3})?(?::\d{4})?(?:\/[A-Z0-9._-]{1,24})?|(\d{3,5})(?:-\d{1,3}(?::\d{4})?|:\d{4})(?:\/[A-Z0-9._-]{1,24})?)$/i;
+const PURE_DATE_TOKEN_RE =
+  /^(?:\d{1,2}[./-]\d{1,2}[./-](?:19|20)\d{2}|(?:19|20)\d{2}[./-]\d{1,2}[./-]\d{1,2})$/;
 const ISO_YEAR_STANDARD_RE =
   /(?<![A-Z0-9/])(ISO(?:\/(?:IEC|TS|TR))?\s{1,2}\d{3,5}(?:-\d{1,2})?:\d{4})(?![A-Z0-9/-])/gi;
 const ISO_KNOWN_CERT_NUMBER_RE =
@@ -1207,6 +1210,7 @@ function normalizeCertNumber(raw: string): string | null {
     return null;
   }
   if (!/[0-9]/.test(cleaned)) return null;
+  if (PURE_DATE_TOKEN_RE.test(cleaned)) return null;
   // Never accept pure-digit PII (9-digit CMND, 10-digit MST/mobile, 11-digit landline,
   // 12-digit CCCD/personal MST, 15/16-digit IMEI) or embedded phone/PII digit runs.
   const digitsOnly = cleaned.replace(/[\s.-]+/g, '');
@@ -1233,9 +1237,10 @@ function normalizeIsoOrFscCert(raw: string): string | null {
   if (base.startsWith('FSC')) {
     return base.replace(/^FSC[\s-]+/, 'FSC-');
   }
-  const normalized = base.replace(/^ISO(\/(?:IEC|TS|TR))?[\s-]+/, 'ISO$1 ');
+  const normalized = base.replace(/^ISO(\/(?:IEC|TS|TR))?[\s_-]+/, 'ISO$1 ');
   const isoMatch = ISO_NUMBER_EXTRACT_RE.exec(normalized);
-  if (isoMatch?.[1] && EXCLUDED_NON_CERT_ISO_NUMBERS.has(isoMatch[1])) {
+  const isoNumber = isoMatch?.[1] ?? isoMatch?.[2];
+  if (isoNumber && EXCLUDED_NON_CERT_ISO_NUMBERS.has(isoNumber)) {
     return null;
   }
   return normalized;
@@ -2080,25 +2085,27 @@ export function resolveMasterOriginConsensus(
   const bestTierOrigins = new Set<string>();
 
   for (const signal of signals) {
-    const origin = signal.countryOfOrigin;
+    const origin = typeof signal.countryOfOrigin === 'string' ? signal.countryOfOrigin.trim() : '';
     if (!origin) continue;
+    const sourcePriority = Number.isFinite(signal.sourcePriority) ? signal.sourcePriority : 0;
+    const confidence = Number.isFinite(signal.confidence) ? signal.confidence : 0;
     if (bestTier === null) {
-      bestTier = { sourcePriority: signal.sourcePriority, confidence: signal.confidence };
+      bestTier = { sourcePriority, confidence };
       bestTierOrigins.add(origin);
       continue;
     }
     const tierDiff =
-      signal.sourcePriority !== bestTier.sourcePriority
-        ? signal.sourcePriority > bestTier.sourcePriority
+      sourcePriority !== bestTier.sourcePriority
+        ? sourcePriority > bestTier.sourcePriority
           ? 1
           : -1
-        : signal.confidence !== bestTier.confidence
-          ? signal.confidence > bestTier.confidence
+        : confidence !== bestTier.confidence
+          ? confidence > bestTier.confidence
             ? 1
             : -1
           : 0;
     if (tierDiff > 0) {
-      bestTier = { sourcePriority: signal.sourcePriority, confidence: signal.confidence };
+      bestTier = { sourcePriority, confidence };
       bestTierOrigins.clear();
       bestTierOrigins.add(origin);
     } else if (tierDiff === 0) {

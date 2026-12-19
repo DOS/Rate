@@ -332,6 +332,12 @@ export interface OriginBackfillOptions {
   readonly batchSize?: number;
   /** Optional upper bound on records processed from the input set. */
   readonly limit?: number | null;
+  /**
+   * When true, `limit` is recorded in summary metadata (e.g. `--from-db` scan cap)
+   * without slicing `records` inside `planOriginBackfill`, preserving complete
+   * hydrated master clusters returned by `fetchListingRecords`.
+   */
+  readonly skipPlanLimitSlice?: boolean;
   /** Optional keyset cursor recorded in summary reports (`rate.products.id`). */
   readonly afterProductId?: string | null;
   /** Optional keyset cursor recorded in summary reports (`rate.master_products.id`). */
@@ -1516,7 +1522,7 @@ export async function runOriginBackfill(
   }
 
   const plan = planOriginBackfill(records, {
-    limit,
+    limit: options.skipPlanLimitSlice ? null : limit,
     forbiddenPiiProbes: options.forbiddenPiiProbes,
   });
 
@@ -2010,6 +2016,84 @@ export function createSupabaseOriginBackfillRepository(
     throw new Error('Rate Supabase client must expose a .from() method');
   }
 
+  const fetchCrawledProductsForMasters = async (
+    masterIds: readonly string[]
+  ): Promise<readonly SupabaseProductRow[]> => {
+    const uniqueIds = [...new Set(masterIds)].sort();
+    if (uniqueIds.length === 0) return [];
+    const hydrated: SupabaseProductRow[] = [];
+    for (let i = 0; i < uniqueIds.length; i += DB_MASTER_IN_CHUNK_SIZE) {
+      const idChunk = uniqueIds.slice(i, i + DB_MASTER_IN_CHUNK_SIZE);
+      let lastSiblingId: string | null = null;
+      const seenSiblingCursors = new Set<string>();
+      for (;;) {
+        let query = rateClient
+          .from('products')
+          .select('id, cluster_id, item_id, title, description, attributes, url')
+          .eq('origin', 'crawl')
+          .in('cluster_id', idChunk);
+        if (lastSiblingId !== null) {
+          query = query.gt('id', lastSiblingId);
+        }
+        const { data, error } = await query.order('id').limit(DB_FETCH_PAGE_SIZE);
+        if (error) {
+          throw new Error(
+            `Failed to read sibling rate.products for origin backfill: ${redactSupabaseErrorMessage(error)}`
+          );
+        }
+        const page = Array.isArray(data) ? (data as SupabaseProductRow[]) : [];
+        if (page.length === 0) break;
+        hydrated.push(...page);
+        const tailId = normalizeOptionalUuid(page[page.length - 1]?.id);
+        if (tailId === null || page.length < DB_FETCH_PAGE_SIZE) break;
+        if (seenSiblingCursors.has(tailId)) {
+          throw new Error('Sibling rate.products keyset pagination cursor did not advance');
+        }
+        seenSiblingCursors.add(tailId);
+        lastSiblingId = tailId;
+      }
+    }
+    return hydrated;
+  };
+
+  const toProductListingRecord = (
+    row: SupabaseProductRow,
+    masterId: string,
+    master: SupabaseMasterProductRow
+  ): OriginBackfillListingRecord => ({
+    id: typeof row.id === 'string' ? row.id : undefined,
+    master_product_id: masterId,
+    item_id: normalizeOptionalUuid(row.item_id) ?? normalizeOptionalUuid(master.item_id),
+    title: typeof row.title === 'string' ? row.title : null,
+    description: typeof row.description === 'string' ? row.description : null,
+    attributes:
+      Array.isArray(row.attributes) || isPlainRecord(row.attributes)
+        ? (row.attributes as OriginBackfillListingRecord['attributes'])
+        : null,
+    // Keep product records strictly separate from master specifications (which are emitted
+    // as their own source_priority: 2 record) so differing listing vs master origins never
+    // self-destruct into an intra-record ambiguous_origin rejection.
+    specifications: null,
+    source_url: normalizeSafeSourceUrl(row.url),
+    source_priority: 1,
+  });
+
+  const toMasterListingRecord = (
+    masterId: string,
+    master: SupabaseMasterProductRow
+  ): OriginBackfillListingRecord => ({
+    id: masterId,
+    master_product_id: masterId,
+    item_id: normalizeOptionalUuid(master.item_id),
+    title: typeof master.name === 'string' ? master.name : null,
+    description: typeof master.description === 'string' ? master.description : null,
+    specifications: isPlainRecord(master.specifications)
+      ? (master.specifications as Readonly<Record<string, unknown>>)
+      : null,
+    source_url: null,
+    source_priority: 2,
+  });
+
   return {
     async fetchListingRecords(
       options: OriginBackfillFetchOptions
@@ -2101,7 +2185,7 @@ export function createSupabaseOriginBackfillRepository(
         const idChunk = neededList.slice(i, i + DB_MASTER_IN_CHUNK_SIZE);
         const { data, error } = await rateClient
           .from('master_products')
-          .select('id, item_id, specifications')
+          .select('id, item_id, name, description, specifications')
           .in('id', idChunk);
         if (error) {
           throw new Error(
@@ -2116,7 +2200,15 @@ export function createSupabaseOriginBackfillRepository(
       }
 
       const records: OriginBackfillListingRecord[] = [];
+      const emittedMasterIds = new Set<string>();
+      const emittedProductIds = new Set<string>();
       let skippedOrphanedProducts = 0;
+
+      const validPrimaryProductRows: Array<{
+        readonly row: SupabaseProductRow;
+        readonly masterId: string;
+        readonly master: SupabaseMasterProductRow;
+      }> = [];
       for (const row of productRows) {
         const masterId = normalizeOptionalUuid(row.cluster_id);
         if (!masterId) continue;
@@ -2127,31 +2219,49 @@ export function createSupabaseOriginBackfillRepository(
           skippedOrphanedProducts += 1;
           continue;
         }
-        records.push({
-          id: typeof row.id === 'string' ? row.id : undefined,
-          master_product_id: masterId,
-          item_id: normalizeOptionalUuid(row.item_id) ?? normalizeOptionalUuid(master.item_id),
-          title: typeof row.title === 'string' ? row.title : null,
-          description: typeof row.description === 'string' ? row.description : null,
-          attributes:
-            Array.isArray(row.attributes) || isPlainRecord(row.attributes)
-              ? (row.attributes as OriginBackfillListingRecord['attributes'])
-              : null,
-          specifications: isPlainRecord(master.specifications)
-            ? (master.specifications as Readonly<Record<string, unknown>>)
-            : null,
-          source_url: normalizeSafeSourceUrl(row.url),
-          source_priority: 1,
-        });
+        validPrimaryProductRows.push({ row, masterId, master });
+      }
+
+      // Hydrate ALL crawled sibling listings for every valid master referenced in this
+      // page so master-level origin consensus is always computed over complete clusters
+      // even when `--limit` splits a cluster's product IDs across runs.
+      const validPrimaryMasterIds = [...masterById.keys()].sort();
+      const hydratedPrimarySiblings = await fetchCrawledProductsForMasters(validPrimaryMasterIds);
+
+      for (const { row, masterId, master } of validPrimaryProductRows) {
+        const prodId = normalizeOptionalUuid(row.id);
+        if (prodId) {
+          if (emittedProductIds.has(prodId)) continue;
+          emittedProductIds.add(prodId);
+        }
+        records.push(toProductListingRecord(row, masterId, master));
+      }
+      for (const sibling of hydratedPrimarySiblings) {
+        const masterId = normalizeOptionalUuid(sibling.cluster_id);
+        if (!masterId) continue;
+        const master = masterById.get(masterId);
+        if (!master) continue;
+        const prodId = normalizeOptionalUuid(sibling.id);
+        if (prodId) {
+          if (emittedProductIds.has(prodId)) continue;
+          emittedProductIds.add(prodId);
+        }
+        records.push(toProductListingRecord(sibling, masterId, master));
+      }
+      for (const masterId of validPrimaryMasterIds) {
+        const master = masterById.get(masterId);
+        if (!master || emittedMasterIds.has(masterId)) continue;
+        emittedMasterIds.add(masterId);
+        records.push(toMasterListingRecord(masterId, master));
       }
 
       // If rate.products had fewer than `limit` valid linked rows, top up from rate.master_products
-      // so catalogs with master-level specs/descriptions are still covered within `--limit`.
+      // so catalogs with master-level specs/descriptions are still covered within `--limit`,
+      // hydrating all crawled siblings for each top-up master to keep clusters complete.
       let lastMasterId: string | null = initialAfterMasterId;
       let mastersExhausted = false;
       if (records.length < limit) {
         const seenMasterCursors = new Set<string>();
-        const seenTopUpMasterIds = new Set<string>();
         while (records.length < limit) {
           const pageSize = DB_FETCH_PAGE_SIZE;
           let query = rateClient
@@ -2174,26 +2284,42 @@ export function createSupabaseOriginBackfillRepository(
 
           let hitLimitMidPage = false;
           let lastExaminedId: string | null = null;
+          const pageNewMasters: Array<{
+            readonly masterId: string;
+            readonly master: SupabaseMasterProductRow;
+          }> = [];
+          const pageMasterById = new Map<string, SupabaseMasterProductRow>();
           for (const master of page) {
             const masterId = normalizeOptionalUuid(master.id);
             if (masterId) lastExaminedId = masterId;
-            if (!masterId || seenTopUpMasterIds.has(masterId)) continue;
-            seenTopUpMasterIds.add(masterId);
-            records.push({
-              id: masterId,
-              master_product_id: masterId,
-              item_id: normalizeOptionalUuid(master.item_id),
-              title: typeof master.name === 'string' ? master.name : null,
-              description: typeof master.description === 'string' ? master.description : null,
-              specifications: isPlainRecord(master.specifications)
-                ? (master.specifications as Readonly<Record<string, unknown>>)
-                : null,
-              source_url: null,
-              source_priority: 2,
-            });
-            if (records.length >= limit) {
+            if (!masterId || emittedMasterIds.has(masterId)) continue;
+            emittedMasterIds.add(masterId);
+            pageNewMasters.push({ masterId, master });
+            pageMasterById.set(masterId, master);
+            if (records.length + pageNewMasters.length >= limit) {
               hitLimitMidPage = true;
               break;
+            }
+          }
+
+          if (pageNewMasters.length > 0) {
+            const topUpSiblings = await fetchCrawledProductsForMasters(
+              pageNewMasters.map(entry => entry.masterId)
+            );
+            for (const sibling of topUpSiblings) {
+              const masterId = normalizeOptionalUuid(sibling.cluster_id);
+              if (!masterId) continue;
+              const master = pageMasterById.get(masterId);
+              if (!master) continue;
+              const prodId = normalizeOptionalUuid(sibling.id);
+              if (prodId) {
+                if (emittedProductIds.has(prodId)) continue;
+                emittedProductIds.add(prodId);
+              }
+              records.push(toProductListingRecord(sibling, masterId, master));
+            }
+            for (const { masterId, master } of pageNewMasters) {
+              records.push(toMasterListingRecord(masterId, master));
             }
           }
 
@@ -2905,7 +3031,8 @@ export async function runOriginBackfillCli(
 
   const effectiveLimit =
     parsed.fromDb && parsed.limit === null ? DEFAULT_ORIGIN_BACKFILL_DB_LIMIT : parsed.limit;
-  const slicedForProbes = effectiveLimit !== null ? records.slice(0, effectiveLimit) : records;
+  const slicedForProbes =
+    !parsed.fromDb && effectiveLimit !== null ? records.slice(0, effectiveLimit) : records;
   const rawPiiProbes = collectExtraRecordPiiProbes(slicedForProbes);
 
   const emitAuditedReport = (report: OriginBackfillPartialReport): void => {
@@ -2935,6 +3062,7 @@ export async function runOriginBackfillCli(
       apply: parsed.apply,
       batchSize: parsed.batchSize,
       limit: effectiveLimit,
+      skipPlanLimitSlice: parsed.fromDb,
       afterProductId: parsed.afterProductId,
       afterMasterId: parsed.afterMasterId,
       nextAfterProductId,

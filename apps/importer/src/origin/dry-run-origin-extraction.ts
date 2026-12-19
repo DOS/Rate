@@ -410,12 +410,19 @@ function harvestRecordSensitiveProbes(
   }
 
   const scanAttr = (rawName: unknown, rawValue: unknown): void => {
-    if (typeof rawName !== 'string' || typeof rawValue !== 'string') return;
-    if (RAW_EMAIL_VALUE_RE.test(rawValue.trim())) {
-      addProbe(probes, rawValue);
+    if (typeof rawName !== 'string') return;
+    const valueStr =
+      typeof rawValue === 'string'
+        ? rawValue
+        : typeof rawValue === 'number' && Number.isFinite(rawValue)
+          ? String(rawValue)
+          : null;
+    if (valueStr === null) return;
+    if (RAW_EMAIL_VALUE_RE.test(valueStr.trim())) {
+      addProbe(probes, valueStr);
     }
     if (SENSITIVE_ATTR_PROBE_RE.test(foldDiacritics(rawName))) {
-      addProbe(probes, rawValue);
+      addProbe(probes, valueStr);
       KEY_EMBEDDED_SENSITIVE_DIGITS_RE.lastIndex = 0;
       let keyMatch: RegExpExecArray | null;
       while ((keyMatch = KEY_EMBEDDED_SENSITIVE_DIGITS_RE.exec(rawName)) !== null) {
@@ -876,10 +883,12 @@ export function runOriginExtractionDryRun(
     const id = sanitizeLabel(listingRecord.id, `listing-${i + 1}`);
     const category = sanitizeLabel(listingRecord.category, 'uncategorized');
     const rawMasterId = listingRecord.master_product_id ?? listingRecord.cluster_id;
-    const masterProductId =
-      typeof rawMasterId === 'string' && rawMasterId.trim()
-        ? rawMasterId.trim()
-        : syntheticMasterProductId(i);
+    const trimmedMasterId = typeof rawMasterId === 'string' ? rawMasterId.trim() : '';
+    const masterProductId = trimmedMasterId
+      ? /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(trimmedMasterId)
+        ? trimmedMasterId.toLowerCase()
+        : trimmedMasterId
+      : syntheticMasterProductId(i);
     evaluatedMasterIds.add(masterProductId);
     const itemId =
       typeof listingRecord.item_id === 'string' && listingRecord.item_id.trim()
@@ -892,7 +901,7 @@ export function runOriginExtractionDryRun(
     const sourcePriority =
       typeof listingRecord.source_priority === 'number' &&
       Number.isFinite(listingRecord.source_priority)
-        ? listingRecord.source_priority
+        ? Math.trunc(listingRecord.source_priority)
         : 0;
     const confidence =
       typeof listingRecord.confidence === 'number' && Number.isFinite(listingRecord.confidence)

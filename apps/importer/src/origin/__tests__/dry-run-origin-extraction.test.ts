@@ -617,5 +617,41 @@ describe('dry-run-origin-extraction (Phase 2.5 benchmark & CLI, DOS/Rate#4367)',
       assert.equal(masterBRows.length, 1);
       assert.equal(masterBRows[0]?.country_of_origin, null);
     });
+
+    it('normalizes mixed-case UUIDs, truncates fractional source_priority, and harvests numeric PII probes in custom_fields', () => {
+      const upperMaster = '00000000-0000-4000-8000-0000000000A1';
+      const lowerMaster = upperMaster.toLowerCase();
+      const report = runOriginExtractionDryRun(
+        [
+          {
+            id: 'mixed-case-1',
+            master_product_id: upperMaster,
+            source_priority: 1.5,
+            attributes: [{ name: 'Model', value: 'VA1650' }],
+          },
+          {
+            id: 'mixed-case-2',
+            cluster_id: lowerMaster,
+            source_priority: 1,
+            specifications: {
+              custom_fields: {
+                origin_country: 'Japan',
+                hotline: 18001068,
+              },
+            },
+          },
+        ],
+        { includeDbRows: true, strictZeroPii: true }
+      );
+
+      assert.equal(report.master_origin_consensus.masters_evaluated, 1);
+      assert.equal(report.master_origin_consensus.masters_resolved, 1);
+      assert.equal(report.master_origin_consensus.by_country.JP, 1);
+      assert.equal(report.db_rows!.identifiers[0]?.master_product_id, lowerMaster);
+      assert.equal(report.db_rows!.identifiers[0]?.country_of_origin, 'JP');
+      assert.equal(report.zero_pii_audit.passed, true);
+      assert.ok(report.zero_pii_audit.checked_probe_count >= 1);
+      assert.ok(!JSON.stringify(report).includes('18001068'));
+    });
   });
 });

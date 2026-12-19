@@ -834,11 +834,23 @@ describe('product-origin-extractor (Phase 2.5 dry-run, DOS/Rate#4357)', () => {
         ].join('\n'),
         attributes: [
           { name: 'Chứng nhận ISO', value: 'ISO 22810:2010' },
+          { name: 'Chứng nhận ISO', value: '22810:2010' },
+          { name: 'Chứng nhận ISO', value: 'ISO_22810:2010' },
           { name: 'Tiêu chuẩn ISO', value: 'ISO 6425' },
+          { name: 'Tiêu chuẩn ISO', value: 'ISO-9241-307:2008' },
+          { name: 'Tiêu chuẩn ISO', value: 'ISO-22810:2010/AMD1' },
           { name: 'ISO Standard', value: 'ISO-22810:2010' },
         ],
       });
       assert.deepEqual(watchRes, []);
+
+      // Pure dates after GMP/HACCP labels must never be emitted as certification numbers.
+      const dateOnlyRes = extractRegulatoryCertifications({
+        title: 'Sản phẩm dinh dưỡng',
+        description: 'Chứng nhận GMP: 15/03/2024\nChứng nhận HACCP: 2024-03-15',
+        attributes: [{ name: 'Chứng nhận GMP', value: '15/03/2024' }],
+      });
+      assert.deepEqual(dateOnlyRes, []);
 
       const qmsRes = extractRegulatoryCertifications({
         title: 'Máy đo huyết áp & Thực phẩm bảo vệ sức khỏe',
@@ -884,6 +896,8 @@ describe('product-origin-extractor (Phase 2.5 dry-run, DOS/Rate#4357)', () => {
         'IPAD0088',
         'HACOM-0341',
         'TGDD-123456',
+        'CPS-0012345',
+        'DMX_123456',
       ];
       for (const sku of retailerSkus) {
         assert.equal(isRetailerInternalSku(sku), true, `Expected retailer SKU rejected: ${sku}`);
@@ -914,6 +928,11 @@ describe('product-origin-extractor (Phase 2.5 dry-run, DOS/Rate#4357)', () => {
         'WF-1000XM5',
         'CU-XU9ZKH-8',
         'F2515RNTG',
+        'DMX512',
+        'DMX-512',
+        'CPS-1500',
+        'CPS-3205',
+        'CPS1000',
       ];
       for (const mpn of genuineMpns) {
         assert.equal(isRetailerInternalSku(mpn), false, `Expected genuine MPN preserved: ${mpn}`);
@@ -1033,6 +1052,19 @@ describe('product-origin-extractor (Phase 2.5 dry-run, DOS/Rate#4357)', () => {
           conflictInWinningTier: true,
         }
       );
+
+      // Permutation-invariant even if non-finite sourcePriority / confidence values are passed.
+      const nanForward = resolveMasterOriginConsensus([
+        { countryOfOrigin: 'VN', sourcePriority: Number.NaN, confidence: Number.NaN },
+        { countryOfOrigin: 'CN', sourcePriority: 1, confidence: 0.5 },
+      ]);
+      const nanReverse = resolveMasterOriginConsensus([
+        { countryOfOrigin: 'CN', sourcePriority: 1, confidence: 0.5 },
+        { countryOfOrigin: 'VN', sourcePriority: Number.NaN, confidence: Number.NaN },
+      ]);
+      assert.deepEqual(nanForward, nanReverse);
+      assert.equal(nanForward.countryOfOrigin, 'CN');
+      assert.deepEqual(nanForward.winningTier, { sourcePriority: 1, confidence: 0.5 });
     });
   });
 });
