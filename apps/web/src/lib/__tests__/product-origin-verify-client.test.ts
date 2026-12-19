@@ -1424,9 +1424,11 @@ describe('product-origin-verify-client (DOS/Rate#4365)', () => {
 
     // 1. selectRefreshLookupGtins deduplicates exact + zero-padded GTIN-14 equivalences,
     //    strips IMEIs/invalid codes, preserves priority order, and caps at MAX_REFRESH_LOOKUP_GTIN_CANDIDATES
+    //    for PDP callers passing expectedGtins without a single explicit expectedGtin.
     const selected = selectRefreshLookupGtins(
-      '893-4563-138165',
+      null,
       [
+        '893-4563-138165',
         GTIN13,
         GTIN14, // zero-padded GTIN-14 form of GTIN13 -> deduplicated
         '356938035643809', // 15-digit IMEI -> rejected
@@ -1442,13 +1444,12 @@ describe('product-origin-verify-client (DOS/Rate#4365)', () => {
     assert.deepEqual(selected, [GTIN13, gtin2, gtin3]);
     assert.equal(selected.length, MAX_REFRESH_LOOKUP_GTIN_CANDIDATES);
 
-    // 2. Falls through to second candidate when first GTIN resolves to a different masterProductId
+    // 2. Falls through to second candidate when first GTIN resolves to a different masterProductId (PDP expectedGtins caller)
     const seenUrls: string[] = [];
     const seenSignals: (AbortSignal | null | undefined)[] = [];
     const fallbackRefresh = await refreshAttestationSummaryFromOriginLookup({
       currentSummary: base.summary,
       expectedMasterProductId: MASTER_PRODUCT_ID,
-      expectedGtin: GTIN13,
       expectedGtins: [GTIN13, gtin2, gtin3],
       nowMs: NOW_MS,
       fetchImpl: (async (input, init) => {
@@ -1598,6 +1599,7 @@ describe('product-origin-verify-client (DOS/Rate#4365)', () => {
       }) as typeof fetch,
     });
     assert.equal(preRolloutResult.refreshed, false);
+    assert.equal(preRolloutResult.refreshThrottled, false);
     assert.equal(preRolloutCalls, 1);
 
     let rateLimitedCalls = 0;
@@ -1615,9 +1617,10 @@ describe('product-origin-verify-client (DOS/Rate#4365)', () => {
       }) as typeof fetch,
     });
     assert.equal(rateLimitedResult.refreshed, false);
+    assert.equal(rateLimitedResult.refreshThrottled, true);
     assert.equal(rateLimitedCalls, 1);
 
-    // 5b. HTTP 429 on candidate N>1 after a mismatch keeps currentSummary without probing candidate 3
+    // 5b. HTTP 429 on candidate N>1 after a mismatch keeps currentSummary, sets refreshThrottled, and skips candidate 3
     let laterRateLimitCalls = 0;
     const laterRateLimitResult =
       await refreshAttestationSummaryFromOriginLookup({
@@ -1650,6 +1653,7 @@ describe('product-origin-verify-client (DOS/Rate#4365)', () => {
         }) as typeof fetch,
       });
     assert.equal(laterRateLimitResult.refreshed, false);
+    assert.equal(laterRateLimitResult.refreshThrottled, true);
     assert.equal(laterRateLimitResult.summary, base.summary);
     assert.equal(laterRateLimitCalls, 2);
 
@@ -1722,6 +1726,95 @@ describe('product-origin-verify-client (DOS/Rate#4365)', () => {
       }) as typeof fetch,
     });
     assert.equal(abortedMidLoop.refreshed, false);
+    assert.equal(abortedMidLoop.refreshThrottled, false);
     assert.equal(abortLoopCalls, 1);
+  });
+
+  it('probes only validated explicit expectedGtin without multi-GTIN fan-out and reports refreshThrottled on 429 (DOS/Rate#4395)', async () => {
+    const base = buildFixture();
+    const gtin2 = '0195949035937';
+    const gtin3 = '4006381333931';
+    const otherMasterId = '99999999-9999-4999-8999-999999999999';
+
+    // 1. Explicit valid expectedGtin returns strictly [validatedExpectedGtin] with zero fan-out
+    assert.deepEqual(
+      selectRefreshLookupGtins('893-4563-138165', [GTIN13, gtin2, gtin3], 99),
+      [GTIN13]
+    );
+    assert.deepEqual(selectRefreshLookupGtins(GTIN14, [gtin2, gtin3]), [
+      GTIN14,
+    ]);
+
+    // 2. Invalid/IMEI expectedGtin never leaks to network; falls back to expectedGtins when provided
+    assert.deepEqual(selectRefreshLookupGtins('356938035643809', null), []);
+    assert.deepEqual(
+      selectRefreshLookupGtins('356938035643809', [gtin2, gtin3]),
+      [gtin2, gtin3]
+    );
+
+    // 3. refreshAttestationSummaryFromOriginLookup with explicit expectedGtin probes ONLY that GTIN
+    //    even when expectedGtins is also present and the explicit GTIN mismatches or is unmatched
+    const explicitProbeUrls: string[] = [];
+    const explicitMismatch = await refreshAttestationSummaryFromOriginLookup({
+      currentSummary: base.summary,
+      expectedMasterProductId: MASTER_PRODUCT_ID,
+      expectedGtin: GTIN13,
+      expectedGtins: [GTIN13, gtin2, gtin3],
+      nowMs: NOW_MS,
+      fetchImpl: (async (input) => {
+        explicitProbeUrls.push(String(input));
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            data: {
+              matched: true,
+              schemaReady: true,
+              match: {
+                masterProductId: otherMasterId,
+                attestation: {
+                  ...base.summary,
+                  status: 'regulatory_revoked',
+                },
+              },
+            },
+          }),
+          { status: 200 }
+        );
+      }) as typeof fetch,
+    });
+    assert.equal(explicitMismatch.refreshed, false);
+    assert.equal(explicitMismatch.refreshThrottled, false);
+    assert.equal(explicitProbeUrls.length, 1);
+    assert.ok(explicitProbeUrls[0]!.includes(`code=${GTIN13}&fresh=1`));
+
+    // 4. HTTP 429 on explicit expectedGtin sets refreshThrottled: true; HTTP 500 keeps refreshThrottled: false
+    const explicitThrottled = await refreshAttestationSummaryFromOriginLookup({
+      currentSummary: base.summary,
+      expectedMasterProductId: MASTER_PRODUCT_ID,
+      expectedGtin: GTIN13,
+      nowMs: NOW_MS,
+      fetchImpl: (async () =>
+        new Response(
+          JSON.stringify({ ok: false, code: 'RATE_LIMIT_EXCEEDED' }),
+          { status: 429 }
+        )) as typeof fetch,
+    });
+    assert.equal(explicitThrottled.refreshed, false);
+    assert.equal(explicitThrottled.uidChanged, false);
+    assert.equal(explicitThrottled.refreshThrottled, true);
+    assert.equal(explicitThrottled.summary, base.summary);
+
+    const serverErrorResult = await refreshAttestationSummaryFromOriginLookup({
+      currentSummary: base.summary,
+      expectedMasterProductId: MASTER_PRODUCT_ID,
+      expectedGtin: GTIN13,
+      nowMs: NOW_MS,
+      fetchImpl: (async () =>
+        new Response(JSON.stringify({ ok: false }), {
+          status: 500,
+        })) as typeof fetch,
+    });
+    assert.equal(serverErrorResult.refreshed, false);
+    assert.equal(serverErrorResult.refreshThrottled, false);
   });
 });
