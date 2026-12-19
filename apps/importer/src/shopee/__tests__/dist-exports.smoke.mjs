@@ -35,6 +35,14 @@ for (const name of [
   'isSourcedSeedModelKey',
   'isFullySourcedSeed',
   'qualifyingChains',
+  'computeGs1Mod10CheckDigit',
+  'lookupGs1PrefixCountry',
+  'validateAndNormalizeGtin',
+  'normalizeOriginCountryIso2',
+  'extractMarketCodes',
+  'extractRegulatoryCertifications',
+  'mapCertificationTypeToDb',
+  'extractProductOrigin',
 ]) {
   assert.equal(typeof crawlers[name], 'function', `@repo/crawlers is missing export ${name}`);
 }
@@ -189,6 +197,27 @@ assert.equal(
   'mergeAndSelectAiProductPoints subpath export is broken'
 );
 
+{
+  const originMod = await import('@repo/crawlers/origin/product-origin-extractor');
+  assert.equal(
+    typeof originMod.extractProductOrigin,
+    'function',
+    'origin/product-origin-extractor subpath export is broken'
+  );
+  const sample = originMod.extractProductOrigin({
+    title: 'iPhone 16 Pro Max 256GB VN/A',
+    ean: '8934588012112',
+    attributes: [{ name: 'Xuất xứ', value: 'Việt Nam' }],
+    description: 'Chứng nhận hợp quy ICT: QCVN 117:2023/BTTTT',
+  });
+  assert.equal(sample.country_of_origin, 'VN');
+  assert.equal(sample.market_code, 'VN/A');
+  assert.equal(sample.identifiers[0]?.gtin14, '08934588012112');
+  assert.equal(sample.certifications[0]?.cert_type, 'ict_conformity');
+  assert.equal(sample.certifications[0]?.verification_status, 'unverified');
+  assert.equal(sample.certifications[0]?.source, 'crawler_extracted');
+}
+
 const {
   ProductSpecificationsSchema,
   CustomFieldsSchema,
@@ -273,6 +302,7 @@ for (const dts of [
   'dist/shopee/jobs/product-points-ai.d.ts',
   'dist/shopee/product-points-ai-prompt.d.ts',
   'dist/shopee/publish-predicate.d.ts',
+  'dist/origin/product-origin-extractor.d.ts',
 ]) {
   assert.ok(fs.existsSync(pkgDir + dts), `Missing type declarations: ${dts}`);
 }
