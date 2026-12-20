@@ -173,6 +173,7 @@ export default async function StaticPageJsonLd({
   dateModified,
   mainEntityId,
   dataset,
+  extraNodes,
 }: {
   locale: string;
   type?: StaticPageType;
@@ -187,6 +188,7 @@ export default async function StaticPageJsonLd({
   dateModified?: string | Date | null;
   mainEntityId?: string;
   dataset?: StaticPageDatasetOption;
+  extraNodes?: ReadonlyArray<Record<string, unknown>>;
 }) {
   const safeLocale = typeof locale === 'string' ? locale : 'vi';
   const safePath = resolveSafePath(path);
@@ -309,7 +311,43 @@ export default async function StaticPageJsonLd({
       ? buildBreadcrumbListNode(breadcrumbEntries)
       : undefined;
 
-  if (!breadcrumbNode && !datasetNode) {
+  const safeExtraNodes: Array<Record<string, unknown>> = [];
+  const extraNodeIndices = extractBreadcrumbIndices(extraNodes);
+  if (extraNodeIndices) {
+    for (const index of extraNodeIndices) {
+      let entry: unknown;
+      try {
+        entry = (extraNodes as ReadonlyArray<unknown>)[Number(index)];
+      } catch {
+        continue;
+      }
+      if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+        continue;
+      }
+      const rawType = readOwnPropertySafe(entry, '@type');
+      if (typeof rawType !== 'string' || !sanitizeJsonLdText(rawType)) {
+        continue;
+      }
+      const cleanedNode: Record<string, unknown> = {};
+      for (const key of Object.keys(entry)) {
+        if (
+          key === '@context' ||
+          key === '__proto__' ||
+          key === 'constructor' ||
+          key === 'prototype'
+        ) {
+          continue;
+        }
+        const value = readOwnPropertySafe(entry, key);
+        if (value !== undefined) {
+          cleanedNode[key] = value;
+        }
+      }
+      safeExtraNodes.push(cleanedNode);
+    }
+  }
+
+  if (!breadcrumbNode && !datasetNode && safeExtraNodes.length === 0) {
     return <JsonLd data={pageSchema} />;
   }
 
@@ -322,6 +360,7 @@ export default async function StaticPageJsonLd({
           ...(breadcrumbNode ? [breadcrumbNode] : []),
           pageWithoutContext,
           ...(datasetNode ? [datasetNode] : []),
+          ...safeExtraNodes,
         ],
       }}
     />

@@ -366,10 +366,12 @@ export async function generateCategoryProductMetadata(
 ): Promise<Metadata> {
   const { locale, slug } = await params;
   const lang = normalizeRateLocale(locale);
-  const t = await getTranslations({ locale: lang, namespace: 'productDetail' });
   // RATE_ITEM_MODEL on: an Item URL describes its selected variant and is
   // canonical (Q1, DOS/Rate#1153). Off: null, the page as before.
-  const itemRoute = await resolveItemRoute({ slug, categoryBasePath });
+  const [t, itemRoute] = await Promise.all([
+    getTranslations({ locale: lang, namespace: 'productDetail' }),
+    resolveItemRoute({ slug, categoryBasePath }),
+  ]);
   // A URL the page 308s away (an old variant URL, an Item under another
   // category) is never its own canonical: it points where the page goes.
   if (itemRoute?.kind === 'redirect') {
@@ -605,16 +607,30 @@ export async function ProductDetailView({
     timing.done();
     notFound();
   }
-  // The category peers depend on nothing below: read them alongside the item
-  // and product reads instead of after them (DOS/Rate#1344). No fallback:
-  // this page is cached, so an empty fallback would be served for the whole
-  // revalidate window, and a failed regeneration keeps the last good page
-  // instead (DOS/Rate#491). The rejection is handled where it is awaited.
+  // The category peers, i18n bundles, and populated category slugs depend on
+  // nothing below: start them alongside the item and product reads instead of
+  // after them (DOS/Rate#1344, #4513). No fallback on peers: this page is
+  // cached, so an empty fallback would be served for the whole revalidate
+  // window, and a failed regeneration keeps the last good page instead
+  // (DOS/Rate#491). Rejections are handled where awaited.
   const peersRead = timing.time(
     'peers',
     getCachedMasterProducts({ categorySlug, limit: 50 })
   );
   peersRead.catch(() => undefined);
+  const translationsRead = Promise.all([
+    getTranslations({ locale, namespace: 'productDetail' }),
+    getTranslations({ locale, namespace: 'bankDetail' }),
+    getTranslations({ locale, namespace: 'rate.nav' }),
+    getTranslations({ locale, namespace: 'saleState' }),
+    getTranslations({ locale, namespace: 'productOrigin' }),
+  ]);
+  translationsRead.catch(() => undefined);
+  const populatedCategorySlugsRead = timing.time(
+    'populatedCategories',
+    getCachedPopulatedCategorySlugs()
+  );
+  populatedCategorySlugsRead.catch(() => undefined);
   // RATE_ITEM_MODEL on and an Item URL: every size's offers and history, and
   // the listings whose size is not stated (#1154). Null otherwise. A size
   // whose read failed is left out, and the page renders a size that loaded.
@@ -632,12 +648,8 @@ export async function ProductDetailView({
   const productSlug =
     renderedSize?.variant.slug ??
     (itemRoute?.kind === 'render' ? itemRoute.variantSlug : slug);
-  const [t, tBank, tNav, tSale, tOrigin, storedProduct] = await Promise.all([
-    getTranslations({ locale, namespace: 'productDetail' }),
-    getTranslations({ locale, namespace: 'bankDetail' }),
-    getTranslations({ locale, namespace: 'rate.nav' }),
-    getTranslations({ locale, namespace: 'saleState' }),
-    getTranslations({ locale, namespace: 'productOrigin' }),
+  const [[t, tBank, tNav, tSale, tOrigin], storedProduct] = await Promise.all([
+    translationsRead,
     timing.time('product', getCachedMasterProductBySlug(productSlug)),
   ]);
 
@@ -665,6 +677,21 @@ export async function ProductDetailView({
     'reviewStarCounts',
     getCachedMasterProductReviewStarCounts(storedProduct.id)
   );
+  // The category whose rating_criteria apply to reviews on this product
+  // (`rate.edit_community_review` enforces them whenever defined, #1544, #1941),
+  // plus community social signals: start both with the product-id stage (#4513).
+  const reviewCategoryRead = timing.time(
+    'reviewCategory',
+    getCachedPublishedMasterProductCategory(storedProduct.id)
+      .then((r) => r.category)
+      .catch(() => null)
+  );
+  reviewCategoryRead.catch(() => undefined);
+  const socialSummaryRead = timing.time(
+    'socialSummary',
+    fetchProductSocialSummary(storedProduct.id).catch(() => null)
+  );
+  socialSummaryRead.catch(() => undefined);
   const expertCitationItemId =
     itemRoute?.kind === 'render'
       ? itemRoute.item.id
@@ -928,6 +955,8 @@ export async function ProductDetailView({
     placeBranches,
     placePhotoBridge,
     originProfile,
+    reviewCategory,
+    socialSummary,
   ] = await Promise.all([
     offersRead,
     reviewPageRead,
@@ -940,12 +969,14 @@ export async function ProductDetailView({
     reviewSummaryRead,
     competitorsRead,
     siblingsRead,
-    timing.time('populatedCategories', getCachedPopulatedCategorySlugs()),
+    populatedCategorySlugsRead,
     placeDetailRead,
     placePhotosRead,
     placeBranchesRead,
     placePhotoBridgeRead,
     originProfileRead,
+    reviewCategoryRead,
+    socialSummaryRead,
   ]);
   const reviews = reviewPage.reviews;
   // "From" price, range and seller count without offers last observed longer
@@ -954,13 +985,6 @@ export async function ProductDetailView({
   const marketStats = freshMarketStats(storedMarketStats, offers);
   const currentMinPrice = marketStats.minPrice;
   timing.done();
-  // The category whose rating_criteria apply to reviews on this product
-  // (`rate.edit_community_review` enforces them whenever defined, #1544, #1941).
-  const reviewCategory = await getCachedPublishedMasterProductCategory(
-    product.id
-  )
-    .then((r) => r.category)
-    .catch(() => null);
   const variantLinks = itemRoute
     ? null
     : buildProductVariantLinks(product, siblings);
@@ -3141,9 +3165,7 @@ export async function ProductDetailView({
                 />
                 <SocialSignalsCard
                   masterProductId={product.id}
-                  summary={await fetchProductSocialSummary(product.id).catch(
-                    () => null
-                  )}
+                  summary={socialSummary}
                 />
               </div>
 
