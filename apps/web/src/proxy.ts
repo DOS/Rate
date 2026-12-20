@@ -642,19 +642,16 @@ export function isPublicIndexableHtmlPath(pathname: string): boolean {
   return true;
 }
 
-function renderMcpGuideMarkdown(locale: string, observedAt: string): string {
-  const safeLocale = locale === 'en' ? 'en' : 'vi';
+function renderMcpGuideMarkdown(): string {
   return [
     '# Rate.vn MCP Server',
     '',
     `Canonical Page: ${CANONICAL_RATE_ORIGIN}/mcp`,
     `Canonical MCP Endpoint: https://${MCP_SUBDOMAIN_HOST}`,
     `Compatibility Aliases: ${CANONICAL_RATE_ORIGIN}/api/mcp, POST ${CANONICAL_RATE_ORIGIN}/mcp`,
-    `Transport: Streamable HTTP (JSON-RPC 2.0, read-only, authentication not required)`,
-    `Locale: ${safeLocale}`,
-    `Observed At: ${observedAt}`,
+    'Transport: Streamable HTTP (JSON-RPC 2.0, read-only, authentication not required)',
     '',
-    'Rate.vn provides a public, read-only Model Context Protocol (MCP) server for verified product prices across 22 Vietnamese marketplaces and retailers, 5-star AI-audited reviews, product origin and GTIN checks, merchant trust scores, and cross-store combo cart optimization.',
+    'Rate.vn provides a public, read-only Model Context Protocol (MCP) server for verified product prices across 22 Vietnamese marketplaces and retailers, 5-star AI-audited reviews, listing URL audits, merchant trust scores, and cross-store combo cart optimization.',
     '',
     '## Quickstart Config (.mcp.json / Cursor / Claude Code)',
     '',
@@ -677,7 +674,7 @@ function renderMcpGuideMarkdown(locale: string, observedAt: string): string {
     `- OpenAPI 3.1.0 Specification: https://${API_SUBDOMAIN_HOST}/v1/openapi.json`,
     `- Concise AI Guide: ${CANONICAL_RATE_ORIGIN}/llms.txt`,
     `- Full AI Digest: ${CANONICAL_RATE_ORIGIN}/llms-full.txt`,
-    `- GitHub Repository: https://github.com/DOS/Rate`,
+    '- GitHub Repository: https://github.com/DOS/Rate',
     '',
   ].join('\n');
 }
@@ -1318,6 +1315,13 @@ export function localeProxy(req: NextRequest): NextResponse {
     appendVaryHeader(response, 'Accept');
     return response;
   }
+  if (isMcpPath && pathname !== '/mcp' && pathname !== '/mcp/') {
+    const canonicalMcpUrl = req.nextUrl.clone();
+    canonicalMcpUrl.pathname = '/mcp';
+    const redirectResponse = NextResponse.redirect(canonicalMcpUrl, 308);
+    appendVaryHeader(redirectResponse, 'Accept');
+    return redirectResponse;
+  }
   if (isDirectNonLocalePath(pathname)) {
     stripClientCspHeaders(req);
     return NextResponse.next({
@@ -1420,17 +1424,7 @@ export function localeProxy(req: NextRequest): NextResponse {
   }
 
   if (wantsMarkdown && isMcpPath) {
-    const acceptLanguageHeader = req.headers.get('accept-language');
-    const markdownLocale = hasValidCookieLocale
-      ? cookieLocale!
-      : resolvePreferredMarkdownLocale(
-          acceptLanguageHeader,
-          routing.defaultLocale
-        );
-    const body = renderMcpGuideMarkdown(
-      markdownLocale,
-      new Date().toISOString()
-    );
+    const body = renderMcpGuideMarkdown();
     const tokenEstimate = Math.max(1, Math.ceil(body.length / 4));
     const mcpMarkdownResponse = new NextResponse(
       req.method === 'HEAD' ? null : body,
@@ -1446,9 +1440,6 @@ export function localeProxy(req: NextRequest): NextResponse {
       }
     );
     appendVaryHeader(mcpMarkdownResponse, 'Accept');
-    if (!hasValidCookieLocale) {
-      appendVaryHeader(mcpMarkdownResponse, 'Accept-Language');
-    }
     appendLinkHeader(mcpMarkdownResponse, API_DISCOVERY_LINK_HEADER);
     appendLinkHeader(
       mcpMarkdownResponse,
@@ -1551,7 +1542,11 @@ export function localeProxy(req: NextRequest): NextResponse {
     if (cleanMarkdownPath || isMcpPath) {
       appendVaryHeader(response, 'Accept');
     }
-    if (!isAlreadyMarkdown && isPublicIndexableHtmlPath(pathname)) {
+    if (
+      response.status === 200 &&
+      !isAlreadyMarkdown &&
+      isPublicIndexableHtmlPath(pathname)
+    ) {
       response.headers.set('Content-Signal', PUBLIC_CONTENT_SIGNAL_HEADER);
     }
     appendLinkHeader(response, API_DISCOVERY_LINK_HEADER);

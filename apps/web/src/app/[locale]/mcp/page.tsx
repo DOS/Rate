@@ -74,11 +74,11 @@ const MCP_PAGE_COPY: Readonly<Record<SupportedRateLocale, McpPageCopy>> = {
     seoTitle:
       'Rate.vn MCP Server - Kết nối trợ lý AI qua Streamable HTTP | Rate.vn',
     seoDescription:
-      'Kết nối Rate.vn MCP Server (https://mcp.rate.vn) miễn phí, chỉ đọc, không cần API key. Tra cứu giá thật trên 22 sàn TMĐT Việt Nam, đánh giá 5 sao đã lọc seeding, xác minh nguồn gốc GTIN và tối ưu giỏ hàng cho Claude, ChatGPT, Codex, Cursor và Gemini.',
+      'Kết nối Rate.vn MCP Server (https://mcp.rate.vn) miễn phí, chỉ đọc, không cần API key. Tra cứu giá thật trên 22 sàn TMĐT Việt Nam, đánh giá 5 sao đã lọc seeding, độ tin cậy cửa hàng và tối ưu giỏ hàng cho Claude, ChatGPT, Codex, Cursor và Gemini.',
     heroBadge: 'Model Context Protocol (SEP-1649)',
     heroTitle: 'Rate.vn MCP Server',
     heroSubtitle:
-      'Máy chủ MCP công khai, chỉ đọc và không yêu cầu xác thực của Rate.vn. Cung cấp dữ liệu giá xác thực trên 22 sàn và nhà bán lẻ Việt Nam, đánh giá 5 sao đã kiểm duyệt seeding, độ tin cậy cửa hàng, kiểm tra nguồn gốc sản phẩm (GTIN/barcode) và tối ưu giỏ hàng đa cửa hàng.',
+      'Máy chủ MCP công khai, chỉ đọc và không yêu cầu xác thực của Rate.vn. Cung cấp dữ liệu giá xác thực trên 22 sàn và nhà bán lẻ Việt Nam, đánh giá 5 sao đã kiểm duyệt seeding, độ tin cậy cửa hàng, kiểm tra đường dẫn niêm yết và tối ưu giỏ hàng đa cửa hàng.',
     ctaServerCard: 'Server Card (SEP-1649)',
     ctaDevelopers: 'Cổng Rate.vn API',
     ctaLlmsTxt: '/llms.txt',
@@ -103,7 +103,7 @@ const MCP_PAGE_COPY: Readonly<Record<SupportedRateLocale, McpPageCopy>> = {
     toolsBadge: 'Danh mục công cụ chỉ đọc',
     toolsTitle: 'Công cụ MCP cho mua sắm thông minh & kiểm chứng độ tin cậy',
     toolsSubtitle:
-      'Toàn bộ công cụ được đánh dấu readOnlyHint: true, không phát sinh tác dụng phụ và hỗ trợ lọc giá thật, so sánh thông số, kiểm tra cửa hàng và xác minh nguồn gốc.',
+      'Toàn bộ công cụ được đánh dấu readOnlyHint: true, không phát sinh tác dụng phụ và hỗ trợ lọc giá thật, so sánh thông số, kiểm tra cửa hàng và tối ưu giỏ hàng.',
     readOnlyBadge: 'Chỉ đọc',
     originHighlightBadge: 'Xác minh nguồn gốc & GTIN',
     originHighlightTitle: 'verify_product_origin - Kiểm tra mã vạch & xuất xứ',
@@ -125,11 +125,11 @@ const MCP_PAGE_COPY: Readonly<Record<SupportedRateLocale, McpPageCopy>> = {
     seoTitle:
       'Rate.vn MCP Server - Streamable HTTP Shopping & Trust Intelligence | Rate.vn',
     seoDescription:
-      'Connect to the public, read-only Rate.vn MCP Server (https://mcp.rate.vn) with zero authentication. Access verified prices across 22 Vietnamese retailers, 5-star AI-audited reviews, product origin GTIN checks, and multi-store cart optimization for Claude, ChatGPT, Codex, Cursor, and Gemini.',
+      'Connect to the public, read-only Rate.vn MCP Server (https://mcp.rate.vn) with zero authentication. Access verified prices across 22 Vietnamese retailers, 5-star AI-audited reviews, merchant trust scores, and multi-store cart optimization for Claude, ChatGPT, Codex, Cursor, and Gemini.',
     heroBadge: 'Model Context Protocol (SEP-1649)',
     heroTitle: 'Rate.vn MCP Server',
     heroSubtitle:
-      'Public, read-only, zero-auth Model Context Protocol server for Vietnam shopping and trust intelligence. Ground AI assistants in verified prices across 22 marketplaces and retailers, 5-star AI-audited reviews, merchant risk scores, product origin/GTIN verification, and multi-store combo cart optimization.',
+      'Public, read-only, zero-auth Model Context Protocol server for Vietnam shopping and trust intelligence. Ground AI assistants in verified prices across 22 marketplaces and retailers, 5-star AI-audited reviews, merchant risk scores, listing URL audits, and multi-store combo cart optimization.',
     ctaServerCard: 'Server Card (SEP-1649)',
     ctaDevelopers: 'Rate.vn API Portal',
     ctaLlmsTxt: '/llms.txt',
@@ -154,7 +154,7 @@ const MCP_PAGE_COPY: Readonly<Record<SupportedRateLocale, McpPageCopy>> = {
     toolsBadge: 'Read-Only Tool Catalog',
     toolsTitle: 'MCP tools for verified shopping & trust intelligence',
     toolsSubtitle:
-      'All tools declare readOnlyHint: true and safe bounded outputs for verified catalog search, fake-discount audits, merchant trust checks, and product origin lookup.',
+      'All tools declare readOnlyHint: true and safe bounded outputs for verified catalog search, fake-discount audits, merchant trust checks, and multi-store cart optimization.',
     readOnlyBadge: 'Read-only',
     originHighlightBadge: 'Origin & GTIN Verification',
     originHighlightTitle: 'verify_product_origin - Barcode & Origin Proof',
@@ -555,7 +555,7 @@ export default async function McpServerPage({
             </p>
           </div>
 
-          {!hasOriginToolRegistered && (
+          {hasOriginToolRegistered && (
             <Card className="mb-[16px] border-brand/40 p-[18px]">
               <div className="mb-[6px] flex flex-wrap items-center justify-between gap-[8px]">
                 <Badge variant="brand">{copy.originHighlightBadge}</Badge>

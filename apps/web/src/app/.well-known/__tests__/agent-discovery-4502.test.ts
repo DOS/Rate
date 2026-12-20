@@ -204,6 +204,20 @@ describe('DOS/Rate#4502 AI Agent Discovery, Markdown 404, /mcp Page & OpenAPI Sc
     assert.ok(mcpMdBody.includes('https://mcp.rate.vn'));
     assert.ok(mcpMdBody.includes('/.well-known/mcp/server-card.json'));
 
+    // Uppercase browser GET /MCP redirects 308 to canonical /mcp
+    const mcpUpperRes = localeProxy(
+      new NextRequest('https://rate.vn/MCP', {
+        method: 'GET',
+        headers: {
+          host: 'rate.vn',
+          'x-forwarded-proto': 'https',
+          accept: 'text/html',
+        },
+      })
+    );
+    assert.equal(mcpUpperRes.status, 308);
+    assert.equal(mcpUpperRes.headers.get('location'), 'https://rate.vn/mcp');
+
     // /mcp POST still rewrites to /api/mcp with noindex, nofollow
     const mcpPostReq = new NextRequest('https://rate.vn/mcp', {
       method: 'POST',
@@ -306,7 +320,7 @@ describe('DOS/Rate#4502 AI Agent Discovery, Markdown 404, /mcp Page & OpenAPI Sc
       'https://mcp.rate.vn',
       'https://rate.vn/api/mcp',
       '/.well-known/mcp/server-card.json',
-      'verify_product_origin',
+      '{hasOriginToolRegistered && (',
       'claude_desktop_config.json',
       'codex mcp add rate-vn',
       '~/.gemini/settings.json',
