@@ -2,10 +2,13 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import {
   collectProductGalleryImages,
   MAX_PRODUCT_GALLERY_IMAGES,
 } from '@/lib/product-gallery';
+import ProductHeroGallery from '../ProductHeroGallery';
 
 const testDir = dirname(fileURLToPath(import.meta.url));
 const webSrcDir = join(testDir, '..', '..', '..');
@@ -108,6 +111,77 @@ function main() {
     /[\u2013\u2014]/.test(gallerySource),
     false,
     'ProductHeroGallery.tsx must contain zero em-dashes or en-dashes'
+  );
+
+  // 5b. Rendered LCP priority vs thumbnail deprioritization guards (DOS/Rate#4505).
+  const galleryHtml = renderToStaticMarkup(
+    React.createElement(ProductHeroGallery, {
+      images: [
+        'https://cdn.example.com/hero-1.webp',
+        'https://cdn.example.com/angle-2.webp',
+        'https://cdn.example.com/angle-3.webp',
+      ],
+      primarySrcSet:
+        'https://cdn.example.com/hero-1-350.webp 350w, https://cdn.example.com/hero-1-700.webp 700w',
+      primarySizes: '(max-width: 768px) 92vw, 350px',
+      alt: 'Test Smartphone',
+      fallback: React.createElement('span', null, 'fallback'),
+      zoomLabel: 'Zoom image',
+      closeLabel: 'Close',
+      thumbLabelPrefix: 'Photo',
+    })
+  );
+  const imgTags = galleryHtml.match(/<img\b[^>]*>/g) ?? [];
+  assert.equal(
+    imgTags.length,
+    4,
+    'Expected 3 thumbnail images plus 1 primary hero image'
+  );
+  const thumbImgTags = imgTags.slice(0, 3);
+  const heroImgTag = imgTags[3]!;
+
+  for (const [index, tag] of thumbImgTags.entries()) {
+    assert.match(
+      tag,
+      /\bloading="lazy"/,
+      `thumbnail ${index + 1} must set loading="lazy"`
+    );
+    assert.match(
+      tag,
+      /\bdecoding="async"/,
+      `thumbnail ${index + 1} must set decoding="async"`
+    );
+    assert.match(
+      tag,
+      /\bfetchpriority="low"/i,
+      `thumbnail ${index + 1} must set fetchPriority="low"`
+    );
+    assert.match(
+      tag,
+      /\bsizes="44px"/,
+      `thumbnail ${index + 1} must set sizes="44px"`
+    );
+  }
+
+  assert.match(
+    heroImgTag,
+    /\bfetchpriority="high"/i,
+    'primary hero image must keep fetchPriority="high"'
+  );
+  assert.doesNotMatch(
+    heroImgTag,
+    /\bloading="lazy"/,
+    'primary hero image must never set loading="lazy"'
+  );
+  assert.doesNotMatch(
+    heroImgTag,
+    /\bfetchpriority="low"/i,
+    'primary hero image must never set fetchPriority="low"'
+  );
+  assert.match(
+    heroImgTag,
+    /\bsizes="\(max-width: 768px\) 92vw, 350px"/,
+    'primary hero image must preserve primarySizes'
   );
 
   // 6. PDV 2-column full-height layout (Mockup v5) + compact size="sm" scorebox guards.

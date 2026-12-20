@@ -25,6 +25,9 @@ interface RewriteRule {
 }
 
 interface NextConfigLike {
+  experimental?: {
+    optimizePackageImports?: string[];
+  };
   headers?: () => Promise<HeaderRule[]>;
   redirects?: () => Promise<RedirectRule[]>;
   rewrites?: () => Promise<
@@ -201,7 +204,26 @@ async function main() {
     );
   }
 
-  console.log('✅ next.config.mjs headers, redirects, and rewrites passed');
+  // 4. experimental.optimizePackageImports covers installed barrel packages (DOS/Rate#4505)
+  const optimizedPackages = config.experimental?.optimizePackageImports;
+  assert.ok(
+    Array.isArray(optimizedPackages) && optimizedPackages.length > 0,
+    'next.config.mjs must configure experimental.optimizePackageImports'
+  );
+  for (const pkg of [
+    '@repo/shared-data',
+    '@repo/shared-data/rules',
+    '@radix-ui/react-slot',
+  ]) {
+    assert.ok(
+      optimizedPackages.includes(pkg),
+      `experimental.optimizePackageImports must include ${pkg}`
+    );
+  }
+
+  console.log(
+    '✅ next.config.mjs headers, redirects, rewrites, and optimizePackageImports passed'
+  );
 }
 
 main().catch((error: unknown) => {

@@ -2252,7 +2252,14 @@ export default function DeepInspectSsrFacade({
               {!isOrganization &&
                 result.allOffers &&
                 result.allOffers.length > 0 && (
-                  <Card className="p-[20px] shadow-xs sm:p-[24px]">
+                  <Card
+                    data-testid="inspect-offers-card"
+                    className={`p-[20px] shadow-xs sm:p-[24px]${
+                      showPriceVerdictCard || master
+                        ? ' [@media_screen]:[content-visibility:auto] [@media_screen]:[contain-intrinsic-block-size:auto_360px]'
+                        : ''
+                    }`}
+                  >
                     <h3
                       id="inspect-offers-heading"
                       className="mt-[0px]! mb-[14px]! text-[18px]! leading-[1.3]! font-bold! text-fg-primary!"
@@ -2572,7 +2579,14 @@ export default function DeepInspectSsrFacade({
               )}
 
               {reviewTaxonomyDisplay && (
-                <Card className="p-[20px] shadow-xs sm:p-[24px]">
+                <Card
+                  data-testid="inspect-review-taxonomy-card"
+                  className={`p-[20px] shadow-xs sm:p-[24px]${
+                    merchant
+                      ? ' [@media_screen]:[content-visibility:auto] [@media_screen]:[contain-intrinsic-block-size:auto_320px]'
+                      : ''
+                  }`}
+                >
                   <div className="mb-[16px] flex items-center gap-[8px]">
                     <InspectIcon
                       name="shieldExclamation"
