@@ -80,14 +80,14 @@ interface PriceHistorySectionProps {
 
 type TimeRangeKey = '30d' | '90d' | 'all';
 
-const SERIES_COLORS = [
-  '#dc2626',
-  '#2563eb',
-  '#059669',
-  '#d97706',
-  '#7c3aed',
-  '#0891b2',
-];
+export const SERIES_COLORS = [
+  'var(--rate-chart-series-1)',
+  'var(--rate-chart-series-2)',
+  'var(--rate-chart-series-3)',
+  'var(--rate-chart-series-4)',
+  'var(--rate-chart-series-5)',
+  'var(--rate-chart-series-6)',
+] as const;
 
 function getVerdictBadgeStyle(verdict: DiscountVerdictType): {
   variant: NonNullable<BadgeProps['variant']>;

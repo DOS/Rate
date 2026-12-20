@@ -134,7 +134,7 @@
   padding: 1rem 1.125rem;
   color: var(--rate-fg-primary);
   text-decoration: none;
-  background-color: rgba(255, 255, 255, 0.04);
+  background-color: var(--rate-bg-surface);
   border: 1px solid var(--rate-border-subtle);
   border-radius: 12px;
   transition:
@@ -144,7 +144,7 @@
 
 .rate-battle-card:hover {
   color: var(--rate-fg-primary);
-  background-color: rgba(255, 255, 255, 0.07);
+  background-color: var(--rate-surface-hover);
   border-color: var(--rate-border-strong);
 }
 
