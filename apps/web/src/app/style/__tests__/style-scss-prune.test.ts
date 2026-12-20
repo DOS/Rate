@@ -308,6 +308,7 @@ function main() {
     ['.text-black-50', /\.text-black-50\b/],
     ['.text-light', /\.text-light\b/],
     ['.text-white-50', /\.text-white-50\b/],
+    ['.border', /(?:^|\s)\.border(?=[{.,:[ >~+\s])/m],
     ['.border-top', /\.border-top\b/],
     ['.border-bottom', /\.border-bottom\b/],
     ['.border-start', /\.border-start\b/],

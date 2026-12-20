@@ -104,52 +104,11 @@
 // equivalents). The stacks above must keep that order; see fonts.ts.
 
 // Rate.vn v3.0 Dark Command Surface (DESIGN.md section 2): wrap an obsidian
-// section in .rate-surface-dark and every --rate-* token below resolves to
-// its dark value, so .rate-card, .rate-eyebrow, .rate-spec-* read correctly.
-// The scoreboard card on product pages is an obsidian surface too.
+// section in .rate-surface-dark and every --rate-* token resolves via
+// rate-dark-tokens in _theme.scss, so .rate-card, .rate-eyebrow, .rate-spec-*
+// read correctly. The scoreboard card on product pages is an obsidian surface too.
 .rate-surface-dark,
 .rate-scoreboard-dark {
-  --rate-bg-canvas: #0b0d11;
-  --rate-bg-surface: #12161f;
-  --rate-bg-elevated: #181d29;
-  --rate-border-subtle: rgba(255, 255, 255, 0.08);
-  --rate-border-strong: rgba(255, 255, 255, 0.16);
-  // Same values as rate-dark-tokens in _theme.scss.
-  --rate-fg-primary: #f8fafc;
-  --rate-fg-secondary: #a3b0c2;
-  --rate-fg-muted: #8b97a8;
-  --rate-fg-paragraph: #cbd5e1;
-  --rate-brand-bg: rgba(216, 48, 48, 0.14);
-  --rate-glass-bg: rgba(255, 255, 255, 0.05);
-  --rate-glass-border: rgba(255, 255, 255, 0.12);
-  --rate-ink-expert: #a5b4fc;
-  --rate-score-user-bg: rgba(45, 186, 105, 0.14);
-  --rate-score-expert-bg: rgba(99, 102, 241, 0.14);
-  --rate-score-star-bg: rgba(245, 158, 11, 0.14);
-  --rate-star-good: #00b67a;
-  --rate-star-fair: #fb923c;
-  --rate-star-poor: #f87171;
-  --rate-star-empty: #334155;
-  --rate-star-expert: #6366f1;
-  --rate-hist-5: #22c55e;
-  --rate-hist-4: #84cc16;
-  --rate-hist-3: #facc15;
-  --rate-hist-2: #fb923c;
-  --rate-hist-1: #f87171;
-  // #d83030 is only ~3.8:1 on #12161f; the hero highlight color reads ~6.5:1
-  --rate-crimson-text: #ff6b6b;
-  --rate-focus-ring: #ff6b6b;
-  // Light inks on obsidian (all at least 6:1 on #181d29)
-  --rate-code-color: #a5b4fc;
-  --rate-ink-primary: #ff6b6b;
-  --rate-ink-success: #34d399;
-  --rate-ink-danger: #ff6b6b;
-  --rate-ink-warning: #ffc107;
-  --rate-ink-info: #0dcaf0;
-  // Element rules in style.scss and bootstrap.scss read these variables
-  --paragraphColor: #cbd5e1;
-  --rate-link-color-rgb: 248, 250, 252;
-  --rate-link-hover-color-rgb: 255, 107, 107;
   background-color: var(--rate-bg-canvas);
   color: var(--rate-fg-primary);
 }

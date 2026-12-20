@@ -1,8 +1,8 @@
-import type { Metadata } from 'next';
+import type { Metadata, Viewport } from 'next';
 
 import { PAGE_META_CSP } from '@/lib/csp';
 import { fontFaces } from '@/lib/fonts';
-import { THEME_INIT_SCRIPT } from '@/lib/theme';
+import { THEME_INIT_SCRIPT, THEME_VIEWPORT_COLORS } from '@/lib/theme';
 import en from '../../locales/en.json';
 import vi from '../../locales/vi.json';
 
@@ -31,6 +31,10 @@ export const metadata: Metadata = {
   title: `${t.title} | ${tEn.title} | Rate.vn`,
   description: `${t.description} ${tEn.description}`,
   robots: { index: false, follow: false },
+};
+
+export const viewport: Viewport = {
+  themeColor: THEME_VIEWPORT_COLORS.map((entry) => ({ ...entry })),
 };
 
 const CATEGORIES = [
