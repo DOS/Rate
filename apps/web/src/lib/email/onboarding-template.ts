@@ -81,9 +81,9 @@ const LOCALE_COPY: Record<OnboardingEmailLocale, OnboardingLocaleCopy> = {
       'Mẹo mua sắm nhanh hơn: Cài đặt tiện ích trình duyệt Rate Extension để soi lịch sử giá ngay khi đang lướt Shopee, Lazada, Tiki.',
     extLinkLabel: 'Xem Rate Extension ->',
     footerNoteHtml:
-      'Đây là email chào mừng gửi 1 lần duy nhất từ <strong>Rate.vn</strong> (<code>hello@rate.vn</code>) khi bạn lần đầu đăng nhập, hoàn toàn tách biệt với email xác thực/bảo mật tài khoản DOS.ID (<code>no-reply@dos.me</code>). Nếu cần hỗ trợ, chỉ cần trả lời trực tiếp email này tới <code>support@rate.vn</code>.',
+      'Đây là email chào mừng gửi 1 lần duy nhất từ <strong>Rate.vn</strong> (<code>hi@rate.vn</code>) khi bạn lần đầu đăng nhập, hoàn toàn tách biệt với email xác thực/bảo mật tài khoản DOS.ID (<code>no-reply@dos.me</code>). Nếu cần hỗ trợ, chỉ cần trả lời trực tiếp email này tới <code>hi@rate.vn</code>.',
     footerNoteText:
-      'Đây là email chào mừng gửi 1 lần duy nhất từ Rate.vn (hello@rate.vn) khi bạn lần đầu đăng nhập, hoàn toàn tách biệt với email xác thực/bảo mật tài khoản DOS.ID (no-reply@dos.me). Nếu cần hỗ trợ, chỉ cần trả lời trực tiếp email này tới support@rate.vn.',
+      'Đây là email chào mừng gửi 1 lần duy nhất từ Rate.vn (hi@rate.vn) khi bạn lần đầu đăng nhập, hoàn toàn tách biệt với email xác thực/bảo mật tài khoản DOS.ID (no-reply@dos.me). Nếu cần hỗ trợ, chỉ cần trả lời trực tiếp email này tới hi@rate.vn.',
     unsubLinkLabel: 'Hủy đăng ký nhận tin trong 1 chạm',
     privacyLinkLabel: 'Chính sách bảo mật',
     rewardsLinkLabel: 'Trung tâm Rewards',
@@ -116,9 +116,9 @@ const LOCALE_COPY: Record<OnboardingEmailLocale, OnboardingLocaleCopy> = {
       'Shop even faster: Install the Rate Browser Extension to see real price history right while browsing online stores.',
     extLinkLabel: 'Get Rate Extension ->',
     footerNoteHtml:
-      'This is a one-time welcome email from <strong>Rate.vn</strong> (<code>hello@rate.vn</code>) on your first visit, completely separate from DOS.ID account security emails (<code>no-reply@dos.me</code>). Reply directly to reach <code>support@rate.vn</code>.',
+      'This is a one-time welcome email from <strong>Rate.vn</strong> (<code>hi@rate.vn</code>) on your first visit, completely separate from DOS.ID account security emails (<code>no-reply@dos.me</code>). Reply directly to reach <code>hi@rate.vn</code>.',
     footerNoteText:
-      'This is a one-time welcome email from Rate.vn (hello@rate.vn) on your first visit, completely separate from DOS.ID account security emails (no-reply@dos.me). Reply directly to reach support@rate.vn.',
+      'This is a one-time welcome email from Rate.vn (hi@rate.vn) on your first visit, completely separate from DOS.ID account security emails (no-reply@dos.me). Reply directly to reach hi@rate.vn.',
     unsubLinkLabel: 'One-click unsubscribe',
     privacyLinkLabel: 'Privacy Policy',
     rewardsLinkLabel: 'Rewards Hub',
@@ -151,9 +151,9 @@ const LOCALE_COPY: Record<OnboardingEmailLocale, OnboardingLocaleCopy> = {
       'Nakupujte ještě rychleji: Nainstalujte si rozšíření Rate Extension a sledujte historii cen přímo při prohlížení e-shopů.',
     extLinkLabel: 'Zobrazit Rate Extension ->',
     footerNoteHtml:
-      'Toto je jednorázový uvítací e-mail od <strong>Rate.vn</strong> (<code>hello@rate.vn</code>) při vašem prvním přihlášení, zcela oddělený od bezpečnostních e-mailů DOS.ID (<code>no-reply@dos.me</code>). Odpovědi směřují na <code>support@rate.vn</code>.',
+      'Toto je jednorázový uvítací e-mail od <strong>Rate.vn</strong> (<code>hi@rate.vn</code>) při vašem prvním přihlášení, zcela oddělený od bezpečnostních e-mailů DOS.ID (<code>no-reply@dos.me</code>). Odpovědi směřují na <code>hi@rate.vn</code>.',
     footerNoteText:
-      'Toto je jednorázový uvítací e-mail od Rate.vn (hello@rate.vn) při vašem prvním přihlášení, zcela oddělený od bezpečnostních e-mailů DOS.ID (no-reply@dos.me). Odpovědi směřují na support@rate.vn.',
+      'Toto je jednorázový uvítací e-mail od Rate.vn (hi@rate.vn) při vašem prvním přihlášení, zcela oddělený od bezpečnostních e-mailů DOS.ID (no-reply@dos.me). Odpovědi směřují na hi@rate.vn.',
     unsubLinkLabel: 'Odhlásit jedním kliknutím',
     privacyLinkLabel: 'Ochrana soukromí',
     rewardsLinkLabel: 'Centrum Rewards',
