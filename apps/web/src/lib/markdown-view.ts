@@ -2587,7 +2587,7 @@ function buildProductOriginMarkdownLines(options: {
       gtinItems.push(`\`${validated.normalized}\`${gs1Note}`);
     } else if (rawType === 'brand_mpn' || rawType === 'market_code') {
       if (mpnItems.length >= 5) continue;
-      const safeVal = escapeMarkdownText(rawVal, 64);
+      const safeVal = sanitizeMarkdownPlain(rawVal, 64).replace(/`/g, '');
       if (
         !safeVal ||
         safeVal.includes('@') ||
@@ -2645,11 +2645,15 @@ function buildProductOriginMarkdownLines(options: {
 
   if (isPlainRecord(rawAttestation)) {
     const uid = normalizeHex32(ownProp(rawAttestation, 'attestationUid'));
-    if (uid) {
-      const chainId = ownProp(rawAttestation, 'chainId');
-      const network = getDosChainNetworkFromChainId(chainId) ?? 'mainnet';
+    const network = getDosChainNetworkFromChainId(
+      ownProp(rawAttestation, 'chainId')
+    );
+    if (uid && network) {
       const status =
-        escapeMarkdownText(ownProp(rawAttestation, 'status'), 32) || 'active';
+        sanitizeMarkdownPlain(ownProp(rawAttestation, 'status'), 32).replace(
+          /`/g,
+          ''
+        ) || 'active';
       const txHash = normalizeHex32(ownProp(rawAttestation, 'txHash'));
       const evidencePath = buildOriginEvidencePath(uid, network);
       const evidenceUrl = `${CANONICAL_RATE_ORIGIN}${evidencePath}`;
@@ -3557,8 +3561,8 @@ export function renderInspectMarkdown(
     `- REST URL Audit Endpoint: ${CANONICAL_RATE_ORIGIN}/api/v1/rate/inspect?url=<encoded_listing_url>`,
     `- REST Barcode / GTIN Origin Lookup: ${CANONICAL_RATE_ORIGIN}/api/v1/rate/origin-lookup?code=<gtin>`,
     `- REST DOS Chain Origin Evidence: ${CANONICAL_RATE_ORIGIN}/api/v1/rate/origin-evidence/<uid>.json`,
-    `- Canonical MCP Endpoint (\`audit_listing_url\`, \`verify_product_origin\`): POST https://mcp.rate.vn (alias: ${CANONICAL_RATE_ORIGIN}/api/mcp)`,
-    `- MCP Server Card: ${CANONICAL_RATE_ORIGIN}/.well-known/mcp/server-card.json (legacy descriptor: ${CANONICAL_RATE_ORIGIN}/.well-known/mcp.json)`,
+    `- Canonical MCP Endpoint (\`audit_listing_url\`, \`verify_product_origin\`): POST https://mcp.rate.vn (aliases: ${CANONICAL_RATE_ORIGIN}/mcp, ${CANONICAL_RATE_ORIGIN}/api/mcp)`,
+    `- MCP Descriptor: ${CANONICAL_RATE_ORIGIN}/.well-known/mcp.json`,
     `- Direct Markdown Endpoint: ${CANONICAL_RATE_ORIGIN}/api/v1/rate/markdown?path=/inspect&locale=${locale}`,
     '',
     '## Barcode, QR & Product Origin Verification (Zero-PII)',
@@ -3579,7 +3583,6 @@ export function renderInspectMarkdown(
     `- API Catalog (RFC 9727): ${CANONICAL_RATE_ORIGIN}/.well-known/api-catalog`,
     `- Concise AI Guide: ${CANONICAL_RATE_ORIGIN}/llms.txt`,
     `- Full AI Digest: ${CANONICAL_RATE_ORIGIN}/llms-full.txt`,
-    `- [MCP Hub](${CANONICAL_RATE_ORIGIN}/mcp)`,
     `- [Developers & REST API v1](${CANONICAL_RATE_ORIGIN}/developers)`,
     `- [Cross-Platform Deal Radar](${CANONICAL_RATE_ORIGIN}/deals)`,
     '',

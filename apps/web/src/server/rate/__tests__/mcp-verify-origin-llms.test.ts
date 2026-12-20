@@ -443,6 +443,37 @@ describe('DOS/Rate#4503: verify_product_origin MCP tool, canonical llms.txt & Ma
       SAMPLE_UID
     );
 
+    // Fail-closed: unpublished/unlinked attestation UID must not leak attestation hashes
+    const unpubUidRes = await callVerifyOrigin(
+      { code: SAMPLE_UID },
+      {
+        lookupOriginByAttestationUid: async () => ({
+          attestation: SAMPLE_ATTESTATION,
+          masterProduct: null,
+        }),
+      }
+    );
+    const unpubUidData = unpubUidRes.json.result!.structuredContent;
+    assert.equal(unpubUidData.found, false);
+    assert.equal(unpubUidData.dos_chain_attestation, null);
+
+    // Fail-closed: unknown chainId must drop attestation rather than defaulting to mainnet
+    const badChainRes = await callVerifyOrigin(
+      { code: 'apple-iphone-16-pro-max-256gb' },
+      {
+        getProductOriginProfile: async () => ({
+          ...SAMPLE_ORIGIN_PROFILE,
+          attestation: {
+            ...SAMPLE_ATTESTATION,
+            chainId: 9999 as unknown as 7979,
+          },
+        }),
+      }
+    );
+    const badChainData = badChainRes.json.result!.structuredContent;
+    assert.equal(badChainData.found, true);
+    assert.equal(badChainData.dos_chain_attestation, null);
+
     const conflictedRes = await callVerifyOrigin(
       { code: 'apple-iphone-16-pro-max-256gb' },
       {
@@ -570,10 +601,11 @@ describe('DOS/Rate#4503: verify_product_origin MCP tool, canonical llms.txt & Ma
       assert.equal(TEN_SCALE_FORBIDDEN_RE.test(doc), false);
       for (const required of [
         'https://mcp.rate.vn',
+        'https://rate.vn/mcp',
         'https://rate.vn/api/mcp',
         'https://api.rate.vn/v1/openapi.json',
-        'https://rate.vn/mcp',
-        'https://rate.vn/.well-known/mcp/server-card.json',
+        'https://rate.vn/.well-known/mcp.json',
+        'https://rate.vn/developers#mcp',
         '/api/v1/rate/origin-lookup',
         '/api/v1/rate/origin-evidence/{uid}',
         'verify_product_origin',
@@ -581,6 +613,11 @@ describe('DOS/Rate#4503: verify_product_origin MCP tool, canonical llms.txt & Ma
       ]) {
         assert.ok(doc.includes(required), `missing "${required}"`);
       }
+      assert.equal(
+        doc.includes('server-card.json'),
+        false,
+        'must not advertise unshipped server-card.json route'
+      );
       assert.equal(MCP_SUPPORTED_CATEGORY_COUNT, 38);
       for (const catSlug of ALL_CANONICAL_CATEGORY_SLUGS) {
         assert.ok(
@@ -603,7 +640,11 @@ describe('DOS/Rate#4503: verify_product_origin MCP tool, canonical llms.txt & Ma
     assert.equal(catalog.linkset[1]!.anchor, 'https://mcp.rate.vn');
     assert.equal(
       catalog.linkset[1]!['service-desc']![0]!.href,
-      'https://rate.vn/.well-known/mcp/server-card.json'
+      'https://rate.vn/.well-known/mcp.json'
+    );
+    assert.equal(
+      catalog.linkset[1]!['service-doc']![0]!.href,
+      'https://rate.vn/developers#mcp'
     );
   });
 
@@ -676,6 +717,34 @@ describe('DOS/Rate#4503: verify_product_origin MCP tool, canonical llms.txt & Ma
       mdConflicted.includes('## Product Origin & Verification'),
       false
     );
+
+    // Unknown chainId drops attestation and backticks inside inline code spans are stripped
+    const mdSanitized = renderProductMarkdown({
+      locale: 'en',
+      observedAt: FIXED_NOW_ISO,
+      product: SAMPLE_PRODUCT,
+      categorySlug: 'smartphones',
+      offers: [],
+      originProfile: {
+        identifiers: [
+          {
+            ...SAMPLE_MPN_IDENTIFIER,
+            identifierValue: 'MYX`03VN/A',
+            normalizedValue: 'MYX03VN/A',
+            countryOfOrigin: null,
+          },
+        ],
+        certifications: [],
+        attestation: {
+          ...SAMPLE_ATTESTATION,
+          chainId: 9999 as unknown as 7979,
+        },
+        originProfile: null,
+        schemaReady: true,
+      },
+    });
+    assert.ok(mdSanitized.includes('- Brand MPN / Market Code: `MYX03VN/A`'));
+    assert.equal(mdSanitized.includes('DOS Chain Verification:'), false);
 
     // Inspect markdown documents barcode/QR/origin verification & canonical MCP/OpenAPI URLs
     const inspectMd = renderInspectMarkdown({
