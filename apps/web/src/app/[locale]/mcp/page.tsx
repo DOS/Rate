@@ -7,6 +7,18 @@ import ScrollReadingProgress from '@/components/elementary/ScrollReadingProgress
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
+import {
+  MCP_CANONICAL_ENDPOINT_URL,
+  MCP_CANONICAL_PAGE_URL,
+  MCP_COMPAT_ENDPOINT_URL,
+  MCP_LEGACY_WELL_KNOWN_URL,
+  MCP_OPENAPI_URL,
+  MCP_REGISTRY_MANIFEST_URL,
+  MCP_REGISTRY_NAME,
+  MCP_REPOSITORY_URL,
+  MCP_SERVER_CARD_URL,
+  MCP_SERVER_TITLE,
+} from '@/lib/mcp-registry-constants';
 import { EMPTY_RATE_PLATFORM_STATS } from '@/lib/rate-api';
 import { normalizeRateLocale, type SupportedRateLocale } from '@/lib/rate-i18n';
 import { defaultTwitterCard, pageOpenGraph } from '@/lib/seo';
@@ -17,15 +29,14 @@ import PageShell from '../components/page-shell';
 // Cached static/ISR documentation page (mirrored in src/lib/csp-routes.ts).
 export const revalidate = 3600;
 
-const CANONICAL_MCP_PAGE_URL = 'https://rate.vn/mcp';
-const CANONICAL_MCP_ENDPOINT = 'https://mcp.rate.vn';
-const COMPAT_MCP_ENDPOINT = 'https://rate.vn/api/mcp';
-const SERVER_CARD_URL = 'https://rate.vn/.well-known/mcp/server-card.json';
-const LEGACY_MCP_JSON_URL = 'https://rate.vn/.well-known/mcp.json';
-const OPENAPI_URL = 'https://api.rate.vn/v1/openapi.json';
-const GITHUB_ORG_URL = 'https://github.com/DOS/Rate';
-const REGISTRY_MANIFEST_URL =
-  'https://github.com/DOS/Rate/blob/main/server.json';
+const CANONICAL_MCP_PAGE_URL = MCP_CANONICAL_PAGE_URL;
+const CANONICAL_MCP_ENDPOINT = MCP_CANONICAL_ENDPOINT_URL;
+const COMPAT_MCP_ENDPOINT = MCP_COMPAT_ENDPOINT_URL;
+const SERVER_CARD_URL = MCP_SERVER_CARD_URL;
+const LEGACY_MCP_JSON_URL = MCP_LEGACY_WELL_KNOWN_URL;
+const OPENAPI_URL = MCP_OPENAPI_URL;
+const GITHUB_ORG_URL = MCP_REPOSITORY_URL;
+const REGISTRY_MANIFEST_URL = MCP_REGISTRY_MANIFEST_URL;
 
 interface McpPageCopy {
   seoTitle: string;
@@ -306,7 +317,8 @@ function buildMcpPageJsonLd(
       {
         '@type': 'WebAPI',
         '@id': `${CANONICAL_MCP_PAGE_URL}#mcp-server`,
-        name: 'Rate.vn MCP Server',
+        identifier: MCP_REGISTRY_NAME,
+        name: MCP_SERVER_TITLE,
         description: copy.seoDescription,
         url: CANONICAL_MCP_ENDPOINT,
         documentation: CANONICAL_MCP_PAGE_URL,
@@ -649,7 +661,7 @@ export default async function McpServerPage({
             <li>
               <Card className="h-full p-[16px]">
                 <div className="mb-[4px] font-mono text-[12px] text-ink-primary">
-                  server.json
+                  server.json ({MCP_REGISTRY_NAME})
                 </div>
                 <a
                   data-slot="link"
