@@ -8,16 +8,18 @@ import type { LogoPickResult, PickedLogo } from '../logo-picker.js';
 import {
   EXCLUDED_ORGS,
   PINNED_LOGOS,
-  chainOrgOfPlace,
   buildOrgIndex,
   chainMatchOfPlace,
+  chainOrgOfPlace,
   chainSiteFromBranches,
-  providerMatchOfService,
   compactName,
   formatLogoPlan,
+  isPlaceOrgCompatible,
+  isServiceOrgCompatible,
   parseLogoArgs,
   parseLogoSnapshot,
   planLogos,
+  providerMatchOfService,
   providerOrgOfService,
   runLogos,
   runRevert,
@@ -156,14 +158,19 @@ function world() {
     'HSBC Cash Back',
     'HSBC'
   );
-  const placeAcb = master('place', 'place:acb-q1:standard', 'ACB Quận 1', 'ACB', {
+  const placeAcb = master('place', 'acb:bank-branch-q1:standard', 'ACB Quận 1', 'ACB', {
     branch_group_key: 'acb',
   });
-  const placeHsbc = master('place', 'place:hsbc-q3:standard', 'HSBC Q3', 'HSBC Việt Nam');
+  const placeHsbc = master(
+    'place',
+    'hsbc-viet-nam:bank-branch-q3:standard',
+    'HSBC Q3',
+    'HSBC Việt Nam'
+  );
   const placeStar = master('place', 'place:star-1:standard', 'Starbucks Reserve', 'Independent', {
     branch_group_key: 'starbucks',
   });
-  const placeOwnPhoto = master('place', 'place:acb-q2:standard', 'ACB Q2', 'ACB', {
+  const placeOwnPhoto = master('place', 'acb:bank-branch-q2:standard', 'ACB Q2', 'ACB', {
     images: ['https://img/own.jpg'],
     thumbnail: 'https://img/own.jpg',
   });
@@ -217,8 +224,8 @@ test('#3554 plan: org, service and chain place take the org logo; a master with 
     by.get('hsbc:the-tin-dung-cash-back:unknown')!.ownerKey,
     'banks:hsbc-viet-nam:standard'
   );
-  assert.equal(by.get('place:acb-q1:standard')!.imageSource.kind, 'official_logo');
-  assert.equal(by.has('place:acb-q2:standard'), false, 'a place with its own photo keeps it');
+  assert.equal(by.get('acb:bank-branch-q1:standard')!.imageSource.kind, 'official_logo');
+  assert.equal(by.has('acb:bank-branch-q2:standard'), false, 'a place with its own photo keeps it');
   assert.equal(plan.byType.place.hasImage, 1);
   assert.equal(by.has('place:cafe-x:standard'), false, 'an independent place is never touched');
   // Starbucks has no official site stored: listed, not guessed, and its place gets nothing.
@@ -486,15 +493,17 @@ test('#3554 chain site: the host has to carry the name; a mall, a shortener or a
 
 test('#3554 matching: only whole leading words match, and a match by leading words is flagged for review', () => {
   const hsbc = org('banks:hsbc-viet-nam:standard', 'HSBC Việt Nam', null);
-  const sen = org('manufacturers:hoa-sen:standard', 'Hoa Sen Group', null);
+  const sen = org('chains:hoa-sen:standard', 'Hoa Sen Group', null);
   const index = buildOrgIndex([hsbc, sen]);
-  const place = (brand: string): LogoMasterRow =>
-    master('place', `place:${brand}:standard`, brand, brand);
-  assert.equal(chainMatchOfPlace(place('HSBC Việt Nam Quận 1'), index)?.how, 'leading-words');
-  assert.equal(chainMatchOfPlace(place('HSBC Việt Nam'), index)?.how, 'exact');
+  const bankBranch = (brand: string): LogoMasterRow =>
+    master('place', `hsbc-viet-nam:bank-branch-${compactName(brand)}:standard`, brand, brand);
+  const chainPlace = (brand: string): LogoMasterRow =>
+    master('place', `place:${compactName(brand)}:standard`, brand, brand);
+  assert.equal(chainMatchOfPlace(bankBranch('HSBC Việt Nam Quận 1'), index)?.how, 'leading-words');
+  assert.equal(chainMatchOfPlace(bankBranch('HSBC Việt Nam'), index)?.how, 'exact');
   // "hsbcviet" is not whole words of any name: no match by letters run together.
-  assert.equal(chainMatchOfPlace(place('HSBCViệtnamese Cafe'), index), null);
-  assert.equal(chainMatchOfPlace(place('Hoa Senior Care'), index), null);
+  assert.equal(chainMatchOfPlace(bankBranch('HSBCViệtnamese Branch'), index), null);
+  assert.equal(chainMatchOfPlace(chainPlace('Hoa Senior Care'), index), null);
   const svc = (brand: string): LogoMasterRow => ({
     ...master('service', 'x:y:standard', brand, brand),
     brand,
@@ -624,4 +633,322 @@ test('#3669 pinned logos: every pin is an https url on its own, for an organizat
     assert.equal(EXCLUDED_ORGS[key], undefined, `${key} is pinned and excluded`);
   }
   assert.ok(Object.keys(PINNED_LOGOS).length >= 18);
+});
+
+test('#3554 domain guard: Hoa Binh primary school never inherits construction contractor logo', async () => {
+  const hoaBinhCon = org(
+    're-con:xay-dung-hoa-binh:standard',
+    'Xây dựng Hòa Bình',
+    'https://hbcg.vn',
+    {
+      brand: 'Hòa Bình',
+    }
+  );
+  const school = master(
+    'place',
+    'place:truong-tieu-hoc-hoa-binh-hcm-q1-12c4646664f0:standard',
+    'Trường Tiểu Học Hòa Bình',
+    'Independent',
+    {
+      branch_group_key: 'hoa-binh',
+      website: 'https://tieuhochoabinh.edu.vn/',
+    }
+  );
+  const clinic = master(
+    'place',
+    'place:phong-kham-da-khoa-hoa-binh-hcm-binh-thanh-5c0d94f3c00d:standard',
+    'Phòng Khám Đa Khoa Hoà Bình',
+    'Hòa Bình',
+    {
+      branch_group_key: 'hoa-binh',
+    }
+  );
+  const index = buildOrgIndex([hoaBinhCon]);
+  assert.equal(isPlaceOrgCompatible(school, hoaBinhCon), false);
+  assert.equal(chainMatchOfPlace(school, index), null);
+  assert.equal(chainMatchOfPlace(clinic, index), null);
+
+  const { store } = fakeStore([hoaBinhCon, school, clinic]);
+  const plan = await planLogos(
+    store,
+    picker({ 'https://hbcg.vn/': picked('https://hbcg.vn/logo.png') })
+  );
+  assert.deepEqual(
+    plan.writes.map(w => w.modelKey),
+    ['re-con:xay-dung-hoa-binh:standard'],
+    'only the contractor itself gets its logo; unrelated places are never touched'
+  );
+  assert.equal(plan.placesByOrg.size, 0);
+});
+
+test('#3554 domain guard: general place:* never matches re-dev:*, re-pm:*, re-con:*, banks:*, hosting or telecom', () => {
+  const reDev = org('re-dev:masterise-homes:standard', 'Masterise Homes', null);
+  const rePm = org('re-pm:visaho:standard', 'VISAHO', null);
+  const reCon = org('re-con:coteccons:standard', 'Coteccons', null);
+  const bank = org('banks:vietcombank:standard', 'Vietcombank', null);
+  const hosting = org('hosting-providers:vinahost:standard', 'VinaHost', null);
+  const telecom = org('telecom-providers:vnpt:standard', 'VNPT', null);
+  const unknown = org('manufacturers:acme:standard', 'Acme Corp', null);
+  const index = buildOrgIndex([reDev, rePm, reCon, bank, hosting, telecom, unknown]);
+
+  const samples: LogoMasterRow[] = [
+    master('place', 'place:masterise-cafe:standard', 'Masterise Cafe', 'Masterise Homes', {
+      branch_group_key: 'masterise-homes',
+    }),
+    master('place', 'place:visaho-bistro:standard', 'VISAHO Bistro', 'VISAHO', {
+      branch_group_key: 'visaho',
+    }),
+    master('place', 'place:coteccons-canteen:standard', 'Coteccons Canteen', 'Coteccons', {
+      branch_group_key: 'coteccons',
+    }),
+    master('place', 'place:vietcombank-cafe:standard', 'Vietcombank Cafe', 'Vietcombank', {
+      branch_group_key: 'vietcombank',
+    }),
+    master('place', 'place:bank-branch-cafe:standard', 'Bank Branch Cafe', 'Vietcombank', {
+      branch_group_key: 'vietcombank',
+    }),
+    master('place', 'place:vinahost-lounge:standard', 'VinaHost Lounge', 'VinaHost', {
+      branch_group_key: 'vinahost',
+    }),
+    master('place', 'place:vnpt-hotel:standard', 'VNPT Hotel', 'VNPT', {
+      branch_group_key: 'vnpt',
+    }),
+    master('place', 'place:acme-shop:standard', 'Acme Shop', 'Acme Corp', {
+      branch_group_key: 'acme',
+    }),
+  ];
+
+  for (const p of samples) {
+    assert.equal(chainMatchOfPlace(p, index), null, `${p.model_key} must not match any org`);
+  }
+});
+
+test('#3554 domain guard: re-prj:* matches re-dev:* only, ignores re-pm:* collision, rejects re-con:* and chains:*', () => {
+  const masteriseDev = org('re-dev:masterise-homes:standard', 'Masterise Homes', null);
+  const vinhomesDev = org('re-dev:vinhomes:standard', 'Vinhomes', null);
+  const vinhomesPm = org(
+    're-pm:vinhomes-property-management:standard',
+    'Vinhomes Property Management',
+    null,
+    {
+      brand: 'Vinhomes',
+    }
+  );
+  const cotecconsCon = org('re-con:coteccons:standard', 'Coteccons', null);
+  const starbucksChain = org('chains:starbucks:standard', 'Starbucks', null, {
+    metadata: { chain_cluster_key: 'starbucks' },
+  });
+  const bank = org('banks:acb:standard', 'ACB', null);
+  const index = buildOrgIndex([
+    masteriseDev,
+    vinhomesDev,
+    vinhomesPm,
+    cotecconsCon,
+    starbucksChain,
+    bank,
+  ]);
+
+  const masteriPrj = master(
+    'place',
+    're-prj:masteri-an-phu:3pn',
+    'Masteri An Phú 3PN',
+    'Masterise Homes'
+  );
+  assert.equal(
+    chainMatchOfPlace(masteriPrj, index)?.org.model_key,
+    're-dev:masterise-homes:standard'
+  );
+
+  // Vinhomes developer and Vinhomes PM share brand "Vinhomes": domain guard resolves re-prj:* to re-dev:* cleanly.
+  const vinhomesPrj = master(
+    'place',
+    're-prj:vinhomes-grand-park:2pn',
+    'Vinhomes Grand Park 2PN',
+    'Vinhomes'
+  );
+  assert.equal(chainMatchOfPlace(vinhomesPrj, index)?.org.model_key, 're-dev:vinhomes:standard');
+
+  // re-prj:* never matches re-con:*, chains:*, or banks:*.
+  const conPrj = master('place', 're-prj:tower-a:2pn', 'Tower A', 'Coteccons', {
+    branch_group_key: 'coteccons',
+  });
+  const chainPrj = master('place', 're-prj:starbucks-tower:2pn', 'Starbucks Tower', 'Starbucks', {
+    branch_group_key: 'starbucks',
+  });
+  const bankPrj = master('place', 're-prj:bank-branch-tower:2pn', 'ACB Tower', 'ACB', {
+    branch_group_key: 'acb',
+  });
+  assert.equal(chainMatchOfPlace(conPrj, index), null);
+  assert.equal(chainMatchOfPlace(chainPrj, index), null);
+  assert.equal(chainMatchOfPlace(bankPrj, index), null);
+});
+
+test('#3554 domain guard: <bank>:bank-branch-* matches banks:* only; chain places match chains:* only', () => {
+  const vcb = org('banks:vietcombank:standard', 'Vietcombank', null);
+  const peace = org('chains:peace-dentistry:standard', 'Nha khoa Peace Dentistry', null, {
+    metadata: { chain_cluster_key: 'peace-dentistry' },
+  });
+  const cong = org('chains:cong-ca-phe:standard', 'Cộng Cà Phê', null, {
+    metadata: { chain_cluster_key: 'cong-ca-phe' },
+  });
+  const reDev = org('re-dev:novaland:standard', 'Novaland', null);
+  const index = buildOrgIndex([vcb, peace, cong, reDev]);
+
+  const vcbBranch = master(
+    'place',
+    'vietcombank:bank-branch-0755817d8f67:standard',
+    'Vietcombank Q1',
+    'Vietcombank',
+    { branch_group_key: 'vietcombank' }
+  );
+  assert.equal(chainMatchOfPlace(vcbBranch, index)?.org.model_key, 'banks:vietcombank:standard');
+
+  // A bank branch key never matches a chain org even if brand/group collides.
+  const fakeChainBranch = master(
+    'place',
+    'peace-dentistry:bank-branch-123456:standard',
+    'Peace Branch',
+    'Nha khoa Peace Dentistry',
+    { branch_group_key: 'peace-dentistry' }
+  );
+  assert.equal(chainMatchOfPlace(fakeChainBranch, index), null);
+
+  // Chain places under both place:* and <chain>:* prefixes match chains:*.
+  const peacePlace = master(
+    'place',
+    'place:nha-khoa-peace-dentistry:hcm-q3-9d81167737a9',
+    'Nha khoa Peace Dentistry Q3',
+    'Independent',
+    { branch_group_key: 'peace-dentistry' }
+  );
+  const congPlace = master(
+    'place',
+    'cong-caphe:cong-caphe-tran-huy-lieu:standard',
+    'Cộng Cà Phê Trần Huy Liệu',
+    'Cộng Cà Phê'
+  );
+  assert.equal(
+    chainMatchOfPlace(peacePlace, index)?.org.model_key,
+    'chains:peace-dentistry:standard'
+  );
+  assert.equal(chainMatchOfPlace(congPlace, index)?.org.model_key, 'chains:cong-ca-phe:standard');
+
+  // A <slug>:* place does not match re-dev:*.
+  const novalandCafe = master(
+    'place',
+    'novaland:novaland-cafe:standard',
+    'Novaland Cafe',
+    'Novaland',
+    {
+      branch_group_key: 'novaland',
+    }
+  );
+  assert.equal(chainMatchOfPlace(novalandCafe, index), null);
+});
+
+test('#3554 domain guard: ambiguity within a compatible domain and malformed keys fail closed', () => {
+  const c1 = org('chains:alpha-coffee:standard', 'Alpha Coffee', null, { brand: 'Alpha' });
+  const c2 = org('chains:alpha-tea:standard', 'Alpha Tea', null, { brand: 'Alpha' });
+  const c3 = org('chains:alpha-roast-one:standard', 'Alpha Roast One', null, {
+    brand: 'Alpha Roast',
+  });
+  const c4 = org('chains:alpha-roast-two:standard', 'Alpha Roast Two', null, {
+    brand: 'Alpha Roast',
+  });
+  const c5 = org('chains:beta-bakery:standard', 'Beta Bakery', null);
+  const index = buildOrgIndex([c1, c2, c3, c4, c5]);
+
+  // Ambiguous exact brand fails closed.
+  const exactTie = master('place', 'place:alpha-1:standard', 'Alpha Q1', 'Alpha');
+  assert.equal(chainMatchOfPlace(exactTie, index), null);
+
+  // Ambiguous leading-words prefix ("Alpha Roast") fails closed instead of falling back to shorter prefix.
+  const leadTie = master(
+    'place',
+    'place:alpha-roast-q1:standard',
+    'Alpha Roast Q1',
+    'Alpha Roast Q1'
+  );
+  assert.equal(chainMatchOfPlace(leadTie, index), null);
+
+  // Malformed place key without a colon prefix fails closed.
+  const malformedPlace = master('place', 'beta-bakery-no-colon', 'Beta Bakery', 'Beta Bakery');
+  assert.equal(isPlaceOrgCompatible(malformedPlace, c5), false);
+  assert.equal(chainMatchOfPlace(malformedPlace, index), null);
+});
+
+test('#3554 domain guard: providerMatchOfService rejects real estate and unknown org domains, keeps valid providers', () => {
+  const bank = org('banks:acb:standard', 'ACB', null);
+  const telecomVnpt = org('telecom-providers:vnpt:standard', 'VNPT (VinaPhone)', null);
+  const hostingVina = org('hosting-providers:vinahost:standard', 'VinaHost', null);
+  const chain = org('chains:starbucks:standard', 'Starbucks', null);
+  const telecomViettel = org('telecom-providers:viettel-telecom:standard', 'Viettel Telecom', null);
+  const hostingViettel = org('hosting-providers:viettel-idc:standard', 'Viettel IDC', null);
+  const reCon = org('re-con:xay-dung-hoa-binh:standard', 'Xây dựng Hòa Bình', null, {
+    brand: 'Hòa Bình',
+  });
+  const reDev = org('re-dev:vinhomes:standard', 'Vinhomes', null);
+  const rePm = org('re-pm:visaho:standard', 'VISAHO', null);
+  const unknown = org('manufacturers:acme:standard', 'Acme', null);
+  const index = buildOrgIndex([
+    bank,
+    telecomVnpt,
+    hostingVina,
+    chain,
+    telecomViettel,
+    hostingViettel,
+    reCon,
+    reDev,
+    rePm,
+    unknown,
+  ]);
+
+  // Valid service providers match cleanly.
+  assert.equal(
+    providerMatchOfService(master('service', 'acb:vnd-savings:1-thang', 'ACB 1m', 'ACB'), index)
+      ?.org.model_key,
+    'banks:acb:standard'
+  );
+  assert.equal(
+    providerMatchOfService(master('service', 'vnpt:internet:home-1', 'VNPT Home 1', 'VNPT'), index)
+      ?.org.model_key,
+    'telecom-providers:vnpt:standard'
+  );
+  assert.equal(
+    providerMatchOfService(
+      master('service', 'vinahost:vps-hosting:cheap-ssd1', 'VinaHost SSD1', 'VinaHost'),
+      index
+    )?.org.model_key,
+    'hosting-providers:vinahost:standard'
+  );
+  assert.equal(
+    providerMatchOfService(
+      master('service', 'starbucks:membership:gold', 'Starbucks Gold', 'Starbucks'),
+      index
+    )?.org.model_key,
+    'chains:starbucks:standard'
+  );
+
+  // Real estate and unknown organization domains never match a service.
+  for (const svc of [
+    master('service', 'hoa-binh:vnd-savings:1-thang', 'Hoa Binh Savings', 'Hòa Bình'),
+    master('service', 'vinhomes:internet:home-1', 'Vinhomes Net', 'Vinhomes'),
+    master('service', 'visaho:vps-hosting:basic', 'VISAHO VPS', 'VISAHO'),
+    master('service', 'acme:vps-hosting:basic', 'Acme VPS', 'Acme'),
+  ]) {
+    assert.equal(
+      providerMatchOfService(svc, index),
+      null,
+      `${svc.model_key} must not match real estate or unknown org`
+    );
+  }
+
+  // Ambiguous compatible service providers (Viettel Telecom vs Viettel IDC) fail closed.
+  const viettelAmbiguous = master('service', 'viettel:plan:basic', 'Viettel Basic', 'Viettel');
+  assert.equal(providerMatchOfService(viettelAmbiguous, index), null);
+
+  // Malformed service key without colon prefix fails closed.
+  const malformedSvc = master('service', 'vinahost-no-colon', 'VinaHost VPS', 'VinaHost');
+  assert.equal(isServiceOrgCompatible(malformedSvc, hostingVina), false);
+  assert.equal(providerMatchOfService(malformedSvc, index), null);
 });

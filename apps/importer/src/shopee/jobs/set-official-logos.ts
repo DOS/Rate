@@ -259,10 +259,80 @@ export function buildOrgIndex(orgs: readonly LogoMasterRow[]): OrgIndex {
   return { byKey, byLeadingWords, orgs };
 }
 
-function single(rows: readonly LogoMasterRow[] | undefined): LogoMasterRow | null {
-  if (!rows) return null;
-  const ids = new Set(rows.map(r => r.id));
-  return ids.size === 1 ? rows[0]! : null;
+function modelKeyPrefix(modelKey: string): string {
+  const colon = modelKey.indexOf(':');
+  return colon > 0 ? modelKey.slice(0, colon).trim().toLowerCase() : '';
+}
+
+function modelKeySecond(modelKey: string): string {
+  const parts = modelKey.split(':');
+  return (parts[1] ?? '').trim().toLowerCase();
+}
+
+function isRealEstateProjectPlace(place: LogoMasterRow): boolean {
+  return modelKeyPrefix(place.model_key) === 're-prj';
+}
+
+function isBankBranchPlace(place: LogoMasterRow): boolean {
+  const prefix = modelKeyPrefix(place.model_key);
+  if (!prefix || prefix === 'place' || prefix === 're-prj') return false;
+  return modelKeySecond(place.model_key).startsWith('bank-branch-');
+}
+
+/**
+ * Explicit, fail-closed domain compatibility between a place and an organization (DOS/Rate#3554).
+ * Prevents cross-domain false matches such as a primary school (`place:*`) inheriting the logo of
+ * a construction contractor (`re-con:*`) that shares a common name ("Hoa Binh").
+ *
+ * - `re-dev:*` (real estate developers) -> `re-prj:*` project places only.
+ * - `banks:*` (banks) -> `<bank>:bank-branch-*` bank branch places only.
+ * - `chains:*` (retail/F&B/clinic/gym/school chains) -> general `place:*` and `<chain>:*` places
+ *   (never `re-prj:*` or `<bank>:bank-branch-*`).
+ * - `re-con:*`, `re-pm:*`, `hosting-providers:*`, `telecom-providers:*`, and any unknown
+ *   organization domain -> never supply a logo to a place.
+ */
+export function isPlaceOrgCompatible(place: LogoMasterRow, org: LogoMasterRow): boolean {
+  const placePrefix = modelKeyPrefix(place.model_key);
+  if (!placePrefix) return false;
+  const orgDomain = modelKeyPrefix(org.model_key);
+  if (orgDomain === 're-dev') return isRealEstateProjectPlace(place);
+  if (orgDomain === 'banks') return isBankBranchPlace(place);
+  if (orgDomain === 'chains') return !isRealEstateProjectPlace(place) && !isBankBranchPlace(place);
+  return false;
+}
+
+const SERVICE_ORG_DOMAINS: ReadonlySet<string> = new Set([
+  'banks',
+  'telecom-providers',
+  'hosting-providers',
+  'chains',
+]);
+
+/**
+ * Explicit, fail-closed domain compatibility between a service and an organization (DOS/Rate#3554).
+ * Real estate contractors (`re-con:*`), developers (`re-dev:*`), property managers (`re-pm:*`),
+ * and unknown organization domains never supply a logo to a service.
+ */
+export function isServiceOrgCompatible(service: LogoMasterRow, org: LogoMasterRow): boolean {
+  if (!modelKeyPrefix(service.model_key)) return false;
+  return SERVICE_ORG_DOMAINS.has(modelKeyPrefix(org.model_key));
+}
+
+type MatchCandidate =
+  | { readonly kind: 'none' }
+  | { readonly kind: 'one'; readonly org: LogoMasterRow }
+  | { readonly kind: 'ambiguous' };
+
+function matchCandidate(
+  rows: readonly LogoMasterRow[] | undefined,
+  allowed: (org: LogoMasterRow) => boolean
+): MatchCandidate {
+  if (!rows) return { kind: 'none' };
+  const filtered = rows.filter(allowed);
+  const ids = new Set(filtered.map(r => r.id));
+  if (ids.size === 0) return { kind: 'none' };
+  if (ids.size === 1) return { kind: 'one', org: filtered[0]! };
+  return { kind: 'ambiguous' };
 }
 
 /** How an organization was found: by a stored key (sure), or by a name that merely begins like it (listed for review). */
@@ -274,57 +344,56 @@ export interface OrgMatch {
 }
 
 /**
- * The organization a place belongs to, or null (a place of no chain, or an ambiguous brand).
- * Besides the stored branch group key and an exact name, a brand that BEGINS WITH the whole words
- * of an organization's name ("HSBC Việt Nam" for "HSBC") counts; the plan lists every such match.
+ * The organization a place belongs to, or null (a place of no chain, an incompatible domain, or an
+ * ambiguous brand). Besides the stored branch group key and an exact name, a brand that BEGINS WITH
+ * the whole words of a domain-compatible organization's name ("HSBC Việt Nam" for "HSBC") counts;
+ * the plan lists every such match.
  */
 export function chainMatchOfPlace(place: LogoMasterRow, index: OrgIndex): OrgMatch | null {
+  const compatible = (org: LogoMasterRow): boolean => isPlaceOrgCompatible(place, org);
   const group = compactName(place.branch_group_key ?? '');
   if (group) {
-    const hit = single(index.byKey.get(group));
-    if (hit) return { org: hit, how: 'key' };
+    const hit = matchCandidate(index.byKey.get(group), compatible);
+    if (hit.kind === 'one') return { org: hit.org, how: 'key' };
   }
   if (!place.brand || place.brand === 'Independent') return null;
   const words = wordsOf(place.brand);
   if (words.length === 0) return null;
-  const exact = single(index.byKey.get(words.join('')));
-  if (exact) return { org: exact, how: 'exact' };
-  let best: LogoMasterRow | null = null;
-  let bestLen = 0;
-  let tie = false;
+  const exact = matchCandidate(index.byKey.get(words.join('')), compatible);
+  if (exact.kind === 'one') return { org: exact.org, how: 'exact' };
+  if (exact.kind === 'ambiguous') return null;
   for (let n = words.length - 1; n >= 1; n -= 1) {
     const key = words.slice(0, n).join('');
     if (key.length < MIN_PREFIX_LEN) continue;
-    const org = single(index.byKey.get(key));
-    if (!org) continue;
-    if (key.length > bestLen) {
-      best = org;
-      bestLen = key.length;
-      tie = false;
-    } else if (key.length === bestLen && best && best.id !== org.id) {
-      tie = true;
-    }
+    const lead = matchCandidate(index.byKey.get(key), compatible);
+    if (lead.kind === 'one') return { org: lead.org, how: 'leading-words' };
+    if (lead.kind === 'ambiguous') return null;
   }
-  return best && !tie ? { org: best, how: 'leading-words' } : null;
+  return null;
 }
 
 export function chainOrgOfPlace(place: LogoMasterRow, index: OrgIndex): LogoMasterRow | null {
   return chainMatchOfPlace(place, index)?.org ?? null;
 }
 
-/** The organization a service belongs to: the model key's provider part, else a brand that begins its name. */
+/**
+ * The organization a service belongs to: the model key's provider part, else a brand that begins
+ * its name, restricted to domain-compatible service organizations.
+ */
 export function providerMatchOfService(service: LogoMasterRow, index: OrgIndex): OrgMatch | null {
+  const compatible = (org: LogoMasterRow): boolean => isServiceOrgCompatible(service, org);
   const provider = compactName(service.model_key.split(':')[0] ?? '');
   if (provider) {
-    const hit = single(index.byKey.get(provider));
-    if (hit) return { org: hit, how: 'key' };
+    const hit = matchCandidate(index.byKey.get(provider), compatible);
+    if (hit.kind === 'one') return { org: hit.org, how: 'key' };
   }
   const brand = compactName(service.brand);
   if (brand.length >= 4) {
-    const exact = single(index.byKey.get(brand));
-    if (exact) return { org: exact, how: 'exact' };
-    const lead = single(index.byLeadingWords.get(brand));
-    if (lead) return { org: lead, how: 'leading-words' };
+    const exact = matchCandidate(index.byKey.get(brand), compatible);
+    if (exact.kind === 'one') return { org: exact.org, how: 'exact' };
+    if (exact.kind === 'ambiguous') return null;
+    const lead = matchCandidate(index.byLeadingWords.get(brand), compatible);
+    if (lead.kind === 'one') return { org: lead.org, how: 'leading-words' };
   }
   return null;
 }
