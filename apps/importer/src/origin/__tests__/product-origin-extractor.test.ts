@@ -1217,4 +1217,323 @@ describe('product-origin-extractor (Phase 2.5 dry-run, DOS/Rate#4357)', () => {
       assert.ok(elapsedMs < 1000, `Large attribute budget check took too long: ${elapsedMs}ms`);
     });
   });
+
+  describe('Origin key, MPN alias, URL-slug guard, and VN drug/DKCB cert expansion (DOS/Rate#4498)', () => {
+    it('extracts physical origin from "San xuat tai" attribute variants without conflating GS1 or brand origin', () => {
+      const variants: ReadonlyArray<readonly [string, string, string]> = [
+        ['Sản xuất tại', 'Trung Quốc', 'CN'],
+        ['Sản xuất tại', 'Việt Nam', 'VN'],
+        ['san xuat tai', 'Nhật Bản', 'JP'],
+        ['SẢN XUẤT TẠI', 'Thái Lan', 'TH'],
+        ['Sản  xuất   tại ', 'Hàn Quốc', 'KR'],
+        ['Sản xuất tại:'.normalize('NFD'), 'Trung Quốc'.normalize('NFD'), 'CN'],
+      ];
+
+      for (const [attrName, attrValue, expectedIso2] of variants) {
+        const res = extractProductOrigin({
+          attributes: [{ name: attrName, value: attrValue }],
+        });
+        assert.equal(
+          res.country_of_origin,
+          expectedIso2,
+          `Expected ${expectedIso2} for attribute "${attrName}: ${attrValue}"`
+        );
+      }
+
+      // Keeps gs1_prefix_country strictly separate from physical country_of_origin
+      // and ignores brand origin when "San xuat tai" is present.
+      const separated = extractProductOrigin({
+        title: 'Camera hành trình MWG',
+        ean: '8934588012112',
+        attributes: [
+          { name: 'Xuất xứ thương hiệu', value: 'Mỹ' },
+          { name: 'Sản xuất tại', value: 'Trung Quốc' },
+        ],
+      });
+      assert.equal(separated.gs1_prefix_country, 'VN');
+      assert.equal(separated.country_of_origin, 'CN');
+
+      // Fails closed on sentinels, Vietnamese domestic place names, and multi-country values.
+      for (const badVal of [
+        'Tùy lô hàng',
+        'Đang cập nhật',
+        'Đức Hòa',
+        'Mỹ Tho',
+        'Việt Nam / Trung Quốc',
+      ]) {
+        const badRes = extractProductOrigin({
+          attributes: [{ name: 'Sản xuất tại', value: badVal }],
+        });
+        assert.equal(badRes.country_of_origin, null, `Expected null origin for "${badVal}"`);
+        assert.ok(
+          badRes.rejected.some(r => r.kind === 'origin_country'),
+          `Expected origin_country rejection for "${badVal}"`
+        );
+      }
+    });
+
+    it('extracts brand_mpn from Part-number, Partnumber, P/N, and Ma part aliases in attributes and prose', () => {
+      const attrCases: ReadonlyArray<readonly [string, string, string, string | null]> = [
+        ['Part-number', 'LS49DG930SEXXV', 'LS49DG930SEXXV', null],
+        ['Part-number', 'LS27HG310EEXXV', 'LS27HG310EEXXV', null],
+        ['Part-number', 'MXP63ZP/A', 'MXP63ZP/A', 'ZP/A'],
+        ['Partnumber', 'MK2G4X/A', 'MK2G4X/A', 'X/A'],
+        ['Mã part', 'Z1L9000QT', 'Z1L9000QT', null],
+        ['P/N', 'MXP63ZP/A', 'MXP63ZP/A', 'ZP/A'],
+        ['Part-no', 'U2424H', 'U2424H', null],
+        ['Part No.', 'VA1650', 'VA1650', null],
+      ];
+
+      for (const [attrName, attrValue, expectedMpn, expectedMarket] of attrCases) {
+        const res = extractProductOrigin({
+          attributes: [{ name: attrName, value: attrValue }],
+        });
+        assert.ok(
+          res.identifiers.some(
+            id =>
+              id.identifier_type === 'brand_mpn' &&
+              id.normalized_value === expectedMpn &&
+              id.market_code === expectedMarket
+          ),
+          `Expected brand_mpn ${expectedMpn} from "${attrName}: ${attrValue}"`
+        );
+        assert.equal(res.market_code, expectedMarket);
+      }
+
+      const proseRes = extractProductOrigin({
+        description: [
+          'Part-number: LS49DG930SEXXV',
+          'Partnumber: MK2G4X/A',
+          'P/N: MXP63ZP/A',
+          'Mã part: Z1L9000QT',
+        ].join('\n'),
+      });
+      assert.deepEqual(
+        proseRes.identifiers
+          .filter(id => id.identifier_type === 'brand_mpn')
+          .map(id => id.normalized_value),
+        ['LS49DG930SEXXV', 'MK2G4X/A', 'MXP63ZP/A', 'Z1L9000QT']
+      );
+    });
+
+    it('rejects lowercase multi-hyphen URL slugs, PII, standalone market codes, and VN certs from brand_mpn', () => {
+      const rejectedSlugs = [
+        'iphone-17-pro-512gb',
+        'iphone-17-pro-max-512gb',
+        'samsung-galaxy-s25-ultra-256gb',
+        'macbook-air-m4-13-inch',
+        'tai-nghe-sony-wh-1000xm5',
+        'iphone-17-pro',
+        'macbook-air-m4',
+        'airpods-pro-2',
+        'iphone-16-256gb',
+      ];
+      for (const slug of rejectedSlugs) {
+        const res = extractProductOrigin({
+          attributes: [{ name: 'Part-number', value: slug }],
+          description: `Part-number: ${slug}`,
+        });
+        assert.deepEqual(res.identifiers, [], `URL slug "${slug}" must never become brand_mpn`);
+        assert.ok(
+          res.rejected.some(r => r.reason === 'invalid_mpn' && !r.redacted_hint.includes(slug)),
+          `Expected redacted invalid_mpn rejection for URL slug "${slug}"`
+        );
+      }
+
+      // Preserve uppercase multi-hyphen MPNs and compact lowercase MPNs.
+      const validMpns: ReadonlyArray<readonly [string, string]> = [
+        ['CU-XU9ZKH-8', 'CU-XU9ZKH-8'],
+        ['ROG-STRIX-G16-2025', 'ROG-STRIX-G16-2025'],
+        ['cu-xu9zkh-8', 'CU-XU9ZKH-8'],
+        ['wh-1000xm5-b', 'WH-1000XM5-B'],
+        ['an515-58-52sp', 'AN515-58-52SP'],
+        ['dtx-200', 'DTX-200'],
+      ];
+      for (const [raw, expected] of validMpns) {
+        const res = extractProductOrigin({
+          attributes: [{ name: 'Part-number', value: raw }],
+        });
+        assert.ok(
+          res.identifiers.some(
+            id => id.identifier_type === 'brand_mpn' && id.normalized_value === expected
+          ),
+          `Genuine MPN "${raw}" must be preserved`
+        );
+      }
+
+      // Strict Zero-PII and non-MPN token guards under new MPN aliases.
+      const hostileMpnRes = extractProductOrigin({
+        attributes: [
+          { name: 'Part-number', value: '490154203237518' },
+          { name: 'Partnumber', value: 'Serial: C02ZN123MD6R' },
+          { name: 'P/N', value: 'SP-0909123456' },
+          { name: 'Mã part', value: 'HKD-079092001233' },
+          { name: 'Part-number', value: 'VN/A' },
+          { name: 'Part-number', value: 'VN-20129-16' },
+          { name: 'Mã sản phẩm', value: '2/2020/0100520429-DKCB' },
+        ],
+      });
+      assert.deepEqual(
+        hostileMpnRes.identifiers.filter(id => id.identifier_type === 'brand_mpn'),
+        []
+      );
+      assert.ok(hostileMpnRes.rejected.some(r => r.reason === 'imei_rejected'));
+      assert.ok(hostileMpnRes.rejected.some(r => r.reason === 'serial_rejected'));
+      assert.ok(hostileMpnRes.rejected.some(r => r.reason === 'phone_rejected'));
+      assert.ok(hostileMpnRes.rejected.some(r => r.reason === 'pii_mst_cccd_rejected'));
+      for (const rej of hostileMpnRes.rejected) {
+        assert.ok(!rej.redacted_hint.includes('490154203237518'));
+        assert.ok(!rej.redacted_hint.includes('C02ZN123MD6R'));
+        assert.ok(!rej.redacted_hint.includes('0909123456'));
+        assert.ok(!rej.redacted_hint.includes('079092001233'));
+      }
+    });
+
+    it('extracts Pharmacity VN drug registrations, DKCB enterprise declarations, and company self-declarations', () => {
+      // 1. Berocca Bayer: VN-20129-16 under "So dang ky"
+      const berocca = extractProductOrigin({
+        title: 'Viên sủi Berocca Performance Mango Bayer',
+        attributes: [{ name: 'Số đăng ký', value: 'VN-20129-16' }],
+      });
+      assert.deepEqual(
+        berocca.certifications.map(c => [
+          c.db_cert_type,
+          c.cert_number,
+          c.issuing_authority,
+          c.verification_status,
+          c.db_verification_status,
+        ]),
+        [
+          [
+            'other',
+            'VN-20129-16',
+            'Drug Administration of Vietnam (DAV)',
+            'unverified',
+            'format_valid',
+          ],
+        ]
+      );
+      const beroccaRow = mapExtractedCertificationToDbRow(berocca.certifications[0]!, {
+        master_product_id: '11111111-1111-4111-8111-111111111111',
+      });
+      assert.equal(beroccaRow.cert_type, 'other');
+      assert.equal(beroccaRow.cert_number, 'VN-20129-16');
+      assert.equal(beroccaRow.verification_status, 'format_valid');
+      assert.equal(beroccaRow.provenance, 'open_catalog');
+
+      // 2. Blackmores Omega: 2/2020/0100520429-DKCB under "So Giay cong bo"
+      const blackmores = extractProductOrigin({
+        title: 'Viên uống dầu cá Blackmores Omega Daily',
+        attributes: [{ name: 'Số Giấy công bố', value: '2/2020/0100520429-DKCB' }],
+      });
+      assert.deepEqual(
+        blackmores.certifications.map(c => [c.cert_type, c.db_cert_type, c.cert_number]),
+        [['attp_self_declaration', 'vn_attp_self_decl', '2/2020/0100520429-DKCB']]
+      );
+
+      // 3. Welson & Kolmar: 03/PROFA/2024 and 08.2025 - HK/Cordyceps Gold under "So Giay cong bo"
+      const welson = extractProductOrigin({
+        title: 'Thực phẩm bảo vệ sức khỏe Welson',
+        attributes: [{ name: 'Số Giấy công bố', value: '03/PROFA/2024' }],
+      });
+      assert.deepEqual(
+        welson.certifications.map(c => [c.cert_type, c.db_cert_type, c.cert_number]),
+        [['attp_self_declaration', 'vn_attp_self_decl', '03/PROFA/2024']]
+      );
+
+      const kolmar = extractProductOrigin({
+        title: 'Thực phẩm bảo vệ sức khỏe Kolmar Cordyceps Gold',
+        attributes: [{ name: 'Số Giấy công bố', value: '08.2025 - HK/Cordyceps Gold' }],
+      });
+      assert.deepEqual(
+        kolmar.certifications.map(c => [c.cert_type, c.db_cert_type, c.cert_number]),
+        [['attp_self_declaration', 'vn_attp_self_decl', '08.2025 - HK/CORDYCEPS GOLD']]
+      );
+
+      // 4. All DAV drug registration prefixes + DKCB diacritic + free-text labeled "So Giay cong bo"
+      const multiCert = extractProductOrigin({
+        description: [
+          'Số đăng ký thuốc: VN-20129-16, VD-25678-16, VS-0123-21, QLDB-512-15, QLĐB-721-18, GC-0245-16.',
+          'Bản công bố: 2/2020/0100520429-ĐKCB và 15/2021/ĐKCB.',
+          'Số Giấy công bố: 03/PROFA/2024.',
+        ].join('\n'),
+      });
+      assert.deepEqual(
+        multiCert.certifications.map(c => [c.db_cert_type, c.cert_number]),
+        [
+          ['vn_attp_self_decl', '2/2020/0100520429-ĐKCB'],
+          ['vn_attp_self_decl', '15/2021/ĐKCB'],
+          ['vn_attp_self_decl', '03/PROFA/2024'],
+          ['other', 'VN-20129-16'],
+          ['other', 'VD-25678-16'],
+          ['other', 'VS-0123-21'],
+          ['other', 'QLDB-512-15'],
+          ['other', 'QLĐB-721-18'],
+          ['other', 'GC-0245-16'],
+        ]
+      );
+
+      // 5. Cross-attribute dedupe: repeating an explicit DKSP or CBMP token under "So Giay cong bo"
+      // must not create a duplicate vn_attp_self_decl row, and "So Giay cong bo my pham" stays vn_cbmp.
+      const dedupeRes = extractProductOrigin({
+        attributes: [
+          { name: 'Số ĐKSP', value: '5432/2021/ĐKSP' },
+          { name: 'Số Giấy công bố', value: '5432/2021/ĐKSP' },
+          { name: 'Số Giấy công bố mỹ phẩm', value: '189456/22/CBMP-QLD' },
+          { name: 'Số Giấy công bố', value: '189456/22/CBMP-QLD' },
+        ],
+      });
+      assert.deepEqual(
+        dedupeRes.certifications.map(c => [c.db_cert_type, c.cert_number]),
+        [
+          ['vn_attp_dksp', '5432/2021/ĐKSP'],
+          ['vn_cbmp', '189456/22/CBMP-QLD'],
+        ]
+      );
+    });
+
+    it('enforces Zero-PII and rejects malformed drug/DKCB/self-declaration inputs without ReDoS', () => {
+      const rejectedRes = extractProductOrigin({
+        attributes: [
+          { name: 'Số Giấy công bố', value: '079092001233' },
+          { name: 'Số Giấy công bố', value: '0909123456' },
+          { name: 'Số Giấy công bố', value: '0301234567-001' },
+          { name: 'Số Giấy công bố', value: '2/2020/079092001233-DKCB' },
+          { name: 'Số Giấy công bố', value: '2/2020/0909123456-DKCB' },
+          { name: 'Số Giấy công bố', value: '2/2020/0301234567-001-DKCB' },
+          { name: 'Số Giấy công bố', value: '2/2020/123456789-DKCB' },
+          { name: 'Số Giấy công bố', value: '2/2020/490154203237518-DKCB' },
+          { name: 'Số Giấy công bố', value: '03/PROFA-079092001233/2024' },
+          { name: 'Số Giấy công bố', value: '08.2025 - HK/079092001233' },
+          { name: 'Số Giấy công bố', value: '08.2025 - HK/Liên hệ 0909123456' },
+          { name: 'Số Giấy công bố', value: '08/05/2025' },
+          { name: 'Số Giấy công bố', value: 'Đang cập nhật 2025' },
+          { name: 'Số Giấy công bố', value: '01/Đang cập nhật/2025' },
+          { name: 'Số đăng ký', value: 'VN-12-34' },
+          { name: 'Số đăng ký', value: 'VN-20129-160' },
+          { name: 'Số đăng ký', value: 'SM-VN-20129-16' },
+        ],
+        description: [
+          'https://example.com/vn-20129-16',
+          'Số Giấy công bố: 079092001233',
+          'Số Giấy công bố: 08/05/2025',
+          'Số ĐKCB: 2/2020/079092001233-DKCB',
+          'Số ĐKCB: 2/2020/0909123456-DKCB',
+          'Mã tham chiếu berocca-vn-20129-16 và VN-0909123456-20.',
+        ].join('\n'),
+      });
+      assert.deepEqual(rejectedRes.certifications, []);
+
+      // ReDoS bound check on repeated adversarial drug/DKCB/self-declaration text.
+      const hostileCertText = `${'Số Giấy công bố: 08.2025 - '.repeat(500)}${'2/2020/'.repeat(500)}${'VN-'.repeat(500)}`;
+      const startedAt = performance.now();
+      const hostileCertRes = extractProductOrigin({
+        description: hostileCertText,
+        attributes: [{ name: 'Số Giấy công bố', value: `08.2025 - ${'A'.repeat(200)}/` }],
+      });
+      const elapsedMs = performance.now() - startedAt;
+      assert.deepEqual(hostileCertRes.certifications, []);
+      assert.ok(elapsedMs < 1000, `Adversarial cert input took too long: ${elapsedMs}ms`);
+    });
+  });
 });
