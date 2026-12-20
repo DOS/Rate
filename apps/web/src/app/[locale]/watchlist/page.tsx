@@ -276,6 +276,11 @@ export default async function WatchlistPage({
           </div>
           <div className="flex shrink-0 flex-wrap gap-[8px] lg:justify-end">
             <Button variant="outline" size="sm" wrap asChild>
+              <IntentLink href="/email/preferences">
+                {t('emailPreferencesBtn')}
+              </IntentLink>
+            </Button>
+            <Button variant="outline" size="sm" wrap asChild>
               <IntentLink href="/inspect">{t('inspectLinkBtn')}</IntentLink>
             </Button>
             <Button variant="outline" size="sm" wrap asChild>
