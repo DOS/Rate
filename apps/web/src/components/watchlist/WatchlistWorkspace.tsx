@@ -2969,6 +2969,11 @@ export default function WatchlistWorkspace({
               </>
             )}
             <Button variant="outline" size="sm" wrap asChild>
+              <IntentLink href="/email/preferences">
+                {t('emailPreferencesBtn')}
+              </IntentLink>
+            </Button>
+            <Button variant="outline" size="sm" wrap asChild>
               <IntentLink href="/inspect">{t('inspectLinkBtn')}</IntentLink>
             </Button>
             <Button variant="outline" size="sm" wrap asChild>

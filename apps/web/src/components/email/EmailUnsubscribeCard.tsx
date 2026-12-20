@@ -39,6 +39,7 @@ interface UnsubscribeCopy {
   dosIdNoteTitle: string;
   dosIdNoteBody: string;
   supportNote: string;
+  managePreferencesButton: string;
   backHomeButton: string;
 }
 
@@ -66,6 +67,7 @@ const CZECH_COPY: UnsubscribeCopy = {
   dosIdNoteBody:
     'Odhlášení se týká pouze e-mailů Rate.vn z adresy hello@rate.vn. Důležité bezpečnostní zprávy účtu DOS.ID (obnovení hesla, ověření a 2FA z no-reply@dos.me) budou chodit i nadále.',
   supportNote: 'Potřebujete pomoc? Napište nám na',
+  managePreferencesButton: 'Spravovat nastavení e-mailů',
   backHomeButton: 'Zpět na Rate.vn',
 };
 
@@ -92,6 +94,7 @@ function useUnsubscribeCopy(overrideLang?: 'cs'): UnsubscribeCopy {
     dosIdNoteTitle: t('dosIdNoteTitle'),
     dosIdNoteBody: t('dosIdNoteBody'),
     supportNote: t('supportNote'),
+    managePreferencesButton: t('managePreferencesButton'),
     backHomeButton: t('backHomeButton'),
   };
 }
@@ -214,6 +217,12 @@ export function EmailUnsubscribeCard({
                     : copy.retryButton}
               </Button>
             ) : null}
+
+            <Button asChild variant="outline">
+              <IntentLink href="/email/preferences">
+                {copy.managePreferencesButton}
+              </IntentLink>
+            </Button>
 
             <Button asChild variant="outline">
               <IntentLink href="/">{copy.backHomeButton}</IntentLink>
