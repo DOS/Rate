@@ -173,6 +173,120 @@ function preloadOriginCodeVerifierPanel(): void {
   }
 }
 
+export interface InspectChunkErrorBoundaryProps {
+  readonly title: string;
+  readonly description: string;
+  readonly retryLabel: string;
+  readonly dismissLabel?: string;
+  readonly resetKey?: string;
+  readonly testId: string;
+  readonly onRetry?: () => void;
+  readonly onDismiss?: () => void;
+  readonly children: React.ReactNode;
+}
+
+interface InspectChunkErrorBoundaryState {
+  readonly hasError: boolean;
+  readonly retryNonce: number;
+}
+
+/**
+ * Local error boundary for dynamically imported `/inspect` chunks
+ * (`OriginCodeVerifierPanel` and `CameraBarcodeScannerModal`) so a transient
+ * chunk-load failure recovers in-place via a semantic-token retry card without
+ * tripping the outer `InspectErrorBoundary` (DOS/Rate#4514).
+ */
+export class InspectChunkErrorBoundary extends React.Component<
+  InspectChunkErrorBoundaryProps,
+  InspectChunkErrorBoundaryState
+> {
+  state: InspectChunkErrorBoundaryState = { hasError: false, retryNonce: 0 };
+
+  static getDerivedStateFromError(): Pick<
+    InspectChunkErrorBoundaryState,
+    'hasError'
+  > {
+    return { hasError: true };
+  }
+
+  override componentDidUpdate(prevProps: InspectChunkErrorBoundaryProps): void {
+    if (prevProps.resetKey !== this.props.resetKey && this.state.hasError) {
+      this.setState({ hasError: false });
+    }
+  }
+
+  handleRetry = (): void => {
+    this.props.onRetry?.();
+    this.setState((prev) => ({
+      hasError: false,
+      retryNonce: prev.retryNonce + 1,
+    }));
+  };
+
+  handleDismiss = (): void => {
+    this.setState({ hasError: false });
+    this.props.onDismiss?.();
+  };
+
+  override render() {
+    if (this.state.hasError) {
+      return (
+        <Card
+          role="alert"
+          data-testid={this.props.testId}
+          className="mb-[16px] flex flex-col gap-[12px] rounded-[14px] border-[1px] border-solid border-status-bad-fg/35 bg-surface p-[16px] shadow-xs sm:p-[20px]"
+        >
+          <div className="flex items-start gap-[10px]">
+            <InspectIcon
+              name="exclamationTriangleFill"
+              aria-hidden="true"
+              className="mt-[2px] shrink-0 text-status-bad-fg"
+            />
+            <div className="min-w-0 flex-1">
+              <p className="m-[0px]! text-[14px] font-semibold text-fg-primary">
+                {this.props.title}
+              </p>
+              <p className="mt-[4px] mb-[0px]! text-[13px] text-fg-secondary">
+                {this.props.description}
+              </p>
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-[8px]">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="min-h-[44px] sm:min-h-9"
+              data-testid={`${this.props.testId}-retry`}
+              onClick={this.handleRetry}
+            >
+              {this.props.retryLabel}
+            </Button>
+            {this.props.dismissLabel && this.props.onDismiss ? (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="min-h-[44px] sm:min-h-9"
+                data-testid={`${this.props.testId}-dismiss`}
+                onClick={this.handleDismiss}
+              >
+                {this.props.dismissLabel}
+              </Button>
+            ) : null}
+          </div>
+        </Card>
+      );
+    }
+
+    return (
+      <React.Fragment key={this.state.retryNonce}>
+        {this.props.children}
+      </React.Fragment>
+    );
+  }
+}
+
 const INSPECT_CONTROL_CHARS_RE = /\p{Cc}+/gu;
 const INSPECT_BIDI_AND_FORMAT_RE =
   /[\u061C\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]+/g;
@@ -1896,6 +2010,28 @@ export default function DeepInspectWorkspace({
       initialIsOriginCandidate ? verifyOriginCode(initialCleanQuery) : null
     );
   const [cameraOpen, setCameraOpen] = useState(false);
+  const [cameraRetryComponent, setCameraRetryComponent] = useState<
+    typeof CameraBarcodeScannerModal | null
+  >(null);
+  const [originRetryComponent, setOriginRetryComponent] = useState<
+    typeof OriginCodeVerifierPanel | null
+  >(null);
+
+  const handleRetryCameraChunk = useCallback(() => {
+    setCameraRetryComponent(() =>
+      dynamic(() => import('@/components/inspect/CameraBarcodeScannerModal'), {
+        ssr: false,
+      })
+    );
+  }, []);
+
+  const handleRetryOriginChunk = useCallback(() => {
+    setOriginRetryComponent(() =>
+      dynamic(() => import('@/components/inspect/OriginCodeVerifierPanel'), {
+        loading: () => <OriginCodeVerifierPanelSkeleton />,
+      })
+    );
+  }, []);
 
   const [queryInput, setQueryInput] = useState(
     initialCleanQuery && !initialIsOriginCandidate
@@ -3125,23 +3261,81 @@ export default function DeepInspectWorkspace({
                 ))}
           </div>
 
-          {cameraOpen ? (
-            <CameraBarcodeScannerModal
-              open={cameraOpen}
-              onClose={() => setCameraOpen(false)}
-              onDetected={handleCameraDetected}
-            />
-          ) : null}
+          <InspectChunkErrorBoundary
+            resetKey={cameraOpen ? 'open' : 'closed'}
+            title={
+              isVi
+                ? 'Không thể tải máy quét mã vạch'
+                : 'Could not load barcode scanner'
+            }
+            description={
+              isVi
+                ? 'Kết nối mạng bị gián đoạn khi tải mô-đun máy ảnh. Nhấn thử lại để tải lại máy quét.'
+                : 'A transient network error prevented loading the camera scanner module. Retry to load it again.'
+            }
+            retryLabel={isVi ? 'Thử lại' : 'Retry'}
+            dismissLabel={isVi ? 'Đóng' : 'Close'}
+            onRetry={handleRetryCameraChunk}
+            onDismiss={() => setCameraOpen(false)}
+            testId="camera-scanner-chunk-error"
+          >
+            {cameraRetryComponent ? (
+              cameraOpen ? (
+                React.createElement(cameraRetryComponent, {
+                  open: cameraOpen,
+                  onClose: () => setCameraOpen(false),
+                  onDetected: handleCameraDetected,
+                })
+              ) : null
+            ) : (
+              <>
+                {cameraOpen ? (
+                  <CameraBarcodeScannerModal
+                    open={cameraOpen}
+                    onClose={() => setCameraOpen(false)}
+                    onDetected={handleCameraDetected}
+                  />
+                ) : null}
+              </>
+            )}
+          </InspectChunkErrorBoundary>
         </div>
 
         {inspectMode === 'origin' ? (
-          <OriginCodeVerifierPanel
-            verification={originVerification}
-            locale={locale}
-            onInspectUrl={(target) => {
-              void handleInspectFromOrigin(target);
-            }}
-          />
+          <InspectChunkErrorBoundary
+            resetKey={originVerification?.rawInput ?? ''}
+            title={
+              isVi
+                ? 'Không thể tải bảng kiểm tra xuất xứ'
+                : 'Could not load origin verifier'
+            }
+            description={
+              isVi
+                ? 'Kết nối mạng bị gián đoạn khi tải mô-đun kiểm tra mã vạch và chứng nhận. Nhấn thử lại để tải lại.'
+                : 'A transient network error prevented loading the origin verification panel. Retry to load it again.'
+            }
+            retryLabel={isVi ? 'Thử lại' : 'Retry'}
+            onRetry={handleRetryOriginChunk}
+            testId="origin-verifier-chunk-error"
+          >
+            {originRetryComponent ? (
+              React.createElement(originRetryComponent, {
+                verification: originVerification,
+                locale,
+                onInspectUrl: (target: string) => {
+                  void handleInspectFromOrigin(target);
+                },
+              })
+            ) : (
+              <OriginCodeVerifierPanel
+                verification={originVerification}
+                locale={locale}
+                onInspectUrl={(target) => {
+                  void handleInspectFromOrigin(target);
+                }}
+              />
+            )}
+          </InspectChunkErrorBoundary>
         ) : (
           <>
             {errorMsg && (

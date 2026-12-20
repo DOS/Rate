@@ -353,7 +353,7 @@ describe('DOS/Rate#4502 AI Agent Discovery, Markdown 404, /mcp Page & OpenAPI Sc
     }
   });
 
-  it('OpenAPI spec exceeds 80% typed JSON response schema coverage and documents RateLimit + Versioning headers', async () => {
+  it('OpenAPI spec exceeds 85% typed JSON response schema coverage and documents RateLimit + Versioning headers', async () => {
     const { buildRateOpenApiSpec } =
       await import('../../../server/rate/openapi');
     const spec = buildRateOpenApiSpec('https://rate.vn');
@@ -409,7 +409,7 @@ describe('DOS/Rate#4502 AI Agent Discovery, Markdown 404, /mcp Page & OpenAPI Sc
       }
     }
 
-    // Strict typed JSON 2xx response schema coverage (with required + properties or $ref) > 80%
+    // Strict typed JSON 2xx response schema coverage (with required + properties or $ref) > 85%
     let totalOps = 0;
     let strictlyTypedJsonOps = 0;
     for (const methods of Object.values(spec.paths)) {

@@ -1647,7 +1647,7 @@ export const VerifyProductOriginInputSchema = z.strictObject({
     .trim()
     .min(
       1,
-      'code must be a non-empty GTIN barcode, public brand MPN, Rate.vn product slug, or DOS Chain attestation UID'
+      'code must be a non-empty GTIN barcode, public brand MPN or SKU, Rate.vn product slug, or DOS Chain attestation UID'
     )
     .max(120, 'code exceeds maximum length of 120 characters')
     .refine(
@@ -1659,7 +1659,7 @@ export const VerifyProductOriginInputSchema = z.strictObject({
       'Invalid product origin code'
     )
     .describe(
-      'Retail GTIN-8/12/13/14 barcode (EAN/UPC/GTIN), public brand MPN/market code, Rate.vn product slug, or 32-byte 0x DOS Chain attestation UID (origin_uid). Zero-PII: never pass personal IMEI, IMEISV, serial numbers, emails, phone numbers, or invoices.'
+      'Retail GTIN-8/12/13/14 barcode (EAN/UPC/GTIN), public brand MPN or SKU (excluding standalone regional market codes like VN/A), Rate.vn product slug, or 32-byte 0x DOS Chain attestation UID (origin_uid). Zero-PII: never pass personal IMEI, IMEISV, serial numbers, emails, phone numbers, or invoices.'
     ),
   locale: MCP_LOCALE_FIELD,
 });
@@ -2377,7 +2377,7 @@ export const MCP_TOOL_DEFINITIONS: readonly McpToolDefinition[] = [
     name: 'verify_product_origin',
     title: 'Verify Product Origin, Barcode & Certifications',
     description:
-      'Verify a product by retail GTIN-8/12/13/14 barcode (EAN/UPC/GTIN), public brand MPN, Rate.vn product slug, or DOS Chain attestation UID (origin_uid). Returns GS1 barcode registration prefix decoding (strictly separated from physical manufacturing Country of Origin, fail-closed on conflicted/unknown origin), Vietnam Decree 43/2017 & 111/2021 regulatory certifications, DOS Chain attestation evidence, 5-star ratings, canonical_citation_url, and attribution_hint. Strictly read-only and Zero-PII: rejects personal IMEI, IMEISV, serial numbers, emails, phone numbers, and invoices.',
+      'Verify a product by retail GTIN-8/12/13/14 barcode (EAN/UPC/GTIN), public brand MPN or SKU, Rate.vn product slug, or DOS Chain attestation UID (origin_uid). Returns GS1 barcode registration prefix decoding (strictly separated from physical manufacturing Country of Origin, fail-closed on conflicted/unknown origin), Vietnam Decree 43/2017 & 111/2021 regulatory certifications, DOS Chain attestation evidence, 5-star ratings, canonical_citation_url, and attribution_hint. Strictly read-only and Zero-PII: rejects personal IMEI, IMEISV, serial numbers, emails, phone numbers, and invoices.',
     inputSchema: exportToolInputJsonSchema(VerifyProductOriginInputSchema),
     annotations: READ_ONLY_ANNOTATIONS(
       'Verify Product Origin, Barcode & Certifications'
@@ -10967,7 +10967,7 @@ async function executeVerifyProductOrigin(
     const readByGtin =
       readers.lookupMasterProductByGtin ??
       DEFAULT_MCP_READERS.lookupMasterProductByGtin!;
-    const lookupRes = await readByGtin(validation.normalized);
+    const lookupRes = await readByGtin(validation.normalized).catch(() => null);
 
     if (!lookupRes || !lookupRes.matched || !lookupRes.match) {
       const inspectCodeUrl = `${inspectUrl}?code=${encodeURIComponent(validation.normalized)}`;

@@ -3311,4 +3311,176 @@ describe('product-origin-profile (DOS/Rate#4334)', () => {
       resetOriginSchemaCacheForTests();
     }
   });
+
+  it('bypasses 300s Data Cache when optional product_origin_profiles or product_attestations queries fail while still returning live identifiers (DOS/Rate#4514)', async () => {
+    const prevUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
+    const prevKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+    const prevFetch = globalThis.fetch;
+
+    const masterId = '99999999-9999-4999-8999-999999994514';
+    const cacheStore = new Map<string, unknown>();
+    let failTable:
+      | 'product_origin_profiles'
+      | 'product_attestations'
+      | 'product_origin_profiles_pgrst205'
+      | null = 'product_origin_profiles';
+
+    const fakeCacheWrapper = ((
+      fn: (...args: unknown[]) => Promise<unknown>,
+      keyParts: string[]
+    ) => {
+      return async (...args: unknown[]) => {
+        const key = JSON.stringify({ keyParts, args });
+        if (cacheStore.has(key)) {
+          return cacheStore.get(key);
+        }
+        const value = await fn(...args);
+        cacheStore.set(key, value);
+        return value;
+      };
+    }) as unknown as typeof import('../../server/rate/cache-tags').withRateDataCache;
+
+    process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://partial-cache.supabase.co';
+    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY = 'partial-cache-anon-key';
+    resetRateClientForTests();
+    resetOriginSchemaCacheForTests();
+
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (
+        failTable === 'product_origin_profiles_pgrst205' &&
+        url.includes('product_origin_profiles')
+      ) {
+        return new Response(
+          JSON.stringify({
+            code: 'PGRST205',
+            message: 'Could not find the table in the schema cache',
+          }),
+          { status: 404, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      if (
+        (failTable === 'product_origin_profiles' ||
+          failTable === 'product_attestations') &&
+        url.includes(failTable)
+      ) {
+        return new Response(
+          JSON.stringify({ code: '57014', message: 'statement timeout' }),
+          { status: 500, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      if (url.includes('product_identifiers')) {
+        return new Response(
+          JSON.stringify([
+            {
+              id: '10000000-0000-4000-8000-000000004514',
+              master_product_id: masterId,
+              item_id: null,
+              identifier_type: 'ean13',
+              identifier_value: '8934563138165',
+              normalized_value: '8934563138165',
+              market_code: 'VN',
+              gs1_prefix_country: 'VN',
+              country_of_origin: 'VN',
+              authorized_distributor: null,
+              provenance: 'brand_official',
+              source_url: null,
+              verified_at: '2026-12-01T00:00:00Z',
+            },
+          ]),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      if (url.includes('product_origin_profiles')) {
+        return new Response(
+          JSON.stringify([
+            {
+              master_product_id: masterId,
+              country_of_origin: 'JP',
+              origin_status: 'resolved',
+              conflicting_countries: [],
+              provenance: 'brand_official',
+              source_url: null,
+              source_listing_count: 3,
+              verified_at: '2026-12-10T00:00:00Z',
+            },
+          ]),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      return new Response(JSON.stringify([]), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    }) as typeof fetch;
+
+    try {
+      // 1. product_origin_profiles transient outage: returns live identifiers, skips 300s Data Cache.
+      failTable = 'product_origin_profiles';
+      const { result: partialProfile1 } = await captureConsoleErrors(() =>
+        getProductOriginProfile({
+          masterProductId: masterId,
+          cacheWrapper: fakeCacheWrapper,
+        })
+      );
+      assert.equal(partialProfile1.schemaReady, true);
+      assert.equal(partialProfile1.identifiers.length, 1);
+      assert.equal(partialProfile1.originProfile, null);
+      assert.equal(
+        cacheStore.size,
+        0,
+        'partial product_origin_profiles outage must bypass 300s Data Cache'
+      );
+
+      // 2. product_attestations transient outage: returns live identifiers + originProfile, skips 300s Data Cache.
+      failTable = 'product_attestations';
+      const partialProfile2 = await getProductOriginProfile({
+        masterProductId: masterId,
+        cacheWrapper: fakeCacheWrapper,
+      });
+      assert.equal(partialProfile2.schemaReady, true);
+      assert.equal(partialProfile2.identifiers.length, 1);
+      assert.equal(partialProfile2.originProfile?.countryOfOrigin, 'JP');
+      assert.equal(partialProfile2.attestation, null);
+      assert.equal(
+        cacheStore.size,
+        0,
+        'partial product_attestations outage must bypass 300s Data Cache'
+      );
+
+      // 3. Once all tables recover, full profile is stored in 300s Data Cache.
+      failTable = null;
+      const healthy = await getProductOriginProfile({
+        masterProductId: masterId,
+        cacheWrapper: fakeCacheWrapper,
+      });
+      assert.equal(healthy.schemaReady, true);
+      assert.equal(healthy.identifiers.length, 1);
+      assert.equal(healthy.originProfile?.countryOfOrigin, 'JP');
+      assert.equal(cacheStore.size, 1);
+
+      // 4. Confirmed missing optional table (PGRST205) still allows 300s Data Cache
+      //    so pre-rollout deployments do not bypass caching on every page load.
+      cacheStore.clear();
+      resetOriginSchemaCacheForTests();
+      failTable = 'product_origin_profiles_pgrst205';
+      const preRollout = await getProductOriginProfile({
+        masterProductId: masterId,
+        cacheWrapper: fakeCacheWrapper,
+      });
+      assert.equal(preRollout.schemaReady, true);
+      assert.equal(preRollout.identifiers.length, 1);
+      assert.equal(preRollout.originProfile, null);
+      assert.equal(cacheStore.size, 1);
+    } finally {
+      globalThis.fetch = prevFetch;
+      if (prevUrl === undefined) delete process.env.NEXT_PUBLIC_SUPABASE_URL;
+      else process.env.NEXT_PUBLIC_SUPABASE_URL = prevUrl;
+      if (prevKey === undefined)
+        delete process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+      else process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY = prevKey;
+      resetRateClientForTests();
+      resetOriginSchemaCacheForTests();
+    }
+  });
 });
