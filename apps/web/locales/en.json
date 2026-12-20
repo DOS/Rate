@@ -2843,7 +2843,7 @@
     "authPublicMcp": "Public read-only (per-IP rate limit)",
     "cacheNoStoreMcp": "no-store (withRateDataCache BFF)",
     "ep20Params": "Body JSON-RPC 2.0: initialize, ping, tools/list, tools/call, resources/list, resources/templates/list, resources/read, prompts/list, prompts/get (<= 16 KB)",
-    "ep20Summary": "Stateless streamable HTTP MCP server exposing 18 read-only tools and 7 dynamic resource templates across 22 stores in Vietnam with mandatory rate.vn citations.",
+    "ep20Summary": "Stateless streamable HTTP MCP server exposing 19 read-only tools and 7 dynamic resource templates across 22 stores in Vietnam with mandatory rate.vn citations.",
     "ep21Params": "No parameters",
     "ep21Summary": "Self-hosted MCP server discovery descriptor (protocol version 2025-06-18, streamable HTTP endpoint, rate limits, tools, resources, dynamic resource templates and prompts).",
     "ep22Params": "No parameters",
@@ -2866,7 +2866,7 @@
     "mcpBtnLlmsTxt": "Open /llms.txt",
     "mcpBtnWellKnown": "View /.well-known/mcp.json",
     "mcpGuardNote": "Read-only guardrails: JSON-RPC 2.0 over POST /api/mcp, body <= 16 KB, max 10 items per call, per-IP sliding-window rate limit (60 req/min, 30 URL audits/min), and mandatory canonical_citation_url + observed_at provenance on every item.",
-    "mcpToolsHeading": "18 read-only MCP tools",
+    "mcpToolsHeading": "19 read-only MCP tools",
     "mcpReadOnlyBadge": "Read-only",
     "mcpConfigHeading": "Quick connect",
     "mcpClientConfigLabel": ".mcp.json / .cursor/mcp.json / claude_desktop_config.json / DOSClaw",
@@ -2889,7 +2889,8 @@
       "get_category_leaderboard": "Rank published items in any canonical category (or across all 38 categories) by combined, buyer, expert, or category rating criterion with price segment, brand, query, and locale filters on the 5-star scale.",
       "get_reviewer_profile": "Fetch a public community reviewer or expert publication profile by slug with rank tier, identity verification level, unlocked achievements, recent authentic reviews, and 5-star expert evaluations.",
       "get_price_history_summary": "Summarize rolling 30-day or 90-day price history for a product slug across 22 stores, returning min, median, and max VND price band, current floor price, percentile, buy-timing signal, store count, and freshness timestamp.",
-      "get_item_review_highlights": "Fetch AI-clustered pros and cons plus top high-trust verified buyer review excerpts for any catalog item slug, returning 5-star ratings and canonical citation URLs with zero private user data."
+      "get_item_review_highlights": "Fetch AI-clustered pros and cons plus top high-trust verified buyer review excerpts for any catalog item slug, returning 5-star ratings and canonical citation URLs with zero private user data.",
+      "verify_product_origin": "Verify a product by retail GTIN-8/12/13/14 barcode, public brand MPN, Rate.vn slug, or DOS Chain attestation UID, returning GS1 prefix decoding, resolved manufacturing country of origin, Vietnam Decree 43 regulatory permits, 5-star ratings, and canonical citations with strict zero-PII protection."
     },
     "commercialBadge": "Early access",
     "commercialTitle": "Commercial data API & freshness SLA",

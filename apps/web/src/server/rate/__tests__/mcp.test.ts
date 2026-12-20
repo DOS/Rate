@@ -1645,7 +1645,7 @@ async function runMcpTestSuite() {
     'https://mcp.rate.vn',
     'https://api.rate.vn/v1/openapi.json',
     'https://rate.vn/mcp',
-    'https://rate.vn/developers#mcp',
+    'https://rate.vn/.well-known/mcp/server-card.json',
     'rate://product/{category}/{slug}',
     'rate://merchant/{id}',
     'rate://business/{slug}',
@@ -1856,13 +1856,17 @@ async function runMcpTestSuite() {
     anchor: 'https://mcp.rate.vn',
     'service-desc': [
       {
+        href: 'https://rate.vn/.well-known/mcp/server-card.json',
+        type: 'application/json',
+      },
+      {
         href: 'https://rate.vn/.well-known/mcp.json',
         type: 'application/json',
       },
     ],
     'service-doc': [
       {
-        href: 'https://rate.vn/developers#mcp',
+        href: 'https://rate.vn/mcp',
         type: 'text/html',
       },
       {
@@ -1881,13 +1885,17 @@ async function runMcpTestSuite() {
     anchor: 'https://rate.vn/api/mcp',
     'service-desc': [
       {
+        href: 'https://rate.vn/.well-known/mcp/server-card.json',
+        type: 'application/json',
+      },
+      {
         href: 'https://rate.vn/.well-known/mcp.json',
         type: 'application/json',
       },
     ],
     'service-doc': [
       {
-        href: 'https://rate.vn/developers#mcp',
+        href: 'https://rate.vn/mcp',
         type: 'text/html',
       },
       {

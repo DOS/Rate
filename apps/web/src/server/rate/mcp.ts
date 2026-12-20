@@ -13549,13 +13549,17 @@ export function buildRateApiCatalogLinkset(): {
         anchor: CANONICAL_MCP_ORIGIN,
         'service-desc': [
           {
+            href: `${CANONICAL_RATE_ORIGIN}/.well-known/mcp/server-card.json`,
+            type: 'application/json',
+          },
+          {
             href: `${CANONICAL_RATE_ORIGIN}/.well-known/mcp.json`,
             type: 'application/json',
           },
         ],
         'service-doc': [
           {
-            href: `${CANONICAL_RATE_ORIGIN}/developers#mcp`,
+            href: `${CANONICAL_RATE_ORIGIN}/mcp`,
             type: 'text/html',
           },
           {
@@ -13574,13 +13578,17 @@ export function buildRateApiCatalogLinkset(): {
         anchor: `${CANONICAL_RATE_ORIGIN}/api/mcp`,
         'service-desc': [
           {
+            href: `${CANONICAL_RATE_ORIGIN}/.well-known/mcp/server-card.json`,
+            type: 'application/json',
+          },
+          {
             href: `${CANONICAL_RATE_ORIGIN}/.well-known/mcp.json`,
             type: 'application/json',
           },
         ],
         'service-doc': [
           {
-            href: `${CANONICAL_RATE_ORIGIN}/developers#mcp`,
+            href: `${CANONICAL_RATE_ORIGIN}/mcp`,
             type: 'text/html',
           },
           {
@@ -13612,8 +13620,8 @@ export function buildRateLlmsTxt(): string {
       '',
       '## Model Context Protocol (MCP) Server',
       '',
-      `- Server Version: \`${MCP_SERVER_INFO.version}\` | Canonical Endpoint (\`POST\` JSON-RPC 2.0): ${CANONICAL_MCP_ORIGIN} (aliases: ${CANONICAL_RATE_ORIGIN}/mcp, ${CANONICAL_RATE_ORIGIN}/api/mcp)`,
-      `- Descriptor: ${CANONICAL_RATE_ORIGIN}/.well-known/mcp.json | Setup Guide: ${CANONICAL_RATE_ORIGIN}/developers#mcp`,
+      `- Server Version: \`${MCP_SERVER_INFO.version}\` | Canonical Endpoint (\`POST\` JSON-RPC 2.0): ${CANONICAL_MCP_ORIGIN} (alias: ${CANONICAL_RATE_ORIGIN}/api/mcp) | MCP Hub: ${CANONICAL_RATE_ORIGIN}/mcp`,
+      `- Server Card: ${CANONICAL_RATE_ORIGIN}/.well-known/mcp/server-card.json | Legacy Descriptor: ${CANONICAL_RATE_ORIGIN}/.well-known/mcp.json`,
       '- Protocol Versions: `2025-06-18`, `2025-03-26`, `2024-11-05` | Public read-only, no API key, body `<= 16384` bytes, `limit <= 10`, rate-limited (`429` + `Retry-After`).',
       '',
       '### Read-Only MCP Tools (`POST https://mcp.rate.vn` / `POST /api/mcp`)',
@@ -13682,7 +13690,7 @@ export function buildRateLlmsTxt(): string {
       '## REST API v1 & Developer Documentation',
       '',
       '- Localized Display Names (`?locale=vi|en`): Product/chain endpoints return additive `display_name` while keeping raw `name` unchanged; `/stats` (`recentReviewsSample`) and `/merchants/{id}` (`recent_reviews`) return `product_display_name`.',
-      `- [Developer Portal & MCP Setup](${CANONICAL_RATE_ORIGIN}/developers#mcp) | [Scoring Methodology](https://rate.vn/methodology)`,
+      `- [MCP Hub](${CANONICAL_RATE_ORIGIN}/mcp) | [Developer Portal](${CANONICAL_RATE_ORIGIN}/developers) | [Scoring Methodology](https://rate.vn/methodology)`,
       `- [OpenAPI 3.1.0 Specification](${CANONICAL_API_ORIGIN}/v1/openapi.json): Canonical spec (alias: https://rate.vn/api/v1/rate/openapi.json) covering \`/products\`, \`/products/{slug}\`, \`/item-size/{slug}\`, \`/chains/{slug}/branches\`, \`/businesses\`, \`/businesses/{slug}\`, \`/compare\`, \`/versus\`, \`/combo-cart\`, \`/deals\`, \`/inspect\`, \`/origin-lookup\`, \`/origin-evidence/{uid}\`, \`/lookup\`, \`/watchlist\`, \`/extension/lookup\`, \`/leaderboard\`, \`/merchants\`, \`/merchants/{id}\`, \`/stats\` (\`?locale=vi|en\` \`display_name\`; \`/stats\` \`recentReviewsSample\` & \`/merchants/{id}\` \`recent_reviews\` \`product_display_name\`).`,
       `- [Product Origin & GTIN Lookup API](${CANONICAL_RATE_ORIGIN}/api/v1/rate/origin-lookup): Zero-PII barcode lookup (\`?code=<gtin>\`) + DOS Chain evidence (\`${CANONICAL_RATE_ORIGIN}/api/v1/rate/origin-evidence/{uid}.json\`).`,
       '- [Categories Directory](https://rate.vn/categories) | [Brand Chains Hub](https://rate.vn/chains) | [Verified Businesses](https://rate.vn/businesses) (`/api/v1/rate/businesses`) | [Deal Hub](https://rate.vn/deals) | [URL & Origin Inspector](https://rate.vn/inspect) | [Leaderboard](https://rate.vn/leaderboard)',
@@ -13753,9 +13761,9 @@ export function buildRateLlmsFullTxt(): string {
       '',
       `## 5. Model Context Protocol (MCP) Server - All ${MCP_TOOL_DEFINITIONS.length} Tools`,
       '',
-      `- Canonical Endpoint: \`POST ${CANONICAL_MCP_ORIGIN}\` (aliases: \`POST ${CANONICAL_RATE_ORIGIN}/mcp\`, \`POST ${CANONICAL_RATE_ORIGIN}/api/mcp\`, stateless Streamable HTTP, JSON-RPC 2.0)`,
-      `- MCP Setup Guide: ${CANONICAL_RATE_ORIGIN}/developers#mcp`,
-      `- Descriptor: ${CANONICAL_RATE_ORIGIN}/.well-known/mcp.json`,
+      `- Canonical Endpoint: \`POST ${CANONICAL_MCP_ORIGIN}\` (alias: \`POST ${CANONICAL_RATE_ORIGIN}/api/mcp\`, stateless Streamable HTTP, JSON-RPC 2.0)`,
+      `- MCP Hub: ${CANONICAL_RATE_ORIGIN}/mcp`,
+      `- Server Card: ${CANONICAL_RATE_ORIGIN}/.well-known/mcp/server-card.json (legacy descriptor: ${CANONICAL_RATE_ORIGIN}/.well-known/mcp.json)`,
       `- Supported Protocol Versions: ${SUPPORTED_MCP_PROTOCOL_VERSIONS.map((v) => `\`${v}\``).join(', ')}`,
       `- Limits: Public read-only, no API key required, body <= ${MAX_MCP_BODY_BYTES} bytes, max ${MAX_MCP_RESULT_ITEMS} items per call, ${MCP_RATE_LIMIT_MAX_REQUESTS} req/min per IP.`,
       '- Localization: The 14 localized tools accept optional `locale` (`vi`, `en`; defaults to `vi`) and add localized `display_name` while preserving raw `name`.',
@@ -13844,8 +13852,8 @@ export function buildRateLlmsFullTxt(): string {
       `- Brand Chains Hub: ${CANONICAL_RATE_ORIGIN}/chains`,
       `- Sitemap: ${CANONICAL_RATE_ORIGIN}/sitemap.xml`,
       `- API Catalog (RFC 9727): ${CANONICAL_RATE_ORIGIN}/.well-known/api-catalog`,
-      `- MCP Well-Known Descriptor: ${CANONICAL_RATE_ORIGIN}/.well-known/mcp.json`,
-      `- MCP Setup Guide: ${CANONICAL_RATE_ORIGIN}/developers#mcp`,
+      `- MCP Server Card: ${CANONICAL_RATE_ORIGIN}/.well-known/mcp/server-card.json (legacy: ${CANONICAL_RATE_ORIGIN}/.well-known/mcp.json)`,
+      `- MCP Hub: ${CANONICAL_RATE_ORIGIN}/mcp`,
       `- Concise AI Guide: ${CANONICAL_RATE_ORIGIN}/llms.txt`,
       `- Full AI Digest: ${CANONICAL_RATE_ORIGIN}/llms-full.txt`,
       `- OpenSearch 1.1 Site Search Descriptor: ${CANONICAL_RATE_ORIGIN}/opensearch.xml (search \`${CANONICAL_RATE_ORIGIN}/inspect?q={searchTerms}\`, suggestions \`${CANONICAL_RATE_ORIGIN}/api/v1/rate/lookup?q={searchTerms}&format=opensearch\`)`,

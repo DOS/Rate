@@ -130,11 +130,6 @@ async function main() {
       '/api/mcp',
       '/llms.txt clickable Markdown links must not point to POST-only /api/mcp'
     );
-    assert.notEqual(
-      linkedUrl.pathname,
-      '/mcp',
-      '/llms.txt clickable Markdown links must not point to POST-only /mcp'
-    );
   }
 
   // 2b. Both /llms.txt and /llms-full.txt advertise OpenSearch, security.txt, and Web App Manifest

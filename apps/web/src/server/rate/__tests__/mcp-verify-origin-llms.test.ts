@@ -657,8 +657,8 @@ describe('DOS/Rate#4503: verify_product_origin MCP tool, canonical llms.txt & Ma
         'https://rate.vn/mcp',
         'https://rate.vn/api/mcp',
         'https://api.rate.vn/v1/openapi.json',
+        'https://rate.vn/.well-known/mcp/server-card.json',
         'https://rate.vn/.well-known/mcp.json',
-        'https://rate.vn/developers#mcp',
         '/api/v1/rate/origin-lookup',
         '/api/v1/rate/origin-evidence/{uid}',
         'verify_product_origin',
@@ -666,11 +666,6 @@ describe('DOS/Rate#4503: verify_product_origin MCP tool, canonical llms.txt & Ma
       ]) {
         assert.ok(doc.includes(required), `missing "${required}"`);
       }
-      assert.equal(
-        doc.includes('server-card.json'),
-        false,
-        'must not advertise unshipped server-card.json route'
-      );
       assert.equal(MCP_SUPPORTED_CATEGORY_COUNT, 38);
       for (const catSlug of ALL_CANONICAL_CATEGORY_SLUGS) {
         assert.ok(
@@ -693,11 +688,11 @@ describe('DOS/Rate#4503: verify_product_origin MCP tool, canonical llms.txt & Ma
     assert.equal(catalog.linkset[1]!.anchor, 'https://mcp.rate.vn');
     assert.equal(
       catalog.linkset[1]!['service-desc']![0]!.href,
-      'https://rate.vn/.well-known/mcp.json'
+      'https://rate.vn/.well-known/mcp/server-card.json'
     );
     assert.equal(
       catalog.linkset[1]!['service-doc']![0]!.href,
-      'https://rate.vn/developers#mcp'
+      'https://rate.vn/mcp'
     );
   });
 
