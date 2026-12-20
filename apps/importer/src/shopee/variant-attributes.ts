@@ -494,7 +494,7 @@ const ACTION_CAM_NAMED_COMBO_RES: ReadonlyArray<readonly [string, RegExp]> = [
 const CAMERA_NO_LENS_RE =
   /(?<![\p{L}\d])(?:(?:không|khong|chưa|chua|without|no)\s{1,3}(?:bao\s{1,3}gồm\s{1,3}|bao\s{1,3}gom\s{1,3}|kèm\s{1,3}|kem\s{1,3})?(?:ống\s{1,3}kính|ong\s{1,3}kinh|lens)|(?:ngàm|ngam|mount)\s{1,3}(?:ống\s{1,3}kính|ong\s{1,3}kinh|lens)|(?:ống\s{1,3}kính|ong\s{1,3}kinh|lens)\s{1,3}mount)(?![\p{L}\d])/giu;
 const CAMERA_FIXED_LENS_RE =
-  /(?<![\p{L}\d])(?:zv-?1(?!\d)|rx100|rx1r|x100[a-z0-9]*|powershot|coolpix|instax|ricoh\s{1,2}gr|leica\s{1,2}q\d)(?![\p{L}\d])/iu;
+  /(?<![\p{L}\d])(?:zv-?1(?:[fm]\d?|[\s-]?(?:ii|mark\s*ii))?|rx100(?:m\d|[a-z]{1,2})?|rx1r(?:m\d|[a-z]{1,2})?|x100[a-z0-9]*|powershot|coolpix|instax|ricoh\s{1,2}gr[a-z0-9]*|leica\s{1,2}q\d[a-z0-9]*)(?![\p{L}\d])/iu;
 const CAMERA_EXPLICIT_KIT_RE = /(?<![\p{L}\d])kit(?![\p{L}\d])/iu;
 const CAMERA_KIT_KEYWORD_RE =
   /(?<![\p{L}\d])(?:kit|(?:kèm|kem)\s{1,3}(?:ống\s{1,3}kính|ong\s{1,3}kinh|lens)|ống\s{1,3}kính|ong\s{1,3}kinh|lens)(?![\p{L}\d])/iu;

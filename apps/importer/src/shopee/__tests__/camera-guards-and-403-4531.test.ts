@@ -270,6 +270,8 @@ test('DOS/Rate#4531 item 2a: conflictingVariantAttributes rejects Camera Body vs
     ['Canon EOS R8 Kit 24-50mm', 'Canon EOS R8 kèm ống kính RF 24-50mm F4.5-6.3 IS STM'],
     ['Sony ZV-E10 Kit 16-50mm', 'Sony ZV-E10 Kit'],
     ['Sony ZV-1', 'Sony ZV-1 24-70mm'],
+    ['Sony ZV-1M2', 'Sony ZV-1M2 18-50mm'],
+    ['Sony RX100M7', 'Sony RX100M7 24-200mm'],
     ['Fujifilm X100VI', 'Fujifilm X100VI ống kính 23mm f/2'],
   ]) {
     assert.deepEqual(cam(a, b), [], `Did not expect kit conflict: "${a}" vs "${b}"`);
