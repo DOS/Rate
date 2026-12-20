@@ -87,9 +87,10 @@ interface RadarBadgeProps {
   readonly minSpreadPct?: number;
   /**
    * Compact inline percentage delta mode for dense cards such as ProductCard
-   * (DOS/Rate#4274): renders `-12,8%` (genuine deal) or `+21,0%` (fake-sale
-   * trap) with zero emojis while preserving the full localized label in
-   * `title` and `aria-label`. Spread-only signals render `emptyFallback`.
+   * (DOS/Rate#4274, #4469): renders `-12,8%` (genuine deal) or a short
+   * localized fake-sale label (`Giá ảo +21%` / `Inflated +21%`) with zero
+   * emojis while preserving the full localized label in `title` and
+   * `aria-label`. Spread-only signals render `emptyFallback`.
    */
   readonly compact?: boolean;
   readonly className?: string;
@@ -142,7 +143,13 @@ export default function RadarBadge({
     if (sig.verdict === 'genuine_deal' && safeSavingsPct > 0) {
       compactDelta = `-${formatPercent(safeSavingsPct, locale, { digits: 1 })}`;
     } else if (sig.verdict === 'fake_sale_trap' && safeFakeMarkupPct > 0) {
-      compactDelta = `+${formatPercent(safeFakeMarkupPct, locale, { digits: 1 })}`;
+      compactDelta = tDeals('radarBadgeFakeTrapCompact', {
+        pct: formatDecimal(
+          Math.max(1, Math.round(safeFakeMarkupPct)),
+          locale,
+          0
+        ),
+      });
     }
     if (!compactDelta) return <>{emptyFallback}</>;
     const accessibleLabel = formatCompactRadarAccessibleLabel(label);

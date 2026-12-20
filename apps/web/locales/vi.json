@@ -1605,6 +1605,7 @@
     "radarBadgeGenuine": "🔥 Đáy giá đa sàn (-{pct}%)",
     "radarBadgeBelowMedian": "✅ Dưới giá trung bình (-{pct}%)",
     "radarBadgeFakeTrap": "🚨 Cảnh báo giảm giá ảo (+{pct}%)",
+    "radarBadgeFakeTrapCompact": "Giá ảo +{pct}%",
     "radarBadgeSpread": "📊 Lệch giá +{pct}% đa sàn",
     "radarNoGenuine": "Chưa có nơi bán nào có giá thấp hơn trung bình thị trường trong danh mục này.",
     "radarNoTraps": "Chưa phát hiện giá gốc bị nâng khống trong danh mục này.",

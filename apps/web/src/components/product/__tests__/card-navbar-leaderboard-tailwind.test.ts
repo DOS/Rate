@@ -626,20 +626,68 @@ async function main() {
           },
         })
       );
-      const expectedCompact210 = locale === 'vi' ? '+21,0%' : '+21.0%';
+      const expectedCompactFake21 =
+        locale === 'vi' ? 'Giá ảo +21%' : 'Inflated +21%';
+      const expectedFakeAccessible21 =
+        locale === 'vi'
+          ? 'Cảnh báo giảm giá ảo (+21,0%)'
+          : 'Fake sale warning (+21.0%)';
       assert.ok(
         compactFakeHtml.includes('data-testid="radar-badge"') &&
+          compactFakeHtml.includes('role="img"') &&
           compactFakeHtml.includes('data-radar-verdict="fake_sale_trap"') &&
           compactFakeHtml.includes('data-radar-compact="true"') &&
-          compactFakeHtml.includes(`>${expectedCompact210}<`) &&
-          compactFakeHtml.includes('title="') &&
-          compactFakeHtml.includes('aria-label="'),
-        `${locale}: compact fake-sale RadarBadge must render ${expectedCompact210} with danger tone and accessible labels`
+          compactFakeHtml.includes(`>${expectedCompactFake21}<`) &&
+          compactFakeHtml.includes(`title="${expectedFakeAccessible21}"`) &&
+          compactFakeHtml.includes(`aria-label="${expectedFakeAccessible21}"`),
+        `${locale}: compact fake-sale RadarBadge must render "${expectedCompactFake21}" with full accessible labels (${expectedFakeAccessible21}) (#4469)`
+      );
+      assert.equal(
+        compactFakeHtml.includes('>+21,0%<') ||
+          compactFakeHtml.includes('>+21.0%<'),
+        false,
+        `${locale}: compact fake-sale RadarBadge must not render bare +21% without visible label (#4469)`
       );
       assert.equal(
         /🔥|🚨|✅|📊/.test(compactFakeHtml),
         false,
         `${locale}: compact fake-sale RadarBadge must omit emojis`
+      );
+
+      // Fractional and sub-1% fake_sale_trap values round to clean integer >= 1%
+      const compactFakeRoundedHtml = renderWithIntl(
+        locale,
+        React.createElement(RadarBadge, {
+          compact: true,
+          signal: {
+            ...EMPTY_RADAR_SIGNAL,
+            verdict: 'fake_sale_trap',
+            fakeMarkupPct: 70.6,
+          },
+        })
+      );
+      const expectedCompactFake71 =
+        locale === 'vi' ? 'Giá ảo +71%' : 'Inflated +71%';
+      assert.ok(
+        compactFakeRoundedHtml.includes(`>${expectedCompactFake71}<`),
+        `${locale}: compact fake-sale RadarBadge must round 70.6 to "${expectedCompactFake71}"`
+      );
+      const compactFakeTinyHtml = renderWithIntl(
+        locale,
+        React.createElement(RadarBadge, {
+          compact: true,
+          signal: {
+            ...EMPTY_RADAR_SIGNAL,
+            verdict: 'fake_sale_trap',
+            fakeMarkupPct: 0.4,
+          },
+        })
+      );
+      const expectedCompactFake1 =
+        locale === 'vi' ? 'Giá ảo +1%' : 'Inflated +1%';
+      assert.ok(
+        compactFakeTinyHtml.includes(`>${expectedCompactFake1}<`),
+        `${locale}: compact fake-sale RadarBadge must floor positive sub-1% markup to "${expectedCompactFake1}" instead of +0%`
       );
 
       const compactSpreadOnlyHtml = renderWithIntl(
