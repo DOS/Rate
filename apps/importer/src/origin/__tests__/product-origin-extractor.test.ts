@@ -1490,11 +1490,41 @@ describe('product-origin-extractor (Phase 2.5 dry-run, DOS/Rate#4357)', () => {
           ['vn_cbmp', '189456/22/CBMP-QLD'],
         ]
       );
+
+      // 6. Conformity attributes with "giay cong bo" stay in CR/ICT buckets and never leak into vn_attp_self_decl.
+      const conformityRes = extractProductOrigin({
+        attributes: [
+          { name: 'Số giấy công bố hợp quy', value: '01234-23/QUATEST3' },
+          { name: 'Giấy công bố hợp quy ICT', value: 'HQ-123/2023' },
+          { name: 'Giấy công bố hợp chuẩn', value: 'TC-999/2024' },
+        ],
+      });
+      assert.deepEqual(
+        conformityRes.certifications.map(c => [c.cert_type, c.db_cert_type, c.cert_number]),
+        [
+          ['cr_conformity', 'vn_cr_ict', '01234-23/QUATEST3'],
+          ['ict_conformity', 'vn_cr_ict', 'HQ-123/2023'],
+        ]
+      );
+
+      // 7. Uppercase multi-token company self-declaration still passes under "So Giay cong bo".
+      const uppercaseCompanyRes = extractProductOrigin({
+        attributes: [{ name: 'Số Giấy công bố', value: '01/CONG TY ABC/2024' }],
+      });
+      assert.deepEqual(
+        uppercaseCompanyRes.certifications.map(c => [c.cert_type, c.db_cert_type, c.cert_number]),
+        [['attp_self_declaration', 'vn_attp_self_decl', '01/CONG TY ABC/2024']]
+      );
     });
 
     it('enforces Zero-PII and rejects malformed drug/DKCB/self-declaration inputs without ReDoS', () => {
       const rejectedRes = extractProductOrigin({
+        title: 'Bàn ủi hơi nước Philips GC-0245-16 & Màn hình VS-1234-21',
         attributes: [
+          { name: 'Model', value: 'GC-0245-16' },
+          { name: 'Mã sản phẩm', value: 'VS-1234-21' },
+          { name: 'Số đăng ký bảo hành', value: 'VD-500-12' },
+          { name: 'Số đăng ký kinh doanh', value: 'VN-20129-16' },
           { name: 'Số Giấy công bố', value: '079092001233' },
           { name: 'Số Giấy công bố', value: '0909123456' },
           { name: 'Số Giấy công bố', value: '0301234567-001' },
@@ -1509,17 +1539,20 @@ describe('product-origin-extractor (Phase 2.5 dry-run, DOS/Rate#4357)', () => {
           { name: 'Số Giấy công bố', value: '08/05/2025' },
           { name: 'Số Giấy công bố', value: 'Đang cập nhật 2025' },
           { name: 'Số Giấy công bố', value: '01/Đang cập nhật/2025' },
+          { name: 'Số Giấy công bố', value: '1/Hàng nhập khẩu chính hãng/2024' },
+          { name: 'Số Giấy công bố', value: '2.2024 - Xem bao bì/sản phẩm' },
           { name: 'Số đăng ký', value: 'VN-12-34' },
           { name: 'Số đăng ký', value: 'VN-20129-160' },
           { name: 'Số đăng ký', value: 'SM-VN-20129-16' },
         ],
         description: [
           'https://example.com/vn-20129-16',
+          'Bàn ủi hơi nước Philips GC-0245-16 và bộ phát VD-500-12 dùng điện 220V.',
           'Số Giấy công bố: 079092001233',
           'Số Giấy công bố: 08/05/2025',
           'Số ĐKCB: 2/2020/079092001233-DKCB',
           'Số ĐKCB: 2/2020/0909123456-DKCB',
-          'Mã tham chiếu berocca-vn-20129-16 và VN-0909123456-20.',
+          'Mã tham chiếu berocca-vn-20129-16 và Số đăng ký: VN-0909123456-20.',
         ].join('\n'),
       });
       assert.deepEqual(rejectedRes.certifications, []);

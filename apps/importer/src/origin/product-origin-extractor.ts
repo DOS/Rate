@@ -1093,6 +1093,8 @@ const ATTP_SELF_DECL_LABELED_RE =
   /(?<![\p{L}\d])(?:s[oố]\s{1,2}(?:tcb|[đd]kcb|(?:b[aả]n\s{1,2})?t[uự]\s{1,2}c[oô]ng\s{1,2}b[oố](?:\s{1,2}s[aả]n\s{1,2}ph[aẩ]m)?|gi[aấ]y\s{1,2}c[oô]ng\s{1,2}b[oố](?:\s{1,2}s[aả]n\s{1,2}ph[aẩ]m)?)|(?:(?:b[aả]n\s{1,2})?t[uự]|gi[aấ]y)\s{1,2}c[oô]ng\s{1,2}b[oố]\s{1,2}s[oố]|tcb|[đd]kcb)(?:[ \t]{0,2}[:#=-][ \t]{0,2}|[ \t]{1,2})([A-Z0-9Đ][A-Z0-9Đ._/-]{4,48})(?![A-Z0-9Đ/_-])/giu;
 const VN_DRUG_REG_TOKEN_RE =
   /(?<![A-Z0-9/.-])((?:VN|VD|VS|QL[ĐD]B|GC)-\d{3,6}-\d{2})(?![A-Z0-9/-])/giu;
+const VN_DRUG_REG_CONTEXT_RE =
+  /(?<![\p{L}\d])(?:s[oố]\s{1,2}(?:[đd][aă]ng\s{1,2}k[yý](?:\s{1,2}(?:thu[oố]c|l[uư]u\s{1,2}h[aà]nh|s[aả]n\s{1,2}ph[aẩ]m))?|gi[aấ]y\s{1,2}(?:[đd][aă]ng\s{1,2}k[yý]|ph[eé]p)\s{1,2}l[uư]u\s{1,2}h[aà]nh|[đd]k)|s[đd]k)(?![\p{L}\d])/iu;
 
 const COSMETIC_CBMP_TOKEN_RE =
   /(?<![A-Z0-9/])(\d{1,7}\/\d{2,4}\/CBMP-[A-ZĐ]{2,8})(?![A-Z0-9/-])/giu;
@@ -1165,11 +1167,13 @@ const ISO_FALLBACK_TOKEN_RE =
   /^ISO(?:\/(?:IEC|TS|TR))?\s+(?:9001|14001|13485|22000|22716|45001|27001|17025|10993|50001|15378|16128|16949)(?:-\d{1,3})?[-:](?:19|20)\d{2}(?:\/[A-Z0-9._-]{1,24})?$/i;
 // Structured company self-declaration numbers explicitly stored under a
 // self-declaration attribute (e.g. "So Giay cong bo", "So tu cong bo"):
-// - "08.2025 - HK/Cordyceps Gold"
-// - "03/PROFA/2024", "01/CONG TY ABC/2024"
+// - "08.2025 - HK/Cordyceps Gold" (compact uppercase entity code + up to 3 TitleCase/uppercase tokens)
+// - "03/PROFA/2024", "01/CONG TY ABC/2024" (up to 3 uppercase/alphanumeric tokens)
+// Case-sensitive token caps reject lowercase Vietnamese marketing/placeholder prose.
 const SELF_DECL_SEQ_YEAR_PREFIX_RE =
-  /^\d{1,5}[./-](?:19|20)\d{2}[ \t]{0,2}-[ \t]{0,2}[\p{L}\d][\p{L}\d._ -]{0,24}\/[\p{L}\d][\p{L}\d._ -]{1,40}$/iu;
-const SELF_DECL_SEQ_ENTITY_YEAR_RE = /^\d{1,5}\/[\p{L}\d][\p{L}\d._ -]{1,40}\/(?:19|20)\d{2}$/iu;
+  /^\d{1,5}[./-](?:19|20)\d{2}[ \t]{0,2}-[ \t]{0,2}[A-Z0-9Đ][A-Z0-9Đ._-]{0,15}\/[A-Z0-9Đ][A-Za-z0-9Đ._-]{0,19}(?: [A-Z0-9Đ][A-Za-z0-9Đ._-]{0,19}){0,2}$/u;
+const SELF_DECL_SEQ_ENTITY_YEAR_RE =
+  /^\d{1,5}\/[A-Z0-9Đ][A-Z0-9Đ._-]{0,15}(?: [A-Z0-9Đ][A-Z0-9Đ._-]{0,15}){0,2}\/(?:19|20)\d{2}$/u;
 const CERT_FALLBACK_SENTINEL_RE =
   /(?<![\p{L}\d])(?:(?:[đd]ang\s{1,2})?c[aậ]p\s{1,2}nh[aậ]t|ch[uư]a\s{1,2}(?:c[oó]|c[aậ]p\s{1,2}nh[aậ]t|r[oõ])|kh[oô]ng\s{1,2}(?:c[oó]|r[oõ])|li[eê]n\s{1,2}h[eệ]|updating|unknown|n\/?a)(?![\p{L}\d])/iu;
 
@@ -1372,7 +1376,8 @@ function addCert(
 function extractCertsFromFreeText(
   text: string,
   certs: ExtractedProductCertification[],
-  seen: Set<string>
+  seen: Set<string>,
+  options?: { readonly allowUnlabeledDrugReg?: boolean }
 ): boolean {
   if (!text) return false;
   let matchedExplicitToken = false;
@@ -1503,12 +1508,30 @@ function extractCertsFromFreeText(
   );
 
   // 9. Vietnam Drug Administration (DAV) drug registration numbers (VN-, VD-, VS-, QLDB-, GC-)
-  scan(VN_DRUG_REG_TOKEN_RE, token =>
+  // Require either an explicit drug-registration attribute context or a same-line
+  // Vietnamese registration label ("So dang ky", "SDK") so electronics/appliance
+  // model codes like GC-0245-16 or VS-1234-21 are never misclassified as DAV drugs.
+  VN_DRUG_REG_TOKEN_RE.lastIndex = 0;
+  let drugRegMatches = 0;
+  let drugRegMatch: RegExpExecArray | null;
+  while ((drugRegMatch = VN_DRUG_REG_TOKEN_RE.exec(text)) !== null) {
+    drugRegMatches += 1;
+    if (drugRegMatches > MAX_REGEX_MATCHES) break;
+    const token = drugRegMatch[1];
+    if (!token) continue;
+    let hasDrugContext = options?.allowUnlabeledDrugReg === true;
+    if (!hasDrugContext) {
+      const lastNewline = text.lastIndexOf('\n', drugRegMatch.index);
+      const windowStart = Math.max(lastNewline + 1, drugRegMatch.index - 120);
+      const linePrefix = text.slice(windowStart, drugRegMatch.index);
+      hasDrugContext = VN_DRUG_REG_CONTEXT_RE.test(linePrefix);
+    }
+    if (!hasDrugContext) continue;
     recordCert('attp_registration', token, {
       authorityOverride: 'Drug Administration of Vietnam (DAV)',
       dbCertTypeOverride: 'other',
-    })
-  );
+    });
+  }
 
   return matchedExplicitToken;
 }
@@ -1609,6 +1632,15 @@ function isBrandOriginAttr(foldedName: string): boolean {
   return /(?:thuong\s{0,2}hieu|brand)/i.test(foldedName);
 }
 
+function isDrugRegistrationAttrName(foldedName: string): boolean {
+  if (/(?:kinh\s{1,2}doanh|doanh\s{1,2}nghiep|bao\s{1,2}hanh)/.test(foldedName)) {
+    return false;
+  }
+  return /^(?:so\s{1,2}dang\s{1,2}ky(?:\s{1,2}(?:thuoc|luu\s{1,2}hanh|san\s{1,2}pham))?|so\s{1,2}giay\s{1,2}(?:dang\s{1,2}ky|phep)\s{1,2}luu\s{1,2}hanh|sdk)$/.test(
+    foldedName
+  );
+}
+
 function classifyCertAttributeName(foldedName: string): ExtractedCertificationType | null {
   if (
     /(?:dksp|dang\s{1,2}ky\s{1,2}ban\s{1,2}cong\s{1,2}bo|dang\s{1,2}ky\s{1,2}san\s{1,2}pham|xncb)/.test(
@@ -1617,15 +1649,11 @@ function classifyCertAttributeName(foldedName: string): ExtractedCertificationTy
   ) {
     return 'attp_registration';
   }
+  if (/(?:tu\s{1,2}cong\s{1,2}bo|so\s{1,2}tcb|\btcb\b|\bdkcb\b)/.test(foldedName)) {
+    return 'attp_self_declaration';
+  }
   if (/(?:cbmp|cong\s{1,2}bo\s{1,2}my\s{1,2}pham|phieu\s{1,2}cong\s{1,2}bo)/.test(foldedName)) {
     return 'cosmetic_notification';
-  }
-  if (
-    /(?:tu\s{1,2}cong\s{1,2}bo|giay\s{1,2}cong\s{1,2}bo|so\s{1,2}tcb|\btcb\b|\bdkcb\b)/.test(
-      foldedName
-    )
-  ) {
-    return 'attp_self_declaration';
   }
   if (
     /(?:hop\s{1,2}quy\s{1,2}ict|chung\s{1,2}nhan\s{1,2}ict|ma\s{1,2}ict|\bict\b)/.test(foldedName)
@@ -1647,6 +1675,9 @@ function classifyCertAttributeName(foldedName: string): ExtractedCertificationTy
     )
   ) {
     return 'iso_standard';
+  }
+  if (/giay\s{1,2}cong\s{1,2}bo(?!\s{1,2}hop\s{1,2}(?:quy|chuan))/.test(foldedName)) {
+    return 'attp_self_declaration';
   }
   return null;
 }
@@ -1814,14 +1845,20 @@ export function extractRegulatoryCertifications(
       continue;
     }
     const explicitType = classifyCertAttributeName(attr.foldedName);
+    const allowUnlabeledDrugReg =
+      isDrugRegistrationAttrName(attr.foldedName) ||
+      explicitType === 'attp_registration' ||
+      explicitType === 'attp_self_declaration';
     if (explicitType) {
       // First parse any explicit structured tokens inside the attribute value.
-      const matchedExplicitToken = extractCertsFromFreeText(attr.rawValue, certs, seen);
+      const matchedExplicitToken = extractCertsFromFreeText(attr.rawValue, certs, seen, {
+        allowUnlabeledDrugReg,
+      });
       if (!matchedExplicitToken && isValidCertFallbackToken(explicitType, attr.rawValue)) {
         addCert(certs, seen, explicitType, attr.rawValue);
       }
     } else {
-      extractCertsFromFreeText(attr.rawValue, certs, seen);
+      extractCertsFromFreeText(attr.rawValue, certs, seen, { allowUnlabeledDrugReg });
     }
   }
 
