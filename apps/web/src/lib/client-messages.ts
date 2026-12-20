@@ -96,6 +96,7 @@ export const CLIENT_MESSAGE_SCOPES = {
   rewards: ['rewards'],
   developers: ['developers'],
   auth: ['authPortal'],
+  emailPreferences: ['emailPreferences'],
   emailUnsubscribed: ['emailUnsubscribed'],
   requests: ['requests'],
   reviewers: ['reviewers'],
