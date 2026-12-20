@@ -359,8 +359,10 @@ async function main(): Promise<void> {
       assert.ok(wildcardRule);
       for (const requiredAllow of [
         '/',
+        '/mcp',
         '/llms.txt',
         '/.well-known/mcp.json',
+        '/.well-known/mcp/server-card.json',
         '/api/v1/rate/openapi.json',
         '/api/v1/rate/og?',
       ]) {
@@ -370,11 +372,7 @@ async function main(): Promise<void> {
           `production robots must allow ${requiredAllow}`
         );
       }
-      for (const requiredDisallow of [
-        '/api/v1/rate/og$',
-        '/api/mcp$',
-        '/mcp$',
-      ]) {
+      for (const requiredDisallow of ['/api/v1/rate/og$', '/api/mcp$']) {
         assert.ok(
           Array.isArray(wildcardRule.disallow) &&
             wildcardRule.disallow.includes(requiredDisallow),

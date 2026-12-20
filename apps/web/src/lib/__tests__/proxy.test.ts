@@ -636,7 +636,7 @@ async function main() {
   }
 
   const expectedLinkHeader =
-    '</.well-known/api-catalog>; rel="api-catalog", </.well-known/mcp.json>; rel="mcp", </.well-known/agent-card.json>; rel="agent-card", </llms.txt>; rel="alternate"; type="text/plain", </llms-full.txt>; rel="alternate"; type="text/plain", </opensearch.xml>; rel="search"; type="application/opensearchdescription+xml"';
+    '</.well-known/api-catalog>; rel="api-catalog", <https://api.rate.vn/v1/openapi.json>; rel="service-desc"; type="application/openapi+json", </.well-known/mcp/server-card.json>; rel="mcp-server-card"; type="application/json", </.well-known/mcp.json>; rel="mcp", </.well-known/agent-card.json>; rel="agent-card", </llms.txt>; rel="alternate"; type="text/plain", </llms-full.txt>; rel="alternate"; type="text/plain", </opensearch.xml>; rel="search"; type="application/opensearchdescription+xml"';
 
   // DOS/Rate#2688, #2703, #3729: Accept: text/markdown negotiates clean Markdown rewrites on
   // negotiable public paths, while browsers / HTML / RSC / prefetch keep HTML
@@ -926,8 +926,11 @@ async function main() {
       'https://rate.vn/llms.txt',
       'https://rate.vn/sitemap.xml',
       'https://rate.vn/developers',
+      'https://rate.vn/mcp',
+      'https://rate.vn/.well-known/mcp/server-card.json',
       'https://rate.vn/api/v1/rate/openapi.json',
       'https://rate.vn/.well-known/mcp.json',
+      'https://rate.vn/api/v1/rate/lookup?q=',
     ]) {
       assert.ok(
         md404Body.includes(discoveryLink),
@@ -1365,9 +1368,11 @@ async function main() {
       '/',
       '/businesses',
       '/businesses/',
+      '/mcp',
       '/llms.txt',
       '/llms-full.txt',
       '/.well-known/mcp.json',
+      '/.well-known/mcp/server-card.json',
       '/.well-known/agent-card.json',
       '/.well-known/ai-plugin.json',
       '/.well-known/api-catalog',
@@ -1384,13 +1389,11 @@ async function main() {
       '/two-factor-auth',
       '/account',
       '/admin',
+      '/email/',
       '/business$',
       '/business/',
       '/business?',
       '/watchlist',
-      '/mcp$',
-      '/mcp/',
-      '/mcp?',
       '/api/mcp$',
       '/api/mcp/',
       '/api/mcp?',
@@ -1401,10 +1404,14 @@ async function main() {
       '/api/leaderboard-rows$',
       '/api/reviews/',
       '/api/v1/rate/admin',
+      '/api/v1/rate/email/',
+      '/api/v1/rate/onboarding/',
+      '/api/v1/rate/rewards/',
       '/api/v1/rate/business$',
       '/api/v1/rate/business/',
       '/api/v1/rate/business?',
       '/api/v1/rate/revalidate',
+      '/api/v1/rate/watchlist$',
       '/api/v1/rate/watchlist/unsubscribe',
       '/api/v1/rate/watchlist/intent-',
       '/api/v1/rate/assistant',
@@ -1420,9 +1427,12 @@ async function main() {
       '/api/v1/rate/lookup$',
       '/api/v1/rate/inspect$',
       '/api/v1/rate/markdown$',
+      '/api/v1/rate/origin-lookup$',
       '/api/v1/rate/reviews$',
     ];
     const expectedAiCrawlers = [
+      'GoogleOther',
+      'Bingbot',
       'GPTBot',
       'OAI-SearchBot',
       'ChatGPT-User',

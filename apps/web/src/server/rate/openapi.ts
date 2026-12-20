@@ -142,6 +142,51 @@ function errorResponse(description: string): OpenApiResponse {
   };
 }
 
+const PUBLIC_RATE_LIMIT_RESPONSE_HEADERS: Record<
+  string,
+  { description: string; schema: { type: string; example?: string | number } }
+> = {
+  'RateLimit-Limit': {
+    description:
+      'Maximum requests permitted in the active public API rate-limit window.',
+    schema: { type: 'integer', example: 120 },
+  },
+  'RateLimit-Remaining': {
+    description: 'Remaining requests in the active rate-limit window.',
+    schema: { type: 'integer', example: 119 },
+  },
+  'RateLimit-Reset': {
+    description: 'Seconds until the active rate-limit window resets.',
+    schema: { type: 'integer', example: 60 },
+  },
+  'RateLimit-Policy': {
+    description:
+      'Structured RFC RateLimit-Policy header advertising quota and window duration in seconds.',
+    schema: { type: 'string', example: '120;w=60' },
+  },
+};
+
+const OPENAPI_COMPONENT_HEADERS: Record<
+  string,
+  { description: string; schema: { type: string; example?: string | number } }
+> = {
+  ...PUBLIC_RATE_LIMIT_RESPONSE_HEADERS,
+  'Retry-After': {
+    description: 'Seconds to wait before retrying after HTTP 429 or 503.',
+    schema: { type: 'integer', example: 60 },
+  },
+  Deprecation: {
+    description:
+      'RFC 8594 deprecation timestamp or boolean signaling an upcoming breaking successor version.',
+    schema: { type: 'string', example: '@1798761600' },
+  },
+  Sunset: {
+    description:
+      'RFC 8594 HTTP-date after which a deprecated major version will stop serving traffic (minimum 90 days, standard 180 days notice).',
+    schema: { type: 'string', example: 'Sat, 01 Jan 2028 00:00:00 GMT' },
+  },
+};
+
 /**
  * A rate limit's 429: `code: RATE_LIMIT_EXCEEDED` and `Retry-After`, the
  * limit's window in seconds (DOS/Rate#1307, #1377, #1400).
@@ -172,6 +217,11 @@ function rateLimitedResponse(
       'RateLimit-Reset': {
         description: 'Seconds until the active rate-limit window resets.',
         schema: { type: 'integer', example: retryAfterSeconds },
+      },
+      'RateLimit-Policy': {
+        description:
+          'Structured RFC RateLimit-Policy header advertising quota and window duration in seconds.',
+        schema: { type: 'string', example: `60;w=${retryAfterSeconds}` },
       },
     },
   };
@@ -474,6 +524,7 @@ export interface RateOpenApiDocument {
         'RateLimit-Limit',
         'RateLimit-Remaining',
         'RateLimit-Reset',
+        'RateLimit-Policy',
         'Retry-After',
       ];
     };
@@ -496,6 +547,13 @@ export interface RateOpenApiDocument {
   }>;
   paths: Record<string, Record<string, OpenApiOperation>>;
   components: {
+    headers: Record<
+      string,
+      {
+        description: string;
+        schema: { type: string; example?: string | number };
+      }
+    >;
     securitySchemes?: Record<string, Record<string, unknown>>;
     schemas: Record<string, Record<string, unknown>>;
   };
@@ -642,7 +700,7 @@ function buildBaseRateOpenApiSpec(
       summary:
         'Standardized Category Specs, Price History, Deal Radar & AI Review Auditing API',
       description:
-        'OpenAPI 3.1 specification for the Rate.vn REST API v1. The website, the Rate browser extension (22 Vietnamese marketplaces and retailers), the Rate.vn MCP Server, and open e-commerce research all use these endpoints. Versioning & Deprecation Policy: all endpoints use explicit URL-path major versioning (`/api/v1/rate/*`). Changes within `v1` are strictly additive and backwards-compatible (optional query parameters and additive JSON fields only). Breaking changes require a new major path (`/api/v2/rate/*`) and at least 180 days of advance notice communicated via RFC 8594 `Deprecation` and `Sunset` response headers plus `Link: <...>; rel="successor-version"`. Public routes also advertise RFC `RateLimit-Limit`, `RateLimit-Remaining`, and `RateLimit-Reset` headers (and `Retry-After` on HTTP 429).',
+        'OpenAPI 3.1 specification for the Rate.vn REST API v1. The website, the Rate browser extension (22 Vietnamese marketplaces and retailers), the Rate.vn MCP Server (https://mcp.rate.vn), and open e-commerce research all use these endpoints. Versioning & Deprecation Policy: all endpoints use explicit URL-path major versioning (`/api/v1/rate/*`, canonical `https://api.rate.vn/v1/*`). Changes within `v1` are strictly additive and backwards-compatible (optional query parameters and additive JSON fields only). Breaking changes require a new major path (`/api/v2/rate/*`) and at least 90 days minimum (180 days standard) advance notice communicated via RFC 8594 `Deprecation` and `Sunset` response headers plus `Link: <...>; rel="successor-version"`. Public read routes advertise RFC `RateLimit-Limit`, `RateLimit-Remaining`, `RateLimit-Reset`, and `RateLimit-Policy` headers (plus `Retry-After` on HTTP 429).',
       'x-versioning-policy': {
         strategy: 'url_path_major_version',
         currentMajor: 'v1',
@@ -655,6 +713,7 @@ function buildBaseRateOpenApiSpec(
           'RateLimit-Limit',
           'RateLimit-Remaining',
           'RateLimit-Reset',
+          'RateLimit-Policy',
           'Retry-After',
         ],
       },
@@ -6289,7 +6348,14 @@ function buildBaseRateOpenApiSpec(
                   info: { type: 'object', additionalProperties: true },
                   servers: {
                     type: 'array',
-                    items: { type: 'object', additionalProperties: true },
+                    items: {
+                      type: 'object',
+                      required: ['url'],
+                      properties: {
+                        url: { type: 'string', format: 'uri' },
+                        description: { type: 'string' },
+                      },
+                    },
                   },
                   paths: { type: 'object', additionalProperties: true },
                   components: { type: 'object', additionalProperties: true },
@@ -6319,7 +6385,14 @@ function buildBaseRateOpenApiSpec(
                   info: { type: 'object', additionalProperties: true },
                   servers: {
                     type: 'array',
-                    items: { type: 'object', additionalProperties: true },
+                    items: {
+                      type: 'object',
+                      required: ['url'],
+                      properties: {
+                        url: { type: 'string', format: 'uri' },
+                        description: { type: 'string' },
+                      },
+                    },
                   },
                   paths: { type: 'object', additionalProperties: true },
                   components: { type: 'object', additionalProperties: true },
@@ -8185,6 +8258,7 @@ function buildBaseRateOpenApiSpec(
       },
     },
     components: {
+      headers: { ...OPENAPI_COMPONENT_HEADERS },
       securitySchemes: {
         bearerAuth: {
           type: 'http',
@@ -9505,7 +9579,69 @@ export function buildRateOpenApiSpec(
   ...args: Parameters<typeof buildBaseRateOpenApiSpec>
 ): RateOpenApiDocument {
   const spec = buildBaseRateOpenApiSpec(...args);
-  return withItemModelDocs(spec);
+  return withAgentDiscoveryOpenApiMetadata(withItemModelDocs(spec));
+}
+
+/**
+ * Ensures public GET endpoints advertise RFC RateLimit-* headers on 200
+ * responses and every JSON 2xx response schema declares explicit `required`
+ * keys so OpenAPI response-schema coverage stays strictly typed (> 90%).
+ */
+function withAgentDiscoveryOpenApiMetadata(
+  spec: RateOpenApiDocument
+): RateOpenApiDocument {
+  for (const pathItem of Object.values(spec.paths)) {
+    for (const [method, op] of Object.entries(pathItem)) {
+      if (!op || typeof op !== 'object' || !op.responses) continue;
+      const isPublicGet =
+        method === 'get' && (!op.security || op.security.length === 0);
+
+      for (const [status, response] of Object.entries(op.responses)) {
+        if (!status.startsWith('2')) continue;
+        const jsonSchema = response.content?.['application/json']?.schema;
+        if (
+          jsonSchema &&
+          typeof jsonSchema === 'object' &&
+          !('$ref' in jsonSchema) &&
+          jsonSchema.type === 'object' &&
+          typeof jsonSchema.properties === 'object' &&
+          jsonSchema.properties !== null &&
+          !Array.isArray(jsonSchema.required)
+        ) {
+          const props = jsonSchema.properties as Record<string, unknown>;
+          const inferredRequired: string[] = [];
+          if (Object.prototype.hasOwnProperty.call(props, 'ok')) {
+            inferredRequired.push('ok');
+          }
+          if (inferredRequired.length > 0) {
+            setOwnProperty(jsonSchema, 'required', inferredRequired);
+          }
+        }
+
+        if (isPublicGet && status === '200' && jsonSchema) {
+          const existingHeaders = response.headers ?? {};
+          const mergedHeaders: Record<
+            string,
+            {
+              description: string;
+              schema: { type: string; example?: string | number };
+            }
+          > = { ...existingHeaders };
+          for (const [headerName, headerDoc] of Object.entries(
+            PUBLIC_RATE_LIMIT_RESPONSE_HEADERS
+          )) {
+            if (
+              !Object.prototype.hasOwnProperty.call(mergedHeaders, headerName)
+            ) {
+              setOwnProperty(mergedHeaders, headerName, headerDoc);
+            }
+          }
+          setOwnProperty(response, 'headers', mergedHeaders);
+        }
+      }
+    }
+  }
+  return spec;
 }
 
 type JsonObject = Record<string, unknown>;

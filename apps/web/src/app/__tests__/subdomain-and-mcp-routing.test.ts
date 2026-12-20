@@ -264,23 +264,28 @@ async function main() {
           : rule.disallow
             ? [rule.disallow]
             : [];
+        assert.ok(
+          allowList.includes('/mcp'),
+          `robots.ts must allow dedicated /mcp docs page for ${String(rule.userAgent)}`
+        );
         assert.equal(
-          allowList.includes('/mcp') || allowList.includes('/api/mcp'),
+          allowList.includes('/api/mcp'),
           false,
-          `robots.ts must not invite GET crawlers onto POST-only /mcp or /api/mcp for ${String(rule.userAgent)}`
+          `robots.ts must not invite GET crawlers onto POST-only /api/mcp for ${String(rule.userAgent)}`
         );
         assert.ok(
           allowList.includes('/.well-known/mcp.json'),
           `robots.ts must continue allowing /.well-known/mcp.json for ${String(rule.userAgent)}`
         );
         assert.ok(
+          allowList.includes('/.well-known/mcp/server-card.json'),
+          `robots.ts must allow /.well-known/mcp/server-card.json for ${String(rule.userAgent)}`
+        );
+        assert.ok(
           allowList.includes('/api/v1/rate/og?'),
           `robots.ts must explicitly allow parameterized /api/v1/rate/og? for ${String(rule.userAgent)}`
         );
         for (const requiredDisallow of [
-          '/mcp$',
-          '/mcp/',
-          '/mcp?',
           '/api/mcp$',
           '/api/mcp/',
           '/api/mcp?',
@@ -343,6 +348,7 @@ async function main() {
 
     for (const wkPath of [
       '/.well-known/mcp.json',
+      '/.well-known/mcp/server-card.json',
       '/.well-known/agent-card.json',
       '/.well-known/ai-plugin.json',
     ]) {
@@ -404,6 +410,7 @@ async function main() {
         [
           'User-agent: *',
           'Allow: /.well-known/mcp.json$',
+          'Allow: /.well-known/mcp/server-card.json$',
           'Allow: /.well-known/agent-card.json$',
           'Allow: /.well-known/ai-plugin.json$',
           'Disallow: /',
@@ -652,6 +659,7 @@ async function main() {
     '/api/reviews/11111111-2222-3333-4444-555555555555/vote',
     '/api/health',
     '/.well-known/mcp.json',
+    '/.well-known/mcp/server-card.json',
     '/.well-known/agent-card.json',
     '/.well-known/ai-plugin.json',
     '/.well-known/api-catalog',
@@ -735,6 +743,7 @@ async function main() {
           'Allow: /v1/openapi.json$',
           'Allow: /api/v1/rate/openapi.json$',
           'Allow: /.well-known/mcp.json$',
+          'Allow: /.well-known/mcp/server-card.json$',
           'Allow: /.well-known/agent-card.json$',
           'Allow: /.well-known/ai-plugin.json$',
           'Allow: /.well-known/api-catalog$',
@@ -999,8 +1008,6 @@ async function main() {
   // 9. /developers page & ApiPlaygroundClient must not render bare 400/405 API anchors (<a href> or <IntentLink href>)
   {
     const forbiddenBareHrefs = new Set([
-      '/mcp',
-      '/mcp/',
       '/api/mcp',
       '/api/mcp/',
       '/api/v1/rate/og',

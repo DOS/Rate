@@ -198,6 +198,62 @@ const MCP_JSON_RPC_CURL_SNIPPET = [
   '  --data-raw \'{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"optimize_combo_cart","arguments":{"items":["apple-iphone-16-128gb","apple-airpods-pro-2-usb-c"],"maxStores":2,"minTrust":80}}}\'',
 ].join('\n');
 
+interface VersioningPolicyCopy {
+  mcpDedicatedGuideLabel: string;
+  mcpServerCardLabel: string;
+  badge: string;
+  heading: string;
+  subtitle: string;
+  stabilityTitle: string;
+  stabilityBody: string;
+  sunsetTitle: string;
+  sunsetBody: string;
+  rateLimitTitle: string;
+  rateLimitBody: string;
+  githubLinkLabel: string;
+}
+
+const VERSIONING_POLICY_COPY: Readonly<
+  Record<'vi' | 'en', VersioningPolicyCopy>
+> = {
+  vi: {
+    mcpDedicatedGuideLabel: 'Trang hướng dẫn Rate.vn MCP Server (/mcp)',
+    mcpServerCardLabel: 'MCP Server Card chuẩn SEP-1649',
+    badge: 'Chính sách phiên bản & ngừng hỗ trợ',
+    heading: 'Rate.vn API - Chính sách Versioning, Deprecation & Sunset',
+    subtitle:
+      'Cam kết tương thích ngược minh bạch cho ứng dụng, trình duyệt mở rộng và tác nhân AI tích hợp trực tiếp với Rate.vn API v1.',
+    stabilityTitle: 'Phiên bản theo đường dẫn (/api/v1/rate/*)',
+    stabilityBody:
+      'Mọi thay đổi trong nhánh v1 (https://api.rate.vn/v1/* và /api/v1/rate/*) chỉ bổ sung trường JSON hoặc tham số tùy chọn, không phá vỡ hợp đồng hiện có.',
+    sunsetTitle: 'Thông báo Deprecation & Sunset (RFC 8594)',
+    sunsetBody:
+      'Bất kỳ thay đổi phá vỡ cấu trúc nào sẽ phát hành ở phiên bản chính mới (/api/v2/rate/*) kèm header Deprecation, Sunset và Link rel="successor-version" trước tối thiểu 90 ngày (tiêu chuẩn 180 ngày).',
+    rateLimitTitle: 'Header giới hạn tần suất chuẩn RFC',
+    rateLimitBody:
+      'Các endpoint công khai phát hành chuẩn RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy và Retry-After khi trả HTTP 429 để AI agent tự điều tiết.',
+    githubLinkLabel: 'Theo dõi changelog & mã nguồn trên GitHub DOS/Rate',
+  },
+  en: {
+    mcpDedicatedGuideLabel: 'Dedicated Rate.vn MCP Server Guide (/mcp)',
+    mcpServerCardLabel: 'SEP-1649 MCP Server Card',
+    badge: 'Versioning & Lifecycle Policy',
+    heading: 'Rate.vn API - Versioning, Deprecation & Sunset Policy',
+    subtitle:
+      'Predictable backwards-compatibility guarantees for developer apps, browser extensions, and AI agents integrating with Rate.vn API v1.',
+    stabilityTitle: 'Explicit URL-Path Versioning (/api/v1/rate/*)',
+    stabilityBody:
+      'All changes within v1 (https://api.rate.vn/v1/* and /api/v1/rate/*) are strictly additive (optional query parameters and additive JSON fields) and never break existing clients.',
+    sunsetTitle: 'RFC 8594 Deprecation & Sunset Headers',
+    sunsetBody:
+      'Breaking changes require a new major path (/api/v2/rate/*) with at least a 90-day minimum (180-day standard) advance notice communicated via Deprecation, Sunset, and Link rel="successor-version" headers.',
+    rateLimitTitle: 'Standard RFC Rate-Limit Headers',
+    rateLimitBody:
+      'Public read endpoints advertise RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, and RateLimit-Policy headers (plus Retry-After on HTTP 429) for real-time agent throttling.',
+    githubLinkLabel: 'Track releases and source code on GitHub DOS/Rate',
+  },
+};
+
 export default async function DevelopersPage({
   params,
 }: {
@@ -443,6 +499,7 @@ export default async function DevelopersPage({
   const populatedCategorySlugs = stats.categoriesWithCounts
     .filter((cat) => cat.productCount > 0)
     .map((cat) => cat.slug);
+  const policyCopy = VERSIONING_POLICY_COPY[lang];
 
   return (
     <ClientMessages scope="developers">
@@ -604,6 +661,23 @@ export default async function DevelopersPage({
                 <p className="mb-[0px]! text-[13px] leading-[1.5]! text-fg-secondary!">
                   {t('mcpGuardNote')}
                 </p>
+                <div className="mt-[10px] flex flex-wrap items-center gap-[12px] text-[13px]">
+                  <IntentLink
+                    href="/mcp"
+                    className="font-semibold text-ink-primary underline hover:text-brand-hover"
+                  >
+                    {policyCopy.mcpDedicatedGuideLabel}
+                  </IntentLink>
+                  <a
+                    data-slot="link"
+                    href="/.well-known/mcp/server-card.json"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="font-semibold text-ink-info underline hover:text-brand-hover"
+                  >
+                    {policyCopy.mcpServerCardLabel}
+                  </a>
+                </div>
               </div>
               <div className="flex flex-wrap gap-[8px] lg:col-span-4 lg:justify-end">
                 <Button
@@ -780,6 +854,82 @@ export default async function DevelopersPage({
                     </IntentLink>
                   </Button>
                 </div>
+              </Card>
+            </div>
+          </div>
+        </section>
+
+        {/* API Versioning, Deprecation & Sunset Policy */}
+        <section
+          id="versioning-policy"
+          className="border-t-[1px] border-solid border-border-subtle bg-canvas py-[48px]!"
+        >
+          <div className="mx-auto w-full max-w-[1320px] px-[12px] sm:px-[16px]">
+            <div className="mb-[24px]">
+              <Badge variant="info" className="mb-[8px]">
+                {policyCopy.badge}
+              </Badge>
+              <h2
+                id="developers-versioning-heading"
+                className="mb-[6px]! text-[24px]! leading-tight! font-bold! text-fg-primary!"
+              >
+                {policyCopy.heading}
+              </h2>
+              <p className="mb-[10px]! max-w-[820px] text-[15px] leading-[1.6]! text-fg-secondary!">
+                {policyCopy.subtitle}
+              </p>
+              <div className="flex flex-wrap items-center gap-[14px] text-[13px]">
+                <a
+                  data-slot="link"
+                  href="https://github.com/DOS/Rate"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="font-semibold text-ink-primary underline hover:text-brand-hover"
+                >
+                  {policyCopy.githubLinkLabel}
+                </a>
+                <IntentLink
+                  href="/mcp"
+                  className="font-semibold text-ink-info underline hover:text-brand-hover"
+                >
+                  {policyCopy.mcpDedicatedGuideLabel}
+                </IntentLink>
+                <a
+                  data-slot="link"
+                  href="/.well-known/mcp/server-card.json"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="font-semibold text-fg-primary underline hover:text-brand-hover"
+                >
+                  {policyCopy.mcpServerCardLabel}
+                </a>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 gap-[16px] lg:grid-cols-3">
+              <Card className="h-full p-[20px]">
+                <h3 className="mb-[6px]! text-[17px]! font-bold! text-fg-primary!">
+                  {policyCopy.stabilityTitle}
+                </h3>
+                <p className="mb-[0px]! text-[13px] leading-[1.55]! text-fg-secondary!">
+                  {policyCopy.stabilityBody}
+                </p>
+              </Card>
+              <Card className="h-full p-[20px]">
+                <h3 className="mb-[6px]! text-[17px]! font-bold! text-fg-primary!">
+                  {policyCopy.sunsetTitle}
+                </h3>
+                <p className="mb-[0px]! text-[13px] leading-[1.55]! text-fg-secondary!">
+                  {policyCopy.sunsetBody}
+                </p>
+              </Card>
+              <Card className="h-full p-[20px]">
+                <h3 className="mb-[6px]! text-[17px]! font-bold! text-fg-primary!">
+                  {policyCopy.rateLimitTitle}
+                </h3>
+                <p className="mb-[0px]! text-[13px] leading-[1.55]! text-fg-secondary!">
+                  {policyCopy.rateLimitBody}
+                </p>
               </Card>
             </div>
           </div>

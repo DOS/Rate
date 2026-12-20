@@ -11,9 +11,11 @@ const EXPECTED_ALLOW_PATHS = [
   '/',
   '/businesses',
   '/businesses/',
+  '/mcp',
   '/llms.txt',
   '/llms-full.txt',
   '/.well-known/mcp.json',
+  '/.well-known/mcp/server-card.json',
   '/.well-known/agent-card.json',
   '/.well-known/ai-plugin.json',
   '/.well-known/api-catalog',
@@ -31,13 +33,11 @@ const EXPECTED_PRIVATE_DISALLOW_PATHS = [
   '/two-factor-auth',
   '/account',
   '/admin',
+  '/email/',
   '/business$',
   '/business/',
   '/business?',
   '/watchlist',
-  '/mcp$',
-  '/mcp/',
-  '/mcp?',
   '/api/mcp$',
   '/api/mcp/',
   '/api/mcp?',
@@ -48,10 +48,14 @@ const EXPECTED_PRIVATE_DISALLOW_PATHS = [
   '/api/leaderboard-rows$',
   '/api/reviews/',
   '/api/v1/rate/admin',
+  '/api/v1/rate/email/',
+  '/api/v1/rate/onboarding/',
+  '/api/v1/rate/rewards/',
   '/api/v1/rate/business$',
   '/api/v1/rate/business/',
   '/api/v1/rate/business?',
   '/api/v1/rate/revalidate',
+  '/api/v1/rate/watchlist$',
   '/api/v1/rate/watchlist/unsubscribe',
   '/api/v1/rate/watchlist/intent-',
   '/api/v1/rate/assistant',
@@ -67,11 +71,14 @@ const EXPECTED_PRIVATE_DISALLOW_PATHS = [
   '/api/v1/rate/lookup$',
   '/api/v1/rate/inspect$',
   '/api/v1/rate/markdown$',
+  '/api/v1/rate/origin-lookup$',
   '/api/v1/rate/reviews$',
 ];
 
 const EXPECTED_USER_AGENTS = [
   '*',
+  'GoogleOther',
+  'Bingbot',
   'GPTBot',
   'OAI-SearchBot',
   'ChatGPT-User',
@@ -261,10 +268,18 @@ async function main(): Promise<void> {
         allowedList.includes('/api/v1/rate/og?'),
         'parameterized OG truth card URLs (/api/v1/rate/og?) must be explicitly allowed in robots.txt'
       );
+      assert.ok(
+        allowedList.includes('/mcp'),
+        'dedicated /mcp documentation page must be explicitly allowed in robots.txt'
+      );
+      assert.ok(
+        allowedList.includes('/.well-known/mcp/server-card.json'),
+        '/.well-known/mcp/server-card.json must be explicitly allowed in robots.txt'
+      );
       assert.equal(
-        allowedList.includes('/mcp') || allowedList.includes('/api/mcp'),
+        allowedList.includes('/api/mcp'),
         false,
-        'POST-only /mcp and /api/mcp endpoints must not be invited via robots.txt Allow'
+        'POST-only /api/mcp endpoint must not be invited via robots.txt Allow'
       );
     }
 
@@ -290,6 +305,7 @@ async function main(): Promise<void> {
     const expectedAllowedBusinessPaths = [
       '/',
       '/developers',
+      '/mcp',
       '/extension',
       '/compare',
       '/reviewers/tech-lab',
@@ -307,7 +323,8 @@ async function main(): Promise<void> {
       '/api/v1/rate/leaderboard',
       '/api/v1/rate/stats',
       '/api/v1/rate/requests',
-      '/api/v1/rate/watchlist',
+      '/api/v1/rate/watchlist?slugs=apple-iphone-16',
+      '/api/v1/rate/origin-lookup?code=8934563138165',
       '/api/v1/rate/og?type=product&slug=apple-iphone-16',
       '/api/v1/rate/og?type=deals',
       '/api/v1/rate/compare?slugs=apple-iphone-16,samsung-galaxy-s25',
@@ -325,6 +342,7 @@ async function main(): Promise<void> {
       '/.well-known/agent-card.json',
       '/.well-known/ai-plugin.json',
       '/.well-known/mcp.json',
+      '/.well-known/mcp/server-card.json',
       '/.well-known/api-catalog',
       '/.well-known/security.txt',
     ];
@@ -334,6 +352,8 @@ async function main(): Promise<void> {
       '/register?next=/watchlist',
       '/forgot-password',
       '/two-factor-auth',
+      '/email/preferences',
+      '/email/unsubscribed',
       '/business',
       '/business/',
       '/business/settings',
@@ -341,9 +361,6 @@ async function main(): Promise<void> {
       '/business?tab=listings',
       '/admin',
       '/admin/moderation',
-      '/mcp',
-      '/mcp/',
-      '/mcp?session=abc',
       '/api/mcp',
       '/api/mcp/',
       '/api/mcp?session=abc',
@@ -354,12 +371,18 @@ async function main(): Promise<void> {
       '/api/v1/rate/admin/businesses',
       '/api/v1/rate/admin/place-claims',
       '/api/v1/rate/admin?status=pending',
+      '/api/v1/rate/email/preferences',
+      '/api/v1/rate/email/unsubscribe',
+      '/api/v1/rate/onboarding/welcome',
+      '/api/v1/rate/rewards/summary',
       '/api/v1/rate/business',
       '/api/v1/rate/business/',
       '/api/v1/rate/business/profile',
       '/api/v1/rate/business/listings',
       '/api/v1/rate/business/reviews',
       '/api/v1/rate/business?tab=reviews',
+      '/api/v1/rate/watchlist',
+      '/api/v1/rate/origin-lookup',
       '/api/v1/rate/og',
       '/api/v1/rate/compare',
       '/api/v1/rate/versus',
