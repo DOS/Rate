@@ -20,7 +20,8 @@
   <p>
     <a href="https://rate.vn">Live App</a> ·
     <a href="https://api.rate.vn/v1/openapi.json">REST API</a> ·
-    <a href="https://mcp.rate.vn">MCP Server</a> ·
+    <a href="https://rate.vn/mcp">MCP Server</a> ·
+    <a href="./server.json">MCP Registry Manifest</a> ·
     <a href="./Docs/Resources/ROADMAP.md">Roadmap</a> ·
     <a href="./Docs/Resources/CHANGELOG.md">Changelog</a> ·
     <a href="./Docs/Resources/design-system/README.md">Design System</a> ·
@@ -51,8 +52,8 @@
       alt="Lighthouse 100"
     />
     <img
-      src="https://img.shields.io/badge/MCP-18_Tools-FF2E29?style=flat-square"
-      alt="MCP 18 Tools"
+      src="https://img.shields.io/badge/MCP-19_Tools-FF2E29?style=flat-square"
+      alt="MCP 19 Tools"
     />
     <img
       src="https://img.shields.io/badge/OpenAPI-3.1-6BA539?style=flat-square&logo=openapiinitiative&logoColor=white"
@@ -89,7 +90,7 @@ Shoppers in Vietnam face fragmented specs, inflated strikethrough discounts, and
 - **AI Review Anti-Seeding Filter:** Separates genuine buyer reviews from coin-farming, spam, and promotional astroturfing via the 6-axis Review Trust Model v2, Bayesian shrinkage, transparent source-quality breakdowns, and AI pros/cons synthesis.
 - **Deal Radar & Shopping Intent Watch (`/deals`, `/watchlist`):** Tracks historical prices across 22 Vietnamese official retailers and marketplaces to expose below-median bargains and inflated strikethrough traps, paired with natural-language Shopping Intent Watch (Phase 1 0-token deterministic matching, Phase 2 background batch checks, new-deal diff alerts, and 1-click watchlist promotion, plus Phase 3 inline Save-as-Watch in the Rate AI sidebar with zero-401 guest `/watchlist` handoff).
 - **100% Sourced Electronics Catalog & 38 Categories:** Covers 38 canonical categories across 4 entity types (`product`, `service`, `place`, `organization`) in `vi`, `en`, and `cs`, backed by provenance-verified electronics seeds (`seed_not_sourced` electronics = `0`).
-- **Ask Rate AI & AI-Native Protocols:** Built-in DOS Claw push right-sidebar shopping assistant (`Cmd+J` / `Ctrl+J`) with durable PostgreSQL daily/global quotas, partitioned guest sub-caps, 1-tap Watch/Compare citation actions, and inline Save-as-Watch intent capture, alongside the live Streamable HTTP MCP Server (`https://mcp.rate.vn`, `v1.1.0`, 18 read-only tools + 7 dynamic Markdown resource templates), OpenAPI 3.1 REST API (`https://api.rate.vn`), and Chrome Browser Extension MV3.
+- **Ask Rate AI & AI-Native Protocols:** Built-in DOS Claw push right-sidebar shopping assistant (`Cmd+J` / `Ctrl+J`) with durable PostgreSQL daily/global quotas, partitioned guest sub-caps, 1-tap Watch/Compare citation actions, and inline Save-as-Watch intent capture, alongside the live Streamable HTTP MCP Server (`https://mcp.rate.vn`, `v1.1.0`, 19 read-only tools + 7 dynamic Markdown resource templates, Official MCP Registry [`server.json`](./server.json), and SEP-1649 `/.well-known/mcp/server-card.json`), OpenAPI 3.1 REST API (`https://api.rate.vn`), and Chrome Browser Extension MV3.
 - **Modern Web UI/UX (Waves A-F):** Site-wide enforced Content-Security-Policy, zero Bootstrap or `react-icons`, `Cmd+K` Top-Layer `<dialog>` search palette, React 19.3 `<ViewTransition>` morphing, `useOptimistic` watch/compare toggles, sticky PDP jump bar & mobile quick dock, native Top-Layer Popover `InfoTip`, native `<dialog>` filter sheets on category and `/deals` pages, elevated sticky compare headers on `/compare` and `/compare/[versus]`, scroll-snap and 44px touch ergonomics across `/leaderboard`, `/businesses`, and `/categories`, and WAI-ARIA review composer and trust polish.
 
 ---
@@ -158,9 +159,13 @@ Shoppers in Vietnam face fragmented specs, inflated strikethrough discounts, and
 
 ### Connect via MCP (`https://mcp.rate.vn`)
 
-Rate.vn exposes a live **Streamable HTTP** Model Context Protocol server (`v1.1.0`) at `https://mcp.rate.vn` (alias: `https://rate.vn/mcp`) with **18 read-only tools** and **7 dynamic Markdown resource templates**. No API key is required for the public read-only tier.
+Rate.vn exposes a public, zero-auth, read-only **Streamable HTTP** Model Context Protocol server (`v1.1.0`) at **`https://mcp.rate.vn`** (compatibility alias: `https://rate.vn/api/mcp`) with **19 read-only tools**, **7 dynamic Markdown resource templates**, **Zero-PII** enforcement, and strict **5-star** display ratings.
 
-**Cursor / `.mcp.json` (native Streamable HTTP):**
+- **Human Docs & Interactive Snippets:** [`https://rate.vn/mcp`](https://rate.vn/mcp)
+- **Official MCP Registry Manifest:** [`server.json`](./server.json) (`io.github.DOS/rate-vn`, schema `2025-12-11`)
+- **SEP-1649 Server Card (with Tool Schemas):** [`https://rate.vn/.well-known/mcp/server-card.json`](https://rate.vn/.well-known/mcp/server-card.json)
+
+**Cursor & Claude Code (`.cursor/mcp.json` or `.mcp.json`, native Streamable HTTP):**
 
 ```json
 {
@@ -173,6 +178,11 @@ Rate.vn exposes a live **Streamable HTTP** Model Context Protocol server (`v1.1.
 }
 ```
 
+```bash
+# Claude Code CLI one-liner
+claude mcp add --transport http rate-vn https://mcp.rate.vn
+```
+
 **Claude Desktop:** Add `https://mcp.rate.vn` as a custom connector in **Settings > Connectors** (recommended for remote MCP servers), or use the `mcp-remote` stdio bridge in `claude_desktop_config.json`:
 
 ```json
@@ -181,6 +191,27 @@ Rate.vn exposes a live **Streamable HTTP** Model Context Protocol server (`v1.1.
     "rate-vn": {
       "command": "npx",
       "args": ["-y", "mcp-remote", "https://mcp.rate.vn"]
+    }
+  }
+}
+```
+
+**ChatGPT & OpenAI Codex CLI:**
+
+```bash
+# OpenAI Codex CLI one-liner
+codex mcp add rate-vn --url https://mcp.rate.vn
+
+# ChatGPT Connectors: add remote MCP URL https://mcp.rate.vn (Authentication: None)
+```
+
+**Gemini CLI (`~/.gemini/settings.json`):**
+
+```json
+{
+  "mcpServers": {
+    "rate-vn": {
+      "httpUrl": "https://mcp.rate.vn"
     }
   }
 }
@@ -202,7 +233,7 @@ Rate.vn exposes a live **Streamable HTTP** Model Context Protocol server (`v1.1.
 ```
 
 <details>
-<summary><strong>Explore all 18 live read-only MCP tools</strong></summary>
+<summary><strong>Explore all 19 live read-only MCP tools</strong></summary>
 
 | Tool                                  | Description                                                                                                                                |
 | :------------------------------------ | :----------------------------------------------------------------------------------------------------------------------------------------- |
@@ -224,6 +255,7 @@ Rate.vn exposes a live **Streamable HTTP** Model Context Protocol server (`v1.1.
 | `get_reviewer_profile`                | Fetch a public community reviewer or expert publication profile with rank tier, trust XP, and recent 5-star reviews                        |
 | `get_price_history_summary`           | Summarize 30-day or 90-day min/median/max VND price bands, current lowest floor, price percentile, buy-timing signal, and store count      |
 | `get_item_review_highlights`          | Fetch AI-clustered pros/cons and top high-trust verified review excerpts with 5-star ratings and canonical citation URLs                   |
+| `verify_product_origin`               | Verify GTIN/EAN/UPC barcodes, brand MPN/SKU, Decree 43/111 certifications, and DOS Chain origin proofs with strict Zero-PII enforcement    |
 
 </details>
 
@@ -241,14 +273,17 @@ curl -s "https://api.rate.vn/v1/deals?category=smartphones&limit=5"
 
 ### Live Endpoints & Discovery Manifests
 
-| Surface             | Live URL                                                                                     | Notes                                                                                                    |
-| :------------------ | :------------------------------------------------------------------------------------------- | :------------------------------------------------------------------------------------------------------- |
-| **Web Application** | [`https://rate.vn`](https://rate.vn)                                                         | Public catalog, truth cards, Shopping Intent Watch, comparisons, and DOS Claw Assistant (`vi`, `en`, `cs`) |
-| **REST API v1**     | [`https://api.rate.vn`](https://api.rate.vn)                                                 | OpenAPI 3.1 schema at [`https://api.rate.vn/v1/openapi.json`](https://api.rate.vn/v1/openapi.json)       |
-| **MCP Server**      | [`https://mcp.rate.vn`](https://mcp.rate.vn)                                                 | Streamable HTTP `v1.1.0`, 18 read-only tools + 7 resource templates (alias: `https://rate.vn/mcp`)       |
-| **MCP Discovery**   | [`https://rate.vn/.well-known/mcp.json`](https://rate.vn/.well-known/mcp.json)               | Machine-readable MCP server descriptor and transport metadata                                            |
-| **Agent Card**      | [`https://rate.vn/.well-known/agent-card.json`](https://rate.vn/.well-known/agent-card.json) | Agent discovery card for autonomous shopping workflows                                                   |
-| **LLM Digests**     | [`https://rate.vn/llms.txt`](https://rate.vn/llms.txt)                                       | Concise agent guide (full digest at [`https://rate.vn/llms-full.txt`](https://rate.vn/llms-full.txt))    |
+| Surface                   | Live URL                                                                                               | Notes                                                                                                      |
+| :------------------------ | :----------------------------------------------------------------------------------------------------- | :--------------------------------------------------------------------------------------------------------- |
+| **Web Application**       | [`https://rate.vn`](https://rate.vn)                                                                   | Public catalog, truth cards, Shopping Intent Watch, comparisons, and DOS Claw Assistant (`vi`, `en`, `cs`) |
+| **REST API v1**           | [`https://api.rate.vn`](https://api.rate.vn)                                                           | OpenAPI 3.1 schema at [`https://api.rate.vn/v1/openapi.json`](https://api.rate.vn/v1/openapi.json)         |
+| **MCP Server**            | [`https://mcp.rate.vn`](https://mcp.rate.vn)                                                           | Streamable HTTP `v1.1.0`, 19 read-only tools + 7 resource templates (alias: `https://rate.vn/api/mcp`)     |
+| **MCP Setup Hub**         | [`https://rate.vn/mcp`](https://rate.vn/mcp)                                                           | Human guide, client snippets, and live read-only tool catalog (`Accept: text/markdown` supported)          |
+| **MCP Server Card**       | [`https://rate.vn/.well-known/mcp/server-card.json`](https://rate.vn/.well-known/mcp/server-card.json) | SEP-1649 Server Card with all 19 tool annotations, `inputSchema` definitions, and registry parity          |
+| **MCP Registry Manifest** | [`server.json`](./server.json)                                                                         | Official MCP Registry manifest (`io.github.DOS/rate-vn`, schema `2025-12-11`)                              |
+| **Legacy MCP Discovery**  | [`https://rate.vn/.well-known/mcp.json`](https://rate.vn/.well-known/mcp.json)                         | Legacy machine-readable MCP server descriptor and transport metadata                                       |
+| **Agent Card**            | [`https://rate.vn/.well-known/agent-card.json`](https://rate.vn/.well-known/agent-card.json)           | Agent discovery card for autonomous shopping workflows                                                     |
+| **LLM Digests**           | [`https://rate.vn/llms.txt`](https://rate.vn/llms.txt)                                                 | Concise agent guide (full digest at [`https://rate.vn/llms-full.txt`](https://rate.vn/llms-full.txt))      |
 
 ---
 
@@ -260,15 +295,15 @@ Rate.vn ships a reproducible, zero-dependency 5-metric evaluation harness under 
 
 Measured directly against `https://mcp.rate.vn` (`pilot-results.2026-12-17.json` vs `pilot-results.2026-12-16.json`, 25 hot Vietnamese consumer tech SKUs across smartphones, laptops, tablets, earbuds, and smartwatches):
 
-| Metric (`25` Pilot SKUs)                      | Pre-Wave-7 (`2026-12-16`) | Post-Wave-7 (`2026-12-17`) | Lift / Delta                                                  |
-| :-------------------------------------------- | :-----------------------: | :------------------------: | :------------------------------------------------------------ |
-| **Catalog Hit Rate**                          |     `60.0%` (`15/25`)     |   **`100.0%` (`25/25`)**   | **`+40.0 pp`** (`0` misses)                                   |
-| **Windows Laptops Hit & Variant Match**       |     `0.0%` (`0/3`)        |   **`100.0%` (`3/3`)**     | **`+100.0 pp`** (`5/5` all laptops)                           |
-| **Exact Product & Variant Match**             |     `48.0%` (`12/25`)     |   **`84.0%` (`21/25`)**    | **`+36.0 pp`**                                                |
-| **Fake-Sale / Bait-Price Detection**          |     `44.0%` (`11/25`)     |   **`80.0%` (`20/25`)**    | **`+36.0 pp`** (`20/20` priced matched SKUs)                  |
-| **Freshness (`<= 24h` SLA)**                  |     `12.0%` (`3/25`)      |   **`80.0%` (`20/25`)**    | **`+68.0 pp`** (`p50: 45.35h -> 6.13h`)                       |
-| **Citation Validity (`HTTP 200` + Variant)**  |     `48.0%` (`12/25`)     |   **`84.0%` (`21/25`)**    | **`+36.0 pp`** (`25/25` raw `HTTP 200`)                       |
-| **Overall Composite Accuracy**                |    `32.0%` (`40/125`)     |   **`71.2%` (`89/125`)**   | **`+39.2 pp`**                                                |
+| Metric (`25` Pilot SKUs)                     | Pre-Wave-7 (`2026-12-16`) | Post-Wave-7 (`2026-12-17`) | Lift / Delta                                 |
+| :------------------------------------------- | :-----------------------: | :------------------------: | :------------------------------------------- |
+| **Catalog Hit Rate**                         |     `60.0%` (`15/25`)     |   **`100.0%` (`25/25`)**   | **`+40.0 pp`** (`0` misses)                  |
+| **Windows Laptops Hit & Variant Match**      |      `0.0%` (`0/3`)       |    **`100.0%` (`3/3`)**    | **`+100.0 pp`** (`5/5` all laptops)          |
+| **Exact Product & Variant Match**            |     `48.0%` (`12/25`)     |   **`84.0%` (`21/25`)**    | **`+36.0 pp`**                               |
+| **Fake-Sale / Bait-Price Detection**         |     `44.0%` (`11/25`)     |   **`80.0%` (`20/25`)**    | **`+36.0 pp`** (`20/20` priced matched SKUs) |
+| **Freshness (`<= 24h` SLA)**                 |     `12.0%` (`3/25`)      |   **`80.0%` (`20/25`)**    | **`+68.0 pp`** (`p50: 45.35h -> 6.13h`)      |
+| **Citation Validity (`HTTP 200` + Variant)** |     `48.0%` (`12/25`)     |   **`84.0%` (`21/25`)**    | **`+36.0 pp`** (`25/25` raw `HTTP 200`)      |
+| **Overall Composite Accuracy**               |    `32.0%` (`40/125`)     |   **`71.2%` (`89/125`)**   | **`+39.2 pp`**                               |
 
 - Also includes a Phase 2 head-to-head `Plain LLM` vs `LLM + Rate MCP` evaluation runner (`run-head-to-head.mjs`) supporting OpenAI-compatible, Google Gemini, and Anthropic endpoints via environment keys, paired lift scoring (`aggregateHeadToHead`), and `--dry-run` contract validation.
 
@@ -306,7 +341,7 @@ flowchart TB
 
     subgraph AgentSurface["Dedicated API, MCP & AI Surfaces"]
         Api["api.rate.vn - OpenAPI 3.1 REST API v1"]
-        Mcp["mcp.rate.vn - Streamable HTTP MCP v1.1.0 (18 Tools)"]
+        Mcp["mcp.rate.vn - Streamable HTTP MCP v1.1.0 (19 Tools)"]
         Claw["DOS Claw - Push Right-Sidebar Assistant (Cmd+J)"]
     end
 
@@ -360,16 +395,16 @@ flowchart TB
 
 ### Verified 2026 Tech Stack
 
-| Layer                     | Technology & Version                         | Role                                                                                      |
-| :------------------------ | :------------------------------------------- | :---------------------------------------------------------------------------------------- |
-| **Web Framework**         | Next.js `16.4.5` + React `19.3`              | App Router, Server Components, Turbopack, `<ViewTransition>`, Route Handlers, Proxy       |
-| **Language & Validation** | TypeScript `7.0.2` + Zod `4.6.5`             | Strict monorepo type checking and runtime schema validation                               |
-| **Styling & UI**          | Tailwind CSS `v4` + `@repo/design-system`    | Tokenized Dark/Light UI, native `<dialog>` & Popover API primitives, zero legacy CSS      |
-| **Internationalization**  | `next-intl` `4.14`                           | Full `vi`, `en`, and `cs` localized UI and formatted metrics (`localePrefix: 'never'`)    |
-| **Monorepo & Tooling**    | `pnpm 10.34.5` + Turborepo `2.11`            | Workspace orchestration, task caching, ESLint 9 (`--max-warnings 0`), and Prettier 3      |
-| **Database & Auth**       | Supabase Cloud PostgreSQL 17 (`rate` schema) | Item/variant/listing catalog, `pg_trgm` fuzzy search, RLS, durable quotas, DOS.Me Auth    |
-| **AI & Agent Protocols**  | Streamable HTTP MCP `v1.1.0` + OpenAPI 3.1   | 18 live MCP tools, 7 resource templates, `.well-known` & `/llms.txt`, DOS Claw (`Cmd+J`)  |
-| **Testing & CI**          | Playwright `1.65` + Node Test Runner         | 3-shard hermetic E2E, Production perf budgets, CSP/a11y/5-star guards, GitHub Actions CI  |
+| Layer                     | Technology & Version                         | Role                                                                                                    |
+| :------------------------ | :------------------------------------------- | :------------------------------------------------------------------------------------------------------ |
+| **Web Framework**         | Next.js `16.4.5` + React `19.3`              | App Router, Server Components, Turbopack, `<ViewTransition>`, Route Handlers, Proxy                     |
+| **Language & Validation** | TypeScript `7.0.2` + Zod `4.6.5`             | Strict monorepo type checking and runtime schema validation                                             |
+| **Styling & UI**          | Tailwind CSS `v4` + `@repo/design-system`    | Tokenized Dark/Light UI, native `<dialog>` & Popover API primitives, zero legacy CSS                    |
+| **Internationalization**  | `next-intl` `4.14`                           | Full `vi`, `en`, and `cs` localized UI and formatted metrics (`localePrefix: 'never'`)                  |
+| **Monorepo & Tooling**    | `pnpm 10.34.5` + Turborepo `2.11`            | Workspace orchestration, task caching, ESLint 9 (`--max-warnings 0`), and Prettier 3                    |
+| **Database & Auth**       | Supabase Cloud PostgreSQL 17 (`rate` schema) | Item/variant/listing catalog, `pg_trgm` fuzzy search, RLS, durable quotas, DOS.Me Auth                  |
+| **AI & Agent Protocols**  | Streamable HTTP MCP `v1.1.0` + OpenAPI 3.1   | 19 live MCP tools, 7 resource templates, `server.json`, `.well-known` & `/llms.txt`, DOS Claw (`Cmd+J`) |
+| **Testing & CI**          | Playwright `1.65` + Node Test Runner         | 3-shard hermetic E2E, Production perf budgets, CSP/a11y/5-star guards, GitHub Actions CI                |
 
 ---
 
