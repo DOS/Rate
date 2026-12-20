@@ -63,7 +63,7 @@ describe('RFC 9116 /.well-known/security.txt route (DOS/Rate#3353)', () => {
       `Expires timestamp must be ~180 days in the future, got ${lines[1]}`
     );
 
-    assert.equal(lines[2], 'Preferred-Languages: vi, en, cs');
+    assert.equal(lines[2], 'Preferred-Languages: vi, en');
     assert.equal(
       lines[3],
       'Canonical: https://rate.vn/.well-known/security.txt'

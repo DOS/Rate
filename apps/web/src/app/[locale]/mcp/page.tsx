@@ -1,0 +1,719 @@
+import type { Metadata } from 'next';
+import { getTranslations, setRequestLocale } from 'next-intl/server';
+import JsonLd from '@/components/seo/JsonLd';
+import { IntentLink } from '@/components/elementary/IntentLink';
+import { RouteUiIcon } from '@/components/elementary/RouteUiIcon';
+import ScrollReadingProgress from '@/components/elementary/ScrollReadingProgress';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Card } from '@/components/ui/card';
+import { EMPTY_RATE_PLATFORM_STATS } from '@/lib/rate-api';
+import { normalizeRateLocale, type SupportedRateLocale } from '@/lib/rate-i18n';
+import { defaultTwitterCard, pageOpenGraph } from '@/lib/seo';
+import { getCachedRatePlatformStats } from '@/server/rate';
+import { MCP_TOOL_DEFINITIONS } from '@/server/rate/mcp';
+import PageShell from '../components/page-shell';
+
+// Cached static/ISR documentation page (mirrored in src/lib/csp-routes.ts).
+export const revalidate = 3600;
+
+const CANONICAL_MCP_PAGE_URL = 'https://rate.vn/mcp';
+const CANONICAL_MCP_ENDPOINT = 'https://mcp.rate.vn';
+const COMPAT_MCP_ENDPOINT = 'https://rate.vn/api/mcp';
+const SERVER_CARD_URL = 'https://rate.vn/.well-known/mcp/server-card.json';
+const LEGACY_MCP_JSON_URL = 'https://rate.vn/.well-known/mcp.json';
+const OPENAPI_URL = 'https://api.rate.vn/v1/openapi.json';
+const GITHUB_ORG_URL = 'https://github.com/DOS/Rate';
+
+interface McpPageCopy {
+  seoTitle: string;
+  seoDescription: string;
+  heroBadge: string;
+  heroTitle: string;
+  heroSubtitle: string;
+  ctaServerCard: string;
+  ctaDevelopers: string;
+  ctaLlmsTxt: string;
+  ctaGithub: string;
+  endpointCardHeader: string;
+  canonicalEndpointLabel: string;
+  compatEndpointLabel: string;
+  transportLabel: string;
+  transportValue: string;
+  authLabel: string;
+  authValue: string;
+  quickstartBadge: string;
+  quickstartTitle: string;
+  quickstartSubtitle: string;
+  claudeDesktopCaption: string;
+  cursorClaudeCodeCaption: string;
+  chatgptCodexCaption: string;
+  geminiCliCaption: string;
+  curlCaption: string;
+  toolsBadge: string;
+  toolsTitle: string;
+  toolsSubtitle: string;
+  readOnlyBadge: string;
+  originHighlightBadge: string;
+  originHighlightTitle: string;
+  originHighlightBody: string;
+  discoveryBadge: string;
+  discoveryTitle: string;
+  discoverySubtitle: string;
+  discoveryOpenApiLabel: string;
+  discoveryServerCardLabel: string;
+  discoveryLegacyMcpLabel: string;
+  discoveryLlmsLabel: string;
+  discoveryDevelopersLabel: string;
+  discoveryGithubLabel: string;
+  breadcrumbMcp: string;
+}
+
+const MCP_PAGE_COPY: Readonly<Record<SupportedRateLocale, McpPageCopy>> = {
+  vi: {
+    seoTitle:
+      'Rate.vn MCP Server - Kết nối trợ lý AI qua Streamable HTTP | Rate.vn',
+    seoDescription:
+      'Kết nối Rate.vn MCP Server (https://mcp.rate.vn) miễn phí, chỉ đọc, không cần API key. Tra cứu giá thật trên 22 sàn TMĐT Việt Nam, đánh giá 5 sao đã lọc seeding, độ tin cậy cửa hàng và tối ưu giỏ hàng cho Claude, ChatGPT, Codex, Cursor và Gemini.',
+    heroBadge: 'Model Context Protocol (SEP-1649)',
+    heroTitle: 'Rate.vn MCP Server',
+    heroSubtitle:
+      'Máy chủ MCP công khai, chỉ đọc và không yêu cầu xác thực của Rate.vn. Cung cấp dữ liệu giá xác thực trên 22 sàn và nhà bán lẻ Việt Nam, đánh giá 5 sao đã kiểm duyệt seeding, độ tin cậy cửa hàng, kiểm tra đường dẫn niêm yết và tối ưu giỏ hàng đa cửa hàng.',
+    ctaServerCard: 'Server Card (SEP-1649)',
+    ctaDevelopers: 'Cổng Rate.vn API',
+    ctaLlmsTxt: '/llms.txt',
+    ctaGithub: 'GitHub DOS/Rate',
+    endpointCardHeader: 'Thông số kết nối chuẩn',
+    canonicalEndpointLabel: 'Endpoint chính (Streamable HTTP)',
+    compatEndpointLabel: 'Alias tương thích',
+    transportLabel: 'Giao thức',
+    transportValue: 'Streamable HTTP (JSON-RPC 2.0)',
+    authLabel: 'Xác thực',
+    authValue: 'Không yêu cầu (Công khai, chỉ đọc)',
+    quickstartBadge: 'Cấu hình nhanh',
+    quickstartTitle: 'Kết nối trong 30 giây cho mọi trợ lý AI',
+    quickstartSubtitle:
+      'Sao chép cấu hình phù hợp với ứng dụng bạn dùng. Mọi công cụ đều chỉ đọc, trả về nguồn trích dẫn rate.vn và điểm hiển thị chuẩn thang 5 sao.',
+    claudeDesktopCaption: 'Claude Desktop (claude_desktop_config.json)',
+    cursorClaudeCodeCaption:
+      'Cursor & Claude Code (.cursor/mcp.json hoặc .mcp.json)',
+    chatgptCodexCaption: 'ChatGPT Connectors & OpenAI Codex CLI',
+    geminiCliCaption: 'Gemini CLI (~/.gemini/settings.json)',
+    curlCaption: 'Kiểm tra trực tiếp bằng Streamable HTTP JSON-RPC 2.0 (cURL)',
+    toolsBadge: 'Danh mục công cụ chỉ đọc',
+    toolsTitle: 'Công cụ MCP cho mua sắm thông minh & kiểm chứng độ tin cậy',
+    toolsSubtitle:
+      'Toàn bộ công cụ được đánh dấu readOnlyHint: true, không phát sinh tác dụng phụ và hỗ trợ lọc giá thật, so sánh thông số, kiểm tra cửa hàng và tối ưu giỏ hàng.',
+    readOnlyBadge: 'Chỉ đọc',
+    originHighlightBadge: 'Xác minh nguồn gốc & GTIN',
+    originHighlightTitle: 'verify_product_origin - Kiểm tra mã vạch & xuất xứ',
+    originHighlightBody:
+      'Hỗ trợ xác minh mã vạch GTIN/EAN/UPC, xuất xứ công bố và bằng chứng DOS Chain không lưu PII (tự động từ chối IMEI/serial cá nhân) kèm đường dẫn trích dẫn chính thức trên rate.vn.',
+    discoveryBadge: 'Tiêu chuẩn khám phá tác nhân AI',
+    discoveryTitle: 'Liên kết chuẩn cho crawler & AI agent',
+    discoverySubtitle:
+      'Rate.vn công bố đầy đủ các tệp chuẩn SEP-1649, RFC 9727 api-catalog, OpenAPI 3.1.0 và llms.txt để trợ lý AI tự động phát hiện và tích hợp.',
+    discoveryOpenApiLabel: 'Tài liệu OpenAPI 3.1.0 (REST API v1)',
+    discoveryServerCardLabel: 'MCP Server Card chuẩn SEP-1649',
+    discoveryLegacyMcpLabel: 'Mô tả MCP tương thích ngược',
+    discoveryLlmsLabel: 'Hướng dẫn ngắn gọn cho LLM',
+    discoveryDevelopersLabel: 'Cổng tài liệu Rate.vn API & Playground',
+    discoveryGithubLabel: 'Mã nguồn mở Open-Core trên GitHub',
+    breadcrumbMcp: 'MCP Server',
+  },
+  en: {
+    seoTitle:
+      'Rate.vn MCP Server - Streamable HTTP Shopping & Trust Intelligence | Rate.vn',
+    seoDescription:
+      'Connect to the public, read-only Rate.vn MCP Server (https://mcp.rate.vn) with zero authentication. Access verified prices across 22 Vietnamese retailers, 5-star AI-audited reviews, merchant trust scores, and multi-store cart optimization for Claude, ChatGPT, Codex, Cursor, and Gemini.',
+    heroBadge: 'Model Context Protocol (SEP-1649)',
+    heroTitle: 'Rate.vn MCP Server',
+    heroSubtitle:
+      'Public, read-only, zero-auth Model Context Protocol server for Vietnam shopping and trust intelligence. Ground AI assistants in verified prices across 22 marketplaces and retailers, 5-star AI-audited reviews, merchant risk scores, listing URL audits, and multi-store combo cart optimization.',
+    ctaServerCard: 'Server Card (SEP-1649)',
+    ctaDevelopers: 'Rate.vn API Portal',
+    ctaLlmsTxt: '/llms.txt',
+    ctaGithub: 'GitHub DOS/Rate',
+    endpointCardHeader: 'Canonical Connection Profile',
+    canonicalEndpointLabel: 'Canonical Endpoint (Streamable HTTP)',
+    compatEndpointLabel: 'Compatibility Aliases',
+    transportLabel: 'Transport',
+    transportValue: 'Streamable HTTP (JSON-RPC 2.0)',
+    authLabel: 'Authentication',
+    authValue: 'None required (Public, read-only)',
+    quickstartBadge: 'Quickstart Setup',
+    quickstartTitle: 'Connect any AI client in 30 seconds',
+    quickstartSubtitle:
+      'Pick the snippet for your client. Every tool is stateless and read-only, returns canonical rate.vn citation URLs, and expresses ratings strictly on the 5-star scale.',
+    claudeDesktopCaption: 'Claude Desktop (claude_desktop_config.json)',
+    cursorClaudeCodeCaption:
+      'Cursor & Claude Code (.cursor/mcp.json or .mcp.json)',
+    chatgptCodexCaption: 'ChatGPT Connectors & OpenAI Codex CLI',
+    geminiCliCaption: 'Gemini CLI (~/.gemini/settings.json)',
+    curlCaption: 'Direct Streamable HTTP JSON-RPC 2.0 probe (cURL)',
+    toolsBadge: 'Read-Only Tool Catalog',
+    toolsTitle: 'MCP tools for verified shopping & trust intelligence',
+    toolsSubtitle:
+      'All tools declare readOnlyHint: true and safe bounded outputs for verified catalog search, fake-discount audits, merchant trust checks, and multi-store cart optimization.',
+    readOnlyBadge: 'Read-only',
+    originHighlightBadge: 'Origin & GTIN Verification',
+    originHighlightTitle: 'verify_product_origin - Barcode & Origin Proof',
+    originHighlightBody:
+      'Verify GTIN/EAN/UPC barcodes, declared country of origin, regulatory registrations, and DOS Chain attestation evidence with Zero-PII enforcement (rejects personal IMEI/serials) and canonical rate.vn citations.',
+    discoveryBadge: 'AI Agent Discovery Standards',
+    discoveryTitle: 'Machine-readable endpoints & documentation',
+    discoverySubtitle:
+      'Rate.vn publishes SEP-1649 Server Card, RFC 9727 api-catalog, OpenAPI 3.1.0, and llms.txt discovery surfaces for zero-friction agent integration.',
+    discoveryOpenApiLabel: 'OpenAPI 3.1.0 Specification (REST API v1)',
+    discoveryServerCardLabel: 'SEP-1649 MCP Server Card',
+    discoveryLegacyMcpLabel: 'Legacy MCP Discovery Descriptor',
+    discoveryLlmsLabel: 'Concise AI Agent Guide (/llms.txt)',
+    discoveryDevelopersLabel: 'Rate.vn API Portal & Interactive Playground',
+    discoveryGithubLabel: 'Open-Core Source Code on GitHub',
+    breadcrumbMcp: 'MCP Server',
+  },
+};
+
+const CLAUDE_DESKTOP_SNIPPET = JSON.stringify(
+  {
+    mcpServers: {
+      'rate-vn': {
+        command: 'npx',
+        args: ['-y', 'mcp-remote', CANONICAL_MCP_ENDPOINT],
+      },
+    },
+  },
+  null,
+  2
+);
+
+const CURSOR_CLAUDE_CODE_SNIPPET = JSON.stringify(
+  {
+    mcpServers: {
+      'rate-vn': {
+        type: 'streamable-http',
+        url: CANONICAL_MCP_ENDPOINT,
+      },
+    },
+  },
+  null,
+  2
+);
+
+const CHATGPT_CODEX_SNIPPET = [
+  '# OpenAI Codex CLI',
+  `codex mcp add rate-vn --url ${CANONICAL_MCP_ENDPOINT}`,
+  '',
+  '# ChatGPT MCP Connector URL',
+  `# Name: Rate.vn MCP Server`,
+  `# Server URL: ${CANONICAL_MCP_ENDPOINT}`,
+  '# Authentication: No authentication required (read-only)',
+].join('\n');
+
+const GEMINI_CLI_SNIPPET = JSON.stringify(
+  {
+    mcpServers: {
+      'rate-vn': {
+        httpUrl: CANONICAL_MCP_ENDPOINT,
+      },
+    },
+  },
+  null,
+  2
+);
+
+const CURL_PROBE_SNIPPET = [
+  '# Discover available tools via Streamable HTTP JSON-RPC 2.0',
+  `curl -sS -X POST '${CANONICAL_MCP_ENDPOINT}' \\`,
+  "  -H 'Content-Type: application/json' \\",
+  "  -H 'Accept: application/json, text/event-stream' \\",
+  '  --data-raw \'{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}\'',
+].join('\n');
+
+export async function generateMetadata({
+  params,
+}: {
+  params: Promise<{ locale: string }>;
+}): Promise<Metadata> {
+  const { locale } = await params;
+  const lang = normalizeRateLocale(locale);
+  const copy = MCP_PAGE_COPY[lang];
+  const openGraph = {
+    ...pageOpenGraph(lang, CANONICAL_MCP_PAGE_URL),
+    title: copy.seoTitle,
+    description: copy.seoDescription,
+  };
+
+  return {
+    title: copy.seoTitle,
+    description: copy.seoDescription,
+    alternates: {
+      canonical: CANONICAL_MCP_PAGE_URL,
+    },
+    openGraph,
+    twitter: {
+      ...defaultTwitterCard(openGraph.images[0]),
+      title: copy.seoTitle,
+      description: copy.seoDescription,
+    },
+  };
+}
+
+function buildMcpPageJsonLd(
+  lang: SupportedRateLocale,
+  copy: McpPageCopy,
+  homeLabel: string
+) {
+  return {
+    '@context': 'https://schema.org',
+    '@graph': [
+      {
+        '@type': 'BreadcrumbList',
+        '@id': `${CANONICAL_MCP_PAGE_URL}#breadcrumb`,
+        itemListElement: [
+          {
+            '@type': 'ListItem',
+            position: 1,
+            name: homeLabel,
+            item: 'https://rate.vn',
+          },
+          {
+            '@type': 'ListItem',
+            position: 2,
+            name: copy.breadcrumbMcp,
+            item: CANONICAL_MCP_PAGE_URL,
+          },
+        ],
+      },
+      {
+        '@type': 'WebPage',
+        '@id': `${CANONICAL_MCP_PAGE_URL}#webpage`,
+        url: CANONICAL_MCP_PAGE_URL,
+        name: copy.seoTitle,
+        description: copy.seoDescription,
+        inLanguage: lang,
+        isPartOf: { '@id': 'https://rate.vn/#website' },
+        breadcrumb: { '@id': `${CANONICAL_MCP_PAGE_URL}#breadcrumb` },
+        mainEntity: { '@id': `${CANONICAL_MCP_PAGE_URL}#mcp-server` },
+      },
+      {
+        '@type': 'WebAPI',
+        '@id': `${CANONICAL_MCP_PAGE_URL}#mcp-server`,
+        name: 'Rate.vn MCP Server',
+        description: copy.seoDescription,
+        url: CANONICAL_MCP_ENDPOINT,
+        documentation: CANONICAL_MCP_PAGE_URL,
+        sameAs: [SERVER_CARD_URL, LEGACY_MCP_JSON_URL, GITHUB_ORG_URL],
+        provider: {
+          '@type': 'Organization',
+          name: 'Rate.vn',
+          url: 'https://rate.vn',
+          sameAs: [GITHUB_ORG_URL],
+        },
+        termsOfService: 'https://rate.vn/terms',
+      },
+    ],
+  };
+}
+
+export default async function McpServerPage({
+  params,
+}: {
+  params: Promise<{ locale: string }>;
+}) {
+  const { locale } = await params;
+  setRequestLocale(locale);
+  const lang = normalizeRateLocale(locale);
+  const copy = MCP_PAGE_COPY[lang];
+
+  const [stats, tNav] = await Promise.all([
+    getCachedRatePlatformStats().catch(() => EMPTY_RATE_PLATFORM_STATS),
+    getTranslations({ locale: lang, namespace: 'rate.nav' }),
+  ]);
+
+  const populatedCategorySlugs = stats.categoriesWithCounts
+    .filter((cat) => cat.productCount > 0)
+    .map((cat) => cat.slug);
+
+  const hasOriginToolRegistered = MCP_TOOL_DEFINITIONS.some(
+    (tool) => (tool.name as string) === 'verify_product_origin'
+  );
+
+  return (
+    <PageShell locale={locale} populatedCategorySlugs={populatedCategorySlugs}>
+      <ScrollReadingProgress />
+      <JsonLd data={buildMcpPageJsonLd(lang, copy, tNav('home'))} />
+
+      {/* Hero Section */}
+      <section className="border-b-[1px] border-solid border-border-subtle bg-elevated py-[48px]! text-fg-primary">
+        <div className="mx-auto w-full max-w-[1320px] px-[12px] sm:px-[16px]">
+          <div className="grid grid-cols-1 items-start gap-[24px] lg:grid-cols-12">
+            <div className="lg:col-span-8">
+              <Badge variant="brand" className="mb-[12px] px-[12px] py-[4px]">
+                <RouteUiIcon
+                  name="codeSquare"
+                  aria-hidden="true"
+                  className="text-ink-primary"
+                />
+                <span>{copy.heroBadge}</span>
+              </Badge>
+              <h1 className="mb-[12px]! text-[clamp(1.75rem,3vw,2.5rem)]! leading-[1.15]! font-bold! tracking-[-0.02em] text-fg-primary!">
+                {copy.heroTitle}
+              </h1>
+              <p className="mb-[20px]! max-w-[760px] text-[17px] leading-[1.6]! text-fg-secondary!">
+                {copy.heroSubtitle}
+              </p>
+              <div className="flex flex-wrap items-center gap-[8px]">
+                <Button variant="primary" size="sm" wrap asChild>
+                  <a
+                    href="/.well-known/mcp/server-card.json"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                  >
+                    {copy.ctaServerCard}
+                  </a>
+                </Button>
+                <Button variant="outline" size="sm" wrap asChild>
+                  <IntentLink href="/developers">
+                    {copy.ctaDevelopers}
+                  </IntentLink>
+                </Button>
+                <Button variant="outline" size="sm" wrap asChild>
+                  <a href="/llms.txt" target="_blank" rel="noopener noreferrer">
+                    {copy.ctaLlmsTxt}
+                  </a>
+                </Button>
+                <Button variant="outline" size="sm" wrap asChild>
+                  <a
+                    href={GITHUB_ORG_URL}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                  >
+                    <RouteUiIcon name="github" aria-hidden="true" />{' '}
+                    {copy.ctaGithub}
+                  </a>
+                </Button>
+              </div>
+            </div>
+
+            <div className="lg:col-span-4">
+              <Card className="p-[20px]">
+                <h2 className="mb-[12px]! text-[13px]! font-bold! tracking-[0.04em] text-fg-secondary! uppercase">
+                  {copy.endpointCardHeader}
+                </h2>
+                <dl className="flex flex-col gap-[10px] text-[13px]">
+                  <div>
+                    <dt className="text-fg-secondary">
+                      {copy.canonicalEndpointLabel}
+                    </dt>
+                    <dd className="mt-[2px] font-mono font-bold break-all text-ink-primary">
+                      <code>{CANONICAL_MCP_ENDPOINT}</code>
+                    </dd>
+                  </div>
+                  <div>
+                    <dt className="text-fg-secondary">
+                      {copy.compatEndpointLabel}
+                    </dt>
+                    <dd className="mt-[2px] flex flex-col gap-[2px] font-mono text-[12px] break-all text-fg-primary">
+                      <code>{COMPAT_MCP_ENDPOINT}</code>
+                      <code>POST {CANONICAL_MCP_PAGE_URL}</code>
+                    </dd>
+                  </div>
+                  <div>
+                    <dt className="text-fg-secondary">{copy.transportLabel}</dt>
+                    <dd className="mt-[2px] font-semibold text-fg-primary">
+                      {copy.transportValue}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt className="text-fg-secondary">{copy.authLabel}</dt>
+                    <dd className="mt-[2px] font-semibold text-ink-success">
+                      {copy.authValue}
+                    </dd>
+                  </div>
+                </dl>
+              </Card>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* Quickstart Client Snippets */}
+      <section id="quickstart" className="bg-canvas py-[48px]!">
+        <div className="mx-auto w-full max-w-[1320px] px-[12px] sm:px-[16px]">
+          <div className="mb-[24px]">
+            <Badge variant="info" className="mb-[8px]">
+              {copy.quickstartBadge}
+            </Badge>
+            <h2 className="mb-[6px]! text-[24px]! leading-tight! font-bold! text-fg-primary!">
+              {copy.quickstartTitle}
+            </h2>
+            <p className="mb-[0px]! max-w-[780px] text-[15px] leading-[1.6]! text-fg-secondary!">
+              {copy.quickstartSubtitle}
+            </p>
+          </div>
+
+          <div className="grid grid-cols-1 gap-[16px] lg:grid-cols-2">
+            <figure className="m-0 rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated p-[16px]">
+              <figcaption
+                id="mcp-snippet-claude-desktop"
+                className="mb-[8px] text-[13px] font-semibold text-fg-primary"
+              >
+                {copy.claudeDesktopCaption}
+              </figcaption>
+              <pre
+                role="region"
+                aria-labelledby="mcp-snippet-claude-desktop"
+                className="mb-[0px] overflow-x-auto font-mono text-[13px] whitespace-pre text-ink-info"
+              >
+                <code>{CLAUDE_DESKTOP_SNIPPET}</code>
+              </pre>
+            </figure>
+
+            <figure className="m-0 rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated p-[16px]">
+              <figcaption
+                id="mcp-snippet-cursor"
+                className="mb-[8px] text-[13px] font-semibold text-fg-primary"
+              >
+                {copy.cursorClaudeCodeCaption}
+              </figcaption>
+              <pre
+                role="region"
+                aria-labelledby="mcp-snippet-cursor"
+                className="mb-[0px] overflow-x-auto font-mono text-[13px] whitespace-pre text-ink-info"
+              >
+                <code>{CURSOR_CLAUDE_CODE_SNIPPET}</code>
+              </pre>
+            </figure>
+
+            <figure className="m-0 rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated p-[16px]">
+              <figcaption
+                id="mcp-snippet-codex"
+                className="mb-[8px] text-[13px] font-semibold text-fg-primary"
+              >
+                {copy.chatgptCodexCaption}
+              </figcaption>
+              <pre
+                role="region"
+                aria-labelledby="mcp-snippet-codex"
+                className="mb-[0px] overflow-x-auto font-mono text-[13px] whitespace-pre text-ink-warning"
+              >
+                <code>{CHATGPT_CODEX_SNIPPET}</code>
+              </pre>
+            </figure>
+
+            <figure className="m-0 rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated p-[16px]">
+              <figcaption
+                id="mcp-snippet-gemini"
+                className="mb-[8px] text-[13px] font-semibold text-fg-primary"
+              >
+                {copy.geminiCliCaption}
+              </figcaption>
+              <pre
+                role="region"
+                aria-labelledby="mcp-snippet-gemini"
+                className="mb-[0px] overflow-x-auto font-mono text-[13px] whitespace-pre text-ink-info"
+              >
+                <code>{GEMINI_CLI_SNIPPET}</code>
+              </pre>
+            </figure>
+          </div>
+
+          <figure className="mt-[16px] mb-0 rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated p-[16px]">
+            <figcaption
+              id="mcp-snippet-curl"
+              className="mb-[8px] text-[13px] font-semibold text-fg-primary"
+            >
+              {copy.curlCaption}
+            </figcaption>
+            <pre
+              role="region"
+              aria-labelledby="mcp-snippet-curl"
+              className="mb-[0px] overflow-x-auto font-mono text-[13px] whitespace-pre-wrap break-all text-ink-warning"
+            >
+              <code>{CURL_PROBE_SNIPPET}</code>
+            </pre>
+          </figure>
+        </div>
+      </section>
+
+      {/* Read-only Tool Catalog */}
+      <section
+        id="tools"
+        className="border-t-[1px] border-solid border-border-subtle bg-surface py-[48px]!"
+      >
+        <div className="mx-auto w-full max-w-[1320px] px-[12px] sm:px-[16px]">
+          <div className="mb-[24px]">
+            <Badge variant="success" className="mb-[8px]">
+              {copy.toolsBadge}
+            </Badge>
+            <h2 className="mb-[6px]! text-[24px]! leading-tight! font-bold! text-fg-primary!">
+              {copy.toolsTitle}
+            </h2>
+            <p className="mb-[0px]! max-w-[820px] text-[15px] leading-[1.6]! text-fg-secondary!">
+              {copy.toolsSubtitle}
+            </p>
+          </div>
+
+          {hasOriginToolRegistered && (
+            <Card className="mb-[16px] border-brand/40 p-[18px]">
+              <div className="mb-[6px] flex flex-wrap items-center justify-between gap-[8px]">
+                <Badge variant="brand">{copy.originHighlightBadge}</Badge>
+                <Badge variant="default">{copy.readOnlyBadge}</Badge>
+              </div>
+              <h3 className="mb-[4px]! text-[16px]! font-bold! text-fg-primary!">
+                <code className="font-mono text-ink-primary">
+                  verify_product_origin
+                </code>{' '}
+                -{' '}
+                {copy.originHighlightTitle.replace(
+                  /^verify_product_origin\s*-\s*/,
+                  ''
+                )}
+              </h3>
+              <p className="mb-[0px]! text-[13px] leading-[1.5]! text-fg-secondary!">
+                {copy.originHighlightBody}
+              </p>
+            </Card>
+          )}
+
+          <ul className="m-0 grid list-none grid-cols-1 gap-[12px] p-0 md:grid-cols-2">
+            {MCP_TOOL_DEFINITIONS.map((tool) => (
+              <li key={tool.name}>
+                <Card className="h-full p-[16px]">
+                  <div className="mb-[6px] flex flex-wrap items-center justify-between gap-[8px]">
+                    <h3 className="m-0 text-[14px]! font-bold! text-fg-primary!">
+                      <code className="font-mono break-all text-ink-primary">
+                        {tool.name}
+                      </code>
+                    </h3>
+                    <Badge variant="default">{copy.readOnlyBadge}</Badge>
+                  </div>
+                  <p className="mb-[0px]! text-[13px] leading-[1.5]! text-fg-secondary!">
+                    {tool.description}
+                  </p>
+                </Card>
+              </li>
+            ))}
+          </ul>
+        </div>
+      </section>
+
+      {/* Discovery & Standards */}
+      <section
+        id="discovery"
+        className="border-t-[1px] border-solid border-border-subtle bg-canvas py-[48px]!"
+      >
+        <div className="mx-auto w-full max-w-[1320px] px-[12px] sm:px-[16px]">
+          <div className="mb-[24px]">
+            <Badge variant="brand" className="mb-[8px]">
+              {copy.discoveryBadge}
+            </Badge>
+            <h2 className="mb-[6px]! text-[24px]! leading-tight! font-bold! text-fg-primary!">
+              {copy.discoveryTitle}
+            </h2>
+            <p className="mb-[0px]! max-w-[780px] text-[15px] leading-[1.6]! text-fg-secondary!">
+              {copy.discoverySubtitle}
+            </p>
+          </div>
+
+          <ul className="m-0 grid list-none grid-cols-1 gap-[12px] p-0 md:grid-cols-2 lg:grid-cols-3">
+            <li>
+              <Card className="h-full p-[16px]">
+                <div className="mb-[4px] font-mono text-[12px] text-ink-primary">
+                  /.well-known/mcp/server-card.json
+                </div>
+                <a
+                  data-slot="link"
+                  href="/.well-known/mcp/server-card.json"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-[14px] font-semibold text-fg-primary underline hover:text-brand-hover"
+                >
+                  {copy.discoveryServerCardLabel}
+                </a>
+              </Card>
+            </li>
+            <li>
+              <Card className="h-full p-[16px]">
+                <div className="mb-[4px] font-mono text-[12px] text-ink-primary">
+                  /.well-known/mcp.json
+                </div>
+                <a
+                  data-slot="link"
+                  href="/.well-known/mcp.json"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-[14px] font-semibold text-fg-primary underline hover:text-brand-hover"
+                >
+                  {copy.discoveryLegacyMcpLabel}
+                </a>
+              </Card>
+            </li>
+            <li>
+              <Card className="h-full p-[16px]">
+                <div className="mb-[4px] font-mono text-[12px] text-ink-primary">
+                  {OPENAPI_URL}
+                </div>
+                <a
+                  data-slot="link"
+                  href="/api/v1/rate/openapi.json"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-[14px] font-semibold text-fg-primary underline hover:text-brand-hover"
+                >
+                  {copy.discoveryOpenApiLabel}
+                </a>
+              </Card>
+            </li>
+            <li>
+              <Card className="h-full p-[16px]">
+                <div className="mb-[4px] font-mono text-[12px] text-ink-primary">
+                  /llms.txt
+                </div>
+                <a
+                  data-slot="link"
+                  href="/llms.txt"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-[14px] font-semibold text-fg-primary underline hover:text-brand-hover"
+                >
+                  {copy.discoveryLlmsLabel}
+                </a>
+              </Card>
+            </li>
+            <li>
+              <Card className="h-full p-[16px]">
+                <div className="mb-[4px] font-mono text-[12px] text-ink-primary">
+                  /developers
+                </div>
+                <IntentLink
+                  href="/developers"
+                  className="text-[14px] font-semibold text-fg-primary underline hover:text-brand-hover"
+                >
+                  {copy.discoveryDevelopersLabel}
+                </IntentLink>
+              </Card>
+            </li>
+            <li>
+              <Card className="h-full p-[16px]">
+                <div className="mb-[4px] font-mono text-[12px] text-ink-primary">
+                  github.com/DOS/Rate
+                </div>
+                <a
+                  data-slot="link"
+                  href={GITHUB_ORG_URL}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-[14px] font-semibold text-fg-primary underline hover:text-brand-hover"
+                >
+                  {copy.discoveryGithubLabel}
+                </a>
+              </Card>
+            </li>
+          </ul>
+        </div>
+      </section>
+    </PageShell>
+  );
+}

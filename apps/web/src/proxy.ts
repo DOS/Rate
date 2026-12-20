@@ -54,16 +54,19 @@ const KNOWN_RATE_HOSTS: ReadonlySet<string> = new Set([
 ]);
 const MCP_SUBDOMAIN_WELL_KNOWN_PATHS: ReadonlySet<string> = new Set([
   '/.well-known/mcp.json',
+  '/.well-known/mcp/server-card.json',
   '/.well-known/agent-card.json',
   '/.well-known/ai-plugin.json',
 ]);
 const MCP_SUBDOMAIN_ROBOTS_ALLOW_PATHS: readonly string[] = [
   '/.well-known/mcp.json$',
+  '/.well-known/mcp/server-card.json$',
   '/.well-known/agent-card.json$',
   '/.well-known/ai-plugin.json$',
 ];
 const API_SUBDOMAIN_WELL_KNOWN_PATHS: ReadonlySet<string> = new Set([
   '/.well-known/mcp.json',
+  '/.well-known/mcp/server-card.json',
   '/.well-known/agent-card.json',
   '/.well-known/ai-plugin.json',
   '/.well-known/api-catalog',
@@ -73,6 +76,7 @@ const API_SUBDOMAIN_ROBOTS_ALLOW_PATHS: readonly string[] = [
   '/v1/openapi.json$',
   '/api/v1/rate/openapi.json$',
   '/.well-known/mcp.json$',
+  '/.well-known/mcp/server-card.json$',
   '/.well-known/agent-card.json$',
   '/.well-known/ai-plugin.json$',
   '/.well-known/api-catalog$',
@@ -566,6 +570,141 @@ export function isMcpAliasPath(pathname: string): boolean {
   return /^\/mcp\/?$/i.test(pathname);
 }
 
+/**
+ * Distinguishes MCP Streamable HTTP protocol requests on `/mcp` from browser,
+ * search-crawler, or Markdown documentation visits so `GET /mcp` can serve the
+ * dedicated Rate.vn MCP Server page while `POST`/`OPTIONS`/`DELETE` and explicit
+ * JSON/SSE `GET` probes continue rewriting to `/api/mcp`.
+ */
+export function isMcpProtocolRequest(
+  req: Pick<NextRequest, 'method' | 'headers'>
+): boolean {
+  const method = (req.method || 'GET').toUpperCase();
+  if (method !== 'GET' && method !== 'HEAD') {
+    return true;
+  }
+  const accept = req.headers.get('accept')?.toLowerCase() ?? '';
+  if (!accept) return false;
+  if (accept.includes('text/html') || accept.includes('text/markdown')) {
+    return false;
+  }
+  return (
+    accept.includes('text/event-stream') || accept.includes('application/json')
+  );
+}
+
+const PUBLIC_CONTENT_SIGNAL_HEADER = 'ai-train=yes, search=yes, ai-input=yes';
+
+const NON_PUBLIC_HTML_PREFIXES: readonly string[] = [
+  '/admin',
+  '/api',
+  '/email',
+  '/auth',
+  '/_next',
+  '/_vercel',
+  '/login',
+  '/register',
+  '/forgot-password',
+  '/two-factor-auth',
+  '/account',
+  '/watchlist',
+  '/business',
+];
+
+/**
+ * Returns true when a page pathname represents a public indexable HTML surface
+ * eligible for the `Content-Signal` header (excluding private, auth, email,
+ * owner portal, and internal routes; never blocks `/businesses`).
+ */
+export function isPublicIndexableHtmlPath(pathname: string): boolean {
+  if (
+    typeof pathname !== 'string' ||
+    pathname.length === 0 ||
+    pathname.length > MAX_PROXY_PATHNAME_LENGTH ||
+    !pathname.startsWith('/') ||
+    hasControlOrLoneSurrogate(pathname)
+  ) {
+    return false;
+  }
+  const stripped = pathname.replace(/^\/(?:vi|en|cs)(?=\/|$)/i, '') || '/';
+  const normalized =
+    stripped.length > 1 ? stripped.replace(/\/+$/, '').toLowerCase() : '/';
+  for (const segment of normalized.split('/')) {
+    if (segment && isProtoPollutionKey(segment)) {
+      return false;
+    }
+  }
+  for (const prefix of NON_PUBLIC_HTML_PREFIXES) {
+    if (normalized === prefix || normalized.startsWith(`${prefix}/`)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function renderMcpGuideMarkdown(): string {
+  return [
+    '# Rate.vn MCP Server',
+    '',
+    `Canonical Page: ${CANONICAL_RATE_ORIGIN}/mcp`,
+    `Canonical MCP Endpoint: https://${MCP_SUBDOMAIN_HOST}`,
+    `Compatibility Aliases: ${CANONICAL_RATE_ORIGIN}/api/mcp, POST ${CANONICAL_RATE_ORIGIN}/mcp`,
+    'Transport: Streamable HTTP (JSON-RPC 2.0, read-only, authentication not required)',
+    '',
+    'Rate.vn provides a public, read-only Model Context Protocol (MCP) server for verified product prices across 22 Vietnamese marketplaces and retailers, 5-star AI-audited reviews, listing URL audits, merchant trust scores, and cross-store combo cart optimization.',
+    '',
+    '## Quickstart Config (.mcp.json / Cursor / Claude Code)',
+    '',
+    '```json',
+    '{',
+    '  "mcpServers": {',
+    '    "rate-vn": {',
+    '      "type": "streamable-http",',
+    '      "url": "https://mcp.rate.vn"',
+    '    }',
+    '  }',
+    '}',
+    '```',
+    '',
+    '## Discovery & API Links',
+    '',
+    `- MCP Server Card (SEP-1649): ${CANONICAL_RATE_ORIGIN}/.well-known/mcp/server-card.json`,
+    `- Legacy MCP Descriptor: ${CANONICAL_RATE_ORIGIN}/.well-known/mcp.json`,
+    `- Rate.vn API & Developers Portal: ${CANONICAL_RATE_ORIGIN}/developers`,
+    `- OpenAPI 3.1.0 Specification: https://${API_SUBDOMAIN_HOST}/v1/openapi.json`,
+    `- Concise AI Guide: ${CANONICAL_RATE_ORIGIN}/llms.txt`,
+    `- Full AI Digest: ${CANONICAL_RATE_ORIGIN}/llms-full.txt`,
+    '- GitHub Repository: https://github.com/DOS/Rate',
+    '',
+  ].join('\n');
+}
+
+function enrichNotFoundMarkdownBody(baseBody: string): string {
+  const extraLines: string[] = [];
+  if (!baseBody.includes(`${CANONICAL_RATE_ORIGIN}/mcp`)) {
+    extraLines.push(`- Rate.vn MCP Server Guide: ${CANONICAL_RATE_ORIGIN}/mcp`);
+  }
+  if (
+    !baseBody.includes(
+      `${CANONICAL_RATE_ORIGIN}/.well-known/mcp/server-card.json`
+    )
+  ) {
+    extraLines.push(
+      `- MCP Server Card (SEP-1649): ${CANONICAL_RATE_ORIGIN}/.well-known/mcp/server-card.json`
+    );
+  }
+  if (!baseBody.includes('/api/v1/rate/lookup')) {
+    extraLines.push(
+      `- Search & Catalog Lookup Hint: ${CANONICAL_RATE_ORIGIN}/api/v1/rate/lookup?q=<product-or-brand>`
+    );
+  }
+  if (extraLines.length === 0) {
+    return baseBody;
+  }
+  const trimmed = baseBody.endsWith('\n') ? baseBody.slice(0, -1) : baseBody;
+  return `${trimmed}\n${extraLines.join('\n')}\n`;
+}
+
 function isDedicatedSubdomainHost(hostname: string | null): boolean {
   return hostname === MCP_SUBDOMAIN_HOST || hostname === API_SUBDOMAIN_HOST;
 }
@@ -1029,7 +1168,7 @@ async function refreshSupabaseSession(
 }
 
 const API_DISCOVERY_LINK_HEADER =
-  '</.well-known/api-catalog>; rel="api-catalog", </.well-known/mcp.json>; rel="mcp", </.well-known/agent-card.json>; rel="agent-card", </llms.txt>; rel="alternate"; type="text/plain", </llms-full.txt>; rel="alternate"; type="text/plain", </opensearch.xml>; rel="search"; type="application/opensearchdescription+xml"';
+  '</.well-known/api-catalog>; rel="api-catalog", <https://api.rate.vn/v1/openapi.json>; rel="service-desc"; type="application/openapi+json", </.well-known/mcp/server-card.json>; rel="mcp-server-card"; type="application/json", </.well-known/mcp.json>; rel="mcp", </.well-known/agent-card.json>; rel="agent-card", </llms.txt>; rel="alternate"; type="text/plain", </llms-full.txt>; rel="alternate"; type="text/plain", </opensearch.xml>; rel="search"; type="application/opensearchdescription+xml"';
 
 export function appendVaryHeader(
   response: Pick<NextResponse, 'headers'>,
@@ -1161,7 +1300,8 @@ export function localeProxy(req: NextRequest): NextResponse {
   if (hostname === API_SUBDOMAIN_HOST) {
     return handleApiSubdomain(req, pathname);
   }
-  if (isMcpAliasPath(pathname)) {
+  const isMcpPath = isMcpAliasPath(pathname);
+  if (isMcpPath && isMcpProtocolRequest(req)) {
     stripClientCspHeaders(req);
     const response = NextResponse.rewrite(
       buildInternalRewriteUrl(req, '/api/mcp'),
@@ -1172,7 +1312,15 @@ export function localeProxy(req: NextRequest): NextResponse {
       }
     );
     response.headers.set('X-Robots-Tag', SUBDOMAIN_NOINDEX_HEADER);
+    appendVaryHeader(response, 'Accept');
     return response;
+  }
+  if (isMcpPath && pathname !== '/mcp' && pathname !== '/mcp/') {
+    const canonicalMcpUrl = req.nextUrl.clone();
+    canonicalMcpUrl.pathname = '/mcp';
+    const redirectResponse = NextResponse.redirect(canonicalMcpUrl, 308);
+    appendVaryHeader(redirectResponse, 'Accept');
+    return redirectResponse;
   }
   if (isDirectNonLocalePath(pathname)) {
     stripClientCspHeaders(req);
@@ -1275,6 +1423,31 @@ export function localeProxy(req: NextRequest): NextResponse {
     return markdownResponse;
   }
 
+  if (wantsMarkdown && isMcpPath) {
+    const body = renderMcpGuideMarkdown();
+    const tokenEstimate = Math.max(1, Math.ceil(body.length / 4));
+    const mcpMarkdownResponse = new NextResponse(
+      req.method === 'HEAD' ? null : body,
+      {
+        status: 200,
+        headers: {
+          'Content-Type': 'text/markdown; charset=utf-8',
+          'Content-Signal': PUBLIC_CONTENT_SIGNAL_HEADER,
+          'X-Markdown-Tokens': String(tokenEstimate),
+          'Cache-Control':
+            'public, s-maxage=3600, stale-while-revalidate=86400',
+        },
+      }
+    );
+    appendVaryHeader(mcpMarkdownResponse, 'Accept');
+    appendLinkHeader(mcpMarkdownResponse, API_DISCOVERY_LINK_HEADER);
+    appendLinkHeader(
+      mcpMarkdownResponse,
+      `<${CANONICAL_RATE_ORIGIN}/mcp>; rel="canonical"`
+    );
+    return mcpMarkdownResponse;
+  }
+
   if (wantsMarkdown && !isKnownHtmlOnlyPagePath(pathname)) {
     const acceptLanguageHeader = req.headers.get('accept-language');
     const markdownLocale = hasValidCookieLocale
@@ -1283,11 +1456,13 @@ export function localeProxy(req: NextRequest): NextResponse {
           acceptLanguageHeader,
           routing.defaultLocale
         );
-    const body = renderNotFoundMarkdown({
-      path: pathname,
-      locale: markdownLocale,
-      observedAt: new Date().toISOString(),
-    });
+    const body = enrichNotFoundMarkdownBody(
+      renderNotFoundMarkdown({
+        path: pathname,
+        locale: markdownLocale,
+        observedAt: new Date().toISOString(),
+      })
+    );
     const tokenEstimate = Math.max(1, Math.ceil(body.length / 4));
     const notFoundMarkdownResponse = new NextResponse(
       req.method === 'HEAD' ? null : body,
@@ -1295,7 +1470,7 @@ export function localeProxy(req: NextRequest): NextResponse {
         status: 404,
         headers: {
           'Content-Type': 'text/markdown; charset=utf-8',
-          'Content-Signal': 'ai-train=yes, search=yes, ai-input=yes',
+          'Content-Signal': PUBLIC_CONTENT_SIGNAL_HEADER,
           'X-Markdown-Tokens': String(tokenEstimate),
           'Cache-Control': 'no-store',
           'X-Robots-Tag': 'noindex',
@@ -1364,8 +1539,15 @@ export function localeProxy(req: NextRequest): NextResponse {
         ?.toLowerCase()
         .startsWith('text/markdown')
     );
-    if (cleanMarkdownPath) {
+    if (cleanMarkdownPath || isMcpPath) {
       appendVaryHeader(response, 'Accept');
+    }
+    if (
+      response.status === 200 &&
+      !isAlreadyMarkdown &&
+      isPublicIndexableHtmlPath(pathname)
+    ) {
+      response.headers.set('Content-Signal', PUBLIC_CONTENT_SIGNAL_HEADER);
     }
     appendLinkHeader(response, API_DISCOVERY_LINK_HEADER);
     if (cleanMarkdownPath && !isAlreadyMarkdown) {
@@ -1381,6 +1563,11 @@ export function localeProxy(req: NextRequest): NextResponse {
         response,
         `<${alternateHref}>; rel="alternate"; type="text/markdown"`
       );
+    } else if (isMcpPath && !isAlreadyMarkdown) {
+      appendLinkHeader(
+        response,
+        `<${CANONICAL_RATE_ORIGIN}/mcp>; rel="alternate"; type="text/markdown"`
+      );
     }
   }
   return response;
@@ -1393,21 +1580,19 @@ export async function proxy(req: NextRequest): Promise<NextResponse> {
   const isMarkdownRewrite = Boolean(
     rewriteTarget && rewriteTarget.includes('/api/v1/rate/markdown')
   );
-  const isMarkdownNotFound =
-    response.status === 404 &&
-    Boolean(
-      response.headers
-        .get('content-type')
-        ?.toLowerCase()
-        .startsWith('text/markdown')
-    );
-  // Redirects, dedicated API/MCP subdomains, /mcp alias, and stateless discovery routes skip cookie session refresh.
+  const isMarkdownResponse = Boolean(
+    response.headers
+      .get('content-type')
+      ?.toLowerCase()
+      .startsWith('text/markdown')
+  );
+  // Redirects, dedicated API/MCP subdomains, /mcp protocol alias, and stateless discovery routes skip cookie session refresh.
   if (
     isDedicatedSubdomainHost(hostname) ||
-    isMcpAliasPath(req.nextUrl.pathname) ||
+    (isMcpAliasPath(req.nextUrl.pathname) && isMcpProtocolRequest(req)) ||
     isDirectNonLocalePath(req.nextUrl.pathname) ||
     isMarkdownRewrite ||
-    isMarkdownNotFound ||
+    isMarkdownResponse ||
     (response.status >= 300 && response.status < 400)
   ) {
     return response;

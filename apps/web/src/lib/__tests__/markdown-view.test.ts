@@ -2668,6 +2668,7 @@ async function runTests() {
         discoveredPages.length >= 20,
         'Expected to discover App Router pages under src/app/[locale]'
       );
+      const { isMcpAliasPath } = await import('../../proxy');
       for (const routePattern of discoveredPages) {
         const samplePath = routePattern
           .replace('[versus]', 'apple-iphone-16-vs-samsung-galaxy-s25')
@@ -2675,7 +2676,8 @@ async function runTests() {
           .replace('[id]', 'sample-id');
         assert.ok(
           isMarkdownNegotiablePath(samplePath) ||
-            isKnownHtmlOnlyPagePath(samplePath),
+            isKnownHtmlOnlyPagePath(samplePath) ||
+            isMcpAliasPath(samplePath),
           `App Router page ${routePattern} (sample ${samplePath}) must not be misclassified as 404 Markdown`
         );
       }
