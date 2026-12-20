@@ -1004,9 +1004,6 @@ function inferEvidencedIssuingAuthority(normalizedCertNumber: string): string {
   if (/\/CBMP-QLD$/i.test(normalizedCertNumber)) {
     return 'Drug Administration of Vietnam (CBMP-QLD)';
   }
-  if (VN_DRUG_REG_EXACT_RE.test(normalizedCertNumber)) {
-    return 'Drug Administration of Vietnam (DAV)';
-  }
   if (/\/BTTTT$/i.test(normalizedCertNumber)) {
     return 'Ministry of Information and Communications (BTTTT)';
   }
@@ -1095,7 +1092,9 @@ const ATTP_SELF_DECL_LABELED_RE =
 const VN_DRUG_REG_TOKEN_RE =
   /(?<![A-Z0-9/.-])((?:VN|VD|VS|QL[ĐD]B|GC)-\d{3,6}-\d{2})(?![A-Z0-9/-])/giu;
 const VN_DRUG_REG_CONTEXT_RE =
-  /(?<![\p{L}\d])(?:s[oố]\s{1,2}(?:[đd][aă]ng\s{1,2}k[yý](?!\s{1,2}(?:kinh\s{1,2}doanh|doanh\s{1,2}nghi[eệ]p|b[aả]o\s{1,2}h[aà]nh))(?:\s{1,2}(?:thu[oố]c|l[uư]u\s{1,2}h[aà]nh|s[aả]n\s{1,2}ph[aẩ]m))?|gi[aấ]y\s{1,2}(?:[đd][aă]ng\s{1,2}k[yý]|ph[eé]p)\s{1,2}l[uư]u\s{1,2}h[aà]nh|[đd]k)|s[đd]k)(?![\p{L}\d])/iu;
+  /(?<![\p{L}\d])(?:s[oố][^\S\r\n]{1,2}(?:[đd][aă]ng[^\S\r\n]{1,2}k[yý](?![^\S\r\n]{1,2}(?:kinh[^\S\r\n]{1,2}doanh|doanh[^\S\r\n]{1,2}nghi[eệ]p|b[aả]o[^\S\r\n]{1,2}h[aà]nh))(?:[^\S\r\n]{1,2}(?:thu[oố]c|l[uư]u[^\S\r\n]{1,2}h[aà]nh|s[aả]n[^\S\r\n]{1,2}ph[aẩ]m))?|gi[aấ]y[^\S\r\n]{1,2}(?:[đd][aă]ng[^\S\r\n]{1,2}k[yý]|ph[eé]p)[^\S\r\n]{1,2}l[uư]u[^\S\r\n]{1,2}h[aà]nh|[đd]k(?:[^\S\r\n]{1,2}(?:thu[oố]c|l[uư]u[^\S\r\n]{1,2}h[aà]nh))?)|s[đd]k)(?![\p{L}\d])(?:\)?[^\S\r\n]{0,2}[:#=-][^\S\r\n]{0,2}\(?|[^\S\r\n]{1,2}\(?)$/iu;
+const VN_DRUG_REG_LIST_SEP_RE =
+  /^(?:[^\S\r\n]{0,2}[,/&][^\S\r\n]{0,2}(?:(?:v[aà]|ho[aặ]c)[^\S\r\n]{1,2})?|[^\S\r\n]{1,2}(?:v[aà]|ho[aặ]c)[^\S\r\n]{1,2})$/iu;
 const ATTP_SELF_DECL_COMPLETE_LABELED_TOKEN_RE =
   /^(?:\d{1,5}\/[A-Z0-9Đ._-]{2,24}\/(?:19|20)\d{2}|\d{1,5}\/(?:19|20)\d{2}\/[A-Z0-9Đ._-]{2,24})$/iu;
 
@@ -1242,6 +1241,9 @@ function containsSensitiveDigitRun(text: string, scanLetterPrefixedDigits = fals
 function isValidCertFallbackToken(certType: ExtractedCertificationType, value: string): boolean {
   const trimmed = sanitizeText(value, MAX_CERT_NUMBER_LENGTH);
   if (!trimmed) return false;
+  if (certType === 'attp_self_declaration' && VN_DRUG_REG_EXACT_RE.test(trimmed)) {
+    return false;
+  }
   if (
     CERT_FALLBACK_STRUCTURED_TOKEN_RE.test(trimmed) &&
     CERT_FALLBACK_HAS_DELIMITER_RE.test(trimmed) &&
@@ -1515,11 +1517,13 @@ function extractCertsFromFreeText(
   );
 
   // 9. Vietnam Drug Administration (DAV) drug registration numbers (VN-, VD-, VS-, QLDB-, GC-)
-  // Require either an explicit drug-registration attribute context or a same-line
-  // Vietnamese registration label ("So dang ky", "SDK") so electronics/appliance
-  // model codes like GC-0245-16 or VS-1234-21 are never misclassified as DAV drugs.
+  // Require either an explicit drug-registration attribute context or direct binding to
+  // a same-line Vietnamese registration label ("So dang ky", "SDK") so unrelated prose,
+  // clause breaks, or appliance model codes like GC-0245-16 / VS-1234-21 are never
+  // misclassified as DAV drugs.
   VN_DRUG_REG_TOKEN_RE.lastIndex = 0;
   let drugRegMatches = 0;
+  let prevDrugRegEnd = -1;
   let drugRegMatch: RegExpExecArray | null;
   while ((drugRegMatch = VN_DRUG_REG_TOKEN_RE.exec(text)) !== null) {
     drugRegMatches += 1;
@@ -1527,13 +1531,21 @@ function extractCertsFromFreeText(
     const token = drugRegMatch[1];
     if (!token) continue;
     let hasDrugContext = options?.allowUnlabeledDrugReg === true;
+    if (!hasDrugContext && prevDrugRegEnd >= 0 && drugRegMatch.index - prevDrugRegEnd <= 16) {
+      const gap = text.slice(prevDrugRegEnd, drugRegMatch.index);
+      hasDrugContext = VN_DRUG_REG_LIST_SEP_RE.test(gap);
+    }
     if (!hasDrugContext) {
       const lastNewline = text.lastIndexOf('\n', drugRegMatch.index);
-      const windowStart = Math.max(lastNewline + 1, drugRegMatch.index - 120);
+      const windowStart = Math.max(lastNewline + 1, drugRegMatch.index - 80);
       const linePrefix = text.slice(windowStart, drugRegMatch.index);
       hasDrugContext = VN_DRUG_REG_CONTEXT_RE.test(linePrefix);
     }
-    if (!hasDrugContext) continue;
+    if (!hasDrugContext) {
+      prevDrugRegEnd = -1;
+      continue;
+    }
+    prevDrugRegEnd = drugRegMatch.index + drugRegMatch[0].length;
     recordCert('attp_registration', token, {
       authorityOverride: 'Drug Administration of Vietnam (DAV)',
       dbCertTypeOverride: 'other',
@@ -1853,9 +1865,7 @@ export function extractRegulatoryCertifications(
     }
     const explicitType = classifyCertAttributeName(attr.foldedName);
     const allowUnlabeledDrugReg =
-      isDrugRegistrationAttrName(attr.foldedName) ||
-      explicitType === 'attp_registration' ||
-      explicitType === 'attp_self_declaration';
+      isDrugRegistrationAttrName(attr.foldedName) || explicitType === 'attp_registration';
     if (explicitType) {
       // First parse any explicit structured tokens inside the attribute value.
       const matchedExplicitToken = extractCertsFromFreeText(attr.rawValue, certs, seen, {
@@ -1991,7 +2001,16 @@ export function extractProductOrigin(
     }
 
     const mpn = normalizeBrandMpn(trimmed);
-    if (!mpn || extractedCertNumberSet.has(mpn)) return;
+    if (!mpn) return;
+    if (extractedCertNumberSet.has(mpn)) {
+      rejected.push({
+        kind: 'identifier',
+        reason: 'invalid_mpn',
+        field,
+        redacted_hint: redactHint(trimmed, 'cert_number_collision'),
+      });
+      return;
+    }
     const embeddedMarketCodes = extractMarketCodes(mpn);
     const embeddedMarket = embeddedMarketCodes.length === 1 ? embeddedMarketCodes[0]! : null;
     pushIdentifier({
