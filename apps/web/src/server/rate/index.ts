@@ -1489,16 +1489,17 @@ export function getCachedMerchantProfileById(
 }
 
 export const getCachedRatePlatformStats = cache(async () => {
-  const stats = await withRateDataCache(
-    _getRatePlatformStats,
-    ['rate-platform-stats'],
-    {
+  // Run platform stats and published item count concurrently (DOS/Rate#4513).
+  // `getItemCount()` catches all errors internally and returns `null`, so
+  // error semantics match the sequential path identically.
+  const [stats, itemCount] = await Promise.all([
+    withRateDataCache(_getRatePlatformStats, ['rate-platform-stats'], {
       revalidate: 600,
       tags: [RATE_CACHE_TAGS.STATS],
-    }
-  )();
-  // RATE_ITEM_MODEL on: "products tracked" counts Items (#1155).
-  const itemCount = await getItemCount();
+    })(),
+    // RATE_ITEM_MODEL on: "products tracked" counts Items (#1155).
+    getItemCount(),
+  ]);
   const counted =
     itemCount == null ? stats : { ...stats, masterProductsCount: itemCount };
   // A review's product link goes to the Item page, not to a master slug the
@@ -1525,16 +1526,176 @@ export const getCachedRatePlatformStats = cache(async () => {
   }
 });
 
+const POPULATED_CATEGORIES_PROBE_CONCURRENCY = 10;
+const POPULATED_CATEGORIES_NULL_PAGE_SIZE = 1000;
+const POPULATED_CATEGORIES_NULL_MAX_PAGES = 50;
+
+async function _fetchPopulatedCategorySlugs(): Promise<string[]> {
+  const supabase = getRateClient();
+  // Focused lightweight query decoupled from getRatePlatformStats() (which
+  // queries reviews, review_flags, price_history, merchants, and item links).
+  const catsRes = await supabase
+    .from('categories')
+    .select('id, slug, display_order')
+    .order('display_order', { ascending: true });
+  if (catsRes.error) {
+    throw new RateDataUnavailableError(
+      'populated category slugs',
+      catsRes.error
+    );
+  }
+  const categories = safeDenseArrayElements(catsRes.data, 500)
+    .filter(isPlainRecord)
+    .map((row) => ({
+      id: sanitizeCachedEntityId(ownProp(row, 'id')),
+      slug: sanitizeCachedProductSlug(ownProp(row, 'slug')),
+    }))
+    .filter((row) => row.id.length > 0 && row.slug.length > 0);
+  if (categories.length === 0) return [];
+
+  const catSlugById = new Map<string, string>();
+  for (const cat of categories) {
+    catSlugById.set(cat.id, cat.slug);
+  }
+
+  // Run indexed LIMIT 1 existence probes per category with bounded concurrency
+  // alongside the first page of legacy rows with category_id IS NULL (DOS/Rate#4513).
+  const firstNullCatRead = supabase
+    .from('master_products')
+    .select('id, slug, name, model, category_id, metadata, specifications')
+    .eq('status', 'published')
+    .is('category_id', null)
+    .order('id', { ascending: true })
+    .range(0, POPULATED_CATEGORIES_NULL_PAGE_SIZE - 1);
+
+  const populatedSlugs = new Set<string>();
+  for (
+    let offset = 0;
+    offset < categories.length;
+    offset += POPULATED_CATEGORIES_PROBE_CONCURRENCY
+  ) {
+    const batch = categories.slice(
+      offset,
+      offset + POPULATED_CATEGORIES_PROBE_CONCURRENCY
+    );
+    const batchResults = await Promise.all(
+      batch.map((cat) =>
+        supabase
+          .from('master_products')
+          .select('id')
+          .eq('status', 'published')
+          .eq('category_id', cat.id)
+          .limit(1)
+      )
+    );
+    for (let i = 0; i < batch.length; i += 1) {
+      const res = batchResults[i]!;
+      if (res.error) {
+        throw new RateDataUnavailableError(
+          'populated category slugs',
+          res.error
+        );
+      }
+      if (safeDenseArrayElements(res.data, 1).length > 0) {
+        populatedSlugs.add(batch[i]!.slug);
+      }
+    }
+  }
+
+  const firstNullCatRes = await firstNullCatRead;
+  if (firstNullCatRes.error) {
+    throw new RateDataUnavailableError(
+      'populated category slugs',
+      firstNullCatRes.error
+    );
+  }
+
+  const collectNullCatRows = (rows: unknown[]): void => {
+    for (const row of rows) {
+      if (!isPlainRecord(row)) continue;
+      const resolvedSlug = getMasterProductCategorySlug(
+        row as unknown as MasterProduct,
+        catSlugById
+      );
+      if (resolvedSlug) populatedSlugs.add(resolvedSlug);
+    }
+  };
+
+  const firstNullRows = safeDenseArrayElements(
+    firstNullCatRes.data,
+    POPULATED_CATEGORIES_NULL_PAGE_SIZE
+  );
+  collectNullCatRows(firstNullRows);
+
+  // Page through any additional category_id IS NULL rows if a full page came back.
+  if (
+    firstNullRows.length >= POPULATED_CATEGORIES_NULL_PAGE_SIZE &&
+    populatedSlugs.size < categories.length
+  ) {
+    let hitNullCap = true;
+    for (let page = 1; page < POPULATED_CATEGORIES_NULL_MAX_PAGES; page += 1) {
+      if (populatedSlugs.size >= categories.length) {
+        hitNullCap = false;
+        break;
+      }
+      const from = page * POPULATED_CATEGORIES_NULL_PAGE_SIZE;
+      const to = from + POPULATED_CATEGORIES_NULL_PAGE_SIZE - 1;
+      const { data, error } = await supabase
+        .from('master_products')
+        .select('id, slug, name, model, category_id, metadata, specifications')
+        .eq('status', 'published')
+        .is('category_id', null)
+        .order('id', { ascending: true })
+        .range(from, to);
+      if (error) {
+        throw new RateDataUnavailableError('populated category slugs', error);
+      }
+      const rows = safeDenseArrayElements(
+        data,
+        POPULATED_CATEGORIES_NULL_PAGE_SIZE
+      );
+      collectNullCatRows(rows);
+      if (rows.length < POPULATED_CATEGORIES_NULL_PAGE_SIZE) {
+        hitNullCap = false;
+        break;
+      }
+    }
+    if (hitNullCap && populatedSlugs.size < categories.length) {
+      log.warn(
+        'null-category pagination cap reached; returning populated slugs discovered so far',
+        {
+          discoveredCount: populatedSlugs.size,
+          totalCategories: categories.length,
+        }
+      );
+    }
+  }
+
+  return categories
+    .filter((cat) => populatedSlugs.has(cat.slug))
+    .map((cat) => cat.slug);
+}
+
+const _getCachedPopulatedCategorySlugsData = cache(() =>
+  withRateDataCache(
+    _fetchPopulatedCategorySlugs,
+    ['rate-populated-category-slugs'],
+    {
+      revalidate: 600,
+      tags: [
+        RATE_CACHE_TAGS.STATS,
+        RATE_CACHE_TAGS.CATEGORIES,
+        RATE_CACHE_TAGS.PRODUCTS,
+      ],
+    }
+  )()
+);
+
 /** Slugs of categories that currently have at least one published product. */
 export async function getCachedPopulatedCategorySlugs(): Promise<string[]> {
   try {
-    const stats = await getCachedRatePlatformStats();
-    if (!safeIsArray(stats?.categoriesWithCounts)) return [];
-    return stats.categoriesWithCounts
-      .filter(
-        (cat) => Number.isFinite(cat.productCount) && cat.productCount > 0
-      )
-      .map((cat) => cat.slug);
+    const slugs = await _getCachedPopulatedCategorySlugsData();
+    return safeIsArray(slugs) ? [...slugs] : [];
   } catch {
     return [];
   }

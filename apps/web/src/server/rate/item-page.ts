@@ -722,35 +722,30 @@ const _getCachedUnknownByOffer = cache(
   }
 );
 
-/**
- * Everything the Item page shows per size, read through the same cached
- * per-master readers as the variant pages (DOS/Rate#1154). A size whose
- * master is gone, or whose read fails, is left out rather than shown with no
- * offers; so is the "storage not stated" group when its read fails. The size
- * the page renders is read again by the page itself, which fails as before.
- */
-export async function loadItemPageContext(
-  item: RateItem,
-  variants: readonly RateItemVariant[],
-  deps?: ItemPageDeps
-): Promise<ItemPageContext> {
-  const safeItem = normalizeRateItem(item);
-  if (!safeItem) {
-    return {
-      item: emptyRateItem(),
-      variants: [],
-      unknownOffers: [],
-      unknownByOffer: {},
-    };
-  }
-  const resolvedDeps = resolveDeps(deps);
-  const safeVariants: RateItemVariant[] = [];
-  for (const rawVariant of denseArrayElements(variants)) {
-    const normalized = normalizeRateItemVariant(rawVariant);
-    if (normalized) safeVariants.push(normalized);
-  }
+const ITEM_PAGE_CONTEXT_DEP_KEYS = [
+  'getMasterProductBySlug',
+  'getMasterProductOffers',
+  'getMasterProductPriceHistory',
+  'getItemUnknownVariantOffers',
+  'getUnknownPriceHistory',
+  'computeRadarSignal',
+] as const;
 
-  const [loaded, unknownOffers] = await Promise.all([
+function hasCustomContextDeps(deps?: ItemPageDeps): boolean {
+  const safeDeps = isPlainRecord(deps) ? deps : null;
+  if (!safeDeps) return false;
+  for (const key of ITEM_PAGE_CONTEXT_DEP_KEYS) {
+    if (readDepFn(safeDeps, key) !== null) return true;
+  }
+  return false;
+}
+
+async function _loadItemPageContextImpl(
+  safeItem: RateItem,
+  safeVariants: readonly RateItemVariant[],
+  resolvedDeps: ResolvedItemPageDeps
+): Promise<ItemPageContext> {
+  const [loaded, { unknownOffers, unknownByOffer }] = await Promise.all([
     Promise.all(
       safeVariants.map(async (variant): Promise<ItemPageVariant | null> => {
         try {
@@ -787,6 +782,8 @@ export async function loadItemPageContext(
         }
       })
     ),
+    // Chain unknownOffers -> unknownByOffer in parallel with variant reads so
+    // unknown-size history verdicts never wait for every variant to settle.
     resolvedDeps
       .getItemUnknownVariantOffers(safeItem.id, safeItem.slug)
       .then(normalizeOfferList)
@@ -798,29 +795,82 @@ export async function loadItemPageContext(
           ...(details.code ? { code: details.code } : {}),
         });
         return [] as MerchantOffer[];
+      })
+      .then(async (offers) => {
+        const byOffer =
+          offers.length === 0
+            ? {}
+            : await resolvedDeps
+                .getUnknownPriceHistory(safeItem.id, safeItem.slug, offers)
+                .then(normalizeByOfferMap)
+                .catch((err: unknown) => {
+                  const details = readErrorDetails(err);
+                  log.error('unknown-size history read failed; no verdicts', {
+                    item: safeItem.slug,
+                    message: details.message,
+                    ...(details.code ? { code: details.code } : {}),
+                  });
+                  return {};
+                });
+        return { unknownOffers: offers, unknownByOffer: byOffer };
       }),
   ]);
-  const unknownByOffer =
-    unknownOffers.length === 0
-      ? {}
-      : await resolvedDeps
-          .getUnknownPriceHistory(safeItem.id, safeItem.slug, unknownOffers)
-          .then(normalizeByOfferMap)
-          .catch((err: unknown) => {
-            const details = readErrorDetails(err);
-            log.error('unknown-size history read failed; no verdicts', {
-              item: safeItem.slug,
-              message: details.message,
-              ...(details.code ? { code: details.code } : {}),
-            });
-            return {};
-          });
   return {
     item: safeItem,
     variants: loaded.filter((v): v is ItemPageVariant => v !== null),
     unknownOffers,
     unknownByOffer,
   };
+}
+
+// Request-scoped deduplication keyed on primitive serialized item + variants
+// so generateMetadata and ProductDetailView share a single lookup even when
+// resolveItemRoute produces distinct normalized object references per call.
+const _loadCachedItemPageContext = cache(
+  (itemJson: string, variantsJson: string): Promise<ItemPageContext> => {
+    const safeItem = JSON.parse(itemJson) as RateItem;
+    const safeVariants = JSON.parse(variantsJson) as RateItemVariant[];
+    return _loadItemPageContextImpl(
+      safeItem,
+      safeVariants,
+      resolveDeps(undefined)
+    );
+  }
+);
+
+/**
+ * Everything the Item page shows per size, read through the same cached
+ * per-master readers as the variant pages (DOS/Rate#1154). A size whose
+ * master is gone, or whose read fails, is left out rather than shown with no
+ * offers; so is the "storage not stated" group when its read fails. The size
+ * the page renders is read again by the page itself, which fails as before.
+ */
+export async function loadItemPageContext(
+  item: RateItem,
+  variants: readonly RateItemVariant[],
+  deps?: ItemPageDeps
+): Promise<ItemPageContext> {
+  const safeItem = normalizeRateItem(item);
+  if (!safeItem) {
+    return {
+      item: emptyRateItem(),
+      variants: [],
+      unknownOffers: [],
+      unknownByOffer: {},
+    };
+  }
+  const safeVariants: RateItemVariant[] = [];
+  for (const rawVariant of denseArrayElements(variants)) {
+    const normalized = normalizeRateItemVariant(rawVariant);
+    if (normalized) safeVariants.push(normalized);
+  }
+  if (hasCustomContextDeps(deps)) {
+    return _loadItemPageContextImpl(safeItem, safeVariants, resolveDeps(deps));
+  }
+  return _loadCachedItemPageContext(
+    JSON.stringify(safeItem),
+    JSON.stringify(safeVariants)
+  );
 }
 
 /**

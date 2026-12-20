@@ -1262,28 +1262,44 @@ export default async function Home({
 }) {
   const { locale } = await params;
   setRequestLocale(locale);
-  const [tRate, tHome, rawMessages] = await Promise.all([
-    getTranslations({ locale, namespace: 'rate' }),
-    getTranslations({ locale, namespace: 'homePage' }),
-    getMessages(),
-  ]);
-  const allMessages = (rawMessages ?? {}) as Record<string, unknown>;
 
   let masterProducts: MasterProduct[] = [];
+  let gridProducts: MasterProduct[] = [];
+  let popularHomeBattles: ReturnType<typeof buildHomePopularBattles> = [];
   let merchants: MerchantSummary[] = [];
   let dealRadar: CrossPlatformDealRadarResponse | null = null;
   let platformStats: RatePlatformStats = EMPTY_RATE_PLATFORM_STATS;
 
+  // Run i18n bundles and all independent data reads concurrently, chaining
+  // item grouping directly onto loadHomeMasterProducts() so it never waits
+  // for merchants, stats, or Deal Radar to settle (DOS/Rate#4513).
   // Each section degrades on its own: one failed read (nothing is cached for
   // it) must not blank the sections that did load.
-  const [productsRes, merchantsRes, statsRes, radarRes] =
-    await Promise.allSettled([
-      loadHomeMasterProducts(),
+  const [
+    [tRate, tHome, rawMessages],
+    [productsRes, merchantsRes, statsRes, radarRes],
+  ] = await Promise.all([
+    Promise.all([
+      getTranslations({ locale, namespace: 'rate' }),
+      getTranslations({ locale, namespace: 'homePage' }),
+      getMessages(),
+    ]),
+    Promise.allSettled([
+      loadHomeMasterProducts().then(async (masterProducts) => ({
+        masterProducts,
+        ...(await resolveHomeGroupedCatalog(masterProducts)),
+      })),
       getCachedMerchantsList(),
       getCachedRatePlatformStats(),
       getCrossPlatformDealRadar({ categorySlug: 'all', limit: 50 }),
-    ]);
-  if (productsRes.status === 'fulfilled') masterProducts = productsRes.value;
+    ]),
+  ]);
+  const allMessages = (rawMessages ?? {}) as Record<string, unknown>;
+  if (productsRes.status === 'fulfilled') {
+    masterProducts = productsRes.value.masterProducts;
+    gridProducts = productsRes.value.gridProducts;
+    popularHomeBattles = productsRes.value.popularHomeBattles;
+  }
   if (merchantsRes.status === 'fulfilled') merchants = merchantsRes.value;
   if (statsRes.status === 'fulfilled') platformStats = statsRes.value;
   if (radarRes.status === 'fulfilled') dealRadar = radarRes.value;
@@ -1302,10 +1318,6 @@ export default async function Home({
   for (const c of platformStats.categoriesWithCounts) {
     catSlugById.set(c.id, c.slug);
   }
-
-  // RATE_ITEM_MODEL on: one grid card and one 1v1 battle slot per Item (DOS/Rate#1155, #1808).
-  const { gridProducts, popularHomeBattles } =
-    await resolveHomeGroupedCatalog(masterProducts);
   const quickCompareSlugs = buildHomeQuickCompareSlugs(
     gridProducts,
     catSlugById

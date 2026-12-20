@@ -2,6 +2,13 @@ import { Suspense } from 'react';
 import type { Metadata } from 'next';
 import StaticPageJsonLd from '@/components/seo/StaticPageJsonLd';
 import { defaultTwitterCard, pageOpenGraph } from '@/lib/seo';
+import {
+  INSPECT_CANONICAL_URL,
+  INSPECT_SPEAKABLE_SELECTORS,
+  INSPECT_WEBAPP_ID,
+  buildInspectWebApplicationNode,
+  getInspectDateModified,
+} from '@/lib/inspect-seo';
 import { getTranslations, setRequestLocale } from 'next-intl/server';
 import {
   getCachedInspectProductOrShopUrl,
@@ -28,13 +35,12 @@ export async function generateMetadata({
   params: Promise<{ locale: string }>;
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }): Promise<Metadata> {
-  const { locale } = await params;
-  const sp = await searchParams;
+  const [{ locale }, sp] = await Promise.all([params, searchParams]);
   const lang = normalizeRateLocale(locale);
   const t = await getTranslations({ locale: lang, namespace: 'inspect' });
   const title = t('metaTitle');
   const description = t('metaDescription');
-  const canonicalUrl = 'https://rate.vn/inspect';
+  const canonicalUrl = INSPECT_CANONICAL_URL;
   const openGraph = {
     ...pageOpenGraph(lang, canonicalUrl),
     title,
@@ -65,14 +71,9 @@ export default async function InspectPage({
   params: Promise<{ locale: string }>;
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
-  const { locale } = await params;
+  const [{ locale }, sp] = await Promise.all([params, searchParams]);
   setRequestLocale(locale);
   const lang = normalizeRateLocale(locale);
-  const [t, tNav] = await Promise.all([
-    getTranslations({ locale: lang, namespace: 'inspect' }),
-    getTranslations({ locale: lang, namespace: 'rate.nav' }),
-  ]);
-  const sp = await searchParams;
   const rawQ = sp.q ?? sp.url ?? '';
   const initialQuery = (Array.isArray(rawQ) ? rawQ[0] : rawQ)?.trim() || '';
   const skipServerLookup = isOriginCodeCandidate(initialQuery);
@@ -82,14 +83,26 @@ export default async function InspectPage({
   // and pushing the footer down (DOS/Rate#763). Raw IMEIs, 1D barcodes, and
   // non-URL QR payloads are verified client-side in the Origin tab and skip
   // server-side inspect lookups (DOS/Rate#4320, DOS/Rate#4331).
-  const [initialInspection, populatedCategorySlugs] = await Promise.all([
-    skipServerLookup
-      ? Promise.resolve(null)
-      : getCachedInspectProductOrShopUrl(
-          initialQuery || SAMPLE_AUDIT_URLS[0]!.query
-        ).catch(() => null),
-    getCachedPopulatedCategorySlugs(),
-  ]);
+  // Run i18n bundles, inspect lookup, and populated category slugs concurrently (DOS/Rate#4513).
+  const [t, tNav, initialInspection, populatedCategorySlugs] =
+    await Promise.all([
+      getTranslations({ locale: lang, namespace: 'inspect' }),
+      getTranslations({ locale: lang, namespace: 'rate.nav' }),
+      skipServerLookup
+        ? Promise.resolve(null)
+        : getCachedInspectProductOrShopUrl(
+            initialQuery || SAMPLE_AUDIT_URLS[0]!.query
+          ).catch(() => null),
+      getCachedPopulatedCategorySlugs(),
+    ]);
+
+  const inspectDateModified = getInspectDateModified();
+  const inspectWebApplicationNode = buildInspectWebApplicationNode({
+    locale: lang,
+    metaTitle: t('metaTitle'),
+    metaDescription: t('metaDescription'),
+    dateModified: inspectDateModified,
+  });
 
   return (
     <ClientMessages scope="inspect">
@@ -107,6 +120,10 @@ export default async function InspectPage({
             descriptionKey="metaDescription"
             breadcrumb
             breadcrumbLabel={tNav('inspect')}
+            dateModified={inspectDateModified}
+            speakableSelectors={INSPECT_SPEAKABLE_SELECTORS}
+            mainEntityId={INSPECT_WEBAPP_ID}
+            extraNodes={[inspectWebApplicationNode]}
           />
         )}
         <Suspense
