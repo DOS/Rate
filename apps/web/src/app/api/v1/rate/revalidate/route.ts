@@ -1,11 +1,16 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { revalidatePath, revalidateTag } from 'next/cache';
-import { type NextRequest, NextResponse } from 'next/server';
+import { after, type NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import {
   isSafeRevalidationPath,
   resolveRevalidationTargets,
 } from '@/server/rate';
+import {
+  buildIndexNowUrlsFromRevalidation,
+  getConfiguredIndexNowKey,
+  submitIndexNowUrls,
+} from '@/lib/indexnow';
 import { createLogger } from '@/lib/logger';
 import { routing } from '@/lib/navigation';
 import {
@@ -315,6 +320,39 @@ export function extractProvidedToken(request: NextRequest): string | null {
  */
 const REVALIDATE_MAX_BODY_BYTES = 65_536;
 
+function scheduleIndexNowPush(urls: readonly string[]): {
+  readonly scheduled: boolean;
+  readonly count: number;
+} {
+  if (urls.length === 0 || !getConfiguredIndexNowKey()) {
+    return { scheduled: false, count: 0 };
+  }
+
+  const runPush = () =>
+    submitIndexNowUrls(urls)
+      .then((res) => {
+        if (!res.ok) {
+          log.warn('IndexNow push failed (non-blocking)', {
+            reason: res.reason,
+            status: res.status,
+          });
+        }
+      })
+      .catch(() => {
+        // Fail-open: never surface IndexNow errors to revalidation callers.
+      });
+
+  try {
+    after(runPush);
+  } catch {
+    // Outside Next.js requestAsyncStorage (e.g., standalone unit tests):
+    // fire-and-forget without blocking the revalidation response.
+    void runPush();
+  }
+
+  return { scheduled: true, count: urls.length };
+}
+
 export async function OPTIONS() {
   return new NextResponse(null, {
     status: 204,
@@ -428,6 +466,13 @@ export async function POST(request: NextRequest) {
       }
     }
 
+    const indexNowUrls = buildIndexNowUrlsFromRevalidation({
+      paths: revalidatedPaths,
+      categories: parsed.data.categories,
+      tags: revalidatedTags,
+    });
+    const indexNow = scheduleIndexNowPush(indexNowUrls);
+
     return NextResponse.json(
       {
         ok: true,
@@ -435,6 +480,7 @@ export async function POST(request: NextRequest) {
           revalidated: true,
           tags: revalidatedTags,
           paths: revalidatedPaths,
+          indexNow,
           revalidatedAt: new Date().toISOString(),
         },
       },

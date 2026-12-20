@@ -14,8 +14,8 @@ import BusinessDirectoryView, {
 import BusinessListingCtaLink from '../BusinessListingCtaLink';
 import BusinessOwnerDashboard from '../BusinessOwnerDashboard';
 import {
+  dynamic as directoryDynamic,
   generateMetadata as generateDirectoryMetadata,
-  revalidate as directoryRevalidate,
 } from '../../../app/[locale]/businesses/page';
 import {
   dynamic as portalDynamic,
@@ -360,7 +360,7 @@ async function main() {
     );
   }
 
-  assert.equal(directoryRevalidate, 300);
+  assert.equal(directoryDynamic, 'force-dynamic');
   assert.equal(portalDynamic, 'force-dynamic');
 
   // 1b. Grouped role filter pill URL generation & API parser round-trip (DOS/Rate#3700)
