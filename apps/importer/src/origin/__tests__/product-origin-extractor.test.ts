@@ -1507,13 +1507,45 @@ describe('product-origin-extractor (Phase 2.5 dry-run, DOS/Rate#4357)', () => {
         ]
       );
 
-      // 7. Uppercase multi-token company self-declaration still passes under "So Giay cong bo".
+      // 7. Uppercase multi-token company self-declarations (ASCII and Vietnamese diacritics) pass under "So Giay cong bo".
       const uppercaseCompanyRes = extractProductOrigin({
-        attributes: [{ name: 'Số Giấy công bố', value: '01/CONG TY ABC/2024' }],
+        attributes: [
+          { name: 'Số Giấy công bố', value: '01/CONG TY ABC/2024' },
+          { name: 'Số Giấy công bố', value: '01/CÔNG TY ABC/2024' },
+        ],
       });
       assert.deepEqual(
         uppercaseCompanyRes.certifications.map(c => [c.cert_type, c.db_cert_type, c.cert_number]),
-        [['attp_self_declaration', 'vn_attp_self_decl', '01/CONG TY ABC/2024']]
+        [
+          ['attp_self_declaration', 'vn_attp_self_decl', '01/CONG TY ABC/2024'],
+          ['attp_self_declaration', 'vn_attp_self_decl', '01/CÔNG TY ABC/2024'],
+        ]
+      );
+
+      // 8. Non-drug appliance model GC-0245-16 stays brand_mpn with 0 certs, while
+      // labeled drug registration GC-0245-16 emits a DAV cert without duplicating as brand_mpn.
+      const applianceModelRes = extractProductOrigin({
+        attributes: [{ name: 'Model', value: 'GC-0245-16' }],
+      });
+      assert.deepEqual(applianceModelRes.certifications, []);
+      assert.deepEqual(
+        applianceModelRes.identifiers.map(id => [id.identifier_type, id.normalized_value]),
+        [['brand_mpn', 'GC-0245-16']]
+      );
+
+      const labeledDrugGcRes = extractProductOrigin({
+        attributes: [
+          { name: 'Số đăng ký', value: 'GC-0245-16' },
+          { name: 'Mã sản phẩm', value: 'GC-0245-16' },
+        ],
+      });
+      assert.deepEqual(
+        labeledDrugGcRes.certifications.map(c => [c.db_cert_type, c.cert_number]),
+        [['other', 'GC-0245-16']]
+      );
+      assert.deepEqual(
+        labeledDrugGcRes.identifiers.filter(id => id.identifier_type === 'brand_mpn'),
+        []
       );
     });
 
@@ -1548,8 +1580,12 @@ describe('product-origin-extractor (Phase 2.5 dry-run, DOS/Rate#4357)', () => {
         description: [
           'https://example.com/vn-20129-16',
           'Bàn ủi hơi nước Philips GC-0245-16 và bộ phát VD-500-12 dùng điện 220V.',
+          'Số đăng ký kinh doanh: VN-20129-16',
+          'Số đăng ký bảo hành: VS-1234-21',
           'Số Giấy công bố: 079092001233',
           'Số Giấy công bố: 08/05/2025',
+          'Số Giấy công bố: 01/Đang cập nhật/2025',
+          'Số Giấy công bố: 01/CONG TY ABC/2024',
           'Số ĐKCB: 2/2020/079092001233-DKCB',
           'Số ĐKCB: 2/2020/0909123456-DKCB',
           'Mã tham chiếu berocca-vn-20129-16 và Số đăng ký: VN-0909123456-20.',

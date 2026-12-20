@@ -924,6 +924,7 @@ const LOWERCASE_LONG_ALPHA_WORD_RE = /^[a-z]{4,}$/;
 const LOWERCASE_SPEC_OR_NUM_SEG_RE =
   /^(?:[a-z]{2,}|\d{1,5}(?:gb|tb|mb|ml|l|g|kg|mg|w|kw|v|hz|mah|wh|mm|cm|m|inch|hp|btu|fps|mp|k)?)$/;
 const VN_DRUG_REG_EXACT_RE = /^(?:VN|VD|VS|QL[ĐD]B|GC)-\d{3,6}-\d{2}$/iu;
+const VN_DRUG_REG_UNAMBIGUOUS_MPN_EXCLUDE_RE = /^(?:VN|VD|QL[ĐD]B)-\d{3,6}-\d{2}$/iu;
 
 /**
  * Returns true when a candidate MPN looks like a lowercase multi-hyphen URL
@@ -981,7 +982,7 @@ function normalizeBrandMpn(raw: unknown): string | null {
     /^\d{1,7}\/\d{2,4}\/(?:ĐKSP|DKSP|ATTP-XNCB|ATTP-TNCB|TCB|TNCB|CBPH|(?:[A-Z0-9Đ]{2,16}[-/])?(?:ĐKCB|DKCB)|CBMP-[A-ZĐ]{2,8})$/iu.test(
       upper
     ) ||
-    VN_DRUG_REG_EXACT_RE.test(upper) ||
+    VN_DRUG_REG_UNAMBIGUOUS_MPN_EXCLUDE_RE.test(upper) ||
     /^QCVN/i.test(upper) ||
     /^TCCS/i.test(upper) ||
     /^ISO/i.test(upper) ||
@@ -1094,7 +1095,9 @@ const ATTP_SELF_DECL_LABELED_RE =
 const VN_DRUG_REG_TOKEN_RE =
   /(?<![A-Z0-9/.-])((?:VN|VD|VS|QL[ĐD]B|GC)-\d{3,6}-\d{2})(?![A-Z0-9/-])/giu;
 const VN_DRUG_REG_CONTEXT_RE =
-  /(?<![\p{L}\d])(?:s[oố]\s{1,2}(?:[đd][aă]ng\s{1,2}k[yý](?:\s{1,2}(?:thu[oố]c|l[uư]u\s{1,2}h[aà]nh|s[aả]n\s{1,2}ph[aẩ]m))?|gi[aấ]y\s{1,2}(?:[đd][aă]ng\s{1,2}k[yý]|ph[eé]p)\s{1,2}l[uư]u\s{1,2}h[aà]nh|[đd]k)|s[đd]k)(?![\p{L}\d])/iu;
+  /(?<![\p{L}\d])(?:s[oố]\s{1,2}(?:[đd][aă]ng\s{1,2}k[yý](?!\s{1,2}(?:kinh\s{1,2}doanh|doanh\s{1,2}nghi[eệ]p|b[aả]o\s{1,2}h[aà]nh))(?:\s{1,2}(?:thu[oố]c|l[uư]u\s{1,2}h[aà]nh|s[aả]n\s{1,2}ph[aẩ]m))?|gi[aấ]y\s{1,2}(?:[đd][aă]ng\s{1,2}k[yý]|ph[eé]p)\s{1,2}l[uư]u\s{1,2}h[aà]nh|[đd]k)|s[đd]k)(?![\p{L}\d])/iu;
+const ATTP_SELF_DECL_COMPLETE_LABELED_TOKEN_RE =
+  /^(?:\d{1,5}\/[A-Z0-9Đ._-]{2,24}\/(?:19|20)\d{2}|\d{1,5}\/(?:19|20)\d{2}\/[A-Z0-9Đ._-]{2,24})$/iu;
 
 const COSMETIC_CBMP_TOKEN_RE =
   /(?<![A-Z0-9/])(\d{1,7}\/\d{2,4}\/CBMP-[A-ZĐ]{2,8})(?![A-Z0-9/-])/giu;
@@ -1171,9 +1174,9 @@ const ISO_FALLBACK_TOKEN_RE =
 // - "03/PROFA/2024", "01/CONG TY ABC/2024" (up to 3 uppercase/alphanumeric tokens)
 // Case-sensitive token caps reject lowercase Vietnamese marketing/placeholder prose.
 const SELF_DECL_SEQ_YEAR_PREFIX_RE =
-  /^\d{1,5}[./-](?:19|20)\d{2}[ \t]{0,2}-[ \t]{0,2}[A-Z0-9Đ][A-Z0-9Đ._-]{0,15}\/[A-Z0-9Đ][A-Za-z0-9Đ._-]{0,19}(?: [A-Z0-9Đ][A-Za-z0-9Đ._-]{0,19}){0,2}$/u;
+  /^\d{1,5}[./-](?:19|20)\d{2}[ \t]{0,2}-[ \t]{0,2}[\p{Lu}0-9][\p{Lu}0-9._-]{0,15}\/[\p{Lu}0-9][\p{L}0-9._-]{0,19}(?: [\p{Lu}0-9][\p{L}0-9._-]{0,19}){0,2}$/u;
 const SELF_DECL_SEQ_ENTITY_YEAR_RE =
-  /^\d{1,5}\/[A-Z0-9Đ][A-Z0-9Đ._-]{0,15}(?: [A-Z0-9Đ][A-Z0-9Đ._-]{0,15}){0,2}\/(?:19|20)\d{2}$/u;
+  /^\d{1,5}\/[\p{Lu}0-9][\p{Lu}0-9._-]{0,15}(?: [\p{Lu}0-9][\p{Lu}0-9._-]{0,15}){0,2}\/(?:19|20)\d{2}$/u;
 const CERT_FALLBACK_SENTINEL_RE =
   /(?<![\p{L}\d])(?:(?:[đd]ang\s{1,2})?c[aậ]p\s{1,2}nh[aậ]t|ch[uư]a\s{1,2}(?:c[oó]|c[aậ]p\s{1,2}nh[aậ]t|r[oõ])|kh[oô]ng\s{1,2}(?:c[oó]|r[oõ])|li[eê]n\s{1,2}h[eệ]|updating|unknown|n\/?a)(?![\p{L}\d])/iu;
 
@@ -1428,12 +1431,16 @@ function extractCertsFromFreeText(
   // 2. Self-declaration (TCB / DKCB / company self-declaration)
   scan(ATTP_SELF_DECL_TOKEN_RE, token => recordCert('attp_self_declaration', token));
   scan(ATTP_SELF_DECL_LABELED_RE, token => {
-    if (/\/(?:ĐKSP|DKSP)$/iu.test(token)) {
-      recordCert('attp_registration', token);
-    } else if (/CBMP-/i.test(token)) {
-      recordCert('cosmetic_notification', token);
-    } else if (token.includes('/')) {
-      recordCert('attp_self_declaration', token);
+    const cleanToken = token.replace(/[.,;)]+$/g, '');
+    if (/\/(?:ĐKSP|DKSP)$/iu.test(cleanToken)) {
+      recordCert('attp_registration', cleanToken);
+    } else if (/CBMP-/i.test(cleanToken)) {
+      recordCert('cosmetic_notification', cleanToken);
+    } else if (
+      /\/(?:TCB|TNCB|CBPH|(?:[A-Z0-9Đ]{2,16}[-/])?(?:ĐKCB|DKCB))$/iu.test(cleanToken) ||
+      ATTP_SELF_DECL_COMPLETE_LABELED_TOKEN_RE.test(cleanToken)
+    ) {
+      recordCert('attp_self_declaration', cleanToken);
     }
   });
 
@@ -1885,6 +1892,10 @@ export function extractProductOrigin(
   const title = sanitizeText(input.title, MAX_TITLE_LENGTH);
   const description = sanitizeMultilineText(input.description, MAX_DESCRIPTION_LENGTH);
   const attrs = collectAttributes(input);
+  // Extract certifications first so verified regulatory certificate numbers
+  // (e.g. labeled GC-/VS- drug registrations) are never also emitted as brand_mpn.
+  const certifications = extractRegulatoryCertifications(input);
+  const extractedCertNumberSet = new Set(certifications.map(c => c.cert_number.toUpperCase()));
 
   const pushIdentifier = (entry: ExtractedProductIdentifier): void => {
     const key = `${entry.identifier_type}:${entry.normalized_value}`;
@@ -1980,7 +1991,7 @@ export function extractProductOrigin(
     }
 
     const mpn = normalizeBrandMpn(trimmed);
-    if (!mpn) return;
+    if (!mpn || extractedCertNumberSet.has(mpn)) return;
     const embeddedMarketCodes = extractMarketCodes(mpn);
     const embeddedMarket = embeddedMarketCodes.length === 1 ? embeddedMarketCodes[0]! : null;
     pushIdentifier({
@@ -2252,9 +2263,6 @@ export function extractProductOrigin(
     }
   }
   const gs1PrefixCountry = gs1Countries.size === 1 ? ([...gs1Countries][0] ?? null) : null;
-
-  // 7. Extract Vietnamese regulatory certifications
-  const certifications = extractRegulatoryCertifications(input);
 
   return {
     identifiers,
