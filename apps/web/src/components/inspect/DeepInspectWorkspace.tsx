@@ -7,6 +7,7 @@ import React, {
   useRef,
   useState,
 } from 'react';
+import dynamic from 'next/dynamic';
 import { useLocale, useTranslations } from 'next-intl';
 import {
   hasReviewRiskEvidence,
@@ -123,8 +124,6 @@ import {
 } from '@/lib/locale-format';
 import ExpertStarRating from '@/components/elementary/ExpertStarRating';
 import StarRating from '@/components/elementary/StarRating';
-import CameraBarcodeScannerModal from '@/components/inspect/CameraBarcodeScannerModal';
-import OriginCodeVerifierPanel from '@/components/inspect/OriginCodeVerifierPanel';
 import {
   ORIGIN_SAMPLE_CODES,
   isOriginCodeCandidate,
@@ -133,6 +132,46 @@ import {
   verifyOriginCode,
   type OriginVerificationResult,
 } from '@/lib/origin-code-verify';
+
+function OriginCodeVerifierPanelSkeleton() {
+  return (
+    <div
+      aria-busy="true"
+      data-testid="origin-verification-panel-skeleton"
+      className="flex min-h-[420px] flex-col gap-[24px]"
+    >
+      <Card className="min-h-[104px] border-border-subtle bg-surface p-[16px] shadow-xs sm:p-[20px]">
+        <div className="h-[18px] w-[220px] max-w-full rounded-[6px] bg-elevated" />
+        <div className="mt-[10px] h-[14px] w-[360px] max-w-full rounded-[6px] bg-elevated" />
+      </Card>
+      <Card className="min-h-[292px] border-border-subtle bg-surface p-[20px] shadow-xs sm:p-[24px]">
+        <div className="h-[20px] w-[260px] max-w-full rounded-[6px] bg-elevated" />
+        <div className="mt-[12px] h-[14px] w-full max-w-[540px] rounded-[6px] bg-elevated" />
+        <div className="mt-[8px] h-[14px] w-full max-w-[440px] rounded-[6px] bg-elevated" />
+        <div className="mt-[20px] grid grid-cols-1 gap-[12px] md:grid-cols-2">
+          <div className="h-[112px] rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated" />
+          <div className="h-[112px] rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated" />
+        </div>
+      </Card>
+    </div>
+  );
+}
+
+const CameraBarcodeScannerModal = dynamic(
+  () => import('@/components/inspect/CameraBarcodeScannerModal'),
+  { ssr: false }
+);
+
+const OriginCodeVerifierPanel = dynamic(
+  () => import('@/components/inspect/OriginCodeVerifierPanel'),
+  { loading: () => <OriginCodeVerifierPanelSkeleton /> }
+);
+
+function preloadOriginCodeVerifierPanel(): void {
+  if (typeof window !== 'undefined') {
+    void import('@/components/inspect/OriginCodeVerifierPanel').catch(() => {});
+  }
+}
 
 const INSPECT_CONTROL_CHARS_RE = /\p{Cc}+/gu;
 const INSPECT_BIDI_AND_FORMAT_RE =
@@ -2945,6 +2984,8 @@ export default function DeepInspectWorkspace({
                 size="sm"
                 data-testid="inspect-mode-origin"
                 className="min-h-[44px] max-w-full whitespace-normal text-left motion-reduce:transition-none sm:min-h-9"
+                onMouseEnter={preloadOriginCodeVerifierPanel}
+                onFocus={preloadOriginCodeVerifierPanel}
                 onClick={() => setInspectMode('origin')}
               >
                 <InspectIcon name="shieldCheck" aria-hidden="true" />
@@ -2957,6 +2998,8 @@ export default function DeepInspectWorkspace({
               size="sm"
               data-testid="inspect-open-camera-btn"
               className="min-h-[44px] max-w-full whitespace-normal text-left motion-reduce:transition-none sm:min-h-9"
+              onMouseEnter={preloadOriginCodeVerifierPanel}
+              onFocus={preloadOriginCodeVerifierPanel}
               onClick={() => {
                 setInspectMode('origin');
                 setCameraOpen((prev) => !prev);
@@ -3082,11 +3125,13 @@ export default function DeepInspectWorkspace({
                 ))}
           </div>
 
-          <CameraBarcodeScannerModal
-            open={cameraOpen}
-            onClose={() => setCameraOpen(false)}
-            onDetected={handleCameraDetected}
-          />
+          {cameraOpen ? (
+            <CameraBarcodeScannerModal
+              open={cameraOpen}
+              onClose={() => setCameraOpen(false)}
+              onDetected={handleCameraDetected}
+            />
+          ) : null}
         </div>
 
         {inspectMode === 'origin' ? (
@@ -3738,7 +3783,14 @@ export default function DeepInspectWorkspace({
                   {!isOrganization &&
                     result.allOffers &&
                     result.allOffers.length > 0 && (
-                      <Card className="p-[20px] shadow-xs sm:p-[24px]">
+                      <Card
+                        data-testid="inspect-offers-card"
+                        className={`p-[20px] shadow-xs sm:p-[24px]${
+                          showPriceVerdictCard || master
+                            ? ' [@media_screen]:[content-visibility:auto] [@media_screen]:[contain-intrinsic-block-size:auto_360px]'
+                            : ''
+                        }`}
+                      >
                         <h3
                           id="inspect-offers-heading"
                           className="mt-[0px]! mb-[14px]! text-[18px]! leading-[1.3]! font-bold! text-fg-primary!"
@@ -4072,7 +4124,14 @@ export default function DeepInspectWorkspace({
                   )}
 
                   {reviewTaxonomyDisplay && (
-                    <Card className="p-[20px] shadow-xs sm:p-[24px]">
+                    <Card
+                      data-testid="inspect-review-taxonomy-card"
+                      className={`p-[20px] shadow-xs sm:p-[24px]${
+                        merchant
+                          ? ' [@media_screen]:[content-visibility:auto] [@media_screen]:[contain-intrinsic-block-size:auto_320px]'
+                          : ''
+                      }`}
+                    >
                       <div className="mb-[16px] flex items-center gap-[8px]">
                         <InspectIcon
                           name="shieldExclamation"

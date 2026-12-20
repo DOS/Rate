@@ -44,6 +44,13 @@ const nextConfig = {
     cssChunking: process.env.TURBOPACK
       ? { type: "graph", requestCost: 2500, weightDistribution: 1 }
       : "strict",
+    // Rewrite barrel imports to direct module imports at build time so client
+    // and server bundles only trace referenced exports (DOS/Rate#4505).
+    optimizePackageImports: [
+      "@repo/shared-data",
+      "@repo/shared-data/rules",
+      "@radix-ui/react-slot",
+    ],
   },
   transpilePackages: ["@repo/design-system"],
   turbopack: {
