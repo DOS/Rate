@@ -283,6 +283,7 @@ import { getItemSlugsFor, groupCatalogRowsByItem } from './item-directory';
 import { getCachedMasterProductPoints } from './product-points';
 import {
   GTIN_IDENTIFIER_TYPES,
+  computeGtinCheckDigit,
   getProductOriginProfile,
   isOriginSchemaMissingError,
   lookupMasterProductByGtin,
@@ -4487,10 +4488,18 @@ export interface McpDataReaders {
     readonly masterProductId?: string | null;
     readonly itemId?: string | null;
   }) => Promise<ProductOriginProfile>;
-  lookupOriginByMpnOrCode?: (code: string) => Promise<{
-    readonly masterProduct: MasterProduct;
-    readonly matchedIdentifier: ProductIdentifierRecord;
-  } | null>;
+  lookupOriginByMpnOrCode?: (code: string) => Promise<
+    | {
+        readonly masterProduct: MasterProduct;
+        readonly matchedIdentifier: ProductIdentifierRecord;
+        readonly ambiguous?: false;
+      }
+    | {
+        readonly ambiguous: true;
+        readonly matchCount: number;
+      }
+    | null
+  >;
   lookupOriginByAttestationUid?: (uid: string) => Promise<{
     readonly attestation: ProductAttestationSummary;
     readonly masterProduct: MasterProduct | null;
@@ -4508,14 +4517,22 @@ const ORIGIN_MPN_CODE_RE = /^[A-Za-z0-9][A-Za-z0-9._/-]{1,63}$/;
 const ORIGIN_IDENTIFIER_COLS =
   'id, master_product_id, item_id, identifier_type, identifier_value, normalized_value, market_code, gs1_prefix_country, country_of_origin, authorized_distributor, provenance, source_url, verified_at, created_at';
 const ORIGIN_MASTER_PRODUCT_COLS =
-  'id, slug, name, brand, model, category_id, status, rating_score, user_rating_weighted, average_rating, expert_rating, total_reviews, authentic_review_count, min_price, merchant_count, metadata, specifications';
+  'id, item_id, slug, name, brand, model, category_id, status, rating_score, user_rating_weighted, average_rating, expert_rating, total_reviews, authentic_review_count, min_price, merchant_count, metadata, specifications';
 const ORIGIN_ATTESTATION_COLS =
   'master_product_id, attestation_uid, chain_id, schema_uid, evidence_bundle_hash, tx_hash, verifier_tier, active_cert_count, status, revoked_at, revocation_reason, superseded_by_uid, expires_at, created_at';
 
-async function defaultLookupOriginByMpnOrCode(rawCode: string): Promise<{
-  readonly masterProduct: MasterProduct;
-  readonly matchedIdentifier: ProductIdentifierRecord;
-} | null> {
+async function defaultLookupOriginByMpnOrCode(rawCode: string): Promise<
+  | {
+      readonly masterProduct: MasterProduct;
+      readonly matchedIdentifier: ProductIdentifierRecord;
+      readonly ambiguous?: false;
+    }
+  | {
+      readonly ambiguous: true;
+      readonly matchCount: number;
+    }
+  | null
+> {
   const trimmed = rawCode.trim();
   if (
     !ORIGIN_MPN_CODE_RE.test(trimmed) ||
@@ -4535,7 +4552,7 @@ async function defaultLookupOriginByMpnOrCode(rawCode: string): Promise<{
     const idRes = await client
       .from('product_identifiers')
       .select(ORIGIN_IDENTIFIER_COLS)
-      .in('identifier_type', ['brand_mpn', 'sku', 'market_code'])
+      .in('identifier_type', ['brand_mpn', 'sku'])
       .in('normalized_value', candidates)
       .order('verified_at', { ascending: false, nullsFirst: false })
       .order('created_at', { ascending: true })
@@ -4566,6 +4583,10 @@ async function defaultLookupOriginByMpnOrCode(rawCode: string): Promise<{
       if (isPlainRecord(mp) && typeof mp.id === 'string') {
         byId.set(mp.id, mp);
       }
+    }
+    // Fail closed when a non-GTIN code matches multiple distinct published products
+    if (byId.size > 1) {
+      return { ambiguous: true, matchCount: byId.size };
     }
     for (const row of rows) {
       const mpId = safeStringOrNull(safeGetOwn(row, 'master_product_id'));
@@ -10525,15 +10546,13 @@ function detectOriginPiiRejection(rawCode: string): {
         'Zero-PII policy: personal 15-digit IMEI and 16-digit IMEISV identifiers are never accepted by Rate.vn servers. Provide a retail GTIN/EAN/UPC barcode, public brand MPN, Rate.vn product slug, or DOS Chain attestation UID instead.',
     };
   }
-  if (ORIGIN_DIGITS_AND_SEPARATORS_RE.test(rawCode)) {
-    const digits = rawCode.replace(/[\s-]+/g, '');
-    if (digits.length === 15 || digits.length === 16) {
-      return {
-        reason: 'imei_rejected',
-        message:
-          'Zero-PII policy: personal 15-digit IMEI and 16-digit IMEISV identifiers are never accepted by Rate.vn servers. Provide a retail GTIN-8/12/13/14 barcode, public brand MPN, Rate.vn product slug, or DOS Chain attestation UID instead.',
-      };
-    }
+  const compactAlnum = rawCode.replace(/[^A-Za-z0-9]/g, '');
+  if (/^\d{15,16}$/.test(compactAlnum)) {
+    return {
+      reason: 'imei_rejected',
+      message:
+        'Zero-PII policy: personal 15-digit IMEI and 16-digit IMEISV identifiers are never accepted by Rate.vn servers. Provide a retail GTIN-8/12/13/14 barcode, public brand MPN, Rate.vn product slug, or DOS Chain attestation UID instead.',
+    };
   }
   if (ORIGIN_SERIAL_LABEL_RE.test(rawCode)) {
     return {
@@ -10556,13 +10575,25 @@ function detectOriginPiiRejection(rawCode: string): {
   return null;
 }
 
+function resolveGs1PrefixLookupDigits(normalizedGtin: string): string {
+  const gtin14 = normalizedGtin.padStart(14, '0');
+  if (gtin14.startsWith('000000')) {
+    const ean8Form = gtin14.slice(6);
+    const expectedCheck = computeGtinCheckDigit(ean8Form.slice(0, -1));
+    const actualCheck = ean8Form.charCodeAt(ean8Form.length - 1) - 48;
+    if (expectedCheck !== null && expectedCheck === actualCheck) {
+      return ean8Form;
+    }
+  }
+  return gtin14.slice(1);
+}
+
 function decodeGs1CountryForMcp(
   normalizedGtin: string | null,
   fallbackCountryName: string | null = null
 ): Record<string, unknown> | null {
   if (normalizedGtin) {
-    const gtinForPrefix =
-      normalizedGtin.length === 14 ? normalizedGtin.slice(1) : normalizedGtin;
+    const gtinForPrefix = resolveGs1PrefixLookupDigits(normalizedGtin);
     const gs1: Gs1PrefixInfo | null = lookupGs1Prefix(gtinForPrefix);
     if (gs1) {
       return {
@@ -10827,6 +10858,25 @@ async function executeVerifyProductOrigin(
     const formattedAttestation = formatOriginAttestationForMcp(
       uidResult.attestation
     );
+    if (!formattedAttestation) {
+      return buildToolCallResult({
+        ok: true,
+        tool: 'verify_product_origin',
+        found: false,
+        lookup_kind: 'origin_uid',
+        product: null,
+        gtin: null,
+        gs1_country: null,
+        origin_country: null,
+        origin_status: 'unknown',
+        brand_mpn: null,
+        regulatory_certifications: [],
+        dos_chain_attestation: null,
+        canonical_citation_url: inspectUrl,
+        attribution_hint: buildOriginAttributionHint(false, inspectUrl),
+        observed_at: snapshotAt,
+      });
+    }
     const mp = uidResult.masterProduct;
 
     const itemId = safeStringOrNull(safeGetOwn(mp, 'item_id'));
@@ -10884,9 +10934,7 @@ async function executeVerifyProductOrigin(
       regulatory_certifications: formatOriginCertsForMcp(
         effectiveProfile.certifications
       ),
-      dos_chain_attestation:
-        formattedAttestation ??
-        formatOriginAttestationForMcp(effectiveProfile.attestation),
+      dos_chain_attestation: formattedAttestation,
       canonical_citation_url: canonicalCitationUrl,
       attribution_hint: buildOriginAttributionHint(true, canonicalCitationUrl),
       observed_at: snapshotAt,
@@ -11125,7 +11173,23 @@ async function executeVerifyProductOrigin(
       readers.lookupOriginByMpnOrCode ??
       DEFAULT_MCP_READERS.lookupOriginByMpnOrCode!;
     const mpnMatch = await readByMpn(trimmedCode).catch(() => null);
-    if (mpnMatch) {
+    if (mpnMatch && 'ambiguous' in mpnMatch && mpnMatch.ambiguous) {
+      return buildToolCallResult(
+        {
+          ok: false,
+          tool: 'verify_product_origin',
+          code: 'AMBIGUOUS_ORIGIN_CODE',
+          error:
+            'Code matches multiple published products (for example a shared regional market code). Provide a product-specific GTIN-8/12/13/14 barcode, exact brand MPN, Rate.vn product slug, or DOS Chain attestation UID.',
+          match_count: toSafeNonNegativeInt(mpnMatch.matchCount, 2),
+          canonical_citation_url: inspectUrl,
+          attribution_hint: buildOriginAttributionHint(false, inspectUrl),
+          observed_at: snapshotAt,
+        },
+        true
+      );
+    }
+    if (mpnMatch && 'masterProduct' in mpnMatch) {
       matchedProduct = mpnMatch.masterProduct;
       extraIdentifier = mpnMatch.matchedIdentifier;
       lookupKind = 'brand_mpn';
@@ -13558,7 +13622,7 @@ export function buildRateLlmsTxt(): string {
       '',
       '1. `search_verified_catalog`: Search 38 categories by brand, price (VND/PCT), location (`province`, `district`), `sector`, `bankType`, and rating (`limit <= 10`).',
       '2. `get_22_store_offers_and_price_truth`: In-stock offers across 22 stores, historical floor/median price truth, Deal Radar, Bayesian rating (`k = 3`, prior `4.2`), and 6-axis Review Trust Model v2.',
-      '3. `compare_devices_by_use_case`: Compare 2 to 4 same-category slugs across specs, floor prices, and `category_criteria_scores_5` (`earbuds` omitting `screen`; `value` slot maps to `price` on `bank-savings`, `internet-telecom`, `restaurants`, `cafes`, `dental-clinics`, `spas-aesthetics`, `credit-cards`, and `vps-hosting`) with optional `persona` or `weights`. Returns `ok: false` / `isError: true` when fewer than two requested slugs resolve.',
+      '3. `compare_devices_by_use_case`: Compare 2 to 4 same-category slugs across specs (`chains`, `banks`, `bank-branches`, `hosting-providers`, and `telecom-providers`), floor prices, and `category_criteria_scores_5` (`earbuds` omitting `screen`; `value` slot maps to `price` on `bank-savings`, `internet-telecom`, `restaurants`, `cafes`, `dental-clinics`, `spas-aesthetics`, `credit-cards`, and `vps-hosting`) with optional `persona` or `weights`. Returns `ok: false` / `isError: true` when fewer than two requested slugs resolve.',
       '4. `audit_listing_url`: Inspect a store product URL across 22 stores for catalog match, 5-level fake-discount verdict, accessory gatekeeper, and DOSafe + AI review risk.',
       '5. `get_genuine_deals`: Verified below-median deals (`limit <= 10`, optional category/platform/budget; covers 19 retail/service categories).',
       '6. `optimize_combo_cart`: Exact single-store (Plan A) and multi-store (Plan B, `maxStores` 1..5) splits for 2 to 5 slugs with `verified_safe` badges.',
@@ -13612,7 +13676,7 @@ export function buildRateLlmsTxt(): string {
             .map((slug) => `[\`${slug}\`](https://rate.vn/${slug})`)
             .join(', ')}`
       ),
-      '- **Spec Schema (`specifications`)**: `availability`, `design`, `display`, `hardware`, `battery`, `camera`, `connectivity`, `cellular`, `multimedia`, `regulatory` on core tech; `availability` + `regulatory` on Wave E2-E6 services, Real Estate, `chains`, `banks`, `bank-branches`, `hosting-providers`, and `telecom-providers`.',
+      '- **Spec Schema (`specifications`)**: `availability`, `design`, `display`, `hardware`, `battery`, `camera`, `connectivity`, `cellular`, `multimedia`, `regulatory` on core tech; `availability` + `regulatory` on Wave E2/E3/E4/E5/E6 services, Real Estate, chains, banks, bank branches, hosting providers, telecom providers, hospitals/clinics, and schools (slugs: Real Estate, `chains`, `banks`, `bank-branches`, `hosting-providers`, `telecom-providers`, `hospitals-clinics`, and `schools`).',
       '- **Price Truth & 6-Axis Review Trust Model v2**: Audits live prices vs historical medians (excluding sold-out/bait listings); filters fake/seeding reviews (`weight = 0`) before Bayesian smoothing (`k = 3`, prior `4.2`) + DOSafe risk.',
       '',
       '## REST API v1 & Developer Documentation',

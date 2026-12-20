@@ -49,6 +49,8 @@ function makeValidGtin14(first13: string): string {
 const VALID_VN_EAN13 = makeValidEan13('893850597419');
 const VALID_UNMATCHED_JP_EAN13 = makeValidEan13('490123456789');
 const VALID_GTIN14 = makeValidGtin14('1893850597419');
+const VALID_VN_EAN8 = `8934588${computeGtinCheckDigit('8934588')}`;
+const VALID_PADDED_VN_EAN8_GTIN14 = VALID_VN_EAN8.padStart(14, '0');
 const SAMPLE_UID =
   '0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' as const;
 const SAMPLE_TX =
@@ -415,6 +417,22 @@ describe('DOS/Rate#4503: verify_product_origin MCP tool, canonical llms.txt & Ma
       (gtin14Data.gs1_country as Record<string, unknown>).country_code,
       'VN'
     );
+
+    // Zero-padded EAN-8 represented as 14-digit GTIN must decode underlying 893 VN prefix
+    const paddedEan8Res = await callVerifyOrigin({
+      code: VALID_PADDED_VN_EAN8_GTIN14,
+    });
+    const paddedEan8Data = paddedEan8Res.json.result!.structuredContent;
+    assert.equal(paddedEan8Data.ok, true);
+    assert.equal(paddedEan8Data.found, false);
+    assert.equal(
+      (paddedEan8Data.gs1_country as Record<string, unknown>).country_code,
+      'VN'
+    );
+    assert.equal(
+      (paddedEan8Data.gs1_country as Record<string, unknown>).prefix,
+      '893'
+    );
   });
 
   test('verify_product_origin resolves by product_slug, brand MPN, and DOS Chain origin_uid, and fails closed on conflicted origin', async () => {
@@ -474,6 +492,39 @@ describe('DOS/Rate#4503: verify_product_origin MCP tool, canonical llms.txt & Ma
     assert.equal(badChainData.found, true);
     assert.equal(badChainData.dos_chain_attestation, null);
 
+    // Fail-closed: origin_uid lookup with unrecognized chainId returns found: false rather than another attestation
+    const badUidChainRes = await callVerifyOrigin(
+      { code: SAMPLE_UID },
+      {
+        lookupOriginByAttestationUid: async () => ({
+          attestation: {
+            ...SAMPLE_ATTESTATION,
+            chainId: 9999 as unknown as 7979,
+          },
+          masterProduct: SAMPLE_PRODUCT,
+        }),
+      }
+    );
+    const badUidChainData = badUidChainRes.json.result!.structuredContent;
+    assert.equal(badUidChainData.found, false);
+    assert.equal(badUidChainData.dos_chain_attestation, null);
+
+    // Fail-closed: ambiguous code matching multiple products returns AMBIGUOUS_ORIGIN_CODE error
+    const ambiguousRes = await callVerifyOrigin(
+      { code: 'VN/A' },
+      {
+        lookupOriginByMpnOrCode: async () => ({
+          ambiguous: true,
+          matchCount: 4,
+        }),
+      }
+    );
+    assert.equal(ambiguousRes.json.result?.isError, true);
+    assert.equal(
+      ambiguousRes.json.result?.structuredContent.code,
+      'AMBIGUOUS_ORIGIN_CODE'
+    );
+
     const conflictedRes = await callVerifyOrigin(
       { code: 'apple-iphone-16-pro-max-256gb' },
       {
@@ -526,6 +577,8 @@ describe('DOS/Rate#4503: verify_product_origin MCP tool, canonical llms.txt & Ma
     for (const piiInput of [
       '356938035643809',
       '3569380356438091',
+      '356938.035643809',
+      '356938/035643809',
       'IMEI: 356938035643809',
       'SN: C02XYZ12345',
       'S/N: ABC-123456',
@@ -745,6 +798,32 @@ describe('DOS/Rate#4503: verify_product_origin MCP tool, canonical llms.txt & Ma
     });
     assert.ok(mdSanitized.includes('- Brand MPN / Market Code: `MYX03VN/A`'));
     assert.equal(mdSanitized.includes('DOS Chain Verification:'), false);
+
+    // Zero-padded EAN-8 GTIN-14 in Markdown decodes to Vietnam (not US/Canada 000)
+    const mdPaddedEan8 = renderProductMarkdown({
+      locale: 'en',
+      observedAt: FIXED_NOW_ISO,
+      product: SAMPLE_PRODUCT,
+      categorySlug: 'smartphones',
+      offers: [],
+      originProfile: {
+        identifiers: [
+          {
+            ...SAMPLE_GTIN_IDENTIFIER,
+            identifierType: 'gtin14',
+            identifierValue: VALID_PADDED_VN_EAN8_GTIN14,
+            normalizedValue: VALID_PADDED_VN_EAN8_GTIN14,
+            gs1PrefixCountry: null,
+            countryOfOrigin: null,
+          },
+        ],
+        certifications: [],
+        attestation: null,
+        originProfile: null,
+        schemaReady: true,
+      },
+    });
+    assert.ok(mdPaddedEan8.includes('GS1 barcode prefix: Vietnam'));
 
     // Inspect markdown documents barcode/QR/origin verification & canonical MCP/OpenAPI URLs
     const inspectMd = renderInspectMarkdown({

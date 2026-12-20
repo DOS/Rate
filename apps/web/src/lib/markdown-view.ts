@@ -94,6 +94,7 @@ import { safeExternalHttpUrl, type AggregateRatingJsonLdNode } from '@/lib/seo';
 import { listingCountForSaleState, saleStateOfMaster } from '@/lib/sale-state';
 import {
   GTIN_IDENTIFIER_TYPES,
+  computeGtinCheckDigit,
   normalizeGtinQuery,
   resolveCanonicalDisplayOrigin,
   type ProductCertificationRecord,
@@ -2498,6 +2499,19 @@ const MARKDOWN_GTIN_TYPE_SET: ReadonlySet<string> = new Set(
   GTIN_IDENTIFIER_TYPES
 );
 
+function resolveMarkdownGs1LookupDigits(normalizedGtin: string): string {
+  const gtin14 = normalizedGtin.padStart(14, '0');
+  if (gtin14.startsWith('000000')) {
+    const ean8Form = gtin14.slice(6);
+    const expectedCheck = computeGtinCheckDigit(ean8Form.slice(0, -1));
+    const actualCheck = ean8Form.charCodeAt(ean8Form.length - 1) - 48;
+    if (expectedCheck !== null && expectedCheck === actualCheck) {
+      return ean8Form;
+    }
+  }
+  return gtin14.slice(1);
+}
+
 function buildProductOriginMarkdownLines(options: {
   readonly originProfile: ProductOriginProfile | null | undefined;
   readonly locale: SupportedRateLocale;
@@ -2572,10 +2586,7 @@ function buildProductOriginMarkdownLines(options: {
       const validated = normalizeGtinQuery(gtinCandidate);
       if (!validated.ok || seenGtins.has(validated.normalized)) continue;
       seenGtins.add(validated.normalized);
-      const gs1Code =
-        validated.normalized.length === 14
-          ? validated.normalized.slice(1)
-          : validated.normalized;
+      const gs1Code = resolveMarkdownGs1LookupDigits(validated.normalized);
       const gs1 = lookupGs1Prefix(gs1Code);
       const gs1Label = gs1
         ? escapeMarkdownText(
