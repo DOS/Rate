@@ -448,7 +448,14 @@ describe('Public businesses withRateDataCache & SEO noindex hygiene (DOS/Rate#45
         );
       }
       if (url.pathname.endsWith('/rest/v1/businesses')) {
-        const isSingle = url.searchParams.get('slug') === 'eq.cached-biz-vn';
+        const slugParam = url.searchParams.get('slug');
+        if (slugParam === 'eq.missing-biz-4506') {
+          return new Response(JSON.stringify(null), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        const isSingle = slugParam === 'eq.cached-biz-vn';
         return new Response(JSON.stringify(isSingle ? bizRow : [bizRow]), {
           status: 200,
           headers: {
@@ -522,6 +529,17 @@ describe('Public businesses withRateDataCache & SEO noindex hygiene (DOS/Rate#45
       });
       assert.equal(degradedRating, null);
       assert.equal(store.size, 0, 'degraded org rating must never be cached');
+
+      // 1b. Negative `not_found` lookups must NOT be cached (newly verified businesses appear immediately).
+      failDb = false;
+      const missingDetail =
+        await getPublicBusinessDetailResult('missing-biz-4506');
+      assert.equal(missingDetail.status, 'not_found');
+      assert.equal(
+        store.size,
+        0,
+        'not_found business detail must never be cached'
+      );
 
       // 2. Healthy DB reads are cached with revalidate=300 and RATE_CACHE_TAGS.BUSINESSES.
       failDb = false;
@@ -604,6 +622,95 @@ describe('Public businesses withRateDataCache & SEO noindex hygiene (DOS/Rate#45
       );
       resetBusinessesTestOverrides();
     });
+
+    // 3b. Moderation and owner mutations invalidate RATE_CACHE_TAGS.BUSINESSES and per-slug tag.
+    {
+      const {
+        moderateAdminBusiness,
+        moderateAdminBusinessListing,
+        updateOwnerBusiness,
+      } = await import('../businesses');
+      const invalidated: Array<{ tag: string; profile: string }> = [];
+      setBusinessesTestOverrides({
+        revalidateTag: (tag, profile) => {
+          invalidated.push({ tag, profile });
+        },
+      });
+
+      const makeMutationClient = (tableRow: Record<string, unknown>) =>
+        ({
+          schema() {
+            return {
+              from(table: string) {
+                const builder: Record<string, unknown> = {
+                  select() {
+                    return builder;
+                  },
+                  update() {
+                    return builder;
+                  },
+                  eq() {
+                    return builder;
+                  },
+                  maybeSingle() {
+                    if (table === 'business_members') {
+                      return Promise.resolve({
+                        data: { role: 'owner', status: 'active' },
+                        error: null,
+                      });
+                    }
+                    return Promise.resolve({ data: tableRow, error: null });
+                  },
+                  single() {
+                    return Promise.resolve({ data: tableRow, error: null });
+                  },
+                };
+                return builder;
+              },
+            };
+          },
+        }) as unknown as import('../businesses').BusinessesClient;
+
+      const modBizRes = await moderateAdminBusiness(
+        makeMutationClient({
+          ...bizRow,
+          verification_status: 'suspended',
+        }),
+        { businessId: bizId, status: 'suspended' }
+      );
+      assert.equal(modBizRes.ok, true);
+      assert.deepEqual(invalidated, [
+        { tag: RATE_CACHE_TAGS.BUSINESSES, profile: 'max' },
+        { tag: businessCacheTag('cached-biz-vn'), profile: 'max' },
+      ]);
+
+      invalidated.length = 0;
+      const modListRes = await moderateAdminBusinessListing(
+        makeMutationClient(orgListingRow),
+        {
+          listingId: orgListingRow.id,
+          status: 'rejected',
+        }
+      );
+      assert.equal(modListRes.ok, true);
+      assert.deepEqual(invalidated, [
+        { tag: RATE_CACHE_TAGS.BUSINESSES, profile: 'max' },
+      ]);
+
+      invalidated.length = 0;
+      const updBizRes = await updateOwnerBusiness(
+        makeMutationClient(bizRow),
+        'eeeeeeee-eeee-4eee-8eee-eeeeeeee4506',
+        { business_id: bizId, description: 'Updated verified description' }
+      );
+      assert.equal(updBizRes.ok, true);
+      assert.deepEqual(invalidated, [
+        { tag: RATE_CACHE_TAGS.BUSINESSES, profile: 'max' },
+        { tag: businessCacheTag('cached-biz-vn'), profile: 'max' },
+      ]);
+
+      resetBusinessesTestOverrides();
+    }
 
     // 4. Owner and admin functions must NEVER invoke withRateDataCache.
     const businessesSrc = readFileSync(

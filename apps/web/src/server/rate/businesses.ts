@@ -1,5 +1,6 @@
 import 'server-only';
 import { randomBytes } from 'node:crypto';
+import { revalidateTag } from 'next/cache';
 import { cache } from 'react';
 import type { NextRequest } from 'next/server';
 import {
@@ -106,6 +107,7 @@ export type BusinessesClient = PlacePhotosAdminClient;
 export interface BusinessesTestOverrides {
   adminClient?: BusinessesClient | null;
   readClient?: BusinessesClient | null;
+  revalidateTag?: (tag: string, profile: string) => void;
   authenticate?: (
     request: Request,
     action: string,
@@ -720,6 +722,39 @@ function hasBusinessesReadTestOverride(): boolean {
   );
 }
 
+/**
+ * Purges public business Data Cache entries after moderation or owner
+ * mutations so verification transitions, suspensions, and listing edits take
+ * effect immediately instead of waiting for the 300s TTL (DOS/Rate#4506).
+ * Always invalidates the broad `rate:businesses` tag (which also covers
+ * domain-based lookups) plus any affected per-business slug tags.
+ */
+function invalidatePublicBusinessesCache(
+  slugs?: readonly (string | null | undefined)[]
+): void {
+  const fn = testOverrides?.revalidateTag ?? revalidateTag;
+  const tags = new Set<string>([RATE_CACHE_TAGS.BUSINESSES]);
+  if (Array.isArray(slugs)) {
+    for (const rawSlug of slugs) {
+      const clean =
+        typeof rawSlug === 'string' ? rawSlug.trim().toLowerCase() : '';
+      if (clean && isValidPublicBusinessSlug(clean)) {
+        const tag = businessCacheTag(clean);
+        if (tag !== 'rate:business:') {
+          tags.add(tag);
+        }
+      }
+    }
+  }
+  for (const tag of tags) {
+    try {
+      fn(tag, 'max');
+    } catch {
+      // Ignore revalidateTag errors outside Next.js request context.
+    }
+  }
+}
+
 export interface ListPublicBusinessesOptions {
   readonly q?: string | null;
   readonly type?: BusinessType | null;
@@ -1182,8 +1217,12 @@ const _getCachedPublicBusinessDetailByKey = cache(
     withRateDataCache(
       async (lookupKey: string) => {
         const result = await loadPublicBusinessDetailResultUncached(lookupKey);
+        // Never cache transient errors or negative `not_found` lookups so a
+        // newly verified business is visible immediately and 404 probes cannot
+        // fill the Data Cache.
         if (
           result.status === 'degraded' ||
+          result.status === 'not_found' ||
           (result.status === 'ok' && result.degraded === true)
         ) {
           throw new BusinessCacheBypassError(result);
@@ -2500,6 +2539,10 @@ export async function updateOwnerBusiness(
     }
 
     const rec = (updatedRow ?? current) as Record<string, unknown>;
+    invalidatePublicBusinessesCache([
+      asString(rec.slug),
+      asString((current as Record<string, unknown>).slug),
+    ]);
     const resolvedType = isBusinessType(rec.primary_type)
       ? rec.primary_type
       : currentPrimaryType;
@@ -3093,6 +3136,10 @@ export async function createOwnerBusinessListing(
       };
     }
 
+    if (listing.status === 'approved') {
+      invalidatePublicBusinessesCache();
+    }
+
     return { ok: true, listing };
   } catch (error) {
     if (isSchemaUnavailableError(error)) {
@@ -3428,6 +3475,7 @@ export async function updateOwnerBusinessListing(
     }
 
     const rec = updatedRow as Record<string, unknown>;
+    invalidatePublicBusinessesCache();
     const itemId = asString(rec.item_id);
     const masterId = asString(rec.master_product_id);
     const enrichment = await fetchEnrichedItemMetaMap(
@@ -3443,6 +3491,10 @@ export async function updateOwnerBusinessListing(
         code: 'LISTING_UPDATE_FAILED',
         error: 'Updated listing payload is incomplete.',
       };
+    }
+
+    if (listing.status === 'approved') {
+      invalidatePublicBusinessesCache();
     }
 
     return { ok: true, listing };
@@ -4077,6 +4129,10 @@ export async function moderateAdminBusiness(
     }
 
     const rec = updated as Record<string, unknown>;
+    invalidatePublicBusinessesCache([
+      asString(rec.slug),
+      asString((existing as Record<string, unknown>).slug),
+    ]);
     const primaryType = isBusinessType(rec.primary_type)
       ? rec.primary_type
       : 'other';
@@ -4245,6 +4301,7 @@ export async function moderateAdminBusinessListing(
     }
 
     const rec = updated as Record<string, unknown>;
+    invalidatePublicBusinessesCache();
     return {
       ok: true,
       listing: {
