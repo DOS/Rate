@@ -2235,6 +2235,178 @@ function buildBaseRateOpenApiSpec(
           },
         },
       },
+      '/api/v1/rate/email/preferences': {
+        get: {
+          operationId: 'getRateEmailPreferences',
+          summary:
+            'Inspect authenticated user Rate.vn email preferences and onboarding status',
+          description:
+            'Authenticated endpoint returning the caller Rate.vn marketing email opt-in state (`rate.user_email_preferences`), read-only onboarding email delivery summary (`rate.user_onboarding_emails`, never selecting `claim_nonce` or `provider_message_id`), and active price alert count (`rate.price_alerts`). Fails open with `schemaReady: false` when email tables are not yet deployed, never exposes raw email PII in responses or logs, enforces a per-user+IP sliding window rate limit (60 req/min), and always emits `Cache-Control: private, no-store`.',
+          tags: ['Platform Telemetry'],
+          security: [{ SupabaseBearerAuth: [] }, { SupabaseCookieAuth: [] }],
+          responses: {
+            '200': {
+              description:
+                'Email preferences, onboarding email summary, and active price alert count (`Cache-Control: private, no-store`).',
+              content: jsonBody({
+                type: 'object',
+                required: [
+                  'ok',
+                  'schemaReady',
+                  'preferences',
+                  'onboardingEmail',
+                  'activePriceAlerts',
+                ],
+                properties: {
+                  ok: { type: 'boolean', example: true },
+                  schemaReady: { type: 'boolean', example: true },
+                  preferences: {
+                    type: 'object',
+                    required: [
+                      'marketingOptIn',
+                      'marketingUnsubscribedAt',
+                      'updatedAt',
+                    ],
+                    properties: {
+                      marketingOptIn: { type: 'boolean', example: true },
+                      marketingUnsubscribedAt: {
+                        type: ['string', 'null'],
+                        format: 'date-time',
+                      },
+                      updatedAt: {
+                        type: ['string', 'null'],
+                        format: 'date-time',
+                      },
+                    },
+                  },
+                  onboardingEmail: {
+                    type: ['object', 'null'],
+                    properties: {
+                      status: {
+                        type: 'string',
+                        enum: [
+                          'pending',
+                          'sent',
+                          'failed',
+                          'unknown',
+                          'skipped',
+                        ],
+                      },
+                      locale: {
+                        type: 'string',
+                        enum: ['vi', 'en', 'cs'],
+                      },
+                      sentAt: {
+                        type: ['string', 'null'],
+                        format: 'date-time',
+                      },
+                      updatedAt: {
+                        type: ['string', 'null'],
+                        format: 'date-time',
+                      },
+                    },
+                  },
+                  activePriceAlerts: {
+                    type: 'integer',
+                    minimum: 0,
+                    example: 2,
+                  },
+                },
+              }),
+            },
+            '401': errorResponse('Authentication required.'),
+            '429': rateLimitedResponse(
+              'More than 60 email preferences read requests per minute per user and client IP.'
+            ),
+            '500': errorResponse('Failed to load email preferences.'),
+          },
+        },
+        patch: {
+          operationId: 'updateRateEmailPreferences',
+          summary:
+            'Update authenticated user Rate.vn marketing email opt-in preference',
+          description:
+            'Authenticated endpoint allowing a signed-in user to toggle `marketingOptIn` via the `rate.set_email_preferences` RPC without requiring `SUPABASE_SERVICE_ROLE_KEY`. Enforces strict same-origin / `Sec-Fetch-Site` CSRF validation on cookie-authenticated browser requests (Bearer token API clients remain supported), bounded prototype-safe JSON parsing (`<= 2,048` bytes, strictly `{ marketingOptIn: boolean }`), per-user+IP rate limiting (20 req/min), signed webhook fallback for opt-out (`marketingOptIn: false`) when the RPC is not yet deployed, and `Cache-Control: private, no-store` on every response.',
+          tags: ['Platform Telemetry'],
+          security: [{ SupabaseBearerAuth: [] }, { SupabaseCookieAuth: [] }],
+          requestBody: {
+            required: true,
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  additionalProperties: false,
+                  required: ['marketingOptIn'],
+                  properties: {
+                    marketingOptIn: {
+                      type: 'boolean',
+                      description:
+                        'Whether to opt in (`true`) or opt out (`false`) of Rate.vn onboarding and product update emails.',
+                    },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            '200': {
+              description:
+                'Email preference updated via RPC or signed unsubscribe webhook fallback (`Cache-Control: private, no-store`).',
+              content: jsonBody({
+                type: 'object',
+                required: ['ok', 'schemaReady', 'persistedVia', 'preferences'],
+                properties: {
+                  ok: { type: 'boolean', example: true },
+                  schemaReady: { type: 'boolean', example: true },
+                  persistedVia: {
+                    type: 'string',
+                    enum: ['rpc', 'webhook'],
+                  },
+                  preferences: {
+                    type: 'object',
+                    required: [
+                      'marketingOptIn',
+                      'marketingUnsubscribedAt',
+                      'updatedAt',
+                    ],
+                    properties: {
+                      marketingOptIn: { type: 'boolean', example: false },
+                      marketingUnsubscribedAt: {
+                        type: ['string', 'null'],
+                        format: 'date-time',
+                      },
+                      updatedAt: {
+                        type: ['string', 'null'],
+                        format: 'date-time',
+                      },
+                    },
+                  },
+                },
+              }),
+            },
+            '400': errorResponse(
+              'Malformed JSON, non-JSON Content-Type, unknown keys, prototype-pollution keys, or non-boolean marketingOptIn (`code: "INVALID_BODY"`).'
+            ),
+            '401': errorResponse('Authentication required.'),
+            '403': errorResponse(
+              'Cross-site cookie request rejected (`code: "CROSS_SITE"`) or permission denied (`code: "FORBIDDEN"`).'
+            ),
+            '413': errorResponse(
+              'Request body exceeds 2,048 bytes (`code: "PAYLOAD_TOO_LARGE"`).'
+            ),
+            '429': rateLimitedResponse(
+              'More than 20 email preferences update requests per minute per user and client IP.'
+            ),
+            '500': errorResponse('Failed to update email preferences.'),
+            '502': errorResponse(
+              'Fallback unsubscribe webhook failed (`code: "PERSIST_FAILED"`).'
+            ),
+            '503': errorResponse(
+              'Preference updates temporarily unavailable while cloud sync rolls out (`code: "SCHEMA_NOT_READY"`).'
+            ),
+          },
+        },
+      },
       '/api/v1/rate/email/unsubscribe': {
         get: {
           operationId: 'verifyRateEmailUnsubscribe',

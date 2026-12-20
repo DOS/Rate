@@ -91,6 +91,7 @@ const EXACT_RATE_API_SUBPATHS: ReadonlySet<string> = new Set([
   'combo-cart',
   'compare',
   'deals',
+  'email/preferences',
   'email/unsubscribe',
   'extension/ingest',
   'extension/lookup',
