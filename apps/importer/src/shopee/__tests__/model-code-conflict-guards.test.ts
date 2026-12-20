@@ -3,6 +3,7 @@ import { assertLinearTime, REDOS_LINEAR_OPTIONS } from './timing.js';
 import test from 'node:test';
 import {
   detectFuzzyIdentityConflict,
+  extractAirConditionerCapacityHp,
   extractExplicitScreenSizeInches,
   extractModelCodeTokens,
   stripGiftSuffix,
@@ -126,6 +127,11 @@ test('string helpers guard non-string inputs safely without coercion or throwing
     assert.deepEqual(extractModelCodeTokens(bad as string), []);
     assert.equal(extractExplicitScreenSizeInches(bad as string), null);
     assert.equal(extractExplicitScreenSizeInches(bad as string, { categorySlug: 'tvs' }), null);
+    assert.equal(extractAirConditionerCapacityHp(bad as string), null);
+    assert.equal(
+      extractAirConditionerCapacityHp(bad as string, { categorySlug: 'air-conditioners' }),
+      null
+    );
   }
 });
 
@@ -544,6 +550,55 @@ test('DOS/Rate#3493: numeric-body SKU path survives prototype pollution and adve
       const chain = 'rap-3001-'.repeat(Math.max(1, Math.floor(count / 9)));
       return () => {
         extractModelCodeTokens(chain);
+      };
+    },
+    2_000,
+    REDOS_LINEAR_OPTIONS
+  );
+});
+
+test('DOS/Rate#3493: air-conditioner capacity path resists prototype pollution and runs in linear time', async () => {
+  await withPollutedPrototypes(
+    {
+      categorySlug: 'air-conditioners',
+      '9': 99,
+      '12': 99,
+    },
+    {},
+    () => {
+      // Polluted Object.prototype.categorySlug must not force non-AC titles into AC parsing.
+      assert.equal(extractAirConditionerCapacityHp('Laptop HP Pavilion 1.5', {}), null);
+      assert.equal(
+        extractAirConditionerCapacityHp(
+          'Máy lạnh Mijia Pro Eco Star 1.5 HP Inverter 2025 (12K)',
+          {}
+        ),
+        1.5
+      );
+      assert.deepEqual(
+        detectFuzzyIdentityConflict(
+          {
+            title: 'Xiaomi Mijia Pro Eco Star 1.5',
+            rawTitle: 'Máy lạnh Mijia Pro Eco Star 1.5 HP Inverter 2025 (12K)',
+            categorySlug: 'air-conditioners',
+          },
+          { name: 'Xiaomi Mijia Pro Eco Star 1.0' }
+        ),
+        {
+          kind: 'capacity_hp',
+          candidateValue: '1.5hp',
+          matchValue: '1hp',
+        }
+      );
+    }
+  );
+
+  assertLinearTime(
+    'air-conditioner capacity extraction at input cut',
+    count => {
+      const noisy = `Máy lạnh ${'1.5 '.repeat(Math.max(1, Math.floor(count / 4)))}PM 2.5`;
+      return () => {
+        extractAirConditionerCapacityHp(noisy, { categorySlug: 'air-conditioners' });
       };
     },
     2_000,

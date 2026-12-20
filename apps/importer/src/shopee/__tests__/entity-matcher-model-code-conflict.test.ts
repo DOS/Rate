@@ -5,6 +5,7 @@ import type { AiSpecEnricher } from '../ai-spec-enricher.js';
 import { EntityMatcher } from '../entity-matcher.js';
 import {
   detectFuzzyIdentityConflict,
+  extractAirConditionerCapacityHp,
   extractExplicitScreenSizeInches,
   extractModelCodeTokens,
   stripGiftSuffix,
@@ -713,4 +714,326 @@ test('DOS/Rate#3493: EntityMatcher rejects roler:rap-3002d when matching ROLER R
   }).resolveOrCreateMasterProduct(candidate, undefined, title);
   assert.equal(masterRes.isNew, true);
   assert.notEqual(masterRes.masterId, 'master-roler-3002d');
+});
+
+test('DOS/Rate#3493: air-conditioner capacity extraction normalizes HP, BTU, K shorthand, and truncated decimal names', () => {
+  // Explicit HP / ngua / BTU / K shorthand
+  assert.equal(
+    extractAirConditionerCapacityHp('Máy lạnh Mijia Pro Eco Star 1.0 HP Inverter 2025 (9K)'),
+    1
+  );
+  assert.equal(
+    extractAirConditionerCapacityHp('Máy lạnh Mijia Pro Eco Star 1.5 HP Inverter 2025 (12K)'),
+    1.5
+  );
+  assert.equal(extractAirConditionerCapacityHp('Điều hòa Casper 1,5 ngựa Inverter'), 1.5);
+  assert.equal(extractAirConditionerCapacityHp('Điều hoà Daikin 9.000 BTU 1 chiều'), 1);
+  assert.equal(
+    extractAirConditionerCapacityHp('Daikin 1.5HP-12.300Btu', { categorySlug: 'air-conditioners' }),
+    1.5
+  );
+  assert.equal(extractAirConditionerCapacityHp('Điều hòa LG 18000 BTU'), 2);
+  assert.equal(extractAirConditionerCapacityHp('Điều hòa Panasonic 24,000 BTU/h'), 2.5);
+  assert.equal(extractAirConditionerCapacityHp('Máy lạnh Casper Inverter (9K)'), 1);
+  assert.equal(extractAirConditionerCapacityHp('Máy lạnh Casper Inverter (12K)'), 1.5);
+  assert.equal(extractAirConditionerCapacityHp('Máy lạnh Casper Inverter (18K)'), 2);
+  assert.equal(extractAirConditionerCapacityHp('Máy lạnh Casper Inverter (24K)'), 2.5);
+
+  // Truncated normalized master names inside air-conditioners
+  assert.equal(
+    extractAirConditionerCapacityHp('Xiaomi Mijia Pro Eco Star 1.0', {
+      categorySlug: 'air-conditioners',
+    }),
+    1
+  );
+  assert.equal(
+    extractAirConditionerCapacityHp('Xiaomi Mijia Pro Eco Star 1.5', {
+      categorySlug: 'air-conditioners',
+    }),
+    1.5
+  );
+
+  // Non-AC categories and non-capacity tokens must return null
+  assert.equal(
+    extractAirConditionerCapacityHp('Laptop HP Pavilion 15 1.5kg', { categorySlug: 'laptops' }),
+    null
+  );
+  assert.equal(extractAirConditionerCapacityHp('Quạt điều hòa Kangaroo 1.5'), null);
+  assert.equal(extractAirConditionerCapacityHp('Quat dieu hoa Sunhouse 1.5 HP'), null);
+  assert.equal(extractAirConditionerCapacityHp('Xiaomi Mijia Pro Eco Star 1.0'), null);
+  assert.equal(
+    extractAirConditionerCapacityHp('Máy lọc không khí lọc bụi PM2.5', {
+      categorySlug: 'air-purifiers',
+    }),
+    null
+  );
+  assert.equal(
+    extractAirConditionerCapacityHp('Máy lạnh Xiaomi lọc bụi mịn PM2.5', {
+      categorySlug: 'air-conditioners',
+    }),
+    null
+  );
+  assert.equal(
+    extractAirConditionerCapacityHp('Máy lạnh Xiaomi lọc bụi mịn PM 2.5', {
+      categorySlug: 'air-conditioners',
+    }),
+    null
+  );
+  assert.equal(
+    extractAirConditionerCapacityHp('Máy lạnh Xiaomi v1.5', { categorySlug: 'air-conditioners' }),
+    null
+  );
+  assert.equal(
+    extractAirConditionerCapacityHp('Máy lạnh Casper giảm 12k', {
+      categorySlug: 'air-conditioners',
+    }),
+    null
+  );
+  assert.equal(
+    extractAirConditionerCapacityHp('Máy lạnh Casper freeship 12k', {
+      categorySlug: 'air-conditioners',
+    }),
+    null
+  );
+  assert.equal(
+    extractAirConditionerCapacityHp('Máy lạnh Casper ưu đãi -12k', {
+      categorySlug: 'air-conditioners',
+    }),
+    null
+  );
+  assert.equal(
+    extractAirConditionerCapacityHp('So sánh máy lạnh Mijia 1.0 HP và 1.5 HP', {
+      categorySlug: 'air-conditioners',
+    }),
+    null
+  );
+});
+
+test('DOS/Rate#3493: detectFuzzyIdentityConflict blocks AC capacity mismatches and keeps compatible units', () => {
+  // Mijia 1.5 HP listing vs truncated 1.0 master name (the exact live mixed-master shape)
+  assert.deepEqual(
+    detectFuzzyIdentityConflict(
+      {
+        title: 'Xiaomi Mijia Pro Eco Star 1.5',
+        model: 'Mijia Pro Eco Star 1.5',
+        rawTitle: 'Máy lạnh Mijia Pro Eco Star 1.5 HP Inverter 2025 (12K)',
+        categorySlug: 'air-conditioners',
+        modelKey: 'xiaomi:mijia-pro-eco-star-15:unknown',
+      },
+      {
+        name: 'Xiaomi Mijia Pro Eco Star 1.0',
+        key: 'xiaomi:mijia-pro-eco-star-10',
+      }
+    ),
+    {
+      kind: 'capacity_hp',
+      candidateValue: '1.5hp',
+      matchValue: '1hp',
+    }
+  );
+
+  // Reverse direction and implicit categorySlug from AC title keyword
+  assert.deepEqual(
+    detectFuzzyIdentityConflict(
+      { title: 'Máy lạnh Mijia Pro Eco Star 1.0 HP Inverter 2025 (9K)' },
+      { name: 'Xiaomi Mijia Pro Eco Star 1.5' }
+    ),
+    {
+      kind: 'capacity_hp',
+      candidateValue: '1hp',
+      matchValue: '1.5hp',
+    }
+  );
+
+  // Key fallback with slugified decimal HP / BTU (both glued `15hp` and hyphenated `15-hp`)
+  assert.deepEqual(
+    detectFuzzyIdentityConflict(
+      {
+        title: 'Máy lạnh Daikin Inverter 1.0 HP',
+        categorySlug: 'air-conditioners',
+      },
+      {
+        name: 'Daikin Inverter',
+        key: 'daikin:15hp-12300btu:unknown',
+      }
+    ),
+    {
+      kind: 'capacity_hp',
+      candidateValue: '1hp',
+      matchValue: '1.5hp',
+    }
+  );
+  assert.deepEqual(
+    detectFuzzyIdentityConflict(
+      {
+        title: 'Máy lạnh Mijia Pro Eco Star 1.0 HP',
+        categorySlug: 'air-conditioners',
+      },
+      {
+        name: 'Xiaomi Mijia Pro Eco Star',
+        key: 'xiaomi:mijia-pro-eco-star-15-hp:unknown',
+      }
+    ),
+    {
+      kind: 'capacity_hp',
+      candidateValue: '1hp',
+      matchValue: '1.5hp',
+    }
+  );
+
+  // Compatible representations of the same capacity never conflict
+  assert.equal(
+    detectFuzzyIdentityConflict(
+      {
+        title: 'Xiaomi Mijia Pro Eco Star 1.0',
+        rawTitle: 'Máy lạnh Mijia Pro Eco Star 1.0 HP Inverter 2025 (9K)',
+        categorySlug: 'air-conditioners',
+      },
+      {
+        name: 'Xiaomi Mijia Pro Eco Star 1.0',
+        key: 'xiaomi:mijia-pro-eco-star-10',
+      }
+    ),
+    null
+  );
+  assert.equal(
+    detectFuzzyIdentityConflict(
+      { title: 'Điều hòa Casper 1 HP', categorySlug: 'air-conditioners' },
+      { name: 'Điều hòa Casper 9000 BTU' }
+    ),
+    null
+  );
+  assert.equal(
+    detectFuzzyIdentityConflict(
+      { title: 'Điều hòa Daikin 1.5 HP', categorySlug: 'air-conditioners' },
+      { name: 'Daikin 1.5HP-12.300Btu' }
+    ),
+    null
+  );
+  assert.equal(
+    detectFuzzyIdentityConflict(
+      {
+        title: 'Xiaomi Mijia Pro Eco Star 1.0',
+        rawTitle: 'Máy lạnh Mijia Pro Eco Star 1.0 HP Inverter 2025 tặng quạt 1.5 HP',
+        categorySlug: 'air-conditioners',
+      },
+      { name: 'Xiaomi Mijia Pro Eco Star 1.0' }
+    ),
+    null
+  );
+
+  // Non-AC category is untouched even if names end in 1.0 / 1.5
+  assert.equal(
+    detectFuzzyIdentityConflict(
+      { title: 'Laptop HP Pavilion 1.5', categorySlug: 'laptops' },
+      { name: 'Laptop HP Pavilion 1.0' }
+    ),
+    null
+  );
+  assert.equal(
+    detectFuzzyIdentityConflict(
+      { title: 'Quạt điều hòa Kangaroo 1.5' },
+      { name: 'Quạt điều hòa Kangaroo 1.0' }
+    ),
+    null
+  );
+  assert.equal(
+    detectFuzzyIdentityConflict(
+      { title: 'Loa Bluetooth 2.0' },
+      { name: 'Máy lạnh Mijia Pro Eco Star 1.0 HP' }
+    ),
+    null
+  );
+});
+
+test('DOS/Rate#3493: EntityMatcher rejects xiaomi:mijia-pro-eco-star-10 when matching 1.5 HP and matches 1.0 HP cleanly', async () => {
+  const title15 = 'Máy lạnh Mijia Pro Eco Star 1.5 HP Inverter 2025 (12K)';
+  const candidate15 = normalizer.normalize(createListing(title15, 'air-conditioners'));
+  assert.equal(candidate15.brand, 'Xiaomi');
+  assert.equal(candidate15.slug, 'xiaomi-mijia-pro-eco-star-15');
+
+  // Item Tier 2 must reject 1.0 HP master (0.88 similarity) and create a new 1.5 HP item
+  const itemDb = createFakeDb({
+    matchItem: [
+      {
+        item_id: 'item-mijia-10',
+        item_key: 'xiaomi:mijia-pro-eco-star-10',
+        name: 'Xiaomi Mijia Pro Eco Star 1.0',
+        brand: 'Xiaomi',
+        similarity: 0.88,
+      },
+    ],
+  });
+  const itemRes = await new EntityMatcher(itemDb.client, passthroughEnricher, {
+    itemModel: 'item',
+  }).resolveItemAndVariant(candidate15, undefined, title15);
+  assert.equal(itemRes.isNew, true);
+  assert.notEqual(itemRes.itemId, 'item-mijia-10');
+
+  // When both 1.0 HP (0.88) and 1.5 HP (0.80) appear, matcher skips 1.0 HP and picks 1.5 HP
+  const fallbackDb = createFakeDb({
+    matchItem: [
+      {
+        item_id: 'item-mijia-10',
+        item_key: 'xiaomi:mijia-pro-eco-star-10',
+        name: 'Xiaomi Mijia Pro Eco Star 1.0',
+        brand: 'Xiaomi',
+        similarity: 0.88,
+      },
+      {
+        item_id: 'item-mijia-15',
+        item_key: 'xiaomi:mijia-pro-eco-star-15',
+        name: 'Xiaomi Mijia Pro Eco Star 1.5',
+        brand: 'Xiaomi',
+        similarity: 0.8,
+      },
+    ],
+    variants: [{ id: 'master-mijia-15', variant_key: 'unknown', status: 'draft' }],
+  });
+  const fallbackRes = await new EntityMatcher(fallbackDb.client, passthroughEnricher, {
+    itemModel: 'item',
+  }).resolveItemAndVariant(candidate15, undefined, title15);
+  assert.equal(fallbackRes.itemId, 'item-mijia-15');
+  assert.equal(fallbackRes.masterId, 'master-mijia-15');
+  assert.equal(fallbackRes.isNew, false);
+
+  // Master Tier 2 must also reject 1.0 HP master when matching 1.5 HP
+  const masterDb = createFakeDb({
+    matchMaster: [
+      {
+        master_id: 'master-mijia-10',
+        name: 'Xiaomi Mijia Pro Eco Star 1.0',
+        brand: 'Xiaomi',
+        model_key: 'xiaomi:mijia-pro-eco-star-10:unknown',
+        similarity: 0.88,
+      },
+    ],
+  });
+  const masterRes = await new EntityMatcher(masterDb.client, passthroughEnricher, {
+    itemModel: 'item',
+  }).resolveOrCreateMasterProduct(candidate15, undefined, title15);
+  assert.equal(masterRes.isNew, true);
+  assert.notEqual(masterRes.masterId, 'master-mijia-10');
+
+  // Legitimate 1.0 HP listing still matches xiaomi:mijia-pro-eco-star-10
+  const title10 = 'Máy lạnh Mijia Pro Eco Star 1.0 HP Inverter 2025 (9K)';
+  const candidate10 = normalizer.normalize(createListing(title10, 'air-conditioners'));
+  const sameCapacityDb = createFakeDb({
+    matchItem: [
+      {
+        item_id: 'item-mijia-10',
+        item_key: 'xiaomi:mijia-pro-eco-star-10',
+        name: 'Xiaomi Mijia Pro Eco Star 1.0',
+        brand: 'Xiaomi',
+        similarity: 0.95,
+      },
+    ],
+    variants: [{ id: 'master-mijia-10', variant_key: 'unknown', status: 'draft' }],
+  });
+  const sameRes = await new EntityMatcher(sameCapacityDb.client, passthroughEnricher, {
+    itemModel: 'item',
+  }).resolveItemAndVariant(candidate10, undefined, title10);
+  assert.equal(sameRes.isNew, false);
+  assert.equal(sameRes.itemId, 'item-mijia-10');
+  assert.equal(sameRes.masterId, 'master-mijia-10');
 });

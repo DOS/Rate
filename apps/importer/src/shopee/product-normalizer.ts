@@ -57,9 +57,7 @@ const WAVE_E_CUSTOM_FIELD_ALIASES: Readonly<Record<string, string>> = {
 };
 
 function canonicalWaveECustomFieldKey(key: string): string {
-  return Object.hasOwn(WAVE_E_CUSTOM_FIELD_ALIASES, key)
-    ? WAVE_E_CUSTOM_FIELD_ALIASES[key]!
-    : key;
+  return Object.hasOwn(WAVE_E_CUSTOM_FIELD_ALIASES, key) ? WAVE_E_CUSTOM_FIELD_ALIASES[key]! : key;
 }
 
 export const MAX_VALID_RAM_GB = 2048;
@@ -10075,6 +10073,16 @@ export class ProductNormalizer {
                 continue;
               }
               if (/^(?:inch|in)$/i.test(normTok)) continue;
+              // Skip leading panel/spec word right before a model code ("27\" OLED GO27Q24" ->
+              // "GO27Q24") while leaving series-prefixed panel lines ("Odyssey OLED G9 ...") intact.
+              const leadSpecTok = normTok.replace(/^[([]+|[)\],;]+$/g, '');
+              if (
+                (MONITOR_SPEC_SKIP_RE.test(leadSpecTok) ||
+                  /^(?:oled|qd-?oled|w-?oled|mini-?led|qled)$/iu.test(leadSpecTok)) &&
+                hasMonitorModelCodeSoon(idx + 1)
+              ) {
+                continue;
+              }
             } else {
               // A size or a panel spec between the series and the model code ("Dell Pro 21.5"
               // E2225HM", "Odyssey G4 G40H FHD LS27HG400EEXXV") is skipped, so a title that
@@ -10124,6 +10132,19 @@ export class ProductNormalizer {
               ) {
                 break;
               }
+              // Trailing descriptor words after a model code ("GS25F2A Gaming", "LS32HG806ESXXV
+              // Fast IPS") end the model rather than leaking into the key (DOS/Rate#3688).
+              const bareAfterCode = normTok.replace(/^[([]+|[)\],;]+$/g, '');
+              if (
+                collected.some(isMonitorModelCodeTok) &&
+                (/^(?:gaming|fast-(?:ips|va|tn|oled))$/iu.test(bareAfterCode) ||
+                  (/^fast$/iu.test(bareAfterCode) &&
+                    /^(?:ips|va|tn|oled)$/iu.test(
+                      (rawTokens[idx + 1] ?? '').replace(/^[([]+|[)\],;]+$/g, '')
+                    )))
+              ) {
+                break;
+              }
               if (
                 /^(?:inch|ips|va|tn|oled|qd-?oled|w-?oled|mini-?led|qled|fhd|full|hd|qhd|wqhd|uwqhd|dqhd|uhd|4k|2k|5k|6k|8k|\d+hz|\d+(?:[.,]\d+)?ms|led|wled|lcd|hdmi|displayport|type-?c|usb-?c|đen|trắng|bạc|xám|chính|bảo|tặng|kèm|\+|\(|\[|\||-)$/iu.test(
                   normTok.replace(/^[([]+|[)\],;]+$/g, '') || normTok
@@ -10134,15 +10155,17 @@ export class ProductNormalizer {
               }
             }
             const cleanTok = trimTrailingCharSet(tok, ',;()[]').replace(/^[([ ]+/g, '');
-            // "LS27D300GAEXXV/27inch": the code ends at the slash.
+            // "LS27D300GAEXXV/27inch" or "U2424H/23.8 inch/FullHD": the code ends at the slash.
             const slashAt = cleanTok.indexOf('/');
+            const afterSlash = slashAt > 0 ? cleanTok.slice(slashAt + 1) : '';
+            const nextTokAfterSlash = rawTokens[idx + 1]?.normalize('NFC') ?? '';
             // Only a size after the slash ends it: "27E1N1300AE/74" is one Philips code.
             if (
               slashAt > 0 &&
               isMonitorModelCodeTok(cleanTok.slice(0, slashAt)) &&
-              /^\d{2}(?:[.,]\d{1,2})?(?:-?inch(?:es)?|in|"|''|″)$/iu.test(
-                cleanTok.slice(slashAt + 1)
-              )
+              (/^\d{2}(?:[.,]\d{1,2})?(?:-?inch(?:es)?|in|"|''|″)(?:[/,;|]|$)/iu.test(afterSlash) ||
+                (/^\d{2}(?:[.,]\d{1,2})?$/u.test(afterSlash) &&
+                  /^inch(?:es)?(?:[/,;|]|$)/iu.test(nextTokAfterSlash)))
             ) {
               collected.push(cleanTok.slice(0, slashAt));
               break;
@@ -10186,7 +10209,7 @@ export class ProductNormalizer {
       } else {
         cleanedE6 = cleanedE6
           .replace(
-            /^(?:(?:máy\s*ảnh|may\s*anh)(?:\s+(?:mirrorless|dslr|kỹ\s*thuật\s*số|du\s*lịch|chụp\s*lấy\s*liền|lấy\s*liền|compact|film|chuyên\s*nghiệp|quay\s*vlog)){0,2}|(?:camera|máy\s*quay)(?:\s+(?:hành\s*động|hanh\s*dong|hành\s*trình|kỹ\s*thuật\s*số|cầm\s*tay|thể\s*thao|vlog|360|phim|4k|chống\s*rung|action\s*cam(?:era)?)){0,3}|action\s*cam(?:era)?)\s+/iu,
+            /^(?:(?:bộ|bo)\s+)?(?:(?:máy\s*ảnh|may\s*anh)(?:\s+(?:mirrorless|dslr|kỹ\s*thuật\s*số|du\s*lịch|chụp\s*lấy\s*liền|lấy\s*liền|compact|film|chuyên\s*nghiệp|quay\s*vlog)){0,2}|(?:camera|máy\s*quay)(?:\s+(?:hành\s*động|hanh\s*dong|hành\s*trình|kỹ\s*thuật\s*số|cầm\s*tay|thể\s*thao|vlog|360|phim|mini|4k|8k|chống\s*rung|action\s*cam(?:era)?)){0,4}|action\s*cam(?:era)?)\s+/iu,
             ''
           )
           .replace(/\(\s*(?:body(?:\s+only)?|thân\s*máy)\s*\)/giu, ' ')
@@ -10225,14 +10248,18 @@ export class ProductNormalizer {
           .replace(/^[-:|/,\s]+/, '')
           .trim();
         const tokens: string[] = [];
-        for (const tok of cleanedE6.split(/\s+/).filter(Boolean)) {
+        const cameraTokens = cleanedE6.split(/\s+/).filter(Boolean);
+        for (let idx = 0; idx < cameraTokens.length; idx += 1) {
+          const tok = cameraTokens[idx]!;
           if (tokens.length >= 7) break;
           const normTok = tok.normalize('NFC');
           if (tokens.length > 0) {
+            const nextNormTok = (cameraTokens[idx + 1] ?? '').normalize('NFC');
             if (
-              /^(?:chính|bảo|tặng|kèm|\(|\[|-|\||\/|4k|8k|full-?frame|aps-?c|\d+(?:[.,]\d+)?mp|hàng|mới|camera|máy|quay)$/iu.test(
+              /^(?:chính|bảo|bh|tặng|kèm|\(|\[|-|\||\/|4k|8k|full-?frame|aps-?c|\d+(?:[.,]\d+)?mp|hàng|mới|camera|máy|quay|chống|\d{1,2}th[aá]ng)$/iu.test(
                 normTok
-              )
+              ) ||
+              (/^\d{1,2}$/.test(normTok) && /^th[aá]ng[,;.)\]]*$/iu.test(nextNormTok))
             ) {
               break;
             }
