@@ -175,6 +175,29 @@ describe('Dark Theme WS1: viewport.themeColor, theme-adaptive global-error, and 
       html.includes('<meta name="color-scheme" content="light dark"/>'),
       'GlobalError must render <meta name="color-scheme" content="light dark">'
     );
+    const themeInitScriptTag = `<script>${THEME_INIT_SCRIPT}</script>`;
+    const headStart = html.indexOf('<head>');
+    const headEnd = html.indexOf('</head>');
+    const bodyStart = html.indexOf('<body');
+    const styleStart = html.indexOf('<style>');
+    const scriptStart = html.indexOf(themeInitScriptTag);
+    assert.ok(
+      scriptStart !== -1 &&
+        headStart !== -1 &&
+        headEnd !== -1 &&
+        bodyStart !== -1 &&
+        styleStart !== -1 &&
+        scriptStart > headStart &&
+        scriptStart < headEnd &&
+        scriptStart < styleStart &&
+        scriptStart < bodyStart,
+      'GlobalError must render exact THEME_INIT_SCRIPT inside <head> before <style> and <body> paint'
+    );
+    assert.match(
+      globalErrorSrc,
+      /useEffect\(\(\)\s*=>\s*\{\s*syncGlobalErrorTheme\(\);\s*\},\s*\[\]\)/,
+      'GlobalError must keep useEffect syncGlobalErrorTheme() as client-side fallback'
+    );
     assert.ok(
       html.includes(
         `<meta name="theme-color" media="(prefers-color-scheme: light)" content="${THEME_COLOR_LIGHT}"/>`

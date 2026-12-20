@@ -9,6 +9,7 @@ import {
   THEME_ATTRIBUTE,
   THEME_COLOR_DARK,
   THEME_COLOR_LIGHT,
+  THEME_INIT_SCRIPT,
   THEME_STORAGE_KEY,
   type Theme,
 } from '@/lib/theme';
@@ -354,6 +355,8 @@ export default function GlobalError({
         <meta charSet="utf-8" />
         <meta httpEquiv="Content-Security-Policy" content={PAGE_META_CSP} />
         <meta name="color-scheme" content="light dark" />
+        {/* Sets data-bs-theme before first paint: stored choice, else prefers-color-scheme. */}
+        <script dangerouslySetInnerHTML={{ __html: THEME_INIT_SCRIPT }} />
         <meta
           name="theme-color"
           media="(prefers-color-scheme: light)"
