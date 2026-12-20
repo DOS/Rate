@@ -113,7 +113,7 @@ function resolveBreadcrumbItemUrl(rawUrl: unknown): string {
   }
 }
 
-function extractBreadcrumbIndices(items: unknown): string[] | null {
+function extractSafeArrayIndices(items: unknown): string[] | null {
   let isArr = false;
   try {
     isArr = Array.isArray(items);
@@ -192,7 +192,7 @@ export default async function StaticPageJsonLd({
 }) {
   const safeLocale = typeof locale === 'string' ? locale : 'vi';
   const safePath = resolveSafePath(path);
-  const explicitBreadcrumbIndices = extractBreadcrumbIndices(breadcrumbItems);
+  const explicitBreadcrumbIndices = extractSafeArrayIndices(breadcrumbItems);
   const hasExplicitBreadcrumbs =
     explicitBreadcrumbIndices !== null && explicitBreadcrumbIndices.length > 0;
   const includeAutoBreadcrumb =
@@ -312,7 +312,7 @@ export default async function StaticPageJsonLd({
       : undefined;
 
   const safeExtraNodes: Array<Record<string, unknown>> = [];
-  const extraNodeIndices = extractBreadcrumbIndices(extraNodes);
+  const extraNodeIndices = extractSafeArrayIndices(extraNodes);
   if (extraNodeIndices) {
     for (const index of extraNodeIndices) {
       let entry: unknown;

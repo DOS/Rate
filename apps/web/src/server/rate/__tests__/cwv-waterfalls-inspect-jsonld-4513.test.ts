@@ -441,7 +441,9 @@ describe('DOS/Rate#4513: React.cache() deduplication & waterfall elimination', (
       )) as typeof import('../item-directory');
 
       const m1 = await getCachedItemLinksForMasters(['id-b', 'id-a', 'id-a']);
-      m1.clear(); // Mutating caller's Map must not corrupt cached entries.
+      m1.get('id-a')!.item.name = 'MUTATED';
+      m1.get('id-a')!.variants.length = 0;
+      m1.clear(); // Mutating caller's Map or nested link objects must not corrupt cached entries.
       const m2 = await getCachedItemLinksForMasters(['id-a', 'id-b']);
 
       assert.equal(
@@ -451,6 +453,8 @@ describe('DOS/Rate#4513: React.cache() deduplication & waterfall elimination', (
       );
       assert.equal(m2.size, 2);
       assert.equal(m2.get('id-a')?.item.slug, 'slug-id-a');
+      assert.equal(m2.get('id-a')?.item.name, 'Apple iPhone 16');
+      assert.equal(m2.get('id-a')?.variants.length, 1);
 
       // Different masterId set misses cache.
       await getCachedItemLinksForMasters(['id-a', 'id-c']);

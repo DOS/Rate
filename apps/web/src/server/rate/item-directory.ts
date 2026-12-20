@@ -667,13 +667,12 @@ const _getCachedItemLinkEntriesByIds = cache(
   async (idsJson: string): Promise<Array<[string, MasterItemLink]>> => {
     const ids = JSON.parse(idsJson) as string[];
     const key = createHash('sha256').update(ids.join(',')).digest('hex');
-    const entries = await withRateDataCache(
+    return withRateDataCache(
       async (list: string[]) =>
         normalizeItemLinkEntries(await _getItemLinksForMasters(list)),
       ['rate-item-links', key],
       { revalidate: 300, tags: [RATE_CACHE_TAGS.PRODUCTS] }
     )(ids);
-    return normalizeItemLinkEntries(entries);
   }
 );
 
@@ -690,7 +689,7 @@ const getCachedItemLinks = async (
     return new Map(normalizeItemLinkEntries(raw));
   }
   const entries = await _getCachedItemLinkEntriesByIds(JSON.stringify(ids));
-  return new Map(entries);
+  return new Map(normalizeItemLinkEntries(entries));
 };
 
 /**

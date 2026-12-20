@@ -1526,6 +1526,7 @@ export const getCachedRatePlatformStats = cache(async () => {
   }
 });
 
+const POPULATED_CATEGORIES_PROBE_CONCURRENCY = 10;
 const POPULATED_CATEGORIES_NULL_PAGE_SIZE = 1000;
 const POPULATED_CATEGORIES_NULL_MAX_PAGES = 50;
 
@@ -1557,11 +1558,28 @@ async function _fetchPopulatedCategorySlugs(): Promise<string[]> {
     catSlugById.set(cat.id, cat.slug);
   }
 
-  // Run one indexed LIMIT 1 existence probe per category in parallel alongside
-  // the first page of legacy rows with category_id IS NULL (DOS/Rate#4513).
-  const [perCategoryRes, firstNullCatRes] = await Promise.all([
-    Promise.all(
-      categories.map((cat) =>
+  // Run indexed LIMIT 1 existence probes per category with bounded concurrency
+  // alongside the first page of legacy rows with category_id IS NULL (DOS/Rate#4513).
+  const firstNullCatRead = supabase
+    .from('master_products')
+    .select('id, slug, name, model, category_id, metadata, specifications')
+    .eq('status', 'published')
+    .is('category_id', null)
+    .order('id', { ascending: true })
+    .range(0, POPULATED_CATEGORIES_NULL_PAGE_SIZE - 1);
+
+  const populatedSlugs = new Set<string>();
+  for (
+    let offset = 0;
+    offset < categories.length;
+    offset += POPULATED_CATEGORIES_PROBE_CONCURRENCY
+  ) {
+    const batch = categories.slice(
+      offset,
+      offset + POPULATED_CATEGORIES_PROBE_CONCURRENCY
+    );
+    const batchResults = await Promise.all(
+      batch.map((cat) =>
         supabase
           .from('master_products')
           .select('id')
@@ -1569,27 +1587,22 @@ async function _fetchPopulatedCategorySlugs(): Promise<string[]> {
           .eq('category_id', cat.id)
           .limit(1)
       )
-    ),
-    supabase
-      .from('master_products')
-      .select('id, slug, category_id, metadata, specifications')
-      .eq('status', 'published')
-      .is('category_id', null)
-      .order('id', { ascending: true })
-      .range(0, POPULATED_CATEGORIES_NULL_PAGE_SIZE - 1),
-  ]);
-
-  const populatedSlugs = new Set<string>();
-  for (let i = 0; i < categories.length; i += 1) {
-    const res = perCategoryRes[i]!;
-    if (res.error) {
-      throw new RateDataUnavailableError('populated category slugs', res.error);
-    }
-    if (safeDenseArrayElements(res.data, 1).length > 0) {
-      populatedSlugs.add(categories[i]!.slug);
+    );
+    for (let i = 0; i < batch.length; i += 1) {
+      const res = batchResults[i]!;
+      if (res.error) {
+        throw new RateDataUnavailableError(
+          'populated category slugs',
+          res.error
+        );
+      }
+      if (safeDenseArrayElements(res.data, 1).length > 0) {
+        populatedSlugs.add(batch[i]!.slug);
+      }
     }
   }
 
+  const firstNullCatRes = await firstNullCatRead;
   if (firstNullCatRes.error) {
     throw new RateDataUnavailableError(
       'populated category slugs',
@@ -1629,7 +1642,7 @@ async function _fetchPopulatedCategorySlugs(): Promise<string[]> {
       const to = from + POPULATED_CATEGORIES_NULL_PAGE_SIZE - 1;
       const { data, error } = await supabase
         .from('master_products')
-        .select('id, slug, category_id, metadata, specifications')
+        .select('id, slug, name, model, category_id, metadata, specifications')
         .eq('status', 'published')
         .is('category_id', null)
         .order('id', { ascending: true })
@@ -1648,9 +1661,12 @@ async function _fetchPopulatedCategorySlugs(): Promise<string[]> {
       }
     }
     if (hitNullCap && populatedSlugs.size < categories.length) {
-      throw new RateDataUnavailableError(
-        'populated category slugs',
-        new Error('null-category pagination cap reached')
+      log.warn(
+        'null-category pagination cap reached; returning populated slugs discovered so far',
+        {
+          discoveredCount: populatedSlugs.size,
+          totalCategories: categories.length,
+        }
       );
     }
   }
