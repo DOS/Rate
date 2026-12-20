@@ -81,7 +81,9 @@ side as "Triage" in that skill says.
 - production_effect: Vercel's Git integration builds `main` as the rate.vn
   Production deployment and assigns the domain when the build is ready
   (`Docs/Resources/RELEASE.md`); no GitHub workflow deploys and no database
-  migration runs (schema changes ship from DOS-Me). The release step after it
+  migration runs (schema changes ship from `DOS/DOS.Me` via the `#3084`/`#3083`
+  Self-Serve PR Gatekeeper workflow below; `DOS.Me Product Owner` is the sole
+  merger and `dev -> main` promoter). The release step after it
   is `node scripts/ops/verify-live.mjs --wait 900`.
 - test_environment: Vercel builds `dev` as a Preview deployment; check it there
   before a promotion (`Docs/Resources/RELEASE.md`). Previews have no database
@@ -145,3 +147,11 @@ side as "Triage" in that skill says.
 - gatekeeper_heartbeat_active_minutes: 180
 - gatekeeper_heartbeat_idle_minutes: 720
 - po_context_compact_tokens: 120000
+
+## Shared database migrations (DOS/DOS.Me)
+
+Cross-repo `rate.*` schema changes targeting shared Supabase (`gulptwduchsjcsbndmua`) follow the codified `DOS/DOS.Me` Self-Serve PR Gatekeeper workflow (`AGENTS.md` section 0.1, validated live in `DOS/DOS.Me#3100`):
+
+1. `rate.*` schema migrations (`DOS/DOS.Me#3084`): product-scoped `rate.*` migration PRs may be authored and opened directly into `DOS/DOS.Me` `dev` (after owner cross-repo approval) with a claimed tracking issue in `DOS/DOS.Me`, a strictly monotonic migration timestamp (`> origin/dev` max in `DOS/DOS.Me/supabase/migrations/`), D-041 pre-PR critical review, and green `Protect dev` CI plus `dos[bot]` review.
+2. Zero shared workflow edits (`DOS/DOS.Me#3083`): include `-- replay-migration: <filename>.sql` in `supabase/tests/database/<name>.test.sql`; `scripts/ci/replay-autodiscovery.mjs` automatically discovers the migration, pgTAP test, and Rate replay checks without editing shared workflows or manifests.
+3. Mandatory gatekeeper merge boundary: external self-serve authors must never run `gh pr merge` or enable `--auto` on `DOS/DOS.Me` PRs; `DOS.Me Product Owner` is the sole DB & Security Gatekeeper and merger via SHA-bound `PO acceptance`. Production promotions (`dev -> main`) on `DOS/DOS.Me` stay exclusively with `DOS.Me Product Owner`.
