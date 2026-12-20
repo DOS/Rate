@@ -2247,39 +2247,68 @@ async function loadCrossPlatformDealRadarData(
     });
   }
 
-  const categorySlugByIdRaw = resolvedDeps?.customGetCategorySlugById
-    ? await resolvedDeps
-        .customGetCategorySlugById()
-        .catch(() => new Map<string, string>())
-    : client
-      ? await getCachedCategorySlugById({
-          client: client as never,
-        }).catch(() => new Map<string, string>())
-      : await getCachedCategorySlugById().catch(
-          () => new Map<string, string>()
-        );
-  const categorySlugById = normalizeCategorySlugMap(categorySlugByIdRaw);
+  const categorySlugPromise: Promise<ReadonlyMap<string, string>> =
+    resolvedDeps?.customGetCategorySlugById
+      ? resolvedDeps
+          .customGetCategorySlugById()
+          .catch(() => new Map<string, string>())
+      : client
+        ? getCachedCategorySlugById({
+            client: client as never,
+          }).catch(() => new Map<string, string>())
+        : getCachedCategorySlugById().catch(() => new Map<string, string>());
 
-  const rawMasters = resolvedDeps?.customGetMasterProducts
-    ? await resolvedDeps.customGetMasterProducts({
+  const fetchLimit = Math.max(36, lim * 2);
+  let categorySlugById: Map<string, string>;
+  let rawMasters: MasterProduct[];
+
+  if (resolvedDeps?.customGetMasterProducts) {
+    const [categorySlugByIdRaw, mastersResult] = await Promise.all([
+      categorySlugPromise,
+      resolvedDeps.customGetMasterProducts({
         categorySlug: cat === 'all' ? undefined : cat,
         minPrice: 1,
         sort: 'merchants_desc',
-        limit: Math.max(36, lim * 2),
-      })
-    : client
-      ? await fetchMasterProductsFromClient(
+        limit: fetchLimit,
+      }),
+    ]);
+    categorySlugById = normalizeCategorySlugMap(categorySlugByIdRaw);
+    rawMasters = mastersResult;
+  } else if (client) {
+    if (cat === 'all') {
+      const [categorySlugByIdRaw, mastersResult] = await Promise.all([
+        categorySlugPromise,
+        fetchMasterProductsFromClient(
           client,
           cat,
-          Math.max(36, lim * 2),
-          categorySlugById
-        )
-      : await getMasterProducts({
-          categorySlug: cat === 'all' ? undefined : cat,
-          minPrice: 1,
-          sort: 'merchants_desc',
-          limit: Math.max(36, lim * 2),
-        });
+          fetchLimit,
+          new Map<string, string>()
+        ),
+      ]);
+      categorySlugById = normalizeCategorySlugMap(categorySlugByIdRaw);
+      rawMasters = mastersResult;
+    } else {
+      categorySlugById = normalizeCategorySlugMap(await categorySlugPromise);
+      rawMasters = await fetchMasterProductsFromClient(
+        client,
+        cat,
+        fetchLimit,
+        categorySlugById
+      );
+    }
+  } else {
+    const [categorySlugByIdRaw, mastersResult] = await Promise.all([
+      categorySlugPromise,
+      getMasterProducts({
+        categorySlug: cat === 'all' ? undefined : cat,
+        minPrice: 1,
+        sort: 'merchants_desc',
+        limit: fetchLimit,
+      }),
+    ]);
+    categorySlugById = normalizeCategorySlugMap(categorySlugByIdRaw);
+    rawMasters = mastersResult;
+  }
 
   const masters: MasterProduct[] = [];
   for (const candidate of denseArrayElements(rawMasters)) {

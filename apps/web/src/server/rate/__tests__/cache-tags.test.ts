@@ -199,6 +199,7 @@ function testCacheTagBuilders(): void {
   assert.equal(cacheTags.RATE_CACHE_TAGS.REVIEWS, 'rate:reviews');
   assert.equal(cacheTags.RATE_CACHE_TAGS.PRICE_HISTORY, 'rate:price-history');
   assert.equal(cacheTags.RATE_CACHE_TAGS.MERCHANTS, 'rate:merchants');
+  assert.equal(cacheTags.RATE_CACHE_TAGS.BUSINESSES, 'rate:businesses');
   assert.equal(cacheTags.RATE_CACHE_TAGS.STATS, 'rate:stats');
   assert.equal(cacheTags.RATE_CACHE_TAGS.DEALS, 'rate:deals');
 
@@ -217,6 +218,10 @@ function testCacheTagBuilders(): void {
   assert.equal(
     merchantCacheTag('  Shopee:88201679\u0007 '),
     'rate:merchant:shopee:88201679'
+  );
+  assert.equal(
+    cacheTags.businessCacheTag('  FPTShop-Com-Vn\u0007 '),
+    'rate:business:fptshop-com-vn'
   );
 
   assert.equal(

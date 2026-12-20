@@ -37,7 +37,6 @@ import BusinessDirectoryView, {
 import {
   dynamic as directoryDynamic,
   generateMetadata as generateDirectoryMetadata,
-  revalidate as directoryRevalidate,
 } from '../../../app/[locale]/businesses/page';
 import {
   listPublicBusinesses,
@@ -615,7 +614,6 @@ async function testSsrHydrationMetadataAndServerFiltering() {
 
   // 2. generateMetadata keeps cookie-only canonical /businesses and sets noindex on filtered queries.
   assert.equal(directoryDynamic, 'force-dynamic');
-  assert.equal(directoryRevalidate, 300);
   const cleanMeta = await generateDirectoryMetadata({
     params: Promise.resolve({ locale: 'en' }),
   });
