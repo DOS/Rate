@@ -23,6 +23,11 @@
 import { cache } from 'react';
 import { createLogger, serializeError } from './logger';
 import {
+  RATE_CACHE_TAGS,
+  productCacheTag,
+  withRateDataCache,
+} from '../server/rate/cache-tags';
+import {
   getMasterProductCategorySlug,
   getMasterProductHref,
   getRateClient,
@@ -1639,12 +1644,75 @@ async function fetchProductOriginProfile(
   }
 }
 
+export const PRODUCT_ORIGIN_CACHE_REVALIDATE_SEC = 300;
+
+class OriginProfileNotCacheableError extends Error {
+  constructor() {
+    super('Product origin profile is unavailable for cross-request caching');
+    this.name = 'OriginProfileNotCacheableError';
+  }
+}
+
+async function fetchCacheableProductOriginProfile(
+  masterId: string | null,
+  itemId: string | null
+): Promise<ProductOriginProfile> {
+  const profile = await fetchProductOriginProfile(masterId, itemId);
+  if (!profile.schemaReady) {
+    // Fail-closed: throw a sentinel error so Next.js Data Cache never caches
+    // transient DB errors, unavailable clients, or 60s missing-table states
+    // for the 300s cross-request revalidate window (DOS/Rate#4504).
+    throw new OriginProfileNotCacheableError();
+  }
+  return profile;
+}
+
+async function readCachedProductOriginProfile(
+  masterId: string | null,
+  itemId: string | null,
+  cacheWrapper: typeof withRateDataCache = withRateDataCache
+): Promise<ProductOriginProfile> {
+  // Preserve 60s missing-table short-circuit before entering Data Cache.
+  if (isOriginSchemaMissingCached() || isOriginCertsSchemaMissingCached()) {
+    return EMPTY_PRODUCT_ORIGIN_PROFILE;
+  }
+
+  const keyParts = [
+    'rate-product-origin-profile',
+    masterId ?? 'none',
+    itemId ?? 'none',
+  ];
+  const tags: string[] = [RATE_CACHE_TAGS.PRODUCTS];
+  if (masterId) {
+    tags.push(productCacheTag(masterId));
+  } else if (itemId) {
+    tags.push(productCacheTag(itemId));
+  }
+
+  try {
+    return await cacheWrapper(fetchCacheableProductOriginProfile, keyParts, {
+      revalidate: PRODUCT_ORIGIN_CACHE_REVALIDATE_SEC,
+      tags,
+    })(masterId, itemId);
+  } catch (error) {
+    if (error instanceof OriginProfileNotCacheableError) {
+      return EMPTY_PRODUCT_ORIGIN_PROFILE;
+    }
+    log.error('getProductOriginProfile cache wrapper failed', {
+      masterProductId: masterId,
+      itemId,
+      error: serializeError(error),
+    });
+    return EMPTY_PRODUCT_ORIGIN_PROFILE;
+  }
+}
+
 const getCachedProductOriginProfile = cache(
   (
     masterId: string | null,
     itemId: string | null
   ): Promise<ProductOriginProfile> =>
-    fetchProductOriginProfile(masterId, itemId)
+    readCachedProductOriginProfile(masterId, itemId)
 );
 
 /**
@@ -1652,16 +1720,20 @@ const getCachedProductOriginProfile = cache(
  * attestations, and Vietnam regulatory certifications for a product by
  * `masterProductId` and optional `itemId`.
  *
- * Pre-rollout safe: gracefully catches genuine missing-relation errors
- * (`PGRST205` / `42P01`), remembers the missing-schema state for
- * `ORIGIN_SCHEMA_MISSING_CACHE_TTL_MS` (60s) to avoid redundant failing
- * PostgREST round-trips, and memoizes default-client calls per React server
- * request via `React.cache`.
+ * Pre-rollout safe and cached across requests (DOS/Rate#4504):
+ * - Default-client public reads are deduplicated per render via `React.cache`
+ *   and cached across requests via `withRateDataCache` (`revalidate: 300`,
+ *   tagged with `RATE_CACHE_TAGS.PRODUCTS` and `productCacheTag(masterId)`).
+ * - Transient DB errors and genuine missing-relation errors (`PGRST205` /
+ *   `42P01`) are never stored in the 300s Data Cache; missing-schema state
+ *   stays on the 60s (`ORIGIN_SCHEMA_MISSING_CACHE_TTL_MS`) in-memory TTL.
+ * - Calls with an explicit injected `client` bypass caches for test isolation.
  */
 export function getProductOriginProfile(params: {
   readonly masterProductId?: string | null;
   readonly itemId?: string | null;
   readonly client?: RateSchemaClient;
+  readonly cacheWrapper?: typeof withRateDataCache;
 }): Promise<ProductOriginProfile> {
   const masterId = isValidUuid(params.masterProductId)
     ? params.masterProductId.trim().toLowerCase()
@@ -1682,6 +1754,14 @@ export function getProductOriginProfile(params: {
 
   if (params.client) {
     return fetchProductOriginProfile(masterId, itemId, params.client);
+  }
+
+  if (params.cacheWrapper) {
+    return readCachedProductOriginProfile(
+      masterId,
+      itemId,
+      params.cacheWrapper
+    );
   }
 
   return getCachedProductOriginProfile(masterId, itemId);

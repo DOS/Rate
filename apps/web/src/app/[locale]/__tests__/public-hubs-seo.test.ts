@@ -465,7 +465,7 @@ describe('Public discovery hubs SEO parity (DOS/Rate#3768)', () => {
       const lbScripts = extractJsonLdScripts(lbHtml);
       assert.equal(lbScripts.length, 1);
       const lbGraph = assertCleanGraph(lbScripts[0]!, '/leaderboard populated');
-      assert.equal(lbGraph.length, 3);
+      assert.equal(lbGraph.length, 4);
       assert.equal(lbGraph[0]!['@type'], 'BreadcrumbList');
       assert.deepEqual(
         (lbGraph[0]!.itemListElement as Array<{ item: string }>).map(
@@ -487,11 +487,28 @@ describe('Public discovery hubs SEO parity (DOS/Rate#3768)', () => {
       assert.deepEqual(lbCollection.mainEntity, {
         '@id': `${SITE_URL}/leaderboard#itemlist`,
       });
+      assert.deepEqual(lbCollection.speakable, {
+        '@type': 'SpeakableSpecification',
+        cssSelector: ['h1', '[data-testid="leaderboard-hero-stats"]'],
+      });
       assertSummaryItemListCompliance(
         lbGraph[2]!,
         `${SITE_URL}/leaderboard#itemlist`,
         '/leaderboard ItemList'
       );
+      const lbDataset = lbGraph[3]!;
+      assert.equal(lbDataset['@type'], 'Dataset');
+      assert.equal(lbDataset['@id'], `${SITE_URL}/leaderboard#dataset`);
+      assert.equal(lbDataset.url, `${SITE_URL}/leaderboard`);
+      assert.equal(lbDataset.isAccessibleForFree, true);
+      assert.equal(lbDataset.license, 'https://github.com/DOS/Rate');
+      assert.deepEqual(lbDataset.distribution, [
+        {
+          '@type': 'DataDownload',
+          encodingFormat: 'application/json',
+          contentUrl: 'https://api.rate.vn/v1/openapi.json',
+        },
+      ]);
 
       // Empty /leaderboard omits ItemList and mainEntity
       mockLeaderboardProducts = [];
@@ -669,7 +686,7 @@ describe('Public discovery hubs SEO parity (DOS/Rate#3768)', () => {
       const cmpScripts = extractJsonLdScripts(cmpHtml);
       assert.equal(cmpScripts.length, 1);
       const cmpGraph = assertCleanGraph(cmpScripts[0]!, '/compare populated');
-      assert.equal(cmpGraph.length, 3);
+      assert.equal(cmpGraph.length, 4);
       assert.equal(cmpGraph[0]!['@type'], 'BreadcrumbList');
       assert.equal(cmpGraph[0]!['@id'], `${SITE_URL}/compare#breadcrumb`);
       assert.deepEqual(
@@ -695,12 +712,27 @@ describe('Public discovery hubs SEO parity (DOS/Rate#3768)', () => {
       assert.deepEqual(cmpCollection.mainEntity, {
         '@id': `${SITE_URL}/compare#itemlist`,
       });
+      assert.deepEqual(cmpCollection.speakable, {
+        '@type': 'SpeakableSpecification',
+        cssSelector: ['h1', '[data-testid="compare-hub-subtitle"]'],
+      });
       const cmpItemList = cmpGraph[2]!;
       assertSummaryItemListCompliance(
         cmpItemList,
         `${SITE_URL}/compare#itemlist`,
         '/compare ItemList'
       );
+      const cmpDataset = cmpGraph[3]!;
+      assert.equal(cmpDataset['@type'], 'Dataset');
+      assert.equal(cmpDataset['@id'], `${SITE_URL}/compare#dataset`);
+      assert.equal(cmpDataset.license, 'https://github.com/DOS/Rate');
+      assert.deepEqual(cmpDataset.distribution, [
+        {
+          '@type': 'DataDownload',
+          encodingFormat: 'application/json',
+          contentUrl: 'https://api.rate.vn/v1/openapi.json',
+        },
+      ]);
       const cmpEntries = cmpItemList.itemListElement as Array<{
         name: string;
         url: string;
@@ -756,7 +788,8 @@ describe('Public discovery hubs SEO parity (DOS/Rate#3768)', () => {
         extractJsonLdScripts(cmpCappedHtml)[0]!,
         '/compare capped null itemSlugBySlug'
       );
-      assert.equal(cmpCappedGraph.length, 3);
+      assert.equal(cmpCappedGraph.length, 4);
+      assert.equal(cmpCappedGraph[3]!['@type'], 'Dataset');
       assertSummaryItemListCompliance(
         cmpCappedGraph[2]!,
         `${SITE_URL}/compare#itemlist`,

@@ -169,6 +169,7 @@ import {
   EMPTY_PRODUCT_ORIGIN_PROFILE,
   getProductOriginProfile,
   hasStructuredDisplayOrigin,
+  resolveCanonicalDisplayOrigin,
 } from '@/lib/product-origin-profile';
 import {
   buildProductVariantLinks,
@@ -1257,6 +1258,16 @@ export async function ProductDetailView({
           offerFallbackTimestamp
         )
       : [];
+  const canonicalOrigin = showOriginRegulatorySection
+    ? resolveCanonicalDisplayOrigin(originProfile)
+    : null;
+  const originJsonLdInput = showOriginRegulatorySection
+    ? {
+        identifiers: originProfile.identifiers,
+        originProfile: originProfile.originProfile,
+        canonicalOrigin,
+      }
+    : null;
   const productJsonLdIdentifiers =
     !isNonRetailEntity && !isServiceEntity
       ? resolveProductJsonLdIdentifiers({
@@ -1275,6 +1286,8 @@ export async function ProductDetailView({
             specs && typeof specs === 'object' && !Array.isArray(specs)
               ? (specs as Record<string, unknown>)
               : null,
+          originProfile: originJsonLdInput,
+          masterProductId: product.id,
         })
       : {};
 
@@ -1298,6 +1311,26 @@ export async function ProductDetailView({
             variants: itemVariants.map((v) => {
               const stats = productMarketStats(v.product);
               const variantImages = toProductJsonLdImages(v.product.images);
+              const variantIdentifiers = resolveProductJsonLdIdentifiers({
+                entityType:
+                  v.product.entity_type ??
+                  (isPhysicalProduct ? 'product' : null),
+                slug: v.product.slug,
+                modelKey: v.product.model_key,
+                model: v.product.model,
+                metadata:
+                  v.product.metadata &&
+                  typeof v.product.metadata === 'object' &&
+                  !Array.isArray(v.product.metadata)
+                    ? (v.product.metadata as Record<string, unknown>)
+                    : null,
+                specifications:
+                  v.product.specifications &&
+                  typeof v.product.specifications === 'object' &&
+                  !Array.isArray(v.product.specifications)
+                    ? (v.product.specifications as Record<string, unknown>)
+                    : null,
+              });
               return {
                 variantKey: v.variant.variant_key,
                 label: localizeVariantLabel(
@@ -1307,6 +1340,10 @@ export async function ProductDetailView({
                 minPrice: stats.minPrice,
                 maxPrice: stats.maxPrice,
                 sellerCount: stats.sellerCount,
+                masterProductId: v.product.id,
+                ...(variantIdentifiers.mpn
+                  ? { mpn: variantIdentifiers.mpn }
+                  : {}),
                 ...(variantImages.length > 0 ? { images: variantImages } : {}),
               };
             }),
@@ -1314,6 +1351,7 @@ export async function ProductDetailView({
             categorySlug,
             ...(cleanCategoryLabel ? { category: cleanCategoryLabel } : {}),
             isPhysicalProduct,
+            ...(originJsonLdInput ? { originProfile: originJsonLdInput } : {}),
             ...(positiveNotes ? { positiveNotes } : {}),
             ...(negativeNotes ? { negativeNotes } : {}),
             ...(jsonLdReviews.length > 0 ? { review: jsonLdReviews } : {}),

@@ -3,8 +3,11 @@ import {
   SITE_URL,
   absoluteUrl,
   buildBreadcrumbListNode,
+  buildDatasetJsonLd,
   staticPageJsonLd,
   type BreadcrumbListInputItem,
+  type DatasetJsonLdInput,
+  type DatasetJsonLdNode,
   type StaticPageType,
 } from '@/lib/seo';
 import JsonLd from './JsonLd';
@@ -143,11 +146,18 @@ function readOwnPropertySafe(obj: object, key: string): unknown {
   }
 }
 
+export type StaticPageDatasetOption =
+  | boolean
+  | (Omit<DatasetJsonLdInput, 'path' | 'locale' | 'name' | 'description'> & {
+      readonly name?: string;
+      readonly description?: string;
+    });
+
 /**
  * `WebPage` JSON-LD for a static or utility page, named and described by the same
- * translation keys as its `<title>` and meta description (DOS/Rate#2254). Opt-in
- * `breadcrumb` or explicit `breadcrumbItems` pairs it with a `BreadcrumbList`
- * node in a single `@graph` without nested `@context`.
+ * translation keys as its `<title>` and meta description (DOS/Rate#2254, #4504).
+ * Opt-in `breadcrumb`/`breadcrumbItems` and `dataset` pair it with
+ * `BreadcrumbList` and `Dataset` nodes in a single `@graph` without nested `@context`.
  */
 export default async function StaticPageJsonLd({
   locale,
@@ -159,6 +169,10 @@ export default async function StaticPageJsonLd({
   breadcrumb = false,
   breadcrumbLabel,
   breadcrumbItems,
+  speakableSelectors,
+  dateModified,
+  mainEntityId,
+  dataset,
 }: {
   locale: string;
   type?: StaticPageType;
@@ -169,6 +183,10 @@ export default async function StaticPageJsonLd({
   breadcrumb?: boolean;
   breadcrumbLabel?: string;
   breadcrumbItems?: ReadonlyArray<StaticPageBreadcrumbItem>;
+  speakableSelectors?: readonly string[];
+  dateModified?: string | Date | null;
+  mainEntityId?: string;
+  dataset?: StaticPageDatasetOption;
 }) {
   const safeLocale = typeof locale === 'string' ? locale : 'vi';
   const safePath = resolveSafePath(path);
@@ -193,7 +211,65 @@ export default async function StaticPageJsonLd({
     name: pageTitle,
     description: pageDescription,
     locale: safeLocale,
+    ...(speakableSelectors ? { speakableSelectors } : {}),
+    ...(dateModified !== undefined ? { dateModified } : {}),
+    ...(mainEntityId ? { mainEntityId } : {}),
   });
+
+  let datasetNode: DatasetJsonLdNode | null = null;
+  if (dataset === true) {
+    datasetNode = buildDatasetJsonLd({
+      path: safePath,
+      name: pageTitle,
+      description: pageDescription || pageTitle,
+      locale: safeLocale,
+      ...(dateModified !== undefined ? { dateModified } : {}),
+    });
+  } else if (
+    dataset &&
+    typeof dataset === 'object' &&
+    !Array.isArray(dataset)
+  ) {
+    const customName = sanitizeJsonLdText(readOwnPropertySafe(dataset, 'name'));
+    const customDescription = sanitizeJsonLdText(
+      readOwnPropertySafe(dataset, 'description')
+    );
+    const customDateModified = readOwnPropertySafe(dataset, 'dateModified') as
+      string | Date | null | undefined;
+    const customKeywords = readOwnPropertySafe(dataset, 'keywords') as
+      readonly string[] | null | undefined;
+    const customVariableMeasured = readOwnPropertySafe(
+      dataset,
+      'variableMeasured'
+    ) as readonly string[] | null | undefined;
+    const customDistributionUrl = readOwnPropertySafe(
+      dataset,
+      'distributionUrl'
+    ) as string | null | undefined;
+    const customEncodingFormat = readOwnPropertySafe(
+      dataset,
+      'encodingFormat'
+    ) as string | null | undefined;
+    const customLicenseUrl = readOwnPropertySafe(dataset, 'licenseUrl') as
+      string | null | undefined;
+    datasetNode = buildDatasetJsonLd({
+      path: safePath,
+      name: customName || pageTitle,
+      description: customDescription || pageDescription || pageTitle,
+      locale: safeLocale,
+      dateModified:
+        customDateModified !== undefined ? customDateModified : dateModified,
+      ...(customKeywords ? { keywords: customKeywords } : {}),
+      ...(customVariableMeasured
+        ? { variableMeasured: customVariableMeasured }
+        : {}),
+      ...(customDistributionUrl
+        ? { distributionUrl: customDistributionUrl }
+        : {}),
+      ...(customEncodingFormat ? { encodingFormat: customEncodingFormat } : {}),
+      ...(customLicenseUrl ? { licenseUrl: customLicenseUrl } : {}),
+    });
+  }
 
   let breadcrumbEntries: BreadcrumbListInputItem[] | null = null;
 
@@ -228,12 +304,12 @@ export default async function StaticPageJsonLd({
     ];
   }
 
-  if (!breadcrumbEntries || breadcrumbEntries.length === 0) {
-    return <JsonLd data={pageSchema} />;
-  }
+  const breadcrumbNode =
+    breadcrumbEntries && breadcrumbEntries.length > 0
+      ? buildBreadcrumbListNode(breadcrumbEntries)
+      : undefined;
 
-  const breadcrumbNode = buildBreadcrumbListNode(breadcrumbEntries);
-  if (!breadcrumbNode) {
+  if (!breadcrumbNode && !datasetNode) {
     return <JsonLd data={pageSchema} />;
   }
 
@@ -242,7 +318,11 @@ export default async function StaticPageJsonLd({
     <JsonLd
       data={{
         '@context': 'https://schema.org',
-        '@graph': [breadcrumbNode, pageWithoutContext],
+        '@graph': [
+          ...(breadcrumbNode ? [breadcrumbNode] : []),
+          pageWithoutContext,
+          ...(datasetNode ? [datasetNode] : []),
+        ],
       }}
     />
   );

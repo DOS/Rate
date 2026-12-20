@@ -7,8 +7,14 @@ import { catalogRowSlug } from './item-directory';
 import {
   cleanJsonLdText,
   isPhysicalProductCategory,
+  resolveProductOriginJsonLd,
+  sanitizeCountryOfOriginNode,
+  validateGtinMod10,
   type AggregateRatingJsonLdNode,
+  type CountryOfOriginJsonLdNode,
+  type ProductGtinPropertyKey,
   type ProductNotesItemList,
+  type ProductOriginJsonLdInput,
   type VerifiedReviewJsonLdNode,
 } from './seo';
 import {
@@ -873,6 +879,12 @@ export interface ItemJsonLdVariant {
   maxPrice: number;
   sellerCount: number;
   images?: readonly ItemJsonLdImage[];
+  masterProductId?: string | null;
+  mpn?: string | null;
+  gtin8?: string | null;
+  gtin12?: string | null;
+  gtin13?: string | null;
+  gtin14?: string | null;
 }
 
 function normalizeItemJsonLdImage(entry: unknown): ItemJsonLdImage | null {
@@ -962,6 +974,8 @@ export function buildItemProductGroupNode(input: {
   positiveNotes?: ProductNotesItemList | Record<string, unknown>;
   negativeNotes?: ProductNotesItemList | Record<string, unknown>;
   review?: readonly (VerifiedReviewJsonLdNode | Record<string, unknown>)[];
+  originProfile?: ProductOriginJsonLdInput | null;
+  countryOfOrigin?: CountryOfOriginJsonLdNode | null;
 }): Record<string, unknown> {
   if (!isPlainRecord(input)) {
     return {
@@ -994,6 +1008,16 @@ export function buildItemProductGroupNode(input: {
       : typeof rawCategorySlug === 'string'
         ? isPhysicalProductCategory(rawCategorySlug)
         : false;
+  const rawOriginProfile = safeGetOwn(input, 'originProfile');
+  const safeOriginProfile = isPlainRecord(rawOriginProfile)
+    ? (rawOriginProfile as ProductOriginJsonLdInput)
+    : null;
+  const groupOriginFields = safeOriginProfile
+    ? resolveProductOriginJsonLd(safeOriginProfile)
+    : {};
+  const countryOfOrigin =
+    sanitizeCountryOfOriginNode(safeGetOwn(input, 'countryOfOrigin')) ??
+    groupOriginFields.countryOfOrigin;
   const images = normalizeItemJsonLdImages(safeGetOwn(input, 'images'));
   const rawVariants = safeGetOwn(input, 'variants');
   const pricedVariants: Array<{
@@ -1003,7 +1027,15 @@ export function buildItemProductGroupNode(input: {
     maxPrice: number;
     sellerCount: number;
     variantImages: ItemJsonLdImage[];
+    mpn?: string;
+    gtin?: { readonly key: ProductGtinPropertyKey; readonly value: string };
   }> = [];
+  const GTIN_KEYS: readonly ProductGtinPropertyKey[] = [
+    'gtin13',
+    'gtin14',
+    'gtin12',
+    'gtin8',
+  ];
   forEachOwnArrayItem(rawVariants, (v) => {
     if (!isPlainRecord(v)) return;
     const minPrice = readFiniteNumber(safeGetOwn(v, 'minPrice'));
@@ -1016,6 +1048,42 @@ export function buildItemProductGroupNode(input: {
     const maxPriceRaw = readFiniteNumber(safeGetOwn(v, 'maxPrice'));
     const sellerCountRaw = readFiniteNumber(safeGetOwn(v, 'sellerCount'));
     const variantImages = normalizeItemJsonLdImages(safeGetOwn(v, 'images'));
+    const rawMasterProductId = safeGetOwn(v, 'masterProductId');
+    const masterProductId =
+      typeof rawMasterProductId === 'string' && rawMasterProductId.trim()
+        ? rawMasterProductId.trim()
+        : null;
+    const variantOriginFields =
+      safeOriginProfile && masterProductId
+        ? resolveProductOriginJsonLd(safeOriginProfile, { masterProductId })
+        : {};
+    let resolvedGtin:
+      | { readonly key: ProductGtinPropertyKey; readonly value: string }
+      | undefined;
+    for (let g = 0; g < GTIN_KEYS.length; g += 1) {
+      const k = GTIN_KEYS[g]!;
+      const explicit = validateGtinMod10(safeGetOwn(v, k));
+      if (explicit && explicit.key === k) {
+        resolvedGtin = explicit;
+        break;
+      }
+    }
+    if (!resolvedGtin) {
+      for (let g = 0; g < GTIN_KEYS.length; g += 1) {
+        const k = GTIN_KEYS[g]!;
+        const fromOrigin = variantOriginFields[k];
+        if (fromOrigin) {
+          resolvedGtin = { key: k, value: fromOrigin };
+          break;
+        }
+      }
+    }
+    const rawVariantMpn = safeGetOwn(v, 'mpn');
+    const explicitMpn =
+      typeof rawVariantMpn === 'string' && rawVariantMpn.trim()
+        ? rawVariantMpn.trim()
+        : undefined;
+    const resolvedMpn = explicitMpn ?? variantOriginFields.mpn;
     appendItem(pricedVariants, {
       variantKey,
       label,
@@ -1028,6 +1096,8 @@ export function buildItemProductGroupNode(input: {
         ? Math.max(1, Math.floor(sellerCountRaw))
         : 1,
       variantImages,
+      ...(resolvedMpn ? { mpn: resolvedMpn } : {}),
+      ...(resolvedGtin ? { gtin: resolvedGtin } : {}),
     });
   });
   const fallbackGroupImages =
@@ -1041,6 +1111,8 @@ export function buildItemProductGroupNode(input: {
       '@type': 'Product',
       name: `${name} ${entry.label}`,
       sku: `${itemKey}:${entry.variantKey}`,
+      ...(entry.mpn ? { mpn: entry.mpn } : {}),
+      ...(entry.gtin ? { [entry.gtin.key]: entry.gtin.value } : {}),
       inProductGroupWithID: itemKey,
       size: entry.label,
       url: `${canonicalUrl}?v=${encodeURIComponent(entry.variantKey)}`,
@@ -1079,6 +1151,7 @@ export function buildItemProductGroupNode(input: {
     name,
     brand: { '@type': 'Brand', name: brand },
     ...(category ? { category } : {}),
+    ...(countryOfOrigin ? { countryOfOrigin } : {}),
     productGroupID: itemKey,
     url: canonicalUrl,
     description,

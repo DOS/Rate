@@ -5,6 +5,7 @@ import {
   EMPTY_PRODUCT_ORIGIN_PROFILE,
   MAX_CERTIFICATIONS_PER_PRODUCT,
   ORIGIN_SCHEMA_MISSING_CACHE_TTL_MS,
+  PRODUCT_ORIGIN_CACHE_REVALIDATE_SEC,
   computeGtinCheckDigit,
   formatOriginCountryLabel,
   getCategoryRegulatoryChecklist,
@@ -22,6 +23,11 @@ import {
   type ProductIdentifierRecord,
   type StandaloneOriginProfileRecord,
 } from '../product-origin-profile';
+import {
+  RATE_CACHE_TAGS,
+  productCacheTag,
+  type withRateDataCache,
+} from '../../server/rate/cache-tags';
 import { resetRateClientForTests, type RateSchemaClient } from '../rate-api';
 
 interface MockResponse {
@@ -3094,5 +3100,215 @@ describe('product-origin-profile (DOS/Rate#4334)', () => {
     );
     assert.equal(nullOriginDistributorDoesNotBlock.countryOfOrigin, 'JP');
     assert.equal(nullOriginDistributorDoesNotBlock.source, 'origin_profile');
+  });
+
+  it('caches default-client getProductOriginProfile via withRateDataCache (300s, product tags), never caches transient errors, and preserves 60s PGRST205 resilience (DOS/Rate#4504)', async () => {
+    const prevFetch = globalThis.fetch;
+    const prevUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
+    const prevKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+    const origDateNow = Date.now;
+    let fakeNow = Date.UTC(2026, 11, 20, 8, 0, 0);
+    Date.now = () => fakeNow;
+
+    const masterId = '22222222-2222-4222-8222-222222224504';
+    const itemId = '33333333-3333-4333-8333-333333334504';
+
+    type CacheEntry = {
+      value: unknown;
+      keyParts: readonly string[];
+      revalidate: number;
+      tags: readonly string[];
+    };
+    const cacheStore = new Map<string, CacheEntry>();
+    let wrapperCalls = 0;
+
+    const fakeCacheWrapper = ((
+      fn: (...args: unknown[]) => Promise<unknown>,
+      keyParts: readonly string[],
+      options: { readonly revalidate: number; readonly tags: readonly string[] }
+    ) => {
+      wrapperCalls += 1;
+      const cacheKey = JSON.stringify(keyParts);
+      return async (...args: unknown[]) => {
+        const hit = cacheStore.get(cacheKey);
+        if (hit) return hit.value;
+        // Mirrors Next.js unstable_cache: rejected promises are NOT stored.
+        const value = await fn(...args);
+        cacheStore.set(cacheKey, {
+          value,
+          keyParts: [...keyParts],
+          revalidate: options.revalidate,
+          tags: [...options.tags],
+        });
+        return value;
+      };
+    }) as unknown as typeof withRateDataCache;
+
+    let fetchCount = 0;
+    let fetchMode: 'ok' | 'transient_500' | 'pgrst205' = 'ok';
+
+    process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://cache-test.supabase.co';
+    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY = 'cache-test-anon-key';
+    resetRateClientForTests();
+    resetOriginSchemaCacheForTests();
+
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      fetchCount += 1;
+      const url = typeof input === 'string' ? input : input.toString();
+      if (fetchMode === 'transient_500') {
+        return new Response(
+          JSON.stringify({ code: '57014', message: 'statement timeout' }),
+          { status: 500, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      if (fetchMode === 'pgrst205') {
+        return new Response(
+          JSON.stringify({
+            code: 'PGRST205',
+            message: 'Could not find the table in the schema cache',
+          }),
+          { status: 404, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      if (url.includes('product_identifiers')) {
+        return new Response(
+          JSON.stringify([
+            {
+              id: '10000000-0000-4000-8000-000000004504',
+              master_product_id: masterId,
+              item_id: itemId,
+              identifier_type: 'ean13',
+              identifier_value: '8934563138165',
+              normalized_value: '8934563138165',
+              market_code: 'VN',
+              gs1_prefix_country: 'VN',
+              country_of_origin: 'VN',
+              authorized_distributor: null,
+              provenance: 'brand_official',
+              source_url: null,
+              verified_at: '2026-12-01T00:00:00Z',
+            },
+          ]),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      return new Response(JSON.stringify([]), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    }) as typeof fetch;
+
+    try {
+      // 1. Transient DB error is NOT cached in the 300s Data Cache.
+      fetchMode = 'transient_500';
+      const { result: failedFirst } = await captureConsoleErrors(() =>
+        getProductOriginProfile({
+          masterProductId: masterId,
+          itemId,
+          cacheWrapper: fakeCacheWrapper,
+        })
+      );
+      assert.equal(failedFirst.schemaReady, false);
+      assert.equal(cacheStore.size, 0);
+      assert.equal(wrapperCalls, 1);
+      const countAfterTransient = fetchCount;
+      assert.ok(countAfterTransient > 0);
+
+      // 2. Once DB recovers, next call queries DB and stores a 300s cached entry
+      //    tagged with RATE_CACHE_TAGS.PRODUCTS + productCacheTag(masterId).
+      fetchMode = 'ok';
+      const recovered = await getProductOriginProfile({
+        masterProductId: masterId,
+        itemId,
+        cacheWrapper: fakeCacheWrapper,
+      });
+      assert.equal(recovered.schemaReady, true);
+      assert.equal(recovered.identifiers.length, 1);
+      assert.equal(recovered.identifiers[0]?.normalizedValue, '8934563138165');
+      assert.equal(cacheStore.size, 1);
+      const storedEntry = [...cacheStore.values()][0]!;
+      assert.equal(storedEntry.revalidate, PRODUCT_ORIGIN_CACHE_REVALIDATE_SEC);
+      assert.equal(storedEntry.revalidate, 300);
+      assert.deepEqual(storedEntry.keyParts, [
+        'rate-product-origin-profile',
+        masterId,
+        itemId,
+      ]);
+      assert.deepEqual(storedEntry.tags, [
+        RATE_CACHE_TAGS.PRODUCTS,
+        productCacheTag(masterId),
+      ]);
+      const countAfterOk = fetchCount;
+      assert.ok(countAfterOk > countAfterTransient);
+
+      // 3. Subsequent request hits cross-request cache without DB round-trips.
+      const cachedHit = await getProductOriginProfile({
+        masterProductId: masterId,
+        itemId,
+        cacheWrapper: fakeCacheWrapper,
+      });
+      assert.equal(cachedHit.schemaReady, true);
+      assert.equal(cachedHit.identifiers[0]?.normalizedValue, '8934563138165');
+      assert.equal(fetchCount, countAfterOk);
+
+      // 4. PGRST205 missing-table error is NOT stored in 300s Data Cache and
+      //    short-circuits on the 60s TTL before entering cacheWrapper.
+      cacheStore.clear();
+      wrapperCalls = 0;
+      fetchMode = 'pgrst205';
+      const missingFirst = await getProductOriginProfile({
+        masterProductId: masterId,
+        cacheWrapper: fakeCacheWrapper,
+      });
+      assert.equal(missingFirst.schemaReady, false);
+      assert.equal(cacheStore.size, 0);
+      assert.equal(wrapperCalls, 1);
+      const countAfterMissing = fetchCount;
+
+      // Within 60s TTL: short-circuits BEFORE invoking cacheWrapper or DB.
+      fakeNow += ORIGIN_SCHEMA_MISSING_CACHE_TTL_MS - 1;
+      const missingShortCircuit = await getProductOriginProfile({
+        masterProductId: masterId,
+        cacheWrapper: fakeCacheWrapper,
+      });
+      assert.equal(missingShortCircuit.schemaReady, false);
+      assert.equal(wrapperCalls, 1);
+      assert.equal(fetchCount, countAfterMissing);
+
+      // After 60s TTL expires: resumes DB query and caches once schema exists.
+      fakeNow += 1;
+      fetchMode = 'ok';
+      const afterTtl = await getProductOriginProfile({
+        masterProductId: masterId,
+        cacheWrapper: fakeCacheWrapper,
+      });
+      assert.equal(afterTtl.schemaReady, true);
+      assert.equal(wrapperCalls, 2);
+      assert.equal(cacheStore.size, 1);
+
+      // 5. Explicit injected client always bypasses cacheWrapper.
+      const prevWrapperCalls = wrapperCalls;
+      const mockClient = createMockRateClient({
+        product_identifiers: { data: [], error: null },
+        product_certifications: { data: [], error: null },
+      });
+      const uncached = await getProductOriginProfile({
+        masterProductId: masterId,
+        client: mockClient,
+        cacheWrapper: fakeCacheWrapper,
+      });
+      assert.equal(uncached.schemaReady, true);
+      assert.equal(wrapperCalls, prevWrapperCalls);
+    } finally {
+      Date.now = origDateNow;
+      globalThis.fetch = prevFetch;
+      if (prevUrl === undefined) delete process.env.NEXT_PUBLIC_SUPABASE_URL;
+      else process.env.NEXT_PUBLIC_SUPABASE_URL = prevUrl;
+      if (prevKey === undefined)
+        delete process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+      else process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY = prevKey;
+      resetRateClientForTests();
+      resetOriginSchemaCacheForTests();
+    }
   });
 });

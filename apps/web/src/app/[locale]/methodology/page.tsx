@@ -13,6 +13,7 @@ import PageShell from '../components/page-shell';
 import { Badge } from '@/components/ui/badge';
 import { Card, CardContent } from '@/components/ui/card';
 import { EMPTY_RATE_PLATFORM_STATS } from '@/lib/rate-api';
+import { STATIC_PAGE_LAST_MODIFIED } from '@/lib/static-page-lastmod';
 import { getCachedRatePlatformStats } from '@/server/rate';
 
 export const revalidate = 300;
@@ -160,6 +161,13 @@ export default async function MethodologyPage({
         descriptionKey="methodologySeoDesc"
         breadcrumb
         breadcrumbLabel={t('methodologyHeroBadge')}
+        dateModified={STATIC_PAGE_LAST_MODIFIED['/methodology']}
+        speakableSelectors={[
+          'h1',
+          '.hero-banner p',
+          '#automated-benchmark h2',
+          '#automated-benchmark p',
+        ]}
       />
 
       <section className="hero-banner rate-surface-dark rate-ink-on-dark border-b-[1px] border-solid border-border-subtle py-[48px]! text-fg-primary sm:py-[60px]!">
