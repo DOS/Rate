@@ -107,7 +107,7 @@ export type BusinessesClient = PlacePhotosAdminClient;
 export interface BusinessesTestOverrides {
   adminClient?: BusinessesClient | null;
   readClient?: BusinessesClient | null;
-  revalidateTag?: (tag: string, profile: string) => void;
+  revalidateTag?: (tag: string, profile: string | { expire?: number }) => void;
   authenticate?: (
     request: Request,
     action: string,
@@ -748,7 +748,7 @@ function invalidatePublicBusinessesCache(
   }
   for (const tag of tags) {
     try {
-      fn(tag, 'max');
+      fn(tag, { expire: 0 });
     } catch {
       // Ignore revalidateTag errors outside Next.js request context.
     }
@@ -958,7 +958,9 @@ export async function listPublicBusinesses(
     offset: safeOffset,
   };
 
-  if (hasBusinessesReadTestOverride()) {
+  // Skip Data Cache for test overrides and arbitrary free-text `q` searches so
+  // unbounded user search strings cannot fill the Next.js Data Cache.
+  if (hasBusinessesReadTestOverride() || normalizedQuery.q.length > 0) {
     return loadPublicBusinessesUncached(normalizedQuery);
   }
 
@@ -3491,10 +3493,6 @@ export async function updateOwnerBusinessListing(
         code: 'LISTING_UPDATE_FAILED',
         error: 'Updated listing payload is incomplete.',
       };
-    }
-
-    if (listing.status === 'approved') {
-      invalidatePublicBusinessesCache();
     }
 
     return { ok: true, listing };

@@ -610,6 +610,18 @@ describe('Public businesses withRateDataCache & SEO noindex hygiene (DOS/Rate#45
         businessCacheTag('cached-biz-vn'),
       ]);
 
+      // 2b. Free-text `q` searches must bypass Data Cache so unbounded search queries cannot fill it.
+      const capturedBeforeSearch = captured.length;
+      const storeBeforeSearch = store.size;
+      const searchResult = await listPublicBusinesses({ q: 'cached-biz' });
+      assert.equal(searchResult.businesses.length, 1);
+      assert.equal(
+        captured.length,
+        capturedBeforeSearch,
+        'free-text search query must bypass Data Cache'
+      );
+      assert.equal(store.size, storeBeforeSearch);
+
       // 3. Test overrides must bypass Data Cache cleanly.
       const capturedBeforeOverride = captured.length;
       setBusinessesTestOverrides({ readClient: null });
@@ -630,7 +642,10 @@ describe('Public businesses withRateDataCache & SEO noindex hygiene (DOS/Rate#45
         moderateAdminBusinessListing,
         updateOwnerBusiness,
       } = await import('../businesses');
-      const invalidated: Array<{ tag: string; profile: string }> = [];
+      const invalidated: Array<{
+        tag: string;
+        profile: string | { expire?: number };
+      }> = [];
       setBusinessesTestOverrides({
         revalidateTag: (tag, profile) => {
           invalidated.push({ tag, profile });
@@ -680,8 +695,8 @@ describe('Public businesses withRateDataCache & SEO noindex hygiene (DOS/Rate#45
       );
       assert.equal(modBizRes.ok, true);
       assert.deepEqual(invalidated, [
-        { tag: RATE_CACHE_TAGS.BUSINESSES, profile: 'max' },
-        { tag: businessCacheTag('cached-biz-vn'), profile: 'max' },
+        { tag: RATE_CACHE_TAGS.BUSINESSES, profile: { expire: 0 } },
+        { tag: businessCacheTag('cached-biz-vn'), profile: { expire: 0 } },
       ]);
 
       invalidated.length = 0;
@@ -694,7 +709,7 @@ describe('Public businesses withRateDataCache & SEO noindex hygiene (DOS/Rate#45
       );
       assert.equal(modListRes.ok, true);
       assert.deepEqual(invalidated, [
-        { tag: RATE_CACHE_TAGS.BUSINESSES, profile: 'max' },
+        { tag: RATE_CACHE_TAGS.BUSINESSES, profile: { expire: 0 } },
       ]);
 
       invalidated.length = 0;
@@ -705,8 +720,8 @@ describe('Public businesses withRateDataCache & SEO noindex hygiene (DOS/Rate#45
       );
       assert.equal(updBizRes.ok, true);
       assert.deepEqual(invalidated, [
-        { tag: RATE_CACHE_TAGS.BUSINESSES, profile: 'max' },
-        { tag: businessCacheTag('cached-biz-vn'), profile: 'max' },
+        { tag: RATE_CACHE_TAGS.BUSINESSES, profile: { expire: 0 } },
+        { tag: businessCacheTag('cached-biz-vn'), profile: { expire: 0 } },
       ]);
 
       resetBusinessesTestOverrides();

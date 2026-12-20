@@ -9,6 +9,7 @@ import {
 import {
   buildIndexNowUrlsFromRevalidation,
   getConfiguredIndexNowKey,
+  selectIndexNowUrlsWithCooldown,
   submitIndexNowUrls,
 } from '@/lib/indexnow';
 import { createLogger } from '@/lib/logger';
@@ -328,8 +329,13 @@ function scheduleIndexNowPush(urls: readonly string[]): {
     return { scheduled: false, count: 0 };
   }
 
+  const dueUrls = selectIndexNowUrlsWithCooldown(urls);
+  if (dueUrls.length === 0) {
+    return { scheduled: false, count: 0 };
+  }
+
   const runPush = () =>
-    submitIndexNowUrls(urls)
+    submitIndexNowUrls(dueUrls)
       .then((res) => {
         if (!res.ok) {
           log.warn('IndexNow push failed (non-blocking)', {
@@ -350,7 +356,7 @@ function scheduleIndexNowPush(urls: readonly string[]): {
     void runPush();
   }
 
-  return { scheduled: true, count: urls.length };
+  return { scheduled: true, count: dueUrls.length };
 }
 
 export async function OPTIONS() {

@@ -10,8 +10,10 @@ import {
   getConfiguredIndexNowKey,
   isValidIndexNowKey,
   notifyIndexNow,
+  resetIndexNowCooldownForTests,
   sanitizeIndexNowUrl,
   sanitizeIndexNowUrls,
+  selectIndexNowUrlsWithCooldown,
   submitIndexNowUrls,
 } from '@/lib/indexnow';
 import * as indexNowKeyRoute from '@/app/.well-known/indexnow-key.txt/route';
@@ -35,6 +37,7 @@ afterEach(() => {
     process.env.RATE_REVALIDATE_SECRET = prevRevalidateSecret;
   }
   globalThis.fetch = originalFetch;
+  resetIndexNowCooldownForTests();
 });
 
 describe('IndexNow key validation & env gating (DOS/Rate#4506)', () => {
@@ -462,5 +465,46 @@ describe('POST /api/v1/rate/revalidate IndexNow integration (DOS/Rate#4506)', ()
         'https://rate.vn/deals',
       ],
     });
+
+    // Cooldown suppresses duplicate pushes for the same URLs within the window.
+    const dupRes = await revalidatePost(
+      new NextRequest('https://rate.vn/api/v1/rate/revalidate', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Rate-Revalidate-Token': 'test-secret-4506',
+        },
+        body: JSON.stringify({
+          paths: ['/smartphones/iphone-16-pro'],
+          tags: ['rate:deals'],
+        }),
+      })
+    );
+    assert.equal(dupRes.status, 200);
+    const dupBody = (await dupRes.json()) as {
+      ok: boolean;
+      data: { indexNow: { scheduled: boolean; count: number } };
+    };
+    assert.deepEqual(dupBody.data.indexNow, { scheduled: false, count: 0 });
+  });
+
+  it('allows URLs again once cooldown window expires', () => {
+    const first = selectIndexNowUrlsWithCooldown(['/deals'], {
+      cooldownMs: 60_000,
+      nowMs: 1_000,
+    });
+    assert.deepEqual(first, ['https://rate.vn/deals']);
+
+    const within = selectIndexNowUrlsWithCooldown(['/deals'], {
+      cooldownMs: 60_000,
+      nowMs: 30_000,
+    });
+    assert.deepEqual(within, []);
+
+    const afterWindow = selectIndexNowUrlsWithCooldown(['/deals'], {
+      cooldownMs: 60_000,
+      nowMs: 61_001,
+    });
+    assert.deepEqual(afterWindow, ['https://rate.vn/deals']);
   });
 });

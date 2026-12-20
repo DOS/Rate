@@ -7,6 +7,10 @@ export const INDEXNOW_KEY_LOCATION =
   'https://rate.vn/.well-known/indexnow-key.txt';
 export const INDEXNOW_MAX_URLS_PER_BATCH = 100;
 export const INDEXNOW_TIMEOUT_MS = 3_000;
+export const INDEXNOW_REVALIDATE_COOLDOWN_MS = 15 * 60_000;
+
+const MAX_RECENT_URL_ENTRIES = 2_000;
+const recentSubmittedUrlTimestamps = new Map<string, number>();
 
 const MIN_TIMEOUT_MS = 100;
 const MAX_TIMEOUT_MS = 10_000;
@@ -428,6 +432,63 @@ export async function submitIndexNowUrls(
       submittedCount: 0,
     };
   }
+}
+
+export function resetIndexNowCooldownForTests(): void {
+  recentSubmittedUrlTimestamps.clear();
+}
+
+/**
+ * Filters out URLs already pushed within `cooldownMs` (default 15m) using a
+ * bounded in-memory LRU map, preventing high-frequency crawler revalidations
+ * from spamming IndexNow and triggering HTTP 429 throttling.
+ */
+export function selectIndexNowUrlsWithCooldown(
+  urls: readonly string[],
+  options?: {
+    readonly cooldownMs?: number;
+    readonly nowMs?: number;
+  }
+): string[] {
+  const cleanUrls = sanitizeIndexNowUrls(urls);
+  if (cleanUrls.length === 0) return [];
+  const rawCooldown = options?.cooldownMs;
+  const cooldownMs =
+    typeof rawCooldown === 'number' &&
+    Number.isFinite(rawCooldown) &&
+    rawCooldown >= 0
+      ? rawCooldown
+      : INDEXNOW_REVALIDATE_COOLDOWN_MS;
+  const nowMs =
+    typeof options?.nowMs === 'number' && Number.isFinite(options.nowMs)
+      ? options.nowMs
+      : Date.now();
+
+  const due: string[] = [];
+  for (let i = 0; i < cleanUrls.length; i += 1) {
+    const url = cleanUrls[i]!;
+    const lastSentAt = recentSubmittedUrlTimestamps.get(url);
+    if (lastSentAt !== undefined && nowMs - lastSentAt < cooldownMs) {
+      continue;
+    }
+    due.push(url);
+  }
+
+  for (let i = 0; i < due.length; i += 1) {
+    const url = due[i]!;
+    if (recentSubmittedUrlTimestamps.has(url)) {
+      recentSubmittedUrlTimestamps.delete(url);
+    }
+    recentSubmittedUrlTimestamps.set(url, nowMs);
+  }
+
+  while (recentSubmittedUrlTimestamps.size > MAX_RECENT_URL_ENTRIES) {
+    const oldestKey = recentSubmittedUrlTimestamps.keys().next().value;
+    if (oldestKey === undefined) break;
+    recentSubmittedUrlTimestamps.delete(oldestKey);
+  }
+
+  return due;
 }
 
 export const notifyIndexNow = submitIndexNowUrls;
