@@ -9,6 +9,7 @@ import {
 import {
   buildIndexNowUrlsFromRevalidation,
   getConfiguredIndexNowKey,
+  releaseIndexNowCooldownUrls,
   selectIndexNowUrlsWithCooldown,
   submitIndexNowUrls,
 } from '@/lib/indexnow';
@@ -329,7 +330,8 @@ function scheduleIndexNowPush(urls: readonly string[]): {
     return { scheduled: false, count: 0 };
   }
 
-  const dueUrls = selectIndexNowUrlsWithCooldown(urls);
+  const stampedAtMs = Date.now();
+  const dueUrls = selectIndexNowUrlsWithCooldown(urls, { nowMs: stampedAtMs });
   if (dueUrls.length === 0) {
     return { scheduled: false, count: 0 };
   }
@@ -338,13 +340,17 @@ function scheduleIndexNowPush(urls: readonly string[]): {
     submitIndexNowUrls(dueUrls)
       .then((res) => {
         if (!res.ok) {
+          releaseIndexNowCooldownUrls(dueUrls, stampedAtMs);
           log.warn('IndexNow push failed (non-blocking)', {
             reason: res.reason,
             status: res.status,
           });
+        } else if (res.skipped) {
+          releaseIndexNowCooldownUrls(dueUrls, stampedAtMs);
         }
       })
       .catch(() => {
+        releaseIndexNowCooldownUrls(dueUrls, stampedAtMs);
         // Fail-open: never surface IndexNow errors to revalidation callers.
       });
 

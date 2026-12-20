@@ -19,11 +19,14 @@ import {
   SITE_URL,
   absoluteUrl,
   buildBreadcrumbListNode,
+  buildDatasetJsonLd,
   buildOgTruthCardImage,
+  buildSpeakableSpecification,
   buildSummaryItemListNode,
   cleanJsonLdText,
   defaultOpenGraph,
   defaultTwitterCard,
+  resolveJsonLdDateModified,
 } from '@/lib/seo';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
@@ -369,6 +372,39 @@ export default async function DealsPage({ params, searchParams }: PageProps) {
     const collectionDescription =
       cleanJsonLdText(t('metaDescription'), 500) ||
       cleanJsonLdText(t('pageSubtitle'), 500);
+    const dealsDateModified = resolveJsonLdDateModified(
+      null,
+      products.map((p) => p.updated_at)
+    );
+    const dealsSpeakable = buildSpeakableSpecification([
+      'h1',
+      '[data-testid="deals-hero-subtitle"]',
+    ]);
+    const hasDealsData = hasGenuineDeals || products.length > 0;
+    const dealsDataset = hasDealsData
+      ? buildDatasetJsonLd({
+          path: '/deals',
+          name: collectionName || t('pageTitle'),
+          description:
+            collectionDescription || collectionName || t('pageTitle'),
+          locale: lang,
+          dateModified: dealsDateModified,
+          distributionUrl: `${SITE_URL}/api/v1/rate/deals`,
+          keywords: [
+            'Vietnam genuine deals',
+            'cross-platform price drop audit',
+            'fake discount detection',
+            '5-star verified consumer ratings',
+          ],
+          variableMeasured: [
+            'VND retail price',
+            '30-day median price baseline',
+            'Real discount percentage',
+            '5-star buyer rating',
+          ],
+        })
+      : null;
+
     const collectionPageNode = {
       '@type': 'CollectionPage' as const,
       '@id': `${canonicalUrl}#webpage`,
@@ -378,6 +414,8 @@ export default async function DealsPage({ params, searchParams }: PageProps) {
       inLanguage: lang,
       isPartOf: { '@id': `${SITE_URL}/#website` },
       publisher: { '@id': `${SITE_URL}/#organization` },
+      ...(dealsDateModified ? { dateModified: dealsDateModified } : {}),
+      ...(dealsSpeakable ? { speakable: dealsSpeakable } : {}),
       ...(hasGenuineDeals ? { mainEntity: { '@id': itemListId } } : {}),
     };
 
@@ -389,6 +427,7 @@ export default async function DealsPage({ params, searchParams }: PageProps) {
         ...(hasGenuineDeals && dealsItemListNode
           ? [{ '@id': itemListId, ...dealsItemListNode }]
           : []),
+        ...(dealsDataset ? [dealsDataset] : []),
       ],
     };
   }
@@ -421,7 +460,10 @@ export default async function DealsPage({ params, searchParams }: PageProps) {
                   <h1 className="mt-[0px]! mb-[4px]! text-[22px]! leading-[1.25]! font-bold! text-fg-primary! sm:text-[26px]!">
                     {t('pageTitle')}
                   </h1>
-                  <p className="mb-[0px]! min-h-[3em] max-w-[640px] text-[13px]! leading-[1.5]! text-fg-secondary!">
+                  <p
+                    data-testid="deals-hero-subtitle"
+                    className="mb-[0px]! min-h-[3em] max-w-[640px] text-[13px]! leading-[1.5]! text-fg-secondary!"
+                  >
                     {t('pageSubtitle')}
                   </p>
                 </div>

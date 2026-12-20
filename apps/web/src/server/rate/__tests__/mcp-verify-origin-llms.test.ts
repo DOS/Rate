@@ -21,6 +21,7 @@ import { normalizeMcpToolTag } from '../agent-telemetry';
 import {
   MCP_SUPPORTED_CATEGORY_COUNT,
   MCP_TOOL_DEFINITIONS,
+  VerifyProductOriginInputSchema,
   buildRateApiCatalogLinkset,
   buildRateLlmsFullTxt,
   buildRateLlmsTxt,
@@ -838,5 +839,43 @@ describe('DOS/Rate#4503: verify_product_origin MCP tool, canonical llms.txt & Ma
     assert.ok(inspectMd.includes('https://mcp.rate.vn'));
     assert.ok(inspectMd.includes('https://api.rate.vn/v1/openapi.json'));
     assert.ok(inspectMd.includes('Zero-PII'));
+  });
+
+  test('verify_product_origin degrades gracefully when readByGtin throws and aligns schema description to brand_mpn/sku (DOS/Rate#4514)', async () => {
+    const { status, json } = await callVerifyOrigin(
+      { code: VALID_VN_EAN13, locale: 'en' },
+      {
+        lookupMasterProductByGtin: async () => {
+          throw new Error('simulated transient DB outage');
+        },
+      }
+    );
+    assert.equal(status, 200);
+    assert.equal(json.result?.isError, undefined);
+    const data = json.result!.structuredContent;
+    assert.equal(data.ok, true);
+    assert.equal(data.found, false);
+    assert.equal(data.lookup_kind, 'gtin');
+    assert.equal(data.schema_ready, false);
+    assert.equal(data.gtin, VALID_VN_EAN13);
+    assert.equal(
+      (data.gs1_country as Record<string, unknown>).country_code,
+      'VN'
+    );
+    assert.equal(
+      data.canonical_citation_url,
+      `https://rate.vn/inspect?code=${VALID_VN_EAN13}`
+    );
+
+    const codeDescription =
+      VerifyProductOriginInputSchema.shape.code.description ?? '';
+    assert.match(codeDescription, /brand MPN or SKU/i);
+    assert.doesNotMatch(codeDescription, /MPN\/market code/i);
+
+    const def = MCP_TOOL_DEFINITIONS.find(
+      (t) => t.name === 'verify_product_origin'
+    );
+    assert.ok(def);
+    assert.match(def.description, /brand MPN or SKU/i);
   });
 });
