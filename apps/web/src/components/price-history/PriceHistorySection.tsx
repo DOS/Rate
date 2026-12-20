@@ -68,6 +68,7 @@ import {
 } from '@/lib/locale-format';
 import { cn } from '@/lib/utils';
 import scrollStyles from '@/components/elementary/scroll-affordance.module.css';
+import { SERIES_COLORS } from './series-colors';
 
 interface PriceHistorySectionProps {
   productName: string;
@@ -79,15 +80,6 @@ interface PriceHistorySectionProps {
 }
 
 type TimeRangeKey = '30d' | '90d' | 'all';
-
-export const SERIES_COLORS = [
-  'var(--rate-chart-series-1)',
-  'var(--rate-chart-series-2)',
-  'var(--rate-chart-series-3)',
-  'var(--rate-chart-series-4)',
-  'var(--rate-chart-series-5)',
-  'var(--rate-chart-series-6)',
-] as const;
 
 function getVerdictBadgeStyle(verdict: DiscountVerdictType): {
   variant: NonNullable<BadgeProps['variant']>;
