@@ -180,6 +180,7 @@ export interface InspectChunkErrorBoundaryProps {
   readonly dismissLabel?: string;
   readonly resetKey?: string;
   readonly testId: string;
+  readonly onError?: (error: Error) => void;
   readonly onRetry?: () => void;
   readonly onDismiss?: () => void;
   readonly children: React.ReactNode;
@@ -194,7 +195,12 @@ interface InspectChunkErrorBoundaryState {
  * Local error boundary for dynamically imported `/inspect` chunks
  * (`OriginCodeVerifierPanel` and `CameraBarcodeScannerModal`) so a transient
  * chunk-load failure recovers in-place via a semantic-token retry card without
- * tripping the outer `InspectErrorBoundary` (DOS/Rate#4514).
+ * tripping the outer `InspectErrorBoundary` (DOS/Rate#4514, DOS/Rate#4520).
+ *
+ * Every recovery path (`handleRetry`, `resetKey` change after error, and
+ * `handleDismiss` after error) invokes `onRetry` and increments `retryNonce`
+ * so the caller replaces the permanently-rejected `React.lazy` / `next/dynamic`
+ * instance with a fresh loader.
  */
 export class InspectChunkErrorBoundary extends React.Component<
   InspectChunkErrorBoundaryProps,
@@ -209,9 +215,17 @@ export class InspectChunkErrorBoundary extends React.Component<
     return { hasError: true };
   }
 
+  override componentDidCatch(error: Error): void {
+    this.props.onError?.(error);
+  }
+
   override componentDidUpdate(prevProps: InspectChunkErrorBoundaryProps): void {
     if (prevProps.resetKey !== this.props.resetKey && this.state.hasError) {
-      this.setState({ hasError: false });
+      this.props.onRetry?.();
+      this.setState((prev) => ({
+        hasError: false,
+        retryNonce: prev.retryNonce + 1,
+      }));
     }
   }
 
@@ -224,7 +238,13 @@ export class InspectChunkErrorBoundary extends React.Component<
   };
 
   handleDismiss = (): void => {
-    this.setState({ hasError: false });
+    if (this.state.hasError) {
+      this.props.onRetry?.();
+      this.setState((prev) => ({
+        hasError: false,
+        retryNonce: prev.retryNonce + 1,
+      }));
+    }
     this.props.onDismiss?.();
   };
 
@@ -2016,8 +2036,19 @@ export default function DeepInspectWorkspace({
   const [originRetryComponent, setOriginRetryComponent] = useState<
     typeof OriginCodeVerifierPanel | null
   >(null);
+  const cameraChunkErroredRef = useRef(false);
+  const originChunkErroredRef = useRef(false);
+
+  const handleCameraChunkError = useCallback(() => {
+    cameraChunkErroredRef.current = true;
+  }, []);
+
+  const handleOriginChunkError = useCallback(() => {
+    originChunkErroredRef.current = true;
+  }, []);
 
   const handleRetryCameraChunk = useCallback(() => {
+    cameraChunkErroredRef.current = false;
     setCameraRetryComponent(() =>
       dynamic(() => import('@/components/inspect/CameraBarcodeScannerModal'), {
         ssr: false,
@@ -2026,12 +2057,31 @@ export default function DeepInspectWorkspace({
   }, []);
 
   const handleRetryOriginChunk = useCallback(() => {
+    originChunkErroredRef.current = false;
     setOriginRetryComponent(() =>
       dynamic(() => import('@/components/inspect/OriginCodeVerifierPanel'), {
         loading: () => <OriginCodeVerifierPanelSkeleton />,
       })
     );
   }, []);
+
+  const selectInspectMode = useCallback(
+    (nextMode: 'url' | 'origin') => {
+      if (nextMode === 'origin' && originChunkErroredRef.current) {
+        handleRetryOriginChunk();
+      }
+      setInspectMode(nextMode);
+    },
+    [handleRetryOriginChunk]
+  );
+
+  const toggleCameraScanner = useCallback(() => {
+    selectInspectMode('origin');
+    if (!cameraOpen && cameraChunkErroredRef.current) {
+      handleRetryCameraChunk();
+    }
+    setCameraOpen((prev) => !prev);
+  }, [cameraOpen, handleRetryCameraChunk, selectInspectMode]);
 
   const [queryInput, setQueryInput] = useState(
     initialCleanQuery && !initialIsOriginCandidate
@@ -2221,7 +2271,7 @@ export default function DeepInspectWorkspace({
           setLoading(false);
           setErrorMsg(null);
           setCameraOpen(false);
-          setInspectMode('origin');
+          selectInspectMode('origin');
           setOriginInput(action.query);
           setOriginVerification(verifyOriginCode(action.query));
           if (action.stripHistory) {
@@ -2267,6 +2317,7 @@ export default function DeepInspectWorkspace({
     initialInspection,
     runInspection,
     abortActiveInspection,
+    selectInspectMode,
   ]);
 
   const syncHistoryUrl = (
@@ -2298,7 +2349,7 @@ export default function DeepInspectWorkspace({
       abortActiveInspection();
       setLoading(false);
       setErrorMsg(null);
-      setInspectMode('origin');
+      selectInspectMode('origin');
       setOriginInput(clean);
       setOriginVerification(verifyOriginCode(clean));
       setCameraOpen(false);
@@ -2317,20 +2368,23 @@ export default function DeepInspectWorkspace({
   const handleSelectOriginSample = (sampleCode: string) => {
     const cleanOrigin = sanitizeOriginInput(sampleCode);
     if (!cleanOrigin) return;
-    setInspectMode('origin');
+    selectInspectMode('origin');
     setOriginInput(cleanOrigin);
     setOriginVerification(verifyOriginCode(cleanOrigin));
     setCameraOpen(false);
   };
 
-  const handleCameraDetected = useCallback((rawCode: string) => {
-    const cleanOrigin = sanitizeOriginInput(rawCode);
-    setCameraOpen(false);
-    if (!cleanOrigin) return;
-    setInspectMode('origin');
-    setOriginInput(cleanOrigin);
-    setOriginVerification(verifyOriginCode(cleanOrigin));
-  }, []);
+  const handleCameraDetected = useCallback(
+    (rawCode: string) => {
+      const cleanOrigin = sanitizeOriginInput(rawCode);
+      setCameraOpen(false);
+      if (!cleanOrigin) return;
+      selectInspectMode('origin');
+      setOriginInput(cleanOrigin);
+      setOriginVerification(verifyOriginCode(cleanOrigin));
+    },
+    [selectInspectMode]
+  );
 
   const handleInspectFromOrigin = async (urlOrQuery: string) => {
     const clean = sanitizeInspectQuery(urlOrQuery);
@@ -2339,7 +2393,7 @@ export default function DeepInspectWorkspace({
       abortActiveInspection();
       setLoading(false);
       setErrorMsg(null);
-      setInspectMode('origin');
+      selectInspectMode('origin');
       setOriginInput(clean);
       setOriginVerification(verifyOriginCode(clean));
       setCameraOpen(false);
@@ -3122,7 +3176,7 @@ export default function DeepInspectWorkspace({
                 className="min-h-[44px] max-w-full whitespace-normal text-left motion-reduce:transition-none sm:min-h-9"
                 onMouseEnter={preloadOriginCodeVerifierPanel}
                 onFocus={preloadOriginCodeVerifierPanel}
-                onClick={() => setInspectMode('origin')}
+                onClick={() => selectInspectMode('origin')}
               >
                 <InspectIcon name="shieldCheck" aria-hidden="true" />
                 <span>{t('originModeCodeTab')}</span>
@@ -3136,10 +3190,7 @@ export default function DeepInspectWorkspace({
               className="min-h-[44px] max-w-full whitespace-normal text-left motion-reduce:transition-none sm:min-h-9"
               onMouseEnter={preloadOriginCodeVerifierPanel}
               onFocus={preloadOriginCodeVerifierPanel}
-              onClick={() => {
-                setInspectMode('origin');
-                setCameraOpen((prev) => !prev);
-              }}
+              onClick={toggleCameraScanner}
             >
               <svg
                 viewBox="0 0 16 16"
@@ -3275,6 +3326,7 @@ export default function DeepInspectWorkspace({
             }
             retryLabel={isVi ? 'Thử lại' : 'Retry'}
             dismissLabel={isVi ? 'Đóng' : 'Close'}
+            onError={handleCameraChunkError}
             onRetry={handleRetryCameraChunk}
             onDismiss={() => setCameraOpen(false)}
             testId="camera-scanner-chunk-error"
@@ -3315,6 +3367,7 @@ export default function DeepInspectWorkspace({
                 : 'A transient network error prevented loading the origin verification panel. Retry to load it again.'
             }
             retryLabel={isVi ? 'Thử lại' : 'Retry'}
+            onError={handleOriginChunkError}
             onRetry={handleRetryOriginChunk}
             testId="origin-verifier-chunk-error"
           >

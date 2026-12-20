@@ -778,9 +778,16 @@ interface NormalizedListPublicBusinessesQuery {
   readonly offset: number;
 }
 
+export const MAX_PUBLIC_BUSINESS_CACHE_OFFSET = 480;
+export const MAX_PUBLIC_BUSINESS_OFFSET = 10_000;
+
 async function loadPublicBusinessesUncached(
   queryParams: NormalizedListPublicBusinessesQuery
 ): Promise<ListPublicBusinessesResult> {
+  if (queryParams.offset > MAX_PUBLIC_BUSINESS_OFFSET) {
+    return { businesses: [], total: 0 };
+  }
+
   const readClient = getBusinessesReadClient();
   if (!readClient) {
     return { businesses: [], total: 0, degraded: true };
@@ -950,6 +957,13 @@ export async function listPublicBusinesses(
       ? Math.max(0, Math.round(options.offset))
       : 0;
 
+  // Enforce a hard upper cap on pagination offset so extreme uncached requests
+  // return an empty page cleanly without triggering deep Postgres OFFSET scans
+  // or polluting the Next.js Data Cache (DOS/Rate#4520).
+  if (safeOffset > MAX_PUBLIC_BUSINESS_OFFSET) {
+    return { businesses: [], total: 0 };
+  }
+
   const normalizedQuery: NormalizedListPublicBusinessesQuery = {
     q: typeof options.q === 'string' ? options.q.trim().slice(0, 200) : '',
     type: options.type && isBusinessType(options.type) ? options.type : null,
@@ -964,7 +978,7 @@ export async function listPublicBusinesses(
   if (
     hasBusinessesReadTestOverride() ||
     normalizedQuery.q.length > 0 ||
-    safeOffset > 480
+    safeOffset > MAX_PUBLIC_BUSINESS_CACHE_OFFSET
   ) {
     return loadPublicBusinessesUncached(normalizedQuery);
   }

@@ -623,6 +623,164 @@ describe('DOS/Rate#4513: React.cache() deduplication & waterfall elimination', (
       mod._load = origLoad;
     }
   });
+
+  it('dispatches firstNullCatRead eagerly in parallel with category probes and avoids unhandledRejection on early probe failure (DOS/Rate#4520)', async () => {
+    const reqCache = createObjectIsRequestCache();
+    const probeGate = createDeferred<void>();
+    let probesResolved = false;
+    let nullCatStartedWhileProbesPending = false;
+    let mode: 'concurrent' | 'early_probe_failure' = 'concurrent';
+
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url =
+        typeof input === 'string'
+          ? input
+          : input instanceof URL
+            ? input.toString()
+            : input.url;
+
+      if (url.includes('/rest/v1/categories')) {
+        return new Response(
+          JSON.stringify([
+            { id: 'cat-1', slug: 'smartphones', display_order: 1 },
+            { id: 'cat-2', slug: 'tablets', display_order: 2 },
+          ]),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+
+      if (
+        url.includes('/rest/v1/master_products') &&
+        url.includes('category_id=is.null')
+      ) {
+        if (mode === 'early_probe_failure') {
+          await Promise.resolve();
+          throw new Error('simulated null-category network failure');
+        }
+        nullCatStartedWhileProbesPending = !probesResolved;
+        probeGate.resolve();
+        return new Response(
+          JSON.stringify([
+            {
+              id: 'm-null',
+              slug: 'ipad-legacy',
+              category_id: null,
+              metadata: { category_slug: 'tablets' },
+              specifications: null,
+            },
+          ]),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+
+      if (
+        url.includes('/rest/v1/master_products') &&
+        url.includes('category_id=eq.cat-1')
+      ) {
+        if (mode === 'early_probe_failure') {
+          return new Response(
+            JSON.stringify({ message: 'probe query failed' }),
+            { status: 500, headers: { 'content-type': 'application/json' } }
+          );
+        }
+        // Only resolves once firstNullCatRead has already started, proving
+        // firstNullCatRead does not wait for category probes to finish.
+        await probeGate.promise;
+        probesResolved = true;
+        return new Response(JSON.stringify([{ id: 'm-1' }]), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+
+      if (url.includes('/rest/v1/master_products')) {
+        return new Response(JSON.stringify([]), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+
+      throw new Error(`Unexpected fetch URL: ${url}`);
+    }) as typeof fetch;
+
+    const mod = Module as unknown as {
+      _load: (req: string, parent: unknown, isMain: boolean) => unknown;
+    };
+    const origLoad = mod._load;
+    mod._load = function patchedLoad(
+      req: string,
+      parent: unknown,
+      isMain: boolean
+    ) {
+      if (req === 'react') {
+        return { ...React, cache: reqCache.cache };
+      }
+      if (req === './cache-tags') {
+        const real = origLoad.call(this, req, parent, isMain) as Record<
+          string,
+          unknown
+        >;
+        return {
+          ...real,
+          withRateDataCache: (fn: (...args: never[]) => Promise<unknown>) => fn,
+        };
+      }
+      return origLoad.call(this, req, parent, isMain);
+    };
+
+    const unhandledRejections: unknown[] = [];
+    const onUnhandledRejection = (reason: unknown) => {
+      unhandledRejections.push(reason);
+    };
+    process.on('unhandledRejection', onUnhandledRejection);
+
+    try {
+      const rateIndexSpec = '../index?test4520=1';
+      const { getCachedPopulatedCategorySlugs } = (await import(
+        rateIndexSpec
+      )) as typeof import('../index');
+
+      const slugs = await Promise.race([
+        getCachedPopulatedCategorySlugs(),
+        new Promise<never>((_resolve, reject) =>
+          setTimeout(
+            () =>
+              reject(
+                new Error(
+                  'Deadlock: firstNullCatRead did not start concurrently with category probes'
+                )
+              ),
+            1_000
+          )
+        ),
+      ]);
+
+      assert.equal(
+        nullCatStartedWhileProbesPending,
+        true,
+        'firstNullCatRead must start before category LIMIT 1 probes resolve'
+      );
+      assert.deepEqual(slugs, ['smartphones', 'tablets']);
+
+      // Early category probe failure while firstNullCatRead rejects must never
+      // surface an unhandledRejection.
+      reqCache.resetRequest();
+      mode = 'early_probe_failure';
+      const fallbackSlugs = await getCachedPopulatedCategorySlugs();
+      assert.deepEqual(fallbackSlugs, []);
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      assert.equal(
+        unhandledRejections.length,
+        0,
+        'early probe failure must not leave firstNullCatRead as an unhandledRejection'
+      );
+    } finally {
+      process.off('unhandledRejection', onUnhandledRejection);
+      globalThis.fetch = origFetch;
+      mod._load = origLoad;
+    }
+  });
 });
 
 describe('DOS/Rate#4513: Parallel SSR awaits on Home, PDV, and /inspect + WebApplication JSON-LD', () => {
