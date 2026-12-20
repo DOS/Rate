@@ -120,6 +120,7 @@ import {
 import enMessages from '../../../../../../locales/en.json';
 import viMessages from '../../../../../../locales/vi.json';
 import { isOfferCurrent } from '@/lib/product-market-stats';
+import { getProductOriginProfile } from '@/lib/product-origin-profile';
 import {
   getRateClient,
   type CanonicalCategorySlug,
@@ -1952,6 +1953,7 @@ export async function GET(request: NextRequest) {
         placeDetail,
         itemRelations,
         chainBranches,
+        originProfile,
       ] = await Promise.all([
         isNonRetail
           ? Promise.resolve<MerchantOffer[]>([])
@@ -1986,6 +1988,12 @@ export async function GET(request: NextRequest) {
               return null;
             })
           : Promise.resolve(null),
+        isNonRetail
+          ? Promise.resolve(null)
+          : getProductOriginProfile({
+              masterProductId: product.id,
+              itemId: relationItemId,
+            }).catch(() => null),
       ]);
       const offers = collectDenseArrayItems<MerchantOffer>(rawOffers);
 
@@ -2055,6 +2063,7 @@ export async function GET(request: NextRequest) {
           placeDetail,
           itemRelations,
           chainBranches,
+          originProfile,
           variants,
         }),
         {
