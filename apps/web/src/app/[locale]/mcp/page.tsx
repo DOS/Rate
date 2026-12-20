@@ -24,6 +24,8 @@ const SERVER_CARD_URL = 'https://rate.vn/.well-known/mcp/server-card.json';
 const LEGACY_MCP_JSON_URL = 'https://rate.vn/.well-known/mcp.json';
 const OPENAPI_URL = 'https://api.rate.vn/v1/openapi.json';
 const GITHUB_ORG_URL = 'https://github.com/DOS/Rate';
+const REGISTRY_MANIFEST_URL =
+  'https://github.com/DOS/Rate/blob/main/server.json';
 
 interface McpPageCopy {
   seoTitle: string;
@@ -62,6 +64,7 @@ interface McpPageCopy {
   discoverySubtitle: string;
   discoveryOpenApiLabel: string;
   discoveryServerCardLabel: string;
+  discoveryRegistryManifestLabel: string;
   discoveryLegacyMcpLabel: string;
   discoveryLlmsLabel: string;
   discoveryDevelopersLabel: string;
@@ -112,9 +115,11 @@ const MCP_PAGE_COPY: Readonly<Record<SupportedRateLocale, McpPageCopy>> = {
     discoveryBadge: 'Tiêu chuẩn khám phá tác nhân AI',
     discoveryTitle: 'Liên kết chuẩn cho crawler & AI agent',
     discoverySubtitle:
-      'Rate.vn công bố đầy đủ các tệp chuẩn SEP-1649, RFC 9727 api-catalog, OpenAPI 3.1.0 và llms.txt để trợ lý AI tự động phát hiện và tích hợp.',
+      'Rate.vn công bố đầy đủ các tệp chuẩn SEP-1649, Official MCP Registry (server.json), RFC 9727 api-catalog, OpenAPI 3.1.0 và llms.txt để trợ lý AI tự động phát hiện và tích hợp.',
     discoveryOpenApiLabel: 'Tài liệu OpenAPI 3.1.0 (REST API v1)',
     discoveryServerCardLabel: 'MCP Server Card chuẩn SEP-1649',
+    discoveryRegistryManifestLabel:
+      'Manifest Official MCP Registry (server.json)',
     discoveryLegacyMcpLabel: 'Mô tả MCP tương thích ngược',
     discoveryLlmsLabel: 'Hướng dẫn ngắn gọn cho LLM',
     discoveryDevelopersLabel: 'Cổng tài liệu Rate.vn API & Playground',
@@ -163,9 +168,11 @@ const MCP_PAGE_COPY: Readonly<Record<SupportedRateLocale, McpPageCopy>> = {
     discoveryBadge: 'AI Agent Discovery Standards',
     discoveryTitle: 'Machine-readable endpoints & documentation',
     discoverySubtitle:
-      'Rate.vn publishes SEP-1649 Server Card, RFC 9727 api-catalog, OpenAPI 3.1.0, and llms.txt discovery surfaces for zero-friction agent integration.',
+      'Rate.vn publishes SEP-1649 Server Card, Official MCP Registry server.json, RFC 9727 api-catalog, OpenAPI 3.1.0, and llms.txt discovery surfaces for zero-friction agent integration.',
     discoveryOpenApiLabel: 'OpenAPI 3.1.0 Specification (REST API v1)',
     discoveryServerCardLabel: 'SEP-1649 MCP Server Card',
+    discoveryRegistryManifestLabel:
+      'Official MCP Registry Manifest (server.json)',
     discoveryLegacyMcpLabel: 'Legacy MCP Discovery Descriptor',
     discoveryLlmsLabel: 'Concise AI Agent Guide (/llms.txt)',
     discoveryDevelopersLabel: 'Rate.vn API Portal & Interactive Playground',
@@ -303,7 +310,12 @@ function buildMcpPageJsonLd(
         description: copy.seoDescription,
         url: CANONICAL_MCP_ENDPOINT,
         documentation: CANONICAL_MCP_PAGE_URL,
-        sameAs: [SERVER_CARD_URL, LEGACY_MCP_JSON_URL, GITHUB_ORG_URL],
+        sameAs: [
+          SERVER_CARD_URL,
+          LEGACY_MCP_JSON_URL,
+          REGISTRY_MANIFEST_URL,
+          GITHUB_ORG_URL,
+        ],
         provider: {
           '@type': 'Organization',
           name: 'Rate.vn',
@@ -631,6 +643,22 @@ export default async function McpServerPage({
                   className="text-[14px] font-semibold text-fg-primary underline hover:text-brand-hover"
                 >
                   {copy.discoveryServerCardLabel}
+                </a>
+              </Card>
+            </li>
+            <li>
+              <Card className="h-full p-[16px]">
+                <div className="mb-[4px] font-mono text-[12px] text-ink-primary">
+                  server.json
+                </div>
+                <a
+                  data-slot="link"
+                  href={REGISTRY_MANIFEST_URL}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-[14px] font-semibold text-fg-primary underline hover:text-brand-hover"
+                >
+                  {copy.discoveryRegistryManifestLabel}
                 </a>
               </Card>
             </li>
