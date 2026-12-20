@@ -141,3 +141,50 @@ test('#3688 a glued spec word (HDR400, 2K165Hz, 1440p) is no model code; a slash
   );
   assert.equal(monitor('Màn hình Philips 27E1N1300AE/74 27 inch'), 'philips:27e1n1300ae74:unknown');
 });
+
+test('#3688 monitors: spaced slash-size, leading OLED before code, and trailing Gaming/Fast IPS stay out', () => {
+  allKey(monitor, 'dell:ultrasharp-u2424h:unknown', [
+    'Màn hình Dell UltraSharp U2424H 23.8 inch',
+    'Màn hình Đồ họa Dell Ultrasharp U2424H/23.8 inch/FullHD (1920x1080)/IPS 120hz',
+    'Màn hình Đồ họa Dell Ultrasharp U2424H/23.8inch/FullHD (1920x1080)/IPS 120hz',
+  ]);
+  allKey(monitor, 'gigabyte:go27q24:unknown', [
+    'Màn hình Gaming Gigabyte GO27Q24 27 inch',
+    'Màn hình LCD GIGABYTE 27" OLED GO27Q24 (2560 x 1440/ QD-OLED/ 240Hz/ 0.03ms/ FreeSync Premium Pro) (đen)',
+    'Màn hình LCD GIGABYTE 27" QD-OLED GO27Q24',
+  ]);
+  allKey(monitor, 'gigabyte:gs25f2a:unknown', [
+    'Màn hình Gigabyte GS25F2A 24.5 inch',
+    "Màn hình LCD GIGABYTE 24.5'' GS25F2A Gaming (1920x1080/ IPS/ 240hz/ 1ms/ FreeSync Premium ) ( đen)",
+  ]);
+  assert.equal(
+    monitor('Màn hình Samsung Odyssey G8 LS32HG806ESXXV Fast IPS 32" 6K 165Hz-3K 330Hz'),
+    'samsung:odyssey-g8-ls32hg806esxxv:unknown'
+  );
+  assert.equal(
+    monitor('Màn hình Samsung Odyssey G8 LS32HG806ESXXV Fast-IPS 32" 6K'),
+    'samsung:odyssey-g8-ls32hg806esxxv:unknown'
+  );
+  // Series-prefixed OLED lines (Odyssey OLED G9) keep OLED, and Philips /74 codes stay whole.
+  assert.equal(
+    monitor('Màn hình Gaming Samsung Odyssey OLED G9 G93SD LS49DG930SEXXV 49 inch'),
+    'samsung:odyssey-oled-g9-g93sd-ls49dg930sexxv:unknown'
+  );
+  assert.equal(monitor('Màn hình Philips 27E1N1300AE/74 27 inch'), 'philips:27e1n1300ae74:unknown');
+});
+
+test('#3688 cameras: leading Bo camera / Mini 4K prefixes and trailing warranty stay out of the key', () => {
+  assert.equal(
+    camera('Bộ camera Insta360 Go 3S Retro Bundle (Special Edition) (128GB)'),
+    'insta360:go-3s-retro-bundle-special-edition-128gb:unknown'
+  );
+  assert.equal(
+    camera('Camera Hành Trình Mini 4K Insta360 GO 3S Chống Nước Gắn Từ Tính, Nhỏ Gọn'),
+    'insta360:go-3s:unknown'
+  );
+  allKey(camera, 'sony:zv-1:unknown', [
+    'Máy ảnh Sony ZV-1',
+    'Máy ảnh SONY ZV-1 Hàng Chính Hãng 24 THÁNG',
+    'Máy ảnh Sony ZV-1 Bảo hành 12 tháng',
+  ]);
+});
