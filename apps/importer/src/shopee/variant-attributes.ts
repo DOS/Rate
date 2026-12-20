@@ -453,6 +453,133 @@ function samePack(a: number, b: number): boolean {
   return Math.abs(a - b) / Math.max(a, b) <= PACK_LABEL_TOLERANCE;
 }
 
+// Action Cam combo and Camera Body-vs-Kit guards (DOS/Rate#4531).
+// Action cams (DJI Osmo Action/Pocket/Nano/360, GoPro Hero, Insta360) sell a Standard Combo (also
+// written bare, without "Combo") alongside pricier Adventure, Creator, Essential, Vlog, Travel,
+// Diving, or bare "<model> Combo" bundles. Interchangeable-lens cameras sell Body-only alongside
+// Kit / lens-focal-length bundles (24-50mm, 24-105mm, 18-45mm, 16-50mm, etc.).
+const ACTION_CAM_NAME_RE =
+  /(?<![\p{L}\d])(?:dji|osmo|gopro|hero[\s-]?\d|insta360|action[\s-]?\d|pocket[\s-]?\d|action[\s-]?cam(?:era)?|camera[\s-]+(?:hành[\s-]+động|hanh[\s-]+dong|thể[\s-]+thao|the[\s-]+thao)|máy[\s-]+quay[\s-]+(?:hành[\s-]+động|hanh[\s-]+dong|360))(?![\p{L}\d])/iu;
+const ACTION_CAM_GIFT_SUFFIX_RE =
+  /(?<!\s)\s+(?:tặng|tang|quà\s{1,2}tặng|qua\s{1,2}tang)(?![\p{L}\d])/iu;
+const ACTION_CAM_STANDARD_RE =
+  /(?<![\p{L}\d])(?:standard|tiêu\s+chuẩn|tieu\s+chuan)(?![\p{L}\d])/iu;
+const ACTION_CAM_BARE_COMBO_RE = /(?<![\p{L}\d])(?:combo|bundle)(?![\p{L}\d])/iu;
+const ACTION_CAM_NAMED_COMBO_RES: ReadonlyArray<readonly [string, RegExp]> = [
+  ['adventure', /(?<![\p{L}\d])adventure(?![\p{L}\d])/iu],
+  ['creator', /(?<![\p{L}\d])creator(?![\p{L}\d])/iu],
+  ['essential', /(?<![\p{L}\d])essential(?![\p{L}\d])/iu],
+  ['vlog', /(?<![\p{L}\d])vlog(?:ging)?[\s-]+(?:combo|bundle|kit|edition)(?![\p{L}\d])/iu],
+  ['travel', /(?<![\p{L}\d])travel[\s-]+(?:combo|bundle|kit|edition)(?![\p{L}\d])/iu],
+  ['diving', /(?<![\p{L}\d])(?:diving|dive)[\s-]+(?:combo|bundle|kit|edition)(?![\p{L}\d])/iu],
+  ['power', /(?<![\p{L}\d])power[\s-]+(?:combo|bundle|kit)(?![\p{L}\d])/iu],
+  ['dual-screen', /(?<![\p{L}\d])dual[\s-]+screen(?![\p{L}\d])/iu],
+  ['retro-bundle', /(?<![\p{L}\d])retro[\s-]+(?:bundle|combo|kit)(?![\p{L}\d])/iu],
+  [
+    'motorcycle',
+    /(?<![\p{L}\d])(?:motorcycling|motorcycle|moto)[\s-]+(?:combo|bundle|kit|edition)(?![\p{L}\d])/iu,
+  ],
+  ['cycling', /(?<![\p{L}\d])(?:cycling|biking)[\s-]+(?:combo|bundle|kit|edition)(?![\p{L}\d])/iu],
+  ['skiing', /(?<![\p{L}\d])(?:skiing|ski|snow)[\s-]+(?:combo|bundle|kit|edition)(?![\p{L}\d])/iu],
+  [
+    'surfing',
+    /(?<![\p{L}\d])(?:surfing|surf|water)[\s-]+(?:combo|bundle|kit|edition)(?![\p{L}\d])/iu,
+  ],
+  ['hiking', /(?<![\p{L}\d])hiking[\s-]+(?:combo|bundle|kit|edition)(?![\p{L}\d])/iu],
+  ['get-set', /(?<![\p{L}\d])get[\s-]+set[\s-]+(?:combo|bundle|kit)(?![\p{L}\d])/iu],
+];
+
+// Negated lens phrases ("không kèm ống kính", "without lens", "no lens") and lens-mount specs
+// ("ngàm ống kính RF", "lens mount") indicate body-only, not a kit bundle.
+const CAMERA_NO_LENS_RE =
+  /(?<![\p{L}\d])(?:(?:không|khong|chưa|chua|without|no)\s{1,3}(?:bao\s{1,3}gồm\s{1,3}|bao\s{1,3}gom\s{1,3}|kèm\s{1,3}|kem\s{1,3})?(?:ống\s{1,3}kính|ong\s{1,3}kinh|lens)|(?:ngàm|ngam|mount)\s{1,3}(?:ống\s{1,3}kính|ong\s{1,3}kinh|lens)|(?:ống\s{1,3}kính|ong\s{1,3}kinh|lens)\s{1,3}mount)(?![\p{L}\d])/giu;
+const CAMERA_FIXED_LENS_RE =
+  /(?<![\p{L}\d])(?:zv-?1(?!\d)|rx100|rx1r|x100[a-z0-9]*|powershot|coolpix|instax|ricoh\s{1,2}gr|leica\s{1,2}q\d)(?![\p{L}\d])/iu;
+const CAMERA_EXPLICIT_KIT_RE = /(?<![\p{L}\d])kit(?![\p{L}\d])/iu;
+const CAMERA_KIT_KEYWORD_RE =
+  /(?<![\p{L}\d])(?:kit|(?:kèm|kem)\s{1,3}(?:ống\s{1,3}kính|ong\s{1,3}kinh|lens)|ống\s{1,3}kính|ong\s{1,3}kinh|lens)(?![\p{L}\d])/iu;
+const CAMERA_ZOOM_FOCAL_RE = /(?<![\p{L}\d.,])(\d{1,3})\s*-\s*(\d{2,3})\s*mm(?![\p{L}\d])/giu;
+const CAMERA_PRIME_KIT_FOCAL_RE =
+  /(?<![\p{L}\d])(?:kit|lens|ống\s{1,3}kính|ong\s{1,3}kinh|rf-?s?|ef-?m?|fe|xf|xc|nikkor\s{1,2}z)\s{1,3}(?:[a-z0-9-]{1,12}\s{1,2}){0,2}(\d{2,3})\s*mm(?![\p{L}\d])/giu;
+
+/** True when the camera name identifies an action cam or pocket/360 cam (DOS/Rate#4531). */
+export function isActionCamName(name: string): boolean {
+  const text = foldLookalikes(String(name ?? ''))
+    .normalize('NFC')
+    .slice(0, 1000);
+  return ACTION_CAM_NAME_RE.test(text);
+}
+
+/**
+ * The combo tier an action cam name states (DOS/Rate#4531). Bare titles and "Standard" /
+ * "Standard Combo" map to `'standard'`, named bundles map to their canonical name (`'adventure'`,
+ * `'creator'`, `'essential'`, `'vlog'`, `'travel'`, `'diving'`, ...), and a bare "Combo" /
+ * "Bundle" without "Standard" or a named adjective maps to `'combo'` so it never merges onto a
+ * Standard Combo master.
+ */
+export function readActionCamCombo(name: string): string {
+  const raw = foldLookalikes(String(name ?? ''))
+    .normalize('NFC')
+    .slice(0, 1000);
+  const giftCut = raw.search(ACTION_CAM_GIFT_SUFFIX_RE);
+  const text = giftCut > 0 ? raw.slice(0, giftCut) : raw;
+  const named = new Set<string>();
+  for (const [label, re] of ACTION_CAM_NAMED_COMBO_RES) {
+    if (re.test(text)) named.add(label);
+  }
+  const hasStandard = ACTION_CAM_STANDARD_RE.test(text);
+  if (named.size === 1 && !hasStandard) return [...named][0]!;
+  if (named.size > 1 || (named.size >= 1 && hasStandard)) {
+    const all = hasStandard ? ['standard', ...named] : [...named];
+    return all.sort().join('+');
+  }
+  if (hasStandard) return 'standard';
+  if (ACTION_CAM_BARE_COMBO_RE.test(text)) return 'combo';
+  return 'standard';
+}
+
+export interface CameraKitVariant {
+  readonly kind: 'body' | 'kit';
+  /** Canonical lens focal length(s) (e.g. `24-50mm`, `18-45mm+55-210mm`), or null when omitted. */
+  readonly focal: string | null;
+}
+
+/**
+ * Whether a camera name describes a body-only unit or a lens kit (DOS/Rate#4531). Negated lens
+ * phrases ("không kèm ống kính", "without lens") stay body-only; fixed-lens compacts do not treat
+ * bare focal-length specs as interchangeable kits unless an explicit kit/lens word is present.
+ */
+export function readCameraKitVariant(name: string): CameraKitVariant {
+  const text = foldLookalikes(String(name ?? ''))
+    .normalize('NFC')
+    .slice(0, 1000);
+  const cleaned = text.replace(CAMERA_NO_LENS_RE, ' ');
+  const focals = new Set<string>();
+  for (const match of cleaned.matchAll(CAMERA_ZOOM_FOCAL_RE)) {
+    const lo = Number(match[1]);
+    const hi = Number(match[2]);
+    if (lo >= 8 && lo < hi && hi <= 600) {
+      focals.add(`${lo}-${hi}mm`);
+    }
+  }
+  if (focals.size === 0) {
+    for (const match of cleaned.matchAll(CAMERA_PRIME_KIT_FOCAL_RE)) {
+      const mm = Number(match[1]);
+      if (mm >= 10 && mm <= 600) {
+        focals.add(`${mm}mm`);
+      }
+    }
+  }
+  const isFixedLens = CAMERA_FIXED_LENS_RE.test(cleaned);
+  const hasKitKeyword = isFixedLens
+    ? CAMERA_EXPLICIT_KIT_RE.test(cleaned)
+    : CAMERA_KIT_KEYWORD_RE.test(cleaned);
+  if (hasKitKeyword || (!isFixedLens && focals.size > 0)) {
+    return { kind: 'kit', focal: focals.size > 0 ? [...focals].sort().join('+') : null };
+  }
+  return { kind: 'body', focal: null };
+}
+
 /**
  * The variant facts on which two names of one category disagree. Formula names (mother-baby
  * names with "sữa", "milk" or "formula") disagree on tin count (`Combo 2`, `2 lon`) and on pack size, unless a pack is a label
@@ -460,8 +587,10 @@ function samePack(a: number, b: number): boolean {
  * from the other's, when exactly one states a pack, and on stage, when both state one. Apple Watch names disagree on
  * connectivity and case material when exactly one of them departs from the base. Samsung Galaxy
  * Watch names (Watch6 to Watch9) disagree on connectivity the same way and on case size when both
- * state one. Everything else (other watch brands, other categories) keys through its own rules. An empty list means the
- * names may be the same product.
+ * state one. Action cam names (cameras) disagree on combo tier (Standard/bare vs Adventure/Creator/
+ * Essential/Vlog/Travel/Diving/bare Combo), and non-action-cam camera names disagree on Body vs
+ * Kit/lens focal length (DOS/Rate#4531). Everything else (other watch brands, other categories)
+ * keys through its own rules. An empty list means the names may be the same product.
  */
 export function conflictingVariantAttributes(
   a: string,
@@ -538,6 +667,24 @@ export function conflictingVariantAttributes(
     const left = readLaptopRam(a);
     const right = readLaptopRam(b);
     if (left !== null && right !== null && left !== right) conflicts.push('ram');
+  } else if (categorySlug === 'cameras') {
+    const leftAction = isActionCamName(a);
+    const rightAction = isActionCamName(b);
+    if (leftAction && rightAction) {
+      if (readActionCamCombo(a) !== readActionCamCombo(b)) conflicts.push('combo');
+    } else if (!leftAction && !rightAction) {
+      const left = readCameraKitVariant(a);
+      const right = readCameraKitVariant(b);
+      if (
+        left.kind !== right.kind ||
+        (left.kind === 'kit' &&
+          left.focal !== null &&
+          right.focal !== null &&
+          left.focal !== right.focal)
+      ) {
+        conflicts.push('kit');
+      }
+    }
   }
   return conflicts;
 }

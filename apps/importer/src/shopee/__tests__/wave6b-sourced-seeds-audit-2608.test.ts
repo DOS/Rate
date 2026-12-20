@@ -187,6 +187,11 @@ test('images are the hand seed ones the drafts already hold, or none; never a ne
     }
     if (seed.images.length > 0) assert.equal(seed.images.length, 1, `${seed.model_key}: one image`);
   }
+  const pad6sPro = SOURCED_SEEDS_WAVE6B_XIAOMI.find(s => s.model_key === 'xiaomi:pad-6s-pro:256gb');
+  assert.ok(pad6sPro, 'xiaomi:pad-6s-pro:256gb seed must exist');
+  assert.deepEqual(pad6sPro.images, [
+    'https://i02.appmifile.com/726_operatorx_operatorx_opx/18/11/2024/472ce7ec2c5869976e27c72ee78a52e0.png',
+  ]);
 });
 
 test('the spec audit finds every group its category requires, and the template removes nothing', () => {

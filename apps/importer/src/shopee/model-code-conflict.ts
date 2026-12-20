@@ -141,6 +141,62 @@ const AC_SHORTHAND_K_TO_HP: ReadonlyMap<string, number> = new Map([
   ['24', 2.5],
 ]);
 
+// Camera context and short camera body code + Mark generation guards (DOS/Rate#4531).
+// Activates only for `cameras` (or untyped titles naming a camera) so 2-char body codes like
+// `R6`, `R8`, `R5`, `R7`, `A7`, `Z6`, `Z8`, `X4`, `X5` and `Mark II`/`III`/`IV` generations
+// block cross-model fuzzy merges without causing false positives on non-camera categories.
+const CAMERA_CONTEXT_RE =
+  /(?<![\p{L}\d])(?:máy[\s-]{0,2}ảnh|may[\s-]{0,2}anh|mirrorless|dslr|action[\s-]{0,2}cam(?:era)?|camera[\s-]{0,2}(?:hành[\s-]{0,2}động|hanh[\s-]{0,2}dong|thể[\s-]{0,2}thao|the[\s-]{0,2}thao|hành[\s-]{0,2}trình|hanh[\s-]{0,2}trinh|kỹ[\s-]{0,2}thuật[\s-]{0,2}số|ky[\s-]{0,2}thuat[\s-]{0,2}so)|máy[\s-]{0,2}quay|may[\s-]{0,2}quay|canon[\s-]{0,2}(?:eos|powershot)|sony[\s-]{0,2}(?:alpha|ilce|zv-[a-z0-9]|fx\d|rx\d|a[179](?:[crs]|[\s-]|$))|nikon[\s-]{0,2}(?:z[\s-]?\d|z[\s-]?fc?|d\d{3}|coolpix)|fujifilm[\s-]{0,2}(?:x-[a-z]\d|x100|gfx)|panasonic[\s-]{0,2}lumix|lumix[\s-]{0,2}(?:s|g|gh|gx)\d|insta360|gopro[\s-]{0,2}hero|dji[\s-]{0,2}osmo[\s-]{0,2}(?:action|pocket|nano|360)|leica[\s-]{0,2}(?:q|m|sl)\d|ricoh[\s-]{0,2}gr)(?![\p{L}\d])/iu;
+
+const CAMERA_GEN_SUFFIX =
+  '(?:[\\s_-]+(?:(?:mark|mk)[\\s_-]*(iii|iv|vi|ii|v|[2-6])|(iii|iv|vi|ii|v))|m([2-6])|(iii|iv|ii))?';
+
+const CAMERA_CANON_EOS_R_BARE_RE = /(?<![a-z0-9])eos[\s_-]+r(?![a-z0-9])/gi;
+const CAMERA_CANON_EOS_RE = new RegExp(
+  `(?<![a-z0-9])eos[\\s_-]+(r(?:100|50|10|5[\\s_-]?c|[135678]|p)|[1-9]\\d{0,3}d[a-z]?|m\\d{1,3})${CAMERA_GEN_SUFFIX}(?![a-z0-9]|[\\s_-]*mm(?![a-z0-9]))`,
+  'gi'
+);
+const CAMERA_CANON_R_SHORT_RE = new RegExp(
+  `(?<![a-z0-9])(r(?:100|50|10|5[\\s_-]?c|[135678]))${CAMERA_GEN_SUFFIX}(?![a-z0-9]|[\\s_-]*mm(?![a-z0-9]))`,
+  'gi'
+);
+const CAMERA_CANON_GX_RE = new RegExp(
+  `(?<![a-z0-9])(g[13579][\\s_-]?x)${CAMERA_GEN_SUFFIX}(?![a-z0-9])`,
+  'gi'
+);
+const CAMERA_SONY_ILCE_RE =
+  /(?<![a-z0-9])ilce[\s_-]?(?:(7[crs]{0,2}|9|1)(?:m([2-6]))?|(6\d{3}))(?![a-z0-9])/gi;
+const CAMERA_SONY_ALPHA_RE = new RegExp(
+  `(?<![a-z0-9])alpha[\\s_-]+([179][crs]{0,2})${CAMERA_GEN_SUFFIX}(?![a-z0-9])`,
+  'gi'
+);
+const CAMERA_SONY_BODY_RE = new RegExp(
+  `(?<![a-z0-9])(a[179][crs]{0,2}|a6\\d{3}|zv[\\s_-]?e?\\d{1,2}f?|fx\\d{1,2}|rx\\d{2,3})${CAMERA_GEN_SUFFIX}(?![a-z0-9])`,
+  'gi'
+);
+const CAMERA_NIKON_Z_RE = new RegExp(
+  `(?<![a-z0-9])(z[\\s_-]?(?:50|30|fc?|[356789]))${CAMERA_GEN_SUFFIX}(?![a-z0-9/]|[\\s_-]*mm(?![a-z0-9]))`,
+  'gi'
+);
+const CAMERA_NIKON_D_RE = /(?<![a-z0-9])(d[3578]\d{2,3})(?![a-z0-9])/gi;
+const CAMERA_FUJI_RE = new RegExp(
+  `(?<![a-z0-9])(x[\\s_-]?[teshm]\\d{1,2}s?|x100(?:vi|v|f|t|s)?|gfx[\\s_-]?\\d{2,3}s?)${CAMERA_GEN_SUFFIX}(?![a-z0-9])`,
+  'gi'
+);
+const CAMERA_INSTA360_EXPLICIT_RE =
+  /(?<![a-z0-9])insta360[\s_-]+(?:one[\s_-]+)?(x[2-9]|ace(?:[\s_-]+pro)?(?:[\s_-]+\d)?|go[\s_-]+\d+s?)(?![a-z0-9])/gi;
+const CAMERA_INSTA360_X_SHORT_RE =
+  /(?<![a-z0-9])(x[3-9])(?![a-z0-9]|[\s_-]*(?:pin|thẻ|the|cục|cuc|sạc|sac|bộ|bo|chiếc|chiec|cái|cai|hộp|hop)(?![\p{L}\d]))/giu;
+const CAMERA_DJI_ACTION_RE = /(?<![a-z0-9])action[\s_-]?(\d{1,2}(?:[\s_-]?pro)?)(?![a-z0-9])/gi;
+const CAMERA_DJI_POCKET_RE = /(?<![a-z0-9])pocket[\s_-]?(\d{1,2}p?)(?![a-z0-9])/gi;
+const CAMERA_GOPRO_HERO_RE = /(?<![a-z0-9])hero[\s_-]?(\d{1,2})(?![a-z0-9])/gi;
+const CAMERA_LUMIX_RE = new RegExp(
+  `(?<![a-z0-9])lumix[\\s_-]+((?:s|g|gh|gx|tz|lx)\\d{1,2}x?)${CAMERA_GEN_SUFFIX}(x)?(?![a-z0-9])`,
+  'gi'
+);
+const CAMERA_RICOH_GR_RE = /(?<![a-z0-9])gr[\s_-]*(iii|iv|ii|[2-4])(x)?(?![a-z0-9])/gi;
+const CAMERA_LEICA_RE = /(?<![a-z0-9])leica[\s_-]+((?:q|m|sl)\d{1,2}[a-z]?)(?![a-z0-9])/gi;
+
 const REGION_SLASH_CODES = new Set([
   'vn/a',
   'll/a',
@@ -941,6 +997,142 @@ function collectMatchAirConditionerCapacityHp(
   return null;
 }
 
+function parseCameraGeneration(...candidates: Array<string | undefined>): number | null {
+  for (const raw of candidates) {
+    if (!raw) continue;
+    const lower = raw.toLowerCase();
+    if (lower === '2' || lower === 'ii') return 2;
+    if (lower === '3' || lower === 'iii') return 3;
+    if (lower === '4' || lower === 'iv') return 4;
+    if (lower === '5' || lower === 'v') return 5;
+    if (lower === '6' || lower === 'vi') return 6;
+  }
+  return null;
+}
+
+function formatCameraIdentity(base: string, gen: number | null, suffix = ''): string {
+  const cleanBase = base.toLowerCase().replace(/[\s_-]+/g, '');
+  const cleanSuffix = suffix.toLowerCase();
+  return gen !== null && gen >= 2
+    ? `${cleanBase}-mk${gen}${cleanSuffix}`
+    : `${cleanBase}${cleanSuffix}`;
+}
+
+/**
+ * Extracts canonical camera body identities (including short 2-char body codes such as `R6`, `R8`,
+ * `R5`, `R7`, `A7`, `Z6`, `Z8`, `X4`, `X5` and `Mark II`/`III`/`IV` generations) from a camera
+ * title or model key segment (DOS/Rate#4531). Returns `null` when no camera model is found or when
+ * more than one distinct camera body is named (e.g., compatibility lists like "R5 / R6 / R7").
+ */
+export function extractCameraModelIdentity(text: string): string | null {
+  const sanitized = sanitizeInputText(text);
+  if (!sanitized) return null;
+  const bounded = sanitized.normalize('NFC');
+  const ids = new Set<string>();
+
+  for (const m of bounded.matchAll(CAMERA_CANON_EOS_R_BARE_RE)) {
+    if (m[0]) ids.add('eos-r');
+  }
+  for (const m of bounded.matchAll(CAMERA_CANON_EOS_RE)) {
+    if (m[1]) ids.add(formatCameraIdentity(m[1], parseCameraGeneration(m[2], m[3], m[4], m[5])));
+  }
+  for (const m of bounded.matchAll(CAMERA_CANON_R_SHORT_RE)) {
+    if (m[1]) ids.add(formatCameraIdentity(m[1], parseCameraGeneration(m[2], m[3], m[4], m[5])));
+  }
+  for (const m of bounded.matchAll(CAMERA_CANON_GX_RE)) {
+    if (m[1]) ids.add(formatCameraIdentity(m[1], parseCameraGeneration(m[2], m[3], m[4], m[5])));
+  }
+  for (const m of bounded.matchAll(CAMERA_SONY_ILCE_RE)) {
+    if (m[1]) {
+      ids.add(formatCameraIdentity(`a${m[1]}`, parseCameraGeneration(m[2])));
+    } else if (m[3]) {
+      ids.add(formatCameraIdentity(`a${m[3]}`, null));
+    }
+  }
+  for (const m of bounded.matchAll(CAMERA_SONY_ALPHA_RE)) {
+    if (m[1]) {
+      ids.add(formatCameraIdentity(`a${m[1]}`, parseCameraGeneration(m[2], m[3], m[4], m[5])));
+    }
+  }
+  for (const m of bounded.matchAll(CAMERA_SONY_BODY_RE)) {
+    if (m[1]) ids.add(formatCameraIdentity(m[1], parseCameraGeneration(m[2], m[3], m[4], m[5])));
+  }
+  for (const m of bounded.matchAll(CAMERA_NIKON_Z_RE)) {
+    if (m[1]) ids.add(formatCameraIdentity(m[1], parseCameraGeneration(m[2], m[3], m[4], m[5])));
+  }
+  for (const m of bounded.matchAll(CAMERA_NIKON_D_RE)) {
+    if (m[1]) ids.add(formatCameraIdentity(m[1], null));
+  }
+  for (const m of bounded.matchAll(CAMERA_FUJI_RE)) {
+    if (m[1]) ids.add(formatCameraIdentity(m[1], parseCameraGeneration(m[2], m[3], m[4], m[5])));
+  }
+  for (const m of bounded.matchAll(CAMERA_INSTA360_EXPLICIT_RE)) {
+    if (m[1]) ids.add(formatCameraIdentity(m[1], null));
+  }
+  for (const m of bounded.matchAll(CAMERA_INSTA360_X_SHORT_RE)) {
+    if (m[1]) ids.add(formatCameraIdentity(m[1], null));
+  }
+  for (const m of bounded.matchAll(CAMERA_DJI_ACTION_RE)) {
+    if (m[1]) ids.add(formatCameraIdentity(`action${m[1]}`, null));
+  }
+  for (const m of bounded.matchAll(CAMERA_DJI_POCKET_RE)) {
+    if (m[1]) ids.add(formatCameraIdentity(`pocket${m[1]}`, null));
+  }
+  for (const m of bounded.matchAll(CAMERA_GOPRO_HERO_RE)) {
+    if (m[1]) ids.add(formatCameraIdentity(`hero${m[1]}`, null));
+  }
+  for (const m of bounded.matchAll(CAMERA_LUMIX_RE)) {
+    if (m[1]) {
+      ids.add(
+        formatCameraIdentity(m[1], parseCameraGeneration(m[2], m[3], m[4], m[5]), m[6] ?? '')
+      );
+    }
+  }
+  for (const m of bounded.matchAll(CAMERA_RICOH_GR_RE)) {
+    if (m[1]) ids.add(formatCameraIdentity('gr', parseCameraGeneration(m[1]), m[2] ?? ''));
+  }
+  for (const m of bounded.matchAll(CAMERA_LEICA_RE)) {
+    if (m[1]) ids.add(formatCameraIdentity(m[1], null));
+  }
+
+  return ids.size === 1 ? [...ids][0]! : null;
+}
+
+function collectCandidateCameraIdentity(
+  title: string,
+  model?: string | null,
+  rawTitle?: string | null,
+  candidateKey?: string | null
+): string | null {
+  const fromTitle = extractCameraModelIdentity(title);
+  if (fromTitle !== null) return fromTitle;
+  if (model) {
+    const fromModel = extractCameraModelIdentity(model);
+    if (fromModel !== null) return fromModel;
+  }
+  if (rawTitle) {
+    const fromRaw = extractCameraModelIdentity(stripGiftSuffix(rawTitle));
+    if (fromRaw !== null) return fromRaw;
+  }
+  const seg = keyModelSegment(candidateKey);
+  if (seg) {
+    return extractCameraModelIdentity(seg.replaceAll('-', ' '));
+  }
+  return null;
+}
+
+function collectMatchCameraIdentity(name?: string | null, key?: string | null): string | null {
+  if (name) {
+    const fromName = extractCameraModelIdentity(name);
+    if (fromName !== null) return fromName;
+  }
+  const seg = keyModelSegment(key);
+  if (seg) {
+    return extractCameraModelIdentity(seg.replaceAll('-', ' '));
+  }
+  return null;
+}
+
 function collectCandidateModelCodes(
   title: string,
   model?: string | null,
@@ -1197,6 +1389,24 @@ export function detectFuzzyIdentityConflict(
         kind: 'capacity_hp',
         candidateValue: `${capA}hp`,
         matchValue: `${capB}hp`,
+      };
+    }
+  }
+
+  const isCameraContext =
+    categorySlug === 'cameras' ||
+    (categorySlug === null &&
+      (CAMERA_CONTEXT_RE.test(title) ||
+        (model !== undefined && CAMERA_CONTEXT_RE.test(model)) ||
+        (rawTitle !== undefined && CAMERA_CONTEXT_RE.test(stripGiftSuffix(rawTitle)))));
+  if (isCameraContext) {
+    const camA = collectCandidateCameraIdentity(title, model, rawTitle, candidateModelKey);
+    const camB = collectMatchCameraIdentity(matchName, matchKey);
+    if (camA !== null && camB !== null && camA !== camB) {
+      return {
+        kind: 'model_code',
+        candidateValue: camA,
+        matchValue: camB,
       };
     }
   }
