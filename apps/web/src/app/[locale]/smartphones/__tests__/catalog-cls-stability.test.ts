@@ -700,12 +700,15 @@ describe('category catalog CLS stability (DOS/Rate#3965)', () => {
         );
         const priceStart = cardHtml.indexOf('class="rate-product-card-price"');
         const badgeIdx = cardHtml.indexOf('data-testid="radar-badge"');
+        const expectedCompactTrap =
+          locale === 'vi' ? 'Giá ảo +23%' : 'Inflated +23%';
         assert.ok(
           priceStart > -1 &&
             badgeIdx > priceStart &&
             cardHtml.includes('rate-product-card-price-delta') &&
-            cardHtml.includes('data-radar-compact="true"'),
-          `${locale}: ProductCard must render compact inline price-delta RadarBadge inside .rate-product-card-price`
+            cardHtml.includes('data-radar-compact="true"') &&
+            cardHtml.includes(`>${expectedCompactTrap}<`),
+          `${locale}: ProductCard must render compact inline labeled fake-sale RadarBadge ("${expectedCompactTrap}") inside .rate-product-card-price (#4469)`
         );
         assert.equal(
           cardHtml.includes('rate-product-card-radar'),

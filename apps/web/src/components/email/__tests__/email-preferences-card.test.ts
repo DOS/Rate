@@ -19,6 +19,7 @@ import {
   isSchemaNotReadyErrorPayload,
   mergeEmailPreferencesPatchPayload,
   parseEmailPreferencesPayload,
+  resolveMarketingBadgeVariant,
   resolveOnboardingBadgeVariant,
   type EmailPreferencesData,
 } from '../EmailPreferencesCard';
@@ -144,6 +145,41 @@ describe('EmailPreferencesCard parsers and state helpers (DOS/Rate#4463)', () =>
     });
   });
 
+  it('preserves tri-state marketingOptIn: null during schema rollout instead of coercing to true', () => {
+    const parsedNull = parseEmailPreferencesPayload({
+      ok: true,
+      schemaReady: false,
+      preferences: {
+        marketingOptIn: null,
+        marketingUnsubscribedAt: null,
+        updatedAt: null,
+      },
+      onboardingEmail: null,
+      activePriceAlerts: 2,
+    });
+
+    assert.deepEqual(parsedNull, {
+      schemaReady: false,
+      marketingOptIn: null,
+      marketingUnsubscribedAt: null,
+      updatedAt: null,
+      onboardingEmail: null,
+      activePriceAlerts: 2,
+    });
+
+    const parsedMissing = parseEmailPreferencesPayload({
+      ok: true,
+      schemaReady: false,
+      preferences: {
+        marketingUnsubscribedAt: null,
+        updatedAt: null,
+      },
+      onboardingEmail: null,
+      activePriceAlerts: 0,
+    });
+    assert.equal(parsedMissing?.marketingOptIn, null);
+  });
+
   it('rejects malformed payloads and sanitizes invalid values safely', () => {
     assert.equal(parseEmailPreferencesPayload(null), null);
     assert.equal(parseEmailPreferencesPayload([]), null);
@@ -208,6 +244,47 @@ describe('EmailPreferencesCard parsers and state helpers (DOS/Rate#4463)', () =>
     assert.equal(merged.updatedAt, '2026-12-19T09:00:00.000Z');
     assert.deepEqual(merged.onboardingEmail, existing.onboardingEmail);
     assert.equal(merged.activePriceAlerts, 2);
+
+    const rolloutUnknown: EmailPreferencesData = {
+      schemaReady: false,
+      marketingOptIn: null,
+      marketingUnsubscribedAt: null,
+      updatedAt: null,
+      onboardingEmail: null,
+      activePriceAlerts: 1,
+    };
+    const mergedWebhookOptOut = mergeEmailPreferencesPatchPayload(
+      rolloutUnknown,
+      {
+        ok: true,
+        schemaReady: false,
+        persistedVia: 'webhook',
+        preferences: {
+          marketingOptIn: false,
+          marketingUnsubscribedAt: '2026-12-20T01:30:00.000Z',
+          updatedAt: '2026-12-20T01:30:00.000Z',
+        },
+      },
+      false
+    );
+    assert.equal(mergedWebhookOptOut.schemaReady, false);
+    assert.equal(mergedWebhookOptOut.marketingOptIn, false);
+    assert.equal(
+      mergedWebhookOptOut.marketingUnsubscribedAt,
+      '2026-12-20T01:30:00.000Z'
+    );
+    assert.equal(mergedWebhookOptOut.activePriceAlerts, 1);
+
+    const mergedNullPatch = mergeEmailPreferencesPatchPayload(
+      rolloutUnknown,
+      {
+        ok: true,
+        schemaReady: false,
+        preferences: { marketingOptIn: null },
+      },
+      false
+    );
+    assert.equal(mergedNullPatch.marketingOptIn, false);
   });
 
   it('detects SCHEMA_NOT_READY 503 error payloads accurately', () => {
@@ -232,6 +309,10 @@ describe('EmailPreferencesCard parsers and state helpers (DOS/Rate#4463)', () =>
     assert.ok(formatPreferenceTimestamp('2026-12-19T10:30:00.000Z', 'vi'));
     assert.equal(formatPreferenceTimestamp('not-a-timestamp', 'en'), null);
     assert.equal(formatPreferenceTimestamp(null, 'vi'), null);
+
+    assert.equal(resolveMarketingBadgeVariant(true), 'success');
+    assert.equal(resolveMarketingBadgeVariant(false), 'secondary');
+    assert.equal(resolveMarketingBadgeVariant(null), 'info');
 
     assert.equal(resolveOnboardingBadgeVariant('sent'), 'success');
     assert.equal(resolveOnboardingBadgeVariant('pending'), 'info');
@@ -325,15 +406,40 @@ describe('EmailPreferencesCard & EmailUnsubscribeCard SSR rendering (DOS/Rate#44
         kind: 'ready',
         data: {
           schemaReady: false,
-          marketingOptIn: true,
+          marketingOptIn: null,
           marketingUnsubscribedAt: null,
           updatedAt: null,
           onboardingEmail: null,
           activePriceAlerts: 0,
         },
       });
+      const expectedUnavailableLabel =
+        locale === 'vi' ? 'Chưa rõ trạng thái' : 'Status unavailable';
       assert.ok(
         rolloutHtml.includes('data-testid="email-preferences-rollout-banner"')
+      );
+      assert.ok(
+        rolloutHtml.includes(
+          'data-testid="email-preferences-marketing-status"'
+        ) && rolloutHtml.includes(expectedUnavailableLabel)
+      );
+      assert.ok(
+        rolloutHtml.includes(
+          'data-testid="email-preferences-marketing-unknown-note"'
+        )
+      );
+      assert.ok(
+        rolloutHtml.includes('data-testid="email-preferences-opt-out-button"')
+      );
+      assert.equal(
+        rolloutHtml.includes('role="switch"'),
+        false,
+        `${locale}: marketingOptIn: null must not render a binary switch`
+      );
+      assert.equal(
+        rolloutHtml.includes('aria-checked="true"'),
+        false,
+        `${locale}: marketingOptIn: null must not claim subscribed state`
       );
     }
   });

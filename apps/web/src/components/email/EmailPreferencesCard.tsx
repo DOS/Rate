@@ -22,7 +22,7 @@ export interface OnboardingEmailSummary {
 
 export interface EmailPreferencesData {
   readonly schemaReady: boolean;
-  readonly marketingOptIn: boolean;
+  readonly marketingOptIn: boolean | null;
   readonly marketingUnsubscribedAt: string | null;
   readonly updatedAt: string | null;
   readonly onboardingEmail: OnboardingEmailSummary | null;
@@ -147,7 +147,8 @@ export function parseEmailPreferencesPayload(
   const schemaReady =
     typeof rawSchemaReady === 'boolean' ? rawSchemaReady : true;
   const rawOptIn = readOwnProp(rawPrefs, 'marketingOptIn');
-  const marketingOptIn = typeof rawOptIn === 'boolean' ? rawOptIn : true;
+  const marketingOptIn: boolean | null =
+    typeof rawOptIn === 'boolean' ? rawOptIn : null;
 
   const marketingUnsubscribedAt =
     sanitizeIsoTimestamp(readOwnProp(rawPrefs, 'marketingUnsubscribedAt')) ??
@@ -190,7 +191,7 @@ export function mergeEmailPreferencesPatchPayload(
     typeof rawSchemaReady === 'boolean' ? rawSchemaReady : current.schemaReady;
   const rawPrefs = readOwnProp(raw, 'preferences');
 
-  let marketingOptIn = requestedOptIn;
+  let marketingOptIn: boolean | null = requestedOptIn;
   let marketingUnsubscribedAt = current.marketingUnsubscribedAt;
   let updatedAt = current.updatedAt;
 
@@ -265,6 +266,14 @@ export function formatPreferenceTimestamp(
     minute: '2-digit',
   });
   return formatted && formatted !== 'Invalid Date' ? formatted : null;
+}
+
+export function resolveMarketingBadgeVariant(
+  marketingOptIn: boolean | null
+): BadgeProps['variant'] {
+  if (marketingOptIn === true) return 'success';
+  if (marketingOptIn === false) return 'secondary';
+  return 'info';
 }
 
 export function resolveOnboardingBadgeVariant(
@@ -439,10 +448,9 @@ export function EmailPreferencesCard({
     };
   }, [initialState, loadPreferences]);
 
-  async function handleToggleMarketing() {
+  async function handleUpdateMarketing(nextOptIn: boolean) {
     if (view.kind !== 'ready' || saving) return;
     const currentData = view.data;
-    const nextOptIn = !currentData.marketingOptIn;
 
     setSaving(true);
     setFeedback(null);
@@ -493,7 +501,10 @@ export function EmailPreferencesCard({
       setView({ kind: 'ready', data: updated });
       setFeedback({
         tone: 'success',
-        key: updated.marketingOptIn ? 'saveSuccessOn' : 'saveSuccessOff',
+        key:
+          (updated.marketingOptIn ?? nextOptIn)
+            ? 'saveSuccessOn'
+            : 'saveSuccessOff',
       });
     } catch {
       if (!mountedRef.current) return;
@@ -602,6 +613,8 @@ export function EmailPreferencesCard({
           ) : (
             (() => {
               const { data } = view;
+              const isMarketingUnknown = data.marketingOptIn === null;
+              const isMarketingOptedIn = data.marketingOptIn === true;
               const formattedUpdatedAt = formatPreferenceTimestamp(
                 data.updatedAt,
                 locale
@@ -641,7 +654,14 @@ export function EmailPreferencesCard({
                   ) : null}
 
                   <div className="space-y-3 rounded-[10px] border border-solid border-border-subtle bg-elevated p-4">
-                    <div className="flex items-start justify-between gap-4">
+                    <div
+                      className={cn(
+                        'flex gap-4',
+                        isMarketingUnknown
+                          ? 'flex-col sm:flex-row sm:items-start sm:justify-between'
+                          : 'items-start justify-between'
+                      )}
+                    >
                       <div className="min-w-0 flex-1 space-y-1">
                         <div className="flex flex-wrap items-center gap-2">
                           <h2
@@ -651,16 +671,19 @@ export function EmailPreferencesCard({
                             {t('marketingTitle')}
                           </h2>
                           <Badge
-                            variant={
-                              data.marketingOptIn ? 'success' : 'secondary'
-                            }
+                            data-testid="email-preferences-marketing-status"
+                            variant={resolveMarketingBadgeVariant(
+                              data.marketingOptIn
+                            )}
                             className="text-xs font-medium"
                           >
                             {saving
                               ? t('marketingSaving')
-                              : data.marketingOptIn
+                              : data.marketingOptIn === true
                                 ? t('marketingStatusOn')
-                                : t('marketingStatusOff')}
+                                : data.marketingOptIn === false
+                                  ? t('marketingStatusOff')
+                                  : t('marketingStatusUnavailable')}
                           </Badge>
                         </div>
                         <p
@@ -669,6 +692,14 @@ export function EmailPreferencesCard({
                         >
                           {t('marketingDescription')}
                         </p>
+                        {isMarketingUnknown ? (
+                          <p
+                            data-testid="email-preferences-marketing-unknown-note"
+                            className="text-[12px] leading-relaxed text-fg-secondary"
+                          >
+                            {t('marketingUnknownNote')}
+                          </p>
+                        ) : null}
                         {formattedUpdatedAt ? (
                           <p className="text-[12px] text-fg-secondary">
                             {t('marketingUpdatedAt', {
@@ -679,31 +710,50 @@ export function EmailPreferencesCard({
                       </div>
 
                       <div className="flex min-h-11 shrink-0 items-center">
-                        <button
-                          type="button"
-                          role="switch"
-                          aria-checked={data.marketingOptIn}
-                          aria-labelledby={marketingLabelId}
-                          aria-describedby={marketingDescId}
-                          disabled={saving}
-                          onClick={() => void handleToggleMarketing()}
-                          className={cn(
-                            'relative inline-flex h-7 w-12 shrink-0 cursor-pointer items-center rounded-full border-2 border-solid transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:cursor-not-allowed disabled:opacity-60 motion-reduce:transition-none',
-                            data.marketingOptIn
-                              ? 'border-brand bg-brand'
-                              : 'border-border-strong bg-border-strong'
-                          )}
-                        >
-                          <span
-                            aria-hidden="true"
+                        {isMarketingUnknown ? (
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            wrap
+                            disabled={saving}
+                            data-testid="email-preferences-opt-out-button"
+                            aria-describedby={marketingDescId}
+                            onClick={() => void handleUpdateMarketing(false)}
+                          >
+                            {saving
+                              ? t('marketingSaving')
+                              : t('marketingOptOutButton')}
+                          </Button>
+                        ) : (
+                          <button
+                            type="button"
+                            role="switch"
+                            aria-checked={isMarketingOptedIn}
+                            aria-labelledby={marketingLabelId}
+                            aria-describedby={marketingDescId}
+                            disabled={saving}
+                            onClick={() =>
+                              void handleUpdateMarketing(!isMarketingOptedIn)
+                            }
                             className={cn(
-                              'pointer-events-none block h-5 w-5 rounded-full bg-brand-fg shadow-xs transition-transform motion-reduce:transition-none',
-                              data.marketingOptIn
-                                ? 'translate-x-5'
-                                : 'translate-x-0.5'
+                              'relative inline-flex h-7 w-12 shrink-0 cursor-pointer items-center rounded-full border-2 border-solid transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:cursor-not-allowed disabled:opacity-60 motion-reduce:transition-none',
+                              isMarketingOptedIn
+                                ? 'border-brand bg-brand'
+                                : 'border-border-strong bg-border-strong'
                             )}
-                          />
-                        </button>
+                          >
+                            <span
+                              aria-hidden="true"
+                              className={cn(
+                                'pointer-events-none block h-5 w-5 rounded-full bg-brand-fg shadow-xs transition-transform motion-reduce:transition-none',
+                                isMarketingOptedIn
+                                  ? 'translate-x-5'
+                                  : 'translate-x-0.5'
+                              )}
+                            />
+                          </button>
+                        )}
                       </div>
                     </div>
 
