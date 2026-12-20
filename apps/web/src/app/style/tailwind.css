@@ -83,6 +83,14 @@
       var(--rate-bg-surface) 82%,
       var(--rate-border-subtle)
     );
+    /* Price history chart series tokens (DOS/Rate#4490): WCAG 2.1 AA >= 3:1
+       non-text contrast on light surfaces (rgb keeps tailwind.css free of raw hex literals). */
+    --rate-chart-series-1: rgb(220, 38, 38);
+    --rate-chart-series-2: rgb(37, 99, 235);
+    --rate-chart-series-3: rgb(4, 120, 87);
+    --rate-chart-series-4: rgb(180, 83, 9);
+    --rate-chart-series-5: rgb(124, 58, 237);
+    --rate-chart-series-6: rgb(14, 116, 144);
   }
 
   @supports (transition-timing-function: linear(0, 1)) {
@@ -157,6 +165,14 @@
       var(--rate-fg-primary) 14%,
       transparent
     );
+    /* Price history chart series tokens (DOS/Rate#4490): WCAG 2.1 AA >= 3:1
+       non-text contrast on dark surfaces. */
+    --rate-chart-series-1: rgb(248, 113, 113);
+    --rate-chart-series-2: rgb(96, 165, 250);
+    --rate-chart-series-3: rgb(52, 211, 153);
+    --rate-chart-series-4: rgb(251, 191, 36);
+    --rate-chart-series-5: rgb(167, 139, 250);
+    --rate-chart-series-6: rgb(34, 211, 238);
   }
 
   :root:not([data-bs-theme='dark'])
@@ -186,6 +202,12 @@
       var(--rate-bg-surface) 82%,
       var(--rate-border-subtle)
     );
+    --rate-chart-series-1: rgb(220, 38, 38);
+    --rate-chart-series-2: rgb(37, 99, 235);
+    --rate-chart-series-3: rgb(4, 120, 87);
+    --rate-chart-series-4: rgb(180, 83, 9);
+    --rate-chart-series-5: rgb(124, 58, 237);
+    --rate-chart-series-6: rgb(14, 116, 144);
   }
 }
 
