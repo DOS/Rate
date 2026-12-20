@@ -4,7 +4,7 @@ import { dirname, join, relative } from 'node:path';
 import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-import { SERIES_COLORS } from '../../components/price-history/PriceHistorySection';
+import { SERIES_COLORS } from '@/components/price-history/series-colors';
 
 // DOS/Rate#4490 (Dark Theme #392 WS2): static regression guard blocking
 // unmapped Tailwind/shadcn color classes and legacy Bootstrap light-only
@@ -27,6 +27,7 @@ const priceHistorySectionPath = join(
   componentsDir,
   'price-history/PriceHistorySection.tsx'
 );
+const seriesColorsPath = join(componentsDir, 'price-history/series-colors.ts');
 
 const LIGHT_CHART_SURFACE = '#ffffff';
 const LIGHT_CHART_ELEVATED = '#f1f5f9';
@@ -324,7 +325,24 @@ describe('Dark theme semantic token guard and chart series contrast (DOS/Rate#44
     );
   });
 
-  it('wires PriceHistorySection SERIES_COLORS to CSS custom properties with WCAG 2.1 AA >= 3:1 contrast on light and dark surfaces', () => {
+  it('wires PriceHistorySection SERIES_COLORS from a non-client module to CSS custom properties with WCAG 2.1 AA >= 3:1 contrast on light and dark surfaces', () => {
+    const seriesColorsSrc = readFileSync(seriesColorsPath, 'utf8');
+    assert.doesNotMatch(
+      seriesColorsSrc,
+      /['"]use client['"]/,
+      'series-colors.ts must remain a non-client module without a "use client" directive'
+    );
+    assert.doesNotMatch(
+      seriesColorsSrc,
+      /from\s+['"](?:react|next-intl)['"]/,
+      'series-colors.ts must not import react or next-intl'
+    );
+    assert.equal(
+      /[\u2013\u2014]|&[mn]dash;/i.test(seriesColorsSrc),
+      false,
+      'series-colors.ts must contain zero em-dashes, en-dashes, or HTML dash entities'
+    );
+
     assert.equal(
       SERIES_COLORS.length,
       6,
@@ -339,6 +357,16 @@ describe('Dark theme semantic token guard and chart series contrast (DOS/Rate#44
     }
 
     const priceHistorySrc = readFileSync(priceHistorySectionPath, 'utf8');
+    assert.match(
+      priceHistorySrc,
+      /import\s*\{\s*SERIES_COLORS\s*\}\s*from\s*['"]\.\/series-colors['"]/,
+      'PriceHistorySection.tsx must import SERIES_COLORS from ./series-colors'
+    );
+    assert.doesNotMatch(
+      priceHistorySrc,
+      /const\s+SERIES_COLORS\s*=/,
+      'PriceHistorySection.tsx must not redefine SERIES_COLORS inline'
+    );
     assert.match(
       priceHistorySrc,
       /stroke=\{s\.color\}/,
