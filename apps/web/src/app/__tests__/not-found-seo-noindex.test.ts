@@ -4,7 +4,7 @@ import Module from 'node:module';
 import { dirname, join } from 'node:path';
 import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import type { Metadata } from 'next';
+import type { Metadata, Viewport } from 'next';
 import enMessages from '../../../locales/en.json';
 import viMessages from '../../../locales/vi.json';
 
@@ -26,7 +26,11 @@ function stripComments(source: string): string {
 }
 
 async function importNotFoundModules(): Promise<{
-  rootMod: { default: unknown; metadata?: Metadata } & Record<string, unknown>;
+  rootMod: {
+    default: unknown;
+    metadata?: Metadata;
+    viewport?: Viewport;
+  } & Record<string, unknown>;
   localeMod: { default: unknown; metadata?: Metadata } & Record<
     string,
     unknown
@@ -87,6 +91,7 @@ async function importNotFoundModules(): Promise<{
       rootMod: rootMod as {
         default: unknown;
         metadata?: Metadata;
+        viewport?: Viewport;
       } & Record<string, unknown>,
       localeMod: localeMod as {
         default: unknown;
@@ -104,8 +109,18 @@ describe('404 not-found SEO noindex & /terms canonical /privacy-policy guards (D
 
     assert.deepEqual(
       Object.keys(rootMod).sort(),
-      ['default', 'metadata'],
-      'app/not-found.tsx must export only default and static metadata'
+      ['default', 'metadata', 'viewport'],
+      'app/not-found.tsx must export only default, static metadata, and static viewport'
+    );
+    assert.deepEqual(
+      rootMod.viewport,
+      {
+        themeColor: [
+          { media: '(prefers-color-scheme: light)', color: '#f8fafc' },
+          { media: '(prefers-color-scheme: dark)', color: '#0b0d11' },
+        ],
+      },
+      'app/not-found.tsx must export static viewport.themeColor matching light/dark canvas tokens'
     );
     assert.ok(rootMod.metadata, 'app/not-found.tsx must export metadata');
     assert.deepEqual(

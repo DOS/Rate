@@ -5,6 +5,13 @@ import type viMessages from '../../locales/vi.json';
 import { env } from '@/env.mjs';
 import { PAGE_META_CSP } from '@/lib/csp';
 import { normalizeRateLocale, type SupportedRateLocale } from '@/lib/rate-i18n';
+import {
+  THEME_ATTRIBUTE,
+  THEME_COLOR_DARK,
+  THEME_COLOR_LIGHT,
+  THEME_STORAGE_KEY,
+  type Theme,
+} from '@/lib/theme';
 
 const CONTROL_OR_FORMAT_RE = /[\p{Cc}\p{Cf}]+/gu;
 const MAX_DIGEST_LENGTH = 128;
@@ -177,6 +184,142 @@ function detectBrowserLocale(): SupportedRateLocale {
   return 'vi';
 }
 
+const GLOBAL_ERROR_DARK_TOKENS = `
+  --ge-bg-canvas: ${THEME_COLOR_DARK};
+  --ge-bg-surface: #12161f;
+  --ge-border-subtle: rgba(255, 255, 255, 0.08);
+  --ge-fg-primary: #f8fafc;
+  --ge-fg-secondary: #a3b0c2;
+  --ge-badge-bg: rgba(216, 48, 48, 0.14);
+  --ge-badge-fg: #ff6b6b;
+  --ge-focus-ring: #ff6b6b;
+`;
+
+export const GLOBAL_ERROR_STYLES = `
+:root {
+  color-scheme: light dark;
+  --ge-bg-canvas: ${THEME_COLOR_LIGHT};
+  --ge-bg-surface: #ffffff;
+  --ge-border-subtle: #e2e8f0;
+  --ge-fg-primary: #0f172a;
+  --ge-fg-secondary: #475569;
+  --ge-badge-bg: #fff1f2;
+  --ge-badge-fg: #b42828;
+  --ge-btn-bg: #d83030;
+  --ge-btn-bg-hover: #b42828;
+  --ge-btn-fg: #ffffff;
+  --ge-focus-ring: #d83030;
+}
+:root[data-bs-theme='light'] {
+  color-scheme: light;
+}
+:root[data-bs-theme='dark'] {
+  color-scheme: dark;
+  ${GLOBAL_ERROR_DARK_TOKENS}
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-bs-theme='light']) {
+    ${GLOBAL_ERROR_DARK_TOKENS}
+  }
+}
+.ge-body {
+  margin: 0;
+  min-height: 100vh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background-color: var(--ge-bg-canvas);
+  color: var(--ge-fg-primary);
+  font-family: system-ui, -apple-system, sans-serif;
+  padding: 24px;
+  box-sizing: border-box;
+}
+.ge-card {
+  max-width: 520px;
+  width: 100%;
+  background-color: var(--ge-bg-surface);
+  border: 1px solid var(--ge-border-subtle);
+  border-radius: 16px;
+  padding: 32px;
+  text-align: center;
+  box-sizing: border-box;
+}
+.ge-badge {
+  display: inline-block;
+  background-color: var(--ge-badge-bg);
+  color: var(--ge-badge-fg);
+  font-weight: 700;
+  font-size: 0.8125rem;
+  padding: 6px 12px;
+  border-radius: 999px;
+  margin-bottom: 16px;
+}
+.ge-title {
+  font-size: 22px;
+  margin: 0 0 12px;
+  color: var(--ge-fg-primary);
+}
+.ge-desc {
+  font-size: 14px;
+  line-height: 1.6;
+  color: var(--ge-fg-secondary);
+  margin: 0 0 20px;
+}
+.ge-btn {
+  background-color: var(--ge-btn-bg);
+  color: var(--ge-btn-fg);
+  border: none;
+  border-radius: 8px;
+  padding: 10px 24px;
+  font-weight: 600;
+  font-size: 14px;
+  cursor: pointer;
+}
+.ge-btn:hover {
+  background-color: var(--ge-btn-bg-hover);
+}
+.ge-btn:focus-visible {
+  outline: 2px solid var(--ge-focus-ring);
+  outline-offset: 2px;
+}
+`.trim();
+
+export function readStoredGlobalErrorTheme(): Theme | null {
+  try {
+    if (typeof window === 'undefined' || window === null) return null;
+    const storage = window.localStorage;
+    if (
+      storage === null ||
+      typeof storage !== 'object' ||
+      typeof storage.getItem !== 'function'
+    ) {
+      return null;
+    }
+    const stored: unknown = storage.getItem(THEME_STORAGE_KEY);
+    return stored === 'light' || stored === 'dark' ? stored : null;
+  } catch {
+    return null;
+  }
+}
+
+export function syncGlobalErrorTheme(): void {
+  try {
+    if (typeof document === 'undefined' || document === null) return;
+    const root = document.documentElement;
+    if (root === null || typeof root !== 'object') return;
+    const stored = readStoredGlobalErrorTheme();
+    if (stored) {
+      if (typeof root.setAttribute === 'function') {
+        root.setAttribute(THEME_ATTRIBUTE, stored);
+      }
+    } else if (typeof root.removeAttribute === 'function') {
+      root.removeAttribute(THEME_ATTRIBUTE);
+    }
+  } catch {
+    // Ignore storage or DOM failures inside the global error boundary.
+  }
+}
+
 export default function GlobalError({
   error,
   reset,
@@ -187,6 +330,10 @@ export default function GlobalError({
   const locale = detectBrowserLocale();
   const copy = GLOBAL_ERROR_CATALOG[locale] ?? GLOBAL_ERROR_CATALOG.vi;
   const safeDigest = extractSafeErrorDigest(error);
+
+  useEffect(() => {
+    syncGlobalErrorTheme();
+  }, []);
 
   useEffect(() => {
     if (!env.NEXT_PUBLIC_SENTRY_DSN) return;
@@ -202,80 +349,36 @@ export default function GlobalError({
   }, [error]);
 
   return (
-    <html lang={locale}>
+    <html lang={locale} suppressHydrationWarning>
       <head>
         <meta charSet="utf-8" />
         <meta httpEquiv="Content-Security-Policy" content={PAGE_META_CSP} />
-        <meta name="color-scheme" content="dark" />
+        <meta name="color-scheme" content="light dark" />
+        <meta
+          name="theme-color"
+          media="(prefers-color-scheme: light)"
+          content={THEME_COLOR_LIGHT}
+        />
+        <meta
+          name="theme-color"
+          media="(prefers-color-scheme: dark)"
+          content={THEME_COLOR_DARK}
+        />
         <title>{`${copy.title} - Rate.vn`}</title>
+        <style dangerouslySetInnerHTML={{ __html: GLOBAL_ERROR_STYLES }} />
       </head>
-      <body
-        style={{
-          margin: 0,
-          minHeight: '100vh',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'center',
-          backgroundColor: '#0f1113',
-          color: '#f1f5f9',
-          fontFamily: 'system-ui, -apple-system, sans-serif',
-          padding: '24px',
-        }}
-      >
-        <div
-          style={{
-            maxWidth: '520px',
-            width: '100%',
-            backgroundColor: '#16191d',
-            border: '1px solid #262b33',
-            borderRadius: '16px',
-            padding: '32px',
-            textAlign: 'center',
-          }}
-        >
-          <div
-            style={{
-              display: 'inline-block',
-              backgroundColor: 'rgba(216, 48, 48, 0.15)',
-              color: '#ff6b6b',
-              fontWeight: 700,
-              fontSize: '0.8125rem',
-              padding: '6px 12px',
-              borderRadius: '999px',
-              marginBottom: '16px',
-            }}
-          >
-            RATE.VN
-          </div>
-          <h1
-            style={{ fontSize: '22px', margin: '0 0 12px', color: '#ffffff' }}
-          >
-            {copy.somethingWentWrong}
-          </h1>
-          <p
-            style={{
-              fontSize: '14px',
-              lineHeight: 1.6,
-              color: '#94a3b8',
-              margin: '0 0 20px',
-            }}
-          >
+      <body className="ge-body">
+        <div className="ge-card">
+          <div className="ge-badge">RATE.VN</div>
+          <h1 className="ge-title">{copy.somethingWentWrong}</h1>
+          <p className="ge-desc">
             {copy.invalidContent}
             {safeDigest ? ` (${safeDigest})` : ''}
           </p>
           <button
             type="button"
             onClick={() => invokeSafeReset(reset)}
-            style={{
-              backgroundColor: '#d83030',
-              color: '#ffffff',
-              border: 'none',
-              borderRadius: '999px',
-              padding: '10px 24px',
-              fontWeight: 600,
-              fontSize: '14px',
-              cursor: 'pointer',
-            }}
+            className="ge-btn"
           >
             {copy.tryAgain}
           </button>

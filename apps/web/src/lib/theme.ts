@@ -11,6 +11,20 @@ export type Theme = Exclude<ThemeChoice, 'system'>;
 
 export const THEME_STORAGE_KEY = 'rate-theme';
 export const THEME_ATTRIBUTE = 'data-bs-theme';
+
+/** Canvas hexes matching --rate-bg-canvas in _custom.scss and _theme.scss. */
+export const THEME_COLOR_LIGHT = '#f8fafc';
+export const THEME_COLOR_DARK = '#0b0d11';
+
+/** Browser chrome theme-color descriptors for Next.js viewport metadata. */
+export const THEME_VIEWPORT_COLORS: ReadonlyArray<{
+  readonly media: string;
+  readonly color: string;
+}> = [
+  { media: '(prefers-color-scheme: light)', color: THEME_COLOR_LIGHT },
+  { media: '(prefers-color-scheme: dark)', color: THEME_COLOR_DARK },
+];
+
 const DARK_QUERY = '(prefers-color-scheme: dark)';
 const UNSAFE_KEYS: ReadonlySet<string> = new Set([
   '__proto__',
