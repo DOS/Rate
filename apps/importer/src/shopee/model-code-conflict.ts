@@ -9,7 +9,7 @@ import {
 } from './product-normalizer.js';
 
 export interface FuzzyIdentityConflict {
-  kind: 'screen_size' | 'model_code';
+  kind: 'screen_size' | 'capacity_hp' | 'model_code';
   candidateValue: string;
   matchValue: string;
 }
@@ -20,6 +20,9 @@ const MAX_SAFE_ARRAY_ITEMS = 4096;
 const MIN_SCREEN_SIZE_INCH = 10;
 const MAX_SCREEN_SIZE_INCH = 120;
 const SCREEN_SIZE_EPSILON = 0.5;
+const MIN_AC_HP = 0.5;
+const MAX_AC_HP = 5;
+const AC_HP_EPSILON = 0.25;
 
 const UNSAFE_OBJECT_KEYS = new Set<string>([
   '__proto__',
@@ -113,6 +116,30 @@ function sanitizeCategorySlug(raw: unknown): string | null {
 
 const EXPLICIT_INCH_RE =
   /(?<![a-z0-9.])(\d{2,3}(?:\.\d)?)(?:-|\s{0,2})(?:inches|inch|["″]|'')(?![a-z0-9])/i;
+
+const AC_TITLE_KEYWORD_RE =
+  /(?<![\p{L}\d])(?:máy[\s-]{0,2}lạnh|may[\s-]{0,2}lanh|(?<!qu[aạ]t[\s-]{1,2})(?:điều[\s-]{0,2}h(?:[oò]a|o[aà])|dieu[\s-]{0,2}hoa)|air[\s-]{0,2}conditioner|split[\s-]{0,2}ac)(?![\p{L}\d])/iu;
+
+const AC_EXPLICIT_HP_RE =
+  /(?<![\p{L}\d.])(\d{1,2}(?:[.,]\d{1,2})?)\s{0,2}(?:hp|ng[uự]a)(?![\p{L}\d])/giu;
+
+const AC_SLUG_DECIMAL_HP_RE = /(?<![a-z0-9])(10|15|20|25|30)[\s-]?hp(?![a-z0-9])/gi;
+
+const AC_EXPLICIT_BTU_RE =
+  /(?<![\p{L}\d.])(\d{1,2}[.,]\d{3}|\d{4,5})\s{0,2}btu(?:\/h)?(?![\p{L}\d])/giu;
+
+const AC_SHORTHAND_BTU_K_RE =
+  /(?<![\p{L}\d.-])(?<!(?:giảm|giam|voucher|coupon|tặng|tang|freeship|ship|giá|gia|chỉ|chi|còn|con)\s{1,2})(9|12|18|24)k(?![\p{L}\d])/giu;
+
+const AC_TRAILING_DECIMAL_HP_RE =
+  /(?<![\p{L}\d.,])(?<!(?:pm|v|ver|version|gen|bt|bluetooth|usb|wifi|wi-fi|rev|cspf|eer|cop)\s{1,2})([1-3][.,][05])$/iu;
+
+const AC_SHORTHAND_K_TO_HP: ReadonlyMap<string, number> = new Map([
+  ['9', 1],
+  ['12', 1.5],
+  ['18', 2],
+  ['24', 2.5],
+]);
 
 const REGION_SLASH_CODES = new Set([
   'vn/a',
@@ -666,6 +693,117 @@ export function extractExplicitScreenSizeInches(
   return null;
 }
 
+function singleDistinctCapacityHp(values: readonly number[]): number | null {
+  if (values.length === 0) return null;
+  const first = values[0]!;
+  for (let i = 1; i < values.length; i += 1) {
+    if (Math.abs(values[i]! - first) >= AC_HP_EPSILON) {
+      return null;
+    }
+  }
+  return first;
+}
+
+function btuToCapacityHp(btu: number): number | null {
+  if (!Number.isFinite(btu)) return null;
+  if (btu >= 6500 && btu <= 10500) return 1;
+  if (btu >= 11000 && btu <= 14500) return 1.5;
+  if (btu >= 16000 && btu <= 20500) return 2;
+  if (btu >= 21000 && btu <= 26500) return 2.5;
+  if (btu >= 27000 && btu <= 32000) return 3;
+  if (btu >= 33000 && btu <= 40000) return 4;
+  if (btu >= 41000 && btu <= 54000) return 5;
+  return null;
+}
+
+function extractExplicitAcCapacityHp(
+  bounded: string,
+  allowSlugDecimalHp = false
+): { found: boolean; value: number | null } {
+  const hpValues: number[] = [];
+  for (const m of bounded.matchAll(AC_EXPLICIT_HP_RE)) {
+    const raw = m[1];
+    if (!raw) continue;
+    const parsed = Number.parseFloat(raw.replace(',', '.'));
+    if (Number.isFinite(parsed) && parsed >= MIN_AC_HP && parsed <= MAX_AC_HP) {
+      hpValues.push(parsed);
+    }
+  }
+  if (allowSlugDecimalHp) {
+    for (const m of bounded.matchAll(AC_SLUG_DECIMAL_HP_RE)) {
+      const raw = m[1];
+      if (!raw) continue;
+      const parsed = Number.parseInt(raw, 10) / 10;
+      if (Number.isFinite(parsed) && parsed >= MIN_AC_HP && parsed <= MAX_AC_HP) {
+        hpValues.push(parsed);
+      }
+    }
+  }
+  if (hpValues.length > 0) {
+    return { found: true, value: singleDistinctCapacityHp(hpValues) };
+  }
+
+  const btuValues: number[] = [];
+  for (const m of bounded.matchAll(AC_EXPLICIT_BTU_RE)) {
+    const raw = m[1];
+    if (!raw) continue;
+    const btu = Number.parseInt(raw.replace(/[.,]/g, ''), 10);
+    const hp = btuToCapacityHp(btu);
+    if (hp !== null) btuValues.push(hp);
+  }
+  if (btuValues.length > 0) {
+    return { found: true, value: singleDistinctCapacityHp(btuValues) };
+  }
+
+  const kValues: number[] = [];
+  for (const m of bounded.matchAll(AC_SHORTHAND_BTU_K_RE)) {
+    const raw = m[1];
+    if (!raw) continue;
+    const hp = AC_SHORTHAND_K_TO_HP.get(raw);
+    if (hp !== undefined) kValues.push(hp);
+  }
+  if (kValues.length > 0) {
+    return { found: true, value: singleDistinctCapacityHp(kValues) };
+  }
+
+  return { found: false, value: null };
+}
+
+function extractTrailingDecimalAcCapacityHp(bounded: string): number | null {
+  const trimmed = bounded.trim();
+  if (!trimmed) return null;
+  const m = trimmed.match(AC_TRAILING_DECIMAL_HP_RE);
+  if (!m?.[1]) return null;
+  const parsed = Number.parseFloat(m[1].replace(',', '.'));
+  return Number.isFinite(parsed) && parsed >= MIN_AC_HP && parsed <= MAX_AC_HP ? parsed : null;
+}
+
+/**
+ * Extracts air-conditioner cooling capacity normalized to HP (e.g. `1.0 HP` / `9000 BTU` / `9K`
+ * -> `1`, `1.5 HP` / `12000 BTU` / `12K` -> `1.5`) so Tier 2 fuzzy matching never merges
+ * different-capacity models like `Xiaomi Mijia Pro Eco Star 1.0` and `1.5` (DOS/Rate#3493).
+ * Only activates for `air-conditioners` or titles that explicitly name an air conditioner.
+ */
+export function extractAirConditionerCapacityHp(
+  text: string,
+  options?: { categorySlug?: string | null }
+): number | null {
+  const sanitized = sanitizeInputText(text);
+  if (!sanitized) return null;
+  const bounded = sanitized.normalize('NFC');
+  const rawCategorySlug = isPlainRecord(options) ? ownProp(options, 'categorySlug') : undefined;
+  const categorySlug = sanitizeCategorySlug(rawCategorySlug);
+  if (categorySlug !== null && categorySlug !== 'air-conditioners') {
+    return null;
+  }
+  if (categorySlug === null && !AC_TITLE_KEYWORD_RE.test(bounded)) {
+    return null;
+  }
+  const explicit = extractExplicitAcCapacityHp(bounded);
+  if (explicit.found) return explicit.value;
+  return extractTrailingDecimalAcCapacityHp(bounded);
+}
+
 function keyModelSegment(key?: string | null): string {
   const safeKey = sanitizeInputText(key);
   if (!safeKey) return '';
@@ -762,6 +900,47 @@ function collectMatchScreenSize(
   );
 }
 
+function collectCandidateAirConditionerCapacityHp(
+  title: string,
+  model?: string | null,
+  rawTitle?: string | null
+): number | null {
+  const sources = [title, model ?? '', rawTitle ? stripGiftSuffix(rawTitle) : ''];
+  for (const src of sources) {
+    if (!src) continue;
+    const explicit = extractExplicitAcCapacityHp(src.normalize('NFC'));
+    if (explicit.found) return explicit.value;
+  }
+  const fromTitleTrailing = extractTrailingDecimalAcCapacityHp(title.normalize('NFC'));
+  if (fromTitleTrailing !== null) return fromTitleTrailing;
+  if (model) {
+    return extractTrailingDecimalAcCapacityHp(model.normalize('NFC'));
+  }
+  return null;
+}
+
+function collectMatchAirConditionerCapacityHp(
+  name?: string | null,
+  key?: string | null
+): number | null {
+  if (name) {
+    const explicit = extractExplicitAcCapacityHp(name.normalize('NFC'));
+    if (explicit.found) return explicit.value;
+  }
+  const seg = keyModelSegment(key);
+  if (seg) {
+    const explicitSeg = extractExplicitAcCapacityHp(seg.normalize('NFC'), true);
+    if (explicitSeg.found) return explicitSeg.value;
+    const spaced = seg.replaceAll('-', ' ').normalize('NFC');
+    const explicitSpaced = extractExplicitAcCapacityHp(spaced, true);
+    if (explicitSpaced.found) return explicitSpaced.value;
+  }
+  if (name) {
+    return extractTrailingDecimalAcCapacityHp(name.normalize('NFC'));
+  }
+  return null;
+}
+
 function collectCandidateModelCodes(
   title: string,
   model?: string | null,
@@ -813,7 +992,10 @@ const DUAL_4G_5G_MODEL_PATTERNS: ReadonlyArray<{
       : '(?![\\s-]*(?:\\+|(?:pro|plus|max|ultra|fe|lite|se)(?![\\p{L}\\d])))';
     return {
       baseKey,
-      pattern: new RegExp(`(?<![\\p{L}\\d])${escapedTokens.join('[\\s-]+')}${trailingGuard}(?![\\p{L}\\d])`, 'iu'),
+      pattern: new RegExp(
+        `(?<![\\p{L}\\d])${escapedTokens.join('[\\s-]+')}${trailingGuard}(?![\\p{L}\\d])`,
+        'iu'
+      ),
     };
   });
 
@@ -999,6 +1181,24 @@ export function detectFuzzyIdentityConflict(
       candidateValue: `${sizeA}inch`,
       matchValue: `${sizeB}inch`,
     };
+  }
+
+  const isAirConditionerContext =
+    categorySlug === 'air-conditioners' ||
+    (categorySlug === null &&
+      (AC_TITLE_KEYWORD_RE.test(title) ||
+        (model !== undefined && AC_TITLE_KEYWORD_RE.test(model)) ||
+        (rawTitle !== undefined && AC_TITLE_KEYWORD_RE.test(stripGiftSuffix(rawTitle)))));
+  if (isAirConditionerContext) {
+    const capA = collectCandidateAirConditionerCapacityHp(title, model, rawTitle);
+    const capB = collectMatchAirConditionerCapacityHp(matchName, matchKey);
+    if (capA !== null && capB !== null && Math.abs(capA - capB) >= AC_HP_EPSILON) {
+      return {
+        kind: 'capacity_hp',
+        candidateValue: `${capA}hp`,
+        matchValue: `${capB}hp`,
+      };
+    }
   }
 
   const codesA = denseArrayElements(
