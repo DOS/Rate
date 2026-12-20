@@ -1,5 +1,20 @@
 import { NextResponse } from 'next/server';
 import {
+  MCP_CANONICAL_API_V1_BASE_URL,
+  MCP_CANONICAL_ENDPOINT_URL,
+  MCP_CANONICAL_PAGE_URL,
+  MCP_CANONICAL_REMOTES,
+  MCP_REGISTRY_MANIFEST_URL,
+  MCP_REGISTRY_NAME,
+  MCP_REPOSITORY,
+  MCP_REPOSITORY_URL,
+  MCP_SERVER_CARD_SCHEMA_URL,
+  MCP_SERVER_ICONS,
+  MCP_SERVER_SHORT_DESCRIPTION,
+  MCP_SERVER_TITLE,
+  MCP_SERVER_VERSION,
+} from '@/lib/mcp-registry-constants';
+import {
   CANONICAL_RATE_ORIGIN,
   MCP_DISCOVERY_CORS_HEADERS,
   MCP_TOOL_DEFINITIONS,
@@ -8,29 +23,7 @@ import {
 
 export const dynamic = 'force-static';
 
-const CANONICAL_MCP_ORIGIN = 'https://mcp.rate.vn';
-const CANONICAL_API_V1_BASE_URL = 'https://api.rate.vn/v1';
-const CANONICAL_REGISTRY_NAME = 'io.github.DOS/rate-vn';
-const CANONICAL_REPOSITORY_URL = 'https://github.com/DOS/Rate';
-const CANONICAL_REPOSITORY_ID = '990381267';
-const CANONICAL_SERVER_JSON_URL =
-  'https://github.com/DOS/Rate/blob/main/server.json';
-const SEP_1649_SCHEMA_URL =
-  'https://static.modelcontextprotocol.io/schemas/2025-12-11/server-card.schema.json';
 const MAX_CONCISE_TOOL_DESCRIPTION_CHARS = 240;
-
-const CANONICAL_SERVER_ICONS = [
-  {
-    src: `${CANONICAL_RATE_ORIGIN}/img/rate-logo-64.png`,
-    mimeType: 'image/png',
-    sizes: ['64x64'],
-  },
-  {
-    src: `${CANONICAL_RATE_ORIGIN}/img/rate-logo-512.png`,
-    mimeType: 'image/png',
-    sizes: ['512x512'],
-  },
-] as const;
 
 const HEADER_NAME_RE = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
 const UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
@@ -138,9 +131,8 @@ function buildMcpServerCard(): Record<string, unknown> {
   const serverVersion =
     baseServerInfo && typeof baseServerInfo.version === 'string'
       ? baseServerInfo.version
-      : '1.1.0';
-  const description =
-    'Public read-only MCP for Vietnam prices across 22 stores, 5-star reviews, and merchant trust.';
+      : MCP_SERVER_VERSION;
+  const description = MCP_SERVER_SHORT_DESCRIPTION;
 
   const tools = MCP_TOOL_DEFINITIONS.map((tool) => ({
     name: tool.name,
@@ -160,44 +152,37 @@ function buildMcpServerCard(): Record<string, unknown> {
   const prompts = Array.isArray(base.prompts) ? base.prompts : [];
 
   return {
-    $schema: SEP_1649_SCHEMA_URL,
+    $schema: MCP_SERVER_CARD_SCHEMA_URL,
     version: '1.0',
     protocolVersion,
     supportedProtocolVersions,
-    name: CANONICAL_REGISTRY_NAME,
+    name: MCP_REGISTRY_NAME,
     serverInfo: {
       name: serverName,
-      title: 'Rate.vn MCP Server',
+      title: MCP_SERVER_TITLE,
       version: serverVersion,
       description,
-      websiteUrl: `${CANONICAL_RATE_ORIGIN}/mcp`,
-      icons: CANONICAL_SERVER_ICONS.map((icon) => ({
+      websiteUrl: MCP_CANONICAL_PAGE_URL,
+      icons: MCP_SERVER_ICONS.map((icon) => ({
         src: icon.src,
         mimeType: icon.mimeType,
         sizes: [...icon.sizes],
       })),
     },
     repository: {
-      url: CANONICAL_REPOSITORY_URL,
-      source: 'github',
-      id: CANONICAL_REPOSITORY_ID,
+      url: MCP_REPOSITORY.url,
+      source: MCP_REPOSITORY.source,
+      id: MCP_REPOSITORY.id,
     },
     transport: {
       type: 'streamable-http',
-      endpoint: CANONICAL_MCP_ORIGIN,
+      endpoint: MCP_CANONICAL_ENDPOINT_URL,
     },
-    remotes: [
-      {
-        type: 'streamable-http',
-        transport: 'streamable-http',
-        url: CANONICAL_MCP_ORIGIN,
-      },
-      {
-        type: 'streamable-http',
-        transport: 'streamable-http',
-        url: `${CANONICAL_RATE_ORIGIN}/api/mcp`,
-      },
-    ],
+    remotes: MCP_CANONICAL_REMOTES.map((remote) => ({
+      type: remote.type,
+      transport: remote.type,
+      url: remote.url,
+    })),
     capabilities: baseCapabilities ?? {
       tools: { listChanged: false },
       resources: { subscribe: false, listChanged: false },
@@ -211,18 +196,18 @@ function buildMcpServerCard(): Record<string, unknown> {
       ...(baseRateLimit ? { rateLimit: baseRateLimit } : {}),
     },
     readOnly: true,
-    documentationUrl: `${CANONICAL_RATE_ORIGIN}/mcp`,
+    documentationUrl: MCP_CANONICAL_PAGE_URL,
     links: {
-      mcpDocs: `${CANONICAL_RATE_ORIGIN}/mcp`,
+      mcpDocs: MCP_CANONICAL_PAGE_URL,
       developers: `${CANONICAL_RATE_ORIGIN}/developers`,
       llmsTxt: `${CANONICAL_RATE_ORIGIN}/llms.txt`,
       llmsFullTxt: `${CANONICAL_RATE_ORIGIN}/llms-full.txt`,
-      openApi: `${CANONICAL_API_V1_BASE_URL}/openapi.json`,
+      openApi: `${MCP_CANONICAL_API_V1_BASE_URL}/openapi.json`,
       openApiAlias: `${CANONICAL_RATE_ORIGIN}/api/v1/rate/openapi.json`,
       legacyMcpJson: `${CANONICAL_RATE_ORIGIN}/.well-known/mcp.json`,
       apiCatalog: `${CANONICAL_RATE_ORIGIN}/.well-known/api-catalog`,
-      registryManifest: CANONICAL_SERVER_JSON_URL,
-      repository: CANONICAL_REPOSITORY_URL,
+      registryManifest: MCP_REGISTRY_MANIFEST_URL,
+      repository: MCP_REPOSITORY_URL,
     },
     tools,
     resources,

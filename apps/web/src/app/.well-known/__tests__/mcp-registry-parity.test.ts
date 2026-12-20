@@ -4,7 +4,28 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { MCP_SERVER_INFO, MCP_TOOL_DEFINITIONS } from '@/server/rate/mcp';
+import {
+  MCP_CANONICAL_ENDPOINT_URL,
+  MCP_CANONICAL_PAGE_URL,
+  MCP_CANONICAL_REMOTES,
+  MCP_COMPAT_ENDPOINT_URL,
+  MCP_OFFICIAL_SCHEMA_URL,
+  MCP_REGISTRY_MANIFEST_URL,
+  MCP_REGISTRY_NAME,
+  MCP_REPOSITORY,
+  MCP_REPOSITORY_URL,
+  MCP_SERVER_CARD_SCHEMA_URL,
+  MCP_SERVER_ICONS,
+  MCP_SERVER_SHORT_DESCRIPTION,
+  MCP_SERVER_TITLE,
+  MCP_SERVER_VERSION,
+} from '@/lib/mcp-registry-constants';
+import {
+  MCP_SERVER_INFO,
+  MCP_TOOL_DEFINITIONS,
+  buildRateWellKnownMcpDescriptor,
+} from '@/server/rate/mcp';
+import * as legacyMcpRoute from '../mcp.json/route';
 import * as serverCardRoute from '../mcp/server-card.json/route';
 
 Object.assign(globalThis, { AsyncLocalStorage });
@@ -14,8 +35,11 @@ const WEB_ROOT = path.resolve(THIS_DIR, '../../../..');
 const REPO_ROOT = path.resolve(WEB_ROOT, '../..');
 const PUBLIC_DIR = path.join(WEB_ROOT, 'public');
 
-const OFFICIAL_SCHEMA_URL =
-  'https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json';
+const OFFICIAL_SCHEMA_URL = MCP_OFFICIAL_SCHEMA_URL;
+const GLAMA_SCHEMA_URL = 'https://glama.ai/mcp/schemas/server.json';
+const GLAMA_ALLOWED_KEYS = new Set(['$schema', 'maintainers']);
+const GITHUB_USERNAME_RE =
+  /^[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}$/;
 const SERVER_DETAIL_ALLOWED_KEYS = new Set([
   '$schema',
   '_meta',
@@ -137,7 +161,47 @@ function readServerJson(): { raw: string; parsed: ServerJsonManifest } {
   return { raw, parsed: JSON.parse(raw) as ServerJsonManifest };
 }
 
-describe('DOS/Rate#4533 Official MCP Registry server.json & SEP-1649 server-card parity', () => {
+function assertNoExpressionInRunBlocks(yamlText: string, label: string) {
+  const lines = yamlText.split('\n');
+  let inRunBlock = false;
+  let runIndent = 0;
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith('#')) continue;
+    const leadingSpaces = line.length - line.trimStart().length;
+    const listRunMatch = /^-\s+run:/.exec(trimmed);
+    const keyIndent = listRunMatch
+      ? line.indexOf('run:', leadingSpaces)
+      : leadingSpaces;
+
+    if (inRunBlock && leadingSpaces <= runIndent) {
+      inRunBlock = false;
+    }
+    if (/^(?:-\s+)?run:\s*(?:[|>][-+]?)?\s*$/.test(trimmed)) {
+      inRunBlock = true;
+      runIndent = keyIndent;
+      continue;
+    }
+    if (/^(?:-\s+)?run:\s*\S/.test(trimmed)) {
+      assert.equal(
+        /\$\{\{/.test(trimmed),
+        false,
+        `${label}: expression interpolated directly in inline run: ${trimmed}`
+      );
+      inRunBlock = false;
+      continue;
+    }
+    if (inRunBlock) {
+      assert.equal(
+        /\$\{\{/.test(line),
+        false,
+        `${label}: expression interpolated directly in run block: ${line}`
+      );
+    }
+  }
+}
+
+describe('DOS/Rate#4533 & #4538 Official MCP Registry server.json, OIDC publish, glama.json & shared constant parity', () => {
   it('root server.json strictly complies with Official MCP Registry 2025-12-11 schema', () => {
     const { raw, parsed } = readServerJson();
 
@@ -165,13 +229,15 @@ describe('DOS/Rate#4533 Official MCP Registry server.json & SEP-1649 server-card
     }
 
     assert.equal(parsed.$schema, OFFICIAL_SCHEMA_URL);
+    assert.equal(parsed.name, MCP_REGISTRY_NAME);
     assert.equal(parsed.name, 'io.github.DOS/rate-vn');
     assert.match(parsed.name, SERVER_NAME_RE);
     assert.ok(parsed.name.length >= 3 && parsed.name.length <= 200);
 
-    assert.equal(parsed.title, 'Rate.vn MCP Server');
+    assert.equal(parsed.title, MCP_SERVER_TITLE);
     assert.ok(parsed.title.length >= 1 && parsed.title.length <= 100);
 
+    assert.equal(parsed.description, MCP_SERVER_SHORT_DESCRIPTION);
     assert.ok(
       parsed.description.length >= 1 && parsed.description.length <= 100,
       `server.json description must be 1..100 chars per official schema, got ${parsed.description.length}`
@@ -179,8 +245,9 @@ describe('DOS/Rate#4533 Official MCP Registry server.json & SEP-1649 server-card
     assert.match(parsed.description, /5-star/i);
 
     assert.match(parsed.version, SEMVER_RE);
+    assert.equal(parsed.version, MCP_SERVER_VERSION);
     assert.equal(parsed.version, MCP_SERVER_INFO.version);
-    assert.equal(parsed.websiteUrl, 'https://rate.vn/mcp');
+    assert.equal(parsed.websiteUrl, MCP_CANONICAL_PAGE_URL);
 
     assert.equal(
       parsed.packages,
@@ -188,11 +255,15 @@ describe('DOS/Rate#4533 Official MCP Registry server.json & SEP-1649 server-card
       'remote-only server.json must not declare fake stdio packages'
     );
 
-    assert.deepEqual(parsed.repository, {
-      url: 'https://github.com/DOS/Rate',
-      source: 'github',
-      id: '990381267',
-    });
+    assert.deepEqual(parsed.repository, { ...MCP_REPOSITORY });
+    assert.deepEqual(
+      parsed.icons,
+      MCP_SERVER_ICONS.map((icon) => ({
+        src: icon.src,
+        mimeType: icon.mimeType,
+        sizes: [...icon.sizes],
+      }))
+    );
 
     assert.ok(
       Array.isArray(parsed.icons) && parsed.icons.length >= 2,
@@ -222,10 +293,38 @@ describe('DOS/Rate#4533 Official MCP Registry server.json & SEP-1649 server-card
       );
     }
 
-    assert.deepEqual(parsed.remotes, [
-      { type: 'streamable-http', url: 'https://mcp.rate.vn' },
-      { type: 'streamable-http', url: 'https://rate.vn/api/mcp' },
-    ]);
+    assert.deepEqual(
+      parsed.remotes,
+      MCP_CANONICAL_REMOTES.map((remote) => ({
+        type: remote.type,
+        url: remote.url,
+      }))
+    );
+  });
+
+  it('legacy /.well-known/mcp.json and buildRateWellKnownMcpDescriptor() share canonical MCP_REGISTRY_NAME with server.json', async () => {
+    const { parsed: serverJson } = readServerJson();
+    const descriptor = buildRateWellKnownMcpDescriptor();
+    assert.equal(
+      descriptor.name,
+      serverJson.name,
+      'buildRateWellKnownMcpDescriptor().name must exactly match server.json name (exact case)'
+    );
+    assert.equal(descriptor.name, MCP_REGISTRY_NAME);
+    assert.equal(descriptor.repositoryUrl, serverJson.repository.url);
+    assert.equal(descriptor.repositoryUrl, MCP_REPOSITORY_URL);
+
+    const legacyRes = await legacyMcpRoute.GET();
+    assert.equal(legacyRes.status, 200);
+    const legacyPayload = (await legacyRes.json()) as {
+      name: string;
+      repositoryUrl: string;
+      serverInfo: { version: string };
+    };
+    assert.equal(legacyPayload.name, serverJson.name);
+    assert.equal(legacyPayload.name, MCP_REGISTRY_NAME);
+    assert.equal(legacyPayload.repositoryUrl, serverJson.repository.url);
+    assert.equal(legacyPayload.serverInfo.version, serverJson.version);
   });
 
   it('GET /.well-known/mcp/server-card.json matches server.json and exposes all 19 tools with annotations and inputSchema', async () => {
@@ -252,8 +351,10 @@ describe('DOS/Rate#4533 Official MCP Registry server.json & SEP-1649 server-card
 
     const card = JSON.parse(rawText) as ServerCardResponse;
 
-    // 100% parity with root server.json
+    // 100% parity with root server.json and shared mcp-registry-constants
+    assert.equal(card.$schema, MCP_SERVER_CARD_SCHEMA_URL);
     assert.equal(card.name, serverJson.name);
+    assert.equal(card.name, MCP_REGISTRY_NAME);
     assert.equal(card.serverInfo.title, serverJson.title);
     assert.equal(card.serverInfo.version, serverJson.version);
     assert.equal(card.serverInfo.version, MCP_SERVER_INFO.version);
@@ -267,10 +368,7 @@ describe('DOS/Rate#4533 Official MCP Registry server.json & SEP-1649 server-card
     );
     assert.equal(card.links.repository, serverJson.repository.url);
     assert.equal(card.links.mcpDocs, serverJson.websiteUrl);
-    assert.equal(
-      card.links.registryManifest,
-      'https://github.com/DOS/Rate/blob/main/server.json'
-    );
+    assert.equal(card.links.registryManifest, MCP_REGISTRY_MANIFEST_URL);
     assert.ok(
       card.supportedProtocolVersions.includes(card.protocolVersion),
       'supportedProtocolVersions must contain protocolVersion'
@@ -346,14 +444,130 @@ describe('DOS/Rate#4533 Official MCP Registry server.json & SEP-1649 server-card
       assert.ok(readmeSrc.includes(token), `README.md must include ${token}`);
     }
 
+    assert.equal(MCP_CANONICAL_ENDPOINT_URL, 'https://mcp.rate.vn');
+    assert.equal(MCP_COMPAT_ENDPOINT_URL, 'https://rate.vn/api/mcp');
+    assert.equal(
+      MCP_REGISTRY_MANIFEST_URL,
+      'https://github.com/DOS/Rate/blob/main/server.json'
+    );
+
     for (const token of [
+      '@/lib/mcp-registry-constants',
+      'MCP_REGISTRY_NAME',
+      'MCP_REGISTRY_MANIFEST_URL',
+      'MCP_CANONICAL_ENDPOINT_URL',
+      'MCP_COMPAT_ENDPOINT_URL',
       '/.well-known/mcp/server-card.json',
-      'https://github.com/DOS/Rate/blob/main/server.json',
     ]) {
       assert.ok(
         mcpPageSrc.includes(token),
         `mcp/page.tsx must include ${token}`
       );
     }
+  });
+
+  it('root glama.json complies with official Glama MCP server schema', () => {
+    const glamaPath = path.join(REPO_ROOT, 'glama.json');
+    assert.equal(fs.existsSync(glamaPath), true, 'root glama.json must exist');
+    const raw = fs.readFileSync(glamaPath, 'utf8');
+    assert.equal(
+      /[\u2013\u2014]/.test(raw),
+      false,
+      'glama.json must contain zero em-dashes or en-dashes'
+    );
+
+    const parsed = JSON.parse(raw) as {
+      $schema?: unknown;
+      maintainers?: unknown;
+    };
+    for (const key of Object.keys(parsed)) {
+      assert.equal(
+        GLAMA_ALLOWED_KEYS.has(key),
+        true,
+        `unexpected top-level key "${key}" in glama.json`
+      );
+    }
+    assert.equal(parsed.$schema, GLAMA_SCHEMA_URL);
+    assert.ok(
+      Array.isArray(parsed.maintainers) && parsed.maintainers.length > 0,
+      'glama.json must declare a non-empty maintainers array'
+    );
+    const seen = new Set<string>();
+    for (const handle of parsed.maintainers) {
+      assert.equal(typeof handle, 'string');
+      assert.match(handle as string, GITHUB_USERNAME_RE);
+      assert.equal(
+        seen.has(handle as string),
+        false,
+        `duplicate maintainer handle "${String(handle)}" in glama.json`
+      );
+      seen.add(handle as string);
+    }
+    assert.ok(
+      seen.has('JOY'),
+      'glama.json maintainers must include verified DOS repo owner handle JOY'
+    );
+  });
+
+  it('.github/workflows/publish-mcp-registry.yml enforces zero-secret GitHub OIDC security guardrails', () => {
+    const workflowPath = path.join(
+      REPO_ROOT,
+      '.github/workflows/publish-mcp-registry.yml'
+    );
+    assert.equal(
+      fs.existsSync(workflowPath),
+      true,
+      '.github/workflows/publish-mcp-registry.yml must exist'
+    );
+    const workflow = fs.readFileSync(workflowPath, 'utf8');
+    assert.equal(
+      /[\u2013\u2014]/.test(workflow),
+      false,
+      'publish-mcp-registry.yml must contain zero em-dashes or en-dashes'
+    );
+
+    const clean = workflow.replace(/^\s*#.*$/gm, '');
+    const onBlock = clean.split('\npermissions:')[0] ?? '';
+    assert.ok(onBlock.includes('workflow_dispatch:'));
+    assert.ok(onBlock.includes('dry_run:'));
+    assert.ok(onBlock.includes('type: boolean'));
+    assert.ok(onBlock.includes('default: false'));
+    assert.equal(
+      /\b(?:pull_request|pull_request_target|push)\s*:/.test(onBlock),
+      false,
+      'publish-mcp-registry.yml must trigger only on workflow_dispatch'
+    );
+
+    assert.ok(clean.includes('permissions: {}'));
+    assert.ok(clean.includes("if: github.ref == 'refs/heads/main'"));
+    assert.ok(clean.includes('id-token: write'));
+    assert.ok(clean.includes('contents: read'));
+    assert.ok(clean.includes('persist-credentials: false'));
+    assert.ok(
+      clean.includes('MCP_EXPECTED_SERVER_NAME: io.github.DOS/rate-vn')
+    );
+    assert.ok(clean.includes('/v0.1/validate'));
+    assert.ok(clean.includes('sha256sum -c -'));
+    assert.ok(clean.includes('login github-oidc'));
+    assert.ok(clean.includes('publish --skip-existing server.json'));
+    assert.ok(clean.includes('/v0/servers?search='));
+
+    const usesRefs = [...clean.matchAll(/^\s*-?\s*uses:\s*([^\s#]+)/gm)].map(
+      (m) => m[1]!
+    );
+    assert.ok(
+      usesRefs.length > 0,
+      'publish-mcp-registry.yml must pin external GitHub Actions'
+    );
+    for (const ref of usesRefs) {
+      if (ref.startsWith('./')) continue;
+      assert.match(
+        ref,
+        /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_./-]+@[0-9a-f]{40}$/,
+        `unpinned GitHub Action reference in publish-mcp-registry.yml: ${ref}`
+      );
+    }
+
+    assertNoExpressionInRunBlocks(clean, 'publish-mcp-registry.yml');
   });
 });
