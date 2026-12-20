@@ -10,7 +10,9 @@ const MI_GLOBAL_PAD_6S_PRO = 'https://www.mi.com/global/product/xiaomi-pad-6s-pr
  * Sourced seeds for two Xiaomi tablets (DOS/Rate#2608, part 2), replacing the hand-written
  * seeds of the same keys. Researched on 2026-12-04 from Xiaomi's own pages, read in the
  * browser pane because WebFetch gets HTTP 403 from mi.com. Spec-only: no listing, price,
- * merchant or review; `images` is the hand seed's single image, unchanged.
+ * merchant or review; `images` keeps the hand seed's single image, except `xiaomi:pad-6s-pro:256gb`
+ * which was updated to the verified official mi.com/global product image after the original URL
+ * returned HTTP 404 (DOS/Rate#4531).
  *
  * `xiaomi:17-pro-max:512gb` was omitted here in wave 6b (neither mi.com/vn nor mi.com/global
  * carried a page for it on 2026-12-04) and is now sourced in wave 6d
@@ -172,7 +174,7 @@ export const SOURCED_SEEDS_WAVE6B_XIAOMI: FlagshipDeviceSeed[] = [
     has_5g: false,
     colors: ['Xám Graphite'],
     images: [
-      'https://i02.appmifile.com/693_operator_sg/22/02/2024/e26b49788b7960986d6d28e97f0f9d49.png',
+      'https://i02.appmifile.com/726_operatorx_operatorx_opx/18/11/2024/472ce7ec2c5869976e27c72ee78a52e0.png',
     ],
     key_specs: {
       screen: '12.4" 3K (3048 x 2032), 3:2, 144Hz, 900 nit (HBM)',

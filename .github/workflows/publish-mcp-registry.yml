@@ -1,0 +1,156 @@
+name: Publish MCP Registry
+
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Validate server.json and pinned mcp-publisher without publishing to the Official MCP Registry'
+        required: false
+        type: boolean
+        default: false
+
+permissions: {}
+
+concurrency:
+  group: publish-mcp-registry
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: Publish to Official MCP Registry
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      id-token: write
+      contents: read
+    env:
+      MCP_PUBLISHER_VERSION: v1.8.41
+      MCP_PUBLISHER_SHA256_LINUX_AMD64: 19c312e8ca959461cdcd66dd64439a0cbfba0ba0ad546faf9ab2b69d66955821
+      MCP_PUBLISHER_SHA256_LINUX_ARM64: 880aff3674d0eca0a91967b20bdc85c646bb8c91e755411ff816bfedb8246f23
+      MCP_REGISTRY_URL: https://registry.modelcontextprotocol.io
+      MCP_EXPECTED_SERVER_NAME: io.github.DOS/rate-vn
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Validate server.json against Official MCP Registry API
+        run: |
+          set -euo pipefail
+
+          if [[ ! -f server.json ]]; then
+            echo "ERROR: root server.json not found" >&2
+            exit 1
+          fi
+
+          actual_name="$(jq -r '.name // empty' server.json)"
+          if [[ "$actual_name" != "$MCP_EXPECTED_SERVER_NAME" ]]; then
+            echo "ERROR: server.json name mismatch (expected ${MCP_EXPECTED_SERVER_NAME}, got ${actual_name})" >&2
+            exit 1
+          fi
+
+          response="$(
+            curl --fail-with-body --silent --show-error \
+              --max-time 30 \
+              -X POST "${MCP_REGISTRY_URL}/v0.1/validate" \
+              -H "Content-Type: application/json" \
+              --data-binary @server.json
+          )"
+
+          echo "Validation response: ${response}"
+          valid="$(printf '%s' "$response" | jq -r '.valid')"
+          if [[ "$valid" != "true" ]]; then
+            echo "ERROR: Official MCP Registry validation failed for server.json" >&2
+            printf '%s' "$response" | jq '.issues' >&2
+            exit 1
+          fi
+
+      - name: Download and verify pinned mcp-publisher binary
+        run: |
+          set -euo pipefail
+
+          os="$(uname -s | tr '[:upper:]' '[:lower:]')"
+          arch="$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')"
+
+          if [[ "$os" != "linux" ]]; then
+            echo "ERROR: unsupported OS for pinned checksums: ${os}" >&2
+            exit 1
+          fi
+
+          case "$arch" in
+            amd64)
+              expected_sha256="$MCP_PUBLISHER_SHA256_LINUX_AMD64"
+              ;;
+            arm64)
+              expected_sha256="$MCP_PUBLISHER_SHA256_LINUX_ARM64"
+              ;;
+            *)
+              echo "ERROR: unsupported architecture for pinned checksums: ${arch}" >&2
+              exit 1
+              ;;
+          esac
+
+          workdir="$(mktemp -d)"
+          trap 'rm -rf "$workdir"' EXIT
+
+          archive="mcp-publisher_${os}_${arch}.tar.gz"
+          download_url="https://github.com/modelcontextprotocol/registry/releases/download/${MCP_PUBLISHER_VERSION}/${archive}"
+
+          curl --fail --location --silent --show-error \
+            --max-time 60 \
+            --output "${workdir}/${archive}" \
+            "$download_url"
+
+          printf '%s  %s\n' "$expected_sha256" "${workdir}/${archive}" | sha256sum -c -
+
+          tar -xzf "${workdir}/${archive}" -C "$workdir" mcp-publisher
+          install -m 0755 "${workdir}/mcp-publisher" "${RUNNER_TEMP}/mcp-publisher"
+
+          "${RUNNER_TEMP}/mcp-publisher" validate server.json
+
+      - name: Authenticate via GitHub OIDC and publish to Official MCP Registry
+        if: ${{ inputs.dry_run != true }}
+        run: |
+          set -euo pipefail
+          trap 'rm -rf "${HOME}/.config/mcp-publisher"' EXIT
+
+          "${RUNNER_TEMP}/mcp-publisher" login github-oidc
+          "${RUNNER_TEMP}/mcp-publisher" publish --skip-existing server.json
+
+      - name: Verify live Official MCP Registry listing
+        if: ${{ inputs.dry_run != true }}
+        run: |
+          set -euo pipefail
+
+          expected_version="$(jq -r '.version // empty' server.json)"
+          if [[ -z "$expected_version" ]]; then
+            echo "ERROR: missing version in server.json" >&2
+            exit 1
+          fi
+
+          search_url="${MCP_REGISTRY_URL}/v0/servers?search=${MCP_EXPECTED_SERVER_NAME}"
+          for attempt in 1 2 3 4 5 6; do
+            listing="$(curl --fail --silent --show-error --max-time 30 "$search_url")"
+            if printf '%s' "$listing" | jq -e \
+              --arg name "$MCP_EXPECTED_SERVER_NAME" \
+              --arg version "$expected_version" \
+              '.servers | any((.server.name // .name) == $name and (.server.version // .version) == $version)' \
+              >/dev/null; then
+              echo "Verified live MCP Registry listing: ${MCP_EXPECTED_SERVER_NAME}@${expected_version}"
+              exit 0
+            fi
+            echo "Attempt ${attempt}/6: waiting for registry index propagation..."
+            sleep 5
+          done
+
+          echo "ERROR: ${MCP_EXPECTED_SERVER_NAME}@${expected_version} was not found at ${search_url}" >&2
+          exit 1
+
+      - name: Report dry-run summary
+        if: ${{ inputs.dry_run == true }}
+        run: |
+          set -euo pipefail
+          echo "Dry run completed: server.json validated and pinned mcp-publisher verified; skipped OIDC login and publish."

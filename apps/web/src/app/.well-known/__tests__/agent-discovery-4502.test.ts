@@ -316,9 +316,13 @@ describe('DOS/Rate#4502 AI Agent Discovery, Markdown 404, /mcp Page & OpenAPI Sc
       );
       assert.equal(meta.alternates?.canonical, 'https://rate.vn/mcp');
     }
+    const { MCP_CANONICAL_ENDPOINT_URL, MCP_COMPAT_ENDPOINT_URL } =
+      await import('../../../lib/mcp-registry-constants');
+    assert.equal(MCP_CANONICAL_ENDPOINT_URL, 'https://mcp.rate.vn');
+    assert.equal(MCP_COMPAT_ENDPOINT_URL, 'https://rate.vn/api/mcp');
     for (const requiredToken of [
       'https://mcp.rate.vn',
-      'https://rate.vn/api/mcp',
+      'MCP_COMPAT_ENDPOINT_URL',
       '/.well-known/mcp/server-card.json',
       '{hasOriginToolRegistered && (',
       'claude_desktop_config.json',

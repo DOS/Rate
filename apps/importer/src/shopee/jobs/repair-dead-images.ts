@@ -11,6 +11,7 @@
  *   pnpm exec tsx src/shopee/jobs/repair-dead-images.ts                       (dry run: the plan)
  *   pnpm exec tsx src/shopee/jobs/repair-dead-images.ts --apply --expect <n>  (n = masters to change; stops before the first write unless it matches)
  *   ... --only <model_key,...>   Plans only these published masters (the dry run prints the list to paste); a key that is no published product master fails.
+ *   ... --include-403            Treats HTTP 403 as dead so pinned hotlink-blocked masters can fall back to healthy listing CDN images (DOS/Rate#4531). Must be paired with --only.
  *
  * Unknown, repeated or `--flag=value` arguments fail.
  */
@@ -248,6 +249,11 @@ export interface DeadImageRepairArgs {
   expect?: number;
   /** Plans only the published masters with these model_keys (the keys a dry run printed). */
   only?: readonly string[];
+  /**
+   * Treats HTTP 403 as dead so pinned hotlink-blocked masters can fall back to healthy listing
+   * CDN images (DOS/Rate#4531). Must be paired with `only`.
+   */
+  include403?: boolean;
 }
 
 export interface MasterImageRepair {
@@ -304,6 +310,7 @@ export function parseDeadImageArgs(argv: readonly string[]): DeadImageRepairArgs
   }
 
   let apply = false;
+  let include403 = false;
   let expectRaw: string | undefined;
   let onlyRaw: string | undefined;
   for (let i = 0; i < args.length; i++) {
@@ -311,6 +318,9 @@ export function parseDeadImageArgs(argv: readonly string[]): DeadImageRepairArgs
     if (arg === '--apply') {
       if (apply) throw new Error('--apply is repeated');
       apply = true;
+    } else if (arg === '--include-403') {
+      if (include403) throw new Error('--include-403 is repeated');
+      include403 = true;
     } else if (arg === '--only') {
       if (onlyRaw !== undefined) throw new Error('--only is repeated');
       const next = args[i + 1];
@@ -340,10 +350,14 @@ export function parseDeadImageArgs(argv: readonly string[]): DeadImageRepairArgs
   }
   if (apply && expect === undefined) throw new Error('--apply needs --expect');
   const only = onlyRaw === undefined ? undefined : parseOnlyList(onlyRaw);
+  if (include403 && only === undefined) {
+    throw new Error('--include-403 requires --only <model_key,...>');
+  }
   return {
     apply,
     ...(only !== undefined ? { only } : {}),
     ...(expect !== undefined ? { expect } : {}),
+    ...(include403 ? { include403: true } : {}),
   };
 }
 
@@ -473,10 +487,14 @@ export async function planDeadImageRepairs(
 /** The probe the CLI uses: answers with the verdict and the reason the dry run prints. */
 export const DEFAULT_IMAGE_PROBE: ImageProbe = url => probeImageUrlDetailed(url);
 
+/** Opt-in probe for pinned `--include-403 --only <keys>` runs (DOS/Rate#4531). */
+export const INCLUDE_403_IMAGE_PROBE: ImageProbe = url =>
+  probeImageUrlDetailed(url, { treat403AsDead: true });
+
 export async function repairDeadImagesWith(
   supabase: RateSupabaseClient,
   args: DeadImageRepairArgs,
-  probe: ImageProbe = DEFAULT_IMAGE_PROBE
+  probe?: ImageProbe
 ): Promise<DeadImageRepairResult> {
   if (!isPlainRecord(args)) {
     throw new Error('repairDeadImagesWith requires a plain args object');
@@ -496,12 +514,40 @@ export async function repairDeadImagesWith(
     }
     expectVal = rawExpect;
   }
-  if (typeof probe !== 'function') {
+  const rawInclude403 = readOwnPropStrict(args, 'include403');
+  if (rawInclude403 === OWN_PROP_THREW) {
+    throw new Error('repairDeadImagesWith could not read args.include403');
+  }
+  if (rawInclude403 !== undefined && typeof rawInclude403 !== 'boolean') {
+    throw new Error('repairDeadImagesWith requires args.include403 to be a boolean');
+  }
+  const include403 = rawInclude403 === true;
+  if (probe !== undefined && typeof probe !== 'function') {
     throw new Error('repairDeadImagesWith requires a probe function');
   }
 
   const only = normalizeOnlyList(readOwnPropStrict(args, 'only'));
-  const { scanned, replace, none } = await planDeadImageRepairs(supabase, probe, only);
+  if (include403 && only === undefined) {
+    throw new Error('--include-403 requires --only <model_key,...>');
+  }
+  const baseProbe: ImageProbe =
+    probe === undefined ? (include403 ? INCLUDE_403_IMAGE_PROBE : DEFAULT_IMAGE_PROBE) : probe;
+  const effectiveProbe: ImageProbe =
+    include403 && probe !== undefined
+      ? async url => {
+          const answer = await baseProbe(url);
+          if (
+            typeof answer === 'object' &&
+            answer !== null &&
+            answer.verdict === 'unknown' &&
+            answer.reason === 'http 403'
+          ) {
+            return { verdict: 'dead', reason: 'http 403' };
+          }
+          return answer;
+        }
+      : baseProbe;
+  const { scanned, replace, none } = await planDeadImageRepairs(supabase, effectiveProbe, only);
   const logDead = (r: MasterImageRepair): void => {
     for (const d of r.plan.deadDetails) {
       // A URL comes from the database: drop control and invisible format characters, bound the length.

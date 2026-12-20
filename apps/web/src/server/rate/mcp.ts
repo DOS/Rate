@@ -316,10 +316,18 @@ import {
   selectVerifiedReviewHighlights,
   type McpInsightsDataReaders,
 } from './mcp-insights';
+import {
+  MCP_CANONICAL_API_ORIGIN,
+  MCP_CANONICAL_ENDPOINT_URL,
+  MCP_CANONICAL_RATE_ORIGIN,
+  MCP_REGISTRY_NAME,
+  MCP_REPOSITORY_URL,
+  MCP_SERVER_VERSION,
+} from '@/lib/mcp-registry-constants';
 
-export const CANONICAL_RATE_ORIGIN = 'https://rate.vn';
-export const CANONICAL_MCP_ORIGIN = 'https://mcp.rate.vn';
-export const CANONICAL_API_ORIGIN = 'https://api.rate.vn';
+export const CANONICAL_RATE_ORIGIN = MCP_CANONICAL_RATE_ORIGIN;
+export const CANONICAL_MCP_ORIGIN = MCP_CANONICAL_ENDPOINT_URL;
+export const CANONICAL_API_ORIGIN = MCP_CANONICAL_API_ORIGIN;
 export const MCP_LATEST_PROTOCOL_VERSION = '2025-06-18';
 const SUPPORTED_MCP_PROTOCOL_VERSIONS = [
   '2025-06-18',
@@ -579,7 +587,7 @@ const DB_INTERNAL_ERROR_REGEX =
 export const MCP_SERVER_INFO = {
   name: 'rate-vn-shopping-mcp',
   title: 'Rate.vn Verified Shopping & Price Truth MCP Server',
-  version: '1.1.0',
+  version: MCP_SERVER_VERSION,
 } as const;
 
 /**
@@ -13422,7 +13430,7 @@ export function buildRateWellKnownMcpDescriptor(): Record<string, unknown> {
   return deepSanitizeWellFormed({
     mcpVersion: MCP_LATEST_PROTOCOL_VERSION,
     supportedProtocolVersions: [...SUPPORTED_MCP_PROTOCOL_VERSIONS],
-    name: 'io.github.dos/rate-vn',
+    name: MCP_REGISTRY_NAME,
     serverInfo: MCP_SERVER_INFO,
     description: `Stateless read-only Streamable HTTP Model Context Protocol (MCP) server for Rate.vn: verified prices across 22 Vietnamese retail platforms and 38 categories (tech, appliances, services, retail, places, monitors, cameras, VPS hosting, Real Estate places and organizations, brand chains, bank organizations, bank branch places, hosting/telecom provider organizations, and healthcare/education places), category-scoped specs (full 10 groups on smartphones/tablets/laptops, fewer on smartwatches/earbuds/tvs/appliances/monitors/cameras, availability + regulatory on Wave E2/E3/E4/E5/E6 services, Real Estate, chains, banks, bank branches, hosting providers, telecom providers, hospitals/clinics, and schools), historical fake-discount audits, DOSafe scam risk, 6-axis Review Trust Model v2 scores, multi-store combo cart optimization, and VN/A effective price estimation. ${MCP_EMPTY_CATEGORY_BEHAVIOR_TEXT}`,
     transport: 'streamable-http',
@@ -13442,7 +13450,7 @@ export function buildRateWellKnownMcpDescriptor(): Record<string, unknown> {
     llmsTxtUrl: `${CANONICAL_RATE_ORIGIN}/llms.txt`,
     llmsFullTxtUrl: `${CANONICAL_RATE_ORIGIN}/llms-full.txt`,
     openApiUrl: `${CANONICAL_RATE_ORIGIN}/api/v1/rate/openapi.json`,
-    repositoryUrl: 'https://github.com/DOS/Rate',
+    repositoryUrl: MCP_REPOSITORY_URL,
     authentication: {
       type: 'none',
       readOnly: true,
