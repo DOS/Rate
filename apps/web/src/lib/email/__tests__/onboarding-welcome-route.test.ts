@@ -390,6 +390,8 @@ async function runTests() {
 
     assert.ok(sentPayload);
     const captured = sentPayload as BrevoSendInput;
+    assert.equal(captured.from, 'Rate.vn <hi@rate.vn>');
+    assert.equal(captured.replyTo, 'hi@rate.vn');
     assert.equal(captured.locale, 'cs');
     assert.equal(
       captured.subject,
@@ -405,6 +407,41 @@ async function runTests() {
       assert.equal(verified.payload.uid, TEST_USER_ID);
       assert.equal(verified.payload.purpose, 'onboarding');
     }
+  }
+
+  // 8b. Env overrides RATE_ONBOARDING_EMAIL_FROM and RATE_ONBOARDING_EMAIL_REPLY_TO remain honored
+  {
+    const fake = createFakeRateClient({
+      claimData: [
+        { claimed: true, claim_nonce: TEST_CLAIM_NONCE, status: 'pending' },
+      ],
+    });
+    let sentPayload: BrevoSendInput | null = null;
+    const res = await handleOnboardingWelcomePost(
+      makeRequest({ locale: 'en' }),
+      {
+        env: makeEnv({
+          RATE_ONBOARDING_EMAIL_FROM: 'Rate Team <welcome@rate.vn>',
+          RATE_ONBOARDING_EMAIL_REPLY_TO: 'replies@rate.vn',
+        }),
+        rateLimiter: ALLOW_ALL_LIMITER,
+        dnsLookup: PUBLIC_DNS_LOOKUP,
+        authenticate: async () => makeAuth(fake),
+        sendEmail: async (input) => {
+          sentPayload = input;
+          return {
+            status: 'sent',
+            httpStatus: 201,
+            providerMessageId: '<msg-override@brevo>',
+          };
+        },
+      }
+    );
+    assert.equal(res.status, 200);
+    assert.ok(sentPayload);
+    const captured = sentPayload as BrevoSendInput;
+    assert.equal(captured.from, 'Rate Team <welcome@rate.vn>');
+    assert.equal(captured.replyTo, 'replies@rate.vn');
   }
 
   // 9. Brevo 429 -> failed, Brevo 503/timeout -> unknown (both recorded cleanly via complete_onboarding_email)

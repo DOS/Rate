@@ -47,12 +47,12 @@ const CZECH_COPY: UnsubscribeCopy = {
   badge: 'E-maily Rate.vn',
   readyTitle: 'Odhlásit se z uvítacích a produktových e-mailů Rate.vn?',
   readyDescription:
-    'Po potvrzení vám Rate.vn (hello@rate.vn) přestane posílat uvítací a produktové novinky. Váš účet Rate.vn ani uložená data zůstanou nedotčena.',
+    'Po potvrzení vám Rate.vn (hi@rate.vn) přestane posílat uvítací a produktové novinky. Váš účet Rate.vn ani uložená data zůstanou nedotčena.',
   confirmButton: 'Potvrdit odhlášení',
   submittingButton: 'Ukládáme nastavení...',
   confirmedTitle: 'Odhlášení bylo potvrzeno',
   confirmedDescription:
-    'Z uvítacích a produktových e-mailů Rate.vn jste úspěšně odhlášeni. Další e-maily tohoto typu z hello@rate.vn vám už posílat nebudeme.',
+    'Z uvítacích a produktových e-mailů Rate.vn jste úspěšně odhlášeni. Další e-maily tohoto typu z hi@rate.vn vám už posílat nebudeme.',
   invalidTitle: 'Odkaz pro odhlášení není platný',
   invalidDescription:
     'Tento odkaz pro odhlášení je neúplný nebo poškozený. Otevřete prosím původní odkaz přímo z e-mailu od Rate.vn nebo nám napište.',
@@ -65,7 +65,7 @@ const CZECH_COPY: UnsubscribeCopy = {
   retryButton: 'Zkusit znovu',
   dosIdNoteTitle: 'Bezpečnostní e-maily DOS.ID zůstávají aktivní',
   dosIdNoteBody:
-    'Odhlášení se týká pouze e-mailů Rate.vn z adresy hello@rate.vn. Důležité bezpečnostní zprávy účtu DOS.ID (obnovení hesla, ověření a 2FA z no-reply@dos.me) budou chodit i nadále.',
+    'Odhlášení se týká pouze e-mailů Rate.vn z adresy hi@rate.vn. Důležité bezpečnostní zprávy účtu DOS.ID (obnovení hesla, ověření a 2FA z no-reply@dos.me) budou chodit i nadále.',
   supportNote: 'Potřebujete pomoc? Napište nám na',
   managePreferencesButton: 'Spravovat nastavení e-mailů',
   backHomeButton: 'Zpět na Rate.vn',

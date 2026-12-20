@@ -71,12 +71,12 @@ for (const locale of ['vi', 'en', 'cs'] as const) {
   assert.ok(rendered.text.includes('★'));
 
   // Explicit separation from DOS.ID security emails
-  assert.ok(rendered.html.includes('hello@rate.vn'));
+  assert.ok(rendered.html.includes('hi@rate.vn'));
   assert.ok(rendered.html.includes('no-reply@dos.me'));
-  assert.ok(rendered.html.includes('support@rate.vn'));
-  assert.ok(rendered.text.includes('hello@rate.vn'));
+  assert.equal(rendered.html.includes('hello@rate.vn'), false);
+  assert.ok(rendered.text.includes('hi@rate.vn'));
   assert.ok(rendered.text.includes('no-reply@dos.me'));
-  assert.ok(rendered.text.includes('support@rate.vn'));
+  assert.equal(rendered.text.includes('hello@rate.vn'), false);
 
   // Dark-mode media query present
   assert.ok(rendered.html.includes('prefers-color-scheme: dark'));
