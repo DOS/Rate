@@ -105,7 +105,7 @@ function world() {
   const vcb = org('banks:vietcombank:standard', 'Vietcombank', 'https://www.vietcombank.com.vn');
   const svcAcb = master('service', 'acb:the-tin-dung-express:unknown', 'ACB Express', 'ACB');
   const svcVcb = master('service', 'vietcombank:vnd-savings:1-thang', 'VCB Savings', 'Vietcombank');
-  const placeAcb = master('place', 'place:acb-q1:standard', 'ACB Quận 1', 'ACB', {
+  const placeAcb = master('place', 'acb:bank-branch-q1:standard', 'ACB Quận 1', 'ACB', {
     branch_group_key: 'acb',
   });
   return { acb, vcb, svcAcb, svcVcb, placeAcb };
