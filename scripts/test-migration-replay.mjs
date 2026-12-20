@@ -1886,6 +1886,237 @@ try {
     'deleting auth.users must cascade to user_onboarding_emails and user_email_preferences'
   );
 
+  // Email preferences RPC (20270120590000, DOS/Rate#4461):
+  // SECURITY DEFINER rate.set_email_preferences(boolean) enforces strict auth.uid(),
+  // rejects anon/authenticator/rate_worker/service_role/anonymous JWT/NULL input,
+  // toggles marketing_unsubscribed_at cleanly while keeping table writes revoked
+  // for authenticated and isolating rows across users via RLS.
+  for (const role of ['anon', 'authenticator', 'rate_worker', 'service_role']) {
+    assert.throws(
+      () => asRole(role, `SELECT * FROM rate.set_email_preferences(false)`),
+      /permission denied/,
+      `${role} must not execute rate.set_email_preferences`
+    );
+  }
+
+  const emailPrefUsers = {
+    a: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaa4461',
+    b: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbb4461',
+  };
+  sql(`
+    INSERT INTO auth.users (id)
+    VALUES
+      ('${emailPrefUsers.a}'),
+      ('${emailPrefUsers.b}')
+    ON CONFLICT (id) DO NOTHING;
+  `);
+
+  // Unauthenticated (NULL auth.uid()) and anonymous JWTs fail with ERRCODE 42501.
+  assert.throws(
+    () =>
+      asRole(
+        'authenticated',
+        `SELECT * FROM rate.set_email_preferences(false)`
+      ),
+    /authentication required/,
+    'set_email_preferences must reject NULL auth.uid()'
+  );
+  asRole(
+    'authenticated',
+    `DO $$ BEGIN
+       PERFORM * FROM rate.set_email_preferences(false);
+       RAISE EXCEPTION 'expected SQLSTATE 42501';
+     EXCEPTION WHEN insufficient_privilege THEN
+       NULL;
+     END $$`
+  );
+  assert.throws(
+    () =>
+      asAuthUser(
+        emailPrefUsers.a,
+        `SELECT * FROM rate.set_email_preferences(false)`,
+        { is_anonymous: true }
+      ),
+    /authentication required/,
+    'set_email_preferences must reject anonymous JWTs'
+  );
+
+  // NULL p_marketing_opt_in fails with ERRCODE 22004.
+  assert.throws(
+    () =>
+      asAuthUser(
+        emailPrefUsers.a,
+        `SELECT * FROM rate.set_email_preferences(NULL)`
+      ),
+    /p_marketing_opt_in must not be null/,
+    'set_email_preferences must reject NULL p_marketing_opt_in'
+  );
+  asAuthUser(
+    emailPrefUsers.a,
+    `DO $$ BEGIN
+       PERFORM * FROM rate.set_email_preferences(NULL);
+       RAISE EXCEPTION 'expected SQLSTATE 22004';
+     EXCEPTION WHEN null_value_not_allowed THEN
+       NULL;
+     END $$`
+  );
+
+  // User A opts out (false): creates row with non-null marketing_unsubscribed_at.
+  assert.equal(
+    asAuthUser(
+      emailPrefUsers.a,
+      `SELECT marketing_opt_in::text
+              || '|' || (marketing_unsubscribed_at IS NOT NULL)::text
+              || '|' || (updated_at IS NOT NULL)::text
+              || '|' || (marketing_unsubscribed_at = updated_at)::text
+       FROM rate.set_email_preferences(false)`
+    ),
+    'false|true|true|true',
+    'set_email_preferences(false) must set marketing_unsubscribed_at and return marketing_opt_in = false'
+  );
+  const userAFirstUnsubAt = asAuthUser(
+    emailPrefUsers.a,
+    `SELECT marketing_unsubscribed_at::text
+     FROM rate.user_email_preferences
+     WHERE user_id = '${emailPrefUsers.a}'`
+  );
+  assert.ok(
+    userAFirstUnsubAt.length > 0,
+    'user A stored row must reflect marketing_unsubscribed_at IS NOT NULL'
+  );
+  // Repeating set_email_preferences(false) preserves the original unsubscribe timestamp.
+  asRole(
+    'service_role',
+    `UPDATE rate.user_email_preferences
+     SET marketing_unsubscribed_at = now() - interval '1 hour',
+         updated_at = now() - interval '1 hour'
+     WHERE user_id = '${emailPrefUsers.a}'`
+  );
+  const userABackdatedUnsubAt = asAuthUser(
+    emailPrefUsers.a,
+    `SELECT marketing_unsubscribed_at::text
+     FROM rate.user_email_preferences
+     WHERE user_id = '${emailPrefUsers.a}'`
+  );
+  assert.equal(
+    asAuthUser(
+      emailPrefUsers.a,
+      `SELECT marketing_opt_in::text || '|' || marketing_unsubscribed_at::text
+       FROM rate.set_email_preferences(false)`
+    ),
+    `false|${userABackdatedUnsubAt}`,
+    'repeated set_email_preferences(false) must preserve the original marketing_unsubscribed_at timestamp'
+  );
+
+  // User B opts in (true) without affecting user A's opt-out row.
+  assert.equal(
+    asAuthUser(
+      emailPrefUsers.b,
+      `SELECT marketing_opt_in::text
+              || '|' || (marketing_unsubscribed_at IS NULL)::text
+              || '|' || (updated_at IS NOT NULL)::text
+       FROM rate.set_email_preferences(true)`
+    ),
+    'true|true|true',
+    'first-time set_email_preferences(true) must insert opted-in row'
+  );
+  assert.equal(
+    asAuthUser(
+      emailPrefUsers.a,
+      `SELECT (marketing_unsubscribed_at IS NOT NULL)::text
+       FROM rate.user_email_preferences
+       WHERE user_id = '${emailPrefUsers.a}'`
+    ),
+    'true',
+    'user B calling set_email_preferences(true) must not alter user A preference'
+  );
+  assert.equal(
+    asAuthUser(
+      emailPrefUsers.a,
+      `SELECT count(*) FROM rate.user_email_preferences WHERE user_id = '${emailPrefUsers.b}'`
+    ),
+    '0',
+    'RLS must isolate user A from reading user B email preferences'
+  );
+
+  // User A opts back in (true): clears marketing_unsubscribed_at to NULL.
+  assert.equal(
+    asAuthUser(
+      emailPrefUsers.a,
+      `SELECT marketing_opt_in::text
+              || '|' || (marketing_unsubscribed_at IS NULL)::text
+              || '|' || (updated_at IS NOT NULL)::text
+       FROM rate.set_email_preferences(true)`
+    ),
+    'true|true|true',
+    'set_email_preferences(true) must clear marketing_unsubscribed_at to NULL'
+  );
+  assert.equal(
+    asAuthUser(
+      emailPrefUsers.a,
+      `SELECT (marketing_unsubscribed_at IS NULL)::text
+       FROM rate.user_email_preferences
+       WHERE user_id = '${emailPrefUsers.a}'`
+    ),
+    'true',
+    'user A stored row must reflect marketing_unsubscribed_at IS NULL after opt-in'
+  );
+
+  // User B opts out (false): does not affect user A's opted-in row.
+  assert.equal(
+    asAuthUser(
+      emailPrefUsers.b,
+      `SELECT marketing_opt_in::text || '|' || (marketing_unsubscribed_at IS NOT NULL)::text
+       FROM rate.set_email_preferences(false)`
+    ),
+    'false|true',
+    'user B calling set_email_preferences(false) must opt out user B'
+  );
+  assert.equal(
+    asAuthUser(
+      emailPrefUsers.a,
+      `SELECT (marketing_unsubscribed_at IS NULL)::text
+       FROM rate.user_email_preferences
+       WHERE user_id = '${emailPrefUsers.a}'`
+    ),
+    'true',
+    'user B opting out must not affect user A opted-in row'
+  );
+
+  // Authenticated users still cannot directly INSERT/UPDATE/DELETE rate.user_email_preferences
+  // (neither their own row nor another user's row).
+  assert.throws(
+    () =>
+      asAuthUser(
+        emailPrefUsers.a,
+        `INSERT INTO rate.user_email_preferences (user_id, marketing_unsubscribed_at)
+         VALUES ('${emailPrefUsers.b}', now())`
+      ),
+    /permission denied/,
+    'authenticated must not directly insert into rate.user_email_preferences'
+  );
+  assert.throws(
+    () =>
+      asAuthUser(
+        emailPrefUsers.a,
+        `UPDATE rate.user_email_preferences
+         SET marketing_unsubscribed_at = NULL
+         WHERE user_id = '${emailPrefUsers.b}'`
+      ),
+    /permission denied/,
+    'authenticated must not directly update another user row in rate.user_email_preferences'
+  );
+  assert.throws(
+    () =>
+      asAuthUser(
+        emailPrefUsers.a,
+        `DELETE FROM rate.user_email_preferences
+         WHERE user_id = '${emailPrefUsers.b}'`
+      ),
+    /permission denied/,
+    'authenticated must not directly delete another user row in rate.user_email_preferences'
+  );
+
   console.log(
     `Rate migration replay passed: ${migrations.length} migrations applied twice on PostgreSQL 17, catalog/queue/vote RPCs exercised`
   );

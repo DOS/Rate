@@ -3147,6 +3147,14 @@ export type Database = {
           isSetofReturn: true;
         };
       };
+      set_email_preferences: {
+        Args: { p_marketing_opt_in: boolean };
+        Returns: {
+          marketing_opt_in: boolean;
+          marketing_unsubscribed_at: string;
+          updated_at: string;
+        }[];
+      };
       signals_valid: { Args: { p: Json }; Returns: boolean };
       stamp_crawl_provenance: {
         Args: { p_job_id: string; p_product_id: string };
