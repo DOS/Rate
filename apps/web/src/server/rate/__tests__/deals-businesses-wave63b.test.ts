@@ -387,6 +387,8 @@ describe('Public businesses withRateDataCache & SEO noindex hygiene (DOS/Rate#45
 
     const { RATE_CACHE_TAGS, businessCacheTag } = await import('../cache-tags');
     const {
+      MAX_PUBLIC_BUSINESS_CACHE_OFFSET,
+      MAX_PUBLIC_BUSINESS_OFFSET,
       getPublicBusinessDetailResult,
       getPublicBusinessOrganizationRating,
       listPublicBusinesses,
@@ -637,7 +639,11 @@ describe('Public businesses withRateDataCache & SEO noindex hygiene (DOS/Rate#45
       );
       assert.equal(store.size, storeBeforeSearch);
 
-      // 2c. Pagination offset <= 480 is cached, while offset > 480 bypasses Data Cache (DOS/Rate#4514).
+      // 2c. Pagination offset <= 480 is cached, 480 < offset <= 10_000 bypasses Data Cache,
+      // and offset > 10_000 short-circuits without hitting Postgres or Data Cache (DOS/Rate#4514, DOS/Rate#4520).
+      assert.equal(MAX_PUBLIC_BUSINESS_CACHE_OFFSET, 480);
+      assert.equal(MAX_PUBLIC_BUSINESS_OFFSET, 10_000);
+
       const capturedBeforeOffset480 = captured.length;
       const offset480Res = await listPublicBusinesses({
         limit: 24,
@@ -651,11 +657,16 @@ describe('Public businesses withRateDataCache & SEO noindex hygiene (DOS/Rate#45
 
       const capturedBeforeDeepOffset = captured.length;
       const storeBeforeDeepOffset = store.size;
+      const dbHitsBeforeDeepOffset = dbHits;
       const deepOffsetRes = await listPublicBusinesses({
         limit: 24,
         offset: 481,
       });
       assert.equal(deepOffsetRes.businesses.length, 1);
+      assert.ok(
+        dbHits > dbHitsBeforeDeepOffset,
+        'offset=481 must still query Postgres uncached'
+      );
       assert.equal(
         captured.length,
         capturedBeforeDeepOffset,
@@ -663,16 +674,45 @@ describe('Public businesses withRateDataCache & SEO noindex hygiene (DOS/Rate#45
       );
       assert.equal(store.size, storeBeforeDeepOffset);
 
-      const hugeOffsetRes = await listPublicBusinesses({
+      const dbHitsBeforeMaxCap = dbHits;
+      const maxCapOffsetRes = await listPublicBusinesses({
         limit: 24,
-        offset: 12_000,
+        offset: MAX_PUBLIC_BUSINESS_OFFSET,
       });
-      assert.equal(hugeOffsetRes.businesses.length, 1);
-      assert.equal(
-        captured.length,
-        capturedBeforeDeepOffset,
-        'large unbounded offset must bypass Data Cache'
+      assert.equal(maxCapOffsetRes.businesses.length, 1);
+      assert.ok(
+        dbHits > dbHitsBeforeMaxCap,
+        'offset at hard cap (10_000) must query Postgres uncached'
       );
+      assert.equal(captured.length, capturedBeforeDeepOffset);
+      assert.equal(store.size, storeBeforeDeepOffset);
+
+      const dbHitsBeforeOverCap = dbHits;
+      const justOverCapRes = await listPublicBusinesses({
+        limit: 24,
+        offset: MAX_PUBLIC_BUSINESS_OFFSET + 1,
+      });
+      assert.deepEqual(justOverCapRes, { businesses: [], total: 0 });
+      assert.equal(
+        dbHits,
+        dbHitsBeforeOverCap,
+        'offset > MAX_PUBLIC_BUSINESS_OFFSET must not hit Postgres'
+      );
+      assert.equal(captured.length, capturedBeforeDeepOffset);
+      assert.equal(store.size, storeBeforeDeepOffset);
+
+      const extremeOffsetRes = await listPublicBusinesses({
+        q: 'cached-biz',
+        limit: 24,
+        offset: 99_999_999,
+      });
+      assert.deepEqual(extremeOffsetRes, { businesses: [], total: 0 });
+      assert.equal(
+        dbHits,
+        dbHitsBeforeOverCap,
+        'extreme offset=99_999_999 must not issue an unbounded DB OFFSET scan'
+      );
+      assert.equal(captured.length, capturedBeforeDeepOffset);
       assert.equal(store.size, storeBeforeDeepOffset);
 
       // 2d. Domain lookups canonicalize via normalizeBusinessDomain so www./https:// variants share one cache entry (DOS/Rate#4514).

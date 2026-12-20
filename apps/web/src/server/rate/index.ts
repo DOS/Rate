@@ -1560,13 +1560,20 @@ async function _fetchPopulatedCategorySlugs(): Promise<string[]> {
 
   // Run indexed LIMIT 1 existence probes per category with bounded concurrency
   // alongside the first page of legacy rows with category_id IS NULL (DOS/Rate#4513).
-  const firstNullCatRead = supabase
-    .from('master_products')
-    .select('id, slug, name, model, category_id, metadata, specifications')
-    .eq('status', 'published')
-    .is('category_id', null)
-    .order('id', { ascending: true })
-    .range(0, POPULATED_CATEGORIES_NULL_PAGE_SIZE - 1);
+  // PostgREST query builders are lazy thenables that only dispatch HTTP requests
+  // once `.then()` is invoked, so wrap with `Promise.resolve(...)` to start the
+  // read eagerly and attach a no-op `.catch()` so an early probe failure cannot
+  // trigger an unhandled rejection before `firstNullCatRead` is awaited (DOS/Rate#4520).
+  const firstNullCatRead = Promise.resolve(
+    supabase
+      .from('master_products')
+      .select('id, slug, name, model, category_id, metadata, specifications')
+      .eq('status', 'published')
+      .is('category_id', null)
+      .order('id', { ascending: true })
+      .range(0, POPULATED_CATEGORIES_NULL_PAGE_SIZE - 1)
+  );
+  firstNullCatRead.catch(() => undefined);
 
   const populatedSlugs = new Set<string>();
   for (
