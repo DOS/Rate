@@ -1605,4 +1605,232 @@ describe('product-origin-extractor (Phase 2.5 dry-run, DOS/Rate#4357)', () => {
       assert.ok(elapsedMs < 1000, `Adversarial cert input took too long: ${elapsedMs}ms`);
     });
   });
+
+  describe('VN drug-reg context tightening and cert-collision MPN audit (DOS/Rate#4525)', () => {
+    it('binds VN drug-registration prose context directly so same-line model codes remain brand_mpn', () => {
+      // Same-line non-drug registration + model code without colon, paired with structured Model attribute.
+      const sameLineWithAttr = extractProductOrigin({
+        attributes: [{ name: 'Model', value: 'VS-1234-21' }],
+        description: 'So dang ky: 123/2024, model VS-1234-21',
+      });
+      assert.deepEqual(sameLineWithAttr.certifications, []);
+      assert.deepEqual(
+        sameLineWithAttr.identifiers.map(id => [id.identifier_type, id.normalized_value]),
+        [['brand_mpn', 'VS-1234-21']]
+      );
+
+      // Same-line prose with labeled model and clause/sentence breaks must not classify model codes as DAV drugs.
+      const sameLineProse = extractProductOrigin({
+        description: [
+          'So dang ky: 123/2024, model: VS-1234-21',
+          'Số đăng ký: 123/2024; ma sp: GC-0245-16',
+          'Số đăng ký: 123/2024. Tặng kèm bàn ủi GC-0245-16',
+          'SĐK: đã cấp. Quạt cây VS-1234-21',
+        ].join('\n'),
+      });
+      assert.deepEqual(sameLineProse.certifications, []);
+      assert.deepEqual(
+        sameLineProse.identifiers.map(id => [id.identifier_type, id.normalized_value]),
+        [['brand_mpn', 'VS-1234-21']]
+      );
+
+      // Valid DAV drug reg followed on the same line by an unrelated model/MPN label keeps both cleanly separated.
+      const mixedValidAndModel = extractProductOrigin({
+        description: [
+          'Số đăng ký: VN-20129-16, model: VS-1234-21',
+          'Số đăng ký: VD-25678-16; mã sản phẩm: GC-0245-16',
+        ].join('\n'),
+      });
+      assert.deepEqual(
+        mixedValidAndModel.certifications.map(c => [
+          c.db_cert_type,
+          c.cert_number,
+          c.issuing_authority,
+        ]),
+        [
+          ['other', 'VN-20129-16', 'Drug Administration of Vietnam (DAV)'],
+          ['other', 'VD-25678-16', 'Drug Administration of Vietnam (DAV)'],
+        ]
+      );
+      assert.deepEqual(
+        mixedValidAndModel.identifiers.map(id => [id.identifier_type, id.normalized_value]),
+        [
+          ['brand_mpn', 'VS-1234-21'],
+          ['brand_mpn', 'GC-0245-16'],
+        ]
+      );
+
+      // Direct list bindings (conjunctions, slashes, parenthesized SDK, and abbreviated So DK) still extract DAV certs.
+      const validDirectList = extractProductOrigin({
+        description: [
+          'SĐK: VN-20129-16 và VD-25678-16',
+          'Số đăng ký (SĐK): VS-0123-21 / GC-0245-16',
+          'Số ĐK lưu hành: QLĐB-721-18',
+        ].join('\n'),
+      });
+      assert.deepEqual(
+        validDirectList.certifications.map(c => [c.db_cert_type, c.cert_number]),
+        [
+          ['other', 'VN-20129-16'],
+          ['other', 'VD-25678-16'],
+          ['other', 'VS-0123-21'],
+          ['other', 'GC-0245-16'],
+          ['other', 'QLĐB-721-18'],
+        ]
+      );
+
+      // Non-breaking spaces (U+00A0) in title and generic attributes still bind drug-reg labels.
+      const nbspDirect = extractProductOrigin({
+        title: 'Thuốc cảm Số\u00A0đăng\u00A0ký:\u00A0VN-20129-16',
+        attributes: [{ name: 'Thông tin khác', value: 'SĐK:\u00A0VD-25678-16' }],
+      });
+      assert.deepEqual(
+        nbspDirect.certifications.map(c => [c.db_cert_type, c.cert_number]),
+        [
+          ['other', 'VD-25678-16'],
+          ['other', 'VN-20129-16'],
+        ]
+      );
+
+      // Long comma-separated drug-registration lists preserve list-continuation context past 12 items
+      // while still stopping immediately at intervening model labels.
+      const longDrugListTokens = Array.from(
+        { length: 15 },
+        (_, idx) => `VN-${String(10000 + idx)}-24`
+      );
+      const longDrugListRes = extractProductOrigin({
+        description: `Số đăng ký: ${longDrugListTokens.join(', ')}, model: VS-1234-21`,
+      });
+      assert.deepEqual(
+        longDrugListRes.certifications.map(c => c.cert_number),
+        longDrugListTokens
+      );
+      assert.deepEqual(
+        longDrugListRes.identifiers.map(id => [id.identifier_type, id.normalized_value]),
+        [['brand_mpn', 'VS-1234-21']]
+      );
+
+      // ReDoS bound check on repeated drug-reg list prefixes terminated by unrelated text.
+      const adversarialPrefixLine = `Số đăng ký: ${'VN-12345-12, '.repeat(200)}model VS-1234-21`;
+      const startedAt = performance.now();
+      const adversarialRes = extractProductOrigin({ description: adversarialPrefixLine });
+      const elapsedMs = performance.now() - startedAt;
+      assert.ok(
+        !adversarialRes.certifications.some(c => c.cert_number === 'VS-1234-21'),
+        'Trailing model token after repeated drug-reg list must not be classified as DAV cert'
+      );
+      assert.ok(
+        elapsedMs < 1000,
+        `Adversarial drug-reg context line took too long: ${elapsedMs}ms`
+      );
+    });
+
+    it('narrows allowUnlabeledDrugReg to drug-registration and attp_registration attributes only', () => {
+      // Unlabeled GC-/VS- appliance prose inside generic Giay cong bo must not emit DAV certs or shadow brand_mpn.
+      const proseInSelfDecl = extractProductOrigin({
+        attributes: [
+          { name: 'Giấy công bố', value: 'Bàn ủi hơi nước Philips GC-0245-16 đang cập nhật' },
+          { name: 'Số Giấy công bố', value: 'Hồ sơ công bố màn hình VS-1234-21' },
+          { name: 'Số tự công bố', value: 'Áp dụng cho thiết bị GC-0245-16' },
+          { name: 'Model', value: 'GC-0245-16' },
+          { name: 'Mã sản phẩm', value: 'VS-1234-21' },
+        ],
+      });
+      assert.deepEqual(proseInSelfDecl.certifications, []);
+      assert.deepEqual(
+        proseInSelfDecl.identifiers.map(id => [id.identifier_type, id.normalized_value]),
+        [
+          ['brand_mpn', 'GC-0245-16'],
+          ['brand_mpn', 'VS-1234-21'],
+        ]
+      );
+
+      // Bare GC-/VS- tokens inside generic Giay cong bo must not emit DAV or self-decl certs and must not shadow brand_mpn.
+      const bareInSelfDecl = extractProductOrigin({
+        attributes: [
+          { name: 'Giấy công bố', value: 'GC-0245-16' },
+          { name: 'Số tự công bố', value: 'VS-1234-21' },
+          { name: 'Model', value: 'GC-0245-16' },
+          { name: 'Mã sản phẩm', value: 'VS-1234-21' },
+        ],
+      });
+      assert.deepEqual(bareInSelfDecl.certifications, []);
+      assert.deepEqual(
+        bareInSelfDecl.identifiers.map(id => [id.identifier_type, id.normalized_value]),
+        [
+          ['brand_mpn', 'GC-0245-16'],
+          ['brand_mpn', 'VS-1234-21'],
+        ]
+      );
+
+      // Drug-registration attributes, attp_registration attributes, and explicitly labeled values still emit DAV certs.
+      const allowedDrugAttrs = extractProductOrigin({
+        attributes: [
+          { name: 'Số đăng ký', value: 'GC-0245-16' },
+          { name: 'Số ĐKSP', value: 'VN-20129-16' },
+          { name: 'Giấy công bố', value: 'Số đăng ký thuốc: VS-0123-21' },
+        ],
+      });
+      assert.deepEqual(
+        allowedDrugAttrs.certifications.map(c => [
+          c.db_cert_type,
+          c.cert_number,
+          c.issuing_authority,
+        ]),
+        [
+          ['other', 'GC-0245-16', 'Drug Administration of Vietnam (DAV)'],
+          ['other', 'VN-20129-16', 'Drug Administration of Vietnam (DAV)'],
+          ['other', 'VS-0123-21', 'Drug Administration of Vietnam (DAV)'],
+        ]
+      );
+    });
+
+    it('records redacted cert_number_collision in rejected when an MPN candidate collides with an extracted cert', () => {
+      const collisionRes = extractProductOrigin({
+        mpn: 'GC-0245-16',
+        attributes: [
+          { name: 'Số đăng ký', value: 'GC-0245-16' },
+          { name: 'Mã sản phẩm', value: 'GC-0245-16' },
+        ],
+        description: 'Số đăng ký: VS-0123-21\nModel: VS-0123-21',
+      });
+
+      assert.deepEqual(
+        collisionRes.certifications.map(c => [c.db_cert_type, c.cert_number]),
+        [
+          ['other', 'GC-0245-16'],
+          ['other', 'VS-0123-21'],
+        ]
+      );
+      assert.deepEqual(
+        collisionRes.identifiers.filter(id => id.identifier_type === 'brand_mpn'),
+        []
+      );
+
+      assert.deepEqual(collisionRes.rejected, [
+        {
+          kind: 'identifier',
+          reason: 'invalid_mpn',
+          field: 'mpn',
+          redacted_hint: 'cert_number_collision:len=10,digits=6',
+        },
+        {
+          kind: 'identifier',
+          reason: 'invalid_mpn',
+          field: 'attribute:Mã sản phẩm',
+          redacted_hint: 'cert_number_collision:len=10,digits=6',
+        },
+        {
+          kind: 'identifier',
+          reason: 'invalid_mpn',
+          field: 'description',
+          redacted_hint: 'cert_number_collision:len=10,digits=6',
+        },
+      ]);
+      for (const rej of collisionRes.rejected) {
+        assert.ok(!rej.redacted_hint.includes('GC-0245-16'));
+        assert.ok(!rej.redacted_hint.includes('VS-0123-21'));
+      }
+    });
+  });
 });
