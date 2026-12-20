@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import {
   BREVO_SMTP_EMAIL_URL,
+  DEFAULT_ONBOARDING_EMAIL_FROM,
+  DEFAULT_ONBOARDING_EMAIL_REPLY_TO,
   parseEmailAddress,
   sendBrevoOnboardingEmail,
   type BrevoSendInput,
@@ -8,8 +10,8 @@ import {
 
 const SAMPLE_INPUT: BrevoSendInput = {
   apiKey: ['xkeysib', 'synthetic', 'test', 'key'].join('-'),
-  from: 'Rate.vn <hello@rate.vn>',
-  replyTo: 'support@rate.vn',
+  from: 'Rate.vn <hi@rate.vn>',
+  replyTo: 'hi@rate.vn',
   toEmail: 'buyer@example.com',
   toName: 'Minh Nguyen',
   subject: 'Chào mừng bạn đến với Rate.vn',
@@ -21,14 +23,16 @@ const SAMPLE_INPUT: BrevoSendInput = {
 };
 
 async function runTests() {
-  // 1. Address parsing
-  assert.deepEqual(parseEmailAddress('Rate.vn <hello@rate.vn>'), {
+  // 1. Default sender/reply-to constants & address parsing
+  assert.equal(DEFAULT_ONBOARDING_EMAIL_FROM, 'Rate.vn <hi@rate.vn>');
+  assert.equal(DEFAULT_ONBOARDING_EMAIL_REPLY_TO, 'hi@rate.vn');
+  assert.deepEqual(parseEmailAddress('Rate.vn <hi@rate.vn>'), {
     name: 'Rate.vn',
-    email: 'hello@rate.vn',
+    email: 'hi@rate.vn',
   });
-  assert.deepEqual(parseEmailAddress('support@rate.vn'), {
+  assert.deepEqual(parseEmailAddress('hi@rate.vn'), {
     name: 'Rate.vn',
-    email: 'support@rate.vn',
+    email: 'hi@rate.vn',
   });
   assert.equal(parseEmailAddress('not-an-email'), null);
   assert.equal(parseEmailAddress('bad\r\n@example.com'), null);
@@ -56,9 +60,9 @@ async function runTests() {
     string,
     unknown
   >;
-  assert.deepEqual(reqBody.sender, { name: 'Rate.vn', email: 'hello@rate.vn' });
+  assert.deepEqual(reqBody.sender, { name: 'Rate.vn', email: 'hi@rate.vn' });
   assert.deepEqual(reqBody.replyTo, {
-    email: 'support@rate.vn',
+    email: 'hi@rate.vn',
   });
   assert.deepEqual(reqBody.to, [
     { email: 'buyer@example.com', name: 'Minh Nguyen' },
@@ -82,6 +86,37 @@ async function runTests() {
       '<20261219.abc@smtp-relay.mailin.fr>'
     );
   }
+
+  // 2b. Omitting from/replyTo falls back to DEFAULT_ONBOARDING_EMAIL_FROM and DEFAULT_ONBOARDING_EMAIL_REPLY_TO
+  let defaultCapturedBody: Record<string, unknown> | null = null;
+  const {
+    from: _omitFrom,
+    replyTo: _omitReplyTo,
+    ...inputWithoutFrom
+  } = SAMPLE_INPUT;
+  const defaultSentOutcome = await sendBrevoOnboardingEmail(inputWithoutFrom, {
+    fetchImpl: async (_url, init) => {
+      defaultCapturedBody = JSON.parse(String(init?.body)) as Record<
+        string,
+        unknown
+      >;
+      return new Response(
+        JSON.stringify({
+          messageId: '<20261220.default@smtp-relay.mailin.fr>',
+        }),
+        { status: 201, headers: { 'Content-Type': 'application/json' } }
+      );
+    },
+  });
+  assert.equal(defaultSentOutcome.status, 'sent');
+  assert.ok(defaultCapturedBody);
+  assert.deepEqual(defaultCapturedBody['sender'], {
+    name: 'Rate.vn',
+    email: 'hi@rate.vn',
+  });
+  assert.deepEqual(defaultCapturedBody['replyTo'], {
+    email: 'hi@rate.vn',
+  });
 
   // 3. 4xx responses -> failed with normalized code (never echoes raw body/PII)
   for (const status of [400, 401, 403, 429]) {

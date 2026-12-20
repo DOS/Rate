@@ -3,8 +3,8 @@ import type { OnboardingEmailLocale } from './onboarding-template';
 
 export const BREVO_SMTP_EMAIL_URL = 'https://api.brevo.com/v3/smtp/email';
 export const BREVO_DEFAULT_TIMEOUT_MS = 5_000;
-export const DEFAULT_ONBOARDING_EMAIL_FROM = 'Rate.vn <hello@rate.vn>';
-export const DEFAULT_ONBOARDING_EMAIL_REPLY_TO = 'support@rate.vn';
+export const DEFAULT_ONBOARDING_EMAIL_FROM = 'Rate.vn <hi@rate.vn>';
+export const DEFAULT_ONBOARDING_EMAIL_REPLY_TO = 'hi@rate.vn';
 
 export interface BrevoSendInput {
   apiKey: string;
@@ -100,7 +100,7 @@ function isValidPlainEmail(email: string): boolean {
 }
 
 /**
- * Parses `Rate.vn <hello@rate.vn>` or `hello@rate.vn` safely without allowing
+ * Parses `Rate.vn <hi@rate.vn>` or `hi@rate.vn` safely without allowing
  * CR/LF header injection.
  */
 export function parseEmailAddress(
