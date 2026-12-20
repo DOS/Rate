@@ -92,6 +92,23 @@ import {
 } from '@/lib/expert-citations';
 import { safeExternalHttpUrl, type AggregateRatingJsonLdNode } from '@/lib/seo';
 import { listingCountForSaleState, saleStateOfMaster } from '@/lib/sale-state';
+import {
+  GTIN_IDENTIFIER_TYPES,
+  computeGtinCheckDigit,
+  normalizeGtinQuery,
+  resolveCanonicalDisplayOrigin,
+  type ProductCertificationRecord,
+  type ProductIdentifierRecord,
+  type ProductOriginProfile,
+} from '@/lib/product-origin-profile';
+import { lookupGs1Prefix } from '@/lib/origin-code-verify';
+import {
+  buildDosChainAttestationUrl,
+  buildOriginEvidencePath,
+  getDosChainNetworkFromChainId,
+  normalizeHex32,
+  truncateHexMiddle,
+} from '@/lib/product-origin-verify-client';
 import type {
   CrossPlatformDealRadarItem,
   CrossPlatformDealRadarResponse,
@@ -2469,12 +2486,212 @@ export interface RenderProductMarkdownInput {
   itemRelations?: ItemRelationsJsonLdInput;
   chainBranches?: ChainBranchesPayload | null;
   expertCitations?: readonly ExpertCitationItem[] | null;
+  originProfile?: ProductOriginProfile | null;
   variants?: ReadonlyArray<{
     slug: string;
     variantKey?: string | null;
     label: string;
     minPrice?: number | null;
   }>;
+}
+
+const MARKDOWN_GTIN_TYPE_SET: ReadonlySet<string> = new Set(
+  GTIN_IDENTIFIER_TYPES
+);
+
+function resolveMarkdownGs1LookupDigits(normalizedGtin: string): string {
+  const gtin14 = normalizedGtin.padStart(14, '0');
+  if (gtin14.startsWith('000000')) {
+    const ean8Form = gtin14.slice(6);
+    const expectedCheck = computeGtinCheckDigit(ean8Form.slice(0, -1));
+    const actualCheck = ean8Form.charCodeAt(ean8Form.length - 1) - 48;
+    if (expectedCheck !== null && expectedCheck === actualCheck) {
+      return ean8Form;
+    }
+  }
+  return gtin14.slice(1);
+}
+
+function buildProductOriginMarkdownLines(options: {
+  readonly originProfile: ProductOriginProfile | null | undefined;
+  readonly locale: SupportedRateLocale;
+  readonly canonicalUrl: string;
+}): string[] {
+  const { originProfile, locale, canonicalUrl } = options;
+  if (!isPlainRecord(originProfile)) return [];
+
+  const identifiers = safeDenseArray<ProductIdentifierRecord>(
+    ownProp(originProfile, 'identifiers'),
+    50
+  ).filter((entry): entry is ProductIdentifierRecord => isPlainRecord(entry));
+  const certifications = safeDenseArray<ProductCertificationRecord>(
+    ownProp(originProfile, 'certifications'),
+    50
+  ).filter((entry): entry is ProductCertificationRecord =>
+    isPlainRecord(entry)
+  );
+  const rawStandalone = ownProp(originProfile, 'originProfile');
+  const rawAttestation = ownProp(originProfile, 'attestation');
+
+  const safeProfile: ProductOriginProfile = {
+    identifiers,
+    certifications,
+    originProfile: isPlainRecord(rawStandalone)
+      ? (rawStandalone as unknown as ProductOriginProfile['originProfile'])
+      : null,
+    attestation: isPlainRecord(rawAttestation)
+      ? (rawAttestation as unknown as ProductOriginProfile['attestation'])
+      : null,
+    schemaReady: Boolean(ownProp(originProfile, 'schemaReady')),
+  };
+
+  const detailLines: string[] = [];
+
+  // Fail-closed: only render Country of Origin when canonically resolved
+  // (never emit a manufacturing country on conflicted or unknown origin).
+  const canonicalOrigin = resolveCanonicalDisplayOrigin(safeProfile);
+  if (canonicalOrigin?.status === 'resolved') {
+    const safeCountry = escapeMarkdownText(canonicalOrigin.countryOfOrigin, 64);
+    const safeProvenance = sanitizeMarkdownPlain(
+      canonicalOrigin.provenance,
+      40
+    ).replace(/`/g, '');
+    if (safeCountry) {
+      const provSuffix = safeProvenance
+        ? ` (Source: \`${safeProvenance}\`)`
+        : '';
+      detailLines.push(`- Country of Origin: ${safeCountry}${provSuffix}`);
+    }
+  }
+
+  const seenGtins = new Set<string>();
+  const gtinItems: string[] = [];
+  const seenMpns = new Set<string>();
+  const mpnItems: string[] = [];
+
+  for (const ident of identifiers) {
+    const rawType = ownProp(ident, 'identifierType');
+    const rawNorm = ownProp(ident, 'normalizedValue');
+    const rawVal = ownProp(ident, 'identifierValue');
+    if (typeof rawType !== 'string') continue;
+
+    if (MARKDOWN_GTIN_TYPE_SET.has(rawType)) {
+      if (gtinItems.length >= 5) continue;
+      const gtinCandidate =
+        typeof rawNorm === 'string' && rawNorm.trim()
+          ? rawNorm
+          : typeof rawVal === 'string'
+            ? rawVal
+            : '';
+      const validated = normalizeGtinQuery(gtinCandidate);
+      if (!validated.ok || seenGtins.has(validated.normalized)) continue;
+      seenGtins.add(validated.normalized);
+      const gs1Code = resolveMarkdownGs1LookupDigits(validated.normalized);
+      const gs1 = lookupGs1Prefix(gs1Code);
+      const gs1Label = gs1
+        ? escapeMarkdownText(
+            locale === 'vi' ? gs1.countryNameVi : gs1.countryNameEn,
+            64
+          )
+        : escapeMarkdownText(ownProp(ident, 'gs1PrefixCountry'), 64);
+      const gs1Note = gs1Label ? ` (GS1 barcode prefix: ${gs1Label})` : '';
+      gtinItems.push(`\`${validated.normalized}\`${gs1Note}`);
+    } else if (rawType === 'brand_mpn' || rawType === 'market_code') {
+      if (mpnItems.length >= 5) continue;
+      const safeVal = sanitizeMarkdownPlain(rawVal, 64).replace(/`/g, '');
+      if (
+        !safeVal ||
+        safeVal.includes('@') ||
+        /^(?:imei|imeisv|s\/n|sn|serial)\s*[:#-]/i.test(safeVal)
+      ) {
+        continue;
+      }
+      const dedupeKey = safeVal.toLowerCase();
+      if (seenMpns.has(dedupeKey)) continue;
+      seenMpns.add(dedupeKey);
+      mpnItems.push(`\`${safeVal}\``);
+    }
+  }
+
+  if (gtinItems.length > 0) {
+    detailLines.push(`- Validated GTIN / Barcode: ${gtinItems.join(', ')}`);
+  }
+  if (mpnItems.length > 0) {
+    detailLines.push(`- Brand MPN / Market Code: ${mpnItems.join(', ')}`);
+  }
+
+  const certLines: string[] = [];
+  for (const cert of certifications) {
+    if (certLines.length >= 8) break;
+    const certType = sanitizeMarkdownPlain(
+      ownProp(cert, 'certType'),
+      40
+    ).replace(/`/g, '');
+    const certNumber = sanitizeMarkdownPlain(
+      ownProp(cert, 'certNumber'),
+      80
+    ).replace(/`/g, '');
+    const authority = escapeMarkdownText(
+      ownProp(cert, 'issuingAuthority'),
+      120
+    );
+    const status = sanitizeMarkdownPlain(
+      ownProp(cert, 'verificationStatus'),
+      32
+    ).replace(/`/g, '');
+    if (!certType || !certNumber) continue;
+    const lookupUrl = safeMarkdownExternalUrl(
+      ownProp(cert, 'officialLookupUrl')
+    );
+    const authorityPart = authority ? ` - ${authority}` : '';
+    const statusPart = status ? ` (Status: \`${status}\`)` : '';
+    const linkPart = lookupUrl ? ` - [Official Lookup](${lookupUrl})` : '';
+    certLines.push(
+      `  - \`${certType}\`: \`${certNumber}\`${authorityPart}${statusPart}${linkPart}`
+    );
+  }
+  if (certLines.length > 0) {
+    detailLines.push('- Regulatory Certifications:', ...certLines);
+  }
+
+  if (isPlainRecord(rawAttestation)) {
+    const uid = normalizeHex32(ownProp(rawAttestation, 'attestationUid'));
+    const network = getDosChainNetworkFromChainId(
+      ownProp(rawAttestation, 'chainId')
+    );
+    if (uid && network) {
+      const status =
+        sanitizeMarkdownPlain(ownProp(rawAttestation, 'status'), 32).replace(
+          /`/g,
+          ''
+        ) || 'active';
+      const txHash = normalizeHex32(ownProp(rawAttestation, 'txHash'));
+      const evidencePath = buildOriginEvidencePath(uid, network);
+      const evidenceUrl = `${CANONICAL_RATE_ORIGIN}${evidencePath}`;
+      const explorerUrl = safeMarkdownHttpsUrl(
+        buildDosChainAttestationUrl(uid, network)
+      );
+      const txPart = txHash ? `, tx \`${truncateHexMiddle(txHash)}\`` : '';
+      const links: string[] = [`[Canonical Evidence JSON](${evidenceUrl})`];
+      if (explorerUrl) {
+        links.push(`[DOS Chain Attestation](${explorerUrl})`);
+      }
+      detailLines.push(
+        `- DOS Chain Verification: status \`${status}\` (${network}${txPart}) - ${links.join(' | ')}`
+      );
+    }
+  }
+
+  if (detailLines.length === 0) return [];
+
+  return [
+    '## Product Origin & Verification',
+    '',
+    ...detailLines,
+    `- Canonical Citation: ${canonicalUrl}`,
+    `- Origin & Barcode Inspector: ${CANONICAL_RATE_ORIGIN}/inspect`,
+    '',
+  ];
 }
 
 export function renderProductMarkdown(
@@ -2897,6 +3114,15 @@ export function renderProductMarkdown(
     if (branchLines.length > 0) {
       lines.push(...branchLines);
     }
+  }
+
+  const originLines = buildProductOriginMarkdownLines({
+    originProfile: input.originProfile,
+    locale,
+    canonicalUrl,
+  });
+  if (originLines.length > 0) {
+    lines.push(...originLines);
   }
 
   return finalizeMarkdown(lines);
@@ -3341,12 +3567,20 @@ export function renderInspectMarkdown(
     `Observed At: ${observedAt}`,
     ...(subtitle ? ['', subtitle] : []),
     '',
-    '## Programmatic URL Inspection for AI Agents',
+    '## Programmatic URL & Origin Inspection for AI Agents',
     '',
     `- REST URL Audit Endpoint: ${CANONICAL_RATE_ORIGIN}/api/v1/rate/inspect?url=<encoded_listing_url>`,
-    `- MCP Tool (\`audit_listing_url\`): POST ${CANONICAL_RATE_ORIGIN}/api/mcp`,
-    `- MCP Server Card: ${CANONICAL_RATE_ORIGIN}/.well-known/mcp.json`,
+    `- REST Barcode / GTIN Origin Lookup: ${CANONICAL_RATE_ORIGIN}/api/v1/rate/origin-lookup?code=<gtin>`,
+    `- REST DOS Chain Origin Evidence: ${CANONICAL_RATE_ORIGIN}/api/v1/rate/origin-evidence/<uid>.json`,
+    `- Canonical MCP Endpoint (\`audit_listing_url\`, \`verify_product_origin\`): POST https://mcp.rate.vn (alias: ${CANONICAL_RATE_ORIGIN}/api/mcp)`,
+    `- MCP Server Card: ${CANONICAL_RATE_ORIGIN}/.well-known/mcp/server-card.json (legacy descriptor: ${CANONICAL_RATE_ORIGIN}/.well-known/mcp.json)`,
     `- Direct Markdown Endpoint: ${CANONICAL_RATE_ORIGIN}/api/v1/rate/markdown?path=/inspect&locale=${locale}`,
+    '',
+    '## Barcode, QR & Product Origin Verification (Zero-PII)',
+    '',
+    '- Verify retail GTIN/EAN/UPC barcodes (8, 12, 13, or 14 digits), GS1 Digital Link QR codes, public brand MPNs, Rate.vn product slugs, Vietnam Decree 43/2017 & 111/2021 regulatory permits, and immutable DOS Chain attestations via `/inspect`, `GET /api/v1/rate/origin-lookup?code=<gtin>`, or MCP `verify_product_origin`.',
+    '- Strict Zero-PII privacy: personal 15-digit IMEIs, 16-digit IMEISVs, and private serial numbers are never accepted by Rate.vn server endpoints or MCP tools.',
+    '- GS1 barcode prefix indicates barcode registration country only and is kept strictly separate from verified physical manufacturing Country of Origin.',
     '',
     '## Price Truth, Fake-Discount & 5-Star Rating Policy',
     '',
@@ -3356,10 +3590,11 @@ export function renderInspectMarkdown(
     '',
     '## AI Discovery & APIs',
     '',
-    `- OpenAPI 3.1.0 Specification: ${CANONICAL_RATE_ORIGIN}/api/v1/rate/openapi.json`,
+    `- OpenAPI 3.1.0 Specification: https://api.rate.vn/v1/openapi.json (alias: ${CANONICAL_RATE_ORIGIN}/api/v1/rate/openapi.json)`,
     `- API Catalog (RFC 9727): ${CANONICAL_RATE_ORIGIN}/.well-known/api-catalog`,
     `- Concise AI Guide: ${CANONICAL_RATE_ORIGIN}/llms.txt`,
     `- Full AI Digest: ${CANONICAL_RATE_ORIGIN}/llms-full.txt`,
+    `- [MCP Hub](${CANONICAL_RATE_ORIGIN}/mcp)`,
     `- [Developers & REST API v1](${CANONICAL_RATE_ORIGIN}/developers)`,
     `- [Cross-Platform Deal Radar](${CANONICAL_RATE_ORIGIN}/deals)`,
     '',
