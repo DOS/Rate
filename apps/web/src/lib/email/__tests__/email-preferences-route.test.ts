@@ -260,6 +260,7 @@ function assertNoPiiOrSecrets(bodyText: string, label: string) {
 
 test('GET /api/v1/rate/email/preferences returns 401 with private, no-store when unauthenticated', async () => {
   const res = await handleEmailPreferencesGet(makeGetRequest(), {
+    preAuthIpRateLimiter: ALLOW_ALL_LIMITER,
     getRateLimiter: ALLOW_ALL_LIMITER,
     authenticate: async (_req, _action, headers) => ({
       ok: false,
@@ -271,6 +272,198 @@ test('GET /api/v1/rate/email/preferences returns 401 with private, no-store when
   });
   assert.equal(res.status, 401);
   assertPrivateNoStore(res, 'GET 401');
+
+  // Real default auth path without any cookie or Bearer header returns 401 AUTH_REQUIRED
+  const unauthDefaultRes = await handleEmailPreferencesGet(makeGetRequest(), {
+    preAuthIpRateLimiter: ALLOW_ALL_LIMITER,
+    getRateLimiter: ALLOW_ALL_LIMITER,
+  });
+  assert.equal(unauthDefaultRes.status, 401);
+  assertPrivateNoStore(unauthDefaultRes, 'GET default 401');
+  assert.equal(
+    ((await unauthDefaultRes.json()) as { code?: string }).code,
+    'AUTH_REQUIRED'
+  );
+});
+
+test('GET authenticates same-origin browser cookie session without Origin via real authenticateRateRequest and rejects cross-site cookie GET', async () => {
+  const originalSupabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
+  const originalSupabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+  const originalFetch = globalThis.fetch;
+
+  const cookieJwt = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.cookie.jwt';
+  const sessionPayload = Buffer.from(
+    JSON.stringify({ access_token: cookieJwt }),
+    'utf8'
+  ).toString('base64url');
+  const authCookieHeader = `sb-testref-auth-token=base64-${sessionPayload}`;
+
+  // Cross-site cookie GET is rejected with 403 before touching Supabase
+  const crossSiteGetHeaders: Array<Record<string, string>> = [
+    { Cookie: authCookieHeader, 'Sec-Fetch-Site': 'cross-site' },
+    { Cookie: authCookieHeader, 'Sec-Fetch-Site': 'same-site' },
+    { Cookie: authCookieHeader, Origin: 'https://evil.example' },
+  ];
+  for (const extraHeaders of crossSiteGetHeaders) {
+    let fetchCalled = false;
+    globalThis.fetch = (async () => {
+      fetchCalled = true;
+      return new Response(null, { status: 500 });
+    }) as typeof fetch;
+    try {
+      const blocked = await handleEmailPreferencesGet(
+        makeGetRequest(extraHeaders),
+        {
+          env: makeEnv(),
+          preAuthIpRateLimiter: ALLOW_ALL_LIMITER,
+          getRateLimiter: ALLOW_ALL_LIMITER,
+        }
+      );
+      assert.equal(blocked.status, 403);
+      assert.equal(fetchCalled, false);
+      assertPrivateNoStore(blocked, 'GET cross-site cookie reject');
+      assert.equal(
+        ((await blocked.json()) as { code?: string }).code,
+        'CROSS_SITE'
+      );
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  }
+
+  // Same-origin browser GET with session cookie and NO Origin header succeeds via real authenticateRateRequest
+  process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://stub.supabase.test';
+  process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY = 'anon-test-key';
+  const seenAuthHeaders: string[] = [];
+  globalThis.fetch = (async (input, init) => {
+    const url = String(input);
+    const headers = new Headers(init?.headers);
+    const authHeader = headers.get('authorization') ?? '';
+    if (authHeader) seenAuthHeaders.push(authHeader);
+
+    if (url.includes('/auth/v1/user')) {
+      return new Response(
+        JSON.stringify({
+          id: TEST_USER_ID,
+          email: TEST_EMAIL,
+          email_confirmed_at: '2026-12-19T00:00:00.000Z',
+          aud: 'authenticated',
+          created_at: '2026-12-19T00:00:00.000Z',
+        }),
+        {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }
+      );
+    }
+    if (url.includes('/rest/v1/user_email_preferences')) {
+      return new Response(
+        JSON.stringify({
+          marketing_unsubscribed_at: null,
+          updated_at: '2026-12-19T09:00:00.000Z',
+        }),
+        {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }
+      );
+    }
+    if (url.includes('/rest/v1/user_onboarding_emails')) {
+      return new Response(JSON.stringify(null), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    if (url.includes('/rest/v1/price_alerts')) {
+      return new Response(null, {
+        status: 200,
+        headers: { 'Content-Range': '0-1/2' },
+      });
+    }
+    return new Response(JSON.stringify({ message: 'unexpected url' }), {
+      status: 404,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  }) as typeof fetch;
+
+  try {
+    const browserGetReq = new Request(
+      'https://rate.vn/api/v1/rate/email/preferences',
+      {
+        method: 'GET',
+        headers: {
+          Cookie: authCookieHeader,
+          'Sec-Fetch-Site': 'same-origin',
+          'x-forwarded-for': '203.0.113.77',
+        },
+      }
+    );
+    const res = await handleEmailPreferencesGet(browserGetReq, {
+      env: makeEnv(),
+      preAuthIpRateLimiter: ALLOW_ALL_LIMITER,
+      getRateLimiter: ALLOW_ALL_LIMITER,
+    });
+    assert.equal(res.status, 200);
+    assertPrivateNoStore(res, 'GET real cookie auth without Origin');
+    const json = (await res.json()) as Record<string, unknown>;
+    assert.deepEqual(json, {
+      ok: true,
+      schemaReady: true,
+      preferences: {
+        marketingOptIn: true,
+        marketingUnsubscribedAt: null,
+        updatedAt: '2026-12-19T09:00:00.000Z',
+      },
+      onboardingEmail: null,
+      activePriceAlerts: 2,
+    });
+    assert.ok(
+      seenAuthHeaders.includes(`Bearer ${cookieJwt}`),
+      'Real authenticateRateRequest must validate the extracted cookie JWT'
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (originalSupabaseUrl === undefined) {
+      delete process.env.NEXT_PUBLIC_SUPABASE_URL;
+    } else {
+      process.env.NEXT_PUBLIC_SUPABASE_URL = originalSupabaseUrl;
+    }
+    if (originalSupabaseAnonKey === undefined) {
+      delete process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+    } else {
+      process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY = originalSupabaseAnonKey;
+    }
+  }
+});
+
+test('GET and PATCH enforce pre-auth IP rate limit before calling authenticate', async () => {
+  let authCalled = false;
+  const denyLimiter = { allow: () => false };
+
+  const getRes = await handleEmailPreferencesGet(makeGetRequest(), {
+    preAuthIpRateLimiter: denyLimiter,
+    getRateLimiter: ALLOW_ALL_LIMITER,
+    authenticate: async () => {
+      authCalled = true;
+      return makeAuth(createFakeRateClient({}));
+    },
+  });
+  assert.equal(getRes.status, 429);
+  assertPrivateNoStore(getRes, 'GET pre-auth 429');
+  assert.equal(authCalled, false);
+
+  const patchRes = await handleEmailPreferencesPatch(makePatchRequest(), {
+    env: makeEnv(),
+    preAuthIpRateLimiter: denyLimiter,
+    patchRateLimiter: ALLOW_ALL_LIMITER,
+    authenticate: async () => {
+      authCalled = true;
+      return makeAuth(createFakeRateClient({}));
+    },
+  });
+  assert.equal(patchRes.status, 429);
+  assertPrivateNoStore(patchRes, 'PATCH pre-auth 429');
+  assert.equal(authCalled, false);
 });
 
 test('GET enforces BoundedSlidingWindowRateLimiter keyed by userId + client IP', async () => {
@@ -295,6 +488,7 @@ test('GET enforces BoundedSlidingWindowRateLimiter keyed by userId + client IP',
 
   for (let i = 0; i < 2; i += 1) {
     const res = await handleEmailPreferencesGet(makeGetRequest(), {
+      preAuthIpRateLimiter: ALLOW_ALL_LIMITER,
       getRateLimiter: wrappedLimiter,
       authenticate: async () => makeAuth(fake),
     });
@@ -303,6 +497,7 @@ test('GET enforces BoundedSlidingWindowRateLimiter keyed by userId + client IP',
   }
 
   const limited = await handleEmailPreferencesGet(makeGetRequest(), {
+    preAuthIpRateLimiter: ALLOW_ALL_LIMITER,
     getRateLimiter: wrappedLimiter,
     authenticate: async () => makeAuth(fake),
   });
@@ -748,6 +943,7 @@ test('PATCH rejects oversized (>2,048 bytes), non-JSON, malformed, prototype-pol
     '{"marketingOptIn":null}',
     '{"marketingOptIn":{}}',
     '{"marketingOptIn":true,"extra":false}',
+    '{"marketingOptIn":true,"marketingOptIn":false}',
     '{"other":true}',
     '{"__proto__":{"polluted":true},"marketingOptIn":true}',
     '{"constructor":{"prototype":{"polluted":true}},"marketingOptIn":true}',
@@ -862,7 +1058,9 @@ test('PATCH missing-schema fallback forwards signed webhook for marketingOptIn: 
       makePatchRequest({ marketingOptIn: false }),
       {
         env: makeEnv(),
+        preAuthIpRateLimiter: ALLOW_ALL_LIMITER,
         patchRateLimiter: ALLOW_ALL_LIMITER,
+        webhookUidRateLimiter: ALLOW_ALL_LIMITER,
         dnsLookup: PUBLIC_DNS_LOOKUP,
         nowIso: () => '2026-12-20T01:10:00.000Z',
         authenticate: async () => makeAuth(fakeOptOut),
@@ -994,12 +1192,37 @@ test('PATCH webhook fallback returns 503 SCHEMA_NOT_READY when secret/URL invali
     assertPrivateNoStore(res, 'PATCH 503 private DNS');
   }
 
+  // Shared per-account webhook UID limiter blocks fallback before calling fetch
+  {
+    let fetchCalled = false;
+    const resUidLimited = await handleEmailPreferencesPatch(
+      makePatchRequest({ marketingOptIn: false }),
+      {
+        env: makeEnv(),
+        preAuthIpRateLimiter: ALLOW_ALL_LIMITER,
+        patchRateLimiter: ALLOW_ALL_LIMITER,
+        webhookUidRateLimiter: { allow: () => false },
+        dnsLookup: PUBLIC_DNS_LOOKUP,
+        authenticate: async () => makeAuth(fake),
+        fetchImpl: async () => {
+          fetchCalled = true;
+          return new Response(null, { status: 200 });
+        },
+      }
+    );
+    assert.equal(resUidLimited.status, 429);
+    assert.equal(fetchCalled, false);
+    assertPrivateNoStore(resUidLimited, 'PATCH 429 webhook uid limit');
+  }
+
   // Upstream non-2xx -> 502 PERSIST_FAILED
   const res502 = await handleEmailPreferencesPatch(
     makePatchRequest({ marketingOptIn: false }),
     {
       env: makeEnv(),
+      preAuthIpRateLimiter: ALLOW_ALL_LIMITER,
       patchRateLimiter: ALLOW_ALL_LIMITER,
+      webhookUidRateLimiter: ALLOW_ALL_LIMITER,
       dnsLookup: PUBLIC_DNS_LOOKUP,
       authenticate: async () => makeAuth(fake),
       fetchImpl: async () => new Response('upstream error', { status: 500 }),
@@ -1021,7 +1244,9 @@ test('PATCH webhook fallback returns 503 SCHEMA_NOT_READY when secret/URL invali
     makePatchRequest({ marketingOptIn: false }),
     {
       env: makeEnv(),
+      preAuthIpRateLimiter: ALLOW_ALL_LIMITER,
       patchRateLimiter: ALLOW_ALL_LIMITER,
+      webhookUidRateLimiter: ALLOW_ALL_LIMITER,
       dnsLookup: PUBLIC_DNS_LOOKUP,
       authenticate: async () => makeAuth(fake),
       fetchImpl: async () => {
@@ -1101,4 +1326,20 @@ test('Route OPTIONS, proxy.ts api.rate.vn registration, and OpenAPI spec are ali
   assert.ok(pathItem?.patch, 'OpenAPI must document PATCH /email/preferences');
   assert.equal(pathItem.get.operationId, 'getRateEmailPreferences');
   assert.equal(pathItem.patch.operationId, 'updateRateEmailPreferences');
+
+  const declaredSchemes = new Set(
+    Object.keys(spec.components.securitySchemes ?? {})
+  );
+  for (const op of [pathItem.get, pathItem.patch]) {
+    const reqs = (op.security ?? []) as Array<Record<string, unknown>>;
+    assert.ok(reqs.length > 0, 'operation must declare security requirements');
+    for (const req of reqs) {
+      for (const schemeName of Object.keys(req)) {
+        assert.ok(
+          declaredSchemes.has(schemeName),
+          `security scheme "${schemeName}" must be declared in components.securitySchemes`
+        );
+      }
+    }
+  }
 });

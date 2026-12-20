@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { parseCookieHeader } from '@supabase/ssr';
 import {
   isSafeUnsubscribeWebhookUrl,
   validatePublicWebhookUrl,
@@ -6,6 +7,10 @@ import {
 } from '@/lib/alert-unsubscribe-webhook';
 import { cancelUnreadResponseBody } from '@/lib/fetch-response';
 import { createLogger, serializeError } from '@/lib/logger';
+import {
+  hasSupabaseAuthCookie,
+  type CookieRecord,
+} from '@/lib/supabase/cookies';
 import {
   BoundedSlidingWindowRateLimiter,
   extractClientRateLimitKey,
@@ -16,9 +21,11 @@ import { normalizeOpenApiServerOrigin } from '@/server/rate/openapi';
 import {
   authenticateRateRequest,
   readBearerToken,
+  readCookieAccessToken,
   type AuthenticatedRateRequest,
   type RejectedRateRequest,
 } from '@/server/rate/request-auth';
+import { emailUnsubscribeUidRateLimiter } from './email-unsubscribe-handler';
 import {
   normalizeEmailUnsubscribeSecret,
   signEmailUnsubscribeWebhook,
@@ -33,6 +40,8 @@ export const EMAIL_PREFERENCES_HEADERS: Record<string, string> = {
 
 const MAX_PREFERENCES_BODY_BYTES = 2_048;
 const MAX_CONTENT_TYPE_HEADER_LENGTH = 512;
+const MAX_COOKIE_HEADER_LENGTH = 65_536;
+const MAX_COOKIE_RECORDS = 256;
 const BODY_READ_TIMEOUT_MS = 5_000;
 const UPSTREAM_TIMEOUT_MS = 8_000;
 
@@ -179,13 +188,22 @@ export interface EmailPreferencesDeps {
     action: string,
     headers?: Record<string, string>
   ) => Promise<AuthenticatedRateRequest | RejectedRateRequest>;
+  preAuthIpRateLimiter?: EmailPreferencesRateLimiter;
   getRateLimiter?: EmailPreferencesRateLimiter;
   patchRateLimiter?: EmailPreferencesRateLimiter;
+  webhookUidRateLimiter?: EmailPreferencesRateLimiter;
   fetchImpl?: typeof fetch;
   dnsLookup?: WebhookDnsLookupAllFn;
   env?: Record<string, string | undefined>;
   nowIso?: () => string;
 }
+
+export const emailPreferencesPreAuthIpRateLimiter =
+  new BoundedSlidingWindowRateLimiter({
+    windowMs: 60_000,
+    maxRequests: 120,
+    maxBuckets: 5_000,
+  });
 
 export const emailPreferencesGetRateLimiter =
   new BoundedSlidingWindowRateLimiter({
@@ -240,6 +258,85 @@ function safeHeaderGet(request: Request, name: string): string | null {
 function hasCookieHeader(request: Request): boolean {
   const cookie = safeHeaderGet(request, 'cookie');
   return typeof cookie === 'string' && cookie.trim().length > 0;
+}
+
+function readSafeCookies(request: Request): CookieRecord[] {
+  const rawCookieHeader = safeHeaderGet(request, 'cookie');
+  if (
+    !rawCookieHeader ||
+    rawCookieHeader.length > MAX_COOKIE_HEADER_LENGTH ||
+    HAS_LONE_SURROGATE_RE.test(rawCookieHeader)
+  ) {
+    return [];
+  }
+  let parsed: unknown;
+  try {
+    parsed = parseCookieHeader(rawCookieHeader);
+  } catch {
+    return [];
+  }
+  if (!Array.isArray(parsed)) return [];
+  const safeCookies: CookieRecord[] = [];
+  for (
+    let i = 0;
+    i < parsed.length && safeCookies.length < MAX_COOKIE_RECORDS;
+    i += 1
+  ) {
+    const item: unknown = parsed[i];
+    if (!isPlainRecord(item)) continue;
+    const name = readOwnProperty(item, 'name');
+    if (
+      typeof name !== 'string' ||
+      !name ||
+      /\p{Cc}/u.test(name) ||
+      HAS_LONE_SURROGATE_RE.test(name)
+    ) {
+      continue;
+    }
+    const rawValue = readOwnProperty(item, 'value');
+    const value =
+      typeof rawValue === 'string' && !HAS_LONE_SURROGATE_RE.test(rawValue)
+        ? rawValue
+        : '';
+    safeCookies.push({ name, value });
+  }
+  return safeCookies;
+}
+
+function isAllowedSameOriginCookieGet(
+  request: Request,
+  envSource: Record<string, string | undefined>
+): boolean {
+  const rawSecFetchSite = safeHeaderGet(request, 'sec-fetch-site');
+  if (rawSecFetchSite !== null) {
+    if (
+      rawSecFetchSite.length > 128 ||
+      HAS_LONE_SURROGATE_RE.test(rawSecFetchSite) ||
+      /\p{Cc}/u.test(rawSecFetchSite)
+    ) {
+      return false;
+    }
+    const secFetchSite = rawSecFetchSite.trim().toLowerCase();
+    if (
+      secFetchSite !== '' &&
+      secFetchSite !== 'same-origin' &&
+      secFetchSite !== 'none'
+    ) {
+      return false;
+    }
+  }
+  if (safeHeaderGet(request, 'origin') !== null) {
+    return isTrustedSameOriginPatch(request, envSource);
+  }
+  return true;
+}
+
+function extractClientIpKeySafe(request: Request): string {
+  try {
+    return extractClientRateLimitKey(request.headers);
+  } catch {
+    return 'unknown';
+  }
 }
 
 function readEnvRaw(
@@ -465,13 +562,7 @@ export function isTrustedSameOriginPatch(
 }
 
 function buildUserIpRateLimitKey(request: Request, userId: string): string {
-  let clientIp = 'unknown';
-  try {
-    clientIp = extractClientRateLimitKey(request.headers);
-  } catch {
-    clientIp = 'unknown';
-  }
-  return `${userId}:${clientIp}`;
+  return `${userId}:${extractClientIpKeySafe(request)}`;
 }
 
 function enforceRateLimit(
@@ -741,6 +832,22 @@ async function parsePatchPreferencesBody(
     };
   }
 
+  // Reject duplicate keys (e.g. {"marketingOptIn":true,"marketingOptIn":false})
+  // that JSON.parse collapses silently before invoking the reviver.
+  if (
+    jsonText.replace(/[\t\n\r ]+/g, '') !== JSON.stringify({ marketingOptIn })
+  ) {
+    return {
+      ok: false,
+      response: jsonPrivateNoStore(400, {
+        ok: false,
+        code: 'INVALID_BODY',
+        error:
+          'Request body must be a JSON object with only { marketingOptIn: boolean }.',
+      }),
+    };
+  }
+
   return { ok: true, marketingOptIn };
 }
 
@@ -971,6 +1078,20 @@ async function tryWebhookUnsubscribeFallback(
     return schemaNotReadyResponse();
   }
 
+  // Enforce the shared account-level unsubscribe webhook egress budget across
+  // both POST /email/unsubscribe and PATCH /email/preferences fallback calls.
+  const uidLimiter =
+    deps?.webhookUidRateLimiter ?? emailUnsubscribeUidRateLimiter;
+  const uidLimited = enforceRateLimit(
+    uidLimiter,
+    cleanUid,
+    20,
+    'Rate limit exceeded for email unsubscribe webhook updates.'
+  );
+  if (uidLimited) {
+    return uidLimited;
+  }
+
   const unsubscribedAt = deps?.nowIso
     ? deps.nowIso()
     : new Date().toISOString();
@@ -1039,6 +1160,102 @@ async function tryWebhookUnsubscribeFallback(
 }
 
 /**
+ * Authenticates `GET /api/v1/rate/email/preferences` for both Bearer API
+ * clients and signed-in same-origin browsers.
+ *
+ * Same-origin browser `GET` fetches normally omit the `Origin` header, which
+ * would cause `authenticateRateRequest`'s write-oriented `isSameOriginRequest`
+ * check to reject with `403 CROSS_SITE`. For cookie-authenticated `GET`s we
+ * verify `Sec-Fetch-Site` (allowing `same-origin` / `none` / absent) and any
+ * present `Origin` header, then validate the extracted Supabase session JWT
+ * via `authenticateRateRequest` so RLS and `auth.uid()` stay enforced.
+ */
+async function authenticateEmailPreferencesGet(
+  request: Request,
+  envSource: Record<string, string | undefined>,
+  deps?: EmailPreferencesDeps
+): Promise<AuthenticatedRateRequest | RejectedRateRequest> {
+  const authenticate = deps?.authenticate ?? authenticateRateRequest;
+  const bearer = readBearerToken(request);
+  if (bearer) {
+    return authenticate(
+      request,
+      'view email preferences',
+      EMAIL_PREFERENCES_HEADERS
+    );
+  }
+
+  const cookies = readSafeCookies(request);
+  const hasAuthCookie = hasSupabaseAuthCookie(cookies);
+  if (hasAuthCookie && !isAllowedSameOriginCookieGet(request, envSource)) {
+    return {
+      ok: false,
+      response: jsonPrivateNoStore(403, {
+        ok: false,
+        code: 'CROSS_SITE',
+        error: 'Cross-site request rejected.',
+      }),
+    };
+  }
+
+  const cookieToken = hasAuthCookie
+    ? await readCookieAccessToken(cookies)
+    : null;
+  if (cookieToken) {
+    const authRequest = new Request(
+      'https://rate.vn/api/v1/rate/email/preferences',
+      {
+        headers: { authorization: `Bearer ${cookieToken}` },
+      }
+    );
+    return authenticate(
+      authRequest,
+      'view email preferences',
+      EMAIL_PREFERENCES_HEADERS
+    );
+  }
+
+  if (deps?.authenticate) {
+    const auth = await deps.authenticate(
+      request,
+      'view email preferences',
+      EMAIL_PREFERENCES_HEADERS
+    );
+    if (auth.ok && !isAllowedSameOriginCookieGet(request, envSource)) {
+      return {
+        ok: false,
+        response: jsonPrivateNoStore(403, {
+          ok: false,
+          code: 'CROSS_SITE',
+          error: 'Cross-site request rejected.',
+        }),
+      };
+    }
+    return auth;
+  }
+
+  if (hasAuthCookie) {
+    return {
+      ok: false,
+      response: jsonPrivateNoStore(401, {
+        ok: false,
+        code: 'AUTH_INVALID',
+        error: 'Invalid or expired authentication token',
+      }),
+    };
+  }
+
+  return {
+    ok: false,
+    response: jsonPrivateNoStore(401, {
+      ok: false,
+      code: 'AUTH_REQUIRED',
+      error: 'Authentication required to view email preferences',
+    }),
+  };
+}
+
+/**
  * Authenticated `GET /api/v1/rate/email/preferences` handler.
  * Reads the caller's Rate.vn email preferences, onboarding email summary
  * (never selecting `claim_nonce` or `provider_message_id`), and active price
@@ -1049,12 +1266,20 @@ export async function handleEmailPreferencesGet(
   request: Request,
   deps?: EmailPreferencesDeps
 ): Promise<NextResponse> {
-  const authenticate = deps?.authenticate ?? authenticateRateRequest;
-  const auth = await authenticate(
-    request,
-    'view email preferences',
-    EMAIL_PREFERENCES_HEADERS
+  const envSource = deps?.env ?? process.env;
+  const preAuthLimiter =
+    deps?.preAuthIpRateLimiter ?? emailPreferencesPreAuthIpRateLimiter;
+  const preAuthLimited = enforceRateLimit(
+    preAuthLimiter,
+    `get:${extractClientIpKeySafe(request)}`,
+    120,
+    'Rate limit exceeded for email preferences requests.'
   );
+  if (preAuthLimited) {
+    return preAuthLimited;
+  }
+
+  const auth = await authenticateEmailPreferencesGet(request, envSource, deps);
   if (!auth.ok) {
     return ensurePrivateNoStore(auth.response);
   }
@@ -1138,6 +1363,18 @@ export async function handleEmailPreferencesPatch(
   deps?: EmailPreferencesDeps
 ): Promise<NextResponse> {
   const envSource = deps?.env ?? process.env;
+  const preAuthLimiter =
+    deps?.preAuthIpRateLimiter ?? emailPreferencesPreAuthIpRateLimiter;
+  const preAuthLimited = enforceRateLimit(
+    preAuthLimiter,
+    `patch:${extractClientIpKeySafe(request)}`,
+    120,
+    'Rate limit exceeded for email preferences requests.'
+  );
+  if (preAuthLimited) {
+    return preAuthLimited;
+  }
+
   const hasBearer = readBearerToken(request) !== '';
 
   // Reject cross-site cookie requests before hitting Supabase auth.

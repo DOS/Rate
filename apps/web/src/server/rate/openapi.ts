@@ -2241,9 +2241,9 @@ function buildBaseRateOpenApiSpec(
           summary:
             'Inspect authenticated user Rate.vn email preferences and onboarding status',
           description:
-            'Authenticated endpoint returning the caller Rate.vn marketing email opt-in state (`rate.user_email_preferences`), read-only onboarding email delivery summary (`rate.user_onboarding_emails`, never selecting `claim_nonce` or `provider_message_id`), and active price alert count (`rate.price_alerts`). Fails open with `schemaReady: false` when email tables are not yet deployed, never exposes raw email PII in responses or logs, enforces a per-user+IP sliding window rate limit (60 req/min), and always emits `Cache-Control: private, no-store`.',
+            'Authenticated endpoint (supports Bearer JWT or same-origin Supabase browser session cookie) returning the caller Rate.vn marketing email opt-in state (`rate.user_email_preferences`), read-only onboarding email delivery summary (`rate.user_onboarding_emails`, never selecting `claim_nonce` or `provider_message_id`), and active price alert count (`rate.price_alerts`). Fails open with `schemaReady: false` when email tables are not yet deployed, never exposes raw email PII in responses or logs, enforces per-instance 60-second rate limits (120 req/min pre-auth IP and 60 req/min per user+IP), and always emits `Cache-Control: private, no-store`.',
           tags: ['Platform Telemetry'],
-          security: [{ SupabaseBearerAuth: [] }, { SupabaseCookieAuth: [] }],
+          security: [{ bearerAuth: [] }],
           responses: {
             '200': {
               description:
@@ -2315,6 +2315,9 @@ function buildBaseRateOpenApiSpec(
               }),
             },
             '401': errorResponse('Authentication required.'),
+            '403': errorResponse(
+              'Cross-site cookie request rejected (`code: "CROSS_SITE"`).'
+            ),
             '429': rateLimitedResponse(
               'More than 60 email preferences read requests per minute per user and client IP.'
             ),
@@ -2326,9 +2329,9 @@ function buildBaseRateOpenApiSpec(
           summary:
             'Update authenticated user Rate.vn marketing email opt-in preference',
           description:
-            'Authenticated endpoint allowing a signed-in user to toggle `marketingOptIn` via the `rate.set_email_preferences` RPC without requiring `SUPABASE_SERVICE_ROLE_KEY`. Enforces strict same-origin / `Sec-Fetch-Site` CSRF validation on cookie-authenticated browser requests (Bearer token API clients remain supported), bounded prototype-safe JSON parsing (`<= 2,048` bytes, strictly `{ marketingOptIn: boolean }`), per-user+IP rate limiting (20 req/min), signed webhook fallback for opt-out (`marketingOptIn: false`) when the RPC is not yet deployed, and `Cache-Control: private, no-store` on every response.',
+            'Authenticated endpoint (supports Bearer JWT or same-origin Supabase browser session cookie) allowing a signed-in user to toggle `marketingOptIn` via the `rate.set_email_preferences` RPC without requiring `SUPABASE_SERVICE_ROLE_KEY`. Enforces strict same-origin / `Sec-Fetch-Site` CSRF validation on cookie-authenticated browser requests (Bearer token API clients remain supported), bounded prototype-safe JSON parsing (`<= 2,048` bytes, strictly `{ marketingOptIn: boolean }`), per-instance 60-second rate limits (120 req/min pre-auth IP, 20 req/min per user+IP, and shared 20 req/min account-level webhook cap), signed webhook fallback for opt-out (`marketingOptIn: false`) when the RPC is not yet deployed, and `Cache-Control: private, no-store` on every response.',
           tags: ['Platform Telemetry'],
-          security: [{ SupabaseBearerAuth: [] }, { SupabaseCookieAuth: [] }],
+          security: [{ bearerAuth: [] }],
           requestBody: {
             required: true,
             content: {
