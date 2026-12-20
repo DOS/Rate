@@ -316,7 +316,7 @@ describe('Compare and Compare Versus JSON-LD @graph & #breadcrumb parity (DOS/Ra
         assert.equal(doc['@context'], 'https://schema.org');
         const graph = doc['@graph'] as Array<Record<string, unknown>>;
         assert.equal(Array.isArray(graph), true);
-        assert.equal(graph.length, 3);
+        assert.equal(graph.length, 4);
         for (let i = 0; i < graph.length; i += 1) {
           assertZeroNestedContext(
             graph[i],
@@ -324,7 +324,7 @@ describe('Compare and Compare Versus JSON-LD @graph & #breadcrumb parity (DOS/Ra
           );
         }
 
-        const [breadcrumbNode, webPageNode, itemListNode] = graph;
+        const [breadcrumbNode, webPageNode, itemListNode, datasetNode] = graph;
         assert.equal(breadcrumbNode!['@type'], 'BreadcrumbList');
         assert.equal(
           breadcrumbNode!['@id'],
@@ -332,6 +332,11 @@ describe('Compare and Compare Versus JSON-LD @graph & #breadcrumb parity (DOS/Ra
         );
         assert.equal(webPageNode!['@type'], 'WebPage');
         assert.equal(webPageNode!['@id'], `${canonicalVersusUrl}#webpage`);
+        assert.equal(webPageNode!.dateModified, '2026-12-01T00:00:00.000Z');
+        assert.deepEqual(webPageNode!.speakable, {
+          '@type': 'SpeakableSpecification',
+          cssSelector: ['h1', '[data-testid="versus-verdict"]'],
+        });
         assert.deepEqual(webPageNode!.breadcrumb, {
           '@id': `${canonicalVersusUrl}#breadcrumb`,
         });
@@ -340,6 +345,17 @@ describe('Compare and Compare Versus JSON-LD @graph & #breadcrumb parity (DOS/Ra
         });
         assert.equal(itemListNode!['@type'], 'ItemList');
         assert.equal(itemListNode!['@id'], `${canonicalVersusUrl}#itemlist`);
+        assert.equal(datasetNode!['@type'], 'Dataset');
+        assert.equal(datasetNode!['@id'], `${canonicalVersusUrl}#dataset`);
+        assert.equal(datasetNode!.dateModified, '2026-12-01T00:00:00.000Z');
+        assert.equal(datasetNode!.license, 'https://github.com/DOS/Rate');
+        assert.deepEqual(datasetNode!.distribution, [
+          {
+            '@type': 'DataDownload',
+            encodingFormat: 'application/json',
+            contentUrl: 'https://api.rate.vn/v1/openapi.json',
+          },
+        ]);
       }
 
       // 3. /compare SSR JSON-LD with activeCategory ('smartphones' & 'laptops'): 3-step breadcrumb matching visible UI + #breadcrumb linkage.
@@ -410,9 +426,40 @@ describe('Compare and Compare Versus JSON-LD @graph & #breadcrumb parity (DOS/Ra
             collectionPageNode!['@id'],
             `${canonicalCompareUrl}#webpage`
           );
+          assert.equal(
+            collectionPageNode!.dateModified,
+            '2026-12-01T00:00:00.000Z'
+          );
+          assert.deepEqual(collectionPageNode!.speakable, {
+            '@type': 'SpeakableSpecification',
+            cssSelector: ['h1', '[data-testid="compare-hub-subtitle"]'],
+          });
           assert.deepEqual(collectionPageNode!.breadcrumb, {
             '@id': `${canonicalCompareUrl}#breadcrumb`,
           });
+          const compareDatasetNode = graph.find(
+            (n) => n['@type'] === 'Dataset'
+          );
+          if (category === 'smartphones') {
+            assert.ok(
+              compareDatasetNode,
+              '/compare with popular pairs must emit a Dataset node'
+            );
+            assert.equal(
+              compareDatasetNode!['@id'],
+              `${canonicalCompareUrl}#dataset`
+            );
+            assert.equal(
+              compareDatasetNode!.dateModified,
+              '2026-12-01T00:00:00.000Z'
+            );
+          } else {
+            assert.equal(
+              compareDatasetNode,
+              undefined,
+              '/compare with 0 popular pairs omits Dataset node'
+            );
+          }
         }
       }
 

@@ -22,6 +22,8 @@ import { catalogRowSlug } from '@/lib/item-directory';
 import {
   SITE_URL,
   buildBreadcrumbListNode,
+  buildDatasetJsonLd,
+  buildSpeakableSpecification,
   buildSummaryItemListNode,
   cleanJsonLdText,
   defaultOpenGraph,
@@ -30,6 +32,7 @@ import {
   fitDescription,
   isValidOgSlug,
   pageOpenGraph,
+  resolveJsonLdDateModified,
 } from '@/lib/seo';
 import CompareHubSsrFacade from '@/components/compare/CompareHubSsrFacade';
 import LazyCompareHubWorkspace from '@/components/compare/LazyCompareHubWorkspace';
@@ -322,6 +325,35 @@ export default async function ComparePhonesPage({
         : null;
     const hasPopularPairs =
       popularPairsItemList !== null && popularPairsItemList.numberOfItems > 0;
+    const compareHubDateModified = resolveJsonLdDateModified(
+      null,
+      [...catalogCandidates, ...initialProducts].map((p) => p.updated_at)
+    );
+    const compareHubSpeakable = buildSpeakableSpecification([
+      'h1',
+      '[data-testid="compare-hub-subtitle"]',
+    ]);
+    const compareHubDataset = hasPopularPairs
+      ? buildDatasetJsonLd({
+          path: '/compare',
+          name: hubName,
+          description: hubDescription || hubName,
+          locale: lang,
+          dateModified: compareHubDateModified,
+          keywords: [
+            'Vietnam product comparison',
+            'standardized spec comparison',
+            'VND price history comparison',
+            '5-star verified consumer reviews',
+          ],
+          variableMeasured: [
+            'Standardized product specifications',
+            '5-star buyer rating',
+            '5-star expert rating',
+            'VND retail price range',
+          ],
+        })
+      : null;
     const collectionPageNode = {
       '@type': 'CollectionPage' as const,
       '@id': `${canonicalUrl}#webpage`,
@@ -331,6 +363,10 @@ export default async function ComparePhonesPage({
       inLanguage: lang,
       isPartOf: { '@id': `${SITE_URL}/#website` },
       publisher: { '@id': `${SITE_URL}/#organization` },
+      ...(compareHubDateModified
+        ? { dateModified: compareHubDateModified }
+        : {}),
+      ...(compareHubSpeakable ? { speakable: compareHubSpeakable } : {}),
       ...(breadcrumbNode ? { breadcrumb: { '@id': breadcrumbId } } : {}),
       ...(hasPopularPairs ? { mainEntity: { '@id': itemListId } } : {}),
     };
@@ -342,6 +378,7 @@ export default async function ComparePhonesPage({
         ...(hasPopularPairs
           ? [{ '@id': itemListId, ...popularPairsItemList }]
           : []),
+        ...(compareHubDataset ? [compareHubDataset] : []),
       ],
     };
   }
@@ -410,7 +447,10 @@ export default async function ComparePhonesPage({
                 <h1 className="mt-[0px]! mb-[4px]! text-[26px]! leading-[1.2]! font-bold! tracking-[-0.02em] text-fg-primary! md:text-[32px]!">
                   {t('pageTitle')}
                 </h1>
-                <p className="mb-[0px]! text-[15px]! leading-[1.6]! text-fg-secondary!">
+                <p
+                  data-testid="compare-hub-subtitle"
+                  className="mb-[0px]! text-[15px]! leading-[1.6]! text-fg-secondary!"
+                >
                   {t('pageSubtitle')}
                 </p>
               </div>
