@@ -605,7 +605,7 @@ test('GET fails open with schemaReady: false on PGRST205, PGRST202, 42P01, 42883
       ok: true,
       schemaReady: false,
       preferences: {
-        marketingOptIn: true,
+        marketingOptIn: null,
         marketingUnsubscribedAt: null,
         updatedAt: null,
       },
@@ -628,7 +628,7 @@ test('GET fails open with schemaReady: false on PGRST205, PGRST202, 42P01, 42883
       ok: true,
       schemaReady: false,
       preferences: {
-        marketingOptIn: true,
+        marketingOptIn: null,
         marketingUnsubscribedAt: null,
         updatedAt: null,
       },
@@ -1178,7 +1178,9 @@ test('PATCH webhook fallback returns 503 SCHEMA_NOT_READY when secret/URL invali
       makePatchRequest({ marketingOptIn: false }),
       {
         env: makeEnv(),
+        preAuthIpRateLimiter: ALLOW_ALL_LIMITER,
         patchRateLimiter: ALLOW_ALL_LIMITER,
+        webhookUidRateLimiter: ALLOW_ALL_LIMITER,
         dnsLookup: async () => failingLookup(),
         authenticate: async () => makeAuth(fake),
         fetchImpl: async () => {
@@ -1192,8 +1194,9 @@ test('PATCH webhook fallback returns 503 SCHEMA_NOT_READY when secret/URL invali
     assertPrivateNoStore(res, 'PATCH 503 private DNS');
   }
 
-  // Shared per-account webhook UID limiter blocks fallback before calling fetch
+  // Shared per-account webhook UID limiter blocks fallback before DNS lookup or fetch
   {
+    let dnsLookupCalls = 0;
     let fetchCalled = false;
     const resUidLimited = await handleEmailPreferencesPatch(
       makePatchRequest({ marketingOptIn: false }),
@@ -1202,7 +1205,10 @@ test('PATCH webhook fallback returns 503 SCHEMA_NOT_READY when secret/URL invali
         preAuthIpRateLimiter: ALLOW_ALL_LIMITER,
         patchRateLimiter: ALLOW_ALL_LIMITER,
         webhookUidRateLimiter: { allow: () => false },
-        dnsLookup: PUBLIC_DNS_LOOKUP,
+        dnsLookup: async () => {
+          dnsLookupCalls += 1;
+          return PUBLIC_DNS_LOOKUP();
+        },
         authenticate: async () => makeAuth(fake),
         fetchImpl: async () => {
           fetchCalled = true;
@@ -1211,6 +1217,7 @@ test('PATCH webhook fallback returns 503 SCHEMA_NOT_READY when secret/URL invali
       }
     );
     assert.equal(resUidLimited.status, 429);
+    assert.equal(dnsLookupCalls, 0);
     assert.equal(fetchCalled, false);
     assertPrivateNoStore(resUidLimited, 'PATCH 429 webhook uid limit');
   }
@@ -1256,6 +1263,53 @@ test('PATCH webhook fallback returns 503 SCHEMA_NOT_READY when secret/URL invali
   );
   assert.equal(resThrow.status, 502);
   assertPrivateNoStore(resThrow, 'PATCH 502 webhook threw');
+});
+
+test('PATCH webhook fallback enforces shared UID rate limit BEFORE DNS lookup (0 DNS lookups on 429)', async () => {
+  const fake = createFakeRateClient({
+    rpcError: { code: 'PGRST202', message: 'missing rpc' },
+  });
+  const sharedUidLimiter = new BoundedSlidingWindowRateLimiter({
+    windowMs: 60_000,
+    maxRequests: 1,
+    maxBuckets: 100,
+  });
+
+  // Pre-exhaust the shared UID budget (simulating a caller already over budget
+  // via POST /email/unsubscribe or a previous PATCH fallback).
+  assert.equal(sharedUidLimiter.check(TEST_USER_ID).allowed, true);
+
+  let dnsLookupCalls = 0;
+  let fetchCalls = 0;
+  const res = await handleEmailPreferencesPatch(
+    makePatchRequest({ marketingOptIn: false }),
+    {
+      env: makeEnv(),
+      preAuthIpRateLimiter: ALLOW_ALL_LIMITER,
+      patchRateLimiter: ALLOW_ALL_LIMITER,
+      webhookUidRateLimiter: sharedUidLimiter,
+      dnsLookup: async () => {
+        dnsLookupCalls += 1;
+        return PUBLIC_DNS_LOOKUP();
+      },
+      authenticate: async () => makeAuth(fake),
+      fetchImpl: async () => {
+        fetchCalls += 1;
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      },
+    }
+  );
+
+  assert.equal(res.status, 429);
+  assertPrivateNoStore(res, 'PATCH 429 deferred DNS');
+  assert.equal(res.headers.get('ratelimit-limit'), '1');
+  assert.equal(res.headers.get('ratelimit-remaining'), '0');
+  assert.equal(
+    dnsLookupCalls,
+    0,
+    'rate-limited UID must not trigger DNS lookup'
+  );
+  assert.equal(fetchCalls, 0, 'rate-limited UID must not trigger webhook POST');
 });
 
 test('PATCH returns 403 on 42501 and 500 on unexpected RPC error without leaking DB messages', async () => {
@@ -1326,6 +1380,32 @@ test('Route OPTIONS, proxy.ts api.rate.vn registration, and OpenAPI spec are ali
   assert.ok(pathItem?.patch, 'OpenAPI must document PATCH /email/preferences');
   assert.equal(pathItem.get.operationId, 'getRateEmailPreferences');
   assert.equal(pathItem.patch.operationId, 'updateRateEmailPreferences');
+
+  const get200Schema = (
+    pathItem.get.responses as Record<
+      string,
+      {
+        content?: {
+          'application/json'?: {
+            schema?: {
+              properties?: {
+                preferences?: {
+                  properties?: {
+                    marketingOptIn?: { type?: unknown };
+                  };
+                };
+              };
+            };
+          };
+        };
+      }
+    >
+  )['200']?.content?.['application/json']?.schema;
+  assert.deepEqual(
+    get200Schema?.properties?.preferences?.properties?.marketingOptIn?.type,
+    ['boolean', 'null'],
+    'OpenAPI GET /email/preferences must document marketingOptIn as nullable'
+  );
 
   const declaredSchemes = new Set(
     Object.keys(spec.components.securitySchemes ?? {})

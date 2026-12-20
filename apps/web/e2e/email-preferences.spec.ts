@@ -155,37 +155,87 @@ test.describe('Email preferences page and navigation entry points (DOS/Rate#4463
     );
   });
 
-  test('renders calm rollout banner when schemaReady is false', async ({
+  test('renders calm rollout unavailable state with one-way opt-out when schemaReady is false and marketingOptIn is null', async ({
     page,
   }) => {
+    let patchBody: unknown = null;
+
     await page.route(PREFERENCES_API, async (route) => {
-      await route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        body: JSON.stringify({
-          ok: true,
-          schemaReady: false,
-          preferences: {
-            marketingOptIn: true,
-            marketingUnsubscribedAt: null,
-            updatedAt: null,
-          },
-          onboardingEmail: null,
-          activePriceAlerts: 0,
-        }),
-      });
+      const method = route.request().method();
+      if (method === 'GET') {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            ok: true,
+            schemaReady: false,
+            preferences: {
+              marketingOptIn: null,
+              marketingUnsubscribedAt: null,
+              updatedAt: null,
+            },
+            onboardingEmail: null,
+            activePriceAlerts: 0,
+          }),
+        });
+        return;
+      }
+
+      if (method === 'PATCH') {
+        patchBody = route.request().postDataJSON();
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            ok: true,
+            schemaReady: false,
+            persistedVia: 'webhook',
+            preferences: {
+              marketingOptIn: false,
+              marketingUnsubscribedAt: '2026-12-20T01:45:00.000Z',
+              updatedAt: '2026-12-20T01:45:00.000Z',
+            },
+          }),
+        });
+        return;
+      }
+
+      await route.continue();
     });
 
     await page.goto('/email/preferences');
     await expect(
       page.getByTestId('email-preferences-rollout-banner')
     ).toBeVisible();
-    await expect(page.getByRole('switch')).toHaveAttribute(
-      'aria-checked',
-      'true'
-    );
+    await expect(
+      page.getByTestId('email-preferences-marketing-status')
+    ).toContainText('Chưa rõ trạng thái');
+    await expect(
+      page.getByTestId('email-preferences-marketing-unknown-note')
+    ).toBeVisible();
+    await expect(page.getByRole('switch')).toHaveCount(0);
+
+    const optOutBtn = page.getByTestId('email-preferences-opt-out-button');
+    await expect(optOutBtn).toBeVisible();
+    await expect(optOutBtn).toContainText('Hủy nhận email');
+
     await expect(page.getByTestId('email-preferences-watchlist')).toContainText(
       'Chưa có cảnh báo giá nào đang bật'
+    );
+
+    // Clicking the explicit one-way opt-out button sends PATCH { marketingOptIn: false }
+    // and transitions cleanly to the unsubscribed state.
+    await optOutBtn.click();
+    expect(patchBody).toEqual({ marketingOptIn: false });
+    await expect(
+      page.getByTestId('email-preferences-marketing-status')
+    ).toContainText('Đã tắt');
+    await expect(page.getByRole('switch')).toHaveAttribute(
+      'aria-checked',
+      'false'
+    );
+    await expect(page.getByTestId('email-preferences-feedback')).toContainText(
+      'Đã lưu'
     );
   });
 
@@ -243,9 +293,9 @@ test.describe('Email preferences page and navigation entry points (DOS/Rate#4463
             ok: true,
             schemaReady: false,
             preferences: {
-              marketingOptIn: true,
+              marketingOptIn: null,
               marketingUnsubscribedAt: null,
-              updatedAt: '2026-12-19T08:00:00.000Z',
+              updatedAt: null,
             },
             onboardingEmail: {
               status: 'sent',
@@ -264,7 +314,9 @@ test.describe('Email preferences page and navigation entry points (DOS/Rate#4463
         'data-bs-theme',
         colorScheme
       );
-      await expect(page.getByRole('switch')).toBeVisible();
+      await expect(
+        page.getByTestId('email-preferences-opt-out-button')
+      ).toBeVisible();
       await page.evaluate(() => document.fonts.ready);
 
       const scrollWidth = await page.evaluate(
