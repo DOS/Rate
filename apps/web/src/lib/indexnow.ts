@@ -439,6 +439,35 @@ export function resetIndexNowCooldownForTests(): void {
 }
 
 /**
+ * Releases reserved cooldown timestamps for URLs whose IndexNow submission
+ * failed or was skipped so the next revalidation can retry without waiting
+ * out the 15-minute cooldown window (DOS/Rate#4514).
+ *
+ * When `expectedTimestampMs` is provided, only entries still matching that
+ * exact reservation timestamp are removed so a slow failing push cannot
+ * clear a newer in-flight or successful submission's cooldown.
+ */
+export function releaseIndexNowCooldownUrls(
+  urls: readonly string[],
+  expectedTimestampMs?: number
+): void {
+  const cleanUrls = sanitizeIndexNowUrls(urls);
+  const hasExpected =
+    typeof expectedTimestampMs === 'number' &&
+    Number.isFinite(expectedTimestampMs);
+  for (let i = 0; i < cleanUrls.length; i += 1) {
+    const url = cleanUrls[i]!;
+    if (!hasExpected) {
+      recentSubmittedUrlTimestamps.delete(url);
+      continue;
+    }
+    if (recentSubmittedUrlTimestamps.get(url) === expectedTimestampMs) {
+      recentSubmittedUrlTimestamps.delete(url);
+    }
+  }
+}
+
+/**
  * Filters out URLs already pushed within `cooldownMs` (default 15m) using a
  * bounded in-memory LRU map, preventing high-frequency crawler revalidations
  * from spamming IndexNow and triggering HTTP 429 throttling.

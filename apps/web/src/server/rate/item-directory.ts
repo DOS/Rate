@@ -1,5 +1,6 @@
 import 'server-only';
 import { createHash } from 'node:crypto';
+import { cache } from 'react';
 import type { MasterProduct } from '@repo/shared-data';
 import {
   ItemModelUnavailableError,
@@ -659,6 +660,22 @@ export async function whenItemModel<T>(
   }
 }
 
+// Request-scoped deduplication keyed on the canonical sorted master-id list
+// (primitive JSON string) so repeated per-request lookups share one Data Cache
+// / database read even when callers pass fresh arrays or different ordering.
+const _getCachedItemLinkEntriesByIds = cache(
+  async (idsJson: string): Promise<Array<[string, MasterItemLink]>> => {
+    const ids = JSON.parse(idsJson) as string[];
+    const key = createHash('sha256').update(ids.join(',')).digest('hex');
+    return withRateDataCache(
+      async (list: string[]) =>
+        normalizeItemLinkEntries(await _getItemLinksForMasters(list)),
+      ['rate-item-links', key],
+      { revalidate: 300, tags: [RATE_CACHE_TAGS.PRODUCTS] }
+    )(ids);
+  }
+);
+
 // Keyed by the master ids (hashed: a page holds up to 500), refreshed with
 // the product data the rows came from.
 const getCachedItemLinks = async (
@@ -671,13 +688,7 @@ const getCachedItemLinks = async (
     const raw = await resolvedDeps.customGetItemLinksForMasters(ids);
     return new Map(normalizeItemLinkEntries(raw));
   }
-  const key = createHash('sha256').update(ids.join(',')).digest('hex');
-  const entries = await withRateDataCache(
-    async (list: string[]) =>
-      normalizeItemLinkEntries(await _getItemLinksForMasters(list)),
-    ['rate-item-links', key],
-    { revalidate: 300, tags: [RATE_CACHE_TAGS.PRODUCTS] }
-  )(ids);
+  const entries = await _getCachedItemLinkEntriesByIds(JSON.stringify(ids));
   return new Map(normalizeItemLinkEntries(entries));
 };
 

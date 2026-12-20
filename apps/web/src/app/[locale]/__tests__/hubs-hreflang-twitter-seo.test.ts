@@ -699,7 +699,7 @@ describe('Public hubs OpenGraph and Twitter card parity (DOS/Rate#3983)', () => 
           MESSAGES_BY_LOCALE[locale].rate as { nav: Record<string, string> }
         ).nav;
 
-        // 1a. /deals populated: single script with linked BreadcrumbList + CollectionPage + ItemList
+        // 1a. /deals populated: single script with linked BreadcrumbList + CollectionPage + ItemList + Dataset (DOS/Rate#4514)
         mockDealRadar = populatedRadar;
         const dealsPopulatedHtml = renderToStaticMarkup(
           await dealsMod.default({
@@ -717,7 +717,7 @@ describe('Public hubs OpenGraph and Twitter card parity (DOS/Rate#3983)', () => 
           dealsPopulatedScripts[0]!,
           `/deals (${locale}) populated`
         );
-        assert.equal(dealsPopulatedGraph.length, 3);
+        assert.equal(dealsPopulatedGraph.length, 4);
         assert.deepEqual(dealsPopulatedGraph[0], {
           '@type': 'BreadcrumbList',
           itemListElement: [
@@ -748,6 +748,10 @@ describe('Public hubs OpenGraph and Twitter card parity (DOS/Rate#3983)', () => 
         assert.deepEqual(dealsCollection.publisher, {
           '@id': `${SITE_URL}/#organization`,
         });
+        assert.deepEqual(dealsCollection.speakable, {
+          '@type': 'SpeakableSpecification',
+          cssSelector: ['h1', '[data-testid="deals-hero-subtitle"]'],
+        });
         assert.deepEqual(dealsCollection.mainEntity, {
           '@id': `${SITE_URL}/deals#itemlist`,
         });
@@ -767,6 +771,11 @@ describe('Public hubs OpenGraph and Twitter card parity (DOS/Rate#3983)', () => 
           dealElements[1]?.url,
           `${SITE_URL}/smartphones/samsung-galaxy-s25-ultra`
         );
+        const dealsDataset = dealsPopulatedGraph[3]!;
+        assert.equal(dealsDataset['@type'], 'Dataset');
+        assert.equal(dealsDataset['@id'], `${SITE_URL}/deals#dataset`);
+        assert.equal(dealsDataset.url, `${SITE_URL}/deals`);
+        assert.equal(dealsDataset.isAccessibleForFree, true);
 
         // 1b. /deals empty: omits ItemList and CollectionPage.mainEntity
         mockDealRadar = {
@@ -842,7 +851,7 @@ describe('Public hubs OpenGraph and Twitter card parity (DOS/Rate#3983)', () => 
           '/deals clean/empty query must still emit 1 unified JSON-LD script'
         );
         const graph = assertCleanGraph(scripts[0]!, '/deals clean query');
-        assert.equal(graph.length, 3);
+        assert.equal(graph.length, 4);
       }
 
       // 1e. /deals normalizes unknown locale ('fr' -> 'vi') and omits ItemList/mainEntity when deals have only unresolvable hrefs

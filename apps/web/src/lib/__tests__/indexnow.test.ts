@@ -10,6 +10,7 @@ import {
   getConfiguredIndexNowKey,
   isValidIndexNowKey,
   notifyIndexNow,
+  releaseIndexNowCooldownUrls,
   resetIndexNowCooldownForTests,
   sanitizeIndexNowUrl,
   sanitizeIndexNowUrls,
@@ -413,7 +414,7 @@ describe('POST /api/v1/rate/revalidate IndexNow integration (DOS/Rate#4506)', ()
     assert.equal(indexNowHits, 0);
   });
 
-  it('schedules non-blocking IndexNow push when INDEXNOW_KEY is set and never fails on IndexNow outage', async () => {
+  it('schedules non-blocking IndexNow push when INDEXNOW_KEY is set and suppresses duplicates after 200/202 success', async () => {
     process.env.RATE_REVALIDATE_SECRET = 'test-secret-4506';
     process.env.INDEXNOW_KEY = VALID_KEY;
 
@@ -433,7 +434,7 @@ describe('POST /api/v1/rate/revalidate IndexNow integration (DOS/Rate#4506)', ()
           unknown
         >;
         resolvePushCalled();
-        throw new Error('IndexNow temporarily unreachable');
+        return new Response(null, { status: 202 });
       }
       return new Response(null, { status: 200 });
     }) as typeof fetch;
@@ -462,6 +463,8 @@ describe('POST /api/v1/rate/revalidate IndexNow integration (DOS/Rate#4506)', ()
     assert.deepEqual(body.data.indexNow, { scheduled: true, count: 3 });
 
     await pushCalled;
+    // Allow microtasks from submitIndexNowUrls().then(...) to settle.
+    await new Promise((resolve) => setImmediate(resolve));
     assert.deepEqual(capturedBody, {
       host: INDEXNOW_HOST,
       key: VALID_KEY,
@@ -473,7 +476,7 @@ describe('POST /api/v1/rate/revalidate IndexNow integration (DOS/Rate#4506)', ()
       ],
     });
 
-    // Cooldown suppresses duplicate pushes for the same URLs within the window.
+    // Cooldown suppresses duplicate pushes for the same URLs within the window after success.
     const dupRes = await revalidatePost(
       new NextRequest('https://rate.vn/api/v1/rate/revalidate', {
         method: 'POST',
@@ -493,6 +496,149 @@ describe('POST /api/v1/rate/revalidate IndexNow integration (DOS/Rate#4506)', ()
       data: { indexNow: { scheduled: boolean; count: number } };
     };
     assert.deepEqual(dupBody.data.indexNow, { scheduled: false, count: 0 });
+  });
+
+  it('releases cooldown on failed IndexNow pushes (network error, HTTP 500, HTTP 429) while deduplicating in-flight pushes (DOS/Rate#4514)', async () => {
+    process.env.RATE_REVALIDATE_SECRET = 'test-secret-4506';
+    process.env.INDEXNOW_KEY = VALID_KEY;
+
+    let releaseFirstPush!: () => void;
+    const firstPushHold = new Promise<void>((resolve) => {
+      releaseFirstPush = resolve;
+    });
+    let indexNowCalls = 0;
+    let mode: 'hang_then_network_error' | 'http_429' | 'http_500' | 'ok' =
+      'hang_then_network_error';
+
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      if (String(input) === INDEXNOW_ENDPOINT) {
+        indexNowCalls += 1;
+        if (mode === 'hang_then_network_error') {
+          await firstPushHold;
+          throw new Error('IndexNow temporarily unreachable');
+        }
+        if (mode === 'http_429') {
+          return new Response('Too Many Requests', { status: 429 });
+        }
+        if (mode === 'http_500') {
+          return new Response('Internal Server Error', { status: 500 });
+        }
+        return new Response(null, { status: 200 });
+      }
+      return new Response(null, { status: 200 });
+    }) as typeof fetch;
+
+    const makeReq = () =>
+      new NextRequest('https://rate.vn/api/v1/rate/revalidate', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Rate-Revalidate-Token': 'test-secret-4506',
+        },
+        body: JSON.stringify({
+          paths: ['/smartphones/iphone-16-pro'],
+          tags: ['rate:deals'],
+        }),
+      });
+
+    // 1. First request schedules push; while in-flight, concurrent duplicate is suppressed.
+    const firstRes = await revalidatePost(makeReq());
+    assert.equal(firstRes.status, 200);
+    assert.deepEqual(
+      ((await firstRes.json()) as { data: { indexNow: unknown } }).data
+        .indexNow,
+      { scheduled: true, count: 2 }
+    );
+
+    const inflightDupRes = await revalidatePost(makeReq());
+    assert.equal(inflightDupRes.status, 200);
+    assert.deepEqual(
+      ((await inflightDupRes.json()) as { data: { indexNow: unknown } }).data
+        .indexNow,
+      { scheduled: false, count: 0 }
+    );
+    assert.equal(indexNowCalls, 1);
+
+    // 2. Network error settles and releases cooldown so next revalidation retries.
+    releaseFirstPush();
+    await new Promise((resolve) => setImmediate(resolve));
+    await new Promise((resolve) => setImmediate(resolve));
+
+    mode = 'http_429';
+    const afterNetErrRes = await revalidatePost(makeReq());
+    assert.equal(afterNetErrRes.status, 200);
+    assert.deepEqual(
+      ((await afterNetErrRes.json()) as { data: { indexNow: unknown } }).data
+        .indexNow,
+      { scheduled: true, count: 2 }
+    );
+    await new Promise((resolve) => setImmediate(resolve));
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(indexNowCalls, 2);
+
+    // 3. HTTP 429 also releases cooldown so next revalidation retries.
+    mode = 'http_500';
+    const after429Res = await revalidatePost(makeReq());
+    assert.equal(after429Res.status, 200);
+    assert.deepEqual(
+      ((await after429Res.json()) as { data: { indexNow: unknown } }).data
+        .indexNow,
+      { scheduled: true, count: 2 }
+    );
+    await new Promise((resolve) => setImmediate(resolve));
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(indexNowCalls, 3);
+
+    // 4. HTTP 500 releases cooldown, then HTTP 200 commits cooldown cleanly.
+    mode = 'ok';
+    const after500Res = await revalidatePost(makeReq());
+    assert.equal(after500Res.status, 200);
+    assert.deepEqual(
+      ((await after500Res.json()) as { data: { indexNow: unknown } }).data
+        .indexNow,
+      { scheduled: true, count: 2 }
+    );
+    await new Promise((resolve) => setImmediate(resolve));
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(indexNowCalls, 4);
+
+    // 5. After 200 OK, subsequent revalidation stays suppressed by 15m cooldown.
+    const afterOkRes = await revalidatePost(makeReq());
+    assert.equal(afterOkRes.status, 200);
+    assert.deepEqual(
+      ((await afterOkRes.json()) as { data: { indexNow: unknown } }).data
+        .indexNow,
+      { scheduled: false, count: 0 }
+    );
+    assert.equal(indexNowCalls, 4);
+  });
+
+  it('releaseIndexNowCooldownUrls guards against clearing a newer timestamp via CAS check (DOS/Rate#4514)', () => {
+    const first = selectIndexNowUrlsWithCooldown(['/deals'], {
+      cooldownMs: 60_000,
+      nowMs: 10_000,
+    });
+    assert.deepEqual(first, ['https://rate.vn/deals']);
+
+    // Stale timestamp must NOT clear the 10_000 reservation.
+    releaseIndexNowCooldownUrls(['/deals'], 5_000);
+    assert.deepEqual(
+      selectIndexNowUrlsWithCooldown(['/deals'], {
+        cooldownMs: 60_000,
+        nowMs: 20_000,
+      }),
+      []
+    );
+
+    // Matching timestamp clears the reservation cleanly.
+    releaseIndexNowCooldownUrls(['/deals'], 10_000);
+    assert.deepEqual(
+      selectIndexNowUrlsWithCooldown(['/deals'], {
+        cooldownMs: 60_000,
+        nowMs: 20_000,
+      }),
+      ['https://rate.vn/deals']
+    );
   });
 
   it('allows URLs again once cooldown window expires', () => {

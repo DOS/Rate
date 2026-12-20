@@ -215,6 +215,18 @@ describe('/deals Suspense streaming & deals.ts parallelization (DOS/Rate#4506)',
           groupCatalogRowsByItem: async (rows: unknown[]) => rows,
         };
       }
+      if (req === '@/components/elementary/IntentLink') {
+        return {
+          __esModule: true,
+          IntentLink: ({
+            href,
+            children,
+          }: {
+            href: string;
+            children?: React.ReactNode;
+          }) => React.createElement('a', { href }, children),
+        };
+      }
       if (
         req === '../components/page-shell' ||
         req === '@/components/providers/ClientMessages'
@@ -449,13 +461,16 @@ describe('Public businesses withRateDataCache & SEO noindex hygiene (DOS/Rate#45
       }
       if (url.pathname.endsWith('/rest/v1/businesses')) {
         const slugParam = url.searchParams.get('slug');
+        const domainParam = url.searchParams.get('primary_domain');
         if (slugParam === 'eq.missing-biz-4506') {
           return new Response(JSON.stringify(null), {
             status: 200,
             headers: { 'Content-Type': 'application/json' },
           });
         }
-        const isSingle = slugParam === 'eq.cached-biz-vn';
+        const isSingle =
+          slugParam === 'eq.cached-biz-vn' ||
+          domainParam === 'eq.cached-biz.vn';
         return new Response(JSON.stringify(isSingle ? bizRow : [bizRow]), {
           status: 200,
           headers: {
@@ -621,6 +636,98 @@ describe('Public businesses withRateDataCache & SEO noindex hygiene (DOS/Rate#45
         'free-text search query must bypass Data Cache'
       );
       assert.equal(store.size, storeBeforeSearch);
+
+      // 2c. Pagination offset <= 480 is cached, while offset > 480 bypasses Data Cache (DOS/Rate#4514).
+      const capturedBeforeOffset480 = captured.length;
+      const offset480Res = await listPublicBusinesses({
+        limit: 24,
+        offset: 480,
+      });
+      assert.equal(offset480Res.businesses.length, 1);
+      assert.ok(
+        captured.length > capturedBeforeOffset480,
+        'offset=480 must still use Data Cache'
+      );
+
+      const capturedBeforeDeepOffset = captured.length;
+      const storeBeforeDeepOffset = store.size;
+      const deepOffsetRes = await listPublicBusinesses({
+        limit: 24,
+        offset: 481,
+      });
+      assert.equal(deepOffsetRes.businesses.length, 1);
+      assert.equal(
+        captured.length,
+        capturedBeforeDeepOffset,
+        'offset > 480 must bypass Data Cache'
+      );
+      assert.equal(store.size, storeBeforeDeepOffset);
+
+      const hugeOffsetRes = await listPublicBusinesses({
+        limit: 24,
+        offset: 12_000,
+      });
+      assert.equal(hugeOffsetRes.businesses.length, 1);
+      assert.equal(
+        captured.length,
+        capturedBeforeDeepOffset,
+        'large unbounded offset must bypass Data Cache'
+      );
+      assert.equal(store.size, storeBeforeDeepOffset);
+
+      // 2d. Domain lookups canonicalize via normalizeBusinessDomain so www./https:// variants share one cache entry (DOS/Rate#4514).
+      const capturedBeforeDomain = captured.length;
+      const domainFirst = await getPublicBusinessDetailResult(
+        'https://www.CACHED-BIZ.VN/about?ref=test'
+      );
+      assert.equal(domainFirst.status, 'ok');
+      const hitsAfterDomainFirst = dbHits;
+      const domainCacheEntry = captured
+        .slice(capturedBeforeDomain)
+        .find((c) =>
+          c.invocationKey.includes('rate-public-business-detail-v1')
+        );
+      assert.ok(
+        domainCacheEntry?.invocationKey.includes('cached-biz.vn'),
+        'domain lookup cache key must use canonical normalized domain'
+      );
+      assert.equal(
+        domainCacheEntry?.invocationKey.includes('www.'),
+        false,
+        'domain lookup cache key must strip www.'
+      );
+      assert.equal(
+        domainCacheEntry?.invocationKey.includes('https://'),
+        false,
+        'domain lookup cache key must strip scheme'
+      );
+
+      for (const variant of [
+        'www.cached-biz.vn',
+        'CACHED-BIZ.VN',
+        'cached-biz.vn',
+        'http://www.cached-biz.vn/',
+      ]) {
+        const variantRes = await getPublicBusinessDetailResult(variant);
+        assert.equal(variantRes.status, 'ok');
+        assert.equal(
+          dbHits,
+          hitsAfterDomainFirst,
+          `domain variant "${variant}" must hit the shared canonical Data Cache entry`
+        );
+      }
+
+      // Malformed non-slug/non-domain lookup bypasses Data Cache cleanly.
+      const capturedBeforeGarbage = captured.length;
+      const garbageRes = await getPublicBusinessDetailResult(
+        'not a valid domain!'
+      );
+      assert.equal(garbageRes.status, 'not_found');
+      assert.equal(
+        captured.length,
+        capturedBeforeGarbage,
+        'non-slug/non-domain input must bypass Data Cache'
+      );
 
       // 3. Test overrides must bypass Data Cache cleanly.
       const capturedBeforeOverride = captured.length;
@@ -867,6 +974,201 @@ describe('Public businesses withRateDataCache & SEO noindex hygiene (DOS/Rate#45
           `filtered noindex /businesses (${JSON.stringify(filteredSearch)}) must suppress JsonLd`
         );
       }
+    } finally {
+      Module._load = origLoad;
+    }
+  });
+
+  it('emits Dataset, SpeakableSpecification, and dateModified JSON-LD on clean /deals and suppresses on noindex filter views (DOS/Rate#4514)', async () => {
+    const Module = nodeRequire('node:module') as {
+      _load: (request: string, parent: unknown, isMain: boolean) => unknown;
+    };
+    const origLoad = Module._load;
+
+    const capturedPayloads: Array<Record<string, unknown>> = [];
+    const JsonLdCapture = ({ data }: { data: Record<string, unknown> }) => {
+      capturedPayloads.push(data);
+      return React.createElement('script', {
+        type: 'application/ld+json',
+        'data-deals-jsonld': 'true',
+        dangerouslySetInnerHTML: { __html: JSON.stringify(data) },
+      });
+    };
+
+    const dealProduct: MasterProduct = {
+      id: '33333333-3333-4333-8333-333333334514',
+      slug: 'deal-phone-4514',
+      name: 'Deal Phone 4514',
+      brand: 'RateLab',
+      model: '4514',
+      model_key: 'ratelab:4514',
+      category_id: '22222222-2222-4222-8222-222222224514',
+      status: 'published',
+      min_price: 9_990_000,
+      max_price: 12_990_000,
+      merchant_count: 4,
+      rating_score: 4.7,
+      user_rating_weighted: 4.7,
+      average_rating: 4.7,
+      total_reviews: 40,
+      authentic_review_count: 36,
+      expert_rating: 8.8,
+      thumbnail: null,
+      images: [],
+      has_5g: true,
+      specifications: {},
+      key_specs: {},
+      colors: [],
+      metadata: { category_slug: 'smartphones' },
+      created_at: '2026-12-01T00:00:00.000Z',
+      updated_at: '2026-12-19T10:30:00.000Z',
+    };
+
+    Module._load = function (req: string, parent: unknown, isMain: boolean) {
+      if (req === 'next-intl/server') {
+        return {
+          setRequestLocale: () => {},
+          getTranslations: async () => (key: string) =>
+            key === 'metaTitle'
+              ? 'Genuine Deals Today'
+              : key === 'metaDescription'
+                ? 'Cross-platform verified genuine deals in Vietnam.'
+                : key === 'pageTitle'
+                  ? 'Deals Radar'
+                  : key === 'pageSubtitle'
+                    ? 'Audited real price drops with zero fake discounts.'
+                    : key,
+        };
+      }
+      if (req === '@/components/seo/JsonLd') {
+        return { __esModule: true, default: JsonLdCapture };
+      }
+      if (req === '@/server/rate/accesstrade-coupons') {
+        return { getCachedLiveCoupons: async () => [] };
+      }
+      if (req === '@/server/rate') {
+        return {
+          getCachedMasterProducts: async () => [dealProduct],
+          getCachedPopulatedCategorySlugs: async () => ['smartphones'],
+          getCrossPlatformDealRadar: async () => ({
+            generatedAt: '2026-12-20T00:00:00.000Z',
+            categoryFilter: 'all',
+            totalClustersAnalyzed: 1,
+            totalOffersAnalyzed: 4,
+            totalMerchantsAnalyzed: 4,
+            genuineDeals: [
+              {
+                id: dealProduct.id,
+                productSlug: dealProduct.slug,
+                itemSlug: dealProduct.slug,
+                categorySlug: 'smartphones',
+                productName: dealProduct.name,
+                brand: dealProduct.brand,
+                currentPrice: 9_990_000,
+                medianPrice: 11_990_000,
+                savingsPct: 17,
+              },
+            ],
+            fakeSaleTraps: [],
+            priceSpreadLeaders: [],
+          }),
+          getMasterProductCategorySlug: () => 'smartphones',
+          getMasterProductHref: () => '/smartphones/deal-phone-4514',
+          groupCatalogRowsByItem: async (rows: unknown[]) => rows,
+        };
+      }
+      if (req === '@/components/elementary/IntentLink') {
+        return {
+          __esModule: true,
+          IntentLink: ({
+            href,
+            children,
+          }: {
+            href: string;
+            children?: React.ReactNode;
+          }) => React.createElement('a', { href }, children),
+        };
+      }
+      if (
+        req === '../components/page-shell' ||
+        req === '@/components/providers/ClientMessages'
+      ) {
+        return {
+          __esModule: true,
+          default: ({ children }: { children?: React.ReactNode }) =>
+            React.createElement('div', null, children),
+        };
+      }
+      if (
+        req === '@/components/compare/CompareTrayBar' ||
+        req === '@/components/deals/DealFinderSsrFacade' ||
+        req === '@/components/deals/LazyDealFinderWorkspace' ||
+        req === '@/components/deals/LazyLiveCouponsSection' ||
+        req === '@/components/deals/LiveCouponsSsrFacade'
+      ) {
+        return { __esModule: true, default: () => null };
+      }
+      return origLoad.call(this, req, parent, isMain);
+    };
+
+    try {
+      const dealsJsonLdModulePath =
+        '../../../app/[locale]/deals/page?wave63c_4514=1';
+      const dealsMod = (await import(dealsJsonLdModulePath)) as {
+        default: (props: {
+          params: Promise<{ locale: string }>;
+          searchParams?: Promise<Record<string, string | string[] | undefined>>;
+        }) => Promise<React.ReactElement>;
+      };
+
+      const cleanTree = await dealsMod.default({
+        params: Promise.resolve({ locale: 'en' }),
+      });
+      const cleanHtml = renderToStaticMarkup(cleanTree);
+      assert.ok(
+        cleanHtml.includes('data-testid="deals-hero-subtitle"'),
+        '/deals hero subtitle must expose data-testid="deals-hero-subtitle" for SpeakableSpecification'
+      );
+      assert.equal(capturedPayloads.length, 1);
+
+      const graph = capturedPayloads[0]?.['@graph'] as Array<
+        Record<string, unknown>
+      >;
+      assert.ok(Array.isArray(graph));
+
+      const collectionPage = graph.find(
+        (node) => node['@type'] === 'CollectionPage'
+      );
+      assert.ok(collectionPage, 'expected CollectionPage node');
+      assert.equal(collectionPage.dateModified, '2026-12-19T10:30:00.000Z');
+      assert.deepEqual(collectionPage.speakable, {
+        '@type': 'SpeakableSpecification',
+        cssSelector: ['h1', '[data-testid="deals-hero-subtitle"]'],
+      });
+
+      const dataset = graph.find((node) => node['@type'] === 'Dataset');
+      assert.ok(dataset, 'expected Dataset node on indexable /deals');
+      assert.equal(dataset['@id'], 'https://rate.vn/deals#dataset');
+      assert.equal(dataset.url, 'https://rate.vn/deals');
+      assert.equal(dataset.dateModified, '2026-12-19T10:30:00.000Z');
+      assert.equal(dataset.inLanguage, 'en');
+      const distribution = dataset.distribution as Array<
+        Record<string, unknown>
+      >;
+      assert.equal(
+        distribution[0]?.contentUrl,
+        'https://rate.vn/api/v1/rate/deals'
+      );
+
+      // Noindex filtered /deals views suppress JSON-LD completely.
+      capturedPayloads.length = 0;
+      const filteredTree = await dealsMod.default({
+        params: Promise.resolve({ locale: 'en' }),
+        searchParams: Promise.resolve({ cat: 'smartphones' }),
+      });
+      const filteredHtml = renderToStaticMarkup(filteredTree);
+      assert.equal(filteredHtml.includes('data-deals-jsonld="true"'), false);
+      assert.equal(capturedPayloads.length, 0);
     } finally {
       Module._load = origLoad;
     }

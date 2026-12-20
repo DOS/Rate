@@ -402,4 +402,112 @@ describe('/inspect dynamic chunk splitting and below-the-fold content-visibility
       );
     }
   });
+
+  test('wraps dynamic CameraBarcodeScannerModal and OriginCodeVerifierPanel in InspectChunkErrorBoundary with in-place semantic-token retry (DOS/Rate#4514)', async () => {
+    assert.match(
+      workspaceSrc,
+      /<InspectChunkErrorBoundary[\s\S]*?testId="camera-scanner-chunk-error"[\s\S]*?<CameraBarcodeScannerModal\b[\s\S]*?<\/InspectChunkErrorBoundary>/,
+      'CameraBarcodeScannerModal must be wrapped inside InspectChunkErrorBoundary'
+    );
+    assert.match(
+      workspaceSrc,
+      /<InspectChunkErrorBoundary[\s\S]*?testId="origin-verifier-chunk-error"[\s\S]*?<OriginCodeVerifierPanel\b[\s\S]*?<\/InspectChunkErrorBoundary>/,
+      'OriginCodeVerifierPanel must be wrapped inside InspectChunkErrorBoundary'
+    );
+
+    const restoreCss = stubCssExtension();
+    try {
+      const { InspectChunkErrorBoundary } =
+        await import('../DeepInspectWorkspace');
+
+      let retryCalls = 0;
+      let dismissCalls = 0;
+      const boundary = new InspectChunkErrorBoundary({
+        title: 'Could not load origin verifier',
+        description: 'A transient network error occurred.',
+        retryLabel: 'Retry',
+        dismissLabel: 'Close',
+        resetKey: 'origin',
+        testId: 'origin-verifier-chunk-error',
+        onRetry: () => {
+          retryCalls += 1;
+        },
+        onDismiss: () => {
+          dismissCalls += 1;
+        },
+        children: React.createElement(
+          'div',
+          { 'data-testid': 'healthy-child' },
+          'OK'
+        ),
+      });
+
+      // 1. Renders children normally when healthy.
+      const healthyHtml = renderToStaticMarkup(
+        boundary.render() as React.ReactElement
+      );
+      assert.ok(healthyHtml.includes('data-testid="healthy-child"'));
+
+      // 2. Transitions to local error card with semantic tokens on chunk-load error.
+      assert.deepEqual(InspectChunkErrorBoundary.getDerivedStateFromError(), {
+        hasError: true,
+      });
+      boundary.state = {
+        ...boundary.state,
+        ...InspectChunkErrorBoundary.getDerivedStateFromError(),
+      };
+      const errorHtml = renderToStaticMarkup(
+        boundary.render() as React.ReactElement
+      );
+      assert.ok(errorHtml.includes('role="alert"'));
+      assert.ok(
+        errorHtml.includes('data-testid="origin-verifier-chunk-error"')
+      );
+      assert.ok(
+        errorHtml.includes('data-testid="origin-verifier-chunk-error-retry"')
+      );
+      assert.ok(
+        errorHtml.includes('data-testid="origin-verifier-chunk-error-dismiss"')
+      );
+      assert.ok(errorHtml.includes('bg-surface'));
+      assert.ok(errorHtml.includes('text-fg-primary'));
+      assert.ok(errorHtml.includes('text-fg-secondary'));
+      assert.ok(errorHtml.includes('border-status-bad-fg/35'));
+
+      // 3. Clicking retry clears hasError, bumps retryNonce, and invokes onRetry.
+      boundary.setState = ((
+        updater:
+          | Partial<{ hasError: boolean; retryNonce: number }>
+          | ((prev: { hasError: boolean; retryNonce: number }) => {
+              hasError: boolean;
+              retryNonce: number;
+            })
+      ) => {
+        const next =
+          typeof updater === 'function' ? updater(boundary.state) : updater;
+        boundary.state = { ...boundary.state, ...next };
+      }) as typeof boundary.setState;
+
+      boundary.handleRetry();
+      assert.equal(retryCalls, 1);
+      assert.equal(boundary.state.hasError, false);
+      assert.equal(boundary.state.retryNonce, 1);
+
+      // 4. Dismiss clears error and calls onDismiss.
+      boundary.state = { hasError: true, retryNonce: 1 };
+      boundary.handleDismiss();
+      assert.equal(dismissCalls, 1);
+      assert.equal(boundary.state.hasError, false);
+
+      // 5. Changing resetKey clears a prior error state automatically.
+      boundary.state = { hasError: true, retryNonce: 1 };
+      boundary.componentDidUpdate({
+        ...boundary.props,
+        resetKey: 'url',
+      });
+      assert.equal(boundary.state.hasError, false);
+    } finally {
+      restoreCss();
+    }
+  });
 });

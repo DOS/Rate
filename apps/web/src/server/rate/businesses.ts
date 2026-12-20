@@ -958,9 +958,14 @@ export async function listPublicBusinesses(
     offset: safeOffset,
   };
 
-  // Skip Data Cache for test overrides and arbitrary free-text `q` searches so
-  // unbounded user search strings cannot fill the Next.js Data Cache.
-  if (hasBusinessesReadTestOverride() || normalizedQuery.q.length > 0) {
+  // Skip Data Cache for test overrides, arbitrary free-text `q` searches, and
+  // deep pagination offsets (> 480) so unbounded user parameters cannot fill
+  // the Next.js Data Cache (DOS/Rate#4514).
+  if (
+    hasBusinessesReadTestOverride() ||
+    normalizedQuery.q.length > 0 ||
+    safeOffset > 480
+  ) {
     return loadPublicBusinessesUncached(normalizedQuery);
   }
 
@@ -1250,14 +1255,24 @@ export async function getPublicBusinessDetailResult(
     return { status: 'invalid_slug' };
   }
 
-  const normalizedLookupKey = trimmed.toLowerCase();
+  const lowerInput = trimmed.toLowerCase();
+  const isSlug = isValidPublicBusinessSlug(lowerInput);
+  const canonicalDomain = isSlug ? null : normalizeBusinessDomain(trimmed);
+  const normalizedLookupKey = isSlug
+    ? lowerInput
+    : (canonicalDomain ?? lowerInput);
+
   if (hasBusinessesReadTestOverride()) {
     return loadPublicBusinessDetailResultUncached(normalizedLookupKey);
   }
 
-  const slugTag = isValidPublicBusinessSlug(normalizedLookupKey)
-    ? businessCacheTag(normalizedLookupKey)
-    : null;
+  // Inputs that are neither a valid slug nor a canonical domain cannot match
+  // any business row; bypass the Data Cache so malformed probes never touch it.
+  if (!isSlug && !canonicalDomain) {
+    return loadPublicBusinessDetailResultUncached(normalizedLookupKey);
+  }
+
+  const slugTag = isSlug ? businessCacheTag(lowerInput) : null;
 
   try {
     return await _getCachedPublicBusinessDetailByKey(
