@@ -62,8 +62,9 @@ describe('DOS/Rate#4502 AI Agent Discovery, Markdown 404, /mcp Page & OpenAPI Sc
     assert.equal(body.transport.endpoint, 'https://mcp.rate.vn');
     assert.ok(
       body.remotes.some((r) => r.url === 'https://mcp.rate.vn') &&
-        body.remotes.some((r) => r.url === 'https://rate.vn/api/mcp'),
-      'remotes must advertise https://mcp.rate.vn and https://rate.vn/api/mcp'
+        body.remotes.some((r) => r.url === 'https://rate.vn/api/mcp') &&
+        !body.remotes.some((r) => r.url === 'https://rate.vn/mcp'),
+      'remotes must advertise dedicated https://mcp.rate.vn and https://rate.vn/api/mcp protocol endpoints'
     );
     assert.equal(body.authentication.required, false);
     assert.equal(body.authentication.readOnly, true);
@@ -219,6 +220,10 @@ describe('DOS/Rate#4502 AI Agent Discovery, Markdown 404, /mcp Page & OpenAPI Sc
       'https://rate.vn/api/mcp'
     );
     assert.equal(mcpPostRes.headers.get('x-robots-tag'), 'noindex, nofollow');
+    assert.ok(
+      (mcpPostRes.headers.get('vary') ?? '').toLowerCase().includes('accept'),
+      'protocol rewrite on /mcp must include Vary: Accept'
+    );
 
     // Agent-friendly 404 probe with Accept: text/markdown returns HTTP 404 Markdown
     const probeRes = await proxy(

@@ -1315,6 +1315,7 @@ export function localeProxy(req: NextRequest): NextResponse {
       }
     );
     response.headers.set('X-Robots-Tag', SUBDOMAIN_NOINDEX_HEADER);
+    appendVaryHeader(response, 'Accept');
     return response;
   }
   if (isDirectNonLocalePath(pathname)) {

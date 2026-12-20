@@ -116,11 +116,6 @@ function buildMcpServerCard(): Record<string, unknown> {
         transport: 'streamable-http',
         url: `${CANONICAL_RATE_ORIGIN}/api/mcp`,
       },
-      {
-        type: 'streamable-http',
-        transport: 'streamable-http',
-        url: `${CANONICAL_RATE_ORIGIN}/mcp`,
-      },
     ],
     capabilities: baseCapabilities ?? {
       tools: { listChanged: false },
