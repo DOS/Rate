@@ -106,18 +106,15 @@ test('sitemap lastmod reflects content changes', async ({ request }) => {
 
   expect(entries.size).toBeGreaterThan(0);
   // Info and tool pages carry their fixed content date, not the render time.
-  for (const path of [
-    '/inspect',
-    '/developers',
-    '/about-us',
-    '/faq',
-    '/contact-us',
-  ]) {
+  for (const path of ['/inspect', '/about-us', '/faq', '/contact-us']) {
     expect(at(path), path).toBe('2026-12-04T00:00:00.000Z');
   }
   expect(at('/privacy-policy'), '/privacy-policy').toBe(
     '2026-12-17T00:00:00.000Z'
   );
+  for (const path of ['/developers', '/mcp']) {
+    expect(at(path), path).toBe('2026-12-20T00:00:00.000Z');
+  }
   // Pages that are not in the sitemap stay absent.
   expect(at('/watchlist')).toBeUndefined();
 
