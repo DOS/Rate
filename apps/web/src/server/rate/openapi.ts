@@ -2241,7 +2241,7 @@ function buildBaseRateOpenApiSpec(
           summary:
             'Inspect authenticated user Rate.vn email preferences and onboarding status',
           description:
-            'Authenticated endpoint (supports Bearer JWT or same-origin Supabase browser session cookie) returning the caller Rate.vn marketing email opt-in state (`rate.user_email_preferences`), read-only onboarding email delivery summary (`rate.user_onboarding_emails`, never selecting `claim_nonce` or `provider_message_id`), and active price alert count (`rate.price_alerts`). Fails open with `schemaReady: false` when email tables are not yet deployed, never exposes raw email PII in responses or logs, enforces per-instance 60-second rate limits (120 req/min pre-auth IP and 60 req/min per user+IP), and always emits `Cache-Control: private, no-store`.',
+            'Authenticated endpoint (supports Bearer JWT or same-origin Supabase browser session cookie) returning the caller Rate.vn marketing email opt-in state (`rate.user_email_preferences`), read-only onboarding email delivery summary (`rate.user_onboarding_emails`, never selecting `claim_nonce` or `provider_message_id`), and active price alert count (`rate.price_alerts`). Fails open with `schemaReady: false` (and `preferences.marketingOptIn: null` when `rate.user_email_preferences` is not yet deployed), never exposes raw email PII in responses or logs, enforces per-instance 60-second rate limits (120 req/min pre-auth IP and 60 req/min per user+IP), and always emits `Cache-Control: private, no-store`.',
           tags: ['Platform Telemetry'],
           security: [{ bearerAuth: [] }],
           responses: {
@@ -2268,7 +2268,12 @@ function buildBaseRateOpenApiSpec(
                       'updatedAt',
                     ],
                     properties: {
-                      marketingOptIn: { type: 'boolean', example: true },
+                      marketingOptIn: {
+                        type: ['boolean', 'null'],
+                        description:
+                          'Current marketing email opt-in status (`true` subscribed, `false` unsubscribed, or `null` when `rate.user_email_preferences` is still rolling out and status cannot be confirmed).',
+                        example: true,
+                      },
                       marketingUnsubscribedAt: {
                         type: ['string', 'null'],
                         format: 'date-time',

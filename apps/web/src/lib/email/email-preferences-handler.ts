@@ -86,7 +86,7 @@ export type OnboardingEmailSummaryStatus =
   'pending' | 'sent' | 'failed' | 'unknown' | 'skipped';
 
 export interface EmailPreferencesState {
-  marketingOptIn: boolean;
+  marketingOptIn: boolean | null;
   marketingUnsubscribedAt: string | null;
   updatedAt: string | null;
 }
@@ -221,6 +221,12 @@ export const emailPreferencesPatchRateLimiter =
 
 const DEFAULT_EMAIL_PREFERENCES: EmailPreferencesState = {
   marketingOptIn: true,
+  marketingUnsubscribedAt: null,
+  updatedAt: null,
+};
+
+const UNKNOWN_EMAIL_PREFERENCES: EmailPreferencesState = {
+  marketingOptIn: null,
   marketingUnsubscribedAt: null,
   updatedAt: null,
 };
@@ -1064,6 +1070,22 @@ async function tryWebhookUnsubscribeFallback(
     return schemaNotReadyResponse();
   }
 
+  // Enforce the shared account-level unsubscribe webhook egress budget across
+  // both POST /email/unsubscribe and PATCH /email/preferences fallback calls
+  // before pre-flight DNS resolution so rate-limited callers never trigger
+  // outbound DNS lookups.
+  const uidLimiter =
+    deps?.webhookUidRateLimiter ?? emailUnsubscribeUidRateLimiter;
+  const uidLimited = enforceRateLimit(
+    uidLimiter,
+    cleanUid,
+    20,
+    'Rate limit exceeded for email unsubscribe webhook updates.'
+  );
+  if (uidLimited) {
+    return uidLimited;
+  }
+
   const dnsValidated = await validatePublicWebhookUrl(
     rawWebhookUrl,
     deps?.dnsLookup ? { lookup: deps.dnsLookup } : undefined
@@ -1076,20 +1098,6 @@ async function tryWebhookUnsubscribeFallback(
       }
     );
     return schemaNotReadyResponse();
-  }
-
-  // Enforce the shared account-level unsubscribe webhook egress budget across
-  // both POST /email/unsubscribe and PATCH /email/preferences fallback calls.
-  const uidLimiter =
-    deps?.webhookUidRateLimiter ?? emailUnsubscribeUidRateLimiter;
-  const uidLimited = enforceRateLimit(
-    uidLimiter,
-    cleanUid,
-    20,
-    'Rate limit exceeded for email unsubscribe webhook updates.'
-  );
-  if (uidLimited) {
-    return uidLimited;
   }
 
   const unsubscribedAt = deps?.nowIso
@@ -1260,7 +1268,8 @@ async function authenticateEmailPreferencesGet(
  * Reads the caller's Rate.vn email preferences, onboarding email summary
  * (never selecting `claim_nonce` or `provider_message_id`), and active price
  * alert count with zero PII in responses or logs. Fails open with
- * `schemaReady: false` when email tables are not yet deployed.
+ * `schemaReady: false` (and `preferences.marketingOptIn: null` when
+ * `rate.user_email_preferences` is not yet deployed).
  */
 export async function handleEmailPreferencesGet(
   request: Request,
@@ -1337,7 +1346,7 @@ export async function handleEmailPreferencesGet(
   const preferences =
     prefsResult.kind === 'ok'
       ? prefsResult.preferences
-      : { ...DEFAULT_EMAIL_PREFERENCES };
+      : { ...UNKNOWN_EMAIL_PREFERENCES };
   const onboardingEmail =
     onboardingResult.kind === 'ok' ? onboardingResult.summary : null;
 
