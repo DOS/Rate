@@ -28,8 +28,9 @@
  *
  * Every run searches Google again, so an apply can differ from the dry run: `--expect` must match the
  * plan it just made and the job stops before the first write when it does not. A write only touches a
- * row whose `google_place_id` is still empty. `--max-calls` (default 2000) stops the run before it makes
- * more Google calls than that; a Google quota or key refusal stops it at once. Unknown, repeated or
+ * row whose `google_place_id` is still empty. `--max-calls` (default 2000) caps the number of place
+ * searches per run (each search is paced <= 500 QPM with up to 2 bounded HTTP 429 backoff retries);
+ * a Google key/permission refusal or persistent 429 stops it at once. Unknown, repeated or
  * `--flag=value` arguments fail.
  */
 import { pathToFileURL } from 'node:url';
@@ -47,6 +48,10 @@ const PAGE_SIZE = 1000;
 const MAX_CLI_ARG_LENGTH = 4096;
 const MAX_SAMPLES = 10;
 const DEFAULT_MAX_CALLS = 2000;
+/** Minimum spacing between Google Text Search calls across concurrent workers (<= 500 QPM, under Google's 600 QPM burst cap; DOS/Rate#4531). */
+export const DEFAULT_MIN_REQUEST_INTERVAL_MS = 120;
+/** Bounded exponential backoff waits (ms) before retrying HTTP 429 responses; stops early if exhausted (DOS/Rate#4531). */
+export const DEFAULT_RETRY_429_DELAYS_MS: readonly number[] = [2000, 5000];
 export const PLACE_ID_RE = /^[A-Za-z0-9_-]{10,255}$/;
 const SEARCH_URL = 'https://places.googleapis.com/v1/places:searchText';
 
@@ -211,29 +216,78 @@ export class GoogleStopError extends Error {}
 
 export type SearchFn = (place: PlaceRow) => Promise<readonly SearchCandidate[]>;
 
+export interface GoogleSearchOptions {
+  /** Minimum spacing in ms between outgoing Google requests (default 120 ms, <= 500 QPM). */
+  readonly minIntervalMs?: number;
+  /** Backoff waits in ms before retrying HTTP 429 (default [2000, 5000]); throws GoogleStopError once exhausted. */
+  readonly retry429DelaysMs?: readonly number[];
+  /** Clock override for deterministic tests. */
+  readonly now?: () => number;
+  /** Sleep override for deterministic tests. */
+  readonly sleep?: (ms: number) => Promise<void>;
+}
+
 /** Text Search by name and address, biased to the place; only id, name and location are asked for. */
-export function createGoogleSearch(key: string, fetchImpl: typeof fetch = fetch): SearchFn {
+export function createGoogleSearch(
+  key: string,
+  fetchImpl: typeof fetch = fetch,
+  options: GoogleSearchOptions = {}
+): SearchFn {
+  const minIntervalMs = options.minIntervalMs ?? DEFAULT_MIN_REQUEST_INTERVAL_MS;
+  const retry429DelaysMs = options.retry429DelaysMs ?? DEFAULT_RETRY_429_DELAYS_MS;
+  const nowFn = options.now ?? (() => Date.now());
+  const sleepFn = options.sleep ?? (ms => new Promise<void>(resolve => setTimeout(resolve, ms)));
+  let nextAllowedAt = 0;
+
+  const waitForSlot = async (minDelayMs = 0): Promise<void> => {
+    const now = nowFn();
+    const earliest = now + Math.max(0, minDelayMs);
+    const scheduledAt = minIntervalMs > 0 ? Math.max(earliest, nextAllowedAt) : earliest;
+    if (minIntervalMs > 0) {
+      nextAllowedAt = scheduledAt + minIntervalMs;
+    }
+    const waitMs = scheduledAt - now;
+    if (waitMs > 0) await sleepFn(waitMs);
+  };
+
   return async place => {
-    const response = await fetchImpl(SEARCH_URL, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Goog-Api-Key': key,
-        'X-Goog-FieldMask': 'places.id,places.displayName,places.location',
+    const requestBody = JSON.stringify({
+      textQuery: [place.name, place.address].filter(Boolean).join(', '),
+      languageCode: 'vi',
+      regionCode: 'VN',
+      maxResultCount: 5,
+      locationBias: {
+        circle: { center: { latitude: place.lat, longitude: place.lng }, radius: MAX_DISTANCE_M },
       },
-      body: JSON.stringify({
-        textQuery: [place.name, place.address].filter(Boolean).join(', '),
-        languageCode: 'vi',
-        regionCode: 'VN',
-        maxResultCount: 5,
-        locationBias: {
-          circle: { center: { latitude: place.lat, longitude: place.lng }, radius: MAX_DISTANCE_M },
-        },
-      }),
-      redirect: 'error',
-      signal: AbortSignal.timeout(10_000),
     });
-    if (response.status === 429 || response.status === 401 || response.status === 403) {
+    let response!: Response;
+    for (let attempt = 0; ; attempt++) {
+      if (attempt === 0) {
+        await waitForSlot();
+      }
+      response = await fetchImpl(SEARCH_URL, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Goog-Api-Key': key,
+          'X-Goog-FieldMask': 'places.id,places.displayName,places.location',
+        },
+        body: requestBody,
+        redirect: 'error',
+        signal: AbortSignal.timeout(10_000),
+      });
+      if (response.status === 429) {
+        void response.body?.cancel().catch(() => undefined);
+        const retryDelayMs = retry429DelaysMs[attempt];
+        if (retryDelayMs !== undefined) {
+          await waitForSlot(retryDelayMs);
+          continue;
+        }
+        throw new GoogleStopError('Google answered 429: quota, key or permission');
+      }
+      break;
+    }
+    if (response.status === 401 || response.status === 403) {
       throw new GoogleStopError(`Google answered ${response.status}: quota, key or permission`);
     }
     // A deleted, expired or restricted key is answered with 400 (INVALID_ARGUMENT, reason API_KEY_INVALID or

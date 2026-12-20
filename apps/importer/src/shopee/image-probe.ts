@@ -38,6 +38,12 @@ export interface ProbeImageOptions {
   lookup?: HostLookup;
   /** Replaces `http.request` / `https.request` in the pinned transport (tests). */
   requestImpl?: typeof http.request;
+  /**
+   * When true, treat HTTP 403 as `dead` instead of `unknown` (DOS/Rate#4531). Defaults to false
+   * so geo-blocked or hotlink-protected CDNs stay `unknown` unless explicitly opted in for a
+   * pinned repair run (`--include-403 --only <model_keys>`).
+   */
+  treat403AsDead?: boolean;
 }
 
 const PROBE_USER_AGENT = 'Mozilla/5.0 (compatible; RateImageProbe/1.0; +https://rate.vn)';
@@ -279,7 +285,10 @@ export async function probeImageUrlDetailed(
     });
     // The body is one byte at most; drop it so the socket is released.
     void res.body?.cancel().catch(() => undefined);
-    if (res.status === 404 || res.status === 410) {
+    const treat403AsDead =
+      Object.prototype.hasOwnProperty.call(options, 'treat403AsDead') &&
+      options.treat403AsDead === true;
+    if (res.status === 404 || res.status === 410 || (treat403AsDead && res.status === 403)) {
       return { verdict: 'dead', reason: `http ${res.status}` };
     }
     if (res.status >= 200 && res.status < 300) {
