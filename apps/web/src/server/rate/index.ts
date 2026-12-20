@@ -185,6 +185,7 @@ export {
 
 import {
   RATE_CACHE_TAGS,
+  businessCacheTag,
   canonicalizeCacheParams,
   categoryCacheTag,
   isSafeRevalidationPath,
@@ -213,6 +214,7 @@ const MERCHANT_CACHE_WARN_BYTES = 1_500_000;
 
 export {
   RATE_CACHE_TAGS,
+  businessCacheTag,
   canonicalizeCacheParams,
   categoryCacheTag,
   isSafeRevalidationPath,

@@ -1,3 +1,4 @@
+import { Suspense } from 'react';
 import type { Metadata } from 'next';
 import JsonLd from '@/components/seo/JsonLd';
 import { getTranslations, setRequestLocale } from 'next-intl/server';
@@ -217,6 +218,59 @@ async function loadSupplementaryDealsCatalog(
   return groupDealsRows(rawExtra);
 }
 
+function LiveCouponsSkeleton() {
+  return (
+    <Card
+      id="live-coupons"
+      className="mt-[24px] min-h-[520px] scroll-mt-[24px] p-[20px] sm:p-[24px]"
+      aria-busy="true"
+      data-testid="live-coupons-skeleton"
+    >
+      <div className="mb-[16px] flex flex-col gap-[8px]">
+        <div className="h-[14px] w-[140px] animate-pulse rounded-[6px] bg-elevated" />
+        <div className="h-[24px] w-[260px] animate-pulse rounded-[6px] bg-elevated" />
+        <div className="h-[18px] w-full max-w-[440px] animate-pulse rounded-[6px] bg-elevated" />
+      </div>
+      <div className="grid grid-cols-1 gap-[12px] sm:grid-cols-2 lg:grid-cols-3">
+        {Array.from({ length: 6 }, (_, idx) => (
+          <div
+            key={idx}
+            className="flex min-h-[156px] flex-col justify-between gap-[12px] rounded-[12px] border border-border-subtle bg-elevated p-[16px]"
+          >
+            <div className="flex flex-col gap-[8px]">
+              <div className="h-[20px] w-[120px] animate-pulse rounded-[6px] bg-surface" />
+              <div className="h-[36px] w-full animate-pulse rounded-[6px] bg-surface" />
+            </div>
+            <div className="flex items-center justify-between gap-[8px] border-t border-border-subtle pt-[10px]">
+              <div className="h-[28px] w-[96px] animate-pulse rounded-[6px] bg-surface" />
+              <div className="h-[32px] w-[112px] animate-pulse rounded-[6px] bg-surface" />
+            </div>
+          </div>
+        ))}
+      </div>
+    </Card>
+  );
+}
+
+/**
+ * Below-the-fold Accesstrade live coupons stream (DOS/Rate#4506).
+ * Isolated inside a <Suspense> boundary so up to 4,000 ms external API tail
+ * latency never blocks /deals TTFB or above-the-fold DealFinderWorkspace LCP.
+ */
+async function DealsLiveCouponsSection() {
+  const liveCoupons = await getCachedLiveCoupons({ limit: 18 }).catch(() => []);
+  return (
+    <>
+      {liveCoupons.length > 0 && (
+        <LazyLiveCouponsSection
+          coupons={liveCoupons}
+          ssrFallback={<LiveCouponsSsrFacade coupons={liveCoupons} />}
+        />
+      )}
+    </>
+  );
+}
+
 export default async function DealsPage({ params, searchParams }: PageProps) {
   const { locale } = await params;
   setRequestLocale(locale);
@@ -232,7 +286,6 @@ export default async function DealsPage({ params, searchParams }: PageProps) {
     baseDealRadar,
     categoryDealRadar,
     populatedCategorySlugs,
-    liveCoupons,
   ] = await Promise.all([
     getTranslations({ locale: lang, namespace: 'deals' }),
     getTranslations({ locale: lang, namespace: 'rate.nav' }),
@@ -250,7 +303,6 @@ export default async function DealsPage({ params, searchParams }: PageProps) {
         }).catch(() => null)
       : Promise.resolve(null),
     getCachedPopulatedCategorySlugs(),
-    getCachedLiveCoupons({ limit: 18 }),
   ]);
 
   const products = mergeUniqueProductsById(
@@ -374,19 +426,6 @@ export default async function DealsPage({ params, searchParams }: PageProps) {
                   </p>
                 </div>
                 <div className="flex shrink-0 flex-wrap gap-[8px]">
-                  {liveCoupons.length > 0 && (
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      wrap
-                      className="min-h-[44px] sm:min-h-9"
-                      asChild
-                    >
-                      <a href="#live-coupons">
-                        {t('couponsJumpBtn', { count: liveCoupons.length })}
-                      </a>
-                    </Button>
-                  )}
                   <Button
                     variant="outline"
                     size="sm"
@@ -424,12 +463,9 @@ export default async function DealsPage({ params, searchParams }: PageProps) {
               }
             />
 
-            {liveCoupons.length > 0 && (
-              <LazyLiveCouponsSection
-                coupons={liveCoupons}
-                ssrFallback={<LiveCouponsSsrFacade coupons={liveCoupons} />}
-              />
-            )}
+            <Suspense fallback={<LiveCouponsSkeleton />}>
+              <DealsLiveCouponsSection />
+            </Suspense>
           </div>
         </section>
         <CompareTrayBar />

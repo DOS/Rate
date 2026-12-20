@@ -35,6 +35,7 @@ import {
   absoluteUrl,
   buildBreadcrumbListNode,
   buildCompareVersusWebPageNode,
+  buildDatasetJsonLd,
   buildOgTruthCardImage,
   cleanJsonLdText,
   defaultOpenGraph,
@@ -43,6 +44,7 @@ import {
   fitTitle,
   fitDescription,
   normalizeCanonicalSiteUrl,
+  resolveJsonLdDateModified,
 } from '@/lib/seo';
 import { scoreMasterProductForLeaderboard } from '@/lib/leaderboard-engine';
 import { Badge } from '@/components/ui/badge';
@@ -749,6 +751,10 @@ export default async function VersusComparePage({ params }: VersusPageProps) {
     }),
     lang
   );
+  const versusDateModified = resolveJsonLdDateModified(null, [
+    itemProdA.updated_at,
+    itemProdB.updated_at,
+  ]);
   const webPageNode = buildCompareVersusWebPageNode({
     canonicalPath,
     name: versusTitle,
@@ -756,6 +762,28 @@ export default async function VersusComparePage({ params }: VersusPageProps) {
     locale: lang,
     mainEntityId: itemListNode['@id'],
     breadcrumbId,
+    dateModified: versusDateModified,
+    speakableSelectors: ['h1', '[data-testid="versus-verdict"]'],
+  });
+  const versusDataset = buildDatasetJsonLd({
+    path: canonicalPath,
+    name: versusTitle,
+    description: versusDescription || versusTitle,
+    locale: lang,
+    dateModified: versusDateModified,
+    keywords: [
+      'head-to-head comparison',
+      localizedCategoryLabel,
+      itemProdA.name,
+      itemProdB.name,
+      '5-star verified consumer ratings',
+    ],
+    variableMeasured: [
+      '5-star buyer rating',
+      '5-star expert rating',
+      'VND retail price',
+      'Standardized category specifications',
+    ],
   });
   const breadcrumbNode = buildBreadcrumbListNode([
     {
@@ -777,6 +805,7 @@ export default async function VersusComparePage({ params }: VersusPageProps) {
       ...(breadcrumbNode ? [{ '@id': breadcrumbId, ...breadcrumbNode }] : []),
       webPageNode,
       itemListNode,
+      ...(versusDataset ? [versusDataset] : []),
     ],
   };
 

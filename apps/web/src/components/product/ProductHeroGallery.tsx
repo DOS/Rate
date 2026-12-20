@@ -91,6 +91,10 @@ export default function ProductHeroGallery({
                 alt=""
                 width={44}
                 height={44}
+                sizes="44px"
+                loading="lazy"
+                decoding="async"
+                fetchPriority="low"
                 className="h-auto w-auto max-h-full max-w-full object-contain"
                 fallback={null}
               />

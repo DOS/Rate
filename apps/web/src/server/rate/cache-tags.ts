@@ -14,6 +14,7 @@ export const RATE_CACHE_TAGS = Object.freeze({
   REVIEWS: 'rate:reviews',
   PRICE_HISTORY: 'rate:price-history',
   MERCHANTS: 'rate:merchants',
+  BUSINESSES: 'rate:businesses',
   STATS: 'rate:stats',
   DEALS: 'rate:deals',
 } as const);
@@ -222,6 +223,10 @@ export function categoryCacheTag(categorySlug: string): string {
 
 export function merchantCacheTag(merchantId: string): string {
   return `rate:merchant:${normalizeCacheTagToken(merchantId, 120)}`;
+}
+
+export function businessCacheTag(slug: string): string {
+  return `rate:business:${normalizeCacheTagToken(slug, 120)}`;
 }
 
 export interface RevalidationTargetsInput {

@@ -17,9 +17,12 @@ import { normalizeRateLocale, type SupportedRateLocale } from '@/lib/rate-i18n';
 import {
   SITE_URL,
   buildBreadcrumbListNode,
+  buildDatasetJsonLd,
+  buildSpeakableSpecification,
   cleanJsonLdText,
   defaultTwitterCard,
   pageOpenGraph,
+  resolveJsonLdDateModified,
 } from '@/lib/seo';
 import { sumCountsByItemRow } from '@/lib/item-directory';
 import { Badge } from '@/components/ui/badge';
@@ -152,6 +155,35 @@ export default async function LeaderboardPage({ params }: PageProps) {
   const collectionName =
     cleanJsonLdText(copy.title, 200) || cleanJsonLdText(copy.breadcrumb, 200);
   const collectionDescription = cleanJsonLdText(copy.subtitle, 500);
+  const leaderboardDateModified = resolveJsonLdDateModified(
+    null,
+    products.map((p) => p.updated_at)
+  );
+  const leaderboardSpeakable = buildSpeakableSpecification([
+    'h1',
+    '[data-testid="leaderboard-hero-stats"]',
+  ]);
+  const leaderboardDataset = hasItems
+    ? buildDatasetJsonLd({
+        path: '/leaderboard',
+        name: collectionName,
+        description: collectionDescription || collectionName,
+        locale: resolvedLocale,
+        dateModified: leaderboardDateModified,
+        keywords: [
+          'Vietnam product leaderboard',
+          '5-star verified consumer ratings',
+          'cross-marketplace price comparison',
+          'anti-seeding review rankings',
+        ],
+        variableMeasured: [
+          '5-star buyer rating',
+          '5-star expert rating',
+          'VND retail price',
+          'Authentic review count',
+        ],
+      })
+    : null;
 
   const collectionPageNode = {
     '@type': 'CollectionPage' as const,
@@ -162,6 +194,10 @@ export default async function LeaderboardPage({ params }: PageProps) {
     inLanguage: resolvedLocale,
     isPartOf: { '@id': `${SITE_URL}/#website` },
     publisher: { '@id': `${SITE_URL}/#organization` },
+    ...(leaderboardDateModified
+      ? { dateModified: leaderboardDateModified }
+      : {}),
+    ...(leaderboardSpeakable ? { speakable: leaderboardSpeakable } : {}),
     ...(hasItems ? { mainEntity: { '@id': itemListId } } : {}),
   };
 
@@ -182,6 +218,7 @@ export default async function LeaderboardPage({ params }: PageProps) {
       ...(breadcrumbNode ? [breadcrumbNode] : []),
       collectionPageNode,
       ...(hasItems ? [itemListSchema] : []),
+      ...(leaderboardDataset ? [leaderboardDataset] : []),
     ],
   };
 

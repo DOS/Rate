@@ -175,12 +175,16 @@ describe('LazyBusinessDirectoryView & BusinessDirectorySsrFacade (DOS/Rate#3999)
     assert.match(pageSrc, /ssrFallback=\{\s*<BusinessDirectorySsrFacade\b/);
     assert.doesNotMatch(pageSrc, /<BusinessDirectoryView\b/);
 
-    // Preserves dynamic, revalidate, metadata, hreflang, noindex guard, and JsonLd.
+    // Preserves dynamic, metadata, hreflang, noindex guard, and conditional JsonLd
+    // while removing the dead revalidate export alongside force-dynamic (DOS/Rate#4506).
     assert.match(pageSrc, /export const dynamic\s*=\s*'force-dynamic';/);
-    assert.match(pageSrc, /export const revalidate\s*=\s*300;/);
+    assert.doesNotMatch(pageSrc, /export const revalidate\b/);
     assert.match(pageSrc, /buildHreflangAlternates\('\/businesses'\)/);
     assert.match(pageSrc, /hasNonIndexableQueryParams\(/);
-    assert.match(pageSrc, /<JsonLd\s+data=\{businessesStructuredData\}\s*\/>/);
+    assert.match(
+      pageSrc,
+      /\{businessesStructuredData && <JsonLd data=\{businessesStructuredData\} \/>\}/
+    );
 
     const namedExports = [
       ...pageSrc.matchAll(
@@ -189,7 +193,7 @@ describe('LazyBusinessDirectoryView & BusinessDirectorySsrFacade (DOS/Rate#3999)
     ].map((m) => m[1]);
     assert.deepEqual(
       namedExports.sort(),
-      ['dynamic', 'generateMetadata', 'revalidate'],
+      ['dynamic', 'generateMetadata'],
       'businesses/page.tsx must only export valid Next.js route symbols'
     );
   });

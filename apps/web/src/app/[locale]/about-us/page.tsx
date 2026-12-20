@@ -1,10 +1,12 @@
 import type { Metadata } from 'next';
 import StaticPageJsonLd from '@/components/seo/StaticPageJsonLd';
 import {
+  SITE_URL,
   buildRobotsMetadata,
   defaultTwitterCard,
   pageOpenGraph,
 } from '@/lib/seo';
+import { STATIC_PAGE_LAST_MODIFIED } from '@/lib/static-page-lastmod';
 import { normalizeRateLocale } from '@/lib/rate-i18n';
 import { getTranslations, setRequestLocale } from 'next-intl/server';
 import { IntentLink } from '@/components/elementary/IntentLink';
@@ -204,6 +206,9 @@ export default async function AboutUsPage({
         descriptionKey="aboutSeoDesc"
         breadcrumb
         breadcrumbLabel={tFooterLinks('about')}
+        dateModified={STATIC_PAGE_LAST_MODIFIED['/about-us']}
+        speakableSelectors={['h1', '.hero-banner p']}
+        mainEntityId={`${SITE_URL}/#organization`}
       />
       <section className="hero-banner rate-surface-dark rate-ink-on-dark border-b-[1px] border-solid border-border-subtle py-[48px]! text-fg-primary sm:py-[60px]!">
         <div className="mx-auto w-full max-w-[1320px] px-[12px] sm:px-[16px]">

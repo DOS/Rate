@@ -130,11 +130,6 @@ async function main() {
       '/api/mcp',
       '/llms.txt clickable Markdown links must not point to POST-only /api/mcp'
     );
-    assert.notEqual(
-      linkedUrl.pathname,
-      '/mcp',
-      '/llms.txt clickable Markdown links must not point to POST-only /mcp'
-    );
   }
 
   // 2b. Both /llms.txt and /llms-full.txt advertise OpenSearch, security.txt, and Web App Manifest
@@ -220,9 +215,11 @@ async function main() {
       '/',
       '/businesses',
       '/businesses/',
+      '/mcp',
       '/llms.txt',
       '/llms-full.txt',
       '/.well-known/mcp.json',
+      '/.well-known/mcp/server-card.json',
       '/.well-known/agent-card.json',
       '/.well-known/ai-plugin.json',
       '/.well-known/api-catalog',
@@ -239,13 +236,11 @@ async function main() {
       '/two-factor-auth',
       '/account',
       '/admin',
+      '/email/',
       '/business$',
       '/business/',
       '/business?',
       '/watchlist',
-      '/mcp$',
-      '/mcp/',
-      '/mcp?',
       '/api/mcp$',
       '/api/mcp/',
       '/api/mcp?',
@@ -256,10 +251,14 @@ async function main() {
       '/api/leaderboard-rows$',
       '/api/reviews/',
       '/api/v1/rate/admin',
+      '/api/v1/rate/email/',
+      '/api/v1/rate/onboarding/',
+      '/api/v1/rate/rewards/',
       '/api/v1/rate/business$',
       '/api/v1/rate/business/',
       '/api/v1/rate/business?',
       '/api/v1/rate/revalidate',
+      '/api/v1/rate/watchlist$',
       '/api/v1/rate/watchlist/unsubscribe',
       '/api/v1/rate/watchlist/intent-',
       '/api/v1/rate/assistant',
@@ -275,10 +274,13 @@ async function main() {
       '/api/v1/rate/lookup$',
       '/api/v1/rate/inspect$',
       '/api/v1/rate/markdown$',
+      '/api/v1/rate/origin-lookup$',
       '/api/v1/rate/reviews$',
     ];
     const expectedAgents = [
       '*',
+      'GoogleOther',
+      'Bingbot',
       'GPTBot',
       'OAI-SearchBot',
       'ChatGPT-User',

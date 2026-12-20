@@ -37,7 +37,7 @@ function buildSecurityTxtBody(): string {
   return [
     'Contact: https://github.com/DOS/Rate/security/advisories/new',
     `Expires: ${expires}`,
-    'Preferred-Languages: vi, en, cs',
+    'Preferred-Languages: vi, en',
     'Canonical: https://rate.vn/.well-known/security.txt',
     'Policy: https://github.com/DOS/Rate/blob/main/SECURITY.md',
     '',

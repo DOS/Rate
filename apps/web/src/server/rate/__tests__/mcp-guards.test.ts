@@ -252,7 +252,7 @@ test('MCP protocol, tools, and discovery builders remain immune to Object.protot
 
       const catalog = buildRateApiCatalogLinkset();
       assert.equal(Array.isArray(catalog.linkset), true);
-      assert.equal(catalog.linkset.length, 2);
+      assert.equal(catalog.linkset.length, 3);
     }
   );
 

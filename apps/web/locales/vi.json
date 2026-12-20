@@ -2843,7 +2843,7 @@
     "authPublicMcp": "Công khai chỉ đọc (giới hạn theo IP)",
     "cacheNoStoreMcp": "no-store (đọc qua withRateDataCache)",
     "ep20Params": "Body JSON-RPC 2.0: initialize, ping, tools/list, tools/call, resources/list, resources/templates/list, resources/read, prompts/list, prompts/get (<= 16 KB)",
-    "ep20Summary": "Máy chủ MCP qua HTTP không trạng thái, cung cấp 18 công cụ chỉ đọc và 7 mẫu tài nguyên động trên 22 sàn tại Việt Nam kèm trích dẫn nguồn rate.vn.",
+    "ep20Summary": "Máy chủ MCP qua HTTP không trạng thái, cung cấp 19 công cụ chỉ đọc và 7 mẫu tài nguyên động trên 22 sàn tại Việt Nam kèm trích dẫn nguồn rate.vn.",
     "ep21Params": "Không có tham số",
     "ep21Summary": "Tệp mô tả tự động nhận diện máy chủ MCP (phiên bản giao thức 2025-06-18, địa chỉ HTTP, giới hạn tần suất, công cụ, tài nguyên, mẫu tài nguyên động và prompt).",
     "ep22Params": "Không có tham số",
@@ -2866,7 +2866,7 @@
     "mcpBtnLlmsTxt": "Mở /llms.txt",
     "mcpBtnWellKnown": "Xem /.well-known/mcp.json",
     "mcpGuardNote": "Chốt an toàn chỉ đọc: JSON-RPC 2.0 qua POST /api/mcp, kích thước body <= 16 KB, tối đa 10 kết quả mỗi lần gọi, giới hạn tần suất theo IP (60 yêu cầu/phút, 30 lần kiểm tra URL/phút), bắt buộc đính kèm canonical_citation_url và mốc thời gian observed_at trên mọi mục trả về.",
-    "mcpToolsHeading": "18 công cụ MCP chỉ đọc",
+    "mcpToolsHeading": "19 công cụ MCP chỉ đọc",
     "mcpReadOnlyBadge": "Chỉ đọc",
     "mcpConfigHeading": "Cấu hình kết nối nhanh",
     "mcpClientConfigLabel": ".mcp.json / .cursor/mcp.json / claude_desktop_config.json / DOSClaw",
@@ -2889,7 +2889,8 @@
       "get_category_leaderboard": "Xếp hạng các mục đã xuất bản trong một danh mục chuẩn (hoặc toàn bộ 38 danh mục) theo tiêu chí tổng hợp, người mua, chuyên gia hoặc tiêu chí riêng với bộ lọc phân khúc giá, thương hiệu, từ khóa và ngôn ngữ trên thang 5 sao.",
       "get_reviewer_profile": "Tra cứu hồ sơ công khai của người đánh giá cộng đồng hoặc chuyên trang chuyên gia theo slug, gồm hạng uy tín, mức xác minh danh tính, thành tựu, đánh giá xác thực gần đây và điểm chuyên gia 5 sao.",
       "get_price_history_summary": "Tổng hợp lịch sử giá 30 hoặc 90 ngày theo slug sản phẩm trên 22 sàn, trả về dải giá thấp nhất, trung vị và cao nhất, giá đáy hiện tại, bách phân vị, tín hiệu mua hàng, số nơi bán và mốc cập nhật.",
-      "get_item_review_highlights": "Lấy ưu nhược điểm gom cụm từ dữ liệu đánh giá cùng các trích dẫn đánh giá xác thực có độ tin cậy cao cho một slug mục, trả về điểm 5 sao chuẩn và đường dẫn dẫn nguồn không lộ thông tin cá nhân."
+      "get_item_review_highlights": "Lấy ưu nhược điểm gom cụm từ dữ liệu đánh giá cùng các trích dẫn đánh giá xác thực có độ tin cậy cao cho một slug mục, trả về điểm 5 sao chuẩn và đường dẫn dẫn nguồn không lộ thông tin cá nhân.",
+      "verify_product_origin": "Kiểm tra nguồn gốc sản phẩm theo mã vạch bán lẻ GTIN-8/12/13/14, mã MPN công khai, slug Rate.vn hoặc mã chứng thực DOS Chain, trả về giải mã tiền tố GS1, xuất xứ sản xuất đã đối chiếu, giấy phép nghị định 43, điểm 5 sao và đường dẫn dẫn nguồn không lộ dữ liệu cá nhân."
     },
     "commercialBadge": "Truy cập sớm",
     "commercialTitle": "API dữ liệu thương mại & cam kết độ mới SLA",

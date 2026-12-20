@@ -1164,13 +1164,19 @@ const SITE_KNOWS_ABOUT_EN = [
   'E-commerce fake discount detection',
   'Vietnamese retail market comparison',
   'Product reviews and price comparison',
+  'Product origin and GTIN barcode verification',
+  'Verified 5-star consumer ratings',
+  'Smartphones, cosmetics, consumer electronics, and local businesses',
 ] as const;
 
 const DEFAULT_SITE_ORG_DESCRIPTION =
-  'Independent product reviews, verified price history, and retail comparison platform for Vietnam.';
+  'Vietnam independent product, service, and place review platform with cross-marketplace price history, fake-sale detection, verified 5-star ratings, and product origin verification.';
+
+const SITE_ORG_KEYWORDS =
+  'Vietnam e-commerce price tracking, fake-sale detection, verified 5-star consumer reviews, product origin verification, GTIN barcode lookup, smartphones, cosmetics, consumer electronics, local businesses';
 
 /**
- * Organization and WebSite JSON-LD for the home page (DOS/Rate#738, #3728).
+ * Organization and WebSite JSON-LD for the home page (DOS/Rate#738, #3728, #4504).
  * `knowsAbout` is free text, so the home page passes it in the page language
  * (`rate.seo.knowsAbout1..4`, DOS/Rate#2797); without it the English list is used.
  */
@@ -1206,6 +1212,7 @@ export function siteJsonLd(
         '@type': 'Organization',
         '@id': organizationId,
         name: 'Rate.vn',
+        alternateName: 'Rate Vietnam',
         url: SITE_URL,
         description: safeOrgDescription,
         logo: absoluteUrl('/icon.png'),
@@ -1225,6 +1232,7 @@ export function siteJsonLd(
           url: `${SITE_URL}/contact-us`,
         },
         knowsAbout: knowsAboutList,
+        keywords: SITE_ORG_KEYWORDS,
       },
       {
         '@type': 'WebSite',
@@ -2047,14 +2055,215 @@ export function sanitizeJsonLdOffers(
   return top;
 }
 
+export const RATE_OPENAPI_SPEC_URL = 'https://api.rate.vn/v1/openapi.json';
+export const RATE_OPEN_CORE_LICENSE_URL = 'https://github.com/DOS/Rate';
+
+export interface SpeakableSpecificationNode {
+  readonly '@type': 'SpeakableSpecification';
+  readonly cssSelector: readonly string[];
+}
+
 /**
- * JSON-LD for a static or utility page (DOS/Rate#2254): a `WebPage` (or its `AboutPage`,
- * `ContactPage`, `CollectionPage` or `FAQPage` subtype) that belongs to the site's `WebSite`
- * and names the `Organization`, by the `@id`s the home page defines. A `FAQPage` lists its
- * questions as `mainEntity`; an entry with an empty question or answer is left out, and
- * with none left the page stays a plain `WebPage`.
+ * Build a validated Schema.org `SpeakableSpecification` node from CSS
+ * selectors. Returns `undefined` when no safe selectors remain.
  */
-export function staticPageJsonLd(input: {
+export function buildSpeakableSpecification(
+  selectors: readonly string[] | null | undefined
+): SpeakableSpecificationNode | undefined {
+  const safeSelectors = sanitizeSpeakableSelectors(selectors, false);
+  if (safeSelectors.length === 0) return undefined;
+  return {
+    '@type': 'SpeakableSpecification',
+    cssSelector: safeSelectors,
+  };
+}
+
+export interface DatasetJsonLdInput {
+  readonly path: string;
+  readonly name: string;
+  readonly description: string;
+  readonly locale?: string | null;
+  readonly dateModified?: string | Date | null;
+  readonly keywords?: readonly string[] | null;
+  readonly variableMeasured?: readonly string[] | null;
+  readonly distributionUrl?: string | null;
+  readonly encodingFormat?: string | null;
+  readonly licenseUrl?: string | null;
+}
+
+export interface DatasetJsonLdNode {
+  readonly '@type': 'Dataset';
+  readonly '@id': string;
+  readonly url: string;
+  readonly name: string;
+  readonly description: string;
+  readonly inLanguage: SupportedSeoLocale;
+  readonly creator: { readonly '@id': string };
+  readonly publisher: { readonly '@id': string };
+  readonly isAccessibleForFree: true;
+  readonly license: string;
+  readonly spatialCoverage: {
+    readonly '@type': 'Place';
+    readonly name: 'Vietnam';
+  };
+  readonly distribution: readonly [
+    {
+      readonly '@type': 'DataDownload';
+      readonly encodingFormat: string;
+      readonly contentUrl: string;
+    },
+  ];
+  readonly dateModified?: string;
+  readonly keywords?: readonly string[];
+  readonly variableMeasured?: readonly string[];
+}
+
+function collectCleanTextList(
+  raw: unknown,
+  maxItems: number,
+  maxLen: number
+): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  let inspected = 0;
+  forEachOwnArrayItem(raw, (entry) => {
+    inspected += 1;
+    const cleaned = cleanJsonLdText(entry, maxLen);
+    if (cleaned) {
+      const key = cleaned.toLowerCase();
+      if (!seen.has(key)) {
+        seen.add(key);
+        appendItem(out, cleaned);
+      }
+    }
+    if (out.length >= maxItems || inspected >= maxItems * 3) {
+      return false;
+    }
+  });
+  return out;
+}
+
+/**
+ * Build a Schema.org `Dataset` node (without `@context`, ready for `@graph`)
+ * for structured data and comparison authority pages (DOS/Rate#4504).
+ * Returns `null` when `name` or `description` is empty after sanitization.
+ */
+export function buildDatasetJsonLd(
+  input: DatasetJsonLdInput
+): DatasetJsonLdNode | null {
+  if (!isPlainRecord(input)) return null;
+  const rawPath = ownProp(input, 'path');
+  const url = normalizeCanonicalSiteUrl(
+    typeof rawPath === 'string' ? rawPath : ''
+  );
+  const name = cleanJsonLdText(ownProp(input, 'name'), 200);
+  const description = cleanJsonLdText(ownProp(input, 'description'), 500);
+  if (!name || !description) return null;
+
+  const rawLocale = ownProp(input, 'locale');
+  const inLanguage: SupportedSeoLocale = rawLocale === 'en' ? 'en' : 'vi';
+  const dateModified = resolveProductDateModified(
+    ownProp(input, 'dateModified'),
+    undefined
+  );
+  const keywords = collectCleanTextList(ownProp(input, 'keywords'), 20, 120);
+  const variableMeasured = collectCleanTextList(
+    ownProp(input, 'variableMeasured'),
+    20,
+    120
+  );
+  const rawDistributionUrl = ownProp(input, 'distributionUrl');
+  const contentUrl =
+    sanitizePublicHttpsUrl(rawDistributionUrl) ?? RATE_OPENAPI_SPEC_URL;
+  const rawEncodingFormat = cleanJsonLdText(
+    ownProp(input, 'encodingFormat'),
+    64
+  );
+  const encodingFormat = rawEncodingFormat || 'application/json';
+  const rawLicenseUrl = ownProp(input, 'licenseUrl');
+  const license =
+    sanitizePublicHttpsUrl(rawLicenseUrl) ?? RATE_OPEN_CORE_LICENSE_URL;
+
+  return {
+    '@type': 'Dataset',
+    '@id': `${url}#dataset`,
+    url,
+    name,
+    description,
+    inLanguage,
+    creator: { '@id': `${SITE_URL}/#organization` },
+    publisher: { '@id': `${SITE_URL}/#organization` },
+    isAccessibleForFree: true,
+    license,
+    spatialCoverage: {
+      '@type': 'Place',
+      name: 'Vietnam',
+    },
+    distribution: [
+      {
+        '@type': 'DataDownload',
+        encodingFormat,
+        contentUrl,
+      },
+    ],
+    ...(dateModified ? { dateModified } : {}),
+    ...(keywords.length > 0 ? { keywords } : {}),
+    ...(variableMeasured.length > 0 ? { variableMeasured } : {}),
+  };
+}
+
+function sanitizeSiteEntityId(raw: unknown): string | undefined {
+  if (
+    typeof raw !== 'string' ||
+    HAS_LONE_SURROGATE_RE.test(raw) ||
+    HAS_CONTROL_CHAR_RE.test(raw)
+  ) {
+    return undefined;
+  }
+  const trimmed = raw.trim();
+  if (
+    trimmed.length === 0 ||
+    trimmed.length > 500 ||
+    !trimmed.startsWith(`${SITE_URL}/`) ||
+    HAS_WHITESPACE_RE.test(trimmed)
+  ) {
+    return undefined;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (
+      parsed.protocol !== 'https:' ||
+      parsed.origin !== SITE_URL ||
+      parsed.username ||
+      parsed.password ||
+      parsed.port
+    ) {
+      return undefined;
+    }
+    const normalizedPath = parsed.pathname
+      .replace(MULTIPLE_SLASHES_RE, '/')
+      .replace(LOCALE_URL_PREFIX_RE, '')
+      .replace(TRAILING_SLASHES_RE, '');
+    const hash = parsed.hash || '';
+    if (!normalizedPath) {
+      return hash ? `${SITE_URL}/${hash}` : SITE_URL;
+    }
+    return `${SITE_URL}${normalizedPath}${hash}`;
+  } catch {
+    return undefined;
+  }
+}
+
+export interface FaqQuestionJsonLdNode {
+  readonly '@type': 'Question';
+  readonly name: string;
+  readonly acceptedAnswer: {
+    readonly '@type': 'Answer';
+    readonly text: string;
+  };
+}
+
+export interface StaticPageJsonLdInput {
   readonly type: StaticPageType;
   readonly path: string;
   readonly name: string;
@@ -2062,21 +2271,54 @@ export function staticPageJsonLd(input: {
   readonly locale: string;
   readonly faq?: readonly FaqEntry[];
   readonly speakableSelectors?: readonly string[] | null;
-}) {
+  readonly dateModified?: string | Date | null;
+  readonly mainEntityId?: string | null;
+}
+
+interface StaticPageJsonLdBaseNode {
+  readonly '@context': 'https://schema.org';
+  readonly '@type': StaticPageType;
+  readonly '@id': string;
+  readonly url: string;
+  readonly name: string;
+  readonly description: string;
+  readonly inLanguage: SupportedSeoLocale;
+  readonly isPartOf: { readonly '@id': string };
+  readonly publisher: { readonly '@id': string };
+  readonly dateModified?: string;
+  readonly speakable?: SpeakableSpecificationNode;
+}
+
+/**
+ * JSON-LD for a static or utility page (DOS/Rate#2254, #4504): a `WebPage` (or its `AboutPage`,
+ * `ContactPage`, `CollectionPage` or `FAQPage` subtype) that belongs to the site's `WebSite`
+ * and names the `Organization`, by the `@id`s the home page defines. A `FAQPage` lists its
+ * questions as `mainEntity`; an entry with an empty question or answer is left out, and
+ * with none left the page stays a plain `WebPage`.
+ */
+export function staticPageJsonLd(
+  input: StaticPageJsonLdInput & { readonly mainEntityId: string }
+): StaticPageJsonLdBaseNode & {
+  readonly mainEntity?: { readonly '@id': string };
+};
+export function staticPageJsonLd(
+  input: StaticPageJsonLdInput
+): StaticPageJsonLdBaseNode & {
+  readonly mainEntity?: readonly FaqQuestionJsonLdNode[];
+};
+export function staticPageJsonLd(
+  input: StaticPageJsonLdInput
+): StaticPageJsonLdBaseNode & {
+  readonly mainEntity?:
+    readonly FaqQuestionJsonLdNode[] | { readonly '@id': string };
+} {
   const record = isPlainRecord(input) ? input : null;
   const rawLocale = record ? ownProp(record, 'locale') : undefined;
-  const locale = rawLocale === 'en' ? 'en' : 'vi';
+  const locale: SupportedSeoLocale = rawLocale === 'en' ? 'en' : 'vi';
   const rawPath = record ? ownProp(record, 'path') : undefined;
   const url = absoluteUrl(typeof rawPath === 'string' ? rawPath : '');
   const rawFaq = record ? ownProp(record, 'faq') : undefined;
-  const mainEntity: Array<{
-    readonly '@type': 'Question';
-    readonly name: string;
-    readonly acceptedAnswer: {
-      readonly '@type': 'Answer';
-      readonly text: string;
-    };
-  }> = [];
+  const mainEntity: FaqQuestionJsonLdNode[] = [];
   forEachOwnArrayItem(rawFaq, (entry) => {
     if (!isPlainRecord(entry)) return;
     const question = cleanJsonLdText(ownProp(entry, 'question'), 300);
@@ -2101,6 +2343,16 @@ export function staticPageJsonLd(input: {
     record ? ownProp(record, 'speakableSelectors') : undefined,
     false
   );
+  const safeDateModified = resolveProductDateModified(
+    record ? ownProp(record, 'dateModified') : undefined,
+    undefined
+  );
+  const safeMainEntityId =
+    type !== 'FAQPage'
+      ? sanitizeSiteEntityId(
+          record ? ownProp(record, 'mainEntityId') : undefined
+        )
+      : undefined;
   return {
     '@context': 'https://schema.org',
     '@type': type,
@@ -2114,7 +2366,12 @@ export function staticPageJsonLd(input: {
     inLanguage: locale,
     isPartOf: { '@id': `${SITE_URL}/#website` },
     publisher: { '@id': `${SITE_URL}/#organization` },
-    ...(type === 'FAQPage' ? { mainEntity } : {}),
+    ...(safeDateModified ? { dateModified: safeDateModified } : {}),
+    ...(type === 'FAQPage'
+      ? { mainEntity }
+      : safeMainEntityId
+        ? { mainEntity: { '@id': safeMainEntityId } }
+        : {}),
     ...(safeSpeakableSelectors.length > 0
       ? {
           speakable: {
@@ -2913,6 +3170,333 @@ function sanitizeProductMpn(
   return trimmed;
 }
 
+const GTIN_PROPERTY_KEYS = ['gtin8', 'gtin12', 'gtin13', 'gtin14'] as const;
+export type ProductGtinPropertyKey = (typeof GTIN_PROPERTY_KEYS)[number];
+
+const GTIN_IDENTIFIER_TYPE_SET: ReadonlySet<string> = new Set([
+  'ean13',
+  'ean8',
+  'upc_a',
+  'gtin14',
+  'jan',
+]);
+
+const ORIGIN_PROVENANCE_PRIORITY: Readonly<Record<string, number>> = {
+  brand_official: 5,
+  regulatory_registry: 4,
+  authorized_distributor: 3,
+  community_verified: 2,
+  open_catalog: 1,
+};
+
+const AUTHORITATIVE_ORIGIN_PROVENANCES: ReadonlySet<string> = new Set([
+  'brand_official',
+  'regulatory_registry',
+]);
+
+const GTIN_PURE_DIGITS_RE = /^[0-9]+$/;
+const GTIN_DIGITS_AND_SEPARATORS_RE = /^[0-9][0-9\s-]{0,63}$/;
+const GTIN_IMEI_PREFIX_RE = /^(?:IMEISV|IMEI)\s*[:#-]?\s*/i;
+const STRICT_ISO2_COUNTRY_RE = /^[A-Z]{2}$/;
+const INVALID_COUNTRY_NAMES: ReadonlySet<string> = new Set([
+  'zz',
+  'unknown',
+  'n/a',
+  'na',
+  'none',
+  'null',
+  'undefined',
+  'tbd',
+  'other',
+  'khong ro',
+  'chua ro',
+  '-',
+]);
+
+export interface CountryOfOriginJsonLdNode {
+  readonly '@type': 'Country';
+  readonly name: string;
+}
+
+/**
+ * Validate a retail GTIN/EAN/UPC string with GS1 Mod-10 checksum verification.
+ * Accepts ONLY digits-only (optional spaces/hyphens) 8, 12, 13, or 14 digit
+ * codes. Strictly rejects 15/16-digit IMEI/IMEISV, serial numbers, and bad
+ * checksums (DOS/Rate#4504).
+ */
+export function validateGtinMod10(raw: unknown): {
+  readonly key: ProductGtinPropertyKey;
+  readonly value: string;
+} | null {
+  if (typeof raw !== 'string') return null;
+  if (HAS_LONE_SURROGATE_RE.test(raw) || HAS_CONTROL_CHAR_RE.test(raw)) {
+    return null;
+  }
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 64 || GTIN_IMEI_PREFIX_RE.test(trimmed)) {
+    return null;
+  }
+  if (!GTIN_DIGITS_AND_SEPARATORS_RE.test(trimmed)) {
+    return null;
+  }
+  const digits = trimmed.replace(/[\s-]+/g, '');
+  if (!GTIN_PURE_DIGITS_RE.test(digits)) return null;
+  if (digits.length === 15 || digits.length === 16) return null;
+
+  let key: ProductGtinPropertyKey;
+  if (digits.length === 8) key = 'gtin8';
+  else if (digits.length === 12) key = 'gtin12';
+  else if (digits.length === 13) key = 'gtin13';
+  else if (digits.length === 14) key = 'gtin14';
+  else return null;
+
+  const body = digits.slice(0, -1);
+  let sum = 0;
+  for (let i = body.length - 1, pos = 1; i >= 0; i -= 1, pos += 1) {
+    const digit = body.charCodeAt(i) - 48;
+    sum += pos % 2 === 1 ? digit * 3 : digit;
+  }
+  const expectedCheck = (10 - (sum % 10)) % 10;
+  const actualCheck = digits.charCodeAt(digits.length - 1) - 48;
+  if (expectedCheck !== actualCheck) return null;
+
+  return { key, value: digits };
+}
+
+function sanitizeCountryOfOriginName(raw: unknown): string | undefined {
+  const cleaned = cleanJsonLdText(raw, 64);
+  if (!cleaned || cleaned.length < 2) return undefined;
+  const lower = cleaned.toLowerCase();
+  if (INVALID_COUNTRY_NAMES.has(lower) || PLACEHOLDER_PRODUCT_IDS.has(lower)) {
+    return undefined;
+  }
+  if (/^\d+$/.test(cleaned) || cleaned.includes('://')) {
+    return undefined;
+  }
+  return cleaned;
+}
+
+export function sanitizeCountryOfOriginNode(
+  raw: unknown
+): CountryOfOriginJsonLdNode | undefined {
+  if (!isPlainRecord(raw)) return undefined;
+  if (ownProp(raw, '@type') !== 'Country') return undefined;
+  const name = sanitizeCountryOfOriginName(ownProp(raw, 'name'));
+  if (!name) return undefined;
+  return {
+    '@type': 'Country',
+    name,
+  };
+}
+
+export interface ProductOriginJsonLdInput {
+  readonly identifiers?: readonly {
+    readonly identifierType?: string | null;
+    readonly identifierValue?: string | null;
+    readonly normalizedValue?: string | null;
+    readonly provenance?: string | null;
+    readonly masterProductId?: string | null;
+    readonly countryOfOrigin?: string | null;
+  }[];
+  readonly originProfile?: {
+    readonly originStatus?: string | null;
+    readonly countryOfOrigin?: string | null;
+    readonly provenance?: string | null;
+  } | null;
+  readonly canonicalOrigin?: {
+    readonly status?: string | null;
+    readonly countryOfOrigin?: string | null;
+  } | null;
+}
+
+export interface ProductOriginJsonLdFields {
+  readonly gtin8?: string;
+  readonly gtin12?: string;
+  readonly gtin13?: string;
+  readonly gtin14?: string;
+  readonly mpn?: string;
+  readonly countryOfOrigin?: CountryOfOriginJsonLdNode;
+}
+
+function provenanceRank(raw: unknown): number {
+  if (typeof raw !== 'string') return 1;
+  return Object.hasOwn(ORIGIN_PROVENANCE_PRIORITY, raw)
+    ? ORIGIN_PROVENANCE_PRIORITY[raw]!
+    : 1;
+}
+
+/**
+ * Resolve validated Mod-10 GTIN (`gtin8`/`12`/`13`/`14`), `brand_mpn` fallback
+ * for `mpn`, and fail-closed `countryOfOrigin` (`{ "@type": "Country", name }`)
+ * from a product origin profile (DOS/Rate#4504).
+ *
+ * Fail-closed invariants:
+ * - Never emits `countryOfOrigin` on `conflicted` or `unknown` origin states.
+ * - Never falls back to `gs1PrefixCountry` (barcode registrant country).
+ * - Never emits IMEI, serial numbers, or failed Mod-10 GTINs.
+ */
+export function resolveProductOriginJsonLd(
+  input: ProductOriginJsonLdInput | null | undefined,
+  options?: { readonly masterProductId?: string | null }
+): ProductOriginJsonLdFields {
+  if (!isPlainRecord(input)) return {};
+  const targetMasterId =
+    isPlainRecord(options) &&
+    typeof ownProp(options, 'masterProductId') === 'string'
+      ? (ownProp(options, 'masterProductId') as string).trim().toLowerCase()
+      : '';
+
+  const rankedIds: Array<{
+    readonly identifierType: string;
+    readonly identifierValue: string;
+    readonly normalizedValue: string;
+    readonly provenance: string;
+    readonly rank: number;
+    readonly masterProductId: string;
+    readonly countryOfOrigin: string | undefined;
+    readonly index: number;
+  }> = [];
+
+  let scanned = 0;
+  forEachOwnArrayItem(ownProp(input, 'identifiers'), (rawItem) => {
+    scanned += 1;
+    if (isPlainRecord(rawItem)) {
+      const rawType = ownProp(rawItem, 'identifierType');
+      const identifierType = typeof rawType === 'string' ? rawType.trim() : '';
+      const rawValue = ownProp(rawItem, 'identifierValue');
+      const identifierValue = typeof rawValue === 'string' ? rawValue : '';
+      const rawNormalized = ownProp(rawItem, 'normalizedValue');
+      const normalizedValue =
+        typeof rawNormalized === 'string' ? rawNormalized : '';
+      const rawProv = ownProp(rawItem, 'provenance');
+      const provenance =
+        typeof rawProv === 'string' ? rawProv.trim() : 'open_catalog';
+      const rawMaster = ownProp(rawItem, 'masterProductId');
+      const masterProductId =
+        typeof rawMaster === 'string' ? rawMaster.trim().toLowerCase() : '';
+      const countryOfOrigin = sanitizeCountryOfOriginName(
+        ownProp(rawItem, 'countryOfOrigin')
+      );
+      if (identifierType) {
+        appendItem(rankedIds, {
+          identifierType,
+          identifierValue,
+          normalizedValue,
+          provenance,
+          rank: provenanceRank(provenance),
+          masterProductId,
+          countryOfOrigin,
+          index: scanned,
+        });
+      }
+    }
+    if (scanned >= 100) return false;
+  });
+
+  rankedIds.sort((a, b) => b.rank - a.rank || a.index - b.index);
+
+  const scopedIds = targetMasterId
+    ? rankedIds.filter((item) => item.masterProductId === targetMasterId)
+    : rankedIds;
+
+  let resolvedGtin: {
+    readonly key: ProductGtinPropertyKey;
+    readonly value: string;
+  } | null = null;
+  let resolvedBrandMpn: string | undefined;
+
+  for (let i = 0; i < scopedIds.length; i += 1) {
+    const item = scopedIds[i]!;
+    if (!resolvedGtin && GTIN_IDENTIFIER_TYPE_SET.has(item.identifierType)) {
+      const valid =
+        validateGtinMod10(item.normalizedValue) ??
+        validateGtinMod10(item.identifierValue);
+      if (valid) {
+        resolvedGtin = valid;
+      }
+    }
+    if (!resolvedBrandMpn && item.identifierType === 'brand_mpn') {
+      resolvedBrandMpn =
+        sanitizeProductMpn(item.identifierValue) ??
+        sanitizeProductMpn(item.normalizedValue);
+    }
+    if (resolvedGtin && resolvedBrandMpn) break;
+  }
+
+  let countryName: string | undefined;
+  const hasExplicitCanonical =
+    Object.hasOwn(input, 'canonicalOrigin') &&
+    ownProp(input, 'canonicalOrigin') !== undefined;
+
+  if (hasExplicitCanonical) {
+    const canonical = ownProp(input, 'canonicalOrigin');
+    if (
+      isPlainRecord(canonical) &&
+      ownProp(canonical, 'status') === 'resolved'
+    ) {
+      countryName = sanitizeCountryOfOriginName(
+        ownProp(canonical, 'countryOfOrigin')
+      );
+    }
+  } else {
+    const idsWithOrigin = rankedIds.filter(
+      (item) => item.countryOfOrigin !== undefined
+    );
+    const authoritative = idsWithOrigin.find((item) =>
+      AUTHORITATIVE_ORIGIN_PROVENANCES.has(item.provenance)
+    );
+    if (authoritative?.countryOfOrigin) {
+      countryName = authoritative.countryOfOrigin;
+    } else {
+      const topId = idsWithOrigin[0];
+      const rawStandalone = ownProp(input, 'originProfile');
+      const standalone = isPlainRecord(rawStandalone) ? rawStandalone : null;
+      const standaloneProv = standalone
+        ? typeof ownProp(standalone, 'provenance') === 'string'
+          ? (ownProp(standalone, 'provenance') as string).trim()
+          : 'open_catalog'
+        : 'open_catalog';
+      const standaloneDominates =
+        standalone !== null &&
+        (!topId || provenanceRank(standaloneProv) >= topId.rank);
+
+      if (standalone && standaloneDominates) {
+        const status = ownProp(standalone, 'originStatus');
+        if (status === 'resolved') {
+          const rawIso = ownProp(standalone, 'countryOfOrigin');
+          if (
+            typeof rawIso === 'string' &&
+            STRICT_ISO2_COUNTRY_RE.test(rawIso) &&
+            rawIso !== 'ZZ'
+          ) {
+            countryName = rawIso;
+          }
+        } else if (status === 'conflicted') {
+          // Fail-closed: never fall through to equal- or lower-trust identifiers.
+          countryName = undefined;
+        } else if (topId?.countryOfOrigin) {
+          countryName = topId.countryOfOrigin;
+        }
+      } else if (topId?.countryOfOrigin) {
+        countryName = topId.countryOfOrigin;
+      }
+    }
+  }
+
+  return {
+    ...(resolvedGtin ? { [resolvedGtin.key]: resolvedGtin.value } : {}),
+    ...(resolvedBrandMpn ? { mpn: resolvedBrandMpn } : {}),
+    ...(countryName
+      ? {
+          countryOfOrigin: {
+            '@type': 'Country' as const,
+            name: countryName,
+          },
+        }
+      : {}),
+  };
+}
+
 export interface ProductJsonLdIdentifiersInput {
   readonly entityType?: string | null;
   readonly slug?: string | null;
@@ -2920,16 +3504,24 @@ export interface ProductJsonLdIdentifiersInput {
   readonly model?: string | null;
   readonly metadata?: Readonly<Record<string, unknown>> | null;
   readonly specifications?: Readonly<Record<string, unknown>> | null;
+  readonly originProfile?: ProductOriginJsonLdInput | null;
+  readonly masterProductId?: string | null;
 }
 
 export interface ProductJsonLdIdentifiers {
   readonly sku?: string;
   readonly mpn?: string;
+  readonly gtin8?: string;
+  readonly gtin12?: string;
+  readonly gtin13?: string;
+  readonly gtin14?: string;
+  readonly countryOfOrigin?: CountryOfOriginJsonLdNode;
 }
 
 /**
- * Resolve verifiable `sku` and `mpn` identifiers for Schema.org `Product`
- * JSON-LD strictly for `entity_type === 'product'` (DOS/Rate#3748).
+ * Resolve verifiable `sku`, `mpn`, validated Mod-10 `gtin*`, and fail-closed
+ * `countryOfOrigin` identifiers for Schema.org `Product` JSON-LD strictly for
+ * `entity_type === 'product'` (DOS/Rate#3748, #4504).
  * Never emits placeholder, UUID, or fabricated identifiers, and never emits
  * retail identifiers for places, services, or organizations.
  */
@@ -2960,6 +3552,17 @@ export function resolveProductJsonLdIdentifiers(
     sanitizeProductSku(ownProp(input, 'slug')) ??
     safeModelKeyFallback;
 
+  const rawOriginProfile = ownProp(input, 'originProfile');
+  const rawMasterProductId = ownProp(input, 'masterProductId');
+  const originFields = isPlainRecord(rawOriginProfile)
+    ? resolveProductOriginJsonLd(
+        rawOriginProfile as ProductOriginJsonLdInput,
+        typeof rawMasterProductId === 'string'
+          ? { masterProductId: rawMasterProductId }
+          : undefined
+      )
+    : {};
+
   const mpn =
     sanitizeProductMpn(metadata ? ownProp(metadata, 'mpn') : undefined) ??
     sanitizeProductMpn(
@@ -2977,11 +3580,19 @@ export function resolveProductJsonLdIdentifiers(
     sanitizeProductMpn(
       customFields ? ownProp(customFields, 'part_number') : undefined
     ) ??
-    sanitizeProductMpn(ownProp(input, 'model'), true);
+    sanitizeProductMpn(ownProp(input, 'model'), true) ??
+    originFields.mpn;
 
   return {
     ...(sku ? { sku } : {}),
     ...(mpn ? { mpn } : {}),
+    ...(originFields.gtin8 ? { gtin8: originFields.gtin8 } : {}),
+    ...(originFields.gtin12 ? { gtin12: originFields.gtin12 } : {}),
+    ...(originFields.gtin13 ? { gtin13: originFields.gtin13 } : {}),
+    ...(originFields.gtin14 ? { gtin14: originFields.gtin14 } : {}),
+    ...(originFields.countryOfOrigin
+      ? { countryOfOrigin: originFields.countryOfOrigin }
+      : {}),
   };
 }
 
@@ -2996,6 +3607,8 @@ export interface CompareVersusWebPageNode {
   readonly publisher: { readonly '@id': string };
   readonly breadcrumb: { readonly '@id': string };
   readonly mainEntity?: { readonly '@id': string };
+  readonly dateModified?: string;
+  readonly speakable?: SpeakableSpecificationNode;
 }
 
 /**
@@ -3003,7 +3616,7 @@ export interface CompareVersusWebPageNode {
  * the comparison page to the site `WebSite`, `Organization`, `BreadcrumbList`
  * (`#breadcrumb`), and summary `ItemList` (`#itemlist`) while enforcing
  * canonical cookie-only URLs (`https://rate.vn/...`, never `/en/` or `/cs/`)
- * (DOS/Rate#3748, #1059, #4132).
+ * (DOS/Rate#3748, #1059, #4132, #4504).
  */
 export function buildCompareVersusWebPageNode(input: {
   readonly canonicalPath: string;
@@ -3012,6 +3625,8 @@ export function buildCompareVersusWebPageNode(input: {
   readonly locale?: string | null;
   readonly mainEntityId?: string | null;
   readonly breadcrumbId?: string | null;
+  readonly dateModified?: string | Date | null;
+  readonly speakableSelectors?: readonly string[] | null;
 }): CompareVersusWebPageNode {
   const record = isPlainRecord(input) ? input : null;
   const rawLocale = record ? ownProp(record, 'locale') : undefined;
@@ -3028,41 +3643,19 @@ export function buildCompareVersusWebPageNode(input: {
     record ? ownProp(record, 'description') : undefined,
     500
   );
-  const rawMainEntityId = record ? ownProp(record, 'mainEntityId') : undefined;
-  let safeMainEntityId: string | undefined;
-  if (
-    typeof rawMainEntityId === 'string' &&
-    !HAS_LONE_SURROGATE_RE.test(rawMainEntityId) &&
-    !HAS_CONTROL_CHAR_RE.test(rawMainEntityId)
-  ) {
-    const trimmed = rawMainEntityId.trim();
-    if (
-      trimmed.length > 0 &&
-      trimmed.length <= 500 &&
-      trimmed.startsWith(`${SITE_URL}/`) &&
-      !HAS_WHITESPACE_RE.test(trimmed)
-    ) {
-      try {
-        const parsed = new URL(trimmed);
-        if (
-          parsed.protocol === 'https:' &&
-          parsed.origin === SITE_URL &&
-          !parsed.username &&
-          !parsed.password &&
-          !parsed.port
-        ) {
-          const normalizedPath = parsed.pathname
-            .replace(MULTIPLE_SLASHES_RE, '/')
-            .replace(LOCALE_URL_PREFIX_RE, '')
-            .replace(TRAILING_SLASHES_RE, '');
-          const hash = parsed.hash || '';
-          safeMainEntityId = `${SITE_URL}${normalizedPath}${hash}`;
-        }
-      } catch {
-        // Omit invalid mainEntityId.
-      }
-    }
-  }
+  const safeMainEntityId = sanitizeSiteEntityId(
+    record ? ownProp(record, 'mainEntityId') : undefined
+  );
+  const safeDateModified = resolveProductDateModified(
+    record ? ownProp(record, 'dateModified') : undefined,
+    undefined
+  );
+  const safeSpeakable = buildSpeakableSpecification(
+    record
+      ? (ownProp(record, 'speakableSelectors') as
+          readonly string[] | null | undefined)
+      : undefined
+  );
   return {
     '@type': 'WebPage',
     '@id': `${canonicalUrl}#webpage`,
@@ -3074,7 +3667,21 @@ export function buildCompareVersusWebPageNode(input: {
     publisher: { '@id': `${SITE_URL}/#organization` },
     breadcrumb: { '@id': `${canonicalUrl}#breadcrumb` },
     ...(safeMainEntityId ? { mainEntity: { '@id': safeMainEntityId } } : {}),
+    ...(safeDateModified ? { dateModified: safeDateModified } : {}),
+    ...(safeSpeakable ? { speakable: safeSpeakable } : {}),
   };
+}
+
+/**
+ * Resolve the newest valid ISO-8601 `dateModified` timestamp from a primary
+ * date and/or candidate list, rejecting epoch fallbacks, invalid calendar
+ * rollovers, and far-future timestamps (DOS/Rate#4504).
+ */
+export function resolveJsonLdDateModified(
+  dateModified: unknown,
+  updatedAtCandidates?: readonly (string | Date | null | undefined)[] | null
+): string | undefined {
+  return resolveProductDateModified(dateModified, updatedAtCandidates);
 }
 
 function resolveProductDateModified(
@@ -3490,6 +4097,24 @@ function sanitizeNestedVariantNodes(
         if (safeMpn) setOwnProperty(cloned, 'mpn', safeMpn);
         else delete cloned.mpn;
       }
+      for (let g = 0; g < GTIN_PROPERTY_KEYS.length; g += 1) {
+        const gtinKey = GTIN_PROPERTY_KEYS[g]!;
+        if (ownProp(cloned, gtinKey) !== undefined) {
+          const validGtin = validateGtinMod10(ownProp(cloned, gtinKey));
+          if (validGtin && validGtin.key === gtinKey) {
+            setOwnProperty(cloned, gtinKey, validGtin.value);
+          } else {
+            delete cloned[gtinKey];
+          }
+        }
+      }
+      if (ownProp(cloned, 'countryOfOrigin') !== undefined) {
+        const safeCountry = sanitizeCountryOfOriginNode(
+          ownProp(cloned, 'countryOfOrigin')
+        );
+        if (safeCountry) setOwnProperty(cloned, 'countryOfOrigin', safeCountry);
+        else delete cloned.countryOfOrigin;
+      }
       if (ownProp(cloned, 'aggregateRating') !== undefined) {
         const safeAgg = sanitizeEntityAggregateRating(
           ownProp(cloned, 'aggregateRating')
@@ -3773,9 +4398,46 @@ export function buildProductDetailJsonLd(input: ProductDetailJsonLdInput) {
       );
       if (safeMpn) setOwnProperty(cloned, 'mpn', safeMpn);
       else delete cloned.mpn;
+
+      for (let g = 0; g < GTIN_PROPERTY_KEYS.length; g += 1) {
+        const gtinKey = GTIN_PROPERTY_KEYS[g]!;
+        if (ownProp(cloned, gtinKey) !== undefined) {
+          const validGtin = validateGtinMod10(ownProp(cloned, gtinKey));
+          if (validGtin && validGtin.key === gtinKey) {
+            setOwnProperty(cloned, gtinKey, validGtin.value);
+          } else {
+            delete cloned[gtinKey];
+          }
+        }
+      }
+
+      if (ownProp(cloned, 'countryOfOrigin') !== undefined) {
+        const safeCountry = sanitizeCountryOfOriginNode(
+          ownProp(cloned, 'countryOfOrigin')
+        );
+        if (safeCountry) setOwnProperty(cloned, 'countryOfOrigin', safeCountry);
+        else delete cloned.countryOfOrigin;
+      }
+    } else if (rawEntityType === 'ProductGroup') {
+      delete cloned.sku;
+      delete cloned.mpn;
+      for (let g = 0; g < GTIN_PROPERTY_KEYS.length; g += 1) {
+        delete cloned[GTIN_PROPERTY_KEYS[g]!];
+      }
+      if (ownProp(cloned, 'countryOfOrigin') !== undefined) {
+        const safeCountry = sanitizeCountryOfOriginNode(
+          ownProp(cloned, 'countryOfOrigin')
+        );
+        if (safeCountry) setOwnProperty(cloned, 'countryOfOrigin', safeCountry);
+        else delete cloned.countryOfOrigin;
+      }
     } else {
       delete cloned.sku;
       delete cloned.mpn;
+      for (let g = 0; g < GTIN_PROPERTY_KEYS.length; g += 1) {
+        delete cloned[GTIN_PROPERTY_KEYS[g]!];
+      }
+      delete cloned.countryOfOrigin;
     }
 
     entityId = resolveEntityNodeId(

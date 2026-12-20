@@ -1055,21 +1055,23 @@ async function testGetItemReviewHighlightsEndToEnd(): Promise<void> {
 }
 
 function testRegistryAndDiscoveryParity(): void {
-  assert.equal(MCP_TOOL_DEFINITIONS.length, 18);
+  assert.equal(MCP_TOOL_DEFINITIONS.length, 19);
   const names = MCP_TOOL_DEFINITIONS.map((t) => t.name);
   assert.ok(names.includes('get_price_history_summary'));
   assert.ok(names.includes('get_item_review_highlights'));
+  assert.ok(names.includes('verify_product_origin'));
 
   const descriptor = buildRateWellKnownMcpDescriptor();
   const tools = descriptor.tools as ReadonlyArray<{ name: string }>;
-  assert.equal(tools.length, 18);
+  assert.equal(tools.length, 19);
 
   const llmsTxt = buildRateLlmsTxt();
   const llmsFullTxt = buildRateLlmsFullTxt();
   for (const doc of [llmsTxt, llmsFullTxt]) {
     assert.ok(doc.includes('get_price_history_summary'));
     assert.ok(doc.includes('get_item_review_highlights'));
-    assert.ok(doc.includes('13 localized tools'));
+    assert.ok(doc.includes('verify_product_origin'));
+    assert.ok(doc.includes('14 localized tools'));
     assert.equal(TEN_SCALE_FORBIDDEN_RE.test(doc), false);
     assert.equal(/[\u2013\u2014]/.test(doc), false);
   }

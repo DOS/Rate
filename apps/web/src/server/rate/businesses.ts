@@ -1,5 +1,7 @@
 import 'server-only';
 import { randomBytes } from 'node:crypto';
+import { revalidateTag } from 'next/cache';
+import { cache } from 'react';
 import type { NextRequest } from 'next/server';
 import {
   ADMIN_BUSINESS_TRANSITION_STATUSES,
@@ -66,6 +68,12 @@ import {
   PUBLIC_API_RATE_LIMIT_HEADERS,
 } from './api-handler';
 import {
+  RATE_CACHE_TAGS,
+  businessCacheTag,
+  canonicalizeCacheParams,
+  withRateDataCache,
+} from './cache-tags';
+import {
   getPlacePhotosAdminClient,
   getPlacePhotosReadClient,
   isSchemaUnavailableError,
@@ -99,6 +107,7 @@ export type BusinessesClient = PlacePhotosAdminClient;
 export interface BusinessesTestOverrides {
   adminClient?: BusinessesClient | null;
   readClient?: BusinessesClient | null;
+  revalidateTag?: (tag: string, profile: string | { expire?: number }) => void;
   authenticate?: (
     request: Request,
     action: string,
@@ -688,6 +697,64 @@ function toOwnerBusinessListing(
 // 1. Public Read Functions (Fail-Open, Least-Privilege Anon Client)
 // =============================================================================
 
+const PUBLIC_BUSINESS_CACHE_REVALIDATE_SEC = 300;
+
+/**
+ * Internal sentinel thrown inside `withRateDataCache` callbacks whenever a
+ * public business read degrades due to transient DB/client unavailability.
+ * Next.js `unstable_cache` does not cache rejected promises, while the outer
+ * public function catches this sentinel and returns its fail-open fallback.
+ */
+class BusinessCacheBypassError<T> extends Error {
+  readonly fallback: T;
+
+  constructor(fallback: T) {
+    super('Business read degraded; skip Data Cache write');
+    this.name = 'BusinessCacheBypassError';
+    this.fallback = fallback;
+  }
+}
+
+function hasBusinessesReadTestOverride(): boolean {
+  return (
+    testOverrides !== null &&
+    ('readClient' in testOverrides || 'adminClient' in testOverrides)
+  );
+}
+
+/**
+ * Purges public business Data Cache entries after moderation or owner
+ * mutations so verification transitions, suspensions, and listing edits take
+ * effect immediately instead of waiting for the 300s TTL (DOS/Rate#4506).
+ * Always invalidates the broad `rate:businesses` tag (which also covers
+ * domain-based lookups) plus any affected per-business slug tags.
+ */
+function invalidatePublicBusinessesCache(
+  slugs?: readonly (string | null | undefined)[]
+): void {
+  const fn = testOverrides?.revalidateTag ?? revalidateTag;
+  const tags = new Set<string>([RATE_CACHE_TAGS.BUSINESSES]);
+  if (Array.isArray(slugs)) {
+    for (const rawSlug of slugs) {
+      const clean =
+        typeof rawSlug === 'string' ? rawSlug.trim().toLowerCase() : '';
+      if (clean && isValidPublicBusinessSlug(clean)) {
+        const tag = businessCacheTag(clean);
+        if (tag !== 'rate:business:') {
+          tags.add(tag);
+        }
+      }
+    }
+  }
+  for (const tag of tags) {
+    try {
+      fn(tag, { expire: 0 });
+    } catch {
+      // Ignore revalidateTag errors outside Next.js request context.
+    }
+  }
+}
+
 export interface ListPublicBusinessesOptions {
   readonly q?: string | null;
   readonly type?: BusinessType | null;
@@ -697,44 +764,29 @@ export interface ListPublicBusinessesOptions {
   readonly offset?: number;
 }
 
-export async function listPublicBusinesses(
-  options: ListPublicBusinessesOptions = {}
-): Promise<{
+export interface ListPublicBusinessesResult {
   readonly businesses: readonly PublicBusinessProfile[];
   readonly total: number;
   readonly degraded?: boolean;
-}> {
+}
+
+interface NormalizedListPublicBusinessesQuery {
+  readonly q: string;
+  readonly type: BusinessType | null;
+  readonly roles: readonly BusinessType[];
+  readonly limit: number;
+  readonly offset: number;
+}
+
+async function loadPublicBusinessesUncached(
+  queryParams: NormalizedListPublicBusinessesQuery
+): Promise<ListPublicBusinessesResult> {
   const readClient = getBusinessesReadClient();
   if (!readClient) {
     return { businesses: [], total: 0, degraded: true };
   }
 
-  const requestedRoles = new Set<BusinessType>();
-  let hasRoleFilterInput = false;
-
-  if (options.role != null && String(options.role).trim() !== '') {
-    hasRoleFilterInput = true;
-    if (isBusinessType(options.role)) {
-      requestedRoles.add(options.role);
-    }
-  }
-  if (Array.isArray(options.roles) && options.roles.length > 0) {
-    hasRoleFilterInput = true;
-    for (const candidate of options.roles) {
-      if (isBusinessType(candidate)) {
-        requestedRoles.add(candidate);
-      }
-    }
-  }
-
-  const validRoles = Array.from(requestedRoles);
-  if (hasRoleFilterInput && validRoles.length === 0) {
-    return { businesses: [], total: 0 };
-  }
-
-  const limit = Math.max(1, Math.min(Math.round(options.limit ?? 24), 50));
-  const offset = Math.max(0, Math.round(options.offset ?? 0));
-  const rawQuery = typeof options.q === 'string' ? options.q.trim() : '';
+  const { limit, offset, type, roles: validRoles, q: rawQuery } = queryParams;
   const normalizedDomainQuery = rawQuery
     ? normalizeBusinessDomain(rawQuery)
     : null;
@@ -751,8 +803,8 @@ export async function listPublicBusinesses(
       .select(PUBLIC_BUSINESS_COLUMNS, { count: 'exact' })
       .eq('verification_status', 'verified');
 
-    if (options.type && isBusinessType(options.type)) {
-      query = query.eq('primary_type', options.type);
+    if (type && isBusinessType(type)) {
+      query = query.eq('primary_type', type);
     }
 
     if (validRoles.length > 0) {
@@ -839,6 +891,92 @@ export async function listPublicBusinesses(
       ...(listingCountDegraded ? { degraded: true } : {}),
     };
   } catch {
+    return { businesses: [], total: 0, degraded: true };
+  }
+}
+
+const _getCachedPublicBusinessesByKey = cache((serializedParams: string) =>
+  withRateDataCache(
+    async (rawParams: string) => {
+      const parsed = JSON.parse(
+        rawParams
+      ) as NormalizedListPublicBusinessesQuery;
+      const result = await loadPublicBusinessesUncached(parsed);
+      if (result.degraded) {
+        throw new BusinessCacheBypassError(result);
+      }
+      return result;
+    },
+    ['rate-public-businesses-list-v1'],
+    {
+      revalidate: PUBLIC_BUSINESS_CACHE_REVALIDATE_SEC,
+      tags: [RATE_CACHE_TAGS.BUSINESSES],
+    }
+  )(serializedParams)
+);
+
+export async function listPublicBusinesses(
+  options: ListPublicBusinessesOptions = {}
+): Promise<ListPublicBusinessesResult> {
+  const requestedRoles = new Set<BusinessType>();
+  let hasRoleFilterInput = false;
+
+  if (options.role != null && String(options.role).trim() !== '') {
+    hasRoleFilterInput = true;
+    if (isBusinessType(options.role)) {
+      requestedRoles.add(options.role);
+    }
+  }
+  if (Array.isArray(options.roles) && options.roles.length > 0) {
+    hasRoleFilterInput = true;
+    for (const candidate of options.roles) {
+      if (isBusinessType(candidate)) {
+        requestedRoles.add(candidate);
+      }
+    }
+  }
+
+  const validRoles = Array.from(requestedRoles);
+  if (hasRoleFilterInput && validRoles.length === 0) {
+    return { businesses: [], total: 0 };
+  }
+
+  const safeLimit =
+    typeof options.limit === 'number' && Number.isFinite(options.limit)
+      ? Math.max(1, Math.min(Math.round(options.limit), 50))
+      : 24;
+  const safeOffset =
+    typeof options.offset === 'number' && Number.isFinite(options.offset)
+      ? Math.max(0, Math.round(options.offset))
+      : 0;
+
+  const normalizedQuery: NormalizedListPublicBusinessesQuery = {
+    q: typeof options.q === 'string' ? options.q.trim().slice(0, 200) : '',
+    type: options.type && isBusinessType(options.type) ? options.type : null,
+    roles: validRoles,
+    limit: safeLimit,
+    offset: safeOffset,
+  };
+
+  // Skip Data Cache for test overrides and arbitrary free-text `q` searches so
+  // unbounded user search strings cannot fill the Next.js Data Cache.
+  if (hasBusinessesReadTestOverride() || normalizedQuery.q.length > 0) {
+    return loadPublicBusinessesUncached(normalizedQuery);
+  }
+
+  const cacheQuery: NormalizedListPublicBusinessesQuery = {
+    ...normalizedQuery,
+    roles: [...validRoles].sort(),
+  };
+
+  try {
+    return await _getCachedPublicBusinessesByKey(
+      canonicalizeCacheParams(cacheQuery)
+    );
+  } catch (err) {
+    if (err instanceof BusinessCacheBypassError) {
+      return err.fallback as ListPublicBusinessesResult;
+    }
     return { businesses: [], total: 0, degraded: true };
   }
 }
@@ -975,21 +1113,16 @@ export function safeDecodeBusinessSlugOrDomain(
   return trimmed;
 }
 
-export async function getPublicBusinessDetailResult(
-  slugOrDomain: string
+async function loadPublicBusinessDetailResultUncached(
+  normalizedInput: string
 ): Promise<PublicBusinessDetailResult> {
-  const trimmed = safeDecodeBusinessSlugOrDomain(slugOrDomain);
-  if (!trimmed) {
-    return { status: 'invalid_slug' };
-  }
-
   const readClient = getBusinessesReadClient();
   if (!readClient) {
     return { status: 'degraded' };
   }
 
-  const normalizedSlug = trimmed.toLowerCase();
-  const normalizedDomain = normalizeBusinessDomain(trimmed);
+  const normalizedSlug = normalizedInput.toLowerCase();
+  const normalizedDomain = normalizeBusinessDomain(normalizedInput);
 
   try {
     let businessRow: Record<string, unknown> | null = null;
@@ -1081,6 +1214,64 @@ export async function getPublicBusinessDetailResult(
   }
 }
 
+const _getCachedPublicBusinessDetailByKey = cache(
+  (normalizedLookupKey: string, slugTag: string | null) =>
+    withRateDataCache(
+      async (lookupKey: string) => {
+        const result = await loadPublicBusinessDetailResultUncached(lookupKey);
+        // Never cache transient errors or negative `not_found` lookups so a
+        // newly verified business is visible immediately and 404 probes cannot
+        // fill the Data Cache.
+        if (
+          result.status === 'degraded' ||
+          result.status === 'not_found' ||
+          (result.status === 'ok' && result.degraded === true)
+        ) {
+          throw new BusinessCacheBypassError(result);
+        }
+        return result;
+      },
+      ['rate-public-business-detail-v1', normalizedLookupKey],
+      {
+        revalidate: PUBLIC_BUSINESS_CACHE_REVALIDATE_SEC,
+        tags: [
+          RATE_CACHE_TAGS.BUSINESSES,
+          ...(slugTag && slugTag !== 'rate:business:' ? [slugTag] : []),
+        ],
+      }
+    )(normalizedLookupKey)
+);
+
+export async function getPublicBusinessDetailResult(
+  slugOrDomain: string
+): Promise<PublicBusinessDetailResult> {
+  const trimmed = safeDecodeBusinessSlugOrDomain(slugOrDomain);
+  if (!trimmed) {
+    return { status: 'invalid_slug' };
+  }
+
+  const normalizedLookupKey = trimmed.toLowerCase();
+  if (hasBusinessesReadTestOverride()) {
+    return loadPublicBusinessDetailResultUncached(normalizedLookupKey);
+  }
+
+  const slugTag = isValidPublicBusinessSlug(normalizedLookupKey)
+    ? businessCacheTag(normalizedLookupKey)
+    : null;
+
+  try {
+    return await _getCachedPublicBusinessDetailByKey(
+      normalizedLookupKey,
+      slugTag
+    );
+  } catch (err) {
+    if (err instanceof BusinessCacheBypassError) {
+      return err.fallback as PublicBusinessDetailResult;
+    }
+    return { status: 'degraded' };
+  }
+}
+
 export async function getPublicBusinessDetail(
   slugOrDomain: string
 ): Promise<PublicBusinessDetail | null> {
@@ -1088,17 +1279,19 @@ export async function getPublicBusinessDetail(
   return result.status === 'ok' ? result.detail : null;
 }
 
-/**
- * Loads a verified business's own organization `AggregateRating` independently
- * of the 100-row listing-card window in `getPublicBusinessDetail`, so adding
- * newer product/service/place listings never hides the business's rating.
- */
-export async function getPublicBusinessOrganizationRating(
-  business: BusinessIdentityInput & { readonly id: string }
-): Promise<AggregateRatingJsonLdNode | null> {
+interface NormalizedOrgRatingIdentity extends BusinessIdentityInput {
+  readonly id: string;
+}
+
+async function loadPublicBusinessOrganizationRatingUncached(
+  business: NormalizedOrgRatingIdentity
+): Promise<{
+  readonly rating: AggregateRatingJsonLdNode | null;
+  readonly degraded: boolean;
+}> {
   const readClient = getBusinessesReadClient();
-  if (!readClient || !isValidUuid(business.id)) {
-    return null;
+  if (!readClient) {
+    return { rating: null, degraded: true };
   }
 
   const PAGE_SIZE = 100;
@@ -1129,7 +1322,7 @@ export async function getPublicBusinessOrganizationRating(
         .range(offset, offset + pageLimit - 1);
 
       if (error || !Array.isArray(data)) {
-        return null;
+        return { rating: null, degraded: true };
       }
 
       for (const row of data) {
@@ -1146,7 +1339,7 @@ export async function getPublicBusinessOrganizationRating(
     }
 
     if (listingRecords.length === 0) {
-      return null;
+      return { rating: null, degraded: false };
     }
 
     const enrichment = await fetchEnrichedItemMetaMap(
@@ -1163,8 +1356,84 @@ export async function getPublicBusinessOrganizationRating(
       .map((row) => toPublicBusinessListing(row, enrichment))
       .filter((item): item is PublicBusinessListing => item !== null);
 
-    return computeBusinessAggregateRating(orgListings, business) ?? null;
+    return {
+      rating: computeBusinessAggregateRating(orgListings, business) ?? null,
+      degraded: enrichment.degraded,
+    };
   } catch {
+    return { rating: null, degraded: true };
+  }
+}
+
+const _getCachedPublicBusinessOrgRatingByKey = cache(
+  (businessId: string, slugTag: string | null, serializedIdentity: string) =>
+    withRateDataCache(
+      async (rawIdentity: string) => {
+        const parsed = JSON.parse(rawIdentity) as NormalizedOrgRatingIdentity;
+        const { rating, degraded } =
+          await loadPublicBusinessOrganizationRatingUncached(parsed);
+        if (degraded) {
+          throw new BusinessCacheBypassError<AggregateRatingJsonLdNode | null>(
+            rating
+          );
+        }
+        return rating;
+      },
+      ['rate-public-business-org-rating-v1', businessId],
+      {
+        revalidate: PUBLIC_BUSINESS_CACHE_REVALIDATE_SEC,
+        tags: [
+          RATE_CACHE_TAGS.BUSINESSES,
+          ...(slugTag && slugTag !== 'rate:business:' ? [slugTag] : []),
+        ],
+      }
+    )(serializedIdentity)
+);
+
+/**
+ * Loads a verified business's own organization `AggregateRating` independently
+ * of the 100-row listing-card window in `getPublicBusinessDetail`, so adding
+ * newer product/service/place listings never hides the business's rating.
+ */
+export async function getPublicBusinessOrganizationRating(
+  business: BusinessIdentityInput & { readonly id: string }
+): Promise<AggregateRatingJsonLdNode | null> {
+  if (!isValidUuid(business.id)) {
+    return null;
+  }
+
+  const normalizedIdentity: NormalizedOrgRatingIdentity = {
+    id: business.id,
+    slug: business.slug ?? null,
+    name: business.name ?? null,
+    legal_name: business.legal_name ?? null,
+  };
+
+  if (hasBusinessesReadTestOverride()) {
+    const { rating } =
+      await loadPublicBusinessOrganizationRatingUncached(normalizedIdentity);
+    return rating;
+  }
+
+  const cleanSlug =
+    typeof normalizedIdentity.slug === 'string'
+      ? normalizedIdentity.slug.trim().toLowerCase()
+      : '';
+  const slugTag =
+    cleanSlug && isValidPublicBusinessSlug(cleanSlug)
+      ? businessCacheTag(cleanSlug)
+      : null;
+
+  try {
+    return await _getCachedPublicBusinessOrgRatingByKey(
+      normalizedIdentity.id,
+      slugTag,
+      canonicalizeCacheParams(normalizedIdentity)
+    );
+  } catch (err) {
+    if (err instanceof BusinessCacheBypassError) {
+      return err.fallback as AggregateRatingJsonLdNode | null;
+    }
     return null;
   }
 }
@@ -2272,6 +2541,10 @@ export async function updateOwnerBusiness(
     }
 
     const rec = (updatedRow ?? current) as Record<string, unknown>;
+    invalidatePublicBusinessesCache([
+      asString(rec.slug),
+      asString((current as Record<string, unknown>).slug),
+    ]);
     const resolvedType = isBusinessType(rec.primary_type)
       ? rec.primary_type
       : currentPrimaryType;
@@ -2865,6 +3138,10 @@ export async function createOwnerBusinessListing(
       };
     }
 
+    if (listing.status === 'approved') {
+      invalidatePublicBusinessesCache();
+    }
+
     return { ok: true, listing };
   } catch (error) {
     if (isSchemaUnavailableError(error)) {
@@ -3200,6 +3477,7 @@ export async function updateOwnerBusinessListing(
     }
 
     const rec = updatedRow as Record<string, unknown>;
+    invalidatePublicBusinessesCache();
     const itemId = asString(rec.item_id);
     const masterId = asString(rec.master_product_id);
     const enrichment = await fetchEnrichedItemMetaMap(
@@ -3849,6 +4127,10 @@ export async function moderateAdminBusiness(
     }
 
     const rec = updated as Record<string, unknown>;
+    invalidatePublicBusinessesCache([
+      asString(rec.slug),
+      asString((existing as Record<string, unknown>).slug),
+    ]);
     const primaryType = isBusinessType(rec.primary_type)
       ? rec.primary_type
       : 'other';
@@ -4017,6 +4299,7 @@ export async function moderateAdminBusinessListing(
     }
 
     const rec = updated as Record<string, unknown>;
+    invalidatePublicBusinessesCache();
     return {
       ok: true,
       listing: {
