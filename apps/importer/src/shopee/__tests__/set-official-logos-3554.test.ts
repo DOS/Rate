@@ -952,3 +952,63 @@ test('#3554 domain guard: providerMatchOfService rejects real estate and unknown
   assert.equal(isServiceOrgCompatible(malformedSvc, hostingVina), false);
   assert.equal(providerMatchOfService(malformedSvc, index), null);
 });
+
+test('#4481 fail-closed: chainMatchOfPlace returns null on ambiguous branch_group_key instead of falling through to brand', () => {
+  const alphaCoffee = org('chains:alpha-coffee:standard', 'Alpha Coffee', null, {
+    metadata: { chain_cluster_key: 'alpha-group' },
+  });
+  const alphaTea = org('chains:alpha-tea:standard', 'Alpha Tea', null, {
+    metadata: { chain_cluster_key: 'alpha-group' },
+  });
+  const betaBakery = org('chains:beta-bakery:standard', 'Beta Bakery', null);
+  const index = buildOrgIndex([alphaCoffee, alphaTea, betaBakery]);
+
+  // Sanity check: the brand uniquely matches Beta Bakery when no ambiguous stored key is present.
+  const brandOnlyPlace = master('place', 'place:beta-q1:standard', 'Beta Bakery Q1', 'Beta Bakery');
+  assert.equal(
+    chainMatchOfPlace(brandOnlyPlace, index)?.org.model_key,
+    'chains:beta-bakery:standard'
+  );
+
+  // With an ambiguous branch_group_key within the same allowed domain, fail closed instead of falling through.
+  const ambiguousKeyPlace = master(
+    'place',
+    'place:alpha-q1:standard',
+    'Alpha Group Q1',
+    'Beta Bakery',
+    { branch_group_key: 'alpha-group' }
+  );
+  assert.equal(chainMatchOfPlace(ambiguousKeyPlace, index), null);
+});
+
+test('#4481 fail-closed: providerMatchOfService returns null on ambiguous provider key instead of falling through to brand', () => {
+  const alphaCloud = org('hosting-providers:alpha-cloud:standard', 'Alpha Cloud', null, {
+    brand: 'Alpha',
+  });
+  const alphaServer = org('hosting-providers:alpha-server:standard', 'Alpha Server', null, {
+    brand: 'Alpha',
+  });
+  const betaHost = org('hosting-providers:beta-host:standard', 'BetaHost', null);
+  const index = buildOrgIndex([alphaCloud, alphaServer, betaHost]);
+
+  // Sanity check: the brand uniquely matches BetaHost when the provider prefix does not collide.
+  const brandFallbackSvc = master(
+    'service',
+    'unknown-provider:vps-hosting:basic',
+    'BetaHost Basic VPS',
+    'BetaHost'
+  );
+  assert.equal(
+    providerMatchOfService(brandFallbackSvc, index)?.org.model_key,
+    'hosting-providers:beta-host:standard'
+  );
+
+  // With an ambiguous provider key within the same allowed domain, fail closed instead of falling through.
+  const ambiguousProviderSvc = master(
+    'service',
+    'alpha:vps-hosting:basic',
+    'Alpha Basic VPS',
+    'BetaHost'
+  );
+  assert.equal(providerMatchOfService(ambiguousProviderSvc, index), null);
+});

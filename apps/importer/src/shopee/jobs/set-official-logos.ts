@@ -355,6 +355,7 @@ export function chainMatchOfPlace(place: LogoMasterRow, index: OrgIndex): OrgMat
   if (group) {
     const hit = matchCandidate(index.byKey.get(group), compatible);
     if (hit.kind === 'one') return { org: hit.org, how: 'key' };
+    if (hit.kind === 'ambiguous') return null;
   }
   if (!place.brand || place.brand === 'Independent') return null;
   const words = wordsOf(place.brand);
@@ -386,6 +387,7 @@ export function providerMatchOfService(service: LogoMasterRow, index: OrgIndex):
   if (provider) {
     const hit = matchCandidate(index.byKey.get(provider), compatible);
     if (hit.kind === 'one') return { org: hit.org, how: 'key' };
+    if (hit.kind === 'ambiguous') return null;
   }
   const brand = compactName(service.brand);
   if (brand.length >= 4) {
