@@ -5,8 +5,9 @@ import { dirname, join } from 'node:path';
 import { describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import React from 'react';
-import { renderToStaticMarkup } from 'react-dom/server';
+import { renderToReadableStream, renderToStaticMarkup } from 'react-dom/server';
 import { NextIntlClientProvider } from 'next-intl';
+import appDynamic from 'next/dist/shared/lib/app-dynamic';
 import {
   AppRouterContext,
   type AppRouterInstance,
@@ -200,6 +201,41 @@ function extractOpeningTagByTestId(html: string, testId: string): string {
   const match = new RegExp(`<[^>]*data-testid="${escaped}"[^>]*>`).exec(html);
   assert.ok(match, `Expected element with data-testid="${testId}" in HTML`);
   return match[0];
+}
+
+function findReactElementByTestId(
+  node: unknown,
+  testId: string
+): React.ReactElement<Record<string, unknown>> | null {
+  if (!node || typeof node !== 'object') return null;
+  if (Array.isArray(node)) {
+    for (const child of node) {
+      const found = findReactElementByTestId(child, testId);
+      if (found) return found;
+    }
+    return null;
+  }
+  if (!React.isValidElement(node)) return null;
+  const el = node as React.ReactElement<Record<string, unknown>>;
+  if (el.props?.['data-testid'] === testId) {
+    return el;
+  }
+  return findReactElementByTestId(el.props?.children, testId);
+}
+
+async function renderStreamToString(element: React.ReactElement): Promise<{
+  html: string;
+  errors: unknown[];
+}> {
+  const errors: unknown[] = [];
+  const stream = await renderToReadableStream(element, {
+    onError(error: unknown) {
+      errors.push(error);
+    },
+  });
+  await stream.allReady;
+  const html = await new Response(stream).text();
+  return { html, errors };
 }
 
 describe('/inspect dynamic chunk splitting and below-the-fold content-visibility (DOS/Rate#4505)', () => {
@@ -493,19 +529,189 @@ describe('/inspect dynamic chunk splitting and below-the-fold content-visibility
       assert.equal(boundary.state.hasError, false);
       assert.equal(boundary.state.retryNonce, 1);
 
-      // 4. Dismiss clears error and calls onDismiss.
+      // 4. Dismiss while errored clears error, invokes onRetry to replace the poisoned lazy loader, and calls onDismiss.
       boundary.state = { hasError: true, retryNonce: 1 };
       boundary.handleDismiss();
       assert.equal(dismissCalls, 1);
+      assert.equal(retryCalls, 2);
       assert.equal(boundary.state.hasError, false);
+      assert.equal(boundary.state.retryNonce, 2);
 
-      // 5. Changing resetKey clears a prior error state automatically.
-      boundary.state = { hasError: true, retryNonce: 1 };
+      // 5. Changing resetKey clears a prior error state and invokes onRetry to discard the failed dynamic chunk.
+      boundary.state = { hasError: true, retryNonce: 2 };
       boundary.componentDidUpdate({
         ...boundary.props,
         resetKey: 'url',
       });
+      assert.equal(retryCalls, 3);
       assert.equal(boundary.state.hasError, false);
+      assert.equal(boundary.state.retryNonce, 3);
+    } finally {
+      restoreCss();
+    }
+  });
+
+  test('InspectChunkErrorBoundary recovers in-place when 1st next/dynamic import rejects and 2nd succeeds on Retry (DOS/Rate#4520)', async () => {
+    // Verify DeepInspectWorkspace wires error/retry/mode recovery callbacks for both dynamic chunks.
+    assert.match(
+      workspaceSrc,
+      /onError=\{handleCameraChunkError\}[\s\S]{0,80}onRetry=\{handleRetryCameraChunk\}/,
+      'Camera scanner boundary must wire onError and onRetry to recreate dynamic loader'
+    );
+    assert.match(
+      workspaceSrc,
+      /onError=\{handleOriginChunkError\}[\s\S]{0,80}onRetry=\{handleRetryOriginChunk\}/,
+      'Origin verifier boundary must wire onError and onRetry to recreate dynamic loader'
+    );
+
+    const restoreCss = stubCssExtension();
+    try {
+      const { InspectChunkErrorBoundary } =
+        await import('../DeepInspectWorkspace');
+
+      interface MockPanelProps {
+        readonly code: string;
+      }
+
+      let importAttempts = 0;
+      const flakyImport = async (): Promise<{
+        default: React.ComponentType<MockPanelProps>;
+      }> => {
+        importAttempts += 1;
+        if (importAttempts === 1) {
+          throw new Error('ChunkLoadError: simulated transient chunk drop');
+        }
+        return {
+          default: function RecoveredOriginPanel({ code }: MockPanelProps) {
+            return React.createElement(
+              'section',
+              { 'data-testid': 'recovered-origin-panel' },
+              `Origin verified for ${code}`
+            );
+          },
+        };
+      };
+
+      const createDynamicPanel = () =>
+        appDynamic<MockPanelProps>(flakyImport, {
+          loading: () =>
+            React.createElement(
+              'div',
+              { 'data-testid': 'origin-panel-loading' },
+              'Loading...'
+            ),
+        });
+
+      const initialDynamic = createDynamicPanel();
+      let activeDynamic = initialDynamic;
+      let onErrorCount = 0;
+      let onRetryCount = 0;
+
+      const buildBoundaryProps = () => ({
+        title: 'Could not load origin verifier',
+        description: 'A transient network error occurred.',
+        retryLabel: 'Retry',
+        resetKey: '8934563138165',
+        testId: 'origin-verifier-chunk-error',
+        onError: () => {
+          onErrorCount += 1;
+        },
+        onRetry: () => {
+          onRetryCount += 1;
+          activeDynamic = createDynamicPanel();
+        },
+        children: React.createElement(activeDynamic, {
+          code: '8934563138165',
+        }),
+      });
+
+      const boundary = new InspectChunkErrorBoundary(buildBoundaryProps());
+      boundary.setState = ((
+        updater:
+          | Partial<{ hasError: boolean; retryNonce: number }>
+          | ((prev: { hasError: boolean; retryNonce: number }) => {
+              hasError: boolean;
+              retryNonce: number;
+            })
+      ) => {
+        const next =
+          typeof updater === 'function' ? updater(boundary.state) : updater;
+        boundary.state = { ...boundary.state, ...next };
+      }) as typeof boundary.setState;
+
+      // 1. First dynamic import fails and poisons React.lazy on initialDynamic.
+      const firstAttempt = await renderStreamToString(
+        boundary.render() as React.ReactElement
+      );
+      assert.equal(importAttempts, 1);
+      assert.equal(firstAttempt.errors.length, 1);
+      assert.match(String(firstAttempt.errors[0]), /ChunkLoadError/);
+
+      // Prove that remounting the same next/dynamic instance with a fresh key
+      // still re-throws the cached rejection without re-invoking import().
+      const staleRetryAttempt = await renderStreamToString(
+        React.createElement(
+          React.Fragment,
+          { key: 'remounted-stale' },
+          React.createElement(initialDynamic, { code: '8934563138165' })
+        )
+      );
+      assert.equal(
+        importAttempts,
+        1,
+        'React.lazy caches rejection on the same dynamic instance'
+      );
+      assert.equal(staleRetryAttempt.errors.length, 1);
+
+      // 2. Error boundary catches the chunk error and renders the Retry button.
+      boundary.state = {
+        ...boundary.state,
+        ...InspectChunkErrorBoundary.getDerivedStateFromError(),
+      };
+      boundary.componentDidCatch(firstAttempt.errors[0] as Error);
+      assert.equal(onErrorCount, 1);
+
+      const errorCardElement = boundary.render();
+      const retryButton = findReactElementByTestId(
+        errorCardElement,
+        'origin-verifier-chunk-error-retry'
+      );
+      assert.ok(retryButton, 'Expected Retry button in error card');
+      assert.equal(typeof retryButton.props.onClick, 'function');
+
+      // 3. Clicking Retry recreates a fresh next/dynamic component and clears error state.
+      (retryButton.props.onClick as () => void)();
+      assert.equal(onRetryCount, 1);
+      assert.equal(boundary.state.hasError, false);
+      assert.equal(boundary.state.retryNonce, 1);
+      assert.notEqual(
+        activeDynamic,
+        initialDynamic,
+        'Retry must swap in a fresh next/dynamic component instance'
+      );
+
+      // 4. Re-render boundary with the recreated dynamic component; 2nd import succeeds in-place.
+      (
+        boundary as unknown as {
+          props: ReturnType<typeof buildBoundaryProps>;
+        }
+      ).props = buildBoundaryProps();
+      const recoveredAttempt = await renderStreamToString(
+        boundary.render() as React.ReactElement
+      );
+      assert.equal(
+        importAttempts,
+        2,
+        'Retry must invoke the dynamic import a second time'
+      );
+      assert.equal(recoveredAttempt.errors.length, 0);
+      assert.ok(
+        recoveredAttempt.html.includes('data-testid="recovered-origin-panel"'),
+        'Recovered dynamic panel must render in-place after Retry'
+      );
+      assert.ok(
+        recoveredAttempt.html.includes('Origin verified for 8934563138165')
+      );
     } finally {
       restoreCss();
     }
