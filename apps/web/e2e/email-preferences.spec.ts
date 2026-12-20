@@ -25,7 +25,7 @@ test.describe('Email preferences page and navigation entry points (DOS/Rate#4463
     await expect(signInLink).toBeVisible();
     await expect(signInLink).toHaveAttribute(
       'href',
-      /\/login\?next=(?:\/email\/preferences|%2Femail%2Fpreferences)/
+      /\/login\?callbackUrl=(?:\/email\/preferences|%2Femail%2Fpreferences)/
     );
     await expect(
       page.getByTestId('email-preferences-dosid-note')

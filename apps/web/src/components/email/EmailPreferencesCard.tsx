@@ -543,7 +543,7 @@ export function EmailPreferencesCard({
 
               <div className="flex flex-wrap items-center gap-3">
                 <Button asChild variant="primary" wrap>
-                  <IntentLink href="/login?next=/email/preferences">
+                  <IntentLink href="/login?callbackUrl=%2Femail%2Fpreferences">
                     {t('signInButton')}
                   </IntentLink>
                 </Button>

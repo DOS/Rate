@@ -270,8 +270,12 @@ describe('EmailPreferencesCard & EmailUnsubscribeCard SSR rendering (DOS/Rate#44
 
       const signedOutHtml = renderView({ kind: 'signed_out' });
       assert.ok(
-        signedOutHtml.includes('href="/login?next=/email/preferences"') ||
-          signedOutHtml.includes('href="/en/login?next=/email/preferences"')
+        signedOutHtml.includes(
+          'href="/login?callbackUrl=%2Femail%2Fpreferences"'
+        ) ||
+          signedOutHtml.includes(
+            'href="/en/login?callbackUrl=%2Femail%2Fpreferences"'
+          )
       );
       assert.ok(signedOutHtml.includes('no-reply@dos.me'));
       assert.ok(
