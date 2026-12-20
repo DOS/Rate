@@ -16,7 +16,7 @@ import {
   selectIndexNowUrlsWithCooldown,
   submitIndexNowUrls,
 } from '@/lib/indexnow';
-import * as indexNowKeyRoute from '@/app/.well-known/indexnow-key.txt/route';
+import * as indexNowKeyRoute from '@/app/indexnow-key.txt/route';
 import { POST as revalidatePost } from '@/app/api/v1/rate/revalidate/route';
 
 const VALID_KEY = 'test-indexnow-key-4506';
@@ -138,6 +138,7 @@ describe('IndexNow URL sanitization & batch filtering (DOS/Rate#4506)', () => {
       '/monitoring',
       '/_next/static/chunk.js',
       '/.well-known/indexnow-key.txt',
+      '/indexnow-key.txt',
       '/vi',
       '/vi/deals',
       '/en/smartphones/iphone-16',
@@ -328,7 +329,13 @@ describe('submitIndexNowUrls non-blocking & fail-open behavior (DOS/Rate#4506)',
       timeoutMs: 100,
       fetchFn: ((_input: RequestInfo | URL, init?: RequestInit) =>
         new Promise<Response>((_resolve, reject) => {
+          // Node.js AbortSignal.timeout() uses an unref'd timer, so keep a
+          // ref'd timer active in the mock just like an open network socket.
+          const socketKeepAlive = setTimeout(() => {
+            reject(new Error('Expected AbortSignal.timeout to fire first'));
+          }, 2_000);
           init?.signal?.addEventListener('abort', () => {
+            clearTimeout(socketKeepAlive);
             reject(init.signal?.reason ?? new Error('Timeout'));
           });
         })) as typeof fetch,
@@ -342,7 +349,7 @@ describe('submitIndexNowUrls non-blocking & fail-open behavior (DOS/Rate#4506)',
   });
 });
 
-describe('/.well-known/indexnow-key.txt verification route (DOS/Rate#4506)', () => {
+describe('/indexnow-key.txt root verification route (DOS/Rate#4506)', () => {
   it('exports only dynamic and GET', () => {
     assert.deepEqual(Object.keys(indexNowKeyRoute).sort(), ['GET', 'dynamic']);
     assert.equal(indexNowKeyRoute.dynamic, 'force-dynamic');

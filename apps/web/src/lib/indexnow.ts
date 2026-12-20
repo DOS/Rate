@@ -3,8 +3,7 @@ import { isCanonicalCategorySlug } from '@/lib/rate-domain-core';
 
 export const INDEXNOW_ENDPOINT = 'https://api.indexnow.org/indexnow';
 export const INDEXNOW_HOST = 'rate.vn';
-export const INDEXNOW_KEY_LOCATION =
-  'https://rate.vn/.well-known/indexnow-key.txt';
+export const INDEXNOW_KEY_LOCATION = 'https://rate.vn/indexnow-key.txt';
 export const INDEXNOW_MAX_URLS_PER_BATCH = 100;
 export const INDEXNOW_TIMEOUT_MS = 3_000;
 export const INDEXNOW_REVALIDATE_COOLDOWN_MS = 15 * 60_000;
@@ -43,6 +42,7 @@ const PRIVATE_PATH_PREFIXES: readonly string[] = [
   '/_next',
   '/_vercel',
   '/.well-known',
+  '/indexnow-key.txt',
   '/embed',
   '/login',
   '/signup',

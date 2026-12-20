@@ -4,10 +4,12 @@ import { getConfiguredIndexNowKey } from '@/lib/indexnow';
 export const dynamic = 'force-dynamic';
 
 /**
- * IndexNow host key verification endpoint (DOS/Rate#4506).
- * Serves the exact `INDEXNOW_KEY` at `https://rate.vn/.well-known/indexnow-key.txt`
- * (declared via `keyLocation` in IndexNow payloads), and returns 404 when
- * `INDEXNOW_KEY` is unset or invalid so no secrets or arbitrary responses leak.
+ * IndexNow root-level host key verification endpoint (DOS/Rate#4506).
+ * Served at the site root (`https://rate.vn/indexnow-key.txt`) and declared
+ * via `keyLocation` so IndexNow authorizes submissions across the entire
+ * `https://rate.vn/` host (a subdirectory key file would only authorize URLs
+ * under that subdirectory). Returns 404 when `INDEXNOW_KEY` is unset or
+ * invalid so no secrets or arbitrary responses leak.
  */
 export async function GET() {
   const key = getConfiguredIndexNowKey();
