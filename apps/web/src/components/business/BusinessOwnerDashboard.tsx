@@ -28,6 +28,7 @@ import {
 import StarRating from '@/components/elementary/StarRating';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { cancelUnreadResponseBody } from '@/lib/fetch-response';
 import { Card, CardContent, CardHeader } from '@/components/ui/card';
 import {
   Dialog,
@@ -680,10 +681,12 @@ export default function BusinessOwnerDashboard({
         });
 
         if (res.status === 401) {
+          cancelUnreadResponseBody(res);
           setAuthState('unauthenticated');
           return;
         }
         if (res.status === 503) {
+          cancelUnreadResponseBody(res);
           setAuthState('schema_unavailable');
           return;
         }
@@ -763,6 +766,7 @@ export default function BusinessOwnerDashboard({
         );
 
         if (res.status === 401) {
+          cancelUnreadResponseBody(res);
           setAuthState('unauthenticated');
           return;
         }
@@ -1367,24 +1371,17 @@ export default function BusinessOwnerDashboard({
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-[10px]">
-                <IntentLink
-                  href="/login"
-                  className="inline-flex h-10 items-center justify-center rounded-[var(--rate-radius-btn)] bg-brand px-4 text-[14px] font-semibold text-brand-fg no-underline transition-colors hover:bg-brand-hover"
-                >
-                  {copy.loginCta}
-                </IntentLink>
-                <IntentLink
-                  href="/register"
-                  className="inline-flex h-10 items-center justify-center rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-border-default bg-surface px-4 text-[14px] font-semibold text-fg-primary no-underline transition-colors hover:bg-elevated"
-                >
-                  {copy.registerCta}
-                </IntentLink>
-                <IntentLink
-                  href="/businesses"
-                  className="inline-flex h-10 items-center justify-center rounded-[var(--rate-radius-btn)] px-3 text-[14px] font-semibold text-fg-secondary no-underline hover:bg-elevated hover:text-fg-primary"
-                >
-                  {copy.directoryCta}
-                </IntentLink>
+                <Button asChild variant="primary" wrap>
+                  <IntentLink href="/login">{copy.loginCta}</IntentLink>
+                </Button>
+                <Button asChild variant="outline" wrap>
+                  <IntentLink href="/register">{copy.registerCta}</IntentLink>
+                </Button>
+                <Button asChild variant="ghost" wrap>
+                  <IntentLink href="/businesses">
+                    {copy.directoryCta}
+                  </IntentLink>
+                </Button>
               </div>
             </CardContent>
           </Card>

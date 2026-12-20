@@ -1,4 +1,4 @@
-import { Metadata } from 'next';
+import type { Metadata, Viewport } from 'next';
 import { notFound } from 'next/navigation';
 import { hasLocale, NextIntlClientProvider } from 'next-intl';
 import {
@@ -13,7 +13,7 @@ import { pickClientMessages } from '@/lib/client-messages';
 import { PAGE_META_CSP, readOwnEnv } from '@/lib/csp';
 import { fontFaces } from '@/lib/fonts';
 import { routing } from '@/lib/navigation';
-import { THEME_INIT_SCRIPT } from '@/lib/theme';
+import { THEME_INIT_SCRIPT, THEME_VIEWPORT_COLORS } from '@/lib/theme';
 import { buildRobotsMetadata, defaultOpenGraph } from '@/lib/seo';
 
 // No locale is prerendered at build, which needs no database then. Each page
@@ -26,6 +26,10 @@ export function generateStaticParams(): { locale: string }[] {
 // Upper bound for every page below, so even pages without data refresh daily
 // (the footer's copyright year, for one). Pages may set a shorter period.
 export const revalidate = 86400;
+
+export const viewport: Viewport = {
+  themeColor: THEME_VIEWPORT_COLORS.map((entry) => ({ ...entry })),
+};
 
 export async function generateMetadata({
   params,

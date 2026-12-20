@@ -61,8 +61,15 @@
   --rate-link-hover-color-rgb: 255, 107, 107;
 }
 
-:root[data-bs-theme='dark'] {
+// Shared obsidian token set for the dark theme and .rate-surface-dark /
+// .rate-scoreboard-dark containers (single CSS emission, no duplicate block).
+:root[data-bs-theme='dark'],
+.rate-surface-dark,
+.rate-scoreboard-dark {
   @include rate-dark-tokens;
+}
+
+:root[data-bs-theme='dark'] {
   color-scheme: dark;
   --rate-border-divider: rgba(255, 255, 255, 0.12);
   --rate-brand-bg-subtle: rgba(216, 48, 48, 0.16);
@@ -76,13 +83,9 @@
   color-scheme: light;
 }
 
-// Bootstrap's fixed-color utilities ignore color modes: on the dark theme
-// they take the obsidian surfaces and light ink.
+// Dark-mode overrides for light islands inside obsidian sections and catalogue
+// imagery that assumes a white ground.
 :root[data-bs-theme='dark'] {
-  .border {
-    border-color: var(--rate-border-subtle) !important;
-  }
-
   // Light islands on obsidian grounds (_custom.scss) stay dark on the dark
   // theme, so their inks go back to the light ones.
   .rate-ink-on-dark [data-slot='card'] {
@@ -190,6 +193,14 @@
   --rate-hist-3: #a16207;
   --rate-hist-2: #ea580c;
   --rate-hist-1: #dc2626;
+  --rate-status-good-fg: #166534;
+  --rate-status-good-bg: #dcfce7;
+  --rate-status-warn-fg: #854d0e;
+  --rate-status-warn-bg: #fef3c7;
+  --rate-status-bad-fg: #991b1b;
+  --rate-status-bad-bg: #fee2e2;
+  --rate-status-info-fg: #0a6c7d;
+  --rate-status-info-bg: #e0f2fe;
   --rate-crimson-text: #d83030;
   --rate-focus-ring: #d83030;
   --rate-ink-primary: #b42828;

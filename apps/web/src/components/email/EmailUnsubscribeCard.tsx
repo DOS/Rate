@@ -188,7 +188,7 @@ export function EmailUnsubscribeCard({
       className="mx-auto w-full max-w-[640px] px-[16px] py-[48px] sm:py-[64px]"
       lang={overrideLang}
     >
-      <Card className="border-border bg-surface shadow-sm">
+      <Card className="border-border-subtle bg-surface shadow-sm">
         <CardContent className="space-y-6 p-6 sm:p-8">
           <div className="space-y-3">
             <Badge variant="outline" className="text-xs font-medium">
@@ -206,9 +206,9 @@ export function EmailUnsubscribeCard({
             {canSubmit ? (
               <Button
                 type="button"
+                variant="primary"
                 onClick={() => void handleConfirm()}
                 disabled={state === 'submitting'}
-                className="bg-[#FF2E29] text-white hover:bg-[#e02622]"
               >
                 {state === 'submitting'
                   ? copy.submittingButton
@@ -229,7 +229,7 @@ export function EmailUnsubscribeCard({
             </Button>
           </div>
 
-          <div className="rounded-lg border border-border/80 bg-background/60 p-4 space-y-1.5">
+          <div className="space-y-1.5 rounded-[10px] border border-solid border-border-subtle bg-elevated p-4">
             <p className="text-xs font-semibold text-fg-primary">
               {copy.dosIdNoteTitle}
             </p>
@@ -242,7 +242,7 @@ export function EmailUnsubscribeCard({
             {copy.supportNote}{' '}
             <a
               href="mailto:support@rate.vn"
-              className="font-medium text-fg-primary underline underline-offset-4 hover:text-[#FF2E29]"
+              className="font-medium text-fg-primary underline underline-offset-4 hover:text-ink-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
             >
               support@rate.vn
             </a>

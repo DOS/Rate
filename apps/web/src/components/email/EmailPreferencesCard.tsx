@@ -8,6 +8,7 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { Skeleton } from '@/components/ui/skeleton';
 import { formatDate } from '@/lib/locale-format';
+import { cancelUnreadResponseBody } from '@/lib/fetch-response';
 import { cn } from '@/lib/utils';
 
 export type OnboardingEmailStatus =
@@ -409,14 +410,19 @@ export function EmailPreferencesCard({
         signal: controller.signal,
       });
 
-      if (!mountedRef.current || controller.signal.aborted) return;
+      if (!mountedRef.current || controller.signal.aborted) {
+        cancelUnreadResponseBody(response);
+        return;
+      }
 
       if (response.status === 401) {
+        cancelUnreadResponseBody(response);
         setView({ kind: 'signed_out' });
         return;
       }
 
       if (!response.ok) {
+        cancelUnreadResponseBody(response);
         setView({ kind: 'error' });
         return;
       }
@@ -464,14 +470,19 @@ export function EmailPreferencesCard({
         redirect: 'error',
       });
 
-      if (!mountedRef.current) return;
+      if (!mountedRef.current) {
+        cancelUnreadResponseBody(response);
+        return;
+      }
 
       if (response.status === 401) {
+        cancelUnreadResponseBody(response);
         setView({ kind: 'signed_out' });
         return;
       }
 
       if (response.status === 429) {
+        cancelUnreadResponseBody(response);
         setFeedback({ tone: 'warning', key: 'saveRateLimited' });
         return;
       }
