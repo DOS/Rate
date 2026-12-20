@@ -10244,22 +10244,22 @@ export class ProductNormalizer {
             ' '
           )
           .replace(/(?<![\p{L}\d])(?:h[aà]ng\s+)?ch[ií]nh\s+h[aã]ng(?![\p{L}\d])/giu, ' ')
-          .replace(
-            /(?<![\p{L}\d])(?:b[aả]o\s*h[aà]nh\s+|bh\s+)?\d{1,2}\s*th[aá]ng(?![\p{L}\d])/giu,
-            ' '
-          )
           .replace(/\s+/g, ' ')
           .replace(/^[-:|/,\s]+/, '')
           .trim();
         const tokens: string[] = [];
-        for (const tok of cleanedE6.split(/\s+/).filter(Boolean)) {
+        const cameraTokens = cleanedE6.split(/\s+/).filter(Boolean);
+        for (let idx = 0; idx < cameraTokens.length; idx += 1) {
+          const tok = cameraTokens[idx]!;
           if (tokens.length >= 7) break;
           const normTok = tok.normalize('NFC');
           if (tokens.length > 0) {
+            const nextNormTok = (cameraTokens[idx + 1] ?? '').normalize('NFC');
             if (
-              /^(?:chính|bảo|tặng|kèm|\(|\[|-|\||\/|4k|8k|full-?frame|aps-?c|\d+(?:[.,]\d+)?mp|hàng|mới|camera|máy|quay|chống)$/iu.test(
+              /^(?:chính|bảo|bh|tặng|kèm|\(|\[|-|\||\/|4k|8k|full-?frame|aps-?c|\d+(?:[.,]\d+)?mp|hàng|mới|camera|máy|quay|chống|\d{1,2}th[aá]ng)$/iu.test(
                 normTok
-              )
+              ) ||
+              (/^\d{1,2}$/.test(normTok) && /^th[aá]ng[,;.)\]]*$/iu.test(nextNormTok))
             ) {
               break;
             }

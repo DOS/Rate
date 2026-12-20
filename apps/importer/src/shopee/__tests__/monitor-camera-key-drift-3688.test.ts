@@ -186,5 +186,8 @@ test('#3688 cameras: leading Bo camera / Mini 4K prefixes and trailing warranty 
     'Máy ảnh Sony ZV-1',
     'Máy ảnh SONY ZV-1 Hàng Chính Hãng 24 THÁNG',
     'Máy ảnh Sony ZV-1 Bảo hành 12 tháng',
+    'Máy ảnh Sony ZV-1 Bảo hành 12 tháng 1 đổi 1',
+    'Máy ảnh Sony ZV-1 BH 12 tháng 1 đổi 1',
+    'Máy ảnh SONY ZV-1 Hàng Chính Hãng 24 THÁNG 1 đổi 1',
   ]);
 });
