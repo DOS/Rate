@@ -288,6 +288,19 @@ async function assertSameLinePriceAndCompactDelta(
             `${title}: compact delta right (${deltaRect.right.toFixed(1)}) overflowed card right (${cardRect.right.toFixed(1)})`
           );
         }
+        if (delta.getAttribute('data-radar-verdict') === 'fake_sale_trap') {
+          const text = (delta.textContent ?? '').trim();
+          if (/^\+\d/.test(text)) {
+            list.push(
+              `${title}: compact fake_sale_trap badge must include a visible label, not bare "${text}" (#4469)`
+            );
+          }
+          if (/[\p{Extended_Pictographic}]/u.test(text)) {
+            list.push(
+              `${title}: compact fake_sale_trap badge must omit emojis ("${text}") (#4469)`
+            );
+          }
+        }
       }
       return list;
     });

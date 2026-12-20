@@ -1605,6 +1605,7 @@
     "radarBadgeGenuine": "🔥 Cross-platform low (-{pct}%)",
     "radarBadgeBelowMedian": "✅ Below median (-{pct}%)",
     "radarBadgeFakeTrap": "🚨 Fake sale warning (+{pct}%)",
+    "radarBadgeFakeTrapCompact": "Inflated +{pct}%",
     "radarBadgeSpread": "📊 +{pct}% cross-platform spread",
     "radarNoGenuine": "No offers below the market median in this category.",
     "radarNoTraps": "No inflated list prices detected in this category.",
