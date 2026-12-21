@@ -430,6 +430,16 @@ def validate(args: argparse.Namespace) -> None:
     check_ref(args.ref, target)
     run_id = check_run_value(args.run_id, "run id")
     expected_sha256 = check_sha256(args.expected_sha256)
+
+    vercel_config = json.loads((Path(args.repo_root) / "vercel.json").read_text(encoding="utf-8"))
+    if target == "production":
+        git_cfg = vercel_config.get("git")
+        deployment_enabled = git_cfg.get("deploymentEnabled") if isinstance(git_cfg, dict) else None
+        if not isinstance(deployment_enabled, dict) or deployment_enabled.get("main") is not False:
+            raise ValueError(
+                "disable git.deploymentEnabled.main in vercel.json before running Production prebuilt deploys to prevent dual-deploy races"
+            )
+
     actual_sha256 = sha256_file(Path(args.archive))
     if not hmac.compare_digest(actual_sha256, expected_sha256):
         raise ValueError(
@@ -477,7 +487,7 @@ def validate(args: argparse.Namespace) -> None:
 
     # `vercel build` leaves vercel.json's regions out of .vercel/output, so the
     # deploy names them to keep functions in sin1 (DOS/Rate#1217).
-    regions = json.loads((Path(args.repo_root) / "vercel.json").read_text(encoding="utf-8"))["regions"]
+    regions = vercel_config["regions"]
     if len(regions) != 1 or not re.fullmatch(r"[a-z]{3}[0-9]", regions[0]):
         raise ValueError(f"expected one function region in vercel.json, got {regions}")
     append_lines(

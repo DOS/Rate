@@ -4,8 +4,10 @@ name: Deploy Vercel Prebuilt
 # Vercel build minutes) and deploys the finished .vercel/output with
 # `vercel deploy --prebuilt` (DOS/Rate#4141, pattern from DOS/DOS.AI#10543).
 #
-#   build:       no secrets. On the dos-ci runner when vars.DOS_CI_RUNNER is set
-#                (only for `dev` and `main`). Produces a SHA-256 verified archive.
+#   build:       no secrets. `dev` uses vars.DOS_CI_RUNNER (or ubuntu-24.04);
+#                `main` uses vars.DOS_CI_RUNNER_PROD (or ephemeral ubuntu-24.04
+#                when unset, never sharing dev's runner). Produces a SHA-256
+#                verified archive.
 #   deploy-beta: GitHub-hosted ubuntu-24.04, Environment `vercel-beta` (`dev`)
 #                with environment-scoped VERCEL_TOKEN. Never passes --prod.
 #   deploy-prod: GitHub-hosted ubuntu-24.04, Environment `vercel-production`
@@ -56,9 +58,10 @@ jobs:
         (github.ref == 'refs/heads/dev' && vars.VERCEL_PREBUILT_BETA_ENABLED == 'true') ||
         (github.ref == 'refs/heads/main' && vars.VERCEL_PREBUILT_PROD_ENABLED == 'true')
       )
-    # Only protected dev and main branches may use the self-hosted runner; a
-    # manual run of any other branch stays GitHub-hosted.
-    runs-on: ${{ (github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main') && vars.DOS_CI_RUNNER || 'ubuntu-24.04' }}
+    # Isolate main from dev: main uses vars.DOS_CI_RUNNER_PROD (or ephemeral
+    # ubuntu-24.04 when unset); dev uses vars.DOS_CI_RUNNER (or ubuntu-24.04).
+    # A manual run of any other branch stays GitHub-hosted.
+    runs-on: ${{ github.ref == 'refs/heads/main' && (vars.DOS_CI_RUNNER_PROD || 'ubuntu-24.04') || (github.ref == 'refs/heads/dev' && vars.DOS_CI_RUNNER || 'ubuntu-24.04') }}
     timeout-minutes: 25
     permissions:
       contents: read

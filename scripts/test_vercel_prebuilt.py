@@ -149,7 +149,10 @@ class ArtifactTests(unittest.TestCase):
         self.prep_output_file = self.root / "prep-outputs"
         self.pack_output_file = self.root / "pack-outputs"
         self.output_file = self.root / "outputs"
-        (self.root / "vercel.json").write_text('{"regions": ["sin1"]}', encoding="utf-8")
+        self.vercel_json_text = json.dumps(
+            {"regions": ["sin1"], "git": {"deploymentEnabled": {"**": False, "dev": False, "main": False}}}
+        )
+        (self.root / "vercel.json").write_text(self.vercel_json_text, encoding="utf-8")
 
     def prepare(self, ref=DEV, deployable="true", run_id="123", environ=None):
         self.env_file.unlink(missing_ok=True)
@@ -246,6 +249,37 @@ class ArtifactTests(unittest.TestCase):
         self.assertEqual("production", prep_out["target"])
         self.assertEqual("true", prep_out["vercel_build_prod"])
         self.assertEqual([], list(self.root.glob(".prebuilt-*")))
+
+    def test_production_validate_fails_closed_when_git_main_deployment_enabled(self):
+        self.prepare(MAIN)
+        self.build()
+        digest = self.pack()
+        for bad_config in (
+            {"regions": ["sin1"], "git": {"deploymentEnabled": {"**": False, "dev": False, "main": True}}},
+            {"regions": ["sin1"], "git": {"deploymentEnabled": {"**": False, "dev": False}}},
+            {"regions": ["sin1"]},
+        ):
+            with self.subTest(bad_config=bad_config):
+                (self.root / "vercel.json").write_text(json.dumps(bad_config), encoding="utf-8")
+                prebuilt.remove_vercel_dir(self.vercel)
+                with self.assertRaisesRegex(ValueError, "disable git\\.deploymentEnabled\\.main"):
+                    self.validate(target="production", ref=MAIN, expected_sha256=digest)
+                self.assertFalse(self.vercel.exists())
+
+        # Passes once git.deploymentEnabled.main is explicitly False.
+        (self.root / "vercel.json").write_text(self.vercel_json_text, encoding="utf-8")
+        self.validate(target="production", ref=MAIN, expected_sha256=digest)
+
+    def test_beta_validate_allows_git_main_deployment_enabled(self):
+        (self.root / "vercel.json").write_text(
+            json.dumps({"regions": ["sin1"], "git": {"deploymentEnabled": {"**": False, "dev": False, "main": True}}}),
+            encoding="utf-8",
+        )
+        self.prepare(DEV)
+        self.build()
+        digest = self.pack()
+        prebuilt.remove_vercel_dir(self.vercel)
+        self.validate(target="beta", ref=DEV, expected_sha256=digest)
 
     def test_the_build_stage_refuses_secrets(self):
         for key in prebuilt.FORBIDDEN_STAGE1_ENV:
@@ -431,7 +465,7 @@ class ArtifactTests(unittest.TestCase):
                 with self.assertRaises((ValueError, OSError, tarfile.TarError)):
                     self.validate()
                 self.assertFalse(self.vercel.exists())
-                self.assertEqual('{"regions": ["sin1"]}', (self.root / "vercel.json").read_text())
+                self.assertEqual(self.vercel_json_text, (self.root / "vercel.json").read_text())
 
 
 class WorkflowTests(unittest.TestCase):
@@ -457,7 +491,7 @@ class WorkflowTests(unittest.TestCase):
 
     def test_only_dev_and_main_reach_the_self_hosted_runner(self):
         self.assertIn(
-            "runs-on: ${{ (github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main') && vars.DOS_CI_RUNNER || 'ubuntu-24.04' }}",
+            "runs-on: ${{ github.ref == 'refs/heads/main' && (vars.DOS_CI_RUNNER_PROD || 'ubuntu-24.04') || (github.ref == 'refs/heads/dev' && vars.DOS_CI_RUNNER || 'ubuntu-24.04') }}",
             self.build_job,
         )
         for name, job in (("deploy-beta", self.deploy_beta_job), ("deploy-prod", self.deploy_prod_job)):
@@ -548,7 +582,9 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(config["outputDirectory"], settings["outputDirectory"])
         self.assertIn("vercel-production-guard.mjs --vercel", config["buildCommand"])
         self.assertEqual(["sin1"], config["regions"])
-        # vercel.json must keep main Git integration enabled until live Stage 2 cutover passes.
+        # Beta prebuilt is active on dev (deploymentEnabled.dev is False);
+        # vercel.json keeps main Git integration enabled until live Production cutover passes.
+        self.assertIs(False, config["git"]["deploymentEnabled"]["dev"])
         self.assertIs(True, config["git"]["deploymentEnabled"]["main"])
 
 

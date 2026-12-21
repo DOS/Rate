@@ -4,7 +4,7 @@
     "deploymentEnabled": {
       "**": false,
       "main": true,
-      "dev": true
+      "dev": false
     }
   },
   "framework": "nextjs",
