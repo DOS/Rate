@@ -56,6 +56,8 @@ const RAM_SOLD_IN_SEVERAL_SIZES: Readonly<Record<string, string>> = {
     'mi.com/vn lists 8GB+256GB and 12GB+256GB',
   'xiaomi:redmi-note-17-pro:256gb':
     'mi.com/vn lists 6GB+256GB, 8GB+256GB and 12GB+256GB',
+  'xiaomi:redmi-note-17-pro-max:256gb':
+    'mi.com/vn lists 8GB+256GB and 12GB+256GB',
 };
 
 const WATCH_CHIP_NOT_PUBLISHED: Readonly<Record<string, string>> = {
@@ -63,6 +65,10 @@ const WATCH_CHIP_NOT_PUBLISHED: Readonly<Record<string, string>> = {
     'garmin.com and Garmin owner manual state no processor/SoC',
   'garmin:forerunner-165-music:4gb':
     'garmin.com and Garmin owner manual state no processor/SoC',
+};
+
+const WIRED_HEADPHONES_NO_BATTERY: Readonly<Record<string, string>> = {
+  'sony:mdr-zx310ap:unknown': 'Wired passive headphones with no battery',
 };
 
 // The table is a plain const that is exported below: the browser-safety test in
@@ -113,7 +119,12 @@ const REQUIRED_KEY_SPECS: Record<string, RequiredKeySpecRule> = {
       },
     ],
   },
-  earbuds: { store: 'key_specs', keys: [{ key: 'battery' }] },
+  earbuds: {
+    store: 'key_specs',
+    keys: [
+      { key: 'battery', notStatedForModelKeys: WIRED_HEADPHONES_NO_BATTERY },
+    ],
+  },
   refrigerators: {
     store: 'custom_fields',
     keys: [

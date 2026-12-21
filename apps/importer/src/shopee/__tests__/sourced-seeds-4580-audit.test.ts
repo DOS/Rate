@@ -8,8 +8,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { KeySpecsSchema, ProductSpecificationsSchema, splitModelKey } from '@repo/shared-data';
+import { applyCategorySpecTemplate, missingRequiredKeySpecs } from '@repo/shared-data/rules';
 import { FLAGSHIP_DEVICES_TO_SEED } from '../flagship-seed-data.js';
 import { SOURCED_SEEDS_4580 } from '../flagship-seed-sourced-4580.js';
+import { auditedSpecGroups } from '../jobs/backfill-specs.js';
 import { ProductNormalizer, detectCategorySlug } from '../product-normalizer.js';
 import {
   SOURCED_SEED_SETS,
@@ -152,6 +154,45 @@ test('no template cert lists, Bluetooth version only, and zero AppleCare referen
   assert.ok(airpodsMax, 'missing apple:airpods-max:unknown');
   assert.doesNotMatch(JSON.stringify(airpodsMax), /apple\s*care/i, 'AppleCare reference leaked');
   assert.ok(airpodsMax.images.length >= 1, 'AirPods Max should carry an official product image');
+
+  // Redmi Note 17 Pro Max 256GB is sold in both 8GB and 12GB on mi.com/vn, so RAM must be omitted.
+  const redmi256 = SEEDS.find(s => s.model_key === 'xiaomi:redmi-note-17-pro-max:256gb');
+  assert.ok(redmi256, 'missing xiaomi:redmi-note-17-pro-max:256gb');
+  assert.equal(redmi256.ram_gb, null);
+  assert.equal(redmi256.specifications.hardware?.ram_gb, undefined);
+  assert.equal(redmi256.key_specs.ram, undefined);
+});
+
+test('audited spec groups exist, category templates remove nothing, and required key specs pass', () => {
+  const nonEmpty = (specs: unknown) =>
+    Object.fromEntries(
+      Object.entries(specs as Record<string, unknown>).filter(
+        ([, v]) => !(v && typeof v === 'object' && Object.keys(v).length === 0)
+      )
+    );
+  for (const seed of SEEDS) {
+    const where = seed.model_key;
+    for (const group of auditedSpecGroups(seed.categorySlug)) {
+      assert.ok(seed.specifications[group], `${where}: missing audited group ${group}`);
+    }
+    const kept = applyCategorySpecTemplate(
+      seed.categorySlug,
+      { specifications: seed.specifications, key_specs: seed.key_specs },
+      { forStorage: true }
+    );
+    assert.deepEqual(nonEmpty(kept.specifications), nonEmpty(seed.specifications), where);
+    assert.deepEqual(kept.key_specs, seed.key_specs, where);
+    assert.deepEqual(
+      missingRequiredKeySpecs({
+        categorySlug: seed.categorySlug,
+        brand: seed.brand,
+        modelKey: seed.model_key,
+        keySpecs: seed.key_specs,
+      }),
+      [],
+      `${where}: missing required key specs`
+    );
+  }
 });
 
 test('retail aliases normalize to each seed model_key and category', () => {

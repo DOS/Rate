@@ -7,7 +7,9 @@ import { SOURCED_SEEDS_WAVE1_XIAOMI } from './flagship-seed-sourced-wave1-xiaomi
  * Sourced seeds for 9 unseeded Core-5 products identified by the DOS/Rate-Services#1939
  * draft catalog audit (DOS/Rate#4580). Spec-only, like every seed: no listing, price,
  * merchant or review. Every spec group is cited in `sources` (a whole group, or a field
- * path where a page is narrower, -> https URL), manufacturer pages only.
+ * path where a page is narrower, -> https URL). The 4 new standalone seeds cite manufacturer
+ * pages only; the 5 reused storage variants inherit their Wave 1 sources (which include
+ * Wikipedia for iPhone Duo RAM/battery and Notebookcheck/FPT Shop for Xiaomi availability).
  *
  * 1. Storage variants of already-sourced 2025/2026 flagship models (5 seeds):
  *    - `apple:iphone-duo:1024gb`, `apple:iphone-duo:2048gb`: `iphoneDuo(1024)` and
@@ -17,13 +19,14 @@ import { SOURCED_SEEDS_WAVE1_XIAOMI } from './flagship-seed-sourced-wave1-xiaomi
  *      lists 12GB+256GB and 12GB+512GB with identical hardware).
  *    - `apple:ipad-air-m4-11:512gb`: `ipadAir(11, 512)` from `flagship-seed-sourced-wave1-tablets-laptops.ts`.
  *    - `xiaomi:redmi-note-17-pro-max:256gb`: cloned from `xiaomi:redmi-note-17-pro-max:512gb`
- *      (`mi.com/vn/product/redmi-note-17-pro-max-5g/specs/` lists 8GB+256GB as the base 256GB
- *      configuration alongside 12GB+256GB and 8GB+512GB).
+ *      (`mi.com/vn/product/redmi-note-17-pro-max-5g/specs/` lists both 8GB+256GB and 12GB+256GB,
+ *      so RAM is intentionally omitted on this shared storage key, matching `redmi-note-17-pro:256gb`).
  *
  * 2. Standalone Core-5 models (4 seeds):
- *    - `apple:airpods-max:unknown`: AirPods Max (USB-C), verified from support.apple.com/en-vn/121205,
- *      support.apple.com/vi-vn/121205, and Apple Newsroom (2024-09-09). Uses official Apple Newsroom
- *      product lineup image (clean product photography only, no protection plan imagery).
+ *    - `apple:airpods-max:unknown`: AirPods Max (shared across Lightning 2020 and USB-C 2024
+ *      editions, so generation-specific connector/date/color fields are omitted), verified from
+ *      support.apple.com/en-vn/121205, support.apple.com/vi-vn/121205, and Apple Newsroom. Uses
+ *      official Apple Newsroom product lineup image (clean product photography only, no protection plan imagery).
  *    - `samsung:galaxy-tab-s12-ultra:256gb`: verified from samsung.com/vn SM-X946BZAAXXV (5G)
  *      and SM-X940NZAAXXV (Wi-Fi) plus Samsung Global Newsroom (2026-09-30).
  *    - `sony:mdr-zx310ap:unknown`: wired on-ear headphones with inline mic/remote, verified from
@@ -69,18 +72,23 @@ function xiaomi18Pro256(): FlagshipDeviceSeed {
 function redmiNote17ProMax256(): FlagshipDeviceSeed {
   const base = clone(findSeed(SOURCED_SEEDS_WAVE1_XIAOMI, 'xiaomi:redmi-note-17-pro-max:512gb'));
   const specs = base.specifications as Record<string, Record<string, unknown>>;
+  const hardware = { ...specs.hardware, storage_gb: 256 };
+  delete hardware.ram_gb;
+  const keySpecs = { ...base.key_specs, storage: '256GB' };
+  delete keySpecs.ram;
   return {
     ...base,
     variant_name: '256GB',
     model_key: 'xiaomi:redmi-note-17-pro-max:256gb',
     name: 'Xiaomi Redmi Note 17 Pro Max 256GB',
     slug: 'xiaomi-redmi-note-17-pro-max-256gb',
-    description: base.description.replace('8GB/512GB', '8GB/256GB'),
+    description: base.description.replace('8GB/512GB', '256GB'),
+    ram_gb: null,
     storage_gb: 256,
-    key_specs: { ...base.key_specs, storage: '256GB' },
+    key_specs: keySpecs,
     specifications: {
       ...base.specifications,
-      hardware: { ...specs.hardware, storage_gb: 256 },
+      hardware,
     },
     aliases: [
       'Xiaomi Redmi Note 17 Pro Max 5G 8GB/256GB',
@@ -176,6 +184,8 @@ const BASE_AUDIO_RETRACTIONS: readonly string[] = [
 
 const WIRELESS_HEADPHONE_RETRACTIONS: readonly string[] = [
   ...BASE_AUDIO_RETRACTIONS,
+  'availability.announced',
+  'connectivity.usb',
   'multimedia.headphone_jack_35mm',
 ];
 
@@ -183,8 +193,11 @@ const WIRED_HEADPHONE_RETRACTIONS: readonly string[] = [
   ...BASE_AUDIO_RETRACTIONS,
   'availability.announced',
   'hardware.chipset',
+  'battery.type',
+  'battery.charging',
   'connectivity.bluetooth',
   'connectivity.usb',
+  'multimedia.headphone_jack_35mm',
   'key_specs.chip',
   'key_specs.battery',
 ];
@@ -198,41 +211,39 @@ const AIRPODS_MAX: FlagshipDeviceSeed = {
   name: 'Apple AirPods Max',
   slug: 'apple-airpods-max',
   description:
-    'Tai nghe chụp tai chống ồn Apple AirPods Max (USB-C): chip Apple H1 trên mỗi bên củ tai, driver động do Apple thiết kế, Khử Tiếng Ồn Chủ Động (ANC), chế độ Xuyên Âm, Âm Thanh Không Gian cá nhân hóa, EQ thích ứng, Bluetooth 5.0, cổng sạc USB-C, thời lượng nghe lên đến 20 giờ.',
+    'Tai nghe chụp tai chống ồn Apple AirPods Max: chip Apple H1 trên mỗi bên củ tai, driver động do Apple thiết kế, Khử Tiếng Ồn Chủ Động (ANC), chế độ Xuyên Âm, Âm Thanh Không Gian cá nhân hóa, EQ thích ứng, Bluetooth 5.0, thời lượng nghe lên đến 20 giờ.',
   ram_gb: null,
   storage_gb: null,
   screen_size_inch: null,
   battery_mah: null,
   has_5g: false,
-  colors: ['Midnight', 'Starlight', 'Blue', 'Purple', 'Orange'],
+  colors: [],
   images: [APM_IMAGE],
   key_specs: {
     chip: 'Apple H1 (mỗi bên củ tai)',
-    battery: 'Lên đến 20 giờ nghe với ANC; sạc 5 phút cho khoảng 1,5 giờ nghe; cổng USB-C',
+    battery: 'Lên đến 20 giờ nghe với ANC; sạc 5 phút cho khoảng 1,5 giờ nghe',
   },
   specifications: {
     category_slug: 'earbuds',
     availability: {
-      announced: '2024, September 9',
-      status: 'Available from 2024, September 20 (pre-orders from 2024, September 9)',
+      status: 'Available in Lightning (2020) and USB-C (2024) editions',
     },
     design: {
       dimensions: '187.3 x 168.6 x 83.4 mm (height x width x depth, including cushions)',
-      weight_g: 386.2,
-      build: 'Headphones 386.2 g (including cushions); Smart Case 134.5 g',
+      build:
+        'Headphones 384.8 g (Lightning) / 386.2 g (USB-C), including cushions; Smart Case 134.5 g',
       keys: 'Digital Crown (turn for volume; press for play/pause, call controls, skip tracks, Siri); Noise Control button (switch between Active Noise Cancellation and Transparency mode)',
-      colors: ['Midnight', 'Starlight', 'Blue', 'Purple', 'Orange'],
     },
     hardware: {
       chipset: 'Apple H1 headphone chip (each ear cup)',
     },
     battery: {
       type: 'Up to 20 hours of listening time on a single charge with Active Noise Cancellation enabled; up to 20 hours of movie playback with Spatial Audio on; storage in Smart Case preserves battery in an ultra-low-power state',
-      charging: 'USB-C connector (USB-C Charge Cable in the box); 5 min charge provides around 1.5 hours of listening time',
+      charging:
+        'Lightning (2020) or USB-C (2024) connector depending on edition; 5 min charge provides around 1.5 hours of listening time',
     },
     connectivity: {
       bluetooth: '5.0',
-      usb: 'USB-C',
       sensors:
         'Optical sensor (each ear cup), position sensor (each ear cup), case-detect sensor (each ear cup), accelerometer (each ear cup), gyroscope (left ear cup)',
     },
@@ -245,7 +256,6 @@ const AIRPODS_MAX: FlagshipDeviceSeed = {
   sources: {
     availability: APM_NEWS,
     design: APM_EN,
-    'design.colors': APM_NEWS,
     hardware: APM_EN,
     battery: APM_EN,
     connectivity: APM_EN,
@@ -253,9 +263,9 @@ const AIRPODS_MAX: FlagshipDeviceSeed = {
     regulatory: APM_EN,
   },
   aliases: [
-    'Tai nghe chụp tai Apple AirPods Max USB-C',
+    'Tai nghe chụp tai Apple AirPods Max',
     'Tai nghe Apple AirPods Max Chính hãng',
-    'Apple AirPods Max USB-C',
+    'Apple AirPods Max',
   ],
   retract_spec_fields: WIRELESS_HEADPHONE_RETRACTIONS,
 };
@@ -290,11 +300,12 @@ const SONY_MDR_ZX310AP: FlagshipDeviceSeed = {
       colors: ['Black', 'White', 'Blue', 'Red'],
     },
     hardware: {},
+    // Empty on purpose: wired passive headphones have no battery, while the earbuds spec audit requires the group.
+    battery: {},
     connectivity: {
       other: 'Wired 1.2 m Y-type cord; four-conductor gold-plated L-shaped stereo mini plug (3.5 mm)',
     },
     multimedia: {
-      headphone_jack_35mm: true,
       audio_features:
         '30 mm dynamic dome-type driver (Ferrite magnet); frequency response 10 Hz - 24,000 Hz; impedance 24 ohm (1 kHz); sensitivity 98 dB/mW; power handling capacity 1000 mW; in-line microphone',
     },
@@ -305,13 +316,14 @@ const SONY_MDR_ZX310AP: FlagshipDeviceSeed = {
     design: SONY_ZX310AP_ASIA,
     'design.colors': SONY_ZX310AP_UK,
     hardware: SONY_ZX310AP_ASIA,
+    battery: SONY_ZX310AP_ASIA,
     connectivity: SONY_ZX310AP_ASIA,
     multimedia: SONY_ZX310AP_ASIA,
     regulatory: SONY_ZX310AP_ASIA,
   },
   aliases: [
     'Tai nghe chụp tai Sony MDR-ZX310AP',
-    'Tai nghe có dây Sony MDR-ZX310AP',
+    'Tai nghe Sony MDR-ZX310AP',
     'Tai nghe Sony MDR-ZX310AP chính hãng',
   ],
   retract_spec_fields: WIRED_HEADPHONE_RETRACTIONS,
