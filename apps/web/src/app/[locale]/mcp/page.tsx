@@ -10,13 +10,14 @@ import { Card } from '@/components/ui/card';
 import {
   MCP_CANONICAL_ENDPOINT_URL,
   MCP_CANONICAL_PAGE_URL,
+  MCP_CLAUDE_DIRECTORY_URL,
   MCP_COMPAT_ENDPOINT_URL,
-  MCP_LEGACY_WELL_KNOWN_URL,
+  MCP_GLAMA_CONNECTOR_URL,
   MCP_OPENAPI_URL,
+  MCP_PAGE_SAME_AS_URLS,
   MCP_REGISTRY_MANIFEST_URL,
   MCP_REGISTRY_NAME,
   MCP_REPOSITORY_URL,
-  MCP_SERVER_CARD_URL,
   MCP_SERVER_TITLE,
 } from '@/lib/mcp-registry-constants';
 import { EMPTY_RATE_PLATFORM_STATS } from '@/lib/rate-api';
@@ -32,11 +33,11 @@ export const revalidate = 3600;
 const CANONICAL_MCP_PAGE_URL = MCP_CANONICAL_PAGE_URL;
 const CANONICAL_MCP_ENDPOINT = MCP_CANONICAL_ENDPOINT_URL;
 const COMPAT_MCP_ENDPOINT = MCP_COMPAT_ENDPOINT_URL;
-const SERVER_CARD_URL = MCP_SERVER_CARD_URL;
-const LEGACY_MCP_JSON_URL = MCP_LEGACY_WELL_KNOWN_URL;
 const OPENAPI_URL = MCP_OPENAPI_URL;
 const GITHUB_ORG_URL = MCP_REPOSITORY_URL;
 const REGISTRY_MANIFEST_URL = MCP_REGISTRY_MANIFEST_URL;
+const CLAUDE_DIRECTORY_URL = MCP_CLAUDE_DIRECTORY_URL;
+const GLAMA_CONNECTOR_URL = MCP_GLAMA_CONNECTOR_URL;
 
 interface McpPageCopy {
   seoTitle: string;
@@ -58,6 +59,12 @@ interface McpPageCopy {
   quickstartBadge: string;
   quickstartTitle: string;
   quickstartSubtitle: string;
+  quickstartClaudeDirectoryTitle: string;
+  quickstartClaudeDirectoryBody: string;
+  quickstartClaudeDirectoryCta: string;
+  quickstartGlamaDirectoryTitle: string;
+  quickstartGlamaDirectoryBody: string;
+  quickstartGlamaDirectoryCta: string;
   claudeDesktopCaption: string;
   cursorClaudeCodeCaption: string;
   chatgptCodexCaption: string;
@@ -76,6 +83,8 @@ interface McpPageCopy {
   discoveryOpenApiLabel: string;
   discoveryServerCardLabel: string;
   discoveryRegistryManifestLabel: string;
+  discoveryClaudeDirectoryLabel: string;
+  discoveryGlamaDirectoryLabel: string;
   discoveryLegacyMcpLabel: string;
   discoveryLlmsLabel: string;
   discoveryDevelopersLabel: string;
@@ -108,6 +117,16 @@ const MCP_PAGE_COPY: Readonly<Record<SupportedRateLocale, McpPageCopy>> = {
     quickstartTitle: 'Kết nối trong 30 giây cho mọi trợ lý AI',
     quickstartSubtitle:
       'Sao chép cấu hình phù hợp với ứng dụng bạn dùng. Mọi công cụ đều chỉ đọc, trả về nguồn trích dẫn rate.vn và điểm hiển thị chuẩn thang 5 sao.',
+    quickstartClaudeDirectoryTitle:
+      'Claude Connectors Directory (Cài đặt 1 chạm)',
+    quickstartClaudeDirectoryBody:
+      'Kết nối trực tiếp trên Claude.ai không cần cấu hình JSON hay đăng nhập (19 công cụ chỉ đọc, đã được Anthropic quét kiểm tra).',
+    quickstartClaudeDirectoryCta: 'Mở trên Claude.ai',
+    quickstartGlamaDirectoryTitle:
+      'Glama MCP Directory (Chính chủ đã xác minh)',
+    quickstartGlamaDirectoryBody:
+      'Theo dõi trạng thái hoạt động, chất lượng mô tả công cụ và kết nối nhanh qua danh bạ Glama MCP.',
+    quickstartGlamaDirectoryCta: 'Xem trên Glama',
     claudeDesktopCaption: 'Claude Desktop (claude_desktop_config.json)',
     cursorClaudeCodeCaption:
       'Cursor & Claude Code (.cursor/mcp.json hoặc .mcp.json)',
@@ -131,6 +150,10 @@ const MCP_PAGE_COPY: Readonly<Record<SupportedRateLocale, McpPageCopy>> = {
     discoveryServerCardLabel: 'MCP Server Card chuẩn SEP-1649',
     discoveryRegistryManifestLabel:
       'Manifest Official MCP Registry (server.json)',
+    discoveryClaudeDirectoryLabel:
+      'Claude Connectors Directory (Cài đặt 1 chạm)',
+    discoveryGlamaDirectoryLabel:
+      'Danh bạ Glama MCP (Connector chính chủ đã xác minh)',
     discoveryLegacyMcpLabel: 'Mô tả MCP tương thích ngược',
     discoveryLlmsLabel: 'Hướng dẫn ngắn gọn cho LLM',
     discoveryDevelopersLabel: 'Cổng tài liệu Rate.vn API & Playground',
@@ -161,6 +184,15 @@ const MCP_PAGE_COPY: Readonly<Record<SupportedRateLocale, McpPageCopy>> = {
     quickstartTitle: 'Connect any AI client in 30 seconds',
     quickstartSubtitle:
       'Pick the snippet for your client. Every tool is stateless and read-only, returns canonical rate.vn citation URLs, and expresses ratings strictly on the 5-star scale.',
+    quickstartClaudeDirectoryTitle:
+      'Claude Connectors Directory (1-Click Install)',
+    quickstartClaudeDirectoryBody:
+      'Install directly on Claude.ai with zero JSON setup and no sign-in required (19 read-only tools, scanned by Anthropic).',
+    quickstartClaudeDirectoryCta: 'Open on Claude.ai',
+    quickstartGlamaDirectoryTitle: 'Glama MCP Directory (Verified First-Party)',
+    quickstartGlamaDirectoryBody:
+      'Inspect live endpoint health, tool definition quality, and connector metadata on the Glama MCP directory.',
+    quickstartGlamaDirectoryCta: 'View on Glama',
     claudeDesktopCaption: 'Claude Desktop (claude_desktop_config.json)',
     cursorClaudeCodeCaption:
       'Cursor & Claude Code (.cursor/mcp.json or .mcp.json)',
@@ -184,6 +216,10 @@ const MCP_PAGE_COPY: Readonly<Record<SupportedRateLocale, McpPageCopy>> = {
     discoveryServerCardLabel: 'SEP-1649 MCP Server Card',
     discoveryRegistryManifestLabel:
       'Official MCP Registry Manifest (server.json)',
+    discoveryClaudeDirectoryLabel:
+      'Claude Connectors Directory (1-Click Install)',
+    discoveryGlamaDirectoryLabel:
+      'Glama MCP Directory (Verified First-Party Connector)',
     discoveryLegacyMcpLabel: 'Legacy MCP Discovery Descriptor',
     discoveryLlmsLabel: 'Concise AI Agent Guide (/llms.txt)',
     discoveryDevelopersLabel: 'Rate.vn API Portal & Interactive Playground',
@@ -322,12 +358,7 @@ function buildMcpPageJsonLd(
         description: copy.seoDescription,
         url: CANONICAL_MCP_ENDPOINT,
         documentation: CANONICAL_MCP_PAGE_URL,
-        sameAs: [
-          SERVER_CARD_URL,
-          LEGACY_MCP_JSON_URL,
-          REGISTRY_MANIFEST_URL,
-          GITHUB_ORG_URL,
-        ],
+        sameAs: [...new Set(MCP_PAGE_SAME_AS_URLS)],
         provider: {
           '@type': 'Organization',
           name: 'Rate.vn',
@@ -475,6 +506,58 @@ export default async function McpServerPage({
             <p className="mb-[0px]! max-w-[780px] text-[15px] leading-[1.6]! text-fg-secondary!">
               {copy.quickstartSubtitle}
             </p>
+          </div>
+
+          <div className="mb-[16px] grid grid-cols-1 gap-[16px] lg:grid-cols-2">
+            <Card className="flex flex-col justify-between gap-[12px] border-brand/40 p-[18px]">
+              <div>
+                <div className="mb-[4px] font-mono text-[12px] text-ink-primary">
+                  claude.ai/directory/rate-vn
+                </div>
+                <h3 className="mb-[6px]! text-[16px]! font-bold! text-fg-primary!">
+                  {copy.quickstartClaudeDirectoryTitle}
+                </h3>
+                <p className="mb-[0px]! text-[13px] leading-[1.5]! text-fg-secondary!">
+                  {copy.quickstartClaudeDirectoryBody}
+                </p>
+              </div>
+              <div>
+                <Button variant="primary" size="sm" wrap asChild>
+                  <a
+                    href={CLAUDE_DIRECTORY_URL}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                  >
+                    {copy.quickstartClaudeDirectoryCta}
+                  </a>
+                </Button>
+              </div>
+            </Card>
+
+            <Card className="flex flex-col justify-between gap-[12px] p-[18px]">
+              <div>
+                <div className="mb-[4px] font-mono text-[12px] text-ink-primary">
+                  glama.ai/mcp/connectors/{MCP_REGISTRY_NAME}
+                </div>
+                <h3 className="mb-[6px]! text-[16px]! font-bold! text-fg-primary!">
+                  {copy.quickstartGlamaDirectoryTitle}
+                </h3>
+                <p className="mb-[0px]! text-[13px] leading-[1.5]! text-fg-secondary!">
+                  {copy.quickstartGlamaDirectoryBody}
+                </p>
+              </div>
+              <div>
+                <Button variant="outline" size="sm" wrap asChild>
+                  <a
+                    href={GLAMA_CONNECTOR_URL}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                  >
+                    {copy.quickstartGlamaDirectoryCta}
+                  </a>
+                </Button>
+              </div>
+            </Card>
           </div>
 
           <div className="grid grid-cols-1 gap-[16px] lg:grid-cols-2">
@@ -671,6 +754,38 @@ export default async function McpServerPage({
                   className="text-[14px] font-semibold text-fg-primary underline hover:text-brand-hover"
                 >
                   {copy.discoveryRegistryManifestLabel}
+                </a>
+              </Card>
+            </li>
+            <li>
+              <Card className="h-full p-[16px]">
+                <div className="mb-[4px] font-mono text-[12px] text-ink-primary">
+                  claude.ai/directory/rate-vn
+                </div>
+                <a
+                  data-slot="link"
+                  href={CLAUDE_DIRECTORY_URL}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-[14px] font-semibold text-fg-primary underline hover:text-brand-hover"
+                >
+                  {copy.discoveryClaudeDirectoryLabel}
+                </a>
+              </Card>
+            </li>
+            <li>
+              <Card className="h-full p-[16px]">
+                <div className="mb-[4px] font-mono text-[12px] text-ink-primary">
+                  glama.ai/mcp/connectors/{MCP_REGISTRY_NAME}
+                </div>
+                <a
+                  data-slot="link"
+                  href={GLAMA_CONNECTOR_URL}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-[14px] font-semibold text-fg-primary underline hover:text-brand-hover"
+                >
+                  {copy.discoveryGlamaDirectoryLabel}
                 </a>
               </Card>
             </li>

@@ -8,8 +8,11 @@ import {
   MCP_CANONICAL_ENDPOINT_URL,
   MCP_CANONICAL_PAGE_URL,
   MCP_CANONICAL_REMOTES,
+  MCP_CLAUDE_DIRECTORY_URL,
   MCP_COMPAT_ENDPOINT_URL,
+  MCP_GLAMA_CONNECTOR_URL,
   MCP_OFFICIAL_SCHEMA_URL,
+  MCP_PAGE_SAME_AS_URLS,
   MCP_REGISTRY_MANIFEST_URL,
   MCP_REGISTRY_NAME,
   MCP_REPOSITORY,
@@ -448,6 +451,8 @@ describe('DOS/Rate#4533, #4538 & #4549 Official MCP Registry server.json, OIDC p
       'server.json',
       '/.well-known/mcp/server-card.json',
       'io.github.DOS/Rate',
+      MCP_CLAUDE_DIRECTORY_URL,
+      MCP_GLAMA_CONNECTOR_URL,
       'verify_product_origin',
       'codex mcp add rate-vn',
       '~/.gemini/settings.json',
@@ -462,13 +467,44 @@ describe('DOS/Rate#4533, #4538 & #4549 Official MCP Registry server.json, OIDC p
       MCP_REGISTRY_MANIFEST_URL,
       'https://github.com/DOS/Rate/blob/main/server.json'
     );
+    assert.equal(
+      MCP_CLAUDE_DIRECTORY_URL,
+      'https://claude.ai/directory/rate-vn'
+    );
+    assert.equal(
+      MCP_GLAMA_CONNECTOR_URL,
+      'https://glama.ai/mcp/connectors/io.github.DOS/Rate'
+    );
+    const sameAsSet = new Set<string>(MCP_PAGE_SAME_AS_URLS);
+    assert.equal(
+      sameAsSet.size,
+      MCP_PAGE_SAME_AS_URLS.length,
+      'MCP_PAGE_SAME_AS_URLS must be deduplicated'
+    );
+    for (const expectedSameAsUrl of [
+      MCP_REGISTRY_MANIFEST_URL,
+      MCP_CLAUDE_DIRECTORY_URL,
+      MCP_GLAMA_CONNECTOR_URL,
+      MCP_REPOSITORY_URL,
+    ]) {
+      assert.ok(
+        sameAsSet.has(expectedSameAsUrl),
+        `MCP_PAGE_SAME_AS_URLS must include ${expectedSameAsUrl}`
+      );
+    }
 
     for (const token of [
       '@/lib/mcp-registry-constants',
       'MCP_REGISTRY_NAME',
       'MCP_REGISTRY_MANIFEST_URL',
+      'MCP_CLAUDE_DIRECTORY_URL',
+      'MCP_GLAMA_CONNECTOR_URL',
+      'MCP_PAGE_SAME_AS_URLS',
       'MCP_CANONICAL_ENDPOINT_URL',
       'MCP_COMPAT_ENDPOINT_URL',
+      'sameAs: [...new Set(MCP_PAGE_SAME_AS_URLS)]',
+      'href={CLAUDE_DIRECTORY_URL}',
+      'href={GLAMA_CONNECTOR_URL}',
       '/.well-known/mcp/server-card.json',
     ]) {
       assert.ok(

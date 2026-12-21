@@ -162,6 +162,7 @@ Shoppers in Vietnam face fragmented specs, inflated strikethrough discounts, and
 Rate.vn exposes a public, zero-auth, read-only **Streamable HTTP** Model Context Protocol server (`v1.1.0`) at **`https://mcp.rate.vn`** (compatibility alias: `https://rate.vn/api/mcp`) with **19 read-only tools**, **7 dynamic Markdown resource templates**, **Zero-PII** enforcement, and strict **5-star** display ratings.
 
 - **Human Docs & Interactive Snippets:** [`https://rate.vn/mcp`](https://rate.vn/mcp)
+- **Claude Connectors Directory (1-Click Install):** [`https://claude.ai/directory/rate-vn`](https://claude.ai/directory/rate-vn) (one-click install on Claude.ai, no sign-in required)
 - **Official MCP Registry Manifest:** [`server.json`](./server.json) (`io.github.DOS/Rate`, schema `2025-12-11`)
 - **SEP-1649 Server Card (with Tool Schemas):** [`https://rate.vn/.well-known/mcp/server-card.json`](https://rate.vn/.well-known/mcp/server-card.json)
 - **Glama Verified MCP Connector:** [`https://glama.ai/mcp/connectors/io.github.DOS/Rate`](https://glama.ai/mcp/connectors/io.github.DOS/Rate)
@@ -276,18 +277,19 @@ curl -s "https://api.rate.vn/v1/deals?category=smartphones&limit=5"
 
 ### Live Endpoints & Discovery Manifests
 
-| Surface                   | Live URL                                                                                                   | Notes                                                                                                              |
-| :------------------------ | :--------------------------------------------------------------------------------------------------------- | :----------------------------------------------------------------------------------------------------------------- |
-| **Web Application**       | [`https://rate.vn`](https://rate.vn)                                                                       | Public catalog, truth cards, Shopping Intent Watch, comparisons, and DOS Claw Assistant (`vi`, `en`, `cs`)         |
-| **REST API v1**           | [`https://api.rate.vn`](https://api.rate.vn)                                                               | OpenAPI 3.1 schema at [`https://api.rate.vn/v1/openapi.json`](https://api.rate.vn/v1/openapi.json)                 |
-| **MCP Server**            | [`https://mcp.rate.vn`](https://mcp.rate.vn)                                                               | Streamable HTTP `v1.1.0`, 19 read-only tools + 7 resource templates (alias: `https://rate.vn/api/mcp`)             |
-| **MCP Setup Hub**         | [`https://rate.vn/mcp`](https://rate.vn/mcp)                                                               | Human guide, client snippets, and live read-only tool catalog (`Accept: text/markdown` supported)                  |
-| **MCP Server Card**       | [`https://rate.vn/.well-known/mcp/server-card.json`](https://rate.vn/.well-known/mcp/server-card.json)     | SEP-1649 Server Card with all 19 tool annotations, `inputSchema` / `outputSchema` definitions, and registry parity |
-| **MCP Registry Manifest** | [`server.json`](./server.json)                                                                             | Official MCP Registry manifest (`io.github.DOS/Rate`, schema `2025-12-11`)                                         |
-| **Glama MCP Directory**   | [`https://glama.ai/mcp/connectors/io.github.DOS/Rate`](https://glama.ai/mcp/connectors/io.github.DOS/Rate) | Verified first-party MCP connector (`100%` profile, live TDQS & endpoint health score)                             |
-| **Legacy MCP Discovery**  | [`https://rate.vn/.well-known/mcp.json`](https://rate.vn/.well-known/mcp.json)                             | Legacy machine-readable MCP server descriptor and transport metadata                                               |
-| **Agent Card**            | [`https://rate.vn/.well-known/agent-card.json`](https://rate.vn/.well-known/agent-card.json)               | Agent discovery card for autonomous shopping workflows                                                             |
-| **LLM Digests**           | [`https://rate.vn/llms.txt`](https://rate.vn/llms.txt)                                                     | Concise agent guide (full digest at [`https://rate.vn/llms-full.txt`](https://rate.vn/llms-full.txt))              |
+| Surface                         | Live URL                                                                                                   | Notes                                                                                                              |
+| :------------------------------ | :--------------------------------------------------------------------------------------------------------- | :----------------------------------------------------------------------------------------------------------------- |
+| **Web Application**             | [`https://rate.vn`](https://rate.vn)                                                                       | Public catalog, truth cards, Shopping Intent Watch, comparisons, and DOS Claw Assistant (`vi`, `en`, `cs`)         |
+| **REST API v1**                 | [`https://api.rate.vn`](https://api.rate.vn)                                                               | OpenAPI 3.1 schema at [`https://api.rate.vn/v1/openapi.json`](https://api.rate.vn/v1/openapi.json)                 |
+| **MCP Server**                  | [`https://mcp.rate.vn`](https://mcp.rate.vn)                                                               | Streamable HTTP `v1.1.0`, 19 read-only tools + 7 resource templates (alias: `https://rate.vn/api/mcp`)             |
+| **MCP Setup Hub**               | [`https://rate.vn/mcp`](https://rate.vn/mcp)                                                               | Human guide, client snippets, and live read-only tool catalog (`Accept: text/markdown` supported)                  |
+| **MCP Server Card**             | [`https://rate.vn/.well-known/mcp/server-card.json`](https://rate.vn/.well-known/mcp/server-card.json)     | SEP-1649 Server Card with all 19 tool annotations, `inputSchema` / `outputSchema` definitions, and registry parity |
+| **MCP Registry Manifest**       | [`server.json`](./server.json)                                                                             | Official MCP Registry manifest (`io.github.DOS/Rate`, schema `2025-12-11`)                                         |
+| **Claude Connectors Directory** | [`https://claude.ai/directory/rate-vn`](https://claude.ai/directory/rate-vn)                               | Live community connector (`Scanned by Anthropic`, one-click install on Claude.ai, no sign-in required)             |
+| **Glama MCP Directory**         | [`https://glama.ai/mcp/connectors/io.github.DOS/Rate`](https://glama.ai/mcp/connectors/io.github.DOS/Rate) | Verified first-party MCP connector (`100%` profile, live TDQS & endpoint health score)                             |
+| **Legacy MCP Discovery**        | [`https://rate.vn/.well-known/mcp.json`](https://rate.vn/.well-known/mcp.json)                             | Legacy machine-readable MCP server descriptor and transport metadata                                               |
+| **Agent Card**                  | [`https://rate.vn/.well-known/agent-card.json`](https://rate.vn/.well-known/agent-card.json)               | Agent discovery card for autonomous shopping workflows                                                             |
+| **LLM Digests**                 | [`https://rate.vn/llms.txt`](https://rate.vn/llms.txt)                                                     | Concise agent guide (full digest at [`https://rate.vn/llms-full.txt`](https://rate.vn/llms-full.txt))              |
 
 ---
 
