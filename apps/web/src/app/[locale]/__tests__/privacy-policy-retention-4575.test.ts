@@ -46,7 +46,25 @@ const REQUIRED_RETENTION_TOKENS = [
   '30',
   'DOS.ID',
   'hi@rate.vn',
+  'rate.vn/contact-us',
 ] as const;
+
+const FORBIDDEN_MISLEADING_CLAIMS: Readonly<
+  Record<Locale, readonly { label: string; pattern: RegExp }[]>
+> = {
+  en: [
+    {
+      label: 'inaccurate consent-gated analytics claim',
+      pattern: /\bconsented\b/i,
+    },
+  ],
+  vi: [
+    {
+      label: 'inaccurate consent-gated analytics claim',
+      pattern: /đồng thuận/i,
+    },
+  ],
+};
 
 const REQUIRED_PRACTICE_TOKENS = [
   'Shopee',
@@ -226,6 +244,13 @@ export function findPrivacyRetentionViolations(
       if (!pattern.test(s9Combined)) {
         violations.push(
           `${locale}: beyond-core-practices disclosure missing ${label}`
+        );
+      }
+    }
+    for (const { label, pattern } of FORBIDDEN_MISLEADING_CLAIMS[locale]) {
+      if (pattern.test(s9Combined)) {
+        violations.push(
+          `${locale}: beyond-core-practices disclosure contains ${label}`
         );
       }
     }
