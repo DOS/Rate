@@ -1995,18 +1995,23 @@ async function runMcpTestSuite() {
       /from every tool|every tool returns/i,
       `${label} must not claim every tool returns empty results`
     );
-    for (const [groupLabel, slugs] of expectedCategoryGroups) {
-      assert.ok(
-        text.includes(`${groupLabel} (${slugs.length}: ${slugs.join(', ')})`),
-        `${label} must list the ${groupLabel} group`
-      );
-    }
+  }
+  for (const [groupLabel, slugs] of expectedCategoryGroups) {
+    assert.ok(
+      MCP_SERVER_INSTRUCTIONS.includes(
+        `${groupLabel} (${slugs.length}: ${slugs.join(', ')})`
+      ),
+      `MCP_SERVER_INSTRUCTIONS must list the ${groupLabel} group`
+    );
   }
   assert.match(MCP_SERVER_INSTRUCTIONS, /category-filtered tools/);
   assert.match(MCP_SERVER_INSTRUCTIONS, /compare_devices_by_use_case/);
   assert.match(MCP_SERVER_INSTRUCTIONS, /ok: false, isError: true/);
   assert.match(MCP_SERVER_INSTRUCTIONS, /fewer than two requested slugs/);
-  assert.match(dealsTool.description, /38 categories/);
+  assert.match(
+    dealsTool.description,
+    /38 accepted category filters|38 categories/
+  );
   assert.match(
     dealsTool.description,
     /19 non-place, non-organization categories/
@@ -2018,26 +2023,6 @@ async function runMcpTestSuite() {
     (t) => t.name === 'compare_devices_by_use_case'
   )!;
   assert.match(compareTool.description, /category-scoped specs/);
-  assert.match(
-    compareTool.description,
-    /availability \+ regulatory on Wave E2\/E3\/E4\/E5\/E6 services/
-  );
-  assert.match(compareTool.description, /earbuds omitting screen/);
-  assert.match(compareTool.description, /screen \+ value on tvs/);
-  assert.match(
-    compareTool.description,
-    /screen \+ performance \+ value on monitors/
-  );
-  assert.match(
-    compareTool.description,
-    /performance \+ camera \+ battery \+ value on cameras/
-  );
-  assert.match(compareTool.description, /performance \+ value on vps-hosting/);
-  assert.match(compareTool.description, /value only on other Wave E1-E5/);
-  assert.match(
-    compareTool.description,
-    /maps to price on bank-savings, internet-telecom, restaurants, cafes, dental-clinics, spas-aesthetics, credit-cards, and vps-hosting/
-  );
   assert.match(compareTool.description, /ok: false, isError: true/);
   assert.match(compareTool.description, /fewer than two requested slugs/);
   assert.doesNotMatch(compareTool.description, /\b5 categories\b/);
@@ -7316,8 +7301,416 @@ async function runMcpTestSuite() {
   };
   assert.equal(nonPositivePriceJson.error?.code, -32602);
 
+  // =========================================================================
+  // 20. DOS/Rate#4555: TDQS v1.2 Grade A+ tool metadata, 100% recursive
+  //     parameter description coverage, and MCP 2025-06-18 outputSchema parity
+  // =========================================================================
+  const allToolNameSet = new Set<string>(
+    MCP_TOOL_DEFINITIONS.map((t) => t.name)
+  );
+  const orderingAntiPatternRe =
+    /\b(?:always|must|first)\s+call\s+[a-z0-9_]+\s+(?:first|before)\b|\bcall\s+[a-z0-9_]+\s+first\b/i;
+  const tenScaleForbiddenRe =
+    /(?<![\w/.,-])\d+(?:[.,]\d+)?\s?\/\s?10(?:\.0)?(?![\w/])|\bout of 10\b|\bthang (?:điểm )?10\b|\b10[- ]point\b/i;
+
+  const assertFullParameterDescriptions = (
+    node: unknown,
+    nodePath: string,
+    isRootObject: boolean
+  ): number => {
+    assert.ok(
+      node !== null && typeof node === 'object' && !Array.isArray(node),
+      `${nodePath} must be a JSON Schema object`
+    );
+    const rec = node as Record<string, unknown>;
+    let checked = 0;
+
+    if (!isRootObject) {
+      assert.equal(
+        typeof rec.description,
+        'string',
+        `${nodePath} must have a non-empty string description`
+      );
+      const desc = (rec.description as string).trim();
+      assert.ok(
+        desc.length >= 12,
+        `${nodePath} description is too short (${desc.length} chars): "${desc}"`
+      );
+      assert.equal(
+        /[\u2013\u2014]/.test(desc),
+        false,
+        `${nodePath} description must contain zero em/en-dashes`
+      );
+      assert.equal(
+        tenScaleForbiddenRe.test(desc),
+        false,
+        `${nodePath} description must not reference 10-point ratings`
+      );
+      checked += 1;
+    }
+
+    if (
+      rec.properties !== null &&
+      typeof rec.properties === 'object' &&
+      !Array.isArray(rec.properties)
+    ) {
+      for (const [propName, propSchema] of Object.entries(
+        rec.properties as Record<string, unknown>
+      )) {
+        checked += assertFullParameterDescriptions(
+          propSchema,
+          `${nodePath}.properties.${propName}`,
+          false
+        );
+      }
+    }
+
+    if (
+      rec.items !== null &&
+      typeof rec.items === 'object' &&
+      !Array.isArray(rec.items)
+    ) {
+      checked += assertFullParameterDescriptions(
+        rec.items,
+        `${nodePath}.items`,
+        false
+      );
+    }
+
+    return checked;
+  };
+
+  const matchesOutputSchemaType = (
+    value: unknown,
+    expectedType: unknown
+  ): boolean => {
+    const allowed = Array.isArray(expectedType)
+      ? expectedType
+      : typeof expectedType === 'string'
+        ? [expectedType]
+        : [];
+    if (allowed.length === 0) return true;
+    for (const kind of allowed) {
+      if (kind === 'null' && value === null) return true;
+      if (kind === 'string' && typeof value === 'string') return true;
+      if (kind === 'boolean' && typeof value === 'boolean') return true;
+      if (
+        kind === 'integer' &&
+        typeof value === 'number' &&
+        Number.isInteger(value)
+      ) {
+        return true;
+      }
+      if (
+        kind === 'number' &&
+        typeof value === 'number' &&
+        Number.isFinite(value)
+      ) {
+        return true;
+      }
+      if (kind === 'array' && Array.isArray(value)) return true;
+      if (
+        kind === 'object' &&
+        value !== null &&
+        typeof value === 'object' &&
+        !Array.isArray(value)
+      ) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  const assertPayloadMatchesOutputSchema = (
+    toolName: string,
+    payload: Record<string, unknown>
+  ) => {
+    const toolDef = MCP_TOOL_DEFINITIONS.find((t) => t.name === toolName);
+    assert.ok(toolDef, `Missing MCP tool definition for ${toolName}`);
+    const schema = toolDef.outputSchema as {
+      type: string;
+      properties: Record<string, { type?: string | string[] }>;
+      required?: string[];
+    };
+    assert.equal(schema.type, 'object');
+    for (const reqKey of schema.required ?? []) {
+      assert.ok(
+        Object.prototype.hasOwnProperty.call(payload, reqKey),
+        `${toolName} structuredContent missing required outputSchema field "${reqKey}"`
+      );
+    }
+    for (const [key, val] of Object.entries(payload)) {
+      const propSchema = schema.properties[key];
+      assert.ok(
+        propSchema,
+        `${toolName} structuredContent emitted undocumented top-level key "${key}"`
+      );
+      assert.equal(
+        matchesOutputSchemaType(val, propSchema.type),
+        true,
+        `${toolName} structuredContent.${key} (${typeof val}) violates outputSchema type ${JSON.stringify(propSchema.type)}`
+      );
+    }
+  };
+
+  let totalDescribedSchemaNodes = 0;
+  for (const tool of MCP_TOOL_DEFINITIONS) {
+    assert.ok(
+      typeof tool.title === 'string' &&
+        tool.title.trim().length >= 10 &&
+        tool.title !== tool.name,
+      `${tool.name} must have a meaningful title distinct from snake_case name`
+    );
+    assert.equal(
+      tool.title,
+      tool.annotations.title,
+      `${tool.name} title must match annotations.title`
+    );
+    assert.equal(
+      /[\u2013\u2014]/.test(`${tool.title} ${tool.description}`),
+      false,
+      `${tool.name} title/description must contain zero em/en-dashes`
+    );
+    assert.equal(
+      tenScaleForbiddenRe.test(`${tool.title} ${tool.description}`),
+      false,
+      `${tool.name} title/description must never reference 10-point ratings`
+    );
+    assert.ok(
+      tool.description.length >= 250 && tool.description.length <= 650,
+      `${tool.name} description should stay crisp and structured (250..650 chars), got ${tool.description.length}`
+    );
+    assert.match(
+      tool.description,
+      /\bUse\b.*\bdo not use\b/i,
+      `${tool.name} must state both when to use and when not to use`
+    );
+    const mentionedSiblings = [...allToolNameSet].filter(
+      (candidate) =>
+        candidate !== tool.name && tool.description.includes(candidate)
+    );
+    assert.ok(
+      mentionedSiblings.length >= 2,
+      `${tool.name} must disambiguate against at least 2 exact sibling tools, found ${mentionedSiblings.length}`
+    );
+    assert.equal(
+      orderingAntiPatternRe.test(tool.description),
+      false,
+      `${tool.name} must not contain TDQS ordering anti-patterns`
+    );
+
+    // 100% recursive parameter description coverage (including nested objects & array items)
+    totalDescribedSchemaNodes += assertFullParameterDescriptions(
+      tool.inputSchema,
+      `${tool.name}.inputSchema`,
+      true
+    );
+
+    // MCP 2025-06-18 outputSchema structure & property descriptions
+    const outSchema = tool.outputSchema as {
+      type?: unknown;
+      properties?: Record<string, Record<string, unknown>>;
+      required?: unknown;
+    };
+    assert.equal(
+      outSchema.type,
+      'object',
+      `${tool.name} outputSchema must be an object`
+    );
+    assert.ok(
+      outSchema.properties &&
+        typeof outSchema.properties === 'object' &&
+        Object.keys(outSchema.properties).length >= 5,
+      `${tool.name} outputSchema must declare documented top-level properties`
+    );
+    assert.deepEqual(outSchema.required, [
+      'ok',
+      'canonical_citation_url',
+      'observed_at',
+    ]);
+    for (const [outProp, outPropSchema] of Object.entries(
+      outSchema.properties
+    )) {
+      assert.ok(
+        typeof outPropSchema.description === 'string' &&
+          outPropSchema.description.trim().length >= 8,
+        `${tool.name}.outputSchema.properties.${outProp} must have a non-empty description`
+      );
+      assert.equal(
+        /[\u2013\u2014]/.test(outPropSchema.description as string),
+        false,
+        `${tool.name}.outputSchema.properties.${outProp} must have zero em/en-dashes`
+      );
+      assert.equal(
+        tenScaleForbiddenRe.test(outPropSchema.description as string),
+        false,
+        `${tool.name}.outputSchema.properties.${outProp} must not reference 10-point ratings`
+      );
+    }
+  }
+
+  // Confirm compare_devices_by_use_case.weights nested keys (86 keys) are all described
+  const compareWeightsProps = (compareProps.weights?.properties ??
+    {}) as Record<string, { description?: string }>;
+  assert.ok(
+    Object.keys(compareWeightsProps).length >= 85,
+    'compare_devices_by_use_case.weights must expose all canonical criteria keys'
+  );
+  assert.ok(
+    totalDescribedSchemaNodes >= 160,
+    `expected >= 160 described inputSchema nodes across all 19 tools, got ${totalDescribedSchemaNodes}`
+  );
+
+  // Runtime structuredContent <-> outputSchema conformance on success AND isError: true
+  const outputSchemaLimiter = new BoundedSlidingWindowRateLimiter({
+    windowMs: 60_000,
+    maxRequests: 100,
+    maxBuckets: 50,
+  });
+  const runtimeChecks: Array<{
+    name: string;
+    args: Record<string, unknown>;
+    expectError?: boolean;
+  }> = [
+    {
+      name: 'search_verified_catalog',
+      args: { category: 'smartphones', limit: 2 },
+    },
+    {
+      name: 'get_22_store_offers_and_price_truth',
+      args: { slug: iphoneProduct.slug },
+    },
+    {
+      name: 'get_22_store_offers_and_price_truth',
+      args: { slug: 'nonexistent-slug-4555' },
+      expectError: true,
+    },
+    {
+      name: 'compare_devices_by_use_case',
+      args: { slugs: [iphoneProduct.slug, galaxyProduct.slug] },
+    },
+    {
+      name: 'compare_devices_by_use_case',
+      args: { slugs: ['missing-a-4555', 'missing-b-4555'] },
+      expectError: true,
+    },
+    {
+      name: 'audit_listing_url',
+      args: { url: 'https://cellphones.com.vn/iphone-16-pro-max.html' },
+    },
+    { name: 'get_genuine_deals', args: { category: 'smartphones', limit: 2 } },
+    {
+      name: 'optimize_combo_cart',
+      args: { items: [iphoneProduct.slug, galaxyProduct.slug] },
+    },
+    {
+      name: 'calculate_effective_price',
+      args: { slug: iphoneProduct.slug },
+    },
+    {
+      name: 'calculate_effective_price',
+      args: { slug: 'nonexistent-slug-4555' },
+      expectError: true,
+    },
+    { name: 'get_chain_branches', args: { slug: 'highlands-coffee' } },
+    { name: 'get_place_location_facets', args: { category: 'cafes' } },
+    { name: 'get_item_relations', args: { slug: iphoneProduct.slug } },
+    { name: 'get_bank_type_facets', args: {} },
+    { name: 'search_verified_businesses', args: { limit: 2 } },
+    { name: 'get_business_profile', args: { slug: 'fpt-retail' } },
+    {
+      name: 'get_merchant_trust_profile',
+      args: { slug: 'cellphones-official' },
+    },
+    {
+      name: 'get_category_leaderboard',
+      args: { category: 'smartphones', limit: 2 },
+    },
+    { name: 'get_reviewer_profile', args: { slug: 'dxomark' } },
+    {
+      name: 'get_price_history_summary',
+      args: { slug: iphoneProduct.slug, days: 30 },
+    },
+    {
+      name: 'get_price_history_summary',
+      args: { slug: 'nonexistent-slug-4555', days: 30 },
+      expectError: true,
+    },
+    {
+      name: 'get_item_review_highlights',
+      args: { slug: iphoneProduct.slug, limit: 3 },
+    },
+    {
+      name: 'get_item_review_highlights',
+      args: { slug: 'nonexistent-slug-4555', limit: 3 },
+      expectError: true,
+    },
+    {
+      name: 'verify_product_origin',
+      args: { code: iphoneProduct.slug },
+    },
+    {
+      name: 'verify_product_origin',
+      args: { code: 'IMEI: 356938035643809' },
+      expectError: true,
+    },
+  ];
+
+  const outputSchemaReaders: McpDataReaders = {
+    ...readers,
+    getProductOriginProfile: async () => ({
+      identifiers: [],
+      certifications: [],
+      attestation: null,
+      originProfile: null,
+      schemaReady: true,
+    }),
+  };
+
+  for (const check of runtimeChecks) {
+    const res = await handleMcpHttpPost(
+      makeMcpRequest(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: `output-schema-${check.name}-${check.expectError ? 'err' : 'ok'}`,
+          method: 'tools/call',
+          params: { name: check.name, arguments: check.args },
+        })
+      ),
+      {
+        readers: outputSchemaReaders,
+        rateLimiter: outputSchemaLimiter,
+        auditUrlRateLimiter: outputSchemaLimiter,
+      }
+    );
+    assert.equal(res.status, 200);
+    const body = (await res.json()) as {
+      result: {
+        isError?: boolean;
+        content: Array<{ type: string; text: string }>;
+        structuredContent: Record<string, unknown>;
+      };
+    };
+    assert.ok(body.result, `${check.name} must return a JSON-RPC result`);
+    assert.equal(
+      Boolean(body.result.isError),
+      Boolean(check.expectError),
+      `${check.name} isError mismatch`
+    );
+    assert.ok(
+      Array.isArray(body.result.content) && body.result.content.length >= 1,
+      `${check.name} must include backward-compatible text content`
+    );
+    assert.deepEqual(
+      JSON.parse(body.result.content[0]!.text),
+      body.result.structuredContent,
+      `${check.name} text content must equal structuredContent`
+    );
+    assertPayloadMatchesOutputSchema(check.name, body.result.structuredContent);
+  }
+
   console.warn(
-    '  ✅ Rate Shopping MCP Server v1.1.0 (/api/mcp), /llms.txt & /.well-known/mcp.json suite passed (#1896, #3729, #4107)'
+    '  ✅ Rate Shopping MCP Server v1.1.0 (/api/mcp), /llms.txt & /.well-known/mcp.json suite passed (#1896, #3729, #4107, #4555)'
   );
 }
 

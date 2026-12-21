@@ -147,6 +147,7 @@ function buildMcpServerCard(): Record<string, unknown> {
       openWorldHint: tool.annotations.openWorldHint,
     },
     inputSchema: tool.inputSchema,
+    outputSchema: tool.outputSchema,
   }));
   const resources = Array.isArray(base.resources) ? base.resources : [];
   const prompts = Array.isArray(base.prompts) ? base.prompts : [];
