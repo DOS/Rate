@@ -139,6 +139,9 @@ REQUIRED_FILES = ("project.json", "prebuilt-metadata.json", "output/config.json"
 ALLOWED_TOP_LEVEL_ENTRIES = frozenset(
     {"project.json", "prebuilt-metadata.json", MANIFEST_FILE, "output"}
 )
+# Scratch directories Vercel CLI may create inside .vercel/ during `vercel build`
+# that are not part of the deployable .vercel/output artifact.
+BUILD_SCRATCH_DIRS = ("node", "cache")
 
 
 def parse_bool(value: str) -> bool:
@@ -401,6 +404,12 @@ def prepare(args: argparse.Namespace, environ: Mapping[str, str]) -> None:
 
 def pack(args: argparse.Namespace) -> None:
     vercel_dir = Path(args.repo_root) / ".vercel"
+    if vercel_dir.is_symlink() or not vercel_dir.is_dir():
+        raise ValueError("missing .vercel directory")
+    for name in BUILD_SCRATCH_DIRS:
+        entry = vercel_dir / name
+        if entry.is_dir() and not entry.is_symlink():
+            shutil.rmtree(entry)
     check_tree(vercel_dir)
     manifest = build_manifest(vercel_dir)
     (vercel_dir / MANIFEST_FILE).write_text(
