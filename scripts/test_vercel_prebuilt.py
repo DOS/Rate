@@ -582,10 +582,11 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(config["outputDirectory"], settings["outputDirectory"])
         self.assertIn("vercel-production-guard.mjs --vercel", config["buildCommand"])
         self.assertEqual(["sin1"], config["regions"])
-        # Beta prebuilt is active on dev (deploymentEnabled.dev is False);
-        # vercel.json keeps main Git integration enabled until live Production cutover passes.
+        # Both Beta (dev) and Production (main) run via CI prebuilt deploys;
+        # Vercel Git builds are completely disabled (zero Vercel build minutes).
+        self.assertIs(False, config["git"]["deploymentEnabled"]["**"])
         self.assertIs(False, config["git"]["deploymentEnabled"]["dev"])
-        self.assertIs(True, config["git"]["deploymentEnabled"]["main"])
+        self.assertIs(False, config["git"]["deploymentEnabled"]["main"])
 
 
 if __name__ == "__main__":
