@@ -26,7 +26,7 @@
  *
  * Usage (from apps/importer, with the target database's env loaded; service role key):
  *   pnpm exec tsx src/shopee/jobs/clear-zero-count-stars.ts
- *   pnpm exec tsx src/shopee/jobs/clear-zero-count-stars.ts --apply --expect <n> [--snapshot-dir <dir>]
+ *   pnpm exec tsx src/shopee/jobs/clear-zero-count-stars.ts --apply --expect <n> [--plan-hash <sha256-hex>] [--snapshot-dir <dir>]
  *
  * Unknown, repeated or `--flag=value` arguments fail.
  */
@@ -36,6 +36,7 @@ import { pathToFileURL } from 'node:url';
 import dotenv from 'dotenv';
 import { resolveBackfillSupabaseTarget } from '../paging.js';
 import { createImporterLogger } from '../logger.js';
+import { assertPlanHashMatch, computePlanHash, parsePlanHash } from '../plan-hash.js';
 import { scopeSupabaseToRate, type RateSupabaseClient } from '../types.js';
 
 const logger = createImporterLogger('ClearZeroCountStarsJob');
@@ -201,6 +202,7 @@ function readSupabaseResponse(raw: unknown): { data: unknown; errorMessage: stri
 export interface ClearStarsArgs {
   readonly apply: boolean;
   readonly expect?: number;
+  readonly planHash?: string;
   readonly snapshotDir?: string;
 }
 
@@ -235,6 +237,7 @@ export function parseClearStarsArgs(argv: readonly string[]): ClearStarsArgs {
 
   let apply = false;
   let expectRaw: string | undefined;
+  let planHashRaw: string | undefined;
   let snapshotDir: string | undefined;
   const takeValue = (flag: string, i: number): string => {
     const next = args[i + 1];
@@ -249,6 +252,10 @@ export function parseClearStarsArgs(argv: readonly string[]): ClearStarsArgs {
     } else if (arg === '--expect') {
       if (expectRaw !== undefined) throw new Error('--expect is repeated');
       expectRaw = takeValue(arg, i);
+      i += 1;
+    } else if (arg === '--plan-hash') {
+      if (planHashRaw !== undefined) throw new Error('--plan-hash is repeated');
+      planHashRaw = takeValue(arg, i);
       i += 1;
     } else if (arg === '--snapshot-dir') {
       if (snapshotDir !== undefined) throw new Error('--snapshot-dir is repeated');
@@ -270,7 +277,9 @@ export function parseClearStarsArgs(argv: readonly string[]): ClearStarsArgs {
     }
     expect = parsed;
   }
+  const planHash = planHashRaw === undefined ? undefined : parsePlanHash(planHashRaw);
   if (apply && expect === undefined) throw new Error('--apply needs --expect');
+  if (planHash !== undefined && !apply) throw new Error('--plan-hash only goes with --apply');
   if (snapshotDir !== undefined && !apply) throw new Error('--snapshot-dir only goes with --apply');
   if (snapshotDir !== undefined && snapshotDir.trim() === '')
     throw new Error('--snapshot-dir is empty');
@@ -278,6 +287,7 @@ export function parseClearStarsArgs(argv: readonly string[]): ClearStarsArgs {
   return {
     apply,
     ...(expect !== undefined ? { expect } : {}),
+    ...(planHash !== undefined ? { planHash } : {}),
     ...(snapshotDir !== undefined ? { snapshotDir } : {}),
   };
 }
@@ -395,6 +405,17 @@ export async function planClearStars(supabase: RateSupabaseClient): Promise<Star
       ...new Set(listings.map(l => l.itemId).filter((v): v is string => v !== null)),
     ].sort(),
   };
+}
+
+export function clearStarsPlanHash(plan: StarPlan): string {
+  return computePlanHash(
+    'clear-zero-count-stars:apply',
+    plan.listings.map(l => ({
+      id: l.id,
+      action: 'clear-star',
+      value: { star: l.star, newStar: 0, masterId: l.masterId, itemId: l.itemId },
+    }))
+  );
 }
 
 /* -------------------------------------------------------------------------- */
@@ -528,8 +549,11 @@ export async function clearZeroCountStarsWith(
   if (typeof writeSnapshot !== 'function') {
     throw new Error('clearZeroCountStarsWith requires a snapshot writer');
   }
+  const rawPlanHash = ownProp(args, 'planHash');
+  const planHashArg = rawPlanHash === undefined ? undefined : parsePlanHash(rawPlanHash);
 
   const plan = await planClearStars(supabase);
+  const planHash = clearStarsPlanHash(plan);
   for (const l of plan.listings) {
     logger.info(
       'stars.plan',
@@ -543,13 +567,14 @@ export async function clearZeroCountStarsWith(
   const matches = args.expect === undefined ? undefined : plan.listings.length === args.expect;
   logger.info(
     'stars.summary',
-    `Plan [mode=${args.apply ? 'APPLY' : 'DRY-RUN'}]: ${plan.listings.length} listing(s) lose their star, ${plan.skipped.length} skipped, ${plan.masterIds.length} master(s) and ${plan.itemIds.length} Item(s) to refresh${args.expect === undefined ? '' : `, expected ${args.expect}${matches ? '' : ' (MISMATCH)'}`}`,
+    `Plan [mode=${args.apply ? 'APPLY' : 'DRY-RUN'}]: ${plan.listings.length} listing(s) lose their star, ${plan.skipped.length} skipped, ${plan.masterIds.length} master(s) and ${plan.itemIds.length} Item(s) to refresh, plan_hash=${planHash}${args.expect === undefined ? '' : `, expected ${args.expect}${matches ? '' : ' (MISMATCH)'}`}`,
     {
       listings: plan.listings.length,
       skipped: plan.skipped.length,
       masters: plan.masterIds.length,
       items: plan.itemIds.length,
       expect: args.expect,
+      planHash,
     }
   );
   if (matches === false) {
@@ -557,6 +582,7 @@ export async function clearZeroCountStarsWith(
       `--expect ${String(args.expect)} does not match the plan (${plan.listings.length} listing(s)): nothing written`
     );
   }
+  assertPlanHashMatch(planHashArg, planHash);
   if (plan.skipped.length > 0 && args.apply) {
     throw new Error(`${plan.skipped.length} listing(s) could not be read cleanly: nothing written`);
   }

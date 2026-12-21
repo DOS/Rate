@@ -29,9 +29,9 @@
  *
  * Usage (from apps/importer, with the target database's env loaded; service role key):
  *   pnpm exec tsx src/shopee/jobs/rewrite-cellphones-image-path.ts
- *   pnpm exec tsx src/shopee/jobs/rewrite-cellphones-image-path.ts --apply --expect <n> [--snapshot-dir <dir>]
+ *   pnpm exec tsx src/shopee/jobs/rewrite-cellphones-image-path.ts --apply --expect <n> [--plan-hash <sha256-hex>] [--snapshot-dir <dir>]
  *   ... --only <table:id,...>   Plans only these rows (the dry run prints the list to paste); a row that does not exist fails. Not with --revert.
- *   pnpm exec tsx src/shopee/jobs/rewrite-cellphones-image-path.ts --revert <snapshot.json> [--apply --expect <n>]
+ *   pnpm exec tsx src/shopee/jobs/rewrite-cellphones-image-path.ts --revert <snapshot.json> [--apply --expect <n> [--plan-hash <sha256-hex>]]
  *
  * Unknown, repeated or `--flag=value` arguments fail.
  */
@@ -43,6 +43,7 @@ import { probeImageUrlDetailed, type ImageProbe, type ImageProbeDetail } from '.
 import { resolveBackfillSupabaseTarget } from '../paging.js';
 import { createImporterLogger } from '../logger.js';
 import { assertOnlyKnown, normalizeOnlyList, onlyHint, parseOnlyList } from '../only-filter.js';
+import { assertPlanHashMatch, computePlanHash, parsePlanHash } from '../plan-hash.js';
 import { scopeSupabaseToRate, type RateSupabaseClient } from '../types.js';
 
 const logger = createImporterLogger('RewriteCellphonesImagePathJob');
@@ -262,6 +263,7 @@ export interface RewriteArgs {
   readonly revert?: string;
   readonly apply: boolean;
   readonly expect?: number;
+  readonly planHash?: string;
   readonly snapshotDir?: string;
   /**
    * Plans only these rows, each named `<table>:<id>` (`master_products:…`, `items:…`, `products:…`)
@@ -304,6 +306,7 @@ export function parseRewriteArgs(argv: readonly string[]): RewriteArgs {
   let apply = false;
   let revertRaw: string | undefined;
   let expectRaw: string | undefined;
+  let planHashRaw: string | undefined;
   let snapshotDir: string | undefined;
   let onlyRaw: string | undefined;
   const takeValue = (flag: string, i: number): string => {
@@ -328,6 +331,10 @@ export function parseRewriteArgs(argv: readonly string[]): RewriteArgs {
       if (expectRaw !== undefined) throw new Error('--expect is repeated');
       expectRaw = takeValue(arg, i);
       i += 1;
+    } else if (arg === '--plan-hash') {
+      if (planHashRaw !== undefined) throw new Error('--plan-hash is repeated');
+      planHashRaw = takeValue(arg, i);
+      i += 1;
     } else if (arg === '--snapshot-dir') {
       if (snapshotDir !== undefined) throw new Error('--snapshot-dir is repeated');
       snapshotDir = takeValue(arg, i);
@@ -348,8 +355,10 @@ export function parseRewriteArgs(argv: readonly string[]): RewriteArgs {
     }
     expect = parsed;
   }
+  const planHash = planHashRaw === undefined ? undefined : parsePlanHash(planHashRaw);
   if (apply && expect === undefined) throw new Error('--apply needs --expect');
   if (expect !== undefined && !apply) throw new Error('--expect only goes with --apply');
+  if (planHash !== undefined && !apply) throw new Error('--plan-hash only goes with --apply');
   if (snapshotDir !== undefined && !apply) throw new Error('--snapshot-dir only goes with --apply');
   if (snapshotDir !== undefined && snapshotDir.trim() === '') {
     throw new Error('--snapshot-dir is empty');
@@ -364,6 +373,7 @@ export function parseRewriteArgs(argv: readonly string[]): RewriteArgs {
     apply,
     ...(only !== undefined ? { only } : {}),
     ...(expect !== undefined ? { expect } : {}),
+    ...(planHash !== undefined ? { planHash } : {}),
     ...(snapshotDir !== undefined ? { snapshotDir } : {}),
   };
 }
@@ -806,7 +816,22 @@ async function updateRow(supabase: unknown, c: RowChange): Promise<number> {
 
 const SHOWN_LEFT = 40;
 
-function logPlan(plan: RewritePlan, mode: string): void {
+export function rewritePlanHash(plan: RewritePlan, mode: 'apply' | 'revert' = 'apply'): string {
+  const action = mode === 'revert' ? 'revert' : 'rewrite';
+  return computePlanHash(
+    `rewrite-cellphones-image-path:${mode}`,
+    plan.changes.map(c => ({
+      id: rowKey(c.table, c.id),
+      action,
+      value: {
+        ...(c.images ? { images: { from: c.images.from, to: c.images.to } } : {}),
+        ...(c.thumbnail ? { thumbnail: { from: c.thumbnail.from, to: c.thumbnail.to } } : {}),
+      },
+    }))
+  );
+}
+
+function logPlan(plan: RewritePlan, mode: string, planHash: string): void {
   for (const l of plan.left.slice(0, SHOWN_LEFT)) {
     logger.warn(
       'rewrite.left',
@@ -825,7 +850,8 @@ function logPlan(plan: RewritePlan, mode: string): void {
   }
   logger.info(
     'rewrite.plan',
-    `Plan [mode=${mode}]: ${plan.changes.length} row(s) to write, ${plan.left.length} URL(s) left as they are`
+    `Plan [mode=${mode}]: ${plan.changes.length} row(s) to write, ${plan.left.length} URL(s) left as they are, plan_hash=${planHash}`,
+    { planHash }
   );
 }
 
@@ -842,6 +868,8 @@ export async function rewriteCellphonesImagePathWith(
     throw new Error('rewriteCellphonesImagePathWith requires a plain args object');
   if (typeof args.apply !== 'boolean')
     throw new Error('rewriteCellphonesImagePathWith requires args.apply');
+  const rawPlanHash = ownProp(args, 'planHash');
+  const planHashArg = rawPlanHash === undefined ? undefined : parsePlanHash(rawPlanHash);
   const probe = options.probe ?? (url => probeImageUrlDetailed(url));
   const writeSnapshot = options.writeSnapshot ?? createFileSnapshotWriter(args.snapshotDir);
   const readSnapshotFile = options.readSnapshotFile ?? ((file: string) => readFile(file, 'utf8'));
@@ -856,7 +884,8 @@ export async function rewriteCellphonesImagePathWith(
     args.revert !== undefined
       ? await planRevert(supabase, parseSnapshot(await readSnapshotFile(args.revert)))
       : await planRewrite(supabase, probe, normalizeOnlyList(args.only, 'row keys (<table>:<id>)'));
-  logPlan(plan, args.apply ? 'APPLY' : 'DRY-RUN');
+  const planHash = rewritePlanHash(plan, args.revert !== undefined ? 'revert' : 'apply');
+  logPlan(plan, args.apply ? 'APPLY' : 'DRY-RUN', planHash);
   if (args.revert === undefined) {
     const pin = onlyHint(plan.changes.map(c => rowKey(c.table, c.id)));
     if (pin !== null) logger.info('rewrite.only', `To pin this plan: ${pin}`);
@@ -866,6 +895,7 @@ export async function rewriteCellphonesImagePathWith(
       `--expect ${String(expectVal)} does not match the plan (${plan.changes.length} row(s)): nothing written`
     );
   }
+  assertPlanHashMatch(planHashArg, planHash);
   if (!args.apply || plan.changes.length === 0) return { plan, written: 0, snapshotPath: null };
 
   // The snapshot must read back through the revert's own parser, or nothing is written.
