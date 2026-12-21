@@ -27,10 +27,21 @@ export const MCP_REPOSITORY_URL = 'https://github.com/DOS/Rate';
 export const MCP_REPOSITORY_SOURCE = 'github';
 export const MCP_REPOSITORY_ID = '990381267';
 export const MCP_REGISTRY_MANIFEST_URL = `${MCP_REPOSITORY_URL}/blob/main/server.json`;
+export const MCP_CLAUDE_DIRECTORY_URL = 'https://claude.ai/directory/rate-vn';
+export const MCP_GLAMA_CONNECTOR_URL = `https://glama.ai/mcp/connectors/${MCP_REGISTRY_NAME}`;
 
 export const MCP_SERVER_CARD_URL = `${MCP_CANONICAL_RATE_ORIGIN}/.well-known/mcp/server-card.json`;
 export const MCP_LEGACY_WELL_KNOWN_URL = `${MCP_CANONICAL_RATE_ORIGIN}/.well-known/mcp.json`;
 export const MCP_OPENAPI_URL = `${MCP_CANONICAL_API_V1_BASE_URL}/openapi.json`;
+
+export const MCP_PAGE_SAME_AS_URLS = [
+  MCP_SERVER_CARD_URL,
+  MCP_LEGACY_WELL_KNOWN_URL,
+  MCP_REGISTRY_MANIFEST_URL,
+  MCP_CLAUDE_DIRECTORY_URL,
+  MCP_GLAMA_CONNECTOR_URL,
+  MCP_REPOSITORY_URL,
+] as const;
 
 export const MCP_REPOSITORY = {
   url: MCP_REPOSITORY_URL,
