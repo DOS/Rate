@@ -162,7 +162,7 @@ Shoppers in Vietnam face fragmented specs, inflated strikethrough discounts, and
 Rate.vn exposes a public, zero-auth, read-only **Streamable HTTP** Model Context Protocol server (`v1.1.0`) at **`https://mcp.rate.vn`** (compatibility alias: `https://rate.vn/api/mcp`) with **19 read-only tools**, **7 dynamic Markdown resource templates**, **Zero-PII** enforcement, and strict **5-star** display ratings.
 
 - **Human Docs & Interactive Snippets:** [`https://rate.vn/mcp`](https://rate.vn/mcp)
-- **Official MCP Registry Manifest:** [`server.json`](./server.json) (`io.github.DOS/rate-vn`, schema `2025-12-11`)
+- **Official MCP Registry Manifest:** [`server.json`](./server.json) (`io.github.DOS/Rate`, schema `2025-12-11`)
 - **SEP-1649 Server Card (with Tool Schemas):** [`https://rate.vn/.well-known/mcp/server-card.json`](https://rate.vn/.well-known/mcp/server-card.json)
 
 **Cursor & Claude Code (`.cursor/mcp.json` or `.mcp.json`, native Streamable HTTP):**
@@ -280,7 +280,7 @@ curl -s "https://api.rate.vn/v1/deals?category=smartphones&limit=5"
 | **MCP Server**            | [`https://mcp.rate.vn`](https://mcp.rate.vn)                                                           | Streamable HTTP `v1.1.0`, 19 read-only tools + 7 resource templates (alias: `https://rate.vn/api/mcp`)     |
 | **MCP Setup Hub**         | [`https://rate.vn/mcp`](https://rate.vn/mcp)                                                           | Human guide, client snippets, and live read-only tool catalog (`Accept: text/markdown` supported)          |
 | **MCP Server Card**       | [`https://rate.vn/.well-known/mcp/server-card.json`](https://rate.vn/.well-known/mcp/server-card.json) | SEP-1649 Server Card with all 19 tool annotations, `inputSchema` definitions, and registry parity          |
-| **MCP Registry Manifest** | [`server.json`](./server.json)                                                                         | Official MCP Registry manifest (`io.github.DOS/rate-vn`, schema `2025-12-11`)                              |
+| **MCP Registry Manifest** | [`server.json`](./server.json)                                                                         | Official MCP Registry manifest (`io.github.DOS/Rate`, schema `2025-12-11`)                                 |
 | **Legacy MCP Discovery**  | [`https://rate.vn/.well-known/mcp.json`](https://rate.vn/.well-known/mcp.json)                         | Legacy machine-readable MCP server descriptor and transport metadata                                       |
 | **Agent Card**            | [`https://rate.vn/.well-known/agent-card.json`](https://rate.vn/.well-known/agent-card.json)           | Agent discovery card for autonomous shopping workflows                                                     |
 | **LLM Digests**           | [`https://rate.vn/llms.txt`](https://rate.vn/llms.txt)                                                 | Concise agent guide (full digest at [`https://rate.vn/llms-full.txt`](https://rate.vn/llms-full.txt))      |

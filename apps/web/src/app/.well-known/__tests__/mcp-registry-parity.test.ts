@@ -201,7 +201,7 @@ function assertNoExpressionInRunBlocks(yamlText: string, label: string) {
   }
 }
 
-describe('DOS/Rate#4533 & #4538 Official MCP Registry server.json, OIDC publish, glama.json & shared constant parity', () => {
+describe('DOS/Rate#4533, #4538 & #4549 Official MCP Registry server.json, OIDC publish/retire, glama.json & shared constant parity', () => {
   it('root server.json strictly complies with Official MCP Registry 2025-12-11 schema', () => {
     const { raw, parsed } = readServerJson();
 
@@ -230,7 +230,7 @@ describe('DOS/Rate#4533 & #4538 Official MCP Registry server.json, OIDC publish,
 
     assert.equal(parsed.$schema, OFFICIAL_SCHEMA_URL);
     assert.equal(parsed.name, MCP_REGISTRY_NAME);
-    assert.equal(parsed.name, 'io.github.DOS/rate-vn');
+    assert.equal(parsed.name, 'io.github.DOS/Rate');
     assert.match(parsed.name, SERVER_NAME_RE);
     assert.ok(parsed.name.length >= 3 && parsed.name.length <= 200);
 
@@ -435,7 +435,7 @@ describe('DOS/Rate#4533 & #4538 Official MCP Registry server.json, OIDC publish,
       'https://rate.vn/mcp',
       'server.json',
       '/.well-known/mcp/server-card.json',
-      'io.github.DOS/rate-vn',
+      'io.github.DOS/Rate',
       'verify_product_origin',
       'codex mcp add rate-vn',
       '~/.gemini/settings.json',
@@ -532,6 +532,15 @@ describe('DOS/Rate#4533 & #4538 Official MCP Registry server.json, OIDC publish,
     assert.ok(onBlock.includes('dry_run:'));
     assert.ok(onBlock.includes('type: boolean'));
     assert.ok(onBlock.includes('default: false'));
+    assert.ok(onBlock.includes('retire_server_name:'));
+    assert.ok(onBlock.includes('retire_version:'));
+    assert.ok(onBlock.includes('retire_status:'));
+    assert.ok(onBlock.includes('type: choice'));
+    assert.ok(onBlock.includes('default: deleted'));
+    assert.ok(onBlock.includes('- deleted'));
+    assert.ok(onBlock.includes('- deprecated'));
+    assert.ok(onBlock.includes('retire_message:'));
+    assert.ok(onBlock.includes("default: 'Renamed to io.github.DOS/Rate'"));
     assert.equal(
       /\b(?:pull_request|pull_request_target|push)\s*:/.test(onBlock),
       false,
@@ -543,14 +552,76 @@ describe('DOS/Rate#4533 & #4538 Official MCP Registry server.json, OIDC publish,
     assert.ok(clean.includes('id-token: write'));
     assert.ok(clean.includes('contents: read'));
     assert.ok(clean.includes('persist-credentials: false'));
-    assert.ok(
-      clean.includes('MCP_EXPECTED_SERVER_NAME: io.github.DOS/rate-vn')
+    assert.ok(clean.includes('MCP_EXPECTED_SERVER_NAME: io.github.DOS/Rate'));
+    assert.equal(
+      clean.includes('MCP_EXPECTED_SERVER_NAME: io.github.DOS/rate-vn'),
+      false,
+      'publish-mcp-registry.yml must no longer expect legacy io.github.DOS/rate-vn'
     );
     assert.ok(clean.includes('/v0.1/validate'));
     assert.ok(clean.includes('sha256sum -c -'));
     assert.ok(clean.includes('login github-oidc'));
     assert.ok(clean.includes('publish --skip-existing server.json'));
     assert.ok(clean.includes('/v0/servers?search='));
+
+    // Safe optional legacy retirement guardrails (#4549)
+    assert.ok(
+      clean.includes('RETIRE_SERVER_NAME: ${{ inputs.retire_server_name }}')
+    );
+    assert.ok(clean.includes('RETIRE_VERSION: ${{ inputs.retire_version }}'));
+    assert.ok(clean.includes('RETIRE_STATUS: ${{ inputs.retire_status }}'));
+    assert.ok(clean.includes('RETIRE_MESSAGE: ${{ inputs.retire_message }}'));
+    assert.ok(
+      clean.includes(
+        "retire_name_re='^io\\.github\\.DOS/[A-Za-z0-9]([A-Za-z0-9._-]*[A-Za-z0-9])?$'"
+      )
+    );
+    assert.ok(
+      clean.includes(
+        "retire_version_re='^[0-9]+\\.[0-9]+\\.[0-9]+([.-][0-9A-Za-z.-]+)?$'"
+      )
+    );
+    assert.ok(
+      clean.includes(
+        'if [[ "$RETIRE_SERVER_NAME" == "$MCP_EXPECTED_SERVER_NAME" ]] || [[ "$retire_lower" == "$expected_lower" ]]'
+      ),
+      'retirement step must fail closed against retiring the active canonical server'
+    );
+    assert.ok(
+      clean.includes(
+        'if [[ "$RETIRE_STATUS" != "deleted" && "$RETIRE_STATUS" != "deprecated" ]]'
+      )
+    );
+    assert.ok(clean.includes('status_args=(status --status="$RETIRE_STATUS")'));
+    assert.ok(
+      clean.includes(
+        'status_args+=(-- "$RETIRE_SERVER_NAME" "$RETIRE_VERSION")'
+      )
+    );
+    assert.ok(
+      clean.includes(
+        "if: ${{ inputs.dry_run != true && inputs.retire_server_name != '' }}"
+      )
+    );
+
+    const verifyIdx = clean.indexOf(
+      '- name: Verify live Official MCP Registry listing'
+    );
+    const retireIdx = clean.indexOf(
+      '- name: Retire superseded legacy Official MCP Registry listing'
+    );
+    assert.ok(
+      verifyIdx > 0 && retireIdx > verifyIdx,
+      'legacy retirement step must run strictly after verifying the new live listing'
+    );
+
+    const cleanupTraps = clean.match(
+      /trap 'rm -rf "\$\{HOME\}\/\.config\/mcp-publisher"' EXIT/g
+    );
+    assert.ok(
+      cleanupTraps && cleanupTraps.length >= 2,
+      'both OIDC login steps must clean up ~/.config/mcp-publisher on EXIT'
+    );
 
     const usesRefs = [...clean.matchAll(/^\s*-?\s*uses:\s*([^\s#]+)/gm)].map(
       (m) => m[1]!
