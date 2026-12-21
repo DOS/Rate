@@ -54,7 +54,7 @@
  *   pnpm exec tsx src/shopee/jobs/split-listings.ts --from <key> --suggest
  *   pnpm exec tsx src/shopee/jobs/split-listings.ts --from <key> --moves <id>=<key>,<id>=<key>
  *   pnpm exec tsx src/shopee/jobs/split-listings.ts --from <key> --moves ... --apply --expect <n>
- *       [--snapshot-dir <dir>] [--create-targets]
+ *       [--expect-creates <n>] [--snapshot-dir <dir>] [--create-targets]
  *   pnpm exec tsx src/shopee/jobs/split-listings.ts --revert <snapshot.json>
  *
  * Unknown, repeated or `--flag=value` arguments fail.
@@ -96,6 +96,7 @@ export interface SplitArgs {
   readonly createTargets?: boolean;
   readonly apply: boolean;
   readonly expect?: number;
+  readonly expectCreates?: number;
   readonly snapshotDir?: string;
   readonly revert?: string;
 }
@@ -131,7 +132,14 @@ function parseMoves(raw: string): SplitMove[] {
 export function parseSplitArgs(argv: readonly string[]): SplitArgs {
   const flags = new Set<string>();
   const values = new Map<string, string>();
-  const valued = new Set(['--from', '--moves', '--expect', '--snapshot-dir', '--revert']);
+  const valued = new Set([
+    '--from',
+    '--moves',
+    '--expect',
+    '--expect-creates',
+    '--snapshot-dir',
+    '--revert',
+  ]);
   const plain = new Set(['--apply', '--suggest', '--allow-draft', '--create-targets']);
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]!;
@@ -175,13 +183,29 @@ export function parseSplitArgs(argv: readonly string[]): SplitArgs {
     }
     expect = Number(expectRaw);
   }
-  if (suggest && (apply || expect !== undefined || values.has('--snapshot-dir'))) {
+  const expectCreatesRaw = values.get('--expect-creates');
+  let expectCreates: number | undefined;
+  if (expectCreatesRaw !== undefined) {
+    if (!/^\d+$/.test(expectCreatesRaw) || !Number.isSafeInteger(Number(expectCreatesRaw))) {
+      throw new Error(
+        `--expect-creates needs a whole number, got ${JSON.stringify(expectCreatesRaw)}`
+      );
+    }
+    expectCreates = Number(expectCreatesRaw);
+  }
+  if (
+    suggest &&
+    (apply || expect !== undefined || expectCreates !== undefined || values.has('--snapshot-dir'))
+  ) {
     throw new Error(
-      '--suggest only prints a plan: it takes no --apply, --expect or --snapshot-dir'
+      '--suggest only prints a plan: it takes no --apply, --expect, --expect-creates or --snapshot-dir'
     );
   }
   if (apply && expect === undefined) throw new Error('--apply needs --expect <listings>');
   if (!apply && expect !== undefined) throw new Error('--expect only goes with --apply');
+  if (!apply && expectCreates !== undefined) {
+    throw new Error('--expect-creates only goes with --apply');
+  }
   if (!apply && values.has('--snapshot-dir')) {
     throw new Error('--snapshot-dir only goes with --apply');
   }
@@ -197,6 +221,7 @@ export function parseSplitArgs(argv: readonly string[]): SplitArgs {
     ...(flags.has('--create-targets') ? { createTargets: true } : {}),
     apply,
     ...(expect !== undefined ? { expect } : {}),
+    ...(expectCreates !== undefined ? { expectCreates } : {}),
     ...(snapshotDir !== undefined ? { snapshotDir } : {}),
   };
 }
@@ -635,6 +660,7 @@ export function formatSplitPlan(plan: SplitPlan): string {
       ].join(', ') || 'none'
     }`
   );
+  lines.push(`expect_creates=${plan.creates.length}`);
   return lines.join('\n');
 }
 
@@ -824,11 +850,28 @@ export async function runSplit(
   args: SplitArgs,
   deps: SplitDeps = {}
 ): Promise<SplitResult> {
+  if (args.expectCreates !== undefined) {
+    if (
+      typeof args.expectCreates !== 'number' ||
+      Object.is(args.expectCreates, -0) ||
+      !Number.isSafeInteger(args.expectCreates) ||
+      args.expectCreates < 0
+    ) {
+      throw new Error(
+        `--expect-creates needs a whole number, got ${JSON.stringify(args.expectCreates)}: nothing written`
+      );
+    }
+  }
   const plan = await planSplit(store, keyOf, args, deps);
   if (args.suggest || !args.apply) {
     if (args.expect !== undefined && args.expect !== plan.moves.length) {
       throw new Error(
         `--expect ${args.expect} does not match the plan (${plan.moves.length} move(s)): nothing written`
+      );
+    }
+    if (args.expectCreates !== undefined && args.expectCreates !== plan.creates.length) {
+      throw new Error(
+        `--expect-creates ${args.expectCreates} does not match the plan (${plan.creates.length} create(s)): nothing written`
       );
     }
     return { dryRun: true, plan, written: 0 };
@@ -840,6 +883,11 @@ export async function runSplit(
   if (args.expect !== plan.moves.length) {
     throw new Error(
       `--expect ${args.expect} does not match the plan (${plan.moves.length} move(s)): nothing written`
+    );
+  }
+  if (args.expectCreates !== undefined && args.expectCreates !== plan.creates.length) {
+    throw new Error(
+      `--expect-creates ${args.expectCreates} does not match the plan (${plan.creates.length} create(s)): nothing written`
     );
   }
   if (plan.blocked.length > 0) {
@@ -1207,7 +1255,11 @@ if (isDirectExecution) {
         process.stdout.write(
           result.plan.blocked.length > 0
             ? `dry run: nothing written; ${result.plan.blocked.length} listing(s) are blocked: fix them before an apply\n`
-            : `dry run: nothing written; to apply: --apply --expect ${result.plan.moves.length}\n`
+            : `dry run: nothing written; to apply: --apply --expect ${result.plan.moves.length}${
+                args.createTargets || result.plan.creates.length > 0
+                  ? ` --expect-creates ${result.plan.creates.length}`
+                  : ''
+              }\n`
         );
       }
     } else {

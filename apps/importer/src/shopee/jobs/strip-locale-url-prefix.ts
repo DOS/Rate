@@ -36,10 +36,10 @@
  *
  * Usage (from apps/importer, with the target database's env loaded; service role key):
  *   pnpm exec tsx src/shopee/jobs/strip-locale-url-prefix.ts
- *   pnpm exec tsx src/shopee/jobs/strip-locale-url-prefix.ts --apply --expect <n> [--snapshot-dir <dir>]
+ *   pnpm exec tsx src/shopee/jobs/strip-locale-url-prefix.ts --apply --expect <n> [--plan-hash <sha256-hex>] [--snapshot-dir <dir>]
  *   ... --only <table:id,...>   Plans only these rows (the dry run prints the list to paste); a row that does not exist fails. Not with --revert.
  *   pnpm exec tsx src/shopee/jobs/strip-locale-url-prefix.ts --revert <snapshot.json>
- *   pnpm exec tsx src/shopee/jobs/strip-locale-url-prefix.ts --revert <snapshot.json> --apply --expect <n>
+ *   pnpm exec tsx src/shopee/jobs/strip-locale-url-prefix.ts --revert <snapshot.json> --apply --expect <n> [--plan-hash <sha256-hex>]
  *
  * Unknown, repeated or `--flag=value` arguments fail.
  */
@@ -49,6 +49,7 @@ import { pathToFileURL } from 'node:url';
 import dotenv from 'dotenv';
 import { createImporterLogger } from '../logger.js';
 import { assertOnlyKnown, normalizeOnlyList, onlyHint, parseOnlyList } from '../only-filter.js';
+import { assertPlanHashMatch, computePlanHash, parsePlanHash } from '../plan-hash.js';
 import type { RateSupabaseClient } from '../types.js';
 import {
   DEFAULT_SNAPSHOT_DIR,
@@ -98,6 +99,7 @@ export function stripLocalePrefix(url: string): string | null {
 export interface StripArgs {
   readonly apply: boolean;
   readonly expect?: number;
+  readonly planHash?: string;
   /**
    * Plans only these rows, each named `<table>:<id>` (`expert_citations:…`, `item_relations:…`)
    * exactly as the dry run printed them; these rows carry no model_key. Not with `--revert`.
@@ -110,7 +112,7 @@ export interface StripArgs {
 export function parseStripArgs(argv: readonly string[]): StripArgs {
   let apply = false;
   const values = new Map<string, string>();
-  const valued = new Set(['--expect', '--snapshot-dir', '--revert', '--only']);
+  const valued = new Set(['--expect', '--plan-hash', '--snapshot-dir', '--revert', '--only']);
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]!;
     if (arg === '--apply') {
@@ -137,8 +139,11 @@ export function parseStripArgs(argv: readonly string[]): StripArgs {
     }
     expect = Number(expectRaw);
   }
+  const planHashRaw = values.get('--plan-hash');
+  const planHash = planHashRaw === undefined ? undefined : parsePlanHash(planHashRaw);
   if (apply && expect === undefined) throw new Error('--apply needs --expect <rows>');
   if (!apply && expect !== undefined) throw new Error('--expect only goes with --apply');
+  if (!apply && planHash !== undefined) throw new Error('--plan-hash only goes with --apply');
   const snapshotDir = values.get('--snapshot-dir');
   const revert = values.get('--revert');
   const onlyRaw = values.get('--only');
@@ -155,6 +160,7 @@ export function parseStripArgs(argv: readonly string[]): StripArgs {
     apply,
     ...(only !== undefined ? { only } : {}),
     ...(expect !== undefined ? { expect } : {}),
+    ...(planHash !== undefined ? { planHash } : {}),
     ...(snapshotDir !== undefined ? { snapshotDir } : {}),
     ...(revert !== undefined ? { revert } : {}),
   };
@@ -257,6 +263,17 @@ function printable(value: string): string {
   return JSON.stringify(value);
 }
 
+export function stripPlanHash(plan: StripPlan): string {
+  return computePlanHash(
+    'strip-locale-url-prefix:apply',
+    plan.changes.map(r => ({
+      id: rowKey(r.table, r.id),
+      action: `strip:${r.column}`,
+      value: { oldUrl: r.oldUrl, newUrl: r.newUrl },
+    }))
+  );
+}
+
 export function formatStripPlan(plan: StripPlan): string {
   const lines = [`${plan.rows.length} own-site URL row(s) carry a locale prefix:`];
   for (const r of plan.rows) {
@@ -270,6 +287,7 @@ export function formatStripPlan(plan: StripPlan): string {
   lines.push(
     `total: ${plan.changes.length} to change, ${plan.blocked.length} blocked (${perTable})`
   );
+  lines.push(`plan_hash=${stripPlanHash(plan)}`);
   return lines.join('\n');
 }
 
@@ -390,6 +408,7 @@ export async function runStrip(
   args: StripArgs,
   deps: StripDeps = {}
 ): Promise<StripResult> {
+  if (args.planHash !== undefined) parsePlanHash(args.planHash);
   const plan = await planStrip(store, normalizeOnlyList(args.only, 'row keys (<table>:<id>)'));
   if (!args.apply) return { dryRun: true, plan, written: 0 };
   if (args.expect === undefined) {
@@ -401,6 +420,7 @@ export async function runStrip(
       `--expect ${args.expect} does not match the plan (${plan.changes.length} row(s)): nothing written`
     );
   }
+  assertPlanHashMatch(args.planHash, stripPlanHash(plan));
   if (plan.blocked.length > 0) {
     throw new Error(
       `${plan.blocked.length} row(s) blocked, nothing written: ${plan.blocked
@@ -506,6 +526,17 @@ export async function planRevert(store: StripStore, snapshot: StripSnapshot): Pr
   return { rows, reverts: rows.filter(r => r.verdict === 'revert') };
 }
 
+export function stripRevertPlanHash(plan: RevertPlan): string {
+  return computePlanHash(
+    'strip-locale-url-prefix:revert',
+    plan.reverts.map(r => ({
+      id: rowKey(r.row.table, r.row.id),
+      action: `revert:${r.row.column}`,
+      value: { oldUrl: r.row.new_url, newUrl: r.row.old_url },
+    }))
+  );
+}
+
 export function formatRevertPlan(plan: RevertPlan): string {
   const lines = [`revert plan for ${plan.rows.length} row(s):`];
   for (const r of plan.rows) {
@@ -514,6 +545,7 @@ export function formatRevertPlan(plan: RevertPlan): string {
     );
   }
   lines.push(`total: ${plan.reverts.length} to restore`);
+  lines.push(`plan_hash=${stripRevertPlanHash(plan)}`);
   return lines.join('\n');
 }
 
@@ -523,6 +555,7 @@ export async function runRevert(
   args: StripArgs,
   deps: Pick<StripDeps, 'announce'> = {}
 ): Promise<{ dryRun: boolean; plan: RevertPlan; written: number }> {
+  if (args.planHash !== undefined) parsePlanHash(args.planHash);
   const plan = await planRevert(store, snapshot);
   if (!args.apply) return { dryRun: true, plan, written: 0 };
   if (args.expect === undefined) {
@@ -534,6 +567,7 @@ export async function runRevert(
       `--expect ${args.expect} does not match the revert plan (${plan.reverts.length} row(s)): nothing written`
     );
   }
+  assertPlanHashMatch(args.planHash, stripRevertPlanHash(plan));
   const blocked = plan.rows.filter(r => r.verdict === 'blocked');
   if (blocked.length > 0) {
     throw new Error(
@@ -673,7 +707,7 @@ if (isDirectExecution) {
       });
       if (result.dryRun) {
         process.stdout.write(
-          `${formatRevertPlan(result.plan)}\ndry run: nothing written; to restore: --revert ${args.revert} --apply --expect ${result.plan.reverts.length}\n`
+          `${formatRevertPlan(result.plan)}\ndry run: nothing written; to restore: --revert ${args.revert} --apply --expect ${result.plan.reverts.length} --plan-hash ${stripRevertPlanHash(result.plan)}\n`
         );
       } else {
         process.stdout.write(`restored: ${result.written} row(s)\n`);
@@ -686,7 +720,7 @@ if (isDirectExecution) {
       process.stdout.write(
         result.plan.blocked.length > 0
           ? `dry run: nothing written; ${result.plan.blocked.length} row(s) are blocked: fix them before an apply\n`
-          : `dry run: nothing written; to apply: --apply --expect ${result.plan.changes.length}\n`
+          : `dry run: nothing written; to apply: --apply --expect ${result.plan.changes.length} --plan-hash ${stripPlanHash(result.plan)}\n`
       );
       const pin = onlyHint(result.plan.changes.map(c => rowKey(c.table, c.id)));
       if (pin !== null) process.stdout.write(`to pin this plan: ${pin}\n`);
