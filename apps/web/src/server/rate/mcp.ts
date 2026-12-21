@@ -876,7 +876,7 @@ const MCP_LOCALE_FIELD = z
   .max(32)
   .optional()
   .describe(
-    'Optional display language (`vi` or `en`; defaults to `vi`) for the additive `display_name` field while keeping raw `name` unchanged.'
+    'Optional display language code ("vi" or "en"; defaults to "vi") controlling the additive localized display_name field while preserving raw name.'
   );
 
 const SearchVerifiedCatalogInputSchema = z
@@ -888,10 +888,10 @@ const SearchVerifiedCatalogInputSchema = z
       .max(160)
       .optional()
       .describe(
-        'Model name, series, or chipset keyword (for example "iPhone 16 Pro", "Snapdragon 8 Elite", "Sony WF-1000XM5").'
+        'Optional model name, series, brand, or chipset keyword (1 to 160 chars; for example "iPhone 16 Pro", "Snapdragon 8 Elite", "Sony WF-1000XM5"). Omit to browse by filters alone.'
       ),
     category: SUPPORTED_CATEGORY_ENUM.default('all').describe(
-      'Canonical category filter across the 38 supported categories (tech, Wave E1 appliances, Wave E2/E5/E6 services, Wave E3 retail, Wave E4 and Wave E5 places, Wave E6 hardware, Real Estate places and organizations, brand chains, bank organizations, bank branch places, hosting/telecom provider organizations, and healthcare/education places), or "all". A category with no published items yet returns empty results.'
+      'Canonical category filter across the 38 supported categories or "all" (defaults to "all"). A category with no published items yet returns empty results.'
     ),
     brand: z
       .string()
@@ -900,21 +900,27 @@ const SearchVerifiedCatalogInputSchema = z
       .max(40)
       .refine(isValidBrandFilter, 'Invalid brand filter')
       .optional()
-      .describe('Manufacturer name filter (for example "Apple", "Samsung").'),
+      .describe(
+        'Optional case-insensitive manufacturer or brand name filter (1 to 40 chars; for example "Apple", "Samsung").'
+      ),
     minPriceVnd: z
       .number()
       .finite()
       .positive()
       .max(MAX_VALID_VND_PRICE)
       .optional()
-      .describe('Minimum verified listing price floor (VND or PCT).'),
+      .describe(
+        'Optional minimum verified listing price floor in VND (or annual percentage rate PCT for bank-savings; positive number up to 1,000,000,000).'
+      ),
     maxPriceVnd: z
       .number()
       .finite()
       .positive()
       .max(MAX_VALID_VND_PRICE)
       .optional()
-      .describe('Maximum verified listing price ceiling (VND or PCT).'),
+      .describe(
+        'Optional maximum verified listing price ceiling in VND (or PCT for bank-savings; must be >= minPriceVnd, up to 1,000,000,000).'
+      ),
     province: z
       .string()
       .trim()
@@ -926,7 +932,7 @@ const SearchVerifiedCatalogInputSchema = z
       )
       .optional()
       .describe(
-        'Optional Vietnam province or municipality admin slug for place categories or "all" (for example "ho-chi-minh", "ha-noi", "da-nang").'
+        'Optional Vietnam province or municipality admin slug valid only for Place categories or "all" (for example "ho-chi-minh", "ha-noi", "da-nang").'
       ),
     district: z
       .string()
@@ -939,7 +945,7 @@ const SearchVerifiedCatalogInputSchema = z
       )
       .optional()
       .describe(
-        'Optional Vietnam district admin slug within the specified province for place categories or "all" (requires province, for example "quan-1", "cau-giay").'
+        'Optional Vietnam district admin slug within the specified province for Place categories or "all" (requires province; for example "quan-1", "cau-giay").'
       ),
     sector: z
       .string()
@@ -952,7 +958,7 @@ const SearchVerifiedCatalogInputSchema = z
       }, 'Invalid sector filter')
       .optional()
       .describe(
-        'Optional chain sector category slug for "chains" or "all" (for example "cafes", "restaurants", "dental-clinics").'
+        'Optional chain sector category slug valid only when category is "chains" or "all" (for example "cafes", "restaurants", "dental-clinics").'
       ),
     bankType: z
       .string()
@@ -965,7 +971,7 @@ const SearchVerifiedCatalogInputSchema = z
       )
       .optional()
       .describe(
-        `Optional bank classification filter for "banks" or "all" (${BANK_TYPE_CODES.join(', ')}).`
+        `Optional bank classification filter valid only when category is "banks" or "all" (${BANK_TYPE_CODES.join(', ')}).`
       ),
     sort: z
       .enum([
@@ -977,14 +983,18 @@ const SearchVerifiedCatalogInputSchema = z
         'newest',
       ])
       .default('rating_desc')
-      .describe('Sort order for matched catalog products and items.'),
+      .describe(
+        'Sort order for matched catalog items (defaults to "rating_desc").'
+      ),
     limit: z
       .number()
       .int()
       .min(1)
       .max(MAX_MCP_RESULT_ITEMS)
       .default(5)
-      .describe('Maximum results to return (1 to 10, default 5).'),
+      .describe(
+        'Maximum catalog items to return (integer 1 to 10; defaults to 5).'
+      ),
     locale: MCP_LOCALE_FIELD,
   })
   .superRefine((v, ctx) => {
@@ -1020,16 +1030,16 @@ const GetStoreOffersAndPriceTruthInputSchema = z.strictObject({
     .max(185)
     .refine(isValidCompareSlugOrPin, 'Invalid product slug')
     .describe(
-      'Canonical product, Item, or variant-pinned slug on Rate.vn (for example "apple-iphone-16-pro-max-256gb" or "samsung-galaxy-watch8-32gb@44mm").'
+      'Canonical Rate.vn product, Item, or @variant-pinned slug (1 to 185 chars; for example "apple-iphone-16-pro-max-256gb" or "samsung-galaxy-watch8-32gb@44mm").'
     ),
   officialOnly: z
     .boolean()
     .default(false)
     .describe(
-      'When true, keep only verified Official Mall / authorized chain listings.'
+      'When true, keep only verified Official Mall and authorized retail chain listings (defaults to false).'
     ),
   platform: SUPPORTED_PLATFORM_OR_ALL_ENUM.default('all').describe(
-    'Optional filter for one of the 22 tracked Vietnamese retail platforms, or "all".'
+    'Optional Vietnamese retail platform slug filter across the 22 tracked stores, or "all" (defaults to "all"; for example "cellphones", "shopee", "tgdd").'
   ),
   limit: z
     .number()
@@ -1037,7 +1047,9 @@ const GetStoreOffersAndPriceTruthInputSchema = z.strictObject({
     .min(1)
     .max(MAX_MCP_RESULT_ITEMS)
     .default(MAX_MCP_RESULT_ITEMS)
-    .describe('Maximum verified in-stock offers to return (1 to 10).'),
+    .describe(
+      'Maximum verified in-stock offers to return (integer 1 to 10; defaults to 10).'
+    ),
   locale: MCP_LOCALE_FIELD,
 });
 
@@ -1068,8 +1080,38 @@ const COMPARE_WEIGHT_KEYS = Array.from(
   new Set<RatingCriterionKey | 'screen'>([...RATING_CRITERION_KEYS, 'screen'])
 );
 
+const COMPARE_WEIGHT_LABEL_BY_KEY: ReadonlyMap<string, string> = (() => {
+  const map = new Map<string, string>([
+    ['screen', 'display quality (legacy alias for display)'],
+  ]);
+  for (const slug of ALL_CANONICAL_CATEGORY_SLUGS) {
+    for (const criterion of getRatingCriteria(slug)) {
+      if (!map.has(criterion.key)) {
+        const enLabel = criterion.label?.en?.trim();
+        if (enLabel) {
+          map.set(criterion.key, enLabel);
+        }
+      }
+    }
+  }
+  return map;
+})();
+
+function describeCompareWeightKey(key: RatingCriterionKey | 'screen'): string {
+  const label = COMPARE_WEIGHT_LABEL_BY_KEY.get(key) ?? key.replace(/_/g, ' ');
+  return `Relative weight (0 to 100) for ${label} when scoring compared items.`;
+}
+
 const COMPARE_WEIGHTS_SHAPE = Object.fromEntries(
-  COMPARE_WEIGHT_KEYS.map((key) => [key, z.number().min(0).max(100).optional()])
+  COMPARE_WEIGHT_KEYS.map((key) => [
+    key,
+    z
+      .number()
+      .min(0)
+      .max(100)
+      .optional()
+      .describe(describeCompareWeightKey(key)),
+  ])
 ) as Record<RatingCriterionKey | 'screen', z.ZodOptional<z.ZodNumber>>;
 
 const CompareDevicesByUseCaseInputSchema = z
@@ -1082,23 +1124,26 @@ const CompareDevicesByUseCaseInputSchema = z
           .min(1)
           .max(185)
           .refine(isValidCompareSlugOrPin, 'Invalid compare product slug')
+          .describe(
+            'Canonical Rate.vn product, Item, or @variant-pinned slug (1 to 185 chars; for example "apple-iphone-16-pro-max-256gb" or "samsung-galaxy-watch8-32gb@44mm").'
+          )
       )
       .min(2)
       .max(4)
       .describe(
-        '2 to 4 canonical product slugs in the same category to compare side-by-side.'
+        '2 to 4 distinct canonical Rate.vn product, Item, or @variant-pinned slugs in the same category to compare side-by-side (for example ["apple-iphone-16-pro-max-256gb", "samsung-galaxy-s25-ultra-256gb"]).'
       ),
     persona: z
       .enum(COMPARE_PERSONA_VALUES)
       .default('balanced')
       .describe(
-        'Preset use-case scoring profile acting on the 5 Rate criterion keys (up to 5 on tech, 4 without screen on earbuds, screen + value on tvs, screen + performance + value on monitors, performance + camera + battery + value on cameras, performance + value on vps-hosting, value only on other Wave E1-E5 categories where the value slot maps to price on bank-savings, internet-telecom, restaurants, cafes, dental-clinics, spas-aesthetics, credit-cards, and vps-hosting), as well as v7/v8 category criteria keys and category-balanced defaults across all 38 canonical categories.'
+        'Preset use-case scoring profile (defaults to "balanced") acting on the 5 Rate criterion keys (up to 5 on tech, 4 without screen on earbuds, screen + value on tvs, screen + performance + value on monitors, performance + camera + battery + value on cameras, performance + value on vps-hosting, value only on other Wave E1-E5 categories where the value slot maps to price on bank-savings, internet-telecom, restaurants, cafes, dental-clinics, spas-aesthetics, credit-cards, and vps-hosting), as well as v7/v8 category criteria keys and category-balanced defaults across all 38 canonical categories.'
       ),
     weights: z
       .strictObject(COMPARE_WEIGHTS_SHAPE)
       .optional()
       .describe(
-        'Optional custom weight overrides (0 to 100) accepting any canonical v7/v8 RatingCriterionKey for the locked category (plus legacy screen/camera/value aliases).'
+        'Optional custom weight overrides (0 to 100 per key) accepting any canonical v7/v8 RatingCriterionKey for the locked category (plus legacy screen/camera/value aliases). Falls back to persona weights when empty or invalid for the locked category.'
       ),
     locale: MCP_LOCALE_FIELD,
   })
@@ -1122,7 +1167,7 @@ const AuditListingUrlInputSchema = z.strictObject({
       'URL must belong to one of the 22 supported Vietnamese retail platforms or rate.vn'
     )
     .describe(
-      'Public listing URL from one of the 22 supported Vietnamese e-commerce platforms (Shopee, Lazada, Tiki, TikTok Shop, CellphoneS, TGDD, FPT Shop, Hoang Ha, Di Dong Viet, Phong Vu, Dien May Xanh, TopZone, GearVN, Nguyen Kim, ShopDunk, HACOM, Clickbuy, Viettel Store, Pico, MediaMart, MemoryZone, An Phat).'
+      'Public HTTP/HTTPS product or shop URL from one of the 22 supported Vietnamese e-commerce platforms or rate.vn (8 to 1024 chars; for example "https://cellphones.com.vn/iphone-16-pro-max.html").'
     ),
   observedPriceVnd: z
     .number()
@@ -1131,7 +1176,7 @@ const AuditListingUrlInputSchema = z.strictObject({
     .max(MAX_VALID_VND_PRICE)
     .optional()
     .describe(
-      'Optional live selling price or rate observed on the page (VND or PCT).'
+      'Optional live selling price or rate observed on the listing page in VND (or PCT for bank-savings; positive number up to 1,000,000,000). Overrides indexed offer price when computing the verdict.'
     ),
   observedOriginalPriceVnd: z
     .number()
@@ -1140,17 +1185,17 @@ const AuditListingUrlInputSchema = z.strictObject({
     .max(MAX_VALID_VND_PRICE)
     .optional()
     .describe(
-      'Optional strikethrough original price or rate declared by the seller (VND or PCT).'
+      'Optional seller-declared strikethrough original price or rate in VND (or PCT; positive number up to 1,000,000,000) used to detect fake-discount markups.'
     ),
   locale: MCP_LOCALE_FIELD,
 });
 
 const GetGenuineDealsInputSchema = z.strictObject({
   category: SUPPORTED_CATEGORY_ENUM.default('all').describe(
-    'Canonical category filter across the 38 supported categories, or "all". Deal Radar covers the 19 non-place, non-organization categories and always returns empty results for Wave E4, Wave E5, and Real Estate, chain, bank, service provider, healthcare, or education places or organizations (restaurants, cafes, hotels, homestays, dental-clinics, gyms-fitness, spas-aesthetics, english-centers, real-estate-projects, real-estate-developers, real-estate-contractors, property-management, chains, banks, bank-branches, hosting-providers, telecom-providers, hospitals-clinics, schools), as well as any category with no published items yet.'
+    'Canonical category filter across the 38 supported categories or "all" (defaults to "all"). Deal Radar covers the 19 non-place, non-organization categories and always returns empty results for Wave E4, Wave E5, and Real Estate, chain, bank, service provider, healthcare, or education places/organizations or unpopulated categories.'
   ),
   platform: SUPPORTED_PLATFORM_OR_ALL_ENUM.default('all').describe(
-    'Optional filter for one of the 22 tracked retail platforms, or "all".'
+    'Optional Vietnamese retail platform slug filter across the 22 tracked stores, or "all" (defaults to "all").'
   ),
   maxBudgetVnd: z
     .number()
@@ -1159,13 +1204,13 @@ const GetGenuineDealsInputSchema = z.strictObject({
     .max(MAX_VALID_VND_PRICE)
     .optional()
     .describe(
-      'Optional maximum budget or rate ceiling (VND or PCT) for returned deals.'
+      'Optional maximum deal price ceiling in VND (or PCT for bank-savings; positive number up to 1,000,000,000). Omit for no budget ceiling.'
     ),
   officialOnly: z
     .boolean()
     .default(false)
     .describe(
-      'When true, return deals from Official Mall / authorized stores only.'
+      'When true, return deals only from verified Official Mall or authorized retail chain stores (defaults to false).'
     ),
   limit: z
     .number()
@@ -1173,7 +1218,9 @@ const GetGenuineDealsInputSchema = z.strictObject({
     .min(1)
     .max(MAX_MCP_RESULT_ITEMS)
     .default(MAX_MCP_RESULT_ITEMS)
-    .describe('Maximum genuine deals to return (1 to 10, default 10).'),
+    .describe(
+      'Maximum genuine deals to return (integer 1 to 10; defaults to 10).'
+    ),
   locale: MCP_LOCALE_FIELD,
 });
 
@@ -1187,17 +1234,20 @@ const OptimizeComboCartInputSchema = z
           .min(1)
           .max(185)
           .refine(isSafeComboSlugToken, 'Invalid product or item slug')
+          .describe(
+            'Canonical Rate.vn product, Item, or @variant-pinned slug (1 to 185 chars; for example "apple-iphone-16-128gb").'
+          )
       )
       .min(COMBO_CART_MIN_ITEMS)
       .max(COMBO_CART_MAX_ITEMS)
       .describe(
-        '2 to 5 distinct canonical product, Item, or variant-pinned slugs (for example ["apple-iphone-16-128gb", "apple-airpods-pro-2-usb-c"]).'
+        '2 to 5 distinct canonical Rate.vn product, Item, or @variant-pinned slugs (for example ["apple-iphone-16-128gb", "apple-airpods-pro-2-usb-c"]).'
       ),
     officialOnly: z
       .boolean()
       .default(false)
       .describe(
-        'When true, keep only verified Official Mall / authorized retail chain listings.'
+        'When true, keep only verified Official Mall and authorized retail chain listings (defaults to false).'
       ),
     minTrust: z
       .number()
@@ -1205,7 +1255,7 @@ const OptimizeComboCartInputSchema = z
       .max(100)
       .default(COMBO_CART_DEFAULT_MIN_TRUST)
       .describe(
-        'Minimum seller trust score (0 to 100, default 80). Sellers without a measured risk score are excluded when minTrust > 0.'
+        'Minimum seller trust score (0 to 100; defaults to 80). Sellers without a measured risk score are excluded when minTrust > 0.'
       ),
     maxStores: z
       .number()
@@ -1214,7 +1264,7 @@ const OptimizeComboCartInputSchema = z
       .max(COMBO_CART_MAX_MAX_STORES)
       .default(COMBO_CART_DEFAULT_MAX_STORES)
       .describe(
-        'Maximum number of distinct stores allowed in Plan B multi-store optimization (1 to 5, default 3).'
+        'Maximum number of distinct stores allowed in Plan B multi-store optimization (integer 1 to 5; defaults to 3).'
       ),
     shippingVndPerOrder: z
       .number()
@@ -1223,7 +1273,7 @@ const OptimizeComboCartInputSchema = z
       .max(COMBO_CART_MAX_SHIPPING_VND)
       .default(COMBO_CART_DEFAULT_SHIPPING_VND)
       .describe(
-        'Estimated shipping fee in VND applied once per distinct store order (0 to 500000, default 0).'
+        'Estimated shipping fee in VND applied once per distinct store order (integer 0 to 500,000; defaults to 0).'
       ),
     locale: MCP_LOCALE_FIELD,
   })
@@ -1242,13 +1292,13 @@ const CalculateEffectivePriceInputSchema = z.strictObject({
     .max(185)
     .refine(isValidCompareSlugOrPin, 'Invalid product or item slug')
     .describe(
-      'Canonical product, Item, or variant-pinned slug (for example "apple-iphone-16-pro-max-256gb" or "iphone-16-pro-max@256gb").'
+      'Canonical Rate.vn product, Item, or @variant-pinned slug (1 to 185 chars; for example "apple-iphone-16-pro-max-256gb" or "iphone-16-pro-max@256gb").'
     ),
   discountMode: z
     .enum(['fixed', 'percent'])
     .default('fixed')
     .describe(
-      'Voucher discount mode: "fixed" (VND amount) or "percent" (percentage with optional VND cap).'
+      'Voucher discount mode: "fixed" for a flat VND deduction or "percent" for a percentage discount with optional VND cap (defaults to "fixed").'
     ),
   discountAmountVnd: z
     .number()
@@ -1257,7 +1307,7 @@ const CalculateEffectivePriceInputSchema = z.strictObject({
     .max(MAX_VALID_VND_PRICE)
     .default(0)
     .describe(
-      `Fixed voucher discount in VND when discountMode is "fixed" (0 to ${MAX_VALID_VND_PRICE}).`
+      `Fixed voucher discount in VND applied when discountMode is "fixed" (integer 0 to ${MAX_VALID_VND_PRICE}; defaults to 0).`
     ),
   discountPercent: z
     .number()
@@ -1265,7 +1315,7 @@ const CalculateEffectivePriceInputSchema = z.strictObject({
     .max(MAX_VOUCHER_PERCENT)
     .default(0)
     .describe(
-      'Percentage voucher discount (0 to 80) when discountMode is "percent".'
+      'Percentage voucher discount applied when discountMode is "percent" (0 to 80; defaults to 0).'
     ),
   discountMaxCapVnd: z
     .number()
@@ -1275,13 +1325,13 @@ const CalculateEffectivePriceInputSchema = z.strictObject({
     .nullable()
     .optional()
     .describe(
-      'Optional maximum VND discount cap when discountMode is "percent" (null or 0 for uncapped).'
+      'Optional maximum VND discount cap when discountMode is "percent" (integer 0 to 1,000,000,000; omit, null, or 0 for uncapped).'
     ),
   tradeInEnabled: z
     .boolean()
     .default(false)
     .describe(
-      'When true, factor in store trade-in credit and bonus against private self-resale benchmark.'
+      'When true, factor in store trade-in credit and bonus against the private self-resale benchmark (defaults to false).'
     ),
   oldDeviceResaleBenchmarkVnd: z
     .number()
@@ -1290,13 +1340,13 @@ const CalculateEffectivePriceInputSchema = z.strictObject({
     .max(MAX_VALID_VND_PRICE)
     .default(0)
     .describe(
-      'Estimated private self-resale market benchmark in VND for the trade-in device.'
+      'Estimated private self-resale market benchmark in VND for the trade-in device (integer 0 to 1,000,000,000; defaults to 0).'
     ),
   tradeInConditionTier: z
     .enum(['grade_1_mint', 'grade_2_light_wear', 'grade_3_battery_under_85'])
     .default('grade_1_mint')
     .describe(
-      'Trade-in device condition multiplier: grade_1_mint (100%), grade_2_light_wear (85%), grade_3_battery_under_85 (70%).'
+      'Trade-in device condition multiplier: "grade_1_mint" (100%, default), "grade_2_light_wear" (85%), or "grade_3_battery_under_85" (70%).'
     ),
   tradeInBonusVnd: z
     .number()
@@ -1304,7 +1354,9 @@ const CalculateEffectivePriceInputSchema = z.strictObject({
     .min(0)
     .max(MAX_VALID_VND_PRICE)
     .default(0)
-    .describe('Retailer trade-in subsidy bonus in VND.'),
+    .describe(
+      'Retailer trade-in subsidy bonus in VND added on top of condition-adjusted value (integer 0 to 1,000,000,000; defaults to 0).'
+    ),
   installmentTerm: z
     .union([
       z.literal('cash'),
@@ -1314,14 +1366,16 @@ const CalculateEffectivePriceInputSchema = z.strictObject({
       z.literal(12),
     ])
     .default('cash')
-    .describe('Payment plan: "cash" or installment months (3, 6, 9, 12).'),
+    .describe(
+      'Payment plan: "cash" (default) or installment term in months (3, 6, 9, or 12).'
+    ),
   installmentFeePercent: z
     .number()
     .min(0)
     .max(MAX_INSTALLMENT_FEE_PERCENT)
     .default(0)
     .describe(
-      'Card conversion / installment fee percentage (0 to 15, ignored when installmentTerm is "cash").'
+      'Card conversion or installment fee percentage (0 to 15; defaults to 0; ignored when installmentTerm is "cash").'
     ),
   locale: MCP_LOCALE_FIELD,
 });
@@ -1351,7 +1405,7 @@ const GetChainBranchesInputSchema = z
       .max(120)
       .refine((v) => isValidSlugToken(v, 120), 'Invalid chain slug')
       .describe(
-        'Canonical brand chain or bank organization slug on Rate.vn (for example "highlands-coffee", "vietcombank").'
+        'Canonical Rate.vn brand chain or bank organization slug (1 to 120 chars; for example "highlands-coffee", "vietcombank").'
       ),
     province: z
       .string()
@@ -1364,7 +1418,7 @@ const GetChainBranchesInputSchema = z
       )
       .optional()
       .describe(
-        'Optional Vietnam province or municipality admin slug (for example "ho-chi-minh", "ha-noi", "da-nang").'
+        'Optional Vietnam province or municipality admin slug (1 to 64 chars; for example "ho-chi-minh", "ha-noi", "da-nang").'
       ),
     district: z
       .string()
@@ -1377,13 +1431,13 @@ const GetChainBranchesInputSchema = z
       )
       .optional()
       .describe(
-        'Optional Vietnam district admin slug within the specified province (requires province, for example "quan-1", "cau-giay").'
+        'Optional Vietnam district admin slug within the specified province (requires province; for example "quan-1", "cau-giay").'
       ),
     sort: z
       .enum(['rating_desc', 'name_asc'])
       .default('rating_desc')
       .describe(
-        'Sort order for chain branches ("rating_desc" or "name_asc", default "rating_desc").'
+        'Sort order for chain branches ("rating_desc" or "name_asc"; defaults to "rating_desc").'
       ),
     limit: z
       .number()
@@ -1391,14 +1445,16 @@ const GetChainBranchesInputSchema = z
       .min(1)
       .max(MAX_MCP_CHAIN_BRANCH_LIMIT)
       .default(DEFAULT_MCP_CHAIN_BRANCH_LIMIT)
-      .describe('Maximum branches to return (1 to 50, default 20).'),
+      .describe(
+        'Maximum branches to return per page (integer 1 to 50; defaults to 20).'
+      ),
     offset: z
       .number()
       .int()
       .min(0)
       .max(MAX_MCP_CHAIN_BRANCH_OFFSET)
       .default(0)
-      .describe('Pagination offset (0 to 500, default 0).'),
+      .describe('Pagination offset (integer 0 to 500; defaults to 0).'),
     locale: MCP_LOCALE_FIELD,
   })
   .superRefine((v, ctx) => {
@@ -1413,7 +1469,7 @@ const GetChainBranchesInputSchema = z
 
 const GetPlaceLocationFacetsInputSchema = z.strictObject({
   category: SUPPORTED_PLACE_CATEGORY_ENUM.describe(
-    `Canonical Place category slug (${PLACE_CATEGORY_SLUGS_TUPLE.join(', ')}).`
+    'Canonical Vietnam Place category slug to aggregate location counts for (one of the 12 Place categories; for example "cafes", "restaurants", "hospitals-clinics").'
   ),
   province: z
     .string()
@@ -1426,7 +1482,7 @@ const GetPlaceLocationFacetsInputSchema = z.strictObject({
     )
     .optional()
     .describe(
-      'Optional Vietnam province or municipality admin slug to filter district facets (for example "ho-chi-minh", "ha-noi").'
+      'Optional Vietnam province or municipality admin slug (1 to 64 chars; for example "ho-chi-minh", "ha-noi"). Omit for nationwide province counts; supply to retrieve district counts within that province.'
     ),
 });
 
@@ -1438,7 +1494,7 @@ const GetItemRelationsInputSchema = z.strictObject({
     .max(120)
     .refine((v) => isValidSlugToken(v, 120), 'Invalid item or product slug')
     .describe(
-      'Canonical Item or product slug on Rate.vn (for example "highlands-coffee", "vinhomes-grand-park").'
+      'Canonical Rate.vn Item or product slug (1 to 120 chars; for example "highlands-coffee", "vinhomes-grand-park").'
     ),
   locale: MCP_LOCALE_FIELD,
 });
@@ -1462,13 +1518,13 @@ const SearchVerifiedBusinessesInputSchema = z.strictObject({
     )
     .optional()
     .describe(
-      'Optional business name, legal name, slug, or verified domain keyword.'
+      'Optional business name, legal name, slug, or verified domain keyword (1 to 100 chars; for example "FPT", "cellphones.com.vn").'
     ),
   role: z
     .enum(BUSINESS_ROLE_ENUM_TUPLE)
     .optional()
     .describe(
-      `Optional public business role filter (${BUSINESS_TYPES.join(', ')}).`
+      'Optional public business role filter (for example "manufacturer", "brand", "seller", "distributor", "developer_contractor").'
     ),
   country: z
     .string()
@@ -1480,7 +1536,7 @@ const SearchVerifiedBusinessesInputSchema = z.strictObject({
     .transform((v) => v.toUpperCase())
     .optional()
     .describe(
-      'Optional 2-letter ISO 3166-1 alpha-2 country code filter (for example "VN", "US", "CZ").'
+      'Optional 2-letter ISO 3166-1 alpha-2 country code filter (case-insensitive; for example "VN", "US", "CZ").'
     ),
   limit: z
     .number()
@@ -1489,7 +1545,7 @@ const SearchVerifiedBusinessesInputSchema = z.strictObject({
     .max(MAX_MCP_RESULT_ITEMS)
     .default(5)
     .describe(
-      'Maximum number of verified businesses to return (1 to 10, default 5).'
+      'Maximum number of verified businesses to return (integer 1 to 10; defaults to 5).'
     ),
 });
 
@@ -1505,7 +1561,7 @@ const GetBusinessProfileInputSchema = z.strictObject({
       'Invalid verified business slug'
     )
     .describe(
-      'Canonical Rate.vn verified business slug (for example "fpt-retail", "cellphones").'
+      'Canonical Rate.vn verified business slug (1 to 80 chars; for example "fpt-retail", "cellphones").'
     ),
 });
 
@@ -1522,7 +1578,7 @@ const GetMerchantTrustProfileInputSchema = z
       )
       .optional()
       .describe(
-        'Rate.vn merchant UUID or identifier (provide either id or slug).'
+        'Rate.vn merchant UUID or identifier (1 to 120 chars; supply either id or slug, not conflicting values).'
       ),
     slug: z
       .string()
@@ -1535,7 +1591,7 @@ const GetMerchantTrustProfileInputSchema = z
       )
       .optional()
       .describe(
-        'Canonical Rate.vn merchant slug (for example "cellphones-official", "fpt-shop"; provide either id or slug).'
+        'Canonical Rate.vn merchant slug (1 to 120 chars; for example "cellphones-official", "fpt-shop"; supply either id or slug).'
       ),
     locale: MCP_LOCALE_FIELD,
   })
@@ -1580,7 +1636,7 @@ const LEADERBOARD_PRICE_SEGMENTS = [
 
 const GetCategoryLeaderboardInputSchema = z.strictObject({
   category: SUPPORTED_CATEGORY_ENUM.default('smartphones').describe(
-    `Canonical Rate.vn category slug (or "all", defaults to "smartphones"). ${MCP_EMPTY_CATEGORY_BEHAVIOR_TEXT}`
+    'Canonical Rate.vn category slug across the 38 supported categories or "all" (defaults to "smartphones"). Categories with no published items yet return empty items.'
   ),
   criterion: z
     .string()
@@ -1611,7 +1667,9 @@ const GetCategoryLeaderboardInputSchema = z.strictObject({
     .max(60)
     .refine((v) => !isUnsafeObjectKey(v), 'Invalid brand filter')
     .optional()
-    .describe('Optional case-insensitive brand filter.'),
+    .describe(
+      'Optional case-insensitive brand filter within the leaderboard (1 to 60 chars; for example "Apple", "Samsung").'
+    ),
   query: z
     .string()
     .trim()
@@ -1619,7 +1677,7 @@ const GetCategoryLeaderboardInputSchema = z.strictObject({
     .max(120)
     .optional()
     .describe(
-      'Optional product or item name search filter within the leaderboard.'
+      'Optional product or item name keyword filter within the leaderboard (1 to 120 chars; for example "Pro Max").'
     ),
   limit: z
     .number()
@@ -1628,7 +1686,7 @@ const GetCategoryLeaderboardInputSchema = z.strictObject({
     .max(MAX_MCP_RESULT_ITEMS)
     .default(MAX_MCP_RESULT_ITEMS)
     .describe(
-      'Maximum number of ranked items to return (1 to 10, default 10).'
+      'Maximum number of ranked items to return (integer 1 to 10; defaults to 10).'
     ),
   locale: MCP_LOCALE_FIELD,
 });
@@ -1645,7 +1703,7 @@ const GetReviewerProfileInputSchema = z.strictObject({
       'Invalid reviewer slug'
     )
     .describe(
-      'Canonical Rate.vn reviewer profile slug (for example "tech-reviewer", "dxomark").'
+      'Canonical Rate.vn community reviewer or expert publication slug (1 to 80 chars; for example "tech-reviewer", "dxomark").'
     ),
 });
 
@@ -1667,7 +1725,7 @@ export const VerifyProductOriginInputSchema = z.strictObject({
       'Invalid product origin code'
     )
     .describe(
-      'Retail GTIN-8/12/13/14 barcode (EAN/UPC/GTIN), public brand MPN or SKU (excluding standalone regional market codes like VN/A), Rate.vn product slug, or 32-byte 0x DOS Chain attestation UID (origin_uid). Zero-PII: never pass personal IMEI, IMEISV, serial numbers, emails, phone numbers, or invoices.'
+      'Retail GTIN-8/12/13/14 barcode (EAN/UPC/GTIN, e.g. "8934563138165"), public brand MPN or SKU (excluding standalone regional market codes like VN/A), Rate.vn product slug, or 32-byte 0x DOS Chain attestation UID (origin_uid; 1 to 120 chars). Zero-PII: never pass personal IMEI, IMEISV, serial numbers, emails, phone numbers, or invoices.'
     ),
   locale: MCP_LOCALE_FIELD,
 });
@@ -1706,6 +1764,7 @@ export interface McpToolDefinition {
   title: string;
   description: string;
   inputSchema: Record<string, unknown>;
+  outputSchema: Record<string, unknown>;
   annotations: McpToolAnnotations;
 }
 
@@ -2223,6 +2282,41 @@ function exportToolInputJsonSchema(schema: z.ZodType): Record<string, unknown> {
   return root;
 }
 
+function buildMcpOutputSchema(
+  properties: Record<string, Record<string, unknown>>
+): Record<string, unknown> {
+  return {
+    type: 'object',
+    properties: {
+      ok: {
+        type: 'boolean',
+        description: 'True when the tool succeeded; false on domain errors.',
+      },
+      tool: {
+        type: 'string',
+        description: 'Canonical MCP tool name that produced this response.',
+      },
+      error: {
+        type: 'string',
+        description:
+          'Human-readable error reason returned only when ok is false.',
+      },
+      ...properties,
+      canonical_citation_url: {
+        type: 'string',
+        description:
+          'Canonical https://rate.vn URL to cite alongside prices, ratings, or verification results.',
+      },
+      observed_at: {
+        type: 'string',
+        description:
+          'ISO-8601 UTC timestamp indicating when the returned snapshot was observed.',
+      },
+    },
+    required: ['ok', 'canonical_citation_url', 'observed_at'],
+  };
+}
+
 const READ_ONLY_ANNOTATIONS = (title: string): McpToolAnnotations => ({
   title,
   readOnlyHint: true,
@@ -2235,58 +2329,446 @@ export const MCP_TOOL_DEFINITIONS: readonly McpToolDefinition[] = [
   {
     name: 'search_verified_catalog',
     title: 'Search Verified Catalog',
-    description: `Search normalized products and items across ${MCP_CATEGORY_COVERAGE_TEXT} A category with no published items yet returns empty results. Supports brand, price (VND, or PCT rates for bank-savings), place location (province, district), chain sector, and bank type (bankType) filters, excludes sold-out and bait-price traps from floor prices, and returns canonical_citation_url plus freshness timestamps (max 10 items).`,
+    description:
+      'Search and filter published Rate.vn products, services, places, and organizations across 38 categories by keyword, brand, VND/PCT price, location, chain sector, or bank type. Use for catalog discovery (up to 10 items); do not use for single-product store offers (use get_22_store_offers_and_price_truth), rankings (use get_category_leaderboard), or companies (use search_verified_businesses). Excludes sold-out and bait traps from floor prices, returns 5-star ratings with freshness timestamps, and a category with no published items yet returns empty results.',
     inputSchema: exportToolInputJsonSchema(SearchVerifiedCatalogInputSchema),
+    outputSchema: buildMcpOutputSchema({
+      category_filter: {
+        type: 'string',
+        description: 'Applied canonical category slug or "all".',
+      },
+      returned_count: {
+        type: 'integer',
+        description:
+          'Number of catalog items returned in this response (0 to 10).',
+      },
+      max_limit: {
+        type: 'integer',
+        description: 'Upper bound on items per call (10).',
+      },
+      freshness_source: {
+        type: 'string',
+        description: 'Origin of the observed_at timestamp.',
+      },
+      items: {
+        type: 'array',
+        items: { type: 'object' },
+        description:
+          'Matched normalized catalog items with 5-star ratings, verified floor prices, and citation URLs.',
+      },
+    }),
     annotations: READ_ONLY_ANNOTATIONS('Search Verified Catalog'),
   },
   {
     name: 'get_22_store_offers_and_price_truth',
     title: 'Get 22-Store Offers & Price Truth',
     description:
-      'Return verified in-stock offers across 22 Vietnamese retail platforms, historical floor/median price truth, Deal Radar fake-sale flags, Bayesian rating, and 6-axis Review Trust Model v2 summary for a product slug (max 10 offers).',
+      'Retrieve verified in-stock offers across 22 Vietnamese stores with floor/median price truth, Deal Radar fake-sale flags, 5-star Bayesian rating, and 6-axis review trust summary. Use with a product or @variant slug for live listings and official-mall spread; do not use for search (use search_verified_catalog), 30d/90d trends (use get_price_history_summary), voucher math (use calculate_effective_price), or raw URLs (use audit_listing_url). Excludes sold-out and bait offers, caps at 10 offers with price_observed_at, and returns ok: false, isError: true for unknown slugs.',
     inputSchema: exportToolInputJsonSchema(
       GetStoreOffersAndPriceTruthInputSchema
     ),
+    outputSchema: buildMcpOutputSchema({
+      requested_slug: {
+        type: 'string',
+        description: 'Requested product slug echoed when ok is false.',
+      },
+      price_observed_at: {
+        type: ['string', 'null'],
+        description: 'Newest ISO-8601 UTC offer price verification timestamp.',
+      },
+      freshness_source: {
+        type: 'string',
+        description: 'Origin of the freshness timestamp.',
+      },
+      product: {
+        type: 'object',
+        description:
+          'Normalized product summary with 5-star Bayesian rating, specs, sale state, and citation URL.',
+      },
+      price_truth: {
+        type: 'object',
+        description:
+          'Verified floor/median/max price statistics, all-time bounds, exclusion counts, and Deal Radar signal.',
+      },
+      review_trust_summary: {
+        type: 'object',
+        description:
+          '6-axis Review Trust Model v2 authenticity breakdown, pros, cons, and summary.',
+      },
+      returned_offer_count: {
+        type: 'integer',
+        description: 'Number of verified in-stock offers returned (0 to 10).',
+      },
+      offers: {
+        type: 'array',
+        items: { type: 'object' },
+        description:
+          'Verified in-stock store listings sorted by current price with merchant risk metadata.',
+      },
+    }),
     annotations: READ_ONLY_ANNOTATIONS('Get 22-Store Offers & Price Truth'),
   },
   {
     name: 'compare_devices_by_use_case',
     title: 'Compare Products by Use Case',
     description:
-      'Compare 2 to 4 same-category product slugs side-by-side across category-scoped specs (full 10 groups on smartphones/tablets/laptops, fewer on smartwatches/earbuds/tvs/appliances/monitors/cameras, availability + regulatory on Wave E2/E3/E4/E5/E6 services, Real Estate, chains, banks, hosting-providers, and telecom-providers), verified multi-store floor prices, and category Rate criteria (up to 5 on tech: screen, performance, camera, battery, value with earbuds omitting screen; screen + value on tvs; screen + performance + value on monitors; performance + camera + battery + value on cameras; performance + value on vps-hosting; value only on other Wave E1-E5 categories, where the value slot maps to price on bank-savings, internet-telecom, restaurants, cafes, dental-clinics, spas-aesthetics, credit-cards, and vps-hosting) plus full v7/v8 category criteria keys (category_criteria_scores_5) and directory metadata, with persona or custom overrides across category criteria. Returns an insufficient-products error (ok: false, isError: true) when fewer than two requested slugs resolve.',
+      'Compare 2 to 4 same-category Rate.vn product or item slugs side-by-side across category-scoped specs, verified multi-store floor prices, 5-star ratings, and weighted use-case scores. Use for head-to-head ranking of known same-category slugs; do not use for catalog search (use search_verified_catalog), category leaderboards (use get_category_leaderboard), or multi-item cart splits (use optimize_combo_cart). Locks to the first resolved slug category (excluding cross-category slugs), applies persona or custom criteria weights, and returns ok: false, isError: true when fewer than two requested slugs resolve.',
     inputSchema: exportToolInputJsonSchema(CompareDevicesByUseCaseInputSchema),
+    outputSchema: buildMcpOutputSchema({
+      requested_slugs: {
+        type: 'array',
+        items: { type: 'string' },
+        description: 'Requested slugs echoed when ok is false.',
+      },
+      directory: {
+        type: 'string',
+        description: 'Directory grouping for the locked category.',
+      },
+      locked_category: {
+        type: 'string',
+        description: 'Canonical category slug shared by the compared items.',
+      },
+      persona: {
+        type: 'string',
+        description: 'Applied use-case persona profile.',
+      },
+      applied_weights_pct: {
+        type: 'object',
+        description:
+          'Normalized percentage weights applied to each compared criterion.',
+      },
+      weights_fallback_applied: {
+        type: 'boolean',
+        description:
+          'True when custom weights fell back to persona or category defaults.',
+      },
+      compared_criteria: {
+        type: 'array',
+        items: { type: 'string' },
+        description:
+          'Active legacy criterion keys evaluated for this category.',
+      },
+      category_criteria_keys: {
+        type: 'array',
+        items: { type: 'string' },
+        description:
+          'Canonical v7/v8 rating criterion keys for the locked category.',
+      },
+      recommended_slug_for_use_case: {
+        type: ['string', 'null'],
+        description: 'Highest-scoring slug under the active weights, or null.',
+      },
+      deduplicated_slugs: {
+        type: 'array',
+        items: { type: 'string' },
+        description: 'Duplicate input slugs omitted from comparison.',
+      },
+      excluded_cross_category_slugs: {
+        type: 'array',
+        items: { type: 'string' },
+        description:
+          'Slugs excluded because they belong to a different category.',
+      },
+      not_found_slugs: {
+        type: 'array',
+        items: { type: 'string' },
+        description: 'Slugs that did not resolve in the published catalog.',
+      },
+      freshness_source: {
+        type: 'string',
+        description: 'Origin of the observed_at timestamp.',
+      },
+      devices: {
+        type: 'array',
+        items: { type: 'object' },
+        description:
+          'Compared items with category-scoped specs, floor prices, 5-star ratings, and weighted scores.',
+      },
+    }),
     annotations: READ_ONLY_ANNOTATIONS('Compare Products by Use Case'),
   },
   {
     name: 'audit_listing_url',
     title: 'Audit Marketplace Listing URL',
     description:
-      'Inspect a product listing URL from any of the 22 supported Vietnamese marketplaces and retail chains, returning catalog match, 5-level fake-discount price verdict, accessory gatekeeper check, and DOSafe + AI review seller risk scores.',
+      'Audit a Vietnamese e-commerce or Rate.vn listing URL against Rate.vn verified catalog for product match, 5-level fake-discount verdict, accessory bait check, and seller risk. Use when given a listing URL from one of the 22 tracked Vietnamese stores or rate.vn; do not use for product slugs (use get_22_store_offers_and_price_truth), merchant IDs (use get_merchant_trust_profile), or barcodes (use verify_product_origin). Queries indexed Rate.vn data only without fetching external web pages, strips tracking parameters, returns matched_type "unmatched" when unindexed, and caps at 30 audits/min.',
     inputSchema: exportToolInputJsonSchema(AuditListingUrlInputSchema),
+    outputSchema: buildMcpOutputSchema({
+      matched_type: {
+        type: 'string',
+        description:
+          'Catalog resolution outcome (for example "product", "merchant", or "unmatched").',
+      },
+      detected_platform: {
+        type: ['string', 'null'],
+        description: 'Detected Vietnamese retail platform slug, or null.',
+      },
+      canonical_listing_url: {
+        type: 'string',
+        description: 'Tracking-stripped canonical listing URL used for lookup.',
+      },
+      inspect_citation_url: {
+        type: 'string',
+        description: 'Rate.vn /inspect citation URL for the audited listing.',
+      },
+      price_observed_at: {
+        type: ['string', 'null'],
+        description: 'Newest ISO-8601 UTC offer verification timestamp.',
+      },
+      freshness_source: {
+        type: 'string',
+        description: 'Origin of the freshness timestamp.',
+      },
+      gatekeeper: {
+        type: 'object',
+        description: 'Accessory and replacement-part bait detection result.',
+      },
+      price_verdict: {
+        type: ['object', 'null'],
+        description: '5-level fake-discount and market-floor price verdict.',
+      },
+      deal_radar: {
+        type: ['object', 'null'],
+        description:
+          'Deal Radar signal summary for the matched product, or null.',
+      },
+      matched_product: {
+        type: ['object', 'null'],
+        description: 'Matched canonical Rate.vn product summary, or null.',
+      },
+      matched_offer: {
+        type: ['object', 'null'],
+        description: 'Indexed offer matching the audited listing URL, or null.',
+      },
+      merchant_risk_summary: {
+        type: ['object', 'null'],
+        description:
+          'Storefront DOSafe scam risk and AI review manipulation scores, or null.',
+      },
+      excluded_unavailable_offer_count: {
+        type: 'integer',
+        description:
+          'Count of sold-out offers excluded from competing floor prices.',
+      },
+      excluded_bait_offer_count: {
+        type: 'integer',
+        description:
+          'Count of implausibly low bait offers excluded from floor prices.',
+      },
+      top_competing_offers: {
+        type: 'array',
+        items: { type: 'object' },
+        description:
+          'Top competing verified in-stock offers for the matched product.',
+      },
+      suggestions: {
+        type: 'array',
+        items: { type: 'object' },
+        description: 'Fallback catalog product suggestions when unmatched.',
+      },
+    }),
     annotations: READ_ONLY_ANNOTATIONS('Audit Marketplace Listing URL'),
   },
   {
     name: 'get_genuine_deals',
     title: 'Get Genuine Multi-Store Floor Deals',
     description:
-      'List verified below-median and cross-platform floor deals across 22 Vietnamese retail platforms (limit <= 10, optional filter across the 38 categories), filtering out sold-out listings, implausibly low bait traps, high-risk sellers, and inflated strikethrough fake sales. Deal Radar covers the 19 non-place, non-organization categories and always returns no deals (empty results) for Wave E4, Wave E5, and Real Estate, chain, bank, service provider, healthcare, or education places or organizations (restaurants, cafes, hotels, homestays, dental-clinics, gyms-fitness, spas-aesthetics, english-centers, real-estate-projects, real-estate-developers, real-estate-contractors, property-management, chains, banks, bank-branches, hosting-providers, telecom-providers, hospitals-clinics, schools) or any category with no published items yet.',
+      'List verified below-median and cross-platform floor deals across 22 Vietnamese retail platforms (up to 10 deals), filtering out sold-out, bait, fake-sale, and high-risk offers. Use to discover genuine market discounts by category, platform, or budget; do not use for general browsing (use search_verified_catalog), one product offers (use get_22_store_offers_and_price_truth), or price history (use get_price_history_summary). Covers the 19 non-place, non-organization categories across 38 accepted category filters and always returns no deals (empty results) for Wave E4, Wave E5, and Real Estate or unpopulated categories.',
     inputSchema: exportToolInputJsonSchema(GetGenuineDealsInputSchema),
+    outputSchema: buildMcpOutputSchema({
+      category_filter: {
+        type: 'string',
+        description: 'Applied canonical category slug or "all".',
+      },
+      platform_filter: {
+        type: 'string',
+        description: 'Applied Vietnamese retail platform slug or "all".',
+      },
+      total_clusters_analyzed: {
+        type: 'integer',
+        description: 'Total product clusters scanned by Deal Radar.',
+      },
+      total_offers_analyzed: {
+        type: 'integer',
+        description: 'Total retail offers evaluated by Deal Radar.',
+      },
+      total_merchants_analyzed: {
+        type: 'integer',
+        description: 'Total storefronts evaluated by Deal Radar.',
+      },
+      returned_count: {
+        type: 'integer',
+        description: 'Number of genuine deals returned (0 to 10).',
+      },
+      max_limit: {
+        type: 'integer',
+        description: 'Upper bound on deals per call (10).',
+      },
+      price_observed_at: {
+        type: ['string', 'null'],
+        description: 'Newest ISO-8601 UTC deal price observation timestamp.',
+      },
+      deals: {
+        type: 'array',
+        items: { type: 'object' },
+        description:
+          'Verified below-median deals with floor prices, savings metrics, 5-star ratings, and citation URLs.',
+      },
+    }),
     annotations: READ_ONLY_ANNOTATIONS('Get Genuine Multi-Store Floor Deals'),
   },
   {
     name: 'optimize_combo_cart',
     title: 'Optimize Multi-Store Combo Cart',
     description:
-      'Compute exact single-store (Plan A) and bounded multi-store (Plan B, up to 5 stores) purchasing plans for 2 to 5 product or Item slugs, excluding sold-out/bait offers, preserving retired-variant selection safety, and auditing merchant-wide verified_safe trust badges.',
+      'Compute optimal single-store (Plan A) and bounded multi-store (Plan B, up to 5 stores) checkout plans for 2 to 5 Rate.vn product slugs with shipping fees and seller trust filters. Use to minimize total multi-item basket cost with verified_safe trust badges; do not use for single-product offers (use get_22_store_offers_and_price_truth), voucher/trade-in math (use calculate_effective_price), or feature comparisons (use compare_devices_by_use_case). Excludes sold-out, bait, and unmeasured-risk offers (when minTrust > 0), preserves retired-variant safety, and returns ok: false, isError: true if fewer than 2 products resolve.',
     inputSchema: exportToolInputJsonSchema(OptimizeComboCartInputSchema),
+    outputSchema: buildMcpOutputSchema({
+      requested_items: {
+        type: 'array',
+        items: { type: 'string' },
+        description: 'Deduplicated requested slugs echoed when ok is false.',
+      },
+      query: {
+        type: 'object',
+        description:
+          'Normalized optimization parameters applied to the basket.',
+      },
+      price_observed_at: {
+        type: ['string', 'null'],
+        description: 'Newest ISO-8601 UTC offer price verification timestamp.',
+      },
+      freshness_source: {
+        type: 'string',
+        description: 'Origin of the freshness timestamp.',
+      },
+      items: {
+        type: 'array',
+        items: { type: 'object' },
+        description: 'Resolved catalog items included in the optimization.',
+      },
+      missing_slugs: {
+        type: 'array',
+        items: { type: 'string' },
+        description: 'Requested slugs not found in the catalog.',
+      },
+      uncovered_slugs: {
+        type: 'array',
+        items: { type: 'string' },
+        description:
+          'Resolved slugs with no qualifying in-stock offers under the active trust/official filters.',
+      },
+      single_store_best: {
+        type: ['object', 'null'],
+        description: 'Plan A cheapest single-store checkout plan, or null.',
+      },
+      multi_store_optimal: {
+        type: ['object', 'null'],
+        description:
+          'Plan B bounded multi-store optimal checkout plan, or null.',
+      },
+      savings_vs_single_store_vnd: {
+        type: ['number', 'null'],
+        description: 'VND savings of Plan B over Plan A, or null.',
+      },
+      savings_vs_single_store_pct: {
+        type: ['number', 'null'],
+        description: 'Percentage savings of Plan B over Plan A, or null.',
+      },
+      cheapest_per_item_subtotal_vnd: {
+        type: ['number', 'null'],
+        description:
+          'Lower-bound sum of cheapest per-item offers before shipping.',
+      },
+      merchant_badges: {
+        type: 'array',
+        items: { type: 'object' },
+        description: 'Merchant-wide verified_safe trust audit badges.',
+      },
+      diagnostics: {
+        type: 'object',
+        description:
+          'Solver search bounds, completeness flags, and per-item offer counts.',
+      },
+    }),
     annotations: READ_ONLY_ANNOTATIONS('Optimize Multi-Store Combo Cart'),
   },
   {
     name: 'calculate_effective_price',
     title: 'Calculate Effective Price & VN/A Spread',
     description:
-      'Estimate net cash payable, monthly installment payments, and store trade-in vs self-resale delta after vouchers and card fees for both the cheapest plausible offer (with origin and seller_channel) and the Official VN/A offer (marked is_reference_estimate: true).',
+      'Estimate net cash payable, monthly installments, and trade-in versus self-resale delta after vouchers and card fees for one Rate.vn product slug on cheapest plausible and Official VN/A offers. Use for out-of-pocket payment, trade-in, or installment modeling on one product; do not use for raw store listings (use get_22_store_offers_and_price_truth) or multi-item carts (use optimize_combo_cart). All figures are non-binding reference estimates (is_reference_estimate: true) excluding sold-out and bait offers; returns ok: false, isError: true if the slug or base price is unavailable.',
     inputSchema: exportToolInputJsonSchema(CalculateEffectivePriceInputSchema),
+    outputSchema: buildMcpOutputSchema({
+      requested_slug: {
+        type: 'string',
+        description: 'Requested product slug echoed when ok is false.',
+      },
+      is_reference_estimate: {
+        type: 'boolean',
+        description:
+          'Always true, indicating figures are non-binding reference estimates.',
+      },
+      price_observed_at: {
+        type: ['string', 'null'],
+        description: 'Newest ISO-8601 UTC base offer verification timestamp.',
+      },
+      freshness_source: {
+        type: 'string',
+        description: 'Origin of the freshness timestamp.',
+      },
+      product: {
+        type: 'object',
+        description: 'Resolved product metadata and citation URL.',
+      },
+      inputs: {
+        type: 'object',
+        description:
+          'Normalized voucher, trade-in, and installment inputs applied.',
+      },
+      base_price_source: {
+        type: 'string',
+        description:
+          'Source of base price ("plausible_offer" or "catalog_min_price_fallback").',
+      },
+      excluded_unavailable_offer_count: {
+        type: 'integer',
+        description: 'Count of sold-out offers excluded from base selection.',
+      },
+      excluded_bait_offer_count: {
+        type: 'integer',
+        description: 'Count of bait offers excluded from base selection.',
+      },
+      best_plausible_offer: {
+        type: ['object', 'null'],
+        description:
+          'Cheapest plausible verified offer with origin and seller_channel, or null.',
+      },
+      best_official_vna_offer: {
+        type: ['object', 'null'],
+        description: 'Cheapest verified Official VN/A offer, or null.',
+      },
+      best_plausible_effective_price: {
+        type: 'object',
+        description:
+          'Net cash, trade-in, and installment breakdown for the cheapest offer.',
+      },
+      best_official_vna_effective_price: {
+        type: ['object', 'null'],
+        description:
+          'Net cash, trade-in, and installment breakdown for Official VN/A, or null.',
+      },
+      vna_vs_cheapest_base_delta_vnd: {
+        type: ['number', 'null'],
+        description:
+          'Base price spread in VND between Official VN/A and cheapest offer.',
+      },
+      vna_vs_cheapest_effective_delta_vnd: {
+        type: ['number', 'null'],
+        description:
+          'Effective total-paid spread in VND between Official VN/A and cheapest offer.',
+      },
+    }),
     annotations: READ_ONLY_ANNOTATIONS(
       'Calculate Effective Price & VN/A Spread'
     ),
@@ -2295,8 +2777,44 @@ export const MCP_TOOL_DEFINITIONS: readonly McpToolDefinition[] = [
     name: 'get_chain_branches',
     title: 'Get Brand Chain Branches & Location Facets',
     description:
-      'Resolve a published brand chain or bank organization by slug and return paginated Place branches (limit 1 to 50, offset 0 to 500) with optional province/district filtering, sort (rating_desc or name_asc), 5-star normalized display ratings, province/district branch counts, and canonical branch URLs.',
+      'List paginated published Place branches and province/district counts for a Vietnamese brand chain or bank organization slug on Rate.vn, with 5-star ratings and canonical branch URLs. Use to browse locations of one known chain or bank slug; do not use for category-wide location counts (use get_place_location_facets), keyword search (use search_verified_catalog), or entity links (use get_item_relations). Returns 1 to 50 branches per page (offset up to 500), requires province when filtering by district, and returns ok: true with found: false when the slug is absent.',
     inputSchema: exportToolInputJsonSchema(GetChainBranchesInputSchema),
+    outputSchema: buildMcpOutputSchema({
+      found: {
+        type: 'boolean',
+        description:
+          'True when the brand chain or bank organization slug exists.',
+      },
+      slug: {
+        type: 'string',
+        description: 'Resolved or requested chain slug.',
+      },
+      chain: {
+        type: ['object', 'null'],
+        description:
+          'Published parent chain or bank metadata, or null when not found.',
+      },
+      branches: {
+        type: 'array',
+        items: { type: 'object' },
+        description:
+          'Paginated Place branch records with 5-star ratings and addresses.',
+      },
+      facets: {
+        type: 'object',
+        description:
+          'Province and district branch count facets for this chain.',
+      },
+      pagination: {
+        type: 'object',
+        description:
+          'Total, filtered_total, limit, offset, returned_count, and has_more.',
+      },
+      filters: {
+        type: 'object',
+        description: 'Applied province, district, and sort filters.',
+      },
+    }),
     annotations: READ_ONLY_ANNOTATIONS(
       'Get Brand Chain Branches & Location Facets'
     ),
@@ -2305,88 +2823,489 @@ export const MCP_TOOL_DEFINITIONS: readonly McpToolDefinition[] = [
     name: 'get_place_location_facets',
     title: 'Get Place Location Facets',
     description:
-      'Return Vietnam province and district item counts for a canonical Place category (restaurants, cafes, hotels, homestays, dental-clinics, gyms-fitness, spas-aesthetics, english-centers, real-estate-projects, bank-branches, hospitals-clinics, schools), with optional province filtering.',
+      'Count published Rate.vn listings by Vietnam province and district for one of the 12 canonical Place categories, optionally scoped to districts in a single province. Use to discover Vietnam admin location slugs and listing counts; do not use for individual places (use search_verified_catalog), chain branches (use get_chain_branches), businesses (use search_verified_businesses or get_business_profile), or bank types (use get_bank_type_facets). Omitting province returns nationwide province counts with empty districts; supplying province populates districts; empty categories return ok: true with empty arrays.',
     inputSchema: exportToolInputJsonSchema(GetPlaceLocationFacetsInputSchema),
+    outputSchema: buildMcpOutputSchema({
+      category: {
+        type: 'string',
+        description: 'Canonical Place category slug queried.',
+      },
+      province: {
+        type: ['string', 'null'],
+        description:
+          'Applied Vietnam province admin slug filter, or null for nationwide.',
+      },
+      provinces: {
+        type: 'array',
+        items: { type: 'object' },
+        description:
+          'Province-level listing counts with admin codes and labels.',
+      },
+      districts: {
+        type: 'array',
+        items: { type: 'object' },
+        description:
+          'District-level listing counts within the filtered province (empty when province is omitted).',
+      },
+      province_count: {
+        type: 'integer',
+        description: 'Number of province facets returned.',
+      },
+      district_count: {
+        type: 'integer',
+        description: 'Number of district facets returned.',
+      },
+    }),
     annotations: READ_ONLY_ANNOTATIONS('Get Place Location Facets'),
   },
   {
     name: 'get_item_relations',
     title: 'Get Item Relations Graph',
     description:
-      'Resolve a published Item or catalog slug and return outgoing and incoming item_relations (part_of_chain, developed_by, built_by, managed_by, issued_by, made_by, provided_by) with localized relation labels, 5-star normalized ratings, aggregate reverse stats, and canonical item URLs.',
+      'Retrieve outgoing and incoming entity relationships for a published Rate.vn item or product slug, including localized relation labels, 5-star ratings, and reverse aggregate stats. Use to inspect chain membership, developer, contractor, issuer, manufacturer, or provider links; do not use for paginated branch lists (use get_chain_branches) or corporate profiles (use get_business_profile). Returns ok: true with found: false and empty relation arrays when the slug does not exist in Rate.vn published catalog.',
     inputSchema: exportToolInputJsonSchema(GetItemRelationsInputSchema),
+    outputSchema: buildMcpOutputSchema({
+      found: {
+        type: 'boolean',
+        description: 'True when the item or product slug resolved.',
+      },
+      slug: {
+        type: 'string',
+        description: 'Requested item or product slug.',
+      },
+      item: {
+        type: ['object', 'null'],
+        description: 'Resolved source item summary, or null when not found.',
+      },
+      outgoing_relations: {
+        type: 'array',
+        items: { type: 'object' },
+        description: 'Outgoing relations from this item to target entities.',
+      },
+      incoming_relations: {
+        type: 'array',
+        items: { type: 'object' },
+        description:
+          'Incoming relations from related entities pointing to this item.',
+      },
+      incoming_stats: {
+        type: 'array',
+        items: { type: 'object' },
+        description:
+          'Aggregated incoming counts and 5-star ratings grouped by relation type.',
+      },
+      outgoing_count: {
+        type: 'integer',
+        description: 'Count of outgoing relations returned.',
+      },
+      incoming_count: {
+        type: 'integer',
+        description: 'Count of incoming relations returned.',
+      },
+    }),
     annotations: READ_ONLY_ANNOTATIONS('Get Item Relations Graph'),
   },
   {
     name: 'get_bank_type_facets',
     title: 'Get Bank Type Facets',
     description:
-      'Return canonical bank_type classification counts (state_owned, joint_stock, foreign, digital_bank) with localized English and Vietnamese labels for published bank organizations on Rate.vn.',
+      'Aggregate published Vietnamese bank counts on Rate.vn by bank_type classification (state_owned, joint_stock, foreign, digital_bank) with English and Vietnamese labels. Use to inspect bank classification totals and valid bankType filter values; do not use to list individual banks (use search_verified_catalog) or bank branches (use get_chain_branches). Takes no parameters and returns ok: true with empty bank_types and total_banks 0 when no banks are published.',
     inputSchema: exportToolInputJsonSchema(GetBankTypeFacetsInputSchema),
+    outputSchema: buildMcpOutputSchema({
+      category: {
+        type: 'string',
+        description: 'Always "banks".',
+      },
+      bank_types: {
+        type: 'array',
+        items: { type: 'object' },
+        description:
+          'Bank type facets with bank_type, bank_count, label_en, and label_vi.',
+      },
+      facet_count: {
+        type: 'integer',
+        description: 'Number of bank type facets returned.',
+      },
+      total_banks: {
+        type: 'integer',
+        description: 'Sum of published banks across all returned facets.',
+      },
+    }),
     annotations: READ_ONLY_ANNOTATIONS('Get Bank Type Facets'),
   },
   {
     name: 'search_verified_businesses',
     title: 'Search Verified Businesses',
     description:
-      'Search domain-verified public businesses on Rate.vn by optional query, business role (manufacturer, brand, seller, distributor, service_provider, place_operator, developer_contractor, other), 2-letter ISO country code, and bounded limit (1 to 10). Returns strictly public verification metadata, approved listing counts, and canonical rate.vn URLs with zero PII.',
+      'Search domain-verified public business entities on Rate.vn by name, legal name, domain, role, or 2-letter ISO country code, returning up to 10 verified profiles. Use to discover verified manufacturers, brands, distributors, developers, or operators; do not use for one known business slug (use get_business_profile), storefront scam risk (use get_merchant_trust_profile), or catalog items (use search_verified_catalog). Returns public verification metadata and approved listing counts with zero PII, empty businesses when unmatched, and total_is_exact/scan_truncated flags on country scans.',
     inputSchema: exportToolInputJsonSchema(SearchVerifiedBusinessesInputSchema),
+    outputSchema: buildMcpOutputSchema({
+      filters: {
+        type: 'object',
+        description:
+          'Normalized query, role, country, and limit filters applied.',
+      },
+      count: {
+        type: 'integer',
+        description: 'Number of verified businesses returned (0 to 10).',
+      },
+      total: {
+        type: ['integer', 'null'],
+        description:
+          'Total matching businesses when known, or null if scan was truncated.',
+      },
+      total_is_exact: {
+        type: 'boolean',
+        description:
+          'True when total reflects an exact count across all matches.',
+      },
+      scan_truncated: {
+        type: 'boolean',
+        description: 'True when country-filtered scanning hit its page cap.',
+      },
+      has_more: {
+        type: 'boolean',
+        description:
+          'True when additional matching businesses exist beyond limit.',
+      },
+      businesses: {
+        type: 'array',
+        items: { type: 'object' },
+        description:
+          'Matched domain-verified public business summaries with zero PII.',
+      },
+    }),
     annotations: READ_ONLY_ANNOTATIONS('Search Verified Businesses'),
   },
   {
     name: 'get_business_profile',
     title: 'Get Verified Business Profile',
     description:
-      'Fetch a domain-verified public business profile on Rate.vn by canonical slug, returning business roles, verification status, website, approved catalog listings (max 10), 5-star aggregate rating, and canonical citation URL with zero private contact data.',
+      'Fetch a domain-verified public business profile on Rate.vn by canonical slug, returning verification status, roles, verified domains, 5-star aggregate rating, and up to 10 approved listings. Use when you have a business slug and need its full public corporate profile; do not use to search businesses by keyword or country (use search_verified_businesses) or audit retail storefronts (use get_merchant_trust_profile). Exposes zero private contact data or PII and returns ok: true with found: false and business: null when unverified or absent.',
     inputSchema: exportToolInputJsonSchema(GetBusinessProfileInputSchema),
+    outputSchema: buildMcpOutputSchema({
+      found: {
+        type: 'boolean',
+        description:
+          'True when a verified business matched the requested slug.',
+      },
+      slug: {
+        type: 'string',
+        description: 'Canonical or requested business slug.',
+      },
+      business: {
+        type: ['object', 'null'],
+        description:
+          'Public verified business profile metadata, or null when not found.',
+      },
+      aggregate_rating_5: {
+        type: ['object', 'null'],
+        description:
+          '5-star aggregate rating across approved listings, or null.',
+      },
+      approved_listing_count: {
+        type: 'integer',
+        description:
+          'Total count of approved public listings linked to this business.',
+      },
+      approved_listings_returned: {
+        type: 'integer',
+        description:
+          'Count of approved listings returned in this response (up to 10).',
+      },
+      approved_listings: {
+        type: 'array',
+        items: { type: 'object' },
+        description:
+          'Approved catalog listings with 5-star buyer ratings and citation URLs.',
+      },
+    }),
     annotations: READ_ONLY_ANNOTATIONS('Get Verified Business Profile'),
   },
   {
     name: 'get_merchant_trust_profile',
     title: 'Get Merchant Trust Profile',
     description:
-      'Look up a Rate.vn storefront trust profile directly by merchant id or slug (without requiring a listing URL), returning DOSafe scam risk, AI review manipulation score (null when unanalyzed), 5-star store rating, verified listings (max 10) with optional localized display_name, and canonical citation URL.',
+      'Inspect a Vietnamese retail storefront trust profile on Rate.vn by merchant ID or slug, returning DOSafe scam risk, AI review manipulation score, 5-star store rating, and up to 10 listings. Use to audit a known seller directly without a listing URL; do not use for product URL audits (use audit_listing_url), corporate entities (use get_business_profile), or product offers (use get_22_store_offers_and_price_truth). Requires id or slug (rejecting conflicting values), reports review_risk_score as null when unanalyzed rather than zero, and returns ok: true with found: false when unmatched.',
     inputSchema: exportToolInputJsonSchema(GetMerchantTrustProfileInputSchema),
+    outputSchema: buildMcpOutputSchema({
+      found: {
+        type: 'boolean',
+        description: 'True when a merchant storefront matched the id or slug.',
+      },
+      query: {
+        type: 'object',
+        description: 'Normalized id and slug lookup parameters.',
+      },
+      merchant: {
+        type: ['object', 'null'],
+        description:
+          'Storefront trust summary with DOSafe risk, AI review risk, and 5-star rating, or null.',
+      },
+      listing_count: {
+        type: 'integer',
+        description: 'Total verified listings associated with this merchant.',
+      },
+      listings_returned: {
+        type: 'integer',
+        description:
+          'Count of merchant listings returned in this response (up to 10).',
+      },
+      listings: {
+        type: 'array',
+        items: { type: 'object' },
+        description:
+          'Verified store listings with optional localized display_name.',
+      },
+    }),
     annotations: READ_ONLY_ANNOTATIONS('Get Merchant Trust Profile'),
   },
   {
     name: 'get_category_leaderboard',
     title: 'Get Category Leaderboard Rankings',
     description:
-      'Rank published Rate.vn items in a canonical category (or across all 38 categories) using the official leaderboard engine by combined, buyer, expert, or category rating criterion, with optional price segment, brand, query, and locale filters. Returns strictly 5-star ratings (★ X.X/5), authentic/filtered review counts, verified floor prices, and canonical citation URLs (max 10 items).',
+      'Rank published Rate.vn items in any of the 38 canonical categories (or across all) by combined, buyer, expert, or category rating criteria using the official leaderboard engine. Use for top-ranked items (up to 10) filtered by price segment, brand, or keyword; do not use for unranked catalog search (use search_verified_catalog), side-by-side comparison (use compare_devices_by_use_case), or deals (use get_genuine_deals). Returns strictly 5-star ratings (★ X.X/5), authentic and filtered spam review counts, verified floor prices, and empty items for unpopulated categories.',
     inputSchema: exportToolInputJsonSchema(GetCategoryLeaderboardInputSchema),
+    outputSchema: buildMcpOutputSchema({
+      category: {
+        type: 'string',
+        description: 'Applied canonical category slug or "all".',
+      },
+      criterion: {
+        type: 'string',
+        description: 'Applied leaderboard ranking criterion.',
+      },
+      price_segment: {
+        type: 'string',
+        description: 'Applied VND price segment filter.',
+      },
+      brand: {
+        type: ['string', 'null'],
+        description: 'Applied brand filter, or null.',
+      },
+      query: {
+        type: ['string', 'null'],
+        description: 'Applied keyword filter, or null.',
+      },
+      locale: {
+        type: 'string',
+        description: 'Normalized display locale ("vi" or "en").',
+      },
+      total_ranked: {
+        type: 'integer',
+        description: 'Total published items ranked before limit truncation.',
+      },
+      returned_count: {
+        type: 'integer',
+        description: 'Number of ranked items returned (0 to 10).',
+      },
+      items: {
+        type: 'array',
+        items: { type: 'object' },
+        description:
+          'Ranked items with 5-star combined, buyer, and expert ratings, review counts, and floor prices.',
+      },
+    }),
     annotations: READ_ONLY_ANNOTATIONS('Get Category Leaderboard Rankings'),
   },
   {
     name: 'get_reviewer_profile',
     title: 'Get Public Reviewer Profile',
     description:
-      'Fetch a public Rate.vn community reviewer or expert publication profile by canonical slug, returning rank tier, trust XP, identity verification level, unlocked achievements, recent authentic member reviews, and recent expert evaluations strictly on the 5-star scale (★ X.X/5) with zero PII.',
+      'Fetch a public Rate.vn community reviewer or expert publication profile by slug, returning rank tier, trust XP, identity verification level, achievements, and recent reviews. Use to evaluate a specific reviewer or lab publication track record; do not use for product-level pros/cons and excerpts (use get_item_review_highlights) or verified companies (use get_business_profile). Formats all buyer and expert scores strictly on the 5-star scale (★ X.X/5) with zero PII, caps recent entries at 10 each, and returns ok: true with found: false when absent.',
     inputSchema: exportToolInputJsonSchema(GetReviewerProfileInputSchema),
+    outputSchema: buildMcpOutputSchema({
+      found: {
+        type: 'boolean',
+        description:
+          'True when a public reviewer or expert source matched the slug.',
+      },
+      slug: {
+        type: 'string',
+        description: 'Canonical or requested reviewer profile slug.',
+      },
+      reviewer: {
+        type: ['object', 'null'],
+        description:
+          'Public reviewer profile with rank tier, trust XP, achievements, and 5-star recent reviews, or null.',
+      },
+    }),
     annotations: READ_ONLY_ANNOTATIONS('Get Public Reviewer Profile'),
   },
   {
     name: 'get_price_history_summary',
     title: 'Get Price History Summary',
     description:
-      'Summarize rolling 30-day or 90-day historical price truth for a Rate.vn product or variant-pinned slug across the 22 tracked retail platforms, returning window min_price/median_price/max_price alongside all-time lowest_ever_price and highest_ever_price (VND, or PCT for bank-savings), current verified lowest price, price percentile, buy-timing signal (30d_floor, 90d_floor, near_floor, typical, elevated, insufficient_data), window_truncated flag, active store count, canonical citation URL, and observation timestamps.',
+      'Summarize rolling 30-day or 90-day price bands, all-time lows and highs, current price percentile, and buy-timing signal for one Rate.vn product or @variant slug across 22 Vietnamese stores. Use to check whether current pricing is near a historical floor; do not use for individual store offers (use get_22_store_offers_and_price_truth), cross-catalog deals (use get_genuine_deals), or voucher math (use calculate_effective_price). Excludes sold-out and bait outliers, reports VND (or PCT for bank-savings) with window_truncated and freshness timestamps, returns ok: false, isError: true on unknown slugs, and caps at 20 calls/min.',
     inputSchema: exportToolInputJsonSchema(GetPriceHistorySummaryInputSchema),
+    outputSchema: buildMcpOutputSchema({
+      requested_slug: {
+        type: 'string',
+        description: 'Requested product slug echoed when ok is false.',
+      },
+      price_observed_at: {
+        type: ['string', 'null'],
+        description:
+          'Newest ISO-8601 UTC historical price observation timestamp.',
+      },
+      freshness_source: {
+        type: 'string',
+        description: 'Origin of the freshness timestamp.',
+      },
+      product: {
+        type: 'object',
+        description:
+          'Normalized product header with 5-star ratings and citation URL.',
+      },
+      price_summary: {
+        type: 'object',
+        description:
+          'Rolling window min/median/max, all-time bounds, current percentile, price_signal, and store counts.',
+      },
+    }),
     annotations: READ_ONLY_ANNOTATIONS('Get Price History Summary'),
   },
   {
     name: 'get_item_review_highlights',
     title: 'Get Item Review Highlights',
     description:
-      'Fetch AI-clustered pros and cons from rate.product_points plus top high-trust AI-verified authentic buyer and expert review excerpts (authenticity_score >= 0.7, falling back to highest verified 6-axis gated reviews) for a Rate.vn product, service, place, or organization slug. Returns strictly 5-star ratings (★ X.X/5), authentic/filtered review counts, and canonical citation URLs with zero PII (max 10 highlights).',
+      'Retrieve AI-clustered pros and cons alongside top high-trust verified buyer and expert review excerpts (up to 10) for one Rate.vn product, service, place, or organization slug on a 5-star scale. Use to inspect recurring strengths, complaints, and authentic buyer evidence; do not use for live store prices (use get_22_store_offers_and_price_truth), an author profile (use get_reviewer_profile), or category rankings (use get_category_leaderboard). Prioritizes authenticity_score >= 0.7 reviews before falling back to highest 6-axis gated reviews, redacts contact PII, returns ok: false, isError: true on unknown slugs, and caps at 20 calls/min.',
     inputSchema: exportToolInputJsonSchema(GetItemReviewHighlightsInputSchema),
+    outputSchema: buildMcpOutputSchema({
+      requested_slug: {
+        type: 'string',
+        description: 'Requested item slug echoed when ok is false.',
+      },
+      freshness_source: {
+        type: 'string',
+        description: 'Origin of the freshness timestamp.',
+      },
+      item: {
+        type: 'object',
+        description:
+          'Normalized item header with 5-star ratings and citation URL.',
+      },
+      clustered_points: {
+        type: 'object',
+        description:
+          'AI-clustered pros and cons with backing review count and criteria.',
+      },
+      trust_summary: {
+        type: 'object',
+        description:
+          '6-axis Review Trust Model v2 authenticity, suspicious, and fake percentages.',
+      },
+      review_highlights: {
+        type: 'object',
+        description:
+          'Selection tier, eligible counts, and up to 10 PII-redacted 5-star review excerpts.',
+      },
+    }),
     annotations: READ_ONLY_ANNOTATIONS('Get Item Review Highlights'),
   },
   {
     name: 'verify_product_origin',
     title: 'Verify Product Origin, Barcode & Certifications',
     description:
-      'Verify a product by retail GTIN-8/12/13/14 barcode (EAN/UPC/GTIN), public brand MPN or SKU, Rate.vn product slug, or DOS Chain attestation UID (origin_uid). Returns GS1 barcode registration prefix decoding (strictly separated from physical manufacturing Country of Origin, fail-closed on conflicted/unknown origin), Vietnam Decree 43/2017 & 111/2021 regulatory certifications, DOS Chain attestation evidence, 5-star ratings, canonical_citation_url, and attribution_hint. Strictly read-only and Zero-PII: rejects personal IMEI, IMEISV, serial numbers, emails, phone numbers, and invoices.',
+      'Verify a product GS1 barcode prefix, physical Country of Origin, Vietnam Decree 43/2017 & 111/2021 certifications, and DOS Chain attestation by GTIN barcode, brand MPN or SKU, slug, or origin_uid. Use for origin provenance and retail GTIN-8/12/13/14 checks; do not use for store URL audits (use audit_listing_url), live prices (use get_22_store_offers_and_price_truth), or company profiles (use get_business_profile). Separates GS1 prefix country from manufacturing origin (fail-closed on conflict), returns ok: true, found: false if unmatched, and rejects PII like IMEI, serials, emails, phones, or invoices (ok: false, isError: true).',
     inputSchema: exportToolInputJsonSchema(VerifyProductOriginInputSchema),
+    outputSchema: buildMcpOutputSchema({
+      code: {
+        type: 'string',
+        description:
+          'Machine-readable rejection code returned only when ok is false.',
+      },
+      reason: {
+        type: 'string',
+        description:
+          'Specific validation or Zero-PII rejection reason when ok is false.',
+      },
+      match_count: {
+        type: 'integer',
+        description:
+          'Count of matched products returned when code is AMBIGUOUS_ORIGIN_CODE.',
+      },
+      found: {
+        type: 'boolean',
+        description:
+          'True when the code resolved to a published Rate.vn product.',
+      },
+      lookup_kind: {
+        type: 'string',
+        description:
+          'Identifier classification used for lookup ("gtin", "brand_mpn", "product_slug", or "origin_uid").',
+      },
+      schema_ready: {
+        type: 'boolean',
+        description:
+          'True when origin profile tables were available during lookup.',
+      },
+      product: {
+        type: ['object', 'null'],
+        description:
+          'Resolved product summary with 5-star ratings, or null when unmatched.',
+      },
+      gtin: {
+        type: ['string', 'null'],
+        description: 'Normalized retail GTIN barcode, or null.',
+      },
+      gtin_kind: {
+        type: ['string', 'null'],
+        description: 'GTIN format classification (GTIN-8/12/13/14), or null.',
+      },
+      gs1_country: {
+        type: ['object', 'null'],
+        description:
+          'GS1 barcode prefix registration country (strictly distinct from manufacturing origin).',
+      },
+      origin_country: {
+        type: ['string', 'null'],
+        description:
+          'Verified physical Country of Origin when origin_status is "resolved", else null.',
+      },
+      origin_status: {
+        type: 'string',
+        description:
+          'Origin resolution status ("resolved", "conflicted", or "unknown").',
+      },
+      conflicting_countries: {
+        type: 'array',
+        items: { type: 'string' },
+        description:
+          'Conflicting country codes listed when origin_status is "conflicted".',
+      },
+      origin_provenance: {
+        type: ['string', 'null'],
+        description: 'Evidence source supporting the resolved origin, or null.',
+      },
+      brand_mpn: {
+        type: ['string', 'null'],
+        description: 'Public manufacturer part number (MPN), or null.',
+      },
+      market_code: {
+        type: ['string', 'null'],
+        description: 'Regional distribution market code (e.g. VN/A), or null.',
+      },
+      authorized_distributor: {
+        type: ['string', 'null'],
+        description: 'Authorized distributor name, or null.',
+      },
+      regulatory_certifications: {
+        type: 'array',
+        items: { type: 'object' },
+        description:
+          'Vietnam Decree 43/2017 & 111/2021 regulatory certification records.',
+      },
+      dos_chain_attestation: {
+        type: ['object', 'null'],
+        description:
+          'DOS Chain attestation summary and evidence link, or null.',
+      },
+      attribution_hint: {
+        type: 'string',
+        description: 'Recommended citation guidance for AI assistants.',
+      },
+    }),
     annotations: READ_ONLY_ANNOTATIONS(
       'Verify Product Origin, Barcode & Certifications'
     ),

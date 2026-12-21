@@ -147,6 +147,7 @@ interface ServerCardResponse {
       openWorldHint: boolean;
     };
     inputSchema: Record<string, unknown>;
+    outputSchema: Record<string, unknown>;
   }>;
 }
 
@@ -388,6 +389,11 @@ describe('DOS/Rate#4533, #4538 & #4549 Official MCP Registry server.json, OIDC p
         actual.description.length >= 20 && actual.description.length <= 240,
         `tool ${actual.name} description must be concise (20..240 chars), got ${actual.description.length}`
       );
+      assert.equal(
+        actual.description.endsWith('...'),
+        false,
+        `tool ${actual.name} server-card description should fit cleanly without ellipsis truncation: ${actual.description}`
+      );
       assert.deepEqual(actual.annotations, {
         title: expected.annotations.title,
         readOnlyHint: true,
@@ -400,6 +406,12 @@ describe('DOS/Rate#4533, #4538 & #4549 Official MCP Registry server.json, OIDC p
         actual.inputSchema.type,
         'object',
         `tool ${actual.name} inputSchema must be a JSON Schema object`
+      );
+      assert.deepEqual(actual.outputSchema, expected.outputSchema);
+      assert.equal(
+        actual.outputSchema.type,
+        'object',
+        `tool ${actual.name} outputSchema must be a JSON Schema object`
       );
     }
   });
