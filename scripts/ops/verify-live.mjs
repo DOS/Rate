@@ -324,7 +324,7 @@ export function restoreAdvice(input) {
     return 'Live is not behind main (main moved, or live has commits main lacks). Do not redeploy or promote anything: re-run verify-live.';
   }
   if (!source) {
-    return 'No successful Production deployment of main yet: wait for the Vercel build of main. Never redeploy or promote an older deployment.';
+    return 'No successful Production deployment of main yet: check or wait for the Deploy Vercel Prebuilt CI workflow on main (vercel-production). Never redeploy or promote an older deployment.';
   }
   const how = `vercel promote ${source} --scope metados`;
   return relation === 'ahead'
@@ -385,21 +385,28 @@ async function readLive(baseUrl, paths) {
   return { health, routes };
 }
 
-function findRedeploySource(repo, sha) {
-  const deployments = ghJson([
-    'api',
-    `repos/${repo}/deployments?sha=${sha}&environment=Production&per_page=5`,
-  ]);
-  for (const d of Array.isArray(deployments) ? deployments : []) {
-    const id = safeOwnGet(d, 'id');
-    if (typeof id !== 'number' && typeof id !== 'string') continue;
-    const url = redeploySource(
-      ghJson([
-        'api',
-        `repos/${repo}/deployments/${id}/statuses?per_page=10`,
-      ]) ?? []
-    );
-    if (url) return url;
+export const PRODUCTION_DEPLOYMENT_ENVIRONMENTS = [
+  'vercel-production',
+  'Production',
+];
+
+export function findRedeploySource(repo, sha, { ghJsonFn = ghJson } = {}) {
+  for (const environment of PRODUCTION_DEPLOYMENT_ENVIRONMENTS) {
+    const deployments = ghJsonFn([
+      'api',
+      `repos/${repo}/deployments?sha=${sha}&environment=${environment}&per_page=5`,
+    ]);
+    for (const d of Array.isArray(deployments) ? deployments : []) {
+      const id = safeOwnGet(d, 'id');
+      if (typeof id !== 'number' && typeof id !== 'string') continue;
+      const url = redeploySource(
+        ghJsonFn([
+          'api',
+          `repos/${repo}/deployments/${id}/statuses?per_page=10`,
+        ]) ?? []
+      );
+      if (url) return url;
+    }
   }
   return null;
 }

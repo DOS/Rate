@@ -3,6 +3,7 @@ import test from 'node:test';
 
 import {
   evaluateLive,
+  findRedeploySource,
   isJsonContentType,
   MAX_WAIT_MS,
   MAX_WAIT_S,
@@ -10,6 +11,7 @@ import {
   onlyCommitMismatch,
   parseHealthPayload,
   parseWaitSeconds,
+  PRODUCTION_DEPLOYMENT_ENVIRONMENTS,
   redeploySource,
   restoreAdvice,
 } from './verify-live.mjs';
@@ -113,11 +115,77 @@ test('a live commit ahead of or diverged from main is never rolled back', () => 
   }
 });
 
-test('without a built deployment of main, it says to wait', () => {
+test('without a built deployment of main, it points to the CI prebuilt Production workflow', () => {
+  const advice = restoreAdvice({ relation: 'ahead', source: null });
   assert.match(
-    restoreAdvice({ relation: 'ahead', source: null }),
-    /wait for the Vercel build of main/
+    advice,
+    /check or wait for the Deploy Vercel Prebuilt CI workflow on main \(vercel-production\)/
   );
+  assert.match(advice, /Never redeploy or promote an older deployment/);
+});
+
+test('findRedeploySource queries vercel-production first and stops on a successful URL', () => {
+  assert.deepEqual(PRODUCTION_DEPLOYMENT_ENVIRONMENTS, [
+    'vercel-production',
+    'Production',
+  ]);
+  const calls = [];
+  const ghJsonFn = (args) => {
+    calls.push(args[1]);
+    if (args[1].includes('environment=vercel-production')) {
+      return [{ id: 101 }];
+    }
+    if (args[1].includes('deployments/101/statuses')) {
+      return [{ state: 'success', environment_url: SOURCE }];
+    }
+    throw new Error(`unexpected fallback call: ${args[1]}`);
+  };
+  assert.equal(findRedeploySource('DOS/Rate', MAIN, { ghJsonFn }), SOURCE);
+  assert.deepEqual(calls, [
+    `repos/DOS/Rate/deployments?sha=${MAIN}&environment=vercel-production&per_page=5`,
+    'repos/DOS/Rate/deployments/101/statuses?per_page=10',
+  ]);
+});
+
+test('findRedeploySource falls back to Production when vercel-production has no successful deployment', () => {
+  const calls = [];
+  const legacyUrl = 'https://rate-legacy-metados.vercel.app';
+  const ghJsonFn = (args) => {
+    calls.push(args[1]);
+    if (args[1].includes('environment=vercel-production')) {
+      return [{ id: 201 }];
+    }
+    if (args[1].includes('deployments/201/statuses')) {
+      return [{ state: 'failure', environment_url: SOURCE }];
+    }
+    if (args[1].includes('environment=Production')) {
+      return [{ id: '202' }];
+    }
+    if (args[1].includes('deployments/202/statuses')) {
+      return [{ state: 'success', environment_url: legacyUrl }];
+    }
+    return [];
+  };
+  assert.equal(findRedeploySource('DOS/Rate', MAIN, { ghJsonFn }), legacyUrl);
+  assert.deepEqual(calls, [
+    `repos/DOS/Rate/deployments?sha=${MAIN}&environment=vercel-production&per_page=5`,
+    'repos/DOS/Rate/deployments/201/statuses?per_page=10',
+    `repos/DOS/Rate/deployments?sha=${MAIN}&environment=Production&per_page=5`,
+    'repos/DOS/Rate/deployments/202/statuses?per_page=10',
+  ]);
+});
+
+test('findRedeploySource returns null when neither environment has a valid successful deployment', () => {
+  const ghJsonFn = (args) => {
+    if (args[1].includes('environment=vercel-production')) {
+      return null;
+    }
+    if (args[1].includes('environment=Production')) {
+      return [{ id: null }, { id: 301 }];
+    }
+    return [{ state: 'success', environment_url: 'http://insecure.example' }];
+  };
+  assert.equal(findRedeploySource('DOS/Rate', MAIN, { ghJsonFn }), null);
 });
 
 test('an unknown live commit names only main deployment', () => {
@@ -170,7 +238,7 @@ test('parseHealthPayload defends against prototype pollution, non-plain objects 
   assert.equal(Object.getPrototypeOf(polluted.checks), null);
   assert.equal(polluted.commit, 'abcdef12');
   assert.equal(polluted.checks.database, 'ok');
-  assert.equal(({}).polluted, undefined);
+  assert.equal({}.polluted, undefined);
 
   const inherited = Object.create({
     commit: MAIN,
