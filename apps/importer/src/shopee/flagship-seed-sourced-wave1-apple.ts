@@ -186,7 +186,7 @@ export function iphone17ProMax(storageGb: 256 | 512 | 1024 | 2048): FlagshipDevi
   };
 }
 
-function iphoneDuo(storageGb: 256 | 512): FlagshipDeviceSeed {
+export function iphoneDuo(storageGb: 256 | 512 | 1024 | 2048): FlagshipDeviceSeed {
   const storage = `${storageGb}GB`;
   const colors = ['Trời Đêm', 'Trắng Ánh Sao'];
   return {

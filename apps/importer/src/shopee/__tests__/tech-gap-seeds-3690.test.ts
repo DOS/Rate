@@ -49,6 +49,7 @@ const EXEMPT_RAM = [
   'samsung:galaxy-a27:128gb',
   'samsung:galaxy-a37:128gb',
   'xiaomi:redmi-note-17-pro:256gb',
+  'xiaomi:redmi-note-17-pro-max:256gb',
 ] as const;
 
 const HUAWEI_WATCHES = [

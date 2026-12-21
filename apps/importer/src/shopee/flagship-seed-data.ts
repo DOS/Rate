@@ -38,6 +38,7 @@ import { SOURCED_SEEDS_3514 } from './flagship-seed-sourced-3514.js';
 import { SOURCED_SEEDS_3664_LAPTOP_RAM } from './flagship-seed-sourced-3664-laptop-ram.js';
 import { SOURCED_SEEDS_WAVE7_PILOT_LAPTOPS } from './flagship-seed-sourced-wave7-pilot-laptops.js';
 import { SOURCED_SEEDS_WAVE8_PILOT_PROLED } from './flagship-seed-sourced-wave8-pilot-proled.js';
+import { SOURCED_SEEDS_4580 } from './flagship-seed-sourced-4580.js';
 
 /**
  * Spec-only device catalog entry. It deliberately carries no listings, prices, merchants,
@@ -1608,6 +1609,8 @@ export const FLAGSHIP_DEVICES_TO_SEED: FlagshipDeviceSeed[] = [
   ...SOURCED_SEEDS_WAVE7_PILOT_LAPTOPS,
   // DOS/Rate-Services#1782: Wave 8 pilot exact-variant SKUs (25/25) and MacBook Pro PROLED XDR.
   ...SOURCED_SEEDS_WAVE8_PILOT_PROLED,
+  // DOS/Rate#4580: 9 unseeded Core-5 products from Rate-Services#1939 draft catalog audit.
+  ...SOURCED_SEEDS_4580,
 ];
 
 /**
