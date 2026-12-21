@@ -8,6 +8,29 @@ on:
         required: false
         type: boolean
         default: false
+      retire_server_name:
+        description: 'Optional legacy io.github.DOS/* server name to retire after publish (e.g., io.github.DOS/rate-vn)'
+        required: false
+        type: string
+        default: ''
+      retire_version:
+        description: 'Version of retire_server_name to update (e.g., 1.1.0)'
+        required: false
+        type: string
+        default: ''
+      retire_status:
+        description: 'Target lifecycle status for retire_server_name'
+        required: false
+        type: choice
+        default: deleted
+        options:
+          - deleted
+          - deprecated
+      retire_message:
+        description: 'Optional status message explaining the retirement'
+        required: false
+        type: string
+        default: 'Renamed to io.github.DOS/Rate'
 
 permissions: {}
 
@@ -29,7 +52,7 @@ jobs:
       MCP_PUBLISHER_SHA256_LINUX_AMD64: 19c312e8ca959461cdcd66dd64439a0cbfba0ba0ad546faf9ab2b69d66955821
       MCP_PUBLISHER_SHA256_LINUX_ARM64: 880aff3674d0eca0a91967b20bdc85c646bb8c91e755411ff816bfedb8246f23
       MCP_REGISTRY_URL: https://registry.modelcontextprotocol.io
-      MCP_EXPECTED_SERVER_NAME: io.github.DOS/rate-vn
+      MCP_EXPECTED_SERVER_NAME: io.github.DOS/Rate
 
     steps:
       - name: Checkout repository
@@ -67,6 +90,57 @@ jobs:
             printf '%s' "$response" | jq '.issues' >&2
             exit 1
           fi
+
+      - name: Validate optional retirement inputs
+        env:
+          RETIRE_SERVER_NAME: ${{ inputs.retire_server_name }}
+          RETIRE_VERSION: ${{ inputs.retire_version }}
+          RETIRE_STATUS: ${{ inputs.retire_status }}
+          RETIRE_MESSAGE: ${{ inputs.retire_message }}
+        run: |
+          set -euo pipefail
+
+          if [[ -z "$RETIRE_SERVER_NAME" ]]; then
+            if [[ -n "$RETIRE_VERSION" ]]; then
+              echo "ERROR: retire_version was provided without retire_server_name" >&2
+              exit 1
+            fi
+            echo "No legacy MCP Registry listing requested for retirement."
+            exit 0
+          fi
+
+          retire_name_re='^io\.github\.DOS/[A-Za-z0-9]([A-Za-z0-9._-]*[A-Za-z0-9])?$'
+          if [[ ! "$RETIRE_SERVER_NAME" =~ $retire_name_re ]] || [[ "$RETIRE_SERVER_NAME" == *".."* ]]; then
+            echo "ERROR: retire_server_name must match io.github.DOS/<valid-slug> (got: ${RETIRE_SERVER_NAME})" >&2
+            exit 1
+          fi
+
+          expected_lower="$(printf '%s' "$MCP_EXPECTED_SERVER_NAME" | tr '[:upper:]' '[:lower:]')"
+          retire_lower="$(printf '%s' "$RETIRE_SERVER_NAME" | tr '[:upper:]' '[:lower:]')"
+          if [[ "$RETIRE_SERVER_NAME" == "$MCP_EXPECTED_SERVER_NAME" ]] || [[ "$retire_lower" == "$expected_lower" ]]; then
+            echo "ERROR: refusing to retire active canonical server ${MCP_EXPECTED_SERVER_NAME}" >&2
+            exit 1
+          fi
+
+          retire_version_re='^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$'
+          if [[ ! "$RETIRE_VERSION" =~ $retire_version_re ]]; then
+            echo "ERROR: retire_version must be a valid semver string (got: ${RETIRE_VERSION})" >&2
+            exit 1
+          fi
+
+          if [[ "$RETIRE_STATUS" != "deleted" && "$RETIRE_STATUS" != "deprecated" ]]; then
+            echo "ERROR: retire_status must be 'deleted' or 'deprecated' (got: ${RETIRE_STATUS})" >&2
+            exit 1
+          fi
+
+          if [[ -n "$RETIRE_MESSAGE" ]]; then
+            if [[ "${#RETIRE_MESSAGE}" -gt 256 ]] || [[ "$RETIRE_MESSAGE" == *$'\n'* ]] || [[ "$RETIRE_MESSAGE" == *$'\r'* ]]; then
+              echo "ERROR: retire_message must be a single line of at most 256 characters" >&2
+              exit 1
+            fi
+          fi
+
+          echo "Validated retirement target: ${RETIRE_SERVER_NAME}@${RETIRE_VERSION} -> ${RETIRE_STATUS}"
 
       - name: Download and verify pinned mcp-publisher binary
         run: |
@@ -133,14 +207,15 @@ jobs:
 
           search_url="${MCP_REGISTRY_URL}/v0/servers?search=${MCP_EXPECTED_SERVER_NAME}"
           for attempt in 1 2 3 4 5 6; do
-            listing="$(curl --fail --silent --show-error --max-time 30 "$search_url")"
-            if printf '%s' "$listing" | jq -e \
-              --arg name "$MCP_EXPECTED_SERVER_NAME" \
-              --arg version "$expected_version" \
-              '.servers | any((.server.name // .name) == $name and (.server.version // .version) == $version)' \
-              >/dev/null; then
-              echo "Verified live MCP Registry listing: ${MCP_EXPECTED_SERVER_NAME}@${expected_version}"
-              exit 0
+            if listing="$(curl --fail --silent --show-error --max-time 30 "$search_url")"; then
+              if printf '%s' "$listing" | jq -e \
+                --arg name "$MCP_EXPECTED_SERVER_NAME" \
+                --arg version "$expected_version" \
+                '.servers | any((.server.name // .name) == $name and (.server.version // .version) == $version and ((._meta["io.modelcontextprotocol.registry/official"].status // "active") == "active"))' \
+                >/dev/null; then
+                echo "Verified live MCP Registry listing: ${MCP_EXPECTED_SERVER_NAME}@${expected_version}"
+                exit 0
+              fi
             fi
             echo "Attempt ${attempt}/6: waiting for registry index propagation..."
             sleep 5
@@ -149,8 +224,88 @@ jobs:
           echo "ERROR: ${MCP_EXPECTED_SERVER_NAME}@${expected_version} was not found at ${search_url}" >&2
           exit 1
 
-      - name: Report dry-run summary
-        if: ${{ inputs.dry_run == true }}
+      - name: Retire superseded legacy Official MCP Registry listing
+        if: ${{ inputs.dry_run != true && inputs.retire_server_name != '' }}
+        env:
+          RETIRE_SERVER_NAME: ${{ inputs.retire_server_name }}
+          RETIRE_VERSION: ${{ inputs.retire_version }}
+          RETIRE_STATUS: ${{ inputs.retire_status }}
+          RETIRE_MESSAGE: ${{ inputs.retire_message }}
         run: |
           set -euo pipefail
-          echo "Dry run completed: server.json validated and pinned mcp-publisher verified; skipped OIDC login and publish."
+          trap 'rm -rf "${HOME}/.config/mcp-publisher"' EXIT
+
+          retire_name_re='^io\.github\.DOS/[A-Za-z0-9]([A-Za-z0-9._-]*[A-Za-z0-9])?$'
+          if [[ ! "$RETIRE_SERVER_NAME" =~ $retire_name_re ]] || [[ "$RETIRE_SERVER_NAME" == *".."* ]]; then
+            echo "ERROR: invalid retire_server_name: ${RETIRE_SERVER_NAME}" >&2
+            exit 1
+          fi
+
+          expected_lower="$(printf '%s' "$MCP_EXPECTED_SERVER_NAME" | tr '[:upper:]' '[:lower:]')"
+          retire_lower="$(printf '%s' "$RETIRE_SERVER_NAME" | tr '[:upper:]' '[:lower:]')"
+          if [[ "$RETIRE_SERVER_NAME" == "$MCP_EXPECTED_SERVER_NAME" ]] || [[ "$retire_lower" == "$expected_lower" ]]; then
+            echo "ERROR: refusing to retire active canonical server ${MCP_EXPECTED_SERVER_NAME}" >&2
+            exit 1
+          fi
+
+          retire_version_re='^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$'
+          if [[ ! "$RETIRE_VERSION" =~ $retire_version_re ]]; then
+            echo "ERROR: invalid retire_version: ${RETIRE_VERSION}" >&2
+            exit 1
+          fi
+
+          if [[ "$RETIRE_STATUS" != "deleted" && "$RETIRE_STATUS" != "deprecated" ]]; then
+            echo "ERROR: invalid retire_status: ${RETIRE_STATUS}" >&2
+            exit 1
+          fi
+
+          if [[ -n "$RETIRE_MESSAGE" ]]; then
+            if [[ "${#RETIRE_MESSAGE}" -gt 256 ]] || [[ "$RETIRE_MESSAGE" == *$'\n'* ]] || [[ "$RETIRE_MESSAGE" == *$'\r'* ]]; then
+              echo "ERROR: invalid retire_message" >&2
+              exit 1
+            fi
+          fi
+
+          status_args=(status --status="$RETIRE_STATUS")
+          if [[ -n "$RETIRE_MESSAGE" ]]; then
+            status_args+=(--message="$RETIRE_MESSAGE")
+          fi
+          status_args+=(-- "$RETIRE_SERVER_NAME" "$RETIRE_VERSION")
+
+          "${RUNNER_TEMP}/mcp-publisher" login github-oidc
+          "${RUNNER_TEMP}/mcp-publisher" "${status_args[@]}"
+
+          encoded_name="$(printf '%s' "$RETIRE_SERVER_NAME" | jq -sRr @uri)"
+          encoded_version="$(printf '%s' "$RETIRE_VERSION" | jq -sRr @uri)"
+          version_url="${MCP_REGISTRY_URL}/v0/servers/${encoded_name}/versions/${encoded_version}?include_deleted=true"
+
+          for attempt in 1 2 3 4 5 6; do
+            if detail="$(curl --fail --silent --show-error --max-time 30 "$version_url")"; then
+              if printf '%s' "$detail" | jq -e \
+                --arg status "$RETIRE_STATUS" \
+                '(._meta["io.modelcontextprotocol.registry/official"].status // empty) == $status' \
+                >/dev/null; then
+                echo "Verified legacy MCP Registry listing status: ${RETIRE_SERVER_NAME}@${RETIRE_VERSION} -> ${RETIRE_STATUS}"
+                exit 0
+              fi
+            fi
+            echo "Attempt ${attempt}/6: waiting for legacy status update propagation..."
+            sleep 5
+          done
+
+          echo "ERROR: ${RETIRE_SERVER_NAME}@${RETIRE_VERSION} did not report status=${RETIRE_STATUS} at ${version_url}" >&2
+          exit 1
+
+      - name: Report dry-run summary
+        if: ${{ inputs.dry_run == true }}
+        env:
+          RETIRE_SERVER_NAME: ${{ inputs.retire_server_name }}
+          RETIRE_VERSION: ${{ inputs.retire_version }}
+          RETIRE_STATUS: ${{ inputs.retire_status }}
+        run: |
+          set -euo pipefail
+          if [[ -n "$RETIRE_SERVER_NAME" ]]; then
+            echo "Dry run completed: server.json, retirement target (${RETIRE_SERVER_NAME}@${RETIRE_VERSION} -> ${RETIRE_STATUS}), and pinned mcp-publisher verified; skipped OIDC login, publish, and retirement."
+          else
+            echo "Dry run completed: server.json validated and pinned mcp-publisher verified; skipped OIDC login and publish."
+          fi

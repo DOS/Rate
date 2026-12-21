@@ -12,7 +12,7 @@ export const MCP_CANONICAL_API_ORIGIN = 'https://api.rate.vn';
 export const MCP_CANONICAL_API_V1_BASE_URL = `${MCP_CANONICAL_API_ORIGIN}/v1`;
 export const MCP_CANONICAL_PAGE_URL = `${MCP_CANONICAL_RATE_ORIGIN}/mcp`;
 
-export const MCP_REGISTRY_NAME = 'io.github.DOS/rate-vn';
+export const MCP_REGISTRY_NAME = 'io.github.DOS/Rate';
 export const MCP_SERVER_TITLE = 'Rate.vn MCP Server';
 export const MCP_SERVER_VERSION = '1.1.0';
 export const MCP_SERVER_SHORT_DESCRIPTION =
