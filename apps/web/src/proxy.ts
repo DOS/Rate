@@ -57,6 +57,7 @@ const MCP_SUBDOMAIN_WELL_KNOWN_PATHS: ReadonlySet<string> = new Set([
   '/.well-known/mcp/server-card.json',
   '/.well-known/agent-card.json',
   '/.well-known/ai-plugin.json',
+  '/.well-known/openai-apps-challenge',
 ]);
 const MCP_SUBDOMAIN_ROBOTS_ALLOW_PATHS: readonly string[] = [
   '/.well-known/mcp.json$',

@@ -3,6 +3,7 @@
 
 import argparse
 import base64
+import hashlib
 import io
 import json
 import re
@@ -34,28 +35,85 @@ def supabase_jwt(role: str) -> str:
     return f"e30.{payload}.sig"
 
 
+def read_kv_file(path: Path) -> dict[str, str]:
+    out: dict[str, str] = {}
+    if not path.exists():
+        return out
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if "=" in line:
+            key, value = line.split("=", 1)
+            out[key] = value
+    return out
+
+
 class PublicEnvTests(unittest.TestCase):
-    def resolve(self, raw, deployable=True):
-        return prebuilt.resolve_public_env(raw, deployable)
+    def resolve(self, raw, deployable=True, target="beta"):
+        return prebuilt.resolve_public_env(raw, deployable, target)
 
     def test_defaults_point_at_the_beta_site_and_database(self):
-        env = self.resolve(public_env())
+        env = self.resolve(public_env(), target="beta")
         self.assertEqual("https://beta.rate.vn", env["APP_PUBLIC_URL"])
         self.assertEqual("https://oyajkbadsykigtfrpdpg.supabase.co", env["NEXT_PUBLIC_SUPABASE_URL"])
 
-    def test_the_production_database_is_refused(self):
+    def test_defaults_point_at_the_production_site_and_database(self):
+        env = self.resolve(public_env(), target="production")
+        self.assertEqual("https://rate.vn", env["APP_PUBLIC_URL"])
+        self.assertEqual("https://gulptwduchsjcsbndmua.supabase.co", env["NEXT_PUBLIC_SUPABASE_URL"])
+
+    def test_beta_refuses_production_database_and_origin(self):
         for url in ("https://gulptwduchsjcsbndmua.supabase.co", "https://GULPTWDUCHSJCSBNDMUA.supabase.co./"):
             with self.subTest(url=url), self.assertRaises(ValueError):
-                self.resolve(public_env(NEXT_PUBLIC_SUPABASE_URL=url), deployable=False)
+                self.resolve(public_env(NEXT_PUBLIC_SUPABASE_URL=url), deployable=False, target="beta")
+        for origin in ("https://rate.vn", "https://www.rate.vn", "https://RATE.VN"):
+            with self.subTest(origin=origin), self.assertRaises(ValueError):
+                self.resolve(public_env(APP_PUBLIC_URL=origin), deployable=False, target="beta")
+
+    def test_production_requires_production_database_and_origin(self):
+        for url in (
+            "https://oyajkbadsykigtfrpdpg.supabase.co",
+            "http://gulptwduchsjcsbndmua.supabase.co",
+            "https://example.supabase.co",
+            "https://gulptwduchsjcsbndmua.supabase.co:444",
+            "https://example.test\\@gulptwduchsjcsbndmua.supabase.co",
+            "https://user@gulptwduchsjcsbndmua.supabase.co",
+            "https://gulptwduchsjcsbndmua.supabase.co/rest",
+        ):
+            with self.subTest(url=url), self.assertRaises(ValueError):
+                self.resolve(public_env(NEXT_PUBLIC_SUPABASE_URL=url), deployable=False, target="production")
+        for origin in (
+            "https://beta.rate.vn",
+            "http://rate.vn",
+            "https://www.rate.vn",
+            "https://rate.vn:444",
+            "https://evil\\@rate.vn",
+            "https://user@rate.vn",
+            "https://rate.vn/subpath",
+        ):
+            with self.subTest(origin=origin), self.assertRaises(ValueError):
+                self.resolve(public_env(APP_PUBLIC_URL=origin), deployable=False, target="production")
+        # Canonical origin with explicit default HTTPS port 443 is accepted.
+        env_443 = self.resolve(
+            public_env(
+                APP_PUBLIC_URL="https://rate.vn:443",
+                NEXT_PUBLIC_SUPABASE_URL="https://gulptwduchsjcsbndmua.supabase.co:443",
+            ),
+            deployable=True,
+            target="production",
+        )
+        self.assertEqual("https://rate.vn:443", env_443["APP_PUBLIC_URL"])
+        self.assertEqual("https://gulptwduchsjcsbndmua.supabase.co:443", env_443["NEXT_PUBLIC_SUPABASE_URL"])
 
     def test_a_deployable_build_names_the_variables_it_lacks(self):
-        with self.assertRaisesRegex(ValueError, "ANON_KEY.*ACCESSTRADE_PUB_ID.*SHOPEE_AFFILIATE_ID"):
-            self.resolve("")
+        with self.assertRaisesRegex(ValueError, "ANON_KEY.*ACCESSTRADE_PUB_ID.*VERCEL_PUBLIC_ENV_BETA_JSON"):
+            self.resolve("", target="beta")
+        with self.assertRaisesRegex(ValueError, "ANON_KEY.*ACCESSTRADE_PUB_ID.*VERCEL_PUBLIC_ENV_PROD_JSON"):
+            self.resolve("", target="production")
         with self.assertRaisesRegex(ValueError, "NEXT_PUBLIC_SUPABASE_ANON_KEY"):
             self.resolve(public_env(NEXT_PUBLIC_SUPABASE_ANON_KEY=" "))
 
     def test_a_build_only_run_needs_no_variables(self):
-        self.assertTrue(self.resolve("", deployable=False)["NEXT_PUBLIC_SUPABASE_ANON_KEY"])
+        self.assertTrue(self.resolve("", deployable=False, target="beta")["NEXT_PUBLIC_SUPABASE_ANON_KEY"])
+        self.assertTrue(self.resolve("", deployable=False, target="production")["NEXT_PUBLIC_SUPABASE_ANON_KEY"])
 
     def test_only_public_strings_are_accepted(self):
         for bad in (
@@ -88,16 +146,30 @@ class ArtifactTests(unittest.TestCase):
         self.vercel = self.root / ".vercel"
         self.archive = self.root / "prebuilt.tar.gz"
         self.env_file = self.root / "env"
+        self.prep_output_file = self.root / "prep-outputs"
+        self.pack_output_file = self.root / "pack-outputs"
         self.output_file = self.root / "outputs"
         (self.root / "vercel.json").write_text('{"regions": ["sin1"]}', encoding="utf-8")
 
-    def prepare(self, ref=DEV, deployable="true", environ=None):
+    def prepare(self, ref=DEV, deployable="true", run_id="123", environ=None):
+        self.env_file.unlink(missing_ok=True)
+        self.prep_output_file.unlink(missing_ok=True)
         args = argparse.Namespace(
-            repo_root=str(self.root), ref=ref, sha=SHA, run_id="123", run_attempt="1",
-            deployable=deployable, github_env=str(self.env_file),
+            repo_root=str(self.root),
+            ref=ref,
+            sha=SHA,
+            run_id=run_id,
+            run_attempt="1",
+            deployable=deployable,
+            github_env=str(self.env_file),
+            github_output=str(self.prep_output_file),
         )
+        base_env = {
+            "VERCEL_PUBLIC_ENV_BETA_JSON": public_env(),
+            "VERCEL_PUBLIC_ENV_PROD_JSON": public_env(),
+        }
         with redirect_stdout(io.StringIO()):
-            prebuilt.prepare(args, {"VERCEL_PUBLIC_ENV_BETA_JSON": public_env(), **(environ or {})})
+            prebuilt.prepare(args, {**base_env, **(environ or {})})
 
     def build(self):
         """Stands in for `vercel build`."""
@@ -107,30 +179,72 @@ class ArtifactTests(unittest.TestCase):
         (output / "functions/page.func/.env.example").write_text("X=", encoding="utf-8")
         (output / "functions/other.func").symlink_to("page.func")
 
-    def pack(self):
+    def pack(self) -> str:
+        self.pack_output_file.unlink(missing_ok=True)
         with redirect_stdout(io.StringIO()):
-            prebuilt.pack(argparse.Namespace(repo_root=str(self.root), archive=str(self.archive)))
+            prebuilt.pack(
+                argparse.Namespace(
+                    repo_root=str(self.root),
+                    archive=str(self.archive),
+                    github_output=str(self.pack_output_file),
+                )
+            )
+        return read_kv_file(self.pack_output_file)["archive_sha256"]
 
-    def validate(self, ref=DEV, sha=SHA):
+    def validate(self, target="beta", ref=DEV, sha=SHA, run_id="123", expected_sha256=None):
+        self.output_file.unlink(missing_ok=True)
+        digest = expected_sha256 or prebuilt.sha256_file(self.archive)
         args = argparse.Namespace(
-            repo_root=str(self.root), ref=ref, sha=sha, archive=str(self.archive),
+            repo_root=str(self.root),
+            target=target,
+            ref=ref,
+            sha=sha,
+            run_id=run_id,
+            expected_sha256=digest,
+            archive=str(self.archive),
             github_output=str(self.output_file),
         )
         with redirect_stdout(io.StringIO()):
             prebuilt.validate(args)
 
-    def test_round_trip(self):
-        self.prepare()
+    def test_beta_round_trip(self):
+        self.prepare(DEV)
         self.build()
-        self.pack()
+        digest = self.pack()
         prebuilt.remove_vercel_dir(self.vercel)
-        self.validate()
-        self.assertEqual("region=sin1\n", self.output_file.read_text())
+        self.validate(target="beta", ref=DEV, expected_sha256=digest)
+        outputs = read_kv_file(self.output_file)
+        self.assertEqual("sin1", outputs["region"])
+        self.assertEqual(prebuilt.ORG_ID, outputs["org_id"])
+        self.assertEqual(prebuilt.PROJECT_ID, outputs["project_id"])
         self.assertTrue((self.vercel / "output/functions/other.func").is_symlink())
-        exported = self.env_file.read_text()
+        exported = self.env_file.read_text(encoding="utf-8")
         self.assertIn("VERCEL_ENV=preview\n", exported)
+        self.assertNotIn("RATE_PREBUILT_PROD_CI=", exported)
         self.assertIn(f"RATE_BUILD_COMMIT_SHA={SHA}\n", exported)
         self.assertIn("NEXT_DEPLOYMENT_ID=gh-123-1\n", exported)
+        prep_out = read_kv_file(self.prep_output_file)
+        self.assertEqual("beta", prep_out["target"])
+        self.assertEqual("false", prep_out["vercel_build_prod"])
+        self.assertEqual([], list(self.root.glob(".prebuilt-*")))
+
+    def test_production_round_trip(self):
+        self.prepare(MAIN)
+        self.build()
+        digest = self.pack()
+        prebuilt.remove_vercel_dir(self.vercel)
+        self.validate(target="production", ref=MAIN, expected_sha256=digest)
+        outputs = read_kv_file(self.output_file)
+        self.assertEqual("sin1", outputs["region"])
+        self.assertEqual(prebuilt.ORG_ID, outputs["org_id"])
+        self.assertEqual(prebuilt.PROJECT_ID, outputs["project_id"])
+        exported = self.env_file.read_text(encoding="utf-8")
+        self.assertIn("VERCEL_ENV=production\n", exported)
+        self.assertIn("RATE_PREBUILT_PROD_CI=1\n", exported)
+        self.assertIn(f"RATE_BUILD_COMMIT_SHA={SHA}\n", exported)
+        prep_out = read_kv_file(self.prep_output_file)
+        self.assertEqual("production", prep_out["target"])
+        self.assertEqual("true", prep_out["vercel_build_prod"])
         self.assertEqual([], list(self.root.glob(".prebuilt-*")))
 
     def test_the_build_stage_refuses_secrets(self):
@@ -138,38 +252,86 @@ class ArtifactTests(unittest.TestCase):
             with self.subTest(key=key), self.assertRaisesRegex(ValueError, key):
                 self.prepare(environ={key: "x"})
 
-    def test_only_dev_builds_something_deployable(self):
-        for ref in (MAIN, "refs/heads/feat/x", "refs/tags/dev", "refs/pull/1/merge", "dev"):
+    def test_only_dev_and_main_build_something_deployable(self):
+        for ref in ("refs/heads/feat/x", "refs/tags/dev", "refs/tags/main", "refs/pull/1/merge", "dev", "main"):
             with self.subTest(ref=ref), self.assertRaises(ValueError):
-                self.prepare(ref)
-        for ref in (MAIN, "refs/heads/feat/x"):
-            self.prepare(ref, deployable="false")
-        self.assertNotIn("VERCEL_ENV=production", self.env_file.read_text())
+                self.prepare(ref, deployable="true")
+        # Non-deployable build-only dry-run on feature branch uses Beta preview env, never production.
+        self.prepare("refs/heads/feat/x", deployable="false")
+        exported = self.env_file.read_text(encoding="utf-8")
+        self.assertIn("VERCEL_ENV=preview\n", exported)
+        self.assertNotIn("VERCEL_ENV=production", exported)
+        self.assertNotIn("RATE_PREBUILT_PROD_CI", exported)
+        # Non-deployable build-only dry-run on main exercises Production build env safely.
+        self.prepare(MAIN, deployable="false")
+        exported_main = self.env_file.read_text(encoding="utf-8")
+        self.assertIn("VERCEL_ENV=production\n", exported_main)
+        self.assertIn("RATE_PREBUILT_PROD_CI=1\n", exported_main)
 
-    def test_an_archive_deploys_only_the_commit_and_branch_it_was_built_from(self):
+    def test_an_archive_deploys_only_for_its_target_branch_commit_and_run(self):
         self.prepare(DEV)
         self.build()
-        self.pack()
-        for ref, sha in ((MAIN, SHA), (DEV, "b" * 40), ("refs/heads/feat/x", SHA)):
-            with self.subTest(ref=ref, sha=sha), self.assertRaises(ValueError):
-                self.validate(ref, sha)
+        digest = self.pack()
+        for target, ref, sha, run_id in (
+            ("production", MAIN, SHA, "123"),
+            ("production", DEV, SHA, "123"),
+            ("beta", MAIN, SHA, "123"),
+            ("beta", DEV, "b" * 40, "123"),
+            ("beta", DEV, SHA, "999"),
+            ("beta", "refs/heads/feat/x", SHA, "123"),
+        ):
+            with self.subTest(target=target, ref=ref, sha=sha, run_id=run_id), self.assertRaises(ValueError):
+                self.validate(target=target, ref=ref, sha=sha, run_id=run_id, expected_sha256=digest)
+
+        self.prepare(MAIN)
+        self.build()
+        prod_digest = self.pack()
+        with self.assertRaises(ValueError):
+            self.validate(target="beta", ref=DEV, sha=SHA, run_id="123", expected_sha256=prod_digest)
 
     def test_a_build_only_archive_never_deploys(self):
-        self.prepare(deployable="false")
+        for target, ref in (("beta", DEV), ("production", MAIN)):
+            with self.subTest(target=target):
+                self.prepare(ref=ref, deployable="false")
+                self.assertEqual("false", read_kv_file(self.prep_output_file)["deployable"])
+                self.build()
+                digest = self.pack()
+                with self.assertRaisesRegex(ValueError, "build-only"):
+                    self.validate(target=target, ref=ref, expected_sha256=digest)
+
+    def test_an_archive_with_wrong_sha256_is_refused_before_extraction(self):
+        self.prepare(MAIN)
         self.build()
         self.pack()
-        with self.assertRaisesRegex(ValueError, "not built for this deployment"):
-            self.validate()
+        prebuilt.remove_vercel_dir(self.vercel)
+        with self.assertRaisesRegex(ValueError, "SHA-256 mismatch"):
+            self.validate(target="production", ref=MAIN, expected_sha256="0" * 64)
+        self.assertFalse(self.vercel.exists())
+
+    def test_manifest_tampering_is_refused(self):
+        self.prepare(MAIN)
+        self.build()
+        self.pack()
+        # Tamper with output/config.json after manifest was written, then repack manually.
+        (self.vercel / "output/config.json").write_text('{"version": 99}', encoding="utf-8")
+        with tarfile.open(self.archive, "w:gz") as tar:
+            for name in ("project.json", "prebuilt-metadata.json", prebuilt.MANIFEST_FILE, "output"):
+                tar.add(self.vercel / name, arcname=f".vercel/{name}")
+        tampered_digest = hashlib.sha256(self.archive.read_bytes()).hexdigest()
+        prebuilt.remove_vercel_dir(self.vercel)
+        with self.assertRaisesRegex(ValueError, "manifest verification failed"):
+            self.validate(target="production", ref=MAIN, expected_sha256=tampered_digest)
+        self.assertFalse(self.vercel.exists())
 
     def test_an_archive_for_another_project_is_refused(self):
         self.prepare()
         self.build()
         (self.vercel / "project.json").write_text('{"projectId": "prj_other"}', encoding="utf-8")
-        self.pack()
+        digest = self.pack()
         with self.assertRaisesRegex(ValueError, "rate project"):
-            self.validate()
+            self.validate(expected_sha256=digest)
 
-    def test_pack_refuses_dotenv_files_and_escaping_links(self):
+    def test_pack_refuses_dotenv_files_unexpected_top_level_and_escaping_links(self):
         def dotenv(name):
             return lambda: (self.vercel / name).write_text("X=1", encoding="utf-8")
 
@@ -180,6 +342,7 @@ class ArtifactTests(unittest.TestCase):
             ".env": dotenv("output/.env"),
             ".env.production.local": dotenv("output/functions/page.func/.env.production.local"),
             "a template outside output": dotenv(".env.example"),
+            "an unexpected top-level file": dotenv("extra.txt"),
             "a template that is a link": link("config.json", "output/.env.example"),
             "an absolute link": link("/etc/passwd"),
             "a relative link out": link("../../outside"),
@@ -228,42 +391,107 @@ class WorkflowTests(unittest.TestCase):
 
     def setUp(self):
         self.code = re.sub(r"(?m)^\s*#.*$", "", WORKFLOW)
-        self.build_job, self.deploy_job = self.code.split("\n  deploy:\n")
+        self.build_job, rest = self.code.split("\n  deploy-beta:\n")
+        self.deploy_beta_job, self.deploy_prod_job = rest.split("\n  deploy-prod:\n")
 
     def test_pull_requests_never_trigger_it(self):
         triggers = self.code.split("\npermissions:")[0].split("\non:\n")[1]
         self.assertEqual(["push", "workflow_dispatch"], re.findall(r"(?m)^  (\w+):", triggers))
-        self.assertIn("branches: [dev]", triggers)
+        self.assertIn("branches: [dev, main]", triggers)
+        self.assertNotRegex(self.code, r"pull_request(?:_target)?")
 
     def test_the_build_job_references_no_secret(self):
         self.assertNotRegex(self.build_job, r"\bsecrets\s*[.\[]|toJSON\(secrets")
         self.assertNotIn("VERCEL_TOKEN", self.build_job)
+        self.assertNotIn("SENTRY_AUTH_TOKEN", self.build_job)
+        self.assertNotIn("SUPABASE_SECRET_KEY", self.build_job)
         self.assertNotIn("environment:", self.build_job)
 
-    def test_only_dev_reaches_the_self_hosted_runner(self):
+    def test_only_dev_and_main_reach_the_self_hosted_runner(self):
         self.assertIn(
-            "runs-on: ${{ github.ref == 'refs/heads/dev' && vars.DOS_CI_RUNNER || 'ubuntu-24.04' }}", self.build_job
+            "runs-on: ${{ (github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main') && vars.DOS_CI_RUNNER || 'ubuntu-24.04' }}",
+            self.build_job,
         )
-        self.assertNotIn("DOS_CI", self.deploy_job)
-        self.assertIn("runs-on: ubuntu-24.04", self.deploy_job)
+        for name, job in (("deploy-beta", self.deploy_beta_job), ("deploy-prod", self.deploy_prod_job)):
+            with self.subTest(job=name):
+                self.assertNotIn("DOS_CI", job)
+                self.assertIn("runs-on: ubuntu-24.04", job)
 
-    def test_it_cannot_deploy_to_production(self):
-        self.assertNotRegex(self.code, r"--prod\b|--environment|--target|vercel promote|refs/heads/main")
-        self.assertIn("name: vercel-beta\n", self.deploy_job)
-        aliases = re.findall(r"vercel alias .*", self.code)
+    def test_beta_deploy_is_isolated_from_production(self):
+        self.assertNotRegex(self.deploy_beta_job, r"--prod\b|--environment|--target production|vercel promote|refs/heads/main|vercel-production")
+        self.assertIn("name: vercel-beta\n", self.deploy_beta_job)
+        self.assertIn(
+            "if: ${{ !inputs.build_only && github.ref == 'refs/heads/dev' && needs.build.outputs.deployable == 'true' }}",
+            self.deploy_beta_job,
+        )
+        self.assertIn("--target beta", self.deploy_beta_job)
+        aliases = re.findall(r"vercel alias .*", self.deploy_beta_job)
         self.assertEqual(['vercel alias set "${DEPLOYMENT_URL#https://}" beta.rate.vn --scope metados'], aliases)
-        self.assertIn("if: ${{ !inputs.build_only && github.ref == 'refs/heads/dev' }}", self.deploy_job)
-        self.assertEqual({"secrets.VERCEL_TOKEN"}, set(re.findall(r"secrets\.\w+", self.deploy_job)))
+        self.assertEqual({"secrets.VERCEL_TOKEN"}, set(re.findall(r"secrets\.\w+", self.deploy_beta_job)))
 
-    def test_a_switched_off_push_neither_builds_nor_cancels_a_manual_deploy(self):
+    def test_production_deploy_is_isolated_to_main_and_vercel_production(self):
+        self.assertNotRegex(self.deploy_prod_job, r"vercel-beta|beta\.rate\.vn|refs/heads/dev|--target beta")
+        self.assertIn("name: vercel-production\n", self.deploy_prod_job)
+        self.assertIn(
+            "if: ${{ !inputs.build_only && github.ref == 'refs/heads/main' && vars.VERCEL_PREBUILT_PROD_ENABLED == 'true' && needs.build.outputs.deployable == 'true' }}",
+            self.deploy_prod_job,
+        )
+        self.assertIn(
+            "name: ${{ steps.prepare.outputs.deployable == 'true' && 'vercel-prebuilt' || 'vercel-prebuilt-dry-run' }}",
+            self.build_job,
+        )
+        self.assertIn(
+            "DEPLOYABLE: ${{ !inputs.build_only && (github.ref == 'refs/heads/dev' || (github.ref == 'refs/heads/main' && vars.VERCEL_PREBUILT_PROD_ENABLED == 'true')) }}",
+            self.build_job,
+        )
+        self.assertIn("--target production", self.deploy_prod_job)
+        self.assertIn("--prebuilt --prod --archive=tgz", self.deploy_prod_job)
+        self.assertIn("VERCEL_ORG_ID: ${{ steps.validate.outputs.org_id }}", self.deploy_prod_job)
+        self.assertIn("VERCEL_PROJECT_ID: ${{ steps.validate.outputs.project_id }}", self.deploy_prod_job)
+        self.assertEqual({"secrets.VERCEL_TOKEN"}, set(re.findall(r"secrets\.\w+", self.deploy_prod_job)))
+
+    def test_switched_off_pushes_neither_build_nor_cancel_manual_deploys(self):
         self.assertEqual(2, self.build_job.count("vars.VERCEL_PREBUILT_BETA_ENABLED == 'true'"))
+        self.assertEqual(3, self.build_job.count("vars.VERCEL_PREBUILT_PROD_ENABLED == 'true'"))
+        self.assertEqual(1, self.deploy_prod_job.count("vars.VERCEL_PREBUILT_PROD_ENABLED == 'true'"))
         self.assertRegex(self.build_job, r"'deploy' \|\|\s+github\.run_id }}")
+        self.assertIn(
+            "cancel-in-progress: ${{ github.ref != 'refs/heads/main' || inputs.build_only == true }}",
+            self.build_job,
+        )
 
-    def test_every_action_is_pinned(self):
+    def test_no_expression_interpolation_in_run_blocks(self):
+        lines = self.code.splitlines()
+        in_run = False
+        run_indent = 0
+        for line in lines:
+            stripped = line.strip()
+            if not stripped:
+                continue
+            indent = len(line) - len(line.lstrip(" "))
+            if in_run and indent <= run_indent:
+                in_run = False
+            if re.match(r"^(?:-\s+)?run:\s*[|>][-+]?\s*$", stripped):
+                in_run = True
+                run_indent = line.index("run:")
+                continue
+            if re.match(r"^(?:-\s+)?run:\s*\S", stripped):
+                self.assertNotIn("${{", stripped)
+                continue
+            if in_run:
+                self.assertNotIn("${{", line)
+
+    def test_every_action_is_pinned_and_checkouts_disable_credentials(self):
         uses = re.findall(r"uses: (\S+)", self.code)
         self.assertTrue(uses)
         for action in uses:
             self.assertRegex(action, r"@[0-9a-f]{40}$")
+        checkouts = re.findall(r"uses: actions/checkout@", self.code)
+        persist_false = re.findall(r"persist-credentials: false", self.code)
+        self.assertEqual(len(checkouts), len(persist_false))
+
+    def test_zero_unicode_em_or_en_dashes(self):
+        self.assertNotRegex(WORKFLOW, r"[\u2013\u2014]|&(?:m|n)dash;")
 
     def test_project_settings_agree_with_vercel_json(self):
         config = json.loads((REPO_ROOT / "vercel.json").read_text(encoding="utf-8"))
@@ -272,6 +500,8 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(config["outputDirectory"], settings["outputDirectory"])
         self.assertIn("vercel-production-guard.mjs --vercel", config["buildCommand"])
         self.assertEqual(["sin1"], config["regions"])
+        # vercel.json must keep main Git integration enabled until live Stage 2 cutover passes.
+        self.assertIs(True, config["git"]["deploymentEnabled"]["main"])
 
 
 if __name__ == "__main__":
