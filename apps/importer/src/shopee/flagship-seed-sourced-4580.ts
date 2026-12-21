@@ -47,7 +47,6 @@ function findSeed(seeds: readonly FlagshipDeviceSeed[], modelKey: string): Flags
 
 function xiaomi18Pro256(): FlagshipDeviceSeed {
   const base = clone(findSeed(SOURCED_SEEDS_WAVE1_XIAOMI, 'xiaomi:18-pro:512gb'));
-  const specs = base.specifications as Record<string, Record<string, unknown>>;
   return {
     ...base,
     variant_name: '256GB',
@@ -59,7 +58,7 @@ function xiaomi18Pro256(): FlagshipDeviceSeed {
     key_specs: { ...base.key_specs, storage: '256GB' },
     specifications: {
       ...base.specifications,
-      hardware: { ...specs.hardware, storage_gb: 256 },
+      hardware: { ...base.specifications.hardware, storage_gb: 256 },
     },
     aliases: [
       'Xiaomi 18 Pro 12GB/256GB',
@@ -71,11 +70,10 @@ function xiaomi18Pro256(): FlagshipDeviceSeed {
 
 function redmiNote17ProMax256(): FlagshipDeviceSeed {
   const base = clone(findSeed(SOURCED_SEEDS_WAVE1_XIAOMI, 'xiaomi:redmi-note-17-pro-max:512gb'));
-  const specs = base.specifications as Record<string, Record<string, unknown>>;
-  const hardware = { ...specs.hardware, storage_gb: 256 };
-  delete hardware.ram_gb;
-  const keySpecs = { ...base.key_specs, storage: '256GB' };
-  delete keySpecs.ram;
+  const { ram_gb: _omittedRamGb, ...restHardware } = base.specifications.hardware ?? {};
+  const { ram: _omittedKeyRam, ...restKeySpecs } = base.key_specs;
+  void _omittedRamGb;
+  void _omittedKeyRam;
   return {
     ...base,
     variant_name: '256GB',
@@ -85,10 +83,10 @@ function redmiNote17ProMax256(): FlagshipDeviceSeed {
     description: base.description.replace('8GB/512GB', '256GB'),
     ram_gb: null,
     storage_gb: 256,
-    key_specs: keySpecs,
+    key_specs: { ...restKeySpecs, storage: '256GB' },
     specifications: {
       ...base.specifications,
-      hardware,
+      hardware: { ...restHardware, storage_gb: 256 },
     },
     aliases: [
       'Xiaomi Redmi Note 17 Pro Max 5G 8GB/256GB',
