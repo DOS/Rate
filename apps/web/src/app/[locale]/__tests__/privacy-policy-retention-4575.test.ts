@@ -525,6 +525,7 @@ async function main(): Promise<void> {
       { label: 'dataCollection block', pattern: /dataCollection\s*:\s*\{/ },
       { label: 'userInfo: false', pattern: /userInfo\s*:\s*false\b/ },
       { label: 'cookies: false', pattern: /cookies\s*:\s*false\b/ },
+      { label: 'httpHeaders: false', pattern: /httpHeaders\s*:\s*false\b/ },
       { label: 'httpBodies: []', pattern: /httpBodies\s*:\s*\[\s*\]/ },
       {
         label: 'urlQueryParams: false',
@@ -558,7 +559,7 @@ async function main(): Promise<void> {
     sentrySources[filename] = readFileSync(fullPath, 'utf8');
   }
 
-  // Negative guard: fail loudly if a Sentry config omits httpBodies: [] or userInfo: false.
+  // Negative guard: fail loudly if a Sentry config omits httpBodies: [] or httpHeaders: false.
   assert.ok(
     findSentryDataCollectionViolations({
       'sentry.server.config.ts':
@@ -567,6 +568,15 @@ async function main(): Promise<void> {
       v.includes('sentry.server.config.ts: missing httpBodies: []')
     ),
     'Guard must fail when Sentry config relies on v11 defaults'
+  );
+  assert.ok(
+    findSentryDataCollectionViolations({
+      'sentry.server.config.ts':
+        'Sentry.init({ dataCollection: { userInfo: false, cookies: false, httpBodies: [], urlQueryParams: false, mcp: { inputs: false, outputs: false }, genAI: { inputs: false, outputs: false } } })',
+    }).some((v) =>
+      v.includes('sentry.server.config.ts: missing httpHeaders: false')
+    ),
+    'Guard must fail when Sentry config omits httpHeaders: false'
   );
 
   assert.deepEqual(findSentryDataCollectionViolations(sentrySources), []);

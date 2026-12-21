@@ -14,6 +14,7 @@ Sentry.init({
   dataCollection: {
     userInfo: false,
     cookies: false,
+    httpHeaders: false,
     httpBodies: [],
     urlQueryParams: false,
     mcp: { inputs: false, outputs: false },
