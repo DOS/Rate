@@ -139,6 +139,9 @@ REQUIRED_FILES = ("project.json", "prebuilt-metadata.json", "output/config.json"
 ALLOWED_TOP_LEVEL_ENTRIES = frozenset(
     {"project.json", "prebuilt-metadata.json", MANIFEST_FILE, "output"}
 )
+# Scratch directories Vercel CLI may create inside .vercel/ during `vercel build`
+# that are not part of the deployable .vercel/output artifact.
+BUILD_SCRATCH_DIRS = ("node", "cache")
 
 
 def parse_bool(value: str) -> bool:
@@ -401,6 +404,12 @@ def prepare(args: argparse.Namespace, environ: Mapping[str, str]) -> None:
 
 def pack(args: argparse.Namespace) -> None:
     vercel_dir = Path(args.repo_root) / ".vercel"
+    if vercel_dir.is_symlink() or not vercel_dir.is_dir():
+        raise ValueError("missing .vercel directory")
+    for name in BUILD_SCRATCH_DIRS:
+        entry = vercel_dir / name
+        if entry.is_dir() and not entry.is_symlink():
+            shutil.rmtree(entry)
     check_tree(vercel_dir)
     manifest = build_manifest(vercel_dir)
     (vercel_dir / MANIFEST_FILE).write_text(
@@ -421,6 +430,16 @@ def validate(args: argparse.Namespace) -> None:
     check_ref(args.ref, target)
     run_id = check_run_value(args.run_id, "run id")
     expected_sha256 = check_sha256(args.expected_sha256)
+
+    vercel_config = json.loads((Path(args.repo_root) / "vercel.json").read_text(encoding="utf-8"))
+    if target == "production":
+        git_cfg = vercel_config.get("git")
+        deployment_enabled = git_cfg.get("deploymentEnabled") if isinstance(git_cfg, dict) else None
+        if not isinstance(deployment_enabled, dict) or deployment_enabled.get("main") is not False:
+            raise ValueError(
+                "disable git.deploymentEnabled.main in vercel.json before running Production prebuilt deploys to prevent dual-deploy races"
+            )
+
     actual_sha256 = sha256_file(Path(args.archive))
     if not hmac.compare_digest(actual_sha256, expected_sha256):
         raise ValueError(
@@ -468,7 +487,7 @@ def validate(args: argparse.Namespace) -> None:
 
     # `vercel build` leaves vercel.json's regions out of .vercel/output, so the
     # deploy names them to keep functions in sin1 (DOS/Rate#1217).
-    regions = json.loads((Path(args.repo_root) / "vercel.json").read_text(encoding="utf-8"))["regions"]
+    regions = vercel_config["regions"]
     if len(regions) != 1 or not re.fullmatch(r"[a-z]{3}[0-9]", regions[0]):
         raise ValueError(f"expected one function region in vercel.json, got {regions}")
     append_lines(
