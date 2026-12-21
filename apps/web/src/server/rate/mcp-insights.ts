@@ -876,7 +876,7 @@ const MCP_INSIGHTS_LOCALE_FIELD = z
   .max(32)
   .optional()
   .describe(
-    'Optional display language (`vi` or `en`; defaults to `vi`) for the additive `display_name` field while keeping raw `name` unchanged.'
+    'Optional display language code ("vi" or "en"; defaults to "vi") controlling the additive localized display_name field while preserving raw name.'
   );
 
 export const GetPriceHistorySummaryInputSchema = z.strictObject({
@@ -888,13 +888,13 @@ export const GetPriceHistorySummaryInputSchema = z.strictObject({
     .transform((v) => v.toLowerCase())
     .refine(isValidCatalogSlugOrPin, 'Invalid product slug')
     .describe(
-      'Canonical Rate.vn product or Item slug (or variant-pinned token such as "apple-iphone-16-pro-max@256gb").'
+      'Canonical Rate.vn product, Item, or @variant-pinned slug (1 to 185 chars; for example "apple-iphone-16-pro-max-256gb" or "apple-iphone-16-pro-max@256gb").'
     ),
   days: z
     .union([z.literal(30), z.literal(90)])
     .default(30)
     .describe(
-      'Rolling historical lookback window in days: must be exactly 30 or 90 (defaults to 30).'
+      'Rolling historical lookback window in days: accepts only 30 or 90 (defaults to 30).'
     ),
   locale: MCP_INSIGHTS_LOCALE_FIELD,
 });
@@ -908,7 +908,7 @@ export const GetItemReviewHighlightsInputSchema = z.strictObject({
     .transform((v) => v.toLowerCase())
     .refine(isValidCatalogSlugOrPin, 'Invalid item slug')
     .describe(
-      'Canonical Rate.vn product, service, place, or organization slug (for example "apple-iphone-16-pro-max-256gb").'
+      'Canonical Rate.vn product, service, place, organization, or @variant-pinned slug (1 to 185 chars; for example "apple-iphone-16-pro-max-256gb").'
     ),
   limit: z
     .number()
@@ -917,7 +917,7 @@ export const GetItemReviewHighlightsInputSchema = z.strictObject({
     .max(MAX_MCP_HIGHLIGHT_ITEMS)
     .default(DEFAULT_MCP_HIGHLIGHT_ITEMS)
     .describe(
-      'Maximum number of high-trust verified review excerpts to return (1 to 10; defaults to 5).'
+      'Maximum number of high-trust verified review excerpts to return (integer 1 to 10; defaults to 5).'
     ),
   locale: MCP_INSIGHTS_LOCALE_FIELD,
 });
