@@ -64,6 +64,7 @@ jobs:
       contents: read
     outputs:
       archive_sha256: ${{ steps.pack.outputs.archive_sha256 }}
+      deployable: ${{ steps.prepare.outputs.deployable }}
     steps:
       - name: Check out code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -125,10 +126,13 @@ jobs:
             --archive "${RUNNER_TEMP}/prebuilt.tar.gz" \
             --github-output "${GITHUB_OUTPUT}"
 
+      # Build-only / non-deployable runs upload under a separate artifact name
+      # (`vercel-prebuilt-dry-run`) so Stage 2 deploy jobs can never download a
+      # dry-run archive even if job conditions were misconfigured.
       - name: Upload the output
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: vercel-prebuilt
+          name: ${{ steps.prepare.outputs.deployable == 'true' && 'vercel-prebuilt' || 'vercel-prebuilt-dry-run' }}
           path: ${{ runner.temp }}/prebuilt.tar.gz
           if-no-files-found: error
           overwrite: true
@@ -137,7 +141,7 @@ jobs:
   deploy-beta:
     name: Deploy the prebuilt Beta output
     needs: build
-    if: ${{ !inputs.build_only && github.ref == 'refs/heads/dev' }}
+    if: ${{ !inputs.build_only && github.ref == 'refs/heads/dev' && needs.build.outputs.deployable == 'true' }}
     runs-on: ubuntu-24.04
     environment:
       name: vercel-beta
@@ -234,7 +238,7 @@ jobs:
   deploy-prod:
     name: Deploy the prebuilt Production output
     needs: build
-    if: ${{ !inputs.build_only && github.ref == 'refs/heads/main' && vars.VERCEL_PREBUILT_PROD_ENABLED == 'true' }}
+    if: ${{ !inputs.build_only && github.ref == 'refs/heads/main' && vars.VERCEL_PREBUILT_PROD_ENABLED == 'true' && needs.build.outputs.deployable == 'true' }}
     runs-on: ubuntu-24.04
     environment:
       name: vercel-production

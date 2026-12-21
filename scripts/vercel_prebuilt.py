@@ -221,14 +221,30 @@ def parse_public_env(raw: str) -> dict[str, str]:
     return parsed
 
 
+def _parse_url_checked(url: str, label: str) -> tuple[str, str, int | None, str, str, str]:
+    if "\\" in url or any(ch.isspace() for ch in url):
+        raise ValueError(f"{label} contains invalid URL characters")
+    parsed = urlparse(url)
+    if parsed.username is not None or parsed.password is not None or "@" in parsed.netloc:
+        raise ValueError(f"{label} must not contain credentials or userinfo")
+    try:
+        port = parsed.port
+    except ValueError as error:
+        raise ValueError(f"{label} has an invalid port") from error
+    host = (parsed.hostname or "").rstrip(".").lower()
+    return parsed.scheme.lower(), host, port, parsed.path, parsed.query, parsed.fragment
+
+
 def resolve_public_env(raw: str, deployable: bool, target: str = "beta") -> dict[str, str]:
     spec = TARGETS[check_target(target)]
     env = {**spec["default_public_env"], **parse_public_env(raw)}
 
-    parsed_db = urlparse(env["NEXT_PUBLIC_SUPABASE_URL"])
-    db_host = (parsed_db.hostname or "").rstrip(".").lower()
-    parsed_app = urlparse(env["APP_PUBLIC_URL"])
-    app_host = (parsed_app.hostname or "").rstrip(".").lower()
+    db_scheme, db_host, db_port, db_path, db_query, db_frag = _parse_url_checked(
+        env["NEXT_PUBLIC_SUPABASE_URL"], "NEXT_PUBLIC_SUPABASE_URL"
+    )
+    app_scheme, app_host, app_port, app_path, app_query, app_frag = _parse_url_checked(
+        env["APP_PUBLIC_URL"], "APP_PUBLIC_URL"
+    )
 
     if target == "beta":
         if db_host == PRODUCTION_SUPABASE_HOST:
@@ -236,10 +252,24 @@ def resolve_public_env(raw: str, deployable: bool, target: str = "beta") -> dict
         if app_host in BETA_FORBIDDEN_APP_HOSTS:
             raise ValueError("a Beta build cannot use the Production origin")
     else:
-        if parsed_db.scheme != "https" or db_host != PRODUCTION_SUPABASE_HOST:
-            raise ValueError("a Production build must use the Production Supabase project over https")
-        if parsed_app.scheme != "https" or app_host != PRODUCTION_APP_HOST:
-            raise ValueError("a Production build must use https://rate.vn as APP_PUBLIC_URL")
+        if (
+            db_scheme != "https"
+            or db_host != PRODUCTION_SUPABASE_HOST
+            or db_port not in (None, 443)
+            or db_path not in ("", "/")
+            or db_query
+            or db_frag
+        ):
+            raise ValueError("a Production build must use the canonical https Production Supabase origin")
+        if (
+            app_scheme != "https"
+            or app_host != PRODUCTION_APP_HOST
+            or app_port not in (None, 443)
+            or app_path not in ("", "/")
+            or app_query
+            or app_frag
+        ):
+            raise ValueError("a Production build must use canonical https://rate.vn as APP_PUBLIC_URL")
 
     missing = [key for key in REQUIRED_KEYS if not env.get(key, "").strip()]
     missing += [key for key in DECLARED_KEYS if key not in env]
@@ -362,6 +392,7 @@ def prepare(args: argparse.Namespace, environ: Mapping[str, str]) -> None:
             args.github_output,
             {
                 "target": target,
+                "deployable": "true" if deployable else "false",
                 "vercel_build_prod": "true" if target == "production" else "false",
             },
         )
@@ -415,6 +446,10 @@ def validate(args: argparse.Namespace) -> None:
         if json.loads((unpacked / "project.json").read_text(encoding="utf-8")) != PROJECT_JSON:
             raise ValueError("project.json does not match the rate project")
         metadata = json.loads((unpacked / "prebuilt-metadata.json").read_text(encoding="utf-8"))
+        if not isinstance(metadata, dict) or metadata.get("deployable") is not True:
+            raise ValueError(
+                f"refusing to deploy a build-only (non-deployable) archive: {metadata}"
+            )
         expected = {
             "sha": sha,
             "ref": args.ref,

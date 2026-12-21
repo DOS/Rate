@@ -73,12 +73,35 @@ class PublicEnvTests(unittest.TestCase):
             "https://oyajkbadsykigtfrpdpg.supabase.co",
             "http://gulptwduchsjcsbndmua.supabase.co",
             "https://example.supabase.co",
+            "https://gulptwduchsjcsbndmua.supabase.co:444",
+            "https://example.test\\@gulptwduchsjcsbndmua.supabase.co",
+            "https://user@gulptwduchsjcsbndmua.supabase.co",
+            "https://gulptwduchsjcsbndmua.supabase.co/rest",
         ):
             with self.subTest(url=url), self.assertRaises(ValueError):
                 self.resolve(public_env(NEXT_PUBLIC_SUPABASE_URL=url), deployable=False, target="production")
-        for origin in ("https://beta.rate.vn", "http://rate.vn", "https://www.rate.vn"):
+        for origin in (
+            "https://beta.rate.vn",
+            "http://rate.vn",
+            "https://www.rate.vn",
+            "https://rate.vn:444",
+            "https://evil\\@rate.vn",
+            "https://user@rate.vn",
+            "https://rate.vn/subpath",
+        ):
             with self.subTest(origin=origin), self.assertRaises(ValueError):
                 self.resolve(public_env(APP_PUBLIC_URL=origin), deployable=False, target="production")
+        # Canonical origin with explicit default HTTPS port 443 is accepted.
+        env_443 = self.resolve(
+            public_env(
+                APP_PUBLIC_URL="https://rate.vn:443",
+                NEXT_PUBLIC_SUPABASE_URL="https://gulptwduchsjcsbndmua.supabase.co:443",
+            ),
+            deployable=True,
+            target="production",
+        )
+        self.assertEqual("https://rate.vn:443", env_443["APP_PUBLIC_URL"])
+        self.assertEqual("https://gulptwduchsjcsbndmua.supabase.co:443", env_443["NEXT_PUBLIC_SUPABASE_URL"])
 
     def test_a_deployable_build_names_the_variables_it_lacks(self):
         with self.assertRaisesRegex(ValueError, "ANON_KEY.*ACCESSTRADE_PUB_ID.*VERCEL_PUBLIC_ENV_BETA_JSON"):
@@ -270,9 +293,10 @@ class ArtifactTests(unittest.TestCase):
         for target, ref in (("beta", DEV), ("production", MAIN)):
             with self.subTest(target=target):
                 self.prepare(ref=ref, deployable="false")
+                self.assertEqual("false", read_kv_file(self.prep_output_file)["deployable"])
                 self.build()
                 digest = self.pack()
-                with self.assertRaisesRegex(ValueError, "not built for this deployment"):
+                with self.assertRaisesRegex(ValueError, "build-only"):
                     self.validate(target=target, ref=ref, expected_sha256=digest)
 
     def test_an_archive_with_wrong_sha256_is_refused_before_extraction(self):
@@ -396,7 +420,10 @@ class WorkflowTests(unittest.TestCase):
     def test_beta_deploy_is_isolated_from_production(self):
         self.assertNotRegex(self.deploy_beta_job, r"--prod\b|--environment|--target production|vercel promote|refs/heads/main|vercel-production")
         self.assertIn("name: vercel-beta\n", self.deploy_beta_job)
-        self.assertIn("if: ${{ !inputs.build_only && github.ref == 'refs/heads/dev' }}", self.deploy_beta_job)
+        self.assertIn(
+            "if: ${{ !inputs.build_only && github.ref == 'refs/heads/dev' && needs.build.outputs.deployable == 'true' }}",
+            self.deploy_beta_job,
+        )
         self.assertIn("--target beta", self.deploy_beta_job)
         aliases = re.findall(r"vercel alias .*", self.deploy_beta_job)
         self.assertEqual(['vercel alias set "${DEPLOYMENT_URL#https://}" beta.rate.vn --scope metados'], aliases)
@@ -406,8 +433,12 @@ class WorkflowTests(unittest.TestCase):
         self.assertNotRegex(self.deploy_prod_job, r"vercel-beta|beta\.rate\.vn|refs/heads/dev|--target beta")
         self.assertIn("name: vercel-production\n", self.deploy_prod_job)
         self.assertIn(
-            "if: ${{ !inputs.build_only && github.ref == 'refs/heads/main' && vars.VERCEL_PREBUILT_PROD_ENABLED == 'true' }}",
+            "if: ${{ !inputs.build_only && github.ref == 'refs/heads/main' && vars.VERCEL_PREBUILT_PROD_ENABLED == 'true' && needs.build.outputs.deployable == 'true' }}",
             self.deploy_prod_job,
+        )
+        self.assertIn(
+            "name: ${{ steps.prepare.outputs.deployable == 'true' && 'vercel-prebuilt' || 'vercel-prebuilt-dry-run' }}",
+            self.build_job,
         )
         self.assertIn(
             "DEPLOYABLE: ${{ !inputs.build_only && (github.ref == 'refs/heads/dev' || (github.ref == 'refs/heads/main' && vars.VERCEL_PREBUILT_PROD_ENABLED == 'true')) }}",
