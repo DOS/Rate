@@ -99,6 +99,17 @@ if (env.NEXT_PUBLIC_SENTRY_DSN) {
     Sentry.init({
       dsn: env.NEXT_PUBLIC_SENTRY_DSN,
 
+      // Explicitly disable PII, cookies, query params, HTTP request/response bodies,
+      // and MCP/GenAI payload capture so client diagnostics match our Privacy Policy (#4575).
+      dataCollection: {
+        userInfo: false,
+        cookies: false,
+        httpBodies: [],
+        urlQueryParams: false,
+        mcp: { inputs: false, outputs: false },
+        genAI: { inputs: false, outputs: false },
+      },
+
       integrations: [
         Sentry.replayIntegration({
           maskAllText: true,

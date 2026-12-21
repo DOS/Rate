@@ -8,6 +8,17 @@ import * as Sentry from "@sentry/nextjs"
 Sentry.init({
   dsn: env.NEXT_PUBLIC_SENTRY_DSN,
 
+  // Explicitly disable PII, cookies, query params, HTTP request/response bodies,
+  // and MCP/GenAI payload capture so server diagnostics match our Privacy Policy (#4575).
+  dataCollection: {
+    userInfo: false,
+    cookies: false,
+    httpBodies: [],
+    urlQueryParams: false,
+    mcp: { inputs: false, outputs: false },
+    genAI: { inputs: false, outputs: false },
+  },
+
   // Define how likely traces are sampled. Adjust this value in production, or use tracesSampler for greater control.
   tracesSampleRate: 0.3,
 
