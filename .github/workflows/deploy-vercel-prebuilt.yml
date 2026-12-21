@@ -1,23 +1,25 @@
 name: Deploy Vercel Prebuilt
 
-# Builds the Beta Preview of `dev` outside Vercel (no paid Vercel build minutes)
-# and deploys the finished .vercel/output with `vercel deploy --prebuilt`
-# (DOS/Rate#4141, pattern from DOS/DOS.AI#10543).
+# Builds Beta Preview (`dev`) and Production (`main`) outside Vercel (no paid
+# Vercel build minutes) and deploys the finished .vercel/output with
+# `vercel deploy --prebuilt` (DOS/Rate#4141, pattern from DOS/DOS.AI#10543).
 #
-#   build:  no secrets. On the dos-ci runner when vars.DOS_CI_RUNNER is set.
-#   deploy: GitHub-hosted, in the Environment `vercel-beta` with VERCEL_TOKEN.
+#   build:       no secrets. On the dos-ci runner when vars.DOS_CI_RUNNER is set
+#                (only for `dev` and `main`). Produces a SHA-256 verified archive.
+#   deploy-beta: GitHub-hosted ubuntu-24.04, Environment `vercel-beta` (`dev`)
+#                with environment-scoped VERCEL_TOKEN. Never passes --prod.
+#   deploy-prod: GitHub-hosted ubuntu-24.04, Environment `vercel-production`
+#                (`main`) with environment-scoped VERCEL_TOKEN. Deploys only a
+#                verified main artifact via `vercel deploy --prebuilt --prod`.
 #
-# Beta only: Production is built by Vercel's Git integration from `main`
-# (AGENTS.md section 0.6), and nothing here can deploy to it.
-#
-# This repository is public: NEVER add a pull_request trigger here. That alone
-# does not protect dos-ci, because a pull request can edit any other workflow to
-# ask for it: restrict the runner group to this workflow on dev before allowing
-# this repository on it. Pushes do nothing until
-# vars.VERCEL_PREBUILT_BETA_ENABLED is 'true'.
+# This repository is public: NEVER add a pull_request trigger here. Keep
+# `dos-ci` restricted to protected branches (`dev` / `main`) and keep secrets
+# strictly scoped to `vercel-beta` and `vercel-production`. Pushes do nothing
+# until vars.VERCEL_PREBUILT_BETA_ENABLED (`dev`) or
+# vars.VERCEL_PREBUILT_PROD_ENABLED (`main`) is set to 'true'.
 on:
   push:
-    branches: [dev]
+    branches: [dev, main]
   workflow_dispatch:
     inputs:
       build_only:
@@ -27,15 +29,20 @@ on:
 
 permissions: {}
 
-# A newer push replaces the running build. A push that is switched off gets a
-# group of its own, so it cannot cancel a manual deploy.
+# A newer push replaces a running Beta build or build-only dry run. Production
+# deploys on main never cancel an in-flight deploy. A push that is switched off
+# gets a group of its own, so it cannot cancel or block a manual deploy.
 concurrency:
   group: >-
     vercel-prebuilt-${{ github.ref }}-${{
     inputs.build_only && 'build-only' ||
-    (github.event_name == 'workflow_dispatch' || vars.VERCEL_PREBUILT_BETA_ENABLED == 'true') && 'deploy' ||
+    (
+      github.event_name == 'workflow_dispatch' ||
+      (github.ref == 'refs/heads/dev' && vars.VERCEL_PREBUILT_BETA_ENABLED == 'true') ||
+      (github.ref == 'refs/heads/main' && vars.VERCEL_PREBUILT_PROD_ENABLED == 'true')
+    ) && 'deploy' ||
     github.run_id }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' || inputs.build_only == true }}
 
 env:
   VERCEL_CLI_VERSION: 68.9.0
@@ -46,14 +53,17 @@ jobs:
     if: >-
       github.repository == 'DOS/Rate' && (
         github.event_name == 'workflow_dispatch' ||
-        vars.VERCEL_PREBUILT_BETA_ENABLED == 'true'
+        (github.ref == 'refs/heads/dev' && vars.VERCEL_PREBUILT_BETA_ENABLED == 'true') ||
+        (github.ref == 'refs/heads/main' && vars.VERCEL_PREBUILT_PROD_ENABLED == 'true')
       )
-    # This workflow sends only dev to the self-hosted runner; a manual run of any
-    # other branch stays GitHub-hosted.
-    runs-on: ${{ github.ref == 'refs/heads/dev' && vars.DOS_CI_RUNNER || 'ubuntu-24.04' }}
+    # Only protected dev and main branches may use the self-hosted runner; a
+    # manual run of any other branch stays GitHub-hosted.
+    runs-on: ${{ (github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main') && vars.DOS_CI_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 25
     permissions:
       contents: read
+    outputs:
+      archive_sha256: ${{ steps.pack.outputs.archive_sha256 }}
     steps:
       - name: Check out code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -80,9 +90,11 @@ jobs:
         run: npm install --global --no-audit --no-fund "vercel@${VERCEL_CLI_VERSION}"
 
       - name: Prepare the build without secrets
+        id: prepare
         env:
-          DEPLOYABLE: ${{ !inputs.build_only && github.ref == 'refs/heads/dev' }}
-          VERCEL_PUBLIC_ENV_BETA_JSON: ${{ vars.VERCEL_PUBLIC_ENV_BETA_JSON }}
+          DEPLOYABLE: ${{ !inputs.build_only && (github.ref == 'refs/heads/dev' || (github.ref == 'refs/heads/main' && vars.VERCEL_PREBUILT_PROD_ENABLED == 'true')) }}
+          VERCEL_PUBLIC_ENV_BETA_JSON: ${{ github.ref != 'refs/heads/main' && vars.VERCEL_PUBLIC_ENV_BETA_JSON || '' }}
+          VERCEL_PUBLIC_ENV_PROD_JSON: ${{ github.ref == 'refs/heads/main' && vars.VERCEL_PUBLIC_ENV_PROD_JSON || '' }}
         run: |
           python3 scripts/vercel_prebuilt.py prepare \
             --ref "${GITHUB_REF}" \
@@ -90,14 +102,28 @@ jobs:
             --run-id "${GITHUB_RUN_ID}" \
             --run-attempt "${GITHUB_RUN_ATTEMPT}" \
             --deployable "${DEPLOYABLE}" \
-            --github-env "${GITHUB_ENV}"
+            --github-env "${GITHUB_ENV}" \
+            --github-output "${GITHUB_OUTPUT}"
 
-      # Runs vercel.json's installCommand and buildCommand.
+      # Runs vercel.json's installCommand and buildCommand (including
+      # scripts/vercel-production-guard.mjs --vercel).
       - name: Build
-        run: vercel build --yes --standalone
+        env:
+          BUILD_PROD: ${{ steps.prepare.outputs.vercel_build_prod }}
+        run: |
+          set -euo pipefail
+          if [ "${BUILD_PROD}" = "true" ]; then
+            vercel build --prod --yes --standalone
+          else
+            vercel build --yes --standalone
+          fi
 
       - name: Check and pack the output
-        run: python3 scripts/vercel_prebuilt.py pack --archive "${RUNNER_TEMP}/prebuilt.tar.gz"
+        id: pack
+        run: |
+          python3 scripts/vercel_prebuilt.py pack \
+            --archive "${RUNNER_TEMP}/prebuilt.tar.gz" \
+            --github-output "${GITHUB_OUTPUT}"
 
       - name: Upload the output
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -108,8 +134,8 @@ jobs:
           overwrite: true
           retention-days: 3
 
-  deploy:
-    name: Deploy the prebuilt output
+  deploy-beta:
+    name: Deploy the prebuilt Beta output
     needs: build
     if: ${{ !inputs.build_only && github.ref == 'refs/heads/dev' }}
     runs-on: ubuntu-24.04
@@ -143,10 +169,15 @@ jobs:
 
       - name: Validate the output
         id: validate
+        env:
+          ARCHIVE_SHA256: ${{ needs.build.outputs.archive_sha256 }}
         run: |
           python3 scripts/vercel_prebuilt.py validate \
+            --target beta \
             --ref "${GITHUB_REF}" \
             --sha "${GITHUB_SHA}" \
+            --run-id "${GITHUB_RUN_ID}" \
+            --expected-sha256 "${ARCHIVE_SHA256}" \
             --archive "${RUNNER_TEMP}/artifact/prebuilt.tar.gz" \
             --github-output "${GITHUB_OUTPUT}"
 
@@ -166,6 +197,8 @@ jobs:
         id: deploy
         env:
           VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          VERCEL_ORG_ID: ${{ steps.validate.outputs.org_id }}
+          VERCEL_PROJECT_ID: ${{ steps.validate.outputs.project_id }}
           REGION: ${{ steps.validate.outputs.region }}
         run: |
           set -euo pipefail
@@ -186,7 +219,7 @@ jobs:
             exit 1
           fi
           echo "url=${url}" >> "${GITHUB_OUTPUT}"
-          echo "Deployed ${GITHUB_SHA} to ${url}" >> "${GITHUB_STEP_SUMMARY}"
+          echo "Deployed Beta ${GITHUB_SHA} to ${url}" >> "${GITHUB_STEP_SUMMARY}"
 
       # beta.rate.vn follows Git deployments of dev; a CLI deployment needs the
       # alias set. Off until the domain resolves (DOS/Rate#438). The name is fixed
@@ -197,3 +230,90 @@ jobs:
           VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
           DEPLOYMENT_URL: ${{ steps.deploy.outputs.url }}
         run: vercel alias set "${DEPLOYMENT_URL#https://}" beta.rate.vn --scope metados
+
+  deploy-prod:
+    name: Deploy the prebuilt Production output
+    needs: build
+    if: ${{ !inputs.build_only && github.ref == 'refs/heads/main' && vars.VERCEL_PREBUILT_PROD_ENABLED == 'true' }}
+    runs-on: ubuntu-24.04
+    environment:
+      name: vercel-production
+      url: ${{ steps.deploy.outputs.url }}
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Check out code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js environment
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+
+      - name: Setup Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: '3.13'
+
+      - name: Download the output
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: vercel-prebuilt
+          path: ${{ runner.temp }}/artifact
+
+      - name: Validate the output
+        id: validate
+        env:
+          ARCHIVE_SHA256: ${{ needs.build.outputs.archive_sha256 }}
+        run: |
+          python3 scripts/vercel_prebuilt.py validate \
+            --target production \
+            --ref "${GITHUB_REF}" \
+            --sha "${GITHUB_SHA}" \
+            --run-id "${GITHUB_RUN_ID}" \
+            --expected-sha256 "${ARCHIVE_SHA256}" \
+            --archive "${RUNNER_TEMP}/artifact/prebuilt.tar.gz" \
+            --github-output "${GITHUB_OUTPUT}"
+
+      - name: Install the pinned Vercel CLI
+        run: npm install --global --no-audit --no-fund "vercel@${VERCEL_CLI_VERSION}"
+
+      # Re-running an old run would roll Production back.
+      - name: Refuse a commit the branch has moved past
+        run: |
+          tip="$(git ls-remote "https://github.com/${GITHUB_REPOSITORY}.git" "${GITHUB_REF}" | cut -f1)"
+          if [ "${tip}" != "${GITHUB_SHA}" ]; then
+            echo "::error::${GITHUB_REF} is at '${tip}', not ${GITHUB_SHA}: the run of the newer commit deploys instead."
+            exit 1
+          fi
+
+      - name: Deploy
+        id: deploy
+        env:
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          VERCEL_ORG_ID: ${{ steps.validate.outputs.org_id }}
+          VERCEL_PROJECT_ID: ${{ steps.validate.outputs.project_id }}
+          REGION: ${{ steps.validate.outputs.region }}
+        run: |
+          set -euo pipefail
+          if [ -z "${VERCEL_TOKEN}" ]; then
+            echo "::error::VERCEL_TOKEN is not set in this GitHub Environment."
+            exit 1
+          fi
+          args=(
+            --prebuilt --prod --archive=tgz --yes --scope metados
+            --regions "${REGION}"
+            --meta githubDeployment=1
+            --meta "githubCommitRef=${GITHUB_REF_NAME}"
+            --meta "githubCommitSha=${GITHUB_SHA}"
+          )
+          url="$(vercel deploy "${args[@]}" | tr -d '\r' | awk 'NF {last=$0} END {print last}')"
+          if [[ ! "${url}" =~ ^https://[A-Za-z0-9.-]+\.vercel\.app$ ]]; then
+            echo "::error::Unexpected vercel deploy output: ${url}"
+            exit 1
+          fi
+          echo "url=${url}" >> "${GITHUB_OUTPUT}"
+          echo "Deployed Production ${GITHUB_SHA} to ${url}" >> "${GITHUB_STEP_SUMMARY}"

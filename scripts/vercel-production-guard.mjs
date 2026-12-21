@@ -1,14 +1,36 @@
 #!/usr/bin/env node
 // Runs before the Vercel build (vercel.json buildCommand). A production build is
-// allowed only when Vercel's Git integration built it from DOS/Rate `main`.
-// Everything else, such as `vercel deploy --prod` from a laptop or an agent, or
-// promoting a dev preview into production (which rebuilds), fails here.
+// allowed only when:
+//   1. Vercel's Git integration built it from DOS/Rate `main`, OR
+//   2. GitHub Actions built a prebuilt production artifact from DOS/Rate
+//      `refs/heads/main` on a `push` or `workflow_dispatch` event with the
+//      explicit CI marker `RATE_PREBUILT_PROD_CI=1` (DOS/Rate#4141).
+// Everything else, such as `vercel deploy --prod` or `vercel build --prod` from
+// a laptop or an agent, pull_request workflows, forks, or promoting a dev
+// preview into production (which rebuilds), fails here.
 // Rollback and `vercel promote` of an existing production deployment do not
 // rebuild, so they still work. See Docs/Resources/RELEASE.md.
 
 import { pathToFileURL } from 'node:url';
 
 const PRODUCTION_REPO = { owner: 'dos', slug: 'rate', ref: 'main' };
+const CI_PREBUILT_PRODUCTION = {
+  repository: 'DOS/Rate',
+  ref: 'refs/heads/main',
+  events: new Set(['push', 'workflow_dispatch']),
+};
+
+function isAuthorizedCiPrebuiltProduction(env) {
+  return (
+    env.GITHUB_ACTIONS === 'true' &&
+    env.GITHUB_REPOSITORY === CI_PREBUILT_PRODUCTION.repository &&
+    env.GITHUB_REF === CI_PREBUILT_PRODUCTION.ref &&
+    CI_PREBUILT_PRODUCTION.events.has(env.GITHUB_EVENT_NAME ?? '') &&
+    env.RATE_PREBUILT_PROD_CI === '1' &&
+    !env.VERCEL_GIT_PROVIDER &&
+    !env.VERCEL_GIT_COMMIT_REF
+  );
+}
 
 // `onVercel` comes from the --vercel flag that vercel.json passes, because the
 // VERCEL variable itself is missing when system env exposure is turned off.
@@ -39,11 +61,21 @@ export function checkProductionBuild(env, { onVercel = false } = {}) {
   ) {
     return { ok: true, reason: 'production build from DOS/Rate main' };
   }
+  if (isAuthorizedCiPrebuiltProduction(env)) {
+    return {
+      ok: true,
+      reason: 'CI prebuilt production build from DOS/Rate main',
+    };
+  }
   return {
     ok: false,
     reason:
-      `production builds must come from the Git integration on DOS/Rate main ` +
-      `(got provider='${provider}', repo='${owner}/${slug}', ref='${ref}')`,
+      `production builds must come from the Git integration or authorized ` +
+      `GitHub Actions prebuilt workflow on DOS/Rate main ` +
+      `(got provider='${provider}', repo='${owner}/${slug}', ref='${ref}', ` +
+      `ci='${env.GITHUB_ACTIONS ?? ''}', ghRepo='${env.GITHUB_REPOSITORY ?? ''}', ` +
+      `ghRef='${env.GITHUB_REF ?? ''}', ghEvent='${env.GITHUB_EVENT_NAME ?? ''}', ` +
+      `prebuiltCi='${env.RATE_PREBUILT_PROD_CI ?? ''}')`,
   };
 }
 
@@ -61,7 +93,9 @@ if (
   console.log(
     `[production-guard] VERCEL_ENV=${env.VERCEL_ENV ?? ''} ` +
       `git=${env.VERCEL_GIT_PROVIDER ?? ''}:${env.VERCEL_GIT_REPO_OWNER ?? ''}/` +
-      `${env.VERCEL_GIT_REPO_SLUG ?? ''}@${env.VERCEL_GIT_COMMIT_REF ?? ''} -> ${result.reason}`
+      `${env.VERCEL_GIT_REPO_SLUG ?? ''}@${env.VERCEL_GIT_COMMIT_REF ?? ''} ` +
+      `ci=${env.GITHUB_ACTIONS ?? ''}:${env.GITHUB_REPOSITORY ?? ''}@${env.GITHUB_REF ?? ''} ` +
+      `event=${env.GITHUB_EVENT_NAME ?? ''} prebuilt=${env.RATE_PREBUILT_PROD_CI ?? ''} -> ${result.reason}`
   );
   if (!result.ok) {
     console.error(
