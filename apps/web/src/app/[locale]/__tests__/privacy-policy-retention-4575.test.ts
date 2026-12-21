@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
+import { existsSync, readFileSync } from 'node:fs';
 import Module from 'node:module';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { createTranslator, NextIntlClientProvider } from 'next-intl';
@@ -504,6 +507,79 @@ async function main(): Promise<void> {
 
   // 2. Live codebase must produce zero violations across all supported locales.
   assert.deepEqual(findPrivacyRetentionViolations(validInput), []);
+
+  // 3. Verify Sentry v11 dataCollection hardening across server, edge, and client configs.
+  const testDir = dirname(fileURLToPath(import.meta.url));
+  const webRoot = join(testDir, '..', '..', '..', '..');
+  const sentryFiles = [
+    'sentry.server.config.ts',
+    'sentry.edge.config.ts',
+    'instrumentation-client.ts',
+  ] as const;
+
+  const findSentryDataCollectionViolations = (
+    sources: Readonly<Record<string, string>>
+  ): string[] => {
+    const violations: string[] = [];
+    const requiredRules: readonly { label: string; pattern: RegExp }[] = [
+      { label: 'dataCollection block', pattern: /dataCollection\s*:\s*\{/ },
+      { label: 'userInfo: false', pattern: /userInfo\s*:\s*false\b/ },
+      { label: 'cookies: false', pattern: /cookies\s*:\s*false\b/ },
+      { label: 'httpHeaders: false', pattern: /httpHeaders\s*:\s*false\b/ },
+      { label: 'httpBodies: []', pattern: /httpBodies\s*:\s*\[\s*\]/ },
+      {
+        label: 'urlQueryParams: false',
+        pattern: /urlQueryParams\s*:\s*false\b/,
+      },
+      {
+        label: 'mcp inputs/outputs disabled',
+        pattern: /mcp\s*:\s*\{\s*inputs\s*:\s*false\s*,\s*outputs\s*:\s*false/,
+      },
+      {
+        label: 'genAI inputs/outputs disabled',
+        pattern:
+          /genAI\s*:\s*\{\s*inputs\s*:\s*false\s*,\s*outputs\s*:\s*false/,
+      },
+    ];
+
+    for (const [filename, src] of Object.entries(sources)) {
+      for (const { label, pattern } of requiredRules) {
+        if (!pattern.test(src)) {
+          violations.push(`${filename}: missing ${label}`);
+        }
+      }
+    }
+    return violations;
+  };
+
+  const sentrySources: Record<string, string> = {};
+  for (const filename of sentryFiles) {
+    const fullPath = join(webRoot, filename);
+    assert.equal(existsSync(fullPath), true, `${filename} must exist`);
+    sentrySources[filename] = readFileSync(fullPath, 'utf8');
+  }
+
+  // Negative guard: fail loudly if a Sentry config omits httpBodies: [] or httpHeaders: false.
+  assert.ok(
+    findSentryDataCollectionViolations({
+      'sentry.server.config.ts':
+        'Sentry.init({ dsn: "x", tracesSampleRate: 0.3 })',
+    }).some((v) =>
+      v.includes('sentry.server.config.ts: missing httpBodies: []')
+    ),
+    'Guard must fail when Sentry config relies on v11 defaults'
+  );
+  assert.ok(
+    findSentryDataCollectionViolations({
+      'sentry.server.config.ts':
+        'Sentry.init({ dataCollection: { userInfo: false, cookies: false, httpBodies: [], urlQueryParams: false, mcp: { inputs: false, outputs: false }, genAI: { inputs: false, outputs: false } } })',
+    }).some((v) =>
+      v.includes('sentry.server.config.ts: missing httpHeaders: false')
+    ),
+    'Guard must fail when Sentry config omits httpHeaders: false'
+  );
+
+  assert.deepEqual(findSentryDataCollectionViolations(sentrySources), []);
 
   console.log(
     '✅ privacy policy retention & MCP disclosures 4575 suite passed'
