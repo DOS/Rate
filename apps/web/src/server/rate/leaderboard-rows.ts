@@ -681,65 +681,62 @@ type ViewCountsRpcClient = {
   ) => PromiseLike<{ data?: unknown; error?: unknown }>;
 };
 
-async function fetchLeaderboardCategoryViewCounts(
+async function fetchLeaderboardCategoryViewCountsStrict(
   days: number,
   limit: number,
   client: ViewCountsRpcClient | null | undefined
 ): Promise<Record<string, number>> {
-  try {
-    if (!client || typeof client.rpc !== 'function') return {};
-    const result = await client.rpc('get_most_viewed_categories', {
-      p_days: days,
-      p_limit: limit,
-    });
-    if (!result || result.error || !safeIsArray(result.data)) {
-      return {};
-    }
-    const counts: Record<string, number> = {};
-    for (const row of denseArrayElements(result.data, limit)) {
-      if (!isPlainRecord(row)) continue;
-      const rawSlug =
-        safeGetOwn(row, 'category_slug') ?? safeGetOwn(row, 'slug');
-      const slug = parseLeaderboardCategory(
-        typeof rawSlug === 'string' ? rawSlug : null
-      );
-      if (!slug) continue;
-      const rawViews =
-        safeGetOwn(row, 'total_views') ??
-        safeGetOwn(row, 'view_count') ??
-        safeGetOwn(row, 'views');
-      const parsedViews =
-        typeof rawViews === 'number'
-          ? rawViews
-          : typeof rawViews === 'bigint'
-            ? rawViews > 0n
-              ? rawViews > BigInt(Number.MAX_SAFE_INTEGER)
-                ? Number.MAX_SAFE_INTEGER
-                : Number(rawViews)
-              : NaN
-            : typeof rawViews === 'string' && /^\d+$/.test(rawViews.trim())
-              ? Number(rawViews.trim())
-              : NaN;
-      if (Number.isFinite(parsedViews) && parsedViews > 0) {
-        setOwnProperty(
-          counts,
-          slug,
-          Math.min(Number.MAX_SAFE_INTEGER, Math.trunc(parsedViews)),
-          true
-        );
-      }
-    }
-    return counts;
-  } catch {
-    return {};
+  if (!client || typeof client.rpc !== 'function') {
+    throw new Error('rate client rpc unavailable');
   }
+  const result = await client.rpc('get_most_viewed_categories', {
+    p_days: days,
+    p_limit: limit,
+  });
+  if (!result || result.error || !safeIsArray(result.data)) {
+    throw new Error('get_most_viewed_categories rpc failed');
+  }
+  const counts: Record<string, number> = {};
+  for (const row of denseArrayElements(result.data, limit)) {
+    if (!isPlainRecord(row)) continue;
+    const rawSlug = safeGetOwn(row, 'category_slug') ?? safeGetOwn(row, 'slug');
+    const slug = parseLeaderboardCategory(
+      typeof rawSlug === 'string' ? rawSlug : null
+    );
+    if (!slug) continue;
+    const rawViews =
+      safeGetOwn(row, 'total_views') ??
+      safeGetOwn(row, 'view_count') ??
+      safeGetOwn(row, 'views');
+    const parsedViews =
+      typeof rawViews === 'number'
+        ? rawViews
+        : typeof rawViews === 'bigint'
+          ? rawViews > 0n
+            ? rawViews > BigInt(Number.MAX_SAFE_INTEGER)
+              ? Number.MAX_SAFE_INTEGER
+              : Number(rawViews)
+            : NaN
+          : typeof rawViews === 'string' && /^\d+$/.test(rawViews.trim())
+            ? Number(rawViews.trim())
+            : NaN;
+    if (Number.isFinite(parsedViews) && parsedViews > 0) {
+      setOwnProperty(
+        counts,
+        slug,
+        Math.min(Number.MAX_SAFE_INTEGER, Math.trunc(parsedViews)),
+        true
+      );
+    }
+  }
+  return counts;
 }
 
 const _getCachedLeaderboardCategoryViewCounts = cache(
   (days: number, limit: number) =>
     withRateDataCache(
       async (safeDays: number, safeLimit: number) =>
-        fetchLeaderboardCategoryViewCounts(
+        fetchLeaderboardCategoryViewCountsStrict(
           safeDays,
           safeLimit,
           getRateClient() as unknown as ViewCountsRpcClient
@@ -776,14 +773,14 @@ export async function getLeaderboardCategoryViewCounts(options?: {
   const customClient = safeOptions
     ? safeGetOwn(safeOptions, 'client')
     : undefined;
-  if (customClient !== undefined) {
-    return fetchLeaderboardCategoryViewCounts(
-      days,
-      limit,
-      customClient as ViewCountsRpcClient | null
-    );
-  }
   try {
+    if (customClient !== undefined) {
+      return await fetchLeaderboardCategoryViewCountsStrict(
+        days,
+        limit,
+        customClient as ViewCountsRpcClient | null
+      );
+    }
     return await _getCachedLeaderboardCategoryViewCounts(days, limit);
   } catch {
     return {};
