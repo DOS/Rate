@@ -15,6 +15,8 @@ import {
   slimDealsRadarForClient,
 } from '../deals-client-payload';
 import {
+  countSeasonalSaleCampaignDeals,
+  matchesSeasonalSaleFilter,
   rankProductsForDealFinder,
   resolveRadarProductHref,
   sanitizeDealRadarPayload,
@@ -722,6 +724,84 @@ describe('/deals RSC client payload slimming (DOS/Rate#4597)', () => {
     assert.equal(clientSlim.genuineDeals[2]?.currency, 'VND');
     const sanitized = sanitizeDealRadarPayload(clientSlim);
     assert.equal(sanitized?.genuineDeals[2]?.currency, 'VND');
+
+    // Bank-savings PCT genuine deal & trap with sub-0.5 deltas must preserve
+    // signal.currency, matchesSeasonalSaleFilter, and countSeasonalSaleCampaignDeals
+    const pctRadar: CrossPlatformDealRadarResponse = {
+      ...makeSampleRadar(),
+      genuineDeals: [
+        {
+          ...makeSampleRadar().genuineDeals[0]!,
+          id: 'deal-bank-pct-genuine',
+          productSlug: 'vcb-pct-12m',
+          itemSlug: 'vcb-pct-12m',
+          variantKey: null,
+          categorySlug: 'bank-savings',
+          productHref: '/bank-savings/vcb-pct-12m?v=stale',
+          currency: 'PCT',
+          priceCurrent: 5.2,
+          priceOriginal: null,
+          marketMedianPrice: 5.5,
+          savingsVsMedianVnd: 0.3,
+          savingsVsMedianPct: 5.5,
+          fakeMarkupPct: 0,
+        },
+      ],
+      fakeSaleTraps: [
+        {
+          ...makeSampleRadar().fakeSaleTraps[0]!,
+          id: 'trap-bank-pct-fake',
+          productSlug: 'acb-pct-12m',
+          itemSlug: 'acb-pct-12m',
+          variantKey: null,
+          categorySlug: 'bank-savings',
+          productHref: '/bank-savings/acb-pct-12m',
+          currency: 'PCT',
+          priceCurrent: 4.7,
+          priceOriginal: 5.3,
+          marketMedianPrice: 4.5,
+          savingsVsMedianVnd: 0,
+          savingsVsMedianPct: 0,
+          fakeMarkupPct: 12.8,
+        },
+      ],
+      priceSpreadLeaders: [],
+    };
+    const prePct = slimDealRadarForDealsPage(pctRadar, 'vi');
+    const clientPct = slimDealsRadarForClient(prePct, 'vi');
+    assert.ok(prePct && clientPct);
+    // itemSlug === productSlug with variantKey: null and stale ?v= must still strip ?v=
+    assert.equal(
+      resolveRadarProductHref(clientPct.genuineDeals[0]),
+      '/bank-savings/vcb-pct-12m'
+    );
+    const idxPrePct = buildRadarIndex(prePct);
+    const idxClientPct = buildRadarIndex(clientPct);
+    for (const slug of ['vcb-pct-12m', 'acb-pct-12m'] as const) {
+      const sigPre = getRadarSignal(idxPrePct, slug);
+      const sigClient = getRadarSignal(idxClientPct, slug);
+      assert.equal(sigClient?.currency, 'PCT');
+      assert.equal(sigClient?.currency, sigPre?.currency);
+      for (const mode of [
+        'all',
+        'genuine_sale_drops',
+        'inflated_presale_warnings',
+      ] as const) {
+        assert.equal(
+          matchesSeasonalSaleFilter(sigClient, mode),
+          matchesSeasonalSaleFilter(sigPre, mode)
+        );
+      }
+    }
+    const pctRows = [{ slug: 'vcb-pct-12m' }, { slug: 'acb-pct-12m' }];
+    assert.deepEqual(
+      countSeasonalSaleCampaignDeals(pctRows, (s) =>
+        getRadarSignal(idxClientPct, s)
+      ),
+      countSeasonalSaleCampaignDeals(pctRows, (s) =>
+        getRadarSignal(idxPrePct, s)
+      )
+    );
   });
 
   test('achieves measurable JSON byte reduction vs raw MasterProduct and vs withDealRow/slimDealRadarForDealsPage', () => {

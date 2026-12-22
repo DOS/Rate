@@ -458,11 +458,20 @@ function slimRadarDealForClient(
   );
   const canClientReconstructSlug =
     (!productSlug || productSlug.length <= MAX_CLIENT_RADAR_SLUG_LEN) &&
-    (!itemSlug || itemSlug.length <= MAX_CLIENT_RADAR_SLUG_LEN);
+    (!trimmedItemSlug || trimmedItemSlug.length <= MAX_CLIENT_RADAR_SLUG_LEN);
   const productHref =
     rawHref && (!canClientReconstructSlug || rawHref !== derivedHref)
       ? rawHref
       : undefined;
+  // Preserve `itemSlug` whenever `productHref` is emitted too so
+  // `resolveRadarProductHref` enters its `cleanItemSlug` branch and honors
+  // explicit `variantKey: null` to strip any stale `?v=` query.
+  const outItemSlug =
+    itemSlug !== undefined
+      ? itemSlug
+      : trimmedItemSlug && productHref !== undefined
+        ? trimmedItemSlug
+        : undefined;
   // Preserve explicit `variantKey: null` whenever `productHref` is still sent
   // so `resolveRadarProductHref` suppresses any stale `?v=` query in the href.
   const outVariantKey: string | null | undefined =
@@ -494,8 +503,12 @@ function slimRadarDealForClient(
       ? categorySlug
       : undefined,
   });
+  // Always keep 'PCT' because `buildRadarIndex` reads raw radar entries
+  // directly without a category-level currency fallback.
   const currency =
-    normalizedCurrency && normalizedCurrency !== defaultRadarCurrency
+    normalizedCurrency &&
+    (normalizedCurrency === 'PCT' ||
+      normalizedCurrency !== defaultRadarCurrency)
       ? normalizedCurrency
       : undefined;
 
@@ -525,7 +538,7 @@ function slimRadarDealForClient(
     id: ownProp(raw, 'id'),
     verdict: ownProp(raw, 'verdict'),
     productSlug,
-    ...(itemSlug !== undefined ? { itemSlug } : {}),
+    ...(outItemSlug !== undefined ? { itemSlug: outItemSlug } : {}),
     ...(outVariantKey !== undefined ? { variantKey: outVariantKey } : {}),
     productName,
     brand: ownProp(raw, 'brand'),
@@ -586,11 +599,20 @@ function slimRadarSpreadForClient(
   );
   const canClientReconstructSlug =
     (!productSlug || productSlug.length <= MAX_CLIENT_RADAR_SLUG_LEN) &&
-    (!itemSlug || itemSlug.length <= MAX_CLIENT_RADAR_SLUG_LEN);
+    (!trimmedItemSlug || trimmedItemSlug.length <= MAX_CLIENT_RADAR_SLUG_LEN);
   const productHref =
     rawHref && (!canClientReconstructSlug || rawHref !== derivedHref)
       ? rawHref
       : undefined;
+  // Preserve `itemSlug` whenever `productHref` is emitted too so
+  // `resolveRadarProductHref` enters its `cleanItemSlug` branch and honors
+  // explicit `variantKey: null` to strip any stale `?v=` query.
+  const outItemSlug =
+    itemSlug !== undefined
+      ? itemSlug
+      : trimmedItemSlug && productHref !== undefined
+        ? trimmedItemSlug
+        : undefined;
   // Preserve explicit `variantKey: null` whenever `productHref` is still sent
   // so `resolveRadarProductHref` suppresses any stale `?v=` query in the href.
   const outVariantKey: string | null | undefined =
@@ -622,8 +644,12 @@ function slimRadarSpreadForClient(
       ? categorySlug
       : undefined,
   });
+  // Always keep 'PCT' because `buildRadarIndex` reads raw radar entries
+  // directly without a category-level currency fallback.
   const currency =
-    normalizedCurrency && normalizedCurrency !== defaultRadarCurrency
+    normalizedCurrency &&
+    (normalizedCurrency === 'PCT' ||
+      normalizedCurrency !== defaultRadarCurrency)
       ? normalizedCurrency
       : undefined;
 
@@ -632,7 +658,7 @@ function slimRadarSpreadForClient(
   return {
     id: ownProp(raw, 'id'),
     productSlug,
-    ...(itemSlug !== undefined ? { itemSlug } : {}),
+    ...(outItemSlug !== undefined ? { itemSlug: outItemSlug } : {}),
     ...(outVariantKey !== undefined ? { variantKey: outVariantKey } : {}),
     productName,
     brand: ownProp(raw, 'brand'),
