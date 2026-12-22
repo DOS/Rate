@@ -354,10 +354,10 @@ function makeHomeFixtures() {
   };
 
   const stats = {
-    masterProductsCount: 420,
-    priceObservationsCount: 15800,
-    totalReviewsCount: 3100,
-    merchantsCount: 22,
+    masterProductsCount: 3325,
+    priceObservationsCount: 10515,
+    totalReviewsCount: 7493,
+    merchantsCount: 1250,
     authenticReviewsCount: 2920,
     authenticRatioPct: 94.2,
     filteredSeedingCount: 180,
@@ -1130,6 +1130,57 @@ async function main() {
         html.includes('hero-header rate-surface-dark rate-ink-on-dark'),
         `${locale}: hero dark surface classes`
       );
+      const expectedHeroCounters =
+        locale === 'vi'
+          ? {
+              products: '3.325',
+              prices: '10.515',
+              reviews: '7.493',
+              merchants: '1.250',
+              viewAllCatalog: 'Xem toàn bộ danh mục (3.325)',
+              viewAllMerchants: 'Tra cứu tất cả gian hàng (1.250)',
+            }
+          : {
+              products: '3,325',
+              prices: '10,515',
+              reviews: '7,493',
+              merchants: '1,250',
+              viewAllCatalog: 'View full catalog (3,325)',
+              viewAllMerchants: 'Browse all merchants (1,250)',
+            };
+      for (const formatted of [
+        expectedHeroCounters.products,
+        expectedHeroCounters.prices,
+        expectedHeroCounters.reviews,
+        expectedHeroCounters.merchants,
+      ]) {
+        assert.ok(
+          htmlWithoutScripts.includes(`>${formatted}<`),
+          `${locale}: hero telemetry strip must format counter with thousands separator (${formatted}) (#4588)`
+        );
+      }
+      assert.ok(
+        htmlWithoutScripts.includes(expectedHeroCounters.viewAllCatalog),
+        `${locale}: view-all catalog link must format product count with thousands separator (#4588)`
+      );
+      assert.ok(
+        htmlWithoutScripts.includes(expectedHeroCounters.viewAllMerchants),
+        `${locale}: view-all merchants link must format merchant count with thousands separator (#4588)`
+      );
+      for (const raw of [
+        '>3325<',
+        '>10515<',
+        '>7493<',
+        '>1250<',
+        '(3325)',
+        '(1250)',
+      ]) {
+        assert.equal(
+          htmlWithoutScripts.includes(raw),
+          false,
+          `${locale}: homepage counters must not render raw unformatted integer ${raw} (#4588)`
+        );
+      }
       assert.ok(
         html.includes('rate-home-photo-cat'),
         `${locale}: featured horizontal photo category cards (#4163)`

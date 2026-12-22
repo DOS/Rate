@@ -1536,7 +1536,7 @@ export default async function Home({
             <div className="grid grid-cols-2 gap-[16px] text-center md:grid-cols-4">
               <div className="rate-tabular h-full rounded-[14px] border-[1px] border-solid border-[var(--rate-glass-border)] bg-[var(--rate-glass-bg)] p-[16px] text-fg-primary">
                 <div className="text-[24px] font-bold tracking-[-0.02em] text-ink-primary">
-                  {platformStats.masterProductsCount}
+                  {formatNumber(platformStats.masterProductsCount, locale)}
                 </div>
                 <div className="text-[13px] text-fg-secondary">
                   {tRate('home.statProducts')}
@@ -1544,7 +1544,7 @@ export default async function Home({
               </div>
               <div className="rate-tabular h-full rounded-[14px] border-[1px] border-solid border-[var(--rate-glass-border)] bg-[var(--rate-glass-bg)] p-[16px] text-fg-primary">
                 <div className="text-[24px] font-bold tracking-[-0.02em] text-ink-info">
-                  {platformStats.priceObservationsCount}
+                  {formatNumber(platformStats.priceObservationsCount, locale)}
                 </div>
                 <div className="text-[13px] text-fg-secondary">
                   {tRate('home.statPricePoints')}
@@ -1552,7 +1552,7 @@ export default async function Home({
               </div>
               <div className="rate-tabular h-full rounded-[14px] border-[1px] border-solid border-[var(--rate-glass-border)] bg-[var(--rate-glass-bg)] p-[16px] text-fg-primary">
                 <div className="text-[24px] font-bold tracking-[-0.02em] text-ink-success">
-                  {platformStats.totalReviewsCount}
+                  {formatNumber(platformStats.totalReviewsCount, locale)}
                 </div>
                 <div className="text-[13px] text-fg-secondary">
                   {tRate('home.statReviews')}
@@ -1560,7 +1560,7 @@ export default async function Home({
               </div>
               <div className="rate-tabular h-full rounded-[14px] border-[1px] border-solid border-[var(--rate-glass-border)] bg-[var(--rate-glass-bg)] p-[16px] text-fg-primary">
                 <div className="text-[24px] font-bold tracking-[-0.02em] text-fg-primary">
-                  {platformStats.merchantsCount}
+                  {formatNumber(platformStats.merchantsCount, locale)}
                 </div>
                 <div className="text-[13px] text-fg-secondary">
                   {tRate('home.statMerchants')}
@@ -1648,7 +1648,7 @@ export default async function Home({
                 )}
                 <IntentLink href="/smartphones" data-slot="link">
                   {tRate('home.viewAllCatalog')} (
-                  {platformStats.masterProductsCount})
+                  {formatNumber(platformStats.masterProductsCount, locale)})
                   <HomeIcon name="arrowRight" />
                 </IntentLink>
               </div>
@@ -1897,8 +1897,8 @@ export default async function Home({
             </div>
             <div className="rate-section-links">
               <IntentLink href="/merchants" data-slot="link">
-                {tRate('home.viewAllMerchants')} ({platformStats.merchantsCount}
-                )
+                {tRate('home.viewAllMerchants')} (
+                {formatNumber(platformStats.merchantsCount, locale)})
                 <HomeIcon name="arrowRight" />
               </IntentLink>
             </div>
