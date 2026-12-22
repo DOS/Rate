@@ -9,14 +9,14 @@ import { IntentLink } from '@/components/elementary/IntentLink';
 import CompareQuickToggle from '@/components/compare/CompareQuickToggle';
 import RadarBadge from '@/components/radar/RadarBadge';
 import type { RadarSignal } from '@/lib/deal-radar';
-import { formatPlaceBrandLabel } from '@/lib/place-details';
+import { formatPlaceBrandLabel } from '@/lib/place-display';
 import {
   MAX_VALID_VND_PRICE,
   isOrganizationCategorySlug,
   isPlaceCategorySlug,
   isServiceCategorySlug,
   resolveListingPriceCurrency,
-} from '@/lib/rate-domain';
+} from '@/lib/rate-domain-shell';
 import {
   formatListingPrice,
   formatPriceVnd,
