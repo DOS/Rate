@@ -36,6 +36,10 @@ import DealFinderSsrFacade from '@/components/deals/DealFinderSsrFacade';
 import LazyDealFinderWorkspace from '@/components/deals/LazyDealFinderWorkspace';
 import LazyLiveCouponsSection from '@/components/deals/LazyLiveCouponsSection';
 import LiveCouponsSsrFacade from '@/components/deals/LiveCouponsSsrFacade';
+import {
+  slimDealsProductForClient,
+  slimDealsRadarForClient,
+} from '@/components/deals/deals-client-payload';
 import { getCachedLiveCoupons } from '@/server/rate/accesstrade-coupons';
 import ClientMessages from '@/components/providers/ClientMessages';
 import {
@@ -64,10 +68,12 @@ export async function generateMetadata({
   params,
   searchParams,
 }: PageProps): Promise<Metadata> {
-  const { locale } = await params;
+  const [{ locale }, resolvedSearch] = await Promise.all([
+    params,
+    searchParams ?? Promise.resolve(undefined),
+  ]);
   const lang = normalizeRateLocale(locale);
   const t = await getTranslations({ locale: lang, namespace: 'deals' });
-  const resolvedSearch = searchParams ? await searchParams : undefined;
   const robots = catalogRobotsMetadata(resolvedSearch, []);
   const title = t('metaTitle');
   const description = t('metaDescription');
@@ -275,10 +281,12 @@ async function DealsLiveCouponsSection() {
 }
 
 export default async function DealsPage({ params, searchParams }: PageProps) {
-  const { locale } = await params;
+  const [{ locale }, resolvedSearch] = await Promise.all([
+    params,
+    searchParams ?? Promise.resolve(undefined),
+  ]);
   setRequestLocale(locale);
   const lang = normalizeRateLocale(locale);
-  const resolvedSearch = searchParams ? await searchParams : undefined;
   const initialUrlState = parseDealsUrlParams(resolvedSearch);
   const isNoIndexView = Boolean(catalogRobotsMetadata(resolvedSearch, []));
   const [
@@ -433,13 +441,18 @@ export default async function DealsPage({ params, searchParams }: PageProps) {
   }
 
   const dealProducts = products.map((p) =>
-    withDealRow(
-      withFormattedDisplayName(p, lang, {
-        categorySlug: getMasterProductCategorySlug(p),
-      })
+    slimDealsProductForClient(
+      withDealRow(
+        withFormattedDisplayName(p, lang, {
+          categorySlug: getMasterProductCategorySlug(p),
+        })
+      )
     )
   );
-  const slimDealRadar = slimDealRadarForDealsPage(dealRadar, lang);
+  const slimDealRadar = slimDealsRadarForClient(
+    slimDealRadarForDealsPage(dealRadar, lang),
+    lang
+  );
 
   return (
     <ClientMessages scope="deals">
