@@ -1,4 +1,12 @@
 import type { ReviewValueGap, ReviewValueTier } from '@repo/shared-data/rules';
+import {
+  appendItem,
+  isPlainOrDelegatedRecord,
+  normalizeZero,
+  safeIsArray,
+  sanitizeLoneSurrogates,
+  setOwnProperty,
+} from './client-guards';
 
 /**
  * Review value on the web (DOS/Rate#1547, D7). The public sees a review's
@@ -25,63 +33,18 @@ const UUID_RE =
 const SESSION_COOKIE_RE =
   /(?:^|;\s*)sb-[a-z0-9_-]{1,64}-auth-token(?:\.\d{1,3})?=[^;\s]/i;
 const CTRL_CHARS_RE = /\p{Cc}+/gu;
-const HAS_LONE_SURROGATE_RE =
-  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
-const LONE_SURROGATE_RE =
-  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
 
 const MAX_VALUE_GAPS = 64;
 const MAX_SHOWN_GAPS = 3;
 const MAX_COOKIE_LENGTH = 16_384;
 
-function safeIsArray(value: unknown): value is readonly unknown[] {
-  try {
-    return Array.isArray(value);
-  } catch {
-    return false;
-  }
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (value === null || typeof value !== 'object' || safeIsArray(value)) {
-    return false;
-  }
-  try {
-    const proto = Object.getPrototypeOf(value);
-    if (proto === Object.prototype || proto === null) return true;
-    return (
-      Object.getPrototypeOf(proto) === Object.prototype &&
-      !Object.hasOwn(proto, 'constructor')
-    );
-  } catch {
-    return false;
-  }
-}
-
 function ownProp(obj: unknown, key: string): unknown {
-  if (!isPlainRecord(obj) || UNSAFE_KEYS.has(key)) return undefined;
+  if (!isPlainOrDelegatedRecord(obj) || UNSAFE_KEYS.has(key)) return undefined;
   try {
     return Object.hasOwn(obj, key) ? obj[key] : undefined;
   } catch {
     return undefined;
   }
-}
-
-function setOwnProperty<T extends object>(
-  target: T,
-  key: PropertyKey,
-  value: unknown
-): void {
-  const desc = Object.create(null) as PropertyDescriptor;
-  desc.value = value;
-  desc.writable = true;
-  desc.enumerable = true;
-  desc.configurable = true;
-  Object.defineProperty(target, key, desc);
-}
-
-function appendItem<T>(list: T[], item: T): void {
-  setOwnProperty(list, list.length, item);
 }
 
 function isArrayIndexKey(key: string, length: number): boolean {
@@ -125,15 +88,6 @@ function readOwnArrayItemsBounded(raw: unknown, maxItems: number): unknown[] {
   return out;
 }
 
-function normalizeZero(value: number): number {
-  return Object.is(value, -0) ? 0 : value;
-}
-
-function sanitizeLoneSurrogates(value: string): string {
-  if (!HAS_LONE_SURROGATE_RE.test(value)) return value;
-  return value.replace(LONE_SURROGATE_RE, '');
-}
-
 function safeFiniteOrZero(value: unknown): number {
   return typeof value === 'number' && Number.isFinite(value)
     ? normalizeZero(value)
@@ -175,7 +129,7 @@ export function shownReviewTier(review: {
   include_in_rating: boolean;
   helpfulness_weight: number;
 }): ReviewValueTier | null {
-  if (!isPlainRecord(review)) return null;
+  if (!isPlainOrDelegatedRecord(review)) return null;
   const includeInRating = ownProp(review, 'include_in_rating') === true;
   const weight = safeFiniteOrZero(ownProp(review, 'helpfulness_weight'));
   if (!includeInRating || weight <= 0) return null;
@@ -225,12 +179,12 @@ export function compareByQuality<T extends QualitySortedReview>(
   b: T,
   wilson: (upvotes: number, downvotes: number) => number
 ): number {
-  const aRank = isPlainRecord(a)
+  const aRank = isPlainOrDelegatedRecord(a)
     ? votedDown(a)
       ? 0
       : reviewTierRank(shownReviewTier(a))
     : 0;
-  const bRank = isPlainRecord(b)
+  const bRank = isPlainOrDelegatedRecord(b)
     ? votedDown(b)
       ? 0
       : reviewTierRank(shownReviewTier(b))

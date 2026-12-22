@@ -1,3 +1,4 @@
+import { safeIsArray } from './client-guards';
 const REVERSE_RELATED_TAB_PARAM = 'tab';
 const DEFAULT_REVERSE_RELATED_TAB = 'all';
 
@@ -32,14 +33,6 @@ const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
 // Unpaired UTF-16 surrogate halves (stateless regex for .test()).
 const HAS_LONE_SURROGATE_RE =
   /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
-
-function safeIsArray(value: unknown): value is readonly unknown[] {
-  try {
-    return Array.isArray(value);
-  } catch {
-    return false;
-  }
-}
 
 function readObjectOrHostProp(obj: object, key: string): unknown {
   if (Set.prototype.has.call(UNSAFE_TAB_KEYS, key)) return undefined;

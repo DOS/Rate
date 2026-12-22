@@ -1,4 +1,5 @@
 import type { CategoryFilterSchema } from './category-filters';
+import { appendItem, sanitizeLoneSurrogates } from './client-guards';
 
 const UNSAFE_KEYS: ReadonlySet<string> = new Set([
   '__proto__',
@@ -7,10 +8,6 @@ const UNSAFE_KEYS: ReadonlySet<string> = new Set([
 ]);
 
 const CONTROL_CHARS_GLOBAL_RE = /\p{Cc}+/gu;
-const HAS_LONE_SURROGATE_RE =
-  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
-const LONE_SURROGATE_GLOBAL_RE =
-  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
 const SIDEBAR_ADMIN_CODE_RE = /^[a-z0-9_-]{1,64}$/;
 
 const MAX_SLUG_RAW_LEN = 256;
@@ -46,28 +43,6 @@ const SIDEBAR_BRAND_HEADER_BY_DIRECTORY: ReadonlyMap<
   ['places', 'sidebar.placeBrandHeader'],
   ['organizations', 'sidebar.organizationHeader'],
 ]);
-
-function setOwnProperty<T extends object>(
-  target: T,
-  key: PropertyKey,
-  value: unknown
-): void {
-  const desc = Object.create(null) as PropertyDescriptor;
-  desc.value = value;
-  desc.writable = true;
-  desc.enumerable = true;
-  desc.configurable = true;
-  Object.defineProperty(target, key, desc);
-}
-
-function appendItem<T>(list: T[], item: T): void {
-  setOwnProperty(list, list.length, item);
-}
-
-function sanitizeLoneSurrogates(value: string): string {
-  if (!HAS_LONE_SURROGATE_RE.test(value)) return value;
-  return value.replace(LONE_SURROGATE_GLOBAL_RE, '');
-}
 
 function cleanBoundedText(raw: unknown, maxLen: number): string {
   if (typeof raw !== 'string') return '';

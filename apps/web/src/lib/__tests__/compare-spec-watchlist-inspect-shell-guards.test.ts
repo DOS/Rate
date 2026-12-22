@@ -706,8 +706,13 @@ describe('compare-spec-extractors & watchlist/versus/inspect shell guards (DOS/R
           importedNames: ['parseFiniteNumericSpec'],
           kind: 'import',
         },
+        {
+          specifier: './client-guards',
+          importedNames: ['isPlainOrDelegatedRecord', 'normalizeZero'],
+          kind: 'import',
+        },
       ],
-      'compare-spec-extractors.ts must ONLY import parseFiniteNumericSpec from ./rate-domain-shell at runtime'
+      'compare-spec-extractors.ts must ONLY import parseFiniteNumericSpec from ./rate-domain-shell and pure guards from ./client-guards at runtime'
     );
 
     const graph = collectTransitiveRuntimeGraph(extractorRel);

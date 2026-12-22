@@ -1,3 +1,9 @@
+import {
+  isPlainOrDelegatedRecord,
+  normalizeZero,
+  sanitizeLoneSurrogates,
+  setOwnProperty,
+} from './client-guards';
 /**
  * Keyset pagination cursor utilities for `rate.reviews` (`created_at DESC, id DESC`).
  */
@@ -15,8 +21,6 @@ const BASE64URL_TOKEN_RE = /^[A-Za-z0-9_-]{1,512}$/;
 const CTRL_OR_WS_RE = /[\s\p{Cc}]/u;
 const HAS_LONE_SURROGATE_RE =
   /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
-const LONE_SURROGATE_RE =
-  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
 
 const UNSAFE_KEYS: ReadonlySet<string> = new Set([
   '__proto__',
@@ -34,59 +38,13 @@ for (let i = 0; i < BASE64URL_ALPHABET.length; i += 1) {
 const UTF8_ENCODER = new TextEncoder();
 const UTF8_DECODER = new TextDecoder('utf-8', { fatal: true });
 
-function safeIsArray(value: unknown): value is readonly unknown[] {
-  try {
-    return Array.isArray(value);
-  } catch {
-    return false;
-  }
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (value === null || typeof value !== 'object' || safeIsArray(value)) {
-    return false;
-  }
-  try {
-    const proto = Object.getPrototypeOf(value);
-    if (proto === Object.prototype || proto === null) return true;
-    return (
-      Object.getPrototypeOf(proto) === Object.prototype &&
-      !Object.hasOwn(proto, 'constructor')
-    );
-  } catch {
-    return false;
-  }
-}
-
 function ownProp(obj: unknown, key: string): unknown {
-  if (!isPlainRecord(obj) || UNSAFE_KEYS.has(key)) return undefined;
+  if (!isPlainOrDelegatedRecord(obj) || UNSAFE_KEYS.has(key)) return undefined;
   try {
     return Object.hasOwn(obj, key) ? obj[key] : undefined;
   } catch {
     return undefined;
   }
-}
-
-function setOwnProperty<T extends object>(
-  target: T,
-  key: PropertyKey,
-  value: unknown
-): void {
-  const desc = Object.create(null) as PropertyDescriptor;
-  desc.value = value;
-  desc.writable = true;
-  desc.enumerable = true;
-  desc.configurable = true;
-  Object.defineProperty(target, key, desc);
-}
-
-function normalizeZero(value: number): number {
-  return Object.is(value, -0) ? 0 : value;
-}
-
-function sanitizeLoneSurrogates(value: string): string {
-  if (!HAS_LONE_SURROGATE_RE.test(value)) return value;
-  return value.replace(LONE_SURROGATE_RE, '');
 }
 
 function encodeBase64UrlUtf8(input: string): string {
@@ -312,7 +270,7 @@ export function isAfterReviewCursor(
   cursor: ReviewKeysetCursor | null | undefined
 ): boolean {
   if (cursor === null || cursor === undefined) return true;
-  if (!isPlainRecord(cursor)) return false;
+  if (!isPlainOrDelegatedRecord(cursor)) return false;
   const cursorRow = {} as { created_at?: unknown; id?: unknown };
   setOwnProperty(cursorRow, 'created_at', ownProp(cursor, 'createdAt'));
   setOwnProperty(cursorRow, 'id', ownProp(cursor, 'id'));
@@ -326,7 +284,7 @@ export function isAfterReviewCursor(
 export function encodeReviewCursor(
   row: { created_at?: unknown; id?: unknown } | null | undefined
 ): string | null {
-  if (!isPlainRecord(row)) return null;
+  if (!isPlainOrDelegatedRecord(row)) return null;
   const createdAt = normalizeReviewTimestamp(ownProp(row, 'created_at'));
   const rawIdValue = ownProp(row, 'id');
   const rawId =
@@ -366,7 +324,7 @@ export function parseReviewCursor(raw: unknown): ReviewKeysetCursor | null {
   } catch {
     return null;
   }
-  if (!isPlainRecord(parsed)) {
+  if (!isPlainOrDelegatedRecord(parsed)) {
     return null;
   }
   let keys: string[];
@@ -421,7 +379,7 @@ export function isReviewCursorInBounds(
   cursor: ReviewKeysetCursor | null | undefined,
   now: number = Date.now()
 ): boolean {
-  if (!isPlainRecord(cursor)) return false;
+  if (!isPlainOrDelegatedRecord(cursor)) return false;
   if (typeof now !== 'number' || !Number.isFinite(now)) return false;
   const normalized = normalizeReviewTimestamp(ownProp(cursor, 'createdAt'));
   if (!normalized) return false;

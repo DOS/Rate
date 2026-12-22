@@ -1,4 +1,12 @@
 import type { MerchantSummary } from './rate-domain';
+import {
+  appendItem,
+  isPlainOrDelegatedRecord,
+  normalizeZero,
+  safeIsArray,
+  sanitizeLoneSurrogates,
+  setOwnProperty,
+} from './client-guards';
 
 /**
  * The merchant fields the hero search dropdown shows and filters on. Pages
@@ -40,31 +48,12 @@ const RADIX_PREFIX_RE = /^[+-]?0[xbo]/i;
 const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
 const HAS_LONE_SURROGATE_RE =
   /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
-const LONE_SURROGATE_GLOBAL_RE =
-  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
 
 const UNSAFE_KEYS: ReadonlySet<string> = new Set([
   '__proto__',
   'constructor',
   'prototype',
 ]);
-
-function normalizeZero(value: number): number {
-  return Object.is(value, -0) ? 0 : value;
-}
-
-function sanitizeLoneSurrogates(value: string): string {
-  if (!HAS_LONE_SURROGATE_RE.test(value)) return value;
-  return value.replace(LONE_SURROGATE_GLOBAL_RE, '');
-}
-
-function safeIsArray(value: unknown): value is readonly unknown[] {
-  try {
-    return Array.isArray(value);
-  } catch {
-    return false;
-  }
-}
 
 function safeArrayLength(arr: readonly unknown[]): number {
   try {
@@ -81,23 +70,6 @@ function isArrayIndexKey(key: string, length: number): boolean {
   if (!ARRAY_INDEX_RE.test(key)) return false;
   const index = Number(key);
   return Number.isSafeInteger(index) && index >= 0 && index < length;
-}
-
-function setOwnProperty<T extends object>(
-  target: T,
-  key: PropertyKey,
-  value: unknown
-): void {
-  const desc = Object.create(null) as PropertyDescriptor;
-  desc.value = value;
-  desc.writable = true;
-  desc.enumerable = true;
-  desc.configurable = true;
-  Object.defineProperty(target, key, desc);
-}
-
-function appendItem<T>(list: T[], item: T): void {
-  setOwnProperty(list, list.length, item);
 }
 
 function normalizeMaxLen(maxLen: number): number {
@@ -163,32 +135,6 @@ export function clampScore100(value: unknown): number {
   return 0;
 }
 
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (value === null || typeof value !== 'object' || safeIsArray(value)) {
-    return false;
-  }
-  let proto: unknown;
-  try {
-    proto = Object.getPrototypeOf(value);
-  } catch {
-    return false;
-  }
-  if (proto === Object.prototype || proto === null) {
-    return true;
-  }
-  if (typeof proto === 'object') {
-    try {
-      return (
-        Object.getPrototypeOf(proto) === Object.prototype &&
-        !Object.hasOwn(proto, 'constructor')
-      );
-    } catch {
-      return false;
-    }
-  }
-  return false;
-}
-
 function ownProp(obj: Record<string, unknown>, key: string): unknown {
   if (Set.prototype.has.call(UNSAFE_KEYS, key)) return undefined;
   try {
@@ -224,7 +170,7 @@ export function toHeroMerchantSuggestions(
     } catch {
       continue;
     }
-    if (!isPlainRecord(rawEntry)) continue;
+    if (!isPlainOrDelegatedRecord(rawEntry)) continue;
     const trustScore = ownProp(rawEntry, 'trust_score');
     const dosafeRiskScore = ownProp(rawEntry, 'dosafe_risk_score');
     const dosafeRiskKnown = ownProp(rawEntry, 'dosafe_risk_known');

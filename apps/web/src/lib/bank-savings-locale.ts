@@ -1,4 +1,9 @@
 import { toFormatLocale, type FormatLocale } from './locale-format';
+import {
+  normalizeZero,
+  sanitizeLoneSurrogates,
+  setOwnProperty,
+} from './client-guards';
 
 // Bank savings data stores its tenor labels, channel and product line in
 // Vietnamese (`Không kỳ hạn`, `12 tháng`, `Tiết kiệm tại quầy`), and some names
@@ -9,33 +14,7 @@ import { toFormatLocale, type FormatLocale } from './locale-format';
 
 type Unit = 'month' | 'week' | 'day' | 'year';
 
-const HAS_LONE_SURROGATE_RE =
-  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
-const LONE_SURROGATE_RE =
-  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
 const WHITESPACE_RE = /\s+/g;
-
-function normalizeZero(value: number): number {
-  return Object.is(value, -0) ? 0 : value;
-}
-
-function sanitizeLoneSurrogates(value: string): string {
-  if (!HAS_LONE_SURROGATE_RE.test(value)) return value;
-  return value.replace(LONE_SURROGATE_RE, '');
-}
-
-function setOwnProperty<T extends object>(
-  target: T,
-  key: PropertyKey,
-  value: unknown
-): void {
-  const desc = Object.create(null) as PropertyDescriptor;
-  desc.value = value;
-  desc.writable = true;
-  desc.enumerable = true;
-  desc.configurable = true;
-  Object.defineProperty(target, key, desc);
-}
 
 const MAX_FRACTION_2_OPTS: Intl.NumberFormatOptions = (() => {
   const opts = Object.create(null) as Intl.NumberFormatOptions;

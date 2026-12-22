@@ -10,6 +10,13 @@ import {
   type LegacyCriterionKey,
   type RatingCriterionKey,
 } from '@repo/shared-data/rules';
+import {
+  appendItem,
+  isPlainOrDelegatedRecord,
+  normalizeZero,
+  safeIsArray,
+  setOwnProperty,
+} from './client-guards';
 
 export const PRODUCT_POINTS_OVERALL_MAX = PRODUCT_POINTS_MAX;
 export const PRODUCT_POINTS_CRITERION_MAX = PRODUCT_CRITERION_POINTS_MAX;
@@ -349,34 +356,6 @@ const MAX_LOCALE_LENGTH = 32;
 const MAX_TIMESTAMP_LENGTH = 64;
 const MAX_NUMERIC_STRING_LENGTH = 32;
 
-function normalizeZero(value: number): number {
-  return Object.is(value, -0) ? 0 : value;
-}
-
-function safeIsArray(value: unknown): value is readonly unknown[] {
-  try {
-    return Array.isArray(value);
-  } catch {
-    return false;
-  }
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (value === null || typeof value !== 'object' || safeIsArray(value)) {
-    return false;
-  }
-  try {
-    const proto = Object.getPrototypeOf(value);
-    if (proto === Object.prototype || proto === null) return true;
-    return (
-      Object.getPrototypeOf(proto) === Object.prototype &&
-      !Object.hasOwn(proto, 'constructor')
-    );
-  } catch {
-    return false;
-  }
-}
-
 function safeGetOwn(obj: Record<string, unknown>, key: string): unknown {
   if (UNSAFE_KEYS.has(key)) return undefined;
   try {
@@ -384,23 +363,6 @@ function safeGetOwn(obj: Record<string, unknown>, key: string): unknown {
   } catch {
     return undefined;
   }
-}
-
-function setOwnProperty<T extends object>(
-  target: T,
-  key: PropertyKey,
-  value: unknown
-): void {
-  const desc = Object.create(null) as PropertyDescriptor;
-  desc.value = value;
-  desc.writable = true;
-  desc.enumerable = true;
-  desc.configurable = true;
-  Object.defineProperty(target, key, desc);
-}
-
-function appendItem<T>(list: T[], item: T): void {
-  setOwnProperty(list, list.length, item);
 }
 
 function safeArrayLength(arr: readonly unknown[]): number {
@@ -694,7 +656,7 @@ function normalizeRow(
   index: number,
   categorySlug?: string | null
 ): DisplayProductPoint | null {
-  if (!isPlainRecord(raw)) return null;
+  if (!isPlainOrDelegatedRecord(raw)) return null;
 
   const rawMethodValue = safeGetOwn(raw, 'method');
   const rawMethod =
@@ -871,7 +833,7 @@ export function selectProductPoints(
 ): ProductPointsSelection | null {
   if (!safeIsArray(rows) || safeArrayLength(rows) === 0) return null;
 
-  const optsRecord = isPlainRecord(options) ? options : null;
+  const optsRecord = isPlainOrDelegatedRecord(options) ? options : null;
   const rawCategorySlug = optsRecord
     ? safeGetOwn(optsRecord, 'categorySlug')
     : undefined;
@@ -1005,7 +967,7 @@ export function isPointLineBeforeCutoff(
   line: PointReviewLineCandidate,
   latestUpdatedMs = 0
 ): boolean {
-  if (!isPlainRecord(line)) return false;
+  if (!isPlainOrDelegatedRecord(line)) return false;
   const kind = safeGetOwn(line, 'kind');
   if (kind !== 'pro' && kind !== 'con') return false;
   const rawMethod = safeGetOwn(line, 'method');
@@ -1034,7 +996,7 @@ export function eligiblePointReviewWeight(
   review: PointEligibleReviewCandidate,
   latestUpdatedMs = 0
 ): number {
-  if (!isPlainRecord(review)) return 0;
+  if (!isPlainOrDelegatedRecord(review)) return 0;
   const rawId = safeGetOwn(review, 'id');
   if (
     typeof rawId !== 'string' ||
@@ -1073,8 +1035,8 @@ export function eligiblePointReviewWeight(
     } catch {
       firstFlag = undefined;
     }
-    flag = isPlainRecord(firstFlag) ? firstFlag : null;
-  } else if (isPlainRecord(rawFlags)) {
+    flag = isPlainOrDelegatedRecord(firstFlag) ? firstFlag : null;
+  } else if (isPlainOrDelegatedRecord(rawFlags)) {
     flag = rawFlags;
   }
 

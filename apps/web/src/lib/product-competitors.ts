@@ -9,6 +9,12 @@ import {
   resolveCompareRamGb,
   resolveCompareStorageGb,
 } from '@/lib/compare-spec-extractors';
+import {
+  appendItem,
+  isPlainOrDelegatedRecord,
+  normalizeZero,
+  safeIsArray,
+} from './client-guards';
 
 const MAX_COMPETITOR_VND_PRICE = 1_000_000_000;
 const MAX_COMPETITOR_PEERS_SCAN = 1_000;
@@ -27,42 +33,6 @@ const HAS_LONE_SURROGATE_RE =
   /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
 const LONE_SURROGATE_RE =
   /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
-
-function safeIsArray(value: unknown): value is readonly unknown[] {
-  try {
-    return Array.isArray(value);
-  } catch {
-    return false;
-  }
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (value === null || typeof value !== 'object' || safeIsArray(value)) {
-    return false;
-  }
-  let proto: unknown;
-  try {
-    proto = Object.getPrototypeOf(value);
-  } catch {
-    return false;
-  }
-  if (proto === Object.prototype || proto === null) {
-    return true;
-  }
-  // Allow plain-prototype objects (e.g. Object.create({ ... })); own keys are
-  // still read exclusively via ownProp, while Date/Map/Set/class instances are rejected.
-  if (typeof proto === 'object') {
-    try {
-      return (
-        Object.getPrototypeOf(proto) === Object.prototype &&
-        !Object.hasOwn(proto, 'constructor')
-      );
-    } catch {
-      return false;
-    }
-  }
-  return false;
-}
 
 function ownProp(obj: Record<string, unknown>, key: string): unknown {
   if (UNSAFE_KEYS.has(key)) return undefined;
@@ -90,10 +60,6 @@ function safeArrayLength(arr: readonly unknown[]): number {
   }
 }
 
-function normalizeZero(value: number): number {
-  return Object.is(value, -0) ? 0 : value;
-}
-
 function truncateUtf16Safe(value: string, maxUnits: number): string {
   if (maxUnits <= 0) return '';
   if (value.length <= maxUnits) return value;
@@ -112,15 +78,6 @@ function clipCodePoints(value: string, maxUnits: number): string {
     out += ch;
   }
   return out;
-}
-
-function appendItem<T>(list: T[], item: T): void {
-  const desc = Object.create(null) as PropertyDescriptor;
-  desc.value = item;
-  desc.writable = true;
-  desc.enumerable = true;
-  desc.configurable = true;
-  Object.defineProperty(list, list.length, desc);
 }
 
 function toValidCompetitorPrice(value: unknown): number {
@@ -240,7 +197,7 @@ export function rankRelatedCompetitors<
     } catch {
       continue;
     }
-    if (!isPlainRecord(rawPeer)) continue;
+    if (!isPlainOrDelegatedRecord(rawPeer)) continue;
     const peerSlug = normalizeCompetitorSlug(ownProp(rawPeer, 'slug'));
     if (!peerSlug || peerSlug === safeCurrentSlug) continue;
     const price = toValidCompetitorPrice(ownProp(rawPeer, 'min_price'));
@@ -287,7 +244,7 @@ function sanitizeKeySpecInput(
 ): KeySpecProductInput {
   const cleanKeySpecs = Object.create(null) as Record<string, unknown>;
   const rawKeySpecs = ownProp(storedProduct, 'key_specs');
-  if (isPlainRecord(rawKeySpecs)) {
+  if (isPlainOrDelegatedRecord(rawKeySpecs)) {
     for (const key of ['chip', 'ram', 'storage', 'battery'] as const) {
       const val = ownProp(rawKeySpecs, key);
       if (val !== undefined && val !== null) cleanKeySpecs[key] = val;
@@ -296,9 +253,9 @@ function sanitizeKeySpecInput(
 
   const cleanSpecs = Object.create(null) as Record<string, unknown>;
   const rawSpecs = ownProp(storedProduct, 'specifications');
-  if (isPlainRecord(rawSpecs)) {
+  if (isPlainOrDelegatedRecord(rawSpecs)) {
     const rawHardware = ownProp(rawSpecs, 'hardware');
-    if (isPlainRecord(rawHardware)) {
+    if (isPlainOrDelegatedRecord(rawHardware)) {
       const cleanHardware = Object.create(null) as Record<string, unknown>;
       for (const key of ['chipset', 'ram_gb', 'storage_gb'] as const) {
         const val = ownProp(rawHardware, key);
@@ -307,7 +264,7 @@ function sanitizeKeySpecInput(
       cleanSpecs.hardware = cleanHardware;
     }
     const rawBattery = ownProp(rawSpecs, 'battery');
-    if (isPlainRecord(rawBattery)) {
+    if (isPlainOrDelegatedRecord(rawBattery)) {
       const cleanBattery = Object.create(null) as Record<string, unknown>;
       const capacityMah = ownProp(rawBattery, 'capacity_mah');
       if (capacityMah !== undefined && capacityMah !== null) {
@@ -337,7 +294,7 @@ export function buildKeySpecLine(
   storedProduct: KeySpecProductInput,
   categorySlug?: string | null
 ): string {
-  if (!isPlainRecord(storedProduct)) return '';
+  if (!isPlainOrDelegatedRecord(storedProduct)) return '';
   const cleanInput = sanitizeKeySpecInput(storedProduct);
   const safeCategorySlug =
     typeof categorySlug === 'string' &&
@@ -351,15 +308,15 @@ export function buildKeySpecLine(
   } catch {
     product = cleanInput;
   }
-  const productRecord = isPlainRecord(product)
+  const productRecord = isPlainOrDelegatedRecord(product)
     ? product
     : (Object.create(null) as Record<string, unknown>);
   const rawKeySpecs = ownProp(productRecord, 'key_specs');
-  const keySpecs = isPlainRecord(rawKeySpecs) ? rawKeySpecs : null;
+  const keySpecs = isPlainOrDelegatedRecord(rawKeySpecs) ? rawKeySpecs : null;
   const rawSpecs = ownProp(productRecord, 'specifications');
-  const specs = isPlainRecord(rawSpecs) ? rawSpecs : null;
+  const specs = isPlainOrDelegatedRecord(rawSpecs) ? rawSpecs : null;
   const rawHardware = specs ? ownProp(specs, 'hardware') : undefined;
-  const hardware = isPlainRecord(rawHardware) ? rawHardware : null;
+  const hardware = isPlainOrDelegatedRecord(rawHardware) ? rawHardware : null;
 
   const chip =
     sanitizeSpecSegment(keySpecs ? ownProp(keySpecs, 'chip') : undefined) ||

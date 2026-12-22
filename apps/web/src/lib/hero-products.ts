@@ -26,6 +26,7 @@ import type {
   CrossPlatformDealRadarResponse,
   CrossPlatformPriceSpreadItem,
 } from './deal-radar-client';
+import { isPlainOrDelegatedRecord } from './client-guards';
 
 /**
  * The product fields the hero search box shows, filters on and links with.
@@ -111,37 +112,6 @@ function sanitizeOptionalSpecText(
   return cleaned || undefined;
 }
 
-const isPlainRecord = (value: unknown): value is Record<string, unknown> => {
-  if (value === null || typeof value !== 'object') {
-    return false;
-  }
-  try {
-    if (Array.isArray(value)) return false;
-  } catch {
-    return false;
-  }
-  let proto: unknown;
-  try {
-    proto = Object.getPrototypeOf(value);
-  } catch {
-    return false;
-  }
-  if (proto === Object.prototype || proto === null) {
-    return true;
-  }
-  if (typeof proto === 'object') {
-    try {
-      return (
-        Object.getPrototypeOf(proto) === Object.prototype &&
-        !Object.hasOwn(proto, 'constructor')
-      );
-    } catch {
-      return false;
-    }
-  }
-  return false;
-};
-
 function ownProp(obj: Record<string, unknown>, key: string): unknown {
   try {
     return Object.prototype.hasOwnProperty.call(obj, key)
@@ -155,7 +125,7 @@ function ownProp(obj: Record<string, unknown>, key: string): unknown {
 function ownCategorySlugSnapshot(
   record: unknown
 ): Record<string, unknown> | undefined {
-  if (!isPlainRecord(record)) return undefined;
+  if (!isPlainOrDelegatedRecord(record)) return undefined;
   const categorySlug = ownProp(record, 'category_slug');
   return categorySlug !== undefined ? { category_slug: categorySlug } : {};
 }
@@ -174,7 +144,7 @@ function resolveOwnDisplayTitleCategorySlug(
 }
 
 function ownSpecsSnapshot(specs: unknown): Record<string, unknown> | undefined {
-  if (!isPlainRecord(specs)) return undefined;
+  if (!isPlainOrDelegatedRecord(specs)) return undefined;
   const snapshot: Record<string, unknown> = {};
   const categorySlug = ownProp(specs, 'category_slug');
   if (typeof categorySlug === 'string') {
@@ -183,7 +153,7 @@ function ownSpecsSnapshot(specs: unknown): Record<string, unknown> | undefined {
   for (const key of Object.keys(specs)) {
     if (key === 'category_slug') continue;
     const group = ownProp(specs, key);
-    if (isPlainRecord(group)) {
+    if (isPlainOrDelegatedRecord(group)) {
       snapshot[key] = { ...group };
     }
   }
@@ -193,7 +163,7 @@ function ownSpecsSnapshot(specs: unknown): Record<string, unknown> | undefined {
 // getMasterProductHref only reads category_slug from these two objects. An
 // empty object, not null, matches their non-nullable schema type.
 export const categorySlugOnly = <T>(value: T): T => {
-  if (!isPlainRecord(value)) {
+  if (!isPlainOrDelegatedRecord(value)) {
     return {} as T;
   }
   const raw = ownProp(value, 'category_slug');
@@ -210,7 +180,7 @@ export const categorySlugOnly = <T>(value: T): T => {
 const searchKeySpecs = (
   keySpecs: unknown
 ): HeroProductSuggestion['key_specs'] => {
-  if (!isPlainRecord(keySpecs)) {
+  if (!isPlainOrDelegatedRecord(keySpecs)) {
     return {};
   }
   return {
@@ -327,7 +297,7 @@ function pickDisplayTitleCustomFields(
   rawCustom: unknown,
   category: DisplayTitleCategory
 ): CustomFields | undefined {
-  if (!isPlainRecord(rawCustom)) return undefined;
+  if (!isPlainOrDelegatedRecord(rawCustom)) return undefined;
   const allowedKeys = DISPLAY_TITLE_CUSTOM_FIELD_KEYS[category];
   if (allowedKeys.length === 0) return undefined;
   const picked: Record<string, unknown> = {};
@@ -347,7 +317,7 @@ function pickSpecGroupFields(
   rawGroup: unknown,
   spec: SpecGroupPickSpec
 ): Record<string, unknown> | undefined {
-  if (!isPlainRecord(rawGroup)) return undefined;
+  if (!isPlainOrDelegatedRecord(rawGroup)) return undefined;
   const picked: Record<string, unknown> = {};
   let hasAny = false;
   for (const key of spec.numeric ?? []) {
@@ -382,12 +352,12 @@ function preserveDisplayTitleMetadata<T>(p: {
   metadata: T;
   specifications?: unknown;
 }): T {
-  if (!isPlainRecord(p)) return {} as T;
+  if (!isPlainOrDelegatedRecord(p)) return {} as T;
   const rawMeta = ownProp(p, 'metadata');
   const base = categorySlugOnly(rawMeta) as T;
   const displayCategory = resolveOwnDisplayTitleCategorySlug(p);
   if (!displayCategory) return base;
-  if (!isPlainRecord(rawMeta)) return base;
+  if (!isPlainOrDelegatedRecord(rawMeta)) return base;
 
   const safeCustom = pickDisplayTitleCustomFields(
     ownProp(rawMeta, 'custom_fields'),
@@ -405,7 +375,7 @@ function preserveDisplayTitleMetadata<T>(p: {
 
   if (!safeCustom && termMonths === undefined) return base;
   return {
-    ...(isPlainRecord(base) ? base : {}),
+    ...(isPlainOrDelegatedRecord(base) ? base : {}),
     ...(safeCustom ? { custom_fields: safeCustom } : {}),
     ...(termMonths !== undefined ? { term_months: termMonths } : {}),
   } as T;
@@ -415,12 +385,12 @@ function preserveDisplayTitleSpecifications<T>(
   baseSpecs: T,
   p: { metadata?: unknown; specifications?: unknown }
 ): T {
-  const safeBase = (isPlainRecord(baseSpecs) ? baseSpecs : {}) as T;
-  if (!isPlainRecord(p)) return safeBase;
+  const safeBase = (isPlainOrDelegatedRecord(baseSpecs) ? baseSpecs : {}) as T;
+  if (!isPlainOrDelegatedRecord(p)) return safeBase;
   const displayCategory = resolveOwnDisplayTitleCategorySlug(p);
   if (!displayCategory) return safeBase;
   const source = ownProp(p, 'specifications');
-  if (!isPlainRecord(source)) return safeBase;
+  if (!isPlainOrDelegatedRecord(source)) return safeBase;
 
   const out: Record<string, unknown> = {
     ...(safeBase as Record<string, unknown>),
@@ -445,7 +415,7 @@ function preserveDisplayTitleSpecifications<T>(
       );
       if (!pickedGroup) continue;
       const rawExistingGroup = ownProp(out, groupName);
-      const existingGroup = isPlainRecord(rawExistingGroup)
+      const existingGroup = isPlainOrDelegatedRecord(rawExistingGroup)
         ? rawExistingGroup
         : {};
       out[groupName] = {
@@ -462,7 +432,7 @@ export function toHeroProductSuggestions(
 ): HeroProductSuggestion[] {
   if (!Array.isArray(products)) return [];
   return products
-    .filter(isPlainRecord)
+    .filter(isPlainOrDelegatedRecord)
     .slice(0, MAX_HERO_PRODUCTS)
     .map((p) => {
       const id = ownProp(p, 'id');
@@ -489,9 +459,13 @@ export function toHeroProductSuggestions(
       const rawCurrency = ownProp(p, 'currency');
       const rawPriceUnit = ownProp(p, 'price_unit');
       const rawMetaProp = ownProp(p, 'metadata');
-      const rawMeta = isPlainRecord(rawMetaProp) ? rawMetaProp : null;
+      const rawMeta = isPlainOrDelegatedRecord(rawMetaProp)
+        ? rawMetaProp
+        : null;
       const rawSpecsProp = ownProp(p, 'specifications');
-      const rawSpecs = isPlainRecord(rawSpecsProp) ? rawSpecsProp : null;
+      const rawSpecs = isPlainOrDelegatedRecord(rawSpecsProp)
+        ? rawSpecsProp
+        : null;
 
       const rawMetaCurrency = rawMeta
         ? ownProp(rawMeta, 'currency')
@@ -616,7 +590,7 @@ export type WithoutSpecSheet<T extends MasterProduct> = Omit<
  */
 function withoutPriceAudit<T>(keySpecs: T): T {
   if (
-    !isPlainRecord(keySpecs) ||
+    !isPlainOrDelegatedRecord(keySpecs) ||
     !Object.prototype.hasOwnProperty.call(keySpecs, 'price_spread_audit')
   ) {
     return keySpecs;
@@ -628,7 +602,7 @@ function withoutPriceAudit<T>(keySpecs: T): T {
 export function withoutSpecSheet<T extends MasterProduct>(
   p: T
 ): WithoutSpecSheet<T> {
-  const record = isPlainRecord(p) ? p : {};
+  const record = isPlainOrDelegatedRecord(p) ? p : {};
   const rawKeySpecs = ownProp(record, 'key_specs') as T['key_specs'];
   const rawSpecs = ownProp(record, 'specifications');
   const rawExpertCriteria = ownProp(record, 'expert_criteria_scores');
@@ -683,7 +657,9 @@ export function withLeaderboardRow<T extends MasterProduct>(
   const { item_variants: chips, ...row } = withScoringSpecs(p) as ReturnType<
     typeof withScoringSpecs<T>
   > & { item_variants?: readonly unknown[] };
-  const safeChips = Array.isArray(chips) ? chips.filter(isPlainRecord) : [];
+  const safeChips = Array.isArray(chips)
+    ? chips.filter(isPlainOrDelegatedRecord)
+    : [];
   const rawImages = ownProp(row as Record<string, unknown>, 'images');
   return {
     ...row,
@@ -713,7 +689,7 @@ export function withLeaderboardRow<T extends MasterProduct>(
 export function withScoringSpecs<T extends MasterProduct>(
   p: T
 ): WithoutSpecSheet<T> {
-  const record = isPlainRecord(p) ? p : {};
+  const record = isPlainOrDelegatedRecord(p) ? p : {};
   const rawSpecs = ownProp(record, 'specifications');
   return {
     ...withoutSpecSheet(p),
@@ -733,7 +709,7 @@ const UNSAFE_RECORD_KEYS: ReadonlySet<string> = new Set([
 function copyNonEmptyOwnRecord(
   value: unknown
 ): Record<string, unknown> | undefined {
-  if (!isPlainRecord(value)) return undefined;
+  if (!isPlainOrDelegatedRecord(value)) return undefined;
   let keys: string[];
   try {
     keys = Object.keys(value);
@@ -782,7 +758,7 @@ function sanitizeRadarVariantKey(value: unknown): string | null | undefined {
  * `spec_provenance`, and timestamps are never needed on the client.
  */
 export function withDealRow<T extends MasterProduct>(p: T): T {
-  const record = isPlainRecord(p) ? p : {};
+  const record = isPlainOrDelegatedRecord(p) ? p : {};
   const id = ownProp(record, 'id');
   const categoryId = ownProp(record, 'category_id');
   const brand = ownProp(record, 'brand');
@@ -838,13 +814,13 @@ export function withDealRow<T extends MasterProduct>(p: T): T {
   const entityType = sanitizeHeroEntityType(ownProp(record, 'entity_type'));
   const rawMeta = ownProp(record, 'metadata');
   const baseMeta = categorySlugOnly(rawMeta);
-  const rawCurrency = isPlainRecord(rawMeta)
+  const rawCurrency = isPlainOrDelegatedRecord(rawMeta)
     ? ownProp(rawMeta, 'currency')
     : undefined;
   const currency = sanitizeOptionalSpecText(rawCurrency, 16);
   const metadata = currency
     ? {
-        ...(isPlainRecord(baseMeta) ? baseMeta : {}),
+        ...(isPlainOrDelegatedRecord(baseMeta) ? baseMeta : {}),
         currency,
       }
     : baseMeta;
@@ -950,7 +926,7 @@ function slimDealRadarItem(
   raw: unknown,
   locale?: string | null
 ): SlimDealRadarItem | null {
-  if (!isPlainRecord(raw)) return null;
+  if (!isPlainOrDelegatedRecord(raw)) return null;
   const productName = localizedDealProductName(
     raw as unknown as Pick<
       CrossPlatformDealRadarItem,
@@ -1032,7 +1008,7 @@ function slimDealRadarSpreadItem(
   raw: unknown,
   locale?: string | null
 ): SlimPriceSpreadItem | null {
-  if (!isPlainRecord(raw)) return null;
+  if (!isPlainOrDelegatedRecord(raw)) return null;
   const productName = localizedDealProductName(
     raw as unknown as Pick<
       CrossPlatformPriceSpreadItem,
@@ -1113,7 +1089,7 @@ export function slimDealRadarForDealsPage(
   radar: CrossPlatformDealRadarResponse | null | undefined,
   locale?: string | null
 ): CrossPlatformDealRadarResponse | null {
-  if (!isPlainRecord(radar)) return null;
+  if (!isPlainOrDelegatedRecord(radar)) return null;
   const rawGenuine = ownProp(radar, 'genuineDeals');
   const rawTraps = ownProp(radar, 'fakeSaleTraps');
   const rawSpreads = ownProp(radar, 'priceSpreadLeaders');

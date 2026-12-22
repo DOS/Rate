@@ -3,6 +3,13 @@ import {
   knownDosafeRiskScore,
   reviewRiskScoreOrNull,
 } from './rate-domain-shell';
+import {
+  appendItem,
+  isPlainOrDelegatedRecord,
+  normalizeZero,
+  safeIsArray,
+  setOwnProperty,
+} from './client-guards';
 
 const VERIFIED_SAFE_MAX_DOSAFE_RISK = 15;
 const VERIFIED_SAFE_MAX_REVIEW_RISK = 20;
@@ -70,10 +77,6 @@ export interface MerchantTrustBadgeResult {
   signals: MerchantTrustBadgeSignals;
 }
 
-function normalizeZero(value: number): number {
-  return Object.is(value, -0) ? 0 : value;
-}
-
 function toBoundedScore100(raw: unknown): number | null {
   if (raw === null || raw === undefined) return null;
   if (typeof raw !== 'number' && typeof raw !== 'string') return null;
@@ -106,42 +109,8 @@ function toNonNegativeCountOrNull(raw: unknown): number | null {
   return normalizeZero(raw);
 }
 
-function safeIsArray(value: unknown): value is readonly unknown[] {
-  try {
-    return Array.isArray(value);
-  } catch {
-    return false;
-  }
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (value === null || typeof value !== 'object' || safeIsArray(value)) {
-    return false;
-  }
-  let proto: unknown;
-  try {
-    proto = Object.getPrototypeOf(value);
-  } catch {
-    return false;
-  }
-  if (proto === Object.prototype || proto === null) {
-    return true;
-  }
-  if (typeof proto === 'object') {
-    try {
-      return (
-        Object.getPrototypeOf(proto) === Object.prototype &&
-        !Object.hasOwn(proto, 'constructor')
-      );
-    } catch {
-      return false;
-    }
-  }
-  return false;
-}
-
 function ownProp(obj: unknown, key: string): unknown {
-  if (!isPlainRecord(obj) || UNSAFE_KEYS.has(key)) return undefined;
+  if (!isPlainOrDelegatedRecord(obj) || UNSAFE_KEYS.has(key)) return undefined;
   try {
     return Object.hasOwn(obj, key) ? obj[key] : undefined;
   } catch {
@@ -149,27 +118,10 @@ function ownProp(obj: unknown, key: string): unknown {
   }
 }
 
-function setOwnProperty<T extends object>(
-  target: T,
-  key: PropertyKey,
-  value: unknown
-): void {
-  const desc = Object.create(null) as PropertyDescriptor;
-  desc.value = value;
-  desc.writable = true;
-  desc.enumerable = true;
-  desc.configurable = true;
-  Object.defineProperty(target, key, desc);
-}
-
-function appendItem<T>(list: T[], item: T): void {
-  setOwnProperty(list, list.length, item);
-}
-
 function sanitizeReviewRiskBreakdown(
   raw: unknown
 ): { total_reviews?: unknown } | null {
-  if (!isPlainRecord(raw)) return null;
+  if (!isPlainOrDelegatedRecord(raw)) return null;
   let keys: string[];
   try {
     keys = Object.keys(raw);
@@ -194,7 +146,7 @@ function sanitizeReviewRiskBreakdown(
 export function evaluateMerchantTrustBadge(
   rawInput: MerchantTrustBadgeInput
 ): MerchantTrustBadgeResult {
-  const input: Record<string, unknown> = isPlainRecord(rawInput)
+  const input: Record<string, unknown> = isPlainOrDelegatedRecord(rawInput)
     ? rawInput
     : {};
 
@@ -321,7 +273,7 @@ export function evaluateMerchantTrustBadge(
 
   const rawBaitSignal = ownProp(input, 'bait_price_signal');
   const explicitBaitWarning =
-    isPlainRecord(rawBaitSignal) &&
+    isPlainOrDelegatedRecord(rawBaitSignal) &&
     ownProp(rawBaitSignal, 'hasAnyBaitWarning') === true;
   const rawReasonCodes = sanitizedReviewBreakdown
     ? ownProp(sanitizedReviewBreakdown, 'reason_codes')

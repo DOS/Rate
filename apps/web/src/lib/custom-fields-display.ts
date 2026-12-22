@@ -11,6 +11,14 @@ import { isVietnamese } from './content-lang';
 import { localizeVietnamCityNames } from './vietnam-city-names';
 import { type RateLocale, normalizeRateLocale } from './rate-i18n';
 import { trimOuterChars } from './string-trim';
+import {
+  appendItem,
+  isPlainRecord,
+  normalizeZero,
+  safeIsArray,
+  sanitizeLoneSurrogates,
+  setSafeOwnProperty,
+} from './client-guards';
 
 export interface CustomFieldDisplayRow {
   readonly key: string;
@@ -2938,10 +2946,6 @@ const UNSAFE_KEYS: ReadonlySet<string> = new Set([
 ]);
 
 const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
-const HAS_LONE_SURROGATE_RE =
-  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
-const LONE_SURROGATE_GLOBAL_RE =
-  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
 const DIACRITICS_GLOBAL_RE = /[\u0300-\u036f]/g;
 const VI_D_LOWER_GLOBAL_RE = /đ/g;
 const VI_D_UPPER_GLOBAL_RE = /Đ/g;
@@ -2956,52 +2960,9 @@ const STAGE_PREFIX: LocalizedText = {
   en: 'Stage',
 };
 
-function safeIsArray(value: unknown): value is readonly unknown[] {
-  try {
-    return Array.isArray(value);
-  } catch {
-    return false;
-  }
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (value === null || typeof value !== 'object' || safeIsArray(value)) {
-    return false;
-  }
-  let proto: unknown;
-  try {
-    proto = Object.getPrototypeOf(value);
-  } catch {
-    return false;
-  }
-  return proto === Object.prototype || proto === null;
-}
-
-function setOwnProperty<T extends object>(
-  target: T,
-  key: PropertyKey,
-  value: unknown
-): void {
-  if (typeof key === 'string' && UNSAFE_KEYS.has(key)) return;
-  const desc = Object.create(null) as PropertyDescriptor;
-  desc.value = value;
-  desc.writable = true;
-  desc.enumerable = true;
-  desc.configurable = true;
-  Object.defineProperty(target, key, desc);
-}
-
-function appendItem<T>(list: T[], item: T): void {
-  setOwnProperty(list, list.length, item);
-}
-
 const MAX_CUSTOM_FIELD_ABS_NUMBER = 1e15;
 const MAX_DISPLAY_ARRAY_ITEMS = 256;
 const MAX_ORDER_KEYS = 1024;
-
-function normalizeZero(value: number): number {
-  return Object.is(value, -0) ? 0 : value;
-}
 
 function safeFiniteNumber(value: unknown): number | null {
   if (
@@ -3012,11 +2973,6 @@ function safeFiniteNumber(value: unknown): number | null {
     return null;
   }
   return normalizeZero(value);
-}
-
-function sanitizeLoneSurrogates(value: string): string {
-  if (!HAS_LONE_SURROGATE_RE.test(value)) return value;
-  return value.replace(LONE_SURROGATE_GLOBAL_RE, '');
 }
 
 function truncateUtf16Safe(value: string, maxUnits: number): string {
@@ -3094,8 +3050,8 @@ interface EnumPart {
 
 function createEnumPart(text: string, localized: boolean): EnumPart {
   const part = {} as { text: string; localized: boolean };
-  setOwnProperty(part, 'text', text);
-  setOwnProperty(part, 'localized', localized);
+  setSafeOwnProperty(part, 'text', text);
+  setSafeOwnProperty(part, 'localized', localized);
   return part;
 }
 
@@ -3111,15 +3067,15 @@ function createFormattedValue(
     numericValue?: number;
     higherIsBetter?: boolean;
   };
-  setOwnProperty(result, 'value', value);
+  setSafeOwnProperty(result, 'value', value);
   if (lang !== undefined) {
-    setOwnProperty(result, 'lang', lang);
+    setSafeOwnProperty(result, 'lang', lang);
   }
   if (numericValue !== undefined) {
-    setOwnProperty(result, 'numericValue', numericValue);
+    setSafeOwnProperty(result, 'numericValue', numericValue);
   }
   if (higherIsBetter !== undefined) {
-    setOwnProperty(result, 'higherIsBetter', higherIsBetter);
+    setSafeOwnProperty(result, 'higherIsBetter', higherIsBetter);
   }
   return result;
 }
@@ -3137,23 +3093,23 @@ function createDisplayRow(
     numericValue?: number;
     higherIsBetter?: boolean;
   };
-  setOwnProperty(row, 'key', key);
-  setOwnProperty(row, 'label', label);
-  setOwnProperty(row, 'value', formatted.value);
+  setSafeOwnProperty(row, 'key', key);
+  setSafeOwnProperty(row, 'label', label);
+  setSafeOwnProperty(row, 'value', formatted.value);
   if (Object.hasOwn(formatted, 'lang') && formatted.lang !== undefined) {
-    setOwnProperty(row, 'lang', formatted.lang);
+    setSafeOwnProperty(row, 'lang', formatted.lang);
   }
   if (
     Object.hasOwn(formatted, 'numericValue') &&
     formatted.numericValue !== undefined
   ) {
-    setOwnProperty(row, 'numericValue', formatted.numericValue);
+    setSafeOwnProperty(row, 'numericValue', formatted.numericValue);
   }
   if (
     Object.hasOwn(formatted, 'higherIsBetter') &&
     formatted.higherIsBetter !== undefined
   ) {
-    setOwnProperty(row, 'higherIsBetter', formatted.higherIsBetter);
+    setSafeOwnProperty(row, 'higherIsBetter', formatted.higherIsBetter);
   }
   return row;
 }
@@ -3164,9 +3120,9 @@ function createExportRow(
   value: string
 ): CustomFieldExportRow {
   const tuple = [] as unknown as CustomFieldExportRow;
-  setOwnProperty(tuple, 0, groupTitle);
-  setOwnProperty(tuple, 1, label);
-  setOwnProperty(tuple, 2, value);
+  setSafeOwnProperty(tuple, 0, groupTitle);
+  setSafeOwnProperty(tuple, 1, label);
+  setSafeOwnProperty(tuple, 2, value);
   return tuple;
 }
 

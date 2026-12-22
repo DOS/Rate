@@ -3,14 +3,10 @@ import {
   type CanonicalCategorySlug,
 } from './rate-domain-shell';
 import { cleanVariantKey } from './variant-key';
+import { isPlainRecord } from './client-guards';
+export { isPlainRecord };
 
 const CANONICAL_ITEM_SLUG_REGEX = /^(?=.*[a-zA-Z0-9])[a-zA-Z0-9._-]{1,256}$/;
-
-export function isPlainRecord(
-  value: unknown
-): value is Record<string, unknown> {
-  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
-}
 
 export function ownProp(obj: Record<string, unknown>, key: string): unknown {
   return Object.prototype.hasOwnProperty.call(obj, key) ? obj[key] : undefined;

@@ -1,3 +1,4 @@
+import { setOwnProperty } from './client-guards';
 /**
  * Light and dark theme (DOS/Rate#1435). `data-bs-theme` on <html> is always
  * `light` or `dark` once THEME_INIT_SCRIPT has run, before the first paint:
@@ -33,19 +34,6 @@ const UNSAFE_KEYS: ReadonlySet<string> = new Set([
 ]);
 
 function noop(): void {}
-
-function setOwnProperty<T extends object>(
-  target: T,
-  key: PropertyKey,
-  value: unknown
-): void {
-  const descriptor = Object.create(null) as PropertyDescriptor;
-  descriptor.value = value;
-  descriptor.writable = true;
-  descriptor.enumerable = true;
-  descriptor.configurable = true;
-  Object.defineProperty(target, key, descriptor);
-}
 
 function normalizeThemeChoice(choice: unknown): ThemeChoice {
   if (typeof choice !== 'string' || UNSAFE_KEYS.has(choice)) return 'system';

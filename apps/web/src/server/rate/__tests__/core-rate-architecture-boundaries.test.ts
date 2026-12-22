@@ -218,12 +218,14 @@ async function runBoundaries() {
           // Pure review-scoring slice kept apart so JReviews client/SSR chunks
           // never pull merchant/URL-parsing helpers from rate-domain-core
           // (DOS/Rate#4027).
-          specifier !== './review-scoring'
+          specifier !== './review-scoring' &&
+          // Pure dependency-free runtime guard helpers (DOS/Rate#4605).
+          specifier !== './client-guards'
       );
     assert.deepEqual(
       valueImports,
       [],
-      'rate-domain-core.ts must only use type imports, or values from @repo/shared-data/rules, ./listing-price-currency, ./rate-domain-shell, or ./review-scoring (#756, #4027)'
+      'rate-domain-core.ts must only use type imports, or values from @repo/shared-data/rules, ./listing-price-currency, ./rate-domain-shell, ./review-scoring, or ./client-guards (#756, #4027, #4605)'
     );
     const reviewScoringSrc = fs.readFileSync(
       path.join(libDir, 'review-scoring.ts'),
@@ -239,12 +241,13 @@ async function runBoundaries() {
         (specifier) =>
           specifier !== '@repo/shared-data/rules' &&
           specifier !== './rate-domain-shell' &&
-          specifier !== './rating-display'
+          specifier !== './rating-display' &&
+          specifier !== './client-guards'
       );
     assert.deepEqual(
       reviewScoringValueImports,
       [],
-      'review-scoring.ts must only import values from @repo/shared-data/rules, ./rate-domain-shell, or ./rating-display (#4027)'
+      'review-scoring.ts must only import values from @repo/shared-data/rules, ./rate-domain-shell, ./rating-display, or ./client-guards (#4027, #4605)'
     );
     const reviewScoringDynamicAndRequireSpecifiers = [
       ...reviewScoringSrc.matchAll(

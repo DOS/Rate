@@ -1,19 +1,10 @@
+import { sanitizeLoneSurrogates } from './client-guards';
 /**
  * Linear-time O(n) single-character trimming helpers using index slicing.
  *
  * Replaces unanchored leading/trailing regexes such as `/^_+|_+$/g` or `/\/+$/`
  * that can degrade to quadratic O(n^2) backtracking on long adversarial inputs.
  */
-
-const HAS_LONE_SURROGATE_RE =
-  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
-const LONE_SURROGATE_GLOBAL_RE =
-  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
-
-function sanitizeLoneSurrogates(value: string): string {
-  if (!HAS_LONE_SURROGATE_RE.test(value)) return value;
-  return value.replace(LONE_SURROGATE_GLOBAL_RE, '');
-}
 
 function isSurrogateCodeUnit(code: number): boolean {
   return code >= 0xd800 && code <= 0xdfff;

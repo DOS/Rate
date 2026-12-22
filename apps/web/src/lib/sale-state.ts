@@ -1,3 +1,4 @@
+import { isPlainOrDelegatedRecord, normalizeZero } from './client-guards';
 /**
  * Whether a published model can be bought in Vietnam now, from data the site
  * already has (DOS/Rate#1188). A model with no in-stock listing used to show
@@ -57,40 +58,6 @@ export interface SaleStateInput {
   availabilityStatus?: unknown;
 }
 
-function safeIsArray(value: unknown): value is readonly unknown[] {
-  try {
-    return Array.isArray(value);
-  } catch {
-    return false;
-  }
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (value === null || typeof value !== 'object' || safeIsArray(value)) {
-    return false;
-  }
-  let proto: unknown;
-  try {
-    proto = Object.getPrototypeOf(value);
-  } catch {
-    return false;
-  }
-  if (proto === Object.prototype || proto === null) {
-    return true;
-  }
-  if (typeof proto === 'object') {
-    try {
-      return (
-        Object.getPrototypeOf(proto) === Object.prototype &&
-        !Object.hasOwn(proto, 'constructor')
-      );
-    } catch {
-      return false;
-    }
-  }
-  return false;
-}
-
 function ownProp(obj: Record<string, unknown>, key: string): unknown {
   if (Set.prototype.has.call(UNSAFE_KEYS, key)) return undefined;
   try {
@@ -98,10 +65,6 @@ function ownProp(obj: Record<string, unknown>, key: string): unknown {
   } catch {
     return undefined;
   }
-}
-
-function normalizeZero(value: number): number {
-  return Object.is(value, -0) ? 0 : value;
 }
 
 const MAX_PRICE_STRING_LENGTH = 64;
@@ -134,7 +97,7 @@ function readSafeListingCount(value: unknown): number | undefined {
 }
 
 function curatedState(metadata: unknown): SaleState | null {
-  if (!isPlainRecord(metadata)) return null;
+  if (!isPlainOrDelegatedRecord(metadata)) return null;
   const value = ownProp(metadata, 'vn_sale_state');
   return typeof value === 'string' &&
     !HAS_LONE_SURROGATE_RE.test(value) &&
@@ -179,7 +142,7 @@ function resolveSaleState(
  * - `not_listed` when no store lists it, `no_stock` when that is unknown.
  */
 export function masterSaleState(input: SaleStateInput): SaleState {
-  if (!isPlainRecord(input)) return 'no_stock';
+  if (!isPlainOrDelegatedRecord(input)) return 'no_stock';
   return resolveSaleState(
     ownProp(input, 'minPrice'),
     ownProp(input, 'listingCount'),
@@ -245,12 +208,12 @@ export function saleStateOfMaster(
   },
   listingCount?: number
 ): SaleState {
-  if (!isPlainRecord(master)) return 'no_stock';
+  if (!isPlainOrDelegatedRecord(master)) return 'no_stock';
   const rawSpecs = ownProp(master, 'specifications');
-  const rawAvailability = isPlainRecord(rawSpecs)
+  const rawAvailability = isPlainOrDelegatedRecord(rawSpecs)
     ? ownProp(rawSpecs, 'availability')
     : undefined;
-  const availabilityStatus = isPlainRecord(rawAvailability)
+  const availabilityStatus = isPlainOrDelegatedRecord(rawAvailability)
     ? ownProp(rawAvailability, 'status')
     : undefined;
 

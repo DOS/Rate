@@ -2,6 +2,7 @@ import type {
   ReviewerExpertScoreItem,
   ReviewerMemberReviewItem,
 } from './reviewer-profiles-shared';
+import { isPlainOrDelegatedRecord, safeIsArray } from './client-guards';
 
 export const REVIEWER_REVIEW_FILTERS = ['all', 'verified'] as const;
 export type ReviewerReviewFilter = (typeof REVIEWER_REVIEW_FILTERS)[number];
@@ -87,40 +88,6 @@ export interface ReviewerProfileHistoryLike {
 
 export interface SyncReviewerProfileHistoryOptions {
   readonly expectedSlug?: string;
-}
-
-function safeIsArray(value: unknown): value is readonly unknown[] {
-  try {
-    return Array.isArray(value);
-  } catch {
-    return false;
-  }
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (value === null || typeof value !== 'object' || safeIsArray(value)) {
-    return false;
-  }
-  let proto: unknown;
-  try {
-    proto = Object.getPrototypeOf(value);
-  } catch {
-    return false;
-  }
-  if (proto === Object.prototype || proto === null) {
-    return true;
-  }
-  if (typeof proto === 'object') {
-    try {
-      return (
-        Object.getPrototypeOf(proto) === Object.prototype &&
-        !Object.hasOwn(proto, 'constructor')
-      );
-    } catch {
-      return false;
-    }
-  }
-  return false;
 }
 
 function ownProp(obj: Record<string, unknown>, key: string): unknown {
@@ -289,7 +256,7 @@ function toFirstParamMap(
     }
     return map;
   }
-  if (!isPlainRecord(search)) return map;
+  if (!isPlainOrDelegatedRecord(search)) return map;
   let keys: string[];
   try {
     keys = Object.keys(search);
@@ -394,7 +361,7 @@ function toSearchParams(search: ReviewerProfileSearchInput): URLSearchParams {
     }
     return params;
   }
-  if (!isPlainRecord(search)) return params;
+  if (!isPlainOrDelegatedRecord(search)) return params;
   let keys: string[];
   try {
     keys = Object.keys(search);
@@ -530,7 +497,7 @@ export function parseReviewerProfileUrlState(
 export function normalizeReviewerProfileUrlState(
   state: Partial<ReviewerProfileUrlState> | null | undefined
 ): ReviewerProfileUrlState {
-  const safeState = isPlainRecord(state) ? state : null;
+  const safeState = isPlainOrDelegatedRecord(state) ? state : null;
   return {
     filter: sanitizeReviewerReviewFilter(
       safeState ? ownProp(safeState, 'filter') : undefined
@@ -684,7 +651,7 @@ export function buildReviewerProfileUrlHref(
   state: Partial<ReviewerProfileUrlState> | null | undefined,
   options?: BuildReviewerProfileUrlOptions
 ): string {
-  const safeOptions = isPlainRecord(options) ? options : null;
+  const safeOptions = isPlainOrDelegatedRecord(options) ? options : null;
   const basePath = sanitizeBasePath(
     safeOptions ? ownProp(safeOptions, 'basePath') : undefined
   );
@@ -723,7 +690,7 @@ export function syncReviewerProfileHistory(
   const pathname = readObjectOrHostProp(locationLike, 'pathname');
   const search = readObjectOrHostProp(locationLike, 'search');
   const hash = readObjectOrHostProp(locationLike, 'hash');
-  const safeOptions = isPlainRecord(options) ? options : null;
+  const safeOptions = isPlainOrDelegatedRecord(options) ? options : null;
   const rawExpectedSlug = safeOptions
     ? ownProp(safeOptions, 'expectedSlug')
     : undefined;

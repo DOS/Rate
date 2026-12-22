@@ -6,6 +6,11 @@ import {
   normalizePriceCurrency,
   sanitizeCurrencyPriceValue,
 } from '@/lib/locale-format';
+import {
+  isPlainOrDelegatedRecord,
+  normalizeZero,
+  sanitizeLoneSurrogates,
+} from './client-guards';
 
 // rate-api builds `badge_label` / `explanation` in Vietnamese only. The UI
 // rebuilds both from the structured fields so they follow the active locale
@@ -41,38 +46,10 @@ const UNSAFE_KEYS: ReadonlySet<string> = new Set([
 
 const CONTROL_CHARS_GLOBAL_RE = /\p{Cc}+/gu;
 const RADIX_PREFIX_RE = /^[+-]?0[xbo]/i;
-const HAS_LONE_SURROGATE_RE =
-  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
-const LONE_SURROGATE_GLOBAL_RE =
-  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
 
 const MAX_DECIMAL_RAW_LEN = 64;
 const MAX_LOCALE_INPUT_LEN = 128;
 const MAX_CURRENCY_INPUT_LEN = 32;
-
-function safeIsArray(value: unknown): value is readonly unknown[] {
-  try {
-    return Array.isArray(value);
-  } catch {
-    return false;
-  }
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (value === null || typeof value !== 'object' || safeIsArray(value)) {
-    return false;
-  }
-  try {
-    const proto = Object.getPrototypeOf(value);
-    if (proto === Object.prototype || proto === null) return true;
-    return (
-      Object.getPrototypeOf(proto) === Object.prototype &&
-      !Object.hasOwn(proto, 'constructor')
-    );
-  } catch {
-    return false;
-  }
-}
 
 function ownProp(obj: Record<string, unknown>, key: string): unknown {
   if (UNSAFE_KEYS.has(key)) return undefined;
@@ -81,15 +58,6 @@ function ownProp(obj: Record<string, unknown>, key: string): unknown {
   } catch {
     return undefined;
   }
-}
-
-function normalizeZero(value: number): number {
-  return Object.is(value, -0) ? 0 : value;
-}
-
-function sanitizeLoneSurrogates(value: string): string {
-  if (!HAS_LONE_SURROGATE_RE.test(value)) return value;
-  return value.replace(LONE_SURROGATE_GLOBAL_RE, '');
 }
 
 function safeBoundedString(raw: unknown, maxLen: number): string | null {
@@ -150,7 +118,9 @@ export function discountVerdictCopy(
     return { label: '', explanation: '' };
   }
   const safeLocale = safeBoundedString(locale, MAX_LOCALE_INPUT_LEN);
-  const safeAnalysis: Record<string, unknown> = isPlainRecord(a) ? a : {};
+  const safeAnalysis: Record<string, unknown> = isPlainOrDelegatedRecord(a)
+    ? a
+    : {};
   const rawCurrency = ownProp(safeAnalysis, 'currency');
   const currency = safeBoundedString(rawCurrency, MAX_CURRENCY_INPUT_LEN);
   const median = vnd(

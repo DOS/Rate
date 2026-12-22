@@ -1,12 +1,14 @@
 import { createLogger } from '@/lib/logger';
+import {
+  appendItem,
+  normalizeZero,
+  sanitizeLoneSurrogates,
+  setOwnProperty,
+} from './client-guards';
 
 const log = createLogger('render-timing');
 
 const CONTROL_CHARS_GLOBAL_RE = /\p{Cc}+/gu;
-const HAS_LONE_SURROGATE_RE =
-  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
-const LONE_SURROGATE_GLOBAL_RE =
-  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
 
 const MAX_LABEL_LENGTH = 256;
 const MAX_STEP_NAME_LENGTH = 128;
@@ -17,15 +19,6 @@ const UNSAFE_KEYS: ReadonlySet<string> = new Set([
   'constructor',
   'prototype',
 ]);
-
-function normalizeZero(value: number): number {
-  return Object.is(value, -0) ? 0 : value;
-}
-
-function sanitizeLoneSurrogates(value: string): string {
-  if (!HAS_LONE_SURROGATE_RE.test(value)) return value;
-  return value.replace(LONE_SURROGATE_GLOBAL_RE, '');
-}
 
 function truncateUtf16Safe(value: string, maxLength: number): string {
   if (value.length <= maxLength) return value;
@@ -53,23 +46,6 @@ function sanitizeStepName(name: unknown): string | null {
   const cleaned = sanitizeLabel(name, MAX_STEP_NAME_LENGTH);
   if (!cleaned || UNSAFE_KEYS.has(cleaned)) return null;
   return cleaned;
-}
-
-function setOwnProperty<T extends object>(
-  target: T,
-  key: PropertyKey,
-  value: unknown
-): void {
-  const desc = Object.create(null) as PropertyDescriptor;
-  desc.value = value;
-  desc.writable = true;
-  desc.enumerable = true;
-  desc.configurable = true;
-  Object.defineProperty(target, key, desc);
-}
-
-function appendItem<T>(list: T[], item: T): void {
-  setOwnProperty(list, list.length, item);
 }
 
 function readNow(): number {

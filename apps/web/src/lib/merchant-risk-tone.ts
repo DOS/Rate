@@ -1,3 +1,4 @@
+import { normalizeZero } from './client-guards';
 /**
  * One cut-off for every merchant risk score shown on the site, so the home
  * merchant cards and the merchant detail page agree (DOS/Rate#1140): below 20
@@ -10,10 +11,6 @@ const MERCHANT_RISK_ALERT_FROM = 50;
 
 const STRICT_DECIMAL_RE = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/;
 const MAX_SCORE_RAW_LEN = 128;
-
-function normalizeZero(value: number): number {
-  return Object.is(value, -0) ? 0 : value;
-}
 
 function parseRiskScore(score: unknown): number | null {
   if (typeof score === 'number') {

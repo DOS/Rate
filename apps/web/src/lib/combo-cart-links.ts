@@ -1,4 +1,5 @@
 import { trimOuterChars, trimTrailingChars } from './string-trim';
+import { isPlainRecord, normalizeZero, safeIsArray } from './client-guards';
 
 const SAFE_COMBO_SLUG_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,119}$/;
 
@@ -40,27 +41,6 @@ const HAS_LONE_SURROGATE_RE =
 const LONE_SURROGATE_RE =
   /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
 
-function safeIsArray(value: unknown): value is readonly unknown[] {
-  try {
-    return Array.isArray(value);
-  } catch {
-    return false;
-  }
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (value === null || typeof value !== 'object' || safeIsArray(value)) {
-    return false;
-  }
-  let proto: unknown;
-  try {
-    proto = Object.getPrototypeOf(value);
-  } catch {
-    return false;
-  }
-  return proto === Object.prototype || proto === null;
-}
-
 function ownProp(obj: Record<string, unknown>, key: string): unknown {
   if (Set.prototype.has.call(UNSAFE_KEYS, key)) return undefined;
   try {
@@ -85,10 +65,6 @@ function safeArrayLength(arr: readonly unknown[]): number {
   } catch {
     return 0;
   }
-}
-
-function normalizeZero(value: number): number {
-  return Object.is(value, -0) ? 0 : value;
 }
 
 /**
