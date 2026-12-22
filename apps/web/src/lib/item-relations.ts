@@ -1056,7 +1056,7 @@ function withSafeItemRelationsCache<TArgs extends unknown[], TResult>(
   tags: readonly string[]
 ): (...args: TArgs) => Promise<TResult> {
   const cachedFn = unstable_cache(fn, [...keyParts], {
-    revalidate: 300,
+    revalidate: 1800,
     tags: [...tags],
   });
   return async (...args: TArgs): Promise<TResult> => {
@@ -1089,7 +1089,7 @@ const _getCachedItemRelationsById = cache((cleanItemId: string) =>
 );
 
 /**
- * Dual-layer cached (`React.cache` + `unstable_cache`, 300s) reader for an
+ * Dual-layer cached (`React.cache` + `unstable_cache`, 1800s) reader for an
  * Item's forward relations, reverse relations, and aggregate reverse stats.
  */
 export function getCachedItemRelations(

@@ -714,7 +714,7 @@ function withSafeBankCache<TArgs extends unknown[], TResult>(
   tags: readonly string[]
 ): (...args: TArgs) => Promise<TResult> {
   const cachedFn = unstable_cache(fn, [...keyParts], {
-    revalidate: 300,
+    revalidate: 1800,
     tags: [...tags],
   });
   return async (...args: TArgs): Promise<TResult> => {

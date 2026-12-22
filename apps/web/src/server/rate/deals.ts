@@ -2368,7 +2368,7 @@ const _getCrossPlatformDealRadarByKey = cache(
         String(limit),
       ],
       {
-        revalidate: 180,
+        revalidate: 1800,
         tags: [
           RATE_CACHE_TAGS.DEALS,
           RATE_CACHE_TAGS.PRODUCTS,

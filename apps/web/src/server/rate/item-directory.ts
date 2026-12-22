@@ -901,7 +901,7 @@ export function getItemCount(deps?: ItemDirectoryDeps) {
     const raw = resolvedDeps.customCountPublishedItems
       ? await resolvedDeps.customCountPublishedItems()
       : await withRateDataCache(_countPublishedItems, ['rate-item-count'], {
-          revalidate: 600,
+          revalidate: 3600,
           tags: [RATE_CACHE_TAGS.STATS, RATE_CACHE_TAGS.PRODUCTS],
         })();
     return readNonNegativeInt(raw, 0);

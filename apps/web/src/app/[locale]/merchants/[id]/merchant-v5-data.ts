@@ -368,7 +368,7 @@ async function _readLinkedVerifiedBusiness(
   }
   const client = getRateClient() as unknown as RateMerchantReadClient;
   // Throw on transient PostgREST/network errors so withRateDataCache does not
-  // negative-cache a verified business link for 5 minutes.
+  // negative-cache a verified business link for 30 minutes.
   return readLinkedVerifiedBusinessWithClient(client, cleanId, {
     throwOnError: true,
   });
@@ -379,7 +379,7 @@ const _getCachedLinkedVerifiedBusiness = cache(async (cleanId: string) =>
     _readLinkedVerifiedBusiness,
     ['rate-merchant-linked-business', cleanId],
     {
-      revalidate: 300,
+      revalidate: 1800,
       tags: [RATE_CACHE_TAGS.MERCHANTS, merchantCacheTag(cleanId)],
     }
   )(cleanId)
@@ -489,7 +489,7 @@ const _getCachedSellerReplies = cache(
       _readSellerReplies,
       ['rate-merchant-review-replies', cleanMerchantId, idsCsv],
       {
-        revalidate: 300,
+        revalidate: 1800,
         tags: [RATE_CACHE_TAGS.MERCHANTS, merchantCacheTag(cleanMerchantId)],
       }
     )(idsCsv)

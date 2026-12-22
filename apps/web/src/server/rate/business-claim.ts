@@ -27,45 +27,46 @@ async function _readMerchantBusinessClaim(
   if (!process.env.NEXT_PUBLIC_SUPABASE_URL && !process.env.SUPABASE_URL) {
     return null;
   }
-  try {
-    const client = getRateClient() as unknown as {
-      from: (table: string) => {
-        select: (cols: string) => {
-          eq: (
+  const client = getRateClient() as unknown as {
+    from: (table: string) => {
+      select: (cols: string) => {
+        eq: (
+          col: string,
+          val: string
+        ) => {
+          in: (
             col: string,
-            val: string
+            vals: readonly string[]
           ) => {
-            in: (
-              col: string,
-              vals: readonly string[]
-            ) => {
-              limit: (n: number) => Promise<{
-                data: readonly BusinessSubscriptionRow[] | null;
-                error: unknown;
-              }>;
-            };
+            limit: (n: number) => Promise<{
+              data: readonly BusinessSubscriptionRow[] | null;
+              error: unknown;
+            }>;
           };
         };
       };
     };
-    const { data, error } = await client
-      .from('business_subscriptions')
-      .select('status, plan_tier, updated_at')
-      .eq('merchant_id', cleanId)
-      .in('status', ['active', 'verified', 'trialing'])
-      .limit(1);
-    if (error || !Array.isArray(data) || data.length === 0) {
-      return null;
-    }
-    const row = data[0];
-    return {
-      claimed: true,
-      tier: typeof row?.plan_tier === 'string' ? row.plan_tier : null,
-      updatedAt: typeof row?.updated_at === 'string' ? row.updated_at : null,
-    };
-  } catch {
+  };
+  const { data, error } = await client
+    .from('business_subscriptions')
+    .select('status, plan_tier, updated_at')
+    .eq('merchant_id', cleanId)
+    .in('status', ['active', 'verified', 'trialing'])
+    .limit(1);
+  if (error) {
+    // Throw on transient DB/network errors so withRateDataCache never
+    // negative-caches an outage as "unclaimed" for 30 minutes.
+    throw error;
+  }
+  if (!Array.isArray(data) || data.length === 0) {
     return null;
   }
+  const row = data[0];
+  return {
+    claimed: true,
+    tier: typeof row?.plan_tier === 'string' ? row.plan_tier : null,
+    updatedAt: typeof row?.updated_at === 'string' ? row.updated_at : null,
+  };
 }
 
 const _getCachedBusinessClaimById = cache(async (cleanId: string) =>
@@ -83,10 +84,14 @@ const _getCachedBusinessClaimById = cache(async (cleanId: string) =>
  * Queries `rate.business_subscriptions` fail-open and cached (`revalidate: 1800`)
  * for verified business claim status on `/merchants/[id]` (DOS/Rate#3466).
  */
-export function getMerchantBusinessClaimStatus(
+export async function getMerchantBusinessClaimStatus(
   merchantId: string
 ): Promise<MerchantBusinessClaimStatus | null> {
   const cleanId = typeof merchantId === 'string' ? merchantId.trim() : '';
-  if (!UUID_RE.test(cleanId)) return Promise.resolve(null);
-  return _getCachedBusinessClaimById(cleanId);
+  if (!UUID_RE.test(cleanId)) return null;
+  try {
+    return await _getCachedBusinessClaimById(cleanId);
+  } catch {
+    return null;
+  }
 }

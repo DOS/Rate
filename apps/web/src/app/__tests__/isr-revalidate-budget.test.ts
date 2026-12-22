@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 
 const testDir = dirname(fileURLToPath(import.meta.url));
 const appDir = join(testDir, '..');
-const serverRateDir = join(appDir, '..', 'server', 'rate');
+const srcDir = join(appDir, '..');
 
 const REVALIDATE_RE = /export\s+const\s+revalidate\s*=\s*(\d+)\s*;/;
 const DYNAMIC_DETAIL_SEGMENT_RE = /\/\[(?:slug|id|versus)\]\//;
@@ -34,172 +34,234 @@ const CACHED_API_ROUTES = [
 
 /**
  * Next.js clamps a page's effective ISR revalidate interval to the smallest
- * `unstable_cache` TTL (`withRateDataCache`) executed during its render.
- * Guarding both page exports and participating server data-cache readers
- * prevents silent TTL regression back to 180s or 300s (DOS/Rate#4610).
+ * `unstable_cache` TTL executed during its render. Guarding both page exports
+ * and every participating data-cache reader across `server/rate/`, `lib/`, and
+ * `app/` prevents silent TTL regression back to 180s or 300s (DOS/Rate#4610).
  */
-const SERVER_DATA_CACHE_MIN_TTLS: ReadonlyArray<{
+const DATA_CACHE_MIN_TTLS: ReadonlyArray<{
   readonly file: string;
   readonly anchor: string;
   readonly minTtl: number;
 }> = [
-  // Detail & compare page readers (>= 1800s)
+  // Detail, merchant & compare page readers (>= 1800s)
   {
-    file: 'index.ts',
+    file: 'server/rate/index.ts',
     anchor: "'rate-master-products'",
     minTtl: 1800,
   },
   {
-    file: 'index.ts',
+    file: 'server/rate/index.ts',
     anchor: "'rate-master-product-by-slug'",
     minTtl: 1800,
   },
   {
-    file: 'index.ts',
+    file: 'server/rate/index.ts',
     anchor: "'rate-master-product-expert-citations'",
     minTtl: 1800,
   },
   {
-    file: 'index.ts',
+    file: 'server/rate/index.ts',
     anchor: "'rate-master-product-siblings'",
     minTtl: 1800,
   },
   {
-    file: 'index.ts',
+    file: 'server/rate/index.ts',
     anchor: "'rate-master-place-detail'",
     minTtl: 1800,
   },
   {
-    file: 'index.ts',
+    file: 'server/rate/index.ts',
     anchor: "'rate-place-branch-siblings-v2'",
     minTtl: 1800,
   },
   {
-    file: 'index.ts',
+    file: 'server/rate/index.ts',
     anchor: "'rate-master-place-details-batch'",
     minTtl: 1800,
   },
   {
-    file: 'index.ts',
+    file: 'server/rate/index.ts',
     anchor: "'rate-master-product-offers'",
     minTtl: 1800,
   },
   {
-    file: 'index.ts',
+    file: 'server/rate/index.ts',
     anchor: "'rate-master-product-reviews'",
     minTtl: 1800,
   },
   {
-    file: 'index.ts',
+    file: 'server/rate/index.ts',
     anchor: "'rate-master-product-published'",
     minTtl: 1800,
   },
   {
-    file: 'index.ts',
+    file: 'server/rate/index.ts',
     anchor: "'rate-master-product-category'",
     minTtl: 1800,
   },
   {
-    file: 'index.ts',
+    file: 'server/rate/index.ts',
     anchor: "'rate-master-product-reviews-page'",
     minTtl: 1800,
   },
   {
-    file: 'index.ts',
+    file: 'server/rate/index.ts',
     anchor: "'rate-master-product-review-star-counts'",
     minTtl: 1800,
   },
   {
-    file: 'index.ts',
+    file: 'server/rate/index.ts',
     anchor: "'rate-master-product-review-summary'",
     minTtl: 1800,
   },
   {
-    file: 'index.ts',
+    file: 'server/rate/index.ts',
     anchor: "'rate-master-product-price-history'",
     minTtl: 1800,
   },
   {
-    file: 'index.ts',
+    file: 'server/rate/index.ts',
     anchor: "'rate-compare-master-products'",
     minTtl: 1800,
   },
   {
-    file: 'index.ts',
+    file: 'server/rate/index.ts',
     anchor: "'rate-merchant-profile-base'",
     minTtl: 1800,
   },
   {
-    file: 'business-claim.ts',
+    file: 'server/rate/deals.ts',
+    anchor: "'rate-cross-platform-deal-radar-v8'",
+    minTtl: 1800,
+  },
+  {
+    file: 'server/rate/business-claim.ts',
     anchor: "'rate-merchant-business-claim'",
     minTtl: 1800,
   },
   {
-    file: 'compare-selection.ts',
+    file: 'server/rate/compare-selection.ts',
     anchor: "'rate-compare-bare-alias'",
     minTtl: 1800,
   },
   {
-    file: 'item-page.ts',
+    file: 'server/rate/item-page.ts',
     anchor: "'rate-item-unknown'",
     minTtl: 1800,
   },
   {
-    file: 'item-page.ts',
+    file: 'server/rate/item-page.ts',
     anchor: "'rate-item-unknown-history'",
     minTtl: 1800,
   },
   {
-    file: 'item-route.ts',
+    file: 'server/rate/item-route.ts',
     anchor: "'rate-catalog-slug'",
     minTtl: 1800,
   },
   {
-    file: 'item-route.ts',
+    file: 'server/rate/item-route.ts',
     anchor: "'rate-item-variants'",
     minTtl: 1800,
   },
   {
-    file: 'item-route.ts',
+    file: 'server/rate/item-route.ts',
     anchor: "'rate-item-by-slug'",
     minTtl: 1800,
   },
   {
-    file: 'product-points.ts',
+    file: 'server/rate/product-points.ts',
     anchor: "'rate-master-product-points'",
+    minTtl: 1800,
+  },
+  {
+    file: 'app/[locale]/merchants/[id]/merchant-v5-data.ts',
+    anchor: "'rate-merchant-linked-business'",
+    minTtl: 1800,
+  },
+  {
+    file: 'app/[locale]/merchants/[id]/merchant-v5-data.ts',
+    anchor: "'rate-merchant-review-replies'",
+    minTtl: 1800,
+  },
+  {
+    file: 'lib/item-relations.ts',
+    anchor: 'function withSafeItemRelationsCache',
+    minTtl: 1800,
+  },
+  {
+    file: 'lib/chain-branches.ts',
+    anchor: 'function withSafeChainCache',
+    minTtl: 1800,
+  },
+  {
+    file: 'lib/bank-directory.ts',
+    anchor: 'function withSafeBankCache',
+    minTtl: 1800,
+  },
+  {
+    file: 'lib/service-provider-directory.ts',
+    anchor: 'function withSafeServiceProviderCache',
     minTtl: 1800,
   },
   // Primary hub readers (>= 600s)
   {
-    file: 'index.ts',
+    file: 'server/rate/index.ts',
     anchor: "'rate-home-expert-master-products'",
     minTtl: 600,
   },
   {
-    file: 'leaderboard-rows.ts',
+    file: 'server/rate/leaderboard-rows.ts',
     anchor: "'rate-leaderboard-category-view-counts'",
     minTtl: 600,
   },
   // Static/editorial & cross-tier readers (>= 3600s)
   {
-    file: 'index.ts',
+    file: 'server/rate/index.ts',
     anchor: "'rate-merchants-list'",
     minTtl: 3600,
   },
   {
-    file: 'index.ts',
+    file: 'server/rate/index.ts',
     anchor: "'rate-platform-stats'",
     minTtl: 3600,
   },
   {
-    file: 'index.ts',
+    file: 'server/rate/index.ts',
     anchor: "'rate-populated-category-slugs'",
     minTtl: 3600,
   },
   {
-    file: 'item-directory.ts',
+    file: 'server/rate/item-directory.ts',
     anchor: "'rate-item-links'",
     minTtl: 3600,
+  },
+  {
+    file: 'server/rate/item-directory.ts',
+    anchor: "'rate-item-count'",
+    minTtl: 3600,
+  },
+];
+
+const DATA_CACHE_CONST_MIN_TTLS: ReadonlyArray<{
+  readonly file: string;
+  readonly constName: string;
+  readonly minTtl: number;
+}> = [
+  {
+    file: 'server/rate/businesses.ts',
+    constName: 'PUBLIC_BUSINESS_CACHE_REVALIDATE_SEC',
+    minTtl: 1800,
+  },
+  {
+    file: 'server/rate/mcp-insights.ts',
+    constName: 'REVIEW_HIGHLIGHTS_REVALIDATE_SEC',
+    minTtl: 1800,
+  },
+  {
+    file: 'lib/product-origin-profile.ts',
+    constName: 'PRODUCT_ORIGIN_CACHE_REVALIDATE_SEC',
+    minTtl: 1800,
   },
 ];
 
@@ -309,19 +371,19 @@ describe('Vercel ISR revalidate & CDN budget guard (DOS/Rate#4610)', () => {
     );
   });
 
-  it('aligns server withRateDataCache TTLs so unstable_cache does not clamp page ISR budgets', () => {
+  it('aligns data-cache TTLs across server/rate, lib, and app so unstable_cache does not clamp page ISR budgets', () => {
     const fileCache = new Map<string, string>();
-    const readServerFile = (file: string): string => {
+    const readSrcFile = (file: string): string => {
       let src = fileCache.get(file);
       if (src === undefined) {
-        src = readFileSync(join(serverRateDir, file), 'utf8');
+        src = readFileSync(join(srcDir, file), 'utf8');
         fileCache.set(file, src);
       }
       return src;
     };
 
-    for (const rule of SERVER_DATA_CACHE_MIN_TTLS) {
-      const src = readServerFile(rule.file);
+    for (const rule of DATA_CACHE_MIN_TTLS) {
+      const src = readSrcFile(rule.file);
       const ttl = readRevalidateAfterAnchor(
         src,
         rule.anchor,
@@ -329,38 +391,22 @@ describe('Vercel ISR revalidate & CDN budget guard (DOS/Rate#4610)', () => {
       );
       assert.ok(
         ttl >= rule.minTtl,
-        `${rule.file} (${rule.anchor}): withRateDataCache revalidate=${ttl}s would clamp page ISR below ${rule.minTtl}s`
+        `${rule.file} (${rule.anchor}): data-cache revalidate=${ttl}s would clamp page ISR below ${rule.minTtl}s`
       );
     }
 
-    // Named constant TTLs for businesses and review highlights
-    const businessesSrc = readServerFile('businesses.ts');
-    const businessConstMatch =
-      /const\s+PUBLIC_BUSINESS_CACHE_REVALIDATE_SEC\s*=\s*(\d+)\s*;/.exec(
-        businessesSrc
+    for (const rule of DATA_CACHE_CONST_MIN_TTLS) {
+      const src = readSrcFile(rule.file);
+      const constRe = new RegExp(
+        `(?:export\\s+)?const\\s+${rule.constName}\\s*=\\s*(\\d+)\\s*;`
       );
-    assert.ok(
-      businessConstMatch,
-      'businesses.ts must declare PUBLIC_BUSINESS_CACHE_REVALIDATE_SEC'
-    );
-    assert.ok(
-      Number.parseInt(businessConstMatch[1]!, 10) >= 1800,
-      `businesses.ts: PUBLIC_BUSINESS_CACHE_REVALIDATE_SEC=${businessConstMatch[1]} must be >= 1800`
-    );
-
-    const mcpInsightsSrc = readServerFile('mcp-insights.ts');
-    const highlightsConstMatch =
-      /const\s+REVIEW_HIGHLIGHTS_REVALIDATE_SEC\s*=\s*(\d+)\s*;/.exec(
-        mcpInsightsSrc
+      const match = constRe.exec(src);
+      assert.ok(match, `${rule.file} must declare ${rule.constName}`);
+      assert.ok(
+        Number.parseInt(match[1]!, 10) >= rule.minTtl,
+        `${rule.file}: ${rule.constName}=${match[1]} must be >= ${rule.minTtl}`
       );
-    assert.ok(
-      highlightsConstMatch,
-      'mcp-insights.ts must declare REVIEW_HIGHLIGHTS_REVALIDATE_SEC'
-    );
-    assert.ok(
-      Number.parseInt(highlightsConstMatch[1]!, 10) >= 1800,
-      `mcp-insights.ts: REVIEW_HIGHLIGHTS_REVALIDATE_SEC=${highlightsConstMatch[1]} must be >= 1800`
-    );
+    }
   });
 
   it('enforces minimum ISR TTL and CDN s-maxage on cached read-only API routes', () => {
