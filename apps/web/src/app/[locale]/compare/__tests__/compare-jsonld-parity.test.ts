@@ -197,7 +197,10 @@ describe('Compare and Compare Versus JSON-LD @graph & #breadcrumb parity (DOS/Ra
             React.createElement('main', { id: 'main-content' }, children),
         };
       }
-      if (req === '@/components/providers/ClientMessages') {
+      if (
+        req === '@/components/providers/ClientMessages' ||
+        req === '@/components/compare/CompareMessages'
+      ) {
         return {
           __esModule: true,
           default: ({ children }: { children: React.ReactNode }) =>

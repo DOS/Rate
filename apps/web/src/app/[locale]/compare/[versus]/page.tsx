@@ -58,15 +58,17 @@ import CompareTrayBar from '@/components/compare/CompareTrayBar';
 import { LazyVersusInteractiveScoreboard as VersusInteractiveScoreboard } from '@/components/compare/LazyVersusInteractiveScoreboard';
 import VersusScoreboardSsrFacade from '@/components/compare/VersusScoreboardSsrFacade';
 import { LazyVersusMatchupSwitcher as VersusMatchupSwitcher } from '@/components/compare/LazyVersusMatchupSwitcher';
-import ClientMessages from '@/components/providers/ClientMessages';
+import CompareMessages from '@/components/compare/CompareMessages';
 import JsonLd from '@/components/seo/JsonLd';
-import { withScoringSpecs } from '@/lib/hero-products';
+import { withCompareCandidateDto } from '@/lib/compare-candidate-dto';
 import {
   formatProductDisplayTitle,
   withFormattedDisplayName,
 } from '@/lib/product-display-title';
 
 export const revalidate = 1800;
+
+const VERSUS_CANDIDATE_LIMIT = 24;
 
 // Nothing is prerendered at build; each versus renders on its first request.
 export function generateStaticParams(): { versus: string }[] {
@@ -640,13 +642,8 @@ export default async function VersusComparePage({ params }: VersusPageProps) {
       ? [plan.slugA, plan.slugB]
       : canonicalVersusOrder(parsed[0], parsed[1]);
 
-  const [compared, directory, populatedCategorySlugs] = await Promise.all([
+  const [compared, populatedCategorySlugs] = await Promise.all([
     getCachedCompareMasterProducts(pair.join(',')),
-    getCachedMasterProducts({
-      categorySlug: 'all',
-      limit: 60,
-      sort: 'rating_desc',
-    }),
     getCachedPopulatedCategorySlugs(),
   ]);
 
@@ -658,22 +655,36 @@ export default async function VersusComparePage({ params }: VersusPageProps) {
   if (!prodA || !prodB) {
     notFound();
   }
+  const catSlug = getMasterProductCategorySlug(prodA);
+  const directory = await getCachedMasterProducts({
+    categorySlug: catSlug,
+    limit: VERSUS_CANDIDATE_LIMIT,
+    sort: 'rating_desc',
+  });
+  const directorySlugs = new Set(directory.map((p) => p.slug));
+  const mergedDirectory = [
+    ...(directorySlugs.has(prodA.slug) ? [] : [prodA]),
+    ...(directorySlugs.has(prodB.slug) ||
+    getMasterProductCategorySlug(prodB) !== catSlug
+      ? []
+      : [prodB]),
+    ...directory,
+  ];
   // RATE_ITEM_MODEL on: in-app versus and product links name Items (DOS/Rate#1290, #1764).
   const itemSlugBySlug = await getItemSlugsFor([
     ...compared.map((p) => p.slug),
-    ...directory.map((p) => p.slug),
+    ...mergedDirectory.map((p) => p.slug),
   ]);
   const itemProdA = withFormattedDisplayName(
     attachVersusItemSlug(prodA, itemSlugBySlug),
     lang,
-    { categorySlug: getMasterProductCategorySlug(prodA) }
+    { categorySlug: catSlug }
   );
   const itemProdB = withFormattedDisplayName(
     attachVersusItemSlug(prodB, itemSlugBySlug),
     lang,
     { categorySlug: getMasterProductCategorySlug(prodB) }
   );
-  const catSlug = getMasterProductCategorySlug(itemProdA);
   const localizedCategoryLabel = resolveLocalizedCategoryLabel(
     catSlug,
     (key) => t(key as Parameters<typeof t>[0]),
@@ -682,15 +693,17 @@ export default async function VersusComparePage({ params }: VersusPageProps) {
   const scoreA = scoreMasterProductForLeaderboard(itemProdA, 'combined');
   const scoreB = scoreMasterProductForLeaderboard(itemProdB, 'combined');
   const itemSlugProps = itemSlugBySlug ? { itemSlugBySlug } : {};
-  // The picker and switcher rank and list the directory; an added product gets
-  // its full sheet from the page the selection navigates to (DOS/Rate#1515).
-  const scoredDirectory = directory.map(withScoringSpecs);
-  const candidateRows = scoredDirectory.map((p) =>
-    attachVersusItemSlug(
-      withFormattedDisplayName(p, lang, {
-        categorySlug: getMasterProductCategorySlug(p),
-      }),
-      itemSlugBySlug
+  // The picker and switcher rank and list the category-scoped directory using
+  // slim DTOs; an added product gets its full sheet from the page the
+  // selection navigates to (DOS/Rate#1515, DOS/Rate#4625).
+  const candidateRows = mergedDirectory.map((p) =>
+    withCompareCandidateDto(
+      attachVersusItemSlug(
+        withFormattedDisplayName(p, lang, {
+          categorySlug: getMasterProductCategorySlug(p),
+        }),
+        itemSlugBySlug
+      )
     )
   );
   const sameCategoryPeers = candidateRows.filter(
@@ -810,7 +823,7 @@ export default async function VersusComparePage({ params }: VersusPageProps) {
   };
 
   return (
-    <ClientMessages scope="compare">
+    <CompareMessages>
       <PageShell
         locale={locale}
         populatedCategorySlugs={populatedCategorySlugs}
@@ -1007,6 +1020,6 @@ export default async function VersusComparePage({ params }: VersusPageProps) {
 
         <CompareTrayBar />
       </PageShell>
-    </ClientMessages>
+    </CompareMessages>
   );
 }
