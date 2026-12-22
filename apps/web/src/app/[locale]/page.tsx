@@ -1453,6 +1453,9 @@ export default async function Home({
     tRate('seo.knowsAbout2'),
     tRate('seo.knowsAbout3'),
     tRate('seo.knowsAbout4'),
+    tRate('nav.smartphones'),
+    tRate('nav.laptops'),
+    tRate('nav.cosmetics'),
   ]);
 
   return (

@@ -86,15 +86,29 @@ function main() {
   const [org, web] = site['@graph'];
   assert.equal(org!['@type'], 'Organization');
   assert.equal(org!.logo, 'https://rate.vn/icon.png');
-  assert.deepEqual(org!.sameAs, ['https://github.com/DOS/Rate']);
+  assert.deepEqual(org!.sameAs, [
+    'https://github.com/DOS/Rate',
+    'https://glama.ai/mcp/connectors/io.github.DOS/Rate',
+    'https://claude.ai/directory/rate-vn',
+  ]);
   assert.equal(org!.publishingPrinciples, 'https://rate.vn/about-us');
   assert.equal(org!.areaServed, 'VN');
   assert.deepEqual(org!.contactPoint, {
     '@type': 'ContactPoint',
     contactType: 'customer support',
+    email: 'hi@rate.vn',
     url: 'https://rate.vn/contact-us',
   });
-  assert.ok(Array.isArray(org!.knowsAbout) && org!.knowsAbout.length >= 4);
+  assert.ok(Array.isArray(org!.knowsAbout) && org!.knowsAbout.length >= 8);
+  assert.ok(org!.knowsAbout.includes('Smartphones'));
+  assert.ok(org!.knowsAbout.includes('Laptops'));
+  assert.ok(org!.knowsAbout.includes('Cosmetics'));
+  const siteVi = siteJsonLd('vi', 'Giá thật và đánh giá đã lọc');
+  const [orgVi] = siteVi['@graph'];
+  assert.ok(Array.isArray(orgVi!.knowsAbout) && orgVi!.knowsAbout.length >= 8);
+  assert.ok(orgVi!.knowsAbout.includes('Điện thoại'));
+  assert.ok(orgVi!.knowsAbout.includes('Laptop'));
+  assert.ok(orgVi!.knowsAbout.includes('Mỹ phẩm'));
   const throwingKnowsAbout = ['  Valid\u0000Topic  ', 'Second Topic'];
   Object.defineProperty(throwingKnowsAbout, 2, {
     get() {

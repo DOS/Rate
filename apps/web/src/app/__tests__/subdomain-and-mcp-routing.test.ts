@@ -413,6 +413,7 @@ async function main() {
           'Allow: /.well-known/mcp/server-card.json$',
           'Allow: /.well-known/agent-card.json$',
           'Allow: /.well-known/ai-plugin.json$',
+          'Allow: /llms.txt$',
           'Disallow: /',
           '',
         ].join('\n')
@@ -509,7 +510,150 @@ async function main() {
     assert.equal(res.status, 404);
     assert.equal(res.headers.get('x-robots-tag'), 'noindex, nofollow');
     assert.equal(res.headers.get('cache-control'), 'no-store');
+    assert.equal(res.headers.get('vary'), 'Accept');
     assert.equal(await res.text(), '');
+  }
+
+  // 5b. mcp.rate.vn Markdown discovery, Vary: Accept, /llms.txt, and Markdown 404s (#4589)
+  {
+    for (const mdPath of ['/', '/mcp', '/mcp/']) {
+      const res = localeProxy(
+        makeReq(`https://mcp.rate.vn${mdPath}`, {
+          method: 'GET',
+          headers: {
+            host: 'mcp.rate.vn',
+            accept: 'text/markdown',
+          },
+        })
+      );
+      assert.equal(res.status, 200, `GET mcp.rate.vn${mdPath} markdown 200`);
+      assert.equal(
+        res.headers.get('content-type'),
+        'text/markdown; charset=utf-8'
+      );
+      assert.equal(res.headers.get('vary'), 'Accept');
+      assert.equal(res.headers.get('x-robots-tag'), 'noindex, nofollow');
+      assert.equal(res.headers.get('access-control-allow-origin'), '*');
+      const body = await res.text();
+      assert.ok(body.includes('https://rate.vn/mcp'));
+      assert.ok(body.includes('https://rate.vn/llms.txt'));
+      assert.ok(body.includes('https://rate.vn/developers'));
+      assert.ok(
+        body.includes('https://rate.vn/.well-known/mcp/server-card.json')
+      );
+    }
+
+    // HEAD with Accept: text/markdown returns 200 with empty body and Vary: Accept
+    const headMdRes = localeProxy(
+      makeReq('https://mcp.rate.vn/', {
+        method: 'HEAD',
+        headers: {
+          host: 'mcp.rate.vn',
+          accept: 'text/markdown',
+        },
+      })
+    );
+    assert.equal(headMdRes.status, 200);
+    assert.equal(
+      headMdRes.headers.get('content-type'),
+      'text/markdown; charset=utf-8'
+    );
+    assert.equal(headMdRes.headers.get('vary'), 'Accept');
+    assert.equal(await headMdRes.text(), '');
+
+    // Backward compatibility: POST, SSE, JSON, equal-q JSON/SSE, and */* still rewrite to /api/mcp with Vary: Accept
+    for (const [method, accept] of [
+      ['POST', 'text/markdown'],
+      ['POST', 'application/json, text/event-stream'],
+      ['GET', 'text/event-stream'],
+      ['GET', 'application/json'],
+      ['GET', 'application/json, text/markdown'],
+      ['GET', 'text/event-stream, text/markdown'],
+      ['GET', '*/*'],
+      ['GET', ''],
+    ] as const) {
+      const headers: Record<string, string> = { host: 'mcp.rate.vn' };
+      if (accept) headers.accept = accept;
+      const res = localeProxy(
+        makeReq('https://mcp.rate.vn/', { method, headers })
+      );
+      assert.equal(res.status, 200);
+      assert.equal(
+        res.headers.get('x-middleware-rewrite'),
+        'https://mcp.rate.vn/api/mcp',
+        `${method} Accept:${accept || '<none>'} must rewrite to /api/mcp`
+      );
+      assert.equal(res.headers.get('vary'), 'Accept');
+      assert.equal(res.headers.get('x-robots-tag'), 'noindex, nofollow');
+    }
+
+    // /llms.txt exposed on mcp.rate.vn (case-insensitive & trailing-slash normalized)
+    const llmsRes = localeProxy(
+      makeReq('https://mcp.rate.vn/llms.txt', {
+        method: 'GET',
+        headers: { host: 'mcp.rate.vn' },
+      })
+    );
+    assert.equal(llmsRes.status, 200);
+    assert.equal(llmsRes.headers.get('x-middleware-next'), '1');
+    assert.equal(llmsRes.headers.get('x-robots-tag'), 'noindex, nofollow');
+
+    const llmsUpperRes = localeProxy(
+      makeReq('https://mcp.rate.vn/LLMS.TXT', {
+        method: 'GET',
+        headers: { host: 'mcp.rate.vn' },
+      })
+    );
+    assert.equal(llmsUpperRes.status, 200);
+    assert.equal(
+      llmsUpperRes.headers.get('x-middleware-rewrite'),
+      'https://mcp.rate.vn/llms.txt'
+    );
+    assert.equal(llmsUpperRes.headers.get('x-robots-tag'), 'noindex, nofollow');
+
+    // Nonexistent path with Accept: text/markdown returns 404 text/markdown with >= 20 chars and canonical links
+    const notFoundMdRes = localeProxy(
+      makeReq('https://mcp.rate.vn/nonexistent-endpoint', {
+        method: 'GET',
+        headers: {
+          host: 'mcp.rate.vn',
+          accept: 'text/markdown',
+        },
+      })
+    );
+    assert.equal(notFoundMdRes.status, 404);
+    assert.equal(
+      notFoundMdRes.headers.get('content-type'),
+      'text/markdown; charset=utf-8'
+    );
+    assert.equal(notFoundMdRes.headers.get('vary'), 'Accept');
+    assert.equal(notFoundMdRes.headers.get('cache-control'), 'no-store');
+    assert.equal(
+      notFoundMdRes.headers.get('x-robots-tag'),
+      'noindex, nofollow'
+    );
+    const notFoundMdBody = await notFoundMdRes.text();
+    assert.ok(notFoundMdBody.length >= 20);
+    assert.ok(notFoundMdBody.includes('https://rate.vn/mcp'));
+    assert.ok(notFoundMdBody.includes('https://rate.vn/llms.txt'));
+    assert.ok(notFoundMdBody.includes('https://rate.vn/developers'));
+
+    const headNotFoundMdRes = localeProxy(
+      makeReq('https://mcp.rate.vn/nonexistent-endpoint', {
+        method: 'HEAD',
+        headers: {
+          host: 'mcp.rate.vn',
+          accept: 'text/markdown',
+        },
+      })
+    );
+    assert.equal(headNotFoundMdRes.status, 404);
+    assert.equal(
+      headNotFoundMdRes.headers.get('content-type'),
+      'text/markdown; charset=utf-8'
+    );
+    assert.equal(headNotFoundMdRes.headers.get('vary'), 'Accept');
+    assert.equal(await headNotFoundMdRes.text(), '');
   }
 
   // 6. api.rate.vn dedicated subdomain routing
