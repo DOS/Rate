@@ -13,6 +13,7 @@ import {
   UNSAFE_OBJECT_KEYS,
   appendItem,
   forEachOwnArrayEntry,
+  isNonBuiltinRecord,
   isPlainOrDelegatedRecord,
   isPlainRecord,
   normalizeZero,
@@ -443,6 +444,10 @@ assert.equal(safeIsError(createRevokedProxy(new Error('revoked'))), false);
 assert.equal(isPlainOrDelegatedRecord({}), true);
 assert.equal(isPlainOrDelegatedRecord(Object.create(null)), true);
 assert.equal(isPlainOrDelegatedRecord(Object.create({ a: 1 })), true);
+assert.equal(
+  isPlainOrDelegatedRecord(Object.create(Object.create(null))),
+  true
+);
 {
   class CustomBox {
     value = 1;
@@ -468,6 +473,25 @@ assert.equal(isPlainOrDelegatedRecord(Object.create({ a: 1 })), true);
     }
   );
   assert.equal(isPlainOrDelegatedRecord(hostile), false);
+}
+
+// isNonBuiltinRecord
+{
+  class CustomBox {
+    value = 1;
+  }
+  assert.equal(isNonBuiltinRecord({}), true);
+  assert.equal(isNonBuiltinRecord(Object.create(null)), true);
+  assert.equal(isNonBuiltinRecord(new CustomBox()), true);
+  assert.equal(isNonBuiltinRecord(null), false);
+  assert.equal(isNonBuiltinRecord(undefined), false);
+  assert.equal(isNonBuiltinRecord([]), false);
+  assert.equal(isNonBuiltinRecord(new Date()), false);
+  assert.equal(isNonBuiltinRecord(/abc/), false);
+  assert.equal(isNonBuiltinRecord(new Map()), false);
+  assert.equal(isNonBuiltinRecord(new Set()), false);
+  assert.equal(isNonBuiltinRecord(new Error('x')), false);
+  assert.equal(isNonBuiltinRecord(createRevokedProxy({})), false);
 }
 
 // setOwnProperty

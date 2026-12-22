@@ -1,3 +1,11 @@
+import {
+  appendItem,
+  isPlainRecord,
+  normalizeZero,
+  safeIsArray,
+  sanitizeLoneSurrogates,
+  setOwnProperty,
+} from './client-guards';
 // The size picker of a watchlist entry that names a whole Item (DOS/Rate#1278).
 // Price alerts stay per size (design doc Q5): while `RATE_ITEM_MODEL` is on,
 // the watchlist API answers such an entry with `size_required`, and a save
@@ -11,31 +19,6 @@ const UNSAFE_KEYS: ReadonlySet<string> = new Set([
 const VALID_SLUG_RE = /^[a-zA-Z0-9._-]{1,120}$/;
 const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
 const DECIMAL_NUMBER_RE = /^[+-]?(?:\d+(?:\.\d+)?|\.\d+)$/;
-const HAS_LONE_SURROGATE_RE =
-  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
-const LONE_SURROGATE_GLOBAL_RE =
-  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
-
-function safeIsArray(value: unknown): value is readonly unknown[] {
-  try {
-    return Array.isArray(value);
-  } catch {
-    return false;
-  }
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (value === null || typeof value !== 'object' || safeIsArray(value)) {
-    return false;
-  }
-  let proto: unknown;
-  try {
-    proto = Object.getPrototypeOf(value);
-  } catch {
-    return false;
-  }
-  return proto === Object.prototype || proto === null;
-}
 
 function ownProp(obj: unknown, key: string): unknown {
   if (!isPlainRecord(obj) || UNSAFE_KEYS.has(key)) return undefined;
@@ -44,32 +27,6 @@ function ownProp(obj: unknown, key: string): unknown {
   } catch {
     return undefined;
   }
-}
-
-function setOwnProperty<T extends object>(
-  target: T,
-  key: PropertyKey,
-  value: unknown
-): void {
-  const desc = Object.create(null) as PropertyDescriptor;
-  desc.value = value;
-  desc.writable = true;
-  desc.enumerable = true;
-  desc.configurable = true;
-  Object.defineProperty(target, key, desc);
-}
-
-function appendItem<T>(list: T[], item: T): void {
-  setOwnProperty(list, list.length, item);
-}
-
-function normalizeZero(value: number): number {
-  return Object.is(value, -0) ? 0 : value;
-}
-
-function sanitizeLoneSurrogates(value: string): string {
-  if (!HAS_LONE_SURROGATE_RE.test(value)) return value;
-  return value.replace(LONE_SURROGATE_GLOBAL_RE, '');
 }
 
 const MAX_NUMERIC_RAW_LEN = 64;

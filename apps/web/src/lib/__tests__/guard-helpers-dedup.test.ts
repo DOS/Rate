@@ -4,11 +4,10 @@ import { dirname, join, relative } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-// DOS/Rate#4605: Guard ratchet preventing new local copies of the 7 shared
+// DOS/Rate#4605: Guard ratchet preventing any local copies of the 7 shared
 // defensive helper functions defined canonically in `src/lib/client-guards.ts`.
-// Phase 1 consolidated `components/` and `proxy.ts` to 0.
-// Phase 2 (`app/`, `server/`) and Phase 3 (`lib/`) will drive the remaining
-// bucket caps down to 0.
+// All non-test directories (`components/`, `proxy.ts`, `app/`, `server/`, `lib/`)
+// are consolidated to 0; any new local copy fails CI immediately.
 
 const GUARD_HELPER_NAMES = [
   'isPlainRecord',
@@ -24,7 +23,7 @@ const BUCKET_CAPS: Readonly<Record<string, number>> = {
   components: 0,
   proxy: 0,
   app: 0,
-  lib: 382,
+  lib: 0,
   server: 0,
   other: 0,
 };

@@ -1,3 +1,4 @@
+import { appendItem, isPlainRecord, safeIsArray } from './client-guards';
 // Compare, versus and watchlist per Item (DOS/Rate#1156; design doc
 // `Docs/Proposals/2026-10-27-item-variant-listing-model.md`, 5.1). Pure: the
 // server layer resolves slugs and applies these only while
@@ -45,27 +46,6 @@ const LONE_SURROGATE_RE =
 const HAS_LONE_SURROGATE_RE =
   /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
 
-function safeIsArray(value: unknown): value is readonly unknown[] {
-  try {
-    return Array.isArray(value);
-  } catch {
-    return false;
-  }
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (value === null || typeof value !== 'object' || safeIsArray(value)) {
-    return false;
-  }
-  let proto: unknown;
-  try {
-    proto = Object.getPrototypeOf(value);
-  } catch {
-    return false;
-  }
-  return proto === Object.prototype || proto === null;
-}
-
 function safeOwnProp(record: unknown, key: string): unknown {
   if (!isPlainRecord(record) || UNSAFE_KEYS.has(key)) return undefined;
   try {
@@ -106,15 +86,6 @@ function safeArrayLength(arr: readonly unknown[]): number {
   } catch {
     return 0;
   }
-}
-
-function appendItem<T>(list: T[], item: T): void {
-  const desc = Object.create(null) as PropertyDescriptor;
-  desc.value = item;
-  desc.writable = true;
-  desc.enumerable = true;
-  desc.configurable = true;
-  Object.defineProperty(list, list.length, desc);
 }
 
 function readOwnArrayItems(raw: unknown, maxItems = MAX_ARRAY_SCAN): unknown[] {

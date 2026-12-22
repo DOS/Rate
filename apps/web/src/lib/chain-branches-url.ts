@@ -4,6 +4,11 @@ import type {
   LocationProvinceFacet,
 } from '@repo/shared-data/rules';
 import { sanitizePlaceAdminCode } from './place-display';
+import {
+  isPlainOrDelegatedRecord,
+  normalizeZero,
+  safeIsArray,
+} from './client-guards';
 
 export const DEFAULT_CHAIN_BRANCH_SORT: ChainBranchSortOption = 'rating_desc';
 export const DEFAULT_CHAIN_BRANCH_PAGE_SIZE = 24;
@@ -73,40 +78,6 @@ export interface ChainBranchesHistoryLike {
   ) => void;
 }
 
-function safeIsArray(value: unknown): value is readonly unknown[] {
-  try {
-    return Array.isArray(value);
-  } catch {
-    return false;
-  }
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (value === null || typeof value !== 'object' || safeIsArray(value)) {
-    return false;
-  }
-  let proto: unknown;
-  try {
-    proto = Object.getPrototypeOf(value);
-  } catch {
-    return false;
-  }
-  if (proto === Object.prototype || proto === null) {
-    return true;
-  }
-  if (typeof proto === 'object') {
-    try {
-      return (
-        Object.getPrototypeOf(proto) === Object.prototype &&
-        !Object.hasOwn(proto, 'constructor')
-      );
-    } catch {
-      return false;
-    }
-  }
-  return false;
-}
-
 function ownProp(obj: Record<string, unknown>, key: string): unknown {
   if (UNSAFE_KEYS.has(key)) return undefined;
   try {
@@ -159,10 +130,6 @@ function isNativeURLSearchParams(value: unknown): value is URLSearchParams {
   } catch {
     return false;
   }
-}
-
-function normalizeZero(value: number): number {
-  return Object.is(value, -0) ? 0 : value;
 }
 
 function truncateUtf16Safe(value: string, maxUnits: number): string {
@@ -349,7 +316,7 @@ function findMatchingProvinceFacet(
     } catch {
       continue;
     }
-    if (!isPlainRecord(entry)) continue;
+    if (!isPlainOrDelegatedRecord(entry)) continue;
     const code = ownProp(entry, 'code');
     if (typeof code === 'string' && code === provinceCode) {
       return {
@@ -388,7 +355,7 @@ function findMatchingDistrictFacet(
     } catch {
       continue;
     }
-    if (!isPlainRecord(entry)) continue;
+    if (!isPlainOrDelegatedRecord(entry)) continue;
     const pCode = ownProp(entry, 'province_code');
     const dCode = ownProp(entry, 'code');
     if (
@@ -407,7 +374,7 @@ function findMatchingDistrictFacet(
 }
 
 function readSafeStateInput(state: unknown): ChainBranchesUrlState {
-  if (!isPlainRecord(state)) {
+  if (!isPlainOrDelegatedRecord(state)) {
     return { ...DEFAULT_CHAIN_BRANCHES_URL_STATE };
   }
   const cleanProvince = normalizeFacetCode(ownProp(state, 'provinceCode'));
@@ -443,7 +410,7 @@ export function resolveChainBranchesMaxPage(options: {
   readonly total: number;
   readonly pageSize?: number;
 }): number {
-  if (!isPlainRecord(options)) return 1;
+  if (!isPlainOrDelegatedRecord(options)) return 1;
   const rawPageSize = ownProp(options, 'pageSize');
   const flooredPageSize =
     typeof rawPageSize === 'number' && Number.isFinite(rawPageSize)
@@ -508,7 +475,7 @@ export function parseChainBranchesUrlState(
   options: ParseChainBranchesUrlOptions
 ): ChainBranchesUrlState {
   const params = toFirstParamMap(search);
-  const safeOptions = isPlainRecord(options) ? options : null;
+  const safeOptions = isPlainOrDelegatedRecord(options) ? options : null;
   const provinces = safeOptions ? ownProp(safeOptions, 'provinces') : undefined;
   const districts = safeOptions ? ownProp(safeOptions, 'districts') : undefined;
   const rawTotal = safeOptions ? ownProp(safeOptions, 'total') : undefined;

@@ -2,6 +2,12 @@ import {
   parseRelationFilterParamName,
   type RelationTypeCode,
 } from '@repo/shared-data/rules';
+import {
+  appendItem,
+  isPlainRecord,
+  safeIsArray,
+  setOwnProperty,
+} from './client-guards';
 
 const UNSAFE_KEYS: ReadonlySet<string> = new Set([
   '__proto__',
@@ -19,44 +25,6 @@ const UUID_REGEX =
 const SAFE_SLUG_REGEX = /^[a-z0-9][a-z0-9._-]{0,119}$/;
 const SAFE_CATEGORY_SLUG_REGEX = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const CONTROL_CHAR_REPLACE_RE = /\p{Cc}+/gu;
-
-function safeIsArray(value: unknown): value is readonly unknown[] {
-  try {
-    return Array.isArray(value);
-  } catch {
-    return false;
-  }
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (value === null || typeof value !== 'object' || safeIsArray(value)) {
-    return false;
-  }
-  let proto: unknown;
-  try {
-    proto = Object.getPrototypeOf(value);
-  } catch {
-    return false;
-  }
-  return proto === Object.prototype || proto === null;
-}
-
-function setOwnProperty<T extends object>(
-  target: T,
-  key: PropertyKey,
-  value: unknown
-): void {
-  const desc = Object.create(null) as PropertyDescriptor;
-  desc.value = value;
-  desc.writable = true;
-  desc.enumerable = true;
-  desc.configurable = true;
-  Object.defineProperty(target, key, desc);
-}
-
-function appendItem<T>(list: T[], item: T): void {
-  setOwnProperty(list, list.length, item);
-}
 
 function isArrayIndexKey(key: string, length: number): boolean {
   if (!ARRAY_INDEX_RE.test(key)) return false;

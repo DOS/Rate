@@ -1,3 +1,4 @@
+import { appendItem, safeIsArray, setOwnProperty } from './client-guards';
 /** Elements that can take keyboard focus, before the visibility check. */
 const FOCUSABLE_SELECTOR = [
   'a[href]',
@@ -15,31 +16,6 @@ const UNSAFE_KEYS: ReadonlySet<string> = new Set([
 ]);
 
 const INDEX_KEY_RE = /^(?:0|[1-9]\d*)$/;
-
-function safeIsArray(value: unknown): value is readonly unknown[] {
-  try {
-    return Array.isArray(value);
-  } catch {
-    return false;
-  }
-}
-
-function setOwnProperty<T extends object>(
-  target: T,
-  key: PropertyKey,
-  value: unknown
-): void {
-  const desc = Object.create(null) as PropertyDescriptor;
-  desc.value = value;
-  desc.writable = true;
-  desc.enumerable = true;
-  desc.configurable = true;
-  Object.defineProperty(target, key, desc);
-}
-
-function appendItem<T>(target: T[], item: T): void {
-  setOwnProperty(target, target.length, item);
-}
 
 function denseArrayItems<T>(items: unknown): T[] {
   if (!safeIsArray(items)) return [];

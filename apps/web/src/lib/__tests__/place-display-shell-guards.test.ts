@@ -290,8 +290,8 @@ describe('place-display client slice boundary & guard suite (DOS/Rate#4010)', ()
 
     assert.deepEqual(
       runtimeImports.map((imp) => imp.specifier),
-      ['./locale-format'],
-      'place-display.ts must import ONLY ./locale-format at runtime'
+      ['./locale-format', './client-guards'],
+      'place-display.ts must import ONLY ./locale-format and ./client-guards at runtime'
     );
     assert.deepEqual(runtimeImports[0]?.importedNames, ['formatListingPrice']);
     assert.doesNotMatch(

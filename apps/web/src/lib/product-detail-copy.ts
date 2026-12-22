@@ -2,6 +2,11 @@ import { MAX_VALID_VND_PRICE } from './rate-domain-shell';
 import type { BayesianRatingSummary } from './rate-api';
 import type { RadarSignal } from './deal-radar';
 import { formatNumber, formatPlainPercent } from './locale-format';
+import {
+  isPlainOrDelegatedRecord,
+  normalizeZero,
+  sanitizeLoneSurrogates,
+} from './client-guards';
 
 // rate-api and the deal radar build `tierLabelVi` / `explanationVi` in
 // Vietnamese only. The product page rebuilds them from the structured fields
@@ -20,10 +25,6 @@ const UNSAFE_KEYS: ReadonlySet<string> = new Set([
   'prototype',
 ]);
 
-const HAS_LONE_SURROGATE_RE =
-  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
-const LONE_SURROGATE_GLOBAL_RE =
-  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
 const WHITESPACE_CONTROL_CHAR_RE = /[\t\n\v\f\r\u0085]/g;
 const COPY_CONTROL_CHAR_RE = /\p{Cc}/gu;
 const WHITESPACE_RUN_GLOBAL_RE = /\s+/g;
@@ -33,46 +34,13 @@ const GENERIC_VARIANT_NAME_RE = /^(?:standard|default|tiêu chuẩn|mặc địn
 const MAX_VARIANT_NAME_RAW_LEN = 512;
 const MAX_LOCALE_INPUT_LEN = 128;
 
-function safeIsArray(value: unknown): value is readonly unknown[] {
-  try {
-    return Array.isArray(value);
-  } catch {
-    return false;
-  }
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (value === null || typeof value !== 'object' || safeIsArray(value)) {
-    return false;
-  }
-  try {
-    const proto = Object.getPrototypeOf(value);
-    if (proto === Object.prototype || proto === null) return true;
-    return (
-      Object.getPrototypeOf(proto) === Object.prototype &&
-      !Object.hasOwn(proto, 'constructor')
-    );
-  } catch {
-    return false;
-  }
-}
-
 function ownProp(obj: unknown, key: string): unknown {
-  if (!isPlainRecord(obj) || UNSAFE_KEYS.has(key)) return undefined;
+  if (!isPlainOrDelegatedRecord(obj) || UNSAFE_KEYS.has(key)) return undefined;
   try {
     return Object.hasOwn(obj, key) ? obj[key] : undefined;
   } catch {
     return undefined;
   }
-}
-
-function normalizeZero(value: number): number {
-  return Object.is(value, -0) ? 0 : value;
-}
-
-function sanitizeLoneSurrogates(value: string): string {
-  if (!HAS_LONE_SURROGATE_RE.test(value)) return value;
-  return value.replace(LONE_SURROGATE_GLOBAL_RE, '');
 }
 
 function safeLocaleInput(locale: unknown): string | undefined {
@@ -128,7 +96,7 @@ function parseDecimalDetailNumber(value: unknown): number {
 export function bayesianTierKey(
   summary: Pick<BayesianRatingSummary, 'confidenceTier' | 'effectiveWeightSum'>
 ): BayesianTierKey {
-  if (!isPlainRecord(summary)) return 'bayesianTierPrior';
+  if (!isPlainOrDelegatedRecord(summary)) return 'bayesianTierPrior';
   const tier = ownProp(summary, 'confidenceTier');
   switch (tier) {
     case 'high':
@@ -212,13 +180,13 @@ export function radarExplanation(
   signal: Pick<RadarSignal, 'verdict' | 'genuineDeal' | 'fakeSaleTrap'>,
   locale?: string | null
 ): RadarExplanation | null {
-  if (!isPlainRecord(signal)) return null;
+  if (!isPlainOrDelegatedRecord(signal)) return null;
   const safeLocale = safeLocaleInput(locale);
   const verdict = ownProp(signal, 'verdict');
 
   if (verdict === 'genuine_deal') {
     const deal = ownProp(signal, 'genuineDeal');
-    if (!isPlainRecord(deal)) return null;
+    if (!isPlainOrDelegatedRecord(deal)) return null;
     // No offer count, no sentence: never print a number we do not know.
     const count = offerCountString(ownProp(deal, 'marketOfferCount'));
     if (count == null) return null;
@@ -236,7 +204,7 @@ export function radarExplanation(
 
   if (verdict === 'fake_sale_trap') {
     const trap = ownProp(signal, 'fakeSaleTrap');
-    if (!isPlainRecord(trap)) return null;
+    if (!isPlainOrDelegatedRecord(trap)) return null;
     const priceOriginal = ownProp(trap, 'priceOriginal');
     if (priceOriginal == null) return null;
     const current = parseDecimalDetailNumber(ownProp(trap, 'priceCurrent'));

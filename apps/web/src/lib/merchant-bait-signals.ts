@@ -1,3 +1,4 @@
+import { isPlainRecord, safeIsArray } from './client-guards';
 export const BAIT_PRICE_REASON_CODE = 'HIGH_BAIT_PRICE_LISTING_RATIO';
 export const SEO_BAIT_OOS_REASON_CODE = 'SEO_BAIT_OUT_OF_STOCK_PATTERN';
 export const COMMUNITY_BAIT_WARNING_MIN_REPORTERS = 3;
@@ -66,26 +67,6 @@ export const EMPTY_MERCHANT_BAIT_SIGNAL: MerchantBaitPriceSignal =
     hasCommunityBaitWarning: false,
     hasAnyBaitWarning: false,
   });
-
-function safeIsArray(value: unknown): value is readonly unknown[] {
-  try {
-    return Array.isArray(value);
-  } catch {
-    return false;
-  }
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (value === null || typeof value !== 'object' || safeIsArray(value)) {
-    return false;
-  }
-  try {
-    const proto = Object.getPrototypeOf(value);
-    return proto === Object.prototype || proto === null;
-  } catch {
-    return false;
-  }
-}
 
 function ownProp(obj: unknown, key: string): unknown {
   if (!isPlainRecord(obj) || UNSAFE_KEYS.has(key)) return undefined;

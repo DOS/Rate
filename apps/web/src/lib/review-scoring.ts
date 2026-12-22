@@ -16,6 +16,14 @@ import {
 } from '@repo/shared-data/rules';
 import { REVIEW_IMAGES_MAX, parseFiniteNumericSpec } from './rate-domain-shell';
 import { roundScore } from './rating-display';
+import {
+  appendItem,
+  isPlainRecord,
+  normalizeZero,
+  safeIsArray,
+  sanitizeLoneSurrogates,
+  setSafeOwnProperty,
+} from './client-guards';
 
 const UNSAFE_KEYS: ReadonlySet<string> = new Set([
   '__proto__',
@@ -23,8 +31,6 @@ const UNSAFE_KEYS: ReadonlySet<string> = new Set([
   'prototype',
 ]);
 const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
-const LONE_SURROGATE_RE =
-  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
 const HAS_LONE_SURROGATE_RE =
   /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
 const RADIX_PREFIX_RE = /^[+-]?0[xbo]/i;
@@ -32,27 +38,6 @@ const CONTROL_CHARS_RE = /\p{Cc}+/gu;
 const HAS_WHITESPACE_OR_CONTROL_RE = /[\s\p{Cc}]/u;
 const MAX_SAFE_REVIEW_COUNT = Math.floor(Number.MAX_SAFE_INTEGER / 4);
 const MAX_TRUST_REVIEW_POINTS = 256;
-
-function safeIsArray(value: unknown): value is readonly unknown[] {
-  try {
-    return Array.isArray(value);
-  } catch {
-    return false;
-  }
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (value === null || typeof value !== 'object' || safeIsArray(value)) {
-    return false;
-  }
-  let proto: unknown;
-  try {
-    proto = Object.getPrototypeOf(value);
-  } catch {
-    return false;
-  }
-  return proto === Object.prototype || proto === null;
-}
 
 function safeOwnProp(obj: unknown, key: string): unknown {
   if (!isPlainRecord(obj) || UNSAFE_KEYS.has(key)) return undefined;
@@ -99,39 +84,6 @@ function forEachDenseArrayItem(
     }
     if (visitor(item) === false) break;
   }
-}
-
-function appendItem<T>(list: T[], item: T): void {
-  const desc = Object.create(null) as PropertyDescriptor;
-  desc.value = item;
-  desc.writable = true;
-  desc.enumerable = true;
-  desc.configurable = true;
-  Object.defineProperty(list, list.length, desc);
-}
-
-function setOwnProperty(
-  target: Record<string, unknown>,
-  key: string,
-  value: unknown
-): void {
-  if (UNSAFE_KEYS.has(key)) return;
-  const desc = Object.create(null) as PropertyDescriptor;
-  desc.value = value;
-  desc.writable = true;
-  desc.enumerable = true;
-  desc.configurable = true;
-  Object.defineProperty(target, key, desc);
-}
-
-function normalizeZero(value: number): number {
-  return Object.is(value, -0) ? 0 : value;
-}
-
-function sanitizeLoneSurrogates(value: string): string {
-  return HAS_LONE_SURROGATE_RE.test(value)
-    ? value.replace(LONE_SURROGATE_RE, '')
-    : value;
 }
 
 function safeString(value: unknown): string {
@@ -589,23 +541,35 @@ export function evaluateReviewTrustAssessment(
           const methodVal = safeOwnProp(pt, 'method');
           const criterionKeyVal = safeOwnProp(pt, 'criterion_key');
           if (typeof bodyVal === 'string') {
-            setOwnProperty(cleanPt, 'body', sanitizeLoneSurrogates(bodyVal));
+            setSafeOwnProperty(
+              cleanPt,
+              'body',
+              sanitizeLoneSurrogates(bodyVal)
+            );
           }
           if (typeof textVal === 'string') {
-            setOwnProperty(cleanPt, 'text', sanitizeLoneSurrogates(textVal));
+            setSafeOwnProperty(
+              cleanPt,
+              'text',
+              sanitizeLoneSurrogates(textVal)
+            );
           }
           if (typeof kindVal === 'string') {
-            setOwnProperty(cleanPt, 'kind', sanitizeLoneSurrogates(kindVal));
+            setSafeOwnProperty(
+              cleanPt,
+              'kind',
+              sanitizeLoneSurrogates(kindVal)
+            );
           }
           if (typeof methodVal === 'string') {
-            setOwnProperty(
+            setSafeOwnProperty(
               cleanPt,
               'method',
               sanitizeLoneSurrogates(methodVal)
             );
           }
           if (typeof criterionKeyVal === 'string' || criterionKeyVal === null) {
-            setOwnProperty(
+            setSafeOwnProperty(
               cleanPt,
               'criterion_key',
               typeof criterionKeyVal === 'string'

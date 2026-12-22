@@ -1,3 +1,4 @@
+import { appendItem, normalizeZero } from './client-guards';
 /**
  * Per-request step timings for a `Server-Timing` header (DOS/Rate#1353), so a
  * slow API answer shows which database round trip took the time without
@@ -26,27 +27,6 @@ const UNSAFE_KEYS: ReadonlySet<string> = new Set([
   'constructor',
   'prototype',
 ]);
-
-function normalizeZero(value: number): number {
-  return Object.is(value, -0) ? 0 : value;
-}
-
-function setOwnProperty<T extends object>(
-  target: T,
-  key: PropertyKey,
-  value: unknown
-): void {
-  const desc = Object.create(null) as PropertyDescriptor;
-  desc.value = value;
-  desc.writable = true;
-  desc.enumerable = true;
-  desc.configurable = true;
-  Object.defineProperty(target, key, desc);
-}
-
-function appendItem<T>(list: T[], item: T): void {
-  setOwnProperty(list, list.length, item);
-}
 
 function safeIsMap(value: unknown): value is Map<unknown, unknown> {
   try {

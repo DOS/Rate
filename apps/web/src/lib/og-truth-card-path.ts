@@ -16,6 +16,9 @@ import {
   normalizeZero,
   safeIsArray,
   stripLoneSurrogates,
+  appendItem,
+  isPlainOrDelegatedRecord,
+  setOwnProperty,
 } from './client-guards';
 import { isValidComboSlugToken } from './combo-cart-links';
 
@@ -118,46 +121,14 @@ const DISALLOWED_OG_SLUG_TOKENS = new Set([
   ),
 ]);
 
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (value === null || typeof value !== 'object' || safeIsArray(value)) {
-    return false;
-  }
-  try {
-    const proto = Object.getPrototypeOf(value);
-    if (proto === Object.prototype || proto === null) return true;
-    return (
-      Object.getPrototypeOf(proto) === Object.prototype &&
-      !Object.hasOwn(proto, 'constructor')
-    );
-  } catch {
-    return false;
-  }
-}
-
 function ownProp(obj: unknown, key: string): unknown {
-  if (!isPlainRecord(obj) || UNSAFE_OBJECT_KEYS.has(key)) return undefined;
+  if (!isPlainOrDelegatedRecord(obj) || UNSAFE_OBJECT_KEYS.has(key))
+    return undefined;
   try {
     return Object.hasOwn(obj, key) ? obj[key] : undefined;
   } catch {
     return undefined;
   }
-}
-
-function setOwnProperty<T extends object>(
-  target: T,
-  key: PropertyKey,
-  value: unknown
-): void {
-  const desc = Object.create(null) as PropertyDescriptor;
-  desc.value = value;
-  desc.writable = true;
-  desc.enumerable = true;
-  desc.configurable = true;
-  Object.defineProperty(target, key, desc);
-}
-
-function appendItem<T>(list: T[], item: T): void {
-  setOwnProperty(list, list.length, item);
 }
 
 function isArrayIndexKey(key: string, length: number): boolean {
@@ -332,7 +303,7 @@ export function parseOgVersusPair(
 }
 
 export function buildOgTruthCardPath(target: OgTruthCardTarget): string {
-  if (!isPlainRecord(target)) return SHARE_IMAGE.url;
+  if (!isPlainOrDelegatedRecord(target)) return SHARE_IMAGE.url;
   const locale = normalizeOgLocale(ownProp(target, 'locale'));
   const rawFormat = ownProp(target, 'format');
   const format: OgTruthCardFormat = rawFormat === 'social' ? 'social' : 'og';
@@ -461,7 +432,7 @@ export function buildBusinessOgTruthCardPath(
   if (typeof options === 'string') {
     setOwnProperty(target, 'locale', options);
   } else if (options !== null && options !== undefined) {
-    if (!isPlainRecord(options)) {
+    if (!isPlainOrDelegatedRecord(options)) {
       return SHARE_IMAGE.url;
     }
     const rawLocale = ownProp(options, 'locale');

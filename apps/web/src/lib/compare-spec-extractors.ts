@@ -9,6 +9,7 @@
  */
 import type { MasterProduct as SharedMasterProduct } from '@repo/shared-data';
 import { parseFiniteNumericSpec } from './rate-domain-shell';
+import { isPlainOrDelegatedRecord, normalizeZero } from './client-guards';
 
 const DANGEROUS_PROP_KEYS: ReadonlySet<string> = new Set([
   '__proto__',
@@ -24,34 +25,6 @@ const MAX_COMPARE_RAM_GB = 2048;
 const MAX_COMPARE_STORAGE_GB = 65536;
 const MAX_COMPARE_BATTERY_MAH = 100_000;
 
-function normalizeZero(value: number): number {
-  return Object.is(value, -0) ? 0 : value;
-}
-
-function safeIsArray(value: unknown): value is readonly unknown[] {
-  try {
-    return Array.isArray(value);
-  } catch {
-    return false;
-  }
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (value === null || typeof value !== 'object' || safeIsArray(value)) {
-    return false;
-  }
-  try {
-    const proto = Object.getPrototypeOf(value);
-    if (proto === Object.prototype || proto === null) return true;
-    return (
-      Object.getPrototypeOf(proto) === Object.prototype &&
-      !Object.hasOwn(proto, 'constructor')
-    );
-  } catch {
-    return false;
-  }
-}
-
 function safeGetOwn(obj: Record<string, unknown>, key: string): unknown {
   if (DANGEROUS_PROP_KEYS.has(key)) return undefined;
   try {
@@ -66,7 +39,7 @@ function safeGetOwnRecord(
   key: string
 ): Record<string, unknown> | null {
   const value = safeGetOwn(obj, key);
-  return isPlainRecord(value) ? value : null;
+  return isPlainOrDelegatedRecord(value) ? value : null;
 }
 
 function toBoundedKeySpecText(value: unknown, maxLen = 256): string {
@@ -103,7 +76,7 @@ export function resolveCompareDisplaySizeInch(
     'screen_size_inch' | 'specifications' | 'key_specs'
   >
 ): number | null {
-  if (!isPlainRecord(p)) return null;
+  if (!isPlainOrDelegatedRecord(p)) return null;
   const specs = safeGetOwnRecord(p, 'specifications');
   const display = specs ? safeGetOwnRecord(specs, 'display') : null;
   const fromSpecs = toPositiveFiniteSpec(
@@ -140,7 +113,7 @@ export function resolveCompareDisplaySizeInch(
 export function resolveCompareRamGb(
   p: Pick<SharedMasterProduct, 'ram_gb' | 'specifications' | 'key_specs'>
 ): number | null {
-  if (!isPlainRecord(p)) return null;
+  if (!isPlainOrDelegatedRecord(p)) return null;
   const fromTop = toPositiveFiniteSpec(
     safeGetOwn(p, 'ram_gb'),
     0,
@@ -175,7 +148,7 @@ export function resolveCompareRamGb(
 export function resolveCompareStorageGb(
   p: Pick<SharedMasterProduct, 'storage_gb' | 'specifications' | 'key_specs'>
 ): number | null {
-  if (!isPlainRecord(p)) return null;
+  if (!isPlainOrDelegatedRecord(p)) return null;
   const fromTop = toPositiveFiniteSpec(
     safeGetOwn(p, 'storage_gb'),
     0,
@@ -216,7 +189,7 @@ export function resolveCompareMemoryScore(
     'ram_gb' | 'storage_gb' | 'specifications' | 'key_specs'
   >
 ): number {
-  if (!isPlainRecord(p)) return 0;
+  if (!isPlainOrDelegatedRecord(p)) return 0;
   const ram = resolveCompareRamGb(p) ?? 0;
   const rom = resolveCompareStorageGb(p) ?? 0;
   const score = ram * 1000 + rom;
@@ -226,7 +199,7 @@ export function resolveCompareMemoryScore(
 export function resolveCompareBatteryMah(
   p: Pick<SharedMasterProduct, 'battery_mah' | 'specifications' | 'key_specs'>
 ): number | null {
-  if (!isPlainRecord(p)) return null;
+  if (!isPlainOrDelegatedRecord(p)) return null;
   const specs = safeGetOwnRecord(p, 'specifications');
   const battery = specs ? safeGetOwnRecord(specs, 'battery') : null;
   const fromSpecs = toPositiveFiniteSpec(

@@ -10,6 +10,13 @@
 import type { MasterProduct } from '@repo/shared-data';
 import { listingCurrencyForCategory } from './listing-price-currency';
 import { roundScore } from './rating-display';
+import {
+  appendItem,
+  isPlainRecord,
+  normalizeZero,
+  safeIsArray,
+  sanitizeLoneSurrogates,
+} from './client-guards';
 
 const UNSAFE_KEYS: ReadonlySet<string> = new Set([
   '__proto__',
@@ -17,34 +24,11 @@ const UNSAFE_KEYS: ReadonlySet<string> = new Set([
   'prototype',
 ]);
 const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
-const LONE_SURROGATE_RE =
-  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
 const HAS_LONE_SURROGATE_RE =
   /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
 const RADIX_PREFIX_RE = /^[+-]?0[xbo]/i;
 const CONTROL_CHARS_RE = /\p{Cc}+/gu;
 const HAS_WHITESPACE_OR_CONTROL_RE = /[\s\p{Cc}]/u;
-
-function safeIsArray(value: unknown): value is readonly unknown[] {
-  try {
-    return Array.isArray(value);
-  } catch {
-    return false;
-  }
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (value === null || typeof value !== 'object' || safeIsArray(value)) {
-    return false;
-  }
-  let proto: unknown;
-  try {
-    proto = Object.getPrototypeOf(value);
-  } catch {
-    return false;
-  }
-  return proto === Object.prototype || proto === null;
-}
 
 function safeOwnProp(obj: unknown, key: string): unknown {
   if (!isPlainRecord(obj) || UNSAFE_KEYS.has(key)) return undefined;
@@ -91,25 +75,6 @@ function forEachDenseArrayItem(
     }
     if (visitor(item) === false) break;
   }
-}
-
-function appendItem<T>(list: T[], item: T): void {
-  const desc = Object.create(null) as PropertyDescriptor;
-  desc.value = item;
-  desc.writable = true;
-  desc.enumerable = true;
-  desc.configurable = true;
-  Object.defineProperty(list, list.length, desc);
-}
-
-function normalizeZero(value: number): number {
-  return Object.is(value, -0) ? 0 : value;
-}
-
-function sanitizeLoneSurrogates(value: string): string {
-  return HAS_LONE_SURROGATE_RE.test(value)
-    ? value.replace(LONE_SURROGATE_RE, '')
-    : value;
 }
 
 function truncateUtf16Safe(value: string, maxUnits: number): string {

@@ -74,11 +74,37 @@ export function isPlainOrDelegatedRecord(
   try {
     const proto = Object.getPrototypeOf(value);
     if (proto === Object.prototype || proto === null) return true;
-    return (
-      typeof proto === 'object' &&
-      Object.getPrototypeOf(proto) === Object.prototype &&
-      !Object.hasOwn(proto, 'constructor')
-    );
+    if (typeof proto !== 'object' || Object.hasOwn(proto, 'constructor')) {
+      return false;
+    }
+    const parentProto = Object.getPrototypeOf(proto);
+    return parentProto === Object.prototype || parentProto === null;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Accepts any non-null object that is not an Array, Date, RegExp, Map, Set,
+ * or Error, while still failing closed on revoked or throwing Proxies.
+ */
+export function isNonBuiltinRecord(
+  value: unknown
+): value is Record<string, unknown> {
+  if (typeof value !== 'object' || value === null) return false;
+  try {
+    if (
+      Array.isArray(value) ||
+      value instanceof Date ||
+      value instanceof RegExp ||
+      value instanceof Map ||
+      value instanceof Set ||
+      value instanceof Error
+    ) {
+      return false;
+    }
+    Object.getPrototypeOf(value);
+    return true;
   } catch {
     return false;
   }

@@ -30,6 +30,14 @@ import {
   type OgTruthCardLocale,
   type OgTruthCardTarget,
 } from './og-truth-card-path';
+import {
+  appendItem,
+  isPlainOrDelegatedRecord,
+  normalizeZero,
+  safeIsArray,
+  sanitizeLoneSurrogates,
+  setOwnProperty,
+} from './client-guards';
 
 export {
   OG_COMBO_SHIPPING_PRESETS,
@@ -75,8 +83,6 @@ const WHITESPACE_GLOBAL_RE = /\s+/g;
 const HAS_WHITESPACE_RE = /\s/;
 const HAS_LONE_SURROGATE_RE =
   /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
-const LONE_SURROGATE_GLOBAL_RE =
-  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
 const DANGLING_JOINER_RE = /(?<!\s)\s+(vs|và|-|\+|\||:)$/u;
 const INCH_WORD_RE = /^(?:inch|in)$/iu;
 const LEADING_SLASHES_RE = /^\/+/;
@@ -135,7 +141,7 @@ export interface RobotsMetadata {
 export function buildRobotsMetadata(
   options?: RobotsMetadataOptions
 ): RobotsMetadata {
-  const record = isPlainRecord(options) ? options : null;
+  const record = isPlainOrDelegatedRecord(options) ? options : null;
   const rawIndex = record ? ownProp(record, 'index') : undefined;
   const rawNoIndex = record ? ownProp(record, 'noIndex') : undefined;
   const rawFollow = record ? ownProp(record, 'follow') : undefined;
@@ -332,54 +338,13 @@ export function buildExpertAggregateRatingJsonLd(
   return buildAggregateRatingJsonLd(ratingValue, expertReviewCount);
 }
 
-function safeIsArray(value: unknown): value is readonly unknown[] {
-  try {
-    return Array.isArray(value);
-  } catch {
-    return false;
-  }
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (value === null || typeof value !== 'object' || safeIsArray(value)) {
-    return false;
-  }
-  try {
-    const proto = Object.getPrototypeOf(value);
-    if (proto === Object.prototype || proto === null) return true;
-    return (
-      Object.getPrototypeOf(proto) === Object.prototype &&
-      !Object.hasOwn(proto, 'constructor')
-    );
-  } catch {
-    return false;
-  }
-}
-
 function ownProp(obj: unknown, key: string): unknown {
-  if (!isPlainRecord(obj) || UNSAFE_KEYS.has(key)) return undefined;
+  if (!isPlainOrDelegatedRecord(obj) || UNSAFE_KEYS.has(key)) return undefined;
   try {
     return Object.hasOwn(obj, key) ? obj[key] : undefined;
   } catch {
     return undefined;
   }
-}
-
-function setOwnProperty<T extends object>(
-  target: T,
-  key: PropertyKey,
-  value: unknown
-): void {
-  const desc = Object.create(null) as PropertyDescriptor;
-  desc.value = value;
-  desc.writable = true;
-  desc.enumerable = true;
-  desc.configurable = true;
-  Object.defineProperty(target, key, desc);
-}
-
-function appendItem<T>(list: T[], item: T): void {
-  setOwnProperty(list, list.length, item);
 }
 
 function isArrayIndexKey(key: string, length: number): boolean {
@@ -437,15 +402,6 @@ function readOwnArrayItems(raw: unknown, maxItems?: number): unknown[] {
     if (out.length >= cap) return false;
   });
   return out;
-}
-
-function normalizeZero(value: number): number {
-  return Object.is(value, -0) ? 0 : value;
-}
-
-function sanitizeLoneSurrogates(value: string): string {
-  if (!HAS_LONE_SURROGATE_RE.test(value)) return value;
-  return value.replace(LONE_SURROGATE_GLOBAL_RE, '');
 }
 
 /**
@@ -1026,7 +982,7 @@ export interface EntityMetadataTitles {
 export function resolveEntityMetadataTitles(
   input: EntityMetadataTitleInput
 ): EntityMetadataTitles {
-  if (!isPlainRecord(input)) {
+  if (!isPlainOrDelegatedRecord(input)) {
     return { title: '', openGraphTitle: '' };
   }
   const rawLocale = ownProp(input, 'locale');
@@ -1290,7 +1246,7 @@ const OG_LOCALES: ReadonlyMap<OgTruthCardLocale, string> = new Map([
 export function buildOgTruthCardImage(
   target: OgTruthCardTarget & { readonly alt?: string | null }
 ) {
-  if (!isPlainRecord(target)) {
+  if (!isPlainOrDelegatedRecord(target)) {
     return SHARE_IMAGE;
   }
   const relPath = buildOgTruthCardPath(target);
@@ -1352,7 +1308,7 @@ export function defaultTwitterCard(
   } else if (typeof image === 'string') {
     const cleaned = sanitizeLoneSurrogates(image);
     safeImage = cleaned || SHARE_IMAGE;
-  } else if (isPlainRecord(image)) {
+  } else if (isPlainOrDelegatedRecord(image)) {
     const rawUrl = ownProp(image, 'url');
     if (typeof rawUrl === 'string') {
       const cleanUrl = sanitizeLoneSurrogates(rawUrl).trim();
@@ -1559,7 +1515,7 @@ export function sanitizeProductNotesItemList(
   raw: unknown,
   maxItems = 5
 ): ProductNotesItemList | undefined {
-  if (!isPlainRecord(raw)) return undefined;
+  if (!isPlainOrDelegatedRecord(raw)) return undefined;
   if (ownProp(raw, '@type') !== 'ItemList') return undefined;
   const rawElements = ownProp(raw, 'itemListElement');
   if (!safeIsArray(rawElements)) return undefined;
@@ -1569,7 +1525,7 @@ export function sanitizeProductNotesItemList(
       : 5;
   const names: string[] = [];
   forEachOwnArrayItem(rawElements, (entry) => {
-    if (!isPlainRecord(entry)) return;
+    if (!isPlainOrDelegatedRecord(entry)) return;
     const name = ownProp(entry, 'name');
     if (typeof name === 'string') {
       appendItem(names, name);
@@ -1655,7 +1611,7 @@ export function buildVerifiedReviewJsonLdNodes(
       : 3;
   const out: VerifiedReviewJsonLdNode[] = [];
   forEachOwnArrayItem(reviews, (review) => {
-    if (!isPlainRecord(review)) return;
+    if (!isPlainOrDelegatedRecord(review)) return;
     if (ownProp(review, 'include_in_rating') !== true) return;
     const verdict = ownProp(review, 'verdict');
     if (
@@ -1737,17 +1693,17 @@ export function sanitizeVerifiedReviewJsonLdNodes(
       : 3;
   const out: VerifiedReviewJsonLdNode[] = [];
   forEachOwnArrayItem(reviews, (entry) => {
-    if (!isPlainRecord(entry)) return;
+    if (!isPlainOrDelegatedRecord(entry)) return;
     if (ownProp(entry, '@type') !== 'Review') return;
     const rawAuthor = ownProp(entry, 'author');
-    if (!isPlainRecord(rawAuthor)) return;
+    if (!isPlainOrDelegatedRecord(rawAuthor)) return;
     const rawAuthorType = ownProp(rawAuthor, '@type');
     if (rawAuthorType !== 'Person' && rawAuthorType !== 'Organization') return;
     const authorType: 'Person' | 'Organization' = rawAuthorType;
     const authorName = cleanJsonLdText(ownProp(rawAuthor, 'name'), 120);
     if (!authorName) return;
     const rawRatingObj = ownProp(entry, 'reviewRating');
-    if (!isPlainRecord(rawRatingObj)) return;
+    if (!isPlainOrDelegatedRecord(rawRatingObj)) return;
     const rawBest = ownProp(rawRatingObj, 'bestRating');
     if (rawBest !== undefined && rawBest !== 5) return;
     const rawWorst = ownProp(rawRatingObj, 'worstRating');
@@ -1820,7 +1776,7 @@ export function buildExpertReviewJsonLdNodes(
     forEachOwnArrayItem(citations, (citation) => {
       scanned += 1;
       if (scanned > 100) return false;
-      if (!isPlainRecord(citation)) return;
+      if (!isPlainOrDelegatedRecord(citation)) return;
       if (isAutomatedBenchmarkSource(citation)) {
         sawAutomatedBenchmarkCitation = true;
         return;
@@ -2019,7 +1975,7 @@ export function sanitizeJsonLdOffers(
   const top: SanitizedJsonLdOfferNode[] = [];
   const physical = isPhysicalProduct === true;
   forEachOwnArrayItem(offers, (offer) => {
-    if (!isPlainRecord(offer)) return;
+    if (!isPlainOrDelegatedRecord(offer)) return;
     const rawAvailability = ownProp(offer, 'availability');
     const rawPlatform = ownProp(offer, 'platform');
     const rawObservedAt = ownProp(offer, 'observed_at');
@@ -2049,7 +2005,7 @@ export function sanitizeJsonLdOffers(
     const safeUrl = sanitizeHttpsOfferUrl(ownProp(offer, 'url'));
     if (!safeUrl) return;
     const rawMerchant = ownProp(offer, 'merchant');
-    const sellerName = isPlainRecord(rawMerchant)
+    const sellerName = isPlainOrDelegatedRecord(rawMerchant)
       ? cleanJsonLdText(ownProp(rawMerchant, 'name'), 120)
       : '';
     if (!sellerName) return;
@@ -2178,7 +2134,7 @@ function collectCleanTextList(
 export function buildDatasetJsonLd(
   input: DatasetJsonLdInput
 ): DatasetJsonLdNode | null {
-  if (!isPlainRecord(input)) return null;
+  if (!isPlainOrDelegatedRecord(input)) return null;
   const rawPath = ownProp(input, 'path');
   const url = normalizeCanonicalSiteUrl(
     typeof rawPath === 'string' ? rawPath : ''
@@ -2339,7 +2295,7 @@ export function staticPageJsonLd(
   readonly mainEntity?:
     readonly FaqQuestionJsonLdNode[] | { readonly '@id': string };
 } {
-  const record = isPlainRecord(input) ? input : null;
+  const record = isPlainOrDelegatedRecord(input) ? input : null;
   const rawLocale = record ? ownProp(record, 'locale') : undefined;
   const locale: SupportedSeoLocale = rawLocale === 'en' ? 'en' : 'vi';
   const rawPath = record ? ownProp(record, 'path') : undefined;
@@ -2347,7 +2303,7 @@ export function staticPageJsonLd(
   const rawFaq = record ? ownProp(record, 'faq') : undefined;
   const mainEntity: FaqQuestionJsonLdNode[] = [];
   forEachOwnArrayItem(rawFaq, (entry) => {
-    if (!isPlainRecord(entry)) return;
+    if (!isPlainOrDelegatedRecord(entry)) return;
     const question = cleanJsonLdText(ownProp(entry, 'question'), 300);
     const answer = cleanJsonLdText(ownProp(entry, 'answer'), 1000);
     if (!question || !answer) return;
@@ -2472,7 +2428,7 @@ export function buildBreadcrumbListNode(
     readonly item: string;
   }> = [];
   forEachOwnArrayItem(items, (entry) => {
-    if (!isPlainRecord(entry)) return;
+    if (!isPlainOrDelegatedRecord(entry)) return;
     const name = cleanJsonLdText(ownProp(entry, 'name'), 200);
     const item = sanitizeSiteUrl(ownProp(entry, 'item'));
     if (!name || !item) return;
@@ -2504,7 +2460,7 @@ export function developersWebApiJsonLd(options: {
   readonly homeLabel: string;
   readonly developersLabel: string;
 }) {
-  const record = isPlainRecord(options) ? options : null;
+  const record = isPlainOrDelegatedRecord(options) ? options : null;
   const rawLocale = record ? ownProp(record, 'locale') : undefined;
   const safeLocale = rawLocale === 'en' ? 'en' : 'vi';
   const rawHomeLabel = record ? ownProp(record, 'homeLabel') : undefined;
@@ -2595,7 +2551,7 @@ export function buildSummaryItemListNode(options: {
   readonly items: readonly SummaryItemListInputItem[];
   readonly maxItems?: number;
 }): SummaryItemListNode {
-  const record = isPlainRecord(options) ? options : null;
+  const record = isPlainOrDelegatedRecord(options) ? options : null;
   const rawMaxItems = record ? ownProp(record, 'maxItems') : undefined;
   const limit =
     typeof rawMaxItems === 'number' &&
@@ -2611,7 +2567,7 @@ export function buildSummaryItemListNode(options: {
   }> = [];
   const rawItems = record ? ownProp(record, 'items') : undefined;
   forEachOwnArrayItem(rawItems, (entry) => {
-    if (!isPlainRecord(entry)) return;
+    if (!isPlainOrDelegatedRecord(entry)) return;
     const itemName = cleanJsonLdText(ownProp(entry, 'name'), 200);
     const itemUrl = sanitizeSiteUrl(ownProp(entry, 'url'));
     if (!itemName || !itemUrl) return;
@@ -2830,7 +2786,7 @@ export interface MerchantDetailJsonLdInput {
  * internal product URLs (DOS/Rate#2714, #2989, #3763, #4118, #4126).
  */
 export function buildMerchantDetailJsonLd(input: MerchantDetailJsonLdInput) {
-  const record = isPlainRecord(input) ? input : null;
+  const record = isPlainOrDelegatedRecord(input) ? input : null;
   const rawLocale = record ? ownProp(record, 'locale') : undefined;
   const safeLocale: SupportedSeoLocale = rawLocale === 'en' ? 'en' : 'vi';
   const rawIdVal = record ? ownProp(record, 'id') : undefined;
@@ -2943,7 +2899,7 @@ export function buildMerchantDetailJsonLd(input: MerchantDetailJsonLdInput) {
   let inspectedListings = 0;
   forEachOwnArrayItem(rawListings, (rawListing) => {
     inspectedListings += 1;
-    if (isPlainRecord(rawListing)) {
+    if (isPlainOrDelegatedRecord(rawListing)) {
       const listingUrl = sanitizeMerchantListingCanonicalUrl(
         ownProp(rawListing, 'url'),
         canonicalUrl
@@ -3306,7 +3262,7 @@ function sanitizeCountryOfOriginName(raw: unknown): string | undefined {
 export function sanitizeCountryOfOriginNode(
   raw: unknown
 ): CountryOfOriginJsonLdNode | undefined {
-  if (!isPlainRecord(raw)) return undefined;
+  if (!isPlainOrDelegatedRecord(raw)) return undefined;
   if (ownProp(raw, '@type') !== 'Country') return undefined;
   const name = sanitizeCountryOfOriginName(ownProp(raw, 'name'));
   if (!name) return undefined;
@@ -3366,9 +3322,9 @@ export function resolveProductOriginJsonLd(
   input: ProductOriginJsonLdInput | null | undefined,
   options?: { readonly masterProductId?: string | null }
 ): ProductOriginJsonLdFields {
-  if (!isPlainRecord(input)) return {};
+  if (!isPlainOrDelegatedRecord(input)) return {};
   const targetMasterId =
-    isPlainRecord(options) &&
+    isPlainOrDelegatedRecord(options) &&
     typeof ownProp(options, 'masterProductId') === 'string'
       ? (ownProp(options, 'masterProductId') as string).trim().toLowerCase()
       : '';
@@ -3387,7 +3343,7 @@ export function resolveProductOriginJsonLd(
   let scanned = 0;
   forEachOwnArrayItem(ownProp(input, 'identifiers'), (rawItem) => {
     scanned += 1;
-    if (isPlainRecord(rawItem)) {
+    if (isPlainOrDelegatedRecord(rawItem)) {
       const rawType = ownProp(rawItem, 'identifierType');
       const identifierType = typeof rawType === 'string' ? rawType.trim() : '';
       const rawValue = ownProp(rawItem, 'identifierValue');
@@ -3458,7 +3414,7 @@ export function resolveProductOriginJsonLd(
   if (hasExplicitCanonical) {
     const canonical = ownProp(input, 'canonicalOrigin');
     if (
-      isPlainRecord(canonical) &&
+      isPlainOrDelegatedRecord(canonical) &&
       ownProp(canonical, 'status') === 'resolved'
     ) {
       countryName = sanitizeCountryOfOriginName(
@@ -3477,7 +3433,9 @@ export function resolveProductOriginJsonLd(
     } else {
       const topId = idsWithOrigin[0];
       const rawStandalone = ownProp(input, 'originProfile');
-      const standalone = isPlainRecord(rawStandalone) ? rawStandalone : null;
+      const standalone = isPlainOrDelegatedRecord(rawStandalone)
+        ? rawStandalone
+        : null;
       const standaloneProv = standalone
         ? typeof ownProp(standalone, 'provenance') === 'string'
           ? (ownProp(standalone, 'provenance') as string).trim()
@@ -3555,15 +3513,17 @@ export interface ProductJsonLdIdentifiers {
 export function resolveProductJsonLdIdentifiers(
   input: ProductJsonLdIdentifiersInput
 ): ProductJsonLdIdentifiers {
-  if (!isPlainRecord(input)) return {};
+  if (!isPlainOrDelegatedRecord(input)) return {};
   if (ownProp(input, 'entityType') !== 'product') return {};
 
   const rawMetadata = ownProp(input, 'metadata');
-  const metadata = isPlainRecord(rawMetadata) ? rawMetadata : null;
+  const metadata = isPlainOrDelegatedRecord(rawMetadata) ? rawMetadata : null;
   const rawSpecs = ownProp(input, 'specifications');
-  const specs = isPlainRecord(rawSpecs) ? rawSpecs : null;
+  const specs = isPlainOrDelegatedRecord(rawSpecs) ? rawSpecs : null;
   const rawCustomFields = specs ? ownProp(specs, 'custom_fields') : undefined;
-  const customFields = isPlainRecord(rawCustomFields) ? rawCustomFields : null;
+  const customFields = isPlainOrDelegatedRecord(rawCustomFields)
+    ? rawCustomFields
+    : null;
 
   const rawModelKey = ownProp(input, 'modelKey');
   const safeModelKeyFallback =
@@ -3581,7 +3541,7 @@ export function resolveProductJsonLdIdentifiers(
 
   const rawOriginProfile = ownProp(input, 'originProfile');
   const rawMasterProductId = ownProp(input, 'masterProductId');
-  const originFields = isPlainRecord(rawOriginProfile)
+  const originFields = isPlainOrDelegatedRecord(rawOriginProfile)
     ? resolveProductOriginJsonLd(
         rawOriginProfile as ProductOriginJsonLdInput,
         typeof rawMasterProductId === 'string'
@@ -3655,7 +3615,7 @@ export function buildCompareVersusWebPageNode(input: {
   readonly dateModified?: string | Date | null;
   readonly speakableSelectors?: readonly string[] | null;
 }): CompareVersusWebPageNode {
-  const record = isPlainRecord(input) ? input : null;
+  const record = isPlainOrDelegatedRecord(input) ? input : null;
   const rawLocale = record ? ownProp(record, 'locale') : undefined;
   const safeLocale: SupportedSeoLocale = rawLocale === 'en' ? 'en' : 'vi';
   const rawCanonical = record ? ownProp(record, 'canonicalPath') : undefined;
@@ -3889,7 +3849,7 @@ type EntityAggregateRatingNode =
 function sanitizeEntityAggregateRating(
   raw: unknown
 ): EntityAggregateRatingNode | undefined {
-  if (!isPlainRecord(raw)) return undefined;
+  if (!isPlainOrDelegatedRecord(raw)) return undefined;
   const bestRating = ownProp(raw, 'bestRating');
   const worstRating = ownProp(raw, 'worstRating');
   if (bestRating !== undefined && bestRating !== 5) return undefined;
@@ -3929,7 +3889,7 @@ function sanitizeEntityImageEntry(
       rejectRateSelf: false,
     });
   }
-  if (!isPlainRecord(raw)) return null;
+  if (!isPlainOrDelegatedRecord(raw)) return null;
   const imgUrl = sanitizeStrictExternalUrl(ownProp(raw, 'url'), {
     requireHttps: true,
     rejectRateSelf: false,
@@ -4026,7 +3986,7 @@ function sanitizeOfferNodePriceValidUntil(
     });
     return sanitizedList.length > 0 ? sanitizedList : undefined;
   }
-  if (!isPlainRecord(rawOffer)) return undefined;
+  if (!isPlainOrDelegatedRecord(rawOffer)) return undefined;
   const offerType = ownProp(rawOffer, '@type');
   if (
     offerType !== 'Offer' &&
@@ -4098,7 +4058,7 @@ function sanitizeNestedVariantNodes(
   let inspected = 0;
   forEachOwnArrayItem(rawVariants, (entry) => {
     inspected += 1;
-    if (isPlainRecord(entry)) {
+    if (isPlainOrDelegatedRecord(entry)) {
       const cloned: Record<string, unknown> = {};
       let keys: string[] = [];
       try {
@@ -4214,7 +4174,7 @@ function sanitizeExtraGraphValue(
     return out;
   }
 
-  if (!isPlainRecord(value)) return undefined;
+  if (!isPlainOrDelegatedRecord(value)) return undefined;
   if (seen.has(value)) return undefined;
   seen.add(value);
 
@@ -4257,7 +4217,7 @@ function sanitizeExtraGraphNodes(
   let inspected = 0;
   forEachOwnArrayItem(rawNodes, (entry) => {
     inspected += 1;
-    if (isPlainRecord(entry)) {
+    if (isPlainOrDelegatedRecord(entry)) {
       const nodeType = cleanJsonLdText(ownProp(entry, '@type'), 80);
       if (nodeType) {
         const rawId = ownProp(entry, '@id');
@@ -4275,7 +4235,7 @@ function sanitizeExtraGraphNodes(
             0,
             new WeakSet<object>()
           );
-          if (isPlainRecord(sanitized)) {
+          if (isPlainOrDelegatedRecord(sanitized)) {
             setOwnProperty(sanitized, '@type', nodeType);
             if (cleanId) {
               setOwnProperty(sanitized, '@id', cleanId);
@@ -4335,7 +4295,7 @@ export interface ProductDetailJsonLdInput {
  * (DOS/Rate#3728, #3748, #4082).
  */
 export function buildProductDetailJsonLd(input: ProductDetailJsonLdInput) {
-  const record = isPlainRecord(input) ? input : null;
+  const record = isPlainOrDelegatedRecord(input) ? input : null;
   const rawLocale = record ? ownProp(record, 'locale') : undefined;
   const safeLocale: SupportedSeoLocale = rawLocale === 'en' ? 'en' : 'vi';
   const rawCanonical = record ? ownProp(record, 'canonicalUrl') : undefined;
@@ -4374,13 +4334,13 @@ export function buildProductDetailJsonLd(input: ProductDetailJsonLdInput) {
     : null;
 
   const rawEntityNode = record ? ownProp(record, 'entityNode') : undefined;
-  const rawEntityType = isPlainRecord(rawEntityNode)
+  const rawEntityType = isPlainOrDelegatedRecord(rawEntityNode)
     ? cleanJsonLdText(ownProp(rawEntityNode, '@type'), 80)
     : '';
   let entityNode: Record<string, unknown>;
   let entityId: string;
 
-  if (isPlainRecord(rawEntityNode) && rawEntityType.length > 0) {
+  if (isPlainOrDelegatedRecord(rawEntityNode) && rawEntityType.length > 0) {
     const cloned: Record<string, unknown> = {};
     let keys: string[] = [];
     try {
@@ -4791,7 +4751,7 @@ export interface ReviewerProfileJsonLdInput {
  * using strictly sanitized public fields with zero PII (DOS/Rate#3778, #4055).
  */
 export function buildReviewerProfileJsonLd(input: ReviewerProfileJsonLdInput) {
-  const record = isPlainRecord(input) ? input : null;
+  const record = isPlainOrDelegatedRecord(input) ? input : null;
   const rawLocale = record ? ownProp(record, 'locale') : undefined;
   const safeLocale: SupportedSeoLocale = rawLocale === 'en' ? 'en' : 'vi';
 
@@ -4994,7 +4954,7 @@ export interface ChainBranchesItemListJsonLd {
 export function buildChainBranchesItemListJsonLd(
   input: ChainBranchesItemListJsonLdInput
 ): ChainBranchesItemListJsonLd | null {
-  const record = isPlainRecord(input) ? input : null;
+  const record = isPlainOrDelegatedRecord(input) ? input : null;
   if (!record) return null;
 
   const rawCanonical = ownProp(record, 'canonicalUrl');
@@ -5025,7 +4985,7 @@ export function buildChainBranchesItemListJsonLd(
   const seenUrls = new Set<string>();
   const rawBranches = ownProp(record, 'branches');
   forEachOwnArrayItem(rawBranches, (entry) => {
-    if (!isPlainRecord(entry)) return;
+    if (!isPlainOrDelegatedRecord(entry)) return;
     const rawCat = ownProp(entry, 'category_slug');
     const cleanCat =
       typeof rawCat === 'string' &&

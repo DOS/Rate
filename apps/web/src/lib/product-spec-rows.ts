@@ -10,6 +10,13 @@ import {
   type SpecUiDictionary,
 } from './spec-localizer';
 import { localizeDecimalPoints } from './locale-format';
+import {
+  appendItem,
+  isPlainRecord,
+  normalizeZero,
+  safeIsArray,
+  sanitizeLoneSurrogates,
+} from './client-guards';
 
 interface ProductSpecRow {
   label: string;
@@ -38,8 +45,6 @@ const UNSAFE_KEYS: ReadonlySet<string> = new Set([
   'prototype',
 ]);
 const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
-const LONE_SURROGATE_RE =
-  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
 const HAS_LONE_SURROGATE_RE =
   /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
 const KNOWN_5G_TRUE: ReadonlySet<string> = new Set(['true', 'yes', 'có']);
@@ -58,27 +63,6 @@ const VALID_SPEC_GROUPS: ReadonlySet<SpecGroupKey> = new Set<SpecGroupKey>([
 ]);
 const SPEC_JOIN_SEPARATOR = ' | ';
 
-function safeIsArray(value: unknown): value is readonly unknown[] {
-  try {
-    return Array.isArray(value);
-  } catch {
-    return false;
-  }
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (value === null || typeof value !== 'object' || safeIsArray(value)) {
-    return false;
-  }
-  let proto: unknown;
-  try {
-    proto = Object.getPrototypeOf(value);
-  } catch {
-    return false;
-  }
-  return proto === Object.prototype || proto === null;
-}
-
 function ownProp(obj: unknown, key: string): unknown {
   if (!isPlainRecord(obj) || UNSAFE_KEYS.has(key)) return undefined;
   try {
@@ -91,23 +75,6 @@ function ownProp(obj: unknown, key: string): unknown {
 function ownRecord(obj: unknown, key: string): Record<string, unknown> | null {
   const value = ownProp(obj, key);
   return isPlainRecord(value) ? value : null;
-}
-
-function setOwnProperty<T extends object>(
-  target: T,
-  key: PropertyKey,
-  value: unknown
-): void {
-  const desc = Object.create(null) as PropertyDescriptor;
-  desc.value = value;
-  desc.writable = true;
-  desc.enumerable = true;
-  desc.configurable = true;
-  Object.defineProperty(target, key, desc);
-}
-
-function appendItem<T>(list: T[], item: T): void {
-  setOwnProperty(list, list.length, item);
 }
 
 function isArrayIndexKey(key: string, length: number): boolean {
@@ -154,15 +121,6 @@ function readOwnArrayItems(raw: unknown, maxItems = 256): unknown[] {
     }
   }
   return out;
-}
-
-function normalizeZero(value: number): number {
-  return Object.is(value, -0) ? 0 : value;
-}
-
-function sanitizeLoneSurrogates(value: string): string {
-  if (!HAS_LONE_SURROGATE_RE.test(value)) return value;
-  return value.replace(LONE_SURROGATE_RE, '');
 }
 
 function safeLocale(locale: unknown): string {

@@ -6,6 +6,13 @@ import {
   normalizeOfferId,
 } from '@repo/shared-data/rules';
 import { isOfferCurrent, type OfferAvailability } from './product-market-stats';
+import {
+  appendItem,
+  isPlainOrDelegatedRecord,
+  normalizeZero,
+  safeIsArray,
+  setOwnProperty,
+} from './client-guards';
 
 export const COMBO_CART_MIN_ITEMS = 2;
 export const COMBO_CART_MAX_ITEMS = 5;
@@ -179,42 +186,6 @@ const LONE_SURROGATE_RE =
 const HAS_LONE_SURROGATE_RE =
   /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
 
-function safeIsArray(value: unknown): value is readonly unknown[] {
-  try {
-    return Array.isArray(value);
-  } catch {
-    return false;
-  }
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (value === null || typeof value !== 'object' || safeIsArray(value)) {
-    return false;
-  }
-  let proto: unknown;
-  try {
-    proto = Object.getPrototypeOf(value);
-  } catch {
-    return false;
-  }
-  if (proto === Object.prototype || proto === null) {
-    return true;
-  }
-  // Allow plain-prototype objects (e.g. Object.create({ ... })); own keys are still
-  // read exclusively via safeOwnProp, while Date/Map/Set/class instances are rejected.
-  if (typeof proto === 'object') {
-    try {
-      return (
-        Object.getPrototypeOf(proto) === Object.prototype &&
-        !Object.hasOwn(proto, 'constructor')
-      );
-    } catch {
-      return false;
-    }
-  }
-  return false;
-}
-
 function safeOwnProp(obj: Record<string, unknown>, key: string): unknown {
   if (UNSAFE_KEYS.has(key)) return undefined;
   try {
@@ -239,23 +210,6 @@ function safeArrayLength(arr: readonly unknown[]): number {
   } catch {
     return 0;
   }
-}
-
-function setOwnProperty<T extends object>(
-  target: T,
-  key: PropertyKey,
-  value: unknown
-): void {
-  const desc = Object.create(null) as PropertyDescriptor;
-  desc.value = value;
-  desc.writable = true;
-  desc.enumerable = true;
-  desc.configurable = true;
-  Object.defineProperty(target, key, desc);
-}
-
-function appendItem<T>(list: T[], item: T): void {
-  setOwnProperty(list, list.length, item);
 }
 
 function forOwnArrayElements(
@@ -297,10 +251,6 @@ function isNativeSet(value: unknown): value is ReadonlySet<unknown> {
   } catch {
     return false;
   }
-}
-
-function normalizeZero(n: number): number {
-  return n === 0 ? 0 : n;
 }
 
 function clipCodePoints(value: string, maxUnits: number): string {
@@ -357,11 +307,11 @@ export function resolveComboStoreIdentity(
   },
   fallbackOfferId: string
 ): ComboStoreIdentity {
-  const offerRecord = isPlainRecord(offer) ? offer : null;
+  const offerRecord = isPlainOrDelegatedRecord(offer) ? offer : null;
   const rawMerchant = offerRecord
     ? safeOwnProp(offerRecord, 'merchant')
     : undefined;
-  const merchant = isPlainRecord(rawMerchant) ? rawMerchant : null;
+  const merchant = isPlainOrDelegatedRecord(rawMerchant) ? rawMerchant : null;
   const cleanMerchantPlat = cleanKeyPart(
     merchant ? safeOwnProp(merchant, 'platform') : undefined,
     40
@@ -460,7 +410,7 @@ function compareAscii(a: string, b: string): number {
 }
 
 function resolveOfferRiskScore(merchant: unknown): number | null {
-  if (!isPlainRecord(merchant)) {
+  if (!isPlainOrDelegatedRecord(merchant)) {
     return null;
   }
   const raw = safeOwnProp(merchant, 'risk_score');
@@ -496,7 +446,7 @@ function normalizeOptions(options?: ComboCartOptimizeOptions): {
   maxStores: number;
   shippingVndPerOrder: number;
 } {
-  const safeOpts: Record<string, unknown> = isPlainRecord(options)
+  const safeOpts: Record<string, unknown> = isPlainOrDelegatedRecord(options)
     ? options
     : {};
   const officialOnly = safeOwnProp(safeOpts, 'officialOnly') === true;
@@ -572,7 +522,7 @@ function buildCombinedBaitIdSet(
     }
     return combined;
   }
-  if (isPlainRecord(callerBaitIds)) {
+  if (isPlainOrDelegatedRecord(callerBaitIds)) {
     const valuesFn = safeOwnProp(callerBaitIds, 'values');
     if (typeof valuesFn === 'function') {
       try {
@@ -953,7 +903,7 @@ export function optimizeComboCart(
   forOwnArrayElements(
     rawItems,
     (rawItem) => {
-      if (!isPlainRecord(rawItem)) return;
+      if (!isPlainOrDelegatedRecord(rawItem)) return;
       const slug = cleanKeyPart(safeOwnProp(rawItem, 'slug'), 160);
       if (!slug) return;
       const lowerSlug = slug.toLowerCase();
@@ -1014,7 +964,7 @@ export function optimizeComboCart(
     const totalOffers = forOwnArrayElements(
       rawOffers,
       (rawOffer) => {
-        if (!isPlainRecord(rawOffer)) return;
+        if (!isPlainOrDelegatedRecord(rawOffer)) return;
         const avail = normalizeOfferAvailability(
           safeOwnProp(rawOffer, 'availability')
         );
@@ -1079,7 +1029,9 @@ export function optimizeComboCart(
       }
 
       const rawMerchant = safeOwnProp(entry.rawOffer, 'merchant');
-      const merchant = isPlainRecord(rawMerchant) ? rawMerchant : null;
+      const merchant = isPlainOrDelegatedRecord(rawMerchant)
+        ? rawMerchant
+        : null;
       const isOfficial =
         merchant !== null && safeOwnProp(merchant, 'is_official') === true;
       if (officialOnly && !isOfficial) {

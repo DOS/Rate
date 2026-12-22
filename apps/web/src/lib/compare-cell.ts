@@ -1,3 +1,8 @@
+import {
+  appendItem,
+  sanitizeLoneSurrogates,
+  setOwnProperty,
+} from './client-guards';
 /**
  * Compare matrix cells mix catalogue text ("Paměťová karta: ", "Barvy: ",
  * " | ") with spec values from the source data. A row marks each spec value
@@ -10,32 +15,6 @@
 const OPEN = '\uE000';
 const CLOSE = '\uE001';
 const MARKERS_GLOBAL_RE = /[\uE000\uE001]/g;
-const HAS_LONE_SURROGATE_RE =
-  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
-const LONE_SURROGATE_GLOBAL_RE =
-  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
-
-function sanitizeLoneSurrogates(value: string): string {
-  if (!HAS_LONE_SURROGATE_RE.test(value)) return value;
-  return value.replace(LONE_SURROGATE_GLOBAL_RE, '');
-}
-
-function setOwnProperty<T extends object>(
-  target: T,
-  key: PropertyKey,
-  value: unknown
-): void {
-  const desc = Object.create(null) as PropertyDescriptor;
-  desc.value = value;
-  desc.writable = true;
-  desc.enumerable = true;
-  desc.configurable = true;
-  Object.defineProperty(target, key, desc);
-}
-
-function appendItem<T>(list: T[], item: T): void {
-  setOwnProperty(list, list.length, item);
-}
 
 function createSegment(text: string, spec: boolean): CompareCellSegment {
   const seg = {} as CompareCellSegment;

@@ -1,3 +1,8 @@
+import {
+  appendItem,
+  isPlainOrDelegatedRecord,
+  safeIsArray,
+} from './client-guards';
 export interface CspViolation {
   directive: string;
   page: string | undefined;
@@ -24,42 +29,6 @@ const UNSAFE_KEYS: ReadonlySet<string> = new Set([
   'prototype',
 ]);
 
-function safeIsArray(value: unknown): value is readonly unknown[] {
-  try {
-    return Array.isArray(value);
-  } catch {
-    return false;
-  }
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (value === null || typeof value !== 'object' || safeIsArray(value)) {
-    return false;
-  }
-  let proto: unknown;
-  try {
-    proto = Object.getPrototypeOf(value);
-  } catch {
-    return false;
-  }
-  if (proto === Object.prototype || proto === null) {
-    return true;
-  }
-  // Allow plain-prototype objects (e.g. Object.create({ ... })); own keys are
-  // still read exclusively via ownProp, while Date/Map/Set/class instances are rejected.
-  if (typeof proto === 'object') {
-    try {
-      return (
-        Object.getPrototypeOf(proto) === Object.prototype &&
-        !Object.hasOwn(proto, 'constructor')
-      );
-    } catch {
-      return false;
-    }
-  }
-  return false;
-}
-
 function ownProp(obj: Record<string, unknown>, key: string): unknown {
   if (UNSAFE_KEYS.has(key)) return undefined;
   try {
@@ -73,15 +42,6 @@ function isArrayIndexKey(key: string, length: number): boolean {
   if (!ARRAY_INDEX_RE.test(key)) return false;
   const index = Number(key);
   return Number.isSafeInteger(index) && index >= 0 && index < length;
-}
-
-function appendItem<T>(list: T[], item: T): void {
-  const desc = Object.create(null) as PropertyDescriptor;
-  desc.value = item;
-  desc.writable = true;
-  desc.enumerable = true;
-  desc.configurable = true;
-  Object.defineProperty(list, list.length, desc);
 }
 
 function clipCodePoints(value: string, maxUnits: number): string {
@@ -222,17 +182,17 @@ export function parseCspViolations(parsed: unknown): CspViolation[] {
       } catch {
         continue;
       }
-      if (!isPlainRecord(entry)) continue;
+      if (!isPlainOrDelegatedRecord(entry)) continue;
       if (ownProp(entry, 'type') !== 'csp-violation') continue;
       const body = ownProp(entry, 'body');
-      if (!isPlainRecord(body)) continue;
+      if (!isPlainOrDelegatedRecord(body)) continue;
       appendItem(out, fromReportingApi(body));
     }
     return out;
   }
-  if (isPlainRecord(parsed)) {
+  if (isPlainOrDelegatedRecord(parsed)) {
     const report = ownProp(parsed, 'csp-report');
-    if (isPlainRecord(report)) {
+    if (isPlainOrDelegatedRecord(report)) {
       const out: CspViolation[] = [];
       appendItem(out, fromLegacy(report));
       return out;

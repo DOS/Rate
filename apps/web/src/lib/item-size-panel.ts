@@ -14,6 +14,7 @@ import type { RadarSignal } from './deal-radar';
 import { toFormatLocale } from './locale-format';
 import type { LocalizedDisplayNames } from './product-display-title';
 import type { SaleState } from './sale-state';
+import { sanitizeLoneSurrogates } from './client-guards';
 
 export interface ItemSizePanelData {
   product: {
@@ -51,16 +52,6 @@ export interface ItemSizeStripContext {
 const LAZY_ITEM_SIZES_ABOVE = 4;
 /** Or when the other sizes' panel data would add about this many bytes. */
 const LAZY_ITEM_PANEL_BYTES = 150_000;
-
-const HAS_LONE_SURROGATE_RE =
-  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
-const LONE_SURROGATE_GLOBAL_RE =
-  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
-
-function sanitizeLoneSurrogates(value: string): string {
-  if (!HAS_LONE_SURROGATE_RE.test(value)) return value;
-  return value.replace(LONE_SURROGATE_GLOBAL_RE, '');
-}
 
 function safeFiniteNumber(value: unknown): number | null {
   if (typeof value !== 'number' || !Number.isFinite(value)) return null;

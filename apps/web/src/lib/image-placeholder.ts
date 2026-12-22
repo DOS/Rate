@@ -1,3 +1,8 @@
+import {
+  appendItem,
+  safeIsArray,
+  sanitizeLoneSurrogates,
+} from './client-guards';
 /**
  * What a card or page shows when an entity has no usable image (DOS/Rate#2198, #2197).
  *
@@ -57,10 +62,6 @@ const MAX_CATEGORY_LEN = 512;
 const MAX_URL_LEN = 2_048;
 const MAX_IMAGE_CANDIDATES = 100;
 const MAX_ARRAY_SCAN = 5_000;
-const HAS_LONE_SURROGATE_RE =
-  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
-const LONE_SURROGATE_GLOBAL_RE =
-  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
 
 const KIND_BY_CATEGORY_MAP: ReadonlyMap<string, ImagePlaceholderKind> = new Map(
   [
@@ -112,31 +113,6 @@ const KIND_BY_ENTITY_TYPE_MAP: ReadonlyMap<string, ImagePlaceholderKind> =
     ['service', 'service'],
   ]);
 
-function safeIsArray(value: unknown): value is readonly unknown[] {
-  try {
-    return Array.isArray(value);
-  } catch {
-    return false;
-  }
-}
-
-function setOwnProperty<T extends object>(
-  target: T,
-  key: PropertyKey,
-  value: unknown
-): void {
-  const desc = Object.create(null) as PropertyDescriptor;
-  desc.value = value;
-  desc.writable = true;
-  desc.enumerable = true;
-  desc.configurable = true;
-  Object.defineProperty(target, key, desc);
-}
-
-function appendItem<T>(list: T[], item: T): void {
-  setOwnProperty(list, list.length, item);
-}
-
 function truncateUtf16Safe(value: string, maxUnits: number): string {
   if (maxUnits <= 0) return '';
   if (value.length <= maxUnits) return value;
@@ -146,11 +122,6 @@ function truncateUtf16Safe(value: string, maxUnits: number): string {
     end -= 1;
   }
   return value.slice(0, end);
-}
-
-function sanitizeLoneSurrogates(value: string): string {
-  if (!HAS_LONE_SURROGATE_RE.test(value)) return value;
-  return value.replace(LONE_SURROGATE_GLOBAL_RE, '');
 }
 
 function isArrayIndexKey(key: string, length: number): boolean {

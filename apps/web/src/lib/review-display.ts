@@ -9,6 +9,14 @@ import {
   type ReviewWeightBreakdown,
   type ReviewWeightExplanationKind,
 } from './review-scoring';
+import {
+  appendItem,
+  isPlainOrDelegatedRecord,
+  normalizeZero,
+  safeIsArray,
+  sanitizeLoneSurrogates,
+  setOwnProperty,
+} from './client-guards';
 
 /**
  * Badge shown on a review card. Community reviews are stored unanalyzed and
@@ -23,10 +31,6 @@ const CTRL_CHARS_RE = /\p{Cc}+/gu;
 const CTRL_CHARS_EXCEPT_LF_RE = /[^\P{Cc}\n]+/gu;
 const WHITESPACE_RUN_RE = /\s+/g;
 const CRLF_OR_CR_RE = /\r\n?/g;
-const HAS_LONE_SURROGATE_RE =
-  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
-const LONE_SURROGATE_RE =
-  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
 
 const MAX_MERGED_REVIEWS = 10_000;
 const MAX_REVIEW_IMAGES = 100;
@@ -53,54 +57,13 @@ const VALID_REVIEW_FLAG_CATEGORIES: ReadonlySet<ReviewFlagCategory> = new Set([
 const VALID_VOTE_TYPES: ReadonlySet<'up' | 'down' | 'report' | 'clear'> =
   new Set(['up', 'down', 'report', 'clear']);
 
-function safeIsArray(value: unknown): value is readonly unknown[] {
-  try {
-    return Array.isArray(value);
-  } catch {
-    return false;
-  }
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (value === null || typeof value !== 'object' || safeIsArray(value)) {
-    return false;
-  }
-  try {
-    const proto = Object.getPrototypeOf(value);
-    if (proto === Object.prototype || proto === null) return true;
-    return (
-      Object.getPrototypeOf(proto) === Object.prototype &&
-      !Object.hasOwn(proto, 'constructor')
-    );
-  } catch {
-    return false;
-  }
-}
-
 function ownProp(obj: unknown, key: string): unknown {
-  if (!isPlainRecord(obj) || UNSAFE_KEYS.has(key)) return undefined;
+  if (!isPlainOrDelegatedRecord(obj) || UNSAFE_KEYS.has(key)) return undefined;
   try {
     return Object.hasOwn(obj, key) ? obj[key] : undefined;
   } catch {
     return undefined;
   }
-}
-
-function setOwnProperty<T extends object>(
-  target: T,
-  key: PropertyKey,
-  value: unknown
-): void {
-  const desc = Object.create(null) as PropertyDescriptor;
-  desc.value = value;
-  desc.writable = true;
-  desc.enumerable = true;
-  desc.configurable = true;
-  Object.defineProperty(target, key, desc);
-}
-
-function appendItem<T>(list: T[], item: T): void {
-  setOwnProperty(list, list.length, item);
 }
 
 function isArrayIndexKey(key: string, length: number): boolean {
@@ -142,15 +105,6 @@ function readOwnArrayItemsBounded(raw: unknown, maxItems: number): unknown[] {
     }
   }
   return out;
-}
-
-function normalizeZero(value: number): number {
-  return Object.is(value, -0) ? 0 : value;
-}
-
-function sanitizeLoneSurrogates(value: string): string {
-  if (!HAS_LONE_SURROGATE_RE.test(value)) return value;
-  return value.replace(LONE_SURROGATE_RE, '');
 }
 
 function copySafePlainRecord(
@@ -217,7 +171,7 @@ export function isPendingReview(review: Pick<ReviewItem, 'verdict'>): boolean {
 export function reviewBadgeKind(
   review: Pick<ReviewItem, 'verdict' | 'flag_category'>
 ): ReviewBadgeKind {
-  if (!isPlainRecord(review)) return 'authentic';
+  if (!isPlainOrDelegatedRecord(review)) return 'authentic';
   if (isPendingReview(review)) return 'pending';
   const rawCat = ownProp(review, 'flag_category');
   return typeof rawCat === 'string' &&
@@ -233,7 +187,7 @@ export function isFilteredOutReview(
     'verdict' | 'include_in_rating' | 'helpfulness_weight'
   >
 ): boolean {
-  if (!isPlainRecord(review)) return false;
+  if (!isPlainOrDelegatedRecord(review)) return false;
   if (isPendingReview(review)) return false;
   const includeInRating = ownProp(review, 'include_in_rating');
   const weight = parseDecimalReviewNumber(
@@ -306,7 +260,7 @@ export function weightExplanationCopy(
 ): WeightExplanationCopy {
   const safeLocale =
     typeof locale === 'string' ? sanitizeLoneSurrogates(locale) : null;
-  if (!isPlainRecord(breakdown)) {
+  if (!isPlainOrDelegatedRecord(breakdown)) {
     const empty = {} as { text: string };
     setOwnProperty(empty, 'text', '');
     return empty;
@@ -453,8 +407,8 @@ export function mergeEditedReview(
   prev: ReviewItem,
   updated: ReviewItem
 ): ReviewItem {
-  const prevPlain = isPlainRecord(prev) ? prev : null;
-  const updatedPlain = isPlainRecord(updated) ? updated : null;
+  const prevPlain = isPlainOrDelegatedRecord(prev) ? prev : null;
+  const updatedPlain = isPlainOrDelegatedRecord(updated) ? updated : null;
   const merged = updatedPlain
     ? copySafePlainRecord(updatedPlain)
     : prevPlain
@@ -498,7 +452,7 @@ export function mergeEditedReview(
   const prevPoints = ownProp(prevPlain, 'writer_criterion_points');
   if (updatedPoints !== undefined) {
     if (
-      !isPlainRecord(updatedPoints) ||
+      !isPlainOrDelegatedRecord(updatedPoints) ||
       countSafeOwnKeys(updatedPoints) === 0
     ) {
       delete merged.writer_criterion_points;
@@ -509,7 +463,7 @@ export function mergeEditedReview(
         copySafePlainRecord(updatedPoints)
       );
     }
-  } else if (prevPoints !== undefined && isPlainRecord(prevPoints)) {
+  } else if (prevPoints !== undefined && isPlainOrDelegatedRecord(prevPoints)) {
     setOwnProperty(
       merged,
       'writer_criterion_points',
@@ -611,7 +565,7 @@ export function mergeLoadedReviews(
   const seen = new Set<string>();
   for (let i = 0; i < existingItems.length; i += 1) {
     const r = existingItems[i];
-    if (!isPlainRecord(r)) continue;
+    if (!isPlainOrDelegatedRecord(r)) continue;
     const id = ownProp(r, 'id');
     if (typeof id === 'string' && id) seen.add(id);
     appendItem(out, r as unknown as ReviewItem);
@@ -622,7 +576,7 @@ export function mergeLoadedReviews(
     i += 1
   ) {
     const r = incomingItems[i];
-    if (!isPlainRecord(r)) continue;
+    if (!isPlainOrDelegatedRecord(r)) continue;
     const id = ownProp(r, 'id');
     if (typeof id !== 'string' || !id) continue;
     if (seen.has(id)) continue;
@@ -679,7 +633,8 @@ export function extractWriterReviewPoints(
   const safeRows = readOwnArrayItemsBounded(rows, MAX_WRITER_POINT_ROWS);
   for (let i = 0; i < safeRows.length; i += 1) {
     const row = safeRows[i];
-    if (!isPlainRecord(row) || ownProp(row, 'method') !== 'writer') continue;
+    if (!isPlainOrDelegatedRecord(row) || ownProp(row, 'method') !== 'writer')
+      continue;
     const rawBody = ownProp(row, 'body');
     const body =
       typeof rawBody === 'string'

@@ -26,6 +26,7 @@ import {
   verifyEmailUnsubscribeToken,
   type EmailUnsubscribeTokenPayload,
 } from './email-unsubscribe-token';
+import { isPlainRecord } from '../client-guards';
 
 const log = createLogger('api.email.unsubscribe');
 
@@ -93,18 +94,6 @@ function safeHeaderGet(request: Request, name: string): string | null {
     return typeof val === 'string' ? val : null;
   } catch {
     return null;
-  }
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
-    return false;
-  }
-  try {
-    const proto = Object.getPrototypeOf(value);
-    return proto === Object.prototype || proto === null;
-  } catch {
-    return false;
   }
 }
 

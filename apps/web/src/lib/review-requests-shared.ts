@@ -1,3 +1,4 @@
+import { isPlainRecord } from './client-guards';
 export const REVIEW_REQUEST_SORTS = [
   'hot',
   'bounty',
@@ -84,18 +85,6 @@ const UNSAFE_OBJECT_KEYS = new Set([
   'valueOf',
   'hasOwnProperty',
 ]);
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-    return false;
-  }
-  try {
-    const proto = Object.getPrototypeOf(value);
-    return proto === Object.prototype || proto === null;
-  } catch {
-    return false;
-  }
-}
 
 function ownProp(obj: Record<string, unknown>, key: string): unknown {
   if (UNSAFE_OBJECT_KEYS.has(key)) return undefined;

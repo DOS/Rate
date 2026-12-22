@@ -16,6 +16,12 @@ import type {
   CrossPlatformDealRadarResponse,
   CrossPlatformPriceSpreadItem,
 } from '@/server/rate/deals';
+import {
+  appendItem,
+  isPlainOrDelegatedRecord,
+  normalizeZero,
+  safeIsArray,
+} from './client-guards';
 
 export {
   buildRadarIndex,
@@ -45,42 +51,6 @@ const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
 const HAS_LONE_SURROGATE_RE =
   /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
 
-function safeIsArray(value: unknown): value is readonly unknown[] {
-  try {
-    return Array.isArray(value);
-  } catch {
-    return false;
-  }
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (value === null || typeof value !== 'object' || safeIsArray(value)) {
-    return false;
-  }
-  let proto: unknown;
-  try {
-    proto = Object.getPrototypeOf(value);
-  } catch {
-    return false;
-  }
-  if (proto === Object.prototype || proto === null) {
-    return true;
-  }
-  // Allow plain-prototype objects (e.g. Object.create({ ... })); own keys are still
-  // read exclusively via ownProp, while Date/Map/Set/class instances are rejected.
-  if (typeof proto === 'object') {
-    try {
-      return (
-        Object.getPrototypeOf(proto) === Object.prototype &&
-        !Object.hasOwn(proto, 'constructor')
-      );
-    } catch {
-      return false;
-    }
-  }
-  return false;
-}
-
 function ownProp(obj: Record<string, unknown>, key: string): unknown {
   if (UNSAFE_KEYS.has(key)) return undefined;
   try {
@@ -107,23 +77,6 @@ function safeArrayLength(arr: readonly unknown[]): number {
   }
 }
 
-function setOwnProperty<T extends object>(
-  target: T,
-  key: PropertyKey,
-  value: unknown
-): void {
-  const desc = Object.create(null) as PropertyDescriptor;
-  desc.value = value;
-  desc.writable = true;
-  desc.enumerable = true;
-  desc.configurable = true;
-  Object.defineProperty(target, key, desc);
-}
-
-function appendItem<T>(list: T[], item: T): void {
-  setOwnProperty(list, list.length, item);
-}
-
 function readBoundedOwnArray(raw: unknown, limit: number): unknown[] {
   if (!safeIsArray(raw) || limit <= 0) return [];
   const length = safeArrayLength(raw);
@@ -146,10 +99,6 @@ function readBoundedOwnArray(raw: unknown, limit: number): unknown[] {
     }
   }
   return out;
-}
-
-function normalizeZero(value: number): number {
-  return Object.is(value, -0) ? 0 : value;
 }
 
 function isSentinelVariant(key: string | null): boolean {
@@ -188,7 +137,7 @@ export function slimRadarForSlugs(
   payload: CrossPlatformDealRadarResponse | null | undefined,
   slugs: Iterable<string>
 ): CrossPlatformDealRadarResponse | null {
-  if (!isPlainRecord(payload)) return null;
+  if (!isPlainOrDelegatedRecord(payload)) return null;
   const index = buildRadarIndex(payload);
   const genuineDeals: CrossPlatformDealRadarItem[] = [];
   const fakeSaleTraps: CrossPlatformDealRadarItem[] = [];
@@ -253,7 +202,7 @@ export function resolveRadarProductHref(
     | null
     | undefined
 ): string {
-  if (!isPlainRecord(entry)) return '/deals';
+  if (!isPlainOrDelegatedRecord(entry)) return '/deals';
   const ownProductHref = ownProp(entry, 'productHref');
   const rawHref =
     typeof ownProductHref === 'string' &&
@@ -327,7 +276,7 @@ function itemBelongsToMerchant(
   targetId: string,
   nameLower: string
 ): item is CrossPlatformDealRadarItem {
-  if (!isPlainRecord(item)) return false;
+  if (!isPlainOrDelegatedRecord(item)) return false;
   const itemMerchantId = ownProp(item, 'merchantId');
   const itemMerchantName = ownProp(item, 'merchantName');
   return (
@@ -349,7 +298,7 @@ export function selectMerchantRadar(
   payload: CrossPlatformDealRadarResponse | null | undefined,
   merchant: { id: string; name: string }
 ) {
-  const safeMerchant = isPlainRecord(merchant) ? merchant : null;
+  const safeMerchant = isPlainOrDelegatedRecord(merchant) ? merchant : null;
   const rawMerchantId = safeMerchant ? ownProp(safeMerchant, 'id') : undefined;
   const rawMerchantName = safeMerchant
     ? ownProp(safeMerchant, 'name')
@@ -376,7 +325,7 @@ export function selectMerchantRadar(
     )
       ? rawNameLower
       : '';
-  const safePayload = isPlainRecord(payload) ? payload : null;
+  const safePayload = isPlainOrDelegatedRecord(payload) ? payload : null;
   const rawDeals = safePayload
     ? readBoundedOwnArray(ownProp(safePayload, 'genuineDeals'), MAX_RADAR_ITEMS)
     : [];

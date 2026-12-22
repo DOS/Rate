@@ -5,6 +5,7 @@ import {
   type TelecomProviderTypeCode,
 } from '@repo/shared-data/rules';
 import { toFormatLocale, type FormatLocale } from './locale-format';
+import { sanitizeLoneSurrogates } from './client-guards';
 
 const HOSTING_PROVIDER_TYPE_SET: ReadonlySet<string> = new Set(
   HOSTING_PROVIDER_TYPE_CODES
@@ -20,8 +21,6 @@ const UNSAFE_KEYS: ReadonlySet<string> = new Set([
 const CONTROL_CHAR_RE = /\p{Cc}/u;
 const HAS_LONE_SURROGATE_RE =
   /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
-const LONE_SURROGATE_GLOBAL_RE =
-  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
 
 const HOSTING_PROVIDER_TYPE_LABELS: ReadonlyMap<
   HostingProviderTypeCode,
@@ -76,11 +75,6 @@ const TELECOM_PROVIDER_TYPE_LABELS: ReadonlyMap<
     ]),
   ],
 ]);
-
-function sanitizeLoneSurrogates(value: string): string {
-  if (!HAS_LONE_SURROGATE_RE.test(value)) return value;
-  return value.replace(LONE_SURROGATE_GLOBAL_RE, '');
-}
 
 const MAX_TOKEN_RAW_LEN = 128;
 const MAX_LOCALE_INPUT_LEN = 128;

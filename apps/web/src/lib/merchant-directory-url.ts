@@ -5,6 +5,7 @@ import {
   type MerchantSeedingTier,
   type MerchantSortOption,
 } from './merchant-directory';
+import { isPlainOrDelegatedRecord, safeIsArray } from './client-guards';
 
 const MERCHANT_DIRECTORY_URL_PARAM_KEYS = [
   'q',
@@ -78,40 +79,6 @@ export interface MerchantDirectoryHistoryLike {
     unused: string,
     url?: string | URL | null
   ) => void;
-}
-
-function safeIsArray(value: unknown): value is readonly unknown[] {
-  try {
-    return Array.isArray(value);
-  } catch {
-    return false;
-  }
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (value === null || typeof value !== 'object' || safeIsArray(value)) {
-    return false;
-  }
-  let proto: unknown;
-  try {
-    proto = Object.getPrototypeOf(value);
-  } catch {
-    return false;
-  }
-  if (proto === Object.prototype || proto === null) {
-    return true;
-  }
-  if (typeof proto === 'object') {
-    try {
-      return (
-        Object.getPrototypeOf(proto) === Object.prototype &&
-        !Object.hasOwn(proto, 'constructor')
-      );
-    } catch {
-      return false;
-    }
-  }
-  return false;
 }
 
 function ownProp(obj: Record<string, unknown>, key: string): unknown {
@@ -412,7 +379,7 @@ function sanitizeSortBy(raw: unknown): MerchantSortOption {
 }
 
 function readSafeStateInput(state: unknown): MerchantDirectoryUrlState {
-  if (!isPlainRecord(state)) {
+  if (!isPlainOrDelegatedRecord(state)) {
     return { ...DEFAULT_MERCHANT_DIRECTORY_URL_STATE };
   }
   const rawQuery = ownProp(state, 'query');
@@ -444,7 +411,7 @@ export function parseMerchantDirectoryUrlState(
   options?: ParseMerchantDirectoryUrlOptions
 ): MerchantDirectoryUrlState {
   const params = toFirstParamMap(search);
-  const validPlatforms = isPlainRecord(options)
+  const validPlatforms = isPlainOrDelegatedRecord(options)
     ? ownProp(options, 'validPlatforms')
     : undefined;
   const rawPlatform = sanitizePlatform(params.get('platform'));

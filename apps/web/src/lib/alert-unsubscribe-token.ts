@@ -1,4 +1,5 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
+import { isPlainOrDelegatedRecord } from './client-guards';
 
 export const ALERT_UNSUBSCRIBE_TOKEN_VERSION = 'v1';
 export const ALERT_UNSUBSCRIBE_SIGNING_PREFIX = 'rate-alert-unsub-v1.';
@@ -62,42 +63,6 @@ const UNSAFE_KEYS: ReadonlySet<string> = new Set([
 const HAS_LONE_SURROGATE_RE =
   /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
 const UTF8_FATAL_DECODER = new TextDecoder('utf-8', { fatal: true });
-
-function safeIsArray(value: unknown): value is readonly unknown[] {
-  try {
-    return Array.isArray(value);
-  } catch {
-    return false;
-  }
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (value === null || typeof value !== 'object' || safeIsArray(value)) {
-    return false;
-  }
-  let proto: unknown;
-  try {
-    proto = Object.getPrototypeOf(value);
-  } catch {
-    return false;
-  }
-  if (proto === Object.prototype || proto === null) {
-    return true;
-  }
-  // Allow plain-prototype objects (e.g. Object.create({ ... })); own keys are
-  // still read exclusively via readOwnProp, while Date/Map/Set/class instances are rejected.
-  if (typeof proto === 'object') {
-    try {
-      return (
-        Object.getPrototypeOf(proto) === Object.prototype &&
-        !Object.hasOwn(proto, 'constructor')
-      );
-    } catch {
-      return false;
-    }
-  }
-  return false;
-}
 
 function readOwnProp(
   obj: Record<string, unknown>,
@@ -207,7 +172,7 @@ export function signAlertUnsubscribeToken(
       `RATE_ALERT_UNSUBSCRIBE_SECRET must be ${MIN_ALERT_UNSUBSCRIBE_SECRET_BYTES}..${MAX_ALERT_UNSUBSCRIBE_SECRET_BYTES} UTF-8 bytes with no control characters or surrounding whitespace`
     );
   }
-  if (!isPlainRecord(input)) {
+  if (!isPlainOrDelegatedRecord(input)) {
     throw new Error('Invalid alert unsubscribe token input');
   }
   const aidProp = readOwnProp(input, 'aid');
@@ -308,7 +273,7 @@ function parsePrototypeSafePayload(
   if (
     sawForbiddenKey ||
     parsedMemberCount !== ALLOWED_PAYLOAD_KEYS.size ||
-    !isPlainRecord(raw)
+    !isPlainOrDelegatedRecord(raw)
   ) {
     return null;
   }
@@ -469,7 +434,7 @@ export function verifyAlertUnsubscribeToken(
 
   let nowSec: number;
   if (options !== undefined) {
-    if (!isPlainRecord(options)) {
+    if (!isPlainOrDelegatedRecord(options)) {
       return {
         ok: false,
         code: 'INVALID_PAYLOAD',

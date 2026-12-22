@@ -27,6 +27,13 @@ import {
   isRatingCriterionKey,
   type RatingCriterionKey,
 } from '@repo/shared-data/rules';
+import {
+  appendItem,
+  isPlainRecord,
+  normalizeZero,
+  safeIsArray,
+  setOwnProperty,
+} from './client-guards';
 
 export type LeaderboardCriterionKey =
   | 'combined'
@@ -201,27 +208,6 @@ const UNSAFE_OBJECT_KEYS: ReadonlySet<string> = new Set([
   'prototype',
 ]);
 
-function safeIsArray(value: unknown): value is readonly unknown[] {
-  try {
-    return Array.isArray(value);
-  } catch {
-    return false;
-  }
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (value === null || typeof value !== 'object' || safeIsArray(value)) {
-    return false;
-  }
-  let proto: unknown;
-  try {
-    proto = Object.getPrototypeOf(value);
-  } catch {
-    return false;
-  }
-  return proto === Object.prototype || proto === null;
-}
-
 function ownEntry(record: unknown, key: string): unknown {
   if (!isPlainRecord(record) || UNSAFE_OBJECT_KEYS.has(key)) {
     return undefined;
@@ -231,23 +217,6 @@ function ownEntry(record: unknown, key: string): unknown {
   } catch {
     return undefined;
   }
-}
-
-function setOwnProperty<T extends object>(
-  target: T,
-  key: PropertyKey,
-  value: unknown
-): void {
-  const desc = Object.create(null) as PropertyDescriptor;
-  desc.value = value;
-  desc.writable = true;
-  desc.enumerable = true;
-  desc.configurable = true;
-  Object.defineProperty(target, key, desc);
-}
-
-function appendItem<T>(list: T[], item: T): void {
-  setOwnProperty(list, list.length, item);
 }
 
 function isArrayIndexKey(key: string, length: number): boolean {
@@ -322,10 +291,6 @@ function readBoundedOwnStrings(raw: unknown, limit: number): string[] {
     }
   }
   return out;
-}
-
-function normalizeZero(value: number): number {
-  return Object.is(value, -0) ? 0 : value;
 }
 
 export function normalizeLeaderboardCategory(

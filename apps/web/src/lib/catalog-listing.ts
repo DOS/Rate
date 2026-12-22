@@ -9,6 +9,7 @@ import {
   fitTitle,
   pageOpenGraph,
 } from './seo';
+import { isPlainRecord } from './client-guards';
 
 const PLAIN_LISTING_KEYS = new Set(['categorySlug', 'sort', 'limit', 'offset']);
 
@@ -114,10 +115,6 @@ export function isPlainListing(params: MasterProductFilterParams): boolean {
 export const CATALOG_PAGE_SIZE = 200;
 
 const INDEXABLE_CATALOG_PAGE_RE = /^[1-9]\d*$/;
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
-}
 
 function safeOwnProp(obj: unknown, key: string): unknown {
   if (!isPlainRecord(obj)) return undefined;

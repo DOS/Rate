@@ -1,5 +1,12 @@
 'use client';
 
+import {
+  isPlainRecord,
+  safeIsArray,
+  sanitizeLoneSurrogates,
+  setOwnProperty,
+} from '../client-guards';
+
 /**
  * Returns the signed-in user's Supabase access token, or null when nobody is signed
  * in. Write endpoints (reviews, votes, price alerts) require it as a Bearer token.
@@ -10,42 +17,12 @@ const MAX_BROWSER_ACCESS_TOKEN_LENGTH = 16_384;
 const CONTROL_CHARS_GLOBAL_RE = /\p{Cc}+/gu;
 const WHITESPACE_RE = /\s/u;
 const PLACEHOLDER_TOKEN_RE = /^(?:null|undefined|nan|true|false|0)$/i;
-const HAS_LONE_SURROGATE_RE =
-  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
-const LONE_SURROGATE_GLOBAL_RE =
-  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
 
 const UNSAFE_KEYS: ReadonlySet<string> = new Set([
   '__proto__',
   'constructor',
   'prototype',
 ]);
-
-function sanitizeLoneSurrogates(value: string): string {
-  if (!HAS_LONE_SURROGATE_RE.test(value)) return value;
-  return value.replace(LONE_SURROGATE_GLOBAL_RE, '');
-}
-
-function safeIsArray(value: unknown): value is readonly unknown[] {
-  try {
-    return Array.isArray(value);
-  } catch {
-    return false;
-  }
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (value === null || typeof value !== 'object' || safeIsArray(value)) {
-    return false;
-  }
-  let proto: unknown;
-  try {
-    proto = Object.getPrototypeOf(value);
-  } catch {
-    return false;
-  }
-  return proto === Object.prototype || proto === null;
-}
 
 function safeReadOwn(obj: object, key: string): unknown {
   try {
@@ -54,19 +31,6 @@ function safeReadOwn(obj: object, key: string): unknown {
   } catch {
     return undefined;
   }
-}
-
-function setOwnProperty<T extends object>(
-  target: T,
-  key: PropertyKey,
-  value: unknown
-): void {
-  const desc = Object.create(null) as PropertyDescriptor;
-  desc.value = value;
-  desc.writable = true;
-  desc.enumerable = true;
-  desc.configurable = true;
-  Object.defineProperty(target, key, desc);
 }
 
 function buildJsonHeaders(token: string | null): Record<string, string> {
