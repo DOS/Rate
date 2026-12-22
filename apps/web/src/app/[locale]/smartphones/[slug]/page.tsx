@@ -92,6 +92,7 @@ import {
 } from '@/lib/service-provider-type-format';
 import {
   MAX_VALID_VND_PRICE,
+  normalizeCompareFiveStarRating,
   resolveCompareEffectiveUserRating,
   resolveMarketplaceAverageRating5,
   resolveStoredRatingScore,
@@ -2274,6 +2275,11 @@ export async function ProductDetailView({
     storedCommunityCriteriaScores &&
     Object.keys(storedCommunityCriteriaScores).length > 0
   );
+  const hasUnloadedReviews =
+    reviewPage.nextCursor != null || reviewPage.totalCount > reviews.length;
+  const storedUserRatingWeighted = normalizeCompareFiveStarRating(
+    product.user_rating_weighted
+  );
   const jReviewsSectionProps = {
     masterProductId: product.id,
     categorySlug: isCanonicalCategorySlug(categorySlug)
@@ -2283,7 +2289,10 @@ export async function ProductDetailView({
     productName: formattedProductName,
     averageRating: resolveMarketplaceAverageRating5(product),
     reviewCategorySlug: reviewCategory,
-    userRatingWeighted: displayUserRating || null,
+    userRatingWeighted:
+      storedUserRatingWeighted > 0
+        ? storedUserRatingWeighted
+        : displayUserRating || null,
     ratingScore: storedRating || null,
     expertRating: resolveCompareExpertRating5(product),
     expertReviewSummary: product.expert_review_summary || null,
@@ -2297,6 +2306,7 @@ export async function ProductDetailView({
       : {}),
     authenticReviewCount: authenticCount,
     ignoredReviewCount: ignoredCount,
+    hasMultipleVariants: isItemGroup,
     reviews: compactReviews,
     starCounts: reviewStarCounts,
     initialNextCursor: reviewPage.nextCursor,
@@ -3636,9 +3646,14 @@ export async function ProductDetailView({
                     {ignoredCount > 0 && (
                       <>
                         {' · '}
-                        {t('sidebarFilteredSpamShort', {
-                          count: ignoredCount,
-                        })}
+                        {hasUnloadedReviews
+                          ? t('sidebarFilteredSpamLoadedShort', {
+                              count: ignoredCount,
+                              loaded: reviews.length,
+                            })
+                          : t('sidebarFilteredSpamShort', {
+                              count: ignoredCount,
+                            })}
                       </>
                     )}
                   </span>

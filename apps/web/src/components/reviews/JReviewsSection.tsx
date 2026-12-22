@@ -408,6 +408,16 @@ export interface JReviewsSectionProps {
   communityCriteriaScores?: Record<string, unknown> | null;
   authenticReviewCount: number;
   ignoredReviewCount: number;
+  /**
+   * True when `ignoredReviewCount` is a true server-side total across all
+   * reviews (not derived only from the loaded `reviews` slice).
+   */
+  ignoredReviewCountIsTotal?: boolean;
+  /**
+   * True when this product belongs to a multi-variant Item so the stored
+   * Item-level `authenticReviewCount` spans all variants.
+   */
+  hasMultipleVariants?: boolean;
   reviews: ReviewItem[];
   /** DB-wide 1-5 star breakdown; falls back to `reviews` when omitted. */
   starCounts?: ReviewStarCounts;
@@ -992,6 +1002,8 @@ export default function JReviewsSection({
   communityCriteriaScores,
   authenticReviewCount,
   ignoredReviewCount,
+  ignoredReviewCountIsTotal = false,
+  hasMultipleVariants = false,
   reviews: initialReviews,
   starCounts: starCountsProp,
   initialNextCursor = null,
@@ -1368,8 +1380,9 @@ export default function JReviewsSection({
     ).length;
     return {
       all: visibleReviews.length,
-      authentic: authenticLoaded || safeAuthenticProp,
+      authentic: safeAuthenticProp > 0 ? safeAuthenticProp : authenticLoaded,
       authenticLoaded,
+      safeAuthenticProp,
       ignored: Math.max(ignoredInLoaded, safeIgnoredProp),
       expert,
     };
@@ -2706,10 +2719,56 @@ export default function JReviewsSection({
     </div>
   ) : null;
 
+  const hasUnloadedReviews =
+    Boolean(allNextCursor) ||
+    (allKnownTotalCount !== null && allKnownTotalCount > allReviews.length);
+  const showLoadedScopeForIgnored =
+    !ignoredReviewCountIsTotal && hasUnloadedReviews && allReviews.length > 0;
+  const exceedsVariantReviews =
+    counts.safeAuthenticProp > 0 &&
+    ((allKnownTotalCount !== null &&
+      counts.safeAuthenticProp > allKnownTotalCount) ||
+      (!hasUnloadedReviews &&
+        counts.safeAuthenticProp > counts.authenticLoaded));
+  const authenticCountScopeKey:
+    'authenticScopeAllVariants' | 'authenticScopeIncludesSocial' | null =
+    counts.safeAuthenticProp > 0
+      ? hasMultipleVariants
+        ? 'authenticScopeAllVariants'
+        : exceedsVariantReviews
+          ? 'authenticScopeIncludesSocial'
+          : null
+      : null;
+
+  const safeStoredUserRatingWeighted =
+    typeof userRatingWeighted === 'number' &&
+    Number.isFinite(userRatingWeighted) &&
+    userRatingWeighted > 0 &&
+    userRatingWeighted <= 5
+      ? userRatingWeighted
+      : null;
+  const summaryUserWeightedAvg =
+    safeStoredUserRatingWeighted ?? liveScores.user;
   const userAvgScoreText =
-    liveScores.user != null
-      ? formatRatingValue(liveScores.user, locale, 2)
+    summaryUserWeightedAvg != null
+      ? formatRatingValue(summaryUserWeightedAvg, locale, 2)
       : 'N/A';
+  const userScoreTitle =
+    counts.authentic > 0
+      ? safeStoredUserRatingWeighted == null &&
+        hasUnloadedReviews &&
+        summaryUserWeightedAvg != null
+        ? t('basedOnAuthenticReviewsLoadedAvg', {
+            count: counts.authentic,
+            loaded: allReviews.length,
+            avgScore: userAvgScoreText,
+          })
+        : t('basedOnAuthenticReviews', {
+            count: counts.authentic,
+            // The cs decimal comma (DOS/Rate#1411).
+            avgScore: userAvgScoreText,
+          })
+      : undefined;
 
   return (
     <Card id="jreviews-section" className="p-[16px] shadow-sm md:p-[24px]">
@@ -3193,27 +3252,32 @@ export default function JReviewsSection({
                     <span className="text-xs font-bold tracking-[0.05em] text-fg-secondary uppercase">
                       {t('authenticUserScoreTitle')}
                     </span>
-                    <StarRating
-                      value={liveScores.bayesianUser}
-                      count={
-                        liveScores.bayesianUser != null && counts.authentic > 0
-                          ? counts.authentic
-                          : null
-                      }
-                      size="sm"
-                      emptyLabel={t('notAvailableShort')}
-                      testId="jreviews-user-score"
-                      // How the score is computed, kept as a tooltip (DOS/Rate#1528).
-                      title={
-                        counts.authentic > 0
-                          ? t('basedOnAuthenticReviews', {
-                              count: counts.authentic,
-                              // The cs decimal comma (DOS/Rate#1411).
-                              avgScore: userAvgScoreText,
-                            })
-                          : undefined
-                      }
-                    />
+                    <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                      <StarRating
+                        value={liveScores.bayesianUser}
+                        count={
+                          liveScores.bayesianUser != null &&
+                          counts.authentic > 0
+                            ? counts.authentic
+                            : null
+                        }
+                        size="sm"
+                        emptyLabel={t('notAvailableShort')}
+                        testId="jreviews-user-score"
+                        // How the score is computed, kept as a tooltip (DOS/Rate#1528).
+                        title={userScoreTitle}
+                      />
+                      {authenticCountScopeKey &&
+                        liveScores.bayesianUser != null &&
+                        counts.authentic > 0 && (
+                          <span
+                            className="text-[11px] leading-[1.3] text-fg-secondary"
+                            data-testid="jreviews-user-score-scope"
+                          >
+                            ({t(authenticCountScopeKey)})
+                          </span>
+                        )}
+                    </div>
                   </div>
 
                   {/* Compact 2x2 criteria bars grid */}
@@ -3513,9 +3577,17 @@ export default function JReviewsSection({
                 )
               </Badge>
               {counts.ignored > 0 && (
-                <Badge variant="secondary">
+                <Badge
+                  variant="secondary"
+                  data-testid="review-filtered-spam-badge"
+                >
                   <ProductUiIcon name="patchCheck" aria-hidden="true" />
-                  {t('blockedSeedingBadge', { count: counts.ignored })}
+                  {showLoadedScopeForIgnored
+                    ? t('blockedSeedingLoadedBadge', {
+                        count: counts.ignored,
+                        loaded: allReviews.length,
+                      })
+                    : t('blockedSeedingBadge', { count: counts.ignored })}
                 </Badge>
               )}
             </div>

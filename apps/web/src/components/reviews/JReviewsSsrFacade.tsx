@@ -441,6 +441,8 @@ export default function JReviewsSsrFacade({
   communityCriteriaScores,
   authenticReviewCount,
   ignoredReviewCount,
+  ignoredReviewCountIsTotal = false,
+  hasMultipleVariants = false,
   reviews: initialReviews,
   starCounts: starCountsProp,
   initialNextCursor = null,
@@ -613,11 +615,37 @@ export default function JReviewsSsrFacade({
 
   const counts = {
     all: visibleReviews.length,
-    authentic: authenticLoaded || safeAuthenticProp,
+    authentic: safeAuthenticProp > 0 ? safeAuthenticProp : authenticLoaded,
     authenticLoaded,
     ignored: Math.max(ignoredInLoaded, safeIgnoredProp),
     expert: expertCount,
   };
+  const knownTotalReviewCount =
+    typeof totalReviewCount === 'number' &&
+    Number.isFinite(totalReviewCount) &&
+    totalReviewCount >= 0
+      ? Math.floor(totalReviewCount)
+      : null;
+  const hasUnloadedReviews =
+    Boolean(initialNextCursor) ||
+    (knownTotalReviewCount !== null &&
+      knownTotalReviewCount > allReviews.length);
+  const showLoadedScopeForIgnored =
+    !ignoredReviewCountIsTotal && hasUnloadedReviews && allReviews.length > 0;
+  const exceedsVariantReviews =
+    safeAuthenticProp > 0 &&
+    ((knownTotalReviewCount !== null &&
+      safeAuthenticProp > knownTotalReviewCount) ||
+      (!hasUnloadedReviews && safeAuthenticProp > authenticLoaded));
+  const authenticCountScopeKey:
+    'authenticScopeAllVariants' | 'authenticScopeIncludesSocial' | null =
+    safeAuthenticProp > 0
+      ? hasMultipleVariants
+        ? 'authenticScopeAllVariants'
+        : exceedsVariantReviews
+          ? 'authenticScopeIncludesSocial'
+          : null
+      : null;
 
   const validUserReviews = allReviews.filter(
     (r) =>
@@ -875,8 +903,33 @@ export default function JReviewsSsrFacade({
     </div>
   ) : null;
 
+  const safeStoredUserRatingWeighted =
+    typeof userRatingWeighted === 'number' &&
+    Number.isFinite(userRatingWeighted) &&
+    userRatingWeighted > 0 &&
+    userRatingWeighted <= 5
+      ? userRatingWeighted
+      : null;
+  const summaryUserWeightedAvg = safeStoredUserRatingWeighted ?? computedUser;
   const userAvgScoreText =
-    computedUser != null ? formatRatingValue(computedUser, locale, 2) : 'N/A';
+    summaryUserWeightedAvg != null
+      ? formatRatingValue(summaryUserWeightedAvg, locale, 2)
+      : 'N/A';
+  const userScoreTitle =
+    counts.authentic > 0
+      ? safeStoredUserRatingWeighted == null &&
+        hasUnloadedReviews &&
+        summaryUserWeightedAvg != null
+        ? t('basedOnAuthenticReviewsLoadedAvg', {
+            count: counts.authentic,
+            loaded: allReviews.length,
+            avgScore: userAvgScoreText,
+          })
+        : t('basedOnAuthenticReviews', {
+            count: counts.authentic,
+            avgScore: userAvgScoreText,
+          })
+      : undefined;
 
   const formattedPointsUpdatedDate = pointsOverview?.updatedAt
     ? formatDate(pointsOverview.updatedAt, locale, {
@@ -1063,25 +1116,30 @@ export default function JReviewsSsrFacade({
                     <span className="text-xs font-bold tracking-[0.05em] text-fg-secondary uppercase">
                       {t('authenticUserScoreTitle')}
                     </span>
-                    <StarRating
-                      value={shownUserScore}
-                      count={
-                        shownUserScore != null && counts.authentic > 0
-                          ? counts.authentic
-                          : null
-                      }
-                      size="sm"
-                      emptyLabel={t('notAvailableShort')}
-                      testId="jreviews-user-score"
-                      title={
-                        counts.authentic > 0
-                          ? t('basedOnAuthenticReviews', {
-                              count: counts.authentic,
-                              avgScore: userAvgScoreText,
-                            })
-                          : undefined
-                      }
-                    />
+                    <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                      <StarRating
+                        value={shownUserScore}
+                        count={
+                          shownUserScore != null && counts.authentic > 0
+                            ? counts.authentic
+                            : null
+                        }
+                        size="sm"
+                        emptyLabel={t('notAvailableShort')}
+                        testId="jreviews-user-score"
+                        title={userScoreTitle}
+                      />
+                      {authenticCountScopeKey &&
+                        shownUserScore != null &&
+                        counts.authentic > 0 && (
+                          <span
+                            className="text-[11px] leading-[1.3] text-fg-secondary"
+                            data-testid="jreviews-user-score-scope"
+                          >
+                            ({t(authenticCountScopeKey)})
+                          </span>
+                        )}
+                    </div>
                   </div>
 
                   {summaryCriteria.length > 0 && (
@@ -1365,9 +1423,17 @@ export default function JReviewsSsrFacade({
                 {formatPercent(Math.round(bayesianConfidence * 100), locale)})
               </Badge>
               {counts.ignored > 0 && (
-                <Badge variant="secondary">
+                <Badge
+                  variant="secondary"
+                  data-testid="review-filtered-spam-badge"
+                >
                   <ProductUiIcon name="patchCheck" aria-hidden="true" />
-                  {t('blockedSeedingBadge', { count: counts.ignored })}
+                  {showLoadedScopeForIgnored
+                    ? t('blockedSeedingLoadedBadge', {
+                        count: counts.ignored,
+                        loaded: allReviews.length,
+                      })
+                    : t('blockedSeedingBadge', { count: counts.ignored })}
                 </Badge>
               )}
             </div>
