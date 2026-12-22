@@ -941,6 +941,7 @@
     "basedOnAuthenticReviewsLoadedAvg": "Tính trên {count} đánh giá thật (điểm trung bình có trọng số trên {loaded} đánh giá đã tải: {avgScore}).",
     "authenticScopeAllVariants": "gồm mọi phiên bản",
     "authenticScopeIncludesSocial": "gồm đánh giá mạng xã hội",
+    "authenticScopeWholeProduct": "trên toàn sản phẩm",
     "bayesianConfidenceTooltip": "Độ tin cậy {pct}%: tăng dần khi có thêm đánh giá thật.",
     "blockedSeedingBadge": "Đã lọc {count} đánh giá ảo hoặc spam",
     "blockedSeedingLoadedBadge": "Đã lọc {count} đánh giá ảo hoặc spam (trong {loaded} đã tải)",

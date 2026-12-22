@@ -36,6 +36,7 @@ import {
   type ExpertCitationItem,
 } from '@/lib/expert-citations';
 import { computeJReviewsUserScores } from '@/lib/jreviews-user-score';
+import { computeAuthenticSummaryState } from './review-summary-counts';
 import {
   formatDate,
   formatDecimal,
@@ -432,6 +433,7 @@ export default function JReviewsSsrFacade({
   masterProductId,
   averageRating,
   userRatingWeighted,
+  storedUserRatingWeighted,
   ratingScore,
   expertRating,
   expertReviewSummary,
@@ -440,9 +442,11 @@ export default function JReviewsSsrFacade({
   expertCriteriaScores,
   communityCriteriaScores,
   authenticReviewCount,
+  authenticReviewCountIsStored = true,
   ignoredReviewCount,
   ignoredReviewCountIsTotal = false,
   hasMultipleVariants = false,
+  hasSocialReviews = false,
   reviews: initialReviews,
   starCounts: starCountsProp,
   initialNextCursor = null,
@@ -613,39 +617,36 @@ export default function JReviewsSsrFacade({
     (r) => r.reviewer_type === 'expert'
   ).length;
 
-  const counts = {
-    all: visibleReviews.length,
-    authentic: safeAuthenticProp > 0 ? safeAuthenticProp : authenticLoaded,
-    authenticLoaded,
-    ignored: Math.max(ignoredInLoaded, safeIgnoredProp),
-    expert: expertCount,
-  };
   const knownTotalReviewCount =
     typeof totalReviewCount === 'number' &&
     Number.isFinite(totalReviewCount) &&
     totalReviewCount >= 0
       ? Math.floor(totalReviewCount)
       : null;
-  const hasUnloadedReviews =
-    Boolean(initialNextCursor) ||
-    (knownTotalReviewCount !== null &&
-      knownTotalReviewCount > allReviews.length);
-  const showLoadedScopeForIgnored =
-    !ignoredReviewCountIsTotal && hasUnloadedReviews && allReviews.length > 0;
-  const exceedsVariantReviews =
-    safeAuthenticProp > 0 &&
-    ((knownTotalReviewCount !== null &&
-      safeAuthenticProp > knownTotalReviewCount) ||
-      (!hasUnloadedReviews && safeAuthenticProp > authenticLoaded));
-  const authenticCountScopeKey:
-    'authenticScopeAllVariants' | 'authenticScopeIncludesSocial' | null =
-    safeAuthenticProp > 0
-      ? hasMultipleVariants
-        ? 'authenticScopeAllVariants'
-        : exceedsVariantReviews
-          ? 'authenticScopeIncludesSocial'
-          : null
-      : null;
+  const authenticSummaryState = computeAuthenticSummaryState({
+    safeAuthenticProp,
+    authenticReviewCountIsStored,
+    authenticLoaded,
+    sessionAuthenticDelta: 0,
+    knownTotalReviewCount,
+    loadedReviewCount: allReviews.length,
+    hasNextCursor: Boolean(initialNextCursor),
+    ignoredReviewCountIsTotal,
+    hasMultipleVariants,
+    hasSocialReviews,
+  });
+  const counts = {
+    all: visibleReviews.length,
+    authentic: authenticSummaryState.authenticCount,
+    authenticLoaded,
+    ignored: Math.max(ignoredInLoaded, safeIgnoredProp),
+    expert: expertCount,
+  };
+  const {
+    hasUnloadedReviews,
+    showLoadedScopeForIgnored,
+    scopeKey: authenticCountScopeKey,
+  } = authenticSummaryState;
 
   const validUserReviews = allReviews.filter(
     (r) =>
@@ -904,16 +905,16 @@ export default function JReviewsSsrFacade({
   ) : null;
 
   const safeStoredUserRatingWeighted =
-    typeof userRatingWeighted === 'number' &&
-    Number.isFinite(userRatingWeighted) &&
-    userRatingWeighted > 0 &&
-    userRatingWeighted <= 5
-      ? userRatingWeighted
+    typeof storedUserRatingWeighted === 'number' &&
+    Number.isFinite(storedUserRatingWeighted) &&
+    storedUserRatingWeighted > 0 &&
+    storedUserRatingWeighted <= 5
+      ? storedUserRatingWeighted
       : null;
   const summaryUserWeightedAvg = safeStoredUserRatingWeighted ?? computedUser;
   const userAvgScoreText =
     summaryUserWeightedAvg != null
-      ? formatRatingValue(summaryUserWeightedAvg, locale, 2)
+      ? `★ ${formatRatingValue(summaryUserWeightedAvg, locale, 2)}`
       : 'N/A';
   const userScoreTitle =
     counts.authentic > 0

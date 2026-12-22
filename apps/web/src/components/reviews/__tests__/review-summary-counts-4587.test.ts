@@ -9,6 +9,10 @@ import { pickClientMessages } from '../../../lib/client-messages';
 import type { ReviewItem } from '../../../lib/rate-domain';
 import JReviewsSection, { type JReviewsSectionProps } from '../JReviewsSection';
 import JReviewsSsrFacade from '../JReviewsSsrFacade';
+import {
+  computeAuthenticSummaryState,
+  isCountedAuthenticBuyerReview,
+} from '../review-summary-counts';
 
 type Locale = 'vi' | 'en';
 const LOCALES: readonly Locale[] = ['vi', 'en'];
@@ -90,10 +94,12 @@ function renderComponent(
     productSlug: 'samsung-galaxy-a57',
     productName: 'Samsung Galaxy A57',
     averageRating: 4.8,
-    userRatingWeighted: 4.92,
+    userRatingWeighted: 4.88,
+    storedUserRatingWeighted: 4.92,
     ratingScore: 4.88,
     expertRating: null,
     authenticReviewCount: 66,
+    authenticReviewCountIsStored: true,
     ignoredReviewCount: 19,
     reviews: [],
     summary: {
@@ -161,7 +167,7 @@ const COMPONENTS = [
 ] as const;
 
 describe('Review summary counts parity & scope labeling (DOS/Rate#4587)', () => {
-  test('uses stored authenticReviewCount (>50 reviews truncated to first 50) in summary box, keeps authenticLoaded for tabs, labels loaded-only filtered count, and quotes stored user_rating_weighted', () => {
+  test('uses stored authenticReviewCount (>50 reviews truncated to first 50) in summary box, keeps authenticLoaded for tabs, labels loaded-only filtered count, and quotes stored user_rating_weighted on 5-star scale', () => {
     // 110 total reviews in DB; page 1 loads 50: 31 authentic (all 4-star -> loaded avg 4.00) + 19 filtered.
     const page1Reviews: ReviewItem[] = [
       ...Array.from({ length: 31 }, (_, idx) =>
@@ -187,12 +193,15 @@ describe('Review summary counts parity & scope labeling (DOS/Rate#4587)', () => 
         // 1. Page 1 truncated (51 loaded out of 111 total, nextCursor present)
         const htmlPage1 = renderComponent(Component, locale, {
           authenticReviewCount: 66,
+          authenticReviewCountIsStored: true,
           ignoredReviewCount: 19,
           totalReviewCount: 111,
           initialNextCursor: 'cursor-page-2',
-          userRatingWeighted: 4.92,
+          userRatingWeighted: 4.88,
+          storedUserRatingWeighted: 4.92,
           ratingScore: 4.88,
           hasMultipleVariants: false,
+          hasSocialReviews: false,
           reviews: page1Reviews,
         });
 
@@ -204,9 +213,9 @@ describe('Review summary counts parity & scope labeling (DOS/Rate#4587)', () => 
           `${name}/${locale}: summary buyer count must show stored (66), got: ${userScoreCount}`
         );
 
-        // Tooltip uses stored count (66) and stored user_rating_weighted (4.92 / 4,92), not loaded 4.00.
+        // Tooltip uses stored count (66) and stored user_rating_weighted (★ 4,92 / ★ 4.92), not loaded 4.00.
         const title = extractUserScoreTitle(htmlPage1);
-        const expectedAvg = locale === 'vi' ? '4,92' : '4.92';
+        const expectedAvg = locale === 'vi' ? '★ 4,92' : '★ 4.92';
         assert.ok(
           title.includes('66') && title.includes(expectedAvg),
           `${name}/${locale}: tooltip must quote stored count 66 and stored weighted avg ${expectedAvg}, got: ${title}`
@@ -214,7 +223,7 @@ describe('Review summary counts parity & scope labeling (DOS/Rate#4587)', () => 
         assert.equal(
           title.includes(locale === 'vi' ? '4,00' : '4.00'),
           false,
-          `${name}/${locale}: tooltip must not quote truncated loaded-page avg 4.00 when stored user_rating_weighted is present`
+          `${name}/${locale}: tooltip must not quote truncated loaded-page avg 4.00 when storedUserRatingWeighted is present`
         );
 
         // Single-variant item with 66 <= 111 total should not claim multi-variant / social scope.
@@ -247,12 +256,15 @@ describe('Review summary counts parity & scope labeling (DOS/Rate#4587)', () => 
         // 2. When all 111 reviews are loaded (after Load more), headline count stays 66 and filtered badge drops loaded qualifier.
         const htmlAllLoaded = renderComponent(Component, locale, {
           authenticReviewCount: 66,
+          authenticReviewCountIsStored: true,
           ignoredReviewCount: 44,
           totalReviewCount: 111,
           initialNextCursor: null,
-          userRatingWeighted: 4.92,
+          userRatingWeighted: 4.88,
+          storedUserRatingWeighted: 4.92,
           ratingScore: 4.88,
           hasMultipleVariants: false,
+          hasSocialReviews: false,
           reviews: allLoadedReviews,
         });
 
@@ -294,27 +306,44 @@ describe('Review summary counts parity & scope labeling (DOS/Rate#4587)', () => 
           `${name}/${locale}: server-side total ignored count renders without loaded qualifier`
         );
 
-        // 4. When stored userRatingWeighted is null on a truncated page, tooltip labels the loaded-page avg scope.
+        // 4. When storedUserRatingWeighted is null (even if userRatingWeighted holds a Bayesian fallback), tooltip labels loaded-page avg scope with star notation.
         const htmlNoStoredAvg = renderComponent(Component, locale, {
           authenticReviewCount: 66,
           ignoredReviewCount: 19,
           totalReviewCount: 111,
           initialNextCursor: 'cursor-page-2',
-          userRatingWeighted: null,
+          userRatingWeighted: 4.88,
+          storedUserRatingWeighted: null,
           ratingScore: 4.88,
           reviews: page1Reviews,
         });
         const noStoredTitle = extractUserScoreTitle(htmlNoStoredAvg);
+        const expectedLoadedStarAvg = locale === 'vi' ? '★ 4,00' : '★ 4.00';
         assert.ok(
           noStoredTitle.includes('51') &&
-            noStoredTitle.includes(locale === 'vi' ? '4,00' : '4.00'),
-          `${name}/${locale}: tooltip labels loaded scope when userRatingWeighted is null, got: ${noStoredTitle}`
+            noStoredTitle.includes(expectedLoadedStarAvg),
+          `${name}/${locale}: tooltip labels loaded scope (${expectedLoadedStarAvg}) when storedUserRatingWeighted is null even if Bayesian userRatingWeighted is set, got: ${noStoredTitle}`
+        );
+
+        // 5. When authenticReviewCountIsStored is false (first-page fallback), summary follows authenticLoaded (31), not a frozen fallback prop.
+        const htmlFallbackCount = renderComponent(Component, locale, {
+          authenticReviewCount: 32,
+          authenticReviewCountIsStored: false,
+          ignoredReviewCount: 19,
+          totalReviewCount: 111,
+          initialNextCursor: 'cursor-page-2',
+          reviews: page1Reviews,
+        });
+        assert.equal(
+          extractUserScoreCount(htmlFallbackCount),
+          '(31)',
+          `${name}/${locale}: non-stored fallback prop must fall back to authenticLoaded (31)`
         );
       }
     }
   });
 
-  test('renders stored Item-level count and visible all-variants scope note on a two-variant Item, and social-reviews scope note when single-variant stored count exceeds variant reviews', () => {
+  test('renders stored Item-level count and visible scope notes: all-variants on two-variant Item, social-reviews only with positive social evidence, and neutral whole-product otherwise', () => {
     // Two-variant Item (e.g. 512GB vs 1TB): 512GB variant has 2 authentic + 1 fake loaded, Item total is 25 authentic.
     const variantReviews: ReviewItem[] = [
       makeReview(1, { rating_star: 5, variation: '512GB' }),
@@ -331,12 +360,14 @@ describe('Review summary counts parity & scope labeling (DOS/Rate#4587)', () => 
           productSlug: 'apple-macbook-pro-m5-512gb',
           productName: 'Apple MacBook Pro M5 512GB',
           authenticReviewCount: 25,
+          authenticReviewCountIsStored: true,
           ignoredReviewCount: 1,
           totalReviewCount: 4,
           initialNextCursor: null,
-          userRatingWeighted: 4.85,
+          storedUserRatingWeighted: 4.85,
           ratingScore: 4.78,
           hasMultipleVariants: true,
+          hasSocialReviews: false,
           reviews: variantReviews,
         });
 
@@ -359,25 +390,22 @@ describe('Review summary counts parity & scope labeling (DOS/Rate#4587)', () => 
           `${name}/${locale}: tabAuthentic reflects variant loaded count (2)`
         );
 
-        // Single-variant Item whose stored count (68) exceeds all loaded variant reviews (4) due to social reviews.
+        // Single-variant Item with positive social evidence (hasSocialReviews: true).
         const socialScopeHtml = renderComponent(Component, locale, {
           productSlug: 'apple-macbook-neo',
           productName: 'Apple MacBook Neo',
           authenticReviewCount: 68,
+          authenticReviewCountIsStored: true,
           ignoredReviewCount: 1,
           totalReviewCount: 4,
           initialNextCursor: null,
-          userRatingWeighted: 4.76,
+          storedUserRatingWeighted: 4.76,
           ratingScore: 4.72,
           hasMultipleVariants: false,
+          hasSocialReviews: true,
           reviews: variantReviews,
         });
-        const socialScoreCount = extractUserScoreCount(socialScopeHtml);
-        assert.equal(
-          socialScoreCount,
-          '(68)',
-          `${name}/${locale}: social-inclusive Item shows stored count (68)`
-        );
+        assert.equal(extractUserScoreCount(socialScopeHtml), '(68)');
         const socialScopeText = extractUserScoreScope(socialScopeHtml);
         const expectedSocial =
           locale === 'vi'
@@ -385,9 +413,77 @@ describe('Review summary counts parity & scope labeling (DOS/Rate#4587)', () => 
             : 'includes social reviews';
         assert.ok(
           socialScopeText.includes(expectedSocial),
-          `${name}/${locale}: single-variant Item with stored count > variant total renders "${expectedSocial}", got: ${socialScopeText}`
+          `${name}/${locale}: single-variant Item with social evidence renders "${expectedSocial}", got: ${socialScopeText}`
+        );
+
+        // Single-variant Item with excess stored count (e.g. unclustered listings) and NO social evidence -> neutral whole-product label.
+        const neutralScopeHtml = renderComponent(Component, locale, {
+          productSlug: 'apple-macbook-neo',
+          productName: 'Apple MacBook Neo',
+          authenticReviewCount: 12,
+          authenticReviewCountIsStored: true,
+          ignoredReviewCount: 1,
+          totalReviewCount: 4,
+          initialNextCursor: null,
+          storedUserRatingWeighted: 4.76,
+          ratingScore: 4.72,
+          hasMultipleVariants: false,
+          hasSocialReviews: false,
+          reviews: variantReviews,
+        });
+        assert.equal(extractUserScoreCount(neutralScopeHtml), '(12)');
+        const neutralScopeText = extractUserScoreScope(neutralScopeHtml);
+        const expectedNeutral =
+          locale === 'vi' ? 'trên toàn sản phẩm' : 'across the whole product';
+        assert.ok(
+          neutralScopeText.includes(expectedNeutral),
+          `${name}/${locale}: excess count without social evidence must render neutral "${expectedNeutral}", got: ${neutralScopeText}`
         );
       }
     }
+  });
+
+  test('reconciles stored summary totals across session submit and delete without false scope labels', () => {
+    assert.equal(isCountedAuthenticBuyerReview(makeReview(1)), true);
+    assert.equal(isCountedAuthenticBuyerReview(makeFakeReview(2)), false);
+    assert.equal(isCountedAuthenticBuyerReview(makeExpertReview(3)), false);
+
+    // Fully loaded single-variant product with 5 authentic reviews; user deletes 1 counted review (-1 delta).
+    const afterDelete = computeAuthenticSummaryState({
+      safeAuthenticProp: 5,
+      authenticReviewCountIsStored: true,
+      authenticLoaded: 4,
+      sessionAuthenticDelta: -1,
+      knownTotalReviewCount: 4,
+      loadedReviewCount: 4,
+      hasNextCursor: false,
+      ignoredReviewCountIsTotal: false,
+      hasMultipleVariants: false,
+      hasSocialReviews: false,
+    });
+    assert.equal(afterDelete.authenticCount, 4);
+    assert.equal(
+      afterDelete.scopeKey,
+      null,
+      'Deleting a review must not produce a false excess-count scope label'
+    );
+
+    // User submits 1 counted review (+1 delta) on a paginated product with 66 stored authentic reviews.
+    const afterSubmit = computeAuthenticSummaryState({
+      safeAuthenticProp: 66,
+      authenticReviewCountIsStored: true,
+      authenticLoaded: 32,
+      sessionAuthenticDelta: 1,
+      knownTotalReviewCount: 111,
+      loadedReviewCount: 51,
+      hasNextCursor: true,
+      ignoredReviewCountIsTotal: false,
+      hasMultipleVariants: false,
+      hasSocialReviews: false,
+    });
+    assert.equal(afterSubmit.authenticCount, 67);
+    assert.equal(afterSubmit.hasUnloadedReviews, true);
+    assert.equal(afterSubmit.showLoadedScopeForIgnored, true);
+    assert.equal(afterSubmit.scopeKey, null);
   });
 });

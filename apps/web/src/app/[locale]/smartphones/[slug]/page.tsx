@@ -2275,6 +2275,14 @@ export async function ProductDetailView({
     storedCommunityCriteriaScores &&
     Object.keys(storedCommunityCriteriaScores).length > 0
   );
+  const hasStoredAuthenticCount =
+    typeof product.authentic_review_count === 'number' &&
+    Number.isFinite(product.authentic_review_count) &&
+    product.authentic_review_count > 0;
+  const hasSocialReviews =
+    typeof socialSummary?.social_review_count === 'number' &&
+    Number.isFinite(socialSummary.social_review_count) &&
+    socialSummary.social_review_count > 0;
   const hasUnloadedReviews =
     reviewPage.nextCursor != null || reviewPage.totalCount > reviews.length;
   const storedUserRatingWeighted = normalizeCompareFiveStarRating(
@@ -2289,10 +2297,9 @@ export async function ProductDetailView({
     productName: formattedProductName,
     averageRating: resolveMarketplaceAverageRating5(product),
     reviewCategorySlug: reviewCategory,
-    userRatingWeighted:
-      storedUserRatingWeighted > 0
-        ? storedUserRatingWeighted
-        : displayUserRating || null,
+    userRatingWeighted: displayUserRating || null,
+    storedUserRatingWeighted:
+      storedUserRatingWeighted > 0 ? storedUserRatingWeighted : null,
     ratingScore: storedRating || null,
     expertRating: resolveCompareExpertRating5(product),
     expertReviewSummary: product.expert_review_summary || null,
@@ -2305,8 +2312,10 @@ export async function ProductDetailView({
       ? { communityCriteriaScores: storedCommunityCriteriaScores }
       : {}),
     authenticReviewCount: authenticCount,
+    authenticReviewCountIsStored: hasStoredAuthenticCount,
     ignoredReviewCount: ignoredCount,
-    hasMultipleVariants: isItemGroup,
+    hasMultipleVariants: hasMultipleRouteVariants,
+    hasSocialReviews,
     reviews: compactReviews,
     starCounts: reviewStarCounts,
     initialNextCursor: reviewPage.nextCursor,
