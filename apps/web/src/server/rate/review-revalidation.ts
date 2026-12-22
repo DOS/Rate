@@ -7,6 +7,11 @@ import {
 import { BoundedSlidingWindowRateLimiter } from './api-handler';
 import { masterReviewsCacheTag, productCacheTag } from './cache-tags';
 import type { AuthenticatedRateRequest } from './request-auth';
+import {
+  isPlainRecord,
+  safeIsArray,
+  sanitizeLoneSurrogates,
+} from '@/lib/client-guards';
 
 export type RevalidateTagFn = (tag: string, profile: 'max') => void;
 
@@ -43,14 +48,6 @@ function isUnsafeObjectKey(key: string): boolean {
   );
 }
 
-function safeIsArray(value: unknown): value is readonly unknown[] {
-  try {
-    return Array.isArray(value);
-  } catch {
-    return false;
-  }
-}
-
 function safeIsInstanceOf<T>(
   value: unknown,
   ctor: abstract new (...args: never[]) => T
@@ -75,18 +72,6 @@ function safeObjectKeys(target: object): string[] {
     return Object.keys(target);
   } catch {
     return [];
-  }
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (typeof value !== 'object' || value === null || safeIsArray(value)) {
-    return false;
-  }
-  try {
-    const proto = Object.getPrototypeOf(value);
-    return proto === Object.prototype || proto === null;
-  } catch {
-    return false;
   }
 }
 
@@ -116,26 +101,6 @@ function hasLoneSurrogate(str: string): boolean {
     }
   }
   return false;
-}
-
-function sanitizeLoneSurrogates(str: string): string {
-  if (!hasLoneSurrogate(str)) return str;
-  let out = '';
-  for (let i = 0; i < str.length; i += 1) {
-    const code = str.charCodeAt(i);
-    if (code >= 0xd800 && code <= 0xdbff) {
-      const next = i + 1 < str.length ? str.charCodeAt(i + 1) : 0;
-      if (next >= 0xdc00 && next <= 0xdfff) {
-        out += str.slice(i, i + 2);
-        i += 1;
-      }
-    } else if (code >= 0xdc00 && code <= 0xdfff) {
-      // Drop lone low surrogate.
-    } else {
-      out += str[i];
-    }
-  }
-  return out;
 }
 
 function truncateUtf16Safe(str: string, maxUnits: number): string {

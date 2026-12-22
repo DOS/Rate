@@ -19,6 +19,7 @@ import {
 } from '@/lib/item-directory';
 import { createLogger } from '@/lib/logger';
 import { RATE_CACHE_TAGS, withRateDataCache } from './cache-tags';
+import { isPlainRecord, safeIsArray } from '@/lib/client-guards';
 
 // Directory, leaderboard, facets, stats and sitemap per Item (DOS/Rate#1155).
 // With the Item tables missing (M1+M2 not applied), every helper here gives back
@@ -58,27 +59,6 @@ const CATALOG_POLLUTION_GUARD_KEYS = [
 
 function isUnsafeObjectKey(key: string): boolean {
   return UNSAFE_OBJECT_KEYS_LOWER.has(key.toLowerCase());
-}
-
-function safeIsArray(value: unknown): value is readonly unknown[] {
-  try {
-    return Array.isArray(value);
-  } catch {
-    return false;
-  }
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (typeof value !== 'object' || value === null) {
-    return false;
-  }
-  try {
-    if (Array.isArray(value)) return false;
-    const proto: unknown = Object.getPrototypeOf(value);
-    return proto === Object.prototype || proto === null;
-  } catch {
-    return false;
-  }
 }
 
 function ownProp(record: Record<string, unknown>, key: string): unknown {

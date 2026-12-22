@@ -19,6 +19,13 @@ import {
   rateLimitExceededResponse,
 } from '@/server/rate/api-handler';
 import { normalizeOpenApiServerOrigin } from '@/server/rate/openapi';
+import {
+  appendItem,
+  isPlainRecord,
+  normalizeZero,
+  safeIsError,
+  setOwnProperty,
+} from '@/lib/client-guards';
 
 const log = createLogger('api.watchlist.unsubscribe');
 
@@ -48,62 +55,12 @@ const UNSAFE_KEYS: ReadonlySet<string> = new Set([
   'prototype',
 ]);
 
-function normalizeZero(value: number): number {
-  return Object.is(value, -0) ? 0 : value;
-}
-
-function safeIsArray(value: unknown): value is readonly unknown[] {
-  try {
-    return Array.isArray(value);
-  } catch {
-    return false;
-  }
-}
-
-function safeIsError(value: unknown): value is Error {
-  try {
-    return value instanceof Error;
-  } catch {
-    return false;
-  }
-}
-
 function safeIsUint8Array(value: unknown): value is Uint8Array {
   try {
     return value instanceof Uint8Array;
   } catch {
     return false;
   }
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (value === null || typeof value !== 'object' || safeIsArray(value)) {
-    return false;
-  }
-  let proto: unknown;
-  try {
-    proto = Object.getPrototypeOf(value);
-  } catch {
-    return false;
-  }
-  return proto === Object.prototype || proto === null;
-}
-
-function setOwnProperty<T extends object>(
-  target: T,
-  key: PropertyKey,
-  value: unknown
-): void {
-  const desc = Object.create(null) as PropertyDescriptor;
-  desc.value = value;
-  desc.writable = true;
-  desc.enumerable = true;
-  desc.configurable = true;
-  Object.defineProperty(target, key, desc);
-}
-
-function appendItem<T>(list: T[], item: T): void {
-  setOwnProperty(list, list.length, item);
 }
 
 function readOwnProperty(

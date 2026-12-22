@@ -7,6 +7,14 @@ import {
 } from '@/server/rate/api-handler';
 import type { SupportedRateLocale } from '@/lib/rate-i18n';
 import { parseApiDisplayLocale } from '../../display-name';
+import {
+  appendItem,
+  isPlainRecord,
+  safeIsArray,
+  safeIsError,
+  sanitizeLoneSurrogates,
+  setOwnProperty,
+} from '@/lib/client-guards';
 
 const UNSAFE_KEYS: ReadonlySet<string> = new Set([
   '__proto__',
@@ -15,10 +23,6 @@ const UNSAFE_KEYS: ReadonlySet<string> = new Set([
 ]);
 const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
 const VALID_SLUG_RE = /^[a-zA-Z0-9._-]+$/;
-const HAS_LONE_SURROGATE_RE =
-  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
-const LONE_SURROGATE_GLOBAL_RE =
-  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
 const MAX_SLUG_LENGTH = 120;
 const MAX_ITEM_SIZE_OFFERS = 250;
 
@@ -26,57 +30,6 @@ const ERROR_HEADERS: Record<string, string> = {
   ...PUBLIC_API_CORS_HEADERS,
   'Cache-Control': 'no-store',
 };
-
-function sanitizeLoneSurrogates(value: string): string {
-  if (!HAS_LONE_SURROGATE_RE.test(value)) return value;
-  return value.replace(LONE_SURROGATE_GLOBAL_RE, '');
-}
-
-function safeIsArray(value: unknown): value is readonly unknown[] {
-  try {
-    return Array.isArray(value);
-  } catch {
-    return false;
-  }
-}
-
-function safeIsError(value: unknown): value is Error {
-  try {
-    return value instanceof Error;
-  } catch {
-    return false;
-  }
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (value === null || typeof value !== 'object' || safeIsArray(value)) {
-    return false;
-  }
-  let proto: unknown;
-  try {
-    proto = Object.getPrototypeOf(value);
-  } catch {
-    return false;
-  }
-  return proto === Object.prototype || proto === null;
-}
-
-function setOwnProperty<T extends object>(
-  target: T,
-  key: PropertyKey,
-  value: unknown
-): void {
-  const desc = Object.create(null) as PropertyDescriptor;
-  desc.value = value;
-  desc.writable = true;
-  desc.enumerable = true;
-  desc.configurable = true;
-  Object.defineProperty(target, key, desc);
-}
-
-function appendItem<T>(list: T[], item: T): void {
-  setOwnProperty(list, list.length, item);
-}
 
 function safeGetOwn(obj: unknown, key: string): unknown {
   if (UNSAFE_KEYS.has(key) || obj === null || typeof obj !== 'object') {

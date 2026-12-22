@@ -23,9 +23,9 @@ const GUARD_HELPER_NAMES = [
 const BUCKET_CAPS: Readonly<Record<string, number>> = {
   components: 0,
   proxy: 0,
-  app: 222,
+  app: 0,
   lib: 382,
-  server: 84,
+  server: 0,
   other: 0,
 };
 

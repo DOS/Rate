@@ -76,6 +76,11 @@ import {
 import { getItemSlugsFor } from './item-directory';
 import { versusHref } from '../../lib/item-compare';
 import { masterSiblingKeyPrefix } from '../../lib/product-variant-links';
+import {
+  isPlainRecord,
+  safeIsArray,
+  setSafeOwnProperty,
+} from '@/lib/client-guards';
 
 const log = createLogger('server.extension');
 
@@ -109,14 +114,6 @@ function isUnsafeObjectKey(key: string): boolean {
   return UNSAFE_OBJECT_KEYS.has(key.toLowerCase());
 }
 
-function safeIsArray(value: unknown): value is readonly unknown[] {
-  try {
-    return Array.isArray(value);
-  } catch {
-    return false;
-  }
-}
-
 function stripLoneSurrogates(value: string): string {
   return HAS_LONE_SURROGATE_RE.test(value)
     ? value.replace(LONE_SURROGATE_GLOBAL_RE, '')
@@ -134,32 +131,6 @@ function sanitizeBoundedString(
 
 function normalizeFiniteNumber(value: number): number {
   return value === 0 ? 0 : value;
-}
-
-function setOwnProperty(
-  target: Record<string, unknown>,
-  key: string,
-  value: unknown
-): void {
-  if (isUnsafeObjectKey(key)) return;
-  const descriptor = Object.create(null) as PropertyDescriptor;
-  descriptor.value = value;
-  descriptor.enumerable = true;
-  descriptor.writable = true;
-  descriptor.configurable = true;
-  Object.defineProperty(target, key, descriptor);
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (typeof value !== 'object' || value === null || safeIsArray(value)) {
-    return false;
-  }
-  try {
-    const proto = Object.getPrototypeOf(value);
-    return proto === Object.prototype || proto === null;
-  } catch {
-    return false;
-  }
 }
 
 function safeGetOwn(record: unknown, key: string): unknown {
@@ -283,7 +254,7 @@ function copySafeOwnValue(value: unknown, depth = 0): unknown {
       if (isUnsafeObjectKey(key)) continue;
       const copied = copySafeOwnValue(safeGetOwn(value, key), depth + 1);
       if (copied !== undefined) {
-        setOwnProperty(out, key, copied);
+        setSafeOwnProperty(out, key, copied);
       }
     }
     return out;
@@ -427,47 +398,47 @@ function normalizeOfferMerchantRecord(
     ownProp(rawMerchant, 'follower_count')
   );
 
-  setOwnProperty(out, 'id', rawId ?? undefined);
-  setOwnProperty(out, 'name', rawName ?? undefined);
-  setOwnProperty(out, 'platform', rawPlatform ?? undefined);
-  setOwnProperty(
+  setSafeOwnProperty(out, 'id', rawId ?? undefined);
+  setSafeOwnProperty(out, 'name', rawName ?? undefined);
+  setSafeOwnProperty(out, 'platform', rawPlatform ?? undefined);
+  setSafeOwnProperty(
     out,
     'is_official',
     ownProp(rawMerchant, 'is_official') === true
   );
-  setOwnProperty(
+  setSafeOwnProperty(
     out,
     'is_verified',
     typeof rawIsVerified === 'boolean' ? rawIsVerified : undefined
   );
-  setOwnProperty(
+  setSafeOwnProperty(
     out,
     'rating_star',
     readFiniteNumberOrNull(ownProp(rawMerchant, 'rating_star'))
   );
-  setOwnProperty(out, 'follower_count', rawFollowerCount ?? undefined);
-  setOwnProperty(out, 'location', rawLocation);
-  setOwnProperty(
+  setSafeOwnProperty(out, 'follower_count', rawFollowerCount ?? undefined);
+  setSafeOwnProperty(out, 'location', rawLocation);
+  setSafeOwnProperty(
     out,
     'risk_score',
     readFiniteNumberOrNull(ownProp(rawMerchant, 'risk_score'))
   );
-  setOwnProperty(
+  setSafeOwnProperty(
     out,
     'dosafe_risk_score',
     readFiniteNumberOrNull(ownProp(rawMerchant, 'dosafe_risk_score'))
   );
-  setOwnProperty(
+  setSafeOwnProperty(
     out,
     'dosafe_risk_known',
     typeof rawDosafeKnown === 'boolean' ? rawDosafeKnown : undefined
   );
-  setOwnProperty(
+  setSafeOwnProperty(
     out,
     'review_risk_score',
     readFiniteNumberOrNull(ownProp(rawMerchant, 'review_risk_score'))
   );
-  setOwnProperty(
+  setSafeOwnProperty(
     out,
     'review_risk_breakdown',
     copySafeOwnRecord(ownProp(rawMerchant, 'review_risk_breakdown'))
@@ -497,10 +468,10 @@ function normalizeOfferRecord(raw: unknown): MerchantOffer | null {
   );
   const rawCurrency = ownProp(raw, 'currency');
 
-  setOwnProperty(out, 'id', rawId ?? undefined);
-  setOwnProperty(out, 'platform', rawPlatform ?? undefined);
-  setOwnProperty(out, 'title', rawTitle ?? undefined);
-  setOwnProperty(
+  setSafeOwnProperty(out, 'id', rawId ?? undefined);
+  setSafeOwnProperty(out, 'platform', rawPlatform ?? undefined);
+  setSafeOwnProperty(out, 'title', rawTitle ?? undefined);
+  setSafeOwnProperty(
     out,
     'price_current',
     typeof rawPrice === 'number' && Number.isFinite(rawPrice)
@@ -509,7 +480,7 @@ function normalizeOfferRecord(raw: unknown): MerchantOffer | null {
         ? (sanitizeBoundedString(rawPrice, 64) ?? Number.NaN)
         : Number.NaN
   );
-  setOwnProperty(
+  setSafeOwnProperty(
     out,
     'price_original',
     typeof rawOriginal === 'number' && Number.isFinite(rawOriginal)
@@ -518,28 +489,28 @@ function normalizeOfferRecord(raw: unknown): MerchantOffer | null {
         ? sanitizeBoundedString(rawOriginal, 64)
         : null
   );
-  setOwnProperty(
+  setSafeOwnProperty(
     out,
     'stock',
     readFiniteNumberOrNull(ownProp(raw, 'stock')) ?? undefined
   );
-  setOwnProperty(
+  setSafeOwnProperty(
     out,
     'rating_star',
     readFiniteNumberOrNull(ownProp(raw, 'rating_star')) ?? undefined
   );
-  setOwnProperty(
+  setSafeOwnProperty(
     out,
     'rating_count',
     readFiniteNumberOrNull(ownProp(raw, 'rating_count')) ?? undefined
   );
-  setOwnProperty(
+  setSafeOwnProperty(
     out,
     'historical_sold',
     readFiniteNumberOrNull(ownProp(raw, 'historical_sold')) ?? undefined
   );
-  setOwnProperty(out, 'url', sanitizeSafeHttpUrl(rawUrl) ?? '');
-  setOwnProperty(
+  setSafeOwnProperty(out, 'url', sanitizeSafeHttpUrl(rawUrl) ?? '');
+  setSafeOwnProperty(
     out,
     'availability',
     rawAvailability === 'in_stock' ||
@@ -548,13 +519,13 @@ function normalizeOfferRecord(raw: unknown): MerchantOffer | null {
       ? rawAvailability
       : undefined
   );
-  setOwnProperty(out, 'observed_at', rawObservedAt);
-  setOwnProperty(
+  setSafeOwnProperty(out, 'observed_at', rawObservedAt);
+  setSafeOwnProperty(
     out,
     'currency',
     readSafeTokenString(rawCurrency) ?? undefined
   );
-  setOwnProperty(
+  setSafeOwnProperty(
     out,
     'merchant',
     normalizeOfferMerchantRecord(ownProp(raw, 'merchant'))
@@ -567,12 +538,12 @@ function normalizePriceHistoryRecord(
 ): MasterProductPriceHistorySummary | null {
   if (!isPlainRecord(raw)) return null;
   const out = copySafeOwnRecord(raw) ?? Object.create(null);
-  setOwnProperty(
+  setSafeOwnProperty(
     out,
     'lowestEverPrice',
     readFiniteNumberOrNull(ownProp(raw, 'lowestEverPrice'))
   );
-  setOwnProperty(
+  setSafeOwnProperty(
     out,
     'highestEverPrice',
     readFiniteNumberOrNull(ownProp(raw, 'highestEverPrice'))
@@ -622,82 +593,86 @@ function normalizeMasterProductRecord(raw: unknown): MasterProduct | null {
     .map((entry) => sanitizeMasterImageUrl(entry))
     .filter((entry): entry is string => entry !== null);
 
-  setOwnProperty(out, 'id', rawId ?? '');
-  setOwnProperty(out, 'slug', rawSlug);
-  setOwnProperty(out, 'name', rawName ?? '');
-  setOwnProperty(out, 'brand', rawBrand ?? '');
-  setOwnProperty(out, 'model', rawModel ?? '');
-  setOwnProperty(out, 'model_key', rawModelKey ?? undefined);
-  setOwnProperty(out, 'category_id', rawCategoryId);
-  setOwnProperty(
+  setSafeOwnProperty(out, 'id', rawId ?? '');
+  setSafeOwnProperty(out, 'slug', rawSlug);
+  setSafeOwnProperty(out, 'name', rawName ?? '');
+  setSafeOwnProperty(out, 'brand', rawBrand ?? '');
+  setSafeOwnProperty(out, 'model', rawModel ?? '');
+  setSafeOwnProperty(out, 'model_key', rawModelKey ?? undefined);
+  setSafeOwnProperty(out, 'category_id', rawCategoryId);
+  setSafeOwnProperty(
     out,
     'category_slug',
     readSafeTokenString(rawCategorySlug) ?? undefined
   );
-  setOwnProperty(out, 'entity_type', readSafeEntityType(rawEntityType));
-  setOwnProperty(out, 'status', rawStatus ?? undefined);
-  setOwnProperty(
+  setSafeOwnProperty(out, 'entity_type', readSafeEntityType(rawEntityType));
+  setSafeOwnProperty(out, 'status', rawStatus ?? undefined);
+  setSafeOwnProperty(
     out,
     'currency',
     readSafeTokenString(rawCurrency) ?? undefined
   );
-  setOwnProperty(
+  setSafeOwnProperty(
     out,
     'storage_gb',
     readFiniteNumberOrNull(ownProp(raw, 'storage_gb'))
   );
-  setOwnProperty(out, 'ram_gb', readFiniteNumberOrNull(ownProp(raw, 'ram_gb')));
-  setOwnProperty(
+  setSafeOwnProperty(
+    out,
+    'ram_gb',
+    readFiniteNumberOrNull(ownProp(raw, 'ram_gb'))
+  );
+  setSafeOwnProperty(
     out,
     'screen_size_inch',
     readFiniteNumberOrNull(ownProp(raw, 'screen_size_inch'))
   );
-  setOwnProperty(
+  setSafeOwnProperty(
     out,
     'has_5g',
     typeof rawHas5g === 'boolean' ? rawHas5g : null
   );
-  setOwnProperty(
+  setSafeOwnProperty(
     out,
     'min_price',
     readFiniteNumberOrNull(ownProp(raw, 'min_price')) ?? 0
   );
-  setOwnProperty(
+  setSafeOwnProperty(
     out,
     'max_price',
     readFiniteNumberOrNull(ownProp(raw, 'max_price')) ?? 0
   );
-  setOwnProperty(
+  setSafeOwnProperty(
     out,
     'merchant_count',
     readFiniteNumberOrNull(ownProp(raw, 'merchant_count')) ?? 0
   );
-  setOwnProperty(
+  setSafeOwnProperty(
     out,
     'total_reviews',
     readFiniteNumberOrNull(ownProp(raw, 'total_reviews'))
   );
-  setOwnProperty(
+  setSafeOwnProperty(
     out,
     'authentic_review_count',
     readFiniteNumberOrNull(ownProp(raw, 'authentic_review_count'))
   );
-  setOwnProperty(
+  setSafeOwnProperty(
     out,
     'rating_score',
     readFiniteNumberOrNull(ownProp(raw, 'rating_score'))
   );
-  setOwnProperty(
+  setSafeOwnProperty(
     out,
     'user_rating_weighted',
     readFiniteNumberOrNull(ownProp(raw, 'user_rating_weighted'))
   );
-  setOwnProperty(
+  setSafeOwnProperty(
     out,
     'average_rating',
     readFiniteNumberOrNull(ownProp(raw, 'average_rating'))
   );
-  setOwnProperty(
+  setSafeOwnProperty(
     out,
     'expert_rating',
     readFiniteNumberOrNull(ownProp(raw, 'expert_rating'))
@@ -708,21 +683,21 @@ function normalizeMasterProductRecord(raw: unknown): MasterProduct | null {
     rawExpertOrigin === 'automated_benchmark' ||
     rawExpertOrigin === 'mixed'
   ) {
-    setOwnProperty(out, 'expert_score_origin', rawExpertOrigin);
+    setSafeOwnProperty(out, 'expert_score_origin', rawExpertOrigin);
   }
-  setOwnProperty(out, 'item_id', rawItemId ?? undefined);
-  setOwnProperty(out, 'images', rawImages);
-  setOwnProperty(
+  setSafeOwnProperty(out, 'item_id', rawItemId ?? undefined);
+  setSafeOwnProperty(out, 'images', rawImages);
+  setSafeOwnProperty(
     out,
     'metadata',
     copySafeOwnRecord(ownProp(raw, 'metadata')) ?? Object.create(null)
   );
-  setOwnProperty(
+  setSafeOwnProperty(
     out,
     'specifications',
     copySafeOwnRecord(ownProp(raw, 'specifications')) ?? Object.create(null)
   );
-  setOwnProperty(
+  setSafeOwnProperty(
     out,
     'key_specs',
     copySafeOwnRecord(ownProp(raw, 'key_specs')) ?? Object.create(null)
@@ -767,10 +742,14 @@ function normalizeVerdictMessage(raw: unknown): ExtensionVerdictMessage | null {
       if (typeof val === 'string') {
         const cleanVal = sanitizeBoundedString(val, MAX_SAFE_NAME_LENGTH);
         if (cleanVal !== null) {
-          setOwnProperty(safeParams as Record<string, unknown>, key, cleanVal);
+          setSafeOwnProperty(
+            safeParams as Record<string, unknown>,
+            key,
+            cleanVal
+          );
         }
       } else if (typeof val === 'number' && Number.isFinite(val)) {
-        setOwnProperty(
+        setSafeOwnProperty(
           safeParams as Record<string, unknown>,
           key,
           normalizeFiniteNumber(val)
@@ -798,26 +777,26 @@ function normalizeMerchantProfileRecord(raw: unknown): MerchantSummary | null {
   }
   const out = copySafeOwnRecord(raw) ?? Object.create(null);
   const rawIsVerified = ownProp(raw, 'is_verified');
-  setOwnProperty(out, 'is_official', ownProp(raw, 'is_official') === true);
-  setOwnProperty(
+  setSafeOwnProperty(out, 'is_official', ownProp(raw, 'is_official') === true);
+  setSafeOwnProperty(
     out,
     'is_verified',
     typeof rawIsVerified === 'boolean' ? rawIsVerified : undefined
   );
-  setOwnProperty(
+  setSafeOwnProperty(
     out,
     'review_risk_score',
     readFiniteNumberOrNull(ownProp(raw, 'review_risk_score'))
   );
-  setOwnProperty(
+  setSafeOwnProperty(
     out,
     'review_risk_breakdown',
     copySafeOwnRecord(ownProp(raw, 'review_risk_breakdown'))
   );
   if (hasOwnLogoUrl) {
-    setOwnProperty(out, 'logo_url', sanitizeMerchantLogoUrl(rawLogoUrl));
+    setSafeOwnProperty(out, 'logo_url', sanitizeMerchantLogoUrl(rawLogoUrl));
   } else if (Object.hasOwn(out, 'logo_url')) {
-    setOwnProperty(out, 'logo_url', sanitizeMerchantLogoUrl(out.logo_url));
+    setSafeOwnProperty(out, 'logo_url', sanitizeMerchantLogoUrl(out.logo_url));
   }
   return out as unknown as MerchantSummary;
 }
@@ -3319,19 +3298,19 @@ export async function lookupExtensionProduct(
         if (isUnsafeObjectKey(key)) continue;
         const val = safeGetOwn(safeRawItemSlugBySlug, key);
         if (typeof val === 'string') {
-          setOwnProperty(mapOut as Record<string, unknown>, key, val);
+          setSafeOwnProperty(mapOut as Record<string, unknown>, key, val);
         }
       }
     }
     if (itemContext) {
-      setOwnProperty(
+      setSafeOwnProperty(
         mapOut as Record<string, unknown>,
         matchedMaster.slug,
         itemContext.item.slug
       );
       for (const v of itemContext.variants) {
         if (typeof v.slug === 'string' && !isUnsafeObjectKey(v.slug)) {
-          setOwnProperty(
+          setSafeOwnProperty(
             mapOut as Record<string, unknown>,
             v.slug,
             itemContext.item.slug
@@ -3585,11 +3564,11 @@ export async function lookupExtensionProduct(
         const enriched = Object.create(null) as Record<string, unknown>;
         for (const key of Object.keys(merchantProfile)) {
           if (isUnsafeObjectKey(key)) continue;
-          setOwnProperty(enriched, key, safeGetOwn(merchantProfile, key));
+          setSafeOwnProperty(enriched, key, safeGetOwn(merchantProfile, key));
         }
-        setOwnProperty(enriched, 'bait_price_warning', true);
+        setSafeOwnProperty(enriched, 'bait_price_warning', true);
         if (communityBait) {
-          setOwnProperty(
+          setSafeOwnProperty(
             enriched,
             'community_bait_reporters_90d',
             communityBait.uniqueReporters90d
@@ -3614,10 +3593,10 @@ export async function lookupExtensionProduct(
     if (isPlainRecord(o)) {
       for (const key of Object.keys(o)) {
         if (isUnsafeObjectKey(key)) continue;
-        setOwnProperty(flagged, key, safeGetOwn(o, key));
+        setSafeOwnProperty(flagged, key, safeGetOwn(o, key));
       }
     }
-    setOwnProperty(flagged, 'implausiblyLow', true);
+    setSafeOwnProperty(flagged, 'implausiblyLow', true);
     return flagged as unknown as ExtensionOffer;
   };
   const flaggedCheaperOffers = topCheaperOffers.map(flagBait);

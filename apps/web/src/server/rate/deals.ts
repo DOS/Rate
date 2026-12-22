@@ -55,6 +55,7 @@ import {
   DATA_FRESHNESS_UNKNOWN,
   resolveNewestFreshnessIso,
 } from './agent-telemetry';
+import { isPlainRecord, safeIsArray } from '@/lib/client-guards';
 
 export type DealRadarVerdict =
   'genuine_all_time_low' | 'best_market_deal' | 'inflated_fake_sale';
@@ -215,14 +216,6 @@ function isUnsafeObjectKey(key: string): boolean {
   return UNSAFE_OBJECT_KEYS.has(key.toLowerCase());
 }
 
-function safeIsArray(value: unknown): value is readonly unknown[] {
-  try {
-    return Array.isArray(value);
-  } catch {
-    return false;
-  }
-}
-
 function stripLoneSurrogates(value: string): string {
   return HAS_LONE_SURROGATE_RE.test(value)
     ? value.replace(LONE_SURROGATE_GLOBAL_RE, '')
@@ -231,18 +224,6 @@ function stripLoneSurrogates(value: string): string {
 
 function normalizeFiniteNumber(value: number): number {
   return value === 0 ? 0 : value;
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (typeof value !== 'object' || value === null || safeIsArray(value)) {
-    return false;
-  }
-  try {
-    const proto = Object.getPrototypeOf(value);
-    return proto === Object.prototype || proto === null;
-  } catch {
-    return false;
-  }
 }
 
 function ownProp(record: Record<string, unknown>, key: string): unknown {

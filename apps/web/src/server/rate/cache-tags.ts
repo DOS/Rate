@@ -1,6 +1,11 @@
 import 'server-only';
 import { unstable_cache } from 'next/cache';
 import { itemSlugFromVariantSlug } from './item-model';
+import {
+  isPlainRecord,
+  safeIsArray,
+  sanitizeLoneSurrogates,
+} from '@/lib/client-guards';
 
 /**
  * Canonical Next.js Data Cache tags for Rate.vn (Audit C3 & Phase 7.3).
@@ -41,14 +46,6 @@ const MAX_CACHE_TAGS = 100;
 const MAX_CACHE_TAG_LENGTH = 200;
 const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
 
-function safeIsArray(value: unknown): value is readonly unknown[] {
-  try {
-    return Array.isArray(value);
-  } catch {
-    return false;
-  }
-}
-
 function safeIsInstanceOf<T>(
   value: unknown,
   ctor: abstract new (...args: never[]) => T
@@ -65,18 +62,6 @@ function safeObjectKeys(target: object): string[] {
     return Object.keys(target);
   } catch {
     return [];
-  }
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (typeof value !== 'object' || value === null || safeIsArray(value)) {
-    return false;
-  }
-  try {
-    const proto = Object.getPrototypeOf(value);
-    return proto === Object.prototype || proto === null;
-  } catch {
-    return false;
   }
 }
 
@@ -115,26 +100,6 @@ function hasLoneSurrogate(str: string): boolean {
     }
   }
   return false;
-}
-
-function sanitizeLoneSurrogates(str: string): string {
-  if (!hasLoneSurrogate(str)) return str;
-  let out = '';
-  for (let i = 0; i < str.length; i += 1) {
-    const code = str.charCodeAt(i);
-    if (code >= 0xd800 && code <= 0xdbff) {
-      const next = i + 1 < str.length ? str.charCodeAt(i + 1) : 0;
-      if (next >= 0xdc00 && next <= 0xdfff) {
-        out += str.slice(i, i + 2);
-        i += 1;
-      }
-    } else if (code >= 0xdc00 && code <= 0xdfff) {
-      // Drop lone low surrogate.
-    } else {
-      out += str[i];
-    }
-  }
-  return out;
 }
 
 function truncateUtf16Safe(str: string, maxUnits: number): string {

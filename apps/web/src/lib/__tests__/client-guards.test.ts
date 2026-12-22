@@ -496,11 +496,15 @@ assert.equal(isPlainOrDelegatedRecord(Object.create({ a: 1 })), true);
 {
   const target: Record<string, unknown> = {};
   setSafeOwnProperty(target, '__proto__', { polluted: true });
+  setSafeOwnProperty(target, '__PROTO__', { polluted: true });
   setSafeOwnProperty(target, 'constructor', 'bad');
+  setSafeOwnProperty(target, 'CONSTRUCTOR', 'bad');
   setSafeOwnProperty(target, 'prototype', 'bad');
   setSafeOwnProperty(target, 'ok', 'good');
   assert.equal(Object.hasOwn(target, '__proto__'), false);
+  assert.equal(Object.hasOwn(target, '__PROTO__'), false);
   assert.equal(Object.hasOwn(target, 'constructor'), false);
+  assert.equal(Object.hasOwn(target, 'CONSTRUCTOR'), false);
   assert.equal(Object.hasOwn(target, 'prototype'), false);
   assert.equal(target.ok, 'good');
 }

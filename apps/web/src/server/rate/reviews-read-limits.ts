@@ -4,6 +4,7 @@ import {
   BoundedSlidingWindowRateLimiter,
   extractClientRateLimitKey,
 } from './api-handler';
+import { safeIsArray } from '@/lib/client-guards';
 
 /**
  * Limits for `GET /api/v1/rate/reviews` (DOS/Rate#1961).
@@ -35,14 +36,6 @@ function stripLoneSurrogates(value: string): string {
   return HAS_LONE_SURROGATE_RE.test(value)
     ? value.replace(LONE_SURROGATE_GLOBAL_RE, '')
     : value;
-}
-
-function safeIsArray(value: unknown): boolean {
-  try {
-    return Array.isArray(value);
-  } catch {
-    return false;
-  }
 }
 
 /**

@@ -41,6 +41,7 @@ import {
   productCacheTag,
   withRateDataCache,
 } from './cache-tags';
+import { isPlainRecord } from '@/lib/client-guards';
 
 const log = createLogger('server.item-page');
 
@@ -53,14 +54,6 @@ const UNSAFE_OBJECT_KEYS = new Set([
   'hasOwnProperty',
 ]);
 const MAX_SAFE_COPY_DEPTH = 6;
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-    return false;
-  }
-  const proto = Object.getPrototypeOf(value);
-  return proto === Object.prototype || proto === null;
-}
 
 function ownProp(record: Record<string, unknown>, key: string): unknown {
   return Object.prototype.hasOwnProperty.call(record, key)
