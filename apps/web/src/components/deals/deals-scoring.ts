@@ -1773,8 +1773,21 @@ export function sanitizeRadarDealItem(
     ...(displayNames !== undefined ? { displayNames } : {}),
     brand: sanitizeInlineText(readSafeOwnProp(entry, 'brand'), 120, true),
     categorySlug: safeCategory,
-    productHref:
-      sanitizeDealFinderPath(readSafeOwnProp(entry, 'productHref')) ?? '',
+    productHref: (() => {
+      const rawHref = readSafeOwnProp(entry, 'productHref');
+      const sanitized = sanitizeDealFinderPath(rawHref);
+      if (sanitized !== null) return sanitized;
+      if (rawHref === undefined) {
+        const derived = resolveRadarProductHref({
+          productSlug,
+          itemSlug,
+          variantKey,
+          categorySlug: safeCategory,
+        });
+        return derived && derived !== '/deals' ? derived : '';
+      }
+      return '';
+    })(),
     imageUrl:
       sanitizeDealFinderExternalUrl(readSafeOwnProp(entry, 'imageUrl')) ??
       sanitizeDealFinderPath(readSafeOwnProp(entry, 'imageUrl')) ??
@@ -1910,8 +1923,21 @@ export function sanitizeRadarSpreadItem(
     ...(displayNames !== undefined ? { displayNames } : {}),
     brand: sanitizeInlineText(readSafeOwnProp(entry, 'brand'), 120, true),
     categorySlug: safeCategory,
-    productHref:
-      sanitizeDealFinderPath(readSafeOwnProp(entry, 'productHref')) ?? '',
+    productHref: (() => {
+      const rawHref = readSafeOwnProp(entry, 'productHref');
+      const sanitized = sanitizeDealFinderPath(rawHref);
+      if (sanitized !== null) return sanitized;
+      if (rawHref === undefined) {
+        const derived = resolveRadarProductHref({
+          productSlug,
+          itemSlug,
+          variantKey,
+          categorySlug: safeCategory,
+        });
+        return derived && derived !== '/deals' ? derived : '';
+      }
+      return '';
+    })(),
     imageUrl:
       sanitizeDealFinderExternalUrl(readSafeOwnProp(entry, 'imageUrl')) ??
       sanitizeDealFinderPath(readSafeOwnProp(entry, 'imageUrl')) ??
