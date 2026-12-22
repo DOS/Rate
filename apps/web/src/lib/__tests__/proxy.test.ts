@@ -76,6 +76,13 @@ async function main() {
     notFoundRewriteRule,
     'next.config.mjs defines the dotted-path /vi/__not-found rewrite'
   );
+  const varyAcceptRule = nextConfigSrc.match(
+    /source:\s*("\/:path[^"]+"),\s*missing:[^\]]+\],\s*headers:\s*\[\{\s*key:\s*"Vary",\s*value:\s*"Accept"\s*\}\]/
+  );
+  assert.ok(
+    varyAcceptRule,
+    'next.config.mjs defines the public HTML Vary: Accept header rule'
+  );
 
   // Next.js compiles routes-manifest.json custom routes with caseSensitive: false
   // (/i), whereas functions-config-manifest.json middleware matchers execute via
@@ -100,6 +107,7 @@ async function main() {
   const notFoundRewriteRegex = compileCustomRoute(
     JSON.parse(notFoundRewriteRule[1]!)
   );
+  const varyAcceptRegex = compileCustomRoute(JSON.parse(varyAcceptRule[1]!));
 
   const byMiddleware = (p: string, host = 'rate.vn') => {
     const normalizedHost = host.split(':', 1)[0]!.toLowerCase();
@@ -537,6 +545,7 @@ async function main() {
           byMiddleware(input);
           staticCspRegex.test(input);
           notFoundRewriteRegex.test(input);
+          varyAcceptRegex.test(input);
         };
       },
       n
@@ -1875,6 +1884,9 @@ async function main() {
     assert.equal(prefersMcpSubdomainMarkdown('*/*'), false);
     assert.equal(prefersMcpSubdomainMarkdown(null), false);
 
+    const expectedMcpLinkHeader =
+      '</.well-known/mcp/server-card.json>; rel="mcp-server-card"; type="application/json", </.well-known/api-catalog>; rel="api-catalog", <https://api.rate.vn/v1/openapi.json>; rel="service-desc"; type="application/openapi+json", </.well-known/mcp.json>; rel="mcp", </.well-known/agent-card.json>; rel="agent-card", </llms.txt>; rel="alternate"; type="text/plain", </llms-full.txt>; rel="alternate"; type="text/plain"';
+
     const mcpMdRes = localeProxy(
       new NextRequest('https://mcp.rate.vn/', {
         method: 'GET',
@@ -1891,6 +1903,46 @@ async function main() {
       'text/markdown; charset=utf-8'
     );
     assert.equal(mcpMdRes.headers.get('vary'), 'Accept');
+    assert.equal(
+      mcpMdRes.headers.get('content-signal'),
+      'ai-train=yes, search=yes, ai-input=yes'
+    );
+    assert.equal(mcpMdRes.headers.get('link'), expectedMcpLinkHeader);
+
+    const mcpBareGetRes = localeProxy(
+      new NextRequest('https://mcp.rate.vn/', {
+        method: 'GET',
+        headers: {
+          host: 'mcp.rate.vn',
+          'x-forwarded-proto': 'https',
+        },
+      })
+    );
+    assert.equal(
+      mcpBareGetRes.headers.get('x-middleware-rewrite'),
+      'https://mcp.rate.vn/api/mcp'
+    );
+    assert.equal(mcpBareGetRes.headers.get('vary'), 'Accept');
+    assert.equal(
+      mcpBareGetRes.headers.get('content-signal'),
+      'ai-train=yes, search=yes, ai-input=yes'
+    );
+    assert.equal(mcpBareGetRes.headers.get('link'), expectedMcpLinkHeader);
+
+    for (const parityPath of ['/llms-full.txt', '/.well-known/api-catalog']) {
+      const parityRes = localeProxy(
+        new NextRequest(`https://mcp.rate.vn${parityPath}`, {
+          method: 'GET',
+          headers: {
+            host: 'mcp.rate.vn',
+            'x-forwarded-proto': 'https',
+          },
+        })
+      );
+      assert.equal(parityRes.status, 200);
+      assert.equal(parityRes.headers.get('x-middleware-next'), '1');
+      assert.equal(parityRes.headers.get('x-robots-tag'), 'noindex, nofollow');
+    }
 
     const mcpNotFoundMdRes = localeProxy(
       new NextRequest('https://mcp.rate.vn/does-not-exist', {
