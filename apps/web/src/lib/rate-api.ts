@@ -8135,11 +8135,12 @@ export async function getMasterPlaceDetail(
     .maybeSingle();
 
   if (error) {
+    const err = new RateDataUnavailableError('place detail', error);
     log.error('place detail query failed', {
       masterId: cleanMasterId,
-      message: error.message,
+      message: err.message,
     });
-    return null;
+    throw err;
   }
   return normalizePlaceDetailRow(data);
 }
@@ -8183,11 +8184,12 @@ export async function getPlaceBranchSiblings(
   ]);
 
   if (error) {
+    const err = new RateDataUnavailableError('place branch siblings', error);
     log.error('place branch siblings query failed', {
       branchGroupKey: cleanGroupKey,
-      message: error.message,
+      message: err.message,
     });
-    return [];
+    throw err;
   }
 
   const rows = Array.isArray(data) ? data : [];
@@ -8288,8 +8290,9 @@ export async function getMasterPlaceDetailsBatch(
     .in('master_id', cleanIds);
 
   if (error) {
-    log.error('place details batch query failed', { message: error.message });
-    return map;
+    const err = new RateDataUnavailableError('place details batch', error);
+    log.error('place details batch query failed', { message: err.message });
+    throw err;
   }
   const rows = Array.isArray(data) ? data : [];
   for (const raw of rows) {
