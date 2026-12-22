@@ -207,6 +207,46 @@ export default async function StaticPageJsonLd({
 
   const pageTitle = safeTranslate(t, titleKey, 'Rate.vn');
   const pageDescription = safeTranslate(t, descriptionKey, '');
+  const canonicalUrl = absoluteUrl(safePath);
+
+  let breadcrumbEntries: BreadcrumbListInputItem[] | null = null;
+
+  if (hasExplicitBreadcrumbs) {
+    breadcrumbEntries = [];
+    for (const index of explicitBreadcrumbIndices) {
+      let entry: unknown;
+      try {
+        entry = (breadcrumbItems as ReadonlyArray<unknown>)[Number(index)];
+      } catch {
+        continue;
+      }
+      if (!entry || typeof entry !== 'object') continue;
+      const name = sanitizeJsonLdText(readOwnPropertySafe(entry, 'name'));
+      const item = resolveBreadcrumbItemUrl(readOwnPropertySafe(entry, 'url'));
+      if (!name || !item) continue;
+      breadcrumbEntries.push({ name, item });
+    }
+  } else if (includeAutoBreadcrumb) {
+    const homeFallback = Object.hasOwn(HOME_FALLBACK_BY_LOCALE, safeLocale)
+      ? HOME_FALLBACK_BY_LOCALE[safeLocale]!
+      : 'Home';
+    const homeLabel = safeTranslate(tNav, 'home', homeFallback);
+    const cleanedCustomLabel = sanitizeJsonLdText(breadcrumbLabel);
+    const label =
+      cleanedCustomLabel ||
+      pageTitle.replace(/\s*\|\s*Rate\.vn\s*$/i, '').trim() ||
+      pageTitle;
+    breadcrumbEntries = [
+      { name: homeLabel, item: SITE_URL },
+      { name: label, item: canonicalUrl },
+    ];
+  }
+
+  const breadcrumbNode =
+    breadcrumbEntries && breadcrumbEntries.length > 0
+      ? buildBreadcrumbListNode(breadcrumbEntries, canonicalUrl)
+      : undefined;
+
   const pageSchema = staticPageJsonLd({
     type,
     path: safePath,
@@ -216,6 +256,7 @@ export default async function StaticPageJsonLd({
     ...(speakableSelectors ? { speakableSelectors } : {}),
     ...(dateModified !== undefined ? { dateModified } : {}),
     ...(mainEntityId ? { mainEntityId } : {}),
+    ...(breadcrumbNode?.['@id'] ? { breadcrumbId: breadcrumbNode['@id'] } : {}),
   });
 
   let datasetNode: DatasetJsonLdNode | null = null;
@@ -272,44 +313,6 @@ export default async function StaticPageJsonLd({
       ...(customLicenseUrl ? { licenseUrl: customLicenseUrl } : {}),
     });
   }
-
-  let breadcrumbEntries: BreadcrumbListInputItem[] | null = null;
-
-  if (hasExplicitBreadcrumbs) {
-    breadcrumbEntries = [];
-    for (const index of explicitBreadcrumbIndices) {
-      let entry: unknown;
-      try {
-        entry = (breadcrumbItems as ReadonlyArray<unknown>)[Number(index)];
-      } catch {
-        continue;
-      }
-      if (!entry || typeof entry !== 'object') continue;
-      const name = sanitizeJsonLdText(readOwnPropertySafe(entry, 'name'));
-      const item = resolveBreadcrumbItemUrl(readOwnPropertySafe(entry, 'url'));
-      if (!name || !item) continue;
-      breadcrumbEntries.push({ name, item });
-    }
-  } else if (includeAutoBreadcrumb) {
-    const homeFallback = Object.hasOwn(HOME_FALLBACK_BY_LOCALE, safeLocale)
-      ? HOME_FALLBACK_BY_LOCALE[safeLocale]!
-      : 'Home';
-    const homeLabel = safeTranslate(tNav, 'home', homeFallback);
-    const cleanedCustomLabel = sanitizeJsonLdText(breadcrumbLabel);
-    const label =
-      cleanedCustomLabel ||
-      pageTitle.replace(/\s*\|\s*Rate\.vn\s*$/i, '').trim() ||
-      pageTitle;
-    breadcrumbEntries = [
-      { name: homeLabel, item: SITE_URL },
-      { name: label, item: absoluteUrl(safePath) },
-    ];
-  }
-
-  const breadcrumbNode =
-    breadcrumbEntries && breadcrumbEntries.length > 0
-      ? buildBreadcrumbListNode(breadcrumbEntries)
-      : undefined;
 
   const safeExtraNodes: Array<Record<string, unknown>> = [];
   const extraNodeIndices = extractSafeArrayIndices(extraNodes);

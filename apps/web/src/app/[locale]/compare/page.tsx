@@ -9,10 +9,12 @@ import {
   parseCompareSlugs,
 } from '@/server/rate/compare-selection';
 import {
+  getCachedMasterProducts,
   getCachedPopulatedCategorySlugs,
   getMasterProductCategorySlug,
 } from '@/server/rate';
 import { getItemSlugsFor } from '@/server/rate/item-directory';
+import { compareCategoryParam } from '@/lib/compare-params';
 import { normalizeRateLocale } from '@/lib/rate-i18n';
 import type { CanonicalCategorySlug } from '@/lib/rate-api';
 import { isCanonicalCategorySlug } from '@/lib/rate-domain-shell';
@@ -239,6 +241,142 @@ function buildCompareHubPopularPairItems(
   return items;
 }
 
+const POPULAR_PAIR_FALLBACK_PRIORITY: readonly CanonicalCategorySlug[] = [
+  'smartphones',
+  'laptops',
+  'tablets',
+  'earbuds',
+  'smartwatches',
+];
+
+async function resolveCompareHubPopularPairs(options: {
+  formattedCandidates: readonly MasterProduct[];
+  activeCategory: CanonicalCategorySlug;
+  itemSlugBySlug: Readonly<Record<string, string>> | null;
+  hasItemSlugLookup: boolean;
+  populatedCategorySlugs: readonly string[];
+  resolvedSelection: readonly string[] | null | undefined;
+  lang: ReturnType<typeof normalizeRateLocale>;
+}): Promise<{
+  items: Array<{ name: string; url: string }>;
+  extraProducts: MasterProduct[];
+}> {
+  const {
+    formattedCandidates,
+    activeCategory,
+    itemSlugBySlug,
+    hasItemSlugLookup,
+    populatedCategorySlugs,
+    resolvedSelection,
+    lang,
+  } = options;
+
+  const primaryItems = buildCompareHubPopularPairItems(
+    formattedCandidates,
+    activeCategory,
+    itemSlugBySlug
+  );
+  if (primaryItems.length > 0) {
+    return { items: primaryItems, extraProducts: [] };
+  }
+
+  const categoryCounts = new Map<CanonicalCategorySlug, number>();
+  for (const product of formattedCandidates) {
+    const cat = getMasterProductCategorySlug(product);
+    if (cat && isCanonicalCategorySlug(cat) && cat !== activeCategory) {
+      categoryCounts.set(cat, (categoryCounts.get(cat) ?? 0) + 1);
+    }
+  }
+  const localFallbackCategories = [...categoryCounts.entries()]
+    .filter(([, count]) => count >= 2)
+    .sort((a, b) => b[1] - a[1])
+    .map(([cat]) => cat);
+
+  for (const fallbackCat of localFallbackCategories) {
+    const fallbackItems = buildCompareHubPopularPairItems(
+      formattedCandidates,
+      fallbackCat,
+      itemSlugBySlug
+    );
+    if (fallbackItems.length > 0) {
+      return { items: fallbackItems, extraProducts: [] };
+    }
+  }
+
+  if (typeof getCachedMasterProducts !== 'function') {
+    return { items: [], extraProducts: [] };
+  }
+
+  const populatedSet = new Set<CanonicalCategorySlug>();
+  for (const slug of populatedCategorySlugs) {
+    if (typeof slug === 'string' && isCanonicalCategorySlug(slug)) {
+      populatedSet.add(slug);
+    }
+  }
+  const remoteCandidates: CanonicalCategorySlug[] = [];
+  const seenRemote = new Set<string>();
+  if (populatedSet.has(activeCategory)) {
+    seenRemote.add(activeCategory);
+    remoteCandidates.push(activeCategory);
+  }
+  for (const preferred of POPULAR_PAIR_FALLBACK_PRIORITY) {
+    if (populatedSet.has(preferred) && !seenRemote.has(preferred)) {
+      seenRemote.add(preferred);
+      remoteCandidates.push(preferred);
+    }
+  }
+  for (const slug of populatedSet) {
+    if (!seenRemote.has(slug)) {
+      seenRemote.add(slug);
+      remoteCandidates.push(slug);
+    }
+  }
+
+  let attempts = 0;
+  for (const fallbackCat of remoteCandidates) {
+    if (attempts >= 3) break;
+    attempts += 1;
+    try {
+      const fetched = await getCachedMasterProducts({
+        categorySlug: fallbackCat,
+        limit: 12,
+      });
+      if (!Array.isArray(fetched) || fetched.length < 2) continue;
+      const fetchedFormatted = fetched.map(withScoringSpecs).map((p) =>
+        withFormattedDisplayName(p, lang, {
+          categorySlug: getMasterProductCategorySlug(p),
+        })
+      );
+      let mergedSlugMap = itemSlugBySlug;
+      if (hasItemSlugLookup) {
+        try {
+          const extraSlugs = await getItemSlugsFor(
+            fetched.map((p) => p.slug),
+            resolvedSelection
+          );
+          if (extraSlugs) {
+            mergedSlugMap = { ...itemSlugBySlug, ...extraSlugs };
+          }
+        } catch {
+          // Keep existing item slug map when fallback slug lookup fails.
+        }
+      }
+      const fallbackItems = buildCompareHubPopularPairItems(
+        fetchedFormatted,
+        fallbackCat,
+        mergedSlugMap
+      );
+      if (fallbackItems.length > 0) {
+        return { items: fallbackItems, extraProducts: fetched };
+      }
+    } catch {
+      continue;
+    }
+  }
+
+  return { items: [], extraProducts: [] };
+}
+
 export default async function ComparePhonesPage({
   params,
   searchParams,
@@ -247,6 +385,7 @@ export default async function ComparePhonesPage({
   setRequestLocale(locale);
   const lang = normalizeRateLocale(locale);
   const t = await getTranslations({ locale: lang, namespace: 'compare' });
+  const resolvedSearchParams = await searchParams;
   const [
     {
       catalogCandidates,
@@ -259,7 +398,7 @@ export default async function ComparePhonesPage({
     },
     populatedCategorySlugs,
   ] = await Promise.all([
-    getComparePageSelection(await searchParams),
+    getComparePageSelection(resolvedSearchParams),
     getCachedPopulatedCategorySlugs(),
   ]);
   // RATE_ITEM_MODEL on: versus links name Items (DOS/Rate#1290, DOS/Rate#1768); off: null.
@@ -290,30 +429,51 @@ export default async function ComparePhonesPage({
       ? activeCategory.trim()
       : null;
 
+  const explicitCategoryParam = compareCategoryParam({
+    category: resolvedSearchParams?.category,
+    cat: resolvedSearchParams?.cat,
+  });
+  const safeExplicitCategory =
+    typeof explicitCategoryParam === 'string' &&
+    isCanonicalCategorySlug(explicitCategoryParam.trim())
+      ? explicitCategoryParam.trim()
+      : null;
+
+  // Canonical /compare without an explicit category query points breadcrumb
+  // step 2 to /categories rather than a fallback product category (DOS/Rate#4624).
+  const breadcrumbCatalogPath = safeExplicitCategory
+    ? `/${safeExplicitCategory}`
+    : hasExplicitSlugs && safeActiveCategory
+      ? `/${safeActiveCategory}`
+      : '/categories';
+
   let compareHubStructuredData: Record<string, unknown> | null = null;
   if (!hasExplicitSlugs) {
     const canonicalUrl = `${SITE_URL}/compare`;
-    const breadcrumbId = `${canonicalUrl}#breadcrumb`;
     const itemListId = `${canonicalUrl}#itemlist`;
     const hubName = cleanJsonLdText(t('compareMetaDefaultTitle'), 200);
     const hubDescription = cleanJsonLdText(t('compareMetaDefaultDesc'), 500);
-    const breadcrumbNode = buildBreadcrumbListNode([
-      { name: t('breadcrumbHome'), item: SITE_URL },
-      ...(safeActiveCategory
-        ? [
-            {
-              name: t('breadcrumbCatalog'),
-              item: `${SITE_URL}/${safeActiveCategory}`,
-            },
-          ]
-        : []),
-      { name: t('breadcrumbCompare'), item: canonicalUrl },
-    ]);
-    const popularPairItems = buildCompareHubPopularPairItems(
-      formattedCandidates,
-      activeCategory,
-      itemSlugBySlug
+    const breadcrumbNode = buildBreadcrumbListNode(
+      [
+        { name: t('breadcrumbHome'), item: SITE_URL },
+        {
+          name: t('breadcrumbCatalog'),
+          item: `${SITE_URL}${breadcrumbCatalogPath}`,
+        },
+        { name: t('breadcrumbCompare'), item: canonicalUrl },
+      ],
+      canonicalUrl
     );
+    const { items: popularPairItems, extraProducts: fallbackPairProducts } =
+      await resolveCompareHubPopularPairs({
+        formattedCandidates,
+        activeCategory,
+        itemSlugBySlug,
+        hasItemSlugLookup: baseItemSlugBySlug !== null,
+        populatedCategorySlugs,
+        resolvedSelection,
+        lang,
+      });
     const popularPairsItemList =
       popularPairItems.length > 0
         ? buildSummaryItemListNode({
@@ -327,7 +487,9 @@ export default async function ComparePhonesPage({
       popularPairsItemList !== null && popularPairsItemList.numberOfItems > 0;
     const compareHubDateModified = resolveJsonLdDateModified(
       null,
-      [...catalogCandidates, ...initialProducts].map((p) => p.updated_at)
+      [...catalogCandidates, ...initialProducts, ...fallbackPairProducts].map(
+        (p) => p.updated_at
+      )
     );
     const compareHubSpeakable = buildSpeakableSpecification([
       'h1',
@@ -367,13 +529,15 @@ export default async function ComparePhonesPage({
         ? { dateModified: compareHubDateModified }
         : {}),
       ...(compareHubSpeakable ? { speakable: compareHubSpeakable } : {}),
-      ...(breadcrumbNode ? { breadcrumb: { '@id': breadcrumbId } } : {}),
+      ...(breadcrumbNode?.['@id']
+        ? { breadcrumb: { '@id': breadcrumbNode['@id'] } }
+        : {}),
       ...(hasPopularPairs ? { mainEntity: { '@id': itemListId } } : {}),
     };
     compareHubStructuredData = {
       '@context': 'https://schema.org',
       '@graph': [
-        ...(breadcrumbNode ? [{ '@id': breadcrumbId, ...breadcrumbNode }] : []),
+        ...(breadcrumbNode ? [breadcrumbNode] : []),
         collectionPageNode,
         ...(hasPopularPairs
           ? [{ '@id': itemListId, ...popularPairsItemList }]
@@ -416,22 +580,18 @@ export default async function ComparePhonesPage({
                         {t('breadcrumbHome')}
                       </IntentLink>
                     </li>
-                    {safeActiveCategory && (
-                      <>
-                        <li aria-hidden="true" className="text-fg-muted">
-                          /
-                        </li>
-                        <li>
-                          <IntentLink
-                            href={`/${safeActiveCategory}`}
-                            data-slot="link"
-                            className="inline-flex min-h-[24px] items-center text-fg-secondary no-underline hover:text-fg-primary hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring lg:min-h-0"
-                          >
-                            {t('breadcrumbCatalog')}
-                          </IntentLink>
-                        </li>
-                      </>
-                    )}
+                    <li aria-hidden="true" className="text-fg-muted">
+                      /
+                    </li>
+                    <li>
+                      <IntentLink
+                        href={breadcrumbCatalogPath}
+                        data-slot="link"
+                        className="inline-flex min-h-[24px] items-center text-fg-secondary no-underline hover:text-fg-primary hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring lg:min-h-0"
+                      >
+                        {t('breadcrumbCatalog')}
+                      </IntentLink>
+                    </li>
                     <li aria-hidden="true" className="text-fg-muted">
                       /
                     </li>

@@ -145,10 +145,13 @@ export default async function BusinessesDirectoryPage({
     const hasBusinessItems = Boolean(
       businessesItemListNode && businessesItemListNode.numberOfItems > 0
     );
-    const breadcrumbNode = buildBreadcrumbListNode([
-      { name: copy.homeLabel, item: SITE_URL },
-      { name: copy.breadcrumbLabel, item: canonicalUrl },
-    ]);
+    const breadcrumbNode = buildBreadcrumbListNode(
+      [
+        { name: copy.homeLabel, item: SITE_URL },
+        { name: copy.breadcrumbLabel, item: canonicalUrl },
+      ],
+      canonicalUrl
+    );
     const collectionName =
       cleanJsonLdText(copy.title, 200) ||
       cleanJsonLdText(copy.breadcrumbLabel, 200);
@@ -162,6 +165,9 @@ export default async function BusinessesDirectoryPage({
       inLanguage: lang,
       isPartOf: { '@id': `${SITE_URL}/#website` },
       publisher: { '@id': `${SITE_URL}/#organization` },
+      ...(breadcrumbNode?.['@id']
+        ? { breadcrumb: { '@id': breadcrumbNode['@id'] } }
+        : {}),
       ...(hasBusinessItems ? { mainEntity: { '@id': itemListId } } : {}),
     };
     businessesStructuredData = {

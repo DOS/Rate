@@ -210,10 +210,13 @@ export default async function CategoriesPage({ params }: PageProps) {
   const pageTitle = tPage('title');
   const pageSubtitle = tPage('subtitle');
 
-  const breadcrumbNode = buildBreadcrumbListNode([
-    { name: breadcrumbHome, item: SITE_URL },
-    { name: breadcrumbCurrent, item: canonicalUrl },
-  ]);
+  const breadcrumbNode = buildBreadcrumbListNode(
+    [
+      { name: breadcrumbHome, item: SITE_URL },
+      { name: breadcrumbCurrent, item: canonicalUrl },
+    ],
+    canonicalUrl
+  );
 
   // Summary ItemList (DOS/Rate#1059): strictly position, name, url only.
   const itemListId = `${canonicalUrl}#itemlist`;
@@ -240,6 +243,9 @@ export default async function CategoriesPage({ params }: PageProps) {
     inLanguage: resolvedLocale,
     isPartOf: { '@id': `${SITE_URL}/#website` },
     publisher: { '@id': `${SITE_URL}/#organization` },
+    ...(breadcrumbNode?.['@id']
+      ? { breadcrumb: { '@id': breadcrumbNode['@id'] } }
+      : {}),
     ...(hasItems ? { mainEntity: { '@id': itemListId } } : {}),
   };
 

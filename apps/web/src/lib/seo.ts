@@ -2256,6 +2256,7 @@ export interface StaticPageJsonLdInput {
   readonly speakableSelectors?: readonly string[] | null;
   readonly dateModified?: string | Date | null;
   readonly mainEntityId?: string | null;
+  readonly breadcrumbId?: string | null;
 }
 
 interface StaticPageJsonLdBaseNode {
@@ -2268,6 +2269,7 @@ interface StaticPageJsonLdBaseNode {
   readonly inLanguage: SupportedSeoLocale;
   readonly isPartOf: { readonly '@id': string };
   readonly publisher: { readonly '@id': string };
+  readonly breadcrumb?: { readonly '@id': string };
   readonly dateModified?: string;
   readonly speakable?: SpeakableSpecificationNode;
 }
@@ -2336,6 +2338,9 @@ export function staticPageJsonLd(
           record ? ownProp(record, 'mainEntityId') : undefined
         )
       : undefined;
+  const safeBreadcrumbId = sanitizeSiteEntityId(
+    record ? ownProp(record, 'breadcrumbId') : undefined
+  );
   return {
     '@context': 'https://schema.org',
     '@type': type,
@@ -2349,6 +2354,7 @@ export function staticPageJsonLd(
     inLanguage: locale,
     isPartOf: { '@id': `${SITE_URL}/#website` },
     publisher: { '@id': `${SITE_URL}/#organization` },
+    ...(safeBreadcrumbId ? { breadcrumb: { '@id': safeBreadcrumbId } } : {}),
     ...(safeDateModified ? { dateModified: safeDateModified } : {}),
     ...(type === 'FAQPage'
       ? { mainEntity }
@@ -2405,6 +2411,7 @@ export interface BreadcrumbListInputItem {
 
 export interface BreadcrumbListNode {
   readonly '@type': 'BreadcrumbList';
+  readonly '@id'?: string;
   readonly itemListElement: ReadonlyArray<{
     readonly '@type': 'ListItem';
     readonly position: number;
@@ -2415,10 +2422,13 @@ export interface BreadcrumbListNode {
 
 /**
  * Build a Schema.org `BreadcrumbList` node with trimmed names and validated
- * `https://rate.vn` URLs (DOS/Rate#2695). Returns `undefined` when empty.
+ * `https://rate.vn` URLs (DOS/Rate#2695, #4624). When `canonicalUrl` is
+ * supplied, attaches `@id: "<canonical>#breadcrumb"` so the page node can link
+ * it via `breadcrumb: { '@id': ... }`. Returns `undefined` when empty.
  */
 export function buildBreadcrumbListNode(
-  items: readonly BreadcrumbListInputItem[]
+  items: readonly BreadcrumbListInputItem[],
+  canonicalUrl?: string | null
 ): BreadcrumbListNode | undefined {
   if (!safeIsArray(items)) return undefined;
   const itemListElement: Array<{
@@ -2441,8 +2451,21 @@ export function buildBreadcrumbListNode(
     if (itemListElement.length >= 50) return false;
   });
   if (itemListElement.length === 0) return undefined;
+  let safeCanonical: string | null = null;
+  if (
+    typeof canonicalUrl === 'string' &&
+    !HAS_LONE_SURROGATE_RE.test(canonicalUrl)
+  ) {
+    const trimmed = canonicalUrl.replace(CONTROL_CHARS_GLOBAL_RE, '').trim();
+    if (trimmed) {
+      safeCanonical = sanitizeSiteUrl(
+        trimmed.startsWith('/') ? absoluteUrl(trimmed) : trimmed
+      );
+    }
+  }
   return {
     '@type': 'BreadcrumbList',
+    ...(safeCanonical ? { '@id': `${safeCanonical}#breadcrumb` } : {}),
     itemListElement,
   };
 }
@@ -2478,16 +2501,19 @@ export function developersWebApiJsonLd(options: {
     record ? ownProp(record, 'description') : undefined,
     500
   );
-  const breadcrumb = buildBreadcrumbListNode([
-    {
-      name: typeof rawHomeLabel === 'string' ? rawHomeLabel : '',
-      item: SITE_URL,
-    },
-    {
-      name: typeof rawDevelopersLabel === 'string' ? rawDevelopersLabel : '',
-      item: canonicalUrl,
-    },
-  ]);
+  const breadcrumb = buildBreadcrumbListNode(
+    [
+      {
+        name: typeof rawHomeLabel === 'string' ? rawHomeLabel : '',
+        item: SITE_URL,
+      },
+      {
+        name: typeof rawDevelopersLabel === 'string' ? rawDevelopersLabel : '',
+        item: canonicalUrl,
+      },
+    ],
+    canonicalUrl
+  );
   const webPageNode = {
     '@type': 'WebPage' as const,
     '@id': webPageId,
@@ -2497,6 +2523,9 @@ export function developersWebApiJsonLd(options: {
     inLanguage: safeLocale,
     isPartOf: { '@id': `${SITE_URL}/#website` },
     publisher: { '@id': `${SITE_URL}/#organization` },
+    ...(breadcrumb?.['@id']
+      ? { breadcrumb: { '@id': breadcrumb['@id'] } }
+      : {}),
     mainEntity: { '@id': webApiId },
   };
   const webApiNode = {
@@ -2853,17 +2882,20 @@ export function buildMerchantDetailJsonLd(input: MerchantDetailJsonLdInput) {
   const merchantsLabelVal = record
     ? ownProp(record, 'merchantsLabel')
     : undefined;
-  const breadcrumb = buildBreadcrumbListNode([
-    {
-      name: typeof homeLabelVal === 'string' ? homeLabelVal : '',
-      item: SITE_URL,
-    },
-    {
-      name: typeof merchantsLabelVal === 'string' ? merchantsLabelVal : '',
-      item: absoluteUrl('/merchants'),
-    },
-    { name: safeName, item: canonicalUrl },
-  ]);
+  const breadcrumb = buildBreadcrumbListNode(
+    [
+      {
+        name: typeof homeLabelVal === 'string' ? homeLabelVal : '',
+        item: SITE_URL,
+      },
+      {
+        name: typeof merchantsLabelVal === 'string' ? merchantsLabelVal : '',
+        item: absoluteUrl('/merchants'),
+      },
+      { name: safeName, item: canonicalUrl },
+    ],
+    canonicalUrl
+  );
 
   const webPageId = `${canonicalUrl}#webpage`;
   const storeId = `${canonicalUrl}#store`;
@@ -2876,6 +2908,9 @@ export function buildMerchantDetailJsonLd(input: MerchantDetailJsonLdInput) {
     inLanguage: safeLocale,
     isPartOf: { '@id': `${SITE_URL}/#website` },
     publisher: { '@id': `${SITE_URL}/#organization` },
+    ...(breadcrumb?.['@id']
+      ? { breadcrumb: { '@id': breadcrumb['@id'] } }
+      : {}),
     mainEntity: { '@id': storeId },
   };
 
@@ -4329,7 +4364,8 @@ export function buildProductDetailJsonLd(input: ProductDetailJsonLdInput) {
   const rawBreadcrumbs = record ? ownProp(record, 'breadcrumbs') : undefined;
   const breadcrumb = safeIsArray(rawBreadcrumbs)
     ? buildBreadcrumbListNode(
-        rawBreadcrumbs as readonly BreadcrumbListInputItem[]
+        rawBreadcrumbs as readonly BreadcrumbListInputItem[],
+        canonicalUrl
       )
     : null;
 
@@ -4563,6 +4599,9 @@ export function buildProductDetailJsonLd(input: ProductDetailJsonLdInput) {
     inLanguage: safeLocale,
     isPartOf: { '@id': `${SITE_URL}/#website` },
     publisher: { '@id': `${SITE_URL}/#organization` },
+    ...(breadcrumb?.['@id']
+      ? { breadcrumb: { '@id': breadcrumb['@id'] } }
+      : {}),
     mainEntity: { '@id': entityId },
     ...(safeDateModified ? { dateModified: safeDateModified } : {}),
     speakable: {
@@ -4578,6 +4617,7 @@ export function buildProductDetailJsonLd(input: ProductDetailJsonLdInput) {
     rawExtraGraphNodes,
     new Set([
       `${canonicalUrl}#webpage`,
+      `${canonicalUrl}#breadcrumb`,
       entityId,
       `${SITE_URL}/#website`,
       `${SITE_URL}/#organization`,
@@ -4882,10 +4922,13 @@ export function buildReviewerProfileJsonLd(input: ReviewerProfileJsonLdInput) {
     defaultHomeLabel;
   const breadcrumb =
     canonicalUrl !== SITE_URL
-      ? buildBreadcrumbListNode([
-          { name: safeHomeLabel, item: SITE_URL },
-          { name: safeDisplayName, item: canonicalUrl },
-        ])
+      ? buildBreadcrumbListNode(
+          [
+            { name: safeHomeLabel, item: SITE_URL },
+            { name: safeDisplayName, item: canonicalUrl },
+          ],
+          canonicalUrl
+        )
       : undefined;
 
   const profilePageNode = {
@@ -4898,6 +4941,9 @@ export function buildReviewerProfileJsonLd(input: ReviewerProfileJsonLdInput) {
     ...(safeDateCreated ? { dateCreated: safeDateCreated } : {}),
     isPartOf: { '@id': `${SITE_URL}/#website` },
     publisher: { '@id': `${SITE_URL}/#organization` },
+    ...(breadcrumb?.['@id']
+      ? { breadcrumb: { '@id': breadcrumb['@id'] } }
+      : {}),
     mainEntity: { '@id': entityId },
   };
 
