@@ -1036,6 +1036,7 @@ describe('DOS/Rate#4513: Parallel SSR awaits on Home, PDV, and /inspect + WebApp
       }
       if (
         req === '@/components/providers/ClientMessages' ||
+        req === '@/components/inspect/InspectMessages' ||
         req === '@/components/compare/CompareTrayBar' ||
         req === '@/components/inspect/LazyDeepInspectWorkspace' ||
         req === '@/components/inspect/DeepInspectSsrFacade'
