@@ -720,6 +720,7 @@ describe('Public hubs OpenGraph and Twitter card parity (DOS/Rate#3983)', () => 
         assert.equal(dealsPopulatedGraph.length, 4);
         assert.deepEqual(dealsPopulatedGraph[0], {
           '@type': 'BreadcrumbList',
+          '@id': `${SITE_URL}/deals#breadcrumb`,
           itemListElement: [
             {
               '@type': 'ListItem',
@@ -747,6 +748,9 @@ describe('Public hubs OpenGraph and Twitter card parity (DOS/Rate#3983)', () => 
         });
         assert.deepEqual(dealsCollection.publisher, {
           '@id': `${SITE_URL}/#organization`,
+        });
+        assert.deepEqual(dealsCollection.breadcrumb, {
+          '@id': `${SITE_URL}/deals#breadcrumb`,
         });
         assert.deepEqual(dealsCollection.speakable, {
           '@type': 'SpeakableSpecification',
@@ -952,6 +956,7 @@ describe('Public hubs OpenGraph and Twitter card parity (DOS/Rate#3983)', () => 
         assert.equal(devGraph.length, 3);
         assert.deepEqual(devGraph[0], {
           '@type': 'BreadcrumbList',
+          '@id': `${SITE_URL}/developers#breadcrumb`,
           itemListElement: [
             {
               '@type': 'ListItem',
@@ -977,6 +982,9 @@ describe('Public hubs OpenGraph and Twitter card parity (DOS/Rate#3983)', () => 
         });
         assert.deepEqual(devWebPage.publisher, {
           '@id': `${SITE_URL}/#organization`,
+        });
+        assert.deepEqual(devWebPage.breadcrumb, {
+          '@id': `${SITE_URL}/developers#breadcrumb`,
         });
         assert.deepEqual(devWebPage.mainEntity, {
           '@id': `${SITE_URL}/developers#webapi`,

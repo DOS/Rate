@@ -1080,6 +1080,71 @@ async function runItemPageGuardTests(): Promise<void> {
   const serializedUnreviewed = serializeJsonLd(unreviewedGraph);
   assert.equal(serializedUnreviewed.includes('AggregateRating'), false);
   assert.equal(serializedUnreviewed.includes('"bestRating":10'), false);
+
+  // 5. DOS/Rate#4624: PDV @graph links BreadcrumbList @id "<canonical>#breadcrumb"
+  //    from WebPage.breadcrumb across Product, Restaurant (Place), and BankOrCreditUnion.
+  for (const sample of [
+    {
+      canonicalUrl: 'https://rate.vn/smartphones/iphone-16-pro',
+      name: 'iPhone 16 Pro',
+      entityNode: {
+        '@type': 'Product',
+        name: 'iPhone 16 Pro',
+        url: 'https://rate.vn/smartphones/iphone-16-pro',
+      },
+    },
+    {
+      canonicalUrl: 'https://rate.vn/restaurants/pho-thin-lo-duc',
+      name: 'Pho Thin Lo Duc',
+      entityNode: buildPlaceStructuredData({
+        name: 'Pho Thin Lo Duc',
+        categorySlug: 'restaurants',
+        canonicalUrl: 'https://rate.vn/restaurants/pho-thin-lo-duc',
+        ratingValue: 4.5,
+        ratingCount: 12,
+      }),
+    },
+    {
+      canonicalUrl: 'https://rate.vn/banks/vietcombank',
+      name: 'Vietcombank',
+      entityNode: buildOrganizationStructuredData({
+        name: 'Vietcombank',
+        canonicalUrl: 'https://rate.vn/banks/vietcombank',
+        schemaType: 'BankOrCreditUnion',
+        ratingValue: 4.1,
+        ratingCount: 8,
+      }),
+    },
+  ]) {
+    const graphDoc = buildProductDetailJsonLd({
+      canonicalUrl: sample.canonicalUrl,
+      locale: 'vi',
+      name: sample.name,
+      breadcrumbs: [
+        { name: 'Trang chu', item: 'https://rate.vn' },
+        { name: sample.name, item: sample.canonicalUrl },
+      ],
+      entityNode: sample.entityNode,
+    });
+    const breadcrumbNode = graphDoc['@graph'].find(
+      (n) => (n as Record<string, unknown>)['@type'] === 'BreadcrumbList'
+    ) as Record<string, unknown> | undefined;
+    const webPageNode = graphDoc['@graph'].find(
+      (n) => (n as Record<string, unknown>)['@type'] === 'WebPage'
+    ) as Record<string, unknown> | undefined;
+    assert.ok(breadcrumbNode, `${sample.canonicalUrl}: BreadcrumbList missing`);
+    assert.equal(
+      breadcrumbNode!['@id'],
+      `${sample.canonicalUrl}#breadcrumb`,
+      `${sample.canonicalUrl}: BreadcrumbList @id must match <canonical>#breadcrumb`
+    );
+    assert.ok(webPageNode, `${sample.canonicalUrl}: WebPage missing`);
+    assert.deepEqual(
+      webPageNode!.breadcrumb,
+      { '@id': `${sample.canonicalUrl}#breadcrumb` },
+      `${sample.canonicalUrl}: WebPage.breadcrumb must reference <canonical>#breadcrumb`
+    );
+  }
 }
 
 void runItemPageGuardTests()

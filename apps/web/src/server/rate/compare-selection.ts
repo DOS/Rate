@@ -738,6 +738,7 @@ export async function getComparePageSelection(params: CompareSearchParams) {
       .filter((slug): slug is string => typeof slug === 'string'),
     activeCategory,
     initialProducts,
+    hasExplicitCategory,
     hasExplicitSlugs,
     hasExplicitEmpty,
     resolvedSelection,

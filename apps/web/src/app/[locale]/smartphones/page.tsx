@@ -1189,11 +1189,13 @@ export async function CategoryCatalogContent({
     cleanJsonLdText(categoryLabel, 200);
   const collectionDescription = cleanJsonLdText(schema.categorySubtitle, 500);
   const itemListId = `${canonicalUrl}#itemlist`;
+  const breadcrumbId = `${canonicalUrl}#breadcrumb`;
   const structuredData = {
     '@context': 'https://schema.org',
     '@graph': [
       {
         '@type': 'BreadcrumbList',
+        '@id': breadcrumbId,
         itemListElement: [
           {
             '@type': 'ListItem',
@@ -1220,6 +1222,7 @@ export async function CategoryCatalogContent({
         inLanguage: safeLocale,
         isPartOf: { '@id': `${SITE_URL}/#website` },
         publisher: { '@id': `${SITE_URL}/#organization` },
+        breadcrumb: { '@id': breadcrumbId },
         ...(products.length > 0 ? { mainEntity: { '@id': itemListId } } : {}),
       },
       // No ItemList while nothing is listed: an empty list is not valid structured

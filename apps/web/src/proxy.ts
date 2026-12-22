@@ -58,6 +58,7 @@ const MCP_SUBDOMAIN_WELL_KNOWN_PATHS: ReadonlySet<string> = new Set([
   '/.well-known/mcp/server-card.json',
   '/.well-known/agent-card.json',
   '/.well-known/ai-plugin.json',
+  '/.well-known/api-catalog',
   '/.well-known/openai-apps-challenge',
 ]);
 const MCP_SUBDOMAIN_ROBOTS_ALLOW_PATHS: readonly string[] = [
@@ -65,8 +66,12 @@ const MCP_SUBDOMAIN_ROBOTS_ALLOW_PATHS: readonly string[] = [
   '/.well-known/mcp/server-card.json$',
   '/.well-known/agent-card.json$',
   '/.well-known/ai-plugin.json$',
+  '/.well-known/api-catalog$',
   '/llms.txt$',
+  '/llms-full.txt$',
 ];
+const MCP_SUBDOMAIN_DISCOVERY_LINK_HEADER =
+  '</.well-known/mcp/server-card.json>; rel="mcp-server-card"; type="application/json", </.well-known/api-catalog>; rel="api-catalog", <https://api.rate.vn/v1/openapi.json>; rel="service-desc"; type="application/openapi+json", </.well-known/mcp.json>; rel="mcp", </.well-known/agent-card.json>; rel="agent-card", </llms.txt>; rel="alternate"; type="text/plain", </llms-full.txt>; rel="alternate"; type="text/plain"';
 const API_SUBDOMAIN_WELL_KNOWN_PATHS: ReadonlySet<string> = new Set([
   '/.well-known/mcp.json',
   '/.well-known/mcp/server-card.json',
@@ -964,16 +969,30 @@ function handleMcpSubdomain(req: NextRequest, pathname: string): NextResponse {
     response.headers.set('X-Robots-Tag', SUBDOMAIN_NOINDEX_HEADER);
     return response;
   }
+  if (lowerPath === '/llms-full.txt' || lowerPath === '/llms-full.txt/') {
+    stripClientCspHeaders(req);
+    const response =
+      pathname === '/llms-full.txt'
+        ? NextResponse.next({ request: { headers: req.headers } })
+        : NextResponse.rewrite(buildInternalRewriteUrl(req, '/llms-full.txt'), {
+            request: { headers: req.headers },
+          });
+    response.headers.set('X-Robots-Tag', SUBDOMAIN_NOINDEX_HEADER);
+    return response;
+  }
   if (
     wantsMarkdown &&
     (lowerPath === '/' || lowerPath === '/mcp' || lowerPath === '/mcp/')
   ) {
-    return buildMcpSubdomainMarkdownResponse(
+    const response = buildMcpSubdomainMarkdownResponse(
       req.method,
       renderMcpGuideMarkdown(),
       200,
       'public, s-maxage=3600, stale-while-revalidate=86400'
     );
+    response.headers.set('Content-Signal', PUBLIC_CONTENT_SIGNAL_HEADER);
+    appendLinkHeader(response, MCP_SUBDOMAIN_DISCOVERY_LINK_HEADER);
+    return response;
   }
   if (
     lowerPath === '/' ||
@@ -990,6 +1009,8 @@ function handleMcpSubdomain(req: NextRequest, pathname: string): NextResponse {
             request: { headers: req.headers },
           });
     response.headers.set('X-Robots-Tag', SUBDOMAIN_NOINDEX_HEADER);
+    response.headers.set('Content-Signal', PUBLIC_CONTENT_SIGNAL_HEADER);
+    appendLinkHeader(response, MCP_SUBDOMAIN_DISCOVERY_LINK_HEADER);
     appendVaryHeader(response, 'Accept');
     return response;
   }

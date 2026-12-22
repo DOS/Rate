@@ -797,6 +797,7 @@ function main() {
   assert.equal(merchantDoc['@graph'].length, 3);
   assert.deepEqual(merchantDoc['@graph'][0], {
     '@type': 'BreadcrumbList',
+    '@id': `${SITE_URL}/merchants/shopee-anker-official#breadcrumb`,
     itemListElement: [
       { '@type': 'ListItem', position: 1, name: 'Home', item: SITE_URL },
       {
@@ -821,6 +822,9 @@ function main() {
     inLanguage: 'vi',
     isPartOf: { '@id': `${SITE_URL}/#website` },
     publisher: { '@id': `${SITE_URL}/#organization` },
+    breadcrumb: {
+      '@id': `${SITE_URL}/merchants/shopee-anker-official#breadcrumb`,
+    },
     mainEntity: { '@id': `${SITE_URL}/merchants/shopee-anker-official#store` },
   });
   assert.deepEqual(merchantDoc['@graph'][2], {
@@ -2147,6 +2151,52 @@ function main() {
     }
   );
 
+  // DOS/Rate#4624: buildBreadcrumbListNode with canonicalUrl emits @id: "<canonical>#breadcrumb"
+  // and staticPageJsonLd links breadcrumbId cleanly while rejecting hostile URLs.
+  const linkedCrumb = buildBreadcrumbListNode(
+    [
+      { name: 'Home', item: 'https://rate.vn' },
+      { name: 'Deals', item: 'https://rate.vn/deals' },
+    ],
+    'https://rate.vn/deals'
+  );
+  assert.equal(linkedCrumb?.['@id'], 'https://rate.vn/deals#breadcrumb');
+  const relativeLinkedCrumb = buildBreadcrumbListNode(
+    [
+      { name: 'Home', item: 'https://rate.vn' },
+      { name: 'FAQ', item: 'https://rate.vn/faq' },
+    ],
+    '/faq'
+  );
+  assert.equal(relativeLinkedCrumb?.['@id'], 'https://rate.vn/faq#breadcrumb');
+  const hostileLinkedCrumb = buildBreadcrumbListNode(
+    [{ name: 'Home', item: 'https://rate.vn' }],
+    'https://evil.example.com/deals'
+  );
+  assert.equal('@id' in (hostileLinkedCrumb ?? {}), false);
+
+  const faqWithBreadcrumb = staticPageJsonLd({
+    type: 'FAQPage',
+    path: '/faq',
+    name: 'FAQ',
+    description: 'Frequently asked questions',
+    locale: 'en',
+    faq: [{ question: 'How does Rate work?', answer: 'Independent reviews.' }],
+    breadcrumbId: 'https://rate.vn/faq#breadcrumb',
+  });
+  assert.deepEqual(faqWithBreadcrumb.breadcrumb, {
+    '@id': 'https://rate.vn/faq#breadcrumb',
+  });
+  const staticHostileBreadcrumb = staticPageJsonLd({
+    type: 'WebPage',
+    path: '/about-us',
+    name: 'About',
+    description: 'About Rate',
+    locale: 'en',
+    breadcrumbId: 'https://evil.example.com/about#breadcrumb',
+  });
+  assert.equal('breadcrumb' in staticHostileBreadcrumb, false);
+
   const devWebApi = developersWebApiJsonLd({
     locale: 'en',
     name: 'REST API v1 docs for developers | Rate.vn',
@@ -2158,6 +2208,7 @@ function main() {
   assert.equal(devWebApi['@graph'].length, 3);
   assert.deepEqual(devWebApi['@graph'][0], {
     '@type': 'BreadcrumbList',
+    '@id': 'https://rate.vn/developers#breadcrumb',
     itemListElement: [
       {
         '@type': 'ListItem',
@@ -2182,6 +2233,7 @@ function main() {
     inLanguage: 'en',
     isPartOf: { '@id': 'https://rate.vn/#website' },
     publisher: { '@id': 'https://rate.vn/#organization' },
+    breadcrumb: { '@id': 'https://rate.vn/developers#breadcrumb' },
     mainEntity: { '@id': 'https://rate.vn/developers#webapi' },
   });
   assert.deepEqual(devWebApi['@graph'][2], {
@@ -2795,7 +2847,11 @@ async function runTrustAndMerchantsJsonLdSuite() {
           React.createElement('main', { id: 'main-content' }, children),
       };
     }
-    if (req === '@/components/providers/ClientMessages') {
+    if (
+      req === '@/components/providers/ClientMessages' ||
+      req === '@/components/compare/CompareMessages' ||
+      req === '@/components/inspect/InspectMessages'
+    ) {
       return {
         __esModule: true,
         default: ({ children }: { children: React.ReactNode }) =>
@@ -3278,16 +3334,20 @@ async function runTrustAndMerchantsJsonLdSuite() {
         pageLabel
       );
       assert.equal(graph[0]!['@type'], 'BreadcrumbList');
+      assert.equal(graph[0]!['@id'], `${SITE_URL}${expectedPath}#breadcrumb`);
       assert.deepEqual(
         (graph[0]!.itemListElement as Array<{ item: string }>).map(
           (entry) => entry.item
         ),
         pageLabel === 'compare'
-          ? [SITE_URL, `${SITE_URL}/smartphones`, `${SITE_URL}${expectedPath}`]
+          ? [SITE_URL, `${SITE_URL}/categories`, `${SITE_URL}${expectedPath}`]
           : [SITE_URL, `${SITE_URL}${expectedPath}`]
       );
       assert.equal(graph[1]!['@type'], expectedType);
       assert.equal(graph[1]!.url, `${SITE_URL}${expectedPath}`);
+      assert.deepEqual(graph[1]!.breadcrumb, {
+        '@id': `${SITE_URL}${expectedPath}#breadcrumb`,
+      });
     }
 
     // 4. merchants/page.tsx emits unified @graph (BreadcrumbList + CollectionPage + ItemList up to 15 items).

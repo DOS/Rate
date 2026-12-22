@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import type { MetadataRoute } from 'next';
+import { GET as getWellKnownApiCatalog } from '../../app/.well-known/api-catalog/route';
 import { GET as getWellKnownMcpJson } from '../../app/.well-known/mcp.json/route';
 import { GET as getLlmsFullTxt } from '../../app/llms-full.txt/route';
 import { GET as getLlmsTxt } from '../../app/llms.txt/route';
@@ -195,6 +196,25 @@ async function main() {
   assert.equal(parsedLlmsTxt.pathname, '/llms.txt');
   assert.equal(parsedLlmsFullTxt.origin, canonicalOrigin);
   assert.equal(parsedLlmsFullTxt.pathname, '/llms-full.txt');
+
+  // 3b. /.well-known/api-catalog returns 200 application/linkset+json
+  const apiCatalogRes = await getWellKnownApiCatalog();
+  assert.equal(apiCatalogRes.status, 200);
+  assert.equal(
+    apiCatalogRes.headers.get('content-type'),
+    'application/linkset+json; charset=utf-8'
+  );
+  assert.equal(apiCatalogRes.headers.get('access-control-allow-origin'), '*');
+  const apiCatalogBody = (await apiCatalogRes.json()) as {
+    linkset?: Array<{ anchor?: string }>;
+  };
+  assert.ok(
+    Array.isArray(apiCatalogBody.linkset) &&
+      apiCatalogBody.linkset.some(
+        (entry) => entry.anchor === 'https://mcp.rate.vn'
+      ),
+    '/.well-known/api-catalog linkset must include https://mcp.rate.vn anchor'
+  );
 
   // 4. robots.ts production vs non-production rules
   const prevVercelEnv = process.env.VERCEL_ENV;
