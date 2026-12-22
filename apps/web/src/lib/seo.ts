@@ -15,6 +15,11 @@ import {
   type OfferAvailability,
 } from './product-market-stats';
 import {
+  MCP_CLAUDE_DIRECTORY_URL,
+  MCP_GLAMA_CONNECTOR_URL,
+  MCP_REPOSITORY_URL,
+} from './mcp-registry-constants';
+import {
   OG_TRUTH_CARD_HEIGHT,
   OG_TRUTH_CARD_WIDTH,
   SHARE_IMAGE,
@@ -1163,10 +1168,31 @@ const SITE_KNOWS_ABOUT_EN = [
   'Price history verification',
   'E-commerce fake discount detection',
   'Vietnamese retail market comparison',
+  'Smartphones',
+  'Laptops',
+  'Cosmetics',
   'Product reviews and price comparison',
   'Product origin and GTIN barcode verification',
   'Verified 5-star consumer ratings',
-  'Smartphones, cosmetics, consumer electronics, and local businesses',
+] as const;
+
+const SITE_KNOWS_ABOUT_VI = [
+  'Đánh giá đồ điện tử tiêu dùng',
+  'Xác minh lịch sử giá',
+  'Phát hiện giảm giá ảo trong thương mại điện tử',
+  'So sánh thị trường bán lẻ Việt Nam',
+  'Điện thoại',
+  'Laptop',
+  'Mỹ phẩm',
+  'Đánh giá sản phẩm và so sánh giá',
+  'Xác minh nguồn gốc sản phẩm và mã vạch GTIN',
+  'Đánh giá 5 sao đã xác thực',
+] as const;
+
+const SITE_ORG_SAME_AS = [
+  MCP_REPOSITORY_URL,
+  MCP_GLAMA_CONNECTOR_URL,
+  MCP_CLAUDE_DIRECTORY_URL,
 ] as const;
 
 const DEFAULT_SITE_ORG_DESCRIPTION =
@@ -1176,9 +1202,10 @@ const SITE_ORG_KEYWORDS =
   'Vietnam e-commerce price tracking, fake-sale detection, verified 5-star consumer reviews, product origin verification, GTIN barcode lookup, smartphones, cosmetics, consumer electronics, local businesses';
 
 /**
- * Organization and WebSite JSON-LD for the home page (DOS/Rate#738, #3728, #4504).
- * `knowsAbout` is free text, so the home page passes it in the page language
- * (`rate.seo.knowsAbout1..4`, DOS/Rate#2797); without it the English list is used.
+ * Organization and WebSite JSON-LD for the home page (DOS/Rate#738, #3728, #4504, #4589).
+ * `knowsAbout` is free text, so the home page passes localized topics and top
+ * category labels (`rate.seo.knowsAbout1..4` + `rate.nav.*`, DOS/Rate#2797);
+ * without it the locale-specific default list (`en` or `vi`) is used.
  */
 export function siteJsonLd(
   locale: string,
@@ -1200,8 +1227,10 @@ export function siteJsonLd(
       appendItem(knowsAboutList, safeKnowsAbout[i]!);
     }
   } else {
-    for (let i = 0; i < SITE_KNOWS_ABOUT_EN.length; i += 1) {
-      appendItem(knowsAboutList, SITE_KNOWS_ABOUT_EN[i]!);
+    const defaultKnowsAbout =
+      safeLocale === 'en' ? SITE_KNOWS_ABOUT_EN : SITE_KNOWS_ABOUT_VI;
+    for (let i = 0; i < defaultKnowsAbout.length; i += 1) {
+      appendItem(knowsAboutList, defaultKnowsAbout[i]!);
     }
   }
   const organizationId = `${SITE_URL}/#organization`;
@@ -1216,7 +1245,7 @@ export function siteJsonLd(
         url: SITE_URL,
         description: safeOrgDescription,
         logo: absoluteUrl('/icon.png'),
-        sameAs: ['https://github.com/DOS/Rate'],
+        sameAs: [...SITE_ORG_SAME_AS],
         publishingPrinciples: `${SITE_URL}/about-us`,
         areaServed: 'VN',
         address: {
@@ -1226,9 +1255,7 @@ export function siteJsonLd(
         contactPoint: {
           '@type': 'ContactPoint',
           contactType: 'customer support',
-          // The general channel is the contact-us page (DOS/Rate#3148). The only
-          // address that page prints is the security and partnership one, which is
-          // not a customer-support contact, so no email is published here.
+          email: 'hi@rate.vn',
           url: `${SITE_URL}/contact-us`,
         },
         knowsAbout: knowsAboutList,

@@ -64,6 +64,7 @@ const MCP_SUBDOMAIN_ROBOTS_ALLOW_PATHS: readonly string[] = [
   '/.well-known/mcp/server-card.json$',
   '/.well-known/agent-card.json$',
   '/.well-known/ai-plugin.json$',
+  '/llms.txt$',
 ];
 const API_SUBDOMAIN_WELL_KNOWN_PATHS: ReadonlySet<string> = new Set([
   '/.well-known/mcp.json',
@@ -793,9 +794,153 @@ function buildSubdomainRobotsTxtResponse(
   });
 }
 
+function splitUnquoted(input: string, delimiter: ',' | ';'): string[] {
+  const parts: string[] = [];
+  let start = 0;
+  let inQuotes = false;
+  let escaped = false;
+  for (let i = 0; i < input.length; i += 1) {
+    const ch = input[i];
+    if (escaped) {
+      escaped = false;
+      continue;
+    }
+    if (inQuotes && ch === '\\') {
+      escaped = true;
+      continue;
+    }
+    if (ch === '"') {
+      inQuotes = !inQuotes;
+      continue;
+    }
+    if (!inQuotes && ch === delimiter) {
+      parts.push(input.slice(start, i));
+      start = i + 1;
+    }
+  }
+  parts.push(input.slice(start));
+  return parts;
+}
+
+function parseAcceptQValue(params: readonly string[]): number | null {
+  for (const rawParam of params) {
+    const trimmed = rawParam.trim();
+    if (!trimmed) continue;
+    const eqIndex = trimmed.indexOf('=');
+    if (eqIndex <= 0) continue;
+    const key = trimmed.slice(0, eqIndex).trim().toLowerCase();
+    if (key !== 'q') continue;
+    const rawValue = trimmed.slice(eqIndex + 1).trim();
+    if (!/^(?:0(?:\.\d{0,3})?|1(?:\.0{0,3})?)$/.test(rawValue)) {
+      return null;
+    }
+    return Number(rawValue);
+  }
+  return 1;
+}
+
+/**
+ * Returns true ONLY when an Accept header explicitly requests `text/markdown`
+ * with `q > 0` and strictly higher quality than `application/json`,
+ * `text/event-stream`, and `text/html`. Wildcards never match.
+ */
+export function prefersMcpSubdomainMarkdown(
+  acceptHeader: string | null
+): boolean {
+  if (
+    typeof acceptHeader !== 'string' ||
+    acceptHeader.length === 0 ||
+    acceptHeader.length > 2048
+  ) {
+    return false;
+  }
+  if (!acceptHeader.toLowerCase().includes('text/markdown')) {
+    return false;
+  }
+
+  let markdownQ = -1;
+  let competingQ: number | null = null;
+
+  for (const rawRange of splitUnquoted(acceptHeader, ',')) {
+    const trimmed = rawRange.trim();
+    if (!trimmed) continue;
+    const [rawType, ...params] = splitUnquoted(trimmed, ';');
+    const mediaType = (rawType ?? '').trim().toLowerCase();
+    if (
+      mediaType !== 'text/markdown' &&
+      mediaType !== 'application/json' &&
+      mediaType !== 'text/event-stream' &&
+      mediaType !== 'text/html'
+    ) {
+      continue;
+    }
+    const q = parseAcceptQValue(params);
+    if (q === null) continue;
+    if (mediaType === 'text/markdown') {
+      markdownQ = Math.max(markdownQ, q);
+    } else {
+      competingQ = competingQ === null ? q : Math.max(competingQ, q);
+    }
+  }
+
+  if (markdownQ <= 0) return false;
+  if (competingQ !== null) return markdownQ > competingQ;
+  return true;
+}
+
+function renderMcpSubdomainNotFoundMarkdown(): string {
+  return [
+    '# 404 Not Found - Rate.vn MCP Server',
+    '',
+    `The requested path does not exist on https://${MCP_SUBDOMAIN_HOST}.`,
+    '',
+    `Use POST https://${MCP_SUBDOMAIN_HOST} for MCP Streamable HTTP JSON-RPC 2.0 requests, or explore the Rate.vn guides below:`,
+    '',
+    `- Rate.vn MCP Server Guide: ${CANONICAL_RATE_ORIGIN}/mcp`,
+    `- Concise AI Guide: ${CANONICAL_RATE_ORIGIN}/llms.txt`,
+    `- Rate.vn Developers Portal: ${CANONICAL_RATE_ORIGIN}/developers`,
+    `- MCP Server Card (SEP-1649): ${CANONICAL_RATE_ORIGIN}/.well-known/mcp/server-card.json`,
+    '',
+  ].join('\n');
+}
+
+function buildMcpSubdomainMarkdownResponse(
+  method: string,
+  body: string,
+  status: number,
+  cacheControl: string
+): NextResponse {
+  const tokenEstimate = Math.max(1, Math.ceil(body.length / 4));
+  const response = new NextResponse(method === 'HEAD' ? null : body, {
+    status,
+    headers: {
+      'Access-Control-Allow-Origin': '*',
+      'Content-Type': 'text/markdown; charset=utf-8',
+      'X-Markdown-Tokens': String(tokenEstimate),
+      'Cache-Control': cacheControl,
+      'X-Robots-Tag': SUBDOMAIN_NOINDEX_HEADER,
+      'X-Content-Type-Options': 'nosniff',
+    },
+  });
+  appendVaryHeader(response, 'Accept');
+  return response;
+}
+
 function handleMcpSubdomain(req: NextRequest, pathname: string): NextResponse {
-  const notFound = () =>
-    buildSubdomainJsonResponse(
+  const isGetOrHead = req.method === 'GET' || req.method === 'HEAD';
+  const wantsMarkdown =
+    isGetOrHead && prefersMcpSubdomainMarkdown(req.headers.get('accept'));
+
+  const notFound = () => {
+    if (wantsMarkdown) {
+      return buildMcpSubdomainMarkdownResponse(
+        req.method,
+        renderMcpSubdomainNotFoundMarkdown(),
+        404,
+        'no-store'
+      );
+    }
+    const response = buildSubdomainJsonResponse(
       req.method,
       {
         error: {
@@ -806,6 +951,9 @@ function handleMcpSubdomain(req: NextRequest, pathname: string): NextResponse {
       404,
       { 'Cache-Control': 'no-store' }
     );
+    appendVaryHeader(response, 'Accept');
+    return response;
+  };
 
   if (!isSafeSubdomainPathname(pathname)) {
     return notFound();
@@ -817,6 +965,28 @@ function handleMcpSubdomain(req: NextRequest, pathname: string): NextResponse {
       req.method,
       MCP_SUBDOMAIN_HOST,
       MCP_SUBDOMAIN_ROBOTS_ALLOW_PATHS
+    );
+  }
+  if (lowerPath === '/llms.txt' || lowerPath === '/llms.txt/') {
+    stripClientCspHeaders(req);
+    const response =
+      pathname === '/llms.txt'
+        ? NextResponse.next({ request: { headers: req.headers } })
+        : NextResponse.rewrite(buildInternalRewriteUrl(req, '/llms.txt'), {
+            request: { headers: req.headers },
+          });
+    response.headers.set('X-Robots-Tag', SUBDOMAIN_NOINDEX_HEADER);
+    return response;
+  }
+  if (
+    wantsMarkdown &&
+    (lowerPath === '/' || lowerPath === '/mcp' || lowerPath === '/mcp/')
+  ) {
+    return buildMcpSubdomainMarkdownResponse(
+      req.method,
+      renderMcpGuideMarkdown(),
+      200,
+      'public, s-maxage=3600, stale-while-revalidate=86400'
     );
   }
   if (
@@ -834,6 +1004,7 @@ function handleMcpSubdomain(req: NextRequest, pathname: string): NextResponse {
             request: { headers: req.headers },
           });
     response.headers.set('X-Robots-Tag', SUBDOMAIN_NOINDEX_HEADER);
+    appendVaryHeader(response, 'Accept');
     return response;
   }
 

@@ -171,6 +171,7 @@ describe('SEO 2026 best practices (DOS/Rate#3284)', () => {
         assert.deepEqual(org!.contactPoint, {
           '@type': 'ContactPoint',
           contactType: 'customer support',
+          email: 'hi@rate.vn',
           url: `${SITE_URL}/contact-us`,
         });
         assert.ok(

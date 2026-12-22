@@ -577,11 +577,13 @@ describe('Home (/) CWV featured LCP priority and screen-only CSS containment (DO
 
       // Zero 10-point scores, point-word phrasing, or internal jargon anywhere in SSR HTML
       // (covers off-screen content-visibility: auto subtrees .rate-battles and .rate-home-reviews-section).
+      // Exclude "Điểm đối chiếu" ("price observations") so thousands-formatted telemetry counts
+      // like "12.400 Điểm đối chiếu lịch sử giá" are not mistaken for decimal rating points (DOS/Rate#4588).
       const plainText = extractVisibleText(html);
       const lowerText = plainText.toLowerCase();
       assert.doesNotMatch(
         plainText,
-        /(?<![\d/.,])\d+(?:[.,]\d+)?\s*\/\s*10(?![\d/])|thang 10|10-point|điểm JReviews|(?:Chênh|Hơn)[^\n]{0,24}\d[.,]\d+[ \u00a0]điểm|\d[.,]\d+[ \u00a0]điểm\b/i,
+        /(?<![\d/.,])\d+(?:[.,]\d+)?\s*\/\s*10(?![\d/])|thang 10|10-point|điểm JReviews|(?:Chênh|Hơn)[^\n]{0,24}\d[.,]\d+[ \u00a0]điểm|\d[.,]\d+[ \u00a0]điểm\b(?!\s+đối chiếu)/i,
         `${locale}: Home SSR HTML must keep 5-star-only ratings`
       );
       for (const jargon of [

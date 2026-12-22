@@ -23,7 +23,11 @@ for (const locale of ['vi', 'en', 'cs']) {
   assert.equal(contact['@type'], 'ContactPoint');
   assert.equal(contact.contactType, 'customer support');
   assert.equal(contact.url, 'https://rate.vn/contact-us');
-  assert.equal(contact.email, undefined, `${locale}: no email on contactPoint`);
+  assert.equal(
+    contact.email,
+    'hi@rate.vn',
+    `${locale}: general support email on contactPoint`
+  );
   assert.doesNotMatch(
     JSON.stringify(graph),
     /security@/,
