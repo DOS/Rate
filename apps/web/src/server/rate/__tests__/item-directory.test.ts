@@ -905,7 +905,7 @@ async function main() {
     path.resolve(__dirname, '../../../app/[locale]/leaderboard/page.tsx'),
     'utf8'
   );
-  assert.match(leaderboard, /export const revalidate = 60;/);
+  assert.match(leaderboard, /export const revalidate = 300;/);
   const versus = fs.readFileSync(
     path.resolve(__dirname, '../../../app/[locale]/compare/[versus]/page.tsx'),
     'utf8'
