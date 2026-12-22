@@ -497,7 +497,10 @@ async function main() {
           ),
       };
     }
-    if (req === '@/components/providers/ClientMessages') {
+    if (
+      req === '@/components/providers/ClientMessages' ||
+      req === '@/components/compare/CompareMessages'
+    ) {
       return {
         __esModule: true,
         default: ({ children }: { children: React.ReactNode }) =>

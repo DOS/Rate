@@ -2849,6 +2849,7 @@ async function runTrustAndMerchantsJsonLdSuite() {
     }
     if (
       req === '@/components/providers/ClientMessages' ||
+      req === '@/components/compare/CompareMessages' ||
       req === '@/components/inspect/InspectMessages'
     ) {
       return {

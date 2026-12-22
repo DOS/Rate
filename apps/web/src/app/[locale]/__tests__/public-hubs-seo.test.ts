@@ -275,7 +275,10 @@ describe('Public discovery hubs SEO parity (DOS/Rate#3768)', () => {
             React.createElement('main', null, children),
         };
       }
-      if (req === '@/components/providers/ClientMessages') {
+      if (
+        req === '@/components/providers/ClientMessages' ||
+        req === '@/components/compare/CompareMessages'
+      ) {
         return {
           __esModule: true,
           default: ({ children }: { children: React.ReactNode }) =>

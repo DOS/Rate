@@ -39,8 +39,8 @@ import {
 import CompareHubSsrFacade from '@/components/compare/CompareHubSsrFacade';
 import LazyCompareHubWorkspace from '@/components/compare/LazyCompareHubWorkspace';
 import PageShell from '../components/page-shell';
-import ClientMessages from '@/components/providers/ClientMessages';
-import { withScoringSpecs } from '@/lib/hero-products';
+import CompareMessages from '@/components/compare/CompareMessages';
+import { withCompareCandidateDto } from '@/lib/compare-candidate-dto';
 import { catalogRobotsMetadata } from '@/lib/catalog-listing';
 import {
   formatProductDisplayTitle,
@@ -342,10 +342,12 @@ async function resolveCompareHubPopularPairs(options: {
         limit: 12,
       });
       if (!Array.isArray(fetched) || fetched.length < 2) continue;
-      const fetchedFormatted = fetched.map(withScoringSpecs).map((p) =>
-        withFormattedDisplayName(p, lang, {
-          categorySlug: getMasterProductCategorySlug(p),
-        })
+      const fetchedFormatted = fetched.map((p) =>
+        withCompareCandidateDto(
+          withFormattedDisplayName(p, lang, {
+            categorySlug: getMasterProductCategorySlug(p),
+          })
+        )
       );
       let mergedSlugMap = itemSlugBySlug;
       if (hasItemSlugLookup) {
@@ -392,6 +394,7 @@ export default async function ComparePhonesPage({
       rawCandidateSlugs,
       activeCategory,
       initialProducts,
+      hasExplicitCategory = false,
       hasExplicitSlugs,
       hasExplicitEmpty = false,
       resolvedSelection,
@@ -416,11 +419,12 @@ export default async function ComparePhonesPage({
     ? { ...rawItemSlugBySlug, ...baseItemSlugBySlug }
     : null;
 
-  const scoredCandidates = catalogCandidates.map(withScoringSpecs);
-  const formattedCandidates = scoredCandidates.map((p) =>
-    withFormattedDisplayName(p, lang, {
-      categorySlug: getMasterProductCategorySlug(p),
-    })
+  const formattedCandidates = catalogCandidates.map((p) =>
+    withCompareCandidateDto(
+      withFormattedDisplayName(p, lang, {
+        categorySlug: getMasterProductCategorySlug(p),
+      })
+    )
   );
 
   const safeActiveCategory =
@@ -554,7 +558,7 @@ export default async function ComparePhonesPage({
   );
 
   return (
-    <ClientMessages scope="compare">
+    <CompareMessages>
       <PageShell
         locale={locale}
         populatedCategorySlugs={populatedCategorySlugs}
@@ -622,6 +626,7 @@ export default async function ComparePhonesPage({
               // sheet from the page the selection navigates to (#1515).
               catalogCandidates={formattedCandidates}
               initialCategory={activeCategory}
+              hasExplicitCategory={hasExplicitCategory}
               hasExplicitSlugs={hasExplicitSlugs}
               hasExplicitEmpty={hasExplicitEmpty}
               locale={locale}
@@ -641,6 +646,6 @@ export default async function ComparePhonesPage({
           </div>
         </div>
       </PageShell>
-    </ClientMessages>
+    </CompareMessages>
   );
 }

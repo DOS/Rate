@@ -188,6 +188,7 @@ interface CompareWorkspaceProps {
   initialProducts: MasterProduct[];
   catalogCandidates: MasterProduct[];
   initialCategory?: CanonicalCategorySlug;
+  hasExplicitCategory?: boolean;
   hasExplicitSlugs?: boolean;
   hasExplicitEmpty?: boolean;
   locale?: string;
@@ -876,6 +877,22 @@ export function pickCompareCategoryDefaults(
   ).slice(0, limit);
 }
 
+/**
+ * When switching categories on a category-scoped `/compare/[versus]` page
+ * (`layout === 'versus'`), cross-category defaults are not preloaded in
+ * `catalogCandidates` (DOS/Rate#4625). Return `/compare?category=<slug>`
+ * without `empty=1` so the server picks that category's defaults and the saved
+ * compare tray is preserved.
+ */
+export function resolveVersusCategorySwitchHref(
+  layout: 'compare' | 'versus',
+  nextCat: CanonicalCategorySlug,
+  nextDefaultsCount: number
+): string | null {
+  if (layout !== 'versus' || nextDefaultsCount > 0) return null;
+  return `/compare?category=${encodeURIComponent(nextCat)}`;
+}
+
 export function buildCompareAutocompleteSuggestions(
   catalogCandidates: readonly MasterProduct[],
   remoteResults: readonly MasterProduct[] | null,
@@ -959,7 +976,8 @@ export function applyCompareCandidateSelection(
 export function resolveCompareTrayRestore(
   trayItems: readonly CompareTrayItem[],
   catalogCandidates: readonly MasterProduct[],
-  itemSlugBySlug?: Readonly<Record<string, string>> | null
+  itemSlugBySlug?: Readonly<Record<string, string>> | null,
+  explicitCategory?: CanonicalCategorySlug | null
 ): {
   activeCategory: CanonicalCategorySlug;
   products: MasterProduct[];
@@ -1005,6 +1023,7 @@ export function resolveCompareTrayRestore(
   }
   if (matched.length === 0) return null;
   const primaryCat = getMasterProductCategorySlug(matched[0]!);
+  if (explicitCategory && primaryCat !== explicitCategory) return null;
   const mergedSlugMap = buildCompareVersusSlugMap(
     [...catalogCandidates, ...matched],
     itemSlugBySlug
@@ -2641,6 +2660,7 @@ export default function CompareWorkspace({
   initialProducts,
   catalogCandidates,
   initialCategory = 'smartphones',
+  hasExplicitCategory = false,
   hasExplicitSlugs = false,
   hasExplicitEmpty = false,
   locale = 'vi',
@@ -3520,7 +3540,8 @@ export default function CompareWorkspace({
       const restored = resolveCompareTrayRestore(
         getCompareTray(),
         catalogCandidates,
-        itemSlugBySlug
+        itemSlugBySlug,
+        hasExplicitCategory ? initialCategory : null
       );
       if (restored) {
         setActiveCategory(restored.activeCategory);
@@ -3555,8 +3576,10 @@ export default function CompareWorkspace({
     // tray changes on the visitor's own edits (syncSelection), never on load,
     // so it does not follow them site-wide or lose what they saved (#714).
   }, [
+    hasExplicitCategory,
     hasExplicitSlugs,
     hasExplicitEmpty,
+    initialCategory,
     catalogCandidates,
     itemSlugBySlug,
     layout,
@@ -3628,6 +3651,15 @@ export default function CompareWorkspace({
       versusSlugMap,
       3
     );
+    const versusCategoryHref = resolveVersusCategorySwitchHref(
+      layout,
+      nextCat,
+      nextDefaults.length
+    );
+    if (versusCategoryHref) {
+      router.push(versusCategoryHref);
+      return;
+    }
     syncSelection(nextDefaults, nextCat);
   };
 

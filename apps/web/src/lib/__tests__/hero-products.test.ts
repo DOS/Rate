@@ -309,8 +309,8 @@ assert.ok(
     'utf8'
   ).includes('formatted.map(withLeaderboardRow)')
 );
-assert.ok(page('compare').includes('catalogCandidates.map(withScoringSpecs)'));
-assert.ok(page('compare/[versus]').includes('directory.map(withScoringSpecs)'));
+assert.ok(page('compare').includes('withCompareCandidateDto('));
+assert.ok(page('compare/[versus]').includes('withCompareCandidateDto('));
 
 // DOS/Rate#1719: HeroSearchInspector trust badge tones, 0-review suppression,
 // 0 VND / unpriced suppression, CompareQuickToggle categoryPath, and tab a11y.
