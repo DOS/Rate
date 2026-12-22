@@ -25,6 +25,7 @@ import type {
 import {
   getMasterProductCategorySlug,
   hasReviewRiskEvidence,
+  productImageUrl,
 } from '@/lib/rate-domain-shell';
 
 const UNSAFE_KEYS: ReadonlySet<string> = new Set([
@@ -476,12 +477,16 @@ export function compactInspectMasterProduct(
     true
   );
   const metadata = compactMasterMetadata(ownProp(rawMaster, 'metadata'));
+  const thumbnail = productImageUrl(
+    rawMaster as unknown as Parameters<typeof productImageUrl>[0]
+  );
 
   return {
     id: typeof id === 'string' ? id : '',
     slug: typeof slug === 'string' ? slug : '',
     name: typeof name === 'string' ? name : '',
     ...(displayName !== undefined ? { display_name: displayName } : {}),
+    ...(thumbnail ? { thumbnail } : {}),
     ...(typeof brand === 'string' ? { brand } : {}),
     ...(typeof model === 'string' ? { model } : {}),
     ...(typeof modelKey === 'string' ? { model_key: modelKey } : {}),
@@ -655,6 +660,9 @@ export function compactInspectDiscountAnalysis(
     historical_median_price: finiteNumberOrZero(
       ownProp(rawDiscount, 'historical_median_price')
     ),
+    observation_count: finiteNumberOrZero(
+      ownProp(rawDiscount, 'observation_count')
+    ),
     ...(hasUsableToken(explanation) ? { explanation } : {}),
   } as unknown as OfferDiscountAnalysis;
 }
@@ -744,9 +752,10 @@ function compactCanonicalHrefs(
  *
  * Strips raw database bloat from `priceHistory.points`, `allOffers`,
  * `matchedOffer`, `masterProduct`, `merchantProfile`, `reviewSummary`,
- * `discountAnalysis`, `radarSignal`, and `suggestions` while preserving 100%
- * of fields needed by SSR facade rendering, client workspace hydration,
- * EU Omnibus 30d/90d audit, Deal Radar pills, and Markdown/CSV/JSON exports.
+ * `discountAnalysis`, `radarSignal`, and `suggestions` while preserving all
+ * fields needed by SSR facade rendering, client workspace hydration (including
+ * `thumbnail` for compare/watchlist toggles), EU Omnibus 30d/90d audit, Deal
+ * Radar pills, Markdown/CSV exports, and compact JSON export.
  */
 export function compactInspectionForClient(
   inspection: UrlInspectionResult | null | undefined,

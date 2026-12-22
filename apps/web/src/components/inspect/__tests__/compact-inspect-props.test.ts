@@ -20,6 +20,7 @@ import {
 import {
   hasReviewRiskEvidence,
   knownDosafeRiskScore,
+  productImageUrl,
   resolveCompareEffectiveUserRating,
   resolveCompareExpertRating10,
 } from '@/lib/rate-domain-shell';
@@ -463,6 +464,14 @@ describe('compact-inspect-props (DOS/Rate#4626)', () => {
       resolveCompareExpertRating10(raw.masterProduct!)
     );
     assert.equal(isRecordAutomatedBenchmarkOnly(compacted.masterProduct), true);
+    assert.equal(
+      productImageUrl(compacted.masterProduct),
+      productImageUrl(raw.masterProduct!)
+    );
+    assert.equal(
+      productImageUrl(compacted.masterProduct),
+      'https://cdn.example.com/img1.jpg'
+    );
     assert.equal('description' in compacted.masterProduct, false);
     assert.equal('images' in compacted.masterProduct, false);
     assert.equal('colors' in compacted.masterProduct, false);
