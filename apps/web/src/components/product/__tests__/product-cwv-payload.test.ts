@@ -1482,7 +1482,9 @@ async function run() {
     'normal_price'
   );
 
-  // 10. DOS/Rate#3844: compactReviewsForClient drops signals & fake_probability while preserving trust_assessment
+  // 10. DOS/Rate#3844 & #4633: compactReviewsForClient drops signals, fake_probability,
+  // client-derivable trust_assessment, and empty/null optional fields while preserving
+  // exact client trust_assessment derivation parity (including Form v2 writer_* fields).
   const baseReview: ReviewItem = {
     id: 'rev-1',
     author_name: 'Nguyen Van A',
@@ -1528,6 +1530,7 @@ async function run() {
     points: [
       ...(baseReview.writer_pros ?? []),
       ...(baseReview.writer_cons ?? []),
+      ...(baseReview.writer_criterion_points?.battery?.pros ?? []),
     ],
   });
   const compactedReviews = compactReviewsForClient([baseReview]);
@@ -1535,7 +1538,14 @@ async function run() {
   const compactRev = compactedReviews[0]!;
   assert.equal(Object.hasOwn(compactRev, 'signals'), false);
   assert.equal(Object.hasOwn(compactRev, 'fake_probability'), false);
-  assert.deepEqual(compactRev.trust_assessment, baseReview.trust_assessment);
+  assert.equal(Object.hasOwn(compactRev, 'trust_assessment'), false);
+  assert.equal(Object.hasOwn(compactRev, 'edited_at'), false);
+  assert.equal(Object.hasOwn(compactRev, 'reason'), false);
+  assert.deepEqual(
+    evaluateReviewTrustAssessment(compactRev),
+    baseReview.trust_assessment,
+    'client-derived trust_assessment must match server-computed trust_assessment'
+  );
   assert.equal(compactRev.author_name, baseReview.author_name);
   assert.equal(compactRev.criteria_version, 8);
   assert.deepEqual(compactRev.writer_pros, baseReview.writer_pros);

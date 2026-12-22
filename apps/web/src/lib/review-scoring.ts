@@ -451,7 +451,16 @@ export function evaluateReviewTrustAssessment(
     | 'verdict'
     | 'include_in_rating'
     | 'signals'
-  >,
+  > &
+    Partial<
+      Pick<
+        ReviewItem,
+        | 'writer_verdict'
+        | 'writer_pros'
+        | 'writer_cons'
+        | 'writer_criterion_points'
+      >
+    >,
   /**
    * The rest of a form v2 review's text, which axis C reads with the
    * comment: its verdict line and its writer's pros and cons
@@ -517,15 +526,24 @@ export function evaluateReviewTrustAssessment(
   }
 
   // 3. Axis C: Depth, shared with the review value score (DOS/Rate#1581).
-  const rawVerdictText = isPlainRecord(reviewText)
-    ? safeOwnProp(reviewText, 'verdict')
-    : undefined;
+  // When `reviewText` is omitted (e.g. client-side derivation after stripping
+  // `trust_assessment` from SSR props, DOS/Rate#4633), fall back to the
+  // review's `writer_verdict` and `writer_*` point fields so Form v2 reviews
+  // compute the exact same depth and weight breakdown on server and client.
+  const rawVerdictText =
+    isPlainRecord(reviewText) &&
+    safeOwnProp(reviewText, 'verdict') !== undefined
+      ? safeOwnProp(reviewText, 'verdict')
+      : safeOwnProp(review, 'writer_verdict');
   const safeVerdictText =
     typeof rawVerdictText === 'string'
       ? sanitizeLoneSurrogates(rawVerdictText)
       : undefined;
   let safePoints: unknown[] | undefined;
-  if (isPlainRecord(reviewText)) {
+  const hasExplicitPoints =
+    isPlainRecord(reviewText) &&
+    safeOwnProp(reviewText, 'points') !== undefined;
+  if (hasExplicitPoints) {
     const rawPoints = safeOwnProp(reviewText, 'points');
     if (safeIsArray(rawPoints)) {
       const collected: unknown[] = [];
@@ -580,6 +598,43 @@ export function evaluateReviewTrustAssessment(
           appendItem(collected, cleanPt);
         }
       });
+      safePoints = collected;
+    }
+  } else if (review) {
+    const collected: string[] = [];
+    const collectWriterList = (rawList: unknown) => {
+      if (
+        !safeIsArray(rawList) ||
+        collected.length >= MAX_TRUST_REVIEW_POINTS
+      ) {
+        return;
+      }
+      forEachDenseArrayItem(rawList, (pt) => {
+        if (collected.length >= MAX_TRUST_REVIEW_POINTS) return false;
+        if (typeof pt === 'string') {
+          appendItem(collected, sanitizeLoneSurrogates(pt));
+        }
+      });
+    };
+    collectWriterList(safeOwnProp(review, 'writer_pros'));
+    collectWriterList(safeOwnProp(review, 'writer_cons'));
+    const rawCritPoints = safeOwnProp(review, 'writer_criterion_points');
+    if (isPlainRecord(rawCritPoints)) {
+      let critKeys: string[] = [];
+      try {
+        critKeys = Object.keys(rawCritPoints);
+      } catch {
+        critKeys = [];
+      }
+      for (let i = 0; i < critKeys.length; i += 1) {
+        if (collected.length >= MAX_TRUST_REVIEW_POINTS) break;
+        const entry = safeOwnProp(rawCritPoints, critKeys[i]!);
+        if (!isPlainRecord(entry)) continue;
+        collectWriterList(safeOwnProp(entry, 'pros'));
+        collectWriterList(safeOwnProp(entry, 'cons'));
+      }
+    }
+    if (collected.length > 0) {
       safePoints = collected;
     }
   }
