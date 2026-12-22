@@ -908,17 +908,30 @@ async function fetchExpertSourceById(
       .select(EXPERT_SOURCE_PUBLIC_SELECT)
       .eq('id', sourceId)
       .limit(1);
-    if (
-      error ||
-      !Array.isArray(data) ||
-      data.length === 0 ||
-      !isPlainRecord(data[0])
-    ) {
+    if (error) {
+      if (isMissingReviewerSchemaError(error)) {
+        return null;
+      }
+      throw new RateDataUnavailableError(
+        'Expert source by-id lookup unavailable during ISR render',
+        error
+      );
+    }
+    if (!Array.isArray(data) || data.length === 0 || !isPlainRecord(data[0])) {
       return null;
     }
     return data[0];
-  } catch {
-    return null;
+  } catch (err) {
+    if (err instanceof RateDataUnavailableError) {
+      throw err;
+    }
+    if (isMissingReviewerSchemaError(err)) {
+      return null;
+    }
+    throw new RateDataUnavailableError(
+      'Expert source by-id lookup threw during ISR render',
+      err instanceof Error ? err : null
+    );
   }
 }
 
@@ -968,7 +981,16 @@ async function fetchExpertCitationsForSource(
       .order('published_at', { ascending: false })
       .limit(12);
 
-    if (error || !Array.isArray(data)) {
+    if (error) {
+      if (isMissingReviewerSchemaError(error)) {
+        return { items: [], totalCount: 0 };
+      }
+      throw new RateDataUnavailableError(
+        'Expert citations lookup unavailable during ISR render',
+        error
+      );
+    }
+    if (!Array.isArray(data)) {
       return { items: [], totalCount: 0 };
     }
 
@@ -1049,8 +1071,17 @@ async function fetchExpertCitationsForSource(
         : items.length;
 
     return { items, totalCount };
-  } catch {
-    return { items: [], totalCount: 0 };
+  } catch (err) {
+    if (err instanceof RateDataUnavailableError) {
+      throw err;
+    }
+    if (isMissingReviewerSchemaError(err)) {
+      return { items: [], totalCount: 0 };
+    }
+    throw new RateDataUnavailableError(
+      'Expert citations lookup threw during ISR render',
+      err instanceof Error ? err : null
+    );
   }
 }
 
@@ -1091,7 +1122,17 @@ async function fetchProfileAchievements(
         .limit(50),
     ]);
 
-    if (unlockedRes.error || defsRes.error || !Array.isArray(defsRes.data)) {
+    const achievementError = unlockedRes.error ?? defsRes.error;
+    if (achievementError) {
+      if (isMissingReviewerSchemaError(achievementError)) {
+        return [];
+      }
+      throw new RateDataUnavailableError(
+        'Reviewer achievements lookup unavailable during ISR render',
+        achievementError
+      );
+    }
+    if (!Array.isArray(defsRes.data)) {
       return [];
     }
 
@@ -1134,8 +1175,17 @@ async function fetchProfileAchievements(
       });
     }
     return items;
-  } catch {
-    return [];
+  } catch (err) {
+    if (err instanceof RateDataUnavailableError) {
+      throw err;
+    }
+    if (isMissingReviewerSchemaError(err)) {
+      return [];
+    }
+    throw new RateDataUnavailableError(
+      'Reviewer achievements lookup threw during ISR render',
+      err instanceof Error ? err : null
+    );
   }
 }
 

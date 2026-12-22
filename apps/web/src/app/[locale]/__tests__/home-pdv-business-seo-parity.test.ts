@@ -499,6 +499,10 @@ describe('Homepage, PDV, Business SEO parity & /rewards sitemap (DOS/Rate#4020)'
             return detail ? { status: 'ok', detail } : { status: 'not_found' };
           },
           getPublicBusinessOrganizationRating: async () => null,
+          getPublicBusinessOrganizationRatingResult: async () => ({
+            rating: null,
+            degraded: false,
+          }),
         };
       }
       if (req === '@/server/rate') {

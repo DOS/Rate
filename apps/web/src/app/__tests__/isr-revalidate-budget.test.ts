@@ -541,6 +541,74 @@ describe('Vercel ISR revalidate & CDN budget guard (DOS/Rate#4610)', () => {
       'getPublicReviewerProfile must treat PGRST002 schema-cache outage as RateDataUnavailableError, not missing schema'
     );
 
+    const citationsTimeoutClient = {
+      from: (table: string) => {
+        if (table === 'reviewer_profiles') {
+          return {
+            select: () => ({
+              eq: () => ({
+                eq: () => ({
+                  limit: async () => ({
+                    data: null,
+                    error: { code: 'PGRST205', message: 'table missing' },
+                  }),
+                }),
+              }),
+            }),
+          };
+        }
+        if (table === 'expert_sources') {
+          return {
+            select: () => ({
+              eq: () => ({
+                eq: () => ({
+                  limit: async () => ({
+                    data: [
+                      {
+                        id: 'src-rtings-1',
+                        slug: 'rtings',
+                        name: 'RTINGS.com',
+                        domain: 'rtings.com',
+                        source_kind: 'lab',
+                        is_active: true,
+                      },
+                    ],
+                    error: null,
+                  }),
+                }),
+              }),
+            }),
+          };
+        }
+        return {
+          select: () => ({
+            eq: () => ({
+              eq: () => ({
+                order: () => ({
+                  limit: async () => ({
+                    data: null,
+                    error: {
+                      code: '57014',
+                      message: 'statement timeout on expert_citations',
+                    },
+                  }),
+                }),
+              }),
+            }),
+          }),
+        };
+      },
+    };
+
+    await assert.rejects(
+      () =>
+        getPublicReviewerProfile('rtings', {
+          client: citationsTimeoutClient as never,
+        }),
+      (err: unknown) => err instanceof RateDataUnavailableError,
+      'getPublicReviewerProfile must throw RateDataUnavailableError when expert_citations times out after source lookup succeeds'
+    );
+
     const missingBothEmptyClient = {
       from: () => ({
         select: () => ({
@@ -584,11 +652,21 @@ describe('Vercel ISR revalidate & CDN budget guard (DOS/Rate#4610)', () => {
       2,
       'businesses/[slug]/page.tsx must throw RateDataUnavailableError on degraded status in both generateMetadata and BusinessProfilePage'
     );
+    assert.match(
+      businessPageSrc,
+      /\bgetPublicBusinessOrganizationRatingResult\s*\(/,
+      'businesses/[slug]/page.tsx must use getPublicBusinessOrganizationRatingResult'
+    );
+    assert.match(
+      businessPageSrc,
+      /orgRatingResult\.degraded/,
+      'businesses/[slug]/page.tsx must check orgRatingResult.degraded'
+    );
     assert.equal(
       (businessPageSrc.match(/throw new RateDataUnavailableError\(/g) ?? [])
         .length,
-      2,
-      'businesses/[slug]/page.tsx must throw RateDataUnavailableError in both metadata and page render'
+      3,
+      'businesses/[slug]/page.tsx must throw RateDataUnavailableError in metadata, page detail, and org rating degraded paths'
     );
   });
 });

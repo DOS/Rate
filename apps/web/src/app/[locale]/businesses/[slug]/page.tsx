@@ -39,7 +39,7 @@ import { RateDataUnavailableError } from '@/lib/rate-api';
 import { getCachedPopulatedCategorySlugs } from '@/server/rate';
 import {
   getPublicBusinessDetailResult,
-  getPublicBusinessOrganizationRating,
+  getPublicBusinessOrganizationRatingResult,
 } from '@/server/rate/businesses';
 import ExpertStarRating from '@/components/elementary/ExpertStarRating';
 import { isRecordAutomatedBenchmarkOnly } from '@/lib/expert-citations';
@@ -494,8 +494,15 @@ export default async function BusinessProfilePage({
   const websiteHref = business.primary_domain
     ? `https://${business.primary_domain}`
     : business.website_url;
-  const organizationRating =
-    await getPublicBusinessOrganizationRating(business);
+  const orgRatingResult =
+    await getPublicBusinessOrganizationRatingResult(business);
+  if (orgRatingResult.degraded) {
+    throw new RateDataUnavailableError(
+      'Public business organization rating unavailable during ISR render',
+      null
+    );
+  }
+  const organizationRating = orgRatingResult.rating;
   const businessJsonLd = buildBusinessDetailJsonLd({
     business,
     listings,
