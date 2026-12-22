@@ -905,12 +905,12 @@ async function main() {
     path.resolve(__dirname, '../../../app/[locale]/leaderboard/page.tsx'),
     'utf8'
   );
-  assert.match(leaderboard, /export const revalidate = 300;/);
+  assert.match(leaderboard, /export const revalidate = 600;/);
   const versus = fs.readFileSync(
     path.resolve(__dirname, '../../../app/[locale]/compare/[versus]/page.tsx'),
     'utf8'
   );
-  assert.match(versus, /export const revalidate = 60;/);
+  assert.match(versus, /export const revalidate = 1800;/);
   assert.doesNotMatch(versus, /searchParams|force-dynamic/);
   assert.doesNotMatch(leaderboard, /force-dynamic/);
   // The home page and the [locale] layout stay ISR: no request-time API and no
@@ -924,9 +924,9 @@ async function main() {
       'utf8'
     );
   const home = appPage('page.tsx');
-  assert.match(home, /export const revalidate = 300;/);
+  assert.match(home, /export const revalidate = 600;/);
   const watchlistPage = appPage('watchlist/page.tsx');
-  assert.match(watchlistPage, /export const revalidate = 300;/);
+  assert.match(watchlistPage, /export const revalidate = 600;/);
   assert.match(watchlistPage, /getCachedMasterProducts/);
   assert.doesNotMatch(watchlistPage, /\bgetMasterProducts\b/);
   const layout = appPage('layout.tsx');

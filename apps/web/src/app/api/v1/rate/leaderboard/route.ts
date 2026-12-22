@@ -38,7 +38,7 @@ import {
   setOwnProperty,
 } from '@/lib/client-guards';
 
-export const revalidate = 60;
+export const revalidate = 300;
 
 const UNSAFE_KEYS: ReadonlySet<string> = new Set([
   '__proto__',
@@ -516,7 +516,7 @@ export async function GET(req: NextRequest) {
         status: 200,
         headers: {
           ...PUBLIC_API_CORS_HEADERS,
-          'Cache-Control': 'public, s-maxage=60, stale-while-revalidate=300',
+          'Cache-Control': 'public, s-maxage=300, stale-while-revalidate=600',
         },
       }
     );

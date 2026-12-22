@@ -125,14 +125,14 @@ function assertCleanGraph(
 }
 
 describe('/rewards SEO parity and @media screen containment (DOS/Rate#3968)', () => {
-  it('preserves ISR revalidate=60, avoids dynamic headers/cookies, and contains zero dashes or /10 in source', () => {
+  it('preserves ISR revalidate=300, avoids dynamic headers/cookies, and contains zero dashes or /10 in source', () => {
     const pageSrc = readFileSync(rewardsPagePath, 'utf8');
     const cssSrc = readFileSync(rewardsCssPath, 'utf8');
 
     assert.match(
       pageSrc,
-      /export\s+const\s+revalidate\s*=\s*60\s*;/,
-      'rewards/page.tsx must keep export const revalidate = 60;'
+      /export\s+const\s+revalidate\s*=\s*300\s*;/,
+      'rewards/page.tsx must keep export const revalidate = 300;'
     );
     assert.doesNotMatch(
       pageSrc,
@@ -261,8 +261,8 @@ describe('/rewards SEO parity and @media screen containment (DOS/Rate#3968)', ()
 
       assert.equal(
         rewardsMod.revalidate,
-        60,
-        'rewards/page.tsx runtime revalidate must remain 60'
+        300,
+        'rewards/page.tsx runtime revalidate must remain 300'
       );
 
       for (const locale of LOCALES) {

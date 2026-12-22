@@ -20,7 +20,7 @@ import ClientMessages from '@/components/providers/ClientMessages';
 import RewardsHubClient from '@/components/rewards/RewardsHubClient';
 import PageShell from '../components/page-shell';
 
-export const revalidate = 60;
+export const revalidate = 300;
 
 const REWARDS_PATH = '/rewards';
 const REWARDS_CANONICAL_URL = `${SITE_URL}${REWARDS_PATH}`;

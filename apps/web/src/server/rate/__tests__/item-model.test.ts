@@ -844,7 +844,7 @@ async function main() {
   }
   for (const file of productRouteFiles) {
     const src = fs.readFileSync(file, 'utf8');
-    assert.match(src, /export const revalidate = 300;/, file);
+    assert.match(src, /export const revalidate = 1800;/, file);
     assert.match(src, /export function generateStaticParams\(/, file);
   }
   // The size route reads only its path and caches via Data Cache + Cache-Control,

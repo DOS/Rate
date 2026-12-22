@@ -504,8 +504,8 @@ describe('LazyCategoriesDirectoryClient & CategoriesDirectorySsrFacade (DOS/Rate
     );
     assert.match(
       pageSrc,
-      /export\s+const\s+revalidate\s*=\s*60\s*;/,
-      'categories/page.tsx must preserve export const revalidate = 60 ISR'
+      /export\s+const\s+revalidate\s*=\s*300\s*;/,
+      'categories/page.tsx must preserve export const revalidate = 300 ISR'
     );
     assert.match(
       pageSrc,

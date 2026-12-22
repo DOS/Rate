@@ -28,7 +28,7 @@ import ClientMessages from '@/components/providers/ClientMessages';
 
 // Cached after the first request, refreshed every 5 minutes or when the
 // worker revalidates its cache tags (DOS/Rate#491).
-export const revalidate = 300;
+export const revalidate = 3600;
 
 export async function generateMetadata({
   params,

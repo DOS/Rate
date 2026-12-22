@@ -108,7 +108,7 @@ type MerchantBadgeVariant = 's' | 'g' | 'w' | 'd' | 'i' | 'b' | 'o';
 
 // Cached after the first request, refreshed every 5 minutes or when the
 // worker revalidates its cache tags (DOS/Rate#491).
-export const revalidate = 300;
+export const revalidate = 1800;
 
 // Nothing is prerendered at build; each id renders on its first request.
 export function generateStaticParams(): { id: string }[] {

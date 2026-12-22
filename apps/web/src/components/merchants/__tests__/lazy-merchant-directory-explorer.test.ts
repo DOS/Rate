@@ -319,7 +319,7 @@ describe('LazyMerchantDirectoryExplorer code-splitting and SSR facade (DOS/Rate#
       /<MerchantDirectoryExplorer\b/,
       'merchants/page.tsx must not render eager <MerchantDirectoryExplorer>'
     );
-    assert.match(merchantsPageSrc, /export const revalidate\s*=\s*300\b/);
+    assert.match(merchantsPageSrc, /export const revalidate\s*=\s*600\b/);
     assert.doesNotMatch(
       merchantsPageSrc,
       /\buseSearchParams\s*\(|\bheaders\s*\(|force-dynamic/

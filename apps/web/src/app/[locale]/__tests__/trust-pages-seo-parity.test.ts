@@ -338,8 +338,8 @@ describe('Trust pages OpenGraph, Twitter card & robots SEO parity (DOS/Rate#4008
           import('../terms/page'),
         ]);
 
-      assert.equal(aboutMod.revalidate, 300);
-      assert.equal(contactMod.revalidate, 300);
+      assert.equal(aboutMod.revalidate, 3600);
+      assert.equal(contactMod.revalidate, 3600);
 
       const loadedPages = [
         { spec: TRUST_PAGES[0]!, generateMetadata: aboutMod.generateMetadata },

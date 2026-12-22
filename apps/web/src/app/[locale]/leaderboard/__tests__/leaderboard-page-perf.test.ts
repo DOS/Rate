@@ -66,12 +66,12 @@ function makeMockProduct(
 }
 
 describe('/leaderboard TTFB, ISR revalidate, RSC payload budget, and hero counter (DOS/Rate#4596)', () => {
-  it('sets revalidate = 300, formats hero product count via formatNumber, and avoids double display-name formatting', () => {
+  it('sets revalidate = 600, formats hero product count via formatNumber, and avoids double display-name formatting', () => {
     const pageSrc = readFileSync(pagePath, 'utf8');
     assert.match(
       pageSrc,
-      /export\s+const\s+revalidate\s*=\s*300\s*;/,
-      'leaderboard/page.tsx must export revalidate = 300'
+      /export\s+const\s+revalidate\s*=\s*600\s*;/,
+      'leaderboard/page.tsx must export revalidate = 600'
     );
     assert.match(
       pageSrc,
@@ -199,7 +199,7 @@ describe('/leaderboard TTFB, ISR revalidate, RSC payload budget, and hero counte
 
     try {
       const pageMod = await import('../page');
-      assert.equal(pageMod.revalidate, 300);
+      assert.equal(pageMod.revalidate, 600);
 
       for (const [locale, expectedFormatted] of [
         ['vi', '1.234'],

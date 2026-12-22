@@ -2077,13 +2077,13 @@ async function main() {
     true
   );
 
-  // ISR & hydration guard: banks/[slug]/page.tsx keeps revalidate = 300 without searchParams,
+  // ISR & hydration guard: banks/[slug]/page.tsx keeps revalidate = 1800 without searchParams,
   // and ReverseRelatedItemsSection avoids useSearchParams.
   const bankDetailPageSrc = fs.readFileSync(
     path.join(appLocaleDir, 'banks/[slug]/page.tsx'),
     'utf8'
   );
-  assert.ok(bankDetailPageSrc.includes('export const revalidate = 300;'));
+  assert.ok(bankDetailPageSrc.includes('export const revalidate = 1800;'));
   assert.equal(bankDetailPageSrc.includes('searchParams'), false);
 
   const tailwindCssSrc = fs.readFileSync(

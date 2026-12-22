@@ -397,8 +397,8 @@ for (const locale of LOCALES) {
   );
 
   assert.ok(
-    pageSrc.includes('export const revalidate = 60;'),
-    'requests/page.tsx must preserve ISR revalidate = 60'
+    pageSrc.includes('export const revalidate = 300;'),
+    'requests/page.tsx must preserve ISR revalidate = 300'
   );
   assert.equal(
     /\bsearchParams\b/.test(pageSrc),

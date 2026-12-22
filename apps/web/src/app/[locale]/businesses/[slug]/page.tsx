@@ -67,7 +67,7 @@ import BusinessLogoImage from '@/components/business/BusinessLogoImage';
 import ScrollReadingProgress from '@/components/elementary/ScrollReadingProgress';
 import PageShell from '../../components/page-shell';
 
-export const revalidate = 300;
+export const revalidate = 1800;
 
 export function generateStaticParams(): { slug: string }[] {
   return [];

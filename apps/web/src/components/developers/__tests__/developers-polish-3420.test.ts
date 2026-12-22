@@ -212,8 +212,8 @@ describe('Developers portal polish (DOS/Rate#3420)', () => {
 
   test('/developers preserves ISR, IntentLink hygiene, and History API URL sync (DOS/Rate#3845)', () => {
     assert.ok(
-      pageSrc.includes('export const revalidate = 300;'),
-      'developers/page.tsx must keep revalidate = 300 for ISR'
+      pageSrc.includes('export const revalidate = 3600;'),
+      'developers/page.tsx must keep revalidate = 3600 for ISR'
     );
     assert.ok(
       pageSrc.includes(

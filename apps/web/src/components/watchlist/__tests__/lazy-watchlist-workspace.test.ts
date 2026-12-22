@@ -243,7 +243,7 @@ describe('LazyWatchlistWorkspace code-splitting and SSR parity (DOS/Rate#3993)',
       /import\s+LazyWatchlistWorkspace\s+from\s+['"]@\/components\/watchlist\/LazyWatchlistWorkspace['"]/,
       'watchlist/page.tsx must import LazyWatchlistWorkspace'
     );
-    assert.match(watchlistPageSrc, /export const revalidate = 300;/);
+    assert.match(watchlistPageSrc, /export const revalidate = 600;/);
     assert.match(watchlistPageSrc, /getCachedMasterProducts/);
     assert.doesNotMatch(watchlistPageSrc, /\bgetMasterProducts\b/);
     assert.doesNotMatch(

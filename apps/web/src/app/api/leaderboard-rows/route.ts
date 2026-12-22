@@ -26,11 +26,11 @@ import {
 // The rows of one leaderboard tab, loaded when the user opens it instead of
 // shipping the top 100 of all 32 categories in the cached page
 // (DOS/Rate#2229). Same rows, order and slimming as the page's first tab.
-export const revalidate = 60;
+export const revalidate = 300;
 
 const CACHE_HEADERS = {
   ...PUBLIC_API_CORS_HEADERS,
-  'Cache-Control': 'public, s-maxage=60, stale-while-revalidate=300',
+  'Cache-Control': 'public, s-maxage=300, stale-while-revalidate=600',
 };
 
 const PUBLIC_API_ERROR_HEADERS: Record<string, string> = {

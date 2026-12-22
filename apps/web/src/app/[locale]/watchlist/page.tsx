@@ -48,7 +48,7 @@ import { isPlainRecord, normalizeZero } from '@/lib/client-guards';
 
 // Cached after the first request, refreshed every 5 minutes or when the
 // worker revalidates its cache tags (DOS/Rate#491).
-export const revalidate = 300;
+export const revalidate = 600;
 
 const MIN_FACADE_TARGET_VND = 10_000;
 const MIN_FACADE_TARGET_PCT = 0.01;

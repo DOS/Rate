@@ -160,8 +160,8 @@ function testCategoryIconComponentAndSourceGuards() {
   );
   assert.match(
     pageSrc,
-    /export\s+const\s+revalidate\s*=\s*60\s*;/,
-    'categories/page.tsx must preserve ISR revalidate = 60'
+    /export\s+const\s+revalidate\s*=\s*300\s*;/,
+    'categories/page.tsx must preserve ISR revalidate = 300'
   );
   assert.equal(
     /\b(force-dynamic|useSearchParams|cookies\(|headers\(|noStore\()/.test(
