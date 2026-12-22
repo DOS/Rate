@@ -54,6 +54,29 @@ const OFFERS_HISTORY_EXACT: ReadonlySet<string> = new Set([
 
 const OFFERS_HISTORY_PREFIXES = ['offers', 'priceHistory'] as const;
 
+// Legacy priceHistory keys never read by any client component on PDP (DOS/Rate#4633).
+const UNUSED_PRODUCT_DETAIL_CLIENT_KEYS: ReadonlySet<string> = new Set([
+  'priceHistoryCurrentPriceLabel',
+  'priceHistoryStrikethroughLabel',
+  'priceHistoryMedianLabel',
+  'priceHistoryMinLabel',
+  'priceHistoryMaxLabel',
+]);
+
+// Legacy reviews keys never read by JReviewsSection or its client children (DOS/Rate#4633).
+const UNUSED_REVIEWS_CLIENT_KEYS: ReadonlySet<string> = new Set([
+  'overallScoreTitle',
+  'defaultExpertSummary',
+  'updatingLabTestsTitle',
+  'expertReviewsCountNote',
+  'expertSourceRawLabel',
+  'criteriaMatrixHeading',
+  'normalizedByHelpfulnessBadge',
+  'aiAuthenticityHeading',
+  'tabIgnored',
+  'starHistogramTotal',
+]);
+
 const VALUE_CALC_EXACT: ReadonlySet<string> = new Set([
   'cheaperByBadge',
   'oVna',
@@ -168,6 +191,9 @@ function shouldKeepProductDetailKey(
     hasReverseRelations: boolean;
   }
 ): boolean {
+  if (UNUSED_PRODUCT_DETAIL_CLIENT_KEYS.has(key)) {
+    return false;
+  }
   if (
     ALWAYS_PRODUCT_DETAIL_EXACT.has(key) ||
     startsWithAny(key, ALWAYS_PRODUCT_DETAIL_PREFIXES)
@@ -355,28 +381,29 @@ export function pruneProductDetailClientMessages(
         [safeOptions.reviewCategorySlug, safeOptions.categorySlug],
         safeOptions.extraPointCriterionKeys
       );
-      if (allowedPointKeys || !keepReviewFormV2) {
-        const filtered: Messages = {};
-        for (const [key, msg] of safeOwnEntries(val)) {
-          if (
-            allowedPointKeys &&
-            key.startsWith('pointCrit_') &&
-            !allowedPointKeys.has(key)
-          ) {
-            continue;
-          }
-          if (
-            !keepReviewFormV2 &&
-            key.startsWith(REVIEW_FORM_V2_PREFIX) &&
-            !REVIEW_FORM_V2_SHARED_KEYS.has(key)
-          ) {
-            continue;
-          }
-          setOwnProperty(filtered, key, msg);
+      const filtered: Messages = {};
+      for (const [key, msg] of safeOwnEntries(val)) {
+        if (UNUSED_REVIEWS_CLIENT_KEYS.has(key)) {
+          continue;
         }
-        out.reviews = filtered;
-        continue;
+        if (
+          allowedPointKeys &&
+          key.startsWith('pointCrit_') &&
+          !allowedPointKeys.has(key)
+        ) {
+          continue;
+        }
+        if (
+          !keepReviewFormV2 &&
+          key.startsWith(REVIEW_FORM_V2_PREFIX) &&
+          !REVIEW_FORM_V2_SHARED_KEYS.has(key)
+        ) {
+          continue;
+        }
+        setOwnProperty(filtered, key, msg);
       }
+      out.reviews = filtered;
+      continue;
     }
 
     out[ns] = val;
