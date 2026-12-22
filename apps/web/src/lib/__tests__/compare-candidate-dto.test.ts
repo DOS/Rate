@@ -20,6 +20,7 @@ import { pickCompareClientMessages } from '../../components/compare/CompareMessa
 import { mergeCompareMessages } from '../../components/compare/CompareMessagesProvider';
 import {
   pickCompareCategoryDefaults,
+  resolveCompareTrayRestore,
   resolveVersusCategorySwitchHref,
 } from '../../components/compare/CompareWorkspace';
 
@@ -550,5 +551,49 @@ describe('compare-candidate-dto & CompareMessages delta (DOS/Rate#4625)', () => 
       /const versusCategoryHref = resolveVersusCategorySwitchHref\(\s*layout,\s*nextCat,\s*nextDefaults\.length\s*\);\s*if \(versusCategoryHref\) \{\s*router\.push\(versusCategoryHref\);\s*return;\s*\}/,
       'handleSwitchCategoryTab must navigate to /compare?category=<slug> without calling syncSelection when versus candidates lack the target category'
     );
+
+    const savedSmartphone = withCompareCandidateDto(
+      makeFullLaptop(
+        'iphone-16-pro-max',
+        'iPhone 16 Pro Max',
+        'Apple',
+        32_990_000,
+        4.8,
+        9.2,
+        {
+          category_id: 'cat-smartphones',
+          metadata: { category_slug: 'smartphones' },
+        }
+      )
+    );
+    const mixedHubCandidates = [savedSmartphone, ...laptopCandidates];
+    const savedTray = [
+      {
+        slug: savedSmartphone.slug,
+        name: savedSmartphone.name,
+        brand: savedSmartphone.brand,
+        thumbnail: savedSmartphone.thumbnail ?? '',
+        min_price: savedSmartphone.min_price,
+        categorySlug: 'smartphones' as const,
+      },
+    ];
+
+    // On /compare?category=laptops (hasExplicitCategory = true), a saved
+    // smartphones tray must NOT override the requested laptops category.
+    assert.equal(
+      resolveCompareTrayRestore(savedTray, mixedHubCandidates, null, 'laptops'),
+      null,
+      'explicit ?category=laptops must skip restoring a saved smartphones tray'
+    );
+
+    // On bare /compare (no explicit category), the saved smartphones tray still restores.
+    const bareRestore = resolveCompareTrayRestore(
+      savedTray,
+      mixedHubCandidates,
+      null,
+      null
+    );
+    assert.equal(bareRestore?.activeCategory, 'smartphones');
+    assert.equal(bareRestore?.slugsCsv, 'iphone-16-pro-max');
   });
 });

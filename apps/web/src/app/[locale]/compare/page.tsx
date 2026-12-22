@@ -253,6 +253,7 @@ export default async function ComparePhonesPage({
       rawCandidateSlugs,
       activeCategory,
       initialProducts,
+      hasExplicitCategory = false,
       hasExplicitSlugs,
       hasExplicitEmpty = false,
       resolvedSelection,
@@ -463,6 +464,7 @@ export default async function ComparePhonesPage({
               // sheet from the page the selection navigates to (#1515).
               catalogCandidates={formattedCandidates}
               initialCategory={activeCategory}
+              hasExplicitCategory={hasExplicitCategory}
               hasExplicitSlugs={hasExplicitSlugs}
               hasExplicitEmpty={hasExplicitEmpty}
               locale={locale}

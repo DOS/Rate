@@ -188,6 +188,7 @@ interface CompareWorkspaceProps {
   initialProducts: MasterProduct[];
   catalogCandidates: MasterProduct[];
   initialCategory?: CanonicalCategorySlug;
+  hasExplicitCategory?: boolean;
   hasExplicitSlugs?: boolean;
   hasExplicitEmpty?: boolean;
   locale?: string;
@@ -975,7 +976,8 @@ export function applyCompareCandidateSelection(
 export function resolveCompareTrayRestore(
   trayItems: readonly CompareTrayItem[],
   catalogCandidates: readonly MasterProduct[],
-  itemSlugBySlug?: Readonly<Record<string, string>> | null
+  itemSlugBySlug?: Readonly<Record<string, string>> | null,
+  explicitCategory?: CanonicalCategorySlug | null
 ): {
   activeCategory: CanonicalCategorySlug;
   products: MasterProduct[];
@@ -1021,6 +1023,7 @@ export function resolveCompareTrayRestore(
   }
   if (matched.length === 0) return null;
   const primaryCat = getMasterProductCategorySlug(matched[0]!);
+  if (explicitCategory && primaryCat !== explicitCategory) return null;
   const mergedSlugMap = buildCompareVersusSlugMap(
     [...catalogCandidates, ...matched],
     itemSlugBySlug
@@ -2657,6 +2660,7 @@ export default function CompareWorkspace({
   initialProducts,
   catalogCandidates,
   initialCategory = 'smartphones',
+  hasExplicitCategory = false,
   hasExplicitSlugs = false,
   hasExplicitEmpty = false,
   locale = 'vi',
@@ -3536,7 +3540,8 @@ export default function CompareWorkspace({
       const restored = resolveCompareTrayRestore(
         getCompareTray(),
         catalogCandidates,
-        itemSlugBySlug
+        itemSlugBySlug,
+        hasExplicitCategory ? initialCategory : null
       );
       if (restored) {
         setActiveCategory(restored.activeCategory);
@@ -3571,8 +3576,10 @@ export default function CompareWorkspace({
     // tray changes on the visitor's own edits (syncSelection), never on load,
     // so it does not follow them site-wide or lose what they saved (#714).
   }, [
+    hasExplicitCategory,
     hasExplicitSlugs,
     hasExplicitEmpty,
+    initialCategory,
     catalogCandidates,
     itemSlugBySlug,
     layout,
