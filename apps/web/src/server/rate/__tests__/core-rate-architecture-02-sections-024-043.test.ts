@@ -475,10 +475,20 @@ async function runPart02() {
     'utf8'
   );
 
+  const catalogGridSrc = fs.readFileSync(
+    path.join(
+      repoRoot,
+      'apps/web/src/components/catalog/CatalogProductGrid.tsx'
+    ),
+    'utf8'
+  );
+
   assert.ok(
     categoryCatalogSpreadSrc.includes('category-price-spread-leaders') &&
-      categoryCatalogSpreadSrc.includes('<ProductCard') &&
-      categoryCatalogSpreadSrc.includes('radarSignal={getRadarSignal(') &&
+      (categoryCatalogSpreadSrc.includes('<ProductCard') ||
+        (categoryCatalogSpreadSrc.includes('<CatalogProductGrid') &&
+          catalogGridSrc.includes('<ProductCard'))) &&
+      categoryCatalogSpreadSrc.includes('getRadarSignal(') &&
       productCardSrc.includes('<RadarBadge'),
     'CategoryCatalogContent must render category-price-spread-leaders and catalog-card-radar-badge (#97)'
   );

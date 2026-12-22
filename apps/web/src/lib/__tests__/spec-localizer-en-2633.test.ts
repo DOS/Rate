@@ -170,11 +170,11 @@ function main() {
     /spec-localizer/
   );
 
-  // DOS/Rate#4163 replaced the 3-line hardware spec block on listing cards
-  // with short descriptions; compare, leaderboard rows and inspectors continue
-  // reading key specs through the localizer.
+  // DOS/Rate#4339 removed legacy descriptions from ProductCard and DOS/Rate#4598
+  // stopped serializing deprecated description props on catalog cards; compare,
+  // leaderboard rows and inspectors continue reading key specs through the localizer.
   const cards = read('../../app/[locale]/smartphones/page.tsx');
-  assert.match(cards, /description:\s*item\.description/);
+  assert.doesNotMatch(cards, /description:\s*item\.description/);
   const home = read('../../app/[locale]/page.tsx');
   assert.match(home, /description=\{item\.description\}/);
   const compare = read('../../components/compare/CompareWorkspace.tsx');
