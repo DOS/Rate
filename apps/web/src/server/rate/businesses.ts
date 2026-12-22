@@ -697,7 +697,7 @@ function toOwnerBusinessListing(
 // 1. Public Read Functions (Fail-Open, Least-Privilege Anon Client)
 // =============================================================================
 
-const PUBLIC_BUSINESS_CACHE_REVALIDATE_SEC = 300;
+const PUBLIC_BUSINESS_CACHE_REVALIDATE_SEC = 1800;
 
 /**
  * Internal sentinel thrown inside `withRateDataCache` callbacks whenever a
@@ -1424,11 +1424,16 @@ const _getCachedPublicBusinessOrgRatingByKey = cache(
  * of the 100-row listing-card window in `getPublicBusinessDetail`, so adding
  * newer product/service/place listings never hides the business's rating.
  */
-export async function getPublicBusinessOrganizationRating(
+export interface PublicBusinessOrganizationRatingResult {
+  readonly rating: AggregateRatingJsonLdNode | null;
+  readonly degraded: boolean;
+}
+
+export async function getPublicBusinessOrganizationRatingResult(
   business: BusinessIdentityInput & { readonly id: string }
-): Promise<AggregateRatingJsonLdNode | null> {
+): Promise<PublicBusinessOrganizationRatingResult> {
   if (!isValidUuid(business.id)) {
-    return null;
+    return { rating: null, degraded: false };
   }
 
   const normalizedIdentity: NormalizedOrgRatingIdentity = {
@@ -1439,9 +1444,9 @@ export async function getPublicBusinessOrganizationRating(
   };
 
   if (hasBusinessesReadTestOverride()) {
-    const { rating } =
+    const { rating, degraded } =
       await loadPublicBusinessOrganizationRatingUncached(normalizedIdentity);
-    return rating;
+    return { rating, degraded };
   }
 
   const cleanSlug =
@@ -1454,17 +1459,28 @@ export async function getPublicBusinessOrganizationRating(
       : null;
 
   try {
-    return await _getCachedPublicBusinessOrgRatingByKey(
+    const rating = await _getCachedPublicBusinessOrgRatingByKey(
       normalizedIdentity.id,
       slugTag,
       canonicalizeCacheParams(normalizedIdentity)
     );
+    return { rating, degraded: false };
   } catch (err) {
     if (err instanceof BusinessCacheBypassError) {
-      return err.fallback as AggregateRatingJsonLdNode | null;
+      return {
+        rating: err.fallback as AggregateRatingJsonLdNode | null,
+        degraded: true,
+      };
     }
-    return null;
+    return { rating: null, degraded: true };
   }
+}
+
+export async function getPublicBusinessOrganizationRating(
+  business: BusinessIdentityInput & { readonly id: string }
+): Promise<AggregateRatingJsonLdNode | null> {
+  const { rating } = await getPublicBusinessOrganizationRatingResult(business);
+  return rating;
 }
 
 // =============================================================================

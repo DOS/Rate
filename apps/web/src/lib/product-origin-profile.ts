@@ -1676,7 +1676,7 @@ async function fetchProductOriginProfile(
   return profile;
 }
 
-export const PRODUCT_ORIGIN_CACHE_REVALIDATE_SEC = 300;
+export const PRODUCT_ORIGIN_CACHE_REVALIDATE_SEC = 1800;
 
 class OriginProfileNotCacheableError extends Error {
   readonly fallback: ProductOriginProfile;
@@ -1760,7 +1760,7 @@ const getCachedProductOriginProfile = cache(
  *
  * Pre-rollout safe and cached across requests (DOS/Rate#4504):
  * - Default-client public reads are deduplicated per render via `React.cache`
- *   and cached across requests via `withRateDataCache` (`revalidate: 300`,
+ *   and cached across requests via `withRateDataCache` (`revalidate: 1800`,
  *   tagged with `RATE_CACHE_TAGS.PRODUCTS` and `productCacheTag(masterId)`).
  * - Transient DB errors and genuine missing-relation errors (`PGRST205` /
  *   `42P01`) are never stored in the 300s Data Cache; missing-schema state

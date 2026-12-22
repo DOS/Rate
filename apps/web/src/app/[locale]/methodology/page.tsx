@@ -16,7 +16,7 @@ import { EMPTY_RATE_PLATFORM_STATS } from '@/lib/rate-api';
 import { STATIC_PAGE_LAST_MODIFIED } from '@/lib/static-page-lastmod';
 import { getCachedRatePlatformStats } from '@/server/rate';
 
-export const revalidate = 300;
+export const revalidate = 3600;
 
 interface AutomatedBenchmarkDefinition {
   readonly slug: string;

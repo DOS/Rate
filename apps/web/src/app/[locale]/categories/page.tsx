@@ -37,7 +37,7 @@ import PageShell from '../components/page-shell';
 // Cached ISR directory page: LazyCategoriesDirectoryClient defers the
 // interactive explorer behind CategoriesDirectorySsrFacade so canonical visits
 // ship 0 B of explorer JS while ?group= and ?q= hydrate client-side.
-export const revalidate = 60;
+export const revalidate = 300;
 
 const CORE_FALLBACK_SLUGS: readonly CanonicalCategorySlug[] = [
   'smartphones',

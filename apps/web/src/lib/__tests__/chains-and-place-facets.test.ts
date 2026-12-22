@@ -1249,12 +1249,12 @@ async function main() {
   );
 
   // ISR & accessibility guard: ChainBranchesSection stays strictly client-side (no useSearchParams),
-  // chains/[slug]/page.tsx keeps revalidate = 300, and locales + >=44px tap target are present.
+  // chains/[slug]/page.tsx keeps revalidate = 1800, and locales + >=44px tap target are present.
   const chainPageSrc = fs.readFileSync(
     path.join(appLocaleDir, 'chains/[slug]/page.tsx'),
     'utf8'
   );
-  assert.ok(chainPageSrc.includes('export const revalidate = 300;'));
+  assert.ok(chainPageSrc.includes('export const revalidate = 1800;'));
   const sectionSrc = fs.readFileSync(
     path.resolve(testDir, '../../components/item/ChainBranchesSection.tsx'),
     'utf8'

@@ -930,8 +930,8 @@ function testSourceHygieneIntentLinkAndCspCaching() {
   );
   assert.match(
     pageSrc,
-    /export const revalidate\s*=\s*300\b/,
-    'businesses/[slug]/page.tsx must keep revalidate = 300'
+    /export const revalidate\s*=\s*1800\b/,
+    'businesses/[slug]/page.tsx must keep revalidate = 1800'
   );
   assert.doesNotMatch(
     pageSrc,

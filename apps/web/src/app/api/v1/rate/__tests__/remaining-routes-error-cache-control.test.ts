@@ -318,7 +318,7 @@ async function testBehavioralErrorCacheControl() {
   );
   assert.equal(
     lb200.headers.get('cache-control'),
-    'public, s-maxage=60, stale-while-revalidate=300'
+    'public, s-maxage=300, stale-while-revalidate=600'
   );
 }
 
@@ -375,7 +375,7 @@ function testStaticErrorHeaderCoverage() {
       label: 'api/leaderboard-rows/route.ts',
       path: join(apiDir, 'leaderboard-rows', 'route.ts'),
       expected200CacheControl:
-        'public, s-maxage=60, stale-while-revalidate=300',
+        'public, s-maxage=300, stale-while-revalidate=600',
       usesCacheHeadersConst: true,
     },
   ];

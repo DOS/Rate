@@ -585,7 +585,7 @@ const _getCachedCatalogSlug = cache((slug: string) =>
       normalizeCatalogSlugResolution(await _resolveCatalogSlug(cleanSlug)),
     ['rate-catalog-slug', slug],
     {
-      revalidate: 300,
+      revalidate: 1800,
       tags: [RATE_CACHE_TAGS.PRODUCTS, productCacheTag(slug)],
     }
   )(slug)
@@ -596,7 +596,7 @@ const _getCachedItemVariants = cache((itemId: string, itemSlug: string) =>
     async (id: string) => normalizeVariantList(await _getItemVariants(id)),
     ['rate-item-variants', itemId],
     {
-      revalidate: 300,
+      revalidate: 1800,
       tags: [RATE_CACHE_TAGS.PRODUCTS, productCacheTag(itemSlug)],
     }
   )(itemId)
@@ -607,7 +607,7 @@ const _getCachedItemBySlug = cache((cleanSlug: string) =>
     async (slug: string) => normalizeRateItem(await _getItemBySlug(slug)),
     ['rate-item-by-slug', cleanSlug],
     {
-      revalidate: 300,
+      revalidate: 1800,
       tags: [RATE_CACHE_TAGS.PRODUCTS, productCacheTag(cleanSlug)],
     }
   )(cleanSlug)

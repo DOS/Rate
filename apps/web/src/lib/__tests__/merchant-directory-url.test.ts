@@ -231,7 +231,7 @@ function main() {
     'utf8'
   );
 
-  assert.ok(pageSrc.includes('export const revalidate = 300;'));
+  assert.ok(pageSrc.includes('export const revalidate = 600;'));
   assert.ok(pageSrc.includes('withPublicReviewRisk'));
   for (const expectedSource of [
     '@source "../../components";',

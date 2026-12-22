@@ -377,7 +377,7 @@ async function testPrototypePollutionGuards(): Promise<void> {
             false,
             'polluted brand must not enter master products cache key'
           );
-          assert.equal(call.revalidate, 300);
+          assert.equal(call.revalidate, 3600);
           assert.deepEqual(call.tags, ['rate:products']);
         }
 
@@ -441,7 +441,7 @@ async function testPrototypePollutionGuards(): Promise<void> {
         for (const call of merchantCalls) {
           assert.equal(call.invocationKey.includes('shopee'), false);
           assert.equal(call.invocationKey.includes('officialOnly'), false);
-          assert.equal(call.revalidate, 600);
+          assert.equal(call.revalidate, 3600);
           assert.deepEqual(call.tags, ['rate:merchants']);
         }
 
@@ -467,7 +467,7 @@ async function testPrototypePollutionGuards(): Promise<void> {
         for (const call of reviewCalls) {
           assert.equal(call.invocationKey.includes('star:1'), false);
           assert.equal(call.invocationKey.includes('star:all'), true);
-          assert.equal(call.revalidate, 300);
+          assert.equal(call.revalidate, 1800);
         }
 
         // 4. Review summary & price history must ignore polluted verdict / currency / sparse holes.

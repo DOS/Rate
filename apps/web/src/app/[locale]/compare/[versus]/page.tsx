@@ -66,7 +66,7 @@ import {
   withFormattedDisplayName,
 } from '@/lib/product-display-title';
 
-export const revalidate = 60;
+export const revalidate = 1800;
 
 // Nothing is prerendered at build; each versus renders on its first request.
 export function generateStaticParams(): { versus: string }[] {

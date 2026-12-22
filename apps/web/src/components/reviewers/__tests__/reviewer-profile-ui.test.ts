@@ -474,7 +474,7 @@ test('avatar hardens decoding, referrerPolicy, safe URLs, and initials fallback'
   );
 });
 
-test('source-level guards: ISR revalidate = 120, IntentLink, popstate, no raw emojis, avatar onError, aria-pressed, AbortController', () => {
+test('source-level guards: ISR revalidate = 1800, IntentLink, popstate, no raw emojis, avatar onError, aria-pressed, AbortController', () => {
   const clientSrc = readFileSync(
     join(__dirname, '../ReviewerProfileClient.tsx'),
     'utf8'
@@ -485,8 +485,8 @@ test('source-level guards: ISR revalidate = 120, IntentLink, popstate, no raw em
   );
 
   assert.ok(
-    pageSrc.includes('export const revalidate = 120;'),
-    'reviewers/[slug]/page.tsx must retain ISR revalidate = 120'
+    pageSrc.includes('export const revalidate = 1800;'),
+    'reviewers/[slug]/page.tsx must retain ISR revalidate = 1800'
   );
   assert.equal(
     /\bsearchParams\b/.test(pageSrc),

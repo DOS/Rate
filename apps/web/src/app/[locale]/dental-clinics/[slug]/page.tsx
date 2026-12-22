@@ -5,9 +5,9 @@ import {
   type PageParams,
 } from '../../smartphones/[slug]/page';
 
-// Cached after the first request, refreshed every 5 minutes or when the
+// Cached after the first request, refreshed every 30 minutes or when the
 // worker revalidates its cache tags (DOS/Rate#491).
-export const revalidate = 300;
+export const revalidate = 1800;
 
 // Nothing is prerendered at build; each slug renders on its first request.
 export function generateStaticParams(): { slug: string }[] {

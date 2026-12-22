@@ -249,7 +249,7 @@ async function testRouteExportSurfaces() {
     ['GET', 'OPTIONS', 'revalidate'],
     'leaderboard-rows/route.ts must only export valid Next.js route exports'
   );
-  assert.equal(leaderboardRows.revalidate, 60);
+  assert.equal(leaderboardRows.revalidate, 300);
 
   assert.deepEqual(
     Object.keys(stats).sort(),
@@ -318,7 +318,7 @@ async function testLeaderboardRowsRouteGuards() {
   assert.equal(surrogateRes.status, 200);
   assert.equal(
     surrogateRes.headers.get('cache-control'),
-    'public, s-maxage=60, stale-while-revalidate=300'
+    'public, s-maxage=300, stale-while-revalidate=600'
   );
   const body = (await surrogateRes.json()) as Record<string, unknown>;
   assertNoLoneSurrogates(body, 'leaderboard-rows 200');

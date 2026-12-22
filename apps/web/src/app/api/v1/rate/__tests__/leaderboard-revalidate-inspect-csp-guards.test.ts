@@ -308,7 +308,7 @@ async function runTests() {
     assert.equal(res.status, 200);
     assert.equal(
       res.headers.get('cache-control'),
-      'public, s-maxage=60, stale-while-revalidate=300'
+      'public, s-maxage=300, stale-while-revalidate=600'
     );
     const text = await res.text();
     assert.equal(

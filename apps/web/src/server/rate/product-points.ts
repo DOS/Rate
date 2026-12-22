@@ -1116,7 +1116,7 @@ const _getCachedMasterProductPointsByKey = cache(
         ...(cleanItemId ? [cleanItemId] : []),
       ],
       {
-        revalidate: 300,
+        revalidate: 1800,
         tags: [
           RATE_CACHE_TAGS.REVIEWS,
           RATE_CACHE_TAGS.PRODUCTS,
@@ -1129,7 +1129,7 @@ const _getCachedMasterProductPointsByKey = cache(
 
 /**
  * Server-cached `rate.product_points` reader deduplicated per render pass with
- * `React.cache()` and across requests with `withRateDataCache` (`revalidate: 300`).
+ * `React.cache()` and across requests with `withRateDataCache` (`revalidate: 1800`).
  */
 export function getCachedMasterProductPoints(
   masterProductId: string,

@@ -398,7 +398,7 @@ async function testBehavioralErrorCacheControl() {
   assert.equal(leaderboard200.status, 200);
   assert.equal(
     leaderboard200.headers.get('cache-control'),
-    'public, s-maxage=60, stale-while-revalidate=300'
+    'public, s-maxage=300, stale-while-revalidate=600'
   );
 
   // 7. stats/route.ts: OPTIONS, 500, 200
@@ -457,7 +457,7 @@ function testStaticErrorHeaderCoverage() {
       path: join(rateApiDir, 'leaderboard', 'route.ts'),
       hasOptions: true,
       expected200CacheControl:
-        'public, s-maxage=60, stale-while-revalidate=300',
+        'public, s-maxage=300, stale-while-revalidate=600',
     },
     {
       label: 'lookup/route.ts',

@@ -227,7 +227,7 @@ describe('LazyBusinessListingsExplorer code-splitting and containment (DOS/Rate#
       'businesses/[slug]/page.tsx must not render eager <BusinessListingsExplorer>'
     );
     // Preserves ISR (no useSearchParams, headers(), or force-dynamic).
-    assert.match(profilePageSrc, /export const revalidate\s*=\s*300\b/);
+    assert.match(profilePageSrc, /export const revalidate\s*=\s*1800\b/);
     assert.doesNotMatch(
       profilePageSrc,
       /\buseSearchParams\s*\(|\bheaders\s*\(|force-dynamic/

@@ -3542,7 +3542,7 @@ export function selectVerifiedReviewHighlights(
 
 const MAX_HIGHLIGHT_REVIEW_SCAN_ROWS = 5_000;
 const MAX_REVIEW_HIGHLIGHTS_INFLIGHT_ENTRIES = 256;
-const REVIEW_HIGHLIGHTS_REVALIDATE_SEC = 300;
+const REVIEW_HIGHLIGHTS_REVALIDATE_SEC = 1800;
 const HIGHLIGHT_ITEM_UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const HIGHLIGHT_MISSING_SCHEMA_CODES = new Set([

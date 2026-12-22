@@ -161,8 +161,8 @@ describe('LazyApiPlaygroundClient viewport code-splitting (DOS/Rate#3959)', () =
       'developers/page.tsx must render <LazyApiPlaygroundClient /> inside <section id="playground">'
     );
     assert.ok(
-      developersPageSrc.includes('export const revalidate = 300;'),
-      'developers/page.tsx must keep revalidate = 300 for ISR'
+      developersPageSrc.includes('export const revalidate = 3600;'),
+      'developers/page.tsx must keep revalidate = 3600 for ISR'
     );
     assert.doesNotMatch(
       developersPageSrc,
