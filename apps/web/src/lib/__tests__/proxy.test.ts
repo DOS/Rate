@@ -56,6 +56,7 @@ async function main() {
     isHttpsForwardedProto,
     isLocalHostHeader,
     localeProxy,
+    prefersMcpSubdomainMarkdown,
     proxy,
     sanitizeHostHeader,
   } = await import('../../proxy');
@@ -1824,6 +1825,89 @@ async function main() {
       appendVaryHeader(throwingHeadersRes, 'Accept');
       appendLinkHeader(throwingHeadersRes, '</llms.txt>; rel="alternate"');
     });
+  }
+
+  // prefersMcpSubdomainMarkdown & mcp.rate.vn Markdown discovery/404s (#4589)
+  {
+    assert.equal(prefersMcpSubdomainMarkdown('text/markdown'), true);
+    assert.equal(
+      prefersMcpSubdomainMarkdown('text/markdown, text/html;q=0.8'),
+      true
+    );
+    assert.equal(
+      prefersMcpSubdomainMarkdown(
+        'text/markdown;q=0.9, application/json;q=0.5'
+      ),
+      true
+    );
+    assert.equal(prefersMcpSubdomainMarkdown('text/markdown, */*;q=0.1'), true);
+    assert.equal(prefersMcpSubdomainMarkdown('application/json'), false);
+    assert.equal(prefersMcpSubdomainMarkdown('text/event-stream'), false);
+    assert.equal(
+      prefersMcpSubdomainMarkdown('application/json, text/markdown'),
+      false
+    );
+    assert.equal(
+      prefersMcpSubdomainMarkdown('text/event-stream, text/markdown'),
+      false
+    );
+    assert.equal(
+      prefersMcpSubdomainMarkdown('text/html, text/markdown'),
+      false
+    );
+    assert.equal(prefersMcpSubdomainMarkdown('text/markdown;q=0'), false);
+    assert.equal(
+      prefersMcpSubdomainMarkdown('text/markdown;q=0.5, application/json;q=1.'),
+      false
+    );
+    assert.equal(
+      prefersMcpSubdomainMarkdown(
+        'application/example;notes="a,text/markdown,b"'
+      ),
+      false
+    );
+    assert.equal(
+      prefersMcpSubdomainMarkdown(
+        `text/markdown;q=0.1, application/example;pad=${'x'.repeat(2020)}, text/event-stream`
+      ),
+      false
+    );
+    assert.equal(prefersMcpSubdomainMarkdown('*/*'), false);
+    assert.equal(prefersMcpSubdomainMarkdown(null), false);
+
+    const mcpMdRes = localeProxy(
+      new NextRequest('https://mcp.rate.vn/', {
+        method: 'GET',
+        headers: {
+          host: 'mcp.rate.vn',
+          'x-forwarded-proto': 'https',
+          accept: 'text/markdown',
+        },
+      })
+    );
+    assert.equal(mcpMdRes.status, 200);
+    assert.equal(
+      mcpMdRes.headers.get('content-type'),
+      'text/markdown; charset=utf-8'
+    );
+    assert.equal(mcpMdRes.headers.get('vary'), 'Accept');
+
+    const mcpNotFoundMdRes = localeProxy(
+      new NextRequest('https://mcp.rate.vn/does-not-exist', {
+        method: 'GET',
+        headers: {
+          host: 'mcp.rate.vn',
+          'x-forwarded-proto': 'https',
+          accept: 'text/markdown',
+        },
+      })
+    );
+    assert.equal(mcpNotFoundMdRes.status, 404);
+    assert.equal(
+      mcpNotFoundMdRes.headers.get('content-type'),
+      'text/markdown; charset=utf-8'
+    );
+    assert.equal(mcpNotFoundMdRes.headers.get('vary'), 'Accept');
   }
 
   console.warn(

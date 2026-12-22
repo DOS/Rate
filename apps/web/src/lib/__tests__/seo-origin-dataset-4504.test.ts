@@ -99,9 +99,14 @@ describe('Wave 63B SEO JSON-LD & origin enrichment (DOS/Rate#4504)', () => {
     assert.deepEqual(org.contactPoint, {
       '@type': 'ContactPoint',
       contactType: 'customer support',
+      email: 'hi@rate.vn',
       url: `${SITE_URL}/contact-us`,
     });
-    assert.deepEqual(org.sameAs, ['https://github.com/DOS/Rate']);
+    assert.deepEqual(org.sameAs, [
+      'https://github.com/DOS/Rate',
+      'https://glama.ai/mcp/connectors/io.github.DOS/Rate',
+      'https://claude.ai/directory/rate-vn',
+    ]);
     assert.ok(Array.isArray(org.knowsAbout));
     assert.ok((org.knowsAbout as string[]).length >= 8);
     assert.ok(
