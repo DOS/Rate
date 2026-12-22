@@ -73,6 +73,13 @@ export default async function FaqPage({
     { q: t('faqQ7'), a: t('faqA7') },
   ];
 
+  const breadcrumbNode = buildBreadcrumbListNode(
+    [
+      { name: tNav('home'), item: SITE_URL },
+      { name: t('faqHeroTitle'), item: `${SITE_URL}/faq` },
+    ],
+    `${SITE_URL}/faq`
+  );
   const { '@context': _faqContext, ...faqWithoutContext } = staticPageJsonLd({
     type: 'FAQPage',
     path: '/faq',
@@ -84,11 +91,8 @@ export default async function FaqPage({
       answer: item.a,
     })),
     speakableSelectors: ['h1', '.rate-faq-question', '.rate-faq-answer'],
+    ...(breadcrumbNode?.['@id'] ? { breadcrumbId: breadcrumbNode['@id'] } : {}),
   });
-  const breadcrumbNode = buildBreadcrumbListNode([
-    { name: tNav('home'), item: SITE_URL },
-    { name: t('faqHeroTitle'), item: `${SITE_URL}/faq` },
-  ]);
   const faqStructuredData = {
     '@context': 'https://schema.org',
     '@graph': [...(breadcrumbNode ? [breadcrumbNode] : []), faqWithoutContext],

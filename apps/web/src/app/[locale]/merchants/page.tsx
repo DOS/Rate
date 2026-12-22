@@ -359,10 +359,13 @@ export default async function MerchantsDirectoryPage({
       // Keep locale fallback when nav translation is unavailable.
     }
   }
-  const breadcrumbNode = buildBreadcrumbListNode([
-    { name: homeLabel, item: SITE_URL },
-    { name: t('breadcrumbMerchants'), item: canonicalUrl },
-  ]);
+  const breadcrumbNode = buildBreadcrumbListNode(
+    [
+      { name: homeLabel, item: SITE_URL },
+      { name: t('breadcrumbMerchants'), item: canonicalUrl },
+    ],
+    canonicalUrl
+  );
   const collectionName =
     cleanJsonLdText(t('dirMetaTitle'), 200) ||
     cleanJsonLdText(t('dirHeroTitle'), 200) ||
@@ -377,6 +380,9 @@ export default async function MerchantsDirectoryPage({
     inLanguage: resolvedLocale,
     isPartOf: { '@id': `${SITE_URL}/#website` },
     publisher: { '@id': `${SITE_URL}/#organization` },
+    ...(breadcrumbNode?.['@id']
+      ? { breadcrumb: { '@id': breadcrumbNode['@id'] } }
+      : {}),
     ...(hasMerchantItems ? { mainEntity: { '@id': itemListId } } : {}),
   };
   const merchantsStructuredData = {

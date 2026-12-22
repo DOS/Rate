@@ -326,10 +326,13 @@ export default async function DealsPage({ params, searchParams }: PageProps) {
   if (!isNoIndexView) {
     const canonicalUrl = `${SITE_URL}/deals`;
     const itemListId = `${canonicalUrl}#itemlist`;
-    const breadcrumbNode = buildBreadcrumbListNode([
-      { name: tNav('home'), item: SITE_URL },
-      { name: t('pageTitle'), item: canonicalUrl },
-    ]);
+    const breadcrumbNode = buildBreadcrumbListNode(
+      [
+        { name: tNav('home'), item: SITE_URL },
+        { name: t('pageTitle'), item: canonicalUrl },
+      ],
+      canonicalUrl
+    );
 
     const seenDealUrls = new Set<string>();
     const genuineDealItems: { name: string; url: string }[] = [];
@@ -422,6 +425,9 @@ export default async function DealsPage({ params, searchParams }: PageProps) {
       inLanguage: lang,
       isPartOf: { '@id': `${SITE_URL}/#website` },
       publisher: { '@id': `${SITE_URL}/#organization` },
+      ...(breadcrumbNode?.['@id']
+        ? { breadcrumb: { '@id': breadcrumbNode['@id'] } }
+        : {}),
       ...(dealsDateModified ? { dateModified: dealsDateModified } : {}),
       ...(dealsSpeakable ? { speakable: dealsSpeakable } : {}),
       ...(hasGenuineDeals ? { mainEntity: { '@id': itemListId } } : {}),

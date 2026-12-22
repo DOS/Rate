@@ -818,6 +818,7 @@ export interface BusinessProfilePageJsonLdNode {
   readonly dateModified?: string;
   readonly isPartOf: { readonly '@id': string };
   readonly publisher: { readonly '@id': string };
+  readonly breadcrumb?: { readonly '@id': string };
   readonly mainEntity: { readonly '@id': string };
 }
 
@@ -927,20 +928,23 @@ export function buildBusinessDetailJsonLd(
       200
     ) || 'Business Directory';
 
-  const breadcrumb = buildBreadcrumbListNode([
-    {
-      name: safeHomeLabel,
-      item: SITE_URL,
-    },
-    {
-      name: safeDirectoryLabel,
-      item: absoluteUrl('/businesses'),
-    },
-    {
-      name: safeName,
-      item: canonicalUrl,
-    },
-  ]);
+  const breadcrumb = buildBreadcrumbListNode(
+    [
+      {
+        name: safeHomeLabel,
+        item: SITE_URL,
+      },
+      {
+        name: safeDirectoryLabel,
+        item: absoluteUrl('/businesses'),
+      },
+      {
+        name: safeName,
+        item: canonicalUrl,
+      },
+    ],
+    canonicalUrl
+  );
 
   const organizationId = `${canonicalUrl}#organization`;
   const profilePageNode: BusinessProfilePageJsonLdNode = {
@@ -954,6 +958,9 @@ export function buildBusinessDetailJsonLd(
     ...(safeDateModified ? { dateModified: safeDateModified } : {}),
     isPartOf: { '@id': `${SITE_URL}/#website` },
     publisher: { '@id': `${SITE_URL}/#organization` },
+    ...(breadcrumb?.['@id']
+      ? { breadcrumb: { '@id': breadcrumb['@id'] } }
+      : {}),
     mainEntity: { '@id': organizationId },
   };
 

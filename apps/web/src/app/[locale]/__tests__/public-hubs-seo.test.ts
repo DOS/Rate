@@ -693,7 +693,7 @@ describe('Public discovery hubs SEO parity (DOS/Rate#3768)', () => {
         (cmpGraph[0]!.itemListElement as Array<{ item: string }>).map(
           (entry) => entry.item
         ),
-        [SITE_URL, `${SITE_URL}/smartphones`, `${SITE_URL}/compare`]
+        [SITE_URL, `${SITE_URL}/categories`, `${SITE_URL}/compare`]
       );
       const cmpCollection = cmpGraph[1]!;
       assert.equal(cmpCollection['@type'], 'CollectionPage');

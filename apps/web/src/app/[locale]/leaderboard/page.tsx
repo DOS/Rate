@@ -151,10 +151,13 @@ export default async function LeaderboardPage({ params }: PageProps) {
   // item links to its product page, which carries the Product markup. Products
   // embedded here would need an image and offers, and repeat review markup off
   // the product's own page (DOS/Rate#1059).
-  const breadcrumbNode = buildBreadcrumbListNode([
-    { name: copy.home, item: SITE_URL },
-    { name: copy.breadcrumb, item: canonicalUrl },
-  ]);
+  const breadcrumbNode = buildBreadcrumbListNode(
+    [
+      { name: copy.home, item: SITE_URL },
+      { name: copy.breadcrumb, item: canonicalUrl },
+    ],
+    canonicalUrl
+  );
 
   const itemListId = `${canonicalUrl}#itemlist`;
   const hasItems = itemListElements.length > 0;
@@ -200,6 +203,9 @@ export default async function LeaderboardPage({ params }: PageProps) {
     inLanguage: resolvedLocale,
     isPartOf: { '@id': `${SITE_URL}/#website` },
     publisher: { '@id': `${SITE_URL}/#organization` },
+    ...(breadcrumbNode?.['@id']
+      ? { breadcrumb: { '@id': breadcrumbNode['@id'] } }
+      : {}),
     ...(leaderboardDateModified
       ? { dateModified: leaderboardDateModified }
       : {}),

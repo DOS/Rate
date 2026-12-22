@@ -130,7 +130,7 @@ describe('Compare and Compare Versus JSON-LD @graph & #breadcrumb parity (DOS/Ra
     );
   });
 
-  it('emits zero nested @context, #breadcrumb linkage, and 3-step / 2-step breadcrumb parity on /compare and /compare/[versus]', async () => {
+  it('emits zero nested @context, #breadcrumb linkage, canonical /categories breadcrumb, and populated popular-pair fallback on /compare and /compare/[versus]', async () => {
     let activeLocale: Locale = 'vi';
     let activeCategoryMock: string = 'smartphones';
     const prodA = makeProduct(
@@ -141,6 +141,15 @@ describe('Compare and Compare Versus JSON-LD @graph & #breadcrumb parity (DOS/Ra
       'samsung-galaxy-s25-ultra-256gb',
       'Samsung Galaxy S25 Ultra 256GB'
     );
+    const airPurifierOnly = {
+      ...makeProduct('xiaomi-air-purifier-4', 'Xiaomi Air Purifier 4'),
+      category_id: 'cat-air-purifiers',
+      metadata: { category_slug: 'air-purifiers' },
+    } as unknown as MasterProduct;
+    let catalogCandidatesMock: MasterProduct[] = [prodA, prodB];
+    let remoteProductsByCategory: Record<string, MasterProduct[]> = {
+      smartphones: [prodA, prodB],
+    };
 
     const mod = Module as unknown as {
       _load: (req: string, parent: unknown, isMain: boolean) => unknown;
@@ -238,10 +247,10 @@ describe('Compare and Compare Versus JSON-LD @graph & #breadcrumb parity (DOS/Ra
           parseCompareSlugs: () => [],
           getRequestedComparison: async () => ({ products: [] }),
           getComparePageSelection: async () => ({
-            catalogCandidates: [prodA, prodB],
-            rawCandidateSlugs: [prodA.slug, prodB.slug],
+            catalogCandidates: catalogCandidatesMock,
+            rawCandidateSlugs: catalogCandidatesMock.map((p) => p.slug),
             activeCategory: activeCategoryMock,
-            initialProducts: [prodA, prodB],
+            initialProducts: catalogCandidatesMock,
             hasExplicitSlugs: false,
             hasExplicitEmpty: false,
             resolvedSelection: {},
@@ -251,9 +260,14 @@ describe('Compare and Compare Versus JSON-LD @graph & #breadcrumb parity (DOS/Ra
       if (req === '@/server/rate') {
         return {
           getCachedCompareMasterProducts: async () => [prodA, prodB],
-          getCachedMasterProducts: async () => [prodA, prodB],
+          getCachedMasterProducts: async (opts?: { categorySlug?: string }) =>
+            opts?.categorySlug
+              ? (remoteProductsByCategory[opts.categorySlug] ?? [])
+              : [prodA, prodB],
           getCachedPopulatedCategorySlugs: async () => ['smartphones'],
-          getMasterProductCategorySlug: () => 'smartphones',
+          getMasterProductCategorySlug: (p?: {
+            metadata?: { category_slug?: string };
+          }) => p?.metadata?.category_slug ?? 'smartphones',
           getMasterProductHref: (p: { slug: string }) =>
             `/smartphones/${p.slug}`,
         };
@@ -358,10 +372,18 @@ describe('Compare and Compare Versus JSON-LD @graph & #breadcrumb parity (DOS/Ra
         ]);
       }
 
-      // 3. /compare SSR JSON-LD with activeCategory ('smartphones' & 'laptops'): 3-step breadcrumb matching visible UI + #breadcrumb linkage.
+      // 3. Canonical /compare (no explicit ?cat) always points breadcrumb step 2 to /categories
+      //    and falls back to a populated category so ItemList + Dataset emit live (DOS/Rate#4624).
       const canonicalCompareUrl = `${SITE_URL}/compare`;
-      for (const category of ['smartphones', 'laptops'] as const) {
-        activeCategoryMock = category;
+      for (const fallbackActiveCat of [
+        'smartphones',
+        'air-purifiers',
+      ] as const) {
+        activeCategoryMock = fallbackActiveCat;
+        catalogCandidatesMock =
+          fallbackActiveCat === 'air-purifiers'
+            ? [airPurifierOnly]
+            : [prodA, prodB];
         for (const locale of LOCALES) {
           activeLocale = locale;
           const msgs = messagesForLocale(locale).compare;
@@ -377,9 +399,9 @@ describe('Compare and Compare Versus JSON-LD @graph & #breadcrumb parity (DOS/Ra
             )
           );
           assert.ok(
-            compareHtml.includes(`href="/${category}"`) ||
-              compareHtml.includes(`href="/${locale}/${category}"`),
-            `${locale} (${category}): visible breadcrumb renders category link`
+            compareHtml.includes('href="/categories"') ||
+              compareHtml.includes(`href="/${locale}/categories"`),
+            `${locale} (${fallbackActiveCat}): canonical /compare visible breadcrumb links to /categories`
           );
 
           const scripts = extractJsonLdScripts(compareHtml);
@@ -391,11 +413,16 @@ describe('Compare and Compare Versus JSON-LD @graph & #breadcrumb parity (DOS/Ra
           for (let i = 0; i < graph.length; i += 1) {
             assertZeroNestedContext(
               graph[i],
-              `${locale} /compare (${category}) @graph[${i}]`
+              `${locale} /compare (${fallbackActiveCat}) @graph[${i}]`
             );
           }
 
-          const [breadcrumbNode, collectionPageNode] = graph;
+          const [
+            breadcrumbNode,
+            collectionPageNode,
+            itemListNode,
+            datasetNode,
+          ] = graph;
           assert.equal(breadcrumbNode!['@type'], 'BreadcrumbList');
           assert.equal(
             breadcrumbNode!['@id'],
@@ -412,7 +439,7 @@ describe('Compare and Compare Versus JSON-LD @graph & #breadcrumb parity (DOS/Ra
               '@type': 'ListItem',
               position: 2,
               name: msgs.breadcrumbCatalog,
-              item: `${SITE_URL}/${category}`,
+              item: `${SITE_URL}/categories`,
             },
             {
               '@type': 'ListItem',
@@ -437,40 +464,44 @@ describe('Compare and Compare Versus JSON-LD @graph & #breadcrumb parity (DOS/Ra
           assert.deepEqual(collectionPageNode!.breadcrumb, {
             '@id': `${canonicalCompareUrl}#breadcrumb`,
           });
-          const compareDatasetNode = graph.find(
-            (n) => n['@type'] === 'Dataset'
+          assert.deepEqual(collectionPageNode!.mainEntity, {
+            '@id': `${canonicalCompareUrl}#itemlist`,
+          });
+          assert.equal(itemListNode!['@type'], 'ItemList');
+          assert.equal(itemListNode!['@id'], `${canonicalCompareUrl}#itemlist`);
+          const pairEntries = itemListNode!.itemListElement as Array<{
+            url: string;
+          }>;
+          assert.ok(pairEntries.length >= 1);
+          assert.ok(
+            pairEntries.every(
+              (e) =>
+                e.url.startsWith(`${SITE_URL}/compare/`) &&
+                e.url.includes('-vs-')
+            ),
+            'fallback popular pairs must emit valid 1v1 /compare/*-vs-* URLs'
           );
-          if (category === 'smartphones') {
-            assert.ok(
-              compareDatasetNode,
-              '/compare with popular pairs must emit a Dataset node'
-            );
-            assert.equal(
-              compareDatasetNode!['@id'],
-              `${canonicalCompareUrl}#dataset`
-            );
-            assert.equal(
-              compareDatasetNode!.dateModified,
-              '2026-12-01T00:00:00.000Z'
-            );
-          } else {
-            assert.equal(
-              compareDatasetNode,
-              undefined,
-              '/compare with 0 popular pairs omits Dataset node'
-            );
-          }
+          assert.ok(
+            datasetNode && datasetNode['@type'] === 'Dataset',
+            `/compare (${fallbackActiveCat}) must emit Dataset when popular pairs resolve`
+          );
+          assert.equal(datasetNode!['@id'], `${canonicalCompareUrl}#dataset`);
+          assert.equal(datasetNode!.dateModified, '2026-12-01T00:00:00.000Z');
         }
       }
 
-      // 4. /compare 2-step breadcrumb fallback when activeCategory is absent or non-canonical.
-      for (const fallbackCategory of ['', 'all', 'invalid-cat']) {
-        activeCategoryMock = fallbackCategory;
+      // 4. Explicit ?cat=smartphones / ?category=laptops points breadcrumb step 2 to that category.
+      catalogCandidatesMock = [prodA, prodB];
+      for (const [paramKey, category] of [
+        ['cat', 'smartphones'],
+        ['category', 'laptops'],
+      ] as const) {
+        activeCategoryMock = category;
         activeLocale = 'en';
         const msgs = messagesForLocale('en').compare;
         const compareEl = await ComparePhonesPage({
           params: Promise.resolve({ locale: 'en' }),
-          searchParams: Promise.resolve({}),
+          searchParams: Promise.resolve({ [paramKey]: category }),
         });
         const compareHtml = renderToStaticMarkup(
           React.createElement(
@@ -479,10 +510,10 @@ describe('Compare and Compare Versus JSON-LD @graph & #breadcrumb parity (DOS/Ra
             compareEl
           )
         );
-        assert.equal(
-          compareHtml.includes(msgs.breadcrumbCatalog),
-          false,
-          `fallback (${fallbackCategory}): visible breadcrumb omits category step`
+        assert.ok(
+          compareHtml.includes(`href="/${category}"`) ||
+            compareHtml.includes(`href="/en/${category}"`),
+          `explicit ?${paramKey}=${category}: visible breadcrumb links to /${category}`
         );
         const scripts = extractJsonLdScripts(compareHtml);
         assert.equal(scripts.length, 1);
@@ -502,6 +533,12 @@ describe('Compare and Compare Versus JSON-LD @graph & #breadcrumb parity (DOS/Ra
           {
             '@type': 'ListItem',
             position: 2,
+            name: msgs.breadcrumbCatalog,
+            item: `${SITE_URL}/${category}`,
+          },
+          {
+            '@type': 'ListItem',
+            position: 3,
             name: msgs.breadcrumbCompare,
             item: canonicalCompareUrl,
           },
@@ -510,6 +547,39 @@ describe('Compare and Compare Versus JSON-LD @graph & #breadcrumb parity (DOS/Ra
           '@id': `${canonicalCompareUrl}#breadcrumb`,
         });
       }
+
+      // 5. Empty catalog + empty remote fallback cleanly omits ItemList and Dataset while keeping /categories breadcrumb.
+      catalogCandidatesMock = [];
+      remoteProductsByCategory = {};
+      activeCategoryMock = 'air-purifiers';
+      activeLocale = 'en';
+      const emptyCompareEl = await ComparePhonesPage({
+        params: Promise.resolve({ locale: 'en' }),
+        searchParams: Promise.resolve({}),
+      });
+      const emptyCompareHtml = renderToStaticMarkup(
+        React.createElement(
+          AppRouterContext.Provider,
+          { value: mockRouter },
+          emptyCompareEl
+        )
+      );
+      const emptyGraph = extractJsonLdScripts(emptyCompareHtml)[0]![
+        '@graph'
+      ] as Array<Record<string, unknown>>;
+      assert.equal(emptyGraph.length, 2);
+      assert.equal(
+        emptyGraph.some((n) => n['@type'] === 'ItemList'),
+        false
+      );
+      assert.equal(
+        emptyGraph.some((n) => n['@type'] === 'Dataset'),
+        false
+      );
+      assert.equal(
+        (emptyGraph[0]!.itemListElement as Array<{ item: string }>)[1]!.item,
+        `${SITE_URL}/categories`
+      );
     } finally {
       mod._load = origLoad;
     }
