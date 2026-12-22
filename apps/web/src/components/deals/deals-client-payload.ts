@@ -12,9 +12,14 @@ import {
   getMasterProductCategorySlug,
   isCanonicalCategorySlug,
   isImageUrl,
+  normalizeCompareFiveStarRating,
+  resolveListingPriceCurrency,
+  resolveStoredRatingScore,
   usableImageUrls,
 } from '@/lib/rate-domain-core';
 import { localizedDealProductName } from '@/lib/product-display-title';
+
+const MAX_CLIENT_RADAR_SLUG_LEN = 160;
 
 const VALID_ENTITY_TYPES: ReadonlySet<EntityType> = new Set([
   'product',
@@ -241,36 +246,44 @@ export function slimDealsProductForClient<T extends MasterProduct>(
   const merchantCount =
     rawMerchantCount !== null ? Math.floor(rawMerchantCount) : undefined;
 
-  const ratingScore = finitePositiveNumber(ownProp(record, 'rating_score'));
-  const userRatingWeighted = finitePositiveNumber(
-    ownProp(record, 'user_rating_weighted')
-  );
-  const averageRating = finitePositiveNumber(ownProp(record, 'average_rating'));
+  const rawRatingScore = ownProp(record, 'rating_score');
+  const rawUserRatingWeighted = ownProp(record, 'user_rating_weighted');
+  const rawAverageRating = ownProp(record, 'average_rating');
   const totalReviews = finitePositiveNumber(ownProp(record, 'total_reviews'));
   const authenticReviews = finiteNonNegativeNumber(
     ownProp(record, 'authentic_review_count')
   );
 
-  // Preserve the exact effective rating precedence from
-  // `resolveCompareEffectiveUserRating` and `scoreDealRow` without shipping
-  // superseded rating/review columns.
+  // Preserve the exact effective rating precedence and scale normalization
+  // (5-point, 10-point, and 100-point) from `resolveCompareEffectiveUserRating`
+  // and `scoreDealRow` without shipping superseded rating/review columns.
   let outRatingScore: number | undefined;
   let outUserRatingWeighted: number | undefined;
   let outAverageRating: number | undefined;
   let outTotalReviews: number | undefined;
   let outAuthenticReviews: number | undefined;
 
-  if (ratingScore !== null && ratingScore <= 5) {
-    outRatingScore = ratingScore;
-  } else if (userRatingWeighted !== null && userRatingWeighted <= 5) {
-    outUserRatingWeighted = userRatingWeighted;
+  const storedRating5 = resolveStoredRatingScore(
+    record as unknown as MasterProduct
+  );
+  const weightedRating5 = normalizeCompareFiveStarRating(
+    rawUserRatingWeighted as number | string | null | undefined
+  );
+  const averageRating5 = normalizeCompareFiveStarRating(
+    rawAverageRating as number | string | null | undefined
+  );
+
+  if (storedRating5 > 0) {
+    outRatingScore = finitePositiveNumber(rawRatingScore) ?? storedRating5;
+  } else if (weightedRating5 > 0) {
+    outUserRatingWeighted =
+      finitePositiveNumber(rawUserRatingWeighted) ?? weightedRating5;
   } else if (
-    averageRating !== null &&
-    averageRating <= 5 &&
+    averageRating5 > 0 &&
     totalReviews !== null &&
     authenticReviews !== 0
   ) {
-    outAverageRating = averageRating;
+    outAverageRating = finitePositiveNumber(rawAverageRating) ?? averageRating5;
     outTotalReviews = Math.floor(totalReviews);
   }
 
@@ -291,10 +304,9 @@ export function slimDealsProductForClient<T extends MasterProduct>(
     rawExpertRating !== null && rawExpertRating <= 10
       ? rawExpertRating
       : undefined;
-  const expertScoreOrigin =
-    expertRating !== undefined
-      ? sanitizeExpertOrigin(ownProp(record, 'expert_score_origin'))
-      : undefined;
+  const rawExpertOrigin = sanitizeExpertOrigin(
+    ownProp(record, 'expert_score_origin')
+  );
 
   const rawMeta = ownProp(record, 'metadata');
   const rawMetaSlug = isPlainRecord(rawMeta)
@@ -316,9 +328,15 @@ export function slimDealsProductForClient<T extends MasterProduct>(
   const rawCurrency = isPlainRecord(rawMeta)
     ? sanitizeText(ownProp(rawMeta, 'currency'), 16)
     : undefined;
+  const normalizedCurrency = rawCurrency
+    ? rawCurrency.toUpperCase()
+    : undefined;
+  const categoryDefaultCurrency = resolveListingPriceCurrency({
+    categorySlug: canonicalCategorySlug,
+  });
   const currency =
-    rawCurrency && rawCurrency.toUpperCase() !== 'VND'
-      ? rawCurrency
+    normalizedCurrency && normalizedCurrency !== categoryDefaultCurrency
+      ? normalizedCurrency
       : undefined;
 
   const metadata =
@@ -340,9 +358,14 @@ export function slimDealsProductForClient<T extends MasterProduct>(
     filterExpertCriteriaScoresForOrigin(
       ownProp(record, 'expert_criteria_scores'),
       canonicalCategorySlug ?? null,
-      expertScoreOrigin
+      rawExpertOrigin
     )
   );
+  const expertScoreOrigin =
+    rawExpertOrigin !== undefined &&
+    (expertRating !== undefined || expertCriteriaScores !== undefined)
+      ? rawExpertOrigin
+      : undefined;
   const criteriaScores = copyNonEmptyRecord(ownProp(record, 'criteria_scores'));
   const entityType = sanitizeEntityType(ownProp(record, 'entity_type'));
 
@@ -405,7 +428,8 @@ function slimRadarDealForClient(
     typeof ownProp(raw, 'productSlug') === 'string'
       ? (ownProp(raw, 'productSlug') as string)
       : undefined;
-  const variantKey = sanitizeVariantKey(ownProp(raw, 'variantKey'));
+  const rawVariantKey = ownProp(raw, 'variantKey');
+  const variantKey = sanitizeVariantKey(rawVariantKey);
   const rawItemSlug = ownProp(raw, 'itemSlug');
   const trimmedItemSlug =
     typeof rawItemSlug === 'string' && rawItemSlug.trim()
@@ -432,7 +456,21 @@ function slimRadarDealForClient(
     itemSlug,
     itemSlug ? variantKey : undefined
   );
-  const productHref = rawHref && rawHref !== derivedHref ? rawHref : undefined;
+  const canClientReconstructSlug =
+    (!productSlug || productSlug.length <= MAX_CLIENT_RADAR_SLUG_LEN) &&
+    (!itemSlug || itemSlug.length <= MAX_CLIENT_RADAR_SLUG_LEN);
+  const productHref =
+    rawHref && (!canClientReconstructSlug || rawHref !== derivedHref)
+      ? rawHref
+      : undefined;
+  // Preserve explicit `variantKey: null` whenever `productHref` is still sent
+  // so `resolveRadarProductHref` suppresses any stale `?v=` query in the href.
+  const outVariantKey: string | null | undefined =
+    variantKey !== undefined
+      ? variantKey
+      : rawVariantKey === null && productHref !== undefined
+        ? null
+        : undefined;
 
   const productName = localizedDealProductName(
     raw as unknown as Pick<
@@ -449,7 +487,17 @@ function slimRadarDealForClient(
       : undefined;
 
   const rawCurrency = ownProp(raw, 'currency');
-  const currency = rawCurrency === 'PCT' ? 'PCT' : undefined;
+  const normalizedCurrency =
+    rawCurrency === 'VND' || rawCurrency === 'PCT' ? rawCurrency : undefined;
+  const defaultRadarCurrency = resolveListingPriceCurrency({
+    categorySlug: isCanonicalCategorySlug(categorySlug)
+      ? categorySlug
+      : undefined,
+  });
+  const currency =
+    normalizedCurrency && normalizedCurrency !== defaultRadarCurrency
+      ? normalizedCurrency
+      : undefined;
 
   const priceCurrent = finitePositiveNumber(ownProp(raw, 'priceCurrent')) ?? 0;
   const rawPriceOriginal = finitePositiveNumber(ownProp(raw, 'priceOriginal'));
@@ -478,7 +526,7 @@ function slimRadarDealForClient(
     verdict: ownProp(raw, 'verdict'),
     productSlug,
     ...(itemSlug !== undefined ? { itemSlug } : {}),
-    ...(variantKey !== undefined ? { variantKey } : {}),
+    ...(outVariantKey !== undefined ? { variantKey: outVariantKey } : {}),
     productName,
     brand: ownProp(raw, 'brand'),
     categorySlug,
@@ -508,7 +556,8 @@ function slimRadarSpreadForClient(
     typeof ownProp(raw, 'productSlug') === 'string'
       ? (ownProp(raw, 'productSlug') as string)
       : undefined;
-  const variantKey = sanitizeVariantKey(ownProp(raw, 'variantKey'));
+  const rawVariantKey = ownProp(raw, 'variantKey');
+  const variantKey = sanitizeVariantKey(rawVariantKey);
   const rawItemSlug = ownProp(raw, 'itemSlug');
   const trimmedItemSlug =
     typeof rawItemSlug === 'string' && rawItemSlug.trim()
@@ -535,7 +584,21 @@ function slimRadarSpreadForClient(
     itemSlug,
     itemSlug ? variantKey : undefined
   );
-  const productHref = rawHref && rawHref !== derivedHref ? rawHref : undefined;
+  const canClientReconstructSlug =
+    (!productSlug || productSlug.length <= MAX_CLIENT_RADAR_SLUG_LEN) &&
+    (!itemSlug || itemSlug.length <= MAX_CLIENT_RADAR_SLUG_LEN);
+  const productHref =
+    rawHref && (!canClientReconstructSlug || rawHref !== derivedHref)
+      ? rawHref
+      : undefined;
+  // Preserve explicit `variantKey: null` whenever `productHref` is still sent
+  // so `resolveRadarProductHref` suppresses any stale `?v=` query in the href.
+  const outVariantKey: string | null | undefined =
+    variantKey !== undefined
+      ? variantKey
+      : rawVariantKey === null && productHref !== undefined
+        ? null
+        : undefined;
 
   const productName = localizedDealProductName(
     raw as unknown as Pick<
@@ -552,7 +615,17 @@ function slimRadarSpreadForClient(
       : undefined;
 
   const rawCurrency = ownProp(raw, 'currency');
-  const currency = rawCurrency === 'PCT' ? 'PCT' : undefined;
+  const normalizedCurrency =
+    rawCurrency === 'VND' || rawCurrency === 'PCT' ? rawCurrency : undefined;
+  const defaultRadarCurrency = resolveListingPriceCurrency({
+    categorySlug: isCanonicalCategorySlug(categorySlug)
+      ? categorySlug
+      : undefined,
+  });
+  const currency =
+    normalizedCurrency && normalizedCurrency !== defaultRadarCurrency
+      ? normalizedCurrency
+      : undefined;
 
   const medianPrice = finitePositiveNumber(ownProp(raw, 'medianPrice'));
 
@@ -560,7 +633,7 @@ function slimRadarSpreadForClient(
     id: ownProp(raw, 'id'),
     productSlug,
     ...(itemSlug !== undefined ? { itemSlug } : {}),
-    ...(variantKey !== undefined ? { variantKey } : {}),
+    ...(outVariantKey !== undefined ? { variantKey: outVariantKey } : {}),
     productName,
     brand: ownProp(raw, 'brand'),
     categorySlug,

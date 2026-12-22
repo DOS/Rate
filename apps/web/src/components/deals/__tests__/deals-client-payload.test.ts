@@ -373,6 +373,59 @@ describe('/deals RSC client payload slimming (DOS/Rate#4597)', () => {
         min_price: 4.7,
         max_price: 5.2,
       }),
+      // Explicit VND override on a PCT-default category (bank-savings)
+      makeBloatedProduct({
+        slug: 'vcb-vnd-fee-plan',
+        item_slug: undefined,
+        model_key: 'vcb:vnd-fee',
+        name: 'Vietcombank VND Plan',
+        brand: 'Vietcombank',
+        metadata: { category_slug: 'bank-savings', currency: 'VND' },
+        min_price: 500_000,
+        max_price: 750_000,
+      }),
+      // 10-point weighted rating scale (9.2 -> 4.6 stars)
+      makeBloatedProduct({
+        slug: 'ten-point-weighted-phone',
+        item_slug: undefined,
+        model_key: 'brand:ten-point:256gb',
+        name: 'Ten Point Weighted Phone',
+        brand: 'Brand',
+        rating_score: null,
+        user_rating_weighted: 9.2,
+        average_rating: null,
+        expert_rating: null,
+        expert_criteria_scores: {},
+        criteria_scores: {},
+      }),
+      // 100-point marketplace average scale (90 -> 4.5 stars)
+      makeBloatedProduct({
+        slug: 'hundred-point-avg-phone',
+        item_slug: undefined,
+        model_key: 'brand:hundred-point:256gb',
+        name: 'Hundred Point Average Phone',
+        brand: 'Brand',
+        rating_score: null,
+        user_rating_weighted: null,
+        average_rating: 90,
+        total_reviews: 15,
+        authentic_review_count: 15,
+        expert_rating: null,
+        expert_criteria_scores: {},
+        criteria_scores: {},
+      }),
+      // Automated benchmark criteria without aggregate expert_rating
+      makeBloatedProduct({
+        slug: 'bench-criteria-only-phone',
+        item_slug: undefined,
+        model_key: 'brand:bench-only:256gb',
+        name: 'Bench Criteria Only Phone',
+        brand: 'Brand',
+        expert_rating: null,
+        expert_score_origin: 'automated_benchmark',
+        expert_criteria_scores: { performance: 4, battery: 4.2 },
+        criteria_scores: {},
+      }),
     ];
 
     const slimSamples = samples.map((p) =>
@@ -586,6 +639,89 @@ describe('/deals RSC client payload slimming (DOS/Rate#4597)', () => {
 
     assert.equal(slimDealsRadarForClient(null, 'vi'), null);
     assert.equal(slimDealsRadarForClient(undefined, 'en'), null);
+  });
+
+  test('slimDealsRadarForClient preserves sizeless null variantKey, >160-char slugs, and explicit VND overrides on PCT categories', () => {
+    const longSlug = `ultra-long-master-slug-${'a'.repeat(150)}`;
+    const edgeRadar: CrossPlatformDealRadarResponse = {
+      ...makeSampleRadar(),
+      genuineDeals: [
+        // Sizeless item with explicit variantKey: null and stale ?v= in productHref
+        {
+          ...makeSampleRadar().genuineDeals[0]!,
+          id: 'deal-macbook-sizeless',
+          productSlug: 'macbook-air-m4-16gb',
+          itemSlug: 'macbook-air-m4',
+          variantKey: null,
+          categorySlug: 'laptops',
+          productHref: '/laptops/macbook-air-m4?v=16gb',
+        },
+        // Valid >160-char slug whose canonical href must not be truncated
+        {
+          ...makeSampleRadar().genuineDeals[0]!,
+          id: 'deal-long-slug',
+          productSlug: longSlug,
+          itemSlug: undefined,
+          variantKey: null,
+          categorySlug: 'smartphones',
+          productHref: `/smartphones/${longSlug}`,
+        },
+        // Explicit VND override on a PCT-default category (bank-savings)
+        {
+          ...makeSampleRadar().genuineDeals[0]!,
+          id: 'deal-bank-vnd',
+          productSlug: 'vcb-vnd-deposit',
+          itemSlug: undefined,
+          variantKey: null,
+          categorySlug: 'bank-savings',
+          productHref: '/bank-savings/vcb-vnd-deposit',
+          currency: 'VND',
+          priceCurrent: 500_000,
+          marketMedianPrice: 650_000,
+        },
+      ],
+      fakeSaleTraps: [],
+      priceSpreadLeaders: [
+        {
+          ...makeSampleRadar().priceSpreadLeaders[0]!,
+          id: 'spread-macbook-sizeless',
+          productSlug: 'macbook-air-m4-16gb',
+          itemSlug: 'macbook-air-m4',
+          variantKey: null,
+          categorySlug: 'laptops',
+          productHref: '/laptops/macbook-air-m4?v=16gb',
+        },
+      ],
+    };
+
+    const preSlim = slimDealRadarForDealsPage(edgeRadar, 'vi');
+    const clientSlim = slimDealsRadarForClient(preSlim, 'vi');
+    assert.ok(preSlim && clientSlim);
+
+    // Sizeless MacBook: variantKey: null preserved so ?v=16gb stays stripped
+    assert.equal(
+      resolveRadarProductHref(clientSlim.genuineDeals[0]),
+      resolveRadarProductHref(preSlim.genuineDeals[0])
+    );
+    assert.equal(
+      resolveRadarProductHref(clientSlim.genuineDeals[0]),
+      '/laptops/macbook-air-m4'
+    );
+    assert.equal(
+      resolveRadarProductHref(clientSlim.priceSpreadLeaders[0]),
+      '/laptops/macbook-air-m4'
+    );
+
+    // >160-char slug: productHref retained verbatim without truncation
+    assert.equal(
+      clientSlim.genuineDeals[1]?.productHref,
+      `/smartphones/${longSlug}`
+    );
+
+    // Explicit VND override on bank-savings preserved
+    assert.equal(clientSlim.genuineDeals[2]?.currency, 'VND');
+    const sanitized = sanitizeDealRadarPayload(clientSlim);
+    assert.equal(sanitized?.genuineDeals[2]?.currency, 'VND');
   });
 
   test('achieves measurable JSON byte reduction vs raw MasterProduct and vs withDealRow/slimDealRadarForDealsPage', () => {
