@@ -65,13 +65,33 @@ const CLIENT_REVIEW_KEYS = [
   'flag_category',
   'reason',
   'images',
-  'trust_assessment',
   'value_tier',
   'writer_verdict',
   'writer_pros',
   'writer_cons',
   'writer_criterion_points',
 ] as const;
+
+// Optional/nullable review keys that can be omitted from serialized RSC JSON
+// when null, empty string, empty array, or empty plain object (DOS/Rate#4633).
+const OMIT_IF_EMPTY_REVIEW_KEYS: ReadonlySet<string> = new Set([
+  'rating_exact',
+  'variation',
+  'edited_at',
+  'seller_reply',
+  'seller_reply_at',
+  'origin',
+  'criteria_ratings',
+  'criteria_version',
+  'verdict',
+  'reason',
+  'images',
+  'value_tier',
+  'writer_verdict',
+  'writer_pros',
+  'writer_cons',
+  'writer_criterion_points',
+]);
 
 function forEachOwnArrayItem(
   list: unknown,
@@ -645,11 +665,32 @@ export function compactPriceHistoryForClient(
   };
 }
 
+function isEmptyOptionalReviewValue(val: unknown): boolean {
+  if (val === null || val === undefined) return true;
+  if (typeof val === 'string') return val.length === 0;
+  if (safeIsArray(val)) {
+    try {
+      return val.length === 0;
+    } catch {
+      return true;
+    }
+  }
+  if (isPlainOrDelegatedRecord(val)) {
+    try {
+      return Object.keys(val).length === 0;
+    } catch {
+      return true;
+    }
+  }
+  return false;
+}
+
 /**
  * Strips unused raw analysis columns (`signals` JSONB blobs and
- * `fake_probability`) from initial reviews passed to `JReviewsSection` while
- * preserving `trust_assessment` and every field rendered or edited on the
- * client (DOS/Rate#3844).
+ * `fake_probability`), client-derivable `trust_assessment`, and empty/null
+ * optional fields from initial reviews passed to `JReviewsSection` while
+ * preserving every field rendered, edited, or needed to re-derive
+ * `trust_assessment` on the client (DOS/Rate#3844, DOS/Rate#4633).
  */
 export function compactReviewsForClient(
   reviews: readonly ReviewItem[] | null | undefined
@@ -664,9 +705,14 @@ export function compactReviewsForClient(
     for (let i = 0; i < CLIENT_REVIEW_KEYS.length; i += 1) {
       const key = CLIENT_REVIEW_KEYS[i]!;
       const val = ownProp(rawReview, key);
-      if (val !== undefined) {
-        setOwnProperty(compact, key, val);
+      if (val === undefined) continue;
+      if (
+        OMIT_IF_EMPTY_REVIEW_KEYS.has(key) &&
+        isEmptyOptionalReviewValue(val)
+      ) {
+        continue;
       }
+      setOwnProperty(compact, key, val);
     }
     out.push(compact as unknown as ReviewItem);
   });
