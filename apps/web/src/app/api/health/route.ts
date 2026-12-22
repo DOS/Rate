@@ -1,32 +1,11 @@
 import { NextResponse } from 'next/server';
 import { checkDatabase, type CheckStatus } from '@/server/health';
+import { sanitizeLoneSurrogates, setOwnProperty } from '@/lib/client-guards';
 
 export const dynamic = 'force-dynamic';
 
 const VALID_COMMIT_SHA_RE = /^[0-9a-fA-F]{7,64}$/;
 const CTRL_OR_REPLACEMENT_GLOBAL_RE = /[\p{Cc}\uFFFD]+/gu;
-const HAS_LONE_SURROGATE_RE =
-  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
-const LONE_SURROGATE_GLOBAL_RE =
-  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
-
-function sanitizeLoneSurrogates(value: string): string {
-  if (!HAS_LONE_SURROGATE_RE.test(value)) return value;
-  return value.replace(LONE_SURROGATE_GLOBAL_RE, '');
-}
-
-function setOwnProperty<T extends object>(
-  target: T,
-  key: PropertyKey,
-  value: unknown
-): void {
-  const desc = Object.create(null) as PropertyDescriptor;
-  desc.value = value;
-  desc.writable = true;
-  desc.enumerable = true;
-  desc.configurable = true;
-  Object.defineProperty(target, key, desc);
-}
 
 function safeReadCommitSha(): string | null {
   try {

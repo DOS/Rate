@@ -21,6 +21,7 @@ import { RATE_CACHE_TAGS, withRateDataCache } from './cache-tags';
 import { resolveCompareTargets } from './item-compare';
 import { groupCatalogRowsByItem, whenItemModel } from './item-directory';
 import { ITEM_VARIANT_SLUG_SUFFIX } from './item-model';
+import { isPlainRecord, safeIsArray } from '@/lib/client-guards';
 
 type CompareSearchParams = Record<string, string | string[] | undefined>;
 
@@ -123,27 +124,6 @@ function isUnsafeCompareToken(token: string): boolean {
     if (isUnsafeObjectKey(base) || isUnsafeObjectKey(variant)) return true;
   }
   return false;
-}
-
-function safeIsArray(value: unknown): value is readonly unknown[] {
-  try {
-    return Array.isArray(value);
-  } catch {
-    return false;
-  }
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (typeof value !== 'object' || value === null) {
-    return false;
-  }
-  try {
-    if (Array.isArray(value)) return false;
-    const proto: unknown = Object.getPrototypeOf(value);
-    return proto === Object.prototype || proto === null;
-  } catch {
-    return false;
-  }
 }
 
 function isErrorInstance(value: unknown): value is Error {

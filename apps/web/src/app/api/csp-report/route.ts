@@ -2,6 +2,14 @@ import { NextResponse } from 'next/server';
 import { CSP_CACHED_POLICY_TAG, CSP_INLINE_POLICY_TAG } from '@/lib/csp';
 import { parseCspViolations } from '@/lib/csp-report-parser';
 import { createLogger } from '@/lib/logger';
+import {
+  appendItem,
+  isPlainRecord,
+  normalizeZero,
+  safeIsArray,
+  sanitizeLoneSurrogates,
+  setOwnProperty,
+} from '@/lib/client-guards';
 
 const log = createLogger('csp');
 
@@ -34,20 +42,7 @@ const CTRL_CHAR_RE = /\p{Cc}/u;
 const CTRL_CHAR_GLOBAL_RE = /\p{Cc}+/gu;
 const MAX_LOG_FIELD_UNITS = 200;
 const MAX_DIRECTIVE_UNITS = 60;
-const HAS_LONE_SURROGATE_RE =
-  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
-const LONE_SURROGATE_GLOBAL_RE =
-  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
 const seen = new Map<string, number>();
-
-function normalizeZero(value: number): number {
-  return Object.is(value, -0) ? 0 : value;
-}
-
-function sanitizeLoneSurrogates(value: string): string {
-  if (!HAS_LONE_SURROGATE_RE.test(value)) return value;
-  return value.replace(LONE_SURROGATE_GLOBAL_RE, '');
-}
 
 function clipCodePoints(value: string, maxUnits: number): string {
   if (value.length <= maxUnits) return value;
@@ -75,44 +70,6 @@ function sanitizeLogLine(value: unknown): number | undefined {
   if (typeof value !== 'number') return undefined;
   if (!Number.isSafeInteger(value) || value <= 0) return undefined;
   return normalizeZero(value);
-}
-
-function safeIsArray(value: unknown): value is readonly unknown[] {
-  try {
-    return Array.isArray(value);
-  } catch {
-    return false;
-  }
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (value === null || typeof value !== 'object' || safeIsArray(value)) {
-    return false;
-  }
-  let proto: unknown;
-  try {
-    proto = Object.getPrototypeOf(value);
-  } catch {
-    return false;
-  }
-  return proto === Object.prototype || proto === null;
-}
-
-function setOwnProperty<T extends object>(
-  target: T,
-  key: PropertyKey,
-  value: unknown
-): void {
-  const desc = Object.create(null) as PropertyDescriptor;
-  desc.value = value;
-  desc.writable = true;
-  desc.enumerable = true;
-  desc.configurable = true;
-  Object.defineProperty(target, key, desc);
-}
-
-function appendItem<T>(list: T[], item: T): void {
-  setOwnProperty(list, list.length, item);
 }
 
 function safeArrayLength(arr: readonly unknown[]): number {

@@ -1,5 +1,7 @@
 import { getRateClient } from '@/lib/rate-api';
 import { createLogger } from '@/lib/logger';
+import { isPlainRecord } from '@/lib/client-guards';
+export { isPlainRecord };
 
 const log = createLogger('health');
 
@@ -147,23 +149,6 @@ export function normalizeTimeoutMs(raw: unknown): number {
  * Checks whether a value is a plain object literal or null-prototype record,
  * blocking arrays, primitives, revoked proxies, and prototype-chain surprises.
  */
-export function isPlainRecord(
-  value: unknown
-): value is Record<string, unknown> {
-  if (typeof value !== 'object' || value === null) {
-    return false;
-  }
-  try {
-    if (Array.isArray(value)) {
-      return false;
-    }
-    const proto = Object.getPrototypeOf(value);
-    return proto === Object.prototype || proto === null;
-  } catch {
-    return false;
-  }
-}
-
 /**
  * Reads an own property safely without consulting Object.prototype, blocking
  * prototype-pollution keys and without propagating throwing getters or revoked

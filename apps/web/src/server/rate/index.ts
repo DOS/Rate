@@ -280,14 +280,6 @@ function isUnsafeObjectKey(key: string): boolean {
   );
 }
 
-function safeIsArray(value: unknown): value is readonly unknown[] {
-  try {
-    return Array.isArray(value);
-  } catch {
-    return false;
-  }
-}
-
 function safeObjectKeys(value: object): string[] {
   try {
     return Object.keys(value);
@@ -349,10 +341,6 @@ function truncateUtf16Safe(value: string, maxLen: number): string {
   return value.slice(0, end);
 }
 
-function normalizeZero(value: number): number {
-  return value === 0 ? 0 : value;
-}
-
 function safeDenseArrayElements(value: unknown, maxItems: number): unknown[] {
   if (!safeIsArray(value) || maxItems <= 0) return [];
   const keys = safeObjectKeys(value);
@@ -367,18 +355,6 @@ function safeDenseArrayElements(value: unknown, maxItems: number): unknown[] {
     }
   }
   return out;
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (typeof value !== 'object' || value === null || safeIsArray(value)) {
-    return false;
-  }
-  try {
-    const proto = Object.getPrototypeOf(value);
-    return proto === Object.prototype || proto === null;
-  } catch {
-    return false;
-  }
 }
 
 function ownProp(record: Record<string, unknown>, key: string): unknown {
@@ -1932,6 +1908,7 @@ export {
   type PlatformCapability,
   type SupportedEcommercePlatform,
 } from './extension';
+import { isPlainRecord, normalizeZero, safeIsArray } from '@/lib/client-guards';
 
 export {
   buildRateOpenApiSpec,

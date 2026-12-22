@@ -1,5 +1,10 @@
 import 'server-only';
 import { metric } from '@vercel/functions';
+import {
+  isPlainRecord,
+  safeIsArray,
+  setSafeOwnProperty,
+} from '@/lib/client-guards';
 
 export const DATA_FRESHNESS_HEADER = 'X-Rate-Data-Freshness';
 export const DATA_FRESHNESS_UNKNOWN = 'unknown';
@@ -145,40 +150,6 @@ export function setTelemetryMetricSinkForTests(
   sink: MetricEmitterFn | null
 ): void {
   testMetricSink = typeof sink === 'function' ? sink : null;
-}
-
-function setOwnProperty<T extends object>(
-  target: T,
-  key: string,
-  value: unknown
-): void {
-  if (UNSAFE_KEYS.has(key)) return;
-  const desc = Object.create(null) as PropertyDescriptor;
-  desc.value = value;
-  desc.writable = true;
-  desc.enumerable = true;
-  desc.configurable = true;
-  Object.defineProperty(target, key, desc);
-}
-
-function safeIsArray(value: unknown): value is readonly unknown[] {
-  try {
-    return Array.isArray(value);
-  } catch {
-    return false;
-  }
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (value === null || typeof value !== 'object' || safeIsArray(value)) {
-    return false;
-  }
-  try {
-    const proto = Object.getPrototypeOf(value);
-    return proto === Object.prototype || proto === null;
-  } catch {
-    return false;
-  }
 }
 
 function safeGetOwn(obj: Record<string, unknown>, key: string): unknown {
@@ -405,10 +376,10 @@ export function recordMcpCallMetric(input: RecordMcpCallMetricInput): void {
   const duration = sanitizeDurationMs(input.durationMs);
 
   const tags: MetricAttributes = {};
-  setOwnProperty(tags, 'method', methodTag);
-  setOwnProperty(tags, 'tool', toolTag);
-  setOwnProperty(tags, 'client_group', clientGroup);
-  setOwnProperty(tags, 'outcome', outcomeTag);
+  setSafeOwnProperty(tags, 'method', methodTag);
+  setSafeOwnProperty(tags, 'tool', toolTag);
+  setSafeOwnProperty(tags, 'client_group', clientGroup);
+  setSafeOwnProperty(tags, 'outcome', outcomeTag);
 
   emitSafeMetric(MCP_CALLS_METRIC, 1, tags, input.emit);
   emitSafeMetric(MCP_DURATION_METRIC, duration, tags, input.emit);
@@ -442,9 +413,9 @@ export function recordPublicApiCallMetric(
   const duration = sanitizeDurationMs(input.durationMs);
 
   const tags: MetricAttributes = {};
-  setOwnProperty(tags, 'endpoint', input.endpoint);
-  setOwnProperty(tags, 'client_group', clientGroup);
-  setOwnProperty(tags, 'outcome', outcomeTag);
+  setSafeOwnProperty(tags, 'endpoint', input.endpoint);
+  setSafeOwnProperty(tags, 'client_group', clientGroup);
+  setSafeOwnProperty(tags, 'outcome', outcomeTag);
 
   emitSafeMetric(PUBLIC_API_CALLS_METRIC, 1, tags, input.emit);
   emitSafeMetric(PUBLIC_API_DURATION_METRIC, duration, tags, input.emit);

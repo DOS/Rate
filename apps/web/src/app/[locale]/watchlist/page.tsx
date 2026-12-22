@@ -44,6 +44,7 @@ import {
 } from '@/lib/rate-domain-shell';
 import { expertScore10ToStars5 } from '@/lib/rating-display';
 import { SITE_URL, defaultTwitterCard, pageOpenGraph } from '@/lib/seo';
+import { isPlainRecord, normalizeZero } from '@/lib/client-guards';
 
 // Cached after the first request, refreshed every 5 minutes or when the
 // worker revalidates its cache tags (DOS/Rate#491).
@@ -53,18 +54,6 @@ const MIN_FACADE_TARGET_VND = 10_000;
 const MIN_FACADE_TARGET_PCT = 0.01;
 const MAX_FACADE_REVIEW_COUNT = 10_000_000;
 const MAX_FACADE_QUICK_CARDS = 3;
-
-function normalizeZero(value: number): number {
-  return Object.is(value, -0) ? 0 : value;
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
-    return false;
-  }
-  const proto = Object.getPrototypeOf(value);
-  return proto === Object.prototype || proto === null;
-}
 
 function readOwnFiniteNumber(source: unknown, key: string): number | null {
   if (!isPlainRecord(source) || !Object.hasOwn(source, key)) return null;

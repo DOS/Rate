@@ -32,6 +32,13 @@ import {
   type CanonicalCategorySlug,
 } from '@/lib/rate-domain-core';
 import type { FilteredReviewCountsByMaster } from '@/lib/leaderboard-engine';
+import {
+  appendItem,
+  isPlainRecord,
+  normalizeZero,
+  safeIsArray,
+  setOwnProperty,
+} from '@/lib/client-guards';
 
 /** The tab the cached /leaderboard page renders (DOS/Rate#508). */
 export const DEFAULT_LEADERBOARD_CATEGORY: CanonicalCategorySlug =
@@ -131,31 +138,6 @@ function isUnsafeObjectKey(key: string): boolean {
   );
 }
 
-function normalizeZero(value: number): number {
-  return Object.is(value, -0) ? 0 : value;
-}
-
-function safeIsArray(value: unknown): value is readonly unknown[] {
-  try {
-    return Array.isArray(value);
-  } catch {
-    return false;
-  }
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (typeof value !== 'object' || value === null || safeIsArray(value)) {
-    return false;
-  }
-  let proto: unknown;
-  try {
-    proto = Object.getPrototypeOf(value);
-  } catch {
-    return false;
-  }
-  return proto === Object.prototype || proto === null;
-}
-
 function safeHasOwn(record: unknown, key: PropertyKey): boolean {
   if (record === null || typeof record !== 'object') return false;
   try {
@@ -190,24 +172,6 @@ function safeOwnKeys(
     appendItem(out, keys[i]!);
   }
   return out;
-}
-
-function setOwnProperty<T extends object>(
-  target: T,
-  key: PropertyKey,
-  value: unknown,
-  enumerable = true
-): void {
-  const desc = Object.create(null) as PropertyDescriptor;
-  desc.value = value;
-  desc.writable = true;
-  desc.enumerable = enumerable;
-  desc.configurable = true;
-  Object.defineProperty(target, key, desc);
-}
-
-function appendItem<T>(list: T[], item: T): void {
-  setOwnProperty(list, list.length, item);
 }
 
 function safeArrayLength(arr: readonly unknown[]): number {

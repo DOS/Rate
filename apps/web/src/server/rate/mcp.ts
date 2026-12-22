@@ -324,6 +324,11 @@ import {
   MCP_REPOSITORY_URL,
   MCP_SERVER_VERSION,
 } from '@/lib/mcp-registry-constants';
+import {
+  isPlainRecord,
+  safeIsArray,
+  setOwnProperty,
+} from '@/lib/client-guards';
 
 export const CANONICAL_RATE_ORIGIN = MCP_CANONICAL_RATE_ORIGIN;
 export const CANONICAL_MCP_ORIGIN = MCP_CANONICAL_ENDPOINT_URL;
@@ -386,26 +391,6 @@ function isUnsafeObjectKey(key: string): boolean {
   return UNSAFE_KEYS.has(key.toLowerCase());
 }
 
-function safeIsArray(value: unknown): value is readonly unknown[] {
-  try {
-    return Array.isArray(value);
-  } catch {
-    return false;
-  }
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (typeof value !== 'object' || value === null || safeIsArray(value)) {
-    return false;
-  }
-  try {
-    const proto = Object.getPrototypeOf(value);
-    return proto === Object.prototype || proto === null;
-  } catch {
-    return false;
-  }
-}
-
 function safeGetOwn(target: unknown, key: string): unknown {
   if (!isPlainRecord(target) || isUnsafeObjectKey(key)) return undefined;
   try {
@@ -415,19 +400,6 @@ function safeGetOwn(target: unknown, key: string): unknown {
   } catch {
     return undefined;
   }
-}
-
-function setOwnProperty<T extends object>(
-  target: T,
-  key: PropertyKey,
-  value: unknown
-): void {
-  const desc = Object.create(null) as PropertyDescriptor;
-  desc.value = value;
-  desc.writable = true;
-  desc.enumerable = true;
-  desc.configurable = true;
-  Object.defineProperty(target, key, desc);
 }
 
 function safeArrayLength(arr: readonly unknown[]): number {

@@ -113,7 +113,9 @@ export function setSafeOwnProperty<T extends object>(
   value: unknown,
   enumerable = true
 ): void {
-  if (typeof key === 'string' && UNSAFE_OBJECT_KEYS.has(key)) return;
+  if (typeof key === 'string' && UNSAFE_OBJECT_KEYS.has(key.toLowerCase())) {
+    return;
+  }
   setOwnProperty(target, key, value, enumerable);
 }
 

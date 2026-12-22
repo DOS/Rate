@@ -16,6 +16,7 @@ import {
   EXTENSION_CAPABILITY_MATRIX,
   EXTENSION_PRICE_VERDICTS,
 } from './extension';
+import { setOwnProperty } from '@/lib/client-guards';
 
 export interface OpenApiParameter {
   name: string;
@@ -582,19 +583,6 @@ function ownRecordProp(obj: unknown, key: string): unknown {
   } catch {
     return undefined;
   }
-}
-
-function setOwnProperty<T extends object>(
-  target: T,
-  key: PropertyKey,
-  value: unknown
-): void {
-  const desc = Object.create(null) as PropertyDescriptor;
-  desc.value = value;
-  desc.writable = true;
-  desc.enumerable = true;
-  desc.configurable = true;
-  Object.defineProperty(target, key, desc);
 }
 
 export function normalizeOpenApiServerOrigin(

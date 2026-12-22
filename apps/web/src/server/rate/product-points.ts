@@ -38,6 +38,7 @@ import {
   productCacheTag,
   withRateDataCache,
 } from './cache-tags';
+import { isPlainRecord, normalizeZero, safeIsArray } from '@/lib/client-guards';
 
 export interface MasterProductPointsData {
   rows: StoredProductPointRow[];
@@ -73,14 +74,6 @@ function isUnsafeObjectKey(key: string): boolean {
   return (
     typeof key !== 'string' || UNSAFE_OBJECT_KEYS_LOWER.has(key.toLowerCase())
   );
-}
-
-function safeIsArray(value: unknown): value is readonly unknown[] {
-  try {
-    return Array.isArray(value);
-  } catch {
-    return false;
-  }
 }
 
 function safeObjectKeys(value: object): string[] {
@@ -137,10 +130,6 @@ function sanitizeTextField(value: unknown, maxLen: number): string | null {
   return truncateUtf16Safe(stripLoneSurrogates(bounded), maxLen);
 }
 
-function normalizeZero(value: number): number {
-  return value === 0 ? 0 : value;
-}
-
 function sanitizeNonNegativeMetric(value: unknown): number | string {
   if (typeof value === 'number') {
     if (!Number.isFinite(value) || value < 0) return 0;
@@ -169,18 +158,6 @@ function sanitizeNonNegativeIntegerMetric(value: unknown): number | string {
     return parsed === 0 ? 0 : trimmed;
   }
   return 0;
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (typeof value !== 'object' || value === null || safeIsArray(value)) {
-    return false;
-  }
-  try {
-    const proto = Object.getPrototypeOf(value);
-    return proto === Object.prototype || proto === null;
-  } catch {
-    return false;
-  }
 }
 
 function ownProp(record: Record<string, unknown>, key: string): unknown {

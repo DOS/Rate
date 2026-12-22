@@ -14,6 +14,7 @@ import {
 } from '@/server/rate/api-handler';
 import { RATE_CACHE_TAGS, merchantCacheTag } from '@/server/rate/cache-tags';
 import { authenticateRateRequest } from '@/server/rate/request-auth';
+import { isPlainRecord } from '@/lib/client-guards';
 
 const log = createLogger('api.merchants.bait-report');
 
@@ -77,18 +78,6 @@ function sanitizeText(value: string): string {
     ? value.replace(LONE_SURROGATE_GLOBAL_RE, '')
     : value;
   return noSurrogates.replace(CONTROL_CHARS_GLOBAL_RE, ' ').trim();
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
-    return false;
-  }
-  try {
-    const proto = Object.getPrototypeOf(value);
-    return proto === Object.prototype || proto === null;
-  } catch {
-    return false;
-  }
 }
 
 function safeGetOwn(obj: unknown, key: string): unknown {
