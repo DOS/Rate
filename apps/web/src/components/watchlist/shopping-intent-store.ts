@@ -14,6 +14,14 @@ import type {
   ShoppingIntentDiffSummary,
   ShoppingIntentMatchItem,
 } from '@/lib/shopping-intent-types';
+import {
+  appendItem,
+  isPlainRecord,
+  normalizeZero,
+  safeIsArray,
+  sanitizeLoneSurrogates,
+  setOwnProperty,
+} from '@/lib/client-guards';
 
 export const SHOPPING_INTENT_STORAGE_KEY = 'rate_shopping_intents_v1';
 export const SHOPPING_INTENT_EVENT_NAME = 'rate:shopping-intents:change';
@@ -30,10 +38,6 @@ export const MIN_STORAGE_GB = 1;
 export const MAX_STORAGE_GB = 65536;
 
 const CONTROL_CHAR_RE = /\p{Cc}+/gu;
-const HAS_LONE_SURROGATE_RE =
-  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
-const LONE_SURROGATE_GLOBAL_RE =
-  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
 const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
 const SAFE_INTENT_ID_RE = /^[a-zA-Z0-9._:-]{1,64}$/;
 const SAFE_PRODUCT_ID_RE = /^[a-zA-Z0-9._:-]{1,96}$/;
@@ -58,30 +62,6 @@ const MAX_STORAGE_BYTES = 131_072;
 const MAX_JSON_DEPTH = 24;
 const MAX_INSPECTED_ARRAY_ITEMS = 200;
 
-function normalizeZero(value: number): number {
-  return Object.is(value, -0) ? 0 : value;
-}
-
-function safeIsArray(value: unknown): value is readonly unknown[] {
-  try {
-    return Array.isArray(value);
-  } catch {
-    return false;
-  }
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (value === null || typeof value !== 'object' || safeIsArray(value)) {
-    return false;
-  }
-  try {
-    const proto = Object.getPrototypeOf(value);
-    return proto === Object.prototype || proto === null;
-  } catch {
-    return false;
-  }
-}
-
 function ownProp(obj: Record<string, unknown>, key: string): unknown {
   if (UNSAFE_KEYS.has(key.toLowerCase())) return undefined;
   try {
@@ -89,28 +69,6 @@ function ownProp(obj: Record<string, unknown>, key: string): unknown {
   } catch {
     return undefined;
   }
-}
-
-function setOwnProperty<T extends object>(
-  target: T,
-  key: PropertyKey,
-  value: unknown
-): void {
-  const desc = Object.create(null) as PropertyDescriptor;
-  desc.value = value;
-  desc.writable = true;
-  desc.enumerable = true;
-  desc.configurable = true;
-  Object.defineProperty(target, key, desc);
-}
-
-function appendItem<T>(list: T[], item: T): void {
-  setOwnProperty(list, list.length, item);
-}
-
-function sanitizeLoneSurrogates(value: string): string {
-  if (!HAS_LONE_SURROGATE_RE.test(value)) return value;
-  return value.replace(LONE_SURROGATE_GLOBAL_RE, '');
 }
 
 function sliceUtf16Safe(value: string, maxLen: number): string {

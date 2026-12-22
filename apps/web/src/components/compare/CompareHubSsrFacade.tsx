@@ -72,6 +72,7 @@ import { buildCompareCategoryChips } from './category-chips';
 import { INITIAL_VISIBLE_SPEC_ROWS } from './compare-v5-helpers';
 import { CompareIcon } from './CompareIcon';
 import styles from './CompareWorkspace.module.css';
+import { isPlainOrDelegatedRecord } from '@/lib/client-guards';
 
 const MAX_COMPARE_ITEMS = 4;
 const CONTROL_CHARS_RE = /\p{Cc}+/gu;
@@ -149,22 +150,6 @@ export function safeCompareMediaUrl(raw: unknown): string {
     return cleaned;
   }
   return safeExternalHttpUrl(cleaned) ?? '';
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
-    return false;
-  }
-  try {
-    const proto = Object.getPrototypeOf(value);
-    if (proto === Object.prototype || proto === null) return true;
-    return (
-      Object.getPrototypeOf(proto) === Object.prototype &&
-      !Object.hasOwn(proto, 'constructor')
-    );
-  } catch {
-    return false;
-  }
 }
 
 function readOwnField(obj: Record<string, unknown>, key: string): unknown {
@@ -330,7 +315,7 @@ function shownRating(p: MasterProduct): number {
 function scaleExpertRating5(
   p: Pick<MasterProduct, 'expert_rating'>
 ): number | null {
-  if (!isPlainRecord(p)) return null;
+  if (!isPlainOrDelegatedRecord(p)) return null;
   const num = parseFiniteNumericSpec(readOwnField(p, 'expert_rating'));
   if (!Number.isFinite(num) || num <= 0 || num > 100) return null;
   const scaled5 = num > 10 ? num / 20 : num > 5 ? num / 2 : num;
@@ -788,10 +773,10 @@ function countPopulatedDetailSpecKeys(
 ): number {
   const keys = new Set<string>();
   for (const p of products) {
-    if (isPlainRecord(p.specifications)) {
+    if (isPlainOrDelegatedRecord(p.specifications)) {
       for (const [groupKey, groupVal] of Object.entries(p.specifications)) {
         if (RESERVED_KEYS.has(groupKey)) continue;
-        if (isPlainRecord(groupVal)) {
+        if (isPlainOrDelegatedRecord(groupVal)) {
           for (const [fieldKey, fieldVal] of Object.entries(groupVal)) {
             if (RESERVED_KEYS.has(fieldKey)) continue;
             if (
@@ -805,7 +790,7 @@ function countPopulatedDetailSpecKeys(
         }
       }
     }
-    if (keys.size === 0 && isPlainRecord(p.key_specs)) {
+    if (keys.size === 0 && isPlainOrDelegatedRecord(p.key_specs)) {
       for (const [fieldKey, fieldVal] of Object.entries(p.key_specs)) {
         if (RESERVED_KEYS.has(fieldKey)) continue;
         if (fieldVal !== null && fieldVal !== undefined && fieldVal !== '') {

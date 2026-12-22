@@ -16,6 +16,7 @@ import {
 } from '@repo/shared-data/rules';
 import { RouteUiIcon } from '@/components/elementary/RouteUiIcon';
 import { roundScore } from '@/lib/rating-display';
+import { isPlainRecord, safeIsArray } from '@/lib/client-guards';
 
 const VALID_BADGE_CATEGORIES = new Set<CanonicalCategorySlug>([
   'smartphones',
@@ -84,26 +85,6 @@ function sliceUtf16Safe(value: string, maxLen: number): string {
   const last = value.charCodeAt(maxLen - 1);
   const end = last >= 0xd800 && last <= 0xdbff ? maxLen - 1 : maxLen;
   return value.slice(0, end);
-}
-
-function safeIsArray(value: unknown): value is readonly unknown[] {
-  try {
-    return Array.isArray(value);
-  } catch {
-    return false;
-  }
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (value === null || typeof value !== 'object' || safeIsArray(value)) {
-    return false;
-  }
-  try {
-    const proto = Object.getPrototypeOf(value);
-    return proto === Object.prototype || proto === null;
-  } catch {
-    return false;
-  }
 }
 
 function safeOwnProp(obj: Record<string, unknown>, key: string): unknown {

@@ -1,4 +1,5 @@
 import type { BusinessType } from '@/lib/business-directory';
+import { isPlainOrDelegatedRecord, safeIsArray } from '@/lib/client-guards';
 
 export const CANONICAL_BUSINESS_DIRECTORY_PATH = '/businesses';
 export const MAX_BUSINESS_DIRECTORY_QUERY_LENGTH = 100;
@@ -132,40 +133,6 @@ const LONE_SURROGATE_RE =
   /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
 const CANONICAL_BUSINESS_DIRECTORY_PATH_RE =
   /^(?:\/(?:vi|en|cs))?\/businesses\/?$/i;
-
-function safeIsArray(value: unknown): value is readonly unknown[] {
-  try {
-    return Array.isArray(value);
-  } catch {
-    return false;
-  }
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (value === null || typeof value !== 'object' || safeIsArray(value)) {
-    return false;
-  }
-  let proto: unknown;
-  try {
-    proto = Object.getPrototypeOf(value);
-  } catch {
-    return false;
-  }
-  if (proto === Object.prototype || proto === null) {
-    return true;
-  }
-  if (typeof proto === 'object') {
-    try {
-      return (
-        Object.getPrototypeOf(proto) === Object.prototype &&
-        !Object.hasOwn(proto, 'constructor')
-      );
-    } catch {
-      return false;
-    }
-  }
-  return false;
-}
 
 function ownProp(obj: Record<string, unknown>, key: string): unknown {
   if (UNSAFE_KEYS.has(key)) return undefined;
@@ -381,7 +348,7 @@ function extractSearchEntries(search: unknown): ParsedSearchEntries {
     return { keysPresent, firstQ, roleValues, roleOverflow };
   }
 
-  if (isPlainRecord(search)) {
+  if (isPlainOrDelegatedRecord(search)) {
     let keys: string[];
     try {
       keys = Object.keys(search);
@@ -495,7 +462,7 @@ function toPreservedSearchParams(search: unknown): URLSearchParams {
     return params;
   }
 
-  if (isPlainRecord(search)) {
+  if (isPlainOrDelegatedRecord(search)) {
     let keys: string[];
     try {
       keys = Object.keys(search);
@@ -695,7 +662,7 @@ export function buildBusinessesDirectoryServerQuery(
 export function normalizeBusinessDirectoryUrlState(
   state: Partial<BusinessDirectoryUrlState> | null | undefined
 ): BusinessDirectoryUrlState {
-  if (!isPlainRecord(state)) {
+  if (!isPlainOrDelegatedRecord(state)) {
     return { ...DEFAULT_BUSINESS_DIRECTORY_URL_STATE };
   }
   return {
@@ -812,7 +779,7 @@ export function formatBusinessDirectoryUrlSearch(
   state: Partial<BusinessDirectoryUrlState> | null | undefined,
   options?: Pick<BuildBusinessDirectoryUrlOptions, 'currentSearch'>
 ): string {
-  const safeOptions = isPlainRecord(options) ? options : null;
+  const safeOptions = isPlainOrDelegatedRecord(options) ? options : null;
   const currentSearch = safeOptions
     ? (ownProp(safeOptions, 'currentSearch') as BusinessDirectorySearchInput)
     : undefined;
@@ -830,7 +797,7 @@ export function buildBusinessDirectoryHref(
   state: Partial<BusinessDirectoryUrlState> | null | undefined,
   options?: BuildBusinessDirectoryUrlOptions
 ): string {
-  const safeOptions = isPlainRecord(options) ? options : null;
+  const safeOptions = isPlainOrDelegatedRecord(options) ? options : null;
   const basePath = sanitizeBusinessDirectoryPathname(
     safeOptions ? ownProp(safeOptions, 'basePath') : undefined
   );

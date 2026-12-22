@@ -9,6 +9,7 @@ import {
   ratingTone,
 } from '@/lib/rating-display';
 import { SingleStarTile, StarRow } from './IconSprite';
+import { normalizeZero } from '@/lib/client-guards';
 
 export interface StarRatingProps {
   /** A 0-5 rating; 0, null or anything not finite shows the empty state. */
@@ -44,10 +45,6 @@ export interface StarRatingProps {
 const CONTROL_CHAR_GLOBAL_RE = /\p{Cc}+/gu;
 const LONE_SURROGATE_GLOBAL_RE =
   /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
-
-function normalizeZero(value: number): number {
-  return Object.is(value, -0) ? 0 : value;
-}
 
 function sanitizeText(value: unknown): string {
   if (typeof value !== 'string') return '';

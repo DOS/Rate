@@ -373,8 +373,8 @@ describe('LazyMerchantDirectoryExplorer code-splitting and SSR facade (DOS/Rate#
     ].map((m) => m[1]);
     assert.deepEqual(
       runtimeImports,
-      ['react'],
-      'LazyMerchantDirectoryExplorer.tsx must only have react as a static runtime import'
+      ['react', '@/lib/client-guards'],
+      'LazyMerchantDirectoryExplorer.tsx must only runtime-import react and @/lib/client-guards'
     );
 
     // Ensure facade listeners are detached BEFORE replaying synthetic events.

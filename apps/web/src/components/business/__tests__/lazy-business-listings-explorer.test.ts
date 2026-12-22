@@ -322,8 +322,8 @@ describe('LazyBusinessListingsExplorer code-splitting and containment (DOS/Rate#
     ].map((m) => m[1]);
     assert.deepEqual(
       runtimeImports,
-      ['react'],
-      'LazyBusinessListingsExplorer.tsx must only have react as a static runtime import'
+      ['react', '@/lib/client-guards'],
+      'LazyBusinessListingsExplorer.tsx must only runtime-import react and @/lib/client-guards'
     );
 
     // Ensure facade listeners are detached BEFORE replaying synthetic events so replay cannot self-echo.

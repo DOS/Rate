@@ -7,20 +7,13 @@ import {
   useMessages,
   useTimeZone,
 } from 'next-intl';
+import { isPlainRecord } from '@/lib/client-guards';
 
 const UNSAFE_KEYS: ReadonlySet<string> = new Set([
   '__proto__',
   'constructor',
   'prototype',
 ]);
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
-    return false;
-  }
-  const proto = Object.getPrototypeOf(value);
-  return proto === Object.prototype || proto === null;
-}
 
 /**
  * Merges homepage-only HeroSearchInspector translations on top of the shared

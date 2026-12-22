@@ -18,6 +18,7 @@ import {
   usableImageUrls,
 } from '@/lib/rate-domain-core';
 import { localizedDealProductName } from '@/lib/product-display-title';
+import { isPlainRecord } from '@/lib/client-guards';
 
 const MAX_CLIENT_RADAR_SLUG_LEN = 160;
 
@@ -33,17 +34,6 @@ const UNSAFE_KEYS: ReadonlySet<string> = new Set([
   'constructor',
   'prototype',
 ]);
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (value === null || typeof value !== 'object') return false;
-  try {
-    if (Array.isArray(value)) return false;
-    const proto = Object.getPrototypeOf(value);
-    return proto === Object.prototype || proto === null;
-  } catch {
-    return false;
-  }
-}
 
 function ownProp(obj: Record<string, unknown>, key: string): unknown {
   try {

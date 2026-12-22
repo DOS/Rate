@@ -333,8 +333,8 @@ describe('LazyReviewerProfileClient code-splitting, SSR facade, and containment 
     ].map((m) => m[1]);
     assert.deepEqual(
       runtimeImports,
-      ['react'],
-      'LazyReviewerProfileClient.tsx must keep React-only static runtime imports'
+      ['react', '@/lib/client-guards'],
+      'LazyReviewerProfileClient.tsx must only runtime-import react and @/lib/client-guards'
     );
   });
 

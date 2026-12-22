@@ -1,4 +1,5 @@
 import type { HeroProductSuggestion } from '@/lib/hero-products';
+import { isPlainRecord } from '@/lib/client-guards';
 
 const UNSAFE_KEYS: ReadonlySet<string> = new Set([
   '__proto__',
@@ -7,14 +8,6 @@ const UNSAFE_KEYS: ReadonlySet<string> = new Set([
 ]);
 
 const RADIX_PREFIX_RE = /^[+-]?0[xbo]/i;
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
-    return false;
-  }
-  const proto = Object.getPrototypeOf(value);
-  return proto === Object.prototype || proto === null;
-}
 
 function isNonEmptyPlainRecord(
   value: unknown

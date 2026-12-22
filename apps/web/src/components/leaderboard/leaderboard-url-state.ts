@@ -1,5 +1,6 @@
 import type { LeaderboardPriceSegment } from '@/lib/rate-domain';
 import { trimOuterChars, trimTrailingChars } from '@/lib/string-trim';
+import { isPlainRecord, safeIsArray } from '@/lib/client-guards';
 
 /**
  * Public shareable URL values for the `?segment=` query parameter.
@@ -52,14 +53,6 @@ const LONE_SURROGATE_GLOBAL_RE =
 const BRAND_SLUG_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
 
-function safeIsArray(value: unknown): value is readonly unknown[] {
-  try {
-    return Array.isArray(value);
-  } catch {
-    return false;
-  }
-}
-
 function safeArrayLength(arr: readonly unknown[]): number {
   try {
     const len = arr.length;
@@ -86,18 +79,6 @@ function truncateUtf16Safe(value: string, maxLen: number): string {
       ? maxLen - 1
       : maxLen;
   return value.slice(0, end);
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (value === null || typeof value !== 'object' || safeIsArray(value)) {
-    return false;
-  }
-  try {
-    const proto = Object.getPrototypeOf(value);
-    return proto === Object.prototype || proto === null;
-  } catch {
-    return false;
-  }
 }
 
 function readParamFromInput(

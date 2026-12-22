@@ -10,6 +10,7 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { TrustPageIcon } from '@/components/contact/TrustPageIcon';
+import { isPlainRecord } from '@/lib/client-guards';
 
 // Body of POST /api/v1/rate/extension/ingest: { ok, data } on 200, { ok: false,
 // error } otherwise.
@@ -38,17 +39,6 @@ export interface SubmitResult {
   accepted: boolean;
   outcome: SubmitOutcome;
   jobId: string | null;
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (value === null || typeof value !== 'object') return false;
-  try {
-    if (Array.isArray(value)) return false;
-    const proto = Object.getPrototypeOf(value);
-    return proto === Object.prototype || proto === null;
-  } catch {
-    return false;
-  }
 }
 
 function readSafeOwnProp(

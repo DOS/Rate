@@ -15,6 +15,11 @@ import type {
 } from '@/lib/rate-domain';
 import type { ReviewItem } from '@/lib/rate-domain-core';
 import { hasReviewRiskEvidence } from '@/lib/rate-domain-shell';
+import {
+  isPlainOrDelegatedRecord,
+  safeIsArray,
+  setOwnProperty,
+} from '@/lib/client-guards';
 
 const UNSAFE_KEYS: ReadonlySet<string> = new Set([
   '__proto__',
@@ -68,19 +73,6 @@ const CLIENT_REVIEW_KEYS = [
   'writer_criterion_points',
 ] as const;
 
-function setOwnProperty(
-  target: Record<string, unknown>,
-  key: string,
-  value: unknown
-): void {
-  const desc = Object.create(null) as PropertyDescriptor;
-  desc.value = value;
-  desc.writable = true;
-  desc.enumerable = true;
-  desc.configurable = true;
-  Object.defineProperty(target, key, desc);
-}
-
 function forEachOwnArrayItem(
   list: unknown,
   visit: (item: unknown) => void
@@ -112,31 +104,6 @@ function forEachOwnArrayItem(
       continue;
     }
     visit(item);
-  }
-}
-
-function safeIsArray(value: unknown): value is readonly unknown[] {
-  try {
-    return Array.isArray(value);
-  } catch {
-    return false;
-  }
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (value === null || typeof value !== 'object' || safeIsArray(value)) {
-    return false;
-  }
-  try {
-    const proto = Object.getPrototypeOf(value);
-    if (proto === Object.prototype || proto === null) return true;
-    return (
-      typeof proto === 'object' &&
-      Object.getPrototypeOf(proto) === Object.prototype &&
-      !Object.hasOwn(proto, 'constructor')
-    );
-  } catch {
-    return false;
   }
 }
 
@@ -197,7 +164,7 @@ const NO_REVIEW_RISK_EVIDENCE_SENTINEL: Readonly<Record<string, number>> = {
 export function compactRadarSignalForClient(
   signal: RadarSignal | null | undefined
 ): RadarSignal {
-  if (!isPlainRecord(signal)) return EMPTY_RADAR_SIGNAL;
+  if (!isPlainOrDelegatedRecord(signal)) return EMPTY_RADAR_SIGNAL;
 
   const verdict = normalizeRadarVerdict(ownProp(signal, 'verdict'));
   const rawCurrency = ownProp(signal, 'currency');
@@ -205,7 +172,7 @@ export function compactRadarSignalForClient(
     rawCurrency === 'VND' || rawCurrency === 'PCT' ? rawCurrency : undefined;
   const rawGenuine = ownProp(signal, 'genuineDeal');
   let compactGenuine: RadarSignal['genuineDeal'] = null;
-  if (isPlainRecord(rawGenuine)) {
+  if (isPlainOrDelegatedRecord(rawGenuine)) {
     const dealVerdict = ownProp(rawGenuine, 'verdict');
     const merchantName = ownProp(rawGenuine, 'merchantName');
     const platform = ownProp(rawGenuine, 'platform');
@@ -262,7 +229,7 @@ export function compactProductPointsForClient(
     } catch {
       continue;
     }
-    if (!isPlainRecord(rawRow)) continue;
+    if (!isPlainOrDelegatedRecord(rawRow)) continue;
     const id = ownProp(rawRow, 'id');
     const kind = ownProp(rawRow, 'kind');
     const label = ownProp(rawRow, 'label');
@@ -322,7 +289,7 @@ export function compactOffersForPriceHistory(
 ): OmnibusReferenceOfferInput[] {
   const out: OmnibusReferenceOfferInput[] = [];
   forEachOwnArrayItem(offers, (rawOffer) => {
-    if (!isPlainRecord(rawOffer)) return;
+    if (!isPlainOrDelegatedRecord(rawOffer)) return;
     const rawPrice = ownProp(rawOffer, 'price_current');
     if (typeof rawPrice !== 'number' || !Number.isFinite(rawPrice)) return;
     const priceCurrent = Object.is(rawPrice, -0) ? 0 : rawPrice;
@@ -368,7 +335,7 @@ export function compactByOfferForOffersExplorer(
   byOffer: Record<string, OfferDiscountAnalysis> | null | undefined
 ): Record<string, OfferDiscountAnalysis> {
   const out: Record<string, OfferDiscountAnalysis> = {};
-  if (!isPlainRecord(byOffer)) return out;
+  if (!isPlainOrDelegatedRecord(byOffer)) return out;
 
   let keys: string[];
   try {
@@ -381,7 +348,7 @@ export function compactByOfferForOffersExplorer(
     const offerId = keys[i]!;
     if (UNSAFE_KEYS.has(offerId)) continue;
     const rawEntry = ownProp(byOffer, offerId);
-    if (!isPlainRecord(rawEntry)) continue;
+    if (!isPlainOrDelegatedRecord(rawEntry)) continue;
     const verdict = ownProp(rawEntry, 'verdict');
     if (typeof verdict !== 'string' || verdict.trim().length === 0) continue;
 
@@ -437,7 +404,7 @@ export function compactOffersForOffersExplorer(
 ): MerchantOffer[] {
   const out: MerchantOffer[] = [];
   forEachOwnArrayItem(offers, (rawOffer) => {
-    if (!isPlainRecord(rawOffer)) return;
+    if (!isPlainOrDelegatedRecord(rawOffer)) return;
     const id = ownProp(rawOffer, 'id');
     if (typeof id !== 'string' || id.trim().length === 0) return;
 
@@ -460,7 +427,9 @@ export function compactOffersForOffersExplorer(
       : undefined;
 
     const rawMerchant = ownProp(rawOffer, 'merchant');
-    const merchantObj = isPlainRecord(rawMerchant) ? rawMerchant : null;
+    const merchantObj = isPlainOrDelegatedRecord(rawMerchant)
+      ? rawMerchant
+      : null;
     const rawMerchantId = merchantObj ? ownProp(merchantObj, 'id') : undefined;
     const rawMerchantName = merchantObj
       ? ownProp(merchantObj, 'name')
@@ -546,11 +515,11 @@ export function compactPriceHistoryForClient(
     fakeDiscountCount: 0,
     genuineDealCount: 0,
   };
-  if (!isPlainRecord(history)) return empty;
+  if (!isPlainOrDelegatedRecord(history)) return empty;
 
   const points: PriceHistoryPoint[] = [];
   forEachOwnArrayItem(ownProp(history, 'points'), (rawPoint) => {
-    if (!isPlainRecord(rawPoint)) return;
+    if (!isPlainOrDelegatedRecord(rawPoint)) return;
     const productId = ownProp(rawPoint, 'product_id');
     const recordedAt = ownProp(rawPoint, 'recorded_at');
     const price = finiteNumberOrNull(ownProp(rawPoint, 'price'));
@@ -588,7 +557,7 @@ export function compactPriceHistoryForClient(
 
   const byOffer: Record<string, OfferDiscountAnalysis> = {};
   const rawByOffer = ownProp(history, 'byOffer');
-  if (isPlainRecord(rawByOffer)) {
+  if (isPlainOrDelegatedRecord(rawByOffer)) {
     let keys: string[] = [];
     try {
       keys = Object.keys(rawByOffer);
@@ -599,7 +568,7 @@ export function compactPriceHistoryForClient(
       const offerId = keys[i]!;
       if (UNSAFE_KEYS.has(offerId)) continue;
       const rawEntry = ownProp(rawByOffer, offerId);
-      if (!isPlainRecord(rawEntry)) continue;
+      if (!isPlainOrDelegatedRecord(rawEntry)) continue;
       const verdict = ownProp(rawEntry, 'verdict');
       if (typeof verdict !== 'string' || verdict.trim().length === 0) continue;
 
@@ -687,7 +656,7 @@ export function compactReviewsForClient(
 ): ReviewItem[] {
   const out: ReviewItem[] = [];
   forEachOwnArrayItem(reviews, (rawReview) => {
-    if (!isPlainRecord(rawReview)) return;
+    if (!isPlainOrDelegatedRecord(rawReview)) return;
     const id = ownProp(rawReview, 'id');
     if (typeof id !== 'string' || id.trim().length === 0) return;
 
@@ -736,7 +705,7 @@ function compactSpecValue(
     }
     return items.length > 0 ? items : undefined;
   }
-  if (isPlainRecord(value)) {
+  if (isPlainOrDelegatedRecord(value)) {
     if (seen.has(value)) return undefined;
     seen.add(value);
     const out: Record<string, unknown> = {};
@@ -774,7 +743,7 @@ function compactSpecValue(
 export function compactSpecsForExport<
   T extends ProductSpecifications | KeySpecs | Record<string, unknown>,
 >(specs: T | null | undefined): T {
-  if (!isPlainRecord(specs)) return {} as T;
+  if (!isPlainOrDelegatedRecord(specs)) return {} as T;
   const compacted = compactSpecValue(specs, 0, new Set<object>());
-  return (isPlainRecord(compacted) ? compacted : {}) as T;
+  return (isPlainOrDelegatedRecord(compacted) ? compacted : {}) as T;
 }

@@ -13,6 +13,11 @@ import {
   resolveListingPriceCurrency,
   resolveProductImageUrl,
 } from '@/lib/rate-domain-shell';
+import {
+  normalizeZero,
+  safeIsArray,
+  sanitizeLoneSurrogates,
+} from '@/lib/client-guards';
 
 export interface WatchlistItem {
   slug: string;
@@ -44,8 +49,6 @@ const WATCHLIST_CONTROL_CHAR_RE = /\p{Cc}+/gu;
 const HAS_CONTROL_CHAR_RE = /\p{Cc}/u;
 const HAS_LONE_SURROGATE_RE =
   /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
-const LONE_SURROGATE_GLOBAL_RE =
-  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
 const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
 const RADIX_PREFIX_RE = /^[+-]?0[xbo]/i;
 const RESERVED_KEYS = new Set([
@@ -67,14 +70,6 @@ const MAX_STORAGE_BYTES = 262_144;
 const MAX_JSON_DEPTH = 32;
 const MAX_INSPECTED_ITEMS = 1_000;
 
-function safeIsArray(value: unknown): value is readonly unknown[] {
-  try {
-    return Array.isArray(value);
-  } catch {
-    return false;
-  }
-}
-
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   if (!value || typeof value !== 'object' || safeIsArray(value)) {
     return false;
@@ -94,15 +89,6 @@ function ownProp(obj: Record<string, unknown>, key: string): unknown {
   } catch {
     return undefined;
   }
-}
-
-function normalizeZero(value: number): number {
-  return Object.is(value, -0) ? 0 : value;
-}
-
-function sanitizeLoneSurrogates(value: string): string {
-  if (!HAS_LONE_SURROGATE_RE.test(value)) return value;
-  return value.replace(LONE_SURROGATE_GLOBAL_RE, '');
 }
 
 function sliceUtf16Safe(value: string, maxLen: number): string {
