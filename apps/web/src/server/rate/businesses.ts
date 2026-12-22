@@ -71,8 +71,10 @@ import {
   RATE_CACHE_TAGS,
   businessCacheTag,
   canonicalizeCacheParams,
+  merchantCacheTag,
   withRateDataCache,
 } from './cache-tags';
+import { masterReviewCacheTags } from './review-revalidation';
 import {
   getPlacePhotosAdminClient,
   getPlacePhotosReadClient,
@@ -749,6 +751,56 @@ function invalidatePublicBusinessesCache(
   for (const tag of tags) {
     try {
       fn(tag, { expire: 0 });
+    } catch {
+      // Ignore revalidateTag errors outside Next.js request context.
+    }
+  }
+}
+
+/**
+ * Invalidates merchant and surgical review/product Data Cache entries after an
+ * official seller reply is created or updated so `/merchants/[id]` and product
+ * review views do not serve stale replies for up to 30 minutes (DOS/Rate#4616).
+ */
+async function invalidateSellerReplyCache(
+  adminClient: BusinessesClient,
+  targets: {
+    readonly merchantId?: string | null;
+    readonly masterProductId?: string | null;
+    readonly itemId?: string | null;
+  }
+): Promise<void> {
+  const fn = testOverrides?.revalidateTag ?? revalidateTag;
+  const tags = new Set<string>();
+
+  if (targets.merchantId) {
+    const tag = merchantCacheTag(targets.merchantId);
+    if (tag !== 'rate:merchant:') {
+      tags.add(tag);
+    }
+  }
+
+  if (targets.masterProductId || targets.itemId) {
+    try {
+      const rateClient = adminClient.schema('rate') as unknown as Parameters<
+        typeof masterReviewCacheTags
+      >[0];
+      const reviewTags = await masterReviewCacheTags(
+        rateClient,
+        targets.masterProductId ?? null,
+        targets.itemId ?? null
+      );
+      for (const tag of reviewTags) {
+        tags.add(tag);
+      }
+    } catch {
+      // Fail-open: never fail the reply response if cache tag resolution throws.
+    }
+  }
+
+  for (const tag of tags) {
+    try {
+      fn(tag, 'max');
     } catch {
       // Ignore revalidateTag errors outside Next.js request context.
     }
@@ -3650,19 +3702,21 @@ export async function replyToBusinessReview(
     let reviewItemId = asString(reviewRec.item_id);
     const reviewProductId = asString(reviewRec.product_id);
     const reviewMasterProductId: string | null = reviewProductId;
+    let reviewClusterId: string | null = null;
     let reviewMerchantId: string | null = null;
 
     if (reviewProductId) {
       const { data: prodRow } = await adminClient
         .schema('rate')
         .from('products')
-        .select('item_id, merchant_id')
+        .select('item_id, merchant_id, cluster_id')
         .eq('id', reviewProductId)
         .maybeSingle();
       if (prodRow && typeof prodRow === 'object') {
         const prodRec = prodRow as Record<string, unknown>;
         if (!reviewItemId) reviewItemId = asString(prodRec.item_id);
         reviewMerchantId = asString(prodRec.merchant_id);
+        reviewClusterId = asString(prodRec.cluster_id);
       }
     }
 
@@ -3801,6 +3855,12 @@ export async function replyToBusinessReview(
         error: 'Could not save official business reply.',
       };
     }
+
+    await invalidateSellerReplyCache(adminClient, {
+      merchantId: reviewMerchantId,
+      masterProductId: reviewClusterId,
+      itemId: reviewItemId,
+    });
 
     const updatedRec = (updatedReview ?? {}) as Record<string, unknown>;
     return {
