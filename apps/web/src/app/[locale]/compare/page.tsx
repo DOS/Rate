@@ -342,10 +342,12 @@ async function resolveCompareHubPopularPairs(options: {
         limit: 12,
       });
       if (!Array.isArray(fetched) || fetched.length < 2) continue;
-      const fetchedFormatted = fetched.map(withScoringSpecs).map((p) =>
-        withFormattedDisplayName(p, lang, {
-          categorySlug: getMasterProductCategorySlug(p),
-        })
+      const fetchedFormatted = fetched.map((p) =>
+        withCompareCandidateDto(
+          withFormattedDisplayName(p, lang, {
+            categorySlug: getMasterProductCategorySlug(p),
+          })
+        )
       );
       let mergedSlugMap = itemSlugBySlug;
       if (hasItemSlugLookup) {
