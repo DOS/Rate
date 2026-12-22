@@ -531,7 +531,7 @@ function slimRadarDealForClient(
     ownProp(raw, 'claimedDiscountPct')
   );
   const fakeMarkupPct = finitePositiveNumber(ownProp(raw, 'fakeMarkupPct'));
-  const jreviewsScore10 = finitePositiveNumber(ownProp(raw, 'jreviewsScore10'));
+  const expertScore = finitePositiveNumber(ownProp(raw, 'jreviewsScore10'));
   const isOfficialMall = ownProp(raw, 'isOfficialMall') === true;
 
   return {
@@ -556,7 +556,7 @@ function slimRadarDealForClient(
     ...(savingsVsMedianPct !== null ? { savingsVsMedianPct } : {}),
     ...(claimedDiscountPct !== null ? { claimedDiscountPct } : {}),
     ...(fakeMarkupPct !== null ? { fakeMarkupPct } : {}),
-    ...(jreviewsScore10 !== null ? { jreviewsScore10 } : {}),
+    ...(expertScore !== null ? { jreviewsScore10: expertScore } : {}),
   };
 }
 
