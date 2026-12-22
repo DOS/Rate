@@ -1607,12 +1607,21 @@ export default function JReviewsSection({
       };
     });
 
+    const safeStoredWeighted =
+      typeof storedUserRatingWeighted === 'number' &&
+      Number.isFinite(storedUserRatingWeighted) &&
+      storedUserRatingWeighted > 0 &&
+      storedUserRatingWeighted <= 5
+        ? storedUserRatingWeighted
+        : null;
+
     return {
       overall: dualScore.overall,
       isBlended: dualScore.isBlended,
       blendMode: dualScore.blendMode,
       starAnomaly,
-      user: computedUser,
+      user: safeStoredWeighted ?? computedUser,
+      hasStoredWeightedUser: safeStoredWeighted !== null,
       bayesianUser: shownUserScore,
       bayesianConfidence,
       confidenceTier,
@@ -1631,6 +1640,7 @@ export default function JReviewsSection({
     initialReviews,
     averageRating,
     userRatingWeighted,
+    storedUserRatingWeighted,
     ratingScore,
     expertRating,
     effectiveCategorySlug,
@@ -2831,24 +2841,15 @@ export default function JReviewsSection({
     scopeKey: authenticCountScopeKey,
   } = counts;
 
-  const safeStoredUserRatingWeighted =
-    typeof storedUserRatingWeighted === 'number' &&
-    Number.isFinite(storedUserRatingWeighted) &&
-    storedUserRatingWeighted > 0 &&
-    storedUserRatingWeighted <= 5
-      ? storedUserRatingWeighted
-      : null;
-  const summaryUserWeightedAvg =
-    safeStoredUserRatingWeighted ?? liveScores.user;
   const userAvgScoreText =
-    summaryUserWeightedAvg != null
-      ? `★ ${formatRatingValue(summaryUserWeightedAvg, locale, 2)}`
+    liveScores.user != null
+      ? `★ ${formatRatingValue(liveScores.user, locale, 2)}`
       : 'N/A';
   const userScoreTitle =
     counts.authentic > 0
-      ? safeStoredUserRatingWeighted == null &&
+      ? !liveScores.hasStoredWeightedUser &&
         hasUnloadedReviews &&
-        summaryUserWeightedAvg != null
+        liveScores.user != null
         ? t('basedOnAuthenticReviewsLoadedAvg', {
             count: counts.authentic,
             loaded: allReviews.length,
@@ -3343,32 +3344,29 @@ export default function JReviewsSection({
                     <span className="text-xs font-bold tracking-[0.05em] text-fg-secondary uppercase">
                       {t('authenticUserScoreTitle')}
                     </span>
-                    <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
-                      <StarRating
-                        value={liveScores.bayesianUser}
-                        count={
-                          liveScores.bayesianUser != null &&
-                          counts.authentic > 0
-                            ? counts.authentic
-                            : null
-                        }
-                        size="sm"
-                        emptyLabel={t('notAvailableShort')}
-                        testId="jreviews-user-score"
-                        // How the score is computed, kept as a tooltip (DOS/Rate#1528).
-                        title={userScoreTitle}
-                      />
-                      {authenticCountScopeKey &&
-                        liveScores.bayesianUser != null &&
-                        counts.authentic > 0 && (
-                          <span
-                            className="text-[11px] leading-[1.3] text-fg-secondary"
-                            data-testid="jreviews-user-score-scope"
-                          >
-                            ({t(authenticCountScopeKey)})
-                          </span>
-                        )}
-                    </div>
+                    <StarRating
+                      value={liveScores.bayesianUser}
+                      count={
+                        liveScores.bayesianUser != null && counts.authentic > 0
+                          ? counts.authentic
+                          : null
+                      }
+                      size="sm"
+                      emptyLabel={t('notAvailableShort')}
+                      testId="jreviews-user-score"
+                      // How the score is computed, kept as a tooltip (DOS/Rate#1528).
+                      title={userScoreTitle}
+                    />
+                    {authenticCountScopeKey &&
+                      liveScores.bayesianUser != null &&
+                      counts.authentic > 0 && (
+                        <span
+                          className="text-xs text-fg-secondary"
+                          data-testid="jreviews-user-score-scope"
+                        >
+                          ({t(authenticCountScopeKey)})
+                        </span>
+                      )}
                   </div>
 
                   {/* Compact 2x2 criteria bars grid */}

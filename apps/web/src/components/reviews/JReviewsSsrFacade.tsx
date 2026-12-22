@@ -1117,30 +1117,28 @@ export default function JReviewsSsrFacade({
                     <span className="text-xs font-bold tracking-[0.05em] text-fg-secondary uppercase">
                       {t('authenticUserScoreTitle')}
                     </span>
-                    <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
-                      <StarRating
-                        value={shownUserScore}
-                        count={
-                          shownUserScore != null && counts.authentic > 0
-                            ? counts.authentic
-                            : null
-                        }
-                        size="sm"
-                        emptyLabel={t('notAvailableShort')}
-                        testId="jreviews-user-score"
-                        title={userScoreTitle}
-                      />
-                      {authenticCountScopeKey &&
-                        shownUserScore != null &&
-                        counts.authentic > 0 && (
-                          <span
-                            className="text-[11px] leading-[1.3] text-fg-secondary"
-                            data-testid="jreviews-user-score-scope"
-                          >
-                            ({t(authenticCountScopeKey)})
-                          </span>
-                        )}
-                    </div>
+                    <StarRating
+                      value={shownUserScore}
+                      count={
+                        shownUserScore != null && counts.authentic > 0
+                          ? counts.authentic
+                          : null
+                      }
+                      size="sm"
+                      emptyLabel={t('notAvailableShort')}
+                      testId="jreviews-user-score"
+                      title={userScoreTitle}
+                    />
+                    {authenticCountScopeKey &&
+                      shownUserScore != null &&
+                      counts.authentic > 0 && (
+                        <span
+                          className="text-xs text-fg-secondary"
+                          data-testid="jreviews-user-score-scope"
+                        >
+                          ({t(authenticCountScopeKey)})
+                        </span>
+                      )}
                   </div>
 
                   {summaryCriteria.length > 0 && (
