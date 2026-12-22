@@ -532,17 +532,20 @@ export function isMissingReviewerSchemaError(error: unknown): boolean {
   if (!error || typeof error !== 'object') return false;
   const record = error as Record<string, unknown>;
   const code = typeof record.code === 'string' ? record.code.trim() : '';
+  if (/^PGRST00\d$/i.test(code)) {
+    return false;
+  }
   if (EXPERT_CITATIONS_MISSING_SCHEMA_CODES.has(code)) {
     return true;
   }
   const status = typeof record.status === 'number' ? record.status : null;
+  if (status === 503) return false;
   if (status === 404) return true;
   const message =
     typeof record.message === 'string' ? record.message.toLowerCase() : '';
   return (
     message.includes('does not exist') ||
-    message.includes('could not find the table') ||
-    message.includes('schema cache')
+    message.includes('could not find the table')
   );
 }
 

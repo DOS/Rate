@@ -470,7 +470,10 @@ export default async function BusinessProfilePage({
     getCachedPopulatedCategorySlugs().catch(() => [] as string[]),
   ]);
 
-  if (detailResult.status === 'degraded') {
+  if (
+    detailResult.status === 'degraded' ||
+    (detailResult.status === 'ok' && detailResult.degraded)
+  ) {
     throw new RateDataUnavailableError(
       'Public business detail unavailable during ISR render',
       null

@@ -512,6 +512,35 @@ describe('Vercel ISR revalidate & CDN budget guard (DOS/Rate#4610)', () => {
       'getPublicReviewerProfile must throw RateDataUnavailableError when expert_sources fails transiently after PGRST205 fallback'
     );
 
+    const pgrst002Client = {
+      from: () => ({
+        select: () => ({
+          eq: () => ({
+            eq: () => ({
+              limit: async () => ({
+                data: null,
+                error: {
+                  code: 'PGRST002',
+                  status: 503,
+                  message:
+                    'Could not query the database for the schema cache. Retrying.',
+                },
+              }),
+            }),
+          }),
+        }),
+      }),
+    };
+
+    await assert.rejects(
+      () =>
+        getPublicReviewerProfile('rtings', {
+          client: pgrst002Client as never,
+        }),
+      (err: unknown) => err instanceof RateDataUnavailableError,
+      'getPublicReviewerProfile must treat PGRST002 schema-cache outage as RateDataUnavailableError, not missing schema'
+    );
+
     const missingBothEmptyClient = {
       from: () => ({
         select: () => ({
