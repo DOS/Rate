@@ -12,6 +12,7 @@ import { Input } from '@/components/ui/input';
 import { parseCompareToken } from '@/lib/item-compare';
 import {
   formatCompactViewCount,
+  resolveHubPreviewItemHref,
   type LeaderboardHubCategoryPreview,
 } from '@/lib/leaderboard-hub';
 import {
@@ -332,7 +333,7 @@ export default function LeaderboardHubSsrFacade({
     hotCategories.length > 0 ? hotCategories : pickerOptions.slice(0, 4)
   ).slice(0, 3);
 
-  const hasViewStats = safePreviews.some((p) => p.viewCount > 0);
+  const hasViewStats = safePreviews.some((p) => (p.viewCount ?? 0) > 0);
   const rankHintText = hasViewStats
     ? t('pickerRankHintViews')
     : t('pickerRankHintActivity');
@@ -511,10 +512,11 @@ export default function LeaderboardHubSsrFacade({
             const itemCountLabel = t('hubItemCount', {
               count: preview.totalCount,
             });
+            const previewViews = preview.viewCount ?? 0;
             const viewsShortLabel =
-              preview.viewCount > 0
+              previewViews > 0
                 ? t('pickerViewsShort', {
-                    views: formatCompactViewCount(preview.viewCount, locale),
+                    views: formatCompactViewCount(previewViews, locale),
                   })
                 : null;
             const viewFullAriaLabel = t('hubViewFullAria', {
@@ -592,7 +594,7 @@ export default function LeaderboardHubSsrFacade({
                       </span>
                       <div className={styles.hubItemMain}>
                         <IntentLink
-                          href={item.productHref}
+                          href={resolveHubPreviewItemHref(preview.slug, item)}
                           data-slot="link"
                           className={styles.hubItemLink}
                         >
