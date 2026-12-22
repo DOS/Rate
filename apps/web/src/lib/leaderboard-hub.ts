@@ -83,21 +83,44 @@ export interface LeaderboardHubPreviewItem {
   readonly defaultVariantId?: string | null;
   readonly name: string;
   readonly brand?: string;
-  readonly productHref: string;
+  readonly productHref?: string;
   readonly thumbnail?: string;
-  readonly userScore5: number;
+  readonly userScore5?: number;
   readonly expertScore10?: number | null;
   readonly expertScoreOrigin?: ExpertScoreOrigin | null;
-  readonly authenticCount: number;
+  readonly authenticCount?: number;
   readonly priceText?: string | null;
 }
 
 export interface LeaderboardHubCategoryPreview {
   readonly slug: CanonicalCategorySlug;
   readonly totalCount: number;
-  readonly viewCount: number;
-  readonly activityScore: number;
+  readonly viewCount?: number;
+  readonly activityScore?: number;
   readonly items: readonly LeaderboardHubPreviewItem[];
+}
+
+/**
+ * Default canonical href for a hub preview item (`/${categorySlug}/${slug}`),
+ * used to omit redundant `productHref` strings from serialized RSC payloads
+ * (DOS/Rate#4596).
+ */
+export function defaultHubPreviewItemHref(
+  categorySlug: CanonicalCategorySlug,
+  slug: string
+): string {
+  const safeSlug = typeof slug === 'string' ? slug.trim() : '';
+  return safeSlug
+    ? `/${categorySlug}/${encodeURIComponent(safeSlug)}`
+    : `/${categorySlug}`;
+}
+
+/** Resolves a hub preview item's href from explicit `productHref` or default route. */
+export function resolveHubPreviewItemHref(
+  categorySlug: CanonicalCategorySlug,
+  item: Pick<LeaderboardHubPreviewItem, 'slug' | 'productHref'>
+): string {
+  return item.productHref || defaultHubPreviewItemHref(categorySlug, item.slug);
 }
 
 export function formatCompactViewCount(

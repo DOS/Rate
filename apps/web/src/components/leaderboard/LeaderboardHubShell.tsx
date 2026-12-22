@@ -31,6 +31,7 @@ import type {
 import {
   formatCompactViewCount,
   normalizeCategorySearchText,
+  resolveHubPreviewItemHref,
   type LeaderboardHubCategoryPreview,
 } from '@/lib/leaderboard-hub';
 import {
@@ -441,7 +442,7 @@ const HubCategoryCard = memo(function HubCategoryCard({
             </span>
             <div className={styles.hubItemMain}>
               <IntentLink
-                href={item.productHref}
+                href={resolveHubPreviewItemHref(preview.slug, item)}
                 data-slot="link"
                 className={styles.hubItemLink}
               >
@@ -614,7 +615,7 @@ export default function LeaderboardHubShell(props: LeaderboardHubShellProps) {
     const map = new Map<CanonicalCategorySlug, number>();
     if (hubPreviews) {
       for (const preview of hubPreviews) {
-        map.set(preview.slug, preview.viewCount);
+        map.set(preview.slug, preview.viewCount ?? 0);
       }
     }
     return map;
@@ -649,7 +650,7 @@ export default function LeaderboardHubShell(props: LeaderboardHubShellProps) {
           iconName: tab.iconName,
           label: tab.label,
           count: preview.totalCount,
-          viewCount: preview.viewCount,
+          viewCount: preview.viewCount ?? 0,
         });
         if (out.length >= 4) break;
       }
@@ -659,7 +660,7 @@ export default function LeaderboardHubShell(props: LeaderboardHubShellProps) {
   }, [hubPreviews, tabBySlug, pickerOptions]);
 
   const hasViewStats = useMemo(
-    () => hubPreviews?.some((p) => p.viewCount > 0) ?? false,
+    () => hubPreviews?.some((p) => (p.viewCount ?? 0) > 0) ?? false,
     [hubPreviews]
   );
 
@@ -852,10 +853,11 @@ export default function LeaderboardHubShell(props: LeaderboardHubShellProps) {
               const tab = tabBySlug.get(preview.slug);
               const catIconName = tab?.iconName ?? 'folder2Open';
               const catLabel = tab?.label ?? preview.slug;
+              const previewViews = preview.viewCount ?? 0;
               const viewsShortLabel =
-                preview.viewCount > 0
+                previewViews > 0
                   ? t('pickerViewsShort', {
-                      views: formatCompactViewCount(preview.viewCount, locale),
+                      views: formatCompactViewCount(previewViews, locale),
                     })
                   : null;
               return (

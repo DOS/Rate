@@ -32,12 +32,13 @@ import LazyLeaderboardHubShell from '@/components/leaderboard/LazyLeaderboardHub
 import LeaderboardHubSsrFacade from '@/components/leaderboard/LeaderboardHubSsrFacade';
 import ClientMessages from '@/components/providers/ClientMessages';
 import JsonLd from '@/components/seo/JsonLd';
+import { formatNumber } from '@/lib/locale-format';
 import { withFormattedDisplayName } from '@/lib/product-display-title';
 
 // Cached: the page renders the default tab, and LeaderboardExplorer applies
 // ?cat= / ?criterion= in the browser, so no request data is read here
-// (DOS/Rate#508).
-export const revalidate = 60;
+// (DOS/Rate#508, #4596).
+export const revalidate = 300;
 
 interface PageProps {
   params: Promise<{ locale: string }>;
@@ -104,13 +105,17 @@ export default async function LeaderboardPage({ params }: PageProps) {
       // falls back to authentic review + product count activity.
       getLeaderboardCategoryViewCounts(),
     ]);
-  // Back in one best-rated-first list, ordered by the shown rating
-  // (displayedScore5) then composite, matching the visible ranking (#1647).
-  const allProducts = productsByCategory.flat().map((p) =>
-    withFormattedDisplayName(p, resolvedLocale, {
-      categorySlug: getMasterProductCategorySlug(p),
-    })
-  );
+  // Format display titles once per category so both the ItemList and Top-5 hub
+  // previews reuse the same formatted rows without double formatting (#4596).
+  const formattedByCategory = productsByCategory.map((rows, idx) => {
+    const categorySlug = VALID_LEADERBOARD_CATEGORIES[idx]!;
+    return rows.map((p) =>
+      withFormattedDisplayName(p, resolvedLocale, {
+        categorySlug: categorySlug,
+      })
+    );
+  });
+  const allProducts = formattedByCategory.flat();
   const itemFilteredCounts = sumCountsByItemRow(
     allProducts,
     filteredReviewCounts
@@ -125,10 +130,11 @@ export default async function LeaderboardPage({ params }: PageProps) {
     categoryCounts[slug] = (categoryCounts[slug] ?? 0) + 1;
   }
   const hubPreviews = buildLeaderboardHubPreviews(
-    productsByCategory,
+    formattedByCategory,
     resolvedLocale,
     filteredReviewCounts,
-    categoryViewCounts
+    categoryViewCounts,
+    { namesFormatted: true }
   );
 
   const copy = {
@@ -283,7 +289,7 @@ export default async function LeaderboardPage({ params }: PageProps) {
                 >
                   <span className="inline-flex items-baseline gap-[6px]">
                     <span className="rate-tabular font-mono text-[15px] font-bold text-ink-info">
-                      {products.length}
+                      {formatNumber(products.length, resolvedLocale)}
                     </span>
                     <span className="text-fg-secondary">
                       {copy.statProducts}

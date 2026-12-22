@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import { afterEach, beforeEach, mock, test } from 'node:test';
 import type { MasterProduct } from '@repo/shared-data';
 import { resetRateClientForTests } from '@/lib/rate-api';
+import { VALID_LEADERBOARD_CATEGORIES } from '@/lib/leaderboard-engine';
+import { resolveHubPreviewItemHref } from '@/lib/leaderboard-hub';
 import {
   DEFAULT_LEADERBOARD_CATEGORY,
   buildLeaderboardCategoryPayload,
@@ -831,6 +833,21 @@ test('buildLeaderboardHubPreviews omits empty/null optional fields and default/s
       `minimal item must omit ${omittedKey}`
     );
   }
+  // Cross-category inferred href (/bank-savings/vietcombank != /smartphones/vietcombank) is preserved.
+  assert.equal(
+    resolveHubPreviewItemHref(previews[0]!.slug, orgItem),
+    '/bank-savings/vietcombank'
+  );
+  assert.equal(
+    Object.hasOwn(previews[0]!, 'activityScore'),
+    false,
+    'hub preview must omit internal-only activityScore'
+  );
+  assert.equal(
+    Object.hasOwn(previews[0]!, 'viewCount'),
+    false,
+    'hub preview must omit zero viewCount'
+  );
   assert.equal(orgItem.userScore5, 4.5);
   assert.equal(orgItem.authenticCount, 15);
 
@@ -887,15 +904,32 @@ test('buildLeaderboardHubPreviews omits empty/null optional fields and default/s
         item_slug: null,
         variant_count: 1,
         default_variant_id: `00000000-0000-4000-8000-${String(catIdx * 10 + itemIdx).padStart(12, '0')}`,
-        metadata: {},
+        metadata: { category_slug: VALID_LEADERBOARD_CATEGORIES[catIdx] },
       })) as unknown as MasterProduct[]
   );
 
   const slimPreviews = buildLeaderboardHubPreviews(fullCategoryBatch, 'vi', {});
   assert.equal(slimPreviews.length, 38);
+  for (const preview of slimPreviews) {
+    assert.equal(Object.hasOwn(preview, 'activityScore'), false);
+    assert.equal(Object.hasOwn(preview, 'viewCount'), false);
+    for (const item of preview.items) {
+      assert.equal(
+        Object.hasOwn(item, 'productHref'),
+        false,
+        `default canonical productHref must be omitted for ${preview.slug}/${item.slug}`
+      );
+      assert.equal(
+        resolveHubPreviewItemHref(preview.slug, item),
+        `/${preview.slug}/${item.slug}`
+      );
+    }
+  }
   const slimBytes = Buffer.byteLength(JSON.stringify(slimPreviews), 'utf8');
   const legacyExpanded = slimPreviews.map((preview) => ({
     ...preview,
+    viewCount: preview.viewCount ?? 0,
+    activityScore: 100,
     items: preview.items.map((item) => ({
       id: item.id,
       slug: item.slug,
@@ -904,18 +938,18 @@ test('buildLeaderboardHubPreviews omits empty/null optional fields and default/s
       defaultVariantId: item.defaultVariantId ?? item.id,
       name: item.name,
       brand: item.brand ?? '',
-      productHref: item.productHref,
+      productHref: resolveHubPreviewItemHref(preview.slug, item),
       thumbnail: item.thumbnail ?? '',
-      userScore5: item.userScore5,
+      userScore5: item.userScore5 ?? 0,
       expertScore10: item.expertScore10 ?? null,
-      authenticCount: item.authenticCount,
+      authenticCount: item.authenticCount ?? 0,
       priceText: item.priceText ?? null,
     })),
   }));
   const legacyBytes = Buffer.byteLength(JSON.stringify(legacyExpanded), 'utf8');
   assert.ok(
-    slimBytes < legacyBytes * 0.78,
-    `Expected >= 22% Flight JSON payload reduction across 190 hub items (slim=${slimBytes}B, legacy=${legacyBytes}B)`
+    slimBytes < legacyBytes * 0.65,
+    `Expected >= 35% Flight JSON payload reduction across 190 hub items (slim=${slimBytes}B, legacy=${legacyBytes}B)`
   );
 });
 

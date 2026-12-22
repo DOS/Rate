@@ -25,6 +25,12 @@ import {
 import ProductCard, {
   type ProductCardProps,
 } from '@/components/product/ProductCard';
+import CatalogProductGrid from '@/components/catalog/CatalogProductGrid';
+import { toCatalogGridCardItem } from '@/components/catalog/catalog-grid-item';
+import CatalogMessages, {
+  pickCatalogClientMessages,
+} from '@/components/catalog/CatalogMessages';
+import { pickClientMessages } from '@/lib/client-messages';
 import {
   compactCatalogCardFallbacks,
   compactCatalogCardProduct,
@@ -1696,6 +1702,22 @@ function run() {
     join(webSrcDir, 'components/product/compact-catalog-card.ts'),
     'utf8'
   );
+  const catalogGridSrc = readFileSync(
+    join(webSrcDir, 'components/catalog/CatalogProductGrid.tsx'),
+    'utf8'
+  );
+  const catalogGridItemSrc = readFileSync(
+    join(webSrcDir, 'components/catalog/catalog-grid-item.ts'),
+    'utf8'
+  );
+  const catalogMessagesSrc = readFileSync(
+    join(webSrcDir, 'components/catalog/CatalogMessages.tsx'),
+    'utf8'
+  );
+  const catalogMessagesProviderSrc = readFileSync(
+    join(webSrcDir, 'components/catalog/CatalogMessagesProvider.tsx'),
+    'utf8'
+  );
   const testSrc = readFileSync(fileURLToPath(import.meta.url), 'utf8');
 
   const itemListIdx = pageSrc.indexOf("'@type': 'ItemList'");
@@ -1710,6 +1732,9 @@ function run() {
     'compactCatalogSidebarCategories',
     'compactCatalogToolbarRows',
     'compactCatalogToolbarRadar',
+    'CatalogProductGrid',
+    'toCatalogGridCardItem',
+    'CatalogMessages',
   ]) {
     assert.ok(pageSrc.includes(sym), `smartphones/page.tsx must wire ${sym}`);
   }
@@ -1719,8 +1744,9 @@ function run() {
     'smartphones/page.tsx must pass compactCatalogSidebarCategories(visibleSidebarCategories) to <LazyListSidebarOne>'
   );
   assert.ok(
-    pageSrc.includes('<div key={item.slug || item.id}>'),
-    'smartphones/page.tsx must use key={item.slug || item.id} on the catalog grid card wrapper div (#4036)'
+    pageSrc.includes('item.slug || item.id') &&
+      catalogGridSrc.includes('<div key={item.key}>'),
+    'smartphones/page.tsx and CatalogProductGrid must use slug-first item.slug || item.id keys (#4036, #4598)'
   );
   assert.equal(
     pageSrc.includes('<div key={item.id}>'),
@@ -1740,8 +1766,37 @@ function run() {
     'smartphones/page.tsx must omit dealRadar prop on <LazyCategoryCatalogToolbar> so initial Flight drops the 11.4 KB radar blob (#4036)'
   );
   assert.ok(
-    pageSrc.includes('radarSignal={getRadarSignal(radarIndex, item.slug)}'),
-    'smartphones/page.tsx must keep server-side radarIndex for <ProductCard radarSignal={...} />'
+    pageSrc.includes('getRadarSignal(radarIndex, item.slug)'),
+    'smartphones/page.tsx must keep server-side radarIndex for catalog grid cards'
+  );
+  assert.equal(
+    pageSrc.includes('description: item.description'),
+    false,
+    'smartphones/page.tsx must omit deprecated unused description prop from catalog card payloads (#4598)'
+  );
+  assert.match(
+    pageSrc,
+    /export async function generateMetadata[\s\S]*?await Promise\.all\(\[\s*params,\s*searchParams,\s*getCachedCategoryDirectoryFacets\('smartphones'\)/,
+    'generateMetadata must parallelize params, searchParams, and facets in Promise.all (#4598)'
+  );
+  assert.match(
+    pageSrc,
+    /export default async function SmartphonesCatalogPage[\s\S]*?await Promise\.all\(\[params,\s*searchParams\]\)/,
+    'SmartphonesCatalogPage must parallelize params and searchParams in Promise.all (#4598)'
+  );
+  const catalogContentStart = pageSrc.indexOf(
+    'export async function CategoryCatalogContent'
+  );
+  const catalogContentMainPromiseAll = pageSrc.indexOf(
+    'getCachedCategoryDirectoryFacets(categorySlug)',
+    catalogContentStart
+  );
+  assert.equal(
+    pageSrc
+      .slice(catalogContentStart, catalogContentMainPromiseAll)
+      .includes("await getTranslations({ locale, namespace: 'catalog' })"),
+    false,
+    'CategoryCatalogContent must not sequentially await catalog translations before the main Promise.all (#4598)'
   );
   const lazyToolbarBlockMatch = pageSrc.match(
     /<LazyCategoryCatalogToolbar\b[\s\S]*?<\/LazyCategoryCatalogToolbar>/
@@ -1795,10 +1850,191 @@ function run() {
       ),
     'ProductCard must omit optional client-boundary props via conditional spread so React Flight never serializes "$undefined"'
   );
+  // 9. #4598 CatalogProductGrid client boundary + CatalogMessages delta savings & SSR parity
+  const gridRows54 = Array.from({ length: 54 }, (_, idx) =>
+    makeRichCatalogRow(idx + 1)
+  );
+  const gridRadarIndex = buildRadarIndex(
+    compactCatalogToolbarRadar(
+      makeRichRadar(gridRows54),
+      gridRows54.map((r) => r.slug)
+    )
+  );
+  const gridCards54 = gridRows54.map((row) => {
+    const compactedRow = compactCatalogCardProduct(row, {
+      categorySlug: 'smartphones',
+    });
+    const fullProps = buildPropsFromRow(
+      compactedRow,
+      'smartphones',
+      'vi',
+      gridRadarIndex,
+      true
+    );
+    const { radarSignal, description: _ignoredDesc, ...restProps } = fullProps;
+    const compactedProps = compactCatalogCardProps(restProps);
+    const wireItem = toCatalogGridCardItem(
+      compactedRow.slug || compactedRow.id,
+      compactedProps,
+      radarSignal,
+      '/smartphones'
+    );
+    return { compactedProps, radarSignal, wireItem };
+  });
+  const gridWireBytes = Buffer.byteLength(
+    JSON.stringify(gridCards54.map((entry) => entry.wireItem)),
+    'utf8'
+  );
+  const fullGridPropsBytes = Buffer.byteLength(
+    JSON.stringify(
+      gridCards54.map((entry) => ({
+        ...entry.compactedProps,
+        radarSignal: entry.radarSignal,
+      }))
+    ),
+    'utf8'
+  );
+  assert.ok(
+    gridWireBytes < fullGridPropsBytes && gridWireBytes < 45_000,
+    `Expected 54 slim CatalogGridCardItem payloads < full props and < 45 KB, got ${gridWireBytes}B (vs ${fullGridPropsBytes}B)`
+  );
+  for (const entry of gridCards54) {
+    assert.equal(
+      'description' in (entry.wireItem as unknown as Record<string, unknown>),
+      false,
+      'CatalogGridCardItem must omit deprecated description field'
+    );
+    assert.equal(
+      'categoryPath' in (entry.wireItem as unknown as Record<string, unknown>),
+      false,
+      'CatalogGridCardItem must omit grid-level categoryPath field'
+    );
+    assert.equal(
+      'verified' in (entry.wireItem as unknown as Record<string, unknown>),
+      false,
+      'CatalogGridCardItem must omit grid-level verified field'
+    );
+  }
+
+  for (const locale of LOCALES) {
+    const localeMsgs = messagesForLocale(locale);
+    const sharedMsgs = pickClientMessages(localeMsgs);
+    const sampleItems = gridCards54.slice(0, 6);
+    const gridHtml = renderToStaticMarkup(
+      React.createElement(
+        AppRouterContext.Provider,
+        { value: mockRouter },
+        React.createElement(
+          IntlProvider,
+          {
+            locale,
+            messages: sharedMsgs,
+            timeZone: 'Asia/Ho_Chi_Minh',
+          },
+          React.createElement(
+            CatalogMessages,
+            {
+              messages: localeMsgs,
+              categorySlug: 'smartphones',
+            },
+            React.createElement(CatalogProductGrid, {
+              categoryPath: '/smartphones',
+              items: sampleItems.map((entry) => entry.wireItem),
+            })
+          )
+        )
+      )
+    );
+    const directHtml = renderToStaticMarkup(
+      React.createElement(
+        AppRouterContext.Provider,
+        { value: mockRouter },
+        React.createElement(
+          IntlProvider,
+          {
+            locale,
+            messages: localeMsgs,
+            timeZone: 'Asia/Ho_Chi_Minh',
+          },
+          React.createElement(
+            'div',
+            { className: 'rate-catalog-grid' },
+            sampleItems.map((entry) =>
+              React.createElement(
+                'div',
+                { key: entry.wireItem.key },
+                React.createElement(ProductCard, {
+                  ...entry.compactedProps,
+                  radarSignal: entry.radarSignal,
+                })
+              )
+            )
+          )
+        )
+      )
+    );
+    assert.equal(
+      gridHtml,
+      directHtml,
+      `CatalogMessages + CatalogProductGrid SSR HTML must match direct ProductCard grid byte-for-byte (${locale})`
+    );
+    assert.ok(
+      gridHtml.includes('rate-stars') && !gridHtml.includes('/10'),
+      `CatalogProductGrid must preserve 5-star ratings with zero /10 display (${locale})`
+    );
+
+    const legacyCatalogMsgs = pickClientMessages(localeMsgs, 'catalog', {
+      categorySlug: 'smartphones',
+    });
+    const deltaCatalogMsgs = pickCatalogClientMessages(
+      localeMsgs,
+      'smartphones'
+    );
+    for (const sharedKey of [
+      'rate',
+      'errors',
+      'compare',
+      'deals',
+      'watchlist',
+      'starRating',
+    ]) {
+      assert.equal(
+        sharedKey in deltaCatalogMsgs,
+        false,
+        `pickCatalogClientMessages must omit shared "${sharedKey}" namespace (${locale})`
+      );
+    }
+    assert.ok(
+      deltaCatalogMsgs.catalog &&
+        deltaCatalogMsgs.productCard &&
+        deltaCatalogMsgs.saleState,
+      `pickCatalogClientMessages must keep catalog, productCard, and saleState (${locale})`
+    );
+    const legacyMsgBytes = Buffer.byteLength(
+      JSON.stringify(legacyCatalogMsgs),
+      'utf8'
+    );
+    const deltaMsgBytes = Buffer.byteLength(
+      JSON.stringify(deltaCatalogMsgs),
+      'utf8'
+    );
+    assert.ok(
+      deltaMsgBytes < legacyMsgBytes,
+      `CatalogMessages delta (${deltaMsgBytes}B) must be smaller than full ClientMessages catalog scope (${legacyMsgBytes}B) (${locale})`
+    );
+  }
+  console.log(
+    `  54-item CatalogProductGrid wire: ${gridWireBytes}B (${(gridWireBytes / 54).toFixed(0)}B/card)`
+  );
+
   for (const [label, src] of [
     ['compact-catalog-card.ts', helperSrc],
     ['list-sidebar-one.tsx', sidebarSrc],
     ['smartphones/page.tsx', pageSrc],
+    ['CatalogProductGrid.tsx', catalogGridSrc],
+    ['catalog-grid-item.ts', catalogGridItemSrc],
+    ['CatalogMessages.tsx', catalogMessagesSrc],
+    ['CatalogMessagesProvider.tsx', catalogMessagesProviderSrc],
     ['catalog-cwv-payload.test.ts', testSrc],
   ] as const) {
     assert.doesNotMatch(

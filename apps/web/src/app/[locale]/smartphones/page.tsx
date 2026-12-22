@@ -22,7 +22,11 @@ import {
 } from '@/lib/place-details';
 import { isRecordAutomatedBenchmarkOnly } from '@/lib/expert-citations';
 import type { Metadata } from 'next';
-import { getTranslations, setRequestLocale } from 'next-intl/server';
+import {
+  getMessages,
+  getTranslations,
+  setRequestLocale,
+} from 'next-intl/server';
 import { CatalogUiIcon } from '@/components/elementary/CatalogUiIcon';
 import { IntentLink } from '@/components/elementary/IntentLink';
 import StoreBadge from '@/components/elementary/StoreBadge';
@@ -85,7 +89,8 @@ import {
   resolveRadarProductHref,
 } from '@/lib/deal-radar';
 import { deviceImageSrcSet } from '@/lib/device-images';
-import ProductCard from '@/components/product/ProductCard';
+import CatalogProductGrid from '@/components/catalog/CatalogProductGrid';
+import { toCatalogGridCardItem } from '@/components/catalog/catalog-grid-item';
 import {
   compactCatalogCardProduct,
   compactCatalogCardProps,
@@ -119,7 +124,7 @@ import {
   relationFilterParamName,
   type RelationTypeCode,
 } from '@repo/shared-data/rules';
-import ClientMessages from '@/components/providers/ClientMessages';
+import CatalogMessages from '@/components/catalog/CatalogMessages';
 import CatalogSortDropdown from '../components/catalog-sort-dropdown';
 import { productImageUrl, usableImageUrls } from '@/lib/rate-domain-core';
 import {
@@ -163,11 +168,13 @@ export async function generateMetadata({
   params: Promise<{ locale: string }>;
   searchParams: Promise<SearchParamsInput>;
 }): Promise<Metadata> {
-  const { locale } = await params;
+  const [{ locale }, resolvedSearch, facets] = await Promise.all([
+    params,
+    searchParams,
+    getCachedCategoryDirectoryFacets('smartphones'),
+  ]);
   const t = await getTranslations({ locale, namespace: 'catalog' });
-  const facets = await getCachedCategoryDirectoryFacets('smartphones');
   const totalModels = facets.totalUnfiltered;
-  const resolvedSearch = await searchParams;
   const canonicalUrl = catalogCanonicalUrl('/smartphones', resolvedSearch);
   const robots = catalogRobotsMetadata(resolvedSearch, ['page'], {
     totalItems: totalModels,
@@ -563,7 +570,6 @@ export async function CategoryCatalogContent({
   defaultCategorySlug?: string;
   basePath?: string;
 }) {
-  const t = await getTranslations({ locale, namespace: 'catalog' });
   const categorySlug =
     getSingleParam(rawSearch.category) || defaultCategorySlug;
   const q = getSingleParam(rawSearch.q).trim();
@@ -637,55 +643,13 @@ export async function CategoryCatalogContent({
   const sortParam = (getSingleParam(rawSearch.sort) ||
     'default') as ProductSortOption;
   const matchedSort = visibleSortOptions.find((s) => s.value === sortParam);
-  const currentSortOption: { value: ProductSortOption; label: string } = {
-    value: matchedSort ? matchedSort.value : 'default',
-    label: t(`sortOptions.${matchedSort ? matchedSort.value : 'default'}`),
-  };
+  const currentSortValue: ProductSortOption = matchedSort
+    ? matchedSort.value
+    : 'default';
 
-  const [
-    relationMatchedItemIds,
-    locationMatchedItemIds,
-    sectorMatchedItemIds,
-    bankTypeMatchedItemIds,
-    hostingProviderTypeMatchedItemIds,
-    telecomProviderTypeMatchedItemIds,
-  ] = await Promise.all([
-    hasRelationFilter
-      ? getItemIdsByRelationFilters(activeRelationFilters)
-      : Promise.resolve(undefined),
-    isPlaceCatalog && activeProvince
-      ? getPlaceItemIdsByLocation(categorySlug, activeProvince, activeDistrict)
-      : Promise.resolve(undefined),
-    isChainCatalog && activeSector
-      ? getChainItemIdsBySector(activeSector)
-      : Promise.resolve(undefined),
-    isBankCatalog && activeBankType
-      ? getBankItemIdsByType(activeBankType).catch(() => [])
-      : Promise.resolve(undefined),
-    isHostingProviderCatalog && activeHostingProviderType
-      ? getHostingProviderItemIdsByType(activeHostingProviderType).catch(
-          () => []
-        )
-      : Promise.resolve(undefined),
-    isTelecomProviderCatalog && activeTelecomProviderType
-      ? getTelecomProviderItemIdsByType(activeTelecomProviderType).catch(
-          () => []
-        )
-      : Promise.resolve(undefined),
-  ]);
-  const combinedItemIds = intersectItemIdFilters(
-    relationMatchedItemIds,
-    locationMatchedItemIds,
-    sectorMatchedItemIds,
-    bankTypeMatchedItemIds,
-    hostingProviderTypeMatchedItemIds,
-    telecomProviderTypeMatchedItemIds
-  );
-
-  const filterParams: MasterProductFilterParams = {
+  const baseFilterParams: Omit<MasterProductFilterParams, 'itemIds'> = {
     categorySlug,
     brands: activeBrands.length > 0 ? activeBrands : undefined,
-    itemIds: combinedItemIds,
     search: q || undefined,
     minPrice: minPrice > 0 ? minPrice : undefined,
     maxPrice: maxPrice > 0 ? maxPrice : undefined,
@@ -702,7 +666,7 @@ export async function CategoryCatalogContent({
     has5g: has5g ? true : undefined,
     hasNfc: hasNfc ? true : undefined,
     maxScreenSizeInch: compactScreen ? 6.2 : undefined,
-    sort: currentSortOption.value,
+    sort: currentSortValue,
     limit: CATALOG_PAGE_SIZE + 1,
     offset: (page - 1) * CATALOG_PAGE_SIZE,
   };
@@ -715,6 +679,75 @@ export async function CategoryCatalogContent({
     isPlainListing(params)
       ? getCachedMasterProducts(params)
       : getMasterProducts(params);
+
+  const loadPageRows = async () => {
+    const hasItemIdFilter =
+      hasRelationFilter ||
+      (isPlaceCatalog && Boolean(activeProvince)) ||
+      (isChainCatalog && Boolean(activeSector)) ||
+      (isBankCatalog && Boolean(activeBankType)) ||
+      (isHostingProviderCatalog && Boolean(activeHostingProviderType)) ||
+      (isTelecomProviderCatalog && Boolean(activeTelecomProviderType));
+    let combinedItemIds: string[] | undefined;
+    if (hasItemIdFilter) {
+      const [
+        relationMatchedItemIds,
+        locationMatchedItemIds,
+        sectorMatchedItemIds,
+        bankTypeMatchedItemIds,
+        hostingProviderTypeMatchedItemIds,
+        telecomProviderTypeMatchedItemIds,
+      ] = await Promise.all([
+        hasRelationFilter
+          ? getItemIdsByRelationFilters(activeRelationFilters)
+          : Promise.resolve(undefined),
+        isPlaceCatalog && activeProvince
+          ? getPlaceItemIdsByLocation(
+              categorySlug,
+              activeProvince,
+              activeDistrict
+            )
+          : Promise.resolve(undefined),
+        isChainCatalog && activeSector
+          ? getChainItemIdsBySector(activeSector)
+          : Promise.resolve(undefined),
+        isBankCatalog && activeBankType
+          ? getBankItemIdsByType(activeBankType).catch(() => [])
+          : Promise.resolve(undefined),
+        isHostingProviderCatalog && activeHostingProviderType
+          ? getHostingProviderItemIdsByType(activeHostingProviderType).catch(
+              () => []
+            )
+          : Promise.resolve(undefined),
+        isTelecomProviderCatalog && activeTelecomProviderType
+          ? getTelecomProviderItemIdsByType(activeTelecomProviderType).catch(
+              () => []
+            )
+          : Promise.resolve(undefined),
+      ]);
+      combinedItemIds = intersectItemIdFilters(
+        relationMatchedItemIds,
+        locationMatchedItemIds,
+        sectorMatchedItemIds,
+        bankTypeMatchedItemIds,
+        hostingProviderTypeMatchedItemIds,
+        telecomProviderTypeMatchedItemIds
+      );
+    }
+    const filterParams: MasterProductFilterParams = {
+      ...baseFilterParams,
+      itemIds: combinedItemIds,
+    };
+    // RATE_ITEM_MODEL on: one card per Item, so the page is cut after
+    // grouping every matching variant (DOS/Rate#1155); off: as before.
+    return getItemCatalogPage(
+      (offset, limit) => readVariants({ ...filterParams, limit, offset }),
+      filterParams.offset ?? 0,
+      filterParams.limit ?? CATALOG_PAGE_SIZE + 1,
+      filterParams.sort
+    ).then((itemRows) => itemRows ?? readVariants(filterParams));
+  };
+
   const [
     facets,
     relationFacets,
@@ -725,9 +758,11 @@ export async function CategoryCatalogContent({
     telecomProviderTypeFacets,
     pageRows,
     categoryDealRadar,
+    t,
     tNav,
     tDetail,
     tCategories,
+    messages,
     platformStats,
   ] = await Promise.all([
     getCachedCategoryDirectoryFacets(categorySlug),
@@ -749,14 +784,7 @@ export async function CategoryCatalogContent({
     isTelecomProviderCatalog
       ? getCachedTelecomProviderTypeFacets().catch(() => [])
       : Promise.resolve([]),
-    // RATE_ITEM_MODEL on: one card per Item, so the page is cut after
-    // grouping every matching variant (DOS/Rate#1155); off: as before.
-    getItemCatalogPage(
-      (offset, limit) => readVariants({ ...filterParams, limit, offset }),
-      filterParams.offset ?? 0,
-      filterParams.limit ?? CATALOG_PAGE_SIZE + 1,
-      filterParams.sort
-    ).then((itemRows) => itemRows ?? readVariants(filterParams)),
+    loadPageRows(),
     isOrganizationCatalog || isPlaceCatalog
       ? Promise.resolve(null)
       : getCrossPlatformDealRadar({
@@ -765,11 +793,18 @@ export async function CategoryCatalogContent({
           // the feed strips below slice their own top entries.
           limit: 50,
         }),
+    getTranslations({ locale, namespace: 'catalog' }),
     getTranslations({ locale, namespace: 'rate.nav' }),
     getTranslations({ locale, namespace: 'productDetail' }),
     getTranslations({ locale, namespace: 'categoriesPage' }),
+    getMessages({ locale }),
     getCachedRatePlatformStats().catch(() => null),
   ]);
+
+  const currentSortOption: { value: ProductSortOption; label: string } = {
+    value: currentSortValue,
+    label: t(`sortOptions.${currentSortValue}`),
+  };
 
   const hasNextPage = pageRows.length > CATALOG_PAGE_SIZE;
   const products = pageRows.slice(0, CATALOG_PAGE_SIZE);
@@ -1222,7 +1257,10 @@ export async function CategoryCatalogContent({
     : t('page.brandLabel');
 
   return (
-    <ClientMessages scope="catalog" categorySlug={categorySlug}>
+    <CatalogMessages
+      messages={messages as Record<string, unknown>}
+      categorySlug={categorySlug}
+    >
       <PageShell
         locale={locale}
         populatedCategorySlugs={populatedExtraCategories}
@@ -1962,8 +2000,9 @@ export async function CategoryCatalogContent({
                     </div>
                   </Card>
                 ) : (
-                  <div className="rate-catalog-grid">
-                    {products.map((storedItem, cardIndex) => {
+                  <CatalogProductGrid
+                    categoryPath={basePath}
+                    items={products.map((storedItem, cardIndex) => {
                       // Only the specs the category has (DOS/Rate#1142), then
                       // project to the fields catalog cards render (#3805).
                       const item = compactCatalogCardProduct(
@@ -2116,7 +2155,6 @@ export async function CategoryCatalogContent({
                             ? 'high'
                             : undefined,
                         tags,
-                        description: item.description,
                         userScore: effectiveRating,
                         reviewCount: Number(
                           item.authentic_review_count || item.total_reviews || 0
@@ -2137,17 +2175,16 @@ export async function CategoryCatalogContent({
                         verified: true,
                       });
 
-                      return (
-                        <div key={item.slug || item.id}>
-                          {/* radarIndex is already slimmed via compactCatalogToolbarRadar (#3805); keep literal getRadarSignal prop (#97). */}
-                          <ProductCard
-                            {...cardProps}
-                            radarSignal={getRadarSignal(radarIndex, item.slug)}
-                          />
-                        </div>
+                      // Project to minimal CatalogGridCardItem for <CatalogProductGrid>
+                      // so RSC Flight sends ~400 B/card instead of ~8.6 KB/card VDOM (#4598).
+                      return toCatalogGridCardItem(
+                        item.slug || item.id,
+                        cardProps,
+                        getRadarSignal(radarIndex, item.slug),
+                        basePath
                       );
                     })}
-                  </div>
+                  />
                 )}
                 {(page > 1 || hasNextPage) && (
                   <nav
@@ -2447,7 +2484,7 @@ export async function CategoryCatalogContent({
 
         <CompareTrayBar />
       </PageShell>
-    </ClientMessages>
+    </CatalogMessages>
   );
 }
 
@@ -2458,9 +2495,8 @@ export default async function SmartphonesCatalogPage({
   params: Promise<{ locale: string }>;
   searchParams: Promise<SearchParamsInput>;
 }) {
-  const { locale } = await params;
+  const [{ locale }, rawSearch] = await Promise.all([params, searchParams]);
   setRequestLocale(locale);
-  const rawSearch = await searchParams;
   return (
     <CategoryCatalogContent
       locale={locale}

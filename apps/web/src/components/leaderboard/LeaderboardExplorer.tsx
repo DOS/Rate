@@ -112,6 +112,7 @@ import CategoryPickerPopover, {
 import {
   formatCompactViewCount,
   normalizeCategorySearchText,
+  resolveHubPreviewItemHref,
   type LeaderboardHubCategoryPreview,
 } from '@/lib/leaderboard-hub';
 import {
@@ -2401,7 +2402,7 @@ export default function LeaderboardExplorer({
     const map = new Map<CanonicalCategorySlug, number>();
     if (hubPreviews) {
       for (const preview of hubPreviews) {
-        map.set(preview.slug, preview.viewCount);
+        map.set(preview.slug, preview.viewCount ?? 0);
       }
     }
     return map;
@@ -2436,7 +2437,7 @@ export default function LeaderboardExplorer({
           iconName: tab.iconName,
           label: tab.label,
           count: preview.totalCount,
-          viewCount: preview.viewCount,
+          viewCount: preview.viewCount ?? 0,
         });
         if (out.length >= 4) break;
       }
@@ -2446,7 +2447,7 @@ export default function LeaderboardExplorer({
   }, [hubPreviews, tabBySlug, pickerOptions]);
 
   const hasViewStats = useMemo(
-    () => hubPreviews?.some((p) => p.viewCount > 0) ?? false,
+    () => hubPreviews?.some((p) => (p.viewCount ?? 0) > 0) ?? false,
     [hubPreviews]
   );
 
@@ -2729,10 +2730,10 @@ export default function LeaderboardExplorer({
                         } rate-tabular`}
                       >
                         #{idx + 1}
-                        {preview.viewCount > 0
+                        {(preview.viewCount ?? 0) > 0
                           ? ` · ${t('pickerViewsShort', {
                               views: formatCompactViewCount(
-                                preview.viewCount,
+                                preview.viewCount ?? 0,
                                 locale
                               ),
                             })}`
@@ -2780,7 +2781,10 @@ export default function LeaderboardExplorer({
                           </span>
                           <div className={styles.hubItemMain}>
                             <IntentLink
-                              href={item.productHref}
+                              href={resolveHubPreviewItemHref(
+                                preview.slug,
+                                item
+                              )}
                               data-slot="link"
                               className={styles.hubItemLink}
                             >

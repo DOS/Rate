@@ -396,7 +396,7 @@ describe('Public hubs OpenGraph and Twitter card parity (DOS/Rate#3983)', () => 
         ]);
 
       assert.equal(dealsMod.dynamic, 'force-dynamic');
-      assert.equal(leaderboardMod.revalidate, 60);
+      assert.equal(leaderboardMod.revalidate, 300);
       assert.equal(inspectMod.dynamic, 'force-dynamic');
       assert.equal(developersMod.revalidate, 300);
 

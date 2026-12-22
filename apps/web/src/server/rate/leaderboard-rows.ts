@@ -1,4 +1,5 @@
 import 'server-only';
+import { cache } from 'react';
 import type { MasterProduct } from '@repo/shared-data';
 import {
   getCachedFilteredReviewCountsByMaster,
@@ -6,6 +7,7 @@ import {
   getItemCatalogPage,
   getRateClient,
 } from '@/server/rate';
+import { RATE_CACHE_TAGS, withRateDataCache } from '@/server/rate/cache-tags';
 import { withLeaderboardRow } from '@/lib/hero-products';
 import { sumCountsByItemRow } from '@/lib/item-directory';
 import {
@@ -13,9 +15,10 @@ import {
   displayedScore5,
   scoreMasterProductForLeaderboard,
 } from '@/lib/leaderboard-engine';
-import type {
-  LeaderboardHubCategoryPreview,
-  LeaderboardHubPreviewItem,
+import {
+  defaultHubPreviewItemHref,
+  type LeaderboardHubCategoryPreview,
+  type LeaderboardHubPreviewItem,
 } from '@/lib/leaderboard-hub';
 import {
   formatListingPrice,
@@ -671,6 +674,81 @@ export function parseLeaderboardCategory(
   return VALID_LEADERBOARD_CATEGORY_BY_SLUG.get(slug) ?? null;
 }
 
+type ViewCountsRpcClient = {
+  rpc?: (
+    fn: string,
+    args: Record<string, unknown>
+  ) => PromiseLike<{ data?: unknown; error?: unknown }>;
+};
+
+async function fetchLeaderboardCategoryViewCountsStrict(
+  days: number,
+  limit: number,
+  client: ViewCountsRpcClient | null | undefined
+): Promise<Record<string, number>> {
+  if (!client || typeof client.rpc !== 'function') {
+    throw new Error('rate client rpc unavailable');
+  }
+  const result = await client.rpc('get_most_viewed_categories', {
+    p_days: days,
+    p_limit: limit,
+  });
+  if (!result || result.error || !safeIsArray(result.data)) {
+    throw new Error('get_most_viewed_categories rpc failed');
+  }
+  const counts: Record<string, number> = {};
+  for (const row of denseArrayElements(result.data, limit)) {
+    if (!isPlainRecord(row)) continue;
+    const rawSlug = safeGetOwn(row, 'category_slug') ?? safeGetOwn(row, 'slug');
+    const slug = parseLeaderboardCategory(
+      typeof rawSlug === 'string' ? rawSlug : null
+    );
+    if (!slug) continue;
+    const rawViews =
+      safeGetOwn(row, 'total_views') ??
+      safeGetOwn(row, 'view_count') ??
+      safeGetOwn(row, 'views');
+    const parsedViews =
+      typeof rawViews === 'number'
+        ? rawViews
+        : typeof rawViews === 'bigint'
+          ? rawViews > 0n
+            ? rawViews > BigInt(Number.MAX_SAFE_INTEGER)
+              ? Number.MAX_SAFE_INTEGER
+              : Number(rawViews)
+            : NaN
+          : typeof rawViews === 'string' && /^\d+$/.test(rawViews.trim())
+            ? Number(rawViews.trim())
+            : NaN;
+    if (Number.isFinite(parsedViews) && parsedViews > 0) {
+      setOwnProperty(
+        counts,
+        slug,
+        Math.min(Number.MAX_SAFE_INTEGER, Math.trunc(parsedViews)),
+        true
+      );
+    }
+  }
+  return counts;
+}
+
+const _getCachedLeaderboardCategoryViewCounts = cache(
+  (days: number, limit: number) =>
+    withRateDataCache(
+      async (safeDays: number, safeLimit: number) =>
+        fetchLeaderboardCategoryViewCountsStrict(
+          safeDays,
+          safeLimit,
+          getRateClient() as unknown as ViewCountsRpcClient
+        ),
+      ['rate-leaderboard-category-view-counts', String(days), String(limit)],
+      {
+        revalidate: 300,
+        tags: [RATE_CACHE_TAGS.PRODUCTS, RATE_CACHE_TAGS.STATS],
+      }
+    )(days, limit)
+);
+
 /**
  * Best-effort 30-day category view counts from `rate.get_most_viewed_categories`.
  * Fails open to `{}` when the RPC is not yet deployed or returns an error so
@@ -679,12 +757,7 @@ export function parseLeaderboardCategory(
 export async function getLeaderboardCategoryViewCounts(options?: {
   readonly days?: number;
   readonly limit?: number;
-  readonly client?: {
-    rpc?: (
-      fn: string,
-      args: Record<string, unknown>
-    ) => PromiseLike<{ data?: unknown; error?: unknown }>;
-  } | null;
+  readonly client?: ViewCountsRpcClient | null;
 }): Promise<Record<string, number>> {
   const safeOptions = isPlainRecord(options) ? options : null;
   const rawDays = safeOptions ? safeGetOwn(safeOptions, 'days') : undefined;
@@ -697,61 +770,18 @@ export async function getLeaderboardCategoryViewCounts(options?: {
     typeof rawLimit === 'number' && Number.isFinite(rawLimit) && rawLimit > 0
       ? Math.min(200, Math.trunc(rawLimit))
       : 100;
+  const customClient = safeOptions
+    ? safeGetOwn(safeOptions, 'client')
+    : undefined;
   try {
-    const customClient = safeOptions
-      ? safeGetOwn(safeOptions, 'client')
-      : undefined;
-    const client = (customClient !== undefined
-      ? customClient
-      : getRateClient()) as unknown as {
-      rpc?: (
-        fn: string,
-        args: Record<string, unknown>
-      ) => PromiseLike<{ data?: unknown; error?: unknown }>;
-    };
-    if (!client || typeof client.rpc !== 'function') return {};
-    const result = await client.rpc('get_most_viewed_categories', {
-      p_days: days,
-      p_limit: limit,
-    });
-    if (!result || result.error || !safeIsArray(result.data)) {
-      return {};
-    }
-    const counts: Record<string, number> = {};
-    for (const row of denseArrayElements(result.data, limit)) {
-      if (!isPlainRecord(row)) continue;
-      const rawSlug =
-        safeGetOwn(row, 'category_slug') ?? safeGetOwn(row, 'slug');
-      const slug = parseLeaderboardCategory(
-        typeof rawSlug === 'string' ? rawSlug : null
+    if (customClient !== undefined) {
+      return await fetchLeaderboardCategoryViewCountsStrict(
+        days,
+        limit,
+        customClient as ViewCountsRpcClient | null
       );
-      if (!slug) continue;
-      const rawViews =
-        safeGetOwn(row, 'total_views') ??
-        safeGetOwn(row, 'view_count') ??
-        safeGetOwn(row, 'views');
-      const parsedViews =
-        typeof rawViews === 'number'
-          ? rawViews
-          : typeof rawViews === 'bigint'
-            ? rawViews > 0n
-              ? rawViews > BigInt(Number.MAX_SAFE_INTEGER)
-                ? Number.MAX_SAFE_INTEGER
-                : Number(rawViews)
-              : NaN
-            : typeof rawViews === 'string' && /^\d+$/.test(rawViews.trim())
-              ? Number(rawViews.trim())
-              : NaN;
-      if (Number.isFinite(parsedViews) && parsedViews > 0) {
-        setOwnProperty(
-          counts,
-          slug,
-          Math.min(Number.MAX_SAFE_INTEGER, Math.trunc(parsedViews)),
-          true
-        );
-      }
     }
-    return counts;
+    return await _getCachedLeaderboardCategoryViewCounts(days, limit);
   } catch {
     return {};
   }
@@ -792,12 +822,21 @@ export function buildLeaderboardHubPreviews(
   productsByCategory: ReadonlyArray<readonly MasterProduct[]>,
   locale: string,
   filteredReviewCounts: Readonly<Record<string, number>>,
-  viewCounts: Readonly<Record<string, number>> = {}
+  viewCounts: Readonly<Record<string, number>> = {},
+  options: { readonly namesFormatted?: boolean } = {}
 ): LeaderboardHubCategoryPreview[] {
   const safeLocale =
     typeof locale === 'string' && locale.trim() ? locale.trim() : 'vi';
-  const previews: Array<LeaderboardHubCategoryPreview & { orderIdx: number }> =
-    [];
+  const safeOptions = isPlainRecord(options) ? options : null;
+  const namesFormatted = safeOptions
+    ? safeGetOwn(safeOptions, 'namesFormatted') === true
+    : false;
+  const previews: Array<{
+    readonly preview: LeaderboardHubCategoryPreview;
+    readonly sortViews: number;
+    readonly sortActivity: number;
+    readonly orderIdx: number;
+  }> = [];
 
   for (let i = 0; i < VALID_LEADERBOARD_CATEGORIES.length; i += 1) {
     const slug = VALID_LEADERBOARD_CATEGORIES[i]!;
@@ -806,9 +845,11 @@ export function buildLeaderboardHubPreviews(
 
     const scored = rawRows
       .map((row) => {
-        const formatted = withFormattedDisplayName(row, safeLocale, {
-          categorySlug: slug,
-        });
+        const formatted = namesFormatted
+          ? row
+          : withFormattedDisplayName(row, safeLocale, {
+              categorySlug: slug,
+            });
         return scoreMasterProductForLeaderboard(
           formatted,
           'combined',
@@ -895,6 +936,8 @@ export function buildLeaderboardHubPreviews(
         const needsVariantPin =
           !isConfirmedDefault &&
           (hasMultiVariants || Boolean(defaultVariantId));
+        const shouldKeepItemSlug =
+          itemSlug !== null && (itemSlug !== entry.slug || needsVariantPin);
         const brand = typeof entry.brand === 'string' ? entry.brand.trim() : '';
         const thumbnail =
           typeof entry.thumbnail === 'string' ? entry.thumbnail.trim() : '';
@@ -908,10 +951,15 @@ export function buildLeaderboardHubPreviews(
           slug,
           safeLocale
         );
+        const defaultHref = defaultHubPreviewItemHref(slug, entry.slug);
+        const customProductHref =
+          entry.productHref && entry.productHref !== defaultHref
+            ? entry.productHref
+            : null;
         return {
           id: entry.product.id,
           slug: entry.slug,
-          ...(itemSlug ? { itemSlug } : {}),
+          ...(shouldKeepItemSlug ? { itemSlug } : {}),
           ...(needsVariantPin && variantKey ? { variantKey } : {}),
           ...(needsVariantPin && hasMultiVariants
             ? { variantCount: rawVariantCount }
@@ -921,9 +969,9 @@ export function buildLeaderboardHubPreviews(
             : {}),
           name: entry.name,
           ...(brand ? { brand } : {}),
-          productHref: entry.productHref,
+          ...(customProductHref ? { productHref: customProductHref } : {}),
           ...(thumbnail ? { thumbnail } : {}),
-          userScore5: entry.userScore5,
+          ...(entry.userScore5 > 0 ? { userScore5: entry.userScore5 } : {}),
           ...(validExpertScore !== null
             ? {
                 expertScore10: validExpertScore,
@@ -932,7 +980,9 @@ export function buildLeaderboardHubPreviews(
                   : {}),
               }
             : {}),
-          authenticCount: entry.authenticReviewCount,
+          ...(entry.authenticReviewCount > 0
+            ? { authenticCount: entry.authenticReviewCount }
+            : {}),
           ...(priceText ? { priceText } : {}),
         };
       });
@@ -945,22 +995,25 @@ export function buildLeaderboardHubPreviews(
     const activityScore = totalAuthenticReviews * 2 + scored.length * 5;
 
     previews.push({
-      slug,
-      totalCount: rawRows.length,
-      viewCount,
-      activityScore,
-      items,
+      preview: {
+        slug,
+        totalCount: rawRows.length,
+        ...(viewCount > 0 ? { viewCount } : {}),
+        items,
+      },
+      sortViews: viewCount,
+      sortActivity: activityScore,
       orderIdx: i,
     });
   }
 
   previews.sort((a, b) => {
-    if (b.viewCount !== a.viewCount) return b.viewCount - a.viewCount;
-    if (b.activityScore !== a.activityScore) {
-      return b.activityScore - a.activityScore;
+    if (b.sortViews !== a.sortViews) return b.sortViews - a.sortViews;
+    if (b.sortActivity !== a.sortActivity) {
+      return b.sortActivity - a.sortActivity;
     }
     return a.orderIdx - b.orderIdx;
   });
 
-  return previews.map(({ orderIdx: _idx, ...rest }) => rest);
+  return previews.map((entry) => entry.preview);
 }

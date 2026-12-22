@@ -574,6 +574,8 @@ async function main() {
       return {
         setRequestLocale: () => {},
         getLocale: async () => activeLocale,
+        getMessages: async ({ locale }: { locale?: string } = {}) =>
+          messagesForLocale((locale ?? activeLocale) as Locale),
         getTranslations: async ({
           locale,
           namespace,
@@ -695,7 +697,10 @@ async function main() {
           ),
       };
     }
-    if (req === '@/components/providers/ClientMessages') {
+    if (
+      req === '@/components/providers/ClientMessages' ||
+      req === '@/components/catalog/CatalogMessages'
+    ) {
       return {
         __esModule: true,
         default: ({ children }: { children: React.ReactNode }) =>
