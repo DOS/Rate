@@ -331,8 +331,8 @@ describe('compact-inspect-props (DOS/Rate#4626)', () => {
     const compacted = compactInspectionForClient(raw, 'vi');
     assert.ok(compacted && compacted.priceHistory && raw.priceHistory);
 
-    // live_listing point was dropped (118 -> 117)
-    assert.equal(compacted.priceHistory.points.length, 117);
+    // All 118 points preserved (including live_listing with source flag)
+    assert.equal(compacted.priceHistory.points.length, 118);
     const firstPt = compacted.priceHistory.points[0] as unknown as Record<
       string,
       unknown
@@ -348,6 +348,12 @@ describe('compact-inspect-props (DOS/Rate#4626)', () => {
     assert.equal('currency' in firstPt, false);
     assert.equal('source' in firstPt, false);
     assert.equal('is_official' in firstPt, false);
+
+    const lastPt = compacted.priceHistory.points[117] as unknown as Record<
+      string,
+      unknown
+    >;
+    assert.equal(lastPt.source, 'live_listing');
 
     // byOffer keeps discountVerdictCopy fields and strips explanation/badge_label
     const compactByOffer = compacted.priceHistory.byOffer[
@@ -391,6 +397,55 @@ describe('compact-inspect-props (DOS/Rate#4626)', () => {
       referenceTimestampMs: compactAnchor,
       currency: 'VND',
     });
+    assert.deepEqual(compactAudit, rawAudit);
+  });
+
+  test('preserves live_listing points when a product has no crawled history yet', () => {
+    const raw = buildRealisticInspection();
+    const liveOnlyHistory: MasterProductPriceHistorySummary = {
+      ...raw.priceHistory!,
+      points: [
+        {
+          id: 'live-1',
+          product_id: 'offer-1',
+          merchant_name: 'Apple Flagship Store VN',
+          platform: 'shopee',
+          price: 29_990_000,
+          price_original: 34_990_000,
+          currency: 'VND',
+          is_official: true,
+          recorded_at: '2026-12-20T12:00:00.000Z',
+          source: 'live_listing',
+        } as unknown as MasterProductPriceHistorySummary['points'][number],
+      ],
+    };
+    const compacted = compactInspectPriceHistory(liveOnlyHistory);
+    assert.ok(compacted);
+    assert.equal(compacted.points.length, 1);
+    assert.equal(
+      (compacted.points[0] as unknown as Record<string, unknown>).source,
+      'live_listing'
+    );
+
+    const rawAudit = evaluateOmnibusPriceAudit({
+      points: liveOnlyHistory.points,
+      currentPriceVnd: 29_990_000,
+      claimedOriginalPriceVnd: 34_990_000,
+      currentInStockPriceVnd: 29_990_000,
+      mode: 'market',
+      referenceOffers: raw.allOffers,
+      currency: 'VND',
+    });
+    const compactAudit = evaluateOmnibusPriceAudit({
+      points: compacted.points,
+      currentPriceVnd: 29_990_000,
+      claimedOriginalPriceVnd: 34_990_000,
+      currentInStockPriceVnd: 29_990_000,
+      mode: 'market',
+      referenceOffers: raw.allOffers,
+      currency: 'VND',
+    });
+    assert.equal(compactAudit.windowStatus, 'insufficient_history');
     assert.deepEqual(compactAudit, rawAudit);
   });
 

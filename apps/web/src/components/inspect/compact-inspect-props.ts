@@ -191,10 +191,12 @@ export function compactInspectOffers(
  * Compacts `priceHistory` for `/inspect` (DOS/Rate#4626).
  *
  * `/inspect` only uses `priceHistory.points` for the EU Omnibus 30-day audit
- * and 90-day cycle (`product_id`, `price`, `recorded_at`), skipping
- * `live_listing`, unavailable, and `implausiblyLow` points. Stripping raw DB
- * columns (`id`, `merchant_name`, `platform`, `price_original`, `currency`,
- * `is_official`, `source`) from every point cuts the ~42 KB points payload by
+ * and 90-day cycle (`product_id`, `price`, `recorded_at`, plus rare filter
+ * flags `source: 'live_listing'`, `implausiblyLow: true`, and unavailable
+ * `availability` so live-only products keep `points.length > 0` and show the
+ * "Collecting history" Omnibus card). Stripping raw DB columns (`id`,
+ * `merchant_name`, `platform`, `price_original`, `currency`, `is_official`,
+ * and non-live `source`) from every point cuts the ~42 KB points payload by
  * >70% while keeping Omnibus audit results byte-identical.
  *
  * `byOffer` is compacted via `compactByOfferForOffersExplorer`.
@@ -207,12 +209,6 @@ export function compactInspectPriceHistory(
   const points: PriceHistoryPoint[] = [];
   forEachOwnArrayItem(ownProp(history, 'points'), (rawPoint) => {
     if (!isPlainOrDelegatedRecord(rawPoint)) return;
-    if (ownProp(rawPoint, 'source') === 'live_listing') return;
-    if (ownProp(rawPoint, 'implausiblyLow') === true) return;
-    const availability = ownProp(rawPoint, 'availability');
-    if (availability === 'out_of_stock' || availability === 'discontinued') {
-      return;
-    }
 
     const price = finiteNumberOrNull(ownProp(rawPoint, 'price'));
     const recordedAt = ownProp(rawPoint, 'recorded_at');
@@ -220,11 +216,23 @@ export function compactInspectPriceHistory(
 
     const rawProductId = ownProp(rawPoint, 'product_id');
     const productId = hasUsableToken(rawProductId) ? rawProductId : undefined;
+    const isLiveListing = ownProp(rawPoint, 'source') === 'live_listing';
+    const implausiblyLow = ownProp(rawPoint, 'implausiblyLow') === true;
+    const rawAvailability = ownProp(rawPoint, 'availability');
+    const unavailableStatus =
+      rawAvailability === 'out_of_stock' || rawAvailability === 'discontinued'
+        ? rawAvailability
+        : undefined;
 
     points.push({
       ...(productId !== undefined ? { product_id: productId } : {}),
       price,
       recorded_at: recordedAt,
+      ...(isLiveListing ? { source: 'live_listing' } : {}),
+      ...(implausiblyLow ? { implausiblyLow: true } : {}),
+      ...(unavailableStatus !== undefined
+        ? { availability: unavailableStatus }
+        : {}),
     } as unknown as PriceHistoryPoint);
   });
 
