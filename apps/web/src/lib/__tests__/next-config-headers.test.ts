@@ -9,6 +9,8 @@ interface HeaderEntry {
 
 interface HeaderRule {
   source: string;
+  has?: Array<{ type: string; value?: string; key?: string }>;
+  missing?: Array<{ type: string; value?: string; key?: string }>;
   headers: HeaderEntry[];
 }
 
@@ -149,6 +151,90 @@ async function main() {
       findHeaderValue(globalRule, key),
       expectedValue,
       `/(.*) must send ${key}: ${expectedValue}`
+    );
+  }
+
+  // 1e. Public HTML routes preserve Vary: Accept without breaking static assets or APIs (DOS/Rate#4623)
+  const { pathToRegexp } = (await import(
+    'next/dist/compiled/path-to-regexp' as string
+  )) as {
+    pathToRegexp: (
+      source: string,
+      keys: unknown[],
+      options: { strict: boolean; sensitive: boolean; delimiter: string }
+    ) => RegExp;
+  };
+  const varyRules = headerRules.filter(
+    (r) => findHeaderValue(r, 'Vary') === 'Accept'
+  );
+  assert.ok(
+    varyRules.length >= 2,
+    'headers() must define Vary: Accept rules for / and public HTML routes'
+  );
+  for (const rule of varyRules) {
+    assert.ok(
+      rule.missing?.some(
+        (m) => m.type === 'host' && m.value === 'api\\.rate\\.vn'
+      ),
+      `Vary: Accept rule (${rule.source}) must exclude api.rate.vn`
+    );
+  }
+  const compiledVaryRules = varyRules.map((rule) =>
+    pathToRegexp(rule.source, [], {
+      strict: true,
+      sensitive: false,
+      delimiter: '/',
+    })
+  );
+  const matchesVaryAccept = (pathname: string) =>
+    compiledVaryRules.some((re) => re.test(pathname));
+
+  for (const htmlPath of [
+    '/',
+    '/smartphones/samsung-galaxy-a57',
+    '/smartphones/nokia-8.1',
+    '/merchants/anker.vn',
+    '/compare/nokia-7.2-vs-nokia-8.1',
+    '/deals',
+    '/leaderboard',
+    '/mcp',
+    '/developers',
+    '/businesses',
+  ]) {
+    assert.equal(
+      matchesVaryAccept(htmlPath),
+      true,
+      `public HTML route ${htmlPath} must match Vary: Accept header rule`
+    );
+  }
+
+  for (const nonHtmlPath of [
+    '/_next/static/chunks/main.js',
+    '/_vercel/insights/script.js',
+    '/api/health',
+    '/api/v1/rate/products',
+    '/img/logo.png',
+    '/img/devices/sized/abc123.webp',
+    '/images/hero.webp',
+    '/favicon.ico',
+    '/icon.png',
+    '/apple-icon.png',
+    '/manifest.webmanifest',
+    '/robots.txt',
+    '/sitemap.xml',
+    '/llms.txt',
+    '/llms-full.txt',
+    '/opensearch.xml',
+    '/.well-known/mcp.json',
+    '/.well-known/api-catalog',
+    '/vi.rsc',
+    '/vi/smartphones.rsc',
+    '/vi/smartphones/nokia-8.1.rsc',
+  ]) {
+    assert.equal(
+      matchesVaryAccept(nonHtmlPath),
+      false,
+      `non-HTML/static/RSC path ${nonHtmlPath} must not match Vary: Accept header rule`
     );
   }
 

@@ -360,7 +360,7 @@ for (const slug of E5) {
 }
 assert.equal(pick(locales.vi, ['rate', 'nav', 'dental-clinics']), 'Nha khoa');
 
-// 6. Route config: dotted place & service slugs stay with the proxy and away from the 404 rewrite.
+// 6. Route config: dotted place & service slugs stay with the proxy (static CSP, Vary: Accept, and 404 rewrite).
 const nextConfig = readFileSync(join(webRoot, 'next.config.mjs'), 'utf8');
 assert.equal(
   (
@@ -368,7 +368,7 @@ assert.equal(
       /\|homestays\|dental-clinics\|gyms-fitness\|spas-aesthetics\|english-centers\|credit-cards(?:\||\))/g
     ) ?? []
   ).length,
-  2
+  3
 );
 const proxySource = readFileSync(join(webRoot, 'src/proxy.ts'), 'utf8');
 assert.ok(

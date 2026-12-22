@@ -128,16 +128,20 @@ export default async function RewardsPage({
   );
   const pageDescription = fitDescription(rawMetaDescription, lang);
 
-  const breadcrumbNode = buildBreadcrumbListNode([
-    { name: homeLabel, item: SITE_URL },
-    { name: rewardsTitle, item: REWARDS_CANONICAL_URL },
-  ]);
+  const breadcrumbNode = buildBreadcrumbListNode(
+    [
+      { name: homeLabel, item: SITE_URL },
+      { name: rewardsTitle, item: REWARDS_CANONICAL_URL },
+    ],
+    REWARDS_CANONICAL_URL
+  );
   const { '@context': _pageContext, ...webPageNode } = staticPageJsonLd({
     type: 'WebPage',
     path: REWARDS_PATH,
     name: pageTitle,
     description: pageDescription,
     locale: lang,
+    ...(breadcrumbNode?.['@id'] ? { breadcrumbId: breadcrumbNode['@id'] } : {}),
   });
 
   const structuredData = {

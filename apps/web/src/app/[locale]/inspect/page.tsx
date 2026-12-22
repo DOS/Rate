@@ -18,8 +18,9 @@ import { normalizeRateLocale } from '@/lib/rate-i18n';
 import PageShell from '../components/page-shell';
 import CompareTrayBar from '@/components/compare/CompareTrayBar';
 import DeepInspectSsrFacade from '@/components/inspect/DeepInspectSsrFacade';
+import InspectMessages from '@/components/inspect/InspectMessages';
 import LazyDeepInspectWorkspace from '@/components/inspect/LazyDeepInspectWorkspace';
-import ClientMessages from '@/components/providers/ClientMessages';
+import { compactInspectionForClient } from '@/components/inspect/compact-inspect-props';
 import { SAMPLE_AUDIT_URLS } from '@/lib/inspect-samples';
 import { isOriginCodeCandidate } from '@/lib/origin-code-verify';
 
@@ -96,6 +97,11 @@ export default async function InspectPage({
       getCachedPopulatedCategorySlugs(),
     ]);
 
+  const compactedInspection = compactInspectionForClient(
+    initialInspection,
+    locale
+  );
+
   const inspectDateModified = getInspectDateModified();
   const inspectWebApplicationNode = buildInspectWebApplicationNode({
     locale: lang,
@@ -105,7 +111,7 @@ export default async function InspectPage({
   });
 
   return (
-    <ClientMessages scope="inspect">
+    <InspectMessages>
       <PageShell
         locale={locale}
         populatedCategorySlugs={populatedCategorySlugs}
@@ -135,12 +141,12 @@ export default async function InspectPage({
         >
           <LazyDeepInspectWorkspace
             initialQuery={initialQuery}
-            initialInspection={initialInspection}
+            initialInspection={compactedInspection}
             locale={locale}
             ssrFallback={
               <DeepInspectSsrFacade
                 initialQuery={initialQuery}
-                initialInspection={initialInspection}
+                initialInspection={compactedInspection}
                 locale={locale}
               />
             }
@@ -148,6 +154,6 @@ export default async function InspectPage({
         </Suspense>
         <CompareTrayBar />
       </PageShell>
-    </ClientMessages>
+    </InspectMessages>
   );
 }
