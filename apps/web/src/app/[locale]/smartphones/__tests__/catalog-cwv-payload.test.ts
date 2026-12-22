@@ -26,11 +26,10 @@ import ProductCard, {
   type ProductCardProps,
 } from '@/components/product/ProductCard';
 import CatalogProductGrid from '@/components/catalog/CatalogProductGrid';
-import {
-  expandCatalogGridCardItem,
-  toCatalogGridCardItem,
-} from '@/components/catalog/catalog-grid-item';
-import { pickCatalogClientMessages } from '@/components/catalog/CatalogMessages';
+import { toCatalogGridCardItem } from '@/components/catalog/catalog-grid-item';
+import CatalogMessages, {
+  pickCatalogClientMessages,
+} from '@/components/catalog/CatalogMessages';
 import { pickClientMessages } from '@/lib/client-messages';
 import {
   compactCatalogCardFallbacks,
@@ -1918,6 +1917,8 @@ function run() {
   }
 
   for (const locale of LOCALES) {
+    const localeMsgs = messagesForLocale(locale);
+    const sharedMsgs = pickClientMessages(localeMsgs);
     const sampleItems = gridCards54.slice(0, 6);
     const gridHtml = renderToStaticMarkup(
       React.createElement(
@@ -1927,13 +1928,20 @@ function run() {
           IntlProvider,
           {
             locale,
-            messages: messagesForLocale(locale),
+            messages: sharedMsgs,
             timeZone: 'Asia/Ho_Chi_Minh',
           },
-          React.createElement(CatalogProductGrid, {
-            categoryPath: '/smartphones',
-            items: sampleItems.map((entry) => entry.wireItem),
-          })
+          React.createElement(
+            CatalogMessages,
+            {
+              messages: localeMsgs,
+              categorySlug: 'smartphones',
+            },
+            React.createElement(CatalogProductGrid, {
+              categoryPath: '/smartphones',
+              items: sampleItems.map((entry) => entry.wireItem),
+            })
+          )
         )
       )
     );
@@ -1945,7 +1953,7 @@ function run() {
           IntlProvider,
           {
             locale,
-            messages: messagesForLocale(locale),
+            messages: localeMsgs,
             timeZone: 'Asia/Ho_Chi_Minh',
           },
           React.createElement(
@@ -1955,14 +1963,10 @@ function run() {
               React.createElement(
                 'div',
                 { key: entry.wireItem.key },
-                React.createElement(
-                  ProductCard,
-                  expandCatalogGridCardItem(
-                    entry.wireItem,
-                    '/smartphones',
-                    true
-                  )
-                )
+                React.createElement(ProductCard, {
+                  ...entry.compactedProps,
+                  radarSignal: entry.radarSignal,
+                })
               )
             )
           )
@@ -1972,14 +1976,13 @@ function run() {
     assert.equal(
       gridHtml,
       directHtml,
-      `CatalogProductGrid SSR HTML must match direct ProductCard grid byte-for-byte (${locale})`
+      `CatalogMessages + CatalogProductGrid SSR HTML must match direct ProductCard grid byte-for-byte (${locale})`
     );
     assert.ok(
       gridHtml.includes('rate-stars') && !gridHtml.includes('/10'),
       `CatalogProductGrid must preserve 5-star ratings with zero /10 display (${locale})`
     );
 
-    const localeMsgs = messagesForLocale(locale);
     const legacyCatalogMsgs = pickClientMessages(localeMsgs, 'catalog', {
       categorySlug: 'smartphones',
     });
