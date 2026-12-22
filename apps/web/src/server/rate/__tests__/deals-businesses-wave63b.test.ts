@@ -576,7 +576,7 @@ describe('Public businesses withRateDataCache & SEO noindex hygiene (DOS/Rate#45
         hitsAfterList1,
         'second listPublicBusinesses call must be served from Data Cache'
       );
-      assert.equal(captured[0]?.revalidate, 300);
+      assert.equal(captured[0]?.revalidate, 1800);
       assert.deepEqual(captured[0]?.tags, [RATE_CACHE_TAGS.BUSINESSES]);
 
       const detail1 = await getPublicBusinessDetailResult('cached-biz-vn');
@@ -592,7 +592,7 @@ describe('Public businesses withRateDataCache & SEO noindex hygiene (DOS/Rate#45
       const detailCacheEntry = captured.find((c) =>
         c.invocationKey.includes('rate-public-business-detail-v1')
       );
-      assert.equal(detailCacheEntry?.revalidate, 300);
+      assert.equal(detailCacheEntry?.revalidate, 1800);
       assert.deepEqual(detailCacheEntry?.tags, [
         RATE_CACHE_TAGS.BUSINESSES,
         businessCacheTag('cached-biz-vn'),
@@ -621,7 +621,7 @@ describe('Public businesses withRateDataCache & SEO noindex hygiene (DOS/Rate#45
       const ratingCacheEntry = captured.find((c) =>
         c.invocationKey.includes('rate-public-business-org-rating-v1')
       );
-      assert.equal(ratingCacheEntry?.revalidate, 300);
+      assert.equal(ratingCacheEntry?.revalidate, 1800);
       assert.deepEqual(ratingCacheEntry?.tags, [
         RATE_CACHE_TAGS.BUSINESSES,
         businessCacheTag('cached-biz-vn'),

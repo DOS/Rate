@@ -38,7 +38,7 @@ import { withFormattedDisplayName } from '@/lib/product-display-title';
 // Cached: the page renders the default tab, and LeaderboardExplorer applies
 // ?cat= / ?criterion= in the browser, so no request data is read here
 // (DOS/Rate#508, #4596).
-export const revalidate = 300;
+export const revalidate = 600;
 
 interface PageProps {
   params: Promise<{ locale: string }>;

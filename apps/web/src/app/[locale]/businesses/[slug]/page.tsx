@@ -35,10 +35,11 @@ import {
   toFormatLocale,
 } from '@/lib/locale-format';
 import type { CanonicalCategorySlug } from '@/lib/rate-domain-core';
+import { RateDataUnavailableError } from '@/lib/rate-api';
 import { getCachedPopulatedCategorySlugs } from '@/server/rate';
 import {
-  getPublicBusinessDetail,
-  getPublicBusinessOrganizationRating,
+  getPublicBusinessDetailResult,
+  getPublicBusinessOrganizationRatingResult,
 } from '@/server/rate/businesses';
 import ExpertStarRating from '@/components/elementary/ExpertStarRating';
 import { isRecordAutomatedBenchmarkOnly } from '@/lib/expert-citations';
@@ -67,7 +68,7 @@ import BusinessLogoImage from '@/components/business/BusinessLogoImage';
 import ScrollReadingProgress from '@/components/elementary/ScrollReadingProgress';
 import PageShell from '../../components/page-shell';
 
-export const revalidate = 300;
+export const revalidate = 1800;
 
 export function generateStaticParams(): { slug: string }[] {
   return [];
@@ -393,15 +394,21 @@ export async function generateMetadata({
   const uiLocale = normalizeBusinessUiLocale(lang);
   const copy = PROFILE_COPY_BY_LOCALE[uiLocale];
 
-  const detail = await getPublicBusinessDetail(slug);
-  if (!detail) {
+  const detailResult = await getPublicBusinessDetailResult(slug);
+  if (detailResult.status === 'degraded') {
+    throw new RateDataUnavailableError(
+      'Public business detail unavailable during metadata generation',
+      null
+    );
+  }
+  if (detailResult.status !== 'ok') {
     return {
       title: copy.metaTitleSuffix,
       robots: { index: false, follow: false },
     };
   }
 
-  const { business } = detail;
+  const { business } = detailResult.detail;
   const domainPart = business.primary_domain
     ? ` (${business.primary_domain})`
     : '';
@@ -458,16 +465,25 @@ export default async function BusinessProfilePage({
   const uiLocale = normalizeBusinessUiLocale(lang);
   setRequestLocale(lang);
 
-  const [detail, populatedCategorySlugs] = await Promise.all([
-    getPublicBusinessDetail(slug),
+  const [detailResult, populatedCategorySlugs] = await Promise.all([
+    getPublicBusinessDetailResult(slug),
     getCachedPopulatedCategorySlugs().catch(() => [] as string[]),
   ]);
 
-  if (!detail) {
+  if (
+    detailResult.status === 'degraded' ||
+    (detailResult.status === 'ok' && detailResult.degraded)
+  ) {
+    throw new RateDataUnavailableError(
+      'Public business detail unavailable during ISR render',
+      null
+    );
+  }
+  if (detailResult.status !== 'ok') {
     notFound();
   }
 
-  const { business, listings } = detail;
+  const { business, listings } = detailResult.detail;
   const copy = PROFILE_COPY_BY_LOCALE[uiLocale];
   const labels = BUSINESS_LABELS_BY_LOCALE[uiLocale];
   const explorerCopy = BUSINESS_EXPLORER_COPY_BY_LOCALE[uiLocale];
@@ -478,8 +494,15 @@ export default async function BusinessProfilePage({
   const websiteHref = business.primary_domain
     ? `https://${business.primary_domain}`
     : business.website_url;
-  const organizationRating =
-    await getPublicBusinessOrganizationRating(business);
+  const orgRatingResult =
+    await getPublicBusinessOrganizationRatingResult(business);
+  if (orgRatingResult.degraded) {
+    throw new RateDataUnavailableError(
+      'Public business organization rating unavailable during ISR render',
+      null
+    );
+  }
+  const organizationRating = orgRatingResult.rating;
   const businessJsonLd = buildBusinessDetailJsonLd({
     business,
     listings,

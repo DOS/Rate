@@ -30,9 +30,9 @@ import { getCachedRatePlatformStats } from '@/server/rate';
 import { RouteUiIcon } from '@/components/elementary/RouteUiIcon';
 import ClientMessages from '@/components/providers/ClientMessages';
 
-// Cached after the first request, refreshed every 5 minutes or when the
+// Cached after the first request, refreshed every hour or when the
 // worker revalidates its cache tags (DOS/Rate#491).
-export const revalidate = 300;
+export const revalidate = 3600;
 
 function buildDevelopersSeoTitle(baseTitle: string): string {
   return baseTitle.includes('Rate.vn API') &&
@@ -315,7 +315,7 @@ export default async function DevelopersPage({
       method: 'GET',
       path: '/api/v1/rate/versus',
       auth: t('authPublic'),
-      cache: 's-maxage=60, stale-while-revalidate=300',
+      cache: 's-maxage=300, stale-while-revalidate=600',
       queryParams: t('ep15Params'),
       summary: t('ep15Summary'),
     },
@@ -419,7 +419,7 @@ export default async function DevelopersPage({
       method: 'GET',
       path: '/api/v1/rate/leaderboard',
       auth: t('authPublic'),
-      cache: 's-maxage=60, stale-while-revalidate=300',
+      cache: 's-maxage=300, stale-while-revalidate=600',
       queryParams: t('ep17Params'),
       summary: t('ep17Summary'),
     },

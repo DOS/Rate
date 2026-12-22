@@ -269,8 +269,8 @@ describe('LazyReviewRequestsClient code-splitting, rate-domain-shell swap, and c
       'requests/page.tsx must not render eager <ReviewRequestsClient>'
     );
 
-    // Preserves ISR revalidate = 60 and forbids searchParams / useSearchParams / headers() / force-dynamic.
-    assert.match(requestsPageSrc, /export const revalidate\s*=\s*60\b/);
+    // Preserves ISR revalidate = 300 and forbids searchParams / useSearchParams / headers() / force-dynamic.
+    assert.match(requestsPageSrc, /export const revalidate\s*=\s*300\b/);
     assert.doesNotMatch(
       requestsPageSrc,
       /\bsearchParams\b|\buseSearchParams\s*\(|\bheaders\s*\(|force-dynamic/

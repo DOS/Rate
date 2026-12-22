@@ -292,8 +292,8 @@ describe('LazyReviewerProfileClient code-splitting, SSR facade, and containment 
       'page.tsx must render LazyReviewerProfileClient'
     );
     assert.ok(
-      pageSrc.includes('export const revalidate = 120;'),
-      'page.tsx must preserve ISR revalidate = 120'
+      pageSrc.includes('export const revalidate = 1800;'),
+      'page.tsx must preserve ISR revalidate = 1800'
     );
     assert.equal(
       /\bsearchParams\b|\buseSearchParams\b/.test(pageSrc),

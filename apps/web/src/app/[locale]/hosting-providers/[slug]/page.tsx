@@ -5,7 +5,7 @@ import {
   type PageParams,
 } from '../../smartphones/[slug]/page';
 
-export const revalidate = 300;
+export const revalidate = 1800;
 
 export function generateStaticParams(): { slug: string }[] {
   return [];

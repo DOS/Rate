@@ -3228,7 +3228,7 @@ describe('product-origin-profile (DOS/Rate#4334)', () => {
       assert.equal(cacheStore.size, 1);
       const storedEntry = [...cacheStore.values()][0]!;
       assert.equal(storedEntry.revalidate, PRODUCT_ORIGIN_CACHE_REVALIDATE_SEC);
-      assert.equal(storedEntry.revalidate, 300);
+      assert.equal(storedEntry.revalidate, 1800);
       assert.deepEqual(storedEntry.keyParts, [
         'rate-product-origin-profile',
         masterId,

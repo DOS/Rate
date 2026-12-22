@@ -64,7 +64,7 @@ import { Select } from '@/components/ui/select';
 // Cached: the page ships the unfiltered first page, and the explorer applies
 // ?q= / ?platform= / ?official= / ?sort= in the browser through the
 // directory API, so no request data is read here (DOS/Rate#560).
-export const revalidate = 300;
+export const revalidate = 600;
 
 const CURATED_HIGHLIGHTS_LIMIT = 8;
 const ABOVE_THE_FOLD_EAGER_AVATAR_COUNT = 2;

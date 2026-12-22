@@ -28,7 +28,7 @@ import type { ReviewRequestsClientProps } from '@/components/requests/ReviewRequ
 import styles from '@/components/requests/ReviewRequests.module.css';
 import PageShell from '../components/page-shell';
 
-export const revalidate = 60;
+export const revalidate = 300;
 
 interface PageProps {
   readonly params: Promise<{ locale: string }>;

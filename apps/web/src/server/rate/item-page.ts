@@ -662,7 +662,7 @@ const _getCachedUnknownOffers = cache((itemId: string, itemSlug: string) =>
     _getItemUnknownVariantOffers,
     ['rate-item-unknown', itemId],
     {
-      revalidate: 300,
+      revalidate: 1800,
       tags: [
         RATE_CACHE_TAGS.PRODUCTS,
         RATE_CACHE_TAGS.OFFERS,
@@ -704,7 +704,7 @@ const _getCachedUnknownByOffer = cache(
           .digest('hex'),
       ],
       {
-        revalidate: 600,
+        revalidate: 1800,
         tags: [
           RATE_CACHE_TAGS.PRICE_HISTORY,
           RATE_CACHE_TAGS.OFFERS,

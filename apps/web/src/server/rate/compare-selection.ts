@@ -470,7 +470,7 @@ async function readUniqueCompareMaster(alias: string): Promise<string | null> {
 
 const getUniqueCompareMaster = cache(
   withRateDataCache(readUniqueCompareMaster, ['rate-compare-bare-alias'], {
-    revalidate: 300,
+    revalidate: 1800,
     tags: [RATE_CACHE_TAGS.PRODUCTS],
   })
 );

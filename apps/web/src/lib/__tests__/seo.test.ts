@@ -729,7 +729,7 @@ function main() {
     new URL('../../app/[locale]/merchants/[id]/page.tsx', import.meta.url),
     'utf8'
   );
-  assert.match(merchantPageSrc, /export const revalidate = 300;/);
+  assert.match(merchantPageSrc, /export const revalidate = 1800;/);
   assert.match(merchantPageSrc, /buildMerchantDetailJsonLd\(/);
   assert.match(
     merchantPageSrc,

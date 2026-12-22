@@ -23,9 +23,9 @@ import {
 } from '@/components/contact/TrustPageIcon';
 import { formatPercent } from '@/lib/locale-format';
 
-// Cached after the first request, refreshed every 5 minutes or when the
+// Cached after the first request, refreshed every hour or when the
 // worker revalidates its cache tags (DOS/Rate#491).
-export const revalidate = 300;
+export const revalidate = 3600;
 
 export async function generateMetadata({
   params,

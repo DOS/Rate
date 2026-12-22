@@ -524,7 +524,7 @@ async function testVersus() {
     console.error = origError;
   }
 
-  // 200: valid pair preserves public s-maxage=60, stale-while-revalidate=300
+  // 200: valid pair preserves public s-maxage=300, stale-while-revalidate=600
   const res200 = await GET(
     new NextRequest(
       'http://localhost/api/v1/rate/versus?slugA=test-phone-alpha&slugB=test-phone-beta'
@@ -533,7 +533,7 @@ async function testVersus() {
   assert.equal(res200.status, 200);
   assert.equal(
     res200.headers.get('cache-control'),
-    'public, s-maxage=60, stale-while-revalidate=300'
+    'public, s-maxage=300, stale-while-revalidate=600'
   );
 }
 
@@ -588,7 +588,7 @@ function testStaticRouteErrorHeaders() {
     {
       file: 'src/app/api/v1/rate/versus/route.ts',
       corsConst: 'PUBLIC_API_CORS_HEADERS',
-      successCacheControl: 'public, s-maxage=60, stale-while-revalidate=300',
+      successCacheControl: 'public, s-maxage=300, stale-while-revalidate=600',
     },
   ];
 
