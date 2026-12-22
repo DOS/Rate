@@ -36,6 +36,7 @@ import {
   type ExpertCitationItem,
 } from '@/lib/expert-citations';
 import { computeJReviewsUserScores } from '@/lib/jreviews-user-score';
+import { computeAuthenticSummaryState } from './review-summary-counts';
 import {
   formatDate,
   formatDecimal,
@@ -432,6 +433,7 @@ export default function JReviewsSsrFacade({
   masterProductId,
   averageRating,
   userRatingWeighted,
+  storedUserRatingWeighted,
   ratingScore,
   expertRating,
   expertReviewSummary,
@@ -440,7 +442,11 @@ export default function JReviewsSsrFacade({
   expertCriteriaScores,
   communityCriteriaScores,
   authenticReviewCount,
+  authenticReviewCountIsStored = true,
   ignoredReviewCount,
+  ignoredReviewCountIsTotal = false,
+  hasMultipleVariants = false,
+  hasSocialReviews = false,
   reviews: initialReviews,
   starCounts: starCountsProp,
   initialNextCursor = null,
@@ -611,13 +617,36 @@ export default function JReviewsSsrFacade({
     (r) => r.reviewer_type === 'expert'
   ).length;
 
+  const knownTotalReviewCount =
+    typeof totalReviewCount === 'number' &&
+    Number.isFinite(totalReviewCount) &&
+    totalReviewCount >= 0
+      ? Math.floor(totalReviewCount)
+      : null;
+  const authenticSummaryState = computeAuthenticSummaryState({
+    safeAuthenticProp,
+    authenticReviewCountIsStored,
+    authenticLoaded,
+    sessionAuthenticDelta: 0,
+    knownTotalReviewCount,
+    loadedReviewCount: allReviews.length,
+    hasNextCursor: Boolean(initialNextCursor),
+    ignoredReviewCountIsTotal,
+    hasMultipleVariants,
+    hasSocialReviews,
+  });
   const counts = {
     all: visibleReviews.length,
-    authentic: authenticLoaded || safeAuthenticProp,
+    authentic: authenticSummaryState.authenticCount,
     authenticLoaded,
     ignored: Math.max(ignoredInLoaded, safeIgnoredProp),
     expert: expertCount,
   };
+  const {
+    hasUnloadedReviews,
+    showLoadedScopeForIgnored,
+    scopeKey: authenticCountScopeKey,
+  } = authenticSummaryState;
 
   const validUserReviews = allReviews.filter(
     (r) =>
@@ -875,8 +904,33 @@ export default function JReviewsSsrFacade({
     </div>
   ) : null;
 
+  const safeStoredUserRatingWeighted =
+    typeof storedUserRatingWeighted === 'number' &&
+    Number.isFinite(storedUserRatingWeighted) &&
+    storedUserRatingWeighted > 0 &&
+    storedUserRatingWeighted <= 5
+      ? storedUserRatingWeighted
+      : null;
+  const summaryUserWeightedAvg = safeStoredUserRatingWeighted ?? computedUser;
   const userAvgScoreText =
-    computedUser != null ? formatRatingValue(computedUser, locale, 2) : 'N/A';
+    summaryUserWeightedAvg != null
+      ? `★ ${formatRatingValue(summaryUserWeightedAvg, locale, 2)}`
+      : 'N/A';
+  const userScoreTitle =
+    counts.authentic > 0
+      ? safeStoredUserRatingWeighted == null &&
+        hasUnloadedReviews &&
+        summaryUserWeightedAvg != null
+        ? t('basedOnAuthenticReviewsLoadedAvg', {
+            count: counts.authentic,
+            loaded: allReviews.length,
+            avgScore: userAvgScoreText,
+          })
+        : t('basedOnAuthenticReviews', {
+            count: counts.authentic,
+            avgScore: userAvgScoreText,
+          })
+      : undefined;
 
   const formattedPointsUpdatedDate = pointsOverview?.updatedAt
     ? formatDate(pointsOverview.updatedAt, locale, {
@@ -1073,15 +1127,18 @@ export default function JReviewsSsrFacade({
                       size="sm"
                       emptyLabel={t('notAvailableShort')}
                       testId="jreviews-user-score"
-                      title={
-                        counts.authentic > 0
-                          ? t('basedOnAuthenticReviews', {
-                              count: counts.authentic,
-                              avgScore: userAvgScoreText,
-                            })
-                          : undefined
-                      }
+                      title={userScoreTitle}
                     />
+                    {authenticCountScopeKey &&
+                      shownUserScore != null &&
+                      counts.authentic > 0 && (
+                        <span
+                          className="text-xs text-fg-secondary"
+                          data-testid="jreviews-user-score-scope"
+                        >
+                          ({t(authenticCountScopeKey)})
+                        </span>
+                      )}
                   </div>
 
                   {summaryCriteria.length > 0 && (
@@ -1365,9 +1422,17 @@ export default function JReviewsSsrFacade({
                 {formatPercent(Math.round(bayesianConfidence * 100), locale)})
               </Badge>
               {counts.ignored > 0 && (
-                <Badge variant="secondary">
+                <Badge
+                  variant="secondary"
+                  data-testid="review-filtered-spam-badge"
+                >
                   <ProductUiIcon name="patchCheck" aria-hidden="true" />
-                  {t('blockedSeedingBadge', { count: counts.ignored })}
+                  {showLoadedScopeForIgnored
+                    ? t('blockedSeedingLoadedBadge', {
+                        count: counts.ignored,
+                        loaded: allReviews.length,
+                      })
+                    : t('blockedSeedingBadge', { count: counts.ignored })}
                 </Badge>
               )}
             </div>

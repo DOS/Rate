@@ -25,6 +25,12 @@ import { ProductUiIcon } from '@/components/product/ProductUiIcon';
 import { contentLang } from '@/lib/content-lang';
 import { cancelUnreadResponseBody } from '@/lib/fetch-response';
 import { computeJReviewsUserScores } from '@/lib/jreviews-user-score';
+import {
+  computeAuthenticSummaryState,
+  isCountedAuthenticBuyerReview,
+  reconcileReviewAuthenticDelta,
+  sumAuthenticDeltas,
+} from './review-summary-counts';
 import { escapeCsvCell } from '@/lib/csv-safe';
 import {
   addReviewStarCounts,
@@ -395,6 +401,8 @@ export interface JReviewsSectionProps {
   productName: string;
   averageRating: number;
   userRatingWeighted: number | null;
+  /** Genuine stored `master_products.user_rating_weighted` (0-5) for the summary tooltip, distinct from Bayesian `ratingScore` fallback. */
+  storedUserRatingWeighted?: number | null;
   /** The stored rating the page headline shows (D3), when there is one. */
   ratingScore?: number | null;
   expertRating: number | null;
@@ -407,7 +415,27 @@ export interface JReviewsSectionProps {
   /** Stored community criterion aggregates (`product.criteria_scores`) used when review pagination omits older pages (DOS/Rate#4175). */
   communityCriteriaScores?: Record<string, unknown> | null;
   authenticReviewCount: number;
+  /**
+   * False when `authenticReviewCount` is a first-page fallback rather than the
+   * stored Item-level `master_products.authentic_review_count` (defaults to true).
+   */
+  authenticReviewCountIsStored?: boolean;
   ignoredReviewCount: number;
+  /**
+   * True when `ignoredReviewCount` is a true server-side total across all
+   * reviews (not derived only from the loaded `reviews` slice).
+   */
+  ignoredReviewCountIsTotal?: boolean;
+  /**
+   * True when this product belongs to a multi-variant Item so the stored
+   * Item-level `authenticReviewCount` spans all variants.
+   */
+  hasMultipleVariants?: boolean;
+  /**
+   * True when positive social review data exists for this Item (e.g.
+   * `socialSummary.social_review_count > 0`).
+   */
+  hasSocialReviews?: boolean;
   reviews: ReviewItem[];
   /** DB-wide 1-5 star breakdown; falls back to `reviews` when omitted. */
   starCounts?: ReviewStarCounts;
@@ -983,6 +1011,7 @@ export default function JReviewsSection({
   productName,
   averageRating,
   userRatingWeighted,
+  storedUserRatingWeighted,
   ratingScore,
   expertRating,
   expertReviewSummary,
@@ -991,7 +1020,11 @@ export default function JReviewsSection({
   expertCriteriaScores,
   communityCriteriaScores,
   authenticReviewCount,
+  authenticReviewCountIsStored = true,
   ignoredReviewCount,
+  ignoredReviewCountIsTotal = false,
+  hasMultipleVariants = false,
+  hasSocialReviews = false,
   reviews: initialReviews,
   starCounts: starCountsProp,
   initialNextCursor = null,
@@ -1102,6 +1135,43 @@ export default function JReviewsSection({
   const [sessionAddedReviews, setSessionAddedReviews] = useState<ReviewItem[]>(
     []
   );
+  const baselineAuthenticByIdRef = useRef<Map<string, boolean> | null>(null);
+  if (baselineAuthenticByIdRef.current === null) {
+    const initialMap = new Map<string, boolean>();
+    for (const r of initialReviews) {
+      initialMap.set(r.id, isCountedAuthenticBuyerReview(r));
+    }
+    baselineAuthenticByIdRef.current = initialMap;
+  }
+  const [sessionAuthenticDeltasById, setSessionAuthenticDeltasById] = useState<
+    Map<string, -1 | 1>
+  >(() => new Map());
+  const sessionAuthenticDelta = useMemo(
+    () => sumAuthenticDeltas(sessionAuthenticDeltasById),
+    [sessionAuthenticDeltasById]
+  );
+
+  function recordAuthenticBaseline(
+    reviewId: string,
+    baselineCounted: boolean
+  ): boolean {
+    const map = baselineAuthenticByIdRef.current!;
+    const existing = map.get(reviewId);
+    if (existing !== undefined) return existing;
+    map.set(reviewId, baselineCounted);
+    return baselineCounted;
+  }
+
+  function reconcileAuthenticStatusForReview(
+    reviewId: string,
+    fallbackBaseline: boolean,
+    nextCounted: boolean
+  ): void {
+    const baseline = recordAuthenticBaseline(reviewId, fallbackBaseline);
+    setSessionAuthenticDeltasById((prev) =>
+      reconcileReviewAuthenticDelta(prev, baseline, reviewId, nextCounted)
+    );
+  }
   const [starSlices, setStarSlices] = useState<
     Partial<Record<ReviewStarTier, StarSliceState>>
   >({});
@@ -1366,20 +1436,44 @@ export default function JReviewsSection({
     const expert = visibleReviews.filter(
       (r) => r.reviewer_type === 'expert'
     ).length;
+    const authenticSummaryState = computeAuthenticSummaryState({
+      safeAuthenticProp,
+      authenticReviewCountIsStored,
+      authenticLoaded,
+      sessionAuthenticDelta,
+      knownTotalReviewCount: allKnownTotalCount,
+      loadedReviewCount: allReviews.length,
+      hasNextCursor: Boolean(allNextCursor),
+      ignoredReviewCountIsTotal,
+      hasMultipleVariants,
+      hasSocialReviews,
+    });
     return {
       all: visibleReviews.length,
-      authentic: authenticLoaded || safeAuthenticProp,
+      authentic: authenticSummaryState.authenticCount,
       authenticLoaded,
+      safeAuthenticProp,
+      hasUnloadedReviews: authenticSummaryState.hasUnloadedReviews,
+      showLoadedScopeForIgnored:
+        authenticSummaryState.showLoadedScopeForIgnored,
+      scopeKey: authenticSummaryState.scopeKey,
       ignored: Math.max(ignoredInLoaded, safeIgnoredProp),
       expert,
     };
   }, [
     allReviews,
+    allKnownTotalCount,
+    allNextCursor,
     sessionInteractedIds,
     myReviewIds,
     sessionOwnedReviewIds,
+    sessionAuthenticDelta,
     authenticReviewCount,
+    authenticReviewCountIsStored,
     ignoredReviewCount,
+    ignoredReviewCountIsTotal,
+    hasMultipleVariants,
+    hasSocialReviews,
   ]);
 
   // Live JReviews weighted scores based on current review weights
@@ -1513,12 +1607,21 @@ export default function JReviewsSection({
       };
     });
 
+    const safeStoredWeighted =
+      typeof storedUserRatingWeighted === 'number' &&
+      Number.isFinite(storedUserRatingWeighted) &&
+      storedUserRatingWeighted > 0 &&
+      storedUserRatingWeighted <= 5
+        ? storedUserRatingWeighted
+        : null;
+
     return {
       overall: dualScore.overall,
       isBlended: dualScore.isBlended,
       blendMode: dualScore.blendMode,
       starAnomaly,
-      user: computedUser,
+      user: safeStoredWeighted ?? computedUser,
+      hasStoredWeightedUser: safeStoredWeighted !== null,
       bayesianUser: shownUserScore,
       bayesianConfidence,
       confidenceTier,
@@ -1537,6 +1640,7 @@ export default function JReviewsSection({
     initialReviews,
     averageRating,
     userRatingWeighted,
+    storedUserRatingWeighted,
     ratingScore,
     expertRating,
     effectiveCategorySlug,
@@ -1722,6 +1826,17 @@ export default function JReviewsSection({
       }
     }
     invalidateStoredCriteriaForReviews(affected);
+    const removedReview =
+      affected[0] ??
+      allReviews.find((r) => r.id === reviewId) ??
+      sessionAddedReviews.find((r) => r.id === reviewId);
+    if (removedReview) {
+      reconcileAuthenticStatusForReview(
+        reviewId,
+        isCountedAuthenticBuyerReview(removedReview),
+        false
+      );
+    }
     setAllReviews((prevList) => prevList.filter((r) => r.id !== reviewId));
     setSessionAddedReviews((prevList) =>
       prevList.filter((r) => r.id !== reviewId)
@@ -1771,6 +1886,15 @@ export default function JReviewsSection({
       }
     }
     invalidateStoredCriteriaForReviews(affected);
+    const currentBeforeUpdate = affected[0];
+    if (currentBeforeUpdate) {
+      const updated = updater(currentBeforeUpdate);
+      reconcileAuthenticStatusForReview(
+        reviewId,
+        isCountedAuthenticBuyerReview(currentBeforeUpdate),
+        isCountedAuthenticBuyerReview(updated)
+      );
+    }
     setAllReviews((prevList) =>
       prevList.map((r) => (r.id === reviewId ? updater(r) : r))
     );
@@ -2244,6 +2368,11 @@ export default function JReviewsSection({
 
   /** Shows a stored review at the top and says how it was classified. */
   function handleReviewStored(newRev: ReviewItem) {
+    reconcileAuthenticStatusForReview(
+      newRev.id,
+      false,
+      isCountedAuthenticBuyerReview(newRev)
+    );
     setAllReviews((prev) => mergeLoadedReviews([newRev], prev));
     setSessionAddedReviews((prev) => mergeLoadedReviews([newRev], prev));
     setSessionOwnedReviewIds((prev) => {
@@ -2706,10 +2835,32 @@ export default function JReviewsSection({
     </div>
   ) : null;
 
+  const {
+    hasUnloadedReviews,
+    showLoadedScopeForIgnored,
+    scopeKey: authenticCountScopeKey,
+  } = counts;
+
   const userAvgScoreText =
     liveScores.user != null
-      ? formatRatingValue(liveScores.user, locale, 2)
+      ? `★ ${formatRatingValue(liveScores.user, locale, 2)}`
       : 'N/A';
+  const userScoreTitle =
+    counts.authentic > 0
+      ? !liveScores.hasStoredWeightedUser &&
+        hasUnloadedReviews &&
+        liveScores.user != null
+        ? t('basedOnAuthenticReviewsLoadedAvg', {
+            count: counts.authentic,
+            loaded: allReviews.length,
+            avgScore: userAvgScoreText,
+          })
+        : t('basedOnAuthenticReviews', {
+            count: counts.authentic,
+            // The cs decimal comma (DOS/Rate#1411).
+            avgScore: userAvgScoreText,
+          })
+      : undefined;
 
   return (
     <Card id="jreviews-section" className="p-[16px] shadow-sm md:p-[24px]">
@@ -3204,16 +3355,18 @@ export default function JReviewsSection({
                       emptyLabel={t('notAvailableShort')}
                       testId="jreviews-user-score"
                       // How the score is computed, kept as a tooltip (DOS/Rate#1528).
-                      title={
-                        counts.authentic > 0
-                          ? t('basedOnAuthenticReviews', {
-                              count: counts.authentic,
-                              // The cs decimal comma (DOS/Rate#1411).
-                              avgScore: userAvgScoreText,
-                            })
-                          : undefined
-                      }
+                      title={userScoreTitle}
                     />
+                    {authenticCountScopeKey &&
+                      liveScores.bayesianUser != null &&
+                      counts.authentic > 0 && (
+                        <span
+                          className="text-xs text-fg-secondary"
+                          data-testid="jreviews-user-score-scope"
+                        >
+                          ({t(authenticCountScopeKey)})
+                        </span>
+                      )}
                   </div>
 
                   {/* Compact 2x2 criteria bars grid */}
@@ -3513,9 +3666,17 @@ export default function JReviewsSection({
                 )
               </Badge>
               {counts.ignored > 0 && (
-                <Badge variant="secondary">
+                <Badge
+                  variant="secondary"
+                  data-testid="review-filtered-spam-badge"
+                >
                   <ProductUiIcon name="patchCheck" aria-hidden="true" />
-                  {t('blockedSeedingBadge', { count: counts.ignored })}
+                  {showLoadedScopeForIgnored
+                    ? t('blockedSeedingLoadedBadge', {
+                        count: counts.ignored,
+                        loaded: allReviews.length,
+                      })
+                    : t('blockedSeedingBadge', { count: counts.ignored })}
                 </Badge>
               )}
             </div>

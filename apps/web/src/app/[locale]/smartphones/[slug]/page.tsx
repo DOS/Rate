@@ -92,6 +92,7 @@ import {
 } from '@/lib/service-provider-type-format';
 import {
   MAX_VALID_VND_PRICE,
+  normalizeCompareFiveStarRating,
   resolveCompareEffectiveUserRating,
   resolveMarketplaceAverageRating5,
   resolveStoredRatingScore,
@@ -2274,6 +2275,19 @@ export async function ProductDetailView({
     storedCommunityCriteriaScores &&
     Object.keys(storedCommunityCriteriaScores).length > 0
   );
+  const hasStoredAuthenticCount =
+    typeof product.authentic_review_count === 'number' &&
+    Number.isFinite(product.authentic_review_count) &&
+    product.authentic_review_count > 0;
+  const hasSocialReviews =
+    typeof socialSummary?.social_review_count === 'number' &&
+    Number.isFinite(socialSummary.social_review_count) &&
+    socialSummary.social_review_count > 0;
+  const hasUnloadedReviews =
+    reviewPage.nextCursor != null || reviewPage.totalCount > reviews.length;
+  const storedUserRatingWeighted = normalizeCompareFiveStarRating(
+    product.user_rating_weighted
+  );
   const jReviewsSectionProps = {
     masterProductId: product.id,
     categorySlug: isCanonicalCategorySlug(categorySlug)
@@ -2284,6 +2298,8 @@ export async function ProductDetailView({
     averageRating: resolveMarketplaceAverageRating5(product),
     reviewCategorySlug: reviewCategory,
     userRatingWeighted: displayUserRating || null,
+    storedUserRatingWeighted:
+      storedUserRatingWeighted > 0 ? storedUserRatingWeighted : null,
     ratingScore: storedRating || null,
     expertRating: resolveCompareExpertRating5(product),
     expertReviewSummary: product.expert_review_summary || null,
@@ -2296,7 +2312,10 @@ export async function ProductDetailView({
       ? { communityCriteriaScores: storedCommunityCriteriaScores }
       : {}),
     authenticReviewCount: authenticCount,
+    authenticReviewCountIsStored: hasStoredAuthenticCount,
     ignoredReviewCount: ignoredCount,
+    hasMultipleVariants: hasMultipleRouteVariants,
+    hasSocialReviews,
     reviews: compactReviews,
     starCounts: reviewStarCounts,
     initialNextCursor: reviewPage.nextCursor,
@@ -3636,9 +3655,14 @@ export async function ProductDetailView({
                     {ignoredCount > 0 && (
                       <>
                         {' · '}
-                        {t('sidebarFilteredSpamShort', {
-                          count: ignoredCount,
-                        })}
+                        {hasUnloadedReviews
+                          ? t('sidebarFilteredSpamLoadedShort', {
+                              count: ignoredCount,
+                              loaded: reviews.length,
+                            })
+                          : t('sidebarFilteredSpamShort', {
+                              count: ignoredCount,
+                            })}
                       </>
                     )}
                   </span>
