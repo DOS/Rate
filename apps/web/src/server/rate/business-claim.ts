@@ -73,14 +73,14 @@ const _getCachedBusinessClaimById = cache(async (cleanId: string) =>
     _readMerchantBusinessClaim,
     ['rate-merchant-business-claim', cleanId],
     {
-      revalidate: 300,
+      revalidate: 1800,
       tags: [RATE_CACHE_TAGS.MERCHANTS, merchantCacheTag(cleanId)],
     }
   )(cleanId)
 );
 
 /**
- * Queries `rate.business_subscriptions` fail-open and cached (`revalidate: 300`)
+ * Queries `rate.business_subscriptions` fail-open and cached (`revalidate: 1800`)
  * for verified business claim status on `/merchants/[id]` (DOS/Rate#3466).
  */
 export function getMerchantBusinessClaimStatus(

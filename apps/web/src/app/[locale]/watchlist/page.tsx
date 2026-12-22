@@ -46,7 +46,7 @@ import { expertScore10ToStars5 } from '@/lib/rating-display';
 import { SITE_URL, defaultTwitterCard, pageOpenGraph } from '@/lib/seo';
 import { isPlainRecord, normalizeZero } from '@/lib/client-guards';
 
-// Cached after the first request, refreshed every 5 minutes or when the
+// Cached after the first request, refreshed every 10 minutes or when the
 // worker revalidates its cache tags (DOS/Rate#491).
 export const revalidate = 600;
 

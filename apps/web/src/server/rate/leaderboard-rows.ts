@@ -707,7 +707,7 @@ const _getCachedLeaderboardCategoryViewCounts = cache(
         ),
       ['rate-leaderboard-category-view-counts', String(days), String(limit)],
       {
-        revalidate: 300,
+        revalidate: 600,
         tags: [RATE_CACHE_TAGS.PRODUCTS, RATE_CACHE_TAGS.STATS],
       }
     )(days, limit)

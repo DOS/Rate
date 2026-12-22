@@ -106,7 +106,7 @@ import styles from './merchant-profile.module.css';
 
 type MerchantBadgeVariant = 's' | 'g' | 'w' | 'd' | 'i' | 'b' | 'o';
 
-// Cached after the first request, refreshed every 5 minutes or when the
+// Cached after the first request, refreshed every 30 minutes or when the
 // worker revalidates its cache tags (DOS/Rate#491).
 export const revalidate = 1800;
 
@@ -941,7 +941,7 @@ export default async function MerchantProfilePage({
   const cleanShopId = merchant.platform_shop_id?.trim() || null;
 
   // First 10 listings render in ISR SSR HTML; overflow pages load on demand so
-  // revalidate = 300 stays 100% ISR-cached (no searchParams opt-out).
+  // revalidate = 1800 stays 100% ISR-cached (no searchParams opt-out).
   const totalListings = merchant.listings.length;
   const pagedListings = merchant.listings.slice(0, MERCHANT_LISTINGS_PAGE_SIZE);
 

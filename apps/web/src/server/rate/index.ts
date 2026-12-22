@@ -244,7 +244,7 @@ const _getCachedMasterProductsByKey = cache(
       },
       ['rate-master-products', categorySlugKey],
       {
-        revalidate: 300,
+        revalidate: 1800,
         tags: [
           RATE_CACHE_TAGS.PRODUCTS,
           ...(categorySlugKey !== 'all'
@@ -632,7 +632,7 @@ const _getCachedHomeExpertMasterProductsByLimit = cache((safeLimit: number) =>
     _getHomeExpertMasterProducts,
     ['rate-home-expert-master-products', String(safeLimit)],
     {
-      revalidate: 300,
+      revalidate: 600,
       tags: [RATE_CACHE_TAGS.PRODUCTS],
     }
   )(safeLimit)
@@ -657,7 +657,7 @@ const _getCachedMasterProductBySlugKey = cache((cleanSlug: string) =>
     _getMasterProductBySlug,
     ['rate-master-product-by-slug', cleanSlug],
     {
-      revalidate: 300,
+      revalidate: 1800,
       tags: [RATE_CACHE_TAGS.PRODUCTS, productCacheTag(cleanSlug)],
     }
   )(cleanSlug)
@@ -684,7 +684,7 @@ const _getCachedMasterProductExpertCitationsByKey = cache(
         ...(cleanSlug ? [cleanSlug] : []),
       ],
       {
-        revalidate: 300,
+        revalidate: 1800,
         tags: [
           RATE_CACHE_TAGS.PRODUCTS,
           ...(cleanSlug ? [productCacheTag(cleanSlug)] : []),
@@ -713,7 +713,7 @@ const _getCachedMasterProductSiblingsByPrefix = cache((keyPrefix: string) =>
   withRateDataCache(
     _getMasterProductSiblings,
     ['rate-master-product-siblings', keyPrefix],
-    { revalidate: 300, tags: [RATE_CACHE_TAGS.PRODUCTS] }
+    { revalidate: 1800, tags: [RATE_CACHE_TAGS.PRODUCTS] }
   )(keyPrefix)
 );
 
@@ -735,7 +735,7 @@ const _getCachedMasterPlaceDetailById = cache((masterId: string) =>
   withRateDataCache(
     _getMasterPlaceDetail,
     ['rate-master-place-detail', masterId],
-    { revalidate: 300, tags: [RATE_CACHE_TAGS.PRODUCTS] }
+    { revalidate: 1800, tags: [RATE_CACHE_TAGS.PRODUCTS] }
   )(masterId)
 );
 
@@ -775,7 +775,7 @@ const _getCachedPlaceBranchSiblingsByKey = cache(
     withRateDataCache(
       _getPlaceBranchSiblingsWithItemHrefs,
       ['rate-place-branch-siblings-v2', branchGroupKey, excludeMasterId],
-      { revalidate: 300, tags: [RATE_CACHE_TAGS.PRODUCTS] }
+      { revalidate: 1800, tags: [RATE_CACHE_TAGS.PRODUCTS] }
     )(branchGroupKey, excludeMasterId)
 );
 
@@ -803,7 +803,7 @@ const _getCachedMasterPlaceDetailsBatchKey = cache((sortedIdsKey: string) =>
       return Array.from(map.entries());
     },
     ['rate-master-place-details-batch', sortedIdsKey],
-    { revalidate: 300, tags: [RATE_CACHE_TAGS.PRODUCTS] }
+    { revalidate: 1800, tags: [RATE_CACHE_TAGS.PRODUCTS] }
   )(sortedIdsKey)
 );
 
@@ -882,7 +882,7 @@ const _getCachedMasterProductOffersByKey = cache((cleanId: string) =>
     _getMasterProductOffers,
     ['rate-master-product-offers', cleanId],
     {
-      revalidate: 180,
+      revalidate: 1800,
       tags: [RATE_CACHE_TAGS.OFFERS, RATE_CACHE_TAGS.DEALS],
     }
   )(cleanId)
@@ -899,7 +899,7 @@ const _getCachedMasterProductReviewsByKey = cache((cleanId: string) =>
     _getMasterProductReviews,
     ['rate-master-product-reviews', cleanId],
     {
-      revalidate: 300,
+      revalidate: 1800,
       tags: [RATE_CACHE_TAGS.REVIEWS, masterReviewsCacheTag(cleanId)],
     }
   )(cleanId)
@@ -910,7 +910,7 @@ const _getCachedIsPublishedMasterProductByKey = cache((cleanId: string) =>
     _isPublishedMasterProduct,
     ['rate-master-product-published', cleanId],
     {
-      revalidate: 300,
+      revalidate: 1800,
       tags: [RATE_CACHE_TAGS.PRODUCTS],
     }
   )(cleanId)
@@ -928,7 +928,7 @@ const _getCachedPublishedCategoryByKey = cache((cleanId: string) =>
     _getPublishedMasterProductCategorySlug,
     ['rate-master-product-category', cleanId],
     {
-      revalidate: 300,
+      revalidate: 1800,
       tags: [RATE_CACHE_TAGS.PRODUCTS],
     }
   )(cleanId)
@@ -982,7 +982,7 @@ const _getCachedMasterProductReviewsPageByKey = cache(
         `star:${starKey}`,
       ],
       {
-        revalidate: 300,
+        revalidate: 1800,
         tags: [RATE_CACHE_TAGS.REVIEWS, masterReviewsCacheTag(cleanId)],
       }
     )(cleanId, limit, hideFake, starKey)
@@ -993,7 +993,7 @@ const _getCachedMasterProductReviewStarCountsByKey = cache((cleanId: string) =>
     (id: string) => _getMasterProductReviewStarCounts(id),
     ['rate-master-product-review-star-counts', cleanId],
     {
-      revalidate: 300,
+      revalidate: 1800,
       tags: [RATE_CACHE_TAGS.REVIEWS, masterReviewsCacheTag(cleanId)],
     }
   )(cleanId)
@@ -1152,7 +1152,7 @@ export const getCachedMasterProductReviewSummary = cache(
       },
       ['rate-master-product-review-summary', cleanId, reviewsKey],
       {
-        revalidate: 300,
+        revalidate: 1800,
         tags: [RATE_CACHE_TAGS.REVIEWS, masterReviewsCacheTag(cleanId)],
       }
     )(cleanId);
@@ -1233,7 +1233,7 @@ export const getCachedMasterProductPriceHistory = cache(
       },
       ['rate-master-product-price-history', cleanId, offersKey],
       {
-        revalidate: 600,
+        revalidate: 1800,
         tags: [RATE_CACHE_TAGS.PRICE_HISTORY, RATE_CACHE_TAGS.OFFERS],
       }
     )(cleanId);
@@ -1246,7 +1246,7 @@ const _getCachedCompareMasterProductsByKey = cache(
       (csv: string) => _compareMasterProducts(csv ? csv.split(',') : []),
       ['rate-compare-master-products', canonicalSlugsCsv],
       {
-        revalidate: 300,
+        revalidate: 1800,
         tags: [
           RATE_CACHE_TAGS.PRODUCTS,
           ...canonicalSlugsCsv
@@ -1313,7 +1313,7 @@ const _fetchMerchantsListDataCache = withRateDataCache(
   },
   ['rate-merchants-list'],
   {
-    revalidate: 600,
+    revalidate: 3600,
     tags: [RATE_CACHE_TAGS.MERCHANTS],
   }
 );
@@ -1402,7 +1402,7 @@ const _getCachedMerchantProfileBaseByKey = (cleanId: string) =>
     _getMerchantProfileBase,
     ['rate-merchant-profile-base', cleanId],
     {
-      revalidate: 600,
+      revalidate: 1800,
       tags: [RATE_CACHE_TAGS.MERCHANTS, merchantCacheTag(cleanId)],
     }
   )(cleanId);
@@ -1470,7 +1470,7 @@ export const getCachedRatePlatformStats = cache(async () => {
   // error semantics match the sequential path identically.
   const [stats, itemCount] = await Promise.all([
     withRateDataCache(_getRatePlatformStats, ['rate-platform-stats'], {
-      revalidate: 600,
+      revalidate: 3600,
       tags: [RATE_CACHE_TAGS.STATS],
     })(),
     // RATE_ITEM_MODEL on: "products tracked" counts Items (#1155).
@@ -1664,7 +1664,7 @@ const _getCachedPopulatedCategorySlugsData = cache(() =>
     _fetchPopulatedCategorySlugs,
     ['rate-populated-category-slugs'],
     {
-      revalidate: 600,
+      revalidate: 3600,
       tags: [
         RATE_CACHE_TAGS.STATS,
         RATE_CACHE_TAGS.CATEGORIES,

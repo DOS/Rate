@@ -612,7 +612,7 @@ describe('DOS/Rate#4513: React.cache() deduplication & waterfall elimination', (
         cacheEntry,
         'must register dedicated rate-populated-category-slugs Data Cache key'
       );
-      assert.equal(cacheEntry.revalidate, 600);
+      assert.equal(cacheEntry.revalidate, 3600);
       assert.deepEqual(cacheEntry.tags, [
         RATE_CACHE_TAGS.STATS,
         RATE_CACHE_TAGS.CATEGORIES,

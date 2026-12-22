@@ -651,7 +651,7 @@ const _getCachedItemLinkEntriesByIds = cache(
       async (list: string[]) =>
         normalizeItemLinkEntries(await _getItemLinksForMasters(list)),
       ['rate-item-links', key],
-      { revalidate: 300, tags: [RATE_CACHE_TAGS.PRODUCTS] }
+      { revalidate: 3600, tags: [RATE_CACHE_TAGS.PRODUCTS] }
     )(ids);
   }
 );

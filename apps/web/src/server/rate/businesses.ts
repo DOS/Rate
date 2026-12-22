@@ -697,7 +697,7 @@ function toOwnerBusinessListing(
 // 1. Public Read Functions (Fail-Open, Least-Privilege Anon Client)
 // =============================================================================
 
-const PUBLIC_BUSINESS_CACHE_REVALIDATE_SEC = 300;
+const PUBLIC_BUSINESS_CACHE_REVALIDATE_SEC = 1800;
 
 /**
  * Internal sentinel thrown inside `withRateDataCache` callbacks whenever a
