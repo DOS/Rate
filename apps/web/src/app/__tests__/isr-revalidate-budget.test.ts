@@ -668,5 +668,19 @@ describe('Vercel ISR revalidate & CDN budget guard (DOS/Rate#4610)', () => {
       3,
       'businesses/[slug]/page.tsx must throw RateDataUnavailableError in metadata, page detail, and org rating degraded paths'
     );
+
+    const merchantV5Src = readFileSync(
+      join(appDir, '[locale]/merchants/[id]/merchant-v5-data.ts'),
+      'utf8'
+    );
+    const linkedBizIdx = merchantV5Src.indexOf(
+      "'rate-merchant-linked-business'"
+    );
+    assert.notEqual(linkedBizIdx, -1);
+    assert.match(
+      merchantV5Src.slice(linkedBizIdx, linkedBizIdx + 300),
+      /RATE_CACHE_TAGS\.BUSINESSES/,
+      'rate-merchant-linked-business must include RATE_CACHE_TAGS.BUSINESSES so business moderation invalidates merchant badges immediately'
+    );
   });
 });

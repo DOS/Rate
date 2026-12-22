@@ -380,7 +380,11 @@ const _getCachedLinkedVerifiedBusiness = cache(async (cleanId: string) =>
     ['rate-merchant-linked-business', cleanId],
     {
       revalidate: 1800,
-      tags: [RATE_CACHE_TAGS.MERCHANTS, merchantCacheTag(cleanId)],
+      tags: [
+        RATE_CACHE_TAGS.MERCHANTS,
+        RATE_CACHE_TAGS.BUSINESSES,
+        merchantCacheTag(cleanId),
+      ],
     }
   )(cleanId)
 );
