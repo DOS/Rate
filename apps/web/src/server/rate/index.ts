@@ -244,7 +244,7 @@ const _getCachedMasterProductsByKey = cache(
       },
       ['rate-master-products', categorySlugKey],
       {
-        revalidate: 1800,
+        revalidate: 3600,
         tags: [
           RATE_CACHE_TAGS.PRODUCTS,
           ...(categorySlugKey !== 'all'

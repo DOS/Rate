@@ -1,5 +1,9 @@
 import { NextResponse } from 'next/server';
-import { getCategorySlugMap, getRateClient } from '@/lib/rate-api';
+import {
+  RateDataUnavailableError,
+  getCategorySlugMap,
+  getRateClient,
+} from '@/lib/rate-api';
 import {
   AUTOMATED_BENCHMARK_METHODOLOGY_URL,
   EXPERT_CITATIONS_MISSING_SCHEMA_CODES,
@@ -804,17 +808,29 @@ async function fetchPublicProfileRow(
       .limit(1);
 
     if (error) {
-      return {
-        row: null,
-        missingSchema: isMissingReviewerSchemaError(error),
-      };
+      if (isMissingReviewerSchemaError(error)) {
+        return { row: null, missingSchema: true };
+      }
+      throw new RateDataUnavailableError(
+        'Reviewer profile lookup unavailable during ISR render',
+        error
+      );
     }
     if (!Array.isArray(data) || data.length === 0 || !isPlainRecord(data[0])) {
       return { row: null, missingSchema: false };
     }
     return { row: data[0], missingSchema: false };
   } catch (err) {
-    return { row: null, missingSchema: isMissingReviewerSchemaError(err) };
+    if (err instanceof RateDataUnavailableError) {
+      throw err;
+    }
+    if (isMissingReviewerSchemaError(err)) {
+      return { row: null, missingSchema: true };
+    }
+    throw new RateDataUnavailableError(
+      'Reviewer profile lookup threw during ISR render',
+      err instanceof Error ? err : null
+    );
   }
 }
 
@@ -843,17 +859,30 @@ async function fetchExpertSourceBySlug(
       .eq('slug', slug)
       .eq('is_active', true)
       .limit(1);
-    if (
-      error ||
-      !Array.isArray(data) ||
-      data.length === 0 ||
-      !isPlainRecord(data[0])
-    ) {
+    if (error) {
+      if (isMissingReviewerSchemaError(error)) {
+        return null;
+      }
+      throw new RateDataUnavailableError(
+        'Expert source lookup unavailable during ISR render',
+        error
+      );
+    }
+    if (!Array.isArray(data) || data.length === 0 || !isPlainRecord(data[0])) {
       return null;
     }
     return data[0];
-  } catch {
-    return null;
+  } catch (err) {
+    if (err instanceof RateDataUnavailableError) {
+      throw err;
+    }
+    if (isMissingReviewerSchemaError(err)) {
+      return null;
+    }
+    throw new RateDataUnavailableError(
+      'Expert source lookup threw during ISR render',
+      err instanceof Error ? err : null
+    );
   }
 }
 

@@ -3,6 +3,8 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
 import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { RateDataUnavailableError } from '@/lib/rate-api';
+import { getPublicReviewerProfile } from '@/server/rate/reviewer-profiles';
 
 const testDir = dirname(fileURLToPath(import.meta.url));
 const appDir = join(testDir, '..');
@@ -43,11 +45,11 @@ const DATA_CACHE_MIN_TTLS: ReadonlyArray<{
   readonly anchor: string;
   readonly minTtl: number;
 }> = [
-  // Detail, merchant & compare page readers (>= 1800s)
+  // Detail, merchant & compare page readers (>= 1800s; rate-master-products >= 3600s for /contact-us & sitemap)
   {
     file: 'server/rate/index.ts',
     anchor: "'rate-master-products'",
-    minTtl: 1800,
+    minTtl: 3600,
   },
   {
     file: 'server/rate/index.ts',
@@ -443,5 +445,121 @@ describe('Vercel ISR revalidate & CDN budget guard (DOS/Rate#4610)', () => {
         `${rel}: must emit Cache-Control: public, s-maxage=300, stale-while-revalidate=600`
       );
     }
+  });
+
+  it('rejects transient DB errors on reviewer and business detail pages instead of caching 404s for 30m', async () => {
+    const transientErrorClient = {
+      from: (table: string) => ({
+        select: () => ({
+          eq: () => ({
+            eq: () => ({
+              limit: async () => ({
+                data: null,
+                error: {
+                  code: '57014',
+                  message: `statement timeout on ${table}`,
+                },
+              }),
+            }),
+          }),
+        }),
+      }),
+    };
+
+    await assert.rejects(
+      () =>
+        getPublicReviewerProfile('rtings', {
+          client: transientErrorClient as never,
+        }),
+      (err: unknown) => err instanceof RateDataUnavailableError,
+      'getPublicReviewerProfile must throw RateDataUnavailableError on transient DB errors'
+    );
+
+    const missingSchemaThenTransientExpertClient = {
+      from: (table: string) => ({
+        select: () => ({
+          eq: () => ({
+            eq: () => ({
+              limit: async () =>
+                table === 'reviewer_profiles'
+                  ? {
+                      data: null,
+                      error: {
+                        code: 'PGRST205',
+                        message:
+                          'Could not find the table rate.reviewer_profiles in the schema cache',
+                      },
+                    }
+                  : {
+                      data: null,
+                      error: {
+                        code: '57014',
+                        message: 'statement timeout on expert_sources',
+                      },
+                    },
+            }),
+          }),
+        }),
+      }),
+    };
+
+    await assert.rejects(
+      () =>
+        getPublicReviewerProfile('rtings', {
+          client: missingSchemaThenTransientExpertClient as never,
+        }),
+      (err: unknown) => err instanceof RateDataUnavailableError,
+      'getPublicReviewerProfile must throw RateDataUnavailableError when expert_sources fails transiently after PGRST205 fallback'
+    );
+
+    const missingBothEmptyClient = {
+      from: () => ({
+        select: () => ({
+          eq: () => ({
+            eq: () => ({
+              limit: async () => ({
+                data: [],
+                error: null,
+              }),
+            }),
+          }),
+        }),
+      }),
+    };
+    const genuineMiss = await getPublicReviewerProfile('does-not-exist', {
+      client: missingBothEmptyClient as never,
+    });
+    assert.equal(
+      genuineMiss,
+      null,
+      'getPublicReviewerProfile must still return null for genuine non-existent slugs'
+    );
+
+    const businessPageSrc = readFileSync(
+      join(appDir, '[locale]/businesses/[slug]/page.tsx'),
+      'utf8'
+    );
+    assert.match(
+      businessPageSrc,
+      /\bgetPublicBusinessDetailResult\s*\(/,
+      'businesses/[slug]/page.tsx must use getPublicBusinessDetailResult'
+    );
+    assert.doesNotMatch(
+      businessPageSrc,
+      /\bgetPublicBusinessDetail\s*\(/,
+      'businesses/[slug]/page.tsx must not use lossy getPublicBusinessDetail wrapper'
+    );
+    assert.equal(
+      (businessPageSrc.match(/detailResult\.status\s*===\s*'degraded'/g) ?? [])
+        .length,
+      2,
+      'businesses/[slug]/page.tsx must throw RateDataUnavailableError on degraded status in both generateMetadata and BusinessProfilePage'
+    );
+    assert.equal(
+      (businessPageSrc.match(/throw new RateDataUnavailableError\(/g) ?? [])
+        .length,
+      2,
+      'businesses/[slug]/page.tsx must throw RateDataUnavailableError in both metadata and page render'
+    );
   });
 });

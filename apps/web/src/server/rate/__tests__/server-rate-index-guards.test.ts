@@ -377,7 +377,7 @@ async function testPrototypePollutionGuards(): Promise<void> {
             false,
             'polluted brand must not enter master products cache key'
           );
-          assert.equal(call.revalidate, 1800);
+          assert.equal(call.revalidate, 3600);
           assert.deepEqual(call.tags, ['rate:products']);
         }
 

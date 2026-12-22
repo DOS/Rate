@@ -494,6 +494,10 @@ describe('Homepage, PDV, Business SEO parity & /rewards sitemap (DOS/Rate#4020)'
         return {
           getPublicBusinessDetail: async (slug: string) =>
             businessesBySlug.get(slug) ?? null,
+          getPublicBusinessDetailResult: async (slug: string) => {
+            const detail = businessesBySlug.get(slug);
+            return detail ? { status: 'ok', detail } : { status: 'not_found' };
+          },
           getPublicBusinessOrganizationRating: async () => null,
         };
       }

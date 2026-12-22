@@ -54,8 +54,8 @@ async function _readMerchantBusinessClaim(
     .in('status', ['active', 'verified', 'trialing'])
     .limit(1);
   if (error) {
-    // Throw on transient DB/network errors so withRateDataCache never
-    // negative-caches an outage as "unclaimed" for 30 minutes.
+    // Throw on transient DB/network errors so withRateDataCache does not
+    // negative-cache the Data Cache entry; the outer caller still fails open.
     throw error;
   }
   if (!Array.isArray(data) || data.length === 0) {
