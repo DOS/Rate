@@ -12,6 +12,8 @@ import JReviewsSsrFacade from '../JReviewsSsrFacade';
 import {
   computeAuthenticSummaryState,
   isCountedAuthenticBuyerReview,
+  reconcileReviewAuthenticDelta,
+  sumAuthenticDeltas,
 } from '../review-summary-counts';
 
 type Locale = 'vi' | 'en';
@@ -443,17 +445,51 @@ describe('Review summary counts parity & scope labeling (DOS/Rate#4587)', () => 
     }
   });
 
-  test('reconciles stored summary totals across session submit and delete without false scope labels', () => {
+  test('reconciles stored summary totals idempotently across submit, delete, and optimistic vote confirm/rollback across the zero-weight boundary', () => {
     assert.equal(isCountedAuthenticBuyerReview(makeReview(1)), true);
     assert.equal(isCountedAuthenticBuyerReview(makeFakeReview(2)), false);
     assert.equal(isCountedAuthenticBuyerReview(makeExpertReview(3)), false);
 
-    // Fully loaded single-variant product with 5 authentic reviews; user deletes 1 counted review (-1 delta).
+    // 1. Optimistic downvote pushes a suspicious review (baseline weight 0.25 -> counted) to weight 0,
+    //    then server confirms weight 0 -> delta must remain -1 (never double-decremented to -2).
+    const suspiciousId = 'rev-suspicious-1';
+    let deltas = new Map<string, -1 | 1>();
+    deltas = reconcileReviewAuthenticDelta(deltas, true, suspiciousId, false);
+    assert.equal(sumAuthenticDeltas(deltas), -1);
+    deltas = reconcileReviewAuthenticDelta(deltas, true, suspiciousId, false);
+    assert.equal(
+      sumAuthenticDeltas(deltas),
+      -1,
+      'Confirming an optimistic zero-weight vote must stay -1, never -2'
+    );
+
+    // 2. Rollback after rejected vote (403/429/5xx) restores weight 0.25 -> delta must return to 0.
+    deltas = reconcileReviewAuthenticDelta(deltas, true, suspiciousId, true);
+    assert.equal(
+      sumAuthenticDeltas(deltas),
+      0,
+      'Rolling back a rejected vote must restore delta to 0'
+    );
+    assert.equal(deltas.size, 0);
+
+    // 3. Reverse direction: upvote lifts a 0-weight review above 0, confirmed by server -> +1 (never +2).
+    const zeroWeightId = 'rev-zero-1';
+    deltas = reconcileReviewAuthenticDelta(deltas, false, zeroWeightId, true);
+    deltas = reconcileReviewAuthenticDelta(deltas, false, zeroWeightId, true);
+    assert.equal(sumAuthenticDeltas(deltas), 1);
+
+    // 4. Deleting a review on a fully loaded single-variant product drops count 5 -> 4 with no false scope label.
+    const deleteDeltas = reconcileReviewAuthenticDelta(
+      new Map(),
+      true,
+      'rev-owned-1',
+      false
+    );
     const afterDelete = computeAuthenticSummaryState({
       safeAuthenticProp: 5,
       authenticReviewCountIsStored: true,
       authenticLoaded: 4,
-      sessionAuthenticDelta: -1,
+      sessionAuthenticDelta: sumAuthenticDeltas(deleteDeltas),
       knownTotalReviewCount: 4,
       loadedReviewCount: 4,
       hasNextCursor: false,
@@ -468,12 +504,19 @@ describe('Review summary counts parity & scope labeling (DOS/Rate#4587)', () => 
       'Deleting a review must not produce a false excess-count scope label'
     );
 
-    // User submits 1 counted review (+1 delta) on a paginated product with 66 stored authentic reviews.
+    // 5. Submitting a counted review (+1) and later deleting it in the same session reconciles back to 0.
+    let submitDeltas = reconcileReviewAuthenticDelta(
+      new Map(),
+      false,
+      'rev-new-1',
+      true
+    );
+    assert.equal(sumAuthenticDeltas(submitDeltas), 1);
     const afterSubmit = computeAuthenticSummaryState({
       safeAuthenticProp: 66,
       authenticReviewCountIsStored: true,
       authenticLoaded: 32,
-      sessionAuthenticDelta: 1,
+      sessionAuthenticDelta: sumAuthenticDeltas(submitDeltas),
       knownTotalReviewCount: 111,
       loadedReviewCount: 51,
       hasNextCursor: true,
@@ -485,5 +528,13 @@ describe('Review summary counts parity & scope labeling (DOS/Rate#4587)', () => 
     assert.equal(afterSubmit.hasUnloadedReviews, true);
     assert.equal(afterSubmit.showLoadedScopeForIgnored, true);
     assert.equal(afterSubmit.scopeKey, null);
+
+    submitDeltas = reconcileReviewAuthenticDelta(
+      submitDeltas,
+      false,
+      'rev-new-1',
+      false
+    );
+    assert.equal(sumAuthenticDeltas(submitDeltas), 0);
   });
 });

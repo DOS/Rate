@@ -28,6 +28,8 @@ import { computeJReviewsUserScores } from '@/lib/jreviews-user-score';
 import {
   computeAuthenticSummaryState,
   isCountedAuthenticBuyerReview,
+  reconcileReviewAuthenticDelta,
+  sumAuthenticDeltas,
 } from './review-summary-counts';
 import { escapeCsvCell } from '@/lib/csv-safe';
 import {
@@ -1133,7 +1135,43 @@ export default function JReviewsSection({
   const [sessionAddedReviews, setSessionAddedReviews] = useState<ReviewItem[]>(
     []
   );
-  const [sessionAuthenticDelta, setSessionAuthenticDelta] = useState(0);
+  const baselineAuthenticByIdRef = useRef<Map<string, boolean> | null>(null);
+  if (baselineAuthenticByIdRef.current === null) {
+    const initialMap = new Map<string, boolean>();
+    for (const r of initialReviews) {
+      initialMap.set(r.id, isCountedAuthenticBuyerReview(r));
+    }
+    baselineAuthenticByIdRef.current = initialMap;
+  }
+  const [sessionAuthenticDeltasById, setSessionAuthenticDeltasById] = useState<
+    Map<string, -1 | 1>
+  >(() => new Map());
+  const sessionAuthenticDelta = useMemo(
+    () => sumAuthenticDeltas(sessionAuthenticDeltasById),
+    [sessionAuthenticDeltasById]
+  );
+
+  function recordAuthenticBaseline(
+    reviewId: string,
+    baselineCounted: boolean
+  ): boolean {
+    const map = baselineAuthenticByIdRef.current!;
+    const existing = map.get(reviewId);
+    if (existing !== undefined) return existing;
+    map.set(reviewId, baselineCounted);
+    return baselineCounted;
+  }
+
+  function reconcileAuthenticStatusForReview(
+    reviewId: string,
+    fallbackBaseline: boolean,
+    nextCounted: boolean
+  ): void {
+    const baseline = recordAuthenticBaseline(reviewId, fallbackBaseline);
+    setSessionAuthenticDeltasById((prev) =>
+      reconcileReviewAuthenticDelta(prev, baseline, reviewId, nextCounted)
+    );
+  }
   const [starSlices, setStarSlices] = useState<
     Partial<Record<ReviewStarTier, StarSliceState>>
   >({});
@@ -1779,10 +1817,15 @@ export default function JReviewsSection({
     }
     invalidateStoredCriteriaForReviews(affected);
     const removedReview =
+      affected[0] ??
       allReviews.find((r) => r.id === reviewId) ??
       sessionAddedReviews.find((r) => r.id === reviewId);
-    if (isCountedAuthenticBuyerReview(removedReview)) {
-      setSessionAuthenticDelta((prev) => prev - 1);
+    if (removedReview) {
+      reconcileAuthenticStatusForReview(
+        reviewId,
+        isCountedAuthenticBuyerReview(removedReview),
+        false
+      );
     }
     setAllReviews((prevList) => prevList.filter((r) => r.id !== reviewId));
     setSessionAddedReviews((prevList) =>
@@ -1833,15 +1876,14 @@ export default function JReviewsSection({
       }
     }
     invalidateStoredCriteriaForReviews(affected);
-    const existingForDelta = allReviews.find((r) => r.id === reviewId);
-    if (existingForDelta) {
-      const wasCounted = isCountedAuthenticBuyerReview(existingForDelta);
-      const isNowCounted = isCountedAuthenticBuyerReview(
-        updater(existingForDelta)
+    const currentBeforeUpdate = affected[0];
+    if (currentBeforeUpdate) {
+      const updated = updater(currentBeforeUpdate);
+      reconcileAuthenticStatusForReview(
+        reviewId,
+        isCountedAuthenticBuyerReview(currentBeforeUpdate),
+        isCountedAuthenticBuyerReview(updated)
       );
-      if (wasCounted !== isNowCounted) {
-        setSessionAuthenticDelta((prev) => prev + (isNowCounted ? 1 : -1));
-      }
     }
     setAllReviews((prevList) =>
       prevList.map((r) => (r.id === reviewId ? updater(r) : r))
@@ -2316,10 +2358,11 @@ export default function JReviewsSection({
 
   /** Shows a stored review at the top and says how it was classified. */
   function handleReviewStored(newRev: ReviewItem) {
-    const alreadyInList = allReviews.some((r) => r.id === newRev.id);
-    if (!alreadyInList && isCountedAuthenticBuyerReview(newRev)) {
-      setSessionAuthenticDelta((prev) => prev + 1);
-    }
+    reconcileAuthenticStatusForReview(
+      newRev.id,
+      false,
+      isCountedAuthenticBuyerReview(newRev)
+    );
     setAllReviews((prev) => mergeLoadedReviews([newRev], prev));
     setSessionAddedReviews((prev) => mergeLoadedReviews([newRev], prev));
     setSessionOwnedReviewIds((prev) => {

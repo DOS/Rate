@@ -42,6 +42,42 @@ export function isCountedAuthenticBuyerReview(
   );
 }
 
+/**
+ * Computes the idempotent per-review delta (-1, 0, or +1) relative to that
+ * review's initial baseline counted status. Because it compares the latest
+ * state against a fixed baseline rather than accumulating closure increments,
+ * optimistic votes followed by server confirmation or rollback never drift.
+ */
+export function reconcileReviewAuthenticDelta(
+  deltasById: ReadonlyMap<string, -1 | 1>,
+  baselineCounted: boolean,
+  reviewId: string,
+  nextCounted: boolean
+): Map<string, -1 | 1> {
+  const delta = (nextCounted ? 1 : 0) - (baselineCounted ? 1 : 0);
+  const existing = deltasById.get(reviewId) ?? 0;
+  if (delta === existing) {
+    return deltasById instanceof Map ? deltasById : new Map(deltasById);
+  }
+  const next = new Map(deltasById);
+  if (delta === 0) {
+    next.delete(reviewId);
+  } else {
+    next.set(reviewId, delta as -1 | 1);
+  }
+  return next;
+}
+
+export function sumAuthenticDeltas(
+  deltasById: ReadonlyMap<string, -1 | 1>
+): number {
+  let total = 0;
+  for (const delta of deltasById.values()) {
+    total += delta;
+  }
+  return total;
+}
+
 export function computeAuthenticSummaryState(
   input: AuthenticSummaryStateInput
 ): AuthenticSummaryState {
