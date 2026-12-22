@@ -12,6 +12,7 @@ import React, {
   type ReactNode,
 } from 'react';
 import type VersusInteractiveScoreboard from './VersusInteractiveScoreboard';
+import { isPlainRecord, safeIsArray } from '@/lib/client-guards';
 
 type VersusInteractiveScoreboardModule =
   typeof import('./VersusInteractiveScoreboard');
@@ -137,26 +138,6 @@ function isNativeURLSearchParams(value: unknown): value is URLSearchParams {
   try {
     URLSearchParams.prototype.has.call(value, '');
     return true;
-  } catch {
-    return false;
-  }
-}
-
-function safeIsArray(value: unknown): value is readonly unknown[] {
-  try {
-    return Array.isArray(value);
-  } catch {
-    return false;
-  }
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (value === null || typeof value !== 'object' || safeIsArray(value)) {
-    return false;
-  }
-  try {
-    const proto = Object.getPrototypeOf(value);
-    return proto === Object.prototype || proto === null;
   } catch {
     return false;
   }

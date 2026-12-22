@@ -1,13 +1,6 @@
 import { pickClientMessages } from '@/lib/client-messages';
 import CatalogMessagesProvider from './CatalogMessagesProvider';
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
-    return false;
-  }
-  const proto = Object.getPrototypeOf(value);
-  return proto === Object.prototype || proto === null;
-}
+import { isPlainRecord } from '@/lib/client-guards';
 
 /**
  * Picks ONLY the catalog-specific client message delta (`catalog.sidebar`,

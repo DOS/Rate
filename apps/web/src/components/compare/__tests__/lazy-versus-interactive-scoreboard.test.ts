@@ -245,8 +245,8 @@ describe('LazyVersusInteractiveScoreboard architecture & bundle guards (DOS/Rate
     }
     assert.deepEqual(
       runtimeImports,
-      ['react'],
-      'LazyVersusInteractiveScoreboard.tsx must keep strictly React-only runtime imports'
+      ['react', '@/lib/client-guards'],
+      'LazyVersusInteractiveScoreboard.tsx must only runtime-import react and @/lib/client-guards'
     );
     assert.match(
       lazySrc,

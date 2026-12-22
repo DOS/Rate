@@ -16,6 +16,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
+import { isPlainRecord } from '@/lib/client-guards';
 
 const UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -45,10 +46,6 @@ interface ExistingReportState {
   status: 'active' | 'retracted' | 'dismissed';
   reason: BaitReportReason;
   quoted_price_vnd: number | null;
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
 function BaitPriceReportDialogCore({

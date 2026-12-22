@@ -49,6 +49,7 @@ import {
 import BusinessListingCtaLink, {
   sanitizeInternalHref,
 } from './BusinessListingCtaLink';
+import { isPlainRecord, safeIsArray } from '@/lib/client-guards';
 
 export type { BusinessListingsSortKey };
 
@@ -215,27 +216,6 @@ const BUSINESS_PROFILE_PATH_RE =
 const ISO_CURRENCY_CODE_RE = /^[A-Z]{3}$/;
 const COMBINING_DIACRITICS_RE = /[\u0300-\u036f]/g;
 const VIETNAMESE_D_RE = /[đĐ]/g;
-
-function safeIsArray(value: unknown): value is readonly unknown[] {
-  try {
-    return Array.isArray(value);
-  } catch {
-    return false;
-  }
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (value === null || typeof value !== 'object' || safeIsArray(value)) {
-    return false;
-  }
-  let proto: unknown;
-  try {
-    proto = Object.getPrototypeOf(value);
-  } catch {
-    return false;
-  }
-  return proto === Object.prototype || proto === null;
-}
 
 function ownProp(obj: Record<string, unknown>, key: string): unknown {
   if (UNSAFE_KEYS.has(key)) return undefined;

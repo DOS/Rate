@@ -8,6 +8,7 @@ import type {
   ReviewTrustAssessment,
   ReviewWeightBreakdown,
 } from '@/lib/rate-domain';
+import { isPlainRecord } from '@/lib/client-guards';
 
 type ReviewWeightExplanationKind = ReviewWeightBreakdown['explanationKind'];
 
@@ -79,14 +80,6 @@ const VALID_WEIGHT_EXPLANATION_KINDS = new Set<ReviewWeightExplanationKind>([
   'low_effort',
   'formula',
 ]);
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
-    return false;
-  }
-  const proto = Object.getPrototypeOf(value);
-  return proto === Object.prototype || proto === null;
-}
 
 /**
  * Returns true when `key` is a non-empty string that cannot collide with

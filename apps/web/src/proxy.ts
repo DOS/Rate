@@ -37,6 +37,7 @@ import {
   createCookieSupabase,
   hasSupabaseAuthCookie,
 } from './lib/supabase/cookies';
+import { isPlainRecord } from './lib/client-guards';
 
 const intlMiddleware = createMiddleware(routing);
 
@@ -322,21 +323,6 @@ function hasControlOrLoneSurrogate(value: string): boolean {
 
 function isProtoPollutionKey(value: string): boolean {
   return PROTO_POLLUTION_KEYS.has(value.toLowerCase());
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (typeof value !== 'object' || value === null) {
-    return false;
-  }
-  try {
-    if (Array.isArray(value)) {
-      return false;
-    }
-    const proto = Object.getPrototypeOf(value);
-    return proto === Object.prototype || proto === null;
-  } catch {
-    return false;
-  }
 }
 
 function isValidPort(portStr: string | undefined): boolean {

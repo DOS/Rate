@@ -14,6 +14,7 @@ import {
   mergeShoppingIntentPricesSnapshot,
   sanitizeLastSeenPricesMap,
 } from './shopping-intent-store';
+import { isPlainRecord } from '@/lib/client-guards';
 
 export const SHOPPING_INTENT_STALE_REFRESH_MS = 30 * 60 * 1000;
 export const MAX_SNAPSHOT_KEYS_PER_INTENT = MAX_LAST_SEEN_PRODUCTS_PER_INTENT;
@@ -94,18 +95,6 @@ export interface ShoppingIntentVisibilityRefreshController {
   readonly maybeTrigger: (reason?: 'mount' | 'visibility' | 'focus') => boolean;
   readonly dispose: () => void;
   readonly getAutoRefreshCount: () => number;
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
-    return false;
-  }
-  try {
-    const proto = Object.getPrototypeOf(value);
-    return proto === Object.prototype || proto === null;
-  } catch {
-    return false;
-  }
 }
 
 function isSafeDeltaKey(raw: unknown): raw is string {

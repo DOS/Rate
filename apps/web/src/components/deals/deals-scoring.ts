@@ -55,6 +55,7 @@ import {
   sanitizeInlineText,
   sliceUtf16Safe,
   UNSAFE_OBJECT_KEYS,
+  setOwnProperty,
 } from '@/lib/client-guards';
 import { cleanVariantKey } from '@/lib/variant-key';
 
@@ -447,19 +448,6 @@ const PERSONA_LEAN: Record<
   gaming: 'performance',
   endurance: 'battery',
 };
-
-function setOwnProperty<T extends object>(
-  target: T,
-  key: PropertyKey,
-  value: unknown
-): void {
-  const desc = Object.create(null) as PropertyDescriptor;
-  desc.value = value;
-  desc.writable = true;
-  desc.enumerable = true;
-  desc.configurable = true;
-  Object.defineProperty(target, key, desc);
-}
 
 function ownEntry(obj: unknown, key: string): unknown {
   if (!isPlainRecord(obj) || UNSAFE_OBJECT_KEYS.has(key)) return undefined;
