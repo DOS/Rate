@@ -14,6 +14,7 @@ import {
   type PlaceDetail,
 } from '@/lib/place-details';
 import styles from './SpecsSection.module.css';
+import { isPlainOrDelegatedRecord, safeIsArray } from '@/lib/client-guards';
 
 export interface PlaceAmenityItem {
   readonly key: string;
@@ -145,30 +146,6 @@ function sliceUtf16Safe(value: string, maxLength: number): string {
     return cut.slice(0, -1);
   }
   return cut;
-}
-
-function safeIsArray(value: unknown): value is readonly unknown[] {
-  try {
-    return Array.isArray(value);
-  } catch {
-    return false;
-  }
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (value === null || typeof value !== 'object' || safeIsArray(value)) {
-    return false;
-  }
-  try {
-    const proto = Object.getPrototypeOf(value);
-    if (proto === Object.prototype || proto === null) return true;
-    return (
-      Object.getPrototypeOf(proto) === Object.prototype &&
-      !Object.hasOwn(proto, 'constructor')
-    );
-  } catch {
-    return false;
-  }
 }
 
 function safeGetOwn(obj: Record<string, unknown>, key: string): unknown {
@@ -329,7 +306,7 @@ export function sanitizePlaceSectionPhone(
   value: unknown
 ): SafePlacePhone | null {
   let rawDisplay: unknown = value;
-  if (isPlainRecord(value)) {
+  if (isPlainOrDelegatedRecord(value)) {
     rawDisplay = safeGetOwn(value, 'display');
   }
   const display = sanitizePlaceSectionText(rawDisplay, 32);
@@ -429,7 +406,7 @@ export function sanitizePlaceBranches(
     } catch {
       continue;
     }
-    if (!isPlainRecord(candidate)) continue;
+    if (!isPlainOrDelegatedRecord(candidate)) continue;
 
     const masterId = sanitizePlaceSectionText(
       safeGetOwn(candidate, 'master_id'),
@@ -522,7 +499,7 @@ export function sanitizePlaceAmenities(
     } catch {
       continue;
     }
-    if (!isPlainRecord(candidate)) continue;
+    if (!isPlainOrDelegatedRecord(candidate)) continue;
     const key = sanitizePlaceSectionText(safeGetOwn(candidate, 'key'), 80);
     const label = sanitizePlaceSectionText(safeGetOwn(candidate, 'label'), 120);
     const available = safeGetOwn(candidate, 'available');

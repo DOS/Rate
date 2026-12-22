@@ -10,6 +10,12 @@ import {
   type CrossPlatformDealRadarResponse,
 } from '@/lib/deal-radar-client';
 import { toSafeRadarPct } from '@/lib/deal-radar-format';
+import {
+  appendItem,
+  isPlainOrDelegatedRecord,
+  normalizeZero,
+  safeIsArray,
+} from '@/lib/client-guards';
 
 export type { CrossPlatformDealRadarItem, CrossPlatformDealRadarResponse };
 
@@ -30,40 +36,6 @@ const SENTINEL_ID_RE =
   /^(?:0+|null|undefined|nan|infinity|-infinity|true|false|__proto__|constructor|prototype|tostring|valueof)$/i;
 const SENTINEL_NAME_RE =
   /^(?:0+|null|undefined|nan|infinity|-infinity|true|false)$/i;
-
-function safeIsArray(value: unknown): value is readonly unknown[] {
-  try {
-    return Array.isArray(value);
-  } catch {
-    return false;
-  }
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (value === null || typeof value !== 'object' || safeIsArray(value)) {
-    return false;
-  }
-  let proto: unknown;
-  try {
-    proto = Object.getPrototypeOf(value);
-  } catch {
-    return false;
-  }
-  if (proto === Object.prototype || proto === null) {
-    return true;
-  }
-  if (typeof proto === 'object') {
-    try {
-      return (
-        Object.getPrototypeOf(proto) === Object.prototype &&
-        !Object.hasOwn(proto, 'constructor')
-      );
-    } catch {
-      return false;
-    }
-  }
-  return false;
-}
 
 function ownProp(obj: Record<string, unknown>, key: string): unknown {
   if (UNSAFE_KEYS.has(key)) return undefined;
@@ -91,15 +63,6 @@ function safeArrayLength(arr: readonly unknown[]): number {
   }
 }
 
-function appendItem<T>(list: T[], item: T): void {
-  const desc = Object.create(null) as PropertyDescriptor;
-  desc.value = item;
-  desc.writable = true;
-  desc.enumerable = true;
-  desc.configurable = true;
-  Object.defineProperty(list, list.length, desc);
-}
-
 function readBoundedOwnArray(raw: unknown, limit: number): unknown[] {
   if (!safeIsArray(raw) || limit <= 0) return [];
   const length = safeArrayLength(raw);
@@ -122,10 +85,6 @@ function readBoundedOwnArray(raw: unknown, limit: number): unknown[] {
     }
   }
   return out;
-}
-
-function normalizeZero(value: number): number {
-  return Object.is(value, -0) ? 0 : value;
 }
 
 /**
@@ -160,7 +119,7 @@ function itemBelongsToMerchant(
   targetId: string,
   nameLower: string
 ): item is CrossPlatformDealRadarItem {
-  if (!isPlainRecord(item)) return false;
+  if (!isPlainOrDelegatedRecord(item)) return false;
   const itemMerchantId = ownProp(item, 'merchantId');
   const itemMerchantName = ownProp(item, 'merchantName');
   return (
@@ -185,7 +144,7 @@ export function selectMerchantDirectoryRadar(
   fakeTrapCount: number;
   bestSavingsPct: number;
 } {
-  const safeMerchant = isPlainRecord(merchant) ? merchant : null;
+  const safeMerchant = isPlainOrDelegatedRecord(merchant) ? merchant : null;
   const rawMerchantId = safeMerchant ? ownProp(safeMerchant, 'id') : undefined;
   const rawMerchantName = safeMerchant
     ? ownProp(safeMerchant, 'name')
@@ -203,16 +162,16 @@ export function selectMerchantDirectoryRadar(
     rawNameLower && !SENTINEL_NAME_RE.test(rawNameLower) ? rawNameLower : '';
 
   const unwrapped = unwrapRadarPayload(payload);
-  const envelopeData = isPlainRecord(payload)
+  const envelopeData = isPlainOrDelegatedRecord(payload)
     ? ownProp(payload, 'data')
     : undefined;
-  const safePayload = isPlainRecord(unwrapped)
+  const safePayload = isPlainOrDelegatedRecord(unwrapped)
     ? (unwrapped as unknown as Record<string, unknown>)
-    : isPlainRecord(envelopeData) &&
+    : isPlainOrDelegatedRecord(envelopeData) &&
         (safeIsArray(ownProp(envelopeData, 'genuineDeals')) ||
           safeIsArray(ownProp(envelopeData, 'fakeSaleTraps')))
       ? envelopeData
-      : isPlainRecord(payload)
+      : isPlainOrDelegatedRecord(payload)
         ? payload
         : null;
 

@@ -17,6 +17,11 @@ import {
 } from '@/lib/supabase/cookies';
 import { createLogger } from '@/lib/logger';
 import { PUBLIC_API_CORS_HEADERS } from './api-handler';
+import {
+  isPlainRecord,
+  safeIsArray,
+  setOwnProperty,
+} from '@/lib/client-guards';
 
 const log = createLogger('server.rpc');
 
@@ -86,26 +91,8 @@ function stripLoneSurrogates(value: string): string {
     : value;
 }
 
-function safeIsArray(value: unknown): value is readonly unknown[] {
-  try {
-    return Array.isArray(value);
-  } catch {
-    return false;
-  }
-}
-
 function isObjectLike(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !safeIsArray(value);
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (!isObjectLike(value)) return false;
-  try {
-    const proto = Object.getPrototypeOf(value);
-    return proto === Object.prototype || proto === null;
-  } catch {
-    return false;
-  }
 }
 
 function ownProp(obj: unknown, key: string): unknown {
@@ -120,19 +107,6 @@ function ownProp(obj: unknown, key: string): unknown {
   } catch {
     return undefined;
   }
-}
-
-function setOwnProperty<T extends object>(
-  target: T,
-  key: PropertyKey,
-  value: unknown
-): void {
-  const desc = Object.create(null) as PropertyDescriptor;
-  desc.value = value;
-  desc.writable = true;
-  desc.enumerable = true;
-  desc.configurable = true;
-  Object.defineProperty(target, key, desc);
 }
 
 function safeArrayLength(arr: readonly unknown[]): number {

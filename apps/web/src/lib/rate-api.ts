@@ -135,6 +135,12 @@ import {
   type OfferAvailability,
   toOfferAvailability,
 } from './product-market-stats';
+import {
+  isPlainOrDelegatedRecord,
+  normalizeZero,
+  safeIsArray,
+  setSafeOwnProperty,
+} from './client-guards';
 export type { OfferAvailability } from './product-market-stats';
 export {
   computeWilsonLowerBound,
@@ -208,34 +214,6 @@ const LONE_SURROGATE_RE =
 const ARRAY_INDEX_KEY_RE = /^(?:0|[1-9]\d*)$/;
 const MAX_ARRAY_INDEX = 0xffffffff - 1;
 
-function normalizeZero(value: number): number {
-  return Object.is(value, -0) ? 0 : value;
-}
-
-function safeIsArray(value: unknown): value is readonly unknown[] {
-  try {
-    return Array.isArray(value);
-  } catch {
-    return false;
-  }
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (value === null || typeof value !== 'object' || safeIsArray(value)) {
-    return false;
-  }
-  try {
-    const proto = Object.getPrototypeOf(value);
-    if (proto === Object.prototype || proto === null) return true;
-    return (
-      Object.getPrototypeOf(proto) === Object.prototype &&
-      !Object.hasOwn(proto, 'constructor')
-    );
-  } catch {
-    return false;
-  }
-}
-
 function safeGetOwn(obj: Record<string, unknown>, key: string): unknown {
   if (UNSAFE_KEYS.has(key)) return undefined;
   try {
@@ -250,25 +228,11 @@ function safeGetOwnRecord(
   key: string
 ): Record<string, unknown> | null {
   const value = safeGetOwn(obj, key);
-  return isPlainRecord(value) ? value : null;
-}
-
-function setOwnProperty<T>(
-  target: Record<string, T>,
-  key: string,
-  value: T
-): void {
-  if (UNSAFE_KEYS.has(key)) return;
-  const descriptor = Object.create(null) as PropertyDescriptor;
-  descriptor.value = value;
-  descriptor.writable = true;
-  descriptor.enumerable = true;
-  descriptor.configurable = true;
-  Object.defineProperty(target, key, descriptor);
+  return isPlainOrDelegatedRecord(value) ? value : null;
 }
 
 function cloneSafePlainRecord(raw: unknown): Record<string, unknown> | null {
-  if (!isPlainRecord(raw)) return null;
+  if (!isPlainOrDelegatedRecord(raw)) return null;
   let keys: string[];
   try {
     keys = Object.keys(raw);
@@ -281,7 +245,7 @@ function cloneSafePlainRecord(raw: unknown): Record<string, unknown> | null {
     if (UNSAFE_KEYS.has(key)) continue;
     try {
       if (!Object.hasOwn(raw, key)) continue;
-      setOwnProperty(out, key, raw[key]);
+      setSafeOwnProperty(out, key, raw[key]);
     } catch {
       // Isolate throwing getters on untrusted records.
     }
@@ -290,7 +254,7 @@ function cloneSafePlainRecord(raw: unknown): Record<string, unknown> | null {
 }
 
 function hasSafeOwnKeys(raw: unknown): boolean {
-  if (!isPlainRecord(raw)) return false;
+  if (!isPlainOrDelegatedRecord(raw)) return false;
   let keys: string[];
   try {
     keys = Object.keys(raw);
@@ -511,9 +475,9 @@ export async function fetchAllRows<T>(
   const rows: T[] = [];
   for (let from = 0, pages = 0; ;) {
     const rawResult = await buildPage(from, from + safePageSize - 1);
-    const result = isPlainRecord(rawResult) ? rawResult : null;
+    const result = isPlainOrDelegatedRecord(rawResult) ? rawResult : null;
     const rawError = result ? safeGetOwn(result, 'error') : null;
-    const error = isPlainRecord(rawError)
+    const error = isPlainOrDelegatedRecord(rawError)
       ? ({
           message:
             sanitizeBoundedText(safeGetOwn(rawError, 'message'), 500) ||
@@ -689,7 +653,9 @@ export async function getCategoryDirectoryFacets(
   const categories = denseArrayValues<RateCategoryItem>(catRows);
   const currentCategory =
     categories.find(
-      (c) => isPlainRecord(c) && safeGetOwn(c, 'slug') === cleanCategorySlug
+      (c) =>
+        isPlainOrDelegatedRecord(c) &&
+        safeGetOwn(c, 'slug') === cleanCategorySlug
     ) || null;
 
   if (!currentCategory) {
@@ -706,7 +672,7 @@ export async function getCategoryDirectoryFacets(
   ): { name: string; count: number }[] => {
     const byLower = new Map<string, { name: string; count: number }>();
     for (const raw of denseArrayValues<unknown>(rawItems)) {
-      if (!isPlainRecord(raw)) continue;
+      if (!isPlainOrDelegatedRecord(raw)) continue;
       const trimmed = sanitizeBoundedText(safeGetOwn(raw, 'brand'), 120);
       if (!trimmed) continue;
       // A place brand carrying a foreign branch label is left out (DOS/Rate#2200).
@@ -796,7 +762,7 @@ let searchRpcFallbackLoggedAt = Number.NEGATIVE_INFINITY;
 export async function getMasterProducts(
   params?: MasterProductFilterParams
 ): Promise<MasterProduct[]> {
-  const safeParams = isPlainRecord(params) ? params : undefined;
+  const safeParams = isPlainOrDelegatedRecord(params) ? params : undefined;
   const supabase = getRateClient();
   let resolvedCategoryId: string | null = null;
   const cleanCategorySlug = sanitizeBoundedText(
@@ -1478,7 +1444,7 @@ export class RateDataUnavailableError extends Error {
     const safeWhat = sanitizeBoundedText(what, 120) || 'data';
     let causeMessage = 'unknown error';
     const rawCause: unknown = cause;
-    if (isPlainRecord(rawCause)) {
+    if (isPlainOrDelegatedRecord(rawCause)) {
       const msg = sanitizeBoundedText(safeGetOwn(rawCause, 'message'), 500);
       if (msg) causeMessage = msg;
     } else {
@@ -1642,7 +1608,7 @@ export async function getMasterProductSiblings(
   };
   return denseArrayValues<unknown>(data)
     .filter((raw): raw is Row => {
-      if (!isPlainRecord(raw)) return false;
+      if (!isPlainOrDelegatedRecord(raw)) return false;
       const slug = safeGetOwn(raw, 'slug');
       const modelKey = safeGetOwn(raw, 'model_key');
       return (
@@ -1820,7 +1786,7 @@ function sanitizeOfferUrl(raw: unknown): string {
 
 /** True when the view row's seller has no stored review risk (Rate Services' auditor writes it). */
 function isUnscoredTrustViewRow(row: unknown): boolean {
-  const safeRow = isPlainRecord(row) ? row : null;
+  const safeRow = isPlainOrDelegatedRecord(row) ? row : null;
   if (!safeRow) return true;
   return !hasPersistedReviewRisk(
     toSafeRiskScore100(safeGetOwn(safeRow, 'review_risk_score'), 0),
@@ -1835,7 +1801,7 @@ function isUnscoredTrustViewRow(row: unknown): boolean {
  * NULL, so any string, even a blank one, marks a joined row (#1108).
  */
 function trustViewDosafeRisk(row: unknown): number | null {
-  const safeRow = isPlainRecord(row) ? row : null;
+  const safeRow = isPlainOrDelegatedRecord(row) ? row : null;
   if (!safeRow) return null;
   const viewDosafeRisk = toOptionalRiskScore100(
     safeGetOwn(safeRow, 'dosafe_risk_score')
@@ -1946,7 +1912,9 @@ export function mapTrustViewRowToMerchantOffer(
   followerCount?: number,
   metadataDosafeRisk?: number | null
 ): MerchantOffer {
-  const safeRow: Record<string, unknown> = isPlainRecord(row) ? row : {};
+  const safeRow: Record<string, unknown> = isPlainOrDelegatedRecord(row)
+    ? row
+    : {};
   const rawThreatRisk = safeGetOwn(safeRow, 'threat_risk_score');
   const rawReviewRiskScore = safeGetOwn(safeRow, 'review_risk_score');
   const rawReviewBreakdown = safeGetOwn(safeRow, 'review_risk_breakdown');
@@ -2071,12 +2039,16 @@ export function mapTrustViewRowToMerchantOffer(
 }
 
 export function mapOfferRowToMerchantOffer(item: RawOfferRow): MerchantOffer {
-  const safeItem: Record<string, unknown> = isPlainRecord(item) ? item : {};
+  const safeItem: Record<string, unknown> = isPlainOrDelegatedRecord(item)
+    ? item
+    : {};
   const rawMerchantsField = safeGetOwn(safeItem, 'merchants');
   const rawMerchant = safeIsArray(rawMerchantsField)
     ? safeFirstArrayElement(rawMerchantsField)
     : rawMerchantsField;
-  const merchantObj = isPlainRecord(rawMerchant) ? rawMerchant : undefined;
+  const merchantObj = isPlainOrDelegatedRecord(rawMerchant)
+    ? rawMerchant
+    : undefined;
   const meta = merchantObj
     ? cloneSafePlainRecord(safeGetOwn(merchantObj, 'metadata'))
     : null;
@@ -2813,7 +2785,7 @@ export async function getPublishedMasterProductCategorySlug(
     throw new RateDataUnavailableError('master product', error);
   }
   if (!data) return { published: false, category: null };
-  const categoryId = isPlainRecord(data)
+  const categoryId = isPlainOrDelegatedRecord(data)
     ? (safeGetOwn(data, 'category_id') as string | null | undefined)
     : undefined;
   const categorySlugById =
@@ -3160,7 +3132,7 @@ export async function getMasterProductReviewsPage(
   masterId: string,
   options?: GetMasterProductReviewsOptions
 ): Promise<MasterProductReviewsPage> {
-  const safeOptions = isPlainRecord(options) ? options : undefined;
+  const safeOptions = isPlainOrDelegatedRecord(options) ? options : undefined;
   const rawLimit = safeOptions
     ? safeFiniteNumber(safeGetOwn(safeOptions, 'limit'))
     : null;
@@ -3169,7 +3141,7 @@ export async function getMasterProductReviewsPage(
       ? Math.max(1, Math.min(REVIEWS_PAGE_MAX_LIMIT, Math.floor(rawLimit)))
       : REVIEWS_PAGE_DEFAULT_LIMIT;
   const rawCursor = safeOptions ? safeGetOwn(safeOptions, 'cursor') : null;
-  const initialCursor = isPlainRecord(rawCursor)
+  const initialCursor = isPlainOrDelegatedRecord(rawCursor)
     ? (rawCursor as unknown as ReviewKeysetCursor)
     : null;
   const hideFake = Boolean(
@@ -3385,7 +3357,7 @@ export async function getMasterProductReviewSummary(
   // Unanalyzed community reviews are neither authentic nor suspicious yet, so
   // they stay out of every percentage.
   const safeFallback = denseArrayValues<unknown>(reviewsFallback).filter(
-    (r): r is ReviewItem => isPlainRecord(r)
+    (r): r is ReviewItem => isPlainOrDelegatedRecord(r)
   );
   const analyzedReviews = safeFallback.filter((r) => !isPendingReview(r));
   const totalFromReviews = analyzedReviews.length;
@@ -3694,7 +3666,7 @@ export async function getMasterProductPriceHistory(
    */
   options: { allTime?: boolean; skipPoints?: boolean } = {}
 ): Promise<MasterProductPriceHistorySummary> {
-  const safeOptions = isPlainRecord(options) ? options : {};
+  const safeOptions = isPlainOrDelegatedRecord(options) ? options : {};
   const rawAllTime = safeGetOwn(safeOptions, 'allTime');
   const allTime = typeof rawAllTime === 'boolean' ? rawAllTime : true;
   const rawSkipPoints = safeGetOwn(safeOptions, 'skipPoints');
@@ -3713,7 +3685,7 @@ export async function getMasterProductPriceHistory(
   // min_price is; a sold-out listing keeps its chart unless it is itself a
   // bait listing (DOS/Rate#1141, #1697).
   const safeRawOffers = rawOffers.filter((o): o is MerchantOffer =>
-    isPlainRecord(o)
+    isPlainOrDelegatedRecord(o)
   );
   const inStockOffers = safeRawOffers.filter((o) => isOfferCurrent(o));
   const baitIds = implausiblyLowOfferIds(inStockOffers);
@@ -4012,7 +3984,7 @@ export async function getMasterProductPriceHistory(
       genuineDealCount += 1;
     }
 
-    setOwnProperty(byOffer, off.id, {
+    setSafeOwnProperty(byOffer, off.id, {
       product_id: off.id,
       merchant_name: off.merchant.name,
       platform: off.platform,
@@ -4174,7 +4146,7 @@ export function resolveMerchantReviewProductTitle(
   },
   locale?: string | null
 ): string {
-  if (!isPlainRecord(rev)) return '';
+  if (!isPlainOrDelegatedRecord(rev)) return '';
   const loc = toFormatLocale(
     typeof locale === 'string' ? sanitizeBoundedText(locale, 32) : locale
   );
@@ -4268,7 +4240,7 @@ export function resolveRecentReviewProductTitle(
   },
   locale?: string | null
 ): string {
-  if (!isPlainRecord(rev)) return '';
+  if (!isPlainOrDelegatedRecord(rev)) return '';
   const loc = toFormatLocale(
     typeof locale === 'string' ? sanitizeBoundedText(locale, 32) : locale
   );
@@ -4388,7 +4360,7 @@ export function normalizeMasterProductRow(
   categorySlugHint?: CanonicalCategorySlug | null,
   categorySlugById?: ReadonlyMap<string, string> | null
 ): MasterProduct {
-  if (!isPlainRecord(row)) return row;
+  if (!isPlainOrDelegatedRecord(row)) return row;
   const rawSlug = safeGetOwn(row, 'slug');
   const cleanSlug = sanitizeBoundedText(rawSlug, 128);
   if (
@@ -4414,15 +4386,15 @@ export function normalizeMasterProductRow(
   if (cleanSlug !== rawSlug) {
     const copy = ensureCloned();
     if (!copy) return row;
-    setOwnProperty(copy, 'slug', cleanSlug);
+    setSafeOwnProperty(copy, 'slug', cleanSlug);
     changed = true;
   }
   if (KNOWN_LOCAL_DEVICE_IMAGES.has(cleanSlug)) {
     const copy = ensureCloned();
     if (!copy) return row;
     const localImg = `/img/devices/${cleanSlug}.jpg`;
-    setOwnProperty(copy, 'thumbnail', localImg);
-    setOwnProperty(copy, 'images', [localImg]);
+    setSafeOwnProperty(copy, 'thumbnail', localImg);
+    setSafeOwnProperty(copy, 'images', [localImg]);
     changed = true;
   }
   const specsObj = safeGetOwnRecord(row, 'specifications');
@@ -4443,7 +4415,7 @@ export function normalizeMasterProductRow(
     (isCanonicalCategorySlug(cleanSpecCatSlug) ? cleanSpecCatSlug : null);
 
   const rawMeta = safeGetOwn(row, 'metadata');
-  const existingMetaObj = isPlainRecord(rawMeta) ? rawMeta : null;
+  const existingMetaObj = isPlainOrDelegatedRecord(rawMeta) ? rawMeta : null;
   const currentMetaSlug = existingMetaObj
     ? safeGetOwn(existingMetaObj, 'category_slug')
     : undefined;
@@ -4464,8 +4436,8 @@ export function normalizeMasterProductRow(
       const copy = ensureCloned();
       if (!copy) return row;
       const nextMeta = cloneSafePlainRecord(existingMetaObj) ?? {};
-      setOwnProperty(nextMeta, 'category_slug', idCatSlug);
-      setOwnProperty(copy, 'metadata', nextMeta);
+      setSafeOwnProperty(nextMeta, 'category_slug', idCatSlug);
+      setSafeOwnProperty(copy, 'metadata', nextMeta);
       changed = true;
     }
     return changed ? (ensureCloned() as unknown as MasterProduct) : row;
@@ -4475,8 +4447,8 @@ export function normalizeMasterProductRow(
     const copy = ensureCloned();
     if (!copy) return row;
     const nextMeta = cloneSafePlainRecord(existingMetaObj) ?? {};
-    setOwnProperty(nextMeta, 'category_slug', effectiveCatHint);
-    setOwnProperty(copy, 'metadata', nextMeta);
+    setSafeOwnProperty(nextMeta, 'category_slug', effectiveCatHint);
+    setSafeOwnProperty(copy, 'metadata', nextMeta);
     changed = true;
   }
   return changed ? (ensureCloned() as unknown as MasterProduct) : row;
@@ -4577,7 +4549,7 @@ export interface DynamicReviewRiskMerchant {
 
 /** The importer's seller adjustments: official -15, free channels +10, 50k+ followers -5. */
 function merchantRiskAdjustment(merchant: DynamicReviewRiskMerchant): number {
-  if (!isPlainRecord(merchant)) return 0;
+  if (!isPlainOrDelegatedRecord(merchant)) return 0;
   let delta = 0;
   const cleanPlatform = sanitizeBoundedText(
     safeGetOwn(merchant, 'platform'),
@@ -4619,7 +4591,7 @@ export function persistedReviewRiskOf(row: {
   review_risk_breakdown?: unknown;
   metadata?: unknown;
 }): number {
-  if (!isPlainRecord(row)) return 0;
+  if (!isPlainOrDelegatedRecord(row)) return 0;
   const rawBreakdown = safeGetOwn(row, 'review_risk_breakdown');
   const rawMetadata = safeGetOwn(row, 'metadata');
   const rawScore = safeGetOwn(row, 'review_risk_score');
@@ -4649,7 +4621,7 @@ export function hasStoredReviewRisk(row: {
   review_risk_breakdown?: unknown;
   metadata?: unknown;
 }): boolean {
-  if (!isPlainRecord(row)) return false;
+  if (!isPlainOrDelegatedRecord(row)) return false;
   const rawBreakdown = safeGetOwn(row, 'review_risk_breakdown');
   const rawMetadata = safeGetOwn(row, 'metadata');
   const rawScore = safeGetOwn(row, 'review_risk_score');
@@ -4692,7 +4664,7 @@ export function computeDynamicReviewRisk(
 } {
   // Unanalyzed community reviews carry no risk signal yet.
   const safeReviews = denseArrayValues<unknown>(allReviews).filter(
-    (r): r is Record<string, unknown> => isPlainRecord(r)
+    (r): r is Record<string, unknown> => isPlainOrDelegatedRecord(r)
   );
   const reviews: Array<{
     flag_category: unknown;
@@ -4807,7 +4779,7 @@ export function computeDynamicReviewRisk(
 export async function getMerchantsList(
   params?: MerchantListFilterParams
 ): Promise<MerchantSummary[]> {
-  const safeParams = isPlainRecord(params) ? params : undefined;
+  const safeParams = isPlainOrDelegatedRecord(params) ? params : undefined;
 
   const rawIds = safeParams ? safeGetOwn(safeParams, 'ids') : undefined;
   const sanitizedIds = safeIsArray(rawIds)
@@ -5291,7 +5263,8 @@ export async function attachMerchantDiscountAnalysis(
   options?: AttachMerchantDiscountAnalysisOptions
 ): Promise<MerchantProfileDetail> {
   const rawWindow =
-    isPlainRecord(options) && isPlainRecord(safeGetOwn(options, 'window'))
+    isPlainOrDelegatedRecord(options) &&
+    isPlainOrDelegatedRecord(safeGetOwn(options, 'window'))
       ? (safeGetOwn(options, 'window') as Record<string, unknown>)
       : null;
   const rawLimit = rawWindow
@@ -5845,7 +5818,7 @@ export async function getMerchantProfileBase(
 
   const listingMasterIds: Record<string, string> = {};
   for (const p of rawProducts) {
-    if (p.cluster_id) setOwnProperty(listingMasterIds, p.id, p.cluster_id);
+    if (p.cluster_id) setSafeOwnProperty(listingMasterIds, p.id, p.cluster_id);
   }
   return { profile, listingMasterIds };
 }
@@ -5947,7 +5920,7 @@ export async function getFilteredReviewCountsByMaster(): Promise<
     const masterId = masterByProduct.get(String(r.product_id ?? ''));
     if (!masterId || UNSAFE_KEYS.has(masterId)) continue;
     const prev = Object.hasOwn(counts, masterId) ? (counts[masterId] ?? 0) : 0;
-    setOwnProperty(counts, masterId, prev + 1);
+    setSafeOwnProperty(counts, masterId, prev + 1);
   }
   return counts;
 }
@@ -6157,7 +6130,9 @@ export async function getRatePlatformStats(): Promise<RatePlatformStats> {
   const seenReviewIds = new Set<string>();
   const reviewIds: string[] = [];
   for (const row of denseArrayValues<{ id?: unknown }>(reviewIdsRes.data)) {
-    const id = isPlainRecord(row) ? safeGetOwn(row, 'id') : undefined;
+    const id = isPlainOrDelegatedRecord(row)
+      ? safeGetOwn(row, 'id')
+      : undefined;
     if (
       typeof id === 'string' &&
       id.trim().length > 0 &&
@@ -6180,7 +6155,9 @@ export async function getRatePlatformStats(): Promise<RatePlatformStats> {
     }
     const reviewById = new Map<string, SampleReviewRow>();
     for (const row of denseArrayValues<SampleReviewRow>(reviewRows)) {
-      const id = isPlainRecord(row) ? safeGetOwn(row, 'id') : undefined;
+      const id = isPlainOrDelegatedRecord(row)
+        ? safeGetOwn(row, 'id')
+        : undefined;
       if (typeof id === 'string' && !reviewById.has(id)) {
         reviewById.set(id, row);
       }
@@ -6530,7 +6507,7 @@ function lookupOfferDiscountAnalysis(
   byOffer: Record<string, OfferDiscountAnalysis> | null | undefined,
   rawId: unknown
 ): OfferDiscountAnalysis | null {
-  if (!isPlainRecord(byOffer) || typeof rawId !== 'string') {
+  if (!isPlainOrDelegatedRecord(byOffer) || typeof rawId !== 'string') {
     return null;
   }
   const direct = safeGetOwn(byOffer, rawId);
@@ -6554,7 +6531,7 @@ export function selectOfferForUrlInspection(
 ): MerchantOffer | null {
   const safeOffers = denseArrayValues<unknown>(offers).filter(
     (o): o is MerchantOffer => {
-      if (!isPlainRecord(o)) return false;
+      if (!isPlainOrDelegatedRecord(o)) return false;
       const merchant = safeGetOwnRecord(o, 'merchant');
       return merchant !== null;
     }
@@ -6562,7 +6539,7 @@ export function selectOfferForUrlInspection(
   if (safeOffers.length === 0) return null;
   const inStockOffers = safeOffers.filter((o) => isOfferCurrent(o));
   const plausibleInStock = plausibleOffers(inStockOffers);
-  const safeMatchedMerchant = isPlainRecord(matchedMerchantByShopId)
+  const safeMatchedMerchant = isPlainOrDelegatedRecord(matchedMerchantByShopId)
     ? matchedMerchantByShopId
     : null;
   const matchedId = safeMatchedMerchant
@@ -7311,7 +7288,7 @@ const toNonNegative = (raw: unknown): number => {
 };
 
 function mapItemRow(raw: unknown): RateItem | null {
-  if (!isPlainRecord(raw)) return null;
+  if (!isPlainOrDelegatedRecord(raw)) return null;
   const id = sanitizeRateEntityId(safeGetOwn(raw, 'id'));
   const slug = sanitizeBoundedText(safeGetOwn(raw, 'slug'), 128);
   if (!id || !slug) return null;
@@ -7352,7 +7329,7 @@ function mapItemRow(raw: unknown): RateItem | null {
 }
 
 function mapItemVariantRow(raw: unknown): RateItemVariant | null {
-  if (!isPlainRecord(raw)) return null;
+  if (!isPlainOrDelegatedRecord(raw)) return null;
   const id = sanitizeRateEntityId(safeGetOwn(raw, 'id'));
   const itemId = sanitizeRateEntityId(safeGetOwn(raw, 'item_id'));
   const slug = sanitizeBoundedText(safeGetOwn(raw, 'slug'), 128);
@@ -7484,7 +7461,7 @@ export function sortItemVariants(
   variants: readonly RateItemVariant[]
 ): RateItemVariant[] {
   const safeVariants = denseArrayValues<unknown>(variants).filter(
-    (v): v is RateItemVariant => isPlainRecord(v)
+    (v): v is RateItemVariant => isPlainOrDelegatedRecord(v)
   );
   return safeVariants.sort((a, b) => {
     const aRec = a as unknown as Record<string, unknown>;
@@ -7596,7 +7573,7 @@ export async function getItemOffers(
   const clean = sanitizeRateEntityId(itemId);
   if (!clean) return { byVariant: new Map(), unknownVariant: [] };
   const variantIds = denseArrayValues<unknown>(variants)
-    .map((v) => (isPlainRecord(v) ? safeGetOwn(v, 'id') : undefined))
+    .map((v) => (isPlainOrDelegatedRecord(v) ? safeGetOwn(v, 'id') : undefined))
     .filter((id): id is string => typeof id === 'string');
   const [byVariant, unknownVariant] = await Promise.all([
     getMasterProductOffersBatch(variantIds),
@@ -7922,7 +7899,7 @@ export interface ItemListParams {
  * Needs M1+M2 (#1150).
  */
 export async function listItems(params: ItemListParams): Promise<RateItem[]> {
-  const safeParams = isPlainRecord(params) ? params : {};
+  const safeParams = isPlainOrDelegatedRecord(params) ? params : {};
   let query = untypedRate()
     .from('items')
     .select(ITEM_SELECT)
@@ -8081,7 +8058,7 @@ function parsePlaceFiniteRange(
 }
 
 function normalizePlaceDetailRow(row: unknown): PlaceDetail | null {
-  if (!isPlainRecord(row)) return null;
+  if (!isPlainOrDelegatedRecord(row)) return null;
   const masterId = sanitizeRateEntityId(safeGetOwn(row, 'master_id'));
   const placeKey = sanitizePlaceText(safeGetOwn(row, 'place_key'), 350);
   const branchGroupKey = sanitizePlaceBranchGroupKey(
@@ -8146,7 +8123,7 @@ export async function getMasterPlaceDetail(
   const cleanMasterId = sanitizeRateEntityId(masterId);
   if (!cleanMasterId) return null;
 
-  const safeOptions = isPlainRecord(options) ? options : undefined;
+  const safeOptions = isPlainOrDelegatedRecord(options) ? options : undefined;
   const client =
     (safeOptions
       ? (safeGetOwn(safeOptions, 'client') as RateSchemaClient | undefined)
@@ -8183,7 +8160,7 @@ export async function getPlaceBranchSiblings(
   const cleanExcludeId = sanitizeRateEntityId(excludeMasterId);
   if (!cleanGroupKey || !cleanExcludeId) return [];
 
-  const safeOptions = isPlainRecord(options) ? options : undefined;
+  const safeOptions = isPlainOrDelegatedRecord(options) ? options : undefined;
   const client =
     (safeOptions
       ? (safeGetOwn(safeOptions, 'client') as RateSchemaClient | undefined)
@@ -8300,7 +8277,7 @@ export async function getMasterPlaceDetailsBatch(
   const map = new Map<string, PlaceListingSummary>();
   if (cleanIds.length === 0) return map;
 
-  const safeOptions = isPlainRecord(options) ? options : undefined;
+  const safeOptions = isPlainOrDelegatedRecord(options) ? options : undefined;
   const client =
     (safeOptions
       ? (safeGetOwn(safeOptions, 'client') as RateSchemaClient | undefined)
@@ -8371,7 +8348,7 @@ export async function getMasterProductExpertCitations(params: {
   itemId?: string | null;
   masterProductId: string;
 }): Promise<ExpertCitationItem[]> {
-  if (!isPlainRecord(params)) return [];
+  if (!isPlainOrDelegatedRecord(params)) return [];
   const cleanMasterId = sanitizeExpertCitationUuid(
     safeGetOwn(params, 'masterProductId')
   );
@@ -8429,7 +8406,7 @@ export async function resolveExpertScoreOriginsBatch(params: {
 }> {
   const byItemId = new Map<string, ExpertScoreOrigin>();
   const byMasterProductId = new Map<string, ExpertScoreOrigin>();
-  if (!isPlainRecord(params)) {
+  if (!isPlainOrDelegatedRecord(params)) {
     return { byItemId, byMasterProductId };
   }
   if (!process.env.NEXT_PUBLIC_SUPABASE_URL && !process.env.SUPABASE_URL) {
@@ -8463,7 +8440,7 @@ export async function resolveExpertScoreOriginsBatch(params: {
   const collectRows = (rows: unknown) => {
     if (!safeIsArray(rows)) return;
     for (const raw of denseArrayValues(rows)) {
-      if (!isPlainRecord(raw)) continue;
+      if (!isPlainOrDelegatedRecord(raw)) continue;
       const itemId = sanitizeExpertCitationUuid(safeGetOwn(raw, 'item_id'));
       const masterId = sanitizeExpertCitationUuid(
         safeGetOwn(raw, 'master_product_id')
@@ -8608,7 +8585,7 @@ const RAW_EXPERT_CRITERIA_BY_PRODUCT = new WeakMap<object, unknown>();
  * against the final merged origin.
  */
 export function readRawExpertCriteriaScores(record: unknown): unknown {
-  if (!isPlainRecord(record)) return undefined;
+  if (!isPlainOrDelegatedRecord(record)) return undefined;
   if (RAW_EXPERT_CRITERIA_BY_PRODUCT.has(record)) {
     return RAW_EXPERT_CRITERIA_BY_PRODUCT.get(record);
   }
@@ -8663,12 +8640,12 @@ export async function attachMasterProductsExpertScoreOrigins<
   const initialOut = products.slice();
   for (let i = 0; i < products.length; i += 1) {
     const row = products[i];
-    if (!isPlainRecord(row)) continue;
+    if (!isPlainOrDelegatedRecord(row)) continue;
     const existingOrigin = readExpertScoreOrigin(row);
     if (existingOrigin !== null) {
       if (existingOrigin === 'automated_benchmark') {
         const rawExpertCriteria = safeGetOwn(row, 'expert_criteria_scores');
-        if (isPlainRecord(rawExpertCriteria)) {
+        if (isPlainOrDelegatedRecord(rawExpertCriteria)) {
           const catSlug = getMasterProductCategorySlug(
             row as unknown as MasterProduct
           );
@@ -8678,7 +8655,7 @@ export async function attachMasterProductsExpertScoreOrigins<
             existingOrigin
           );
           if (
-            isPlainRecord(filtered) &&
+            isPlainOrDelegatedRecord(filtered) &&
             !hasSameOwnEntries(rawExpertCriteria, filtered)
           ) {
             const copy = cloneSafePlainRecord(row);
@@ -8687,7 +8664,7 @@ export async function attachMasterProductsExpertScoreOrigins<
                 ? RAW_EXPERT_CRITERIA_BY_PRODUCT.get(row)
                 : rawExpertCriteria;
               RAW_EXPERT_CRITERIA_BY_PRODUCT.set(copy, preservedRaw);
-              setOwnProperty(copy, 'expert_criteria_scores', filtered);
+              setSafeOwnProperty(copy, 'expert_criteria_scores', filtered);
               initialOut[i] = copy as T;
               preSanitized = true;
             }
@@ -8731,7 +8708,7 @@ export async function attachMasterProductsExpertScoreOrigins<
   const out = initialOut;
   for (const idx of candidateIndices) {
     const row = products[idx];
-    if (!isPlainRecord(row)) continue;
+    if (!isPlainOrDelegatedRecord(row)) continue;
     const cleanItemId = sanitizeExpertCitationUuid(safeGetOwn(row, 'item_id'));
     const cleanMasterId = sanitizeExpertCitationUuid(safeGetOwn(row, 'id'));
     const fromItem = cleanItemId ? batch.byItemId.get(cleanItemId) : null;
@@ -8742,7 +8719,7 @@ export async function attachMasterProductsExpertScoreOrigins<
     if (!resolved) continue;
     const copy = cloneSafePlainRecord(row);
     if (!copy) continue;
-    setOwnProperty(copy, 'expert_score_origin', resolved);
+    setSafeOwnProperty(copy, 'expert_score_origin', resolved);
     if (resolved === 'automated_benchmark') {
       const rawExpertCriteria = safeGetOwn(copy, 'expert_criteria_scores');
       if (rawExpertCriteria !== undefined && rawExpertCriteria !== null) {
@@ -8753,7 +8730,7 @@ export async function attachMasterProductsExpertScoreOrigins<
         const catSlug = getMasterProductCategorySlug(
           copy as unknown as MasterProduct
         );
-        setOwnProperty(
+        setSafeOwnProperty(
           copy,
           'expert_criteria_scores',
           filterExpertCriteriaScoresForOrigin(

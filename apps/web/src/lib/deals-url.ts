@@ -5,6 +5,11 @@ import {
   isOrganizationCategorySlug,
   isPlaceCategorySlug,
 } from './rate-domain-shell';
+import {
+  isPlainOrDelegatedRecord,
+  normalizeZero,
+  safeIsArray,
+} from './client-guards';
 
 export const DEALS_PAGE_SIZE = 12;
 export const MAX_DEALS_SEARCH_QUERY_LENGTH = 120;
@@ -126,42 +131,6 @@ const HAS_LONE_SURROGATE_RE =
 const LONE_SURROGATE_RE =
   /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
 
-function safeIsArray(value: unknown): value is readonly unknown[] {
-  try {
-    return Array.isArray(value);
-  } catch {
-    return false;
-  }
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (value === null || typeof value !== 'object' || safeIsArray(value)) {
-    return false;
-  }
-  let proto: unknown;
-  try {
-    proto = Object.getPrototypeOf(value);
-  } catch {
-    return false;
-  }
-  if (proto === Object.prototype || proto === null) {
-    return true;
-  }
-  // Allow plain-prototype objects (e.g. Object.create({ ... })); own keys are
-  // still read exclusively via ownProp, while Date/Map/Set/class instances are rejected.
-  if (typeof proto === 'object') {
-    try {
-      return (
-        Object.getPrototypeOf(proto) === Object.prototype &&
-        !Object.hasOwn(proto, 'constructor')
-      );
-    } catch {
-      return false;
-    }
-  }
-  return false;
-}
-
 function ownProp(obj: Record<string, unknown>, key: string): unknown {
   if (UNSAFE_KEYS.has(key)) return undefined;
   try {
@@ -222,10 +191,6 @@ function isNativeURLSearchParams(value: unknown): value is URLSearchParams {
   } catch {
     return false;
   }
-}
-
-function normalizeZero(value: number): number {
-  return Object.is(value, -0) ? 0 : value;
 }
 
 function clipCodePoints(value: string, maxUnits: number): string {
@@ -312,7 +277,7 @@ function toFirstParamMap(search: DealsSearchInput): Map<string, string> {
     }
     return map;
   }
-  if (!isPlainRecord(search)) return map;
+  if (!isPlainOrDelegatedRecord(search)) return map;
   let keys: string[];
   try {
     keys = Object.keys(search);
@@ -401,7 +366,7 @@ function toSearchParams(search: DealsSearchInput): URLSearchParams {
     }
     return params;
   }
-  if (!isPlainRecord(search)) return params;
+  if (!isPlainOrDelegatedRecord(search)) return params;
   let keys: string[];
   try {
     keys = Object.keys(search);
@@ -627,7 +592,7 @@ function readParseOptions(options?: ParseDealsUrlOptions): {
   readonly validCategories: unknown;
   readonly maxPage: unknown;
 } {
-  if (!isPlainRecord(options)) {
+  if (!isPlainOrDelegatedRecord(options)) {
     return { validCategories: undefined, maxPage: undefined };
   }
   return {
@@ -664,7 +629,7 @@ export function normalizeDealsUrlState(
   state: Partial<DealsUrlState> | null | undefined,
   options?: ParseDealsUrlOptions
 ): DealsUrlState {
-  const safeState = isPlainRecord(state) ? state : null;
+  const safeState = isPlainOrDelegatedRecord(state) ? state : null;
   const { validCategories, maxPage } = readParseOptions(options);
   return {
     cat: sanitizeDealsCategory(
@@ -770,7 +735,7 @@ export function formatDealsUrlSearch(
   state: Partial<DealsUrlState>,
   options?: Omit<BuildDealsUrlOptions, 'basePath' | 'hash'>
 ): string {
-  const safeOptions = isPlainRecord(options) ? options : null;
+  const safeOptions = isPlainOrDelegatedRecord(options) ? options : null;
   const currentSearch = safeOptions
     ? (ownProp(safeOptions, 'currentSearch') as DealsSearchInput)
     : undefined;
@@ -787,7 +752,7 @@ export function buildDealsUrlHref(
   state: Partial<DealsUrlState>,
   options?: BuildDealsUrlOptions
 ): string {
-  const safeOptions = isPlainRecord(options) ? options : null;
+  const safeOptions = isPlainOrDelegatedRecord(options) ? options : null;
   const rawBasePath = safeOptions
     ? ownProp(safeOptions, 'basePath')
     : undefined;

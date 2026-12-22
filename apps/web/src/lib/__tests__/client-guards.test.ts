@@ -11,14 +11,21 @@ import {
   MAX_EXTERNAL_HTTP_URL_CODE_POINTS,
   RADIX_PREFIX_RE,
   UNSAFE_OBJECT_KEYS,
+  appendItem,
   forEachOwnArrayEntry,
+  isNonBuiltinRecord,
+  isPlainOrDelegatedRecord,
   isPlainRecord,
   normalizeZero,
   parseSafeDecimalNumber,
   readSafeOwnProp,
   safeExternalHttpUrl,
   safeIsArray,
+  safeIsError,
   sanitizeInlineText,
+  sanitizeLoneSurrogates,
+  setOwnProperty,
+  setSafeOwnProperty,
   sliceUtf16Safe,
   stripLoneSurrogates,
 } from '../client-guards';
@@ -412,5 +419,134 @@ for (const target of shopperTargets) {
     );
   }
 }
+
+// 10. Consolidated shared guard helpers (DOS/Rate#4605)
+// safeIsError
+assert.equal(safeIsError(new Error('boom')), true);
+assert.equal(safeIsError(new TypeError('bad')), true);
+assert.equal(safeIsError({ message: 'fake' }), false);
+assert.equal(safeIsError(null), false);
+assert.equal(safeIsError('error'), false);
+assert.equal(safeIsError(createRevokedProxy(new Error('revoked'))), false);
+{
+  const hostile = new Proxy(
+    {},
+    {
+      getPrototypeOf() {
+        throw new Error('blocked');
+      },
+    }
+  );
+  assert.equal(safeIsError(hostile), false);
+}
+
+// isPlainOrDelegatedRecord
+assert.equal(isPlainOrDelegatedRecord({}), true);
+assert.equal(isPlainOrDelegatedRecord(Object.create(null)), true);
+assert.equal(isPlainOrDelegatedRecord(Object.create({ a: 1 })), true);
+assert.equal(
+  isPlainOrDelegatedRecord(Object.create(Object.create(null))),
+  true
+);
+{
+  class CustomBox {
+    value = 1;
+  }
+  assert.equal(isPlainOrDelegatedRecord(new CustomBox()), false);
+  assert.equal(isPlainOrDelegatedRecord(new Date()), false);
+  assert.equal(isPlainOrDelegatedRecord([]), false);
+  assert.equal(isPlainOrDelegatedRecord(null), false);
+  assert.equal(
+    isPlainOrDelegatedRecord(Object.create(Object.create({ a: 1 }))),
+    false
+  );
+  assert.equal(
+    isPlainOrDelegatedRecord(Object.create({ constructor: CustomBox })),
+    false
+  );
+  const hostile = new Proxy(
+    {},
+    {
+      getPrototypeOf() {
+        throw new Error('blocked');
+      },
+    }
+  );
+  assert.equal(isPlainOrDelegatedRecord(hostile), false);
+}
+
+// isNonBuiltinRecord
+{
+  class CustomBox {
+    value = 1;
+  }
+  assert.equal(isNonBuiltinRecord({}), true);
+  assert.equal(isNonBuiltinRecord(Object.create(null)), true);
+  assert.equal(isNonBuiltinRecord(new CustomBox()), true);
+  assert.equal(isNonBuiltinRecord(null), false);
+  assert.equal(isNonBuiltinRecord(undefined), false);
+  assert.equal(isNonBuiltinRecord([]), false);
+  assert.equal(isNonBuiltinRecord(new Date()), false);
+  assert.equal(isNonBuiltinRecord(/abc/), false);
+  assert.equal(isNonBuiltinRecord(new Map()), false);
+  assert.equal(isNonBuiltinRecord(new Set()), false);
+  assert.equal(isNonBuiltinRecord(new Error('x')), false);
+  assert.equal(isNonBuiltinRecord(createRevokedProxy({})), false);
+}
+
+// setOwnProperty
+{
+  let setterCalled = false;
+  const proto = {};
+  Object.defineProperty(proto, 'trapped', {
+    set() {
+      setterCalled = true;
+    },
+    configurable: true,
+  });
+  const target = Object.create(proto) as Record<string, unknown>;
+  setOwnProperty(target, 'trapped', 'safe');
+  assert.equal(setterCalled, false);
+  assert.equal(Object.hasOwn(target, 'trapped'), true);
+  assert.equal(target.trapped, 'safe');
+
+  const nonEnumTarget: Record<string, unknown> = {};
+  setOwnProperty(nonEnumTarget, 'hidden', 123, false);
+  assert.equal(nonEnumTarget.hidden, 123);
+  assert.equal(Object.keys(nonEnumTarget).includes('hidden'), false);
+}
+
+// setSafeOwnProperty
+{
+  const target: Record<string, unknown> = {};
+  setSafeOwnProperty(target, '__proto__', { polluted: true });
+  setSafeOwnProperty(target, '__PROTO__', { polluted: true });
+  setSafeOwnProperty(target, 'constructor', 'bad');
+  setSafeOwnProperty(target, 'CONSTRUCTOR', 'bad');
+  setSafeOwnProperty(target, 'prototype', 'bad');
+  setSafeOwnProperty(target, 'ok', 'good');
+  assert.equal(Object.hasOwn(target, '__proto__'), false);
+  assert.equal(Object.hasOwn(target, '__PROTO__'), false);
+  assert.equal(Object.hasOwn(target, 'constructor'), false);
+  assert.equal(Object.hasOwn(target, 'CONSTRUCTOR'), false);
+  assert.equal(Object.hasOwn(target, 'prototype'), false);
+  assert.equal(target.ok, 'good');
+}
+
+// appendItem
+{
+  const list: string[] = [];
+  appendItem(list, 'first');
+  appendItem(list, 'second');
+  assert.deepEqual(list, ['first', 'second']);
+  assert.equal(list.length, 2);
+}
+
+// sanitizeLoneSurrogates
+assert.equal(sanitizeLoneSurrogates('plain text'), 'plain text');
+assert.equal(sanitizeLoneSurrogates('hello 😀 world'), 'hello 😀 world');
+assert.equal(sanitizeLoneSurrogates('bad\uD800high'), 'badhigh');
+assert.equal(sanitizeLoneSurrogates('bad\uDC00low'), 'badlow');
+assert.equal(sanitizeLoneSurrogates('\uD800a\uDC00'), 'a');
 
 console.log('client-guards.test.ts passed');

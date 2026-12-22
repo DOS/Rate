@@ -1,7 +1,7 @@
 /**
- * Shared client-side runtime boundary guards (DOS/Rate#3366).
+ * Shared runtime boundary guards (DOS/Rate#3366, DOS/Rate#4605).
  * Dependency-free, pure, and tree-shakeable primitives reused across
- * product-page client components to avoid duplicating guard boilerplate.
+ * client and server modules to avoid duplicating guard boilerplate.
  */
 
 export const UNSAFE_OBJECT_KEYS: ReadonlySet<string> = new Set([
@@ -38,6 +38,14 @@ export function safeIsArray(value: unknown): value is readonly unknown[] {
   }
 }
 
+export function safeIsError(value: unknown): value is Error {
+  try {
+    return value instanceof Error;
+  } catch {
+    return false;
+  }
+}
+
 export function isPlainRecord(
   value: unknown
 ): value is Record<string, unknown> {
@@ -50,6 +58,99 @@ export function isPlainRecord(
   } catch {
     return false;
   }
+}
+
+/**
+ * Accepts plain records (`Object.prototype` / `null` prototype) and one-level
+ * prototype-delegated plain records (`Object.create(plainObj)` where the
+ * prototype itself has `Object.prototype` and no own `constructor`).
+ */
+export function isPlainOrDelegatedRecord(
+  value: unknown
+): value is Record<string, unknown> {
+  if (value === null || typeof value !== 'object' || safeIsArray(value)) {
+    return false;
+  }
+  try {
+    const proto = Object.getPrototypeOf(value);
+    if (proto === Object.prototype || proto === null) return true;
+    if (typeof proto !== 'object' || Object.hasOwn(proto, 'constructor')) {
+      return false;
+    }
+    const parentProto = Object.getPrototypeOf(proto);
+    return parentProto === Object.prototype || parentProto === null;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Accepts any non-null object that is not an Array, Date, RegExp, Map, Set,
+ * or Error, while still failing closed on revoked or throwing Proxies.
+ */
+export function isNonBuiltinRecord(
+  value: unknown
+): value is Record<string, unknown> {
+  if (typeof value !== 'object' || value === null) return false;
+  try {
+    if (
+      Array.isArray(value) ||
+      value instanceof Date ||
+      value instanceof RegExp ||
+      value instanceof Map ||
+      value instanceof Set ||
+      value instanceof Error
+    ) {
+      return false;
+    }
+    Object.getPrototypeOf(value);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Defines an own data property on `target` using a null-prototype descriptor
+ * so inherited setters and polluted `Object.prototype` descriptor keys cannot
+ * interfere.
+ */
+export function setOwnProperty<T extends object>(
+  target: T,
+  key: PropertyKey,
+  value: unknown,
+  enumerable = true
+): void {
+  const desc = Object.create(null) as PropertyDescriptor;
+  desc.value = value;
+  desc.writable = true;
+  desc.enumerable = enumerable;
+  desc.configurable = true;
+  Object.defineProperty(target, key, desc);
+}
+
+/**
+ * Same as `setOwnProperty`, but silently skips unsafe prototype-pollution keys
+ * (`__proto__`, `constructor`, `prototype`).
+ */
+export function setSafeOwnProperty<T extends object>(
+  target: T,
+  key: PropertyKey,
+  value: unknown,
+  enumerable = true
+): void {
+  if (typeof key === 'string' && UNSAFE_OBJECT_KEYS.has(key.toLowerCase())) {
+    return;
+  }
+  setOwnProperty(target, key, value, enumerable);
+}
+
+/**
+ * Appends `item` to `list` by defining an own data property at `list.length`,
+ * bypassing inherited numeric index setters on `Array.prototype`.
+ */
+export function appendItem<T>(list: T[], item: T): void {
+  setOwnProperty(list, list.length, item);
 }
 
 export function readSafeOwnProp(obj: unknown, key: string): unknown {
@@ -115,6 +216,11 @@ export function forEachOwnArrayEntry(
 }
 
 export function stripLoneSurrogates(value: string): string {
+  return value.replace(LONE_SURROGATE_RE, '');
+}
+
+export function sanitizeLoneSurrogates(value: string): string {
+  if (!HAS_LONE_SURROGATE_RE.test(value)) return value;
   return value.replace(LONE_SURROGATE_RE, '');
 }
 

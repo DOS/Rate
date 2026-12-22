@@ -40,6 +40,7 @@ import {
   listPublicReviewerSitemapRows,
   type ReviewerSitemapRowInput,
 } from '@/server/rate/reviewer-profiles';
+import { isPlainRecord, safeIsArray } from '@/lib/client-guards';
 
 const log = createLogger('sitemap');
 const DEFAULT_SITEMAP_BASE_URL = 'https://rate.vn';
@@ -153,14 +154,6 @@ function normalizeSitemapBaseUrl(
     return normalized || fallback;
   } catch {
     return fallback;
-  }
-}
-
-function safeIsArray(value: unknown): value is readonly unknown[] {
-  try {
-    return Array.isArray(value);
-  } catch {
-    return false;
   }
 }
 
@@ -1107,19 +1100,6 @@ const UNSAFE_SITEMAP_SLUG_TOKENS = new Set([
     key.toLowerCase()
   ),
 ]);
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (!value || typeof value !== 'object' || safeIsArray(value)) {
-    return false;
-  }
-  let proto: unknown;
-  try {
-    proto = Object.getPrototypeOf(value);
-  } catch {
-    return false;
-  }
-  return proto === Object.prototype || proto === null;
-}
 
 function safeGetOwn<T = unknown>(obj: unknown, key: string): T | undefined {
   if (UNSAFE_RECORD_KEYS.has(key) || !obj || typeof obj !== 'object') {

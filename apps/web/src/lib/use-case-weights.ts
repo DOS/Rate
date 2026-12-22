@@ -39,6 +39,13 @@ import {
 } from './rate-domain-shell';
 import { displayedScore5, roundScore } from './rating-display';
 import type { PersonaPresetKey } from './versus-score';
+import {
+  appendItem,
+  isPlainRecord,
+  normalizeZero,
+  safeIsArray,
+  setOwnProperty,
+} from './client-guards';
 
 export type ActiveWeightMode = UseCasePresetId | 'custom';
 
@@ -101,27 +108,6 @@ const UNSAFE_OBJECT_KEYS: ReadonlySet<string> = new Set<string>([
   'valueOf',
 ]);
 
-function safeIsArray(value: unknown): value is readonly unknown[] {
-  try {
-    return Array.isArray(value);
-  } catch {
-    return false;
-  }
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (value === null || typeof value !== 'object' || safeIsArray(value)) {
-    return false;
-  }
-  let proto: unknown;
-  try {
-    proto = Object.getPrototypeOf(value);
-  } catch {
-    return false;
-  }
-  return proto === Object.prototype || proto === null;
-}
-
 function ownValue(record: unknown, key: string): unknown {
   if (!isPlainRecord(record) || UNSAFE_OBJECT_KEYS.has(key)) {
     return undefined;
@@ -133,30 +119,9 @@ function ownValue(record: unknown, key: string): unknown {
   }
 }
 
-function setOwnProperty<T extends object>(
-  target: T,
-  key: PropertyKey,
-  value: unknown
-): void {
-  const desc = Object.create(null) as PropertyDescriptor;
-  desc.value = value;
-  desc.writable = true;
-  desc.enumerable = true;
-  desc.configurable = true;
-  Object.defineProperty(target, key, desc);
-}
-
 function setSafeKey<V>(target: Record<string, V>, key: string, value: V): void {
   if (UNSAFE_OBJECT_KEYS.has(key)) return;
   setOwnProperty(target, key, value);
-}
-
-function appendItem<T>(list: T[], item: T): void {
-  setOwnProperty(list, list.length, item);
-}
-
-function normalizeZero(value: number): number {
-  return Object.is(value, -0) ? 0 : value;
 }
 
 function truncateUtf16Safe(value: string, maxLen: number): string {

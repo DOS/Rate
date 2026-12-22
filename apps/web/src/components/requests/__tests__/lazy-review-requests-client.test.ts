@@ -374,8 +374,8 @@ describe('LazyReviewRequestsClient code-splitting, rate-domain-shell swap, and c
     ].map((m) => m[1]);
     assert.deepEqual(
       runtimeImports,
-      ['react'],
-      'LazyReviewRequestsClient.tsx must only have react as a static runtime import'
+      ['react', '@/lib/client-guards'],
+      'LazyReviewRequestsClient.tsx must only runtime-import react and @/lib/client-guards'
     );
 
     // Ensure facade listeners are detached BEFORE replaying synthetic events so replay cannot self-echo.

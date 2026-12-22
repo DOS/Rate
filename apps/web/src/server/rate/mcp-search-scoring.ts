@@ -11,6 +11,7 @@ import {
   type MasterProduct,
   type MerchantOffer,
 } from '@/lib/rate-api';
+import { isPlainRecord, safeIsArray } from '@/lib/client-guards';
 
 const MAX_QUERY_LEN = 256;
 const MAX_FIELD_LEN = 1024;
@@ -521,26 +522,6 @@ export interface RankedMcpSearchCandidate {
   offers: MerchantOffer[];
   score: number;
   specScopePin?: string | null;
-}
-
-function safeIsArray(value: unknown): value is readonly unknown[] {
-  try {
-    return Array.isArray(value);
-  } catch {
-    return false;
-  }
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (typeof value !== 'object' || value === null || safeIsArray(value)) {
-    return false;
-  }
-  try {
-    const proto = Object.getPrototypeOf(value);
-    return proto === Object.prototype || proto === null;
-  } catch {
-    return false;
-  }
 }
 
 function safeGetOwn(target: unknown, key: string): unknown {

@@ -74,6 +74,13 @@ import { getCachedMasterProductOffers, getCachedMasterProducts } from './index';
 import { getCachedItemLinksForMasters } from './item-directory';
 import { getCachedCategorySlugById } from './item-route';
 import { isSameOriginRequest } from './request-auth';
+import {
+  appendItem,
+  isPlainRecord,
+  normalizeZero,
+  safeIsArray,
+  setOwnProperty,
+} from '@/lib/client-guards';
 
 export const MAX_SHOPPING_INTENT_QUERY_CHARS = 300;
 export const MAX_SHOPPING_INTENT_BRANDS = 5;
@@ -120,30 +127,6 @@ const COMBINING_MARKS_RE = /\p{M}+/gu;
 const COMBINING_MARK_SINGLE_RE = /^\p{M}$/u;
 const LOCALE_CODE_RE = /^(vi|en)(?:[-_][a-zA-Z]{2,4})?$/i;
 
-function normalizeZero(value: number): number {
-  return Object.is(value, -0) ? 0 : value;
-}
-
-function safeIsArray(value: unknown): value is readonly unknown[] {
-  try {
-    return Array.isArray(value);
-  } catch {
-    return false;
-  }
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (value === null || typeof value !== 'object' || safeIsArray(value)) {
-    return false;
-  }
-  try {
-    const proto = Object.getPrototypeOf(value);
-    return proto === Object.prototype || proto === null;
-  } catch {
-    return false;
-  }
-}
-
 function isUnsafeKey(key: string): boolean {
   return UNSAFE_KEYS.has(key.toLowerCase());
 }
@@ -155,23 +138,6 @@ function ownProp(obj: Record<string, unknown>, key: string): unknown {
   } catch {
     return undefined;
   }
-}
-
-function setOwnProperty<T extends object>(
-  target: T,
-  key: PropertyKey,
-  value: unknown
-): void {
-  const desc = Object.create(null) as PropertyDescriptor;
-  desc.value = value;
-  desc.writable = true;
-  desc.enumerable = true;
-  desc.configurable = true;
-  Object.defineProperty(target, key, desc);
-}
-
-function appendItem<T>(list: T[], item: T): void {
-  setOwnProperty(list, list.length, item);
 }
 
 function stripLoneSurrogates(value: string): string {

@@ -10,6 +10,11 @@
  */
 import { scopeLlmReviewSummary } from '@repo/shared-data/rules';
 import { isVietnamese } from './content-lang';
+import {
+  normalizeZero,
+  sanitizeLoneSurrogates,
+  setOwnProperty,
+} from './client-guards';
 
 export type AnalyzerCopyKey =
   | 'reasonAuthentic'
@@ -48,10 +53,6 @@ const UNSAFE_KEYS: ReadonlySet<string> = new Set([
 
 const CONTROL_CHARS_GLOBAL_RE = /\p{Cc}+/gu;
 const WHITESPACE_GLOBAL_RE = /\s+/g;
-const HAS_LONE_SURROGATE_RE =
-  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
-const LONE_SURROGATE_GLOBAL_RE =
-  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
 const WHOLE_NUMBER_RE = /^\d+$/;
 const PLACEHOLDER_GLOBAL_RE = /\{(\w+)\}/g;
 
@@ -159,28 +160,6 @@ const TEMPLATES: ReadonlyArray<readonly [RegExp, AnalyzerCopyKey]> = [
 ];
 
 const MAX_ANALYZER_COPY_LEN = 4_000;
-
-function setOwnProperty<T extends object>(
-  target: T,
-  key: PropertyKey,
-  value: unknown
-): void {
-  const desc = Object.create(null) as PropertyDescriptor;
-  desc.value = value;
-  desc.writable = true;
-  desc.enumerable = true;
-  desc.configurable = true;
-  Object.defineProperty(target, key, desc);
-}
-
-function normalizeZero(value: number): number {
-  return Object.is(value, -0) ? 0 : value;
-}
-
-function sanitizeLoneSurrogates(value: string): string {
-  if (!HAS_LONE_SURROGATE_RE.test(value)) return value;
-  return value.replace(LONE_SURROGATE_GLOBAL_RE, '');
-}
 
 function sanitizeAnalyzerInput(text: string): string {
   const bounded =

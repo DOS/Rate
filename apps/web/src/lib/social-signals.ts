@@ -1,3 +1,4 @@
+import { isPlainRecord } from './client-guards';
 export const SOCIAL_SOURCE_PLATFORMS = [
   'youtube',
   'tinhte',
@@ -83,18 +84,6 @@ const SENTIMENT_SET: ReadonlySet<string> = new Set([
   'warning',
   'neutral',
 ]);
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
-    return false;
-  }
-  try {
-    const proto = Object.getPrototypeOf(value);
-    return proto === Object.prototype || proto === null;
-  } catch {
-    return false;
-  }
-}
 
 export function normalizeCommunitySocialUrl(rawUrl: string): {
   canonicalUrl: string;
@@ -202,12 +191,7 @@ export function parseProductSocialSummaryRow(
   if (isPlainRecord(row.criteria_averages)) {
     for (const [k, v] of Object.entries(row.criteria_averages)) {
       const n = Number(v);
-      if (
-        /^[a-z_]{2,32}$/.test(k) &&
-        Number.isFinite(n) &&
-        n >= 1 &&
-        n <= 5
-      ) {
+      if (/^[a-z_]{2,32}$/.test(k) && Number.isFinite(n) && n >= 1 && n <= 5) {
         criteriaAverages[k] = Number(n.toFixed(2));
       }
     }

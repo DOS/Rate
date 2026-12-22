@@ -22,6 +22,7 @@ import {
   getCachedCatalogSlugResolution,
   getCachedItemVariants,
 } from './item-route';
+import { isPlainRecord, safeIsArray } from '@/lib/client-guards';
 
 // Compare, versus and watchlist per Item while `RATE_ITEM_MODEL` is on
 // (DOS/Rate#1156). Off, or with the Item tables missing or failing, every
@@ -170,27 +171,6 @@ function isUnsafeCompareToken(token: string): boolean {
     if (isUnsafeObjectKey(base) || isUnsafeObjectKey(variant)) return true;
   }
   return false;
-}
-
-function safeIsArray(value: unknown): value is readonly unknown[] {
-  try {
-    return Array.isArray(value);
-  } catch {
-    return false;
-  }
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (typeof value !== 'object' || value === null) {
-    return false;
-  }
-  try {
-    if (Array.isArray(value)) return false;
-    const proto: unknown = Object.getPrototypeOf(value);
-    return proto === Object.prototype || proto === null;
-  } catch {
-    return false;
-  }
 }
 
 function isErrorInstance(value: unknown): value is Error {

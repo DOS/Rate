@@ -22,6 +22,7 @@ import {
   type SummaryItemListNode,
 } from './seo';
 import { rowLastModified } from './sitemap-lastmod';
+import { isPlainRecord, safeIsArray } from './client-guards';
 
 export const BUSINESS_SITEMAP_MAX_ENTRIES = 5_000;
 
@@ -46,26 +47,6 @@ const UNSAFE_RECORD_KEYS: ReadonlySet<string> = new Set([
 
 function hasLoneSurrogate(value: string): boolean {
   return LONE_SURROGATE_RE.test(value);
-}
-
-function safeIsArray(value: unknown): value is readonly unknown[] {
-  try {
-    return Array.isArray(value);
-  } catch {
-    return false;
-  }
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (!value || typeof value !== 'object' || safeIsArray(value)) {
-    return false;
-  }
-  try {
-    const proto = Object.getPrototypeOf(value);
-    return proto === Object.prototype || proto === null;
-  } catch {
-    return false;
-  }
 }
 
 function safeGetOwn<T = unknown>(obj: unknown, key: string): T | undefined {

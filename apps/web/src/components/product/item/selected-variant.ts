@@ -2,7 +2,11 @@
 
 import { useSyncExternalStore } from 'react';
 import { cleanVariantKey } from '@/lib/variant-key';
-import { isPlainRecord, readSafeOwnProp } from '@/lib/client-guards';
+import {
+  isPlainRecord,
+  readSafeOwnProp,
+  safeIsArray,
+} from '@/lib/client-guards';
 
 // The size on an Item page lives in `?v=` and is read in the browser only, so
 // the page itself stays static (ISR) for every size (DOS/Rate#1154, Q1).
@@ -13,14 +17,6 @@ const MAX_VARIANT_KEYS = 500;
 const EMPTY_VARIANT_KEYS: readonly string[] = [];
 const noopSubscribe = () => () => {};
 const returnNull = () => null;
-
-function safeIsArray(value: unknown): value is readonly unknown[] {
-  try {
-    return Array.isArray(value);
-  } catch {
-    return false;
-  }
-}
 
 function hasOwnVariantKey(keys: readonly string[], target: string): boolean {
   if (!safeIsArray(keys)) return false;

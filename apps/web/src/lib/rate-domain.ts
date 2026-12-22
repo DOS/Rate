@@ -144,40 +144,13 @@ export {
 } from './leaderboard-engine';
 
 import type { MasterProduct as SharedMasterProduct } from '@repo/shared-data';
+import { isPlainOrDelegatedRecord, normalizeZero } from './client-guards';
 
 const DANGEROUS_PROP_KEYS: ReadonlySet<string> = new Set([
   '__proto__',
   'constructor',
   'prototype',
 ]);
-
-function normalizeZero(value: number): number {
-  return Object.is(value, -0) ? 0 : value;
-}
-
-function safeIsArray(value: unknown): value is readonly unknown[] {
-  try {
-    return Array.isArray(value);
-  } catch {
-    return false;
-  }
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (value === null || typeof value !== 'object' || safeIsArray(value)) {
-    return false;
-  }
-  try {
-    const proto = Object.getPrototypeOf(value);
-    if (proto === Object.prototype || proto === null) return true;
-    return (
-      Object.getPrototypeOf(proto) === Object.prototype &&
-      !Object.hasOwn(proto, 'constructor')
-    );
-  } catch {
-    return false;
-  }
-}
 
 function safeGetOwn(obj: Record<string, unknown>, key: string): unknown {
   if (DANGEROUS_PROP_KEYS.has(key)) return undefined;
@@ -195,7 +168,7 @@ function safeGetOwn(obj: Record<string, unknown>, key: string): unknown {
 export function productRatingScore5(
   p: Parameters<typeof resolveCompareEffectiveUserRating>[0]
 ): number | null {
-  if (!isPlainRecord(p)) return null;
+  if (!isPlainOrDelegatedRecord(p)) return null;
   const rating = resolveCompareEffectiveUserRating(p);
   const shown = displayedScore5(rating);
   return Number.isFinite(shown) && shown > 0 ? normalizeZero(shown) : null;
@@ -204,7 +177,7 @@ export function productRatingScore5(
 function scaleCompareExpertRating5(
   p: Pick<SharedMasterProduct, 'expert_rating'>
 ): number | null {
-  if (!isPlainRecord(p)) return null;
+  if (!isPlainOrDelegatedRecord(p)) return null;
   const num = parseFiniteNumericSpec(safeGetOwn(p, 'expert_rating'));
   if (!Number.isFinite(num) || num <= 0 || num > 100) return null;
   const scaled5 = num > 10 ? num / 20 : num > 5 ? num / 2 : num;

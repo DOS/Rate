@@ -10,25 +10,13 @@ import {
   buildMcpMethodNotAllowedResponse,
   handleMcpHttpPost,
 } from '@/server/rate/mcp';
+import { setOwnProperty } from '@/lib/client-guards';
 
 const MAX_PROTOCOL_VERSION_LENGTH = 64;
 const CONTENT_LENGTH_RE = /^\d+$/;
 const WS_OR_CTRL_RE = /[\s\p{Cc}]/u;
 const HAS_LONE_SURROGATE_RE =
   /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
-
-function setOwnProperty<T extends object>(
-  target: T,
-  key: PropertyKey,
-  value: unknown
-): void {
-  const desc = Object.create(null) as PropertyDescriptor;
-  desc.value = value;
-  desc.writable = true;
-  desc.enumerable = true;
-  desc.configurable = true;
-  Object.defineProperty(target, key, desc);
-}
 
 function buildSafeMcpHeaders(
   extra?: Record<string, string>

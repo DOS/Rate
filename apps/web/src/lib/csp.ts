@@ -5,6 +5,7 @@ import {
 } from './analytics';
 import { DOS_CHAIN_VERIFY_ORIGIN } from './product-origin-verify-client';
 import { THEME_INIT_SCRIPT_HASH } from './theme';
+import { isPlainRecord } from './client-guards';
 
 const MAX_CSP_NONCE_LENGTH = 256;
 const MAX_CSP_HASH_LENGTH = 160;
@@ -40,21 +41,6 @@ function hasLoneSurrogate(value: string): boolean {
 
 function hasControlOrLoneSurrogate(value: string): boolean {
   return CONTROL_CHAR_RE.test(value) || hasLoneSurrogate(value);
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (typeof value !== 'object' || value === null) {
-    return false;
-  }
-  try {
-    if (Array.isArray(value)) {
-      return false;
-    }
-    const proto = Object.getPrototypeOf(value);
-    return proto === Object.prototype || proto === null;
-  } catch {
-    return false;
-  }
 }
 
 function safeGetOwn(record: Record<string, unknown>, key: string): unknown {

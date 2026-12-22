@@ -5,6 +5,7 @@ import {
   formatExpertStarsText,
   formatStarsText,
 } from './rating-display';
+import { isPlainRecord, normalizeZero } from './client-guards';
 
 const UNSAFE_KEYS: ReadonlySet<string> = new Set([
   '__proto__',
@@ -18,27 +19,6 @@ const HAS_LONE_SURROGATE_RE =
 const MAX_TEXT_LEN = 512;
 const MAX_LOCALE_LEN = 32;
 
-function safeIsArray(value: unknown): value is readonly unknown[] {
-  try {
-    return Array.isArray(value);
-  } catch {
-    return false;
-  }
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (value === null || typeof value !== 'object' || safeIsArray(value)) {
-    return false;
-  }
-  let proto: unknown;
-  try {
-    proto = Object.getPrototypeOf(value);
-  } catch {
-    return false;
-  }
-  return proto === Object.prototype || proto === null;
-}
-
 function safeOwnProp(obj: unknown, key: string): unknown {
   if (!isPlainRecord(obj) || UNSAFE_KEYS.has(key)) return undefined;
   try {
@@ -46,10 +26,6 @@ function safeOwnProp(obj: unknown, key: string): unknown {
   } catch {
     return undefined;
   }
-}
-
-function normalizeZero(value: number): number {
-  return Object.is(value, -0) ? 0 : value;
 }
 
 function sanitizeFiniteNumber(value: unknown): number | null {

@@ -8,6 +8,7 @@ import {
   toFormatLocale,
   type FormatLocale,
 } from './locale-format';
+import { normalizeZero, setOwnProperty } from './client-guards';
 
 /** The colour band of a rating: green, orange or red stars. */
 export type RatingTone = 'good' | 'fair' | 'poor';
@@ -36,28 +37,11 @@ const LOCALE_TAG_MAP: ReadonlyMap<FormatLocale, string> = new Map<
   ['en', 'en-US'],
 ]);
 
-function setOwnProperty<T extends object>(
-  target: T,
-  key: PropertyKey,
-  value: unknown
-): void {
-  const desc = Object.create(null) as PropertyDescriptor;
-  desc.value = value;
-  desc.writable = true;
-  desc.enumerable = true;
-  desc.configurable = true;
-  Object.defineProperty(target, key, desc);
-}
-
 const COUNT_FORMAT_OPTS: Intl.NumberFormatOptions = (() => {
   const opts = Object.create(null) as Intl.NumberFormatOptions;
   setOwnProperty(opts, 'maximumFractionDigits', 0);
   return opts;
 })();
-
-function normalizeZero(value: number): number {
-  return Object.is(value, -0) ? 0 : value;
-}
 
 function normalizeScoreDigits(digits: unknown): number {
   if (typeof digits !== 'number' || !Number.isInteger(digits) || digits < 0) {

@@ -17,6 +17,12 @@ import {
   plausibleMinPrice,
 } from '@repo/shared-data/rules';
 import { MAX_VALID_VND_PRICE } from './rate-domain-shell';
+import {
+  appendItem,
+  isPlainRecord,
+  normalizeZero,
+  safeIsArray,
+} from './client-guards';
 
 export interface ProductMarketStats {
   /** Lowest price of an in-stock listing, 0 when none is known. */
@@ -44,27 +50,6 @@ const NON_DECIMAL_RADIX_RE = /^[+-]?0[xbo]/i;
 const HAS_LONE_SURROGATE_RE =
   /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
 
-function safeIsArray(value: unknown): value is readonly unknown[] {
-  try {
-    return Array.isArray(value);
-  } catch {
-    return false;
-  }
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (value === null || typeof value !== 'object' || safeIsArray(value)) {
-    return false;
-  }
-  let proto: unknown;
-  try {
-    proto = Object.getPrototypeOf(value);
-  } catch {
-    return false;
-  }
-  return proto === Object.prototype || proto === null;
-}
-
 function ownProp(obj: unknown, key: string): unknown {
   if (!isPlainRecord(obj) || UNSAFE_KEYS.has(key)) return undefined;
   try {
@@ -78,15 +63,6 @@ function isArrayIndexKey(key: string, length: number): boolean {
   if (!ARRAY_INDEX_RE.test(key)) return false;
   const index = Number(key);
   return Number.isSafeInteger(index) && index >= 0 && index < length;
-}
-
-function appendItem<T>(list: T[], item: T): void {
-  const desc = Object.create(null) as PropertyDescriptor;
-  desc.value = item;
-  desc.writable = true;
-  desc.enumerable = true;
-  desc.configurable = true;
-  Object.defineProperty(list, list.length, desc);
 }
 
 function readDenseOwnArray(raw: unknown, maxItems = MAX_ARRAY_SCAN): unknown[] {
@@ -116,10 +92,6 @@ function readDenseOwnArray(raw: unknown, maxItems = MAX_ARRAY_SCAN): unknown[] {
     }
   }
   return items;
-}
-
-function normalizeZero(value: number): number {
-  return Object.is(value, -0) ? 0 : value;
 }
 
 function readSafeString(raw: unknown): string | null {

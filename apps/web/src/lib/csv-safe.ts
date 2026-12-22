@@ -1,3 +1,9 @@
+import {
+  appendItem,
+  normalizeZero,
+  safeIsArray,
+  sanitizeLoneSurrogates,
+} from './client-guards';
 const MAX_CSV_CELL_LENGTH = 10_000;
 const MAX_CSV_COLUMNS = 200;
 const MAX_CSV_ROWS = 10_000;
@@ -12,35 +18,6 @@ const FORMULA_START_RE = /^[=+\-@\t\r|]/;
 const FORMULA_TRIMMED_START_RE = /^[=+\-@|]/;
 const NEEDS_QUOTING_RE = /[",\n;]/;
 const DOUBLE_QUOTE_RE = /"/g;
-const HAS_LONE_SURROGATE_RE =
-  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
-const LONE_SURROGATE_RE =
-  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
-
-function safeIsArray(value: unknown): value is readonly unknown[] {
-  try {
-    return Array.isArray(value);
-  } catch {
-    return false;
-  }
-}
-
-function setOwnProperty<T extends object>(
-  target: T,
-  key: PropertyKey,
-  value: unknown
-): void {
-  const desc = Object.create(null) as PropertyDescriptor;
-  desc.value = value;
-  desc.writable = true;
-  desc.enumerable = true;
-  desc.configurable = true;
-  Object.defineProperty(target, key, desc);
-}
-
-function appendItem<T>(list: T[], item: T): void {
-  setOwnProperty(list, list.length, item);
-}
 
 function isArrayIndexKey(key: string, length: number): boolean {
   if (!ARRAY_INDEX_RE.test(key)) return false;
@@ -81,15 +58,6 @@ function readOwnArrayItemsBounded(raw: unknown, maxItems: number): unknown[] {
     }
   }
   return out;
-}
-
-function normalizeZero(value: number): number {
-  return Object.is(value, -0) ? 0 : value;
-}
-
-function sanitizeLoneSurrogates(value: string): string {
-  if (!HAS_LONE_SURROGATE_RE.test(value)) return value;
-  return value.replace(LONE_SURROGATE_RE, '');
 }
 
 function safeDateToIsoString(value: unknown): string | null {

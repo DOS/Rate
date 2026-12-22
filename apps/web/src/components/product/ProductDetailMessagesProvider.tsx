@@ -7,6 +7,7 @@ import {
   useMessages,
   useTimeZone,
 } from 'next-intl';
+import { isPlainRecord, setOwnProperty } from '@/lib/client-guards';
 
 const UNSAFE_KEYS: ReadonlySet<string> = new Set([
   '__proto__',
@@ -15,19 +16,6 @@ const UNSAFE_KEYS: ReadonlySet<string> = new Set([
 ]);
 
 const MAX_MERGE_DEPTH = 16;
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (value === null || typeof value !== 'object') {
-    return false;
-  }
-  try {
-    if (Array.isArray(value)) return false;
-    const proto = Object.getPrototypeOf(value);
-    return proto === Object.prototype || proto === null;
-  } catch {
-    return false;
-  }
-}
 
 function safeOwnEntries(
   obj: Record<string, unknown>
@@ -51,19 +39,6 @@ function safeOwnEntries(
     }
   }
   return entries;
-}
-
-function setOwnProperty(
-  target: Record<string, unknown>,
-  key: string,
-  value: unknown
-): void {
-  const desc = Object.create(null) as PropertyDescriptor;
-  desc.value = value;
-  desc.writable = true;
-  desc.enumerable = true;
-  desc.configurable = true;
-  Object.defineProperty(target, key, desc);
 }
 
 /**

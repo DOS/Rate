@@ -50,6 +50,11 @@ import {
   parseReviewCursor,
   type ReviewKeysetCursor,
 } from '@/lib/review-cursor';
+import {
+  isPlainRecord,
+  safeIsArray,
+  setOwnProperty,
+} from '@/lib/client-guards';
 
 export {
   REVIEW_REPORT_REASONS,
@@ -82,14 +87,6 @@ function isUnsafeObjectKey(key: string): boolean {
   return UNSAFE_OBJECT_KEYS.has(key);
 }
 
-function safeIsArray(value: unknown): value is readonly unknown[] {
-  try {
-    return Array.isArray(value);
-  } catch {
-    return false;
-  }
-}
-
 function stripLoneSurrogates(value: string): string {
   return HAS_LONE_SURROGATE_RE.test(value)
     ? value.replace(LONE_SURROGATE_GLOBAL_RE, '')
@@ -98,19 +95,6 @@ function stripLoneSurrogates(value: string): string {
 
 function normalizeFiniteNumber(value: number): number {
   return value === 0 ? 0 : value;
-}
-
-function setOwnProperty<T extends object>(
-  target: T,
-  key: PropertyKey,
-  value: unknown
-): void {
-  const desc = Object.create(null) as PropertyDescriptor;
-  desc.value = value;
-  desc.writable = true;
-  desc.enumerable = true;
-  desc.configurable = true;
-  Object.defineProperty(target, key, desc);
 }
 
 function safeArrayLength(arr: readonly unknown[]): number {
@@ -164,18 +148,6 @@ function hasOwnArrayItems(raw: unknown): boolean {
     return false;
   });
   return found;
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (typeof value !== 'object' || value === null || safeIsArray(value)) {
-    return false;
-  }
-  try {
-    const proto = Object.getPrototypeOf(value);
-    return proto === Object.prototype || proto === null;
-  } catch {
-    return false;
-  }
 }
 
 function ownProp(obj: unknown, key: string): unknown {

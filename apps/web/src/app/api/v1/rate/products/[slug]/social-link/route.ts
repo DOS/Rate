@@ -8,6 +8,7 @@ import {
   readBoundedJsonBody,
 } from '@/server/rate/api-handler';
 import { authenticateRateRequest } from '@/server/rate/request-auth';
+import { isPlainRecord } from '@/lib/client-guards';
 
 const log = createLogger('api.products.social-link');
 
@@ -94,18 +95,6 @@ function buildResponseHeaders(request: NextRequest): {
   }
 
   return { headers, origin, originAllowed, isExtensionOrigin };
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
-    return false;
-  }
-  try {
-    const proto = Object.getPrototypeOf(value);
-    return proto === Object.prototype || proto === null;
-  } catch {
-    return false;
-  }
 }
 
 function evaluateEligibility(user: Record<string, unknown>): string | null {

@@ -28,6 +28,7 @@ import {
   type AuthenticatedRateRequest,
   type RejectedRateRequest,
 } from './request-auth';
+import { isPlainRecord } from '@/lib/client-guards';
 
 export type {
   ExpertClaimMethod,
@@ -162,14 +163,6 @@ const RANK_BANDS: readonly RankBand[] = [
     nextLevel: null,
   },
 ];
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-    return false;
-  }
-  const proto = Object.getPrototypeOf(value);
-  return proto === Object.prototype || proto === null;
-}
 
 function ownProp(obj: unknown, key: string): unknown {
   if (!isPlainRecord(obj) || UNSAFE_KEYS.has(key)) return undefined;

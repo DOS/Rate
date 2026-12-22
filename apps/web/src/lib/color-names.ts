@@ -1,5 +1,10 @@
 import { isVietnamese } from './content-lang';
 import { normalizeRateLocale } from './rate-i18n';
+import {
+  appendItem,
+  safeIsArray,
+  sanitizeLoneSurrogates,
+} from './client-guards';
 
 /**
  * Vietnamese color names, as the data stores them, in English
@@ -70,40 +75,6 @@ const DIACRITICS_GLOBAL_RE = /\p{M}+/gu;
 const VI_D_GLOBAL_RE = /[đĐ]/g;
 const WHITESPACE_SPLIT_RE = /\s+/;
 const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
-const HAS_LONE_SURROGATE_RE =
-  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
-const LONE_SURROGATE_GLOBAL_RE =
-  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
-
-function safeIsArray(value: unknown): value is readonly unknown[] {
-  try {
-    return Array.isArray(value);
-  } catch {
-    return false;
-  }
-}
-
-function setOwnProperty<T extends object>(
-  target: T,
-  key: PropertyKey,
-  value: unknown
-): void {
-  const desc = Object.create(null) as PropertyDescriptor;
-  desc.value = value;
-  desc.writable = true;
-  desc.enumerable = true;
-  desc.configurable = true;
-  Object.defineProperty(target, key, desc);
-}
-
-function appendItem<T>(list: T[], item: T): void {
-  setOwnProperty(list, list.length, item);
-}
-
-function sanitizeLoneSurrogates(value: string): string {
-  if (!HAS_LONE_SURROGATE_RE.test(value)) return value;
-  return value.replace(LONE_SURROGATE_GLOBAL_RE, '');
-}
 
 function isArrayIndexKey(key: string, length: number): boolean {
   if (!ARRAY_INDEX_RE.test(key)) return false;

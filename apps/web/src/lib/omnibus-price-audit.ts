@@ -28,6 +28,12 @@ import {
   isOfferUnavailable,
   type OfferAvailability,
 } from '@/lib/product-market-stats';
+import {
+  appendItem,
+  isPlainRecord,
+  normalizeZero,
+  safeIsArray,
+} from './client-guards';
 
 const DAY_MS = 86_400_000;
 const MAX_VALID_TIMESTAMP_MS = 8_640_000_000_000_000;
@@ -72,27 +78,6 @@ const VALID_CYCLE_SIGNALS: ReadonlySet<string> = new Set<Cycle90dSignalKind>([
   'insufficient_data',
 ]);
 
-function safeIsArray(value: unknown): value is readonly unknown[] {
-  try {
-    return Array.isArray(value);
-  } catch {
-    return false;
-  }
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (value === null || typeof value !== 'object' || safeIsArray(value)) {
-    return false;
-  }
-  let proto: unknown;
-  try {
-    proto = Object.getPrototypeOf(value);
-  } catch {
-    return false;
-  }
-  return proto === Object.prototype || proto === null;
-}
-
 function ownProp(obj: unknown, key: string): unknown {
   if (!isPlainRecord(obj) || UNSAFE_KEYS.has(key)) return undefined;
   try {
@@ -106,15 +91,6 @@ function isArrayIndexKey(key: string, length: number): boolean {
   if (!ARRAY_INDEX_RE.test(key)) return false;
   const index = Number(key);
   return Number.isSafeInteger(index) && index >= 0 && index < length;
-}
-
-function appendItem<T>(list: T[], item: T): void {
-  const desc = Object.create(null) as PropertyDescriptor;
-  desc.value = item;
-  desc.writable = true;
-  desc.enumerable = true;
-  desc.configurable = true;
-  Object.defineProperty(list, list.length, desc);
 }
 
 function setItem<T>(list: T[], index: number, item: T): void {
@@ -164,10 +140,6 @@ function copyDenseArray<T>(items: readonly T[]): T[] {
     appendItem(out, items[i]!);
   }
   return out;
-}
-
-function normalizeZero(value: number): number {
-  return Object.is(value, -0) ? 0 : value;
 }
 
 function finiteOrNull(value: unknown): number | null {

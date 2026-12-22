@@ -20,6 +20,7 @@ import {
   withRateDataCache,
 } from './cache-tags';
 import { planItemRoute, type ItemRoutePlan } from './item-model';
+import { isPlainRecord, safeIsArray } from '@/lib/client-guards';
 
 const log = createLogger('server.item-route');
 
@@ -46,27 +47,6 @@ const ARRAY_INDEX_REGEX = /^(?:0|[1-9]\d{0,9})$/;
 
 function isUnsafeObjectKey(key: string): boolean {
   return UNSAFE_OBJECT_KEYS_LOWER.has(key.toLowerCase());
-}
-
-function safeIsArray(value: unknown): value is readonly unknown[] {
-  try {
-    return Array.isArray(value);
-  } catch {
-    return false;
-  }
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (typeof value !== 'object' || value === null) {
-    return false;
-  }
-  try {
-    if (Array.isArray(value)) return false;
-    const proto: unknown = Object.getPrototypeOf(value);
-    return proto === Object.prototype || proto === null;
-  } catch {
-    return false;
-  }
 }
 
 function ownProp(record: Record<string, unknown>, key: string): unknown {

@@ -633,8 +633,8 @@ describe('LazyDeepInspectWorkspace architecture & payload guards (DOS/Rate#3998)
     ].map((m) => m[1]);
     assert.deepEqual(
       runtimeImports,
-      ['react'],
-      'LazyDeepInspectWorkspace.tsx must only runtime-import react'
+      ['react', '@/lib/client-guards'],
+      'LazyDeepInspectWorkspace.tsx must only runtime-import react and @/lib/client-guards'
     );
     assert.ok(
       lazySrc.includes("import('./DeepInspectWorkspace')"),

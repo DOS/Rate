@@ -30,6 +30,12 @@ import {
   stripControlAndTrim,
 } from './item-canonical-href';
 import { cleanVariantKey } from './variant-key';
+import {
+  appendItem,
+  isPlainOrDelegatedRecord,
+  safeIsArray,
+  setOwnProperty,
+} from './client-guards';
 
 export { cleanVariantKey } from './variant-key';
 export {
@@ -50,30 +56,6 @@ function isDangerousRecordKey(key: string): boolean {
   return UNSAFE_KEYS.has(key);
 }
 
-function safeIsArray(value: unknown): value is readonly unknown[] {
-  try {
-    return Array.isArray(value);
-  } catch {
-    return false;
-  }
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (value === null || typeof value !== 'object' || safeIsArray(value)) {
-    return false;
-  }
-  try {
-    const proto = Object.getPrototypeOf(value);
-    if (proto === Object.prototype || proto === null) return true;
-    return (
-      Object.getPrototypeOf(proto) === Object.prototype &&
-      !Object.hasOwn(proto, 'constructor')
-    );
-  } catch {
-    return false;
-  }
-}
-
 function safeGetOwn(obj: Record<string, unknown>, key: string): unknown {
   if (UNSAFE_KEYS.has(key)) return undefined;
   try {
@@ -81,23 +63,6 @@ function safeGetOwn(obj: Record<string, unknown>, key: string): unknown {
   } catch {
     return undefined;
   }
-}
-
-function setOwnProperty<T extends object>(
-  target: T,
-  key: PropertyKey,
-  value: unknown
-): void {
-  const desc = Object.create(null) as PropertyDescriptor;
-  desc.value = value;
-  desc.writable = true;
-  desc.enumerable = true;
-  desc.configurable = true;
-  Object.defineProperty(target, key, desc);
-}
-
-function appendItem<T>(list: T[], item: T): void {
-  setOwnProperty(list, list.length, item);
 }
 
 function safeArrayLength(arr: readonly unknown[]): number {
@@ -200,7 +165,7 @@ function copyOwnRecord(obj: Record<string, unknown>): Record<string, unknown> {
 }
 
 function copyNonEmptyOwnRecord(value: unknown): Record<string, unknown> | null {
-  if (!isPlainRecord(value)) return null;
+  if (!isPlainOrDelegatedRecord(value)) return null;
   const copy = copyOwnRecord(value);
   return Object.keys(copy).length > 0 ? copy : null;
 }
@@ -229,7 +194,7 @@ export function itemVariantLabel(variant: {
   variant_name?: string | null;
   storage_gb?: number | null;
 }): string {
-  if (!isPlainRecord(variant)) return '';
+  if (!isPlainOrDelegatedRecord(variant)) return '';
   const rawName = safeGetOwn(variant, 'variant_name');
   const name = typeof rawName === 'string' ? rawName.trim() : '';
   if (name) return name;
@@ -272,7 +237,7 @@ export function itemFromStats(
   let maxPrice = 0;
   let sellerCount = 1;
   forEachOwnArrayItem(variants, (v) => {
-    if (!isPlainRecord(v)) return;
+    if (!isPlainOrDelegatedRecord(v)) return;
     const min = readFiniteNumber(safeGetOwn(v, 'min_price'));
     if (!Number.isFinite(min) || min <= 0) return;
     const rawMax = readFiniteNumber(safeGetOwn(v, 'max_price'));
@@ -311,10 +276,10 @@ export function freshItemFromStats(
     merchant_count: number;
   }> = [];
   forEachOwnArrayItem(variants, (v) => {
-    if (!isPlainRecord(v)) return;
+    if (!isPlainOrDelegatedRecord(v)) return;
     const rawProduct = safeGetOwn(v, 'product');
     const rawOffers = safeGetOwn(v, 'offers');
-    const product = isPlainRecord(rawProduct)
+    const product = isPlainOrDelegatedRecord(rawProduct)
       ? (copyOwnRecord(rawProduct) as Parameters<typeof productMarketStats>[0])
       : null;
     const offers = safeIsArray(rawOffers)
@@ -361,17 +326,17 @@ export async function freshItemGroupStats(
     }>
   > = [];
   forEachOwnArrayItem(variants, (variant) => {
-    if (!isPlainRecord(variant)) return;
+    if (!isPlainOrDelegatedRecord(variant)) return;
     appendItem(
       tasks,
       (async () => {
         if (!canRead) return variant;
         try {
           const size = await read(variant as never);
-          if (!isPlainRecord(size)) return variant;
+          if (!isPlainOrDelegatedRecord(size)) return variant;
           const rawProduct = safeGetOwn(size, 'product');
           const rawOffers = safeGetOwn(size, 'offers');
-          const product = isPlainRecord(rawProduct)
+          const product = isPlainOrDelegatedRecord(rawProduct)
             ? (copyOwnRecord(rawProduct) as Parameters<
                 typeof productMarketStats
               >[0])
@@ -413,7 +378,7 @@ export function withoutItemSiblings<T extends { slug: string }>(
   });
   const out: T[] = [];
   forEachOwnArrayItem(peers, (peer) => {
-    if (!isPlainRecord(peer)) return;
+    if (!isPlainOrDelegatedRecord(peer)) return;
     const slug = safeGetOwn(peer, 'slug');
     if (typeof slug === 'string' && !skip.has(slug)) {
       appendItem(out, peer as unknown as T);
@@ -483,7 +448,7 @@ function getOwnSlugEntry(
   map: Readonly<Record<string, string>> | null | undefined,
   key: string
 ): string | undefined {
-  if (!isPlainRecord(map) || !key) {
+  if (!isPlainOrDelegatedRecord(map) || !key) {
     return undefined;
   }
   let raw: unknown;
@@ -507,7 +472,7 @@ export function resolveCanonicalPeerSlug(row: {
   slug: string;
   item_slug?: string | null;
 }): string {
-  if (!isPlainRecord(row)) return '';
+  if (!isPlainOrDelegatedRecord(row)) return '';
   const rawFallback = stripControlAndTrim(safeGetOwn(row, 'slug'));
   const safeFallback = isRoutableDetailSlugToken(rawFallback)
     ? rawFallback
@@ -548,7 +513,7 @@ export function withoutCurrentItemPeers<
     const clean = stripControlAndTrim(raw);
     if (clean) skipIds.add(clean);
   };
-  if (isPlainRecord(current)) {
+  if (isPlainOrDelegatedRecord(current)) {
     addSlug(safeGetOwn(current, 'productSlug'));
     addSlug(safeGetOwn(current, 'itemSlug'));
     forEachOwnOrIterable(safeGetOwn(current, 'siblingSlugs'), addSlug);
@@ -559,7 +524,7 @@ export function withoutCurrentItemPeers<
   const seenRivals = new Set<string>();
   const out: T[] = [];
   forEachOwnArrayItem(peers, (peerRecord) => {
-    if (!isPlainRecord(peerRecord)) return;
+    if (!isPlainOrDelegatedRecord(peerRecord)) return;
     const rawPeerSlug = safeGetOwn(peerRecord, 'slug');
     if (typeof rawPeerSlug !== 'string') return;
     const rawSlug = stripControlAndTrim(rawPeerSlug);
@@ -576,7 +541,7 @@ export function withoutCurrentItemPeers<
     if (safeIsArray(rawVariants)) {
       let matchesSibling = false;
       forEachOwnArrayItem(rawVariants, (v) => {
-        if (!isPlainRecord(v)) return;
+        if (!isPlainOrDelegatedRecord(v)) return;
         const vid = stripControlAndTrim(safeGetOwn(v, 'id'));
         if (vid && skipIds.has(vid)) {
           matchesSibling = true;
@@ -606,7 +571,7 @@ export function buildPeerItemSlugMap(
 ): Record<string, string> | null {
   const map = Object.create(null) as Record<string, string>;
   let count = 0;
-  if (isPlainRecord(current)) {
+  if (isPlainOrDelegatedRecord(current)) {
     const currentSlug = stripControlAndTrim(safeGetOwn(current, 'slug'));
     const currentItem = stripControlAndTrim(safeGetOwn(current, 'itemSlug'));
     if (currentSlug && currentItem) {
@@ -615,7 +580,7 @@ export function buildPeerItemSlugMap(
     }
   }
   forEachOwnArrayItem(peers, (peer) => {
-    if (!isPlainRecord(peer)) return;
+    if (!isPlainOrDelegatedRecord(peer)) return;
     const rawSlug = safeGetOwn(peer, 'slug');
     if (typeof rawSlug !== 'string') return;
     const slug = stripControlAndTrim(rawSlug);
@@ -647,7 +612,7 @@ export function isPeerItemGroupingDegraded(input: {
   itemModelActive: boolean;
   degraded: boolean;
 }): boolean {
-  if (!isPlainRecord(input)) return false;
+  if (!isPlainOrDelegatedRecord(input)) return false;
   return (
     Boolean(safeGetOwn(input, 'degraded')) ||
     (Boolean(stripControlAndTrim(safeGetOwn(input, 'currentItemSlug'))) &&
@@ -667,7 +632,10 @@ export function resolvePeerVersusHref(
   itemSlugBySlug?: Readonly<Record<string, string>> | null,
   options?: ResolvePeerVersusOptions
 ): string | null {
-  if (isPlainRecord(options) && Boolean(safeGetOwn(options, 'degraded'))) {
+  if (
+    isPlainOrDelegatedRecord(options) &&
+    Boolean(safeGetOwn(options, 'degraded'))
+  ) {
     return null;
   }
   const cleanA = stripControlAndTrim(slugA);
@@ -675,7 +643,7 @@ export function resolvePeerVersusHref(
   if (!cleanA || !cleanB || cleanA.toLowerCase() === cleanB.toLowerCase()) {
     return null;
   }
-  const safeItemSlugMap = isPlainRecord(itemSlugBySlug)
+  const safeItemSlugMap = isPlainOrDelegatedRecord(itemSlugBySlug)
     ? (itemSlugBySlug as Readonly<Record<string, string>>)
     : null;
   const rawItemA = getOwnSlugEntry(safeItemSlugMap, cleanA);
@@ -745,7 +713,7 @@ export interface PeerCompareRowInput {
  * syntax (#1819, #1834).
  */
 export function resolvePeerCompareToken(row: PeerCompareRowInput): string {
-  if (!isPlainRecord(row)) return '';
+  if (!isPlainOrDelegatedRecord(row)) return '';
   const rawSlug = stripControlAndTrim(safeGetOwn(row, 'slug'));
   const safeCompareSlug = isValidCompareSlugToken(rawSlug) ? rawSlug : '';
   const rawItemSlug = stripControlAndTrim(safeGetOwn(row, 'item_slug'));
@@ -762,7 +730,7 @@ export function resolvePeerCompareToken(row: PeerCompareRowInput): string {
       if (
         !matchedVariant &&
         cleanId &&
-        isPlainRecord(v) &&
+        isPlainOrDelegatedRecord(v) &&
         stripControlAndTrim(safeGetOwn(v, 'id')) === cleanId
       ) {
         matchedVariant = v;
@@ -808,7 +776,7 @@ export function buildPeerCompareLink(
   const seenTokens = new Set<string>();
   const seenVariants = new Set<string>();
   forEachOwnArrayItem(rows, (rowRecord) => {
-    if (!isPlainRecord(rowRecord)) return;
+    if (!isPlainOrDelegatedRecord(rowRecord)) return;
     const rawRowSlug = safeGetOwn(rowRecord, 'slug');
     if (typeof rawRowSlug !== 'string') return;
     const rawVariantSlug = stripControlAndTrim(rawRowSlug);
@@ -892,7 +860,7 @@ function normalizeItemJsonLdImage(entry: unknown): ItemJsonLdImage | null {
     const trimmed = entry.trim();
     return trimmed.length > 0 ? trimmed : null;
   }
-  if (!isPlainRecord(entry)) {
+  if (!isPlainOrDelegatedRecord(entry)) {
     return null;
   }
   let hasContentUrl = false;
@@ -931,7 +899,7 @@ function normalizeItemJsonLdImage(entry: unknown): ItemJsonLdImage | null {
 
 function cloneItemJsonLdImage(entry: ItemJsonLdImage): ItemJsonLdImage {
   if (typeof entry === 'string') return entry;
-  if (!isPlainRecord(entry)) return {};
+  if (!isPlainOrDelegatedRecord(entry)) return {};
   const copy = copyOwnRecord(entry);
   const copiedCreator = copyNonEmptyOwnRecord(safeGetOwn(entry, 'creator'));
   if (copiedCreator) {
@@ -977,7 +945,7 @@ export function buildItemProductGroupNode(input: {
   originProfile?: ProductOriginJsonLdInput | null;
   countryOfOrigin?: CountryOfOriginJsonLdNode | null;
 }): Record<string, unknown> {
-  if (!isPlainRecord(input)) {
+  if (!isPlainOrDelegatedRecord(input)) {
     return {
       '@type': 'ProductGroup',
       name: '',
@@ -1009,7 +977,7 @@ export function buildItemProductGroupNode(input: {
         ? isPhysicalProductCategory(rawCategorySlug)
         : false;
   const rawOriginProfile = safeGetOwn(input, 'originProfile');
-  const safeOriginProfile = isPlainRecord(rawOriginProfile)
+  const safeOriginProfile = isPlainOrDelegatedRecord(rawOriginProfile)
     ? (rawOriginProfile as ProductOriginJsonLdInput)
     : null;
   const groupOriginFields = safeOriginProfile
@@ -1037,7 +1005,7 @@ export function buildItemProductGroupNode(input: {
     'gtin8',
   ];
   forEachOwnArrayItem(rawVariants, (v) => {
-    if (!isPlainRecord(v)) return;
+    if (!isPlainOrDelegatedRecord(v)) return;
     const minPrice = readFiniteNumber(safeGetOwn(v, 'minPrice'));
     if (!Number.isFinite(minPrice) || minPrice <= 0) return;
     const rawVariantKey = safeGetOwn(v, 'variantKey');
@@ -1201,7 +1169,7 @@ export function buildCanonicalMasterHrefs(
   }
   if (!getLink) return out;
   forEachOwnArrayItem(masters, (master) => {
-    if (!isPlainRecord(master)) return;
+    if (!isPlainOrDelegatedRecord(master)) return;
     const rawId = safeGetOwn(master, 'id');
     const rawSlug = safeGetOwn(master, 'slug');
     const rawCategorySlug = safeGetOwn(master, 'categorySlug');
@@ -1218,15 +1186,15 @@ export function buildCanonicalMasterHrefs(
     } catch {
       return;
     }
-    if (!isPlainRecord(link)) return;
+    if (!isPlainOrDelegatedRecord(link)) return;
     const linkItem = safeGetOwn(link, 'item');
-    if (!isPlainRecord(linkItem)) return;
+    if (!isPlainOrDelegatedRecord(linkItem)) return;
     const linkItemSlug = safeGetOwn(linkItem, 'slug');
     if (typeof linkItemSlug !== 'string') return;
     const rawVariants = safeGetOwn(link, 'variants');
     const variants: Record<string, unknown>[] = [];
     forEachOwnArrayItem(rawVariants, (v) => {
-      if (isPlainRecord(v)) appendItem(variants, v);
+      if (isPlainOrDelegatedRecord(v)) appendItem(variants, v);
     });
     const variant =
       variants.find((v) => safeGetOwn(v, 'id') === rawId) ??
@@ -1266,7 +1234,7 @@ export function canonicalizeMasterRouteHrefs<
     { id: string; slug: string; categorySlug: string }
   >();
   forEachOwnArrayItem(rows, (row) => {
-    if (!isPlainRecord(row)) return;
+    if (!isPlainOrDelegatedRecord(row)) return;
     const rawMasterId = safeGetOwn(row, 'masterId');
     const rawMasterSlug = safeGetOwn(row, 'masterSlug');
     const rawMasterRouteHref = safeGetOwn(row, 'masterRouteHref');
@@ -1285,7 +1253,7 @@ export function canonicalizeMasterRouteHrefs<
   const hrefs = buildCanonicalMasterHrefs([...masters.values()], links);
   const out: T[] = [];
   forEachOwnArrayItem(rows, (row) => {
-    if (!isPlainRecord(row)) {
+    if (!isPlainOrDelegatedRecord(row)) {
       appendItem(out, row as T);
       return;
     }

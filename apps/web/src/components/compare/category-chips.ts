@@ -1,3 +1,8 @@
+import {
+  isPlainRecord,
+  safeIsArray,
+  sanitizeLoneSurrogates,
+} from '@/lib/client-guards';
 // DOS/Rate#2203: the /compare category switcher lists every comparable
 // category, and each chip counts what is in the basket for that category (0
 // when the basket is empty), not the size of the candidate catalog.
@@ -122,8 +127,6 @@ const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
 const CONTROL_CHARS_RE = /\p{Cc}+/gu;
 const HAS_LONE_SURROGATE_RE =
   /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
-const LONE_SURROGATE_GLOBAL_RE =
-  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
 const RESERVED_KEYS = new Set([
   '__proto__',
   'constructor',
@@ -136,26 +139,6 @@ const MAX_BASKET_ITEMS = 1_000;
 const MAX_SLUG_LEN = 128;
 const MAX_LABEL_LEN = 200;
 
-function safeIsArray(value: unknown): value is readonly unknown[] {
-  try {
-    return Array.isArray(value);
-  } catch {
-    return false;
-  }
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (value === null || typeof value !== 'object' || safeIsArray(value)) {
-    return false;
-  }
-  try {
-    const proto = Object.getPrototypeOf(value);
-    return proto === Object.prototype || proto === null;
-  } catch {
-    return false;
-  }
-}
-
 function ownProp(obj: Record<string, unknown>, key: string): unknown {
   if (RESERVED_KEYS.has(key.toLowerCase())) return undefined;
   try {
@@ -163,11 +146,6 @@ function ownProp(obj: Record<string, unknown>, key: string): unknown {
   } catch {
     return undefined;
   }
-}
-
-function sanitizeLoneSurrogates(value: string): string {
-  if (!HAS_LONE_SURROGATE_RE.test(value)) return value;
-  return value.replace(LONE_SURROGATE_GLOBAL_RE, '');
 }
 
 function sliceUtf16Safe(value: string, maxLen: number): string {

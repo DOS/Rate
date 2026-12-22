@@ -17,6 +17,14 @@ import {
   type SellerChannel,
 } from '@repo/shared-data/rules';
 import { isOfferCurrent, type OfferAvailability } from './product-market-stats';
+import {
+  appendItem,
+  isPlainOrDelegatedRecord,
+  normalizeZero,
+  safeIsArray,
+  sanitizeLoneSurrogates,
+  setOwnProperty,
+} from './client-guards';
 
 export type VoucherDiscountMode = 'fixed' | 'percent';
 
@@ -131,46 +139,8 @@ const UNSAFE_KEYS: ReadonlySet<string> = new Set([
 ]);
 const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
 const NON_DECIMAL_PREFIX_RE = /^[+-]?0[xbo]/i;
-const LONE_SURROGATE_RE =
-  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
 const HAS_LONE_SURROGATE_RE =
   /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
-
-function safeIsArray(value: unknown): value is readonly unknown[] {
-  try {
-    return Array.isArray(value);
-  } catch {
-    return false;
-  }
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (value === null || typeof value !== 'object' || safeIsArray(value)) {
-    return false;
-  }
-  let proto: unknown;
-  try {
-    proto = Object.getPrototypeOf(value);
-  } catch {
-    return false;
-  }
-  if (proto === Object.prototype || proto === null) {
-    return true;
-  }
-  // Allow plain-prototype objects (e.g. Object.create({ ... })); own keys are
-  // still read exclusively via ownProp, while Date/Map/Set/class instances are rejected.
-  if (typeof proto === 'object') {
-    try {
-      return (
-        Object.getPrototypeOf(proto) === Object.prototype &&
-        !Object.hasOwn(proto, 'constructor')
-      );
-    } catch {
-      return false;
-    }
-  }
-  return false;
-}
 
 function hasOwnKey(obj: Record<string, unknown>, key: string): boolean {
   if (UNSAFE_KEYS.has(key)) return false;
@@ -182,21 +152,12 @@ function hasOwnKey(obj: Record<string, unknown>, key: string): boolean {
 }
 
 function ownProp(obj: unknown, key: string): unknown {
-  if (!isPlainRecord(obj) || UNSAFE_KEYS.has(key)) return undefined;
+  if (!isPlainOrDelegatedRecord(obj) || UNSAFE_KEYS.has(key)) return undefined;
   try {
     return Object.hasOwn(obj, key) ? obj[key] : undefined;
   } catch {
     return undefined;
   }
-}
-
-function normalizeZero(value: number): number {
-  return Object.is(value, -0) ? 0 : value;
-}
-
-function sanitizeLoneSurrogates(value: string): string {
-  if (!HAS_LONE_SURROGATE_RE.test(value)) return value;
-  return value.replace(LONE_SURROGATE_RE, '');
 }
 
 function truncateUtf16Safe(value: string, maxUnits: number): string {
@@ -254,23 +215,6 @@ function toOfferAvailabilityValue(raw: unknown): OfferAvailability | null {
   return raw === 'in_stock' || raw === 'out_of_stock' || raw === 'discontinued'
     ? raw
     : null;
-}
-
-function setOwnProperty<T extends object>(
-  target: T,
-  key: PropertyKey,
-  value: unknown
-): void {
-  const desc = Object.create(null) as PropertyDescriptor;
-  desc.value = value;
-  desc.writable = true;
-  desc.enumerable = true;
-  desc.configurable = true;
-  Object.defineProperty(target, key, desc);
-}
-
-function appendItem<T>(list: T[], item: T): void {
-  setOwnProperty(list, list.length, item);
 }
 
 function isArrayIndexKey(key: string, length: number): boolean {
@@ -406,7 +350,9 @@ function normalizeInstallmentTerm(raw: unknown): InstallmentTerm {
 export function computeEffectivePrice(
   input: EffectivePriceInput | null | undefined
 ): EffectivePriceResult {
-  const safeInput: Record<string, unknown> = isPlainRecord(input) ? input : {};
+  const safeInput: Record<string, unknown> = isPlainOrDelegatedRecord(input)
+    ? input
+    : {};
   const basePriceVnd = sanitizeVndAmount(ownProp(safeInput, 'basePriceVnd'));
   const discountMode: VoucherDiscountMode =
     ownProp(safeInput, 'discountMode') === 'percent' ? 'percent' : 'fixed';
@@ -642,7 +588,7 @@ function sanitizeOfferMerchant(rawMerchant: unknown): {
   readonly trustScore: number | null;
   readonly record: Record<string, unknown>;
 } | null {
-  if (!isPlainRecord(rawMerchant)) return null;
+  if (!isPlainOrDelegatedRecord(rawMerchant)) return null;
   const name = ownOptionalString(rawMerchant, 'name', MAX_MERCHANT_NAME_LEN);
   const isOfficial = ownOptionalBoolean(rawMerchant, 'is_official');
   const rawRiskScore = ownProp(rawMerchant, 'risk_score');
@@ -668,7 +614,7 @@ function sanitizeOfferMerchant(rawMerchant: unknown): {
 function normalizeOfferEntry<T extends EffectivePriceOfferCandidate>(
   raw: unknown
 ): NormalizedOfferEntry<T> | null {
-  if (!isPlainRecord(raw)) return null;
+  if (!isPlainOrDelegatedRecord(raw)) return null;
 
   const id = ownString(raw, 'id', MAX_ID_LEN);
   const platform = ownString(raw, 'platform', MAX_PLATFORM_LEN);
@@ -855,14 +801,14 @@ export function pickEffectivePriceCandidates<
   ];
   for (let i = 0; i < candidates.length; i += 1) {
     const candidate = candidates[i];
-    if (!candidate || !isPlainRecord(candidate.offer)) continue;
+    if (!candidate || !isPlainOrDelegatedRecord(candidate.offer)) continue;
     const raw = candidate.offer;
     const id = ownString(raw, 'id', MAX_ID_LEN);
     if (seen.has(id)) continue;
     seen.add(id);
     const availability = toOfferAvailabilityValue(ownProp(raw, 'availability'));
     const rawMerchant = ownProp(raw, 'merchant');
-    const merchant = isPlainRecord(rawMerchant)
+    const merchant = isPlainOrDelegatedRecord(rawMerchant)
       ? {
           name: ownOptionalString(rawMerchant, 'name', MAX_MERCHANT_NAME_LEN),
           is_official: ownOptionalBoolean(rawMerchant, 'is_official'),

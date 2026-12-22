@@ -1,4 +1,5 @@
 import { isVietnamese } from './content-lang';
+import { sanitizeLoneSurrogates, setOwnProperty } from './client-guards';
 
 /*
  * The small, client-safe part of the spec localizer (DOS/Rate#2633): the
@@ -8,33 +9,11 @@ import { isVietnamese } from './content-lang';
  * product page's phone budget (e2e/perf-budget.spec.ts) does not allow.
  */
 
-const HAS_LONE_SURROGATE_RE =
-  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
-const LONE_SURROGATE_GLOBAL_RE =
-  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
 const WHITESPACE_RUN_RE = /\s+/g;
 const HAS_LINK_REMOVED_RE = /\[link-removed\]/i;
 const LINK_REMOVED_QUOTED_RE =
   /\(?\s?\[link-removed\]\s*:\s*(?:"[^"]{0,200}"|'[^']{0,200}')\s*\)?/gi;
 const LINK_REMOVED_BARE_RE = /\s?\[link-removed\]/gi;
-
-function sanitizeLoneSurrogates(value: string): string {
-  if (!HAS_LONE_SURROGATE_RE.test(value)) return value;
-  return value.replace(LONE_SURROGATE_GLOBAL_RE, '');
-}
-
-function setOwnProperty<T extends object>(
-  target: T,
-  key: PropertyKey,
-  value: unknown
-): void {
-  const desc = Object.create(null) as PropertyDescriptor;
-  desc.value = value;
-  desc.writable = true;
-  desc.enumerable = true;
-  desc.configurable = true;
-  Object.defineProperty(target, key, desc);
-}
 
 function createKeySpecResult(
   text: string,

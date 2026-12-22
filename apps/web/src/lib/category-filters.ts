@@ -1,3 +1,11 @@
+import {
+  appendItem,
+  isPlainOrDelegatedRecord,
+  normalizeZero,
+  safeIsArray,
+  sanitizeLoneSurrogates,
+  setOwnProperty,
+} from './client-guards';
 /**
  * JReviews-Inspired Directory -> Category -> Listing Type Filter Registry
  *
@@ -1656,10 +1664,6 @@ const MAX_STORAGE_GB = 1_048_576;
 const MAX_PRICE_MILLION = 1_000_000;
 const MAX_PRICE_VND = 1_000_000_000_000_000;
 const CATEGORY_CONTROL_CHAR_RE = /\p{Cc}/gu;
-const LONE_SURROGATE_RE =
-  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
-const HAS_LONE_SURROGATE_RE =
-  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
 const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
 const BRAND_ALNUM_RE = /[\p{L}\p{N}]/u;
 const DISALLOWED_BRAND_RE =
@@ -1682,43 +1686,6 @@ const VALID_DIRECTORY_SLUGS: ReadonlySet<
   'organizations',
 ]);
 
-function safeIsArray(value: unknown): value is readonly unknown[] {
-  try {
-    return Array.isArray(value);
-  } catch {
-    return false;
-  }
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (value === null || typeof value !== 'object' || safeIsArray(value)) {
-    return false;
-  }
-  let proto: unknown;
-  try {
-    proto = Object.getPrototypeOf(value);
-  } catch {
-    return false;
-  }
-  if (proto === Object.prototype || proto === null) {
-    return true;
-  }
-  // Allow objects created via Object.create(plainObject) while rejecting
-  // built-in instances (Date, Map, Set, RegExp) and class instances.
-  try {
-    if (Object.prototype.toString.call(value) !== '[object Object]') {
-      return false;
-    }
-    if (Object.hasOwn(proto as object, 'constructor')) {
-      return false;
-    }
-    const parentProto = Object.getPrototypeOf(proto as object);
-    return parentProto === Object.prototype || parentProto === null;
-  } catch {
-    return false;
-  }
-}
-
 function ownProp(obj: Record<string, unknown>, key: string): unknown {
   if (UNSAFE_KEYS.has(key)) return undefined;
   try {
@@ -1726,23 +1693,6 @@ function ownProp(obj: Record<string, unknown>, key: string): unknown {
   } catch {
     return undefined;
   }
-}
-
-function setOwnProperty<T extends object>(
-  target: T,
-  key: PropertyKey,
-  value: unknown
-): void {
-  const desc = Object.create(null) as PropertyDescriptor;
-  desc.value = value;
-  desc.writable = true;
-  desc.enumerable = true;
-  desc.configurable = true;
-  Object.defineProperty(target, key, desc);
-}
-
-function appendItem<T>(list: T[], item: T): void {
-  setOwnProperty(list, list.length, item);
 }
 
 function copyArray<T>(items: readonly T[]): T[] {
@@ -1799,10 +1749,6 @@ function readOwnArrayItems(
   return out;
 }
 
-function normalizeZero(value: number): number {
-  return Object.is(value, -0) ? 0 : value;
-}
-
 function truncateUtf16Safe(value: string, maxLen: number): string {
   if (value.length <= maxLen) return value;
   if (maxLen <= 0) return '';
@@ -1812,11 +1758,6 @@ function truncateUtf16Safe(value: string, maxLen: number): string {
     end -= 1;
   }
   return value.slice(0, end);
-}
-
-function sanitizeLoneSurrogates(value: string): string {
-  if (!HAS_LONE_SURROGATE_RE.test(value)) return value;
-  return value.replace(LONE_SURROGATE_RE, '');
 }
 
 function copyOwnRecord(obj: Record<string, unknown>): Record<string, unknown> {
@@ -2034,7 +1975,7 @@ export function localizeCategoryFilterSchema(
   schema: CategoryFilterSchema,
   t: (key: string) => string
 ): CategoryFilterSchema {
-  const safeSchema: Record<string, unknown> = isPlainRecord(schema)
+  const safeSchema: Record<string, unknown> = isPlainOrDelegatedRecord(schema)
     ? schema
     : (DEFAULT_SMARTPHONE_SCHEMA as unknown as Record<string, unknown>);
   const rawSlug = ownProp(safeSchema, 'categorySlug');
@@ -2068,7 +2009,7 @@ export function localizeCategoryFilterSchema(
 
   const rawPriceRange = ownProp(safeSchema, 'priceRangeMillion');
   let priceRangeMillion: CategoryFilterSchema['priceRangeMillion'];
-  if (isPlainRecord(rawPriceRange)) {
+  if (isPlainOrDelegatedRecord(rawPriceRange)) {
     const rangeMin = finiteNonNegativeOrFallback(
       ownProp(rawPriceRange, 'min'),
       fallbackSchema.priceRangeMillion.min
@@ -2103,7 +2044,7 @@ export function localizeCategoryFilterSchema(
   const localizedPresets: PricePresetOption[] = [];
   for (let i = 0; i < presets.length; i += 1) {
     const preset = presets[i];
-    if (!isPlainRecord(preset)) continue;
+    if (!isPlainOrDelegatedRecord(preset)) continue;
     const rawId = ownProp(preset, 'id');
     const presetId =
       typeof rawId === 'string'
@@ -2124,7 +2065,7 @@ export function localizeCategoryFilterSchema(
   const localizedFeatures: SpecFeatureOption[] = [];
   for (let i = 0; i < features.length; i += 1) {
     const feat = features[i];
-    if (!isPlainRecord(feat)) continue;
+    if (!isPlainOrDelegatedRecord(feat)) continue;
     const rawKey = ownProp(feat, 'key');
     const featKey =
       typeof rawKey === 'string'

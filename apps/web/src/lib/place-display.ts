@@ -7,6 +7,7 @@
  * `@repo/shared-data` (Zod) into client chunks.
  */
 import { formatListingPrice, type PlacePriceUnit } from './locale-format';
+import { isPlainOrDelegatedRecord } from './client-guards';
 
 const PLACE_ADMIN_CODE_RE = /^[a-z0-9_-]{1,64}$/;
 const CONTROL_CHARS_RE = /\p{Cc}+/gu;
@@ -26,30 +27,6 @@ const DANGEROUS_PROP_KEYS: ReadonlySet<string> = new Set([
   'constructor',
   'prototype',
 ]);
-
-function safeIsArray(value: unknown): value is readonly unknown[] {
-  try {
-    return Array.isArray(value);
-  } catch {
-    return false;
-  }
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (value === null || typeof value !== 'object' || safeIsArray(value)) {
-    return false;
-  }
-  try {
-    const proto = Object.getPrototypeOf(value);
-    if (proto === Object.prototype || proto === null) return true;
-    return (
-      Object.getPrototypeOf(proto) === Object.prototype &&
-      !Object.hasOwn(proto, 'constructor')
-    );
-  } catch {
-    return false;
-  }
-}
 
 function safeGetOwn(obj: Record<string, unknown>, key: string): unknown {
   if (DANGEROUS_PROP_KEYS.has(key)) return undefined;
@@ -493,7 +470,7 @@ export function formatPlaceReferencePriceRange(options: {
   readonly priceUnit?: string | null;
   readonly locale?: string | null;
 }): string | null {
-  if (!isPlainRecord(options)) return null;
+  if (!isPlainOrDelegatedRecord(options)) return null;
   const rawMin = ownOptionalFiniteNumber(options, 'priceMin');
   const rawMax = ownOptionalFiniteNumber(options, 'priceMax');
   const categorySlug = ownOptionalString(options, 'categorySlug') ?? '';

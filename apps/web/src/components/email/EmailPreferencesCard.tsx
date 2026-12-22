@@ -10,6 +10,7 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { formatDate } from '@/lib/locale-format';
 import { cancelUnreadResponseBody } from '@/lib/fetch-response';
 import { cn } from '@/lib/utils';
+import { isPlainRecord } from '@/lib/client-guards';
 
 export type OnboardingEmailStatus =
   'sent' | 'pending' | 'sending' | 'failed' | 'unknown' | 'skipped';
@@ -71,14 +72,6 @@ const VALID_ONBOARDING_STATUSES: ReadonlySet<string> = new Set([
 ]);
 
 const VALID_LOCALE_RE = /^[a-z]{2,3}(?:-[A-Z]{2})?$/;
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
-    return false;
-  }
-  const proto = Object.getPrototypeOf(value);
-  return proto === Object.prototype || proto === null;
-}
 
 function readOwnProp(source: unknown, key: string): unknown {
   if (!isPlainRecord(source) || UNSAFE_KEYS.has(key)) return undefined;

@@ -1,3 +1,4 @@
+import { safeIsArray } from './client-guards';
 /**
  * Linear-time, ReDoS-safe alphanumeric boundary normalization and bounded search
  * query variant generation for catalog search (DOS/Rate#4165).
@@ -109,14 +110,6 @@ function setOwnProp<T extends object>(
 
 function pushItem<T>(list: T[], item: T): void {
   setOwnProp(list, list.length, item);
-}
-
-function safeIsArray(value: unknown): value is readonly unknown[] {
-  try {
-    return Array.isArray(value);
-  } catch {
-    return false;
-  }
 }
 
 function safeArrayLength(value: readonly unknown[]): number {

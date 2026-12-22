@@ -12,6 +12,7 @@ import {
 } from './locale-format';
 import { localizeBankSavingsText } from './bank-savings-locale';
 import { trimOuterChars } from './string-trim';
+import { isPlainRecord, normalizeZero, setOwnProperty } from './client-guards';
 
 const APPLIANCE_DISPLAY_CATEGORIES = new Set([
   'tvs',
@@ -125,36 +126,12 @@ function sanitizeString(raw: string, maxLen = MAX_TITLE_INPUT_LEN): string {
   return sliceSafeUtf16(raw, maxLen).replace(LONE_SURROGATE_RE, '');
 }
 
-function normalizeZero(value: number): number {
-  return value === 0 ? 0 : value;
-}
-
 function safeLocale(locale: unknown): FormatLocale {
   return toFormatLocale(
     typeof locale === 'string'
       ? sanitizeString(locale, MAX_SLUG_INPUT_LEN)
       : undefined
   );
-}
-
-function safeIsArray(value: unknown): value is readonly unknown[] {
-  try {
-    return Array.isArray(value);
-  } catch {
-    return false;
-  }
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (value === null || typeof value !== 'object' || safeIsArray(value)) {
-    return false;
-  }
-  try {
-    const proto = Object.getPrototypeOf(value);
-    return proto === Object.prototype || proto === null;
-  } catch {
-    return false;
-  }
 }
 
 function safeGetOwn(obj: Record<string, unknown>, key: string): unknown {
@@ -167,19 +144,6 @@ function safeGetOwn(obj: Record<string, unknown>, key: string): unknown {
 }
 
 const ownProp = safeGetOwn;
-
-function setOwnProperty<T extends object>(
-  target: T,
-  key: PropertyKey,
-  value: unknown
-): void {
-  const desc = Object.create(null) as PropertyDescriptor;
-  desc.value = value;
-  desc.writable = true;
-  desc.enumerable = true;
-  desc.configurable = true;
-  Object.defineProperty(target, key, desc);
-}
 
 function readOwnProp(container: unknown, key: string): unknown {
   return isPlainRecord(container) ? safeGetOwn(container, key) : undefined;

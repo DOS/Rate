@@ -1,4 +1,12 @@
 import { formatPercent, formatPlainNumber } from './locale-format';
+import {
+  appendItem,
+  isPlainOrDelegatedRecord,
+  normalizeZero,
+  safeIsArray,
+  sanitizeLoneSurrogates,
+  setOwnProperty,
+} from './client-guards';
 
 export type ExpertSourceKind =
   'lab_benchmark' | 'editorial_publication' | 'public_telemetry';
@@ -91,59 +99,14 @@ const CONTROL_CHARS_GLOBAL_REGEX = /\p{Cc}+/gu;
 // Case-insensitive like the locale matcher in src/proxy.ts (`/VI/x` too).
 const LOCALE_PREFIX_REGEX = /^\/(?:vi|en|cs)(?=\/|$)/i;
 const MULTI_SLASH_PREFIX_REGEX = /^\/{2,}/;
-const HAS_LONE_SURROGATE_RE =
-  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
-const LONE_SURROGATE_RE =
-  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
-
-function safeIsArray(value: unknown): value is readonly unknown[] {
-  try {
-    return Array.isArray(value);
-  } catch {
-    return false;
-  }
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (value === null || typeof value !== 'object' || safeIsArray(value)) {
-    return false;
-  }
-  try {
-    const proto = Object.getPrototypeOf(value);
-    if (proto === Object.prototype || proto === null) return true;
-    return (
-      Object.getPrototypeOf(proto) === Object.prototype &&
-      !Object.hasOwn(proto, 'constructor')
-    );
-  } catch {
-    return false;
-  }
-}
 
 function ownProp(obj: unknown, key: string): unknown {
-  if (!isPlainRecord(obj) || UNSAFE_KEYS.has(key)) return undefined;
+  if (!isPlainOrDelegatedRecord(obj) || UNSAFE_KEYS.has(key)) return undefined;
   try {
     return Object.hasOwn(obj, key) ? obj[key] : undefined;
   } catch {
     return undefined;
   }
-}
-
-function setOwnProperty<T extends object>(
-  target: T,
-  key: PropertyKey,
-  value: unknown
-): void {
-  const desc = Object.create(null) as PropertyDescriptor;
-  desc.value = value;
-  desc.writable = true;
-  desc.enumerable = true;
-  desc.configurable = true;
-  Object.defineProperty(target, key, desc);
-}
-
-function appendItem<T>(list: T[], item: T): void {
-  setOwnProperty(list, list.length, item);
 }
 
 function isArrayIndexKey(key: string, length: number): boolean {
@@ -192,15 +155,6 @@ function readOwnArrayItems(raw: unknown, maxItems = 500): unknown[] {
   return out;
 }
 
-function normalizeZero(value: number): number {
-  return Object.is(value, -0) ? 0 : value;
-}
-
-function sanitizeLoneSurrogates(value: string): string {
-  if (!HAS_LONE_SURROGATE_RE.test(value)) return value;
-  return value.replace(LONE_SURROGATE_RE, '');
-}
-
 function truncateCodePoints(text: string, max: number): string {
   if (text.length <= max) return text;
   let out = '';
@@ -227,12 +181,12 @@ function extractEmbeddedSource(
     try {
       if (!Object.hasOwn(joined, '0')) return null;
       const first = joined[0];
-      return isPlainRecord(first) ? first : null;
+      return isPlainOrDelegatedRecord(first) ? first : null;
     } catch {
       return null;
     }
   }
-  return isPlainRecord(joined) ? joined : null;
+  return isPlainOrDelegatedRecord(joined) ? joined : null;
 }
 
 function parsePositiveFiniteNumber(raw: unknown): number | null {
@@ -270,7 +224,7 @@ function normalizeSourceDomain(raw: unknown): string {
  * (`gsmarena.com`, `techradar.com`) return `false`.
  */
 export function isAutomatedBenchmarkSource(input: unknown): boolean {
-  if (!isPlainRecord(input)) return false;
+  if (!isPlainOrDelegatedRecord(input)) return false;
   const embedded =
     ownProp(input, 'expert_sources') !== undefined
       ? extractEmbeddedSource(input)
@@ -304,7 +258,7 @@ export function resolveExpertScoreOrigin(
 
   for (let i = 0; i < rows.length; i += 1) {
     const raw = rows[i];
-    if (!isPlainRecord(raw)) continue;
+    if (!isPlainOrDelegatedRecord(raw)) continue;
 
     const rawStatus = ownProp(raw, 'status');
     if (rawStatus !== undefined && rawStatus !== 'published') continue;
@@ -351,7 +305,7 @@ export function isAutomatedBenchmarkOnlyOrigin(origin: unknown): boolean {
 export function readExpertScoreOrigin(
   record: unknown
 ): ExpertScoreOrigin | null {
-  if (!isPlainRecord(record)) return null;
+  if (!isPlainOrDelegatedRecord(record)) return null;
   const candidate =
     ownProp(record, 'expert_score_origin') ??
     ownProp(record, 'expertScoreOrigin');
@@ -387,7 +341,7 @@ export function filterExternalExpertCitations<T>(
   const out: T[] = [];
   for (let i = 0; i < safeRows.length; i += 1) {
     const entry = safeRows[i];
-    if (!isPlainRecord(entry)) continue;
+    if (!isPlainOrDelegatedRecord(entry)) continue;
     if (isAutomatedBenchmarkSource(entry)) continue;
     appendItem(out, entry as T);
   }
@@ -529,7 +483,7 @@ export function normalizeExpertCitationRows(
 
   for (let i = 0; i < safeRows.length; i += 1) {
     const raw = safeRows[i];
-    if (!isPlainRecord(raw)) continue;
+    if (!isPlainOrDelegatedRecord(raw)) continue;
 
     if (ownProp(raw, 'status') !== 'published') continue;
 
@@ -821,7 +775,7 @@ export function filterExpertCriteriaScoresForOrigin(
   if (!resolveIsAutomatedOnlyFlag(originOrRecord)) {
     return rawScores;
   }
-  if (!isPlainRecord(rawScores)) {
+  if (!isPlainOrDelegatedRecord(rawScores)) {
     return {};
   }
   let rawKeys: string[];
@@ -858,7 +812,7 @@ export function extractObjectiveAutomatedBenchmarkCriteria5(
 ): Record<string, number> {
   if (
     !resolveIsAutomatedOnlyFlag(originOrRecord) ||
-    !isPlainRecord(rawScores)
+    !isPlainOrDelegatedRecord(rawScores)
   ) {
     return {};
   }
@@ -925,7 +879,7 @@ export function readStoredCommunityCriterionScore5(
   criterionKey: unknown,
   minWriters = 1
 ): number | null {
-  if (!isPlainRecord(rawCommunityScores)) return null;
+  if (!isPlainOrDelegatedRecord(rawCommunityScores)) return null;
   const key = cleanText(criterionKey, 64);
   if (!key || UNSAFE_KEYS.has(key)) return null;
   const cat = cleanText(categorySlug, 64).toLowerCase();
@@ -948,7 +902,7 @@ export function readStoredCommunityCriterionScore5(
       }
       continue;
     }
-    if (isPlainRecord(entry)) {
+    if (isPlainOrDelegatedRecord(entry)) {
       const writersRaw = ownProp(entry, 'writers');
       if (writersRaw !== undefined) {
         const writers = parsePositiveFiniteNumber(writersRaw);
@@ -973,7 +927,10 @@ export function extractStoredCommunityCriteria5(
   criterionKeys: readonly string[],
   minWriters = 1
 ): Record<string, number> {
-  if (!isPlainRecord(rawCommunityScores) || !Array.isArray(criterionKeys)) {
+  if (
+    !isPlainOrDelegatedRecord(rawCommunityScores) ||
+    !Array.isArray(criterionKeys)
+  ) {
     return {};
   }
   const out: Record<string, number> = {};

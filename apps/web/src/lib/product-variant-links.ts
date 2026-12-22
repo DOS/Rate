@@ -6,6 +6,14 @@
 import { itemVariantLabel } from './item-page';
 import { productMarketStats } from './product-market-stats';
 import { getMasterProductCategorySlug } from './rate-domain-shell';
+import {
+  appendItem,
+  isPlainRecord,
+  normalizeZero,
+  safeIsArray,
+  sanitizeLoneSurrogates,
+  setOwnProperty,
+} from './client-guards';
 
 const UNSAFE_KEYS: ReadonlySet<string> = new Set([
   '__proto__',
@@ -20,29 +28,6 @@ const MASTER_SIBLING_KEY_RE =
   /^([a-z0-9][a-z0-9-]{0,59}):([a-z0-9][a-z0-9.-]{0,119}):[a-z0-9.-]{1,60}$/;
 const HAS_LONE_SURROGATE_RE =
   /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
-const LONE_SURROGATE_RE =
-  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
-
-function safeIsArray(value: unknown): value is readonly unknown[] {
-  try {
-    return Array.isArray(value);
-  } catch {
-    return false;
-  }
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (value === null || typeof value !== 'object' || safeIsArray(value)) {
-    return false;
-  }
-  let proto: unknown;
-  try {
-    proto = Object.getPrototypeOf(value);
-  } catch {
-    return false;
-  }
-  return proto === Object.prototype || proto === null;
-}
 
 function ownProp(obj: unknown, key: string): unknown {
   if (!isPlainRecord(obj) || UNSAFE_KEYS.has(key)) return undefined;
@@ -51,23 +36,6 @@ function ownProp(obj: unknown, key: string): unknown {
   } catch {
     return undefined;
   }
-}
-
-function setOwnProperty<T extends object>(
-  target: T,
-  key: PropertyKey,
-  value: unknown
-): void {
-  const desc = Object.create(null) as PropertyDescriptor;
-  desc.value = value;
-  desc.writable = true;
-  desc.enumerable = true;
-  desc.configurable = true;
-  Object.defineProperty(target, key, desc);
-}
-
-function appendItem<T>(list: T[], item: T): void {
-  setOwnProperty(list, list.length, item);
 }
 
 function isArrayIndexKey(key: string, length: number): boolean {
@@ -111,10 +79,6 @@ function readOwnArrayItems<T>(raw: unknown, maxItems = MAX_ARRAY_SCAN): T[] {
   return out;
 }
 
-function normalizeZero(value: number): number {
-  return Object.is(value, -0) ? 0 : value;
-}
-
 function truncateUtf16Safe(value: string, maxUnits: number): string {
   if (maxUnits <= 0) return '';
   if (value.length <= maxUnits) return value;
@@ -124,11 +88,6 @@ function truncateUtf16Safe(value: string, maxUnits: number): string {
     end -= 1;
   }
   return value.slice(0, end);
-}
-
-function sanitizeLoneSurrogates(value: string): string {
-  if (!HAS_LONE_SURROGATE_RE.test(value)) return value;
-  return value.replace(LONE_SURROGATE_RE, '');
 }
 
 function ownString(obj: unknown, key: string, maxLen = MAX_TEXT_LEN): string {

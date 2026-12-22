@@ -1,16 +1,8 @@
 import { localizeBankTenorLabel } from './bank-savings-locale';
 import { toFormatLocale } from './locale-format';
+import { sanitizeLoneSurrogates } from './client-guards';
 
-const HAS_LONE_SURROGATE_RE =
-  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
-const LONE_SURROGATE_GLOBAL_RE =
-  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
 const WHITESPACE_RUN_RE = /\s+/g;
-
-function sanitizeLoneSurrogates(value: string): string {
-  if (!HAS_LONE_SURROGATE_RE.test(value)) return value;
-  return value.replace(LONE_SURROGATE_GLOBAL_RE, '');
-}
 
 // The variant chips of a real-estate project carry the unit type the data
 // stores in Vietnamese (`Căn hộ 2 phòng ngủ`). On en pages the known

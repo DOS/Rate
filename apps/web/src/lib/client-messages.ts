@@ -1,4 +1,12 @@
 import { getCategoryFilterSchema } from './category-filters';
+import {
+  appendItem,
+  isPlainOrDelegatedRecord,
+  normalizeZero,
+  safeIsArray,
+  sanitizeLoneSurrogates,
+  setOwnProperty,
+} from './client-guards';
 
 /**
  * Which messages each route sends to Client Components (DOS/Rate#736).
@@ -115,41 +123,13 @@ const UNSAFE_KEYS: ReadonlySet<string> = new Set([
 const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
 const TRAILING_STAR_RE = /\*$/;
 const CONTROL_CHARS_GLOBAL_RE = /\p{Cc}+/gu;
-const HAS_LONE_SURROGATE_RE =
-  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
-const LONE_SURROGATE_GLOBAL_RE =
-  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
 
 const MAX_MESSAGE_DEPTH = 16;
 const MAX_ARRAY_ITEMS = 1_000;
 const MAX_CATEGORY_SLUG_LEN = 128;
 
-function safeIsArray(value: unknown): value is readonly unknown[] {
-  try {
-    return Array.isArray(value);
-  } catch {
-    return false;
-  }
-}
-
-function isPlainRecord(value: unknown): value is Messages {
-  if (value === null || typeof value !== 'object' || safeIsArray(value)) {
-    return false;
-  }
-  try {
-    const proto = Object.getPrototypeOf(value);
-    if (proto === Object.prototype || proto === null) return true;
-    return (
-      Object.getPrototypeOf(proto) === Object.prototype &&
-      !Object.hasOwn(proto, 'constructor')
-    );
-  } catch {
-    return false;
-  }
-}
-
 function ownProp(obj: unknown, key: string): unknown {
-  if (!isPlainRecord(obj) || UNSAFE_KEYS.has(key)) return undefined;
+  if (!isPlainOrDelegatedRecord(obj) || UNSAFE_KEYS.has(key)) return undefined;
   try {
     return Object.hasOwn(obj, key) ? obj[key] : undefined;
   } catch {
@@ -163,23 +143,6 @@ function safeOwnKeys(obj: Messages): string[] {
   } catch {
     return [];
   }
-}
-
-function setOwnProperty<T extends object>(
-  target: T,
-  key: PropertyKey,
-  value: unknown
-): void {
-  const desc = Object.create(null) as PropertyDescriptor;
-  desc.value = value;
-  desc.writable = true;
-  desc.enumerable = true;
-  desc.configurable = true;
-  Object.defineProperty(target, key, desc);
-}
-
-function appendItem<T>(list: T[], item: T): void {
-  setOwnProperty(list, list.length, item);
 }
 
 function isArrayIndexKey(key: string, length: number): boolean {
@@ -226,15 +189,6 @@ function forEachOwnArrayItem(
   }
 }
 
-function normalizeZero(value: number): number {
-  return Object.is(value, -0) ? 0 : value;
-}
-
-function sanitizeLoneSurrogates(value: string): string {
-  if (!HAS_LONE_SURROGATE_RE.test(value)) return value;
-  return value.replace(LONE_SURROGATE_GLOBAL_RE, '');
-}
-
 function sanitizeMessageValue(
   value: unknown,
   depth = 0,
@@ -260,7 +214,7 @@ function sanitizeMessageValue(
     seen.delete(value);
     return out;
   }
-  if (isPlainRecord(value)) {
+  if (isPlainOrDelegatedRecord(value)) {
     if (seen.has(value)) return undefined;
     seen.add(value);
     const out: Messages = {};
@@ -310,7 +264,7 @@ function mergeInto(target: Messages, path: string[], value: unknown): void {
   for (let i = 0; i < path.length - 1; i += 1) {
     const key = path[i]!;
     const current = ownProp(node, key);
-    if (!isPlainRecord(current)) {
+    if (!isPlainOrDelegatedRecord(current)) {
       const fresh: Messages = {};
       setOwnProperty(node, key, fresh);
       node = fresh;
@@ -320,7 +274,7 @@ function mergeInto(target: Messages, path: string[], value: unknown): void {
   }
   const last = path[path.length - 1]!;
   const existing = ownProp(node, last);
-  if (isPlainRecord(existing) && isPlainRecord(value)) {
+  if (isPlainOrDelegatedRecord(existing) && isPlainOrDelegatedRecord(value)) {
     setOwnProperty(node, last, mergePlainRecords(existing, value));
   } else {
     setOwnProperty(node, last, value);
@@ -338,7 +292,7 @@ function resolvePath(root: Messages, path: string[]): unknown {
   let node: unknown = root;
   for (let i = 0; i < path.length; i += 1) {
     const key = path[i]!;
-    if (!key || UNSAFE_KEYS.has(key) || !isPlainRecord(node)) {
+    if (!key || UNSAFE_KEYS.has(key) || !isPlainOrDelegatedRecord(node)) {
       return undefined;
     }
     node = ownProp(node, key);
@@ -377,7 +331,7 @@ export function pickClientMessages(
   scope: ClientMessageScope = 'shared',
   options: { categorySlug?: string } = {}
 ): Messages {
-  if (!isPlainRecord(messages)) return {};
+  if (!isPlainOrDelegatedRecord(messages)) return {};
   const safeScope: ClientMessageScope =
     typeof scope === 'string' &&
     !UNSAFE_KEYS.has(scope) &&
@@ -385,7 +339,7 @@ export function pickClientMessages(
       ? (scope as ClientMessageScope)
       : 'shared';
 
-  const rawCategorySlug = isPlainRecord(options)
+  const rawCategorySlug = isPlainOrDelegatedRecord(options)
     ? ownProp(options, 'categorySlug')
     : undefined;
 
@@ -416,7 +370,7 @@ export function pickClientMessages(
     if (pick.endsWith('*')) {
       const prefix = path.pop() ?? '';
       const parent = resolvePath(messages, path);
-      if (!isPlainRecord(parent)) continue;
+      if (!isPlainOrDelegatedRecord(parent)) continue;
       const subset: Messages = {};
       let count = 0;
       const keys = safeOwnKeys(parent);
@@ -435,7 +389,7 @@ export function pickClientMessages(
     } else {
       const value = resolvePath(messages, path);
       if (value === undefined) continue;
-      if (pick === 'productDetail' && isPlainRecord(value)) {
+      if (pick === 'productDetail' && isPlainOrDelegatedRecord(value)) {
         const clientOnlyProductDetail: Messages = {};
         const keys = safeOwnKeys(value);
         for (let i = 0; i < keys.length; i += 1) {

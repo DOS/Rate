@@ -29,6 +29,12 @@ import {
   type VerifiedReviewJsonLdNode,
 } from './seo';
 import { trimTrailingChars } from './string-trim';
+import {
+  appendItem,
+  isPlainOrDelegatedRecord,
+  safeIsArray,
+  setOwnProperty,
+} from './client-guards';
 
 export {
   formatPlaceBrandLabel,
@@ -129,30 +135,6 @@ const DANGEROUS_PROP_KEYS: ReadonlySet<string> = new Set([
 ]);
 const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
 
-function safeIsArray(value: unknown): value is readonly unknown[] {
-  try {
-    return Array.isArray(value);
-  } catch {
-    return false;
-  }
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (value === null || typeof value !== 'object' || safeIsArray(value)) {
-    return false;
-  }
-  try {
-    const proto = Object.getPrototypeOf(value);
-    if (proto === Object.prototype || proto === null) return true;
-    return (
-      Object.getPrototypeOf(proto) === Object.prototype &&
-      !Object.hasOwn(proto, 'constructor')
-    );
-  } catch {
-    return false;
-  }
-}
-
 function safeGetOwn(obj: Record<string, unknown>, key: string): unknown {
   if (DANGEROUS_PROP_KEYS.has(key)) return undefined;
   try {
@@ -160,23 +142,6 @@ function safeGetOwn(obj: Record<string, unknown>, key: string): unknown {
   } catch {
     return undefined;
   }
-}
-
-function setOwnProperty<T extends object>(
-  target: T,
-  key: PropertyKey,
-  value: unknown
-): void {
-  const desc = Object.create(null) as PropertyDescriptor;
-  desc.value = value;
-  desc.writable = true;
-  desc.enumerable = true;
-  desc.configurable = true;
-  Object.defineProperty(target, key, desc);
-}
-
-function appendItem<T>(list: T[], item: T): void {
-  setOwnProperty(list, list.length, item);
 }
 
 function safeArrayLength(arr: readonly unknown[]): number {
@@ -542,7 +507,7 @@ export function buildPlaceTitleCandidates(options: {
   readonly address?: string | null;
   readonly locale?: string | null;
 }): string[] {
-  if (!isPlainRecord(options)) return [];
+  if (!isPlainOrDelegatedRecord(options)) return [];
   const name = ownOptionalString(options, 'name');
   if (name === null) return [];
   const lang = resolvePlaceAdminLocale(ownOptionalString(options, 'locale'));
@@ -681,7 +646,7 @@ export function buildPlaceDescription(options: {
   readonly ratingCount?: number | null;
   readonly locale?: string | null;
 }): string {
-  if (!isPlainRecord(options)) return '';
+  if (!isPlainOrDelegatedRecord(options)) return '';
   const name = ownOptionalString(options, 'name');
   if (name === null) return '';
   const lang = resolvePlaceAdminLocale(ownOptionalString(options, 'locale'));
@@ -923,7 +888,7 @@ function extractForwardRelations(
 ): readonly unknown[] {
   if (!input) return [];
   if (safeIsArray(input)) return input;
-  if (!isPlainRecord(input)) return [];
+  if (!isPlainOrDelegatedRecord(input)) return [];
   const forward = safeGetOwn(input, 'forward');
   return safeIsArray(forward) ? forward : [];
 }
@@ -938,7 +903,7 @@ function cloneOrgRefs(
 ): SchemaOrganizationRef[] {
   const cloned: SchemaOrganizationRef[] = [];
   for (const ref of refs) {
-    if (!isPlainRecord(ref)) continue;
+    if (!isPlainOrDelegatedRecord(ref)) continue;
     const type = safeGetOwn(ref, '@type');
     const name = ownOptionalString(ref, 'name');
     const url = ownOptionalString(ref, 'url');
@@ -1018,7 +983,7 @@ export function buildItemRelationStructuredDataLinks(options: {
   readonly selfSlug?: string | null;
   readonly sourceCategorySlug?: string | null;
 }): Record<string, unknown> {
-  if (!isPlainRecord(options)) return {};
+  if (!isPlainOrDelegatedRecord(options)) return {};
   const rawItemRelations = safeGetOwn(
     options,
     'itemRelations'
@@ -1061,9 +1026,9 @@ export function buildItemRelationStructuredDataLinks(options: {
 
   forEachOwnArrayItem(forward, (rel) => {
     if (totalAccepted >= MAX_JSONLD_RELATIONS) return false;
-    if (!isPlainRecord(rel)) return;
+    if (!isPlainOrDelegatedRecord(rel)) return;
     const rawItem = safeGetOwn(rel, 'item');
-    if (!isPlainRecord(rawItem)) return;
+    if (!isPlainOrDelegatedRecord(rawItem)) return;
     const targetName = sanitizePlaceText(safeGetOwn(rawItem, 'name'), 200);
     if (!targetName) return;
     const rawRelationType = ownOptionalString(rel, 'relation_type');
@@ -1124,12 +1089,12 @@ export function buildItemRelationStructuredDataLinks(options: {
         const propertyDedupKey = `${relationType}:${targetIdentityKey}`;
         if (seenPlaceProperties.has(propertyDedupKey)) return;
         const def = getRelationTypeDefinition(relationType);
-        const rawForwardLabel = isPlainRecord(def)
+        const rawForwardLabel = isPlainOrDelegatedRecord(def)
           ? safeGetOwn(def, 'forwardLabel')
           : undefined;
         const propName =
           sanitizePlaceText(
-            isPlainRecord(rawForwardLabel)
+            isPlainOrDelegatedRecord(rawForwardLabel)
               ? safeGetOwn(rawForwardLabel, 'en')
               : undefined,
             80
@@ -1213,7 +1178,7 @@ export function applyItemRelationsToStructuredDataNode(
   selfUrl?: string | null,
   sourceCategorySlug?: string | null
 ): Record<string, unknown> {
-  if (!isPlainRecord(node)) return {};
+  if (!isPlainOrDelegatedRecord(node)) return {};
   const schemaType = ownOptionalString(node, '@type') ?? '';
   if (!schemaType) {
     return Object.getPrototypeOf(node) === null
@@ -1257,7 +1222,7 @@ export function buildOrganizationStructuredData(params: {
   readonly negativeNotes?: ProductNotesItemList | null;
   readonly review?: readonly VerifiedReviewJsonLdNode[] | null;
 }): Record<string, unknown> {
-  if (!isPlainRecord(params)) return {};
+  if (!isPlainOrDelegatedRecord(params)) return {};
   const rawName = ownOptionalString(params, 'name');
   const canonicalUrl = ownOptionalString(params, 'canonicalUrl');
   if (rawName === null || canonicalUrl === null) return {};
@@ -1353,14 +1318,14 @@ export function buildPlaceStructuredData(params: {
   readonly negativeNotes?: ProductNotesItemList | null;
   readonly review?: readonly VerifiedReviewJsonLdNode[] | null;
 }): Record<string, unknown> {
-  if (!isPlainRecord(params)) return {};
+  if (!isPlainOrDelegatedRecord(params)) return {};
   const rawName = ownOptionalString(params, 'name');
   const canonicalUrl = ownOptionalString(params, 'canonicalUrl');
   if (rawName === null || canonicalUrl === null) return {};
   const categorySlug = ownOptionalString(params, 'categorySlug') ?? '';
   const imageUrl = ownOptionalString(params, 'imageUrl');
   const rawDetail = safeGetOwn(params, 'placeDetail');
-  const detail = isPlainRecord(rawDetail) ? rawDetail : null;
+  const detail = isPlainOrDelegatedRecord(rawDetail) ? rawDetail : null;
   const schemaType = resolvePlaceJsonLdType(categorySlug);
   const cleanName = sanitizePlaceText(rawName, 300) ?? rawName;
   const cleanDescription = sanitizePlaceText(
@@ -1497,7 +1462,7 @@ export function extractPlaceDisplayFacts(options: {
   readonly fallbackPriceMin?: number | null;
   readonly fallbackPriceMax?: number | null;
 }): PlaceDisplayFacts {
-  if (!isPlainRecord(options)) {
+  if (!isPlainOrDelegatedRecord(options)) {
     return {
       locationBadge: null,
       cleanAddress: null,
@@ -1514,11 +1479,13 @@ export function extractPlaceDisplayFacts(options: {
     };
   }
   const rawPlaceDetail = safeGetOwn(options, 'placeDetail');
-  const placeDetail = isPlainRecord(rawPlaceDetail) ? rawPlaceDetail : null;
+  const placeDetail = isPlainOrDelegatedRecord(rawPlaceDetail)
+    ? rawPlaceDetail
+    : null;
   const rawBranches = safeGetOwn(options, 'branches');
   let hasBranch = false;
   forEachOwnArrayItem(rawBranches, (b) => {
-    if (isPlainRecord(b)) {
+    if (isPlainOrDelegatedRecord(b)) {
       hasBranch = true;
       return false;
     }
@@ -1643,7 +1610,7 @@ export function resolveCardPricePair(options: {
     readonly price_max: number | null;
   } | null;
 }): CardPricePairResult {
-  if (!isPlainRecord(options)) {
+  if (!isPlainOrDelegatedRecord(options)) {
     return {
       minPrice: 0,
       maxPrice: 0,
@@ -1656,7 +1623,9 @@ export function resolveCardPricePair(options: {
   const mMax = rawMMax > 0 ? rawMMax : 0;
 
   const rawPlaceSummary = safeGetOwn(options, 'placeSummary');
-  const placeSummary = isPlainRecord(rawPlaceSummary) ? rawPlaceSummary : null;
+  const placeSummary = isPlainOrDelegatedRecord(rawPlaceSummary)
+    ? rawPlaceSummary
+    : null;
   const rawPMin = placeSummary
     ? (ownOptionalFiniteNumber(placeSummary, 'price_min') ?? 0)
     : 0;
@@ -1712,7 +1681,7 @@ export function canonicalizeBranchSiblingHrefs<T extends PlaceBranchSibling>(
   const hasMapLinks = links instanceof Map;
   const out: T[] = [];
   forEachOwnArrayItem(siblings, (branchRecord) => {
-    if (!isPlainRecord(branchRecord)) return;
+    if (!isPlainOrDelegatedRecord(branchRecord)) return;
     const branch = branchRecord as unknown as T;
     if (!hasMapLinks) {
       appendItem(out, branch);
@@ -1736,12 +1705,12 @@ export function canonicalizeBranchSiblingHrefs<T extends PlaceBranchSibling>(
     // (`/{category}/{slug}`). An href of any other shape (no leading slash,
     // a single segment) gives no category, so the branch keeps its href.
     const category = /^\/([^/?#]+)\//.exec(branchHref)?.[1] ?? null;
-    if (!isPlainRecord(link) || !category) {
+    if (!isPlainOrDelegatedRecord(link) || !category) {
       appendItem(out, branch);
       return;
     }
     const rawLinkItem = safeGetOwn(link, 'item');
-    const itemSlug = isPlainRecord(rawLinkItem)
+    const itemSlug = isPlainOrDelegatedRecord(rawLinkItem)
       ? ownOptionalString(rawLinkItem, 'slug')
       : null;
     const rawVariants = safeGetOwn(link, 'variants');
@@ -1751,7 +1720,7 @@ export function canonicalizeBranchSiblingHrefs<T extends PlaceBranchSibling>(
     }
     const validVariants: Record<string, unknown>[] = [];
     forEachOwnArrayItem(rawVariants, (v) => {
-      if (isPlainRecord(v)) appendItem(validVariants, v);
+      if (isPlainOrDelegatedRecord(v)) appendItem(validVariants, v);
     });
     const matchedVariant =
       validVariants.find((v) => ownOptionalString(v, 'id') === masterId) ??

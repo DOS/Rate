@@ -1,5 +1,6 @@
 import type enMessages from '../../locales/en.json';
 import type viMessages from '../../locales/vi.json';
+import { sanitizeLoneSurrogates } from './client-guards';
 
 export type SupportedRateLocale = 'vi' | 'en';
 export type RateLocale = SupportedRateLocale;
@@ -8,20 +9,11 @@ const MAX_LOCALE_INPUT_LEN = 128;
 const MAX_CLEANED_LOCALE_LEN = 32;
 const CONTROL_CHARS_GLOBAL_RE = /\p{Cc}+/gu;
 const LOCALE_SEPARATOR_RE = /[-_]/;
-const HAS_LONE_SURROGATE_RE =
-  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
-const LONE_SURROGATE_GLOBAL_RE =
-  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
 const UNSAFE_KEYS: ReadonlySet<string> = new Set([
   '__proto__',
   'constructor',
   'prototype',
 ]);
-
-function sanitizeLoneSurrogates(value: string): string {
-  if (!HAS_LONE_SURROGATE_RE.test(value)) return value;
-  return value.replace(LONE_SURROGATE_GLOBAL_RE, '');
-}
 
 export function normalizeRateLocale(
   locale?: string | null

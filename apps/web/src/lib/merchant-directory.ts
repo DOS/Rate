@@ -1,5 +1,13 @@
 import type { MerchantSummary } from './rate-domain';
 import { hasReviewRiskEvidence } from './merchant-risk-tone';
+import {
+  appendItem,
+  isPlainRecord,
+  normalizeZero,
+  safeIsArray,
+  sanitizeLoneSurrogates,
+  setOwnProperty,
+} from './client-guards';
 
 // Filters, sort and paging of the /merchants directory, shared by the page,
 // its API (/api/v1/rate/merchants/directory) and the explorer. The page and
@@ -106,34 +114,11 @@ const DISALLOWED_PLATFORM_RE =
   /^(?:0+|null|undefined|nan|infinity|-infinity|true|false|__proto__|constructor|prototype)$/i;
 const CONTROL_CHAR_RE = /\p{Cc}+/gu;
 const WHITESPACE_RE = /\s+/g;
-const LONE_SURROGATE_RE =
-  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
 const HAS_LONE_SURROGATE_RE =
   /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
 
 const MAX_MERCHANT_DIRECTORY_SCAN = 5_000;
 const MAX_MERCHANT_TEXT_LEN = 512;
-
-function safeIsArray(value: unknown): value is readonly unknown[] {
-  try {
-    return Array.isArray(value);
-  } catch {
-    return false;
-  }
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (value === null || typeof value !== 'object' || safeIsArray(value)) {
-    return false;
-  }
-  let proto: unknown;
-  try {
-    proto = Object.getPrototypeOf(value);
-  } catch {
-    return false;
-  }
-  return proto === Object.prototype || proto === null;
-}
 
 function isMerchantRecord(
   value: unknown
@@ -173,23 +158,6 @@ function ownProp(obj: Record<string, unknown>, key: string): unknown {
   } catch {
     return undefined;
   }
-}
-
-function setOwnProperty<T extends object>(
-  target: T,
-  key: PropertyKey,
-  value: unknown
-): void {
-  const desc = Object.create(null) as PropertyDescriptor;
-  desc.value = value;
-  desc.writable = true;
-  desc.enumerable = true;
-  desc.configurable = true;
-  Object.defineProperty(target, key, desc);
-}
-
-function appendItem<T>(list: T[], item: T): void {
-  setOwnProperty(list, list.length, item);
 }
 
 function isArrayIndexKey(key: string, length: number): boolean {
@@ -239,10 +207,6 @@ function readOwnMerchantRecords(
   return out;
 }
 
-function normalizeZero(value: number): number {
-  return Object.is(value, -0) ? 0 : value;
-}
-
 function truncateUtf16Safe(value: string, maxUnits: number): string {
   if (maxUnits <= 0) return '';
   if (value.length <= maxUnits) return value;
@@ -252,11 +216,6 @@ function truncateUtf16Safe(value: string, maxUnits: number): string {
     end -= 1;
   }
   return value.slice(0, end);
-}
-
-function sanitizeLoneSurrogates(value: string): string {
-  if (!HAS_LONE_SURROGATE_RE.test(value)) return value;
-  return value.replace(LONE_SURROGATE_RE, '');
 }
 
 function normalizeQueryString(raw: unknown): string {

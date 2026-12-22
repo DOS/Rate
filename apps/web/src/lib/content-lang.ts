@@ -1,3 +1,4 @@
+import { sanitizeLoneSurrogates } from './client-guards';
 /**
  * Letters that only Vietnamese uses among the site's languages. Acute vowels
  * (á, é, í, ó, ú, ý) are left out because Czech uses them too.
@@ -5,18 +6,9 @@
 const VIETNAMESE_RE =
   /[àãèìĩòõùũăâđêôơưạảấầẩẫậắằẳẵặẹẻẽếềểễệỉịọỏốồổỗộớờởỡợụủứừửữựỳỵỷỹ]/iu;
 const CONTROL_CHARS_GLOBAL_RE = /\p{Cc}+/gu;
-const HAS_LONE_SURROGATE_RE =
-  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
-const LONE_SURROGATE_GLOBAL_RE =
-  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
 
 const MAX_CONTENT_LANG_LEN = 4_000;
 const MAX_LOCALE_INPUT_LEN = 128;
-
-function sanitizeLoneSurrogates(value: string): string {
-  if (!HAS_LONE_SURROGATE_RE.test(value)) return value;
-  return value.replace(LONE_SURROGATE_GLOBAL_RE, '');
-}
 
 export function isVietnamese(text: string): boolean {
   if (typeof text !== 'string' || text.length === 0) return false;

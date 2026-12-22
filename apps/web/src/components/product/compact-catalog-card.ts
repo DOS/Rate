@@ -36,6 +36,12 @@ import { expertScore10ToStars5 } from '@/lib/rating-display';
 import { SALE_STATES, type SaleState } from '@/lib/sale-state';
 import { compactRadarSignalForClient } from './compact-client-props';
 import type { ProductCardProps, ProductCardSpec } from './ProductCard';
+import {
+  appendItem,
+  isPlainOrDelegatedRecord,
+  safeIsArray,
+  setSafeOwnProperty,
+} from '@/lib/client-guards';
 
 /**
  * Maximum number of fallback image URLs kept per catalog card (in addition to
@@ -114,31 +120,6 @@ const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
 const LOCALE_PREFIX_RE = /^(?:vi|en|cs)(?:\/|$)/i;
 const SAFE_HTTP_URL_RE = /^https?:\/\//i;
 
-function safeIsArray(value: unknown): value is readonly unknown[] {
-  try {
-    return Array.isArray(value);
-  } catch {
-    return false;
-  }
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (value === null || typeof value !== 'object' || safeIsArray(value)) {
-    return false;
-  }
-  try {
-    const proto = Object.getPrototypeOf(value);
-    if (proto === Object.prototype || proto === null) return true;
-    return (
-      typeof proto === 'object' &&
-      Object.getPrototypeOf(proto) === Object.prototype &&
-      !Object.hasOwn(proto, 'constructor')
-    );
-  } catch {
-    return false;
-  }
-}
-
 function hasOwnProp(obj: Record<string, unknown>, key: string): boolean {
   if (UNSAFE_KEYS.has(key)) return false;
   try {
@@ -155,19 +136,6 @@ function ownProp(obj: Record<string, unknown>, key: string): unknown {
   } catch {
     return undefined;
   }
-}
-
-function setOwnProperty(
-  target: Record<string, unknown>,
-  key: string,
-  value: unknown
-): void {
-  if (UNSAFE_KEYS.has(key)) return;
-  target[key] = value;
-}
-
-function appendItem<T>(list: T[], value: T): void {
-  list.push(value);
 }
 
 function readOwnArrayItems(raw: unknown, maxItems = MAX_ARRAY_SCAN): unknown[] {
@@ -444,13 +412,14 @@ function pickCustomFields(
   rawCustom: unknown,
   allowedKeys: readonly string[]
 ): CustomFields | undefined {
-  if (!isPlainRecord(rawCustom) || allowedKeys.length === 0) return undefined;
+  if (!isPlainOrDelegatedRecord(rawCustom) || allowedKeys.length === 0)
+    return undefined;
   const picked: Record<string, unknown> = {};
   let hasAny = false;
   for (const key of allowedKeys) {
     const val = ownProp(rawCustom, key);
     if (val !== undefined) {
-      setOwnProperty(picked, key, val);
+      setSafeOwnProperty(picked, key, val);
       hasAny = true;
     }
   }
@@ -460,12 +429,12 @@ function pickCustomFields(
 }
 
 function compactKeySpecs(rawKeySpecs: unknown): KeySpecs | undefined {
-  if (!isPlainRecord(rawKeySpecs)) return undefined;
+  if (!isPlainOrDelegatedRecord(rawKeySpecs)) return undefined;
   const chip = sanitizeText(ownProp(rawKeySpecs, 'chip'), 160);
   const screen = sanitizeText(ownProp(rawKeySpecs, 'screen'), 160);
   const out: Record<string, string> = {};
-  if (chip) setOwnProperty(out, 'chip', chip);
-  if (screen) setOwnProperty(out, 'screen', screen);
+  if (chip) setSafeOwnProperty(out, 'chip', chip);
+  if (screen) setSafeOwnProperty(out, 'screen', screen);
   return Object.keys(out).length > 0 ? (out as KeySpecs) : undefined;
 }
 
@@ -474,83 +443,84 @@ function compactSpecifications(
   displayCategory: DisplayTitleCategory | null,
   effectiveCategorySlug: string
 ): ProductSpecifications | undefined {
-  if (!isPlainRecord(rawSpecs)) return undefined;
+  if (!isPlainOrDelegatedRecord(rawSpecs)) return undefined;
   const out: Record<string, unknown> = {};
 
   const specsCat = resolveCanonicalSlug(ownProp(rawSpecs, 'category_slug'));
   if (specsCat) {
-    setOwnProperty(out, 'category_slug', specsCat);
+    setSafeOwnProperty(out, 'category_slug', specsCat);
   }
 
   const rawDisplay = ownProp(rawSpecs, 'display');
-  if (isPlainRecord(rawDisplay)) {
+  if (isPlainOrDelegatedRecord(rawDisplay)) {
     const displayOut: Record<string, unknown> = {};
     const refreshHz = parsePositiveNumber(
       ownProp(rawDisplay, 'refresh_rate_hz')
     );
     if (refreshHz !== null)
-      setOwnProperty(displayOut, 'refresh_rate_hz', refreshHz);
+      setSafeOwnProperty(displayOut, 'refresh_rate_hz', refreshHz);
     const sizeInch = parsePositiveNumber(ownProp(rawDisplay, 'size_inch'));
-    if (sizeInch !== null) setOwnProperty(displayOut, 'size_inch', sizeInch);
+    if (sizeInch !== null)
+      setSafeOwnProperty(displayOut, 'size_inch', sizeInch);
     for (const key of ['panel_type', 'type', 'resolution'] as const) {
       const text = sanitizeText(ownProp(rawDisplay, key), 64);
-      if (text) setOwnProperty(displayOut, key, text);
+      if (text) setSafeOwnProperty(displayOut, key, text);
     }
     if (Object.keys(displayOut).length > 0) {
-      setOwnProperty(out, 'display', displayOut);
+      setSafeOwnProperty(out, 'display', displayOut);
     }
   }
 
   const rawBattery = ownProp(rawSpecs, 'battery');
-  if (isPlainRecord(rawBattery)) {
+  if (isPlainOrDelegatedRecord(rawBattery)) {
     const fastChargeW = parsePositiveNumber(
       ownProp(rawBattery, 'fast_charging_w')
     );
     if (fastChargeW !== null) {
-      setOwnProperty(out, 'battery', { fast_charging_w: fastChargeW });
+      setSafeOwnProperty(out, 'battery', { fast_charging_w: fastChargeW });
     }
   }
 
   const rawConnectivity = ownProp(rawSpecs, 'connectivity');
   if (
-    isPlainRecord(rawConnectivity) &&
+    isPlainOrDelegatedRecord(rawConnectivity) &&
     ownProp(rawConnectivity, 'nfc') === true
   ) {
-    setOwnProperty(out, 'connectivity', { nfc: true });
+    setSafeOwnProperty(out, 'connectivity', { nfc: true });
   }
 
   const rawHardware = ownProp(rawSpecs, 'hardware');
-  if (isPlainRecord(rawHardware)) {
+  if (isPlainOrDelegatedRecord(rawHardware)) {
     const hardwareOut: Record<string, unknown> = {};
     for (const key of ['chipset', 'cpu', 'gpu'] as const) {
       const text = sanitizeText(ownProp(rawHardware, key), 160);
-      if (text) setOwnProperty(hardwareOut, key, text);
+      if (text) setSafeOwnProperty(hardwareOut, key, text);
     }
     for (const key of ['ram_gb', 'storage_gb'] as const) {
       const num = parsePositiveNumber(ownProp(rawHardware, key));
-      if (num !== null) setOwnProperty(hardwareOut, key, num);
+      if (num !== null) setSafeOwnProperty(hardwareOut, key, num);
     }
     if (Object.keys(hardwareOut).length > 0) {
-      setOwnProperty(out, 'hardware', hardwareOut);
+      setSafeOwnProperty(out, 'hardware', hardwareOut);
     }
   }
 
   const rawCellular = ownProp(rawSpecs, 'cellular');
-  if (isPlainRecord(rawCellular)) {
+  if (isPlainOrDelegatedRecord(rawCellular)) {
     const cellular5g = ownProp(rawCellular, 'has_5g');
     if (typeof cellular5g === 'boolean') {
-      setOwnProperty(out, 'cellular', { has_5g: cellular5g });
+      setSafeOwnProperty(out, 'cellular', { has_5g: cellular5g });
     }
   }
 
   const rawAvailability = ownProp(rawSpecs, 'availability');
-  if (isPlainRecord(rawAvailability)) {
+  if (isPlainOrDelegatedRecord(rawAvailability)) {
     const status = sanitizeText(
       ownProp(rawAvailability, 'status'),
       MAX_AVAILABILITY_STATUS_LEN
     );
     if (status) {
-      setOwnProperty(out, 'availability', { status });
+      setSafeOwnProperty(out, 'availability', { status });
     }
   }
 
@@ -576,7 +546,7 @@ function compactSpecifications(
     allowedCustomKeys
   );
   if (customFields) {
-    setOwnProperty(out, 'custom_fields', customFields);
+    setSafeOwnProperty(out, 'custom_fields', customFields);
   }
 
   return Object.keys(out).length > 0
@@ -588,22 +558,22 @@ function compactMetadata(
   rawMeta: unknown,
   displayCategory: DisplayTitleCategory | null
 ): Record<string, unknown> | undefined {
-  if (!isPlainRecord(rawMeta)) return undefined;
+  if (!isPlainOrDelegatedRecord(rawMeta)) return undefined;
   const out: Record<string, unknown> = {};
 
   const metaCat = resolveCanonicalSlug(ownProp(rawMeta, 'category_slug'));
   if (metaCat) {
-    setOwnProperty(out, 'category_slug', metaCat);
+    setSafeOwnProperty(out, 'category_slug', metaCat);
   }
 
   const rawCurrency = sanitizeText(ownProp(rawMeta, 'currency'), 16);
   if (rawCurrency) {
-    setOwnProperty(out, 'currency', rawCurrency);
+    setSafeOwnProperty(out, 'currency', rawCurrency);
   }
 
   const rawSaleState = sanitizeText(ownProp(rawMeta, 'vn_sale_state'), 32);
   if (CURATED_SALE_STATES.has(rawSaleState)) {
-    setOwnProperty(out, 'vn_sale_state', rawSaleState);
+    setSafeOwnProperty(out, 'vn_sale_state', rawSaleState);
   }
 
   if (displayCategory === 'bank-savings') {
@@ -614,7 +584,7 @@ function compactMetadata(
       termMonths >= 1 &&
       termMonths <= 120
     ) {
-      setOwnProperty(out, 'term_months', termMonths);
+      setSafeOwnProperty(out, 'term_months', termMonths);
     }
   }
 
@@ -624,7 +594,7 @@ function compactMetadata(
       DISPLAY_TITLE_CUSTOM_FIELD_KEYS[displayCategory]
     );
     if (customFields) {
-      setOwnProperty(out, 'custom_fields', customFields);
+      setSafeOwnProperty(out, 'custom_fields', customFields);
     }
   }
 
@@ -637,7 +607,7 @@ function compactVariants(rawVariants: unknown): ItemVariantChip[] | undefined {
 
   const out: ItemVariantChip[] = [];
   for (const entry of items) {
-    if (!isPlainRecord(entry)) continue;
+    if (!isPlainOrDelegatedRecord(entry)) continue;
     const id = sanitizeText(ownProp(entry, 'id'), MAX_SLUG_LEN);
     const variantKey = sanitizeVariantKey(ownProp(entry, 'variant_key'));
     const variantName = sanitizeText(ownProp(entry, 'variant_name'), 120);
@@ -715,9 +685,9 @@ export function compactCatalogCardProduct<T extends ItemCatalogRow>(
   row: T,
   options?: CompactCatalogCardOptions
 ): T {
-  if (!isPlainRecord(row)) return row;
+  if (!isPlainOrDelegatedRecord(row)) return row;
 
-  const safeOptions = isPlainRecord(options) ? options : null;
+  const safeOptions = isPlainOrDelegatedRecord(options) ? options : null;
   const maxFallbacks = normalizeMaxFallbacks(
     safeOptions ? ownProp(safeOptions, 'maxFallbackImages') : undefined
   );
@@ -728,10 +698,10 @@ export function compactCatalogCardProduct<T extends ItemCatalogRow>(
 
   const rawMeta = ownProp(row, 'metadata');
   const rawSpecs = ownProp(row, 'specifications');
-  const metaCategory = isPlainRecord(rawMeta)
+  const metaCategory = isPlainOrDelegatedRecord(rawMeta)
     ? resolveCanonicalSlug(ownProp(rawMeta, 'category_slug'))
     : undefined;
-  const specsCategory = isPlainRecord(rawSpecs)
+  const specsCategory = isPlainOrDelegatedRecord(rawSpecs)
     ? resolveCanonicalSlug(ownProp(rawSpecs, 'category_slug'))
     : undefined;
   const rawCategoryId = sanitizeText(ownProp(row, 'category_id'), 64);
@@ -790,29 +760,29 @@ export function compactCatalogCardProduct<T extends ItemCatalogRow>(
       : undefined;
 
   const out: Record<string, unknown> = {};
-  setOwnProperty(out, 'id', id);
-  setOwnProperty(out, 'slug', slug);
-  setOwnProperty(out, 'name', name);
-  setOwnProperty(out, 'brand', brand);
-  setOwnProperty(out, 'thumbnail', primaryThumb);
+  setSafeOwnProperty(out, 'id', id);
+  setSafeOwnProperty(out, 'slug', slug);
+  setSafeOwnProperty(out, 'name', name);
+  setSafeOwnProperty(out, 'brand', brand);
+  setSafeOwnProperty(out, 'thumbnail', primaryThumb);
 
   if (itemSlug && itemSlug !== slug) {
-    setOwnProperty(out, 'item_slug', itemSlug);
+    setSafeOwnProperty(out, 'item_slug', itemSlug);
   }
   if (model) {
-    setOwnProperty(out, 'model', model);
+    setSafeOwnProperty(out, 'model', model);
   }
   if (variantName) {
-    setOwnProperty(out, 'variant_name', variantName);
+    setSafeOwnProperty(out, 'variant_name', variantName);
   }
   if (cleanDescription) {
-    setOwnProperty(out, 'description', cleanDescription);
+    setSafeOwnProperty(out, 'description', cleanDescription);
   }
   if (canonicalCategoryId) {
-    setOwnProperty(out, 'category_id', canonicalCategoryId);
+    setSafeOwnProperty(out, 'category_id', canonicalCategoryId);
   }
   if (fallbacks) {
-    setOwnProperty(out, 'images', fallbacks);
+    setSafeOwnProperty(out, 'images', fallbacks);
   }
 
   const rawEntityType = ownProp(row, 'entity_type');
@@ -820,7 +790,7 @@ export function compactCatalogCardProduct<T extends ItemCatalogRow>(
     typeof rawEntityType === 'string' &&
     VALID_ENTITY_TYPES.has(rawEntityType as EntityType)
   ) {
-    setOwnProperty(out, 'entity_type', rawEntityType);
+    setSafeOwnProperty(out, 'entity_type', rawEntityType);
   }
 
   for (const key of [
@@ -834,31 +804,31 @@ export function compactCatalogCardProduct<T extends ItemCatalogRow>(
   ] as const) {
     const num = parsePositiveNumber(ownProp(row, key));
     if (num !== null) {
-      setOwnProperty(out, key, num);
+      setSafeOwnProperty(out, key, num);
     }
   }
 
   if (ownProp(row, 'has_5g') === true) {
-    setOwnProperty(out, 'has_5g', true);
+    setSafeOwnProperty(out, 'has_5g', true);
   }
 
   const ratingScore = parsePositiveNumber(ownProp(row, 'rating_score'));
   if (ratingScore !== null) {
-    setOwnProperty(out, 'rating_score', ratingScore);
+    setSafeOwnProperty(out, 'rating_score', ratingScore);
   }
   const userRatingWeighted = parsePositiveNumber(
     ownProp(row, 'user_rating_weighted')
   );
   if (userRatingWeighted !== null) {
-    setOwnProperty(out, 'user_rating_weighted', userRatingWeighted);
+    setSafeOwnProperty(out, 'user_rating_weighted', userRatingWeighted);
   }
   const averageRating = parsePositiveNumber(ownProp(row, 'average_rating'));
   if (averageRating !== null) {
-    setOwnProperty(out, 'average_rating', averageRating);
+    setSafeOwnProperty(out, 'average_rating', averageRating);
   }
   const totalReviews = parsePositiveNumber(ownProp(row, 'total_reviews'));
   if (totalReviews !== null) {
-    setOwnProperty(out, 'total_reviews', totalReviews);
+    setSafeOwnProperty(out, 'total_reviews', totalReviews);
   }
   // Preserve explicit <= 0 authentic_review_count (clamped to 0) whenever any
   // rating or review count is present so the #3518 unrated guard stays intact.
@@ -867,33 +837,33 @@ export function compactCatalogCardProduct<T extends ItemCatalogRow>(
   );
   if (authenticReviewCount !== null) {
     if (authenticReviewCount > 0) {
-      setOwnProperty(out, 'authentic_review_count', authenticReviewCount);
+      setSafeOwnProperty(out, 'authentic_review_count', authenticReviewCount);
     } else if (
       averageRating !== null ||
       ratingScore !== null ||
       userRatingWeighted !== null ||
       totalReviews !== null
     ) {
-      setOwnProperty(out, 'authentic_review_count', 0);
+      setSafeOwnProperty(out, 'authentic_review_count', 0);
     }
   }
 
   const expertRating = parsePositiveNumber(ownProp(row, 'expert_rating'));
   if (expertRating !== null) {
-    setOwnProperty(out, 'expert_rating', expertRating);
+    setSafeOwnProperty(out, 'expert_rating', expertRating);
     const rawExpertOrigin = ownProp(row, 'expert_score_origin');
     if (
       rawExpertOrigin === 'external_expert' ||
       rawExpertOrigin === 'automated_benchmark' ||
       rawExpertOrigin === 'mixed'
     ) {
-      setOwnProperty(out, 'expert_score_origin', rawExpertOrigin);
+      setSafeOwnProperty(out, 'expert_score_origin', rawExpertOrigin);
     }
   }
 
   const slimKeySpecs = compactKeySpecs(ownProp(row, 'key_specs'));
   if (slimKeySpecs) {
-    setOwnProperty(out, 'key_specs', slimKeySpecs);
+    setSafeOwnProperty(out, 'key_specs', slimKeySpecs);
   }
 
   const slimSpecs = compactSpecifications(
@@ -902,17 +872,17 @@ export function compactCatalogCardProduct<T extends ItemCatalogRow>(
     effectiveCategorySlug
   );
   if (slimSpecs) {
-    setOwnProperty(out, 'specifications', slimSpecs);
+    setSafeOwnProperty(out, 'specifications', slimSpecs);
   }
 
   const slimMeta = compactMetadata(rawMeta, displayCategory);
   if (slimMeta) {
-    setOwnProperty(out, 'metadata', slimMeta);
+    setSafeOwnProperty(out, 'metadata', slimMeta);
   }
 
   const slimVariants = compactVariants(ownProp(row, 'item_variants'));
   if (slimVariants) {
-    setOwnProperty(out, 'item_variants', slimVariants);
+    setSafeOwnProperty(out, 'item_variants', slimVariants);
   }
 
   return out as unknown as T;
@@ -950,12 +920,12 @@ export function compactCatalogCardProps(
   props: CompactCatalogCardPropsInput,
   options?: { readonly maxFallbackImages?: number }
 ): ProductCardProps | Omit<ProductCardProps, 'radarSignal'> {
-  const safeOptions = isPlainRecord(options) ? options : null;
+  const safeOptions = isPlainOrDelegatedRecord(options) ? options : null;
   const maxFallbacks = normalizeMaxFallbacks(
     safeOptions ? ownProp(safeOptions, 'maxFallbackImages') : undefined
   );
 
-  if (!isPlainRecord(props)) {
+  if (!isPlainOrDelegatedRecord(props)) {
     return {
       slug: '',
       href: '/',
@@ -1011,7 +981,7 @@ export function compactCatalogCardProps(
     i += 1
   ) {
     const entry = rawSpecs[i];
-    if (!isPlainRecord(entry)) continue;
+    if (!isPlainOrDelegatedRecord(entry)) continue;
     const key = sanitizeText(ownProp(entry, 'key'), 64);
     const label = sanitizeText(ownProp(entry, 'label'), 160);
     if (!key || !label) continue;
@@ -1025,7 +995,7 @@ export function compactCatalogCardProps(
   const rawSizeChips = readOwnArrayItems(ownProp(props, 'sizeChips'));
   const compactedSizeChips: Array<{ label: string; href: string }> = [];
   for (const chip of rawSizeChips) {
-    if (!isPlainRecord(chip)) continue;
+    if (!isPlainOrDelegatedRecord(chip)) continue;
     const label = sanitizeText(ownProp(chip, 'label'), 64);
     const href = sanitizeSafeHref(ownProp(chip, 'href'));
     if (!label || !href) continue;
@@ -1087,110 +1057,110 @@ export function compactCatalogCardProps(
   const safeHref = sanitizeSafeHref(ownProp(props, 'href')) || safeCategoryPath;
 
   const out: Record<string, unknown> = {};
-  setOwnProperty(
+  setSafeOwnProperty(
     out,
     'slug',
     sanitizeText(ownProp(props, 'slug'), MAX_SLUG_LEN)
   );
-  setOwnProperty(out, 'href', safeHref);
-  setOwnProperty(out, 'categoryPath', safeCategoryPath);
-  setOwnProperty(
+  setSafeOwnProperty(out, 'href', safeHref);
+  setSafeOwnProperty(out, 'categoryPath', safeCategoryPath);
+  setSafeOwnProperty(
     out,
     'name',
     sanitizeText(ownProp(props, 'name'), MAX_TEXT_LEN)
   );
-  setOwnProperty(out, 'brand', sanitizeText(ownProp(props, 'brand'), 128));
-  setOwnProperty(out, 'thumbnail', safeThumbnail);
-  setOwnProperty(
+  setSafeOwnProperty(out, 'brand', sanitizeText(ownProp(props, 'brand'), 128));
+  setSafeOwnProperty(out, 'thumbnail', safeThumbnail);
+  setSafeOwnProperty(
     out,
     'userScore',
     parseSafeScore(ownProp(props, 'userScore'), 5)
   );
-  setOwnProperty(
+  setSafeOwnProperty(
     out,
     'reviewCount',
     parseSafeCount(ownProp(props, 'reviewCount'))
   );
-  setOwnProperty(
+  setSafeOwnProperty(
     out,
     'expertScore',
     parseSafeScore(ownProp(props, 'expertScore'), 10)
   );
   if (hasRadarSignal && rawRadarSignal !== undefined) {
-    setOwnProperty(
+    setSafeOwnProperty(
       out,
       'radarSignal',
       compactRadarSignalForClient(rawRadarSignal)
     );
   }
-  setOwnProperty(
+  setSafeOwnProperty(
     out,
     'minPrice',
     parsePositiveNumber(ownProp(props, 'minPrice')) ?? 0
   );
-  setOwnProperty(
+  setSafeOwnProperty(
     out,
     'maxPrice',
     parsePositiveNumber(ownProp(props, 'maxPrice')) ?? 0
   );
-  setOwnProperty(
+  setSafeOwnProperty(
     out,
     'merchantCount',
     parseSafeCount(ownProp(props, 'merchantCount'))
   );
 
   if (compactedFallbacks) {
-    setOwnProperty(out, 'imageFallbacks', compactedFallbacks);
+    setSafeOwnProperty(out, 'imageFallbacks', compactedFallbacks);
   }
   if (compactedTags.length > 0) {
-    setOwnProperty(out, 'tags', compactedTags);
+    setSafeOwnProperty(out, 'tags', compactedTags);
   }
   if (cleanDescription) {
-    setOwnProperty(out, 'description', cleanDescription);
+    setSafeOwnProperty(out, 'description', cleanDescription);
   }
   if (cleanCategoryLabel) {
-    setOwnProperty(out, 'categoryLabel', cleanCategoryLabel);
+    setSafeOwnProperty(out, 'categoryLabel', cleanCategoryLabel);
   }
   if (compactedSpecs.length > 0) {
-    setOwnProperty(out, 'specs', compactedSpecs);
+    setSafeOwnProperty(out, 'specs', compactedSpecs);
   }
   if (compactedSizeChips.length > 0) {
-    setOwnProperty(out, 'sizeChips', compactedSizeChips);
+    setSafeOwnProperty(out, 'sizeChips', compactedSizeChips);
   }
   if (keepCurrency) {
-    setOwnProperty(out, 'currency', keepCurrency);
+    setSafeOwnProperty(out, 'currency', keepCurrency);
   }
   if (cleanPriceUnit) {
-    setOwnProperty(out, 'priceUnit', cleanPriceUnit);
+    setSafeOwnProperty(out, 'priceUnit', cleanPriceUnit);
   }
   if (safeSaleState && safeSaleState !== 'on_sale') {
-    setOwnProperty(out, 'saleState', safeSaleState);
+    setSafeOwnProperty(out, 'saleState', safeSaleState);
   }
   if (ownProp(props, 'verified') === true) {
-    setOwnProperty(out, 'verified', true);
+    setSafeOwnProperty(out, 'verified', true);
   }
   if (ownProp(props, 'hasMultipleVariantPrices') === true) {
-    setOwnProperty(out, 'hasMultipleVariantPrices', true);
+    setSafeOwnProperty(out, 'hasMultipleVariantPrices', true);
   }
   if (ownProp(props, 'isAutomatedBenchmark') === true) {
-    setOwnProperty(out, 'isAutomatedBenchmark', true);
+    setSafeOwnProperty(out, 'isAutomatedBenchmark', true);
   }
   if (safeEntityType) {
-    setOwnProperty(out, 'entityType', safeEntityType);
+    setSafeOwnProperty(out, 'entityType', safeEntityType);
   }
   if (
     safeThumbnail !== null &&
     safeImageLoading &&
     safeImageLoading !== 'lazy'
   ) {
-    setOwnProperty(out, 'imageLoading', safeImageLoading);
+    setSafeOwnProperty(out, 'imageLoading', safeImageLoading);
   }
   if (
     safeThumbnail !== null &&
     safeFetchPriority &&
     safeFetchPriority !== 'auto'
   ) {
-    setOwnProperty(out, 'fetchPriority', safeFetchPriority);
+    setSafeOwnProperty(out, 'fetchPriority', safeFetchPriority);
   }
 
   return out as unknown as ProductCardProps;
@@ -1202,8 +1172,12 @@ function resolveExplicitRowCategory(
   const rawMeta = ownProp(row, 'metadata');
   const rawSpecs = ownProp(row, 'specifications');
   const candidates = [
-    isPlainRecord(rawMeta) ? ownProp(rawMeta, 'category_slug') : undefined,
-    isPlainRecord(rawSpecs) ? ownProp(rawSpecs, 'category_slug') : undefined,
+    isPlainOrDelegatedRecord(rawMeta)
+      ? ownProp(rawMeta, 'category_slug')
+      : undefined,
+    isPlainOrDelegatedRecord(rawSpecs)
+      ? ownProp(rawSpecs, 'category_slug')
+      : undefined,
     ownProp(row, 'category_id'),
   ];
   for (const candidate of candidates) {
@@ -1230,7 +1204,7 @@ export function compactCatalogToolbarRows(
   } | null
 ): CatalogToolbarRow[] {
   const safeRows = readOwnArrayItems(rows);
-  const safeOptions = isPlainRecord(options) ? options : null;
+  const safeOptions = isPlainOrDelegatedRecord(options) ? options : null;
   const safeLocale =
     sanitizeText(
       safeOptions ? ownProp(safeOptions, 'locale') : undefined,
@@ -1247,7 +1221,7 @@ export function compactCatalogToolbarRows(
 
   const out: CatalogToolbarRow[] = [];
   for (const rawRow of safeRows) {
-    if (!isPlainRecord(rawRow)) continue;
+    if (!isPlainOrDelegatedRecord(rawRow)) continue;
     const row = rawRow as unknown as ItemCatalogRow;
     const slug = sanitizeText(ownProp(rawRow, 'slug'), MAX_SLUG_LEN);
     if (!slug) continue;
@@ -1288,7 +1262,7 @@ export function compactCatalogToolbarRows(
 
     const explicitCategory = resolveExplicitRowCategory(rawRow);
     const rawMeta = ownProp(rawRow, 'metadata');
-    const rawMetaCurrency = isPlainRecord(rawMeta)
+    const rawMetaCurrency = isPlainOrDelegatedRecord(rawMeta)
       ? sanitizeText(ownProp(rawMeta, 'currency'), 16)
       : '';
     const hasExplicitCurrency = rawMetaCurrency.length > 0;
@@ -1305,39 +1279,39 @@ export function compactCatalogToolbarRows(
           : directCurrency;
 
     const entry: Record<string, unknown> = {};
-    setOwnProperty(entry, 'slug', slug);
-    setOwnProperty(entry, 'name', formattedName);
+    setSafeOwnProperty(entry, 'slug', slug);
+    setSafeOwnProperty(entry, 'name', formattedName);
 
     if (itemSlug && itemSlug !== slug) {
-      setOwnProperty(entry, 'item_slug', itemSlug);
+      setSafeOwnProperty(entry, 'item_slug', itemSlug);
     }
     if (brand) {
-      setOwnProperty(entry, 'brand', brand);
+      setSafeOwnProperty(entry, 'brand', brand);
     }
     if (minPrice !== null) {
-      setOwnProperty(entry, 'min_price', minPrice);
+      setSafeOwnProperty(entry, 'min_price', minPrice);
     }
     if (maxPrice !== null) {
-      setOwnProperty(entry, 'max_price', maxPrice);
+      setSafeOwnProperty(entry, 'max_price', maxPrice);
     }
     if (merchantCount > 0) {
-      setOwnProperty(entry, 'merchant_count', merchantCount);
+      setSafeOwnProperty(entry, 'merchant_count', merchantCount);
     }
     if (effectiveUser > 0) {
-      setOwnProperty(entry, 'rating_score', effectiveUser);
+      setSafeOwnProperty(entry, 'rating_score', effectiveUser);
     }
     if (reviewCount > 0) {
-      setOwnProperty(entry, 'authentic_review_count', reviewCount);
+      setSafeOwnProperty(entry, 'authentic_review_count', reviewCount);
     }
     if (expertScore10 !== null && rawExpert !== null) {
-      setOwnProperty(entry, 'expert_rating', rawExpert);
+      setSafeOwnProperty(entry, 'expert_rating', rawExpert);
       const rawExpertOrigin = ownProp(rawRow, 'expert_score_origin');
       if (
         rawExpertOrigin === 'external_expert' ||
         rawExpertOrigin === 'automated_benchmark' ||
         rawExpertOrigin === 'mixed'
       ) {
-        setOwnProperty(entry, 'expert_score_origin', rawExpertOrigin);
+        setSafeOwnProperty(entry, 'expert_score_origin', rawExpertOrigin);
       }
     }
 
@@ -1345,8 +1319,8 @@ export function compactCatalogToolbarRows(
       Boolean(explicitCategory) && explicitCategory !== fallbackCategory;
     if (needsCategory && explicitCategory) {
       const categoryMeta: Record<string, string> = {};
-      setOwnProperty(categoryMeta, 'category_slug', explicitCategory);
-      setOwnProperty(entry, 'metadata', categoryMeta);
+      setSafeOwnProperty(categoryMeta, 'category_slug', explicitCategory);
+      setSafeOwnProperty(entry, 'metadata', categoryMeta);
     }
 
     // Verify what CategoryCatalogToolbar.resolveCatalogExportCurrency will
@@ -1369,8 +1343,8 @@ export function compactCatalogToolbarRows(
         string,
         string
       >;
-      setOwnProperty(compactMeta, 'currency', resolvedCurrency);
-      setOwnProperty(entry, 'metadata', compactMeta);
+      setSafeOwnProperty(compactMeta, 'currency', resolvedCurrency);
+      setSafeOwnProperty(entry, 'metadata', compactMeta);
     }
 
     appendItem(out, entry as unknown as CatalogToolbarRow);
@@ -1398,12 +1372,12 @@ export function compactCatalogToolbarRadar(
   const slim = slimRadarForSlugs(dealRadar, safeSlugs);
   if (!slim) return null;
   const out: Record<string, unknown> = {};
-  setOwnProperty(out, 'genuineDeals', slim.genuineDeals);
+  setSafeOwnProperty(out, 'genuineDeals', slim.genuineDeals);
   if (slim.fakeSaleTraps.length > 0) {
-    setOwnProperty(out, 'fakeSaleTraps', slim.fakeSaleTraps);
+    setSafeOwnProperty(out, 'fakeSaleTraps', slim.fakeSaleTraps);
   }
   if (slim.priceSpreadLeaders.length > 0) {
-    setOwnProperty(out, 'priceSpreadLeaders', slim.priceSpreadLeaders);
+    setSafeOwnProperty(out, 'priceSpreadLeaders', slim.priceSpreadLeaders);
   }
   return out as unknown as CrossPlatformDealRadarResponse;
 }
@@ -1438,7 +1412,7 @@ export function compactCatalogSidebarCategories(
 
   for (const entry of safeItems) {
     if (out.length >= MAX_CATALOG_SIDEBAR_CATEGORIES) break;
-    if (!isPlainRecord(entry)) continue;
+    if (!isPlainOrDelegatedRecord(entry)) continue;
     const slug = sanitizeText(ownProp(entry, 'slug'), 64).trim();
     const name = sanitizeCollapsedText(ownProp(entry, 'name'), 120);
     if (!slug || !name) continue;
@@ -1446,8 +1420,8 @@ export function compactCatalogSidebarCategories(
     if (UNSAFE_KEYS.has(lowerSlug) || seen.has(lowerSlug)) continue;
     seen.add(lowerSlug);
     const item: Record<string, unknown> = {};
-    setOwnProperty(item, 'slug', slug);
-    setOwnProperty(item, 'name', name);
+    setSafeOwnProperty(item, 'slug', slug);
+    setSafeOwnProperty(item, 'name', name);
     appendItem(out, item as unknown as CompactCatalogSidebarCategory);
   }
 

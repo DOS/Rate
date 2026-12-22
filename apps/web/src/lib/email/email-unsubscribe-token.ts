@@ -1,4 +1,5 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
+import { isPlainOrDelegatedRecord } from '../client-guards';
 
 export const EMAIL_UNSUBSCRIBE_TOKEN_VERSION = 'v1';
 export const EMAIL_UNSUBSCRIBE_SIGNING_PREFIX = 'rate-email-unsub-v1.';
@@ -87,40 +88,6 @@ const HAS_LONE_SURROGATE_RE =
   /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
 const UTF8_FATAL_DECODER = new TextDecoder('utf-8', { fatal: true });
 
-function safeIsArray(value: unknown): value is readonly unknown[] {
-  try {
-    return Array.isArray(value);
-  } catch {
-    return false;
-  }
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (value === null || typeof value !== 'object' || safeIsArray(value)) {
-    return false;
-  }
-  let proto: unknown;
-  try {
-    proto = Object.getPrototypeOf(value);
-  } catch {
-    return false;
-  }
-  if (proto === Object.prototype || proto === null) {
-    return true;
-  }
-  if (typeof proto === 'object') {
-    try {
-      return (
-        Object.getPrototypeOf(proto) === Object.prototype &&
-        !Object.hasOwn(proto, 'constructor')
-      );
-    } catch {
-      return false;
-    }
-  }
-  return false;
-}
-
 function readOwnProp(
   obj: Record<string, unknown>,
   key: string
@@ -175,7 +142,7 @@ export function signEmailUnsubscribeToken(
       `RATE_EMAIL_UNSUBSCRIBE_SECRET must be ${MIN_EMAIL_UNSUBSCRIBE_SECRET_BYTES}..${MAX_EMAIL_UNSUBSCRIBE_SECRET_BYTES} UTF-8 bytes with no control characters or surrounding whitespace`
     );
   }
-  if (!isPlainRecord(input)) {
+  if (!isPlainOrDelegatedRecord(input)) {
     throw new Error('Invalid email unsubscribe token input');
   }
 
@@ -258,7 +225,7 @@ function parsePrototypeSafeTokenPayload(
   if (
     sawForbiddenKey ||
     parsedMemberCount !== ALLOWED_TOKEN_KEYS.size ||
-    !isPlainRecord(raw)
+    !isPlainOrDelegatedRecord(raw)
   ) {
     return null;
   }
@@ -418,7 +385,7 @@ export function signEmailUnsubscribeWebhook(
       `RATE_EMAIL_UNSUBSCRIBE_SECRET must be ${MIN_EMAIL_UNSUBSCRIBE_SECRET_BYTES}..${MAX_EMAIL_UNSUBSCRIBE_SECRET_BYTES} UTF-8 bytes with no control characters or surrounding whitespace`
     );
   }
-  if (!isPlainRecord(input)) {
+  if (!isPlainOrDelegatedRecord(input)) {
     throw new Error('Invalid email unsubscribe webhook input');
   }
 

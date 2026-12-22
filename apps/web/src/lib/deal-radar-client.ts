@@ -17,6 +17,13 @@ import type {
   CrossPlatformDealRadarResponse,
   CrossPlatformPriceSpreadItem,
 } from '@/server/rate/deals';
+import {
+  appendItem,
+  isPlainOrDelegatedRecord,
+  normalizeZero,
+  safeIsArray,
+  setOwnProperty,
+} from './client-guards';
 
 export {
   EMPTY_RADAR_SIGNAL,
@@ -51,42 +58,6 @@ const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
 const HAS_LONE_SURROGATE_RE =
   /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
 
-function safeIsArray(value: unknown): value is readonly unknown[] {
-  try {
-    return Array.isArray(value);
-  } catch {
-    return false;
-  }
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (value === null || typeof value !== 'object' || safeIsArray(value)) {
-    return false;
-  }
-  let proto: unknown;
-  try {
-    proto = Object.getPrototypeOf(value);
-  } catch {
-    return false;
-  }
-  if (proto === Object.prototype || proto === null) {
-    return true;
-  }
-  // Allow plain-prototype objects (e.g. Object.create({ ... })); own keys are still
-  // read exclusively via ownProp, while Date/Map/Set/class instances are rejected.
-  if (typeof proto === 'object') {
-    try {
-      return (
-        Object.getPrototypeOf(proto) === Object.prototype &&
-        !Object.hasOwn(proto, 'constructor')
-      );
-    } catch {
-      return false;
-    }
-  }
-  return false;
-}
-
 function ownProp(obj: Record<string, unknown>, key: string): unknown {
   if (UNSAFE_KEYS.has(key)) return undefined;
   try {
@@ -111,23 +82,6 @@ function safeArrayLength(arr: readonly unknown[]): number {
   } catch {
     return 0;
   }
-}
-
-function setOwnProperty<T extends object>(
-  target: T,
-  key: PropertyKey,
-  value: unknown
-): void {
-  const desc = Object.create(null) as PropertyDescriptor;
-  desc.value = value;
-  desc.writable = true;
-  desc.enumerable = true;
-  desc.configurable = true;
-  Object.defineProperty(target, key, desc);
-}
-
-function appendItem<T>(list: T[], item: T): void {
-  setOwnProperty(list, list.length, item);
 }
 
 function readBoundedOwnArray(raw: unknown, limit: number): unknown[] {
@@ -177,12 +131,8 @@ function cloneOwnPlainRecord(
   return out;
 }
 
-function normalizeZero(value: number): number {
-  return Object.is(value, -0) ? 0 : value;
-}
-
 function readRadarCurrency(item: unknown): 'VND' | 'PCT' | undefined {
-  if (!isPlainRecord(item)) return undefined;
+  if (!isPlainOrDelegatedRecord(item)) return undefined;
   const currency = ownProp(item, 'currency');
   return currency === 'VND' || currency === 'PCT' ? currency : undefined;
 }
@@ -191,9 +141,9 @@ function readRadarCurrency(item: unknown): 'VND' | 'PCT' | undefined {
 export function unwrapRadarPayload(
   json: unknown
 ): CrossPlatformDealRadarResponse | null {
-  if (!isPlainRecord(json)) return null;
+  if (!isPlainOrDelegatedRecord(json)) return null;
   const raw = ownProp(json, 'data') ?? json;
-  if (!isPlainRecord(raw)) return null;
+  if (!isPlainOrDelegatedRecord(raw)) return null;
   const genuineDeals = ownProp(raw, 'genuineDeals');
   if (!safeIsArray(genuineDeals)) return null;
   const fakeSaleTraps = ownProp(raw, 'fakeSaleTraps');
@@ -262,7 +212,7 @@ export function buildRadarIndex(
   payload: CrossPlatformDealRadarResponse | null | undefined
 ): RadarIndex {
   const map = new Map<string, RadarSignal>();
-  if (!isPlainRecord(payload)) return map;
+  if (!isPlainOrDelegatedRecord(payload)) return map;
   const genuineDeals = readBoundedOwnArray(
     ownProp(payload, 'genuineDeals'),
     MAX_RADAR_ITEMS
@@ -277,15 +227,15 @@ export function buildRadarIndex(
   );
   for (let i = 0; i < genuineDeals.length; i += 1) {
     const g = genuineDeals[i];
-    if (!isPlainRecord(g)) continue;
+    if (!isPlainOrDelegatedRecord(g)) continue;
     const slug = normalizeRadarSlug(ownProp(g, 'productSlug'));
     if (!slug) continue;
     const prev = map.get(slug)?.genuineDeal;
-    const prevSavings = isPlainRecord(prev)
+    const prevSavings = isPlainOrDelegatedRecord(prev)
       ? toSafeRadarPct(ownProp(prev, 'savingsVsMedianPct'))
       : 0;
     const nextSavings = toSafeRadarPct(ownProp(g, 'savingsVsMedianPct'));
-    const prevPrice = isPlainRecord(prev)
+    const prevPrice = isPlainOrDelegatedRecord(prev)
       ? toSafeRadarPrice(ownProp(prev, 'priceCurrent'))
       : Number.POSITIVE_INFINITY;
     const nextPrice = toSafeRadarPrice(ownProp(g, 'priceCurrent'));
@@ -304,15 +254,15 @@ export function buildRadarIndex(
   }
   for (let i = 0; i < fakeSaleTraps.length; i += 1) {
     const t = fakeSaleTraps[i];
-    if (!isPlainRecord(t)) continue;
+    if (!isPlainOrDelegatedRecord(t)) continue;
     const slug = normalizeRadarSlug(ownProp(t, 'productSlug'));
     if (!slug) continue;
     const prev = map.get(slug)?.fakeSaleTrap;
-    const prevMarkup = isPlainRecord(prev)
+    const prevMarkup = isPlainOrDelegatedRecord(prev)
       ? toSafeRadarPct(ownProp(prev, 'fakeMarkupPct'))
       : 0;
     const nextMarkup = toSafeRadarPct(ownProp(t, 'fakeMarkupPct'));
-    const prevClaimed = isPlainRecord(prev)
+    const prevClaimed = isPlainOrDelegatedRecord(prev)
       ? toSafeRadarPct(ownProp(prev, 'claimedDiscountPct'), 100)
       : 0;
     const nextClaimed = toSafeRadarPct(ownProp(t, 'claimedDiscountPct'), 100);
@@ -332,11 +282,11 @@ export function buildRadarIndex(
   }
   for (let i = 0; i < priceSpreadLeaders.length; i += 1) {
     const sp = priceSpreadLeaders[i];
-    if (!isPlainRecord(sp)) continue;
+    if (!isPlainOrDelegatedRecord(sp)) continue;
     const slug = normalizeRadarSlug(ownProp(sp, 'productSlug'));
     if (!slug) continue;
     const prev = map.get(slug)?.priceSpread;
-    const prevSpread = isPlainRecord(prev)
+    const prevSpread = isPlainOrDelegatedRecord(prev)
       ? toSafeRadarPct(ownProp(prev, 'spreadPct'))
       : 0;
     const nextSpread = toSafeRadarPct(ownProp(sp, 'spreadPct'));
@@ -364,17 +314,17 @@ export function buildRadarIndex(
       verdict,
       ...(signalCurrency ? { currency: signalCurrency } : {}),
       savingsPct: normalizeZero(
-        isPlainRecord(sig.genuineDeal)
+        isPlainOrDelegatedRecord(sig.genuineDeal)
           ? toSafeRadarPct(ownProp(sig.genuineDeal, 'savingsVsMedianPct'))
           : 0
       ),
       fakeMarkupPct: normalizeZero(
-        isPlainRecord(sig.fakeSaleTrap)
+        isPlainOrDelegatedRecord(sig.fakeSaleTrap)
           ? toSafeRadarPct(ownProp(sig.fakeSaleTrap, 'fakeMarkupPct'))
           : 0
       ),
       spreadPct: normalizeZero(
-        isPlainRecord(sig.priceSpread)
+        isPlainOrDelegatedRecord(sig.priceSpread)
           ? toSafeRadarPct(ownProp(sig.priceSpread, 'spreadPct'))
           : 0
       ),
@@ -404,19 +354,19 @@ export function getRadarSignal(
   if (isNativeMap(index)) {
     try {
       const found = Map.prototype.get.call(index, safeSlug);
-      return isPlainRecord(found)
+      return isPlainOrDelegatedRecord(found)
         ? (found as unknown as RadarSignal)
         : EMPTY_RADAR_SIGNAL;
     } catch {
       return EMPTY_RADAR_SIGNAL;
     }
   }
-  if (isPlainRecord(index)) {
+  if (isPlainOrDelegatedRecord(index)) {
     const getFn = ownProp(index, 'get');
     if (typeof getFn === 'function') {
       try {
         const found = (getFn as (key: string) => unknown).call(index, safeSlug);
-        return isPlainRecord(found)
+        return isPlainOrDelegatedRecord(found)
           ? (found as unknown as RadarSignal)
           : EMPTY_RADAR_SIGNAL;
       } catch {

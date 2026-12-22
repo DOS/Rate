@@ -1,3 +1,4 @@
+import { setOwnProperty } from './client-guards';
 // DOS/Rate#3148: the info and tool pages in the sitemap carry a fixed content date.
 // It is the day the page content last changed, not the build or request time, so
 // crawlers see a stable lastmod that only moves when someone edits the page. Bump the
@@ -27,19 +28,6 @@ const STATIC_PAGE_ENTRIES: readonly (readonly [string, string])[] = [
 const STATIC_PAGE_LAST_MODIFIED_MAP: ReadonlyMap<string, string> = new Map(
   STATIC_PAGE_ENTRIES
 );
-
-function setOwnProperty<T extends object>(
-  target: T,
-  key: PropertyKey,
-  value: unknown
-): void {
-  const desc = Object.create(null) as PropertyDescriptor;
-  desc.value = value;
-  desc.writable = true;
-  desc.enumerable = true;
-  desc.configurable = true;
-  Object.defineProperty(target, key, desc);
-}
 
 function buildStaticPageRecord(): Readonly<Record<string, string>> {
   const record = Object.create(null) as Record<string, string>;

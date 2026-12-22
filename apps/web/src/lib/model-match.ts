@@ -1,3 +1,11 @@
+import {
+  appendItem,
+  isPlainOrDelegatedRecord,
+  normalizeZero,
+  safeIsArray,
+  sanitizeLoneSurrogates,
+  setOwnProperty,
+} from './client-guards';
 /**
  * Ranks catalogue search candidates against a listing title or a keyword, so
  * a lookup picks the model the title names and not one that only contains it:
@@ -20,10 +28,6 @@ const MAX_CANDIDATES_SCAN = 5_000;
 const MAX_MODEL_TOKENS = 256;
 
 const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
-const HAS_LONE_SURROGATE_RE =
-  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
-const LONE_SURROGATE_GLOBAL_RE =
-  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
 
 /** Words that make a different model when added to a model name. */
 const MODEL_SUFFIXES: ReadonlySet<string> = new Set([
@@ -67,54 +71,13 @@ const FOUR_FIVE_G_COMBO_RE = /\b(?:4\s?g\/5\s?g|5\s?g\/4\s?g)\b/i;
 const CANDIDATE_FIVE_G_RE = /\b5 ?g\b/i;
 const TRAILING_5G_KEY_RE = /-5g$/;
 
-function safeIsArray(value: unknown): value is readonly unknown[] {
-  try {
-    return Array.isArray(value);
-  } catch {
-    return false;
-  }
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (value === null || typeof value !== 'object' || safeIsArray(value)) {
-    return false;
-  }
-  try {
-    const proto = Object.getPrototypeOf(value);
-    if (proto === Object.prototype || proto === null) return true;
-    return (
-      Object.getPrototypeOf(proto) === Object.prototype &&
-      !Object.hasOwn(proto, 'constructor')
-    );
-  } catch {
-    return false;
-  }
-}
-
 function ownProp(obj: unknown, key: string): unknown {
-  if (!isPlainRecord(obj) || UNSAFE_KEYS.has(key)) return undefined;
+  if (!isPlainOrDelegatedRecord(obj) || UNSAFE_KEYS.has(key)) return undefined;
   try {
     return Object.hasOwn(obj, key) ? obj[key] : undefined;
   } catch {
     return undefined;
   }
-}
-
-function setOwnProperty<T extends object>(
-  target: T,
-  key: PropertyKey,
-  value: unknown
-): void {
-  const desc = Object.create(null) as PropertyDescriptor;
-  desc.value = value;
-  desc.writable = true;
-  desc.enumerable = true;
-  desc.configurable = true;
-  Object.defineProperty(target, key, desc);
-}
-
-function appendItem<T>(list: T[], item: T): void {
-  setOwnProperty(list, list.length, item);
 }
 
 function isArrayIndexKey(key: string, length: number): boolean {
@@ -164,10 +127,6 @@ function forEachOwnArrayItem(
   }
 }
 
-function normalizeZero(value: number): number {
-  return Object.is(value, -0) ? 0 : value;
-}
-
 function truncateUtf16Safe(value: string, maxUnits: number): string {
   if (maxUnits <= 0) return '';
   if (value.length <= maxUnits) return value;
@@ -177,11 +136,6 @@ function truncateUtf16Safe(value: string, maxUnits: number): string {
     end -= 1;
   }
   return value.slice(0, end);
-}
-
-function sanitizeLoneSurrogates(value: string): string {
-  if (!HAS_LONE_SURROGATE_RE.test(value)) return value;
-  return value.replace(LONE_SURROGATE_GLOBAL_RE, '');
 }
 
 function sanitizeBoundedText(value: string, maxLen = MAX_TEXT_LEN): string {
@@ -363,7 +317,7 @@ export function rankModelCandidates<T extends ModelCandidate>(
   let seqIndex = 0;
 
   forEachOwnArrayItem(candidates, (item) => {
-    if (!isPlainRecord(item)) return;
+    if (!isPlainOrDelegatedRecord(item)) return;
     const candidate = item as T;
     const text = candidateText(candidate);
     const tokens = modelTokens(text);

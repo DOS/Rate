@@ -1,3 +1,4 @@
+import { sanitizeLoneSurrogates } from './client-guards';
 /**
  * City names inside a stored free-text field (a hosting provider's datacenter
  * location is `Hà Nội / TP.HCM`). vi keeps the stored text; en reads the
@@ -6,15 +7,6 @@
  * Kept apart from `place-details.ts` so only server code that renders stored
  * text carries these tables, never a client bundle.
  */
-const HAS_LONE_SURROGATE_RE =
-  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
-const LONE_SURROGATE_GLOBAL_RE =
-  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
-
-function sanitizeLoneSurrogates(value: string): string {
-  if (!HAS_LONE_SURROGATE_RE.test(value)) return value;
-  return value.replace(LONE_SURROGATE_GLOBAL_RE, '');
-}
 
 const CITY_TEXT_PATTERNS: ReadonlyArray<readonly [RegExp, string]> = [
   [

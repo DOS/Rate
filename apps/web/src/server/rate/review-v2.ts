@@ -23,6 +23,7 @@ import {
   type AuthenticatedRateRequest,
   type RpcRejection,
 } from './request-auth';
+import { isPlainRecord, normalizeZero, safeIsArray } from '@/lib/client-guards';
 
 const LEGACY_CRITERIA_KEYS = [
   'screen',
@@ -58,14 +59,6 @@ function isUnsafeObjectKey(key: string): boolean {
   );
 }
 
-function safeIsArray(value: unknown): value is readonly unknown[] {
-  try {
-    return Array.isArray(value);
-  } catch {
-    return false;
-  }
-}
-
 function safeObjectKeys(value: object): string[] {
   try {
     return Object.keys(value);
@@ -78,10 +71,6 @@ function isArrayIndexKey(key: string): boolean {
   if (!ARRAY_INDEX_REGEX.test(key)) return false;
   const idx = Number(key);
   return Number.isSafeInteger(idx) && idx >= 0 && idx < 4_294_967_295;
-}
-
-function normalizeZero(value: number): number {
-  return value === 0 ? 0 : value;
 }
 
 function hasLoneSurrogate(value: string): boolean {
@@ -134,18 +123,6 @@ function truncateUtf16Safe(value: string, maxLen: number): string {
     end -= 1;
   }
   return value.slice(0, end);
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (!value || typeof value !== 'object' || safeIsArray(value)) {
-    return false;
-  }
-  try {
-    const proto = Object.getPrototypeOf(value);
-    return proto === Object.prototype || proto === null;
-  } catch {
-    return false;
-  }
 }
 
 function ownProp(obj: unknown, key: string): unknown {

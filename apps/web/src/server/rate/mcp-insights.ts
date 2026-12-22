@@ -87,6 +87,11 @@ import {
   withRateDataCache,
 } from './cache-tags';
 import type { MasterProductPointsData } from './product-points';
+import {
+  isPlainRecord,
+  safeIsArray,
+  setSafeOwnProperty,
+} from '@/lib/client-guards';
 
 const CANONICAL_RATE_ORIGIN = 'https://rate.vn';
 const AUTOMATED_BENCHMARK_METHODOLOGY_URL =
@@ -197,26 +202,6 @@ function isUnsafeObjectKey(key: string): boolean {
   return typeof key !== 'string' || UNSAFE_OBJECT_KEYS.has(key.toLowerCase());
 }
 
-function safeIsArray(value: unknown): value is readonly unknown[] {
-  try {
-    return Array.isArray(value);
-  } catch {
-    return false;
-  }
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (value === null || typeof value !== 'object' || safeIsArray(value)) {
-    return false;
-  }
-  try {
-    const proto = Object.getPrototypeOf(value);
-    return proto === Object.prototype || proto === null;
-  } catch {
-    return false;
-  }
-}
-
 function safeGetOwn(record: unknown, key: string): unknown {
   if (!isPlainRecord(record) || isUnsafeObjectKey(key)) return undefined;
   try {
@@ -224,20 +209,6 @@ function safeGetOwn(record: unknown, key: string): unknown {
   } catch {
     return undefined;
   }
-}
-
-function setOwnProperty(
-  target: Record<string, unknown>,
-  key: string,
-  value: unknown
-): void {
-  if (isUnsafeObjectKey(key)) return;
-  const desc = Object.create(null) as PropertyDescriptor;
-  desc.value = value;
-  desc.writable = true;
-  desc.enumerable = true;
-  desc.configurable = true;
-  Object.defineProperty(target, key, desc);
 }
 
 function normalizeFiniteNumber(value: number): number {
@@ -697,7 +668,7 @@ function deepSanitizeWellFormed<T>(value: T, depth = 0): T {
     if (isUnsafeObjectKey(key)) continue;
     const rawVal = safeGetOwn(value, key);
     if (rawVal === undefined) continue;
-    setOwnProperty(
+    setSafeOwnProperty(
       out,
       toWellFormedString(key),
       deepSanitizeWellFormed(rawVal, depth + 1)

@@ -120,6 +120,7 @@ import type {
   ComboCartApiStoreGroup,
   ComboCartOrchestrationResult,
 } from '@/server/rate/combo-cart';
+import { isNonBuiltinRecord, safeIsArray } from './client-guards';
 
 export const CANONICAL_RATE_ORIGIN = 'https://rate.vn';
 export const MARKDOWN_NEGOTIATED_HEADER = 'x-rate-markdown-negotiated';
@@ -579,14 +580,6 @@ const MAX_PLACE_CUSTOM_FIELD_ROWS = 16;
 const MAX_PLACE_RELATIONS = 8;
 const MAX_PLACE_RELATIONS_PER_ROLE = 4;
 
-function safeIsArray(value: unknown): value is readonly unknown[] {
-  try {
-    return Array.isArray(value);
-  } catch {
-    return false;
-  }
-}
-
 function isNonGlobalIpv4Host(rawHost: string): boolean {
   const match = IPV4_QUAD_RE.exec(rawHost);
   if (!match) return false;
@@ -604,27 +597,6 @@ function isNonGlobalIpv4Host(rawHost: string): boolean {
   if (a === 198 && b === 51 && c === 100) return true;
   if (a === 203 && b === 0 && c === 113) return true;
   return false;
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (typeof value !== 'object' || value === null) return false;
-  try {
-    if (
-      Array.isArray(value) ||
-      value instanceof Date ||
-      value instanceof RegExp ||
-      value instanceof Map ||
-      value instanceof Set ||
-      value instanceof Error
-    ) {
-      return false;
-    }
-    // Touch getPrototypeOf so revoked Proxies fail closed without throwing.
-    Object.getPrototypeOf(value);
-    return true;
-  } catch {
-    return false;
-  }
 }
 
 function ownProp(obj: unknown, key: string): unknown {
@@ -798,7 +770,7 @@ function collectPlaceRelationLines(options: {
   let forwardList: unknown[];
   if (safeIsArray(rawRelations)) {
     forwardList = safeDenseArray<unknown>(rawRelations, 32);
-  } else if (isPlainRecord(rawRelations)) {
+  } else if (isNonBuiltinRecord(rawRelations)) {
     forwardList = safeDenseArray<unknown>(ownProp(rawRelations, 'forward'), 32);
   } else {
     return { lines, chainNamesLower };
@@ -819,7 +791,7 @@ function collectPlaceRelationLines(options: {
 
   for (const rel of forwardList) {
     if (totalAccepted >= MAX_PLACE_RELATIONS) break;
-    if (!isPlainRecord(rel)) continue;
+    if (!isNonBuiltinRecord(rel)) continue;
     const rawRelType = ownProp(rel, 'relation_type');
     if (
       typeof rawRelType !== 'string' ||
@@ -829,7 +801,7 @@ function collectPlaceRelationLines(options: {
     }
     const label = PLACE_RELATION_LABELS[rawRelType]!;
     const rawItem = ownProp(rel, 'item');
-    if (!isPlainRecord(rawItem)) continue;
+    if (!isNonBuiltinRecord(rawItem)) continue;
 
     const targetName = sanitizePlaceText(ownProp(rawItem, 'name'), 120);
     if (!targetName) continue;
@@ -920,7 +892,7 @@ function buildPlaceTruthLines(options: {
   readonly itemRelations?: ItemRelationsJsonLdInput;
 }): string[] {
   const { product, categorySlug, locale } = options;
-  const safePlaceDetail = isPlainRecord(options.placeDetail)
+  const safePlaceDetail = isNonBuiltinRecord(options.placeDetail)
     ? (options.placeDetail as unknown as PlaceDetail)
     : null;
 
@@ -1059,11 +1031,11 @@ function buildPlaceTruthLines(options: {
     }
   }
   const rawSpecs = ownProp(product, 'specifications');
-  const rawCustomFields = isPlainRecord(rawSpecs)
+  const rawCustomFields = isNonBuiltinRecord(rawSpecs)
     ? ownProp(rawSpecs, 'custom_fields')
     : undefined;
   let customFallbackStarRating: number | null = null;
-  if (facts.safeStarRating === null && isPlainRecord(rawCustomFields)) {
+  if (facts.safeStarRating === null && isNonBuiltinRecord(rawCustomFields)) {
     const rawCustomStar = ownProp(rawCustomFields, 'star_rating');
     const parsedCustomStar =
       typeof rawCustomStar === 'number'
@@ -1096,7 +1068,7 @@ function buildPlaceTruthLines(options: {
     }
   }
 
-  if (isPlainRecord(rawCustomFields)) {
+  if (isNonBuiltinRecord(rawCustomFields)) {
     let customRows: ReturnType<typeof buildCustomFieldDisplayRows> = [];
     try {
       customRows = buildCustomFieldDisplayRows(
@@ -1415,13 +1387,13 @@ function formatSafePercent(
 }
 
 export function renderDealsMarkdown(input: RenderDealsMarkdownInput): string {
-  const safeInput = isPlainRecord(input) ? input : null;
+  const safeInput = isNonBuiltinRecord(input) ? input : null;
   const rawLocale = safeInput ? ownProp(safeInput, 'locale') : null;
   const locale = normalizeRateLocale(
     typeof rawLocale === 'string' ? rawLocale : null
   );
   const rawRadar = safeInput ? ownProp(safeInput, 'radar') : null;
-  const radar = isPlainRecord(rawRadar) ? rawRadar : null;
+  const radar = isNonBuiltinRecord(rawRadar) ? rawRadar : null;
   const rawObservedAt = safeInput ? ownProp(safeInput, 'observedAt') : null;
   const rawGeneratedAt = radar ? ownProp(radar, 'generatedAt') : null;
   const observedAt =
@@ -1441,7 +1413,9 @@ export function renderDealsMarkdown(input: RenderDealsMarkdownInput): string {
   const rawUserRatings = safeInput
     ? ownProp(safeInput, 'userRatingsBySlug')
     : null;
-  const userRatingsMap = isPlainRecord(rawUserRatings) ? rawUserRatings : null;
+  const userRatingsMap = isNonBuiltinRecord(rawUserRatings)
+    ? rawUserRatings
+    : null;
 
   const categoryFilter =
     sanitizeMarkdownPlain(
@@ -1465,15 +1439,15 @@ export function renderDealsMarkdown(input: RenderDealsMarkdownInput): string {
   const genuineDealsAll = safeDenseArray<CrossPlatformDealRadarItem>(
     radar ? ownProp(radar, 'genuineDeals') : null,
     50
-  ).filter((entry) => isPlainRecord(entry));
+  ).filter((entry) => isNonBuiltinRecord(entry));
   const fakeSaleTrapsAll = safeDenseArray<CrossPlatformDealRadarItem>(
     radar ? ownProp(radar, 'fakeSaleTraps') : null,
     50
-  ).filter((entry) => isPlainRecord(entry));
+  ).filter((entry) => isNonBuiltinRecord(entry));
   const priceSpreadLeadersAll = safeDenseArray<CrossPlatformPriceSpreadItem>(
     radar ? ownProp(radar, 'priceSpreadLeaders') : null,
     50
-  ).filter((entry) => isPlainRecord(entry));
+  ).filter((entry) => isNonBuiltinRecord(entry));
 
   const lines: string[] = [
     '# Rate.vn - Cross-Platform Deal Radar',
@@ -1742,7 +1716,7 @@ const CAUTION_BADGE_REASONS: ReadonlySet<string> = new Set([
 ]);
 
 function formatComboBadgeLabel(rawBadge: unknown): string {
-  if (!isPlainRecord(rawBadge)) return 'Unverified';
+  if (!isNonBuiltinRecord(rawBadge)) return 'Unverified';
   if (
     ownProp(rawBadge, 'verifiedSafe') === true &&
     ownProp(rawBadge, 'badgeCode') === 'verified_safe'
@@ -1788,7 +1762,7 @@ function formatComboDealRadarCell(
   rawRadar: unknown,
   locale: SupportedRateLocale
 ): string {
-  if (!isPlainRecord(rawRadar)) return 'N/A';
+  if (!isNonBuiltinRecord(rawRadar)) return 'N/A';
   const verdict = ownProp(rawRadar, 'verdict');
   if (verdict === 'genuine_deal') {
     const savingsPct = finiteNumberOrNull(ownProp(rawRadar, 'savingsPct'));
@@ -1823,7 +1797,7 @@ function appendComboPlanLines(
   locale: SupportedRateLocale
 ): void {
   lines.push(`## ${heading}`, '');
-  if (!isPlainRecord(rawPlan)) {
+  if (!isNonBuiltinRecord(rawPlan)) {
     lines.push(
       'No qualifying plan available under the active trust and store constraints.',
       ''
@@ -1858,7 +1832,7 @@ function appendComboPlanLines(
   const storeGroups = safeDenseArray<ComboCartApiStoreGroup>(
     ownProp(rawPlan, 'storeGroups'),
     10
-  ).filter((group) => isPlainRecord(group));
+  ).filter((group) => isNonBuiltinRecord(group));
   if (storeGroups.length > 0) {
     lines.push(
       '| Store | Platform | Trust | Badge | Items | Subtotal | Shipping | Store Total |',
@@ -1896,7 +1870,7 @@ function appendComboPlanLines(
   const allocations = safeDenseArray<ComboCartApiSelectedAllocation>(
     ownProp(rawPlan, 'allocations'),
     10
-  ).filter((alloc) => isPlainRecord(alloc));
+  ).filter((alloc) => isNonBuiltinRecord(alloc));
   if (allocations.length > 0) {
     lines.push('### Item Allocations', '');
     lines.push(
@@ -1933,7 +1907,7 @@ function appendComboPlanLines(
 export function renderComboCartMarkdown(
   input: RenderComboCartMarkdownInput
 ): string {
-  const safeInput = isPlainRecord(input) ? input : null;
+  const safeInput = isNonBuiltinRecord(input) ? input : null;
   const rawLocale = safeInput ? ownProp(safeInput, 'locale') : null;
   const locale = normalizeRateLocale(
     typeof rawLocale === 'string' ? rawLocale : null
@@ -1945,11 +1919,11 @@ export function renderComboCartMarkdown(
     ) || 'N/A';
   const rawResult = safeInput ? ownProp(safeInput, 'result') : null;
   const resultRecord =
-    isPlainRecord(rawResult) && ownProp(rawResult, 'ok') === true
+    isNonBuiltinRecord(rawResult) && ownProp(rawResult, 'ok') === true
       ? rawResult
       : null;
   const rawData = resultRecord ? ownProp(resultRecord, 'data') : null;
-  const data = isPlainRecord(rawData) ? rawData : null;
+  const data = isNonBuiltinRecord(rawData) ? rawData : null;
 
   if (!data) {
     return finalizeMarkdown([
@@ -1983,7 +1957,7 @@ export function renderComboCartMarkdown(
   }
 
   const rawQuery = ownProp(data, 'query');
-  const queryRec = isPlainRecord(rawQuery) ? rawQuery : null;
+  const queryRec = isNonBuiltinRecord(rawQuery) ? rawQuery : null;
   const queryItems = safeDenseArray<string>(
     queryRec ? ownProp(queryRec, 'items') : null,
     5
@@ -2028,7 +2002,7 @@ export function renderComboCartMarkdown(
     .map((s) => sanitizeMarkdownCell(s, 120))
     .filter(Boolean);
   const rawDiag = ownProp(data, 'diagnostics');
-  const diagRec = isPlainRecord(rawDiag) ? rawDiag : null;
+  const diagRec = isNonBuiltinRecord(rawDiag) ? rawDiag : null;
   const searchComplete = diagRec
     ? ownProp(diagRec, 'searchComplete') === true
     : false;
@@ -2051,8 +2025,8 @@ export function renderComboCartMarkdown(
     '',
     '## Optimization Summary',
     '',
-    `- Plan A (Single-Store Best): ${isPlainRecord(singleStoreBest) ? formatComboVnd(ownProp(singleStoreBest, 'totalVnd'), locale) : 'Unavailable'}`,
-    `- Plan B (Multi-Store Optimal): ${isPlainRecord(multiStoreOptimal) ? `${formatComboVnd(ownProp(multiStoreOptimal, 'totalVnd'), locale)} (${finiteNonNegativeInt(ownProp(multiStoreOptimal, 'distinctStoreCount'))} stores)` : 'Unavailable'}`,
+    `- Plan A (Single-Store Best): ${isNonBuiltinRecord(singleStoreBest) ? formatComboVnd(ownProp(singleStoreBest, 'totalVnd'), locale) : 'Unavailable'}`,
+    `- Plan B (Multi-Store Optimal): ${isNonBuiltinRecord(multiStoreOptimal) ? `${formatComboVnd(ownProp(multiStoreOptimal, 'totalVnd'), locale)} (${finiteNonNegativeInt(ownProp(multiStoreOptimal, 'distinctStoreCount'))} stores)` : 'Unavailable'}`,
     `- Savings vs Single-Store: ${savingsVnd} (${savingsPct})`,
     `- Cheapest Per-Item Subtotal: ${cheapestSubtotal}`,
     `- Search Completeness: ${searchComplete ? 'Exhaustive' : 'Bounded'}`,
@@ -2069,7 +2043,7 @@ export function renderComboCartMarkdown(
   const items = safeDenseArray<Record<string, unknown>>(
     ownProp(data, 'items'),
     10
-  ).filter((item) => isPlainRecord(item));
+  ).filter((item) => isNonBuiltinRecord(item));
   if (items.length > 0) {
     lines.push('## Items Audited', '');
     lines.push(
@@ -2124,7 +2098,7 @@ export function renderComboCartMarkdown(
   const badges = safeDenseArray<ComboCartApiMerchantBadge>(
     ownProp(data, 'merchantBadges'),
     10
-  ).filter((badge) => isPlainRecord(badge));
+  ).filter((badge) => isNonBuiltinRecord(badge));
   if (badges.length > 0) {
     lines.push('## Merchant Trust Audits', '');
     lines.push(
@@ -2277,7 +2251,7 @@ function readMappedItemSlug(
       const lower = cleanSlug.toLowerCase();
       if (lower !== cleanSlug) candidate = itemSlugs.get(lower);
     }
-  } else if (isPlainRecord(itemSlugs)) {
+  } else if (isNonBuiltinRecord(itemSlugs)) {
     candidate = ownProp(itemSlugs, cleanSlug);
     if (candidate === undefined) {
       const lower = cleanSlug.toLowerCase();
@@ -2299,7 +2273,7 @@ export interface RenderCategoryMarkdownInput {
 export function renderCategoryMarkdown(
   input: RenderCategoryMarkdownInput
 ): string {
-  const safeInput = isPlainRecord(input) ? input : null;
+  const safeInput = isNonBuiltinRecord(input) ? input : null;
   const rawLocale = safeInput ? ownProp(safeInput, 'locale') : undefined;
   const locale = normalizeRateLocale(
     typeof rawLocale === 'string' ? rawLocale : undefined
@@ -2321,7 +2295,7 @@ export function renderCategoryMarkdown(
   );
   const rawItemSlugs = safeInput ? ownProp(safeInput, 'itemSlugs') : undefined;
   const itemSlugsMap =
-    rawItemSlugs instanceof Map || isPlainRecord(rawItemSlugs)
+    rawItemSlugs instanceof Map || isNonBuiltinRecord(rawItemSlugs)
       ? (rawItemSlugs as MarkdownItemSlugMap)
       : null;
   const rawTotalCount = safeInput
@@ -2338,7 +2312,7 @@ export function renderCategoryMarkdown(
     [];
   const seenCanonicalTargets = new Set<string>();
   for (const product of rawProducts) {
-    if (!isPlainRecord(product)) continue;
+    if (!isNonBuiltinRecord(product)) continue;
     const catSlug = getMasterProductCategorySlug(product);
     const rawItemSlug = ownProp(product, 'item_slug');
     const rawSlug = ownProp(product, 'slug');
@@ -2518,17 +2492,19 @@ function buildProductOriginMarkdownLines(options: {
   readonly canonicalUrl: string;
 }): string[] {
   const { originProfile, locale, canonicalUrl } = options;
-  if (!isPlainRecord(originProfile)) return [];
+  if (!isNonBuiltinRecord(originProfile)) return [];
 
   const identifiers = safeDenseArray<ProductIdentifierRecord>(
     ownProp(originProfile, 'identifiers'),
     50
-  ).filter((entry): entry is ProductIdentifierRecord => isPlainRecord(entry));
+  ).filter((entry): entry is ProductIdentifierRecord =>
+    isNonBuiltinRecord(entry)
+  );
   const certifications = safeDenseArray<ProductCertificationRecord>(
     ownProp(originProfile, 'certifications'),
     50
   ).filter((entry): entry is ProductCertificationRecord =>
-    isPlainRecord(entry)
+    isNonBuiltinRecord(entry)
   );
   const rawStandalone = ownProp(originProfile, 'originProfile');
   const rawAttestation = ownProp(originProfile, 'attestation');
@@ -2536,10 +2512,10 @@ function buildProductOriginMarkdownLines(options: {
   const safeProfile: ProductOriginProfile = {
     identifiers,
     certifications,
-    originProfile: isPlainRecord(rawStandalone)
+    originProfile: isNonBuiltinRecord(rawStandalone)
       ? (rawStandalone as unknown as ProductOriginProfile['originProfile'])
       : null,
-    attestation: isPlainRecord(rawAttestation)
+    attestation: isNonBuiltinRecord(rawAttestation)
       ? (rawAttestation as unknown as ProductOriginProfile['attestation'])
       : null,
     schemaReady: Boolean(ownProp(originProfile, 'schemaReady')),
@@ -2654,7 +2630,7 @@ function buildProductOriginMarkdownLines(options: {
     detailLines.push('- Regulatory Certifications:', ...certLines);
   }
 
-  if (isPlainRecord(rawAttestation)) {
+  if (isNonBuiltinRecord(rawAttestation)) {
     const uid = normalizeHex32(ownProp(rawAttestation, 'attestationUid'));
     const network = getDosChainNetworkFromChainId(
       ownProp(rawAttestation, 'chainId')
@@ -2808,7 +2784,7 @@ export function renderProductMarkdown(
   );
 
   for (const cit of denseCitations) {
-    if (!isPlainRecord(cit)) continue;
+    if (!isNonBuiltinRecord(cit)) continue;
     const citName =
       escapeMarkdownText(ownProp(cit, 'sourceName'), 80) ||
       escapeMarkdownText(ownProp(cit, 'sourceSlug'), 80);
@@ -2877,7 +2853,7 @@ export function renderProductMarkdown(
         `- ${label}: ${isSubj ? notRatedLabel : formatMarkdownStars5(null, locale)}`
       );
     }
-  } else if (isPlainRecord(criteriaObj)) {
+  } else if (isNonBuiltinRecord(criteriaObj)) {
     const criterionMeta = new Map(
       getRatingCriteria(categorySlug).map((c) => [c.key, c.label[locale]])
     );
@@ -3011,7 +2987,7 @@ export function renderProductMarkdown(
     lines.push('## Variants', '');
     const variantCount = denseVariants.length;
     for (const v of denseVariants.slice(0, 10)) {
-      if (!isPlainRecord(v)) continue;
+      if (!isNonBuiltinRecord(v)) continue;
       const vSlug = ownProp(v, 'slug');
       const vLabel = ownProp(v, 'label');
       if (typeof vSlug !== 'string' || !isValidMarkdownSlug(vSlug, 120)) {
@@ -3046,7 +3022,7 @@ export function renderProductMarkdown(
   }
 
   const keySpecs: unknown = ownProp(product, 'key_specs');
-  if (isPlainRecord(keySpecs)) {
+  if (isNonBuiltinRecord(keySpecs)) {
     const entries: Array<[string, string | number | boolean]> = [];
     let specKeys: string[] = [];
     try {
@@ -3097,7 +3073,7 @@ export function renderProductMarkdown(
   const isChainOrBankCategory =
     categorySlug === 'chains' || categorySlug === 'banks';
   const rawChainBranches =
-    isChainOrBankCategory && isPlainRecord(input.chainBranches)
+    isChainOrBankCategory && isNonBuiltinRecord(input.chainBranches)
       ? input.chainBranches
       : null;
   if (rawChainBranches) {
@@ -3736,7 +3712,7 @@ export interface RenderMethodologyMarkdownInput {
 export function renderMethodologyMarkdown(
   options: RenderMethodologyMarkdownInput
 ): string {
-  const safeOpts = isPlainRecord(options) ? options : null;
+  const safeOpts = isNonBuiltinRecord(options) ? options : null;
   const rawLocale = safeOpts ? ownProp(safeOpts, 'locale') : undefined;
   const locale = normalizeRateLocale(
     typeof rawLocale === 'string' ? rawLocale : undefined
@@ -3793,7 +3769,7 @@ export function renderMethodologyMarkdown(
   if (tiers.length > 0) {
     lines.push(`## ${tiersTitle}`, '');
     for (const tier of tiers) {
-      if (!isPlainRecord(tier)) continue;
+      if (!isNonBuiltinRecord(tier)) continue;
       const tierTitle = escapeMarkdownText(ownProp(tier, 'title'), 200);
       const tierDesc = escapeMarkdownText(ownProp(tier, 'desc'), 1500);
       if (!tierTitle && !tierDesc) continue;
@@ -3810,7 +3786,7 @@ export function renderMethodologyMarkdown(
   }
 
   for (const bench of benchmarks) {
-    if (!isPlainRecord(bench)) continue;
+    if (!isNonBuiltinRecord(bench)) continue;
     const rawSlug = ownProp(bench, 'slug');
     const cleanSlug =
       typeof rawSlug === 'string' &&
@@ -4421,7 +4397,7 @@ export interface RenderCategoriesDirectoryMarkdownInput {
 export function renderCategoriesDirectoryMarkdown(
   input: RenderCategoriesDirectoryMarkdownInput
 ): string {
-  const safeInput = isPlainRecord(input) ? input : null;
+  const safeInput = isNonBuiltinRecord(input) ? input : null;
   const rawLocale = safeInput ? ownProp(safeInput, 'locale') : undefined;
   const locale = normalizeRateLocale(
     typeof rawLocale === 'string' ? rawLocale : undefined
@@ -4457,7 +4433,7 @@ export function renderCategoriesDirectoryMarkdown(
   let populatedCount = 0;
 
   for (const item of rawCategories) {
-    if (!isPlainRecord(item)) continue;
+    if (!isNonBuiltinRecord(item)) continue;
     const rawSlug = ownProp(item, 'slug');
     if (typeof rawSlug !== 'string') continue;
     const slug = rawSlug.trim().toLowerCase();
@@ -4567,7 +4543,7 @@ function buildChainBranchesSummaryLines(
   }> = [];
   const seenBranchSlugs = new Set<string>();
   for (const entry of rawBranches) {
-    if (!isPlainRecord(entry)) continue;
+    if (!isNonBuiltinRecord(entry)) continue;
     const rawSlug = ownProp(entry, 'slug');
     if (typeof rawSlug !== 'string' || !isValidMarkdownSlug(rawSlug, 120)) {
       continue;
@@ -4644,7 +4620,7 @@ function buildChainBranchesSummaryLines(
 
   const provinceSummaries: string[] = [];
   for (const provEntry of rawProvinces) {
-    if (!isPlainRecord(provEntry)) continue;
+    if (!isNonBuiltinRecord(provEntry)) continue;
     const code = ownProp(provEntry, 'code');
     const count = ownProp(provEntry, 'count');
     if (
@@ -4766,7 +4742,7 @@ export interface RenderChainsDirectoryMarkdownInput {
 export function renderChainsDirectoryMarkdown(
   input: RenderChainsDirectoryMarkdownInput
 ): string {
-  const safeInput = isPlainRecord(input) ? input : null;
+  const safeInput = isNonBuiltinRecord(input) ? input : null;
   const rawLocale = safeInput ? ownProp(safeInput, 'locale') : undefined;
   const locale = normalizeRateLocale(
     typeof rawLocale === 'string' ? rawLocale : undefined
@@ -4798,12 +4774,12 @@ export function renderChainsDirectoryMarkdown(
   const rawBranchCounts = safeInput
     ? ownProp(safeInput, 'branchCountsBySlug')
     : undefined;
-  const branchCountsMap = isPlainRecord(rawBranchCounts)
+  const branchCountsMap = isNonBuiltinRecord(rawBranchCounts)
     ? rawBranchCounts
     : null;
   const rawItemSlugs = safeInput ? ownProp(safeInput, 'itemSlugs') : undefined;
   const itemSlugsMap =
-    rawItemSlugs instanceof Map || isPlainRecord(rawItemSlugs)
+    rawItemSlugs instanceof Map || isNonBuiltinRecord(rawItemSlugs)
       ? (rawItemSlugs as MarkdownItemSlugMap)
       : null;
 
@@ -4817,7 +4793,7 @@ export function renderChainsDirectoryMarkdown(
   let totalSectorBranches = 0;
 
   for (const sector of rawSectors) {
-    if (!isPlainRecord(sector)) continue;
+    if (!isNonBuiltinRecord(sector)) continue;
     const rawSlug = ownProp(sector, 'sector_slug');
     if (typeof rawSlug !== 'string') continue;
     const sectorSlug = rawSlug.trim().toLowerCase();
@@ -4860,7 +4836,7 @@ export function renderChainsDirectoryMarkdown(
   let countedBranchesFromChains = 0;
 
   for (const chain of rawChains) {
-    if (!isPlainRecord(chain)) continue;
+    if (!isNonBuiltinRecord(chain)) continue;
     const rowItemSlug = readSafeMarkdownItemSlug(ownProp(chain, 'item_slug'));
     const rawSlug = ownProp(chain, 'slug');
     const mappedItemSlug =
@@ -5054,7 +5030,7 @@ export interface RenderChainBranchesMarkdownInput {
 export function renderChainBranchesMarkdown(
   input: RenderChainBranchesMarkdownInput
 ): string {
-  const safeInput = isPlainRecord(input) ? input : null;
+  const safeInput = isNonBuiltinRecord(input) ? input : null;
   const rawLocale = safeInput ? ownProp(safeInput, 'locale') : undefined;
   const locale = normalizeRateLocale(
     typeof rawLocale === 'string' ? rawLocale : undefined
@@ -5064,7 +5040,7 @@ export function renderChainBranchesMarkdown(
     64
   );
   const rawChain = safeInput ? ownProp(safeInput, 'chain') : undefined;
-  const chainRec = isPlainRecord(rawChain) ? rawChain : null;
+  const chainRec = isNonBuiltinRecord(rawChain) ? rawChain : null;
   const rawSlug = chainRec ? ownProp(chainRec, 'slug') : undefined;
   const safeSlug =
     typeof rawSlug === 'string' && isValidMarkdownSlug(rawSlug, 120)
@@ -5085,7 +5061,7 @@ export function renderChainBranchesMarkdown(
     : `${CANONICAL_RATE_ORIGIN}/${chainCategory}`;
 
   const rawPayload = safeInput ? ownProp(safeInput, 'payload') : undefined;
-  const payloadRec = isPlainRecord(rawPayload) ? rawPayload : null;
+  const payloadRec = isNonBuiltinRecord(rawPayload) ? rawPayload : null;
   const rawTotal = payloadRec ? ownProp(payloadRec, 'total') : undefined;
   const rawBranches = payloadRec
     ? safeDenseArray<unknown>(ownProp(payloadRec, 'branches'), 50)
@@ -5108,7 +5084,7 @@ export function renderChainBranchesMarkdown(
   }> = [];
   const seenSlugs = new Set<string>();
   for (const entry of rawBranches) {
-    if (!isPlainRecord(entry)) continue;
+    if (!isNonBuiltinRecord(entry)) continue;
     const bSlug = ownProp(entry, 'slug');
     if (typeof bSlug !== 'string' || !isValidMarkdownSlug(bSlug, 120)) {
       continue;
@@ -5196,7 +5172,7 @@ export function renderChainBranchesMarkdown(
 
   const cleanProvinces: Array<{ label: string; count: number }> = [];
   for (const provEntry of rawProvinces) {
-    if (!isPlainRecord(provEntry)) continue;
+    if (!isNonBuiltinRecord(provEntry)) continue;
     const code = ownProp(provEntry, 'code');
     const count = ownProp(provEntry, 'count');
     if (
@@ -5359,7 +5335,7 @@ function formatReviewerTierLabel(raw: unknown): string {
 export function renderRequestsMarkdown(
   input: RenderRequestsMarkdownInput
 ): string {
-  const safeInput = isPlainRecord(input) ? input : null;
+  const safeInput = isNonBuiltinRecord(input) ? input : null;
   const locale = normalizeRateLocale(
     safeInput
       ? (ownProp(safeInput, 'locale') as string | null | undefined)
@@ -5454,7 +5430,7 @@ export function renderRequestsMarkdown(
   }> = [];
 
   for (const entry of rawRequests) {
-    if (!isPlainRecord(entry)) continue;
+    if (!isNonBuiltinRecord(entry)) continue;
     const title = escapeMarkdownText(ownProp(entry, 'requested_title'), 200);
     if (!title) continue;
     const rawCat = ownProp(entry, 'category_slug');
@@ -5489,7 +5465,7 @@ export function renderRequestsMarkdown(
     const requesterRec = ownProp(entry, 'requester');
     let requesterName: string | null = null;
     let requesterSlug: string | null = null;
-    if (isPlainRecord(requesterRec)) {
+    if (isNonBuiltinRecord(requesterRec)) {
       const cleanName = escapeMarkdownText(
         ownProp(requesterRec, 'display_name'),
         80
@@ -5563,7 +5539,7 @@ export function renderRequestsMarkdown(
     identity: string;
   }> = [];
   for (const resp of rawRespondents) {
-    if (!isPlainRecord(resp)) continue;
+    if (!isNonBuiltinRecord(resp)) continue;
     const rawSlug = ownProp(resp, 'slug');
     const lowerSlug =
       typeof rawSlug === 'string' ? rawSlug.trim().toLowerCase() : '';
@@ -5639,7 +5615,7 @@ export interface RenderReviewerProfileMarkdownInput {
 export function renderReviewerProfileMarkdown(
   input: RenderReviewerProfileMarkdownInput
 ): string {
-  const safeInput = isPlainRecord(input) ? input : null;
+  const safeInput = isNonBuiltinRecord(input) ? input : null;
   const locale = normalizeRateLocale(
     safeInput
       ? (ownProp(safeInput, 'locale') as string | null | undefined)
@@ -5650,7 +5626,7 @@ export function renderReviewerProfileMarkdown(
     64
   );
   const rawProfile = safeInput ? ownProp(safeInput, 'profile') : null;
-  const profileRec = isPlainRecord(rawProfile) ? rawProfile : null;
+  const profileRec = isNonBuiltinRecord(rawProfile) ? rawProfile : null;
 
   const rawSlug = profileRec ? ownProp(profileRec, 'slug') : '';
   const cleanSlug =
@@ -5677,7 +5653,7 @@ export function renderReviewerProfileMarkdown(
     ? ownProp(profileRec, 'expertSource')
     : null;
   const isAutomatedSourceProfile =
-    isPlainRecord(rawExpertSource) &&
+    isNonBuiltinRecord(rawExpertSource) &&
     isAutomatedBenchmarkSource({
       sourceKind: ownProp(rawExpertSource, 'sourceKind') as
         string | null | undefined,
@@ -5770,7 +5746,7 @@ export function renderReviewerProfileMarkdown(
   );
 
   const rawMemberStats = profileRec ? ownProp(profileRec, 'memberStats') : null;
-  if (isPlainRecord(rawMemberStats)) {
+  if (isNonBuiltinRecord(rawMemberStats)) {
     const readStat = (key: string): number => {
       const val = ownProp(rawMemberStats, key);
       return typeof val === 'number' && Number.isFinite(val) && val >= 0
@@ -5800,7 +5776,7 @@ export function renderReviewerProfileMarkdown(
     }
   }
 
-  if (isPlainRecord(rawExpertSource)) {
+  if (isNonBuiltinRecord(rawExpertSource)) {
     const sourceName = escapeMarkdownText(
       ownProp(rawExpertSource, 'name'),
       100
@@ -5874,7 +5850,7 @@ export function renderReviewerProfileMarkdown(
   );
   const unlockedAchievements: Array<{ title: string; xpBonus: number }> = [];
   for (const ach of rawAchievements) {
-    if (!isPlainRecord(ach)) continue;
+    if (!isNonBuiltinRecord(ach)) continue;
     if (ownProp(ach, 'unlocked') !== true) continue;
     const title = escapeMarkdownText(ownProp(ach, 'title'), 80);
     if (!title) continue;
@@ -5911,7 +5887,7 @@ export function renderReviewerProfileMarkdown(
     excerpt: string;
   }> = [];
   for (const rev of rawReviews) {
-    if (!isPlainRecord(rev)) continue;
+    if (!isNonBuiltinRecord(rev)) continue;
     const title = escapeMarkdownText(ownProp(rev, 'targetTitle'), 140);
     if (!title) continue;
     const rawHref = ownProp(rev, 'targetHref');
@@ -5974,7 +5950,7 @@ export function renderReviewerProfileMarkdown(
     publishedAt: string | null;
   }> = [];
   for (const entry of rawExpertScores) {
-    if (!isPlainRecord(entry)) continue;
+    if (!isNonBuiltinRecord(entry)) continue;
     const title = escapeMarkdownText(ownProp(entry, 'targetTitle'), 140);
     if (!title) continue;
     const rawHref = ownProp(entry, 'targetHref');

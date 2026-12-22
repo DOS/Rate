@@ -7,6 +7,7 @@ import type {
   CrossPlatformDealRadarItem,
   CrossPlatformPriceSpreadItem,
 } from '@/server/rate/deals';
+import { isPlainOrDelegatedRecord, normalizeZero } from './client-guards';
 
 export type RadarVerdict = 'genuine_deal' | 'fake_sale_trap' | 'none';
 
@@ -30,40 +31,6 @@ const UNSAFE_KEYS: ReadonlySet<string> = new Set([
 const HAS_LONE_SURROGATE_RE =
   /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
 
-function safeIsArray(value: unknown): value is readonly unknown[] {
-  try {
-    return Array.isArray(value);
-  } catch {
-    return false;
-  }
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (value === null || typeof value !== 'object' || safeIsArray(value)) {
-    return false;
-  }
-  let proto: unknown;
-  try {
-    proto = Object.getPrototypeOf(value);
-  } catch {
-    return false;
-  }
-  if (proto === Object.prototype || proto === null) {
-    return true;
-  }
-  if (typeof proto === 'object') {
-    try {
-      return (
-        Object.getPrototypeOf(proto) === Object.prototype &&
-        !Object.hasOwn(proto, 'constructor')
-      );
-    } catch {
-      return false;
-    }
-  }
-  return false;
-}
-
 function ownProp(obj: Record<string, unknown>, key: string): unknown {
   if (UNSAFE_KEYS.has(key)) return undefined;
   try {
@@ -71,10 +38,6 @@ function ownProp(obj: Record<string, unknown>, key: string): unknown {
   } catch {
     return undefined;
   }
-}
-
-function normalizeZero(value: number): number {
-  return Object.is(value, -0) ? 0 : value;
 }
 
 export function toSafeRadarPct(value: unknown, max = 10_000): number {
@@ -113,7 +76,8 @@ export function isMultiPlatformFloor(
   deal: Pick<CrossPlatformDealRadarItem, 'verdict'> | null | undefined
 ): boolean {
   return (
-    isPlainRecord(deal) && ownProp(deal, 'verdict') === 'genuine_all_time_low'
+    isPlainOrDelegatedRecord(deal) &&
+    ownProp(deal, 'verdict') === 'genuine_all_time_low'
   );
 }
 
@@ -129,7 +93,7 @@ export const EMPTY_RADAR_SIGNAL: RadarSignal = Object.freeze({
 
 /** Flat fields used by every Markdown/CSV/JSON export. */
 export function radarExportFields(signal?: RadarSignal | null) {
-  const sig = isPlainRecord(signal) ? signal : null;
+  const sig = isPlainOrDelegatedRecord(signal) ? signal : null;
   return {
     verdict: normalizeRadarVerdict(
       sig ? ownProp(sig, 'verdict') : EMPTY_RADAR_SIGNAL.verdict
@@ -152,7 +116,7 @@ export function radarLabel(
   minSpreadPct = 0,
   locale?: string
 ): string {
-  const sig = isPlainRecord(signal) ? signal : null;
+  const sig = isPlainOrDelegatedRecord(signal) ? signal : null;
   const {
     verdict,
     savingsPct: safeSavingsPct,

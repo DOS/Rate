@@ -22,6 +22,11 @@ import {
 } from './agent-telemetry';
 import { getPlacePhotosAdminClient } from './place-photos';
 import { isSameOriginRequest } from './request-auth';
+import {
+  isPlainRecord,
+  safeIsArray,
+  setSafeOwnProperty,
+} from '@/lib/client-guards';
 
 export const ITEM_VIEW_CALLS_METRIC = 'rate.item_view.calls';
 export const ITEM_VIEW_DURATION_METRIC = 'rate.item_view.duration_ms';
@@ -239,26 +244,6 @@ function hasLoneSurrogate(value: string): boolean {
   return false;
 }
 
-function safeIsArray(value: unknown): value is readonly unknown[] {
-  try {
-    return Array.isArray(value);
-  } catch {
-    return false;
-  }
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (value === null || typeof value !== 'object' || safeIsArray(value)) {
-    return false;
-  }
-  try {
-    const proto = Object.getPrototypeOf(value);
-    return proto === Object.prototype || proto === null;
-  } catch {
-    return false;
-  }
-}
-
 function safeGetOwn(obj: Record<string, unknown>, key: string): unknown {
   if (UNSAFE_KEYS.has(key)) return undefined;
   try {
@@ -268,20 +253,6 @@ function safeGetOwn(obj: Record<string, unknown>, key: string): unknown {
   } catch {
     return undefined;
   }
-}
-
-function setOwnProperty<T extends object>(
-  target: T,
-  key: string,
-  value: unknown
-): void {
-  if (UNSAFE_KEYS.has(key)) return;
-  const desc = Object.create(null) as PropertyDescriptor;
-  desc.value = value;
-  desc.writable = true;
-  desc.enumerable = true;
-  desc.configurable = true;
-  Object.defineProperty(target, key, desc);
 }
 
 function isObjectLike(value: unknown): value is Record<string, unknown> {
@@ -410,12 +381,12 @@ function buildResponseHeaders(
   if (rateLimitCheck) {
     const rlHeaders = buildRateLimitHeaders(rateLimitCheck);
     for (const [k, v] of Object.entries(rlHeaders)) {
-      setOwnProperty(headers, k, v);
+      setSafeOwnProperty(headers, k, v);
     }
   }
   if (extra) {
     for (const [k, v] of Object.entries(extra)) {
-      setOwnProperty(headers, k, v);
+      setSafeOwnProperty(headers, k, v);
     }
   }
   return headers;
@@ -1272,7 +1243,7 @@ function emitItemViewMetrics(
       ? Math.min(MAX_DURATION_MS, Math.max(0, Math.round(durationMs)))
       : 0;
   const attrs: Record<string, string> = {};
-  setOwnProperty(attrs, 'outcome', safeOutcome);
+  setSafeOwnProperty(attrs, 'outcome', safeOutcome);
   const sink = customEmitter ?? testMetricSink ?? metric;
   try {
     sink(ITEM_VIEW_CALLS_METRIC, 1, attrs);

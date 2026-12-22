@@ -15,6 +15,11 @@ import {
   pointCriterionMessageKey,
 } from '@/lib/product-points-display';
 import ProductDetailMessagesProvider from './ProductDetailMessagesProvider';
+import {
+  isPlainOrDelegatedRecord,
+  safeIsArray,
+  setOwnProperty,
+} from '@/lib/client-guards';
 
 type Messages = Record<string, unknown>;
 
@@ -124,31 +129,6 @@ export interface ProductDetailMessageOptions {
   readonly useReviewFormV2?: boolean;
   /** Extra criterion keys observed on stored points or reviews for this product. */
   readonly extraPointCriterionKeys?: readonly (string | null | undefined)[];
-}
-
-function safeIsArray(value: unknown): value is readonly unknown[] {
-  try {
-    return Array.isArray(value);
-  } catch {
-    return false;
-  }
-}
-
-function isPlainRecord(value: unknown): value is Messages {
-  if (value === null || typeof value !== 'object' || safeIsArray(value)) {
-    return false;
-  }
-  try {
-    const proto = Object.getPrototypeOf(value);
-    if (proto === Object.prototype || proto === null) return true;
-    return (
-      typeof proto === 'object' &&
-      Object.getPrototypeOf(proto) === Object.prototype &&
-      !Object.hasOwn(proto, 'constructor')
-    );
-  } catch {
-    return false;
-  }
 }
 
 function safeOwnEntries(obj: Messages): Array<[string, unknown]> {
@@ -307,8 +287,10 @@ export function pruneProductDetailClientMessages(
   picked: Messages,
   options?: ProductDetailMessageOptions | null
 ): Messages {
-  if (!isPlainRecord(picked)) return {};
-  const safeOptions: ProductDetailMessageOptions = isPlainRecord(options)
+  if (!isPlainOrDelegatedRecord(picked)) return {};
+  const safeOptions: ProductDetailMessageOptions = isPlainOrDelegatedRecord(
+    options
+  )
     ? (options as ProductDetailMessageOptions)
     : {};
 
@@ -333,7 +315,7 @@ export function pruneProductDetailClientMessages(
     if (ns === 'chainBranches' && !showChainBranches) continue;
     if (ns === 'bankDetail' && !hasReverseRelations) continue;
 
-    if (ns === 'productDetail' && isPlainRecord(val)) {
+    if (ns === 'productDetail' && isPlainOrDelegatedRecord(val)) {
       const filtered: Messages = {};
       for (const [key, msg] of safeOwnEntries(val)) {
         if (
@@ -351,7 +333,11 @@ export function pruneProductDetailClientMessages(
       continue;
     }
 
-    if (ns === 'watchlist' && !keepPriceWatch && isPlainRecord(val)) {
+    if (
+      ns === 'watchlist' &&
+      !keepPriceWatch &&
+      isPlainOrDelegatedRecord(val)
+    ) {
       const filtered: Messages = {};
       for (const [key, msg] of safeOwnEntries(val)) {
         if (key.startsWith(WATCHLIST_SHARED_PREFIX)) {
@@ -364,7 +350,7 @@ export function pruneProductDetailClientMessages(
       continue;
     }
 
-    if (ns === 'reviews' && isPlainRecord(val)) {
+    if (ns === 'reviews' && isPlainOrDelegatedRecord(val)) {
       const allowedPointKeys = collectAllowedPointCriterionMsgKeys(
         [safeOptions.reviewCategorySlug, safeOptions.categorySlug],
         safeOptions.extraPointCriterionKeys
@@ -397,15 +383,6 @@ export function pruneProductDetailClientMessages(
   }
 
   return out;
-}
-
-function setOwnProperty(target: Messages, key: string, value: unknown): void {
-  const desc = Object.create(null) as PropertyDescriptor;
-  desc.value = value;
-  desc.writable = true;
-  desc.enumerable = true;
-  desc.configurable = true;
-  Object.defineProperty(target, key, desc);
 }
 
 function safeOwnProp(
@@ -469,7 +446,7 @@ function deepValuesEqual(
       seenB.delete(b);
     }
   }
-  if (isPlainRecord(a) && isPlainRecord(b)) {
+  if (isPlainOrDelegatedRecord(a) && isPlainOrDelegatedRecord(b)) {
     if (seenA.has(a) || seenB.has(b)) return false;
     const aEntries = safeOwnEntries(a);
     const bEntries = safeOwnEntries(b);
@@ -508,10 +485,14 @@ export function subtractSharedClientMessages(
   depth = 0,
   seen: Set<object> = new Set()
 ): Messages {
-  if (!isPlainRecord(source) || depth >= MAX_DIFF_DEPTH || seen.has(source)) {
+  if (
+    !isPlainOrDelegatedRecord(source) ||
+    depth >= MAX_DIFF_DEPTH ||
+    seen.has(source)
+  ) {
     return {};
   }
-  const hasShared = isPlainRecord(shared);
+  const hasShared = isPlainOrDelegatedRecord(shared);
   const out: Messages = {};
   seen.add(source);
   try {
@@ -519,9 +500,9 @@ export function subtractSharedClientMessages(
       const inherited = hasShared
         ? safeOwnProp(shared, key)
         : { has: false, value: undefined };
-      if (isPlainRecord(val)) {
+      if (isPlainOrDelegatedRecord(val)) {
         if (seen.has(val) || depth + 1 >= MAX_DIFF_DEPTH) continue;
-        if (inherited.has && isPlainRecord(inherited.value)) {
+        if (inherited.has && isPlainOrDelegatedRecord(inherited.value)) {
           const nestedDelta = subtractSharedClientMessages(
             val,
             inherited.value,
@@ -562,7 +543,7 @@ export function pickProductDetailClientMessages(
   scope: ProductDetailMessageScope,
   options?: ProductDetailMessageOptions | null
 ): Messages {
-  if (!isPlainRecord(messages)) return {};
+  if (!isPlainOrDelegatedRecord(messages)) return {};
   const picked = pickClientMessages(messages, scope);
   const shared = pickClientMessages(messages, 'shared');
   const pruned = pruneProductDetailClientMessages(picked, options);
