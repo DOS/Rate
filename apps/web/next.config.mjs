@@ -199,6 +199,21 @@ const nextConfig = {
           },
         ],
       },
+      // Preserve Vary: Accept on public HTML routes alongside Next.js App Router
+      // RSC Vary tokens (RFC 9110 section 12.5.5) so CDN/shared caches do not
+      // collapse text/markdown and text/html representations while leaving
+      // static assets, APIs, and RSC payloads untouched (DOS/Rate#4623).
+      {
+        source: "/",
+        missing: [{ type: "host", value: "api\\.rate\\.vn" }],
+        headers: [{ key: "Vary", value: "Accept" }],
+      },
+      {
+        source:
+          "/:path((?!_next|_vercel|api|img/|images/|monitoring|sitemap|(?:[^/]*/)*[^/]*[.]rsc/?$|(?!(?:(?:cs|en|vi)/)?(?:merchants|compare|smartphones|laptops|tablets|smartwatches|earbuds|tvs|air-conditioners|refrigerators|washing-machines|air-purifiers|bank-savings|internet-telecom|supplements|cosmetics|mother-baby|restaurants|cafes|hotels|homestays|dental-clinics|gyms-fitness|spas-aesthetics|english-centers|credit-cards|monitors|cameras|vps-hosting|real-estate-projects|real-estate-developers|real-estate-contractors|property-management|chains|banks|bank-branches|hosting-providers|telecom-providers|hospitals-clinics|schools)/[a-zA-Z0-9][a-zA-Z0-9_-]*(?:[.][a-zA-Z0-9_-]+)*/?$)[^.]*\\..*).*)",
+        missing: [{ type: "host", value: "api\\.rate\\.vn" }],
+        headers: [{ key: "Vary", value: "Accept" }],
+      },
     ]
   },
 

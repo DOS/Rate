@@ -351,6 +351,7 @@ async function main() {
       '/.well-known/mcp/server-card.json',
       '/.well-known/agent-card.json',
       '/.well-known/ai-plugin.json',
+      '/.well-known/api-catalog',
     ]) {
       const res = localeProxy(
         makeReq(`https://mcp.rate.vn${wkPath}`, {
@@ -372,16 +373,19 @@ async function main() {
     }
   }
 
-  // Case-insensitive well-known path on mcp.rate.vn rewrites to canonical lowercase
-  {
+  // Case-insensitive well-known paths on mcp.rate.vn rewrite to canonical lowercase
+  for (const [rawPath, expectedPath] of [
+    ['/.WELL-KNOWN/MCP.JSON', '/.well-known/mcp.json'],
+    ['/.WELL-KNOWN/API-CATALOG', '/.well-known/api-catalog'],
+  ] as const) {
     const res = localeProxy(
-      makeReq('https://mcp.rate.vn/.WELL-KNOWN/MCP.JSON', {
+      makeReq(`https://mcp.rate.vn${rawPath}`, {
         headers: { host: 'mcp.rate.vn' },
       })
     );
     assert.equal(
       res.headers.get('x-middleware-rewrite'),
-      'https://mcp.rate.vn/.well-known/mcp.json'
+      `https://mcp.rate.vn${expectedPath}`
     );
     assert.equal(res.headers.get('x-robots-tag'), 'noindex, nofollow');
   }
@@ -413,7 +417,9 @@ async function main() {
           'Allow: /.well-known/mcp/server-card.json$',
           'Allow: /.well-known/agent-card.json$',
           'Allow: /.well-known/ai-plugin.json$',
+          'Allow: /.well-known/api-catalog$',
           'Allow: /llms.txt$',
+          'Allow: /llms-full.txt$',
           'Disallow: /',
           '',
         ].join('\n')
@@ -467,7 +473,6 @@ async function main() {
     '/api/v1/rate/products',
     '/health',
     '/.well-known/security.txt',
-    '/.well-known/api-catalog',
     '/sitemap.xml',
     '/foo.png',
     '/mcp/extra',
@@ -514,8 +519,11 @@ async function main() {
     assert.equal(await res.text(), '');
   }
 
-  // 5b. mcp.rate.vn Markdown discovery, Vary: Accept, /llms.txt, and Markdown 404s (#4589)
+  // 5b. mcp.rate.vn Markdown discovery, Vary: Accept, /llms.txt, /llms-full.txt, Link/Content-Signal, and Markdown 404s (#4589, #4623)
   {
+    const expectedMcpDiscoveryLink =
+      '</.well-known/mcp/server-card.json>; rel="mcp-server-card"; type="application/json", </.well-known/api-catalog>; rel="api-catalog", <https://api.rate.vn/v1/openapi.json>; rel="service-desc"; type="application/openapi+json", </.well-known/mcp.json>; rel="mcp", </.well-known/agent-card.json>; rel="agent-card", </llms.txt>; rel="alternate"; type="text/plain", </llms-full.txt>; rel="alternate"; type="text/plain"';
+
     for (const mdPath of ['/', '/mcp', '/mcp/']) {
       const res = localeProxy(
         makeReq(`https://mcp.rate.vn${mdPath}`, {
@@ -534,6 +542,11 @@ async function main() {
       assert.equal(res.headers.get('vary'), 'Accept');
       assert.equal(res.headers.get('x-robots-tag'), 'noindex, nofollow');
       assert.equal(res.headers.get('access-control-allow-origin'), '*');
+      assert.equal(
+        res.headers.get('content-signal'),
+        'ai-train=yes, search=yes, ai-input=yes'
+      );
+      assert.equal(res.headers.get('link'), expectedMcpDiscoveryLink);
       const body = await res.text();
       assert.ok(body.includes('https://rate.vn/mcp'));
       assert.ok(body.includes('https://rate.vn/llms.txt'));
@@ -559,9 +572,14 @@ async function main() {
       'text/markdown; charset=utf-8'
     );
     assert.equal(headMdRes.headers.get('vary'), 'Accept');
+    assert.equal(
+      headMdRes.headers.get('content-signal'),
+      'ai-train=yes, search=yes, ai-input=yes'
+    );
+    assert.equal(headMdRes.headers.get('link'), expectedMcpDiscoveryLink);
     assert.equal(await headMdRes.text(), '');
 
-    // Backward compatibility: POST, SSE, JSON, equal-q JSON/SSE, and */* still rewrite to /api/mcp with Vary: Accept
+    // Backward compatibility: POST, SSE, JSON, equal-q JSON/SSE, and */* still rewrite to /api/mcp with Vary: Accept, Link, and Content-Signal
     for (const [method, accept] of [
       ['POST', 'text/markdown'],
       ['POST', 'application/json, text/event-stream'],
@@ -585,31 +603,46 @@ async function main() {
       );
       assert.equal(res.headers.get('vary'), 'Accept');
       assert.equal(res.headers.get('x-robots-tag'), 'noindex, nofollow');
+      assert.equal(
+        res.headers.get('content-signal'),
+        'ai-train=yes, search=yes, ai-input=yes'
+      );
+      assert.equal(res.headers.get('link'), expectedMcpDiscoveryLink);
     }
 
-    // /llms.txt exposed on mcp.rate.vn (case-insensitive & trailing-slash normalized)
-    const llmsRes = localeProxy(
-      makeReq('https://mcp.rate.vn/llms.txt', {
-        method: 'GET',
-        headers: { host: 'mcp.rate.vn' },
-      })
-    );
-    assert.equal(llmsRes.status, 200);
-    assert.equal(llmsRes.headers.get('x-middleware-next'), '1');
-    assert.equal(llmsRes.headers.get('x-robots-tag'), 'noindex, nofollow');
+    // /llms.txt and /llms-full.txt exposed on mcp.rate.vn (case-insensitive & trailing-slash normalized)
+    for (const [canonicalPath, upperPath, trailingPath] of [
+      ['/llms.txt', '/LLMS.TXT', '/llms.txt/'],
+      ['/llms-full.txt', '/LLMS-FULL.TXT', '/llms-full.txt/'],
+    ] as const) {
+      const exactRes = localeProxy(
+        makeReq(`https://mcp.rate.vn${canonicalPath}`, {
+          method: 'GET',
+          headers: { host: 'mcp.rate.vn' },
+        })
+      );
+      assert.equal(exactRes.status, 200);
+      assert.equal(exactRes.headers.get('x-middleware-next'), '1');
+      assert.equal(exactRes.headers.get('x-robots-tag'), 'noindex, nofollow');
 
-    const llmsUpperRes = localeProxy(
-      makeReq('https://mcp.rate.vn/LLMS.TXT', {
-        method: 'GET',
-        headers: { host: 'mcp.rate.vn' },
-      })
-    );
-    assert.equal(llmsUpperRes.status, 200);
-    assert.equal(
-      llmsUpperRes.headers.get('x-middleware-rewrite'),
-      'https://mcp.rate.vn/llms.txt'
-    );
-    assert.equal(llmsUpperRes.headers.get('x-robots-tag'), 'noindex, nofollow');
+      for (const variantPath of [upperPath, trailingPath]) {
+        const variantRes = localeProxy(
+          makeReq(`https://mcp.rate.vn${variantPath}`, {
+            method: 'GET',
+            headers: { host: 'mcp.rate.vn' },
+          })
+        );
+        assert.equal(variantRes.status, 200);
+        assert.equal(
+          variantRes.headers.get('x-middleware-rewrite'),
+          `https://mcp.rate.vn${canonicalPath}`
+        );
+        assert.equal(
+          variantRes.headers.get('x-robots-tag'),
+          'noindex, nofollow'
+        );
+      }
+    }
 
     // Nonexistent path with Accept: text/markdown returns 404 text/markdown with >= 20 chars and canonical links
     const notFoundMdRes = localeProxy(
