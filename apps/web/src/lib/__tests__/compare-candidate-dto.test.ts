@@ -18,6 +18,10 @@ import {
 import { pickClientMessages } from '../client-messages';
 import { pickCompareClientMessages } from '../../components/compare/CompareMessages';
 import { mergeCompareMessages } from '../../components/compare/CompareMessagesProvider';
+import {
+  pickCompareCategoryDefaults,
+  resolveVersusCategorySwitchHref,
+} from '../../components/compare/CompareWorkspace';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const webSrcDir = resolve(here, '../..');
@@ -78,9 +82,9 @@ function makeFullLaptop(
       value: 4.3,
     },
     criteria_scores: {
-      performance: { avg: 4.6, count: 24 },
-      display: { avg: 4.7, count: 21 },
-      battery: { avg: 4.8, count: 19 },
+      performance: { score: 4.6, writers: 24 },
+      display: { score: 4.7, writers: 21 },
+      battery: { score: 4.8, writers: 19 },
     },
     description:
       'Long marketing description with extensive prose that should never be serialized in compare candidate lists.',
@@ -303,6 +307,14 @@ describe('compare-candidate-dto & CompareMessages delta (DOS/Rate#4625)', () => 
       assert.equal(slimScore.expertScore10, fullScore.expertScore10);
       assert.equal(slimScore.thumbnail, fullScore.thumbnail);
       assert.equal(slimScore.productHref, fullScore.productHref);
+      assert.deepEqual(slimScore.criteria, fullScore.criteria);
+      assert.deepEqual(slimScore.categoryCriteria, fullScore.categoryCriteria);
+      assert.ok(
+        (slimScore.criteria.performance ?? 0) > 0 &&
+          (slimScore.criteria.battery ?? 0) > 0 &&
+          (slimScore.criteria.screen ?? 0) > 0,
+        'community and expert criteria scores must be exercised on slim DTO'
+      );
     }
 
     const fullRanked = rankMasterProductsForLeaderboard(fullCandidates, {
@@ -467,5 +479,76 @@ describe('compare-candidate-dto & CompareMessages delta (DOS/Rate#4625)', () => 
         `${label} must contain zero em-dashes, en-dashes, or HTML dash entities`
       );
     }
+  });
+
+  it('navigates to /compare?category=<slug> without empty=1 when switching category from a category-scoped versus page', () => {
+    const laptopCandidates = [
+      withCompareCandidateDto(
+        makeFullLaptop(
+          'macbook-pro-14-m4-pro',
+          'MacBook Pro 14 M4 Pro',
+          'Apple',
+          54_990_000,
+          4.8,
+          9.2
+        )
+      ),
+      withCompareCandidateDto(
+        makeFullLaptop(
+          'asus-rog-zephyrus-g14',
+          'ASUS ROG Zephyrus G14',
+          'ASUS',
+          49_990_000,
+          4.7,
+          9.0
+        )
+      ),
+    ];
+
+    const smartphoneDefaults = pickCompareCategoryDefaults(
+      laptopCandidates,
+      'smartphones',
+      null,
+      3
+    );
+    assert.equal(smartphoneDefaults.length, 0);
+    assert.equal(
+      resolveVersusCategorySwitchHref(
+        'versus',
+        'smartphones',
+        smartphoneDefaults.length
+      ),
+      '/compare?category=smartphones'
+    );
+
+    const laptopDefaults = pickCompareCategoryDefaults(
+      laptopCandidates,
+      'laptops',
+      null,
+      3
+    );
+    assert.equal(laptopDefaults.length, 2);
+    assert.equal(
+      resolveVersusCategorySwitchHref(
+        'versus',
+        'laptops',
+        laptopDefaults.length
+      ),
+      null
+    );
+    assert.equal(
+      resolveVersusCategorySwitchHref('compare', 'smartphones', 0),
+      null
+    );
+
+    const workspaceSrc = readFileSync(
+      join(webSrcDir, 'components/compare/CompareWorkspace.tsx'),
+      'utf8'
+    );
+    assert.match(
+      workspaceSrc,
+      /const versusCategoryHref = resolveVersusCategorySwitchHref\(\s*layout,\s*nextCat,\s*nextDefaults\.length\s*\);\s*if \(versusCategoryHref\) \{\s*router\.push\(versusCategoryHref\);\s*return;\s*\}/,
+      'handleSwitchCategoryTab must navigate to /compare?category=<slug> without calling syncSelection when versus candidates lack the target category'
+    );
   });
 });

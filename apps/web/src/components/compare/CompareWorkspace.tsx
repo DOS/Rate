@@ -876,6 +876,22 @@ export function pickCompareCategoryDefaults(
   ).slice(0, limit);
 }
 
+/**
+ * When switching categories on a category-scoped `/compare/[versus]` page
+ * (`layout === 'versus'`), cross-category defaults are not preloaded in
+ * `catalogCandidates` (DOS/Rate#4625). Return `/compare?category=<slug>`
+ * without `empty=1` so the server picks that category's defaults and the saved
+ * compare tray is preserved.
+ */
+export function resolveVersusCategorySwitchHref(
+  layout: 'compare' | 'versus',
+  nextCat: CanonicalCategorySlug,
+  nextDefaultsCount: number
+): string | null {
+  if (layout !== 'versus' || nextDefaultsCount > 0) return null;
+  return `/compare?category=${encodeURIComponent(nextCat)}`;
+}
+
 export function buildCompareAutocompleteSuggestions(
   catalogCandidates: readonly MasterProduct[],
   remoteResults: readonly MasterProduct[] | null,
@@ -3628,6 +3644,15 @@ export default function CompareWorkspace({
       versusSlugMap,
       3
     );
+    const versusCategoryHref = resolveVersusCategorySwitchHref(
+      layout,
+      nextCat,
+      nextDefaults.length
+    );
+    if (versusCategoryHref) {
+      router.push(versusCategoryHref);
+      return;
+    }
     syncSelection(nextDefaults, nextCat);
   };
 
