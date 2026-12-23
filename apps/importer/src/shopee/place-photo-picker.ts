@@ -782,7 +782,7 @@ const DISALLOWED_LICENSE_RE =
   /(?:\bnc\b|non[-_\s]?commercial|\bnd\b|no[-_\s]?deriv|fair[-_\s]?use|copyrighted|all[-_\s]?rights[-_\s]?reserved|non[-_\s]?free|restricted)/i;
 
 const PUBLIC_DOMAIN_LICENSE_RE =
-  /^(?:cc0(?:\b|[-_\s]|$)|public\s*domain(?:\b|$)|pd(?:[-_\s][a-z0-9-]+)*$|no\s+restrictions$)/i;
+  /^(?:cc0(?:\b|[-_\s]|$)|public\s*domain(?:\b|$)|pd(?:[-_\s]+[a-z0-9]+)*$|no\s+restrictions$)/i;
 
 const CC_BY_LICENSE_RE = /^cc[-_\s]?by(?:[-_\s]?sa)?(?:[-_\s]?\d(?:\.\d)?)?(?:\b|$)/i;
 
