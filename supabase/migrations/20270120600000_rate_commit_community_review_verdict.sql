@@ -144,7 +144,7 @@ BEGIN
   FROM rate.reviews r
   WHERE r.id = p_review_id
     AND r.origin = 'community'
-  FOR UPDATE;
+  FOR NO KEY UPDATE;
 
   IF NOT FOUND THEN
     RETURN QUERY SELECT
@@ -311,7 +311,7 @@ BEGIN
     RAISE EXCEPTION 'rate.commit_community_review_verdict must be SECURITY DEFINER';
   END IF;
 
-  IF NOT ('search_path=' = ANY(COALESCE(v_proconfig, ARRAY[]::text[]))) THEN
+  IF NOT (COALESCE(v_proconfig, ARRAY[]::text[]) && ARRAY['search_path=', 'search_path=""']) THEN
     RAISE EXCEPTION 'rate.commit_community_review_verdict must pin SET search_path = ''''';
   END IF;
 

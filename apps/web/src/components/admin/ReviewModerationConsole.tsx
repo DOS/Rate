@@ -220,7 +220,9 @@ export default function ReviewModerationConsole({
           ? json.data.reviews
           : [];
         setReviews(nextList);
-        onCountChange?.(nextList.length);
+        if (filter === 'pending') {
+          onCountChange?.(nextList.length);
+        }
       } catch (err) {
         if (
           controller.signal.aborted ||

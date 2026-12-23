@@ -61,6 +61,7 @@ function makeMockAdminClient(options: {
     kind: 'pro' | 'con';
     body: string;
   }>;
+  deletedSubmissions?: Array<{ review_id: string }>;
   rpcData?: unknown;
   rpcError?: { code: string; message: string } | null;
   onRpc?: (fn: string, args: Record<string, unknown>) => void;
@@ -86,6 +87,15 @@ function makeMockAdminClient(options: {
         };
       }
       if (table === 'reviews') {
+        const defaultStored = {
+          author_name: 'Minh Quan',
+          rating_star: 4,
+          rating_exact: 4,
+          comment:
+            'Dung duoc 2 tuan, pin ben, man hinh sang dep, loa nghe ro va khong bi nong may khi xem video.',
+          verdict: null,
+          variation: '256GB Black',
+        };
         return {
           select() {
             return {
@@ -93,9 +103,30 @@ function makeMockAdminClient(options: {
                 return {
                   async maybeSingle() {
                     return {
-                      data: options.storedReview ?? null,
+                      data:
+                        options.storedReview === undefined
+                          ? defaultStored
+                          : options.storedReview,
                       error: null,
                     };
+                  },
+                };
+              },
+            };
+          },
+        };
+      }
+      if (table === 'review_deleted_submissions') {
+        return {
+          select() {
+            return {
+              eq() {
+                return {
+                  limit() {
+                    return Promise.resolve({
+                      data: options.deletedSubmissions ?? [],
+                      error: null,
+                    });
                   },
                 };
               },
@@ -367,6 +398,14 @@ describe('community-review-moderation', () => {
         verdict: 'unanalyzed',
         include_in_rating: false,
       },
+      storedReview: {
+        author_name: 'Minh Quan',
+        rating_star: 4,
+        rating_exact: 4,
+        comment: 'Lien he ngay https://spam.example.com de nhan uu dai!',
+        verdict: null,
+        variation: '256GB Black',
+      },
       rpcData: [
         {
           applied: true,
@@ -519,6 +558,91 @@ describe('community-review-moderation', () => {
     assert.equal(result.applied, false);
     assert.equal(result.review.include_in_rating, false);
     assert.equal(result.review.verdict, 'unanalyzed');
+  });
+
+  test('queues review containing URL or profanity in author_name', () => {
+    const withPhone = evaluateCommunityReviewAutoModeration({
+      dbFlagVerdict: 'unanalyzed',
+      review: makeReview({
+        author_name: 'Zalo 0912345678',
+      }),
+    });
+    assert.equal(withPhone.decision, 'queue');
+    assert.equal(withPhone.verdict, 'suspicious');
+    assert.equal(withPhone.flagCategory, 'seeding_fake');
+
+    const withProfanity = evaluateCommunityReviewAutoModeration({
+      dbFlagVerdict: 'unanalyzed',
+      review: makeReview({
+        author_name: 'dmm shop',
+      }),
+    });
+    assert.equal(withProfanity.decision, 'queue');
+    assert.equal(withProfanity.verdict, 'suspicious');
+  });
+
+  test('skips auto-moderation if stored review snapshot cannot be loaded', async () => {
+    let rpcCalled = false;
+    const adminClient = makeMockAdminClient({
+      flagRow: {
+        generation: 1,
+        input_hash: 'hash-missing-snapshot',
+        verdict: 'unanalyzed',
+        include_in_rating: false,
+      },
+      storedReview: null,
+      onRpc() {
+        rpcCalled = true;
+      },
+    });
+
+    const result = await autoModerateCommunityReview(
+      {
+        reviewId: '11111111-1111-4111-8111-111111111111',
+        review: makeReview(),
+        userId: 'user-missing-snapshot',
+        dbFlagVerdict: 'unanalyzed',
+      },
+      { adminClient }
+    );
+
+    assert.equal(rpcCalled, false);
+    assert.equal(result.decision, 'skipped');
+    assert.equal(result.applied, false);
+    assert.equal(result.review.include_in_rating, false);
+  });
+
+  test('queues resubmission when author has a recent deleted submission (blocks delete+resubmit bypass)', async () => {
+    let rpcCalled = false;
+    const adminClient = makeMockAdminClient({
+      flagRow: {
+        generation: 1,
+        input_hash: 'hash-resubmit',
+        verdict: 'unanalyzed',
+        include_in_rating: false,
+      },
+      deletedSubmissions: [
+        { review_id: '99999999-9999-4999-8999-999999999999' },
+      ],
+      onRpc() {
+        rpcCalled = true;
+      },
+    });
+
+    const result = await autoModerateCommunityReview(
+      {
+        reviewId: '11111111-1111-4111-8111-111111111111',
+        review: makeReview(),
+        userId: 'user-resubmit',
+        dbFlagVerdict: 'unanalyzed',
+      },
+      { adminClient }
+    );
+
+    assert.equal(rpcCalled, false);
+    assert.equal(result.decision, 'queue');
+    assert.equal(result.applied, false);
+    assert.equal(result.review.include_in_rating, false);
   });
 
   test('regression #342: crawl analyzer still preserves rate-community-guard detector', () => {

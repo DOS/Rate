@@ -173,6 +173,38 @@ export function evaluateCommunityReviewAutoModeration(
     };
   }
 
+  const authorName =
+    typeof input.review.author_name === 'string'
+      ? input.review.author_name.trim()
+      : '';
+
+  // 2. Deterministic content safety / spam / seeding checks (author_name is
+  //    checked for URL/contact redirects and profanity, but excluded from
+  //    empty-text and gibberish checks).
+  if (authorName && URL_OR_REDIRECT_RE.test(authorName)) {
+    return {
+      decision: 'queue',
+      verdict: 'suspicious',
+      flagCategory: 'seeding_fake',
+      reason:
+        'Detected external URL or off-platform contact redirect in author name; queued for manual review.',
+      signals: ['author_url_or_redirect'],
+      updateFlagRow: true,
+    };
+  }
+
+  if (authorName && PROFANITY_RE.test(authorName)) {
+    return {
+      decision: 'queue',
+      verdict: 'suspicious',
+      flagCategory: null,
+      reason:
+        'Detected abusive or profane language in author name; queued for manual review.',
+      signals: ['author_profanity'],
+      updateFlagRow: true,
+    };
+  }
+
   const fullText = collectReviewText(input.review);
   if (!fullText) {
     return {
@@ -185,7 +217,6 @@ export function evaluateCommunityReviewAutoModeration(
     };
   }
 
-  // 2. Deterministic content safety / spam / seeding checks.
   if (URL_OR_REDIRECT_RE.test(fullText)) {
     return {
       decision: 'queue',
@@ -484,6 +515,25 @@ async function loadStoredReviewSnapshot(
   };
 }
 
+async function hasRecentDeletedSubmission(
+  adminClient: PlacePhotosAdminClient,
+  userId: string
+): Promise<boolean> {
+  if (!userId.trim()) return false;
+  try {
+    const { data, error } = await adminClient
+      .schema('rate')
+      .from('review_deleted_submissions')
+      .select('review_id')
+      .eq('author_user_id', userId)
+      .limit(1);
+    if (error) return false;
+    return Array.isArray(data) && data.length > 0;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Runs deterministic hybrid auto-moderation immediately after a community
  * review is submitted or edited. Reads `(generation, input_hash)` first, then
@@ -583,13 +633,22 @@ export async function autoModerateCommunityReview(
 
     // 2. Load the stored review + writer review_points snapshot so preserved
     //    fields (e.g. omitted criterionPoints on PATCH) and variation are
-    //    always evaluated before committing.
+    //    always evaluated before committing. If the snapshot cannot be read,
+    //    fail-open by leaving the review pending rather than evaluating
+    //    potentially stale request data against the live generation.
     const snapshot = await loadStoredReviewSnapshot(
       adminClient,
       params.reviewId,
       params.review
     );
-    const reviewToEvaluate = snapshot ?? params.review;
+    if (!snapshot) {
+      return {
+        decision: 'skipped',
+        applied: false,
+        revalidated: false,
+        review: params.review,
+      };
+    }
 
     const evaluation = evaluateCommunityReviewAutoModeration({
       dbFlagVerdict: flagRow.verdict,
@@ -599,7 +658,7 @@ export async function autoModerateCommunityReview(
           : params.dbFlagCategory,
       dbReason:
         typeof flagRow.reason === 'string' ? flagRow.reason : params.dbReason,
-      review: reviewToEvaluate,
+      review: snapshot,
     });
 
     if (!evaluation.updateFlagRow) {
@@ -613,6 +672,21 @@ export async function autoModerateCommunityReview(
 
     const isApprove = evaluation.decision === 'approve';
     if (isApprove && !allowAutoApprove) {
+      return {
+        decision: 'queue',
+        applied: false,
+        revalidated: false,
+        review: params.review,
+      };
+    }
+
+    // Prevent delete + resubmit from bypassing a recent moderation rejection:
+    // if the author recently deleted a review, route the new submission to
+    // the manual queue instead of auto-approving.
+    if (
+      isApprove &&
+      (await hasRecentDeletedSubmission(adminClient, params.userId))
+    ) {
       return {
         decision: 'queue',
         applied: false,
