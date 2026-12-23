@@ -1,0 +1,769 @@
+import assert from 'node:assert/strict';
+import path from 'node:path';
+import { describe, it } from 'node:test';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import {
+  DOS_CHAIN_MAINNET_CONFIG,
+  DOS_CHAIN_TESTNET_CONFIG,
+  buildOriginAttestationPayload,
+  canonicalizeJcs,
+  canonicalizeJcsBytes,
+  computeCertBundleHash,
+  computeSha256Hex,
+  keccak256Utf8,
+  type Hex32,
+} from '@repo/shared-data/origin';
+import {
+  AttestationExpectMismatchError,
+  EAS_ATTEST_SIGNATURE,
+  EAS_REVOKE_SIGNATURE,
+  ZERO_ADDRESS,
+  ZERO_BYTES32,
+  computeFunctionSelector,
+  deduplicateAndSortCertifications,
+  encodeEasAttestCalldata,
+  encodeEasRevokeCalldata,
+  encodeOriginAttestationSchemaData,
+  isOriginAttestDirectExecution,
+  parseOriginAttestCliArgs,
+  planProductOriginAttestations,
+  runOriginAttestCli,
+  runProductOriginAttestations,
+  runRevocationOutboxDrain,
+  sanitizeAttestationErrorMessage,
+  type DosChainAttestationTransport,
+  type EasAttestTxRequest,
+  type EasRevokeTxRequest,
+  type OriginAttestationRepository,
+  type ProductAttestationCandidate,
+  type ProductAttestationDbInsertRow,
+  type RevocationOutboxJob,
+} from '../attest-product-origins.js';
+
+const FIXED_NOW_SEC = 1_800_000_000; // 2027-01-15T08:00:00Z
+const FIXED_NOW_DATE = new Date(FIXED_NOW_SEC * 1000);
+const DOS_ORG_ID = '22222222-2222-4222-8222-222222222222';
+const MASTER_ID_1 = '11111111-1111-4111-8111-111111111111';
+const MASTER_ID_2 = '33333333-3333-4333-8333-333333333333';
+const MASTER_ID_3 = '44444444-4444-4444-8444-444444444444';
+const ATTEST_ID_OLD = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+const OUTBOX_ID_1 = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+const OUTBOX_ID_2 = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+
+const UID_OLD: Hex32 = '0x1010101010101010101010101010101010101010101010101010101010101010';
+const UID_NEW_1: Hex32 = '0x2020202020202020202020202020202020202020202020202020202020202020';
+const TX_HASH_1: Hex32 = '0x3030303030303030303030303030303030303030303030303030303030303030';
+const TX_HASH_REVOKE: Hex32 = '0x4040404040404040404040404040404040404040404040404040404040404040';
+const TESTNET_SCHEMA_UID = DOS_CHAIN_TESTNET_CONFIG.registeredSchemaUid!;
+
+function makeValidCandidate(
+  overrides: Partial<ProductAttestationCandidate> = {}
+): ProductAttestationCandidate {
+  return {
+    masterProductId: MASTER_ID_1,
+    slug: 'iphone-16-pro-max-256gb',
+    categorySlug: 'smartphones',
+    entityType: 'product',
+    status: 'published',
+    dosOrgId: DOS_ORG_ID,
+    enterpriseTaxId: '0312345678',
+    originProfile: {
+      countryOfOrigin: 'VN',
+      originStatus: 'resolved',
+      provenance: 'brand_official',
+      verifiedAt: '2027-01-10T00:00:00Z',
+    },
+    identifiers: [
+      {
+        identifierType: 'ean13',
+        identifierValue: '8934588012112',
+        normalizedValue: '8934588012112',
+        provenance: 'brand_official',
+        countryOfOrigin: 'VN',
+      },
+    ],
+    certifications: [
+      {
+        certType: 'vn_cr_ict',
+        certNumber: 'QCVN-117-2023-BTTTT-001',
+        issuingAuthority: 'VNTA / MIC Vietnam',
+        verificationStatus: 'authority_matched',
+        provenance: 'regulatory_registry',
+        holderName: 'Apple Vietnam LLC',
+        issuedAt: '2026-06-01',
+        expiresAt: '2028-06-01',
+        officialLookupUrl: 'https://vnta.gov.vn/lookup/QCVN-117',
+      },
+    ],
+    existingActiveAttestation: null,
+    ...overrides,
+  };
+}
+
+function createMockRepository(
+  initial: {
+    candidates?: readonly ProductAttestationCandidate[];
+    revocations?: readonly RevocationOutboxJob[];
+  } = {}
+) {
+  const calls: string[] = [];
+  const insertedAttestations: ProductAttestationDbInsertRow[] = [];
+  const supersededCalls: Array<{
+    attestationId: string;
+    supersededByUid: Hex32;
+    revokedAt: string;
+  }> = [];
+  const enqueuedRevocations: Array<{
+    attestationId: string;
+    chainId: number;
+    schemaUid: Hex32;
+    attestationUid: Hex32;
+    revocationReason: string;
+    evidenceHash: Hex32 | null;
+  }> = [];
+  const completedRevocations: Array<{
+    id: string;
+    revocationTxHash: Hex32;
+    processedAt: string;
+    attemptCount: number;
+  }> = [];
+  const failedRevocations: Array<{
+    id: string;
+    status: 'pending' | 'failed';
+    attemptCount: number;
+    nextAttemptAt: string;
+    lastError: string;
+  }> = [];
+
+  const repository: OriginAttestationRepository = {
+    async fetchCandidates() {
+      calls.push('fetchCandidates');
+      return initial.candidates ?? [];
+    },
+    async insertAttestation(row) {
+      calls.push(`insertAttestation:${row.attestation_uid}`);
+      insertedAttestations.push(row);
+      return { id: `inserted-${insertedAttestations.length}` };
+    },
+    async markAttestationSuperseded(params) {
+      calls.push(`markAttestationSuperseded:${params.attestationId}->${params.supersededByUid}`);
+      supersededCalls.push(params);
+    },
+    async enqueueRevocationOutbox(params) {
+      calls.push(`enqueueRevocationOutbox:${params.attestationUid}`);
+      enqueuedRevocations.push(params);
+    },
+    async fetchPendingRevocations() {
+      calls.push('fetchPendingRevocations');
+      return initial.revocations ?? [];
+    },
+    async markRevocationCompleted(params) {
+      calls.push(`markRevocationCompleted:${params.id}`);
+      completedRevocations.push(params);
+    },
+    async recordRevocationFailure(params) {
+      calls.push(`recordRevocationFailure:${params.id}`);
+      failedRevocations.push(params);
+    },
+  };
+
+  return {
+    repository,
+    calls,
+    insertedAttestations,
+    supersededCalls,
+    enqueuedRevocations,
+    completedRevocations,
+    failedRevocations,
+  };
+}
+
+function createMockTransport(
+  options: {
+    attestImpl?: (req: EasAttestTxRequest) => Promise<{ attestationUid: Hex32; txHash: Hex32 }>;
+    revokeImpl?: (req: EasRevokeTxRequest) => Promise<{ txHash: Hex32 }>;
+  } = {}
+) {
+  const attestRequests: EasAttestTxRequest[] = [];
+  const revokeRequests: EasRevokeTxRequest[] = [];
+
+  const transport: DosChainAttestationTransport = {
+    async attest(req) {
+      attestRequests.push(req);
+      if (options.attestImpl) return options.attestImpl(req);
+      return { attestationUid: UID_NEW_1, txHash: TX_HASH_1 };
+    },
+    async revoke(req) {
+      revokeRequests.push(req);
+      if (options.revokeImpl) return options.revokeImpl(req);
+      return { txHash: TX_HASH_REVOKE };
+    },
+  };
+
+  return { transport, attestRequests, revokeRequests };
+}
+
+describe('attest-product-origins (DOS/Rate#4699)', () => {
+  describe('Byte-for-byte digest parity & deterministic certification deduplication', () => {
+    it('matches @repo/shared-data/origin JCS bytes and evidence_bundle_hash byte-for-byte', () => {
+      const candidate = makeValidCandidate();
+      const plan = planProductOriginAttestations([candidate], {
+        chain: 'testnet',
+        now: FIXED_NOW_SEC,
+      });
+
+      assert.equal(plan.actions.length, 1);
+      const action = plan.actions[0]!;
+
+      const direct = buildOriginAttestationPayload({
+        masterProductId: candidate.masterProductId,
+        gtin14: '08934588012112',
+        originCountry: 'VN',
+        dosOrgId: DOS_ORG_ID,
+        enterpriseTaxId: '0312345678',
+        certifications: [
+          {
+            certType: 'vn_cr_ict',
+            certNumber: 'QCVN-117-2023-BTTTT-001',
+            issuingAuthority: 'VNTA / MIC Vietnam',
+            verificationStatus: 'authority_matched',
+            provenance: 'regulatory_registry',
+            holderName: 'Apple Vietnam LLC',
+            issuedAt: '2026-06-01',
+            expiresAt: '2028-06-01',
+            officialLookupUrl: 'https://vnta.gov.vn/lookup/QCVN-117',
+          },
+        ],
+        now: FIXED_NOW_SEC,
+      });
+
+      assert.equal(action.built.canonicalJcsJson, direct.canonicalJcsJson);
+      assert.deepEqual(action.built.canonicalJcsBytes, direct.canonicalJcsBytes);
+      assert.equal(action.built.payload.certBundleHash, direct.payload.certBundleHash);
+      assert.equal(
+        action.built.payload.certBundleHash,
+        computeCertBundleHash(action.built.evidenceBundle)
+      );
+      assert.equal(
+        action.built.payload.certBundleHash,
+        computeSha256Hex(canonicalizeJcsBytes(action.built.evidenceBundle))
+      );
+      assert.equal(action.built.canonicalJcsJson, canonicalizeJcs(action.built.evidenceBundle));
+    });
+
+    it('deduplicates certifications preferring higher-trust status and sorts deterministically regardless of DB row order', () => {
+      const certAWeak = {
+        certType: 'vn_cr_ict',
+        certNumber: 'QCVN-117-2023-BTTTT-001',
+        issuingAuthority: 'VNTA / MIC Vietnam',
+        verificationStatus: 'format_valid',
+        provenance: 'open_catalog',
+        expiresAt: '2028-06-01',
+      };
+      const certAStrong = {
+        certType: 'vn_cr_ict',
+        certNumber: 'QCVN-117-2023-BTTTT-001',
+        issuingAuthority: 'VNTA / MIC Vietnam',
+        verificationStatus: 'authority_matched',
+        provenance: 'regulatory_registry',
+        expiresAt: '2028-06-01',
+      };
+      const certB = {
+        certType: 'vn_energy_label',
+        certNumber: 'MOIT-2026-8899',
+        issuingAuthority: 'MOIT Vietnam',
+        verificationStatus: 'brand_attested',
+        provenance: 'brand_official',
+        expiresAt: '2029-01-01',
+      };
+
+      const deduped1 = deduplicateAndSortCertifications([certAWeak, certB, certAStrong]);
+      const deduped2 = deduplicateAndSortCertifications([certAStrong, certAWeak, certB]);
+
+      assert.equal(deduped1.length, 2);
+      assert.equal(deduped1[0]?.certType, 'vn_cr_ict');
+      assert.equal(deduped1[0]?.verificationStatus, 'authority_matched');
+      assert.equal(deduped1[1]?.certType, 'vn_energy_label');
+      assert.deepEqual(deduped1, deduped2);
+
+      const plan1 = planProductOriginAttestations(
+        [makeValidCandidate({ certifications: [certAWeak, certB, certAStrong] })],
+        { chain: 'testnet', now: FIXED_NOW_SEC }
+      );
+      const plan2 = planProductOriginAttestations(
+        [makeValidCandidate({ certifications: [certB, certAStrong, certAWeak] })],
+        { chain: 'testnet', now: FIXED_NOW_SEC }
+      );
+
+      assert.equal(plan1.actions[0]!.built.payload.activeCertCount, 2);
+      assert.equal(plan1.actions[0]!.built.payload.verifierTier, 3);
+      assert.equal(
+        plan1.actions[0]!.built.payload.certBundleHash,
+        plan2.actions[0]!.built.payload.certBundleHash
+      );
+      assert.equal(
+        plan1.actions[0]!.built.canonicalJcsJson,
+        plan2.actions[0]!.built.canonicalJcsJson
+      );
+    });
+  });
+
+  describe('Dry-run default & --expect mismatch guards', () => {
+    it('dry-run default produces zero DB/chain writes and exact candidate summary', async () => {
+      const candidate = makeValidCandidate();
+      const mockRepo = createMockRepository({ candidates: [candidate] });
+      const mockTransport = createMockTransport();
+
+      const report = await runProductOriginAttestations(
+        { chain: 'testnet', now: FIXED_NOW_SEC },
+        { repository: mockRepo.repository, transport: mockTransport.transport }
+      );
+
+      assert.equal(report.mode, 'dry_run');
+      assert.equal(report.apply, false);
+      assert.equal(report.chain, 'testnet');
+      assert.equal(report.chain_id, 3939);
+      assert.equal(report.schema_uid, TESTNET_SCHEMA_UID);
+      assert.equal(report.counts.total, 1);
+      assert.equal(report.counts.attest, 1);
+      assert.equal(report.counts.executable, 1);
+      assert.equal(report.writes.chain_tx_submitted, 0);
+      assert.equal(report.writes.attestations_inserted, 0);
+      assert.equal(mockTransport.attestRequests.length, 0);
+      assert.equal(mockRepo.insertedAttestations.length, 0);
+    });
+
+    it('aborts BEFORE any chain tx or DB write when --expect does not match planned count', async () => {
+      const candidates = [
+        makeValidCandidate({ masterProductId: MASTER_ID_1, slug: 'prod-1' }),
+        makeValidCandidate({ masterProductId: MASTER_ID_2, slug: 'prod-2' }),
+      ];
+      const mockRepo = createMockRepository({ candidates });
+      const mockTransport = createMockTransport();
+
+      await assert.rejects(
+        () =>
+          runProductOriginAttestations(
+            { chain: 'testnet', apply: true, expect: 1, now: FIXED_NOW_SEC },
+            { repository: mockRepo.repository, transport: mockTransport.transport }
+          ),
+        err => {
+          assert.ok(err instanceof AttestationExpectMismatchError);
+          assert.equal(err.expected, 1);
+          assert.equal(err.actual, 2);
+          return true;
+        }
+      );
+
+      assert.equal(mockTransport.attestRequests.length, 0);
+      assert.equal(mockRepo.insertedAttestations.length, 0);
+    });
+
+    it('aborts BEFORE any chain tx when --apply is set without --expect', async () => {
+      const mockRepo = createMockRepository({ candidates: [makeValidCandidate()] });
+      const mockTransport = createMockTransport();
+
+      await assert.rejects(
+        () =>
+          runProductOriginAttestations(
+            { chain: 'testnet', apply: true, now: FIXED_NOW_SEC },
+            { repository: mockRepo.repository, transport: mockTransport.transport }
+          ),
+        AttestationExpectMismatchError
+      );
+
+      assert.equal(mockTransport.attestRequests.length, 0);
+      assert.equal(mockRepo.insertedAttestations.length, 0);
+    });
+
+    it('refuses --apply on mainnet when schemaUid is unpinned/null', async () => {
+      assert.equal(DOS_CHAIN_MAINNET_CONFIG.registeredSchemaUid, null);
+      const mockRepo = createMockRepository({ candidates: [makeValidCandidate()] });
+      const mockTransport = createMockTransport();
+
+      await assert.rejects(
+        () =>
+          runProductOriginAttestations(
+            { chain: 'mainnet', apply: true, expect: 1, now: FIXED_NOW_SEC },
+            { repository: mockRepo.repository, transport: mockTransport.transport }
+          ),
+        /without a registered 32-byte schemaUid/
+      );
+
+      assert.equal(mockTransport.attestRequests.length, 0);
+      assert.equal(mockRepo.insertedAttestations.length, 0);
+    });
+  });
+
+  describe('Fail-closed Zero-PII & Circular 86/2024 personal MST guard', () => {
+    it('skips payloads containing email, IMEI, or 12-digit personal MST/CCCD fail-closed', async () => {
+      const withEmail = makeValidCandidate({
+        masterProductId: MASTER_ID_1,
+        slug: 'leak-email',
+        certifications: [
+          {
+            ...makeValidCandidate().certifications[0]!,
+            holderName: 'contact@example.com',
+          },
+        ],
+      });
+      const withPersonalMst = makeValidCandidate({
+        masterProductId: MASTER_ID_2,
+        slug: 'leak-cccd',
+        enterpriseTaxId: '079092001234', // 12-digit citizen CCCD / personal MST
+      });
+      const withImei = makeValidCandidate({
+        masterProductId: MASTER_ID_3,
+        slug: 'leak-imei',
+        certifications: [
+          {
+            ...makeValidCandidate().certifications[0]!,
+            holderName: 'IMEI: 356938035643809',
+          },
+        ],
+      });
+
+      const plan = planProductOriginAttestations([withEmail, withPersonalMst, withImei], {
+        chain: 'testnet',
+        now: FIXED_NOW_SEC,
+      });
+
+      assert.equal(plan.actions.length, 0);
+      assert.equal(plan.counts.skip_zero_pii, 3);
+      assert.deepEqual(
+        plan.skips.map(s => s.reason),
+        ['zero_pii_rejected', 'zero_pii_rejected', 'zero_pii_rejected']
+      );
+    });
+  });
+
+  describe('Idempotent hash skip & superseding attestation flow', () => {
+    it('skips candidates whose active attestation already matches exact evidence_bundle_hash', async () => {
+      const base = makeValidCandidate();
+      const firstPlan = planProductOriginAttestations([base], {
+        chain: 'testnet',
+        now: FIXED_NOW_SEC,
+      });
+      const expectedHash = firstPlan.actions[0]!.built.payload.certBundleHash;
+
+      const unchangedCandidate = makeValidCandidate({
+        existingActiveAttestation: {
+          id: ATTEST_ID_OLD,
+          attestationUid: UID_OLD,
+          chainId: 3939,
+          schemaUid: TESTNET_SCHEMA_UID,
+          evidenceBundleHash: expectedHash,
+          status: 'active',
+          expiresAt: '2028-06-01T23:59:59.000Z',
+        },
+      });
+
+      const mockRepo = createMockRepository({ candidates: [unchangedCandidate] });
+      const mockTransport = createMockTransport();
+
+      const report = await runProductOriginAttestations(
+        { chain: 'testnet', apply: true, expect: 0, now: FIXED_NOW_SEC },
+        { repository: mockRepo.repository, transport: mockTransport.transport }
+      );
+
+      assert.equal(report.counts.executable, 0);
+      assert.equal(report.counts.skip_unchanged, 1);
+      assert.equal(report.skips[0]?.reason, 'already_attested_unchanged');
+      assert.equal(mockTransport.attestRequests.length, 0);
+      assert.equal(mockRepo.insertedAttestations.length, 0);
+    });
+
+    it('supersedes active attestation when evidence_bundle_hash changed in exact SQL-trigger-safe order', async () => {
+      const staleHash: Hex32 = '0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+      const candidate = makeValidCandidate({
+        existingActiveAttestation: {
+          id: ATTEST_ID_OLD,
+          attestationUid: UID_OLD,
+          chainId: 3939,
+          schemaUid: TESTNET_SCHEMA_UID,
+          evidenceBundleHash: staleHash,
+          status: 'active',
+          expiresAt: '2028-06-01T23:59:59.000Z',
+        },
+      });
+
+      const mockRepo = createMockRepository({ candidates: [candidate] });
+      const mockTransport = createMockTransport();
+
+      const report = await runProductOriginAttestations(
+        { chain: 'testnet', apply: true, expect: 1, now: FIXED_NOW_SEC },
+        { repository: mockRepo.repository, transport: mockTransport.transport }
+      );
+
+      assert.equal(report.status, 'ok');
+      assert.equal(report.counts.supersede, 1);
+      assert.equal(report.writes.chain_tx_submitted, 1);
+      assert.equal(report.writes.attestations_inserted, 1);
+      assert.equal(report.writes.attestations_superseded, 1);
+      assert.equal(report.writes.revocations_enqueued, 1);
+
+      // Verify refUid points to the superseded attestation UID on-chain
+      assert.equal(mockTransport.attestRequests[0]?.refUid, UID_OLD);
+
+      // Verify exact DB write order required by `trg_product_attestations_guard`:
+      // insert new attestation FIRST, then mark old superseded, then enqueue outbox
+      assert.deepEqual(mockRepo.calls, [
+        'fetchCandidates',
+        `insertAttestation:${UID_NEW_1}`,
+        `markAttestationSuperseded:${ATTEST_ID_OLD}->${UID_NEW_1}`,
+        `enqueueRevocationOutbox:${UID_OLD}`,
+      ]);
+
+      assert.equal(mockRepo.insertedAttestations[0]?.status, 'active');
+      assert.equal(mockRepo.insertedAttestations[0]?.attestation_uid, UID_NEW_1);
+      assert.equal(mockRepo.insertedAttestations[0]?.tx_hash, TX_HASH_1);
+      assert.equal(mockRepo.supersededCalls[0]?.supersededByUid, UID_NEW_1);
+      assert.equal(mockRepo.enqueuedRevocations[0]?.revocationReason, 'superseded');
+      assert.equal(mockRepo.enqueuedRevocations[0]?.attestationUid, UID_OLD);
+    });
+  });
+
+  describe('Revocation outbox drain, retry backoff & error sanitization', () => {
+    const makeOutboxJob = (overrides: Partial<RevocationOutboxJob> = {}): RevocationOutboxJob => ({
+      id: OUTBOX_ID_1,
+      attestationId: ATTEST_ID_OLD,
+      chainId: 3939,
+      schemaUid: TESTNET_SCHEMA_UID,
+      attestationUid: UID_OLD,
+      revocationReason: 'superseded',
+      evidenceHash: null,
+      status: 'pending',
+      attemptCount: 0,
+      nextAttemptAt: '2027-01-15T07:00:00.000Z',
+      lastError: null,
+      ...overrides,
+    });
+
+    it('dry-run revocation drain executes zero chain txs and zero DB updates', async () => {
+      const mockRepo = createMockRepository({ revocations: [makeOutboxJob()] });
+      const mockTransport = createMockTransport();
+
+      const report = await runRevocationOutboxDrain(
+        { chain: 'testnet', now: FIXED_NOW_SEC },
+        { repository: mockRepo.repository, transport: mockTransport.transport }
+      );
+
+      assert.equal(report.mode, 'dry_run');
+      assert.equal(report.counts.due_jobs, 1);
+      assert.equal(report.writes.chain_tx_submitted, 0);
+      assert.equal(mockTransport.revokeRequests.length, 0);
+      assert.equal(mockRepo.completedRevocations.length, 0);
+    });
+
+    it('aborts revocation drain on --expect mismatch before any tx or DB write', async () => {
+      const mockRepo = createMockRepository({ revocations: [makeOutboxJob()] });
+      const mockTransport = createMockTransport();
+
+      await assert.rejects(
+        () =>
+          runRevocationOutboxDrain(
+            { chain: 'testnet', apply: true, expect: 2, now: FIXED_NOW_SEC },
+            { repository: mockRepo.repository, transport: mockTransport.transport }
+          ),
+        AttestationExpectMismatchError
+      );
+
+      assert.equal(mockTransport.revokeRequests.length, 0);
+      assert.equal(mockRepo.completedRevocations.length, 0);
+    });
+
+    it('completes succeeded revocations and tracks attempt_count + redacted last_error on transient failure', async () => {
+      const fakeSecretKey = '0xdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef';
+      const job1 = makeOutboxJob({ id: OUTBOX_ID_1, attemptCount: 1 });
+      const job2 = makeOutboxJob({
+        id: OUTBOX_ID_2,
+        attestationUid: UID_NEW_1,
+        attemptCount: 2,
+      });
+
+      const mockRepo = createMockRepository({ revocations: [job1, job2] });
+      const mockTransport = createMockTransport({
+        async revokeImpl(req) {
+          if (req.attestationUid === UID_OLD) {
+            return { txHash: TX_HASH_REVOKE };
+          }
+          throw new Error(
+            `RPC timeout via https://user:pass@rpc.example.com for ops@rate.vn with key ${fakeSecretKey}`
+          );
+        },
+      });
+
+      const report = await runRevocationOutboxDrain(
+        { chain: 'testnet', apply: true, expect: 2, now: FIXED_NOW_SEC, maxAttempts: 5 },
+        {
+          repository: mockRepo.repository,
+          transport: mockTransport.transport,
+          secretsToRedact: [fakeSecretKey],
+        }
+      );
+
+      assert.equal(report.status, 'partial_failure');
+      assert.equal(report.counts.due_jobs, 2);
+      assert.equal(report.counts.completed, 1);
+      assert.equal(report.counts.retried, 1);
+      assert.equal(report.counts.failed_terminal, 0);
+
+      assert.equal(mockRepo.completedRevocations.length, 1);
+      assert.equal(mockRepo.completedRevocations[0]?.revocationTxHash, TX_HASH_REVOKE);
+      assert.equal(mockRepo.completedRevocations[0]?.attemptCount, 2);
+
+      assert.equal(mockRepo.failedRevocations.length, 1);
+      const failRec = mockRepo.failedRevocations[0]!;
+      assert.equal(failRec.status, 'pending');
+      assert.equal(failRec.attemptCount, 3);
+      assert.ok(!failRec.lastError.includes(fakeSecretKey));
+      assert.ok(!failRec.lastError.includes('user:pass'));
+      assert.ok(!failRec.lastError.includes('ops@rate.vn'));
+      assert.ok(failRec.lastError.includes('[REDACTED]'));
+      assert.ok(failRec.lastError.length <= 1000);
+    });
+
+    it('transitions revocation outbox job to terminal failed once maxAttempts is reached', async () => {
+      const job = makeOutboxJob({ attemptCount: 9 });
+      const mockRepo = createMockRepository({ revocations: [job] });
+      const mockTransport = createMockTransport({
+        async revokeImpl() {
+          throw new Error('DOSAttester paused');
+        },
+      });
+
+      const report = await runRevocationOutboxDrain(
+        { chain: 'testnet', apply: true, expect: 1, now: FIXED_NOW_SEC, maxAttempts: 10 },
+        { repository: mockRepo.repository, transport: mockTransport.transport }
+      );
+
+      assert.equal(report.counts.failed_terminal, 1);
+      assert.equal(mockRepo.failedRevocations[0]?.status, 'failed');
+      assert.equal(mockRepo.failedRevocations[0]?.attemptCount, 10);
+    });
+  });
+
+  describe('EAS ABI encoding helpers', () => {
+    it('encodes deterministic selectors and calldata for attest and revoke', () => {
+      const attestSelector = computeFunctionSelector(EAS_ATTEST_SIGNATURE);
+      const revokeSelector = computeFunctionSelector(EAS_REVOKE_SIGNATURE);
+      assert.equal(attestSelector, keccak256Utf8(EAS_ATTEST_SIGNATURE).slice(0, 10));
+      assert.equal(revokeSelector, keccak256Utf8(EAS_REVOKE_SIGNATURE).slice(0, 10));
+
+      const plan = planProductOriginAttestations([makeValidCandidate()], {
+        chain: 'testnet',
+        now: FIXED_NOW_SEC,
+      });
+      const built = plan.actions[0]!.built;
+      const schemaData = encodeOriginAttestationSchemaData(built.payload);
+      // 8 head words (256 bytes) + 1 length word (32 bytes) + 1 padded gtin14 word (32 bytes) = 320 bytes = 640 hex chars + 0x
+      assert.equal(schemaData.length, 2 + 640);
+      // Word 2 is right-padded bytes2 'VN' -> 0x564e + 60 zeros
+      const word2 = schemaData.slice(2 + 128, 2 + 192);
+      assert.equal(word2, '564e' + '0'.repeat(60));
+
+      const attestCalldata = encodeEasAttestCalldata({
+        schemaUid: TESTNET_SCHEMA_UID,
+        recipient: ZERO_ADDRESS,
+        expirationTime: built.easHeader.expirationTime,
+        revocable: true,
+        refUid: ZERO_BYTES32,
+        encodedData: schemaData,
+      });
+      assert.ok(attestCalldata.startsWith(attestSelector));
+
+      const revokeCalldata = encodeEasRevokeCalldata({
+        schemaUid: TESTNET_SCHEMA_UID,
+        attestationUid: UID_OLD,
+      });
+      assert.ok(revokeCalldata.startsWith(revokeSelector));
+      // selector (8) + 3 static words (192) + 0x (2) = 202
+      assert.equal(revokeCalldata.length, 202);
+    });
+  });
+
+  describe('CLI argument parser, runner integration & safety', () => {
+    it('defaults to dry-run on testnet (3939) and validates all flags', () => {
+      const def = parseOriginAttestCliArgs([]);
+      assert.equal(def.ok, true);
+      if (def.ok) {
+        assert.equal(def.chain, 'testnet');
+        assert.equal(def.apply, false);
+        assert.equal(def.expect, null);
+        assert.equal(def.drainRevocations, false);
+      }
+
+      const validApply = parseOriginAttestCliArgs([
+        '--chain',
+        'mainnet',
+        '--only',
+        'slug-a,slug-b',
+        '--limit',
+        '25',
+        '--category',
+        'smartphones',
+        '--apply',
+        '--expect',
+        '2',
+      ]);
+      assert.equal(validApply.ok, true);
+      if (validApply.ok) {
+        assert.equal(validApply.chain, 'mainnet');
+        assert.deepEqual(validApply.onlySlugs, ['slug-a', 'slug-b']);
+        assert.equal(validApply.limit, 25);
+        assert.equal(validApply.categorySlug, 'smartphones');
+        assert.equal(validApply.apply, true);
+        assert.equal(validApply.expect, 2);
+      }
+
+      const missingExpect = parseOriginAttestCliArgs(['--apply']);
+      assert.equal(missingExpect.ok, false);
+
+      const badChain = parseOriginAttestCliArgs(['--chain', 'sepolia']);
+      assert.equal(badChain.ok, false);
+
+      const badCombo = parseOriginAttestCliArgs(['--drain-revocations', '--only', 'slug-a']);
+      assert.equal(badCombo.ok, false);
+    });
+
+    it('runs CLI dry-run without ever calling createTransport', async () => {
+      let transportCreated = false;
+      const stdoutChunks: string[] = [];
+      const mockRepo = createMockRepository({ candidates: [makeValidCandidate()] });
+
+      const report = await runOriginAttestCli(['--chain', 'testnet', '--compact'], {
+        createRepository: async () => mockRepo.repository,
+        createTransport: async () => {
+          transportCreated = true;
+          return createMockTransport().transport;
+        },
+        writeStdout: chunk => {
+          stdoutChunks.push(chunk);
+        },
+        env: { DOS_CHAIN_ORG_ID: DOS_ORG_ID },
+        now: () => FIXED_NOW_DATE,
+      });
+
+      assert.equal(transportCreated, false);
+      assert.ok(report !== null);
+      assert.equal(report.mode, 'dry_run');
+      assert.equal(stdoutChunks.length, 1);
+    });
+
+    it('is safe on import and sanitizes secrets in error messages', () => {
+      const thisFile = fileURLToPath(import.meta.url);
+      assert.equal(
+        isOriginAttestDirectExecution(thisFile, pathToFileURL(path.resolve(thisFile)).href),
+        true
+      );
+      assert.equal(isOriginAttestDirectExecution(undefined), false);
+
+      const sanitized = sanitizeAttestationErrorMessage(
+        new Error('failed with 0x1234567890abcdef and admin@rate.vn'),
+        ['0x1234567890abcdef']
+      );
+      assert.ok(!sanitized.includes('0x1234567890abcdef'));
+      assert.ok(!sanitized.includes('admin@rate.vn'));
+    });
+  });
+});

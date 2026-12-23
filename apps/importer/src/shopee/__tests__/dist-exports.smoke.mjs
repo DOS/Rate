@@ -64,6 +64,13 @@ for (const name of [
   'parseOriginBackfillCliArgs',
   'runOriginBackfillCli',
   'isOriginBackfillDirectExecution',
+  'planProductOriginAttestations',
+  'runProductOriginAttestations',
+  'runRevocationOutboxDrain',
+  'deduplicateAndSortCertifications',
+  'parseOriginAttestCliArgs',
+  'runOriginAttestCli',
+  'isOriginAttestDirectExecution',
 ]) {
   assert.equal(typeof crawlers[name], 'function', `@repo/crawlers is missing export ${name}`);
 }
@@ -375,6 +382,7 @@ for (const dts of [
   'dist/origin/product-origin-extractor.d.ts',
   'dist/origin/dry-run-origin-extraction.d.ts',
   'dist/origin/backfill-origin-records.d.ts',
+  'dist/origin/attest-product-origins.d.ts',
 ]) {
   assert.ok(fs.existsSync(pkgDir + dts), `Missing type declarations: ${dts}`);
 }
