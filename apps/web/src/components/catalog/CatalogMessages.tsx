@@ -1,6 +1,31 @@
 import { pickClientMessages } from '@/lib/client-messages';
 import CatalogMessagesProvider from './CatalogMessagesProvider';
-import { isPlainRecord } from '@/lib/client-guards';
+import { isPlainRecord, setOwnProperty } from '@/lib/client-guards';
+
+const UNSAFE_KEYS: ReadonlySet<string> = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+]);
+
+// Legacy productCard keys no longer rendered by ProductCard after Wave 86
+// decluttering (DOS/Rate#4339, DOS/Rate#4649, pruned in DOS/Rate#4658).
+const UNUSED_PRODUCT_CARD_CLIENT_KEYS: ReadonlySet<string> = new Set([
+  'sources',
+  'noImage',
+  'sizesLabel',
+  'plansLabel',
+  'optionsLabel',
+  'fallbackProductBrandCat',
+  'fallbackProductCat',
+  'fallbackProductBrand',
+  'fallbackPlaceBrandCat',
+  'fallbackPlaceCat',
+  'fallbackServiceBrandCat',
+  'fallbackServiceCat',
+  'fallbackOrgCat',
+  'fallbackGeneric',
+]);
 
 /**
  * Picks ONLY the catalog-specific client message delta (`catalog.sidebar`,
@@ -22,7 +47,20 @@ export function pickCatalogClientMessages(
     out.catalog = picked.catalog;
   }
   if (isPlainRecord(messages.productCard)) {
-    out.productCard = messages.productCard;
+    const filteredProductCard: Record<string, unknown> = {};
+    for (const key of Object.keys(messages.productCard)) {
+      if (
+        UNSAFE_KEYS.has(key) ||
+        UNUSED_PRODUCT_CARD_CLIENT_KEYS.has(key) ||
+        !Object.hasOwn(messages.productCard, key)
+      ) {
+        continue;
+      }
+      setOwnProperty(filteredProductCard, key, messages.productCard[key]);
+    }
+    if (Object.keys(filteredProductCard).length > 0) {
+      out.productCard = filteredProductCard;
+    }
   }
   if (isPlainRecord(messages.saleState)) {
     out.saleState = messages.saleState;
