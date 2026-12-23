@@ -9,14 +9,14 @@ export const dynamic = 'force-dynamic';
 
 const METADATA_BY_LOCALE = {
   vi: {
-    title: 'Kiểm duyệt ảnh địa điểm & xác minh chủ sở hữu | Rate',
+    title: 'Kiểm duyệt đánh giá, ảnh địa điểm & xác minh chủ sở hữu | Rate',
     description:
-      'Bảng điều khiển nội bộ để duyệt ảnh địa điểm và xác minh quyền sở hữu doanh nghiệp trên Rate.',
+      'Bảng điều khiển nội bộ để kiểm duyệt đánh giá cộng đồng, ảnh địa điểm và xác minh quyền sở hữu doanh nghiệp trên Rate.',
   },
   en: {
-    title: 'Place Photos & Owner Claims Moderation | Rate',
+    title: 'Reviews, Place Photos & Owner Claims Moderation | Rate',
     description:
-      'Internal moderation console for reviewing place photos and verifying business ownership claims on Rate.',
+      'Internal moderation console for reviewing community reviews, place photos, and business ownership claims on Rate.',
   },
 } as const;
 

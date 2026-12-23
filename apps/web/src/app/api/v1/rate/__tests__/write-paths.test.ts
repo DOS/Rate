@@ -600,8 +600,14 @@ async function testReviews() {
       'user'
     );
     assert.ok(
-      calls.every((c) => !JSON.stringify(c.headers).includes(SERVICE_KEY)),
-      'no request may carry the service-role key'
+      calls
+        .filter(
+          (c) =>
+            !c.url.includes('/rest/v1/review_flags') &&
+            !c.url.includes('/rest/v1/rpc/commit_community_review_verdict')
+        )
+        .every((c) => !JSON.stringify(c.headers).includes(SERVICE_KEY)),
+      'no user-scoped request may carry the service-role key'
     );
 
     calls = [];
@@ -946,8 +952,14 @@ async function testReviewsV2() {
     assert.equal(v2Args.p_reviewer_type, undefined);
     assert.equal(v2Args.p_rating_star, undefined);
     assert.ok(
-      calls.every((c) => !JSON.stringify(c.headers).includes(SERVICE_KEY)),
-      'no request may carry the service-role key'
+      calls
+        .filter(
+          (c) =>
+            !c.url.includes('/rest/v1/review_flags') &&
+            !c.url.includes('/rest/v1/rpc/commit_community_review_verdict')
+        )
+        .every((c) => !JSON.stringify(c.headers).includes(SERVICE_KEY)),
+      'no user-scoped request may carry the service-role key'
     );
 
     // A field the database refuses is marked on that field of the form.

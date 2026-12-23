@@ -36,6 +36,7 @@ import {
 } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import ReviewModerationConsole from './ReviewModerationConsole';
 
 const PHOTO_FILTERS = [
   'queue',
@@ -68,7 +69,7 @@ const BUSINESS_LISTING_STATUS_FILTERS: readonly BusinessListingStatus[] = [
   'archived',
 ];
 
-type ActiveTab = 'photos' | 'claims' | 'businesses';
+type ActiveTab = 'photos' | 'claims' | 'businesses' | 'reviews';
 type BusinessSubView = 'businesses' | 'listings';
 
 export type ModerationQueueScope =
@@ -171,6 +172,7 @@ interface ModerationCopy {
   readonly tabPhotos: string;
   readonly tabClaims: string;
   readonly tabBusinesses: string;
+  readonly tabReviews: string;
   readonly businessSubTabBusinesses: string;
   readonly businessSubTabListings: string;
   readonly emptyBusinesses: string;
@@ -323,6 +325,7 @@ const COPY_BY_LOCALE: Record<'vi' | 'en', ModerationCopy> = {
     tabPhotos: 'Ảnh địa điểm',
     tabClaims: 'Xác minh chủ địa điểm',
     tabBusinesses: 'Doanh nghiệp & Listing',
+    tabReviews: 'Đánh giá cộng đồng',
     businessSubTabBusinesses: 'Hồ sơ doanh nghiệp',
     businessSubTabListings: 'Mục liên kết (Listings)',
     emptyBusinesses: 'Không có hồ sơ doanh nghiệp nào trong bộ lọc hiện tại.',
@@ -521,6 +524,7 @@ const COPY_BY_LOCALE: Record<'vi' | 'en', ModerationCopy> = {
     tabPhotos: 'Place Photos',
     tabClaims: 'Owner Claims',
     tabBusinesses: 'Businesses & Listings',
+    tabReviews: 'Community Reviews',
     businessSubTabBusinesses: 'Business Profiles',
     businessSubTabListings: 'Business Listings',
     emptyBusinesses: 'No business profiles match this status filter.',
@@ -1194,6 +1198,8 @@ export default function PlaceModerationConsole({
   const photosTabRef = useRef<HTMLButtonElement | null>(null);
   const claimsTabRef = useRef<HTMLButtonElement | null>(null);
   const businessesTabRef = useRef<HTMLButtonElement | null>(null);
+  const reviewsTabRef = useRef<HTMLButtonElement | null>(null);
+  const [reviewQueueCount, setReviewQueueCount] = useState<number | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const sessionGenerationRef = useRef(0);
   const batchRunningRef = useRef(false);
@@ -2264,13 +2270,18 @@ export default function PlaceModerationConsole({
   };
 
   const handleTabKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
-    const order: readonly ActiveTab[] = ['photos', 'claims', 'businesses'];
+    const order: readonly ActiveTab[] = [
+      'photos',
+      'claims',
+      'businesses',
+      'reviews',
+    ];
     const currentIdx = order.indexOf(activeTab);
     let nextTab: ActiveTab | null = null;
     if (event.key === 'Home') {
       nextTab = 'photos';
     } else if (event.key === 'End') {
-      nextTab = 'businesses';
+      nextTab = 'reviews';
     } else if (event.key === 'ArrowRight') {
       nextTab = order[(currentIdx + 1) % order.length] ?? 'photos';
     } else if (event.key === 'ArrowLeft') {
@@ -2286,17 +2297,21 @@ export default function PlaceModerationConsole({
       photosTabRef.current?.focus();
     } else if (nextTab === 'claims') {
       claimsTabRef.current?.focus();
-    } else {
+    } else if (nextTab === 'businesses') {
       businessesTabRef.current?.focus();
+    } else {
+      reviewsTabRef.current?.focus();
     }
   };
 
   const photosTabId = `${idPrefix}-tab-photos`;
   const claimsTabId = `${idPrefix}-tab-claims`;
   const businessesTabId = `${idPrefix}-tab-businesses`;
+  const reviewsTabId = `${idPrefix}-tab-reviews`;
   const photosPanelId = `${idPrefix}-panel-photos`;
   const claimsPanelId = `${idPrefix}-panel-claims`;
   const businessesPanelId = `${idPrefix}-panel-businesses`;
+  const reviewsPanelId = `${idPrefix}-panel-reviews`;
   const searchInputId = `${idPrefix}-search`;
   const batchNoteInputId = `${idPrefix}-batch-note`;
 
@@ -2769,19 +2784,21 @@ export default function PlaceModerationConsole({
 
         {activeSecret && (
           <div className="flex flex-wrap items-center gap-[8px]">
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={handleRefreshActive}
-              disabled={isLoadingActive || batchRunning}
-              data-testid="moderation-refresh-btn"
-            >
-              <RouteUiIcon name="arrowClockwise" aria-hidden="true" />
-              <span>
-                {isLoadingActive ? copy.refreshingButton : copy.refreshButton}
-              </span>
-            </Button>
+            {activeTab !== 'reviews' && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={handleRefreshActive}
+                disabled={isLoadingActive || batchRunning}
+                data-testid="moderation-refresh-btn"
+              >
+                <RouteUiIcon name="arrowClockwise" aria-hidden="true" />
+                <span>
+                  {isLoadingActive ? copy.refreshingButton : copy.refreshButton}
+                </span>
+              </Button>
+            )}
             <Button
               type="button"
               variant="outline-primary"
@@ -2939,226 +2956,246 @@ export default function PlaceModerationConsole({
                   : adminBusinesses.length + adminBusinessListings.length}
               </Badge>
             </TabsTrigger>
+            <TabsTrigger
+              ref={reviewsTabRef}
+              id={reviewsTabId}
+              aria-controls={reviewsPanelId}
+              active={activeTab === 'reviews'}
+              onClick={() => setActiveTab('reviews')}
+              data-testid="moderation-tab-reviews"
+            >
+              <RouteUiIcon name="starFill" aria-hidden="true" />
+              <span>{copy.tabReviews}</span>
+              {reviewQueueCount !== null && (
+                <Badge variant="secondary">
+                  {reviewQueueCount >= 50 ? '50+' : reviewQueueCount}
+                </Badge>
+              )}
+            </TabsTrigger>
           </TabsList>
 
-          {/* Client-side keyword search & batch moderation toolbar */}
-          <div className="flex flex-col gap-[12px] rounded-[12px] border-[1px] border-solid border-border-subtle bg-surface p-[12px]">
-            <div
-              className="flex flex-col gap-[8px] sm:flex-row sm:items-center"
-              data-testid="moderation-search-bar"
-            >
-              <label htmlFor={searchInputId} className="sr-only">
-                {copy.searchLabel}
-              </label>
-              <div className="relative flex flex-1 items-center">
-                <RouteUiIcon
-                  name="search"
-                  aria-hidden="true"
-                  className="pointer-events-none absolute left-[12px] text-fg-muted"
-                />
-                <Input
-                  ref={searchInputRef}
-                  id={searchInputId}
-                  type="text"
-                  role="searchbox"
-                  autoComplete="off"
-                  spellCheck={false}
-                  aria-label={copy.searchLabel}
-                  placeholder={copy.searchPlaceholder}
-                  value={searchQuery}
-                  onChange={(event) => setSearchQuery(event.target.value)}
-                  onKeyDown={(event) => {
-                    if (event.key === 'Escape' && searchQuery.length > 0) {
-                      event.preventDefault();
-                      handleClearSearch();
-                    }
-                  }}
-                  className="h-9 pl-[34px] pr-[12px] text-[13px]"
-                  data-testid="moderation-search-input"
-                />
+          {/* Client-side keyword search & batch moderation toolbar (Photos, Claims, Businesses) */}
+          {activeTab !== 'reviews' && (
+            <div className="flex flex-col gap-[12px] rounded-[12px] border-[1px] border-solid border-border-subtle bg-surface p-[12px]">
+              <div
+                className="flex flex-col gap-[8px] sm:flex-row sm:items-center"
+                data-testid="moderation-search-bar"
+              >
+                <label htmlFor={searchInputId} className="sr-only">
+                  {copy.searchLabel}
+                </label>
+                <div className="relative flex flex-1 items-center">
+                  <RouteUiIcon
+                    name="search"
+                    aria-hidden="true"
+                    className="pointer-events-none absolute left-[12px] text-fg-muted"
+                  />
+                  <Input
+                    ref={searchInputRef}
+                    id={searchInputId}
+                    type="text"
+                    role="searchbox"
+                    autoComplete="off"
+                    spellCheck={false}
+                    aria-label={copy.searchLabel}
+                    placeholder={copy.searchPlaceholder}
+                    value={searchQuery}
+                    onChange={(event) => setSearchQuery(event.target.value)}
+                    onKeyDown={(event) => {
+                      if (event.key === 'Escape' && searchQuery.length > 0) {
+                        event.preventDefault();
+                        handleClearSearch();
+                      }
+                    }}
+                    className="h-9 pl-[34px] pr-[12px] text-[13px]"
+                    data-testid="moderation-search-input"
+                  />
+                </div>
+
+                <div className="flex flex-wrap items-center gap-[8px]">
+                  {hasSearchQuery && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={handleClearSearch}
+                      aria-label={copy.searchClearAria}
+                      data-testid="moderation-search-clear"
+                    >
+                      <RouteUiIcon name="x" aria-hidden="true" />
+                      <span>{copy.searchClearButton}</span>
+                    </Button>
+                  )}
+                  <span role="status" aria-live="polite" aria-atomic="true">
+                    <Badge
+                      variant="secondary"
+                      data-testid="moderation-search-count"
+                    >
+                      {hasSearchQuery
+                        ? copy.searchMatchCount(
+                            activeFilteredCount,
+                            activeTotalCount
+                          )
+                        : copy.countLabel(activeTotalCount)}
+                    </Badge>
+                  </span>
+                </div>
               </div>
 
-              <div className="flex flex-wrap items-center gap-[8px]">
-                {hasSearchQuery && (
+              <div
+                className="flex flex-wrap items-center justify-between gap-[8px] border-t-[1px] border-solid border-border-subtle pt-[10px]"
+                data-testid="moderation-batch-toolbar"
+              >
+                <div className="flex flex-wrap items-center gap-[8px]">
                   <Button
                     type="button"
                     size="sm"
                     variant="outline"
-                    onClick={handleClearSearch}
-                    aria-label={copy.searchClearAria}
-                    data-testid="moderation-search-clear"
+                    disabled={
+                      batchRunning ||
+                      activeQueueUnavailable ||
+                      visibleSelectableIds.length === 0 ||
+                      allVisibleSelected
+                    }
+                    onClick={handleSelectAllVisible}
+                    data-testid="moderation-select-all-visible"
                   >
-                    <RouteUiIcon name="x" aria-hidden="true" />
-                    <span>{copy.searchClearButton}</span>
+                    <RouteUiIcon name="check2Square" aria-hidden="true" />
+                    <span>{copy.selectAllVisibleButton}</span>
                   </Button>
-                )}
-                <span role="status" aria-live="polite" aria-atomic="true">
-                  <Badge
-                    variant="secondary"
-                    data-testid="moderation-search-count"
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    disabled={
+                      batchRunning ||
+                      activeQueueUnavailable ||
+                      activeScopeSelectedIds.length === 0
+                    }
+                    onClick={handleClearSelection}
+                    data-testid="moderation-clear-selection"
                   >
-                    {hasSearchQuery
-                      ? copy.searchMatchCount(
-                          activeFilteredCount,
-                          activeTotalCount
+                    <span>{copy.clearSelectionButton}</span>
+                  </Button>
+                  <Badge
+                    variant={
+                      activeScopeSelectedIds.length > 0 ? 'brand' : 'secondary'
+                    }
+                    data-testid="moderation-selected-count"
+                  >
+                    {activeScopeSelectedIds.length > selectedVisibleCount
+                      ? copy.selectedCountWithHiddenLabel(
+                          selectedVisibleCount,
+                          activeScopeSelectedIds.length
                         )
-                      : copy.countLabel(activeTotalCount)}
+                      : copy.selectedCountLabel(selectedVisibleCount)}
                   </Badge>
-                </span>
-              </div>
-            </div>
-
-            <div
-              className="flex flex-wrap items-center justify-between gap-[8px] border-t-[1px] border-solid border-border-subtle pt-[10px]"
-              data-testid="moderation-batch-toolbar"
-            >
-              <div className="flex flex-wrap items-center gap-[8px]">
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  disabled={
-                    batchRunning ||
-                    activeQueueUnavailable ||
-                    visibleSelectableIds.length === 0 ||
-                    allVisibleSelected
-                  }
-                  onClick={handleSelectAllVisible}
-                  data-testid="moderation-select-all-visible"
-                >
-                  <RouteUiIcon name="check2Square" aria-hidden="true" />
-                  <span>{copy.selectAllVisibleButton}</span>
-                </Button>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="ghost"
-                  disabled={
-                    batchRunning ||
-                    activeQueueUnavailable ||
-                    activeScopeSelectedIds.length === 0
-                  }
-                  onClick={handleClearSelection}
-                  data-testid="moderation-clear-selection"
-                >
-                  <span>{copy.clearSelectionButton}</span>
-                </Button>
-                <Badge
-                  variant={
-                    activeScopeSelectedIds.length > 0 ? 'brand' : 'secondary'
-                  }
-                  data-testid="moderation-selected-count"
-                >
-                  {activeScopeSelectedIds.length > selectedVisibleCount
-                    ? copy.selectedCountWithHiddenLabel(
-                        selectedVisibleCount,
-                        activeScopeSelectedIds.length
-                      )
-                    : copy.selectedCountLabel(selectedVisibleCount)}
-                </Badge>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-[8px]">
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="success"
-                  disabled={
-                    batchRunning ||
-                    isAnySingleBusy ||
-                    activeQueueUnavailable ||
-                    approveTargets.ids.length === 0
-                  }
-                  onClick={() => handleOpenBatchConfirm('approve')}
-                  data-testid="moderation-batch-approve"
-                >
-                  <RouteUiIcon name="checkCircle" aria-hidden="true" />
-                  <span>
-                    {copy.batchApproveButton(approveTargets.ids.length)}
-                  </span>
-                </Button>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="warning"
-                  disabled={
-                    batchRunning ||
-                    isAnySingleBusy ||
-                    activeQueueUnavailable ||
-                    rejectTargets.ids.length === 0
-                  }
-                  onClick={() => handleOpenBatchConfirm('reject')}
-                  data-testid="moderation-batch-reject"
-                >
-                  <RouteUiIcon name="xCircle" aria-hidden="true" />
-                  <span>
-                    {copy.batchRejectButton(rejectTargets.ids.length)}
-                  </span>
-                </Button>
-              </div>
-            </div>
-          </div>
-
-          {batchSummary && batchSummary.scope === activeScope && (
-            <div
-              role={batchSummary.failed.length > 0 ? 'alert' : 'status'}
-              data-testid="moderation-batch-summary"
-              className={
-                batchSummary.failed.length > 0
-                  ? 'rounded-[10px] border-[1px] border-solid border-status-warn-fg/35 bg-status-warn-bg px-[14px] py-[12px] text-[13px] text-status-warn-fg'
-                  : 'rounded-[10px] border-[1px] border-solid border-status-good-fg/35 bg-status-good-bg px-[14px] py-[12px] text-[13px] text-status-good-fg'
-              }
-            >
-              <div className="flex items-start justify-between gap-[10px]">
-                <p className="m-[0px]! font-semibold">
-                  {batchSummary.failed.length === 0
-                    ? copy.batchSummaryAllSucceeded(
-                        batchSummary.action,
-                        batchSummary.succeededIds.length
-                      )
-                    : copy.batchSummaryPartialFailure(
-                        batchSummary.succeededIds.length,
-                        batchSummary.failed.length,
-                        batchSummary.total
-                      )}
-                </p>
-                <Button
-                  type="button"
-                  size="icon"
-                  variant="ghost"
-                  aria-label={copy.closeLabel}
-                  onClick={() => setBatchSummary(null)}
-                  className="h-7 w-7"
-                >
-                  <RouteUiIcon name="x" aria-hidden="true" size={18} />
-                </Button>
-              </div>
-              {batchSummary.failed.length > 0 && (
-                <div
-                  className="mt-[8px]"
-                  data-testid="moderation-batch-failures"
-                >
-                  <div className="mb-[4px] text-[12px] font-semibold">
-                    {copy.batchFailedItemsHeading}
-                  </div>
-                  <ul className="m-[0px] flex flex-col gap-[4px] pl-[18px] text-[12px]">
-                    {batchSummary.failed.map((failure) => (
-                      <li key={failure.id}>
-                        <strong className="font-semibold">
-                          {failure.label}
-                        </strong>{' '}
-                        <code className="rate-mono text-[11px] opacity-85">
-                          [{failure.id}]
-                        </code>
-                        {': '}
-                        {failure.error}
-                      </li>
-                    ))}
-                  </ul>
                 </div>
-              )}
+
+                <div className="flex flex-wrap items-center gap-[8px]">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="success"
+                    disabled={
+                      batchRunning ||
+                      isAnySingleBusy ||
+                      activeQueueUnavailable ||
+                      approveTargets.ids.length === 0
+                    }
+                    onClick={() => handleOpenBatchConfirm('approve')}
+                    data-testid="moderation-batch-approve"
+                  >
+                    <RouteUiIcon name="checkCircle" aria-hidden="true" />
+                    <span>
+                      {copy.batchApproveButton(approveTargets.ids.length)}
+                    </span>
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="warning"
+                    disabled={
+                      batchRunning ||
+                      isAnySingleBusy ||
+                      activeQueueUnavailable ||
+                      rejectTargets.ids.length === 0
+                    }
+                    onClick={() => handleOpenBatchConfirm('reject')}
+                    data-testid="moderation-batch-reject"
+                  >
+                    <RouteUiIcon name="xCircle" aria-hidden="true" />
+                    <span>
+                      {copy.batchRejectButton(rejectTargets.ids.length)}
+                    </span>
+                  </Button>
+                </div>
+              </div>
             </div>
           )}
+
+          {activeTab !== 'reviews' &&
+            batchSummary &&
+            batchSummary.scope === activeScope && (
+              <div
+                role={batchSummary.failed.length > 0 ? 'alert' : 'status'}
+                data-testid="moderation-batch-summary"
+                className={
+                  batchSummary.failed.length > 0
+                    ? 'rounded-[10px] border-[1px] border-solid border-status-warn-fg/35 bg-status-warn-bg px-[14px] py-[12px] text-[13px] text-status-warn-fg'
+                    : 'rounded-[10px] border-[1px] border-solid border-status-good-fg/35 bg-status-good-bg px-[14px] py-[12px] text-[13px] text-status-good-fg'
+                }
+              >
+                <div className="flex items-start justify-between gap-[10px]">
+                  <p className="m-[0px]! font-semibold">
+                    {batchSummary.failed.length === 0
+                      ? copy.batchSummaryAllSucceeded(
+                          batchSummary.action,
+                          batchSummary.succeededIds.length
+                        )
+                      : copy.batchSummaryPartialFailure(
+                          batchSummary.succeededIds.length,
+                          batchSummary.failed.length,
+                          batchSummary.total
+                        )}
+                  </p>
+                  <Button
+                    type="button"
+                    size="icon"
+                    variant="ghost"
+                    aria-label={copy.closeLabel}
+                    onClick={() => setBatchSummary(null)}
+                    className="h-7 w-7"
+                  >
+                    <RouteUiIcon name="x" aria-hidden="true" size={18} />
+                  </Button>
+                </div>
+                {batchSummary.failed.length > 0 && (
+                  <div
+                    className="mt-[8px]"
+                    data-testid="moderation-batch-failures"
+                  >
+                    <div className="mb-[4px] text-[12px] font-semibold">
+                      {copy.batchFailedItemsHeading}
+                    </div>
+                    <ul className="m-[0px] flex flex-col gap-[4px] pl-[18px] text-[12px]">
+                      {batchSummary.failed.map((failure) => (
+                        <li key={failure.id}>
+                          <strong className="font-semibold">
+                            {failure.label}
+                          </strong>{' '}
+                          <code className="rate-mono text-[11px] opacity-85">
+                            [{failure.id}]
+                          </code>
+                          {': '}
+                          {failure.error}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+              </div>
+            )}
 
           <TabsContent
             id={photosPanelId}
@@ -4343,6 +4380,22 @@ export default function PlaceModerationConsole({
                   </div>
                 )}
               </>
+            )}
+          </TabsContent>
+
+          <TabsContent
+            id={reviewsPanelId}
+            aria-labelledby={reviewsTabId}
+            active={activeTab === 'reviews'}
+            data-testid="moderation-panel-reviews"
+          >
+            {activeSecret && activeTab === 'reviews' && (
+              <ReviewModerationConsole
+                locale={locale === 'en' ? 'en' : 'vi'}
+                secret={activeSecret}
+                onAuthLocked={lockWithError}
+                onCountChange={setReviewQueueCount}
+              />
             )}
           </TabsContent>
         </div>

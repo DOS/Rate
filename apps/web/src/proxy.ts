@@ -94,6 +94,7 @@ const EXACT_RATE_API_SUBPATHS: ReadonlySet<string> = new Set([
   'admin/businesses',
   'admin/place-claims',
   'admin/place-photos',
+  'admin/reviews',
   'assistant/interrupt',
   'assistant/messages',
   'assistant/sessions',
