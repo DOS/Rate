@@ -45,7 +45,10 @@ export const REJECTION_FLAG_CATEGORIES: readonly Exclude<
 ];
 
 const URL_OR_REDIRECT_RE =
-  /(?:https?:\/\/|www\.|t\.me\/|zalo\.me\/|bit\.ly\/|tinyurl\.com\/|shopee\.ee\/|s\.shopee\.|fb\.com\/|facebook\.com\/|tiktok\.com\/|inbox\s+zalo|li[eê]n\s+h[eệ]\s+zalo|nh[aắ]n\s+zalo|\btelegram\b|(?:zalo|s[dđ]t|hotline)\s*[:.]?\s*0\d{8,10})/i;
+  /(?:https?:\/\/|www\.|t\.me\/|zalo\.me\/|bit\.ly\/|tinyurl\.com\/|shopee\.ee\/|s\.shopee\.|fb\.com\/|facebook\.com\/|tiktok\.com\/|\b[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.(?:com|vn|net|org|io|co|me|xyz|shop|store|site|info|link)(?:\/[^\s]*)?|inbox\s+zalo|li[eê]n\s+h[eệ]\s+zalo|nh[aắ]n\s+zalo|\btelegram\b|(?:^|[^\d])(?:\+?84|0)(?:3|5|7|8|9)(?:[\s.-]?\d){8}(?=$|[^\d]))/i;
+
+const REAL_ESTATE_BROKER_RE =
+  /(?:c[aắ]t\s+l[oỗ]|gi[oỏ]\s+h[aà]ng\s+c[dđ]t|inbox\s+l[aấ]y\s+b[aả]ng\s+gi[aá]|h[oỗ]\s+tr[oợ]\s+vay\s+0%|booking\s+gi[uữ]\s+ch[oỗ]|chi[eế]t\s+kh[aấ]u\s+tr[uự]c\s+ti[eế]p)/i;
 
 const COIN_SPAM_RE =
   /(?:nh[aậ]n\s+xu|ki[eế]m\s+xu|l[aấ]y\s+xu|comment\s+l[aấ]y\s+xu|h[iì]nh\s+[aả]nh\s+ch[iỉ]\s+mang\s+t[ií]nh\s+ch[aấ]t|video\s+ch[iỉ]\s+mang\s+t[ií]nh\s+ch[aấ]t|ch[uư]a\s+d[uù]ng\s+nh[uư]ng\s+cho\s+5\s+sao)/i;
@@ -225,6 +228,18 @@ export function evaluateCommunityReviewAutoModeration(
       reason:
         'Detected external URL or off-platform contact redirect; queued for manual review.',
       signals: ['url_or_redirect'],
+      updateFlagRow: true,
+    };
+  }
+
+  if (REAL_ESTATE_BROKER_RE.test(fullText)) {
+    return {
+      decision: 'queue',
+      verdict: 'suspicious',
+      flagCategory: 'seeding_fake',
+      reason:
+        'Detected promotional broker solicitation copy; queued for manual review.',
+      signals: ['broker_solicitation'],
       updateFlagRow: true,
     };
   }

@@ -693,6 +693,35 @@ describe('community-review-moderation', () => {
     assert.equal(decision.verdict, 'suspicious');
   });
 
+  test('queues review containing bare domain, spaced VN phone number, or broker solicitation', () => {
+    const bareDomain = evaluateCommunityReviewAutoModeration({
+      dbFlagVerdict: 'unanalyzed',
+      review: makeReview({
+        comment: 'Xem them khuyen mai tai spam-shop.vn/khuyen-mai hom nay.',
+      }),
+    });
+    assert.equal(bareDomain.decision, 'queue');
+    assert.equal(bareDomain.flagCategory, 'seeding_fake');
+
+    const spacedPhone = evaluateCommunityReviewAutoModeration({
+      dbFlagVerdict: 'unanalyzed',
+      review: makeReview({
+        comment: 'Can tu van them thi goi 0912 345 678 nhe moi nguoi.',
+      }),
+    });
+    assert.equal(spacedPhone.decision, 'queue');
+    assert.equal(spacedPhone.flagCategory, 'seeding_fake');
+
+    const brokerCopy = evaluateCommunityReviewAutoModeration({
+      dbFlagVerdict: 'unanalyzed',
+      review: makeReview({
+        comment: 'Con can cat lo, giỏ hàng cđt, inbox lấy bảng giá ngay.',
+      }),
+    });
+    assert.equal(brokerCopy.decision, 'queue');
+    assert.equal(brokerCopy.flagCategory, 'seeding_fake');
+  });
+
   test('regression #342: crawl analyzer still preserves rate-community-guard detector', () => {
     const analyzerPath = path.resolve(
       process.cwd(),
