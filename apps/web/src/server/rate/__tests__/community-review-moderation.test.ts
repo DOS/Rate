@@ -64,6 +64,10 @@ function makeMockAdminClient(options: {
   deletedSubmissions?: Array<{ review_id: string }>;
   deletedSubmissionsError?: { code: string; message: string } | null;
   onDeletedSubmissionsCutoff?: (col: string, cutoffIso: string) => void;
+  moderationRejections?: Array<{ id: string }>;
+  moderationRejectionsError?: { code: string; message: string } | null;
+  onModerationRejectionsOr?: (filterExpr: string) => void;
+  masterRow?: { slug?: string; item_id: string | null } | null;
   rpcData?: unknown;
   rpcError?: { code: string; message: string } | null;
   onRpc?: (fn: string, args: Record<string, unknown>) => void;
@@ -110,6 +114,33 @@ function makeMockAdminClient(options: {
                           ? defaultStored
                           : options.storedReview,
                       error: null,
+                    };
+                  },
+                };
+              },
+            };
+          },
+        };
+      }
+      if (table === 'review_moderation_rejections') {
+        return {
+          select() {
+            return {
+              in() {
+                return {
+                  is() {
+                    return {
+                      or(filterExpr: string) {
+                        options.onModerationRejectionsOr?.(filterExpr);
+                        return {
+                          limit() {
+                            return Promise.resolve({
+                              data: options.moderationRejections ?? [],
+                              error: options.moderationRejectionsError ?? null,
+                            });
+                          },
+                        };
+                      },
                     };
                   },
                 };
@@ -166,7 +197,10 @@ function makeMockAdminClient(options: {
               return {
                 async maybeSingle() {
                   return {
-                    data: { slug: 'test-product', item_id: null },
+                    data:
+                      options.masterRow === undefined
+                        ? { slug: 'test-product', item_id: null }
+                        : options.masterRow,
                     error: null,
                   };
                 },
@@ -387,6 +421,7 @@ describe('community-review-moderation', () => {
         reviewId: '11111111-1111-4111-8111-111111111111',
         review: makeReview(),
         userId: 'user-fail-open-2',
+        masterProductId: '22222222-2222-4222-8222-222222222222',
         dbFlagVerdict: 'unanalyzed',
       },
       { adminClient: missingRpcClient }
@@ -648,6 +683,7 @@ describe('community-review-moderation', () => {
         reviewId: '11111111-1111-4111-8111-111111111111',
         review: makeReview(),
         userId: 'user-resubmit',
+        masterProductId: '22222222-2222-4222-8222-222222222222',
         dbFlagVerdict: 'unanalyzed',
       },
       { adminClient }
@@ -689,6 +725,7 @@ describe('community-review-moderation', () => {
         reviewId: '11111111-1111-4111-8111-111111111111',
         review: makeReview(),
         userId: 'user-ledger-err',
+        masterProductId: '22222222-2222-4222-8222-222222222222',
         dbFlagVerdict: 'unanalyzed',
       },
       { adminClient }
@@ -853,6 +890,157 @@ describe('community-review-moderation', () => {
       );
       assert.equal(decision.flagCategory, 'seeding_fake');
     }
+  });
+
+  test('queues resubmission when durable rejection exists after >24h deletion', async () => {
+    let rpcCalled = false;
+    const adminClient = makeMockAdminClient({
+      flagRow: {
+        generation: 1,
+        input_hash: 'hash-durable-reject',
+        verdict: 'unanalyzed',
+        include_in_rating: false,
+      },
+      deletedSubmissions: [],
+      moderationRejections: [{ id: '88888888-8888-4888-8888-888888888888' }],
+      onRpc() {
+        rpcCalled = true;
+      },
+    });
+
+    const result = await autoModerateCommunityReview(
+      {
+        reviewId: '11111111-1111-4111-8111-111111111111',
+        review: makeReview(),
+        userId: 'user-rejected-over-24h',
+        masterProductId: '22222222-2222-4222-8222-222222222222',
+        dbFlagVerdict: 'unanalyzed',
+      },
+      { adminClient }
+    );
+
+    assert.equal(rpcCalled, false);
+    assert.equal(result.decision, 'queue');
+    assert.equal(result.applied, false);
+    assert.equal(result.review.include_in_rating, false);
+  });
+
+  test('fails closed to queue when review_moderation_rejections query errors or table is missing', async () => {
+    let rpcCalled = false;
+    const adminClient = makeMockAdminClient({
+      flagRow: {
+        generation: 1,
+        input_hash: 'hash-missing-table',
+        verdict: 'unanalyzed',
+        include_in_rating: false,
+      },
+      moderationRejectionsError: {
+        code: '42P01',
+        message: 'relation "rate.review_moderation_rejections" does not exist',
+      },
+      onRpc() {
+        rpcCalled = true;
+      },
+    });
+
+    const result = await autoModerateCommunityReview(
+      {
+        reviewId: '11111111-1111-4111-8111-111111111111',
+        review: makeReview(),
+        userId: 'user-missing-table',
+        masterProductId: '22222222-2222-4222-8222-222222222222',
+        dbFlagVerdict: 'unanalyzed',
+      },
+      { adminClient }
+    );
+
+    assert.equal(rpcCalled, false);
+    assert.equal(result.decision, 'queue');
+    assert.equal(result.applied, false);
+    assert.equal(result.review.include_in_rating, false);
+  });
+
+  test('allows auto-approval when prior rejection tombstone was cleared (no active rows)', async () => {
+    const masterId = '22222222-2222-4222-8222-222222222222';
+    const adminClient = makeMockAdminClient({
+      flagRow: {
+        generation: 1,
+        input_hash: 'hash-cleared-tombstone',
+        verdict: 'unanalyzed',
+        include_in_rating: false,
+      },
+      deletedSubmissions: [],
+      moderationRejections: [],
+      rpcData: [
+        {
+          applied: true,
+          review_id: '11111111-1111-4111-8111-111111111111',
+          master_product_id: masterId,
+          item_id: null,
+          verdict: 'authentic',
+          flag_category: null,
+          include_in_rating: true,
+          reason: null,
+          helpfulness_weight: 1.0,
+        },
+      ],
+    });
+
+    const result = await autoModerateCommunityReview(
+      {
+        reviewId: '11111111-1111-4111-8111-111111111111',
+        review: makeReview(),
+        userId: 'user-cleared',
+        masterProductId: masterId,
+        dbFlagVerdict: 'unanalyzed',
+      },
+      { adminClient, revalidate: () => {} }
+    );
+
+    assert.equal(result.decision, 'approve');
+    assert.equal(result.applied, true);
+    assert.equal(result.review.include_in_rating, true);
+  });
+
+  test('resolves master_products.item_id when itemId is null to catch sibling-master rejections', async () => {
+    let capturedFilter = '';
+    let rpcCalled = false;
+    const siblingItemId = '77777777-7777-4777-8777-777777777777';
+    const masterBId = '22222222-2222-4222-8222-222222222222';
+    const adminClient = makeMockAdminClient({
+      flagRow: {
+        generation: 1,
+        input_hash: 'hash-sibling-master',
+        verdict: 'unanalyzed',
+        include_in_rating: false,
+      },
+      masterRow: { slug: 'sibling-b', item_id: siblingItemId },
+      moderationRejections: [{ id: '99999999-9999-4999-8999-999999999999' }],
+      onModerationRejectionsOr(filterExpr) {
+        capturedFilter = filterExpr;
+      },
+      onRpc() {
+        rpcCalled = true;
+      },
+    });
+
+    const result = await autoModerateCommunityReview(
+      {
+        reviewId: '11111111-1111-4111-8111-111111111111',
+        review: makeReview(),
+        userId: 'user-sibling-master',
+        masterProductId: masterBId,
+        itemId: null,
+        dbFlagVerdict: 'unanalyzed',
+      },
+      { adminClient }
+    );
+
+    assert.ok(capturedFilter.includes(`master_product_id.eq.${masterBId}`));
+    assert.ok(capturedFilter.includes(`item_id.eq.${siblingItemId}`));
+    assert.equal(rpcCalled, false);
+    assert.equal(result.decision, 'queue');
+    assert.equal(result.applied, false);
   });
 
   test('regression #342: crawl analyzer still preserves rate-community-guard detector', () => {

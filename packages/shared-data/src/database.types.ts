@@ -2151,6 +2151,42 @@ export type Database = {
           },
         ];
       };
+      review_moderation_rejections: {
+        Row: {
+          author_key: string;
+          cleared_at: string | null;
+          id: string;
+          item_id: string | null;
+          last_flag_category: string | null;
+          last_verdict: string;
+          master_product_id: string;
+          rejected_at: string;
+          scope_key: string;
+        };
+        Insert: {
+          author_key: string;
+          cleared_at?: string | null;
+          id?: string;
+          item_id?: string | null;
+          last_flag_category?: string | null;
+          last_verdict: string;
+          master_product_id: string;
+          rejected_at?: string;
+          scope_key: string;
+        };
+        Update: {
+          author_key?: string;
+          cleared_at?: string | null;
+          id?: string;
+          item_id?: string | null;
+          last_flag_category?: string | null;
+          last_verdict?: string;
+          master_product_id?: string;
+          rejected_at?: string;
+          scope_key?: string;
+        };
+        Relationships: [];
+      };
       review_points: {
         Row: {
           body: string;

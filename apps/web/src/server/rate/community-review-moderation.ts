@@ -545,6 +545,88 @@ async function loadStoredReviewSnapshot(
   };
 }
 
+async function hasActiveModerationRejection(
+  adminClient: PlacePhotosAdminClient,
+  userId: string,
+  masterProductId: string | null | undefined,
+  itemId: string | null | undefined
+): Promise<boolean> {
+  const cleanUserId = userId.trim();
+  const cleanMasterId =
+    typeof masterProductId === 'string' ? masterProductId.trim() : '';
+  let cleanItemId = typeof itemId === 'string' ? itemId.trim() : '';
+  if (!cleanUserId || (!cleanMasterId && !cleanItemId)) {
+    return true;
+  }
+
+  // Resolve parent item_id when the caller only has masterProductId (e.g. v1
+  // submit_community_review) so sibling-master rejections under the same item
+  // are always caught. Fail closed on query error.
+  if (!cleanItemId && cleanMasterId) {
+    try {
+      const { data: masterRow, error: masterErr } = await adminClient
+        .schema('rate')
+        .from('master_products')
+        .select('item_id')
+        .eq('id', cleanMasterId)
+        .maybeSingle();
+      if (masterErr) {
+        log.warn(
+          'failed to resolve master_products.item_id for rejection lookup; queueing review',
+          { error: serializeError(masterErr) }
+        );
+        return true;
+      }
+      if (
+        masterRow &&
+        typeof masterRow.item_id === 'string' &&
+        masterRow.item_id.trim()
+      ) {
+        cleanItemId = masterRow.item_id.trim();
+      }
+    } catch (error) {
+      log.warn(
+        'unexpected error resolving master_products.item_id for rejection lookup; queueing review',
+        { error: serializeError(error) }
+      );
+      return true;
+    }
+  }
+
+  const scopeFilters: string[] = [];
+  if (cleanMasterId) {
+    scopeFilters.push(`master_product_id.eq.${cleanMasterId}`);
+  }
+  if (cleanItemId) {
+    scopeFilters.push(`item_id.eq.${cleanItemId}`);
+  }
+
+  try {
+    const { data, error } = await adminClient
+      .schema('rate')
+      .from('review_moderation_rejections')
+      .select('id')
+      .in('author_key', [cleanUserId, `user:${cleanUserId}`])
+      .is('cleared_at', null)
+      .or(scopeFilters.join(','))
+      .limit(1);
+    if (error) {
+      log.warn(
+        'failed to check review_moderation_rejections; queueing review for manual moderation',
+        { error: serializeError(error) }
+      );
+      return true;
+    }
+    return Array.isArray(data) && data.length > 0;
+  } catch (error) {
+    log.warn(
+      'unexpected error checking review_moderation_rejections; queueing review for manual moderation',
+      { error: serializeError(error) }
+    );
+    return true;
+  }
+}
+
 async function hasRecentDeletedSubmission(
   adminClient: PlacePhotosAdminClient,
   userId: string
@@ -722,12 +804,19 @@ export async function autoModerateCommunityReview(
       };
     }
 
-    // Prevent delete + resubmit from bypassing a recent moderation rejection:
-    // if the author recently deleted a review, route the new submission to
-    // the manual queue instead of auto-approving.
+    // Prevent delete + resubmit (both within 24h and > 24h via durable
+    // rejection tombstones) from bypassing a prior moderation rejection:
+    // both checks fail closed so query errors or missing tables route to the
+    // manual queue rather than auto-approving.
     if (
       isApprove &&
-      (await hasRecentDeletedSubmission(adminClient, params.userId))
+      ((await hasActiveModerationRejection(
+        adminClient,
+        params.userId,
+        params.masterProductId,
+        params.itemId
+      )) ||
+        (await hasRecentDeletedSubmission(adminClient, params.userId)))
     ) {
       return {
         decision: 'queue',
