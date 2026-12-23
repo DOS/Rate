@@ -135,6 +135,13 @@ BEGIN
     WHERE p.id = OLD.product_id;
   END IF;
 
+  IF v_master_id IS NOT NULL AND v_item_id IS NULL THEN
+    SELECT m.item_id
+    INTO v_item_id
+    FROM rate.master_products m
+    WHERE m.id = v_master_id;
+  END IF;
+
   IF v_master_id IS NULL AND v_item_id IS NOT NULL THEN
     SELECT m.id
     INTO v_master_id

@@ -554,9 +554,43 @@ async function hasActiveModerationRejection(
   const cleanUserId = userId.trim();
   const cleanMasterId =
     typeof masterProductId === 'string' ? masterProductId.trim() : '';
-  const cleanItemId = typeof itemId === 'string' ? itemId.trim() : '';
+  let cleanItemId = typeof itemId === 'string' ? itemId.trim() : '';
   if (!cleanUserId || (!cleanMasterId && !cleanItemId)) {
     return true;
+  }
+
+  // Resolve parent item_id when the caller only has masterProductId (e.g. v1
+  // submit_community_review) so sibling-master rejections under the same item
+  // are always caught. Fail closed on query error.
+  if (!cleanItemId && cleanMasterId) {
+    try {
+      const { data: masterRow, error: masterErr } = await adminClient
+        .schema('rate')
+        .from('master_products')
+        .select('item_id')
+        .eq('id', cleanMasterId)
+        .maybeSingle();
+      if (masterErr) {
+        log.warn(
+          'failed to resolve master_products.item_id for rejection lookup; queueing review',
+          { error: serializeError(masterErr) }
+        );
+        return true;
+      }
+      if (
+        masterRow &&
+        typeof masterRow.item_id === 'string' &&
+        masterRow.item_id.trim()
+      ) {
+        cleanItemId = masterRow.item_id.trim();
+      }
+    } catch (error) {
+      log.warn(
+        'unexpected error resolving master_products.item_id for rejection lookup; queueing review',
+        { error: serializeError(error) }
+      );
+      return true;
+    }
   }
 
   const scopeFilters: string[] = [];

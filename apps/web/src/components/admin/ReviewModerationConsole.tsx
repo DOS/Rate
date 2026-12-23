@@ -240,6 +240,7 @@ export default function ReviewModerationConsole({
         ) {
           return;
         }
+        setReviews([]);
         setNotice({ kind: 'error', message: copy.genericError });
       } finally {
         if (reqSeq === requestSeqRef.current) {

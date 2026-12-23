@@ -66,6 +66,8 @@ function makeMockAdminClient(options: {
   onDeletedSubmissionsCutoff?: (col: string, cutoffIso: string) => void;
   moderationRejections?: Array<{ id: string }>;
   moderationRejectionsError?: { code: string; message: string } | null;
+  onModerationRejectionsOr?: (filterExpr: string) => void;
+  masterRow?: { slug?: string; item_id: string | null } | null;
   rpcData?: unknown;
   rpcError?: { code: string; message: string } | null;
   onRpc?: (fn: string, args: Record<string, unknown>) => void;
@@ -128,7 +130,8 @@ function makeMockAdminClient(options: {
                 return {
                   is() {
                     return {
-                      or() {
+                      or(filterExpr: string) {
+                        options.onModerationRejectionsOr?.(filterExpr);
                         return {
                           limit() {
                             return Promise.resolve({
@@ -194,7 +197,10 @@ function makeMockAdminClient(options: {
               return {
                 async maybeSingle() {
                   return {
-                    data: { slug: 'test-product', item_id: null },
+                    data:
+                      options.masterRow === undefined
+                        ? { slug: 'test-product', item_id: null }
+                        : options.masterRow,
                     error: null,
                   };
                 },
@@ -994,6 +1000,47 @@ describe('community-review-moderation', () => {
     assert.equal(result.decision, 'approve');
     assert.equal(result.applied, true);
     assert.equal(result.review.include_in_rating, true);
+  });
+
+  test('resolves master_products.item_id when itemId is null to catch sibling-master rejections', async () => {
+    let capturedFilter = '';
+    let rpcCalled = false;
+    const siblingItemId = '77777777-7777-4777-8777-777777777777';
+    const masterBId = '22222222-2222-4222-8222-222222222222';
+    const adminClient = makeMockAdminClient({
+      flagRow: {
+        generation: 1,
+        input_hash: 'hash-sibling-master',
+        verdict: 'unanalyzed',
+        include_in_rating: false,
+      },
+      masterRow: { slug: 'sibling-b', item_id: siblingItemId },
+      moderationRejections: [{ id: '99999999-9999-4999-8999-999999999999' }],
+      onModerationRejectionsOr(filterExpr) {
+        capturedFilter = filterExpr;
+      },
+      onRpc() {
+        rpcCalled = true;
+      },
+    });
+
+    const result = await autoModerateCommunityReview(
+      {
+        reviewId: '11111111-1111-4111-8111-111111111111',
+        review: makeReview(),
+        userId: 'user-sibling-master',
+        masterProductId: masterBId,
+        itemId: null,
+        dbFlagVerdict: 'unanalyzed',
+      },
+      { adminClient }
+    );
+
+    assert.ok(capturedFilter.includes(`master_product_id.eq.${masterBId}`));
+    assert.ok(capturedFilter.includes(`item_id.eq.${siblingItemId}`));
+    assert.equal(rpcCalled, false);
+    assert.equal(result.decision, 'queue');
+    assert.equal(result.applied, false);
   });
 
   test('regression #342: crawl analyzer still preserves rate-community-guard detector', () => {
