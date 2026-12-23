@@ -276,6 +276,11 @@ test('#4676 Wikimedia Commons license and token matching guards', () => {
   assert.equal(isFreeWikimediaLicense('CC BY 4.0', true, { allowAttribution: true }), false);
   assert.equal(isFreeWikimediaLicense(null), false);
 
+  // ReDoS regression: pathological repeated hyphens after "pd\t" must fail immediately
+  const pathological = `pd\t${'--'.repeat(50)}!`;
+  assert.equal(classifyWikimediaLicense(pathological), 'rejected');
+  assert.equal(isFreeWikimediaLicense(pathological), false);
+
   assert.equal(
     matchesPlaceTokens('Hotel Majestic Saigon', 'File:Hotel Majestic Saigon 2024.jpg', 'geosearch'),
     true
