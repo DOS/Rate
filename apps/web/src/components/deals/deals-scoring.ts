@@ -2,6 +2,7 @@ import {
   filterExpertCriteriaScoresForOrigin,
   isRecordAutomatedBenchmarkOnly,
   isSubjectiveAutomatedBenchmarkCriterion,
+  readExpertReviewCount,
   readExpertScoreOrigin,
   type ExpertScoreOrigin,
 } from '@/lib/expert-citations';
@@ -90,6 +91,7 @@ export type ScoredDealRow = {
   thumbnail: string;
   userScore5: number;
   expertScore10: number | null;
+  expertReviewCount?: number | null;
   expertScoreOrigin?: ExpertScoreOrigin | null;
   combinedScore5: number;
   activeScore5: number;
@@ -966,6 +968,8 @@ export function scoreDealRow(item: MasterProduct): ScoredDealRow {
       : null;
   const expertScoreOrigin: ExpertScoreOrigin | null =
     expertScore10 != null ? readExpertScoreOrigin(safeRecord) : null;
+  const expertReviewCount: number | null =
+    expertScore10 != null ? readExpertReviewCount(safeRecord) : null;
 
   const criteria = computeDealCriteriaScores(
     safeRecord,
@@ -1062,6 +1066,7 @@ export function scoreDealRow(item: MasterProduct): ScoredDealRow {
     thumbnail,
     userScore5,
     expertScore10,
+    ...(expertReviewCount ? { expertReviewCount } : {}),
     ...(expertScoreOrigin ? { expertScoreOrigin } : {}),
     combinedScore5: normalizeZero(combinedScore5),
     activeScore5: normalizeZero(activeScore5),

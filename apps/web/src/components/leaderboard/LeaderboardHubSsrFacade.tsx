@@ -630,6 +630,12 @@ export default function LeaderboardHubSsrFacade({
                           {hasFinitePositiveScore(item.expertScore10) && (
                             <ExpertStarRating
                               score10={item.expertScore10}
+                              count={
+                                item.expertReviewCount &&
+                                item.expertReviewCount > 0
+                                  ? item.expertReviewCount
+                                  : undefined
+                              }
                               size="sm"
                               variant="single"
                               compactLabel

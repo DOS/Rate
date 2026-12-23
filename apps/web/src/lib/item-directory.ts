@@ -335,6 +335,10 @@ export function groupRowsByItem<T extends MasterProduct>(
     const card = out[at]!;
     const cardMin = positivePrice(ownProp(card, 'min_price'));
     const cardMax = Math.max(positivePrice(ownProp(card, 'max_price')), max);
+    const mergedExpertReviewCount = Math.max(
+      nonNegativeCount(ownProp(card, 'expert_review_count')),
+      nonNegativeCount(ownProp(row, 'expert_review_count'))
+    );
     const existingDesc = ownString(card, 'description').trim();
     const incomingDesc =
       ownString(linkItem, 'description').trim() ||
@@ -359,11 +363,21 @@ export function groupRowsByItem<T extends MasterProduct>(
         'merchant_count',
         nonNegativeCount(ownProp(card, 'merchant_count'))
       );
+      if (mergedExpertReviewCount > 0) {
+        setOwnProperty(
+          replaced,
+          'expert_review_count',
+          mergedExpertReviewCount
+        );
+      }
       setOwnProperty(replaced, 'item_slug', ownString(card, 'item_slug'));
       setOwnProperty(replaced, 'item_variants', ownProp(card, 'item_variants'));
       setOwnProperty(out, at, replaced);
     } else {
       setOwnProperty(card, 'max_price', cardMax);
+      if (mergedExpertReviewCount > 0) {
+        setOwnProperty(card, 'expert_review_count', mergedExpertReviewCount);
+      }
       if (!existingDesc && incomingDesc) {
         setOwnProperty(card, 'description', incomingDesc);
       }

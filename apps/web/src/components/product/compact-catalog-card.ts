@@ -859,6 +859,12 @@ export function compactCatalogCardProduct<T extends ItemCatalogRow>(
     ) {
       setSafeOwnProperty(out, 'expert_score_origin', rawExpertOrigin);
     }
+    const expertReviewCount = parseSafeCount(
+      ownProp(row, 'expert_review_count')
+    );
+    if (expertReviewCount > 0) {
+      setSafeOwnProperty(out, 'expert_review_count', expertReviewCount);
+    }
   }
 
   const slimKeySpecs = compactKeySpecs(ownProp(row, 'key_specs'));
@@ -1141,6 +1147,12 @@ export function compactCatalogCardProps(
   }
   if (ownProp(props, 'hasMultipleVariantPrices') === true) {
     setSafeOwnProperty(out, 'hasMultipleVariantPrices', true);
+  }
+  const safeExpertReviewCount = parseSafeCount(
+    ownProp(props, 'expertReviewCount')
+  );
+  if (safeExpertReviewCount > 0) {
+    setSafeOwnProperty(out, 'expertReviewCount', safeExpertReviewCount);
   }
   if (ownProp(props, 'isAutomatedBenchmark') === true) {
     setSafeOwnProperty(out, 'isAutomatedBenchmark', true);

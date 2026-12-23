@@ -3,6 +3,12 @@ import { createHash } from 'node:crypto';
 import { cache } from 'react';
 import { sitemapRowsByItem } from '@/lib/item-directory';
 import {
+  getCachedExpertCitationCountsBatch,
+  getPublishedExpertCitationCountsBatch,
+  type ExpertCitationCountsBatchParams,
+  type ExpertCitationCountsBatchResult,
+} from './expert-citation-counts';
+import {
   getItemBrandFacets,
   getItemCount,
   getCachedItemLinksForMasters,
@@ -142,6 +148,10 @@ export type {
 } from '../../lib/rate-api';
 
 export {
+  getCachedExpertCitationCountsBatch,
+  getPublishedExpertCitationCountsBatch,
+  type ExpertCitationCountsBatchParams,
+  type ExpertCitationCountsBatchResult,
   getRateClient,
   computeJReviewsWeight,
   extractPersistedBreakdown,

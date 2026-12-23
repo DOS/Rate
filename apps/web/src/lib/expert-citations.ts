@@ -60,11 +60,12 @@ export const EXPERT_CITATION_PUBLIC_SELECT =
   'id, item_id, master_product_id, source_id, source_url, raw_score, raw_scale_max, normalized_score_5, tested_variant_note, published_at, status, expert_sources!inner(id, slug, name, domain, source_kind, is_active)';
 
 /**
- * Minimal column projection for batch provenance checks across catalog cards,
- * leaderboards, comparisons, branches, relations, and MCP responses.
+ * Minimal column projection for batch provenance and published review-count
+ * checks across catalog cards, leaderboards, comparisons, branches, relations,
+ * and MCP responses (DOS/Rate#4170, #4649).
  */
 export const EXPERT_CITATION_ORIGIN_SELECT =
-  'id, item_id, master_product_id, status, expert_sources!inner(domain, source_kind, is_active)';
+  'id, item_id, master_product_id, source_id, source_url, status, expert_sources!inner(domain, source_kind, is_active)';
 
 /**
  * PostgreSQL and PostgREST error codes indicating the expert citation tables,
@@ -317,6 +318,83 @@ export function readExpertScoreOrigin(
 
 export function isRecordAutomatedBenchmarkOnly(record: unknown): boolean {
   return readExpertScoreOrigin(record) === 'automated_benchmark';
+}
+
+const MAX_EXPERT_REVIEW_COUNT = 10_000_000;
+
+/**
+ * Reads a positive published expert review count (`expert_review_count` or
+ * `expertReviewCount`) from a product/card record, returning `null` when
+ * absent or `<= 0` so callers omit `(0)` on `<ExpertStarRating>` (DOS/Rate#4649).
+ */
+export function readExpertReviewCount(record: unknown): number | null {
+  if (!isPlainOrDelegatedRecord(record)) return null;
+  const candidate =
+    ownProp(record, 'expert_review_count') ??
+    ownProp(record, 'expertReviewCount');
+  if (typeof candidate !== 'number' || !Number.isFinite(candidate)) return null;
+  const rounded = Math.round(candidate);
+  if (rounded <= 0) return null;
+  return Math.min(MAX_EXPERT_REVIEW_COUNT, rounded);
+}
+
+/**
+ * Counts distinct published expert review citations across one or more rows,
+ * deduplicating by `(source_id, source_url)` so multi-variant Items (e.g.
+ * 256GB + 512GB sharing the same review) are never double-counted
+ * (DOS/Rate#4649).
+ */
+export function countDistinctPublishedExpertCitations(
+  citations: unknown
+): number {
+  const rows = readOwnArrayItems(citations, 2000);
+  if (rows.length === 0) return 0;
+
+  const seen = new Set<string>();
+
+  for (let i = 0; i < rows.length; i += 1) {
+    const raw = rows[i];
+    if (!isPlainOrDelegatedRecord(raw)) continue;
+
+    const rawStatus = ownProp(raw, 'status');
+    if (rawStatus !== undefined && rawStatus !== 'published') continue;
+
+    const hasEmbedded = ownProp(raw, 'expert_sources') !== undefined;
+    if (hasEmbedded) {
+      const source = extractEmbeddedSource(raw);
+      if (!source || ownProp(source, 'is_active') !== true) continue;
+    } else if (ownProp(raw, 'is_active') === false) {
+      continue;
+    }
+
+    // Exclude Rate's own automated benchmark rows (public_telemetry on rate.vn)
+    // so automated-benchmark-only scores never render "(1)" (DOS/Rate#4649).
+    if (isAutomatedBenchmarkSource(raw)) continue;
+
+    const sourceId = cleanText(
+      ownProp(raw, 'source_id') ?? ownProp(raw, 'sourceId'),
+      128
+    ).toLowerCase();
+    const rawUrl =
+      ownProp(raw, 'source_url') ??
+      ownProp(raw, 'sourceUrl') ??
+      ownProp(raw, 'url');
+    const normalizedUrl =
+      sanitizeCitationUrl(rawUrl) ?? cleanText(rawUrl, 2048);
+
+    if (sourceId && normalizedUrl) {
+      seen.add(`src:${sourceId}\u0000${normalizedUrl}`);
+    } else if (normalizedUrl) {
+      seen.add(`url:${normalizedUrl}`);
+    } else {
+      const id = cleanText(ownProp(raw, 'id'), 128).toLowerCase();
+      if (id) {
+        seen.add(`id:${id}`);
+      }
+    }
+  }
+
+  return seen.size;
 }
 
 export function mergeExpertScoreOrigins(

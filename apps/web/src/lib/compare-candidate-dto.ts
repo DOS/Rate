@@ -47,6 +47,7 @@ export interface CompareCandidateDto {
   readonly total_reviews?: number | null;
   readonly authentic_review_count?: number | null;
   readonly expert_rating?: number | null;
+  readonly expert_review_count?: number | null;
   readonly expert_score_origin?: ExpertScoreOrigin;
   readonly expert_criteria_scores?: Record<string, unknown>;
   readonly criteria_scores?: Record<string, unknown>;
@@ -183,6 +184,13 @@ export function toCompareCandidateDto(
   const rawTotalReviews = ownProp(record, 'total_reviews');
   const rawAuthenticReviews = ownProp(record, 'authentic_review_count');
   const rawExpertRating = ownProp(record, 'expert_rating');
+  const rawExpertReviewCount = ownProp(record, 'expert_review_count');
+  const expertReviewCount =
+    typeof rawExpertReviewCount === 'number' &&
+    Number.isFinite(rawExpertReviewCount) &&
+    rawExpertReviewCount > 0
+      ? Math.round(rawExpertReviewCount)
+      : undefined;
   const rawExpertOrigin = ownProp(record, 'expert_score_origin');
   const expertScoreOrigin: ExpertScoreOrigin | undefined =
     rawExpertOrigin === 'external_expert' ||
@@ -254,6 +262,9 @@ export function toCompareCandidateDto(
       : {}),
     ...(rawExpertRating !== undefined
       ? { expert_rating: rawExpertRating as number | null }
+      : {}),
+    ...(expertReviewCount !== undefined
+      ? { expert_review_count: expertReviewCount }
       : {}),
     ...(expertScoreOrigin ? { expert_score_origin: expertScoreOrigin } : {}),
     ...(expertCriteriaScores

@@ -476,6 +476,7 @@ export const MasterProductSchema = hardenObjectSchema(
       .enum(['external_expert', 'automated_benchmark', 'mixed'])
       .nullable()
       .optional(),
+    expert_review_count: z.number().int().nonnegative().nullable().optional(),
     expert_review_summary: z
       .string()
       .max(10_000)

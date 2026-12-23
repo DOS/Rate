@@ -1263,6 +1263,11 @@ export default function DealFinderSsrFacade({
                         />
                         <ExpertStarRating
                           score10={deal.expertScore10}
+                          count={
+                            deal.expertReviewCount && deal.expertReviewCount > 0
+                              ? deal.expertReviewCount
+                              : undefined
+                          }
                           size="sm"
                           isAutomatedBenchmark={
                             deal.expertScoreOrigin === 'automated_benchmark'

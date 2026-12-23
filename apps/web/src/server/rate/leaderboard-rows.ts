@@ -104,6 +104,7 @@ const PRODUCT_POLLUTION_GUARD_KEYS = [
   'storage_gb',
   'screen_size_inch',
   'expert_score_origin',
+  'expert_review_count',
   'entity_type',
   'currency',
   'price_unit',
@@ -127,6 +128,7 @@ const NON_NEGATIVE_PRODUCT_NUMBER_KEYS: ReadonlySet<string> = new Set([
   'total_reviews',
   'authentic_review_count',
   'expert_rating',
+  'expert_review_count',
   'storage_gb',
   'screen_size_inch',
 ]);
@@ -939,6 +941,9 @@ export function buildLeaderboardHubPreviews(
           ...(validExpertScore !== null
             ? {
                 expertScore10: validExpertScore,
+                ...(entry.expertReviewCount && entry.expertReviewCount > 0
+                  ? { expertReviewCount: entry.expertReviewCount }
+                  : {}),
                 ...(entry.expertScoreOrigin
                   ? { expertScoreOrigin: entry.expertScoreOrigin }
                   : {}),

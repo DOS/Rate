@@ -32,6 +32,7 @@ export interface CompareStickyHeaderItem {
   readonly userRating: number | null;
   readonly reviewCount: number;
   readonly expertRating10: number | null;
+  readonly expertReviewCount?: number | null;
   readonly isAutomatedBenchmark?: boolean;
 }
 
@@ -191,6 +192,11 @@ export default function CompareStickyHeader({
                     {item.expertRating10 != null && (
                       <ExpertStarRating
                         score10={item.expertRating10}
+                        count={
+                          item.expertReviewCount && item.expertReviewCount > 0
+                            ? item.expertReviewCount
+                            : undefined
+                        }
                         size="sm"
                         variant="single"
                         isAutomatedBenchmark={

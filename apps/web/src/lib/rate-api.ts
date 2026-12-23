@@ -65,10 +65,12 @@ import { extractMerchantLogoUrl } from './merchant-logo';
 import {
   EXPERT_CITATION_ORIGIN_SELECT,
   EXPERT_CITATION_PUBLIC_SELECT,
+  countDistinctPublishedExpertCitations,
   filterExpertCriteriaScoresForOrigin,
   isExpertCitationsMissingSchemaError,
   mergeExpertScoreOrigins,
   normalizeExpertCitationRows,
+  readExpertReviewCount,
   readExpertScoreOrigin,
   resolveExpertScoreOrigin,
   type ExpertCitationItem,
@@ -8406,14 +8408,36 @@ export async function resolveExpertScoreOriginsBatch(params: {
 }): Promise<{
   byItemId: Map<string, ExpertScoreOrigin>;
   byMasterProductId: Map<string, ExpertScoreOrigin>;
+  countByItemId: Map<string, number>;
+  countByMasterProductId: Map<string, number>;
+  rowsByItemId: Map<string, unknown[]>;
+  rowsByMasterProductId: Map<string, unknown[]>;
 }> {
   const byItemId = new Map<string, ExpertScoreOrigin>();
   const byMasterProductId = new Map<string, ExpertScoreOrigin>();
+  const countByItemId = new Map<string, number>();
+  const countByMasterProductId = new Map<string, number>();
+  const itemRowsByKey = new Map<string, unknown[]>();
+  const masterRowsByKey = new Map<string, unknown[]>();
   if (!isPlainOrDelegatedRecord(params)) {
-    return { byItemId, byMasterProductId };
+    return {
+      byItemId,
+      byMasterProductId,
+      countByItemId,
+      countByMasterProductId,
+      rowsByItemId: itemRowsByKey,
+      rowsByMasterProductId: masterRowsByKey,
+    };
   }
   if (!process.env.NEXT_PUBLIC_SUPABASE_URL && !process.env.SUPABASE_URL) {
-    return { byItemId, byMasterProductId };
+    return {
+      byItemId,
+      byMasterProductId,
+      countByItemId,
+      countByMasterProductId,
+      rowsByItemId: itemRowsByKey,
+      rowsByMasterProductId: masterRowsByKey,
+    };
   }
 
   const rawItemIds = safeGetOwn(params, 'itemIds');
@@ -8434,11 +8458,15 @@ export async function resolveExpertScoreOriginsBatch(params: {
   );
 
   if (uniqueItemIds.length === 0 && uniqueMasterIds.length === 0) {
-    return { byItemId, byMasterProductId };
+    return {
+      byItemId,
+      byMasterProductId,
+      countByItemId,
+      countByMasterProductId,
+      rowsByItemId: itemRowsByKey,
+      rowsByMasterProductId: masterRowsByKey,
+    };
   }
-
-  const itemRowsByKey = new Map<string, unknown[]>();
-  const masterRowsByKey = new Map<string, unknown[]>();
 
   const collectRows = (rows: unknown) => {
     if (!safeIsArray(rows)) return;
@@ -8568,13 +8596,24 @@ export async function resolveExpertScoreOriginsBatch(params: {
   for (const [itemId, rows] of itemRowsByKey.entries()) {
     const origin = resolveExpertScoreOrigin(rows);
     if (origin) byItemId.set(itemId, origin);
+    const count = countDistinctPublishedExpertCitations(rows);
+    if (count > 0) countByItemId.set(itemId, count);
   }
   for (const [masterId, rows] of masterRowsByKey.entries()) {
     const origin = resolveExpertScoreOrigin(rows);
     if (origin) byMasterProductId.set(masterId, origin);
+    const count = countDistinctPublishedExpertCitations(rows);
+    if (count > 0) countByMasterProductId.set(masterId, count);
   }
 
-  return { byItemId, byMasterProductId };
+  return {
+    byItemId,
+    byMasterProductId,
+    countByItemId,
+    countByMasterProductId,
+    rowsByItemId: itemRowsByKey,
+    rowsByMasterProductId: masterRowsByKey,
+  };
 }
 
 const RAW_EXPERT_CRITERIA_BY_PRODUCT = new WeakMap<object, unknown>();
@@ -8707,6 +8746,38 @@ export async function attachMasterProductsExpertScoreOrigins<
     masterProductIds: masterIdsToQuery,
   });
 
+  // Pool citation rows across all sibling variants sharing an item_id so
+  // multi-variant Items deduplicate by (source_id, source_url) accurately (#4649).
+  const masterIdsByItemId = new Map<string, Set<string>>();
+  for (const idx of candidateIndices) {
+    const row = products[idx];
+    if (!isPlainOrDelegatedRecord(row)) continue;
+    const cleanItemId = sanitizeExpertCitationUuid(safeGetOwn(row, 'item_id'));
+    const cleanMasterId = sanitizeExpertCitationUuid(safeGetOwn(row, 'id'));
+    if (cleanItemId && cleanMasterId) {
+      let set = masterIdsByItemId.get(cleanItemId);
+      if (!set) {
+        set = new Set<string>();
+        masterIdsByItemId.set(cleanItemId, set);
+      }
+      set.add(cleanMasterId);
+    }
+  }
+  const pooledItemCounts = new Map<string, number>();
+  for (const [itemId, siblingMasterIds] of masterIdsByItemId.entries()) {
+    const pooledRows: unknown[] = [];
+    const itemRows = batch.rowsByItemId.get(itemId);
+    if (itemRows) pooledRows.push(...itemRows);
+    for (const mid of siblingMasterIds) {
+      const masterRows = batch.rowsByMasterProductId.get(mid);
+      if (masterRows) pooledRows.push(...masterRows);
+    }
+    const distinctCount = countDistinctPublishedExpertCitations(pooledRows);
+    if (distinctCount > 0) {
+      pooledItemCounts.set(itemId, distinctCount);
+    }
+  }
+
   let mutated = preSanitized;
   const out = initialOut;
   for (const idx of candidateIndices) {
@@ -8719,10 +8790,30 @@ export async function attachMasterProductsExpertScoreOrigins<
       ? batch.byMasterProductId.get(cleanMasterId)
       : null;
     const resolved = mergeExpertScoreOrigins(fromItem, fromMaster);
-    if (!resolved) continue;
+    const resolvedCount = (() => {
+      const existingCount = readExpertReviewCount(row);
+      if (existingCount !== null) return existingCount;
+      if (cleanItemId) {
+        const pooled = pooledItemCounts.get(cleanItemId);
+        if (pooled && pooled > 0) return pooled;
+        const directItem = batch.countByItemId.get(cleanItemId);
+        if (directItem && directItem > 0) return directItem;
+      }
+      if (cleanMasterId) {
+        const directMaster = batch.countByMasterProductId.get(cleanMasterId);
+        if (directMaster && directMaster > 0) return directMaster;
+      }
+      return null;
+    })();
+    if (!resolved && resolvedCount === null) continue;
     const copy = cloneSafePlainRecord(row);
     if (!copy) continue;
-    setSafeOwnProperty(copy, 'expert_score_origin', resolved);
+    if (resolved) {
+      setSafeOwnProperty(copy, 'expert_score_origin', resolved);
+    }
+    if (resolvedCount !== null) {
+      setSafeOwnProperty(copy, 'expert_review_count', resolvedCount);
+    }
     if (resolved === 'automated_benchmark') {
       const rawExpertCriteria = safeGetOwn(copy, 'expert_criteria_scores');
       if (rawExpertCriteria !== undefined && rawExpertCriteria !== null) {

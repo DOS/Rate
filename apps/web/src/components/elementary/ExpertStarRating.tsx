@@ -63,6 +63,13 @@ function normalizeExpertSize(size: unknown): 'sm' | 'md' | 'lg' {
   return size === 'sm' || size === 'md' || size === 'lg' ? size : 'sm';
 }
 
+function normalizeExpertReviewCount(count: unknown): number | undefined {
+  if (typeof count !== 'number' || !Number.isFinite(count)) return undefined;
+  const rounded = Math.round(count);
+  if (rounded <= 0) return undefined;
+  return Math.min(10_000_000, rounded);
+}
+
 export default function ExpertStarRating({
   score10,
   count,
@@ -78,6 +85,7 @@ export default function ExpertStarRating({
 }: ExpertStarRatingProps) {
   const t = useTranslations('starRating');
   const stars5 = normalizeExpertScoreToStars(score10);
+  const safeCount = normalizeExpertReviewCount(count);
   const safeSize = normalizeExpertSize(size);
   const safeEmptyLabel = sanitizeOptionalText(emptyLabel);
   const safeTitle = sanitizeOptionalText(title);
@@ -144,7 +152,7 @@ export default function ExpertStarRating({
       {expertLabel && <span className="sr-only">{expertLabel}</span>}
       <StarRating
         value={stars5}
-        count={count}
+        count={safeCount}
         size={safeSize}
         variant={variant}
         tone="expert"
