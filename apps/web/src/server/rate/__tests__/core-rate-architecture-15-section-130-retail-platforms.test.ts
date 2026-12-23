@@ -7,7 +7,7 @@ import { installCssStub } from './core-rate-architecture-helpers';
 
 // Sections 130 to 130 of the former core-rate-architecture.test.ts, from "Every verdict names its text with a message key and the values the" to "Every verdict names its text with a message key and the values the".
 async function runPart15() {
-  console.log('🧪 Rate.vn Core Architecture suite: sections 130 to 130');
+  console.log('🧪 Rate Core Architecture suite: sections 130 to 130');
   await installCssStub();
 
   const supaUrlEnvKey = ['NEXT_PUBLIC_SUPABASE', 'URL'].join('_');

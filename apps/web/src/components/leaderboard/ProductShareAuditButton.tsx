@@ -587,7 +587,7 @@ export default function ProductShareAuditButton({
     let objectUrl: string | null = null;
     try {
       const payload = {
-        source: 'Rate.vn product summary',
+        source: 'Rate product summary',
         exportedAt: new Date().toISOString(),
         product: {
           name: safeName,

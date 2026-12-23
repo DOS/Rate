@@ -43,7 +43,7 @@ import { installCssStub } from './core-rate-architecture-helpers';
 
 // Sections 1 to 23 of the former core-rate-architecture.test.ts, from "JReviews logarithmic weight formula" to "API Playground Python/JSON Export (#73) & 10-Group Specs Markdown/JSON".
 async function runPart01() {
-  console.log('🧪 Rate.vn Core Architecture suite: sections 1 to 23');
+  console.log('🧪 Rate Core Architecture suite: sections 1 to 23');
   await installCssStub();
 
   // 1. JReviews logarithmic weight formula
@@ -315,7 +315,7 @@ async function runPart01() {
 
   for (const loc of ['vi', 'en'] as const) {
     const copy = localeCatalogs[loc].rate;
-    assert.ok(copy.seo.siteTitle.includes('Rate.vn'));
+    assert.ok(copy.seo.siteTitle.includes('Rate'));
     assert.ok(copy.nav.developers.length > 0);
     assert.ok(copy.footer.links.smartwatches.length > 0);
   }
@@ -767,7 +767,7 @@ async function runPart01() {
     'MerchantDirectoryExplorer.tsx must use DESIGN.md v3.0 .rate-card'
   );
 
-  // apps/web/src/components/ui is now reserved for Rate.vn shadcn/ui primitives (DOS/Rate#1986).
+  // apps/web/src/components/ui is now reserved for Rate shadcn/ui primitives (DOS/Rate#1986).
   for (const deadRel of [
     'apps/web/src/components/forms',
     'apps/web/src/components/typography',

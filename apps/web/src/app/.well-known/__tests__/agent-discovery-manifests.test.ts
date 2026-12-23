@@ -24,7 +24,7 @@ const WORDED_FIVE_STARS_RE = /\/\s*5\s+(?:stars?|sao|hvězd)\b/i;
 const LOCALE_PREFIX_URL_RE = /https:\/\/rate\.vn\/(?:vi|en|cs)(?:\/|["'\s]|$)/i;
 
 // Allowed top-level AgentCard discovery properties (excluding A2A RPC
-// transport declarations because Rate.vn exposes read-only MCP, OpenAPI,
+// transport declarations because Rate exposes read-only MCP, OpenAPI,
 // and Markdown negotiation in capabilities.extensions rather than A2A task RPC).
 const AGENT_CARD_ALLOWED_KEYS = new Set([
   'name',
@@ -212,12 +212,12 @@ describe('Well-known agent discovery manifests (DOS/Rate#3761)', () => {
       undefined,
       'agent-card.json must not advertise unimplemented A2A additionalInterfaces'
     );
-    assert.equal(card.name, 'Rate.vn');
+    assert.equal(card.name, 'Rate');
     assert.ok(card.description.length > 40);
     assert.equal(card.url, CANONICAL_RATE_ORIGIN);
     assert.equal(card.version, MCP_SERVER_INFO.version);
     assert.equal(card.provider.url, CANONICAL_RATE_ORIGIN);
-    assert.ok(card.provider.organization.includes('Rate.vn'));
+    assert.ok(card.provider.organization.includes('Rate'));
     assert.equal(card.iconUrl, `${CANONICAL_RATE_ORIGIN}/icon.png`);
     assert.ok(
       existsSync(join(APP_DIR, 'icon.png')) ||
@@ -352,7 +352,7 @@ describe('Well-known agent discovery manifests (DOS/Rate#3761)', () => {
     };
 
     assert.equal(manifest.schema_version, 'v1');
-    assert.equal(manifest.name_for_human, 'Rate.vn');
+    assert.equal(manifest.name_for_human, 'Rate');
     assert.ok(manifest.name_for_human.length <= 50);
     assert.equal(manifest.name_for_model, 'rate_vn');
     assert.match(manifest.name_for_model, /^[a-zA-Z0-9_]{1,50}$/);

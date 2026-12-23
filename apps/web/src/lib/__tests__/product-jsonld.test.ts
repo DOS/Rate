@@ -980,7 +980,7 @@ async function runItemPageGuardTests(): Promise<void> {
       (expertPlaceEntity.review as Array<Record<string, unknown>>)[0]!
         .author as Record<string, unknown>
     ).name,
-    'Rate.vn'
+    'Rate'
   );
 
   const expertServiceGraph = buildProductDetailJsonLd({

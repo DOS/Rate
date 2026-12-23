@@ -3,7 +3,7 @@ import { installCssStub } from './core-rate-architecture-helpers';
 
 // Sections 126j to 131 of the former core-rate-architecture.test.ts, from "View offers select threat_source and read merchants.metadata (#1108)" to "Header and footer links prefetch on intent, not on sight (#1330)".
 async function runPart14() {
-  console.log('🧪 Rate.vn Core Architecture suite: sections 126j to 131');
+  console.log('🧪 Rate Core Architecture suite: sections 126j to 131');
   await installCssStub();
 
   // 8. DESIGN.md v2.0 & Unprefixed Locale Routing (localePrefix: "never") + Live Middleware Regression Suite

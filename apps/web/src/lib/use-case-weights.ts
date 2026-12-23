@@ -4,7 +4,7 @@
  *
  * Pure client-safe module: zero server-only imports.
  * Preserves Design Rule #1531 D3/D9:
- * - Official `Rate.vn Score` stays unchanged alongside `Your Custom Score`.
+ * - Official `Rate Score` stays unchanged alongside `Your Custom Score`.
  * - Missing or unrated criteria are never fabricated; weights renormalize over
  *   rated criteria or return `null` when none exist.
  * - Decimal-safe rounding matches `weightedCriteriaScore5` (`roundScore(..., 2)`)
@@ -1430,7 +1430,7 @@ export function sharedCategoryCriteriaForPair(
 
 /**
  * Computes `Your Custom Score` (`0..5`, decimal-safe 2 decimals matching
- * `weightedCriteriaScore5`) alongside the unchanged official `Rate.vn Score`
+ * `weightedCriteriaScore5`) alongside the unchanged official `Rate Score`
  * (`#1531 D3/D9`).
  *
  * Unrated criteria (`null`) are never fabricated: weights renormalize over

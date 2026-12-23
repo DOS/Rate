@@ -657,7 +657,7 @@ describe('Merchant and chain metadata parity (DOS/Rate#4029)', () => {
       // 4. chains/[slug]/page.tsx: twitter.title guard parity
       // 4a. Missing twitter.title falls back to openGraph.title
       mockChainMetadata = {
-        title: 'Highlands Coffee | Rate.vn',
+        title: 'Highlands Coffee | Rate',
         description: 'Verified chain reviews.',
         openGraph: {
           title: 'Highlands Coffee OG Title',
@@ -708,7 +708,7 @@ describe('Merchant and chain metadata parity (DOS/Rate#4029)', () => {
 
       // 4c. Existing non-empty twitter.title is preserved
       mockChainMetadata = {
-        title: 'Phuc Long | Rate.vn',
+        title: 'Phuc Long | Rate',
         description: 'Phuc Long description.',
         openGraph: {
           title: 'Phuc Long OG',

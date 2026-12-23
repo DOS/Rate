@@ -159,7 +159,7 @@ const DYNAMIC_RATE_API_PATTERNS: readonly RegExp[] = [
 ];
 const MAX_PATH_DECODE_PASSES = 3;
 const API_INDEX_PAYLOAD = {
-  name: 'Rate.vn API',
+  name: 'Rate API',
   docs: 'https://rate.vn/developers',
   openapi: 'https://api.rate.vn/v1/openapi.json',
   mcp: 'https://mcp.rate.vn',
@@ -567,7 +567,7 @@ export function isMcpAliasPath(pathname: string): boolean {
 /**
  * Distinguishes MCP Streamable HTTP protocol requests on `/mcp` from browser,
  * search-crawler, or Markdown documentation visits so `GET /mcp` can serve the
- * dedicated Rate.vn MCP Server page while `POST`/`OPTIONS`/`DELETE` and explicit
+ * dedicated Rate MCP Server page while `POST`/`OPTIONS`/`DELETE` and explicit
  * JSON/SSE `GET` probes continue rewriting to `/api/mcp`.
  */
 export function isMcpProtocolRequest(
@@ -638,14 +638,14 @@ export function isPublicIndexableHtmlPath(pathname: string): boolean {
 
 function renderMcpGuideMarkdown(): string {
   return [
-    '# Rate.vn MCP Server',
+    '# Rate MCP Server',
     '',
     `Canonical Page: ${CANONICAL_RATE_ORIGIN}/mcp`,
     `Canonical MCP Endpoint: https://${MCP_SUBDOMAIN_HOST}`,
     `Compatibility Aliases: ${CANONICAL_RATE_ORIGIN}/api/mcp, POST ${CANONICAL_RATE_ORIGIN}/mcp`,
     'Transport: Streamable HTTP (JSON-RPC 2.0, read-only, authentication not required)',
     '',
-    'Rate.vn provides a public, read-only Model Context Protocol (MCP) server for verified product prices across 22 Vietnamese marketplaces and retailers, 5-star AI-audited reviews, listing URL audits, merchant trust scores, and cross-store combo cart optimization.',
+    'Rate provides a public, read-only Model Context Protocol (MCP) server for verified product prices across 22 Vietnamese marketplaces and retailers, 5-star AI-audited reviews, listing URL audits, merchant trust scores, and cross-store combo cart optimization.',
     '',
     '## Quickstart Config (.mcp.json / Cursor / Claude Code)',
     '',
@@ -664,7 +664,7 @@ function renderMcpGuideMarkdown(): string {
     '',
     `- MCP Server Card (SEP-1649): ${CANONICAL_RATE_ORIGIN}/.well-known/mcp/server-card.json`,
     `- Legacy MCP Descriptor: ${CANONICAL_RATE_ORIGIN}/.well-known/mcp.json`,
-    `- Rate.vn API & Developers Portal: ${CANONICAL_RATE_ORIGIN}/developers`,
+    `- Rate API & Developers Portal: ${CANONICAL_RATE_ORIGIN}/developers`,
     `- OpenAPI 3.1.0 Specification: https://${API_SUBDOMAIN_HOST}/v1/openapi.json`,
     `- Concise AI Guide: ${CANONICAL_RATE_ORIGIN}/llms.txt`,
     `- Full AI Digest: ${CANONICAL_RATE_ORIGIN}/llms-full.txt`,
@@ -676,7 +676,7 @@ function renderMcpGuideMarkdown(): string {
 function enrichNotFoundMarkdownBody(baseBody: string): string {
   const extraLines: string[] = [];
   if (!baseBody.includes(`${CANONICAL_RATE_ORIGIN}/mcp`)) {
-    extraLines.push(`- Rate.vn MCP Server Guide: ${CANONICAL_RATE_ORIGIN}/mcp`);
+    extraLines.push(`- Rate MCP Server Guide: ${CANONICAL_RATE_ORIGIN}/mcp`);
   }
   if (
     !baseBody.includes(
@@ -882,15 +882,15 @@ export function prefersMcpSubdomainMarkdown(
 
 function renderMcpSubdomainNotFoundMarkdown(): string {
   return [
-    '# 404 Not Found - Rate.vn MCP Server',
+    '# 404 Not Found - Rate MCP Server',
     '',
     `The requested path does not exist on https://${MCP_SUBDOMAIN_HOST}.`,
     '',
-    `Use POST https://${MCP_SUBDOMAIN_HOST} for MCP Streamable HTTP JSON-RPC 2.0 requests, or explore the Rate.vn guides below:`,
+    `Use POST https://${MCP_SUBDOMAIN_HOST} for MCP Streamable HTTP JSON-RPC 2.0 requests, or explore the Rate guides below:`,
     '',
-    `- Rate.vn MCP Server Guide: ${CANONICAL_RATE_ORIGIN}/mcp`,
+    `- Rate MCP Server Guide: ${CANONICAL_RATE_ORIGIN}/mcp`,
     `- Concise AI Guide: ${CANONICAL_RATE_ORIGIN}/llms.txt`,
-    `- Rate.vn Developers Portal: ${CANONICAL_RATE_ORIGIN}/developers`,
+    `- Rate Developers Portal: ${CANONICAL_RATE_ORIGIN}/developers`,
     `- MCP Server Card (SEP-1649): ${CANONICAL_RATE_ORIGIN}/.well-known/mcp/server-card.json`,
     '',
   ].join('\n');
@@ -1039,7 +1039,7 @@ function handleApiSubdomain(req: NextRequest, pathname: string): NextResponse {
         error: {
           code: 'NOT_FOUND',
           message:
-            'Unknown Rate.vn API endpoint. See https://api.rate.vn/v1/openapi.json or https://rate.vn/developers.',
+            'Unknown Rate API endpoint. See https://api.rate.vn/v1/openapi.json or https://rate.vn/developers.',
         },
       },
       404,

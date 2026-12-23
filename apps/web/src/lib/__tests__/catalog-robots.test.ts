@@ -382,7 +382,7 @@ for (const locale of ['vi', 'en'] as const) {
   }
 }
 
-// Extreme long title without "| Rate.vn" still fits <= 65 chars without cutting page label.
+// Extreme long title without "| Rate" still fits <= 65 chars without cutting page label.
 const extremeTitle = formatPaginatedCatalogTitle(
   'Very Long Category Name That Keeps Going Well Past The Limit',
   12,
@@ -407,8 +407,8 @@ for (const invalidPageNum of [
   1e20,
 ] as const) {
   assert.equal(
-    formatPaginatedCatalogTitle('Smartphones | Rate.vn', invalidPageNum, 'en'),
-    'Smartphones | Rate.vn',
+    formatPaginatedCatalogTitle('Smartphones | Rate', invalidPageNum, 'en'),
+    'Smartphones | Rate',
     `invalid page ${String(invalidPageNum)} must not alter title`
   );
   assert.equal(
@@ -422,7 +422,7 @@ for (const invalidPageNum of [
 }
 
 const hugeSafeTitle = formatPaginatedCatalogTitle(
-  'Smartphones (420 models) | Rate.vn',
+  'Smartphones (420 models) | Rate',
   Number.MAX_SAFE_INTEGER,
   'vi'
 );
@@ -443,7 +443,7 @@ try {
   });
   const protoPollutedMeta = catalogPaginatedMetadata({
     locale: 'vi',
-    baseTitle: 'Smartphones | Rate.vn',
+    baseTitle: 'Smartphones | Rate',
     baseDescription: 'Desc',
     rawSearch: {},
     totalItems: 0,
@@ -533,8 +533,8 @@ assert.equal('description' in (blankSocialMeta.twitter ?? {}), false);
 // Linear-growth ReDoS check (DOS/Rate#3117) for title/description/search helpers on 50k spaces.
 const adversarialCatalogInputs: Array<(spaces: string) => string> = [
   (spaces) => spaces,
-  (spaces) => `Category${spaces}| Rate.vn`,
-  (spaces) => `Category${spaces}(420 items)${spaces}| Rate.vn`,
+  (spaces) => `Category${spaces}| Rate`,
+  (spaces) => `Category${spaces}(420 items)${spaces}| Rate`,
   (spaces) => `(${spaces}`,
 ];
 for (const [i, makeInput] of adversarialCatalogInputs.entries()) {

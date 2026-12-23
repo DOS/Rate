@@ -3,7 +3,7 @@ import { installCssStub } from './core-rate-architecture-helpers';
 
 // Sections 107 to 116 of the former core-rate-architecture.test.ts, from "Issue #900: Offer-Plausibility, Product-Competitors & Copy/SEO/Sitemap" to "Deals Radar, Extension Price Verdict & Crowd Ingest Bounds (#948)".
 async function runPart10() {
-  console.log('🧪 Rate.vn Core Architecture suite: sections 107 to 116');
+  console.log('🧪 Rate Core Architecture suite: sections 107 to 116');
   await installCssStub();
 
   // 8. DESIGN.md v2.0 & Unprefixed Locale Routing (localePrefix: "never") + Live Middleware Regression Suite

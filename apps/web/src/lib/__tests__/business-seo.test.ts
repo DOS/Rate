@@ -1385,7 +1385,7 @@ async function main(): Promise<void> {
       (node) => node['@type'] === 'BreadcrumbList'
     ) as { itemListElement: Array<{ name: string }> } | undefined;
     assert.ok(breadcrumbNode);
-    assert.equal(breadcrumbNode.itemListElement[0]?.name, 'Rate.vn');
+    assert.equal(breadcrumbNode.itemListElement[0]?.name, 'Rate');
     assert.equal(breadcrumbNode.itemListElement[1]?.name, 'Business Directory');
 
     const unsafeOrg = unsafeFieldsGraph['@graph'].find(

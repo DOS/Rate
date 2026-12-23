@@ -8,7 +8,7 @@ import { installCssStub } from './core-rate-architecture-helpers';
 
 // Sections 24 to 43 of the former core-rate-architecture.test.ts, from "Compare Matrix CSV/JSON Export (#75) & 1v1 Versus Scoreboard CSV/JSON " to "No Bootstrap JS at all: not from a CDN (#145), and not the bundled".
 async function runPart02() {
-  console.log('🧪 Rate.vn Core Architecture suite: sections 24 to 43');
+  console.log('🧪 Rate Core Architecture suite: sections 24 to 43');
   await installCssStub();
 
   // 7. OpenAPI 3.1.0 Specification verification

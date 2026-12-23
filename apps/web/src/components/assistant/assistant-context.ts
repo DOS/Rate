@@ -168,8 +168,8 @@ function cleanPageTitle(heading: unknown, title: unknown): string | undefined {
   const cleanTitle = sanitizeInlineText(title, MAX_TITLE_LEN, true);
   if (!cleanTitle) return undefined;
   const stripped = cleanTitle
-    .replace(/\s*\|\s*Rate\.vn\b.*$/i, '')
-    .replace(/\s+-\s+Rate\.vn\b.*$/i, '')
+    .replace(/\s*\|\s*Rate(?:\.vn)?\b.*$/i, '')
+    .replace(/\s+-\s+Rate(?:\.vn)?\b.*$/i, '')
     .trim();
   return stripped || cleanTitle;
 }
@@ -325,7 +325,7 @@ const PAGE_TYPE_LABELS: Readonly<
     chain: 'Chuỗi cửa hàng',
     reviewer: 'Chuyên gia đánh giá',
     inspect: 'Kiểm tra link',
-    home: 'Trang chủ Rate.vn',
+    home: 'Trang chủ Rate',
   },
   en: {
     pdv: 'Product details',
@@ -338,7 +338,7 @@ const PAGE_TYPE_LABELS: Readonly<
     chain: 'Chain',
     reviewer: 'Reviewer',
     inspect: 'Link inspector',
-    home: 'Rate.vn Home',
+    home: 'Rate Home',
   },
 };
 
@@ -412,7 +412,7 @@ const QUICK_PROMPTS: Readonly<
     ],
     home: [
       'Điện thoại dưới 15 triệu nào đáng mua nhất hiện tại?',
-      'Tìm deal thật giảm sâu hôm nay trên Rate.vn',
+      'Tìm deal thật giảm sâu hôm nay trên Rate',
       'So sánh nhanh iPhone 16 Pro Max và Galaxy S25 Ultra',
     ],
   },
@@ -465,11 +465,11 @@ const QUICK_PROMPTS: Readonly<
     inspect: [
       'How to spot fake discounts on major marketplaces',
       'What signals show a trustworthy product listing?',
-      'How does Rate.vn filter out paid seeding reviews?',
+      'How does Rate filter out paid seeding reviews?',
     ],
     home: [
       'Best smartphones under 15M VND right now?',
-      'Show top genuine deals on Rate.vn today',
+      'Show top genuine deals on Rate today',
       'Compare iPhone 16 Pro Max vs Galaxy S25 Ultra',
     ],
   },

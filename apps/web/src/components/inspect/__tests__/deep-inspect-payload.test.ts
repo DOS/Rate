@@ -253,7 +253,7 @@ describe('/inspect payload & inline SVG guards (DOS/Rate#3888)', () => {
     }
   });
 
-  test('DeepInspectWorkspace renders all 13 icons via InspectIcon and InspectIcon uses Object.hasOwn', () => {
+  test('DeepInspectWorkspace renders active sprite icons via InspectIcon and InspectIcon uses Object.hasOwn', () => {
     const workspaceSrc = readFileSync(
       join(webSrcDir, 'components', 'inspect', 'DeepInspectWorkspace.tsx'),
       'utf8'
@@ -273,7 +273,20 @@ describe('/inspect payload & inline SVG guards (DOS/Rate#3888)', () => {
       13,
       'Expected all 13 replaced react-icons/bs glyphs in INSPECT_ICON_NAMES'
     );
-    for (const iconName of INSPECT_ICON_NAMES) {
+    // DOS/Rate#4673 replaced the 4 boxed review-taxonomy inline icons with a
+    // clean segmented bar + dot legend; all 9 sprite icons remain rendered.
+    const activeWorkspaceIcons: readonly InspectIconName[] = [
+      'arrowRight',
+      'checkCircleFill',
+      'cpu',
+      'exclamationTriangleFill',
+      'graphDownArrow',
+      'link45Deg',
+      'search',
+      'shieldCheck',
+      'shieldExclamation',
+    ];
+    for (const iconName of activeWorkspaceIcons) {
       assert.match(
         workspaceSrc,
         new RegExp(`<InspectIcon[^>]*\\bname="${iconName}"`),
@@ -470,17 +483,11 @@ describe('/inspect payload & inline SVG guards (DOS/Rate#3888)', () => {
           /\/img\/home-icons\.svg\?v=\d+#home-icon-shieldExclamation/,
           `${locale}: SSR must render cached shieldExclamation sprite`
         );
-        for (const [inlineName, pathPrefix] of [
-          ['checkCircle', 'm10.97 4.97'],
-          ['coin', 'M5.5 9.511c'],
-          ['robot', 'M6 12.5a.5.5'],
-          ['barChart', 'M4 11H2v3h2z'],
-        ] as const) {
-          assert.ok(
-            html.includes(`d="${pathPrefix}`),
-            `${locale}: SSR must render inline ${inlineName} SVG path`
-          );
-        }
+        assert.ok(
+          html.includes('data-testid="inspect-review-taxonomy-card"') &&
+            html.includes('role="img"'),
+          `${locale}: SSR must render review quality segmented bar inside inspect-review-taxonomy-card`
+        );
         assert.doesNotMatch(
           html,
           /\/10\b|thang 10/i,

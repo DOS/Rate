@@ -45,8 +45,8 @@ async function main() {
 
   // 1. manifest() metadata and referenced icon files on disk
   const webManifest = manifest();
-  assert.equal(webManifest.name, 'Rate.vn');
-  assert.equal(webManifest.short_name, 'Rate.vn');
+  assert.equal(webManifest.name, 'Rate');
+  assert.equal(webManifest.short_name, 'Rate');
   assert.equal(
     webManifest.description,
     'Verified product prices, 5-star reviews, scam checks, and side-by-side comparisons across Vietnam.'

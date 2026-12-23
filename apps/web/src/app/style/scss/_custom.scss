@@ -1,4 +1,4 @@
-// Rate.vn v3.0 Design System Tokens (Review & Rating-First Architecture)
+// Rate v3.0 Design System Tokens (Review & Rating-First Architecture)
 :root,
 [data-bs-theme='light'] {
   --paragraphColor: #334155;
@@ -9,7 +9,7 @@
   --rate-highlight-color: #0f172a;
   --rate-highlight-bg: #fef3c7;
 
-  // Rate.vn v3.0 Semantic Tokens
+  // Rate v3.0 Semantic Tokens
   --rate-bg-canvas: #f8fafc;
   --rate-bg-surface: #ffffff;
   --rate-bg-elevated: #f1f5f9;
@@ -103,7 +103,7 @@
 // --font-inter-ext, --font-inter-greek, --font-inter (and the -mono
 // equivalents). The stacks above must keep that order; see fonts.ts.
 
-// Rate.vn v3.0 Dark Command Surface (DESIGN.md section 2): wrap an obsidian
+// Rate v3.0 Dark Command Surface (DESIGN.md section 2): wrap an obsidian
 // section in .rate-surface-dark and every --rate-* token resolves via
 // rate-dark-tokens in _theme.scss, so .rate-card, .rate-eyebrow, .rate-spec-*
 // read correctly. The scoreboard card on product pages is an obsidian surface too.

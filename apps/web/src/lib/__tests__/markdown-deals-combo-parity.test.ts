@@ -314,9 +314,7 @@ function testRenderComboCartMarkdownGuideAndResult(): void {
     observedAt: FIXED_OBSERVED_AT,
   });
   assertCleanMarkdown(guideMd, 'renderComboCartMarkdown guide');
-  assert.ok(
-    guideMd.includes('# Rate.vn - Multi-Platform Combo Cart Optimizer')
-  );
+  assert.ok(guideMd.includes('# Rate - Multi-Platform Combo Cart Optimizer'));
   assert.ok(guideMd.includes('`items`'));
   assert.ok(guideMd.includes('/api/v1/rate/markdown?path=/combo-cart&items='));
 
@@ -623,7 +621,7 @@ function testRenderComboCartMarkdownGuideAndResult(): void {
     result,
   });
   assertCleanMarkdown(md, 'renderComboCartMarkdown result');
-  assert.ok(md.includes('# Rate.vn - Multi-Platform Combo Cart Plan'));
+  assert.ok(md.includes('# Rate - Multi-Platform Combo Cart Plan'));
   assert.ok(md.includes('## Plan A - Single-Store Best'));
   assert.ok(md.includes('## Plan B - Multi-Store Optimal'));
   assert.ok(md.includes('## Merchant Trust Audits'));

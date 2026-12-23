@@ -219,7 +219,7 @@ export default async function AboutUsPage({
               </Badge>
               <h1 className="mt-[0px]! mb-[12px]! text-[clamp(1.75rem,3vw,2.5rem)]! leading-[1.15]! font-bold! tracking-[-0.02em] text-fg-primary!">
                 {t('aboutHeroTitlePrefix')}{' '}
-                <span className="text-ink-primary">Rate.vn</span>
+                <span className="text-ink-primary">Rate</span>
               </h1>
               <p className="mb-[20px]! text-[17px]! leading-[1.6]! text-fg-secondary!">
                 {t('aboutHeroDesc')}

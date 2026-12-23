@@ -749,15 +749,14 @@ describe('DOS/Rate#4175 unrated subjective criteria on automated place and servi
         ['JReviewsSsrFacade', hospSsrHtml],
         ['JReviewsSection', hospClientHtml],
       ] as const) {
-        assert.ok(
-          html.includes('data-testid="review-criteria"'),
-          `${locale} ${surface}: hospital automated benchmark must render review-criteria breakdown`
-        );
-        const occurrences = html.split(notRatedLabel).length - 1;
         assert.equal(
-          occurrences,
-          5,
-          `${locale} ${surface}: all 5 unrated subjective hospital criteria must display "${notRatedLabel}" (got ${occurrences})`
+          html.includes('data-testid="review-criteria"'),
+          false,
+          `${locale} ${surface}: hospital with 0 user reviews must hide empty ghost review-criteria bars (#4674)`
+        );
+        assert.ok(
+          html.includes('data-testid="review-buyer-criteria-empty"'),
+          `${locale} ${surface}: hospital with 0 user reviews must render clean muted buyer empty state (#4674)`
         );
         assert.equal(
           html.includes('data-testid="automated-benchmark-objective-criteria"'),
@@ -768,7 +767,7 @@ describe('DOS/Rate#4175 unrated subjective criteria on automated place and servi
         assert.equal(/[\u2013\u2014]/.test(html), false);
       }
 
-      // Case B: Automated-benchmark-only cafe with raw 0-10 objective location score (8.4/10 -> 4.2/5, and boundary 5.0/10 -> 2.5/5) + 5 unrated subjective criteria
+      // Case B: Automated-benchmark-only cafe with raw 0-10 objective location score (8.4/10 -> 4.2/5, and boundary 5.0/10 -> 2.5/5) + 0 user reviews
       const cafeProps = makeJReviewsBaseProps({
         categorySlug: 'cafes',
         reviewCategorySlug: 'cafes',
@@ -791,19 +790,18 @@ describe('DOS/Rate#4175 unrated subjective criteria on automated place and servi
         ['JReviewsSsrFacade', cafeSsrHtml],
         ['JReviewsSection', cafeClientHtml],
       ] as const) {
-        assert.ok(
+        assert.equal(
           html.includes('data-testid="review-criteria"'),
-          `${locale} ${surface}: cafe automated benchmark must render subjective review-criteria breakdown`
+          false,
+          `${locale} ${surface}: cafe with 0 user reviews must hide empty ghost subjective bars (#4674)`
+        );
+        assert.ok(
+          html.includes('data-testid="review-buyer-criteria-empty"'),
+          `${locale} ${surface}: cafe with 0 user reviews must render clean muted buyer empty state (#4674)`
         );
         assert.ok(
           html.includes('data-testid="automated-benchmark-objective-criteria"'),
           `${locale} ${surface}: cafe automated benchmark must render objective location criterion in expert tile`
-        );
-        const occurrences = html.split(notRatedLabel).length - 1;
-        assert.equal(
-          occurrences,
-          5,
-          `${locale} ${surface}: the 5 unrated subjective cafe criteria must display "${notRatedLabel}" while location renders 5-star score (got ${occurrences})`
         );
         assert.ok(
           html.includes('4.2') || html.includes('4,2'),
@@ -878,9 +876,9 @@ describe('DOS/Rate#4175 unrated subjective criteria on automated place and servi
         React.createElement(JReviewsSsrFacade, userReviewedHospitalProps)
       );
       assert.equal(
-        userHospSsr.split(notRatedLabel).length - 1,
+        userHospSsr.split('is-empty">-</span>').length - 1,
         3,
-        `${locale}: 2 user-rated criteria render 5-star scores while 3 unrated subjective criteria render "${notRatedLabel}"`
+        `${locale}: 2 user-rated criteria render 5-star scores while 3 unrated subjective criteria render short "-"`
       );
 
       // Case C2: Paginated reviews (>50 total) where hygiene was rated on page 2 (`communityCriteriaScores` fallback)
@@ -930,13 +928,13 @@ describe('DOS/Rate#4175 unrated subjective criteria on automated place and servi
         `${locale}: JReviewsSsrFacade and JReviewsSection review-summary must match byte-for-byte with paginated communityCriteriaScores fallback`
       );
       assert.equal(
-        paginatedHospSsr.split(notRatedLabel).length - 1,
+        paginatedHospSsr.split('is-empty">-</span>').length - 1,
         3,
-        `${locale}: hygiene from page 2 communityCriteriaScores (4.7) + service_quality from page 1 (5.0) must render stars, leaving 3 unrated criteria`
+        `${locale}: hygiene from page 2 communityCriteriaScores (4.7) + service_quality from page 1 (5.0) must render stars, leaving 3 unrated criteria with short "-"`
       );
       assert.ok(
         paginatedHospSsr.includes('4.7') || paginatedHospSsr.includes('4,7'),
-        `${locale}: stored community hygiene aggregate 4.7 must render instead of "${notRatedLabel}"`
+        `${locale}: stored community hygiene aggregate 4.7 must render instead of short "-"`
       );
 
       // Case D: External expert citation renders normal external expert tile without automated-only subjective rows

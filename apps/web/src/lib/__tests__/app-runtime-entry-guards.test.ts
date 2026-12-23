@@ -309,10 +309,7 @@ function main(): void {
           reset: undefined as unknown as () => void,
         })
       );
-      assert.ok(
-        html.includes('RATE.VN'),
-        'GlobalError must render brand badge'
-      );
+      assert.ok(html.includes('>RATE<'), 'GlobalError must render brand badge');
       assert.ok(
         html.includes('Content-Security-Policy'),
         'GlobalError must carry CSP meta tag'

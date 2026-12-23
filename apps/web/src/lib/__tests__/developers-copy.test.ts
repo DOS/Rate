@@ -1521,24 +1521,23 @@ async function runAsyncPlaygroundTests() {
 
   // DOS/Rate#3729: Brand & agentic search accuracy on /developers
   assert.ok(
-    page.includes('Rate.vn API') && page.includes('Rate.vn MCP Server'),
-    'developers/page.tsx must explicitly feature "Rate.vn API" and "Rate.vn MCP Server"'
+    page.includes('Rate API') && page.includes('Rate MCP Server'),
+    'developers/page.tsx must explicitly feature "Rate API" and "Rate MCP Server"'
   );
   const metadataSection = page.slice(
     page.indexOf('function buildDevelopersSeoTitle'),
     page.indexOf('const TEN_FIELD_GROUPS')
   );
   assert.ok(
-    metadataSection.includes('Rate.vn API') &&
-      metadataSection.includes('Rate.vn MCP Server'),
-    'developers/page.tsx generateMetadata must feature "Rate.vn API" and "Rate.vn MCP Server"'
+    metadataSection.includes('Rate API') &&
+      metadataSection.includes('Rate MCP Server'),
+    'developers/page.tsx generateMetadata must feature "Rate API" and "Rate MCP Server"'
   );
   const h1Match = page.match(/<h1\b[\s\S]*?<\/h1>/);
   assert.ok(h1Match, 'developers/page.tsx must render an <h1>');
   assert.ok(
-    h1Match[0].includes('Rate.vn API') &&
-      h1Match[0].includes('Rate.vn MCP Server'),
-    'developers/page.tsx primary <h1> must feature "Rate.vn API" and "Rate.vn MCP Server"'
+    h1Match[0].includes('Rate API') && h1Match[0].includes('Rate MCP Server'),
+    'developers/page.tsx primary <h1> must feature "Rate API" and "Rate MCP Server"'
   );
 
   console.warn(

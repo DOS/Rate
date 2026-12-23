@@ -121,7 +121,7 @@ const TEMPLATES: ReadonlyArray<readonly [RegExp, AnalyzerCopyKey]> = [
     'reasonCommunityPending',
   ],
   [
-    /^Đánh giá đa tiêu chí từ cộng đồng Rate\.vn đạt chuẩn độ dài và chi tiết kỹ thuật\.$/u,
+    /^Đánh giá đa tiêu chí từ cộng đồng Rate(?:\.vn)? đạt chuẩn độ dài và chi tiết kỹ thuật\.$/u,
     'reasonCommunityAccepted',
   ],
   [

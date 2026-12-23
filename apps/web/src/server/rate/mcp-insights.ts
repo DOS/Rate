@@ -859,7 +859,7 @@ export const GetPriceHistorySummaryInputSchema = z.strictObject({
     .transform((v) => v.toLowerCase())
     .refine(isValidCatalogSlugOrPin, 'Invalid product slug')
     .describe(
-      'Canonical Rate.vn product, Item, or @variant-pinned slug (1 to 185 chars; for example "apple-iphone-16-pro-max-256gb" or "apple-iphone-16-pro-max@256gb").'
+      'Canonical Rate product, Item, or @variant-pinned slug (1 to 185 chars; for example "apple-iphone-16-pro-max-256gb" or "apple-iphone-16-pro-max@256gb").'
     ),
   days: z
     .union([z.literal(30), z.literal(90)])
@@ -879,7 +879,7 @@ export const GetItemReviewHighlightsInputSchema = z.strictObject({
     .transform((v) => v.toLowerCase())
     .refine(isValidCatalogSlugOrPin, 'Invalid item slug')
     .describe(
-      'Canonical Rate.vn product, service, place, organization, or @variant-pinned slug (1 to 185 chars; for example "apple-iphone-16-pro-max-256gb").'
+      'Canonical Rate product, service, place, organization, or @variant-pinned slug (1 to 185 chars; for example "apple-iphone-16-pro-max-256gb").'
     ),
   limit: z
     .number()
@@ -2829,7 +2829,7 @@ export async function executeGetPriceHistorySummary(
       {
         ok: false,
         tool: 'get_price_history_summary',
-        error: 'Product not found in Rate.vn verified catalog',
+        error: 'Product not found in Rate verified catalog',
         requested_slug: rawArgs.slug,
         canonical_citation_url: CANONICAL_RATE_ORIGIN,
         observed_at: snapshotAt,
@@ -2860,7 +2860,7 @@ export async function executeGetPriceHistorySummary(
         {
           ok: false,
           tool: 'get_price_history_summary',
-          error: 'Product not found in Rate.vn verified catalog',
+          error: 'Product not found in Rate verified catalog',
           requested_slug: rawArgs.slug,
           canonical_citation_url: CANONICAL_RATE_ORIGIN,
           observed_at: snapshotAt,
@@ -2889,7 +2889,7 @@ export async function executeGetPriceHistorySummary(
         {
           ok: false,
           tool: 'get_price_history_summary',
-          error: 'Product not found in Rate.vn verified catalog',
+          error: 'Product not found in Rate verified catalog',
           requested_slug: rawArgs.slug,
           canonical_citation_url: CANONICAL_RATE_ORIGIN,
           observed_at: snapshotAt,
@@ -4224,7 +4224,7 @@ export async function executeGetItemReviewHighlights(
       {
         ok: false,
         tool: 'get_item_review_highlights',
-        error: 'Item not found in Rate.vn verified catalog',
+        error: 'Item not found in Rate verified catalog',
         requested_slug: rawArgs.slug,
         canonical_citation_url: CANONICAL_RATE_ORIGIN,
         observed_at: snapshotAt,
@@ -4266,7 +4266,7 @@ export async function executeGetItemReviewHighlights(
         {
           ok: false,
           tool: 'get_item_review_highlights',
-          error: 'Item not found in Rate.vn verified catalog',
+          error: 'Item not found in Rate verified catalog',
           requested_slug: rawArgs.slug,
           canonical_citation_url: CANONICAL_RATE_ORIGIN,
           observed_at: snapshotAt,

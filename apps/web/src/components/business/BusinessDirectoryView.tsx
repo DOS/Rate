@@ -134,8 +134,7 @@ interface DirectoryCopy {
 const COPY_BY_LOCALE: Record<BusinessUiLocale, DirectoryCopy> = {
   vi: {
     eyebrow: 'Danh bạ Doanh nghiệp xác minh',
-    title:
-      'Danh bạ Doanh nghiệp trên Rate.vn - Nhận diện chính thức qua Website',
+    title: 'Danh bạ Doanh nghiệp trên Rate - Nhận diện chính thức qua Website',
     subtitle:
       'Tra cứu doanh nghiệp bằng tên miền website hoặc tên thương hiệu. Mỗi hồ sơ đã xác minh hiển thị rõ vai trò (hãng sản xuất, đại lý, nhà bán lẻ, nhà cung cấp dịch vụ, đơn vị vận hành) và các sản phẩm, dịch vụ, địa điểm liên kết.',
     searchLabel: 'Tìm theo tên miền website hoặc tên doanh nghiệp',
@@ -144,7 +143,7 @@ const COPY_BY_LOCALE: Record<BusinessUiLocale, DirectoryCopy> = {
     clearSearchAria: 'Xóa từ khóa tìm kiếm',
     ownerCtaTitle: 'Bạn là chủ doanh nghiệp?',
     ownerCtaDescription:
-      'Đăng ký hồ sơ chính thức gắn tên miền website, quản lý nhiều sản phẩm, dịch vụ, địa điểm và phản hồi đánh giá khách hàng ngay trên Rate.vn.',
+      'Đăng ký hồ sơ chính thức gắn tên miền website, quản lý nhiều sản phẩm, dịch vụ, địa điểm và phản hồi đánh giá khách hàng ngay trên Rate.',
     ownerCtaButton: 'Đăng ký & quản lý listing',
     verifiedBadge: 'Đã xác minh',
     domainVerifiedBadge: 'Tên miền chính chủ',
@@ -176,7 +175,7 @@ const COPY_BY_LOCALE: Record<BusinessUiLocale, DirectoryCopy> = {
   },
   en: {
     eyebrow: 'Verified Business Directory',
-    title: 'Rate.vn Business Directory - Official Website-Anchored Identity',
+    title: 'Rate Business Directory - Official Website-Anchored Identity',
     subtitle:
       'Look up verified businesses by their official website domain or brand name. Each verified profile shows its roles (manufacturer, brand, seller, distributor, service provider, venue operator) and approved related items and listings.',
     searchLabel: 'Search by website domain or business name',
@@ -185,7 +184,7 @@ const COPY_BY_LOCALE: Record<BusinessUiLocale, DirectoryCopy> = {
     clearSearchAria: 'Clear search query',
     ownerCtaTitle: 'Are you a business owner?',
     ownerCtaDescription:
-      'Register your website-anchored business profile, manage multiple products, services, or venues, and reply officially to customer reviews on Rate.vn.',
+      'Register your website-anchored business profile, manage multiple products, services, or venues, and reply officially to customer reviews on Rate.',
     ownerCtaButton: 'Register & manage listings',
     verifiedBadge: 'Verified',
     domainVerifiedBadge: 'Domain Verified',

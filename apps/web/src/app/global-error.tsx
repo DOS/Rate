@@ -27,14 +27,14 @@ export const GLOBAL_ERROR_CATALOG: Record<
     tryAgain: 'Thử lại',
     invalidContent: 'Không thể hiển thị nội dung này',
     somethingWentWrong: 'Đã xảy ra sự cố ngoài ý muốn',
-    goHome: 'Về trang chủ Rate.vn',
+    goHome: 'Về trang chủ Rate',
   },
   en: {
     title: 'An unknown error occurred',
     tryAgain: 'Try again',
     invalidContent: 'This content could not be displayed',
     somethingWentWrong: 'Something went wrong',
-    goHome: 'Rate.vn home',
+    goHome: 'Rate home',
   },
 };
 
@@ -367,12 +367,12 @@ export default function GlobalError({
           media="(prefers-color-scheme: dark)"
           content={THEME_COLOR_DARK}
         />
-        <title>{`${copy.title} - Rate.vn`}</title>
+        <title>{`${copy.title} - Rate`}</title>
         <style dangerouslySetInnerHTML={{ __html: GLOBAL_ERROR_STYLES }} />
       </head>
       <body className="ge-body">
         <div className="ge-card">
-          <div className="ge-badge">RATE.VN</div>
+          <div className="ge-badge">RATE</div>
           <h1 className="ge-title">{copy.somethingWentWrong}</h1>
           <p className="ge-desc">
             {copy.invalidContent}

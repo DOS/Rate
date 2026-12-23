@@ -1,4 +1,4 @@
-/* Rate.vn global base stylesheet (layout chrome, typography, v3.0 primitives). */
+/* Rate global base stylesheet (layout chrome, typography, v3.0 primitives). */
 
 @use 'custom';
 @use 'theme';
@@ -562,7 +562,7 @@ Responsiveness Start
 }
 
 /* ==========================================================================
-   Rate.vn v3.0 Design System - Review & Rating-First Product Intelligence
+   Rate v3.0 Design System - Review & Rating-First Product Intelligence
    ========================================================================== */
 
 .rate-tabular {
@@ -627,7 +627,7 @@ Responsiveness Start
   font-variant-numeric: tabular-nums;
 }
 
-/* Rate.vn wordmark (src/components/brand/RateWordmark.tsx) */
+/* Rate wordmark (src/components/brand/RateWordmark.tsx) */
 .rate-wordmark {
   display: inline-flex;
   align-items: center;

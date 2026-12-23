@@ -46,7 +46,7 @@ assert.equal(
   'Hotel'
 );
 // #3060: the name is never empty. A retail device falls back to its slug words, then its
-// category words, then Rate.vn; a hash-only place slug gives no words.
+// category words, then Rate; a hash-only place slug gives no words.
 assert.equal(
   resolveOgCardName(CJK, '/smartphones', null, 'en', 72, {
     slug: 'samsung-galaxy-a07s',
@@ -57,7 +57,7 @@ assert.equal(
   resolveOgCardName(CJK, '/smartphones', null, 'en', 72),
   'Smartphones'
 );
-assert.equal(resolveOgCardName(CJK, null, null, 'en', 72), 'Rate.vn');
+assert.equal(resolveOgCardName(CJK, null, null, 'en', 72), 'Rate');
 assert.equal(
   resolveOgCardName(CJK, '/hotels', 'place', 'en', 72, {
     slug: 'place-vn-340d434662cd',
@@ -88,7 +88,7 @@ for (const locale of ['vi', 'en'] as const) {
     }),
     'Iphone 16 Pro'
   );
-  assert.equal(resolveOgCardName(CJK, null, null, locale, 72), 'Rate.vn');
+  assert.equal(resolveOgCardName(CJK, null, null, locale, 72), 'Rate');
   assert.ok(
     resolveOgCardName(CJK, '/hotels', 'place', locale, 72, {
       location: 'Quận 1, TP.HCM',

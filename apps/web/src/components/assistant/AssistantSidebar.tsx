@@ -1221,7 +1221,7 @@ export function mergeAssistantCitationFreshness(
 }
 
 /**
- * Extracts deduplicated canonical Rate.vn catalog item citations (`/{category}/{slug}`)
+ * Extracts deduplicated canonical Rate catalog item citations (`/{category}/{slug}`)
  * from an assistant Markdown reply while ignoring code blocks, external domains,
  * non-catalog routes (`/compare`, `/deals`, `/merchants`, `/businesses`), and unsafe slugs.
  * Verified `observed_at` timestamps are merged exclusively from structured citation

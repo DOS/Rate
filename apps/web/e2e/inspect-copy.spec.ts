@@ -88,7 +88,7 @@ for (const [prefix, lang] of [
     const body = await page.locator('main').first().innerText();
     expect(body).toContain(`${labels.specModelKey}:`);
     for (const english of [
-      'Rate.vn Inspector',
+      'Rate Inspector',
       'Master Product',
       'JReviews Buyer Score',
       'Trust Score',

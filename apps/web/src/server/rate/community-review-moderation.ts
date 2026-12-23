@@ -47,6 +47,8 @@ export const REJECTION_FLAG_CATEGORIES: readonly Exclude<
 ];
 
 const DEFAULT_COMMUNITY_AUTHOR_NAMES: ReadonlySet<string> = new Set([
+  'người dùng rate',
+  'rate user',
   'người dùng rate.vn',
   'rate.vn user',
 ]);

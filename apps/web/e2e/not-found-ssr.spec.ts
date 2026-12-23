@@ -19,7 +19,7 @@ for (const path of PATHS) {
     expect(html).not.toContain('__next_error__');
     expect(html).toMatch(/<html[^>]*\blang="vi"/);
     expect(html).toContain(
-      '<title>Không tìm thấy trang | Page not found | Rate.vn</title>'
+      '<title>Không tìm thấy trang | Page not found | Rate</title>'
     );
     expect(html).toMatch(/<h1[^>]*>Không tìm thấy trang<\/h1>/);
     expect(html).toContain('<meta name="robots" content="noindex"/>');

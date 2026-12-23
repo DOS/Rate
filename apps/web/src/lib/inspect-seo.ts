@@ -30,7 +30,7 @@ export function buildInspectWebApplicationNode(input: {
   readonly dateModified?: string;
 }): Record<string, unknown> {
   const alternateName = cleanJsonLdText(
-    input.metaTitle.replace(/\s*\|\s*Rate\.vn\s*$/i, ''),
+    input.metaTitle.replace(/\s*\|\s*Rate(?:\.vn)?\s*$/i, ''),
     200
   );
   const description = cleanJsonLdText(input.metaDescription, 500);
@@ -38,7 +38,7 @@ export function buildInspectWebApplicationNode(input: {
     '@type': 'WebApplication',
     '@id': INSPECT_WEBAPP_ID,
     url: INSPECT_CANONICAL_URL,
-    name: 'Rate.vn Deep Inspect',
+    name: 'Rate Deep Inspect',
     ...(alternateName ? { alternateName } : {}),
     ...(description ? { description } : {}),
     applicationCategory: 'ShoppingApplication',

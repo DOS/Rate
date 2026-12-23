@@ -240,7 +240,7 @@ export async function OPTIONS() {
 
 /**
  * GET /api/v1/rate/stats
- * Returns live Rate.vn platform telemetry, category counts, and recent AI-audited buyer reviews.
+ * Returns live Rate platform telemetry, category counts, and recent AI-audited buyer reviews.
  */
 export async function GET(request?: Request) {
   try {

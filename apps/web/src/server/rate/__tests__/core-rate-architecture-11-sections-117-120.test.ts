@@ -4,7 +4,7 @@ import { installCssStub } from './core-rate-architecture-helpers';
 
 // Sections 117 to 120 of the former core-rate-architecture.test.ts, from "Deal Radar Non-Array Guards & Compare Spec Regex Bounds (#950)" to "Issue #976: cache-tags revalidation targets & cached entity/slug bound".
 async function runPart11() {
-  console.log('🧪 Rate.vn Core Architecture suite: sections 117 to 120');
+  console.log('🧪 Rate Core Architecture suite: sections 117 to 120');
   await installCssStub();
 
   const mockPeers = [

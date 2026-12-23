@@ -452,7 +452,7 @@ function main() {
   assert.deepEqual(editorialFallbackReviews, [
     {
       '@type': 'Review',
-      author: { '@type': 'Organization', name: 'Rate.vn' },
+      author: { '@type': 'Organization', name: 'Rate' },
       reviewRating: {
         '@type': 'Rating',
         ratingValue: 4.3,
@@ -1235,10 +1235,10 @@ function main() {
 
   // The first title that fits wins; otherwise the last is cut at a word (#777).
   assert.equal(fitTitle(['short', 'shorter']), 'short');
-  const long = `So sánh ${'A'.repeat(30)} và ${'B'.repeat(30)}: thông số | Rate.vn`;
+  const long = `So sánh ${'A'.repeat(30)} và ${'B'.repeat(30)}: thông số | Rate`;
   assert.equal(
-    fitTitle([long, 'Apple Watch Series 11 vs Apple Watch Ultra 2 | Rate.vn']),
-    'Apple Watch Series 11 vs Apple Watch Ultra 2 | Rate.vn'
+    fitTitle([long, 'Apple Watch Series 11 vs Apple Watch Ultra 2 | Rate']),
+    'Apple Watch Series 11 vs Apple Watch Ultra 2 | Rate'
   );
   const cut = fitTitle([
     long,
@@ -1321,12 +1321,12 @@ function main() {
     'Damode DMAXX thức uống bổ sung vitamin năng lượng không đường 3 gói';
   for (const limit of [60, MAX_TITLE_LENGTH] as const) {
     const damode1Title = fitTitle(
-      [`${damode1Name} | Rate.vn`, damode1Name],
+      [`${damode1Name} | Rate`, damode1Name],
       limit,
       'vi'
     );
     const damode3Title = fitTitle(
-      [`${damode3Name} | Rate.vn`, damode3Name],
+      [`${damode3Name} | Rate`, damode3Name],
       limit,
       'vi'
     );
@@ -1344,16 +1344,8 @@ function main() {
       damode3Title
     );
   }
-  const singleCandidateBrand1 = fitTitle(
-    [`${damode1Name} | Rate.vn`],
-    60,
-    'vi'
-  );
-  const singleCandidateBrand3 = fitTitle(
-    [`${damode3Name} | Rate.vn`],
-    60,
-    'vi'
-  );
+  const singleCandidateBrand1 = fitTitle([`${damode1Name} | Rate`], 60, 'vi');
+  const singleCandidateBrand3 = fitTitle([`${damode3Name} | Rate`], 60, 'vi');
   assert.notEqual(singleCandidateBrand1, singleCandidateBrand3);
   assert.ok(
     singleCandidateBrand1.endsWith('… 1 gói') &&
@@ -1367,7 +1359,7 @@ function main() {
   );
 
   // Descriptions built from long names are cut at a word under 160 (#793).
-  const longDesc = `So sánh giá ${'Galaxy Z Fold7 Ultra '.repeat(8)}từ 5 gian hàng trên Rate.vn.`;
+  const longDesc = `So sánh giá ${'Galaxy Z Fold7 Ultra '.repeat(8)}từ 5 gian hàng trên Rate.`;
   const fittedDesc = fitDescription(longDesc);
   assert.ok(fittedDesc.length <= MAX_DESCRIPTION_LENGTH);
   assert.ok(fittedDesc.endsWith('…'));
@@ -1969,7 +1961,7 @@ function main() {
     description: 'Câu hỏi thường gặp',
     locale: 'vi',
     faq: [
-      { question: 'Rate.vn là gì?', answer: 'Một trang so sánh giá.' },
+      { question: 'Rate là gì?', answer: 'Một trang so sánh giá.' },
       { question: '  ', answer: 'bỏ' },
       { question: 'Có miễn phí không?', answer: '' },
       { question: 'Dữ liệu từ đâu?', answer: 'Từ các cửa hàng.' },
@@ -1985,7 +1977,7 @@ function main() {
     [
       {
         '@type': 'Question',
-        name: 'Rate.vn là gì?',
+        name: 'Rate là gì?',
         acceptedAnswer: { '@type': 'Answer', text: 'Một trang so sánh giá.' },
       },
       {
@@ -2199,7 +2191,7 @@ function main() {
 
   const devWebApi = developersWebApiJsonLd({
     locale: 'en',
-    name: 'REST API v1 docs for developers | Rate.vn',
+    name: 'REST API v1 docs for developers | Rate',
     description: 'Open-Core REST API and MCP documentation.',
     homeLabel: 'Home',
     developersLabel: 'API',
@@ -2228,7 +2220,7 @@ function main() {
     '@type': 'WebPage',
     '@id': 'https://rate.vn/developers#webpage',
     url: 'https://rate.vn/developers',
-    name: 'REST API v1 docs for developers | Rate.vn',
+    name: 'REST API v1 docs for developers | Rate',
     description: 'Open-Core REST API and MCP documentation.',
     inLanguage: 'en',
     isPartOf: { '@id': 'https://rate.vn/#website' },
@@ -2239,7 +2231,7 @@ function main() {
   assert.deepEqual(devWebApi['@graph'][2], {
     '@type': 'WebAPI',
     '@id': 'https://rate.vn/developers#webapi',
-    name: 'REST API v1 docs for developers | Rate.vn',
+    name: 'REST API v1 docs for developers | Rate',
     description: 'Open-Core REST API and MCP documentation.',
     url: 'https://rate.vn/api/v1/rate/openapi.json',
     documentation: 'https://rate.vn/developers',
@@ -3010,7 +3002,7 @@ async function runTrustAndMerchantsJsonLdSuite() {
       assert.equal(countBreadcrumbNodes(defaultScripts), 0);
     }
 
-    // Opting into breadcrumb without breadcrumbLabel strips trailing " | Rate.vn".
+    // Opting into breadcrumb without breadcrumbLabel strips trailing " | Rate".
     const fallbackLabelHtml = renderToStaticMarkup(
       await StaticPageJsonLd({
         locale: 'en',
@@ -3030,7 +3022,7 @@ async function runTrustAndMerchantsJsonLdSuite() {
       fallbackGraph[0]!.itemListElement as Array<{ name: string }>
     )[1]!.name;
     assert.ok(fallbackCrumbName.length > 0);
-    assert.equal(fallbackCrumbName.includes('| Rate.vn'), false);
+    assert.equal(fallbackCrumbName.includes('| Rate'), false);
 
     // When opted in with breadcrumbLabel across locales, emits BreadcrumbList + page node in @graph.
     for (const locale of locales) {

@@ -5849,7 +5849,7 @@ export const EMPTY_RATE_PLATFORM_STATS: RatePlatformStats = {
  * include_in_rating false, or NULL with a flagged category or a fake verdict,
  * and never a review still pending analysis. Masters with none are absent.
  * The leaderboard must not derive this from master_products.total_reviews,
- * which is the marketplaces' own rating count, not reviews Rate.vn read.
+ * which is the marketplaces' own rating count, not reviews Rate read.
  */
 export async function getFilteredReviewCountsByMaster(): Promise<
   Record<string, number>

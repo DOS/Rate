@@ -1115,7 +1115,7 @@ export default function VersusInteractiveScoreboard({
     const shownA = displayedScore5(overallResult.finalA);
     const shownB = displayedScore5(overallResult.finalB);
     const payload = {
-      source: 'Rate.vn 1v1 Versus Scoreboard',
+      source: 'Rate 1v1 Versus Scoreboard',
       versusSlug: `${safeSlugA}-vs-${safeSlugB}`,
       persona: activePersona,
       weights: activeWeights,

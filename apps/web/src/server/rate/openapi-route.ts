@@ -363,7 +363,7 @@ function enrichMarkdownDealsAndComboParity(
     setOwnProperty(
       markdownGet,
       'description',
-      'Renders a token-efficient Markdown representation (`text/markdown; charset=utf-8`) for negotiable public Rate.vn routes (`/`, `/categories`, `/chains`, `/chains/{slug}`, `/businesses`, `/businesses/{slug}`, `/deals`, `/inspect`, `/leaderboard`, `/merchants`, `/merchants/{slug}`, `/requests`, `/reviewers/{slug}`, `/compare`, `/compare/{versus}`, `/developers`, `/faq`, `/about-us`, `/privacy-policy`, `/terms`, `/contact-us`, `/{category}`, `/{category}/{slug}`), plus direct API `/combo-cart` (multi-platform combo cart optimizer plan or usage guide). `/deals` renders verified genuine deals, fake-sale traps, cross-platform price spread leaders, and strict 5-star ratings (`★ X.X/5`, User rating before Expert rating). Backed strictly by cached server loaders and static locale catalogs, and also served via `Accept: text/markdown` content negotiation for public HTML routes.'
+      'Renders a token-efficient Markdown representation (`text/markdown; charset=utf-8`) for negotiable public Rate routes (`/`, `/categories`, `/chains`, `/chains/{slug}`, `/businesses`, `/businesses/{slug}`, `/deals`, `/inspect`, `/leaderboard`, `/merchants`, `/merchants/{slug}`, `/requests`, `/reviewers/{slug}`, `/compare`, `/compare/{versus}`, `/developers`, `/faq`, `/about-us`, `/privacy-policy`, `/terms`, `/contact-us`, `/{category}`, `/{category}/{slug}`), plus direct API `/combo-cart` (multi-platform combo cart optimizer plan or usage guide). `/deals` renders verified genuine deals, fake-sale traps, cross-platform price spread leaders, and strict 5-star ratings (`★ X.X/5`, User rating before Expert rating). Backed strictly by cached server loaders and static locale catalogs, and also served via `Accept: text/markdown` content negotiation for public HTML routes.'
     );
 
     const existingParams = readOwnArray(markdownGet, 'parameters') ?? [];
@@ -379,7 +379,7 @@ function enrichMarkdownDealsAndComboParity(
           setOwnProperty(
             param,
             'description',
-            'Canonical public Rate.vn route path or direct API Markdown view to render (e.g. `/`, `/categories`, `/chains`, `/businesses`, `/businesses/cellphones-com-vn`, `/deals`, `/combo-cart`, `/inspect`, `/leaderboard`, `/requests`, `/reviewers/tech-reviewer`, `/compare`, `/developers`, `/faq`, `/about-us`, `/privacy-policy`, `/terms`, `/contact-us`, `/smartphones/apple-iphone-16-pro-max-256gb`, `/merchants/anker.vn`, `/compare/iphone-16-vs-galaxy-s25`).'
+            'Canonical public Rate route path or direct API Markdown view to render (e.g. `/`, `/categories`, `/chains`, `/businesses`, `/businesses/cellphones-com-vn`, `/deals`, `/combo-cart`, `/inspect`, `/leaderboard`, `/requests`, `/reviewers/tech-reviewer`, `/compare`, `/developers`, `/faq`, `/about-us`, `/privacy-policy`, `/terms`, `/contact-us`, `/smartphones/apple-iphone-16-pro-max-256gb`, `/merchants/anker.vn`, `/compare/iphone-16-vs-galaxy-s25`).'
           );
         }
       }

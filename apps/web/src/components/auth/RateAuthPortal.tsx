@@ -631,7 +631,7 @@ export default function RateAuthPortal({ mode }: RateAuthPortalProps) {
     <section className="bg-canvas py-[32px]! sm:py-[48px]!">
       <div className="mx-auto w-full max-w-[1320px] px-[12px] sm:px-[16px] lg:py-[16px]">
         <div className="grid grid-cols-1 items-stretch gap-[24px] lg:grid-cols-12">
-          {/* Left Column: Rate.vn Trust & Security Architecture */}
+          {/* Left Column: Rate Trust & Security Architecture */}
           <div className="order-[2] flex lg:order-[1] lg:col-span-6">
             <Card className="rate-surface-dark rate-ink-on-dark flex w-full flex-col justify-between">
               <CardContent className="flex h-full flex-col justify-between p-[24px] sm:p-[28px] xl:p-[40px]">

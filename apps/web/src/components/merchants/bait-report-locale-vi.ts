@@ -33,8 +33,7 @@ export const baitReport = {
   baitReportSubmittedSuccess:
     'Đã ghi nhận báo cáo của bạn. Cảnh báo công khai hiển thị khi có từ 3 người mua độc lập báo cáo trong 90 ngày.',
   baitReportRetractedSuccess: 'Đã rút lại báo cáo của bạn.',
-  baitReportAuthRequired:
-    'Vui lòng đăng nhập tài khoản Rate.vn để gửi báo cáo.',
+  baitReportAuthRequired: 'Vui lòng đăng nhập tài khoản Rate để gửi báo cáo.',
   baitReportSignInCta: 'Đăng nhập ngay',
   baitReportEligibilityError:
     'Tài khoản cần xác thực email/SĐT và hoạt động ít nhất 7 ngày để gửi báo cáo chống tố ảo.',

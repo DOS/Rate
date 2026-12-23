@@ -12,7 +12,7 @@ import { installCssStub } from './core-rate-architecture-helpers';
 
 // Sections 60 to 66 of the former core-rate-architecture.test.ts, from "Complete behavioral NextRequest -> NextResponse coverage for all remai" to "Platform Stats Head Counts, Category Slug Stamping, Leaderboard Radar ".
 async function runPart04() {
-  console.log('🧪 Rate.vn Core Architecture suite: sections 60 to 66');
+  console.log('🧪 Rate Core Architecture suite: sections 60 to 66');
   await installCssStub();
 
   // 8. DESIGN.md v2.0 & Unprefixed Locale Routing (localePrefix: "never") + Live Middleware Regression Suite

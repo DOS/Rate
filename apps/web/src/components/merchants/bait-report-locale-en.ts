@@ -35,7 +35,7 @@ export const baitReport = {
     'Your report has been recorded. Public warnings appear once at least 3 independent buyers report within 90 days.',
   baitReportRetractedSuccess: 'Your report has been retracted.',
   baitReportAuthRequired:
-    'Please sign in to your Rate.vn account to submit a report.',
+    'Please sign in to your Rate account to submit a report.',
   baitReportSignInCta: 'Sign in now',
   baitReportEligibilityError:
     'Your account must have a verified email or phone and be at least 7 days old to submit bait-price reports.',

@@ -9,8 +9,8 @@ const UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const OPENSEARCH_XML = [
   '<?xml version="1.0" encoding="UTF-8"?>',
   '<OpenSearchDescription xmlns="http://a9.com/-/spec/opensearch/1.1/">',
-  '  <ShortName>Rate.vn</ShortName>',
-  '  <Description>Search verified product reviews, prices, and ratings on Rate.vn</Description>',
+  '  <ShortName>Rate</ShortName>',
+  '  <Description>Search verified product reviews, prices, and ratings on Rate</Description>',
   '  <InputEncoding>UTF-8</InputEncoding>',
   '  <OutputEncoding>UTF-8</OutputEncoding>',
   '  <Image width="16" height="16" type="image/x-icon">https://rate.vn/favicon.ico</Image>',

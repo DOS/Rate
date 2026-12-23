@@ -10,11 +10,11 @@ import {
 
 const SAMPLE_INPUT: BrevoSendInput = {
   apiKey: ['xkeysib', 'synthetic', 'test', 'key'].join('-'),
-  from: 'Rate.vn <hi@rate.vn>',
+  from: 'Rate <hi@rate.vn>',
   replyTo: 'hi@rate.vn',
   toEmail: 'buyer@example.com',
   toName: 'Minh Nguyen',
-  subject: 'Chào mừng bạn đến với Rate.vn',
+  subject: 'Chào mừng bạn đến với Rate',
   htmlContent: '<p>Hello</p>',
   textContent: 'Hello',
   unsubscribeUrl:
@@ -24,14 +24,14 @@ const SAMPLE_INPUT: BrevoSendInput = {
 
 async function runTests() {
   // 1. Default sender/reply-to constants & address parsing
-  assert.equal(DEFAULT_ONBOARDING_EMAIL_FROM, 'Rate.vn <hi@rate.vn>');
+  assert.equal(DEFAULT_ONBOARDING_EMAIL_FROM, 'Rate <hi@rate.vn>');
   assert.equal(DEFAULT_ONBOARDING_EMAIL_REPLY_TO, 'hi@rate.vn');
-  assert.deepEqual(parseEmailAddress('Rate.vn <hi@rate.vn>'), {
-    name: 'Rate.vn',
+  assert.deepEqual(parseEmailAddress('Rate <hi@rate.vn>'), {
+    name: 'Rate',
     email: 'hi@rate.vn',
   });
   assert.deepEqual(parseEmailAddress('hi@rate.vn'), {
-    name: 'Rate.vn',
+    name: 'Rate',
     email: 'hi@rate.vn',
   });
   assert.equal(parseEmailAddress('not-an-email'), null);
@@ -60,7 +60,7 @@ async function runTests() {
     string,
     unknown
   >;
-  assert.deepEqual(reqBody.sender, { name: 'Rate.vn', email: 'hi@rate.vn' });
+  assert.deepEqual(reqBody.sender, { name: 'Rate', email: 'hi@rate.vn' });
   assert.deepEqual(reqBody.replyTo, {
     email: 'hi@rate.vn',
   });
@@ -111,7 +111,7 @@ async function runTests() {
   assert.equal(defaultSentOutcome.status, 'sent');
   assert.ok(defaultCapturedBody);
   assert.deepEqual(defaultCapturedBody['sender'], {
-    name: 'Rate.vn',
+    name: 'Rate',
     email: 'hi@rate.vn',
   });
   assert.deepEqual(defaultCapturedBody['replyTo'], {

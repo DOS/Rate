@@ -5,13 +5,13 @@ import { expect, test } from '@playwright/test';
 const COPY = {
   vi: {
     title:
-      'Rate.vn API & Rate.vn MCP Server - Tài liệu REST API v1 cho nhà phát triển | Rate.vn',
-    h1: 'Cổng nhà phát triển & Rate.vn API & Rate.vn MCP Server (REST API v1)',
+      'Rate API & Rate MCP Server - Tài liệu REST API v1 cho nhà phát triển | Rate',
+    h1: 'Cổng nhà phát triển & Rate API & Rate MCP Server (REST API v1)',
   },
   en: {
     title:
-      'Rate.vn API & Rate.vn MCP Server - REST API v1 docs for developers | Rate.vn',
-    h1: 'Developer portal & Rate.vn API & Rate.vn MCP Server (REST API v1)',
+      'Rate API & Rate MCP Server - REST API v1 docs for developers | Rate',
+    h1: 'Developer portal & Rate API & Rate MCP Server (REST API v1)',
   },
 };
 

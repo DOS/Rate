@@ -3,7 +3,7 @@ import { installCssStub } from './core-rate-architecture-helpers';
 
 // Sections 121 to 123 of the former core-rate-architecture.test.ts, from "Issue #978: api-handler URL/slug/vote guards & OpenAPI server origin b" to "Merchant Audit, Deep Inspect Exports & Radar Badge Bounds (#1020)".
 async function runPart12() {
-  console.log('🧪 Rate.vn Core Architecture suite: sections 121 to 123');
+  console.log('🧪 Rate Core Architecture suite: sections 121 to 123');
   await installCssStub();
 
   const supaUrlEnvKey = ['NEXT_PUBLIC_SUPABASE', 'URL'].join('_');

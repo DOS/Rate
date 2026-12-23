@@ -2809,7 +2809,7 @@ export default function WatchlistWorkspace({
   const handleDownloadPortfolioJson = () => {
     if (typeof window === 'undefined' || items.length === 0) return;
     const payload = {
-      source: 'Rate.vn Watchlist Portfolio',
+      source: 'Rate Watchlist Portfolio',
       exportedAt: new Date().toISOString(),
       portfolioStats,
       items: items.map((item) => {

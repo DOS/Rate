@@ -1149,7 +1149,7 @@ describe('DOS/Rate#4513: Parallel SSR awaits on Home, PDV, and /inspect + WebApp
         assert.equal(webApp!['@type'], 'WebApplication');
         assert.equal(webApp!['@id'], `${SITE_URL}/inspect#webapp`);
         assert.equal(webApp!.url, `${SITE_URL}/inspect`);
-        assert.equal(webApp!.name, 'Rate.vn Deep Inspect');
+        assert.equal(webApp!.name, 'Rate Deep Inspect');
         assert.equal(webApp!.applicationCategory, 'ShoppingApplication');
         assert.equal(webApp!.operatingSystem, 'Any');
         assert.equal(webApp!.isAccessibleForFree, true);

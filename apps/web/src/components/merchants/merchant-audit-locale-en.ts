@@ -26,5 +26,5 @@ export const merchantAuditMessages = {
   mdAuthenticLineNoReviews: '- **Genuine review share:** no reviews yet',
   mdProductsLine:
     '- **Tracked canonical products:** {count, plural, one {# model} other {# models}}',
-  mdUrlLine: '- **Profile on Rate.vn:** {url}',
+  mdUrlLine: '- **Profile on Rate:** {url}',
 } as const;

@@ -499,7 +499,7 @@ async function main(): Promise<void> {
       assert.equal(EM_EN_DASH_RE.test(guideBody), false);
       assert.equal(TEN_POINT_RE.test(guideBody), false);
       assert.ok(
-        guideBody.includes('# Rate.vn - Multi-Platform Combo Cart Optimizer')
+        guideBody.includes('# Rate - Multi-Platform Combo Cart Optimizer')
       );
     }
 
@@ -562,9 +562,7 @@ async function main(): Promise<void> {
       assert.equal(EM_EN_DASH_RE.test(comboBody), false);
       assert.equal(TEN_POINT_RE.test(comboBody), false);
       assert.equal(LONE_SURROGATE_RE.test(comboBody), false);
-      assert.ok(
-        comboBody.includes('# Rate.vn - Multi-Platform Combo Cart Plan')
-      );
+      assert.ok(comboBody.includes('# Rate - Multi-Platform Combo Cart Plan'));
       assert.ok(comboBody.includes('## Plan A - Single-Store Best'));
       assert.ok(comboBody.includes('## Plan B - Multi-Store Optimal'));
       assert.ok(comboBody.includes('CellphoneS Official'));
