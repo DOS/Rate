@@ -9,6 +9,11 @@
       "import": "./dist/index.js",
       "require": "./dist/index.js"
     },
+    "./origin": {
+      "types": "./dist/origin/product-origin-attestation.d.ts",
+      "import": "./dist/origin/product-origin-attestation.js",
+      "require": "./dist/origin/product-origin-attestation.js"
+    },
     "./rules": {
       "types": "./dist/rules/index.d.ts",
       "import": "./dist/rules/index.js",

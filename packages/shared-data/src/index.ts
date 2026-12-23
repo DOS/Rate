@@ -24,6 +24,9 @@ export * from './rules/custom-fields.js';
 // Typed Item <-> Item relation catalog & payload types (DOS/Rate#2082)
 export * from './rules/relation-types.js';
 
+// Canonical DOS Chain product-origin attestation core (DOS/Rate#4696)
+export * from './origin/product-origin-attestation.js';
+
 // `rate` schema types generated from supabase/migrations (pnpm gen:db-types)
 export type { Database, Json } from './database.types.js';
 

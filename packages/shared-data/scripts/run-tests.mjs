@@ -82,6 +82,31 @@ export function parseCliArgs(argv) {
   return { ifMissingOnly };
 }
 
+export function discoverTestRelPaths(root = DEFAULT_PKG_ROOT) {
+  if (!isSafeString(root, 4096)) {
+    throw new TypeError('package root must be a valid path string');
+  }
+  const srcDir = path.join(root, 'src');
+  if (!existsSync(srcDir)) {
+    throw new Error(`missing src directory: ${srcDir}`);
+  }
+  const testFiles = collectFiles(
+    srcDir,
+    (name, full) =>
+      path.basename(path.dirname(full)) === '__tests__' &&
+      name.endsWith('.test.ts') &&
+      !name.endsWith('.d.test.ts')
+  );
+  const relJsPaths = testFiles.map(
+    (full) => `${toPosixRel(srcDir, full).slice(0, -'.ts'.length)}.js`
+  );
+  relJsPaths.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  if (relJsPaths.length === 0) {
+    throw new Error(`no *.test.ts files found under ${srcDir}`);
+  }
+  return relJsPaths;
+}
+
 export function discoverTestBases(root = DEFAULT_PKG_ROOT) {
   if (!isSafeString(root, 4096)) {
     throw new TypeError('package root must be a valid path string');
@@ -146,7 +171,7 @@ export function sharedDataBuildReason(
   ]);
   // Include exported package subpaths whenever their source entrypoints exist,
   // plus every compiled .ts module under src/.
-  for (const sub of ['rules/index', 'server']) {
+  for (const sub of ['origin/product-origin-attestation', 'rules/index', 'server']) {
     if (existsSync(path.join(srcDir, `${sub}.ts`))) {
       expectedRelOutputs.add(`${sub}.js`);
     }
@@ -269,13 +294,12 @@ function runMain() {
     }
   }
 
-  const testBases = discoverTestBases(DEFAULT_PKG_ROOT);
-  for (const base of testBases) {
+  const testRelPaths = discoverTestRelPaths(DEFAULT_PKG_ROOT);
+  for (const relJs of testRelPaths) {
     const compiledTest = path.join(
       DEFAULT_PKG_ROOT,
       'dist',
-      '__tests__',
-      `${base}.test.js`
+      ...relJs.split('/')
     );
     const res = spawnSync(process.execPath, [compiledTest], {
       cwd: DEFAULT_PKG_ROOT,
@@ -284,7 +308,7 @@ function runMain() {
     if (res.error) throw res.error;
     if (res.signal) {
       console.error(
-        `[@repo/shared-data] test ${base}.test.js killed by signal ${res.signal}`
+        `[@repo/shared-data] test ${relJs} killed by signal ${res.signal}`
       );
       process.exit(1);
     }
