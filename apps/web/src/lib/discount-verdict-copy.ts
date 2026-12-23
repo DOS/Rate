@@ -38,6 +38,40 @@ export interface DiscountVerdictCopy {
   explanation: string;
 }
 
+export type InspectDiscountBadgeTone =
+  'danger' | 'warning' | 'success' | 'secondary';
+
+/**
+ * Resolves the `/inspect` verdict badge tone.
+ *
+ * Only `genuine_deal` with at least 2 price observations (`observation_count >= 2`)
+ * qualifies for the green `success` "Matches price history" badge. Offers with
+ * `normal_price` (including offers priced above their median) or single-observation
+ * histories receive a neutral `secondary` badge (DOS/Rate#4683).
+ */
+export function resolveInspectDiscountBadgeTone(
+  discount:
+    | Pick<OfferDiscountAnalysis, 'verdict' | 'observation_count'>
+    | null
+    | undefined
+): InspectDiscountBadgeTone | null {
+  if (!isPlainOrDelegatedRecord(discount)) {
+    return null;
+  }
+  const verdict = ownProp(discount, 'verdict');
+  if (verdict === 'fake_discount') return 'danger';
+  if (verdict === 'suspicious_discount') return 'warning';
+  const rawObsCount = ownProp(discount, 'observation_count');
+  const hasPriceHistoryMatch =
+    typeof rawObsCount === 'number' &&
+    Number.isFinite(rawObsCount) &&
+    rawObsCount >= 2;
+  if (verdict === 'genuine_deal' && hasPriceHistoryMatch) {
+    return 'success';
+  }
+  return 'secondary';
+}
+
 const UNSAFE_KEYS: ReadonlySet<string> = new Set([
   '__proto__',
   'constructor',

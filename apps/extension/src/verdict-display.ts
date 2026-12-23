@@ -463,7 +463,7 @@ export function buildPillAriaLabel(
   trailingNotes: ReadonlyArray<string | null | undefined> = []
 ): string {
   const trimmedBadge = sanitizeAriaSegment(badgeLabel);
-  const parts = [trimmedBadge ? `Rate.vn: ${trimmedBadge}` : 'Rate.vn'];
+  const parts = [trimmedBadge ? `Rate: ${trimmedBadge}` : 'Rate'];
   appendSanitizedAriaSegments(parts, extraDetails);
   const trimmedSummary = sanitizeAriaSegment(summary);
   if (trimmedSummary) parts.push(trimmedSummary);

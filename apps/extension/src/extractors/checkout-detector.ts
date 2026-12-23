@@ -1831,7 +1831,7 @@ export function evaluateCheckoutItemTrap(
       savingsVnd,
       savingsPct,
       markupPct: 0,
-      cheaperMerchantName: merchantName || platformLabel || 'Rate.vn',
+      cheaperMerchantName: merchantName || platformLabel || 'Rate',
       cheaperPlatform: platformLabel || null,
       comparisonUrl,
     };

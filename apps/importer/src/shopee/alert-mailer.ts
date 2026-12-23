@@ -303,7 +303,7 @@ export function validateHttpsUrl(rawUrl: unknown, label = 'URL'): string {
 }
 
 /**
- * Validates `ALERT_EMAIL_FROM` (`alerts@rate.vn` or `Rate.vn <alerts@rate.vn>`),
+ * Validates `ALERT_EMAIL_FROM` (`alerts@rate.vn` or `Rate <alerts@rate.vn>`),
  * rejecting CR/LF, format controls, multi-mailbox smuggling, and RFC 5322 phrase specials.
  */
 export function validateSenderFromAddress(rawFrom: unknown): string {
@@ -435,41 +435,41 @@ const COPY_BY_LOCALE: Record<AlertLocale, LocalizedCopy> = {
   vi: {
     subject: (product, bestPrice, isAtl) =>
       isAtl
-        ? `[Rate.vn] Đáy giá 90 ngày: ${product} còn ${bestPrice}`
-        : `[Rate.vn] Chạm giá mục tiêu: ${product} còn ${bestPrice}`,
-    badgeBrand: 'CẢNH BÁO GIÁ RATE.VN',
+        ? `[Rate] Đáy giá 90 ngày: ${product} còn ${bestPrice}`
+        : `[Rate] Chạm giá mục tiêu: ${product} còn ${bestPrice}`,
+    badgeBrand: 'CẢNH BÁO GIÁ RATE',
     badgeAtl: 'Đáy giá 90 ngày đã kiểm chứng (ATL)',
     heading: 'Sản phẩm bạn theo dõi đã chạm mức giá mục tiêu',
     intro: product =>
-      `Hệ thống kiểm chứng giá của Rate.vn vừa ghi nhận mức giá còn hàng hợp lệ đạt mục tiêu bạn đặt cho ${product}.`,
+      `Hệ thống kiểm chứng giá của Rate vừa ghi nhận mức giá còn hàng hợp lệ đạt mục tiêu bạn đặt cho ${product}.`,
     labelBestPrice: 'Giá tốt nhất đang còn hàng',
     labelTargetPrice: 'Giá mục tiêu của bạn',
     labelSavings: 'Tiết kiệm so với mục tiêu',
     savingsExactTarget: '0 ₫ (Chạm đúng mức giá mục tiêu)',
     labelMerchant: 'Nhà bán đã kiểm chứng',
-    ctaLabel: 'Xem chi tiết trên Rate.vn',
+    ctaLabel: 'Xem chi tiết trên Rate',
     footerReason:
-      'Bạn nhận được email này vì đã bật cảnh báo giá bằng tài khoản xác minh trên Rate.vn.',
+      'Bạn nhận được email này vì đã bật cảnh báo giá bằng tài khoản xác minh trên Rate.',
     unsubLabel: 'Hủy cảnh báo giá 1 chạm',
   },
   en: {
     subject: (product, bestPrice, isAtl) =>
       isAtl
-        ? `[Rate.vn] 90-day low reached: ${product} is now ${bestPrice}`
-        : `[Rate.vn] Price alert reached: ${product} is now ${bestPrice}`,
-    badgeBrand: 'RATE.VN PRICE ALERT',
+        ? `[Rate] 90-day low reached: ${product} is now ${bestPrice}`
+        : `[Rate] Price alert reached: ${product} is now ${bestPrice}`,
+    badgeBrand: 'RATE PRICE ALERT',
     badgeAtl: 'Verified 90-Day Price Floor (ATL)',
     heading: 'Your tracked product hit your target price',
     intro: product =>
-      `Rate.vn verified an in-stock, non-bait offer that meets your target price for ${product}.`,
+      `Rate verified an in-stock, non-bait offer that meets your target price for ${product}.`,
     labelBestPrice: 'Verified in-stock best price',
     labelTargetPrice: 'Your target price',
     labelSavings: 'Savings below target',
     savingsExactTarget: '0 VND (At your target price)',
     labelMerchant: 'Verified merchant',
-    ctaLabel: 'View verified offers on Rate.vn',
+    ctaLabel: 'View verified offers on Rate',
     footerReason:
-      'You received this email because you subscribed to a verified price alert on Rate.vn.',
+      'You received this email because you subscribed to a verified price alert on Rate.',
     unsubLabel: 'Unsubscribe from this alert',
   },
 };
@@ -508,7 +508,7 @@ export function renderPriceAlertEmail(input: RenderPriceAlertEmailInput): Render
     'unsubscribeUrl'
   );
 
-  const cleanProductName = stripHeaderCrLf(ownProp(input, 'productName'), 180) || 'Rate.vn Product';
+  const cleanProductName = stripHeaderCrLf(ownProp(input, 'productName'), 180) || 'Rate Product';
   const cleanMerchantName =
     stripHeaderCrLf(ownProp(input, 'merchantName'), 140) || 'Verified Merchant';
   const bestPrice = validatePositiveVndAmount(ownProp(input, 'bestPrice'), 'bestPrice');

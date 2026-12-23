@@ -866,7 +866,7 @@ function testVerdictDisplayGuards(): void {
     undefined as unknown as string,
     revokedArr as unknown as string[]
   );
-  assert.ok(aria.startsWith('Rate.vn. '));
+  assert.ok(aria.startsWith('Rate. '));
 
   const ariaThrowing = buildPillAriaLabel(
     'Deal\u0000\uD800',
@@ -875,7 +875,7 @@ function testVerdictDisplayGuards(): void {
   );
   assert.equal(LONE_SURROGATE_RE.test(ariaThrowing), false);
   assert.equal(/\p{Cc}/u.test(ariaThrowing), false);
-  assert.ok(ariaThrowing.includes('Rate.vn: Deal'));
+  assert.ok(ariaThrowing.includes('Rate: Deal'));
   assert.ok(ariaThrowing.includes('Save 10%'));
 
   // Multiline/tabbed extraDetails & trailingNotes collapse whitespace and resist revoked/throwing inputs
@@ -894,7 +894,24 @@ function testVerdictDisplayGuards(): void {
     [],
     revokedArr as unknown as string[]
   );
-  assert.ok(ariaBadTrailing.includes('Rate.vn: Deal'));
+  assert.ok(ariaBadTrailing.includes('Rate: Deal'));
+
+  // Brand touchpoint guard (#4683): manifest short_name and locale strings use "Rate", never "Rate.vn"
+  const manifestRaw = JSON.parse(
+    fs.readFileSync(path.resolve(__dirname, '../manifest.json'), 'utf8')
+  ) as { short_name?: string };
+  assert.equal(manifestRaw.short_name, 'Rate');
+  for (const loc of ['en', 'vi'] as const) {
+    const locText = fs.readFileSync(
+      path.resolve(__dirname, `_locales/${loc}/messages.json`),
+      'utf8'
+    );
+    assert.equal(
+      /Rate\.vn|RATE\.VN/.test(locText),
+      false,
+      `apps/extension/src/_locales/${loc}/messages.json must not contain Rate.vn brand leaks`
+    );
+  }
 
   // Source hygiene: no en-dashes or em-dashes in this test file
   const ownSource = fs.readFileSync(
