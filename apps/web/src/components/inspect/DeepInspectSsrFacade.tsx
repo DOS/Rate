@@ -1818,13 +1818,14 @@ export default function DeepInspectSsrFacade({
 
                   {discount?.explanation && (
                     <p className="mt-[8px] mb-[0px]! text-[13px] leading-[1.5] text-fg-secondary">
-                      {
-                        discountVerdictCopy(
-                          tVerdictTranslator,
-                          discount,
-                          locale
-                        ).explanation
-                      }
+                      {discount.verdict === 'genuine_deal' &&
+                      resolveInspectDiscountBadgeTone(discount) === 'secondary'
+                        ? t('limitedPriceHistoryExplain')
+                        : discountVerdictCopy(
+                            tVerdictTranslator,
+                            discount,
+                            locale
+                          ).explanation}
                     </p>
                   )}
 

@@ -16,11 +16,12 @@ const HERO_PRICE_VERDICT_KEYS: ReadonlySet<string> = new Set([
   'explainGenuine',
   'explainHistoricLow',
   'explainNormal',
+  'explainNormalAboveMedian',
 ]);
 
 /**
  * Picks ONLY the homepage-specific client message delta (`heroSearch` and the
- * 10 `priceVerdict` keys used by `discountVerdictCopy`) for
+ * 11 `priceVerdict` keys used by `discountVerdictCopy`) for
  * HeroSearchInspector. Shared keys (`rate.nav`, `errors.global`, `compare.*`,
  * `deals.radarBadge*`, `watchlist.*`, `starRating`) are inherited from
  * LocaleLayout's NextIntlClientProvider via HomeHeroMessagesProvider.

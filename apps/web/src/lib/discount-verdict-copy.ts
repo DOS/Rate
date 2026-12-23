@@ -26,7 +26,8 @@ type VerdictCopyKey =
   | 'explainSuspicious'
   | 'explainGenuine'
   | 'explainHistoricLow'
-  | 'explainNormal';
+  | 'explainNormal'
+  | 'explainNormalAboveMedian';
 
 export type VerdictTranslator = (
   key: VerdictCopyKey,
@@ -118,17 +119,21 @@ function parseDecimalVerdictNumber(raw: unknown): number {
   return Number.NaN;
 }
 
+const safePriceNumber = (price: unknown, currency?: string | null): number => {
+  const num = parseDecimalVerdictNumber(price);
+  const resolvedCurrency = normalizePriceCurrency(currency);
+  return Number.isFinite(num) && num > 0 && num <= MAX_VALID_VND_PRICE
+    ? sanitizeCurrencyPriceValue(num, resolvedCurrency)
+    : 0;
+};
+
 const vnd = (
   price: unknown,
   locale?: string | null,
   currency?: string | null
 ) => {
-  const num = parseDecimalVerdictNumber(price);
   const resolvedCurrency = normalizePriceCurrency(currency);
-  const safe =
-    Number.isFinite(num) && num > 0 && num <= MAX_VALID_VND_PRICE
-      ? sanitizeCurrencyPriceValue(num, resolvedCurrency)
-      : 0;
+  const safe = safePriceNumber(price, resolvedCurrency);
   return formatListingPrice(safe, resolvedCurrency, locale);
 };
 
@@ -221,17 +226,23 @@ export function discountVerdictCopy(
               ),
             }),
           };
-    default:
+    default: {
+      const rawCurrent = ownProp(safeAnalysis, 'price_current');
+      const rawMedian = ownProp(safeAnalysis, 'historical_median_price');
+      const currentNum = safePriceNumber(rawCurrent, currency);
+      const medianNum = safePriceNumber(rawMedian, currency);
+      const isAboveMedian =
+        currentNum > 0 && medianNum > 0 && currentNum > medianNum;
       return {
         label: t('labelNormal'),
-        explanation: t('explainNormal', {
-          current: vnd(
-            ownProp(safeAnalysis, 'price_current'),
-            safeLocale,
-            currency
-          ),
-          median,
-        }),
+        explanation: t(
+          isAboveMedian ? 'explainNormalAboveMedian' : 'explainNormal',
+          {
+            current: vnd(rawCurrent, safeLocale, currency),
+            median,
+          }
+        ),
       };
+    }
   }
 }

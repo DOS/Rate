@@ -236,9 +236,33 @@ export function compactInspectPriceHistory(
     } as unknown as PriceHistoryPoint);
   });
 
+  const rawByOffer = ownProp(history, 'byOffer');
   const byOffer = compactByOfferForOffersExplorer(
-    ownProp(history, 'byOffer') as Record<string, OfferDiscountAnalysis>
+    rawByOffer as Record<string, OfferDiscountAnalysis>
   );
+  // Preserve `observation_count` on `/inspect` `byOffer` entries so CSV export
+  // verdict labels keep parity with the page's limited-history badge gate
+  // without bloating product-page `byOffer` payloads (DOS/Rate#4690).
+  if (isPlainOrDelegatedRecord(rawByOffer)) {
+    for (const key of Object.keys(byOffer)) {
+      if (!Object.hasOwn(byOffer, key)) continue;
+      const compactedEntry = ownProp(
+        byOffer as unknown as Record<string, unknown>,
+        key
+      );
+      const rawEntry = ownProp(rawByOffer, key);
+      if (
+        isPlainOrDelegatedRecord(compactedEntry) &&
+        isPlainOrDelegatedRecord(rawEntry)
+      ) {
+        setOwnProperty(
+          compactedEntry,
+          'observation_count',
+          finiteNumberOrZero(ownProp(rawEntry, 'observation_count'))
+        );
+      }
+    }
+  }
 
   const rawLowestDate = ownProp(history, 'lowestEverDate');
   const rawLowestMerchant = ownProp(history, 'lowestEverMerchant');

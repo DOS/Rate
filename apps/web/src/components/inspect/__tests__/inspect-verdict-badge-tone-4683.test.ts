@@ -18,7 +18,12 @@ import {
   type UrlInspectionResult,
 } from '../../../lib/rate-domain';
 import DeepInspectSsrFacade from '../DeepInspectSsrFacade';
-import DeepInspectWorkspace from '../DeepInspectWorkspace';
+import DeepInspectWorkspace, {
+  inspectMarkdownPriceVerdict,
+  resolveInspectExportVerdictCopy,
+} from '../DeepInspectWorkspace';
+import { compactInspectionForClient } from '../compact-inspect-props';
+import type { VerdictTranslator } from '../../../lib/discount-verdict-copy';
 
 const LOCALES = ['vi', 'en'] as const;
 
@@ -224,6 +229,23 @@ describe('/inspect verdict badge tone & median wording polish (#4683)', () => {
           ),
           `${locale} ${name}: normal_price must render neutral secondary badge with labelNormal`
         );
+        const expectedAboveMedianExplain =
+          locale === 'vi'
+            ? 'Giá hiện tại 23.500.000 ₫; trung vị lịch sử 22.000.000 ₫.'
+            : 'Current price 23,500,000 ₫; historical median 22,000,000 ₫.';
+        assert.ok(
+          html.includes(expectedAboveMedianExplain),
+          `${locale} ${name}: above-median normal_price must render accurate neutral comparison explanation`
+        );
+        assert.equal(
+          html.includes(
+            locale === 'vi'
+              ? 'khớp với mức trung vị lịch sử'
+              : 'matches the historical median'
+          ),
+          false,
+          `${locale} ${name}: above-median normal_price must NOT claim it matches the historical median`
+        );
       }
     }
   });
@@ -280,6 +302,60 @@ describe('/inspect verdict badge tone & median wording polish (#4683)', () => {
           false,
           `${locale} ${name}: observation_count=1 must NOT claim labelHistoricLow`
         );
+        assert.ok(
+          html.includes(msgs.inspect.limitedPriceHistoryExplain),
+          `${locale} ${name}: observation_count=1 genuine_deal must render limitedPriceHistoryExplain`
+        );
+        assert.equal(
+          html.includes(
+            locale === 'vi' ? 'thấp hơn' : 'below the historical median'
+          ),
+          false,
+          `${locale} ${name}: observation_count=1 genuine_deal must NOT render explainGenuine`
+        );
+        assert.equal(
+          html.includes(
+            locale === 'vi'
+              ? 'Đang ở vùng giá thấp nhất ghi nhận được'
+              : 'At the lowest price recorded'
+          ),
+          false,
+          `${locale} ${name}: observation_count=1 genuine_deal must NOT render explainHistoricLow`
+        );
+      }
+    }
+
+    // Also verify single-observation genuine_deal without strikethrough (historic-low branch)
+    const historicLowSingleObs: OfferDiscountAnalysis = {
+      ...discount,
+      price_original: null,
+      claimed_discount_pct: 0,
+      real_discount_vs_median_pct: 0,
+    };
+    const historicLowInspection = makeInspection(historicLowSingleObs);
+    for (const locale of LOCALES) {
+      const msgs = locale === 'vi' ? viMessages : enMessages;
+      const { workspaceHtml, facadeHtml } = renderBothViews(
+        locale,
+        historicLowInspection
+      );
+      for (const [name, html] of [
+        ['DeepInspectWorkspace', workspaceHtml],
+        ['DeepInspectSsrFacade', facadeHtml],
+      ] as const) {
+        assert.ok(
+          html.includes(msgs.inspect.limitedPriceHistoryExplain),
+          `${locale} ${name}: observation_count=1 historic-low genuine_deal must render limitedPriceHistoryExplain`
+        );
+        assert.equal(
+          html.includes(
+            locale === 'vi'
+              ? 'Đang ở vùng giá thấp nhất ghi nhận được'
+              : 'At the lowest price recorded'
+          ),
+          false,
+          `${locale} ${name}: observation_count=1 historic-low genuine_deal must NOT render explainHistoricLow`
+        );
       }
     }
   });
@@ -294,5 +370,165 @@ describe('/inspect verdict badge tone & median wording polish (#4683)', () => {
       viMessages.inspect.radarBelowMedianPillCurrency.includes('trung bình'),
       false
     );
+  });
+
+  it('aligns Markdown and CSV export verdict copy for single-observation genuine_deal (#4690)', () => {
+    const makeTranslator =
+      (dict: Record<string, string>): VerdictTranslator =>
+      (key, values = {}) => {
+        const msg = dict[key];
+        assert.ok(msg, `missing priceVerdict.${key}`);
+        return msg.replace(/\{(\w+)\}/g, (_, name: string) =>
+          String(values[name] ?? '')
+        );
+      };
+
+    const singleObsWithOriginal: OfferDiscountAnalysis = {
+      product_id: 'offer-main',
+      merchant_name: 'Shopee Mall Store',
+      platform: 'shopee',
+      price_current: 19_990_000,
+      price_original: 24_990_000,
+      claimed_discount_pct: 20,
+      real_discount_vs_median_pct: 12,
+      historical_min_price: 19_990_000,
+      historical_max_price: 19_990_000,
+      historical_median_price: 19_990_000,
+      observation_count: 1,
+      verdict: 'genuine_deal',
+      badge_label: 'genuine_deal',
+      explanation: 'Single observation',
+    };
+    const singleObsHistoricLow: OfferDiscountAnalysis = {
+      ...singleObsWithOriginal,
+      price_original: null,
+      claimed_discount_pct: 0,
+      real_discount_vs_median_pct: 0,
+    };
+    const multiObsGenuine: OfferDiscountAnalysis = {
+      ...singleObsWithOriginal,
+      observation_count: 2,
+      historical_median_price: 22_000_000,
+      historical_max_price: 24_000_000,
+    };
+
+    for (const locale of LOCALES) {
+      const msgs = locale === 'vi' ? viMessages : enMessages;
+      const tVerdict = makeTranslator(msgs.priceVerdict);
+      const limitedCopy = {
+        label: msgs.inspect.limitedPriceHistoryBadge,
+        explanation: msgs.inspect.limitedPriceHistoryExplain,
+      };
+
+      for (const singleObs of [singleObsWithOriginal, singleObsHistoricLow]) {
+        const md = inspectMarkdownPriceVerdict(
+          tVerdict,
+          singleObs,
+          locale,
+          limitedCopy
+        );
+        assert.equal(
+          md,
+          `**${msgs.inspect.limitedPriceHistoryBadge}** (${msgs.inspect.limitedPriceHistoryExplain})`,
+          `${locale}: Markdown export must match limited-history badge and explanation`
+        );
+
+        const csvLabel = resolveInspectExportVerdictCopy(
+          tVerdict,
+          singleObs,
+          locale,
+          limitedCopy
+        ).label;
+        assert.equal(
+          csvLabel,
+          msgs.inspect.limitedPriceHistoryBadge,
+          `${locale}: CSV export must use limitedPriceHistoryBadge for observation_count=1`
+        );
+      }
+
+      const multiMd = inspectMarkdownPriceVerdict(
+        tVerdict,
+        multiObsGenuine,
+        locale,
+        limitedCopy
+      );
+      assert.ok(
+        multiMd.startsWith(`**${msgs.priceVerdict.labelGenuine}** (`),
+        `${locale}: observation_count >= 2 keeps genuine deal Markdown verdict`
+      );
+      const multiCsv = resolveInspectExportVerdictCopy(
+        tVerdict,
+        multiObsGenuine,
+        locale,
+        limitedCopy
+      ).label;
+      assert.equal(
+        multiCsv,
+        msgs.priceVerdict.labelGenuine,
+        `${locale}: observation_count >= 2 keeps genuine deal CSV label`
+      );
+
+      // End-to-end compaction regression: compactInspectionForClient must
+      // preserve observation_count on priceHistory.byOffer entries so SSR
+      // /inspect CSV exports keep labelGenuine / labelHistoricLow when
+      // observation_count >= 2 and use limitedPriceHistoryBadge when < 2.
+      const multiObsHistoricLow: OfferDiscountAnalysis = {
+        ...multiObsGenuine,
+        product_id: 'offer-historic-low',
+        price_original: null,
+        claimed_discount_pct: 0,
+        real_discount_vs_median_pct: 0,
+      };
+      const baseInspection = makeInspection(multiObsGenuine);
+      baseInspection.priceHistory!.byOffer = {
+        'offer-multi-genuine': multiObsGenuine,
+        'offer-multi-historic-low': multiObsHistoricLow,
+        'offer-single-obs': singleObsWithOriginal,
+      };
+      const compacted = compactInspectionForClient(baseInspection);
+      assert.ok(compacted?.priceHistory?.byOffer);
+
+      const compactedMultiGenuine =
+        compacted.priceHistory.byOffer['offer-multi-genuine']!;
+      const compactedMultiHistoricLow =
+        compacted.priceHistory.byOffer['offer-multi-historic-low']!;
+      const compactedSingleObs =
+        compacted.priceHistory.byOffer['offer-single-obs']!;
+
+      assert.equal(compactedMultiGenuine.observation_count, 2);
+      assert.equal(compactedMultiHistoricLow.observation_count, 2);
+      assert.equal(compactedSingleObs.observation_count, 1);
+
+      assert.equal(
+        resolveInspectExportVerdictCopy(
+          tVerdict,
+          compactedMultiGenuine,
+          locale,
+          limitedCopy
+        ).label,
+        msgs.priceVerdict.labelGenuine,
+        `${locale}: compacted byOffer with observation_count >= 2 keeps labelGenuine`
+      );
+      assert.equal(
+        resolveInspectExportVerdictCopy(
+          tVerdict,
+          compactedMultiHistoricLow,
+          locale,
+          limitedCopy
+        ).label,
+        msgs.priceVerdict.labelHistoricLow,
+        `${locale}: compacted byOffer with observation_count >= 2 keeps labelHistoricLow`
+      );
+      assert.equal(
+        resolveInspectExportVerdictCopy(
+          tVerdict,
+          compactedSingleObs,
+          locale,
+          limitedCopy
+        ).label,
+        msgs.inspect.limitedPriceHistoryBadge,
+        `${locale}: compacted byOffer with observation_count = 1 uses limitedPriceHistoryBadge`
+      );
+    }
   });
 });

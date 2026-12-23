@@ -1085,10 +1085,10 @@ assert.ok(
     deepInspectWorkspace
   ) &&
     deepInspectWorkspace.includes(
-      'inspectMarkdownPriceVerdict(tVerdict, discount, locale)'
+      'inspectMarkdownPriceVerdict(tVerdict, discount, locale,'
     ) &&
     deepInspectWorkspace.includes(
-      'discountVerdictCopy(tVerdict, a, locale).label'
+      'resolveInspectExportVerdictCopy(tVerdict, a, locale,'
     ),
   'DeepInspectWorkspace.tsx must pass the UI locale to every verdict copy'
 );
