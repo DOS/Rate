@@ -444,6 +444,173 @@ async function main() {
       `${locale}: Offers Table renders line-through when price_original > price_current`
     );
 
+    // DOS/Rate#4673: decluttered 3-part /inspect summary checks
+    assert.match(
+      richHtml,
+      /<details\b(?![^>]*\bopen\b)[^>]*data-testid="inspect-omnibus-audit-card"/,
+      `${locale}: 30/90-day cycle details must render inside a collapsed-by-default <details> disclosure`
+    );
+    assert.equal(
+      richHtml.includes('(DOSafe)'),
+      false,
+      `${locale}: Store Trust card must not expose internal (DOSafe) label jargon`
+    );
+    assert.ok(
+      richHtml.includes(inspectMessages.reviewTaxonomySection) &&
+        !richHtml.includes('5 nhóm') &&
+        !richHtml.includes('5 groups'),
+      `${locale}: Review Quality card must use localized review quality heading without misleading 5-group copy`
+    );
+    assert.ok(
+      richHtml.includes(inspectMessages.riskLevelSafe) &&
+        richHtml.includes('8/100'),
+      `${locale}: Store Trust card must show human-readable risk level alongside score`
+    );
+    assert.ok(
+      richHtml.includes(`aria-label="${inspectMessages.reviewBarAria}"`),
+      `${locale}: Review Quality card must render horizontal segmented bar`
+    );
+
+    // DOS/Rate#4673: partial_window and blackout_gap must NOT label observed floor as "30-day low"
+    const nowMs = Date.now();
+    const isoAgo = (days: number) =>
+      new Date(nowMs - days * 86_400_000).toISOString();
+    const partialHtml = renderInspect(locale, {
+      query: 'https://shopee.vn/item-partial',
+      matchedType: 'product_listing',
+      parsedUrl: parseEcommerceUrlOrQuery('https://shopee.vn/item-partial'),
+      masterProduct: {
+        id: 'mp-partial',
+        slug: 'iphone-16-partial',
+        name: 'iPhone 16',
+        brand: 'Apple',
+        model: 'iPhone 16',
+        model_key: 'apple_iphone_16',
+        min_price: 19_990_000,
+        max_price: 22_990_000,
+        merchant_count: 2,
+        status: 'published',
+        metadata: { category_slug: 'smartphones' },
+      } as unknown as NonNullable<UrlInspectionResult['masterProduct']>,
+      matchedOffer: makeOffer('partial-1', 20_500_000, 22_990_000, 'in_stock'),
+      allOffers: [makeOffer('partial-1', 20_500_000, 22_990_000, 'in_stock')],
+      discountAnalysis: null,
+      priceHistory: {
+        points: [
+          {
+            id: 1,
+            product_id: 'partial-1',
+            merchant_name: 'Shop partial-1',
+            platform: 'shopee',
+            is_official: true,
+            price: 20_000_000,
+            price_original: null,
+            recorded_at: isoAgo(10),
+            source: 'crawler',
+          },
+          {
+            id: 2,
+            product_id: 'partial-1',
+            merchant_name: 'Shop partial-1',
+            platform: 'shopee',
+            is_official: true,
+            price: 20_500_000,
+            price_original: null,
+            recorded_at: isoAgo(0),
+            source: 'crawler',
+          },
+        ],
+        byOffer: {},
+        lowestEverPrice: 20_000_000,
+        lowestEverDate: isoAgo(10),
+        lowestEverMerchant: 'Shop partial-1',
+        highestEverPrice: 22_990_000,
+        currentMinPrice: 20_500_000,
+        fakeDiscountCount: 0,
+        genuineDealCount: 0,
+      },
+      reviewSummary: null,
+      merchantProfile: null,
+      suggestions: [],
+    });
+    const partialBeforeDetails = partialHtml.slice(
+      0,
+      partialHtml.indexOf('data-testid="inspect-omnibus-audit-card"')
+    );
+    assert.equal(
+      partialBeforeDetails.includes(inspectMessages.statFloor30dLabel),
+      false,
+      `${locale}: partial_window stat tile must not claim 30-day low`
+    );
+
+    const gapHtml = renderInspect(locale, {
+      query: 'https://shopee.vn/item-gap',
+      matchedType: 'product_listing',
+      parsedUrl: parseEcommerceUrlOrQuery('https://shopee.vn/item-gap'),
+      masterProduct: {
+        id: 'mp-gap',
+        slug: 'iphone-16-gap',
+        name: 'iPhone 16',
+        brand: 'Apple',
+        model: 'iPhone 16',
+        model_key: 'apple_iphone_16',
+        min_price: 19_990_000,
+        max_price: 22_990_000,
+        merchant_count: 2,
+        status: 'published',
+        metadata: { category_slug: 'smartphones' },
+      } as unknown as NonNullable<UrlInspectionResult['masterProduct']>,
+      matchedOffer: makeOffer('gap-1', 20_500_000, 22_990_000, 'in_stock'),
+      allOffers: [makeOffer('gap-1', 20_500_000, 22_990_000, 'in_stock')],
+      discountAnalysis: null,
+      priceHistory: {
+        points: [
+          {
+            id: 1,
+            product_id: 'gap-1',
+            merchant_name: 'Shop gap-1',
+            platform: 'shopee',
+            is_official: true,
+            price: 20_000_000,
+            price_original: null,
+            recorded_at: isoAgo(35),
+            source: 'crawler',
+          },
+          {
+            id: 2,
+            product_id: 'gap-1',
+            merchant_name: 'Shop gap-1',
+            platform: 'shopee',
+            is_official: true,
+            price: 20_500_000,
+            price_original: null,
+            recorded_at: isoAgo(0),
+            source: 'crawler',
+          },
+        ],
+        byOffer: {},
+        lowestEverPrice: 20_000_000,
+        lowestEverDate: isoAgo(35),
+        lowestEverMerchant: 'Shop gap-1',
+        highestEverPrice: 22_990_000,
+        currentMinPrice: 20_500_000,
+        fakeDiscountCount: 0,
+        genuineDealCount: 0,
+      },
+      reviewSummary: null,
+      merchantProfile: null,
+      suggestions: [],
+    });
+    const gapBeforeDetails = gapHtml.slice(
+      0,
+      gapHtml.indexOf('data-testid="inspect-omnibus-audit-card"')
+    );
+    assert.equal(
+      gapBeforeDetails.includes(inspectMessages.statFloor30dLabel),
+      false,
+      `${locale}: blackout_gap stat tile must not claim 30-day low`
+    );
+
     const visibleRichHtml = richHtml.replace(/<svg[\s\S]*?<\/svg>/g, '');
     assert.equal(
       /\d\/10(?![0-9])/.test(visibleRichHtml) ||
