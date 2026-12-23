@@ -195,7 +195,7 @@ describe('seo metadata and json-ld guards (DOS/Rate#3136)', () => {
       categorySlug: 'smartphones',
       name: 'Apple iPhone 16 Pro 256GB',
       locale: 'vi',
-      productOgTitle: 'iPhone 16 Pro | Rate.vn',
+      productOgTitle: 'iPhone 16 Pro | Rate',
     };
     const ogTarget: OgTruthCardTarget & { alt?: string } = {
       type: 'combo',
@@ -231,12 +231,8 @@ describe('seo metadata and json-ld guards (DOS/Rate#3136)', () => {
 
     try {
       assert.equal(
-        fitTitle(
-          ['Apple MacBook Air M4 | Rate.vn', 'MacBook Air M4'],
-          40,
-          'en'
-        ),
-        'Apple MacBook Air M4 | Rate.vn'
+        fitTitle(['Apple MacBook Air M4 | Rate', 'MacBook Air M4'], 40, 'en'),
+        'Apple MacBook Air M4 | Rate'
       );
       assert.equal(
         shortenName('Laptop Apple MacBook Pro 14 inch 16GB', 28, 'vi'),
@@ -251,8 +247,8 @@ describe('seo metadata and json-ld guards (DOS/Rate#3136)', () => {
       assert.match(namesTitle, /13 inch.*vs.*15 inch/);
 
       const resolved = resolveEntityMetadataTitles(entityInput);
-      assert.equal(resolved.title, 'Apple iPhone 16 Pro 256GB | Rate.vn');
-      assert.equal(resolved.openGraphTitle, 'iPhone 16 Pro | Rate.vn');
+      assert.equal(resolved.title, 'Apple iPhone 16 Pro 256GB | Rate');
+      assert.equal(resolved.openGraphTitle, 'iPhone 16 Pro | Rate');
 
       const site = siteJsonLd('en', 'Rate price verification', ['Phones']);
       assert.equal(site['@graph'].length, 2);
@@ -491,9 +487,9 @@ describe('seo metadata and json-ld guards (DOS/Rate#3136)', () => {
         throw new Error('boom slot 0');
       },
     });
-    throwingArray[1] = 'Safe Title | Rate.vn';
-    assert.equal(fitTitle(throwingArray), 'Safe Title | Rate.vn');
-    assert.equal(fitNamesTitle(throwingArray), 'Safe Title | Rate.vn');
+    throwingArray[1] = 'Safe Title | Rate';
+    assert.equal(fitTitle(throwingArray), 'Safe Title | Rate');
+    assert.equal(fitNamesTitle(throwingArray), 'Safe Title | Rate');
 
     const throwingReview: Record<string, unknown> = { ...validReview() };
     Object.defineProperty(throwingReview, 'author_name', {

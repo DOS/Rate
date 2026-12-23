@@ -537,7 +537,7 @@ export async function POST(request: NextRequest) {
       sanitizeLoneSurrogates(body.authorName || '')
         .replace(CONTROL_CHARS_GLOBAL_RE, '')
         .trim()
-        .slice(0, 80) || 'Người dùng Rate.vn';
+        .slice(0, 80) || 'Người dùng Rate';
     const variation =
       sanitizeLoneSurrogates(body.variation || '')
         .replace(CONTROL_CHARS_GLOBAL_RE, '')

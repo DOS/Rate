@@ -712,7 +712,7 @@ async function main() {
     assert.equal(indexRes.headers.get('access-control-allow-origin'), '*');
     assert.equal(indexRes.headers.get('x-content-type-options'), 'nosniff');
     assert.deepEqual(await indexRes.json(), {
-      name: 'Rate.vn API',
+      name: 'Rate API',
       docs: 'https://rate.vn/developers',
       openapi: 'https://api.rate.vn/v1/openapi.json',
       mcp: 'https://mcp.rate.vn',

@@ -55,16 +55,16 @@ const LOCALE_COPY: Record<OnboardingEmailLocale, OnboardingLocaleCopy> = {
   vi: {
     lang: 'vi',
     subject:
-      'Chào mừng bạn đến với Rate.vn - Mua sắm minh bạch, tránh giảm giá ảo',
+      'Chào mừng bạn đến với Rate - Mua sắm minh bạch, tránh giảm giá ảo',
     preheader:
       'Xem lịch sử giá thật, canh deal tự động, hỏi Ask Rate AI và kiểm chứng xuất xứ sản phẩm.',
     headerTag: 'Mua sắm minh bạch',
-    greetingWithName: (name) => `Chào ${name}, mừng bạn đến với Rate.vn!`,
-    greetingGeneric: 'Chào bạn, mừng bạn đến với Rate.vn!',
+    greetingWithName: (name) => `Chào ${name}, mừng bạn đến với Rate!`,
+    greetingGeneric: 'Chào bạn, mừng bạn đến với Rate!',
     introHtml:
-      'Tài khoản DOS.ID của bạn đã sẵn sàng trên <strong>Rate.vn</strong>. Từ hôm nay, bạn có thể kiểm tra giá thật, nguồn gốc sản phẩm và đánh giá người mua trước mọi quyết định chi tiêu chỉ trong vài giây.',
+      'Tài khoản DOS.ID của bạn đã sẵn sàng trên <strong>Rate</strong>. Từ hôm nay, bạn có thể kiểm tra giá thật, nguồn gốc sản phẩm và đánh giá người mua trước mọi quyết định chi tiêu chỉ trong vài giây.',
     introText:
-      'Tài khoản DOS.ID của bạn đã sẵn sàng trên Rate.vn. Từ hôm nay, bạn có thể kiểm tra giá thật, nguồn gốc sản phẩm và đánh giá người mua trước mọi quyết định chi tiêu chỉ trong vài giây.',
+      'Tài khoản DOS.ID của bạn đã sẵn sàng trên Rate. Từ hôm nay, bạn có thể kiểm tra giá thật, nguồn gốc sản phẩm và đánh giá người mua trước mọi quyết định chi tiêu chỉ trong vài giây.',
     v1Title: 'Lọc giảm giá ảo & Xem lịch sử giá thật',
     v1Desc:
       'Theo dõi biểu đồ biến động giá thực tế nhiều tháng từ các sàn và nhà bán lẻ uy tín để phân biệt ngay deal hời thật với chiêu trò nâng giá rồi giảm.',
@@ -74,32 +74,32 @@ const LOCALE_COPY: Record<OnboardingEmailLocale, OnboardingLocaleCopy> = {
     v3Title: 'Kiểm chứng xuất xứ & Đánh giá nhận thưởng',
     v3Desc:
       'Tra cứu xuất xứ sản phẩm có bằng chứng rõ ràng, xem xếp hạng cộng đồng chuẩn 5 sao (★ 4,8) và tích điểm đổi quà tại Rewards khi chia sẻ trải nghiệm mua thật.',
-    ctaLabel: 'Khám phá Rate.vn ngay',
+    ctaLabel: 'Khám phá Rate ngay',
     extBoxHtml:
       '<strong>Mẹo mua sắm nhanh hơn:</strong> Cài đặt tiện ích trình duyệt Rate Extension để soi lịch sử giá ngay khi đang lướt Shopee, Lazada, Tiki.',
     extBoxText:
       'Mẹo mua sắm nhanh hơn: Cài đặt tiện ích trình duyệt Rate Extension để soi lịch sử giá ngay khi đang lướt Shopee, Lazada, Tiki.',
     extLinkLabel: 'Xem Rate Extension ->',
     footerNoteHtml:
-      'Đây là email chào mừng gửi 1 lần duy nhất từ <strong>Rate.vn</strong> (<code>hi@rate.vn</code>) khi bạn lần đầu đăng nhập, hoàn toàn tách biệt với email xác thực/bảo mật tài khoản DOS.ID (<code>no-reply@dos.me</code>). Nếu cần hỗ trợ, chỉ cần trả lời trực tiếp email này tới <code>hi@rate.vn</code>.',
+      'Đây là email chào mừng gửi 1 lần duy nhất từ <strong>Rate</strong> (<code>hi@rate.vn</code>) khi bạn lần đầu đăng nhập, hoàn toàn tách biệt với email xác thực/bảo mật tài khoản DOS.ID (<code>no-reply@dos.me</code>). Nếu cần hỗ trợ, chỉ cần trả lời trực tiếp email này tới <code>hi@rate.vn</code>.',
     footerNoteText:
-      'Đây là email chào mừng gửi 1 lần duy nhất từ Rate.vn (hi@rate.vn) khi bạn lần đầu đăng nhập, hoàn toàn tách biệt với email xác thực/bảo mật tài khoản DOS.ID (no-reply@dos.me). Nếu cần hỗ trợ, chỉ cần trả lời trực tiếp email này tới hi@rate.vn.',
+      'Đây là email chào mừng gửi 1 lần duy nhất từ Rate (hi@rate.vn) khi bạn lần đầu đăng nhập, hoàn toàn tách biệt với email xác thực/bảo mật tài khoản DOS.ID (no-reply@dos.me). Nếu cần hỗ trợ, chỉ cần trả lời trực tiếp email này tới hi@rate.vn.',
     unsubLinkLabel: 'Hủy đăng ký nhận tin trong 1 chạm',
     privacyLinkLabel: 'Chính sách bảo mật',
     rewardsLinkLabel: 'Trung tâm Rewards',
   },
   en: {
     lang: 'en',
-    subject: 'Welcome to Rate.vn - Shop smarter with real price history',
+    subject: 'Welcome to Rate - Shop smarter with real price history',
     preheader:
       'Track real price drops, verify product origin, ask Rate AI, and read 5-star buyer reviews.',
     headerTag: 'Transparent Shopping',
-    greetingWithName: (name) => `Hi ${name}, welcome to Rate.vn!`,
-    greetingGeneric: 'Welcome to Rate.vn!',
+    greetingWithName: (name) => `Hi ${name}, welcome to Rate!`,
+    greetingGeneric: 'Welcome to Rate!',
     introHtml:
-      'Your DOS.ID account is ready on <strong>Rate.vn</strong>. Starting today, you can check real price history, verified product origin, and authentic buyer reviews before every purchase in seconds.',
+      'Your DOS.ID account is ready on <strong>Rate</strong>. Starting today, you can check real price history, verified product origin, and authentic buyer reviews before every purchase in seconds.',
     introText:
-      'Your DOS.ID account is ready on Rate.vn. Starting today, you can check real price history, verified product origin, and authentic buyer reviews before every purchase in seconds.',
+      'Your DOS.ID account is ready on Rate. Starting today, you can check real price history, verified product origin, and authentic buyer reviews before every purchase in seconds.',
     v1Title: 'Spot fake discounts & real price history',
     v1Desc:
       'Inspect multi-month price charts across major marketplaces and trusted retailers so you immediately know whether a deal is genuine.',
@@ -109,32 +109,32 @@ const LOCALE_COPY: Record<OnboardingEmailLocale, OnboardingLocaleCopy> = {
     v3Title: 'Verified product origin & review rewards',
     v3Desc:
       'Check evidence-backed country of origin, browse 5-star community ratings (★ 4.8), and earn Rewards points when sharing real buyer reviews.',
-    ctaLabel: 'Explore Rate.vn',
+    ctaLabel: 'Explore Rate',
     extBoxHtml:
       '<strong>Shop even faster:</strong> Install the Rate Browser Extension to see real price history right while browsing online stores.',
     extBoxText:
       'Shop even faster: Install the Rate Browser Extension to see real price history right while browsing online stores.',
     extLinkLabel: 'Get Rate Extension ->',
     footerNoteHtml:
-      'This is a one-time welcome email from <strong>Rate.vn</strong> (<code>hi@rate.vn</code>) on your first visit, completely separate from DOS.ID account security emails (<code>no-reply@dos.me</code>). Reply directly to reach <code>hi@rate.vn</code>.',
+      'This is a one-time welcome email from <strong>Rate</strong> (<code>hi@rate.vn</code>) on your first visit, completely separate from DOS.ID account security emails (<code>no-reply@dos.me</code>). Reply directly to reach <code>hi@rate.vn</code>.',
     footerNoteText:
-      'This is a one-time welcome email from Rate.vn (hi@rate.vn) on your first visit, completely separate from DOS.ID account security emails (no-reply@dos.me). Reply directly to reach hi@rate.vn.',
+      'This is a one-time welcome email from Rate (hi@rate.vn) on your first visit, completely separate from DOS.ID account security emails (no-reply@dos.me). Reply directly to reach hi@rate.vn.',
     unsubLinkLabel: 'One-click unsubscribe',
     privacyLinkLabel: 'Privacy Policy',
     rewardsLinkLabel: 'Rewards Hub',
   },
   cs: {
     lang: 'cs',
-    subject: 'Vítejte na Rate.vn - Nakupujte chytře se skutečnou historií cen',
+    subject: 'Vítejte na Rate - Nakupujte chytře se skutečnou historií cen',
     preheader:
       'Odhalte falešné slevy, sledujte cílové ceny, zeptejte se Ask Rate AI a ověřte původ zboží.',
     headerTag: 'Transparentní nákupy',
-    greetingWithName: (name) => `Ahoj ${name}, vítejte na Rate.vn!`,
-    greetingGeneric: 'Vítejte na Rate.vn!',
+    greetingWithName: (name) => `Ahoj ${name}, vítejte na Rate!`,
+    greetingGeneric: 'Vítejte na Rate!',
     introHtml:
-      'Váš účet DOS.ID je na <strong>Rate.vn</strong> připraven. Ode dneška můžete během pár sekund ověřit skutečnou historii cen, původ produktu i hodnocení reálných kupujících.',
+      'Váš účet DOS.ID je na <strong>Rate</strong> připraven. Ode dneška můžete během pár sekund ověřit skutečnou historii cen, původ produktu i hodnocení reálných kupujících.',
     introText:
-      'Váš účet DOS.ID je na Rate.vn připraven. Ode dneška můžete během pár sekund ověřit skutečnou historii cen, původ produktu i hodnocení reálných kupujících.',
+      'Váš účet DOS.ID je na Rate připraven. Ode dneška můžete během pár sekund ověřit skutečnou historii cen, původ produktu i hodnocení reálných kupujících.',
     v1Title: 'Odhalte falešné slevy a reálnou historii cen',
     v1Desc:
       'Prohlédněte si dlouhodobý vývoj cen u ověřených prodejců a okamžitě rozlište skutečnou slevu od uměle navýšené ceny.',
@@ -144,16 +144,16 @@ const LOCALE_COPY: Record<OnboardingEmailLocale, OnboardingLocaleCopy> = {
     v3Title: 'Ověření původu a odměny za recenze',
     v3Desc:
       'Zkontrolujte doložený původ zboží, prohlédněte si 5hvězdičková hodnocení komunity (★ 4,8) a sbírejte body v Rewards za pravdivé recenze.',
-    ctaLabel: 'Prozkoumat Rate.vn',
+    ctaLabel: 'Prozkoumat Rate',
     extBoxHtml:
       '<strong>Nakupujte ještě rychleji:</strong> Nainstalujte si rozšíření Rate Extension a sledujte historii cen přímo při prohlížení e-shopů.',
     extBoxText:
       'Nakupujte ještě rychleji: Nainstalujte si rozšíření Rate Extension a sledujte historii cen přímo při prohlížení e-shopů.',
     extLinkLabel: 'Zobrazit Rate Extension ->',
     footerNoteHtml:
-      'Toto je jednorázový uvítací e-mail od <strong>Rate.vn</strong> (<code>hi@rate.vn</code>) při vašem prvním přihlášení, zcela oddělený od bezpečnostních e-mailů DOS.ID (<code>no-reply@dos.me</code>). Odpovědi směřují na <code>hi@rate.vn</code>.',
+      'Toto je jednorázový uvítací e-mail od <strong>Rate</strong> (<code>hi@rate.vn</code>) při vašem prvním přihlášení, zcela oddělený od bezpečnostních e-mailů DOS.ID (<code>no-reply@dos.me</code>). Odpovědi směřují na <code>hi@rate.vn</code>.',
     footerNoteText:
-      'Toto je jednorázový uvítací e-mail od Rate.vn (hi@rate.vn) při vašem prvním přihlášení, zcela oddělený od bezpečnostních e-mailů DOS.ID (no-reply@dos.me). Odpovědi směřují na hi@rate.vn.',
+      'Toto je jednorázový uvítací e-mail od Rate (hi@rate.vn) při vašem prvním přihlášení, zcela oddělený od bezpečnostních e-mailů DOS.ID (no-reply@dos.me). Odpovědi směřují na hi@rate.vn.',
     unsubLinkLabel: 'Odhlásit jedním kliknutím',
     privacyLinkLabel: 'Ochrana soukromí',
     rewardsLinkLabel: 'Centrum Rewards',
@@ -257,7 +257,7 @@ function sanitizeEmailHref(rawUrl: unknown, fallback: string): string {
 
 /**
  * Renders dark-mode friendly HTML and plain-text onboarding emails for
- * Rate.vn in `vi`, `en`, or `cs`.
+ * Rate in `vi`, `en`, or `cs`.
  */
 export function renderOnboardingEmail(
   input: RenderOnboardingEmailInput
@@ -322,7 +322,7 @@ export function renderOnboardingEmail(
                 <tr>
                   <td align="left" valign="middle">
                     <span style="display:inline-block;width:30px;height:30px;line-height:30px;text-align:center;border-radius:8px;background-color:#FF2E29;color:#ffffff;font-size:15px;font-weight:900;vertical-align:middle;">R</span>
-                    <span style="margin-left:10px;color:#ffffff;font-size:18px;font-weight:900;letter-spacing:-0.02em;vertical-align:middle;">Rate.vn</span>
+                    <span style="margin-left:10px;color:#ffffff;font-size:18px;font-weight:900;letter-spacing:-0.02em;vertical-align:middle;">Rate</span>
                   </td>
                   <td align="right" valign="middle">
                     <span style="display:inline-block;padding:4px 10px;border-radius:999px;font-size:12px;font-weight:700;color:#ffb3b1;background-color:#35181a;border:1px solid #7f2626;">${escapeEmailHtml(copy.headerTag)}</span>

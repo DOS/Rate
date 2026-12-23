@@ -1578,7 +1578,7 @@ export function buildInspectAuditMarkdown(params: {
     reviewRiskDisplay?.score
   );
   const lines = [
-    `### 🔬 ${t('title')} · Rate.vn`,
+    `### 🔬 ${t('title')} · Rate`,
     ...(cleanQuery ? [`- **${t('mdQuery')}:** \`${cleanQuery}\``] : []),
     ...(master
       ? [
@@ -3025,7 +3025,7 @@ export default function DeepInspectWorkspace({
   const handleDownloadInspectJson = () => {
     if (typeof window === 'undefined' || !result) return;
     const payload = {
-      source: 'Rate.vn Deep URL & Fake Discount Inspector',
+      source: 'Rate Deep URL & Fake Discount Inspector',
       query: sanitizePublicInspectQuery(queryInput, result?.query),
       currency: inspectCurrency,
       exportedAt: new Date().toISOString(),

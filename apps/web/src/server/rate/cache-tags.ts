@@ -8,7 +8,7 @@ import {
 } from '@/lib/client-guards';
 
 /**
- * Canonical Next.js Data Cache tags for Rate.vn (Audit C3 & Phase 7.3).
+ * Canonical Next.js Data Cache tags for Rate (Audit C3 & Phase 7.3).
  * Enables surgical on-demand invalidation via `POST /api/v1/rate/revalidate`
  * whenever crawler workers or review triggers update master products, offers, or reviews.
  */

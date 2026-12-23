@@ -361,9 +361,9 @@ const PROFILE_COPY_BY_LOCALE: Record<BusinessUiLocale, ProfileCopy> = {
     ownerCtaText: 'Bạn đại diện cho doanh nghiệp này?',
     ownerCtaButton: 'Mở Bảng điều khiển Doanh nghiệp',
     legalNameLabel: 'Tên pháp lý',
-    metaTitleSuffix: 'Hồ sơ Doanh nghiệp | Rate.vn',
+    metaTitleSuffix: 'Hồ sơ Doanh nghiệp | Rate',
     metaDescFallback: (name, domain) =>
-      `Hồ sơ doanh nghiệp đã xác minh ${name}${domain ? ` (${domain})` : ''} cùng các sản phẩm, dịch vụ và địa điểm liên kết trên Rate.vn.`,
+      `Hồ sơ doanh nghiệp đã xác minh ${name}${domain ? ` (${domain})` : ''} cùng các sản phẩm, dịch vụ và địa điểm liên kết trên Rate.`,
   },
   en: {
     homeLabel: 'Home',
@@ -378,9 +378,9 @@ const PROFILE_COPY_BY_LOCALE: Record<BusinessUiLocale, ProfileCopy> = {
     ownerCtaText: 'Represent this business?',
     ownerCtaButton: 'Open Business Owner Dashboard',
     legalNameLabel: 'Legal name',
-    metaTitleSuffix: 'Business Profile | Rate.vn',
+    metaTitleSuffix: 'Business Profile | Rate',
     metaDescFallback: (name, domain) =>
-      `Verified business profile for ${name}${domain ? ` (${domain})` : ''} and its approved related products, services, and venues on Rate.vn.`,
+      `Verified business profile for ${name}${domain ? ` (${domain})` : ''} and its approved related products, services, and venues on Rate.`,
   },
 };
 
@@ -433,7 +433,7 @@ export async function generateMetadata({
           width: OG_TRUTH_CARD_WIDTH,
           height: OG_TRUTH_CARD_HEIGHT,
           type: 'image/png' as const,
-          alt: cleanJsonLdText(title, 160) || 'Rate.vn',
+          alt: cleanJsonLdText(title, 160) || 'Rate',
         };
 
   return {

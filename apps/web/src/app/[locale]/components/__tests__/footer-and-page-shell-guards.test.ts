@@ -289,11 +289,11 @@ function testFooterCollectionGuards(): void {
   // Copyright & locale & social icon resolution.
   assert.equal(
     sanitizeFooterCopyright(
-      '© {YEAR} Rate\uD800\u0000\uDC00.vn',
+      '© {YEAR} Rate\uD800\u0000\uDC00',
       '© {YEAR} Fallback',
       '2026'
     ),
-    '© 2026 Rate.vn'
+    '© 2026 Rate'
   );
   assert.equal(
     sanitizeFooterCopyright('\uD800\u0000\uDC00', '© {YEAR} Fallback', '2026'),

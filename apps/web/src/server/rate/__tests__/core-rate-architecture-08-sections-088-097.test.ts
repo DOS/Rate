@@ -7,7 +7,7 @@ import { installCssStub } from './core-rate-architecture-helpers';
 
 // Sections 88 to 97 of the former core-rate-architecture.test.ts, from "The review risk backfill scores sellers as the web does (#691)" to "Navigation, MerchantDirectory, Hero Suggestions & Rate i18n Bounds (#8".
 async function runPart08() {
-  console.log('🧪 Rate.vn Core Architecture suite: sections 88 to 97');
+  console.log('🧪 Rate Core Architecture suite: sections 88 to 97');
   await installCssStub();
 
   // 8. DESIGN.md v2.0 & Unprefixed Locale Routing (localePrefix: "never") + Live Middleware Regression Suite

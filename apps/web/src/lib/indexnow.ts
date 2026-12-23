@@ -335,7 +335,7 @@ function resolveKeyLocation(rawKeyLocation: unknown): string {
 }
 
 /**
- * Submits canonical public Rate.vn URLs to the IndexNow API.
+ * Submits canonical public Rate URLs to the IndexNow API.
  * Strictly gated by `INDEXNOW_KEY`, bounded by a 3s timeout, and completely
  * fail-open so revalidation never fails when IndexNow is unset or unreachable.
  */

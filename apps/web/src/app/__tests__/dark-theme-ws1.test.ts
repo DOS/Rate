@@ -215,7 +215,7 @@ describe('Dark Theme WS1: viewport.themeColor, theme-adaptive global-error, and 
       'GlobalError must inline self-contained CSS variable stylesheet'
     );
     assert.ok(
-      html.includes('ERR_4489') && html.includes('RATE.VN'),
+      html.includes('ERR_4489') && html.includes('>RATE<'),
       'GlobalError must render sanitized digest and brand badge'
     );
   });

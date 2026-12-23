@@ -409,7 +409,7 @@ const FALLBACK_PRICE_HISTORY_MD_COPY: Record<
 > = {
   vi: {
     priceHistoryMdHeading:
-      '### 📈 Lịch sử giá và kiểm tra giảm giá ảo trên Rate.vn: {name}',
+      '### 📈 Lịch sử giá và kiểm tra giảm giá ảo trên Rate: {name}',
     priceHistoryMdCurrentLowest: 'Giá thấp nhất hiện tại',
     priceHistoryMdAllTimeLowest: 'Giá thấp nhất từng ghi nhận',
     priceHistoryMdFakeAlerts: 'Cảnh báo giảm giá ảo',
@@ -425,7 +425,7 @@ const FALLBACK_PRICE_HISTORY_MD_COPY: Record<
   },
   en: {
     priceHistoryMdHeading:
-      '### 📈 Rate.vn price history and fake-sale check: {name}',
+      '### 📈 Rate price history and fake-sale check: {name}',
     priceHistoryMdCurrentLowest: 'Current lowest price',
     priceHistoryMdAllTimeLowest: 'Lowest price recorded',
     priceHistoryMdFakeAlerts: 'Fake-sale warnings',
@@ -935,7 +935,7 @@ export default function PriceHistorySection({
   const handleDownloadPriceHistoryJson = () => {
     if (typeof document === 'undefined' || filteredPoints.length === 0) return;
     const payload = {
-      source: 'Rate.vn price history and fake sale check',
+      source: 'Rate price history and fake sale check',
       productName,
       currency: sectionCurrency,
       exportedAt: new Date().toISOString(),

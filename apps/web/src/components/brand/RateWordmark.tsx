@@ -9,8 +9,8 @@ interface RateWordmarkProps {
 }
 
 /**
- * The Rate.vn wordmark: the official split star (red #D83030 / green #2DBA69,
- * from the brand logo files) followed by "Rate.vn" in Inter 800.
+ * The Rate wordmark: the official split star (red #D83030 / green #2DBA69,
+ * from the brand logo files) followed by "Rate" in Inter 800.
  */
 export default function RateWordmark({
   tone = 'ink',
@@ -23,7 +23,7 @@ export default function RateWordmark({
       style={{ fontSize: `${Math.round(size * 0.82)}px` }}
     >
       <RateMark size={size} />
-      <span className="rate-wordmark-name">Rate.vn</span>
+      <span className="rate-wordmark-name">Rate</span>
     </span>
   );
 }

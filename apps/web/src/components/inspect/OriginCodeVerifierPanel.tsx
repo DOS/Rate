@@ -526,7 +526,7 @@ export default function OriginCodeVerifierPanel({
                 <p className="m-[0px]!">{t('originDisclaimerBody')}</p>
               </div>
 
-              {/* Rate.vn catalog cross-check */}
+              {/* Rate catalog cross-check */}
               {activeVerification.validChecksum && renderCatalogCrossCheck()}
             </div>
           )}
@@ -1048,7 +1048,7 @@ export default function OriginCodeVerifierPanel({
                 <p className="m-[0px]!">{t('originDisclaimerBody')}</p>
               </div>
 
-              {/* Rate.vn catalog cross-check */}
+              {/* Rate catalog cross-check */}
               {renderCatalogCrossCheck()}
             </div>
           )}

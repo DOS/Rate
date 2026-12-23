@@ -5,7 +5,7 @@ import { installCssStub } from './core-rate-architecture-helpers';
 
 // Sections 77 to 86 of the former core-rate-architecture.test.ts, from "Issue #532: URL inspect matched merchant offer pairing, platform-scope" to "Offer cards use the merchant pages' baseline for unscored sellers (#68".
 async function runPart07() {
-  console.log('🧪 Rate.vn Core Architecture suite: sections 77 to 86');
+  console.log('🧪 Rate Core Architecture suite: sections 77 to 86');
   await installCssStub();
 
   // 8. DESIGN.md v2.0 & Unprefixed Locale Routing (localePrefix: "never") + Live Middleware Regression Suite

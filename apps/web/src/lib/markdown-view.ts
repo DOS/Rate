@@ -1263,7 +1263,7 @@ export function renderHomeMarkdown(input: RenderHomeMarkdownInput): string {
   const topDeals = (input.topDeals ?? []).slice(0, 5);
 
   const lines: string[] = [
-    '# Rate.vn - Verified Price Truth & 6-Axis Review Trust Platform',
+    '# Rate - Verified Price Truth & 6-Axis Review Trust Platform',
     '',
     `Canonical URL: ${CANONICAL_RATE_ORIGIN}/`,
     `Locale: ${locale}`,
@@ -1450,7 +1450,7 @@ export function renderDealsMarkdown(input: RenderDealsMarkdownInput): string {
   ).filter((entry) => isNonBuiltinRecord(entry));
 
   const lines: string[] = [
-    '# Rate.vn - Cross-Platform Deal Radar',
+    '# Rate - Cross-Platform Deal Radar',
     '',
     `Canonical URL: ${CANONICAL_RATE_ORIGIN}/deals`,
     `Locale: ${locale}`,
@@ -1927,7 +1927,7 @@ export function renderComboCartMarkdown(
 
   if (!data) {
     return finalizeMarkdown([
-      '# Rate.vn - Multi-Platform Combo Cart Optimizer',
+      '# Rate - Multi-Platform Combo Cart Optimizer',
       '',
       `Canonical URL: ${CANONICAL_RATE_ORIGIN}/watchlist`,
       `JSON API: ${CANONICAL_RATE_ORIGIN}/api/v1/rate/combo-cart`,
@@ -2008,7 +2008,7 @@ export function renderComboCartMarkdown(
     : false;
 
   const lines: string[] = [
-    '# Rate.vn - Multi-Platform Combo Cart Plan',
+    '# Rate - Multi-Platform Combo Cart Plan',
     '',
     `Canonical URL: ${CANONICAL_RATE_ORIGIN}/watchlist`,
     `JSON API: ${CANONICAL_RATE_ORIGIN}/api/v1/rate/combo-cart`,
@@ -2146,7 +2146,7 @@ export function renderLeaderboardMarkdown(
   const rows = input.items.slice(0, 20);
 
   const lines: string[] = [
-    `# Rate.vn Leaderboard - ${escapeMarkdownText(category, 64)}`,
+    `# Rate Leaderboard - ${escapeMarkdownText(category, 64)}`,
     '',
     `Canonical URL: ${CANONICAL_RATE_ORIGIN}/leaderboard`,
     `Category: ${escapeMarkdownText(category, 64)}`,
@@ -2337,7 +2337,7 @@ export function renderCategoryMarkdown(
   }
 
   const lines: string[] = [
-    `# Rate.vn Category - ${escapeMarkdownText(category, 64)}`,
+    `# Rate Category - ${escapeMarkdownText(category, 64)}`,
     '',
     `Canonical URL: ${CANONICAL_RATE_ORIGIN}/${category}`,
     `Category: ${category}`,
@@ -3379,7 +3379,7 @@ export function renderMerchantsDirectoryMarkdown(
   const rows = input.merchants.slice(0, 25);
 
   const lines: string[] = [
-    '# Rate.vn - Verified Merchants Directory',
+    '# Rate - Verified Merchants Directory',
     '',
     `Canonical URL: ${CANONICAL_RATE_ORIGIN}/merchants`,
     `Locale: ${locale}`,
@@ -3427,7 +3427,7 @@ export function renderDevelopersMarkdown(
 ): string {
   const locale = normalizeRateLocale(options.locale);
   const observedAt = sanitizeMarkdownPlain(options.observedAt, 64);
-  const title = escapeMarkdownText(options.title, 200) || 'Rate.vn Developers';
+  const title = escapeMarkdownText(options.title, 200) || 'Rate Developers';
   const subtitle = escapeMarkdownText(options.subtitle, 600);
 
   const lines: string[] = [
@@ -3438,12 +3438,12 @@ export function renderDevelopersMarkdown(
     `Observed At: ${observedAt}`,
     ...(subtitle ? ['', subtitle] : []),
     '',
-    '## Public APIs & AI Discovery (Rate.vn API & Rate.vn MCP Server)',
+    '## Public APIs & AI Discovery (Rate API & Rate MCP Server)',
     '',
-    `- Rate.vn API (REST v1 Base): ${CANONICAL_RATE_ORIGIN}/api/v1/rate`,
+    `- Rate API (REST v1 Base): ${CANONICAL_RATE_ORIGIN}/api/v1/rate`,
     `- OpenAPI 3.1.0 Specification: ${CANONICAL_RATE_ORIGIN}/api/v1/rate/openapi.json`,
     `- API Catalog (RFC 9727): ${CANONICAL_RATE_ORIGIN}/.well-known/api-catalog`,
-    `- Rate.vn MCP Server (Streamable HTTP): ${CANONICAL_RATE_ORIGIN}/api/mcp`,
+    `- Rate MCP Server (Streamable HTTP): ${CANONICAL_RATE_ORIGIN}/api/mcp`,
     `- MCP Server Card: ${CANONICAL_RATE_ORIGIN}/.well-known/mcp.json`,
     `- Concise AI Guide: ${CANONICAL_RATE_ORIGIN}/llms.txt`,
     `- Full AI Digest: ${CANONICAL_RATE_ORIGIN}/llms-full.txt`,
@@ -3477,7 +3477,7 @@ export function renderCompareHubMarkdown(
   const observedAt = sanitizeMarkdownPlain(options.observedAt, 64);
   const title =
     escapeMarkdownText(options.title, 200) ||
-    'Rate.vn Product & Service Comparison Hub';
+    'Rate Product & Service Comparison Hub';
   const subtitle = escapeMarkdownText(options.subtitle, 600);
 
   const lines: string[] = [
@@ -3532,7 +3532,7 @@ export function renderInspectMarkdown(
   const observedAt = sanitizeMarkdownPlain(options.observedAt, 64);
   const title =
     escapeMarkdownText(options.title, 200) ||
-    'Rate.vn URL & Fake-Discount Inspector';
+    'Rate URL & Fake-Discount Inspector';
   const subtitle = escapeMarkdownText(options.subtitle, 600);
 
   const lines: string[] = [
@@ -3554,8 +3554,8 @@ export function renderInspectMarkdown(
     '',
     '## Barcode, QR & Product Origin Verification (Zero-PII)',
     '',
-    '- Verify retail GTIN/EAN/UPC barcodes (8, 12, 13, or 14 digits), GS1 Digital Link QR codes, public brand MPNs, Rate.vn product slugs, Vietnam Decree 43/2017 & 111/2021 regulatory permits, and immutable DOS Chain attestations via `/inspect`, `GET /api/v1/rate/origin-lookup?code=<gtin>`, or MCP `verify_product_origin`.',
-    '- Strict Zero-PII privacy: personal 15-digit IMEIs, 16-digit IMEISVs, and private serial numbers are never accepted by Rate.vn server endpoints or MCP tools.',
+    '- Verify retail GTIN/EAN/UPC barcodes (8, 12, 13, or 14 digits), GS1 Digital Link QR codes, public brand MPNs, Rate product slugs, Vietnam Decree 43/2017 & 111/2021 regulatory permits, and immutable DOS Chain attestations via `/inspect`, `GET /api/v1/rate/origin-lookup?code=<gtin>`, or MCP `verify_product_origin`.',
+    '- Strict Zero-PII privacy: personal 15-digit IMEIs, 16-digit IMEISVs, and private serial numbers are never accepted by Rate server endpoints or MCP tools.',
     '- GS1 barcode prefix indicates barcode registration country only and is kept strictly separate from verified physical manufacturing Country of Origin.',
     '',
     '## Price Truth, Fake-Discount & 5-Star Rating Policy',
@@ -3595,7 +3595,7 @@ export interface RenderFaqMarkdownInput {
 export function renderFaqMarkdown(options: RenderFaqMarkdownInput): string {
   const locale = normalizeRateLocale(options.locale);
   const observedAt = sanitizeMarkdownPlain(options.observedAt, 64);
-  const title = escapeMarkdownText(options.title, 200) || 'Rate.vn FAQ';
+  const title = escapeMarkdownText(options.title, 200) || 'Rate FAQ';
   const subtitle = escapeMarkdownText(options.subtitle, 600);
 
   const lines: string[] = [
@@ -3618,9 +3618,9 @@ export function renderFaqMarkdown(options: RenderFaqMarkdownInput): string {
   lines.push(
     '## Related Links',
     '',
-    `- [About Rate.vn](${CANONICAL_RATE_ORIGIN}/about-us)`,
+    `- [About Rate](${CANONICAL_RATE_ORIGIN}/about-us)`,
     `- [Developers & REST API v1](${CANONICAL_RATE_ORIGIN}/developers)`,
-    `- [Rate.vn Home](${CANONICAL_RATE_ORIGIN}/)`,
+    `- [Rate Home](${CANONICAL_RATE_ORIGIN}/)`,
     ''
   );
 
@@ -3643,7 +3643,7 @@ export interface RenderAboutMarkdownInput {
 export function renderAboutMarkdown(options: RenderAboutMarkdownInput): string {
   const locale = normalizeRateLocale(options.locale);
   const observedAt = sanitizeMarkdownPlain(options.observedAt, 64);
-  const title = escapeMarkdownText(options.title, 200) || 'About Rate.vn';
+  const title = escapeMarkdownText(options.title, 200) || 'About Rate';
   const subtitle = escapeMarkdownText(options.subtitle, 800);
 
   const lines: string[] = [
@@ -3723,7 +3723,7 @@ export function renderMethodologyMarkdown(
   );
   const title =
     escapeMarkdownText(safeOpts ? ownProp(safeOpts, 'title') : '', 200) ||
-    'Rate.vn Scoring Methodology';
+    'Rate Scoring Methodology';
   const subtitle = escapeMarkdownText(
     safeOpts ? ownProp(safeOpts, 'subtitle') : '',
     800
@@ -3762,7 +3762,7 @@ export function renderMethodologyMarkdown(
     `Observed At: ${observedAt}`,
     ...(subtitle ? ['', subtitle] : []),
     '',
-    'All ratings across Rate.vn are displayed strictly on the 5-star scale (`★ X.X/5`).',
+    'All ratings across Rate are displayed strictly on the 5-star scale (`★ X.X/5`).',
     '',
   ];
 
@@ -3814,7 +3814,7 @@ export function renderMethodologyMarkdown(
   lines.push(
     '## Related Links',
     '',
-    `- [About Rate.vn](${CANONICAL_RATE_ORIGIN}/about-us)`,
+    `- [About Rate](${CANONICAL_RATE_ORIGIN}/about-us)`,
     `- [FAQ](${CANONICAL_RATE_ORIGIN}/faq)`,
     `- [Developers & REST API v1](${CANONICAL_RATE_ORIGIN}/developers)`,
     ''
@@ -3878,7 +3878,7 @@ export function renderPrivacyPolicyMarkdown(
     '',
     `- [Developers & REST API v1](${CANONICAL_RATE_ORIGIN}/developers)`,
     `- [Contact & Reporting](${CANONICAL_RATE_ORIGIN}/contact-us)`,
-    `- [About Rate.vn](${CANONICAL_RATE_ORIGIN}/about-us)`,
+    `- [About Rate](${CANONICAL_RATE_ORIGIN}/about-us)`,
     `- [Terms of Service](${CANONICAL_RATE_ORIGIN}/terms)`,
     ''
   );
@@ -3990,7 +3990,7 @@ export function renderTermsMarkdown(options: RenderTermsMarkdownInput): string {
     '',
     `- [Privacy Policy](${CANONICAL_RATE_ORIGIN}/privacy-policy)`,
     `- [Contact & Reporting](${CANONICAL_RATE_ORIGIN}/contact-us)`,
-    `- [About Rate.vn](${CANONICAL_RATE_ORIGIN}/about-us)`,
+    `- [About Rate](${CANONICAL_RATE_ORIGIN}/about-us)`,
     `- [Developers & REST API v1](${CANONICAL_RATE_ORIGIN}/developers)`,
     ''
   );
@@ -4091,20 +4091,20 @@ export function renderNotFoundMarkdown(
     `Observed At: ${observedAt}`,
     '',
     reason ||
-      'The requested Rate.vn page or entity could not be found. It may have moved, been removed, or never existed.',
+      'The requested Rate page or entity could not be found. It may have moved, been removed, or never existed.',
     '',
     '## AI Discovery & Canonical Endpoints',
     '',
     `- Concise AI Guide: ${CANONICAL_RATE_ORIGIN}/llms.txt`,
     `- Full AI Digest: ${CANONICAL_RATE_ORIGIN}/llms-full.txt`,
     `- XML Sitemap: ${CANONICAL_RATE_ORIGIN}/sitemap.xml`,
-    `- Rate.vn API & MCP Developers Portal: ${CANONICAL_RATE_ORIGIN}/developers`,
+    `- Rate API & MCP Developers Portal: ${CANONICAL_RATE_ORIGIN}/developers`,
     `- OpenAPI 3.1.0 Specification: ${CANONICAL_RATE_ORIGIN}/api/v1/rate/openapi.json`,
     `- MCP Server Card: ${CANONICAL_RATE_ORIGIN}/.well-known/mcp.json`,
     `- API Catalog (RFC 9727): ${CANONICAL_RATE_ORIGIN}/.well-known/api-catalog`,
     `- Verified Businesses Directory: ${CANONICAL_RATE_ORIGIN}/businesses`,
     `- Verified Merchants Directory: ${CANONICAL_RATE_ORIGIN}/merchants`,
-    `- Rate.vn Home: ${CANONICAL_RATE_ORIGIN}/`,
+    `- Rate Home: ${CANONICAL_RATE_ORIGIN}/`,
     '',
   ];
 
@@ -4136,14 +4136,14 @@ export function renderBusinessesDirectoryMarkdown(
       : rows.length;
 
   const lines: string[] = [
-    '# Rate.vn - Verified Businesses Directory',
+    '# Rate - Verified Businesses Directory',
     '',
     `Canonical URL: ${CANONICAL_RATE_ORIGIN}/businesses`,
     `Locale: ${locale}`,
     `Observed At: ${observedAt}`,
     `Published Businesses: ${formatRatingCount(totalCount, locale)}`,
     '',
-    'Verified brands, retailers, service providers, and organizations on Rate.vn with domain-checked identities and approved catalog listings. All ratings across Rate.vn are displayed strictly on the 5-star scale (`★ X.X/5`).',
+    'Verified brands, retailers, service providers, and organizations on Rate with domain-checked identities and approved catalog listings. All ratings across Rate are displayed strictly on the 5-star scale (`★ X.X/5`).',
     '',
     '## Verified Businesses',
     '',
@@ -4368,7 +4368,7 @@ export function renderBusinessDetailMarkdown(
           `- Business Detail REST API: ${CANONICAL_RATE_ORIGIN}/api/v1/rate/businesses/${safeSlug}`,
         ]
       : []),
-    `- [Rate.vn Developers & API](${CANONICAL_RATE_ORIGIN}/developers)`,
+    `- [Rate Developers & API](${CANONICAL_RATE_ORIGIN}/developers)`,
     ''
   );
 
@@ -4410,13 +4410,13 @@ export function renderCategoriesDirectoryMarkdown(
     escapeMarkdownText(
       safeInput ? ownProp(safeInput, 'title') : undefined,
       160
-    ) || 'Rate.vn - Categories Directory';
+    ) || 'Rate - Categories Directory';
   const subtitle =
     escapeMarkdownText(
       safeInput ? ownProp(safeInput, 'subtitle') : undefined,
       500
     ) ||
-    'All active product, service, and place review categories tracked on Rate.vn with 5-star ratings and verified price history.';
+    'All active product, service, and place review categories tracked on Rate with 5-star ratings and verified price history.';
 
   const rawCategories = safeDenseArray<CategoriesDirectoryMarkdownItem>(
     safeInput ? ownProp(safeInput, 'categories') : undefined,
@@ -4469,7 +4469,7 @@ export function renderCategoriesDirectoryMarkdown(
     '',
     subtitle,
     '',
-    'All ratings across Rate.vn are displayed strictly on the 5-star scale (`★ X.X/5`).',
+    'All ratings across Rate are displayed strictly on the 5-star scale (`★ X.X/5`).',
     '',
   ];
 
@@ -4755,13 +4755,13 @@ export function renderChainsDirectoryMarkdown(
     escapeMarkdownText(
       safeInput ? ownProp(safeInput, 'title') : undefined,
       160
-    ) || 'Rate.vn - Brand Chains Directory';
+    ) || 'Rate - Brand Chains Directory';
   const subtitle =
     escapeMarkdownText(
       safeInput ? ownProp(safeInput, 'subtitle') : undefined,
       500
     ) ||
-    'Compare multi-branch chains across cafes, restaurants, hotels, clinics, gyms, spas, and English centers on Rate.vn.';
+    'Compare multi-branch chains across cafes, restaurants, hotels, clinics, gyms, spas, and English centers on Rate.';
 
   const rawChains = safeDenseArray<ItemCatalogRow>(
     safeInput ? ownProp(safeInput, 'chains') : undefined,
@@ -4907,7 +4907,7 @@ export function renderChainsDirectoryMarkdown(
     '',
     subtitle,
     '',
-    'All ratings across Rate.vn are displayed strictly on the 5-star scale (`★ X.X/5`).',
+    'All ratings across Rate are displayed strictly on the 5-star scale (`★ X.X/5`).',
     '',
   ];
 
@@ -5166,7 +5166,7 @@ export function renderChainBranchesMarkdown(
         ]
       : []),
     '',
-    'All ratings across Rate.vn are displayed strictly on the 5-star scale (`★ X.X/5`).',
+    'All ratings across Rate are displayed strictly on the 5-star scale (`★ X.X/5`).',
     '',
   ];
 
@@ -5393,7 +5393,7 @@ export function renderRequestsMarkdown(
   );
 
   const lines: string[] = [
-    '# Rate.vn - Community Review Requests',
+    '# Rate - Community Review Requests',
     '',
     `Canonical URL: ${canonicalUrl}`,
     `Locale: ${locale}`,
@@ -5404,7 +5404,7 @@ export function renderRequestsMarkdown(
       : []),
     `Open Requests: ${formatRatingCount(totalOpenCount, locale)}`,
     '',
-    'Community members request authentic reviews for products, services, and places with optional RATE bounties. All ratings across Rate.vn are displayed strictly on the 5-star scale (`★ X.X/5`).',
+    'Community members request authentic reviews for products, services, and places with optional RATE bounties. All ratings across Rate are displayed strictly on the 5-star scale (`★ X.X/5`).',
     '',
   ];
 
@@ -5714,7 +5714,7 @@ export function renderReviewerProfileMarkdown(
   const lines: string[] = [
     isAutomatedSourceProfile
       ? `# ${displayName} - ${formatAutomatedBenchmarkScoreLabel(locale)}`
-      : `# ${displayName} - Rate.vn Reviewer Profile`,
+      : `# ${displayName} - Rate Reviewer Profile`,
     '',
     `Canonical URL: ${canonicalUrl}`,
     `Locale: ${locale}`,
@@ -5741,7 +5741,7 @@ export function renderReviewerProfileMarkdown(
   }
   lines.push(
     '',
-    'All ratings across Rate.vn are displayed strictly on the 5-star scale (`★ X.X/5`).',
+    'All ratings across Rate are displayed strictly on the 5-star scale (`★ X.X/5`).',
     ''
   );
 

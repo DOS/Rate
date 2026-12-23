@@ -500,7 +500,7 @@ export function buildOffersMarkdown(params: {
     : '';
 
   return [
-    `### 🛡️ Rate.vn cross-store price check: ${sanitizeOffersMarkdownCell(params.productName, locale)}`,
+    `### 🛡️ Rate cross-store price check: ${sanitizeOffersMarkdownCell(params.productName, locale)}`,
     radarLine + spreadLine,
     `| ${headers.join(' | ')} |`,
     `| ${sep.join(' | ')} |`,
@@ -765,7 +765,7 @@ export default function ProductOffersExplorer({
   const handleDownloadOffersJson = () => {
     if (typeof document === 'undefined' || filteredOffers.length === 0) return;
     const payload = {
-      source: 'Rate.vn Cross-Platform Offers Explorer',
+      source: 'Rate Cross-Platform Offers Explorer',
       productSlug,
       productName,
       exportedAt: new Date().toISOString(),

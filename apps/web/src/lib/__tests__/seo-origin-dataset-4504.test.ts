@@ -87,7 +87,7 @@ describe('Wave 63B SEO JSON-LD & origin enrichment (DOS/Rate#4504)', () => {
     ) as Record<string, unknown>;
     assert.ok(org, 'Organization node must exist');
     assert.equal(org['@id'], `${SITE_URL}/#organization`);
-    assert.equal(org.name, 'Rate.vn');
+    assert.equal(org.name, 'Rate');
     assert.equal(org.alternateName, 'Rate Vietnam');
     assert.equal(typeof org.description, 'string');
     assert.ok((org.description as string).includes('5-star'));
@@ -473,7 +473,7 @@ describe('Wave 63B SEO JSON-LD & origin enrichment (DOS/Rate#4504)', () => {
   it('builds validated Dataset, SpeakableSpecification, and dateModified nodes without nested @context', async () => {
     const dataset = buildDatasetJsonLd({
       path: '/en/leaderboard/',
-      name: 'Rate.vn Product Leaderboard',
+      name: 'Rate Product Leaderboard',
       description: 'Independent 5-star product rankings in Vietnam.',
       locale: 'en',
       dateModified: '2026-12-16',
@@ -551,7 +551,7 @@ describe('Wave 63B SEO JSON-LD & origin enrichment (DOS/Rate#4504)', () => {
     const aboutSchema = staticPageJsonLd({
       type: 'AboutPage',
       path: '/about-us',
-      name: 'About Rate.vn',
+      name: 'About Rate',
       description: 'Independent reviews and price history.',
       locale: 'en',
       dateModified: STATIC_PAGE_LAST_MODIFIED['/about-us'],
@@ -598,7 +598,7 @@ describe('Wave 63B SEO JSON-LD & origin enrichment (DOS/Rate#4504)', () => {
             key === 'home'
               ? 'Home'
               : key === 'title'
-                ? 'Methodology | Rate.vn'
+                ? 'Methodology | Rate'
                 : 'Independent scoring methodology for Vietnam.',
         };
       }

@@ -237,7 +237,7 @@ async function main() {
     locale: 'en',
     observedAt: '2026-12-13T08:00:00.000Z',
     title: 'Explore all categories',
-    subtitle: 'All active categories on Rate.vn.',
+    subtitle: 'All active categories on Rate.',
     categories: [
       {
         slug: 'smartphones',

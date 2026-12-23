@@ -47,7 +47,7 @@ function toConciseToolDescription(raw: string): string {
     return compact;
   }
 
-  // Prefer the first full sentence (allowing dots inside domains like Rate.vn)
+  // Prefer the first full sentence (allowing dots inside domains like Rate)
   // when it fits cleanly within the concise description budget.
   const firstSentenceMatch = /^.+?[.?!](?=\s|$)/.exec(compact);
   if (

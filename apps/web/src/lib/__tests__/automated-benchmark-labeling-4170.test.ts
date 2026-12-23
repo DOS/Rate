@@ -1123,7 +1123,7 @@ describe('DOS/Rate#4170 automated benchmark labeling & JSON-LD compliance', () =
     const minimalMethMd = renderMethodologyMarkdown({
       locale: 'en',
       observedAt,
-      title: 'Rate.vn Scoring Methodology',
+      title: 'Rate Scoring Methodology',
       subtitle: 'Three distinct rating tiers on a 5-star scale.',
       tiers: [],
       automatedTitle: 'Automated benchmark score',

@@ -1354,7 +1354,7 @@ export async function generateMetadata({
   const ogImage = safeAvatarUrl
     ? {
         url: safeAvatarUrl,
-        alt: cleanJsonLdText(profile.displayName, 160) || 'Rate.vn',
+        alt: cleanJsonLdText(profile.displayName, 160) || 'Rate',
       }
     : SHARE_IMAGE;
   const openGraph = {

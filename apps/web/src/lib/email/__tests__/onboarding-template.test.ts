@@ -37,9 +37,9 @@ assert.equal(
 
 // 3. Render all 3 locales: vi, en, cs
 const EXPECTED_SUBJECTS: Record<OnboardingEmailLocale, string> = {
-  vi: 'Chào mừng bạn đến với Rate.vn - Mua sắm minh bạch, tránh giảm giá ảo',
-  en: 'Welcome to Rate.vn - Shop smarter with real price history',
-  cs: 'Vítejte na Rate.vn - Nakupujte chytře se skutečnou historií cen',
+  vi: 'Chào mừng bạn đến với Rate - Mua sắm minh bạch, tránh giảm giá ảo',
+  en: 'Welcome to Rate - Shop smarter with real price history',
+  cs: 'Vítejte na Rate - Nakupujte chytře se skutečnou historií cen',
 };
 
 for (const locale of ['vi', 'en', 'cs'] as const) {

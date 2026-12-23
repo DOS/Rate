@@ -130,7 +130,7 @@ describe('404 not-found SEO noindex & /terms canonical /privacy-policy guards (D
     );
     assert.equal(
       rootMod.metadata.title,
-      `${viMessages.errors.notFound.title} | ${enMessages.errors.notFound.title} | Rate.vn`,
+      `${viMessages.errors.notFound.title} | ${enMessages.errors.notFound.title} | Rate`,
       'app/not-found.tsx must preserve bilingual 404 title'
     );
     assert.equal(

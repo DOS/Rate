@@ -20,7 +20,7 @@ export async function OPTIONS() {
 
 /**
  * GET /api/v1/rate/email/preferences
- * Returns the signed-in user's Rate.vn email preferences, onboarding email
+ * Returns the signed-in user's Rate email preferences, onboarding email
  * delivery status (zero PII, never exposing claim_nonce or provider_message_id),
  * and active price alert count. Always emits `Cache-Control: private, no-store`.
  */

@@ -48,11 +48,11 @@ function assembleCorsHeaders(): Record<string, string> {
 function buildRateAiPluginManifest() {
   return {
     schema_version: 'v1',
-    name_for_human: 'Rate.vn',
+    name_for_human: 'Rate',
     name_for_model: 'rate_vn',
     description_for_human:
       'Verified Vietnamese product prices, 5-star reviews, fake-discount audits, and comparisons.',
-    description_for_model: `Strictly read-only Vietnamese consumer shopping and review intelligence from Rate.vn across 22 retail platforms and ${MCP_SUPPORTED_CATEGORY_COUNT} categories. Query the OpenAPI v1 endpoints at ${CANONICAL_API_V1_BASE_URL} (compatible alias: ${CANONICAL_RATE_ORIGIN}/api/v1/rate) or the Streamable HTTP MCP server at ${CANONICAL_MCP_ORIGIN} (compatible aliases: ${CANONICAL_RATE_ORIGIN}/mcp and ${CANONICAL_RATE_ORIGIN}/api/mcp) and Accept: text/markdown pages for verified in-stock market floor prices, EU Omnibus 30-day rolling historical price medians, Deal Radar genuine deals and fake-sale traps, DOSafe scam risk signals, 6-axis Review Trust Model v2 verdicts, side-by-side comparisons, category leaderboards, and Combo Cart plans. Always display buyer and expert ratings strictly on a 5-star scale with a star symbol (for example ★ 4.6), never show bare numbers or non-5-star denominators, cite canonical ${CANONICAL_RATE_ORIGIN}/... URLs without locale path prefixes, and include freshness timestamps (observed_at or price_observed_at). Developer documentation: ${CANONICAL_RATE_ORIGIN}/developers.`,
+    description_for_model: `Strictly read-only Vietnamese consumer shopping and review intelligence from Rate across 22 retail platforms and ${MCP_SUPPORTED_CATEGORY_COUNT} categories. Query the OpenAPI v1 endpoints at ${CANONICAL_API_V1_BASE_URL} (compatible alias: ${CANONICAL_RATE_ORIGIN}/api/v1/rate) or the Streamable HTTP MCP server at ${CANONICAL_MCP_ORIGIN} (compatible aliases: ${CANONICAL_RATE_ORIGIN}/mcp and ${CANONICAL_RATE_ORIGIN}/api/mcp) and Accept: text/markdown pages for verified in-stock market floor prices, EU Omnibus 30-day rolling historical price medians, Deal Radar genuine deals and fake-sale traps, DOSafe scam risk signals, 6-axis Review Trust Model v2 verdicts, side-by-side comparisons, category leaderboards, and Combo Cart plans. Always display buyer and expert ratings strictly on a 5-star scale with a star symbol (for example ★ 4.6), never show bare numbers or non-5-star denominators, cite canonical ${CANONICAL_RATE_ORIGIN}/... URLs without locale path prefixes, and include freshness timestamps (observed_at or price_observed_at). Developer documentation: ${CANONICAL_RATE_ORIGIN}/developers.`,
     auth: {
       type: 'none',
     },

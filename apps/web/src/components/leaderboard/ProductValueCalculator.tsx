@@ -378,7 +378,7 @@ export default function ProductValueCalculator({
   const handleDownloadValueJson = () => {
     if (typeof window === 'undefined') return;
     const payload = {
-      source: 'Rate.vn Value Efficiency & TCO Calculator',
+      source: 'Rate Value Efficiency & TCO Calculator',
       productName,
       brand,
       categorySlug,

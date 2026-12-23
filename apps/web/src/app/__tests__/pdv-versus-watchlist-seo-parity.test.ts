@@ -158,7 +158,7 @@ function assertWatchlistMetadataParity(
   assert.ok(tw, `${label}: twitter must be defined`);
 
   assert.equal(og.type, 'website', `${label}: og.type must be website`);
-  assert.equal(og.siteName, 'Rate.vn', `${label}: og.siteName must be Rate.vn`);
+  assert.equal(og.siteName, 'Rate', `${label}: og.siteName must be Rate`);
   assert.equal(
     og.locale,
     OG_LOCALE_BY_LANG[expectedLocale],
@@ -462,7 +462,7 @@ describe('PDV 404 noindex, /compare/[versus] 404 & redirect canonical, and /watc
             (MESSAGES_BY_LOCALE[locale].errors as Record<string, unknown>)
               .notFound as Record<string, string>
           ).title
-        } | Rate.vn`;
+        } | Rate`;
 
         // 2a. Malformed / unparseable versus slug
         versusPlanResult = null;
@@ -523,7 +523,7 @@ describe('PDV 404 noindex, /compare/[versus] 404 & redirect canonical, and /watc
               >
             ).notFound as Record<string, string>
           ).title
-        } | Rate.vn`;
+        } | Rate`;
         const meta = await versusMod.generateMetadata({
           params: Promise.resolve({
             locale: rawLocale,

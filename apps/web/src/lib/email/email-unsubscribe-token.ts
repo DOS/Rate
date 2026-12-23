@@ -16,7 +16,7 @@ export type EmailUnsubscribePurpose =
 const PURPOSE_SET: ReadonlySet<string> = new Set(EMAIL_UNSUBSCRIBE_PURPOSES);
 
 /**
- * Non-expiring HMAC-signed payload for Rate.vn email unsubscribe links.
+ * Non-expiring HMAC-signed payload for Rate email unsubscribe links.
  * Deliberately omits `exp` (Gmail/Yahoo require old emails to remain
  * unsubscribable) and omits email plaintext (zero PII in URLs/logs).
  */

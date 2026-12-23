@@ -1254,7 +1254,7 @@ async function authenticateEmailPreferencesGet(
 
 /**
  * Authenticated `GET /api/v1/rate/email/preferences` handler.
- * Reads the caller's Rate.vn email preferences, onboarding email summary
+ * Reads the caller's Rate email preferences, onboarding email summary
  * (never selecting `claim_nonce` or `provider_message_id`), and active price
  * alert count with zero PII in responses or logs. Fails open with
  * `schemaReady: false` (and `preferences.marketingOptIn: null` when

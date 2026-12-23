@@ -112,7 +112,7 @@ function assertOgAndTwitterParity(
   assert.ok(tw, `${label}: twitter must be defined`);
 
   assert.equal(og.type, 'website', `${label}: og.type must be website`);
-  assert.equal(og.siteName, 'Rate.vn', `${label}: og.siteName must be Rate.vn`);
+  assert.equal(og.siteName, 'Rate', `${label}: og.siteName must be Rate`);
   assert.equal(
     og.locale,
     OG_LOCALE_BY_LANG[expected.locale],

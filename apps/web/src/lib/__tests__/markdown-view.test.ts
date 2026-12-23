@@ -1225,7 +1225,7 @@ async function runTests() {
   const aboutMd = renderAboutMarkdown({
     locale: 'en',
     observedAt: FIXED_OBSERVED_AT,
-    title: 'About Rate.vn',
+    title: 'About Rate',
     subtitle: 'Transparent architecture for comparing prices and reviews.',
     bullets: [
       {
@@ -1253,7 +1253,7 @@ async function runTests() {
     sections: [
       {
         title: '1. No account needed to browse',
-        desc: 'You need no account and Rate.vn sets no third-party ad-tracking cookies.',
+        desc: 'You need no account and Rate sets no third-party ad-tracking cookies.',
       },
     ],
     notes: [
@@ -1291,8 +1291,7 @@ async function runTests() {
         desc: 'Dán link vào công cụ kiểm tra trên trang này.',
       },
     ],
-    officialContactTitle:
-      'Kênh liên hệ chính thức của hệ sinh thái DOS / Rate.vn',
+    officialContactTitle: 'Kênh liên hệ chính thức của hệ sinh thái DOS / Rate',
     officialContactDesc:
       'Email tiếp nhận báo cáo bảo mật: security@rate.vn hoặc github.com/DOS/Rate.',
   });
@@ -1653,7 +1652,7 @@ async function runTests() {
           'Locale: vi',
           'Chính sách bảo mật và quyền riêng tư',
           '1. Không cần tài khoản để tra cứu',
-          '5. Tiện ích trình duyệt Rate.vn',
+          '5. Tiện ích trình duyệt Rate',
           '6. Phân tích lượt truy cập \\(Google Analytics 4\\)',
           '7. Trợ lý mua sắm Hỏi Rate AI \\(Ask Rate AI\\)',
           'DOS.AI',
@@ -1670,7 +1669,7 @@ async function runTests() {
           'Locale: en',
           'Privacy policy and data protection',
           '1. No account needed to browse',
-          '5. The Rate.vn browser extension',
+          '5. The Rate browser extension',
           '6. Website analytics \\(Google Analytics 4\\)',
           '7. Ask Rate AI shopping assistant',
           'DOS.AI',
@@ -2828,7 +2827,7 @@ async function runTests() {
         ],
         branchCountsBySlug: { 'highlands-coffee': 2 },
       });
-      assert.ok(chainsDirMd.includes('# Rate.vn - Brand Chains Directory'));
+      assert.ok(chainsDirMd.includes('# Rate - Brand Chains Directory'));
       assert.ok(hasCanonicalRateUrl(chainsDirMd, '/chains'));
       assert.ok(hasCanonicalRateUrl(chainsDirMd, '/categories'));
       assert.ok(chainsDirMd.includes('Highlands Coffee'));

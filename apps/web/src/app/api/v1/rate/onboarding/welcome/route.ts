@@ -19,7 +19,7 @@ export async function OPTIONS() {
 
 /**
  * POST /api/v1/rate/onboarding/welcome
- * Authenticated first-login trigger for Rate.vn standalone onboarding email.
+ * Authenticated first-login trigger for Rate standalone onboarding email.
  * Always fail-open for disabled/unconfigured/missing-RPC/Brevo-error paths so
  * user sign-in is never blocked.
  */

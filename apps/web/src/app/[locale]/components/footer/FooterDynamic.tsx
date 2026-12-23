@@ -96,11 +96,11 @@ const EXTRA_FOOTER_CATEGORY_SLUG_SET: ReadonlySet<string> = new Set(
 );
 
 const FOOTER_TEXT_FALLBACKS: Readonly<Record<string, string>> = {
-  copyRight: '© {YEAR} Rate.vn',
+  copyRight: '© {YEAR} Rate',
   col1Title: 'Categories',
   col2Title: 'Explore',
   col3Title: 'About Rate',
-  trustTitle: 'Why Rate.vn',
+  trustTitle: 'Why Rate',
   trustRiskTitle: 'Anti-seeding analysis',
   antiSeedingSub: 'Transparent review quality checks',
   trustOpenTitle: 'Open-core methodology',
@@ -354,9 +354,7 @@ export function sanitizeFooterCopyright(
   const safeYear = sanitizeInlineText(yearText, 16, false) || '2026';
   const primary = sanitizeInlineText(raw, 300, true);
   const base =
-    primary ||
-    sanitizeInlineText(fallback, 300, true) ||
-    `© ${safeYear} Rate.vn`;
+    primary || sanitizeInlineText(fallback, 300, true) || `© ${safeYear} Rate`;
   return base.replaceAll('{YEAR}', safeYear);
 }
 
@@ -729,7 +727,7 @@ export default async function FooterDynamic({
                     sizes="100vw"
                     style={{ width: '160px', height: 'auto' }}
                     className="ft-logo-img"
-                    alt="Rate.vn Logo"
+                    alt="Rate Logo"
                   />
                 ) : (
                   <RateWordmark tone="ink" size={30} />

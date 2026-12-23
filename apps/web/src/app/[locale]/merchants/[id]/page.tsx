@@ -690,9 +690,9 @@ export async function generateMetadata({
     title: fitTitle(
       [
         fullTitle,
-        `${shortTitle} | Rate.vn`,
+        `${shortTitle} | Rate`,
         shortTitle,
-        `${merchant.name} | Rate.vn`,
+        `${merchant.name} | Rate`,
         shortenName(merchant.name, MAX_TITLE_LENGTH, locale),
       ],
       undefined,

@@ -194,13 +194,13 @@ interface DashboardCopy {
 
 const COPY_BY_LOCALE: Record<BusinessUiLocale, DashboardCopy> = {
   vi: {
-    eyebrow: 'Cổng Doanh nghiệp Rate.vn',
+    eyebrow: 'Cổng Doanh nghiệp Rate',
     pageTitle: 'Bảng điều khiển Chủ doanh nghiệp',
     pageSubtitle:
       'Một doanh nghiệp có thể sở hữu và liên kết nhiều sản phẩm, dịch vụ, địa điểm với nhiều vai trò linh hoạt (hãng sản xuất, đại lý, nhà phân phối, đơn vị vận hành).',
     refreshButton: 'Làm mới',
     loadingWorkspace: 'Đang tải không gian làm việc doanh nghiệp...',
-    unauthTitle: 'Đăng nhập để quản trị hồ sơ doanh nghiệp trên Rate.vn',
+    unauthTitle: 'Đăng nhập để quản trị hồ sơ doanh nghiệp trên Rate',
     unauthSubtitle:
       'Xác minh thương hiệu qua tên miền website chính thức theo chuẩn Trustpilot, quản lý danh mục mục liên kết và phản hồi trực tiếp khách hàng.',
     unauthBenefits: [
@@ -246,7 +246,7 @@ const COPY_BY_LOCALE: Record<BusinessUiLocale, DashboardCopy> = {
     linkExistingButton: 'Liên kết mục có sẵn',
     loadingListings: 'Đang tải danh sách mục liên kết...',
     emptyListings:
-      'Chưa có mục nào trong bộ lọc này. Bạn có thể tạo mục mới hoặc liên kết mục đã có trên Rate.vn.',
+      'Chưa có mục nào trong bộ lọc này. Bạn có thể tạo mục mới hoặc liên kết mục đã có trên Rate.',
     submitForReviewButton: 'Gửi duyệt',
     editDraftButton: 'Chỉnh sửa',
     archiveButton: 'Lưu trữ',
@@ -317,7 +317,7 @@ const COPY_BY_LOCALE: Record<BusinessUiLocale, DashboardCopy> = {
     saveDraftButton: 'Lưu nháp',
     submitListingButton: 'Gửi kiểm duyệt',
     saveChangesButton: 'Lưu thay đổi',
-    linkItemDialogTitle: 'Liên kết mục đã có trên Rate.vn',
+    linkItemDialogTitle: 'Liên kết mục đã có trên Rate',
     linkItemDialogDescription:
       'Nhập slug hoặc mã UUID của sản phẩm, dịch vụ, địa điểm hiện có để gắn vai trò doanh nghiệp.',
     itemSlugOrIdLabel: 'Slug hoặc UUID của mục',
@@ -337,19 +337,19 @@ const COPY_BY_LOCALE: Record<BusinessUiLocale, DashboardCopy> = {
       'Vai trò độc quyền này đã thuộc về một doanh nghiệp đã duyệt khác trên cùng mục (409).',
     listingExistsError:
       'Doanh nghiệp đã có liên kết với cùng mục và vai trò này (409).',
-    itemNotFoundError: 'Không tìm thấy mục tương ứng trong danh mục Rate.vn.',
+    itemNotFoundError: 'Không tìm thấy mục tương ứng trong danh mục Rate.',
     genericError: 'Không thể thực hiện thao tác. Vui lòng thử lại.',
     roleReadOnlyHint:
       'Vai trò thành viên hiện tại của bạn chỉ hỗ trợ xem hoặc phản hồi đánh giá.',
   },
   en: {
-    eyebrow: 'Rate.vn Business Portal',
+    eyebrow: 'Rate Business Portal',
     pageTitle: 'Business Owner Dashboard',
     pageSubtitle:
       'One business workspace can own and link multiple products, services, and places across hybrid roles (manufacturer, brand, authorized seller, distributor, operator).',
     refreshButton: 'Refresh',
     loadingWorkspace: 'Loading your business workspace...',
-    unauthTitle: 'Sign in to manage your business profile on Rate.vn',
+    unauthTitle: 'Sign in to manage your business profile on Rate',
     unauthSubtitle:
       'Anchor your Trustpilot-style identity with your official website domain, manage related listings, and reply officially to customer reviews.',
     unauthBenefits: [
@@ -486,7 +486,7 @@ const COPY_BY_LOCALE: Record<BusinessUiLocale, DashboardCopy> = {
       'This exclusive role is already approved for another business on the same item (409).',
     listingExistsError:
       'This business already has a listing with the same item and relationship role (409).',
-    itemNotFoundError: 'No matching catalog item was found on Rate.vn.',
+    itemNotFoundError: 'No matching catalog item was found on Rate.',
     genericError: 'Could not complete the request. Please try again.',
     roleReadOnlyHint:
       'Your current member role has read or review-reply access only.',

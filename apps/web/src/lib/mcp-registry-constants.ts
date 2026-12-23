@@ -1,5 +1,5 @@
 /**
- * Canonical Official MCP Registry and SEP-1649 Server Card constants for Rate.vn.
+ * Canonical Official MCP Registry and SEP-1649 Server Card constants for Rate.
  *
  * Kept free of server-only imports so route handlers, React Server Components,
  * and parity tests share a single source of truth matching root server.json.
@@ -13,7 +13,7 @@ export const MCP_CANONICAL_API_V1_BASE_URL = `${MCP_CANONICAL_API_ORIGIN}/v1`;
 export const MCP_CANONICAL_PAGE_URL = `${MCP_CANONICAL_RATE_ORIGIN}/mcp`;
 
 export const MCP_REGISTRY_NAME = 'io.github.DOS/Rate';
-export const MCP_SERVER_TITLE = 'Rate.vn MCP Server';
+export const MCP_SERVER_TITLE = 'Rate MCP Server';
 export const MCP_SERVER_VERSION = '1.1.0';
 export const MCP_SERVER_SHORT_DESCRIPTION =
   'Public read-only MCP for Vietnam prices across 22 stores, 5-star reviews, and merchant trust.';

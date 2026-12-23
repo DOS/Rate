@@ -498,7 +498,7 @@ export function LazyProductShareAuditButton({
         ? shareMod.sanitizeShareAuditText(keySpecLine, 240)
         : '';
       const payload = {
-        source: 'Rate.vn product summary',
+        source: 'Rate product summary',
         exportedAt: new Date().toISOString(),
         product: {
           name: safeName,

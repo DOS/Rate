@@ -1136,7 +1136,7 @@ async function main() {
   });
   assert.ok(
     enHistoryMd.startsWith(
-      '### 📈 Rate.vn price history and fake-sale check: Galaxy Buds3 Pro'
+      '### 📈 Rate price history and fake-sale check: Galaxy Buds3 Pro'
     )
   );
   assert.ok(

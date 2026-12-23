@@ -117,7 +117,7 @@ export async function generateMetadata({
       namespace: 'errors.notFound',
     });
     return {
-      title: `${tNotFound('title')} | Rate.vn`,
+      title: `${tNotFound('title')} | Rate`,
       robots: { index: false, follow: false },
     };
   };

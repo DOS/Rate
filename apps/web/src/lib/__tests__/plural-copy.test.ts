@@ -39,7 +39,7 @@ function main() {
     [
       'catalog.meta.laptops.titleCount',
       { count: 1 },
-      'Laptop price comparison (1 model) | Rate.vn',
+      'Laptop price comparison (1 model) | Rate',
     ],
     [
       'compare.matrixHeaderSubtitle',
@@ -106,7 +106,7 @@ function main() {
     [
       'deals.dealsMdHeader',
       { count: 1 },
-      '### 💎 Top checked deals (1 product) - Rate.vn',
+      '### 💎 Top checked deals (1 product) - Rate',
     ],
     [
       'deals.spreadLeadersHeader',
@@ -180,15 +180,15 @@ function main() {
   );
   assert.equal(
     vi('merchants.dirMdHeading' as never, { count: 2 } as never),
-    '### 🛡️ Danh bạ độ tin cậy gian hàng Rate.vn (2 gian hàng)'
+    '### 🛡️ Danh bạ độ tin cậy gian hàng Rate (2 gian hàng)'
   );
   assert.equal(
     en('merchants.dirMdHeading' as never, { count: 1 } as never),
-    '### 🛡️ Rate.vn merchant trust directory (1 merchant)'
+    '### 🛡️ Rate merchant trust directory (1 merchant)'
   );
   assert.equal(
     en('merchants.dirMdHeading' as never, { count: 1250 } as never),
-    '### 🛡️ Rate.vn merchant trust directory (1,250 merchants)'
+    '### 🛡️ Rate merchant trust directory (1,250 merchants)'
   );
   assert.ok(
     vi(

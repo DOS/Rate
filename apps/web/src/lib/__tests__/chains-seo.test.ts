@@ -333,7 +333,7 @@ const WEB_ROOT = join(import.meta.dirname, '..', '..', '..');
 {
   const page1 = catalogPaginatedMetadata({
     locale: 'vi',
-    baseTitle: 'Chuỗi thương hiệu (25) | Rate.vn',
+    baseTitle: 'Chuỗi thương hiệu (25) | Rate',
     baseDescription: 'Tổng hợp đánh giá các chuỗi thương hiệu tại Việt Nam.',
     rawSearch: {},
     canonicalUrl: 'https://rate.vn/chains',
@@ -348,7 +348,7 @@ const WEB_ROOT = join(import.meta.dirname, '..', '..', '..');
 
   const page2 = catalogPaginatedMetadata({
     locale: 'en',
-    baseTitle: 'Brand Chains (25) | Rate.vn',
+    baseTitle: 'Brand Chains (25) | Rate',
     baseDescription: 'Verified reviews and branch ratings for brand chains.',
     rawSearch: { page: '2' },
     canonicalUrl: 'https://rate.vn/chains?page=2',

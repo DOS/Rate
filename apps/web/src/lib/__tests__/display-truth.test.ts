@@ -1836,7 +1836,7 @@ for (const locale of LOCALES) {
   );
   if (locale !== 'en') {
     for (const leakedEn of [
-      'Rate.vn price history and fake',
+      'Rate price history and fake',
       'Current lowest price',
       'Current Lowest Price',
       'All-Time Lowest Recorded',

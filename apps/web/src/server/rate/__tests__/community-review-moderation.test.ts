@@ -798,7 +798,12 @@ describe('community-review-moderation', () => {
   });
 
   test('allows platform default author names while still flagging domain author names', async () => {
-    for (const defaultName of ['Người dùng Rate.vn', 'Rate.vn User']) {
+    for (const defaultName of [
+      'Người dùng Rate',
+      'Rate User',
+      'Người dùng Rate.vn',
+      'Rate.vn User',
+    ]) {
       const decision = evaluateCommunityReviewAutoModeration({
         dbFlagVerdict: 'unanalyzed',
         review: makeReview({ author_name: defaultName }),

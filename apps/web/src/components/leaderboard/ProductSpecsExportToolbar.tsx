@@ -512,7 +512,7 @@ export function formatSpecsMarkdownTable(
     );
   }
   return [
-    `### 📋 Rate.vn Technical Specifications: ${safeName} (${safeBrand})`,
+    `### 📋 Rate Technical Specifications: ${safeName} (${safeBrand})`,
     `- **Price signal:** ${safeSignal}`,
     '',
     '| Field Group | Attribute | Specification |',
@@ -582,7 +582,7 @@ export function buildSpecsJsonPayload(
     slug: sanitizeSpecDownloadSlug(productSlug, 'product'),
     name: sanitizeSpecExportText(productName, 'Unknown', 160),
     brand: sanitizeSpecExportText(brand, '-', 80),
-    schema: 'Rate.vn standardized spec field groups',
+    schema: 'Rate standardized spec field groups',
     exported_at:
       typeof exportedAt === 'string' && exportedAt.trim()
         ? sanitizeSpecExportText(exportedAt, '', 64)

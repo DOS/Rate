@@ -3,7 +3,7 @@ import { installCssStub } from './core-rate-architecture-helpers';
 
 // Sections 98 to 106 of the former core-rate-architecture.test.ts, from "Server Rate Deals Radar & Cached Query Key Bounds (#858)" to "Issue #898: Deal Radar & Leaderboard Engine Numeric, Criterion & Input".
 async function runPart09() {
-  console.log('🧪 Rate.vn Core Architecture suite: sections 98 to 106');
+  console.log('🧪 Rate Core Architecture suite: sections 98 to 106');
   await installCssStub();
 
   // /api/health reads the database (#829): stub PostgREST and the public env.
@@ -982,7 +982,7 @@ async function runPart09() {
       0,
       'scoreMasterProductForLeaderboard must preserve explicit authentic_review_count: 0'
     );
-    // total_reviews is the marketplaces' rating count, not reviews Rate.vn
+    // total_reviews is the marketplaces' rating count, not reviews Rate
     // stored and filtered, so it never becomes a blocked count (#1139).
     assert.equal(
       scored898.filteredNoiseReviewCount,

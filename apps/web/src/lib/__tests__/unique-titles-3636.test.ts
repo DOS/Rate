@@ -31,19 +31,19 @@ function placeTitle(
 }
 
 function testLongPlaceNameKeepsItsLocation() {
-  const name = 'Phòng Khám Đa Khoa Việt Mỹ';
+  const name = 'Phòng Khám Đa Khoa Quốc Tế Việt Mỹ';
   const hanoi = placeTitle(name, 'hospitals-clinics', 'long-bien', 'hanoi');
   const hcm = placeTitle(name, 'hospitals-clinics', 'binh-thanh', 'hcm');
   assert.notEqual(hanoi, hcm, 'two cities, two titles');
   assert.ok(hanoi.length <= PLACE_TITLE_MAX_LENGTH, hanoi);
   assert.ok(hcm.length <= PLACE_TITLE_MAX_LENGTH, hcm);
-  assert.ok(hanoi.startsWith(`${name} - `) && hanoi.endsWith(' | Rate.vn'));
+  assert.ok(hanoi.startsWith(`${name} - `) && hanoi.endsWith(' | Rate'));
   assert.match(hanoi, /Hà Nội/);
   assert.match(hcm, /Hồ Chí Minh/);
 
   // A name that leaves room keeps the longest form: kind, district and city.
   const short = placeTitle('Cafe Yen', 'cafes', 'long-bien', 'hanoi');
-  assert.match(short, /^Cafe Yen - .+ \| Rate\.vn$/);
+  assert.match(short, /^Cafe Yen - .+ \| Rate$/);
   assert.ok(short.length <= PLACE_TITLE_MAX_LENGTH, short);
 
   // The candidate list still ends with the bare name, and has no duplicate.
@@ -64,8 +64,8 @@ function testLongPlaceNameKeepsItsLocation() {
     locale: 'vi',
   });
   assert.deepEqual(bare, [
-    `${name} - bệnh viện và phòng khám | Rate.vn`,
-    `${name} | Rate.vn`,
+    `${name} - bệnh viện và phòng khám | Rate`,
+    `${name} | Rate`,
     name,
   ]);
 
@@ -80,7 +80,7 @@ function testLongPlaceNameKeepsItsLocation() {
         provinceCode: 'hanoi',
         locale: 'vi',
       }),
-      ['Cafe Yen | Rate.vn', 'Cafe Yen']
+      ['Cafe Yen | Rate', 'Cafe Yen']
     );
   }
 
@@ -88,7 +88,7 @@ function testLongPlaceNameKeepsItsLocation() {
   // kind-only form (offered before the new location forms) still wins when it fits.
   const midName = 'X'.repeat(33);
   const mid = placeTitle(midName, 'cafes', 'long-bien', 'hanoi');
-  assert.equal(mid, `${midName} - quán cà phê | Rate.vn`);
+  assert.equal(mid, `${midName} - quán cà phê | Rate`);
 
   // English keeps its own joiner for the kind forms; the new forms use " - ".
   const en = buildPlaceTitleCandidates({

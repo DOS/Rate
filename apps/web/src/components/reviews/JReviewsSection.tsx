@@ -920,7 +920,7 @@ export function buildJReviewsMarkdown({
     sanitizeJReviewsMarkdownCell(r.comment, 120),
   ]);
   return [
-    `### ⭐ Rate.vn AI-checked buyer reviews: ${sanitizeJReviewsMarkdownCell(productName, 160)} (${reviews.length} reviews)`,
+    `### ⭐ Rate AI-checked buyer reviews: ${sanitizeJReviewsMarkdownCell(productName, 160)} (${reviews.length} reviews)`,
     `- **Price signal:** ${radarMarkdownCell(radarSignal, locale)}`,
     '',
     `| ${headers.join(' | ')} |`,
@@ -2685,7 +2685,7 @@ export default function JReviewsSection({
       return;
     const safeExportSlug = sanitizeJReviewsExportSlug(productSlug);
     const payload = {
-      source: 'Rate.vn AI-checked buyer reviews',
+      source: 'Rate AI-checked buyer reviews',
       productSlug: safeExportSlug,
       productName,
       exportedAt: new Date().toISOString(),

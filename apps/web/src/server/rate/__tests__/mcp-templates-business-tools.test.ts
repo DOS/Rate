@@ -2007,7 +2007,7 @@ async function main() {
     };
   };
   const catChainsMd = catChainsJson.result.contents[0]!.text;
-  assert.ok(catChainsMd.includes('# Rate.vn - Brand Chains Directory'));
+  assert.ok(catChainsMd.includes('# Rate - Brand Chains Directory'));
   assert.ok(catChainsMd.includes('Highlands Coffee'));
   assert.ok(
     hasCanonicalRateUrl(catChainsMd, '/chains', 'exact', { sector: 'fnb' })

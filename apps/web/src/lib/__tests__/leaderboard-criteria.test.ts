@@ -3542,7 +3542,7 @@ test('RTINGS-style UseCaseWeightBar SSR, Official vs Custom Score parity & WCAG 
     const leaderboardCopy = messages.leaderboard as Record<string, string>;
 
     // 1. LeaderboardExplorer SSR: Gaming preset flips leader to Gaming Beast Ultra
-    // while keeping Official Rate.vn Score alongside Your Custom Score
+    // while keeping Official Rate Score alongside Your Custom Score
     const lbGamingHtml = renderToStaticMarkup(
       React.createElement(
         AppRouterContext.Provider,
@@ -3572,7 +3572,7 @@ test('RTINGS-style UseCaseWeightBar SSR, Official vs Custom Score parity & WCAG 
     );
     assert.ok(
       lbGamingHtml.includes(leaderboardCopy.officialRateScoreLabel!),
-      `Leaderboard(${locale}) keeps official Rate.vn score label visible`
+      `Leaderboard(${locale}) keeps official Rate score label visible`
     );
     assert.ok(
       lbGamingHtml.includes(leaderboardCopy.yourCustomScoreLabel!),
@@ -3687,7 +3687,7 @@ test('RTINGS-style UseCaseWeightBar SSR, Official vs Custom Score parity & WCAG 
     );
     assert.ok(
       compareHtml.includes(compareCopy.officialRateScoreLabel!),
-      `CompareWorkspace(${locale}) keeps official Rate.vn score label visible`
+      `CompareWorkspace(${locale}) keeps official Rate score label visible`
     );
     // DOS/Rate#2067: the custom (weighted) score is stars, never "x/5" text.
     {
@@ -3817,7 +3817,7 @@ test('RTINGS-style UseCaseWeightBar SSR, Official vs Custom Score parity & WCAG 
     );
     assert.ok(
       versusHtml.includes(compareCopy.officialRateScoreLabel!),
-      `VersusScoreboard(${locale}) keeps official Rate.vn score label visible`
+      `VersusScoreboard(${locale}) keeps official Rate score label visible`
     );
     assert.ok(
       versusHtml.includes(compareCopy.yourCustomScoreLabel!),

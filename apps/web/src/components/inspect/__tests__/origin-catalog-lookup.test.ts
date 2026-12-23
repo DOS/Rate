@@ -330,7 +330,7 @@ describe('OriginCatalogMatchCard & OriginCodeVerifierPanel rendering (DOS/Rate#4
   };
 
   for (const locale of ['vi', 'en'] as const) {
-    it(`renders matched Rate.vn card with 5-star ratings only (buyer before expert), price, origin, and VN regulatory badges (${locale})`, () => {
+    it(`renders matched Rate card with 5-star ratings only (buyer before expert), price, origin, and VN regulatory badges (${locale})`, () => {
       const html = renderMatchCard(locale, fullMatchedOutcome);
       assert.ok(html.includes('data-testid="origin-catalog-match-card"'));
       assert.ok(html.includes('iPhone 16 Pro Max 256GB'));

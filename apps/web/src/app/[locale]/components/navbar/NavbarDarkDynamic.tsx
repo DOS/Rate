@@ -514,7 +514,7 @@ export function NavbarDarkDynamic({
     <IntentLink
       className="nav-brand"
       href="/"
-      aria-label="Rate.vn"
+      aria-label="Rate"
       onClick={handleNavLinkClick}
     >
       {logoUrl ? (
@@ -525,7 +525,7 @@ export function NavbarDarkDynamic({
           sizes="100vw"
           style={{ width: '166px', height: 'auto' }}
           className="logo"
-          alt="Rate.vn Logo"
+          alt="Rate Logo"
         />
       ) : (
         <RateWordmark tone="ink" size={30} />
@@ -640,7 +640,7 @@ export function NavbarDarkDynamic({
                     sizes="100vw"
                     style={{ width: '140px', height: 'auto' }}
                     className="lightLogo h-auto max-w-full"
-                    alt="Rate.vn Logo"
+                    alt="Rate Logo"
                   />
                 ) : (
                   <RateWordmark tone="ink" size={26} />

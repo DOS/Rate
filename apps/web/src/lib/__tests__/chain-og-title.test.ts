@@ -28,8 +28,8 @@ function renderTemplate(template: string, name: string): string {
 
 // 1. Chain slug `cong-ca-phe` ("Cộng Cà Phê") across vi, en, cs (DOS/Rate#3001).
 const EXPECTED_CONG_CA_PHE_TITLES: Record<LocaleKey, string> = {
-  vi: 'Cộng Cà Phê - Uy tín, đánh giá và chi nhánh | Rate.vn',
-  en: 'Cộng Cà Phê - Reputation, reviews and branches | Rate.vn',
+  vi: 'Cộng Cà Phê - Uy tín, đánh giá và chi nhánh | Rate',
+  en: 'Cộng Cà Phê - Reputation, reviews and branches | Rate',
 };
 
 for (const locale of ['vi', 'en'] as const) {
@@ -77,7 +77,7 @@ for (const locale of ['vi', 'en'] as const) {
 // 2. Medium-length chain name falls back to the shorter chain suffix when full exceeds 65 chars.
 for (const locale of ['vi', 'en'] as const) {
   const pd = LOCALE_MESSAGES[locale].productDetail;
-  const name = 'Phúc Long Coffee & Tea';
+  const name = 'Phúc Long Coffee & Tea House';
   const result = resolveEntityMetadataTitles({
     categorySlug: 'chains',
     name,
@@ -95,7 +95,7 @@ for (const locale of ['vi', 'en'] as const) {
   if (locale === 'en') {
     assert.equal(
       result.title,
-      'Phúc Long Coffee & Tea - Reviews and branches | Rate.vn'
+      'Phúc Long Coffee & Tea House - Reviews and branches | Rate'
     );
   }
 }
@@ -132,7 +132,7 @@ const smartphoneResult = resolveEntityMetadataTitles({
   name: 'iPhone 16 Pro',
   locale: 'en',
   hasPrice: true,
-  priceCandidates: ['iPhone 16 Pro - From 28,990,000 ₫ | Rate.vn'],
+  priceCandidates: ['iPhone 16 Pro - From 28,990,000 ₫ | Rate'],
   chainTitleFull: renderTemplate(
     LOCALE_MESSAGES.en.productDetail.metaTitleChain,
     'iPhone 16 Pro'
@@ -148,11 +148,11 @@ const smartphoneResult = resolveEntityMetadataTitles({
 });
 assert.equal(
   smartphoneResult.title,
-  'iPhone 16 Pro - From 28,990,000 ₫ | Rate.vn'
+  'iPhone 16 Pro - From 28,990,000 ₫ | Rate'
 );
 assert.equal(
   smartphoneResult.openGraphTitle,
-  'iPhone 16 Pro - Specs and true price history | Rate.vn'
+  'iPhone 16 Pro - Specs and true price history | Rate'
 );
 assert.equal(smartphoneResult.twitterTitle, undefined);
 
@@ -161,7 +161,7 @@ const placeResult = resolveEntityMetadataTitles({
   categorySlug: 'cafes',
   name: 'Cộng Cà Phê',
   locale: 'vi',
-  placeTitle: 'Cộng Cà Phê - quán cà phê Hoàn Kiếm, Hà Nội | Rate.vn',
+  placeTitle: 'Cộng Cà Phê - quán cà phê Hoàn Kiếm, Hà Nội | Rate',
   hasPrice: false,
   productOgTitle: renderTemplate(
     LOCALE_MESSAGES.vi.productDetail.ogTitle,
@@ -170,7 +170,7 @@ const placeResult = resolveEntityMetadataTitles({
 });
 assert.equal(
   placeResult.title,
-  'Cộng Cà Phê - quán cà phê Hoàn Kiếm, Hà Nội | Rate.vn'
+  'Cộng Cà Phê - quán cà phê Hoàn Kiếm, Hà Nội | Rate'
 );
 assert.equal(placeResult.openGraphTitle, placeResult.title);
 assert.equal(placeResult.twitterTitle, placeResult.title);

@@ -123,6 +123,8 @@ function main() {
       'Nội dung văn mẫu seeding trùng lặp giữa {count} tài khoản khác nhau.',
     reasonCopiedSeeding:
       'Nội dung sao chép / xào nấu văn mẫu seeding giữa các tài khoản (tương đồng cấu trúc {pct}%).',
+    reasonCommunityAccepted:
+      'Đánh giá đa tiêu chí từ cộng đồng Rate.vn đạt chuẩn độ dài và chi tiết kỹ thuật.',
     reasonCommunityAdLink:
       'Phát hiện đường dẫn quảng cáo hoặc điều hướng ngoài luồng nghi vấn Seeding.',
     reasonCommunityCoinSpam:

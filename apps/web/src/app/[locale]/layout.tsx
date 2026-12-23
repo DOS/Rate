@@ -101,13 +101,13 @@ export default async function LocaleLayout({
           rel="alternate"
           type="text/plain"
           href="/llms.txt"
-          title="Rate.vn LLMs Index"
+          title="Rate LLMs Index"
         />
         <link
           rel="alternate"
           type="text/plain"
           href="/llms-full.txt"
-          title="Rate.vn LLMs Full Digest"
+          title="Rate LLMs Full Digest"
         />
         <link
           rel="api-catalog"
@@ -118,7 +118,7 @@ export default async function LocaleLayout({
           rel="search"
           type="application/opensearchdescription+xml"
           href="/opensearch.xml"
-          title="Rate.vn"
+          title="Rate"
         />
       </head>
       <body>

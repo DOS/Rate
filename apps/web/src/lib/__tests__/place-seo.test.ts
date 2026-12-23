@@ -80,7 +80,7 @@ assert.equal(
     provinceCode: 'hanoi',
     locale: 'vi',
   }),
-  'CAFE YÊN - quán cà phê Long Biên, Hà Nội | Rate.vn'
+  'CAFE YÊN - quán cà phê Long Biên, Hà Nội | Rate'
 );
 assert.equal(
   title({
@@ -90,7 +90,7 @@ assert.equal(
     provinceCode: 'hcm',
     locale: 'vi',
   }),
-  'Adora Ben Thanh Hotel - khách sạn TP. Hồ Chí Minh | Rate.vn',
+  'Adora Ben Thanh Hotel - khách sạn TP. Hồ Chí Minh | Rate',
   'the district gives way before the title passes 60 characters'
 );
 assert.equal(
@@ -101,7 +101,7 @@ assert.equal(
     provinceCode: 'hcm',
     locale: 'en',
   }),
-  'Adora Ben Thanh Hotel - hotel in Ho Chi Minh City | Rate.vn'
+  'Adora Ben Thanh Hotel - hotel in Ho Chi Minh City | Rate'
 );
 assert.equal(
   title({
@@ -111,7 +111,7 @@ assert.equal(
     provinceCode: 'hcm',
     locale: 'vi',
   }),
-  'Gong Cha Vietnam 118 Hồ Tùng Mậu Q.1 - quán cà phê | Rate.vn',
+  'Gong Cha Vietnam 118 Hồ Tùng Mậu Q.1 - quán cà phê | Rate',
   'a long name keeps the kind and drops the location'
 );
 const veryLong = 'A'.repeat(70);
@@ -122,7 +122,7 @@ assert.equal(
 );
 assert.deepEqual(
   buildPlaceTitleCandidates({ name: 'Somewhere', categorySlug: 'unknown' }),
-  ['Somewhere | Rate.vn', 'Somewhere'],
+  ['Somewhere | Rate', 'Somewhere'],
   'no kind and no location keeps the bare name'
 );
 assert.equal(formatPlaceKindLabel('cafes', 'en'), 'cafe');
@@ -330,7 +330,7 @@ assert.equal(
     address: '118\u0000 Hồ Tùng Mậu, Quận 1, TP. Hồ Chí Minh',
     locale: 'vi',
   }),
-  'Gong Cha Vietnam 118 Hồ Tùng Mậu Q.1 - quán cà phê | Rate.vn'
+  'Gong Cha Vietnam 118 Hồ Tùng Mậu Q.1 - quán cà phê | Rate'
 );
 assert.equal(
   title({
@@ -341,7 +341,7 @@ assert.equal(
     address: 'Quận Long Biên, Hà Nội',
     locale: 'vi',
   }),
-  'CAFE YÊN - quán cà phê Long Biên, Hà Nội | Rate.vn'
+  'CAFE YÊN - quán cà phê Long Biên, Hà Nội | Rate'
 );
 
 // --- #2249: descriptions read as a place, not a store ------------------
@@ -356,7 +356,7 @@ const viDesc = buildPlaceDescription({
 });
 assert.equal(
   viDesc,
-  'CAFE YÊN: quán cà phê tại Long Biên, Hà Nội. Đạt 4,5/5 sao từ đánh giá thật, đã lọc đánh giá ảo, trên Rate.vn.'
+  'CAFE YÊN: quán cà phê tại Long Biên, Hà Nội. Đạt 4,5/5 sao từ đánh giá thật, đã lọc đánh giá ảo, trên Rate.'
 );
 const noRating = buildPlaceDescription({
   name: 'Adora Ben Thanh Hotel',
@@ -384,7 +384,7 @@ assert.equal(
     ratingCount: 3,
     locale: 'en',
   }),
-  'Cafe: cafe in District 1, Ho Chi Minh City. Rated 4.5/5 stars from real reviews with fake ones filtered out, on Rate.vn.'
+  'Cafe: cafe in District 1, Ho Chi Minh City. Rated 4.5/5 stars from real reviews with fake ones filtered out, on Rate.'
 );
 // --- #3473: 0 reviews never promises reviews, in every locale ---------------------------
 for (const locale of ['vi', 'en'] as const) {
@@ -405,7 +405,7 @@ for (const locale of ['vi', 'en'] as const) {
       `${locale}/${String(ratingCount)}: no review promise: ${zero}`
     );
     assert.ok(!/[\u2013\u2014]/.test(zero), `${locale}: no em or en dash`);
-    assert.ok(zero.endsWith('Rate.vn.'), zero);
+    assert.ok(zero.endsWith('Rate.'), zero);
   }
   const some = buildPlaceDescription({
     name: 'Cafe',
@@ -430,7 +430,7 @@ assert.equal(
     ratingCount: 0,
     locale: 'en',
   }),
-  'Cafe: cafe in District 1, Ho Chi Minh City. See the address and details on Rate.vn.'
+  'Cafe: cafe in District 1, Ho Chi Minh City. See the address and details on Rate.'
 );
 assert.ok(
   buildPlaceDescription({
@@ -444,7 +444,7 @@ assert.ok(
 );
 assert.equal(
   buildPlaceDescription({ name: 'X', categorySlug: 'unknown', locale: 'vi' }),
-  'X. Xem địa chỉ và thông tin chi tiết trên Rate.vn.'
+  'X. Xem địa chỉ và thông tin chi tiết trên Rate.'
 );
 
 // --- #2250: JSON-LD address holds names, not importer codes ------------
@@ -873,7 +873,7 @@ assert.deepEqual(
       { name: 'Proto Cafe' }
     )
   ),
-  ['Proto Cafe | Rate.vn', 'Proto Cafe']
+  ['Proto Cafe | Rate', 'Proto Cafe']
 );
 assert.equal(
   buildPlaceDescription(
@@ -889,7 +889,7 @@ assert.equal(
       { name: 'Proto Cafe' }
     )
   ),
-  'Proto Cafe. Xem địa chỉ và thông tin chi tiết trên Rate.vn.'
+  'Proto Cafe. Xem địa chỉ và thông tin chi tiết trên Rate.'
 );
 assert.deepEqual(
   resolveCardPricePair(

@@ -101,7 +101,7 @@ describe('Versus page and StaticPageJsonLd breadcrumb SEO (DOS/Rate#3296)', () =
 
       // 1. Omitting breadcrumbItems keeps single WebPage JSON-LD without @graph.
       stubGetTranslations = async () => (key: string) =>
-        key === 'title' ? 'About Rate.vn' : 'Independent reviews in Vietnam';
+        key === 'title' ? 'About Rate' : 'Independent reviews in Vietnam';
 
       const plainHtml = renderToStaticMarkup(
         await StaticPageJsonLd({
@@ -117,7 +117,7 @@ describe('Versus page and StaticPageJsonLd breadcrumb SEO (DOS/Rate#3296)', () =
       assert.equal(plainScripts.length, 1);
       assert.equal(plainScripts[0]!['@type'], 'AboutPage');
       assert.equal('@graph' in plainScripts[0]!, false);
-      assert.equal(plainScripts[0]!.name, 'About Rate.vn');
+      assert.equal(plainScripts[0]!.name, 'About Rate');
       assert.equal(
         plainScripts[0]!.description,
         'Independent reviews in Vietnam'
@@ -157,11 +157,11 @@ describe('Versus page and StaticPageJsonLd breadcrumb SEO (DOS/Rate#3296)', () =
         {
           '@type': 'ListItem',
           position: 2,
-          name: 'Rate.vn',
+          name: 'Rate',
           item: `${SITE_URL}/privacy-policy`,
         },
       ]);
-      assert.equal(fallbackGraph[1]!.name, 'Rate.vn');
+      assert.equal(fallbackGraph[1]!.name, 'Rate');
       assert.equal(fallbackGraph[1]!.description, '');
 
       // 3. Throwing individual key lookup never crashes SSR.
@@ -181,7 +181,7 @@ describe('Versus page and StaticPageJsonLd breadcrumb SEO (DOS/Rate#3296)', () =
         })
       );
       const partialDoc = extractJsonLdScripts(partialThrowHtml)[0]!;
-      assert.equal(partialDoc.name, 'Rate.vn');
+      assert.equal(partialDoc.name, 'Rate');
       assert.equal(partialDoc.description, 'Safe description');
 
       // 4. Lone UTF-16 surrogates and control chars are sanitized on name, description, and breadcrumbs.
@@ -283,7 +283,7 @@ describe('Versus page and StaticPageJsonLd breadcrumb SEO (DOS/Rate#3296)', () =
         {
           '@type': 'ListItem',
           position: 2,
-          name: 'Rate.vn',
+          name: 'Rate',
           item: `${SITE_URL}/about-us`,
         },
       ]);

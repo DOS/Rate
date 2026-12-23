@@ -442,9 +442,11 @@ export function fitTitle(
   }
   const last = cleanedCandidates[cleanedCandidates.length - 1];
   if (!last) return '';
-  const suffixless = last.endsWith(' | Rate.vn')
-    ? last.slice(0, -10).trimEnd()
-    : last;
+  const suffixless = last.endsWith(' | Rate')
+    ? last.slice(0, -7).trimEnd()
+    : last.endsWith(' | Rate.vn')
+      ? last.slice(0, -10).trimEnd()
+      : last;
   if (suffixless && suffixless.length <= limit) {
     return suffixless;
   }
@@ -1023,7 +1025,7 @@ export function resolveEntityMetadataTitles(
       appendItem(chainCandidates, rawChainTitleShort);
     }
     if (safeName) {
-      appendItem(chainCandidates, `${safeName} | Rate.vn`);
+      appendItem(chainCandidates, `${safeName} | Rate`);
       const shortened = shortenName(safeName, MAX_TITLE_LENGTH, locale);
       if (shortened) appendItem(chainCandidates, shortened);
     }
@@ -1046,7 +1048,7 @@ export function resolveEntityMetadataTitles(
     });
   }
   if (safeName) {
-    appendItem(titleCandidates, `${safeName} | Rate.vn`);
+    appendItem(titleCandidates, `${safeName} | Rate`);
     // A long name keeps its size and storage when it is cut (DOS/Rate#2252).
     const shortened = shortenName(safeName, MAX_TITLE_LENGTH, locale);
     if (shortened) appendItem(titleCandidates, shortened);
@@ -1196,7 +1198,7 @@ export function siteJsonLd(
       {
         '@type': 'Organization',
         '@id': organizationId,
-        name: 'Rate.vn',
+        name: 'Rate',
         alternateName: 'Rate Vietnam',
         url: SITE_URL,
         description: safeOrgDescription,
@@ -1220,7 +1222,7 @@ export function siteJsonLd(
       {
         '@type': 'WebSite',
         '@id': `${SITE_URL}/#website`,
-        name: 'Rate.vn',
+        name: 'Rate',
         url: SITE_URL,
         description: safeDescription,
         inLanguage: safeLocale,
@@ -1253,7 +1255,7 @@ export function buildOgTruthCardImage(
   if (relPath === SHARE_IMAGE.url) {
     return SHARE_IMAGE;
   }
-  const safeAlt = cleanJsonLdText(ownProp(target, 'alt'), 160) || 'Rate.vn';
+  const safeAlt = cleanJsonLdText(ownProp(target, 'alt'), 160) || 'Rate';
   const isSocial = ownProp(target, 'format') === 'social';
   return {
     url: absoluteUrl(relPath),
@@ -1368,7 +1370,7 @@ export function defaultOpenGraph(locale: string) {
   const resolvedOgLocale = OG_LOCALES.get(cleanLocale) ?? 'vi_VN';
   return {
     type: 'website' as const,
-    siteName: 'Rate.vn',
+    siteName: 'Rate',
     locale: resolvedOgLocale,
     images: [SHARE_IMAGE],
   };
@@ -1754,7 +1756,7 @@ export function sanitizeVerifiedReviewJsonLdNodes(
  * Build up to `maxItems` (default 3) Schema.org `Review` nodes strictly on the
  * 1-5 star scale (`bestRating: 5`, `worstRating: 1`) from verified expert
  * citations (`author['@type'] = 'Organization'`), or 1 editorial summary
- * `Review` authored by `Rate.vn` when `expertRating10` + `expertSummary` exist
+ * `Review` authored by `Rate` when `expertRating10` + `expertSummary` exist
  * without usable individual citations (DOS/Rate#3870).
  */
 export function buildExpertReviewJsonLdNodes(
@@ -1858,7 +1860,7 @@ export function buildExpertReviewJsonLdNodes(
         '@type': 'Review' as const,
         author: {
           '@type': 'Organization' as const,
-          name: 'Rate.vn',
+          name: 'Rate',
         },
         reviewRating: {
           '@type': 'Rating' as const,

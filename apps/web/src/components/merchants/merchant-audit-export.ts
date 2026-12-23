@@ -559,7 +559,7 @@ export function buildMerchantAuditJson(
 ) {
   const f = sanitizeMerchantAuditFields(props);
   return {
-    source: 'Rate.vn seller risk summary',
+    source: 'Rate seller risk summary',
     exportedAt,
     merchant: {
       name: f.safeMerchantName,

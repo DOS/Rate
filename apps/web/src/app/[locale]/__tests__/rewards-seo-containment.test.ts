@@ -311,7 +311,7 @@ describe('/rewards SEO parity and @media screen containment (DOS/Rate#3968)', ()
         assert.ok(og, `[${locale}] openGraph must be defined`);
         assert.ok(tw, `[${locale}] twitter must be defined`);
         assert.equal(og.type, 'website');
-        assert.equal(og.siteName, 'Rate.vn');
+        assert.equal(og.siteName, 'Rate');
         assert.equal(og.locale, OG_LOCALE_BY_LANG[locale]);
         assert.equal(og.url, `${SITE_URL}/rewards`);
         assert.equal(og.title, expectedTitle);

@@ -831,7 +831,7 @@ describe('E-E-A-T & social card SEO parity (DOS/Rate#3778)', () => {
         },
       });
       const expectedHostileDesc =
-        'Independent lab scores and expert reviews from Hostile Lab on Rate.vn.';
+        'Independent lab scores and expert reviews from Hostile Lab on Rate.';
       const hostileExpertMeta = await reviewerMod.generateMetadata({
         params: Promise.resolve({ locale: 'en', slug: 'hostile-lab' }),
       });
@@ -868,7 +868,7 @@ describe('E-E-A-T & social card SEO parity (DOS/Rate#3778)', () => {
           recentExpertScores: [],
         });
         const expectedDegradedDesc =
-          'Independent lab scores and expert reviews from Degraded Lab on Rate.vn.';
+          'Independent lab scores and expert reviews from Degraded Lab on Rate.';
         const degradedMeta = await reviewerMod.generateMetadata({
           params: Promise.resolve({ locale: 'en', slug: 'degraded-lab' }),
         });

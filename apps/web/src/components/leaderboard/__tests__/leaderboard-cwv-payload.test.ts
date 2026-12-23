@@ -528,7 +528,7 @@ async function runTests() {
     radarIndex: new Map(),
     locale: 'en',
   });
-  assert.match(md, /### 🏆 Rate\.vn Leaderboard \(SMARTPHONES - Combined\)/);
+  assert.match(md, /### 🏆 Rate Leaderboard \(SMARTPHONES - Combined\)/);
   assert.match(md, /4\.6/);
   assert.doesNotMatch(md, /\/10/, 'Markdown export must never display /10');
 

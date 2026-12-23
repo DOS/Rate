@@ -56,7 +56,7 @@ describe('DOS/Rate#4502 AI Agent Discovery, Markdown 404, /mcp Page & OpenAPI Sc
     assert.equal(body.version, '1.0');
     assert.equal(typeof body.protocolVersion, 'string');
     assert.ok(body.protocolVersion.length > 0);
-    assert.equal(body.serverInfo.title, 'Rate.vn MCP Server');
+    assert.equal(body.serverInfo.title, 'Rate MCP Server');
     assert.equal(body.serverInfo.websiteUrl, 'https://rate.vn/mcp');
     assert.equal(body.transport.type, 'streamable-http');
     assert.equal(body.transport.endpoint, 'https://mcp.rate.vn');
@@ -200,7 +200,7 @@ describe('DOS/Rate#4502 AI Agent Discovery, Markdown 404, /mcp Page & OpenAPI Sc
       'text/markdown; charset=utf-8'
     );
     const mcpMdBody = await mcpMdRes.text();
-    assert.ok(mcpMdBody.includes('# Rate.vn MCP Server'));
+    assert.ok(mcpMdBody.includes('# Rate MCP Server'));
     assert.ok(mcpMdBody.includes('https://mcp.rate.vn'));
     assert.ok(mcpMdBody.includes('/.well-known/mcp/server-card.json'));
 
@@ -311,8 +311,8 @@ describe('DOS/Rate#4502 AI Agent Discovery, Markdown 404, /mcp Page & OpenAPI Sc
       });
       assert.ok(
         typeof meta.title === 'string' &&
-          meta.title.includes('Rate.vn MCP Server'),
-        `${locale} /mcp metadata title must contain "Rate.vn MCP Server"`
+          meta.title.includes('Rate MCP Server'),
+        `${locale} /mcp metadata title must contain "Rate MCP Server"`
       );
       assert.equal(meta.alternates?.canonical, 'https://rate.vn/mcp');
     }
@@ -340,7 +340,7 @@ describe('DOS/Rate#4502 AI Agent Discovery, Markdown 404, /mcp Page & OpenAPI Sc
 
     // /developers page checks
     for (const requiredToken of [
-      'Rate.vn API',
+      'Rate API',
       'id="versioning-policy"',
       'Deprecation',
       'Sunset',

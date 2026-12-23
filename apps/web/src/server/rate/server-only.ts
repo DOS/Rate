@@ -1,5 +1,5 @@
 /**
- * Audit T12: Server-only module boundary guard for Rate.vn Server Data Layer (`src/server/rate/*`).
+ * Audit T12: Server-only module boundary guard for Rate Server Data Layer (`src/server/rate/*`).
  * Prevents accidental import of server-side Supabase query modules in browser Client Components.
  */
 export function assertServerOnlyBoundary(moduleName = 'src/server/rate'): void {

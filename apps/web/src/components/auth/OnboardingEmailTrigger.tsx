@@ -197,7 +197,7 @@ function scheduleNonBlocking(task: () => void): () => void {
 }
 
 /**
- * Non-blocking first-login trigger for Rate.vn standalone onboarding email
+ * Non-blocking first-login trigger for Rate standalone onboarding email
  * (DOS/Rate#4427). Only dynamically loads the Supabase browser client when an
  * auth cookie is present, and deduplicates per user in sessionStorage.
  */

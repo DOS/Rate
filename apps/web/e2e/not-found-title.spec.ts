@@ -3,13 +3,13 @@ import { expect, test } from '@playwright/test';
 // Every 404 is titled as one, not with the site's default title
 // (DOS/Rate#877, WCAG 2.4.2).
 const TITLES = {
-  vi: 'Không tìm thấy trang | Rate.vn',
-  en: 'Page not found | Rate.vn',
+  vi: 'Không tìm thấy trang | Rate',
+  en: 'Page not found | Rate',
 };
 
 // Unknown paths get the static bilingual root 404 whatever the locale
 // cookie (DOS/Rate#1373, #1463, #2637).
-const ROOT_TITLE = 'Không tìm thấy trang | Page not found | Rate.vn';
+const ROOT_TITLE = 'Không tìm thấy trang | Page not found | Rate';
 for (const locale of Object.keys(TITLES)) {
   for (const path of ['/khong-ton-tai-abc', '/leaderboard/x']) {
     test(`${path} is titled as a 404 with the ${locale} cookie`, async ({

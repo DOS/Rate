@@ -9,14 +9,14 @@ export const dynamic = 'force-dynamic';
 
 const METADATA_BY_LOCALE = {
   vi: {
-    title: 'Cổng quản trị Doanh nghiệp | Rate.vn',
+    title: 'Cổng quản trị Doanh nghiệp | Rate',
     description:
-      'Đăng ký doanh nghiệp theo tên miền website, quản lý danh mục sản phẩm, dịch vụ, địa điểm liên kết và phản hồi đánh giá khách hàng trên Rate.vn.',
+      'Đăng ký doanh nghiệp theo tên miền website, quản lý danh mục sản phẩm, dịch vụ, địa điểm liên kết và phản hồi đánh giá khách hàng trên Rate.',
   },
   en: {
-    title: 'Business Owner Dashboard | Rate.vn',
+    title: 'Business Owner Dashboard | Rate',
     description:
-      'Register your business by official website domain, manage related products, services, and places, and reply officially to customer reviews on Rate.vn.',
+      'Register your business by official website domain, manage related products, services, and places, and reply officially to customer reviews on Rate.',
   },
 } as const;
 
