@@ -63,6 +63,7 @@ function makeMockAdminClient(options: {
   }>;
   deletedSubmissions?: Array<{ review_id: string }>;
   deletedSubmissionsError?: { code: string; message: string } | null;
+  onDeletedSubmissionsCutoff?: (col: string, cutoffIso: string) => void;
   rpcData?: unknown;
   rpcError?: { code: string; message: string } | null;
   onRpc?: (fn: string, args: Record<string, unknown>) => void;
@@ -123,11 +124,16 @@ function makeMockAdminClient(options: {
             return {
               eq() {
                 return {
-                  limit() {
-                    return Promise.resolve({
-                      data: options.deletedSubmissions ?? [],
-                      error: options.deletedSubmissionsError ?? null,
-                    });
+                  gt(col: string, cutoffIso: string) {
+                    options.onDeletedSubmissionsCutoff?.(col, cutoffIso);
+                    return {
+                      limit() {
+                        return Promise.resolve({
+                          data: options.deletedSubmissions ?? [],
+                          error: options.deletedSubmissionsError ?? null,
+                        });
+                      },
+                    };
                   },
                 };
               },
@@ -613,8 +619,10 @@ describe('community-review-moderation', () => {
     assert.equal(result.review.include_in_rating, false);
   });
 
-  test('queues resubmission when author has a recent deleted submission (blocks delete+resubmit bypass)', async () => {
+  test('queues resubmission when author has a recent deleted submission within 24h window', async () => {
     let rpcCalled = false;
+    let capturedCol = '';
+    let capturedCutoff = '';
     const adminClient = makeMockAdminClient({
       flagRow: {
         generation: 1,
@@ -625,11 +633,16 @@ describe('community-review-moderation', () => {
       deletedSubmissions: [
         { review_id: '99999999-9999-4999-8999-999999999999' },
       ],
+      onDeletedSubmissionsCutoff(col, cutoffIso) {
+        capturedCol = col;
+        capturedCutoff = cutoffIso;
+      },
       onRpc() {
         rpcCalled = true;
       },
     });
 
+    const beforeMs = Date.now();
     const result = await autoModerateCommunityReview(
       {
         reviewId: '11111111-1111-4111-8111-111111111111',
@@ -640,6 +653,13 @@ describe('community-review-moderation', () => {
       { adminClient }
     );
 
+    assert.equal(capturedCol, 'submitted_at');
+    const cutoffMs = Date.parse(capturedCutoff);
+    assert.ok(Number.isFinite(cutoffMs));
+    assert.ok(
+      Math.abs(beforeMs - 24 * 60 * 60 * 1000 - cutoffMs) < 5_000,
+      'cutoff should filter to the last 24 hours'
+    );
     assert.equal(rpcCalled, false);
     assert.equal(result.decision, 'queue');
     assert.equal(result.applied, false);

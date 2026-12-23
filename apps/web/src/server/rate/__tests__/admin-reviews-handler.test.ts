@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import { NextRequest } from 'next/server';
 import {
+  PUBLIC_REJECTION_REASONS,
   handleAdminReviewsGet,
   handleAdminReviewsPatch,
 } from '../admin-reviews-handler';
@@ -215,6 +216,7 @@ describe('admin/reviews handler', () => {
         action: 'approve',
         generation: 1,
         inputHash: 'abc123hash',
+        reason: 'INTERNAL MODERATOR NOTE - MUST NOT LEAK',
       }),
     });
 
@@ -259,6 +261,7 @@ describe('admin/reviews handler', () => {
       (capturedArgs as Record<string, unknown>).p_flag_category,
       null
     );
+    assert.equal((capturedArgs as Record<string, unknown>).p_reason, null);
     assert.equal(
       (capturedArgs as Record<string, unknown>).p_detector,
       COMMUNITY_MODERATION_DETECTOR
@@ -270,7 +273,7 @@ describe('admin/reviews handler', () => {
     assert.ok(flushedTags.length > 0);
   });
 
-  test('PATCH rejects review with category and reason', async () => {
+  test('PATCH rejects review with fixed public Vietnamese reason and ignores free-text reason', async () => {
     let capturedArgs: Record<string, unknown> | null = null;
     const req = new NextRequest('https://rate.vn/api/v1/rate/admin/reviews', {
       method: 'PATCH',
@@ -281,7 +284,7 @@ describe('admin/reviews handler', () => {
         generation: 1,
         inputHash: 'abc123hash',
         flagCategory: 'low_value_coin_spam',
-        reason: 'Off-topic coin farming copy',
+        reason: 'INTERNAL MODERATOR NOTE - DO NOT PUBLISH',
       }),
     });
 
@@ -295,7 +298,7 @@ describe('admin/reviews handler', () => {
           verdict: 'fake',
           flag_category: 'low_value_coin_spam',
           include_in_rating: false,
-          reason: 'Off-topic coin farming copy',
+          reason: PUBLIC_REJECTION_REASONS.low_value_coin_spam,
           helpfulness_weight: 0,
         },
       ],
@@ -316,7 +319,8 @@ describe('admin/reviews handler', () => {
     assert.equal(args.p_verdict, 'fake');
     assert.equal(args.p_include_in_rating, false);
     assert.equal(args.p_flag_category, 'low_value_coin_spam');
-    assert.equal(args.p_reason, 'Off-topic coin farming copy');
+    assert.equal(args.p_reason, PUBLIC_REJECTION_REASONS.low_value_coin_spam);
+    assert.notEqual(args.p_reason, 'INTERNAL MODERATOR NOTE - DO NOT PUBLISH');
   });
 
   test('PATCH returns 409 Conflict when generation or inputHash is stale', async () => {

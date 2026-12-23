@@ -6,7 +6,6 @@ import StarRating from '@/components/elementary/StarRating';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader } from '@/components/ui/card';
-import { Input } from '@/components/ui/input';
 
 const REVIEW_STATUS_FILTERS = [
   'pending',
@@ -70,7 +69,6 @@ interface ReviewModerationCopy {
   readonly emptyQueue: string;
   readonly approveButton: string;
   readonly rejectButton: string;
-  readonly reasonPlaceholder: string;
   readonly categoryLabel: string;
   readonly categoryOptions: Record<RejectionCategory, string>;
   readonly approvedNotice: string;
@@ -101,7 +99,6 @@ const COPY_BY_LOCALE: Record<'vi' | 'en', ReviewModerationCopy> = {
     emptyQueue: 'Không có đánh giá cộng đồng nào trong mục này.',
     approveButton: 'Duyệt và tính điểm',
     rejectButton: 'Từ chối',
-    reasonPlaceholder: 'Ghi chú kiểm duyệt (tùy chọn)...',
     categoryLabel: 'Lý do từ chối',
     categoryOptions: {
       seeding_fake: 'Seeding / Đánh giá ảo',
@@ -136,7 +133,6 @@ const COPY_BY_LOCALE: Record<'vi' | 'en', ReviewModerationCopy> = {
     emptyQueue: 'No community reviews in this queue.',
     approveButton: 'Approve & count',
     rejectButton: 'Reject',
-    reasonPlaceholder: 'Moderation note (optional)...',
     categoryLabel: 'Rejection category',
     categoryOptions: {
       seeding_fake: 'Seeding / Fake review',
@@ -178,7 +174,6 @@ export default function ReviewModerationConsole({
   const [reviews, setReviews] = useState<readonly AdminCommunityReview[]>([]);
   const [loading, setLoading] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
-  const [reasons, setReasons] = useState<Record<string, string>>({});
   const [categories, setCategories] = useState<
     Record<string, RejectionCategory>
   >({});
@@ -273,7 +268,6 @@ export default function ReviewModerationConsole({
     setBusyId(review.id);
     setNotice(null);
     try {
-      const reason = (reasons[review.id] ?? '').trim() || undefined;
       const flagCategory =
         action === 'reject'
           ? (categories[review.id] ?? 'seeding_fake')
@@ -290,7 +284,6 @@ export default function ReviewModerationConsole({
           action,
           generation: review.generation,
           inputHash: review.input_hash,
-          ...(reason ? { reason } : {}),
           ...(flagCategory ? { flagCategory } : {}),
         }),
       });
@@ -495,21 +488,7 @@ export default function ReviewModerationConsole({
                     </p>
                   )}
 
-                  <div className="flex flex-col gap-[8px] sm:flex-row sm:items-center">
-                    <Input
-                      type="text"
-                      maxLength={500}
-                      value={reasons[review.id] ?? ''}
-                      onChange={(event) =>
-                        setReasons((prev) => ({
-                          ...prev,
-                          [review.id]: event.target.value,
-                        }))
-                      }
-                      placeholder={copy.reasonPlaceholder}
-                      disabled={isBusy}
-                      className="flex-1"
-                    />
+                  <div className="flex flex-col gap-[8px] sm:flex-row sm:items-center sm:justify-end">
                     <select
                       aria-label={copy.categoryLabel}
                       value={categories[review.id] ?? 'seeding_fake'}
