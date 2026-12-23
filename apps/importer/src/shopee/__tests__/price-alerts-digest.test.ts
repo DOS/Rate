@@ -340,7 +340,11 @@ test('localized email renderer covers vi/en + fallback, escapes HTML, strips CRL
   assert.equal(viMail.locale, 'vi');
   assert.equal(viMail.subject.includes('\r'), false);
   assert.equal(viMail.subject.includes('\n'), false);
+  assert.ok(viMail.subject.startsWith('[Rate] '));
   assert.ok(viMail.subject.includes('Đáy giá 90 ngày'));
+  assert.ok(viMail.html.includes('CẢNH BÁO GIÁ RATE'));
+  assert.equal(viMail.html.includes('Rate.vn'), false);
+  assert.equal(viMail.html.includes('RATE.VN'), false);
   assert.equal(viMail.html.includes('<script>'), false);
   assert.equal(viMail.html.includes('<img'), false);
   assert.ok(viMail.html.includes('&lt;script&gt;alert(&quot;xss&quot;)&lt;/script&gt;'));
@@ -367,12 +371,16 @@ test('localized email renderer covers vi/en + fallback, escapes HTML, strips CRL
   assert.equal(enMail.locale, 'en');
   assert.ok(enMail.html.includes('28,000,000 VND'));
   assert.equal(enMail.html.includes('Verified 90-Day Price Floor (ATL)'), false);
+  assert.ok(enMail.subject.startsWith('[Rate] '));
+  assert.ok(enMail.html.includes('RATE PRICE ALERT'));
+  assert.equal(enMail.html.includes('Rate.vn'), false);
+  assert.equal(enMail.html.includes('RATE.VN'), false);
   assert.ok(
     enMail.text
       .split('\n')
       .some(
         line =>
-          line === 'View verified offers on Rate.vn: https://rate.vn/smartphones/galaxy-s26-ultra'
+          line === 'View verified offers on Rate: https://rate.vn/smartphones/galaxy-s26-ultra'
       )
   );
 

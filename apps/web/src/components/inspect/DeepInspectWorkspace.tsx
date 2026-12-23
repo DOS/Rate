@@ -17,6 +17,7 @@ import {
 } from '@/lib/merchant-risk-tone';
 import {
   discountVerdictCopy,
+  resolveInspectDiscountBadgeTone,
   type VerdictTranslator,
 } from '@/lib/discount-verdict-copy';
 import { cancelUnreadResponseBody } from '@/lib/fetch-response';
@@ -3507,42 +3508,73 @@ export default function DeepInspectWorkspace({
                             />
                             {t('implausiblyLowBadge')}
                           </Badge>
-                        ) : discount?.verdict === 'fake_discount' ? (
-                          <Badge
-                            variant="danger"
-                            className="max-w-full self-center text-left whitespace-normal"
-                          >
-                            <InspectIcon
-                              name="exclamationTriangleFill"
-                              aria-hidden="true"
-                            />
-                            {t('fakeSaleWarning')}
-                          </Badge>
-                        ) : discount?.verdict === 'suspicious_discount' ? (
-                          <Badge
-                            variant="warning"
-                            className="max-w-full self-center text-left whitespace-normal"
-                          >
-                            <InspectIcon
-                              name="exclamationTriangleFill"
-                              aria-hidden="true"
-                            />
-                            {
-                              discountVerdictCopy(tVerdict, discount, locale)
-                                .label
-                            }
-                          </Badge>
                         ) : discount ? (
-                          <Badge
-                            variant="success"
-                            className="max-w-full self-center text-left whitespace-normal"
-                          >
-                            <InspectIcon
-                              name="checkCircleFill"
-                              aria-hidden="true"
-                            />
-                            {t('genuineDiscountBadge')}
-                          </Badge>
+                          (() => {
+                            const badgeTone =
+                              resolveInspectDiscountBadgeTone(discount);
+                            if (badgeTone === 'danger') {
+                              return (
+                                <Badge
+                                  variant="danger"
+                                  className="max-w-full self-center text-left whitespace-normal"
+                                >
+                                  <InspectIcon
+                                    name="exclamationTriangleFill"
+                                    aria-hidden="true"
+                                  />
+                                  {t('fakeSaleWarning')}
+                                </Badge>
+                              );
+                            }
+                            if (badgeTone === 'warning') {
+                              return (
+                                <Badge
+                                  variant="warning"
+                                  className="max-w-full self-center text-left whitespace-normal"
+                                >
+                                  <InspectIcon
+                                    name="exclamationTriangleFill"
+                                    aria-hidden="true"
+                                  />
+                                  {
+                                    discountVerdictCopy(
+                                      tVerdict,
+                                      discount,
+                                      locale
+                                    ).label
+                                  }
+                                </Badge>
+                              );
+                            }
+                            if (badgeTone === 'success') {
+                              return (
+                                <Badge
+                                  variant="success"
+                                  className="max-w-full self-center text-left whitespace-normal"
+                                >
+                                  <InspectIcon
+                                    name="checkCircleFill"
+                                    aria-hidden="true"
+                                  />
+                                  {t('genuineDiscountBadge')}
+                                </Badge>
+                              );
+                            }
+                            return (
+                              <Badge
+                                variant="secondary"
+                                className="max-w-full self-center text-left whitespace-normal"
+                              >
+                                {discount.verdict === 'genuine_deal'
+                                  ? t('limitedPriceHistoryBadge')
+                                  : discountVerdictCopy(
+                                      tVerdict,
+                                      discount,
+                                      locale
+                                    ).label}
+                              </Badge>
+                            );
+                          })()
                         ) : matchedOfferUnavailable ? (
                           <Badge
                             variant="secondary"

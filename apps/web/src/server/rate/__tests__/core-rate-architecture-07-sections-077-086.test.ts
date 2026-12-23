@@ -486,7 +486,8 @@ async function runPart07() {
       'utf8'
     );
     assert.ok(
-      deepInspectSrc.includes("discount?.verdict === 'suspicious_discount'") &&
+      deepInspectSrc.includes('resolveInspectDiscountBadgeTone(discount)') &&
+        deepInspectSrc.includes("badgeTone === 'warning'") &&
         deepInspectSrc.includes('o.merchant?.platform') &&
         deepInspectSrc.includes('priceHistory?.byOffer?.[o.id]') &&
         deepInspectSrc.includes('resolveCompareExpertRating10'),

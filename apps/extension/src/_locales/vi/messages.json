@@ -1,18 +1,18 @@
 {
   "extName": {
-    "message": "Rate.vn - So Sánh Giá, Lịch Sử Giá & Lọc Đánh Giá Ảo AI"
+    "message": "Rate - So Sánh Giá, Lịch Sử Giá & Lọc Đánh Giá Ảo AI"
   },
   "extDescription": {
     "message": "Xem lịch sử giá 90 ngày, phát hiện giảm giá ảo, tìm nơi bán rẻ hơn, lọc đánh giá ảo bằng AI trên 22 sàn và chuỗi bán lẻ Việt Nam."
   },
   "actionTitle": {
-    "message": "Mở bảng phân tích giá & độ tin cậy Rate.vn"
+    "message": "Mở bảng phân tích giá & độ tin cậy Rate"
   },
   "langCode": {
     "message": "vi"
   },
   "panelTitle": {
-    "message": "Rate.vn - Trợ Lý Lịch Sử Giá & Chống Giảm Giá Ảo"
+    "message": "Rate - Trợ Lý Lịch Sử Giá & Chống Giảm Giá Ảo"
   },
   "refresh": {
     "message": "Làm mới"
@@ -53,7 +53,7 @@
     "message": "Đóng góp phát hiện sản phẩm mới (chỉ khi bạn bật):"
   },
   "optInBody": {
-    "message": "Khi bật, mỗi tin bán bạn mở còn được gửi vào hàng đợi kiểm duyệt độc lập của Rate.vn với: sàn, mã sản phẩm, mã gian hàng, URL đã cắt tham số theo dõi, mã SKU của phân loại, phiên bản đang chọn, giá bán, giá gốc, tình trạng và số lượng còn hàng, thời điểm bạn thấy giá, phiên bản tiện ích, kèm một mã người đóng góp ngẫu nhiên của lượt cài này. Máy chủ tính và giữ mã băm dải mạng của bạn (không phải IP) trong 28 ngày, giữ tin đã gửi 180 ngày, và có thể kiểm tra lại tin bán đó trên sàn. Tắt đóng góp là xóa mã đó và mọi tin đã gửi. Không kèm tài khoản, tên, email hay cookie."
+    "message": "Khi bật, mỗi tin bán bạn mở còn được gửi vào hàng đợi kiểm duyệt độc lập của Rate với: sàn, mã sản phẩm, mã gian hàng, URL đã cắt tham số theo dõi, mã SKU của phân loại, phiên bản đang chọn, giá bán, giá gốc, tình trạng và số lượng còn hàng, thời điểm bạn thấy giá, phiên bản tiện ích, kèm một mã người đóng góp ngẫu nhiên của lượt cài này. Máy chủ tính và giữ mã băm dải mạng của bạn (không phải IP) trong 28 ngày, giữ tin đã gửi 180 ngày, và có thể kiểm tra lại tin bán đó trên sàn. Tắt đóng góp là xóa mã đó và mọi tin đã gửi. Không kèm tài khoản, tên, email hay cookie."
   },
   "crowdFieldPlatform": {
     "message": "sàn"
@@ -86,7 +86,7 @@
     "message": "số lượt đánh giá"
   },
   "apiBaseLabel": {
-    "message": "Địa chỉ máy chủ Rate.vn:"
+    "message": "Địa chỉ máy chủ Rate:"
   },
   "notAvailable": {
     "message": "Chưa có"
@@ -197,16 +197,16 @@
     "message": "Chuyên gia: Chưa có đánh giá"
   },
   "notFoundTitle": {
-    "message": "Chưa có sản phẩm này trên Rate.vn"
+    "message": "Chưa có sản phẩm này trên Rate"
   },
   "notFoundAccessory": {
-    "message": "Đây có vẻ là phụ kiện hoặc linh kiện. Rate.vn chưa so sánh giá cho loại hàng này."
+    "message": "Đây có vẻ là phụ kiện hoặc linh kiện. Rate chưa so sánh giá cho loại hàng này."
   },
   "notFoundNoData": {
-    "message": "Rate.vn chưa có dữ liệu giá và đánh giá cho sản phẩm này."
+    "message": "Rate chưa có dữ liệu giá và đánh giá cho sản phẩm này."
   },
   "notFoundSearch": {
-    "message": "Tìm trên Rate.vn"
+    "message": "Tìm trên Rate"
   },
   "lookupErrorTitle": {
     "message": "Chưa tra cứu được"
@@ -223,10 +223,10 @@
     "message": "Bạn tra cứu hơi nhanh, hãy thử lại sau một lát."
   },
   "lookupErrorServer": {
-    "message": "Rate.vn đang gặp sự cố, thử lại sau."
+    "message": "Rate đang gặp sự cố, thử lại sau."
   },
   "lookupErrorNetwork": {
-    "message": "Không kết nối được Rate.vn. Kiểm tra mạng rồi thử lại."
+    "message": "Không kết nối được Rate. Kiểm tra mạng rồi thử lại."
   },
   "lookupErrorOther": {
     "message": "Không tra cứu được sản phẩm này lúc này."
@@ -312,7 +312,7 @@
     "message": "Điểm benchmark tự động"
   },
   "pillDismissAria": {
-    "message": "Ẩn thanh Rate.vn cho sản phẩm này"
+    "message": "Ẩn thanh Rate cho sản phẩm này"
   },
   "pillDismissTooltip": {
     "message": "Ẩn cho sản phẩm này"
@@ -684,7 +684,7 @@
     }
   },
   "linkDetail": {
-    "message": "Xem Trên Rate.vn"
+    "message": "Xem Trên Rate"
   },
   "linkCompare": {
     "message": "So Sánh Cấu Hình"
@@ -832,16 +832,16 @@
     }
   },
   "onboardingTitle": {
-    "message": "Rate.vn đã sẵn sàng"
+    "message": "Rate đã sẵn sàng"
   },
   "onboardingLookup": {
-    "message": "Trên trang sản phẩm của 22 sàn được hỗ trợ, tiện ích gửi cho Rate.vn sàn, URL đã bỏ tham số, tên, mã sản phẩm và mã gian hàng, phiên bản, giá bán và giá gốc để tra lịch sử giá. Không cần tài khoản."
+    "message": "Trên trang sản phẩm của 22 sàn được hỗ trợ, tiện ích gửi cho Rate sàn, URL đã bỏ tham số, tên, mã sản phẩm và mã gian hàng, phiên bản, giá bán và giá gốc để tra lịch sử giá. Không cần tài khoản."
   },
   "onboardingQuestion": {
     "message": "Bạn có muốn đóng góp các tin bán bạn xem không?"
   },
   "onboardingNothingYet": {
-    "message": "Mặc định tắt. Bạn đổi được bất cứ lúc nào: bấm biểu tượng Rate.vn để mở bảng bên cạnh, mục \"Đóng góp phát hiện sản phẩm mới\"."
+    "message": "Mặc định tắt. Bạn đổi được bất cứ lúc nào: bấm biểu tượng Rate để mở bảng bên cạnh, mục \"Đóng góp phát hiện sản phẩm mới\"."
   },
   "onboardingNo": {
     "message": "Không, cảm ơn"
@@ -862,7 +862,7 @@
     "message": "Chính sách bảo mật"
   },
   "onboardingOptInBody": {
-    "message": "Nếu bạn chọn \"Có\", mỗi tin bán bạn mở còn được gửi vào hàng đợi kiểm duyệt của Rate.vn với: sàn, mã sản phẩm, mã gian hàng, URL đã cắt tham số theo dõi, mã SKU của phân loại, phiên bản đang chọn, giá bán, giá gốc, tình trạng và số lượng còn hàng, thời điểm bạn thấy giá, phiên bản tiện ích, kèm một mã người đóng góp ngẫu nhiên của lượt cài này. Máy chủ tính và giữ mã băm dải mạng của bạn (không phải IP) trong 28 ngày, giữ tin đã gửi 180 ngày, và có thể kiểm tra lại tin bán đó trên sàn. Tắt đóng góp là xóa mã đó và mọi tin đã gửi. Không kèm tài khoản, tên, email hay cookie."
+    "message": "Nếu bạn chọn \"Có\", mỗi tin bán bạn mở còn được gửi vào hàng đợi kiểm duyệt của Rate với: sàn, mã sản phẩm, mã gian hàng, URL đã cắt tham số theo dõi, mã SKU của phân loại, phiên bản đang chọn, giá bán, giá gốc, tình trạng và số lượng còn hàng, thời điểm bạn thấy giá, phiên bản tiện ích, kèm một mã người đóng góp ngẫu nhiên của lượt cài này. Máy chủ tính và giữ mã băm dải mạng của bạn (không phải IP) trong 28 ngày, giữ tin đã gửi 180 ngày, và có thể kiểm tra lại tin bán đó trên sàn. Tắt đóng góp là xóa mã đó và mọi tin đã gửi. Không kèm tài khoản, tên, email hay cookie."
   },
   "observationFieldSku": {
     "message": "mã SKU của phân loại"
@@ -883,7 +883,7 @@
     "message": "mã băm dải mạng của bạn (không phải IP)"
   },
   "checkoutGuardRegionAria": {
-    "message": "Cảnh báo giá giỏ hàng Rate.vn"
+    "message": "Cảnh báo giá giỏ hàng Rate"
   },
   "checkoutGuardTitle": {
     "message": "Cảnh báo giá giỏ hàng"
@@ -906,7 +906,7 @@
     }
   },
   "checkoutGuardMarkupTrap": {
-    "message": "Giá trong giỏ cao hơn +$PCT$% so với giá chuẩn xác minh trên Rate.vn ($MEDIAN$).",
+    "message": "Giá trong giỏ cao hơn +$PCT$% so với giá chuẩn xác minh trên Rate ($MEDIAN$).",
     "placeholders": {
       "pct": {
         "content": "$1"
@@ -917,7 +917,7 @@
     }
   },
   "checkoutGuardCompareCta": {
-    "message": "Đối chiếu trên Rate.vn"
+    "message": "Đối chiếu trên Rate"
   },
   "checkoutGuardToggleTitle": {
     "message": "Cảnh báo bẫy giá tại giỏ hàng (22 sàn):"
@@ -961,7 +961,7 @@
     }
   },
   "pinnedAlertEmailCta": {
-    "message": "Nhận Email trên Rate.vn"
+    "message": "Nhận Email trên Rate"
   },
   "pinnedAlertUnpinShort": {
     "message": "Bỏ ghim"
@@ -1041,7 +1041,7 @@
     "message": "Đã ghi nhận báo cáo (cảnh báo hiện công khai từ 3 người độc lập)."
   },
   "baitReportAuthCta": {
-    "message": "Đăng nhập Rate.vn để gửi báo cáo"
+    "message": "Đăng nhập Rate để gửi báo cáo"
   },
   "baitReportEligibilityErr": {
     "message": "Cần tài khoản đã xác thực từ 7 ngày trở lên."
@@ -1086,12 +1086,12 @@
     "message": "Link không hợp lệ. Vui lòng dán đường dẫn https:// công khai."
   },
   "socialLinkAuthRequired": {
-    "message": "Cần đăng nhập Rate.vn để gửi link đánh giá."
+    "message": "Cần đăng nhập Rate để gửi link đánh giá."
   },
   "socialLinkSignInCta": {
     "message": "Đăng nhập"
   },
   "socialLinkNetworkError": {
-    "message": "Không thể kết nối tới Rate.vn. Vui lòng thử lại."
+    "message": "Không thể kết nối tới Rate. Vui lòng thử lại."
   }
 }

@@ -1,0 +1,298 @@
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { NextIntlClientProvider } from 'next-intl';
+import {
+  AppRouterContext,
+  type AppRouterInstance,
+} from 'next/dist/shared/lib/app-router-context.shared-runtime';
+import enMessages from '../../../../locales/en.json';
+import viMessages from '../../../../locales/vi.json';
+import { pickClientMessages } from '../../../lib/client-messages';
+import { EMPTY_RADAR_SIGNAL } from '../../../lib/deal-radar';
+import {
+  parseEcommerceUrlOrQuery,
+  type MerchantOffer,
+  type OfferDiscountAnalysis,
+  type UrlInspectionResult,
+} from '../../../lib/rate-domain';
+import DeepInspectSsrFacade from '../DeepInspectSsrFacade';
+import DeepInspectWorkspace from '../DeepInspectWorkspace';
+
+const LOCALES = ['vi', 'en'] as const;
+
+const mockRouter: AppRouterInstance = {
+  back: () => {},
+  forward: () => {},
+  refresh: () => {},
+  push: () => {},
+  replace: () => {},
+  prefetch: () => {},
+  bfcacheId: 'test-inspect-verdict-badge-4683',
+};
+
+const IntlProvider = NextIntlClientProvider as React.ComponentType<{
+  locale: string;
+  messages: Record<string, unknown>;
+  timeZone: string;
+  children?: React.ReactNode;
+}>;
+
+function makeOffer(priceCurrent: number): MerchantOffer {
+  return {
+    id: 'offer-main',
+    platform: 'shopee',
+    title: 'iPhone 16 128GB',
+    price_current: priceCurrent,
+    price_original: priceCurrent + 3_000_000,
+    stock: 10,
+    rating_star: 4.8,
+    rating_count: 30,
+    url: 'https://shopee.vn/item-i.2259.1001',
+    availability: 'in_stock',
+    merchant: {
+      id: 'merchant-main',
+      name: 'Shopee Mall Store',
+      platform: 'shopee',
+      is_official: true,
+      rating_star: 4.8,
+      follower_count: 5000,
+      location: 'VN',
+      risk_score: 10,
+      dosafe_risk_score: 10,
+      review_risk_score: 12,
+      review_risk_breakdown: { total_reviews: 40 },
+    },
+  } as unknown as MerchantOffer;
+}
+
+function makeInspection(
+  discountAnalysis: OfferDiscountAnalysis
+): UrlInspectionResult {
+  const offer = makeOffer(discountAnalysis.price_current);
+  return {
+    parsed: parseEcommerceUrlOrQuery(offer.url),
+    matched: true,
+    matchedBy: 'url',
+    masterProduct: {
+      id: 'master-iphone-16',
+      slug: 'iphone-16-128gb',
+      name: 'Apple iPhone 16 128GB',
+      brand: 'Apple',
+      category: 'smartphones',
+      min_price: discountAnalysis.price_current,
+      max_price: discountAnalysis.historical_max_price,
+      avg_rating: 4.7,
+      review_count: 40,
+      key_specs: {},
+      metadata: { category_slug: 'smartphones' },
+    } as unknown as NonNullable<UrlInspectionResult['masterProduct']>,
+    matchedOffer: offer,
+    allOffers: [offer],
+    discountAnalysis,
+    priceHistory: {
+      points: [],
+      byOffer: {},
+      lowestEverPrice: discountAnalysis.historical_min_price,
+      lowestEverDate: '2026-11-28T00:00:00Z',
+      lowestEverMerchant: 'Shopee Mall Store',
+      highestEverPrice: discountAnalysis.historical_max_price,
+      currentMinPrice: discountAnalysis.price_current,
+      fakeDiscountCount: 0,
+      genuineDealCount: discountAnalysis.verdict === 'genuine_deal' ? 1 : 0,
+    },
+    radarSignal: { ...EMPTY_RADAR_SIGNAL },
+    suggestions: [],
+    error: null,
+  } as unknown as UrlInspectionResult;
+}
+
+function renderBothViews(
+  locale: (typeof LOCALES)[number],
+  inspection: UrlInspectionResult
+): { workspaceHtml: string; facadeHtml: string } {
+  const fullMessages = locale === 'vi' ? viMessages : enMessages;
+  const clientMessages = pickClientMessages(fullMessages, 'inspect');
+  const workspaceHtml = renderToStaticMarkup(
+    React.createElement(
+      AppRouterContext.Provider,
+      { value: mockRouter },
+      React.createElement(
+        IntlProvider,
+        { locale, messages: clientMessages, timeZone: 'Asia/Ho_Chi_Minh' },
+        React.createElement(DeepInspectWorkspace, {
+          initialQuery: 'https://shopee.vn/item-i.2259.1001',
+          initialInspection: inspection,
+        })
+      )
+    )
+  );
+  const facadeHtml = renderToStaticMarkup(
+    React.createElement(
+      IntlProvider,
+      {
+        locale,
+        messages: fullMessages as Record<string, unknown>,
+        timeZone: 'Asia/Ho_Chi_Minh',
+      },
+      React.createElement(DeepInspectSsrFacade, {
+        initialQuery: 'https://shopee.vn/item-i.2259.1001',
+        initialInspection: inspection,
+        locale,
+      })
+    )
+  );
+  return { workspaceHtml, facadeHtml };
+}
+
+describe('/inspect verdict badge tone & median wording polish (#4683)', () => {
+  it('renders green success badge ONLY for genuine_deal with observation_count >= 2', () => {
+    const discount: OfferDiscountAnalysis = {
+      product_id: 'offer-main',
+      merchant_name: 'Shopee Mall Store',
+      platform: 'shopee',
+      price_current: 19_990_000,
+      price_original: 24_990_000,
+      claimed_discount_pct: 20,
+      real_discount_vs_median_pct: 12,
+      historical_min_price: 19_500_000,
+      historical_max_price: 24_000_000,
+      historical_median_price: 22_000_000,
+      observation_count: 2,
+      verdict: 'genuine_deal',
+      badge_label: 'genuine_deal',
+      explanation: 'Genuine deal',
+    };
+    const inspection = makeInspection(discount);
+
+    for (const locale of LOCALES) {
+      const msgs = locale === 'vi' ? viMessages : enMessages;
+      const { workspaceHtml, facadeHtml } = renderBothViews(locale, inspection);
+      for (const [name, html] of [
+        ['DeepInspectWorkspace', workspaceHtml],
+        ['DeepInspectSsrFacade', facadeHtml],
+      ] as const) {
+        assert.ok(
+          html.includes('bg-status-good-bg') &&
+            html.includes(msgs.inspect.genuineDiscountBadge),
+          `${locale} ${name}: genuine_deal with observation_count >= 2 must render green success genuineDiscountBadge`
+        );
+      }
+    }
+  });
+
+  it('uses neutral secondary badge with discountVerdictCopy label for normal_price (including above median)', () => {
+    const discount: OfferDiscountAnalysis = {
+      product_id: 'offer-main',
+      merchant_name: 'Shopee Mall Store',
+      platform: 'shopee',
+      price_current: 23_500_000,
+      price_original: null,
+      claimed_discount_pct: 0,
+      real_discount_vs_median_pct: -6.8,
+      historical_min_price: 20_000_000,
+      historical_max_price: 24_000_000,
+      historical_median_price: 22_000_000,
+      observation_count: 8,
+      verdict: 'normal_price',
+      badge_label: 'normal_price',
+      explanation: 'Normal price',
+    };
+    const inspection = makeInspection(discount);
+
+    for (const locale of LOCALES) {
+      const msgs = locale === 'vi' ? viMessages : enMessages;
+      const { workspaceHtml, facadeHtml } = renderBothViews(locale, inspection);
+      for (const [name, html] of [
+        ['DeepInspectWorkspace', workspaceHtml],
+        ['DeepInspectSsrFacade', facadeHtml],
+      ] as const) {
+        assert.equal(
+          html.includes(msgs.inspect.genuineDiscountBadge),
+          false,
+          `${locale} ${name}: normal_price must NOT show genuineDiscountBadge`
+        );
+        assert.equal(
+          html.includes('bg-status-good-bg'),
+          false,
+          `${locale} ${name}: normal_price must NOT render green success badge`
+        );
+        assert.ok(
+          html.includes(
+            `bg-surface text-fg-secondary border-border-strong max-w-full self-center text-left whitespace-normal">${msgs.priceVerdict.labelNormal}</span>`
+          ),
+          `${locale} ${name}: normal_price must render neutral secondary badge with labelNormal`
+        );
+      }
+    }
+  });
+
+  it('requires observation_count >= 2 before claiming a green price-history match on genuine_deal', () => {
+    const discount: OfferDiscountAnalysis = {
+      product_id: 'offer-main',
+      merchant_name: 'Shopee Mall Store',
+      platform: 'shopee',
+      price_current: 19_990_000,
+      price_original: 24_990_000,
+      claimed_discount_pct: 20,
+      real_discount_vs_median_pct: 12,
+      historical_min_price: 19_990_000,
+      historical_max_price: 19_990_000,
+      historical_median_price: 19_990_000,
+      observation_count: 1,
+      verdict: 'genuine_deal',
+      badge_label: 'genuine_deal',
+      explanation: 'Single observation',
+    };
+    const inspection = makeInspection(discount);
+
+    for (const locale of LOCALES) {
+      const msgs = locale === 'vi' ? viMessages : enMessages;
+      const { workspaceHtml, facadeHtml } = renderBothViews(locale, inspection);
+      for (const [name, html] of [
+        ['DeepInspectWorkspace', workspaceHtml],
+        ['DeepInspectSsrFacade', facadeHtml],
+      ] as const) {
+        assert.equal(
+          html.includes(msgs.inspect.genuineDiscountBadge),
+          false,
+          `${locale} ${name}: observation_count=1 must NOT show genuineDiscountBadge`
+        );
+        assert.equal(
+          html.includes('bg-status-good-bg'),
+          false,
+          `${locale} ${name}: observation_count=1 must NOT render green success badge`
+        );
+        assert.ok(
+          html.includes(
+            `bg-surface text-fg-secondary border-border-strong max-w-full self-center text-left whitespace-normal">${msgs.inspect.limitedPriceHistoryBadge}</span>`
+          ),
+          `${locale} ${name}: observation_count=1 must render neutral secondary badge with limitedPriceHistoryBadge`
+        );
+        assert.equal(
+          html.includes(`>${msgs.priceVerdict.labelGenuine}</span>`),
+          false,
+          `${locale} ${name}: observation_count=1 must NOT claim labelGenuine`
+        );
+        assert.equal(
+          html.includes(`>${msgs.priceVerdict.labelHistoricLow}</span>`),
+          false,
+          `${locale} ${name}: observation_count=1 must NOT claim labelHistoricLow`
+        );
+      }
+    }
+  });
+
+  it('uses "Dưới giá trung vị" in vi.json radarBelowMedianPillCurrency', () => {
+    assert.ok(
+      viMessages.inspect.radarBelowMedianPillCurrency.startsWith(
+        'Dưới giá trung vị:'
+      )
+    );
+    assert.equal(
+      viMessages.inspect.radarBelowMedianPillCurrency.includes('trung bình'),
+      false
+    );
+  });
+});

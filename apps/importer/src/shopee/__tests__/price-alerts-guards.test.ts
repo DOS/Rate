@@ -320,7 +320,7 @@ test('alert-mailer survives revoked Proxy thrown from fetchImpl and throwing get
   const throwingProductName = withThrowingGetter({ ...base }, 'productName');
   const rendered = renderPriceAlertEmail(throwingProductName);
   assert.equal(rendered.locale, 'vi');
-  assert.ok(rendered.subject.includes('Rate.vn Product'));
+  assert.ok(rendered.subject.includes('Rate Product'));
   const parsedUnsub = new URL(rendered.unsubscribeUrl);
   assert.equal(parsedUnsub.protocol, 'https:');
   assert.equal(parsedUnsub.pathname, '/api/v1/rate/watchlist/unsubscribe');

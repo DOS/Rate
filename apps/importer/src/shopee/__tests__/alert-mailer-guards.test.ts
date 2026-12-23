@@ -230,7 +230,7 @@ test('renderPriceAlertEmail rejects non-plain objects, survives throwing getters
   );
   assert.equal(renderedFallback.locale, 'vi');
   assert.ok(renderedFallback.unsubscribeUrl.startsWith('https://rate.vn/'));
-  assert.ok(renderedFallback.html.includes('Rate.vn Product'));
+  assert.ok(renderedFallback.html.includes('Rate Product'));
   assert.ok(renderedFallback.html.includes('Verified Merchant'));
   assert.equal(renderedFallback.html.includes('ATL'), false);
 
