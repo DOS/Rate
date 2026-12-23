@@ -599,6 +599,7 @@ export async function PATCH(
           ? (safeGetOwn(rpcData, 'reason') as string)
           : null,
       rateClient: auth.rateClient,
+      allowAutoApprove: false,
     });
 
     if (!modResult.revalidated && (masterId || itemId)) {

@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { RouteUiIcon } from '@/components/elementary/RouteUiIcon';
 import StarRating from '@/components/elementary/StarRating';
 import { Badge } from '@/components/ui/badge';
@@ -175,9 +175,16 @@ export default function ReviewModerationConsole({
     readonly kind: 'success' | 'error' | 'info';
     readonly message: string;
   } | null>(null);
+  const requestSeqRef = useRef(0);
+  const abortRef = useRef<AbortController | null>(null);
 
   const fetchReviews = useCallback(
     async (filter: ReviewStatusFilter) => {
+      abortRef.current?.abort();
+      const controller = new AbortController();
+      abortRef.current = controller;
+      const reqSeq = ++requestSeqRef.current;
+
       setLoading(true);
       try {
         const res = await fetch(
@@ -188,8 +195,10 @@ export default function ReviewModerationConsole({
               'X-Rate-Moderation-Secret': secret,
             },
             cache: 'no-store',
+            signal: controller.signal,
           }
         );
+        if (reqSeq !== requestSeqRef.current) return;
         if (res.status === 401) {
           onAuthLocked?.(copy.unauthorizedError);
           return;
@@ -199,6 +208,7 @@ export default function ReviewModerationConsole({
           data?: { reviews?: AdminCommunityReview[] };
           error?: string;
         } | null;
+        if (reqSeq !== requestSeqRef.current) return;
         if (!res.ok || !json?.ok) {
           setNotice({
             kind: 'error',
@@ -211,10 +221,19 @@ export default function ReviewModerationConsole({
           : [];
         setReviews(nextList);
         onCountChange?.(nextList.length);
-      } catch {
+      } catch (err) {
+        if (
+          controller.signal.aborted ||
+          (err instanceof DOMException && err.name === 'AbortError') ||
+          reqSeq !== requestSeqRef.current
+        ) {
+          return;
+        }
         setNotice({ kind: 'error', message: copy.genericError });
       } finally {
-        setLoading(false);
+        if (reqSeq === requestSeqRef.current) {
+          setLoading(false);
+        }
       }
     },
     [
@@ -228,6 +247,9 @@ export default function ReviewModerationConsole({
 
   useEffect(() => {
     void fetchReviews(statusFilter);
+    return () => {
+      abortRef.current?.abort();
+    };
   }, [fetchReviews, statusFilter]);
 
   const handleModerate = async (
@@ -403,20 +425,7 @@ export default function ReviewModerationConsole({
 
                   {review.target_title && (
                     <div className="text-[13px] text-fg-secondary">
-                      {review.target_slug ? (
-                        <a
-                          href={`/${locale}/products/${review.target_slug}`}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="font-medium underline underline-offset-2"
-                        >
-                          {review.target_title}
-                        </a>
-                      ) : (
-                        <span className="font-medium">
-                          {review.target_title}
-                        </span>
-                      )}
+                      <span className="font-medium">{review.target_title}</span>
                     </div>
                   )}
                 </CardHeader>

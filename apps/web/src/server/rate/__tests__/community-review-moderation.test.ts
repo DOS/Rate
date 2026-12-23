@@ -43,9 +43,24 @@ function makeMockAdminClient(options: {
     generation: number;
     input_hash: string;
     verdict: string;
+    flag_category?: string | null;
     include_in_rating: boolean;
+    reason?: string | null;
   } | null;
   flagError?: { code: string; message: string } | null;
+  storedReview?: {
+    author_name: string;
+    rating_star: number;
+    rating_exact: number | null;
+    comment: string | null;
+    verdict: string | null;
+    variation: string | null;
+  } | null;
+  storedPoints?: Array<{
+    criterion_key: string | null;
+    kind: 'pro' | 'con';
+    body: string;
+  }>;
   rpcData?: unknown;
   rpcError?: { code: string; message: string } | null;
   onRpc?: (fn: string, args: Record<string, unknown>) => void;
@@ -63,6 +78,42 @@ function makeMockAdminClient(options: {
                       data: options.flagRow ?? null,
                       error: options.flagError ?? null,
                     };
+                  },
+                };
+              },
+            };
+          },
+        };
+      }
+      if (table === 'reviews') {
+        return {
+          select() {
+            return {
+              eq() {
+                return {
+                  async maybeSingle() {
+                    return {
+                      data: options.storedReview ?? null,
+                      error: null,
+                    };
+                  },
+                };
+              },
+            };
+          },
+        };
+      }
+      if (table === 'review_points') {
+        return {
+          select() {
+            return {
+              eq() {
+                return {
+                  eq() {
+                    return Promise.resolve({
+                      data: options.storedPoints ?? [],
+                      error: null,
+                    });
                   },
                 };
               },
@@ -357,6 +408,117 @@ describe('community-review-moderation', () => {
     assert.equal(result.review.flag_category, 'seeding_fake');
     assert.equal(result.review.helpfulness_weight, 0);
     assert.equal(flushedTags.length, 0);
+  });
+
+  test('queues review containing URL in variation field', () => {
+    const decision = evaluateCommunityReviewAutoModeration({
+      dbFlagVerdict: 'unanalyzed',
+      review: makeReview({
+        variation: '256GB - https://spam.example.com',
+      }),
+    });
+
+    assert.equal(decision.decision, 'queue');
+    assert.equal(decision.verdict, 'suspicious');
+    assert.equal(decision.flagCategory, 'seeding_fake');
+  });
+
+  test('evaluates stored review_points snapshot when request omits criterionPoints', async () => {
+    let capturedArgs: Record<string, unknown> | null = null;
+    const adminClient = makeMockAdminClient({
+      flagRow: {
+        generation: 2,
+        input_hash: 'hash-preserved-points',
+        verdict: 'unanalyzed',
+        include_in_rating: false,
+      },
+      storedReview: {
+        author_name: 'Minh Quan',
+        rating_star: 4,
+        rating_exact: 4,
+        comment: 'Dung on dinh, man hinh dep, pin du dung mot ngay.',
+        verdict: 'Tot trong tam gia',
+        variation: '256GB Black',
+      },
+      storedPoints: [
+        {
+          criterion_key: 'battery',
+          kind: 'pro',
+          body: 'Xem gia re tai www.spam-shop.example',
+        },
+      ],
+      rpcData: [
+        {
+          applied: true,
+          review_id: '11111111-1111-4111-8111-111111111111',
+          master_product_id: '22222222-2222-4222-8222-222222222222',
+          item_id: null,
+          verdict: 'suspicious',
+          flag_category: 'seeding_fake',
+          include_in_rating: false,
+          reason:
+            'Detected external URL or off-platform contact redirect; queued for manual review.',
+          helpfulness_weight: 0,
+        },
+      ],
+      onRpc(_fn, args) {
+        capturedArgs = args;
+      },
+    });
+
+    const result = await autoModerateCommunityReview(
+      {
+        reviewId: '11111111-1111-4111-8111-111111111111',
+        review: makeReview(),
+        userId: 'user-preserved-points',
+        dbFlagVerdict: 'unanalyzed',
+      },
+      { adminClient }
+    );
+
+    assert.ok(capturedArgs);
+    assert.equal(
+      (capturedArgs as Record<string, unknown>).p_verdict,
+      'suspicious'
+    );
+    assert.equal(
+      (capturedArgs as Record<string, unknown>).p_include_in_rating,
+      false
+    );
+    assert.equal(result.decision, 'queue');
+    assert.equal(result.review.include_in_rating, false);
+  });
+
+  test('allowAutoApprove=false keeps clean edited review pending (cannot undo moderator rejection)', async () => {
+    let rpcCalled = false;
+    const adminClient = makeMockAdminClient({
+      flagRow: {
+        generation: 3,
+        input_hash: 'hash-edited-clean',
+        verdict: 'unanalyzed',
+        include_in_rating: false,
+      },
+      onRpc() {
+        rpcCalled = true;
+      },
+    });
+
+    const result = await autoModerateCommunityReview(
+      {
+        reviewId: '11111111-1111-4111-8111-111111111111',
+        review: makeReview(),
+        userId: 'user-edited-clean',
+        dbFlagVerdict: 'unanalyzed',
+        allowAutoApprove: false,
+      },
+      { adminClient }
+    );
+
+    assert.equal(rpcCalled, false);
+    assert.equal(result.decision, 'queue');
+    assert.equal(result.applied, false);
+    assert.equal(result.review.include_in_rating, false);
+    assert.equal(result.review.verdict, 'unanalyzed');
   });
 
   test('regression #342: crawl analyzer still preserves rate-community-guard detector', () => {

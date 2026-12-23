@@ -211,6 +211,7 @@ BEGIN
       signals = v_signals,
       detector = p_detector,
       detector_version = p_detector_version,
+      generation = f.generation + 1,
       analyzed_at = pg_catalog.now()
   WHERE f.review_id = p_review_id
     AND f.generation = p_generation::bigint

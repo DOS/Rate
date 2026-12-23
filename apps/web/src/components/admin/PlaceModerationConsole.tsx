@@ -1200,6 +1200,10 @@ export default function PlaceModerationConsole({
   const businessesTabRef = useRef<HTMLButtonElement | null>(null);
   const reviewsTabRef = useRef<HTMLButtonElement | null>(null);
   const [reviewQueueCount, setReviewQueueCount] = useState<number | null>(null);
+  const handleReviewsAuthLocked = useCallback((message: string) => {
+    setActiveSecret(null);
+    setAuthError(message);
+  }, []);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const sessionGenerationRef = useRef(0);
   const batchRunningRef = useRef(false);
@@ -4385,10 +4389,7 @@ export default function PlaceModerationConsole({
               <ReviewModerationConsole
                 locale={locale === 'en' ? 'en' : 'vi'}
                 secret={activeSecret}
-                onAuthLocked={(message) => {
-                  setActiveSecret(null);
-                  setAuthError(message);
-                }}
+                onAuthLocked={handleReviewsAuthLocked}
                 onCountChange={setReviewQueueCount}
               />
             )}

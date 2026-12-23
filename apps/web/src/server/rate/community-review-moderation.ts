@@ -80,6 +80,9 @@ function collectReviewText(review: ReviewItem): string {
   if (typeof review.comment === 'string' && review.comment.trim()) {
     parts.push(review.comment.trim());
   }
+  if (typeof review.variation === 'string' && review.variation.trim()) {
+    parts.push(review.variation.trim());
+  }
   if (
     typeof review.writer_verdict === 'string' &&
     review.writer_verdict.trim()
@@ -335,6 +338,13 @@ export interface AutoModerateCommunityReviewParams {
   readonly dbFlagCategory?: string | null;
   readonly dbReason?: string | null;
   readonly rateClient?: AuthenticatedRateRequest['rateClient'] | null;
+  /**
+   * When false (e.g. after editing an existing review), clean reviews remain
+   * pending in `/admin/moderation` instead of auto-approving. This preserves
+   * the requirement that edits return to pending and prevents bypassing a
+   * moderator's rejection by re-saving.
+   */
+  readonly allowAutoApprove?: boolean;
 }
 
 export interface AutoModerateCommunityReviewDeps {
@@ -389,9 +399,97 @@ function applyCommittedVerdictToReviewItem(
   return updated;
 }
 
+async function loadStoredReviewSnapshot(
+  adminClient: PlacePhotosAdminClient,
+  reviewId: string,
+  fallback: ReviewItem
+): Promise<ReviewItem | null> {
+  const rate = adminClient.schema('rate');
+  const [
+    { data: storedReview, error: reviewErr },
+    { data: points, error: ptsErr },
+  ] = await Promise.all([
+    rate
+      .from('reviews')
+      .select(
+        'author_name, rating_star, rating_exact, comment, verdict, variation'
+      )
+      .eq('id', reviewId)
+      .maybeSingle(),
+    rate
+      .from('review_points')
+      .select('criterion_key, kind, body')
+      .eq('review_id', reviewId)
+      .eq('method', 'writer'),
+  ]);
+
+  if (reviewErr || ptsErr || !storedReview) {
+    return null;
+  }
+
+  const pros: string[] = [];
+  const cons: string[] = [];
+  const criterionPoints: Record<string, { pros: string[]; cons: string[] }> =
+    {};
+  if (Array.isArray(points)) {
+    for (const row of points) {
+      if (!row || typeof row !== 'object') continue;
+      const body = typeof row.body === 'string' ? row.body.trim() : '';
+      if (!body) continue;
+      const kind = row.kind === 'con' ? 'con' : 'pro';
+      const key =
+        typeof row.criterion_key === 'string' && row.criterion_key.trim()
+          ? row.criterion_key.trim()
+          : null;
+      if (!key) {
+        if (kind === 'pro') pros.push(body);
+        else cons.push(body);
+      } else {
+        const bucket = criterionPoints[key] ?? { pros: [], cons: [] };
+        if (kind === 'pro') bucket.pros.push(body);
+        else bucket.cons.push(body);
+        criterionPoints[key] = bucket;
+      }
+    }
+  }
+
+  return {
+    ...fallback,
+    author_name:
+      typeof storedReview.author_name === 'string'
+        ? storedReview.author_name
+        : fallback.author_name,
+    rating_star:
+      typeof storedReview.rating_star === 'number'
+        ? storedReview.rating_star
+        : fallback.rating_star,
+    rating_exact:
+      typeof storedReview.rating_exact === 'number'
+        ? storedReview.rating_exact
+        : fallback.rating_exact,
+    comment:
+      typeof storedReview.comment === 'string' ? storedReview.comment : '',
+    writer_verdict:
+      typeof storedReview.verdict === 'string' ? storedReview.verdict : null,
+    variation:
+      typeof storedReview.variation === 'string'
+        ? storedReview.variation
+        : null,
+    writer_pros: pros.length > 0 ? pros : fallback.writer_pros,
+    writer_cons: cons.length > 0 ? cons : fallback.writer_cons,
+    writer_criterion_points:
+      Object.keys(criterionPoints).length > 0
+        ? criterionPoints
+        : fallback.writer_criterion_points,
+  };
+}
+
 /**
  * Runs deterministic hybrid auto-moderation immediately after a community
- * review is submitted or edited. Fails open if `service_role` credentials or
+ * review is submitted or edited. Reads `(generation, input_hash)` first, then
+ * loads and evaluates the stored review + `review_points` snapshot so the
+ * `(generation, input_hash)` CAS guard covers the exact content evaluated.
+ * Fails open if `service_role` credentials or
  * `rate.commit_community_review_verdict` are unavailable so review writes
  * never break and reviews safely stay pending for manual moderation.
  */
@@ -414,21 +512,7 @@ export async function autoModerateCommunityReview(
     };
   }
 
-  const evaluation = evaluateCommunityReviewAutoModeration({
-    dbFlagVerdict: params.dbFlagVerdict,
-    dbFlagCategory: params.dbFlagCategory,
-    dbReason: params.dbReason,
-    review: params.review,
-  });
-
-  if (!evaluation.updateFlagRow) {
-    return {
-      decision: evaluation.decision,
-      applied: false,
-      revalidated: false,
-      review: params.review,
-    };
-  }
+  const allowAutoApprove = params.allowAutoApprove !== false;
 
   const adminClient =
     deps && 'adminClient' in deps
@@ -444,10 +528,15 @@ export async function autoModerateCommunityReview(
   }
 
   try {
+    // 1. Read the current (generation, input_hash) BEFORE loading content so
+    //    any concurrent edit bumps generation and causes the commit RPC to
+    //    reject this evaluation as stale.
     const { data: flagRow, error: flagError } = await adminClient
       .schema('rate')
       .from('review_flags')
-      .select('generation, input_hash, verdict, include_in_rating')
+      .select(
+        'generation, input_hash, verdict, flag_category, include_in_rating, reason'
+      )
       .eq('review_id', params.reviewId)
       .maybeSingle();
 
@@ -485,6 +574,36 @@ export async function autoModerateCommunityReview(
       flagRow.include_in_rating === true
     ) {
       return {
+        decision: 'queue',
+        applied: false,
+        revalidated: false,
+        review: params.review,
+      };
+    }
+
+    // 2. Load the stored review + writer review_points snapshot so preserved
+    //    fields (e.g. omitted criterionPoints on PATCH) and variation are
+    //    always evaluated before committing.
+    const snapshot = await loadStoredReviewSnapshot(
+      adminClient,
+      params.reviewId,
+      params.review
+    );
+    const reviewToEvaluate = snapshot ?? params.review;
+
+    const evaluation = evaluateCommunityReviewAutoModeration({
+      dbFlagVerdict: flagRow.verdict,
+      dbFlagCategory:
+        typeof flagRow.flag_category === 'string'
+          ? flagRow.flag_category
+          : params.dbFlagCategory,
+      dbReason:
+        typeof flagRow.reason === 'string' ? flagRow.reason : params.dbReason,
+      review: reviewToEvaluate,
+    });
+
+    if (!evaluation.updateFlagRow) {
+      return {
         decision: evaluation.decision,
         applied: false,
         revalidated: false,
@@ -493,6 +612,15 @@ export async function autoModerateCommunityReview(
     }
 
     const isApprove = evaluation.decision === 'approve';
+    if (isApprove && !allowAutoApprove) {
+      return {
+        decision: 'queue',
+        applied: false,
+        revalidated: false,
+        review: params.review,
+      };
+    }
+
     const { data: rpcData, error: rpcError } = await adminClient
       .schema('rate')
       .rpc('commit_community_review_verdict', {
