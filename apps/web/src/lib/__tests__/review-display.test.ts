@@ -482,7 +482,6 @@ function main() {
     en: enMessages.reviews,
   } as const;
   for (const loc of ['vi', 'en'] as const) {
-    const dict = localeDicts[loc];
     for (const emptyTotal of [
       0,
       -1,
@@ -502,10 +501,7 @@ function main() {
           ai_summary: null,
         },
       });
-      assert.match(zeroHtml, /data-testid="jreviews-authenticity-empty-badge"/);
-      assert.match(zeroHtml, /data-testid="jreviews-authenticity-empty-note"/);
-      assert.ok(zeroHtml.includes(dict.notAvailableShort));
-      assert.ok(zeroHtml.includes(dict.blendNoteInsufficientData));
+      assert.doesNotMatch(zeroHtml, /data-testid="review-authenticity-bar"/);
       assert.doesNotMatch(zeroHtml, /<div[^>]*bg-status-(?:good|warn|bad)-fg/);
       assert.doesNotMatch(zeroHtml, /(?:Thực chất|Authentic|Skutečné):\s*100/);
       assert.doesNotMatch(zeroHtml, /(?:Nghi vấn|suspicious|Podezřelé):\s*20/i);
@@ -534,8 +530,8 @@ function main() {
       positiveHtml,
       /data-testid="jreviews-authenticity-empty-note"/
     );
-    assert.match(positiveHtml, /bg-status-good-fg"[^>]*width:90%/);
-    assert.match(positiveHtml, /(?:Thực chất|Authentic|Skutečné):\s*90/);
+    assert.doesNotMatch(positiveHtml, /data-testid="review-authenticity-bar"/);
+    assert.doesNotMatch(positiveHtml, /(?:Thực chất|Authentic|Skutečné):\s*90/);
   }
 
   // DOS/Rate#1727 (2): Copied Reviews Markdown localizes Deal Radar strings.

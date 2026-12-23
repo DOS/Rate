@@ -357,8 +357,6 @@ describe('JReviewsSsrFacade SSR parity across vi / en / cs', () => {
         'data-testid="review-seller-reply"',
         'data-testid="review-seller-reply-date"',
         'data-testid="review-card-pros-cons"',
-        'data-testid="review-rating-weight"',
-        'data-testid="review-6axis-breakdown"',
         'data-testid="reviews-pagination"',
         'data-testid="load-more-reviews-btn"',
       ];
@@ -373,6 +371,23 @@ describe('JReviewsSsrFacade SSR parity across vi / en / cs', () => {
           liveHtml.includes(marker),
           true,
           `${locale}: live JReviewsSection missing ${marker}`
+        );
+      }
+
+      for (const removedMarker of [
+        'data-testid="review-authenticity-bar"',
+        'data-testid="review-rating-weight"',
+        'data-testid="review-6axis-breakdown"',
+      ]) {
+        assert.equal(
+          facadeHtml.includes(removedMarker),
+          false,
+          `${locale}: facade must omit ${removedMarker}`
+        );
+        assert.equal(
+          liveHtml.includes(removedMarker),
+          false,
+          `${locale}: live JReviewsSection must omit ${removedMarker}`
         );
       }
 
