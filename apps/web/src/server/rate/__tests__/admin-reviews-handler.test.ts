@@ -17,6 +17,7 @@ const MASTER_ID = '22222222-2222-4222-8222-222222222222';
 
 function makeAdminClient(options: {
   reviews?: unknown[];
+  reviewsError?: { code: string; message: string } | null;
   rpcData?: unknown;
   rpcError?: { code: string; message: string } | null;
   onRpc?: (fn: string, args: Record<string, unknown>) => void;
@@ -26,7 +27,7 @@ function makeAdminClient(options: {
       if (table === 'reviews') {
         const result = Promise.resolve({
           data: options.reviews ?? [],
-          error: null,
+          error: options.reviewsError ?? null,
         });
         const chain: Record<string, unknown> = {
           select: () => chain,
@@ -115,6 +116,45 @@ describe('admin/reviews handler', () => {
       verifySecret: () => ({ configured: true, authorized: false }),
     });
     assert.equal(unauthorized.status, 401);
+  });
+
+  test('GET returns 503 with private no-store when admin client or schema is unavailable', async () => {
+    const req = new NextRequest('https://rate.vn/api/v1/rate/admin/reviews');
+
+    const noClientRes = await handleAdminReviewsGet(req, {
+      verifySecret: () => ({ configured: true, authorized: true }),
+      adminClient: null,
+    });
+    assert.equal(noClientRes.status, 503);
+    assert.equal(noClientRes.headers.get('cache-control'), 'private, no-store');
+    const noClientBody = (await noClientRes.json()) as {
+      ok: boolean;
+      code: string;
+    };
+    assert.equal(noClientBody.ok, false);
+    assert.equal(noClientBody.code, 'MODERATION_UNAVAILABLE');
+
+    const schemaErrClient = makeAdminClient({
+      reviewsError: {
+        code: 'PGRST205',
+        message: 'Could not find the table in schema cache',
+      },
+    });
+    const schemaErrRes = await handleAdminReviewsGet(req, {
+      verifySecret: () => ({ configured: true, authorized: true }),
+      adminClient: schemaErrClient,
+    });
+    assert.equal(schemaErrRes.status, 503);
+    assert.equal(
+      schemaErrRes.headers.get('cache-control'),
+      'private, no-store'
+    );
+    const schemaErrBody = (await schemaErrRes.json()) as {
+      ok: boolean;
+      code: string;
+    };
+    assert.equal(schemaErrBody.ok, false);
+    assert.equal(schemaErrBody.code, 'SCHEMA_UNAVAILABLE');
   });
 
   test('GET returns pending community reviews with flag metadata and target summary', async () => {

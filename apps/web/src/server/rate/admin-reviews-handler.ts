@@ -314,8 +314,12 @@ export async function handleAdminReviewsGet(
         : getPlacePhotosAdminClient();
     if (!adminClient) {
       return NextResponse.json(
-        { ok: true, data: { reviews: [] } },
-        { status: 200, headers }
+        {
+          ok: false,
+          error: 'Review moderation service is not configured',
+          code: 'MODERATION_UNAVAILABLE',
+        },
+        { status: 503, headers }
       );
     }
 
@@ -358,8 +362,12 @@ export async function handleAdminReviewsGet(
     if (error) {
       if (isSchemaUnavailableError(error)) {
         return NextResponse.json(
-          { ok: true, data: { reviews: [] } },
-          { status: 200, headers }
+          {
+            ok: false,
+            error: 'Review moderation schema is not available yet',
+            code: 'SCHEMA_UNAVAILABLE',
+          },
+          { status: 503, headers }
         );
       }
       log.error('failed to query community review moderation queue', {
@@ -416,8 +424,12 @@ export async function handleAdminReviewsGet(
   } catch (error) {
     if (isSchemaUnavailableError(error)) {
       return NextResponse.json(
-        { ok: true, data: { reviews: [] } },
-        { status: 200, headers }
+        {
+          ok: false,
+          error: 'Review moderation schema is not available yet',
+          code: 'SCHEMA_UNAVAILABLE',
+        },
+        { status: 503, headers }
       );
     }
     log.error('unexpected error while loading review moderation queue', {

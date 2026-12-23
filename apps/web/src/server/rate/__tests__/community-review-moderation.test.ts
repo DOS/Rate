@@ -64,6 +64,8 @@ function makeMockAdminClient(options: {
   deletedSubmissions?: Array<{ review_id: string }>;
   deletedSubmissionsError?: { code: string; message: string } | null;
   onDeletedSubmissionsCutoff?: (col: string, cutoffIso: string) => void;
+  moderationRejections?: Array<{ id: string }>;
+  moderationRejectionsError?: { code: string; message: string } | null;
   rpcData?: unknown;
   rpcError?: { code: string; message: string } | null;
   onRpc?: (fn: string, args: Record<string, unknown>) => void;
@@ -110,6 +112,32 @@ function makeMockAdminClient(options: {
                           ? defaultStored
                           : options.storedReview,
                       error: null,
+                    };
+                  },
+                };
+              },
+            };
+          },
+        };
+      }
+      if (table === 'review_moderation_rejections') {
+        return {
+          select() {
+            return {
+              in() {
+                return {
+                  is() {
+                    return {
+                      or() {
+                        return {
+                          limit() {
+                            return Promise.resolve({
+                              data: options.moderationRejections ?? [],
+                              error: options.moderationRejectionsError ?? null,
+                            });
+                          },
+                        };
+                      },
                     };
                   },
                 };
@@ -387,6 +415,7 @@ describe('community-review-moderation', () => {
         reviewId: '11111111-1111-4111-8111-111111111111',
         review: makeReview(),
         userId: 'user-fail-open-2',
+        masterProductId: '22222222-2222-4222-8222-222222222222',
         dbFlagVerdict: 'unanalyzed',
       },
       { adminClient: missingRpcClient }
@@ -648,6 +677,7 @@ describe('community-review-moderation', () => {
         reviewId: '11111111-1111-4111-8111-111111111111',
         review: makeReview(),
         userId: 'user-resubmit',
+        masterProductId: '22222222-2222-4222-8222-222222222222',
         dbFlagVerdict: 'unanalyzed',
       },
       { adminClient }
@@ -689,6 +719,7 @@ describe('community-review-moderation', () => {
         reviewId: '11111111-1111-4111-8111-111111111111',
         review: makeReview(),
         userId: 'user-ledger-err',
+        masterProductId: '22222222-2222-4222-8222-222222222222',
         dbFlagVerdict: 'unanalyzed',
       },
       { adminClient }
@@ -853,6 +884,116 @@ describe('community-review-moderation', () => {
       );
       assert.equal(decision.flagCategory, 'seeding_fake');
     }
+  });
+
+  test('queues resubmission when durable rejection exists after >24h deletion', async () => {
+    let rpcCalled = false;
+    const adminClient = makeMockAdminClient({
+      flagRow: {
+        generation: 1,
+        input_hash: 'hash-durable-reject',
+        verdict: 'unanalyzed',
+        include_in_rating: false,
+      },
+      deletedSubmissions: [],
+      moderationRejections: [{ id: '88888888-8888-4888-8888-888888888888' }],
+      onRpc() {
+        rpcCalled = true;
+      },
+    });
+
+    const result = await autoModerateCommunityReview(
+      {
+        reviewId: '11111111-1111-4111-8111-111111111111',
+        review: makeReview(),
+        userId: 'user-rejected-over-24h',
+        masterProductId: '22222222-2222-4222-8222-222222222222',
+        dbFlagVerdict: 'unanalyzed',
+      },
+      { adminClient }
+    );
+
+    assert.equal(rpcCalled, false);
+    assert.equal(result.decision, 'queue');
+    assert.equal(result.applied, false);
+    assert.equal(result.review.include_in_rating, false);
+  });
+
+  test('fails closed to queue when review_moderation_rejections query errors or table is missing', async () => {
+    let rpcCalled = false;
+    const adminClient = makeMockAdminClient({
+      flagRow: {
+        generation: 1,
+        input_hash: 'hash-missing-table',
+        verdict: 'unanalyzed',
+        include_in_rating: false,
+      },
+      moderationRejectionsError: {
+        code: '42P01',
+        message: 'relation "rate.review_moderation_rejections" does not exist',
+      },
+      onRpc() {
+        rpcCalled = true;
+      },
+    });
+
+    const result = await autoModerateCommunityReview(
+      {
+        reviewId: '11111111-1111-4111-8111-111111111111',
+        review: makeReview(),
+        userId: 'user-missing-table',
+        masterProductId: '22222222-2222-4222-8222-222222222222',
+        dbFlagVerdict: 'unanalyzed',
+      },
+      { adminClient }
+    );
+
+    assert.equal(rpcCalled, false);
+    assert.equal(result.decision, 'queue');
+    assert.equal(result.applied, false);
+    assert.equal(result.review.include_in_rating, false);
+  });
+
+  test('allows auto-approval when prior rejection tombstone was cleared (no active rows)', async () => {
+    const masterId = '22222222-2222-4222-8222-222222222222';
+    const adminClient = makeMockAdminClient({
+      flagRow: {
+        generation: 1,
+        input_hash: 'hash-cleared-tombstone',
+        verdict: 'unanalyzed',
+        include_in_rating: false,
+      },
+      deletedSubmissions: [],
+      moderationRejections: [],
+      rpcData: [
+        {
+          applied: true,
+          review_id: '11111111-1111-4111-8111-111111111111',
+          master_product_id: masterId,
+          item_id: null,
+          verdict: 'authentic',
+          flag_category: null,
+          include_in_rating: true,
+          reason: null,
+          helpfulness_weight: 1.0,
+        },
+      ],
+    });
+
+    const result = await autoModerateCommunityReview(
+      {
+        reviewId: '11111111-1111-4111-8111-111111111111',
+        review: makeReview(),
+        userId: 'user-cleared',
+        masterProductId: masterId,
+        dbFlagVerdict: 'unanalyzed',
+      },
+      { adminClient, revalidate: () => {} }
+    );
+
+    assert.equal(result.decision, 'approve');
+    assert.equal(result.applied, true);
+    assert.equal(result.review.include_in_rating, true);
   });
 
   test('regression #342: crawl analyzer still preserves rate-community-guard detector', () => {

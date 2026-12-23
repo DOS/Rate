@@ -217,12 +217,14 @@ export default function ReviewModerationConsole({
         } | null;
         if (reqSeq !== requestSeqRef.current) return;
         if (!res.ok || !json?.ok) {
+          setReviews([]);
           setNotice({
             kind: 'error',
             message: json?.error || copy.genericError,
           });
           return;
         }
+        setNotice((prev) => (prev?.kind === 'error' ? null : prev));
         const nextList = Array.isArray(json.data?.reviews)
           ? json.data.reviews
           : [];
@@ -380,11 +382,13 @@ export default function ReviewModerationConsole({
           </CardContent>
         </Card>
       ) : reviews.length === 0 ? (
-        <Card>
-          <CardContent className="py-[28px] text-center text-[14px] text-fg-muted">
-            {copy.emptyQueue}
-          </CardContent>
-        </Card>
+        notice?.kind === 'error' ? null : (
+          <Card>
+            <CardContent className="py-[28px] text-center text-[14px] text-fg-muted">
+              {copy.emptyQueue}
+            </CardContent>
+          </Card>
+        )
       ) : (
         <div className="flex flex-col gap-[12px]">
           {reviews.map((review) => {
