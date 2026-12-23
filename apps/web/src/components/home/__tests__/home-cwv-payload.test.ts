@@ -62,6 +62,7 @@ const EXPECTED_HERO_VERDICT_KEYS = [
   'explainGenuine',
   'explainHistoricLow',
   'explainNormal',
+  'explainNormalAboveMedian',
 ] as const;
 
 const ALL_HOME_ICONS: readonly HomeIconName[] = [
@@ -131,7 +132,7 @@ function renderWithZeroConsoleErrors(element: React.ReactElement): string {
 }
 
 async function runTests() {
-  // 1. pickHomeHeroClientMessages ships ONLY heroSearch + 10 priceVerdict keys
+  // 1. pickHomeHeroClientMessages ships ONLY heroSearch + 11 priceVerdict keys
   //    and excludes shared layout namespaces and product-detail o* verdict keys.
   for (const [locale, fullMessages] of LOCALE_MESSAGES) {
     const picked = pickHomeHeroClientMessages(fullMessages);
@@ -145,7 +146,7 @@ async function runTests() {
     assert.deepEqual(
       Object.keys(verdict).sort(),
       [...EXPECTED_HERO_VERDICT_KEYS].sort(),
-      `${locale}: priceVerdict must keep only the 10 discountVerdictCopy keys`
+      `${locale}: priceVerdict must keep only the 11 discountVerdictCopy keys`
     );
     assert.equal(
       Object.keys(verdict).some((k) => k.startsWith('o')),

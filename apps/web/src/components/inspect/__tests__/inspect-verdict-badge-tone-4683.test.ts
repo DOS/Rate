@@ -224,6 +224,23 @@ describe('/inspect verdict badge tone & median wording polish (#4683)', () => {
           ),
           `${locale} ${name}: normal_price must render neutral secondary badge with labelNormal`
         );
+        const expectedAboveMedianExplain =
+          locale === 'vi'
+            ? 'Giá hiện tại 23.500.000 ₫; trung vị lịch sử 22.000.000 ₫.'
+            : 'Current price 23,500,000 ₫; historical median 22,000,000 ₫.';
+        assert.ok(
+          html.includes(expectedAboveMedianExplain),
+          `${locale} ${name}: above-median normal_price must render accurate neutral comparison explanation`
+        );
+        assert.equal(
+          html.includes(
+            locale === 'vi'
+              ? 'khớp với mức trung vị lịch sử'
+              : 'matches the historical median'
+          ),
+          false,
+          `${locale} ${name}: above-median normal_price must NOT claim it matches the historical median`
+        );
       }
     }
   });
@@ -279,6 +296,60 @@ describe('/inspect verdict badge tone & median wording polish (#4683)', () => {
           html.includes(`>${msgs.priceVerdict.labelHistoricLow}</span>`),
           false,
           `${locale} ${name}: observation_count=1 must NOT claim labelHistoricLow`
+        );
+        assert.ok(
+          html.includes(msgs.inspect.limitedPriceHistoryExplain),
+          `${locale} ${name}: observation_count=1 genuine_deal must render limitedPriceHistoryExplain`
+        );
+        assert.equal(
+          html.includes(
+            locale === 'vi' ? 'thấp hơn' : 'below the historical median'
+          ),
+          false,
+          `${locale} ${name}: observation_count=1 genuine_deal must NOT render explainGenuine`
+        );
+        assert.equal(
+          html.includes(
+            locale === 'vi'
+              ? 'Đang ở vùng giá thấp nhất ghi nhận được'
+              : 'At the lowest price recorded'
+          ),
+          false,
+          `${locale} ${name}: observation_count=1 genuine_deal must NOT render explainHistoricLow`
+        );
+      }
+    }
+
+    // Also verify single-observation genuine_deal without strikethrough (historic-low branch)
+    const historicLowSingleObs: OfferDiscountAnalysis = {
+      ...discount,
+      price_original: null,
+      claimed_discount_pct: 0,
+      real_discount_vs_median_pct: 0,
+    };
+    const historicLowInspection = makeInspection(historicLowSingleObs);
+    for (const locale of LOCALES) {
+      const msgs = locale === 'vi' ? viMessages : enMessages;
+      const { workspaceHtml, facadeHtml } = renderBothViews(
+        locale,
+        historicLowInspection
+      );
+      for (const [name, html] of [
+        ['DeepInspectWorkspace', workspaceHtml],
+        ['DeepInspectSsrFacade', facadeHtml],
+      ] as const) {
+        assert.ok(
+          html.includes(msgs.inspect.limitedPriceHistoryExplain),
+          `${locale} ${name}: observation_count=1 historic-low genuine_deal must render limitedPriceHistoryExplain`
+        );
+        assert.equal(
+          html.includes(
+            locale === 'vi'
+              ? 'Đang ở vùng giá thấp nhất ghi nhận được'
+              : 'At the lowest price recorded'
+          ),
+          false,
+          `${locale} ${name}: observation_count=1 historic-low genuine_deal must NOT render explainHistoricLow`
         );
       }
     }

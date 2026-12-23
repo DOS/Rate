@@ -3591,10 +3591,12 @@ export default function DeepInspectWorkspace({
 
                       {discount?.explanation && (
                         <p className="mt-[8px] mb-[0px]! text-[13px] leading-[1.5] text-fg-secondary">
-                          {
-                            discountVerdictCopy(tVerdict, discount, locale)
-                              .explanation
-                          }
+                          {discount.verdict === 'genuine_deal' &&
+                          resolveInspectDiscountBadgeTone(discount) ===
+                            'secondary'
+                            ? t('limitedPriceHistoryExplain')
+                            : discountVerdictCopy(tVerdict, discount, locale)
+                                .explanation}
                         </p>
                       )}
 

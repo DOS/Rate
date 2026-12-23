@@ -626,6 +626,64 @@ function main() {
   }) as Pick<OfferDiscountAnalysis, 'verdict' | 'observation_count'>;
   assert.equal(resolveInspectDiscountBadgeTone(inheritedObs), 'secondary');
 
+  // Above-median normal_price (#4690): must use accurate neutral comparison copy
+  // instead of claiming the current price matches the historical median.
+  const aboveMedianNormal: OfferDiscountAnalysis = {
+    ...base,
+    verdict: 'normal_price',
+    price_current: 10_500_000,
+    historical_median_price: 9_000_000,
+    observation_count: 8,
+  };
+  const aboveMedianVi = discountVerdictCopy(vi, aboveMedianNormal, 'vi');
+  assert.equal(aboveMedianVi.label, messages.vi.labelNormal);
+  assert.equal(
+    aboveMedianVi.explanation,
+    'Giá hiện tại 10.500.000 ₫; trung vị lịch sử 9.000.000 ₫.'
+  );
+  const aboveMedianEn = discountVerdictCopy(en, aboveMedianNormal, 'en');
+  assert.equal(aboveMedianEn.label, messages.en.labelNormal);
+  assert.equal(
+    aboveMedianEn.explanation,
+    'Current price 10,500,000 ₫; historical median 9,000,000 ₫.'
+  );
+
+  // Equal or below-median normal_price keeps explainNormal
+  const equalMedianEn = discountVerdictCopy(en, base, 'en');
+  assert.equal(
+    equalMedianEn.explanation,
+    en('explainNormal', { current: '9,000,000 ₫', median: '9,000,000 ₫' })
+  );
+  const belowMedianEn = discountVerdictCopy(
+    en,
+    {
+      ...base,
+      verdict: 'normal_price',
+      price_current: 8_900_000,
+      historical_median_price: 9_000_000,
+    },
+    'en'
+  );
+  assert.equal(
+    belowMedianEn.explanation,
+    en('explainNormal', { current: '8,900,000 ₫', median: '9,000,000 ₫' })
+  );
+  // Missing / zero median does not trigger above-median copy
+  const zeroMedianEn = discountVerdictCopy(
+    en,
+    {
+      ...base,
+      verdict: 'normal_price',
+      price_current: 9_000_000,
+      historical_median_price: 0,
+    },
+    'en'
+  );
+  assert.equal(
+    zeroMedianEn.explanation,
+    en('explainNormal', { current: '9,000,000 ₫', median: '0 ₫' })
+  );
+
   console.warn('✅ Discount verdict copy suite passed');
 }
 
