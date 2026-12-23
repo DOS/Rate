@@ -431,15 +431,18 @@ test('supplement titles drop "chính hãng" from the model; the other live keys 
       'OstroVit',
       'ostrovit:vien-uong-adek-bo-sung-vitamin-a-d3-e-k2-200-vien:unknown',
     ],
-    [
-      "Viên uống Blackmores Men's Multivitamin For Men hỗ trợ sức khỏe nam giới (50 viên) - Hàng chính hãng",
-      'Blackmores',
-      'blackmores:vien-uong-mens-multivitamin-for-men-ho-tro-suc-khoe-50-vien:unknown',
-    ],
   ];
   for (const [title, brand, expected] of unchanged) {
     assert.equal(key(title, brand), expected, title);
   }
+  // The claim is dropped here too; the key then joins the published master (DOS/Rate#4647).
+  assert.equal(
+    key(
+      "Viên uống Blackmores Men's Multivitamin For Men hỗ trợ sức khỏe nam giới (50 viên) - Hàng chính hãng",
+      'Blackmores'
+    ),
+    'blackmores:vitamin-tong-hop-ho-tro-suc-khoe-nam-gioi-multivitamin-50-vien:unknown'
+  );
 });
 
 test('cosmetics and mother-baby: the live drafts keep their keys, a claim inside the head goes', () => {
