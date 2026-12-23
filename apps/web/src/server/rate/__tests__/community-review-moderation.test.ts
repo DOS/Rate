@@ -806,6 +806,7 @@ describe('community-review-moderation', () => {
       'Sản phẩm tốt.Shop giao nhanh, pin dùng cả ngày rất ổn định và màn hình sáng đẹp.',
       'May dung rat tot.con hang chinh hang, loa to ro va khong bi nong khi xem phim.',
       'Pin dung rat tot.shop giao nhanh, man hinh sang dep va loa nghe ro.',
+      'Man hinh 120hz.co the choi game muot, pin 5000mah.co the dung ca ngay.',
     ]) {
       const decision = evaluateCommunityReviewAutoModeration({
         dbFlagVerdict: 'unanalyzed',
@@ -825,6 +826,9 @@ describe('community-review-moderation', () => {
       'Mua nhanh tai abc.shop/deal hom nay giam sau 50 phan tram.',
       'Tham khao gia tot tai my-shop.store uy tin giao toan quoc.',
       'Xem bang gia tai spam-shop.vn co san hang giao ngay trong ngay.',
+      'Dat hang tai shop.spam-deals.vn hoac dien form docs.google.com/forms/x ngay.',
+      'San deal cuc soc tai m.abc.shop/deal giam gia hom nay.',
+      'Xem mau moi tai dien-thoai-gia-re.shop va iphone-15-pro.store nhe.',
     ]) {
       const decision = evaluateCommunityReviewAutoModeration({
         dbFlagVerdict: 'unanalyzed',
