@@ -164,6 +164,8 @@ export default function ReviewModerationConsole({
   const copy = COPY_BY_LOCALE[locale];
   const [statusFilter, setStatusFilter] =
     useState<ReviewStatusFilter>('pending');
+  const statusFilterRef = useRef<ReviewStatusFilter>('pending');
+  statusFilterRef.current = statusFilter;
   const [reviews, setReviews] = useState<readonly AdminCommunityReview[]>([]);
   const [loading, setLoading] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -287,7 +289,7 @@ export default function ReviewModerationConsole({
       }
       if (res.status === 409) {
         setNotice({ kind: 'info', message: copy.staleNotice });
-        await fetchReviews(statusFilter);
+        await fetchReviews(statusFilterRef.current);
         return;
       }
       const json = (await res.json().catch(() => null)) as {
@@ -306,7 +308,7 @@ export default function ReviewModerationConsole({
         message:
           action === 'approve' ? copy.approvedNotice : copy.rejectedNotice,
       });
-      await fetchReviews(statusFilter);
+      await fetchReviews(statusFilterRef.current);
     } catch {
       setNotice({ kind: 'error', message: copy.genericError });
     } finally {
@@ -331,6 +333,7 @@ export default function ReviewModerationConsole({
               type="button"
               size="sm"
               variant={statusFilter === filter ? 'primary' : 'outline'}
+              disabled={busyId !== null}
               onClick={() => setStatusFilter(filter)}
               data-testid={`review-filter-${filter}`}
             >

@@ -62,6 +62,7 @@ function makeMockAdminClient(options: {
     body: string;
   }>;
   deletedSubmissions?: Array<{ review_id: string }>;
+  deletedSubmissionsError?: { code: string; message: string } | null;
   rpcData?: unknown;
   rpcError?: { code: string; message: string } | null;
   onRpc?: (fn: string, args: Record<string, unknown>) => void;
@@ -125,7 +126,7 @@ function makeMockAdminClient(options: {
                   limit() {
                     return Promise.resolve({
                       data: options.deletedSubmissions ?? [],
-                      error: null,
+                      error: options.deletedSubmissionsError ?? null,
                     });
                   },
                 };
@@ -634,6 +635,40 @@ describe('community-review-moderation', () => {
         reviewId: '11111111-1111-4111-8111-111111111111',
         review: makeReview(),
         userId: 'user-resubmit',
+        dbFlagVerdict: 'unanalyzed',
+      },
+      { adminClient }
+    );
+
+    assert.equal(rpcCalled, false);
+    assert.equal(result.decision, 'queue');
+    assert.equal(result.applied, false);
+    assert.equal(result.review.include_in_rating, false);
+  });
+
+  test('queues review when review_deleted_submissions ledger query errors (fail-closed)', async () => {
+    let rpcCalled = false;
+    const adminClient = makeMockAdminClient({
+      flagRow: {
+        generation: 1,
+        input_hash: 'hash-ledger-err',
+        verdict: 'unanalyzed',
+        include_in_rating: false,
+      },
+      deletedSubmissionsError: {
+        code: 'XX000',
+        message: 'connection reset',
+      },
+      onRpc() {
+        rpcCalled = true;
+      },
+    });
+
+    const result = await autoModerateCommunityReview(
+      {
+        reviewId: '11111111-1111-4111-8111-111111111111',
+        review: makeReview(),
+        userId: 'user-ledger-err',
         dbFlagVerdict: 'unanalyzed',
       },
       { adminClient }

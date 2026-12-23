@@ -519,7 +519,7 @@ async function hasRecentDeletedSubmission(
   adminClient: PlacePhotosAdminClient,
   userId: string
 ): Promise<boolean> {
-  if (!userId.trim()) return false;
+  if (!userId.trim()) return true;
   try {
     const { data, error } = await adminClient
       .schema('rate')
@@ -527,10 +527,20 @@ async function hasRecentDeletedSubmission(
       .select('review_id')
       .eq('author_user_id', userId)
       .limit(1);
-    if (error) return false;
+    if (error) {
+      log.warn(
+        'failed to check review_deleted_submissions; queueing review for manual moderation',
+        { error: serializeError(error) }
+      );
+      return true;
+    }
     return Array.isArray(data) && data.length > 0;
-  } catch {
-    return false;
+  } catch (error) {
+    log.warn(
+      'unexpected error checking review_deleted_submissions; queueing review for manual moderation',
+      { error: serializeError(error) }
+    );
+    return true;
   }
 }
 
