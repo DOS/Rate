@@ -13,14 +13,22 @@
  * - Default network is DOS Chain Testnet (`testnet` / chainId `3939`); Mainnet
  *   (`mainnet` / chainId `7979`) requires an explicit `--chain mainnet` and a
  *   pinned/configured `schemaUid` before `--apply`.
- * - Deterministic certification deduplication & UTF-16 sorting prior to
- *   `buildOriginAttestationPayload` so `activeCertCount` and
+ * - Strict verified provenance on origin profile, GTIN, AND certifications:
+ *   `open_catalog` and `community_verified` records are never attested on-chain.
+ * - Deterministic certification deduplication with `revoked` veto & UTF-16
+ *   sorting prior to `buildOriginAttestationPayload` so `activeCertCount` and
  *   `evidence_bundle_hash` (`certBundleHash`) are 100% independent of DB row
- *   order.
+ *   order and a stale active row can never resurrect a revoked certification.
+ * - Stable idempotency across runs at different timestamps: reuses stored
+ *   `verifiedAt` / `expirationTime` from active `canonical_jcs_bytes` to verify
+ *   unchanged evidence hashes without spurious re-attestations, while renewing
+ *   attestations entering the near-expiry renewal window.
  * - Fail-closed Zero-PII & Circular 86/2024/TT-BTC personal MST guard via
- *   `@repo/shared-data/origin`.
- * - Zero hardcoded private keys: reads signer credentials strictly from env
- *   only when `--apply` is active and never logs or emits secrets.
+ *   `@repo/shared-data/origin`, with valid 12-digit UPC-A normalized to GTIN-14
+ *   before scanning.
+ * - Zero private keys in Rate: default live transport authenticates to the
+ *   DOS.Me relayer endpoint with a scoped bearer token read strictly from env
+ *   only when `--apply` is active, and never logs or emits secrets.
  * - Safe on import: CLI execution runs ONLY when this module is invoked
  *   directly.
  *
@@ -38,6 +46,7 @@ import { pathToFileURL } from 'node:url';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import dotenv from 'dotenv';
 import {
+  MIN_ATTESTATION_EXPIRATION_LEAD_SECONDS,
   OriginAttestationValidationError,
   RATE_PRODUCT_ORIGIN_SCHEMA_NAME,
   assertZeroPiiEvidence,
@@ -59,7 +68,11 @@ import {
   type ProductCertificationVerificationStatus,
   type ProductOriginProvenance,
 } from '@repo/shared-data/origin';
-import { STRICT_UUID_REGEX, resolveBackfillSupabaseTarget } from '../shopee/paging.js';
+import {
+  STRICT_UUID_REGEX,
+  fetchAllPages,
+  resolveBackfillSupabaseTarget,
+} from '../shopee/paging.js';
 import { scopeSupabaseToRate, type RateSupabaseClient } from '../shopee/types.js';
 
 export const DEFAULT_ATTEST_CHAIN: DosChainNetworkName = 'testnet';
@@ -71,6 +84,7 @@ export const DEFAULT_REVOCATION_BASE_BACKOFF_SECONDS = 60;
 export const MAX_REVOCATION_BACKOFF_SECONDS = 3600;
 export const MAX_LAST_ERROR_LENGTH = 1000;
 export const DEFAULT_ATTESTATION_TTL_SECONDS = 365 * 24 * 60 * 60;
+export const DEFAULT_RENEWAL_LEAD_SECONDS = 7 * 24 * 60 * 60;
 
 export const ZERO_ADDRESS: HexAddress = '0x0000000000000000000000000000000000000000';
 export const ZERO_BYTES32: Hex32 =
@@ -84,6 +98,7 @@ const MAX_CLI_ARGS = 64;
 const MAX_PATH_LENGTH = 4096;
 const MAX_SLUG_LENGTH = 200;
 const DB_IN_CHUNK_SIZE = 200;
+const DB_PAGE_SIZE = 500;
 
 const utf8Encoder = new TextEncoder();
 
@@ -95,9 +110,9 @@ const CONTROL_CHAR_GLOBAL_RE = /[\u0000-\u001F\u007F-\u009F]+/g;
 const UNSIGNED_INT_RE = /^[0-9]+$/;
 const SLUG_RE = /^[a-z0-9][a-z0-9_-]{0,199}$/;
 const ISO2_COUNTRY_RE = /^[A-Za-z]{2}$/;
+const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const HEX_ADDRESS_RE = /^0x[0-9a-fA-F]{40}$/;
 const HEX_BYTES2_RE = /^0x[0-9a-fA-F]{4}$/;
-const PRIVATE_KEY_HEX_RE = /^0x[0-9a-fA-F]{64}$/;
 const URL_CREDENTIALS_RE = /https?:\/\/[^/\s@]{1,128}@/gi;
 const EMAIL_REDACT_RE = /[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,253}\.[A-Za-z]{2,24}/g;
 
@@ -206,6 +221,7 @@ export interface ExistingActiveAttestation {
   readonly chainId: DosChainId;
   readonly schemaUid: Hex32;
   readonly evidenceBundleHash: Hex32;
+  readonly canonicalJcsBytes?: string | null;
   readonly status: string;
   readonly expiresAt: string | null;
 }
@@ -231,15 +247,19 @@ export type AttestationSkipReason =
   | 'non_physical_entity'
   | 'zero_pii_rejected'
   | 'unresolved_origin_profile'
+  | 'disallowed_origin_provenance'
   | 'missing_valid_gtin'
+  | 'disallowed_gtin_provenance'
   | 'no_eligible_certifications'
   | 'missing_dos_org_id'
+  | 'schema_uid_mismatch'
   | 'validation_failed'
   | 'already_attested_unchanged';
 
 export interface PlannedAttestationSupersedeMeta {
   readonly attestationId: string;
   readonly attestationUid: Hex32;
+  readonly schemaUid: Hex32;
   readonly previousEvidenceBundleHash: Hex32;
 }
 
@@ -250,6 +270,7 @@ export interface PlannedAttestationAction {
   readonly built: BuiltOriginAttestation;
   readonly encodedData: `0x${string}`;
   readonly calldata: `0x${string}` | null;
+  readonly idempotencyKey: Hex32;
   readonly supersedes?: PlannedAttestationSupersedeMeta;
 }
 
@@ -290,6 +311,7 @@ export interface EasAttestTxRequest {
   readonly refUid: Hex32;
   readonly encodedData: `0x${string}`;
   readonly calldata: `0x${string}`;
+  readonly idempotencyKey: Hex32;
   readonly payload: OriginAttestationEasPayload;
 }
 
@@ -305,6 +327,7 @@ export interface EasRevokeTxRequest {
   readonly schemaUid: Hex32;
   readonly attestationUid: Hex32;
   readonly calldata: `0x${string}`;
+  readonly idempotencyKey: Hex32;
 }
 
 export interface EasRevokeTxReceipt {
@@ -381,6 +404,14 @@ export interface OriginAttestationRepository {
   readonly fetchPendingRevocations: (
     options: FetchPendingRevocationsOptions
   ) => Promise<readonly RevocationOutboxJob[]>;
+  /**
+   * Optional atomic `pending -> processing` claim guard so overlapping drain
+   * workers never submit duplicate `revoke()` transactions for the same job.
+   */
+  readonly claimPendingRevocation?: (params: {
+    readonly id: string;
+    readonly nowIso: string;
+  }) => Promise<boolean>;
   readonly markRevocationCompleted: (params: {
     readonly id: string;
     readonly revocationTxHash: Hex32;
@@ -403,6 +434,8 @@ export interface PlanProductAttestationsOptions {
   readonly recipient?: HexAddress;
   readonly now?: number | Date;
   readonly defaultTtlSeconds?: number;
+  /** Renew active attestations when remaining lifetime is <= this lead window (default 7 days). */
+  readonly renewalLeadSeconds?: number;
 }
 
 export interface RunProductAttestationsOptions extends PlanProductAttestationsOptions {
@@ -433,10 +466,16 @@ export interface AttestationExecutionRecord {
   readonly supersededUid?: Hex32;
 }
 
+export type AttestationExecutionFailureStage =
+  'chain_tx' | 'insert_attestation' | 'mark_superseded' | 'enqueue_revocation';
+
 export interface AttestationExecutionFailure {
   readonly masterProductId: string;
   readonly slug: string;
+  readonly stage: AttestationExecutionFailureStage;
   readonly message: string;
+  readonly attestationUid?: Hex32;
+  readonly txHash?: Hex32;
 }
 
 export interface ProductAttestationRunReport {
@@ -477,10 +516,11 @@ export interface RevocationDrainExecutionRecord {
 export interface RevocationDrainFailureRecord {
   readonly outboxId: string;
   readonly attestationUid: Hex32;
-  readonly status: 'pending' | 'failed';
+  readonly status: 'pending' | 'processing' | 'failed';
   readonly attemptCount: number;
   readonly nextAttemptAt: string;
   readonly lastError: string;
+  readonly revocationTxHash?: Hex32;
 }
 
 export interface RevocationDrainRunReport {
@@ -494,6 +534,8 @@ export interface RevocationDrainRunReport {
   readonly limit: number;
   readonly counts: {
     readonly due_jobs: number;
+    readonly claimed: number;
+    readonly skipped_already_claimed: number;
     readonly completed: number;
     readonly retried: number;
     readonly failed_terminal: number;
@@ -657,6 +699,51 @@ function resolveNowUnixSeconds(now?: number | Date): number {
   return now;
 }
 
+function parseCertificationExpiryUnixSec(raw: string | null | undefined): number | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (ISO_DATE_RE.test(trimmed)) {
+    const parsed = Date.parse(`${trimmed}T23:59:59Z`);
+    if (
+      !Number.isFinite(parsed) ||
+      parsed <= 0 ||
+      new Date(parsed).toISOString().slice(0, 10) !== trimmed
+    ) {
+      return null;
+    }
+    return Math.floor(parsed / 1000);
+  }
+  const parsed = Date.parse(trimmed);
+  if (!Number.isFinite(parsed) || parsed <= 0) return null;
+  return Math.floor(parsed / 1000);
+}
+
+function parseStoredActiveBundleTimestamps(
+  canonicalJcsBytes: string | null | undefined
+): { readonly verifiedAt: number; readonly expirationTime: number } | null {
+  if (typeof canonicalJcsBytes !== 'string' || !canonicalJcsBytes.trim()) return null;
+  try {
+    const parsed = JSON.parse(canonicalJcsBytes) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+    const verifiedAt = parsed.verifiedAt;
+    const expirationTime = parsed.expirationTime;
+    if (
+      typeof verifiedAt === 'number' &&
+      Number.isSafeInteger(verifiedAt) &&
+      verifiedAt > 0 &&
+      typeof expirationTime === 'number' &&
+      Number.isSafeInteger(expirationTime) &&
+      expirationTime > 0
+    ) {
+      return { verifiedAt, expirationTime };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Sanitizes an error message before storing in `last_error` or printing to
  * logs/reports: strips control chars, redacts URL credentials, emails, and any
@@ -814,14 +901,10 @@ export function encodeEasAttestCalldata(params: {
   const selector = computeFunctionSelector(EAS_ATTEST_SIGNATURE);
   const dataBytes = hexToBytes(params.encodedData);
 
-  // Outer tuple `AttestationRequest(bytes32 schema, AttestationRequestData data)`:
-  // Dynamic because `data` contains dynamic `bytes`.
   const outerOffset = encodeUint256Word(32);
   const schemaWord = encodeBytes32Word(params.schemaUid);
   const innerTupleOffset = encodeUint256Word(64);
 
-  // Inner tuple `AttestationRequestData`:
-  // (address recipient, uint64 expirationTime, bool revocable, bytes32 refUID, bytes data, uint256 value)
   const recipientWord = encodeAddressWord(params.recipient);
   const expirationWord = encodeUint256Word(params.expirationTime);
   const revocableWord = encodeUint256Word(params.revocable ? 1 : 0);
@@ -894,16 +977,20 @@ function compareCertificationPriority(
 }
 
 /**
- * Deduplicates certifications by canonical `(certType, certNumber, issuingAuthority)`
- * preferring higher-trust `verificationStatus` (and `provenance` / later expiry
- * as tie-breakers) and sorts the result deterministically in UTF-16 code-unit
- * order so `activeCertCount` and `evidence_bundle_hash` are 100% independent of
- * DB row order.
+ * Deduplicates certifications by canonical `(certType, certNumber, issuingAuthority)`:
+ * - Any row with `verificationStatus === 'revoked'` vetoes the entire dedup key
+ *   so a stale `authority_matched` / `brand_attested` row can NEVER resurrect a
+ *   revoked certificate.
+ * - Otherwise prefers higher-trust `verificationStatus` (`authority_matched` >
+ *   `brand_attested` > `format_valid` > `expired`) and sorts deterministically
+ *   in UTF-16 code-unit order so `activeCertCount` and `evidence_bundle_hash`
+ *   are 100% independent of DB row order.
  */
 export function deduplicateAndSortCertifications(
   certifications: readonly ProductCertificationInput[]
 ): readonly OriginAttestationCertificationInput[] {
   const byKey = new Map<string, ProductCertificationInput>();
+  const revokedKeys = new Set<string>();
 
   for (const cert of certifications) {
     if (!cert || typeof cert !== 'object') continue;
@@ -911,7 +998,19 @@ export function deduplicateAndSortCertifications(
     const certNumber = typeof cert.certNumber === 'string' ? cert.certNumber.trim() : '';
     const issuingAuthority =
       typeof cert.issuingAuthority === 'string' ? cert.issuingAuthority.trim() : '';
+    const status =
+      typeof cert.verificationStatus === 'string' ? cert.verificationStatus.trim() : '';
     const key = `${certType}|${certNumber.toUpperCase()}|${issuingAuthority.toUpperCase()}`;
+
+    if (status === 'revoked') {
+      revokedKeys.add(key);
+      byKey.set(key, cert);
+      continue;
+    }
+
+    if (revokedKeys.has(key)) {
+      continue;
+    }
 
     const existing = byKey.get(key);
     if (!existing || compareCertificationPriority(cert, existing) < 0) {
@@ -941,33 +1040,82 @@ export function deduplicateAndSortCertifications(
   }));
 }
 
-function selectBestGtin14(identifiers: readonly ProductIdentifierInput[]): string | null {
-  const candidates: Array<{
+type GtinSelectionResult =
+  | { readonly ok: true; readonly gtin14: string }
+  | { readonly ok: false; readonly reason: 'missing_valid_gtin' | 'disallowed_gtin_provenance' };
+
+function selectBestEligibleGtin14(
+  identifiers: readonly ProductIdentifierInput[]
+): GtinSelectionResult {
+  const eligibleCandidates: Array<{
     readonly gtin14: string;
     readonly provRank: number;
     readonly typeRank: number;
   }> = [];
+  let sawIneligibleValidGtin = false;
 
   for (const id of identifiers) {
     if (!id || typeof id !== 'object') continue;
     const raw = id.normalizedValue || id.identifierValue;
     const check = normalizeGtinQuery(raw);
     if (!check.ok) continue;
-    candidates.push({
+
+    if (!ELIGIBLE_PROVENANCES.has(id.provenance)) {
+      sawIneligibleValidGtin = true;
+      continue;
+    }
+
+    eligibleCandidates.push({
       gtin14: check.normalized.padStart(14, '0'),
       provRank: PROVENANCE_TRUST_RANK[id.provenance] ?? 0,
       typeRank: IDENTIFIER_TYPE_PRIORITY[id.identifierType] ?? 0,
     });
   }
 
-  if (candidates.length === 0) return null;
-  candidates.sort((a, b) => {
+  if (eligibleCandidates.length === 0) {
+    return {
+      ok: false,
+      reason: sawIneligibleValidGtin ? 'disallowed_gtin_provenance' : 'missing_valid_gtin',
+    };
+  }
+
+  eligibleCandidates.sort((a, b) => {
     if (b.provRank !== a.provRank) return b.provRank - a.provRank;
     if (b.typeRank !== a.typeRank) return b.typeRank - a.typeRank;
     return compareUtf16(a.gtin14, b.gtin14);
   });
 
-  return candidates[0]!.gtin14;
+  return { ok: true, gtin14: eligibleCandidates[0]!.gtin14 };
+}
+
+/**
+ * Normalizes valid checksum-verified GTIN identifiers (including 12-digit UPC-A)
+ * into `{ gtin14 }` before Zero-PII scanning so valid UPC-A codes do not trigger
+ * the bare 12-digit personal MST/CCCD heuristic while invalid/non-GTIN values
+ * (IMEIs, emails, CCCDs) are still scanned raw fail-closed.
+ */
+function sanitizeIdentifiersForZeroPiiScan(
+  identifiers: readonly ProductIdentifierInput[]
+): readonly Record<string, unknown>[] {
+  return identifiers.map(id => {
+    const raw = id.normalizedValue || id.identifierValue;
+    const check = normalizeGtinQuery(raw);
+    if (check.ok) {
+      return {
+        identifierType: id.identifierType,
+        gtin14: check.normalized.padStart(14, '0'),
+        provenance: id.provenance,
+        ...(id.countryOfOrigin ? { countryOfOrigin: id.countryOfOrigin } : {}),
+      };
+    }
+    return {
+      identifierType: id.identifierType,
+      identifierValue: id.identifierValue,
+      normalizedValue: id.normalizedValue,
+      provenance: id.provenance,
+      ...(id.countryOfOrigin ? { countryOfOrigin: id.countryOfOrigin } : {}),
+    };
+  });
 }
 
 // =============================================================================
@@ -990,6 +1138,7 @@ export function planProductOriginAttestations(
   const recipient: HexAddress = options.recipient ?? ZERO_ADDRESS;
   const nowSec = resolveNowUnixSeconds(options.now);
   const defaultTtlSeconds = options.defaultTtlSeconds ?? DEFAULT_ATTESTATION_TTL_SECONDS;
+  const renewalLeadSeconds = options.renewalLeadSeconds ?? DEFAULT_RENEWAL_LEAD_SECONDS;
 
   const actions: PlannedAttestationAction[] = [];
   const skips: PlannedAttestationSkip[] = [];
@@ -1001,7 +1150,6 @@ export function planProductOriginAttestations(
   let skipIneligible = 0;
   let skipValidation = 0;
 
-  // Deterministic ordering by masterProductId so planner output never depends on input order.
   const sortedCandidates = [...candidates].sort((a, b) =>
     compareUtf16(a.masterProductId.toLowerCase(), b.masterProductId.toLowerCase())
   );
@@ -1031,7 +1179,7 @@ export function planProductOriginAttestations(
     try {
       assertZeroPiiEvidence({
         originProfile: candidate.originProfile,
-        identifiers: candidate.identifiers,
+        identifiers: sanitizeIdentifiersForZeroPiiScan(candidate.identifiers),
         certifications: candidate.certifications,
         ...(candidate.enterpriseTaxId !== undefined
           ? { enterpriseTaxId: candidate.enterpriseTaxId }
@@ -1070,19 +1218,35 @@ export function planProductOriginAttestations(
       continue;
     }
 
-    const gtin14 = selectBestGtin14(candidate.identifiers);
-    if (!gtin14) {
-      skips.push({ masterProductId: masterId, slug, reason: 'missing_valid_gtin' });
+    if (!ELIGIBLE_PROVENANCES.has(candidate.originProfile.provenance)) {
+      skips.push({ masterProductId: masterId, slug, reason: 'disallowed_origin_provenance' });
       skipIneligible += 1;
       continue;
     }
 
+    const gtinSelection = selectBestEligibleGtin14(candidate.identifiers);
+    if (!gtinSelection.ok) {
+      skips.push({ masterProductId: masterId, slug, reason: gtinSelection.reason });
+      skipIneligible += 1;
+      continue;
+    }
+    const gtin14 = gtinSelection.gtin14;
+
     const dedupedCerts = deduplicateAndSortCertifications(candidate.certifications);
-    const eligibleCerts = dedupedCerts.filter(
-      cert =>
-        ELIGIBLE_CERT_STATUSES.has(cert.verificationStatus) &&
-        ELIGIBLE_PROVENANCES.has(cert.provenance)
-    );
+    // Filter to verified, eligible-provenance certs that are not already expired
+    // or expiring within the safety lead window (so one expired cert does not
+    // block a product that has other valid active certifications).
+    const eligibleCerts = dedupedCerts.filter(cert => {
+      if (!ELIGIBLE_CERT_STATUSES.has(cert.verificationStatus)) return false;
+      if (!ELIGIBLE_PROVENANCES.has(cert.provenance)) return false;
+      if (typeof cert.expiresAt === 'string' && cert.expiresAt.trim().length > 0) {
+        const expSec = parseCertificationExpiryUnixSec(cert.expiresAt);
+        if (expSec !== null && expSec <= nowSec + MIN_ATTESTATION_EXPIRATION_LEAD_SECONDS) {
+          return false;
+        }
+      }
+      return true;
+    });
 
     if (eligibleCerts.length === 0) {
       skips.push({ masterProductId: masterId, slug, reason: 'no_eligible_certifications' });
@@ -1107,7 +1271,7 @@ export function planProductOriginAttestations(
           ? undefined
           : nowSec + defaultTtlSeconds;
 
-    const payloadInput: BuildOriginAttestationInput = {
+    const basePayloadInput: BuildOriginAttestationInput = {
       masterProductId: masterId,
       gtin14,
       originCountry,
@@ -1123,7 +1287,7 @@ export function planProductOriginAttestations(
 
     let built: BuiltOriginAttestation;
     try {
-      built = buildOriginAttestationPayload(payloadInput);
+      built = buildOriginAttestationPayload(basePayloadInput);
     } catch (err) {
       if (err instanceof OriginAttestationValidationError) {
         if (PII_ERROR_CODES.has(err.code)) {
@@ -1162,17 +1326,69 @@ export function planProductOriginAttestations(
       existing.status === 'active' &&
       existing.chainId === config.chainId;
 
-    if (
-      matchesSameChainActive &&
-      existing.evidenceBundleHash.toLowerCase() === built.payload.certBundleHash.toLowerCase()
-    ) {
-      skips.push({
-        masterProductId: masterId,
-        slug,
-        reason: 'already_attested_unchanged',
-      });
-      skipUnchanged += 1;
-      continue;
+    if (matchesSameChainActive) {
+      // Fail-closed before any on-chain tx if target schemaUid differs from the
+      // active attestation's schema_uid (trg_product_attestations_guard requires
+      // same schema_uid for superseded_by_uid).
+      if (schemaUid !== null && existing.schemaUid.toLowerCase() !== schemaUid.toLowerCase()) {
+        skips.push({
+          masterProductId: masterId,
+          slug,
+          reason: 'schema_uid_mismatch',
+        });
+        skipIneligible += 1;
+        continue;
+      }
+
+      // Check near-expiry renewal window: if active attestation is approaching
+      // expiry, do NOT skip as unchanged — renew via supersede with fresh `now`.
+      const existingExpiresAtSec = existing.expiresAt
+        ? Math.floor(Date.parse(existing.expiresAt) / 1000)
+        : null;
+      const isNearExpiry =
+        existingExpiresAtSec !== null &&
+        Number.isFinite(existingExpiresAtSec) &&
+        existingExpiresAtSec <= nowSec + renewalLeadSeconds;
+
+      if (!isNearExpiry) {
+        let isUnchanged =
+          existing.evidenceBundleHash.toLowerCase() === built.payload.certBundleHash.toLowerCase();
+
+        // Cross-run idempotency: when `now` advances between runs, rebuild with
+        // the stored `verifiedAt` and `expirationTime` from `canonical_jcs_bytes`
+        // so identical underlying evidence produces the exact stored digest.
+        if (!isUnchanged && existing.canonicalJcsBytes) {
+          const storedTs = parseStoredActiveBundleTimestamps(existing.canonicalJcsBytes);
+          if (storedTs && storedTs.expirationTime > nowSec + renewalLeadSeconds) {
+            try {
+              const probeBuilt = buildOriginAttestationPayload({
+                ...basePayloadInput,
+                verifiedAt: storedTs.verifiedAt,
+                expirationTime: storedTs.expirationTime,
+                now: nowSec,
+              });
+              if (
+                probeBuilt.payload.certBundleHash.toLowerCase() ===
+                existing.evidenceBundleHash.toLowerCase()
+              ) {
+                isUnchanged = true;
+              }
+            } catch {
+              // If stored timestamps violate new cert expiry bounds, proceed to supersede.
+            }
+          }
+        }
+
+        if (isUnchanged) {
+          skips.push({
+            masterProductId: masterId,
+            slug,
+            reason: 'already_attested_unchanged',
+          });
+          skipUnchanged += 1;
+          continue;
+        }
+      }
     }
 
     const encodedData = encodeOriginAttestationSchemaData(built.payload);
@@ -1187,6 +1403,9 @@ export function planProductOriginAttestations(
             encodedData,
           })
         : null;
+    const idempotencyKey = keccak256Utf8(
+      `RATE_ATTEST_IDEMPOTENCY_V1:${config.chainId}:${schemaUid ?? 'unpinned'}:${masterId}:${built.payload.certBundleHash}`
+    );
 
     if (matchesSameChainActive) {
       actions.push({
@@ -1196,9 +1415,11 @@ export function planProductOriginAttestations(
         built,
         encodedData,
         calldata,
+        idempotencyKey,
         supersedes: {
           attestationId: existing.id,
           attestationUid: existing.attestationUid,
+          schemaUid: existing.schemaUid,
           previousEvidenceBundleHash: existing.evidenceBundleHash,
         },
       });
@@ -1211,6 +1432,7 @@ export function planProductOriginAttestations(
         built,
         encodedData,
         calldata,
+        idempotencyKey,
       });
       attestCount += 1;
     }
@@ -1273,6 +1495,7 @@ export async function runProductOriginAttestations(
     recipient,
     now: nowSec,
     defaultTtlSeconds: options.defaultTtlSeconds,
+    renewalLeadSeconds: options.renewalLeadSeconds,
   });
 
   if (!apply) {
@@ -1344,6 +1567,10 @@ export async function runProductOriginAttestations(
         encodedData: action.encodedData,
       });
 
+    let stage: AttestationExecutionFailureStage = 'chain_tx';
+    let confirmedUid: Hex32 | undefined;
+    let confirmedTxHash: Hex32 | undefined;
+
     try {
       const receipt = await deps.transport.attest({
         chainId: config.chainId,
@@ -1355,6 +1582,7 @@ export async function runProductOriginAttestations(
         refUid,
         encodedData: action.encodedData,
         calldata,
+        idempotencyKey: action.idempotencyKey,
         payload: action.built.payload,
       });
       chainTxSubmitted += 1;
@@ -1364,7 +1592,10 @@ export async function runProductOriginAttestations(
       if (!attestationUid || !txHash) {
         throw new Error('Chain transport returned invalid 32-byte attestationUid or txHash');
       }
+      confirmedUid = attestationUid;
+      confirmedTxHash = txHash;
 
+      stage = 'insert_attestation';
       const expiresAtIso = new Date(action.built.easHeader.expirationTime * 1000).toISOString();
 
       await deps.repository.insertAttestation({
@@ -1383,6 +1614,7 @@ export async function runProductOriginAttestations(
       attestationsInserted += 1;
 
       if (action.kind === 'supersede' && action.supersedes) {
+        stage = 'mark_superseded';
         await deps.repository.markAttestationSuperseded({
           attestationId: action.supersedes.attestationId,
           supersededByUid: attestationUid,
@@ -1390,10 +1622,11 @@ export async function runProductOriginAttestations(
         });
         attestationsSuperseded += 1;
 
+        stage = 'enqueue_revocation';
         await deps.repository.enqueueRevocationOutbox({
           attestationId: action.supersedes.attestationId,
           chainId: config.chainId,
-          schemaUid,
+          schemaUid: action.supersedes.schemaUid,
           attestationUid: action.supersedes.attestationUid,
           revocationReason: 'superseded',
           evidenceHash: action.built.payload.certBundleHash,
@@ -1414,7 +1647,10 @@ export async function runProductOriginAttestations(
       failures.push({
         masterProductId: action.masterProductId,
         slug: action.slug,
+        stage,
         message: sanitizeAttestationErrorMessage(err, deps.secretsToRedact),
+        ...(confirmedUid ? { attestationUid: confirmedUid } : {}),
+        ...(confirmedTxHash ? { txHash: confirmedTxHash } : {}),
       });
     }
   }
@@ -1487,6 +1723,8 @@ export async function runRevocationOutboxDrain(
       limit,
       counts: {
         due_jobs: dueJobs.length,
+        claimed: 0,
+        skipped_already_claimed: 0,
         completed: 0,
         retried: 0,
         failed_terminal: 0,
@@ -1513,6 +1751,8 @@ export async function runRevocationOutboxDrain(
 
   const completed: RevocationDrainExecutionRecord[] = [];
   const failures: RevocationDrainFailureRecord[] = [];
+  let claimedCount = 0;
+  let skippedAlreadyClaimed = 0;
   let chainTxSubmitted = 0;
   let outboxCompleted = 0;
   let outboxFailedUpdates = 0;
@@ -1520,12 +1760,25 @@ export async function runRevocationOutboxDrain(
   let failedTerminalCount = 0;
 
   for (const job of dueJobs) {
+    if (deps.repository.claimPendingRevocation) {
+      const claimed = await deps.repository.claimPendingRevocation({ id: job.id, nowIso });
+      if (!claimed) {
+        skippedAlreadyClaimed += 1;
+        continue;
+      }
+    }
+    claimedCount += 1;
+
     const nextAttemptCount = job.attemptCount + 1;
     const calldata = encodeEasRevokeCalldata({
       schemaUid: job.schemaUid,
       attestationUid: job.attestationUid,
     });
+    const idempotencyKey = keccak256Utf8(
+      `RATE_REVOKE_IDEMPOTENCY_V1:${config.chainId}:${job.schemaUid}:${job.attestationUid}`
+    );
 
+    let confirmedRevokeTxHash: Hex32 | null = null;
     try {
       const receipt = await deps.transport.revoke({
         chainId: config.chainId,
@@ -1533,6 +1786,7 @@ export async function runRevocationOutboxDrain(
         schemaUid: job.schemaUid,
         attestationUid: job.attestationUid,
         calldata,
+        idempotencyKey,
       });
       chainTxSubmitted += 1;
 
@@ -1540,22 +1794,7 @@ export async function runRevocationOutboxDrain(
       if (!revocationTxHash) {
         throw new Error('Chain transport returned invalid 32-byte revocation txHash');
       }
-
-      await deps.repository.markRevocationCompleted({
-        id: job.id,
-        revocationTxHash,
-        processedAt: nowIso,
-        attemptCount: nextAttemptCount,
-      });
-      outboxCompleted += 1;
-
-      completed.push({
-        outboxId: job.id,
-        attestationUid: job.attestationUid,
-        revocationReason: job.revocationReason,
-        revocationTxHash,
-        attemptCount: nextAttemptCount,
-      });
+      confirmedRevokeTxHash = revocationTxHash;
     } catch (err) {
       const lastError = sanitizeAttestationErrorMessage(err, deps.secretsToRedact);
       const isTerminal = nextAttemptCount >= maxAttempts;
@@ -1566,14 +1805,19 @@ export async function runRevocationOutboxDrain(
       );
       const nextAttemptAt = new Date((nowSec + backoffSeconds) * 1000).toISOString();
 
-      await deps.repository.recordRevocationFailure({
-        id: job.id,
-        status: nextStatus,
-        attemptCount: nextAttemptCount,
-        nextAttemptAt,
-        lastError,
-      });
-      outboxFailedUpdates += 1;
+      try {
+        await deps.repository.recordRevocationFailure({
+          id: job.id,
+          status: nextStatus,
+          attemptCount: nextAttemptCount,
+          nextAttemptAt,
+          lastError,
+        });
+        outboxFailedUpdates += 1;
+      } catch {
+        // Keep draining remaining jobs and surface the failure in the report.
+      }
+
       if (isTerminal) {
         failedTerminalCount += 1;
       } else {
@@ -1587,6 +1831,49 @@ export async function runRevocationOutboxDrain(
         attemptCount: nextAttemptCount,
         nextAttemptAt,
         lastError,
+      });
+      continue;
+    }
+
+    // Separate post-tx DB completion handling: retry DB write once with the
+    // known confirmed txHash, and NEVER flip an already-revoked tx back to
+    // `pending` (which would cause a duplicate on-chain revoke).
+    let markedCompleted = false;
+    let completionErr: unknown;
+    for (let dbTry = 0; dbTry < 2; dbTry += 1) {
+      try {
+        await deps.repository.markRevocationCompleted({
+          id: job.id,
+          revocationTxHash: confirmedRevokeTxHash,
+          processedAt: nowIso,
+          attemptCount: nextAttemptCount,
+        });
+        markedCompleted = true;
+        break;
+      } catch (err) {
+        completionErr = err;
+      }
+    }
+
+    if (markedCompleted) {
+      outboxCompleted += 1;
+      completed.push({
+        outboxId: job.id,
+        attestationUid: job.attestationUid,
+        revocationReason: job.revocationReason,
+        revocationTxHash: confirmedRevokeTxHash,
+        attemptCount: nextAttemptCount,
+      });
+    } else {
+      failedTerminalCount += 1;
+      failures.push({
+        outboxId: job.id,
+        attestationUid: job.attestationUid,
+        status: 'processing',
+        attemptCount: nextAttemptCount,
+        nextAttemptAt: nowIso,
+        lastError: sanitizeAttestationErrorMessage(completionErr, deps.secretsToRedact),
+        revocationTxHash: confirmedRevokeTxHash,
       });
     }
   }
@@ -1602,6 +1889,8 @@ export async function runRevocationOutboxDrain(
     limit,
     counts: {
       due_jobs: dueJobs.length,
+      claimed: claimedCount,
+      skipped_already_claimed: skippedAlreadyClaimed,
       completed: completed.length,
       retried: retriedCount,
       failed_terminal: failedTerminalCount,
@@ -1653,25 +1942,41 @@ export function createSupabaseOriginAttestationRepository(
         categoryId = catRow.id;
       }
 
-      let masterQuery = rateDb
-        .from('master_products')
-        .select('id,slug,entity_type,status,category_id')
-        .eq('status', 'published')
-        .order('id', { ascending: true })
-        .limit(options.limit);
+      // Paginate master_products so `--limit` > 1000 never silently truncates at PostgREST's 1000-row cap.
+      const masters: Array<Record<string, unknown>> = [];
+      let remaining = options.limit;
+      let offset = 0;
+      while (remaining > 0) {
+        const pageSize = Math.min(remaining, DB_PAGE_SIZE);
+        let q = rateDb
+          .from('master_products')
+          .select('id,slug,entity_type,status,category_id')
+          .eq('status', 'published')
+          .order('id', { ascending: true })
+          .range(offset, offset + pageSize - 1);
 
-      if (categoryId) {
-        masterQuery = masterQuery.eq('category_id', categoryId);
-      }
-      if (options.onlySlugs && options.onlySlugs.length > 0) {
-        masterQuery = masterQuery.in('slug', [...options.onlySlugs]);
+        if (categoryId) {
+          q = q.eq('category_id', categoryId);
+        }
+        if (options.onlySlugs && options.onlySlugs.length > 0) {
+          q = q.in('slug', [...options.onlySlugs]);
+        }
+
+        const { data, error } = await q;
+        if (error) {
+          throw new Error(`Failed to fetch published master_products: ${error.message}`);
+        }
+        const page = data ?? [];
+        if (page.length === 0) break;
+        for (const row of page) {
+          masters.push(row as Record<string, unknown>);
+        }
+        offset += page.length;
+        remaining -= page.length;
+        if (page.length < pageSize) break;
       }
 
-      const { data: masters, error: masterErr } = await masterQuery;
-      if (masterErr) {
-        throw new Error(`Failed to fetch published master_products: ${masterErr.message}`);
-      }
-      if (!masters || masters.length === 0) {
+      if (masters.length === 0) {
         return [];
       }
 
@@ -1682,48 +1987,63 @@ export function createSupabaseOriginAttestationRepository(
       const activeAttestByMaster = new Map<string, ExistingActiveAttestation>();
 
       for (const idChunk of chunkArray(masterIds, DB_IN_CHUNK_SIZE)) {
-        const [profilesRes, identifiersRes, certsRes, attestRes] = await Promise.all([
-          rateDb
-            .from('product_origin_profiles')
-            .select('master_product_id,country_of_origin,origin_status,provenance,verified_at')
-            .in('master_product_id', idChunk),
-          rateDb
-            .from('product_identifiers')
-            .select(
-              'master_product_id,identifier_type,identifier_value,normalized_value,provenance,country_of_origin,verified_at'
-            )
-            .in('master_product_id', idChunk),
-          rateDb
-            .from('product_certifications')
-            .select(
-              'master_product_id,cert_type,cert_number,issuing_authority,verification_status,provenance,holder_name,issued_at,expires_at,official_lookup_url'
-            )
-            .in('master_product_id', idChunk),
-          rateDb
-            .from('product_attestations')
-            .select(
-              'id,master_product_id,chain_id,schema_uid,attestation_uid,evidence_bundle_hash,status,expires_at,created_at'
-            )
-            .in('master_product_id', idChunk)
-            .eq('chain_id', options.chainId)
-            .eq('status', 'active')
-            .order('created_at', { ascending: false }),
+        const [profilesRows, identifierRows, certRows, attestRows] = await Promise.all([
+          fetchAllPages<Record<string, unknown>>(
+            'product_origin_profiles',
+            (from, to) =>
+              rateDb
+                .from('product_origin_profiles')
+                .select('master_product_id,country_of_origin,origin_status,provenance,verified_at')
+                .in('master_product_id', idChunk)
+                .order('master_product_id', { ascending: true })
+                .range(from, to),
+            DB_PAGE_SIZE
+          ),
+          fetchAllPages<Record<string, unknown>>(
+            'product_identifiers',
+            (from, to) =>
+              rateDb
+                .from('product_identifiers')
+                .select(
+                  'id,master_product_id,identifier_type,identifier_value,normalized_value,provenance,country_of_origin,verified_at'
+                )
+                .in('master_product_id', idChunk)
+                .order('id', { ascending: true })
+                .range(from, to),
+            DB_PAGE_SIZE
+          ),
+          fetchAllPages<Record<string, unknown>>(
+            'product_certifications',
+            (from, to) =>
+              rateDb
+                .from('product_certifications')
+                .select(
+                  'id,master_product_id,cert_type,cert_number,issuing_authority,verification_status,provenance,holder_name,issued_at,expires_at,official_lookup_url'
+                )
+                .in('master_product_id', idChunk)
+                .order('id', { ascending: true })
+                .range(from, to),
+            DB_PAGE_SIZE
+          ),
+          fetchAllPages<Record<string, unknown>>(
+            'product_attestations',
+            (from, to) =>
+              rateDb
+                .from('product_attestations')
+                .select(
+                  'id,master_product_id,chain_id,schema_uid,attestation_uid,evidence_bundle_hash,canonical_jcs_bytes,status,expires_at,created_at'
+                )
+                .in('master_product_id', idChunk)
+                .eq('chain_id', options.chainId)
+                .eq('status', 'active')
+                .order('created_at', { ascending: false })
+                .order('id', { ascending: true })
+                .range(from, to),
+            DB_PAGE_SIZE
+          ),
         ]);
 
-        if (profilesRes.error) {
-          throw new Error(`Failed to fetch product_origin_profiles: ${profilesRes.error.message}`);
-        }
-        if (identifiersRes.error) {
-          throw new Error(`Failed to fetch product_identifiers: ${identifiersRes.error.message}`);
-        }
-        if (certsRes.error) {
-          throw new Error(`Failed to fetch product_certifications: ${certsRes.error.message}`);
-        }
-        if (attestRes.error) {
-          throw new Error(`Failed to fetch product_attestations: ${attestRes.error.message}`);
-        }
-
-        for (const row of profilesRes.data ?? []) {
+        for (const row of profilesRows) {
           const mid = String(row.master_product_id);
           profilesByMaster.set(mid, {
             countryOfOrigin:
@@ -1734,7 +2054,7 @@ export function createSupabaseOriginAttestationRepository(
           });
         }
 
-        for (const row of identifiersRes.data ?? []) {
+        for (const row of identifierRows) {
           const mid = String(row.master_product_id);
           const list = identifiersByMaster.get(mid) ?? [];
           list.push({
@@ -1749,7 +2069,7 @@ export function createSupabaseOriginAttestationRepository(
           identifiersByMaster.set(mid, list);
         }
 
-        for (const row of certsRes.data ?? []) {
+        for (const row of certRows) {
           if (typeof row.master_product_id !== 'string') continue;
           const mid = row.master_product_id;
           const list = certsByMaster.get(mid) ?? [];
@@ -1768,7 +2088,7 @@ export function createSupabaseOriginAttestationRepository(
           certsByMaster.set(mid, list);
         }
 
-        for (const row of attestRes.data ?? []) {
+        for (const row of attestRows) {
           const mid = String(row.master_product_id);
           if (activeAttestByMaster.has(mid)) continue;
           const uid = normalizeHex32(row.attestation_uid);
@@ -1781,6 +2101,8 @@ export function createSupabaseOriginAttestationRepository(
             chainId: Number(row.chain_id) as DosChainId,
             schemaUid,
             evidenceBundleHash: bundleHash,
+            canonicalJcsBytes:
+              typeof row.canonical_jcs_bytes === 'string' ? row.canonical_jcs_bytes : null,
             status: String(row.status),
             expiresAt: typeof row.expires_at === 'string' ? row.expires_at : null,
           });
@@ -1850,24 +2172,40 @@ export function createSupabaseOriginAttestationRepository(
     },
 
     async fetchPendingRevocations(options) {
-      const { data, error } = await rateDb
-        .from('product_attestation_revocation_outbox')
-        .select(
-          'id,attestation_id,chain_id,schema_uid,attestation_uid,revocation_reason,evidence_hash,status,attempt_count,next_attempt_at,last_error'
-        )
-        .eq('chain_id', options.chainId)
-        .eq('status', 'pending')
-        .lte('next_attempt_at', options.nowIso)
-        .order('next_attempt_at', { ascending: true })
-        .order('created_at', { ascending: true })
-        .limit(options.limit);
+      const rows: Array<Record<string, unknown>> = [];
+      let remaining = options.limit;
+      let offset = 0;
 
-      if (error) {
-        throw new Error(`Failed to fetch pending revocation outbox jobs: ${error.message}`);
+      while (remaining > 0) {
+        const pageSize = Math.min(remaining, DB_PAGE_SIZE);
+        const { data, error } = await rateDb
+          .from('product_attestation_revocation_outbox')
+          .select(
+            'id,attestation_id,chain_id,schema_uid,attestation_uid,revocation_reason,evidence_hash,status,attempt_count,next_attempt_at,last_error'
+          )
+          .eq('chain_id', options.chainId)
+          .eq('status', 'pending')
+          .lte('next_attempt_at', options.nowIso)
+          .order('next_attempt_at', { ascending: true })
+          .order('created_at', { ascending: true })
+          .order('id', { ascending: true })
+          .range(offset, offset + pageSize - 1);
+
+        if (error) {
+          throw new Error(`Failed to fetch pending revocation outbox jobs: ${error.message}`);
+        }
+        const page = data ?? [];
+        if (page.length === 0) break;
+        for (const row of page) {
+          rows.push(row as Record<string, unknown>);
+        }
+        offset += page.length;
+        remaining -= page.length;
+        if (page.length < pageSize) break;
       }
 
       const jobs: RevocationOutboxJob[] = [];
-      for (const row of data ?? []) {
+      for (const row of rows) {
         const schemaUid = normalizeHex32(row.schema_uid);
         const attestationUid = normalizeHex32(row.attestation_uid);
         if (!schemaUid || !attestationUid) continue;
@@ -1888,6 +2226,20 @@ export function createSupabaseOriginAttestationRepository(
         });
       }
       return jobs;
+    },
+
+    async claimPendingRevocation(params) {
+      const { data, error } = await rateDb
+        .from('product_attestation_revocation_outbox')
+        .update({ status: 'processing' })
+        .eq('id', params.id)
+        .eq('status', 'pending')
+        .select('id')
+        .maybeSingle();
+      if (error) {
+        throw new Error(`Failed to claim revocation outbox ${params.id}: ${error.message}`);
+      }
+      return Boolean(data);
     },
 
     async markRevocationCompleted(params) {
@@ -1957,9 +2309,10 @@ async function createDefaultSupabaseRepository(options: {
 }
 
 /**
- * Default chain transport factory. Strictly reads `DOS_CHAIN_SIGNER_PRIVATE_KEY`
- * and `DOS_CHAIN_RELAYER_URL` from environment ONLY when `apply === true`, and
- * never logs or serializes private key material.
+ * Default DOS.Me relayer transport factory. Keeps signing keys strictly in
+ * DOS.Me (never in Rate): authenticates to `DOS_CHAIN_RELAYER_URL` with a
+ * scoped bearer credential (`DOS_CHAIN_RELAYER_TOKEN`) read from env ONLY when
+ * `apply === true`, and never logs or serializes the token.
  */
 async function createDefaultChainTransport(options: {
   readonly chain: DosChainNetworkName;
@@ -1968,10 +2321,10 @@ async function createDefaultChainTransport(options: {
   if (!options.apply) {
     throw new Error('Chain transport must never be instantiated during dry-run');
   }
-  const signerKey = process.env.DOS_CHAIN_SIGNER_PRIVATE_KEY?.trim() ?? '';
-  if (!PRIVATE_KEY_HEX_RE.test(signerKey)) {
+  const relayerToken = process.env.DOS_CHAIN_RELAYER_TOKEN?.trim() ?? '';
+  if (relayerToken.length < 16 || CONTROL_CHAR_RE.test(relayerToken)) {
     throw new Error(
-      'Missing or invalid DOS_CHAIN_SIGNER_PRIVATE_KEY environment variable (required only for --apply)'
+      'Missing or invalid DOS_CHAIN_RELAYER_TOKEN environment variable (required only for --apply)'
     );
   }
   const relayerUrl = process.env.DOS_CHAIN_RELAYER_URL?.trim() ?? '';
@@ -1986,12 +2339,13 @@ async function createDefaultChainTransport(options: {
   } catch {
     throw new Error('DOS_CHAIN_RELAYER_URL must be a valid https:// URL');
   }
-  if (parsedRelayer.protocol !== 'https:') {
-    throw new Error('DOS_CHAIN_RELAYER_URL must use https://');
+  if (parsedRelayer.protocol !== 'https:' || parsedRelayer.username || parsedRelayer.password) {
+    throw new Error('DOS_CHAIN_RELAYER_URL must use https:// without embedded credentials');
   }
 
   const submitRelayerRequest = async <T>(
     action: 'attest' | 'revoke',
+    idempotencyKey: Hex32,
     body: Record<string, unknown>
   ): Promise<T> => {
     const controller = new AbortController();
@@ -2001,7 +2355,9 @@ async function createDefaultChainTransport(options: {
         method: 'POST',
         headers: {
           'content-type': 'application/json',
+          authorization: `Bearer ${relayerToken}`,
           'x-dos-chain-action': action,
+          'idempotency-key': idempotencyKey,
         },
         body: JSON.stringify(body),
         signal: controller.signal,
@@ -2017,20 +2373,22 @@ async function createDefaultChainTransport(options: {
 
   return {
     async attest(request) {
-      return submitRelayerRequest<EasAttestTxReceipt>('attest', {
+      return submitRelayerRequest<EasAttestTxReceipt>('attest', request.idempotencyKey, {
         chainId: request.chainId,
         to: request.contractAddress,
         schemaUid: request.schemaUid,
         calldata: request.calldata,
+        idempotencyKey: request.idempotencyKey,
       });
     },
     async revoke(request) {
-      return submitRelayerRequest<EasRevokeTxReceipt>('revoke', {
+      return submitRelayerRequest<EasRevokeTxReceipt>('revoke', request.idempotencyKey, {
         chainId: request.chainId,
         to: request.contractAddress,
         schemaUid: request.schemaUid,
         attestationUid: request.attestationUid,
         calldata: request.calldata,
+        idempotencyKey: request.idempotencyKey,
       });
     },
   };
@@ -2350,7 +2708,7 @@ export async function runOriginAttestCli(
     : undefined;
 
   const secretsToRedact = parsed.apply
-    ? [env.DOS_CHAIN_SIGNER_PRIVATE_KEY ?? ''].filter(s => s.length >= 8)
+    ? [env.DOS_CHAIN_RELAYER_TOKEN ?? ''].filter(s => s.length >= 8)
     : [];
 
   let report: AttestOriginWorkerReport;
@@ -2441,10 +2799,16 @@ export function isOriginAttestDirectExecution(
 if (isOriginAttestDirectExecution()) {
   dotenv.config({ quiet: true });
   dotenv.config({ path: '../../.env', quiet: true });
-  void runOriginAttestCli(process.argv.slice(2)).catch((err: unknown) => {
-    const secrets = [process.env.DOS_CHAIN_SIGNER_PRIVATE_KEY ?? ''].filter(s => s.length >= 8);
-    const message = sanitizeAttestationErrorMessage(err, secrets);
-    process.stderr.write(`origin:attest failed: ${message}\n`);
-    process.exitCode = 1;
-  });
+  void runOriginAttestCli(process.argv.slice(2))
+    .then(report => {
+      if (report && report.status === 'partial_failure') {
+        process.exitCode = 1;
+      }
+    })
+    .catch((err: unknown) => {
+      const secrets = [process.env.DOS_CHAIN_RELAYER_TOKEN ?? ''].filter(s => s.length >= 8);
+      const message = sanitizeAttestationErrorMessage(err, secrets);
+      process.stderr.write(`origin:attest failed: ${message}\n`);
+      process.exitCode = 1;
+    });
 }

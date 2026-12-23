@@ -54,6 +54,8 @@ const UID_OLD: Hex32 = '0x101010101010101010101010101010101010101010101010101010
 const UID_NEW_1: Hex32 = '0x2020202020202020202020202020202020202020202020202020202020202020';
 const TX_HASH_1: Hex32 = '0x3030303030303030303030303030303030303030303030303030303030303030';
 const TX_HASH_REVOKE: Hex32 = '0x4040404040404040404040404040404040404040404040404040404040404040';
+const OTHER_SCHEMA_UID: Hex32 =
+  '0x9999999999999999999999999999999999999999999999999999999999999999';
 const TESTNET_SCHEMA_UID = DOS_CHAIN_TESTNET_CONFIG.registeredSchemaUid!;
 
 function makeValidCandidate(
@@ -104,6 +106,26 @@ function createMockRepository(
   initial: {
     candidates?: readonly ProductAttestationCandidate[];
     revocations?: readonly RevocationOutboxJob[];
+    insertAttestationImpl?: (
+      row: ProductAttestationDbInsertRow
+    ) => Promise<{ readonly id: string }>;
+    claimPendingRevocationImpl?: (params: {
+      readonly id: string;
+      readonly nowIso: string;
+    }) => Promise<boolean>;
+    markRevocationCompletedImpl?: (params: {
+      readonly id: string;
+      readonly revocationTxHash: Hex32;
+      readonly processedAt: string;
+      readonly attemptCount: number;
+    }) => Promise<void>;
+    recordRevocationFailureImpl?: (params: {
+      readonly id: string;
+      readonly status: 'pending' | 'failed';
+      readonly attemptCount: number;
+      readonly nextAttemptAt: string;
+      readonly lastError: string;
+    }) => Promise<void>;
   } = {}
 ) {
   const calls: string[] = [];
@@ -142,6 +164,9 @@ function createMockRepository(
     },
     async insertAttestation(row) {
       calls.push(`insertAttestation:${row.attestation_uid}`);
+      if (initial.insertAttestationImpl) {
+        return initial.insertAttestationImpl(row);
+      }
       insertedAttestations.push(row);
       return { id: `inserted-${insertedAttestations.length}` };
     },
@@ -157,12 +182,28 @@ function createMockRepository(
       calls.push('fetchPendingRevocations');
       return initial.revocations ?? [];
     },
+    ...(initial.claimPendingRevocationImpl
+      ? {
+          async claimPendingRevocation(params: { readonly id: string; readonly nowIso: string }) {
+            calls.push(`claimPendingRevocation:${params.id}`);
+            return initial.claimPendingRevocationImpl!(params);
+          },
+        }
+      : {}),
     async markRevocationCompleted(params) {
       calls.push(`markRevocationCompleted:${params.id}`);
+      if (initial.markRevocationCompletedImpl) {
+        await initial.markRevocationCompletedImpl(params);
+        return;
+      }
       completedRevocations.push(params);
     },
     async recordRevocationFailure(params) {
       calls.push(`recordRevocationFailure:${params.id}`);
+      if (initial.recordRevocationFailureImpl) {
+        await initial.recordRevocationFailureImpl(params);
+        return;
+      }
       failedRevocations.push(params);
     },
   };
@@ -306,6 +347,121 @@ describe('attest-product-origins (DOS/Rate#4699)', () => {
         plan2.actions[0]!.built.canonicalJcsJson
       );
     });
+
+    it('revoked certification vetoes a stale authority_matched duplicate for the same key', () => {
+      const staleActive = {
+        certType: 'vn_cr_ict',
+        certNumber: 'QCVN-117-2023-BTTTT-001',
+        issuingAuthority: 'VNTA / MIC Vietnam',
+        verificationStatus: 'authority_matched',
+        provenance: 'regulatory_registry',
+        expiresAt: '2028-06-01',
+      };
+      const revokedCopy = {
+        ...staleActive,
+        verificationStatus: 'revoked',
+      };
+
+      const deduped = deduplicateAndSortCertifications([staleActive, revokedCopy]);
+      assert.equal(deduped.length, 1);
+      assert.equal(deduped[0]?.verificationStatus, 'revoked');
+
+      const plan = planProductOriginAttestations(
+        [makeValidCandidate({ certifications: [staleActive, revokedCopy] })],
+        { chain: 'testnet', now: FIXED_NOW_SEC }
+      );
+      assert.equal(plan.actions.length, 0);
+      assert.equal(plan.skips[0]?.reason, 'no_eligible_certifications');
+    });
+
+    it('filters out expired certifications so another valid active certification can still be attested', () => {
+      const expiredCert = {
+        certType: 'vn_cr_ict',
+        certNumber: 'QCVN-OLD-2020',
+        issuingAuthority: 'VNTA / MIC Vietnam',
+        verificationStatus: 'authority_matched',
+        provenance: 'regulatory_registry',
+        expiresAt: '2026-01-01', // expired before FIXED_NOW_SEC (2027-01-15)
+      };
+      const validCert = {
+        certType: 'vn_energy_label',
+        certNumber: 'MOIT-2026-8899',
+        issuingAuthority: 'MOIT Vietnam',
+        verificationStatus: 'brand_attested',
+        provenance: 'brand_official',
+        expiresAt: '2029-01-01',
+      };
+
+      const plan = planProductOriginAttestations(
+        [makeValidCandidate({ certifications: [expiredCert, validCert] })],
+        { chain: 'testnet', now: FIXED_NOW_SEC }
+      );
+      assert.equal(plan.actions.length, 1);
+      assert.equal(plan.actions[0]!.built.payload.activeCertCount, 1);
+      assert.equal(plan.actions[0]!.built.payload.verifierTier, 2);
+    });
+  });
+
+  describe('Provenance & UPC-A Zero-PII enforcement', () => {
+    it('rejects open_catalog origin profile and open_catalog GTIN with distinct skip reasons', () => {
+      const openOrigin = makeValidCandidate({
+        masterProductId: MASTER_ID_1,
+        slug: 'open-origin',
+        originProfile: {
+          countryOfOrigin: 'VN',
+          originStatus: 'resolved',
+          provenance: 'open_catalog',
+          verifiedAt: null,
+        },
+      });
+      const openGtin = makeValidCandidate({
+        masterProductId: MASTER_ID_2,
+        slug: 'open-gtin',
+        identifiers: [
+          {
+            identifierType: 'ean13',
+            identifierValue: '8934588012112',
+            normalizedValue: '8934588012112',
+            provenance: 'open_catalog',
+          },
+        ],
+      });
+
+      const plan = planProductOriginAttestations([openOrigin, openGtin], {
+        chain: 'testnet',
+        now: FIXED_NOW_SEC,
+      });
+
+      assert.equal(plan.actions.length, 0);
+      assert.deepEqual(
+        plan.skips.map(s => ({ slug: s.slug, reason: s.reason })),
+        [
+          { slug: 'open-origin', reason: 'disallowed_origin_provenance' },
+          { slug: 'open-gtin', reason: 'disallowed_gtin_provenance' },
+        ]
+      );
+    });
+
+    it('accepts a valid 12-digit UPC-A identifier without triggering personal MST/CCCD false positive', () => {
+      const upcCandidate = makeValidCandidate({
+        identifiers: [
+          {
+            identifierType: 'upc_a',
+            identifierValue: '036000291452',
+            normalizedValue: '036000291452',
+            provenance: 'brand_official',
+          },
+        ],
+      });
+
+      const plan = planProductOriginAttestations([upcCandidate], {
+        chain: 'testnet',
+        now: FIXED_NOW_SEC,
+      });
+
+      assert.equal(plan.actions.length, 1);
+      assert.equal(plan.actions[0]!.built.payload.gtin14, '00036000291452');
+    });
   });
 
   describe('Dry-run default & --expect mismatch guards', () => {
@@ -437,14 +593,14 @@ describe('attest-product-origins (DOS/Rate#4699)', () => {
     });
   });
 
-  describe('Idempotent hash skip & superseding attestation flow', () => {
-    it('skips candidates whose active attestation already matches exact evidence_bundle_hash', async () => {
+  describe('Cross-run idempotency, renewal, schema mismatch & superseding flow', () => {
+    it('skips unchanged evidence across DIFFERENT now timestamps using stored canonical_jcs_bytes', async () => {
       const base = makeValidCandidate();
       const firstPlan = planProductOriginAttestations([base], {
         chain: 'testnet',
         now: FIXED_NOW_SEC,
       });
-      const expectedHash = firstPlan.actions[0]!.built.payload.certBundleHash;
+      const builtAtT0 = firstPlan.actions[0]!.built;
 
       const unchangedCandidate = makeValidCandidate({
         existingActiveAttestation: {
@@ -452,17 +608,20 @@ describe('attest-product-origins (DOS/Rate#4699)', () => {
           attestationUid: UID_OLD,
           chainId: 3939,
           schemaUid: TESTNET_SCHEMA_UID,
-          evidenceBundleHash: expectedHash,
+          evidenceBundleHash: builtAtT0.payload.certBundleHash,
+          canonicalJcsBytes: builtAtT0.canonicalJcsJson,
           status: 'active',
-          expiresAt: '2028-06-01T23:59:59.000Z',
+          expiresAt: new Date(builtAtT0.easHeader.expirationTime * 1000).toISOString(),
         },
       });
 
+      // Run 5 days later with a different `now` timestamp: must still skip as unchanged!
+      const laterNowSec = FIXED_NOW_SEC + 5 * 86_400;
       const mockRepo = createMockRepository({ candidates: [unchangedCandidate] });
       const mockTransport = createMockTransport();
 
       const report = await runProductOriginAttestations(
-        { chain: 'testnet', apply: true, expect: 0, now: FIXED_NOW_SEC },
+        { chain: 'testnet', apply: true, expect: 0, now: laterNowSec },
         { repository: mockRepo.repository, transport: mockTransport.transport }
       );
 
@@ -470,7 +629,60 @@ describe('attest-product-origins (DOS/Rate#4699)', () => {
       assert.equal(report.counts.skip_unchanged, 1);
       assert.equal(report.skips[0]?.reason, 'already_attested_unchanged');
       assert.equal(mockTransport.attestRequests.length, 0);
-      assert.equal(mockRepo.insertedAttestations.length, 0);
+    });
+
+    it('renews via supersede when active attestation enters near-expiry window', () => {
+      const base = makeValidCandidate();
+      const firstPlan = planProductOriginAttestations([base], {
+        chain: 'testnet',
+        now: FIXED_NOW_SEC,
+      });
+      const builtAtT0 = firstPlan.actions[0]!.built;
+
+      // Active attestation expires in 2 days (< default 7-day renewalLeadSeconds)
+      const nearExpiryCandidate = makeValidCandidate({
+        existingActiveAttestation: {
+          id: ATTEST_ID_OLD,
+          attestationUid: UID_OLD,
+          chainId: 3939,
+          schemaUid: TESTNET_SCHEMA_UID,
+          evidenceBundleHash: builtAtT0.payload.certBundleHash,
+          canonicalJcsBytes: builtAtT0.canonicalJcsJson,
+          status: 'active',
+          expiresAt: new Date((FIXED_NOW_SEC + 2 * 86_400) * 1000).toISOString(),
+        },
+      });
+
+      const plan = planProductOriginAttestations([nearExpiryCandidate], {
+        chain: 'testnet',
+        now: FIXED_NOW_SEC,
+      });
+
+      assert.equal(plan.actions.length, 1);
+      assert.equal(plan.actions[0]!.kind, 'supersede');
+    });
+
+    it('skips fail-closed before any tx when existing active attestation has a different schemaUid', () => {
+      const candidate = makeValidCandidate({
+        existingActiveAttestation: {
+          id: ATTEST_ID_OLD,
+          attestationUid: UID_OLD,
+          chainId: 3939,
+          schemaUid: OTHER_SCHEMA_UID,
+          evidenceBundleHash: '0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+          status: 'active',
+          expiresAt: '2028-06-01T23:59:59.000Z',
+        },
+      });
+
+      const plan = planProductOriginAttestations([candidate], {
+        chain: 'testnet',
+        schemaUid: TESTNET_SCHEMA_UID,
+        now: FIXED_NOW_SEC,
+      });
+
+      assert.equal(plan.actions.length, 0);
+      assert.equal(plan.skips[0]?.reason, 'schema_uid_mismatch');
     });
 
     it('supersedes active attestation when evidence_bundle_hash changed in exact SQL-trigger-safe order', async () => {
@@ -502,11 +714,7 @@ describe('attest-product-origins (DOS/Rate#4699)', () => {
       assert.equal(report.writes.attestations_superseded, 1);
       assert.equal(report.writes.revocations_enqueued, 1);
 
-      // Verify refUid points to the superseded attestation UID on-chain
       assert.equal(mockTransport.attestRequests[0]?.refUid, UID_OLD);
-
-      // Verify exact DB write order required by `trg_product_attestations_guard`:
-      // insert new attestation FIRST, then mark old superseded, then enqueue outbox
       assert.deepEqual(mockRepo.calls, [
         'fetchCandidates',
         `insertAttestation:${UID_NEW_1}`,
@@ -519,11 +727,32 @@ describe('attest-product-origins (DOS/Rate#4699)', () => {
       assert.equal(mockRepo.insertedAttestations[0]?.tx_hash, TX_HASH_1);
       assert.equal(mockRepo.supersededCalls[0]?.supersededByUid, UID_NEW_1);
       assert.equal(mockRepo.enqueuedRevocations[0]?.revocationReason, 'superseded');
-      assert.equal(mockRepo.enqueuedRevocations[0]?.attestationUid, UID_OLD);
+      assert.equal(mockRepo.enqueuedRevocations[0]?.schemaUid, TESTNET_SCHEMA_UID);
+    });
+
+    it('preserves confirmed attestationUid and txHash in failure record if post-tx DB insert fails', async () => {
+      const mockRepo = createMockRepository({
+        candidates: [makeValidCandidate()],
+        async insertAttestationImpl() {
+          throw new Error('DB connection reset');
+        },
+      });
+      const mockTransport = createMockTransport();
+
+      const report = await runProductOriginAttestations(
+        { chain: 'testnet', apply: true, expect: 1, now: FIXED_NOW_SEC },
+        { repository: mockRepo.repository, transport: mockTransport.transport }
+      );
+
+      assert.equal(report.status, 'partial_failure');
+      assert.equal(report.failures.length, 1);
+      assert.equal(report.failures[0]?.stage, 'insert_attestation');
+      assert.equal(report.failures[0]?.attestationUid, UID_NEW_1);
+      assert.equal(report.failures[0]?.txHash, TX_HASH_1);
     });
   });
 
-  describe('Revocation outbox drain, retry backoff & error sanitization', () => {
+  describe('Revocation outbox drain, claim guard, retry backoff & post-tx DB resilience', () => {
     const makeOutboxJob = (overrides: Partial<RevocationOutboxJob> = {}): RevocationOutboxJob => ({
       id: OUTBOX_ID_1,
       attestationId: ATTEST_ID_OLD,
@@ -572,8 +801,28 @@ describe('attest-product-origins (DOS/Rate#4699)', () => {
       assert.equal(mockRepo.completedRevocations.length, 0);
     });
 
+    it('skips jobs already claimed by a concurrent worker without submitting duplicate revoke txs', async () => {
+      const mockRepo = createMockRepository({
+        revocations: [makeOutboxJob()],
+        async claimPendingRevocationImpl() {
+          return false;
+        },
+      });
+      const mockTransport = createMockTransport();
+
+      const report = await runRevocationOutboxDrain(
+        { chain: 'testnet', apply: true, expect: 1, now: FIXED_NOW_SEC },
+        { repository: mockRepo.repository, transport: mockTransport.transport }
+      );
+
+      assert.equal(report.status, 'ok');
+      assert.equal(report.counts.claimed, 0);
+      assert.equal(report.counts.skipped_already_claimed, 1);
+      assert.equal(mockTransport.revokeRequests.length, 0);
+    });
+
     it('completes succeeded revocations and tracks attempt_count + redacted last_error on transient failure', async () => {
-      const fakeSecretKey = '0xdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef';
+      const fakeRelayerToken = 'dos_live_relayer_token_secret_99999999';
       const job1 = makeOutboxJob({ id: OUTBOX_ID_1, attemptCount: 1 });
       const job2 = makeOutboxJob({
         id: OUTBOX_ID_2,
@@ -588,7 +837,7 @@ describe('attest-product-origins (DOS/Rate#4699)', () => {
             return { txHash: TX_HASH_REVOKE };
           }
           throw new Error(
-            `RPC timeout via https://user:pass@rpc.example.com for ops@rate.vn with key ${fakeSecretKey}`
+            `RPC timeout via https://user:pass@rpc.example.com for ops@rate.vn with token ${fakeRelayerToken}`
           );
         },
       });
@@ -598,7 +847,7 @@ describe('attest-product-origins (DOS/Rate#4699)', () => {
         {
           repository: mockRepo.repository,
           transport: mockTransport.transport,
-          secretsToRedact: [fakeSecretKey],
+          secretsToRedact: [fakeRelayerToken],
         }
       );
 
@@ -616,11 +865,34 @@ describe('attest-product-origins (DOS/Rate#4699)', () => {
       const failRec = mockRepo.failedRevocations[0]!;
       assert.equal(failRec.status, 'pending');
       assert.equal(failRec.attemptCount, 3);
-      assert.ok(!failRec.lastError.includes(fakeSecretKey));
+      assert.ok(!failRec.lastError.includes(fakeRelayerToken));
       assert.ok(!failRec.lastError.includes('user:pass'));
       assert.ok(!failRec.lastError.includes('ops@rate.vn'));
       assert.ok(failRec.lastError.includes('[REDACTED]'));
       assert.ok(failRec.lastError.length <= 1000);
+    });
+
+    it('retries markRevocationCompleted once on post-tx DB error and never flips revoked job back to pending', async () => {
+      let completionAttempts = 0;
+      const mockRepo = createMockRepository({
+        revocations: [makeOutboxJob()],
+        async markRevocationCompletedImpl() {
+          completionAttempts += 1;
+          throw new Error('transient DB timeout');
+        },
+      });
+      const mockTransport = createMockTransport();
+
+      const report = await runRevocationOutboxDrain(
+        { chain: 'testnet', apply: true, expect: 1, now: FIXED_NOW_SEC },
+        { repository: mockRepo.repository, transport: mockTransport.transport }
+      );
+
+      assert.equal(completionAttempts, 2);
+      assert.equal(report.status, 'partial_failure');
+      assert.equal(mockRepo.failedRevocations.length, 0); // NEVER flipped back to pending!
+      assert.equal(report.failures[0]?.status, 'processing');
+      assert.equal(report.failures[0]?.revocationTxHash, TX_HASH_REVOKE);
     });
 
     it('transitions revocation outbox job to terminal failed once maxAttempts is reached', async () => {
@@ -656,9 +928,7 @@ describe('attest-product-origins (DOS/Rate#4699)', () => {
       });
       const built = plan.actions[0]!.built;
       const schemaData = encodeOriginAttestationSchemaData(built.payload);
-      // 8 head words (256 bytes) + 1 length word (32 bytes) + 1 padded gtin14 word (32 bytes) = 320 bytes = 640 hex chars + 0x
       assert.equal(schemaData.length, 2 + 640);
-      // Word 2 is right-padded bytes2 'VN' -> 0x564e + 60 zeros
       const word2 = schemaData.slice(2 + 128, 2 + 192);
       assert.equal(word2, '564e' + '0'.repeat(60));
 
@@ -677,7 +947,6 @@ describe('attest-product-origins (DOS/Rate#4699)', () => {
         attestationUid: UID_OLD,
       });
       assert.ok(revokeCalldata.startsWith(revokeSelector));
-      // selector (8) + 3 static words (192) + 0x (2) = 202
       assert.equal(revokeCalldata.length, 202);
     });
   });
@@ -716,14 +985,9 @@ describe('attest-product-origins (DOS/Rate#4699)', () => {
         assert.equal(validApply.expect, 2);
       }
 
-      const missingExpect = parseOriginAttestCliArgs(['--apply']);
-      assert.equal(missingExpect.ok, false);
-
-      const badChain = parseOriginAttestCliArgs(['--chain', 'sepolia']);
-      assert.equal(badChain.ok, false);
-
-      const badCombo = parseOriginAttestCliArgs(['--drain-revocations', '--only', 'slug-a']);
-      assert.equal(badCombo.ok, false);
+      assert.equal(parseOriginAttestCliArgs(['--apply']).ok, false);
+      assert.equal(parseOriginAttestCliArgs(['--chain', 'sepolia']).ok, false);
+      assert.equal(parseOriginAttestCliArgs(['--drain-revocations', '--only', 'slug-a']).ok, false);
     });
 
     it('runs CLI dry-run without ever calling createTransport', async () => {
@@ -759,10 +1023,10 @@ describe('attest-product-origins (DOS/Rate#4699)', () => {
       assert.equal(isOriginAttestDirectExecution(undefined), false);
 
       const sanitized = sanitizeAttestationErrorMessage(
-        new Error('failed with 0x1234567890abcdef and admin@rate.vn'),
-        ['0x1234567890abcdef']
+        new Error('failed with dos_secret_token_123456 and admin@rate.vn'),
+        ['dos_secret_token_123456']
       );
-      assert.ok(!sanitized.includes('0x1234567890abcdef'));
+      assert.ok(!sanitized.includes('dos_secret_token_123456'));
       assert.ok(!sanitized.includes('admin@rate.vn'));
     });
   });
