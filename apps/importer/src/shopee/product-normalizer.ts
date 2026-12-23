@@ -4616,43 +4616,47 @@ export function stripLeadingPackagingLabel(title: string, categorySlug: string):
   return stripped.trim() ? stripped : title;
 }
 
-/** Titles that sell more than one box, or add a second product: never one plain pack. */
-const CONSUMABLE_LINE_MULTI_PACK_RE =
-  /\+|(?<![\p{L}\d])(?:combo|set|b[oộ]\s{1,2}\d|t[aặ]ng|k[eè]m|x\s{0,2}\d{1,3}|\d{1,3}\s{0,2}x|(?:[2-9]|\d{2,3})\s{0,2}(?:h[oộ]p|l[oọ]|chai|h[uũ]|tu[yý]p))(?![\p{L}])/iu;
-const CONSUMABLE_LINE_TABLET_COUNT_RE =
-  /(?<![\p{L}\d.,])(\d{2,3})\s{0,2}(?:vi[eê]n|tablets?|capsules?)(?![\p{L}\d])/giu;
+/** Sales copy and pack words that never name another product, variant, audience or quantity. */
+const SUPPLEMENT_COPY_WORDS =
+  'viên uống hộp lọ chai thực phẩm bảo vệ sức khỏe khoẻ tpbvsk hỗ trợ tăng cường bổ sung vitamin khoáng chất tổng hợp và cho cơ thể hàng chính hãng nhập khẩu';
 
 /**
  * Supplement lines whose sellers wrap one product in different sales copy (DOS/Rate#4647). The
  * key takes the first ten title words, so each wording became its own master with one seller.
- * `model` is the wording of a master that is already published, so a listing joins that master
- * instead of starting a new one. `other` names the sister lines the pattern must not take.
+ * `model` is the wording of the master already published for the `tablets` pack, so a listing
+ * joins that master instead of starting a new one.
  */
 const SUPPLEMENT_LINES: ReadonlyArray<{
   readonly brand: string;
   readonly line: RegExp;
-  readonly other: RegExp;
+  readonly tablets: number;
+  readonly words: ReadonlySet<string>;
   readonly model: string;
 }> = [
   {
-    brand: 'Blackmores',
+    brand: 'blackmores',
     line: /(?<![\p{L}\d])multi[\s-]?vitamins?\s{1,2}for\s{1,2}men(?![\p{L}\d])/iu,
-    other:
-      /(?<![\p{L}\d])(?:women|n[uữ]|teens?|performance|sports?|energy|vitality|50\s{0,2}plus|tr[eê]n\s{1,2}50)(?![\p{L}\d])/iu,
-    model: 'Vitamin Tổng Hợp Hỗ Trợ Sức Khỏe Nam Giới Multivitamin',
+    tablets: 50,
+    words: new Set(
+      `${SUPPLEMENT_COPY_WORDS} blackmores multi multivitamin multivitamins vitamins for men mens s nam giới dành nén úc`.split(
+        ' '
+      )
+    ),
+    model: 'Vitamin Tổng Hợp Hỗ Trợ Sức Khỏe Nam Giới Multivitamin 50 Viên',
   },
   {
-    brand: 'Kudos',
+    brand: 'kudos',
     line: /(?<![\p{L}\d])active\s{1,2}life(?![\p{L}\d])/iu,
-    other: /(?<![\p{L}\d])(?:kids?|women|men|n[uữ]|50\s{0,2}plus|s[uủ]i)(?![\p{L}\d])/iu,
-    model: 'Viên Uống Active Life Bổ Sung Vitamin và Khoáng Cho',
+    tablets: 30,
+    words: new Set(`${SUPPLEMENT_COPY_WORDS} kudos active life nhân sâm nang đức`.split(' ')),
+    model: 'Viên Uống Active Life Bổ Sung Vitamin và Khoáng Cho 30 viên',
   },
 ];
 
 /**
- * The model text of a known supplement line plus its pack ("... Multivitamin 50 viên"), or null
- * when the title is no such line or does not state exactly one tablet count. Fails closed: a
- * null keeps the title-based key, so an unclear pack never joins another pack's master.
+ * The published model text of a known supplement line, or null to keep the title-based key.
+ * Fails closed: every word of the title must be known copy and its only number must be the
+ * published tablet count, so a bundle, a multi-pack, a sample or a sister line never joins.
  */
 export function supplementLineModel(
   categorySlug: string,
@@ -4660,14 +4664,16 @@ export function supplementLineModel(
   title: string
 ): string | null {
   if (categorySlug !== 'supplements') return null;
-  const text = String(title ?? '').normalize('NFC');
-  const known = SUPPLEMENT_LINES.find(l => l.brand === brand && l.line.test(text));
-  if (!known || known.other.test(text) || CONSUMABLE_LINE_MULTI_PACK_RE.test(text)) return null;
-  const counts = new Set(
-    Array.from(text.matchAll(CONSUMABLE_LINE_TABLET_COUNT_RE), m => Number(m[1]))
-  );
-  if (counts.size !== 1) return null;
-  return `${known.model} ${[...counts][0]} viên`;
+  const text = String(title ?? '')
+    .normalize('NFC')
+    .toLowerCase();
+  const known = SUPPLEMENT_LINES.find(l => l.brand === brand.toLowerCase() && l.line.test(text));
+  if (!known || /[+&*×]/u.test(text)) return null;
+  const numbers = text.match(/\d+/gu) ?? [];
+  if (numbers.length !== 1 || Number(numbers[0]) !== known.tablets) return null;
+  if (!/\d\s{0,2}viên(?!\p{L})/u.test(text)) return null;
+  const words = text.match(/\p{L}+/gu) ?? [];
+  return words.every(word => known.words.has(word)) ? known.model : null;
 }
 
 /**
