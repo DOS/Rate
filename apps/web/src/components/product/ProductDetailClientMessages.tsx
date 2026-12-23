@@ -63,7 +63,8 @@ const UNUSED_PRODUCT_DETAIL_CLIENT_KEYS: ReadonlySet<string> = new Set([
   'priceHistoryMaxLabel',
 ]);
 
-// Legacy reviews keys never read by JReviewsSection or its client children (DOS/Rate#4633).
+// Legacy reviews keys never read by JReviewsSection or its client children
+// (DOS/Rate#4633, DOS/Rate#4658).
 const UNUSED_REVIEWS_CLIENT_KEYS: ReadonlySet<string> = new Set([
   'overallScoreTitle',
   'defaultExpertSummary',
@@ -75,6 +76,24 @@ const UNUSED_REVIEWS_CLIENT_KEYS: ReadonlySet<string> = new Set([
   'aiAuthenticityHeading',
   'tabIgnored',
   'starHistogramTotal',
+  // Removed from JReviewsSection in Wave 86 (DOS/Rate#4652, pruned in DOS/Rate#4658).
+  'authenticPctBadge',
+  'suspiciousPctBadge',
+  'fakePctBadge',
+  'authenticityCompactHeading',
+  'ratingWeightBadge',
+  'ratingWeightTitle',
+  'trustModelBadge',
+  'weightWhySummary',
+  'aiReasonPrefix',
+  'weightExplanationShippingOnly',
+  'weightExplanationFiller',
+  'weightExplanationSabotage',
+  'weightExplanationBombing',
+  'weightExplanationSeeding',
+  'weightExplanationStarsOnly',
+  'weightExplanationPlatformLabel',
+  'weightExplanationLowEffort',
 ]);
 
 const VALUE_CALC_EXACT: ReadonlySet<string> = new Set([

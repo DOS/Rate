@@ -6,7 +6,10 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { NextIntlClientProvider } from 'next-intl';
 import { compactReviewsForClient } from '../compact-client-props';
-import { pruneProductDetailClientMessages } from '../ProductDetailClientMessages';
+import {
+  pickProductDetailClientMessages,
+  pruneProductDetailClientMessages,
+} from '../ProductDetailClientMessages';
 import JReviewsSection, {
   type JReviewsSectionProps,
 } from '@/components/reviews/JReviewsSection';
@@ -233,38 +236,27 @@ describe('ProductDetailView review payload compaction (DOS/Rate#4633)', () => {
     );
   });
 
-  test('pruneProductDetailClientMessages omits proven-unused legacy productDetail and reviews keys', () => {
+  test('pruneProductDetailClientMessages omits proven-unused legacy and Wave 86 productDetail and reviews keys', () => {
     const viPath = path.resolve(__dirname, '../../../../locales/vi.json');
+    const enPath = path.resolve(__dirname, '../../../../locales/en.json');
     const viMessages = JSON.parse(fs.readFileSync(viPath, 'utf8')) as Record<
       string,
       unknown
     >;
-    const picked = pickClientMessages(viMessages, 'productDetail');
-    const pruned = pruneProductDetailClientMessages(picked, {
-      categorySlug: 'smartphones',
-      hasOffersOrHistory: true,
-      showValueCalculator: true,
-      showPriceWatch: true,
-      showSocialSignals: true,
-      useReviewFormV2: true,
-    });
+    const enMessages = JSON.parse(fs.readFileSync(enPath, 'utf8')) as Record<
+      string,
+      unknown
+    >;
 
-    const pd = pruned.productDetail as Record<string, unknown>;
-    const rev = pruned.reviews as Record<string, unknown>;
-    for (const unusedPdKey of [
+    const unusedPdKeys = [
       'priceHistoryCurrentPriceLabel',
       'priceHistoryStrikethroughLabel',
       'priceHistoryMedianLabel',
       'priceHistoryMinLabel',
       'priceHistoryMaxLabel',
-    ]) {
-      assert.equal(
-        Object.hasOwn(pd, unusedPdKey),
-        false,
-        `expected unused productDetail.${unusedPdKey} to be pruned`
-      );
-    }
-    for (const unusedRevKey of [
+    ] as const;
+
+    const unusedRevKeys = [
       'overallScoreTitle',
       'defaultExpertSummary',
       'updatingLabTestsTitle',
@@ -275,16 +267,109 @@ describe('ProductDetailView review payload compaction (DOS/Rate#4633)', () => {
       'aiAuthenticityHeading',
       'tabIgnored',
       'starHistogramTotal',
-    ]) {
+      // Wave 86 (#4652) dead review debug/breakdown keys (#4658)
+      'authenticPctBadge',
+      'suspiciousPctBadge',
+      'fakePctBadge',
+      'authenticityCompactHeading',
+      'ratingWeightBadge',
+      'ratingWeightTitle',
+      'trustModelBadge',
+      'weightWhySummary',
+      'aiReasonPrefix',
+      'weightExplanationShippingOnly',
+      'weightExplanationFiller',
+      'weightExplanationSabotage',
+      'weightExplanationBombing',
+      'weightExplanationSeeding',
+      'weightExplanationStarsOnly',
+      'weightExplanationPlatformLabel',
+      'weightExplanationLowEffort',
+    ] as const;
+
+    const fullOptions = {
+      categorySlug: 'smartphones',
+      hasOffersOrHistory: true,
+      showValueCalculator: true,
+      showPriceWatch: true,
+      showSocialSignals: true,
+      useReviewFormV2: true,
+    } as const;
+
+    for (const [locale, messages] of [
+      ['vi', viMessages],
+      ['en', enMessages],
+    ] as const) {
+      const picked = pickClientMessages(messages, 'productDetail');
+      const pruned = pruneProductDetailClientMessages(picked, fullOptions);
+      const delta = pickProductDetailClientMessages(
+        messages,
+        'productDetail',
+        fullOptions
+      );
+
+      for (const [bagName, bag] of [
+        ['pruned', pruned],
+        ['delta', delta],
+      ] as const) {
+        const pd = bag.productDetail as Record<string, unknown>;
+        const rev = bag.reviews as Record<string, unknown>;
+        for (const unusedPdKey of unusedPdKeys) {
+          assert.equal(
+            Object.hasOwn(pd, unusedPdKey),
+            false,
+            `${locale} (${bagName}): expected unused productDetail.${unusedPdKey} to be pruned`
+          );
+        }
+        for (const unusedRevKey of unusedRevKeys) {
+          assert.equal(
+            Object.hasOwn(rev, unusedRevKey),
+            false,
+            `${locale} (${bagName}): expected unused reviews.${unusedRevKey} to be pruned`
+          );
+        }
+        // Live keys remain intact
+        assert.ok(Object.hasOwn(pd, 'offersTitle'));
+        assert.ok(Object.hasOwn(rev, 'loadMoreReviewsBtn'));
+        assert.ok(Object.hasOwn(rev, 'flagAuthenticLabel'));
+        assert.ok(Object.hasOwn(rev, 'notAvailableShort'));
+        assert.ok(Object.hasOwn(rev, 'blendNoteInsufficientData'));
+      }
+
+      // Zero-reference Wave 86 keys are removed from locale catalogs too
+      const rawReviews = messages.reviews as Record<string, unknown>;
+      const rawProductCard = messages.productCard as Record<string, unknown>;
+      for (const deadCatalogKey of [
+        'authenticPctBadge',
+        'suspiciousPctBadge',
+        'fakePctBadge',
+      ]) {
+        assert.equal(
+          Object.hasOwn(rawReviews, deadCatalogKey),
+          false,
+          `${locale}: zero-ref reviews.${deadCatalogKey} should be removed from locale catalog`
+        );
+      }
       assert.equal(
-        Object.hasOwn(rev, unusedRevKey),
+        Object.hasOwn(rawProductCard, 'sources'),
         false,
-        `expected unused reviews.${unusedRevKey} to be pruned`
+        `${locale}: zero-ref productCard.sources should be removed from locale catalog`
       );
     }
-    // Live keys remain intact
-    assert.ok(Object.hasOwn(pd, 'offersTitle'));
-    assert.ok(Object.hasOwn(rev, 'loadMoreReviewsBtn'));
-    assert.ok(Object.hasOwn(rev, 'flagAuthenticLabel'));
+
+    // Strict key parity across vi.json and en.json for reviews and productCard
+    for (const ns of ['reviews', 'productCard'] as const) {
+      const viKeys = Object.keys(
+        viMessages[ns] as Record<string, unknown>
+      ).sort();
+      const enKeys = Object.keys(
+        enMessages[ns] as Record<string, unknown>
+      ).sort();
+      assert.deepEqual(
+        viKeys,
+        enKeys,
+        `vi.json and en.json must stay in 100% key parity for ${ns}`
+      );
+    }
   });
 });

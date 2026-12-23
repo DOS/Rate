@@ -4616,6 +4616,67 @@ export function stripLeadingPackagingLabel(title: string, categorySlug: string):
   return stripped.trim() ? stripped : title;
 }
 
+/** Sales copy and pack words that never name another product, variant, audience or quantity. */
+const SUPPLEMENT_COPY_WORDS =
+  'viên uống hộp lọ chai thực phẩm bảo vệ sức khỏe khoẻ tpbvsk hỗ trợ tăng cường bổ sung vitamin khoáng chất tổng hợp và cho cơ thể hàng chính hãng nhập khẩu';
+
+/**
+ * Supplement lines whose sellers wrap one product in different sales copy (DOS/Rate#4647). The
+ * key takes the first ten title words, so each wording became its own master with one seller.
+ * `model` is the wording of the master already published for the `tablets` pack, so a listing
+ * joins that master instead of starting a new one.
+ */
+const SUPPLEMENT_LINES: ReadonlyArray<{
+  readonly brand: string;
+  readonly line: RegExp;
+  readonly tablets: number;
+  readonly words: ReadonlySet<string>;
+  readonly model: string;
+}> = [
+  {
+    brand: 'blackmores',
+    line: /(?<![\p{L}\d])multi[\s-]?vitamins?\s{1,2}for\s{1,2}men(?![\p{L}\d])/iu,
+    tablets: 50,
+    words: new Set(
+      `${SUPPLEMENT_COPY_WORDS} blackmores multi multivitamin multivitamins vitamins for men mens s nam giới dành nén úc`.split(
+        ' '
+      )
+    ),
+    model: 'Vitamin Tổng Hợp Hỗ Trợ Sức Khỏe Nam Giới Multivitamin 50 Viên',
+  },
+  {
+    brand: 'kudos',
+    line: /(?<![\p{L}\d])active\s{1,2}life(?![\p{L}\d])/iu,
+    tablets: 30,
+    words: new Set(`${SUPPLEMENT_COPY_WORDS} kudos active life nhân sâm nang đức`.split(' ')),
+    model: 'Viên Uống Active Life Bổ Sung Vitamin và Khoáng Cho 30 viên',
+  },
+];
+
+/**
+ * The published model text of a known supplement line, or null to keep the title-based key.
+ * Fails closed: every word of the title must be known copy and its only number must be the
+ * published tablet count, so a bundle, a multi-pack, a sample or a sister line never joins
+ * through this rule. The title-based fallback key still ignores words after the tenth.
+ */
+export function supplementLineModel(
+  categorySlug: string,
+  brand: string,
+  title: string
+): string | null {
+  if (categorySlug !== 'supplements') return null;
+  const text = String(title ?? '')
+    .normalize('NFC')
+    .toLowerCase();
+  const known = SUPPLEMENT_LINES.find(l => l.brand === brand.toLowerCase() && l.line.test(text));
+  if (!known || /[^\p{L}0-9\s\-–(),./|:'’[\]]/u.test(text)) return null;
+  const numbers = text.match(/\d+/gu) ?? [];
+  if (numbers.length !== 1 || Number(numbers[0]) !== known.tablets) return null;
+  if (!/\d\s{0,2}viên(?!\p{L})/u.test(text)) return null;
+  const words = text.match(/\p{L}+/gu) ?? [];
+  return words.every(word => known.words.has(word)) ? known.model : null;
+}
+
 /**
  * A formula-milk listing whose title leaves out the pack takes it from the listing's own data:
  * avakids sells `Sữa bột Similac Total Protection 0+` as a 380 g and an 800 g tin under one
@@ -10344,7 +10405,7 @@ export class ProductNormalizer {
           }
         }
       }
-      model = headTokens.join(' ');
+      model = supplementLineModel(categorySlug, brand, title) ?? headTokens.join(' ');
       if (!slugify(model)) {
         model = baseE3Title || title;
       }
