@@ -262,51 +262,110 @@ describe('Review section UX cleanup (#4652)', () => {
     }
   });
 
-  test('renders concise 1-line filter reason ONLY on flagged or excluded reviews', () => {
+  test('renders concise localized filter reason ONLY on flagged or excluded reviews with localized title across client and SSR facade', () => {
     const excludedId = '11111111-1111-4111-8111-111111114699';
-    const props = makeProps({
+    const flaggedVisibleId = '11111111-1111-4111-8111-111111114698';
+    const storedSabotageReasonVi =
+      'Phát hiện dấu hiệu đối thủ cạnh tranh không lành mạnh / điều hướng sang nơi bán khác.';
+    const storedAuthenticReasonVi =
+      'Đánh giá chi tiết, hợp lệ từ người dùng thực tế.';
+
+    // 1. Excluded review owned by current user in JReviewsSection
+    const ownerExcludedProps = makeProps({
       initialMyReviewIds: [excludedId],
       reviews: [
         makeReview('11111111-1111-4111-8111-111111114601', {
-          reason: 'Authentic buyer feedback.',
+          reason: storedAuthenticReasonVi,
         }),
         makeReview(excludedId, {
           author_name: 'Flagged Author',
           include_in_rating: false,
           helpfulness_weight: 0,
-          flag_category: 'seeding_fake',
-          verdict: 'fake',
-          reason: 'Filtered as repetitive promotional text.',
+          flag_category: 'competitor_sabotage',
+          verdict: 'suspicious',
+          reason: storedSabotageReasonVi,
+        }),
+      ],
+    });
+
+    // 2. Flagged review visible in both JReviewsSection and JReviewsSsrFacade
+    const flaggedVisibleProps = makeProps({
+      reviews: [
+        makeReview('11111111-1111-4111-8111-111111114601', {
+          reason: storedAuthenticReasonVi,
+        }),
+        makeReview(flaggedVisibleId, {
+          author_name: 'Flagged Visible Author',
+          include_in_rating: true,
+          helpfulness_weight: 0.5,
+          flag_category: 'competitor_sabotage',
+          verdict: 'suspicious',
+          reason: storedSabotageReasonVi,
         }),
       ],
     });
 
     for (const locale of LOCALES) {
       const dict = MESSAGES_BY_LOCALE[locale].reviews;
-      const html = renderWithIntl(
-        locale,
-        React.createElement(JReviewsSection, props)
-      );
+      const expectedReason =
+        MESSAGES_BY_LOCALE[locale].analyzerCopy.reasonSabotage;
 
-      assert.equal(
-        (html.match(/data-testid="review-filter-reason"/g) ?? []).length,
-        1,
-        `${locale}: renders exactly one review-filter-reason for the flagged/excluded review`
-      );
-      assert.ok(
-        html.includes('Filtered as repetitive promotional text.'),
-        `${locale}: renders the concise reason for the flagged/excluded review`
-      );
-      assert.equal(
-        html.includes('Authentic buyer feedback.'),
-        false,
-        `${locale}: suppresses reason on the authentic review`
-      );
-      assert.equal(
-        html.includes(dict.aiReasonPrefix),
-        false,
-        `${locale}: omits aiReasonPrefix label even on flagged reviews`
-      );
+      const cases: ReadonlyArray<readonly [string, string]> = [
+        [
+          'JReviewsSection (owner excluded)',
+          renderWithIntl(
+            locale,
+            React.createElement(JReviewsSection, ownerExcludedProps)
+          ),
+        ],
+        [
+          'JReviewsSection (flagged visible)',
+          renderWithIntl(
+            locale,
+            React.createElement(JReviewsSection, flaggedVisibleProps)
+          ),
+        ],
+        [
+          'JReviewsSsrFacade (flagged visible)',
+          renderWithIntl(
+            locale,
+            React.createElement(JReviewsSsrFacade, flaggedVisibleProps)
+          ),
+        ],
+      ];
+
+      for (const [label, html] of cases) {
+        assert.equal(
+          (html.match(/data-testid="review-filter-reason"/g) ?? []).length,
+          1,
+          `${locale} ${label}: renders exactly one review-filter-reason for the flagged/excluded review`
+        );
+        assert.ok(
+          html.includes(expectedReason),
+          `${locale} ${label}: renders localized filter reason`
+        );
+        assert.ok(
+          html.includes(`title="${expectedReason}"`),
+          `${locale} ${label}: localizes the title tooltip instead of leaking raw Vietnamese`
+        );
+        assert.equal(
+          html.includes(dict.aiReasonPrefix),
+          false,
+          `${locale} ${label}: omits aiReasonPrefix label even on flagged reviews`
+        );
+        if (locale === 'en') {
+          assert.equal(
+            html.includes(storedSabotageReasonVi),
+            false,
+            `${locale} ${label}: does not leak raw Vietnamese sabotage template in English`
+          );
+          assert.equal(
+            html.includes(storedAuthenticReasonVi),
+            false,
+            `${locale} ${label}: does not leak authentic reason text`
+          );
+        }
+      }
     }
   });
 });

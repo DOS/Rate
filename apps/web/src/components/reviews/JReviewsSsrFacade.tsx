@@ -169,6 +169,13 @@ function isVisibleReview(review: ReviewItem): boolean {
   return !isFilteredOutReview(review);
 }
 
+function isFlaggedOrExcludedReview(review: ReviewItem): boolean {
+  return (
+    review.include_in_rating === false ||
+    (review.flag_category != null && review.flag_category !== 'authentic')
+  );
+}
+
 function isValidCriterionStar(value: unknown): value is number {
   return (
     typeof value === 'number' &&
@@ -385,6 +392,17 @@ function buildPaginationItems(
   if (end < totalPages - 1) items.push('ellipsis');
   items.push(totalPages);
   return items;
+}
+
+function formatAnalyzerPlainText(
+  text: string,
+  tAnalyzer: AnalyzerTranslator
+): string {
+  const copy = analyzerCopy(typeof text === 'string' ? text : '');
+  if ('key' in copy) {
+    return sanitizeDisplayText(tAnalyzer(copy.key, copy.values));
+  }
+  return sanitizeDisplayText(copy.text);
 }
 
 function renderAnalyzerCopy(
@@ -1803,9 +1821,7 @@ export default function JReviewsSsrFacade({
             const assessment =
               rev.trust_assessment ?? evaluateReviewTrustAssessment(rev);
             const sponsorshipKey = sponsorshipBadgeKey(assessment.independence);
-            const isFlaggedOrExcluded =
-              rev.include_in_rating === false ||
-              (rev.flag_category != null && rev.flag_category !== 'authentic');
+            const isFlaggedOrExcluded = isFlaggedOrExcludedReview(rev);
             const tier = shownReviewTier(rev);
             const tierKey = reviewTierBadgeKey(tier);
             const createdAtIso = sanitizeReviewTimestamp(rev.created_at);
@@ -2122,13 +2138,15 @@ export default function JReviewsSsrFacade({
                     </Card>
                   )}
 
-                  {/* Concise 1-line filter reason only on flagged/excluded reviews (DOS/Rate#4652) */}
+                  {/* Concise filter reason only on flagged/excluded reviews (DOS/Rate#4652) */}
                   {isFlaggedOrExcluded && rev.reason && (
                     <p
-                      className="mb-0! truncate rounded-[8px] bg-elevated px-[10px] py-[6px] text-xs text-fg-secondary!"
+                      className="mb-0! line-clamp-2 rounded-[8px] bg-elevated px-[10px] py-[6px] text-xs text-fg-secondary!"
                       data-testid="review-filter-reason"
                       title={
-                        typeof rev.reason === 'string' ? rev.reason : undefined
+                        typeof rev.reason === 'string'
+                          ? formatAnalyzerPlainText(rev.reason, tAnalyzer)
+                          : undefined
                       }
                     >
                       {renderAnalyzerCopy(rev.reason, tAnalyzer, locale)}

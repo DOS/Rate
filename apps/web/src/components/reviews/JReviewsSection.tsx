@@ -376,6 +376,13 @@ function isVisibleReview(review: ReviewItem): boolean {
   }
   return !isFilteredOutReview(review);
 }
+
+function isFlaggedOrExcludedReview(review: ReviewItem): boolean {
+  return (
+    review.include_in_rating === false ||
+    (review.flag_category != null && review.flag_category !== 'authentic')
+  );
+}
 type StarFilter = 'all' | ReviewStarTier;
 
 interface StarSliceState {
@@ -1708,13 +1715,15 @@ export default function JReviewsSection({
 
       if (kw) {
         const prosCons = extractReviewProsCons(r);
+        const showFilterReason =
+          isFlaggedOrExcludedReview(r) && Boolean(r.reason);
         const haystack = [
           r.comment || '',
           r.author_name || '',
           r.variation || '',
-          r.reason || '',
-          // The reason as shown, so a search in the active locale finds it.
-          r.reason ? analyzerText(r.reason, tAnalyzer) : '',
+          showFilterReason ? r.reason || '' : '',
+          // Match the localized filter reason only when it is shown on the card (#4652).
+          showFilterReason && r.reason ? analyzerText(r.reason, tAnalyzer) : '',
           ...prosCons.pros,
           ...prosCons.cons,
         ]
@@ -4010,9 +4019,7 @@ export default function JReviewsSection({
             const myVote =
               getOwnRecordValue(optimisticUserVotes, rev.id) ?? null;
             const isPending = Boolean(getOwnRecordValue(pendingIds, rev.id));
-            const isFlaggedOrExcluded =
-              rev.include_in_rating === false ||
-              (rev.flag_category != null && rev.flag_category !== 'authentic');
+            const isFlaggedOrExcluded = isFlaggedOrExcludedReview(rev);
             const tier = shownReviewTier(rev);
             const tierKey = reviewTierBadgeKey(tier);
             const myValue = getOwnRecordValue(myValues, rev.id.toLowerCase());
@@ -4555,13 +4562,15 @@ export default function JReviewsSection({
                     </Card>
                   )}
 
-                  {/* Concise 1-line filter reason only on flagged/excluded reviews (DOS/Rate#4652) */}
+                  {/* Concise filter reason only on flagged/excluded reviews (DOS/Rate#4652) */}
                   {isFlaggedOrExcluded && rev.reason && (
                     <p
-                      className="mb-0! truncate rounded-[8px] bg-elevated px-[10px] py-[6px] text-xs text-fg-secondary!"
+                      className="mb-0! line-clamp-2 rounded-[8px] bg-elevated px-[10px] py-[6px] text-xs text-fg-secondary!"
                       data-testid="review-filter-reason"
                       title={
-                        typeof rev.reason === 'string' ? rev.reason : undefined
+                        typeof rev.reason === 'string'
+                          ? analyzerText(rev.reason, tAnalyzer)
+                          : undefined
                       }
                     >
                       <AnalyzerText text={rev.reason} />
