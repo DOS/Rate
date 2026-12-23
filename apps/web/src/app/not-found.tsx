@@ -28,7 +28,7 @@ const tEn = en.errors.notFound;
 const tCat = vi.leaderboard;
 
 export const metadata: Metadata = {
-  title: `${t.title} | ${tEn.title} | Rate.vn`,
+  title: `${t.title} | ${tEn.title} | Rate`,
   description: `${t.description} ${tEn.description}`,
   robots: { index: false, follow: false },
 };

@@ -492,12 +492,12 @@ function shortenPlaceStreetDisambiguator(
 
 /**
  * Title candidates for a place page, longest first, for `fitTitle`:
- * `<name> - <kind> <district>, <city> | Rate.vn`, then shorter forms, ending
+ * `<name> - <kind> <district>, <city> | Rate`, then shorter forms, ending
  * with the bare name (DOS/Rate#2253). When `address` or `districtCode` is
  * present, street- and district-disambiguated candidates keep same-city and
  * same-district branches distinct within 60 characters (DOS/Rate#3636). The
  * kind and the place names follow the locale; a place with no kind or location
- * keeps `<name> | Rate.vn`.
+ * keeps `<name> | Rate`.
  */
 export function buildPlaceTitleCandidates(options: {
   readonly name: string;
@@ -542,76 +542,76 @@ export function buildPlaceTitleCandidates(options: {
     const streetPrefix = `${name} (${street})`;
     appendItem(
       rawCandidates,
-      `${streetPrefix} - ${kind}${location ? joiner + location : ''} | Rate.vn`
+      `${streetPrefix} - ${kind}${location ? joiner + location : ''} | Rate`
     );
     if (district && province) {
       appendItem(
         rawCandidates,
-        `${streetPrefix} - ${kind}${joiner}${district} | Rate.vn`
+        `${streetPrefix} - ${kind}${joiner}${district} | Rate`
       );
       appendItem(
         rawCandidates,
-        `${streetPrefix} - ${kind}${joiner}${province} | Rate.vn`
+        `${streetPrefix} - ${kind}${joiner}${province} | Rate`
       );
     }
-    appendItem(rawCandidates, `${streetPrefix} - ${kind} | Rate.vn`);
+    appendItem(rawCandidates, `${streetPrefix} - ${kind} | Rate`);
     if (location) {
-      appendItem(rawCandidates, `${streetPrefix} - ${location} | Rate.vn`);
+      appendItem(rawCandidates, `${streetPrefix} - ${location} | Rate`);
     }
     if (district && district !== location) {
-      appendItem(rawCandidates, `${streetPrefix} - ${district} | Rate.vn`);
+      appendItem(rawCandidates, `${streetPrefix} - ${district} | Rate`);
     }
     if (province && province !== location) {
-      appendItem(rawCandidates, `${streetPrefix} - ${province} | Rate.vn`);
+      appendItem(rawCandidates, `${streetPrefix} - ${province} | Rate`);
     }
-    appendItem(rawCandidates, `${streetPrefix} | Rate.vn`);
+    appendItem(rawCandidates, `${streetPrefix} | Rate`);
 
     if (!districtInName) {
-      const streetBudget = PLACE_TITLE_MAX_LENGTH - name.length - 13;
+      const streetBudget = PLACE_TITLE_MAX_LENGTH - name.length - 10;
       const shortStreet = shortenPlaceStreetDisambiguator(street, streetBudget);
       if (shortStreet && shortStreet !== street) {
-        appendItem(rawCandidates, `${name} (${shortStreet}) | Rate.vn`);
+        appendItem(rawCandidates, `${name} (${shortStreet}) | Rate`);
       }
     }
   }
 
   const tailLocation = tail(location);
-  if (tailLocation) appendItem(rawCandidates, `${tailLocation} | Rate.vn`);
+  if (tailLocation) appendItem(rawCandidates, `${tailLocation} | Rate`);
   if (province && district) {
     if (districtInName || street !== null) {
       const tailDistrict = tail(district);
       const tailProvince = tail(province);
-      if (tailDistrict) appendItem(rawCandidates, `${tailDistrict} | Rate.vn`);
-      if (tailProvince) appendItem(rawCandidates, `${tailProvince} | Rate.vn`);
+      if (tailDistrict) appendItem(rawCandidates, `${tailDistrict} | Rate`);
+      if (tailProvince) appendItem(rawCandidates, `${tailProvince} | Rate`);
     } else {
       const tailProvince = tail(province);
       const tailDistrict = tail(district);
-      if (tailProvince) appendItem(rawCandidates, `${tailProvince} | Rate.vn`);
-      if (tailDistrict) appendItem(rawCandidates, `${tailDistrict} | Rate.vn`);
+      if (tailProvince) appendItem(rawCandidates, `${tailProvince} | Rate`);
+      if (tailDistrict) appendItem(rawCandidates, `${tailDistrict} | Rate`);
     }
   }
   if (kind && district && districtInName) {
-    appendItem(rawCandidates, `${name} - ${district} | Rate.vn`);
+    appendItem(rawCandidates, `${name} - ${district} | Rate`);
   }
   const tailKindOnly = tail('');
-  if (tailKindOnly) appendItem(rawCandidates, `${tailKindOnly} | Rate.vn`);
+  if (tailKindOnly) appendItem(rawCandidates, `${tailKindOnly} | Rate`);
 
   // A long name leaves no room for the kind, but the place still says where it is, so two
   // branches of one name in two cities or districts never share a bare-name title (DOS/Rate#3636).
   // Only for a place with a kind: a place with no kind keeps its bare-name title.
   if (kind && location) {
-    appendItem(rawCandidates, `${name} - ${location} | Rate.vn`);
+    appendItem(rawCandidates, `${name} - ${location} | Rate`);
   }
   if (kind && district && district !== location && street !== null) {
-    appendItem(rawCandidates, `${name} - ${district} | Rate.vn`);
+    appendItem(rawCandidates, `${name} - ${district} | Rate`);
   }
   if (kind && province && province !== location) {
-    appendItem(rawCandidates, `${name} - ${province} | Rate.vn`);
+    appendItem(rawCandidates, `${name} - ${province} | Rate`);
   }
   if (kind && district && district !== location) {
-    appendItem(rawCandidates, `${name} - ${district} | Rate.vn`);
+    appendItem(rawCandidates, `${name} - ${district} | Rate`);
   }
-  appendItem(rawCandidates, `${name} | Rate.vn`);
+  appendItem(rawCandidates, `${name} | Rate`);
   appendItem(rawCandidates, name);
 
   const out: string[] = [];
@@ -680,11 +680,11 @@ export function buildPlaceDescription(options: {
   const second =
     lang === 'vi'
       ? shownStars
-        ? `Đạt ${shownStars}/5 ${PLACE_STARS_WORD.vi} từ đánh giá thật, đã lọc đánh giá ảo, trên Rate.vn.`
-        : 'Xem địa chỉ và thông tin chi tiết trên Rate.vn.'
+        ? `Đạt ${shownStars}/5 ${PLACE_STARS_WORD.vi} từ đánh giá thật, đã lọc đánh giá ảo, trên Rate.`
+        : 'Xem địa chỉ và thông tin chi tiết trên Rate.'
       : shownStars
-        ? `Rated ${shownStars}/5 ${PLACE_STARS_WORD.en} from real reviews with fake ones filtered out, on Rate.vn.`
-        : 'See the address and details on Rate.vn.';
+        ? `Rated ${shownStars}/5 ${PLACE_STARS_WORD.en} from real reviews with fake ones filtered out, on Rate.`
+        : 'See the address and details on Rate.';
   return `${what} ${second}`;
 }
 

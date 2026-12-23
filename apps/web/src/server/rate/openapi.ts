@@ -305,7 +305,7 @@ const EXPERT_SCORE_ORIGIN_SCHEMA = {
   type: ['string', 'null'],
   enum: ['external_expert', 'automated_benchmark', 'mixed', null],
   description:
-    'Provenance of the stored expert score: `external_expert` for independent publications, labs, or external regulators, `automated_benchmark` when derived solely from first-party Rate.vn telemetry benchmarks (`source_kind = "public_telemetry"` on `rate.vn`), `mixed` when both external expert sources and Rate.vn automated benchmarks exist, or `null` when absent.',
+    'Provenance of the stored expert score: `external_expert` for independent publications, labs, or external regulators, `automated_benchmark` when derived solely from first-party Rate telemetry benchmarks (`source_kind = "public_telemetry"` on `rate.vn`), `mixed` when both external expert sources and Rate automated benchmarks exist, or `null` when absent.',
 } as const;
 
 const LOCALIZED_DISPLAY_NAMES_MAP_SCHEMA = {
@@ -683,12 +683,12 @@ function buildBaseRateOpenApiSpec(
   return {
     openapi: '3.1.0',
     info: {
-      title: 'Rate.vn Open-Core Intelligence REST API v1',
+      title: 'Rate Open-Core Intelligence REST API v1',
       version: '1.10.1',
       summary:
         'Standardized Category Specs, Price History, Deal Radar & AI Review Auditing API',
       description:
-        'OpenAPI 3.1 specification for the Rate.vn REST API v1. The website, the Rate browser extension (22 Vietnamese marketplaces and retailers), the Rate.vn MCP Server (https://mcp.rate.vn), and open e-commerce research all use these endpoints. Versioning & Deprecation Policy: all endpoints use explicit URL-path major versioning (`/api/v1/rate/*`, canonical `https://api.rate.vn/v1/*`). Changes within `v1` are strictly additive and backwards-compatible (optional query parameters and additive JSON fields only). Breaking changes require a new major path (`/api/v2/rate/*`) and at least 90 days minimum (180 days standard) advance notice communicated via RFC 8594 `Deprecation` and `Sunset` response headers plus `Link: <...>; rel="successor-version"`. Public read routes advertise RFC `RateLimit-Limit`, `RateLimit-Remaining`, `RateLimit-Reset`, and `RateLimit-Policy` headers (plus `Retry-After` on HTTP 429).',
+        'OpenAPI 3.1 specification for the Rate REST API v1. The website, the Rate browser extension (22 Vietnamese marketplaces and retailers), the Rate MCP Server (https://mcp.rate.vn), and open e-commerce research all use these endpoints. Versioning & Deprecation Policy: all endpoints use explicit URL-path major versioning (`/api/v1/rate/*`, canonical `https://api.rate.vn/v1/*`). Changes within `v1` are strictly additive and backwards-compatible (optional query parameters and additive JSON fields only). Breaking changes require a new major path (`/api/v2/rate/*`) and at least 90 days minimum (180 days standard) advance notice communicated via RFC 8594 `Deprecation` and `Sunset` response headers plus `Link: <...>; rel="successor-version"`. Public read routes advertise RFC `RateLimit-Limit`, `RateLimit-Remaining`, `RateLimit-Reset`, and `RateLimit-Policy` headers (plus `Retry-After` on HTTP 429).',
       'x-versioning-policy': {
         strategy: 'url_path_major_version',
         currentMajor: 'v1',
@@ -710,14 +710,14 @@ function buildBaseRateOpenApiSpec(
         url: 'https://github.com/DOS/Rate',
       },
       contact: {
-        name: 'DOS Ecosystem & Rate.vn Architecture Team',
+        name: 'DOS Ecosystem & Rate Architecture Team',
         url: 'https://rate.vn/developers',
       },
     },
     servers: [
       {
         url: safeBaseUrl,
-        description: 'Rate.vn Production / Active Origin',
+        description: 'Rate Production / Active Origin',
       },
     ],
     tags: [
@@ -1148,7 +1148,7 @@ function buildBaseRateOpenApiSpec(
                       expert_citations: {
                         type: 'array',
                         description:
-                          'Published citations backing the score (external expert reviews or first-party Rate.vn automated benchmarks flagged with `is_automated_benchmark: true` and linking to `/methodology#automated-benchmark`).',
+                          'Published citations backing the score (external expert reviews or first-party Rate automated benchmarks flagged with `is_automated_benchmark: true` and linking to `/methodology#automated-benchmark`).',
                         items: {
                           $ref: '#/components/schemas/ExpertCitation',
                         },
@@ -1386,9 +1386,9 @@ function buildBaseRateOpenApiSpec(
         get: {
           operationId: 'getMarkdownView',
           summary:
-            'Render a clean, bounded Markdown view for negotiable public Rate.vn routes',
+            'Render a clean, bounded Markdown view for negotiable public Rate routes',
           description:
-            'Renders a token-efficient Markdown representation (`text/markdown; charset=utf-8`) for negotiable public Rate.vn routes (`/`, `/businesses`, `/businesses/{slug}`, `/deals`, `/inspect`, `/leaderboard`, `/merchants`, `/merchants/{slug}`, `/compare`, `/compare/{versus}`, `/developers`, `/methodology`, `/faq`, `/about-us`, `/privacy-policy`, `/terms`, `/contact-us`, `/{category}`, `/{category}/{slug}`), backed strictly by cached server loaders and static locale catalogs. Also served transparently via `Accept: text/markdown` content negotiation in the proxy, including agent-friendly HTTP 404 Markdown responses for nonexistent paths.',
+            'Renders a token-efficient Markdown representation (`text/markdown; charset=utf-8`) for negotiable public Rate routes (`/`, `/businesses`, `/businesses/{slug}`, `/deals`, `/inspect`, `/leaderboard`, `/merchants`, `/merchants/{slug}`, `/compare`, `/compare/{versus}`, `/developers`, `/methodology`, `/faq`, `/about-us`, `/privacy-policy`, `/terms`, `/contact-us`, `/{category}`, `/{category}/{slug}`), backed strictly by cached server loaders and static locale catalogs. Also served transparently via `Accept: text/markdown` content negotiation in the proxy, including agent-friendly HTTP 404 Markdown responses for nonexistent paths.',
           tags: ['Products & Specs'],
           parameters: [
             {
@@ -1396,7 +1396,7 @@ function buildBaseRateOpenApiSpec(
               in: 'query',
               required: true,
               description:
-                'Canonical public Rate.vn route path to render (e.g. `/`, `/businesses`, `/businesses/cellphones-com-vn`, `/deals`, `/inspect`, `/compare`, `/developers`, `/methodology`, `/faq`, `/about-us`, `/privacy-policy`, `/terms`, `/contact-us`, `/smartphones/apple-iphone-16-pro-max-256gb`, `/merchants/anker.vn`, `/compare/iphone-16-vs-galaxy-s25`).',
+                'Canonical public Rate route path to render (e.g. `/`, `/businesses`, `/businesses/cellphones-com-vn`, `/deals`, `/inspect`, `/compare`, `/developers`, `/methodology`, `/faq`, `/about-us`, `/privacy-policy`, `/terms`, `/contact-us`, `/smartphones/apple-iphone-16-pro-max-256gb`, `/merchants/anker.vn`, `/compare/iphone-16-vs-galaxy-s25`).',
               schema: { type: 'string', maxLength: 512 },
             },
             {
@@ -2217,9 +2217,9 @@ function buildBaseRateOpenApiSpec(
         post: {
           operationId: 'sendRateOnboardingWelcomeEmail',
           summary:
-            'Trigger at-most-once Rate.vn standalone onboarding welcome email',
+            'Trigger at-most-once Rate standalone onboarding welcome email',
           description:
-            'Authenticated endpoint invoked non-blockingly on a user first login to Rate.vn (`DOS/Rate#4427`). Enforces the `RATE_ONBOARDING_EMAIL_ENABLED` kill-switch, claims delivery atomically via `rate.claim_onboarding_email`, sends a localized (`vi`, `en`, `cs`) welcome email through Brevo with RFC 8058 one-click unsubscribe headers, and records the final status (`sent`, `failed`, or `unknown`) via `rate.complete_onboarding_email`. Fails open when onboarding RPCs are not yet deployed and never leaks email PII in logs or responses. Always responds with `Cache-Control: private, no-store`.',
+            'Authenticated endpoint invoked non-blockingly on a user first login to Rate (`DOS/Rate#4427`). Enforces the `RATE_ONBOARDING_EMAIL_ENABLED` kill-switch, claims delivery atomically via `rate.claim_onboarding_email`, sends a localized (`vi`, `en`, `cs`) welcome email through Brevo with RFC 8058 one-click unsubscribe headers, and records the final status (`sent`, `failed`, or `unknown`) via `rate.complete_onboarding_email`. Fails open when onboarding RPCs are not yet deployed and never leaks email PII in logs or responses. Always responds with `Cache-Control: private, no-store`.',
           tags: ['Platform Telemetry'],
           security: [{ SupabaseBearerAuth: [] }, { SupabaseCookieAuth: [] }],
           requestBody: {
@@ -2286,9 +2286,9 @@ function buildBaseRateOpenApiSpec(
         get: {
           operationId: 'getRateEmailPreferences',
           summary:
-            'Inspect authenticated user Rate.vn email preferences and onboarding status',
+            'Inspect authenticated user Rate email preferences and onboarding status',
           description:
-            'Authenticated endpoint (supports Bearer JWT or same-origin Supabase browser session cookie) returning the caller Rate.vn marketing email opt-in state (`rate.user_email_preferences`), read-only onboarding email delivery summary (`rate.user_onboarding_emails`, never selecting `claim_nonce` or `provider_message_id`), and active price alert count (`rate.price_alerts`). Fails open with `schemaReady: false` (and `preferences.marketingOptIn: null` when `rate.user_email_preferences` is not yet deployed), never exposes raw email PII in responses or logs, enforces per-instance 60-second rate limits (120 req/min pre-auth IP and 60 req/min per user+IP), and always emits `Cache-Control: private, no-store`.',
+            'Authenticated endpoint (supports Bearer JWT or same-origin Supabase browser session cookie) returning the caller Rate marketing email opt-in state (`rate.user_email_preferences`), read-only onboarding email delivery summary (`rate.user_onboarding_emails`, never selecting `claim_nonce` or `provider_message_id`), and active price alert count (`rate.price_alerts`). Fails open with `schemaReady: false` (and `preferences.marketingOptIn: null` when `rate.user_email_preferences` is not yet deployed), never exposes raw email PII in responses or logs, enforces per-instance 60-second rate limits (120 req/min pre-auth IP and 60 req/min per user+IP), and always emits `Cache-Control: private, no-store`.',
           tags: ['Platform Telemetry'],
           security: [{ bearerAuth: [] }],
           responses: {
@@ -2379,7 +2379,7 @@ function buildBaseRateOpenApiSpec(
         patch: {
           operationId: 'updateRateEmailPreferences',
           summary:
-            'Update authenticated user Rate.vn marketing email opt-in preference',
+            'Update authenticated user Rate marketing email opt-in preference',
           description:
             'Authenticated endpoint (supports Bearer JWT or same-origin Supabase browser session cookie) allowing a signed-in user to toggle `marketingOptIn` via the `rate.set_email_preferences` RPC without requiring `SUPABASE_SERVICE_ROLE_KEY`. Enforces strict same-origin / `Sec-Fetch-Site` CSRF validation on cookie-authenticated browser requests (Bearer token API clients remain supported), bounded prototype-safe JSON parsing (`<= 2,048` bytes, strictly `{ marketingOptIn: boolean }`), per-instance 60-second rate limits (120 req/min pre-auth IP, 20 req/min per user+IP, and shared 20 req/min account-level webhook cap), signed webhook fallback for opt-out (`marketingOptIn: false`) when the RPC is not yet deployed, and `Cache-Control: private, no-store` on every response.',
           tags: ['Platform Telemetry'],
@@ -2396,7 +2396,7 @@ function buildBaseRateOpenApiSpec(
                     marketingOptIn: {
                       type: 'boolean',
                       description:
-                        'Whether to opt in (`true`) or opt out (`false`) of Rate.vn onboarding and product update emails.',
+                        'Whether to opt in (`true`) or opt out (`false`) of Rate onboarding and product update emails.',
                     },
                   },
                 },
@@ -2466,9 +2466,9 @@ function buildBaseRateOpenApiSpec(
         get: {
           operationId: 'verifyRateEmailUnsubscribe',
           summary:
-            'Mail-scanner safe RFC 8058 unsubscribe redirect for Rate.vn emails',
+            'Mail-scanner safe RFC 8058 unsubscribe redirect for Rate emails',
           description:
-            'Verifies the dedicated HMAC-SHA256 `v1.<payloadB64>.<sigB64>` Rate.vn email unsubscribe token (`RATE_EMAIL_UNSUBSCRIBE_SECRET`, signing prefix `rate-email-unsub-v1.`) without mutating state on `GET`. Valid tokens receive a `303 See Other` (`Cache-Control: no-store`) redirect to the localized `/email/unsubscribed` confirmation page with zero email PII in the URL.',
+            'Verifies the dedicated HMAC-SHA256 `v1.<payloadB64>.<sigB64>` Rate email unsubscribe token (`RATE_EMAIL_UNSUBSCRIBE_SECRET`, signing prefix `rate-email-unsub-v1.`) without mutating state on `GET`. Valid tokens receive a `303 See Other` (`Cache-Control: no-store`) redirect to the localized `/email/unsubscribed` confirmation page with zero email PII in the URL.',
           tags: ['Platform Telemetry'],
           parameters: [
             {
@@ -2476,7 +2476,7 @@ function buildBaseRateOpenApiSpec(
               in: 'query',
               required: true,
               description:
-                'Non-expiring signed `v1.<payloadB64>.<sigB64>` Rate.vn email unsubscribe token.',
+                'Non-expiring signed `v1.<payloadB64>.<sigB64>` Rate email unsubscribe token.',
               schema: { type: 'string', maxLength: 2048 },
             },
             {
@@ -2514,9 +2514,9 @@ function buildBaseRateOpenApiSpec(
         post: {
           operationId: 'unsubscribeRateEmail',
           summary:
-            'Execute RFC 8058 one-click unsubscribe or browser confirmation for Rate.vn emails',
+            'Execute RFC 8058 one-click unsubscribe or browser confirmation for Rate emails',
           description:
-            'Verifies a signed `v1.<payloadB64>.<sigB64>` Rate.vn email unsubscribe token (`RATE_EMAIL_UNSUBSCRIBE_SECRET`), signs a `rate-email-unsub-webhook-v1.` payload (`{ uid, purpose, unsubscribedAt }`), and forwards it to the configured public HTTPS webhook (`RATE_EMAIL_UNSUBSCRIBE_WEBHOOK_URL`). Supports RFC 8058 `List-Unsubscribe=One-Click` form posts and same-origin JSON confirmation requests. Fails closed with `503` when persistence is unconfigured.',
+            'Verifies a signed `v1.<payloadB64>.<sigB64>` Rate email unsubscribe token (`RATE_EMAIL_UNSUBSCRIBE_SECRET`), signs a `rate-email-unsub-webhook-v1.` payload (`{ uid, purpose, unsubscribedAt }`), and forwards it to the configured public HTTPS webhook (`RATE_EMAIL_UNSUBSCRIBE_WEBHOOK_URL`). Supports RFC 8058 `List-Unsubscribe=One-Click` form posts and same-origin JSON confirmation requests. Fails closed with `503` when persistence is unconfigured.',
           tags: ['Platform Telemetry'],
           parameters: [
             {
@@ -3300,7 +3300,7 @@ function buildBaseRateOpenApiSpec(
           summary:
             'Look up a master product, origin identifiers, and Vietnam regulatory filings by GTIN/EAN/UPC barcode',
           description:
-            'Validates an 8, 12, 13, or 14-digit GTIN/EAN/UPC retail barcode with GS1 Mod-10 checksum verification and returns any matched Rate.vn master product (strictly 5-star ratings only), SKU origin identifiers, and Vietnam regulatory certifications. Strictly rejects 15/16-digit IMEIs and device serial strings with HTTP 400 (`IMEI_NOT_ALLOWED`) for privacy. Degrades gracefully before origin tables roll out (`schemaReady: false`). Limited to 30 requests per minute per client IP (shared with `/lookup` and `/inspect`).',
+            'Validates an 8, 12, 13, or 14-digit GTIN/EAN/UPC retail barcode with GS1 Mod-10 checksum verification and returns any matched Rate master product (strictly 5-star ratings only), SKU origin identifiers, and Vietnam regulatory certifications. Strictly rejects 15/16-digit IMEIs and device serial strings with HTTP 400 (`IMEI_NOT_ALLOWED`) for privacy. Degrades gracefully before origin tables roll out (`schemaReady: false`). Limited to 30 requests per minute per client IP (shared with `/lookup` and `/inspect`).',
           tags: ['URL Inspector & Extension MV3'],
           parameters: [
             {
@@ -4554,7 +4554,7 @@ function buildBaseRateOpenApiSpec(
           summary:
             'Submit, update, or retract a shopper SEO bait-price / out-of-stock report',
           description:
-            'Authenticated endpoint for Rate.vn Web and Browser Extension users to report a merchant advertising a low SEO bait price while reporting out of stock or quoting a higher price on inquiry. Enforces verified >= 7-day account eligibility, 10 reports/24h rate limit, strict Web/Extension CORS/CSRF allowlist, and `Cache-Control: private, no-store`. Public warnings appear only once at least 3 distinct eligible buyers report within 90 days.',
+            'Authenticated endpoint for Rate Web and Browser Extension users to report a merchant advertising a low SEO bait price while reporting out of stock or quoting a higher price on inquiry. Enforces verified >= 7-day account eligibility, 10 reports/24h rate limit, strict Web/Extension CORS/CSRF allowlist, and `Cache-Control: private, no-store`. Public warnings appear only once at least 3 distinct eligible buyers report within 90 days.',
           tags: ['Merchants & Dual Risk Score'],
           parameters: [
             {
@@ -6323,7 +6323,7 @@ function buildBaseRateOpenApiSpec(
           operationId: 'getOpenApiSpecification',
           summary: 'Retrieve this OpenAPI 3.1.0 machine-readable specification',
           description:
-            'Returns the complete OpenAPI 3.1.0 JSON schema for all Rate.vn REST API v1 endpoints.',
+            'Returns the complete OpenAPI 3.1.0 JSON schema for all Rate REST API v1 endpoints.',
           tags: ['Platform Telemetry'],
           responses: {
             '200': {
@@ -6360,7 +6360,7 @@ function buildBaseRateOpenApiSpec(
           summary:
             'Retrieve this OpenAPI 3.1.0 machine-readable specification (JSON)',
           description:
-            'Returns the complete OpenAPI 3.1.0 JSON schema for all Rate.vn REST API v1 endpoints.',
+            'Returns the complete OpenAPI 3.1.0 JSON schema for all Rate REST API v1 endpoints.',
           tags: ['Platform Telemetry'],
           responses: {
             '200': {
@@ -8333,13 +8333,13 @@ function buildBaseRateOpenApiSpec(
           type: 'string',
           enum: categorySlugs,
           description:
-            '38 canonical product, service, place, and organization categories on Rate.vn.',
+            '38 canonical product, service, place, and organization categories on Rate.',
         },
         CanonicalDirectorySlug: {
           type: 'string',
           enum: CANONICAL_DIRECTORY_SLUGS,
           description:
-            '5 vertical directory slugs covering all 38 canonical Rate.vn categories (`tech_electronics`, `services`, `retail`, `places`, `organizations`).',
+            '5 vertical directory slugs covering all 38 canonical Rate categories (`tech_electronics`, `services`, `retail`, `places`, `organizations`).',
         },
         PriceVerdictLevel: {
           type: 'string',
@@ -9001,7 +9001,7 @@ function buildBaseRateOpenApiSpec(
             is_automated_benchmark: {
               type: 'boolean',
               description:
-                'True when this citation originates from a first-party Rate.vn automated benchmark (`source_kind = "public_telemetry"` on `rate.vn`), in which case `source_url` links to `https://rate.vn/methodology#automated-benchmark`.',
+                'True when this citation originates from a first-party Rate automated benchmark (`source_kind = "public_telemetry"` on `rate.vn`), in which case `source_url` links to `https://rate.vn/methodology#automated-benchmark`.',
             },
             source_url: { type: 'string', format: 'uri' },
             raw_score: { type: 'number', example: 8.2 },
@@ -10464,7 +10464,7 @@ function withItemModelDocs(spec: RateOpenApiDocument): RateOpenApiDocument {
         type: ['string', 'null'],
         enum: ['external_expert', 'automated_benchmark', 'mixed', null],
         description:
-          'Provenance of `expertStars5` (`external_expert`, `automated_benchmark` for Rate.vn first-party telemetry benchmarks, or `mixed`).',
+          'Provenance of `expertStars5` (`external_expert`, `automated_benchmark` for Rate first-party telemetry benchmarks, or `mixed`).',
       },
       merchantCount: { type: 'integer', minimum: 0 },
       platformCount: { type: 'integer', minimum: 0 },

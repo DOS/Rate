@@ -30,7 +30,7 @@ export default async function NotFound() {
               <CardContent className="p-[24px] text-center sm:p-[40px] md:p-[48px]">
                 <div className="mb-[12px]">
                   <Badge variant="brand" className="px-[12px] py-[4px]">
-                    404 - Rate.vn Catalog
+                    404 - Rate Catalog
                   </Badge>
                 </div>
                 <h1 className="nf-h1 sm:text-[32px]!">{t('title')}</h1>

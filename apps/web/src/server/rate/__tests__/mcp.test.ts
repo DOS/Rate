@@ -6872,11 +6872,11 @@ async function runMcpTestSuite() {
     );
   }
 
-  // DOS/Rate#3729: Explicit ## When to Use Rate.vn & /businesses docs in /llms.txt
+  // DOS/Rate#3729: Explicit ## When to Use Rate & /businesses docs in /llms.txt
   const llmsTxtDoc = buildRateLlmsTxt();
   assert.ok(
-    llmsTxtDoc.includes('## When to Use Rate.vn'),
-    '/llms.txt must include explicit ## When to Use Rate.vn section'
+    llmsTxtDoc.includes('## When to Use Rate'),
+    '/llms.txt must include explicit ## When to Use Rate section'
   );
   const llmsUrls = new Set(
     Array.from(llmsTxtDoc.matchAll(/https:\/\/[^\s)>`]+/g), (m) => m[0])

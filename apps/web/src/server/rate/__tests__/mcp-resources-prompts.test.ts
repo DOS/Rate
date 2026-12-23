@@ -1031,7 +1031,7 @@ async function main() {
     Buffer.byteLength(llmsText, 'utf8') <= 20 * 1024,
     '/llms.txt should remain compact (<= 20 KB)'
   );
-  assert.ok(llmsText.includes('## When to Use Rate.vn'));
+  assert.ok(llmsText.includes('## When to Use Rate'));
   assert.ok(llmsText.includes('resources/list'));
   assert.ok(llmsText.includes('prompts/list'));
   for (const resDef of MCP_RESOURCE_DEFINITIONS) {

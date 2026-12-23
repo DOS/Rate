@@ -25,5 +25,5 @@ export const merchantAuditMessages = {
     '- **Tỷ lệ đánh giá thật:** {pct}% ({auth}/{total} đánh giá thật, đã lọc {flagged} đánh giá ảo/spam)',
   mdAuthenticLineNoReviews: '- **Tỷ lệ đánh giá thật:** chưa có đánh giá',
   mdProductsLine: '- **Số sản phẩm đang theo dõi giá:** {count} mẫu chuẩn hóa',
-  mdUrlLine: '- **Hồ sơ trên Rate.vn:** {url}',
+  mdUrlLine: '- **Hồ sơ trên Rate:** {url}',
 } as const;

@@ -325,19 +325,19 @@ function stripBrandTitleSuffix(text: string): {
   hasBrandSuffix: boolean;
 } {
   const trimmed = text.trimEnd();
-  if (!trimmed.toLowerCase().endsWith('rate.vn')) {
+  const lower = trimmed.toLowerCase();
+  if (!lower.endsWith('rate') && !lower.endsWith('rate.vn')) {
     return { core: trimmed, hasBrandSuffix: false };
   }
   const pipeIdx = trimmed.lastIndexOf('|');
   if (pipeIdx < 0) {
     return { core: trimmed, hasBrandSuffix: false };
   }
-  if (
-    trimmed
-      .slice(pipeIdx + 1)
-      .trim()
-      .toLowerCase() !== 'rate.vn'
-  ) {
+  const suffix = trimmed
+    .slice(pipeIdx + 1)
+    .trim()
+    .toLowerCase();
+  if (suffix !== 'rate' && suffix !== 'rate.vn') {
     return { core: trimmed, hasBrandSuffix: false };
   }
   return {
@@ -384,11 +384,11 @@ export function formatPaginatedCatalogTitle(
   const coreWithoutParen = stripTrailingParen(core);
 
   const candidates = [
-    `${core} - ${pageLabel}${hasBrandSuffix ? ' | Rate.vn' : ''}`,
+    `${core} - ${pageLabel}${hasBrandSuffix ? ' | Rate' : ''}`,
     ...(hasBrandSuffix ? [`${core} - ${pageLabel}`] : []),
     ...(coreWithoutParen && coreWithoutParen !== core
       ? [
-          `${coreWithoutParen} - ${pageLabel}${hasBrandSuffix ? ' | Rate.vn' : ''}`,
+          `${coreWithoutParen} - ${pageLabel}${hasBrandSuffix ? ' | Rate' : ''}`,
           ...(hasBrandSuffix ? [`${coreWithoutParen} - ${pageLabel}`] : []),
         ]
       : []),

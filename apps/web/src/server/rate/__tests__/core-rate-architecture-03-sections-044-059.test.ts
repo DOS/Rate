@@ -4,7 +4,7 @@ import { installCssStub } from './core-rate-architecture-helpers';
 
 // Sections 44 to 59 of the former core-rate-architecture.test.ts, from "Fonts are self-hosted by next/font, not @import-ed from Google (#147)" to "Cross-request Data Cache tags & POST /api/v1/rate/revalidate webhook (".
 async function runPart03() {
-  console.log('🧪 Rate.vn Core Architecture suite: sections 44 to 59');
+  console.log('🧪 Rate Core Architecture suite: sections 44 to 59');
   await installCssStub();
 
   // 7. OpenAPI 3.1.0 Specification verification

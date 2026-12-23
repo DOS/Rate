@@ -2,8 +2,8 @@ import type { MetadataRoute } from 'next';
 
 export default function manifest(): MetadataRoute.Manifest {
   return {
-    name: 'Rate.vn',
-    short_name: 'Rate.vn',
+    name: 'Rate',
+    short_name: 'Rate',
     description:
       'Verified product prices, 5-star reviews, scam checks, and side-by-side comparisons across Vietnam.',
     start_url: '/',

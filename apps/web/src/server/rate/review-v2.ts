@@ -849,7 +849,7 @@ export function buildReviewV2Submission(
         typeof rawMasterProductId === 'string'
           ? truncateUtf16Safe(stripLoneSurrogates(rawMasterProductId), 128)
           : '',
-      authorName: cleanOptionalText(rawAuthorName, 80) ?? 'Người dùng Rate.vn',
+      authorName: cleanOptionalText(rawAuthorName, 80) ?? 'Người dùng Rate',
       variation: cleanOptionalText(rawVariation, 120),
       comment: cleanComment || null,
       ratingStar,

@@ -138,7 +138,7 @@ function assertOgAndTwitterParity(
   assert.ok(tw, `${label}: twitter must be defined`);
 
   assert.equal(og.type, 'website', `${label}: og.type must be website`);
-  assert.equal(og.siteName, 'Rate.vn', `${label}: og.siteName must be Rate.vn`);
+  assert.equal(og.siteName, 'Rate', `${label}: og.siteName must be Rate`);
   assert.equal(
     og.locale,
     OG_LOCALE_BY_LANG[expected.locale],
@@ -499,15 +499,15 @@ describe('Public hubs OpenGraph and Twitter card parity (DOS/Rate#3983)', () => 
           string
         >;
         const expectedDevTitle =
-          devMsgs.seoTitle!.includes('Rate.vn API') &&
-          devMsgs.seoTitle!.includes('Rate.vn MCP Server')
+          devMsgs.seoTitle!.includes('Rate API') &&
+          devMsgs.seoTitle!.includes('Rate MCP Server')
             ? devMsgs.seoTitle!
-            : `Rate.vn API & Rate.vn MCP Server - ${devMsgs.seoTitle!}`;
+            : `Rate API & Rate MCP Server - ${devMsgs.seoTitle!}`;
         const expectedDevDesc =
-          devMsgs.seoDesc!.includes('Rate.vn API') &&
-          devMsgs.seoDesc!.includes('Rate.vn MCP Server')
+          devMsgs.seoDesc!.includes('Rate API') &&
+          devMsgs.seoDesc!.includes('Rate MCP Server')
             ? devMsgs.seoDesc!
-            : `${devMsgs.seoDesc!} Rate.vn API & Rate.vn MCP Server (/api/mcp, /.well-known/mcp.json, /api/v1/rate/openapi.json).`;
+            : `${devMsgs.seoDesc!} Rate API & Rate MCP Server (/api/mcp, /.well-known/mcp.json, /api/v1/rate/openapi.json).`;
 
         const devMeta = await developersMod.generateMetadata({
           params: Promise.resolve({ locale }),
@@ -531,14 +531,14 @@ describe('Public hubs OpenGraph and Twitter card parity (DOS/Rate#3983)', () => 
         const devOg = devMeta.openGraph as Record<string, unknown>;
         const devTw = devMeta.twitter as Record<string, unknown>;
         assert.ok(
-          String(devOg.title).includes('Rate.vn API') &&
-            String(devOg.title).includes('Rate.vn MCP Server'),
-          `/developers (${locale}): openGraph.title must include Rate.vn API and Rate.vn MCP Server`
+          String(devOg.title).includes('Rate API') &&
+            String(devOg.title).includes('Rate MCP Server'),
+          `/developers (${locale}): openGraph.title must include Rate API and Rate MCP Server`
         );
         assert.ok(
-          String(devTw.title).includes('Rate.vn API') &&
-            String(devTw.title).includes('Rate.vn MCP Server'),
-          `/developers (${locale}): twitter.title must include Rate.vn API and Rate.vn MCP Server`
+          String(devTw.title).includes('Rate API') &&
+            String(devTw.title).includes('Rate MCP Server'),
+          `/developers (${locale}): twitter.title must include Rate API and Rate MCP Server`
         );
       }
 
@@ -990,9 +990,9 @@ describe('Public hubs OpenGraph and Twitter card parity (DOS/Rate#3983)', () => 
           '@id': `${SITE_URL}/developers#webapi`,
         });
         assert.ok(
-          String(devWebPage.name).includes('Rate.vn API') &&
-            String(devWebPage.name).includes('Rate.vn MCP Server'),
-          `/developers (${inputLocale}): WebPage.name must include Rate.vn API and Rate.vn MCP Server`
+          String(devWebPage.name).includes('Rate API') &&
+            String(devWebPage.name).includes('Rate MCP Server'),
+          `/developers (${inputLocale}): WebPage.name must include Rate API and Rate MCP Server`
         );
         assert.ok(
           String(devWebPage.description).includes(

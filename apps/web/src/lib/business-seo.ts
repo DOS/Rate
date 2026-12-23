@@ -921,7 +921,7 @@ export function buildBusinessDetailJsonLd(
     cleanJsonLdText(
       record ? safeGetOwn(record, 'homeLabel') : undefined,
       200
-    ) || 'Rate.vn';
+    ) || 'Rate';
   const safeDirectoryLabel =
     cleanJsonLdText(
       record ? safeGetOwn(record, 'directoryLabel') : undefined,

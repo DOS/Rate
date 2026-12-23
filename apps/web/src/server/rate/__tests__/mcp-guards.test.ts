@@ -239,7 +239,7 @@ test('MCP protocol, tools, and discovery builders remain immune to Object.protot
     ['get', 'set', 'pollutedField', 'screen', 'value'],
     () => {
       const llmsTxt = buildRateLlmsTxt();
-      assert.equal(llmsTxt.includes('Rate.vn'), true);
+      assert.equal(llmsTxt.includes('Rate'), true);
       assert.equal(HAS_LONE_SURROGATE_RE.test(llmsTxt), false);
 
       const llmsFull = buildRateLlmsFullTxt();

@@ -705,7 +705,7 @@ export function downloadDealRadarJson(params: {
   const safeTraps = filterValidRadarDeals(fakeSaleTraps, 'all');
   const safeSpreads = filterValidRadarSpreads(priceSpreadLeaders, 'all');
   const payload = {
-    source: 'Rate.vn cross-store price lows and fake-sale warnings (22 stores)',
+    source: 'Rate cross-store price lows and fake-sale warnings (22 stores)',
     categoryFilter,
     storeFilter: activeRadarStore,
     exportedAt: new Date().toISOString(),
@@ -815,7 +815,7 @@ export function downloadRankedDealsJson(params: {
     );
   });
   const payload = {
-    source: 'Rate.vn Verified Deal Finder',
+    source: 'Rate Verified Deal Finder',
     categoryFilter,
     persona,
     maxBudgetVnd: sanitizeDealFinderBudgetVnd(maxBudgetVnd),

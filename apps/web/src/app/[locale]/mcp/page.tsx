@@ -94,16 +94,15 @@ interface McpPageCopy {
 
 const MCP_PAGE_COPY: Readonly<Record<SupportedRateLocale, McpPageCopy>> = {
   vi: {
-    seoTitle:
-      'Rate.vn MCP Server - Kết nối trợ lý AI qua Streamable HTTP | Rate.vn',
+    seoTitle: 'Rate MCP Server - Kết nối trợ lý AI qua Streamable HTTP | Rate',
     seoDescription:
-      'Kết nối Rate.vn MCP Server (https://mcp.rate.vn) miễn phí, chỉ đọc, không cần API key. Tra cứu giá thật trên 22 sàn TMĐT Việt Nam, đánh giá 5 sao đã lọc seeding, độ tin cậy cửa hàng và tối ưu giỏ hàng cho Claude, ChatGPT, Codex, Cursor và Gemini.',
+      'Kết nối Rate MCP Server (https://mcp.rate.vn) miễn phí, chỉ đọc, không cần API key. Tra cứu giá thật trên 22 sàn TMĐT Việt Nam, đánh giá 5 sao đã lọc seeding, độ tin cậy cửa hàng và tối ưu giỏ hàng cho Claude, ChatGPT, Codex, Cursor và Gemini.',
     heroBadge: 'Model Context Protocol (SEP-1649)',
-    heroTitle: 'Rate.vn MCP Server',
+    heroTitle: 'Rate MCP Server',
     heroSubtitle:
-      'Máy chủ MCP công khai, chỉ đọc và không yêu cầu xác thực của Rate.vn. Cung cấp dữ liệu giá xác thực trên 22 sàn và nhà bán lẻ Việt Nam, đánh giá 5 sao đã kiểm duyệt seeding, độ tin cậy cửa hàng, kiểm tra đường dẫn niêm yết và tối ưu giỏ hàng đa cửa hàng.',
+      'Máy chủ MCP công khai, chỉ đọc và không yêu cầu xác thực của Rate. Cung cấp dữ liệu giá xác thực trên 22 sàn và nhà bán lẻ Việt Nam, đánh giá 5 sao đã kiểm duyệt seeding, độ tin cậy cửa hàng, kiểm tra đường dẫn niêm yết và tối ưu giỏ hàng đa cửa hàng.',
     ctaServerCard: 'Server Card (SEP-1649)',
-    ctaDevelopers: 'Cổng Rate.vn API',
+    ctaDevelopers: 'Cổng Rate API',
     ctaLlmsTxt: '/llms.txt',
     ctaGithub: 'GitHub DOS/Rate',
     endpointCardHeader: 'Thông số kết nối chuẩn',
@@ -145,7 +144,7 @@ const MCP_PAGE_COPY: Readonly<Record<SupportedRateLocale, McpPageCopy>> = {
     discoveryBadge: 'Tiêu chuẩn khám phá tác nhân AI',
     discoveryTitle: 'Liên kết chuẩn cho crawler & AI agent',
     discoverySubtitle:
-      'Rate.vn công bố đầy đủ các tệp chuẩn SEP-1649, Official MCP Registry (server.json), RFC 9727 api-catalog, OpenAPI 3.1.0 và llms.txt để trợ lý AI tự động phát hiện và tích hợp.',
+      'Rate công bố đầy đủ các tệp chuẩn SEP-1649, Official MCP Registry (server.json), RFC 9727 api-catalog, OpenAPI 3.1.0 và llms.txt để trợ lý AI tự động phát hiện và tích hợp.',
     discoveryOpenApiLabel: 'Tài liệu OpenAPI 3.1.0 (REST API v1)',
     discoveryServerCardLabel: 'MCP Server Card chuẩn SEP-1649',
     discoveryRegistryManifestLabel:
@@ -156,21 +155,21 @@ const MCP_PAGE_COPY: Readonly<Record<SupportedRateLocale, McpPageCopy>> = {
       'Danh bạ Glama MCP (Connector chính chủ đã xác minh)',
     discoveryLegacyMcpLabel: 'Mô tả MCP tương thích ngược',
     discoveryLlmsLabel: 'Hướng dẫn ngắn gọn cho LLM',
-    discoveryDevelopersLabel: 'Cổng tài liệu Rate.vn API & Playground',
+    discoveryDevelopersLabel: 'Cổng tài liệu Rate API & Playground',
     discoveryGithubLabel: 'Mã nguồn mở Open-Core trên GitHub',
     breadcrumbMcp: 'MCP Server',
   },
   en: {
     seoTitle:
-      'Rate.vn MCP Server - Streamable HTTP Shopping & Trust Intelligence | Rate.vn',
+      'Rate MCP Server - Streamable HTTP Shopping & Trust Intelligence | Rate',
     seoDescription:
-      'Connect to the public, read-only Rate.vn MCP Server (https://mcp.rate.vn) with zero authentication. Access verified prices across 22 Vietnamese retailers, 5-star AI-audited reviews, merchant trust scores, and multi-store cart optimization for Claude, ChatGPT, Codex, Cursor, and Gemini.',
+      'Connect to the public, read-only Rate MCP Server (https://mcp.rate.vn) with zero authentication. Access verified prices across 22 Vietnamese retailers, 5-star AI-audited reviews, merchant trust scores, and multi-store cart optimization for Claude, ChatGPT, Codex, Cursor, and Gemini.',
     heroBadge: 'Model Context Protocol (SEP-1649)',
-    heroTitle: 'Rate.vn MCP Server',
+    heroTitle: 'Rate MCP Server',
     heroSubtitle:
       'Public, read-only, zero-auth Model Context Protocol server for Vietnam shopping and trust intelligence. Ground AI assistants in verified prices across 22 marketplaces and retailers, 5-star AI-audited reviews, merchant risk scores, listing URL audits, and multi-store combo cart optimization.',
     ctaServerCard: 'Server Card (SEP-1649)',
-    ctaDevelopers: 'Rate.vn API Portal',
+    ctaDevelopers: 'Rate API Portal',
     ctaLlmsTxt: '/llms.txt',
     ctaGithub: 'GitHub DOS/Rate',
     endpointCardHeader: 'Canonical Connection Profile',
@@ -211,7 +210,7 @@ const MCP_PAGE_COPY: Readonly<Record<SupportedRateLocale, McpPageCopy>> = {
     discoveryBadge: 'AI Agent Discovery Standards',
     discoveryTitle: 'Machine-readable endpoints & documentation',
     discoverySubtitle:
-      'Rate.vn publishes SEP-1649 Server Card, Official MCP Registry server.json, RFC 9727 api-catalog, OpenAPI 3.1.0, and llms.txt discovery surfaces for zero-friction agent integration.',
+      'Rate publishes SEP-1649 Server Card, Official MCP Registry server.json, RFC 9727 api-catalog, OpenAPI 3.1.0, and llms.txt discovery surfaces for zero-friction agent integration.',
     discoveryOpenApiLabel: 'OpenAPI 3.1.0 Specification (REST API v1)',
     discoveryServerCardLabel: 'SEP-1649 MCP Server Card',
     discoveryRegistryManifestLabel:
@@ -222,7 +221,7 @@ const MCP_PAGE_COPY: Readonly<Record<SupportedRateLocale, McpPageCopy>> = {
       'Glama MCP Directory (Verified First-Party Connector)',
     discoveryLegacyMcpLabel: 'Legacy MCP Discovery Descriptor',
     discoveryLlmsLabel: 'Concise AI Agent Guide (/llms.txt)',
-    discoveryDevelopersLabel: 'Rate.vn API Portal & Interactive Playground',
+    discoveryDevelopersLabel: 'Rate API Portal & Interactive Playground',
     discoveryGithubLabel: 'Open-Core Source Code on GitHub',
     breadcrumbMcp: 'MCP Server',
   },
@@ -259,7 +258,7 @@ const CHATGPT_CODEX_SNIPPET = [
   `codex mcp add rate-vn --url ${CANONICAL_MCP_ENDPOINT}`,
   '',
   '# ChatGPT MCP Connector URL',
-  `# Name: Rate.vn MCP Server`,
+  `# Name: Rate MCP Server`,
   `# Server URL: ${CANONICAL_MCP_ENDPOINT}`,
   '# Authentication: No authentication required (read-only)',
 ].join('\n');
@@ -361,7 +360,7 @@ function buildMcpPageJsonLd(
         sameAs: [...new Set(MCP_PAGE_SAME_AS_URLS)],
         provider: {
           '@type': 'Organization',
-          name: 'Rate.vn',
+          name: 'Rate',
           url: 'https://rate.vn',
           sameAs: [GITHUB_ORG_URL],
         },

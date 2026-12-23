@@ -21,7 +21,7 @@ test.describe('Email preferences page and navigation entry points (DOS/Rate#4463
     await expect(
       page.getByRole('heading', { name: 'Sign in to manage email preferences' })
     ).toBeVisible();
-    const signInLink = page.getByRole('link', { name: 'Sign in to Rate.vn' });
+    const signInLink = page.getByRole('link', { name: 'Sign in to Rate' });
     await expect(signInLink).toBeVisible();
     await expect(signInLink).toHaveAttribute(
       'href',

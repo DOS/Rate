@@ -336,7 +336,7 @@ const CATEGORY_LABEL_MAPS: Readonly<
 
 /**
  * Normalizes a raw category slug or path (e.g. `'/air-conditioners/daikin'`,
- * `'dental_clinics'`, `'BANK-SAVINGS'`) into a canonical Rate.vn category slug,
+ * `'dental_clinics'`, `'BANK-SAVINGS'`) into a canonical Rate category slug,
  * or returns `null` when unrecognized.
  */
 export function normalizeBusinessCategorySlug(

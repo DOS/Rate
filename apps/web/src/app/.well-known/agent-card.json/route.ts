@@ -48,12 +48,12 @@ function assembleCorsHeaders(): Record<string, string> {
 
 function buildRateAgentCard() {
   return {
-    name: 'Rate.vn',
-    description: `Read-only Vietnamese consumer intelligence discovery card for Rate.vn: verified in-stock prices across 22 retail platforms and ${MCP_SUPPORTED_CATEGORY_COUNT} categories, 5-star buyer and expert ratings, EU Omnibus 30-day historical price medians, Deal Radar fake-discount audits, DOSafe scam risk signals, 6-axis Review Trust Model v2 scores, side-by-side comparisons, and multi-store Combo Cart optimization. Live read-only access is exposed via MCP Streamable HTTP, OpenAPI REST v1, and HTTP Accept: text/markdown content negotiation declared in capabilities.extensions.`,
+    name: 'Rate',
+    description: `Read-only Vietnamese consumer intelligence discovery card for Rate: verified in-stock prices across 22 retail platforms and ${MCP_SUPPORTED_CATEGORY_COUNT} categories, 5-star buyer and expert ratings, EU Omnibus 30-day historical price medians, Deal Radar fake-discount audits, DOSafe scam risk signals, 6-axis Review Trust Model v2 scores, side-by-side comparisons, and multi-store Combo Cart optimization. Live read-only access is exposed via MCP Streamable HTTP, OpenAPI REST v1, and HTTP Accept: text/markdown content negotiation declared in capabilities.extensions.`,
     url: CANONICAL_RATE_ORIGIN,
     version: MCP_SERVER_INFO.version,
     provider: {
-      organization: 'Rate.vn (DOS Open-Core)',
+      organization: 'Rate (DOS Open-Core)',
       url: CANONICAL_RATE_ORIGIN,
     },
     iconUrl: `${CANONICAL_RATE_ORIGIN}/icon.png`,
@@ -82,7 +82,7 @@ function buildRateAgentCard() {
         {
           uri: `${CANONICAL_API_V1_BASE_URL}/openapi.json`,
           description:
-            'Read-only Rate.vn REST OpenAPI v1 specification and RFC 9727 API Catalog.',
+            'Read-only Rate REST OpenAPI v1 specification and RFC 9727 API Catalog.',
           required: false,
           params: {
             baseUrl: CANONICAL_API_V1_BASE_URL,

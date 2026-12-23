@@ -27,7 +27,7 @@ export const SHARE_IMAGE = {
   url: '/img/rate-og.png',
   width: 1200,
   height: 630,
-  alt: 'Rate.vn',
+  alt: 'Rate',
 } as const;
 
 export const OG_TRUTH_CARD_WIDTH = 1200;

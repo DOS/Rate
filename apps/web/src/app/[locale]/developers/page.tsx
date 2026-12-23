@@ -35,17 +35,15 @@ import ClientMessages from '@/components/providers/ClientMessages';
 export const revalidate = 3600;
 
 function buildDevelopersSeoTitle(baseTitle: string): string {
-  return baseTitle.includes('Rate.vn API') &&
-    baseTitle.includes('Rate.vn MCP Server')
+  return baseTitle.includes('Rate API') && baseTitle.includes('Rate MCP Server')
     ? baseTitle
-    : `Rate.vn API & Rate.vn MCP Server - ${baseTitle}`;
+    : `Rate API & Rate MCP Server - ${baseTitle}`;
 }
 
 function buildDevelopersSeoDescription(baseDesc: string): string {
-  return baseDesc.includes('Rate.vn API') &&
-    baseDesc.includes('Rate.vn MCP Server')
+  return baseDesc.includes('Rate API') && baseDesc.includes('Rate MCP Server')
     ? baseDesc
-    : `${baseDesc} Rate.vn API & Rate.vn MCP Server (/api/mcp, /.well-known/mcp.json, /api/v1/rate/openapi.json).`;
+    : `${baseDesc} Rate API & Rate MCP Server (/api/mcp, /.well-known/mcp.json, /api/v1/rate/openapi.json).`;
 }
 
 export async function generateMetadata({
@@ -218,12 +216,12 @@ const VERSIONING_POLICY_COPY: Readonly<
   Record<'vi' | 'en', VersioningPolicyCopy>
 > = {
   vi: {
-    mcpDedicatedGuideLabel: 'Trang hướng dẫn Rate.vn MCP Server (/mcp)',
+    mcpDedicatedGuideLabel: 'Trang hướng dẫn Rate MCP Server (/mcp)',
     mcpServerCardLabel: 'MCP Server Card chuẩn SEP-1649',
     badge: 'Chính sách phiên bản & ngừng hỗ trợ',
-    heading: 'Rate.vn API - Chính sách Versioning, Deprecation & Sunset',
+    heading: 'Rate API - Chính sách Versioning, Deprecation & Sunset',
     subtitle:
-      'Cam kết tương thích ngược minh bạch cho ứng dụng, trình duyệt mở rộng và tác nhân AI tích hợp trực tiếp với Rate.vn API v1.',
+      'Cam kết tương thích ngược minh bạch cho ứng dụng, trình duyệt mở rộng và tác nhân AI tích hợp trực tiếp với Rate API v1.',
     stabilityTitle: 'Phiên bản theo đường dẫn (/api/v1/rate/*)',
     stabilityBody:
       'Mọi thay đổi trong nhánh v1 (https://api.rate.vn/v1/* và /api/v1/rate/*) chỉ bổ sung trường JSON hoặc tham số tùy chọn, không phá vỡ hợp đồng hiện có.',
@@ -236,12 +234,12 @@ const VERSIONING_POLICY_COPY: Readonly<
     githubLinkLabel: 'Theo dõi changelog & mã nguồn trên GitHub DOS/Rate',
   },
   en: {
-    mcpDedicatedGuideLabel: 'Dedicated Rate.vn MCP Server Guide (/mcp)',
+    mcpDedicatedGuideLabel: 'Dedicated Rate MCP Server Guide (/mcp)',
     mcpServerCardLabel: 'SEP-1649 MCP Server Card',
     badge: 'Versioning & Lifecycle Policy',
-    heading: 'Rate.vn API - Versioning, Deprecation & Sunset Policy',
+    heading: 'Rate API - Versioning, Deprecation & Sunset Policy',
     subtitle:
-      'Predictable backwards-compatibility guarantees for developer apps, browser extensions, and AI agents integrating with Rate.vn API v1.',
+      'Predictable backwards-compatibility guarantees for developer apps, browser extensions, and AI agents integrating with Rate API v1.',
     stabilityTitle: 'Explicit URL-Path Versioning (/api/v1/rate/*)',
     stabilityBody:
       'All changes within v1 (https://api.rate.vn/v1/* and /api/v1/rate/*) are strictly additive (optional query parameters and additive JSON fields) and never break existing clients.',
@@ -534,14 +532,13 @@ export default async function DevelopersPage({
                 <h1 className="mb-[12px]! text-[clamp(1.75rem,3vw,2.5rem)]! leading-[1.15]! font-bold! tracking-[-0.02em] text-fg-primary!">
                   {t('heroTitlePrefix')}{' '}
                   <span className="text-ink-primary">
-                    Rate.vn API &amp; Rate.vn MCP Server (
-                    {t('heroTitleHighlight')})
+                    Rate API &amp; Rate MCP Server ({t('heroTitleHighlight')})
                   </span>
                 </h1>
                 <p className="mb-[20px]! max-w-[740px] text-[17px] leading-[1.6]! text-fg-secondary!">
                   {t('heroDescPrefix')}{' '}
                   <code className="font-mono text-ink-primary">rate.*</code>{' '}
-                  (Rate.vn API &amp; Rate.vn MCP Server). {t('heroDescSuffix')}
+                  (Rate API &amp; Rate MCP Server). {t('heroDescSuffix')}
                 </p>
                 <div className="flex flex-wrap items-center gap-[8px]">
                   <Button variant="primary" size="sm" wrap asChild>
@@ -845,7 +842,7 @@ export default async function DevelopersPage({
                 </div>
                 <div className="flex flex-wrap gap-[10px]">
                   <Button variant="primary" wrap asChild>
-                    <a href="mailto:security@rate.vn?subject=Rate.vn%20Commercial%20Data%20API%20Early%20Access">
+                    <a href="mailto:security@rate.vn?subject=Rate%20Commercial%20Data%20API%20Early%20Access">
                       {t('commercialProCtaEmail')}
                     </a>
                   </Button>

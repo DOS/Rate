@@ -1315,7 +1315,7 @@ export function buildMerchantsDirectoryJsonPayload(params: {
     });
   }
   return {
-    source: 'Rate.vn Merchant Trust Directory',
+    source: 'Rate Merchant Trust Directory',
     exportedAt: safeExportedAt,
     merchantCount: safeMerchants.length,
     merchants: safeMerchants,

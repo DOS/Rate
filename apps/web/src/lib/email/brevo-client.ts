@@ -3,7 +3,7 @@ import type { OnboardingEmailLocale } from './onboarding-template';
 
 export const BREVO_SMTP_EMAIL_URL = 'https://api.brevo.com/v3/smtp/email';
 export const BREVO_DEFAULT_TIMEOUT_MS = 5_000;
-export const DEFAULT_ONBOARDING_EMAIL_FROM = 'Rate.vn <hi@rate.vn>';
+export const DEFAULT_ONBOARDING_EMAIL_FROM = 'Rate <hi@rate.vn>';
 export const DEFAULT_ONBOARDING_EMAIL_REPLY_TO = 'hi@rate.vn';
 
 export interface BrevoSendInput {
@@ -100,12 +100,12 @@ function isValidPlainEmail(email: string): boolean {
 }
 
 /**
- * Parses `Rate.vn <hi@rate.vn>` or `hi@rate.vn` safely without allowing
+ * Parses `Rate <hi@rate.vn>` or `hi@rate.vn` safely without allowing
  * CR/LF header injection.
  */
 export function parseEmailAddress(
   raw: unknown,
-  defaultName = 'Rate.vn'
+  defaultName = 'Rate'
 ): ParsedEmailAddress | null {
   if (typeof raw !== 'string') return null;
   if (CONTROL_CHARS_RE.test(raw) || HAS_LONE_SURROGATE_RE.test(raw)) {
@@ -227,7 +227,7 @@ function classifyNetworkException(err: unknown): {
 }
 
 /**
- * Sends a Rate.vn onboarding email via Brevo `/v3/smtp/email` with strict
+ * Sends a Rate onboarding email via Brevo `/v3/smtp/email` with strict
  * at-most-once outcome classification:
  * - `2xx` -> `sent` (with normalized `providerMessageId`)
  * - `4xx` or pre-request validation / pre-send DNS/connect/TLS error -> `failed`
@@ -250,11 +250,11 @@ export async function sendBrevoOnboardingEmail(
 
   const sender = parseEmailAddress(
     input.from ?? DEFAULT_ONBOARDING_EMAIL_FROM,
-    'Rate.vn'
+    'Rate'
   );
   const replyTo = parseEmailAddress(
     input.replyTo ?? DEFAULT_ONBOARDING_EMAIL_REPLY_TO,
-    'Rate.vn Support'
+    'Rate Support'
   );
   if (!sender || !replyTo) {
     return { status: 'failed', errorCode: 'INVALID_CONFIG' };

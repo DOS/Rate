@@ -100,8 +100,8 @@ async function main() {
   };
 
   const portalSnippets: Record<'vi' | 'en', readonly string[]> = {
-    vi: ['Cổng Doanh nghiệp Rate.vn', 'Bảng điều khiển Chủ doanh nghiệp'],
-    en: ['Rate.vn Business Portal', 'Business Owner Dashboard'],
+    vi: ['Cổng Doanh nghiệp Rate', 'Bảng điều khiển Chủ doanh nghiệp'],
+    en: ['Rate Business Portal', 'Business Owner Dashboard'],
   };
 
   for (const locale of ['vi', 'en'] as const) {

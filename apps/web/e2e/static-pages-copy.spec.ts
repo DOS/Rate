@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test';
 
-// About, FAQ, privacy and contact pages explain Rate.vn in plain words:
+// About, FAQ, privacy and contact pages explain Rate in plain words:
 // no table names, rating-engine brands or audit wording (DOS/Rate#641).
 const JARGON = [
   'jreviews',

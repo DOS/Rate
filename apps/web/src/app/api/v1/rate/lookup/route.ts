@@ -359,7 +359,7 @@ function buildOpenSearchProductDescription(
       ),
       40
     );
-    return categorySlug ? `${categorySlug} - Rate.vn` : 'Rate.vn';
+    return categorySlug ? `${categorySlug} - Rate` : 'Rate';
   }
   return sanitizeOpenSearchText(parts.join(' - '), 180);
 }
@@ -493,7 +493,7 @@ export async function OPTIONS() {
 
 /**
  * GET /api/v1/rate/lookup?q=<url_or_keyword>
- * Unified Lookup & URL Inspector API for Rate.vn Homepage, Web Client, and Browser Extension MV3.
+ * Unified Lookup & URL Inspector API for Rate Homepage, Web Client, and Browser Extension MV3.
  * Parses Shopee / Lazada / Tiki URLs or search keywords and returns matched Master Product,
  * Live Offers, Fake Discount Analysis, JReviews Authenticity Summary, and Merchant Dual Risk Score.
  */

@@ -390,12 +390,12 @@ async function runTests() {
 
     assert.ok(sentPayload);
     const captured = sentPayload as BrevoSendInput;
-    assert.equal(captured.from, 'Rate.vn <hi@rate.vn>');
+    assert.equal(captured.from, 'Rate <hi@rate.vn>');
     assert.equal(captured.replyTo, 'hi@rate.vn');
     assert.equal(captured.locale, 'cs');
     assert.equal(
       captured.subject,
-      'Vítejte na Rate.vn - Nakupujte chytře se skutečnou historií cen'
+      'Vítejte na Rate - Nakupujte chytře se skutečnou historií cen'
     );
     const unsubUrl = new URL(captured.unsubscribeUrl);
     assert.equal(unsubUrl.pathname, '/api/v1/rate/email/unsubscribe');

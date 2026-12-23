@@ -617,7 +617,7 @@ export async function OPTIONS() {
 
 /**
  * GET /api/v1/rate/markdown?path=<negotiable-path>&locale=vi|en
- * Renders clean, bounded Markdown views of public Rate.vn routes using cached
+ * Renders clean, bounded Markdown views of public Rate routes using cached
  * server loaders only (no outbound untrusted fetches).
  */
 export async function GET(request: NextRequest) {
@@ -952,7 +952,7 @@ export async function GET(request: NextRequest) {
         renderAboutMarkdown({
           locale,
           observedAt,
-          title: `${tStatic.aboutHeroTitlePrefix} Rate.vn`,
+          title: `${tStatic.aboutHeroTitlePrefix} Rate`,
           subtitle: tStatic.aboutHeroDesc,
           bullets: [
             {

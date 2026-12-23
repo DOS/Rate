@@ -3,7 +3,7 @@ import { installCssStub } from './core-rate-architecture-helpers';
 
 // Sections 67 to 71 of the former core-rate-architecture.test.ts, from "Worst Fake-Sale Trap Selection, Canonical Cache Keys/Tag Cascade & Ope" to "Case-Insensitive Brand Facets, Fractional TB Labels & getMasterProduct".
 async function runPart05() {
-  console.log('🧪 Rate.vn Core Architecture suite: sections 67 to 71');
+  console.log('🧪 Rate Core Architecture suite: sections 67 to 71');
   await installCssStub();
 
   // 8. DESIGN.md v2.0 & Unprefixed Locale Routing (localePrefix: "never") + Live Middleware Regression Suite

@@ -83,7 +83,7 @@ describe('Compare Versus JSON-LD summary ItemList & WebPage graph (DOS/Rate#3748
     const webPage = buildCompareVersusWebPageNode({
       canonicalPath,
       name: 'iPhone 16 Pro Max vs Samsung Galaxy S24 Ultra',
-      description: 'Side-by-side verified comparison on Rate.vn.',
+      description: 'Side-by-side verified comparison on Rate.',
       locale: 'en',
       mainEntityId: schema['@id'],
     });

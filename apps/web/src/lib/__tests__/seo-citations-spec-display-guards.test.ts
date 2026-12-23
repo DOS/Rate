@@ -328,8 +328,8 @@ describe('sitemap-lastmod guards', () => {
 describe('seo guards', () => {
   it('handles sparse arrays without probing holes across list helpers', () => {
     const { proxy: sparseTitles, holeProbes: titleProbes } =
-      makeSparseHoleWatchArray('Apple iPhone 16 Pro | Rate.vn');
-    assert.equal(fitTitle(sparseTitles), 'Apple iPhone 16 Pro | Rate.vn');
+      makeSparseHoleWatchArray('Apple iPhone 16 Pro | Rate');
+    assert.equal(fitTitle(sparseTitles), 'Apple iPhone 16 Pro | Rate');
     assert.deepEqual(titleProbes, []);
 
     const { proxy: sparseNames, holeProbes: namesProbes } =
@@ -358,7 +358,7 @@ describe('seo guards', () => {
 
     const { proxy: sparseFaq, holeProbes: faqProbes } =
       makeSparseHoleWatchArray({
-        question: 'What is Rate.vn?',
+        question: 'What is Rate?',
         answer: 'Independent price and review verification.',
       });
     const faqDoc = staticPageJsonLd({

@@ -716,7 +716,7 @@ export default function CategoryCatalogToolbar({
   const handleDownloadCategoryJson = () => {
     if (typeof document === 'undefined' || products.length === 0) return;
     const payload = {
-      source: 'Rate.vn Category Catalog',
+      source: 'Rate Category Catalog',
       categorySlug: safeCategorySlug,
       categoryTitle: safeCategoryTitle,
       exportedAt: new Date().toISOString(),

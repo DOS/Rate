@@ -1,5 +1,5 @@
 /**
- * Audit T12: Client-safe pure domain functions and types for Rate.vn.
+ * Audit T12: Client-safe pure domain functions and types for Rate.
  * Client Components can import from `@/lib/rate-domain` for pure scoring,
  * routing, image resolution, and URL parsing helpers.
  */

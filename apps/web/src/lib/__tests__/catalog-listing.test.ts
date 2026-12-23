@@ -610,7 +610,7 @@ async function runCatalogSyncGuardsAndI18nSuite() {
   );
   assert.match(
     mdVi,
-    /^### 📂 Danh mục ngành hàng Rate\.vn: Điện thoại thông minh \(2 mục\)/
+    /^### 📂 Danh mục ngành hàng Rate: Điện thoại thông minh \(2 mục\)/
   );
   assert.match(
     mdVi,
@@ -630,7 +630,7 @@ async function runCatalogSyncGuardsAndI18nSuite() {
   );
   assert.match(
     mdEnSingle,
-    /^### 📂 Rate\.vn category catalog: Smartphones \(1 item\)/
+    /^### 📂 Rate category catalog: Smartphones \(1 item\)/
   );
   assert.match(
     mdEnSingle,

@@ -14,7 +14,7 @@ import ReverseRelatedItemsSection from '../../item/ReverseRelatedItemsSection';
 import JReviewsSection, { type JReviewsSectionProps } from '../JReviewsSection';
 
 // DOS/Rate#3865: Whenever User/Buyer rating and Expert/Lab rating appear
-// together on any Rate.vn surface, User rating must always render first
+// together on any Rate surface, User rating must always render first
 // (left/top) and Expert rating second (right/bottom).
 
 type Locale = 'vi' | 'en';

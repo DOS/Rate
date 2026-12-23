@@ -636,7 +636,7 @@ describe('DOS/Rate#4503: verify_product_origin MCP tool, canonical llms.txt & Ma
     }
   });
 
-  test('llms.txt, llms-full.txt, and api-catalog advertise canonical URLs, When to Use Rate.vn, and all 38 categories', () => {
+  test('llms.txt, llms-full.txt, and api-catalog advertise canonical URLs, When to Use Rate, and all 38 categories', () => {
     const llmsTxt = buildRateLlmsTxt();
     const llmsFullTxt = buildRateLlmsFullTxt();
     const catalog = buildRateApiCatalogLinkset();
@@ -676,7 +676,7 @@ describe('DOS/Rate#4503: verify_product_origin MCP tool, canonical llms.txt & Ma
       }
     }
 
-    assert.ok(llmsTxt.includes('## When to Use Rate.vn'));
+    assert.ok(llmsTxt.includes('## When to Use Rate'));
     assert.ok(llmsTxt.includes('https://rate.vn/<category>/<slug>'));
     assert.ok(llmsTxt.includes('VN Decree 43'));
 
@@ -825,7 +825,7 @@ describe('DOS/Rate#4503: verify_product_origin MCP tool, canonical llms.txt & Ma
     const inspectMd = renderInspectMarkdown({
       locale: 'en',
       observedAt: FIXED_NOW_ISO,
-      title: 'Rate.vn Inspector',
+      title: 'Rate Inspector',
       subtitle: 'Verify listing URLs, barcodes, and product origin.',
     });
     assert.equal(DASH_FORBIDDEN_RE.test(inspectMd), false);

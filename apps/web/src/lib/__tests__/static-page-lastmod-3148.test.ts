@@ -14,9 +14,7 @@ type Node = Record<string, unknown>;
 
 // Organization.contactPoint.
 for (const locale of ['vi', 'en', 'cs']) {
-  const graph = (siteJsonLd(locale, 'Rate.vn') as { '@graph': Node[] })[
-    '@graph'
-  ];
+  const graph = (siteJsonLd(locale, 'Rate') as { '@graph': Node[] })['@graph'];
   const org = graph.find((n) => n['@type'] === 'Organization');
   assert.ok(org, `${locale}: Organization node`);
   const contact = org.contactPoint as Node;

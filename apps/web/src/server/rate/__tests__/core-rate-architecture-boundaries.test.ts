@@ -4,7 +4,7 @@ import { installCssStub } from './core-rate-architecture-helpers';
 // Import-boundary and server-only checks: sections 57 (#189 client components), 58 (#185 server-only) and 91 (#756 client-safe domain) of the former core-rate-architecture.test.ts. New import-boundary or allowlist entries go here.
 async function runBoundaries() {
   console.log(
-    '🧪 Rate.vn Core Architecture suite: import and server-only boundaries'
+    '🧪 Rate Core Architecture suite: import and server-only boundaries'
   );
   await installCssStub();
 

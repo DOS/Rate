@@ -68,12 +68,12 @@ async function main(): Promise<void> {
   assert.equal(xmlnsUrl.pathname, '/-/spec/opensearch/1.1/');
 
   const shortNameMatch = /<ShortName>([^<]+)<\/ShortName>/.exec(xml);
-  assert.equal(shortNameMatch?.[1], 'Rate.vn');
+  assert.equal(shortNameMatch?.[1], 'Rate');
 
   const descriptionMatch = /<Description>([^<]+)<\/Description>/.exec(xml);
   assert.equal(
     descriptionMatch?.[1],
-    'Search verified product reviews, prices, and ratings on Rate.vn'
+    'Search verified product reviews, prices, and ratings on Rate'
   );
 
   assert.match(xml, /<InputEncoding>UTF-8<\/InputEncoding>/);
@@ -180,11 +180,11 @@ async function main(): Promise<void> {
       /\brel="search"/.test(tag) &&
       /\btype="application\/opensearchdescription\+xml"/.test(tag) &&
       /\bhref="\/opensearch\.xml"/.test(tag) &&
-      /\btitle="Rate\.vn"/.test(tag)
+      /\btitle="Rate"/.test(tag)
   );
   assert.ok(
     openSearchLink,
-    '[locale]/layout.tsx <head> must include <link rel="search" type="application/opensearchdescription+xml" href="/opensearch.xml" title="Rate.vn" />'
+    '[locale]/layout.tsx <head> must include <link rel="search" type="application/opensearchdescription+xml" href="/opensearch.xml" title="Rate" />'
   );
 
   // 5. /api/v1/rate/lookup?q=...&format=opensearch returns OpenSearch Suggestions 1.1 JSON tuple

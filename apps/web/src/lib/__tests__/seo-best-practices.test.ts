@@ -162,7 +162,7 @@ describe('SEO 2026 best practices (DOS/Rate#3284)', () => {
         assert.equal(org!['@type'], 'Organization');
         assert.equal(org!['@id'], `${SITE_URL}/#organization`);
         assert.equal(org!.url, SITE_URL);
-        assert.equal(org!.name, 'Rate.vn');
+        assert.equal(org!.name, 'Rate');
         assert.equal(org!.description, 'Independent price and review truth');
         assert.deepEqual(org!.address, {
           '@type': 'PostalAddress',
@@ -187,7 +187,7 @@ describe('SEO 2026 best practices (DOS/Rate#3284)', () => {
           'Organization and WebSite must have distinct @id values'
         );
         assert.equal(web!.url, SITE_URL);
-        assert.equal(web!.name, 'Rate.vn');
+        assert.equal(web!.name, 'Rate');
         assert.equal(web!.inLanguage, locale);
         assert.deepEqual(web!.publisher, {
           '@id': `${SITE_URL}/#organization`,

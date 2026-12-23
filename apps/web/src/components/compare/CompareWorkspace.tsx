@@ -4081,7 +4081,7 @@ export default function CompareWorkspace({
   const handleDownloadCompareJson = () => {
     if (typeof window === 'undefined' || products.length === 0) return;
     const payload = {
-      source: 'Rate.vn Compare Matrix',
+      source: 'Rate Compare Matrix',
       category: activeCategory,
       exportedAt: new Date().toISOString(),
       productCount: products.length,

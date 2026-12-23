@@ -205,7 +205,7 @@ export default async function StaticPageJsonLd({
       : Promise.resolve(null),
   ]);
 
-  const pageTitle = safeTranslate(t, titleKey, 'Rate.vn');
+  const pageTitle = safeTranslate(t, titleKey, 'Rate');
   const pageDescription = safeTranslate(t, descriptionKey, '');
   const canonicalUrl = absoluteUrl(safePath);
 
@@ -234,7 +234,7 @@ export default async function StaticPageJsonLd({
     const cleanedCustomLabel = sanitizeJsonLdText(breadcrumbLabel);
     const label =
       cleanedCustomLabel ||
-      pageTitle.replace(/\s*\|\s*Rate\.vn\s*$/i, '').trim() ||
+      pageTitle.replace(/\s*\|\s*Rate(?:\.vn)?\s*$/i, '').trim() ||
       pageTitle;
     breadcrumbEntries = [
       { name: homeLabel, item: SITE_URL },

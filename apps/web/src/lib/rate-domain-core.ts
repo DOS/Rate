@@ -1654,7 +1654,7 @@ export function parseEcommerceUrlOrQuery(raw: string): ParsedEcommerceUrl {
     }
   }
 
-  // Rate.vn internal relative URL across all canonical categories
+  // Rate internal relative URL across all canonical categories
   const rateSlugMatch = trimmed.match(RATE_INTERNAL_SLUG_RE);
   if (rateSlugMatch) {
     const candidateSlug = (rateSlugMatch[1] || '').toLowerCase();

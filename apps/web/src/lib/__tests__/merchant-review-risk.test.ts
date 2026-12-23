@@ -2722,10 +2722,10 @@ async function merchantAuditExportsItemLinksAndRscStrippingSuite() {
   }
 
   // Standard title / description preservation with supported locales.
-  const enTitle = 'Test Shop (SHOPEE) - Score 88% | Rate.vn';
+  const enTitle = 'Test Shop (SHOPEE) - Score 88% | Rate';
   assert.equal(fitTitle([enTitle], undefined, 'en'), enTitle);
   const enDesc =
-    'Merchant A profile: review risk (12%) and price history for 5 products on Rate.vn.';
+    'Merchant A profile: review risk (12%) and price history for 5 products on Rate.';
   assert.equal(fitDescription(enDesc, 'en'), enDesc);
 
   // 4. /merchants RSC initialPage strips dosafe_risk_known and baseline scores via withPublicReviewRisk.

@@ -323,8 +323,8 @@ const BUSINESS_CTA_CASES: readonly {
     headingSelector: 'h3',
     expectedName: 'iPhone 16 Pro Max 256GB',
     visibleByLocale: {
-      vi: 'Xem trang đánh giá trên Rate.vn',
-      en: 'View on Rate.vn',
+      vi: 'Xem trang đánh giá trên Rate',
+      en: 'View on Rate',
     },
   },
 ];

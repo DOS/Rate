@@ -1167,7 +1167,7 @@ describe('Non-PII MCP/API custom metrics, freshness header & /developers Early A
     );
     assert.ok(
       pageSrc.includes(
-        'mailto:security@rate.vn?subject=Rate.vn%20Commercial%20Data%20API%20Early%20Access'
+        'mailto:security@rate.vn?subject=Rate%20Commercial%20Data%20API%20Early%20Access'
       ),
       'developers/page.tsx must include official Rate Early Access mailto CTA'
     );

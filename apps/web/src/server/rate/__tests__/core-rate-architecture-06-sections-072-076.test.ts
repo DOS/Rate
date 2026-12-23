@@ -3,7 +3,7 @@ import { installCssStub } from './core-rate-architecture-helpers';
 
 // Sections 72 to 76 of the former core-rate-architecture.test.ts, from "Issue #513: Resolve specifications.category_slug and harden merchant/s" to "1v1 Versus Unpriced Tiebreaks, UI Persona Presets & Catalog Spec Fallb".
 async function runPart06() {
-  console.log('🧪 Rate.vn Core Architecture suite: sections 72 to 76');
+  console.log('🧪 Rate Core Architecture suite: sections 72 to 76');
   await installCssStub();
 
   const supaUrlEnvKey = ['NEXT_PUBLIC_SUPABASE', 'URL'].join('_');

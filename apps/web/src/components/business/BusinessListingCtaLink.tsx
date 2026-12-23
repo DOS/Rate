@@ -11,12 +11,12 @@ interface ListingCtaCopy {
 
 const LISTING_CTA_COPY_BY_LOCALE: Record<BusinessUiLocale, ListingCtaCopy> = {
   vi: {
-    viewItemPage: 'Xem trang đánh giá trên Rate.vn',
+    viewItemPage: 'Xem trang đánh giá trên Rate',
     viewItemPageAria: (name) => {
       const trimmed = name.trim();
       return trimmed
-        ? `Xem trang đánh giá trên Rate.vn cho ${trimmed}`
-        : 'Xem trang đánh giá trên Rate.vn';
+        ? `Xem trang đánh giá trên Rate cho ${trimmed}`
+        : 'Xem trang đánh giá trên Rate';
     },
     externalListingLink: 'Xem liên kết website',
     externalListingLinkAria: (name) => {
@@ -27,10 +27,10 @@ const LISTING_CTA_COPY_BY_LOCALE: Record<BusinessUiLocale, ListingCtaCopy> = {
     },
   },
   en: {
-    viewItemPage: 'View on Rate.vn',
+    viewItemPage: 'View on Rate',
     viewItemPageAria: (name) => {
       const trimmed = name.trim();
-      return trimmed ? `View on Rate.vn for ${trimmed}` : 'View on Rate.vn';
+      return trimmed ? `View on Rate for ${trimmed}` : 'View on Rate';
     },
     externalListingLink: 'Visit listing link',
     externalListingLinkAria: (name) => {

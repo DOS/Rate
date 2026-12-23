@@ -1946,11 +1946,11 @@ async function testSidebarUiToBffEndToEndContract() {
     extractAssistantPageContext({
       pathname: '/vi/compare/apple-iphone-16-vs-samsung-galaxy-s25',
       search: '?cat=smartphones',
-      title: 'So sanh | Rate.vn',
+      title: 'So sanh | Rate',
     }),
     extractAssistantPageContext({
       pathname: '/cs/smartphones',
-      title: 'Smartphones | Rate.vn',
+      title: 'Smartphones | Rate',
     }),
     extractAssistantPageContext({ pathname: '/vi/leaderboard/smartphones' }),
     extractAssistantPageContext({ pathname: '/vi/deals?cat=laptops' }),

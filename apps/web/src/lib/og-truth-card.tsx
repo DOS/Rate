@@ -237,7 +237,7 @@ export interface OgCardNameExtras {
  * would leave the title area empty. When no drawable name is left the card uses, in order:
  * a real Latin brand, the localized category label (with the district and city when known,
  * so two places of one category differ), the slug words, the category slug words, then
- * `Rate.vn`. It never returns an empty string.
+ * `Rate`. It never returns an empty string.
  */
 export function resolveOgCardName(
   rawName: unknown,
@@ -284,7 +284,7 @@ export function resolveOgCardName(
       ? (categoryPath.replace(/^\/+/, '').split('/')[0] ?? '')
       : '';
   const fromCategory = sanitizeOgCardText(ogSlugWords(catSlug), maxLength);
-  return fromCategory || 'Rate.vn';
+  return fromCategory || 'Rate';
 }
 
 export interface ProductTruthCardData {
@@ -1160,7 +1160,7 @@ const OG_COPY: Record<OgTruthCardLocale, OgCopyDict> = {
     businessProfileBoxLabel: 'HỒ SƠ DOANH NGHIỆP CÔNG KHAI',
     businessReviewsCount: (_count, formatted) => `${formatted} đánh giá`,
     businessUnratedHeadline: 'Chưa đủ đánh giá',
-    businessUnratedSubtitle: 'Hồ sơ doanh nghiệp minh bạch trên Rate.vn',
+    businessUnratedSubtitle: 'Hồ sơ doanh nghiệp minh bạch trên Rate',
     businessListingsCountPill: (_count, formatted) =>
       `${formatted} mục liên kết đã duyệt`,
     businessDirectoryPill: 'Hồ sơ xác minh độc lập',
@@ -1277,7 +1277,7 @@ const OG_COPY: Record<OgTruthCardLocale, OgCopyDict> = {
     businessReviewsCount: (count, formatted) =>
       count === 1 ? '1 review' : `${formatted} reviews`,
     businessUnratedHeadline: 'Not enough ratings yet',
-    businessUnratedSubtitle: 'Transparent business profile on Rate.vn',
+    businessUnratedSubtitle: 'Transparent business profile on Rate',
     businessListingsCountPill: (count, formatted) =>
       count === 1 ? '1 approved listing' : `${formatted} approved listings`,
     businessDirectoryPill: 'Independent verified profile',
@@ -1347,7 +1347,7 @@ function renderHeaderBar(params: {
             letterSpacing: '0.03em',
           }}
         >
-          RATE.VN
+          RATE
         </div>
         <div
           style={{
@@ -3040,7 +3040,7 @@ function renderBusinessCardElement(
     ? rawName
     : safeDomain ||
       sanitizeOgCardText(ogSlugWords(safeSlug), isPortrait ? 90 : 72) ||
-      'Rate.vn';
+      'Rate';
   const eyebrowCandidate = sanitizeOgCardText(
     businessTypeLabel.toUpperCase(),
     40

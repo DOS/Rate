@@ -524,7 +524,7 @@ async function main() {
       );
       assert.ok(errProdHtml.includes('id="main-content"'));
       assert.ok(errProdHtml.includes('tabindex="-1"'));
-      assert.ok(errProdHtml.includes('Rate.vn'));
+      assert.ok(errProdHtml.includes('Rate'));
       assert.ok(errProdHtml.includes('data-slot="badge"'));
       assert.ok(errProdHtml.includes('data-slot="card"'));
       assert.ok(errProdHtml.includes('data-slot="button"'));

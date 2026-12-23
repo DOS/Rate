@@ -3,7 +3,7 @@ import { installCssStub } from './core-rate-architecture-helpers';
 
 // Sections 124 to 126i of the former core-rate-architecture.test.ts, from "ProductSpecsExportToolbar, CategoryCatalogToolbar & VersusMatchupSwitc" to "Missing offer risk scores stay missing; token caps & code span (#1099)".
 async function runPart13() {
-  console.log('🧪 Rate.vn Core Architecture suite: sections 124 to 126i');
+  console.log('🧪 Rate Core Architecture suite: sections 124 to 126i');
   await installCssStub();
 
   const supaUrlEnvKey = ['NEXT_PUBLIC_SUPABASE', 'URL'].join('_');

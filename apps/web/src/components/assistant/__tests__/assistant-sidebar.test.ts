@@ -332,7 +332,7 @@ function testPageContextExtractionAndQuickPrompts(): void {
     pathname: '/smartphones/iphone-16-pro',
     search: '?storage=256gb',
     locale: 'vi',
-    title: 'iPhone 16 Pro | Rate.vn',
+    title: 'iPhone 16 Pro | Rate',
     heading: 'iPhone 16 Pro 256GB',
     traySlugs: ['iphone-16-pro', 'samsung-galaxy-s25-ultra'],
   });

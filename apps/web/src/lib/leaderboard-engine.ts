@@ -1154,7 +1154,7 @@ export function scoreMasterProductForLeaderboard(
     activeScore5 = resolvedCategoryScore ?? resolvedLegacyScore ?? 0;
   }
 
-  // Only reviews Rate.vn stored and the analyser excluded. total_reviews is
+  // Only reviews Rate stored and the analyser excluded. total_reviews is
   // the marketplaces' own rating count, so total minus authentic is not a
   // number of blocked reviews (DOS/Rate#1139).
   const filteredNoiseReviewCount = readFilteredReviewCount(

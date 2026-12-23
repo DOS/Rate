@@ -424,7 +424,7 @@ export function buildLeaderboardMarkdownDocument(params: {
     )
   );
   return [
-    `### 🏆 Rate.vn Leaderboard (${activeCategory.toUpperCase()} - ${activeScoreLabel})`,
+    `### 🏆 Rate Leaderboard (${activeCategory.toUpperCase()} - ${activeScoreLabel})`,
     '',
     `| ${headers.join(' | ')} |`,
     `| ${sep.join(' | ')} |`,
@@ -482,7 +482,7 @@ export function buildLeaderboardJsonPayload(params: {
   const { entries, activeCategory, activeCriterion, weightMode, radarIndex } =
     params;
   return {
-    source: 'Rate.vn Leaderboard',
+    source: 'Rate Leaderboard',
     category: activeCategory,
     criterion: activeCriterion,
     persona: weightMode,
