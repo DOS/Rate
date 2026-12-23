@@ -54,6 +54,15 @@ export interface AdminCommunityReviewItem {
   readonly rating_exact: number | null;
   readonly comment: string | null;
   readonly writer_verdict: string | null;
+  readonly variation: string | null;
+  readonly writer_pros: readonly string[];
+  readonly writer_cons: readonly string[];
+  readonly writer_criterion_points: Readonly<
+    Record<
+      string,
+      { readonly pros: readonly string[]; readonly cons: readonly string[] }
+    >
+  >;
   readonly created_at: string;
   readonly edited_at: string | null;
   readonly helpfulness_weight: number;
@@ -165,6 +174,36 @@ function toAdminCommunityReviewItem(
       ? (flag.signals as Record<string, unknown>)
       : {};
 
+  const writerPros: string[] = [];
+  const writerCons: string[] = [];
+  const writerCriterionPoints: Record<
+    string,
+    { pros: string[]; cons: string[] }
+  > = {};
+  if (Array.isArray(raw.review_points)) {
+    for (const pt of raw.review_points) {
+      if (!pt || typeof pt !== 'object') continue;
+      const rec = pt as Record<string, unknown>;
+      if (rec.method !== 'writer') continue;
+      const body = typeof rec.body === 'string' ? rec.body.trim() : '';
+      if (!body) continue;
+      const kind = rec.kind === 'con' ? 'con' : 'pro';
+      const key =
+        typeof rec.criterion_key === 'string' && rec.criterion_key.trim()
+          ? rec.criterion_key.trim()
+          : null;
+      if (!key) {
+        if (kind === 'pro') writerPros.push(body);
+        else writerCons.push(body);
+      } else {
+        const bucket = writerCriterionPoints[key] ?? { pros: [], cons: [] };
+        if (kind === 'pro') bucket.pros.push(body);
+        else bucket.cons.push(body);
+        writerCriterionPoints[key] = bucket;
+      }
+    }
+  }
+
   return {
     id,
     product_id: typeof raw.product_id === 'string' ? raw.product_id : null,
@@ -180,6 +219,10 @@ function toAdminCommunityReviewItem(
     rating_exact: ratingExact,
     comment: typeof raw.comment === 'string' ? raw.comment : null,
     writer_verdict: typeof raw.verdict === 'string' ? raw.verdict : null,
+    variation: typeof raw.variation === 'string' ? raw.variation : null,
+    writer_pros: writerPros,
+    writer_cons: writerCons,
+    writer_criterion_points: writerCriterionPoints,
     created_at: typeof raw.created_at === 'string' ? raw.created_at : '',
     edited_at: typeof raw.edited_at === 'string' ? raw.edited_at : null,
     helpfulness_weight: parseFiniteNumber(raw.helpfulness_weight, 0),
@@ -274,7 +317,7 @@ export async function handleAdminReviewsGet(
       .schema('rate')
       .from('reviews')
       .select(
-        'id, product_id, item_id, author_name, rating_star, rating_exact, comment, verdict, created_at, edited_at, helpfulness_weight, products(cluster_id, item_id), review_flags!inner(generation, input_hash, verdict, flag_category, include_in_rating, reason, signals, detector, detector_version, analyzed_at)'
+        'id, product_id, item_id, author_name, rating_star, rating_exact, comment, verdict, variation, created_at, edited_at, helpfulness_weight, products(cluster_id, item_id), review_points(criterion_key, kind, body, method), review_flags!inner(generation, input_hash, verdict, flag_category, include_in_rating, reason, signals, detector, detector_version, analyzed_at)'
       )
       .eq('origin', 'community')
       .order('created_at', { ascending: statusParam === 'pending' })

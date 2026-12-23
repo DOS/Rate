@@ -175,7 +175,7 @@ export function evaluateCommunityReviewAutoModeration(
 
   const authorName =
     typeof input.review.author_name === 'string'
-      ? input.review.author_name.trim()
+      ? input.review.author_name.normalize('NFC').trim()
       : '';
 
   // 2. Deterministic content safety / spam / seeding checks (author_name is
@@ -205,7 +205,7 @@ export function evaluateCommunityReviewAutoModeration(
     };
   }
 
-  const fullText = collectReviewText(input.review);
+  const fullText = collectReviewText(input.review).normalize('NFC');
   if (!fullText) {
     return {
       decision: 'queue',

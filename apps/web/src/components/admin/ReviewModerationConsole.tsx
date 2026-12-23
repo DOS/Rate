@@ -36,6 +36,15 @@ export interface AdminCommunityReview {
   readonly rating_exact: number | null;
   readonly comment: string | null;
   readonly writer_verdict: string | null;
+  readonly variation?: string | null;
+  readonly writer_pros?: readonly string[];
+  readonly writer_cons?: readonly string[];
+  readonly writer_criterion_points?: Readonly<
+    Record<
+      string,
+      { readonly pros?: readonly string[]; readonly cons?: readonly string[] }
+    >
+  >;
   readonly created_at: string;
   readonly edited_at: string | null;
   readonly helpfulness_weight: number;
@@ -384,7 +393,7 @@ export default function ReviewModerationConsole({
       ) : (
         <div className="flex flex-col gap-[12px]">
           {reviews.map((review) => {
-            const isBusy = busyId === review.id;
+            const isBusy = busyId !== null;
             const statusBadge = review.include_in_rating
               ? { label: copy.statusApproved, variant: 'success' as const }
               : review.verdict === 'fake'
@@ -436,6 +445,11 @@ export default function ReviewModerationConsole({
                 </CardHeader>
 
                 <CardContent className="flex flex-col gap-[12px]">
+                  {review.variation && (
+                    <p className="m-[0px]! text-[12px] text-fg-muted">
+                      Variant: {review.variation}
+                    </p>
+                  )}
                   {review.writer_verdict && (
                     <p className="m-[0px]! text-[13px] font-medium text-fg-primary">
                       {copy.verdictLabel}: {review.writer_verdict}
@@ -446,6 +460,33 @@ export default function ReviewModerationConsole({
                       {review.comment}
                     </p>
                   )}
+                  {((review.writer_pros && review.writer_pros.length > 0) ||
+                    (review.writer_cons && review.writer_cons.length > 0)) && (
+                    <div className="flex flex-col gap-[4px] text-[12px] text-fg-secondary">
+                      {review.writer_pros?.map((line, idx) => (
+                        <div key={`pro-${idx}`}>+ {line}</div>
+                      ))}
+                      {review.writer_cons?.map((line, idx) => (
+                        <div key={`con-${idx}`}>- {line}</div>
+                      ))}
+                    </div>
+                  )}
+                  {review.writer_criterion_points &&
+                    Object.keys(review.writer_criterion_points).length > 0 && (
+                      <div className="flex flex-col gap-[4px] text-[12px] text-fg-secondary">
+                        {Object.entries(review.writer_criterion_points).map(
+                          ([key, pts]) => (
+                            <div key={key}>
+                              <strong>{key}:</strong>{' '}
+                              {[
+                                ...(pts.pros ?? []).map((p) => `+ ${p}`),
+                                ...(pts.cons ?? []).map((c) => `- ${c}`),
+                              ].join(' | ')}
+                            </div>
+                          )
+                        )}
+                      </div>
+                    )}
                   {review.reason && (
                     <p className="m-[0px]! rounded-[8px] bg-surface-subtle px-[10px] py-[6px] text-[12px] text-fg-secondary">
                       <strong>{copy.flagReasonLabel}:</strong> {review.reason}

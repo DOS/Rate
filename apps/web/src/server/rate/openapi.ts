@@ -7762,6 +7762,73 @@ function buildBaseRateOpenApiSpec(
           },
         },
       },
+      '/api/v1/rate/admin/reviews': {
+        get: {
+          operationId: 'listAdminCommunityReviewsQueue',
+          summary: 'List community reviews for moderation',
+          description:
+            'Protected by timing-safe moderation secret (`RATE_MODERATION_ADMIN_SECRET` or `RATE_REVALIDATE_SECRET`). Lists community reviews with `review_flags` metadata filtered by status (`pending`, `approved`, `rejected`, `all`).',
+          tags: ['Platform Telemetry'],
+          responses: {
+            '200': {
+              description: 'Community review moderation queue entries.',
+              content: jsonBody({
+                type: 'object',
+                required: ['ok', 'data'],
+                properties: {
+                  ok: { type: 'boolean', example: true },
+                  data: {
+                    type: 'object',
+                    required: ['reviews'],
+                    properties: {
+                      reviews: {
+                        type: 'array',
+                        items: { type: 'object', additionalProperties: true },
+                      },
+                    },
+                  },
+                },
+              }),
+            },
+            '401': errorResponse('Unauthorized moderation token.'),
+            '503': errorResponse('Moderation secret not configured.'),
+          },
+        },
+        patch: {
+          operationId: 'moderateAdminCommunityReview',
+          summary: 'Approve or reject a community review in moderation',
+          description:
+            'Protected by timing-safe moderation secret (`RATE_MODERATION_ADMIN_SECRET` or `RATE_REVALIDATE_SECRET`). Atomically commits a community review verdict via `rate.commit_community_review_verdict` guarded by `(generation, inputHash)`.',
+          tags: ['Platform Telemetry'],
+          responses: {
+            '200': {
+              description: 'Moderation verdict committed.',
+              content: jsonBody({
+                type: 'object',
+                required: ['ok', 'data'],
+                properties: {
+                  ok: { type: 'boolean', example: true },
+                  data: {
+                    type: 'object',
+                    required: ['review'],
+                    properties: {
+                      review: { type: 'object', additionalProperties: true },
+                    },
+                  },
+                },
+              }),
+            },
+            '400': errorResponse(
+              'Invalid reviewId, action, generation, or inputHash.'
+            ),
+            '401': errorResponse('Unauthorized moderation token.'),
+            '409': errorResponse(
+              'Stale generation or inputHash; review was edited or already moderated.'
+            ),
+            '503': errorResponse('Moderation secret or RPC unavailable.'),
+          },
+        },
+      },
       '/api/v1/rate/revalidate': {
         post: {
           operationId: 'revalidateRateDataCache',

@@ -131,10 +131,25 @@ describe('admin/reviews handler', () => {
           rating_exact: 4.8,
           comment: 'Am thanh rat tot, chong on cuc dinh.',
           verdict: 'Dang mua trong tam gia',
+          variation: 'Black 2026',
           created_at: '2026-12-23T01:00:00Z',
           edited_at: null,
           helpfulness_weight: 0,
           products: { cluster_id: MASTER_ID, item_id: null },
+          review_points: [
+            {
+              criterion_key: null,
+              kind: 'pro',
+              body: 'Chong on tot',
+              method: 'writer',
+            },
+            {
+              criterion_key: 'battery',
+              kind: 'con',
+              body: 'Sac hoi cham',
+              method: 'writer',
+            },
+          ],
           review_flags: {
             generation: 1,
             input_hash: 'abc123hash',
@@ -163,6 +178,12 @@ describe('admin/reviews handler', () => {
           id: string;
           generation: number;
           input_hash: string;
+          variation: string | null;
+          writer_pros: string[];
+          writer_criterion_points: Record<
+            string,
+            { pros: string[]; cons: string[] }
+          >;
           target_title: string | null;
           target_slug: string | null;
         }>;
@@ -173,6 +194,11 @@ describe('admin/reviews handler', () => {
     assert.equal(body.data.reviews[0]?.id, REVIEW_ID);
     assert.equal(body.data.reviews[0]?.generation, 1);
     assert.equal(body.data.reviews[0]?.input_hash, 'abc123hash');
+    assert.equal(body.data.reviews[0]?.variation, 'Black 2026');
+    assert.deepEqual(body.data.reviews[0]?.writer_pros, ['Chong on tot']);
+    assert.deepEqual(body.data.reviews[0]?.writer_criterion_points, {
+      battery: { pros: [], cons: ['Sac hoi cham'] },
+    });
     assert.equal(body.data.reviews[0]?.target_title, 'Sony WH-1000XM5');
     assert.equal(body.data.reviews[0]?.target_slug, 'sony-wh-1000xm5');
   });

@@ -680,6 +680,19 @@ describe('community-review-moderation', () => {
     assert.equal(result.review.include_in_rating, false);
   });
 
+  test('queues review containing NFD-decomposed Vietnamese spam phrase', () => {
+    const nfdText =
+      'Hinh anh chi mang tinh chat nhận xu, liên hệ zalo ngay.'.normalize(
+        'NFD'
+      );
+    const decision = evaluateCommunityReviewAutoModeration({
+      dbFlagVerdict: 'unanalyzed',
+      review: makeReview({ comment: nfdText }),
+    });
+    assert.equal(decision.decision, 'queue');
+    assert.equal(decision.verdict, 'suspicious');
+  });
+
   test('regression #342: crawl analyzer still preserves rate-community-guard detector', () => {
     const analyzerPath = path.resolve(
       process.cwd(),
