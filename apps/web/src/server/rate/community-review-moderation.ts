@@ -44,8 +44,16 @@ export const REJECTION_FLAG_CATEGORIES: readonly Exclude<
   'review_bombing',
 ];
 
+const DEFAULT_COMMUNITY_AUTHOR_NAMES: ReadonlySet<string> = new Set([
+  'người dùng rate.vn',
+  'rate.vn user',
+]);
+
+const AUTHOR_URL_OR_REDIRECT_RE =
+  /(?:https?:\/\/|www\.|t\.me\/|zalo\.me\/|bit\.ly\/|tinyurl\.com\/|shopee\.ee\/|s\.shopee\.|fb\.com\/|facebook\.com\/|tiktok\.com\/|(?<![\p{L}\p{N}_])[\p{L}\p{N}](?:[\p{L}\p{N}-]{0,61}[\p{L}\p{N}])?\.(?:com|vn|net|org|io|co|me|xyz|shop|store|site|info|link)(?![\p{L}\p{N}])(?:\/[^\s]*)?|inbox\s+zalo|li[eê]n\s+h[eệ]\s+zalo|nh[aắ]n\s+zalo|\btelegram\b|(?:^|[^\d])(?:\+?84|0)(?:3|5|7|8|9)(?:[\s.-]?\d){8}(?=$|[^\d]))/iu;
+
 const URL_OR_REDIRECT_RE =
-  /(?:https?:\/\/|www\.|t\.me\/|zalo\.me\/|bit\.ly\/|tinyurl\.com\/|shopee\.ee\/|s\.shopee\.|fb\.com\/|facebook\.com\/|tiktok\.com\/|\b[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.(?:com|vn|net|org|io|co|me|xyz|shop|store|site|info|link)(?:\/[^\s]*)?|inbox\s+zalo|li[eê]n\s+h[eệ]\s+zalo|nh[aắ]n\s+zalo|\btelegram\b|(?:^|[^\d])(?:\+?84|0)(?:3|5|7|8|9)(?:[\s.-]?\d){8}(?=$|[^\d]))/i;
+  /(?:https?:\/\/|www\.|t\.me\/|zalo\.me\/|bit\.ly\/|tinyurl\.com\/|shopee\.ee\/|s\.shopee\.|fb\.com\/|facebook\.com\/|tiktok\.com\/|(?<![\p{L}\p{N}_])[\p{L}\p{N}](?:[\p{L}\p{N}-]{0,61}[\p{L}\p{N}])?\.(?:com|vn|net|org|io|xyz|site)(?![\p{L}\p{N}])(?:\/[^\s]*)?|(?<![\p{L}\p{N}_])[\p{L}\p{N}](?:[\p{L}\p{N}-]{0,61}[\p{L}\p{N}])?\.(?:co|me|shop|store|info|link)\/[^\s]+|(?<![\p{L}\p{N}_])[\p{L}\p{N}](?:[\p{L}\p{N}-]{0,61}[\p{L}\p{N}])?\.[\p{L}\p{N}](?:[\p{L}\p{N}-]{0,61}[\p{L}\p{N}])?\.(?:co|me|shop|store|info|link)(?![\p{L}\p{N}])|(?<![\p{L}\p{N}_])(?=(?:[\p{L}\p{N}-]*-))[\p{L}\p{N}](?:[\p{L}\p{N}-]{0,61}[\p{L}\p{N}])?\.(?:co|me|shop|store|info|link)(?![\p{L}\p{N}])|(?<![\p{L}\p{N}_])(?!(?:\d+(?:hz|mah|gb|tb|w|mm|cm|inch|k|g|p)|ip\d+)\.)(?=[\p{L}\p{N}-]*[0-9])[\p{L}\p{N}](?:[\p{L}\p{N}-]{0,61}[\p{L}\p{N}])?\.(?:me|shop|store|info|link)(?![\p{L}\p{N}])|inbox\s+zalo|li[eê]n\s+h[eệ]\s+zalo|nh[aắ]n\s+zalo|\btelegram\b|(?:^|[^\d])(?:\+?84|0)(?:3|5|7|8|9)(?:[\s.-]?\d){8}(?=$|[^\d]))/iu;
 
 const REAL_ESTATE_BROKER_RE =
   /(?:c[aắ]t\s+l[oỗ]|gi[oỏ]\s+h[aà]ng\s+c[dđ]t|inbox\s+l[aấ]y\s+b[aả]ng\s+gi[aá]|h[oỗ]\s+tr[oợ]\s+vay\s+0%|booking\s+gi[uữ]\s+ch[oỗ]|chi[eế]t\s+kh[aấ]u\s+tr[uự]c\s+ti[eế]p)/i;
@@ -180,11 +188,19 @@ export function evaluateCommunityReviewAutoModeration(
     typeof input.review.author_name === 'string'
       ? input.review.author_name.normalize('NFC').trim()
       : '';
+  const isDefaultAuthorName = DEFAULT_COMMUNITY_AUTHOR_NAMES.has(
+    authorName.toLowerCase()
+  );
 
   // 2. Deterministic content safety / spam / seeding checks (author_name is
   //    checked for URL/contact redirects and profanity, but excluded from
-  //    empty-text and gibberish checks).
-  if (authorName && URL_OR_REDIRECT_RE.test(authorName)) {
+  //    empty-text and gibberish checks; platform default names are exempted
+  //    from the bare-domain check).
+  if (
+    authorName &&
+    !isDefaultAuthorName &&
+    AUTHOR_URL_OR_REDIRECT_RE.test(authorName)
+  ) {
     return {
       decision: 'queue',
       verdict: 'suspicious',

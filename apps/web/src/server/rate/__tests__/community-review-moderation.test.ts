@@ -742,6 +742,119 @@ describe('community-review-moderation', () => {
     assert.equal(brokerCopy.flagCategory, 'seeding_fake');
   });
 
+  test('allows platform default author names while still flagging domain author names', async () => {
+    for (const defaultName of ['Người dùng Rate.vn', 'Rate.vn User']) {
+      const decision = evaluateCommunityReviewAutoModeration({
+        dbFlagVerdict: 'unanalyzed',
+        review: makeReview({ author_name: defaultName }),
+      });
+      assert.equal(
+        decision.decision,
+        'approve',
+        `${defaultName} should approve`
+      );
+      assert.equal(decision.verdict, 'authentic');
+
+      // Clean edit with default author name stays pending (unanalyzed), not flagged as seeding_fake.
+      let rpcCalled = false;
+      const adminClient = makeMockAdminClient({
+        flagRow: {
+          generation: 2,
+          input_hash: 'hash-default-author-edit',
+          verdict: 'unanalyzed',
+          include_in_rating: false,
+        },
+        storedReview: {
+          author_name: defaultName,
+          rating_star: 4,
+          rating_exact: 4,
+          comment:
+            'Dung duoc 2 tuan, pin ben, man hinh sang dep, loa nghe ro va khong bi nong may khi xem video.',
+          verdict: null,
+          variation: '256GB Black',
+        },
+        onRpc() {
+          rpcCalled = true;
+        },
+      });
+      const editResult = await autoModerateCommunityReview(
+        {
+          reviewId: '11111111-1111-4111-8111-111111111111',
+          review: makeReview({ author_name: defaultName }),
+          userId: 'user-default-edit',
+          dbFlagVerdict: 'unanalyzed',
+          allowAutoApprove: false,
+        },
+        { adminClient }
+      );
+      assert.equal(rpcCalled, false);
+      assert.equal(editResult.decision, 'queue');
+      assert.equal(editResult.review.verdict, 'unanalyzed');
+    }
+
+    for (const spamName of [
+      'spam-shop.vn',
+      'abc.shop',
+      'my-shop.co',
+      'spam-shop.site',
+    ]) {
+      const spamAuthor = evaluateCommunityReviewAutoModeration({
+        dbFlagVerdict: 'unanalyzed',
+        review: makeReview({ author_name: spamName }),
+      });
+      assert.equal(spamAuthor.decision, 'queue', `${spamName} should queue`);
+      assert.equal(spamAuthor.verdict, 'suspicious');
+      assert.equal(spamAuthor.flagCategory, 'seeding_fake');
+    }
+  });
+
+  test('does not false-positive on missing spaces after periods while catching explicit URLs and word-TLD domains', () => {
+    for (const cleanComment of [
+      'Sản phẩm tốt.Shop giao nhanh, pin dùng cả ngày rất ổn định và màn hình sáng đẹp.',
+      'May dung rat tot.con hang chinh hang, loa to ro va khong bi nong khi xem phim.',
+      'Pin dung rat tot.shop giao nhanh, man hinh sang dep va loa nghe ro.',
+      'Man hinh 120hz.co the choi game muot, pin 5000mah.co the dung ca ngay.',
+      'Man hinh 120hz.shop giao nhanh, pin 5000mah.shop dong goi ky va dung rat on.',
+      'May ho tro 5g.shop giao nhanh, chong nuoc ip68.shop dong goi ky, quay 1080p.shop tu van tot.',
+    ]) {
+      const decision = evaluateCommunityReviewAutoModeration({
+        dbFlagVerdict: 'unanalyzed',
+        review: makeReview({ comment: cleanComment }),
+      });
+      assert.equal(
+        decision.decision,
+        'approve',
+        `Expected clean approval for: ${cleanComment}`
+      );
+    }
+
+    for (const spamComment of [
+      'Xem chi tiet tai https://spam-deals.example/promo nhe moi nguoi.',
+      'Ghe www.abc.shop de mua gia re hon nhieu so voi gia niem yet.',
+      'Lien he truc tiep qua zalo.me/123456789 de nhan ma giam gia.',
+      'Mua nhanh tai abc.shop/deal hom nay giam sau 50 phan tram.',
+      'Tham khao gia tot tai my-shop.store uy tin giao toan quoc.',
+      'Xem bang gia tai spam-shop.vn co san hang giao ngay trong ngay.',
+      'Dat hang tai shop.spam-deals.vn hoac dien form docs.google.com/forms/x ngay.',
+      'San deal cuc soc tai m.abc.shop/deal giam gia hom nay.',
+      'Xem mau moi tai dien-thoai-gia-re.shop va iphone-15-pro.store nhe.',
+      'Mua tai -spamdeal.vn hoac -abc.com gia re hon nhieu.',
+      'Xem hang tai điệnthoại.vn, quà-tặng.vn va điệnthoại.shop/deal hom nay.',
+      'Dat hang tai my-shop.co, m.abc.shop hoac điện-thoại.shop ngay hom nay.',
+    ]) {
+      const decision = evaluateCommunityReviewAutoModeration({
+        dbFlagVerdict: 'unanalyzed',
+        review: makeReview({ comment: spamComment }),
+      });
+      assert.equal(
+        decision.decision,
+        'queue',
+        `Expected queue for: ${spamComment}`
+      );
+      assert.equal(decision.flagCategory, 'seeding_fake');
+    }
+  });
+
   test('regression #342: crawl analyzer still preserves rate-community-guard detector', () => {
     const analyzerPath = path.resolve(
       process.cwd(),
