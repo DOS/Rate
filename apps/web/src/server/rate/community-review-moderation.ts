@@ -413,6 +413,7 @@ export interface AutoModerateCommunityReviewParams {
 export interface AutoModerateCommunityReviewDeps {
   readonly adminClient?: PlacePhotosAdminClient | null;
   readonly revalidate?: RevalidateTagFn;
+  readonly retryDelayMs?: number;
 }
 
 export interface AutoModerateCommunityReviewResult {
@@ -547,89 +548,169 @@ async function loadStoredReviewSnapshot(
   };
 }
 
-type ActiveModerationRejectionStatus = 'active' | 'none' | 'error';
+const DEFAULT_REJECTION_LOOKUP_RETRY_DELAY_MS = 50;
+
+function isMissingRejectionSchemaError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const rec = error as Record<string, unknown>;
+  const code = typeof rec.code === 'string' ? rec.code.toUpperCase() : '';
+  // PostgREST PGRST002 ("Could not query the database for the schema cache.
+  // Retrying.") is a transient 503 connectivity failure, not a missing schema.
+  if (code === 'PGRST002') {
+    return false;
+  }
+  return isSchemaUnavailableError(error);
+}
+
+type ActiveModerationRejectionStatus =
+  'active' | 'none' | 'schema_unavailable' | 'transient_error';
+
+type RejectionLookupAttemptResult =
+  | { readonly status: 'active' | 'none' | 'schema_unavailable' }
+  | {
+      readonly status: 'transient_error';
+      readonly stage: 'master_products' | 'review_moderation_rejections';
+      readonly error: unknown;
+    };
 
 async function checkActiveModerationRejection(
   adminClient: PlacePhotosAdminClient,
+  reviewId: string,
   userId: string,
   masterProductId: string | null | undefined,
-  itemId: string | null | undefined
+  itemId: string | null | undefined,
+  retryDelayMs = DEFAULT_REJECTION_LOOKUP_RETRY_DELAY_MS
 ): Promise<ActiveModerationRejectionStatus> {
   const cleanUserId = userId.trim();
   const cleanMasterId =
     typeof masterProductId === 'string' ? masterProductId.trim() : '';
   let cleanItemId = typeof itemId === 'string' ? itemId.trim() : '';
   if (!cleanUserId || (!cleanMasterId && !cleanItemId)) {
-    return 'error';
+    return 'transient_error';
   }
 
-  // Resolve parent item_id when the caller only has masterProductId (e.g. v1
-  // submit_community_review) so sibling-master rejections under the same item
-  // are always caught. Return 'error' on query failure so callers fail closed
-  // against auto-approval without falsely marking clean reviews as rejected.
-  if (!cleanItemId && cleanMasterId) {
+  let masterResolved = Boolean(cleanItemId) || !cleanMasterId;
+
+  const runAttempt = async (): Promise<RejectionLookupAttemptResult> => {
+    // Resolve parent item_id when the caller only has masterProductId (e.g. v1
+    // submit_community_review) so sibling-master rejections under the same item
+    // are always caught.
+    if (!masterResolved && cleanMasterId) {
+      try {
+        const { data: masterRow, error: masterErr } = await adminClient
+          .schema('rate')
+          .from('master_products')
+          .select('item_id')
+          .eq('id', cleanMasterId)
+          .maybeSingle();
+        if (masterErr) {
+          if (isMissingRejectionSchemaError(masterErr)) {
+            return { status: 'schema_unavailable' };
+          }
+          return {
+            status: 'transient_error',
+            stage: 'master_products',
+            error: masterErr,
+          };
+        }
+        if (
+          masterRow &&
+          typeof masterRow.item_id === 'string' &&
+          masterRow.item_id.trim()
+        ) {
+          cleanItemId = masterRow.item_id.trim();
+        }
+        masterResolved = true;
+      } catch (error) {
+        if (isMissingRejectionSchemaError(error)) {
+          return { status: 'schema_unavailable' };
+        }
+        return {
+          status: 'transient_error',
+          stage: 'master_products',
+          error,
+        };
+      }
+    }
+
+    const scopeFilters: string[] = [];
+    if (cleanMasterId) {
+      scopeFilters.push(`master_product_id.eq.${cleanMasterId}`);
+    }
+    if (cleanItemId) {
+      scopeFilters.push(`item_id.eq.${cleanItemId}`);
+    }
+
     try {
-      const { data: masterRow, error: masterErr } = await adminClient
+      const { data, error } = await adminClient
         .schema('rate')
-        .from('master_products')
-        .select('item_id')
-        .eq('id', cleanMasterId)
-        .maybeSingle();
-      if (masterErr) {
-        log.warn(
-          'failed to resolve master_products.item_id for rejection lookup; queueing review',
-          { error: serializeError(masterErr) }
-        );
-        return 'error';
+        .from('review_moderation_rejections')
+        .select('id')
+        .in('author_key', [cleanUserId, `user:${cleanUserId}`])
+        .is('cleared_at', null)
+        .or(scopeFilters.join(','))
+        .limit(1);
+      if (error) {
+        if (isMissingRejectionSchemaError(error)) {
+          return { status: 'schema_unavailable' };
+        }
+        return {
+          status: 'transient_error',
+          stage: 'review_moderation_rejections',
+          error,
+        };
       }
-      if (
-        masterRow &&
-        typeof masterRow.item_id === 'string' &&
-        masterRow.item_id.trim()
-      ) {
-        cleanItemId = masterRow.item_id.trim();
-      }
+      return {
+        status: Array.isArray(data) && data.length > 0 ? 'active' : 'none',
+      };
     } catch (error) {
-      log.warn(
-        'unexpected error resolving master_products.item_id for rejection lookup; queueing review',
-        { error: serializeError(error) }
-      );
-      return 'error';
+      if (isMissingRejectionSchemaError(error)) {
+        return { status: 'schema_unavailable' };
+      }
+      return {
+        status: 'transient_error',
+        stage: 'review_moderation_rejections',
+        error,
+      };
     }
+  };
+
+  const firstAttempt = await runAttempt();
+  if (firstAttempt.status !== 'transient_error') {
+    return firstAttempt.status;
   }
 
-  const scopeFilters: string[] = [];
-  if (cleanMasterId) {
-    scopeFilters.push(`master_product_id.eq.${cleanMasterId}`);
-  }
-  if (cleanItemId) {
-    scopeFilters.push(`item_id.eq.${cleanItemId}`);
+  log.warn(
+    'transient error checking active moderation rejection; retrying once',
+    {
+      reviewId,
+      stage: firstAttempt.stage,
+      attempt: 1,
+      error: serializeError(firstAttempt.error),
+    }
+  );
+
+  if (retryDelayMs > 0) {
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, retryDelayMs);
+    });
   }
 
-  try {
-    const { data, error } = await adminClient
-      .schema('rate')
-      .from('review_moderation_rejections')
-      .select('id')
-      .in('author_key', [cleanUserId, `user:${cleanUserId}`])
-      .is('cleared_at', null)
-      .or(scopeFilters.join(','))
-      .limit(1);
-    if (error) {
-      log.warn(
-        'failed to check review_moderation_rejections; queueing review for manual moderation',
-        { error: serializeError(error) }
-      );
-      return 'error';
-    }
-    return Array.isArray(data) && data.length > 0 ? 'active' : 'none';
-  } catch (error) {
-    log.warn(
-      'unexpected error checking review_moderation_rejections; queueing review for manual moderation',
-      { error: serializeError(error) }
-    );
-    return 'error';
+  const secondAttempt = await runAttempt();
+  if (secondAttempt.status !== 'transient_error') {
+    return secondAttempt.status;
   }
+
+  log.error(
+    'failed to check active moderation rejection after retry; failing closed on auto-approval',
+    {
+      reviewId,
+      stage: secondAttempt.stage,
+      attempts: 2,
+      error: serializeError(secondAttempt.error),
+    }
+  );
+  return 'transient_error';
 }
 
 async function hasRecentDeletedSubmission(
@@ -812,14 +893,17 @@ export async function autoModerateCommunityReview(
       // `!evaluation.updateFlagRow` early returns so an author whose review
       // was rejected cannot make it publicly visible again as `unanalyzed`
       // by editing or deleting + resubmitting (DOS/Rate#4662).
-      // Only a confirmed active rejection commits `suspicious`; missing table
-      // or query errors fail closed against auto-approval without hiding
-      // normal clean reviews before DOS/DOS.Me#3242 deploys.
+      // Silent fail-open applies strictly to missing schema (`schema_unavailable`)
+      // before DOS/DOS.Me#3242 deploys; transient DB/network errors are retried
+      // once and logged at `error` level while still failing closed on
+      // auto-approval (DOS/Rate#4668).
       const rejectionStatus = await checkActiveModerationRejection(
         adminClient,
+        params.reviewId,
         params.userId,
         params.masterProductId,
-        params.itemId
+        params.itemId,
+        deps?.retryDelayMs
       );
 
       if (rejectionStatus === 'active') {
@@ -850,10 +934,12 @@ export async function autoModerateCommunityReview(
         }
 
         // Prevent delete + resubmit within 24h from bypassing manual review,
-        // and fail closed on auto-approval when rejection lookup errored.
+        // and fail closed on auto-approval when rejection lookup failed or
+        // schema is unavailable.
         if (
           isApprove &&
-          (rejectionStatus === 'error' ||
+          (rejectionStatus === 'schema_unavailable' ||
+            rejectionStatus === 'transient_error' ||
             (await hasRecentDeletedSubmission(adminClient, params.userId)))
         ) {
           return {
