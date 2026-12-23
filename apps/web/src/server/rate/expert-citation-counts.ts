@@ -1,13 +1,8 @@
 import 'server-only';
 import { createHash } from 'node:crypto';
 import { cache } from 'react';
-import {
-  countDistinctPublishedExpertCitations,
-  EXPERT_CITATION_COUNT_SELECT,
-  isExpertCitationsMissingSchemaError,
-} from '@/lib/expert-citations';
-import { getRateClient, RateDataUnavailableError } from '@/lib/rate-api';
-import { createLogger } from '@/lib/logger';
+import { countDistinctPublishedExpertCitations } from '@/lib/expert-citations';
+import { resolveExpertScoreOriginsBatch } from '@/lib/rate-api';
 import {
   isPlainOrDelegatedRecord,
   safeIsArray,
@@ -15,12 +10,8 @@ import {
 } from '@/lib/client-guards';
 import { RATE_CACHE_TAGS, withRateDataCache } from './cache-tags';
 
-const log = createLogger('server.expert-citation-counts');
-
 const UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const BATCH_CHUNK_SIZE = 100;
-const MAX_PAGES = 25;
 
 function sanitizeUuid(raw: unknown): string {
   if (typeof raw !== 'string') return '';
@@ -87,14 +78,11 @@ function normalizeItemMasterGroups(
 }
 
 /**
- * Queries `rate.expert_citations` (`status = 'published'`) in batches and
- * counts distinct published reviews per `item_id` and `master_product_id`,
- * deduplicating by `(source_id, source_url)` so multi-variant Items never
- * double-count the same review (DOS/Rate#4649).
- *
- * Returns empty maps cleanly when Supabase env is unset or citation tables are
- * not yet migrated; throws `RateDataUnavailableError` on transient DB failures
- * so `withRateDataCache` never caches outages.
+ * Delegates to `resolveExpertScoreOriginsBatch` (single source of truth for
+ * `rate.expert_citations` `status = 'published'` batch reads) and returns
+ * JSON-serializable distinct published expert review counts per `item_id` and
+ * `master_product_id`, deduplicated by `(source_id, source_url)` across
+ * sibling variants and excluding first-party automated benchmarks (DOS/Rate#4649).
  */
 export async function getPublishedExpertCitationCountsBatch(
   params: ExpertCitationCountsBatchParams
@@ -104,9 +92,6 @@ export async function getPublishedExpertCitationCountsBatch(
     byMasterProductId: {},
   };
   if (!isPlainOrDelegatedRecord(params)) return empty;
-  if (!process.env.NEXT_PUBLIC_SUPABASE_URL && !process.env.SUPABASE_URL) {
-    return empty;
-  }
 
   const normalizedGroups = normalizeItemMasterGroups(params.itemMasterGroups);
   const groupItemIds = Object.keys(normalizedGroups);
@@ -128,149 +113,22 @@ export async function getPublishedExpertCitationCountsBatch(
     return empty;
   }
 
-  const itemRowsByKey = new Map<string, unknown[]>();
-  const masterRowsByKey = new Map<string, unknown[]>();
-
-  const collectRows = (rows: unknown) => {
-    if (!safeIsArray(rows)) return;
-    for (let i = 0; i < rows.length; i += 1) {
-      const raw = rows[i];
-      if (!isPlainOrDelegatedRecord(raw)) continue;
-      const itemId = sanitizeUuid(ownProp(raw, 'item_id'));
-      const masterId = sanitizeUuid(ownProp(raw, 'master_product_id'));
-      if (itemId) {
-        let bucket = itemRowsByKey.get(itemId);
-        if (!bucket) {
-          bucket = [];
-          itemRowsByKey.set(itemId, bucket);
-        }
-        bucket.push(raw);
-      }
-      if (masterId) {
-        let bucket = masterRowsByKey.get(masterId);
-        if (!bucket) {
-          bucket = [];
-          masterRowsByKey.set(masterId, bucket);
-        }
-        bucket.push(raw);
-      }
-    }
-  };
-
-  const client = getRateClient() as unknown as {
-    from: (table: string) => {
-      select: (cols: string) => {
-        eq: (
-          col: string,
-          val: string
-        ) => {
-          in: (
-            col: string,
-            vals: readonly string[]
-          ) => {
-            order?: (
-              col: string,
-              opts: { ascending: boolean }
-            ) => {
-              range?: (
-                from: number,
-                to: number
-              ) => PromiseLike<{
-                data: unknown;
-                error: { code?: string; message?: string } | null;
-              }>;
-              limit: (n: number) => PromiseLike<{
-                data: unknown;
-                error: { code?: string; message?: string } | null;
-              }>;
-            };
-            limit: (n: number) => PromiseLike<{
-              data: unknown;
-              error: { code?: string; message?: string } | null;
-            }>;
-          };
-        };
-      };
-    };
-  };
-
-  const queryColumnChunks = async (
-    column: 'item_id' | 'master_product_id',
-    ids: readonly string[]
-  ) => {
-    const tasks: Promise<void>[] = [];
-    for (let i = 0; i < ids.length; i += BATCH_CHUNK_SIZE) {
-      const chunk = ids.slice(i, i + BATCH_CHUNK_SIZE);
-      const pageSize = Math.max(200, chunk.length * 8);
-      tasks.push(
-        (async () => {
-          for (let page = 0; page < MAX_PAGES; page += 1) {
-            const baseQuery = client
-              .from('expert_citations')
-              .select(EXPERT_CITATION_COUNT_SELECT)
-              .eq('status', 'published')
-              .in(column, chunk);
-            const ordered =
-              typeof baseQuery.order === 'function'
-                ? baseQuery.order('id', { ascending: true })
-                : null;
-            const supportsRange =
-              ordered !== null && typeof ordered.range === 'function';
-            const offset = page * pageSize;
-            const { data, error } = supportsRange
-              ? await ordered!.range!(offset, offset + pageSize - 1)
-              : await (ordered ?? baseQuery).limit(pageSize);
-
-            if (error) {
-              if (isExpertCitationsMissingSchemaError(error)) {
-                return;
-              }
-              log.error('expert citation count batch lookup failed', {
-                column,
-                code: error.code,
-                message: error.message,
-              });
-              throw new RateDataUnavailableError(
-                'expert citation counts',
-                error
-              );
-            }
-
-            collectRows(data);
-            if (
-              !supportsRange ||
-              !safeIsArray(data) ||
-              data.length < pageSize
-            ) {
-              break;
-            }
-          }
-        })()
-      );
-    }
-    await Promise.all(tasks);
-  };
-
-  await Promise.all([
-    uniqueItemIds.length > 0
-      ? queryColumnChunks('item_id', uniqueItemIds)
-      : Promise.resolve(),
-    uniqueMasterIds.length > 0
-      ? queryColumnChunks('master_product_id', uniqueMasterIds)
-      : Promise.resolve(),
-  ]);
+  const batch = await resolveExpertScoreOriginsBatch({
+    itemIds: uniqueItemIds,
+    masterProductIds: uniqueMasterIds,
+  });
 
   const byItemId: Record<string, number> = {};
   const byMasterProductId: Record<string, number> = {};
 
   for (const itemId of uniqueItemIds) {
     const pooled: unknown[] = [];
-    const directItemRows = itemRowsByKey.get(itemId);
+    const directItemRows = batch.rowsByItemId.get(itemId);
     if (directItemRows) pooled.push(...directItemRows);
     const groupMasters = normalizedGroups[itemId];
     if (groupMasters) {
       for (const masterId of groupMasters) {
-        const masterRows = masterRowsByKey.get(masterId);
+        const masterRows = batch.rowsByMasterProductId.get(masterId);
         if (masterRows) pooled.push(...masterRows);
       }
     }
@@ -280,8 +138,7 @@ export async function getPublishedExpertCitationCountsBatch(
     }
   }
 
-  for (const [masterId, rows] of masterRowsByKey.entries()) {
-    const count = countDistinctPublishedExpertCitations(rows);
+  for (const [masterId, count] of batch.countByMasterProductId.entries()) {
     if (count > 0) {
       setSafeOwnProperty(byMasterProductId, masterId, count);
     }

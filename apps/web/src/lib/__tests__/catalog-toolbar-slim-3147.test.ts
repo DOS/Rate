@@ -342,7 +342,8 @@ function main() {
     'utf8'
   );
   assert.doesNotMatch(card, /<Link[\s>]/, 'no plain Link in a product card');
-  assert.equal((card.match(/<IntentLink[\s>]/g) ?? []).length, 5);
+  // 4 IntentLinks: media, title, viewDetails CTA, priceHistory CTA (variant pills removed in #4649).
+  assert.equal((card.match(/<IntentLink[\s>]/g) ?? []).length, 4);
 
   console.warn('✅ category toolbar slim props suite passed (DOS/Rate#3147)');
 }
