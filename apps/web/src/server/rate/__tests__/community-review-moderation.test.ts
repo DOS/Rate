@@ -792,7 +792,12 @@ describe('community-review-moderation', () => {
       assert.equal(editResult.review.verdict, 'unanalyzed');
     }
 
-    for (const spamName of ['spam-shop.vn', 'abc.shop', 'my-shop.co']) {
+    for (const spamName of [
+      'spam-shop.vn',
+      'abc.shop',
+      'my-shop.co',
+      'spam-shop.site',
+    ]) {
       const spamAuthor = evaluateCommunityReviewAutoModeration({
         dbFlagVerdict: 'unanalyzed',
         review: makeReview({ author_name: spamName }),
@@ -810,6 +815,7 @@ describe('community-review-moderation', () => {
       'Pin dung rat tot.shop giao nhanh, man hinh sang dep va loa nghe ro.',
       'Man hinh 120hz.co the choi game muot, pin 5000mah.co the dung ca ngay.',
       'Man hinh 120hz.shop giao nhanh, pin 5000mah.shop dong goi ky va dung rat on.',
+      'May ho tro 5g.shop giao nhanh, chong nuoc ip68.shop dong goi ky, quay 1080p.shop tu van tot.',
     ]) {
       const decision = evaluateCommunityReviewAutoModeration({
         dbFlagVerdict: 'unanalyzed',
@@ -834,6 +840,7 @@ describe('community-review-moderation', () => {
       'Xem mau moi tai dien-thoai-gia-re.shop va iphone-15-pro.store nhe.',
       'Mua tai -spamdeal.vn hoac -abc.com gia re hon nhieu.',
       'Xem hang tai điệnthoại.vn, quà-tặng.vn va điệnthoại.shop/deal hom nay.',
+      'Dat hang tai my-shop.co, m.abc.shop hoac điện-thoại.shop ngay hom nay.',
     ]) {
       const decision = evaluateCommunityReviewAutoModeration({
         dbFlagVerdict: 'unanalyzed',
