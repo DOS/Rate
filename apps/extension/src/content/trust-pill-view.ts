@@ -731,7 +731,7 @@ export function renderTrustPillShadowHtml(
           <span class="brand-dot" aria-hidden="true"></span>
           <span class="content">
             <span class="top-row">
-              <span>Rate.vn</span>
+              <span>Rate</span>
               ${
                 view.verdictLabel
                   ? `<span class="verdict-badge">${escapeHtml(view.verdictLabel)}</span>`

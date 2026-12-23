@@ -690,7 +690,7 @@ function renderShadowCheckoutGuardBanner(
 
       const brand = document.createElement('span');
       brand.className = 'guard-brand';
-      brand.textContent = 'Rate.vn';
+      brand.textContent = 'Rate';
       brandWrap.appendChild(brand);
 
       const badge = document.createElement('span');
@@ -742,7 +742,7 @@ function renderShadowCheckoutGuardBanner(
             rawPlatform,
             MAX_STORE_LABEL_LENGTH
           );
-          const storeLabel = cleanMerchant || cleanPlatform || 'Rate.vn';
+          const storeLabel = cleanMerchant || cleanPlatform || 'Rate';
           const savingsVnd = safeNonNegativeSafeNumber(
             safeGetOwn(warning, 'savingsVnd')
           );

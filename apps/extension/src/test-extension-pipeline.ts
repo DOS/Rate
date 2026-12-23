@@ -4350,7 +4350,7 @@ async function runTests() {
       'https://rate.vn',
       false
     );
-    assert.ok(notFound.includes('Chưa có sản phẩm này trên Rate.vn'));
+    assert.ok(notFound.includes('Chưa có sản phẩm này trên Rate'));
     assert.ok(
       notFound.includes(
         `https://rate.vn/inspect?q=${encodeURIComponent('Ốp lưng iPhone 16 & <b>').replace(/&/g, '&amp;')}`
@@ -4374,7 +4374,7 @@ async function runTests() {
       ).includes('phụ kiện')
     );
     const rows = renderActionRowsHtml([
-      { href: 'https://rate.vn/p', label: 'Xem Trên Rate.vn', primary: true },
+      { href: 'https://rate.vn/p', label: 'Xem Trên Rate', primary: true },
       { href: 'https://rate.vn/compare?category=tablets', label: 'So Sánh' },
       { href: 'https://rate.vn/leaderboard', label: 'Bảng Xếp Hạng' },
       { href: 'https://rate.vn/inspect?q=x', label: '🔬 Kiểm tra chi tiết' },
@@ -4412,11 +4412,9 @@ async function runTests() {
     );
     assert.ok(limited.includes('data-action="retry"'));
     assert.ok(limited.includes('iPhone 16'));
+    assert.ok(renderLookupErrorHtml('server').includes('Rate đang gặp sự cố'));
     assert.ok(
-      renderLookupErrorHtml('server').includes('Rate.vn đang gặp sự cố')
-    );
-    assert.ok(
-      renderLookupErrorHtml('network').includes('Không kết nối được Rate.vn')
+      renderLookupErrorHtml('network').includes('Không kết nối được Rate')
     );
     for (const kind of ['rate_limited', 'server', 'network'] as const) {
       const html = renderLookupErrorHtml(kind);
@@ -4821,9 +4819,7 @@ async function runTests() {
         ['seconds']
       );
       assert.ok(
-        !/ít phút|few minutes/.test(
-          messages.lookupErrorRateLimited!.message
-        ),
+        !/ít phút|few minutes/.test(messages.lookupErrorRateLimited!.message),
         locale
       );
     }
@@ -7544,7 +7540,7 @@ async function runTests() {
             ratingChip,
             expertChip,
           ]);
-          const visible = `Rate.vn Fake sale ${radarTrap} ${ratingChip} ${expertChip} ${summary} ${detailsCta}`;
+          const visible = `Rate Fake sale ${radarTrap} ${ratingChip} ${expertChip} ${summary} ${detailsCta}`;
           assert.equal(
             isLabelInName(visible, aria),
             true,
@@ -7555,7 +7551,7 @@ async function runTests() {
             unratedLabel,
             null,
           ]);
-          const unratedVisible = `Rate.vn Fair ${unratedLabel} ${summary} ${detailsCta}`;
+          const unratedVisible = `Rate Fair ${unratedLabel} ${summary} ${detailsCta}`;
           assert.equal(
             isLabelInName(unratedVisible, unratedAria),
             true,
@@ -17749,7 +17745,8 @@ async function runTests() {
         );
         await flushCs2192();
 
-        assert.ok(csShadowHtml.includes('Rate.vn'));
+        assert.ok(csShadowHtml.includes('<span>Rate</span>'));
+        assert.equal(csShadowHtml.includes('Rate.vn'), false);
         assert.ok(csShadowHtml.includes('data-pill-buyer-state="rated"'));
         assert.ok(csShadowHtml.includes('data-pill-buyer-stars="4.4"'));
         assert.ok(csShadowHtml.includes('4.4 (90% genuine)'));

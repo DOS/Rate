@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
   discountVerdictCopy,
+  resolveInspectDiscountBadgeTone,
   type VerdictTranslator,
 } from '../discount-verdict-copy';
 import {
@@ -557,6 +558,73 @@ function main() {
   assert.ok(!microStepCopy.floorDeltaText.includes('-0%'));
   assert.ok(microStepCopy.floorDeltaText.includes('-0.04%'));
   assert.equal(microStepCopy.currentSubTone, 'good');
+
+  // resolveInspectDiscountBadgeTone (#4683): green `success` badge ONLY on
+  // genuine_deal with observation_count >= 2; neutral `secondary` on normal_price
+  // or single-observation histories.
+  assert.equal(resolveInspectDiscountBadgeTone(null), null);
+  assert.equal(resolveInspectDiscountBadgeTone(undefined), null);
+  assert.equal(
+    resolveInspectDiscountBadgeTone({
+      verdict: 'fake_discount',
+      observation_count: 1,
+    }),
+    'danger'
+  );
+  assert.equal(
+    resolveInspectDiscountBadgeTone({
+      verdict: 'suspicious_discount',
+      observation_count: 1,
+    }),
+    'warning'
+  );
+  assert.equal(
+    resolveInspectDiscountBadgeTone({
+      verdict: 'genuine_deal',
+      observation_count: 2,
+    }),
+    'success'
+  );
+  assert.equal(
+    resolveInspectDiscountBadgeTone({
+      verdict: 'genuine_deal',
+      observation_count: 1,
+    }),
+    'secondary'
+  );
+  assert.equal(
+    resolveInspectDiscountBadgeTone({
+      verdict: 'genuine_deal',
+      observation_count: 0,
+    }),
+    'secondary'
+  );
+  assert.equal(
+    resolveInspectDiscountBadgeTone({
+      verdict: 'genuine_deal',
+      observation_count: Number.NaN,
+    }),
+    'secondary'
+  );
+  assert.equal(
+    resolveInspectDiscountBadgeTone({
+      verdict: 'normal_price',
+      observation_count: 12,
+    }),
+    'secondary'
+  );
+  assert.equal(
+    resolveInspectDiscountBadgeTone({
+      verdict: 'normal_price',
+      observation_count: 1,
+    }),
+    'secondary'
+  );
+  // Prototype-inherited observation_count / verdict must not bypass own-property checks
+  const inheritedObs = Object.assign(Object.create({ observation_count: 10 }), {
+    verdict: 'genuine_deal',
+  }) as Pick<OfferDiscountAnalysis, 'verdict' | 'observation_count'>;
+  assert.equal(resolveInspectDiscountBadgeTone(inheritedObs), 'secondary');
 
   console.warn('✅ Discount verdict copy suite passed');
 }

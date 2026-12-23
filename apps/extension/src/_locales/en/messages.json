@@ -1,18 +1,18 @@
 {
   "extName": {
-    "message": "Rate.vn - Price Comparison, Price History & AI Fake Review Filter"
+    "message": "Rate - Price Comparison, Price History & AI Fake Review Filter"
   },
   "extDescription": {
     "message": "Check 90-day price history, spot fake discounts, find cheaper sellers and filter fake reviews with AI on 22 Vietnamese stores."
   },
   "actionTitle": {
-    "message": "Open the Rate.vn price and trust panel"
+    "message": "Open the Rate price and trust panel"
   },
   "langCode": {
     "message": "en"
   },
   "panelTitle": {
-    "message": "Rate.vn - Price History & Fake Discount Assistant"
+    "message": "Rate - Price History & Fake Discount Assistant"
   },
   "refresh": {
     "message": "Refresh"
@@ -53,7 +53,7 @@
     "message": "Help find new products (only when you turn it on):"
   },
   "optInBody": {
-    "message": "When on, every listing you open is also sent to the independent Rate.vn review queue with: store, product ID, shop ID, URL with tracking parameters removed, variant ID (SKU), selected variant, price, original price, stock status and quantity, the time you saw the price, the extension version, plus a random contributor ID for this install. The server derives and keeps a hash of your network range (not your IP) for 28 days, keeps what you sent for 180 days, and may re-check that listing on the store. Turning it off deletes that ID and everything sent with it. No account, name, email or cookies are included."
+    "message": "When on, every listing you open is also sent to the independent Rate review queue with: store, product ID, shop ID, URL with tracking parameters removed, variant ID (SKU), selected variant, price, original price, stock status and quantity, the time you saw the price, the extension version, plus a random contributor ID for this install. The server derives and keeps a hash of your network range (not your IP) for 28 days, keeps what you sent for 180 days, and may re-check that listing on the store. Turning it off deletes that ID and everything sent with it. No account, name, email or cookies are included."
   },
   "crowdFieldPlatform": {
     "message": "store"
@@ -86,7 +86,7 @@
     "message": "number of reviews"
   },
   "apiBaseLabel": {
-    "message": "Rate.vn server address:"
+    "message": "Rate server address:"
   },
   "notAvailable": {
     "message": "N/A"
@@ -197,16 +197,16 @@
     "message": "Expert: No reviews yet"
   },
   "notFoundTitle": {
-    "message": "This product is not on Rate.vn yet"
+    "message": "This product is not on Rate yet"
   },
   "notFoundAccessory": {
-    "message": "This looks like an accessory or a part. Rate.vn does not compare prices for this kind of item yet."
+    "message": "This looks like an accessory or a part. Rate does not compare prices for this kind of item yet."
   },
   "notFoundNoData": {
-    "message": "Rate.vn has no price or review data for this product yet."
+    "message": "Rate has no price or review data for this product yet."
   },
   "notFoundSearch": {
-    "message": "Search on Rate.vn"
+    "message": "Search on Rate"
   },
   "lookupErrorTitle": {
     "message": "Lookup failed"
@@ -223,10 +223,10 @@
     "message": "You are looking things up a little fast. Try again in a moment."
   },
   "lookupErrorServer": {
-    "message": "Rate.vn is having trouble. Try again later."
+    "message": "Rate is having trouble. Try again later."
   },
   "lookupErrorNetwork": {
-    "message": "Could not reach Rate.vn. Check your connection and try again."
+    "message": "Could not reach Rate. Check your connection and try again."
   },
   "lookupErrorOther": {
     "message": "This product cannot be looked up right now."
@@ -312,7 +312,7 @@
     "message": "Automated benchmark score"
   },
   "pillDismissAria": {
-    "message": "Dismiss Rate.vn pill for this product"
+    "message": "Dismiss Rate pill for this product"
   },
   "pillDismissTooltip": {
     "message": "Hide for this product"
@@ -684,7 +684,7 @@
     }
   },
   "linkDetail": {
-    "message": "View on Rate.vn"
+    "message": "View on Rate"
   },
   "linkCompare": {
     "message": "Compare Specs"
@@ -832,16 +832,16 @@
     }
   },
   "onboardingTitle": {
-    "message": "Rate.vn is ready"
+    "message": "Rate is ready"
   },
   "onboardingLookup": {
-    "message": "On product pages of the 22 supported stores, the extension sends Rate.vn the store, the URL without parameters, the title, the item and shop ids, the variant, the price and the original price to look up price history. No account needed."
+    "message": "On product pages of the 22 supported stores, the extension sends Rate the store, the URL without parameters, the title, the item and shop ids, the variant, the price and the original price to look up price history. No account needed."
   },
   "onboardingQuestion": {
     "message": "Would you like to contribute the listings you view?"
   },
   "onboardingNothingYet": {
-    "message": "Off by default. Change it any time: click the Rate.vn icon to open the side panel, \"Help find new products\"."
+    "message": "Off by default. Change it any time: click the Rate icon to open the side panel, \"Help find new products\"."
   },
   "onboardingNo": {
     "message": "No, thanks"
@@ -862,7 +862,7 @@
     "message": "Privacy policy"
   },
   "onboardingOptInBody": {
-    "message": "If you choose \"Yes\", every listing you open is also sent to the Rate.vn review queue with: store, product ID, shop ID, URL with tracking parameters removed, variant ID (SKU), selected variant, price, original price, stock status and quantity, the time you saw the price, the extension version, plus a random contributor ID for this install. The server derives and keeps a hash of your network range (not your IP) for 28 days, keeps what you sent for 180 days, and may re-check that listing on the store. Turning it off deletes that ID and everything sent with it. No account, name, email or cookies are included."
+    "message": "If you choose \"Yes\", every listing you open is also sent to the Rate review queue with: store, product ID, shop ID, URL with tracking parameters removed, variant ID (SKU), selected variant, price, original price, stock status and quantity, the time you saw the price, the extension version, plus a random contributor ID for this install. The server derives and keeps a hash of your network range (not your IP) for 28 days, keeps what you sent for 180 days, and may re-check that listing on the store. Turning it off deletes that ID and everything sent with it. No account, name, email or cookies are included."
   },
   "observationFieldSku": {
     "message": "variant ID (SKU)"
@@ -883,7 +883,7 @@
     "message": "a hash of your network range (not your IP)"
   },
   "checkoutGuardRegionAria": {
-    "message": "Rate.vn checkout price alert"
+    "message": "Rate checkout price alert"
   },
   "checkoutGuardTitle": {
     "message": "Cart Price Guard"
@@ -906,7 +906,7 @@
     }
   },
   "checkoutGuardMarkupTrap": {
-    "message": "Cart price is +$PCT$% above the verified Rate.vn reference price ($MEDIAN$).",
+    "message": "Cart price is +$PCT$% above the verified Rate reference price ($MEDIAN$).",
     "placeholders": {
       "pct": {
         "content": "$1"
@@ -917,7 +917,7 @@
     }
   },
   "checkoutGuardCompareCta": {
-    "message": "Compare on Rate.vn"
+    "message": "Compare on Rate"
   },
   "checkoutGuardToggleTitle": {
     "message": "Cart & checkout price-trap guard (22 stores):"
@@ -961,7 +961,7 @@
     }
   },
   "pinnedAlertEmailCta": {
-    "message": "Email Alert on Rate.vn"
+    "message": "Email Alert on Rate"
   },
   "pinnedAlertUnpinShort": {
     "message": "Unpin"
@@ -1041,7 +1041,7 @@
     "message": "Report recorded (public warning shows at 3+ unique buyers)."
   },
   "baitReportAuthCta": {
-    "message": "Sign in on Rate.vn to submit report"
+    "message": "Sign in on Rate to submit report"
   },
   "baitReportEligibilityErr": {
     "message": "Requires a verified account at least 7 days old."
@@ -1086,12 +1086,12 @@
     "message": "Invalid link. Please paste a public https:// URL."
   },
   "socialLinkAuthRequired": {
-    "message": "Sign in to Rate.vn to submit a review link."
+    "message": "Sign in to Rate to submit a review link."
   },
   "socialLinkSignInCta": {
     "message": "Sign in"
   },
   "socialLinkNetworkError": {
-    "message": "Could not reach Rate.vn. Please try again."
+    "message": "Could not reach Rate. Please try again."
   }
 }
