@@ -2010,6 +2010,49 @@ function run() {
         deltaCatalogMsgs.saleState,
       `pickCatalogClientMessages must keep catalog, productCard, and saleState (${locale})`
     );
+    const deltaProductCard = deltaCatalogMsgs.productCard as Record<
+      string,
+      unknown
+    >;
+    for (const deadCardKey of [
+      'sources',
+      'noImage',
+      'sizesLabel',
+      'plansLabel',
+      'optionsLabel',
+      'fallbackProductBrandCat',
+      'fallbackProductCat',
+      'fallbackProductBrand',
+      'fallbackPlaceBrandCat',
+      'fallbackPlaceCat',
+      'fallbackServiceBrandCat',
+      'fallbackServiceCat',
+      'fallbackOrgCat',
+      'fallbackGeneric',
+    ]) {
+      assert.equal(
+        Object.hasOwn(deltaProductCard, deadCardKey),
+        false,
+        `pickCatalogClientMessages must prune unused productCard.${deadCardKey} (${locale})`
+      );
+    }
+    for (const liveCardKey of [
+      'noReviews',
+      'refPrice',
+      'priceUpTo',
+      'viewDetails',
+      'viewDetailsAria',
+      'priceHistory',
+      'priceHistoryAria',
+      'priceHistoryTitle',
+      'verified',
+      'fromPrice',
+    ]) {
+      assert.ok(
+        Object.hasOwn(deltaProductCard, liveCardKey),
+        `pickCatalogClientMessages must retain live productCard.${liveCardKey} (${locale})`
+      );
+    }
     const legacyMsgBytes = Buffer.byteLength(
       JSON.stringify(legacyCatalogMsgs),
       'utf8'
