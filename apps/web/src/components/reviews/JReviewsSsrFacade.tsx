@@ -39,7 +39,6 @@ import { computeJReviewsUserScores } from '@/lib/jreviews-user-score';
 import { computeAuthenticSummaryState } from './review-summary-counts';
 import {
   formatDate,
-  formatDecimal,
   formatNumber,
   formatPercent,
   formatPlainNumber,
@@ -76,7 +75,6 @@ import {
   sanitizeReviewTimestamp,
   sanitizeSellerReply,
   sponsorshipBadgeKey,
-  weightExplanationCopy,
   type ReviewBadgeKind,
 } from '@/lib/review-display';
 import { isReviewFormV2Enabled } from '@/lib/review-form-v2';
@@ -149,12 +147,6 @@ function safePositiveInt(value: unknown): number | null {
   return v > 0 ? v : null;
 }
 
-function sanitizePercentage(value: unknown): number {
-  const num = Number(value);
-  if (!Number.isFinite(num) || num <= 0) return 0;
-  return Math.max(0, Math.min(100, Math.round(num)));
-}
-
 function normalizeCategorySlug(
   value: string | null | undefined
 ): string | null {
@@ -175,6 +167,13 @@ function isVisibleReview(review: ReviewItem): boolean {
     );
   }
   return !isFilteredOutReview(review);
+}
+
+function isFlaggedOrExcludedReview(review: ReviewItem): boolean {
+  return (
+    review.include_in_rating === false ||
+    (review.flag_category != null && review.flag_category !== 'authentic')
+  );
 }
 
 function isValidCriterionStar(value: unknown): value is number {
@@ -395,6 +394,17 @@ function buildPaginationItems(
   return items;
 }
 
+function formatAnalyzerPlainText(
+  text: string,
+  tAnalyzer: AnalyzerTranslator
+): string {
+  const copy = analyzerCopy(typeof text === 'string' ? text : '');
+  if ('key' in copy) {
+    return sanitizeDisplayText(tAnalyzer(copy.key, copy.values));
+  }
+  return sanitizeDisplayText(copy.text);
+}
+
 function renderAnalyzerCopy(
   text: string,
   tAnalyzer: AnalyzerTranslator,
@@ -585,10 +595,6 @@ export default function JReviewsSsrFacade({
   const canWriteReview =
     Boolean(masterProductId) &&
     (!v2Enabled || hasRatingCriteria(cleanReviewCategorySlug));
-
-  const totalAnalyzedCount = Number(summary?.total_analyzed);
-  const hasAnalyzedReviews =
-    Number.isFinite(totalAnalyzedCount) && totalAnalyzedCount > 0;
 
   const effectiveStarCounts =
     starCountsProp ?? computeReviewStarCounts(allReviews);
@@ -837,72 +843,9 @@ export default function JReviewsSsrFacade({
       : null;
 
   const hasAiSummarySection =
-    !hasAnalyzedReviews ||
-    (!hasSummaryData && hasAnalyzedReviews) ||
     Boolean(effectiveAiSummary) ||
     Boolean(pointsOverview) ||
     showLegacyProsCons;
-
-  const authenticityInlineBlock = hasAnalyzedReviews ? (
-    <div className="border-t border-border-subtle pt-[10px]">
-      <div className={`${styles.cr} mb-[6px] gap-[6px] text-xs`}>
-        <span className="inline-flex items-center gap-[5px] font-bold text-fg-secondary">
-          <ProductUiIcon name="robot" aria-hidden="true" />
-          {t('authenticityCompactHeading')}
-        </span>
-        <div className="flex flex-wrap gap-[6px]">
-          <Badge variant="success">
-            {t('authenticPctBadge', {
-              pct: formatPlainPercent(
-                sanitizePercentage(summary.authentic_pct),
-                locale
-              ),
-            })}
-          </Badge>
-          <Badge variant="warning">
-            {t('suspiciousPctBadge', {
-              pct: formatPlainPercent(
-                sanitizePercentage(summary.suspicious_pct),
-                locale
-              ),
-            })}
-          </Badge>
-          <Badge variant="danger">
-            {t('fakePctBadge', {
-              pct: formatPlainPercent(
-                sanitizePercentage(summary.fake_pct),
-                locale
-              ),
-            })}
-          </Badge>
-        </div>
-      </div>
-      <div
-        data-testid="review-authenticity-bar"
-        className="flex h-[6px] w-full overflow-hidden rounded-full bg-elevated"
-        aria-hidden="true"
-      >
-        <div
-          className="h-full bg-status-good-fg"
-          style={{
-            width: `${sanitizePercentage(summary.authentic_pct)}%`,
-          }}
-        />
-        <div
-          className="h-full bg-status-warn-fg"
-          style={{
-            width: `${sanitizePercentage(summary.suspicious_pct)}%`,
-          }}
-        />
-        <div
-          className="h-full bg-status-bad-fg"
-          style={{
-            width: `${sanitizePercentage(summary.fake_pct)}%`,
-          }}
-        />
-      </div>
-    </div>
-  ) : null;
 
   const safeStoredUserRatingWeighted =
     typeof storedUserRatingWeighted === 'number' &&
@@ -1310,88 +1253,9 @@ export default function JReviewsSsrFacade({
                         </div>
                       </div>
                     )}
-                    {safeExpertCitations.length > 0 && (
-                      <details className="rate-rv-sources mt-3 border-t border-border-subtle pt-[8px] text-xs">
-                        <summary className="flex cursor-pointer flex-wrap items-center gap-2 text-fg-secondary">
-                          <span>{expertHeadingLabel}</span>
-                          <span data-testid="expert-sources-count-badge">
-                            {t('expertSourcesCountBadge', {
-                              count: safeExpertCitations.length,
-                            })}
-                          </span>
-                        </summary>
-                        <ul
-                          className="mt-[6px]! mb-[0px]! flex list-none flex-col gap-[6px] pl-[0px]!"
-                          data-testid="expert-citations-list"
-                        >
-                          {safeExpertCitations.slice(0, 5).map((citation) => {
-                            const monthYear = formatCitationMonthYear(
-                              citation.publishedAt
-                            );
-                            const isCitationAutomated =
-                              isAutomatedBenchmarkSource(citation);
-                            return (
-                              <li
-                                key={citation.id}
-                                className="rate-rv-source flex flex-wrap items-center gap-x-[12px] gap-y-[4px] text-[12.5px]"
-                                data-testid={`expert-citation-row-${citation.sourceSlug}`}
-                              >
-                                <span className="truncate font-semibold">
-                                  {citation.sourceName}
-                                </span>
-                                {!effectiveAutomatedBenchmarkOnly &&
-                                  isCitationAutomated && (
-                                    <span className="text-[11px] font-medium text-fg-secondary">
-                                      ({t('automatedBenchmarkBadge')})
-                                    </span>
-                                  )}
-                                {monthYear && (
-                                  <span className="text-fg-secondary">
-                                    {monthYear}
-                                  </span>
-                                )}
-                                <StarRating
-                                  value={expertScore10ToStars5(
-                                    citation.normalizedScore10
-                                  )}
-                                  size="sm"
-                                  tone="expert"
-                                  className="rate-stars-expert"
-                                />
-                                {isCitationAutomated ? (
-                                  <IntentLink
-                                    href={AUTOMATED_BENCHMARK_METHODOLOGY_PATH}
-                                    aria-label={`${t('automatedBenchmarkMethodologyLinkLabel')} - ${citation.sourceName}`}
-                                    className="rounded-[4px] font-medium text-ink-primary no-underline hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
-                                  >
-                                    {t(
-                                      'automatedBenchmarkMethodologyLinkLabel'
-                                    )}
-                                  </IntentLink>
-                                ) : (
-                                  <a
-                                    data-slot="link"
-                                    href={citation.sourceUrl}
-                                    target="_blank"
-                                    rel="noopener noreferrer"
-                                    aria-label={`${t('expertSourceLinkLabel')} - ${citation.sourceName}`}
-                                    className="rounded-[4px] font-medium text-ink-primary no-underline hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
-                                  >
-                                    {t('expertSourceLinkLabel')}
-                                    <span aria-hidden="true"> ↗</span>
-                                  </a>
-                                )}
-                              </li>
-                            );
-                          })}
-                        </ul>
-                      </details>
-                    )}
                   </div>
                 )}
               </div>
-
-              {authenticityInlineBlock}
             </div>
           </div>
 
@@ -1467,28 +1331,6 @@ export default function JReviewsSsrFacade({
           className={`border-b border-border-subtle py-[14px] ${styles.ai}`}
           data-testid="review-ai-summary-section"
         >
-          {!hasSummaryData && authenticityInlineBlock}
-          {!hasAnalyzedReviews && (
-            <div className={`mb-2 ${styles.cr}`}>
-              <span className="inline-flex items-center gap-[5px] font-bold text-fg-secondary">
-                <ProductUiIcon name="robot" aria-hidden="true" />
-                {t('authenticityCompactHeading')}
-              </span>
-              <Badge
-                variant="secondary"
-                data-testid="jreviews-authenticity-empty-badge"
-              >
-                {t('notAvailableShort')}
-              </Badge>
-              <div
-                className="w-full text-[13px] text-fg-secondary"
-                data-testid="jreviews-authenticity-empty-note"
-              >
-                {t('blendNoteInsufficientData')}
-              </div>
-            </div>
-          )}
-
           {effectiveAiSummary && (
             <p
               data-testid="review-ai-verdict"
@@ -1878,6 +1720,84 @@ export default function JReviewsSsrFacade({
         )}
       </div>
 
+      {/* Expert review citations below the filter bar (DOS/Rate#4652) */}
+      {safeExpertCitations.length > 0 && (
+        <div className="mb-[12px]" data-testid="expert-citations-section">
+          <div className="mb-[8px] flex flex-wrap items-center gap-2 text-xs font-bold tracking-[0.04em] text-fg-secondary uppercase">
+            <span>{expertHeadingLabel}</span>
+            <Badge variant="secondary" data-testid="expert-sources-count-badge">
+              {t('expertSourcesCountBadge', {
+                count: safeExpertCitations.length,
+              })}
+            </Badge>
+          </div>
+          <ul
+            className="m-[0px]! grid list-none grid-cols-1 gap-[10px] p-[0px]! sm:grid-cols-2"
+            data-testid="expert-citations-list"
+          >
+            {safeExpertCitations.slice(0, 5).map((citation) => {
+              const monthYear = formatCitationMonthYear(citation.publishedAt);
+              const isCitationAutomated = isAutomatedBenchmarkSource(citation);
+              return (
+                <li
+                  key={citation.id}
+                  className="rate-rv-source flex flex-col justify-between gap-[8px] rounded-[12px] border-[1px] border-solid border-border-subtle bg-surface p-[12px] text-[13px] shadow-sm"
+                  data-testid={`expert-citation-row-${citation.sourceSlug}`}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex min-w-0 flex-wrap items-center gap-[6px]">
+                      <span className="truncate font-semibold text-fg-primary">
+                        {citation.sourceName}
+                      </span>
+                      {!effectiveAutomatedBenchmarkOnly &&
+                        isCitationAutomated && (
+                          <span className="text-[11px] font-medium text-fg-secondary">
+                            ({t('automatedBenchmarkBadge')})
+                          </span>
+                        )}
+                      {monthYear && (
+                        <span className="text-xs text-fg-secondary">
+                          {monthYear}
+                        </span>
+                      )}
+                    </div>
+                    <StarRating
+                      value={expertScore10ToStars5(citation.normalizedScore10)}
+                      size="sm"
+                      tone="expert"
+                      className="rate-stars-expert"
+                    />
+                  </div>
+                  <div className="flex items-center justify-end">
+                    {isCitationAutomated ? (
+                      <IntentLink
+                        href={AUTOMATED_BENCHMARK_METHODOLOGY_PATH}
+                        aria-label={`${t('automatedBenchmarkMethodologyLinkLabel')} - ${citation.sourceName}`}
+                        className="rounded-[4px] text-xs font-medium text-ink-primary no-underline hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+                      >
+                        {t('automatedBenchmarkMethodologyLinkLabel')}
+                      </IntentLink>
+                    ) : (
+                      <a
+                        data-slot="link"
+                        href={citation.sourceUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        aria-label={`${t('expertSourceLinkLabel')} - ${citation.sourceName}`}
+                        className="rounded-[4px] text-xs font-medium text-ink-primary no-underline hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+                      >
+                        {t('expertSourceLinkLabel')}
+                        <span aria-hidden="true"> ↗</span>
+                      </a>
+                    )}
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      )}
+
       {/* Part 4: Structured Review Cards List (initial 6 cards) */}
       {filteredAndSortedReviews.length === 0 ? (
         <div className="rounded-[14px] bg-elevated py-[40px] text-center">
@@ -1901,16 +1821,7 @@ export default function JReviewsSsrFacade({
             const assessment =
               rev.trust_assessment ?? evaluateReviewTrustAssessment(rev);
             const sponsorshipKey = sponsorshipBadgeKey(assessment.independence);
-            const weightCopy = weightExplanationCopy(
-              assessment.breakdown,
-              locale
-            );
-            const weightExplanation =
-              'key' in weightCopy
-                ? t(weightCopy.key, weightCopy.values)
-                : weightCopy.text;
-            const isZeroWeight =
-              !rev.include_in_rating || rev.helpfulness_weight <= 0;
+            const isFlaggedOrExcluded = isFlaggedOrExcludedReview(rev);
             const tier = shownReviewTier(rev);
             const tierKey = reviewTierBadgeKey(tier);
             const createdAtIso = sanitizeReviewTimestamp(rev.created_at);
@@ -2028,33 +1939,13 @@ export default function JReviewsSsrFacade({
                     />
                   </div>
 
-                  {/* Second Row: Flag Category Badge + Weight Badge (no edit/delete in signed-out SSR) */}
+                  {/* Second Row: Flag Category Badge & Value Tier (no edit/delete in signed-out SSR) */}
                   <div className="flex flex-wrap items-center gap-2">
                     <Badge
                       variant={flagMeta.variant}
                       title={flagMeta.description}
                     >
                       {flagMeta.label}
-                    </Badge>
-                    <Badge
-                      variant={
-                        isZeroWeight
-                          ? 'secondary'
-                          : rev.helpfulness_weight > 1
-                            ? 'brand'
-                            : 'outline'
-                      }
-                      className="rate-tabular"
-                      title={t('ratingWeightTitle')}
-                      data-testid="review-rating-weight"
-                    >
-                      {t('ratingWeightBadge', {
-                        weight: formatDecimal(
-                          rev.helpfulness_weight,
-                          locale,
-                          2
-                        ),
-                      })}
                     </Badge>
                     {tierKey && (
                       <Badge
@@ -2247,25 +2138,20 @@ export default function JReviewsSsrFacade({
                     </Card>
                   )}
 
-                  {/* AI Flag Reason Transparency Note */}
-                  {rev.reason && (
-                    <Card tone="elevated" className="p-[8px] text-fg-secondary">
-                      <strong>{t('aiReasonPrefix')}</strong>{' '}
-                      {renderAnalyzerCopy(rev.reason, tAnalyzer, locale)}
-                    </Card>
-                  )}
-
-                  <details className="text-fg-secondary">
-                    <summary>{t('weightWhySummary')}</summary>
+                  {/* Concise filter reason only on flagged/excluded reviews (DOS/Rate#4652) */}
+                  {isFlaggedOrExcluded && rev.reason && (
                     <p
-                      className="mt-[4px]! mb-0! text-fg-secondary!"
-                      data-testid="review-6axis-breakdown"
+                      className="mb-0! line-clamp-2 rounded-[8px] bg-elevated px-[10px] py-[6px] text-xs text-fg-secondary!"
+                      data-testid="review-filter-reason"
+                      title={
+                        typeof rev.reason === 'string'
+                          ? formatAnalyzerPlainText(rev.reason, tAnalyzer)
+                          : undefined
+                      }
                     >
-                      {t('trustModelBadge', {
-                        explanation: weightExplanation,
-                      })}
+                      {renderAnalyzerCopy(rev.reason, tAnalyzer, locale)}
                     </p>
-                  </details>
+                  )}
                 </div>
 
                 {/* Bottom Row: Vote Bar */}
