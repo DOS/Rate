@@ -19,6 +19,7 @@ import {
   type RpcRejection,
 } from '@/server/rate/request-auth';
 import { revalidateSubmittedReview } from '@/server/rate/review-revalidation';
+import { autoModerateCommunityReview } from '@/server/rate/community-review-moderation';
 import {
   REVIEW_RPC_REJECTIONS,
   V2Lines,
@@ -568,17 +569,7 @@ export async function PATCH(
 
     const masterId = parseUuidParam(safeGetOwn(rpcData, 'master_product_id'));
     const itemId = parseUuidParam(safeGetOwn(rpcData, 'item_id'));
-    if (masterId || itemId) {
-      await revalidateSubmittedReview(
-        auth.rateClient,
-        auth.userId,
-        masterId,
-        undefined,
-        itemId
-      );
-    }
-
-    const review = buildReviewItemFromMutationRecord(rpcData, {
+    const initialReview = buildReviewItemFromMutationRecord(rpcData, {
       ...(v2Context
         ? {
             isV2: true,
@@ -589,12 +580,42 @@ export async function PATCH(
           }
         : { fallbackCriteria: legacyCriteria }),
     });
+    const modResult = await autoModerateCommunityReview({
+      reviewId: initialReview.id,
+      review: initialReview,
+      userId: auth.userId,
+      masterProductId: masterId,
+      itemId,
+      dbFlagVerdict:
+        typeof safeGetOwn(rpcData, 'flag_verdict') === 'string'
+          ? (safeGetOwn(rpcData, 'flag_verdict') as string)
+          : null,
+      dbFlagCategory:
+        typeof safeGetOwn(rpcData, 'flag_category') === 'string'
+          ? (safeGetOwn(rpcData, 'flag_category') as string)
+          : null,
+      dbReason:
+        typeof safeGetOwn(rpcData, 'reason') === 'string'
+          ? (safeGetOwn(rpcData, 'reason') as string)
+          : null,
+      rateClient: auth.rateClient,
+    });
+
+    if (!modResult.revalidated && (masterId || itemId)) {
+      await revalidateSubmittedReview(
+        auth.rateClient,
+        auth.userId,
+        masterId,
+        undefined,
+        itemId
+      );
+    }
 
     return NextResponse.json(
       {
         ok: true,
         mode: 'supabase_rpc',
-        review,
+        review: modResult.review,
       },
       { headers: REVIEW_ITEM_CORS_HEADERS }
     );

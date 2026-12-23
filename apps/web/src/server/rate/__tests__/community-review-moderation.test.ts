@@ -1,0 +1,385 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { describe, test } from 'node:test';
+import type { ReviewItem } from '@/lib/rate-domain-core';
+import {
+  COMMUNITY_MODERATION_AUTO_VERSION,
+  COMMUNITY_MODERATION_DETECTOR,
+  autoModerateCommunityReview,
+  evaluateCommunityReviewAutoModeration,
+} from '../community-review-moderation';
+import type { PlacePhotosAdminClient } from '../place-photos';
+
+function makeReview(overrides?: Partial<ReviewItem>): ReviewItem {
+  return {
+    id: '11111111-1111-4111-8111-111111111111',
+    author_name: 'Minh Quan',
+    rating_star: 4,
+    rating_exact: 4,
+    comment:
+      'Dung duoc 2 tuan, pin ben, man hinh sang dep, loa nghe ro va khong bi nong may khi xem video.',
+    variation: '256GB Black',
+    created_at: '2026-12-23T00:00:00.000Z',
+    is_verified_buyer: false,
+    reviewer_type: 'user',
+    upvotes: 0,
+    downvotes: 0,
+    report_count: 0,
+    helpfulness_weight: 0,
+    criteria_ratings: { battery: 4, screen: 4.5 },
+    verdict: 'unanalyzed',
+    flag_category: 'authentic',
+    include_in_rating: false,
+    reason: null,
+    signals: null,
+    fake_probability: 0,
+    ...overrides,
+  };
+}
+
+function makeMockAdminClient(options: {
+  flagRow?: {
+    generation: number;
+    input_hash: string;
+    verdict: string;
+    include_in_rating: boolean;
+  } | null;
+  flagError?: { code: string; message: string } | null;
+  rpcData?: unknown;
+  rpcError?: { code: string; message: string } | null;
+  onRpc?: (fn: string, args: Record<string, unknown>) => void;
+}): PlacePhotosAdminClient {
+  const rateSchema = {
+    from(table: string) {
+      if (table === 'review_flags') {
+        return {
+          select() {
+            return {
+              eq() {
+                return {
+                  async maybeSingle() {
+                    return {
+                      data: options.flagRow ?? null,
+                      error: options.flagError ?? null,
+                    };
+                  },
+                };
+              },
+            };
+          },
+        };
+      }
+      return {
+        select() {
+          return {
+            eq() {
+              return {
+                async maybeSingle() {
+                  return {
+                    data: { slug: 'test-product', item_id: null },
+                    error: null,
+                  };
+                },
+              };
+            },
+          };
+        },
+      };
+    },
+    async rpc(fn: string, args: Record<string, unknown>) {
+      options.onRpc?.(fn, args);
+      return {
+        data: options.rpcData ?? null,
+        error: options.rpcError ?? null,
+      };
+    },
+  };
+
+  return {
+    schema(name: string) {
+      assert.equal(name, 'rate');
+      return rateSchema;
+    },
+  } as unknown as PlacePhotosAdminClient;
+}
+
+describe('community-review-moderation', () => {
+  test('auto-approves a clean community review', () => {
+    const decision = evaluateCommunityReviewAutoModeration({
+      dbFlagVerdict: 'unanalyzed',
+      dbFlagCategory: null,
+      dbReason: null,
+      review: makeReview(),
+    });
+
+    assert.equal(decision.decision, 'approve');
+    assert.equal(decision.verdict, 'authentic');
+    assert.equal(decision.flagCategory, null);
+    assert.equal(decision.updateFlagRow, true);
+  });
+
+  test('queues review already flagged by DB community guard', () => {
+    const decision = evaluateCommunityReviewAutoModeration({
+      dbFlagVerdict: 'suspicious',
+      dbFlagCategory: 'low_value_coin_spam',
+      dbReason: 'DB guard flagged coin spam',
+      review: makeReview(),
+    });
+
+    assert.equal(decision.decision, 'queue');
+    assert.equal(decision.verdict, 'suspicious');
+    assert.equal(decision.flagCategory, 'low_value_coin_spam');
+    assert.equal(decision.updateFlagRow, false);
+  });
+
+  test('queues review containing external URL or Zalo redirect', () => {
+    const decision = evaluateCommunityReviewAutoModeration({
+      dbFlagVerdict: 'unanalyzed',
+      review: makeReview({
+        comment:
+          'San pham tot lam, mua gia re hon thi vao https://example.com/promo hoac inbox zalo 0912345678.',
+      }),
+    });
+
+    assert.equal(decision.decision, 'queue');
+    assert.equal(decision.verdict, 'suspicious');
+    assert.equal(decision.flagCategory, 'seeding_fake');
+    assert.equal(decision.updateFlagRow, true);
+  });
+
+  test('queues review containing coin-spam boilerplate', () => {
+    const decision = evaluateCommunityReviewAutoModeration({
+      dbFlagVerdict: 'unanalyzed',
+      review: makeReview({
+        comment:
+          'Hinh anh chi mang tinh chat nhan xu, chua dung nhung cho 5 sao.',
+      }),
+    });
+
+    assert.equal(decision.decision, 'queue');
+    assert.equal(decision.verdict, 'suspicious');
+    assert.equal(decision.flagCategory, 'low_value_coin_spam');
+    assert.equal(decision.updateFlagRow, true);
+  });
+
+  test('queues review containing profanity or repetitive gibberish', () => {
+    const profane = evaluateCommunityReviewAutoModeration({
+      dbFlagVerdict: 'unanalyzed',
+      review: makeReview({
+        comment: 'San pham nhu shit, vcl dung duoc 1 ngay la hong ngay.',
+      }),
+    });
+    assert.equal(profane.decision, 'queue');
+    assert.equal(profane.verdict, 'suspicious');
+
+    const gibberish = evaluateCommunityReviewAutoModeration({
+      dbFlagVerdict: 'unanalyzed',
+      review: makeReview({
+        comment: 'aaaaaaaaaaaaaaaaaaaaaaaaa bbbbbbbbbbbbbbbb',
+      }),
+    });
+    assert.equal(gibberish.decision, 'queue');
+    assert.equal(gibberish.verdict, 'suspicious');
+    assert.equal(gibberish.flagCategory, 'low_value_coin_spam');
+  });
+
+  test('commits authentic verdict and revalidates cache on clean pass', async () => {
+    let capturedFn = '';
+    let capturedArgs: Record<string, unknown> | null = null;
+    const flushedTags: string[] = [];
+
+    const masterId = '22222222-2222-4222-8222-222222222222';
+    const adminClient = makeMockAdminClient({
+      flagRow: {
+        generation: 1,
+        input_hash: 'hash-clean-1',
+        verdict: 'unanalyzed',
+        include_in_rating: false,
+      },
+      rpcData: [
+        {
+          applied: true,
+          review_id: '11111111-1111-4111-8111-111111111111',
+          master_product_id: masterId,
+          item_id: null,
+          verdict: 'authentic',
+          flag_category: null,
+          include_in_rating: true,
+          reason: null,
+          helpfulness_weight: 1.0,
+        },
+      ],
+      onRpc(fn, args) {
+        capturedFn = fn;
+        capturedArgs = args;
+      },
+    });
+
+    const result = await autoModerateCommunityReview(
+      {
+        reviewId: '11111111-1111-4111-8111-111111111111',
+        review: makeReview(),
+        userId: 'user-clean-1',
+        masterProductId: masterId,
+        dbFlagVerdict: 'unanalyzed',
+      },
+      {
+        adminClient,
+        revalidate: (tag) => {
+          flushedTags.push(tag);
+        },
+      }
+    );
+
+    assert.equal(capturedFn, 'commit_community_review_verdict');
+    assert.ok(capturedArgs);
+    assert.equal(
+      (capturedArgs as Record<string, unknown>).p_verdict,
+      'authentic'
+    );
+    assert.equal(
+      (capturedArgs as Record<string, unknown>).p_include_in_rating,
+      true
+    );
+    assert.equal(
+      (capturedArgs as Record<string, unknown>).p_flag_category,
+      null
+    );
+    assert.equal(
+      (capturedArgs as Record<string, unknown>).p_detector,
+      COMMUNITY_MODERATION_DETECTOR
+    );
+    assert.equal(
+      (capturedArgs as Record<string, unknown>).p_detector_version,
+      COMMUNITY_MODERATION_AUTO_VERSION
+    );
+    assert.deepEqual((capturedArgs as Record<string, unknown>).p_signals, {});
+
+    assert.equal(result.decision, 'approve');
+    assert.equal(result.applied, true);
+    assert.equal(result.revalidated, true);
+    assert.equal(result.review.verdict, 'authentic');
+    assert.equal(result.review.include_in_rating, true);
+    assert.equal(result.review.helpfulness_weight, 1);
+    assert.ok(flushedTags.length > 0);
+  });
+
+  test('fails open when service_role admin client or RPC is unavailable', async () => {
+    const noClientResult = await autoModerateCommunityReview(
+      {
+        reviewId: '11111111-1111-4111-8111-111111111111',
+        review: makeReview(),
+        userId: 'user-fail-open-1',
+        dbFlagVerdict: 'unanalyzed',
+      },
+      { adminClient: null }
+    );
+    assert.equal(noClientResult.decision, 'skipped');
+    assert.equal(noClientResult.applied, false);
+    assert.equal(noClientResult.review.include_in_rating, false);
+    assert.equal(noClientResult.review.verdict, 'unanalyzed');
+
+    const missingRpcClient = makeMockAdminClient({
+      flagRow: {
+        generation: 2,
+        input_hash: 'hash-edit-2',
+        verdict: 'unanalyzed',
+        include_in_rating: false,
+      },
+      rpcError: {
+        code: 'PGRST202',
+        message:
+          'Could not find the function rate.commit_community_review_verdict',
+      },
+    });
+    const missingRpcResult = await autoModerateCommunityReview(
+      {
+        reviewId: '11111111-1111-4111-8111-111111111111',
+        review: makeReview(),
+        userId: 'user-fail-open-2',
+        dbFlagVerdict: 'unanalyzed',
+      },
+      { adminClient: missingRpcClient }
+    );
+    assert.equal(missingRpcResult.decision, 'skipped');
+    assert.equal(missingRpcResult.applied, false);
+    assert.equal(missingRpcResult.review.include_in_rating, false);
+  });
+
+  test('edit resetting to pending with suspicious text keeps review excluded', async () => {
+    const flushedTags: string[] = [];
+    const adminClient = makeMockAdminClient({
+      flagRow: {
+        generation: 2,
+        input_hash: 'hash-edited-spam',
+        verdict: 'unanalyzed',
+        include_in_rating: false,
+      },
+      rpcData: [
+        {
+          applied: true,
+          review_id: '11111111-1111-4111-8111-111111111111',
+          master_product_id: '22222222-2222-4222-8222-222222222222',
+          item_id: null,
+          verdict: 'suspicious',
+          flag_category: 'seeding_fake',
+          include_in_rating: false,
+          reason:
+            'Detected external URL or off-platform contact redirect; queued for manual review.',
+          helpfulness_weight: 0,
+        },
+      ],
+    });
+
+    const result = await autoModerateCommunityReview(
+      {
+        reviewId: '11111111-1111-4111-8111-111111111111',
+        review: makeReview({
+          comment: 'Lien he ngay https://spam.example.com de nhan uu dai!',
+        }),
+        userId: 'user-edit-spam',
+        dbFlagVerdict: 'unanalyzed',
+      },
+      {
+        adminClient,
+        revalidate: (tag) => {
+          flushedTags.push(tag);
+        },
+      }
+    );
+
+    assert.equal(result.decision, 'queue');
+    assert.equal(result.applied, true);
+    assert.equal(result.revalidated, false);
+    assert.equal(result.review.include_in_rating, false);
+    assert.equal(result.review.verdict, 'suspicious');
+    assert.equal(result.review.flag_category, 'seeding_fake');
+    assert.equal(result.review.helpfulness_weight, 0);
+    assert.equal(flushedTags.length, 0);
+  });
+
+  test('regression #342: crawl analyzer still preserves rate-community-guard detector', () => {
+    const analyzerPath = path.resolve(
+      process.cwd(),
+      '..',
+      'importer',
+      'src',
+      'shopee',
+      'ai-review-analyzer.ts'
+    );
+    const source = readFileSync(analyzerPath, 'utf8');
+    assert.match(
+      source,
+      /export const COMMUNITY_REVIEW_DETECTORS[\s\S]*?'rate-community-guard'/
+    );
+    assert.match(
+      source,
+      /export const COMMUNITY_REVIEW_DETECTORS[\s\S]*?'rate-jreviews-guard'/
+    );
+    assert.match(
+      source,
+      /export const ANALYZER_PRESERVED_DETECTORS[\s\S]*?\.\.\.COMMUNITY_REVIEW_DETECTORS/
+    );
+  });
+});

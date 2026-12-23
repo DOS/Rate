@@ -1,0 +1,586 @@
+import 'server-only';
+import { NextRequest, NextResponse } from 'next/server';
+import { createLogger, serializeError } from '@/lib/logger';
+import {
+  payloadTooLargeResponse,
+  readBoundedJsonBody,
+} from '@/server/rate/api-handler';
+import {
+  COMMUNITY_MODERATION_ADMIN_VERSION,
+  COMMUNITY_MODERATION_DETECTOR,
+  REJECTION_FLAG_CATEGORIES,
+  extractCommitVerdictRow,
+} from '@/server/rate/community-review-moderation';
+import {
+  PLACE_PHOTO_MODERATION_REASON_MAX,
+  batchLookupPlaceSummaries,
+  buildPlacePhotosResponseHeaders,
+  getPlacePhotosAdminClient,
+  isSchemaUnavailableError,
+  isValidUuid,
+  sanitizePlacePhotoText,
+  verifyPlacePhotoAdminSecret,
+  type PlacePhotosAdminClient,
+} from '@/server/rate/place-photos';
+import {
+  isMissingRpcError,
+  type AuthenticatedRateRequest,
+} from '@/server/rate/request-auth';
+import {
+  revalidateSubmittedReview,
+  type RevalidateTagFn,
+} from '@/server/rate/review-revalidation';
+
+const log = createLogger('api.admin.reviews');
+
+export const ADMIN_REVIEWS_FALLBACK_NO_STORE_HEADERS: Readonly<
+  Record<string, string>
+> = Object.freeze({
+  'Cache-Control': 'private, no-store',
+  Vary: 'Origin',
+});
+
+type ReviewStatusFilter = 'pending' | 'approved' | 'rejected' | 'all';
+
+export interface AdminCommunityReviewItem {
+  readonly id: string;
+  readonly product_id: string | null;
+  readonly master_product_id: string | null;
+  readonly item_id: string | null;
+  readonly target_title: string | null;
+  readonly target_slug: string | null;
+  readonly author_name: string;
+  readonly rating_star: number;
+  readonly rating_exact: number | null;
+  readonly comment: string | null;
+  readonly writer_verdict: string | null;
+  readonly created_at: string;
+  readonly edited_at: string | null;
+  readonly helpfulness_weight: number;
+  readonly generation: number;
+  readonly input_hash: string;
+  readonly verdict: string;
+  readonly flag_category: string | null;
+  readonly include_in_rating: boolean;
+  readonly reason: string | null;
+  readonly signals: Record<string, unknown>;
+  readonly detector: string;
+  readonly detector_version: string;
+  readonly analyzed_at: string | null;
+}
+
+export interface AdminReviewsRouteDeps {
+  readonly adminClient?: PlacePhotosAdminClient | null;
+  readonly verifySecret?: (request: NextRequest) => {
+    configured: boolean;
+    authorized: boolean;
+  };
+  readonly revalidate?: RevalidateTagFn;
+}
+
+export function ensureAdminReviewsPrivateNoStore<T extends Response>(
+  response: T
+): T {
+  response.headers.set('Cache-Control', 'private, no-store');
+  return response;
+}
+
+export function adminReviewsInternalErrorResponse(): NextResponse {
+  return NextResponse.json(
+    { ok: false, error: 'Internal server error', code: 'INTERNAL_ERROR' },
+    {
+      status: 500,
+      headers: { ...ADMIN_REVIEWS_FALLBACK_NO_STORE_HEADERS },
+    }
+  );
+}
+
+function normalizeStatusFilter(raw: string | null): ReviewStatusFilter {
+  if (
+    raw === 'pending' ||
+    raw === 'approved' ||
+    raw === 'rejected' ||
+    raw === 'all'
+  ) {
+    return raw;
+  }
+  return 'pending';
+}
+
+function firstJoinedRecord(raw: unknown): Record<string, unknown> | null {
+  const candidate = Array.isArray(raw) ? raw[0] : raw;
+  if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)) {
+    return null;
+  }
+  return candidate as Record<string, unknown>;
+}
+
+function parseFiniteNumber(raw: unknown, fallback: number): number {
+  if (typeof raw === 'number' && Number.isFinite(raw)) return raw;
+  if (typeof raw === 'string' && raw.trim()) {
+    const parsed = Number(raw);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return fallback;
+}
+
+function toAdminCommunityReviewItem(
+  raw: Record<string, unknown>
+): AdminCommunityReviewItem | null {
+  const id = typeof raw.id === 'string' ? raw.id.trim() : '';
+  if (!id) return null;
+
+  const flag = firstJoinedRecord(raw.review_flags);
+  if (!flag) return null;
+
+  const generation = parseFiniteNumber(flag.generation, 0);
+  const inputHash =
+    typeof flag.input_hash === 'string' ? flag.input_hash.trim() : '';
+  if (!Number.isSafeInteger(generation) || generation < 1 || !inputHash) {
+    return null;
+  }
+
+  const product = firstJoinedRecord(raw.products);
+  const masterProductId =
+    product && typeof product.cluster_id === 'string'
+      ? product.cluster_id.trim()
+      : null;
+  const itemId =
+    typeof raw.item_id === 'string'
+      ? raw.item_id.trim()
+      : product && typeof product.item_id === 'string'
+        ? product.item_id.trim()
+        : null;
+
+  const ratingExactRaw = raw.rating_exact;
+  const ratingExact =
+    ratingExactRaw === null || ratingExactRaw === undefined
+      ? null
+      : parseFiniteNumber(ratingExactRaw, 0) || null;
+
+  const signals =
+    flag.signals &&
+    typeof flag.signals === 'object' &&
+    !Array.isArray(flag.signals)
+      ? (flag.signals as Record<string, unknown>)
+      : {};
+
+  return {
+    id,
+    product_id: typeof raw.product_id === 'string' ? raw.product_id : null,
+    master_product_id: masterProductId,
+    item_id: itemId,
+    target_title: null,
+    target_slug: null,
+    author_name:
+      typeof raw.author_name === 'string' && raw.author_name.trim()
+        ? raw.author_name.trim()
+        : 'Rate User',
+    rating_star: parseFiniteNumber(raw.rating_star, 0),
+    rating_exact: ratingExact,
+    comment: typeof raw.comment === 'string' ? raw.comment : null,
+    writer_verdict: typeof raw.verdict === 'string' ? raw.verdict : null,
+    created_at: typeof raw.created_at === 'string' ? raw.created_at : '',
+    edited_at: typeof raw.edited_at === 'string' ? raw.edited_at : null,
+    helpfulness_weight: parseFiniteNumber(raw.helpfulness_weight, 0),
+    generation,
+    input_hash: inputHash,
+    verdict: typeof flag.verdict === 'string' ? flag.verdict : 'unanalyzed',
+    flag_category:
+      typeof flag.flag_category === 'string' ? flag.flag_category : null,
+    include_in_rating: flag.include_in_rating === true,
+    reason: typeof flag.reason === 'string' ? flag.reason : null,
+    signals,
+    detector: typeof flag.detector === 'string' ? flag.detector : '',
+    detector_version:
+      typeof flag.detector_version === 'string' ? flag.detector_version : '',
+    analyzed_at: typeof flag.analyzed_at === 'string' ? flag.analyzed_at : null,
+  };
+}
+
+export async function handleAdminReviewsOptions(
+  request: NextRequest
+): Promise<NextResponse> {
+  const { headers, origin, originAllowed } = buildPlacePhotosResponseHeaders(
+    request,
+    'GET, PATCH, OPTIONS'
+  );
+  if (origin !== null && !originAllowed) {
+    return NextResponse.json(
+      { ok: false, error: 'Origin not allowed', code: 'ORIGIN_NOT_ALLOWED' },
+      { status: 403, headers }
+    );
+  }
+  return new NextResponse(null, { status: 204, headers });
+}
+
+export async function handleAdminReviewsGet(
+  request: NextRequest,
+  deps?: AdminReviewsRouteDeps
+): Promise<NextResponse> {
+  const { headers } = buildPlacePhotosResponseHeaders(
+    request,
+    'GET, PATCH, OPTIONS'
+  );
+
+  const secretCheck = (deps?.verifySecret ?? verifyPlacePhotoAdminSecret)(
+    request
+  );
+  if (!secretCheck.configured) {
+    return NextResponse.json(
+      {
+        ok: false,
+        error: 'Moderation secret is not configured',
+        code: 'MODERATION_NOT_CONFIGURED',
+      },
+      { status: 503, headers }
+    );
+  }
+  if (!secretCheck.authorized) {
+    return NextResponse.json(
+      {
+        ok: false,
+        error: 'Unauthorized moderation token',
+        code: 'UNAUTHORIZED',
+      },
+      { status: 401, headers }
+    );
+  }
+
+  try {
+    const adminClient =
+      deps && 'adminClient' in deps
+        ? (deps.adminClient ?? null)
+        : getPlacePhotosAdminClient();
+    if (!adminClient) {
+      return NextResponse.json(
+        { ok: true, data: { reviews: [] } },
+        { status: 200, headers }
+      );
+    }
+
+    const statusParam = normalizeStatusFilter(
+      request.nextUrl.searchParams.get('status')
+    );
+    const rawLimit = Number.parseInt(
+      request.nextUrl.searchParams.get('limit') ?? '50',
+      10
+    );
+    const limit = Number.isFinite(rawLimit)
+      ? Math.max(1, Math.min(rawLimit, 100))
+      : 50;
+
+    let query = adminClient
+      .schema('rate')
+      .from('reviews')
+      .select(
+        'id, product_id, item_id, author_name, rating_star, rating_exact, comment, verdict, created_at, edited_at, helpfulness_weight, products(cluster_id, item_id), review_flags!inner(generation, input_hash, verdict, flag_category, include_in_rating, reason, signals, detector, detector_version, analyzed_at)'
+      )
+      .eq('origin', 'community')
+      .order('created_at', { ascending: statusParam === 'pending' })
+      .limit(limit);
+
+    if (statusParam === 'pending') {
+      query = query
+        .eq('review_flags.include_in_rating', false)
+        .in('review_flags.verdict', ['unanalyzed', 'suspicious']);
+    } else if (statusParam === 'approved') {
+      query = query
+        .eq('review_flags.include_in_rating', true)
+        .eq('review_flags.verdict', 'authentic');
+    } else if (statusParam === 'rejected') {
+      query = query
+        .eq('review_flags.include_in_rating', false)
+        .eq('review_flags.verdict', 'fake');
+    }
+
+    const { data, error } = await query;
+    if (error) {
+      if (isSchemaUnavailableError(error)) {
+        return NextResponse.json(
+          { ok: true, data: { reviews: [] } },
+          { status: 200, headers }
+        );
+      }
+      log.error('failed to query community review moderation queue', {
+        error: serializeError(error),
+      });
+      return NextResponse.json(
+        {
+          ok: false,
+          error: 'Could not load review moderation queue',
+          code: 'QUERY_FAILED',
+        },
+        { status: 500, headers }
+      );
+    }
+
+    const rawReviews: AdminCommunityReviewItem[] = [];
+    for (const row of Array.isArray(data) ? data : []) {
+      if (!row || typeof row !== 'object') continue;
+      const item = toAdminCommunityReviewItem(row as Record<string, unknown>);
+      if (item) rawReviews.push(item);
+    }
+
+    const masterIds = rawReviews
+      .map((r) => r.master_product_id)
+      .filter((id): id is string => Boolean(id));
+    const itemIds = rawReviews
+      .map((r) => r.item_id)
+      .filter((id): id is string => Boolean(id));
+
+    const [masterSummaries, itemSummaries] = await Promise.all([
+      batchLookupPlaceSummaries(adminClient, 'master_products', masterIds),
+      batchLookupPlaceSummaries(adminClient, 'items', itemIds),
+    ]);
+
+    const reviews: AdminCommunityReviewItem[] = rawReviews.map((review) => {
+      const masterSummary = review.master_product_id
+        ? masterSummaries.get(review.master_product_id.toLowerCase())
+        : undefined;
+      const itemSummary = review.item_id
+        ? itemSummaries.get(review.item_id.toLowerCase())
+        : undefined;
+      const summary = masterSummary ?? itemSummary;
+      return {
+        ...review,
+        target_title: summary?.place_title ?? null,
+        target_slug: summary?.place_slug ?? null,
+      };
+    });
+
+    return NextResponse.json(
+      { ok: true, data: { reviews } },
+      { status: 200, headers }
+    );
+  } catch (error) {
+    if (isSchemaUnavailableError(error)) {
+      return NextResponse.json(
+        { ok: true, data: { reviews: [] } },
+        { status: 200, headers }
+      );
+    }
+    log.error('unexpected error while loading review moderation queue', {
+      error: serializeError(error),
+    });
+    return NextResponse.json(
+      { ok: false, error: 'Internal server error', code: 'INTERNAL_ERROR' },
+      { status: 500, headers }
+    );
+  }
+}
+
+export async function handleAdminReviewsPatch(
+  request: NextRequest,
+  deps?: AdminReviewsRouteDeps
+): Promise<NextResponse> {
+  const { headers } = buildPlacePhotosResponseHeaders(
+    request,
+    'GET, PATCH, OPTIONS'
+  );
+
+  const secretCheck = (deps?.verifySecret ?? verifyPlacePhotoAdminSecret)(
+    request
+  );
+  if (!secretCheck.configured) {
+    return NextResponse.json(
+      {
+        ok: false,
+        error: 'Moderation secret is not configured',
+        code: 'MODERATION_NOT_CONFIGURED',
+      },
+      { status: 503, headers }
+    );
+  }
+  if (!secretCheck.authorized) {
+    return NextResponse.json(
+      {
+        ok: false,
+        error: 'Unauthorized moderation token',
+        code: 'UNAUTHORIZED',
+      },
+      { status: 401, headers }
+    );
+  }
+
+  const bodyResult = await readBoundedJsonBody(request, 8_192);
+  if (bodyResult.tooLarge) {
+    return payloadTooLargeResponse(headers);
+  }
+
+  const payload = bodyResult.value;
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+    return NextResponse.json(
+      { ok: false, error: 'Invalid request body', code: 'INVALID_BODY' },
+      { status: 400, headers }
+    );
+  }
+
+  const record = payload as Record<string, unknown>;
+  const reviewId =
+    typeof record.reviewId === 'string' ? record.reviewId.trim() : '';
+  const action = typeof record.action === 'string' ? record.action.trim() : '';
+  const generation = record.generation;
+  const inputHash =
+    typeof record.inputHash === 'string' ? record.inputHash.trim() : '';
+
+  if (!isValidUuid(reviewId)) {
+    return NextResponse.json(
+      { ok: false, error: 'Invalid reviewId', code: 'INVALID_REVIEW_ID' },
+      { status: 400, headers }
+    );
+  }
+
+  if (action !== 'approve' && action !== 'reject') {
+    return NextResponse.json(
+      {
+        ok: false,
+        error: 'Invalid action. Must be "approve" or "reject".',
+        code: 'INVALID_ACTION',
+      },
+      { status: 400, headers }
+    );
+  }
+
+  if (
+    typeof generation !== 'number' ||
+    !Number.isSafeInteger(generation) ||
+    generation < 1
+  ) {
+    return NextResponse.json(
+      {
+        ok: false,
+        error: 'Invalid generation. Must be a positive integer.',
+        code: 'INVALID_GENERATION',
+      },
+      { status: 400, headers }
+    );
+  }
+
+  if (!inputHash || inputHash.length > 128) {
+    return NextResponse.json(
+      { ok: false, error: 'Invalid inputHash', code: 'INVALID_INPUT_HASH' },
+      { status: 400, headers }
+    );
+  }
+
+  const rawReason =
+    typeof record.reason === 'string' && record.reason.trim()
+      ? sanitizePlacePhotoText(record.reason, PLACE_PHOTO_MODERATION_REASON_MAX)
+      : null;
+
+  let flagCategory: string | null = null;
+  if (action === 'reject') {
+    const rawCat =
+      typeof record.flagCategory === 'string' ? record.flagCategory.trim() : '';
+    if (rawCat) {
+      if (
+        !REJECTION_FLAG_CATEGORIES.includes(
+          rawCat as (typeof REJECTION_FLAG_CATEGORIES)[number]
+        )
+      ) {
+        return NextResponse.json(
+          {
+            ok: false,
+            error: 'Invalid flagCategory for rejection',
+            code: 'INVALID_FLAG_CATEGORY',
+          },
+          { status: 400, headers }
+        );
+      }
+      flagCategory = rawCat;
+    } else {
+      flagCategory = 'seeding_fake';
+    }
+  }
+
+  const adminClient =
+    deps && 'adminClient' in deps
+      ? (deps.adminClient ?? null)
+      : getPlacePhotosAdminClient();
+  if (!adminClient) {
+    return NextResponse.json(
+      {
+        ok: false,
+        error: 'Review moderation service is not configured',
+        code: 'schema_unavailable',
+      },
+      { status: 503, headers }
+    );
+  }
+
+  const isApprove = action === 'approve';
+  const { data: rpcData, error: rpcError } = await adminClient
+    .schema('rate')
+    .rpc('commit_community_review_verdict', {
+      p_review_id: reviewId,
+      p_generation: generation,
+      p_input_hash: inputHash,
+      p_verdict: isApprove ? 'authentic' : 'fake',
+      p_flag_category: flagCategory as unknown as string,
+      p_include_in_rating: isApprove,
+      p_reason: (isApprove
+        ? rawReason
+        : (rawReason ?? 'Rejected by moderator')) as unknown as string,
+      p_probability: isApprove ? 0 : 1,
+      p_signals: {},
+      p_detector: COMMUNITY_MODERATION_DETECTOR,
+      p_detector_version: COMMUNITY_MODERATION_ADMIN_VERSION,
+    });
+
+  if (rpcError) {
+    if (isMissingRpcError(rpcError) || isSchemaUnavailableError(rpcError)) {
+      return NextResponse.json(
+        {
+          ok: false,
+          error: 'Community review moderation RPC is not available yet',
+          code: 'schema_unavailable',
+        },
+        { status: 503, headers }
+      );
+    }
+    log.error('admin failed to commit community review verdict', {
+      reviewId,
+      action,
+      error: serializeError(rpcError),
+    });
+    return NextResponse.json(
+      {
+        ok: false,
+        error: 'Could not moderate review',
+        code: 'UPDATE_FAILED',
+      },
+      { status: 500, headers }
+    );
+  }
+
+  const committed = extractCommitVerdictRow(rpcData);
+  if (!committed || !committed.applied) {
+    return NextResponse.json(
+      {
+        ok: false,
+        error:
+          'Review was edited or already moderated; refresh the queue and try again.',
+        code: 'STALE_MODERATION_STATE',
+      },
+      { status: 409, headers }
+    );
+  }
+
+  if (committed.master_product_id || committed.item_id) {
+    await revalidateSubmittedReview(
+      adminClient.schema(
+        'rate'
+      ) as unknown as AuthenticatedRateRequest['rateClient'],
+      `admin:${reviewId}`,
+      committed.master_product_id,
+      deps?.revalidate,
+      committed.item_id
+    );
+  }
+
+  return NextResponse.json(
+    { ok: true, data: { review: committed } },
+    { status: 200, headers }
+  );
+}

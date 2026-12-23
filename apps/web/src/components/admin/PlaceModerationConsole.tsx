@@ -36,6 +36,7 @@ import {
 } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import ReviewModerationConsole from './ReviewModerationConsole';
 
 const PHOTO_FILTERS = [
   'queue',
@@ -68,7 +69,7 @@ const BUSINESS_LISTING_STATUS_FILTERS: readonly BusinessListingStatus[] = [
   'archived',
 ];
 
-type ActiveTab = 'photos' | 'claims' | 'businesses';
+type ActiveTab = 'photos' | 'claims' | 'businesses' | 'reviews';
 type BusinessSubView = 'businesses' | 'listings';
 
 export type ModerationQueueScope =
@@ -171,6 +172,7 @@ interface ModerationCopy {
   readonly tabPhotos: string;
   readonly tabClaims: string;
   readonly tabBusinesses: string;
+  readonly tabReviews: string;
   readonly businessSubTabBusinesses: string;
   readonly businessSubTabListings: string;
   readonly emptyBusinesses: string;
@@ -323,6 +325,7 @@ const COPY_BY_LOCALE: Record<'vi' | 'en', ModerationCopy> = {
     tabPhotos: 'Ảnh địa điểm',
     tabClaims: 'Xác minh chủ địa điểm',
     tabBusinesses: 'Doanh nghiệp & Listing',
+    tabReviews: 'Đánh giá cộng đồng',
     businessSubTabBusinesses: 'Hồ sơ doanh nghiệp',
     businessSubTabListings: 'Mục liên kết (Listings)',
     emptyBusinesses: 'Không có hồ sơ doanh nghiệp nào trong bộ lọc hiện tại.',
@@ -521,6 +524,7 @@ const COPY_BY_LOCALE: Record<'vi' | 'en', ModerationCopy> = {
     tabPhotos: 'Place Photos',
     tabClaims: 'Owner Claims',
     tabBusinesses: 'Businesses & Listings',
+    tabReviews: 'Community Reviews',
     businessSubTabBusinesses: 'Business Profiles',
     businessSubTabListings: 'Business Listings',
     emptyBusinesses: 'No business profiles match this status filter.',
@@ -1194,6 +1198,8 @@ export default function PlaceModerationConsole({
   const photosTabRef = useRef<HTMLButtonElement | null>(null);
   const claimsTabRef = useRef<HTMLButtonElement | null>(null);
   const businessesTabRef = useRef<HTMLButtonElement | null>(null);
+  const reviewsTabRef = useRef<HTMLButtonElement | null>(null);
+  const [reviewQueueCount, setReviewQueueCount] = useState<number | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const sessionGenerationRef = useRef(0);
   const batchRunningRef = useRef(false);
@@ -2264,13 +2270,18 @@ export default function PlaceModerationConsole({
   };
 
   const handleTabKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
-    const order: readonly ActiveTab[] = ['photos', 'claims', 'businesses'];
+    const order: readonly ActiveTab[] = [
+      'photos',
+      'claims',
+      'businesses',
+      'reviews',
+    ];
     const currentIdx = order.indexOf(activeTab);
     let nextTab: ActiveTab | null = null;
     if (event.key === 'Home') {
       nextTab = 'photos';
     } else if (event.key === 'End') {
-      nextTab = 'businesses';
+      nextTab = 'reviews';
     } else if (event.key === 'ArrowRight') {
       nextTab = order[(currentIdx + 1) % order.length] ?? 'photos';
     } else if (event.key === 'ArrowLeft') {
@@ -2286,17 +2297,21 @@ export default function PlaceModerationConsole({
       photosTabRef.current?.focus();
     } else if (nextTab === 'claims') {
       claimsTabRef.current?.focus();
-    } else {
+    } else if (nextTab === 'businesses') {
       businessesTabRef.current?.focus();
+    } else {
+      reviewsTabRef.current?.focus();
     }
   };
 
   const photosTabId = `${idPrefix}-tab-photos`;
   const claimsTabId = `${idPrefix}-tab-claims`;
   const businessesTabId = `${idPrefix}-tab-businesses`;
+  const reviewsTabId = `${idPrefix}-tab-reviews`;
   const photosPanelId = `${idPrefix}-panel-photos`;
   const claimsPanelId = `${idPrefix}-panel-claims`;
   const businessesPanelId = `${idPrefix}-panel-businesses`;
+  const reviewsPanelId = `${idPrefix}-panel-reviews`;
   const searchInputId = `${idPrefix}-search`;
   const batchNoteInputId = `${idPrefix}-batch-note`;
 
@@ -2938,6 +2953,20 @@ export default function PlaceModerationConsole({
                   ? `${filteredBusinesses.length + filteredBusinessListings.length}/${adminBusinesses.length + adminBusinessListings.length}`
                   : adminBusinesses.length + adminBusinessListings.length}
               </Badge>
+            </TabsTrigger>
+            <TabsTrigger
+              ref={reviewsTabRef}
+              id={reviewsTabId}
+              aria-controls={reviewsPanelId}
+              active={activeTab === 'reviews'}
+              onClick={() => setActiveTab('reviews')}
+              data-testid="moderation-tab-reviews"
+            >
+              <RouteUiIcon name="starFill" aria-hidden="true" />
+              <span>{copy.tabReviews}</span>
+              {reviewQueueCount !== null && (
+                <Badge variant="secondary">{reviewQueueCount}</Badge>
+              )}
             </TabsTrigger>
           </TabsList>
 
@@ -4343,6 +4372,25 @@ export default function PlaceModerationConsole({
                   </div>
                 )}
               </>
+            )}
+          </TabsContent>
+
+          <TabsContent
+            id={reviewsPanelId}
+            aria-labelledby={reviewsTabId}
+            active={activeTab === 'reviews'}
+            data-testid="moderation-panel-reviews"
+          >
+            {activeSecret && activeTab === 'reviews' && (
+              <ReviewModerationConsole
+                locale={locale === 'en' ? 'en' : 'vi'}
+                secret={activeSecret}
+                onAuthLocked={(message) => {
+                  setActiveSecret(null);
+                  setAuthError(message);
+                }}
+                onCountChange={setReviewQueueCount}
+              />
             )}
           </TabsContent>
         </div>
