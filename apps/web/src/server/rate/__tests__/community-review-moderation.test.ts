@@ -73,12 +73,17 @@ function makeMockAdminClient(options: {
   onDeletedSubmissionsCutoff?: (col: string, cutoffIso: string) => void;
   moderationRejections?: Array<{ id: string }>;
   moderationRejectionsError?: { code: string; message: string } | null;
+  moderationRejectionsHandler?: (attempt: number) => Promise<{
+    data: Array<{ id: string }> | null;
+    error: { code?: string; message: string } | null;
+  }>;
   onModerationRejectionsOr?: (filterExpr: string) => void;
   masterRow?: { slug?: string; item_id: string | null } | null;
   rpcData?: unknown;
   rpcError?: { code: string; message: string } | null;
   onRpc?: (fn: string, args: Record<string, unknown>) => void;
 }): PlacePhotosAdminClient {
+  let moderationRejectionsCalls = 0;
   const rateSchema = {
     from(table: string) {
       if (table === 'review_flags') {
@@ -141,6 +146,12 @@ function makeMockAdminClient(options: {
                         options.onModerationRejectionsOr?.(filterExpr);
                         return {
                           limit() {
+                            moderationRejectionsCalls += 1;
+                            if (options.moderationRejectionsHandler) {
+                              return options.moderationRejectionsHandler(
+                                moderationRejectionsCalls
+                              );
+                            }
                             return Promise.resolve({
                               data: options.moderationRejections ?? [],
                               error: options.moderationRejectionsError ?? null,
@@ -1476,6 +1487,262 @@ describe('community-review-moderation', () => {
     assert.equal(missingRpcResult.decision, 'skipped');
     assert.equal(missingRpcResult.applied, false);
     assert.equal(missingRpcResult.review.verdict, 'unanalyzed');
+  });
+
+  test('missing schema on review_moderation_rejections does not retry and emits no error log (#4668)', async () => {
+    for (const schemaError of [
+      {
+        code: '42P01',
+        message: 'relation "rate.review_moderation_rejections" does not exist',
+      },
+      {
+        code: 'PGRST205',
+        message:
+          "Could not find the table 'rate.review_moderation_rejections' in the schema cache",
+      },
+    ]) {
+      let lookupAttempts = 0;
+      let rpcCalled = false;
+      const capturedLogs: Array<Record<string, unknown>> = [];
+      const originalConsoleError = console.error;
+      console.error = (...args: unknown[]) => {
+        if (typeof args[0] === 'string') {
+          try {
+            capturedLogs.push(JSON.parse(args[0]) as Record<string, unknown>);
+          } catch {
+            // ignore non-JSON stderr
+          }
+        }
+      };
+
+      try {
+        const adminClient = makeMockAdminClient({
+          flagRow: {
+            generation: 2,
+            input_hash: 'hash-missing-schema-no-retry',
+            verdict: 'unanalyzed',
+            include_in_rating: false,
+          },
+          moderationRejectionsHandler: async (attempt) => {
+            lookupAttempts = attempt;
+            return { data: null, error: schemaError };
+          },
+          onRpc() {
+            rpcCalled = true;
+          },
+        });
+
+        const result = await autoModerateCommunityReview(
+          {
+            reviewId: '11111111-1111-4111-8111-111111111111',
+            review: makeReview(),
+            userId: 'user-missing-schema',
+            masterProductId: '22222222-2222-4222-8222-222222222222',
+            dbFlagVerdict: 'unanalyzed',
+          },
+          { adminClient, retryDelayMs: 0 }
+        );
+
+        assert.equal(
+          lookupAttempts,
+          1,
+          `should not retry for ${schemaError.code}`
+        );
+        assert.equal(rpcCalled, false);
+        assert.equal(result.decision, 'queue');
+        assert.equal(result.applied, false);
+        assert.equal(result.review.verdict, 'unanalyzed');
+        assert.equal(result.review.include_in_rating, false);
+        assert.equal(isFilteredOutReview(result.review), false);
+        assert.equal(
+          capturedLogs.some((entry) => entry.level === 'error'),
+          false,
+          `should not emit error-level log for ${schemaError.code}`
+        );
+      } finally {
+        console.error = originalConsoleError;
+      }
+    }
+  });
+
+  test('retries transient error once and commits suspicious when retry finds active rejection (#4668)', async () => {
+    const reviewId = '11111111-1111-4111-8111-111111111111';
+    const masterId = '22222222-2222-4222-8222-222222222222';
+    let lookupAttempts = 0;
+    let capturedArgs: Record<string, unknown> | null = null;
+    const capturedLogs: Array<Record<string, unknown>> = [];
+    const originalConsoleError = console.error;
+    console.error = (...args: unknown[]) => {
+      if (typeof args[0] === 'string') {
+        try {
+          capturedLogs.push(JSON.parse(args[0]) as Record<string, unknown>);
+        } catch {
+          // ignore non-JSON stderr
+        }
+      }
+    };
+
+    try {
+      const adminClient = makeMockAdminClient({
+        flagRow: {
+          generation: 2,
+          input_hash: 'hash-transient-retry-active',
+          verdict: 'unanalyzed',
+          include_in_rating: false,
+        },
+        moderationRejectionsHandler: async (attempt) => {
+          lookupAttempts = attempt;
+          if (attempt === 1) {
+            return {
+              data: null,
+              error: { code: '57014', message: 'statement timeout' },
+            };
+          }
+          return {
+            data: [{ id: '88888888-8888-4888-8888-888888888888' }],
+            error: null,
+          };
+        },
+        rpcData: [
+          {
+            applied: true,
+            review_id: reviewId,
+            master_product_id: masterId,
+            item_id: null,
+            verdict: 'suspicious',
+            flag_category: null,
+            include_in_rating: false,
+            reason: REJECTED_AUTHOR_PENDING_REASON,
+            helpfulness_weight: 0,
+          },
+        ],
+        onRpc(_fn, args) {
+          capturedArgs = args;
+        },
+      });
+
+      const result = await autoModerateCommunityReview(
+        {
+          reviewId,
+          review: makeReview(),
+          userId: 'user-transient-then-active',
+          masterProductId: masterId,
+          dbFlagVerdict: 'unanalyzed',
+          allowAutoApprove: false,
+        },
+        { adminClient, retryDelayMs: 0 }
+      );
+
+      assert.equal(lookupAttempts, 2);
+      assert.ok(capturedArgs);
+      assert.equal(
+        (capturedArgs as Record<string, unknown>).p_verdict,
+        'suspicious'
+      );
+      assert.equal(
+        (capturedArgs as Record<string, unknown>).p_include_in_rating,
+        false
+      );
+      assert.equal(
+        (capturedArgs as Record<string, unknown>).p_reason,
+        REJECTED_AUTHOR_PENDING_REASON
+      );
+      assert.equal(result.decision, 'queue');
+      assert.equal(result.applied, true);
+      assert.equal(result.review.verdict, 'suspicious');
+      assert.equal(result.review.include_in_rating, false);
+      assert.equal(isFilteredOutReview(result.review), true);
+      assert.equal(
+        capturedLogs.some((entry) => entry.level === 'error'),
+        false
+      );
+    } finally {
+      console.error = originalConsoleError;
+    }
+  });
+
+  test('logs error with reviewId and fails closed to queue when both lookup attempts fail transiently (#4668)', async () => {
+    const reviewId = '11111111-1111-4111-8111-111111111111';
+    const masterId = '22222222-2222-4222-8222-222222222222';
+    for (const transientError of [
+      { code: '08006', message: 'connection reset by peer' },
+      {
+        code: 'PGRST002',
+        message: 'Could not query the database for the schema cache. Retrying.',
+      },
+    ]) {
+      let lookupAttempts = 0;
+      let rpcCalled = false;
+      const capturedLogs: Array<Record<string, unknown>> = [];
+      const originalConsoleError = console.error;
+      console.error = (...args: unknown[]) => {
+        if (typeof args[0] === 'string') {
+          try {
+            capturedLogs.push(JSON.parse(args[0]) as Record<string, unknown>);
+          } catch {
+            // ignore non-JSON stderr
+          }
+        }
+      };
+
+      try {
+        const adminClient = makeMockAdminClient({
+          flagRow: {
+            generation: 1,
+            input_hash: 'hash-double-transient-error',
+            verdict: 'unanalyzed',
+            include_in_rating: false,
+          },
+          moderationRejectionsHandler: async (attempt) => {
+            lookupAttempts = attempt;
+            return {
+              data: null,
+              error: transientError,
+            };
+          },
+          onRpc() {
+            rpcCalled = true;
+          },
+        });
+
+        const result = await autoModerateCommunityReview(
+          {
+            reviewId,
+            review: makeReview(),
+            userId: 'user-double-transient',
+            masterProductId: masterId,
+            dbFlagVerdict: 'unanalyzed',
+          },
+          { adminClient, retryDelayMs: 0 }
+        );
+
+        assert.equal(
+          lookupAttempts,
+          2,
+          `expected 2 attempts for ${transientError.code}`
+        );
+        assert.equal(rpcCalled, false);
+        assert.equal(result.decision, 'queue');
+        assert.equal(result.applied, false);
+        assert.equal(result.review.verdict, 'unanalyzed');
+        assert.equal(result.review.include_in_rating, false);
+
+        const errorEntry = capturedLogs.find(
+          (entry) => entry.level === 'error'
+        );
+        assert.ok(
+          errorEntry,
+          `expected an error-level log entry for ${transientError.code}`
+        );
+        assert.equal(errorEntry.reviewId, reviewId);
+        assert.equal(errorEntry.attempts, 2);
+        const loggedError = errorEntry.error as Record<string, unknown>;
+        assert.equal(loggedError.code, transientError.code);
+        assert.equal(loggedError.message, transientError.message);
+      } finally {
+        console.error = originalConsoleError;
+      }
+    }
   });
 
   test('regression #342: crawl analyzer still preserves rate-community-guard detector', () => {
