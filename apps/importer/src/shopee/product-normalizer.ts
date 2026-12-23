@@ -4656,7 +4656,8 @@ const SUPPLEMENT_LINES: ReadonlyArray<{
 /**
  * The published model text of a known supplement line, or null to keep the title-based key.
  * Fails closed: every word of the title must be known copy and its only number must be the
- * published tablet count, so a bundle, a multi-pack, a sample or a sister line never joins.
+ * published tablet count, so a bundle, a multi-pack, a sample or a sister line never joins
+ * through this rule. The title-based fallback key still ignores words after the tenth.
  */
 export function supplementLineModel(
   categorySlug: string,
@@ -4668,7 +4669,7 @@ export function supplementLineModel(
     .normalize('NFC')
     .toLowerCase();
   const known = SUPPLEMENT_LINES.find(l => l.brand === brand.toLowerCase() && l.line.test(text));
-  if (!known || /[+&*×]/u.test(text)) return null;
+  if (!known || /[^\p{L}0-9\s\-–(),./|:'’[\]]/u.test(text)) return null;
   const numbers = text.match(/\d+/gu) ?? [];
   if (numbers.length !== 1 || Number(numbers[0]) !== known.tablets) return null;
   if (!/\d\s{0,2}viên(?!\p{L})/u.test(text)) return null;

@@ -37,7 +37,7 @@ test('Kudos Active Life: both seller wordings join the published master', () => 
   }
 });
 
-test('another pack, a sister line, a bundle, a gift or an unclear pack is not taken', () => {
+test('another pack, a sister line, a bundle, a gift or an unclear pack is not taken by the rule', () => {
   for (const [brand, title] of [
     ['Blackmores', 'Vitamin tổng hợp Blackmores Multivitamin For Men'],
     ['Blackmores', 'Viên uống Blackmores Multivitamin For Men (Chai 90 viên)'],
@@ -61,6 +61,10 @@ test('another pack, a sister line, a bundle, a gift or an unclear pack is not ta
     ['Blackmores', 'Blackmores Multivitamin For Men & Fish Oil 50 viên'],
     ['Blackmores', 'Blackmores Multivitamin For Men và Blackmores Bio C (50 viên)'],
     ['Blackmores', 'Blackmores Multivitamin For Men 50 viên tặng túi'],
+    ['Blackmores', 'Blackmores Multivitamin For Men 50 viên +'],
+    ['Blackmores', 'Blackmores Multivitamin For Men 50 viên ½ lọ'],
+    ['Blackmores', 'Blackmores Multivitamin For Men 50 viên ②'],
+    ['Blackmores', 'Blackmores Multivitamin For Men 50'],
     ['Kudos', 'Viên sủi KUDOS Active Life 30 viên'],
     ['Kudos', 'KUDOS Active Life cho trẻ em 30 viên'],
     ['Kudos', 'KUDOS Active Life Gold 30 viên'],
