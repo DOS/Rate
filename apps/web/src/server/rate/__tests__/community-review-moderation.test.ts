@@ -792,13 +792,15 @@ describe('community-review-moderation', () => {
       assert.equal(editResult.review.verdict, 'unanalyzed');
     }
 
-    const spamAuthor = evaluateCommunityReviewAutoModeration({
-      dbFlagVerdict: 'unanalyzed',
-      review: makeReview({ author_name: 'spam-shop.vn' }),
-    });
-    assert.equal(spamAuthor.decision, 'queue');
-    assert.equal(spamAuthor.verdict, 'suspicious');
-    assert.equal(spamAuthor.flagCategory, 'seeding_fake');
+    for (const spamName of ['spam-shop.vn', 'abc.shop', 'my-shop.co']) {
+      const spamAuthor = evaluateCommunityReviewAutoModeration({
+        dbFlagVerdict: 'unanalyzed',
+        review: makeReview({ author_name: spamName }),
+      });
+      assert.equal(spamAuthor.decision, 'queue', `${spamName} should queue`);
+      assert.equal(spamAuthor.verdict, 'suspicious');
+      assert.equal(spamAuthor.flagCategory, 'seeding_fake');
+    }
   });
 
   test('does not false-positive on missing spaces after periods while catching explicit URLs and word-TLD domains', () => {
@@ -807,6 +809,7 @@ describe('community-review-moderation', () => {
       'May dung rat tot.con hang chinh hang, loa to ro va khong bi nong khi xem phim.',
       'Pin dung rat tot.shop giao nhanh, man hinh sang dep va loa nghe ro.',
       'Man hinh 120hz.co the choi game muot, pin 5000mah.co the dung ca ngay.',
+      'Man hinh 120hz.shop giao nhanh, pin 5000mah.shop dong goi ky va dung rat on.',
     ]) {
       const decision = evaluateCommunityReviewAutoModeration({
         dbFlagVerdict: 'unanalyzed',
@@ -829,6 +832,8 @@ describe('community-review-moderation', () => {
       'Dat hang tai shop.spam-deals.vn hoac dien form docs.google.com/forms/x ngay.',
       'San deal cuc soc tai m.abc.shop/deal giam gia hom nay.',
       'Xem mau moi tai dien-thoai-gia-re.shop va iphone-15-pro.store nhe.',
+      'Mua tai -spamdeal.vn hoac -abc.com gia re hon nhieu.',
+      'Xem hang tai điệnthoại.vn, quà-tặng.vn va điệnthoại.shop/deal hom nay.',
     ]) {
       const decision = evaluateCommunityReviewAutoModeration({
         dbFlagVerdict: 'unanalyzed',
