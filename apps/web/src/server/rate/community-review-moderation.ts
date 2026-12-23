@@ -24,6 +24,8 @@ const log = createLogger('server.community-review-moderation');
 export const COMMUNITY_MODERATION_DETECTOR = 'rate-community-guard' as const;
 export const COMMUNITY_MODERATION_AUTO_VERSION = 'v4-auto' as const;
 export const COMMUNITY_MODERATION_ADMIN_VERSION = 'v4-admin' as const;
+export const REJECTED_AUTHOR_PENDING_REASON =
+  'Đánh giá đang chờ kiểm duyệt viên xem xét lại.';
 
 export const ALLOWED_COMMUNITY_FLAG_CATEGORIES: readonly ReviewFlagCategory[] =
   [
@@ -545,23 +547,26 @@ async function loadStoredReviewSnapshot(
   };
 }
 
-async function hasActiveModerationRejection(
+type ActiveModerationRejectionStatus = 'active' | 'none' | 'error';
+
+async function checkActiveModerationRejection(
   adminClient: PlacePhotosAdminClient,
   userId: string,
   masterProductId: string | null | undefined,
   itemId: string | null | undefined
-): Promise<boolean> {
+): Promise<ActiveModerationRejectionStatus> {
   const cleanUserId = userId.trim();
   const cleanMasterId =
     typeof masterProductId === 'string' ? masterProductId.trim() : '';
   let cleanItemId = typeof itemId === 'string' ? itemId.trim() : '';
   if (!cleanUserId || (!cleanMasterId && !cleanItemId)) {
-    return true;
+    return 'error';
   }
 
   // Resolve parent item_id when the caller only has masterProductId (e.g. v1
   // submit_community_review) so sibling-master rejections under the same item
-  // are always caught. Fail closed on query error.
+  // are always caught. Return 'error' on query failure so callers fail closed
+  // against auto-approval without falsely marking clean reviews as rejected.
   if (!cleanItemId && cleanMasterId) {
     try {
       const { data: masterRow, error: masterErr } = await adminClient
@@ -575,7 +580,7 @@ async function hasActiveModerationRejection(
           'failed to resolve master_products.item_id for rejection lookup; queueing review',
           { error: serializeError(masterErr) }
         );
-        return true;
+        return 'error';
       }
       if (
         masterRow &&
@@ -589,7 +594,7 @@ async function hasActiveModerationRejection(
         'unexpected error resolving master_products.item_id for rejection lookup; queueing review',
         { error: serializeError(error) }
       );
-      return true;
+      return 'error';
     }
   }
 
@@ -615,15 +620,15 @@ async function hasActiveModerationRejection(
         'failed to check review_moderation_rejections; queueing review for manual moderation',
         { error: serializeError(error) }
       );
-      return true;
+      return 'error';
     }
-    return Array.isArray(data) && data.length > 0;
+    return Array.isArray(data) && data.length > 0 ? 'active' : 'none';
   } catch (error) {
     log.warn(
       'unexpected error checking review_moderation_rejections; queueing review for manual moderation',
       { error: serializeError(error) }
     );
-    return true;
+    return 'error';
   }
 }
 
@@ -785,45 +790,87 @@ export async function autoModerateCommunityReview(
       review: snapshot,
     });
 
-    if (!evaluation.updateFlagRow) {
-      return {
-        decision: evaluation.decision,
-        applied: false,
-        revalidated: false,
-        review: params.review,
-      };
-    }
+    const evaluatorFlagsSuspicious =
+      evaluation.decision === 'queue' && evaluation.updateFlagRow;
 
-    const isApprove = evaluation.decision === 'approve';
-    if (isApprove && !allowAutoApprove) {
-      return {
-        decision: 'queue',
-        applied: false,
-        revalidated: false,
-        review: params.review,
-      };
-    }
+    let commitVerdict: 'authentic' | 'suspicious';
+    let commitFlagCategory: ReviewFlagCategory | null;
+    let commitIncludeInRating: boolean;
+    let commitReason: string | null;
+    let commitProbability: number;
+    let finalDecision: 'approve' | 'queue';
 
-    // Prevent delete + resubmit (both within 24h and > 24h via durable
-    // rejection tombstones) from bypassing a prior moderation rejection:
-    // both checks fail closed so query errors or missing tables route to the
-    // manual queue rather than auto-approving.
-    if (
-      isApprove &&
-      ((await hasActiveModerationRejection(
+    if (evaluatorFlagsSuspicious) {
+      commitVerdict = 'suspicious';
+      commitFlagCategory = evaluation.flagCategory;
+      commitIncludeInRating = false;
+      commitReason = evaluation.reason;
+      commitProbability = 0.75;
+      finalDecision = 'queue';
+    } else {
+      // Check active rejection ledger BEFORE `!allowAutoApprove` and
+      // `!evaluation.updateFlagRow` early returns so an author whose review
+      // was rejected cannot make it publicly visible again as `unanalyzed`
+      // by editing or deleting + resubmitting (DOS/Rate#4662).
+      // Only a confirmed active rejection commits `suspicious`; missing table
+      // or query errors fail closed against auto-approval without hiding
+      // normal clean reviews before DOS/DOS.Me#3242 deploys.
+      const rejectionStatus = await checkActiveModerationRejection(
         adminClient,
         params.userId,
         params.masterProductId,
         params.itemId
-      )) ||
-        (await hasRecentDeletedSubmission(adminClient, params.userId)))
-    ) {
-      return {
-        decision: 'queue',
-        applied: false,
-        revalidated: false,
-        review: params.review,
-      };
+      );
+
+      if (rejectionStatus === 'active') {
+        commitVerdict = 'suspicious';
+        commitFlagCategory = null;
+        commitIncludeInRating = false;
+        commitReason = REJECTED_AUTHOR_PENDING_REASON;
+        commitProbability = 0.75;
+        finalDecision = 'queue';
+      } else {
+        if (!evaluation.updateFlagRow) {
+          return {
+            decision: evaluation.decision,
+            applied: false,
+            revalidated: false,
+            review: params.review,
+          };
+        }
+
+        const isApprove = evaluation.decision === 'approve';
+        if (isApprove && !allowAutoApprove) {
+          return {
+            decision: 'queue',
+            applied: false,
+            revalidated: false,
+            review: params.review,
+          };
+        }
+
+        // Prevent delete + resubmit within 24h from bypassing manual review,
+        // and fail closed on auto-approval when rejection lookup errored.
+        if (
+          isApprove &&
+          (rejectionStatus === 'error' ||
+            (await hasRecentDeletedSubmission(adminClient, params.userId)))
+        ) {
+          return {
+            decision: 'queue',
+            applied: false,
+            revalidated: false,
+            review: params.review,
+          };
+        }
+
+        commitVerdict = 'authentic';
+        commitFlagCategory = null;
+        commitIncludeInRating = true;
+        commitReason = null;
+        commitProbability = 0;
+        finalDecision = 'approve';
+      }
     }
 
     const { data: rpcData, error: rpcError } = await adminClient
@@ -832,13 +879,11 @@ export async function autoModerateCommunityReview(
         p_review_id: params.reviewId,
         p_generation: flagRow.generation,
         p_input_hash: flagRow.input_hash,
-        p_verdict: isApprove ? 'authentic' : evaluation.verdict,
-        p_flag_category: (isApprove
-          ? null
-          : evaluation.flagCategory) as unknown as string,
-        p_include_in_rating: isApprove,
-        p_reason: (isApprove ? null : evaluation.reason) as unknown as string,
-        p_probability: isApprove ? 0 : 0.75,
+        p_verdict: commitVerdict,
+        p_flag_category: commitFlagCategory as unknown as string,
+        p_include_in_rating: commitIncludeInRating,
+        p_reason: commitReason as unknown as string,
+        p_probability: commitProbability,
         p_signals: {},
         p_detector: COMMUNITY_MODERATION_DETECTOR,
         p_detector_version: COMMUNITY_MODERATION_AUTO_VERSION,
@@ -870,7 +915,7 @@ export async function autoModerateCommunityReview(
     const committed = extractCommitVerdictRow(rpcData);
     if (!committed || !committed.applied) {
       return {
-        decision: evaluation.decision,
+        decision: finalDecision,
         applied: false,
         revalidated: false,
         review: params.review,
@@ -886,7 +931,7 @@ export async function autoModerateCommunityReview(
     const targetMasterId =
       committed.master_product_id ?? params.masterProductId ?? null;
     const targetItemId = committed.item_id ?? params.itemId ?? null;
-    if (isApprove && (targetMasterId || targetItemId)) {
+    if (commitIncludeInRating && (targetMasterId || targetItemId)) {
       await revalidateSubmittedReview(
         params.rateClient ??
           (adminClient.schema(
@@ -901,7 +946,7 @@ export async function autoModerateCommunityReview(
     }
 
     return {
-      decision: evaluation.decision,
+      decision: finalDecision,
       applied: true,
       revalidated,
       review: updatedReview,

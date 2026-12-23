@@ -2,10 +2,17 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, test } from 'node:test';
+import { NextRequest } from 'next/server';
 import type { ReviewItem } from '@/lib/rate-domain-core';
+import { isFilteredOutReview } from '@/lib/review-display';
+import {
+  handleAdminReviewsGet,
+  handleAdminReviewsPatch,
+} from '../admin-reviews-handler';
 import {
   COMMUNITY_MODERATION_AUTO_VERSION,
   COMMUNITY_MODERATION_DETECTOR,
+  REJECTED_AUTHOR_PENDING_REASON,
   autoModerateCommunityReview,
   evaluateCommunityReviewAutoModeration,
 } from '../community-review-moderation';
@@ -892,8 +899,9 @@ describe('community-review-moderation', () => {
     }
   });
 
-  test('queues resubmission when durable rejection exists after >24h deletion', async () => {
-    let rpcCalled = false;
+  test('commits suspicious verdict on resubmission when durable rejection exists after >24h deletion', async () => {
+    let capturedArgs: Record<string, unknown> | null = null;
+    const masterId = '22222222-2222-4222-8222-222222222222';
     const adminClient = makeMockAdminClient({
       flagRow: {
         generation: 1,
@@ -903,8 +911,21 @@ describe('community-review-moderation', () => {
       },
       deletedSubmissions: [],
       moderationRejections: [{ id: '88888888-8888-4888-8888-888888888888' }],
-      onRpc() {
-        rpcCalled = true;
+      rpcData: [
+        {
+          applied: true,
+          review_id: '11111111-1111-4111-8111-111111111111',
+          master_product_id: masterId,
+          item_id: null,
+          verdict: 'suspicious',
+          flag_category: null,
+          include_in_rating: false,
+          reason: REJECTED_AUTHOR_PENDING_REASON,
+          helpfulness_weight: 0,
+        },
+      ],
+      onRpc(_fn, args) {
+        capturedArgs = args;
       },
     });
 
@@ -913,16 +934,36 @@ describe('community-review-moderation', () => {
         reviewId: '11111111-1111-4111-8111-111111111111',
         review: makeReview(),
         userId: 'user-rejected-over-24h',
-        masterProductId: '22222222-2222-4222-8222-222222222222',
+        masterProductId: masterId,
         dbFlagVerdict: 'unanalyzed',
       },
       { adminClient }
     );
 
-    assert.equal(rpcCalled, false);
+    assert.ok(capturedArgs);
+    assert.equal(
+      (capturedArgs as Record<string, unknown>).p_verdict,
+      'suspicious'
+    );
+    assert.equal(
+      (capturedArgs as Record<string, unknown>).p_include_in_rating,
+      false
+    );
+    assert.equal(
+      (capturedArgs as Record<string, unknown>).p_flag_category,
+      null
+    );
+    assert.equal(
+      (capturedArgs as Record<string, unknown>).p_reason,
+      REJECTED_AUTHOR_PENDING_REASON
+    );
     assert.equal(result.decision, 'queue');
-    assert.equal(result.applied, false);
+    assert.equal(result.applied, true);
+    assert.equal(result.revalidated, false);
+    assert.equal(result.review.verdict, 'suspicious');
     assert.equal(result.review.include_in_rating, false);
+    assert.equal(result.review.reason, REJECTED_AUTHOR_PENDING_REASON);
+    assert.equal(isFilteredOutReview(result.review), true);
   });
 
   test('fails closed to queue when review_moderation_rejections query errors or table is missing', async () => {
@@ -957,7 +998,9 @@ describe('community-review-moderation', () => {
     assert.equal(rpcCalled, false);
     assert.equal(result.decision, 'queue');
     assert.equal(result.applied, false);
+    assert.equal(result.review.verdict, 'unanalyzed');
     assert.equal(result.review.include_in_rating, false);
+    assert.equal(isFilteredOutReview(result.review), false);
   });
 
   test('allows auto-approval when prior rejection tombstone was cleared (no active rows)', async () => {
@@ -1004,7 +1047,7 @@ describe('community-review-moderation', () => {
 
   test('resolves master_products.item_id when itemId is null to catch sibling-master rejections', async () => {
     let capturedFilter = '';
-    let rpcCalled = false;
+    let capturedArgs: Record<string, unknown> | null = null;
     const siblingItemId = '77777777-7777-4777-8777-777777777777';
     const masterBId = '22222222-2222-4222-8222-222222222222';
     const adminClient = makeMockAdminClient({
@@ -1016,11 +1059,24 @@ describe('community-review-moderation', () => {
       },
       masterRow: { slug: 'sibling-b', item_id: siblingItemId },
       moderationRejections: [{ id: '99999999-9999-4999-8999-999999999999' }],
+      rpcData: [
+        {
+          applied: true,
+          review_id: '11111111-1111-4111-8111-111111111111',
+          master_product_id: masterBId,
+          item_id: siblingItemId,
+          verdict: 'suspicious',
+          flag_category: null,
+          include_in_rating: false,
+          reason: REJECTED_AUTHOR_PENDING_REASON,
+          helpfulness_weight: 0,
+        },
+      ],
       onModerationRejectionsOr(filterExpr) {
         capturedFilter = filterExpr;
       },
-      onRpc() {
-        rpcCalled = true;
+      onRpc(_fn, args) {
+        capturedArgs = args;
       },
     });
 
@@ -1038,9 +1094,388 @@ describe('community-review-moderation', () => {
 
     assert.ok(capturedFilter.includes(`master_product_id.eq.${masterBId}`));
     assert.ok(capturedFilter.includes(`item_id.eq.${siblingItemId}`));
+    assert.ok(capturedArgs);
+    assert.equal(
+      (capturedArgs as Record<string, unknown>).p_verdict,
+      'suspicious'
+    );
+    assert.equal(
+      (capturedArgs as Record<string, unknown>).p_include_in_rating,
+      false
+    );
+    assert.equal(result.decision, 'queue');
+    assert.equal(result.applied, true);
+    assert.equal(isFilteredOutReview(result.review), true);
+  });
+
+  test('keeps rejected review hidden on edit to clean text and lists it in admin pending queue (#4662)', async () => {
+    let capturedArgs: Record<string, unknown> | null = null;
+    const reviewId = '11111111-1111-4111-8111-111111111111';
+    const masterId = '22222222-2222-4222-8222-222222222222';
+    const adminClient = makeMockAdminClient({
+      flagRow: {
+        generation: 2,
+        input_hash: 'hash-rejected-edit-clean',
+        verdict: 'unanalyzed',
+        include_in_rating: false,
+      },
+      moderationRejections: [{ id: '88888888-8888-4888-8888-888888888888' }],
+      rpcData: [
+        {
+          applied: true,
+          review_id: reviewId,
+          master_product_id: masterId,
+          item_id: null,
+          verdict: 'suspicious',
+          flag_category: null,
+          include_in_rating: false,
+          reason: REJECTED_AUTHOR_PENDING_REASON,
+          helpfulness_weight: 0,
+        },
+      ],
+      onRpc(_fn, args) {
+        capturedArgs = args;
+      },
+    });
+
+    const editResult = await autoModerateCommunityReview(
+      {
+        reviewId,
+        review: makeReview(),
+        userId: 'user-rejected-edit',
+        masterProductId: masterId,
+        dbFlagVerdict: 'unanalyzed',
+        allowAutoApprove: false,
+      },
+      { adminClient }
+    );
+
+    assert.ok(capturedArgs);
+    assert.equal(
+      (capturedArgs as Record<string, unknown>).p_verdict,
+      'suspicious'
+    );
+    assert.equal(
+      (capturedArgs as Record<string, unknown>).p_include_in_rating,
+      false
+    );
+    assert.equal(
+      (capturedArgs as Record<string, unknown>).p_flag_category,
+      null
+    );
+    assert.equal(
+      (capturedArgs as Record<string, unknown>).p_reason,
+      REJECTED_AUTHOR_PENDING_REASON
+    );
+    assert.equal(editResult.decision, 'queue');
+    assert.equal(editResult.applied, true);
+    assert.equal(editResult.review.verdict, 'suspicious');
+    assert.equal(editResult.review.include_in_rating, false);
+    assert.equal(editResult.review.reason, REJECTED_AUTHOR_PENDING_REASON);
+    // Hidden from other visitors on product pages.
+    assert.equal(isFilteredOutReview(editResult.review), true);
+
+    // Appears in admin pending queue (verdict = suspicious, include_in_rating = false).
+    let pendingVerdictFilter: unknown = null;
+    const queueClient = {
+      schema() {
+        return {
+          from(table: string) {
+            if (table === 'reviews') {
+              const rows = [
+                {
+                  id: reviewId,
+                  product_id: '33333333-3333-4333-8333-333333333333',
+                  item_id: null,
+                  author_name: 'Minh Quan',
+                  rating_star: 4,
+                  rating_exact: 4,
+                  comment: editResult.review.comment,
+                  verdict: null,
+                  variation: '256GB Black',
+                  created_at: '2026-12-23T00:00:00Z',
+                  edited_at: '2026-12-23T01:00:00Z',
+                  helpfulness_weight: 0,
+                  products: { cluster_id: masterId, item_id: null },
+                  review_points: [],
+                  review_flags: {
+                    generation: 2,
+                    input_hash: 'hash-rejected-edit-clean',
+                    verdict: editResult.review.verdict,
+                    flag_category: null,
+                    include_in_rating: editResult.review.include_in_rating,
+                    reason: editResult.review.reason,
+                    signals: {},
+                    detector: COMMUNITY_MODERATION_DETECTOR,
+                    detector_version: COMMUNITY_MODERATION_AUTO_VERSION,
+                    analyzed_at: '2026-12-23T01:00:00Z',
+                  },
+                },
+              ];
+              const result = Promise.resolve({ data: rows, error: null });
+              const chain: Record<string, unknown> = {
+                select: () => chain,
+                eq: () => chain,
+                in: (col: string, values: unknown) => {
+                  if (col === 'review_flags.verdict') {
+                    pendingVerdictFilter = values;
+                  }
+                  return chain;
+                },
+                order: () => chain,
+                limit: () => chain,
+                then: result.then.bind(result),
+              };
+              return chain;
+            }
+            return {
+              select: () => ({
+                in: () => Promise.resolve({ data: [], error: null }),
+              }),
+            };
+          },
+        };
+      },
+    } as unknown as PlacePhotosAdminClient;
+
+    const queueRes = await handleAdminReviewsGet(
+      new NextRequest(
+        'https://rate.vn/api/v1/rate/admin/reviews?status=pending'
+      ),
+      {
+        verifySecret: () => ({ configured: true, authorized: true }),
+        adminClient: queueClient,
+      }
+    );
+    assert.equal(queueRes.status, 200);
+    assert.deepEqual(pendingVerdictFilter, ['unanalyzed', 'suspicious']);
+    const queueBody = (await queueRes.json()) as {
+      ok: boolean;
+      data: { reviews: Array<{ id: string; verdict: string }> };
+    };
+    assert.equal(queueBody.ok, true);
+    assert.equal(queueBody.data.reviews[0]?.id, reviewId);
+    assert.equal(queueBody.data.reviews[0]?.verdict, 'suspicious');
+  });
+
+  test('keeps rejected review hidden even when edited to low-effort text blocked by trust gate (#4662)', async () => {
+    let capturedArgs: Record<string, unknown> | null = null;
+    const masterId = '22222222-2222-4222-8222-222222222222';
+    const adminClient = makeMockAdminClient({
+      flagRow: {
+        generation: 2,
+        input_hash: 'hash-rejected-edit-short',
+        verdict: 'unanalyzed',
+        include_in_rating: false,
+      },
+      storedReview: {
+        author_name: 'Minh Quan',
+        rating_star: 5,
+        rating_exact: 5,
+        comment: 'Ok',
+        verdict: null,
+        variation: null,
+      },
+      moderationRejections: [{ id: '88888888-8888-4888-8888-888888888888' }],
+      rpcData: [
+        {
+          applied: true,
+          review_id: '11111111-1111-4111-8111-111111111111',
+          master_product_id: masterId,
+          item_id: null,
+          verdict: 'suspicious',
+          flag_category: null,
+          include_in_rating: false,
+          reason: REJECTED_AUTHOR_PENDING_REASON,
+          helpfulness_weight: 0,
+        },
+      ],
+      onRpc(_fn, args) {
+        capturedArgs = args;
+      },
+    });
+
+    const result = await autoModerateCommunityReview(
+      {
+        reviewId: '11111111-1111-4111-8111-111111111111',
+        review: makeReview({ comment: 'Ok' }),
+        userId: 'user-rejected-short-edit',
+        masterProductId: masterId,
+        dbFlagVerdict: 'unanalyzed',
+        allowAutoApprove: false,
+      },
+      { adminClient }
+    );
+
+    assert.ok(capturedArgs);
+    assert.equal(
+      (capturedArgs as Record<string, unknown>).p_verdict,
+      'suspicious'
+    );
+    assert.equal(
+      (capturedArgs as Record<string, unknown>).p_include_in_rating,
+      false
+    );
+    assert.equal(result.decision, 'queue');
+    assert.equal(result.applied, true);
+    assert.equal(isFilteredOutReview(result.review), true);
+  });
+
+  test('admin approval makes previously hidden review visible again (#4662)', async () => {
+    const reviewId = '11111111-1111-4111-8111-111111111111';
+    const masterId = '22222222-2222-4222-8222-222222222222';
+    const adminClient = makeMockAdminClient({
+      rpcData: [
+        {
+          applied: true,
+          review_id: reviewId,
+          master_product_id: masterId,
+          item_id: null,
+          verdict: 'authentic',
+          flag_category: null,
+          include_in_rating: true,
+          reason: null,
+          helpfulness_weight: 1,
+        },
+      ],
+    });
+
+    const patchRes = await handleAdminReviewsPatch(
+      new NextRequest('https://rate.vn/api/v1/rate/admin/reviews', {
+        method: 'PATCH',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          reviewId,
+          action: 'approve',
+          generation: 2,
+          inputHash: 'hash-rejected-edit-clean',
+        }),
+      }),
+      {
+        verifySecret: () => ({ configured: true, authorized: true }),
+        adminClient,
+        revalidate: () => {},
+      }
+    );
+
+    assert.equal(patchRes.status, 200);
+    const body = (await patchRes.json()) as {
+      ok: boolean;
+      data: {
+        review: {
+          verdict: 'authentic';
+          include_in_rating: boolean;
+          helpfulness_weight: number;
+        };
+      };
+    };
+    assert.equal(body.ok, true);
+    assert.equal(body.data.review.verdict, 'authentic');
+    assert.equal(body.data.review.include_in_rating, true);
+    assert.equal(isFilteredOutReview(body.data.review), false);
+  });
+
+  test('edit with no prior rejection stays unanalyzed pending and publicly visible (#4662)', async () => {
+    let rpcCalled = false;
+    const adminClient = makeMockAdminClient({
+      flagRow: {
+        generation: 2,
+        input_hash: 'hash-clean-edit-no-rejection',
+        verdict: 'unanalyzed',
+        include_in_rating: false,
+      },
+      moderationRejections: [],
+      onRpc() {
+        rpcCalled = true;
+      },
+    });
+
+    const result = await autoModerateCommunityReview(
+      {
+        reviewId: '11111111-1111-4111-8111-111111111111',
+        review: makeReview(),
+        userId: 'user-never-rejected',
+        masterProductId: '22222222-2222-4222-8222-222222222222',
+        dbFlagVerdict: 'unanalyzed',
+        allowAutoApprove: false,
+      },
+      { adminClient }
+    );
+
     assert.equal(rpcCalled, false);
     assert.equal(result.decision, 'queue');
     assert.equal(result.applied, false);
+    assert.equal(result.review.verdict, 'unanalyzed');
+    assert.equal(result.review.include_in_rating, false);
+    assert.equal(isFilteredOutReview(result.review), false);
+  });
+
+  test('fails open on edit when rejection table or verdict RPC is missing (#4662)', async () => {
+    let editRpcCalled = false;
+    const missingTableClient = makeMockAdminClient({
+      flagRow: {
+        generation: 2,
+        input_hash: 'hash-edit-missing-table',
+        verdict: 'unanalyzed',
+        include_in_rating: false,
+      },
+      moderationRejectionsError: {
+        code: '42P01',
+        message: 'relation "rate.review_moderation_rejections" does not exist',
+      },
+      onRpc() {
+        editRpcCalled = true;
+      },
+    });
+
+    const missingTableResult = await autoModerateCommunityReview(
+      {
+        reviewId: '11111111-1111-4111-8111-111111111111',
+        review: makeReview(),
+        userId: 'user-edit-missing-table',
+        masterProductId: '22222222-2222-4222-8222-222222222222',
+        dbFlagVerdict: 'unanalyzed',
+        allowAutoApprove: false,
+      },
+      { adminClient: missingTableClient }
+    );
+
+    assert.equal(editRpcCalled, false);
+    assert.equal(missingTableResult.decision, 'queue');
+    assert.equal(missingTableResult.applied, false);
+    assert.equal(missingTableResult.review.verdict, 'unanalyzed');
+    assert.equal(isFilteredOutReview(missingTableResult.review), false);
+
+    const missingRpcClient = makeMockAdminClient({
+      flagRow: {
+        generation: 2,
+        input_hash: 'hash-edit-missing-rpc',
+        verdict: 'unanalyzed',
+        include_in_rating: false,
+      },
+      moderationRejections: [{ id: '88888888-8888-4888-8888-888888888888' }],
+      rpcError: {
+        code: 'PGRST202',
+        message:
+          'Could not find the function rate.commit_community_review_verdict',
+      },
+    });
+
+    const missingRpcResult = await autoModerateCommunityReview(
+      {
+        reviewId: '11111111-1111-4111-8111-111111111111',
+        review: makeReview(),
+        userId: 'user-edit-missing-rpc',
+        masterProductId: '22222222-2222-4222-8222-222222222222',
+        dbFlagVerdict: 'unanalyzed',
+        allowAutoApprove: false,
+      },
+      { adminClient: missingRpcClient }
+    );
+
+    assert.equal(missingRpcResult.decision, 'skipped');
+    assert.equal(missingRpcResult.applied, false);
+    assert.equal(missingRpcResult.review.verdict, 'unanalyzed');
   });
 
   test('regression #342: crawl analyzer still preserves rate-community-guard detector', () => {
