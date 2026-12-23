@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { describe, test } from 'node:test';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -8,6 +9,7 @@ import viMessages from '../../../../locales/vi.json';
 import { pickClientMessages } from '../../../lib/client-messages';
 import type { ReviewItem } from '../../../lib/rate-domain';
 import JReviewsSection, { type JReviewsSectionProps } from '../JReviewsSection';
+import JReviewsSsrFacade from '../JReviewsSsrFacade';
 
 type Locale = 'vi' | 'en';
 const LOCALES: readonly Locale[] = ['vi', 'en'];
@@ -46,7 +48,8 @@ function makeReview(
 
 function renderSummary(
   locale: Locale,
-  overrides: Partial<JReviewsSectionProps> = {}
+  overrides: Partial<JReviewsSectionProps> = {},
+  Component: React.ComponentType<JReviewsSectionProps> = JReviewsSection
 ): string {
   const full = locale === 'en' ? enMessages : viMessages;
   const messages = pickClientMessages(
@@ -109,7 +112,7 @@ function renderSummary(
     React.createElement(
       Provider,
       { locale, messages, timeZone: 'Asia/Ho_Chi_Minh' },
-      React.createElement(JReviewsSection, props)
+      React.createElement(Component, props)
     )
   );
 }
@@ -223,5 +226,290 @@ describe('ReHub dual review summary breakdown (#3428)', () => {
       false,
       'criteria grid expands to multi-column when buyer column is full width'
     );
+  });
+
+  test('enforces zero-overlap CSS guards and stacked column headers in _product.scss (#4674)', () => {
+    const productScss = readFileSync(
+      new URL('../../../app/style/scss/_product.scss', import.meta.url),
+      'utf8'
+    );
+
+    assert.match(
+      productScss,
+      /\.rate-rehub-col-head\s*\{[\s\S]*?display:\s*flex;[\s\S]*?flex-direction:\s*column;[\s\S]*?align-items:\s*flex-start;[\s\S]*?gap:\s*0\.375rem;[\s\S]*?padding-bottom:\s*0\.625rem;/,
+      '_product.scss stacks .rate-rehub-col-head consistently so buyer and expert underlines align horizontally'
+    );
+
+    assert.match(
+      productScss,
+      /\.rate-rv-crit-head\s*\{[\s\S]*?display:\s*flex;[\s\S]*?align-items:\s*center;[\s\S]*?justify-content:\s*space-between;[\s\S]*?gap:\s*0\.75rem;[\s\S]*?min-width:\s*0;[\s\S]*?>\s*:not\(\.rate-rv-crit-label\)\s*\{[\s\S]*?flex-shrink:\s*0;[\s\S]*?white-space:\s*nowrap;/,
+      '_product.scss hardens .rate-rv-crit-head so label and right-hand star/value never overlap'
+    );
+
+    assert.match(
+      productScss,
+      /\.rate-rv-crit-label\s*\{[\s\S]*?min-width:\s*0;[\s\S]*?flex:\s*1 1 auto;[\s\S]*?overflow-wrap:\s*break-word;/,
+      '_product.scss allows .rate-rv-crit-label to wrap cleanly inside narrow containers'
+    );
+  });
+
+  test('omits sm:grid-cols-2 inside split criteria columns and uses short "-" emptyLabel in SSR/client parity (#4674)', () => {
+    for (const locale of LOCALES) {
+      const overrides: Partial<JReviewsSectionProps> = {
+        categorySlug: 'cafes',
+        reviewCategorySlug: 'cafes',
+        isAutomatedBenchmarkOnly: true,
+        expertRating: 4.0,
+        expertReviewSummary: null,
+        expertCitations: [
+          {
+            id: 'cit-auto',
+            sourceSlug: 'rate-automated-benchmark',
+            sourceName: 'Rate Automated Benchmark',
+            sourceDomain: 'rate.vn',
+            sourceKind: 'public_telemetry',
+            sourceUrl: 'https://rate.vn/methodology',
+            rawScore: 8.0,
+            rawScaleMax: 10,
+            normalizedScore5: 4.0,
+            normalizedScore10: 8.0,
+            testedVariantNote: null,
+            publishedAt: '2026-12-01T00:00:00Z',
+          },
+        ],
+        expertCriteriaScores: { location: 8.4 },
+        authenticReviewCount: 1,
+        reviews: [
+          makeReview('11111111-1111-4111-8111-111111111199', {
+            criteria_ratings: { service_attitude: 5 },
+          }),
+        ],
+      };
+
+      for (const [surface, Component] of [
+        ['JReviewsSection', JReviewsSection],
+        ['JReviewsSsrFacade', JReviewsSsrFacade],
+      ] as const) {
+        const html = renderSummary(locale, overrides, Component);
+        const criteriaGrids = [
+          ...html.matchAll(/class="([^"]*rate-rv-criteria-grid[^"]*)"/g),
+        ].map((m) => m[1]!);
+
+        assert.equal(
+          criteriaGrids.length,
+          2,
+          `${locale} ${surface}: renders both buyer and automated-benchmark criteria grids`
+        );
+        for (const cls of criteriaGrids) {
+          assert.equal(
+            cls.includes('sm:grid-cols-2'),
+            false,
+            `${locale} ${surface}: split criteria grid must not use sm:grid-cols-2 (${cls})`
+          );
+          assert.ok(
+            cls.includes('grid-cols-1') && cls.includes('gap-y-[8px]'),
+            `${locale} ${surface}: split criteria grid uses single-column stack (${cls})`
+          );
+        }
+
+        // Individual unrated criteria rows use short "-" instead of verbose "Chưa có đánh giá" / "Not rated yet"
+        const buyerCritMatch = html.match(
+          /data-testid="review-criteria"[\s\S]*?(?=data-testid="review-summary-expert")/
+        );
+        assert.ok(
+          buyerCritMatch,
+          `${locale} ${surface}: renders buyer criteria`
+        );
+        assert.ok(
+          buyerCritMatch[0].includes('is-empty">-</span>'),
+          `${locale} ${surface}: unrated criterion row renders short "-"`
+        );
+        assert.equal(
+          buyerCritMatch[0].includes('Chưa có đánh giá') ||
+            buyerCritMatch[0].includes('Not rated yet'),
+          false,
+          `${locale} ${surface}: unrated criterion row must not repeat verbose empty label`
+        );
+      }
+    }
+  });
+
+  test('hides empty ghost criteria bars when 0 user reviews while keeping objective automated-benchmark criteria intact (#4674)', () => {
+    const expectedEmpty: Record<Locale, string> = {
+      vi: viMessages.reviews.summaryEmpty,
+      en: enMessages.reviews.summaryEmpty,
+    };
+
+    for (const locale of LOCALES) {
+      const overrides: Partial<JReviewsSectionProps> = {
+        categorySlug: 'cafes',
+        reviewCategorySlug: 'cafes',
+        averageRating: 0,
+        userRatingWeighted: null,
+        ratingScore: null,
+        isAutomatedBenchmarkOnly: true,
+        expertRating: 4.0,
+        expertReviewSummary: null,
+        expertCitations: [
+          {
+            id: 'cit-auto-empty',
+            sourceSlug: 'rate-automated-benchmark',
+            sourceName: 'Rate Automated Benchmark',
+            sourceDomain: 'rate.vn',
+            sourceKind: 'public_telemetry',
+            sourceUrl: 'https://rate.vn/methodology',
+            rawScore: 8.0,
+            rawScaleMax: 10,
+            normalizedScore5: 4.0,
+            normalizedScore10: 8.0,
+            testedVariantNote: null,
+            publishedAt: '2026-12-01T00:00:00Z',
+          },
+        ],
+        expertCriteriaScores: { location: 8.4 },
+        authenticReviewCount: 0,
+        ignoredReviewCount: 0,
+        reviews: [],
+        starCounts: { 5: 0, 4: 0, 3: 0, 2: 0, 1: 0, total: 0 },
+      };
+
+      for (const [surface, Component] of [
+        ['JReviewsSection', JReviewsSection],
+        ['JReviewsSsrFacade', JReviewsSsrFacade],
+      ] as const) {
+        const html = renderSummary(locale, overrides, Component);
+
+        assert.equal(
+          html.includes('data-testid="review-criteria"'),
+          false,
+          `${locale} ${surface}: hides empty ghost buyer criteria bars when all scores are null`
+        );
+        assert.ok(
+          html.includes('data-testid="review-buyer-criteria-empty"'),
+          `${locale} ${surface}: renders clean muted empty-state message in buyer column`
+        );
+        assert.ok(
+          html.includes(expectedEmpty[locale]),
+          `${locale} ${surface}: renders localized summaryEmpty copy`
+        );
+        assert.ok(
+          html.includes('data-testid="automated-benchmark-objective-criteria"'),
+          `${locale} ${surface}: keeps automated-benchmark objective criteria in right column intact`
+        );
+        assert.equal(
+          html.includes('data-testid="review-star-histogram"'),
+          false,
+          `${locale} ${surface}: omits star histogram when 0 user reviews`
+        );
+      }
+    }
+  });
+
+  test('preserves interactive product-points criteria filter buttons when reviews lack per-criterion scores (#4674)', () => {
+    for (const [surface, Component] of [
+      ['JReviewsSection', JReviewsSection],
+      ['JReviewsSsrFacade', JReviewsSsrFacade],
+    ] as const) {
+      const html = renderSummary(
+        'en',
+        {
+          averageRating: 0,
+          userRatingWeighted: null,
+          ratingScore: null,
+          authenticReviewCount: 0,
+          ignoredReviewCount: 0,
+          reviews: [],
+          starCounts: { 5: 0, 4: 0, 3: 0, 2: 0, 1: 0, total: 0 },
+          productPoints: [
+            {
+              id: 'pt-cam-1',
+              criterion_key: 'camera',
+              kind: 'pro',
+              label: 'Sharp telephoto zoom',
+              support: 4,
+              reviewer_count: 12,
+              has_expert: false,
+              method: 'ai',
+              updated_at: '2026-12-01T00:00:00Z',
+            },
+          ],
+          productPointsReviewCount: 12,
+        },
+        Component
+      );
+
+      assert.ok(
+        html.includes('data-testid="jreviews-criterion-camera"'),
+        `${surface}: keeps product-points criterion filter button even when criterion score is null`
+      );
+      assert.equal(
+        html.includes('data-testid="review-buyer-criteria-empty"'),
+        false,
+        `${surface}: does not replace product-points filter buttons with empty state`
+      );
+    }
+  });
+
+  test('omits ghost criteria bars without printing summaryEmpty when buyer star reviews exist without criteria_ratings (#4674)', () => {
+    for (const locale of LOCALES) {
+      const overrides: Partial<JReviewsSectionProps> = {
+        categorySlug: 'cafes',
+        reviewCategorySlug: 'cafes',
+        averageRating: 4.5,
+        userRatingWeighted: 4.5,
+        ratingScore: 4.5,
+        isAutomatedBenchmarkOnly: true,
+        expertRating: 4.0,
+        expertReviewSummary: null,
+        expertCitations: [
+          {
+            id: 'cit-auto-stars-only',
+            sourceSlug: 'rate-automated-benchmark',
+            sourceName: 'Rate Automated Benchmark',
+            sourceDomain: 'rate.vn',
+            sourceKind: 'public_telemetry',
+            sourceUrl: 'https://rate.vn/methodology',
+            rawScore: 8.0,
+            rawScaleMax: 10,
+            normalizedScore5: 4.0,
+            normalizedScore10: 8.0,
+            testedVariantNote: null,
+            publishedAt: '2026-12-01T00:00:00Z',
+          },
+        ],
+        expertCriteriaScores: { location: 8.4 },
+        authenticReviewCount: 1,
+        ignoredReviewCount: 0,
+        reviews: [
+          makeReview('11111111-1111-4111-8111-111111111188', {
+            rating_star: 5,
+            criteria_ratings: {},
+          }),
+        ],
+        starCounts: { 5: 1, 4: 0, 3: 0, 2: 0, 1: 0, total: 1 },
+      };
+
+      for (const [surface, Component] of [
+        ['JReviewsSection', JReviewsSection],
+        ['JReviewsSsrFacade', JReviewsSsrFacade],
+      ] as const) {
+        const html = renderSummary(locale, overrides, Component);
+
+        assert.equal(
+          html.includes('data-testid="review-criteria"'),
+          false,
+          `${locale} ${surface}: hides empty ghost criteria bars when reviews have no criteria_ratings`
+        );
+        assert.equal(
+          html.includes('data-testid="review-buyer-criteria-empty"'),
+          false,
+          `${locale} ${surface}: must not claim "No reviews yet." under a real buyer rating`
+        );
+        assert.ok(
+          html.includes('data-testid="automated-benchmark-objective-criteria"'),
+          `${locale} ${surface}: keeps objective automated-benchmark criteria intact`
+        );
+      }
+    }
   });
 });
