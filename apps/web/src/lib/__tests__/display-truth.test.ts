@@ -198,7 +198,6 @@ for (const locale of LOCALES) {
     ['homePage', 'radarGenuineTitle'],
     ['merchants', 'mdRadarLine'],
     ['homePage', 'radarHomeBadge'],
-    ['inspect', 'radarSectionBadge'],
     ['merchants', 'profileRadarBadge'],
     ['compare', 'radarRowTitle'],
     ['compare', 'radarRowMatrixTitle'],
@@ -1525,8 +1524,8 @@ for (const locale of LOCALES) {
   });
   assert.ok(
     pricedAnalyzedHtml.includes(formatPercent(87.5, locale)) &&
-      pricedAnalyzedHtml.includes('bg-status-warn-bg') &&
-      pricedAnalyzedHtml.includes('text-status-warn-fg') &&
+      pricedAnalyzedHtml.includes('bg-ink-warning') &&
+      pricedAnalyzedHtml.includes('bg-ink-success') &&
       !pricedAnalyzedHtml.includes('bg-warning bg-opacity-10') &&
       pricedAnalyzedHtml.includes(watchlistMsgs.btnWatch!),
     `${locale}: analyzed priced inspect view renders percentages, accessible warning contrast, and PriceWatchButton`
@@ -1534,9 +1533,9 @@ for (const locale of LOCALES) {
 }
 assert.ok(
   !deepInspectWorkspace.includes('bg-warning bg-opacity-10') &&
-    deepInspectWorkspace.includes('bg-status-warn-bg') &&
-    deepInspectWorkspace.includes('text-status-warn-fg'),
-  'DeepInspectWorkspace.tsx must use bg-status-warn-bg and text-status-warn-fg for dark-theme WCAG AA contrast'
+    deepInspectWorkspace.includes('bg-ink-warning') &&
+    deepInspectWorkspace.includes('text-ink-warning'),
+  'DeepInspectWorkspace.tsx must use semantic ink-warning tokens for dark-theme WCAG AA contrast'
 );
 
 for (const locale of LOCALES) {

@@ -1767,6 +1767,46 @@ export function hasAnalyzedInspectReviews(
   return total != null && Math.floor(total) > 0;
 }
 
+function resolveInspectRiskLevelKey(
+  score: number
+): 'riskLevelSafe' | 'riskLevelLow' | 'riskLevelCaution' | 'riskLevelHigh' {
+  if (score < 10) return 'riskLevelSafe';
+  if (score < 20) return 'riskLevelLow';
+  if (score < 50) return 'riskLevelCaution';
+  return 'riskLevelHigh';
+}
+
+function resolveInspectReviewBarWidths(
+  reviewSummary:
+    | {
+        authentic_pct?: unknown;
+        suspicious_pct?: unknown;
+        fake_pct?: unknown;
+      }
+    | null
+    | undefined
+): { authenticPct: number; suspiciousPct: number; fakePct: number } {
+  const authentic = clampInspectPercent(reviewSummary?.authentic_pct);
+  const suspicious = clampInspectPercent(reviewSummary?.suspicious_pct);
+  const fake = clampInspectPercent(reviewSummary?.fake_pct);
+  const sum = authentic + suspicious + fake;
+  if (sum <= 0) {
+    return { authenticPct: 0, suspiciousPct: 0, fakePct: 0 };
+  }
+  if (sum <= 100) {
+    return {
+      authenticPct: Math.round(authentic * 10) / 10,
+      suspiciousPct: Math.round(suspicious * 10) / 10,
+      fakePct: Math.round(fake * 10) / 10,
+    };
+  }
+  return {
+    authenticPct: Math.round((authentic / sum) * 1000) / 10,
+    suspiciousPct: Math.round((suspicious / sum) * 1000) / 10,
+    fakePct: Math.round((fake / sum) * 1000) / 10,
+  };
+}
+
 export function resolveInspectReviewTaxonomyDisplay(
   reviewSummary:
     | {
@@ -2602,6 +2642,7 @@ export default function DeepInspectWorkspace({
     reviewSummary,
     locale
   );
+  const reviewBarWidths = resolveInspectReviewBarWidths(reviewSummary);
   const verdictPrices = resolveInspectPriceVerdictPrices({
     matchedOffer,
     allOffers: result?.allOffers,
@@ -3415,19 +3456,42 @@ export default function DeepInspectWorkspace({
                       className="p-[20px] shadow-xs sm:p-[24px]"
                       data-testid="inspect-price-verdict-card"
                     >
-                      <div className="mb-[16px] flex flex-wrap items-center justify-between gap-[8px]">
-                        <h2 className="m-[0px]! flex items-center gap-[8px] text-[18px]! leading-[1.3]! font-bold! text-fg-primary!">
-                          <InspectIcon
-                            name="graphDownArrow"
-                            aria-hidden="true"
-                            className="shrink-0 text-ink-primary"
-                          />
-                          <span>{t('verdictTitle')}</span>
-                        </h2>
+                      <h2 className="mt-[0px]! mb-[12px]! flex items-center gap-[8px] text-[18px]! leading-[1.3]! font-bold! text-fg-primary!">
+                        <InspectIcon
+                          name="graphDownArrow"
+                          aria-hidden="true"
+                          className="shrink-0 text-ink-primary"
+                        />
+                        <span>{t('verdictTitle')}</span>
+                      </h2>
+
+                      <div className="flex flex-wrap items-baseline gap-x-[12px] gap-y-[8px]">
+                        <span
+                          className={`rate-tabular text-[26px] leading-[1.15] font-bold sm:text-[30px] ${
+                            verdictPrices.currentPriceVnd > 0
+                              ? 'text-ink-danger'
+                              : 'text-fg-secondary'
+                          }`}
+                        >
+                          {formatInspectPriceVndOrDash(
+                            verdictPrices.currentPriceVnd,
+                            locale,
+                            inspectCurrency
+                          )}
+                        </span>
+                        {verdictPrices.claimedOriginalVnd > 0 && (
+                          <span className="rate-tabular text-[15px] font-medium text-fg-secondary line-through">
+                            {formatInspectPriceVndOrDash(
+                              verdictPrices.claimedOriginalVnd,
+                              locale,
+                              inspectCurrency
+                            )}
+                          </span>
+                        )}
                         {offerImplausiblyLow ? (
                           <Badge
                             variant="warning"
-                            className="max-w-full text-left whitespace-normal"
+                            className="max-w-full self-center text-left whitespace-normal"
                             data-testid="inspect-implausibly-low"
                             title={t('implausiblyLowTitle')}
                           >
@@ -3440,7 +3504,7 @@ export default function DeepInspectWorkspace({
                         ) : discount?.verdict === 'fake_discount' ? (
                           <Badge
                             variant="danger"
-                            className="max-w-full text-left whitespace-normal"
+                            className="max-w-full self-center text-left whitespace-normal"
                           >
                             <InspectIcon
                               name="exclamationTriangleFill"
@@ -3451,7 +3515,7 @@ export default function DeepInspectWorkspace({
                         ) : discount?.verdict === 'suspicious_discount' ? (
                           <Badge
                             variant="warning"
-                            className="max-w-full text-left whitespace-normal"
+                            className="max-w-full self-center text-left whitespace-normal"
                           >
                             <InspectIcon
                               name="exclamationTriangleFill"
@@ -3465,7 +3529,7 @@ export default function DeepInspectWorkspace({
                         ) : discount ? (
                           <Badge
                             variant="success"
-                            className="max-w-full text-left whitespace-normal"
+                            className="max-w-full self-center text-left whitespace-normal"
                           >
                             <InspectIcon
                               name="checkCircleFill"
@@ -3476,7 +3540,7 @@ export default function DeepInspectWorkspace({
                         ) : matchedOfferUnavailable ? (
                           <Badge
                             variant="secondary"
-                            className="max-w-full text-left whitespace-normal"
+                            className="max-w-full self-center text-left whitespace-normal"
                             data-testid="inspect-unavailable"
                             title={tOffers('offersUnavailableTitle')}
                           >
@@ -3487,267 +3551,99 @@ export default function DeepInspectWorkspace({
                         ) : null}
                       </div>
 
-                      <div className="grid grid-cols-1 gap-[12px] sm:grid-cols-2 md:grid-cols-4">
-                        <div>
-                          <div className="h-full rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated p-[14px]">
-                            <div className="mb-[4px] text-[13px] text-fg-secondary">
-                              {t('currentPriceLabel')}
-                            </div>
-                            <div
-                              className={`rate-tabular mb-[0px] text-[18px] font-bold ${
-                                verdictPrices.currentPriceVnd > 0
-                                  ? 'text-ink-danger'
-                                  : 'text-fg-secondary'
-                              }`}
-                            >
-                              {formatInspectPriceVndOrDash(
-                                verdictPrices.currentPriceVnd,
-                                locale,
-                                inspectCurrency
-                              )}
-                            </div>
-                          </div>
-                        </div>
-
-                        <div>
-                          <div className="h-full rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated p-[14px]">
-                            <div className="mb-[4px] text-[13px] text-fg-secondary">
-                              {t('claimedOriginalLabel')}
-                            </div>
-                            <div
-                              className={`rate-tabular mb-[0px] text-[15px] font-semibold text-fg-secondary${
-                                verdictPrices.claimedOriginalVnd > 0
-                                  ? ' line-through'
-                                  : ''
-                              }`}
-                            >
-                              {formatInspectPriceVndOrDash(
-                                verdictPrices.claimedOriginalVnd,
-                                locale,
-                                inspectCurrency
-                              )}
-                            </div>
-                          </div>
-                        </div>
-
-                        <div>
-                          <div className="h-full rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated p-[14px]">
-                            <div className="mb-[4px] text-[13px] text-fg-secondary">
-                              {t('historicalLowLabel')}
-                            </div>
-                            <div
-                              className={`rate-tabular mb-[0px] text-[15px] font-bold ${
-                                verdictPrices.historicalLowVnd > 0
-                                  ? 'text-ink-success'
-                                  : 'text-fg-secondary'
-                              }`}
-                            >
-                              {formatInspectPriceVndOrDash(
-                                verdictPrices.historicalLowVnd,
-                                locale,
-                                inspectCurrency
-                              )}
-                            </div>
-                          </div>
-                        </div>
-
-                        <div>
-                          <div className="h-full rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated p-[14px]">
-                            <div className="mb-[4px] text-[13px] text-fg-secondary">
-                              {t('historicalHighLabel')}
-                            </div>
-                            <div
-                              className={`rate-tabular mb-[0px] text-[15px] font-bold ${
-                                verdictPrices.historicalHighVnd > 0
-                                  ? 'text-fg-primary'
-                                  : 'text-fg-secondary'
-                              }`}
-                            >
-                              {formatInspectPriceVndOrDash(
-                                verdictPrices.historicalHighVnd,
-                                locale,
-                                inspectCurrency
-                              )}
-                            </div>
-                          </div>
-                        </div>
-                      </div>
-
                       {discount?.explanation && (
-                        <div
-                          className={`mt-[16px] rounded-[10px] border-[1px] border-solid p-[14px] text-[13px] font-medium ${
-                            discount.verdict === 'fake_discount'
-                              ? 'border-status-bad-fg/25 bg-status-bad-bg text-status-bad-fg'
-                              : discount.verdict === 'suspicious_discount'
-                                ? 'border-status-warn-fg/25 bg-status-warn-bg text-status-warn-fg'
-                                : 'border-status-good-fg/25 bg-status-good-bg text-status-good-fg'
-                          }`}
-                        >
-                          <strong>
-                            {
-                              discountVerdictCopy(tVerdict, discount, locale)
-                                .label
-                            }
-                            :
-                          </strong>{' '}
+                        <p className="mt-[8px] mb-[0px]! text-[13px] leading-[1.5] text-fg-secondary">
                           {
                             discountVerdictCopy(tVerdict, discount, locale)
                               .explanation
                           }
-                        </div>
+                        </p>
                       )}
 
-                      {/* 3-Column EU Omnibus 30-Day Floor Audit & 90-Day Cycle (#1863) */}
-                      {inspectOmnibusCopy && inspectOmnibusState && (
-                        <div
-                          className="mt-[16px] rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated p-[16px]"
-                          data-testid="inspect-omnibus-audit-card"
-                        >
-                          <div className="mb-[8px] flex flex-wrap items-center justify-between gap-[8px]">
-                            <div>
-                              <h3 className="mt-[0px]! mb-[4px]! flex items-center gap-[8px] text-[15px]! leading-[1.3]! font-bold! text-fg-primary!">
-                                <InspectIcon
-                                  name="shieldCheck"
-                                  aria-hidden="true"
-                                  className="shrink-0 text-ink-primary"
-                                />
-                                <span>{inspectOmnibusCopy.cardTitle}</span>
-                              </h3>
-                              <div className="text-[13px] text-fg-secondary">
-                                {inspectOmnibusState.listingScoped &&
-                                explicitMatchedOffer
-                                  ? (() => {
-                                      const resolvedMerchantName =
-                                        explicitMatchedOffer.merchant?.name ||
-                                        merchant?.name ||
-                                        t('unknownShop');
-                                      const scopeParts = t(
-                                        'omnibusScopeListing',
-                                        {
-                                          merchant: '\u0000',
-                                          platform:
-                                            resolveInspectOfferPlatform(
-                                              explicitMatchedOffer
-                                            ).toUpperCase(),
-                                        }
-                                      ).split('\u0000');
-                                      return (
-                                        <>
-                                          {scopeParts[0]}
-                                          <ContentText
-                                            text={resolvedMerchantName}
-                                            locale={locale}
-                                          />
-                                          {scopeParts[1] ?? ''}
-                                        </>
-                                      );
-                                    })()
-                                  : t('omnibusScopeProduct')}
-                              </div>
-                            </div>
-                            <Badge
-                              data-testid="inspect-omnibus-window-badge"
-                              variant={
-                                inspectOmnibusCopy.statusBadgeTone === 'good'
-                                  ? 'success'
-                                  : inspectOmnibusCopy.statusBadgeTone === 'bad'
-                                    ? 'danger'
-                                    : inspectOmnibusCopy.statusBadgeTone ===
-                                        'warn'
-                                      ? 'warning'
-                                      : 'secondary'
-                              }
-                              className="max-w-full text-left whitespace-normal"
-                            >
-                              {inspectOmnibusCopy.statusBadgeText}
-                            </Badge>
+                      <div className="mt-[16px] grid grid-cols-1 gap-[10px] sm:grid-cols-3">
+                        <div className="rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated px-[12px] py-[10px]">
+                          <div className="mb-[2px] text-[12px] text-fg-secondary">
+                            {inspectOmnibusCopy &&
+                            inspectOmnibusState &&
+                            inspectOmnibusState.audit.windowStatus !==
+                              'omnibus_30d_certified' &&
+                            inspectOmnibusCopy.floorPriceText !== '-'
+                              ? inspectOmnibusCopy.colFloorTitle
+                              : t('statFloor30dLabel')}
                           </div>
-
-                          <div className="mt-[12px] grid grid-cols-1 gap-[12px] md:grid-cols-3">
-                            <div>
-                              <div className="h-full rounded-[10px] border-[1px] border-solid border-border-subtle bg-surface p-[14px]">
-                                <div className="mb-[4px] text-[13px] text-fg-secondary">
-                                  {inspectOmnibusCopy.colCurrentTitle}
-                                </div>
-                                <div className="mb-[4px] flex flex-wrap items-center gap-[8px]">
-                                  <span className="rate-tabular text-[15px] font-bold text-ink-danger">
-                                    {inspectOmnibusCopy.currentPriceText}
-                                  </span>
-                                  {inspectOmnibusCopy.claimedBadgeText && (
-                                    <Badge variant="warning">
-                                      {inspectOmnibusCopy.claimedBadgeText}
-                                    </Badge>
-                                  )}
-                                </div>
-                                <div
-                                  className={`text-[13px] ${
-                                    inspectOmnibusCopy.currentSubTone === 'bad'
-                                      ? 'font-semibold text-ink-danger'
-                                      : inspectOmnibusCopy.currentSubTone ===
-                                          'good'
-                                        ? 'text-ink-success'
-                                        : 'text-fg-secondary'
-                                  }`}
-                                >
-                                  {inspectOmnibusCopy.currentSubText}
-                                </div>
+                          <div
+                            className={`rate-tabular text-[15px] font-bold ${
+                              inspectOmnibusCopy &&
+                              inspectOmnibusCopy.floorPriceText !== '-'
+                                ? 'text-fg-primary'
+                                : 'text-fg-secondary'
+                            }`}
+                          >
+                            {inspectOmnibusCopy
+                              ? inspectOmnibusCopy.floorPriceText
+                              : '-'}
+                          </div>
+                          {inspectOmnibusCopy &&
+                            inspectOmnibusCopy.floorPriceText !== '-' && (
+                              <div
+                                className={`mt-[2px] text-[12px] leading-[1.35] ${
+                                  inspectOmnibusCopy.floorDeltaTone === 'good'
+                                    ? 'font-medium text-ink-success'
+                                    : inspectOmnibusCopy.floorDeltaTone ===
+                                        'bad'
+                                      ? 'font-medium text-ink-danger'
+                                      : 'text-fg-secondary'
+                                }`}
+                              >
+                                {inspectOmnibusCopy.floorDeltaText}
                               </div>
-                            </div>
-
-                            <div>
-                              <div className="h-full rounded-[10px] border-[1px] border-solid border-border-subtle bg-surface p-[14px]">
-                                <div className="mb-[4px] text-[13px] text-fg-secondary">
-                                  {inspectOmnibusCopy.colFloorTitle}
-                                </div>
-                                <div className="rate-tabular mb-[4px] text-[15px] font-bold text-fg-primary">
-                                  {inspectOmnibusCopy.floorPriceText}
-                                </div>
-                                <div
-                                  className={`text-[13px] ${
-                                    inspectOmnibusCopy.floorDeltaTone === 'good'
-                                      ? 'font-semibold text-ink-success'
-                                      : inspectOmnibusCopy.floorDeltaTone ===
-                                          'bad'
-                                        ? 'font-semibold text-ink-danger'
-                                        : 'text-fg-secondary'
-                                  }`}
-                                >
-                                  {inspectOmnibusCopy.floorDeltaText}
-                                </div>
-                                {inspectOmnibusCopy.floorDisclaimerText && (
-                                  <div className="mt-[4px] text-[13px] text-fg-secondary">
-                                    {inspectOmnibusCopy.floorDisclaimerText}
-                                  </div>
-                                )}
+                            )}
+                          {inspectOmnibusCopy &&
+                            inspectOmnibusCopy.floorDisclaimerText && (
+                              <div className="mt-[2px] text-[12px] leading-[1.35] text-fg-secondary">
+                                {inspectOmnibusCopy.floorDisclaimerText}
                               </div>
-                            </div>
+                            )}
+                        </div>
 
-                            <div>
-                              <div className="h-full rounded-[10px] border-[1px] border-solid border-border-subtle bg-surface p-[14px]">
-                                <div className="mb-[4px] text-[13px] text-fg-secondary">
-                                  {inspectOmnibusCopy.colCycleTitle}
-                                </div>
-                                <div
-                                  data-testid="inspect-omnibus-cycle-signal"
-                                  className={`mb-[4px] font-bold ${
-                                    inspectOmnibusCopy.cycleValueTone === 'good'
-                                      ? 'text-ink-success'
-                                      : inspectOmnibusCopy.cycleValueTone ===
-                                          'bad'
-                                        ? 'text-ink-danger'
-                                        : 'text-fg-primary'
-                                  }`}
-                                >
-                                  {inspectOmnibusCopy.cycleValueText}
-                                </div>
-                                <div className="text-[13px] text-fg-secondary">
-                                  {inspectOmnibusCopy.cycleSubText}
-                                </div>
-                              </div>
-                            </div>
+                        <div className="rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated px-[12px] py-[10px]">
+                          <div className="mb-[2px] text-[12px] text-fg-secondary">
+                            {t('statHistoricalLowLabel')}
+                          </div>
+                          <div
+                            className={`rate-tabular text-[15px] font-bold ${
+                              verdictPrices.historicalLowVnd > 0
+                                ? 'text-ink-success'
+                                : 'text-fg-secondary'
+                            }`}
+                          >
+                            {formatInspectPriceVndOrDash(
+                              verdictPrices.historicalLowVnd,
+                              locale,
+                              inspectCurrency
+                            )}
                           </div>
                         </div>
-                      )}
+
+                        <div className="rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated px-[12px] py-[10px]">
+                          <div className="mb-[2px] text-[12px] text-fg-secondary">
+                            {t('statHistoricalHighLabel')}
+                          </div>
+                          <div
+                            className={`rate-tabular text-[15px] font-bold ${
+                              verdictPrices.historicalHighVnd > 0
+                                ? 'text-fg-primary'
+                                : 'text-fg-secondary'
+                            }`}
+                          >
+                            {formatInspectPriceVndOrDash(
+                              verdictPrices.historicalHighVnd,
+                              locale,
+                              inspectCurrency
+                            )}
+                          </div>
+                        </div>
+                      </div>
 
                       {((matchedGenuineDeal &&
                         sanitizeInspectPriceVnd(
@@ -3761,31 +3657,16 @@ export default function DeepInspectWorkspace({
                             priceSpreadCurrency
                           ) > 0)) && (
                         <div
-                          className="mt-[16px] rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated p-[16px]"
+                          className="mt-[14px] flex flex-wrap items-center justify-between gap-x-[12px] gap-y-[6px] border-t-[1px] border-t-solid border-t-border-subtle pt-[12px] text-[13px] text-fg-secondary"
                           data-testid="inspect-deal-radar-verdict"
                         >
-                          <div className="mb-[8px] flex flex-wrap items-center justify-between gap-[8px]">
-                            <span className="text-[12px] font-semibold tracking-[0.03em] text-fg-secondary uppercase">
-                              {t('radarSectionBadge')}
-                            </span>
-                            <IntentLink
-                              href="/deals"
-                              data-slot="link"
-                              className="inline-flex min-h-[44px] items-center text-[13px] font-semibold text-ink-primary no-underline transition-colors hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none sm:min-h-[24px]"
-                            >
-                              {t('openDealRadarLink')}
-                            </IntentLink>
-                          </div>
-                          <div className="flex flex-wrap items-center gap-[8px]">
+                          <div className="flex min-w-0 flex-wrap items-center gap-x-[10px] gap-y-[4px]">
                             {matchedGenuineDeal &&
                               sanitizeInspectPriceVnd(
                                 matchedGenuineDeal.priceCurrent,
                                 genuineDealCurrency
                               ) > 0 && (
-                                <Badge
-                                  variant="success"
-                                  className="max-w-full text-left whitespace-normal"
-                                >
+                                <span className="font-medium text-fg-primary">
                                   {t(genuinePillKey, {
                                     pct: formatPlainPercent(
                                       matchedGenuineDeal.savingsVsMedianPct,
@@ -3811,13 +3692,10 @@ export default function DeepInspectWorkspace({
                                             locale
                                           ),
                                   })}
-                                </Badge>
+                                </span>
                               )}
                             {matchedFakeTrap && (
-                              <Badge
-                                variant="danger"
-                                className="max-w-full text-left whitespace-normal"
-                              >
+                              <span className="font-medium text-ink-danger">
                                 {t('radarFakePill', {
                                   pct: formatPlainPercent(
                                     matchedFakeTrap.fakeMarkupPct,
@@ -3826,17 +3704,14 @@ export default function DeepInspectWorkspace({
                                   platform:
                                     matchedFakeTrap.platform.toUpperCase(),
                                 })}
-                              </Badge>
+                              </span>
                             )}
                             {matchedPriceSpread &&
                               sanitizeInspectPriceVnd(
                                 matchedPriceSpread.spreadVnd,
                                 priceSpreadCurrency
                               ) > 0 && (
-                                <Badge
-                                  variant="warning"
-                                  className="max-w-full text-left whitespace-normal"
-                                >
+                                <span>
                                   {t(
                                     priceSpreadCurrency === 'PCT'
                                       ? 'radarSpreadPillCurrency'
@@ -3869,10 +3744,182 @@ export default function DeepInspectWorkspace({
                                         matchedPriceSpread.priciestPlatform.toUpperCase(),
                                     }
                                   )}
-                                </Badge>
+                                </span>
                               )}
                           </div>
+                          <IntentLink
+                            href="/deals"
+                            data-slot="link"
+                            className="inline-flex min-h-[44px] shrink-0 items-center text-[13px] font-semibold text-ink-primary no-underline transition-colors hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none sm:min-h-[24px]"
+                          >
+                            {t('openDealRadarLink')}
+                          </IntentLink>
                         </div>
+                      )}
+
+                      {/* 30-Day Floor & 90-Day Cycle Disclosure (#1863, #4673) */}
+                      {inspectOmnibusCopy && inspectOmnibusState && (
+                        <details
+                          className="group mt-[14px] rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated"
+                          data-testid="inspect-omnibus-audit-card"
+                        >
+                          <summary className="flex min-h-[44px] cursor-pointer list-none items-center justify-between gap-[8px] px-[14px] py-[10px] text-[13px] font-semibold text-fg-primary select-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:min-h-[40px] [&::-webkit-details-marker]:hidden">
+                            <span className="flex items-center gap-[8px]">
+                              <InspectIcon
+                                name="shieldCheck"
+                                aria-hidden="true"
+                                className="shrink-0 text-ink-primary"
+                              />
+                              <span>{t('cycleDetailsSummary')}</span>
+                            </span>
+                            <span
+                              aria-hidden="true"
+                              className="text-[11px] text-fg-secondary transition-transform duration-150 group-open:rotate-180 motion-reduce:transition-none"
+                            >
+                              ▾
+                            </span>
+                          </summary>
+
+                          <div className="border-t-[1px] border-t-solid border-t-border-subtle px-[14px] pt-[12px] pb-[14px]">
+                            <div className="mb-[10px] flex flex-wrap items-center justify-between gap-[8px]">
+                              <div className="text-[13px] text-fg-secondary">
+                                {inspectOmnibusState.listingScoped &&
+                                explicitMatchedOffer
+                                  ? (() => {
+                                      const resolvedMerchantName =
+                                        explicitMatchedOffer.merchant?.name ||
+                                        merchant?.name ||
+                                        t('unknownShop');
+                                      const scopeParts = t(
+                                        'omnibusScopeListing',
+                                        {
+                                          merchant: '\u0000',
+                                          platform:
+                                            resolveInspectOfferPlatform(
+                                              explicitMatchedOffer
+                                            ).toUpperCase(),
+                                        }
+                                      ).split('\u0000');
+                                      return (
+                                        <>
+                                          {scopeParts[0]}
+                                          <ContentText
+                                            text={resolvedMerchantName}
+                                            locale={locale}
+                                          />
+                                          {scopeParts[1] ?? ''}
+                                        </>
+                                      );
+                                    })()
+                                  : t('omnibusScopeProduct')}
+                              </div>
+                              <Badge
+                                data-testid="inspect-omnibus-window-badge"
+                                variant={
+                                  inspectOmnibusCopy.statusBadgeTone === 'good'
+                                    ? 'success'
+                                    : inspectOmnibusCopy.statusBadgeTone ===
+                                        'bad'
+                                      ? 'danger'
+                                      : inspectOmnibusCopy.statusBadgeTone ===
+                                          'warn'
+                                        ? 'warning'
+                                        : 'secondary'
+                                }
+                                className="max-w-full text-left whitespace-normal"
+                              >
+                                {inspectOmnibusCopy.statusBadgeText}
+                              </Badge>
+                            </div>
+
+                            <div className="grid grid-cols-1 gap-[10px] md:grid-cols-3">
+                              <div>
+                                <div className="h-full rounded-[10px] border-[1px] border-solid border-border-subtle bg-surface p-[12px]">
+                                  <div className="mb-[4px] text-[13px] text-fg-secondary">
+                                    {inspectOmnibusCopy.colCurrentTitle}
+                                  </div>
+                                  <div className="mb-[4px] flex flex-wrap items-center gap-[8px]">
+                                    <span className="rate-tabular text-[15px] font-bold text-ink-danger">
+                                      {inspectOmnibusCopy.currentPriceText}
+                                    </span>
+                                    {inspectOmnibusCopy.claimedBadgeText && (
+                                      <Badge variant="warning">
+                                        {inspectOmnibusCopy.claimedBadgeText}
+                                      </Badge>
+                                    )}
+                                  </div>
+                                  <div
+                                    className={`text-[13px] ${
+                                      inspectOmnibusCopy.currentSubTone ===
+                                      'bad'
+                                        ? 'font-semibold text-ink-danger'
+                                        : inspectOmnibusCopy.currentSubTone ===
+                                            'good'
+                                          ? 'text-ink-success'
+                                          : 'text-fg-secondary'
+                                    }`}
+                                  >
+                                    {inspectOmnibusCopy.currentSubText}
+                                  </div>
+                                </div>
+                              </div>
+
+                              <div>
+                                <div className="h-full rounded-[10px] border-[1px] border-solid border-border-subtle bg-surface p-[12px]">
+                                  <div className="mb-[4px] text-[13px] text-fg-secondary">
+                                    {inspectOmnibusCopy.colFloorTitle}
+                                  </div>
+                                  <div className="rate-tabular mb-[4px] text-[15px] font-bold text-fg-primary">
+                                    {inspectOmnibusCopy.floorPriceText}
+                                  </div>
+                                  <div
+                                    className={`text-[13px] ${
+                                      inspectOmnibusCopy.floorDeltaTone ===
+                                      'good'
+                                        ? 'font-semibold text-ink-success'
+                                        : inspectOmnibusCopy.floorDeltaTone ===
+                                            'bad'
+                                          ? 'font-semibold text-ink-danger'
+                                          : 'text-fg-secondary'
+                                    }`}
+                                  >
+                                    {inspectOmnibusCopy.floorDeltaText}
+                                  </div>
+                                  {inspectOmnibusCopy.floorDisclaimerText && (
+                                    <div className="mt-[4px] text-[13px] text-fg-secondary">
+                                      {inspectOmnibusCopy.floorDisclaimerText}
+                                    </div>
+                                  )}
+                                </div>
+                              </div>
+
+                              <div>
+                                <div className="h-full rounded-[10px] border-[1px] border-solid border-border-subtle bg-surface p-[12px]">
+                                  <div className="mb-[4px] text-[13px] text-fg-secondary">
+                                    {inspectOmnibusCopy.colCycleTitle}
+                                  </div>
+                                  <div
+                                    data-testid="inspect-omnibus-cycle-signal"
+                                    className={`mb-[4px] font-bold ${
+                                      inspectOmnibusCopy.cycleValueTone ===
+                                      'good'
+                                        ? 'text-ink-success'
+                                        : inspectOmnibusCopy.cycleValueTone ===
+                                            'bad'
+                                          ? 'text-ink-danger'
+                                          : 'text-fg-primary'
+                                    }`}
+                                  >
+                                    {inspectOmnibusCopy.cycleValueText}
+                                  </div>
+                                  <div className="text-[13px] text-fg-secondary">
+                                    {inspectOmnibusCopy.cycleSubText}
+                                  </div>
+                                </div>
+                              </div>
+                            </div>
+                          </div>
+                        </details>
                       )}
                     </Card>
                   )}
@@ -4271,13 +4318,17 @@ export default function DeepInspectWorkspace({
                                 {t('officialStore')}
                               </Badge>
                             )}
-                            <span>ID: {merchant.platform_shop_id}</span>
                           </div>
+                          {merchant.platform_shop_id && (
+                            <div className="mt-[4px] truncate text-[12px] text-fg-secondary/80">
+                              ID: {merchant.platform_shop_id}
+                            </div>
+                          )}
                         </div>
                       </div>
 
                       <div className="mb-[16px]">
-                        <div className="mb-[4px] flex justify-between text-[13px]">
+                        <div className="mb-[4px] flex flex-wrap items-baseline justify-between gap-x-[8px] gap-y-[2px] text-[13px]">
                           <span className="text-fg-secondary">
                             {t('dosafeRiskLabel')}
                           </span>
@@ -4290,8 +4341,10 @@ export default function DeepInspectWorkspace({
                             <strong
                               className={`rate-tabular ${dosafeTailwind?.textClass ?? ''}`}
                             >
-                              {Number(dosafeDisplay.score).toFixed(0)}
-                              /100
+                              {t(
+                                resolveInspectRiskLevelKey(dosafeDisplay.score)
+                              )}{' '}
+                              · {Number(dosafeDisplay.score).toFixed(0)}/100
                             </strong>
                           )}
                         </div>
@@ -4317,7 +4370,7 @@ export default function DeepInspectWorkspace({
                       </div>
 
                       <div className="mb-[24px]">
-                        <div className="mb-[4px] flex justify-between text-[13px]">
+                        <div className="mb-[4px] flex flex-wrap items-baseline justify-between gap-x-[8px] gap-y-[2px] text-[13px]">
                           <span className="text-fg-secondary">
                             {t('reviewRiskLabel')}
                           </span>
@@ -4330,7 +4383,12 @@ export default function DeepInspectWorkspace({
                             <strong
                               className={`rate-tabular ${reviewRiskTailwind?.textClass ?? ''}`}
                             >
-                              {reviewRiskDisplay.score}/100
+                              {t(
+                                resolveInspectRiskLevelKey(
+                                  reviewRiskDisplay.score
+                                )
+                              )}{' '}
+                              · {reviewRiskDisplay.score}/100
                             </strong>
                           )}
                         </div>
@@ -4391,87 +4449,96 @@ export default function DeepInspectWorkspace({
                       </div>
 
                       {reviewTaxonomyDisplay.hasAnalyzedReviews ? (
-                        <div className="flex flex-col gap-[8px] text-[13px]">
-                          <div className="flex items-center justify-between rounded-[10px] border-[1px] border-solid border-status-good-fg/25 bg-status-good-bg p-[10px] font-semibold text-status-good-fg">
-                            <span>
-                              <InspectIcon
-                                name="checkCircle"
-                                aria-hidden="true"
-                                className="mr-[4px] inline-block"
+                        <div className="flex flex-col gap-[12px] text-[13px]">
+                          <div
+                            role="img"
+                            aria-label={t('reviewBarAria')}
+                            className="flex h-[10px] w-full overflow-hidden rounded-[9999px] bg-elevated"
+                          >
+                            {reviewBarWidths.authenticPct > 0 && (
+                              <div
+                                className="h-full bg-ink-success"
+                                style={{
+                                  width: `${reviewBarWidths.authenticPct}%`,
+                                }}
                               />
-                              {t('authenticLabel')}
-                            </span>
-                            <span className="rate-tabular">
-                              {reviewTaxonomyDisplay.authenticPctText}
-                            </span>
-                          </div>
-                          <div className="flex items-center justify-between rounded-[10px] border-[1px] border-solid border-status-warn-fg/25 bg-status-warn-bg p-[10px] text-status-warn-fg">
-                            <span>
-                              <InspectIcon
-                                name="coin"
-                                aria-hidden="true"
-                                className="mr-[4px] inline-block"
+                            )}
+                            {reviewBarWidths.suspiciousPct > 0 && (
+                              <div
+                                className="h-full bg-ink-warning"
+                                style={{
+                                  width: `${reviewBarWidths.suspiciousPct}%`,
+                                }}
                               />
-                              {t('coinSpamLabel')}
-                            </span>
-                            <strong className="rate-tabular">
-                              {reviewTaxonomyDisplay.suspiciousPctText}
-                            </strong>
-                          </div>
-                          <div className="flex items-center justify-between rounded-[10px] border-[1px] border-solid border-status-bad-fg/25 bg-status-bad-bg p-[10px] text-status-bad-fg">
-                            <span>
-                              <InspectIcon
-                                name="robot"
-                                aria-hidden="true"
-                                className="mr-[4px] inline-block"
+                            )}
+                            {reviewBarWidths.fakePct > 0 && (
+                              <div
+                                className="h-full bg-ink-danger"
+                                style={{ width: `${reviewBarWidths.fakePct}%` }}
                               />
-                              {t('seedingFakeLabel')}
-                            </span>
-                            <strong className="rate-tabular">
-                              {reviewTaxonomyDisplay.fakePctText}
-                            </strong>
+                            )}
                           </div>
-                          <div className="flex items-center justify-between rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated p-[10px] text-fg-secondary">
-                            <span>
-                              <InspectIcon
-                                name="barChart"
-                                aria-hidden="true"
-                                className="mr-[4px] inline-block"
-                              />
-                              {t('totalAuditedLabel')}
-                            </span>
-                            <strong className="rate-tabular text-fg-primary">
-                              {formatNumber(
-                                reviewTaxonomyDisplay.totalAnalyzed,
-                                locale
-                              )}
-                            </strong>
+
+                          <div className="flex flex-col gap-[8px]">
+                            <div className="flex items-center justify-between gap-[8px]">
+                              <span className="flex items-center gap-[8px] text-fg-secondary">
+                                <span
+                                  aria-hidden="true"
+                                  className="h-[8px] w-[8px] shrink-0 rounded-[9999px] bg-ink-success"
+                                />
+                                <span>{t('authenticLabel')}</span>
+                              </span>
+                              <strong className="rate-tabular text-fg-primary">
+                                {reviewTaxonomyDisplay.authenticPctText}
+                              </strong>
+                            </div>
+                            <div className="flex items-center justify-between gap-[8px]">
+                              <span className="flex items-center gap-[8px] text-fg-secondary">
+                                <span
+                                  aria-hidden="true"
+                                  className="h-[8px] w-[8px] shrink-0 rounded-[9999px] bg-ink-warning"
+                                />
+                                <span>{t('coinSpamLabel')}</span>
+                              </span>
+                              <strong className="rate-tabular text-fg-primary">
+                                {reviewTaxonomyDisplay.suspiciousPctText}
+                              </strong>
+                            </div>
+                            <div className="flex items-center justify-between gap-[8px]">
+                              <span className="flex items-center gap-[8px] text-fg-secondary">
+                                <span
+                                  aria-hidden="true"
+                                  className="h-[8px] w-[8px] shrink-0 rounded-[9999px] bg-ink-danger"
+                                />
+                                <span>{t('seedingFakeLabel')}</span>
+                              </span>
+                              <strong className="rate-tabular text-fg-primary">
+                                {reviewTaxonomyDisplay.fakePctText}
+                              </strong>
+                            </div>
                           </div>
+
                           {reviewTaxonomyDisplay.aiSummary && (
-                            <div className="mt-[4px] rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated p-[10px] text-fg-secondary">
+                            <div className="rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated p-[10px] text-fg-secondary">
                               <AnalyzerText
                                 text={reviewTaxonomyDisplay.aiSummary}
                               />
                             </div>
                           )}
+
+                          <div className="border-t-[1px] border-t-solid border-t-border-subtle pt-[10px] text-[12px] text-fg-secondary">
+                            {t('reviewsCheckedFooter', {
+                              count: reviewTaxonomyDisplay.totalAnalyzed,
+                            })}
+                          </div>
                         </div>
                       ) : (
-                        <div className="flex flex-col gap-[8px] text-[13px]">
+                        <div className="flex flex-col gap-[10px] text-[13px]">
                           <div className="rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated p-[14px] text-fg-secondary">
                             {t('reviewRiskNoData')}
                           </div>
-                          <div className="flex items-center justify-between rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated p-[10px] text-fg-secondary">
-                            <span>
-                              <InspectIcon
-                                name="barChart"
-                                aria-hidden="true"
-                                className="mr-[4px] inline-block"
-                              />
-                              {t('totalAuditedLabel')}
-                            </span>
-                            <strong className="rate-tabular text-fg-primary">
-                              0
-                            </strong>
+                          <div className="border-t-[1px] border-t-solid border-t-border-subtle pt-[10px] text-[12px] text-fg-secondary">
+                            {t('reviewsCheckedFooter', { count: 0 })}
                           </div>
                         </div>
                       )}

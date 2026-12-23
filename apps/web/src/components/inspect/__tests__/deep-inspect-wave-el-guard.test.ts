@@ -27,16 +27,28 @@ describe('DeepInspectWorkspace Wave EL visual and CTA guards (DOS/Rate#3417)', (
     );
   });
 
-  test('radarSectionBadge renders as a plain uppercase section heading, not a warning Badge', () => {
+  test('inspect-deal-radar-verdict renders inline plain text signals without loud Badge pills (DOS/Rate#4673)', () => {
+    const radarStart = workspaceSource.indexOf(
+      'data-testid="inspect-deal-radar-verdict"'
+    );
+    const radarEnd = workspaceSource.indexOf(
+      'data-testid="inspect-omnibus-audit-card"',
+      radarStart
+    );
+    assert.ok(
+      radarStart > -1 && radarEnd > radarStart,
+      'DeepInspectWorkspace must render inspect-deal-radar-verdict before inspect-omnibus-audit-card'
+    );
+    const radarBlock = workspaceSource.slice(radarStart, radarEnd);
     assert.doesNotMatch(
-      workspaceSource,
-      /<Badge\b[^>]*variant="warning"[^>]*>\s*\{t\('radarSectionBadge'\)\}\s*<\/Badge>/,
-      'radarSectionBadge must not be rendered inside <Badge variant="warning">'
+      radarBlock,
+      /<Badge\b/,
+      'inspect-deal-radar-verdict must use subtle inline <span> text rather than stacked <Badge> pills'
     );
     assert.match(
-      workspaceSource,
-      /<span className="text-\[12px\] font-semibold tracking-\[0\.03em\] text-fg-secondary uppercase">\s*\{t\('radarSectionBadge'\)\}\s*<\/span>/,
-      'radarSectionBadge must render as a plain uppercase section heading span'
+      radarBlock,
+      /<span className="font-medium text-fg-primary">/,
+      'inspect-deal-radar-verdict must render inline signal spans'
     );
   });
 });
