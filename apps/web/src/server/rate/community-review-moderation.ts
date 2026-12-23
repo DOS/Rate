@@ -190,7 +190,7 @@ export function evaluateCommunityReviewAutoModeration(
       verdict: 'suspicious',
       flagCategory: 'seeding_fake',
       reason:
-        'Detected external URL or off-platform contact redirect in author name; queued for manual review.',
+        'Phát hiện đường dẫn hoặc thông tin liên hệ ngoài luồng trong tên người gửi, chờ kiểm duyệt thủ công.',
       signals: ['author_url_or_redirect'],
       updateFlagRow: true,
     };
@@ -202,7 +202,7 @@ export function evaluateCommunityReviewAutoModeration(
       verdict: 'suspicious',
       flagCategory: null,
       reason:
-        'Detected abusive or profane language in author name; queued for manual review.',
+        'Phát hiện ngôn từ thiếu chuẩn mực trong tên người gửi, chờ kiểm duyệt thủ công.',
       signals: ['author_profanity'],
       updateFlagRow: true,
     };
@@ -214,7 +214,7 @@ export function evaluateCommunityReviewAutoModeration(
       decision: 'queue',
       verdict: 'unanalyzed',
       flagCategory: null,
-      reason: 'Queued for manual review: empty review text.',
+      reason: 'Nội dung đánh giá trống, chờ kiểm duyệt thủ công.',
       signals: ['empty_text'],
       updateFlagRow: false,
     };
@@ -226,7 +226,7 @@ export function evaluateCommunityReviewAutoModeration(
       verdict: 'suspicious',
       flagCategory: 'seeding_fake',
       reason:
-        'Detected external URL or off-platform contact redirect; queued for manual review.',
+        'Phát hiện đường dẫn quảng cáo hoặc điều hướng ngoài luồng, loại khỏi điểm trung bình.',
       signals: ['url_or_redirect'],
       updateFlagRow: true,
     };
@@ -238,7 +238,7 @@ export function evaluateCommunityReviewAutoModeration(
       verdict: 'suspicious',
       flagCategory: 'seeding_fake',
       reason:
-        'Detected promotional broker solicitation copy; queued for manual review.',
+        'Phát hiện nội dung môi giới hoặc quảng cáo ngoài luồng, loại khỏi điểm trung bình.',
       signals: ['broker_solicitation'],
       updateFlagRow: true,
     };
@@ -250,7 +250,7 @@ export function evaluateCommunityReviewAutoModeration(
       verdict: 'suspicious',
       flagCategory: 'low_value_coin_spam',
       reason:
-        'Detected coin-farming or boilerplate spam phrase; queued for manual review.',
+        'Phát hiện cụm từ bình luận cày xu mẫu, loại khỏi điểm trung bình.',
       signals: ['coin_spam'],
       updateFlagRow: true,
     };
@@ -261,8 +261,7 @@ export function evaluateCommunityReviewAutoModeration(
       decision: 'queue',
       verdict: 'suspicious',
       flagCategory: 'competitor_sabotage',
-      reason:
-        'Detected competitor redirect pattern on low-star review; queued for manual review.',
+      reason: 'Nghi vấn điều hướng sang đối thủ, loại khỏi điểm trung bình.',
       signals: ['competitor_sabotage'],
       updateFlagRow: true,
     };
@@ -273,7 +272,7 @@ export function evaluateCommunityReviewAutoModeration(
       decision: 'queue',
       verdict: 'suspicious',
       flagCategory: null,
-      reason: 'Detected abusive or profane language; queued for manual review.',
+      reason: 'Phát hiện ngôn từ thiếu chuẩn mực, chờ kiểm duyệt thủ công.',
       signals: ['profanity'],
       updateFlagRow: true,
     };
@@ -285,7 +284,7 @@ export function evaluateCommunityReviewAutoModeration(
       verdict: 'suspicious',
       flagCategory: 'low_value_coin_spam',
       reason:
-        'Detected repetitive or low-entropy text; queued for manual review.',
+        'Phát hiện nội dung lặp ký tự hoặc spam vô nghĩa, loại khỏi điểm trung bình.',
       signals: ['gibberish'],
       updateFlagRow: true,
     };
@@ -536,11 +535,13 @@ async function hasRecentDeletedSubmission(
 ): Promise<boolean> {
   if (!userId.trim()) return true;
   try {
+    const cutoffIso = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
     const { data, error } = await adminClient
       .schema('rate')
       .from('review_deleted_submissions')
       .select('review_id')
       .eq('author_user_id', userId)
+      .gt('submitted_at', cutoffIso)
       .limit(1);
     if (error) {
       log.warn(

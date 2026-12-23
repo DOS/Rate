@@ -12,13 +12,11 @@ import {
   extractCommitVerdictRow,
 } from '@/server/rate/community-review-moderation';
 import {
-  PLACE_PHOTO_MODERATION_REASON_MAX,
   batchLookupPlaceSummaries,
   buildPlacePhotosResponseHeaders,
   getPlacePhotosAdminClient,
   isSchemaUnavailableError,
   isValidUuid,
-  sanitizePlacePhotoText,
   verifyPlacePhotoAdminSecret,
   type PlacePhotosAdminClient,
 } from '@/server/rate/place-photos';
@@ -41,6 +39,25 @@ export const ADMIN_REVIEWS_FALLBACK_NO_STORE_HEADERS: Readonly<
 });
 
 type ReviewStatusFilter = 'pending' | 'approved' | 'rejected' | 'all';
+type RejectionFlagCategory = (typeof REJECTION_FLAG_CATEGORIES)[number];
+
+/**
+ * Fixed public Vietnamese rejection reasons stored in `rate.review_flags.reason`.
+ * `review_flags` is publicly readable (`anon` SELECT) and rendered on product
+ * pages, so free-text moderator remarks must never be written to `p_reason`.
+ */
+export const PUBLIC_REJECTION_REASONS: Readonly<
+  Record<RejectionFlagCategory, string>
+> = Object.freeze({
+  seeding_fake:
+    'Đánh giá không đạt tiêu chuẩn kiểm duyệt cộng đồng (nghi vấn đánh giá ảo hoặc quảng cáo), loại khỏi điểm trung bình.',
+  low_value_coin_spam:
+    'Nội dung spam hoặc không phản ánh trải nghiệm sử dụng thực tế, loại khỏi điểm trung bình.',
+  competitor_sabotage:
+    'Đánh giá vi phạm quy tắc khách quan hoặc nghi vấn điều hướng sang đối thủ, loại khỏi điểm trung bình.',
+  review_bombing:
+    'Đánh giá thuộc nhóm đánh giá bất thường theo đợt, loại khỏi điểm trung bình.',
+});
 
 export interface AdminCommunityReviewItem {
   readonly id: string;
@@ -507,20 +524,13 @@ export async function handleAdminReviewsPatch(
     );
   }
 
-  const rawReason =
-    typeof record.reason === 'string' && record.reason.trim()
-      ? sanitizePlacePhotoText(record.reason, PLACE_PHOTO_MODERATION_REASON_MAX)
-      : null;
-
-  let flagCategory: string | null = null;
+  let flagCategory: RejectionFlagCategory | null = null;
   if (action === 'reject') {
     const rawCat =
       typeof record.flagCategory === 'string' ? record.flagCategory.trim() : '';
     if (rawCat) {
       if (
-        !REJECTION_FLAG_CATEGORIES.includes(
-          rawCat as (typeof REJECTION_FLAG_CATEGORIES)[number]
-        )
+        !REJECTION_FLAG_CATEGORIES.includes(rawCat as RejectionFlagCategory)
       ) {
         return NextResponse.json(
           {
@@ -531,7 +541,7 @@ export async function handleAdminReviewsPatch(
           { status: 400, headers }
         );
       }
-      flagCategory = rawCat;
+      flagCategory = rawCat as RejectionFlagCategory;
     } else {
       flagCategory = 'seeding_fake';
     }
@@ -553,6 +563,8 @@ export async function handleAdminReviewsPatch(
   }
 
   const isApprove = action === 'approve';
+  const publicReason: string | null =
+    !isApprove && flagCategory ? PUBLIC_REJECTION_REASONS[flagCategory] : null;
   const { data: rpcData, error: rpcError } = await adminClient
     .schema('rate')
     .rpc('commit_community_review_verdict', {
@@ -562,9 +574,7 @@ export async function handleAdminReviewsPatch(
       p_verdict: isApprove ? 'authentic' : 'fake',
       p_flag_category: flagCategory as unknown as string,
       p_include_in_rating: isApprove,
-      p_reason: (isApprove
-        ? rawReason
-        : (rawReason ?? 'Rejected by moderator')) as unknown as string,
+      p_reason: publicReason as unknown as string,
       p_probability: isApprove ? 0 : 1,
       p_signals: {},
       p_detector: COMMUNITY_MODERATION_DETECTOR,
