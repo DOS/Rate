@@ -724,7 +724,8 @@ const pricedPlaceCardHtml = renderToStaticMarkup(
   )
 );
 assert.equal(pricedPlaceCardHtml.includes('150,000 ₫/person'), true);
-assert.equal(pricedPlaceCardHtml.includes('350,000 ₫/person'), true);
+// DOS/Rate#4649: on_sale ProductCard omits .rate-product-card-price-aside range sub-line.
+assert.equal(pricedPlaceCardHtml.includes('350,000 ₫/person'), false);
 
 // 10. CodeRabbit regression checks: card pairing, up-to-only place price, empty facts, brand apostrophe, target floor
 assert.deepEqual(

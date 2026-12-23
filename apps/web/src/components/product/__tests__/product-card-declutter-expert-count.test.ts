@@ -270,12 +270,41 @@ describe('DOS/Rate#4649 ProductCard declutter & published expert review count', 
         status: 'published',
         expert_sources: { is_active: false },
       },
+      // Rate's own automated benchmark row must be excluded from expert review count
+      {
+        id: 'c6',
+        source_id: 'src-rate-auto',
+        source_url: 'https://rate.vn/methodology#automated-benchmark',
+        status: 'published',
+        expert_sources: {
+          domain: 'rate.vn',
+          source_kind: 'public_telemetry',
+          is_active: true,
+        },
+      },
     ]);
 
     assert.equal(
       count,
       2,
-      'must deduplicate shared (source_id, source_url) across variants and ignore draft/inactive rows'
+      'must deduplicate shared (source_id, source_url) across variants and ignore draft/inactive/automated-benchmark rows'
+    );
+    assert.equal(
+      countDistinctPublishedExpertCitations([
+        {
+          id: 'c-auto-only',
+          source_id: 'src-rate-auto',
+          source_url: 'https://rate.vn/methodology#automated-benchmark',
+          status: 'published',
+          expert_sources: {
+            domain: 'rate.vn',
+            source_kind: 'public_telemetry',
+            is_active: true,
+          },
+        },
+      ]),
+      0,
+      'automated-benchmark-only citations must produce count 0'
     );
     assert.equal(readExpertReviewCount({ expert_review_count: 2 }), 2);
     assert.equal(readExpertReviewCount({ expert_review_count: 0 }), null);

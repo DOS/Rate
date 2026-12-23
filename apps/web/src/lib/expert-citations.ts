@@ -69,10 +69,11 @@ export const EXPERT_CITATION_ORIGIN_SELECT =
 
 /**
  * Column projection for batch published expert review counts deduplicated by
- * `(source_id, source_url)` across an Item's variants (DOS/Rate#4649).
+ * `(source_id, source_url)` across an Item's variants, including `domain` and
+ * `source_kind` so first-party automated benchmarks are excluded (DOS/Rate#4649).
  */
 export const EXPERT_CITATION_COUNT_SELECT =
-  'id, item_id, master_product_id, source_id, source_url, status, expert_sources!inner(is_active)';
+  'id, item_id, master_product_id, source_id, source_url, status, expert_sources!inner(domain, source_kind, is_active)';
 
 /**
  * PostgreSQL and PostgREST error codes indicating the expert citation tables,
@@ -373,6 +374,10 @@ export function countDistinctPublishedExpertCitations(
     } else if (ownProp(raw, 'is_active') === false) {
       continue;
     }
+
+    // Exclude Rate's own automated benchmark rows (public_telemetry on rate.vn)
+    // so automated-benchmark-only scores never render "(1)" (DOS/Rate#4649).
+    if (isAutomatedBenchmarkSource(raw)) continue;
 
     const sourceId = cleanText(
       ownProp(raw, 'source_id') ?? ownProp(raw, 'sourceId'),

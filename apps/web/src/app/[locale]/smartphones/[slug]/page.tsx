@@ -1866,7 +1866,7 @@ export async function ProductDetailView({
         ? 'secondary'
         : 'warning';
   const expertReviewCount =
-    expertCitations.length > 0 ? expertCitations.length : null;
+    externalExpertCitations.length > 0 ? externalExpertCitations.length : null;
   const rawProductDescription = (product as { description?: unknown })
     .description;
   const heroAboutSummary =
