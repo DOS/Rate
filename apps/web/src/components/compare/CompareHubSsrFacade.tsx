@@ -20,7 +20,10 @@ import { Card } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { TableContainer } from '@/components/ui/table';
 import { buildWatchlistComboHref } from '@/lib/combo-cart-links';
-import { isRecordAutomatedBenchmarkOnly } from '@/lib/expert-citations';
+import {
+  isRecordAutomatedBenchmarkOnly,
+  readExpertReviewCount,
+} from '@/lib/expert-citations';
 import {
   resolveCompareBatteryMah,
   resolveCompareMemoryScore,
@@ -1834,6 +1837,7 @@ export default function CompareHubSsrFacade({
                         {cardExpert10 != null && (
                           <ExpertStarRating
                             score10={cardExpert10}
+                            count={readExpertReviewCount(p) ?? undefined}
                             size="sm"
                             variant="single"
                             compactLabel
@@ -2012,6 +2016,9 @@ export default function CompareHubSsrFacade({
                                 {expert10 != null && (
                                   <ExpertStarRating
                                     score10={expert10}
+                                    count={
+                                      readExpertReviewCount(p) ?? undefined
+                                    }
                                     size="sm"
                                     variant="single"
                                     compactLabel

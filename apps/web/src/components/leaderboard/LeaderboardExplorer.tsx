@@ -798,6 +798,7 @@ interface RankedProductEntry {
   thumbnail: string;
   userScore5: number;
   expertScore10: number | null;
+  expertReviewCount?: number | null;
   expertScoreOrigin?: ExpertScoreOrigin | null;
   combinedScore5: number;
   authenticCount: number;
@@ -962,6 +963,7 @@ function computeProductScores(
     thumbnail: scored.thumbnail,
     userScore5: scored.userScore5,
     expertScore10: scored.expertScore10,
+    expertReviewCount: scored.expertReviewCount ?? null,
     expertScoreOrigin: scored.expertScoreOrigin ?? null,
     combinedScore5: scored.combinedScore5,
     authenticCount: scored.authenticReviewCount,
@@ -2545,7 +2547,11 @@ export default function LeaderboardExplorer({
   const renderDualRatingBadges = (
     entry: Pick<
       RankedProductEntry,
-      'userScore5' | 'authenticCount' | 'expertScore10' | 'expertScoreOrigin'
+      | 'userScore5'
+      | 'authenticCount'
+      | 'expertScore10'
+      | 'expertReviewCount'
+      | 'expertScoreOrigin'
     >
   ) => {
     const hasAuthenticUser = hasAuthenticLeaderboardUserRating(
@@ -2606,6 +2612,11 @@ export default function LeaderboardExplorer({
             </span>
             <ExpertStarRating
               score10={entry.expertScore10}
+              count={
+                entry.expertReviewCount && entry.expertReviewCount > 0
+                  ? entry.expertReviewCount
+                  : undefined
+              }
               size="sm"
               variant="single"
               compactLabel
@@ -2822,6 +2833,12 @@ export default function LeaderboardExplorer({
                               {hasFinitePositiveScore(item.expertScore10) && (
                                 <ExpertStarRating
                                   score10={item.expertScore10}
+                                  count={
+                                    item.expertReviewCount &&
+                                    item.expertReviewCount > 0
+                                      ? item.expertReviewCount
+                                      : undefined
+                                  }
                                   size="sm"
                                   variant="single"
                                   compactLabel

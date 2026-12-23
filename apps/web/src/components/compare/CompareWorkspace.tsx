@@ -26,6 +26,7 @@ import { buildWatchlistComboHref } from '@/lib/combo-cart-links';
 import {
   hasSubjectiveAutomatedBenchmarkCriteria,
   isRecordAutomatedBenchmarkOnly,
+  readExpertReviewCount,
 } from '@/lib/expert-citations';
 import { IntentLink } from '@/components/elementary/IntentLink';
 import type {
@@ -5405,6 +5406,7 @@ export default function CompareWorkspace({
           userRating: getEffectiveRating(p),
           reviewCount: p.authentic_review_count || p.total_reviews || 0,
           expertRating10: expertShown5 != null ? expertShown5 * 2 : null,
+          expertReviewCount: readExpertReviewCount(p),
           isAutomatedBenchmark: isRecordAutomatedBenchmarkOnly(p),
         };
       }),
@@ -5611,6 +5613,7 @@ export default function CompareWorkspace({
                           {cardExpert10 != null && (
                             <ExpertStarRating
                               score10={cardExpert10}
+                              count={readExpertReviewCount(p) ?? undefined}
                               size="sm"
                               variant="single"
                               compactLabel
@@ -5869,6 +5872,9 @@ export default function CompareWorkspace({
                                   {expertRating != null && (
                                     <ExpertStarRating
                                       score10={expertRating}
+                                      count={
+                                        readExpertReviewCount(p) ?? undefined
+                                      }
                                       size="sm"
                                       variant="single"
                                       compactLabel

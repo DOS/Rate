@@ -791,6 +791,13 @@ export function withDealRow<T extends MasterProduct>(p: T): T {
   const userRatingWeighted = ownProp(record, 'user_rating_weighted');
   const authenticReviews = ownProp(record, 'authentic_review_count');
   const expertRating = ownProp(record, 'expert_rating');
+  const rawExpertReviewCount = ownProp(record, 'expert_review_count');
+  const expertReviewCount =
+    typeof rawExpertReviewCount === 'number' &&
+    Number.isFinite(rawExpertReviewCount) &&
+    rawExpertReviewCount > 0
+      ? Math.round(rawExpertReviewCount)
+      : undefined;
   const rawExpertOrigin = ownProp(record, 'expert_score_origin');
   const expertScoreOrigin =
     rawExpertOrigin === 'external_expert' ||
@@ -850,6 +857,9 @@ export function withDealRow<T extends MasterProduct>(p: T): T {
       ? { authentic_review_count: authenticReviews }
       : {}),
     ...(expertRating !== undefined ? { expert_rating: expertRating } : {}),
+    ...(expertReviewCount !== undefined
+      ? { expert_review_count: expertReviewCount }
+      : {}),
     ...(expertScoreOrigin !== undefined
       ? { expert_score_origin: expertScoreOrigin }
       : {}),

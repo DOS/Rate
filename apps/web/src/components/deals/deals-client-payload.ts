@@ -177,6 +177,7 @@ export interface SlimDealsClientProduct {
   readonly total_reviews?: number;
   readonly authentic_review_count?: number;
   readonly expert_rating?: number;
+  readonly expert_review_count?: number;
   readonly expert_score_origin?: ExpertScoreOrigin;
   readonly expert_criteria_scores?: Record<string, unknown>;
   readonly criteria_scores?: Record<string, unknown>;
@@ -294,6 +295,13 @@ export function slimDealsProductForClient<T extends MasterProduct>(
     rawExpertRating !== null && rawExpertRating <= 10
       ? rawExpertRating
       : undefined;
+  const rawExpertReviewCount = finitePositiveNumber(
+    ownProp(record, 'expert_review_count')
+  );
+  const expertReviewCount =
+    rawExpertReviewCount !== null && expertRating !== undefined
+      ? Math.round(rawExpertReviewCount)
+      : undefined;
   const rawExpertOrigin = sanitizeExpertOrigin(
     ownProp(record, 'expert_score_origin')
   );
@@ -390,6 +398,9 @@ export function slimDealsProductForClient<T extends MasterProduct>(
       ? { authentic_review_count: outAuthenticReviews }
       : {}),
     ...(expertRating !== undefined ? { expert_rating: expertRating } : {}),
+    ...(expertReviewCount !== undefined
+      ? { expert_review_count: expertReviewCount }
+      : {}),
     ...(expertScoreOrigin !== undefined
       ? { expert_score_origin: expertScoreOrigin }
       : {}),

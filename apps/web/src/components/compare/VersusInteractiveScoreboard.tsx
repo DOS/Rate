@@ -1507,6 +1507,11 @@ export default function VersusInteractiveScoreboard({
               )}
               <ExpertStarRating
                 score10={scoreA.expertScore10}
+                count={
+                  scoreA.expertReviewCount && scoreA.expertReviewCount > 0
+                    ? scoreA.expertReviewCount
+                    : undefined
+                }
                 size="sm"
                 variant="single"
                 emptyLabel={t('labScorePending')}
@@ -1537,6 +1542,11 @@ export default function VersusInteractiveScoreboard({
               )}
               <ExpertStarRating
                 score10={scoreB.expertScore10}
+                count={
+                  scoreB.expertReviewCount && scoreB.expertReviewCount > 0
+                    ? scoreB.expertReviewCount
+                    : undefined
+                }
                 size="sm"
                 variant="single"
                 emptyLabel={t('labScorePending')}

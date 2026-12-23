@@ -17,6 +17,7 @@ import {
   filterExpertCriteriaScoresForOrigin,
   isRecordAutomatedBenchmarkOnly,
   isSubjectiveAutomatedBenchmarkCriterion,
+  readExpertReviewCount,
   readExpertScoreOrigin,
   type ExpertScoreOrigin,
 } from './expert-citations';
@@ -101,6 +102,7 @@ export interface ScoredLeaderboardItem {
   /** The one rating (D3): the stored `rating_score`, unrounded. */
   userScore5: number;
   expertScore10: number | null;
+  expertReviewCount?: number | null;
   expertScoreOrigin?: ExpertScoreOrigin | null;
   /** The composite: it only breaks ties between equal ratings (D3). */
   combinedScore5: number;
@@ -1077,6 +1079,8 @@ export function scoreMasterProductForLeaderboard(
       : null;
   const expertScoreOrigin: ExpertScoreOrigin | null =
     expertScore10 != null ? readExpertScoreOrigin(safeItem) : null;
+  const expertReviewCount: number | null =
+    expertScore10 != null ? readExpertReviewCount(safeItem) : null;
 
   // Only real criterion scores join the composite; a product without them
   // ranks on its user and expert scores alone (DOS/Rate#1143). Ranking reads
@@ -1196,6 +1200,7 @@ export function scoreMasterProductForLeaderboard(
     thumbnail,
     userScore5,
     expertScore10,
+    ...(expertReviewCount ? { expertReviewCount } : {}),
     ...(expertScoreOrigin ? { expertScoreOrigin } : {}),
     combinedScore5: normalizeZero(combinedScore5),
     activeScore5: normalizeZero(activeScore5),
