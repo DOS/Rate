@@ -206,6 +206,7 @@ export default function ReviewModerationConsole({
               'X-Rate-Moderation-Secret': secret,
             },
             cache: 'no-store',
+            redirect: 'error',
             signal: controller.signal,
           }
         );
@@ -283,6 +284,7 @@ export default function ReviewModerationConsole({
           'Content-Type': 'application/json',
           'X-Rate-Moderation-Secret': secret,
         },
+        redirect: 'error',
         body: JSON.stringify({
           reviewId: review.id,
           action,
