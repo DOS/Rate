@@ -986,6 +986,39 @@ export function filterInspectOfferDiscount<
   return analysis;
 }
 
+export interface InspectLimitedHistoryCopy {
+  readonly label: string;
+  readonly explanation: string;
+}
+
+/**
+ * Resolves the verdict label and explanation for `/inspect` exports (Markdown
+ * and CSV) so single-observation `genuine_deal` offers match the page's
+ * limited-history badge and explanation (DOS/Rate#4690).
+ */
+export function resolveInspectExportVerdictCopy(
+  tVerdict: VerdictTranslator,
+  discount: OfferDiscountAnalysis,
+  locale: string,
+  limitedHistoryCopy?: InspectLimitedHistoryCopy | null
+): { label: string; explanation: string } {
+  if (
+    limitedHistoryCopy &&
+    discount != null &&
+    typeof discount === 'object' &&
+    !Array.isArray(discount) &&
+    Object.hasOwn(discount, 'verdict') &&
+    discount.verdict === 'genuine_deal' &&
+    resolveInspectDiscountBadgeTone(discount) === 'secondary'
+  ) {
+    return {
+      label: limitedHistoryCopy.label,
+      explanation: limitedHistoryCopy.explanation,
+    };
+  }
+  return discountVerdictCopy(tVerdict, discount, locale);
+}
+
 /**
  * The copied Markdown's price verdict, `**label** (explanation)`, in the UI
  * locale so prices and percentages match the page badges (DOS/Rate#1711).
@@ -993,9 +1026,15 @@ export function filterInspectOfferDiscount<
 export function inspectMarkdownPriceVerdict(
   tVerdict: VerdictTranslator,
   discount: OfferDiscountAnalysis,
-  locale: string
+  locale: string,
+  limitedHistoryCopy?: InspectLimitedHistoryCopy | null
 ): string {
-  const copy = discountVerdictCopy(tVerdict, discount, locale);
+  const copy = resolveInspectExportVerdictCopy(
+    tVerdict,
+    discount,
+    locale,
+    limitedHistoryCopy
+  );
   return `**${copy.label}** (${copy.explanation})`;
 }
 
@@ -1409,6 +1448,8 @@ type InspectMarkdownKey =
   | 'mdPriceSignal'
   | 'mdPriceVerdict'
   | 'implausiblyLowBadge'
+  | 'limitedPriceHistoryBadge'
+  | 'limitedPriceHistoryExplain'
   | 'currentPriceLabel'
   | 'claimedOriginalLabel'
   | 'historicalLowLabel'
@@ -1612,7 +1653,7 @@ export function buildInspectAuditMarkdown(params: {
           ]
         : !suppressRetailPriceVerdict && discount
           ? [
-              `- **${t('mdPriceVerdict')}:** ${inspectMarkdownPriceVerdict(tVerdict, discount, locale)}`,
+              `- **${t('mdPriceVerdict')}:** ${inspectMarkdownPriceVerdict(tVerdict, discount, locale, { label: t('limitedPriceHistoryBadge'), explanation: t('limitedPriceHistoryExplain') })}`,
             ]
           : []),
     ...(suppressRetailPriceVerdict
@@ -3039,7 +3080,12 @@ export default function DeepInspectWorkspace({
           rawAnalysis,
           isOfferUnavailable(o)
         );
-        if (a) return discountVerdictCopy(tVerdict, a, locale).label;
+        if (a) {
+          return resolveInspectExportVerdictCopy(tVerdict, a, locale, {
+            label: t('limitedPriceHistoryBadge'),
+            explanation: t('limitedPriceHistoryExplain'),
+          }).label;
+        }
         if (isOfferUnavailable(o)) {
           return o.availability === 'discontinued'
             ? tOffers('offersDiscontinuedBadge')
