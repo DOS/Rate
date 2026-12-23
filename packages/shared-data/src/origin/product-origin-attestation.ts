@@ -365,7 +365,7 @@ const CONTROL_CHAR_RE = /[\u0000-\u001F\u007F]/;
 
 const PURE_DIGITS_RE = /^[0-9]+$/;
 const DIGITS_AND_SEPARATORS_RE = /^[0-9][0-9\s-]{0,63}$/;
-const IMEI_PREFIX_RE = /^(?:IMEISV|IMEI)\s*[:#-]?\s*/i;
+const IMEI_PREFIX_RE = /^(?:IMEISV|IMEI)/i;
 const MAX_GTIN_RAW_LEN = 64;
 
 const FORBIDDEN_PROTOTYPE_KEYS = new Set([
@@ -447,8 +447,6 @@ const FORBIDDEN_PII_NORMALIZED_KEYS = new Set([
 
 const TAX_OR_ID_KEY_RE = /(?:taxid|mst|businessid|cccd|cmnd)/;
 
-const EMAIL_VALUE_RE = /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i;
-const IMEI_LABEL_VALUE_RE = /\bIMEIS?V?\s*[:#-]?\s*\d{14,16}\b/i;
 const STANDALONE_IMEI_DIGITS_RE = /(?<![\da-fA-F])\d{15,16}(?![\da-fA-F])/;
 const IPV4_VALUE_RE =
   /(?<![\d.])(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?![\d.])/;
@@ -459,7 +457,144 @@ const INTL_PHONE_VALUE_RE =
 const VN_FORMATTED_PHONE_VALUE_RE =
   /(?<!\d)0(?:3|5|7|8|9)\d[\s.-]\d{3}[\s.-]\d{4}(?!\d)|(?<!\d)0(?:3|5|7|8|9)\d{2}[\s.-]\d{3}[\s.-]\d{3}(?!\d)/;
 const VN_COMPACT_MOBILE_RE = /(?<!\d)0(?:3|5|7|8|9)\d{8}(?!\d)/;
-const CCCD_LABELED_RE = /\b(?:cccd|cmnd|mst)\s*[:#-]?\s*\d{12}\b/i;
+
+const CCCD_LABELS = ['cccd', 'cmnd', 'mst'] as const;
+const IMEI_LABELS = ['imeisv', 'imeis', 'imeiv', 'imei'] as const;
+const SINGLE_WHITESPACE_RE = /^\s$/;
+
+function isAsciiWordChar(code: number): boolean {
+  return (
+    (code >= 48 && code <= 57) ||
+    (code >= 65 && code <= 90) ||
+    (code >= 97 && code <= 122) ||
+    code === 95
+  );
+}
+
+function isAsciiDigit(code: number): boolean {
+  return code >= 48 && code <= 57;
+}
+
+function isAsciiAlpha(code: number): boolean {
+  return (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
+}
+
+function isEmailLocalChar(code: number): boolean {
+  return (
+    isAsciiAlpha(code) ||
+    isAsciiDigit(code) ||
+    code === 46 ||
+    code === 95 ||
+    code === 37 ||
+    code === 43 ||
+    code === 45
+  );
+}
+
+function isEmailDomainChar(code: number): boolean {
+  return isAsciiAlpha(code) || isAsciiDigit(code) || code === 46 || code === 45;
+}
+
+/**
+ * Strictly O(n) email detector equivalent to
+ * `/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i` without polynomial backtracking.
+ */
+function hasEmailAddress(value: string): boolean {
+  const len = value.length;
+  let searchFrom = 1;
+  while (searchFrom < len - 3) {
+    const atIdx = value.indexOf('@', searchFrom);
+    if (atIdx === -1) return false;
+    if (isEmailLocalChar(value.charCodeAt(atIdx - 1))) {
+      let i = atIdx + 1;
+      let lastDot = -1;
+      while (i < len && isEmailDomainChar(value.charCodeAt(i))) {
+        if (value.charCodeAt(i) === 46) {
+          lastDot = i;
+        }
+        i += 1;
+      }
+      if (lastDot > atIdx + 1) {
+        for (let d = atIdx + 2; d < i - 1; d += 1) {
+          if (
+            value.charCodeAt(d) === 46 &&
+            isAsciiAlpha(value.charCodeAt(d + 1)) &&
+            isAsciiAlpha(value.charCodeAt(d + 2))
+          ) {
+            return true;
+          }
+        }
+      }
+      searchFrom = Math.max(atIdx + 1, i);
+    } else {
+      searchFrom = atIdx + 1;
+    }
+  }
+  return false;
+}
+
+/**
+ * Strictly O(n) labeled numeric ID detector for CCCD/CMND/MST (12 digits) and
+ * IMEI/IMEISV (14-16 digits) without polynomial whitespace backtracking.
+ */
+function hasLabeledNumericId(
+  value: string,
+  labels: readonly string[],
+  minDigits: number,
+  maxDigits: number
+): boolean {
+  const lower = value.toLowerCase();
+  const len = lower.length;
+  let i = 0;
+
+  while (i < len) {
+    if (i > 0 && isAsciiWordChar(lower.charCodeAt(i - 1))) {
+      i += 1;
+      continue;
+    }
+
+    let matchedLabelLen = 0;
+    for (const label of labels) {
+      if (lower.startsWith(label, i)) {
+        matchedLabelLen = label.length;
+        break;
+      }
+    }
+
+    if (matchedLabelLen === 0) {
+      i += 1;
+      continue;
+    }
+
+    let j = i + matchedLabelLen;
+    while (j < len && SINGLE_WHITESPACE_RE.test(lower[j]!)) {
+      j += 1;
+    }
+    if (j < len && (lower[j] === ':' || lower[j] === '#' || lower[j] === '-')) {
+      j += 1;
+      while (j < len && SINGLE_WHITESPACE_RE.test(lower[j]!)) {
+        j += 1;
+      }
+    }
+
+    const digitStart = j;
+    while (j < len && isAsciiDigit(lower.charCodeAt(j))) {
+      j += 1;
+    }
+    const digitCount = j - digitStart;
+    if (
+      digitCount >= minDigits &&
+      digitCount <= maxDigits &&
+      (j === len || !isAsciiWordChar(lower.charCodeAt(j)))
+    ) {
+      return true;
+    }
+
+    i = Math.max(i + matchedLabelLen, digitStart);
+  }
+
+  return false;
+}
 
 const ENTERPRISE_MST_10_RE = /^\d{10}$/;
 const ENTERPRISE_MST_BRANCH_RE = /^(\d{10})-?(\d{3})$/;
@@ -1350,7 +1485,7 @@ function assertZeroPiiString(
   // Strictly reject 12-digit personal/household MST (CCCD) in tax/org/holder fields
   // or whenever labeled explicitly as CCCD/CMND/MST.
   if (
-    CCCD_LABELED_RE.test(value) ||
+    hasLabeledNumericId(value, CCCD_LABELS, 12, 12) ||
     (TAX_OR_ID_KEY_RE.test(normalizedKey) && isPersonalOrHouseholdMst(value))
   ) {
     throw new OriginAttestationValidationError(
@@ -1371,14 +1506,14 @@ function assertZeroPiiString(
     );
   }
 
-  if (EMAIL_VALUE_RE.test(value)) {
+  if (hasEmailAddress(value)) {
     throw new OriginAttestationValidationError(
       'PII_VALUE_NOT_ALLOWED',
       `Evidence field "${path}" contains an email address, which is forbidden in Zero-PII evidence bundles.`
     );
   }
 
-  if (IMEI_LABEL_VALUE_RE.test(value)) {
+  if (hasLabeledNumericId(value, IMEI_LABELS, 14, 16)) {
     throw new OriginAttestationValidationError(
       'PII_VALUE_NOT_ALLOWED',
       `Evidence field "${path}" contains an IMEI/IMEISV identifier, which is forbidden in Zero-PII evidence bundles.`
