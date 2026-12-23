@@ -8,6 +8,7 @@ import test from 'node:test';
 import {
   buildPlacePhotoSnapshot,
   createNetworkPlacePhotoDeps,
+  createSupabasePlacePhotoStore,
   formatPlacePhotoPlan,
   parseCommonsPages,
   parsePlacePhotoArgs,
@@ -22,6 +23,7 @@ import {
   type PlacePhotoWrite,
 } from '../jobs/set-free-place-photos.js';
 import { MAX_PHOTO_BYTES, judgePlacePhoto } from '../place-photo-picker.js';
+import type { RateSupabaseClient } from '../types.js';
 
 function makePlace(
   overrides: Partial<PlaceMasterRow> & { id: string; slug: string; name: string }
@@ -493,4 +495,561 @@ test('#4676 createNetworkPlacePhotoDeps honors MAX_PHOTO_BYTES cap and parseComm
     pages.map(p => p.title),
     ['File:Best_Match.jpg', 'File:Second_Match.jpg', 'File:Third_Match.jpg']
   );
+});
+
+interface FakeTableRow {
+  id: string;
+  [key: string]: unknown;
+}
+
+interface FakeSupabaseHooks {
+  readonly onBeforeUpdate?: (
+    table: string,
+    attempt: number,
+    patch: Record<string, unknown>
+  ) => void;
+  readonly selectError?: (table: string, attempt: number) => { message: string } | null | undefined;
+  readonly updateError?: (
+    table: string,
+    attempt: number
+  ) => { message: string; commitFirst?: boolean } | null | undefined;
+}
+
+function createFakeSupabaseClient(
+  tables: {
+    master_products: FakeTableRow[];
+    items: FakeTableRow[];
+  },
+  hooks: FakeSupabaseHooks = {}
+): { supabase: RateSupabaseClient; ops: string[] } {
+  const ops: string[] = [];
+  const selectCounts = new Map<string, number>();
+  const updateCounts = new Map<string, number>();
+
+  const matchesFilters = (
+    row: FakeTableRow,
+    filters: Array<{ op: 'eq' | 'is'; col: string; val: unknown }>
+  ): boolean => filters.every(f => (f.op === 'is' ? row[f.col] === f.val : row[f.col] === f.val));
+
+  const supabase = {
+    from(table: 'master_products' | 'items') {
+      const rows = tables[table];
+      return {
+        select(_cols: string) {
+          const filters: Array<{ op: 'eq' | 'is'; col: string; val: unknown }> = [];
+          const chain = {
+            eq(col: string, val: unknown) {
+              filters.push({ op: 'eq', col, val });
+              return chain;
+            },
+            is(col: string, val: unknown) {
+              filters.push({ op: 'is', col, val });
+              return chain;
+            },
+            async maybeSingle() {
+              const attempt = (selectCounts.get(table) ?? 0) + 1;
+              selectCounts.set(table, attempt);
+              ops.push(`${table}.select`);
+              const err = hooks.selectError?.(table, attempt);
+              if (err) return { data: null, error: err };
+              const found = rows.find(r => matchesFilters(r, filters));
+              return { data: found ? structuredClone(found) : null, error: null };
+            },
+          };
+          return chain;
+        },
+        update(patch: Record<string, unknown>) {
+          const filters: Array<{ op: 'eq' | 'is'; col: string; val: unknown }> = [];
+          const chain = {
+            eq(col: string, val: unknown) {
+              filters.push({ op: 'eq', col, val });
+              return chain;
+            },
+            is(col: string, val: unknown) {
+              filters.push({ op: 'is', col, val });
+              return chain;
+            },
+            async select(_cols: string) {
+              const attempt = (updateCounts.get(table) ?? 0) + 1;
+              updateCounts.set(table, attempt);
+              ops.push(`${table}.update#${attempt}`);
+              hooks.onBeforeUpdate?.(table, attempt, patch);
+              const err = hooks.updateError?.(table, attempt);
+              if (err && !err.commitFirst) return { data: null, error: { message: err.message } };
+              const matched: Array<{ id: string }> = [];
+              for (const row of rows) {
+                if (matchesFilters(row, filters)) {
+                  Object.assign(row, structuredClone(patch));
+                  matched.push({ id: row.id });
+                }
+              }
+              if (err?.commitFirst) return { data: null, error: { message: err.message } };
+              return { data: matched, error: null };
+            },
+          };
+          return chain;
+        },
+      };
+    },
+  };
+
+  return { supabase: supabase as unknown as RateSupabaseClient, ops };
+}
+
+function makeSampleWrite(overrides: Partial<PlacePhotoWrite> = {}): PlacePhotoWrite {
+  const photoUrl = overrides.photoUrl ?? 'https://rexhotelsaigon.com/media/facade.jpg';
+  return {
+    masterId: 'm1',
+    itemId: 'item-m1',
+    slug: 'rex-hotel',
+    modelKey: 'place:rex-hotel:standard',
+    name: 'Rex Hotel Saigon',
+    categorySlug: 'hotels',
+    photoUrl,
+    source: 'official_og_image',
+    imageSource: {
+      kind: 'free_place_photo',
+      url: photoUrl,
+      via: 'official_og_image',
+      picked_at: '2026-12-23T01:00:00.000Z',
+    },
+    previous: {
+      master: {
+        images: [],
+        thumbnail: null,
+        metadata: { existing: true },
+        updated_at: '2026-12-23T00:00:00.000Z',
+      },
+      item: { images: [], thumbnail: null },
+    },
+    ...overrides,
+  };
+}
+
+test('#4684 writePhoto updates linked item before master and succeeds cleanly', async () => {
+  const write = makeSampleWrite();
+  const tables = {
+    master_products: [
+      {
+        id: 'm1',
+        item_id: 'item-m1',
+        images: [],
+        thumbnail: null,
+        metadata: { existing: true },
+        updated_at: '2026-12-23T00:00:00.000Z',
+      },
+    ],
+    items: [{ id: 'item-m1', images: [], thumbnail: null }],
+  };
+  const { supabase, ops } = createFakeSupabaseClient(tables);
+  const store = createSupabasePlacePhotoStore(supabase);
+
+  const res = await store.writePhoto(write);
+  assert.deepEqual(res, { master: 1, item: 1 });
+  assert.deepEqual(ops, ['items.select', 'items.update#1', 'master_products.update#1']);
+  assert.equal(tables.items[0]!.thumbnail, write.photoUrl);
+  assert.equal(tables.master_products[0]!.thumbnail, write.photoUrl);
+});
+
+test('#4684 writePhoto rolls back item thumbnail when master CAS matches 0 rows', async () => {
+  const write = makeSampleWrite();
+  const tables = {
+    master_products: [
+      {
+        id: 'm1',
+        item_id: 'item-m1',
+        images: [],
+        thumbnail: null,
+        metadata: { existing: true },
+        updated_at: '2026-12-23T00:05:00.000Z', // changed since plan -> CAS miss
+      },
+    ],
+    items: [{ id: 'item-m1', images: [], thumbnail: null }],
+  };
+  const { supabase, ops } = createFakeSupabaseClient(tables);
+  const store = createSupabasePlacePhotoStore(supabase);
+
+  const res = await store.writePhoto(write);
+  assert.deepEqual(res, { master: 0, item: 0 });
+  assert.deepEqual(ops, [
+    'items.select',
+    'items.update#1',
+    'master_products.update#1',
+    'items.update#2',
+  ]);
+  assert.equal(tables.items[0]!.thumbnail, null);
+  assert.deepEqual(tables.items[0]!.images, []);
+  assert.equal(tables.master_products[0]!.thumbnail, null);
+});
+
+test('#4684 writePhoto rolls back item thumbnail when master update errors', async () => {
+  const write = makeSampleWrite();
+  const tables = {
+    master_products: [
+      {
+        id: 'm1',
+        item_id: 'item-m1',
+        images: [],
+        thumbnail: null,
+        metadata: { existing: true },
+        updated_at: '2026-12-23T00:00:00.000Z',
+      },
+    ],
+    items: [{ id: 'item-m1', images: [], thumbnail: null }],
+  };
+  const { supabase, ops } = createFakeSupabaseClient(tables, {
+    updateError: table => (table === 'master_products' ? { message: 'deadlock detected' } : null),
+  });
+  const store = createSupabasePlacePhotoStore(supabase);
+
+  await assert.rejects(() => store.writePhoto(write), /write master_products: deadlock detected/);
+  assert.deepEqual(ops, [
+    'items.select',
+    'items.update#1',
+    'master_products.update#1',
+    'master_products.select',
+    'items.update#2',
+  ]);
+  assert.equal(tables.items[0]!.thumbnail, null);
+  assert.deepEqual(tables.items[0]!.images, []);
+  assert.equal(tables.master_products[0]!.thumbnail, null);
+});
+
+test('#4684 writePhoto keeps item in place when ambiguous master error actually committed', async () => {
+  const write = makeSampleWrite();
+  const tables: { master_products: FakeTableRow[]; items: FakeTableRow[] } = {
+    master_products: [
+      {
+        id: 'm1',
+        item_id: 'item-m1',
+        images: [],
+        thumbnail: null,
+        metadata: { existing: true },
+        updated_at: '2026-12-23T00:00:00.000Z',
+      },
+    ],
+    items: [{ id: 'item-m1', images: [], thumbnail: null }],
+  };
+  const { supabase, ops } = createFakeSupabaseClient(tables, {
+    updateError: table =>
+      table === 'master_products' ? { message: 'socket hang up', commitFirst: true } : null,
+  });
+  const store = createSupabasePlacePhotoStore(supabase);
+
+  await assert.rejects(
+    () => store.writePhoto(write),
+    /post-error check shows master holds the job photo; item left in place/
+  );
+  assert.deepEqual(ops, [
+    'items.select',
+    'items.update#1',
+    'master_products.update#1',
+    'master_products.select',
+  ]);
+  assert.equal(tables.items[0]!.thumbnail, write.photoUrl);
+  assert.equal(tables.master_products[0]!.thumbnail, write.photoUrl);
+});
+
+test('#4684 writePhoto leaves item in place when master error post-check read also fails', async () => {
+  const write = makeSampleWrite();
+  const tables: { master_products: FakeTableRow[]; items: FakeTableRow[] } = {
+    master_products: [
+      {
+        id: 'm1',
+        item_id: 'item-m1',
+        images: [],
+        thumbnail: null,
+        metadata: { existing: true },
+        updated_at: '2026-12-23T00:00:00.000Z',
+      },
+    ],
+    items: [{ id: 'item-m1', images: [], thumbnail: null }],
+  };
+  const { supabase, ops } = createFakeSupabaseClient(tables, {
+    updateError: table => (table === 'master_products' ? { message: 'timeout' } : null),
+    selectError: table => (table === 'master_products' ? { message: 'db unreachable' } : null),
+  });
+  const store = createSupabasePlacePhotoStore(supabase);
+
+  await assert.rejects(
+    () => store.writePhoto(write),
+    /master state unknown because post-error read failed: db unreachable; item left in place/
+  );
+  assert.deepEqual(ops, [
+    'items.select',
+    'items.update#1',
+    'master_products.update#1',
+    'master_products.select',
+  ]);
+  assert.equal(tables.items[0]!.thumbnail, write.photoUrl);
+});
+
+test('#4684 writePhoto leaves master untouched when item update errors', async () => {
+  const write = makeSampleWrite();
+  const tables = {
+    master_products: [
+      {
+        id: 'm1',
+        item_id: 'item-m1',
+        images: [],
+        thumbnail: null,
+        metadata: { existing: true },
+        updated_at: '2026-12-23T00:00:00.000Z',
+      },
+    ],
+    items: [{ id: 'item-m1', images: [], thumbnail: null }],
+  };
+  const { supabase, ops } = createFakeSupabaseClient(tables, {
+    updateError: table => (table === 'items' ? { message: 'connection reset' } : null),
+  });
+  const store = createSupabasePlacePhotoStore(supabase);
+
+  await assert.rejects(() => store.writePhoto(write), /write items: connection reset/);
+  assert.deepEqual(ops, ['items.select', 'items.update#1']);
+  assert.equal(tables.master_products[0]!.thumbnail, null);
+});
+
+test('#4684 restorePhoto retries master CAS cleanly after a concurrent updated_at bump', async () => {
+  const write = makeSampleWrite();
+  const tables: { master_products: FakeTableRow[]; items: FakeTableRow[] } = {
+    master_products: [
+      {
+        id: 'm1',
+        item_id: 'item-m1',
+        images: [write.photoUrl],
+        thumbnail: write.photoUrl,
+        metadata: { existing: true, image_source: write.imageSource },
+        updated_at: '2026-12-23T01:00:00.000Z',
+      },
+    ],
+    items: [{ id: 'item-m1', images: [write.photoUrl], thumbnail: write.photoUrl }],
+  };
+  const { supabase, ops } = createFakeSupabaseClient(tables, {
+    onBeforeUpdate: (table, attempt) => {
+      if (table === 'master_products' && attempt === 1) {
+        // Concurrent unrelated edit bumps updated_at while preserving the job photo
+        tables.master_products[0]!.updated_at = '2026-12-23T01:00:05.000Z';
+        tables.master_products[0]!.metadata = {
+          ...(tables.master_products[0]!.metadata as Record<string, unknown>),
+          concurrent_edit: true,
+        };
+      }
+    },
+  });
+  const store = createSupabasePlacePhotoStore(supabase);
+  const snapshot: PlacePhotoSnapshot = {
+    version: 1,
+    createdAt: '2026-12-23T01:00:00.000Z',
+    writes: [write],
+  };
+
+  const result = await runPlacePhotoRevert(
+    store,
+    snapshot,
+    parsePlacePhotoArgs(['--revert', '/tmp/snap.json', '--apply', '--expect', '1'])
+  );
+  assert.equal(result.restored, 1);
+  assert.deepEqual(result.skipped, []);
+  assert.deepEqual(result.warnings, []);
+  assert.deepEqual(ops, [
+    'master_products.select',
+    'items.update#1',
+    'master_products.update#1',
+    'master_products.select',
+    'master_products.update#2',
+  ]);
+  assert.equal(tables.items[0]!.thumbnail, null);
+  assert.equal(tables.master_products[0]!.thumbnail, null);
+  assert.deepEqual(tables.master_products[0]!.metadata, {
+    existing: true,
+    concurrent_edit: true,
+  });
+});
+
+test('#4684 restorePhoto reports explicit partial-revert warning when concurrent updated_at bumps exhaust retries', async () => {
+  const write = makeSampleWrite();
+  const tables: { master_products: FakeTableRow[]; items: FakeTableRow[] } = {
+    master_products: [
+      {
+        id: 'm1',
+        item_id: 'item-m1',
+        images: [write.photoUrl],
+        thumbnail: write.photoUrl,
+        metadata: { existing: true, image_source: write.imageSource },
+        updated_at: '2026-12-23T01:00:00.000Z',
+      },
+    ],
+    items: [{ id: 'item-m1', images: [write.photoUrl], thumbnail: write.photoUrl }],
+  };
+  const { supabase } = createFakeSupabaseClient(tables, {
+    onBeforeUpdate: (table, attempt) => {
+      if (table === 'master_products') {
+        tables.master_products[0]!.updated_at = `2026-12-23T01:00:0${attempt}.000Z`;
+      }
+    },
+  });
+  const store = createSupabasePlacePhotoStore(supabase);
+  const snapshot: PlacePhotoSnapshot = {
+    version: 1,
+    createdAt: '2026-12-23T01:00:00.000Z',
+    writes: [write],
+  };
+
+  const result = await runPlacePhotoRevert(
+    store,
+    snapshot,
+    parsePlacePhotoArgs(['--revert', '/tmp/snap.json', '--apply', '--expect', '1'])
+  );
+  assert.equal(result.restored, 0);
+  assert.equal(result.warnings.length, 1);
+  assert.match(result.warnings[0]!, /partial revert: linked item was restored/);
+  assert.match(result.warnings[0]!, /master still holds the job photo/);
+  assert.doesNotMatch(result.skipped[0]!, /no longer holds the photo this job wrote/);
+  assert.equal(tables.items[0]!.thumbnail, null);
+  assert.equal(tables.master_products[0]!.thumbnail, write.photoUrl);
+});
+
+test('#4684 restorePhoto reports partial-revert warning when master photo is replaced after item restore', async () => {
+  const write = makeSampleWrite();
+  const tables: { master_products: FakeTableRow[]; items: FakeTableRow[] } = {
+    master_products: [
+      {
+        id: 'm1',
+        item_id: 'item-m1',
+        images: [write.photoUrl],
+        thumbnail: write.photoUrl,
+        metadata: { existing: true, image_source: write.imageSource },
+        updated_at: '2026-12-23T01:00:00.000Z',
+      },
+    ],
+    items: [{ id: 'item-m1', images: [write.photoUrl], thumbnail: write.photoUrl }],
+  };
+  const { supabase } = createFakeSupabaseClient(tables, {
+    onBeforeUpdate: (table, attempt) => {
+      if (table === 'master_products' && attempt === 1) {
+        tables.master_products[0]!.thumbnail = 'https://manual-override.vn/new.jpg';
+        tables.master_products[0]!.updated_at = '2026-12-23T01:00:09.000Z';
+      }
+    },
+  });
+  const store = createSupabasePlacePhotoStore(supabase);
+  const snapshot: PlacePhotoSnapshot = {
+    version: 1,
+    createdAt: '2026-12-23T01:00:00.000Z',
+    writes: [write],
+  };
+
+  const result = await runPlacePhotoRevert(
+    store,
+    snapshot,
+    parsePlacePhotoArgs(['--revert', '/tmp/snap.json', '--apply', '--expect', '1'])
+  );
+  assert.equal(result.restored, 0);
+  assert.equal(result.warnings.length, 1);
+  assert.match(
+    result.warnings[0]!,
+    /partial revert: linked item was restored, but master no longer holds the photo this job wrote/
+  );
+  assert.equal(tables.items[0]!.thumbnail, null);
+  assert.equal(tables.master_products[0]!.thumbnail, 'https://manual-override.vn/new.jpg');
+});
+
+test('#4684 --revert recovers orphaned item cleanly after a failed item rollback', async () => {
+  const write = makeSampleWrite();
+  const tables: { master_products: FakeTableRow[]; items: FakeTableRow[] } = {
+    master_products: [
+      {
+        id: 'm1',
+        item_id: 'item-m1',
+        images: [],
+        thumbnail: null,
+        metadata: { existing: true },
+        updated_at: '2026-12-23T00:05:00.000Z', // CAS miss on writePhoto
+      },
+    ],
+    items: [{ id: 'item-m1', images: [], thumbnail: null }],
+  };
+  const { supabase: failingSupabase } = createFakeSupabaseClient(tables, {
+    updateError: (table, attempt) =>
+      table === 'items' && attempt === 2 ? { message: 'rollback failed' } : null,
+  });
+  const failingStore = createSupabasePlacePhotoStore(failingSupabase);
+
+  await assert.rejects(
+    () => failingStore.writePhoto(write),
+    /rollback items after master CAS miss: rollback failed/
+  );
+  assert.equal(tables.items[0]!.thumbnail, write.photoUrl);
+  assert.equal(tables.master_products[0]!.thumbnail, null);
+
+  const { supabase: healthySupabase } = createFakeSupabaseClient(tables);
+  const healthyStore = createSupabasePlacePhotoStore(healthySupabase);
+  const snapshot: PlacePhotoSnapshot = {
+    version: 1,
+    createdAt: '2026-12-23T01:00:00.000Z',
+    writes: [write],
+  };
+
+  const result = await runPlacePhotoRevert(
+    healthyStore,
+    snapshot,
+    parsePlacePhotoArgs(['--revert', '/tmp/snap.json', '--apply', '--expect', '1'])
+  );
+  assert.equal(result.restored, 0);
+  assert.equal(result.itemOnlyRestored, 1);
+  assert.deepEqual(result.skipped, []);
+  assert.deepEqual(result.warnings, []);
+  assert.equal(tables.items[0]!.thumbnail, null);
+  assert.deepEqual(tables.items[0]!.images, []);
+  assert.equal(tables.master_products[0]!.thumbnail, null);
+});
+
+test('#4684 --revert recovers orphaned item cleanly when item update commits but returns error', async () => {
+  const write = makeSampleWrite();
+  const tables: { master_products: FakeTableRow[]; items: FakeTableRow[] } = {
+    master_products: [
+      {
+        id: 'm1',
+        item_id: 'item-m1',
+        images: [],
+        thumbnail: null,
+        metadata: { existing: true },
+        updated_at: '2026-12-23T00:00:00.000Z',
+      },
+    ],
+    items: [{ id: 'item-m1', images: [], thumbnail: null }],
+  };
+  const { supabase: failingSupabase } = createFakeSupabaseClient(tables, {
+    updateError: table =>
+      table === 'items' ? { message: 'connection reset after commit', commitFirst: true } : null,
+  });
+  const failingStore = createSupabasePlacePhotoStore(failingSupabase);
+
+  await assert.rejects(
+    () => failingStore.writePhoto(write),
+    /write items: connection reset after commit/
+  );
+  assert.equal(tables.items[0]!.thumbnail, write.photoUrl);
+  assert.equal(tables.master_products[0]!.thumbnail, null);
+
+  const { supabase: healthySupabase } = createFakeSupabaseClient(tables);
+  const healthyStore = createSupabasePlacePhotoStore(healthySupabase);
+  const snapshot: PlacePhotoSnapshot = {
+    version: 1,
+    createdAt: '2026-12-23T01:00:00.000Z',
+    writes: [write],
+  };
+
+  const result = await runPlacePhotoRevert(
+    healthyStore,
+    snapshot,
+    parsePlacePhotoArgs(['--revert', '/tmp/snap.json', '--apply', '--expect', '1'])
+  );
+  assert.equal(result.restored, 0);
+  assert.equal(result.itemOnlyRestored, 1);
+  assert.deepEqual(result.skipped, []);
+  assert.deepEqual(result.warnings, []);
+  assert.equal(tables.items[0]!.thumbnail, null);
+  assert.deepEqual(tables.items[0]!.images, []);
+  assert.equal(tables.master_products[0]!.thumbnail, null);
 });

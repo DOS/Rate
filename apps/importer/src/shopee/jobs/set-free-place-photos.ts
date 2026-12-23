@@ -232,11 +232,18 @@ export interface PlacePhotoWrite {
   };
 }
 
+export interface PlacePhotoRestoreOutcome {
+  readonly master: number;
+  readonly item: number;
+  readonly itemOnlyRestore?: boolean;
+  readonly partialWarning?: string;
+}
+
 export interface PlacePhotoStore {
   listPlaces(categorySlug?: string): Promise<PlaceMasterRow[]>;
   listItems(ids: readonly string[]): Promise<Map<string, PlaceItemRow>>;
   writePhoto(w: PlacePhotoWrite): Promise<{ master: number; item: number }>;
-  restorePhoto(w: PlacePhotoWrite): Promise<{ master: number; item: number }>;
+  restorePhoto(w: PlacePhotoWrite): Promise<PlacePhotoRestoreOutcome>;
 }
 
 /* ------------------------------------------------------------------------------------------ */
@@ -720,7 +727,9 @@ export async function runPlacePhotos(
 export interface PlacePhotoRevertResult {
   readonly dryRun: boolean;
   readonly restored: number;
+  readonly itemOnlyRestored: number;
   readonly skipped: readonly string[];
+  readonly warnings: readonly string[];
 }
 
 export async function runPlacePhotoRevert(
@@ -728,20 +737,38 @@ export async function runPlacePhotoRevert(
   snapshot: PlacePhotoSnapshot,
   args: PlacePhotoArgs
 ): Promise<PlacePhotoRevertResult> {
-  if (!args.apply) return { dryRun: true, restored: 0, skipped: [] };
+  if (!args.apply) {
+    return { dryRun: true, restored: 0, itemOnlyRestored: 0, skipped: [], warnings: [] };
+  }
   if (args.expect !== snapshot.writes.length) {
     throw new Error(
       `--expect ${args.expect ?? 'missing'} does not match the snapshot (${snapshot.writes.length} master(s)): nothing written`
     );
   }
   let restored = 0;
+  let itemOnlyRestored = 0;
   const skipped: string[] = [];
+  const warnings: string[] = [];
   for (const w of snapshot.writes) {
+    const label = w.slug || w.modelKey;
     const changed = await store.restorePhoto(w);
-    if (changed.master === 1) restored += 1;
-    else skipped.push(`${w.slug || w.modelKey} (no longer holds the photo this job wrote)`);
+    if (changed.master === 1) {
+      restored += 1;
+    } else if (changed.itemOnlyRestore && changed.item > 0) {
+      itemOnlyRestored += 1;
+    } else if (changed.partialWarning) {
+      const msg = `${label} (${changed.partialWarning})`;
+      warnings.push(msg);
+      skipped.push(msg);
+    } else if (changed.item > 0) {
+      const msg = `${label} (partial revert: linked item was restored, but master was not reverted)`;
+      warnings.push(msg);
+      skipped.push(msg);
+    } else {
+      skipped.push(`${label} (no longer holds the photo this job wrote)`);
+    }
   }
-  return { dryRun: false, restored, skipped };
+  return { dryRun: false, restored, itemOnlyRestored, skipped, warnings };
 }
 
 export function formatPlacePhotoRevert(snapshot: PlacePhotoSnapshot): string {
@@ -907,6 +934,60 @@ export function createSupabasePlacePhotoStore(supabase: RateSupabaseClient): Pla
     },
 
     async writePhoto(w) {
+      // Update the linked Item BEFORE the master so that an item write failure can never
+      // leave master_products updated without its linked item. If the subsequent master CAS
+      // misses or errors, roll back the item thumbnail write.
+      let item = 0;
+      let itemRollback: {
+        readonly images: readonly string[];
+        readonly thumbnail: string | null;
+      } | null = null;
+      const prevItemThumb = w.previous.item?.thumbnail ?? null;
+      if (w.itemId && w.previous.item && (prevItemThumb ?? '').trim() === '') {
+        const cur = await supabase
+          .from('items')
+          .select('images, thumbnail')
+          .eq('id', w.itemId)
+          .maybeSingle();
+        if (cur.error) throw new Error(`read items: ${describeDbError(cur.error)}`);
+        const row = cur.data as { images?: unknown; thumbnail?: unknown } | null;
+        const curThumb = typeof row?.thumbnail === 'string' ? row.thumbnail : null;
+        const curImages = asStrings(row?.images);
+        if (row && (curThumb ?? '').trim() === '' && curImages.every(x => x.trim() === '')) {
+          let itemQuery = supabase
+            .from('items')
+            .update({ images: [w.photoUrl], thumbnail: w.photoUrl })
+            .eq('id', w.itemId);
+          itemQuery =
+            curThumb === null
+              ? itemQuery.is('thumbnail', null)
+              : itemQuery.eq('thumbnail', curThumb);
+          const i = await itemQuery.select('id');
+          if (i.error) throw new Error(`write items: ${describeDbError(i.error)}`);
+          item = Array.isArray(i.data) ? i.data.length : 0;
+          if (item === 1) {
+            itemRollback = { images: curImages, thumbnail: curThumb };
+          }
+        }
+      }
+
+      const rollbackItemIfNeeded = async (): Promise<string | null> => {
+        if (item !== 1 || !w.itemId || !itemRollback) return null;
+        try {
+          const rb = await supabase
+            .from('items')
+            .update({ images: [...itemRollback.images], thumbnail: itemRollback.thumbnail })
+            .eq('id', w.itemId)
+            .eq('thumbnail', w.photoUrl)
+            .select('id');
+          if (rb.error) return describeDbError(rb.error);
+          item = 0;
+          return null;
+        } catch (err) {
+          return err instanceof Error ? err.message : String(err);
+        }
+      };
+
       const metadata = { ...w.previous.master.metadata, image_source: w.imageSource };
       let masterQuery = supabase
         .from('master_products')
@@ -922,66 +1003,128 @@ export function createSupabasePlacePhotoStore(supabase: RateSupabaseClient): Pla
         w.previous.master.thumbnail === null
           ? masterQuery.is('thumbnail', null)
           : masterQuery.eq('thumbnail', w.previous.master.thumbnail);
-      const m = await masterQuery.select('id');
-      if (m.error) throw new Error(`write master_products: ${describeDbError(m.error)}`);
-      const master = Array.isArray(m.data) ? m.data.length : 0;
-      let item = 0;
-      const prevItemThumb = w.previous.item?.thumbnail ?? null;
-      if (master === 1 && w.itemId && w.previous.item && (prevItemThumb ?? '').trim() === '') {
-        const cur = await supabase
-          .from('items')
-          .select('images, thumbnail')
-          .eq('id', w.itemId)
-          .maybeSingle();
-        if (cur.error) throw new Error(`read items: ${describeDbError(cur.error)}`);
-        const row = cur.data as { images?: unknown; thumbnail?: unknown } | null;
-        const curThumb = typeof row?.thumbnail === 'string' ? row.thumbnail : null;
+
+      const handleMasterWriteError = async (masterMsg: string): Promise<never> => {
+        if (item !== 1 || !w.itemId || !itemRollback) {
+          throw new Error(`write master_products: ${masterMsg}`);
+        }
+        // Re-read the master before rolling back the item: a transport timeout or reset
+        // after commit must not roll back the item while leaving the master updated.
+        let reread: { data: unknown; error: unknown };
+        try {
+          reread = await supabase
+            .from('master_products')
+            .select('thumbnail, metadata')
+            .eq('id', w.masterId)
+            .maybeSingle();
+        } catch (err) {
+          const readErr = err instanceof Error ? err.message : String(err);
+          throw new Error(
+            `write master_products: ${masterMsg} (master state unknown because post-error read failed: ${readErr}; item left in place)`
+          );
+        }
+        if (reread.error) {
+          throw new Error(
+            `write master_products: ${masterMsg} (master state unknown because post-error read failed: ${describeDbError(reread.error)}; item left in place)`
+          );
+        }
+        const row = reread.data as {
+          thumbnail?: string | null;
+          metadata?: Record<string, unknown> | null;
+        } | null;
+        const src = asRecord(asRecord(row?.metadata).image_source);
         if (
           row &&
-          (curThumb ?? '').trim() === '' &&
-          asStrings(row.images).every(x => x.trim() === '')
+          row.thumbnail === w.photoUrl &&
+          src.kind === 'free_place_photo' &&
+          src.url === w.photoUrl
         ) {
-          let itemQuery = supabase
-            .from('items')
-            .update({ images: [w.photoUrl], thumbnail: w.photoUrl })
-            .eq('id', w.itemId);
-          itemQuery =
-            curThumb === null
-              ? itemQuery.is('thumbnail', null)
-              : itemQuery.eq('thumbnail', curThumb);
-          const i = await itemQuery.select('id');
-          if (i.error) throw new Error(`write items: ${describeDbError(i.error)}`);
-          item = Array.isArray(i.data) ? i.data.length : 0;
+          throw new Error(
+            `write master_products: ${masterMsg} (post-error check shows master holds the job photo; item left in place)`
+          );
+        }
+        const rbErr = await rollbackItemIfNeeded();
+        throw new Error(
+          rbErr
+            ? `write master_products: ${masterMsg} (item rollback failed: ${rbErr})`
+            : `write master_products: ${masterMsg}`
+        );
+      };
+
+      let m;
+      try {
+        m = await masterQuery.select('id');
+      } catch (err) {
+        return await handleMasterWriteError(err instanceof Error ? err.message : String(err));
+      }
+      if (m.error) {
+        return await handleMasterWriteError(describeDbError(m.error));
+      }
+      const master = Array.isArray(m.data) ? m.data.length : 0;
+      if (master !== 1) {
+        const rbErr = await rollbackItemIfNeeded();
+        if (rbErr) {
+          throw new Error(`rollback items after master CAS miss: ${rbErr}`);
         }
       }
       return { master, item };
     },
 
     async restorePhoto(w) {
-      const prev = w.previous.master;
-      const cur = await supabase
-        .from('master_products')
-        .select('metadata, updated_at, thumbnail, item_id')
-        .eq('id', w.masterId)
-        .maybeSingle();
-      if (cur.error) throw new Error(`read master_products: ${describeDbError(cur.error)}`);
-      const row = cur.data as {
+      type MasterRevertRow = {
         metadata?: Record<string, unknown> | null;
         updated_at?: string;
         thumbnail?: string | null;
         item_id?: string | null;
-      } | null;
-      if (!row || row.thumbnail !== w.photoUrl || typeof row.updated_at !== 'string') {
+      };
+      const readMaster = async (): Promise<MasterRevertRow | null> => {
+        const cur = await supabase
+          .from('master_products')
+          .select('metadata, updated_at, thumbnail, item_id')
+          .eq('id', w.masterId)
+          .maybeSingle();
+        if (cur.error) throw new Error(`read master_products: ${describeDbError(cur.error)}`);
+        return cur.data as MasterRevertRow | null;
+      };
+      const holdsJobPhoto = (
+        r: MasterRevertRow | null
+      ): r is MasterRevertRow & { updated_at: string } => {
+        if (!r || r.thumbnail !== w.photoUrl || typeof r.updated_at !== 'string') return false;
+        const source = asRecord(asRecord(r.metadata).image_source);
+        return source.kind === 'free_place_photo' && source.url === w.photoUrl;
+      };
+
+      const prev = w.previous.master;
+      const initialRow = await readMaster();
+      if (!holdsJobPhoto(initialRow)) {
+        // Recover an orphaned item-first write (e.g. crash, lost item-update response,
+        // or failed rollback) when the master is still in its pre-job state.
+        if (
+          initialRow &&
+          initialRow.thumbnail === prev.thumbnail &&
+          w.itemId &&
+          w.previous.item &&
+          initialRow.item_id === w.itemId
+        ) {
+          const i = await supabase
+            .from('items')
+            .update({ images: [...w.previous.item.images], thumbnail: w.previous.item.thumbnail })
+            .eq('id', w.itemId)
+            .eq('thumbnail', w.photoUrl)
+            .select('id');
+          if (i.error) throw new Error(`restore items: ${describeDbError(i.error)}`);
+          const itemRestored = Array.isArray(i.data) ? i.data.length : 0;
+          if (itemRestored === 1) {
+            return { master: 0, item: 1, itemOnlyRestore: true };
+          }
+        }
         return { master: 0, item: 0 };
       }
-      const source = asRecord(asRecord(row.metadata).image_source);
-      if (source.kind !== 'free_place_photo' || source.url !== w.photoUrl) {
-        return { master: 0, item: 0 };
-      }
+
       // Restore the linked Item BEFORE the master so that if the item restore errors,
       // the master still holds w.photoUrl and rerunning --revert can safely retry both.
       let item = 0;
-      if (w.itemId && w.previous.item && row.item_id === w.itemId) {
+      if (w.itemId && w.previous.item && initialRow.item_id === w.itemId) {
         const i = await supabase
           .from('items')
           .update({ images: [...w.previous.item.images], thumbnail: w.previous.item.thumbnail })
@@ -991,25 +1134,65 @@ export function createSupabasePlacePhotoStore(supabase: RateSupabaseClient): Pla
         if (i.error) throw new Error(`restore items: ${describeDbError(i.error)}`);
         item = Array.isArray(i.data) ? i.data.length : 0;
       }
-      const metadata: Record<string, unknown> = { ...(row.metadata ?? {}) };
-      if ('image_source' in prev.metadata) metadata.image_source = prev.metadata.image_source;
-      else delete metadata.image_source;
-      let masterUpdate = supabase
-        .from('master_products')
-        .update({
-          images: [...prev.images],
-          thumbnail: prev.thumbnail,
-          metadata,
-          updated_at: new Date().toISOString(),
-        })
-        .eq('id', w.masterId)
-        .eq('updated_at', row.updated_at)
-        .eq('thumbnail', w.photoUrl);
-      if (typeof row.item_id === 'string') masterUpdate = masterUpdate.eq('item_id', row.item_id);
-      const m = await masterUpdate.select('id');
-      if (m.error) throw new Error(`restore master_products: ${describeDbError(m.error)}`);
-      const master = Array.isArray(m.data) ? m.data.length : 0;
-      return { master, item };
+
+      const MAX_MASTER_REVERT_ATTEMPTS = 3;
+      let currentRow: MasterRevertRow & { updated_at: string } = initialRow;
+      let master = 0;
+      let masterStillHoldsPhoto = true;
+
+      for (let attempt = 0; attempt < MAX_MASTER_REVERT_ATTEMPTS; attempt += 1) {
+        const metadata: Record<string, unknown> = { ...(currentRow.metadata ?? {}) };
+        if ('image_source' in prev.metadata) metadata.image_source = prev.metadata.image_source;
+        else delete metadata.image_source;
+        let masterUpdate = supabase
+          .from('master_products')
+          .update({
+            images: [...prev.images],
+            thumbnail: prev.thumbnail,
+            metadata,
+            updated_at: new Date().toISOString(),
+          })
+          .eq('id', w.masterId)
+          .eq('updated_at', currentRow.updated_at)
+          .eq('thumbnail', w.photoUrl);
+        if (typeof currentRow.item_id === 'string') {
+          masterUpdate = masterUpdate.eq('item_id', currentRow.item_id);
+        }
+        const m = await masterUpdate.select('id');
+        if (m.error) throw new Error(`restore master_products: ${describeDbError(m.error)}`);
+        master = Array.isArray(m.data) ? m.data.length : 0;
+        if (master === 1) {
+          masterStillHoldsPhoto = false;
+          break;
+        }
+        const reread = await readMaster();
+        if (!holdsJobPhoto(reread)) {
+          masterStillHoldsPhoto = false;
+          break;
+        }
+        currentRow = reread;
+      }
+
+      if (master === 1) return { master, item };
+      if (masterStillHoldsPhoto) {
+        return {
+          master: 0,
+          item,
+          partialWarning:
+            item === 1
+              ? 'partial revert: linked item was restored, but master CAS missed after retries (master still holds the job photo due to concurrent updates; rerun --revert)'
+              : 'partial revert: master CAS missed after retries (master still holds the job photo due to concurrent updates; rerun --revert)',
+        };
+      }
+      if (item === 1) {
+        return {
+          master: 0,
+          item,
+          partialWarning:
+            'partial revert: linked item was restored, but master no longer holds the photo this job wrote',
+        };
+      }
+      return { master: 0, item: 0 };
     },
   };
 }
@@ -1197,8 +1380,14 @@ if (isDirectExecution) {
       const store = createSupabasePlacePhotoStore(await createRateSupabaseClientFromEnv());
       const result = await runPlacePhotoRevert(store, snapshot, args);
       process.stdout.write(
-        `reverted: ${result.restored} master(s)${result.skipped.length ? `; skipped ${result.skipped.join('; ')}` : ''}\n`
+        `reverted: ${result.restored} master(s)${result.itemOnlyRestored ? `, ${result.itemOnlyRestored} item-only` : ''}${result.skipped.length ? `; skipped ${result.skipped.join('; ')}` : ''}\n`
       );
+      if (result.warnings.length > 0) {
+        logger.warn(
+          'place_photos.partial_revert',
+          `Partial revert warnings (${result.warnings.length}): ${result.warnings.join('; ')}`
+        );
+      }
       return;
     }
     const result = await setFreePlacePhotos(args);
