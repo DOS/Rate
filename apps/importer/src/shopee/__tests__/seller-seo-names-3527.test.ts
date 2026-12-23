@@ -434,7 +434,8 @@ test('supplement titles drop "chính hãng" from the model; the other live keys 
     [
       "Viên uống Blackmores Men's Multivitamin For Men hỗ trợ sức khỏe nam giới (50 viên) - Hàng chính hãng",
       'Blackmores',
-      'blackmores:vien-uong-mens-multivitamin-for-men-ho-tro-suc-khoe-50-vien:unknown',
+      // DOS/Rate#4647: joins the published master of the same 50-tablet product.
+      'blackmores:vitamin-tong-hop-ho-tro-suc-khoe-nam-gioi-multivitamin-50-vien:unknown',
     ],
   ];
   for (const [title, brand, expected] of unchanged) {
