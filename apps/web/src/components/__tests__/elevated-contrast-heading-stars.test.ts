@@ -298,12 +298,12 @@ describe('DOS/Rate#4100 SSR rendering parity across vi/en/cs', () => {
         );
         const verdictCards = extractDivBlocks(
           html,
-          /<div\b[^>]*class="[^"]*\bh-full\b[^"]*\bbg-elevated\b[^"]*\bp-\[14px\][^"]*"[^>]*>/
+          /<div\b[^>]*class="[^"]*\bbg-elevated\b[^"]*\bpx-\[12px\]\s+py-\[10px\][^"]*"[^>]*>/
         );
         assert.equal(
           verdictCards.length,
-          4,
-          `${locale} ${label} must render 4 bg-elevated price verdict cards`
+          3,
+          `${locale} ${label} must render 3 bg-elevated price verdict stat cards`
         );
         for (const [idx, cardHtml] of verdictCards.entries()) {
           assert.equal(

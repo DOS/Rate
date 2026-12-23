@@ -3473,6 +3473,9 @@ export default function DeepInspectWorkspace({
                               : 'text-fg-secondary'
                           }`}
                         >
+                          <span className="sr-only">
+                            {t('currentPriceLabel')}:{' '}
+                          </span>
                           {formatInspectPriceVndOrDash(
                             verdictPrices.currentPriceVnd,
                             locale,
@@ -3481,6 +3484,9 @@ export default function DeepInspectWorkspace({
                         </span>
                         {verdictPrices.claimedOriginalVnd > 0 && (
                           <span className="rate-tabular text-[15px] font-medium text-fg-secondary line-through">
+                            <span className="sr-only">
+                              {t('claimedOriginalLabel')}:{' '}
+                            </span>
                             {formatInspectPriceVndOrDash(
                               verdictPrices.claimedOriginalVnd,
                               locale,

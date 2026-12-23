@@ -1700,6 +1700,9 @@ export default function DeepInspectSsrFacade({
                           : 'text-fg-secondary'
                       }`}
                     >
+                      <span className="sr-only">
+                        {t('currentPriceLabel')}:{' '}
+                      </span>
                       {formatPriceOrDash(
                         verdictPrices.currentPriceVnd,
                         locale,
@@ -1708,6 +1711,9 @@ export default function DeepInspectSsrFacade({
                     </span>
                     {verdictPrices.claimedOriginalVnd > 0 && (
                       <span className="rate-tabular text-[15px] font-medium text-fg-secondary line-through">
+                        <span className="sr-only">
+                          {t('claimedOriginalLabel')}:{' '}
+                        </span>
                         {formatPriceOrDash(
                           verdictPrices.claimedOriginalVnd,
                           locale,
