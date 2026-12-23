@@ -9,7 +9,6 @@ import { IntentLink } from '@/components/elementary/IntentLink';
 import CompareQuickToggle from '@/components/compare/CompareQuickToggle';
 import RadarBadge from '@/components/radar/RadarBadge';
 import type { RadarSignal } from '@/lib/deal-radar';
-import { formatPlaceBrandLabel } from '@/lib/place-display';
 import {
   MAX_VALID_VND_PRICE,
   isOrganizationCategorySlug,
@@ -29,12 +28,9 @@ import {
 } from '@/lib/device-images';
 import ImagePlaceholder from '@/components/elementary/ImagePlaceholder';
 import ProductImage from '@/components/elementary/ProductImage';
-import { resolveVariantLabelKind } from '@/lib/item-directory';
-import { localizeVariantLabel } from '@/lib/variant-label-locale';
 import ExpertStarRating from '@/components/elementary/ExpertStarRating';
 import RatingRoleIcon from '@/components/elementary/RatingRoleIcon';
 import StarRating from '@/components/elementary/StarRating';
-import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 
 export interface ProductCardSpec {
@@ -53,7 +49,7 @@ export interface ProductCardProps {
   readonly thumbnail: string | null;
   /** Other stored images, tried in order when the thumbnail fails to load (DOS/Rate#2197). */
   readonly imageFallbacks?: readonly string[];
-  /** Short facts shown after the brand, e.g. "8GB RAM", "120Hz". */
+  /** Deprecated legacy meta tag prop (ignored; meta eyebrow removed in DOS/Rate#4649). */
   readonly tags?: readonly string[];
   /** Deprecated legacy short summary prop (ignored; kept for type compatibility, DOS/Rate#4339). */
   readonly description?: string | null;
@@ -64,6 +60,8 @@ export interface ProductCardProps {
   readonly userScore: number | null;
   readonly reviewCount: number;
   readonly expertScore: number | null;
+  /** Count of published expert review citations shown as `(N)` beside expert stars (omitted when 0/null, DOS/Rate#4649). */
+  readonly expertReviewCount?: number | null;
   /** True when `expertScore` comes strictly from Rate's automated benchmark (DOS/Rate#4170). */
   readonly isAutomatedBenchmark?: boolean;
   readonly radarSignal: RadarSignal;
@@ -79,9 +77,8 @@ export interface ProductCardProps {
   readonly saleState?: SaleState;
   readonly verified?: boolean;
   /**
-   * An Item's variants (sizes or service plans/tenors), each linking to the
-   * Item with that variant preselected (DOS/Rate#1155, #2057). With them the
-   * price reads "from".
+   * Deprecated legacy variant pill prop (ignored; variant pills removed from
+   * ProductCard in DOS/Rate#4649; kept optional for backward compatibility).
    */
   readonly sizeChips?: readonly { label: string; href: string }[];
   /**
@@ -167,21 +164,18 @@ export default function ProductCard({
   brand,
   thumbnail,
   imageFallbacks,
-  tags = [],
   userScore,
   reviewCount,
   expertScore,
+  expertReviewCount,
   isAutomatedBenchmark = false,
   radarSignal,
   minPrice,
   maxPrice,
   currency,
   priceUnit,
-  merchantCount,
   saleState = 'on_sale',
   verified = false,
-  sizeChips = [],
-  hasMultipleVariantPrices = false,
   entityType = null,
   imageLoading,
   fetchPriority,
@@ -207,18 +201,9 @@ export default function ProductCard({
     (!isOrganization &&
       !isPlace &&
       isServiceCategorySlug(normalizedCategorySlug));
-  const variantLabelKind = resolveVariantLabelKind(categoryPath);
-  const variantChipsAriaLabel =
-    variantLabelKind === 'plans'
-      ? t('plansLabel')
-      : variantLabelKind === 'options'
-        ? t('optionsLabel')
-        : t('sizesLabel');
   const safeMinPrice = sanitizeProductCardPriceVnd(minPrice, currency);
   const safeMaxPrice = sanitizeProductCardPriceVnd(maxPrice, currency);
   const hasMinPrice = safeMinPrice > 0;
-  const hasRange =
-    saleState === 'on_sale' && hasMinPrice && safeMaxPrice > safeMinPrice;
   const hasUpToOnly =
     saleState === 'on_sale' &&
     !hasMinPrice &&
@@ -230,7 +215,7 @@ export default function ProductCard({
   const safeUserScore = sanitizeProductCardScore(userScore, 5);
   const safeExpertScore = sanitizeProductCardScore(expertScore, 10);
   const safeReviewCount = sanitizeProductCardCount(reviewCount);
-  const safeMerchantCount = sanitizeProductCardCount(merchantCount);
+  const safeExpertReviewCount = sanitizeProductCardCount(expertReviewCount);
   const safeSlug = sanitizeProductCardSlug(slug);
   const mediaTransitionName = buildProductMediaViewTransitionName(safeSlug);
   const safeImageFallbacks =
@@ -258,10 +243,6 @@ export default function ProductCard({
     normalizedCurrency && normalizedCurrency !== defaultCategoryCurrency
       ? normalizedCurrency
       : undefined;
-  const formattedBrand = formatPlaceBrandLabel(brand, locale);
-  const meta = [formattedBrand, ...(Array.isArray(tags) ? tags : [])].filter(
-    Boolean
-  );
 
   const mediaLinkNode = (
     <IntentLink
@@ -322,8 +303,6 @@ export default function ProductCard({
       </div>
 
       <div className="rate-product-card-body">
-        <p className="rate-product-card-meta">{meta.join(' · ')}</p>
-
         <h3 className="rate-product-card-title">
           <IntentLink href={href}>
             {name}
@@ -350,31 +329,14 @@ export default function ProductCard({
           </span>
           <ExpertStarRating
             score10={safeExpertScore}
+            count={
+              safeExpertReviewCount > 0 ? safeExpertReviewCount : undefined
+            }
             size="sm"
             showEmptyStars
             isAutomatedBenchmark={isAutomatedBenchmark === true}
           />
         </div>
-
-        {sizeChips.length > 0 && (
-          <ul
-            className="rate-product-card-sizes"
-            aria-label={variantChipsAriaLabel}
-          >
-            {sizeChips.map((chip) => (
-              <li key={chip.href}>
-                <Badge variant="outline" asChild>
-                  <IntentLink
-                    href={chip.href}
-                    aria-label={`${name} ${localizeVariantLabel(chip.label, locale)}`}
-                  >
-                    {localizeVariantLabel(chip.label, locale)}
-                  </IntentLink>
-                </Badge>
-              </li>
-            ))}
-          </ul>
-        )}
 
         <div className="rate-product-card-footer">
           {!isOrganization && (
@@ -383,9 +345,7 @@ export default function ProductCard({
                 {saleState === 'on_sale' && hasMinPrice ? (
                   <>
                     <div className="rate-product-card-muted">
-                      {sizeChips.length > 0 || hasMultipleVariantPrices
-                        ? t('fromPrice')
-                        : t('refPrice')}
+                      {t('fromPrice')}
                     </div>
                     <div className="rate-product-card-price">
                       {formatProductCardVnd(
@@ -448,28 +408,6 @@ export default function ProductCard({
                   </div>
                 )}
               </div>
-              {(hasRange || safeMerchantCount > 0) && (
-                <div className="rate-product-card-price-aside">
-                  {[
-                    hasRange
-                      ? t('priceUpTo', {
-                          price: formatProductCardVnd(
-                            safeMaxPrice,
-                            locale,
-                            currency,
-                            categoryPath,
-                            priceUnit
-                          ),
-                        })
-                      : null,
-                    safeMerchantCount > 0
-                      ? t('sources', { count: safeMerchantCount })
-                      : null,
-                  ]
-                    .filter(Boolean)
-                    .join(' · ')}
-                </div>
-              )}
             </div>
           )}
 

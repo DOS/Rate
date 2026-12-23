@@ -343,7 +343,8 @@ describe('Modern Web UI/UX Wave F SSR parity & component ergonomics', () => {
       for (const html of [facadeHtml, clientHtml]) {
         assert.match(html, /data-testid="reviews-filter-bar"/);
         assert.match(html, /data-testid="reviews-most-mentioned"/);
-        assert.match(html, /data-testid="review-6axis-breakdown"/);
+        assert.doesNotMatch(html, /data-testid="review-6axis-breakdown"/);
+        assert.doesNotMatch(html, /data-testid="review-rating-weight"/);
         assert.match(html, /data-testid="reviews-pagination"/);
         assert.match(html, /data-testid="load-more-reviews-btn"/);
         assert.match(html, /min-h-11 sm:min-h-9/);

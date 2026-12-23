@@ -9,14 +9,12 @@ const PRODUCT = '/smartphones/e2e-review-labels-phone';
 const LABELS = {
   vi: {
     badge: 'Quảng cáo',
-    weight: 'nhãn mặc định theo số sao của sàn',
     blendNote: '100% điểm người dùng',
     warning:
       'Cảnh báo phân bố sao bất thường: 100% đánh giá là 5 sao tuyệt đối (83% chỉ chấm sao hoặc thiếu chi tiết trải nghiệm)',
   },
   en: {
     badge: 'Advertising',
-    weight: 'the platform default label for the star rating',
     blendNote: '100% user score',
     warning:
       'Unusual star distribution: 100% of reviews are a perfect 5 stars (83% are star-only or lack details about the experience)',
@@ -41,26 +39,10 @@ for (const [locale, labels] of Object.entries(LABELS)) {
         .locator('.badge, [data-slot="badge"]', { hasText: labels.badge })
         .first()
     ).toBeVisible();
-    await expect(
-      page
-        .getByTestId('review-6axis-breakdown')
-        .filter({ hasText: labels.weight })
-    ).not.toHaveCount(0);
-    // The rating weight badge carries only its number; the 6-axis model's own
-    // estimate sits folded under the review, labelled as a reference
-    // (DOS/Rate#596, #1471).
-    const ratingWeight = page.getByTestId('review-rating-weight');
-    await expect(ratingWeight).toHaveCount(6);
-    await expect(ratingWeight.first()).toHaveText(
-      /^(?:Rating weight: \d\.\d\d|Trọng số tính điểm: \d,\d\d)x$/
-    );
-    // The model's estimate is labelled as trust, never as a second weight
-    // (DOS/Rate#1215).
-    await expect(
-      page
-        .getByTestId('review-6axis-breakdown')
-        .filter({ hasText: /(Trọng số|Weight) \d/ })
-    ).toHaveCount(0);
+    // AI debug weight pills and 6-factor breakdown details are stripped from
+    // review cards (DOS/Rate#4652).
+    await expect(page.getByTestId('review-6axis-breakdown')).toHaveCount(0);
+    await expect(page.getByTestId('review-rating-weight')).toHaveCount(0);
     // The seeded phone has buyer reviews only, so the note is the user-only one.
     await expect(
       page.getByText(labels.blendNote, { exact: true })

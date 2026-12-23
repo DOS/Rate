@@ -288,18 +288,27 @@ function main() {
       'jreviews-overall-score',
       'jreviews-user-score',
       'jreviews-expert-score',
-      'review-rating-weight',
       'review-edited-badge',
       'review-edit-btn',
       'review-delete-btn',
       'review-seller-reply',
-      'review-authenticity-bar',
       'review-card',
-      'review-6axis-breakdown',
     ]) {
       assert.ok(
         sectionHtml.includes(`data-testid="${testId}"`),
         `${locale}: JReviewsSection must preserve data-testid="${testId}"`
+      );
+    }
+
+    for (const removedTestId of [
+      'review-rating-weight',
+      'review-authenticity-bar',
+      'review-6axis-breakdown',
+    ]) {
+      assert.equal(
+        sectionHtml.includes(`data-testid="${removedTestId}"`),
+        false,
+        `${locale}: JReviewsSection must omit removed data-testid="${removedTestId}"`
       );
     }
 
@@ -338,7 +347,6 @@ function main() {
     }
     assert.match(sectionHtml, /\bgrid-cols-1\b/);
     assert.match(sectionHtml, /\bmd:grid-cols-2\b/);
-    assert.match(sectionHtml, /\bbg-status-good-fg\b/);
     assert.match(sectionHtml, /\blist-none\b/);
     assert.match(sectionHtml, /\bleading-normal!/);
     assert.match(sectionHtml, /\bsr-only\b/);

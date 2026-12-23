@@ -33,11 +33,13 @@ for (const [locale, copy] of Object.entries(COPY)) {
     await expect(page.locator('html')).toHaveAttribute('lang', locale);
     const body = page.locator('body');
     // Count-only boilerplate summaries and generic fallback pros are suppressed
-    // (DOS/Rate#3866), while per-review reasons remain localized (#647).
+    // (DOS/Rate#3866), and normal authentic review cards strip AI reason debug
+    // boxes (DOS/Rate#4652).
     await expect(body).not.toContainText(copy.summary);
     await expect(body).not.toContainText(copy.pro);
     await expect(page.getByTestId('review-ai-verdict')).toHaveCount(0);
-    await expect(body).toContainText(copy.reason);
+    await expect(body).not.toContainText(copy.reason);
+    await expect(page.getByTestId('review-filter-reason')).toHaveCount(0);
     // The seeded legacy summary mentions "seeding"; suppressing it also ensures
     // raw DB jargon never leaks into the review section (#656, #3866).
     await expect(page.locator('#jreviews-section')).not.toContainText(
@@ -47,12 +49,5 @@ for (const [locale, copy] of Object.entries(COPY)) {
       const text = await body.innerText();
       for (const vi of Object.values(COPY.vi)) expect(text).not.toContain(vi);
     }
-
-    // The review search matches the reason as shown, in the active locale.
-    const reasonWord = copy.reason.split(' ')[1]!.replace(/[,.]$/, '');
-    await page.locator('input[type="search"]').first().fill(reasonWord);
-    await expect(
-      page.getByText(copy.reason, { exact: false }).first()
-    ).toBeVisible();
   });
 }

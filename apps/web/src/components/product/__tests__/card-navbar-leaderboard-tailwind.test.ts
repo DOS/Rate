@@ -474,6 +474,7 @@ async function main() {
           userScore: 4.8,
           reviewCount: 120,
           expertScore: 8.6,
+          expertReviewCount: 3,
           radarSignal: {
             ...EMPTY_RADAR_SIGNAL,
             verdict: 'genuine_deal',
@@ -494,17 +495,31 @@ async function main() {
         'class="rate-card rate-product-card h-full"',
         'class="rate-product-card-body"',
         'class="rate-product-card-title"',
-        'rate-product-card-sizes',
-        'data-slot="badge"',
         'data-slot="button"',
         'rate-stars',
         '4.3',
+        '(3)',
       ]) {
         assert.ok(
           retailCardHtml.includes(hook),
           `${locale}: ProductCard must include ${hook}`
         );
       }
+      assert.equal(
+        retailCardHtml.includes('rate-product-card-meta'),
+        false,
+        `${locale}: ProductCard must not render .rate-product-card-meta eyebrow (#4649)`
+      );
+      assert.equal(
+        retailCardHtml.includes('rate-product-card-sizes'),
+        false,
+        `${locale}: ProductCard must not render .rate-product-card-sizes variant pills (#4649)`
+      );
+      assert.equal(
+        retailCardHtml.includes('rate-product-card-price-aside'),
+        false,
+        `${locale}: ProductCard must not render .rate-product-card-price-aside sub-line (#4649)`
+      );
       assert.equal(
         retailCardHtml.includes('rate-product-card-desc'),
         false,
@@ -546,26 +561,14 @@ async function main() {
       const priceIdx = retailCardHtml.indexOf(
         'class="rate-product-card-price"'
       );
-      const asideIdx = retailCardHtml.indexOf(
-        'class="rate-product-card-price-aside"'
-      );
       const radarIdx = retailCardHtml.indexOf('data-testid="radar-badge"');
       assert.ok(
         scoresIdx > -1 &&
           priceIdx > scoresIdx &&
           radarIdx > priceIdx &&
-          asideIdx > radarIdx &&
           retailCardHtml.includes('rate-product-card-price-delta') &&
           retailCardHtml.includes('data-radar-compact="true"'),
-        `${locale}: ProductCard must render compact inline price-delta RadarBadge inside .rate-product-card-price ahead of sub-line .rate-product-card-price-aside (#4274, #4280)`
-      );
-      const asideBlock = retailCardHtml.slice(
-        asideIdx,
-        retailCardHtml.indexOf('</div>', asideIdx)
-      );
-      assert.ok(
-        asideBlock.includes(' · ') && !asideBlock.includes('<div'),
-        `${locale}: ProductCard .rate-product-card-price-aside must render range and merchant count on one compact sub-line (#4280)`
+        `${locale}: ProductCard must render compact inline price-delta RadarBadge inside .rate-product-card-price (#4274, #4649)`
       );
       const expectedCompactGenuine = locale === 'vi' ? '-12,0%' : '-12.0%';
       assert.ok(

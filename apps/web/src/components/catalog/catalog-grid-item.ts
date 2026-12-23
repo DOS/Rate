@@ -28,6 +28,7 @@ export interface CatalogGridCardItem {
   readonly userScore?: number;
   readonly reviewCount?: number;
   readonly expertScore?: number;
+  readonly expertReviewCount?: number;
   readonly isAutomatedBenchmark?: boolean;
   readonly radarSignal?: RadarSignal;
   readonly minPrice?: number;
@@ -93,6 +94,9 @@ export function toCatalogGridCardItem(
   }
   if (cardProps.expertScore != null && cardProps.expertScore > 0) {
     item.expertScore = cardProps.expertScore;
+  }
+  if (cardProps.expertReviewCount != null && cardProps.expertReviewCount > 0) {
+    item.expertReviewCount = cardProps.expertReviewCount;
   }
   if (cardProps.isAutomatedBenchmark === true) {
     item.isAutomatedBenchmark = true;
@@ -163,6 +167,9 @@ export function expandCatalogGridCardItem(
     userScore: item.userScore ?? null,
     reviewCount: item.reviewCount ?? 0,
     expertScore: item.expertScore ?? null,
+    ...(item.expertReviewCount && item.expertReviewCount > 0
+      ? { expertReviewCount: item.expertReviewCount }
+      : {}),
     ...(item.isAutomatedBenchmark ? { isAutomatedBenchmark: true } : {}),
     radarSignal: item.radarSignal ?? DEFAULT_NONE_RADAR_SIGNAL,
     minPrice: item.minPrice ?? 0,

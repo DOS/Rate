@@ -236,7 +236,6 @@ describe('Mockup v5 Reviews section layout (#3438)', () => {
 
       // Part 1 & Part 2 & Part 3 & Part 4 strict vertical ordering:
       const idxSummary = html.indexOf('data-testid="review-summary"');
-      const idxAuthBar = html.indexOf('data-testid="review-authenticity-bar"');
       const idxAiVerdict = html.indexOf('data-testid="review-ai-verdict"');
       const idxFilterBar = html.indexOf('data-testid="reviews-filter-bar"');
       const idxMostMentioned = html.indexOf(
@@ -245,12 +244,13 @@ describe('Mockup v5 Reviews section layout (#3438)', () => {
       const idxFirstCard = html.indexOf('data-testid="review-card"');
 
       assert.ok(idxSummary > 0, `${locale}: summary rendered`);
-      assert.ok(
-        idxAuthBar > idxSummary,
-        `${locale}: authenticity bar in summary`
+      assert.equal(
+        html.includes('data-testid="review-authenticity-bar"'),
+        false,
+        `${locale}: redundant authenticity bar removed (#4652)`
       );
       assert.ok(
-        idxAiVerdict > idxAuthBar,
+        idxAiVerdict > idxSummary,
         `${locale}: AI summary after score overview`
       );
       assert.ok(

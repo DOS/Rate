@@ -134,8 +134,8 @@ describe('ReHub dual review summary breakdown (#3428)', () => {
       );
       assert.match(
         html,
-        /data-testid="review-summary-buyer"[\s\S]*?rate-rehub-col-head is-user[\s\S]*?data-testid="jreviews-user-score"[\s\S]*?data-testid="review-summary-expert"[\s\S]*?rate-rehub-col-head is-expert[\s\S]*?data-testid="jreviews-expert-score"[\s\S]*?data-testid="expert-citations-list"/,
-        `${locale}: renders User column left and Expert column right with ReHub accent headers`
+        /data-testid="review-summary-buyer"[\s\S]*?rate-rehub-col-head is-user[\s\S]*?data-testid="jreviews-user-score"[\s\S]*?data-testid="review-summary-expert"[\s\S]*?rate-rehub-col-head is-expert[\s\S]*?data-testid="jreviews-expert-score"[\s\S]*?data-testid="reviews-filter-bar"[\s\S]*?data-testid="expert-citations-list"/,
+        `${locale}: renders User column left and Expert column right symmetrically, with expert citations below the filter bar`
       );
 
       // Slim 5px criteria bars with score-based tone classes and 5-star StarRating values.

@@ -87,6 +87,7 @@ export interface LeaderboardHubPreviewItem {
   readonly thumbnail?: string;
   readonly userScore5?: number;
   readonly expertScore10?: number | null;
+  readonly expertReviewCount?: number | null;
   readonly expertScoreOrigin?: ExpertScoreOrigin | null;
   readonly authenticCount?: number;
   readonly priceText?: string | null;

@@ -776,6 +776,14 @@ function normalizeMasterProductRecord(
       ownProp(raw, 'authentic_review_count')
     ),
     expert_rating: readFiniteNumberOrNull(ownProp(raw, 'expert_rating')),
+    ...(readFiniteNumberOrNull(ownProp(raw, 'expert_review_count')) !== null &&
+    (readFiniteNumberOrNull(ownProp(raw, 'expert_review_count')) ?? 0) > 0
+      ? {
+          expert_review_count: Math.round(
+            readFiniteNumberOrNull(ownProp(raw, 'expert_review_count'))!
+          ),
+        }
+      : {}),
     ...(ownProp(raw, 'expert_score_origin') === 'external_expert' ||
     ownProp(raw, 'expert_score_origin') === 'automated_benchmark' ||
     ownProp(raw, 'expert_score_origin') === 'mixed'
