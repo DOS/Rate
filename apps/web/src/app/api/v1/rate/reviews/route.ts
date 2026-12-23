@@ -22,6 +22,7 @@ import {
   rateLimitExceededResponse,
 } from '@/server/rate/api-handler';
 import { revalidateSubmittedReview } from '@/server/rate/review-revalidation';
+import { autoModerateCommunityReview } from '@/server/rate/community-review-moderation';
 import {
   authenticateRateRequest,
   isMissingRpcError,
@@ -610,22 +611,47 @@ export async function POST(request: NextRequest) {
     }
 
     // This product's reviews and page only, not the whole catalogue
-    // (DOS/Rate#1962, #2082).
+    // (DOS/Rate#1962, #2082). Run hybrid auto-moderation first so clean
+    // reviews commit their verdict before cache revalidation (#4638).
     const v1ItemId =
       sanitizeRelationUuid(safeGetOwn(rpcData, 'item_id')) || null;
-    await revalidateSubmittedReview(
-      auth.rateClient,
-      auth.userId,
-      body.masterProductId,
-      undefined,
-      v1ItemId
-    );
+    const initialReview = toReviewItem(rpcData, criteria);
+    const modResult = await autoModerateCommunityReview({
+      reviewId: initialReview.id,
+      review: initialReview,
+      userId: auth.userId,
+      masterProductId: body.masterProductId,
+      itemId: v1ItemId,
+      dbFlagVerdict:
+        typeof safeGetOwn(rpcData, 'flag_verdict') === 'string'
+          ? (safeGetOwn(rpcData, 'flag_verdict') as string)
+          : null,
+      dbFlagCategory:
+        typeof safeGetOwn(rpcData, 'flag_category') === 'string'
+          ? (safeGetOwn(rpcData, 'flag_category') as string)
+          : null,
+      dbReason:
+        typeof safeGetOwn(rpcData, 'reason') === 'string'
+          ? (safeGetOwn(rpcData, 'reason') as string)
+          : null,
+      rateClient: auth.rateClient,
+    });
+
+    if (!modResult.revalidated) {
+      await revalidateSubmittedReview(
+        auth.rateClient,
+        auth.userId,
+        body.masterProductId,
+        undefined,
+        v1ItemId
+      );
+    }
 
     return NextResponse.json(
       {
         ok: true,
         mode: 'supabase_rpc',
-        review: toReviewItem(rpcData, criteria),
+        review: modResult.review,
       },
       { headers: REVIEWS_POST_HEADERS }
     );
@@ -827,21 +853,14 @@ async function submitReviewV2(
   }
 
   // This product's reviews and page only, not the whole catalogue
-  // (DOS/Rate#1962, #2082).
+  // (DOS/Rate#1962, #2082). Run hybrid auto-moderation first so clean
+  // reviews commit their verdict before cache revalidation (#4638).
   const v2ItemId =
     (isPlainRecord(result.record)
       ? sanitizeRelationUuid(safeGetOwn(result.record, 'item_id'))
       : null) || null;
-  await revalidateSubmittedReview(
-    rateClient,
-    userId,
-    body.masterProductId,
-    undefined,
-    v2ItemId
-  );
-
   const submission = checked.submission;
-  const reviewWithCriteria: ReviewItem = buildReviewItemFromMutationRecord(
+  const initialReview: ReviewItem = buildReviewItemFromMutationRecord(
     result.record,
     {
       isV2: true,
@@ -850,11 +869,42 @@ async function submitReviewV2(
       criterionPoints: submission.criterionPoints,
     }
   );
+  const modResult = await autoModerateCommunityReview({
+    reviewId: initialReview.id,
+    review: initialReview,
+    userId,
+    masterProductId: body.masterProductId,
+    itemId: v2ItemId,
+    dbFlagVerdict:
+      typeof safeGetOwn(result.record, 'flag_verdict') === 'string'
+        ? (safeGetOwn(result.record, 'flag_verdict') as string)
+        : null,
+    dbFlagCategory:
+      typeof safeGetOwn(result.record, 'flag_category') === 'string'
+        ? (safeGetOwn(result.record, 'flag_category') as string)
+        : null,
+    dbReason:
+      typeof safeGetOwn(result.record, 'reason') === 'string'
+        ? (safeGetOwn(result.record, 'reason') as string)
+        : null,
+    rateClient,
+  });
+
+  if (!modResult.revalidated) {
+    await revalidateSubmittedReview(
+      rateClient,
+      userId,
+      body.masterProductId,
+      undefined,
+      v2ItemId
+    );
+  }
+
   return NextResponse.json(
     {
       ok: true,
       mode: 'supabase_rpc',
-      review: reviewWithCriteria,
+      review: modResult.review,
     },
     { headers: REVIEWS_POST_HEADERS }
   );

@@ -2151,6 +2151,42 @@ export type Database = {
           },
         ];
       };
+      review_moderation_rejections: {
+        Row: {
+          author_key: string;
+          cleared_at: string | null;
+          id: string;
+          item_id: string | null;
+          last_flag_category: string | null;
+          last_verdict: string;
+          master_product_id: string;
+          rejected_at: string;
+          scope_key: string;
+        };
+        Insert: {
+          author_key: string;
+          cleared_at?: string | null;
+          id?: string;
+          item_id?: string | null;
+          last_flag_category?: string | null;
+          last_verdict: string;
+          master_product_id: string;
+          rejected_at?: string;
+          scope_key: string;
+        };
+        Update: {
+          author_key?: string;
+          cleared_at?: string | null;
+          id?: string;
+          item_id?: string | null;
+          last_flag_category?: string | null;
+          last_verdict?: string;
+          master_product_id?: string;
+          rejected_at?: string;
+          scope_key?: string;
+        };
+        Relationships: [];
+      };
       review_points: {
         Row: {
           body: string;
@@ -2521,6 +2557,32 @@ export type Database = {
           claim_nonce: string;
           claimed: boolean;
           status: string;
+        }[];
+      };
+      commit_community_review_verdict: {
+        Args: {
+          p_detector?: string;
+          p_detector_version?: string;
+          p_flag_category: string;
+          p_generation: number;
+          p_include_in_rating: boolean;
+          p_input_hash: string;
+          p_probability?: number;
+          p_reason: string;
+          p_review_id: string;
+          p_signals?: Json;
+          p_verdict: string;
+        };
+        Returns: {
+          applied: boolean;
+          flag_category: string;
+          helpfulness_weight: number;
+          include_in_rating: boolean;
+          item_id: string;
+          master_product_id: string;
+          reason: string;
+          review_id: string;
+          verdict: string;
         }[];
       };
       commit_review_verdict: {
