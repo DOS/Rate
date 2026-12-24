@@ -3576,6 +3576,7 @@ async function createDefaultChainTransport(options: {
     try {
       const response = await fetch(parsedRelayer.toString(), {
         method: 'POST',
+        redirect: 'error',
         headers: {
           'content-type': 'application/json',
           authorization: `Bearer ${relayerToken}`,
@@ -3623,6 +3624,7 @@ async function createDefaultChainTransport(options: {
       try {
         const response = await fetch(lookupUrl.toString(), {
           method: 'GET',
+          redirect: 'error',
           headers: {
             authorization: `Bearer ${relayerToken}`,
             'x-dos-chain-action': 'lookup',
