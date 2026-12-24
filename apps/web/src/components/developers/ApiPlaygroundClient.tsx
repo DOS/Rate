@@ -319,10 +319,27 @@ export interface PlaygroundSnippets {
   pythonSnippet: string;
 }
 
+export type PlaygroundOutcomeType =
+  'validation_error' | 'network_error' | 'http_response';
+
+export function sanitizePlaygroundOutcomeType(
+  value: unknown
+): PlaygroundOutcomeType | null {
+  if (
+    value === 'validation_error' ||
+    value === 'network_error' ||
+    value === 'http_response'
+  ) {
+    return value;
+  }
+  return null;
+}
+
 export interface PlaygroundRequestResult {
   statusCode: number;
   latencyMs: number | null;
   responseJson: string;
+  outcomeType?: PlaygroundOutcomeType;
   aborted?: boolean;
 }
 
@@ -331,6 +348,7 @@ export interface PlaygroundAcceptedResponseState {
   latencyMs: number | null;
   responseJson: string | null;
   responseDownloadSlug: string;
+  outcomeType?: PlaygroundOutcomeType | null;
 }
 
 export interface PlaygroundUrlState {
@@ -1224,6 +1242,7 @@ export function createInitialPlaygroundResponseState(
       initialPreset,
       safeInitialPath
     ),
+    outcomeType: null,
   };
 }
 
@@ -1236,6 +1255,7 @@ export function selectPresetPlaygroundResponseState(
     latencyMs: null,
     responseJson: null,
     responseDownloadSlug: sanitizePlaygroundDownloadId(presetId),
+    outcomeType: null,
   };
 }
 
@@ -1253,6 +1273,7 @@ export function acceptExecutedPlaygroundResponseState(
   const rawStatus = readSafeOwnProp(outcome, 'statusCode');
   const rawLatency = readSafeOwnProp(outcome, 'latencyMs');
   const rawJson = readSafeOwnProp(outcome, 'responseJson');
+  const rawOutcomeType = readSafeOwnProp(outcome, 'outcomeType');
   return {
     statusCode: sanitizePlaygroundStatusCode(rawStatus, 500),
     latencyMs:
@@ -1263,6 +1284,8 @@ export function acceptExecutedPlaygroundResponseState(
     responseDownloadSlug: targetPath
       ? resolvePlaygroundDownloadSlug(matched, targetPath)
       : 'endpoint',
+    outcomeType:
+      sanitizePlaygroundOutcomeType(rawOutcomeType) ?? 'http_response',
   };
 }
 
@@ -1432,6 +1455,7 @@ export async function executePlaygroundRequest(options: {
       statusCode: 400,
       latencyMs: null,
       responseJson: JSON.stringify({ error: invalidPathMessage }, null, 2),
+      outcomeType: 'validation_error',
     };
   }
 
@@ -1493,6 +1517,7 @@ export async function executePlaygroundRequest(options: {
           null,
           2
         ),
+        outcomeType: 'http_response',
       };
     }
 
@@ -1507,6 +1532,7 @@ export async function executePlaygroundRequest(options: {
           statusCode,
           contentType
         ),
+        outcomeType: 'http_response',
       };
     }
 
@@ -1527,6 +1553,7 @@ export async function executePlaygroundRequest(options: {
         statusCode,
         contentType
       ),
+      outcomeType: 'http_response',
     };
   } catch (err) {
     if (signal?.aborted || isPlaygroundAbortError(err)) {
@@ -1549,6 +1576,7 @@ export async function executePlaygroundRequest(options: {
         null,
         2
       ),
+      outcomeType: 'network_error',
     };
   }
 }
@@ -1597,6 +1625,7 @@ export async function runControlledPlaygroundRequest(options: {
         statusCode: 400,
         latencyMs: null,
         responseJson: JSON.stringify({ error: invalidPathMessage }, null, 2),
+        outcomeType: 'validation_error',
       })
     );
     return;
@@ -1660,12 +1689,113 @@ export async function runControlledPlaygroundRequest(options: {
   }
 }
 
+export interface PlaygroundAnnouncementPendingHandle {
+  cancel: () => void;
+}
+
+export interface PlaygroundAnnouncementState {
+  lastMessage: string;
+  pendingRepopulate: PlaygroundAnnouncementPendingHandle | null;
+  generation: number;
+}
+
+export interface PlaygroundAnnouncementOptions {
+  stateRef?: { current: PlaygroundAnnouncementState };
+  scheduleNextFrame?: (cb: () => void) => PlaygroundAnnouncementPendingHandle;
+}
+
+export function createPlaygroundAnnouncementState(): PlaygroundAnnouncementState {
+  return {
+    lastMessage: '',
+    pendingRepopulate: null,
+    generation: 0,
+  };
+}
+
+const announcementStateByTimer = new WeakMap<
+  { current: ReturnType<typeof setTimeout> | null },
+  PlaygroundAnnouncementState
+>();
+
+function getOrCreateAnnouncementState(timerRef: {
+  current: ReturnType<typeof setTimeout> | null;
+}): PlaygroundAnnouncementState {
+  let state = announcementStateByTimer.get(timerRef);
+  if (!state) {
+    state = createPlaygroundAnnouncementState();
+    announcementStateByTimer.set(timerRef, state);
+  }
+  return state;
+}
+
+export function clearPlaygroundAnnouncementPending(
+  stateRef?: { current: PlaygroundAnnouncementState } | null
+): void {
+  if (!stateRef) return;
+  stateRef.current.generation += 1;
+  if (stateRef.current.pendingRepopulate !== null) {
+    stateRef.current.pendingRepopulate.cancel();
+    stateRef.current.pendingRepopulate = null;
+  }
+  stateRef.current.lastMessage = '';
+}
+
+function scheduleCommittedRepopulate(
+  cb: () => void
+): PlaygroundAnnouncementPendingHandle {
+  if (
+    typeof requestAnimationFrame === 'function' &&
+    typeof cancelAnimationFrame === 'function'
+  ) {
+    let outerId: number | null = null;
+    let innerId: number | null = null;
+    let canceled = false;
+    outerId = requestAnimationFrame(() => {
+      outerId = null;
+      if (canceled) return;
+      innerId = requestAnimationFrame(() => {
+        innerId = null;
+        if (canceled) return;
+        cb();
+      });
+    });
+    return {
+      cancel: () => {
+        canceled = true;
+        if (outerId !== null) {
+          cancelAnimationFrame(outerId);
+          outerId = null;
+        }
+        if (innerId !== null) {
+          cancelAnimationFrame(innerId);
+          innerId = null;
+        }
+      },
+    };
+  }
+  const timeoutId = setTimeout(cb, 0);
+  return {
+    cancel: () => {
+      clearTimeout(timeoutId);
+    },
+  };
+}
+
 export function clearPlaygroundTimer(timerRef: {
   current: ReturnType<typeof setTimeout> | null;
 }): void {
   if (timerRef.current !== null) {
     clearTimeout(timerRef.current);
     timerRef.current = null;
+  }
+  const state = announcementStateByTimer.get(timerRef);
+  if (state) {
+    state.generation += 1;
+    if (state.pendingRepopulate !== null) {
+      state.pendingRepopulate.cancel();
+      state.pendingRepopulate = null;
+    }
+    state.lastMessage = '';
   }
 }
 
@@ -1695,7 +1825,17 @@ export function formatPlaygroundResponseAnnouncement(options: {
   latencyMs: number | null;
   locale: string;
   responseTitle: string;
+  outcomeType?: PlaygroundOutcomeType | null;
+  invalidPathMessage?: string;
+  connectErrorMessage?: string;
 }): string {
+  const safeOutcome = sanitizePlaygroundOutcomeType(options.outcomeType);
+  if (safeOutcome === 'validation_error') {
+    return sanitizeInlineText(options.invalidPathMessage, 240, true);
+  }
+  if (safeOutcome === 'network_error') {
+    return sanitizeInlineText(options.connectErrorMessage, 240, true);
+  }
   if (options.statusCode === null) return '';
   const safeStatus = sanitizePlaygroundStatusCode(options.statusCode);
   const safeLatency = sanitizePlaygroundLatencyMs(options.latencyMs);
@@ -1712,23 +1852,80 @@ export function schedulePlaygroundAnnouncement(
   setAnnouncement: (message: string) => void,
   message: string,
   delayMs: number,
-  mountedRef?: { current: boolean }
+  mountedRef?: { current: boolean },
+  options?: PlaygroundAnnouncementOptions
 ): void {
+  const state = options?.stateRef
+    ? options.stateRef.current
+    : getOrCreateAnnouncementState(timerRef);
+
+  const previousMessage = state.lastMessage;
+  const hadPendingRepopulate = state.pendingRepopulate !== null;
+
   clearPlaygroundTimer(timerRef);
-  if (mountedRef && !mountedRef.current) return;
+  if (state.pendingRepopulate !== null) {
+    state.pendingRepopulate.cancel();
+    state.pendingRepopulate = null;
+  }
+  const token = ++state.generation;
+
+  if (mountedRef && !mountedRef.current) {
+    state.lastMessage = '';
+    return;
+  }
+
   const safeMessage = sanitizeInlineText(message, 240, true);
-  setAnnouncement(safeMessage);
-  if (!safeMessage) return;
+  if (!safeMessage) {
+    state.lastMessage = '';
+    setAnnouncement('');
+    return;
+  }
+
   const safeDelay =
     typeof delayMs === 'number' && Number.isFinite(delayMs) && delayMs >= 0
       ? Math.min(Math.floor(delayMs), 60_000)
       : 4_000;
-  timerRef.current = setTimeout(() => {
-    timerRef.current = null;
-    if (!mountedRef || mountedRef.current) {
-      setAnnouncement('');
+
+  const armResetTimer = () => {
+    timerRef.current = setTimeout(() => {
+      if (state.generation !== token) return;
+      timerRef.current = null;
+      state.lastMessage = '';
+      if (!mountedRef || mountedRef.current) {
+        setAnnouncement('');
+      }
+    }, safeDelay);
+  };
+
+  if (previousMessage === safeMessage || hadPendingRepopulate) {
+    // Clear first in this committed update, then repopulate on a subsequent
+    // frame/tick so assistive technologies re-announce identical repeated actions.
+    state.lastMessage = previousMessage;
+    setAnnouncement('');
+    const scheduleNext =
+      options?.scheduleNextFrame ?? scheduleCommittedRepopulate;
+    let completed = false;
+    const handle = scheduleNext(() => {
+      completed = true;
+      if (state.generation !== token) return;
+      state.pendingRepopulate = null;
+      if (mountedRef && !mountedRef.current) {
+        state.lastMessage = '';
+        return;
+      }
+      state.lastMessage = safeMessage;
+      setAnnouncement(safeMessage);
+      armResetTimer();
+    });
+    if (!completed && state.generation === token) {
+      state.pendingRepopulate = handle;
     }
-  }, safeDelay);
+    return;
+  }
+
+  state.lastMessage = safeMessage;
+  setAnnouncement(safeMessage);
+  armResetTimer();
 }
 
 export async function copyPlaygroundTextSafe(
@@ -2046,6 +2243,9 @@ export default function ApiPlaygroundClient({
   const liveAnnouncementTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
     null
   );
+  const liveAnnouncementStateRef = useRef<PlaygroundAnnouncementState>(
+    createPlaygroundAnnouncementState()
+  );
 
   useEffect(() => {
     return () => {
@@ -2063,6 +2263,7 @@ export default function ApiPlaygroundClient({
       clearPlaygroundTimer(copiedCatalogMdTimerRef);
       clearPlaygroundTimer(copiedShareLinkTimerRef);
       clearPlaygroundTimer(liveAnnouncementTimerRef);
+      clearPlaygroundAnnouncementPending(liveAnnouncementStateRef);
     };
   }, []);
 
@@ -2085,6 +2286,7 @@ export default function ApiPlaygroundClient({
           requestAbortRef.current?.abort();
           requestAbortRef.current = null;
           clearPlaygroundTimer(liveAnnouncementTimerRef);
+          clearPlaygroundAnnouncementPending(liveAnnouncementStateRef);
           setLiveAnnouncement('');
           setIsLoading(false);
           setCustomMethod(parsed.method);
@@ -2104,6 +2306,7 @@ export default function ApiPlaygroundClient({
           requestAbortRef.current?.abort();
           requestAbortRef.current = null;
           clearPlaygroundTimer(liveAnnouncementTimerRef);
+          clearPlaygroundAnnouncementPending(liveAnnouncementStateRef);
           setLiveAnnouncement('');
           setIsLoading(false);
           setCustomMethod(safeInitialMethod);
@@ -2153,6 +2356,7 @@ export default function ApiPlaygroundClient({
     requestAbortRef.current?.abort();
     requestAbortRef.current = null;
     clearPlaygroundTimer(liveAnnouncementTimerRef);
+    clearPlaygroundAnnouncementPending(liveAnnouncementStateRef);
     setLiveAnnouncement('');
     setIsLoading(false);
     setCustomMethod(preset.method);
@@ -2181,6 +2385,9 @@ export default function ApiPlaygroundClient({
           latencyMs: nextState.latencyMs,
           locale,
           responseTitle: t('pgResponsePayloadTitle'),
+          outcomeType: nextState.outcomeType,
+          invalidPathMessage: t('pgErrPathPrefix'),
+          connectErrorMessage: t('pgErrConnect'),
         });
         if (announcement) {
           schedulePlaygroundAnnouncement(
@@ -2188,7 +2395,8 @@ export default function ApiPlaygroundClient({
             setLiveAnnouncement,
             announcement,
             4_000,
-            mountedRef
+            mountedRef,
+            { stateRef: liveAnnouncementStateRef }
           );
         }
       },
@@ -2226,7 +2434,8 @@ export default function ApiPlaygroundClient({
         setLiveAnnouncement,
         `${t('pgCodeLabel')}: ${t('pgCopiedBtn')}`,
         2_000,
-        mountedRef
+        mountedRef,
+        { stateRef: liveAnnouncementStateRef }
       );
     }
   };
@@ -2246,7 +2455,8 @@ export default function ApiPlaygroundClient({
         setLiveAnnouncement,
         t('pgCopyJsonDone'),
         2_000,
-        mountedRef
+        mountedRef,
+        { stateRef: liveAnnouncementStateRef }
       );
     }
   };
@@ -2322,7 +2532,8 @@ export default function ApiPlaygroundClient({
         setLiveAnnouncement,
         t('pgCopyShareLinkDone'),
         2_000,
-        mountedRef
+        mountedRef,
+        { stateRef: liveAnnouncementStateRef }
       );
     }
   };
@@ -2351,7 +2562,8 @@ export default function ApiPlaygroundClient({
         setLiveAnnouncement,
         t('pgCopyMdDone'),
         2_200,
-        mountedRef
+        mountedRef,
+        { stateRef: liveAnnouncementStateRef }
       );
     }
   };

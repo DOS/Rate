@@ -1355,6 +1355,34 @@ interface MerchantDirectoryExplorerProps {
   readonly initialBrowseAll?: boolean;
 }
 
+export interface MerchantDirectoryStatusCounts {
+  renderedCount: number;
+  totalCount: number;
+}
+
+export function getMerchantDirectoryStatusCounts(options: {
+  isCuratedPreview: boolean;
+  renderedCount: number;
+  matchedCount: number;
+  directoryTotal: number;
+}): MerchantDirectoryStatusCounts {
+  const safeRendered = sanitizeMerchantDirectoryCount(options.renderedCount);
+  const safeMatched = sanitizeMerchantDirectoryCount(options.matchedCount);
+  const safeDirectoryTotal = sanitizeMerchantDirectoryCount(
+    options.directoryTotal
+  );
+  if (options.isCuratedPreview) {
+    return {
+      renderedCount: safeRendered,
+      totalCount: safeDirectoryTotal,
+    };
+  }
+  return {
+    renderedCount: safeRendered,
+    totalCount: Math.max(safeMatched, safeRendered),
+  };
+}
+
 export { cancelUnreadResponseBody };
 
 export async function fetchDirectoryPage(
@@ -1773,6 +1801,16 @@ export default function MerchantDirectoryExplorer({
         : displayedMerchants,
     [isCuratedPreview, displayedMerchants]
   );
+  const statusCounts = useMemo(
+    () =>
+      getMerchantDirectoryStatusCounts({
+        isCuratedPreview,
+        renderedCount: cardsToRender.length,
+        matchedCount,
+        directoryTotal: summaryStats.total,
+      }),
+    [isCuratedPreview, cardsToRender.length, matchedCount, summaryStats.total]
+  );
 
   const handleReset = () => {
     applyUrlFilters(DEFAULT_MERCHANT_DIRECTORY_URL_STATE);
@@ -2014,11 +2052,10 @@ export default function MerchantDirectoryExplorer({
               >
                 {labels.showingCount}{' '}
                 <strong className="text-fg-primary">
-                  {isCuratedPreview
-                    ? cardsToRender.length
-                    : displayedMatchedCount}
+                  {statusCounts.renderedCount}
                 </strong>{' '}
-                {labels.ofCount} {summaryStats.total} {labels.merchantsUnit}
+                {labels.ofCount} {statusCounts.totalCount}{' '}
+                {labels.merchantsUnit}
               </span>
               {hasActiveFilters && (
                 <Button
