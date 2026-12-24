@@ -1820,6 +1820,231 @@ describe('attest-product-origins (DOS/Rate#4699)', () => {
       assert.equal(parseOriginAttestCliArgs(['--chain', 'sepolia']).ok, false);
       assert.equal(parseOriginAttestCliArgs(['--drain-revocations', '--only', 'slug-a']).ok, false);
       assert.equal(parseOriginAttestCliArgs(['--drain-revocations', '--reconcile']).ok, false);
+
+      // --reconcile requires --intent-store in both dry-run and --apply modes (DOS/Rate#4704)
+      const reconcileDryNoStore = parseOriginAttestCliArgs(['--reconcile']);
+      assert.equal(reconcileDryNoStore.ok, false);
+      if (!reconcileDryNoStore.ok) {
+        assert.match(reconcileDryNoStore.error, /--reconcile requires.*--intent-store/i);
+      }
+
+      const reconcileApplyNoStore = parseOriginAttestCliArgs([
+        '--reconcile',
+        '--apply',
+        '--expect',
+        '1',
+      ]);
+      assert.equal(reconcileApplyNoStore.ok, false);
+      if (!reconcileApplyNoStore.ok) {
+        assert.match(reconcileApplyNoStore.error, /--intent-store/i);
+      }
+
+      const reconcileDryWithStore = parseOriginAttestCliArgs([
+        '--reconcile',
+        '--intent-store',
+        '/var/lib/rate/intents.json',
+      ]);
+      assert.equal(reconcileDryWithStore.ok, true);
+      if (reconcileDryWithStore.ok) {
+        assert.equal(reconcileDryWithStore.reconcile, true);
+        assert.equal(reconcileDryWithStore.apply, false);
+        assert.equal(reconcileDryWithStore.intentStorePath, '/var/lib/rate/intents.json');
+      }
+    });
+
+    it('documents the single-runner shared --intent-store invariant in --help output', async () => {
+      const stdoutChunks: string[] = [];
+      const result = await runOriginAttestCli(['--help'], {
+        writeStdout: chunk => {
+          stdoutChunks.push(chunk);
+        },
+      });
+      assert.equal(result, null);
+      const help = stdoutChunks.join('');
+      assert.match(help, /Single-runner shared --intent-store/i);
+      assert.match(help, /separate hosts or separate store paths are UNSUPPORTED/i);
+      assert.match(help, /--reconcile.*--intent-store/i);
+    });
+
+    it('fails fast in runProductOriginAttestations when reconcile is enabled without an intent store', async () => {
+      const mockRepoNoIntent = createMockRepository({
+        candidates: [],
+        intentStore: null,
+      });
+
+      await assert.rejects(
+        () =>
+          runProductOriginAttestations(
+            { chain: 'testnet', reconcile: true, now: FIXED_NOW_SEC },
+            { repository: mockRepoNoIntent.repository }
+          ),
+        /Durable intent store \(listOpenIntents\) is required when --reconcile is enabled/
+      );
+
+      await assert.rejects(
+        () =>
+          runProductOriginAttestations(
+            { chain: 'testnet', reconcile: true, apply: true, expect: 0, now: FIXED_NOW_SEC },
+            { repository: mockRepoNoIntent.repository, transport: createMockTransport().transport }
+          ),
+        /Durable intent store \(listOpenIntents\) is required when --reconcile is enabled/
+      );
+
+      // Mainnet without schemaUid must also fail fast on --reconcile dry-run
+      const mockRepoMainnet = createMockRepository({ candidates: [] });
+      await assert.rejects(
+        () =>
+          runProductOriginAttestations(
+            { chain: 'mainnet', reconcile: true, now: FIXED_NOW_SEC },
+            { repository: mockRepoMainnet.repository }
+          ),
+        /Cannot --reconcile on DOS Chain mainnet \(7979\) without a registered 32-byte schemaUid/
+      );
+    });
+
+    it('reports out-of-scope open intents and emits warnings on filtered non-reconcile dry-run and apply runs', async () => {
+      const candidateInScope = makeValidCandidate({
+        masterProductId: MASTER_ID_1,
+        slug: 'in-scope-product',
+      });
+      const outOfScopeCandidateA = makeValidCandidate({
+        masterProductId: MASTER_ID_2,
+        slug: 'out-of-scope-a',
+      });
+      const outOfScopeCandidateB = makeValidCandidate({
+        masterProductId: MASTER_ID_3,
+        slug: 'out-of-scope-b',
+      });
+
+      const outPlan = planProductOriginAttestations([outOfScopeCandidateA, outOfScopeCandidateB], {
+        chain: 'testnet',
+        now: FIXED_NOW_SEC,
+      });
+      const actA = outPlan.actions.find(a => a.masterProductId === MASTER_ID_2)!;
+      const actB = outPlan.actions.find(a => a.masterProductId === MASTER_ID_3)!;
+
+      const intentStore = new Map<string, PersistedAttestationIntent>([
+        [
+          `3939:${TESTNET_SCHEMA_UID}:${MASTER_ID_3}`,
+          {
+            chainId: 3939,
+            schemaUid: TESTNET_SCHEMA_UID,
+            masterProductId: MASTER_ID_3,
+            refUid: ZERO_BYTES32,
+            latestAttestationUid: ZERO_BYTES32,
+            contentFingerprint: actB.contentFingerprint,
+            idempotencyKey: actB.idempotencyKey,
+            evidenceBundleHash: actB.built.payload.certBundleHash,
+            canonicalJcsJson: actB.built.canonicalJcsJson,
+            expirationTime: actB.built.easHeader.expirationTime,
+            encodedData: actB.encodedData,
+            calldata: actB.calldata!,
+            payload: actB.built.payload,
+          },
+        ],
+        [
+          `3939:${TESTNET_SCHEMA_UID}:${MASTER_ID_2}`,
+          {
+            chainId: 3939,
+            schemaUid: TESTNET_SCHEMA_UID,
+            masterProductId: MASTER_ID_2,
+            refUid: ZERO_BYTES32,
+            latestAttestationUid: ZERO_BYTES32,
+            contentFingerprint: actA.contentFingerprint,
+            idempotencyKey: actA.idempotencyKey,
+            evidenceBundleHash: actA.built.payload.certBundleHash,
+            canonicalJcsJson: actA.built.canonicalJcsJson,
+            expirationTime: actA.built.easHeader.expirationTime,
+            encodedData: actA.encodedData,
+            calldata: actA.calldata!,
+            payload: actA.built.payload,
+          },
+        ],
+      ]);
+
+      const mockRepo = createMockRepository({
+        candidates: [candidateInScope],
+        intentStore,
+      });
+      const mockTransport = createMockTransport();
+
+      // 1. Dry-run filtered batch surfaces out-of-scope open intents & warning
+      const dryReport = await runProductOriginAttestations(
+        {
+          chain: 'testnet',
+          onlySlugs: ['in-scope-product'],
+          now: FIXED_NOW_SEC,
+        },
+        { repository: mockRepo.repository }
+      );
+      assert.equal(dryReport.status, 'ok');
+      assert.equal(dryReport.counts.open_intents_outside_scope, 2);
+      assert.deepEqual(dryReport.open_intents_outside_scope, [
+        { master_product_id: MASTER_ID_2, idempotency_key: actA.idempotencyKey },
+        { master_product_id: MASTER_ID_3, idempotency_key: actB.idempotencyKey },
+      ]);
+      assert.equal(dryReport.warnings.length, 1);
+      assert.match(dryReport.warnings[0]!, /2 unresolved open intent\(s\) outside/);
+      assert.match(dryReport.warnings[0]!, /--reconcile --intent-store/);
+
+      // 2. Apply filtered batch executes in-scope product while still reporting out-of-scope intents (never dropping or clearing them)
+      const applyReport = await runProductOriginAttestations(
+        {
+          chain: 'testnet',
+          onlySlugs: ['in-scope-product'],
+          apply: true,
+          expect: 1,
+          now: FIXED_NOW_SEC,
+        },
+        { repository: mockRepo.repository, transport: mockTransport.transport }
+      );
+      assert.equal(applyReport.status, 'ok');
+      assert.equal(applyReport.executed.length, 1);
+      assert.equal(applyReport.counts.open_intents_outside_scope, 2);
+      assert.deepEqual(applyReport.open_intents_outside_scope, [
+        { master_product_id: MASTER_ID_2, idempotency_key: actA.idempotencyKey },
+        { master_product_id: MASTER_ID_3, idempotency_key: actB.idempotencyKey },
+      ]);
+      assert.equal(applyReport.warnings.length, 1);
+      assert.equal(intentStore.size, 2); // Out-of-scope intents preserved for --reconcile
+
+      // 3. CLI runner writes warning to stderr while keeping stdout valid JSON
+      const stdoutChunks: string[] = [];
+      const stderrChunks: string[] = [];
+      const cliReport = await runOriginAttestCli(
+        [
+          '--chain',
+          'testnet',
+          '--only',
+          'in-scope-product',
+          '--intent-store',
+          '/var/lib/rate/intents.json',
+          '--compact',
+        ],
+        {
+          createRepository: async () => mockRepo.repository,
+          writeStdout: chunk => {
+            stdoutChunks.push(chunk);
+          },
+          writeStderr: chunk => {
+            stderrChunks.push(chunk);
+          },
+          env: { DOS_CHAIN_ORG_ID: DOS_ORG_ID },
+          now: () => FIXED_NOW_DATE,
+        }
+      );
+      assert.ok(cliReport !== null && cliReport.workflow === 'attest');
+      assert.equal(cliReport.counts.open_intents_outside_scope, 2);
+      const parsedStdout = JSON.parse(stdoutChunks.join('')) as {
+        counts: { open_intents_outside_scope: number };
+        open_intents_outside_scope: Array<{ master_product_id: string; idempotency_key: string }>;
+        warnings: string[];
+      };
+      assert.equal(parsedStdout.counts.open_intents_outside_scope, 2);
+      assert.equal(parsedStdout.open_intents_outside_scope.length, 2);
+      assert.equal(parsedStdout.warnings.length, 1);
+      assert.equal(stderrChunks.length, 1);
+      assert.match(stderrChunks[0]!, /origin:attest warning:.*2 unresolved open intent/);
     });
 
     it('runs CLI dry-run without ever calling createTransport', async () => {
