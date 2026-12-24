@@ -13,6 +13,7 @@ import type { LiveCouponItem } from '../../../lib/live-coupons';
 import DealFinderSsrFacade from '../DealFinderSsrFacade';
 import DealFinderWorkspace from '../DealFinderWorkspace';
 import LiveCouponsSsrFacade from '../LiveCouponsSsrFacade';
+import LazyLiveCouponsSection from '../LazyLiveCouponsSection';
 import LiveCouponsSection from '../LiveCouponsSection';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -89,21 +90,36 @@ describe('/deals visible breadcrumb parity, coupon ARIA/live-region, and 44px bu
           })
         )
       );
-      const clientHtml = renderToStaticMarkup(
+      const hostedClientHtml = renderToStaticMarkup(
         React.createElement(
           IntlProvider,
           { locale, messages, timeZone: 'Asia/Ho_Chi_Minh' },
           React.createElement(LiveCouponsSection, {
             coupons: SAMPLE_COUPONS,
+            onStatusMessageChange: () => {},
+          })
+        )
+      );
+      const lazyHtml = renderToStaticMarkup(
+        React.createElement(
+          IntlProvider,
+          { locale, messages, timeZone: 'Asia/Ho_Chi_Minh' },
+          React.createElement(LazyLiveCouponsSection, {
+            coupons: SAMPLE_COUPONS,
+            ssrFallback: React.createElement(LiveCouponsSsrFacade, {
+              coupons: SAMPLE_COUPONS,
+            }),
           })
         )
       );
 
-      // 100% initial SSR/client DOM parity
+      // 100% initial SSR/client DOM parity when hosted inside LazyLiveCouponsSection
       assert.equal(
-        facadeHtml.replace(' data-coupons-facade="true"', ''),
-        clientHtml,
-        `${locale}: LiveCouponsSsrFacade must match LiveCouponsSection initial markup`
+        facadeHtml
+          .replace(' data-coupons-facade="true"', '')
+          .replace(/\s+data-coupons-facade-copied-label="[^"]*"/g, ''),
+        hostedClientHtml,
+        `${locale}: LiveCouponsSsrFacade must match hosted LiveCouponsSection initial markup`
       );
 
       // Store filter group with localized aria-label and aria-pressed states
@@ -148,14 +164,30 @@ describe('/deals visible breadcrumb parity, coupon ARIA/live-region, and 44px bu
         `${locale}: Apply aria-label must preserve visible text (WCAG 2.5.3 Label in Name)`
       );
 
-      // Polite status live region: empty initially, announces confirmation when copied
+      // Persistent polite status live region lives once in LazyLiveCouponsSection outside the facade/chunk swap (DOS/Rate#4776)
+      assert.equal(
+        facadeHtml.includes('data-testid="live-coupons-status"'),
+        false,
+        `${locale}: LiveCouponsSsrFacade must not duplicate the persistent wrapper live region`
+      );
+      assert.equal(
+        hostedClientHtml.includes('data-testid="live-coupons-status"'),
+        false,
+        `${locale}: hosted LiveCouponsSection must suppress its internal live region to prevent duplicate announcements`
+      );
+      assert.equal(
+        (lazyHtml.match(/data-testid="live-coupons-status"/g) ?? []).length,
+        1,
+        `${locale}: LazyLiveCouponsSection must mount exactly one persistent live region`
+      );
       assert.ok(
-        facadeHtml.includes(
+        lazyHtml.includes(
           'role="status" aria-live="polite" aria-atomic="true" class="sr-only" data-testid="live-coupons-status"></div>'
         ),
-        `${locale}: empty polite status live region must render on initial HTML`
+        `${locale}: empty polite status live region must render persistently on initial HTML`
       );
 
+      // Standalone LiveCouponsSection (without wrapper callback) retains its own live region
       const copiedHtml = renderToStaticMarkup(
         React.createElement(
           IntlProvider,
@@ -170,10 +202,16 @@ describe('/deals visible breadcrumb parity, coupon ARIA/live-region, and 44px bu
         .couponsCopiedAnnouncement!.replace('{code}', 'SALE1212')
         .replace('{store}', 'Shopee');
       assert.ok(
+        facadeHtml.includes(
+          `data-coupons-facade-copied-label="${expectedAnnouncement}"`
+        ),
+        `${locale}: facade Copy button must carry localized copied announcement for pre-hydration live region updates`
+      );
+      assert.ok(
         copiedHtml.includes(
           `data-testid="live-coupons-status">${expectedAnnouncement}</div>`
         ),
-        `${locale}: live region must announce copied code and store`
+        `${locale}: standalone live region must announce copied code and store`
       );
       assert.doesNotMatch(copiedHtml, /[\u2013\u2014]|&[mn]dash;/i);
     }

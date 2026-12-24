@@ -165,7 +165,10 @@ export interface ObserveLiveCouponsFacadeOptions {
   readonly onPreload: () => void;
   readonly onMount: () => void;
   readonly onPointerDownChange?: (active: boolean) => void;
-  readonly onFacadeCopyResult?: (copiedCouponId: string | null) => void;
+  readonly onFacadeCopyResult?: (
+    copiedCouponId: string | null,
+    copiedAnnouncement?: string | null
+  ) => void;
 }
 
 /**
@@ -334,6 +337,10 @@ export function observeLiveCouponsFacadeInteraction(
       const copyBtn = el.closest('button[data-coupon-copy-id]');
       if (copyBtn) {
         const couponId = readBoundedAttr(copyBtn, 'data-coupon-copy-id');
+        const copiedAnnouncement = readBoundedAttr(
+          copyBtn,
+          'data-coupons-facade-copied-label'
+        );
         if (couponId) {
           pending.copyCouponId = couponId;
           pending.focusKind = 'copy';
@@ -345,7 +352,10 @@ export function observeLiveCouponsFacadeInteraction(
           const attemptSeq = ++copySequence;
           void copyAttempt.then((succeeded) => {
             if (attemptSeq !== copySequence) return;
-            onFacadeCopyResult?.(succeeded && couponId ? couponId : null);
+            onFacadeCopyResult?.(
+              succeeded && couponId ? couponId : null,
+              succeeded && couponId ? copiedAnnouncement : null
+            );
           });
         } else {
           pending.copyHandledByFacade = false;
@@ -625,7 +635,7 @@ function CouponsMountCommitEffect({
 
 export type LazyLiveCouponsSectionProps = Omit<
   ComponentProps<typeof LiveCouponsSection>,
-  'initialCopiedId'
+  'initialCopiedId' | 'onStatusMessageChange'
 > & {
   readonly ssrFallback?: ReactNode;
   readonly children?: ReactNode;
@@ -640,6 +650,10 @@ export type LazyLiveCouponsSectionProps = Omit<
  * React-only client wrapper defers `LiveCouponsSection`, `StoreBadge`, and
  * `store-brands` until a visitor interacts with a coupon control (copy, store
  * filter, or show more).
+ *
+ * A persistent `aria-live="polite"` status node stays mounted outside the
+ * facade -> hydrated chunk swap so pre-hydration coupon copies announce
+ * reliably without duplicate live regions after hydration (DOS/Rate#4776).
  */
 export function LazyLiveCouponsSection({
   ssrFallback,
@@ -649,17 +663,29 @@ export function LazyLiveCouponsSection({
   const [shouldMount, setShouldMount] = useState(false);
   const [hasCommitted, setHasCommitted] = useState(false);
   const [facadeCopiedId, setFacadeCopiedId] = useState<string | null>(null);
+  const [statusMessage, setStatusMessage] = useState('');
   const containerRef = useRef<HTMLDivElement | null>(null);
   const isMountedRef = useRef(true);
+  const hasCommittedRef = useRef(false);
   const pointerDownActiveRef = useRef(false);
   const deferredMountRef = useRef(false);
   const facadeCleanupRef = useRef<(() => void) | null>(null);
   const replayCleanupRef = useRef<(() => void) | null>(null);
+  const facadeStatusTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
+    null
+  );
   const pendingRef = useRef<PendingLiveCouponsInteraction>(
     createEmptyPendingLiveCouponsInteraction()
   );
 
   const hasCoupons = couponsProps.coupons.length > 0;
+
+  const clearFacadeStatusTimer = useCallback(() => {
+    if (facadeStatusTimerRef.current !== null) {
+      clearTimeout(facadeStatusTimerRef.current);
+      facadeStatusTimerRef.current = null;
+    }
+  }, []);
 
   const detachFacadeObserver = useCallback(() => {
     const stop = facadeCleanupRef.current;
@@ -671,13 +697,15 @@ export function LazyLiveCouponsSection({
     isMountedRef.current = true;
     return () => {
       isMountedRef.current = false;
+      clearFacadeStatusTimer();
       detachFacadeObserver();
       replayCleanupRef.current?.();
       replayCleanupRef.current = null;
     };
-  }, [detachFacadeObserver]);
+  }, [clearFacadeStatusTimer, detachFacadeObserver]);
 
   const handleCommitted = useCallback(() => {
+    hasCommittedRef.current = true;
     setHasCommitted(true);
   }, []);
 
@@ -713,10 +741,39 @@ export function LazyLiveCouponsSection({
     [commitMount]
   );
 
-  const handleFacadeCopyResult = useCallback((copiedId: string | null) => {
-    if (!isMountedRef.current) return;
-    setFacadeCopiedId(copiedId);
-  }, []);
+  const handleFacadeCopyResult = useCallback(
+    (copiedId: string | null, copiedAnnouncement?: string | null) => {
+      if (!isMountedRef.current) return;
+      clearFacadeStatusTimer();
+      setFacadeCopiedId(copiedId);
+      if (hasCommittedRef.current) {
+        // InnerLiveCouponsSection is already mounted and drives statusMessage
+        // via initialCopiedId -> onStatusMessageChange without duplication.
+        return;
+      }
+      if (copiedId) {
+        setStatusMessage(copiedAnnouncement ?? '');
+        facadeStatusTimerRef.current = setTimeout(() => {
+          facadeStatusTimerRef.current = null;
+          if (!isMountedRef.current || hasCommittedRef.current) return;
+          setStatusMessage('');
+          setFacadeCopiedId((prev) => (prev === copiedId ? null : prev));
+        }, 2_000);
+      } else {
+        setStatusMessage('');
+      }
+    },
+    [clearFacadeStatusTimer]
+  );
+
+  const handleStatusMessageChange = useCallback(
+    (nextMessage: string) => {
+      if (!isMountedRef.current) return;
+      clearFacadeStatusTimer();
+      setStatusMessage(nextMessage);
+    },
+    [clearFacadeStatusTimer]
+  );
 
   useEffect(() => {
     if (!hasCoupons || hasCommitted) return;
@@ -754,6 +811,7 @@ export function LazyLiveCouponsSection({
             <InnerLiveCouponsSection
               {...couponsProps}
               initialCopiedId={facadeCopiedId}
+              onStatusMessageChange={handleStatusMessageChange}
             />
             <CouponsMountCommitEffect
               containerRef={containerRef}
@@ -767,6 +825,15 @@ export function LazyLiveCouponsSection({
       ) : (
         resolvedFallback
       )}
+      <div
+        role="status"
+        aria-live="polite"
+        aria-atomic="true"
+        className="sr-only"
+        data-testid="live-coupons-status"
+      >
+        {statusMessage}
+      </div>
     </div>
   );
 }

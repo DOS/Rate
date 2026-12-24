@@ -111,6 +111,12 @@ function normalizeCssWhitespace(css: string): string {
     .trim();
 }
 
+function stripFacadeMarkers(html: string): string {
+  return html
+    .replace(' data-coupons-facade="true"', '')
+    .replace(/\s+data-coupons-facade-copied-label="[^"]*"/g, '');
+}
+
 function makeSampleCoupons(count = 10): LiveCouponItem[] {
   const stores = [
     { domain: 'shopee.vn', storeName: 'Shopee' },
@@ -226,6 +232,16 @@ describe('LiveCouponsSsrFacade & LazyLiveCouponsSection static source guards (DO
       /[\u2014\u2013]|&[mn]dash;/i.test(lazySrc),
       false,
       'LazyLiveCouponsSection must contain zero em-dashes or en-dashes'
+    );
+    assert.match(
+      lazySrc,
+      /onStatusMessageChange=\{handleStatusMessageChange\}/,
+      'LazyLiveCouponsSection must wire onStatusMessageChange into InnerLiveCouponsSection'
+    );
+    assert.match(
+      lazySrc,
+      /role="status"[\s\S]*?aria-live="polite"[\s\S]*?data-testid="live-coupons-status"/,
+      'LazyLiveCouponsSection must own the persistent polite status live region outside the lazy swap'
     );
   });
 
@@ -344,9 +360,12 @@ describe('LiveCouponsSsrFacade DOM parity across vi, en, cs', () => {
         locale,
         React.createElement(LiveCouponsSsrFacade, { coupons: tenCoupons })
       );
-      const liveHtml = renderWithIntl(
+      const liveHostedHtml = renderWithIntl(
         locale,
-        React.createElement(LiveCouponsSection, { coupons: tenCoupons })
+        React.createElement(LiveCouponsSection, {
+          coupons: tenCoupons,
+          onStatusMessageChange: () => {},
+        })
       );
       const lazyHtml = renderWithIntl(
         locale,
@@ -360,18 +379,36 @@ describe('LiveCouponsSsrFacade DOM parity across vi, en, cs', () => {
 
       assert.equal(facadeHtml.includes('id="live-coupons"'), true);
       assert.equal(facadeHtml.includes('data-coupons-facade="true"'), true);
-      assert.equal(liveHtml.includes('data-coupons-facade="true"'), false);
-
-      // Stripping only the facade marker must yield identical SSR markup (0.000 CLS)
       assert.equal(
-        facadeHtml.replace(' data-coupons-facade="true"', ''),
-        liveHtml,
-        `${locale}: LiveCouponsSsrFacade must render identical initial DOM to LiveCouponsSection`
+        liveHostedHtml.includes('data-coupons-facade="true"'),
+        false
       );
 
-      // Lazy wrapper must emit the exact SSR facade inside data-lazy-section="live-coupons"
+      // Stripping only facade marker attributes must yield identical SSR markup (0.000 CLS)
+      assert.equal(
+        stripFacadeMarkers(facadeHtml),
+        liveHostedHtml,
+        `${locale}: LiveCouponsSsrFacade must render identical initial DOM to hosted LiveCouponsSection`
+      );
+
+      // Lazy wrapper must emit the exact SSR facade plus exactly one persistent polite live region outside the swap
       assert.equal(lazyHtml.includes('data-lazy-section="live-coupons"'), true);
       assert.equal(lazyHtml.includes(facadeHtml), true);
+      assert.equal(
+        (lazyHtml.match(/data-testid="live-coupons-status"/g) ?? []).length,
+        1,
+        `${locale}: LazyLiveCouponsSection must emit strictly one persistent live region`
+      );
+      assert.equal(
+        facadeHtml.includes('data-testid="live-coupons-status"'),
+        false,
+        `${locale}: LiveCouponsSsrFacade must omit duplicate live region`
+      );
+      assert.equal(
+        liveHostedHtml.includes('data-testid="live-coupons-status"'),
+        false,
+        `${locale}: hosted LiveCouponsSection must suppress internal live region`
+      );
 
       // Exactly 6 visible cards initially, plus store filters and Show More
       const cardCount = (facadeHtml.match(/data-coupon-card="/g) ?? []).length;
@@ -400,13 +437,16 @@ describe('LiveCouponsSsrFacade DOM parity across vi, en, cs', () => {
       );
       const liveSingle = renderWithIntl(
         locale,
-        React.createElement(LiveCouponsSection, { coupons: singleStoreCoupons })
+        React.createElement(LiveCouponsSection, {
+          coupons: singleStoreCoupons,
+          onStatusMessageChange: () => {},
+        })
       );
 
       assert.equal(
-        facadeSingle.replace(' data-coupons-facade="true"', ''),
+        stripFacadeMarkers(facadeSingle),
         liveSingle,
-        `${locale}: single-store facade must match LiveCouponsSection`
+        `${locale}: single-store facade must match hosted LiveCouponsSection`
       );
       assert.equal(facadeSingle.includes('data-coupon-store="all"'), false);
       assert.equal(
@@ -644,7 +684,10 @@ function makeMockContainer(withFacadeMarker = true): {
   });
   const copyBtn1 = makeMockElement('button', {
     parentElement: card1,
-    attrs: { 'data-coupon-copy-id': 'coupon-1' },
+    attrs: {
+      'data-coupon-copy-id': 'coupon-1',
+      'data-coupons-facade-copied-label': 'Copied code SAVE10K for Shopee',
+    },
   });
   const applyLink = makeMockElement('a', {
     parentElement: card1,
@@ -777,7 +820,9 @@ describe('observeLiveCouponsFacadeInteraction & replayPendingLiveCouponsInteract
     let mounts = 0;
 
     const copiedTexts: string[] = [];
-    const facadeCopyResults: Array<string | null> = [];
+    const facadeCopyResults: Array<
+      readonly [string | null, string | null | undefined]
+    > = [];
     const prevNavDescriptor = Object.getOwnPropertyDescriptor(
       globalThis,
       'navigator'
@@ -802,8 +847,8 @@ describe('observeLiveCouponsFacadeInteraction & replayPendingLiveCouponsInteract
           onMount: () => {
             mounts += 1;
           },
-          onFacadeCopyResult: (id) => {
-            facadeCopyResults.push(id);
+          onFacadeCopyResult: (id, announcement) => {
+            facadeCopyResults.push([id, announcement]);
           },
         }
       );
@@ -829,7 +874,9 @@ describe('observeLiveCouponsFacadeInteraction & replayPendingLiveCouponsInteract
 
       await Promise.resolve();
       await Promise.resolve();
-      assert.deepEqual(facadeCopyResults, ['coupon-1']);
+      assert.deepEqual(facadeCopyResults, [
+        ['coupon-1', 'Copied code SAVE10K for Shopee'],
+      ]);
       stop();
     } finally {
       if (prevNavDescriptor) {
@@ -973,21 +1020,24 @@ describe('observeLiveCouponsFacadeInteraction & replayPendingLiveCouponsInteract
     try {
       const { container, copyBtn1 } = makeMockContainer(true);
       const pending = createEmptyPendingLiveCouponsInteraction();
-      const results: Array<string | null> = [];
+      const results: Array<
+        readonly [string | null, string | null | undefined]
+      > = [];
       const stop = observeLiveCouponsFacadeInteraction(
         container as unknown as HTMLElement,
         {
           pending,
           onPreload: () => {},
           onMount: () => {},
-          onFacadeCopyResult: (id) => results.push(id),
+          onFacadeCopyResult: (id, announcement) =>
+            results.push([id, announcement]),
         }
       );
       container.dispatch('click', { target: copyBtn1 });
       assert.equal(pending.copyHandledByFacade, true);
       await Promise.resolve();
       await Promise.resolve();
-      assert.deepEqual(results, [null]);
+      assert.deepEqual(results, [[null, null]]);
       stop();
     } finally {
       if (prevNavDescriptor) {
