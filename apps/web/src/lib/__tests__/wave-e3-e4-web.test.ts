@@ -645,7 +645,7 @@ const legacyBootstrapClassPatterns: Array<[string, RegExp]> = [
   ['fw-* / me-1 / ps-5', /\b(?:fw-(?:bold|semibold|medium)|me-1|ps-5)\b/],
   [
     'Bootstrap grid row / col-*',
-    /(?<![-:a-zA-Z0-9_])(?:row|col-(?:lg|md|sm|xl|xxl|\d+))(?![-:a-zA-Z0-9_])/,
+    /(?<!scope=["'])(?<![-:a-zA-Z0-9_])(?:row|col-(?:lg|md|sm|xl|xxl|\d+))(?![-:a-zA-Z0-9_])/,
   ],
 ];
 for (const [label, src] of [

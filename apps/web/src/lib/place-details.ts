@@ -777,6 +777,531 @@ const LOCAL_BUSINESS_JSONLD_TYPES: ReadonlySet<string> = new Set([
   'DaySpa',
 ]);
 
+const LODGING_STAR_RATING_JSONLD_TYPES: ReadonlySet<string> = new Set([
+  'Hotel',
+  'LodgingBusiness',
+]);
+
+const MAX_JSONLD_AMENITIES = 25;
+const MAX_JSONLD_OPENING_HOURS_SPECS = 14;
+const MAX_JSONLD_OPENING_HOURS_LENGTH = 500;
+const MAX_JSONLD_PRICE_VND = 1_000_000_000_000;
+
+export interface PlaceAmenityJsonLdInput {
+  readonly key?: string;
+  readonly label?: string;
+  readonly name?: string;
+  readonly available?: boolean;
+  readonly value?: boolean;
+}
+
+export interface OpeningHoursSpecificationJsonLd {
+  readonly '@type': 'OpeningHoursSpecification';
+  readonly dayOfWeek: readonly string[];
+  readonly opens: string;
+  readonly closes: string;
+}
+
+export interface LocationFeatureSpecificationJsonLd {
+  readonly '@type': 'LocationFeatureSpecification';
+  readonly name: string;
+  readonly value: boolean;
+}
+
+const CANONICAL_WEEKDAYS = [
+  'Monday',
+  'Tuesday',
+  'Wednesday',
+  'Thursday',
+  'Friday',
+  'Saturday',
+  'Sunday',
+] as const;
+
+const DAY_TOKEN_TO_INDEX: Readonly<Record<string, number>> = Object.freeze({
+  mo: 0,
+  mon: 0,
+  monday: 0,
+  t2: 0,
+  'thu 2': 0,
+  thu2: 0,
+  'thu hai': 0,
+  po: 0,
+  tu: 1,
+  tue: 1,
+  tues: 1,
+  tuesday: 1,
+  t3: 1,
+  'thu 3': 1,
+  thu3: 1,
+  'thu ba': 1,
+  ut: 1,
+  we: 2,
+  wed: 2,
+  wednesday: 2,
+  t4: 2,
+  'thu 4': 2,
+  thu4: 2,
+  'thu tu': 2,
+  'thu bon': 2,
+  st: 2,
+  th: 3,
+  thu: 3,
+  thur: 3,
+  thurs: 3,
+  thursday: 3,
+  t5: 3,
+  'thu 5': 3,
+  thu5: 3,
+  'thu nam': 3,
+  ct: 3,
+  fr: 4,
+  fri: 4,
+  friday: 4,
+  t6: 4,
+  'thu 6': 4,
+  thu6: 4,
+  'thu sau': 4,
+  pa: 4,
+  sa: 5,
+  sat: 5,
+  saturday: 5,
+  t7: 5,
+  'thu 7': 5,
+  thu7: 5,
+  'thu bay': 5,
+  so: 5,
+  su: 6,
+  sun: 6,
+  sunday: 6,
+  cn: 6,
+  'chu nhat': 6,
+  chunhat: 6,
+  ne: 6,
+});
+
+const ALL_DAYS_TOKENS: ReadonlySet<string> = new Set([
+  'daily',
+  'every day',
+  'everyday',
+  'all week',
+  'hang ngay',
+  'moi ngay',
+  'ca tuan',
+  'tat ca cac ngay',
+]);
+
+const CLOSED_HOURS_TOKENS: ReadonlySet<string> = new Set([
+  'closed',
+  'dong cua',
+  'nghi',
+  'off',
+  'zavreno',
+]);
+
+const ALWAYS_OPEN_HOURS_TOKENS: ReadonlySet<string> = new Set([
+  '24/7',
+  '24h',
+  '24/24',
+  '24 gio',
+  'mo cua ca ngay',
+  'open 24 hours',
+  'always open',
+]);
+
+const CLOCK_TIME_RE = /^(\d{1,2})(?::(\d{2})|h(\d{2})?)$/i;
+const TIME_INTERVAL_RE =
+  /^(\d{1,2}(?::\d{2}|h(?:\d{2})?))\s*(?:-|\u2013|\u2014|~|to|den)\s*(\d{1,2}(?::\d{2}|h(?:\d{2})?))$/i;
+const DAY_RANGE_SPLIT_RE = /\s*(?:-|\u2013|\u2014|to|den)\s*/i;
+const DAY_TIME_BOUNDARY_RE =
+  /\s+(?=(?:\d{1,2}(?::\d{2}|h(?:\d{2})?)\s*(?:-|\u2013|\u2014|~|to|den))|(?:24\/7|24h|24\/24|24\s*gio|mo\s*cua\s*ca\s*ngay|open\s*24\s*hours|always\s*open|closed|dong\s*cua|nghi|off|zavreno)\b)/i;
+const VI_HOURS_LEAD_PREFIX_RE = /^(?:(?:mở\s+cửa|mở|từ)(?:\s*:\s*|\s+))+/iu;
+const STAR_RATING_STRING_RE = /^\d+(?:\.\d+)?$/;
+
+function normalizeHoursToken(value: string): string {
+  return stripVietnameseDiacritics(value)
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function parseClockTime(raw: string, allow24: boolean): string | null {
+  const match = CLOCK_TIME_RE.exec(raw.trim());
+  if (!match) return null;
+  const hour = Number(match[1]);
+  const minute = Number(match[2] ?? match[3] ?? '0');
+  if (!Number.isInteger(hour) || !Number.isInteger(minute)) return null;
+  if (allow24 && hour === 24 && minute === 0) return '24:00';
+  if (hour < 0 || hour > 23 || minute < 0 || minute > 59) return null;
+  return `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`;
+}
+
+function parseTimeIntervals(
+  normalizedTimePart: string
+): Array<{ readonly opens: string; readonly closes: string }> {
+  if (!normalizedTimePart || CLOSED_HOURS_TOKENS.has(normalizedTimePart)) {
+    return [];
+  }
+  if (ALWAYS_OPEN_HOURS_TOKENS.has(normalizedTimePart)) {
+    return [{ opens: '00:00', closes: '23:59' }];
+  }
+  const chunks = normalizedTimePart
+    .split(/\s*(?:,|&)\s*/)
+    .map((chunk) => chunk.trim())
+    .filter(Boolean);
+  if (chunks.length === 0 || chunks.length > 4) return [];
+  const intervals: Array<{ readonly opens: string; readonly closes: string }> =
+    [];
+  for (let i = 0; i < chunks.length; i += 1) {
+    const match = TIME_INTERVAL_RE.exec(chunks[i]!);
+    if (!match) return [];
+    const opens = parseClockTime(match[1]!, false);
+    const closes = parseClockTime(match[2]!, true);
+    if (!opens || !closes) return [];
+    if (opens === closes) {
+      if (opens === '00:00') {
+        appendItem(intervals, { opens: '00:00', closes: '23:59' });
+        continue;
+      }
+      return [];
+    }
+    appendItem(intervals, { opens, closes });
+  }
+  return intervals;
+}
+
+function parseDayIndexList(normalizedDayPart: string): number[] | null {
+  if (!normalizedDayPart) return null;
+  if (ALL_DAYS_TOKENS.has(normalizedDayPart)) {
+    return [0, 1, 2, 3, 4, 5, 6];
+  }
+  const tokens = normalizedDayPart
+    .split(',')
+    .map((part) => part.trim())
+    .filter(Boolean);
+  if (tokens.length === 0 || tokens.length > 7) return null;
+  const seen = new Set<number>();
+  const dayIndices: number[] = [];
+  for (let i = 0; i < tokens.length; i += 1) {
+    const token = tokens[i]!;
+    if (ALL_DAYS_TOKENS.has(token)) {
+      for (let d = 0; d < 7; d += 1) {
+        if (!seen.has(d)) {
+          seen.add(d);
+          appendItem(dayIndices, d);
+        }
+      }
+      continue;
+    }
+    if (Object.hasOwn(DAY_TOKEN_TO_INDEX, token)) {
+      const idx = DAY_TOKEN_TO_INDEX[token]!;
+      if (!seen.has(idx)) {
+        seen.add(idx);
+        appendItem(dayIndices, idx);
+      }
+      continue;
+    }
+    const rangeParts = token.split(DAY_RANGE_SPLIT_RE).filter(Boolean);
+    if (
+      rangeParts.length === 2 &&
+      Object.hasOwn(DAY_TOKEN_TO_INDEX, rangeParts[0]!) &&
+      Object.hasOwn(DAY_TOKEN_TO_INDEX, rangeParts[1]!)
+    ) {
+      const start = DAY_TOKEN_TO_INDEX[rangeParts[0]!]!;
+      const end = DAY_TOKEN_TO_INDEX[rangeParts[1]!]!;
+      let cursor = start;
+      for (let step = 0; step < 7; step += 1) {
+        if (!seen.has(cursor)) {
+          seen.add(cursor);
+          appendItem(dayIndices, cursor);
+        }
+        if (cursor === end) break;
+        cursor = (cursor + 1) % 7;
+      }
+      continue;
+    }
+    return null;
+  }
+  return dayIndices.length > 0 ? dayIndices : null;
+}
+
+function intervalsOverlap(
+  a: readonly { readonly opens: string; readonly closes: string }[],
+  b: readonly { readonly opens: string; readonly closes: string }[]
+): boolean {
+  for (let i = 0; i < a.length; i += 1) {
+    const ivA = a[i]!;
+    for (let j = 0; j < b.length; j += 1) {
+      const ivB = b[j]!;
+      // Overnight intervals (closes < opens) are treated conservatively as overlapping.
+      if (ivA.closes < ivA.opens || ivB.closes < ivB.opens) return true;
+      if (ivA.opens < ivB.closes && ivB.opens < ivA.closes) return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Parses standard/OSM and Vietnamese opening hours strings into bounded
+ * Schema.org `OpeningHoursSpecification` nodes. Parsing is all-or-nothing:
+ * if any segment cannot be parsed or the input exceeds the cap, returns `[]`
+ * so callers safely fall back to raw `openingHours`. Later day-specific
+ * segments (including closed overrides) replace earlier ones for those days,
+ * while consecutive non-overlapping segments for the exact same day set merge
+ * as split shifts.
+ */
+export function parsePlaceOpeningHoursSpecification(
+  rawOpeningHours: unknown
+): OpeningHoursSpecificationJsonLd[] {
+  if (typeof rawOpeningHours !== 'string') return [];
+  const trimmedInput = rawOpeningHours.trim();
+  if (!trimmedInput || trimmedInput.length > MAX_JSONLD_OPENING_HOURS_LENGTH) {
+    return [];
+  }
+  // Split on semicolons, pipes, and newlines BEFORE replacing control chars so
+  // multi-line schedules remain separated.
+  const rawSegments = trimmedInput
+    .split(/[;|\r\n]+/)
+    .map((segment) =>
+      segment.replace(CONTROL_CHARS_RE, ' ').replace(/\s+/g, ' ').trim()
+    )
+    .filter(Boolean);
+  if (
+    rawSegments.length === 0 ||
+    rawSegments.length > MAX_JSONLD_OPENING_HOURS_SPECS
+  ) {
+    return [];
+  }
+
+  const scheduleByDay = new Map<
+    number,
+    Array<{ readonly opens: string; readonly closes: string }>
+  >();
+  let lastDaySetKey: string | null = null;
+  let hasDayScopedSegment = false;
+
+  const applyDaysIntervals = (
+    dayIndices: readonly number[],
+    intervals: Array<{ readonly opens: string; readonly closes: string }>
+  ): void => {
+    const daySetKey = [...dayIndices].sort((a, b) => a - b).join(',');
+    const canMergeSplitShift =
+      lastDaySetKey !== null &&
+      daySetKey === lastDaySetKey &&
+      dayIndices.every((d) => {
+        const prev = scheduleByDay.get(d);
+        return (
+          prev !== undefined &&
+          prev.length + intervals.length <= 4 &&
+          !intervalsOverlap(prev, intervals)
+        );
+      });
+    for (let j = 0; j < dayIndices.length; j += 1) {
+      const d = dayIndices[j]!;
+      if (canMergeSplitShift) {
+        scheduleByDay.set(d, [...scheduleByDay.get(d)!, ...intervals]);
+      } else {
+        scheduleByDay.set(d, intervals);
+      }
+    }
+    lastDaySetKey = daySetKey;
+  };
+
+  for (let i = 0; i < rawSegments.length; i += 1) {
+    const rawSegment = rawSegments[i]!.normalize('NFC');
+    const rawNormalized = normalizeHoursToken(rawSegment);
+    if (!rawNormalized) continue;
+    if (CLOSED_HOURS_TOKENS.has(rawNormalized)) {
+      scheduleByDay.clear();
+      lastDaySetKey = null;
+      continue;
+    }
+
+    if (ALWAYS_OPEN_HOURS_TOKENS.has(rawNormalized)) {
+      applyDaysIntervals(
+        [0, 1, 2, 3, 4, 5, 6],
+        [{ opens: '00:00', closes: '23:59' }]
+      );
+      continue;
+    }
+
+    // Strip Vietnamese lead-in words ("Mở cửa", "Mở", "Từ") BEFORE stripping
+    // diacritics so they never collide with OSM weekday tokens "mo"/"tu".
+    const strippedSegment = rawSegment
+      .replace(VI_HOURS_LEAD_PREFIX_RE, '')
+      .trim();
+    const normalized = normalizeHoursToken(strippedSegment);
+    if (!normalized) return [];
+
+    if (ALWAYS_OPEN_HOURS_TOKENS.has(normalized)) {
+      applyDaysIntervals(
+        [0, 1, 2, 3, 4, 5, 6],
+        [{ opens: '00:00', closes: '23:59' }]
+      );
+      continue;
+    }
+
+    // Bare time intervals without a day prefix apply daily, unless a
+    // day-scoped segment was already seen (ambiguous free-text split shift).
+    const bareIntervals = parseTimeIntervals(normalized);
+    if (bareIntervals.length > 0) {
+      if (hasDayScopedSegment) return [];
+      applyDaysIntervals([0, 1, 2, 3, 4, 5, 6], bareIntervals);
+      continue;
+    }
+
+    let dayPart = '';
+    let timePart = '';
+    const colonSplit = /^([^:]+?):\s+(.+)$/.exec(normalized);
+    if (colonSplit) {
+      dayPart = colonSplit[1]!.trim();
+      timePart = colonSplit[2]!.trim();
+    } else {
+      const boundaryMatch = DAY_TIME_BOUNDARY_RE.exec(normalized);
+      if (!boundaryMatch || boundaryMatch.index <= 0) return [];
+      dayPart = normalized.slice(0, boundaryMatch.index).trim();
+      timePart = normalized
+        .slice(boundaryMatch.index + boundaryMatch[0].length)
+        .trim();
+    }
+
+    const dayIndices = parseDayIndexList(dayPart);
+    if (!dayIndices || dayIndices.length === 0) return [];
+    hasDayScopedSegment = true;
+    if (CLOSED_HOURS_TOKENS.has(timePart)) {
+      for (let j = 0; j < dayIndices.length; j += 1) {
+        scheduleByDay.delete(dayIndices[j]!);
+      }
+      lastDaySetKey = null;
+      continue;
+    }
+    const intervals = parseTimeIntervals(timePart);
+    if (intervals.length === 0) return [];
+    applyDaysIntervals(dayIndices, intervals);
+  }
+
+  if (scheduleByDay.size === 0) return [];
+
+  // Group days that share the exact same intervals in canonical Monday..Sunday order.
+  const grouped = new Map<
+    string,
+    {
+      readonly days: string[];
+      readonly intervals: Array<{
+        readonly opens: string;
+        readonly closes: string;
+      }>;
+    }
+  >();
+  for (let d = 0; d < 7; d += 1) {
+    const intervals = scheduleByDay.get(d);
+    if (!intervals || intervals.length === 0) continue;
+    const key = intervals.map((iv) => `${iv.opens}-${iv.closes}`).join(',');
+    const existing = grouped.get(key);
+    if (existing) {
+      appendItem(existing.days, CANONICAL_WEEKDAYS[d]!);
+    } else {
+      grouped.set(key, {
+        days: [CANONICAL_WEEKDAYS[d]!],
+        intervals,
+      });
+    }
+  }
+
+  const specs: OpeningHoursSpecificationJsonLd[] = [];
+  for (const group of grouped.values()) {
+    for (let j = 0; j < group.intervals.length; j += 1) {
+      if (specs.length >= MAX_JSONLD_OPENING_HOURS_SPECS) return [];
+      appendItem(specs, {
+        '@type': 'OpeningHoursSpecification',
+        dayOfWeek: group.days,
+        opens: group.intervals[j]!.opens,
+        closes: group.intervals[j]!.closes,
+      });
+    }
+  }
+  return specs;
+}
+
+function sanitizeLodgingStarRating(raw: unknown): number | null {
+  let num: number;
+  if (typeof raw === 'number') {
+    num = raw;
+  } else if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!STAR_RATING_STRING_RE.test(trimmed)) return null;
+    num = Number(trimmed);
+  } else {
+    return null;
+  }
+  if (!Number.isFinite(num) || num < 1 || num > 5) return null;
+  return Math.round(num * 2) / 2;
+}
+
+function sanitizePlaceJsonLdAmenities(
+  raw: unknown
+): LocationFeatureSpecificationJsonLd[] {
+  const out: LocationFeatureSpecificationJsonLd[] = [];
+  const seen = new Set<string>();
+  forEachOwnArrayItem(raw, (item) => {
+    if (out.length >= MAX_JSONLD_AMENITIES) return false;
+    if (!isPlainOrDelegatedRecord(item)) return;
+    const rawName =
+      safeGetOwn(item, 'label') !== undefined
+        ? safeGetOwn(item, 'label')
+        : safeGetOwn(item, 'name');
+    const cleanName = sanitizePlaceText(rawName, 120);
+    if (!cleanName) return;
+    const rawAvailable =
+      safeGetOwn(item, 'available') !== undefined
+        ? safeGetOwn(item, 'available')
+        : safeGetOwn(item, 'value');
+    if (typeof rawAvailable !== 'boolean') return;
+    const dedupeKey = cleanName.toLowerCase();
+    if (seen.has(dedupeKey)) return;
+    seen.add(dedupeKey);
+    appendItem(out, {
+      '@type': 'LocationFeatureSpecification',
+      name: cleanName,
+      value: rawAvailable,
+    });
+  });
+  return out;
+}
+
+function formatVndInteger(value: number): string {
+  return String(value).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+}
+
+function formatPlaceJsonLdPriceRangeFallback(
+  rawMin: unknown,
+  rawMax: unknown
+): string | null {
+  const min =
+    typeof rawMin === 'number' &&
+    Number.isFinite(rawMin) &&
+    rawMin > 0 &&
+    rawMin <= MAX_JSONLD_PRICE_VND
+      ? Math.round(rawMin)
+      : null;
+  const max =
+    typeof rawMax === 'number' &&
+    Number.isFinite(rawMax) &&
+    rawMax > 0 &&
+    rawMax <= MAX_JSONLD_PRICE_VND
+      ? Math.round(rawMax)
+      : null;
+  if (min !== null && max !== null) {
+    const lo = Math.min(min, max);
+    const hi = Math.max(min, max);
+    return lo === hi
+      ? `${formatVndInteger(lo)} VND`
+      : `${formatVndInteger(lo)} - ${formatVndInteger(hi)} VND`;
+  }
+  const single = min ?? max;
+  return single !== null ? `${formatVndInteger(single)} VND` : null;
+}
+
 const ORGANIZATION_JSONLD_TYPES: ReadonlySet<string> = new Set([
   'Organization',
   'EducationalOrganization',
@@ -1311,6 +1836,8 @@ export function buildPlaceStructuredData(params: {
   readonly imageUrl?: string | null;
   readonly description?: string | null;
   readonly placeDetail?: PlaceDetail | null;
+  readonly starRating?: number | string | null;
+  readonly amenities?: readonly PlaceAmenityJsonLdInput[] | null;
   readonly ratingValue?: number | null;
   readonly ratingCount?: number | null;
   readonly itemRelations?: ItemRelationsJsonLdInput;
@@ -1374,13 +1901,33 @@ export function buildPlaceStructuredData(params: {
   const safeTier = detail
     ? sanitizePlacePriceTier(safeGetOwn(detail, 'price_tier'))
     : null;
+  const resolvedPriceRange =
+    safeTier ??
+    (detail &&
+    (LOCAL_BUSINESS_JSONLD_TYPES.has(schemaType) || schemaType === 'Hospital')
+      ? formatPlaceJsonLdPriceRangeFallback(
+          safeGetOwn(detail, 'price_min'),
+          safeGetOwn(detail, 'price_max')
+        )
+      : null);
   const cleanCuisine = sanitizePlaceText(
     detail ? safeGetOwn(detail, 'cuisine') : null,
     160
   );
-  const cleanOpeningHours = detail
-    ? sanitizePlaceText(safeGetOwn(detail, 'opening_hours'), 200)
+  const rawOpeningHours = detail ? safeGetOwn(detail, 'opening_hours') : null;
+  const cleanOpeningHours = sanitizePlaceText(rawOpeningHours, 200);
+  const openingHoursSpecification =
+    cleanOpeningHours && LOCAL_BUSINESS_JSONLD_TYPES.has(schemaType)
+      ? parsePlaceOpeningHoursSpecification(rawOpeningHours)
+      : [];
+  const rawLodgingStarRating = LODGING_STAR_RATING_JSONLD_TYPES.has(schemaType)
+    ? ((detail ? safeGetOwn(detail, 'star_rating') : null) ??
+      safeGetOwn(params, 'starRating'))
     : null;
+  const lodgingStarRating = sanitizeLodgingStarRating(rawLodgingStarRating);
+  const amenityFeature = sanitizePlaceJsonLdAmenities(
+    safeGetOwn(params, 'amenities')
+  );
   const aggregateRating = buildPlaceAggregateRating(
     ownOptionalFiniteNumber(params, 'ratingValue'),
     ownOptionalFiniteNumber(params, 'ratingCount')
@@ -1430,16 +1977,30 @@ export function buildPlaceStructuredData(params: {
             latitude: coords.lat,
             longitude: coords.lng,
           },
+          ...(coords.mapUrl ? { hasMap: coords.mapUrl } : {}),
         }
       : {}),
     ...(safePhone ? { telephone: safePhone.display } : {}),
     ...(cleanOpeningHours && LOCAL_BUSINESS_JSONLD_TYPES.has(schemaType)
       ? { openingHours: cleanOpeningHours }
       : {}),
-    ...(safeTier ? { priceRange: safeTier } : {}),
-    ...(categorySlug === 'restaurants' && cleanCuisine
+    ...(openingHoursSpecification.length > 0
+      ? { openingHoursSpecification }
+      : {}),
+    ...(resolvedPriceRange ? { priceRange: resolvedPriceRange } : {}),
+    ...((categorySlug === 'restaurants' || categorySlug === 'cafes') &&
+    cleanCuisine
       ? { servesCuisine: cleanCuisine }
       : {}),
+    ...(lodgingStarRating !== null
+      ? {
+          starRating: {
+            '@type': 'Rating',
+            ratingValue: lodgingStarRating,
+          },
+        }
+      : {}),
+    ...(amenityFeature.length > 0 ? { amenityFeature } : {}),
     ...(safeWebsite ? { sameAs: safeWebsite } : {}),
     ...(aggregateRating ? { aggregateRating } : {}),
     ...(positiveNotes ? { positiveNotes } : {}),

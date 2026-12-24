@@ -88,7 +88,10 @@ const PLACE_DETAIL_FALLBACK_COPY: Readonly<Record<string, string>> = {
   dailyLabel: 'Daily',
   addressLabel: 'Address',
   viewOnMap: 'Directions ↗',
+  viewOnMapAriaLabel: 'Open directions on map (opens in new tab)',
+  phoneAriaLabel: 'Call {phone}',
   websiteLabel: 'Website',
+  websiteAriaLabel: 'Visit website {host} (opens in new tab)',
   otherBranchesHeading: 'Other branches',
   amenitiesHeading: 'Amenities & attributes',
   amenitiesShowAll: 'Show all {count} amenities',
@@ -580,6 +583,12 @@ function createSafePlaceTranslator(
       if (Object.hasOwn(values, 'count')) {
         fallback = fallback.replace('{count}', String(values.count));
       }
+      if (Object.hasOwn(values, 'phone')) {
+        fallback = fallback.replace('{phone}', String(values.phone));
+      }
+      if (Object.hasOwn(values, 'host')) {
+        fallback = fallback.replace('{host}', String(values.host));
+      }
     }
     return fallback;
   };
@@ -804,13 +813,14 @@ export default async function PlaceDetailsSection({
                           variant="outline-primary"
                           size="sm"
                           wrap
-                          className="min-h-[32px]"
+                          className="min-h-[44px] sm:min-h-9"
                           asChild
                         >
                           <a
                             href={coords.mapUrl}
                             target="_blank"
                             rel="noopener noreferrer nofollow ugc"
+                            aria-label={t('viewOnMapAriaLabel')}
                             data-testid="place-map-link"
                           >
                             <ProductUiIcon name="map" aria-hidden="true" />
@@ -823,11 +833,14 @@ export default async function PlaceDetailsSection({
                           variant="outline"
                           size="sm"
                           wrap
-                          className="min-h-[32px]"
+                          className="min-h-[44px] sm:min-h-9"
                           asChild
                         >
                           <a
                             href={safePhone.href}
+                            aria-label={t('phoneAriaLabel', {
+                              phone: safePhone.display,
+                            })}
                             data-testid="place-phone-link"
                           >
                             <ProductUiIcon
@@ -845,13 +858,16 @@ export default async function PlaceDetailsSection({
                           variant="outline"
                           size="sm"
                           wrap
-                          className="min-h-[32px]"
+                          className="min-h-[44px] sm:min-h-9"
                           asChild
                         >
                           <a
                             href={safeWebsite}
                             target="_blank"
                             rel="noopener noreferrer nofollow ugc"
+                            aria-label={t('websiteAriaLabel', {
+                              host: safeWebsiteHost ?? t('websiteLabel'),
+                            })}
                             data-testid="place-website-link"
                           >
                             <ProductUiIcon name="globe" aria-hidden="true" />
@@ -882,10 +898,15 @@ export default async function PlaceDetailsSection({
                         className={`w-full border-collapse text-[13px] leading-[1.45] ${styles.ht}`}
                         data-testid="place-hours"
                       >
+                        <caption className="sr-only">
+                          {t('openingHoursLabel')}
+                        </caption>
                         <tbody>
                           {hoursRows.map((entry, idx) => (
                             <tr key={`${entry.day}-${idx}`}>
-                              <td className={styles.htd}>{entry.day}</td>
+                              <th scope="row" className={styles.htd}>
+                                {entry.day}
+                              </th>
                               <td
                                 className={
                                   entry.isClosed
