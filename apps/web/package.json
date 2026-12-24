@@ -17,7 +17,7 @@
     "not op_mini all"
   ],
   "dependencies": {
-    "@fontsource-variable/inter": "5.3.0",
+    "@fontsource-variable/inter": "5.3.2",
     "@fontsource-variable/jetbrains-mono": "5.3.1",
     "@plaiceholder/next": "^3.0.0",
     "@radix-ui/react-slot": "^1.2.3",
@@ -46,7 +46,7 @@
     "@repo/typescript-config": "workspace:*",
     "@swc/core": "1.16.20",
     "@tailwindcss/postcss": "^4.3.5",
-    "@types/node": "^26.6.6",
+    "@types/node": "^26.6.12",
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
     "babel-plugin-react-compiler": "1.0.0",

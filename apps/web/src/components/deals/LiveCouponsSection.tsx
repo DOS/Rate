@@ -13,6 +13,7 @@ import styles from './LiveCouponsSection.module.css';
 export interface LiveCouponsSectionProps {
   readonly coupons: readonly LiveCouponItem[];
   readonly initialCopiedId?: string | null;
+  readonly onStatusMessageChange?: (message: string) => void;
 }
 
 const INITIAL_VISIBLE_COUPONS = 6;
@@ -21,6 +22,7 @@ const EXPANDED_VISIBLE_COUPONS = 18;
 export default function LiveCouponsSection({
   coupons,
   initialCopiedId = null,
+  onStatusMessageChange,
 }: LiveCouponsSectionProps) {
   const locale = useLocale();
   const t = useTranslations('deals');
@@ -88,6 +90,16 @@ export default function LiveCouponsSection({
     () => (copiedId ? (coupons.find((c) => c.id === copiedId) ?? null) : null),
     [copiedId, coupons]
   );
+  const statusAnnouncement = copiedCoupon
+    ? t('couponsCopiedAnnouncement', {
+        code: copiedCoupon.code,
+        store: copiedCoupon.storeName,
+      })
+    : '';
+
+  useEffect(() => {
+    onStatusMessageChange?.(statusAnnouncement);
+  }, [onStatusMessageChange, statusAnnouncement]);
 
   if (coupons.length === 0) return null;
 
@@ -303,20 +315,17 @@ export default function LiveCouponsSection({
         </div>
       )}
 
-      <div
-        role="status"
-        aria-live="polite"
-        aria-atomic="true"
-        className="sr-only"
-        data-testid="live-coupons-status"
-      >
-        {copiedCoupon
-          ? t('couponsCopiedAnnouncement', {
-              code: copiedCoupon.code,
-              store: copiedCoupon.storeName,
-            })
-          : ''}
-      </div>
+      {!onStatusMessageChange && (
+        <div
+          role="status"
+          aria-live="polite"
+          aria-atomic="true"
+          className="sr-only"
+          data-testid="live-coupons-status"
+        >
+          {statusAnnouncement}
+        </div>
+      )}
     </Card>
   );
 }

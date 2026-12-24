@@ -173,6 +173,13 @@ export default function LiveCouponsSsrFacade({
                       store: coupon.storeName,
                     })}
                     data-coupon-copy-id={coupon.id}
+                    data-coupons-facade-copied-label={t(
+                      'couponsCopiedAnnouncement',
+                      {
+                        code: coupon.code,
+                        store: coupon.storeName,
+                      }
+                    )}
                   >
                     {t('couponsCopyBtn')}
                   </Button>
@@ -217,14 +224,6 @@ export default function LiveCouponsSsrFacade({
           </Button>
         </div>
       )}
-
-      <div
-        role="status"
-        aria-live="polite"
-        aria-atomic="true"
-        className="sr-only"
-        data-testid="live-coupons-status"
-      />
     </Card>
   );
 }
