@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -829,6 +831,42 @@ describe('attest-product-origins (DOS/Rate#4699)', () => {
       assert.equal(mockRepo.regulatoryRevokedCalls.length, 1);
       assert.equal(mockRepo.enqueuedRevocations.length, 1);
       assert.equal(mockRepo.enqueuedRevocations[0]?.revocationReason, 'regulatory_revoked');
+      // Outbox enqueue MUST happen before markAttestationRegulatoryRevoked for crash recovery
+      assert.deepEqual(mockRepo.calls, [
+        'fetchCandidates',
+        `enqueueRevocationOutbox:${UID_OLD}`,
+        `markAttestationRegulatoryRevoked:${ATTEST_ID_OLD}`,
+      ]);
+    });
+
+    it('revokes active attestation even when product is unpublished or has lost its eligible origin/GTIN', () => {
+      const unpublishedRevoked = makeValidCandidate({
+        status: 'draft',
+        originProfile: null,
+        identifiers: [],
+        certifications: [
+          {
+            ...makeValidCandidate().certifications[0]!,
+            verificationStatus: 'revoked',
+          },
+        ],
+        existingActiveAttestation: {
+          id: ATTEST_ID_OLD,
+          attestationUid: UID_OLD,
+          chainId: 3939,
+          schemaUid: TESTNET_SCHEMA_UID,
+          evidenceBundleHash: '0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+          status: 'active',
+          expiresAt: '2028-06-01T23:59:59.000Z',
+        },
+      });
+
+      const plan = planProductOriginAttestations([unpublishedRevoked], {
+        chain: 'testnet',
+        now: FIXED_NOW_SEC,
+      });
+      assert.equal(plan.revocations.length, 1);
+      assert.equal(plan.counts.revoke, 1);
     });
 
     it('skips fail-closed before any tx when existing active attestation has a different schemaUid', () => {
@@ -985,7 +1023,7 @@ describe('attest-product-origins (DOS/Rate#4699)', () => {
       assert.equal(withReconcile.writes.reconciled_missing_outbox, 2);
     });
 
-    it('fails closed on --apply if durable intent persistence is missing, and supports file-backed intent store', async () => {
+    it('fails closed on --apply if durable intent persistence is missing, refuses to overwrite unresolved intents, and validates file-backed intent store round-trip & corruption', async () => {
       const mockRepoNoIntent = createMockRepository({
         candidates: [makeValidCandidate()],
         intentStore: null,
@@ -1000,7 +1038,104 @@ describe('attest-product-origins (DOS/Rate#4699)', () => {
           ),
         /Durable intent persistence/
       );
-      assert.equal(typeof createFileAttestationIntentStore, 'function');
+
+      // Refuses to silently overwrite an unresolved intent when evidence changed
+      const staleIntentStore = new Map<string, PersistedAttestationIntent>();
+      const firstPlan = planProductOriginAttestations([makeValidCandidate()], {
+        chain: 'testnet',
+        now: FIXED_NOW_SEC,
+      });
+      const act = firstPlan.actions[0]!;
+      staleIntentStore.set(`3939:${TESTNET_SCHEMA_UID}:${MASTER_ID_1}`, {
+        chainId: 3939,
+        schemaUid: TESTNET_SCHEMA_UID,
+        masterProductId: MASTER_ID_1,
+        refUid: ZERO_BYTES32,
+        nonce: 'old-nonce-1',
+        contentFingerprint: '0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff',
+        idempotencyKey: act.idempotencyKey,
+        evidenceBundleHash: act.built.payload.certBundleHash,
+        canonicalJcsJson: act.built.canonicalJcsJson,
+        expirationTime: act.built.easHeader.expirationTime,
+        encodedData: act.encodedData,
+        calldata: act.calldata!,
+        payload: act.built.payload,
+      });
+      const mockRepoStale = createMockRepository({
+        candidates: [makeValidCandidate()],
+        intentStore: staleIntentStore,
+      });
+      const staleReport = await runProductOriginAttestations(
+        { chain: 'testnet', apply: true, expect: 1, now: FIXED_NOW_SEC },
+        { repository: mockRepoStale.repository, transport: mockTransport.transport }
+      );
+      assert.equal(staleReport.status, 'partial_failure');
+      assert.equal(staleReport.failures[0]?.stage, 'intent_store');
+      assert.equal(mockTransport.attestRequests.length, 0);
+
+      // File-backed intent store round-trip + fail-closed on corrupt JSON
+      const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rate-attest-intent-'));
+      try {
+        const storePath = path.join(tmpDir, 'intents.json');
+        const store = createFileAttestationIntentStore(storePath);
+        assert.equal(
+          await store.loadOpenIntent({
+            chainId: 3939,
+            schemaUid: TESTNET_SCHEMA_UID,
+            masterProductId: MASTER_ID_1,
+          }),
+          null
+        );
+        const saved: PersistedAttestationIntent = {
+          chainId: 3939,
+          schemaUid: TESTNET_SCHEMA_UID,
+          masterProductId: MASTER_ID_1,
+          refUid: ZERO_BYTES32,
+          nonce: 'nonce-123',
+          contentFingerprint: act.contentFingerprint,
+          idempotencyKey: act.idempotencyKey,
+          evidenceBundleHash: act.built.payload.certBundleHash,
+          canonicalJcsJson: act.built.canonicalJcsJson,
+          expirationTime: act.built.easHeader.expirationTime,
+          encodedData: act.encodedData,
+          calldata: act.calldata!,
+          payload: act.built.payload,
+        };
+        await store.saveOpenIntent(saved);
+        const loaded = await store.loadOpenIntent({
+          chainId: 3939,
+          schemaUid: TESTNET_SCHEMA_UID,
+          masterProductId: MASTER_ID_1,
+        });
+        assert.deepEqual(loaded, saved);
+        await store.clearOpenIntent({
+          chainId: 3939,
+          schemaUid: TESTNET_SCHEMA_UID,
+          masterProductId: MASTER_ID_1,
+        });
+        assert.equal(
+          await store.loadOpenIntent({
+            chainId: 3939,
+            schemaUid: TESTNET_SCHEMA_UID,
+            masterProductId: MASTER_ID_1,
+          }),
+          null
+        );
+
+        // Corrupt JSON must throw fail-closed rather than silently returning {}
+        fs.writeFileSync(storePath, '{corrupt json', 'utf8');
+        await assert.rejects(
+          () =>
+            store.loadOpenIntent({
+              chainId: 3939,
+              schemaUid: TESTNET_SCHEMA_UID,
+              masterProductId: MASTER_ID_1,
+            }),
+          /Corrupt attestation intent store/
+        );
+      } finally {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+      }
     });
   });
 
