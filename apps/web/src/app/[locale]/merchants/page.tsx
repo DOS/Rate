@@ -26,6 +26,7 @@ import {
   type MerchantRiskTone,
 } from '@/lib/merchant-risk-tone';
 import { evaluateMerchantTrustBadge } from '@/lib/merchant-trust-badge';
+import { sanitizeMerchantLogoUrl } from '@/lib/merchant-logo';
 import { buildAffiliateOutboundLink } from '@/lib/affiliate-outbound';
 import {
   formatListingPrice,
@@ -52,6 +53,7 @@ import {
   pageMerchantDirectory,
   summarizeMerchantDirectory,
   type MerchantDirectoryPage,
+  type MerchantDirectoryReviewRiskBreakdown,
   type MultiSellerMarketplacePlatform,
 } from '@/lib/merchant-directory';
 import ClientMessages from '@/components/providers/ClientMessages';
@@ -258,13 +260,62 @@ function selectCuratedMerchantHighlights(
   return items.slice(0, maxItems);
 }
 
+function parseServerNonNegativeInt(value: unknown): number | null {
+  const parsed = parseServerFiniteNumber(value);
+  if (
+    parsed == null ||
+    !Number.isInteger(parsed) ||
+    parsed < 0 ||
+    parsed > MAX_DIRECTORY_COUNT
+  ) {
+    return null;
+  }
+  return parsed === 0 ? 0 : parsed;
+}
+
+function sanitizeFacadeRatingStar(value: unknown): number | null {
+  const parsed = parseServerFiniteNumber(value);
+  if (parsed == null || parsed <= 0) return null;
+  const clamped = Math.min(5, Math.max(0, parsed));
+  return clamped === 0 ? 0 : clamped;
+}
+
+function projectFacadeReviewBreakdown(
+  raw: unknown
+): MerchantDirectoryReviewRiskBreakdown | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return undefined;
+  }
+  const rec = raw as Record<string, unknown>;
+  const totalReviews = sanitizeFacadeCount(
+    Object.hasOwn(rec, 'total_reviews') ? rec.total_reviews : undefined
+  );
+  if (totalReviews <= 0) return undefined;
+  return {
+    total_reviews: totalReviews,
+    authentic_count: sanitizeFacadeCount(
+      Object.hasOwn(rec, 'authentic_count') ? rec.authentic_count : undefined
+    ),
+    coin_spam_count: sanitizeFacadeCount(
+      Object.hasOwn(rec, 'coin_spam_count') ? rec.coin_spam_count : undefined
+    ),
+    seeding_fake_count: sanitizeFacadeCount(
+      Object.hasOwn(rec, 'seeding_fake_count')
+        ? rec.seeding_fake_count
+        : undefined
+    ),
+  };
+}
+
 export function toPublicMerchantDirectoryPage(
   page: MerchantDirectoryPage
 ): MerchantDirectoryExplorerPage {
   return {
-    ...page,
+    matched: sanitizeFacadeCount(page.matched),
+    offset: sanitizeFacadeCount(page.offset),
     items: page.items.map((m) => {
       const pub = withPublicReviewRisk(m);
+      const rec = m as unknown as Record<string, unknown>;
       const rawDosafe =
         m.dosafe_risk_known !== false &&
         parseServerFiniteNumber(m.dosafe_risk_score) != null
@@ -284,13 +335,65 @@ export function toPublicMerchantDirectoryPage(
       const rawReview = reviewKnown
         ? parseServerFiniteNumber(pub.review_risk_score)
         : null;
-      return {
-        ...pub,
+      const rawRisk = parseServerFiniteNumber(pub.risk_score);
+      const rawTrust = parseServerFiniteNumber(pub.trust_score);
+      const safeUrl = sanitizeFacadeExternalUrl(pub.url);
+      const safeLogoUrl = sanitizeMerchantLogoUrl(pub.logo_url);
+      const safeMinPrice = sanitizeFacadePriceVnd(pub.min_price);
+      const safeMaxPrice = sanitizeFacadePriceVnd(pub.max_price);
+      const slimBreakdown = projectFacadeReviewBreakdown(
+        pub.review_risk_breakdown
+      );
+      const offerCount = Object.hasOwn(rec, 'offerCount')
+        ? parseServerNonNegativeInt(rec.offerCount)
+        : undefined;
+      const activeFakeDiscountCount = Object.hasOwn(
+        rec,
+        'activeFakeDiscountCount'
+      )
+        ? parseServerNonNegativeInt(rec.activeFakeDiscountCount)
+        : undefined;
+      const fakeDiscountCount = Object.hasOwn(rec, 'fakeDiscountCount')
+        ? parseServerNonNegativeInt(rec.fakeDiscountCount)
+        : undefined;
+
+      const projected: MerchantDirectoryExplorerItem = {
+        id: typeof pub.id === 'string' ? pub.id : '',
+        platform: typeof pub.platform === 'string' ? pub.platform : 'shopee',
+        platform_shop_id:
+          typeof pub.platform_shop_id === 'string' ? pub.platform_shop_id : '',
+        name: typeof pub.name === 'string' ? pub.name : '',
+        is_official: pub.is_official === true,
+        rating_star: sanitizeFacadeRatingStar(pub.rating_star),
+        follower_count: sanitizeFacadeCount(pub.follower_count),
         dosafe_risk_score:
           rawDosafe == null ? null : clampServerScore100(rawDosafe),
         review_risk_score:
           rawReview == null ? null : clampServerScore100(rawReview),
+        risk_score: rawRisk == null ? null : clampServerScore100(rawRisk),
+        trust_score: rawTrust == null ? null : clampServerScore100(rawTrust),
+        product_count: sanitizeFacadeCount(pub.product_count),
       };
+      if (safeUrl !== null) projected.url = safeUrl;
+      if (safeLogoUrl !== null) projected.logo_url = safeLogoUrl;
+      if (safeMinPrice !== null) projected.min_price = safeMinPrice;
+      if (safeMaxPrice !== null) projected.max_price = safeMaxPrice;
+      if (slimBreakdown !== undefined) {
+        projected.review_risk_breakdown = slimBreakdown;
+      }
+      if (offerCount !== undefined && offerCount !== null) {
+        projected.offerCount = offerCount;
+      }
+      if (
+        activeFakeDiscountCount !== undefined &&
+        activeFakeDiscountCount !== null
+      ) {
+        projected.activeFakeDiscountCount = activeFakeDiscountCount;
+      }
+      if (fakeDiscountCount !== undefined && fakeDiscountCount !== null) {
+        projected.fakeDiscountCount = fakeDiscountCount;
+      }
+      return projected;
     }),
   };
 }

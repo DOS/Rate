@@ -3720,6 +3720,134 @@ async function testIssue4226HardeningFixes(): Promise<void> {
   }
 }
 
+async function testOfferFreshnessUsesSnapshotReferenceClock(): Promise<void> {
+  const product = makeMasterProduct({
+    id: 'mp-clock-drift-4749',
+    slug: 'apple-iphone-16-pro-max-256gb',
+    name: 'Apple iPhone 16 Pro Max 256GB',
+    categorySlug: 'smartphones',
+  });
+  const offerObservedAtFixedNow = makeOffer({
+    id: 'off-fixed-now',
+    master_product_id: product.id,
+    merchant_id: 'merchant-tgdd',
+    platform: 'tgdd',
+    price_current: 29_990_000,
+    price_observed_at: FIXED_NOW_ISO,
+  });
+
+  const baseReaders = (nowIso: string): McpInsightsDataReaders => ({
+    nowIso: () => nowIso,
+    getCachedMasterProductBySlug: async (slug) =>
+      slug === product.slug ? product : null,
+    getCachedMasterProductOffers: async (id) =>
+      id === product.id ? [offerObservedAtFixedNow] : [],
+    getCachedMasterProductPriceHistory: async () =>
+      makeEmptyPriceHistory({
+        lowestEverPrice: 29_990_000,
+        highestEverPrice: 31_490_000,
+        currentLowestPrice: 29_990_000,
+        points: [
+          {
+            price: 30_490_000,
+            recorded_at: '2026-12-10T00:00:00.000Z',
+            platform: 'tgdd',
+            offer_id: 'off-fixed-now',
+          },
+        ],
+      }),
+    getCachedMasterProductReviews: async () => [],
+    getCachedMasterProductReviewSummary: async () => makeReviewSummary(),
+  });
+
+  const originalDateNow = Date.now;
+  try {
+    // 1. Wall clock far in the future (well past 2026-12-31 staleness boundary),
+    //    but injected readers.nowIso() is FIXED_NOW_ISO: offer must stay current.
+    const farFutureMs = Date.parse('2027-06-01T00:00:00.000Z');
+    Date.now = () => farFutureMs;
+
+    const currentResult = await executeGetPriceHistorySummary(
+      { slug: product.slug, days: 30, locale: 'en' },
+      baseReaders(FIXED_NOW_ISO)
+    );
+    assert.equal(currentResult.isError, undefined);
+    assert.equal(currentResult.structuredContent.ok, true);
+    const currentSummary = currentResult.structuredContent
+      .price_summary as Record<string, unknown>;
+    assert.equal(currentSummary.store_count, 1);
+    assert.equal(currentSummary.current_lowest_price, 29_990_000);
+    assert.equal(currentSummary.excluded_unavailable_offer_count, 0);
+
+    // Also verify queryMasterProductPriceHistoryWindow uses windowEndIso rather
+    // than wall-clock Date.now() when classifying active vs stale offers.
+    // Put a 20d-stale offer before the current offer: only if windowEndIso is
+    // threaded into isOfferCurrent will the current offer be sorted first.
+    let firstQueriedIds: string[] | null = null;
+    const mockClient: Pick<RateSchemaClient, 'from'> = {
+      from: () => {
+        const builder = {
+          select: () => builder,
+          in: (_col: string, ids: string[]) => {
+            if (firstQueriedIds === null) firstQueriedIds = [...ids];
+            return builder;
+          },
+          gte: () => builder,
+          lte: () => builder,
+          gt: () => builder,
+          order: () => builder,
+          range: async () => ({ data: [], error: null, count: 0 }),
+          limit: async () => ({ data: [], error: null, count: 0 }),
+        };
+        return builder as unknown as ReturnType<RateSchemaClient['from']>;
+      },
+    };
+    const staleOffer = makeOffer({
+      id: 'off-stale-20d',
+      master_product_id: product.id,
+      merchant_id: 'merchant-stale',
+      platform: 'shopee',
+      price_current: 30_190_000,
+      price_observed_at: new Date(
+        Date.parse(FIXED_NOW_ISO) - 20 * 86_400_000
+      ).toISOString(),
+    });
+    await queryMasterProductPriceHistoryWindow(
+      product.id,
+      [staleOffer, offerObservedAtFixedNow],
+      '2026-11-17T06:00:00.000Z',
+      FIXED_NOW_ISO,
+      mockClient
+    );
+    assert.deepEqual(
+      firstQueriedIds,
+      ['off-fixed-now', 'off-stale-20d'],
+      'queryMasterProductPriceHistoryWindow must prioritize active offers using windowEndIso even when wall-clock is far in the future'
+    );
+
+    // 2. Wall clock pinned at FIXED_NOW_ISO, but injected readers.nowIso() is
+    //    20 days later: offer must be excluded as stale (>14d freshness window).
+    Date.now = () => Date.parse(FIXED_NOW_ISO);
+    const twentyDaysLaterIso = new Date(
+      Date.parse(FIXED_NOW_ISO) + 20 * 86_400_000
+    ).toISOString();
+
+    const expiredResult = await executeGetPriceHistorySummary(
+      { slug: product.slug, days: 30, locale: 'en' },
+      baseReaders(twentyDaysLaterIso)
+    );
+    assert.equal(expiredResult.isError, undefined);
+    assert.equal(expiredResult.structuredContent.ok, true);
+    const expiredSummary = expiredResult.structuredContent
+      .price_summary as Record<string, unknown>;
+    assert.equal(expiredSummary.store_count, 0);
+    assert.equal(expiredSummary.current_lowest_price, null);
+    assert.equal(expiredSummary.excluded_unavailable_offer_count, 1);
+  } finally {
+    Date.now = originalDateNow;
+  }
+}
+
 async function main(): Promise<void> {
   await testPriceHistoryWindowMathAndSignals();
   await testGetPriceHistorySummaryEndToEnd();
@@ -3729,6 +3857,7 @@ async function main(): Promise<void> {
   await testPaginatedReviewHighlightsBeyondFirstPage();
   await testWave58bPrePromoteHardening();
   await testIssue4226HardeningFixes();
+  await testOfferFreshnessUsesSnapshotReferenceClock();
   console.log('✅ MCP insights unit tests passed');
 }
 

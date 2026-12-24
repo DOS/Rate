@@ -38,6 +38,7 @@ const OFFICIAL_PAGE_URL = 'https://www.sofitel-legend-metropole-hanoi.com/en/';
   assert.ok(resolved);
   assert.equal(resolved.kind, 'wikimedia_commons');
   assert.equal(resolved.author, 'Nguyen Van A');
+  assert.equal(resolved.displayCredit, null);
   assert.equal(resolved.license, 'CC BY-SA 4.0');
   assert.equal(resolved.licenseUrl, CC_BY_SA_URL);
   assert.equal(resolved.sourceUrl, COMMONS_PAGE_URL);
@@ -83,6 +84,7 @@ const OFFICIAL_PAGE_URL = 'https://www.sofitel-legend-metropole-hanoi.com/en/';
   assert.ok(resolved);
   assert.equal(resolved.kind, 'wikimedia_commons');
   assert.equal(resolved.author, null);
+  assert.equal(resolved.displayCredit, null);
   assert.equal(resolved.license, 'Public domain');
   assert.equal(resolved.licenseUrl, null);
   assert.equal(resolved.creditText, 'Wikimedia Commons, Public domain');
@@ -122,6 +124,7 @@ const OFFICIAL_PAGE_URL = 'https://www.sofitel-legend-metropole-hanoi.com/en/';
   assert.ok(resolved);
   assert.equal(resolved.kind, 'wikimedia_commons');
   assert.equal(resolved.author, null);
+  assert.equal(resolved.displayCredit, 'Archive Photo Credit');
   assert.equal(resolved.licenseUrl, wikiLicenseUrl);
   assert.equal(
     resolved.creditText,
@@ -155,6 +158,7 @@ const OFFICIAL_PAGE_URL = 'https://www.sofitel-legend-metropole-hanoi.com/en/';
   assert.ok(ownWorkResolved);
   assert.equal(ownWorkResolved.kind, 'wikimedia_commons');
   assert.equal(ownWorkResolved.author, null);
+  assert.equal(ownWorkResolved.displayCredit, null);
   assert.equal(
     ownWorkResolved.licenseUrl,
     'https://creativecommons.org/publicdomain/zero/1.0/'

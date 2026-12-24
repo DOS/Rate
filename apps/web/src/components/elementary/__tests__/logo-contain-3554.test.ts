@@ -48,7 +48,7 @@ test('#3554 no component that draws a catalogue picture crops non-place items wi
   const offenders = files
     .filter((f) => f.endsWith('.tsx'))
     .filter((f) => {
-      const rel = f.slice(srcRoot.length);
+      const rel = f.slice(srcRoot.length).replace(/\\/g, '/');
       const text = readFileSync(f, 'utf8');
       const drawsMasterPicture =
         /ProductImage|ThumbImage|thumbnail_url|thumbnail\b/.test(text) &&
@@ -66,7 +66,7 @@ test('#3554 no component that draws a catalogue picture crops non-place items wi
       }
       return true;
     })
-    .map((f) => f.slice(srcRoot.length));
+    .map((f) => f.slice(srcRoot.length).replace(/\\/g, '/'));
   assert.deepEqual(offenders, []);
 });
 

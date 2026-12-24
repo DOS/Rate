@@ -39,6 +39,39 @@ export function isPlaceHeroCover(
   return false;
 }
 
+/**
+ * Determine whether the actively displayed image URL should be framed as a
+ * full-bleed place cover photo (`object-cover`) vs contained (`object-contain`),
+ * switching to contain whenever the displayed URL is missing or resolves to an
+ * official/detected logo fallback (DOS/Rate#4750).
+ */
+export function isPlaceCoverDisplayedSrc(input: {
+  readonly isPlace: boolean;
+  readonly displayedSrc: string | null | undefined;
+  readonly isLogoThumbnail?: boolean;
+  readonly primarySrc?: string | null;
+  readonly hasOfficialLogo?: boolean;
+  readonly officialLogoUrl?: string | null;
+}): boolean {
+  if (!input.isPlace) return false;
+  const displayed =
+    typeof input.displayedSrc === 'string' ? input.displayedSrc.trim() : '';
+  if (!displayed) return false;
+  if (isLikelyLogoImageUrl(displayed)) return false;
+  const trimmedOfficialLogo =
+    typeof input.officialLogoUrl === 'string'
+      ? input.officialLogoUrl.trim()
+      : '';
+  if (trimmedOfficialLogo && displayed === trimmedOfficialLogo) return false;
+  if (input.hasOfficialLogo && !trimmedOfficialLogo) return false;
+  const primary =
+    typeof input.primarySrc === 'string' ? input.primarySrc.trim() : '';
+  if (input.isLogoThumbnail && (!primary || displayed === primary)) {
+    return false;
+  }
+  return true;
+}
+
 export interface CollectProductGalleryImagesInput {
   readonly mainImage?: string | null;
   readonly productImages?: readonly unknown[] | null;

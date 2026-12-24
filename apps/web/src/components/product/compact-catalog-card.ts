@@ -1,8 +1,4 @@
-import type {
-  EntityType,
-  KeySpecs,
-  ProductSpecifications,
-} from '@repo/shared-data';
+import type { EntityType, ProductSpecifications } from '@repo/shared-data';
 import {
   sanitizeCustomFields,
   type CustomFields,
@@ -14,11 +10,7 @@ import {
   type RadarSignal,
 } from '@/lib/deal-radar';
 import { DISPLAY_TITLE_CUSTOM_FIELD_KEYS } from '@/lib/hero-products';
-import {
-  catalogRowSlug,
-  type ItemCatalogRow,
-  type ItemVariantChip,
-} from '@/lib/item-directory';
+import { catalogRowSlug, type ItemCatalogRow } from '@/lib/item-directory';
 import { normalizePriceCurrency } from '@/lib/locale-format';
 import {
   formatProductDisplayTitle,
@@ -36,7 +28,7 @@ import { productImageUrl } from '@/lib/rate-domain-core';
 import { expertScore10ToStars5 } from '@/lib/rating-display';
 import { SALE_STATES, type SaleState } from '@/lib/sale-state';
 import { compactRadarSignalForClient } from './compact-client-props';
-import type { ProductCardProps, ProductCardSpec } from './ProductCard';
+import type { ProductCardProps } from './ProductCard';
 import {
   appendItem,
   isPlainOrDelegatedRecord,
@@ -276,21 +268,6 @@ function sanitizeSafeHref(value: unknown): string {
   return '';
 }
 
-function sanitizeVariantKey(value: unknown): string {
-  if (typeof value !== 'string') return '';
-  if (
-    value.length === 0 ||
-    value.length > MAX_RAW_TEXT_LEN ||
-    HAS_LONE_SURROGATE_RE.test(value) ||
-    HAS_CONTROL_CHAR_RE.test(value)
-  ) {
-    return '';
-  }
-  const trimmed = value.trim();
-  if (trimmed.length === 0 || trimmed.length > MAX_SLUG_LEN) return '';
-  return trimmed;
-}
-
 /**
  * Mirrors `ProductImage`'s URL validation (`sanitizeImageUrl`) so malformed
  * URLs never consume fallback image slots before capping (DOS/Rate#3805).
@@ -429,16 +406,6 @@ function pickCustomFields(
   return sanitized && Object.keys(sanitized).length > 0 ? sanitized : undefined;
 }
 
-function compactKeySpecs(rawKeySpecs: unknown): KeySpecs | undefined {
-  if (!isPlainOrDelegatedRecord(rawKeySpecs)) return undefined;
-  const chip = sanitizeText(ownProp(rawKeySpecs, 'chip'), 160);
-  const screen = sanitizeText(ownProp(rawKeySpecs, 'screen'), 160);
-  const out: Record<string, string> = {};
-  if (chip) setSafeOwnProperty(out, 'chip', chip);
-  if (screen) setSafeOwnProperty(out, 'screen', screen);
-  return Object.keys(out).length > 0 ? (out as KeySpecs) : undefined;
-}
-
 function compactSpecifications(
   rawSpecs: unknown,
   displayCategory: DisplayTitleCategory | null,
@@ -470,24 +437,6 @@ function compactSpecifications(
     if (Object.keys(displayOut).length > 0) {
       setSafeOwnProperty(out, 'display', displayOut);
     }
-  }
-
-  const rawBattery = ownProp(rawSpecs, 'battery');
-  if (isPlainOrDelegatedRecord(rawBattery)) {
-    const fastChargeW = parsePositiveNumber(
-      ownProp(rawBattery, 'fast_charging_w')
-    );
-    if (fastChargeW !== null) {
-      setSafeOwnProperty(out, 'battery', { fast_charging_w: fastChargeW });
-    }
-  }
-
-  const rawConnectivity = ownProp(rawSpecs, 'connectivity');
-  if (
-    isPlainOrDelegatedRecord(rawConnectivity) &&
-    ownProp(rawConnectivity, 'nfc') === true
-  ) {
-    setSafeOwnProperty(out, 'connectivity', { nfc: true });
   }
 
   const rawHardware = ownProp(rawSpecs, 'hardware');
@@ -602,31 +551,6 @@ function compactMetadata(
   return Object.keys(out).length > 0 ? out : undefined;
 }
 
-function compactVariants(rawVariants: unknown): ItemVariantChip[] | undefined {
-  const items = readOwnArrayItems(rawVariants);
-  if (items.length < 2) return undefined;
-
-  const out: ItemVariantChip[] = [];
-  for (const entry of items) {
-    if (!isPlainOrDelegatedRecord(entry)) continue;
-    const id = sanitizeText(ownProp(entry, 'id'), MAX_SLUG_LEN);
-    const variantKey = sanitizeVariantKey(ownProp(entry, 'variant_key'));
-    const variantName = sanitizeText(ownProp(entry, 'variant_name'), 120);
-    const storageGb = parsePositiveNumber(ownProp(entry, 'storage_gb'));
-    const minPrice = parsePositiveNumber(ownProp(entry, 'min_price')) ?? 0;
-
-    const chip: ItemVariantChip = {
-      id,
-      variant_key: variantKey,
-      ...(variantName ? { variant_name: variantName } : {}),
-      storage_gb: storageGb,
-      min_price: minPrice,
-    };
-    appendItem(out, chip);
-  }
-  return out.length >= 2 ? out : undefined;
-}
-
 /**
  * Returns up to `maxFallbacks` distinct, validated fallback image URLs for a
  * catalog card, excluding the already-selected primary `resolvedThumb`.
@@ -732,10 +656,6 @@ export function compactCatalogCardProduct<T extends ItemCatalogRow>(
   const name = sanitizeText(ownProp(row, 'name'), MAX_TEXT_LEN);
   const brand = sanitizeText(ownProp(row, 'brand'), 128);
   const model = sanitizeText(ownProp(row, 'model'), MAX_TEXT_LEN);
-  const variantName = sanitizeText(ownProp(row, 'variant_name'), 128);
-  const cleanDescription = sanitizeCatalogCardDescription(
-    ownProp(row, 'description')
-  );
 
   const rawThumb = ownProp(row, 'thumbnail');
   const rawImages = ownProp(row, 'images');
@@ -773,12 +693,6 @@ export function compactCatalogCardProduct<T extends ItemCatalogRow>(
   if (model) {
     setSafeOwnProperty(out, 'model', model);
   }
-  if (variantName) {
-    setSafeOwnProperty(out, 'variant_name', variantName);
-  }
-  if (cleanDescription) {
-    setSafeOwnProperty(out, 'description', cleanDescription);
-  }
   if (canonicalCategoryId) {
     setSafeOwnProperty(out, 'category_id', canonicalCategoryId);
   }
@@ -798,7 +712,6 @@ export function compactCatalogCardProduct<T extends ItemCatalogRow>(
     'ram_gb',
     'storage_gb',
     'screen_size_inch',
-    'battery_mah',
     'min_price',
     'max_price',
     'merchant_count',
@@ -868,11 +781,6 @@ export function compactCatalogCardProduct<T extends ItemCatalogRow>(
     }
   }
 
-  const slimKeySpecs = compactKeySpecs(ownProp(row, 'key_specs'));
-  if (slimKeySpecs) {
-    setSafeOwnProperty(out, 'key_specs', slimKeySpecs);
-  }
-
   const slimSpecs = compactSpecifications(
     rawSpecs,
     displayCategory,
@@ -885,11 +793,6 @@ export function compactCatalogCardProduct<T extends ItemCatalogRow>(
   const slimMeta = compactMetadata(rawMeta, displayCategory);
   if (slimMeta) {
     setSafeOwnProperty(out, 'metadata', slimMeta);
-  }
-
-  const slimVariants = compactVariants(ownProp(row, 'item_variants'));
-  if (slimVariants) {
-    setSafeOwnProperty(out, 'item_variants', slimVariants);
   }
 
   return out as unknown as T;
@@ -974,41 +877,6 @@ export function compactCatalogCardProps(
         )
       : undefined;
 
-  const compactedTags: string[] = [];
-  for (const tag of readOwnArrayItems(ownProp(props, 'tags'))) {
-    const cleanTag = sanitizeText(tag, 120);
-    if (cleanTag) appendItem(compactedTags, cleanTag);
-  }
-
-  const rawSpecs = readOwnArrayItems(ownProp(props, 'specs'));
-  const compactedSpecs: ProductCardSpec[] = [];
-  for (
-    let i = 0;
-    i < rawSpecs.length && compactedSpecs.length < MAX_CATALOG_CARD_SPECS;
-    i += 1
-  ) {
-    const entry = rawSpecs[i];
-    if (!isPlainOrDelegatedRecord(entry)) continue;
-    const key = sanitizeText(ownProp(entry, 'key'), 64);
-    const label = sanitizeText(ownProp(entry, 'label'), 160);
-    if (!key || !label) continue;
-    appendItem(compactedSpecs, {
-      key,
-      icon: ownProp(entry, 'icon') as ProductCardSpec['icon'],
-      label,
-    });
-  }
-
-  const rawSizeChips = readOwnArrayItems(ownProp(props, 'sizeChips'));
-  const compactedSizeChips: Array<{ label: string; href: string }> = [];
-  for (const chip of rawSizeChips) {
-    if (!isPlainOrDelegatedRecord(chip)) continue;
-    const label = sanitizeText(ownProp(chip, 'label'), 64);
-    const href = sanitizeSafeHref(ownProp(chip, 'href'));
-    if (!label || !href) continue;
-    appendItem(compactedSizeChips, { label, href });
-  }
-
   const rawCurrency = sanitizeText(ownProp(props, 'currency'), 16);
   const normalizedCurrency = rawCurrency
     ? normalizePriceCurrency(rawCurrency)
@@ -1019,13 +887,6 @@ export function compactCatalogCardProps(
       ? normalizedCurrency
       : undefined;
 
-  const cleanDescription = sanitizeCatalogCardDescription(
-    ownProp(props, 'description')
-  );
-  const cleanCategoryLabel = sanitizeCollapsedText(
-    ownProp(props, 'categoryLabel'),
-    120
-  );
   const cleanPriceUnit = sanitizeText(ownProp(props, 'priceUnit'), 64);
   const rawSaleState = ownProp(props, 'saleState');
   const safeSaleState =
@@ -1122,21 +983,6 @@ export function compactCatalogCardProps(
   if (compactedFallbacks) {
     setSafeOwnProperty(out, 'imageFallbacks', compactedFallbacks);
   }
-  if (compactedTags.length > 0) {
-    setSafeOwnProperty(out, 'tags', compactedTags);
-  }
-  if (cleanDescription) {
-    setSafeOwnProperty(out, 'description', cleanDescription);
-  }
-  if (cleanCategoryLabel) {
-    setSafeOwnProperty(out, 'categoryLabel', cleanCategoryLabel);
-  }
-  if (compactedSpecs.length > 0) {
-    setSafeOwnProperty(out, 'specs', compactedSpecs);
-  }
-  if (compactedSizeChips.length > 0) {
-    setSafeOwnProperty(out, 'sizeChips', compactedSizeChips);
-  }
   if (keepCurrency) {
     setSafeOwnProperty(out, 'currency', keepCurrency);
   }
@@ -1148,9 +994,6 @@ export function compactCatalogCardProps(
   }
   if (ownProp(props, 'verified') === true) {
     setSafeOwnProperty(out, 'verified', true);
-  }
-  if (ownProp(props, 'hasMultipleVariantPrices') === true) {
-    setSafeOwnProperty(out, 'hasMultipleVariantPrices', true);
   }
   const safeExpertReviewCount = parseSafeCount(
     ownProp(props, 'expertReviewCount')

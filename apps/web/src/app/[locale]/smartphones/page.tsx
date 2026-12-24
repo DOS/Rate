@@ -2139,13 +2139,7 @@ export async function CategoryCatalogContent({
                         storedItem.metadata
                       );
                       const cardFallbacks = Array.isArray(item.images)
-                        ? !isLogoThumb && logoUrlForCard
-                          ? item.images.filter(
-                              (u) =>
-                                typeof u !== 'string' ||
-                                u.trim() !== logoUrlForCard
-                            )
-                          : item.images
+                        ? item.images
                         : undefined;
                       const cardProps = compactCatalogCardProps({
                         slug: item.slug,
@@ -2201,7 +2195,12 @@ export async function CategoryCatalogContent({
                       // so RSC Flight sends ~400 B/card instead of ~8.6 KB/card VDOM (#4598).
                       return toCatalogGridCardItem(
                         item.slug || item.id,
-                        cardProps,
+                        {
+                          ...cardProps,
+                          ...(logoUrlForCard
+                            ? { officialLogoUrl: logoUrlForCard }
+                            : {}),
+                        },
                         getRadarSignal(radarIndex, item.slug),
                         basePath
                       );

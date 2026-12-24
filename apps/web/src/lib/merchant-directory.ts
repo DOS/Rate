@@ -72,6 +72,21 @@ export interface MerchantDirectorySummary {
   platformCounts: Record<string, number>;
 }
 
+/**
+ * Minimal review-risk breakdown projected for `/merchants` RSC Flight payloads.
+ * Drops unrendered subfields (`sabotage_or_bombing_count`, `suspicious_ratio_pct`)
+ * while preserving every counter consumed by the SSR facade,
+ * `MerchantDirectoryExplorer`, and CSV/Markdown exports (DOS/Rate#4751).
+ */
+export interface MerchantDirectoryReviewRiskBreakdown {
+  total_reviews: number;
+  authentic_count: number;
+  coin_spam_count: number;
+  seeding_fake_count: number;
+  sabotage_or_bombing_count?: number;
+  suspicious_ratio_pct?: number;
+}
+
 export interface MerchantDirectoryPage {
   items: MerchantSummary[];
   /** Stores matching the filters, across all pages. */
