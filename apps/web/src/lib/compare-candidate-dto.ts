@@ -73,7 +73,6 @@ export const COMPARE_WORKSPACE_PRODUCT_STRIPPED_KEYS = [
   'spec_provenance',
   'expert_review_summary',
   'description',
-  'colors',
   'created_at',
   'updated_at',
   'item_variants',
@@ -81,6 +80,7 @@ export const COMPARE_WORKSPACE_PRODUCT_STRIPPED_KEYS = [
 
 export interface CompareWorkspaceProductDto extends CompareCandidateDto {
   readonly display_name?: string;
+  readonly colors?: readonly string[];
   readonly specifications?: Record<string, unknown>;
   readonly key_specs?: Record<string, unknown>;
   readonly screen_size_inch?: number;
@@ -319,14 +319,41 @@ export function withCompareCandidateDto<T extends MasterProduct>(
   return toCompareCandidateDto(product) as unknown as T;
 }
 
+function hasDesignColors(
+  specifications: Record<string, unknown> | undefined
+): boolean {
+  if (!specifications) return false;
+  const design = ownProp(specifications, 'design');
+  if (!isPlainOrDelegatedRecord(design)) return false;
+  const designColors = ownProp(design, 'colors');
+  return (
+    Array.isArray(designColors) &&
+    designColors.some(
+      (entry) => typeof entry === 'string' && entry.trim().length > 0
+    )
+  );
+}
+
+function sanitizeColorsList(value: unknown): readonly string[] | undefined {
+  if (!Array.isArray(value) || value.length === 0) return undefined;
+  const out: string[] = [];
+  for (let i = 0; i < value.length && out.length < 32; i += 1) {
+    const cleaned = sanitizeShortText(value[i], 64);
+    if (cleaned) out.push(cleaned);
+  }
+  return out.length > 0 ? out : undefined;
+}
+
 /**
  * Projects a compared `MasterProduct` / `ItemCatalogRow` for `CompareWorkspace`
  * and `CompareHubSsrFacade` initial products (DOS/Rate#4759).
  *
  * Strips unused heavy blobs (`description`, `spec_provenance`,
- * `expert_review_summary`, `colors`, `item_variants`, excess `images[]`,
- * `created_at`, `updated_at`, and `metadata.custom_fields`) while preserving
- * `specifications`, `key_specs`, and every rendered display/rating/price field.
+ * `expert_review_summary`, `item_variants`, excess `images[]`, `created_at`,
+ * `updated_at`, and `metadata.custom_fields`) while preserving
+ * `specifications`, `key_specs`, fallback `colors` (only when
+ * `specifications.design.colors` is absent/empty), and every rendered
+ * display/rating/price field.
  */
 export function toCompareWorkspaceProductDto(
   product: MasterProduct | ItemCatalogRow
@@ -340,6 +367,9 @@ export function toCompareWorkspaceProductDto(
   const specifications = copyNonEmptyOwnRecord(
     ownProp(record, 'specifications')
   );
+  const fallbackColors = hasDesignColors(specifications)
+    ? undefined
+    : sanitizeColorsList(ownProp(record, 'colors'));
   const keySpecs = copyNonEmptyOwnRecord(ownProp(record, 'key_specs'));
   const rawScreenSize = ownProp(record, 'screen_size_inch');
   const rawRamGb = ownProp(record, 'ram_gb');
@@ -350,6 +380,7 @@ export function toCompareWorkspaceProductDto(
   return {
     ...base,
     ...(displayName ? { display_name: displayName } : {}),
+    ...(fallbackColors ? { colors: fallbackColors } : {}),
     ...(specifications ? { specifications } : {}),
     ...(keySpecs ? { key_specs: keySpecs } : {}),
     ...(typeof rawScreenSize === 'number' &&

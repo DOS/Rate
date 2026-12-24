@@ -288,6 +288,31 @@ describe('Compare/Versus RSC Flight compaction, SEO 2026, WCAG & touch targets (
     assert.equal(workspaceDtoA.storage_gb, 256);
     assert.equal(workspaceDtoA.battery_mah, 5000);
     assert.equal(workspaceDtoA.has_5g, true);
+    assert.deepEqual(
+      workspaceDtoA.colors,
+      ['Titanium Black', 'Titanium Silver', 'Titanium Blue'],
+      'workspace DTO must preserve top-level colors when specifications.design.colors is absent'
+    );
+
+    const withDesignColors = makeHeavyPhone(
+      'gamma-design-colors-256gb',
+      'Gamma Design Colors 256GB',
+      'Gamma',
+      25_990_000,
+      4.5,
+      8.6,
+      {
+        specifications: {
+          design: { colors: ['Graphite', 'Cream'] },
+        },
+      }
+    );
+    const dedupedColorsDto = toCompareWorkspaceProductDto(withDesignColors);
+    assert.equal(
+      Object.hasOwn(dedupedColorsDto, 'colors'),
+      false,
+      'workspace DTO must strip duplicate top-level colors when specifications.design.colors is already populated'
+    );
 
     const fullWorkspaceBytes = Buffer.byteLength(
       JSON.stringify([phoneA, phoneB]),
@@ -512,6 +537,34 @@ describe('Compare/Versus RSC Flight compaction, SEO 2026, WCAG & touch targets (
             )
           )
         )
+      );
+
+      const rawWorkspaceHtml = renderToStaticMarkup(
+        React.createElement(
+          AppRouterContext.Provider,
+          { value: stubRouter },
+          React.createElement(
+            SearchParamsContext.Provider,
+            { value: new URLSearchParams() },
+            React.createElement(
+              IntlProvider,
+              { locale, messages, timeZone: 'Asia/Ho_Chi_Minh' },
+              React.createElement(CompareWorkspace, {
+                initialProducts: [phoneA, phoneB],
+                catalogCandidates: [phoneA, phoneB],
+                initialCategory: 'smartphones',
+                hasExplicitSlugs: true,
+                locale,
+              })
+            )
+          )
+        )
+      );
+
+      assert.equal(
+        normalizeUseIds(workspaceHtml),
+        normalizeUseIds(rawWorkspaceHtml),
+        `${locale}: CompareWorkspace must render identical HTML (including fallback colors) for raw vs compacted initialProducts`
       );
 
       for (const [label, html] of [
