@@ -73,6 +73,7 @@ export default function HeroSearchSsrFacade({
                   defaultValue=""
                   role="combobox"
                   aria-autocomplete="list"
+                  aria-haspopup="grid"
                   aria-expanded={false}
                   className="font-medium placeholder:text-fg-muted!"
                   placeholder={t('searchPlaceholder')}
