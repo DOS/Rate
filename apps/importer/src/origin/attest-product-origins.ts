@@ -362,6 +362,8 @@ export interface EasAttestTxReceipt {
   readonly attestationUid: Hex32;
   readonly txHash: Hex32;
   readonly blockNumber?: number;
+  /** Optional on-chain certBundleHash returned by relayer/indexer for pre-insert integrity verification. */
+  readonly certBundleHash?: Hex32;
 }
 
 export interface EasRevokeTxRequest {
@@ -441,6 +443,10 @@ export interface OriginAttestationRepository {
     options: FetchAttestationCandidatesOptions
   ) => Promise<readonly ProductAttestationCandidate[]>;
   readonly acquireRunLock?: () => Promise<() => void>;
+  readonly listOpenIntents?: (params: {
+    readonly chainId: DosChainId;
+    readonly schemaUid: Hex32;
+  }) => Promise<readonly PersistedAttestationIntent[]>;
   readonly loadOpenIntent?: (params: {
     readonly chainId: DosChainId;
     readonly schemaUid: Hex32;
@@ -1501,8 +1507,7 @@ export function planProductOriginAttestations(
 
     const dosOrgId = candidate.dosOrgId ?? options.dosOrgId ?? null;
     if (!dosOrgId) {
-      skips.push({ masterProductId: masterId, slug, reason: 'missing_dos_org_id' });
-      skipIneligible += 1;
+      pushSkipOrRevoke('missing_dos_org_id');
       continue;
     }
 
@@ -1536,31 +1541,13 @@ export function planProductOriginAttestations(
     } catch (err) {
       if (err instanceof OriginAttestationValidationError) {
         if (PII_ERROR_CODES.has(err.code)) {
-          skips.push({
-            masterProductId: masterId,
-            slug,
-            reason: 'zero_pii_rejected',
-            errorCode: err.code,
-          });
-          skipZeroPii += 1;
+          pushSkipOrRevoke('zero_pii_rejected', err.code);
         } else {
-          skips.push({
-            masterProductId: masterId,
-            slug,
-            reason: 'validation_failed',
-            errorCode: err.code,
-          });
-          skipValidation += 1;
+          pushSkipOrRevoke('validation_failed', err.code);
         }
         continue;
       }
-      skips.push({
-        masterProductId: masterId,
-        slug,
-        reason: 'validation_failed',
-        errorCode: 'UNKNOWN_VALIDATION_ERROR',
-      });
-      skipValidation += 1;
+      pushSkipOrRevoke('validation_failed', 'UNKNOWN_VALIDATION_ERROR');
       continue;
     }
 
@@ -1576,12 +1563,7 @@ export function planProductOriginAttestations(
       // active attestation's schema_uid (trg_product_attestations_guard requires
       // same schema_uid for superseded_by_uid).
       if (schemaUid !== null && existing.schemaUid.toLowerCase() !== schemaUid.toLowerCase()) {
-        skips.push({
-          masterProductId: masterId,
-          slug,
-          reason: 'schema_uid_mismatch',
-        });
-        skipIneligible += 1;
+        pushSkipOrRevoke('schema_uid_mismatch');
         continue;
       }
 
@@ -1675,11 +1657,11 @@ export function planProductOriginAttestations(
     const latestAttestationUid: Hex32 =
       normalizeHex32(candidate.latestAttestationUid) ??
       (matchesSameChainActive ? existing.attestationUid : ZERO_BYTES32);
-    // Deterministic cross-host idempotency key derived from shared DB state
-    // (`latestAttestationUid` across any status) so concurrent hosts produce the
-    // exact same key while A->B->A or revoke->reinstate transitions get a new key.
+    // Bind idempotencyKey strictly to exact `certBundleHash` (which commits to
+    // exact JCS bytes, verifiedAt, and expirationTime) + `latestAttestationUid`
+    // so two different canonical_jcs_bytes payloads can NEVER collide on one key.
     const idempotencyKey = keccak256Utf8(
-      `RATE_ATTEST_IDEMPOTENCY_V1:${config.chainId}:${schemaUid ?? 'unpinned'}:${masterId}:${plannedRefUid}:${latestAttestationUid}:${contentFingerprint}`
+      `RATE_ATTEST_IDEMPOTENCY_V1:${config.chainId}:${schemaUid ?? 'unpinned'}:${masterId}:${plannedRefUid}:${latestAttestationUid}:${built.payload.certBundleHash}`
     );
 
     if (matchesSameChainActive) {
@@ -1763,116 +1745,119 @@ export async function runProductOriginAttestations(
   const nowSec = resolveNowUnixSeconds(options.now);
   const nowIso = new Date(nowSec * 1000).toISOString();
 
-  const candidates = await deps.repository.fetchCandidates({
-    chainId: config.chainId,
-    limit,
-    afterId,
-    onlySlugs: onlySlugs.length > 0 ? onlySlugs : undefined,
-    categorySlug,
-  });
-
-  const nextAfterId =
-    candidates.length > 0
-      ? ([...candidates]
-          .map(c => c.masterProductId.trim().toLowerCase())
-          .sort(compareUtf16)
-          .at(-1) ?? null)
-      : null;
-
-  const plan = planProductOriginAttestations(candidates, {
-    chain,
-    schemaUid: options.schemaUid,
-    dosOrgId: options.dosOrgId,
-    recipient,
-    now: nowSec,
-    defaultTtlSeconds: options.defaultTtlSeconds,
-    renewalLeadSeconds: options.renewalLeadSeconds,
-  });
-
-  const reconcilePlan: SupersedeReconciliationPlan =
-    options.reconcile === true && deps.repository.planSupersedeReconciliation
-      ? await deps.repository.planSupersedeReconciliation({ chainId: config.chainId })
-      : { duplicateActiveCount: 0, missingOutboxCount: 0 };
-  const reconcilePlannedCount =
-    reconcilePlan.duplicateActiveCount + reconcilePlan.missingOutboxCount;
-  const totalExecutableCount =
-    plan.actions.length + plan.revocations.length + reconcilePlannedCount;
-  const reportCounts = {
-    ...plan.counts,
-    reconcile_planned: reconcilePlannedCount,
-    executable: totalExecutableCount,
-  };
-
-  if (!apply) {
-    return {
-      workflow: 'attest',
-      status: 'ok',
-      mode: 'dry_run',
-      apply: false,
-      chain,
-      chain_id: config.chainId,
-      schema_uid: plan.schemaUid,
-      expect: options.expect ?? null,
-      filters: {
-        only_slugs: onlySlugs,
-        category_slug: categorySlug,
-        limit,
-        after_id: afterId,
-        next_after_id: nextAfterId,
-      },
-      counts: reportCounts,
-      writes: {
-        chain_tx_submitted: 0,
-        attestations_inserted: 0,
-        attestations_superseded: 0,
-        revocations_enqueued: 0,
-        reconciled_duplicate_active: 0,
-        reconciled_missing_outbox: 0,
-        failures: 0,
-      },
-      executed: [],
-      failures: [],
-      skips: plan.skips,
-    };
-  }
-
-  // Guard 1: --expect <n> is mandatory and must match exact planned executable count (including reconcile).
-  if (options.expect === undefined || options.expect === null) {
-    throw new AttestationExpectMismatchError('attest', null, totalExecutableCount);
-  }
-  if (options.expect !== totalExecutableCount) {
-    throw new AttestationExpectMismatchError('attest', options.expect, totalExecutableCount);
-  }
-
-  // Guard 2: Schema UID must be pinned/configured before submitting any on-chain tx.
-  const schemaUid = plan.schemaUid;
-  if (!schemaUid || !normalizeHex32(schemaUid)) {
-    throw new Error(
-      `Cannot --apply on DOS Chain ${chain} (${config.chainId}) without a registered 32-byte schemaUid`
-    );
-  }
-
-  if (plan.actions.length > 0 && !deps.transport) {
-    throw new Error('DosChainAttestationTransport is required when --apply is enabled');
-  }
-
-  // Guard 3: Durable intent store is mandatory when --apply will submit attestations.
-  if (
-    plan.actions.length > 0 &&
-    (!deps.repository.loadOpenIntent ||
-      !deps.repository.saveOpenIntent ||
-      !deps.repository.clearOpenIntent)
-  ) {
-    throw new Error(
-      'Durable intent persistence (loadOpenIntent/saveOpenIntent/clearOpenIntent) is required when --apply submits attestations'
-    );
-  }
-
-  const releaseLock = deps.repository.acquireRunLock
-    ? await deps.repository.acquireRunLock()
-    : () => undefined;
+  // Acquire exclusive run lock BEFORE fetchCandidates when --apply is set so
+  // concurrent runs can never plan from stale pre-apply DB state.
+  const releaseLock =
+    apply && deps.repository.acquireRunLock
+      ? await deps.repository.acquireRunLock()
+      : () => undefined;
 
   try {
+    const candidates = await deps.repository.fetchCandidates({
+      chainId: config.chainId,
+      limit,
+      afterId,
+      onlySlugs: onlySlugs.length > 0 ? onlySlugs : undefined,
+      categorySlug,
+    });
+
+    const nextAfterId =
+      candidates.length > 0
+        ? ([...candidates]
+            .map(c => c.masterProductId.trim().toLowerCase())
+            .sort(compareUtf16)
+            .at(-1) ?? null)
+        : null;
+
+    const plan = planProductOriginAttestations(candidates, {
+      chain,
+      schemaUid: options.schemaUid,
+      dosOrgId: options.dosOrgId,
+      recipient,
+      now: nowSec,
+      defaultTtlSeconds: options.defaultTtlSeconds,
+      renewalLeadSeconds: options.renewalLeadSeconds,
+    });
+
+    const reconcilePlan: SupersedeReconciliationPlan =
+      options.reconcile === true && deps.repository.planSupersedeReconciliation
+        ? await deps.repository.planSupersedeReconciliation({ chainId: config.chainId })
+        : { duplicateActiveCount: 0, missingOutboxCount: 0 };
+    const reconcilePlannedCount =
+      reconcilePlan.duplicateActiveCount + reconcilePlan.missingOutboxCount;
+    const totalExecutableCount =
+      plan.actions.length + plan.revocations.length + reconcilePlannedCount;
+    const reportCounts = {
+      ...plan.counts,
+      reconcile_planned: reconcilePlannedCount,
+      executable: totalExecutableCount,
+    };
+
+    if (!apply) {
+      return {
+        workflow: 'attest',
+        status: 'ok',
+        mode: 'dry_run',
+        apply: false,
+        chain,
+        chain_id: config.chainId,
+        schema_uid: plan.schemaUid,
+        expect: options.expect ?? null,
+        filters: {
+          only_slugs: onlySlugs,
+          category_slug: categorySlug,
+          limit,
+          after_id: afterId,
+          next_after_id: nextAfterId,
+        },
+        counts: reportCounts,
+        writes: {
+          chain_tx_submitted: 0,
+          attestations_inserted: 0,
+          attestations_superseded: 0,
+          revocations_enqueued: 0,
+          reconciled_duplicate_active: 0,
+          reconciled_missing_outbox: 0,
+          failures: 0,
+        },
+        executed: [],
+        failures: [],
+        skips: plan.skips,
+      };
+    }
+
+    // Guard 1: --expect <n> is mandatory and must match exact planned executable count (including reconcile).
+    if (options.expect === undefined || options.expect === null) {
+      throw new AttestationExpectMismatchError('attest', null, totalExecutableCount);
+    }
+    if (options.expect !== totalExecutableCount) {
+      throw new AttestationExpectMismatchError('attest', options.expect, totalExecutableCount);
+    }
+
+    // Guard 2: Schema UID must be pinned/configured before submitting any on-chain tx.
+    const schemaUid = plan.schemaUid;
+    if (!schemaUid || !normalizeHex32(schemaUid)) {
+      throw new Error(
+        `Cannot --apply on DOS Chain ${chain} (${config.chainId}) without a registered 32-byte schemaUid`
+      );
+    }
+
+    if (plan.actions.length > 0 && !deps.transport) {
+      throw new Error('DosChainAttestationTransport is required when --apply is enabled');
+    }
+
+    // Guard 3: Durable intent store is mandatory when --apply will submit attestations.
+    if (
+      plan.actions.length > 0 &&
+      (!deps.repository.loadOpenIntent ||
+        !deps.repository.saveOpenIntent ||
+        !deps.repository.clearOpenIntent)
+    ) {
+      throw new Error(
+        'Durable intent persistence (loadOpenIntent/saveOpenIntent/clearOpenIntent) is required when --apply submits attestations'
+      );
+    }
+
     let reconciledDuplicateActive = 0;
     let reconciledMissingOutbox = 0;
     if (options.reconcile === true && deps.repository.reconcileSupersedeArtifacts) {
@@ -1890,6 +1875,29 @@ export async function runProductOriginAttestations(
     let attestationsInserted = 0;
     let attestationsSuperseded = 0;
     let revocationsEnqueued = 0;
+
+    // Surface unresolved open intents on skipped products as explicit failures
+    // so an interrupted attest followed by cert revocation is never silently ignored.
+    if (deps.repository.listOpenIntents) {
+      const openIntents = await deps.repository.listOpenIntents({
+        chainId: config.chainId,
+        schemaUid,
+      });
+      const plannedMasterIds = new Set(plan.actions.map(a => a.masterProductId));
+      const skippedByMaster = new Map(plan.skips.map(s => [s.masterProductId, s]));
+      for (const openIntent of openIntents) {
+        if (plannedMasterIds.has(openIntent.masterProductId)) continue;
+        const skipped = skippedByMaster.get(openIntent.masterProductId);
+        if (skipped) {
+          failures.push({
+            masterProductId: openIntent.masterProductId,
+            slug: skipped.slug,
+            stage: 'intent_store',
+            message: `Unresolved open intent exists for skipped product (${skipped.reason}, key ${openIntent.idempotencyKey}); resolve before skipping`,
+          });
+        }
+      }
+    }
 
     for (const action of plan.actions) {
       const refUid = action.supersedes ? action.supersedes.attestationUid : ZERO_BYTES32;
@@ -1983,6 +1991,14 @@ export async function runProductOriginAttestations(
         const txHash = normalizeHex32(receipt.txHash);
         if (!attestationUid || !txHash) {
           throw new Error('Chain transport returned invalid 32-byte attestationUid or txHash');
+        }
+        if (receipt.certBundleHash !== undefined) {
+          const receiptHash = normalizeHex32(receipt.certBundleHash);
+          if (!receiptHash || receiptHash !== activeIntent.evidenceBundleHash.toLowerCase()) {
+            throw new Error(
+              `Receipt certBundleHash (${String(receipt.certBundleHash)}) does not match intent evidenceBundleHash (${activeIntent.evidenceBundleHash}); refusing immutable DB insert`
+            );
+          }
         }
         confirmedUid = attestationUid;
         confirmedTxHash = txHash;
@@ -2383,6 +2399,10 @@ export async function runRevocationOutboxDrain(
 
 export interface AttestationIntentStore {
   readonly acquireRunLock?: () => Promise<() => void>;
+  readonly listOpenIntents?: (params: {
+    readonly chainId: DosChainId;
+    readonly schemaUid: Hex32;
+  }) => Promise<readonly PersistedAttestationIntent[]>;
   readonly loadOpenIntent: (params: {
     readonly chainId: DosChainId;
     readonly schemaUid: Hex32;
@@ -2445,16 +2465,45 @@ export function createFileAttestationIntentStore(filePath: string): AttestationI
   return {
     async acquireRunLock() {
       fs.mkdirSync(path.dirname(resolved), { recursive: true });
+      const tryCreateLock = (): number => fs.openSync(lockPath, 'wx');
       let fd: number;
       try {
-        fd = fs.openSync(lockPath, 'wx');
+        fd = tryCreateLock();
       } catch (err) {
-        if ((err as NodeJS.ErrnoException)?.code === 'EEXIST') {
+        if ((err as NodeJS.ErrnoException)?.code !== 'EEXIST') {
+          throw err;
+        }
+        // Check whether the PID recorded in the lockfile is still alive; reclaim stale dead-PID lock.
+        let holderPid: number | null = null;
+        try {
+          const firstLine = fs.readFileSync(lockPath, 'utf8').split('\n')[0]?.trim() ?? '';
+          const parsedPid = Number(firstLine);
+          if (Number.isSafeInteger(parsedPid) && parsedPid > 0) {
+            holderPid = parsedPid;
+          }
+        } catch {
+          holderPid = null;
+        }
+        let isAlive = true;
+        if (holderPid !== null) {
+          try {
+            process.kill(holderPid, 0);
+            isAlive = true;
+          } catch (killErr) {
+            isAlive = (killErr as NodeJS.ErrnoException)?.code !== 'ESRCH';
+          }
+        }
+        if (isAlive) {
           throw new Error(
             `Another --apply process holds the intent store lock (${path.basename(lockPath)}); refusing concurrent run`
           );
         }
-        throw err;
+        try {
+          fs.unlinkSync(lockPath);
+        } catch {
+          // Ignore race if another process removed it.
+        }
+        fd = tryCreateLock();
       }
       try {
         fs.writeFileSync(fd, `${process.pid}\n${new Date().toISOString()}\n`, 'utf8');
@@ -2471,6 +2520,14 @@ export function createFileAttestationIntentStore(filePath: string): AttestationI
           // Ignore if already removed.
         }
       };
+    },
+    async listOpenIntents(params) {
+      const all = readAll();
+      const targetSchema = params.schemaUid.toLowerCase();
+      return Object.values(all).filter(
+        intent =>
+          intent.chainId === params.chainId && intent.schemaUid.toLowerCase() === targetSchema
+      );
     },
     async loadOpenIntent(params) {
       const all = readAll();
@@ -2516,6 +2573,9 @@ export function createSupabaseOriginAttestationRepository(
       ? {
           acquireRunLock: intentStore.acquireRunLock
             ? () => intentStore.acquireRunLock!()
+            : undefined,
+          listOpenIntents: intentStore.listOpenIntents
+            ? params => intentStore.listOpenIntents!(params)
             : undefined,
           loadOpenIntent: params => intentStore.loadOpenIntent(params),
           saveOpenIntent: intent => intentStore.saveOpenIntent(intent),
@@ -2859,7 +2919,11 @@ export function createSupabaseOriginAttestationRepository(
         }
       }
 
-      return { duplicateActiveCount, missingOutboxCount };
+      // Each duplicate active row that reconcile supersedes will also require a new outbox row.
+      return {
+        duplicateActiveCount,
+        missingOutboxCount: missingOutboxCount + duplicateActiveCount,
+      };
     },
 
     async reconcileSupersedeArtifacts(params) {

@@ -919,6 +919,33 @@ describe('attest-product-origins (DOS/Rate#4699)', () => {
       assert.equal(plan.actions.length, 0);
       assert.equal(plan.revocations.length, 1);
       assert.equal(plan.revocations[0]?.revocationReason, 'regulatory_revoked');
+
+      // Also plans regulatory_revoked when dosOrgId is missing or schemaUid rotated
+      const missingOrgWithRevokedA = makeValidCandidate({
+        dosOrgId: null,
+        certifications: [{ ...certA, verificationStatus: 'revoked' }, certB],
+        existingActiveAttestation: draftWithRevokedA.existingActiveAttestation,
+      });
+      const planMissingOrg = planProductOriginAttestations([missingOrgWithRevokedA], {
+        chain: 'testnet',
+        now: FIXED_NOW_SEC,
+      });
+      assert.equal(planMissingOrg.revocations.length, 1);
+
+      const schemaMismatchWithRevokedA = makeValidCandidate({
+        certifications: [{ ...certA, verificationStatus: 'revoked' }, certB],
+        existingActiveAttestation: {
+          ...draftWithRevokedA.existingActiveAttestation!,
+          schemaUid: OTHER_SCHEMA_UID,
+        },
+      });
+      const planSchemaMismatch = planProductOriginAttestations([schemaMismatchWithRevokedA], {
+        chain: 'testnet',
+        schemaUid: TESTNET_SCHEMA_UID,
+        now: FIXED_NOW_SEC,
+      });
+      assert.equal(planSchemaMismatch.revocations.length, 1);
+      assert.equal(planSchemaMismatch.revocations[0]?.target.schemaUid, OTHER_SCHEMA_UID);
     });
 
     it('skips fail-closed before any tx when existing active attestation has a different schemaUid', () => {
@@ -1008,6 +1035,28 @@ describe('attest-product-origins (DOS/Rate#4699)', () => {
       assert.equal(report.failures[0]?.stage, 'insert_attestation');
       assert.equal(report.failures[0]?.attestationUid, UID_NEW_1);
       assert.equal(report.failures[0]?.txHash, TX_HASH_1);
+    });
+
+    it('rejects immutable DB insert if relayer receipt returns a mismatched certBundleHash', async () => {
+      const mockRepo = createMockRepository({ candidates: [makeValidCandidate()] });
+      const mockTransport = createMockTransport({
+        async attestImpl() {
+          return {
+            attestationUid: UID_NEW_1,
+            txHash: TX_HASH_1,
+            certBundleHash:
+              '0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb' as Hex32,
+          };
+        },
+      });
+
+      const report = await runProductOriginAttestations(
+        { chain: 'testnet', apply: true, expect: 1, now: FIXED_NOW_SEC },
+        { repository: mockRepo.repository, transport: mockTransport.transport }
+      );
+      assert.equal(report.status, 'partial_failure');
+      assert.equal(mockRepo.insertedAttestations.length, 0);
+      assert.ok(report.failures[0]?.message.includes('does not match intent evidenceBundleHash'));
     });
 
     it('replays exact persisted intent (idempotencyKey, calldata, JCS bytes) on rerun at later now after failed insert', async () => {
