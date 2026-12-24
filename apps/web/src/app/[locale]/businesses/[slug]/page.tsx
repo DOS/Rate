@@ -35,6 +35,10 @@ import {
   toFormatLocale,
 } from '@/lib/locale-format';
 import type { CanonicalCategorySlug } from '@/lib/rate-domain-core';
+import {
+  resolveEffectiveReviewCount,
+  resolveMarketplaceAverageRating5,
+} from '@/lib/rate-domain-shell';
 import { RateDataUnavailableError } from '@/lib/rate-api';
 import { getCachedPopulatedCategorySlugs } from '@/server/rate';
 import {
@@ -125,7 +129,10 @@ function resolveFacadeCategorySlug(
 function resolveFacadeEffectiveRating(
   listing: Pick<
     PublicBusinessListing,
-    'user_rating_weighted' | 'average_rating'
+    | 'user_rating_weighted'
+    | 'average_rating'
+    | 'authentic_review_count'
+    | 'total_reviews'
   >
 ): number | null {
   if (
@@ -135,14 +142,8 @@ function resolveFacadeEffectiveRating(
   ) {
     return listing.user_rating_weighted;
   }
-  if (
-    typeof listing.average_rating === 'number' &&
-    Number.isFinite(listing.average_rating) &&
-    listing.average_rating > 0
-  ) {
-    return listing.average_rating;
-  }
-  return null;
+  const avg = resolveMarketplaceAverageRating5(listing);
+  return avg > 0 ? avg : null;
 }
 
 function resolveFacadeEffectiveReviewCount(
@@ -151,21 +152,7 @@ function resolveFacadeEffectiveReviewCount(
     'authentic_review_count' | 'total_reviews'
   >
 ): number {
-  if (
-    typeof listing.authentic_review_count === 'number' &&
-    Number.isFinite(listing.authentic_review_count) &&
-    listing.authentic_review_count > 0
-  ) {
-    return Math.round(listing.authentic_review_count);
-  }
-  if (
-    typeof listing.total_reviews === 'number' &&
-    Number.isFinite(listing.total_reviews) &&
-    listing.total_reviews > 0
-  ) {
-    return Math.round(listing.total_reviews);
-  }
-  return 0;
+  return resolveEffectiveReviewCount(listing);
 }
 
 function normalizeFacadeCurrency(raw: unknown): string | null {

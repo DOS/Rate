@@ -65,6 +65,7 @@ import {
   productImageUrl,
   resolveCompareEffectiveUserRating,
   resolveCompareExpertRating10,
+  resolveEffectiveReviewCount,
   resolveListingPriceCurrency,
   resolveProductImageUrl,
 } from '@/lib/rate-domain-shell';
@@ -1602,16 +1603,7 @@ export function buildInspectAuditMarkdown(params: {
       ? Math.min(10, parsedExpertRating10)
       : 0;
   const hasShownExpertRating10 = roundScore(clampedExpertRating10, 1) > 0;
-  const safeReviewCount = master
-    ? Math.max(
-        0,
-        Math.floor(
-          parseInspectFiniteNumber(master.authentic_review_count) ||
-            parseInspectFiniteNumber(master.total_reviews) ||
-            0
-        )
-      )
-    : 0;
+  const safeReviewCount = resolveEffectiveReviewCount(master);
   const normalizedTrust = sanitizeInspectNullableScore100(safeMerchantTrust);
   const normalizedDosafe = sanitizeInspectNullableScore100(
     dosafeDisplay?.score
@@ -4123,9 +4115,7 @@ export default function DeepInspectWorkspace({
                             value={masterUserRating}
                             count={
                               masterUserRating > 0
-                                ? master.authentic_review_count ||
-                                  master.total_reviews ||
-                                  0
+                                ? resolveEffectiveReviewCount(master)
                                 : null
                             }
                             size="sm"

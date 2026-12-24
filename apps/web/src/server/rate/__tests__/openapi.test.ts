@@ -1837,8 +1837,162 @@ async function main() {
     ['mainnet', 'testnet', '7979', '3939']
   );
 
+  // DOS/Rate#4726: GET /api/v1/rate/origin-lookup documents optional nullable originProfile and displayOrigin.
+  const originLookupGet = spec.paths['/api/v1/rate/origin-lookup']?.get;
+  assert.ok(originLookupGet, 'GET /api/v1/rate/origin-lookup must exist');
+  const originLookupMatchSchema = (
+    originLookupGet.responses['200']?.content?.['application/json']?.schema as
+      | {
+          properties?: {
+            data?: {
+              properties?: {
+                match?: {
+                  required?: string[];
+                  properties?: Record<
+                    string,
+                    OpenApiPropertyDoc & {
+                      required?: string[];
+                      oneOf?: Array<
+                        OpenApiPropertyDoc & {
+                          title?: string;
+                          required?: string[];
+                          properties?: Record<
+                            string,
+                            OpenApiPropertyDoc & { maxItems?: unknown }
+                          >;
+                        }
+                      >;
+                    }
+                  >;
+                };
+              };
+            };
+          };
+        }
+      | undefined
+  )?.properties?.data?.properties?.match;
+  assert.ok(
+    originLookupMatchSchema,
+    'origin-lookup 200 response must document data.match schema'
+  );
+  assert.equal(
+    originLookupMatchSchema.required?.includes('originProfile'),
+    false,
+    'originProfile must remain optional on origin-lookup match'
+  );
+  assert.equal(
+    originLookupMatchSchema.required?.includes('displayOrigin'),
+    false,
+    'displayOrigin must remain optional on origin-lookup match'
+  );
+
+  const originProfileDoc = originLookupMatchSchema.properties?.originProfile;
+  assert.ok(
+    originProfileDoc,
+    'origin-lookup match must document originProfile'
+  );
+  assert.deepEqual(originProfileDoc.type, ['object', 'null']);
+  assert.deepEqual(originProfileDoc.required, [
+    'masterProductId',
+    'countryOfOrigin',
+    'originStatus',
+    'conflictingCountries',
+    'provenance',
+    'sourceUrl',
+    'sourceListingCount',
+    'verifiedAt',
+  ]);
+  assert.deepEqual(originProfileDoc.properties?.originStatus?.enum, [
+    'resolved',
+    'conflicted',
+    'unknown',
+  ]);
+  assert.deepEqual(originProfileDoc.properties?.provenance?.enum, [
+    'brand_official',
+    'authorized_distributor',
+    'regulatory_registry',
+    'open_catalog',
+    'community_verified',
+  ]);
+  assert.deepEqual(originProfileDoc.properties?.countryOfOrigin?.type, [
+    'string',
+    'null',
+  ]);
+  assert.equal(
+    originProfileDoc.properties?.conflictingCountries?.type,
+    'array'
+  );
+  assert.equal(
+    originProfileDoc.properties?.sourceListingCount?.type,
+    'integer'
+  );
+  assert.equal(originProfileDoc.properties?.sourceListingCount?.minimum, 0);
+
+  const displayOriginDoc = originLookupMatchSchema.properties?.displayOrigin;
+  assert.ok(
+    displayOriginDoc,
+    'origin-lookup match must document displayOrigin'
+  );
+  assert.ok(
+    Array.isArray(displayOriginDoc.oneOf) &&
+      displayOriginDoc.oneOf.length === 3,
+    'displayOrigin must declare oneOf resolved, conflicted, and null'
+  );
+  const resolvedVariant = displayOriginDoc.oneOf.find(
+    (v) =>
+      v.properties?.status?.enum &&
+      (v.properties.status.enum as string[])[0] === 'resolved'
+  );
+  const conflictedVariant = displayOriginDoc.oneOf.find(
+    (v) =>
+      v.properties?.status?.enum &&
+      (v.properties.status.enum as string[])[0] === 'conflicted'
+  );
+  const nullVariant = displayOriginDoc.oneOf.find((v) => v.type === 'null');
+  assert.ok(resolvedVariant, 'displayOrigin must include resolved variant');
+  assert.ok(conflictedVariant, 'displayOrigin must include conflicted variant');
+  assert.ok(nullVariant, 'displayOrigin must include null variant');
+  assert.deepEqual(resolvedVariant.required, [
+    'status',
+    'countryOfOrigin',
+    'provenance',
+    'source',
+    'sourceUrl',
+    'sourceListingCount',
+    'verifiedAt',
+    'conflictingCountries',
+  ]);
+  assert.equal(resolvedVariant.properties?.countryOfOrigin?.type, 'string');
+  assert.deepEqual(resolvedVariant.properties?.source?.enum, [
+    'identifier',
+    'origin_profile',
+  ]);
+  assert.deepEqual(resolvedVariant.properties?.sourceListingCount?.type, [
+    'integer',
+    'null',
+  ]);
+  assert.equal(resolvedVariant.properties?.conflictingCountries?.maxItems, 0);
+  assert.deepEqual(conflictedVariant.required, [
+    'status',
+    'countryOfOrigin',
+    'provenance',
+    'source',
+    'sourceUrl',
+    'sourceListingCount',
+    'verifiedAt',
+    'conflictingCountries',
+  ]);
+  assert.equal(conflictedVariant.properties?.countryOfOrigin?.type, 'null');
+  assert.deepEqual(conflictedVariant.properties?.source?.enum, [
+    'origin_profile',
+  ]);
+  assert.equal(
+    conflictedVariant.properties?.sourceListingCount?.type,
+    'integer'
+  );
+
   console.warn(
-    `✅ OpenAPI ReviewItem schema, >=80% response coverage (${(totalCoverage * 100).toFixed(1)}% total, ${(twoXxCoverage * 100).toFixed(1)}% 2xx) & endpoint parity suite passed (#2041, #2080, #2095, #2122, #2173, #2444, #2456, #2467, #2547, #2552, #3729, #4281, #4366)`
+    `✅ OpenAPI ReviewItem schema, >=80% response coverage (${(totalCoverage * 100).toFixed(1)}% total, ${(twoXxCoverage * 100).toFixed(1)}% 2xx) & endpoint parity suite passed (#2041, #2080, #2095, #2122, #2173, #2444, #2456, #2467, #2547, #2552, #3729, #4281, #4366, #4726)`
   );
 }
 

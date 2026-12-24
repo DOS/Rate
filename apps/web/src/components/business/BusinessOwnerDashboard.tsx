@@ -26,6 +26,10 @@ import {
   type OwnerLegacyClaim,
 } from '@/lib/business-directory';
 import StarRating from '@/components/elementary/StarRating';
+import {
+  resolveEffectiveReviewCount,
+  resolveMarketplaceAverageRating5,
+} from '@/lib/rate-domain-shell';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { cancelUnreadResponseBody } from '@/lib/fetch-response';
@@ -1758,13 +1762,28 @@ export default function BusinessOwnerDashboard({
                             )}
                           </div>
 
-                          {listing.average_rating !== null && (
-                            <StarRating
-                              value={listing.average_rating}
-                              count={listing.total_reviews}
-                              size="sm"
-                            />
-                          )}
+                          {(() => {
+                            const weighted =
+                              typeof listing.user_rating_weighted ===
+                                'number' &&
+                              Number.isFinite(listing.user_rating_weighted) &&
+                              listing.user_rating_weighted > 0
+                                ? listing.user_rating_weighted
+                                : null;
+                            const fallbackAvg =
+                              resolveMarketplaceAverageRating5(listing);
+                            const effectiveRating =
+                              weighted ??
+                              (fallbackAvg > 0 ? fallbackAvg : null);
+                            if (effectiveRating === null) return null;
+                            return (
+                              <StarRating
+                                value={effectiveRating}
+                                count={resolveEffectiveReviewCount(listing)}
+                                size="sm"
+                              />
+                            );
+                          })()}
                         </div>
 
                         <div className="flex flex-wrap items-center gap-x-[16px] gap-y-[4px] text-[12px] text-fg-secondary">

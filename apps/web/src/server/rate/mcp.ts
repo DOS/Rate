@@ -11868,7 +11868,7 @@ async function executeVerifyProductOrigin(
     const lookupRes = await readByGtin(validation.normalized).catch(() => null);
 
     if (!lookupRes || !lookupRes.matched || !lookupRes.match) {
-      const inspectCodeUrl = `${inspectUrl}?code=${encodeURIComponent(validation.normalized)}`;
+      const inspectCodeUrl = `${inspectUrl}?tab=origin&q=${encodeURIComponent(validation.normalized)}`;
       return buildToolCallResult({
         ok: true,
         tool: 'verify_product_origin',
@@ -11909,15 +11909,23 @@ async function executeVerifyProductOrigin(
         : match.certifications;
     const mergedAttestation =
       loadedProfile?.attestation ?? match.attestation ?? null;
+    const loadedCanonicalOrigin = loadedProfile
+      ? resolveCanonicalDisplayOrigin(loadedProfile)
+      : null;
+    const mergedOriginProfile =
+      loadedProfile?.originProfile ?? match.originProfile ?? null;
     const effectiveProfile: ProductOriginProfile = {
       identifiers: mergedIdentifiers,
       certifications: mergedCerts,
       attestation: mergedAttestation,
-      originProfile: loadedProfile?.originProfile ?? null,
+      originProfile: mergedOriginProfile,
       schemaReady: true,
     };
 
-    const canonicalOrigin = resolveCanonicalDisplayOrigin(effectiveProfile);
+    const canonicalOrigin =
+      !loadedCanonicalOrigin && match.displayOrigin
+        ? match.displayOrigin
+        : resolveCanonicalDisplayOrigin(effectiveProfile);
     const { brandMpn, marketCode, authorizedDistributor } =
       extractMpnAndDistributor(mergedIdentifiers);
     const safeCategory =

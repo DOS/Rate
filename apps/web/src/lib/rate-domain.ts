@@ -74,6 +74,7 @@ export {
   normalizeCompareFiveStarRating,
   resolveCompareEffectiveUserRating,
   resolveCompareExpertRating10,
+  resolveEffectiveReviewCount,
   resolveMarketplaceAverageRating5,
   resolveStoredRatingScore,
 } from './rate-domain-core';

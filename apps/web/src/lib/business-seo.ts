@@ -614,8 +614,10 @@ export function computeBusinessAggregateRating(
 
     const rawAuthentic = safeGetOwn(rawListing, 'authentic_review_count');
     const rawTotal = safeGetOwn(rawListing, 'total_reviews');
+    const hasExplicitAuthentic =
+      typeof rawAuthentic === 'number' && Number.isFinite(rawAuthentic);
     const authenticCount =
-      typeof rawAuthentic === 'number' &&
+      hasExplicitAuthentic &&
       Number.isSafeInteger(rawAuthentic) &&
       rawAuthentic > 0
         ? rawAuthentic
@@ -626,7 +628,7 @@ export function computeBusinessAggregateRating(
       rawTotal > 0
         ? rawTotal
         : 0;
-    const effectiveCount = authenticCount > 0 ? authenticCount : totalCount;
+    const effectiveCount = hasExplicitAuthentic ? authenticCount : totalCount;
     if (effectiveCount <= 0) continue;
 
     const existing = bestByEntityKey.get(dedupeKey);

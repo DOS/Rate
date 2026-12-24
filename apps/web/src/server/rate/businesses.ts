@@ -446,7 +446,7 @@ interface EnrichedItemMeta {
   readonly thumbnail: string | null;
   readonly average_rating: number | null;
   readonly user_rating_weighted: number | null;
-  readonly authentic_review_count: number;
+  readonly authentic_review_count: number | null;
   readonly total_reviews: number;
   readonly min_price: number | null;
 }
@@ -570,6 +570,7 @@ async function fetchEnrichedItemMetaMap(
     const id = asString(rec.id);
     if (!id) return null;
     const catId = asString(rec.category_id);
+    const rawAuthentic = asFiniteNumber(rec.authentic_review_count);
     return {
       id,
       canonical_item_id: source === 'item' ? id : asString(rec.item_id),
@@ -580,10 +581,8 @@ async function fetchEnrichedItemMetaMap(
       thumbnail: asString(rec.thumbnail),
       average_rating: asFiniteNumber(rec.average_rating),
       user_rating_weighted: asFiniteNumber(rec.user_rating_weighted),
-      authentic_review_count: Math.max(
-        0,
-        Math.round(asFiniteNumber(rec.authentic_review_count) ?? 0)
-      ),
+      authentic_review_count:
+        rawAuthentic !== null ? Math.max(0, Math.round(rawAuthentic)) : null,
       total_reviews: Math.max(
         0,
         Math.round(asFiniteNumber(rec.total_reviews) ?? 0)
@@ -669,7 +668,7 @@ function toPublicBusinessListing(
     item_thumbnail: itemMeta?.thumbnail ?? null,
     average_rating: itemMeta?.average_rating ?? null,
     user_rating_weighted: itemMeta?.user_rating_weighted ?? null,
-    authentic_review_count: itemMeta?.authentic_review_count ?? 0,
+    authentic_review_count: itemMeta ? itemMeta.authentic_review_count : 0,
     total_reviews: itemMeta?.total_reviews ?? 0,
     min_price: itemMeta?.min_price ?? null,
     public_href: publicHref,

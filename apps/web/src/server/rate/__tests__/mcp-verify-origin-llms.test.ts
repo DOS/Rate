@@ -390,7 +390,7 @@ describe('DOS/Rate#4503: verify_product_origin MCP tool, canonical llms.txt & Ma
     assert.equal(DASH_FORBIDDEN_RE.test(serialized), false);
   });
 
-  test('verify_product_origin decodes GS1 prefix and returns /inspect?code=... when valid GTIN or GTIN-14 has no catalog row', async () => {
+  test('verify_product_origin decodes GS1 prefix and returns /inspect?tab=origin&q=... when valid GTIN or GTIN-14 has no catalog row', async () => {
     const eanRes = await callVerifyOrigin({ code: VALID_UNMATCHED_JP_EAN13 });
     assert.equal(eanRes.status, 200);
     assert.equal(eanRes.json.result?.isError, undefined);
@@ -402,7 +402,7 @@ describe('DOS/Rate#4503: verify_product_origin MCP tool, canonical llms.txt & Ma
     assert.equal(eanData.origin_status, 'unknown');
     assert.equal(
       eanData.canonical_citation_url,
-      `https://rate.vn/inspect?code=${VALID_UNMATCHED_JP_EAN13}`
+      `https://rate.vn/inspect?tab=origin&q=${VALID_UNMATCHED_JP_EAN13}`
     );
     assert.equal(
       (eanData.gs1_country as Record<string, unknown>).country_code,
@@ -434,6 +434,192 @@ describe('DOS/Rate#4503: verify_product_origin MCP tool, canonical llms.txt & Ma
       (paddedEan8Data.gs1_country as Record<string, unknown>).prefix,
       '893'
     );
+  });
+
+  test('verify_product_origin GTIN branch falls back to match.originProfile and match.displayOrigin when getProductOriginProfile returns null or empty (DOS/Rate#4726)', async () => {
+    const identifierWithoutOrigin: ProductIdentifierRecord = {
+      ...SAMPLE_GTIN_IDENTIFIER,
+      countryOfOrigin: null,
+      provenance: 'open_catalog',
+    };
+
+    // Case 1: loadedProfile throws (null), match.displayOrigin is present (conflicted) -> prefers match.displayOrigin
+    const conflictedFallbackRes = await callVerifyOrigin(
+      { code: VALID_VN_EAN13 },
+      {
+        lookupMasterProductByGtin: async () => ({
+          matched: true,
+          schemaReady: true,
+          gtin: VALID_VN_EAN13,
+          gtinKind: 'ean13',
+          match: {
+            masterProductId: SAMPLE_PRODUCT.id,
+            slug: SAMPLE_PRODUCT.slug,
+            name: SAMPLE_PRODUCT.name,
+            brand: SAMPLE_PRODUCT.brand ?? null,
+            categorySlug: 'smartphones',
+            href: '/smartphones/apple-iphone-16-pro-max-256gb',
+            thumbnailUrl: null,
+            userRating5: 4.7,
+            expertRating5: 4.6,
+            totalReviews: 380,
+            minPriceVnd: 29_990_000,
+            merchantCount: 12,
+            matchedIdentifier: SAMPLE_GTIN_IDENTIFIER,
+            certifications: [SAMPLE_CERT],
+            attestation: SAMPLE_ATTESTATION,
+            originProfile: {
+              masterProductId: SAMPLE_PRODUCT.id,
+              countryOfOrigin: null,
+              originStatus: 'conflicted',
+              conflictingCountries: ['CN', 'VN'],
+              provenance: 'open_catalog',
+              sourceUrl: null,
+              sourceListingCount: 4,
+              verifiedAt: FIXED_NOW_ISO,
+            },
+            displayOrigin: {
+              status: 'conflicted',
+              countryOfOrigin: null,
+              provenance: 'open_catalog',
+              source: 'origin_profile',
+              sourceUrl: null,
+              sourceListingCount: 4,
+              verifiedAt: FIXED_NOW_ISO,
+              conflictingCountries: ['CN', 'VN'],
+            },
+          },
+        }),
+        getProductOriginProfile: async () => {
+          throw new Error('transient profile read failure');
+        },
+      }
+    );
+    assert.equal(conflictedFallbackRes.status, 200);
+    const conflictedData = conflictedFallbackRes.json.result!.structuredContent;
+    assert.equal(conflictedData.found, true);
+    assert.equal(conflictedData.origin_country, null);
+    assert.equal(conflictedData.origin_status, 'conflicted');
+    assert.deepEqual(conflictedData.conflicting_countries, ['CN', 'VN']);
+    assert.equal(conflictedData.origin_provenance, 'open_catalog');
+
+    // Case 2: loadedProfile returns empty, match.displayOrigin is absent, match.originProfile is resolved -> preserves match.originProfile
+    const originProfileFallbackRes = await callVerifyOrigin(
+      { code: VALID_VN_EAN13 },
+      {
+        lookupMasterProductByGtin: async () => ({
+          matched: true,
+          schemaReady: true,
+          gtin: VALID_VN_EAN13,
+          gtinKind: 'ean13',
+          match: {
+            masterProductId: SAMPLE_PRODUCT.id,
+            slug: SAMPLE_PRODUCT.slug,
+            name: SAMPLE_PRODUCT.name,
+            brand: SAMPLE_PRODUCT.brand ?? null,
+            categorySlug: 'smartphones',
+            href: '/smartphones/apple-iphone-16-pro-max-256gb',
+            thumbnailUrl: null,
+            userRating5: 4.7,
+            expertRating5: 4.6,
+            totalReviews: 380,
+            minPriceVnd: 29_990_000,
+            merchantCount: 12,
+            matchedIdentifier: identifierWithoutOrigin,
+            certifications: [SAMPLE_CERT],
+            attestation: SAMPLE_ATTESTATION,
+            originProfile: {
+              masterProductId: SAMPLE_PRODUCT.id,
+              countryOfOrigin: 'VN',
+              originStatus: 'resolved',
+              conflictingCountries: [],
+              provenance: 'open_catalog',
+              sourceUrl: 'https://example.com/listing',
+              sourceListingCount: 3,
+              verifiedAt: FIXED_NOW_ISO,
+            },
+            displayOrigin: null,
+          },
+        }),
+        getProductOriginProfile: async () => ({
+          identifiers: [],
+          certifications: [],
+          attestation: null,
+          originProfile: null,
+          schemaReady: false,
+        }),
+      }
+    );
+    assert.equal(originProfileFallbackRes.status, 200);
+    const originProfileData =
+      originProfileFallbackRes.json.result!.structuredContent;
+    assert.equal(originProfileData.found, true);
+    assert.equal(originProfileData.origin_country, 'VN');
+    assert.equal(originProfileData.origin_status, 'resolved');
+    assert.equal(originProfileData.origin_provenance, 'open_catalog');
+
+    // Case 3: loadedProfile has only countryless identifiers and no originProfile, while match.displayOrigin carries live authoritative origin -> preserves match.displayOrigin
+    const partialProfileRes = await callVerifyOrigin(
+      { code: VALID_VN_EAN13 },
+      {
+        lookupMasterProductByGtin: async () => ({
+          matched: true,
+          schemaReady: true,
+          gtin: VALID_VN_EAN13,
+          gtinKind: 'ean13',
+          match: {
+            masterProductId: SAMPLE_PRODUCT.id,
+            slug: SAMPLE_PRODUCT.slug,
+            name: SAMPLE_PRODUCT.name,
+            brand: SAMPLE_PRODUCT.brand ?? null,
+            categorySlug: 'smartphones',
+            href: '/smartphones/apple-iphone-16-pro-max-256gb',
+            thumbnailUrl: null,
+            userRating5: 4.7,
+            expertRating5: 4.6,
+            totalReviews: 380,
+            minPriceVnd: 29_990_000,
+            merchantCount: 12,
+            matchedIdentifier: identifierWithoutOrigin,
+            certifications: [SAMPLE_CERT],
+            attestation: SAMPLE_ATTESTATION,
+            originProfile: {
+              masterProductId: SAMPLE_PRODUCT.id,
+              countryOfOrigin: 'VN',
+              originStatus: 'resolved',
+              conflictingCountries: [],
+              provenance: 'open_catalog',
+              sourceUrl: 'https://example.com/listing',
+              sourceListingCount: 3,
+              verifiedAt: FIXED_NOW_ISO,
+            },
+            displayOrigin: {
+              status: 'resolved',
+              countryOfOrigin: 'CN',
+              provenance: 'brand_official',
+              source: 'identifier',
+              sourceUrl: 'https://www.apple.com/vn/iphone-16-pro/',
+              sourceListingCount: null,
+              verifiedAt: FIXED_NOW_ISO,
+              conflictingCountries: [],
+            },
+          },
+        }),
+        getProductOriginProfile: async () => ({
+          identifiers: [identifierWithoutOrigin],
+          certifications: [],
+          attestation: null,
+          originProfile: null,
+          schemaReady: true,
+        }),
+      }
+    );
+    assert.equal(partialProfileRes.status, 200);
+    const partialProfileData = partialProfileRes.json.result!.structuredContent;
+    assert.equal(partialProfileData.found, true);
+    assert.equal(partialProfileData.origin_country, 'CN');
+    assert.equal(partialProfileData.origin_status, 'resolved');
+    assert.equal(partialProfileData.origin_provenance, 'brand_official');
   });
 
   test('verify_product_origin resolves by product_slug, brand MPN, and DOS Chain origin_uid, and fails closed on conflicted origin', async () => {
@@ -864,7 +1050,7 @@ describe('DOS/Rate#4503: verify_product_origin MCP tool, canonical llms.txt & Ma
     );
     assert.equal(
       data.canonical_citation_url,
-      `https://rate.vn/inspect?code=${VALID_VN_EAN13}`
+      `https://rate.vn/inspect?tab=origin&q=${VALID_VN_EAN13}`
     );
 
     const codeDescription =
