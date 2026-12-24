@@ -28,6 +28,8 @@ const STATUS_WRITER_ALLOWLIST: Readonly<Record<string, string>> = {
   'shopee/jobs/set-master-status.ts': 'operator names each slug; no rule picks the masters',
   'shopee/jobs/split-listings.ts':
     '--create-targets inserts the missing target of an operator-named move as a draft (never demotes one)',
+  'origin/attest-product-origins.ts':
+    'updates product_attestations / revocation_outbox lifecycle status only (never writes master_products.status)',
 };
 
 /** A status write: an object literal or CLI value that sets a master or Item to draft/archived. */

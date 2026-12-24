@@ -19,3 +19,4 @@ export * from './shopee/publish-predicate.js';
 export * from './origin/product-origin-extractor.js';
 export * from './origin/dry-run-origin-extraction.js';
 export * from './origin/backfill-origin-records.js';
+export * from './origin/attest-product-origins.js';
