@@ -123,6 +123,8 @@ export type CatalogDisplayOrigin =
       readonly countryOfOrigin: string;
       readonly provenance: ProductOriginProvenance;
       readonly source: 'identifier' | 'origin_profile';
+      readonly sourceUrl?: string | null;
+      readonly sourceListingCount?: number | null;
       readonly conflictingCountries: readonly [];
     }
   | {
@@ -130,6 +132,8 @@ export type CatalogDisplayOrigin =
       readonly countryOfOrigin: null;
       readonly provenance: ProductOriginProvenance;
       readonly source: 'origin_profile';
+      readonly sourceUrl?: string | null;
+      readonly sourceListingCount?: number;
       readonly conflictingCountries: readonly string[];
     };
 
@@ -174,6 +178,8 @@ export function resolveCatalogDisplayOrigin(
       countryOfOrigin: identifierCountry,
       provenance: matchedIdentifier.provenance,
       source: 'identifier',
+      sourceUrl: matchedIdentifier.sourceUrl,
+      sourceListingCount: null,
       conflictingCountries: [],
     };
   }
@@ -194,6 +200,8 @@ export function resolveCatalogDisplayOrigin(
         countryOfOrigin: originProfile.countryOfOrigin,
         provenance: originProfile.provenance,
         source: 'origin_profile',
+        sourceUrl: originProfile.sourceUrl,
+        sourceListingCount: originProfile.sourceListingCount,
         conflictingCountries: [],
       };
     }
@@ -203,6 +211,8 @@ export function resolveCatalogDisplayOrigin(
         countryOfOrigin: null,
         provenance: originProfile.provenance,
         source: 'origin_profile',
+        sourceUrl: originProfile.sourceUrl,
+        sourceListingCount: originProfile.sourceListingCount,
         conflictingCountries: originProfile.conflictingCountries,
       };
     }
@@ -214,6 +224,8 @@ export function resolveCatalogDisplayOrigin(
       countryOfOrigin: identifierCountry,
       provenance: matchedIdentifier.provenance,
       source: 'identifier',
+      sourceUrl: matchedIdentifier.sourceUrl,
+      sourceListingCount: null,
       conflictingCountries: [],
     };
   }
@@ -238,6 +250,7 @@ export interface OriginCatalogMatchData {
   readonly certifications: readonly OriginCatalogCertBadge[];
   readonly attestation?: ProductAttestationSummary | null;
   readonly originProfile?: OriginCatalogOriginProfileSummary | null;
+  readonly displayOrigin?: CatalogDisplayOrigin | null;
 }
 
 export type OriginCatalogLookupOutcome =
@@ -532,6 +545,75 @@ function parseOriginProfile(
   };
 }
 
+function parseDisplayOrigin(raw: unknown): CatalogDisplayOrigin | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const rec = raw as Record<string, unknown>;
+  const rawStatus = sanitizeShortText(rec.status, 32);
+  if (rawStatus !== 'resolved' && rawStatus !== 'conflicted') return null;
+
+  const rawProv = sanitizeShortText(rec.provenance, 32) ?? 'open_catalog';
+  const provenance: ProductOriginProvenance = ALLOWED_PROVENANCES.has(rawProv)
+    ? (rawProv as ProductOriginProvenance)
+    : 'open_catalog';
+
+  const rawSource = sanitizeShortText(rec.source, 32);
+  const sourceUrl = sanitizeOriginLookupExternalUrl(rec.sourceUrl);
+  const rawCount = rec.sourceListingCount;
+  const validListingCount =
+    typeof rawCount === 'number' &&
+    Number.isSafeInteger(rawCount) &&
+    rawCount >= 0 &&
+    rawCount <= 1_000_000
+      ? rawCount
+      : null;
+
+  if (rawStatus === 'resolved') {
+    if (rawSource !== 'identifier' && rawSource !== 'origin_profile') {
+      return null;
+    }
+    const countryOfOrigin =
+      rawSource === 'origin_profile'
+        ? parseStrictIso2(rec.countryOfOrigin)
+        : sanitizeShortText(rec.countryOfOrigin, 64);
+    if (!countryOfOrigin) return null;
+    return {
+      status: 'resolved',
+      countryOfOrigin,
+      provenance,
+      source: rawSource,
+      sourceUrl,
+      sourceListingCount:
+        rawSource === 'origin_profile' ? (validListingCount ?? 0) : null,
+      conflictingCountries: [],
+    };
+  }
+
+  if (rawSource !== 'origin_profile') return null;
+
+  const seen = new Set<string>();
+  const conflictingCountries: string[] = [];
+  if (Array.isArray(rec.conflictingCountries)) {
+    for (const item of rec.conflictingCountries) {
+      if (conflictingCountries.length >= MAX_CONFLICTING_COUNTRIES) break;
+      const code = parseStrictIso2(item);
+      if (!code || seen.has(code)) continue;
+      seen.add(code);
+      conflictingCountries.push(code);
+    }
+    conflictingCountries.sort();
+  }
+
+  return {
+    status: 'conflicted',
+    countryOfOrigin: null,
+    provenance,
+    source: 'origin_profile',
+    sourceUrl,
+    sourceListingCount: validListingCount ?? 0,
+    conflictingCountries,
+  };
+}
+
 function parseCertificationBadges(raw: unknown): OriginCatalogCertBadge[] {
   if (!Array.isArray(raw)) return [];
   const out: OriginCatalogCertBadge[] = [];
@@ -642,6 +724,7 @@ export function parseOriginLookupPayload(
       certifications: parseCertificationBadges(matchRec.certifications),
       attestation: normalizeProductAttestationSummary(matchRec.attestation),
       originProfile: parseOriginProfile(matchRec.originProfile),
+      displayOrigin: parseDisplayOrigin(matchRec.displayOrigin),
     },
   };
 }

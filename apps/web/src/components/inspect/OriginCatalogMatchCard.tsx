@@ -139,17 +139,19 @@ export default function OriginCatalogMatchCard({
             categorySlug: outcome.match.categorySlug,
           });
           const matchedIdentifier = outcome.match.matchedIdentifier;
-          const displayOrigin = resolveCatalogDisplayOrigin(
-            matchedIdentifier,
-            outcome.match.originProfile
-          );
+          const displayOrigin =
+            outcome.match.displayOrigin ??
+            resolveCatalogDisplayOrigin(
+              matchedIdentifier,
+              outcome.match.originProfile
+            );
           const isConflictedOrigin = displayOrigin?.status === 'conflicted';
           const resolvedCountryOfOrigin =
             displayOrigin?.status === 'resolved'
               ? displayOrigin.countryOfOrigin
               : null;
           const showProfileProvenanceInline =
-            displayOrigin?.source === 'origin_profile' &&
+            displayOrigin != null &&
             Boolean(matchedIdentifier) &&
             matchedIdentifier?.provenance !== displayOrigin.provenance;
           const hasOriginMeta = Boolean(
