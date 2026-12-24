@@ -95,6 +95,7 @@
     background: linear-gradient(135deg, #1b2430 0%, #141b24 100%);
   }
 
+  .ht th,
   .ht td {
     padding: 4px 6px;
     vertical-align: middle;
@@ -104,6 +105,7 @@
     min-width: 88px;
     width: 88px;
     white-space: nowrap;
+    text-align: left;
     font-weight: 700;
     color: var(--rate-fg-secondary);
     padding-left: 0;
