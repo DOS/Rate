@@ -308,6 +308,108 @@ describe('buildPlaceStructuredData SEO 2026 enrichments (#4758)', () => {
       []
     );
 
+    // Later day-specific closed or shorter-hours overrides replace earlier days.
+    assert.deepEqual(
+      parsePlaceOpeningHoursSpecification('Mo-Su 08:00-22:00; Su off'),
+      [
+        {
+          '@type': 'OpeningHoursSpecification',
+          dayOfWeek: [
+            'Monday',
+            'Tuesday',
+            'Wednesday',
+            'Thursday',
+            'Friday',
+            'Saturday',
+          ],
+          opens: '08:00',
+          closes: '22:00',
+        },
+      ]
+    );
+
+    assert.deepEqual(
+      parsePlaceOpeningHoursSpecification('Mo-Fr 08:00-18:00; We 08:00-12:00'),
+      [
+        {
+          '@type': 'OpeningHoursSpecification',
+          dayOfWeek: ['Monday', 'Tuesday', 'Thursday', 'Friday'],
+          opens: '08:00',
+          closes: '18:00',
+        },
+        {
+          '@type': 'OpeningHoursSpecification',
+          dayOfWeek: ['Wednesday'],
+          opens: '08:00',
+          closes: '12:00',
+        },
+      ]
+    );
+
+    // All-or-nothing: any unparseable segment falls back to empty array.
+    assert.deepEqual(
+      parsePlaceOpeningHoursSpecification(
+        'T2 - T6: 08:00 - 17:00; T7: 8:00 AM - 12:00 PM'
+      ),
+      []
+    );
+
+    // Long 7-day split schedule (>200 chars, <=500 chars) parses untruncated via buildPlaceStructuredData.
+    const longSevenDaySplit = [
+      'Thứ 2: 10:00 - 14:00, 17:00 - 22:00',
+      'Thứ 3: 10:00 - 14:00, 17:00 - 22:00',
+      'Thứ 4: 10:00 - 14:00, 17:00 - 22:00',
+      'Thứ 5: 10:00 - 14:00, 17:00 - 22:00',
+      'Thứ 6: 10:00 - 14:00, 17:00 - 22:00',
+      'Thứ 7: 10:00 - 14:00, 17:00 - 22:00',
+      'Chủ nhật: 10:00 - 14:00, 17:00 - 22:00',
+    ].join('; ');
+    assert.ok(longSevenDaySplit.length > 200);
+    const longSchedulePlace = buildPlaceStructuredData({
+      name: 'Split Shift Bistro',
+      categorySlug: 'restaurants',
+      canonicalUrl: 'https://rate.vn/restaurants/split-shift-bistro',
+      placeDetail: makePlaceDetail({ opening_hours: longSevenDaySplit }),
+    });
+    assert.deepEqual(longSchedulePlace.openingHoursSpecification, [
+      {
+        '@type': 'OpeningHoursSpecification',
+        dayOfWeek: [
+          'Monday',
+          'Tuesday',
+          'Wednesday',
+          'Thursday',
+          'Friday',
+          'Saturday',
+          'Sunday',
+        ],
+        opens: '10:00',
+        closes: '14:00',
+      },
+      {
+        '@type': 'OpeningHoursSpecification',
+        dayOfWeek: [
+          'Monday',
+          'Tuesday',
+          'Wednesday',
+          'Thursday',
+          'Friday',
+          'Saturday',
+          'Sunday',
+        ],
+        opens: '17:00',
+        closes: '22:00',
+      },
+    ]);
+
+    // Over-cap (>500 chars) rejects cleanly instead of parsing a truncated string.
+    const overCapHours = Array.from(
+      { length: 20 },
+      () => 'Thứ 2: 10:00 - 14:00, 17:00 - 22:00'
+    ).join('; ');
+    assert.ok(overCapHours.length > 500);
+    assert.deepEqual(parsePlaceOpeningHoursSpecification(overCapHours), []);
+
     const unparseablePlace = buildPlaceStructuredData({
       name: 'Appointment Clinic',
       categorySlug: 'dental-clinics',
