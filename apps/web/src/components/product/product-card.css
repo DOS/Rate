@@ -73,6 +73,20 @@
   transition: transform var(--rate-duration-spring) var(--rate-ease-spring);
 }
 
+.rate-product-card-media-link.is-place-cover {
+  padding: 0;
+  overflow: hidden;
+}
+
+.rate-product-card-media-link.is-place-cover img,
+:root[data-bs-theme='dark'] .rate-product-card-media-link.is-place-cover img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  mix-blend-mode: normal;
+  border-radius: 0;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .rate-product-card,
   .rate-product-card-media-link img {

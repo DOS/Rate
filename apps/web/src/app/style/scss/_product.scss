@@ -76,6 +76,22 @@
     object-fit: contain;
     mix-blend-mode: multiply;
   }
+
+  &.is-cover {
+    height: calc(350px + 2.5rem + 2px);
+    padding: 0;
+    overflow: hidden;
+    border: 1px solid var(--rate-border-subtle);
+    background-color: var(--rate-bg-elevated);
+
+    img {
+      width: 100%;
+      height: 100%;
+      max-height: none;
+      object-fit: cover;
+      mix-blend-mode: normal;
+    }
+  }
 }
 
 :root[data-bs-theme='dark'] .rate-pdv-media.is-studio {
@@ -672,6 +688,15 @@
 
     img {
       max-height: 104px;
+    }
+
+    &.is-cover {
+      height: calc(104px + 0.75rem + 2px);
+      padding: 0;
+
+      img {
+        max-height: none;
+      }
     }
   }
 }

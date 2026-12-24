@@ -244,10 +244,15 @@ export default function ProductCard({
       ? normalizedCurrency
       : undefined;
 
+  const isPlaceCover = isPlace && Boolean(thumbnail);
   const mediaLinkNode = (
     <IntentLink
       href={href}
-      className="rate-product-card-media-link"
+      className={
+        isPlaceCover
+          ? 'rate-product-card-media-link is-place-cover overflow-hidden'
+          : 'rate-product-card-media-link'
+      }
       tabIndex={-1}
       aria-hidden="true"
       style={
@@ -272,6 +277,9 @@ export default function ProductCard({
           src={thumbnail}
           {...(safeImageFallbacks ? { fallbackSrcs: safeImageFallbacks } : {})}
           alt=""
+          className={
+            isPlaceCover ? 'h-full w-full object-cover' : 'object-contain'
+          }
           fallbackCategory={categoryPath}
           {...(entityType ? { fallbackEntityType: entityType } : {})}
         />
