@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
+import { buildPlaceStructuredData } from '../place-details';
 import {
   buildPlacePhotoImageJsonLd,
   resolvePlacePhotoAttribution,
 } from '../place-photo-attribution';
+import { buildProductDetailJsonLd } from '../seo';
 
 const COMMONS_PHOTO_URL =
   'https://upload.wikimedia.org/wikipedia/commons/thumb/a/ab/Metropole_Hanoi.jpg/800px-Metropole_Hanoi.jpg';
@@ -98,7 +100,8 @@ const OFFICIAL_PAGE_URL = 'https://www.sofitel-legend-metropole-hanoi.com/en/';
   });
 }
 
-// 3. Wikimedia Commons falls back to credit when author is null, and accepts wikipedia.org / wikimedia.org license_url
+// 3. Wikimedia Commons keeps author null when Artist is missing (never promotes credit to Person creator),
+//    upgrades http:// license_url to https://, and accepts wikipedia.org / wikimedia.org license_url
 {
   const wikiLicenseUrl =
     'https://en.wikipedia.org/wiki/Public_domain#Photographs';
@@ -118,12 +121,45 @@ const OFFICIAL_PAGE_URL = 'https://www.sofitel-legend-metropole-hanoi.com/en/';
   const resolved = resolvePlacePhotoAttribution(COMMONS_PHOTO_URL, metadata);
   assert.ok(resolved);
   assert.equal(resolved.kind, 'wikimedia_commons');
-  assert.equal(resolved.author, 'Archive Photo Credit');
+  assert.equal(resolved.author, null);
   assert.equal(resolved.licenseUrl, wikiLicenseUrl);
   assert.equal(
     resolved.creditText,
     'Archive Photo Credit, Wikimedia Commons, CC BY 3.0'
   );
+
+  const jsonLd = buildPlacePhotoImageJsonLd(
+    COMMONS_PHOTO_URL,
+    COMMONS_PHOTO_URL,
+    metadata
+  ) as Record<string, unknown>;
+  assert.equal(Object.hasOwn(jsonLd, 'creator'), false);
+  assert.equal(
+    jsonLd.creditText,
+    'Archive Photo Credit, Wikimedia Commons, CC BY 3.0'
+  );
+
+  // Generic "Own work" credit with null author does not become Person creator or noisy creditText
+  const ownWorkResolved = resolvePlacePhotoAttribution(COMMONS_PHOTO_URL, {
+    image_source: {
+      kind: 'free_place_photo',
+      url: COMMONS_PHOTO_URL,
+      via: 'wikimedia_commons_geosearch',
+      commons_page: COMMONS_PAGE_URL,
+      license: 'CC0',
+      license_url: 'http://creativecommons.org/publicdomain/zero/1.0/',
+      author: null,
+      credit: 'Own work',
+    },
+  });
+  assert.ok(ownWorkResolved);
+  assert.equal(ownWorkResolved.kind, 'wikimedia_commons');
+  assert.equal(ownWorkResolved.author, null);
+  assert.equal(
+    ownWorkResolved.licenseUrl,
+    'https://creativecommons.org/publicdomain/zero/1.0/'
+  );
+  assert.equal(ownWorkResolved.creditText, 'Wikimedia Commons, CC0');
 }
 
 // 4. Official website attribution (og:image / twitter:image / jsonld)
@@ -216,7 +252,6 @@ const OFFICIAL_PAGE_URL = 'https://www.sofitel-legend-metropole-hanoi.com/en/';
   for (const badLicenseUrl of [
     'javascript:alert(1)',
     'data:text/html,evil',
-    'http://creativecommons.org/licenses/by-sa/4.0/',
     'https://evil-creativecommons.org/licenses/by-sa/4.0/',
     'https://creativecommons.org.evil.example/licenses/by-sa/4.0/',
     'https://evil.example/license',
@@ -321,6 +356,52 @@ const OFFICIAL_PAGE_URL = 'https://www.sofitel-legend-metropole-hanoi.com/en/';
   const localSrc = '/img/devices/apple-iphone-16-128gb.jpg';
   const absSrc = 'https://rate.vn/img/devices/apple-iphone-16-128gb.jpg';
   assert.equal(buildPlacePhotoImageJsonLd(localSrc, absSrc, null), absSrc);
+}
+
+// 8. Place JSON-LD graph carries the Wikimedia ImageObject on Hotel / Place nodes
+{
+  const metadata = {
+    image_source: {
+      kind: 'free_place_photo',
+      url: COMMONS_PHOTO_URL,
+      via: 'wikimedia_commons_geosearch',
+      commons_page: COMMONS_PAGE_URL,
+      license: 'CC BY-SA 4.0',
+      license_url: CC_BY_SA_URL,
+      author: 'Nguyen Van A',
+      credit: 'Own work',
+    },
+  };
+  const entityNode = buildPlaceStructuredData({
+    name: 'Metropole Hanoi',
+    categorySlug: 'hotels',
+    canonicalUrl: 'https://rate.vn/hotels/metropole-hanoi',
+    image: buildPlacePhotoImageJsonLd(
+      COMMONS_PHOTO_URL,
+      COMMONS_PHOTO_URL,
+      metadata
+    ),
+    imageUrl: COMMONS_PHOTO_URL,
+  });
+  const graphDoc = buildProductDetailJsonLd({
+    name: 'Metropole Hanoi',
+    canonicalUrl: 'https://rate.vn/hotels/metropole-hanoi',
+    locale: 'vi',
+    entityNode,
+  }) as { '@graph': readonly Record<string, unknown>[] };
+  const hotelNode = graphDoc['@graph'].find((n) => n['@type'] === 'Hotel');
+  assert.ok(hotelNode);
+  assert.deepEqual(hotelNode.image, {
+    '@type': 'ImageObject',
+    contentUrl: COMMONS_PHOTO_URL,
+    creator: {
+      '@type': 'Person',
+      name: 'Nguyen Van A',
+    },
+    creditText: 'Nguyen Van A, Wikimedia Commons, CC BY-SA 4.0',
+    license: CC_BY_SA_URL,
+    acquireLicensePage: COMMONS_PAGE_URL,
+  });
 }
 
 console.log('✅ place-photo-attribution passed');

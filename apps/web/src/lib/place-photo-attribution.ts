@@ -144,6 +144,28 @@ function isAllowedHostOrSubdomain(
   return false;
 }
 
+function parseSafeLicenseUrl(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  if (raw.length === 0 || raw.length > MAX_URL_LEN) return null;
+  if (HAS_LONE_SURROGATE_RE.test(raw) || HAS_CONTROL_CHAR_RE.test(raw)) {
+    return null;
+  }
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  // Upgrade http:// license URLs stored by Wikimedia extmetadata to https://.
+  const normalizedInput = /^http:\/\//i.test(trimmed)
+    ? `https://${trimmed.slice('http://'.length)}`
+    : trimmed;
+  const parsed = parseSafeHttpsUrl(normalizedInput);
+  if (
+    !parsed ||
+    !isAllowedHostOrSubdomain(parsed.host, ALLOWED_LICENSE_DOMAINS)
+  ) {
+    return null;
+  }
+  return parsed.url;
+}
+
 /**
  * Resolves visible attribution metadata for a free place photo (`metadata.image_source`)
  * when trimmed `src` matches `metadata.image_source.url`.
@@ -203,17 +225,9 @@ export function resolvePlacePhotoAttribution(
     );
     if (!license) return null;
 
-    const rawLicenseUrl = readSafeOwnProp(imageSource, 'license_url');
-    let licenseUrl: string | null = null;
-    if (typeof rawLicenseUrl === 'string' && rawLicenseUrl.trim().length > 0) {
-      const parsedLicenseUrl = parseSafeHttpsUrl(rawLicenseUrl);
-      if (
-        parsedLicenseUrl &&
-        isAllowedHostOrSubdomain(parsedLicenseUrl.host, ALLOWED_LICENSE_DOMAINS)
-      ) {
-        licenseUrl = parsedLicenseUrl.url;
-      }
-    }
+    const licenseUrl = parseSafeLicenseUrl(
+      readSafeOwnProp(imageSource, 'license_url')
+    );
 
     const rawAuthor = sanitizeInlineText(
       readSafeOwnProp(imageSource, 'author'),
@@ -225,9 +239,14 @@ export function resolvePlacePhotoAttribution(
       MAX_CREDIT_TEXT_LEN,
       true
     );
-    const author = rawAuthor || rawCredit || null;
-    const creditText = author
-      ? `${author}, Wikimedia Commons, ${license}`
+    // Keep `author` strictly from Wikimedia Artist metadata; never promote
+    // source descriptions like "Own work" into schema.org Person `creator`.
+    const author = rawAuthor || null;
+    const creditFallback =
+      rawCredit && rawCredit.toLowerCase() !== 'own work' ? rawCredit : null;
+    const creditSubject = author ?? creditFallback;
+    const creditText = creditSubject
+      ? `${creditSubject}, Wikimedia Commons, ${license}`
       : `Wikimedia Commons, ${license}`;
 
     const result = Object.create(null) as {

@@ -1307,6 +1307,7 @@ export function buildPlaceStructuredData(params: {
   readonly name: string;
   readonly categorySlug: string;
   readonly canonicalUrl: string;
+  readonly image?: string | Record<string, unknown> | null;
   readonly imageUrl?: string | null;
   readonly description?: string | null;
   readonly placeDetail?: PlaceDetail | null;
@@ -1324,6 +1325,15 @@ export function buildPlaceStructuredData(params: {
   if (rawName === null || canonicalUrl === null) return {};
   const categorySlug = ownOptionalString(params, 'categorySlug') ?? '';
   const imageUrl = ownOptionalString(params, 'imageUrl');
+  const rawImage = safeGetOwn(params, 'image');
+  const resolvedImage: string | Record<string, unknown> | null =
+    typeof rawImage === 'string' && rawImage.trim()
+      ? rawImage.trim()
+      : isPlainOrDelegatedRecord(rawImage) &&
+          ownOptionalString(rawImage, '@type') === 'ImageObject' &&
+          ownOptionalString(rawImage, 'contentUrl')
+        ? rawImage
+        : imageUrl;
   const rawDetail = safeGetOwn(params, 'placeDetail');
   const detail = isPlainOrDelegatedRecord(rawDetail) ? rawDetail : null;
   const schemaType = resolvePlaceJsonLdType(categorySlug);
@@ -1400,7 +1410,7 @@ export function buildPlaceStructuredData(params: {
     '@type': schemaType,
     name: cleanName,
     url: canonicalUrl,
-    ...(imageUrl ? { image: imageUrl } : {}),
+    ...(resolvedImage ? { image: resolvedImage } : {}),
     ...(cleanDescription ? { description: cleanDescription } : {}),
     ...(cleanAddress || cleanProvince || cleanDistrict
       ? {

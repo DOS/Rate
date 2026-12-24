@@ -1404,6 +1404,13 @@ export async function ProductDetailView({
         name: displayName,
         categorySlug,
         canonicalUrl,
+        image: mainImage
+          ? buildPlacePhotoImageJsonLd(
+              mainImage,
+              absoluteUrl(mainImage),
+              product.metadata
+            )
+          : null,
         imageUrl: mainImage ? absoluteUrl(mainImage) : null,
         description: productDescription,
         placeDetail,
