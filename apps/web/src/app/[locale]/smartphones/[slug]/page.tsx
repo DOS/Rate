@@ -2116,6 +2116,87 @@ export async function ProductDetailView({
   const heroMediaTransitionName = buildProductMediaViewTransitionName(
     slug || product.slug
   );
+  const heroCreditNode = heroCredit ? (
+    <p className="mt-[8px]! mb-[0px]! text-[13px]! leading-[1.5]! text-fg-secondary!">
+      {t.rich('imageCredit', {
+        author: heroCredit.author,
+        license: heroCredit.license,
+        name: (chunks) => <span lang={heroCredit.authorLang}>{chunks}</span>,
+        source: (chunks) => (
+          <a
+            href={heroCredit.sourceUrl}
+            rel="noopener noreferrer"
+            data-slot="link"
+            className="text-fg-secondary underline hover:text-fg-primary"
+          >
+            {chunks}
+          </a>
+        ),
+        licenseLink: (chunks) => (
+          <a
+            href={heroCredit.licenseUrl}
+            rel="noopener noreferrer license"
+            data-slot="link"
+            className="text-fg-secondary underline hover:text-fg-primary"
+          >
+            {chunks}
+          </a>
+        ),
+      })}
+    </p>
+  ) : placePhotoAttribution && !placePhotoBridge?.cover ? (
+    <p
+      data-testid="place-photo-attribution"
+      className="mt-[8px]! mb-[0px]! text-[13px]! leading-[1.5]! text-fg-secondary!"
+    >
+      {placePhotoAttribution.kind === 'wikimedia_commons'
+        ? t.rich(
+            placePhotoAttribution.author
+              ? 'placePhotoCreditWikimedia'
+              : 'placePhotoCreditWikimediaNoAuthor',
+            {
+              author: placePhotoAttribution.author ?? '',
+              license: placePhotoAttribution.license,
+              source: (chunks) => (
+                <a
+                  href={placePhotoAttribution.sourceUrl}
+                  rel="noopener noreferrer"
+                  data-slot="link"
+                  className="text-fg-secondary underline hover:text-fg-primary"
+                >
+                  {chunks}
+                </a>
+              ),
+              licenseLink: (chunks) =>
+                placePhotoAttribution.licenseUrl ? (
+                  <a
+                    href={placePhotoAttribution.licenseUrl}
+                    rel="noopener noreferrer license"
+                    data-slot="link"
+                    className="text-fg-secondary underline hover:text-fg-primary"
+                  >
+                    {chunks}
+                  </a>
+                ) : (
+                  <span>{chunks}</span>
+                ),
+            }
+          )
+        : t.rich('placePhotoCreditOfficial', {
+            host: placePhotoAttribution.host,
+            source: (chunks) => (
+              <a
+                href={placePhotoAttribution.sourceUrl}
+                rel="noopener noreferrer"
+                data-slot="link"
+                className="text-fg-secondary underline hover:text-fg-primary"
+              >
+                {chunks}
+              </a>
+            ),
+          })}
+    </p>
+  ) : null;
   const heroGalleryNode = (
     <ProductHeroGallery
       images={heroGalleryImages}
@@ -2151,6 +2232,11 @@ export async function ProductDetailView({
             size="lg"
           />
         </div>
+      }
+      credit={
+        mainImage && heroCreditNode
+          ? { forUrl: mainImage, node: heroCreditNode }
+          : undefined
       }
     />
   );
@@ -2541,92 +2627,6 @@ export async function ProductDetailView({
                         </ViewTransition>
                       );
                     })()}
-                    {heroCredit && (
-                      <p className="mt-[8px]! mb-[0px]! text-[13px]! leading-[1.5]! text-fg-secondary!">
-                        {t.rich('imageCredit', {
-                          author: heroCredit.author,
-                          license: heroCredit.license,
-                          name: (chunks) => (
-                            <span lang={heroCredit.authorLang}>{chunks}</span>
-                          ),
-                          source: (chunks) => (
-                            <a
-                              href={heroCredit.sourceUrl}
-                              rel="noopener noreferrer"
-                              data-slot="link"
-                              className="text-fg-secondary underline hover:text-fg-primary"
-                            >
-                              {chunks}
-                            </a>
-                          ),
-                          licenseLink: (chunks) => (
-                            <a
-                              href={heroCredit.licenseUrl}
-                              rel="noopener noreferrer license"
-                              data-slot="link"
-                              className="text-fg-secondary underline hover:text-fg-primary"
-                            >
-                              {chunks}
-                            </a>
-                          ),
-                        })}
-                      </p>
-                    )}
-                    {!heroCredit &&
-                      placePhotoAttribution &&
-                      !placePhotoBridge?.cover && (
-                        <p
-                          data-testid="place-photo-attribution"
-                          className="mt-[8px]! mb-[0px]! text-[13px]! leading-[1.5]! text-fg-secondary!"
-                        >
-                          {placePhotoAttribution.kind === 'wikimedia_commons'
-                            ? t.rich(
-                                placePhotoAttribution.author
-                                  ? 'placePhotoCreditWikimedia'
-                                  : 'placePhotoCreditWikimediaNoAuthor',
-                                {
-                                  author: placePhotoAttribution.author ?? '',
-                                  license: placePhotoAttribution.license,
-                                  source: (chunks) => (
-                                    <a
-                                      href={placePhotoAttribution.sourceUrl}
-                                      rel="noopener noreferrer"
-                                      data-slot="link"
-                                      className="text-fg-secondary underline hover:text-fg-primary"
-                                    >
-                                      {chunks}
-                                    </a>
-                                  ),
-                                  licenseLink: (chunks) =>
-                                    placePhotoAttribution.licenseUrl ? (
-                                      <a
-                                        href={placePhotoAttribution.licenseUrl}
-                                        rel="noopener noreferrer license"
-                                        data-slot="link"
-                                        className="text-fg-secondary underline hover:text-fg-primary"
-                                      >
-                                        {chunks}
-                                      </a>
-                                    ) : (
-                                      <span>{chunks}</span>
-                                    ),
-                                }
-                              )
-                            : t.rich('placePhotoCreditOfficial', {
-                                host: placePhotoAttribution.host,
-                                source: (chunks) => (
-                                  <a
-                                    href={placePhotoAttribution.sourceUrl}
-                                    rel="noopener noreferrer"
-                                    data-slot="link"
-                                    className="text-fg-secondary underline hover:text-fg-primary"
-                                  >
-                                    {chunks}
-                                  </a>
-                                ),
-                              })}
-                        </p>
-                      )}
                   </div>
 
                   {/* Hero Right: Utility Row, Title, 1-Line Stars, About, Price, Variants */}

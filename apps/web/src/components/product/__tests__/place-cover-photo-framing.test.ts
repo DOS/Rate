@@ -9,16 +9,21 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { NextIntlClientProvider } from 'next-intl';
 import { EMPTY_RADAR_SIGNAL } from '@/lib/deal-radar';
 import { pickClientMessages } from '@/lib/client-messages';
+import type { ItemCatalogRow } from '@/lib/item-directory';
 import type { LeaderboardHubCategoryPreview } from '@/lib/leaderboard-hub';
-import { isOfficialLogoUrl } from '@/lib/place-photo-bridge';
+import { isOfficialLogoUrl, officialLogoUrl } from '@/lib/place-photo-bridge';
 import { isLikelyLogoImageUrl, isPlaceHeroCover } from '@/lib/product-gallery';
+import { productImageUrl } from '@/lib/rate-domain-core';
 import type { CanonicalCategorySlug } from '@/lib/rate-domain-shell';
 import ImagePlaceholder from '@/components/elementary/ImagePlaceholder';
 import {
   expandCatalogGridCardItem,
   toCatalogGridCardItem,
 } from '@/components/catalog/catalog-grid-item';
-import { compactCatalogCardProps } from '../compact-catalog-card';
+import {
+  compactCatalogCardProduct,
+  compactCatalogCardProps,
+} from '../compact-catalog-card';
 import ProductHeroGallery from '../ProductHeroGallery';
 import type { ProductCardProps } from '../ProductCard';
 
@@ -644,5 +649,131 @@ describe('Place and hotel cover photo object-cover framing (DOS/Rate#4734)', () 
         assert.match(img, /\bobject-contain\b/);
       }
     }
+  });
+
+  it('preserves official_logo detection and fallback filtering from uncompacted storedItem.metadata on catalog pages after compactCatalogCardProduct (DOS/Rate#4746)', () => {
+    const opaqueLogoUrl = 'https://cdn.example.com/assets/b8f92e1a.png';
+    const realPhotoUrl = 'https://cdn.example.com/places/storefront-01.jpg';
+    assert.equal(
+      isLikelyLogoImageUrl(opaqueLogoUrl),
+      false,
+      'Test URL must be opaque so detection relies on metadata.image_source'
+    );
+
+    const makeRawCatalogRow = (
+      overrides: Partial<ItemCatalogRow>
+    ): ItemCatalogRow => ({
+      id: 'cafe-row-1',
+      slug: 'sample-cafe',
+      name: 'Sample Cafe',
+      brand: 'Sample Chain',
+      model: 'Sample Cafe',
+      model_key: 'sample-cafe',
+      category_id: 'cat-cafes',
+      entity_type: 'place',
+      has_5g: false,
+      specifications: {},
+      key_specs: {},
+      min_price: 0,
+      max_price: 0,
+      merchant_count: 0,
+      total_reviews: 0,
+      average_rating: null,
+      status: 'published',
+      thumbnail: null,
+      images: [],
+      colors: [],
+      metadata: {},
+      ...overrides,
+    });
+
+    // Case 1: Row whose primary thumbnail is an opaque official_logo URL.
+    const rawLogoRow = makeRawCatalogRow({
+      id: 'cafe-opaque-logo-1',
+      slug: 'highlands-nguyen-hue',
+      name: 'Highlands Coffee Nguyen Hue',
+      brand: 'Highlands Coffee',
+      thumbnail: opaqueLogoUrl,
+      images: [opaqueLogoUrl],
+      metadata: {
+        image_source: {
+          kind: 'official_logo',
+          url: opaqueLogoUrl,
+        },
+      },
+    });
+    const compactedLogoRow = compactCatalogCardProduct(rawLogoRow, {
+      categorySlug: 'cafes',
+    });
+    const logoThumb = productImageUrl(compactedLogoRow);
+    // Compaction strips metadata.image_source, so reading compacted metadata would silently return false/null.
+    assert.equal(
+      isOfficialLogoUrl(compactedLogoRow.metadata, logoThumb),
+      false
+    );
+    assert.equal(officialLogoUrl(compactedLogoRow.metadata), null);
+    // Reading uncompacted storedItem.metadata preserves isLogoThumbnail: true.
+    assert.equal(isOfficialLogoUrl(rawLogoRow.metadata, logoThumb), true);
+    assert.equal(officialLogoUrl(rawLogoRow.metadata), opaqueLogoUrl);
+
+    // Case 2: Row whose primary thumbnail is a real photo, with the opaque logo and a second photo in images[].
+    const fallbackPhotoUrl = 'https://cdn.example.com/places/interior-02.jpg';
+    const rawPhotoWithLogoFallbackRow = makeRawCatalogRow({
+      id: 'cafe-photo-plus-logo-2',
+      slug: 'phuc-long-dong-khoi',
+      name: 'Phuc Long Dong Khoi',
+      brand: 'Phuc Long',
+      thumbnail: realPhotoUrl,
+      images: [realPhotoUrl, opaqueLogoUrl, fallbackPhotoUrl],
+      metadata: {
+        image_source: {
+          kind: 'official_logo',
+          url: opaqueLogoUrl,
+        },
+      },
+    });
+    const compactedPhotoRow = compactCatalogCardProduct(
+      rawPhotoWithLogoFallbackRow,
+      { categorySlug: 'cafes' }
+    );
+    const photoThumb = productImageUrl(compactedPhotoRow);
+    const isLogoThumb = isOfficialLogoUrl(
+      rawPhotoWithLogoFallbackRow.metadata,
+      photoThumb
+    );
+    const logoUrlForCard = officialLogoUrl(
+      rawPhotoWithLogoFallbackRow.metadata
+    );
+    assert.equal(isLogoThumb, false);
+    assert.equal(logoUrlForCard, opaqueLogoUrl);
+    const cardFallbacks = Array.isArray(compactedPhotoRow.images)
+      ? !isLogoThumb && logoUrlForCard
+        ? compactedPhotoRow.images.filter(
+            (u) => typeof u !== 'string' || u.trim() !== logoUrlForCard
+          )
+        : compactedPhotoRow.images
+      : undefined;
+    assert.deepEqual(cardFallbacks, [fallbackPhotoUrl]);
+
+    // Source guard: catalog page must read storedItem.metadata (not compacted item.metadata).
+    const catalogPageSrc = readFileSync(
+      join(webSrcDir, 'app/[locale]/smartphones/page.tsx'),
+      'utf8'
+    );
+    assert.match(
+      catalogPageSrc,
+      /isOfficialLogoUrl\(\s*storedItem\.metadata\s*,\s*thumb\s*\)/,
+      'smartphones/page.tsx must pass storedItem.metadata to isOfficialLogoUrl'
+    );
+    assert.match(
+      catalogPageSrc,
+      /officialLogoUrl\(\s*storedItem\.metadata\s*\)/,
+      'smartphones/page.tsx must pass storedItem.metadata to officialLogoUrl'
+    );
+    assert.doesNotMatch(
+      catalogPageSrc,
+      /(?:isOfficialLogoUrl|officialLogoUrl)\(\s*item\.metadata\b/,
+      'smartphones/page.tsx must not pass compacted item.metadata to official-logo helpers'
+    );
   });
 });
