@@ -1414,7 +1414,7 @@ export default function HeroSearchInspector({
                   value={query}
                   role="combobox"
                   aria-autocomplete="list"
-                  aria-expanded={isDropdownOpen}
+                  aria-expanded={isListboxVisible}
                   aria-controls={
                     isListboxVisible ? HERO_SEARCH_LISTBOX_ID : undefined
                   }

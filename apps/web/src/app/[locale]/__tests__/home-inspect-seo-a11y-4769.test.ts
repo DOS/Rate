@@ -263,7 +263,7 @@ describe('Wave 103 Track B: Home & /inspect SEO/WCAG and ExportMenu touch target
     const inspectorSrc = readSrc('components/home/HeroSearchInspector.tsx');
     assert.match(inspectorSrc, /role="combobox"/);
     assert.match(inspectorSrc, /aria-autocomplete="list"/);
-    assert.match(inspectorSrc, /aria-expanded=\{isDropdownOpen\}/);
+    assert.match(inspectorSrc, /aria-expanded=\{isListboxVisible\}/);
     assert.match(
       inspectorSrc,
       /aria-controls=\{\s*isListboxVisible \? HERO_SEARCH_LISTBOX_ID : undefined\s*\}/
@@ -395,8 +395,8 @@ describe('Wave 103 Track B: Home & /inspect SEO/WCAG and ExportMenu touch target
         );
         assert.match(
           html,
-          /<tbody[^>]*>[\s\S]*?<th[^>]*scope="row"[^>]*data-label=/,
-          `${label}: offers table tbody merchant cell must use <th scope="row">`
+          /<tbody[^>]*>[\s\S]*?<th[^>]*scope="row"[^>]*data-label=[^>]*max-\[991\.98px\]:before:content-\[attr\(data-label\)\]/,
+          `${label}: offers table tbody merchant cell must use <th scope="row"> with mobile stacked data-label`
         );
 
         // Export <summary> 44px mobile touch target

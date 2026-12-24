@@ -2463,7 +2463,7 @@ export default function DeepInspectSsrFacade({
                                   <th
                                     scope="row"
                                     data-label={t('colMerchant')}
-                                    className="overflow-hidden px-[12px] py-[10px] text-left align-middle font-normal max-[991.98px]:block max-[991.98px]:border-b-[1px] max-[991.98px]:border-solid max-[991.98px]:border-border-subtle lg:overflow-visible"
+                                    className="overflow-hidden px-[12px] py-[10px] text-left align-middle font-normal max-[991.98px]:flex max-[991.98px]:items-center max-[991.98px]:justify-between max-[991.98px]:gap-[12px] max-[991.98px]:border-b-[1px] max-[991.98px]:border-solid max-[991.98px]:border-border-subtle max-[991.98px]:before:shrink-0 max-[991.98px]:before:text-[13px] max-[991.98px]:before:font-semibold max-[991.98px]:before:uppercase max-[991.98px]:before:content-[attr(data-label)] lg:overflow-visible"
                                   >
                                     <div className="flex items-center gap-[10px]">
                                       <SsrMerchantAvatar
