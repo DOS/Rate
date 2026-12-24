@@ -516,8 +516,8 @@ test('source-level guards: ISR revalidate = 1800, IntentLink, popstate, no raw e
   const intentLinkMatches = clientSrc.match(/<IntentLink[\s>]/g) ?? [];
   assert.equal(
     intentLinkMatches.length,
-    7,
-    'ReviewerProfileClient must render all 7 links with <IntentLink>'
+    8,
+    'ReviewerProfileClient must render all 8 links with <IntentLink>'
   );
 
   for (const emoji of RAW_RANK_EMOJIS) {

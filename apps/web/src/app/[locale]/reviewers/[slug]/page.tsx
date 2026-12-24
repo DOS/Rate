@@ -504,9 +504,47 @@ function FacadeReviewerAvatar({
   );
 }
 
+function FacadeReviewerBreadcrumb({
+  locale,
+  homeLabel,
+  displayName,
+}: {
+  readonly locale: string;
+  readonly homeLabel: string;
+  readonly displayName: string;
+}) {
+  const breadcrumbAriaLabel = locale === 'en' ? 'Breadcrumb' : 'Đường dẫn';
+  return (
+    <nav
+      aria-label={breadcrumbAriaLabel}
+      data-testid="breadcrumb"
+      className="mb-[12px]"
+    >
+      <ol className="m-[0px]! flex list-none flex-wrap items-center gap-[8px] p-[0px]! text-[13px] text-fg-secondary">
+        <li>
+          <a
+            href="/"
+            data-slot="link"
+            className="inline-flex min-h-[44px] items-center rounded-[4px] text-fg-secondary no-underline hover:text-fg-primary hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:min-h-[24px] [@media(pointer:coarse)]:min-h-[44px]"
+          >
+            {homeLabel}
+          </a>
+        </li>
+        <li aria-hidden="true" className="text-fg-muted">
+          /
+        </li>
+        <li aria-current="page" className="font-semibold text-fg-primary">
+          {displayName}
+        </li>
+      </ol>
+    </nav>
+  );
+}
+
 function ReviewerProfileSsrFacade({
   profile,
   claimEnabled,
+  homeLabel,
   locale,
   t,
   tStars,
@@ -518,6 +556,13 @@ function ReviewerProfileSsrFacade({
   const isExpert = profile.profileKind !== 'rate_member';
   const isVerifiedExpert = profile.profileKind === 'verified_expert';
   const initials = initialsFromName(profile.displayName);
+  const hasCleanBio = Boolean(cleanJsonLdText(profile.bio, 400));
+  const resolvedHomeLabel =
+    homeLabel && homeLabel.trim().length > 0
+      ? homeLabel.trim()
+      : locale === 'en'
+        ? 'Home'
+        : 'Trang chủ';
   const formatWeight = (value: number) => `${formatDecimal(value, locale, 1)}x`;
   const formatLabWeight = (value: number) =>
     `${formatDecimal(value, locale, 2)}x`;
@@ -538,6 +583,11 @@ function ReviewerProfileSsrFacade({
 
     return (
       <div className={styles.root} data-testid="reviewer-profile-expert">
+        <FacadeReviewerBreadcrumb
+          locale={locale}
+          homeLabel={resolvedHomeLabel}
+          displayName={profile.displayName}
+        />
         <div className={styles.layout}>
           <div className={styles.main}>
             <section className={styles.card}>
@@ -572,8 +622,10 @@ function ReviewerProfileSsrFacade({
                     </span>
                   </div>
                   <h1 className={styles.displayName}>{profile.displayName}</h1>
-                  {profile.bio ? (
-                    <p className={styles.bio}>{profile.bio}</p>
+                  {hasCleanBio ? (
+                    <p className={styles.bio} data-speakable="reviewer-bio">
+                      {profile.bio}
+                    </p>
                   ) : (
                     <p className={styles.bio}>
                       {isAutomatedBenchmark
@@ -887,6 +939,11 @@ function ReviewerProfileSsrFacade({
 
   return (
     <div className={styles.root} data-testid="reviewer-profile-member">
+      <FacadeReviewerBreadcrumb
+        locale={locale}
+        homeLabel={resolvedHomeLabel}
+        displayName={profile.displayName}
+      />
       <div className={styles.layout}>
         <div className={styles.main}>
           <section className={styles.card}>
@@ -922,8 +979,10 @@ function ReviewerProfileSsrFacade({
                 </div>
 
                 <h1 className={styles.displayName}>{profile.displayName}</h1>
-                {profile.bio ? (
-                  <p className={styles.bio}>{profile.bio}</p>
+                {hasCleanBio ? (
+                  <p className={styles.bio} data-speakable="reviewer-bio">
+                    {profile.bio}
+                  </p>
                 ) : null}
 
                 <div className={styles.xpHead}>
@@ -1457,10 +1516,12 @@ export default async function ReviewerProfilePage({
         <LazyReviewerProfileClient
           profile={profile}
           claimEnabled={claimEnabled}
+          homeLabel={homeLabel}
         >
           <ReviewerProfileSsrFacade
             profile={profile}
             claimEnabled={claimEnabled}
+            homeLabel={homeLabel}
             locale={lang}
             t={t}
             tStars={tStars}

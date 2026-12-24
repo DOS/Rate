@@ -58,6 +58,16 @@ const CATEGORY_FILTER_ARIA_BY_LOCALE: Readonly<Record<FormatLocale, string>> = {
   en: 'Categories',
 };
 
+const HOME_LABEL_BY_LOCALE: Readonly<Record<FormatLocale, string>> = {
+  vi: 'Trang chủ',
+  en: 'Home',
+};
+
+const BREADCRUMB_ARIA_BY_LOCALE: Readonly<Record<FormatLocale, string>> = {
+  vi: 'Đường dẫn',
+  en: 'Breadcrumb',
+};
+
 function normalizeFacadeCategorySlug(raw: unknown): string | null {
   if (typeof raw !== 'string') return null;
   const cleaned = raw
@@ -250,9 +260,23 @@ export default async function ReviewRequestsPage({ params }: PageProps) {
     }
   }
 
+  let homeLabel: string | undefined;
+  if (tNav && (typeof tNav.has !== 'function' || tNav.has('home'))) {
+    try {
+      const label = tNav('home');
+      if (label && label !== 'home' && !label.startsWith('rate.nav.')) {
+        homeLabel = label.trim() || undefined;
+      }
+    } catch {
+      // Keep localized fallback.
+    }
+  }
+
   const writesEnabled = requestsResult.schemaReady && writeReady;
   const headingText = tr('heading');
   const breadcrumbLabel = headingText || undefined;
+  const facadeHomeLabel = homeLabel || HOME_LABEL_BY_LOCALE[formatLocale];
+  const facadeBreadcrumbAria = BREADCRUMB_ARIA_BY_LOCALE[formatLocale];
 
   const facadeAllCategoryText =
     allCategoryLabel || ALL_CATEGORY_LABEL_BY_LOCALE[formatLocale];
@@ -274,6 +298,7 @@ export default async function ReviewRequestsPage({ params }: PageProps) {
     categoryLabels,
     allCategoryLabel,
     categoryFilterAriaLabel,
+    homeLabel: facadeHomeLabel,
   };
 
   return (
@@ -291,6 +316,7 @@ export default async function ReviewRequestsPage({ params }: PageProps) {
           descriptionKey="metaDescription"
           breadcrumb
           breadcrumbLabel={breadcrumbLabel}
+          speakableSelectors={['#requests-heading']}
         />
         <LazyReviewRequestsClient
           initialRequests={clientProps.initialRequests}
@@ -303,9 +329,33 @@ export default async function ReviewRequestsPage({ params }: PageProps) {
           categoryLabels={categoryLabels}
           allCategoryLabel={allCategoryLabel}
           categoryFilterAriaLabel={categoryFilterAriaLabel}
+          homeLabel={facadeHomeLabel}
         >
           <div className={styles.pageWrap}>
             <div className={styles.container}>
+              <nav
+                aria-label={facadeBreadcrumbAria}
+                data-testid="breadcrumb"
+                className={styles.breadcrumbNav}
+              >
+                <ol className={styles.breadcrumbList}>
+                  <li>
+                    <IntentLink
+                      href="/"
+                      data-slot="link"
+                      className={styles.breadcrumbLink}
+                    >
+                      {facadeHomeLabel}
+                    </IntentLink>
+                  </li>
+                  <li aria-hidden="true" className={styles.breadcrumbSep}>
+                    /
+                  </li>
+                  <li aria-current="page" className={styles.breadcrumbCurrent}>
+                    {headingText}
+                  </li>
+                </ol>
+              </nav>
               <div className={styles.layout}>
                 <div className={styles.mainStack}>
                   {/* Composer Card */}

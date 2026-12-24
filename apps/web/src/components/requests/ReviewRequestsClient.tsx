@@ -65,6 +65,16 @@ const CATEGORY_FILTER_ARIA_BY_LOCALE: Readonly<Record<FormatLocale, string>> = {
   en: 'Categories',
 };
 
+const HOME_LABEL_BY_LOCALE: Readonly<Record<FormatLocale, string>> = {
+  vi: 'Trang chủ',
+  en: 'Home',
+};
+
+const BREADCRUMB_ARIA_BY_LOCALE: Readonly<Record<FormatLocale, string>> = {
+  vi: 'Đường dẫn',
+  en: 'Breadcrumb',
+};
+
 export interface ReviewRequestsUrlState {
   readonly sort: ReviewRequestSort;
   readonly category: string | null;
@@ -122,6 +132,7 @@ export interface ReviewRequestsClientProps {
   readonly categoryLabels?: Readonly<Record<string, string>>;
   readonly allCategoryLabel?: string;
   readonly categoryFilterAriaLabel?: string;
+  readonly homeLabel?: string;
   readonly initialPendingWatchRequestId?: string | null;
 }
 
@@ -547,6 +558,7 @@ export default function ReviewRequestsClient({
   categoryLabels,
   allCategoryLabel,
   categoryFilterAriaLabel,
+  homeLabel,
   initialPendingWatchRequestId = null,
 }: ReviewRequestsClientProps) {
   const t = useTranslations('requests');
@@ -833,6 +845,23 @@ export default function ReviewRequestsClient({
     }
     return CATEGORY_FILTER_ARIA_BY_LOCALE[formatLocale];
   }, [categoryFilterAriaLabel, formatLocale, tNav]);
+
+  const resolvedHomeLabel = useMemo(() => {
+    if (homeLabel && homeLabel.trim().length > 0) return homeLabel.trim();
+    if (typeof tNav.has !== 'function' || tNav.has('home')) {
+      try {
+        const label = tNav('home');
+        if (label && label !== 'home' && !label.startsWith('rate.nav.')) {
+          return label.trim();
+        }
+      } catch {
+        // Fall through to locale map
+      }
+    }
+    return HOME_LABEL_BY_LOCALE[formatLocale];
+  }, [homeLabel, formatLocale, tNav]);
+
+  const breadcrumbAriaLabel = BREADCRUMB_ARIA_BY_LOCALE[formatLocale];
 
   const openRequestIdsKey = useMemo(
     () =>
@@ -1157,6 +1186,29 @@ export default function ReviewRequestsClient({
   return (
     <div className={styles.pageWrap}>
       <div className={styles.container}>
+        <nav
+          aria-label={breadcrumbAriaLabel}
+          data-testid="breadcrumb"
+          className={styles.breadcrumbNav}
+        >
+          <ol className={styles.breadcrumbList}>
+            <li>
+              <IntentLink
+                href="/"
+                data-slot="link"
+                className={styles.breadcrumbLink}
+              >
+                {resolvedHomeLabel}
+              </IntentLink>
+            </li>
+            <li aria-hidden="true" className={styles.breadcrumbSep}>
+              /
+            </li>
+            <li aria-current="page" className={styles.breadcrumbCurrent}>
+              {t('heading')}
+            </li>
+          </ol>
+        </nav>
         <div className={styles.layout}>
           <div className={styles.mainStack}>
             {/* Composer Card */}

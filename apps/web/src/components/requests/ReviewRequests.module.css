@@ -14,6 +14,50 @@
   padding: 0 12px;
 }
 
+.breadcrumbNav {
+  margin-bottom: 12px;
+}
+
+.breadcrumbList {
+  margin: 0 !important;
+  padding: 0 !important;
+  list-style: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--rate-fg-secondary);
+}
+
+.breadcrumbLink {
+  display: inline-flex;
+  align-items: center;
+  min-height: 24px;
+  color: var(--rate-fg-secondary) !important;
+  text-decoration: none;
+  border-radius: 4px;
+}
+
+.breadcrumbLink:hover {
+  color: var(--rate-fg-primary) !important;
+  text-decoration: underline;
+}
+
+.breadcrumbLink:focus-visible {
+  outline: 2px solid var(--rate-focus-ring);
+  outline-offset: 2px;
+}
+
+.breadcrumbSep {
+  color: var(--rate-fg-muted);
+}
+
+.breadcrumbCurrent {
+  font-weight: 600;
+  color: var(--rate-fg-primary);
+}
+
 @media (min-width: 640px) {
   .container {
     padding: 0 16px;
@@ -112,7 +156,9 @@
   font-weight: 600;
   cursor: pointer;
   white-space: nowrap;
-  transition: background-color 0.15s ease, color 0.15s ease;
+  transition:
+    background-color 0.15s ease,
+    color 0.15s ease;
 }
 
 .segTab:hover {
@@ -266,7 +312,9 @@
   cursor: pointer;
   text-decoration: none !important;
   white-space: nowrap;
-  transition: background-color 0.15s ease, border-color 0.15s ease;
+  transition:
+    background-color 0.15s ease,
+    border-color 0.15s ease;
 }
 
 .btn:hover {
@@ -468,10 +516,16 @@
   color: var(--rate-ink-primary) !important;
   font-weight: 600;
   text-decoration: none;
+  border-radius: 4px;
 }
 
 .authorLink:hover {
   text-decoration: underline;
+}
+
+.authorLink:focus-visible {
+  outline: 2px solid var(--rate-focus-ring);
+  outline-offset: 2px;
 }
 
 .reqCardFoot {
@@ -582,11 +636,17 @@
   font-weight: 700;
   color: var(--rate-fg-primary) !important;
   text-decoration: none;
+  border-radius: 4px;
 }
 
 .respondentName:hover {
   text-decoration: underline;
   color: var(--rate-ink-primary) !important;
+}
+
+.respondentName:focus-visible {
+  outline: 2px solid var(--rate-focus-ring);
+  outline-offset: 2px;
 }
 
 .respondentSub {
@@ -596,4 +656,21 @@
 
 .tabular {
   font-variant-numeric: tabular-nums;
+}
+
+@media (max-width: 639px), (pointer: coarse) {
+  .segTab,
+  .btn,
+  .btnSm,
+  .input,
+  .breadcrumbLink {
+    min-height: 44px;
+  }
+
+  .authorLink,
+  .respondentName {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+  }
 }

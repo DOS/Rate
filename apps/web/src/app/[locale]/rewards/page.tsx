@@ -15,6 +15,7 @@ import {
   pageOpenGraph,
   staticPageJsonLd,
 } from '@/lib/seo';
+import { STATIC_PAGE_LAST_MODIFIED } from '@/lib/static-page-lastmod';
 import JsonLd from '@/components/seo/JsonLd';
 import ClientMessages from '@/components/providers/ClientMessages';
 import RewardsHubClient from '@/components/rewards/RewardsHubClient';
@@ -141,6 +142,8 @@ export default async function RewardsPage({
     name: pageTitle,
     description: pageDescription,
     locale: lang,
+    dateModified: STATIC_PAGE_LAST_MODIFIED['/rewards'],
+    speakableSelectors: ['h1', '[data-speakable="rewards-subtitle"]'],
     ...(breadcrumbNode?.['@id'] ? { breadcrumbId: breadcrumbNode['@id'] } : {}),
   });
 
@@ -157,7 +160,11 @@ export default async function RewardsPage({
         populatedCategorySlugs={populatedCategorySlugs}
       >
         <JsonLd data={structuredData} />
-        <RewardsHubClient initialSummary={initialSummary} locale={lang} />
+        <RewardsHubClient
+          initialSummary={initialSummary}
+          locale={lang}
+          homeLabel={homeLabel}
+        />
       </PageShell>
     </ClientMessages>
   );
