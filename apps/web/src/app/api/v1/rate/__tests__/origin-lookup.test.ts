@@ -1155,5 +1155,80 @@ describe('GET /api/v1/rate/origin-lookup (DOS/Rate#4334)', () => {
         assert.equal(originProfileCalls, 1);
       }
     );
+
+    // 3. Transient product_origin_profiles error returns 200 with Cache-Control: no-store
+    //    so a missing conflict warning is never cached at the edge
+    resetOriginSchemaCacheForTests();
+    await withStubbedSupabase(
+      (url) => {
+        if (url.pathname === '/rest/v1/product_identifiers') {
+          return jsonResponse(200, [
+            {
+              id: '10000000-0000-4000-8000-000000004716',
+              master_product_id: masterId,
+              item_id: null,
+              identifier_type: 'ean13',
+              identifier_value: '8934563138165',
+              normalized_value: '8934563138165',
+              market_code: null,
+              gs1_prefix_country: 'VN',
+              country_of_origin: null,
+              authorized_distributor: null,
+              provenance: 'open_catalog',
+              source_url: null,
+              verified_at: null,
+            },
+          ]);
+        }
+        if (url.pathname === '/rest/v1/master_products') {
+          return jsonResponse(200, [
+            {
+              id: masterId,
+              slug: 'transient-origin-error-product',
+              name: 'Transient Origin Error Product',
+              brand: 'RateBrand',
+              model: null,
+              category_id: null,
+              status: 'published',
+              rating_score: 4.5,
+              user_rating_weighted: 4.5,
+              average_rating: 4.5,
+              expert_rating: null,
+              total_reviews: 4,
+              authentic_review_count: 4,
+              min_price: 250000,
+              merchant_count: 2,
+              thumbnail: null,
+              images: null,
+              metadata: { category_slug: 'cosmetics' },
+              specifications: null,
+            },
+          ]);
+        }
+        if (url.pathname === '/rest/v1/product_origin_profiles') {
+          return jsonResponse(500, {
+            code: '57014',
+            message: 'statement timeout',
+          });
+        }
+        return jsonResponse(200, []);
+      },
+      async () => {
+        const req = new NextRequest(
+          'https://rate.vn/api/v1/rate/origin-lookup?code=8934563138165',
+          { headers: { 'x-forwarded-for': '203.0.113.43' } }
+        );
+        const res = await route.GET(req);
+        assert.equal(res.status, 200);
+        assert.equal(res.headers.get('cache-control'), 'no-store');
+        const body = (await res.json()) as {
+          ok: boolean;
+          data: { matched: boolean; match: { originProfile: unknown } };
+        };
+        assert.equal(body.ok, true);
+        assert.equal(body.data.matched, true);
+        assert.equal(body.data.match.originProfile, null);
+      }
+    );
   });
 });

@@ -1767,7 +1767,10 @@ export function getProductOriginProfile(params: {
  */
 export async function lookupMasterProductByGtin(
   rawGtin: string,
-  options?: { readonly client?: RateSchemaClient }
+  options?: {
+    readonly client?: RateSchemaClient;
+    readonly onCacheability?: (cacheable: boolean) => void;
+  }
 ): Promise<GtinCatalogLookupResult | null> {
   const validated = normalizeGtinQuery(rawGtin);
   if (!validated.ok) return null;
@@ -1980,6 +1983,9 @@ export async function lookupMasterProductByGtin(
       ]);
     const attestation = attestationResult.value;
     const originProfile = originProfileResult.value;
+    options?.onCacheability?.(
+      attestationResult.cacheable && originProfileResult.cacheable
+    );
 
     const categorySlug = getMasterProductCategorySlug(masterRow);
     const href = getMasterProductHref(masterRow);

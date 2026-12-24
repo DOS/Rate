@@ -704,5 +704,104 @@ describe('OriginCatalogMatchCard & OriginCodeVerifierPanel rendering (DOS/Rate#4
     assert.ok(
       renderMatchCard('en', iso2IdentifierOutcome).includes('Vietnam (VN)')
     );
+
+    // 4. Canonical precedence: open_catalog identifier with countryOfOrigin: 'VN'
+    //    MUST fail closed when open_catalog originProfile is conflicted (matching PDP)
+    const openIdWithConflictedProfile: OriginCatalogLookupOutcome = {
+      ...fullMatchedOutcome,
+      match: {
+        ...fullMatchedOutcome.match,
+        matchedIdentifier: {
+          ...fullMatchedOutcome.match.matchedIdentifier!,
+          countryOfOrigin: 'VN',
+          provenance: 'open_catalog',
+        },
+        originProfile: {
+          countryOfOrigin: null,
+          originStatus: 'conflicted',
+          conflictingCountries: ['CN', 'VN'],
+          provenance: 'open_catalog',
+          sourceListingCount: 2,
+          sourceUrl: null,
+        },
+      },
+    };
+    const conflictOverOpenIdHtml = renderMatchCard(
+      'vi',
+      openIdWithConflictedProfile
+    );
+    assert.ok(
+      conflictOverOpenIdHtml.includes(
+        'data-testid="origin-catalog-origin-conflicted"'
+      )
+    );
+    assert.equal(
+      conflictOverOpenIdHtml.includes(
+        'data-testid="origin-catalog-origin-country"'
+      ),
+      false,
+      'conflicted originProfile must suppress single open_catalog identifier country'
+    );
+
+    // 5. Canonical precedence: open_catalog identifier with countryOfOrigin: 'VN'
+    //    defers to equal-or-higher trust resolved originProfile ('JP')
+    const openIdWithResolvedProfile: OriginCatalogLookupOutcome = {
+      ...fullMatchedOutcome,
+      match: {
+        ...fullMatchedOutcome.match,
+        matchedIdentifier: {
+          ...fullMatchedOutcome.match.matchedIdentifier!,
+          countryOfOrigin: 'VN',
+          provenance: 'open_catalog',
+        },
+        originProfile: {
+          countryOfOrigin: 'JP',
+          originStatus: 'resolved',
+          conflictingCountries: [],
+          provenance: 'open_catalog',
+          sourceListingCount: 3,
+          sourceUrl: null,
+        },
+      },
+    };
+    const resolvedOverOpenIdHtml = renderMatchCard(
+      'en',
+      openIdWithResolvedProfile
+    );
+    assert.ok(resolvedOverOpenIdHtml.includes('Japan (JP)'));
+    assert.equal(resolvedOverOpenIdHtml.includes('Vietnam (VN)'), false);
+
+    // 6. Provenance attribution: brand_official identifier (no country) + open_catalog
+    //    originProfile shows inline Open catalog provenance badge beside the country row
+    const brandIdWithOpenProfile: OriginCatalogLookupOutcome = {
+      ...fullMatchedOutcome,
+      match: {
+        ...fullMatchedOutcome.match,
+        matchedIdentifier: {
+          ...fullMatchedOutcome.match.matchedIdentifier!,
+          countryOfOrigin: null,
+          provenance: 'brand_official',
+        },
+        originProfile: {
+          countryOfOrigin: 'JP',
+          originStatus: 'resolved',
+          conflictingCountries: [],
+          provenance: 'open_catalog',
+          sourceListingCount: 3,
+          sourceUrl: null,
+        },
+      },
+    };
+    const brandIdOpenProfileHtml = renderMatchCard(
+      'en',
+      brandIdWithOpenProfile
+    );
+    assert.ok(brandIdOpenProfileHtml.includes('Brand official'));
+    assert.ok(
+      brandIdOpenProfileHtml.includes(
+        'data-testid="origin-catalog-origin-profile-prov"'
+      )
+    );
+    assert.ok(brandIdOpenProfileHtml.includes('Open catalog'));
   });
 });

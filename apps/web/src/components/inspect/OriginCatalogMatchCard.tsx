@@ -19,7 +19,10 @@ import type {
 } from '@/lib/product-origin-profile';
 import { buildDosChainVerifyLabels } from '@/lib/product-origin-verify-client';
 import DosChainOriginVerifyDrawer from '@/components/product/DosChainOriginVerifyDrawer';
-import type { OriginCatalogLookupOutcome } from './origin-catalog-lookup';
+import {
+  resolveCatalogDisplayOrigin,
+  type OriginCatalogLookupOutcome,
+} from './origin-catalog-lookup';
 
 export interface OriginCatalogMatchCardProps {
   readonly outcome: OriginCatalogLookupOutcome;
@@ -136,15 +139,19 @@ export default function OriginCatalogMatchCard({
             categorySlug: outcome.match.categorySlug,
           });
           const matchedIdentifier = outcome.match.matchedIdentifier;
-          const originProfile = outcome.match.originProfile ?? null;
-          const identifierCountry = matchedIdentifier?.countryOfOrigin ?? null;
-          const isConflictedOrigin =
-            !identifierCountry && originProfile?.originStatus === 'conflicted';
+          const displayOrigin = resolveCatalogDisplayOrigin(
+            matchedIdentifier,
+            outcome.match.originProfile
+          );
+          const isConflictedOrigin = displayOrigin?.status === 'conflicted';
           const resolvedCountryOfOrigin =
-            identifierCountry ??
-            (originProfile?.originStatus === 'resolved'
-              ? originProfile.countryOfOrigin
-              : null);
+            displayOrigin?.status === 'resolved'
+              ? displayOrigin.countryOfOrigin
+              : null;
+          const showProfileProvenanceInline =
+            displayOrigin?.source === 'origin_profile' &&
+            Boolean(matchedIdentifier) &&
+            matchedIdentifier?.provenance !== displayOrigin.provenance;
           const hasOriginMeta = Boolean(
             resolvedCountryOfOrigin ||
             isConflictedOrigin ||
@@ -152,12 +159,7 @@ export default function OriginCatalogMatchCard({
             matchedIdentifier?.authorizedDistributor
           );
           const provenanceForBadge =
-            matchedIdentifier?.provenance ??
-            (originProfile &&
-            (originProfile.originStatus === 'resolved' ||
-              originProfile.originStatus === 'conflicted')
-              ? originProfile.provenance
-              : null);
+            matchedIdentifier?.provenance ?? displayOrigin?.provenance ?? null;
           return (
             <div
               className="flex flex-col gap-[12px] rounded-[10px] border-[1px] border-solid border-border-subtle bg-surface p-[14px]"
@@ -270,7 +272,7 @@ export default function OriginCatalogMatchCard({
                   data-testid="origin-catalog-origin-meta"
                 >
                   {resolvedCountryOfOrigin && (
-                    <div className="flex min-w-0 flex-wrap gap-x-[6px]">
+                    <div className="flex min-w-0 flex-wrap items-center gap-x-[6px] gap-y-[4px]">
                       <dt className="text-fg-secondary">
                         {t('originCatalogOriginCountryLabel')}:
                       </dt>
@@ -283,22 +285,44 @@ export default function OriginCatalogMatchCard({
                           locale
                         )}
                       </dd>
+                      {showProfileProvenanceInline && displayOrigin && (
+                        <Badge
+                          variant={provenanceBadgeVariant(
+                            displayOrigin.provenance
+                          )}
+                          className="max-w-full text-left whitespace-normal"
+                          data-testid="origin-catalog-origin-profile-prov"
+                        >
+                          {t(`originCatalogProv_${displayOrigin.provenance}`)}
+                        </Badge>
+                      )}
                     </div>
                   )}
-                  {isConflictedOrigin && originProfile && (
+                  {isConflictedOrigin && displayOrigin && (
                     <div
                       className="flex min-w-0 flex-col gap-[4px] sm:col-span-2"
                       data-testid="origin-catalog-origin-conflicted"
                     >
-                      <div>
+                      <div className="flex flex-wrap items-center gap-[6px]">
                         <Badge
                           variant="warning"
                           className="max-w-full text-left whitespace-normal"
                         >
                           {t('originCatalogOriginConflictedBadge')}
                         </Badge>
+                        {showProfileProvenanceInline && (
+                          <Badge
+                            variant={provenanceBadgeVariant(
+                              displayOrigin.provenance
+                            )}
+                            className="max-w-full text-left whitespace-normal"
+                            data-testid="origin-catalog-origin-profile-prov"
+                          >
+                            {t(`originCatalogProv_${displayOrigin.provenance}`)}
+                          </Badge>
+                        )}
                       </div>
-                      {originProfile.conflictingCountries.length > 0 && (
+                      {displayOrigin.conflictingCountries.length > 0 && (
                         <div className="flex min-w-0 flex-wrap gap-x-[6px]">
                           <dt className="text-fg-secondary">
                             {t('originCatalogConflictingCountriesLabel')}:
@@ -307,7 +331,7 @@ export default function OriginCatalogMatchCard({
                             className="m-[0px] break-words font-semibold text-fg-primary"
                             data-testid="origin-catalog-conflicting-countries"
                           >
-                            {originProfile.conflictingCountries
+                            {displayOrigin.conflictingCountries
                               .map((code) =>
                                 formatOriginCountryLabel(code, locale)
                               )

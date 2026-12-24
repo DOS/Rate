@@ -117,6 +117,110 @@ export interface OriginCatalogOriginProfileSummary {
   readonly sourceUrl: string | null;
 }
 
+export type CatalogDisplayOrigin =
+  | {
+      readonly status: 'resolved';
+      readonly countryOfOrigin: string;
+      readonly provenance: ProductOriginProvenance;
+      readonly source: 'identifier' | 'origin_profile';
+      readonly conflictingCountries: readonly [];
+    }
+  | {
+      readonly status: 'conflicted';
+      readonly countryOfOrigin: null;
+      readonly provenance: ProductOriginProvenance;
+      readonly source: 'origin_profile';
+      readonly conflictingCountries: readonly string[];
+    };
+
+const PROVENANCE_PRIORITY: Readonly<Record<ProductOriginProvenance, number>> = {
+  brand_official: 5,
+  regulatory_registry: 4,
+  authorized_distributor: 3,
+  community_verified: 2,
+  open_catalog: 1,
+};
+
+const AUTHORITATIVE_IDENTIFIER_PROVENANCES: ReadonlySet<ProductOriginProvenance> =
+  new Set(['brand_official', 'regulatory_registry']);
+
+/**
+ * Resolves the canonical manufacturing origin to display on `/inspect`
+ * matching the PDP `resolveCanonicalDisplayOrigin` precedence (DOS/Rate#4419,
+ * #4428, #4714):
+ * 1. Authoritative identifier (`brand_official` or `regulatory_registry`) with
+ *    a non-empty `countryOfOrigin`.
+ * 2. Standalone `originProfile` when its provenance is at least as trustworthy
+ *    as the identifier's provenance (or when the identifier has no country),
+ *    failing closed when `originStatus === 'conflicted'`.
+ * 3. Fallback to the identifier's `countryOfOrigin` when `originProfile` is
+ *    absent, `unknown`, or lower trust.
+ */
+export function resolveCatalogDisplayOrigin(
+  matchedIdentifier: OriginCatalogIdentifierSummary | null,
+  originProfile: OriginCatalogOriginProfileSummary | null | undefined
+): CatalogDisplayOrigin | null {
+  const identifierCountry = matchedIdentifier?.countryOfOrigin
+    ? matchedIdentifier.countryOfOrigin.trim() || null
+    : null;
+
+  if (
+    matchedIdentifier &&
+    identifierCountry &&
+    AUTHORITATIVE_IDENTIFIER_PROVENANCES.has(matchedIdentifier.provenance)
+  ) {
+    return {
+      status: 'resolved',
+      countryOfOrigin: identifierCountry,
+      provenance: matchedIdentifier.provenance,
+      source: 'identifier',
+      conflictingCountries: [],
+    };
+  }
+
+  if (
+    originProfile &&
+    (!matchedIdentifier ||
+      !identifierCountry ||
+      PROVENANCE_PRIORITY[originProfile.provenance] >=
+        PROVENANCE_PRIORITY[matchedIdentifier.provenance])
+  ) {
+    if (
+      originProfile.originStatus === 'resolved' &&
+      originProfile.countryOfOrigin
+    ) {
+      return {
+        status: 'resolved',
+        countryOfOrigin: originProfile.countryOfOrigin,
+        provenance: originProfile.provenance,
+        source: 'origin_profile',
+        conflictingCountries: [],
+      };
+    }
+    if (originProfile.originStatus === 'conflicted') {
+      return {
+        status: 'conflicted',
+        countryOfOrigin: null,
+        provenance: originProfile.provenance,
+        source: 'origin_profile',
+        conflictingCountries: originProfile.conflictingCountries,
+      };
+    }
+  }
+
+  if (matchedIdentifier && identifierCountry) {
+    return {
+      status: 'resolved',
+      countryOfOrigin: identifierCountry,
+      provenance: matchedIdentifier.provenance,
+      source: 'identifier',
+      conflictingCountries: [],
+    };
+  }
+
+  return null;
+}
+
 export interface OriginCatalogMatchData {
   readonly masterProductId: string;
   readonly slug: string;
