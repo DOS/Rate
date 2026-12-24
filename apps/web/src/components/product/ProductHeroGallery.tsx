@@ -3,6 +3,7 @@
 import React, { useRef, useState } from 'react';
 import { ProductUiIcon } from '@/components/product/ProductUiIcon';
 import ProductImage from '@/components/elementary/ProductImage';
+import { isLikelyLogoImageUrl, isPlaceHeroCover } from '@/lib/product-gallery';
 
 export interface ProductHeroGalleryProps {
   readonly images: readonly string[];
@@ -11,6 +12,10 @@ export interface ProductHeroGalleryProps {
   readonly fallbackSrcs?: readonly string[];
   readonly alt: string;
   readonly fallback: React.ReactNode;
+  readonly categorySlug?: string | null;
+  readonly entityType?: string | null;
+  readonly hasOfficialLogo?: boolean;
+  readonly officialLogoUrl?: string | null;
   readonly zoomLabel: string;
   readonly closeLabel: string;
   readonly prevLabel?: string;
@@ -20,6 +25,8 @@ export interface ProductHeroGalleryProps {
 }
 
 const MAX_THUMBS = 5;
+const NAV_BTN =
+  'inline-flex h-[36px] w-[36px] shrink-0 cursor-pointer items-center justify-center rounded-[8px] border border-border-strong bg-elevated text-fg-primary';
 
 export default function ProductHeroGallery({
   images,
@@ -28,6 +35,10 @@ export default function ProductHeroGallery({
   fallbackSrcs,
   alt,
   fallback,
+  categorySlug,
+  entityType,
+  hasOfficialLogo = false,
+  officialLogoUrl,
   zoomLabel,
   closeLabel,
   prevLabel = 'Previous',
@@ -38,6 +49,7 @@ export default function ProductHeroGallery({
   const [activeIndex, setActiveIndex] = useState(0);
   const [open, setOpen] = useState(false);
   const dialogRef = useRef<HTMLDialogElement>(null);
+  const isCover = isPlaceHeroCover(categorySlug, entityType);
 
   if (images.length === 0) {
     return (
@@ -49,6 +61,16 @@ export default function ProductHeroGallery({
 
   const idx = activeIndex < images.length ? activeIndex : 0;
   const activeSrc = images[idx]!;
+  const isLogoSrc = (u: string): boolean =>
+    isLikelyLogoImageUrl(u) ||
+    (hasOfficialLogo && (!officialLogoUrl || u.trim() === officialLogoUrl));
+  const isHeroCover = isCover && !isLogoSrc(activeSrc);
+  const heroFallbacks =
+    idx === 0 && fallbackSrcs
+      ? isHeroCover
+        ? fallbackSrcs.filter((u) => !isLogoSrc(u))
+        : fallbackSrcs
+      : undefined;
   const multi = images.length > 1;
   const extra = images.length - MAX_THUMBS;
   const openAt = (i: number) => {
@@ -77,29 +99,36 @@ export default function ProductHeroGallery({
           role="group"
           aria-label={thumbLabelPrefix}
         >
-          {images.slice(0, MAX_THUMBS).map((src, i) => (
-            <button
-              key={src}
-              type="button"
-              aria-pressed={i === idx}
-              aria-label={`${thumbLabelPrefix} ${i + 1}`}
-              onClick={() => setActiveIndex(i)}
-              className={`flex h-[52px] w-[52px] shrink-0 cursor-pointer items-center justify-center overflow-hidden rounded-[8px] border bg-[#ffffff] p-[4px] transition-colors ${i === idx ? 'border-brand ring-1 ring-brand/40' : 'border-border-subtle hover:border-border-strong'}`}
-            >
-              <ProductImage
-                src={src}
-                alt=""
-                width={44}
-                height={44}
-                sizes="44px"
-                loading="lazy"
-                decoding="async"
-                fetchPriority="low"
-                className="h-auto w-auto max-h-full max-w-full object-contain"
-                fallback={null}
-              />
-            </button>
-          ))}
+          {images.slice(0, MAX_THUMBS).map((src, i) => {
+            const isThumbCover = isCover && !isLogoSrc(src);
+            return (
+              <button
+                key={src}
+                type="button"
+                aria-pressed={i === idx}
+                aria-label={`${thumbLabelPrefix} ${i + 1}`}
+                onClick={() => setActiveIndex(i)}
+                className={`flex h-[52px] w-[52px] shrink-0 cursor-pointer items-center justify-center overflow-hidden rounded-[8px] border transition-colors ${isThumbCover ? 'bg-elevated p-0' : 'bg-[#ffffff] p-[4px]'} ${i === idx ? 'border-brand ring-1 ring-brand/40' : 'border-border-subtle hover:border-border-strong'}`}
+              >
+                <ProductImage
+                  src={src}
+                  alt=""
+                  width={isThumbCover ? 52 : 44}
+                  height={isThumbCover ? 52 : 44}
+                  sizes="44px"
+                  loading="lazy"
+                  decoding="async"
+                  fetchPriority="low"
+                  className={
+                    isThumbCover
+                      ? 'h-full w-full object-cover'
+                      : 'h-auto w-auto max-h-full max-w-full object-contain'
+                  }
+                  fallback={null}
+                />
+              </button>
+            );
+          })}
           {extra > 0 && (
             <button
               type="button"
@@ -112,23 +141,29 @@ export default function ProductHeroGallery({
           )}
         </div>
       )}
-      <div className="rate-pdv-media is-studio relative flex flex-1 items-center justify-center">
+      <div
+        className={`rate-pdv-media relative flex items-center justify-center ${isHeroCover ? 'flex-none md:flex-1 is-cover overflow-hidden' : 'flex-1 is-studio'}`}
+      >
         <button
           type="button"
           onClick={() => openAt(idx)}
           aria-label={zoomLabel}
-          className="flex w-full cursor-zoom-in items-center justify-center border-none bg-[transparent] p-[0px]"
+          className={`flex w-full cursor-zoom-in items-center justify-center border-none bg-[transparent] p-[0px] ${isHeroCover ? 'h-full' : ''}`}
         >
           <ProductImage
             srcSet={idx === 0 ? primarySrcSet : undefined}
             sizes={idx === 0 ? primarySizes : undefined}
             src={activeSrc}
-            fallbackSrcs={idx === 0 ? fallbackSrcs : undefined}
+            fallbackSrcs={heroFallbacks}
             alt={alt}
             width={350}
             height={350}
             fetchPriority={idx === 0 ? 'high' : undefined}
-            className="h-auto max-w-full rounded-[8px]"
+            className={
+              isHeroCover
+                ? 'h-full w-full object-cover'
+                : 'h-auto max-w-full rounded-[8px] object-contain'
+            }
             fallback={fallback}
           />
           <span
@@ -161,7 +196,7 @@ export default function ProductHeroGallery({
                   type="button"
                   onClick={() => step(-1)}
                   aria-label={prevLabel}
-                  className="inline-flex h-[36px] w-[36px] shrink-0 cursor-pointer items-center justify-center rounded-[8px] border border-border-strong bg-elevated text-fg-primary"
+                  className={NAV_BTN}
                 >
                   <ProductUiIcon name="chevronLeft" size={16} />
                 </button>
@@ -177,7 +212,7 @@ export default function ProductHeroGallery({
                   type="button"
                   onClick={() => step(1)}
                   aria-label={nextLabel}
-                  className="inline-flex h-[36px] w-[36px] shrink-0 cursor-pointer items-center justify-center rounded-[8px] border border-border-strong bg-elevated text-fg-primary"
+                  className={NAV_BTN}
                 >
                   <ProductUiIcon name="chevronRight" size={16} />
                 </button>

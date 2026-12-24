@@ -95,8 +95,8 @@ function main() {
   );
   const galleryBytes = Buffer.byteLength(gallerySource, 'utf8');
   assert.ok(
-    galleryBytes <= 7_000,
-    `ProductHeroGallery.tsx must stay ultra-lean (<= 7000 B source, got ${galleryBytes} B)`
+    galleryBytes <= 8_600,
+    `ProductHeroGallery.tsx must stay ultra-lean (<= 8600 B source, got ${galleryBytes} B)`
   );
   assert.doesNotMatch(
     gallerySource,

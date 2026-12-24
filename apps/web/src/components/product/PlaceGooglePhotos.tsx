@@ -214,13 +214,13 @@ export default function PlaceGooglePhotos({
     <div className="min-w-0">
       {showCover && cover && safeCoverUri ? (
         <>
-          <div className="rate-pdv-media is-studio relative flex flex-1 items-center justify-center">
+          <div className="rate-pdv-media is-cover relative flex flex-none items-center justify-center overflow-hidden md:flex-1">
             <GooglePhotoImage
               photo={{ ...cover, uri: safeCoverUri }}
               alt={alt}
               priority
               onFailed={() => setCoverFailed(true)}
-              className="h-auto max-w-full rounded-[8px]"
+              className="h-full w-full object-cover"
             />
           </div>
           <Attribution photo={cover} mapsUri={mapsUri} labels={labels} />

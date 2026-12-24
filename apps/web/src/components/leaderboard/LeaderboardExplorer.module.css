@@ -138,6 +138,11 @@
     flex-shrink: 0;
   }
 
+  .hubThumbLinkCover {
+    padding: 0;
+    overflow: hidden;
+  }
+
   @media (min-width: 400px) {
     .hubRow {
       grid-template-columns: 24px 48px minmax(0, 1fr) auto;

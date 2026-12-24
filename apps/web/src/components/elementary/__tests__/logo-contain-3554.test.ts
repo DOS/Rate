@@ -36,15 +36,35 @@ test('#3554 ProductImage marks its picture so the dark theme can give it a light
   assert.match(html, /<img[^>]*data-rate-image=""/);
 });
 
-test('#3554 no component that draws a catalogue picture crops it with object-cover', () => {
+const PLACE_COVER_ALLOWLIST = new Set([
+  '/components/leaderboard/LeaderboardExplorer.tsx',
+  '/components/leaderboard/LeaderboardHubSsrFacade.tsx',
+  '/components/leaderboard/LeaderboardHubShell.tsx',
+  '/components/product/ProductCard.tsx',
+  '/components/product/ProductHeroGallery.tsx',
+]);
+
+test('#3554 no component that draws a catalogue picture crops non-place items with object-cover', () => {
   const offenders = files
     .filter((f) => f.endsWith('.tsx'))
     .filter((f) => {
+      const rel = f.slice(srcRoot.length);
       const text = readFileSync(f, 'utf8');
       const drawsMasterPicture =
         /ProductImage|ThumbImage|thumbnail_url|thumbnail\b/.test(text) &&
         /<img|<ProductImage/.test(text);
-      return drawsMasterPicture && /object-cover/.test(text);
+      if (!drawsMasterPicture || !/object-cover/.test(text)) return false;
+      if (PLACE_COVER_ALLOWLIST.has(rel)) {
+        // DOS/Rate#4734: place cover photos may use object-cover only when
+        // gated on the canonical place-category helper and keeping object-contain
+        // for hardware/electronics/logos.
+        const gatedOnPlaceHelper = /isPlaceCategorySlug|isPlaceHeroCover/.test(
+          text
+        );
+        const preservesContain = /object-contain/.test(text);
+        return !(gatedOnPlaceHelper && preservesContain);
+      }
+      return true;
     })
     .map((f) => f.slice(srcRoot.length));
   assert.deepEqual(offenders, []);

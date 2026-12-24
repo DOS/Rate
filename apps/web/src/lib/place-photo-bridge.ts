@@ -35,11 +35,25 @@ export function hasOfficialLogoImage(metadata: unknown): boolean {
 }
 
 /** The logo's own address, when the place's stored picture is a chain logo (set-official-logos). */
-function officialLogoUrl(metadata: unknown): string | null {
+export function officialLogoUrl(metadata: unknown): string | null {
   if (!hasOfficialLogoImage(metadata)) return null;
   const source = (metadata as Record<string, unknown>).image_source;
   const url = isRecord(source) ? source.url : null;
   return typeof url === 'string' && url.trim() !== '' ? url.trim() : null;
+}
+
+/**
+ * True when `url` matches a master's stored official logo (`metadata.image_source.kind === 'official_logo'`).
+ * When the logo URL is omitted in metadata, every stored image on that master is treated as a logo.
+ */
+export function isOfficialLogoUrl(
+  metadata: unknown,
+  url: string | null | undefined
+): boolean {
+  if (!hasOfficialLogoImage(metadata)) return false;
+  const logoUrl = officialLogoUrl(metadata);
+  if (!logoUrl) return true;
+  return typeof url === 'string' && url.trim() === logoUrl;
 }
 
 /**

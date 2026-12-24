@@ -1078,6 +1078,9 @@ export function compactCatalogCardProps(
   );
   setSafeOwnProperty(out, 'brand', sanitizeText(ownProp(props, 'brand'), 128));
   setSafeOwnProperty(out, 'thumbnail', safeThumbnail);
+  if (safeThumbnail && ownProp(props, 'isLogoThumbnail') === true) {
+    setSafeOwnProperty(out, 'isLogoThumbnail', true);
+  }
   setSafeOwnProperty(
     out,
     'userScore',

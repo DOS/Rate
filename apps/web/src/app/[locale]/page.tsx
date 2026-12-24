@@ -51,6 +51,7 @@ import {
   itemSlugFromProductAnswer,
   versusHref,
 } from '@/lib/item-compare';
+import { isOfficialLogoUrl, officialLogoUrl } from '@/lib/place-photo-bridge';
 import {
   getCachedHomeExpertMasterProducts,
   getCachedMasterPlaceDetailsBatch,
@@ -1710,6 +1711,17 @@ export default async function Home({
                       })
                     : saleStateOfMaster(item);
 
+                  const isLogoThumb = isOfficialLogoUrl(item.metadata, thumb);
+                  const logoUrlForCard = officialLogoUrl(item.metadata);
+                  const homeImageFallbacks = imageCandidates(
+                    item.thumbnail,
+                    item.images
+                  ).filter(
+                    (url) =>
+                      url !== thumb &&
+                      (isLogoThumb || !logoUrlForCard || url !== logoUrlForCard)
+                  );
+
                   return (
                     <div key={item.id}>
                       <ProductCard
@@ -1730,10 +1742,8 @@ export default async function Home({
                         name={displayName}
                         brand={item.brand}
                         thumbnail={thumb ?? null}
-                        imageFallbacks={imageCandidates(
-                          item.thumbnail,
-                          item.images
-                        ).filter((url) => url !== thumb)}
+                        {...(isLogoThumb ? { isLogoThumbnail: true } : {})}
+                        imageFallbacks={homeImageFallbacks}
                         imageLoading={
                           cardIndex === firstThumbCardIndex ||
                           (cardIndex < 4 && deviceImageSrcSet(thumb) !== null)

@@ -292,12 +292,12 @@ async function runTests() {
     );
     assert.match(
       src,
-      /<span\b[^>]*className=\{styles\.hubThumbLink\}[^>]*aria-hidden="true"/,
-      `${name} must wrap hub thumbnails in <span className={styles.hubThumbLink} aria-hidden="true"> instead of a duplicate <IntentLink> (DOS/Rate#4081)`
+      /<span\b[^>]*className=\{[\s\S]{0,180}styles\.hubThumbLink[\s\S]{0,180}\}[^>]*aria-hidden="true"/,
+      `${name} must wrap hub thumbnails in <span ... styles.hubThumbLink ... aria-hidden="true"> instead of a duplicate <IntentLink> (DOS/Rate#4081, #4734)`
     );
     assert.doesNotMatch(
       src,
-      /<IntentLink\b[^>]*className=\{styles\.hubThumbLink\}/,
+      /<IntentLink\b[^>]*className=\{[\s\S]{0,180}styles\.hubThumbLink/,
       `${name} must not render duplicate hidden <IntentLink> wrappers around hub thumbnails (DOS/Rate#4081)`
     );
   }
