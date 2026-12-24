@@ -223,6 +223,20 @@ describe('buildPlaceStructuredData SEO 2026 enrichments (#4758)', () => {
       }),
     });
     assert.equal('priceRange' in outOfBoundsPrice, false);
+
+    // Non-LocalBusiness types (e.g. Residence, School) do not emit VND priceRange fallback.
+    const residence = buildPlaceStructuredData({
+      name: 'Vinhomes Grand Park',
+      categorySlug: 'real-estate-projects',
+      canonicalUrl: 'https://rate.vn/real-estate-projects/vinhomes-grand-park',
+      placeDetail: makePlaceDetail({
+        price_tier: null,
+        price_min: 2_500_000_000,
+        price_max: 6_000_000_000,
+      }),
+    });
+    assert.equal(residence['@type'], 'Residence');
+    assert.equal('priceRange' in residence, false);
   });
 
   it('parses structured openingHoursSpecification from OSM and Vietnamese strings with safe fallback', () => {
@@ -342,6 +356,60 @@ describe('buildPlaceStructuredData SEO 2026 enrichments (#4758)', () => {
           dayOfWeek: ['Wednesday'],
           opens: '08:00',
           closes: '12:00',
+        },
+      ]
+    );
+
+    // Consecutive non-overlapping segments for the same day set merge as split shifts.
+    assert.deepEqual(
+      parsePlaceOpeningHoursSpecification('10:00-14:00; 17:00-22:00'),
+      [
+        {
+          '@type': 'OpeningHoursSpecification',
+          dayOfWeek: [
+            'Monday',
+            'Tuesday',
+            'Wednesday',
+            'Thursday',
+            'Friday',
+            'Saturday',
+            'Sunday',
+          ],
+          opens: '10:00',
+          closes: '14:00',
+        },
+        {
+          '@type': 'OpeningHoursSpecification',
+          dayOfWeek: [
+            'Monday',
+            'Tuesday',
+            'Wednesday',
+            'Thursday',
+            'Friday',
+            'Saturday',
+            'Sunday',
+          ],
+          opens: '17:00',
+          closes: '22:00',
+        },
+      ]
+    );
+    assert.deepEqual(
+      parsePlaceOpeningHoursSpecification(
+        'Thứ 2: 10:00-14:00; Thứ 2: 17:00-22:00'
+      ),
+      [
+        {
+          '@type': 'OpeningHoursSpecification',
+          dayOfWeek: ['Monday'],
+          opens: '10:00',
+          closes: '14:00',
+        },
+        {
+          '@type': 'OpeningHoursSpecification',
+          dayOfWeek: ['Monday'],
+          opens: '17:00',
+          closes: '22:00',
         },
       ]
     );

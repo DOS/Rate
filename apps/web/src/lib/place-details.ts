@@ -1024,12 +1024,30 @@ function parseDayIndexList(normalizedDayPart: string): number[] | null {
   return dayIndices.length > 0 ? dayIndices : null;
 }
 
+function intervalsOverlap(
+  a: readonly { readonly opens: string; readonly closes: string }[],
+  b: readonly { readonly opens: string; readonly closes: string }[]
+): boolean {
+  for (let i = 0; i < a.length; i += 1) {
+    const ivA = a[i]!;
+    for (let j = 0; j < b.length; j += 1) {
+      const ivB = b[j]!;
+      // Overnight intervals (closes < opens) are treated conservatively as overlapping.
+      if (ivA.closes < ivA.opens || ivB.closes < ivB.opens) return true;
+      if (ivA.opens < ivB.closes && ivB.opens < ivA.closes) return true;
+    }
+  }
+  return false;
+}
+
 /**
  * Parses standard/OSM and Vietnamese opening hours strings into bounded
  * Schema.org `OpeningHoursSpecification` nodes. Parsing is all-or-nothing:
  * if any segment cannot be parsed or the input exceeds the cap, returns `[]`
  * so callers safely fall back to raw `openingHours`. Later day-specific
- * segments (including closed overrides) replace earlier ones for those days.
+ * segments (including closed overrides) replace earlier ones for those days,
+ * while consecutive non-overlapping segments for the exact same day set merge
+ * as split shifts.
  */
 export function parsePlaceOpeningHoursSpecification(
   rawOpeningHours: unknown
@@ -1057,29 +1075,56 @@ export function parsePlaceOpeningHoursSpecification(
     number,
     Array<{ readonly opens: string; readonly closes: string }>
   >();
+  let lastDaySetKey: string | null = null;
+
+  const applyDaysIntervals = (
+    dayIndices: readonly number[],
+    intervals: Array<{ readonly opens: string; readonly closes: string }>
+  ): void => {
+    const daySetKey = [...dayIndices].sort((a, b) => a - b).join(',');
+    const canMergeSplitShift =
+      lastDaySetKey !== null &&
+      daySetKey === lastDaySetKey &&
+      dayIndices.every((d) => {
+        const prev = scheduleByDay.get(d);
+        return (
+          prev !== undefined &&
+          prev.length + intervals.length <= 4 &&
+          !intervalsOverlap(prev, intervals)
+        );
+      });
+    for (let j = 0; j < dayIndices.length; j += 1) {
+      const d = dayIndices[j]!;
+      if (canMergeSplitShift) {
+        scheduleByDay.set(d, [...scheduleByDay.get(d)!, ...intervals]);
+      } else {
+        scheduleByDay.set(d, intervals);
+      }
+    }
+    lastDaySetKey = daySetKey;
+  };
 
   for (let i = 0; i < rawSegments.length; i += 1) {
     const normalized = normalizeHoursToken(rawSegments[i]!);
     if (!normalized) continue;
     if (CLOSED_HOURS_TOKENS.has(normalized)) {
       scheduleByDay.clear();
+      lastDaySetKey = null;
       continue;
     }
 
     if (ALWAYS_OPEN_HOURS_TOKENS.has(normalized)) {
-      const allDay = [{ opens: '00:00', closes: '23:59' }];
-      for (let d = 0; d < 7; d += 1) {
-        scheduleByDay.set(d, allDay);
-      }
+      applyDaysIntervals(
+        [0, 1, 2, 3, 4, 5, 6],
+        [{ opens: '00:00', closes: '23:59' }]
+      );
       continue;
     }
 
     // Bare time intervals without a day prefix apply daily.
     const bareIntervals = parseTimeIntervals(normalized);
     if (bareIntervals.length > 0) {
-      for (let d = 0; d < 7; d += 1) {
-        scheduleByDay.set(d, bareIntervals);
-      }
+      applyDaysIntervals([0, 1, 2, 3, 4, 5, 6], bareIntervals);
       continue;
     }
 
@@ -1104,13 +1149,12 @@ export function parsePlaceOpeningHoursSpecification(
       for (let j = 0; j < dayIndices.length; j += 1) {
         scheduleByDay.delete(dayIndices[j]!);
       }
+      lastDaySetKey = null;
       continue;
     }
     const intervals = parseTimeIntervals(timePart);
     if (intervals.length === 0) return [];
-    for (let j = 0; j < dayIndices.length; j += 1) {
-      scheduleByDay.set(dayIndices[j]!, intervals);
-    }
+    applyDaysIntervals(dayIndices, intervals);
   }
 
   if (scheduleByDay.size === 0) return [];
@@ -1836,7 +1880,8 @@ export function buildPlaceStructuredData(params: {
     : null;
   const resolvedPriceRange =
     safeTier ??
-    (detail
+    (detail &&
+    (LOCAL_BUSINESS_JSONLD_TYPES.has(schemaType) || schemaType === 'Hospital')
       ? formatPlaceJsonLdPriceRangeFallback(
           safeGetOwn(detail, 'price_min'),
           safeGetOwn(detail, 'price_max')
