@@ -70,6 +70,13 @@ import ProductDetailMessagesProvider, {
 const testDir = dirname(fileURLToPath(import.meta.url));
 const webSrcDir = join(testDir, '..', '..', '..');
 
+const FRESH_OBSERVED_NOW_MS = Date.now();
+function freshObservedAt(hoursAgo: number): string {
+  return new Date(
+    FRESH_OBSERVED_NOW_MS - hoursAgo * 60 * 60 * 1000
+  ).toISOString();
+}
+
 const LOCALE_MESSAGES = {
   vi: viMessages,
   en: enMessages,
@@ -1263,7 +1270,7 @@ async function run() {
       price_current: 28990000,
       price_original: 34990000,
       availability: 'in_stock' as const,
-      observed_at: '2026-12-10T00:00:00Z',
+      observed_at: freshObservedAt(2),
       implausiblyLow: false,
       platform: 'shopee',
       title: 'Apple iPhone 16 Pro Max 256GB VN/A Chinh Hang',
@@ -1814,7 +1821,7 @@ async function run() {
       currency: 'VND',
       stock: 15,
       availability: 'in_stock',
-      observed_at: '2026-12-10T08:00:00Z',
+      observed_at: freshObservedAt(2),
       rating_star: 4.9,
       rating_count: 1420,
       merchant: {
@@ -1847,7 +1854,7 @@ async function run() {
       currency: 'VND',
       stock: 0,
       availability: 'out_of_stock',
-      observed_at: '2026-12-09T12:00:00Z',
+      observed_at: freshObservedAt(22),
       rating_star: 4.2,
       rating_count: 12,
       merchant: {
@@ -1880,7 +1887,7 @@ async function run() {
       currency: 'VND',
       stock: 42,
       availability: 'in_stock',
-      observed_at: '2026-12-10T09:30:00Z',
+      observed_at: freshObservedAt(0.5),
       rating_star: 4.8,
       rating_count: 85,
       merchant: {
@@ -1907,7 +1914,7 @@ async function run() {
       currency: 'PCT',
       stock: 0,
       availability: 'in_stock',
-      observed_at: '2026-12-10T00:00:00Z',
+      observed_at: freshObservedAt(10),
       rating_star: 0,
       rating_count: 0,
       merchant: {
@@ -1936,7 +1943,7 @@ async function run() {
       currency: 'VND',
       stock: 5,
       availability: 'in_stock',
-      observed_at: '2026-12-10T07:00:00Z',
+      observed_at: freshObservedAt(3),
       rating_star: 4.9,
       rating_count: 230,
       merchant: {
@@ -2108,7 +2115,7 @@ async function run() {
     currency: 'VND',
     stock: 99,
     availability: 'in_stock',
-    observed_at: '2026-12-10T00:00:00Z',
+    observed_at: freshObservedAt(2),
     rating_star: 5,
     rating_count: 10,
     merchant: null as unknown as MerchantOffer['merchant'],
@@ -2138,7 +2145,7 @@ async function run() {
     price_original: null,
     currency: 'VND',
     availability: 'in_stock',
-    observed_at: '2026-12-10T00:00:00Z',
+    observed_at: freshObservedAt(2),
     merchant: throwingMerchant,
   };
   const cleanedThrowExp = compactOffersForOffersExplorer([
@@ -2464,7 +2471,7 @@ async function run() {
       currency: 'VND',
       stock: 1,
       availability: 'in_stock',
-      observed_at: '2026-12-10T00:00:00Z',
+      observed_at: freshObservedAt(2),
       rating_star: 5,
       rating_count: 1,
       merchant: {
