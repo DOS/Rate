@@ -1293,7 +1293,10 @@ function resolveOfferVerificationObservedAt(
   return fallbackUpdated !== DATA_FRESHNESS_UNKNOWN ? fallbackUpdated : null;
 }
 
-function partitionMerchantOffers(offers: readonly MerchantOffer[]): {
+function partitionMerchantOffers(
+  offers: readonly MerchantOffer[],
+  nowMs?: number
+): {
   safeOffers: MerchantOffer[];
   inStockOffers: MerchantOffer[];
   plausibleInStockOffers: MerchantOffer[];
@@ -1302,6 +1305,8 @@ function partitionMerchantOffers(offers: readonly MerchantOffer[]): {
   baitOfferIds: Set<string>;
   inStockBaitIds: Set<string>;
 } {
+  const referenceNowMs =
+    typeof nowMs === 'number' && Number.isFinite(nowMs) ? nowMs : Date.now();
   const dense = denseArrayElements<unknown>(offers);
   const safeOffers: MerchantOffer[] = [];
   for (let i = 0; i < dense.length; i += 1) {
@@ -1316,14 +1321,17 @@ function partitionMerchantOffers(offers: readonly MerchantOffer[]): {
     try {
       const crawlObservedAt = resolveOfferCrawlObservedAt(o);
       if (
-        !isOfferCurrent({
-          availability: safeGetOwn(
-            o,
-            'availability'
-          ) as MerchantOffer['availability'],
-          platform: safeStringOrNull(safeGetOwn(o, 'platform')),
-          observed_at: crawlObservedAt,
-        })
+        !isOfferCurrent(
+          {
+            availability: safeGetOwn(
+              o,
+              'availability'
+            ) as MerchantOffer['availability'],
+            platform: safeStringOrNull(safeGetOwn(o, 'platform')),
+            observed_at: crawlObservedAt,
+          },
+          referenceNowMs
+        )
       ) {
         continue;
       }
@@ -2116,13 +2124,15 @@ export async function queryMasterProductPriceHistoryWindow(
       ? await getMasterProductOffers(cleanMasterId)
       : [];
 
+  const safeEndMs = parseValidIsoTimestampMs(windowEndIso) ?? Date.now();
+
   const {
     safeOffers,
     inStockOffers,
     plausibleInStockOffers,
     baitOfferIds,
     inStockBaitIds,
-  } = partitionMerchantOffers(rawOffers);
+  } = partitionMerchantOffers(rawOffers, safeEndMs);
 
   const nonBaitOffers =
     inStockOffers.length > 0
@@ -2202,7 +2212,6 @@ export async function queryMasterProductPriceHistoryWindow(
     return EMPTY_PRICE_HISTORY_WINDOW_SUMMARY;
   }
 
-  const safeEndMs = parseValidIsoTimestampMs(windowEndIso) ?? Date.now();
   const safeStartMs =
     parseValidIsoTimestampMs(windowStartIso) ?? safeEndMs - 30 * DAY_MS;
   const boundedStartIso = new Date(
@@ -2938,7 +2947,7 @@ export async function executeGetPriceHistorySummary(
     excludedUnavailableCount,
     excludedBaitCount,
     baitOfferIds,
-  } = partitionMerchantOffers(rawOffers);
+  } = partitionMerchantOffers(rawOffers, snapshotMs);
 
   const productCurrency = resolveListingPriceCurrency({
     categorySlug: category,
