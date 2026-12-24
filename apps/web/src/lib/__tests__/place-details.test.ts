@@ -414,6 +414,76 @@ describe('buildPlaceStructuredData SEO 2026 enrichments (#4758)', () => {
       ]
     );
 
+    // Vietnamese lead-ins ("Mở", "Mở cửa", "Từ") must not collide with OSM "mo"/"tu".
+    const allWeek = [
+      'Monday',
+      'Tuesday',
+      'Wednesday',
+      'Thursday',
+      'Friday',
+      'Saturday',
+      'Sunday',
+    ];
+    for (const dailyVi of [
+      'Từ 8:00 - 22:00',
+      'Từ 8h00 đến 22h00',
+      'Mở 8:00 - 22:00',
+      'Mở: 8:00 - 22:00',
+      'Mở cửa: 08:00 - 22:00',
+    ]) {
+      assert.deepEqual(parsePlaceOpeningHoursSpecification(dailyVi), [
+        {
+          '@type': 'OpeningHoursSpecification',
+          dayOfWeek: allWeek,
+          opens: '08:00',
+          closes: '22:00',
+        },
+      ]);
+    }
+    assert.deepEqual(parsePlaceOpeningHoursSpecification('Mở 24/7'), [
+      {
+        '@type': 'OpeningHoursSpecification',
+        dayOfWeek: allWeek,
+        opens: '00:00',
+        closes: '23:59',
+      },
+    ]);
+    assert.deepEqual(parsePlaceOpeningHoursSpecification('Mở cửa cả ngày'), [
+      {
+        '@type': 'OpeningHoursSpecification',
+        dayOfWeek: allWeek,
+        opens: '00:00',
+        closes: '23:59',
+      },
+    ]);
+    assert.deepEqual(parsePlaceOpeningHoursSpecification('Mo 08:00-22:00'), [
+      {
+        '@type': 'OpeningHoursSpecification',
+        dayOfWeek: ['Monday'],
+        opens: '08:00',
+        closes: '22:00',
+      },
+    ]);
+    assert.deepEqual(parsePlaceOpeningHoursSpecification('Tu 08:00-22:00'), [
+      {
+        '@type': 'OpeningHoursSpecification',
+        dayOfWeek: ['Tuesday'],
+        opens: '08:00',
+        closes: '22:00',
+      },
+    ]);
+    assert.deepEqual(
+      parsePlaceOpeningHoursSpecification('Thứ Tư: 08:00 - 17:00'),
+      [
+        {
+          '@type': 'OpeningHoursSpecification',
+          dayOfWeek: ['Wednesday'],
+          opens: '08:00',
+          closes: '17:00',
+        },
+      ]
+    );
+
     // All-or-nothing: any unparseable segment falls back to empty array.
     assert.deepEqual(
       parsePlaceOpeningHoursSpecification(

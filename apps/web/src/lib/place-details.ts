@@ -915,6 +915,7 @@ const TIME_INTERVAL_RE =
 const DAY_RANGE_SPLIT_RE = /\s*(?:-|–|—|to|den)\s*/i;
 const DAY_TIME_BOUNDARY_RE =
   /\s+(?=(?:\d{1,2}(?::\d{2}|h(?:\d{2})?)\s*(?:-|–|—|~|to|den))|(?:24\/7|24h|24\/24|24\s*gio|mo\s*cua\s*ca\s*ngay|open\s*24\s*hours|always\s*open|closed|dong\s*cua|nghi|off|zavreno)\b)/i;
+const VI_HOURS_LEAD_PREFIX_RE = /^(?:(?:mở\s+cửa|mở|từ)(?:\s*:\s*|\s+))+/iu;
 const STAR_RATING_STRING_RE = /^\d+(?:\.\d+)?$/;
 
 function normalizeHoursToken(value: string): string {
@@ -1105,13 +1106,30 @@ export function parsePlaceOpeningHoursSpecification(
   };
 
   for (let i = 0; i < rawSegments.length; i += 1) {
-    const normalized = normalizeHoursToken(rawSegments[i]!);
-    if (!normalized) continue;
-    if (CLOSED_HOURS_TOKENS.has(normalized)) {
+    const rawSegment = rawSegments[i]!.normalize('NFC');
+    const rawNormalized = normalizeHoursToken(rawSegment);
+    if (!rawNormalized) continue;
+    if (CLOSED_HOURS_TOKENS.has(rawNormalized)) {
       scheduleByDay.clear();
       lastDaySetKey = null;
       continue;
     }
+
+    if (ALWAYS_OPEN_HOURS_TOKENS.has(rawNormalized)) {
+      applyDaysIntervals(
+        [0, 1, 2, 3, 4, 5, 6],
+        [{ opens: '00:00', closes: '23:59' }]
+      );
+      continue;
+    }
+
+    // Strip Vietnamese lead-in words ("Mở cửa", "Mở", "Từ") BEFORE stripping
+    // diacritics so they never collide with OSM weekday tokens "mo"/"tu".
+    const strippedSegment = rawSegment
+      .replace(VI_HOURS_LEAD_PREFIX_RE, '')
+      .trim();
+    const normalized = normalizeHoursToken(strippedSegment);
+    if (!normalized) return [];
 
     if (ALWAYS_OPEN_HOURS_TOKENS.has(normalized)) {
       applyDaysIntervals(
