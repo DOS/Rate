@@ -23,6 +23,7 @@ export interface CatalogGridCardItem {
   readonly name: string;
   readonly brand: string;
   readonly thumbnail?: string;
+  readonly isLogoThumbnail?: boolean;
   readonly imageFallbacks?: readonly string[];
   readonly tags?: readonly string[];
   readonly userScore?: number;
@@ -79,6 +80,9 @@ export function toCatalogGridCardItem(
   }
   if (cardProps.thumbnail) {
     item.thumbnail = cardProps.thumbnail;
+  }
+  if (cardProps.isLogoThumbnail === true) {
+    item.isLogoThumbnail = true;
   }
   if (cardProps.imageFallbacks && cardProps.imageFallbacks.length > 0) {
     item.imageFallbacks = cardProps.imageFallbacks;
@@ -162,6 +166,7 @@ export function expandCatalogGridCardItem(
     name: item.name,
     brand: item.brand,
     thumbnail: item.thumbnail ?? null,
+    ...(item.isLogoThumbnail ? { isLogoThumbnail: true } : {}),
     ...(item.imageFallbacks ? { imageFallbacks: item.imageFallbacks } : {}),
     ...(item.tags ? { tags: item.tags } : {}),
     userScore: item.userScore ?? null,

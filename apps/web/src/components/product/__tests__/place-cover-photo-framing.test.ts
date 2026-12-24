@@ -14,6 +14,11 @@ import { isOfficialLogoUrl } from '@/lib/place-photo-bridge';
 import { isLikelyLogoImageUrl, isPlaceHeroCover } from '@/lib/product-gallery';
 import type { CanonicalCategorySlug } from '@/lib/rate-domain-shell';
 import ImagePlaceholder from '@/components/elementary/ImagePlaceholder';
+import {
+  expandCatalogGridCardItem,
+  toCatalogGridCardItem,
+} from '@/components/catalog/catalog-grid-item';
+import { compactCatalogCardProps } from '../compact-catalog-card';
 import ProductHeroGallery from '../ProductHeroGallery';
 import type { ProductCardProps } from '../ProductCard';
 
@@ -459,6 +464,32 @@ describe('Place and hotel cover photo object-cover framing (DOS/Rate#4734)', () 
       assert.doesNotMatch(opaqueLogoCard, /is-place-cover/);
       assert.match(opaqueLogoCard, /<img\b[^>]*class="object-contain"[^>]*>/);
       assert.doesNotMatch(opaqueLogoCard, /object-cover/);
+
+      // End-to-end catalog grid wire pipeline preserves isLogoThumbnail through
+      // compactCatalogCardProps -> toCatalogGridCardItem -> expandCatalogGridCardItem -> ProductCard.
+      const compactedLogo = compactCatalogCardProps(
+        baseCardProps({
+          categoryPath: '/cafes',
+          href: '/cafes/opaque-cafe',
+          thumbnail: 'https://cdn.example.com/opaque-98765.png',
+          isLogoThumbnail: true,
+        })
+      );
+      assert.equal(compactedLogo.isLogoThumbnail, true);
+      const wireItem = toCatalogGridCardItem(
+        'cafe-logo-1',
+        compactedLogo,
+        EMPTY_RADAR_SIGNAL,
+        '/cafes'
+      );
+      assert.equal(wireItem.isLogoThumbnail, true);
+      const expandedLogoProps = expandCatalogGridCardItem(wireItem, '/cafes');
+      assert.equal(expandedLogoProps.isLogoThumbnail, true);
+      const wireLogoHtml = renderCard(expandedLogoProps);
+      assert.match(wireLogoHtml, /class="rate-product-card-media-link"/);
+      assert.doesNotMatch(wireLogoHtml, /is-place-cover/);
+      assert.match(wireLogoHtml, /<img\b[^>]*class="object-contain"[^>]*>/);
+      assert.doesNotMatch(wireLogoHtml, /object-cover/);
 
       // Hardware and organization cards stay object-contain.
       for (const slug of ['smartphones', 'laptops', 'banks'] as const) {
