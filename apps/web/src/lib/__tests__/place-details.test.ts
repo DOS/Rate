@@ -484,6 +484,33 @@ describe('buildPlaceStructuredData SEO 2026 enrichments (#4758)', () => {
       ]
     );
 
+    // Multi-line schedules separated by newlines parse cleanly.
+    assert.deepEqual(
+      parsePlaceOpeningHoursSpecification(
+        'T2 - T6: 08:00 - 17:00\nT7: 08:00 - 12:00'
+      ),
+      [
+        {
+          '@type': 'OpeningHoursSpecification',
+          dayOfWeek: ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday'],
+          opens: '08:00',
+          closes: '17:00',
+        },
+        {
+          '@type': 'OpeningHoursSpecification',
+          dayOfWeek: ['Saturday'],
+          opens: '08:00',
+          closes: '12:00',
+        },
+      ]
+    );
+
+    // Ambiguous bare interval after a day-scoped segment falls back to empty array.
+    assert.deepEqual(
+      parsePlaceOpeningHoursSpecification('T2 - T6: 08:00-12:00; 13:00-17:00'),
+      []
+    );
+
     // All-or-nothing: any unparseable segment falls back to empty array.
     assert.deepEqual(
       parsePlaceOpeningHoursSpecification(

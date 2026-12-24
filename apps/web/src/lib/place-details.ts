@@ -911,10 +911,10 @@ const ALWAYS_OPEN_HOURS_TOKENS: ReadonlySet<string> = new Set([
 
 const CLOCK_TIME_RE = /^(\d{1,2})(?::(\d{2})|h(\d{2})?)$/i;
 const TIME_INTERVAL_RE =
-  /^(\d{1,2}(?::\d{2}|h(?:\d{2})?))\s*(?:-|–|—|~|to|den)\s*(\d{1,2}(?::\d{2}|h(?:\d{2})?))$/i;
-const DAY_RANGE_SPLIT_RE = /\s*(?:-|–|—|to|den)\s*/i;
+  /^(\d{1,2}(?::\d{2}|h(?:\d{2})?))\s*(?:-|\u2013|\u2014|~|to|den)\s*(\d{1,2}(?::\d{2}|h(?:\d{2})?))$/i;
+const DAY_RANGE_SPLIT_RE = /\s*(?:-|\u2013|\u2014|to|den)\s*/i;
 const DAY_TIME_BOUNDARY_RE =
-  /\s+(?=(?:\d{1,2}(?::\d{2}|h(?:\d{2})?)\s*(?:-|–|—|~|to|den))|(?:24\/7|24h|24\/24|24\s*gio|mo\s*cua\s*ca\s*ngay|open\s*24\s*hours|always\s*open|closed|dong\s*cua|nghi|off|zavreno)\b)/i;
+  /\s+(?=(?:\d{1,2}(?::\d{2}|h(?:\d{2})?)\s*(?:-|\u2013|\u2014|~|to|den))|(?:24\/7|24h|24\/24|24\s*gio|mo\s*cua\s*ca\s*ngay|open\s*24\s*hours|always\s*open|closed|dong\s*cua|nghi|off|zavreno)\b)/i;
 const VI_HOURS_LEAD_PREFIX_RE = /^(?:(?:mở\s+cửa|mở|từ)(?:\s*:\s*|\s+))+/iu;
 const STAR_RATING_STRING_RE = /^\d+(?:\.\d+)?$/;
 
@@ -1054,16 +1054,17 @@ export function parsePlaceOpeningHoursSpecification(
   rawOpeningHours: unknown
 ): OpeningHoursSpecificationJsonLd[] {
   if (typeof rawOpeningHours !== 'string') return [];
-  const cleanedRaw = rawOpeningHours
-    .replace(CONTROL_CHARS_RE, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
-  if (!cleanedRaw || cleanedRaw.length > MAX_JSONLD_OPENING_HOURS_LENGTH) {
+  const trimmedInput = rawOpeningHours.trim();
+  if (!trimmedInput || trimmedInput.length > MAX_JSONLD_OPENING_HOURS_LENGTH) {
     return [];
   }
-  const rawSegments = cleanedRaw
-    .split(/[;|\n]+/)
-    .map((segment) => segment.trim())
+  // Split on semicolons, pipes, and newlines BEFORE replacing control chars so
+  // multi-line schedules remain separated.
+  const rawSegments = trimmedInput
+    .split(/[;|\r\n]+/)
+    .map((segment) =>
+      segment.replace(CONTROL_CHARS_RE, ' ').replace(/\s+/g, ' ').trim()
+    )
     .filter(Boolean);
   if (
     rawSegments.length === 0 ||
@@ -1077,6 +1078,7 @@ export function parsePlaceOpeningHoursSpecification(
     Array<{ readonly opens: string; readonly closes: string }>
   >();
   let lastDaySetKey: string | null = null;
+  let hasDayScopedSegment = false;
 
   const applyDaysIntervals = (
     dayIndices: readonly number[],
@@ -1139,9 +1141,11 @@ export function parsePlaceOpeningHoursSpecification(
       continue;
     }
 
-    // Bare time intervals without a day prefix apply daily.
+    // Bare time intervals without a day prefix apply daily, unless a
+    // day-scoped segment was already seen (ambiguous free-text split shift).
     const bareIntervals = parseTimeIntervals(normalized);
     if (bareIntervals.length > 0) {
+      if (hasDayScopedSegment) return [];
       applyDaysIntervals([0, 1, 2, 3, 4, 5, 6], bareIntervals);
       continue;
     }
@@ -1163,6 +1167,7 @@ export function parsePlaceOpeningHoursSpecification(
 
     const dayIndices = parseDayIndexList(dayPart);
     if (!dayIndices || dayIndices.length === 0) return [];
+    hasDayScopedSegment = true;
     if (CLOSED_HOURS_TOKENS.has(timePart)) {
       for (let j = 0; j < dayIndices.length; j += 1) {
         scheduleByDay.delete(dayIndices[j]!);
