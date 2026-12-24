@@ -948,11 +948,12 @@ async function main() {
         `${locale}: pdv-sidebar must keep self-start alignment inside the two-column grid`
       );
 
-      // Breadcrumb links keep >= 24px touch target height on mobile.
-      const crumbLinkTag = findOpeningTagSlice(richHtml, 'a', 'min-h-[24px]');
+      // Breadcrumb links keep >= 44px touch target height on mobile and sm:min-h-0 on desktop.
+      const crumbLinkTag = findOpeningTagSlice(richHtml, 'a', 'min-h-[44px]');
       assert.ok(
-        crumbLinkTag?.includes('data-slot="link"'),
-        `${locale}: breadcrumb link must carry min-h-[24px] and data-slot="link"`
+        crumbLinkTag?.includes('data-slot="link"') &&
+          crumbLinkTag.includes('sm:min-h-0'),
+        `${locale}: breadcrumb link must carry min-h-[44px], sm:min-h-0, and data-slot="link"`
       );
 
       // JSON-LD: BreadcrumbList + Product.
