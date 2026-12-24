@@ -930,13 +930,42 @@ async function main() {
               include_in_rating: true,
             },
           },
+          {
+            id: 'cccccccc-cccc-4ccc-8ccc-ccccccccccc3',
+            product_id: null,
+            item_id: ORG_ITEM_ID,
+            author_name: 'Fake Seeder C',
+            rating_star: 5,
+            comment: 'Copy-pasted promotional spam review.',
+            variation: null,
+            images: [],
+            created_at: '2026-11-28T10:00:00Z',
+            origin: 'community',
+            reviewer_type: 'user',
+            upvotes: 0,
+            downvotes: 0,
+            report_count: 0,
+            helpfulness_weight: 0,
+            criteria_ratings: {},
+            criteria_version: 8,
+            review_flags: {
+              verdict: 'fake',
+              flag_category: 'seeding_fake',
+              include_in_rating: false,
+            },
+          },
         ].filter((r) => !starFilter || starFilter === `eq.${r.rating_star}`);
 
+        const offset = Number(parsed.searchParams.get('offset') ?? 0);
+        const limit = Number(
+          parsed.searchParams.get('limit') ?? orgReviews.length
+        );
+        const slicedOrgReviews = orgReviews.slice(offset, offset + limit);
         const rangeHeader =
-          orgReviews.length > 0
-            ? `0-${orgReviews.length - 1}/${orgReviews.length}`
-            : '*/0';
-        return okJson(method === 'HEAD' ? null : orgReviews, {
+          slicedOrgReviews.length > 0
+            ? `${offset}-${offset + slicedOrgReviews.length - 1}/${orgReviews.length}`
+            : `*/${orgReviews.length}`;
+        return okJson(method === 'HEAD' ? null : slicedOrgReviews, {
           'content-range': rangeHeader,
         });
       }
@@ -1058,13 +1087,14 @@ async function main() {
     rpcErrorMode = null;
     itemRelationsTableError = null;
 
-    // 5e. Item-direct community reviews load & count cleanly even with 0 retail listings.
+    // 5e. Item-direct community reviews load & count cleanly even with 0 retail listings,
+    //     and excluded fake item-direct reviews are omitted from star histogram counts (#4708).
     reviewsItemIdMissingSchema = false;
     const orgPage = await getMasterProductReviewsPage(ORG_MASTER_ID, {
       limit: 10,
     });
-    assert.equal(orgPage.reviews.length, 2);
-    assert.equal(orgPage.totalCount, 2);
+    assert.equal(orgPage.reviews.length, 3);
+    assert.equal(orgPage.totalCount, 3);
     assert.equal(orgPage.reviews[0]!.author_name, 'Resident A');
 
     const orgStarCounts = await getMasterProductReviewStarCounts(ORG_MASTER_ID);

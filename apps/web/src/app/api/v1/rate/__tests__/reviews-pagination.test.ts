@@ -329,6 +329,7 @@ let activeReviewsSet: StubReviewRow[] = ALL_REVIEWS;
 const recordedReviewCalls: Array<{
   method: string;
   ratingStar: string | null;
+  select: string | null;
 }> = [];
 
 globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -446,6 +447,7 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     recordedReviewCalls.push({
       method,
       ratingStar: searchParams.get('rating_star'),
+      select: searchParams.get('select'),
     });
     const wantedProducts = parseInValues(searchParams.get('product_id'));
     let matching = wantedProducts
@@ -468,11 +470,17 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const { compareReviewOrderDesc } = await import('@/lib/review-cursor');
     matching.sort(compareReviewOrderDesc);
 
+    const offset = Number(searchParams.get('offset') ?? 0);
     const limit = Number(searchParams.get('limit') ?? matching.length);
-    const sliced = matching.slice(0, limit);
+    const sliced = matching.slice(offset, offset + limit);
     const prefer = headers.get('prefer') ?? '';
     const countHeader: Record<string, string> = prefer.includes('count=exact')
-      ? { 'Content-Range': `0-0/${totalMatching}` }
+      ? {
+          'Content-Range':
+            sliced.length > 0
+              ? `${offset}-${offset + sliced.length - 1}/${totalMatching}`
+              : `*/${totalMatching}`,
+        }
       : {};
     if (method === 'HEAD') {
       return jsonResp(200, null, countHeader);
@@ -678,19 +686,21 @@ async function main() {
     description: 'Sanitized HTTPS review photo URLs (at most 6).',
   });
 
-  // 8. #1940: getMasterProductReviewStarCounts computes DB-wide 1-5 counts across >150 listing chunks.
+  // 8. #1940, #4708: getMasterProductReviewStarCounts computes DB-wide 1-5 counts
+  // across >150 listing chunks, excluding reviews filtered out as fake/spam.
   activeReviewsSet = STAR_ROWS;
   recordedReviewCalls.length = 0;
   const starCounts = await getMasterProductReviewStarCounts(STAR_MASTER);
-  assert.deepEqual(starCounts, { 1: 3, 2: 0, 3: 2, 4: 5, 5: 4, total: 14 });
+  assert.deepEqual(starCounts, { 1: 1, 2: 0, 3: 2, 4: 5, 5: 3, total: 11 });
   assert.ok(
-    recordedReviewCalls.some(
-      (c) => c.method === 'HEAD' && c.ratingStar === 'eq.5'
-    ) &&
-      recordedReviewCalls.some(
-        (c) => c.method === 'HEAD' && c.ratingStar === 'eq.1'
+    recordedReviewCalls.length > 0 &&
+      recordedReviewCalls.every(
+        (c) =>
+          c.method === 'GET' &&
+          typeof c.select === 'string' &&
+          c.select.includes('review_flags(')
       ),
-    'getMasterProductReviewStarCounts uses HEAD count=exact per star tier'
+    'getMasterProductReviewStarCounts fetches lightweight eligibility rows via GET'
   );
 
   const emptyStarCounts = await getMasterProductReviewStarCounts(EMPTY_MASTER);

@@ -28,6 +28,7 @@ import { computeJReviewsUserScores } from '@/lib/jreviews-user-score';
 import {
   computeAuthenticSummaryState,
   isCountedAuthenticBuyerReview,
+  isReviewEligibleForHistogram,
   reconcileReviewAuthenticDelta,
   sumAuthenticDeltas,
 } from './review-summary-counts';
@@ -1394,15 +1395,20 @@ export default function JReviewsSection({
 
   const effectiveStarCounts = useMemo(() => {
     if (starCountsProp) {
-      if (sessionAddedReviews.length === 0) {
+      const eligibleSessionReviews = sessionAddedReviews.filter(
+        isReviewEligibleForHistogram
+      );
+      if (eligibleSessionReviews.length === 0) {
         return starCountsProp;
       }
       return addReviewStarCounts(
         starCountsProp,
-        computeReviewStarCounts(sessionAddedReviews)
+        computeReviewStarCounts(eligibleSessionReviews)
       );
     }
-    return computeReviewStarCounts(allReviews);
+    return computeReviewStarCounts(
+      allReviews.filter(isReviewEligibleForHistogram)
+    );
   }, [starCountsProp, sessionAddedReviews, allReviews]);
 
   const counts = useMemo(() => {
@@ -1547,7 +1553,9 @@ export default function JReviewsSection({
       userConfidence: bayesianConfidence,
       fallbackAverage: averageRating,
     });
-    const starAnomaly = detectStarDistributionAnomaly(allReviews);
+    const starAnomaly = detectStarDistributionAnomaly(
+      allReviews.filter(isReviewEligibleForHistogram)
+    );
 
     const normalizedUserCriteria = validUserReviews.map((r) => ({
       weight: r.helpfulness_weight,
@@ -1943,6 +1951,7 @@ export default function JReviewsSection({
         params.set('slug', productSlug);
       }
       params.set('star', String(star));
+      params.set('hideFake', 'true');
       params.set('limit', '50');
       const res = await fetch(`/api/v1/rate/reviews?${params.toString()}`, {
         signal: controller.signal,
@@ -1977,18 +1986,15 @@ export default function JReviewsSection({
         typeof payload.nextCursor === 'string' && payload.nextCursor
           ? payload.nextCursor
           : null;
-      const nextTotalVal =
-        typeof payload.totalCount === 'number' &&
-        Number.isFinite(payload.totalCount) &&
-        payload.totalCount >= 0
-          ? payload.totalCount
-          : null;
+      // Star slices request `hideFake=true`, while `payload.totalCount` is
+      // counted pre-`hideFake`, so keep `totalCount: null` to avoid showing a
+      // raw total that contradicts the rating-eligible histogram bar (#4708).
       setStarSlices((prev) => ({
         ...prev,
         [star]: {
           reviews: payload.data ?? [],
           nextCursor: nextCursorVal,
-          totalCount: nextTotalVal,
+          totalCount: null,
           loaded: true,
         },
       }));
@@ -2231,6 +2237,7 @@ export default function JReviewsSection({
       }
       if (targetFilter !== 'all') {
         params.set('star', String(targetFilter));
+        params.set('hideFake', 'true');
       }
       params.set('limit', '50');
       params.set('cursor', cursorToFetch);
@@ -2290,7 +2297,7 @@ export default function JReviewsSection({
                 payload.data ?? []
               ),
               nextCursor: nextCursorVal,
-              totalCount: nextTotalVal ?? existing?.totalCount ?? null,
+              totalCount: null,
               loaded: true,
             },
           };
@@ -2751,6 +2758,7 @@ export default function JReviewsSection({
     displayRating(liveScores.bayesianUser) != null ||
     hasExpertData ||
     effectiveStarCounts.total > 0 ||
+    counts.ignored > 0 ||
     summaryCriteria.length > 0;
   const mostMentionedChips = useMemo(
     () =>

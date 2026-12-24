@@ -36,7 +36,10 @@ import {
   type ExpertCitationItem,
 } from '@/lib/expert-citations';
 import { computeJReviewsUserScores } from '@/lib/jreviews-user-score';
-import { computeAuthenticSummaryState } from './review-summary-counts';
+import {
+  computeAuthenticSummaryState,
+  isReviewEligibleForHistogram,
+} from './review-summary-counts';
 import {
   formatDate,
   formatNumber,
@@ -597,7 +600,8 @@ export default function JReviewsSsrFacade({
     (!v2Enabled || hasRatingCriteria(cleanReviewCategorySlug));
 
   const effectiveStarCounts =
-    starCountsProp ?? computeReviewStarCounts(allReviews);
+    starCountsProp ??
+    computeReviewStarCounts(allReviews.filter(isReviewEligibleForHistogram));
 
   const visibleReviews = allReviews.filter(isVisibleReview);
   const authenticLoaded = visibleReviews.filter(
@@ -711,7 +715,9 @@ export default function JReviewsSsrFacade({
     userConfidence: bayesianConfidence,
     fallbackAverage: averageRating,
   });
-  const starAnomaly = detectStarDistributionAnomaly(allReviews);
+  const starAnomaly = detectStarDistributionAnomaly(
+    allReviews.filter(isReviewEligibleForHistogram)
+  );
 
   const normalizedUserCriteria = validUserReviews.map((r) => ({
     weight: r.helpfulness_weight,
@@ -818,6 +824,7 @@ export default function JReviewsSsrFacade({
     displayRating(shownUserScore) != null ||
     hasExpertData ||
     effectiveStarCounts.total > 0 ||
+    counts.ignored > 0 ||
     summaryCriteria.length > 0;
   const mostMentionedChips = buildMostMentionedChips({
     productPoints,

@@ -2590,6 +2590,26 @@ interface RawReviewFlagRow {
 const REVIEW_SELECT =
   '*, review_flags(*), review_points(kind, criterion_key, body, method)';
 
+/**
+ * Lightweight projection for DB-wide rating-eligible star histogram counts
+ * (DOS/Rate#4708): fetches only the fields needed to evaluate eligibility and
+ * bucket `rating_star` without pulling comments, images, or review_points.
+ */
+const REVIEW_STAR_COUNT_SELECT =
+  'id, rating_star, upvotes, downvotes, report_count, helpfulness_weight, reviewer_type, review_flags(verdict, flag_category, include_in_rating)';
+
+type RawReviewStarCountRow = Pick<
+  RawReviewRow,
+  | 'id'
+  | 'rating_star'
+  | 'upvotes'
+  | 'downvotes'
+  | 'report_count'
+  | 'helpfulness_weight'
+  | 'reviewer_type'
+  | 'review_flags'
+>;
+
 interface RawReviewPointRow {
   kind?: string | null;
   criterion_key?: string | null;
@@ -2836,7 +2856,7 @@ export interface MasterProductReviewsPage {
   totalCount: number;
 }
 
-function mapRawReviewRowToItem(r: RawReviewRow): ReviewItem {
+function resolveRawReviewWeightAndFlag(r: RawReviewStarCountRow) {
   const rawVf = Array.isArray(r.review_flags)
     ? r.review_flags[0]
     : r.review_flags;
@@ -2869,6 +2889,42 @@ function mapRawReviewRowToItem(r: RawReviewRow): ReviewItem {
           verdict,
           includeInRating,
         });
+  const effectiveWeight = includeInRating ? computedWeight : 0;
+  return {
+    vf,
+    verdict,
+    flagCategory,
+    includeInRating,
+    upvotes,
+    downvotes,
+    reports,
+    effectiveWeight,
+  };
+}
+
+/**
+ * Mirrors `mapRawReviewRowToItem` rating eligibility so DB-wide star histogram
+ * counts exclude fake/spam/zero-weight reviews (DOS/Rate#4708).
+ */
+function isRawReviewEligibleForRating(row: RawReviewStarCountRow): boolean {
+  const { includeInRating, effectiveWeight } =
+    resolveRawReviewWeightAndFlag(row);
+  return (
+    includeInRating && Number.isFinite(effectiveWeight) && effectiveWeight > 0
+  );
+}
+
+function mapRawReviewRowToItem(r: RawReviewRow): ReviewItem {
+  const {
+    vf,
+    verdict,
+    flagCategory,
+    includeInRating,
+    upvotes,
+    downvotes,
+    reports,
+    effectiveWeight,
+  } = resolveRawReviewWeightAndFlag(r);
 
   const writerPoints = extractWriterReviewPoints(r.review_points);
   const rawExact = r.rating_exact != null ? Number(r.rating_exact) : Number.NaN;
@@ -2897,7 +2953,7 @@ function mapRawReviewRowToItem(r: RawReviewRow): ReviewItem {
     upvotes,
     downvotes,
     report_count: reports,
-    helpfulness_weight: includeInRating ? computedWeight : 0,
+    helpfulness_weight: effectiveWeight,
     include_in_rating: includeInRating,
     criteria_ratings: r.criteria_ratings || {},
     criteria_version:
@@ -3082,8 +3138,10 @@ async function countMasterProductReviews(
 }
 
 /**
- * Fetches exact DB-wide review counts per star tier (1..5) and total across
- * all listings clustered under a master product plus item-direct community reviews.
+ * Fetches exact DB-wide rating-eligible review counts per star tier (1..5) and
+ * total across all listings clustered under a master product plus item-direct
+ * community reviews (DOS/Rate#4708). Excluded fake/spam and zero-weight reviews
+ * are omitted so the histogram and headline count match the buyer rating set.
  */
 export async function getMasterProductReviewStarCounts(
   masterId: string
@@ -3092,28 +3150,54 @@ export async function getMasterProductReviewStarCounts(
     getListingIdsForMaster(masterId, `listings for master ${masterId}`),
     getItemIdForMaster(masterId, `item id for master ${masterId}`),
   ]);
+  const out: ReviewStarCounts = { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0, total: 0 };
   if (productIds.length === 0 && !itemId) {
-    return { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0, total: 0 };
+    return out;
   }
   const supabase = getRateClient();
   const label = `review star counts for master ${masterId}`;
-  const stars: readonly ReviewStarTier[] = [5, 4, 3, 2, 1];
-  const countsByStar = await Promise.all(
-    stars.map(async (star) => {
-      const count = await countMasterProductReviews(
-        supabase,
-        productIds,
-        label,
-        star,
-        itemId
-      );
-      return [star, count ?? 0] as const;
-    })
-  );
-  const out: ReviewStarCounts = { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0, total: 0 };
-  for (const [star, count] of countsByStar) {
-    out[star] = count;
-    out.total += count;
+  const [listingRows, itemRows] = await Promise.all([
+    productIds.length > 0
+      ? fetchAllRowsInChunks(label, productIds, (chunk, from, to) =>
+          supabase
+            .from('reviews')
+            .select(REVIEW_STAR_COUNT_SELECT, { count: 'exact' })
+            .in('product_id', chunk)
+            .order('id', { ascending: true })
+            .range(from, to)
+        )
+      : Promise.resolve([]),
+    itemId
+      ? fetchAllRows(label, async (from, to) => {
+          const res = await supabase
+            .from('reviews')
+            .select(REVIEW_STAR_COUNT_SELECT, { count: 'exact' })
+            .is('product_id', null)
+            .filter('item_id', 'eq', itemId)
+            .order('id', { ascending: true })
+            .range(from, to);
+          if (res.error && isItemDirectReviewMissingSchemaError(res.error)) {
+            return { data: [], error: null, count: 0 };
+          }
+          return res;
+        })
+      : Promise.resolve([]),
+  ]);
+  const allRows = [
+    ...(listingRows as unknown as RawReviewStarCountRow[]),
+    ...(itemRows as unknown as RawReviewStarCountRow[]),
+  ];
+  const seen = new Set<string>();
+  for (const row of allRows) {
+    if (!row || typeof row.id !== 'string' || !row.id) continue;
+    if (seen.has(row.id)) continue;
+    seen.add(row.id);
+    if (!isRawReviewEligibleForRating(row)) continue;
+    const star = Math.round(Number(row.rating_star));
+    if (star >= 1 && star <= 5) {
+      out[star as ReviewStarTier] += 1;
+      out.total += 1;
+    }
   }
   return out;
 }

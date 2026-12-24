@@ -43,6 +43,24 @@ export function isCountedAuthenticBuyerReview(
 }
 
 /**
+ * Returns whether a review is eligible for the star histogram, headline count,
+ * and star-distribution anomaly check (DOS/Rate#4708). Mirrors server-side
+ * `isRawReviewEligibleForRating` so excluded fake/spam and zero-weight reviews
+ * never inflate histogram bars.
+ */
+export function isReviewEligibleForHistogram(
+  review: AuthenticSummaryReviewLike | null | undefined
+): boolean {
+  if (!review) return false;
+  return (
+    review.include_in_rating === true &&
+    typeof review.helpfulness_weight === 'number' &&
+    Number.isFinite(review.helpfulness_weight) &&
+    review.helpfulness_weight > 0
+  );
+}
+
+/**
  * Computes the idempotent per-review delta (-1, 0, or +1) relative to that
  * review's initial baseline counted status. Because it compares the latest
  * state against a fixed baseline rather than accumulating closure increments,
