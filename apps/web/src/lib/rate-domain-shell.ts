@@ -216,16 +216,20 @@ export function resolveEffectiveReviewCount(
     | undefined
 ): number {
   if (!isPlainRecord(record)) return 0;
-  const rawAuthentic = safeOwnProp(record, 'authentic_review_count');
-  if (typeof rawAuthentic === 'number' && Number.isFinite(rawAuthentic)) {
-    const truncated = Math.trunc(rawAuthentic);
+  const parsedAuthentic = parseFiniteNumericSpec(
+    safeOwnProp(record, 'authentic_review_count')
+  );
+  if (Number.isFinite(parsedAuthentic)) {
+    const truncated = Math.trunc(parsedAuthentic);
     return Number.isSafeInteger(truncated) && truncated > 0
       ? normalizeZero(truncated)
       : 0;
   }
-  const rawTotal = safeOwnProp(record, 'total_reviews');
-  if (typeof rawTotal === 'number' && Number.isFinite(rawTotal)) {
-    const truncated = Math.trunc(rawTotal);
+  const parsedTotal = parseFiniteNumericSpec(
+    safeOwnProp(record, 'total_reviews')
+  );
+  if (Number.isFinite(parsedTotal)) {
+    const truncated = Math.trunc(parsedTotal);
     return Number.isSafeInteger(truncated) && truncated > 0
       ? normalizeZero(truncated)
       : 0;

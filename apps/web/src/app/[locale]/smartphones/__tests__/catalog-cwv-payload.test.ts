@@ -1468,14 +1468,26 @@ function run() {
     0,
     'authentic_review_count=0 must be preserved when ratings/reviews exist even without average_rating'
   );
-  // #4727: explicit authentic_review_count=0 must yield 0 (never leak total_reviews=12)
+  // #4727: explicit authentic_review_count=0 must yield 0 through the full
+  // production pipeline (compactCatalogToolbarRows -> CSV & Markdown exports)
+  // and never leak total_reviews=12.
   assert.equal(
     resolveEffectiveReviewCount(compactedUnratedWithoutAvg),
     0,
     '#4727: explicit authentic_review_count=0 must never fall back to total_reviews'
   );
+  const compactedSpamToolbarRows = compactCatalogToolbarRows(
+    [unratedWithoutAvgRow],
+    { categorySlug: 'smartphones', locale: 'en' }
+  );
+  assert.equal(compactedSpamToolbarRows.length, 1);
+  assert.equal(
+    resolveEffectiveReviewCount(compactedSpamToolbarRows[0]),
+    0,
+    '#4727: compactCatalogToolbarRows must not leak total_reviews=12 when authentic_review_count=0'
+  );
   const spamFilteredCsvRow = buildCatalogCsvRow(
-    toCatalogToolbarRow(compactedUnratedWithoutAvg),
+    compactedSpamToolbarRows[0]!,
     1,
     'smartphones',
     null
@@ -1483,7 +1495,31 @@ function run() {
   assert.equal(
     spamFilteredCsvRow[7],
     '0',
-    '#4727: CSV export authentic review count must be 0 when authentic_review_count=0 and total_reviews=12'
+    '#4727: CSV export authentic review count must be 0 after toolbar compaction when authentic_review_count=0 and total_reviews=12'
+  );
+  const spamFilteredMarkdown = buildCatalogMarkdown(
+    compactedSpamToolbarRows,
+    'Smartphones',
+    () => null,
+    'en',
+    (key) => key,
+    'smartphones'
+  );
+  const spamMdDataLine = spamFilteredMarkdown
+    .split('\n')
+    .find((line) => line.startsWith('| 1 |'));
+  assert.ok(
+    spamMdDataLine,
+    'expected markdown data row for compacted 0/12 item'
+  );
+  const spamMdCols = spamMdDataLine
+    .split('|')
+    .map((c) => c.trim())
+    .filter(Boolean);
+  assert.equal(
+    spamMdCols[5],
+    '0',
+    '#4727: Markdown export authentic review count must be 0 after toolbar compaction when authentic_review_count=0 and total_reviews=12'
   );
 
   // Variant keys up to 256 chars must remain distinct (no 64-char collision truncation)

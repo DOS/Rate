@@ -152,7 +152,7 @@ export interface PublicBusinessListing {
   readonly item_thumbnail: string | null;
   readonly average_rating: number | null;
   readonly user_rating_weighted: number | null;
-  readonly authentic_review_count: number;
+  readonly authentic_review_count: number | null;
   readonly total_reviews: number;
   readonly min_price: number | null;
   readonly public_href: string | null;

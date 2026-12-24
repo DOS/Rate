@@ -896,7 +896,7 @@ async function main(): Promise<void> {
           item_entity_type: 'organization',
           user_rating_weighted: 0,
           average_rating: 4.2,
-          authentic_review_count: null as unknown as number,
+          authentic_review_count: null,
           total_reviews: 12,
         }),
       ],
