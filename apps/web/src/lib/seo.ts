@@ -4976,6 +4976,10 @@ export function buildReviewerProfileJsonLd(input: ReviewerProfileJsonLdInput) {
         )
       : undefined;
 
+  const speakable = buildSpeakableSpecification(
+    safeBio ? ['h1', '[data-speakable="reviewer-bio"]'] : ['h1']
+  );
+
   const profilePageNode = {
     '@type': 'ProfilePage' as const,
     '@id': `${canonicalUrl}#webpage`,
@@ -4989,6 +4993,7 @@ export function buildReviewerProfileJsonLd(input: ReviewerProfileJsonLdInput) {
     ...(breadcrumb?.['@id']
       ? { breadcrumb: { '@id': breadcrumb['@id'] } }
       : {}),
+    ...(speakable ? { speakable } : {}),
     mainEntity: { '@id': entityId },
   };
 
