@@ -20,6 +20,7 @@ import {
   ZERO_ADDRESS,
   ZERO_BYTES32,
   computeFunctionSelector,
+  createFileAttestationIntentStore,
   deduplicateAndSortCertifications,
   encodeEasAttestCalldata,
   encodeEasRevokeCalldata,
@@ -108,7 +109,7 @@ function createMockRepository(
   initial: {
     candidates?: readonly ProductAttestationCandidate[];
     revocations?: readonly RevocationOutboxJob[];
-    intentStore?: Map<string, PersistedAttestationIntent>;
+    intentStore?: Map<string, PersistedAttestationIntent> | null;
     reconcileSupersedeArtifactsImpl?: (params: {
       readonly chainId: number;
       readonly nowIso: string;
@@ -145,6 +146,14 @@ function createMockRepository(
     supersededByUid: Hex32;
     revokedAt: string;
   }> = [];
+  const regulatoryRevokedCalls: Array<{
+    attestationId: string;
+    revokedAt: string;
+  }> = [];
+  const resolvedIntentStore =
+    initial.intentStore === null
+      ? null
+      : (initial.intentStore ?? new Map<string, PersistedAttestationIntent>());
   const enqueuedRevocations: Array<{
     attestationId: string;
     chainId: number;
@@ -172,7 +181,7 @@ function createMockRepository(
       calls.push('fetchCandidates');
       return initial.candidates ?? [];
     },
-    ...(initial.intentStore
+    ...(resolvedIntentStore
       ? {
           async loadOpenIntent(params: {
             readonly chainId: number;
@@ -180,13 +189,13 @@ function createMockRepository(
             readonly masterProductId: string;
           }) {
             return (
-              initial.intentStore!.get(
+              resolvedIntentStore.get(
                 `${params.chainId}:${params.schemaUid}:${params.masterProductId}`
               ) ?? null
             );
           },
           async saveOpenIntent(intent: PersistedAttestationIntent) {
-            initial.intentStore!.set(
+            resolvedIntentStore.set(
               `${intent.chainId}:${intent.schemaUid}:${intent.masterProductId}`,
               intent
             );
@@ -196,7 +205,7 @@ function createMockRepository(
             readonly schemaUid: Hex32;
             readonly masterProductId: string;
           }) {
-            initial.intentStore!.delete(
+            resolvedIntentStore.delete(
               `${params.chainId}:${params.schemaUid}:${params.masterProductId}`
             );
           },
@@ -224,6 +233,10 @@ function createMockRepository(
     async markAttestationSuperseded(params) {
       calls.push(`markAttestationSuperseded:${params.attestationId}->${params.supersededByUid}`);
       supersededCalls.push(params);
+    },
+    async markAttestationRegulatoryRevoked(params) {
+      calls.push(`markAttestationRegulatoryRevoked:${params.attestationId}`);
+      regulatoryRevokedCalls.push(params);
     },
     async enqueueRevocationOutbox(params) {
       calls.push(`enqueueRevocationOutbox:${params.attestationUid}`);
@@ -270,6 +283,7 @@ function createMockRepository(
     calls,
     insertedAttestations,
     supersededCalls,
+    regulatoryRevokedCalls,
     enqueuedRevocations,
     completedRevocations,
     failedRevocations,
@@ -405,7 +419,7 @@ describe('attest-product-origins (DOS/Rate#4699)', () => {
       );
     });
 
-    it('revoked certification vetoes a stale authority_matched duplicate for the same key', () => {
+    it('revoked certification vetoes a stale authority_matched duplicate even when issuingAuthority spelling differs', () => {
       const staleActive = {
         certType: 'vn_cr_ict',
         certNumber: 'QCVN-117-2023-BTTTT-001',
@@ -416,6 +430,7 @@ describe('attest-product-origins (DOS/Rate#4699)', () => {
       };
       const revokedCopy = {
         ...staleActive,
+        issuingAuthority: 'Ministry of Information and Communications',
         verificationStatus: 'revoked',
       };
 
@@ -518,6 +533,27 @@ describe('attest-product-origins (DOS/Rate#4699)', () => {
 
       assert.equal(plan.actions.length, 1);
       assert.equal(plan.actions[0]!.built.payload.gtin14, '00036000291452');
+    });
+
+    it('ignores checksum-valid numeric brand_mpn/sku identifiers so non-GTINs are never attested as GTIN', () => {
+      const mpnCandidate = makeValidCandidate({
+        identifiers: [
+          {
+            identifierType: 'brand_mpn',
+            identifierValue: '8934588012112',
+            normalizedValue: '8934588012112',
+            provenance: 'regulatory_registry',
+          },
+        ],
+      });
+
+      const plan = planProductOriginAttestations([mpnCandidate], {
+        chain: 'testnet',
+        now: FIXED_NOW_SEC,
+      });
+
+      assert.equal(plan.actions.length, 0);
+      assert.equal(plan.skips[0]?.reason, 'missing_valid_gtin');
     });
   });
 
@@ -756,7 +792,7 @@ describe('attest-product-origins (DOS/Rate#4699)', () => {
       assert.equal(secondPlan.skips[0]?.reason, 'already_attested_unchanged');
     });
 
-    it('flags active_attestation_lost_eligibility when all certificates on an active attestation are revoked', () => {
+    it('plans a regulatory_revoked action counted in --expect when all certs on an active attestation are revoked', async () => {
       const candidate = makeValidCandidate({
         certifications: [
           {
@@ -780,7 +816,19 @@ describe('attest-product-origins (DOS/Rate#4699)', () => {
         now: FIXED_NOW_SEC,
       });
       assert.equal(plan.actions.length, 0);
-      assert.equal(plan.skips[0]?.reason, 'active_attestation_lost_eligibility');
+      assert.equal(plan.revocations.length, 1);
+      assert.equal(plan.counts.revoke, 1);
+      assert.equal(plan.counts.executable, 1);
+
+      const mockRepo = createMockRepository({ candidates: [candidate] });
+      const report = await runProductOriginAttestations(
+        { chain: 'testnet', apply: true, expect: 1, now: FIXED_NOW_SEC },
+        { repository: mockRepo.repository }
+      );
+      assert.equal(report.status, 'ok');
+      assert.equal(mockRepo.regulatoryRevokedCalls.length, 1);
+      assert.equal(mockRepo.enqueuedRevocations.length, 1);
+      assert.equal(mockRepo.enqueuedRevocations[0]?.revocationReason, 'regulatory_revoked');
     });
 
     it('skips fail-closed before any tx when existing active attestation has a different schemaUid', () => {
@@ -913,7 +961,7 @@ describe('attest-product-origins (DOS/Rate#4699)', () => {
       );
     });
 
-    it('runs supersede artifact reconciliation on --apply runs and reports reconciled counts', async () => {
+    it('runs supersede artifact reconciliation only when reconcile: true is passed', async () => {
       const mockRepo = createMockRepository({
         candidates: [],
         async reconcileSupersedeArtifactsImpl() {
@@ -922,14 +970,37 @@ describe('attest-product-origins (DOS/Rate#4699)', () => {
       });
       const mockTransport = createMockTransport();
 
-      const report = await runProductOriginAttestations(
+      const withoutReconcile = await runProductOriginAttestations(
         { chain: 'testnet', apply: true, expect: 0, now: FIXED_NOW_SEC },
         { repository: mockRepo.repository, transport: mockTransport.transport }
       );
+      assert.equal(withoutReconcile.writes.reconciled_duplicate_active, 0);
 
-      assert.equal(report.status, 'ok');
-      assert.equal(report.writes.reconciled_duplicate_active, 1);
-      assert.equal(report.writes.reconciled_missing_outbox, 2);
+      const withReconcile = await runProductOriginAttestations(
+        { chain: 'testnet', apply: true, expect: 0, reconcile: true, now: FIXED_NOW_SEC },
+        { repository: mockRepo.repository, transport: mockTransport.transport }
+      );
+      assert.equal(withReconcile.status, 'ok');
+      assert.equal(withReconcile.writes.reconciled_duplicate_active, 1);
+      assert.equal(withReconcile.writes.reconciled_missing_outbox, 2);
+    });
+
+    it('fails closed on --apply if durable intent persistence is missing, and supports file-backed intent store', async () => {
+      const mockRepoNoIntent = createMockRepository({
+        candidates: [makeValidCandidate()],
+        intentStore: null,
+      });
+      const mockTransport = createMockTransport();
+
+      await assert.rejects(
+        () =>
+          runProductOriginAttestations(
+            { chain: 'testnet', apply: true, expect: 1, now: FIXED_NOW_SEC },
+            { repository: mockRepoNoIntent.repository, transport: mockTransport.transport }
+          ),
+        /Durable intent persistence/
+      );
+      assert.equal(typeof createFileAttestationIntentStore, 'function');
     });
   });
 

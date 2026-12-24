@@ -157,11 +157,14 @@ const IDENTIFIER_TYPE_PRIORITY: Readonly<Record<string, number>> = {
   ean8: 1,
 };
 
+const GTIN_IDENTIFIER_TYPES: ReadonlySet<string> = new Set(Object.keys(IDENTIFIER_TYPE_PRIORITY));
+
 const KNOWN_CLI_FLAGS: ReadonlySet<string> = new Set([
   '--help',
   '-h',
   '--apply',
   '--drain-revocations',
+  '--reconcile',
   '--compact',
   '--chain',
   '--expect',
@@ -171,6 +174,7 @@ const KNOWN_CLI_FLAGS: ReadonlySet<string> = new Set([
   '--category',
   '--dos-org-id',
   '--schema-uid',
+  '--intent-store',
   '--json-out',
 ]);
 
@@ -183,6 +187,7 @@ const KNOWN_CLI_FLAG_PREFIXES: readonly string[] = [
   '--category=',
   '--dos-org-id=',
   '--schema-uid=',
+  '--intent-store=',
   '--json-out=',
 ];
 
@@ -300,6 +305,18 @@ export interface PlannedAttestationSkip {
   readonly errorCode?: string;
 }
 
+export interface PlannedAttestationRevokeAction {
+  readonly kind: 'revoke';
+  readonly masterProductId: string;
+  readonly slug: string;
+  readonly revocationReason: 'regulatory_revoked';
+  readonly target: {
+    readonly attestationId: string;
+    readonly attestationUid: Hex32;
+    readonly schemaUid: Hex32;
+  };
+}
+
 export interface ProductAttestationPlan {
   readonly chain: DosChainNetworkName;
   readonly chainId: DosChainId;
@@ -307,11 +324,13 @@ export interface ProductAttestationPlan {
   readonly schemaUid: Hex32 | null;
   readonly totalCandidates: number;
   readonly actions: readonly PlannedAttestationAction[];
+  readonly revocations: readonly PlannedAttestationRevokeAction[];
   readonly skips: readonly PlannedAttestationSkip[];
   readonly counts: {
     readonly total: number;
     readonly attest: number;
     readonly supersede: number;
+    readonly revoke: number;
     readonly executable: number;
     readonly skip_unchanged: number;
     readonly skip_zero_pii: number;
@@ -434,6 +453,10 @@ export interface OriginAttestationRepository {
     readonly supersededByUid: Hex32;
     readonly revokedAt: string;
   }) => Promise<void>;
+  readonly markAttestationRegulatoryRevoked?: (params: {
+    readonly attestationId: string;
+    readonly revokedAt: string;
+  }) => Promise<void>;
   readonly enqueueRevocationOutbox: (params: {
     readonly attestationId: string;
     readonly chainId: DosChainId;
@@ -486,6 +509,7 @@ export interface PlanProductAttestationsOptions {
 export interface RunProductAttestationsOptions extends PlanProductAttestationsOptions {
   readonly apply?: boolean;
   readonly expect?: number | null;
+  readonly reconcile?: boolean;
   readonly limit?: number;
   readonly afterId?: string | null;
   readonly onlySlugs?: readonly string[];
@@ -504,17 +528,22 @@ export interface RunRevocationDrainOptions {
 }
 
 export interface AttestationExecutionRecord {
-  readonly kind: 'attest' | 'supersede';
+  readonly kind: 'attest' | 'supersede' | 'revoke';
   readonly masterProductId: string;
   readonly slug: string;
   readonly attestationUid: Hex32;
-  readonly txHash: Hex32;
-  readonly evidenceBundleHash: Hex32;
+  readonly txHash?: Hex32;
+  readonly evidenceBundleHash?: Hex32;
   readonly supersededUid?: Hex32;
 }
 
 export type AttestationExecutionFailureStage =
-  'chain_tx' | 'insert_attestation' | 'mark_superseded' | 'enqueue_revocation';
+  | 'intent_store'
+  | 'chain_tx'
+  | 'insert_attestation'
+  | 'mark_superseded'
+  | 'mark_regulatory_revoked'
+  | 'enqueue_revocation';
 
 export interface AttestationExecutionFailure {
   readonly masterProductId: string;
@@ -638,8 +667,10 @@ export type AttestCliArgsResult =
       readonly afterId: string | null;
       readonly categorySlug: string | null;
       readonly drainRevocations: boolean;
+      readonly reconcile: boolean;
       readonly dosOrgId: string | null;
       readonly schemaUid: Hex32 | null;
+      readonly intentStorePath: string | null;
       readonly jsonOutPath: string | null;
       readonly compact: boolean;
     }
@@ -651,6 +682,7 @@ export type AttestCliArgsResult =
 export interface AttestOriginCliDependencies {
   readonly createRepository?: (options: {
     readonly apply: boolean;
+    readonly intentStorePath?: string | null;
   }) => Promise<OriginAttestationRepository>;
   readonly createTransport?: (options: {
     readonly chain: DosChainNetworkName;
@@ -1041,8 +1073,21 @@ function compareCertificationPriority(
 export function deduplicateAndSortCertifications(
   certifications: readonly ProductCertificationInput[]
 ): readonly OriginAttestationCertificationInput[] {
+  // First pass: collect `(certType, upper(certNumber))` keys with ANY revoked row
+  // (matches DB unique index `(anchor, cert_type, upper(trim(cert_number)))` so
+  // different authority spellings on master vs item rows cannot bypass revocation).
+  const revokedVetoKeys = new Set<string>();
+  for (const cert of certifications) {
+    if (!cert || typeof cert !== 'object') continue;
+    const status =
+      typeof cert.verificationStatus === 'string' ? cert.verificationStatus.trim() : '';
+    if (status !== 'revoked') continue;
+    const certType = typeof cert.certType === 'string' ? cert.certType.trim() : '';
+    const certNumber = typeof cert.certNumber === 'string' ? cert.certNumber.trim() : '';
+    revokedVetoKeys.add(`${certType}|${certNumber.toUpperCase()}`);
+  }
+
   const byKey = new Map<string, ProductCertificationInput>();
-  const revokedKeys = new Set<string>();
 
   for (const cert of certifications) {
     if (!cert || typeof cert !== 'object') continue;
@@ -1052,15 +1097,13 @@ export function deduplicateAndSortCertifications(
       typeof cert.issuingAuthority === 'string' ? cert.issuingAuthority.trim() : '';
     const status =
       typeof cert.verificationStatus === 'string' ? cert.verificationStatus.trim() : '';
-    const key = `${certType}|${certNumber.toUpperCase()}|${issuingAuthority.toUpperCase()}`;
+    const vetoKey = `${certType}|${certNumber.toUpperCase()}`;
+    const key = `${vetoKey}|${issuingAuthority.toUpperCase()}`;
 
-    if (status === 'revoked') {
-      revokedKeys.add(key);
-      byKey.set(key, cert);
-      continue;
-    }
-
-    if (revokedKeys.has(key)) {
+    if (revokedVetoKeys.has(vetoKey)) {
+      if (status === 'revoked') {
+        byKey.set(vetoKey, cert);
+      }
       continue;
     }
 
@@ -1108,6 +1151,7 @@ function selectBestEligibleGtin14(
 
   for (const id of identifiers) {
     if (!id || typeof id !== 'object') continue;
+    if (!GTIN_IDENTIFIER_TYPES.has(id.identifierType)) continue;
     const raw = id.normalizedValue || id.identifierValue;
     const check = normalizeGtinQuery(raw);
     if (!check.ok) continue;
@@ -1151,14 +1195,16 @@ function sanitizeIdentifiersForZeroPiiScan(
 ): readonly Record<string, unknown>[] {
   return identifiers.map(id => {
     const raw = id.normalizedValue || id.identifierValue;
-    const check = normalizeGtinQuery(raw);
-    if (check.ok) {
-      return {
-        identifierType: id.identifierType,
-        gtin14: check.normalized.padStart(14, '0'),
-        provenance: id.provenance,
-        ...(id.countryOfOrigin ? { countryOfOrigin: id.countryOfOrigin } : {}),
-      };
+    if (GTIN_IDENTIFIER_TYPES.has(id.identifierType)) {
+      const check = normalizeGtinQuery(raw);
+      if (check.ok) {
+        return {
+          identifierType: id.identifierType,
+          gtin14: check.normalized.padStart(14, '0'),
+          provenance: id.provenance,
+          ...(id.countryOfOrigin ? { countryOfOrigin: id.countryOfOrigin } : {}),
+        };
+      }
     }
     return {
       identifierType: id.identifierType,
@@ -1193,10 +1239,12 @@ export function planProductOriginAttestations(
   const renewalLeadSeconds = options.renewalLeadSeconds ?? DEFAULT_RENEWAL_LEAD_SECONDS;
 
   const actions: PlannedAttestationAction[] = [];
+  const revocations: PlannedAttestationRevokeAction[] = [];
   const skips: PlannedAttestationSkip[] = [];
 
   let attestCount = 0;
   let supersedeCount = 0;
+  let revokeCount = 0;
   let skipUnchanged = 0;
   let skipZeroPii = 0;
   let skipIneligible = 0;
@@ -1301,11 +1349,30 @@ export function planProductOriginAttestations(
     });
 
     if (eligibleCerts.length === 0) {
+      const existingActive = candidate.existingActiveAttestation;
       const hasSameChainActive =
-        candidate.existingActiveAttestation !== null &&
-        candidate.existingActiveAttestation !== undefined &&
-        candidate.existingActiveAttestation.status === 'active' &&
-        candidate.existingActiveAttestation.chainId === config.chainId;
+        existingActive !== null &&
+        existingActive !== undefined &&
+        existingActive.status === 'active' &&
+        existingActive.chainId === config.chainId;
+      const hasRevokedCert = dedupedCerts.some(c => c.verificationStatus === 'revoked');
+
+      if (hasSameChainActive && hasRevokedCert) {
+        revocations.push({
+          kind: 'revoke',
+          masterProductId: masterId,
+          slug,
+          revocationReason: 'regulatory_revoked',
+          target: {
+            attestationId: existingActive.id,
+            attestationUid: existingActive.attestationUid,
+            schemaUid: existingActive.schemaUid,
+          },
+        });
+        revokeCount += 1;
+        continue;
+      }
+
       skips.push({
         masterProductId: masterId,
         slug,
@@ -1533,12 +1600,14 @@ export function planProductOriginAttestations(
     schemaUid,
     totalCandidates: sortedCandidates.length,
     actions,
+    revocations,
     skips,
     counts: {
       total: sortedCandidates.length,
       attest: attestCount,
       supersede: supersedeCount,
-      executable: actions.length,
+      revoke: revokeCount,
+      executable: actions.length + revocations.length,
       skip_unchanged: skipUnchanged,
       skip_zero_pii: skipZeroPii,
       skip_ineligible: skipIneligible,
@@ -1630,11 +1699,12 @@ export async function runProductOriginAttestations(
   }
 
   // Guard 1: --expect <n> is mandatory and must match exact planned executable count.
+  const plannedExecutableCount = plan.actions.length + plan.revocations.length;
   if (options.expect === undefined || options.expect === null) {
-    throw new AttestationExpectMismatchError('attest', null, plan.actions.length);
+    throw new AttestationExpectMismatchError('attest', null, plannedExecutableCount);
   }
-  if (options.expect !== plan.actions.length) {
-    throw new AttestationExpectMismatchError('attest', options.expect, plan.actions.length);
+  if (options.expect !== plannedExecutableCount) {
+    throw new AttestationExpectMismatchError('attest', options.expect, plannedExecutableCount);
   }
 
   // Guard 2: Schema UID must be pinned/configured before submitting any on-chain tx.
@@ -1645,13 +1715,25 @@ export async function runProductOriginAttestations(
     );
   }
 
-  if (!deps.transport) {
+  if (plan.actions.length > 0 && !deps.transport) {
     throw new Error('DosChainAttestationTransport is required when --apply is enabled');
+  }
+
+  // Guard 3: Durable intent store is mandatory when --apply will submit attestations.
+  if (
+    plan.actions.length > 0 &&
+    (!deps.repository.loadOpenIntent ||
+      !deps.repository.saveOpenIntent ||
+      !deps.repository.clearOpenIntent)
+  ) {
+    throw new Error(
+      'Durable intent persistence (loadOpenIntent/saveOpenIntent/clearOpenIntent) is required when --apply submits attestations'
+    );
   }
 
   let reconciledDuplicateActive = 0;
   let reconciledMissingOutbox = 0;
-  if (deps.repository.reconcileSupersedeArtifacts) {
+  if (options.reconcile === true && deps.repository.reconcileSupersedeArtifacts) {
     const rec = await deps.repository.reconcileSupersedeArtifacts({
       chainId: config.chainId,
       nowIso,
@@ -1680,24 +1762,28 @@ export async function runProductOriginAttestations(
         encodedData: action.encodedData,
       });
 
-    // Replay persisted open intent if one matches this product & contentFingerprint
-    // (guarantees exact idempotencyKey + calldata + JCS bytes across retries at later `now`).
-    let activeIntent: PersistedAttestationIntent = {
-      chainId: config.chainId,
-      schemaUid,
-      masterProductId: action.masterProductId,
-      contentFingerprint: action.contentFingerprint,
-      idempotencyKey: action.idempotencyKey,
-      evidenceBundleHash: action.built.payload.certBundleHash,
-      canonicalJcsJson: action.built.canonicalJcsJson,
-      expirationTime: action.built.easHeader.expirationTime,
-      encodedData: action.encodedData,
-      calldata: defaultCalldata,
-      payload: action.built.payload,
-    };
+    let stage: AttestationExecutionFailureStage = 'intent_store';
+    let confirmedUid: Hex32 | undefined;
+    let confirmedTxHash: Hex32 | undefined;
 
-    if (deps.repository.loadOpenIntent) {
-      const existingIntent = await deps.repository.loadOpenIntent({
+    try {
+      // Replay persisted open intent if one matches this product & contentFingerprint
+      // (guarantees exact idempotencyKey + calldata + JCS bytes across retries at later `now`).
+      let activeIntent: PersistedAttestationIntent = {
+        chainId: config.chainId,
+        schemaUid,
+        masterProductId: action.masterProductId,
+        contentFingerprint: action.contentFingerprint,
+        idempotencyKey: action.idempotencyKey,
+        evidenceBundleHash: action.built.payload.certBundleHash,
+        canonicalJcsJson: action.built.canonicalJcsJson,
+        expirationTime: action.built.easHeader.expirationTime,
+        encodedData: action.encodedData,
+        calldata: defaultCalldata,
+        payload: action.built.payload,
+      };
+
+      const existingIntent = await deps.repository.loadOpenIntent!({
         chainId: config.chainId,
         schemaUid,
         masterProductId: action.masterProductId,
@@ -1709,18 +1795,11 @@ export async function runProductOriginAttestations(
       ) {
         activeIntent = existingIntent;
       }
-    }
 
-    if (deps.repository.saveOpenIntent) {
-      await deps.repository.saveOpenIntent(activeIntent);
-    }
+      await deps.repository.saveOpenIntent!(activeIntent);
 
-    let stage: AttestationExecutionFailureStage = 'chain_tx';
-    let confirmedUid: Hex32 | undefined;
-    let confirmedTxHash: Hex32 | undefined;
-
-    try {
-      const receipt = await deps.transport.attest({
+      stage = 'chain_tx';
+      const receipt = await deps.transport!.attest({
         chainId: config.chainId,
         contractAddress: config.contracts.DOSAttester,
         schemaUid,
@@ -1782,13 +1861,11 @@ export async function runProductOriginAttestations(
         revocationsEnqueued += 1;
       }
 
-      if (deps.repository.clearOpenIntent) {
-        await deps.repository.clearOpenIntent({
-          chainId: config.chainId,
-          schemaUid,
-          masterProductId: action.masterProductId,
-        });
-      }
+      await deps.repository.clearOpenIntent!({
+        chainId: config.chainId,
+        schemaUid,
+        masterProductId: action.masterProductId,
+      });
 
       executed.push({
         kind: action.kind,
@@ -1807,6 +1884,42 @@ export async function runProductOriginAttestations(
         message: sanitizeAttestationErrorMessage(err, deps.secretsToRedact),
         ...(confirmedUid ? { attestationUid: confirmedUid } : {}),
         ...(confirmedTxHash ? { txHash: confirmedTxHash } : {}),
+      });
+    }
+  }
+
+  for (const rev of plan.revocations) {
+    let stage: AttestationExecutionFailureStage = 'mark_regulatory_revoked';
+    try {
+      if (deps.repository.markAttestationRegulatoryRevoked) {
+        await deps.repository.markAttestationRegulatoryRevoked({
+          attestationId: rev.target.attestationId,
+          revokedAt: nowIso,
+        });
+      }
+      stage = 'enqueue_revocation';
+      await deps.repository.enqueueRevocationOutbox({
+        attestationId: rev.target.attestationId,
+        chainId: config.chainId,
+        schemaUid: rev.target.schemaUid,
+        attestationUid: rev.target.attestationUid,
+        revocationReason: 'regulatory_revoked',
+        evidenceHash: null,
+      });
+      revocationsEnqueued += 1;
+      executed.push({
+        kind: 'revoke',
+        masterProductId: rev.masterProductId,
+        slug: rev.slug,
+        attestationUid: rev.target.attestationUid,
+      });
+    } catch (err) {
+      failures.push({
+        masterProductId: rev.masterProductId,
+        slug: rev.slug,
+        stage,
+        message: sanitizeAttestationErrorMessage(err, deps.secretsToRedact),
+        attestationUid: rev.target.attestationUid,
       });
     }
   }
@@ -2091,6 +2204,71 @@ export async function runRevocationOutboxDrain(
   };
 }
 
+export interface AttestationIntentStore {
+  readonly loadOpenIntent: (params: {
+    readonly chainId: DosChainId;
+    readonly schemaUid: Hex32;
+    readonly masterProductId: string;
+  }) => Promise<PersistedAttestationIntent | null>;
+  readonly saveOpenIntent: (intent: PersistedAttestationIntent) => Promise<void>;
+  readonly clearOpenIntent: (params: {
+    readonly chainId: DosChainId;
+    readonly schemaUid: Hex32;
+    readonly masterProductId: string;
+  }) => Promise<void>;
+}
+
+/**
+ * Durable local atomic-rename JSON intent store for `--apply` retries so
+ * post-tx DB failures or relayer timeouts replay the exact same
+ * `idempotencyKey`, `calldata`, and `canonicalJcsJson` without requiring any
+ * extra shared-database DDL table.
+ */
+export function createFileAttestationIntentStore(filePath: string): AttestationIntentStore {
+  const resolved = path.resolve(filePath);
+  const keyOf = (chainId: DosChainId, schemaUid: Hex32, masterProductId: string): string =>
+    `${chainId}:${schemaUid.toLowerCase()}:${masterProductId.toLowerCase()}`;
+
+  const readAll = (): Record<string, PersistedAttestationIntent> => {
+    try {
+      if (!fs.existsSync(resolved)) return {};
+      const raw = fs.readFileSync(resolved, 'utf8');
+      if (!raw.trim()) return {};
+      const parsed = JSON.parse(raw) as Record<string, PersistedAttestationIntent>;
+      return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+    } catch {
+      return {};
+    }
+  };
+
+  const writeAll = (data: Record<string, PersistedAttestationIntent>): void => {
+    fs.mkdirSync(path.dirname(resolved), { recursive: true });
+    const tmpPath = `${resolved}.${process.pid}.tmp`;
+    fs.writeFileSync(tmpPath, `${JSON.stringify(data, null, 2)}\n`, 'utf8');
+    fs.renameSync(tmpPath, resolved);
+  };
+
+  return {
+    async loadOpenIntent(params) {
+      const all = readAll();
+      return all[keyOf(params.chainId, params.schemaUid, params.masterProductId)] ?? null;
+    },
+    async saveOpenIntent(intent) {
+      const all = readAll();
+      all[keyOf(intent.chainId, intent.schemaUid, intent.masterProductId)] = intent;
+      writeAll(all);
+    },
+    async clearOpenIntent(params) {
+      const all = readAll();
+      const k = keyOf(params.chainId, params.schemaUid, params.masterProductId);
+      if (k in all) {
+        delete all[k];
+        writeAll(all);
+      }
+    },
+  };
+}
+
 // =============================================================================
 // Supabase Repository Adapter (`rate.*`)
 // =============================================================================
@@ -2104,11 +2282,18 @@ function chunkArray<T>(items: readonly T[], chunkSize: number): T[][] {
 }
 
 export function createSupabaseOriginAttestationRepository(
-  client: SupabaseClient
+  client: SupabaseClient,
+  options: { readonly intentStore?: AttestationIntentStore } = {}
 ): OriginAttestationRepository {
   const rateDb: RateSupabaseClient = scopeSupabaseToRate(client);
+  const intentStore =
+    options.intentStore ??
+    createFileAttestationIntentStore(path.resolve(process.cwd(), '.dos-chain-attest-intents.json'));
 
   return {
+    loadOpenIntent: params => intentStore.loadOpenIntent(params),
+    saveOpenIntent: intent => intentStore.saveOpenIntent(intent),
+    clearOpenIntent: params => intentStore.clearOpenIntent(params),
     async fetchCandidates(options) {
       let categoryId: string | null = null;
       if (options.categorySlug) {
@@ -2343,6 +2528,23 @@ export function createSupabaseOriginAttestationRepository(
       }
     },
 
+    async markAttestationRegulatoryRevoked(params) {
+      const { error } = await rateDb
+        .from('product_attestations')
+        .update({
+          status: 'regulatory_revoked',
+          revocation_reason: 'regulatory_revoked',
+          revoked_at: params.revokedAt,
+          superseded_by_uid: null,
+        })
+        .eq('id', params.attestationId);
+      if (error) {
+        throw new Error(
+          `Failed to mark attestation ${params.attestationId} regulatory_revoked: ${error.message}`
+        );
+      }
+    },
+
     async enqueueRevocationOutbox(params) {
       const { error } = await rateDb.from('product_attestation_revocation_outbox').insert({
         attestation_id: params.attestationId,
@@ -2406,9 +2608,12 @@ export function createSupabaseOriginAttestationRepository(
           })
           .eq('id', String(row.id))
           .eq('status', 'active');
-        if (!supErr) {
-          duplicateActiveSuperseded += 1;
+        if (supErr) {
+          throw new Error(
+            `Reconcile failed marking duplicate active row ${String(row.id)} superseded: ${supErr.message}`
+          );
         }
+        duplicateActiveSuperseded += 1;
       }
 
       // 2. Heal any `superseded` rows that lack an outbox revocation job.
@@ -2458,6 +2663,11 @@ export function createSupabaseOriginAttestationRepository(
               evidence_hash: evidenceHash,
               status: 'pending',
             });
+          if (insErr && !insErr.message.includes('duplicate key')) {
+            throw new Error(
+              `Reconcile failed enqueuing outbox for ${attestationUid}: ${insErr.message}`
+            );
+          }
           if (!insErr) {
             missingOutboxEnqueued += 1;
           }
@@ -2586,6 +2796,7 @@ export function createSupabaseOriginAttestationRepository(
 
 async function createDefaultSupabaseRepository(options: {
   readonly apply: boolean;
+  readonly intentStorePath?: string | null;
 }): Promise<OriginAttestationRepository> {
   const rawUrl = process.env.SUPABASE_URL || process.env.NEXT_PUBLIC_SUPABASE_URL || '';
   const secretKey = (
@@ -2610,7 +2821,10 @@ async function createDefaultSupabaseRepository(options: {
   const { url } = resolveBackfillSupabaseTarget(rawUrl);
   const { createClient } = await import('@supabase/supabase-js');
   const client = createClient(url, key, { auth: { persistSession: false } });
-  return createSupabaseOriginAttestationRepository(client);
+  const intentStore = options.intentStorePath
+    ? createFileAttestationIntentStore(options.intentStorePath)
+    : undefined;
+  return createSupabaseOriginAttestationRepository(client, { intentStore });
 }
 
 /**
@@ -2760,8 +2974,10 @@ export function parseOriginAttestCliArgs(argv: readonly string[]): AttestCliArgs
   let afterId: string | null = null;
   let categorySlug: string | null = null;
   let drainRevocations = false;
+  let reconcile = false;
   let dosOrgId: string | null = null;
   let schemaUid: Hex32 | null = null;
+  let intentStorePath: string | null = null;
   let jsonOutPath: string | null = null;
   let compact = false;
 
@@ -2820,6 +3036,12 @@ export function parseOriginAttestCliArgs(argv: readonly string[]): AttestCliArgs
       }
       seen.add('--drain-revocations');
       drainRevocations = true;
+      continue;
+    }
+    if (arg === '--reconcile') {
+      if (seen.has('--reconcile')) return { ok: false, error: '--reconcile must not be repeated' };
+      seen.add('--reconcile');
+      reconcile = true;
       continue;
     }
     if (arg === '--compact') {
@@ -2926,6 +3148,17 @@ export function parseOriginAttestCliArgs(argv: readonly string[]): AttestCliArgs
       i = parsed.nextIndex;
       continue;
     }
+    if (arg === '--intent-store' || arg.startsWith('--intent-store=')) {
+      if (seen.has('--intent-store')) {
+        return { ok: false, error: '--intent-store must not be repeated' };
+      }
+      const parsed = readFlagValue(arg, '--intent-store', i);
+      if (!parsed.ok) return parsed;
+      seen.add('--intent-store');
+      intentStorePath = parsed.value;
+      i = parsed.nextIndex;
+      continue;
+    }
     if (arg === '--json-out' || arg.startsWith('--json-out=')) {
       if (seen.has('--json-out')) return { ok: false, error: '--json-out must not be repeated' };
       const parsed = readFlagValue(arg, '--json-out', i);
@@ -2965,8 +3198,10 @@ export function parseOriginAttestCliArgs(argv: readonly string[]): AttestCliArgs
     afterId,
     categorySlug,
     drainRevocations,
+    reconcile,
     dosOrgId,
     schemaUid,
+    intentStorePath,
     jsonOutPath,
     compact,
   };
@@ -3038,7 +3273,10 @@ export async function runOriginAttestCli(
     }
   }
 
-  const repository = await createRepository({ apply: parsed.apply });
+  const repository = await createRepository({
+    apply: parsed.apply,
+    intentStorePath: parsed.intentStorePath,
+  });
   const transport = parsed.apply
     ? await createTransport({ chain: parsed.chain, apply: true })
     : undefined;
@@ -3075,6 +3313,7 @@ export async function runOriginAttestCli(
         chain: parsed.chain,
         apply: parsed.apply,
         expect: parsed.expect,
+        reconcile: parsed.reconcile,
         limit: parsed.limit,
         afterId: parsed.afterId,
         onlySlugs: parsed.onlySlugs,
