@@ -1330,6 +1330,8 @@ export function planProductOriginAttestations(
     const activeCitesRevoked =
       hasActiveOnChainPreCheck &&
       activeAttestationCitesRevokedCert(existingPreCheck, candidateRevokedVetoKeys);
+    const hasParsedStoredBundle =
+      hasActiveOnChainPreCheck && Boolean(existingPreCheck.canonicalJcsBytes?.trim());
 
     const pushSkipOrRevoke = (reason: AttestationSkipReason, errorCode?: string): void => {
       if (hasActiveOnChainPreCheck && activeCitesRevoked) {
@@ -1376,7 +1378,12 @@ export function planProductOriginAttestations(
         }
         return true;
       });
-      if (preHasRevoked && !preHasEligible) {
+      // When stored JCS bytes are available, only trigger regulatory_revoked if the
+      // active attestation actually cited a revoked cert; fall back to preHasRevoked
+      // only when stored JCS bytes are absent.
+      const shouldRevokePreCheck =
+        !preHasEligible && (hasParsedStoredBundle ? activeCitesRevoked : preHasRevoked);
+      if (shouldRevokePreCheck) {
         revocations.push({
           kind: 'revoke',
           masterProductId: masterId,
@@ -1876,8 +1883,15 @@ export async function runProductOriginAttestations(
     let attestationsSuperseded = 0;
     let revocationsEnqueued = 0;
 
-    // Surface unresolved open intents on skipped products as explicit failures
-    // so an interrupted attest followed by cert revocation is never silently ignored.
+    // Surface unresolved open intents on skipped or revoked products (auto-clearing
+    // intents whose evidenceBundleHash is already recorded on the active DB row).
+    const activeHashByMaster = new Map<string, Hex32>();
+    for (const c of candidates) {
+      const active = c.existingActiveAttestation;
+      if (active && active.status === 'active' && active.chainId === config.chainId) {
+        activeHashByMaster.set(c.masterProductId.trim().toLowerCase(), active.evidenceBundleHash);
+      }
+    }
     if (deps.repository.listOpenIntents) {
       const openIntents = await deps.repository.listOpenIntents({
         chainId: config.chainId,
@@ -1885,8 +1899,22 @@ export async function runProductOriginAttestations(
       });
       const plannedMasterIds = new Set(plan.actions.map(a => a.masterProductId));
       const skippedByMaster = new Map(plan.skips.map(s => [s.masterProductId, s]));
+      const revokedByMaster = new Map(plan.revocations.map(r => [r.masterProductId, r]));
       for (const openIntent of openIntents) {
         if (plannedMasterIds.has(openIntent.masterProductId)) continue;
+        const dbHash = activeHashByMaster.get(openIntent.masterProductId);
+        if (
+          dbHash &&
+          dbHash.toLowerCase() === openIntent.evidenceBundleHash.toLowerCase() &&
+          deps.repository.clearOpenIntent
+        ) {
+          await deps.repository.clearOpenIntent({
+            chainId: config.chainId,
+            schemaUid,
+            masterProductId: openIntent.masterProductId,
+          });
+          continue;
+        }
         const skipped = skippedByMaster.get(openIntent.masterProductId);
         if (skipped) {
           failures.push({
@@ -1894,6 +1922,16 @@ export async function runProductOriginAttestations(
             slug: skipped.slug,
             stage: 'intent_store',
             message: `Unresolved open intent exists for skipped product (${skipped.reason}, key ${openIntent.idempotencyKey}); resolve before skipping`,
+          });
+          continue;
+        }
+        const rev = revokedByMaster.get(openIntent.masterProductId);
+        if (rev) {
+          failures.push({
+            masterProductId: openIntent.masterProductId,
+            slug: rev.slug,
+            stage: 'intent_store',
+            message: `Unresolved open intent exists for revoked product (key ${openIntent.idempotencyKey}); reconcile orphaned on-chain mint`,
           });
         }
       }
@@ -1962,9 +2000,65 @@ export async function runProductOriginAttestations(
           ) {
             activeIntent = existingIntent;
           } else {
-            throw new Error(
-              `Unresolved open intent exists for ${action.masterProductId} (key ${existingIntent.idempotencyKey}, hash ${existingIntent.evidenceBundleHash}); resolve before submitting a new attestation`
-            );
+            // Recovery path when evidence changed or intent neared expiry after a prior
+            // failed insert: if --reconcile is set, replay the stale intent by its exact
+            // stored key to persist its confirmed receipt and clear it before continuing;
+            // otherwise fail closed (never silently overwrite an unresolved intent).
+            if (options.reconcile === true) {
+              const recoveredReceipt = await deps.transport!.attest({
+                chainId: config.chainId,
+                contractAddress: config.contracts.DOSAttester,
+                schemaUid,
+                recipient,
+                expirationTime: existingIntent.expirationTime,
+                revocable: true,
+                refUid: existingIntent.refUid,
+                encodedData: existingIntent.encodedData,
+                calldata: existingIntent.calldata,
+                idempotencyKey: existingIntent.idempotencyKey,
+                payload: existingIntent.payload,
+              });
+              chainTxSubmitted += 1;
+              const recUid = normalizeHex32(recoveredReceipt.attestationUid);
+              const recTx = normalizeHex32(recoveredReceipt.txHash);
+              if (!recUid || !recTx) {
+                throw new Error(
+                  'Recovery replay returned invalid 32-byte attestationUid or txHash'
+                );
+              }
+              try {
+                await deps.repository.insertAttestation({
+                  master_product_id: action.masterProductId,
+                  chain_id: config.chainId,
+                  schema_uid: schemaUid,
+                  attestation_uid: recUid,
+                  evidence_bundle_hash: existingIntent.evidenceBundleHash,
+                  canonical_jcs_bytes: existingIntent.canonicalJcsJson,
+                  tx_hash: recTx,
+                  verifier_tier: existingIntent.payload.verifierTier,
+                  active_cert_count: existingIntent.payload.activeCertCount,
+                  status: 'active',
+                  expires_at: new Date(existingIntent.expirationTime * 1000).toISOString(),
+                });
+                attestationsInserted += 1;
+              } catch (insErr) {
+                const msg = insErr instanceof Error ? insErr.message : String(insErr);
+                if (!msg.includes('duplicate key')) {
+                  throw insErr;
+                }
+              }
+              await deps.repository.clearOpenIntent!({
+                chainId: config.chainId,
+                schemaUid,
+                masterProductId: action.masterProductId,
+              });
+              activeIntent = buildNewIntent();
+              await deps.repository.saveOpenIntent!(activeIntent);
+            } else {
+              throw new Error(
+                `Unresolved open intent exists for ${action.masterProductId} (key ${existingIntent.idempotencyKey}, hash ${existingIntent.evidenceBundleHash}); re-run with --reconcile to resolve before submitting a new attestation`
+              );
+            }
           }
         } else {
           activeIntent = buildNewIntent();
@@ -2465,45 +2559,23 @@ export function createFileAttestationIntentStore(filePath: string): AttestationI
   return {
     async acquireRunLock() {
       fs.mkdirSync(path.dirname(resolved), { recursive: true });
-      const tryCreateLock = (): number => fs.openSync(lockPath, 'wx');
       let fd: number;
       try {
-        fd = tryCreateLock();
+        fd = fs.openSync(lockPath, 'wx');
       } catch (err) {
         if ((err as NodeJS.ErrnoException)?.code !== 'EEXIST') {
           throw err;
         }
-        // Check whether the PID recorded in the lockfile is still alive; reclaim stale dead-PID lock.
-        let holderPid: number | null = null;
+        let holderInfo = 'unknown PID';
         try {
           const firstLine = fs.readFileSync(lockPath, 'utf8').split('\n')[0]?.trim() ?? '';
-          const parsedPid = Number(firstLine);
-          if (Number.isSafeInteger(parsedPid) && parsedPid > 0) {
-            holderPid = parsedPid;
-          }
+          if (firstLine) holderInfo = `PID ${firstLine}`;
         } catch {
-          holderPid = null;
+          // Keep default holderInfo.
         }
-        let isAlive = true;
-        if (holderPid !== null) {
-          try {
-            process.kill(holderPid, 0);
-            isAlive = true;
-          } catch (killErr) {
-            isAlive = (killErr as NodeJS.ErrnoException)?.code !== 'ESRCH';
-          }
-        }
-        if (isAlive) {
-          throw new Error(
-            `Another --apply process holds the intent store lock (${path.basename(lockPath)}); refusing concurrent run`
-          );
-        }
-        try {
-          fs.unlinkSync(lockPath);
-        } catch {
-          // Ignore race if another process removed it.
-        }
-        fd = tryCreateLock();
+        throw new Error(
+          `Intent store lock (${path.basename(lockPath)}, ${holderInfo}) already exists; refusing concurrent run (remove stale lock manually if holder crashed)`
+        );
       }
       try {
         fs.writeFileSync(fd, `${process.pid}\n${new Date().toISOString()}\n`, 'utf8');
@@ -2612,7 +2684,7 @@ export function createSupabaseOriginAttestationRepository(
         const pageSize = Math.min(remaining, DB_PAGE_SIZE);
         let q = rateDb
           .from('master_products')
-          .select('id,slug,entity_type,status,category_id')
+          .select('id,slug,entity_type,status,category_id,item_id')
           .order('id', { ascending: true })
           .range(offset, offset + pageSize - 1);
 
@@ -2645,11 +2717,48 @@ export function createSupabaseOriginAttestationRepository(
       }
 
       const masterIds = masters.map(m => String(m.id));
+      const masterIdsByItemId = new Map<string, string[]>();
+      for (const m of masters) {
+        if (typeof m.item_id === 'string' && m.item_id.trim()) {
+          const itemId = m.item_id.trim();
+          const list = masterIdsByItemId.get(itemId) ?? [];
+          list.push(String(m.id));
+          masterIdsByItemId.set(itemId, list);
+        }
+      }
       const profilesByMaster = new Map<string, ProductOriginProfileInput>();
       const identifiersByMaster = new Map<string, ProductIdentifierInput[]>();
       const certsByMaster = new Map<string, ProductCertificationInput[]>();
+      const seenCertRowIdsByMaster = new Map<string, Set<string>>();
       const activeAttestByMaster = new Map<string, ExistingActiveAttestation>();
       const latestUidByMaster = new Map<string, Hex32>();
+
+      const pushCertRowForMaster = (mid: string, row: Record<string, unknown>): void => {
+        const rowId = typeof row.id === 'string' ? row.id : '';
+        if (rowId) {
+          let seen = seenCertRowIdsByMaster.get(mid);
+          if (!seen) {
+            seen = new Set<string>();
+            seenCertRowIdsByMaster.set(mid, seen);
+          }
+          if (seen.has(rowId)) return;
+          seen.add(rowId);
+        }
+        const list = certsByMaster.get(mid) ?? [];
+        list.push({
+          certType: String(row.cert_type ?? ''),
+          certNumber: String(row.cert_number ?? ''),
+          issuingAuthority: String(row.issuing_authority ?? ''),
+          verificationStatus: String(row.verification_status ?? 'format_valid'),
+          provenance: String(row.provenance ?? 'open_catalog'),
+          holderName: typeof row.holder_name === 'string' ? row.holder_name : null,
+          issuedAt: typeof row.issued_at === 'string' ? row.issued_at : null,
+          expiresAt: typeof row.expires_at === 'string' ? row.expires_at : null,
+          officialLookupUrl:
+            typeof row.official_lookup_url === 'string' ? row.official_lookup_url : null,
+        });
+        certsByMaster.set(mid, list);
+      };
 
       for (const idChunk of chunkArray(masterIds, DB_IN_CHUNK_SIZE)) {
         const [profilesRows, identifierRows, certRows, attestRows] = await Promise.all([
@@ -2683,7 +2792,7 @@ export function createSupabaseOriginAttestationRepository(
               rateDb
                 .from('product_certifications')
                 .select(
-                  'id,master_product_id,cert_type,cert_number,issuing_authority,verification_status,provenance,holder_name,issued_at,expires_at,official_lookup_url'
+                  'id,master_product_id,item_id,cert_type,cert_number,issuing_authority,verification_status,provenance,holder_name,issued_at,expires_at,official_lookup_url'
                 )
                 .in('master_product_id', idChunk)
                 .order('id', { ascending: true })
@@ -2735,21 +2844,7 @@ export function createSupabaseOriginAttestationRepository(
 
         for (const row of certRows) {
           if (typeof row.master_product_id !== 'string') continue;
-          const mid = row.master_product_id;
-          const list = certsByMaster.get(mid) ?? [];
-          list.push({
-            certType: String(row.cert_type ?? ''),
-            certNumber: String(row.cert_number ?? ''),
-            issuingAuthority: String(row.issuing_authority ?? ''),
-            verificationStatus: String(row.verification_status ?? 'format_valid'),
-            provenance: String(row.provenance ?? 'open_catalog'),
-            holderName: typeof row.holder_name === 'string' ? row.holder_name : null,
-            issuedAt: typeof row.issued_at === 'string' ? row.issued_at : null,
-            expiresAt: typeof row.expires_at === 'string' ? row.expires_at : null,
-            officialLookupUrl:
-              typeof row.official_lookup_url === 'string' ? row.official_lookup_url : null,
-          });
-          certsByMaster.set(mid, list);
+          pushCertRowForMaster(row.master_product_id, row);
         }
 
         for (const row of attestRows) {
@@ -2773,6 +2868,33 @@ export function createSupabaseOriginAttestationRepository(
             status: String(row.status),
             expiresAt: typeof row.expires_at === 'string' ? row.expires_at : null,
           });
+        }
+      }
+
+      // Also fetch item_id-anchored certifications so item-level revocations veto
+      // stale master-level active rows (matching web read path).
+      const uniqueItemIds = [...masterIdsByItemId.keys()];
+      for (const itemChunk of chunkArray(uniqueItemIds, DB_IN_CHUNK_SIZE)) {
+        const itemCertRows = await fetchAllPages<Record<string, unknown>>(
+          'product_certifications_by_item',
+          (from, to) =>
+            rateDb
+              .from('product_certifications')
+              .select(
+                'id,master_product_id,item_id,cert_type,cert_number,issuing_authority,verification_status,provenance,holder_name,issued_at,expires_at,official_lookup_url'
+              )
+              .in('item_id', itemChunk)
+              .order('id', { ascending: true })
+              .range(from, to),
+          DB_PAGE_SIZE
+        );
+        for (const row of itemCertRows) {
+          if (typeof row.item_id !== 'string') continue;
+          const linkedMasters = masterIdsByItemId.get(row.item_id);
+          if (!linkedMasters) continue;
+          for (const mid of linkedMasters) {
+            pushCertRowForMaster(mid, row);
+          }
         }
       }
 
@@ -2900,6 +3022,8 @@ export function createSupabaseOriginAttestationRepository(
       );
 
       if (revokedRows.length > 0) {
+        // Count only active/completed outbox jobs so terminally `failed` jobs
+        // (e.g. after a long DOSAttester pause) can be requeued by --reconcile.
         const outboxRows = await fetchAllPages<Record<string, unknown>>(
           'plan_reconcile_outbox_existing',
           (from, to) =>
@@ -2907,6 +3031,7 @@ export function createSupabaseOriginAttestationRepository(
               .from('product_attestation_revocation_outbox')
               .select('attestation_id')
               .eq('chain_id', params.chainId)
+              .in('status', ['pending', 'processing', 'completed'])
               .order('id', { ascending: true })
               .range(from, to),
           DB_PAGE_SIZE
@@ -2995,6 +3120,8 @@ export function createSupabaseOriginAttestationRepository(
       );
 
       if (revokedRows.length > 0) {
+        // Count only active/completed outbox jobs so terminally `failed` jobs
+        // can be requeued cleanly alongside historical failed rows.
         const outboxRows = await fetchAllPages<Record<string, unknown>>(
           'reconcile_outbox_existing',
           (from, to) =>
@@ -3002,6 +3129,7 @@ export function createSupabaseOriginAttestationRepository(
               .from('product_attestation_revocation_outbox')
               .select('attestation_id')
               .eq('chain_id', params.chainId)
+              .in('status', ['pending', 'processing', 'completed'])
               .order('id', { ascending: true })
               .range(from, to),
           DB_PAGE_SIZE
