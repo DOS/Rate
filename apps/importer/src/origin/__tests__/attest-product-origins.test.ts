@@ -35,9 +35,11 @@ import {
   type EasAttestTxRequest,
   type EasRevokeTxRequest,
   type OriginAttestationRepository,
+  type PersistedAttestationIntent,
   type ProductAttestationCandidate,
   type ProductAttestationDbInsertRow,
   type RevocationOutboxJob,
+  type SupersedeReconciliationResult,
 } from '../attest-product-origins.js';
 
 const FIXED_NOW_SEC = 1_800_000_000; // 2027-01-15T08:00:00Z
@@ -106,12 +108,20 @@ function createMockRepository(
   initial: {
     candidates?: readonly ProductAttestationCandidate[];
     revocations?: readonly RevocationOutboxJob[];
+    intentStore?: Map<string, PersistedAttestationIntent>;
+    reconcileSupersedeArtifactsImpl?: (params: {
+      readonly chainId: number;
+      readonly nowIso: string;
+    }) => Promise<SupersedeReconciliationResult>;
     insertAttestationImpl?: (
       row: ProductAttestationDbInsertRow
     ) => Promise<{ readonly id: string }>;
     claimPendingRevocationImpl?: (params: {
       readonly id: string;
+      readonly expectedStatus: 'pending' | 'processing';
+      readonly expectedAttemptCount: number;
       readonly nowIso: string;
+      readonly staleProcessingBeforeIso: string;
     }) => Promise<boolean>;
     markRevocationCompletedImpl?: (params: {
       readonly id: string;
@@ -162,6 +172,47 @@ function createMockRepository(
       calls.push('fetchCandidates');
       return initial.candidates ?? [];
     },
+    ...(initial.intentStore
+      ? {
+          async loadOpenIntent(params: {
+            readonly chainId: number;
+            readonly schemaUid: Hex32;
+            readonly masterProductId: string;
+          }) {
+            return (
+              initial.intentStore!.get(
+                `${params.chainId}:${params.schemaUid}:${params.masterProductId}`
+              ) ?? null
+            );
+          },
+          async saveOpenIntent(intent: PersistedAttestationIntent) {
+            initial.intentStore!.set(
+              `${intent.chainId}:${intent.schemaUid}:${intent.masterProductId}`,
+              intent
+            );
+          },
+          async clearOpenIntent(params: {
+            readonly chainId: number;
+            readonly schemaUid: Hex32;
+            readonly masterProductId: string;
+          }) {
+            initial.intentStore!.delete(
+              `${params.chainId}:${params.schemaUid}:${params.masterProductId}`
+            );
+          },
+        }
+      : {}),
+    ...(initial.reconcileSupersedeArtifactsImpl
+      ? {
+          async reconcileSupersedeArtifacts(params: {
+            readonly chainId: number;
+            readonly nowIso: string;
+          }) {
+            calls.push('reconcileSupersedeArtifacts');
+            return initial.reconcileSupersedeArtifactsImpl!(params);
+          },
+        }
+      : {}),
     async insertAttestation(row) {
       calls.push(`insertAttestation:${row.attestation_uid}`);
       if (initial.insertAttestationImpl) {
@@ -184,7 +235,13 @@ function createMockRepository(
     },
     ...(initial.claimPendingRevocationImpl
       ? {
-          async claimPendingRevocation(params: { readonly id: string; readonly nowIso: string }) {
+          async claimPendingRevocation(params: {
+            readonly id: string;
+            readonly expectedStatus: 'pending' | 'processing';
+            readonly expectedAttemptCount: number;
+            readonly nowIso: string;
+            readonly staleProcessingBeforeIso: string;
+          }) {
             calls.push(`claimPendingRevocation:${params.id}`);
             return initial.claimPendingRevocationImpl!(params);
           },
@@ -662,6 +719,70 @@ describe('attest-product-origins (DOS/Rate#4699)', () => {
       assert.equal(plan.actions[0]!.kind, 'supersede');
     });
 
+    it('does NOT loop-renew when expiry is bounded by a certificate expiring in 2 days', () => {
+      const shortCertCandidate = makeValidCandidate({
+        certifications: [
+          {
+            ...makeValidCandidate().certifications[0]!,
+            expiresAt: '2027-01-17',
+          },
+        ],
+      });
+      const firstPlan = planProductOriginAttestations([shortCertCandidate], {
+        chain: 'testnet',
+        now: FIXED_NOW_SEC,
+      });
+      const builtAtT0 = firstPlan.actions[0]!.built;
+
+      const withActive = makeValidCandidate({
+        certifications: shortCertCandidate.certifications,
+        existingActiveAttestation: {
+          id: ATTEST_ID_OLD,
+          attestationUid: UID_OLD,
+          chainId: 3939,
+          schemaUid: TESTNET_SCHEMA_UID,
+          evidenceBundleHash: builtAtT0.payload.certBundleHash,
+          canonicalJcsBytes: builtAtT0.canonicalJcsJson,
+          status: 'active',
+          expiresAt: new Date(builtAtT0.easHeader.expirationTime * 1000).toISOString(),
+        },
+      });
+
+      const secondPlan = planProductOriginAttestations([withActive], {
+        chain: 'testnet',
+        now: FIXED_NOW_SEC + 3600,
+      });
+      assert.equal(secondPlan.actions.length, 0);
+      assert.equal(secondPlan.skips[0]?.reason, 'already_attested_unchanged');
+    });
+
+    it('flags active_attestation_lost_eligibility when all certificates on an active attestation are revoked', () => {
+      const candidate = makeValidCandidate({
+        certifications: [
+          {
+            ...makeValidCandidate().certifications[0]!,
+            verificationStatus: 'revoked',
+          },
+        ],
+        existingActiveAttestation: {
+          id: ATTEST_ID_OLD,
+          attestationUid: UID_OLD,
+          chainId: 3939,
+          schemaUid: TESTNET_SCHEMA_UID,
+          evidenceBundleHash: '0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+          status: 'active',
+          expiresAt: '2028-06-01T23:59:59.000Z',
+        },
+      });
+
+      const plan = planProductOriginAttestations([candidate], {
+        chain: 'testnet',
+        now: FIXED_NOW_SEC,
+      });
+      assert.equal(plan.actions.length, 0);
+      assert.equal(plan.skips[0]?.reason, 'active_attestation_lost_eligibility');
+    });
+
     it('skips fail-closed before any tx when existing active attestation has a different schemaUid', () => {
       const candidate = makeValidCandidate({
         existingActiveAttestation: {
@@ -749,6 +870,66 @@ describe('attest-product-origins (DOS/Rate#4699)', () => {
       assert.equal(report.failures[0]?.stage, 'insert_attestation');
       assert.equal(report.failures[0]?.attestationUid, UID_NEW_1);
       assert.equal(report.failures[0]?.txHash, TX_HASH_1);
+    });
+
+    it('replays exact persisted intent (idempotencyKey, calldata, JCS bytes) on rerun at later now after failed insert', async () => {
+      const intentStore = new Map<string, PersistedAttestationIntent>();
+      let shouldFailInsert = true;
+      const mockRepo = createMockRepository({
+        candidates: [makeValidCandidate()],
+        intentStore,
+        async insertAttestationImpl(row) {
+          if (shouldFailInsert) {
+            throw new Error('transient DB reset');
+          }
+          mockRepo.insertedAttestations.push(row);
+          return { id: 'inserted-retry-1' };
+        },
+      });
+      const mockTransport = createMockTransport();
+
+      const firstReport = await runProductOriginAttestations(
+        { chain: 'testnet', apply: true, expect: 1, now: FIXED_NOW_SEC },
+        { repository: mockRepo.repository, transport: mockTransport.transport }
+      );
+      assert.equal(firstReport.status, 'partial_failure');
+      assert.equal(intentStore.size, 1);
+
+      shouldFailInsert = false;
+      const secondReport = await runProductOriginAttestations(
+        { chain: 'testnet', apply: true, expect: 1, now: FIXED_NOW_SEC + 3600 },
+        { repository: mockRepo.repository, transport: mockTransport.transport }
+      );
+      assert.equal(secondReport.status, 'ok');
+      assert.equal(intentStore.size, 0);
+      assert.equal(mockTransport.attestRequests.length, 2);
+      assert.equal(
+        mockTransport.attestRequests[0]!.idempotencyKey,
+        mockTransport.attestRequests[1]!.idempotencyKey
+      );
+      assert.equal(
+        mockTransport.attestRequests[0]!.calldata,
+        mockTransport.attestRequests[1]!.calldata
+      );
+    });
+
+    it('runs supersede artifact reconciliation on --apply runs and reports reconciled counts', async () => {
+      const mockRepo = createMockRepository({
+        candidates: [],
+        async reconcileSupersedeArtifactsImpl() {
+          return { duplicateActiveSuperseded: 1, missingOutboxEnqueued: 2 };
+        },
+      });
+      const mockTransport = createMockTransport();
+
+      const report = await runProductOriginAttestations(
+        { chain: 'testnet', apply: true, expect: 0, now: FIXED_NOW_SEC },
+        { repository: mockRepo.repository, transport: mockTransport.transport }
+      );
+
+      assert.equal(report.status, 'ok');
+      assert.equal(report.writes.reconciled_duplicate_active, 1);
+      assert.equal(report.writes.reconciled_missing_outbox, 2);
     });
   });
 
@@ -913,6 +1094,48 @@ describe('attest-product-origins (DOS/Rate#4699)', () => {
       assert.equal(mockRepo.failedRevocations[0]?.status, 'failed');
       assert.equal(mockRepo.failedRevocations[0]?.attemptCount, 10);
     });
+
+    it('reclaims stale processing jobs, guards claim errors per job, and reports real processing status if failure write fails', async () => {
+      const staleJob = makeOutboxJob({
+        id: OUTBOX_ID_1,
+        status: 'processing',
+        attemptCount: 1,
+      });
+      const failWriteJob = makeOutboxJob({
+        id: OUTBOX_ID_2,
+        attestationUid: UID_NEW_1,
+        status: 'pending',
+        attemptCount: 0,
+      });
+
+      const mockRepo = createMockRepository({
+        revocations: [staleJob, failWriteJob],
+        async claimPendingRevocationImpl() {
+          return true;
+        },
+        async recordRevocationFailureImpl() {
+          throw new Error('DB outage during failure write');
+        },
+      });
+      const mockTransport = createMockTransport({
+        async revokeImpl(req) {
+          if (req.attestationUid === UID_OLD) {
+            return { txHash: TX_HASH_REVOKE };
+          }
+          throw new Error('RPC timeout');
+        },
+      });
+
+      const report = await runRevocationOutboxDrain(
+        { chain: 'testnet', apply: true, expect: 2, now: FIXED_NOW_SEC },
+        { repository: mockRepo.repository, transport: mockTransport.transport }
+      );
+
+      assert.equal(report.status, 'partial_failure');
+      assert.equal(report.counts.completed, 1);
+      assert.equal(report.failures.length, 1);
+      assert.equal(report.failures[0]?.status, 'processing');
+    });
   });
 
   describe('EAS ABI encoding helpers', () => {
@@ -969,6 +1192,8 @@ describe('attest-product-origins (DOS/Rate#4699)', () => {
         'slug-a,slug-b',
         '--limit',
         '25',
+        '--after-id',
+        MASTER_ID_1,
         '--category',
         'smartphones',
         '--apply',
@@ -980,6 +1205,7 @@ describe('attest-product-origins (DOS/Rate#4699)', () => {
         assert.equal(validApply.chain, 'mainnet');
         assert.deepEqual(validApply.onlySlugs, ['slug-a', 'slug-b']);
         assert.equal(validApply.limit, 25);
+        assert.equal(validApply.afterId, MASTER_ID_1);
         assert.equal(validApply.categorySlug, 'smartphones');
         assert.equal(validApply.apply, true);
         assert.equal(validApply.expect, 2);
