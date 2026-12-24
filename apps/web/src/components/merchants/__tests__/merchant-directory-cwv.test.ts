@@ -15,6 +15,9 @@ import MerchantDirectoryExplorer, {
   CURATED_HIGHLIGHTS_LIMIT,
   type MerchantDirectoryExplorerItem,
 } from '../MerchantDirectoryExplorer';
+import { toPublicMerchantDirectoryPage } from '@/app/[locale]/merchants/page';
+import type { MerchantSummary } from '@/lib/rate-domain';
+import { MERCHANT_INITIAL_SSR_SIZE } from '@/lib/merchant-directory';
 
 const testDir = dirname(fileURLToPath(import.meta.url));
 const webSrcDir = resolve(testDir, '../../..');
@@ -522,6 +525,169 @@ describe('/merchants MerchantDirectoryExplorer CWV LCP priority and screen conta
     assert.match(pageSrc, /\bbuildSummaryItemListNode\b/);
     assert.match(pageSrc, /<JsonLd\b/);
     assert.doesNotMatch(pageSrc, /\bssr\s*:\s*false\b/);
+  });
+
+  it('projects toPublicMerchantDirectoryPage with strict allowlist, measurable Flight byte reduction, and exact SSR parity (DOS/Rate#4751)', () => {
+    const rawItems = Array.from(
+      { length: MERCHANT_INITIAL_SSR_SIZE },
+      (_, idx) => {
+        const base = makeMerchant(idx, {
+          review_risk_breakdown:
+            idx % 3 === 0
+              ? {
+                  total_reviews: 0,
+                  authentic_count: 0,
+                  coin_spam_count: 0,
+                  seeding_fake_count: 0,
+                  sabotage_or_bombing_count: 0,
+                  suspicious_ratio_pct: 0,
+                }
+              : {
+                  total_reviews: 120 + idx,
+                  authentic_count: 100 + idx,
+                  coin_spam_count: 12,
+                  seeding_fake_count: 8,
+                  sabotage_or_bombing_count: 2,
+                  suspicious_ratio_pct: 17,
+                },
+          dosafe_risk_known: idx % 4 !== 0,
+          dosafe_risk_score: idx % 4 === 0 ? 0 : 8 + idx,
+          review_risk_score: idx % 3 === 0 ? 4 : 10 + idx,
+        });
+        return {
+          ...base,
+          created_at: '2025-01-15T10:20:30.000Z',
+          updated_at: '2026-12-20T08:00:00.000Z',
+          external_id: `ext-platform-merchant-${idx + 1}`,
+          metadata: {
+            crawler_source: 'shopee-v4-shop-api',
+            raw_html_hash: `sha256:${'a'.repeat(64)}`,
+            internal_notes: 'Internal crawler telemetry blob never shown in UI',
+          },
+          internal_audit_blob: 'x'.repeat(240),
+        } as unknown as MerchantSummary;
+      }
+    );
+
+    const rawPage = {
+      items: rawItems,
+      matched: 250,
+      offset: 0,
+      extra_page_debug: 'should-be-stripped',
+    };
+    const publicPage = toPublicMerchantDirectoryPage(rawPage);
+
+    assert.deepEqual(
+      Object.keys(publicPage).sort(),
+      ['items', 'matched', 'offset'],
+      'toPublicMerchantDirectoryPage must project strictly { items, matched, offset }'
+    );
+    assert.equal(publicPage.matched, 250);
+    assert.equal(publicPage.offset, 0);
+    assert.equal(publicPage.items.length, MERCHANT_INITIAL_SSR_SIZE);
+
+    const rawBytes = Buffer.byteLength(JSON.stringify(rawPage), 'utf8');
+    const projectedBytes = Buffer.byteLength(
+      JSON.stringify(publicPage),
+      'utf8'
+    );
+    const reductionPct = ((rawBytes - projectedBytes) / rawBytes) * 100;
+    assert.ok(
+      reductionPct >= 45,
+      `Expected >=45% RSC Flight byte reduction on 15 merchant rows, got ${reductionPct.toFixed(1)}% (${rawBytes}B -> ${projectedBytes}B)`
+    );
+
+    const forbiddenKeys = [
+      'created_at',
+      'updated_at',
+      'metadata',
+      'external_id',
+      'location',
+      'slug',
+      'dosafe_risk_known',
+      'internal_audit_blob',
+    ] as const;
+
+    publicPage.items.forEach((item, idx) => {
+      const rec = item as unknown as Record<string, unknown>;
+      for (const forbidden of forbiddenKeys) {
+        assert.equal(
+          Object.hasOwn(rec, forbidden),
+          false,
+          `Projected merchant[${idx}] must strip "${forbidden}"`
+        );
+      }
+
+      if (idx % 4 === 0) {
+        assert.equal(item.dosafe_risk_score, null);
+      } else {
+        assert.equal(item.dosafe_risk_score, 8 + idx);
+      }
+
+      if (idx % 3 === 0) {
+        assert.equal(item.review_risk_score, null);
+        assert.equal(
+          Object.hasOwn(rec, 'review_risk_breakdown'),
+          false,
+          `Unreviewed merchant[${idx}] must omit review_risk_breakdown`
+        );
+      } else {
+        assert.equal(item.review_risk_score, 10 + idx);
+        assert.deepEqual(item.review_risk_breakdown, {
+          total_reviews: 120 + idx,
+          authentic_count: 100 + idx,
+          coin_spam_count: 12,
+          seeding_fake_count: 8,
+        });
+      }
+    });
+
+    // Exact SSR HTML parity in MerchantDirectoryExplorer across vi and en.
+    for (const locale of ['vi', 'en'] as const) {
+      const rawHtml = renderDirectory(
+        rawItems.map((m) => ({
+          ...(m as unknown as MerchantDirectoryExplorerItem),
+          dosafe_risk_score:
+            m.dosafe_risk_known === false ? null : m.dosafe_risk_score,
+          review_risk_score:
+            m.review_risk_breakdown.total_reviews > 0
+              ? m.review_risk_score
+              : null,
+        })),
+        { locale, matched: 250 }
+      );
+      const projectedHtml = renderDirectory(publicPage.items, {
+        locale,
+        matched: publicPage.matched,
+      });
+      assert.equal(
+        projectedHtml,
+        rawHtml,
+        `${locale}: MerchantDirectoryExplorer SSR HTML must match byte-for-byte after allowlist projection`
+      );
+    }
+
+    // Source guard: toPublicMerchantDirectoryPage must not spread ...pub or ...page.
+    const pageSrc = readFileSync(merchantsPagePath, 'utf8');
+    const fnStart = pageSrc.indexOf(
+      'export function toPublicMerchantDirectoryPage('
+    );
+    const fnEnd = pageSrc.indexOf(
+      'export default async function MerchantsDirectoryPage(',
+      fnStart
+    );
+    assert.ok(fnStart > 0 && fnEnd > fnStart);
+    const fnBody = pageSrc.slice(fnStart, fnEnd);
+    assert.equal(
+      fnBody.includes('...pub'),
+      false,
+      'toPublicMerchantDirectoryPage must not spread ...pub'
+    );
+    assert.equal(
+      fnBody.includes('...page'),
+      false,
+      'toPublicMerchantDirectoryPage must not spread ...page'
+    );
   });
 
   it('contains zero em-dashes or en-dashes across all touched files', () => {

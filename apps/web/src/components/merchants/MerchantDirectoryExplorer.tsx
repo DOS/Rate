@@ -20,6 +20,7 @@ import {
   getPopulatedMarketplacePlatforms,
   merchantDirectoryFilterParams,
   type MerchantDirectoryFilters,
+  type MerchantDirectoryReviewRiskBreakdown,
   type MerchantDirectorySummary,
   type MerchantRiskTier,
   type MerchantSeedingTier,
@@ -849,8 +850,24 @@ export function formatMerchantDirectoryPriceRange(
 
 export type MerchantDirectoryExplorerItem = Omit<
   MerchantSummary,
-  'dosafe_risk_score' | 'review_risk_score' | 'dosafe_risk_known'
+  | 'dosafe_risk_score'
+  | 'review_risk_score'
+  | 'dosafe_risk_known'
+  | 'slug'
+  | 'url'
+  | 'location'
+  | 'min_price'
+  | 'max_price'
+  | 'review_risk_breakdown'
+  | 'updated_at'
 > & {
+  slug?: string | null;
+  url?: string | null;
+  location?: string | null;
+  min_price?: number | null;
+  max_price?: number | null;
+  review_risk_breakdown?: MerchantDirectoryReviewRiskBreakdown | null;
+  updated_at?: string | null;
   dosafe_risk_score: number | null;
   review_risk_score: number | null;
   dosafe_risk_known?: boolean;

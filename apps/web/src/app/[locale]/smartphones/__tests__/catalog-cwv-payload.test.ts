@@ -38,9 +38,7 @@ import {
   compactCatalogSidebarCategories,
   compactCatalogToolbarRadar,
   compactCatalogToolbarRows,
-  MAX_CATALOG_CARD_DESCRIPTION_LEN,
   MAX_CATALOG_CARD_FALLBACK_IMAGES,
-  MAX_CATALOG_CARD_SPECS,
   MAX_CATALOG_SIDEBAR_CATEGORIES,
   sanitizeCatalogCardDescription,
   type CompactCatalogSidebarCategory,
@@ -442,7 +440,7 @@ function run() {
     `Expected >=60% byte reduction on 40 catalog rows, got ${rowReductionPct.toFixed(1)}% (${rawRowsBytes}B -> ${compactedRowsBytes}B)`
   );
 
-  // Verify unrendered heavy fields are completely stripped from compacted rows
+  // Verify unrendered heavy and deprecated fields are completely stripped from compacted rows
   for (const row of compactedRows) {
     const rec = row as unknown as Record<string, unknown>;
     for (const forbidden of [
@@ -454,6 +452,11 @@ function run() {
       'created_at',
       'updated_at',
       'category_id',
+      'description',
+      'key_specs',
+      'battery_mah',
+      'variant_name',
+      'item_variants',
     ]) {
       assert.equal(
         Object.hasOwn(rec, forbidden),
@@ -461,12 +464,6 @@ function run() {
         `Compacted row must strip unrendered field "${forbidden}"`
       );
     }
-    assert.ok(
-      typeof row.description === 'string' &&
-        row.description.length > 0 &&
-        row.description.length <= MAX_CATALOG_CARD_DESCRIPTION_LEN,
-      `Compacted row must preserve bounded description (<= ${MAX_CATALOG_CARD_DESCRIPTION_LEN} chars)`
-    );
     assert.ok(
       Array.isArray(row.images) &&
         row.images.length <= MAX_CATALOG_CARD_FALLBACK_IMAGES,
@@ -488,16 +485,18 @@ function run() {
       'Compacted row metadata must strip price_spread_audit'
     );
     const specs = row.specifications as Record<string, unknown> | undefined;
-    assert.equal(
-      specs && Object.hasOwn(specs, 'camera'),
-      false,
-      'Compacted row specifications must strip unrendered camera group'
-    );
-    assert.equal(
-      specs && Object.hasOwn(specs, 'body'),
-      false,
-      'Compacted row specifications must strip unrendered body group'
-    );
+    for (const forbiddenSpecGroup of [
+      'camera',
+      'body',
+      'battery',
+      'connectivity',
+    ]) {
+      assert.equal(
+        specs && Object.hasOwn(specs, forbiddenSpecGroup),
+        false,
+        `Compacted row specifications must strip unrendered ${forbiddenSpecGroup} group`
+      );
+    }
   }
 
   // ProductCardProps compaction byte reduction
@@ -1238,11 +1237,20 @@ function run() {
     currency: 'VND',
   };
   const compactedExtra = compactCatalogCardProps(propsWithExtraSpecs);
-  assert.equal(
-    compactedExtra.specs?.length,
-    MAX_CATALOG_CARD_SPECS,
-    `compactCatalogCardProps must cap specs to ${MAX_CATALOG_CARD_SPECS}`
-  );
+  for (const deprecatedProp of [
+    'specs',
+    'tags',
+    'description',
+    'categoryLabel',
+    'sizeChips',
+    'hasMultipleVariantPrices',
+  ] as const) {
+    assert.equal(
+      Object.hasOwn(compactedExtra, deprecatedProp),
+      false,
+      `compactCatalogCardProps must strip ignored deprecated prop "${deprecatedProp}"`
+    );
+  }
   assert.equal(
     Object.hasOwn(compactedExtra, 'currency'),
     false,
@@ -1257,11 +1265,6 @@ function run() {
     Object.hasOwn(compactedExtra, 'verified'),
     false,
     'Default verified=false must be omitted'
-  );
-  assert.equal(
-    Object.hasOwn(compactedExtra, 'hasMultipleVariantPrices'),
-    false,
-    'Default hasMultipleVariantPrices=false must be omitted'
   );
   for (const state of [
     'sold_out',
@@ -1403,10 +1406,10 @@ function run() {
     false,
     'No fallbacks emitted when thumbnail is null'
   );
-  assert.deepEqual(
-    safeCardProps.sizeChips,
-    [{ label: '256GB', href: '/smartphones/ok?v=256' }],
-    'javascript: sizeChip href stripped while valid chip preserved'
+  assert.equal(
+    Object.hasOwn(safeCardProps, 'sizeChips'),
+    false,
+    'Deprecated sizeChips prop must be completely omitted from compactCatalogCardProps'
   );
   assert.equal(
     safeCardProps.name,
@@ -1522,33 +1525,23 @@ function run() {
     '#4727: Markdown export authentic review count must be 0 after toolbar compaction when authentic_review_count=0 and total_reviews=12'
   );
 
-  // Variant keys up to 256 chars must remain distinct (no 64-char collision truncation)
+  // item_variants is stripped from compactCatalogCardProduct after variant pills were removed from ProductCard (DOS/Rate#4751)
   const sharedPrefix = 'variant-' + 'a'.repeat(70);
-  const longKeyA = `${sharedPrefix}-256gb`;
-  const longKeyB = `${sharedPrefix}-512gb`;
-  const overlongKey = 'v'.repeat(257);
   const longVariantRow = makeRichCatalogRow(307, {
     item_variants: [
       {
         id: 'var-a',
-        variant_key: longKeyA,
+        variant_key: `${sharedPrefix}-256gb`,
         variant_name: '256GB',
         storage_gb: 256,
         min_price: 20_000_000,
       },
       {
         id: 'var-b',
-        variant_key: longKeyB,
+        variant_key: `${sharedPrefix}-512gb`,
         variant_name: '512GB',
         storage_gb: 512,
         min_price: 24_000_000,
-      },
-      {
-        id: 'var-overlong',
-        variant_key: overlongKey,
-        variant_name: '1TB',
-        storage_gb: 1024,
-        min_price: 30_000_000,
       },
     ],
   });
@@ -1556,19 +1549,12 @@ function run() {
     categorySlug: 'smartphones',
   });
   assert.equal(
-    compactedLongVariants.item_variants?.[0]?.variant_key,
-    longKeyA,
-    'Variant keys up to 256 chars must not be truncated at 64 chars'
-  );
-  assert.equal(
-    compactedLongVariants.item_variants?.[1]?.variant_key,
-    longKeyB,
-    'Distinct long variant keys must remain distinct after compaction'
-  );
-  assert.equal(
-    compactedLongVariants.item_variants?.[2]?.variant_key,
-    '',
-    'Variant keys exceeding producer 256-char bound must be dropped instead of truncated'
+    Object.hasOwn(
+      compactedLongVariants as unknown as Record<string, unknown>,
+      'item_variants'
+    ),
+    false,
+    'compactCatalogCardProduct must strip item_variants (DOS/Rate#4751)'
   );
 
   // Malformed fallback URLs must NOT consume fallback slots before valid backups
@@ -2123,6 +2109,298 @@ function run() {
   console.log(
     `  54-item CatalogProductGrid wire: ${gridWireBytes}B (${(gridWireBytes / 54).toFixed(0)}B/card)`
   );
+
+  // 10. Wave 2 (#4751): measurable RSC Flight byte reduction & SSR parity across laptops, tablets, and places
+  const wave2CatalogFixtures: Array<{
+    readonly categorySlug: string;
+    readonly minRowReductionPct: number;
+    readonly minWireReductionPct: number;
+    readonly rows: ItemCatalogRow[];
+    readonly extraTags?: readonly string[];
+  }> = [
+    {
+      categorySlug: 'laptops',
+      minRowReductionPct: 65,
+      minWireReductionPct: 35,
+      rows: Array.from({ length: 20 }, (_, idx) =>
+        makeRichCatalogRow(500 + idx, {
+          slug: `macbook-pro-14-m4-16gb-512gb-${idx}`,
+          item_slug: `macbook-pro-14-m4-${idx}`,
+          name: `Apple MacBook Pro 14 M4 ${idx}`,
+          brand: 'Apple',
+          model: `MX2H3-${idx}`,
+          variant_name: '16GB / 512GB',
+          ram_gb: 16,
+          storage_gb: 512,
+          screen_size_inch: 14.2,
+          battery_mah: 6200,
+          has_5g: false,
+          key_specs: {
+            chip: 'Apple M4 Pro',
+            screen: '14.2" Liquid Retina XDR 120Hz',
+          },
+          specifications: {
+            category_slug: 'laptops',
+            display: {
+              size_inch: 14.2,
+              refresh_rate_hz: 120,
+              type: 'Mini-LED',
+              resolution: '3024x1964',
+            },
+            hardware: {
+              chipset: 'Apple M4 Pro',
+              cpu: '12-core',
+              gpu: '16-core',
+              ram_gb: 16,
+              storage_gb: 512,
+            },
+            battery: { fast_charging_w: 96 },
+            connectivity: { nfc: false },
+            custom_fields: {
+              cpu_model: 'Apple M4 Pro',
+              gpu_model: '16-core GPU',
+              unused_laptop_blob: 'z'.repeat(160),
+            },
+          },
+          metadata: {
+            category_slug: 'laptops',
+            currency: 'VND',
+            crawler_raw: { fetched_at: '2026-12-20T00:00:00Z' },
+          },
+          item_variants: [
+            {
+              id: `lap-var-512-${idx}`,
+              variant_key: '16gb-512gb',
+              variant_name: '16GB / 512GB',
+              storage_gb: 512,
+              min_price: 39_990_000,
+            },
+            {
+              id: `lap-var-1tb-${idx}`,
+              variant_key: '24gb-1tb',
+              variant_name: '24GB / 1TB',
+              storage_gb: 1024,
+              min_price: 49_990_000,
+            },
+          ],
+        })
+      ),
+    },
+    {
+      categorySlug: 'tablets',
+      minRowReductionPct: 65,
+      minWireReductionPct: 35,
+      rows: Array.from({ length: 20 }, (_, idx) =>
+        makeRichCatalogRow(600 + idx, {
+          slug: `ipad-pro-13-m4-256gb-5g-${idx}`,
+          item_slug: `ipad-pro-13-m4-${idx}`,
+          name: `Apple iPad Pro 13 M4 ${idx}`,
+          brand: 'Apple',
+          model: `MVX23-${idx}`,
+          variant_name: '256GB 5G',
+          ram_gb: 8,
+          storage_gb: 256,
+          screen_size_inch: 13,
+          battery_mah: 10290,
+          has_5g: true,
+          specifications: {
+            category_slug: 'tablets',
+            display: {
+              size_inch: 13,
+              refresh_rate_hz: 120,
+              type: 'Tandem OLED',
+            },
+            hardware: {
+              chipset: 'Apple M4',
+              ram_gb: 8,
+              storage_gb: 256,
+            },
+            cellular: { has_5g: true },
+            battery: { fast_charging_w: 35 },
+            connectivity: { nfc: false },
+          },
+          metadata: {
+            category_slug: 'tablets',
+            currency: 'VND',
+          },
+          item_variants: [
+            {
+              id: `tab-var-256-${idx}`,
+              variant_key: '256gb-wifi',
+              variant_name: '256GB Wi-Fi',
+              storage_gb: 256,
+              min_price: 34_990_000,
+            },
+            {
+              id: `tab-var-512-${idx}`,
+              variant_key: '512gb-5g',
+              variant_name: '512GB 5G',
+              storage_gb: 512,
+              min_price: 42_990_000,
+            },
+          ],
+        })
+      ),
+    },
+    {
+      categorySlug: 'restaurants',
+      minRowReductionPct: 65,
+      minWireReductionPct: 20,
+      extraTags: [
+        '$$$',
+        'Vietnamese Fine Dining',
+        'District 1, Ho Chi Minh City',
+      ],
+      rows: Array.from({ length: 20 }, (_, idx) =>
+        makeRichCatalogRow(700 + idx, {
+          slug: `saigon-bistro-place-${idx}`,
+          item_slug: `saigon-bistro-place-${idx}`,
+          name: `Saigon Bistro District 1 #${idx}`,
+          brand: 'Saigon Hospitality',
+          model: '',
+          variant_name: '',
+          entity_type: 'place',
+          ram_gb: null,
+          storage_gb: null,
+          screen_size_inch: null,
+          battery_mah: null,
+          has_5g: false,
+          min_price: 250_000,
+          max_price: 850_000,
+          merchant_count: 1,
+          metadata: {
+            category_slug: 'restaurants',
+            currency: 'VND',
+            crawler_raw: { google_place_id: `ChIJ_place_${idx}` },
+          },
+          specifications: {
+            category_slug: 'restaurants',
+            battery: { fast_charging_w: 0 },
+            connectivity: { nfc: true },
+            custom_fields: {
+              opening_hours: '08:00-22:00',
+              unused_place_blob: 'p'.repeat(160),
+            },
+          },
+          item_variants: [],
+        })
+      ),
+    },
+  ];
+
+  for (const fixture of wave2CatalogFixtures) {
+    const rawBytes = Buffer.byteLength(JSON.stringify(fixture.rows), 'utf8');
+    const slimRows = fixture.rows.map((row) =>
+      compactCatalogCardProduct(row, { categorySlug: fixture.categorySlug })
+    );
+    const slimBytes = Buffer.byteLength(JSON.stringify(slimRows), 'utf8');
+    const rowDropPct = ((rawBytes - slimBytes) / rawBytes) * 100;
+    assert.ok(
+      rowDropPct >= fixture.minRowReductionPct,
+      `${fixture.categorySlug}: expected >=${fixture.minRowReductionPct}% row byte reduction, got ${rowDropPct.toFixed(1)}% (${rawBytes}B -> ${slimBytes}B)`
+    );
+
+    const fixtureRadarIndex = buildRadarIndex(null);
+    const legacyWireItems = fixture.rows.map((row) => {
+      const full = buildPropsFromRow(
+        row,
+        fixture.categorySlug,
+        'vi',
+        fixtureRadarIndex,
+        false
+      );
+      const withTags: ProductCardProps = fixture.extraTags
+        ? { ...full, tags: [...(full.tags ?? []), ...fixture.extraTags] }
+        : full;
+      const { radarSignal, ...rest } = withTags;
+      return toCatalogGridCardItem(
+        row.slug || row.id,
+        rest,
+        radarSignal,
+        `/${fixture.categorySlug}`
+      );
+    });
+    const slimWireItems = slimRows.map((row) => {
+      const compact = buildPropsFromRow(
+        row,
+        fixture.categorySlug,
+        'vi',
+        fixtureRadarIndex,
+        true
+      );
+      const withTags: ProductCardProps = fixture.extraTags
+        ? compactCatalogCardProps({
+            ...compact,
+            tags: [...(compact.tags ?? []), ...fixture.extraTags],
+          })
+        : compact;
+      const { radarSignal, ...rest } = withTags;
+      return toCatalogGridCardItem(
+        row.slug || row.id,
+        rest,
+        radarSignal,
+        `/${fixture.categorySlug}`
+      );
+    });
+    const legacyWireBytes = Buffer.byteLength(
+      JSON.stringify(legacyWireItems),
+      'utf8'
+    );
+    const slimWireBytes = Buffer.byteLength(
+      JSON.stringify(slimWireItems),
+      'utf8'
+    );
+    const wireDropPct =
+      ((legacyWireBytes - slimWireBytes) / legacyWireBytes) * 100;
+    assert.ok(
+      wireDropPct >= fixture.minWireReductionPct,
+      `${fixture.categorySlug}: expected >=${fixture.minWireReductionPct}% CatalogGridCardItem Flight wire reduction, got ${wireDropPct.toFixed(1)}% (${legacyWireBytes}B -> ${slimWireBytes}B)`
+    );
+
+    // Every slim wire item omits deprecated ignored card fields.
+    for (const wireItem of slimWireItems) {
+      const rec = wireItem as unknown as Record<string, unknown>;
+      for (const strippedWireKey of [
+        'tags',
+        'sizeChips',
+        'hasMultipleVariantPrices',
+        'description',
+      ]) {
+        assert.equal(
+          Object.hasOwn(rec, strippedWireKey),
+          false,
+          `${fixture.categorySlug}: CatalogGridCardItem must omit ignored field "${strippedWireKey}"`
+        );
+      }
+    }
+
+    // Verify exact SSR HTML parity on first item across vi & en.
+    for (const locale of LOCALES) {
+      const fullProps = buildPropsFromRow(
+        fixture.rows[0]!,
+        fixture.categorySlug,
+        locale,
+        fixtureRadarIndex,
+        false
+      );
+      const compactProps = buildPropsFromRow(
+        fixture.rows[0]!,
+        fixture.categorySlug,
+        locale,
+        fixtureRadarIndex,
+        true
+      );
+      assert.equal(
+        renderCardHtml(locale, compactProps),
+        renderCardHtml(locale, fullProps),
+        `${fixture.categorySlug} (${locale}): Wave 2 slimmed card must match full SSR HTML byte-for-byte`
+      );
+    }
+
+    console.log(
+      `  Wave 2 ${fixture.categorySlug}: rows=${rowDropPct.toFixed(1)}% (${rawBytes}B -> ${slimBytes}B), wire=${wireDropPct.toFixed(1)}% (${legacyWireBytes}B -> ${slimWireBytes}B)`
+    );
+  }
 
   for (const [label, src] of [
     ['compact-catalog-card.ts', helperSrc],
