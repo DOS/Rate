@@ -1492,7 +1492,7 @@ export default function BusinessListingsExplorer({
                         autoCapitalize="none"
                         spellCheck={false}
                         enterKeyHint="search"
-                        className="pr-[40px]"
+                        className="min-h-[44px] pr-[48px] sm:min-h-10 sm:pr-[40px]"
                         data-testid="business-listings-search-input"
                       />
                       {query.trim().length > 0 && (
@@ -1500,7 +1500,7 @@ export default function BusinessListingsExplorer({
                           type="button"
                           onClick={handleClearQuery}
                           aria-label={copy.clearSearchAria}
-                          className="absolute right-[8px] inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-[6px] bg-[transparent] text-fg-secondary hover:bg-elevated hover:text-fg-primary"
+                          className="absolute right-[0px] inline-flex min-h-[44px] min-w-[44px] cursor-pointer items-center justify-center rounded-[6px] bg-[transparent] text-fg-secondary hover:bg-elevated hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:right-[8px] sm:h-7 sm:w-7 sm:min-h-0 sm:min-w-0"
                           data-testid="business-listings-clear-search"
                         >
                           <BusinessIcon name="x" aria-hidden="true" size={18} />
@@ -1512,7 +1512,7 @@ export default function BusinessListingsExplorer({
                     type="submit"
                     variant="primary"
                     size="sm"
-                    className="h-10 shrink-0 px-[16px]"
+                    className="min-h-[44px] shrink-0 px-[16px] sm:h-10 sm:min-h-10"
                     data-testid="business-listings-search-submit"
                   >
                     <BusinessIcon name="search" aria-hidden="true" />
@@ -1538,6 +1538,7 @@ export default function BusinessListingsExplorer({
                     variant={activeState.role === 'all' ? 'primary' : 'outline'}
                     aria-pressed={activeState.role === 'all'}
                     onClick={() => handleSelectRole('all')}
+                    className="min-h-[44px] sm:min-h-9"
                     data-testid="business-listings-role-all"
                   >
                     {copy.allOption}
@@ -1552,6 +1553,7 @@ export default function BusinessListingsExplorer({
                         variant={active ? 'primary' : 'outline'}
                         aria-pressed={active}
                         onClick={() => handleSelectRole(value)}
+                        className="min-h-[44px] sm:min-h-9"
                         data-testid={`business-listings-role-${value}`}
                       >
                         <span>{labels.relationshipRoles[value]}</span>
@@ -1581,6 +1583,7 @@ export default function BusinessListingsExplorer({
                     variant={activeState.kind === 'all' ? 'primary' : 'outline'}
                     aria-pressed={activeState.kind === 'all'}
                     onClick={() => handleSelectKind('all')}
+                    className="min-h-[44px] sm:min-h-9"
                     data-testid="business-listings-kind-all"
                   >
                     {copy.allOption}
@@ -1595,6 +1598,7 @@ export default function BusinessListingsExplorer({
                         variant={active ? 'primary' : 'outline'}
                         aria-pressed={active}
                         onClick={() => handleSelectKind(value)}
+                        className="min-h-[44px] sm:min-h-9"
                         data-testid={`business-listings-kind-${value}`}
                       >
                         <span>{labels.listingKinds[value]}</span>
@@ -1619,6 +1623,7 @@ export default function BusinessListingsExplorer({
                         variant={active ? 'primary' : 'outline'}
                         aria-pressed={active}
                         onClick={() => handleSelectKind(value)}
+                        className="min-h-[44px] sm:min-h-9"
                         data-testid={`business-listings-kind-${value}`}
                       >
                         <span>{catLabel}</span>
@@ -1652,6 +1657,7 @@ export default function BusinessListingsExplorer({
                         variant={active ? 'primary' : 'outline'}
                         aria-pressed={active}
                         onClick={() => handleSelectSort(sortKey)}
+                        className="min-h-[44px] sm:min-h-9"
                         data-testid={`business-listings-sort-${sortKey}`}
                       >
                         {copy.sortOptions[sortKey]}
@@ -1680,6 +1686,7 @@ export default function BusinessListingsExplorer({
                     size="sm"
                     variant="ghost"
                     onClick={handleResetFilters}
+                    className="min-h-[44px] sm:min-h-9"
                     data-testid="business-listings-reset-filters"
                   >
                     <BusinessIcon
@@ -1710,6 +1717,7 @@ export default function BusinessListingsExplorer({
                   size="sm"
                   variant="outline"
                   onClick={handleResetFilters}
+                  className="min-h-[44px] sm:min-h-9"
                   data-testid="business-listings-empty-reset"
                 >
                   <BusinessIcon
