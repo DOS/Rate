@@ -364,18 +364,18 @@ describe('38-vertical catalog and detail a11y/SEO hardening (DOS/Rate#4786)', ()
     // Catalog breadcrumb link
     assert.match(
       catalogSrc,
-      /className="inline-flex min-h-\[44px\] items-center text-fg-secondary no-underline hover:text-fg-primary hover:underline! sm:min-h-0"/
+      /className="inline-flex min-h-\[44px\] items-center text-fg-secondary no-underline hover:text-fg-primary hover:underline! sm:min-h-\[24px\] lg:min-h-0"/
     );
 
     // Detail page: both Home and Category breadcrumb links
     const detailBreadcrumbs =
       detailSrc.match(
-        /className="inline-flex min-h-\[44px\] items-center text-fg-secondary no-underline hover:text-fg-primary hover:underline sm:min-h-0"/g
+        /className="inline-flex min-h-\[44px\] items-center text-fg-secondary no-underline hover:text-fg-primary hover:underline sm:min-h-\[24px\] lg:min-h-0"/g
       ) ?? [];
     assert.equal(
       detailBreadcrumbs.length,
       2,
-      'smartphones/[slug]/page.tsx must enforce min-h-[44px] sm:min-h-0 on both Home and Category breadcrumb links'
+      'smartphones/[slug]/page.tsx must enforce min-h-[44px] sm:min-h-[24px] lg:min-h-0 on both Home and Category breadcrumb links'
     );
 
     // Strict ASCII dash hygiene across all 4 touched files

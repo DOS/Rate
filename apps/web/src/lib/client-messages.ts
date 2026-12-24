@@ -416,9 +416,10 @@ export function pickClientMessages(
   return out;
 }
 
-// Verified server-only keys in `deals` and `leaderboard` that are read only
-// by Server Components (`generateMetadata`, JSON-LD, hero shells) and never
-// read by any Client Component (DOS/Rate#4765).
+// Verified server-only or unused keys in `deals` that are never read by any
+// Client Component on `/deals` (`DealFinderWorkspace`, `DealFinderSsrFacade`,
+// `deals-export.ts`, `LiveCouponsSection`, `LiveCouponsSsrFacade`)
+// (DOS/Rate#4765, DOS/Rate#4804).
 export const DEALS_SERVER_ONLY_KEYS: ReadonlySet<string> = new Set([
   'metaTitle',
   'metaDescription',
@@ -428,20 +429,127 @@ export const DEALS_SERVER_ONLY_KEYS: ReadonlySet<string> = new Set([
   'breadcrumbAriaLabel',
   'leaderboardBtn',
   'inspectBtn',
+  'couponsJumpBtn',
+  'filterBadge',
+  'radarBannerBadge',
+  'radarScannedSummary',
+  'genuineDealsHeader',
+  'medianPriceLabel',
+  'medianPriceLabelCurrency',
+  'fakeTrapsHeader',
+  'claimedOrigLabel',
+  'fakeMarkupBadge',
+  'spreadLeadersHeader',
+  'costPerStarSub',
 ]);
 
+// Verified server-only or unused keys in `leaderboard` (`generateMetadata`,
+// hero shell, and Server Component `ProductLeaderboardBadges.tsx`) that are
+// never read by `LeaderboardExplorer`, `LeaderboardHubShell`, or
+// `LeaderboardHubSsrFacade` (DOS/Rate#4765, DOS/Rate#4804).
 export const LEADERBOARD_SERVER_ONLY_KEYS: ReadonlySet<string> = new Set([
   'metaTitle',
   'metaDescription',
+  'kicker',
   'title',
   'subtitle',
   'home',
   'breadcrumb',
   'breadcrumbAriaLabel',
+  'compareCta',
+  'inspectCta',
   'statProducts',
   'statCategories',
   'statCriteria',
   'statZeroBias',
+  'standingLabel',
+  'catSmartphones',
+  'catTablets',
+  'catLaptops',
+  'catSmartwatches',
+  'catEarbuds',
+  'catTvs',
+  'catAirConditioners',
+  'catRefrigerators',
+  'catWashingMachines',
+  'catAirPurifiers',
+  'catBankSavings',
+  'catInternetTelecom',
+  'catSupplements',
+  'catCosmetics',
+  'catMotherBaby',
+  'catRestaurants',
+  'catCafes',
+  'catHotels',
+  'catHomestays',
+  'catDentalClinics',
+  'catGymsFitness',
+  'catSpasAesthetics',
+  'catEnglishCenters',
+  'catCreditCards',
+  'catMonitors',
+  'catCameras',
+  'catVpsHosting',
+  'catRealEstateProjects',
+  'catRealEstateDevelopers',
+  'catRealEstateContractors',
+  'catPropertyManagement',
+  'catChains',
+  'catBanks',
+  'catBankBranches',
+  'catHostingProviders',
+  'catTelecomProviders',
+  'catHospitalsClinics',
+  'catSchools',
+  'badgeCombined',
+  'badgeUser',
+  'badgeExpert',
+  'badgeScreen',
+  'badgePerformance',
+  'badgeCamera',
+  'badgeBattery',
+  'badgeValue',
+  'shortDisplay',
+  'shortPerf',
+  'shortBattery',
+  'shortValue',
+  'shortCamera',
+  'shortAnc',
+  'expertUnrated',
+  'userUnrated',
+  'automatedBenchmarkUnrated',
+]);
+
+// Exact 11 `VerdictCopyKey` keys read by `discountVerdictCopy()` inside
+// `HeroSearchInspector` / `HeroInspectPanel`. The remaining 25 `priceVerdict.o*`
+// keys belong solely to EU Omnibus 30-day audit surfaces (PDP and `/inspect`)
+// and stay off `/contact-us` RSC Flight payloads (DOS/Rate#4804).
+export const HERO_PRICE_VERDICT_KEYS: ReadonlySet<string> = new Set([
+  'labelFake',
+  'labelSuspicious',
+  'labelGenuine',
+  'labelHistoricLow',
+  'labelNormal',
+  'explainFake',
+  'explainSuspicious',
+  'explainGenuine',
+  'explainHistoricLow',
+  'explainNormal',
+  'explainNormalAboveMedian',
+]);
+
+// Verified server-only SEO metadata keys in `reviewers` read solely by
+// `generateMetadata` in `app/[locale]/reviewers/[slug]/page.tsx` and never
+// read by `ReviewerProfileClient` (DOS/Rate#4804).
+export const REVIEWERS_SERVER_ONLY_KEYS: ReadonlySet<string> = new Set([
+  'metaFallbackTitle',
+  'metaMemberTitle',
+  'metaMemberDescription',
+  'metaExpertTitle',
+  'metaExpertDescription',
+  'metaExpertDescriptionNoDomain',
+  'metaAutomatedBenchmarkTitle',
+  'metaAutomatedBenchmarkDescription',
 ]);
 
 // Verified client allowlist for `developers` (read solely by ApiPlaygroundClient).
@@ -774,7 +882,8 @@ function pickRecordKeys(
  * Picks ONLY the route-specific delta messages by subtracting
  * `CLIENT_MESSAGE_SCOPES.shared` (already serialized once by `LocaleLayout`)
  * and pruning verified server-only keys for `deals`, `leaderboard`,
- * `developers`, and `merchants` (DOS/Rate#4765, DOS/Rate#4785).
+ * `developers`, `merchants`, `contact`, and `reviewers`
+ * (DOS/Rate#4765, DOS/Rate#4785, DOS/Rate#4804).
  */
 export function pickClientMessagesDelta(
   messages: Messages,
@@ -839,6 +948,26 @@ export function pickClientMessagesDelta(
         setOwnProperty(delta, 'merchants', pruned);
       } else {
         delete delta.merchants;
+      }
+    }
+  } else if (safeScope === 'contact') {
+    const priceVerdictNs = ownProp(delta, 'priceVerdict');
+    if (isPlainOrDelegatedRecord(priceVerdictNs)) {
+      const pruned = pickRecordKeys(priceVerdictNs, HERO_PRICE_VERDICT_KEYS);
+      if (safeOwnKeys(pruned).length > 0) {
+        setOwnProperty(delta, 'priceVerdict', pruned);
+      } else {
+        delete delta.priceVerdict;
+      }
+    }
+  } else if (safeScope === 'reviewers') {
+    const reviewersNs = ownProp(delta, 'reviewers');
+    if (isPlainOrDelegatedRecord(reviewersNs)) {
+      const pruned = omitRecordKeys(reviewersNs, REVIEWERS_SERVER_ONLY_KEYS);
+      if (safeOwnKeys(pruned).length > 0) {
+        setOwnProperty(delta, 'reviewers', pruned);
+      } else {
+        delete delta.reviewers;
       }
     }
   }

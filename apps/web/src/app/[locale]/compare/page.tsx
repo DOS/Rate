@@ -563,7 +563,7 @@ export default async function ComparePhonesPage({
   );
 
   return (
-    <CompareMessages>
+    <CompareMessages mode="hub">
       <PageShell
         locale={locale}
         populatedCategorySlugs={populatedCategorySlugs}

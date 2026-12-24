@@ -6,6 +6,7 @@ import { IntentLink } from '@/components/elementary/IntentLink';
 import {
   Table,
   TableBody,
+  TableCaption,
   TableCell,
   TableContainer,
   TableHead,
@@ -26,7 +27,18 @@ import styles from './RewardsHub.module.css';
 interface RewardsHubClientProps {
   readonly initialSummary: RewardsHubSummary;
   readonly locale: string;
+  readonly homeLabel?: string;
 }
+
+const HOME_LABEL_BY_LOCALE = {
+  vi: 'Trang chủ',
+  en: 'Home',
+} as const;
+
+const BREADCRUMB_ARIA_BY_LOCALE = {
+  vi: 'Đường dẫn',
+  en: 'Breadcrumb',
+} as const;
 
 const QUEST_CODE_I18N_KEY: Readonly<Record<string, string>> = {
   weekly_verified_review: 'weekly_verified_review',
@@ -103,9 +115,27 @@ function ledgerTypePillClass(entryType: RewardLedgerEntryType): string {
 export default function RewardsHubClient({
   initialSummary,
   locale,
+  homeLabel,
 }: RewardsHubClientProps) {
   const t = useTranslations('rewards');
+  const tNav = useTranslations('rate.nav');
   const [summary, setSummary] = useState<RewardsHubSummary>(initialSummary);
+  const resolvedLang = locale === 'en' ? 'en' : 'vi';
+
+  let resolvedHomeLabel: string = HOME_LABEL_BY_LOCALE[resolvedLang];
+  if (homeLabel && homeLabel.trim().length > 0) {
+    resolvedHomeLabel = homeLabel.trim();
+  } else if (typeof tNav.has !== 'function' || tNav.has('home')) {
+    try {
+      const label = tNav('home');
+      if (label && label !== 'home' && !label.startsWith('rate.nav.')) {
+        resolvedHomeLabel = label.trim();
+      }
+    } catch {
+      // Keep localized fallback.
+    }
+  }
+  const breadcrumbAriaLabel = BREADCRUMB_ARIA_BY_LOCALE[resolvedLang];
 
   useEffect(() => {
     const controller = new AbortController();
@@ -144,10 +174,36 @@ export default function RewardsHubClient({
 
   return (
     <div className={styles.rewardsHub}>
+      <nav
+        aria-label={breadcrumbAriaLabel}
+        data-testid="breadcrumb"
+        className={styles.breadcrumbNav}
+      >
+        <ol className={styles.breadcrumbList}>
+          <li>
+            <IntentLink
+              href="/"
+              data-slot="link"
+              className={styles.breadcrumbLink}
+            >
+              {resolvedHomeLabel}
+            </IntentLink>
+          </li>
+          <li aria-hidden="true" className={styles.breadcrumbSep}>
+            /
+          </li>
+          <li aria-current="page" className={styles.breadcrumbCurrent}>
+            {t('title')}
+          </li>
+        </ol>
+      </nav>
+
       <div className={styles.headerRow}>
         <div className={styles.headerTitles}>
           <h1 className={styles.pageTitle}>{t('title')}</h1>
-          <p className={styles.pageSubtitle}>{t('subtitle')}</p>
+          <p className={styles.pageSubtitle} data-speakable="rewards-subtitle">
+            {t('subtitle')}
+          </p>
         </div>
         <div className={styles.headerActions}>
           <IntentLink href="/requests" data-slot="link" className={styles.btn}>
@@ -355,12 +411,17 @@ export default function RewardsHubClient({
                 className={styles.ledgerWrap}
               >
                 <Table className={styles.ledgerTable}>
+                  <TableCaption className="sr-only">
+                    {t('ledger.heading')}
+                  </TableCaption>
                   <TableHeader>
                     <TableRow>
-                      <TableHead>{t('ledger.colTime')}</TableHead>
-                      <TableHead>{t('ledger.colActivity')}</TableHead>
-                      <TableHead>{t('ledger.colType')}</TableHead>
-                      <TableHead className={styles.ledgerDeltaCell}>
+                      <TableHead scope="col">{t('ledger.colTime')}</TableHead>
+                      <TableHead scope="col">
+                        {t('ledger.colActivity')}
+                      </TableHead>
+                      <TableHead scope="col">{t('ledger.colType')}</TableHead>
+                      <TableHead scope="col" className={styles.ledgerDeltaCell}>
                         {t('ledger.colDelta')}
                       </TableHead>
                     </TableRow>

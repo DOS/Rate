@@ -11,8 +11,10 @@ import viMessages from '../../../../locales/vi.json';
 import {
   DEALS_SERVER_ONLY_KEYS,
   DEVELOPERS_CLIENT_KEYS,
+  HERO_PRICE_VERDICT_KEYS,
   LEADERBOARD_SERVER_ONLY_KEYS,
   MERCHANTS_DIRECTORY_CLIENT_KEYS,
+  REVIEWERS_SERVER_ONLY_KEYS,
   pickClientMessages,
   pickClientMessagesDelta,
   type ClientMessageScope,
@@ -114,6 +116,58 @@ function MerchantsConsumerProbe() {
       'span',
       { 'data-probe': 'merch-safe' },
       tMerch('verifiedSafeBadge')
+    )
+  );
+}
+
+function ContactConsumerProbe() {
+  const tNav = useTranslations('rate.nav');
+  const tHero = useTranslations('heroSearch');
+  const tVerdict = useTranslations('priceVerdict');
+  const tStatic = useTranslations('staticPages');
+  return React.createElement(
+    'div',
+    null,
+    React.createElement('span', { 'data-probe': 'nav-home' }, tNav('home')),
+    React.createElement(
+      'span',
+      { 'data-probe': 'hero-search' },
+      tHero('searchPlaceholder')
+    ),
+    React.createElement(
+      'span',
+      { 'data-probe': 'verdict-genuine' },
+      tVerdict('labelGenuine')
+    ),
+    React.createElement(
+      'span',
+      { 'data-probe': 'quarantine-title' },
+      tStatic('quarantineTitle')
+    )
+  );
+}
+
+function ReviewersConsumerProbe() {
+  const tNav = useTranslations('rate.nav');
+  const tRev = useTranslations('reviewers');
+  return React.createElement(
+    'div',
+    null,
+    React.createElement('span', { 'data-probe': 'nav-home' }, tNav('home')),
+    React.createElement(
+      'span',
+      { 'data-probe': 'rev-rank' },
+      tRev('rank.gold')
+    ),
+    React.createElement(
+      'span',
+      { 'data-probe': 'rev-source' },
+      tRev('sourceKind.lab_benchmark')
+    ),
+    React.createElement(
+      'span',
+      { 'data-probe': 'rev-recent' },
+      tRev('recentReviewsTitle')
     )
   );
 }
@@ -341,17 +395,106 @@ describe('ClientMessagesDeltaProvider & mergeClientMessageDelta (DOS/Rate#4765)'
     }
   });
 
+  it('prunes server-only keys for contact and reviewers deltas while preserving all client keys (DOS/Rate#4804)', () => {
+    for (const locale of ['en', 'vi'] as const) {
+      const catalog = CATALOGS[locale];
+      const shared = pickClientMessages(catalog, 'shared');
+
+      // Contact scope: prunes 25 PDP-only priceVerdict.o* keys
+      const contactLegacy = pickClientMessages(catalog, 'contact');
+      const contactDelta = pickClientMessagesDelta(catalog, 'contact');
+      const contactMerged = mergeClientMessageDelta(shared, contactDelta);
+      const mergedPv = contactMerged.priceVerdict as Record<string, unknown>;
+      const legacyPv = contactLegacy.priceVerdict as Record<string, unknown>;
+      for (const [k, v] of Object.entries(legacyPv)) {
+        if (HERO_PRICE_VERDICT_KEYS.has(k)) {
+          assert.deepEqual(
+            mergedPv[k],
+            v,
+            `${locale}/contact: priceVerdict.${k} must match legacy`
+          );
+        } else {
+          assert.equal(
+            Object.hasOwn(mergedPv, k),
+            false,
+            `${locale}/contact: PDP-only priceVerdict.${k} must stay off client`
+          );
+        }
+      }
+      assert.deepEqual(contactMerged.heroSearch, contactLegacy.heroSearch);
+      assert.deepEqual(contactMerged.staticPages, contactLegacy.staticPages);
+
+      const contactHtml = renderToStaticMarkup(
+        React.createElement(
+          IntlProvider,
+          { locale, messages: shared, timeZone: 'Asia/Ho_Chi_Minh' },
+          React.createElement(
+            ClientMessagesDeltaProvider,
+            { messages: contactDelta },
+            React.createElement(ContactConsumerProbe)
+          )
+        )
+      );
+      assert.match(contactHtml, /data-probe="nav-home">[^<]+</);
+      assert.match(contactHtml, /data-probe="hero-search">[^<]+</);
+      assert.doesNotMatch(contactHtml, /heroSearch\.searchPlaceholder/);
+      assert.match(contactHtml, /data-probe="verdict-genuine">[^<]+</);
+      assert.doesNotMatch(contactHtml, /priceVerdict\.labelGenuine/);
+      assert.match(contactHtml, /data-probe="quarantine-title">[^<]+</);
+      assert.doesNotMatch(contactHtml, /staticPages\.quarantineTitle/);
+
+      // Reviewers scope: prunes 8 server-only meta* keys
+      const revLegacy = pickClientMessages(catalog, 'reviewers');
+      const revDelta = pickClientMessagesDelta(catalog, 'reviewers');
+      const revMerged = mergeClientMessageDelta(shared, revDelta);
+      const mergedRev = revMerged.reviewers as Record<string, unknown>;
+      const legacyRev = revLegacy.reviewers as Record<string, unknown>;
+      for (const [k, v] of Object.entries(legacyRev)) {
+        if (REVIEWERS_SERVER_ONLY_KEYS.has(k)) {
+          assert.equal(
+            Object.hasOwn(mergedRev, k),
+            false,
+            `${locale}/reviewers: server-only key ${k} must stay off client`
+          );
+        } else {
+          assert.deepEqual(
+            mergedRev[k],
+            v,
+            `${locale}/reviewers: client key ${k} must match legacy`
+          );
+        }
+      }
+
+      const revHtml = renderToStaticMarkup(
+        React.createElement(
+          IntlProvider,
+          { locale, messages: shared, timeZone: 'Asia/Ho_Chi_Minh' },
+          React.createElement(
+            ClientMessagesDeltaProvider,
+            { messages: revDelta },
+            React.createElement(ReviewersConsumerProbe)
+          )
+        )
+      );
+      assert.match(revHtml, /data-probe="nav-home">[^<]+</);
+      assert.match(revHtml, /data-probe="rev-rank">[^<]+</);
+      assert.doesNotMatch(revHtml, /reviewers\.rank\.gold/);
+      assert.match(revHtml, /data-probe="rev-source">[^<]+</);
+      assert.doesNotMatch(revHtml, /reviewers\.sourceKind\.lab_benchmark/);
+      assert.match(revHtml, /data-probe="rev-recent">[^<]+</);
+      assert.doesNotMatch(revHtml, /reviewers\.recentReviewsTitle/);
+    }
+  });
+
   it('reconstructs exact legacy parity for all other route scopes when merged onto shared', () => {
     const otherScopes: readonly ClientMessageScope[] = [
       'rewards',
       'requests',
-      'reviewers',
       'auth',
       'merchantProfile',
       'watchlist',
       'emailPreferences',
       'emailUnsubscribed',
-      'contact',
       'home',
     ];
     for (const locale of ['en', 'vi'] as const) {

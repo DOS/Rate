@@ -468,7 +468,9 @@ describe('/merchants and /merchants/[id] WCAG 2.2 AA and SEO 2026 hardening (DOS
         assert.equal(homeClasses.has('inline-flex'), true);
         assert.equal(homeClasses.has('min-h-[44px]'), true);
         assert.equal(homeClasses.has('items-center'), true);
-        assert.equal(homeClasses.has('sm:min-h-0'), true);
+        assert.equal(homeClasses.has('sm:min-h-[24px]'), true);
+        assert.equal(homeClasses.has('lg:min-h-0'), true);
+        assert.equal(homeClasses.has('sm:min-h-0'), false);
         assert.ok(navHtml.includes(mMsgs.breadcrumbHome!));
         assert.ok(navHtml.includes('aria-current="page"'));
         assert.ok(
@@ -576,7 +578,7 @@ describe('/merchants and /merchants/[id] WCAG 2.2 AA and SEO 2026 hardening (DOS
         `${locale}: caption must interpolate {count}`
       );
 
-      // 2. Both breadcrumb links carry inline-flex min-h-[44px] items-center sm:min-h-0
+      // 2. Both breadcrumb links carry inline-flex min-h-[44px] items-center sm:min-h-[24px] lg:min-h-0
       const navMatch = html.match(
         /<nav\b[^>]*data-testid="breadcrumb"[^>]*>([\s\S]*?)<\/nav>/
       );
@@ -595,7 +597,9 @@ describe('/merchants and /merchants/[id] WCAG 2.2 AA and SEO 2026 hardening (DOS
         assert.equal(tokens.has('inline-flex'), true);
         assert.equal(tokens.has('min-h-[44px]'), true);
         assert.equal(tokens.has('items-center'), true);
-        assert.equal(tokens.has('sm:min-h-0'), true);
+        assert.equal(tokens.has('sm:min-h-[24px]'), true);
+        assert.equal(tokens.has('lg:min-h-0'), true);
+        assert.equal(tokens.has('sm:min-h-0'), false);
       }
     }
   });

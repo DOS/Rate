@@ -1107,7 +1107,7 @@ export default async function MerchantProfilePage({
                 <IntentLink
                   href="/"
                   data-slot="link"
-                  className="inline-flex min-h-[44px] items-center sm:min-h-0"
+                  className="inline-flex min-h-[44px] items-center sm:min-h-[24px] lg:min-h-0"
                 >
                   {t('breadcrumbHome')}
                 </IntentLink>
@@ -1117,7 +1117,7 @@ export default async function MerchantProfilePage({
                 <IntentLink
                   href="/merchants"
                   data-slot="link"
-                  className="inline-flex min-h-[44px] items-center sm:min-h-0"
+                  className="inline-flex min-h-[44px] items-center sm:min-h-[24px] lg:min-h-0"
                 >
                   {t('breadcrumbMerchantsShort')}
                 </IntentLink>

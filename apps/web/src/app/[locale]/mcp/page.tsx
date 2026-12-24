@@ -420,7 +420,7 @@ export default async function McpServerPage({
                 <IntentLink
                   href="/"
                   data-slot="link"
-                  className="inline-flex min-h-[24px] items-center text-fg-secondary no-underline hover:text-fg-primary hover:underline lg:min-h-0"
+                  className="inline-flex min-h-[44px] items-center text-fg-secondary no-underline hover:text-fg-primary hover:underline sm:min-h-[24px] lg:min-h-0"
                 >
                   {tNav('home')}
                 </IntentLink>

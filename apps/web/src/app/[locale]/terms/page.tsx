@@ -6,6 +6,7 @@ import {
   pageOpenGraph,
 } from '@/lib/seo';
 import { normalizeRateLocale } from '@/lib/rate-i18n';
+import { STATIC_PAGE_LAST_MODIFIED } from '@/lib/static-page-lastmod';
 import { getTranslations, setRequestLocale } from 'next-intl/server';
 import { IntentLink } from '@/components/elementary/IntentLink';
 import ScrollReadingProgress from '@/components/elementary/ScrollReadingProgress';
@@ -55,10 +56,14 @@ export default async function TermsPage({
 }) {
   const { locale } = await params;
   setRequestLocale(locale);
-  const [t, tFooterLinks] = await Promise.all([
+  const [t, tFooterLinks, tNav] = await Promise.all([
     getTranslations({ locale, namespace: 'staticPages' }),
     getTranslations({ locale, namespace: 'rate.footer.links' }),
+    getTranslations({ locale, namespace: 'rate.nav' }),
   ]);
+  const breadcrumbAriaLabel =
+    normalizeRateLocale(locale) === 'vi' ? 'Đường dẫn' : 'Breadcrumb';
+  const breadcrumbLabel = tFooterLinks('terms');
 
   const termsSections = [
     { key: 's1', title: t('termsS1Title'), desc: t('termsS1Desc') },
@@ -79,10 +84,35 @@ export default async function TermsPage({
         titleKey="termsSeoTitle"
         descriptionKey="termsSeoDesc"
         breadcrumb
-        breadcrumbLabel={tFooterLinks('terms')}
+        breadcrumbLabel={breadcrumbLabel}
+        dateModified={STATIC_PAGE_LAST_MODIFIED['/terms']}
+        speakableSelectors={['h1', '.hero-banner p']}
       />
       <section className="hero-banner rate-surface-dark rate-ink-on-dark border-b-[1px] border-solid border-border-subtle py-[48px]! text-fg-primary sm:py-[60px]!">
         <div className="mx-auto w-full max-w-[1320px] px-[12px] sm:px-[16px]">
+          <nav
+            aria-label={breadcrumbAriaLabel}
+            data-testid="breadcrumb"
+            className="mb-[12px]"
+          >
+            <ol className="m-[0px]! flex list-none flex-wrap items-center gap-[8px] p-[0px]! text-[13px] text-fg-secondary">
+              <li>
+                <IntentLink
+                  href="/"
+                  data-slot="link"
+                  className="inline-flex min-h-[44px] items-center rounded-[4px] text-fg-secondary no-underline hover:text-fg-primary hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:min-h-[24px] lg:min-h-0"
+                >
+                  {tNav('home')}
+                </IntentLink>
+              </li>
+              <li aria-hidden="true" className="text-fg-muted">
+                /
+              </li>
+              <li aria-current="page" className="font-semibold text-fg-primary">
+                {breadcrumbLabel}
+              </li>
+            </ol>
+          </nav>
           <Badge variant="success" className="mb-[12px] px-[12px] py-[4px]">
             <TrustPageIcon name="fileText" aria-hidden="true" />
             <span>{t('termsHeroBadge')}</span>
@@ -129,9 +159,9 @@ export default async function TermsPage({
                     aria-hidden="true"
                     className="mb-[12px] text-[32px] text-ink-primary"
                   />
-                  <h3 className="mt-[0px]! mb-[8px]! text-[20px]! leading-[1.3]! font-bold! text-fg-primary!">
+                  <h2 className="mt-[0px]! mb-[8px]! text-[20px]! leading-[1.3]! font-bold! text-fg-primary!">
                     {t('termsSide1Title')}
-                  </h3>
+                  </h2>
                   <p className="mb-[16px]! text-[14px]! leading-[1.6]! text-fg-secondary!">
                     {t('termsSide1Desc')}
                   </p>
@@ -139,7 +169,7 @@ export default async function TermsPage({
                     variant="outline-primary"
                     wrap
                     asChild
-                    className="w-full"
+                    className="min-h-[44px] w-full sm:min-h-10"
                   >
                     <IntentLink href="/privacy-policy">
                       {t('termsSide1Btn')}
@@ -155,13 +185,18 @@ export default async function TermsPage({
                     aria-hidden="true"
                     className="mb-[8px] text-[28px] text-ink-success"
                   />
-                  <h3 className="mt-[0px]! mb-[8px]! text-[20px]! leading-[1.3]! font-bold! text-fg-primary!">
+                  <h2 className="mt-[0px]! mb-[8px]! text-[20px]! leading-[1.3]! font-bold! text-fg-primary!">
                     {t('termsSide2Title')}
-                  </h3>
+                  </h2>
                   <p className="mb-[16px]! text-[14px]! leading-[1.6]! text-fg-secondary!">
                     {t('termsSide2Desc')}
                   </p>
-                  <Button variant="primary" wrap asChild className="w-full">
+                  <Button
+                    variant="primary"
+                    wrap
+                    asChild
+                    className="min-h-[44px] w-full sm:min-h-10"
+                  >
                     <IntentLink href="/contact-us">
                       {t('termsSide2Btn')}
                     </IntentLink>

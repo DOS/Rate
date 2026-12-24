@@ -8,6 +8,7 @@ import {
   staticPageJsonLd,
 } from '@/lib/seo';
 import { normalizeRateLocale } from '@/lib/rate-i18n';
+import { STATIC_PAGE_LAST_MODIFIED } from '@/lib/static-page-lastmod';
 import JsonLd from '@/components/seo/JsonLd';
 import { getTranslations, setRequestLocale } from 'next-intl/server';
 import { IntentLink } from '@/components/elementary/IntentLink';
@@ -62,6 +63,9 @@ export default async function FaqPage({
     getTranslations({ locale, namespace: 'staticPages' }),
     getTranslations({ locale, namespace: 'rate.nav' }),
   ]);
+  const breadcrumbAriaLabel =
+    normalizeRateLocale(locale) === 'vi' ? 'Đường dẫn' : 'Breadcrumb';
+  const breadcrumbLabel = t('faqHeroTitle');
 
   const faqItems = [
     { q: t('faqQ1'), a: t('faqA1') },
@@ -76,7 +80,7 @@ export default async function FaqPage({
   const breadcrumbNode = buildBreadcrumbListNode(
     [
       { name: tNav('home'), item: SITE_URL },
-      { name: t('faqHeroTitle'), item: `${SITE_URL}/faq` },
+      { name: breadcrumbLabel, item: `${SITE_URL}/faq` },
     ],
     `${SITE_URL}/faq`
   );
@@ -86,6 +90,7 @@ export default async function FaqPage({
     name: t('faqSeoTitle'),
     description: t('faqSeoDesc'),
     locale,
+    dateModified: STATIC_PAGE_LAST_MODIFIED['/faq'],
     faq: faqItems.map((item) => ({
       question: item.q,
       answer: item.a,
@@ -104,6 +109,29 @@ export default async function FaqPage({
       <JsonLd data={faqStructuredData} />
       <section className="hero-banner rate-surface-dark rate-ink-on-dark border-b-[1px] border-solid border-border-subtle py-[48px]! text-fg-primary sm:py-[60px]!">
         <div className="mx-auto w-full max-w-[1320px] px-[12px] text-center sm:px-[16px]">
+          <nav
+            aria-label={breadcrumbAriaLabel}
+            data-testid="breadcrumb"
+            className="mb-[12px] text-left"
+          >
+            <ol className="m-[0px]! flex list-none flex-wrap items-center gap-[8px] p-[0px]! text-[13px] text-fg-secondary">
+              <li>
+                <IntentLink
+                  href="/"
+                  data-slot="link"
+                  className="inline-flex min-h-[44px] items-center rounded-[4px] text-fg-secondary no-underline hover:text-fg-primary hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:min-h-[24px] lg:min-h-0"
+                >
+                  {tNav('home')}
+                </IntentLink>
+              </li>
+              <li aria-hidden="true" className="text-fg-muted">
+                /
+              </li>
+              <li aria-current="page" className="font-semibold text-fg-primary">
+                {breadcrumbLabel}
+              </li>
+            </ol>
+          </nav>
           <Badge variant="brand" className="mb-[12px] px-[12px] py-[4px]">
             <TrustPageIcon
               name="questionCircleFill"
@@ -156,12 +184,22 @@ export default async function FaqPage({
                     </p>
                   </div>
                   <div className="flex flex-wrap gap-[8px]">
-                    <Button variant="outline-primary" wrap asChild>
+                    <Button
+                      variant="outline-primary"
+                      wrap
+                      asChild
+                      className="min-h-[44px] sm:min-h-10"
+                    >
                       <IntentLink href="/developers">
                         {t('faqBtnPlayground')}
                       </IntentLink>
                     </Button>
-                    <Button variant="primary" wrap asChild>
+                    <Button
+                      variant="primary"
+                      wrap
+                      asChild
+                      className="min-h-[44px] sm:min-h-10"
+                    >
                       <IntentLink href="/contact-us">
                         {t('faqBtnContact')}
                       </IntentLink>
