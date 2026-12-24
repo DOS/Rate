@@ -1643,6 +1643,7 @@ export default function PriceHistorySection({
             type="button"
             variant={selectedProductId === 'ALL' ? 'secondary' : 'outline'}
             size="sm"
+            className="min-h-[44px] sm:min-h-9"
             aria-pressed={selectedProductId === 'ALL'}
             onClick={() => {
               setSelectedProductId('ALL');
@@ -1663,7 +1664,7 @@ export default function PriceHistorySection({
                 type="button"
                 variant={isSelected ? 'secondary' : 'outline'}
                 size="sm"
-                className="max-w-full"
+                className="min-h-[44px] max-w-full sm:min-h-9"
                 aria-pressed={isSelected}
                 onClick={() => {
                   setSelectedProductId(oa.product_id);
@@ -1702,6 +1703,7 @@ export default function PriceHistorySection({
               type="button"
               variant={timeRange === item.key ? 'primary' : 'outline'}
               size="sm"
+              className="min-h-[44px] sm:min-h-9"
               aria-pressed={timeRange === item.key}
               onClick={() => {
                 setTimeRange(item.key);
@@ -2041,6 +2043,9 @@ export default function PriceHistorySection({
             aria-labelledby={auditHeadingId}
           >
             <table className="w-full text-left text-[13px]">
+              <caption className="sr-only">
+                {t('priceHistoryMerchantAuditHeading')}
+              </caption>
               <thead>
                 <tr className="bg-elevated text-fg-secondary">
                   <th scope="col" className="p-[12px]">

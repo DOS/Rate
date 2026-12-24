@@ -906,6 +906,7 @@ export default function ProductOffersExplorer({
               type="button"
               variant={selectedPlatform === 'all' ? 'secondary' : 'outline'}
               size="sm"
+              className="min-h-[44px] sm:min-h-9"
               aria-pressed={selectedPlatform === 'all'}
               onClick={() => setSelectedPlatform('all')}
             >
@@ -919,7 +920,7 @@ export default function ProductOffersExplorer({
                 size="sm"
                 aria-pressed={selectedPlatform === plat}
                 onClick={() => setSelectedPlatform(plat)}
-                className="uppercase"
+                className="min-h-[44px] sm:min-h-9 uppercase"
               >
                 {plat} ({count})
               </Button>
@@ -969,6 +970,7 @@ export default function ProductOffersExplorer({
               type="button"
               variant={officialOnly ? 'success' : 'outline-success'}
               size="sm"
+              className="min-h-[44px] sm:min-h-9"
               aria-pressed={officialOnly}
               onClick={() => setOfficialOnly((v) => !v)}
             >
@@ -978,6 +980,7 @@ export default function ProductOffersExplorer({
               type="button"
               variant={officialVnaOnly ? 'secondary' : 'outline'}
               size="sm"
+              className="min-h-[44px] sm:min-h-9"
               aria-pressed={officialVnaOnly}
               onClick={() => setOfficialVnaOnly((v) => !v)}
               data-testid="offers-official-vna-filter-btn"
@@ -988,6 +991,7 @@ export default function ProductOffersExplorer({
               type="button"
               variant={highTrustOnly ? 'primary' : 'outline-primary'}
               size="sm"
+              className="min-h-[44px] sm:min-h-9"
               aria-pressed={highTrustOnly}
               onClick={() => setHighTrustOnly((v) => !v)}
             >
@@ -1001,7 +1005,7 @@ export default function ProductOffersExplorer({
             </span>
             <Select
               size="sm"
-              className="w-auto"
+              className="min-h-[44px] sm:min-h-9 w-auto"
               value={sortBy}
               onChange={(e) => setSortBy(e.target.value as OfferSortKey)}
               aria-label={t('offersSortAria')}
@@ -1016,6 +1020,18 @@ export default function ProductOffersExplorer({
         </div>
       </Card>
 
+      <div role="status" aria-live="polite" className="sr-only">
+        {filteredOffers.length === 0
+          ? t('offersEmptyFilterText')
+          : `${t('offersTitle', { count: filteredOffers.length })}${
+              sortBy === 'trust_desc'
+                ? ` - ${t('offersSortTrustDesc')}`
+                : sortBy === 'discount_desc'
+                  ? ` - ${t('offersSortDiscountDesc')}`
+                  : ''
+            }`}
+      </div>
+
       {filteredOffers.length === 0 ? (
         <Card className="p-[16px] text-center">
           <p className="mb-[8px]! text-[13px]! leading-[1.5]! text-fg-secondary!">
@@ -1025,6 +1041,7 @@ export default function ProductOffersExplorer({
             type="button"
             variant="outline-primary"
             size="sm"
+            className="min-h-[44px] sm:min-h-9"
             onClick={() => {
               setSelectedPlatform('all');
               setOfficialOnly(false);
@@ -1048,6 +1065,9 @@ export default function ProductOffersExplorer({
           )}
         >
           <table className={styles.tbl}>
+            <caption className="sr-only">
+              {t('offersTitle', { count: filteredOffers.length })}
+            </caption>
             <thead>
               <tr>
                 <th scope="col" className="w-[25%]">

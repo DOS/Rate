@@ -83,6 +83,7 @@ import {
   isPlainListing,
 } from '@/lib/catalog-listing';
 import {
+  buildSpeakableSpecification,
   cleanJsonLdText,
   normalizeCanonicalSiteUrl,
   SITE_URL,
@@ -1196,6 +1197,10 @@ export async function CategoryCatalogContent({
   const collectionDescription = cleanJsonLdText(schema.categorySubtitle, 500);
   const itemListId = `${canonicalUrl}#itemlist`;
   const breadcrumbId = `${canonicalUrl}#breadcrumb`;
+  const catalogSpeakable = buildSpeakableSpecification([
+    'h1',
+    '[data-testid="catalog-hero-stats"]',
+  ]);
   const structuredData = {
     '@context': 'https://schema.org',
     '@graph': [
@@ -1229,6 +1234,7 @@ export async function CategoryCatalogContent({
         isPartOf: { '@id': `${SITE_URL}/#website` },
         publisher: { '@id': `${SITE_URL}/#organization` },
         breadcrumb: { '@id': breadcrumbId },
+        ...(catalogSpeakable ? { speakable: catalogSpeakable } : {}),
         ...(products.length > 0 ? { mainEntity: { '@id': itemListId } } : {}),
       },
       // No ItemList while nothing is listed: an empty list is not valid structured
@@ -1292,7 +1298,7 @@ export async function CategoryCatalogContent({
                   <IntentLink
                     href="/"
                     data-slot="link"
-                    className="inline-flex min-h-[24px] items-center text-fg-secondary no-underline hover:text-fg-primary hover:underline! lg:min-h-0"
+                    className="inline-flex min-h-[44px] items-center text-fg-secondary no-underline hover:text-fg-primary hover:underline! sm:min-h-0"
                   >
                     {tDetail('breadcrumbHome')}
                   </IntentLink>
