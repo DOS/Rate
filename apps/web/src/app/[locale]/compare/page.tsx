@@ -584,7 +584,7 @@ export default async function ComparePhonesPage({
                       <IntentLink
                         href="/"
                         data-slot="link"
-                        className="inline-flex min-h-[24px] items-center text-fg-secondary no-underline hover:text-fg-primary hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring lg:min-h-0"
+                        className="inline-flex min-h-[44px] items-center rounded-[4px] text-fg-secondary no-underline hover:text-fg-primary hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:min-h-[24px] lg:min-h-0"
                       >
                         {t('breadcrumbHome')}
                       </IntentLink>
@@ -596,7 +596,7 @@ export default async function ComparePhonesPage({
                       <IntentLink
                         href={breadcrumbCatalogPath}
                         data-slot="link"
-                        className="inline-flex min-h-[24px] items-center text-fg-secondary no-underline hover:text-fg-primary hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring lg:min-h-0"
+                        className="inline-flex min-h-[44px] items-center rounded-[4px] text-fg-secondary no-underline hover:text-fg-primary hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:min-h-[24px] lg:min-h-0"
                       >
                         {t('breadcrumbCatalog')}
                       </IntentLink>
