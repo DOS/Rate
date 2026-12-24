@@ -471,6 +471,32 @@ export default async function DealsPage({ params, searchParams }: PageProps) {
         <section className="bg-canvas py-[24px]!">
           <div className="mx-auto w-full max-w-[1320px] px-[12px] sm:px-[16px]">
             <Card className="rate-scoreboard-dark rate-surface-dark mb-[20px] p-[16px] sm:p-[20px]">
+              <nav
+                aria-label={t('breadcrumbAriaLabel')}
+                data-testid="breadcrumb"
+                className="mb-[10px]"
+              >
+                <ol className="m-[0px]! flex list-none flex-wrap items-center gap-[8px] p-[0px]! text-[13px] text-fg-secondary">
+                  <li>
+                    <IntentLink
+                      href="/"
+                      data-slot="link"
+                      className="inline-flex min-h-[24px] items-center text-fg-secondary no-underline hover:text-fg-primary hover:underline lg:min-h-0"
+                    >
+                      {tNav('home')}
+                    </IntentLink>
+                  </li>
+                  <li aria-hidden="true" className="text-fg-muted">
+                    /
+                  </li>
+                  <li
+                    aria-current="page"
+                    className="font-semibold text-fg-primary"
+                  >
+                    {t('pageTitle')}
+                  </li>
+                </ol>
+              </nav>
               <div className="flex flex-col gap-[16px] xl:flex-row xl:items-center xl:justify-between">
                 <div className="min-w-0 max-w-[740px] xl:flex-1">
                   <div className="rate-eyebrow mb-[6px]">

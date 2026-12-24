@@ -1,13 +1,14 @@
-import { NextIntlClientProvider } from 'next-intl';
 import { getMessages } from 'next-intl/server';
 import {
-  pickClientMessages,
+  pickClientMessagesDelta,
   type ClientMessageScope,
 } from '@/lib/client-messages';
+import ClientMessagesDeltaProvider from './ClientMessagesDeltaProvider';
 
 /**
- * Gives the Client Components below it the messages of one route scope on
- * top of the shared ones the layout provides (DOS/Rate#736).
+ * Gives the Client Components below it the delta messages of one route scope
+ * merged on top of the shared ones `LocaleLayout` already provides
+ * (DOS/Rate#736, DOS/Rate#4765).
  */
 export default async function ClientMessages({
   scope,
@@ -19,12 +20,14 @@ export default async function ClientMessages({
   categorySlug?: string;
   children: React.ReactNode;
 }) {
-  const messages = await getMessages();
+  const messages = (await getMessages()) as Record<string, unknown>;
+  const delta = pickClientMessagesDelta(messages, scope, { categorySlug });
+  if (Object.keys(delta).length === 0) {
+    return <>{children}</>;
+  }
   return (
-    <NextIntlClientProvider
-      messages={pickClientMessages(messages, scope, { categorySlug })}
-    >
+    <ClientMessagesDeltaProvider messages={delta}>
       {children}
-    </NextIntlClientProvider>
+    </ClientMessagesDeltaProvider>
   );
 }

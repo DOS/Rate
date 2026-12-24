@@ -2883,6 +2883,7 @@ export default function LeaderboardExplorer({
                         type="button"
                         variant="outline"
                         size="sm"
+                        className="min-h-[44px] sm:min-h-9"
                         onClick={() => handleSelectCategory(preview.slug)}
                         onPointerEnter={() => loadCategory(preview.slug)}
                         onFocus={() => loadCategory(preview.slug)}
@@ -3613,7 +3614,13 @@ export default function LeaderboardExplorer({
                               {podiumPriceDisplay.priceText}
                             </span>
                           )}
-                          <Button variant="warning" size="sm" wrap asChild>
+                          <Button
+                            variant="warning"
+                            size="sm"
+                            wrap
+                            className="min-h-[44px] sm:min-h-9"
+                            asChild
+                          >
                             <IntentLink
                               href={entry.productHref}
                               aria-label={t('viewAuditDetailAria', {
@@ -3644,7 +3651,13 @@ export default function LeaderboardExplorer({
                     {t('showdownsHeading')}
                   </h3>
                 </div>
-                <Button variant="outline" size="sm" wrap asChild>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  wrap
+                  className="min-h-[44px] sm:min-h-9"
+                  asChild
+                >
                   <IntentLink
                     href={leaderboardCompareHref(
                       top3Compare.slice(0, 2),
@@ -3716,7 +3729,7 @@ export default function LeaderboardExplorer({
                             size="sm"
                             wrap
                             asChild
-                            className="w-full"
+                            className="min-h-[44px] w-full sm:min-h-9"
                           >
                             <IntentLink
                               href={vHref}
@@ -4012,7 +4025,13 @@ export default function LeaderboardExplorer({
                               currency: entryCurrency,
                             }}
                           />
-                          <Button variant="primary" size="sm" wrap asChild>
+                          <Button
+                            variant="primary"
+                            size="sm"
+                            wrap
+                            className="min-h-[44px] sm:min-h-9"
+                            asChild
+                          >
                             <IntentLink
                               href={entry.productHref}
                               aria-label={t('viewAuditDetailAria', {

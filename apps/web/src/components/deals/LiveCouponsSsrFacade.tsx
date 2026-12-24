@@ -87,11 +87,16 @@ export default function LiveCouponsSsrFacade({
         </div>
 
         {storeOptions.length > 1 && (
-          <div className="flex flex-wrap gap-[8px]">
+          <div
+            className="flex flex-wrap gap-[8px]"
+            role="group"
+            aria-label={t('couponsStoreFilterAria')}
+          >
             <Button
               type="button"
               size="sm"
               variant="primary"
+              aria-pressed={true}
               className="min-h-[44px] sm:min-h-9"
               data-coupon-store="all"
             >
@@ -103,6 +108,7 @@ export default function LiveCouponsSsrFacade({
                 type="button"
                 size="sm"
                 variant="outline"
+                aria-pressed={false}
                 className="min-h-[44px] gap-[6px] sm:min-h-9"
                 data-coupon-store={store.domain}
               >
@@ -162,6 +168,10 @@ export default function LiveCouponsSsrFacade({
                     size="sm"
                     variant="outline"
                     className="min-h-[44px] sm:min-h-9"
+                    aria-label={t('couponsCopyAria', {
+                      code: coupon.code,
+                      store: coupon.storeName,
+                    })}
                     data-coupon-copy-id={coupon.id}
                   >
                     {t('couponsCopyBtn')}
@@ -177,6 +187,10 @@ export default function LiveCouponsSsrFacade({
                         href={safeOutboundUrl}
                         target="_blank"
                         rel="noopener noreferrer nofollow sponsored"
+                        aria-label={t('couponsApplyAria', {
+                          code: coupon.code,
+                          store: coupon.storeName,
+                        })}
                       >
                         {t('couponsApplyBtn')}
                       </a>
@@ -203,6 +217,14 @@ export default function LiveCouponsSsrFacade({
           </Button>
         </div>
       )}
+
+      <div
+        role="status"
+        aria-live="polite"
+        aria-atomic="true"
+        className="sr-only"
+        data-testid="live-coupons-status"
+      />
     </Card>
   );
 }
