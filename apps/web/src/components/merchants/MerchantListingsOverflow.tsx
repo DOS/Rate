@@ -138,7 +138,7 @@ export function MerchantListingsOverflowErrorBanner({
         type="button"
         onClick={onRetry}
         data-testid="merchant-listings-overflow-retry"
-        className="inline-flex min-h-[28px] shrink-0 cursor-pointer items-center rounded-[6px] border border-solid border-border-subtle bg-surface px-[10px] py-[4px] text-[12.5px] font-semibold text-fg-primary transition-colors hover:bg-elevated focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none"
+        className="inline-flex min-h-[44px] shrink-0 cursor-pointer items-center rounded-[6px] border border-solid border-border-subtle bg-surface px-[10px] py-[4px] text-[12.5px] font-semibold text-fg-primary transition-colors hover:bg-elevated focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none sm:min-h-[28px]"
       >
         {retry}
       </button>
@@ -266,7 +266,7 @@ export default function MerchantListingsOverflow({
                       href={safeUrl}
                       target="_blank"
                       rel="noopener noreferrer nofollow"
-                      className="inline-flex min-h-[24px] shrink-0 items-center whitespace-nowrap text-[12.5px] font-semibold text-ink-primary no-underline hover:underline"
+                      className="inline-flex min-h-[44px] shrink-0 items-center whitespace-nowrap text-[12.5px] font-semibold text-ink-primary no-underline hover:underline sm:min-h-[24px]"
                     >
                       {verifySourceLabel}
                     </a>

@@ -260,7 +260,9 @@ test('merchant v5.3 business item: pagination, pros/cons, seller reply, claim ca
     assert.ok(page1.includes(viMessages.merchants.claimTitle));
     assert.ok(page1.includes('data-testid="merchant-sidebar-top-deals"'));
     assert.ok(page1.includes('class="imgFb"'));
-    assert.ok(page1.includes('min-h-[24px]'));
+    assert.ok(
+      page1.includes('inline-flex min-h-[44px] items-center sm:min-h-0')
+    );
 
     // Sidebar pricedInStock fallback stays scoped to pagedListings (DOS/Rate#4309):
     // an out-of-window listing #11 with a cheaper stale stored price must not enter the sidebar.

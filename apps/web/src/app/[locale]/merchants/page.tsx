@@ -4,6 +4,7 @@ import { normalizeRateLocale } from '@/lib/rate-i18n';
 import {
   SITE_URL,
   buildBreadcrumbListNode,
+  buildSpeakableSpecification,
   buildSummaryItemListNode,
   cleanJsonLdText,
   defaultTwitterCard,
@@ -474,6 +475,10 @@ export default async function MerchantsDirectoryPage({
     cleanJsonLdText(t('dirHeroTitle'), 200) ||
     cleanJsonLdText(t('breadcrumbMerchants'), 200);
   const collectionDescription = cleanJsonLdText(t('dirMetaDesc'), 500);
+  const merchantsSpeakable = buildSpeakableSpecification([
+    'h1',
+    '.hero-banner p',
+  ]);
   const collectionPageNode = {
     '@type': 'CollectionPage' as const,
     '@id': `${canonicalUrl}#webpage`,
@@ -486,6 +491,7 @@ export default async function MerchantsDirectoryPage({
     ...(breadcrumbNode?.['@id']
       ? { breadcrumb: { '@id': breadcrumbNode['@id'] } }
       : {}),
+    ...(merchantsSpeakable ? { speakable: merchantsSpeakable } : {}),
     ...(hasMerchantItems ? { mainEntity: { '@id': itemListId } } : {}),
   };
   const merchantsStructuredData = {
@@ -508,6 +514,32 @@ export default async function MerchantsDirectoryPage({
         <JsonLd data={merchantsStructuredData} />
         <div className="hero-banner rate-surface-dark rate-ink-on-dark relative overflow-hidden border-b-[1px] border-solid border-[var(--rate-glass-border)] bg-elevated py-[16px]! text-fg-primary md:py-[20px]!">
           <div className="relative z-1 mx-auto w-full max-w-[1320px] px-[12px] sm:px-[16px]">
+            <nav
+              aria-label={t('breadcrumbAriaLabel')}
+              data-testid="breadcrumb"
+              className="mb-[6px]"
+            >
+              <ol className="m-[0px]! flex list-none flex-wrap items-center gap-[8px] p-[0px]! text-[13px] text-fg-secondary">
+                <li>
+                  <IntentLink
+                    href="/"
+                    data-slot="link"
+                    className="inline-flex min-h-[44px] items-center text-fg-secondary no-underline hover:text-fg-primary hover:underline sm:min-h-0"
+                  >
+                    {t('breadcrumbHome')}
+                  </IntentLink>
+                </li>
+                <li aria-hidden="true" className="text-fg-muted">
+                  /
+                </li>
+                <li
+                  aria-current="page"
+                  className="font-semibold text-fg-primary"
+                >
+                  {t('breadcrumbMerchants')}
+                </li>
+              </ol>
+            </nav>
             <div className="flex flex-col gap-[10px] md:flex-row md:items-center md:justify-between">
               <div className="min-w-0 text-left">
                 <h1 className="mt-[0px]! mb-[4px]! text-[22px]! leading-[1.2]! font-bold! tracking-[-0.02em]! text-fg-primary! md:text-[26px]!">
@@ -560,30 +592,6 @@ export default async function MerchantsDirectoryPage({
 
         <section className="bg-canvas py-[20px]! md:py-[28px]!">
           <div className="mx-auto w-full max-w-[1320px] px-[12px] sm:px-[16px]">
-            <nav
-              aria-label={t('breadcrumbAriaLabel')}
-              data-testid="breadcrumb"
-              className="mb-[14px]"
-            >
-              <ol className="m-[0px]! flex list-none flex-wrap items-center gap-[8px] p-[0px]! text-[13px] text-fg-secondary">
-                <li>
-                  <IntentLink
-                    href="/"
-                    data-slot="link"
-                    className="text-fg-secondary no-underline hover:text-fg-primary hover:underline"
-                  >
-                    {t('breadcrumbHome')}
-                  </IntentLink>
-                </li>
-                <li aria-hidden="true" className="text-fg-muted">
-                  /
-                </li>
-                <li aria-current="page" className="font-medium text-fg-primary">
-                  {t('breadcrumbMerchants')}
-                </li>
-              </ol>
-            </nav>
-
             <LazyMerchantDirectoryExplorer
               initialPage={initialPage}
               summary={summary}
@@ -772,7 +780,12 @@ export default async function MerchantsDirectoryPage({
                       </div>
 
                       <div className="flex flex-wrap items-center gap-[8px]">
-                        <span className="text-[13px] text-fg-secondary">
+                        <span
+                          role="status"
+                          aria-live="polite"
+                          aria-atomic="true"
+                          className="text-[13px] text-fg-secondary"
+                        >
                           {t('showingCount')}{' '}
                           <strong className="text-fg-primary">
                             {curatedHighlights.length}
