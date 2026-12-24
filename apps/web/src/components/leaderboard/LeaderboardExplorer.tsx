@@ -12,6 +12,7 @@ import React, {
 import { useSearchParams } from 'next/navigation';
 import { useLocale, useTranslations } from 'next-intl';
 import { formatPlaceBrandLabel } from '@/lib/place-display';
+import { isLikelyLogoImageUrl } from '@/lib/product-gallery';
 import { cancelUnreadResponseBody } from '@/lib/fetch-response';
 import { IntentLink } from '@/components/elementary/IntentLink';
 import { Badge } from '@/components/ui/badge';
@@ -2753,112 +2754,126 @@ export default function LeaderboardExplorer({
                     </div>
 
                     <div className={styles.hubList}>
-                      {preview.items.map((item, itemIdx) => (
-                        <div key={item.id} className={styles.hubRow}>
-                          <span
-                            className={`${styles.hubRank} ${
-                              itemIdx === 0 ? styles.hubRankTop : ''
-                            } rate-tabular`}
-                          >
-                            {itemIdx + 1}
-                          </span>
-                          <span
-                            className={styles.hubThumbLink}
-                            aria-hidden="true"
-                          >
-                            {item.thumbnail ? (
-                              <ProductImage
-                                loading="lazy"
-                                decoding="async"
-                                src={item.thumbnail}
-                                alt=""
-                                width={42}
-                                height={42}
-                                sizes="48px"
-                                className="max-h-full max-w-full object-contain"
-                                fallback={
-                                  <ImagePlaceholder
-                                    category={preview.slug}
-                                    size="fill"
-                                  />
-                                }
-                              />
-                            ) : (
-                              <ImagePlaceholder
-                                category={preview.slug}
-                                size="fill"
-                              />
-                            )}
-                          </span>
-                          <div className={styles.hubItemMain}>
-                            <IntentLink
-                              href={resolveHubPreviewItemHref(
-                                preview.slug,
-                                item
-                              )}
-                              data-slot="link"
-                              className={styles.hubItemLink}
-                            >
-                              <span className={styles.hubItemName}>
-                                {item.name}
-                              </span>
-                            </IntentLink>
-                            <div className={styles.hubItemMeta}>
-                              {hasAuthenticLeaderboardUserRating(
-                                item.userScore5,
-                                item.authenticCount
-                              ) ? (
-                                <StarRating
-                                  value={item.userScore5}
-                                  count={item.authenticCount}
-                                  size="sm"
-                                  variant="single"
-                                  tone="auto"
-                                  emptyLabel={t('unratedShort')}
-                                />
-                              ) : !hasFinitePositiveScore(
-                                  item.expertScore10
-                                ) ? (
-                                <span
-                                  className={styles.hubNoReviews}
-                                  data-testid="hub-no-authentic-reviews"
-                                >
-                                  {resolveLeaderboardUserEmptyCopy(
-                                    item.authenticCount,
-                                    t('noAuthenticReviews'),
-                                    t('unratedShort')
-                                  )}
-                                </span>
-                              ) : null}
-                              {hasFinitePositiveScore(item.expertScore10) && (
-                                <ExpertStarRating
-                                  score10={item.expertScore10}
-                                  count={
-                                    item.expertReviewCount &&
-                                    item.expertReviewCount > 0
-                                      ? item.expertReviewCount
-                                      : undefined
-                                  }
-                                  size="sm"
-                                  variant="single"
-                                  compactLabel
-                                  isAutomatedBenchmark={
-                                    item.expertScoreOrigin ===
-                                    'automated_benchmark'
-                                  }
-                                />
-                              )}
-                            </div>
-                          </div>
-                          {item.priceText && (
+                      {preview.items.map((item, itemIdx) => {
+                        const isPlaceCover =
+                          isPlaceCategorySlug(preview.slug) &&
+                          Boolean(item.thumbnail) &&
+                          !isLikelyLogoImageUrl(item.thumbnail);
+                        return (
+                          <div key={item.id} className={styles.hubRow}>
                             <span
-                              className={`${styles.hubPrice} rate-tabular whitespace-nowrap`}
+                              className={`${styles.hubRank} ${
+                                itemIdx === 0 ? styles.hubRankTop : ''
+                              } rate-tabular`}
                             >
-                              {item.priceText}
+                              {itemIdx + 1}
                             </span>
-                          )}
-                        </div>
-                      ))}
+                            <span
+                              className={
+                                isPlaceCover
+                                  ? `${styles.hubThumbLink} ${styles.hubThumbLinkCover} overflow-hidden`
+                                  : styles.hubThumbLink
+                              }
+                              aria-hidden="true"
+                            >
+                              {item.thumbnail ? (
+                                <ProductImage
+                                  loading="lazy"
+                                  decoding="async"
+                                  src={item.thumbnail}
+                                  alt=""
+                                  width={isPlaceCover ? 48 : 42}
+                                  height={isPlaceCover ? 48 : 42}
+                                  sizes="48px"
+                                  className={
+                                    isPlaceCover
+                                      ? 'h-full w-full object-cover'
+                                      : 'max-h-full max-w-full object-contain'
+                                  }
+                                  fallback={
+                                    <ImagePlaceholder
+                                      category={preview.slug}
+                                      size="fill"
+                                    />
+                                  }
+                                />
+                              ) : (
+                                <ImagePlaceholder
+                                  category={preview.slug}
+                                  size="fill"
+                                />
+                              )}
+                            </span>
+                            <div className={styles.hubItemMain}>
+                              <IntentLink
+                                href={resolveHubPreviewItemHref(
+                                  preview.slug,
+                                  item
+                                )}
+                                data-slot="link"
+                                className={styles.hubItemLink}
+                              >
+                                <span className={styles.hubItemName}>
+                                  {item.name}
+                                </span>
+                              </IntentLink>
+                              <div className={styles.hubItemMeta}>
+                                {hasAuthenticLeaderboardUserRating(
+                                  item.userScore5,
+                                  item.authenticCount
+                                ) ? (
+                                  <StarRating
+                                    value={item.userScore5}
+                                    count={item.authenticCount}
+                                    size="sm"
+                                    variant="single"
+                                    tone="auto"
+                                    emptyLabel={t('unratedShort')}
+                                  />
+                                ) : !hasFinitePositiveScore(
+                                    item.expertScore10
+                                  ) ? (
+                                  <span
+                                    className={styles.hubNoReviews}
+                                    data-testid="hub-no-authentic-reviews"
+                                  >
+                                    {resolveLeaderboardUserEmptyCopy(
+                                      item.authenticCount,
+                                      t('noAuthenticReviews'),
+                                      t('unratedShort')
+                                    )}
+                                  </span>
+                                ) : null}
+                                {hasFinitePositiveScore(item.expertScore10) && (
+                                  <ExpertStarRating
+                                    score10={item.expertScore10}
+                                    count={
+                                      item.expertReviewCount &&
+                                      item.expertReviewCount > 0
+                                        ? item.expertReviewCount
+                                        : undefined
+                                    }
+                                    size="sm"
+                                    variant="single"
+                                    compactLabel
+                                    isAutomatedBenchmark={
+                                      item.expertScoreOrigin ===
+                                      'automated_benchmark'
+                                    }
+                                  />
+                                )}
+                              </div>
+                            </div>
+                            {item.priceText && (
+                              <span
+                                className={`${styles.hubPrice} rate-tabular whitespace-nowrap`}
+                              >
+                                {item.priceText}
+                              </span>
+                            )}
+                          </div>
+                        );
+                      })}
                     </div>
 
                     <div className={styles.hubCardFoot}>

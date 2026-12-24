@@ -10,6 +10,7 @@ import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { parseCompareToken } from '@/lib/item-compare';
+import { isLikelyLogoImageUrl } from '@/lib/product-gallery';
 import {
   formatCompactViewCount,
   resolveHubPreviewItemHref,
@@ -562,7 +563,8 @@ export default function LeaderboardHubSsrFacade({
                   {preview.items.map((item, itemIdx) => {
                     const isPlaceCover =
                       isPlaceCategorySlug(preview.slug) &&
-                      Boolean(item.thumbnail);
+                      Boolean(item.thumbnail) &&
+                      !isLikelyLogoImageUrl(item.thumbnail);
                     return (
                       <div
                         key={item.id}

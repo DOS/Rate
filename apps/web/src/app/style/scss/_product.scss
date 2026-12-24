@@ -91,6 +91,10 @@
       object-fit: cover;
       mix-blend-mode: normal;
     }
+
+    button:focus-visible {
+      outline-offset: -2px !important;
+    }
   }
 }
 

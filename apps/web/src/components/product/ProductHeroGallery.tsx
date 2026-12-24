@@ -3,7 +3,7 @@
 import React, { useRef, useState } from 'react';
 import { ProductUiIcon } from '@/components/product/ProductUiIcon';
 import ProductImage from '@/components/elementary/ProductImage';
-import { isPlaceHeroCover } from '@/lib/product-gallery';
+import { isLikelyLogoImageUrl, isPlaceHeroCover } from '@/lib/product-gallery';
 
 export interface ProductHeroGalleryProps {
   readonly images: readonly string[];
@@ -57,6 +57,7 @@ export default function ProductHeroGallery({
 
   const idx = activeIndex < images.length ? activeIndex : 0;
   const activeSrc = images[idx]!;
+  const isHeroCover = isCover && !isLikelyLogoImageUrl(activeSrc);
   const multi = images.length > 1;
   const extra = images.length - MAX_THUMBS;
   const openAt = (i: number) => {
@@ -85,33 +86,36 @@ export default function ProductHeroGallery({
           role="group"
           aria-label={thumbLabelPrefix}
         >
-          {images.slice(0, MAX_THUMBS).map((src, i) => (
-            <button
-              key={src}
-              type="button"
-              aria-pressed={i === idx}
-              aria-label={`${thumbLabelPrefix} ${i + 1}`}
-              onClick={() => setActiveIndex(i)}
-              className={`flex h-[52px] w-[52px] shrink-0 cursor-pointer items-center justify-center overflow-hidden rounded-[8px] border transition-colors ${isCover ? 'bg-elevated p-0' : 'bg-[#ffffff] p-[4px]'} ${i === idx ? 'border-brand ring-1 ring-brand/40' : 'border-border-subtle hover:border-border-strong'}`}
-            >
-              <ProductImage
-                src={src}
-                alt=""
-                width={isCover ? 52 : 44}
-                height={isCover ? 52 : 44}
-                sizes="44px"
-                loading="lazy"
-                decoding="async"
-                fetchPriority="low"
-                className={
-                  isCover
-                    ? 'h-full w-full object-cover'
-                    : 'h-auto w-auto max-h-full max-w-full object-contain'
-                }
-                fallback={null}
-              />
-            </button>
-          ))}
+          {images.slice(0, MAX_THUMBS).map((src, i) => {
+            const isThumbCover = isCover && !isLikelyLogoImageUrl(src);
+            return (
+              <button
+                key={src}
+                type="button"
+                aria-pressed={i === idx}
+                aria-label={`${thumbLabelPrefix} ${i + 1}`}
+                onClick={() => setActiveIndex(i)}
+                className={`flex h-[52px] w-[52px] shrink-0 cursor-pointer items-center justify-center overflow-hidden rounded-[8px] border transition-colors ${isThumbCover ? 'bg-elevated p-0' : 'bg-[#ffffff] p-[4px]'} ${i === idx ? 'border-brand ring-1 ring-brand/40' : 'border-border-subtle hover:border-border-strong'}`}
+              >
+                <ProductImage
+                  src={src}
+                  alt=""
+                  width={isThumbCover ? 52 : 44}
+                  height={isThumbCover ? 52 : 44}
+                  sizes="44px"
+                  loading="lazy"
+                  decoding="async"
+                  fetchPriority="low"
+                  className={
+                    isThumbCover
+                      ? 'h-full w-full object-cover'
+                      : 'h-auto w-auto max-h-full max-w-full object-contain'
+                  }
+                  fallback={null}
+                />
+              </button>
+            );
+          })}
           {extra > 0 && (
             <button
               type="button"
@@ -125,13 +129,13 @@ export default function ProductHeroGallery({
         </div>
       )}
       <div
-        className={`rate-pdv-media relative flex flex-1 items-center justify-center ${isCover ? 'is-cover overflow-hidden' : 'is-studio'}`}
+        className={`rate-pdv-media relative flex items-center justify-center ${isHeroCover ? 'flex-none md:flex-1 is-cover overflow-hidden' : 'flex-1 is-studio'}`}
       >
         <button
           type="button"
           onClick={() => openAt(idx)}
           aria-label={zoomLabel}
-          className={`flex w-full cursor-zoom-in items-center justify-center border-none bg-[transparent] p-[0px] ${isCover ? 'h-full' : ''}`}
+          className={`flex w-full cursor-zoom-in items-center justify-center border-none bg-[transparent] p-[0px] ${isHeroCover ? 'h-full' : ''}`}
         >
           <ProductImage
             srcSet={idx === 0 ? primarySrcSet : undefined}
@@ -143,7 +147,7 @@ export default function ProductHeroGallery({
             height={350}
             fetchPriority={idx === 0 ? 'high' : undefined}
             className={
-              isCover
+              isHeroCover
                 ? 'h-full w-full object-cover'
                 : 'h-auto max-w-full rounded-[8px] object-contain'
             }

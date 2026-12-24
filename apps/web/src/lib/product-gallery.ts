@@ -36,6 +36,25 @@ function isPlaceFallbackNode(node: unknown, depth = 0): boolean {
     : false;
 }
 
+const LIKELY_LOGO_EXT_RE = /\.svg(?:[?#]|$)/i;
+const LIKELY_LOGO_PATH_RE = /(?:^|\/)(?:img\/)?logos?(?:\/|$)/i;
+const LIKELY_LOGO_NAME_RE = /(?:^|[/._-])logo(?:[/._-]|$)/i;
+
+/**
+ * Guard against cropping official brand/chain wordmark logos (SVGs or logo
+ * assets) when a place entity falls back to a chain logo instead of a photo.
+ */
+export function isLikelyLogoImageUrl(url: string | null | undefined): boolean {
+  if (typeof url !== 'string') return false;
+  const trimmed = url.trim();
+  if (!trimmed) return false;
+  if (LIKELY_LOGO_EXT_RE.test(trimmed)) return true;
+  const pathOnly = trimmed.split(/[?#]/, 1)[0] ?? '';
+  if (LIKELY_LOGO_PATH_RE.test(pathOnly)) return true;
+  const fileName = pathOnly.slice(pathOnly.lastIndexOf('/') + 1);
+  return LIKELY_LOGO_NAME_RE.test(fileName);
+}
+
 /**
  * Determine whether a hero gallery renders a full-bleed place cover photo
  * (`object-cover`) instead of a studio product cutout (`object-contain`).

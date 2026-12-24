@@ -26,6 +26,7 @@ import {
   deviceImageSizesForHeight,
   deviceImageSrcSet,
 } from '@/lib/device-images';
+import { isLikelyLogoImageUrl } from '@/lib/product-gallery';
 import ImagePlaceholder from '@/components/elementary/ImagePlaceholder';
 import ProductImage from '@/components/elementary/ProductImage';
 import ExpertStarRating from '@/components/elementary/ExpertStarRating';
@@ -244,7 +245,8 @@ export default function ProductCard({
       ? normalizedCurrency
       : undefined;
 
-  const isPlaceCover = isPlace && Boolean(thumbnail);
+  const isPlaceCover =
+    isPlace && Boolean(thumbnail) && !isLikelyLogoImageUrl(thumbnail);
   const mediaLinkNode = (
     <IntentLink
       href={href}

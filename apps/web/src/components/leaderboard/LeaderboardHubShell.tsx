@@ -23,6 +23,7 @@ import { Card } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import type { CrossPlatformDealRadarResponse } from '@/lib/deal-radar-client';
 import { parseCompareToken } from '@/lib/item-compare';
+import { isLikelyLogoImageUrl } from '@/lib/product-gallery';
 import type { ItemCatalogRow } from '@/lib/item-directory';
 import type {
   FilteredReviewCountsByMaster,
@@ -411,7 +412,9 @@ const HubCategoryCard = memo(function HubCategoryCard({
       <div className={styles.hubList}>
         {preview.items.map((item, itemIdx) => {
           const isPlaceCover =
-            isPlaceCategorySlug(preview.slug) && Boolean(item.thumbnail);
+            isPlaceCategorySlug(preview.slug) &&
+            Boolean(item.thumbnail) &&
+            !isLikelyLogoImageUrl(item.thumbnail);
           return (
             <div
               key={item.id}

@@ -10,7 +10,7 @@ import { NextIntlClientProvider } from 'next-intl';
 import { EMPTY_RADAR_SIGNAL } from '@/lib/deal-radar';
 import { pickClientMessages } from '@/lib/client-messages';
 import type { LeaderboardHubCategoryPreview } from '@/lib/leaderboard-hub';
-import { isPlaceHeroCover } from '@/lib/product-gallery';
+import { isLikelyLogoImageUrl, isPlaceHeroCover } from '@/lib/product-gallery';
 import type { CanonicalCategorySlug } from '@/lib/rate-domain-shell';
 import ImagePlaceholder from '@/components/elementary/ImagePlaceholder';
 import ProductHeroGallery from '../ProductHeroGallery';
@@ -378,6 +378,30 @@ describe('Place and hotel cover photo object-cover framing (DOS/Rate#4734)', () 
       assert.doesNotMatch(placeNoThumb, /is-place-cover/);
       assert.match(placeNoThumb, /rate-image-placeholder/);
 
+      // Place card whose thumbnail is an official logo (SVG or logo path) stays object-contain.
+      assert.equal(isLikelyLogoImageUrl('/img/logos/highlands.png'), true);
+      assert.equal(
+        isLikelyLogoImageUrl('https://cdn.example.com/brand-logo.webp'),
+        true
+      );
+      assert.equal(
+        isLikelyLogoImageUrl('https://cdn.example.com/mark.svg?v=1'),
+        true
+      );
+      assert.equal(
+        isLikelyLogoImageUrl('https://cdn.example.com/hotel-lobby.webp'),
+        false
+      );
+
+      const placeLogoCard = renderCard({
+        categoryPath: '/cafes',
+        thumbnail: 'https://cdn.example.com/logos/highlands-logo.png',
+      });
+      assert.match(placeLogoCard, /class="rate-product-card-media-link"/);
+      assert.doesNotMatch(placeLogoCard, /is-place-cover/);
+      assert.match(placeLogoCard, /<img\b[^>]*class="object-contain"[^>]*>/);
+      assert.doesNotMatch(placeLogoCard, /object-cover/);
+
       // Hardware and organization cards stay object-contain.
       for (const slug of ['smartphones', 'laptops', 'banks'] as const) {
         const html = renderCard({
@@ -476,8 +500,8 @@ describe('Place and hotel cover photo object-cover framing (DOS/Rate#4734)', () 
       const html = renderGallery({ categorySlug: placeSlug });
       assert.match(
         html,
-        /rate-pdv-media[^"]*is-cover[^"]*overflow-hidden/,
-        `${placeSlug}: ProductHeroGallery must use is-cover + overflow-hidden`
+        /rate-pdv-media[^"]*flex-none md:flex-1 is-cover overflow-hidden/,
+        `${placeSlug}: ProductHeroGallery must use flex-none md:flex-1 is-cover overflow-hidden for locked mobile multi-image height`
       );
       assert.doesNotMatch(
         html,
@@ -494,6 +518,25 @@ describe('Place and hotel cover photo object-cover framing (DOS/Rate#4734)', () 
         );
       }
     }
+
+    // Logo image inside a place gallery stays object-contain (never cropped).
+    const placeLogoGallery = renderToStaticMarkup(
+      React.createElement(ProductHeroGallery, {
+        images: ['https://cdn.example.com/logos/chain-logo.svg'],
+        alt: 'Chain Cafe Logo',
+        fallback: React.createElement(ImagePlaceholder, {
+          category: 'cafes',
+          size: 'lg',
+        }),
+        categorySlug: 'cafes',
+        zoomLabel: 'Zoom',
+        closeLabel: 'Close',
+        thumbLabelPrefix: 'Photo',
+      })
+    );
+    assert.match(placeLogoGallery, /rate-pdv-media[^"]*is-studio/);
+    assert.doesNotMatch(placeLogoGallery, /is-cover/);
+    assert.doesNotMatch(placeLogoGallery, /object-cover/);
 
     // Also works when categorySlug is omitted (RSC fallback detection without touching page.tsx).
     const rscHotelHtml = renderGallery({

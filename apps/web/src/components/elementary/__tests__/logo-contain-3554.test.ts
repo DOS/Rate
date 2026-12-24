@@ -37,6 +37,7 @@ test('#3554 ProductImage marks its picture so the dark theme can give it a light
 });
 
 const PLACE_COVER_ALLOWLIST = new Set([
+  '/components/leaderboard/LeaderboardExplorer.tsx',
   '/components/leaderboard/LeaderboardHubSsrFacade.tsx',
   '/components/leaderboard/LeaderboardHubShell.tsx',
   '/components/product/ProductCard.tsx',
