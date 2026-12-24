@@ -586,4 +586,78 @@ describe('buildPlaceStructuredData SEO 2026 enrichments (#4758)', () => {
     assert.equal(unparseablePlace.openingHours, 'By appointment only');
     assert.equal('openingHoursSpecification' in unparseablePlace, false);
   });
+
+  it('normalizes 24:00 closing times to 23:59 consistently with always-open schedules (DOS/Rate#4769)', () => {
+    assert.deepEqual(parsePlaceOpeningHoursSpecification('08:00-24:00'), [
+      {
+        '@type': 'OpeningHoursSpecification',
+        dayOfWeek: [
+          'Monday',
+          'Tuesday',
+          'Wednesday',
+          'Thursday',
+          'Friday',
+          'Saturday',
+          'Sunday',
+        ],
+        opens: '08:00',
+        closes: '23:59',
+      },
+    ]);
+    assert.deepEqual(parsePlaceOpeningHoursSpecification('00:00-24:00'), [
+      {
+        '@type': 'OpeningHoursSpecification',
+        dayOfWeek: [
+          'Monday',
+          'Tuesday',
+          'Wednesday',
+          'Thursday',
+          'Friday',
+          'Saturday',
+          'Sunday',
+        ],
+        opens: '00:00',
+        closes: '23:59',
+      },
+    ]);
+    // 24:00 is still rejected as an opening time (allow24 is false for opens).
+    assert.deepEqual(parsePlaceOpeningHoursSpecification('24:00-08:00'), []);
+  });
+
+  it('falls back to valid params.starRating when detail.star_rating is invalid non-null 0 (DOS/Rate#4769)', () => {
+    const hotel = buildPlaceStructuredData({
+      name: 'Saigon Harbor Hotel',
+      categorySlug: 'hotels',
+      canonicalUrl: 'https://rate.vn/hotels/saigon-harbor-hotel',
+      placeDetail: makePlaceDetail({ star_rating: 0 }),
+      starRating: 4,
+    });
+    assert.deepEqual(hotel.starRating, {
+      '@type': 'Rating',
+      ratingValue: 4,
+    });
+
+    // Out-of-range detail.star_rating (e.g. 9) also falls back cleanly to valid params.starRating.
+    const homestay = buildPlaceStructuredData({
+      name: 'Da Lat Pine Homestay',
+      categorySlug: 'homestays',
+      canonicalUrl: 'https://rate.vn/homestays/da-lat-pine-homestay',
+      placeDetail: makePlaceDetail({ star_rating: 9 }),
+      starRating: 3.5,
+    });
+    assert.deepEqual(homestay.starRating, {
+      '@type': 'Rating',
+      ratingValue: 3.5,
+    });
+
+    // Non-lodging schemas still omit starRating even when params.starRating is valid.
+    const cafe = buildPlaceStructuredData({
+      name: 'District 1 Roastery',
+      categorySlug: 'cafes',
+      canonicalUrl: 'https://rate.vn/cafes/district-1-roastery',
+      placeDetail: makePlaceDetail({ star_rating: 0 }),
+      starRating: 4,
+    });
+    assert.equal('starRating' in cafe, false);
+  });
 });

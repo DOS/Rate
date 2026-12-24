@@ -84,6 +84,10 @@ export default function LiveCouponsSection({
     0,
     filteredCoupons.length - visibleCoupons.length
   );
+  const copiedCoupon = useMemo(
+    () => (copiedId ? (coupons.find((c) => c.id === copiedId) ?? null) : null),
+    [copiedId, coupons]
+  );
 
   if (coupons.length === 0) return null;
 
@@ -146,11 +150,16 @@ export default function LiveCouponsSection({
         </div>
 
         {storeOptions.length > 1 && (
-          <div className="flex flex-wrap gap-[8px]">
+          <div
+            className="flex flex-wrap gap-[8px]"
+            role="group"
+            aria-label={t('couponsStoreFilterAria')}
+          >
             <Button
               type="button"
               size="sm"
               variant={selectedDomain === 'all' ? 'primary' : 'outline'}
+              aria-pressed={selectedDomain === 'all'}
               className="min-h-[44px] sm:min-h-9"
               data-coupon-store="all"
               onClick={() => {
@@ -168,6 +177,7 @@ export default function LiveCouponsSection({
                 variant={
                   selectedDomain === store.domain ? 'primary' : 'outline'
                 }
+                aria-pressed={selectedDomain === store.domain}
                 className="min-h-[44px] gap-[6px] sm:min-h-9"
                 data-coupon-store={store.domain}
                 onClick={() => {
@@ -232,6 +242,17 @@ export default function LiveCouponsSection({
                     size="sm"
                     variant="outline"
                     className="min-h-[44px] sm:min-h-9"
+                    aria-label={
+                      isCopied
+                        ? t('couponsCopiedAnnouncement', {
+                            code: coupon.code,
+                            store: coupon.storeName,
+                          })
+                        : t('couponsCopyAria', {
+                            code: coupon.code,
+                            store: coupon.storeName,
+                          })
+                    }
                     data-coupon-copy-id={coupon.id}
                     onClick={() => void handleCopy(coupon)}
                   >
@@ -248,6 +269,10 @@ export default function LiveCouponsSection({
                         href={safeOutboundUrl}
                         target="_blank"
                         rel="noopener noreferrer nofollow sponsored"
+                        aria-label={t('couponsApplyAria', {
+                          code: coupon.code,
+                          store: coupon.storeName,
+                        })}
                       >
                         {t('couponsApplyBtn')}
                       </a>
@@ -277,6 +302,21 @@ export default function LiveCouponsSection({
           </Button>
         </div>
       )}
+
+      <div
+        role="status"
+        aria-live="polite"
+        aria-atomic="true"
+        className="sr-only"
+        data-testid="live-coupons-status"
+      >
+        {copiedCoupon
+          ? t('couponsCopiedAnnouncement', {
+              code: copiedCoupon.code,
+              store: copiedCoupon.storeName,
+            })
+          : ''}
+      </div>
     </Card>
   );
 }

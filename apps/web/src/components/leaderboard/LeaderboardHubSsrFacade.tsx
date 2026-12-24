@@ -684,6 +684,7 @@ export default function LeaderboardHubSsrFacade({
                     type="button"
                     variant="outline"
                     size="sm"
+                    className="min-h-[44px] sm:min-h-9"
                     aria-label={viewFullAriaLabel}
                     data-testid={`hub-open-${preview.slug}`}
                   >

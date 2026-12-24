@@ -68,6 +68,11 @@ import { Input } from '@/components/ui/input';
 import { ListGroup, ListGroupItem } from '@/components/ui/list-group';
 import type { HeroInspectPendingRequest } from './HeroInspectPanel';
 
+export const HERO_SEARCH_LISTBOX_ID = 'hero-search-suggestions-listbox';
+export const HERO_SEARCH_LISTBOX_HEADING_ID = 'hero-search-suggestions-heading';
+export const heroSearchOptionId = (index: number): string =>
+  `hero-search-option-${index}`;
+
 const LazyHeroInspectPanel = dynamic(() => import('./HeroInspectPanel'), {
   ssr: false,
   loading: () => (
@@ -1032,6 +1037,44 @@ export async function fetchHeroMerchantSuggestions(
   }
 }
 
+export type HeroSearchSubmitAction =
+  | { readonly kind: 'navigate'; readonly href: string }
+  | { readonly kind: 'inspect'; readonly query: string };
+
+export function resolveHeroSearchSubmitAction(params: {
+  readonly query: string;
+  readonly isListboxVisible: boolean;
+  readonly activeIndex: number;
+  readonly filteredProducts: readonly HeroProductSuggestion[];
+  readonly activeCategorySlug: string | null;
+  readonly heroFilterHref: string;
+}): HeroSearchSubmitAction {
+  if (
+    params.isListboxVisible &&
+    params.activeIndex >= 0 &&
+    params.activeIndex < params.filteredProducts.length
+  ) {
+    const target = params.filteredProducts[params.activeIndex];
+    if (target) {
+      return { kind: 'navigate', href: getMasterProductHref(target) };
+    }
+  }
+  const trimmed = sanitizeHeroInspectInput(params.query, MAX_HERO_QUERY_LENGTH);
+  if (!trimmed) {
+    return { kind: 'navigate', href: params.heroFilterHref };
+  }
+  if (isLikelyEcommerceUrl(trimmed)) {
+    return { kind: 'inspect', query: trimmed };
+  }
+  const searchTargetBase = params.activeCategorySlug
+    ? getCategoryRouteHref(params.activeCategorySlug)
+    : '/smartphones';
+  return {
+    kind: 'navigate',
+    href: `${searchTargetBase}?q=${encodeURIComponent(trimmed)}`,
+  };
+}
+
 export default function HeroSearchInspector({
   initialProducts,
   initialMerchants,
@@ -1132,6 +1175,7 @@ export default function HeroSearchInspector({
           !containerRef.current.contains(event.target as Node)
         ) {
           setIsDropdownOpen(false);
+          setActiveIndex(-1);
         }
       } catch {
         // Ignore DOM containment failures.
@@ -1292,33 +1336,31 @@ export default function HeroSearchInspector({
     ? getCategoryRouteHref(activeCategorySlug)
     : '/leaderboard';
 
+  const isListboxVisible = isDropdownOpen && filteredProducts.length > 0;
+  const activeOptionId =
+    isListboxVisible &&
+    activeIndex >= 0 &&
+    activeIndex < filteredProducts.length
+      ? heroSearchOptionId(activeIndex)
+      : undefined;
+
   const handleSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    const trimmed = sanitizeHeroInspectInput(query, MAX_HERO_QUERY_LENGTH);
-    if (!trimmed) {
-      navigateSafely(heroFilterHref);
-      return;
-    }
-    // If user pasted a Shopee/Lazada URL directly into the search box, switch to URL Inspector automatically!
-    if (isLikelyEcommerceUrl(trimmed)) {
-      setIsDropdownOpen(false);
-      triggerUrlInspection(trimmed);
-      return;
-    }
-    if (activeIndex >= 0 && activeIndex < filteredProducts.length) {
-      const target = filteredProducts[activeIndex];
-      if (target) {
-        setIsDropdownOpen(false);
-        navigateSafely(getMasterProductHref(target));
-        return;
-      }
-    }
-    const searchTargetBase = activeCategorySlug
-      ? getCategoryRouteHref(activeCategorySlug)
-      : '/smartphones';
-    const searchTarget = `${searchTargetBase}?q=${encodeURIComponent(trimmed)}`;
+    const action = resolveHeroSearchSubmitAction({
+      query,
+      isListboxVisible,
+      activeIndex,
+      filteredProducts,
+      activeCategorySlug,
+      heroFilterHref,
+    });
     setIsDropdownOpen(false);
-    navigateSafely(searchTarget);
+    setActiveIndex(-1);
+    if (action.kind === 'inspect') {
+      triggerUrlInspection(action.query);
+      return;
+    }
+    navigateSafely(action.href);
   };
 
   const handleSearchKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
@@ -1354,6 +1396,7 @@ export default function HeroSearchInspector({
           size="sm"
           wrap
           aria-pressed={mode === 'search'}
+          className="min-h-[44px] sm:min-h-9"
           onClick={() => {
             setPendingInspectRequest(null);
             setMode('search');
@@ -1368,6 +1411,7 @@ export default function HeroSearchInspector({
           size="sm"
           wrap
           aria-pressed={mode === 'inspect'}
+          className="min-h-[44px] sm:min-h-9"
           onClick={() => {
             setPendingInspectRequest(null);
             setMode('inspect');
@@ -1397,6 +1441,14 @@ export default function HeroSearchInspector({
                 <Input
                   type="text"
                   value={query}
+                  role="combobox"
+                  aria-autocomplete="list"
+                  aria-haspopup="grid"
+                  aria-expanded={isListboxVisible}
+                  aria-controls={
+                    isListboxVisible ? HERO_SEARCH_LISTBOX_ID : undefined
+                  }
+                  aria-activedescendant={activeOptionId}
                   onFocus={() => setIsDropdownOpen(true)}
                   onChange={(e) => {
                     setQuery(
@@ -1423,6 +1475,7 @@ export default function HeroSearchInspector({
                     type="button"
                     variant="ghost"
                     size="icon"
+                    className="h-[44px] w-[44px] sm:h-9 sm:w-9"
                     onClick={() => {
                       setQuery('');
                       setActiveIndex(-1);
@@ -1434,7 +1487,12 @@ export default function HeroSearchInspector({
                 </div>
               )}
               <div className="shrink-0">
-                <Button type="submit" variant="primary" size="default">
+                <Button
+                  type="submit"
+                  variant="primary"
+                  size="default"
+                  className="min-h-[44px] sm:min-h-10"
+                >
                   {t('searchSubmitBtn')}
                 </Button>
               </div>
@@ -1471,7 +1529,10 @@ export default function HeroSearchInspector({
                 )}
 
                 <div className="mb-[8px] flex flex-wrap items-center justify-between gap-[8px] px-[8px]">
-                  <span className="text-[13px] font-bold tracking-[0.02em] text-fg-muted uppercase">
+                  <span
+                    id={HERO_SEARCH_LISTBOX_HEADING_ID}
+                    className="text-[13px] font-bold tracking-[0.02em] text-fg-muted uppercase"
+                  >
                     {t('normalizedProductsHeader', {
                       count: filteredProducts.length,
                     })}
@@ -1505,7 +1566,11 @@ export default function HeroSearchInspector({
                     </div>
                   </div>
                 ) : (
-                  <ListGroup>
+                  <ListGroup
+                    id={HERO_SEARCH_LISTBOX_ID}
+                    role="grid"
+                    aria-labelledby={HERO_SEARCH_LISTBOX_HEADING_ID}
+                  >
                     {filteredProducts.map((item, idx) => {
                       const keySpecs = (item.key_specs || {}) as KeySpecs;
                       const thumb = productImageUrl(item);
@@ -1566,74 +1631,92 @@ export default function HeroSearchInspector({
                         { categorySlug }
                       );
 
+                      // The price and compare buttons wrap under the name on
+                      // a phone instead of overflowing the clipped panel
+                      // (DOS/Rate#2306).
                       return (
                         <ListGroupItem
                           key={item.id}
+                          role="row"
+                          aria-selected={idx === activeIndex}
                           density="compact"
                           tone={idx === activeIndex ? 'active' : 'default'}
-                          // The price and compare buttons wrap under the name on
-                          // a phone instead of overflowing the clipped panel
-                          // (DOS/Rate#2306).
                           className="flex-wrap"
                         >
-                          <IntentLink
-                            href={getMasterProductHref(item)}
-                            data-slot="link"
-                            onClick={() => setIsDropdownOpen(false)}
-                            className="flex min-w-0 flex-[1_1_12rem] items-center gap-[16px] text-fg-primary no-underline"
+                          <div
+                            id={heroSearchOptionId(idx)}
+                            role="gridcell"
+                            className="flex min-w-0 flex-[1_1_12rem] items-center"
                           >
-                            <div className="flex h-[48px] w-[48px] shrink-0 items-center justify-center rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-border-subtle bg-elevated">
-                              <ProductImage
-                                loading="lazy"
-                                decoding="async"
-                                src={thumb}
-                                alt={itemDisplayName}
-                                className="max-h-[40px] max-w-[40px] object-contain"
-                                fallback={renderHeroCategoryIcon(categorySlug)}
-                              />
-                            </div>
-                            <div className="min-w-0">
-                              <div className="text-[13px] font-bold text-fg-primary">
-                                {itemDisplayName}
-                              </div>
-                              <div className="flex flex-wrap items-center gap-[8px] text-[13px] text-fg-muted">
-                                <Badge variant="secondary">{item.brand}</Badge>
-                                {heroCategoryShowsChipSpec(categorySlug) &&
-                                  keySpecs.chip && (
-                                    <span>
-                                      <HomeSpriteIcon
-                                        name="cpu"
-                                        aria-hidden="true"
-                                        className="mr-[4px] inline"
-                                      />
-                                      <SpecText
-                                        text={keySpecs.chip}
-                                        locale={locale}
-                                      />
-                                    </span>
+                            <IntentLink
+                              href={getMasterProductHref(item)}
+                              data-slot="link"
+                              onClick={() => setIsDropdownOpen(false)}
+                              className="flex w-full min-w-0 items-center gap-[16px] text-fg-primary no-underline"
+                            >
+                              <div className="flex h-[48px] w-[48px] shrink-0 items-center justify-center rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-border-subtle bg-elevated">
+                                <ProductImage
+                                  loading="lazy"
+                                  decoding="async"
+                                  src={thumb}
+                                  alt={itemDisplayName}
+                                  className="max-h-[40px] max-w-[40px] object-contain"
+                                  fallback={renderHeroCategoryIcon(
+                                    categorySlug
                                   )}
-                                {heroCategoryShowsStorageSpec(categorySlug) &&
-                                  safeStorageGb > 0 && (
-                                    <span>
-                                      <HomeSpriteIcon
-                                        name="deviceSsd"
-                                        aria-hidden="true"
-                                        className="mr-[4px] inline"
-                                      />
-                                      {safeStorageGb}GB
-                                    </span>
-                                  )}
-                                {rating > 0 && (
-                                  <StarRating value={rating} size="sm" />
-                                )}
-                                <RadarBadge
-                                  signal={getRadarSignal(radarIndex, item.slug)}
                                 />
                               </div>
-                            </div>
-                          </IntentLink>
+                              <div className="min-w-0">
+                                <div className="text-[13px] font-bold text-fg-primary">
+                                  {itemDisplayName}
+                                </div>
+                                <div className="flex flex-wrap items-center gap-[8px] text-[13px] text-fg-muted">
+                                  <Badge variant="secondary">
+                                    {item.brand}
+                                  </Badge>
+                                  {heroCategoryShowsChipSpec(categorySlug) &&
+                                    keySpecs.chip && (
+                                      <span>
+                                        <HomeSpriteIcon
+                                          name="cpu"
+                                          aria-hidden="true"
+                                          className="mr-[4px] inline"
+                                        />
+                                        <SpecText
+                                          text={keySpecs.chip}
+                                          locale={locale}
+                                        />
+                                      </span>
+                                    )}
+                                  {heroCategoryShowsStorageSpec(categorySlug) &&
+                                    safeStorageGb > 0 && (
+                                      <span>
+                                        <HomeSpriteIcon
+                                          name="deviceSsd"
+                                          aria-hidden="true"
+                                          className="mr-[4px] inline"
+                                        />
+                                        {safeStorageGb}GB
+                                      </span>
+                                    )}
+                                  {rating > 0 && (
+                                    <StarRating value={rating} size="sm" />
+                                  )}
+                                  <RadarBadge
+                                    signal={getRadarSignal(
+                                      radarIndex,
+                                      item.slug
+                                    )}
+                                  />
+                                </div>
+                              </div>
+                            </IntentLink>
+                          </div>
 
-                          <div className="ml-auto flex shrink-0 items-center gap-[8px]">
+                          <div
+                            role="gridcell"
+                            className="ml-auto flex shrink-0 items-center gap-[8px]"
+                          >
                             {showPriceBlock && (
                               <div className="mr-[4px] text-right">
                                 <div

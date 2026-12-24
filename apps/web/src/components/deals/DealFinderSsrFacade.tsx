@@ -676,7 +676,7 @@ export default function DealFinderSsrFacade({
               max={DEALS_MAX_BUDGET_VND}
               step={DEALS_BUDGET_STEP_VND}
               defaultValue={maxBudgetVnd}
-              className="h-9 w-full cursor-pointer accent-brand"
+              className="min-h-[44px] w-full cursor-pointer accent-brand sm:h-9 sm:min-h-9"
               aria-label={t('maxBudgetAria')}
               data-testid="deals-budget-slider"
             />

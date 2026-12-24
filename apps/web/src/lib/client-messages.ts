@@ -415,3 +415,247 @@ export function pickClientMessages(
   }
   return out;
 }
+
+// Verified server-only keys in `deals` and `leaderboard` that are read only
+// by Server Components (`generateMetadata`, JSON-LD, hero shells) and never
+// read by any Client Component (DOS/Rate#4765).
+export const DEALS_SERVER_ONLY_KEYS: ReadonlySet<string> = new Set([
+  'metaTitle',
+  'metaDescription',
+  'pageEyebrow',
+  'pageTitle',
+  'pageSubtitle',
+  'breadcrumbAriaLabel',
+  'leaderboardBtn',
+  'inspectBtn',
+]);
+
+export const LEADERBOARD_SERVER_ONLY_KEYS: ReadonlySet<string> = new Set([
+  'metaTitle',
+  'metaDescription',
+  'title',
+  'subtitle',
+  'home',
+  'breadcrumb',
+  'breadcrumbAriaLabel',
+  'statProducts',
+  'statCategories',
+  'statCriteria',
+  'statZeroBias',
+]);
+
+function safeOwnEntries(obj: Messages): Array<[string, unknown]> {
+  const keys = safeOwnKeys(obj);
+  const entries: Array<[string, unknown]> = [];
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i]!;
+    if (UNSAFE_KEYS.has(key)) continue;
+    try {
+      if (!Object.hasOwn(obj, key)) continue;
+      entries.push([key, obj[key]]);
+    } catch {
+      continue;
+    }
+  }
+  return entries;
+}
+
+function safeOwnProp(
+  obj: Messages,
+  key: string
+): { has: boolean; value: unknown } {
+  if (UNSAFE_KEYS.has(key)) return { has: false, value: undefined };
+  try {
+    if (!Object.hasOwn(obj, key)) return { has: false, value: undefined };
+    return { has: true, value: obj[key] };
+  } catch {
+    return { has: false, value: undefined };
+  }
+}
+
+function deepValuesEqual(
+  a: unknown,
+  b: unknown,
+  depth = 0,
+  seenA: Set<object> = new Set(),
+  seenB: Set<object> = new Set()
+): boolean {
+  if (Object.is(a, b)) return true;
+  if (depth >= MAX_MESSAGE_DEPTH) return false;
+  if (safeIsArray(a) && safeIsArray(b)) {
+    if (seenA.has(a) || seenB.has(b)) return false;
+    const aLen = safeArrayLength(a);
+    const bLen = safeArrayLength(b);
+    if (aLen !== bLen) return false;
+    seenA.add(a);
+    seenB.add(b);
+    try {
+      for (let i = 0; i < aLen; i += 1) {
+        let aHas = false;
+        let bHas = false;
+        let aItem: unknown;
+        let bItem: unknown;
+        try {
+          aHas = Object.hasOwn(a, i);
+          bHas = Object.hasOwn(b, i);
+          if (aHas !== bHas) return false;
+          if (!aHas) continue;
+          aItem = a[i];
+          bItem = b[i];
+        } catch {
+          return false;
+        }
+        if (!deepValuesEqual(aItem, bItem, depth + 1, seenA, seenB)) {
+          return false;
+        }
+      }
+      return true;
+    } finally {
+      seenA.delete(a);
+      seenB.delete(b);
+    }
+  }
+  if (isPlainOrDelegatedRecord(a) && isPlainOrDelegatedRecord(b)) {
+    if (seenA.has(a) || seenB.has(b)) return false;
+    const aEntries = safeOwnEntries(a);
+    const bEntries = safeOwnEntries(b);
+    if (aEntries.length !== bEntries.length) return false;
+    seenA.add(a);
+    seenB.add(b);
+    try {
+      for (let i = 0; i < aEntries.length; i += 1) {
+        const [key, aVal] = aEntries[i]!;
+        const bProp = safeOwnProp(b, key);
+        if (
+          !bProp.has ||
+          !deepValuesEqual(aVal, bProp.value, depth + 1, seenA, seenB)
+        ) {
+          return false;
+        }
+      }
+      return true;
+    } finally {
+      seenA.delete(a);
+      seenB.delete(b);
+    }
+  }
+  return false;
+}
+
+function subtractSharedMessages(
+  source: Messages,
+  shared?: Messages | null,
+  depth = 0,
+  seen: Set<object> = new Set()
+): Messages {
+  if (
+    !isPlainOrDelegatedRecord(source) ||
+    depth >= MAX_MESSAGE_DEPTH ||
+    seen.has(source)
+  ) {
+    return {};
+  }
+  const hasShared = isPlainOrDelegatedRecord(shared);
+  const out: Messages = {};
+  seen.add(source);
+  try {
+    for (const [key, val] of safeOwnEntries(source)) {
+      const inherited = hasShared
+        ? safeOwnProp(shared, key)
+        : { has: false, value: undefined };
+      if (isPlainOrDelegatedRecord(val)) {
+        if (seen.has(val) || depth + 1 >= MAX_MESSAGE_DEPTH) continue;
+        if (inherited.has && isPlainOrDelegatedRecord(inherited.value)) {
+          const nestedDelta = subtractSharedMessages(
+            val,
+            inherited.value,
+            depth + 1,
+            seen
+          );
+          if (safeOwnKeys(nestedDelta).length > 0) {
+            setOwnProperty(out, key, nestedDelta);
+          }
+        } else {
+          setOwnProperty(
+            out,
+            key,
+            subtractSharedMessages(val, undefined, depth + 1, seen)
+          );
+        }
+        continue;
+      }
+      if (inherited.has && deepValuesEqual(val, inherited.value, depth)) {
+        continue;
+      }
+      setOwnProperty(out, key, val);
+    }
+  } finally {
+    seen.delete(source);
+  }
+  return out;
+}
+
+function omitRecordKeys(
+  record: Messages,
+  omitKeys: ReadonlySet<string>
+): Messages {
+  const out: Messages = {};
+  for (const [key, val] of safeOwnEntries(record)) {
+    if (omitKeys.has(key)) continue;
+    setOwnProperty(out, key, val);
+  }
+  return out;
+}
+
+/**
+ * Picks ONLY the route-specific delta messages by subtracting
+ * `CLIENT_MESSAGE_SCOPES.shared` (already serialized once by `LocaleLayout`)
+ * and omitting verified server-only keys for `deals` and `leaderboard`
+ * (DOS/Rate#4765).
+ */
+export function pickClientMessagesDelta(
+  messages: Messages,
+  scope: ClientMessageScope = 'shared',
+  options: { categorySlug?: string } = {}
+): Messages {
+  if (!isPlainOrDelegatedRecord(messages)) return {};
+  const safeScope: ClientMessageScope =
+    typeof scope === 'string' &&
+    !UNSAFE_KEYS.has(scope) &&
+    Object.hasOwn(CLIENT_MESSAGE_SCOPES, scope)
+      ? (scope as ClientMessageScope)
+      : 'shared';
+
+  if (safeScope === 'shared') return {};
+
+  const picked = pickClientMessages(messages, safeScope, options);
+  const shared = pickClientMessages(messages, 'shared');
+  const delta = subtractSharedMessages(picked, shared);
+
+  if (safeScope === 'deals') {
+    const dealsNs = ownProp(delta, 'deals');
+    if (isPlainOrDelegatedRecord(dealsNs)) {
+      const pruned = omitRecordKeys(dealsNs, DEALS_SERVER_ONLY_KEYS);
+      if (safeOwnKeys(pruned).length > 0) {
+        setOwnProperty(delta, 'deals', pruned);
+      } else {
+        delete delta.deals;
+      }
+    }
+  } else if (safeScope === 'leaderboard') {
+    const leaderboardNs = ownProp(delta, 'leaderboard');
+    if (isPlainOrDelegatedRecord(leaderboardNs)) {
+      const pruned = omitRecordKeys(
+        leaderboardNs,
+        LEADERBOARD_SERVER_ONLY_KEYS
+      );
+      if (safeOwnKeys(pruned).length > 0) {
+        setOwnProperty(delta, 'leaderboard', pruned);
+      } else {
+        delete delta.leaderboard;
+      }
+    }
+  }
+
+  return delta;
+}

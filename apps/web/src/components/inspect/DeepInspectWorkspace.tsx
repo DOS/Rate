@@ -48,6 +48,7 @@ import {
   HAS_LONE_SURROGATE_RE,
   UNSAFE_OBJECT_KEYS,
   safeIsArray,
+  sanitizeInlineText,
   sliceUtf16Safe,
   stripLoneSurrogates,
 } from '@/lib/client-guards';
@@ -2079,17 +2080,31 @@ interface DeepInspectWorkspaceProps {
   initialQuery?: string;
   initialInspection?: UrlInspectionResult | null;
   locale?: string;
+  breadcrumbAriaLabel?: string;
+  homeLabel?: string;
+  inspectLabel?: string;
 }
 
 export default function DeepInspectWorkspace({
   initialQuery = '',
   initialInspection = null,
+  breadcrumbAriaLabel,
+  homeLabel,
+  inspectLabel,
 }: DeepInspectWorkspaceProps) {
   const t = useTranslations('inspect');
   const tVerdict = useTranslations('priceVerdict');
   const tOffers = useTranslations('productDetail');
   const locale = useLocale();
   const isVi = locale.toLowerCase().startsWith('vi');
+  const resolvedBreadcrumbAriaLabel =
+    sanitizeInlineText(breadcrumbAriaLabel, 120, true) ||
+    (isVi ? 'Đường dẫn trang' : 'Breadcrumb');
+  const resolvedHomeLabel =
+    sanitizeInlineText(homeLabel, 80, true) || (isVi ? 'Trang chủ' : 'Home');
+  const resolvedInspectLabel =
+    sanitizeInlineText(inspectLabel, 80, true) ||
+    (isVi ? 'Kiểm tra link' : 'Inspect');
   const initialCleanQuery = sanitizeInspectQuery(initialQuery);
   const initialIsOriginCandidate = isOriginCodeCandidate(initialCleanQuery);
 
@@ -3176,6 +3191,30 @@ export default function DeepInspectWorkspace({
       <div className="mx-auto w-full max-w-[1320px] px-[12px] sm:px-[16px]">
         {/* Top Hero Inspector Card */}
         <div className="rate-scoreboard-dark rate-surface-dark mb-[24px] p-[24px] lg:p-[48px]">
+          <nav
+            aria-label={resolvedBreadcrumbAriaLabel}
+            data-testid="breadcrumb"
+            className="mb-[12px]"
+          >
+            <ol className="m-[0px]! flex list-none flex-wrap items-center gap-[8px] p-[0px]! text-[13px] text-fg-secondary">
+              <li>
+                <IntentLink
+                  href="/"
+                  data-slot="link"
+                  className="inline-flex min-h-[24px] items-center text-fg-secondary no-underline hover:text-fg-primary hover:underline lg:min-h-0"
+                >
+                  {resolvedHomeLabel}
+                </IntentLink>
+              </li>
+              <li aria-hidden="true" className="text-fg-secondary">
+                /
+              </li>
+              <li aria-current="page" className="font-semibold text-fg-primary">
+                {resolvedInspectLabel}
+              </li>
+            </ol>
+          </nav>
+
           <div className="mb-[16px] flex flex-wrap items-center justify-between gap-[8px]">
             <span className="rate-eyebrow">{t('badge')}</span>
             <ExportMenu label={t('exportMenu')} className="ml-auto">
@@ -3232,8 +3271,10 @@ export default function DeepInspectWorkspace({
             >
               <Button
                 type="button"
+                id="inspect-tab-url"
                 role="tab"
                 aria-selected={inspectMode === 'url'}
+                aria-controls="inspect-panel-url"
                 variant={inspectMode === 'url' ? 'primary' : 'outline'}
                 size="sm"
                 data-testid="inspect-mode-url"
@@ -3248,8 +3289,10 @@ export default function DeepInspectWorkspace({
               </Button>
               <Button
                 type="button"
+                id="inspect-tab-origin"
                 role="tab"
                 aria-selected={inspectMode === 'origin'}
+                aria-controls="inspect-panel-origin"
                 variant={inspectMode === 'origin' ? 'primary' : 'outline'}
                 size="sm"
                 data-testid="inspect-mode-origin"
@@ -3266,6 +3309,7 @@ export default function DeepInspectWorkspace({
               type="button"
               variant="outline"
               size="sm"
+              aria-expanded={cameraOpen}
               data-testid="inspect-open-camera-btn"
               className="min-h-[44px] max-w-full whitespace-normal text-left motion-reduce:transition-none sm:min-h-9"
               onMouseEnter={preloadOriginCodeVerifierPanel}
@@ -3434,43 +3478,53 @@ export default function DeepInspectWorkspace({
         </div>
 
         {inspectMode === 'origin' ? (
-          <InspectChunkErrorBoundary
-            resetKey={originVerification?.rawInput ?? ''}
-            title={
-              isVi
-                ? 'Không thể tải bảng kiểm tra xuất xứ'
-                : 'Could not load origin verifier'
-            }
-            description={
-              isVi
-                ? 'Kết nối mạng bị gián đoạn khi tải mô-đun kiểm tra mã vạch và chứng nhận. Nhấn thử lại để tải lại.'
-                : 'A transient network error prevented loading the origin verification panel. Retry to load it again.'
-            }
-            retryLabel={isVi ? 'Thử lại' : 'Retry'}
-            onError={handleOriginChunkError}
-            onRetry={handleRetryOriginChunk}
-            testId="origin-verifier-chunk-error"
+          <div
+            id="inspect-panel-origin"
+            role="tabpanel"
+            aria-labelledby="inspect-tab-origin"
           >
-            {originRetryComponent ? (
-              React.createElement(originRetryComponent, {
-                verification: originVerification,
-                locale,
-                onInspectUrl: (target: string) => {
-                  void handleInspectFromOrigin(target);
-                },
-              })
-            ) : (
-              <OriginCodeVerifierPanel
-                verification={originVerification}
-                locale={locale}
-                onInspectUrl={(target) => {
-                  void handleInspectFromOrigin(target);
-                }}
-              />
-            )}
-          </InspectChunkErrorBoundary>
+            <InspectChunkErrorBoundary
+              resetKey={originVerification?.rawInput ?? ''}
+              title={
+                isVi
+                  ? 'Không thể tải bảng kiểm tra xuất xứ'
+                  : 'Could not load origin verifier'
+              }
+              description={
+                isVi
+                  ? 'Kết nối mạng bị gián đoạn khi tải mô-đun kiểm tra mã vạch và chứng nhận. Nhấn thử lại để tải lại.'
+                  : 'A transient network error prevented loading the origin verification panel. Retry to load it again.'
+              }
+              retryLabel={isVi ? 'Thử lại' : 'Retry'}
+              onError={handleOriginChunkError}
+              onRetry={handleRetryOriginChunk}
+              testId="origin-verifier-chunk-error"
+            >
+              {originRetryComponent ? (
+                React.createElement(originRetryComponent, {
+                  verification: originVerification,
+                  locale,
+                  onInspectUrl: (target: string) => {
+                    void handleInspectFromOrigin(target);
+                  },
+                })
+              ) : (
+                <OriginCodeVerifierPanel
+                  verification={originVerification}
+                  locale={locale}
+                  onInspectUrl={(target) => {
+                    void handleInspectFromOrigin(target);
+                  }}
+                />
+              )}
+            </InspectChunkErrorBoundary>
+          </div>
         ) : (
-          <>
+          <div
+            id="inspect-panel-url"
+            role="tabpanel"
+            aria-labelledby="inspect-tab-url"
+          >
             {errorMsg && (
               <div
                 role="alert"
@@ -4174,6 +4228,9 @@ export default function DeepInspectWorkspace({
                           className="rounded-[10px] border-[1px] border-solid border-border-subtle bg-surface focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
                         >
                           <table className="w-full border-collapse text-left text-[13px] text-fg-primary">
+                            <caption className="sr-only">
+                              {t('offersTableTitle')}
+                            </caption>
                             <thead>
                               <tr className="border-b-[1px] border-solid border-border-subtle bg-elevated">
                                 <th
@@ -4214,9 +4271,10 @@ export default function DeepInspectWorkspace({
                                   key={offer.id}
                                   className="border-b-[1px] border-solid border-border-subtle last:border-b-0"
                                 >
-                                  <td
+                                  <th
+                                    scope="row"
                                     data-label={t('colMerchant')}
-                                    className="overflow-hidden px-[12px] py-[10px] align-middle lg:overflow-visible"
+                                    className="overflow-hidden px-[12px] py-[10px] text-left align-middle font-normal max-[991.98px]:flex max-[991.98px]:items-center max-[991.98px]:justify-between max-[991.98px]:gap-[12px] max-[991.98px]:border-b-[1px] max-[991.98px]:border-solid max-[991.98px]:border-border-subtle max-[991.98px]:before:shrink-0 max-[991.98px]:before:text-[13px] max-[991.98px]:before:font-semibold max-[991.98px]:before:uppercase max-[991.98px]:before:content-[attr(data-label)] lg:overflow-visible"
                                   >
                                     <div className="flex items-center gap-[10px]">
                                       <MerchantAvatar
@@ -4254,7 +4312,7 @@ export default function DeepInspectWorkspace({
                                         </div>
                                       </div>
                                     </div>
-                                  </td>
+                                  </th>
                                   <td
                                     data-label={t('colListingTitle')}
                                     className="overflow-hidden px-[12px] py-[10px] align-middle text-[13px] break-words text-fg-secondary lg:overflow-visible"
@@ -4550,7 +4608,9 @@ export default function DeepInspectWorkspace({
                             {reviewBarWidths.fakePct > 0 && (
                               <div
                                 className="h-full bg-ink-danger"
-                                style={{ width: `${reviewBarWidths.fakePct}%` }}
+                                style={{
+                                  width: `${reviewBarWidths.fakePct}%`,
+                                }}
                               />
                             )}
                           </div>
@@ -4669,8 +4729,20 @@ export default function DeepInspectWorkspace({
                 </Card>
               )
             )}
-          </>
+          </div>
         )}
+        <div
+          id={
+            inspectMode === 'origin'
+              ? 'inspect-panel-url'
+              : 'inspect-panel-origin'
+          }
+          role="tabpanel"
+          aria-labelledby={
+            inspectMode === 'origin' ? 'inspect-tab-url' : 'inspect-tab-origin'
+          }
+          hidden
+        />
       </div>
     </div>
   );

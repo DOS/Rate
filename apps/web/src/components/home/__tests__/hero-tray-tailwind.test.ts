@@ -60,7 +60,7 @@ const LEGACY_BOOTSTRAP_PATTERNS: readonly [string, RegExp][] = [
   ],
   [
     'row / col-* / gx-* / g-*',
-    /(?:^|[\s"'`])(?:row|col(?:-(?:auto|\d+|sm-|md-|lg-|xl-)[\w-]*)?|gx?-[0-5])(?=[\s"'`]|$)/,
+    /(?:(?<!\b(?:role|scope)=)(?:^|[\s"'`])row|(?:^|[\s"'`])(?:col(?:-(?:auto|\d+|sm-|md-|lg-|xl-)[\w-]*)?|gx?-[0-5]))(?=[\s"'`]|$)/,
   ],
   [
     'd-flex / d-inline-flex / d-none / d-sm-*',

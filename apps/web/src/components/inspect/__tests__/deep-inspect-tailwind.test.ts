@@ -116,7 +116,7 @@ const LEGACY_BOOTSTRAP_PATTERNS: readonly [string, RegExp][] = [
   ],
   [
     'container / row / g-*',
-    /(?:^|[\s"'`])(?:container(?:-fluid)?|row|g-[234])(?=[\s"'`])/,
+    /(?:^|[\s'`]|(?<!scope=)")(?:container(?:-fluid)?|row|g-[234])(?=[\s"'`])/,
   ],
   ['col-* grid', /(?:^|[\s"'`])col-(?:\d+|sm-|md-|lg-|xl-)[\w-]*(?=[\s"'`])/],
   ['d-flex / d-grid', /\bd-(?:inline-)?(?:flex|grid|none|block)\b/],

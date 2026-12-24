@@ -85,10 +85,11 @@ export default async function InspectPage({
   // non-URL QR payloads are verified client-side in the Origin tab and skip
   // server-side inspect lookups (DOS/Rate#4320, DOS/Rate#4331).
   // Run i18n bundles, inspect lookup, and populated category slugs concurrently (DOS/Rate#4513).
-  const [t, tNav, initialInspection, populatedCategorySlugs] =
+  const [t, tNav, tLeaderboard, initialInspection, populatedCategorySlugs] =
     await Promise.all([
       getTranslations({ locale: lang, namespace: 'inspect' }),
       getTranslations({ locale: lang, namespace: 'rate.nav' }),
+      getTranslations({ locale: lang, namespace: 'leaderboard' }),
       skipServerLookup
         ? Promise.resolve(null)
         : getCachedInspectProductOrShopUrl(
@@ -143,11 +144,17 @@ export default async function InspectPage({
             initialQuery={initialQuery}
             initialInspection={compactedInspection}
             locale={locale}
+            breadcrumbAriaLabel={tLeaderboard('breadcrumbAriaLabel')}
+            homeLabel={tNav('home')}
+            inspectLabel={tNav('inspect')}
             ssrFallback={
               <DeepInspectSsrFacade
                 initialQuery={initialQuery}
                 initialInspection={compactedInspection}
                 locale={locale}
+                breadcrumbAriaLabel={tLeaderboard('breadcrumbAriaLabel')}
+                homeLabel={tNav('home')}
+                inspectLabel={tNav('inspect')}
               />
             }
           />
