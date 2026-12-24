@@ -29,6 +29,7 @@ import {
   isCanonicalCategorySlug,
   resolveCompareEffectiveUserRating,
   resolveCompareExpertRating10,
+  resolveEffectiveReviewCount,
   resolveListingPriceCurrency,
 } from '@/lib/rate-domain';
 import { productImageUrl } from '@/lib/rate-domain-core';
@@ -1266,11 +1267,7 @@ export function compactCatalogToolbarRows(
     const effectiveUser = resolveCompareEffectiveUserRating(row);
     const expertScore10 = resolveCompareExpertRating10(row);
     const rawExpert = parsePositiveNumber(ownProp(rawRow, 'expert_rating'));
-    const reviewCount = parseSafeCount(
-      ownProp(rawRow, 'authentic_review_count') ||
-        ownProp(rawRow, 'total_reviews') ||
-        0
-    );
+    const reviewCount = parseSafeCount(resolveEffectiveReviewCount(row));
 
     const explicitCategory = resolveExplicitRowCategory(rawRow);
     const rawMeta = ownProp(rawRow, 'metadata');

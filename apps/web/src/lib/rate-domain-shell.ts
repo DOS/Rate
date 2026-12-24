@@ -178,8 +178,10 @@ export function resolveCompareEffectiveUserRating(
  * surface passes the count along with the average.
  */
 export function resolveMarketplaceAverageRating5(
-  p: Pick<MasterProduct, 'average_rating'> &
-    Partial<Pick<MasterProduct, 'total_reviews' | 'authentic_review_count'>>
+  p: Pick<MasterProduct, 'average_rating'> & {
+    readonly total_reviews?: number | string | null;
+    readonly authentic_review_count?: number | string | null;
+  }
 ): number {
   if (!isPlainRecord(p)) return 0;
   const count = parseFiniteNumericSpec(safeOwnProp(p, 'total_reviews'));
@@ -194,6 +196,47 @@ export function resolveMarketplaceAverageRating5(
   return normalizeCompareFiveStarRating(
     safeOwnProp(p, 'average_rating') as number | string | null | undefined
   );
+}
+
+/**
+ * Resolves the effective public review count for a product, item, or business
+ * listing (DOS/Rate#4727).
+ *
+ * - When `authentic_review_count` is a finite number (including explicit `0`,
+ *   meaning 100% of reviews were filtered out as fake/spam), returns its
+ *   non-negative integer count and NEVER falls back to raw `total_reviews`.
+ * - Only falls back to `total_reviews` when `authentic_review_count` is
+ *   missing (`null`, `undefined`, or non-numeric) for legacy/uncomputed rows.
+ */
+export function resolveEffectiveReviewCount(
+  record:
+    | {
+        readonly authentic_review_count?: unknown;
+        readonly total_reviews?: unknown;
+      }
+    | null
+    | undefined
+): number {
+  if (!isPlainRecord(record)) return 0;
+  const parsedAuthentic = parseFiniteNumericSpec(
+    safeOwnProp(record, 'authentic_review_count')
+  );
+  if (Number.isFinite(parsedAuthentic)) {
+    const truncated = Math.trunc(parsedAuthentic);
+    return Number.isSafeInteger(truncated) && truncated > 0
+      ? normalizeZero(truncated)
+      : 0;
+  }
+  const parsedTotal = parseFiniteNumericSpec(
+    safeOwnProp(record, 'total_reviews')
+  );
+  if (Number.isFinite(parsedTotal)) {
+    const truncated = Math.trunc(parsedTotal);
+    return Number.isSafeInteger(truncated) && truncated > 0
+      ? normalizeZero(truncated)
+      : 0;
+  }
+  return 0;
 }
 
 export function resolveCompareExpertRating10(

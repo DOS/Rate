@@ -75,6 +75,7 @@ import {
   parseFiniteNumericSpec,
   productImageUrl,
   resolveCompareEffectiveUserRating,
+  resolveEffectiveReviewCount,
   resolveListingPriceCurrency,
   resolveProductImageUrl,
 } from '@/lib/rate-domain-shell';
@@ -1784,7 +1785,7 @@ export function buildSpecGroups(
           label: t('rowRatingWeighted'),
           renderValue: (p) => {
             const r = getEffectiveRating(p);
-            const count = p.authentic_review_count || p.total_reviews || 0;
+            const count = resolveEffectiveReviewCount(p);
             return r > 0
               ? t('valAuthenticReviews', {
                   rating: formatRatingValue(r, locale),
@@ -3963,7 +3964,7 @@ export default function CompareWorkspace({
         `| **${t('mdRowUserRating')}** | ${products
           .map((p) => {
             const r = getEffectiveRating(p);
-            const cnt = p.authentic_review_count || p.total_reviews || 0;
+            const cnt = resolveEffectiveReviewCount(p);
             return r > 0
               ? `★ ${formatScoreFixed(shownRating(p), 1)}/5.0 (${cnt} review)`
               : t('unratedShort');
@@ -5404,7 +5405,7 @@ export default function CompareWorkspace({
             formattedPrice && formattedPrice !== '-' ? formattedPrice : null,
           discountDelta,
           userRating: getEffectiveRating(p),
-          reviewCount: p.authentic_review_count || p.total_reviews || 0,
+          reviewCount: resolveEffectiveReviewCount(p),
           expertRating10: expertShown5 != null ? expertShown5 * 2 : null,
           expertReviewCount: readExpertReviewCount(p),
           isAutomatedBenchmark: isRecordAutomatedBenchmarkOnly(p),
@@ -5528,8 +5529,7 @@ export default function CompareWorkspace({
                         t
                       )
                     : null;
-                const cardReviewCount =
-                  p.authentic_review_count || p.total_reviews || 0;
+                const cardReviewCount = resolveEffectiveReviewCount(p);
                 const cardExpertShown5 = resolveCompareExpertRating5Shown(p);
                 const cardExpert10 =
                   cardExpertShown5 != null ? cardExpertShown5 * 2 : null;
@@ -5758,8 +5758,7 @@ export default function CompareWorkspace({
                           resolveCompareExpertRating5Shown(p);
                         const expertRating =
                           expertShown5 != null ? expertShown5 * 2 : null;
-                        const reviewCount =
-                          p.authentic_review_count || p.total_reviews || 0;
+                        const reviewCount = resolveEffectiveReviewCount(p);
                         const colDiscountDelta =
                           !isNonRetailCategory && !isColOrganization
                             ? resolveCompareInlineDiscountDelta(
@@ -6217,11 +6216,7 @@ export default function CompareWorkspace({
                                       ) : row.id === 'rating_weighted' ? (
                                         <StarRating
                                           value={getEffectiveRating(p)}
-                                          count={
-                                            p.authentic_review_count ||
-                                            p.total_reviews ||
-                                            0
-                                          }
+                                          count={resolveEffectiveReviewCount(p)}
                                           size="sm"
                                           variant="single"
                                           emptyLabel={t('valNoReviews')}

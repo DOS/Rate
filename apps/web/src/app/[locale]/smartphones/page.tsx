@@ -10,6 +10,7 @@ import {
   isPlaceCategorySlug,
   resolveCompareEffectiveUserRating,
   resolveCompareExpertRating10,
+  resolveEffectiveReviewCount,
   resolveListingPriceCurrency,
 } from '@/lib/rate-domain';
 import {
@@ -2162,9 +2163,7 @@ export async function CategoryCatalogContent({
                             : undefined,
                         tags,
                         userScore: effectiveRating,
-                        reviewCount: Number(
-                          item.authentic_review_count || item.total_reviews || 0
-                        ),
+                        reviewCount: resolveEffectiveReviewCount(item),
                         expertScore,
                         expertReviewCount: readExpertReviewCount(item),
                         isAutomatedBenchmark:

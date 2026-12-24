@@ -106,6 +106,7 @@ export {
   productImageUrl,
   resolveCompareEffectiveUserRating,
   resolveCompareExpertRating10,
+  resolveEffectiveReviewCount,
   resolveListingPriceCurrency,
   resolveMarketplaceAverageRating5,
   resolveProductImageUrl,
