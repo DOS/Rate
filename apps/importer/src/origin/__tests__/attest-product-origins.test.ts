@@ -1307,6 +1307,40 @@ describe('attest-product-origins (DOS/Rate#4699)', () => {
       assert.equal(repoSupersede.supersededCalls.length, 1);
       assert.equal(repoSupersede.enqueuedRevocations.length, 1);
       assert.equal(storeSupersede.size, 0);
+
+      // Case 4: Re-running supersede recovery when old row is already terminal (superseded/regulatory_revoked)
+      // and outbox already completed stays idempotent and clears intent without error
+      const storeRetry = new Map<string, PersistedAttestationIntent>([
+        [`3939:${TESTNET_SCHEMA_UID}:${MASTER_ID_1}`, supersedeIntent],
+      ]);
+      const existingAttestationStatus = new Map<string, string>([
+        [ATTEST_ID_OLD, 'regulatory_revoked'],
+      ]);
+      const completedOutboxIds = new Set<string>([ATTEST_ID_OLD]);
+      const repoIdempotent: OriginAttestationRepository = {
+        ...createMockRepository({ candidates: [makeValidCandidate()], intentStore: storeRetry })
+          .repository,
+        async markAttestationSuperseded(params) {
+          // Simulates `.eq('status', 'active')` no-op on already-terminal row
+          if (existingAttestationStatus.get(params.attestationId) !== 'active') {
+            return;
+          }
+          existingAttestationStatus.set(params.attestationId, 'superseded');
+        },
+        async enqueueRevocationOutbox(params) {
+          if (completedOutboxIds.has(params.attestationId)) {
+            return;
+          }
+          completedOutboxIds.add(params.attestationId);
+        },
+      };
+      const reportRetry = await runProductOriginAttestations(
+        { chain: 'testnet', apply: true, expect: 1, reconcile: true, now: FIXED_NOW_SEC + 10_800 },
+        { repository: repoIdempotent, transport: transportSupersede.transport }
+      );
+      assert.equal(reportRetry.status, 'ok');
+      assert.equal(existingAttestationStatus.get(ATTEST_ID_OLD), 'regulatory_revoked');
+      assert.equal(storeRetry.size, 0);
     });
 
     it('fails closed on --apply if durable intent persistence is missing, refuses to overwrite unresolved intents, and validates file-backed intent store round-trip & corruption', async () => {

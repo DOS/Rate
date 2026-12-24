@@ -1390,7 +1390,7 @@ export function planProductOriginAttestations(
     };
 
     if (hasActiveOnChainPreCheck) {
-      const preDedupedCerts = deduplicateAndSortCertifications(candidate.certifications);
+      const preDedupedCerts = deduplicateAndSortCertifications(candidate.certifications, nowSec);
       const preHasRevoked = preDedupedCerts.some(c => c.verificationStatus === 'revoked');
       const preHasEligible = preDedupedCerts.some(cert => {
         if (!ELIGIBLE_CERT_STATUSES.has(cert.verificationStatus)) return false;
@@ -3046,6 +3046,9 @@ export function createSupabaseOriginAttestationRepository(
     },
 
     async markAttestationSuperseded(params) {
+      // Filter `.eq('status', 'active')` so retries or recovery against an already
+      // terminal (`superseded` / `regulatory_revoked`) row are idempotent and never
+      // trip `trg_product_attestations_guard` on `revoked_at` / terminal status.
       const { error } = await rateDb
         .from('product_attestations')
         .update({
@@ -3054,7 +3057,8 @@ export function createSupabaseOriginAttestationRepository(
           revoked_at: params.revokedAt,
           superseded_by_uid: params.supersededByUid,
         })
-        .eq('id', params.attestationId);
+        .eq('id', params.attestationId)
+        .eq('status', 'active');
       if (error) {
         throw new Error(
           `Failed to mark attestation ${params.attestationId} superseded: ${error.message}`
@@ -3071,7 +3075,8 @@ export function createSupabaseOriginAttestationRepository(
           revoked_at: params.revokedAt,
           superseded_by_uid: null,
         })
-        .eq('id', params.attestationId);
+        .eq('id', params.attestationId)
+        .eq('status', 'active');
       if (error) {
         throw new Error(
           `Failed to mark attestation ${params.attestationId} regulatory_revoked: ${error.message}`
@@ -3080,6 +3085,24 @@ export function createSupabaseOriginAttestationRepository(
     },
 
     async enqueueRevocationOutbox(params) {
+      // Idempotency check: skip if a pending, processing, or completed job already
+      // exists for this attestation (the partial unique index only guards in-flight rows).
+      const { data: existingJob, error: checkErr } = await rateDb
+        .from('product_attestation_revocation_outbox')
+        .select('id')
+        .eq('attestation_id', params.attestationId)
+        .in('status', ['pending', 'processing', 'completed'])
+        .limit(1)
+        .maybeSingle();
+      if (checkErr) {
+        throw new Error(
+          `Failed to check existing revocation outbox for ${params.attestationUid}: ${checkErr.message}`
+        );
+      }
+      if (existingJob) {
+        return;
+      }
+
       const { error } = await rateDb.from('product_attestation_revocation_outbox').insert({
         attestation_id: params.attestationId,
         chain_id: params.chainId,
@@ -3089,7 +3112,7 @@ export function createSupabaseOriginAttestationRepository(
         evidence_hash: params.evidenceHash,
         status: 'pending',
       });
-      if (error) {
+      if (error && !error.message.includes('duplicate key')) {
         throw new Error(
           `Failed to enqueue revocation outbox for ${params.attestationUid}: ${error.message}`
         );
