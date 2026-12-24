@@ -35,7 +35,10 @@ import {
   compactInspectReviewSummary,
   compactInspectionForClient,
 } from '../compact-inspect-props';
-import { pickInspectClientMessages } from '../InspectMessages';
+import {
+  INSPECT_SERVER_ONLY_KEYS,
+  pickInspectClientMessages,
+} from '../InspectMessages';
 import { mergeInspectMessages } from '../InspectMessagesProvider';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -573,12 +576,34 @@ describe('compact-inspect-props (DOS/Rate#4626)', () => {
   });
 });
 
-describe('InspectMessages delta provider (DOS/Rate#4626)', () => {
+describe('InspectMessages delta provider (DOS/Rate#4626, #4804)', () => {
+  test('never prunes any inspect key referenced by client components on /inspect', () => {
+    const inspectClientSources = [
+      'components/inspect/DeepInspectWorkspace.tsx',
+      'components/inspect/DeepInspectSsrFacade.tsx',
+      'components/inspect/OriginCodeVerifierPanel.tsx',
+      'components/inspect/OriginCatalogMatchCard.tsx',
+      'components/inspect/CameraBarcodeScannerModal.tsx',
+      'lib/origin-image-decode.ts',
+    ].map((rel) => readFileSync(join(webSrcDir, rel), 'utf8'));
+
+    for (const key of INSPECT_SERVER_ONLY_KEYS) {
+      const re = new RegExp(`['"\`]${key}['"\`]`);
+      for (const src of inspectClientSources) {
+        assert.equal(
+          re.test(src),
+          false,
+          `INSPECT_SERVER_ONLY_KEYS contains ${key} which is referenced by an /inspect client module`
+        );
+      }
+    }
+  });
+
   for (const [locale, messages] of [
     ['vi', viMessages],
     ['en', enMessages],
   ] as const) {
-    test(`${locale}: omits shared keys and merges back to full inspect scope`, () => {
+    test(`${locale}: omits shared + server-only inspect keys while keeping EU Omnibus priceVerdict and originCatalog* parity`, () => {
       const fullInspect = pickClientMessages(
         messages as Record<string, unknown>,
         'inspect'
@@ -616,17 +641,55 @@ describe('InspectMessages delta provider (DOS/Rate#4626)', () => {
       assert.ok('analyzerCopy' in delta);
       assert.ok('productDetail' in delta);
 
-      // Delta must save >5 KB over full inspect bundle
+      const deltaInspect = delta.inspect as Record<string, unknown>;
+      for (const key of INSPECT_SERVER_ONLY_KEYS) {
+        assert.equal(
+          Object.hasOwn(deltaInspect, key),
+          false,
+          `${locale}: server-only/unused inspect.${key} must be omitted`
+        );
+      }
+      // Preserve active originCatalogDosChain*, originImageError*, and all 36 priceVerdict keys
+      // (including EU Omnibus o* keys used by formatOmnibusAuditCopy on /inspect).
+      assert.ok(
+        Object.keys(deltaInspect).some((k) =>
+          k.startsWith('originCatalogDosChain')
+        ),
+        `${locale}: originCatalogDosChain* keys must be preserved`
+      );
+      assert.ok(
+        Object.keys(deltaInspect).some((k) => k.startsWith('originImageError')),
+        `${locale}: originImageError* keys must be preserved`
+      );
+      const deltaPv = delta.priceVerdict as Record<string, unknown>;
+      assert.equal(
+        Object.keys(deltaPv).length,
+        Object.keys(fullInspect.priceVerdict as Record<string, unknown>).length,
+        `${locale}: all priceVerdict keys (discountVerdictCopy + formatOmnibusAuditCopy) must be preserved on /inspect`
+      );
+
+      // Delta must save >5.4 KB over full inspect bundle
       const fullBytes = Buffer.byteLength(JSON.stringify(fullInspect), 'utf8');
       const deltaBytes = Buffer.byteLength(JSON.stringify(delta), 'utf8');
       assert.ok(
-        fullBytes - deltaBytes > 5000,
-        `Expected >5 KB savings for ${locale}, got ${fullBytes - deltaBytes} B`
+        fullBytes - deltaBytes > 5_400,
+        `Expected >5.4 KB savings for ${locale}, got ${fullBytes - deltaBytes} B`
       );
 
-      // Client-side merge with LocaleLayout's shared messages must match full inspect scope 100%
+      // Client-side merge with LocaleLayout's shared messages must match full inspect scope minus INSPECT_SERVER_ONLY_KEYS
       const merged = mergeInspectMessages(shared, delta);
-      assert.deepEqual(merged, fullInspect);
+      const expectedInspect: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(
+        fullInspect.inspect as Record<string, unknown>
+      )) {
+        if (!INSPECT_SERVER_ONLY_KEYS.has(k)) {
+          expectedInspect[k] = v;
+        }
+      }
+      assert.deepEqual(merged, {
+        ...fullInspect,
+        inspect: expectedInspect,
+      });
     });
   }
 
