@@ -42,6 +42,7 @@ import {
   type ProductAttestationCandidate,
   type ProductAttestationDbInsertRow,
   type RevocationOutboxJob,
+  type SupersedeReconciliationPlan,
   type SupersedeReconciliationResult,
 } from '../attest-product-origins.js';
 
@@ -112,6 +113,9 @@ function createMockRepository(
     candidates?: readonly ProductAttestationCandidate[];
     revocations?: readonly RevocationOutboxJob[];
     intentStore?: Map<string, PersistedAttestationIntent> | null;
+    planSupersedeReconciliationImpl?: (params: {
+      readonly chainId: number;
+    }) => Promise<SupersedeReconciliationPlan>;
     reconcileSupersedeArtifactsImpl?: (params: {
       readonly chainId: number;
       readonly nowIso: string;
@@ -210,6 +214,14 @@ function createMockRepository(
             resolvedIntentStore.delete(
               `${params.chainId}:${params.schemaUid}:${params.masterProductId}`
             );
+          },
+        }
+      : {}),
+    ...(initial.planSupersedeReconciliationImpl
+      ? {
+          async planSupersedeReconciliation(params: { readonly chainId: number }) {
+            calls.push('planSupersedeReconciliation');
+            return initial.planSupersedeReconciliationImpl!(params);
           },
         }
       : {}),
@@ -869,6 +881,46 @@ describe('attest-product-origins (DOS/Rate#4699)', () => {
       assert.equal(plan.counts.revoke, 1);
     });
 
+    it('revokes active attestation citing revoked cert A when cert B is still eligible but product is in draft', () => {
+      const certA = makeValidCandidate().certifications[0]!;
+      const certB = {
+        certType: 'vn_energy_label',
+        certNumber: 'MOIT-2026-8899',
+        issuingAuthority: 'MOIT Vietnam',
+        verificationStatus: 'brand_attested',
+        provenance: 'brand_official',
+        expiresAt: '2029-01-01',
+      };
+      const initialPlan = planProductOriginAttestations(
+        [makeValidCandidate({ certifications: [certA, certB] })],
+        { chain: 'testnet', now: FIXED_NOW_SEC }
+      );
+      const builtAtT0 = initialPlan.actions[0]!.built;
+
+      const draftWithRevokedA = makeValidCandidate({
+        status: 'draft',
+        certifications: [{ ...certA, verificationStatus: 'revoked' }, certB],
+        existingActiveAttestation: {
+          id: ATTEST_ID_OLD,
+          attestationUid: UID_OLD,
+          chainId: 3939,
+          schemaUid: TESTNET_SCHEMA_UID,
+          evidenceBundleHash: builtAtT0.payload.certBundleHash,
+          canonicalJcsBytes: builtAtT0.canonicalJcsJson,
+          status: 'active',
+          expiresAt: new Date(builtAtT0.easHeader.expirationTime * 1000).toISOString(),
+        },
+      });
+
+      const plan = planProductOriginAttestations([draftWithRevokedA], {
+        chain: 'testnet',
+        now: FIXED_NOW_SEC,
+      });
+      assert.equal(plan.actions.length, 0);
+      assert.equal(plan.revocations.length, 1);
+      assert.equal(plan.revocations[0]?.revocationReason, 'regulatory_revoked');
+    });
+
     it('skips fail-closed before any tx when existing active attestation has a different schemaUid', () => {
       const candidate = makeValidCandidate({
         existingActiveAttestation: {
@@ -999,23 +1051,38 @@ describe('attest-product-origins (DOS/Rate#4699)', () => {
       );
     });
 
-    it('runs supersede artifact reconciliation only when reconcile: true is passed', async () => {
+    it('previews reconcile counts in dry-run, enforces --expect including reconcile, and executes only when reconcile: true', async () => {
       const mockRepo = createMockRepository({
         candidates: [],
+        async planSupersedeReconciliationImpl() {
+          return { duplicateActiveCount: 1, missingOutboxCount: 2 };
+        },
         async reconcileSupersedeArtifactsImpl() {
           return { duplicateActiveSuperseded: 1, missingOutboxEnqueued: 2 };
         },
       });
       const mockTransport = createMockTransport();
 
-      const withoutReconcile = await runProductOriginAttestations(
-        { chain: 'testnet', apply: true, expect: 0, now: FIXED_NOW_SEC },
+      const dryReconcile = await runProductOriginAttestations(
+        { chain: 'testnet', reconcile: true, now: FIXED_NOW_SEC },
         { repository: mockRepo.repository, transport: mockTransport.transport }
       );
-      assert.equal(withoutReconcile.writes.reconciled_duplicate_active, 0);
+      assert.equal(dryReconcile.counts.reconcile_planned, 3);
+      assert.equal(dryReconcile.counts.executable, 3);
+      assert.equal(dryReconcile.writes.reconciled_duplicate_active, 0);
+
+      // --expect 0 must abort before any write when reconcile plans 3 writes
+      await assert.rejects(
+        () =>
+          runProductOriginAttestations(
+            { chain: 'testnet', apply: true, expect: 0, reconcile: true, now: FIXED_NOW_SEC },
+            { repository: mockRepo.repository, transport: mockTransport.transport }
+          ),
+        AttestationExpectMismatchError
+      );
 
       const withReconcile = await runProductOriginAttestations(
-        { chain: 'testnet', apply: true, expect: 0, reconcile: true, now: FIXED_NOW_SEC },
+        { chain: 'testnet', apply: true, expect: 3, reconcile: true, now: FIXED_NOW_SEC },
         { repository: mockRepo.repository, transport: mockTransport.transport }
       );
       assert.equal(withReconcile.status, 'ok');
@@ -1051,7 +1118,7 @@ describe('attest-product-origins (DOS/Rate#4699)', () => {
         schemaUid: TESTNET_SCHEMA_UID,
         masterProductId: MASTER_ID_1,
         refUid: ZERO_BYTES32,
-        nonce: 'old-nonce-1',
+        latestAttestationUid: ZERO_BYTES32,
         contentFingerprint: '0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff',
         idempotencyKey: act.idempotencyKey,
         evidenceBundleHash: act.built.payload.certBundleHash,
@@ -1091,7 +1158,7 @@ describe('attest-product-origins (DOS/Rate#4699)', () => {
           schemaUid: TESTNET_SCHEMA_UID,
           masterProductId: MASTER_ID_1,
           refUid: ZERO_BYTES32,
-          nonce: 'nonce-123',
+          latestAttestationUid: ZERO_BYTES32,
           contentFingerprint: act.contentFingerprint,
           idempotencyKey: act.idempotencyKey,
           evidenceBundleHash: act.built.payload.certBundleHash,
@@ -1121,6 +1188,14 @@ describe('attest-product-origins (DOS/Rate#4699)', () => {
           }),
           null
         );
+
+        // Exclusive run lock rejects concurrent second --apply process
+        const release = await store.acquireRunLock!();
+        try {
+          await assert.rejects(() => store.acquireRunLock!(), /refusing concurrent run/);
+        } finally {
+          release();
+        }
 
         // Corrupt JSON must throw fail-closed rather than silently returning {}
         fs.writeFileSync(storePath, '{corrupt json', 'utf8');
@@ -1405,6 +1480,8 @@ describe('attest-product-origins (DOS/Rate#4699)', () => {
         '--apply',
         '--expect',
         '2',
+        '--intent-store',
+        '/var/lib/rate/intents.json',
       ]);
       assert.equal(validApply.ok, true);
       if (validApply.ok) {
@@ -1415,9 +1492,11 @@ describe('attest-product-origins (DOS/Rate#4699)', () => {
         assert.equal(validApply.categorySlug, 'smartphones');
         assert.equal(validApply.apply, true);
         assert.equal(validApply.expect, 2);
+        assert.equal(validApply.intentStorePath, '/var/lib/rate/intents.json');
       }
 
       assert.equal(parseOriginAttestCliArgs(['--apply']).ok, false);
+      assert.equal(parseOriginAttestCliArgs(['--apply', '--expect', '1']).ok, false);
       assert.equal(parseOriginAttestCliArgs(['--chain', 'sepolia']).ok, false);
       assert.equal(parseOriginAttestCliArgs(['--drain-revocations', '--only', 'slug-a']).ok, false);
     });

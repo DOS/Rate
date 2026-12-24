@@ -40,7 +40,6 @@
  *   pnpm --filter @repo/crawlers origin:attest -- --chain testnet --drain-revocations --apply --expect 3
  */
 
-import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -247,6 +246,8 @@ export interface ProductAttestationCandidate {
   readonly identifiers: readonly ProductIdentifierInput[];
   readonly certifications: readonly ProductCertificationInput[];
   readonly existingActiveAttestation?: ExistingActiveAttestation | null;
+  /** Most recent attestation UID in any status on the target chain (for deterministic idempotency keys). */
+  readonly latestAttestationUid?: Hex32 | null;
   readonly verifiedAt?: number | Date;
   readonly expirationTime?: number | Date;
 }
@@ -281,6 +282,7 @@ export interface PlannedAttestationAction {
   readonly encodedData: `0x${string}`;
   readonly calldata: `0x${string}` | null;
   readonly contentFingerprint: Hex32;
+  readonly latestAttestationUid: Hex32;
   readonly idempotencyKey: Hex32;
   readonly supersedes?: PlannedAttestationSupersedeMeta;
 }
@@ -290,7 +292,7 @@ export interface PersistedAttestationIntent {
   readonly schemaUid: Hex32;
   readonly masterProductId: string;
   readonly refUid: Hex32;
-  readonly nonce: string;
+  readonly latestAttestationUid: Hex32;
   readonly contentFingerprint: Hex32;
   readonly idempotencyKey: Hex32;
   readonly evidenceBundleHash: Hex32;
@@ -424,6 +426,11 @@ export interface FetchPendingRevocationsOptions {
   readonly staleProcessingBeforeIso?: string;
 }
 
+export interface SupersedeReconciliationPlan {
+  readonly duplicateActiveCount: number;
+  readonly missingOutboxCount: number;
+}
+
 export interface SupersedeReconciliationResult {
   readonly duplicateActiveSuperseded: number;
   readonly missingOutboxEnqueued: number;
@@ -433,6 +440,7 @@ export interface OriginAttestationRepository {
   readonly fetchCandidates: (
     options: FetchAttestationCandidatesOptions
   ) => Promise<readonly ProductAttestationCandidate[]>;
+  readonly acquireRunLock?: () => Promise<() => void>;
   readonly loadOpenIntent?: (params: {
     readonly chainId: DosChainId;
     readonly schemaUid: Hex32;
@@ -444,6 +452,9 @@ export interface OriginAttestationRepository {
     readonly schemaUid: Hex32;
     readonly masterProductId: string;
   }) => Promise<void>;
+  readonly planSupersedeReconciliation?: (params: {
+    readonly chainId: DosChainId;
+  }) => Promise<SupersedeReconciliationPlan>;
   readonly reconcileSupersedeArtifacts?: (params: {
     readonly chainId: DosChainId;
     readonly nowIso: string;
@@ -573,7 +584,9 @@ export interface ProductAttestationRunReport {
     readonly after_id: string | null;
     readonly next_after_id: string | null;
   };
-  readonly counts: ProductAttestationPlan['counts'];
+  readonly counts: ProductAttestationPlan['counts'] & {
+    readonly reconcile_planned?: number;
+  };
   readonly writes: {
     readonly chain_tx_submitted: number;
     readonly attestations_inserted: number;
@@ -1096,12 +1109,9 @@ export function deduplicateAndSortCertifications(
     if (!cert || typeof cert !== 'object') continue;
     const certType = typeof cert.certType === 'string' ? cert.certType.trim() : '';
     const certNumber = typeof cert.certNumber === 'string' ? cert.certNumber.trim() : '';
-    const issuingAuthority =
-      typeof cert.issuingAuthority === 'string' ? cert.issuingAuthority.trim() : '';
     const status =
       typeof cert.verificationStatus === 'string' ? cert.verificationStatus.trim() : '';
     const vetoKey = `${certType}|${certNumber.toUpperCase()}`;
-    const key = `${vetoKey}|${issuingAuthority.toUpperCase()}`;
 
     if (revokedVetoKeys.has(vetoKey)) {
       if (status === 'revoked') {
@@ -1110,9 +1120,11 @@ export function deduplicateAndSortCertifications(
       continue;
     }
 
-    const existing = byKey.get(key);
+    // Dedupe on `(certType, upper(certNumber))` matching the DB unique index so
+    // two different authority spellings under one master product never inflate activeCertCount.
+    const existing = byKey.get(vetoKey);
     if (!existing || compareCertificationPriority(cert, existing) < 0) {
-      byKey.set(key, cert);
+      byKey.set(vetoKey, cert);
     }
   }
 
@@ -1223,10 +1235,35 @@ function sanitizeIdentifiersForZeroPiiScan(
 // Pure Deterministic Attestation Planner
 // =============================================================================
 
+function activeAttestationCitesRevokedCert(
+  existing: ExistingActiveAttestation,
+  revokedVetoKeys: ReadonlySet<string>
+): boolean {
+  if (revokedVetoKeys.size === 0 || !existing.canonicalJcsBytes) return false;
+  try {
+    const parsed = JSON.parse(existing.canonicalJcsBytes) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.certifications)) {
+      return false;
+    }
+    for (const cert of parsed.certifications) {
+      if (!cert || typeof cert !== 'object') continue;
+      const rec = cert as Record<string, unknown>;
+      const ct = typeof rec.certType === 'string' ? rec.certType.trim() : '';
+      const cn = typeof rec.certNumber === 'string' ? rec.certNumber.trim().toUpperCase() : '';
+      if (ct && cn && revokedVetoKeys.has(`${ct}|${cn}`)) {
+        return true;
+      }
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Pure, deterministic planner that transforms fetched product candidates into
- * validated EAS attestation/supersede actions and fail-closed skip records
- * without performing any network or database writes.
+ * validated EAS attestation/supersede/revoke actions and fail-closed skip
+ * records without performing any network or database writes.
  */
 export function planProductOriginAttestations(
   candidates: readonly ProductAttestationCandidate[],
@@ -1271,6 +1308,54 @@ export function planProductOriginAttestations(
       existingPreCheck.status === 'active' &&
       existingPreCheck.chainId === config.chainId;
 
+    const candidateRevokedVetoKeys = new Set<string>();
+    for (const cert of candidate.certifications) {
+      if (!cert || typeof cert !== 'object') continue;
+      if (
+        typeof cert.verificationStatus === 'string' &&
+        cert.verificationStatus.trim() === 'revoked'
+      ) {
+        const ct = typeof cert.certType === 'string' ? cert.certType.trim() : '';
+        const cn = typeof cert.certNumber === 'string' ? cert.certNumber.trim().toUpperCase() : '';
+        if (ct && cn) candidateRevokedVetoKeys.add(`${ct}|${cn}`);
+      }
+    }
+
+    const activeCitesRevoked =
+      hasActiveOnChainPreCheck &&
+      activeAttestationCitesRevokedCert(existingPreCheck, candidateRevokedVetoKeys);
+
+    const pushSkipOrRevoke = (reason: AttestationSkipReason, errorCode?: string): void => {
+      if (hasActiveOnChainPreCheck && activeCitesRevoked) {
+        revocations.push({
+          kind: 'revoke',
+          masterProductId: masterId,
+          slug,
+          revocationReason: 'regulatory_revoked',
+          target: {
+            attestationId: existingPreCheck.id,
+            attestationUid: existingPreCheck.attestationUid,
+            schemaUid: existingPreCheck.schemaUid,
+          },
+        });
+        revokeCount += 1;
+        return;
+      }
+      skips.push({
+        masterProductId: masterId,
+        slug,
+        reason,
+        ...(errorCode !== undefined ? { errorCode } : {}),
+      });
+      if (reason === 'zero_pii_rejected') {
+        skipZeroPii += 1;
+      } else if (reason === 'validation_failed') {
+        skipValidation += 1;
+      } else {
+        skipIneligible += 1;
+      }
+    };
+
     if (hasActiveOnChainPreCheck) {
       const preDedupedCerts = deduplicateAndSortCertifications(candidate.certifications);
       const preHasRevoked = preDedupedCerts.some(c => c.verificationStatus === 'revoked');
@@ -1303,8 +1388,7 @@ export function planProductOriginAttestations(
     }
 
     if (candidate.status && candidate.status !== 'published') {
-      skips.push({ masterProductId: masterId, slug, reason: 'not_published' });
-      skipIneligible += 1;
+      pushSkipOrRevoke('not_published');
       continue;
     }
 
@@ -1313,8 +1397,7 @@ export function planProductOriginAttestations(
       candidate.entityType.trim().toLowerCase() !== '' &&
       candidate.entityType.trim().toLowerCase() !== 'product'
     ) {
-      skips.push({ masterProductId: masterId, slug, reason: 'non_physical_entity' });
-      skipIneligible += 1;
+      pushSkipOrRevoke('non_physical_entity');
       continue;
     }
 
@@ -1331,22 +1414,13 @@ export function planProductOriginAttestations(
       });
     } catch (err) {
       if (err instanceof OriginAttestationValidationError && PII_ERROR_CODES.has(err.code)) {
-        skips.push({
-          masterProductId: masterId,
-          slug,
-          reason: 'zero_pii_rejected',
-          errorCode: err.code,
-        });
-        skipZeroPii += 1;
+        pushSkipOrRevoke('zero_pii_rejected', err.code);
         continue;
       }
-      skips.push({
-        masterProductId: masterId,
-        slug,
-        reason: 'validation_failed',
-        errorCode: err instanceof OriginAttestationValidationError ? err.code : 'INVALID_INPUT',
-      });
-      skipValidation += 1;
+      pushSkipOrRevoke(
+        'validation_failed',
+        err instanceof OriginAttestationValidationError ? err.code : 'INVALID_INPUT'
+      );
       continue;
     }
 
@@ -1357,21 +1431,18 @@ export function planProductOriginAttestations(
       !originCountry ||
       !ISO2_COUNTRY_RE.test(originCountry)
     ) {
-      skips.push({ masterProductId: masterId, slug, reason: 'unresolved_origin_profile' });
-      skipIneligible += 1;
+      pushSkipOrRevoke('unresolved_origin_profile');
       continue;
     }
 
     if (!ELIGIBLE_PROVENANCES.has(candidate.originProfile.provenance)) {
-      skips.push({ masterProductId: masterId, slug, reason: 'disallowed_origin_provenance' });
-      skipIneligible += 1;
+      pushSkipOrRevoke('disallowed_origin_provenance');
       continue;
     }
 
     const gtinSelection = selectBestEligibleGtin14(candidate.identifiers);
     if (!gtinSelection.ok) {
-      skips.push({ masterProductId: masterId, slug, reason: gtinSelection.reason });
-      skipIneligible += 1;
+      pushSkipOrRevoke(gtinSelection.reason);
       continue;
     }
     const gtin14 = gtinSelection.gtin14;
@@ -1601,8 +1672,14 @@ export function planProductOriginAttestations(
     };
     const contentFingerprint = keccak256Utf8(JSON.stringify(stableBundle));
     const plannedRefUid = matchesSameChainActive ? existing.attestationUid : ZERO_BYTES32;
+    const latestAttestationUid: Hex32 =
+      normalizeHex32(candidate.latestAttestationUid) ??
+      (matchesSameChainActive ? existing.attestationUid : ZERO_BYTES32);
+    // Deterministic cross-host idempotency key derived from shared DB state
+    // (`latestAttestationUid` across any status) so concurrent hosts produce the
+    // exact same key while A->B->A or revoke->reinstate transitions get a new key.
     const idempotencyKey = keccak256Utf8(
-      `RATE_ATTEST_IDEMPOTENCY_V1:${config.chainId}:${schemaUid ?? 'unpinned'}:${masterId}:${plannedRefUid}:${contentFingerprint}:${built.easHeader.expirationTime}`
+      `RATE_ATTEST_IDEMPOTENCY_V1:${config.chainId}:${schemaUid ?? 'unpinned'}:${masterId}:${plannedRefUid}:${latestAttestationUid}:${contentFingerprint}`
     );
 
     if (matchesSameChainActive) {
@@ -1614,6 +1691,7 @@ export function planProductOriginAttestations(
         encodedData,
         calldata,
         contentFingerprint,
+        latestAttestationUid,
         idempotencyKey,
         supersedes: {
           attestationId: existing.id,
@@ -1632,6 +1710,7 @@ export function planProductOriginAttestations(
         encodedData,
         calldata,
         contentFingerprint,
+        latestAttestationUid,
         idempotencyKey,
       });
       attestCount += 1;
@@ -1710,6 +1789,20 @@ export async function runProductOriginAttestations(
     renewalLeadSeconds: options.renewalLeadSeconds,
   });
 
+  const reconcilePlan: SupersedeReconciliationPlan =
+    options.reconcile === true && deps.repository.planSupersedeReconciliation
+      ? await deps.repository.planSupersedeReconciliation({ chainId: config.chainId })
+      : { duplicateActiveCount: 0, missingOutboxCount: 0 };
+  const reconcilePlannedCount =
+    reconcilePlan.duplicateActiveCount + reconcilePlan.missingOutboxCount;
+  const totalExecutableCount =
+    plan.actions.length + plan.revocations.length + reconcilePlannedCount;
+  const reportCounts = {
+    ...plan.counts,
+    reconcile_planned: reconcilePlannedCount,
+    executable: totalExecutableCount,
+  };
+
   if (!apply) {
     return {
       workflow: 'attest',
@@ -1727,7 +1820,7 @@ export async function runProductOriginAttestations(
         after_id: afterId,
         next_after_id: nextAfterId,
       },
-      counts: plan.counts,
+      counts: reportCounts,
       writes: {
         chain_tx_submitted: 0,
         attestations_inserted: 0,
@@ -1743,13 +1836,12 @@ export async function runProductOriginAttestations(
     };
   }
 
-  // Guard 1: --expect <n> is mandatory and must match exact planned executable count.
-  const plannedExecutableCount = plan.actions.length + plan.revocations.length;
+  // Guard 1: --expect <n> is mandatory and must match exact planned executable count (including reconcile).
   if (options.expect === undefined || options.expect === null) {
-    throw new AttestationExpectMismatchError('attest', null, plannedExecutableCount);
+    throw new AttestationExpectMismatchError('attest', null, totalExecutableCount);
   }
-  if (options.expect !== plannedExecutableCount) {
-    throw new AttestationExpectMismatchError('attest', options.expect, plannedExecutableCount);
+  if (options.expect !== totalExecutableCount) {
+    throw new AttestationExpectMismatchError('attest', options.expect, totalExecutableCount);
   }
 
   // Guard 2: Schema UID must be pinned/configured before submitting any on-chain tx.
@@ -1776,286 +1868,269 @@ export async function runProductOriginAttestations(
     );
   }
 
-  let reconciledDuplicateActive = 0;
-  let reconciledMissingOutbox = 0;
-  if (options.reconcile === true && deps.repository.reconcileSupersedeArtifacts) {
-    const rec = await deps.repository.reconcileSupersedeArtifacts({
-      chainId: config.chainId,
-      nowIso,
-    });
-    reconciledDuplicateActive = rec.duplicateActiveSuperseded;
-    reconciledMissingOutbox = rec.missingOutboxEnqueued;
-  }
+  const releaseLock = deps.repository.acquireRunLock
+    ? await deps.repository.acquireRunLock()
+    : () => undefined;
 
-  const executed: AttestationExecutionRecord[] = [];
-  const failures: AttestationExecutionFailure[] = [];
-  let chainTxSubmitted = 0;
-  let attestationsInserted = 0;
-  let attestationsSuperseded = 0;
-  let revocationsEnqueued = 0;
-
-  for (const action of plan.actions) {
-    const refUid = action.supersedes ? action.supersedes.attestationUid : ZERO_BYTES32;
-    const defaultCalldata =
-      action.calldata ??
-      encodeEasAttestCalldata({
-        schemaUid,
-        recipient,
-        expirationTime: action.built.easHeader.expirationTime,
-        revocable: true,
-        refUid,
-        encodedData: action.encodedData,
-      });
-
-    let stage: AttestationExecutionFailureStage = 'intent_store';
-    let confirmedUid: Hex32 | undefined;
-    let confirmedTxHash: Hex32 | undefined;
-
-    try {
-      const existingIntent = await deps.repository.loadOpenIntent!({
+  try {
+    let reconciledDuplicateActive = 0;
+    let reconciledMissingOutbox = 0;
+    if (options.reconcile === true && deps.repository.reconcileSupersedeArtifacts) {
+      const rec = await deps.repository.reconcileSupersedeArtifacts({
         chainId: config.chainId,
-        schemaUid,
-        masterProductId: action.masterProductId,
+        nowIso,
       });
+      reconciledDuplicateActive = rec.duplicateActiveSuperseded;
+      reconciledMissingOutbox = rec.missingOutboxEnqueued;
+    }
 
-      let activeIntent: PersistedAttestationIntent;
-      if (existingIntent) {
-        const alreadyRecordedInDb =
-          action.supersedes !== undefined &&
-          existingIntent.evidenceBundleHash.toLowerCase() ===
-            action.supersedes.previousEvidenceBundleHash.toLowerCase();
+    const executed: AttestationExecutionRecord[] = [];
+    const failures: AttestationExecutionFailure[] = [];
+    let chainTxSubmitted = 0;
+    let attestationsInserted = 0;
+    let attestationsSuperseded = 0;
+    let revocationsEnqueued = 0;
 
-        if (alreadyRecordedInDb) {
-          // Previous run inserted the attestation but failed before clearOpenIntent.
-          await deps.repository.clearOpenIntent!({
-            chainId: config.chainId,
-            schemaUid,
-            masterProductId: action.masterProductId,
-          });
-          const nonce = randomUUID();
-          activeIntent = {
-            chainId: config.chainId,
-            schemaUid,
-            masterProductId: action.masterProductId,
-            refUid,
-            nonce,
-            contentFingerprint: action.contentFingerprint,
-            idempotencyKey: keccak256Utf8(
-              `RATE_ATTEST_IDEMPOTENCY_V1:${config.chainId}:${schemaUid}:${action.masterProductId}:${refUid}:${action.contentFingerprint}:${nonce}`
-            ),
-            evidenceBundleHash: action.built.payload.certBundleHash,
-            canonicalJcsJson: action.built.canonicalJcsJson,
-            expirationTime: action.built.easHeader.expirationTime,
-            encodedData: action.encodedData,
-            calldata: defaultCalldata,
-            payload: action.built.payload,
-          };
-          await deps.repository.saveOpenIntent!(activeIntent);
-        } else if (
-          existingIntent.contentFingerprint === action.contentFingerprint &&
-          existingIntent.refUid === refUid &&
-          existingIntent.expirationTime > nowSec + MIN_ATTESTATION_EXPIRATION_LEAD_SECONDS
-        ) {
-          // Exact retry of an in-flight intent: replay stored nonce, key, calldata & JCS bytes verbatim.
-          activeIntent = existingIntent;
-        } else {
-          // Fail closed: never silently overwrite an unresolved intent whose evidence/refUid changed.
-          throw new Error(
-            `Unresolved open intent exists for ${action.masterProductId} (key ${existingIntent.idempotencyKey}, hash ${existingIntent.evidenceBundleHash}); resolve before submitting a new attestation`
-          );
-        }
-      } else {
-        const nonce = randomUUID();
-        activeIntent = {
+    for (const action of plan.actions) {
+      const refUid = action.supersedes ? action.supersedes.attestationUid : ZERO_BYTES32;
+      const defaultCalldata =
+        action.calldata ??
+        encodeEasAttestCalldata({
+          schemaUid,
+          recipient,
+          expirationTime: action.built.easHeader.expirationTime,
+          revocable: true,
+          refUid,
+          encodedData: action.encodedData,
+        });
+
+      let stage: AttestationExecutionFailureStage = 'intent_store';
+      let confirmedUid: Hex32 | undefined;
+      let confirmedTxHash: Hex32 | undefined;
+
+      try {
+        const existingIntent = await deps.repository.loadOpenIntent!({
+          chainId: config.chainId,
+          schemaUid,
+          masterProductId: action.masterProductId,
+        });
+
+        const buildNewIntent = (): PersistedAttestationIntent => ({
           chainId: config.chainId,
           schemaUid,
           masterProductId: action.masterProductId,
           refUid,
-          nonce,
+          latestAttestationUid: action.latestAttestationUid,
           contentFingerprint: action.contentFingerprint,
-          idempotencyKey: keccak256Utf8(
-            `RATE_ATTEST_IDEMPOTENCY_V1:${config.chainId}:${schemaUid}:${action.masterProductId}:${refUid}:${action.contentFingerprint}:${nonce}`
-          ),
+          idempotencyKey: action.idempotencyKey,
           evidenceBundleHash: action.built.payload.certBundleHash,
           canonicalJcsJson: action.built.canonicalJcsJson,
           expirationTime: action.built.easHeader.expirationTime,
           encodedData: action.encodedData,
           calldata: defaultCalldata,
           payload: action.built.payload,
-        };
-        await deps.repository.saveOpenIntent!(activeIntent);
-      }
-
-      stage = 'chain_tx';
-      const receipt = await deps.transport!.attest({
-        chainId: config.chainId,
-        contractAddress: config.contracts.DOSAttester,
-        schemaUid,
-        recipient,
-        expirationTime: activeIntent.expirationTime,
-        revocable: true,
-        refUid: activeIntent.refUid,
-        encodedData: activeIntent.encodedData,
-        calldata: activeIntent.calldata,
-        idempotencyKey: activeIntent.idempotencyKey,
-        payload: activeIntent.payload,
-      });
-      chainTxSubmitted += 1;
-
-      const attestationUid = normalizeHex32(receipt.attestationUid);
-      const txHash = normalizeHex32(receipt.txHash);
-      if (!attestationUid || !txHash) {
-        throw new Error('Chain transport returned invalid 32-byte attestationUid or txHash');
-      }
-      confirmedUid = attestationUid;
-      confirmedTxHash = txHash;
-
-      stage = 'insert_attestation';
-      const expiresAtIso = new Date(activeIntent.expirationTime * 1000).toISOString();
-
-      await deps.repository.insertAttestation({
-        master_product_id: action.masterProductId,
-        chain_id: config.chainId,
-        schema_uid: schemaUid,
-        attestation_uid: attestationUid,
-        evidence_bundle_hash: activeIntent.evidenceBundleHash,
-        canonical_jcs_bytes: activeIntent.canonicalJcsJson,
-        tx_hash: txHash,
-        verifier_tier: activeIntent.payload.verifierTier,
-        active_cert_count: activeIntent.payload.activeCertCount,
-        status: 'active',
-        expires_at: expiresAtIso,
-      });
-      attestationsInserted += 1;
-
-      // Clear intent immediately once the new attestation is durably persisted in DB
-      // (before supersede/outbox steps so a later supersede failure cannot strand an open intent).
-      await deps.repository.clearOpenIntent!({
-        chainId: config.chainId,
-        schemaUid,
-        masterProductId: action.masterProductId,
-      });
-
-      if (action.kind === 'supersede' && action.supersedes) {
-        stage = 'mark_superseded';
-        await deps.repository.markAttestationSuperseded({
-          attestationId: action.supersedes.attestationId,
-          supersededByUid: attestationUid,
-          revokedAt: nowIso,
         });
-        attestationsSuperseded += 1;
 
-        stage = 'enqueue_revocation';
-        await deps.repository.enqueueRevocationOutbox({
-          attestationId: action.supersedes.attestationId,
-          chainId: config.chainId,
-          schemaUid: action.supersedes.schemaUid,
-          attestationUid: action.supersedes.attestationUid,
-          revocationReason: 'superseded',
-          evidenceHash: activeIntent.evidenceBundleHash,
-        });
-        revocationsEnqueued += 1;
-      }
+        let activeIntent: PersistedAttestationIntent;
+        if (existingIntent) {
+          const alreadyRecordedInDb =
+            action.supersedes !== undefined &&
+            existingIntent.evidenceBundleHash.toLowerCase() ===
+              action.supersedes.previousEvidenceBundleHash.toLowerCase();
 
-      executed.push({
-        kind: action.kind,
-        masterProductId: action.masterProductId,
-        slug: action.slug,
-        attestationUid,
-        txHash,
-        evidenceBundleHash: activeIntent.evidenceBundleHash,
-        ...(action.supersedes ? { supersededUid: action.supersedes.attestationUid } : {}),
-      });
-    } catch (err) {
-      failures.push({
-        masterProductId: action.masterProductId,
-        slug: action.slug,
-        stage,
-        message: sanitizeAttestationErrorMessage(err, deps.secretsToRedact),
-        ...(confirmedUid ? { attestationUid: confirmedUid } : {}),
-        ...(confirmedTxHash ? { txHash: confirmedTxHash } : {}),
-      });
-    }
-  }
-
-  for (const rev of plan.revocations) {
-    let stage: AttestationExecutionFailureStage = 'enqueue_revocation';
-    try {
-      // Enqueue outbox FIRST so a failure before marking regulatory_revoked leaves
-      // the row active and cleanly retryable on the next run; duplicate in-flight
-      // outbox entries are treated as already enqueued.
-      try {
-        await deps.repository.enqueueRevocationOutbox({
-          attestationId: rev.target.attestationId,
-          chainId: config.chainId,
-          schemaUid: rev.target.schemaUid,
-          attestationUid: rev.target.attestationUid,
-          revocationReason: 'regulatory_revoked',
-          evidenceHash: null,
-        });
-        revocationsEnqueued += 1;
-      } catch (enqueueErr) {
-        const msg = enqueueErr instanceof Error ? enqueueErr.message : String(enqueueErr);
-        if (!msg.includes('duplicate key')) {
-          throw enqueueErr;
+          if (alreadyRecordedInDb) {
+            await deps.repository.clearOpenIntent!({
+              chainId: config.chainId,
+              schemaUid,
+              masterProductId: action.masterProductId,
+            });
+            activeIntent = buildNewIntent();
+            await deps.repository.saveOpenIntent!(activeIntent);
+          } else if (
+            existingIntent.contentFingerprint === action.contentFingerprint &&
+            existingIntent.refUid === refUid &&
+            existingIntent.latestAttestationUid === action.latestAttestationUid &&
+            existingIntent.expirationTime > nowSec + MIN_ATTESTATION_EXPIRATION_LEAD_SECONDS
+          ) {
+            activeIntent = existingIntent;
+          } else {
+            throw new Error(
+              `Unresolved open intent exists for ${action.masterProductId} (key ${existingIntent.idempotencyKey}, hash ${existingIntent.evidenceBundleHash}); resolve before submitting a new attestation`
+            );
+          }
+        } else {
+          activeIntent = buildNewIntent();
+          await deps.repository.saveOpenIntent!(activeIntent);
         }
-      }
 
-      stage = 'mark_regulatory_revoked';
-      if (deps.repository.markAttestationRegulatoryRevoked) {
-        await deps.repository.markAttestationRegulatoryRevoked({
-          attestationId: rev.target.attestationId,
-          revokedAt: nowIso,
+        stage = 'chain_tx';
+        const receipt = await deps.transport!.attest({
+          chainId: config.chainId,
+          contractAddress: config.contracts.DOSAttester,
+          schemaUid,
+          recipient,
+          expirationTime: activeIntent.expirationTime,
+          revocable: true,
+          refUid: activeIntent.refUid,
+          encodedData: activeIntent.encodedData,
+          calldata: activeIntent.calldata,
+          idempotencyKey: activeIntent.idempotencyKey,
+          payload: activeIntent.payload,
+        });
+        chainTxSubmitted += 1;
+
+        const attestationUid = normalizeHex32(receipt.attestationUid);
+        const txHash = normalizeHex32(receipt.txHash);
+        if (!attestationUid || !txHash) {
+          throw new Error('Chain transport returned invalid 32-byte attestationUid or txHash');
+        }
+        confirmedUid = attestationUid;
+        confirmedTxHash = txHash;
+
+        stage = 'insert_attestation';
+        const expiresAtIso = new Date(activeIntent.expirationTime * 1000).toISOString();
+
+        await deps.repository.insertAttestation({
+          master_product_id: action.masterProductId,
+          chain_id: config.chainId,
+          schema_uid: schemaUid,
+          attestation_uid: attestationUid,
+          evidence_bundle_hash: activeIntent.evidenceBundleHash,
+          canonical_jcs_bytes: activeIntent.canonicalJcsJson,
+          tx_hash: txHash,
+          verifier_tier: activeIntent.payload.verifierTier,
+          active_cert_count: activeIntent.payload.activeCertCount,
+          status: 'active',
+          expires_at: expiresAtIso,
+        });
+        attestationsInserted += 1;
+
+        await deps.repository.clearOpenIntent!({
+          chainId: config.chainId,
+          schemaUid,
+          masterProductId: action.masterProductId,
+        });
+
+        if (action.kind === 'supersede' && action.supersedes) {
+          stage = 'mark_superseded';
+          await deps.repository.markAttestationSuperseded({
+            attestationId: action.supersedes.attestationId,
+            supersededByUid: attestationUid,
+            revokedAt: nowIso,
+          });
+          attestationsSuperseded += 1;
+
+          stage = 'enqueue_revocation';
+          await deps.repository.enqueueRevocationOutbox({
+            attestationId: action.supersedes.attestationId,
+            chainId: config.chainId,
+            schemaUid: action.supersedes.schemaUid,
+            attestationUid: action.supersedes.attestationUid,
+            revocationReason: 'superseded',
+            evidenceHash: activeIntent.evidenceBundleHash,
+          });
+          revocationsEnqueued += 1;
+        }
+
+        executed.push({
+          kind: action.kind,
+          masterProductId: action.masterProductId,
+          slug: action.slug,
+          attestationUid,
+          txHash,
+          evidenceBundleHash: activeIntent.evidenceBundleHash,
+          ...(action.supersedes ? { supersededUid: action.supersedes.attestationUid } : {}),
+        });
+      } catch (err) {
+        failures.push({
+          masterProductId: action.masterProductId,
+          slug: action.slug,
+          stage,
+          message: sanitizeAttestationErrorMessage(err, deps.secretsToRedact),
+          ...(confirmedUid ? { attestationUid: confirmedUid } : {}),
+          ...(confirmedTxHash ? { txHash: confirmedTxHash } : {}),
         });
       }
-
-      executed.push({
-        kind: 'revoke',
-        masterProductId: rev.masterProductId,
-        slug: rev.slug,
-        attestationUid: rev.target.attestationUid,
-      });
-    } catch (err) {
-      failures.push({
-        masterProductId: rev.masterProductId,
-        slug: rev.slug,
-        stage,
-        message: sanitizeAttestationErrorMessage(err, deps.secretsToRedact),
-        attestationUid: rev.target.attestationUid,
-      });
     }
-  }
 
-  return {
-    workflow: 'attest',
-    status: failures.length > 0 ? 'partial_failure' : 'ok',
-    mode: 'apply',
-    apply: true,
-    chain,
-    chain_id: config.chainId,
-    schema_uid: schemaUid,
-    expect: options.expect,
-    filters: {
-      only_slugs: onlySlugs,
-      category_slug: categorySlug,
-      limit,
-      after_id: afterId,
-      next_after_id: nextAfterId,
-    },
-    counts: plan.counts,
-    writes: {
-      chain_tx_submitted: chainTxSubmitted,
-      attestations_inserted: attestationsInserted,
-      attestations_superseded: attestationsSuperseded,
-      revocations_enqueued: revocationsEnqueued,
-      reconciled_duplicate_active: reconciledDuplicateActive,
-      reconciled_missing_outbox: reconciledMissingOutbox,
-      failures: failures.length,
-    },
-    executed,
-    failures,
-    skips: plan.skips,
-  };
+    for (const rev of plan.revocations) {
+      let stage: AttestationExecutionFailureStage = 'enqueue_revocation';
+      try {
+        try {
+          await deps.repository.enqueueRevocationOutbox({
+            attestationId: rev.target.attestationId,
+            chainId: config.chainId,
+            schemaUid: rev.target.schemaUid,
+            attestationUid: rev.target.attestationUid,
+            revocationReason: 'regulatory_revoked',
+            evidenceHash: null,
+          });
+          revocationsEnqueued += 1;
+        } catch (enqueueErr) {
+          const msg = enqueueErr instanceof Error ? enqueueErr.message : String(enqueueErr);
+          if (!msg.includes('duplicate key')) {
+            throw enqueueErr;
+          }
+        }
+
+        stage = 'mark_regulatory_revoked';
+        if (deps.repository.markAttestationRegulatoryRevoked) {
+          await deps.repository.markAttestationRegulatoryRevoked({
+            attestationId: rev.target.attestationId,
+            revokedAt: nowIso,
+          });
+        }
+
+        executed.push({
+          kind: 'revoke',
+          masterProductId: rev.masterProductId,
+          slug: rev.slug,
+          attestationUid: rev.target.attestationUid,
+        });
+      } catch (err) {
+        failures.push({
+          masterProductId: rev.masterProductId,
+          slug: rev.slug,
+          stage,
+          message: sanitizeAttestationErrorMessage(err, deps.secretsToRedact),
+          attestationUid: rev.target.attestationUid,
+        });
+      }
+    }
+
+    return {
+      workflow: 'attest',
+      status: failures.length > 0 ? 'partial_failure' : 'ok',
+      mode: 'apply',
+      apply: true,
+      chain,
+      chain_id: config.chainId,
+      schema_uid: schemaUid,
+      expect: options.expect,
+      filters: {
+        only_slugs: onlySlugs,
+        category_slug: categorySlug,
+        limit,
+        after_id: afterId,
+        next_after_id: nextAfterId,
+      },
+      counts: reportCounts,
+      writes: {
+        chain_tx_submitted: chainTxSubmitted,
+        attestations_inserted: attestationsInserted,
+        attestations_superseded: attestationsSuperseded,
+        revocations_enqueued: revocationsEnqueued,
+        reconciled_duplicate_active: reconciledDuplicateActive,
+        reconciled_missing_outbox: reconciledMissingOutbox,
+        failures: failures.length,
+      },
+      executed,
+      failures,
+      skips: plan.skips,
+    };
+  } finally {
+    releaseLock();
+  }
 }
 
 /**
@@ -2307,6 +2382,7 @@ export async function runRevocationOutboxDrain(
 }
 
 export interface AttestationIntentStore {
+  readonly acquireRunLock?: () => Promise<() => void>;
   readonly loadOpenIntent: (params: {
     readonly chainId: DosChainId;
     readonly schemaUid: Hex32;
@@ -2321,13 +2397,14 @@ export interface AttestationIntentStore {
 }
 
 /**
- * Durable local atomic-rename JSON intent store for `--apply` retries so
- * post-tx DB failures or relayer timeouts replay the exact same
- * `idempotencyKey`, `calldata`, and `canonicalJcsJson` without requiring any
- * extra shared-database DDL table.
+ * Durable local atomic-rename JSON intent store with an exclusive run lockfile
+ * (`O_CREAT | O_EXCL`) so concurrent `--apply` processes on the same store
+ * cannot interleave reads/writes or double-mint, and post-tx DB failures replay
+ * the exact same `idempotencyKey`, `calldata`, and `canonicalJcsJson`.
  */
 export function createFileAttestationIntentStore(filePath: string): AttestationIntentStore {
   const resolved = path.resolve(filePath);
+  const lockPath = `${resolved}.lock`;
   const keyOf = (chainId: DosChainId, schemaUid: Hex32, masterProductId: string): string =>
     `${chainId}:${schemaUid.toLowerCase()}:${masterProductId.toLowerCase()}`;
 
@@ -2366,6 +2443,35 @@ export function createFileAttestationIntentStore(filePath: string): AttestationI
   };
 
   return {
+    async acquireRunLock() {
+      fs.mkdirSync(path.dirname(resolved), { recursive: true });
+      let fd: number;
+      try {
+        fd = fs.openSync(lockPath, 'wx');
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException)?.code === 'EEXIST') {
+          throw new Error(
+            `Another --apply process holds the intent store lock (${path.basename(lockPath)}); refusing concurrent run`
+          );
+        }
+        throw err;
+      }
+      try {
+        fs.writeFileSync(fd, `${process.pid}\n${new Date().toISOString()}\n`, 'utf8');
+      } finally {
+        fs.closeSync(fd);
+      }
+      let released = false;
+      return () => {
+        if (released) return;
+        released = true;
+        try {
+          fs.unlinkSync(lockPath);
+        } catch {
+          // Ignore if already removed.
+        }
+      };
+    },
     async loadOpenIntent(params) {
       const all = readAll();
       return all[keyOf(params.chainId, params.schemaUid, params.masterProductId)] ?? null;
@@ -2403,14 +2509,19 @@ export function createSupabaseOriginAttestationRepository(
   options: { readonly intentStore?: AttestationIntentStore } = {}
 ): OriginAttestationRepository {
   const rateDb: RateSupabaseClient = scopeSupabaseToRate(client);
-  const intentStore =
-    options.intentStore ??
-    createFileAttestationIntentStore(path.resolve(process.cwd(), '.dos-chain-attest-intents.json'));
+  const intentStore = options.intentStore;
 
   return {
-    loadOpenIntent: params => intentStore.loadOpenIntent(params),
-    saveOpenIntent: intent => intentStore.saveOpenIntent(intent),
-    clearOpenIntent: params => intentStore.clearOpenIntent(params),
+    ...(intentStore
+      ? {
+          acquireRunLock: intentStore.acquireRunLock
+            ? () => intentStore.acquireRunLock!()
+            : undefined,
+          loadOpenIntent: params => intentStore.loadOpenIntent(params),
+          saveOpenIntent: intent => intentStore.saveOpenIntent(intent),
+          clearOpenIntent: params => intentStore.clearOpenIntent(params),
+        }
+      : {}),
     async fetchCandidates(options) {
       let categoryId: string | null = null;
       if (options.categorySlug) {
@@ -2478,6 +2589,7 @@ export function createSupabaseOriginAttestationRepository(
       const identifiersByMaster = new Map<string, ProductIdentifierInput[]>();
       const certsByMaster = new Map<string, ProductCertificationInput[]>();
       const activeAttestByMaster = new Map<string, ExistingActiveAttestation>();
+      const latestUidByMaster = new Map<string, Hex32>();
 
       for (const idChunk of chunkArray(masterIds, DB_IN_CHUNK_SIZE)) {
         const [profilesRows, identifierRows, certRows, attestRows] = await Promise.all([
@@ -2528,9 +2640,8 @@ export function createSupabaseOriginAttestationRepository(
                 )
                 .in('master_product_id', idChunk)
                 .eq('chain_id', options.chainId)
-                .eq('status', 'active')
                 .order('created_at', { ascending: false })
-                .order('id', { ascending: true })
+                .order('id', { ascending: false })
                 .range(from, to),
             DB_PAGE_SIZE
           ),
@@ -2583,8 +2694,11 @@ export function createSupabaseOriginAttestationRepository(
 
         for (const row of attestRows) {
           const mid = String(row.master_product_id);
-          if (activeAttestByMaster.has(mid)) continue;
           const uid = normalizeHex32(row.attestation_uid);
+          if (uid && !latestUidByMaster.has(mid)) {
+            latestUidByMaster.set(mid, uid);
+          }
+          if (String(row.status) !== 'active' || activeAttestByMaster.has(mid)) continue;
           const schemaUid = normalizeHex32(row.schema_uid);
           const bundleHash = normalizeHex32(row.evidence_bundle_hash);
           if (!uid || !schemaUid || !bundleHash) continue;
@@ -2614,6 +2728,7 @@ export function createSupabaseOriginAttestationRepository(
           identifiers: identifiersByMaster.get(mid) ?? [],
           certifications: certsByMaster.get(mid) ?? [],
           existingActiveAttestation: activeAttestByMaster.get(mid) ?? null,
+          latestAttestationUid: latestUidByMaster.get(mid) ?? null,
         };
       });
     },
@@ -2679,6 +2794,72 @@ export function createSupabaseOriginAttestationRepository(
           `Failed to enqueue revocation outbox for ${params.attestationUid}: ${error.message}`
         );
       }
+    },
+
+    async planSupersedeReconciliation(params) {
+      let duplicateActiveCount = 0;
+      let missingOutboxCount = 0;
+
+      const activeRows = await fetchAllPages<Record<string, unknown>>(
+        'plan_reconcile_active_attestations',
+        (from, to) =>
+          rateDb
+            .from('product_attestations')
+            .select('id,master_product_id,schema_uid,attestation_uid,created_at')
+            .eq('chain_id', params.chainId)
+            .eq('status', 'active')
+            .order('created_at', { ascending: false })
+            .order('id', { ascending: false })
+            .range(from, to),
+        DB_PAGE_SIZE
+      );
+
+      const seenMasterSchema = new Set<string>();
+      for (const row of activeRows) {
+        const schemaUid = normalizeHex32(row.schema_uid);
+        if (!schemaUid) continue;
+        const key = `${String(row.master_product_id)}:${schemaUid}`;
+        if (seenMasterSchema.has(key)) {
+          duplicateActiveCount += 1;
+        } else {
+          seenMasterSchema.add(key);
+        }
+      }
+
+      const revokedRows = await fetchAllPages<Record<string, unknown>>(
+        'plan_reconcile_revoked_attestations',
+        (from, to) =>
+          rateDb
+            .from('product_attestations')
+            .select('id')
+            .eq('chain_id', params.chainId)
+            .in('status', ['superseded', 'regulatory_revoked'])
+            .order('id', { ascending: true })
+            .range(from, to),
+        DB_PAGE_SIZE
+      );
+
+      if (revokedRows.length > 0) {
+        const outboxRows = await fetchAllPages<Record<string, unknown>>(
+          'plan_reconcile_outbox_existing',
+          (from, to) =>
+            rateDb
+              .from('product_attestation_revocation_outbox')
+              .select('attestation_id')
+              .eq('chain_id', params.chainId)
+              .order('id', { ascending: true })
+              .range(from, to),
+          DB_PAGE_SIZE
+        );
+        const existingOutboxIds = new Set(outboxRows.map(r => String(r.attestation_id)));
+        for (const row of revokedRows) {
+          if (!existingOutboxIds.has(String(row.id))) {
+            missingOutboxCount += 1;
+          }
+        }
+      }
+
+      return { duplicateActiveCount, missingOutboxCount };
     },
 
     async reconcileSupersedeArtifacts(params) {
@@ -3299,6 +3480,13 @@ export function parseOriginAttestCliArgs(argv: readonly string[]): AttestCliArgs
         error: '--apply requires explicit --expect <n> matching the exact planned write count',
       };
     }
+    if (apply && !drainRevocations && intentStorePath === null) {
+      return {
+        ok: false,
+        error:
+          '--apply requires an explicit persistent --intent-store <path> to prevent duplicate attestations across retries',
+      };
+    }
     if (drainRevocations && (onlySlugs.length > 0 || categorySlug !== null || afterId !== null)) {
       return {
         ok: false,
@@ -3340,8 +3528,10 @@ const CLI_HELP_TEXT = [
   '  --after-id <uuid>          Keyset cursor: scan master_products.id > <uuid>',
   `  --limit <n>                Cap candidates or outbox jobs (1..${MAX_ATTEST_LIMIT}, default ${DEFAULT_ATTEST_LIMIT})`,
   '  --drain-revocations        Process due rate.product_attestation_revocation_outbox jobs',
+  '  --reconcile                Plan & heal duplicate active rows / missing outbox revocations',
   '  --apply                    Execute on-chain transactions & DB writes (default: dry-run)',
   '  --expect <n>               Required with --apply: abort unless planned writes === <n>',
+  '  --intent-store <path>      Required with --apply (attest mode): persistent JSON intent store',
   '  --dos-org-id <uuid>        Opaque DOS.Me OrgVerify UUID (or env DOS_CHAIN_ORG_ID)',
   '  --schema-uid <0x64hex>     Override registered EAS schema UID',
   '  --json-out <path>          Write JSON summary report to a file',
