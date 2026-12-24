@@ -2119,6 +2119,8 @@ export async function ProductDetailView({
       primarySizes={heroSizes}
       fallbackSrcs={heroFallbackImages}
       alt={displayName}
+      categorySlug={categorySlug}
+      entityType={product.entity_type}
       zoomLabel={t('galleryZoomLabel')}
       closeLabel={t('galleryCloseLabel')}
       prevLabel={t('galleryPrevLabel')}

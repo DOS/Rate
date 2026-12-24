@@ -45,7 +45,7 @@ export default function ProductHeroGallery({
   const [activeIndex, setActiveIndex] = useState(0);
   const [open, setOpen] = useState(false);
   const dialogRef = useRef<HTMLDialogElement>(null);
-  const isCover = isPlaceHeroCover(categorySlug, entityType, fallback);
+  const isCover = isPlaceHeroCover(categorySlug, entityType);
 
   if (images.length === 0) {
     return (

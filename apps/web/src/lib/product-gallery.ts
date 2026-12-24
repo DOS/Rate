@@ -3,39 +3,6 @@ import { isPlaceCategorySlug } from './rate-domain-shell';
 
 export const MAX_PRODUCT_GALLERY_IMAGES = 8;
 
-const PLACE_PLACEHOLDER_KINDS: ReadonlySet<string> = new Set([
-  'hotel',
-  'homestay',
-  'restaurant',
-  'cafe',
-  'clinic',
-  'gym',
-  'spa',
-  'education',
-  'place',
-]);
-
-function isPlaceFallbackNode(node: unknown, depth = 0): boolean {
-  if (depth > 3 || !node || typeof node !== 'object') return false;
-  if (Array.isArray(node)) {
-    return node.some((child) => isPlaceFallbackNode(child, depth + 1));
-  }
-  const props = (node as { props?: Record<string, unknown> }).props;
-  if (!props || typeof props !== 'object') return false;
-  if (props.entityType === 'place') return true;
-  if (typeof props.category === 'string') {
-    const slug = categoryKeyOf(props.category);
-    if (isPlaceCategorySlug(slug)) return true;
-  }
-  const dataKind = props['data-kind'];
-  if (typeof dataKind === 'string' && PLACE_PLACEHOLDER_KINDS.has(dataKind)) {
-    return true;
-  }
-  return props.children !== undefined
-    ? isPlaceFallbackNode(props.children, depth + 1)
-    : false;
-}
-
 const LIKELY_LOGO_EXT_RE = /\.svg(?:[?#]|$)/i;
 const LIKELY_LOGO_PATH_RE = /(?:^|\/)(?:img\/)?logos?(?:\/|$)/i;
 const LIKELY_LOGO_NAME_RE = /(?:^|[/._-])logo(?:[/._-]|$)/i;
@@ -61,14 +28,13 @@ export function isLikelyLogoImageUrl(url: string | null | undefined): boolean {
  */
 export function isPlaceHeroCover(
   categorySlug?: string | null,
-  entityType?: string | null,
-  fallback?: unknown
+  entityType?: string | null
 ): boolean {
   if (entityType === 'place') return true;
   if (typeof categorySlug === 'string' && categorySlug.trim()) {
     return isPlaceCategorySlug(categoryKeyOf(categorySlug));
   }
-  return isPlaceFallbackNode(fallback);
+  return false;
 }
 
 export interface CollectProductGalleryImagesInput {

@@ -424,57 +424,33 @@ describe('Place and hotel cover photo object-cover framing (DOS/Rate#4734)', () 
     });
   });
 
-  it('frames place cover photos with object-cover on ProductHeroGallery via categorySlug or fallback while keeping hardware object-contain', () => {
+  it('frames place cover photos with object-cover on ProductHeroGallery via categorySlug/entityType (and page.tsx wiring) while keeping hardware object-contain', () => {
     // Helper checks.
     assert.equal(isPlaceHeroCover('hotels'), true);
     assert.equal(isPlaceHeroCover('restaurants'), true);
     assert.equal(isPlaceHeroCover('cafes'), true);
+    assert.equal(isPlaceHeroCover('real-estate-projects'), true);
+    assert.equal(isPlaceHeroCover('bank-branches'), true);
+    assert.equal(isPlaceHeroCover(undefined, 'place'), true);
     assert.equal(isPlaceHeroCover('smartphones'), false);
     assert.equal(isPlaceHeroCover('laptops'), false);
-    assert.equal(
-      isPlaceHeroCover(
-        undefined,
-        undefined,
-        React.createElement(
-          'div',
-          null,
-          React.createElement(ImagePlaceholder, {
-            category: 'hotels',
-            entityType: 'place',
-            size: 'lg',
-          })
-        )
-      ),
-      true
+    assert.equal(isPlaceHeroCover('banks'), false);
+    assert.equal(isPlaceHeroCover('real-estate-developers'), false);
+
+    // Production PDV page wires categorySlug and entityType directly into ProductHeroGallery.
+    const pdvPageSrc = readFileSync(
+      join(webSrcDir, 'app/[locale]/smartphones/[slug]/page.tsx'),
+      'utf8'
     );
-    assert.equal(
-      isPlaceHeroCover(
-        undefined,
-        undefined,
-        React.createElement(
-          'div',
-          null,
-          React.createElement('span', { 'data-kind': 'hotel' })
-        )
-      ),
-      true
-    );
-    assert.equal(
-      isPlaceHeroCover(
-        undefined,
-        undefined,
-        React.createElement(
-          'div',
-          null,
-          React.createElement('span', { 'data-kind': 'phone' })
-        )
-      ),
-      false
+    assert.match(
+      pdvPageSrc,
+      /<ProductHeroGallery[\s\S]{0,400}categorySlug=\{categorySlug\}[\s\S]{0,120}entityType=\{product\.entity_type\}/,
+      'smartphones/[slug]/page.tsx must pass categorySlug and entityType to ProductHeroGallery'
     );
 
     const renderGallery = (props: {
       categorySlug?: string;
-      fallback?: React.ReactNode;
+      entityType?: string;
     }) =>
       renderToStaticMarkup(
         React.createElement(ProductHeroGallery, {
@@ -483,20 +459,26 @@ describe('Place and hotel cover photo object-cover framing (DOS/Rate#4734)', () 
             'https://cdn.example.com/cover-2.webp',
           ],
           alt: 'Test Cover',
-          fallback:
-            props.fallback ??
-            React.createElement(ImagePlaceholder, {
-              category: props.categorySlug,
-              size: 'lg',
-            }),
+          fallback: React.createElement(ImagePlaceholder, {
+            category: props.categorySlug,
+            entityType: props.entityType,
+            size: 'lg',
+          }),
           categorySlug: props.categorySlug,
+          entityType: props.entityType,
           zoomLabel: 'Zoom',
           closeLabel: 'Close',
           thumbLabelPrefix: 'Photo',
         })
       );
 
-    for (const placeSlug of ['hotels', 'restaurants', 'cafes'] as const) {
+    for (const placeSlug of [
+      'hotels',
+      'restaurants',
+      'cafes',
+      'real-estate-projects',
+      'bank-branches',
+    ] as const) {
       const html = renderGallery({ categorySlug: placeSlug });
       assert.match(
         html,
@@ -537,17 +519,6 @@ describe('Place and hotel cover photo object-cover framing (DOS/Rate#4734)', () 
     assert.match(placeLogoGallery, /rate-pdv-media[^"]*is-studio/);
     assert.doesNotMatch(placeLogoGallery, /is-cover/);
     assert.doesNotMatch(placeLogoGallery, /object-cover/);
-
-    // Also works when categorySlug is omitted (RSC fallback detection without touching page.tsx).
-    const rscHotelHtml = renderGallery({
-      fallback: React.createElement(
-        'div',
-        null,
-        React.createElement('span', { 'data-kind': 'hotel' })
-      ),
-    });
-    assert.match(rscHotelHtml, /is-cover/);
-    assert.match(rscHotelHtml, /class="h-full w-full object-cover"/);
 
     for (const hardwareSlug of ['smartphones', 'laptops'] as const) {
       const html = renderGallery({ categorySlug: hardwareSlug });
