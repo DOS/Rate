@@ -9,6 +9,7 @@ import type {
 import {
   formatOriginCountryLabel,
   getCategoryRegulatoryChecklist,
+  normalizeGtinQuery,
   resolveCanonicalDisplayOrigin,
 } from '@/lib/product-origin-profile';
 import { buildDosChainVerifyLabels } from '@/lib/product-origin-verify-client';
@@ -39,6 +40,29 @@ const AUTHORITATIVE_ORIGIN_PROVENANCES: ReadonlySet<ProductOriginProvenance> =
   new Set(['brand_official', 'regulatory_registry']);
 
 const INSPECT_ORIGIN_HREF = '/inspect?tab=origin';
+const PUBLIC_GTIN_DIGITS_RE = /^[0-9]{8}$|^[0-9]{12,14}$/;
+
+/**
+ * Builds the `/inspect` CTA href dynamically for a product's identifiers.
+ * Deep-links with `?tab=origin&q=<gtin>` ONLY when a public retail GTIN
+ * (`ean13`, `ean8`, `upc_a`, `gtin14`, `jan`) has a valid digits-only
+ * `normalizedValue` passing GS1 Mod-10 verification. Never puts MPN, SKU,
+ * serial numbers, or IMEIs in the URL.
+ */
+function resolveInspectOriginHref(
+  identifiers: readonly ProductIdentifierRecord[]
+): string {
+  for (const item of identifiers) {
+    if (!GTIN_IDENTIFIER_TYPES.has(item.identifierType)) continue;
+    const candidate = item.normalizedValue.trim();
+    if (!PUBLIC_GTIN_DIGITS_RE.test(candidate)) continue;
+    const validated = normalizeGtinQuery(candidate);
+    if (validated.ok) {
+      return `${INSPECT_ORIGIN_HREF}&q=${encodeURIComponent(validated.normalized)}`;
+    }
+  }
+  return INSPECT_ORIGIN_HREF;
+}
 
 function provenanceBadgeVariant(
   provenance: ProductOriginProvenance
@@ -441,6 +465,12 @@ export default function ProductOriginRegulatorySection({
     );
   }
 
+  const inspectHref = resolveInspectOriginHref(profile.identifiers);
+  const hasSummarySignals =
+    canonicalOrigin !== null ||
+    profile.certifications.length > 0 ||
+    profile.identifiers.length > 0;
+
   return (
     <Card
       id="origin-regulatory-section"
@@ -450,7 +480,7 @@ export default function ProductOriginRegulatorySection({
       data-testid="pdv-origin-regulatory-section"
       data-state="populated"
     >
-      <div className="mb-[16px] flex flex-wrap items-start justify-between gap-[12px]">
+      <div className="mb-[12px] flex flex-wrap items-start justify-between gap-[12px]">
         <div className="min-w-0 flex-1">
           <span className="rate-eyebrow mb-[4px] block text-[11px] font-semibold tracking-wider text-fg-secondary uppercase">
             {t('eyebrow')}
@@ -463,11 +493,53 @@ export default function ProductOriginRegulatorySection({
           </h2>
         </div>
         <Button variant="outline" size="sm" asChild>
-          <a href={INSPECT_ORIGIN_HREF} data-testid="pdv-origin-inspect-cta">
+          <a href={inspectHref} data-testid="pdv-origin-inspect-cta">
             {t('inspectCta')}
           </a>
         </Button>
       </div>
+
+      {hasSummarySignals && (
+        <div
+          className="mb-[16px] flex flex-wrap items-center gap-[8px]"
+          data-testid="pdv-origin-summary-strip"
+        >
+          {canonicalOrigin?.status === 'resolved' && (
+            <Badge variant="default" data-testid="pdv-origin-summary-country">
+              {t('summaryOriginLabel')}:{' '}
+              {formatOriginCountryLabel(
+                canonicalOrigin.countryOfOrigin,
+                locale
+              )}
+            </Badge>
+          )}
+          {canonicalOrigin?.status === 'conflicted' && (
+            <Badge
+              variant="warning"
+              data-testid="pdv-origin-summary-conflicted"
+            >
+              {t('originStatusConflicted')}
+            </Badge>
+          )}
+          {profile.certifications.length > 0 && (
+            <Badge variant="info" data-testid="pdv-origin-summary-certs">
+              {t('summaryCertsLabel')}:{' '}
+              <span className="rate-tabular">
+                {profile.certifications.length}
+              </span>
+            </Badge>
+          )}
+          {profile.identifiers.length > 0 && (
+            <Badge
+              variant="secondary"
+              data-testid="pdv-origin-summary-identifiers"
+            >
+              {t('summaryIdentifiersLabel')}:{' '}
+              <span className="rate-tabular">{profile.identifiers.length}</span>
+            </Badge>
+          )}
+        </div>
+      )}
 
       {attestation && (
         <div className="mb-[16px]">

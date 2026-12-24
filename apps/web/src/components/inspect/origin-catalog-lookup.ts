@@ -15,6 +15,7 @@ import type {
   ProductCertificationVerificationStatus,
   ProductIdentifierType,
   ProductOriginProvenance,
+  ProductOriginStatus,
 } from '@/lib/product-origin-profile';
 import {
   normalizeProductAttestationSummary,
@@ -23,8 +24,13 @@ import {
 
 const PURE_DIGITS_RE = /^[0-9]+$/;
 const GTIN14_INPUT_RE = /^[0-9][0-9\s-]{13,27}$/;
+const ISO2_COUNTRY_RE = /^[A-Z]{2}$/;
 const CONTROL_CHARS_RE = /\p{Cc}+/gu;
 const MAX_CERTIFICATIONS_SHOWN = 12;
+const MAX_CONFLICTING_COUNTRIES = 10;
+
+const ALLOWED_ORIGIN_STATUSES: ReadonlySet<string> =
+  new Set<ProductOriginStatus>(['resolved', 'conflicted', 'unknown']);
 
 const ALLOWED_IDENTIFIER_TYPES: ReadonlySet<string> =
   new Set<ProductIdentifierType>([
@@ -102,6 +108,119 @@ export interface OriginCatalogIdentifierSummary {
   readonly sourceUrl: string | null;
 }
 
+export interface OriginCatalogOriginProfileSummary {
+  readonly countryOfOrigin: string | null;
+  readonly originStatus: ProductOriginStatus;
+  readonly conflictingCountries: readonly string[];
+  readonly provenance: ProductOriginProvenance;
+  readonly sourceListingCount: number;
+  readonly sourceUrl: string | null;
+}
+
+export type CatalogDisplayOrigin =
+  | {
+      readonly status: 'resolved';
+      readonly countryOfOrigin: string;
+      readonly provenance: ProductOriginProvenance;
+      readonly source: 'identifier' | 'origin_profile';
+      readonly conflictingCountries: readonly [];
+    }
+  | {
+      readonly status: 'conflicted';
+      readonly countryOfOrigin: null;
+      readonly provenance: ProductOriginProvenance;
+      readonly source: 'origin_profile';
+      readonly conflictingCountries: readonly string[];
+    };
+
+const PROVENANCE_PRIORITY: Readonly<Record<ProductOriginProvenance, number>> = {
+  brand_official: 5,
+  regulatory_registry: 4,
+  authorized_distributor: 3,
+  community_verified: 2,
+  open_catalog: 1,
+};
+
+const AUTHORITATIVE_IDENTIFIER_PROVENANCES: ReadonlySet<ProductOriginProvenance> =
+  new Set(['brand_official', 'regulatory_registry']);
+
+/**
+ * Resolves the canonical manufacturing origin to display on `/inspect`
+ * matching the PDP `resolveCanonicalDisplayOrigin` precedence (DOS/Rate#4419,
+ * #4428, #4714):
+ * 1. Authoritative identifier (`brand_official` or `regulatory_registry`) with
+ *    a non-empty `countryOfOrigin`.
+ * 2. Standalone `originProfile` when its provenance is at least as trustworthy
+ *    as the identifier's provenance (or when the identifier has no country),
+ *    failing closed when `originStatus === 'conflicted'`.
+ * 3. Fallback to the identifier's `countryOfOrigin` when `originProfile` is
+ *    absent, `unknown`, or lower trust.
+ */
+export function resolveCatalogDisplayOrigin(
+  matchedIdentifier: OriginCatalogIdentifierSummary | null,
+  originProfile: OriginCatalogOriginProfileSummary | null | undefined
+): CatalogDisplayOrigin | null {
+  const identifierCountry = matchedIdentifier?.countryOfOrigin
+    ? matchedIdentifier.countryOfOrigin.trim() || null
+    : null;
+
+  if (
+    matchedIdentifier &&
+    identifierCountry &&
+    AUTHORITATIVE_IDENTIFIER_PROVENANCES.has(matchedIdentifier.provenance)
+  ) {
+    return {
+      status: 'resolved',
+      countryOfOrigin: identifierCountry,
+      provenance: matchedIdentifier.provenance,
+      source: 'identifier',
+      conflictingCountries: [],
+    };
+  }
+
+  if (
+    originProfile &&
+    (!matchedIdentifier ||
+      !identifierCountry ||
+      PROVENANCE_PRIORITY[originProfile.provenance] >=
+        PROVENANCE_PRIORITY[matchedIdentifier.provenance])
+  ) {
+    if (
+      originProfile.originStatus === 'resolved' &&
+      originProfile.countryOfOrigin
+    ) {
+      return {
+        status: 'resolved',
+        countryOfOrigin: originProfile.countryOfOrigin,
+        provenance: originProfile.provenance,
+        source: 'origin_profile',
+        conflictingCountries: [],
+      };
+    }
+    if (originProfile.originStatus === 'conflicted') {
+      return {
+        status: 'conflicted',
+        countryOfOrigin: null,
+        provenance: originProfile.provenance,
+        source: 'origin_profile',
+        conflictingCountries: originProfile.conflictingCountries,
+      };
+    }
+  }
+
+  if (matchedIdentifier && identifierCountry) {
+    return {
+      status: 'resolved',
+      countryOfOrigin: identifierCountry,
+      provenance: matchedIdentifier.provenance,
+      source: 'identifier',
+      conflictingCountries: [],
+    };
+  }
+
+  return null;
+}
+
 export interface OriginCatalogMatchData {
   readonly masterProductId: string;
   readonly slug: string;
@@ -118,6 +237,7 @@ export interface OriginCatalogMatchData {
   readonly matchedIdentifier: OriginCatalogIdentifierSummary | null;
   readonly certifications: readonly OriginCatalogCertBadge[];
   readonly attestation?: ProductAttestationSummary | null;
+  readonly originProfile?: OriginCatalogOriginProfileSummary | null;
 }
 
 export type OriginCatalogLookupOutcome =
@@ -336,6 +456,82 @@ function parseMatchedIdentifier(
   };
 }
 
+function parseStrictIso2(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  return ISO2_COUNTRY_RE.test(trimmed) ? trimmed : null;
+}
+
+function parseOriginProfile(
+  raw: unknown
+): OriginCatalogOriginProfileSummary | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const rec = raw as Record<string, unknown>;
+  const rawStatus = sanitizeShortText(rec.originStatus, 32);
+  if (!rawStatus || !ALLOWED_ORIGIN_STATUSES.has(rawStatus)) return null;
+  const originStatus = rawStatus as ProductOriginStatus;
+
+  const rawProv = sanitizeShortText(rec.provenance, 32) ?? 'open_catalog';
+  const provenance: ProductOriginProvenance = ALLOWED_PROVENANCES.has(rawProv)
+    ? (rawProv as ProductOriginProvenance)
+    : 'open_catalog';
+
+  const sourceUrl = sanitizeOriginLookupExternalUrl(rec.sourceUrl);
+  const rawCount = rec.sourceListingCount;
+  const sourceListingCount =
+    typeof rawCount === 'number' &&
+    Number.isSafeInteger(rawCount) &&
+    rawCount > 0 &&
+    rawCount <= 1_000_000
+      ? rawCount
+      : 0;
+
+  if (originStatus === 'resolved') {
+    const countryOfOrigin = parseStrictIso2(rec.countryOfOrigin);
+    if (!countryOfOrigin) return null;
+    return {
+      countryOfOrigin,
+      originStatus: 'resolved',
+      conflictingCountries: [],
+      provenance,
+      sourceListingCount,
+      sourceUrl,
+    };
+  }
+
+  if (originStatus === 'conflicted') {
+    const seen = new Set<string>();
+    const conflictingCountries: string[] = [];
+    if (Array.isArray(rec.conflictingCountries)) {
+      for (const item of rec.conflictingCountries) {
+        if (conflictingCountries.length >= MAX_CONFLICTING_COUNTRIES) break;
+        const code = parseStrictIso2(item);
+        if (!code || seen.has(code)) continue;
+        seen.add(code);
+        conflictingCountries.push(code);
+      }
+      conflictingCountries.sort();
+    }
+    return {
+      countryOfOrigin: null,
+      originStatus: 'conflicted',
+      conflictingCountries,
+      provenance,
+      sourceListingCount,
+      sourceUrl,
+    };
+  }
+
+  return {
+    countryOfOrigin: null,
+    originStatus: 'unknown',
+    conflictingCountries: [],
+    provenance,
+    sourceListingCount,
+    sourceUrl,
+  };
+}
+
 function parseCertificationBadges(raw: unknown): OriginCatalogCertBadge[] {
   if (!Array.isArray(raw)) return [];
   const out: OriginCatalogCertBadge[] = [];
@@ -445,6 +641,7 @@ export function parseOriginLookupPayload(
       matchedIdentifier: parseMatchedIdentifier(matchRec.matchedIdentifier),
       certifications: parseCertificationBadges(matchRec.certifications),
       attestation: normalizeProductAttestationSummary(matchRec.attestation),
+      originProfile: parseOriginProfile(matchRec.originProfile),
     },
   };
 }

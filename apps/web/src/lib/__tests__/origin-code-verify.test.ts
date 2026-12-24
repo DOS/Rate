@@ -8,6 +8,7 @@ import {
   classifyQrPayload,
   computeGs1CheckDigit,
   computeLuhnCheckDigit,
+  formatOriginCountryLabel,
   isLocalOrPrivateHost,
   isOriginCodeCandidate,
   isSensitiveSerialOrImei,
@@ -315,14 +316,28 @@ describe('origin-code-verify: QR payload classification & XSS/phishing guards', 
     assert.equal(verifyOriginCode('BATCH-99182')?.kind, 'qr_text');
   });
 
-  test('isOriginCodeCandidate detects barcodes/IMEIs without hijacking normal product queries or URLs', () => {
+  test('isOriginCodeCandidate detects barcodes (including GTIN-14) and IMEIs without hijacking normal product queries or URLs', () => {
+    assert.equal(isOriginCodeCandidate('89345887'), true);
     assert.equal(isOriginCodeCandidate('8934588012112'), true);
     assert.equal(isOriginCodeCandidate('036000291452'), true);
+    assert.equal(isOriginCodeCandidate('18934588012119'), true);
+    assert.equal(isOriginCodeCandidate('1 893 4588 01211 9'), true);
+    assert.equal(isOriginCodeCandidate('08934588012112'), true);
     assert.equal(isOriginCodeCandidate('490154203237518'), true);
     assert.equal(isOriginCodeCandidate('WIFI:T:WPA;S:Shop;;'), true);
     assert.equal(isOriginCodeCandidate('javascript:alert(1)'), true);
     assert.equal(isOriginCodeCandidate('iPhone 16 Pro Max'), false);
     assert.equal(isOriginCodeCandidate('https://shopee.vn/item-i.1.2'), false);
+  });
+
+  test('formatOriginCountryLabel localizes ISO-2 codes and preserves non-ISO strings cleanly', () => {
+    assert.equal(formatOriginCountryLabel('VN', 'vi'), 'Việt Nam (VN)');
+    assert.equal(formatOriginCountryLabel('VN', 'en'), 'Vietnam (VN)');
+    assert.equal(formatOriginCountryLabel('JP', 'vi'), 'Nhật Bản (JP)');
+    assert.equal(formatOriginCountryLabel('JP', 'en'), 'Japan (JP)');
+    assert.equal(formatOriginCountryLabel('China', 'en'), 'China');
+    assert.equal(formatOriginCountryLabel('ZZ', 'en'), 'ZZ');
+    assert.equal(formatOriginCountryLabel('VN'), 'VN');
   });
 
   test('sanitizeOriginInput strips control chars, bidi overrides, and lone surrogates', () => {

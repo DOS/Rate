@@ -1589,10 +1589,11 @@ export function verifyOriginCode(
 }
 
 /**
- * Returns `true` when raw input looks like a 1D barcode (EAN-8, UPC-A, EAN-13),
- * 15-digit IMEI, or structured non-URL QR payload (e.g. `WIFI:`, `BEGIN:VCARD`,
- * `javascript:`) so the unified `/inspect` form can auto-dispatch without
- * hijacking normal product name searches or marketplace URLs.
+ * Returns `true` when raw input looks like a 1D barcode (EAN-8, UPC-A, EAN-13,
+ * GTIN-14), 15-digit IMEI, or structured non-URL QR payload (e.g. `WIFI:`,
+ * `BEGIN:VCARD`, `javascript:`) so the unified `/inspect` form can
+ * auto-dispatch without hijacking normal product name searches or marketplace
+ * URLs.
  */
 export function isOriginCodeCandidate(rawInput: string): boolean {
   const clean = sanitizeOriginInput(rawInput);
@@ -1604,6 +1605,7 @@ export function isOriginCodeCandidate(rawInput: string): boolean {
       digits.length === 8 ||
       digits.length === 12 ||
       digits.length === 13 ||
+      digits.length === 14 ||
       digits.length === 15
     );
   }
@@ -1614,6 +1616,57 @@ export function isOriginCodeCandidate(rawInput: string): boolean {
     upper.startsWith('BEGIN:VCARD') ||
     upper.startsWith('GEO:')
   );
+}
+
+const ISO2_COUNTRY_RE = /^[A-Z]{2}$/;
+const REGION_DISPLAY_NAMES_CACHE = new Map<string, Intl.DisplayNames | null>();
+
+function getRegionDisplayNames(locale: string): Intl.DisplayNames | null {
+  if (REGION_DISPLAY_NAMES_CACHE.has(locale)) {
+    return REGION_DISPLAY_NAMES_CACHE.get(locale) ?? null;
+  }
+  try {
+    const formatter = new Intl.DisplayNames([locale], {
+      type: 'region',
+      fallback: 'none',
+    });
+    REGION_DISPLAY_NAMES_CACHE.set(locale, formatter);
+    return formatter;
+  } catch {
+    REGION_DISPLAY_NAMES_CACHE.set(locale, null);
+    return null;
+  }
+}
+
+/**
+ * Formats an ISO-2 manufacturing country code for display (e.g. `"JP"` ->
+ * `"Nhật Bản (JP)"` in `vi`, `"Japan (JP)"` in `en`). Falls back cleanly to
+ * the raw value when `locale` is omitted or the value is not a recognized
+ * ISO-2 region code.
+ */
+export function formatOriginCountryLabel(
+  countryCode: string,
+  locale?: string | null
+): string {
+  const cleaned = sanitizeOriginInput(countryCode).slice(0, 64).trim();
+  if (!cleaned) return '';
+  if (!locale || !ISO2_COUNTRY_RE.test(cleaned) || cleaned === 'ZZ') {
+    return cleaned;
+  }
+  const primaryLocale = locale.trim().toLowerCase().startsWith('en')
+    ? 'en'
+    : 'vi';
+  const formatter = getRegionDisplayNames(primaryLocale);
+  if (!formatter) return cleaned;
+  try {
+    const localized = formatter.of(cleaned);
+    if (localized && localized !== cleaned) {
+      return `${localized} (${cleaned})`;
+    }
+  } catch {
+    // Fall back to raw ISO-2 code if runtime ICU rejects the region tag.
+  }
+  return cleaned;
 }
 
 /**

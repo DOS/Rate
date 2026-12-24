@@ -1647,7 +1647,7 @@ describe('product-origin-profile (DOS/Rate#4334)', () => {
       });
       assert.ok(recovered && recovered.matched);
       assert.equal(recovered.match.slug, 'ttl-recovered-product');
-      assert.equal(queryCount, 5); // product_identifiers + master_products + product_certifications + product_attestations
+      assert.equal(queryCount, 6); // 1 initial PGRST205 + product_identifiers + master_products + product_certifications + product_attestations + product_origin_profiles
 
       // 4. Thrown missing-relation error in lookupMasterProductByGtin also arms shared TTL
       let thrownCalls = 0;

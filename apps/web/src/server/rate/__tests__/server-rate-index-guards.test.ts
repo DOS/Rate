@@ -816,6 +816,25 @@ async function testPlaceBatchAndSingleEntityGuards(): Promise<void> {
     const facetsProto = await getCachedCategoryDirectoryFacets('__proto__');
     assert.equal(facetsProto.currentCategory, null);
     assert.deepEqual(facetsProto.brands, []);
+
+    // Versioned Data Cache key for eligible star counts (#4715) so pre-#4708 raw counts never linger.
+    const beforeStarCounts = captured.length;
+    await getCachedMasterProductReviewStarCounts('prod-star-counts-v2');
+    assert.equal(captured.length, beforeStarCounts + 1);
+    const starCountsCall = captured[beforeStarCounts];
+    assert.ok(starCountsCall);
+    assert.equal(
+      starCountsCall.invocationKey.includes(
+        'rate-master-product-review-star-counts-eligible-v2'
+      ),
+      true,
+      'getCachedMasterProductReviewStarCounts must use versioned eligible-v2 Data Cache key'
+    );
+    assert.equal(
+      starCountsCall.invocationKey.includes('prod-star-counts-v2'),
+      true,
+      'getCachedMasterProductReviewStarCounts cache key must include sanitized product id'
+    );
   });
 }
 
