@@ -3516,6 +3516,147 @@ function buildBaseRateOpenApiSpec(
                               expiresAt: { type: ['string', 'null'] },
                             },
                           },
+                          originProfile: {
+                            type: ['object', 'null'],
+                            description:
+                              'Optional standalone master-level origin profile (`null` when not yet populated or before `rate.product_origin_profiles` rolls out).',
+                            required: [
+                              'masterProductId',
+                              'countryOfOrigin',
+                              'originStatus',
+                              'conflictingCountries',
+                              'provenance',
+                              'sourceUrl',
+                              'sourceListingCount',
+                              'verifiedAt',
+                            ],
+                            properties: {
+                              masterProductId: { type: 'string' },
+                              countryOfOrigin: { type: ['string', 'null'] },
+                              originStatus: {
+                                type: 'string',
+                                enum: ['resolved', 'conflicted', 'unknown'],
+                              },
+                              conflictingCountries: {
+                                type: 'array',
+                                items: { type: 'string' },
+                              },
+                              provenance: {
+                                type: 'string',
+                                enum: [
+                                  'brand_official',
+                                  'authorized_distributor',
+                                  'regulatory_registry',
+                                  'open_catalog',
+                                  'community_verified',
+                                ],
+                              },
+                              sourceUrl: { type: ['string', 'null'] },
+                              sourceListingCount: {
+                                type: 'integer',
+                                minimum: 0,
+                              },
+                              verifiedAt: { type: ['string', 'null'] },
+                            },
+                          },
+                          displayOrigin: {
+                            description:
+                              'Optional canonical display origin resolved from authoritative identifiers and the standalone origin profile (`null` when origin is unknown or unavailable).',
+                            oneOf: [
+                              {
+                                type: 'object',
+                                title: 'ResolvedCanonicalDisplayOrigin',
+                                required: [
+                                  'status',
+                                  'countryOfOrigin',
+                                  'provenance',
+                                  'source',
+                                  'sourceUrl',
+                                  'sourceListingCount',
+                                  'verifiedAt',
+                                  'conflictingCountries',
+                                ],
+                                properties: {
+                                  status: {
+                                    type: 'string',
+                                    enum: ['resolved'],
+                                  },
+                                  countryOfOrigin: { type: 'string' },
+                                  provenance: {
+                                    type: 'string',
+                                    enum: [
+                                      'brand_official',
+                                      'authorized_distributor',
+                                      'regulatory_registry',
+                                      'open_catalog',
+                                      'community_verified',
+                                    ],
+                                  },
+                                  source: {
+                                    type: 'string',
+                                    enum: ['identifier', 'origin_profile'],
+                                  },
+                                  sourceUrl: { type: ['string', 'null'] },
+                                  sourceListingCount: {
+                                    type: ['integer', 'null'],
+                                    minimum: 0,
+                                  },
+                                  verifiedAt: { type: ['string', 'null'] },
+                                  conflictingCountries: {
+                                    type: 'array',
+                                    maxItems: 0,
+                                    items: { type: 'string' },
+                                  },
+                                },
+                              },
+                              {
+                                type: 'object',
+                                title: 'ConflictedCanonicalDisplayOrigin',
+                                required: [
+                                  'status',
+                                  'countryOfOrigin',
+                                  'provenance',
+                                  'source',
+                                  'sourceUrl',
+                                  'sourceListingCount',
+                                  'verifiedAt',
+                                  'conflictingCountries',
+                                ],
+                                properties: {
+                                  status: {
+                                    type: 'string',
+                                    enum: ['conflicted'],
+                                  },
+                                  countryOfOrigin: { type: 'null' },
+                                  provenance: {
+                                    type: 'string',
+                                    enum: [
+                                      'brand_official',
+                                      'authorized_distributor',
+                                      'regulatory_registry',
+                                      'open_catalog',
+                                      'community_verified',
+                                    ],
+                                  },
+                                  source: {
+                                    type: 'string',
+                                    enum: ['origin_profile'],
+                                  },
+                                  sourceUrl: { type: ['string', 'null'] },
+                                  sourceListingCount: {
+                                    type: 'integer',
+                                    minimum: 0,
+                                  },
+                                  verifiedAt: { type: ['string', 'null'] },
+                                  conflictingCountries: {
+                                    type: 'array',
+                                    items: { type: 'string' },
+                                  },
+                                },
+                              },
+                              { type: 'null' },
+                            ],
+                          },
                         },
                       },
                     },
