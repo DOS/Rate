@@ -202,7 +202,11 @@ describe('ProductOriginRegulatorySection (DOS/Rate#4334)', () => {
     assert.ok(html.includes('Bắt buộc tem phụ tiếng Việt'));
     assert.ok(html.includes('https://vnta.gov.vn/lookup'));
     assert.ok(html.includes('rel="noopener noreferrer nofollow"'));
-    assert.ok(html.includes('href="/inspect?tab=origin"'));
+    assert.ok(html.includes('href="/inspect?tab=origin&amp;q=8934563138165"'));
+    assert.ok(html.includes('data-testid="pdv-origin-summary-strip"'));
+    assert.ok(html.includes('data-testid="pdv-origin-summary-country"'));
+    assert.ok(html.includes('data-testid="pdv-origin-summary-certs"'));
+    assert.ok(html.includes('data-testid="pdv-origin-summary-identifiers"'));
     assert.equal(
       html.includes('data-testid="doschain-origin-badge-card"'),
       false
@@ -967,6 +971,127 @@ describe('ProductOriginRegulatorySection (DOS/Rate#4334)', () => {
     assert.ok(
       pdvPageSrc.includes("excludeKeys: ['origin_country']"),
       'PDV page must omit plain origin_country custom-field row when structured origin is displayed'
+    );
+  });
+
+  it('deep-links /inspect CTA only for public GTINs and renders populated summary pill strip (DOS/Rate#4714)', () => {
+    const tVi = makeTranslator(
+      viMessages.productOrigin as Record<string, string>
+    );
+    const tEn = makeTranslator(
+      enMessages.productOrigin as Record<string, string>
+    );
+    const masterId = '22222222-2222-4222-8222-222222224714';
+
+    // 1. Public GTIN-14 deep-links with ?tab=origin&q=<gtin>
+    const gtin14Html = renderToStaticMarkup(
+      React.createElement(ProductOriginRegulatorySection, {
+        profile: {
+          schemaReady: true,
+          identifiers: [
+            {
+              id: '10000000-0000-4000-8000-000000004714',
+              masterProductId: masterId,
+              itemId: null,
+              identifierType: 'gtin14',
+              identifierValue: '18934588012119',
+              normalizedValue: '18934588012119',
+              marketCode: null,
+              gs1PrefixCountry: 'VN',
+              countryOfOrigin: 'VN',
+              authorizedDistributor: null,
+              provenance: 'brand_official',
+              sourceUrl: null,
+              verifiedAt: null,
+            },
+          ],
+          certifications: [],
+        },
+        categorySlug: 'smartphones',
+        masterProductId: masterId,
+        locale: 'vi',
+        t: tVi,
+      })
+    );
+    assert.ok(
+      gtin14Html.includes('href="/inspect?tab=origin&amp;q=18934588012119"')
+    );
+    assert.ok(gtin14Html.includes('data-testid="pdv-origin-summary-strip"'));
+    assert.ok(gtin14Html.includes('Việt Nam (VN)'));
+    assert.equal(
+      gtin14Html.includes('data-testid="pdv-origin-summary-certs"'),
+      false,
+      'zero certifications must not render a certs summary pill'
+    );
+
+    // 2. Non-GTIN identifiers (brand_mpn, sku, market_code) and 15-digit IMEI MUST NOT appear in CTA URL
+    const nonGtinHtml = renderToStaticMarkup(
+      React.createElement(ProductOriginRegulatorySection, {
+        profile: {
+          schemaReady: true,
+          identifiers: [
+            {
+              id: '10000000-0000-4000-8000-000000004715',
+              masterProductId: masterId,
+              itemId: null,
+              identifierType: 'brand_mpn',
+              identifierValue: 'F2LZN123ABCD',
+              normalizedValue: 'F2LZN123ABCD',
+              marketCode: 'VN/A',
+              gs1PrefixCountry: null,
+              countryOfOrigin: null,
+              authorizedDistributor: null,
+              provenance: 'brand_official',
+              sourceUrl: null,
+              verifiedAt: null,
+            },
+            {
+              id: '10000000-0000-4000-8000-000000004716',
+              masterProductId: masterId,
+              itemId: null,
+              identifierType: 'ean13',
+              identifierValue: '356938035643809', // 15-digit IMEI disguised in ean13 row
+              normalizedValue: '356938035643809',
+              marketCode: null,
+              gs1PrefixCountry: null,
+              countryOfOrigin: null,
+              authorizedDistributor: null,
+              provenance: 'open_catalog',
+              sourceUrl: null,
+              verifiedAt: null,
+            },
+          ],
+          certifications: [],
+          originProfile: {
+            masterProductId: masterId,
+            countryOfOrigin: null,
+            originStatus: 'conflicted',
+            conflictingCountries: ['CN', 'VN'],
+            provenance: 'open_catalog',
+            sourceUrl: null,
+            sourceListingCount: 2,
+            verifiedAt: null,
+          },
+        },
+        categorySlug: 'smartphones',
+        masterProductId: masterId,
+        locale: 'en',
+        t: tEn,
+      })
+    );
+    assert.ok(nonGtinHtml.includes('href="/inspect?tab=origin"'));
+    assert.equal(nonGtinHtml.includes('F2LZN123ABCD&'), false);
+    assert.equal(nonGtinHtml.includes('q=F2LZN123ABCD'), false);
+    assert.equal(nonGtinHtml.includes('q=356938035643809'), false);
+    assert.ok(
+      nonGtinHtml.includes('data-testid="pdv-origin-summary-conflicted"')
+    );
+    assert.equal(
+      nonGtinHtml.includes('data-testid="pdv-origin-summary-country"'),
+      false
+    );
+    assert.ok(
+      nonGtinHtml.includes('data-testid="pdv-origin-summary-identifiers"')
     );
   });
 });

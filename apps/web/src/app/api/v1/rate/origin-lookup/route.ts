@@ -210,7 +210,12 @@ export async function GET(request: NextRequest | Request) {
       }
     }
 
-    const result = await lookupMasterProductByGtin(validation.normalized);
+    let lookupCacheable = true;
+    const result = await lookupMasterProductByGtin(validation.normalized, {
+      onCacheability: (cacheable) => {
+        lookupCacheable = cacheable;
+      },
+    });
     if (!result) {
       return NextResponse.json(
         {
@@ -237,13 +242,14 @@ export async function GET(request: NextRequest | Request) {
       result.matched &&
       result.match.attestation !== null &&
       result.match.attestation !== undefined;
-    const cacheControl = bypassEdgeCache
-      ? 'no-store'
-      : !result.schemaReady
-        ? 'public, s-maxage=60, stale-while-revalidate=120'
-        : hasCertifications || hasAttestation
-          ? 'public, s-maxage=60, stale-while-revalidate=60'
-          : 'public, s-maxage=300, stale-while-revalidate=900';
+    const cacheControl =
+      bypassEdgeCache || !lookupCacheable
+        ? 'no-store'
+        : !result.schemaReady
+          ? 'public, s-maxage=60, stale-while-revalidate=120'
+          : hasCertifications || hasAttestation
+            ? 'public, s-maxage=60, stale-while-revalidate=60'
+            : 'public, s-maxage=300, stale-while-revalidate=900';
 
     const rateLimitHeaders = bypassEdgeCache
       ? {

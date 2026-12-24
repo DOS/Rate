@@ -544,4 +544,264 @@ describe('OriginCatalogMatchCard & OriginCodeVerifierPanel rendering (DOS/Rate#4
       'OriginCatalogMatchCard must pass expectedGtin={outcome.gtin} into DosChainOriginVerifyDrawer'
     );
   });
+
+  it('normalizes originProfile, formats ISO-2 countries, renders conflicted warning, and shows cert holder + expiry (DOS/Rate#4714)', () => {
+    // 1. parseOriginLookupPayload normalizes resolved & conflicted originProfile and rejects malformed resolved
+    const parsedResolved = parseOriginLookupPayload('8934563138165', {
+      ok: true,
+      data: {
+        matched: true,
+        schemaReady: true,
+        match: {
+          masterProductId: '22222222-2222-4222-8222-222222224714',
+          slug: 'jp-supplement',
+          name: 'JP Supplement',
+          brand: 'DHC',
+          categorySlug: 'supplements',
+          href: '/supplements/jp-supplement',
+          matchedIdentifier: {
+            identifierType: 'ean13',
+            identifierValue: '8934563138165',
+            marketCode: null,
+            gs1PrefixCountry: 'JP',
+            countryOfOrigin: null,
+            authorizedDistributor: null,
+            provenance: 'open_catalog',
+            sourceUrl: null,
+          },
+          certifications: [
+            {
+              id: 'cert-attp-1',
+              certType: 'vn_attp_dksp',
+              certNumber: '7221/2026/DKSP',
+              issuingAuthority: 'VFA (MOH)',
+              holderName: 'DHC Vietnam Co., Ltd',
+              expiresAt: '2030-06-30',
+              vietnameseSubLabelRequired: true,
+              officialLookupUrl: 'https://nghidinh15.vfa.gov.vn',
+              verificationStatus: 'authority_matched',
+            },
+          ],
+          originProfile: {
+            countryOfOrigin: 'JP',
+            originStatus: 'resolved',
+            conflictingCountries: [],
+            provenance: 'open_catalog',
+            sourceListingCount: 3,
+            sourceUrl: 'https://catalog.example/jp',
+          },
+        },
+      },
+    });
+    assert.equal(parsedResolved.status, 'matched');
+    if (parsedResolved.status !== 'matched')
+      throw new Error('expected matched');
+    assert.deepEqual(parsedResolved.match.originProfile, {
+      countryOfOrigin: 'JP',
+      originStatus: 'resolved',
+      conflictingCountries: [],
+      provenance: 'open_catalog',
+      sourceListingCount: 3,
+      sourceUrl: 'https://catalog.example/jp',
+    });
+
+    const viResolvedHtml = renderMatchCard('vi', parsedResolved);
+    assert.ok(viResolvedHtml.includes('Nhật Bản (JP)'));
+    assert.ok(
+      viResolvedHtml.includes('data-testid="origin-catalog-cert-holder"')
+    );
+    assert.ok(viResolvedHtml.includes('DHC Vietnam Co., Ltd'));
+    assert.ok(
+      viResolvedHtml.includes('data-testid="origin-catalog-cert-expires"')
+    );
+    assert.ok(viResolvedHtml.includes('2030-06-30'));
+    assert.equal(
+      viResolvedHtml.includes('data-testid="origin-catalog-origin-conflicted"'),
+      false
+    );
+
+    const enResolvedHtml = renderMatchCard('en', parsedResolved);
+    assert.ok(enResolvedHtml.includes('Japan (JP)'));
+    assert.ok(enResolvedHtml.includes('Filing holder'));
+    assert.ok(enResolvedHtml.includes('Valid until'));
+
+    // 2. Conflicted originProfile fallback when matchedIdentifier.countryOfOrigin is null
+    const parsedConflicted = parseOriginLookupPayload('8934563138165', {
+      ok: true,
+      data: {
+        matched: true,
+        schemaReady: true,
+        match: {
+          masterProductId: '22222222-2222-4222-8222-222222224715',
+          slug: 'conflicted-item',
+          name: 'Conflicted Item',
+          brand: 'BrandX',
+          categorySlug: 'air-purifiers',
+          href: '/air-purifiers/conflicted-item',
+          matchedIdentifier: {
+            identifierType: 'ean13',
+            identifierValue: '8934563138165',
+            marketCode: null,
+            gs1PrefixCountry: 'CN',
+            countryOfOrigin: null,
+            authorizedDistributor: null,
+            provenance: 'open_catalog',
+            sourceUrl: null,
+          },
+          certifications: [],
+          originProfile: {
+            countryOfOrigin: 'CN', // must be forced to null for conflicted status
+            originStatus: 'conflicted',
+            conflictingCountries: ['VN', 'CN', 'invalid', 'CN'],
+            provenance: 'open_catalog',
+            sourceListingCount: 2,
+            sourceUrl: null,
+          },
+        },
+      },
+    });
+    assert.equal(parsedConflicted.status, 'matched');
+    if (parsedConflicted.status !== 'matched') {
+      throw new Error('expected matched');
+    }
+    assert.equal(parsedConflicted.match.originProfile?.countryOfOrigin, null);
+    assert.deepEqual(
+      parsedConflicted.match.originProfile?.conflictingCountries,
+      ['CN', 'VN']
+    );
+
+    const viConflictedHtml = renderMatchCard('vi', parsedConflicted);
+    assert.ok(
+      viConflictedHtml.includes(
+        'data-testid="origin-catalog-origin-conflicted"'
+      )
+    );
+    assert.ok(viConflictedHtml.includes('Nguồn xuất xứ chưa thống nhất'));
+    assert.ok(viConflictedHtml.includes('Trung Quốc (CN), Việt Nam (VN)'));
+    assert.equal(
+      viConflictedHtml.includes('data-testid="origin-catalog-origin-country"'),
+      false
+    );
+
+    const enConflictedHtml = renderMatchCard('en', parsedConflicted);
+    assert.ok(enConflictedHtml.includes('Conflicting origin sources'));
+    assert.ok(enConflictedHtml.includes('China (CN), Vietnam (VN)'));
+
+    // 3. ISO-2 countryOfOrigin directly on matchedIdentifier is also localized
+    const iso2IdentifierOutcome: OriginCatalogLookupOutcome = {
+      ...fullMatchedOutcome,
+      match: {
+        ...fullMatchedOutcome.match,
+        matchedIdentifier: {
+          ...fullMatchedOutcome.match.matchedIdentifier!,
+          countryOfOrigin: 'VN',
+        },
+      },
+    };
+    assert.ok(
+      renderMatchCard('vi', iso2IdentifierOutcome).includes('Việt Nam (VN)')
+    );
+    assert.ok(
+      renderMatchCard('en', iso2IdentifierOutcome).includes('Vietnam (VN)')
+    );
+
+    // 4. Canonical precedence: open_catalog identifier with countryOfOrigin: 'VN'
+    //    MUST fail closed when open_catalog originProfile is conflicted (matching PDP)
+    const openIdWithConflictedProfile: OriginCatalogLookupOutcome = {
+      ...fullMatchedOutcome,
+      match: {
+        ...fullMatchedOutcome.match,
+        matchedIdentifier: {
+          ...fullMatchedOutcome.match.matchedIdentifier!,
+          countryOfOrigin: 'VN',
+          provenance: 'open_catalog',
+        },
+        originProfile: {
+          countryOfOrigin: null,
+          originStatus: 'conflicted',
+          conflictingCountries: ['CN', 'VN'],
+          provenance: 'open_catalog',
+          sourceListingCount: 2,
+          sourceUrl: null,
+        },
+      },
+    };
+    const conflictOverOpenIdHtml = renderMatchCard(
+      'vi',
+      openIdWithConflictedProfile
+    );
+    assert.ok(
+      conflictOverOpenIdHtml.includes(
+        'data-testid="origin-catalog-origin-conflicted"'
+      )
+    );
+    assert.equal(
+      conflictOverOpenIdHtml.includes(
+        'data-testid="origin-catalog-origin-country"'
+      ),
+      false,
+      'conflicted originProfile must suppress single open_catalog identifier country'
+    );
+
+    // 5. Canonical precedence: open_catalog identifier with countryOfOrigin: 'VN'
+    //    defers to equal-or-higher trust resolved originProfile ('JP')
+    const openIdWithResolvedProfile: OriginCatalogLookupOutcome = {
+      ...fullMatchedOutcome,
+      match: {
+        ...fullMatchedOutcome.match,
+        matchedIdentifier: {
+          ...fullMatchedOutcome.match.matchedIdentifier!,
+          countryOfOrigin: 'VN',
+          provenance: 'open_catalog',
+        },
+        originProfile: {
+          countryOfOrigin: 'JP',
+          originStatus: 'resolved',
+          conflictingCountries: [],
+          provenance: 'open_catalog',
+          sourceListingCount: 3,
+          sourceUrl: null,
+        },
+      },
+    };
+    const resolvedOverOpenIdHtml = renderMatchCard(
+      'en',
+      openIdWithResolvedProfile
+    );
+    assert.ok(resolvedOverOpenIdHtml.includes('Japan (JP)'));
+    assert.equal(resolvedOverOpenIdHtml.includes('Vietnam (VN)'), false);
+
+    // 6. Provenance attribution: brand_official identifier (no country) + open_catalog
+    //    originProfile shows inline Open catalog provenance badge beside the country row
+    const brandIdWithOpenProfile: OriginCatalogLookupOutcome = {
+      ...fullMatchedOutcome,
+      match: {
+        ...fullMatchedOutcome.match,
+        matchedIdentifier: {
+          ...fullMatchedOutcome.match.matchedIdentifier!,
+          countryOfOrigin: null,
+          provenance: 'brand_official',
+        },
+        originProfile: {
+          countryOfOrigin: 'JP',
+          originStatus: 'resolved',
+          conflictingCountries: [],
+          provenance: 'open_catalog',
+          sourceListingCount: 3,
+          sourceUrl: null,
+        },
+      },
+    };
+    const brandIdOpenProfileHtml = renderMatchCard(
+      'en',
+      brandIdWithOpenProfile
+    );
+    assert.ok(brandIdOpenProfileHtml.includes('Brand official'));
+    assert.ok(
+      brandIdOpenProfileHtml.includes(
+        'data-testid="origin-catalog-origin-profile-prov"'
+      )
+    );
+    assert.ok(brandIdOpenProfileHtml.includes('Open catalog'));
+  });
 });
