@@ -122,10 +122,14 @@ export default async function MethodologyPage({
 }) {
   const { locale } = await params;
   setRequestLocale(locale);
-  const [stats, t] = await Promise.all([
+  const [stats, t, tNav] = await Promise.all([
     getCachedRatePlatformStats().catch(() => EMPTY_RATE_PLATFORM_STATS),
     getTranslations({ locale, namespace: 'staticPages' }),
+    getTranslations({ locale, namespace: 'rate.nav' }),
   ]);
+  const breadcrumbAriaLabel =
+    normalizeRateLocale(locale) === 'vi' ? 'Đường dẫn' : 'Breadcrumb';
+  const breadcrumbLabel = t('methodologyHeroBadge');
 
   const populatedCategorySlugs = stats.categoriesWithCounts
     .filter((cat) => cat.productCount > 0)
@@ -160,7 +164,7 @@ export default async function MethodologyPage({
         titleKey="methodologySeoTitle"
         descriptionKey="methodologySeoDesc"
         breadcrumb
-        breadcrumbLabel={t('methodologyHeroBadge')}
+        breadcrumbLabel={breadcrumbLabel}
         dateModified={STATIC_PAGE_LAST_MODIFIED['/methodology']}
         speakableSelectors={[
           'h1',
@@ -172,6 +176,29 @@ export default async function MethodologyPage({
 
       <section className="hero-banner rate-surface-dark rate-ink-on-dark border-b-[1px] border-solid border-border-subtle py-[48px]! text-fg-primary sm:py-[60px]!">
         <div className="mx-auto w-full max-w-[1140px] px-[12px] sm:px-[16px]">
+          <nav
+            aria-label={breadcrumbAriaLabel}
+            data-testid="breadcrumb"
+            className="mb-[12px]"
+          >
+            <ol className="m-[0px]! flex list-none flex-wrap items-center gap-[8px] p-[0px]! text-[13px] text-fg-secondary">
+              <li>
+                <IntentLink
+                  href="/"
+                  data-slot="link"
+                  className="inline-flex min-h-[44px] items-center rounded-[4px] text-fg-secondary no-underline hover:text-fg-primary hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:min-h-[24px] lg:min-h-0"
+                >
+                  {tNav('home')}
+                </IntentLink>
+              </li>
+              <li aria-hidden="true" className="text-fg-muted">
+                /
+              </li>
+              <li aria-current="page" className="font-semibold text-fg-primary">
+                {breadcrumbLabel}
+              </li>
+            </ol>
+          </nav>
           <Badge variant="brand" className="mb-[12px] px-[12px] py-[4px]">
             {t('methodologyHeroBadge')}
           </Badge>
@@ -233,7 +260,8 @@ export default async function MethodologyPage({
                     </h3>
                     <IntentLink
                       href={`/reviewers/${bench.slug}`}
-                      className="font-mono text-[12px] text-ink-primary no-underline hover:underline"
+                      data-slot="link"
+                      className="inline-flex min-h-[44px] items-center rounded-[4px] font-mono text-[12px] text-ink-primary no-underline hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:min-h-[24px]"
                     >
                       {bench.slug}
                     </IntentLink>

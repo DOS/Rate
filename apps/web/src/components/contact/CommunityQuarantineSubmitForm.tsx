@@ -459,7 +459,13 @@ export default function CommunityQuarantineSubmitForm() {
               {t('quarantineSubtitle')}
             </p>
           </div>
-          <Button variant="outline-primary" size="sm" wrap asChild>
+          <Button
+            variant="outline-primary"
+            size="sm"
+            wrap
+            asChild
+            className="min-h-[44px] sm:min-h-9"
+          >
             <IntentLink
               href={`/inspect?q=${encodeURIComponent(sanitizeQuarantineTextField(url, 1024))}`}
             >
@@ -486,6 +492,7 @@ export default function CommunityQuarantineSubmitForm() {
               maxLength={1024}
               value={url}
               onChange={(e) => setUrl(e.target.value)}
+              className="h-[44px] sm:h-10"
               placeholder={t('quarantineUrlPlaceholder')}
             />
           </div>
@@ -505,6 +512,7 @@ export default function CommunityQuarantineSubmitForm() {
               maxLength={320}
               value={title}
               onChange={(e) => setTitle(e.target.value)}
+              className="h-[44px] sm:h-10"
               placeholder={t('quarantineTitlePlaceholder')}
             />
           </div>
@@ -524,7 +532,7 @@ export default function CommunityQuarantineSubmitForm() {
               inputMode="numeric"
               value={currentPrice}
               onChange={(e) => setCurrentPrice(e.target.value)}
-              className="rate-tabular"
+              className="rate-tabular h-[44px] sm:h-10"
             />
           </div>
 
@@ -542,7 +550,7 @@ export default function CommunityQuarantineSubmitForm() {
               inputMode="numeric"
               value={originalPrice}
               onChange={(e) => setOriginalPrice(e.target.value)}
-              className="rate-tabular"
+              className="rate-tabular h-[44px] sm:h-10"
               placeholder={t('quarantineOptionalPlaceholder')}
             />
           </div>
@@ -560,6 +568,7 @@ export default function CommunityQuarantineSubmitForm() {
               maxLength={160}
               value={skuText}
               onChange={(e) => setSkuText(e.target.value)}
+              className="h-[44px] sm:h-10"
               placeholder={t('quarantineSkuPlaceholder')}
             />
           </div>
@@ -576,7 +585,7 @@ export default function CommunityQuarantineSubmitForm() {
               />
               <label
                 htmlFor="community-quarantine-consent"
-                className="cursor-pointer text-[13px] leading-[1.5] text-fg-secondary"
+                className="min-h-[44px] cursor-pointer text-[13px] leading-[1.5] text-fg-secondary sm:min-h-0"
               >
                 <strong className="font-semibold text-fg-primary">
                   {t('quarantineConsentStrong')}
@@ -600,7 +609,7 @@ export default function CommunityQuarantineSubmitForm() {
               variant="primary"
               disabled={isSubmitting}
               wrap
-              className="px-[20px]"
+              className="min-h-[44px] px-[20px] sm:min-h-10"
             >
               <TrustPageIcon name="sendFill" aria-hidden="true" />
               <span>
