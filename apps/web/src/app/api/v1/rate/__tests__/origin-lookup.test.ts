@@ -1231,4 +1231,322 @@ describe('GET /api/v1/rate/origin-lookup (DOS/Rate#4334)', () => {
       }
     );
   });
+
+  it('returns Cache-Control: no-store on transient product_certifications HTTP 500 and computes canonical displayOrigin across sibling identifiers (DOS/Rate#4721)', async () => {
+    const masterId = '22222222-2222-4222-8222-222222224721';
+
+    // 1. Transient HTTP 500 on product_certifications returns 200 with Cache-Control: no-store
+    await withStubbedSupabase(
+      (url) => {
+        if (url.pathname === '/rest/v1/product_identifiers') {
+          return jsonResponse(200, [
+            {
+              id: '10000000-0000-4000-8000-000000004721',
+              master_product_id: masterId,
+              item_id: null,
+              identifier_type: 'ean13',
+              identifier_value: '8934563138165',
+              normalized_value: '8934563138165',
+              market_code: null,
+              gs1_prefix_country: 'VN',
+              country_of_origin: 'VN',
+              authorized_distributor: null,
+              provenance: 'open_catalog',
+              source_url: null,
+              verified_at: null,
+            },
+          ]);
+        }
+        if (url.pathname === '/rest/v1/master_products') {
+          return jsonResponse(200, [
+            {
+              id: masterId,
+              slug: 'cert-500-product',
+              name: 'Cert 500 Product',
+              brand: 'RateBrand',
+              model: null,
+              category_id: null,
+              status: 'published',
+              rating_score: 4.6,
+              user_rating_weighted: 4.6,
+              average_rating: 4.6,
+              expert_rating: null,
+              total_reviews: 5,
+              authentic_review_count: 5,
+              min_price: 300000,
+              merchant_count: 2,
+              thumbnail: null,
+              images: null,
+              metadata: { category_slug: 'supplements' },
+              specifications: null,
+            },
+          ]);
+        }
+        if (url.pathname === '/rest/v1/product_certifications') {
+          return jsonResponse(500, {
+            code: '57014',
+            message: 'statement timeout',
+          });
+        }
+        return jsonResponse(200, []);
+      },
+      async () => {
+        const req = new NextRequest(
+          'https://rate.vn/api/v1/rate/origin-lookup?code=8934563138165',
+          { headers: { 'x-forwarded-for': '203.0.113.44' } }
+        );
+        const res = await route.GET(req);
+        assert.equal(res.status, 200);
+        assert.equal(res.headers.get('cache-control'), 'no-store');
+        const body = (await res.json()) as {
+          ok: boolean;
+          data: {
+            matched: boolean;
+            match: { certifications: unknown[] };
+          };
+        };
+        assert.equal(body.ok, true);
+        assert.equal(body.data.matched, true);
+        assert.deepEqual(body.data.match.certifications, []);
+      }
+    );
+
+    // 2. Sibling brand_official identifier overrides scanned open_catalog GTIN in displayOrigin
+    resetOriginSchemaCacheForTests();
+    await withStubbedSupabase(
+      (url) => {
+        if (url.pathname === '/rest/v1/product_identifiers') {
+          if (url.searchParams.has('master_product_id')) {
+            return jsonResponse(200, [
+              {
+                id: '10000000-0000-4000-8000-000000004722',
+                master_product_id: masterId,
+                item_id: null,
+                identifier_type: 'ean13',
+                identifier_value: '8934563138165',
+                normalized_value: '8934563138165',
+                market_code: null,
+                gs1_prefix_country: 'VN',
+                country_of_origin: 'CN',
+                authorized_distributor: null,
+                provenance: 'open_catalog',
+                source_url: null,
+                verified_at: null,
+              },
+              {
+                id: '10000000-0000-4000-8000-000000004723',
+                master_product_id: masterId,
+                item_id: null,
+                identifier_type: 'brand_mpn',
+                identifier_value: 'RB-JP-001',
+                normalized_value: 'RB-JP-001',
+                market_code: 'JP',
+                gs1_prefix_country: null,
+                country_of_origin: 'JP',
+                authorized_distributor: 'RateBrand Official VN',
+                provenance: 'brand_official',
+                source_url: 'https://brand.example/specs',
+                verified_at: '2026-12-20T00:00:00Z',
+              },
+            ]);
+          }
+          return jsonResponse(200, [
+            {
+              id: '10000000-0000-4000-8000-000000004722',
+              master_product_id: masterId,
+              item_id: null,
+              identifier_type: 'ean13',
+              identifier_value: '8934563138165',
+              normalized_value: '8934563138165',
+              market_code: null,
+              gs1_prefix_country: 'VN',
+              country_of_origin: 'CN',
+              authorized_distributor: null,
+              provenance: 'open_catalog',
+              source_url: null,
+              verified_at: null,
+            },
+          ]);
+        }
+        if (url.pathname === '/rest/v1/master_products') {
+          return jsonResponse(200, [
+            {
+              id: masterId,
+              slug: 'sibling-brand-official-product',
+              name: 'Sibling Brand Official Product',
+              brand: 'RateBrand',
+              model: null,
+              category_id: null,
+              status: 'published',
+              rating_score: 4.8,
+              user_rating_weighted: 4.8,
+              average_rating: 4.8,
+              expert_rating: null,
+              total_reviews: 15,
+              authentic_review_count: 15,
+              min_price: 990000,
+              merchant_count: 4,
+              thumbnail: null,
+              images: null,
+              metadata: { category_slug: 'supplements' },
+              specifications: null,
+            },
+          ]);
+        }
+        if (url.pathname === '/rest/v1/product_origin_profiles') {
+          return jsonResponse(200, [
+            {
+              master_product_id: masterId,
+              country_of_origin: null,
+              origin_status: 'conflicted',
+              conflicting_countries: ['CN', 'VN'],
+              provenance: 'open_catalog',
+              source_url: null,
+              source_listing_count: 3,
+              verified_at: null,
+            },
+          ]);
+        }
+        return jsonResponse(200, []);
+      },
+      async () => {
+        const req = new NextRequest(
+          'https://rate.vn/api/v1/rate/origin-lookup?code=8934563138165',
+          { headers: { 'x-forwarded-for': '203.0.113.45' } }
+        );
+        const res = await route.GET(req);
+        assert.equal(res.status, 200);
+        assert.equal(
+          res.headers.get('cache-control'),
+          'public, s-maxage=300, stale-while-revalidate=900'
+        );
+        const body = (await res.json()) as {
+          ok: boolean;
+          data: {
+            matched: boolean;
+            match: {
+              matchedIdentifier: {
+                provenance: string;
+                countryOfOrigin: string | null;
+              };
+              displayOrigin: {
+                status: string;
+                countryOfOrigin: string | null;
+                provenance: string;
+                source: string;
+                sourceUrl: string | null;
+                sourceListingCount: number | null;
+                conflictingCountries: string[];
+              } | null;
+            };
+          };
+        };
+        assert.equal(body.ok, true);
+        assert.equal(body.data.matched, true);
+        assert.equal(
+          body.data.match.matchedIdentifier.provenance,
+          'open_catalog'
+        );
+        assert.equal(body.data.match.matchedIdentifier.countryOfOrigin, 'CN');
+        assert.deepEqual(body.data.match.displayOrigin, {
+          status: 'resolved',
+          countryOfOrigin: 'JP',
+          provenance: 'brand_official',
+          source: 'identifier',
+          sourceUrl: 'https://brand.example/specs',
+          sourceListingCount: null,
+          verifiedAt: '2026-12-20T00:00:00Z',
+          conflictingCountries: [],
+        });
+      }
+    );
+
+    // 3. Transient sibling identifiers query error returns 200 with Cache-Control: no-store
+    //    and falls back to [matchedIdentifier] for displayOrigin
+    resetOriginSchemaCacheForTests();
+    await withStubbedSupabase(
+      (url) => {
+        if (url.pathname === '/rest/v1/product_identifiers') {
+          if (url.searchParams.has('master_product_id')) {
+            return jsonResponse(500, {
+              code: '57014',
+              message: 'statement timeout',
+            });
+          }
+          return jsonResponse(200, [
+            {
+              id: '10000000-0000-4000-8000-000000004724',
+              master_product_id: masterId,
+              item_id: null,
+              identifier_type: 'ean13',
+              identifier_value: '8934563138165',
+              normalized_value: '8934563138165',
+              market_code: null,
+              gs1_prefix_country: 'VN',
+              country_of_origin: 'VN',
+              authorized_distributor: null,
+              provenance: 'open_catalog',
+              source_url: null,
+              verified_at: null,
+            },
+          ]);
+        }
+        if (url.pathname === '/rest/v1/master_products') {
+          return jsonResponse(200, [
+            {
+              id: masterId,
+              slug: 'sibling-error-fallback-product',
+              name: 'Sibling Error Fallback Product',
+              brand: 'RateBrand',
+              model: null,
+              category_id: null,
+              status: 'published',
+              rating_score: 4.5,
+              user_rating_weighted: 4.5,
+              average_rating: 4.5,
+              expert_rating: null,
+              total_reviews: 4,
+              authentic_review_count: 4,
+              min_price: 250000,
+              merchant_count: 2,
+              thumbnail: null,
+              images: null,
+              metadata: { category_slug: 'cosmetics' },
+              specifications: null,
+            },
+          ]);
+        }
+        return jsonResponse(200, []);
+      },
+      async () => {
+        const req = new NextRequest(
+          'https://rate.vn/api/v1/rate/origin-lookup?code=8934563138165',
+          { headers: { 'x-forwarded-for': '203.0.113.46' } }
+        );
+        const res = await route.GET(req);
+        assert.equal(res.status, 200);
+        assert.equal(res.headers.get('cache-control'), 'no-store');
+        const body = (await res.json()) as {
+          ok: boolean;
+          data: {
+            matched: boolean;
+            match: {
+              displayOrigin: {
+                status: string;
+                countryOfOrigin: string | null;
+                provenance: string;
+                source: string;
+              } | null;
+            };
+          };
+        };
+        assert.equal(body.ok, true);
+        assert.equal(body.data.matched, true);
+        assert.equal(body.data.match.displayOrigin?.status, 'resolved');
+        assert.equal(body.data.match.displayOrigin?.countryOfOrigin, 'VN');
+        assert.equal(body.data.match.displayOrigin?.provenance, 'open_catalog');
+        assert.equal(body.data.match.displayOrigin?.source, 'identifier');
+      }
+    );
+  });
 });

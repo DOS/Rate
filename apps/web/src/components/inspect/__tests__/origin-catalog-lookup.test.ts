@@ -804,4 +804,184 @@ describe('OriginCatalogMatchCard & OriginCodeVerifierPanel rendering (DOS/Rate#4
     );
     assert.ok(brandIdOpenProfileHtml.includes('Open catalog'));
   });
+
+  it('normalizes server displayOrigin in parseOriginLookupPayload and prefers it in OriginCatalogMatchCard (DOS/Rate#4721)', () => {
+    // 1. Server resolved displayOrigin from a sibling brand_official identifier
+    //    overrides a scanned open_catalog matchedIdentifier + conflicted originProfile
+    const parsedResolved = parseOriginLookupPayload('8934563138165', {
+      ok: true,
+      data: {
+        matched: true,
+        schemaReady: true,
+        match: {
+          masterProductId: '22222222-2222-4222-8222-222222224721',
+          slug: 'sibling-brand-official-product',
+          name: 'Sibling Brand Official Product',
+          brand: 'RateBrand',
+          categorySlug: 'supplements',
+          href: '/supplements/sibling-brand-official-product',
+          matchedIdentifier: {
+            identifierType: 'ean13',
+            identifierValue: '8934563138165',
+            marketCode: null,
+            gs1PrefixCountry: 'VN',
+            countryOfOrigin: 'CN',
+            authorizedDistributor: null,
+            provenance: 'open_catalog',
+            sourceUrl: null,
+          },
+          certifications: [],
+          originProfile: {
+            countryOfOrigin: null,
+            originStatus: 'conflicted',
+            conflictingCountries: ['CN', 'VN'],
+            provenance: 'open_catalog',
+            sourceListingCount: 3,
+            sourceUrl: null,
+          },
+          displayOrigin: {
+            status: 'resolved',
+            countryOfOrigin: 'JP',
+            provenance: 'brand_official',
+            source: 'identifier',
+            sourceUrl: 'https://brand.example/specs',
+            sourceListingCount: null,
+            conflictingCountries: [],
+          },
+        },
+      },
+    });
+    assert.equal(parsedResolved.status, 'matched');
+    if (parsedResolved.status !== 'matched') {
+      throw new Error('expected matched');
+    }
+    assert.deepEqual(parsedResolved.match.displayOrigin, {
+      status: 'resolved',
+      countryOfOrigin: 'JP',
+      provenance: 'brand_official',
+      source: 'identifier',
+      sourceUrl: 'https://brand.example/specs',
+      sourceListingCount: null,
+      conflictingCountries: [],
+    });
+
+    const enResolvedHtml = renderMatchCard('en', parsedResolved);
+    assert.ok(enResolvedHtml.includes('Japan (JP)'));
+    assert.equal(enResolvedHtml.includes('China (CN)'), false);
+    assert.equal(
+      enResolvedHtml.includes('data-testid="origin-catalog-origin-conflicted"'),
+      false
+    );
+    assert.ok(
+      enResolvedHtml.includes(
+        'data-testid="origin-catalog-origin-profile-prov"'
+      )
+    );
+    assert.ok(enResolvedHtml.includes('Brand official'));
+
+    // 2. Server conflicted displayOrigin deduplicates/sorts ISO-2 conflictingCountries
+    //    and rejects invalid status/source/non-ISO-2 origin_profile country
+    const parsedConflicted = parseOriginLookupPayload('8934563138165', {
+      ok: true,
+      data: {
+        matched: true,
+        schemaReady: true,
+        match: {
+          masterProductId: '22222222-2222-4222-8222-222222224722',
+          slug: 'server-conflicted-product',
+          name: 'Server Conflicted Product',
+          brand: 'RateBrand',
+          categorySlug: 'supplements',
+          href: '/supplements/server-conflicted-product',
+          matchedIdentifier: {
+            identifierType: 'ean13',
+            identifierValue: '8934563138165',
+            marketCode: null,
+            gs1PrefixCountry: 'VN',
+            countryOfOrigin: 'VN',
+            authorizedDistributor: null,
+            provenance: 'open_catalog',
+            sourceUrl: null,
+          },
+          certifications: [],
+          displayOrigin: {
+            status: 'conflicted',
+            countryOfOrigin: 'VN', // forced to null on conflicted
+            provenance: 'regulatory_registry',
+            source: 'origin_profile',
+            sourceUrl: 'javascript:alert(1)', // stripped to null
+            sourceListingCount: 4,
+            conflictingCountries: ['VN', 'JP', 'bad', 'JP'],
+          },
+        },
+      },
+    });
+    assert.equal(parsedConflicted.status, 'matched');
+    if (parsedConflicted.status !== 'matched') {
+      throw new Error('expected matched');
+    }
+    assert.deepEqual(parsedConflicted.match.displayOrigin, {
+      status: 'conflicted',
+      countryOfOrigin: null,
+      provenance: 'regulatory_registry',
+      source: 'origin_profile',
+      sourceUrl: null,
+      sourceListingCount: 4,
+      conflictingCountries: ['JP', 'VN'],
+    });
+
+    const viConflictedHtml = renderMatchCard('vi', parsedConflicted);
+    assert.ok(
+      viConflictedHtml.includes(
+        'data-testid="origin-catalog-origin-conflicted"'
+      )
+    );
+    assert.ok(viConflictedHtml.includes('Nhật Bản (JP), Việt Nam (VN)'));
+
+    // 3. Invalid displayOrigin (e.g. non-ISO-2 origin_profile country) normalizes to null
+    //    and falls back to resolveCatalogDisplayOrigin(matchedIdentifier, originProfile)
+    const parsedInvalid = parseOriginLookupPayload('8934563138165', {
+      ok: true,
+      data: {
+        matched: true,
+        schemaReady: true,
+        match: {
+          masterProductId: '22222222-2222-4222-8222-222222224723',
+          slug: 'fallback-product',
+          name: 'Fallback Product',
+          brand: 'RateBrand',
+          categorySlug: 'supplements',
+          href: '/supplements/fallback-product',
+          matchedIdentifier: {
+            identifierType: 'ean13',
+            identifierValue: '8934563138165',
+            marketCode: null,
+            gs1PrefixCountry: 'VN',
+            countryOfOrigin: 'KR',
+            authorizedDistributor: null,
+            provenance: 'brand_official',
+            sourceUrl: null,
+          },
+          certifications: [],
+          displayOrigin: {
+            status: 'resolved',
+            countryOfOrigin: 'invalid-code',
+            provenance: 'open_catalog',
+            source: 'origin_profile',
+            sourceUrl: null,
+            sourceListingCount: 2,
+            conflictingCountries: [],
+          },
+        },
+      },
+    });
+    assert.equal(parsedInvalid.status, 'matched');
+    if (parsedInvalid.status !== 'matched') {
+      throw new Error('expected matched');
+    }
+    assert.equal(parsedInvalid.match.displayOrigin, null);
+    assert.ok(
+      renderMatchCard('en', parsedInvalid).includes('South Korea (KR)')
+    );
+  });
 });

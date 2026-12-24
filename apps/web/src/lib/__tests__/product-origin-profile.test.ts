@@ -1647,7 +1647,7 @@ describe('product-origin-profile (DOS/Rate#4334)', () => {
       });
       assert.ok(recovered && recovered.matched);
       assert.equal(recovered.match.slug, 'ttl-recovered-product');
-      assert.equal(queryCount, 6); // 1 initial PGRST205 + product_identifiers + master_products + product_certifications + product_attestations + product_origin_profiles
+      assert.equal(queryCount, 7); // 1 initial PGRST205 + product_identifiers (GTIN) + master_products + product_certifications + product_identifiers (siblings) + product_attestations + product_origin_profiles
 
       // 4. Thrown missing-relation error in lookupMasterProductByGtin also arms shared TTL
       let thrownCalls = 0;
@@ -2215,13 +2215,17 @@ describe('product-origin-profile (DOS/Rate#4334)', () => {
       const res = await lookupMasterProductByGtin('8934563138165', { client });
       assert.ok(res && res.matched);
       assert.equal(res.match.masterProductId, masterB);
-      assert.deepEqual(idOrders, [
+      const expectedIdentifierOrders = [
         {
           column: 'verified_at',
           options: { ascending: false, nullsFirst: false },
         },
         { column: 'created_at', options: { ascending: true } },
         { column: 'id', options: { ascending: true } },
+      ];
+      assert.deepEqual(idOrders, [
+        ...expectedIdentifierOrders,
+        ...expectedIdentifierOrders,
       ]);
     }
 
