@@ -10,6 +10,7 @@ import {
   absoluteUrl,
   buildAggregateRatingJsonLd,
   buildBreadcrumbListNode,
+  buildSpeakableSpecification,
   buildSummaryItemListNode,
   cleanJsonLdText,
   normalizeCanonicalSiteUrl,
@@ -18,6 +19,7 @@ import {
   sanitizePublicHttpsUrl,
   type AggregateRatingJsonLdNode,
   type BreadcrumbListNode,
+  type SpeakableSpecificationNode,
   type SummaryItemListInputItem,
   type SummaryItemListNode,
 } from './seo';
@@ -822,6 +824,7 @@ export interface BusinessProfilePageJsonLdNode {
   readonly publisher: { readonly '@id': string };
   readonly breadcrumb?: { readonly '@id': string };
   readonly mainEntity: { readonly '@id': string };
+  readonly speakable?: SpeakableSpecificationNode;
 }
 
 export interface BusinessOrganizationJsonLdNode {
@@ -949,6 +952,11 @@ export function buildBusinessDetailJsonLd(
   );
 
   const organizationId = `${canonicalUrl}#organization`;
+  const speakable = buildSpeakableSpecification(
+    safeDescription
+      ? ['h1', '[data-testid="business-profile-description"]']
+      : ['h1']
+  );
   const profilePageNode: BusinessProfilePageJsonLdNode = {
     '@type': 'ProfilePage',
     '@id': `${canonicalUrl}#webpage`,
@@ -964,6 +972,7 @@ export function buildBusinessDetailJsonLd(
       ? { breadcrumb: { '@id': breadcrumb['@id'] } }
       : {}),
     mainEntity: { '@id': organizationId },
+    ...(speakable ? { speakable } : {}),
   };
 
   const organizationNode: BusinessOrganizationJsonLdNode = {

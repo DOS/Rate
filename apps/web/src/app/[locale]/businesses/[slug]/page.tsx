@@ -318,9 +318,9 @@ function buildDefaultFacadeFacets(
 }
 
 interface ProfileCopy {
+  readonly breadcrumbAriaLabel: string;
   readonly homeLabel: string;
   readonly directoryLabel: string;
-  readonly backToDirectory: string;
   readonly verifiedBusinessBadge: string;
   readonly domainVerifiedBadge: string;
   readonly visitWebsite: string;
@@ -336,9 +336,9 @@ interface ProfileCopy {
 
 const PROFILE_COPY_BY_LOCALE: Record<BusinessUiLocale, ProfileCopy> = {
   vi: {
+    breadcrumbAriaLabel: 'Đường dẫn',
     homeLabel: 'Trang chủ',
     directoryLabel: 'Danh bạ Doanh nghiệp',
-    backToDirectory: 'Quay lại Danh bạ Doanh nghiệp',
     verifiedBusinessBadge: 'Doanh nghiệp đã xác minh',
     domainVerifiedBadge: 'Tên miền đã xác thực',
     visitWebsite: 'Truy cập website chính thức',
@@ -353,9 +353,9 @@ const PROFILE_COPY_BY_LOCALE: Record<BusinessUiLocale, ProfileCopy> = {
       `Hồ sơ doanh nghiệp đã xác minh ${name}${domain ? ` (${domain})` : ''} cùng các sản phẩm, dịch vụ và địa điểm liên kết trên Rate.`,
   },
   en: {
+    breadcrumbAriaLabel: 'Breadcrumb',
     homeLabel: 'Home',
     directoryLabel: 'Business Directory',
-    backToDirectory: 'Back to Business Directory',
     verifiedBusinessBadge: 'Verified Business',
     domainVerifiedBadge: 'Domain Verified',
     visitWebsite: 'Visit official website',
@@ -508,15 +508,37 @@ export default async function BusinessProfilePage({
         className="mx-auto flex w-full max-w-[1160px] flex-col gap-[24px] px-[16px] py-[28px] sm:px-[24px]"
         data-testid="business-profile-page"
       >
-        <div>
-          <IntentLink
-            href="/businesses"
-            className="inline-flex items-center gap-[6px] text-[13px] font-semibold text-fg-secondary no-underline hover:text-fg-primary"
-          >
-            <BusinessIcon name="arrowLeft" aria-hidden="true" />
-            <span>{copy.backToDirectory}</span>
-          </IntentLink>
-        </div>
+        <nav aria-label={copy.breadcrumbAriaLabel} data-testid="breadcrumb">
+          <ol className="m-[0px]! flex list-none flex-wrap items-center gap-[8px] p-[0px]! text-[13px] text-fg-secondary">
+            <li>
+              <IntentLink
+                href="/"
+                data-slot="link"
+                className="inline-flex min-h-[44px] items-center rounded-[4px] text-fg-secondary no-underline hover:text-fg-primary hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:min-h-0"
+              >
+                {copy.homeLabel}
+              </IntentLink>
+            </li>
+            <li aria-hidden="true" className="text-fg-muted">
+              /
+            </li>
+            <li>
+              <IntentLink
+                href="/businesses"
+                data-slot="link"
+                className="inline-flex min-h-[44px] items-center rounded-[4px] text-fg-secondary no-underline hover:text-fg-primary hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:min-h-0"
+              >
+                {copy.directoryLabel}
+              </IntentLink>
+            </li>
+            <li aria-hidden="true" className="text-fg-muted">
+              /
+            </li>
+            <li aria-current="page" className="font-semibold text-fg-primary">
+              {business.name}
+            </li>
+          </ol>
+        </nav>
 
         {/* Website-Anchored Trustpilot-style Business Banner */}
         <Card className="border-[1px] border-solid border-border-subtle">
@@ -574,7 +596,7 @@ export default async function BusinessProfilePage({
                         href={websiteHref}
                         target="_blank"
                         rel="noopener noreferrer nofollow"
-                        className="inline-flex items-center gap-[8px] rounded-[8px] border-[1px] border-solid border-border-strong bg-elevated px-[12px] py-[7px] text-[14px] font-semibold text-fg-primary no-underline transition-colors hover:border-ink-primary hover:text-ink-primary"
+                        className="inline-flex min-h-[44px] items-center gap-[8px] rounded-[8px] border-[1px] border-solid border-border-strong bg-elevated px-[12px] py-[7px] text-[14px] font-semibold text-fg-primary no-underline transition-colors hover:border-ink-primary hover:text-ink-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:min-h-0"
                         data-testid="business-primary-domain-link"
                       >
                         <BusinessIcon
@@ -599,7 +621,12 @@ export default async function BusinessProfilePage({
                 <span className="text-[12px] text-fg-secondary">
                   {copy.ownerCtaText}
                 </span>
-                <Button asChild variant="outline" size="sm">
+                <Button
+                  asChild
+                  variant="outline"
+                  size="sm"
+                  className="min-h-[44px] sm:min-h-9"
+                >
                   <IntentLink href="/business">
                     {copy.ownerCtaButton}
                   </IntentLink>
@@ -608,7 +635,10 @@ export default async function BusinessProfilePage({
             </div>
 
             {business.description && (
-              <p className="m-[0px] max-w-[82ch] text-[14px] leading-[1.65] text-fg-secondary">
+              <p
+                className="m-[0px] max-w-[82ch] text-[14px] leading-[1.65] text-fg-secondary"
+                data-testid="business-profile-description"
+              >
                 {business.description}
               </p>
             )}
@@ -692,7 +722,7 @@ export default async function BusinessProfilePage({
                               autoCapitalize="none"
                               spellCheck={false}
                               enterKeyHint="search"
-                              className="pr-[40px]"
+                              className="min-h-[44px] pr-[48px] sm:min-h-10 sm:pr-[40px]"
                               data-testid="business-listings-search-input"
                             />
                           </div>
@@ -701,7 +731,7 @@ export default async function BusinessProfilePage({
                           type="submit"
                           variant="primary"
                           size="sm"
-                          className="h-10 shrink-0 px-[16px]"
+                          className="min-h-[44px] shrink-0 px-[16px] sm:h-10 sm:min-h-10"
                           data-testid="business-listings-search-submit"
                         >
                           <BusinessIcon name="search" aria-hidden="true" />
@@ -726,6 +756,7 @@ export default async function BusinessProfilePage({
                           size="sm"
                           variant="primary"
                           aria-pressed={true}
+                          className="min-h-[44px] sm:min-h-9"
                           data-testid="business-listings-role-all"
                         >
                           {explorerCopy.allOption}
@@ -737,6 +768,7 @@ export default async function BusinessProfilePage({
                             size="sm"
                             variant="outline"
                             aria-pressed={false}
+                            className="min-h-[44px] sm:min-h-9"
                             data-testid={`business-listings-role-${value}`}
                           >
                             <span>{labels.relationshipRoles[value]}</span>
@@ -764,6 +796,7 @@ export default async function BusinessProfilePage({
                           size="sm"
                           variant="primary"
                           aria-pressed={true}
+                          className="min-h-[44px] sm:min-h-9"
                           data-testid="business-listings-kind-all"
                         >
                           {explorerCopy.allOption}
@@ -775,6 +808,7 @@ export default async function BusinessProfilePage({
                             size="sm"
                             variant="outline"
                             aria-pressed={false}
+                            className="min-h-[44px] sm:min-h-9"
                             data-testid={`business-listings-kind-${value}`}
                           >
                             <span>{labels.listingKinds[value]}</span>
@@ -796,6 +830,7 @@ export default async function BusinessProfilePage({
                               size="sm"
                               variant="outline"
                               aria-pressed={false}
+                              className="min-h-[44px] sm:min-h-9"
                               data-testid={`business-listings-kind-${value}`}
                             >
                               <span>{catLabel}</span>
@@ -828,6 +863,7 @@ export default async function BusinessProfilePage({
                               size="sm"
                               variant={active ? 'primary' : 'outline'}
                               aria-pressed={active}
+                              className="min-h-[44px] sm:min-h-9"
                               data-testid={`business-listings-sort-${sortKey}`}
                             >
                               {explorerCopy.sortOptions[sortKey]}

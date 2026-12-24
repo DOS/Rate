@@ -847,6 +847,10 @@ async function main(): Promise<void> {
     assert.deepEqual(profilePage.mainEntity, {
       '@id': 'https://rate.vn/businesses/cellphones-com-vn#organization',
     });
+    assert.deepEqual(profilePage.speakable, {
+      '@type': 'SpeakableSpecification',
+      cssSelector: ['h1', '[data-testid="business-profile-description"]'],
+    });
 
     const org = graph['@graph'][2] as BusinessOrganizationJsonLdNode;
     assert.equal(org['@type'], 'Organization');
@@ -1418,6 +1422,13 @@ async function main(): Promise<void> {
     const unsafeOrg = unsafeFieldsGraph['@graph'].find(
       (node) => node['@type'] === 'Organization'
     ) as BusinessOrganizationJsonLdNode;
+    const unsafePage = unsafeFieldsGraph['@graph'].find(
+      (node) => node['@type'] === 'ProfilePage'
+    ) as BusinessProfilePageJsonLdNode;
+    assert.deepEqual(unsafePage.speakable, {
+      '@type': 'SpeakableSpecification',
+      cssSelector: ['h1'],
+    });
     assert.equal(unsafeOrg.legalName, undefined);
     assert.equal(unsafeOrg.description, undefined);
     assert.equal(unsafeOrg.logo, undefined, 'non-HTTPS logo must be omitted');

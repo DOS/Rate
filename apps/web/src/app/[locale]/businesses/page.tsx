@@ -7,6 +7,7 @@ import {
   buildBreadcrumbListNode,
   buildHreflangAlternates,
   buildRobotsMetadata,
+  buildSpeakableSpecification,
   buildSummaryItemListNode,
   cleanJsonLdText,
   defaultTwitterCard,
@@ -38,6 +39,7 @@ const METADATA_BY_LOCALE = {
     title: 'Danh bạ Doanh nghiệp xác minh theo Website | Rate',
     description:
       'Tra cứu doanh nghiệp đã xác minh qua tên miền website chính thức trên Rate, xem vai trò hãng sản xuất, đại lý, nhà cung cấp dịch vụ và các mục liên kết.',
+    breadcrumbAriaLabel: 'Đường dẫn',
     homeLabel: 'Trang chủ',
     breadcrumbLabel: 'Danh bạ Doanh nghiệp',
   },
@@ -45,6 +47,7 @@ const METADATA_BY_LOCALE = {
     title: 'Verified Business Directory by Website Domain | Rate',
     description:
       'Discover verified businesses anchored by their official website domain on Rate, including manufacturers, brands, retailers, service providers, and related listings.',
+    breadcrumbAriaLabel: 'Breadcrumb',
     homeLabel: 'Home',
     breadcrumbLabel: 'Business Directory',
   },
@@ -156,6 +159,7 @@ export default async function BusinessesDirectoryPage({
       cleanJsonLdText(copy.title, 200) ||
       cleanJsonLdText(copy.breadcrumbLabel, 200);
     const collectionDescription = cleanJsonLdText(copy.description, 500);
+    const businessesSpeakable = buildSpeakableSpecification(['h1']);
     const collectionPageNode = {
       '@type': 'CollectionPage' as const,
       '@id': `${canonicalUrl}#webpage`,
@@ -169,6 +173,7 @@ export default async function BusinessesDirectoryPage({
         ? { breadcrumb: { '@id': breadcrumbNode['@id'] } }
         : {}),
       ...(hasBusinessItems ? { mainEntity: { '@id': itemListId } } : {}),
+      ...(businessesSpeakable ? { speakable: businessesSpeakable } : {}),
     };
     businessesStructuredData = {
       '@context': 'https://schema.org',
@@ -185,6 +190,27 @@ export default async function BusinessesDirectoryPage({
   return (
     <PageShell locale={lang} populatedCategorySlugs={populatedCategorySlugs}>
       {businessesStructuredData && <JsonLd data={businessesStructuredData} />}
+      <div className="relative z-[1] mx-auto -mb-[12px] w-full max-w-[1160px] px-[16px] pt-[16px] sm:px-[24px]">
+        <nav aria-label={copy.breadcrumbAriaLabel} data-testid="breadcrumb">
+          <ol className="m-[0px]! flex list-none flex-wrap items-center gap-[8px] p-[0px]! text-[13px] text-fg-secondary">
+            <li>
+              <a
+                href="/"
+                data-slot="link"
+                className="inline-flex min-h-[44px] items-center rounded-[4px] text-fg-secondary no-underline hover:text-fg-primary hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:min-h-0"
+              >
+                {copy.homeLabel}
+              </a>
+            </li>
+            <li aria-hidden="true" className="text-fg-muted">
+              /
+            </li>
+            <li aria-current="page" className="font-semibold text-fg-primary">
+              {copy.breadcrumbLabel}
+            </li>
+          </ol>
+        </nav>
+      </div>
       <LazyBusinessDirectoryView
         locale={lang}
         initialBusinesses={businesses}

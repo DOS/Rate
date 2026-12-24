@@ -24,6 +24,7 @@ import {
   SITE_URL,
   buildBreadcrumbListNode,
   buildHreflangAlternates,
+  buildSpeakableSpecification,
   buildSummaryItemListNode,
   cleanJsonLdText,
   defaultTwitterCard,
@@ -234,6 +235,11 @@ export default async function CategoriesPage({ params }: PageProps) {
   });
   const hasItems = summaryItemList.itemListElement.length > 0;
 
+  const categoriesSpeakable = buildSpeakableSpecification([
+    'h1',
+    '[data-testid="categories-hero-subtitle"]',
+  ]);
+
   const collectionPageNode = {
     '@type': 'CollectionPage' as const,
     '@id': `${canonicalUrl}#webpage`,
@@ -247,6 +253,7 @@ export default async function CategoriesPage({ params }: PageProps) {
       ? { breadcrumb: { '@id': breadcrumbNode['@id'] } }
       : {}),
     ...(hasItems ? { mainEntity: { '@id': itemListId } } : {}),
+    ...(categoriesSpeakable ? { speakable: categoriesSpeakable } : {}),
   };
 
   const itemListNode = {
@@ -309,7 +316,7 @@ export default async function CategoriesPage({ params }: PageProps) {
                   <IntentLink
                     href="/"
                     data-slot="link"
-                    className="inline-flex min-h-[24px] items-center text-fg-secondary no-underline hover:text-fg-primary hover:underline lg:min-h-0"
+                    className="inline-flex min-h-[44px] items-center rounded-[4px] text-fg-secondary no-underline hover:text-fg-primary hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:min-h-0"
                   >
                     {breadcrumbHome}
                   </IntentLink>
@@ -339,7 +346,10 @@ export default async function CategoriesPage({ params }: PageProps) {
                 <h1 className="mt-[0px]! mb-[6px]! text-[clamp(1.5rem,2.6vw,2.125rem)]! leading-[1.18]! font-bold! tracking-[-0.025em]! text-fg-primary!">
                   {pageTitle}
                 </h1>
-                <p className="mb-[0px]! max-w-[680px] text-[14px]! leading-[1.55]! text-fg-secondary!">
+                <p
+                  data-testid="categories-hero-subtitle"
+                  className="mb-[0px]! max-w-[680px] text-[14px]! leading-[1.55]! text-fg-secondary!"
+                >
                   {pageSubtitle}
                 </p>
               </div>
