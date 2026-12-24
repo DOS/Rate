@@ -328,7 +328,7 @@
   }
 
   .compactReplaceBtn {
-    min-height: 32px;
+    min-height: 44px;
     padding: 4px 10px;
     font-size: 13px;
   }
@@ -337,8 +337,8 @@
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    min-width: 28px;
-    min-height: 28px;
+    min-width: 44px;
+    min-height: 44px;
     flex-shrink: 0;
     cursor: pointer;
     border: 0;
@@ -346,6 +346,12 @@
     background: transparent;
     padding: 0;
     color: var(--rate-fg-secondary);
+  }
+
+  @media (min-width: 640px) and (pointer: fine) {
+    .compactReplaceBtn {
+      min-height: 36px;
+    }
   }
 
   .desktopRemoveBtn:focus-visible {
@@ -877,6 +883,16 @@
   .specMatrix tbody tr {
     min-width: 0;
     max-width: 100%;
+  }
+
+  .specMatrix tbody th[scope='row'] {
+    display: block;
+    width: 100%;
+    min-width: 0;
+    max-width: 100%;
+    border-bottom: 1px solid var(--rate-border-divider);
+    text-align: left;
+    overflow-wrap: anywhere;
   }
 
   .specMatrix tbody td {

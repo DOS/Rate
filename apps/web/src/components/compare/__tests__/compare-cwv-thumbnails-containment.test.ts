@@ -286,20 +286,21 @@ describe('Compare CWV header thumbnails and screen-only CSS containment (DOS/Rat
           /\bobject-contain\b/,
           `${locale}: mobile img ${idx} object-contain`
         );
-        if (idx < 2) {
-          assert.match(
-            img,
-            /\bfetchpriority="high"/i,
-            `${locale}: primary mobile img ${idx} must emit fetchPriority="high"`
-          );
-        } else {
-          assert.doesNotMatch(
-            img,
-            /\bfetchpriority=/i,
-            `${locale}: non-primary mobile img ${idx} must omit fetchPriority`
-          );
-        }
+        assert.doesNotMatch(
+          img,
+          /\bfetchpriority=/i,
+          `${locale}: secondary mobile card img ${idx} must omit fetchPriority to avoid duplicate high-priority requests (DOS/Rate#4759)`
+        );
       }
+
+      const allHighPriorityImgs = extractImgTags(html).filter((img) =>
+        /\bfetchpriority="high"/i.test(img)
+      );
+      assert.equal(
+        allHighPriorityImgs.length,
+        2,
+        `${locale}: compare page must emit exactly 2 non-duplicate fetchpriority="high" images`
+      );
 
       // Containment classes: /compare uses layout+style (never content-visibility: auto on popularSection).
       assert.match(html, /\bmatrixCard\b/);

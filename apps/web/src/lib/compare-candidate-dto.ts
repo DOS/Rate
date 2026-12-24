@@ -68,6 +68,38 @@ export const COMPARE_CANDIDATE_STRIPPED_KEYS = [
   'item_variants',
 ] as const;
 
+export const COMPARE_WORKSPACE_PRODUCT_STRIPPED_KEYS = [
+  'images',
+  'spec_provenance',
+  'expert_review_summary',
+  'description',
+  'created_at',
+  'updated_at',
+  'item_variants',
+] as const;
+
+export interface CompareWorkspaceProductDto extends CompareCandidateDto {
+  readonly display_name?: string;
+  readonly colors?: readonly string[];
+  readonly specifications?: Record<string, unknown>;
+  readonly key_specs?: Record<string, unknown>;
+  readonly screen_size_inch?: number;
+  readonly ram_gb?: number;
+  readonly storage_gb?: number;
+  readonly battery_mah?: number;
+  readonly has_5g?: boolean;
+}
+
+export interface VersusScoreboardProductDto {
+  readonly slug: string;
+  readonly min_price: number;
+  readonly currency?: string;
+  readonly metadata: CompareCandidateMetadataDto;
+  readonly criteria_scores?: Record<string, unknown>;
+  readonly expert_criteria_scores?: Record<string, unknown>;
+  readonly expert_score_origin?: ExpertScoreOrigin;
+}
+
 const UNSAFE_KEYS: ReadonlySet<string> = new Set([
   '__proto__',
   'constructor',
@@ -285,4 +317,142 @@ export function withCompareCandidateDto<T extends MasterProduct>(
   product: T
 ): T {
   return toCompareCandidateDto(product) as unknown as T;
+}
+
+function hasDesignColors(
+  specifications: Record<string, unknown> | undefined
+): boolean {
+  if (!specifications) return false;
+  const design = ownProp(specifications, 'design');
+  if (!isPlainOrDelegatedRecord(design)) return false;
+  const designColors = ownProp(design, 'colors');
+  return (
+    Array.isArray(designColors) &&
+    designColors.some(
+      (entry) => typeof entry === 'string' && entry.trim().length > 0
+    )
+  );
+}
+
+function sanitizeColorsList(value: unknown): readonly string[] | undefined {
+  if (!Array.isArray(value) || value.length === 0) return undefined;
+  const out: string[] = [];
+  for (let i = 0; i < value.length && out.length < 32; i += 1) {
+    const cleaned = sanitizeShortText(value[i], 64);
+    if (cleaned) out.push(cleaned);
+  }
+  return out.length > 0 ? out : undefined;
+}
+
+/**
+ * Projects a compared `MasterProduct` / `ItemCatalogRow` for `CompareWorkspace`
+ * and `CompareHubSsrFacade` initial products (DOS/Rate#4759).
+ *
+ * Strips unused heavy blobs (`description`, `spec_provenance`,
+ * `expert_review_summary`, `item_variants`, excess `images[]`, `created_at`,
+ * `updated_at`, and `metadata.custom_fields`) while preserving
+ * `specifications`, `key_specs`, fallback `colors` (only when
+ * `specifications.design.colors` is absent/empty), and every rendered
+ * display/rating/price field.
+ */
+export function toCompareWorkspaceProductDto(
+  product: MasterProduct | ItemCatalogRow
+): CompareWorkspaceProductDto {
+  const base = toCompareCandidateDto(product);
+  const record = isPlainOrDelegatedRecord(product)
+    ? (product as unknown as Record<string, unknown>)
+    : {};
+
+  const displayName = sanitizeShortText(ownProp(record, 'display_name'), 256);
+  const specifications = copyNonEmptyOwnRecord(
+    ownProp(record, 'specifications')
+  );
+  const fallbackColors = hasDesignColors(specifications)
+    ? undefined
+    : sanitizeColorsList(ownProp(record, 'colors'));
+  const keySpecs = copyNonEmptyOwnRecord(ownProp(record, 'key_specs'));
+  const rawScreenSize = ownProp(record, 'screen_size_inch');
+  const rawRamGb = ownProp(record, 'ram_gb');
+  const rawStorageGb = ownProp(record, 'storage_gb');
+  const rawBatteryMah = ownProp(record, 'battery_mah');
+  const rawHas5g = ownProp(record, 'has_5g');
+
+  return {
+    ...base,
+    ...(displayName ? { display_name: displayName } : {}),
+    ...(fallbackColors ? { colors: fallbackColors } : {}),
+    ...(specifications ? { specifications } : {}),
+    ...(keySpecs ? { key_specs: keySpecs } : {}),
+    ...(typeof rawScreenSize === 'number' &&
+    Number.isFinite(rawScreenSize) &&
+    rawScreenSize > 0
+      ? { screen_size_inch: rawScreenSize }
+      : {}),
+    ...(typeof rawRamGb === 'number' &&
+    Number.isFinite(rawRamGb) &&
+    rawRamGb > 0
+      ? { ram_gb: rawRamGb }
+      : {}),
+    ...(typeof rawStorageGb === 'number' &&
+    Number.isFinite(rawStorageGb) &&
+    rawStorageGb > 0
+      ? { storage_gb: rawStorageGb }
+      : {}),
+    ...(typeof rawBatteryMah === 'number' &&
+    Number.isFinite(rawBatteryMah) &&
+    rawBatteryMah > 0
+      ? { battery_mah: rawBatteryMah }
+      : {}),
+    ...(typeof rawHas5g === 'boolean' ? { has_5g: rawHas5g } : {}),
+  };
+}
+
+/**
+ * Convenience adapter that projects an initial compared product to
+ * `CompareWorkspaceProductDto` while preserving the caller's `MasterProduct`
+ * type for compare workspace and SSR facade props (DOS/Rate#4759).
+ */
+export function withCompareWorkspaceProductDto<T extends MasterProduct>(
+  product: T
+): T {
+  return toCompareWorkspaceProductDto(product) as unknown as T;
+}
+
+/**
+ * Projects `score.product` for `VersusInteractiveScoreboard` and
+ * `VersusScoreboardSsrFacade` so raw `MasterProduct` rows never cross the RSC
+ * boundary (DOS/Rate#4759).
+ */
+export function toVersusScoreboardProductDto(
+  product: MasterProduct | ItemCatalogRow
+): VersusScoreboardProductDto {
+  const base = toCompareCandidateDto(product);
+  return {
+    slug: base.slug,
+    min_price: base.min_price,
+    ...(base.currency ? { currency: base.currency } : {}),
+    metadata: base.metadata,
+    ...(base.criteria_scores ? { criteria_scores: base.criteria_scores } : {}),
+    ...(base.expert_criteria_scores
+      ? { expert_criteria_scores: base.expert_criteria_scores }
+      : {}),
+    ...(base.expert_score_origin
+      ? { expert_score_origin: base.expert_score_origin }
+      : {}),
+  };
+}
+
+/**
+ * Returns a shallow copy of a `ScoredVersusItem` whose nested `.product` has
+ * been compacted via `toVersusScoreboardProductDto` (DOS/Rate#4759).
+ */
+export function withCompactVersusScoreProduct<
+  T extends { readonly product: MasterProduct },
+>(score: T): T {
+  return {
+    ...score,
+    product: toVersusScoreboardProductDto(
+      score.product
+    ) as unknown as T['product'],
+  };
 }

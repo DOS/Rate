@@ -3670,6 +3670,10 @@ export function buildCompareVersusWebPageNode(input: {
   const safeMainEntityId = sanitizeSiteEntityId(
     record ? ownProp(record, 'mainEntityId') : undefined
   );
+  const safeBreadcrumbId =
+    sanitizeSiteEntityId(
+      record ? ownProp(record, 'breadcrumbId') : undefined
+    ) ?? `${canonicalUrl}#breadcrumb`;
   const safeDateModified = resolveProductDateModified(
     record ? ownProp(record, 'dateModified') : undefined,
     undefined
@@ -3689,7 +3693,7 @@ export function buildCompareVersusWebPageNode(input: {
     inLanguage: safeLocale,
     isPartOf: { '@id': `${SITE_URL}/#website` },
     publisher: { '@id': `${SITE_URL}/#organization` },
-    breadcrumb: { '@id': `${canonicalUrl}#breadcrumb` },
+    breadcrumb: { '@id': safeBreadcrumbId },
     ...(safeMainEntityId ? { mainEntity: { '@id': safeMainEntityId } } : {}),
     ...(safeDateModified ? { dateModified: safeDateModified } : {}),
     ...(safeSpeakable ? { speakable: safeSpeakable } : {}),
