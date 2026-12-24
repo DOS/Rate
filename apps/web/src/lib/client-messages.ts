@@ -444,6 +444,157 @@ export const LEADERBOARD_SERVER_ONLY_KEYS: ReadonlySet<string> = new Set([
   'statZeroBias',
 ]);
 
+// Verified client allowlist for `developers` (read solely by ApiPlaygroundClient).
+// All other ~150 keys in `developers` are read only by Server Components on
+// `/developers` and stay off the hydrated RSC Flight payload (DOS/Rate#4785).
+export const DEVELOPERS_CLIENT_KEYS: ReadonlySet<string> = new Set([
+  'pgCodeLabel',
+  'pgCopiedBtn',
+  'pgCopyBtn',
+  'pgCopyJsonBtn',
+  'pgCopyJsonDone',
+  'pgCopyMdBtn',
+  'pgCopyMdDone',
+  'pgCopyShareLinkBtn',
+  'pgCopyShareLinkDone',
+  'pgDownloadJsonBtn',
+  'pgEndpointPathAria',
+  'pgErrConnect',
+  'pgErrPathPrefix',
+  'pgExportCsvBtn',
+  'pgHeaderBadge',
+  'pgHeaderTitle',
+  'pgHttpMethodAria',
+  'pgInitialResponseComment',
+  'pgMdHeaderRow',
+  'pgMdTitle',
+  'pgPreset10Desc',
+  'pgPreset10Title',
+  'pgPreset11Desc',
+  'pgPreset11Title',
+  'pgPreset12Desc',
+  'pgPreset12Title',
+  'pgPreset13Desc',
+  'pgPreset13Title',
+  'pgPreset14Desc',
+  'pgPreset14Title',
+  'pgPreset15Desc',
+  'pgPreset15Title',
+  'pgPreset16Desc',
+  'pgPreset16Title',
+  'pgPreset17Desc',
+  'pgPreset17Title',
+  'pgPreset1Desc',
+  'pgPreset1Title',
+  'pgPreset2Desc',
+  'pgPreset2Title',
+  'pgPreset3Desc',
+  'pgPreset3Title',
+  'pgPreset4Desc',
+  'pgPreset4Title',
+  'pgPreset5Desc',
+  'pgPreset5Title',
+  'pgPreset6Desc',
+  'pgPreset6Title',
+  'pgPreset7Desc',
+  'pgPreset7Title',
+  'pgPreset8Desc',
+  'pgPreset8Title',
+  'pgPreset9Desc',
+  'pgPreset9Title',
+  'pgRequestBodyLabel',
+  'pgResponsePayloadTitle',
+  'pgRunBtn',
+  'pgRunLoading',
+  'pgSelectPresetLabel',
+]);
+
+// Verified client allowlist for `merchants` directory (read solely by
+// MerchantDirectoryExplorer on `/merchants`). Server-only directory copy and
+// merchant profile keys stay off the `/merchants` RSC Flight payload (DOS/Rate#4785).
+export const MERCHANTS_DIRECTORY_CLIENT_KEYS: ReadonlySet<string> = new Set([
+  'allPlatforms',
+  'authenticLabel',
+  'dirMdColAuthenticReviews',
+  'dirMdColFakeTraps',
+  'dirMdColGenuineDeals',
+  'dirMdColMerchant',
+  'dirMdColOfficialMall',
+  'dirMdColPlatform',
+  'dirMdColReviewRisk',
+  'dirMdColTrackedProducts',
+  'dirMdColTrustScore',
+  'dirMdHeading',
+  'dirMdNo',
+  'dirMdUnknownMerchant',
+  'dirMdYes',
+  'emptySubtitle',
+  'emptyTitle',
+  'filteredSpamCount',
+  'followers',
+  'inspectUrlCta',
+  'layer2NoReviews',
+  'lookupBrowseAllBtn',
+  'lookupCollapsePreviewBtn',
+  'lookupHighlightsSubtitle',
+  'lookupHighlightsTitle',
+  'lookupInspectPastedUrlCta',
+  'lookupResultsTitle',
+  'lookupRiskWatchlistBtn',
+  'lookupUrlDetectedHint',
+  'merchantsUnit',
+  'noRating',
+  'ofCount',
+  'officialBadge',
+  'officialMallOnly',
+  'openStorefrontAria',
+  'openStorefrontCta',
+  'platformFilterAria',
+  'platformRating',
+  'priceRangeLabel',
+  'productsUnit',
+  'radarFakeBadge',
+  'radarGenuineBadge',
+  'radarZeroFakeBadge',
+  'resetFilters',
+  'reviewRiskNoDataShort',
+  'riskAll',
+  'riskFilterLabel',
+  'riskModerate',
+  'riskReviewLabel',
+  'riskSafe',
+  'riskScamLabel',
+  'riskWarning',
+  'scamStatusAlert',
+  'scamStatusCaution',
+  'scamStatusClean',
+  'searchPlaceholder',
+  'seedingAll',
+  'seedingElevated',
+  'seedingFilterAria',
+  'seedingLow',
+  'showMoreMerchants',
+  'showingCount',
+  'sortFollowers',
+  'sortLabel',
+  'sortProducts',
+  'sortSeeding',
+  'sortTrust',
+  'trustBadge',
+  'trustBadgeNoData',
+  'trustNoData',
+  'verifiedSafeBadge',
+  'verifiedSafeFilterBtn',
+  'verifiedSafeMorePagesHint',
+  'verifiedSafeSignalDosafe',
+  'verifiedSafeSignalFakeZero',
+  'verifiedSafeSignalReview',
+  'verifiedSafeSignalTrust',
+  'verifiedSafeTooltip',
+  'viewTrustProfileAria',
+  'viewTrustProfileCta',
+]);
+
 function safeOwnEntries(obj: Messages): Array<[string, unknown]> {
   const keys = safeOwnKeys(obj);
   const entries: Array<[string, unknown]> = [];
@@ -607,11 +758,23 @@ function omitRecordKeys(
   return out;
 }
 
+function pickRecordKeys(
+  record: Messages,
+  allowKeys: ReadonlySet<string>
+): Messages {
+  const out: Messages = {};
+  for (const [key, val] of safeOwnEntries(record)) {
+    if (!allowKeys.has(key)) continue;
+    setOwnProperty(out, key, val);
+  }
+  return out;
+}
+
 /**
  * Picks ONLY the route-specific delta messages by subtracting
  * `CLIENT_MESSAGE_SCOPES.shared` (already serialized once by `LocaleLayout`)
- * and omitting verified server-only keys for `deals` and `leaderboard`
- * (DOS/Rate#4765).
+ * and pruning verified server-only keys for `deals`, `leaderboard`,
+ * `developers`, and `merchants` (DOS/Rate#4765, DOS/Rate#4785).
  */
 export function pickClientMessagesDelta(
   messages: Messages,
@@ -653,6 +816,29 @@ export function pickClientMessagesDelta(
         setOwnProperty(delta, 'leaderboard', pruned);
       } else {
         delete delta.leaderboard;
+      }
+    }
+  } else if (safeScope === 'developers') {
+    const developersNs = ownProp(delta, 'developers');
+    if (isPlainOrDelegatedRecord(developersNs)) {
+      const pruned = pickRecordKeys(developersNs, DEVELOPERS_CLIENT_KEYS);
+      if (safeOwnKeys(pruned).length > 0) {
+        setOwnProperty(delta, 'developers', pruned);
+      } else {
+        delete delta.developers;
+      }
+    }
+  } else if (safeScope === 'merchants') {
+    const merchantsNs = ownProp(delta, 'merchants');
+    if (isPlainOrDelegatedRecord(merchantsNs)) {
+      const pruned = pickRecordKeys(
+        merchantsNs,
+        MERCHANTS_DIRECTORY_CLIENT_KEYS
+      );
+      if (safeOwnKeys(pruned).length > 0) {
+        setOwnProperty(delta, 'merchants', pruned);
+      } else {
+        delete delta.merchants;
       }
     }
   }

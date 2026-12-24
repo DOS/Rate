@@ -5,7 +5,9 @@ import { fileURLToPath } from 'node:url';
 import {
   CLIENT_MESSAGE_SCOPES,
   DEALS_SERVER_ONLY_KEYS,
+  DEVELOPERS_CLIENT_KEYS,
   LEADERBOARD_SERVER_ONLY_KEYS,
+  MERCHANTS_DIRECTORY_CLIENT_KEYS,
   pickClientMessages,
   pickClientMessagesDelta,
 } from '../client-messages';
@@ -461,6 +463,139 @@ function main() {
           new RegExp(`\\bt\\s*\\(\\s*['"]${key}['"]`).test(src),
           false,
           `Client file ${file.slice(srcDir.length)} must not read server-only leaderboard.${key}`
+        );
+      }
+    }
+  }
+
+  // DOS/Rate#4785: developers and merchants deltas prune server-only keys
+  // via explicit client allowlists while keeping 100% of client keys intact.
+  for (const [localeName, catalog] of [
+    ['en', en],
+    ['vi', vi],
+  ] as const) {
+    const devLegacy = pickClientMessages(catalog, 'developers');
+    const devDelta = pickClientMessagesDelta(catalog, 'developers');
+    const devLegacyNsBytes = Buffer.byteLength(
+      JSON.stringify(devLegacy.developers),
+      'utf8'
+    );
+    const devDeltaNsBytes = Buffer.byteLength(
+      JSON.stringify(devDelta.developers),
+      'utf8'
+    );
+    const devSavedNsBytes = devLegacyNsBytes - devDeltaNsBytes;
+    assert.ok(
+      devSavedNsBytes >= (localeName === 'vi' ? 20_000 : 17_000),
+      `${localeName}/developers: expected >= ${localeName === 'vi' ? '20' : '17'} KB namespace savings, got ${devSavedNsBytes} B`
+    );
+    const devDeltaNs = devDelta.developers as Record<string, unknown>;
+    assert.deepEqual(
+      Object.keys(devDeltaNs).sort(),
+      [...DEVELOPERS_CLIENT_KEYS].sort(),
+      `${localeName}/developers: delta keys must match DEVELOPERS_CLIENT_KEYS`
+    );
+    for (const serverOnlyKey of [
+      'seoTitle',
+      'seoDesc',
+      'ep1Summary',
+      'mcpTools',
+      'groupTitles',
+      'endpointsTitle',
+    ]) {
+      assert.equal(
+        Object.hasOwn(devDeltaNs, serverOnlyKey),
+        false,
+        `${localeName}/developers: server-only key ${serverOnlyKey} must be omitted`
+      );
+    }
+
+    const merchLegacy = pickClientMessages(catalog, 'merchants');
+    const merchDelta = pickClientMessagesDelta(catalog, 'merchants');
+    const merchLegacyNsBytes = Buffer.byteLength(
+      JSON.stringify(merchLegacy.merchants),
+      'utf8'
+    );
+    const merchDeltaNsBytes = Buffer.byteLength(
+      JSON.stringify(merchDelta.merchants),
+      'utf8'
+    );
+    const merchSavedNsBytes = merchLegacyNsBytes - merchDeltaNsBytes;
+    assert.ok(
+      merchSavedNsBytes >= (localeName === 'vi' ? 12_000 : 10_500),
+      `${localeName}/merchants: expected >= ${localeName === 'vi' ? '12' : '10.5'} KB namespace savings, got ${merchSavedNsBytes} B`
+    );
+    const merchDeltaNs = merchDelta.merchants as Record<string, unknown>;
+    assert.deepEqual(
+      Object.keys(merchDeltaNs).sort(),
+      [...MERCHANTS_DIRECTORY_CLIENT_KEYS].sort(),
+      `${localeName}/merchants: delta keys must match MERCHANTS_DIRECTORY_CLIENT_KEYS`
+    );
+    for (const serverOnlyKey of [
+      'dirMetaTitle',
+      'dirMetaDesc',
+      'verifiedBusinessBadge',
+      'sidebarScoreboxTitle',
+      'mdHeading',
+      'shareCopyMd',
+    ]) {
+      assert.equal(
+        Object.hasOwn(merchDeltaNs, serverOnlyKey),
+        false,
+        `${localeName}/merchants: server-only/profile key ${serverOnlyKey} must be omitted`
+      );
+    }
+
+    // Merchant profile scope continues to retain all MerchantShareAuditButton keys.
+    const profileDelta = pickClientMessagesDelta(catalog, 'merchantProfile');
+    const profileMerchNs = profileDelta.merchants as Record<string, unknown>;
+    for (const key of [
+      'mdHeading',
+      'shareBtnTitle',
+      'shareCopyMd',
+      'shareCopyUrl',
+      'officialMallLabel',
+      'standardShopLabel',
+      'riskReviewLabel',
+      'reviewRiskNoDataShort',
+    ]) {
+      assert.equal(
+        Object.hasOwn(profileMerchNs, key),
+        true,
+        `${localeName}/merchantProfile: delta must preserve ${key}`
+      );
+    }
+  }
+
+  // Verify every client translation key read by developers and merchants client
+  // components is preserved in the corresponding scope allowlist (DOS/Rate#4785).
+  for (const file of walk(srcDir)) {
+    const src = readFileSync(file, 'utf8');
+    if (!/^['"]use client['"]/m.test(src)) continue;
+    if (/useTranslations(?:<[^>]*>)?\(\s*['"]developers['"]/.test(src)) {
+      for (const m of src.matchAll(
+        /\bt(?:\.(?:rich|raw|has|markup))?\(\s*['"]([^'"]+)['"]/g
+      )) {
+        const key = m[1]!;
+        assert.equal(
+          DEVELOPERS_CLIENT_KEYS.has(key),
+          true,
+          `Client file ${file.slice(srcDir.length)} reads developers.${key} which is missing from DEVELOPERS_CLIENT_KEYS`
+        );
+      }
+    }
+    if (
+      /useTranslations(?:<[^>]*>)?\(\s*['"]merchants['"]/.test(src) &&
+      !file.endsWith('MerchantShareAuditButton.tsx')
+    ) {
+      for (const m of src.matchAll(
+        /\bt(?:\.(?:rich|raw|has|markup))?\(\s*['"]([^'"]+)['"]/g
+      )) {
+        const key = m[1]!;
+        assert.equal(
+          MERCHANTS_DIRECTORY_CLIENT_KEYS.has(key),
+          true,
+          `Client file ${file.slice(srcDir.length)} reads merchants.${key} which is missing from MERCHANTS_DIRECTORY_CLIENT_KEYS`
         );
       }
     }

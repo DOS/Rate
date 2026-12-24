@@ -22,7 +22,12 @@ import {
 } from '@/lib/mcp-registry-constants';
 import { EMPTY_RATE_PLATFORM_STATS } from '@/lib/rate-api';
 import { normalizeRateLocale, type SupportedRateLocale } from '@/lib/rate-i18n';
-import { defaultTwitterCard, pageOpenGraph } from '@/lib/seo';
+import {
+  SITE_URL,
+  buildSpeakableSpecification,
+  defaultTwitterCard,
+  pageOpenGraph,
+} from '@/lib/seo';
 import { getCachedRatePlatformStats } from '@/server/rate';
 import { MCP_TOOL_DEFINITIONS } from '@/server/rate/mcp';
 import PageShell from '../components/page-shell';
@@ -89,6 +94,7 @@ interface McpPageCopy {
   discoveryLlmsLabel: string;
   discoveryDevelopersLabel: string;
   discoveryGithubLabel: string;
+  breadcrumbAriaLabel: string;
   breadcrumbMcp: string;
 }
 
@@ -157,6 +163,7 @@ const MCP_PAGE_COPY: Readonly<Record<SupportedRateLocale, McpPageCopy>> = {
     discoveryLlmsLabel: 'Hướng dẫn ngắn gọn cho LLM',
     discoveryDevelopersLabel: 'Cổng tài liệu Rate API & Playground',
     discoveryGithubLabel: 'Mã nguồn mở Open-Core trên GitHub',
+    breadcrumbAriaLabel: 'Đường dẫn',
     breadcrumbMcp: 'MCP Server',
   },
   en: {
@@ -223,6 +230,7 @@ const MCP_PAGE_COPY: Readonly<Record<SupportedRateLocale, McpPageCopy>> = {
     discoveryLlmsLabel: 'Concise AI Agent Guide (/llms.txt)',
     discoveryDevelopersLabel: 'Rate API Portal & Interactive Playground',
     discoveryGithubLabel: 'Open-Core Source Code on GitHub',
+    breadcrumbAriaLabel: 'Breadcrumb',
     breadcrumbMcp: 'MCP Server',
   },
 };
@@ -317,6 +325,10 @@ function buildMcpPageJsonLd(
   copy: McpPageCopy,
   homeLabel: string
 ) {
+  const speakable = buildSpeakableSpecification([
+    'h1',
+    '[data-testid="mcp-hero-subtitle"]',
+  ]);
   return {
     '@context': 'https://schema.org',
     '@graph': [
@@ -328,7 +340,7 @@ function buildMcpPageJsonLd(
             '@type': 'ListItem',
             position: 1,
             name: homeLabel,
-            item: 'https://rate.vn',
+            item: SITE_URL,
           },
           {
             '@type': 'ListItem',
@@ -345,9 +357,11 @@ function buildMcpPageJsonLd(
         name: copy.seoTitle,
         description: copy.seoDescription,
         inLanguage: lang,
-        isPartOf: { '@id': 'https://rate.vn/#website' },
+        isPartOf: { '@id': `${SITE_URL}/#website` },
+        publisher: { '@id': `${SITE_URL}/#organization` },
         breadcrumb: { '@id': `${CANONICAL_MCP_PAGE_URL}#breadcrumb` },
         mainEntity: { '@id': `${CANONICAL_MCP_PAGE_URL}#mcp-server` },
+        ...(speakable ? { speakable } : {}),
       },
       {
         '@type': 'WebAPI',
@@ -358,13 +372,8 @@ function buildMcpPageJsonLd(
         url: CANONICAL_MCP_ENDPOINT,
         documentation: CANONICAL_MCP_PAGE_URL,
         sameAs: [...new Set(MCP_PAGE_SAME_AS_URLS)],
-        provider: {
-          '@type': 'Organization',
-          name: 'Rate',
-          url: 'https://rate.vn',
-          sameAs: [GITHUB_ORG_URL],
-        },
-        termsOfService: 'https://rate.vn/terms',
+        provider: { '@id': `${SITE_URL}/#organization` },
+        termsOfService: `${SITE_URL}/terms`,
       },
     ],
   };
@@ -401,6 +410,29 @@ export default async function McpServerPage({
       {/* Hero Section */}
       <section className="border-b-[1px] border-solid border-border-subtle bg-elevated py-[48px]! text-fg-primary">
         <div className="mx-auto w-full max-w-[1320px] px-[12px] sm:px-[16px]">
+          <nav
+            aria-label={copy.breadcrumbAriaLabel}
+            data-testid="breadcrumb"
+            className="mb-[14px]"
+          >
+            <ol className="m-[0px]! flex list-none flex-wrap items-center gap-[8px] p-[0px]! text-[13px] text-fg-secondary">
+              <li>
+                <IntentLink
+                  href="/"
+                  data-slot="link"
+                  className="inline-flex min-h-[24px] items-center text-fg-secondary no-underline hover:text-fg-primary hover:underline lg:min-h-0"
+                >
+                  {tNav('home')}
+                </IntentLink>
+              </li>
+              <li aria-hidden="true" className="text-fg-muted">
+                /
+              </li>
+              <li aria-current="page" className="font-semibold text-fg-primary">
+                {copy.breadcrumbMcp}
+              </li>
+            </ol>
+          </nav>
           <div className="grid grid-cols-1 items-start gap-[24px] lg:grid-cols-12">
             <div className="lg:col-span-8">
               <Badge variant="brand" className="mb-[12px] px-[12px] py-[4px]">
@@ -414,11 +446,20 @@ export default async function McpServerPage({
               <h1 className="mb-[12px]! text-[clamp(1.75rem,3vw,2.5rem)]! leading-[1.15]! font-bold! tracking-[-0.02em] text-fg-primary!">
                 {copy.heroTitle}
               </h1>
-              <p className="mb-[20px]! max-w-[760px] text-[17px] leading-[1.6]! text-fg-secondary!">
+              <p
+                data-testid="mcp-hero-subtitle"
+                className="mb-[20px]! max-w-[760px] text-[17px] leading-[1.6]! text-fg-secondary!"
+              >
                 {copy.heroSubtitle}
               </p>
               <div className="flex flex-wrap items-center gap-[8px]">
-                <Button variant="primary" size="sm" wrap asChild>
+                <Button
+                  variant="primary"
+                  size="sm"
+                  wrap
+                  className="min-h-[44px] sm:min-h-9"
+                  asChild
+                >
                   <a
                     href="/.well-known/mcp/server-card.json"
                     target="_blank"
@@ -427,17 +468,35 @@ export default async function McpServerPage({
                     {copy.ctaServerCard}
                   </a>
                 </Button>
-                <Button variant="outline" size="sm" wrap asChild>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  wrap
+                  className="min-h-[44px] sm:min-h-9"
+                  asChild
+                >
                   <IntentLink href="/developers">
                     {copy.ctaDevelopers}
                   </IntentLink>
                 </Button>
-                <Button variant="outline" size="sm" wrap asChild>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  wrap
+                  className="min-h-[44px] sm:min-h-9"
+                  asChild
+                >
                   <a href="/llms.txt" target="_blank" rel="noopener noreferrer">
                     {copy.ctaLlmsTxt}
                   </a>
                 </Button>
-                <Button variant="outline" size="sm" wrap asChild>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  wrap
+                  className="min-h-[44px] sm:min-h-9"
+                  asChild
+                >
                   <a
                     href={GITHUB_ORG_URL}
                     target="_blank"
@@ -521,7 +580,13 @@ export default async function McpServerPage({
                 </p>
               </div>
               <div>
-                <Button variant="primary" size="sm" wrap asChild>
+                <Button
+                  variant="primary"
+                  size="sm"
+                  wrap
+                  className="min-h-[44px] sm:min-h-9"
+                  asChild
+                >
                   <a
                     href={CLAUDE_DIRECTORY_URL}
                     target="_blank"
@@ -546,7 +611,13 @@ export default async function McpServerPage({
                 </p>
               </div>
               <div>
-                <Button variant="outline" size="sm" wrap asChild>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  wrap
+                  className="min-h-[44px] sm:min-h-9"
+                  asChild
+                >
                   <a
                     href={GLAMA_CONNECTOR_URL}
                     target="_blank"
@@ -734,7 +805,7 @@ export default async function McpServerPage({
                   href="/.well-known/mcp/server-card.json"
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="text-[14px] font-semibold text-fg-primary underline hover:text-brand-hover"
+                  className="inline-flex min-h-[44px] items-center text-[14px] font-semibold text-fg-primary underline hover:text-brand-hover sm:min-h-9"
                 >
                   {copy.discoveryServerCardLabel}
                 </a>
@@ -750,7 +821,7 @@ export default async function McpServerPage({
                   href={REGISTRY_MANIFEST_URL}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="text-[14px] font-semibold text-fg-primary underline hover:text-brand-hover"
+                  className="inline-flex min-h-[44px] items-center text-[14px] font-semibold text-fg-primary underline hover:text-brand-hover sm:min-h-9"
                 >
                   {copy.discoveryRegistryManifestLabel}
                 </a>
@@ -766,7 +837,7 @@ export default async function McpServerPage({
                   href={CLAUDE_DIRECTORY_URL}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="text-[14px] font-semibold text-fg-primary underline hover:text-brand-hover"
+                  className="inline-flex min-h-[44px] items-center text-[14px] font-semibold text-fg-primary underline hover:text-brand-hover sm:min-h-9"
                 >
                   {copy.discoveryClaudeDirectoryLabel}
                 </a>
@@ -782,7 +853,7 @@ export default async function McpServerPage({
                   href={GLAMA_CONNECTOR_URL}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="text-[14px] font-semibold text-fg-primary underline hover:text-brand-hover"
+                  className="inline-flex min-h-[44px] items-center text-[14px] font-semibold text-fg-primary underline hover:text-brand-hover sm:min-h-9"
                 >
                   {copy.discoveryGlamaDirectoryLabel}
                 </a>
@@ -798,7 +869,7 @@ export default async function McpServerPage({
                   href="/.well-known/mcp.json"
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="text-[14px] font-semibold text-fg-primary underline hover:text-brand-hover"
+                  className="inline-flex min-h-[44px] items-center text-[14px] font-semibold text-fg-primary underline hover:text-brand-hover sm:min-h-9"
                 >
                   {copy.discoveryLegacyMcpLabel}
                 </a>
@@ -814,7 +885,7 @@ export default async function McpServerPage({
                   href="/api/v1/rate/openapi.json"
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="text-[14px] font-semibold text-fg-primary underline hover:text-brand-hover"
+                  className="inline-flex min-h-[44px] items-center text-[14px] font-semibold text-fg-primary underline hover:text-brand-hover sm:min-h-9"
                 >
                   {copy.discoveryOpenApiLabel}
                 </a>
@@ -830,7 +901,7 @@ export default async function McpServerPage({
                   href="/llms.txt"
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="text-[14px] font-semibold text-fg-primary underline hover:text-brand-hover"
+                  className="inline-flex min-h-[44px] items-center text-[14px] font-semibold text-fg-primary underline hover:text-brand-hover sm:min-h-9"
                 >
                   {copy.discoveryLlmsLabel}
                 </a>
@@ -843,7 +914,7 @@ export default async function McpServerPage({
                 </div>
                 <IntentLink
                   href="/developers"
-                  className="text-[14px] font-semibold text-fg-primary underline hover:text-brand-hover"
+                  className="inline-flex min-h-[44px] items-center text-[14px] font-semibold text-fg-primary underline hover:text-brand-hover sm:min-h-9"
                 >
                   {copy.discoveryDevelopersLabel}
                 </IntentLink>
@@ -859,7 +930,7 @@ export default async function McpServerPage({
                   href={GITHUB_ORG_URL}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="text-[14px] font-semibold text-fg-primary underline hover:text-brand-hover"
+                  className="inline-flex min-h-[44px] items-center text-[14px] font-semibold text-fg-primary underline hover:text-brand-hover sm:min-h-9"
                 >
                   {copy.discoveryGithubLabel}
                 </a>

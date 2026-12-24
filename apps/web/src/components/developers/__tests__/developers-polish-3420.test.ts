@@ -176,7 +176,7 @@ describe('Developers portal polish (DOS/Rate#3420)', () => {
     assert.ok(mcpHeaderMatch, 'MCP header grid must use items-start alignment');
     const nowrapDocButtons = [
       ...mcpHeaderMatch[1]!.matchAll(
-        /<Button[\s\S]*?className="whitespace-nowrap"[\s\S]*?asChild[\s\S]*?>/g
+        /<Button[\s\S]*?className="[^"]*\bwhitespace-nowrap\b[^"]*"[\s\S]*?asChild[\s\S]*?>/g
       ),
     ];
     assert.equal(

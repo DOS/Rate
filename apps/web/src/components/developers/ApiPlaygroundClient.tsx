@@ -1690,6 +1690,47 @@ export function schedulePlaygroundFeedbackReset(
   }, safeDelay);
 }
 
+export function formatPlaygroundResponseAnnouncement(options: {
+  statusCode: number | null;
+  latencyMs: number | null;
+  locale: string;
+  responseTitle: string;
+}): string {
+  if (options.statusCode === null) return '';
+  const safeStatus = sanitizePlaygroundStatusCode(options.statusCode);
+  const safeLatency = sanitizePlaygroundLatencyMs(options.latencyMs);
+  const prefix = sanitizeInlineText(options.responseTitle, 120, true);
+  const statusText =
+    safeLatency !== null
+      ? `HTTP ${safeStatus} (${formatNumber(safeLatency, options.locale)} ms)`
+      : `HTTP ${safeStatus}`;
+  return prefix ? `${prefix}: ${statusText}` : statusText;
+}
+
+export function schedulePlaygroundAnnouncement(
+  timerRef: { current: ReturnType<typeof setTimeout> | null },
+  setAnnouncement: (message: string) => void,
+  message: string,
+  delayMs: number,
+  mountedRef?: { current: boolean }
+): void {
+  clearPlaygroundTimer(timerRef);
+  if (mountedRef && !mountedRef.current) return;
+  const safeMessage = sanitizeInlineText(message, 240, true);
+  setAnnouncement(safeMessage);
+  if (!safeMessage) return;
+  const safeDelay =
+    typeof delayMs === 'number' && Number.isFinite(delayMs) && delayMs >= 0
+      ? Math.min(Math.floor(delayMs), 60_000)
+      : 4_000;
+  timerRef.current = setTimeout(() => {
+    timerRef.current = null;
+    if (!mountedRef || mountedRef.current) {
+      setAnnouncement('');
+    }
+  }, safeDelay);
+}
+
 export async function copyPlaygroundTextSafe(
   text: unknown,
   clipboard?: { writeText?: (value: string) => Promise<void> } | null
@@ -1985,6 +2026,7 @@ export default function ApiPlaygroundClient({
   const [copiedResponse, setCopiedResponse] = useState<boolean>(false);
   const [copiedCatalogMd, setCopiedCatalogMd] = useState<boolean>(false);
   const [copiedShareLink, setCopiedShareLink] = useState<boolean>(false);
+  const [liveAnnouncement, setLiveAnnouncement] = useState<string>('');
   const requestSeqRef = useRef<number>(0);
   const requestAbortRef = useRef<AbortController | null>(null);
   const mountedRef = useRef<boolean>(true);
@@ -1999,6 +2041,9 @@ export default function ApiPlaygroundClient({
     null
   );
   const copiedShareLinkTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
+    null
+  );
+  const liveAnnouncementTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
     null
   );
 
@@ -2017,6 +2062,7 @@ export default function ApiPlaygroundClient({
       clearPlaygroundTimer(copiedResponseTimerRef);
       clearPlaygroundTimer(copiedCatalogMdTimerRef);
       clearPlaygroundTimer(copiedShareLinkTimerRef);
+      clearPlaygroundTimer(liveAnnouncementTimerRef);
     };
   }, []);
 
@@ -2038,6 +2084,8 @@ export default function ApiPlaygroundClient({
           requestSeqRef.current += 1;
           requestAbortRef.current?.abort();
           requestAbortRef.current = null;
+          clearPlaygroundTimer(liveAnnouncementTimerRef);
+          setLiveAnnouncement('');
           setIsLoading(false);
           setCustomMethod(parsed.method);
           setCustomPath(parsed.path);
@@ -2055,6 +2103,8 @@ export default function ApiPlaygroundClient({
           requestSeqRef.current += 1;
           requestAbortRef.current?.abort();
           requestAbortRef.current = null;
+          clearPlaygroundTimer(liveAnnouncementTimerRef);
+          setLiveAnnouncement('');
           setIsLoading(false);
           setCustomMethod(safeInitialMethod);
           setCustomPath(safeInitialPath);
@@ -2102,6 +2152,8 @@ export default function ApiPlaygroundClient({
     requestSeqRef.current += 1;
     requestAbortRef.current?.abort();
     requestAbortRef.current = null;
+    clearPlaygroundTimer(liveAnnouncementTimerRef);
+    setLiveAnnouncement('');
     setIsLoading(false);
     setCustomMethod(preset.method);
     setCustomPath(preset.path);
@@ -2122,7 +2174,24 @@ export default function ApiPlaygroundClient({
       requestAbortRef,
       mountedRef,
       setIsLoading,
-      setAcceptedResponse,
+      setAcceptedResponse: (nextState) => {
+        setAcceptedResponse(nextState);
+        const announcement = formatPlaygroundResponseAnnouncement({
+          statusCode: nextState.statusCode,
+          latencyMs: nextState.latencyMs,
+          locale,
+          responseTitle: t('pgResponsePayloadTitle'),
+        });
+        if (announcement) {
+          schedulePlaygroundAnnouncement(
+            liveAnnouncementTimerRef,
+            setLiveAnnouncement,
+            announcement,
+            4_000,
+            mountedRef
+          );
+        }
+      },
     });
   };
 
@@ -2152,6 +2221,13 @@ export default function ApiPlaygroundClient({
         2_000,
         mountedRef
       );
+      schedulePlaygroundAnnouncement(
+        liveAnnouncementTimerRef,
+        setLiveAnnouncement,
+        `${t('pgCodeLabel')}: ${t('pgCopiedBtn')}`,
+        2_000,
+        mountedRef
+      );
     }
   };
 
@@ -2162,6 +2238,13 @@ export default function ApiPlaygroundClient({
       schedulePlaygroundFeedbackReset(
         copiedResponseTimerRef,
         setCopiedResponse,
+        2_000,
+        mountedRef
+      );
+      schedulePlaygroundAnnouncement(
+        liveAnnouncementTimerRef,
+        setLiveAnnouncement,
+        t('pgCopyJsonDone'),
         2_000,
         mountedRef
       );
@@ -2234,6 +2317,13 @@ export default function ApiPlaygroundClient({
         2_000,
         mountedRef
       );
+      schedulePlaygroundAnnouncement(
+        liveAnnouncementTimerRef,
+        setLiveAnnouncement,
+        t('pgCopyShareLinkDone'),
+        2_000,
+        mountedRef
+      );
     }
   };
 
@@ -2253,6 +2343,13 @@ export default function ApiPlaygroundClient({
       schedulePlaygroundFeedbackReset(
         copiedCatalogMdTimerRef,
         setCopiedCatalogMd,
+        2_200,
+        mountedRef
+      );
+      schedulePlaygroundAnnouncement(
+        liveAnnouncementTimerRef,
+        setLiveAnnouncement,
+        t('pgCopyMdDone'),
         2_200,
         mountedRef
       );
@@ -2281,6 +2378,15 @@ export default function ApiPlaygroundClient({
 
   return (
     <Card className="overflow-hidden">
+      <div
+        role="status"
+        aria-live="polite"
+        aria-atomic="true"
+        className="sr-only"
+        data-testid="api-playground-status"
+      >
+        {liveAnnouncement}
+      </div>
       <CardHeader className="flex flex-col gap-[12px] border-b-[1px] border-solid border-border-subtle bg-elevated px-[20px] py-[16px] text-fg-primary md:flex-row md:items-center md:justify-between">
         <div className="flex flex-wrap items-center gap-[8px]">
           <RouteUiIcon
