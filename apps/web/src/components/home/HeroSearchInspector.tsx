@@ -70,6 +70,7 @@ import type { HeroInspectPendingRequest } from './HeroInspectPanel';
 
 export const HERO_SEARCH_LISTBOX_ID = 'hero-search-suggestions-listbox';
 export const HERO_SEARCH_LISTBOX_HEADING_ID = 'hero-search-suggestions-heading';
+export const HERO_SEARCH_MERCHANTS_HEADING_ID = 'hero-search-merchants-heading';
 export const heroSearchOptionId = (index: number): string =>
   `hero-search-option-${index}`;
 
@@ -1046,17 +1047,29 @@ export function resolveHeroSearchSubmitAction(params: {
   readonly isListboxVisible: boolean;
   readonly activeIndex: number;
   readonly filteredProducts: readonly HeroProductSuggestion[];
+  readonly filteredMerchants?: readonly HeroMerchantSuggestion[];
   readonly activeCategorySlug: string | null;
   readonly heroFilterHref: string;
 }): HeroSearchSubmitAction {
-  if (
-    params.isListboxVisible &&
-    params.activeIndex >= 0 &&
-    params.activeIndex < params.filteredProducts.length
-  ) {
-    const target = params.filteredProducts[params.activeIndex];
-    if (target) {
-      return { kind: 'navigate', href: getMasterProductHref(target) };
+  if (params.isListboxVisible && params.activeIndex >= 0) {
+    if (
+      params.filteredProducts.length > 0 &&
+      params.activeIndex < params.filteredProducts.length
+    ) {
+      const target = params.filteredProducts[params.activeIndex];
+      if (target) {
+        return { kind: 'navigate', href: getMasterProductHref(target) };
+      }
+    } else if (
+      params.filteredProducts.length === 0 &&
+      params.filteredMerchants &&
+      params.activeIndex < params.filteredMerchants.length
+    ) {
+      const targetMerchant = params.filteredMerchants[params.activeIndex];
+      const safeMerchantId = sanitizeHeroId(targetMerchant?.id);
+      if (safeMerchantId) {
+        return { kind: 'navigate', href: `/merchants/${safeMerchantId}` };
+      }
     }
   }
   const trimmed = sanitizeHeroInspectInput(params.query, MAX_HERO_QUERY_LENGTH);
@@ -1142,6 +1155,7 @@ export default function HeroSearchInspector({
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mountedRef = useRef(true);
+  const hasFilteredProductsRef = useRef(false);
   const merchantAbortRef = useRef<AbortController | null>(null);
   const merchantTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const inspectSeqRef = useRef(0);
@@ -1224,6 +1238,10 @@ export default function HeroSearchInspector({
       .slice(0, 6);
   }, [query, safeInitialProducts, locale]);
 
+  useEffect(() => {
+    hasFilteredProductsRef.current = filteredProducts.length > 0;
+  }, [filteredProducts.length]);
+
   // Merchant suggestions come from the merchants API as the user types: the
   // page ships only the first few stores, not the whole directory (#452).
   const [merchantMatches, setMerchantMatches] = useState<{
@@ -1270,6 +1288,9 @@ export default function HeroSearchInspector({
         q: trimmedQuery,
         items,
       });
+      if (!hasFilteredProductsRef.current) {
+        setActiveIndex(-1);
+      }
     }, 200);
     merchantTimerRef.current = timer;
     return () => {
@@ -1336,11 +1357,15 @@ export default function HeroSearchInspector({
     ? getCategoryRouteHref(activeCategorySlug)
     : '/leaderboard';
 
-  const isListboxVisible = isDropdownOpen && filteredProducts.length > 0;
+  const isMerchantOnlyGrid =
+    filteredProducts.length === 0 && filteredMerchants.length > 0;
+  const selectableCount =
+    filteredProducts.length > 0
+      ? filteredProducts.length
+      : filteredMerchants.length;
+  const isListboxVisible = isDropdownOpen && selectableCount > 0;
   const activeOptionId =
-    isListboxVisible &&
-    activeIndex >= 0 &&
-    activeIndex < filteredProducts.length
+    isListboxVisible && activeIndex >= 0 && activeIndex < selectableCount
       ? heroSearchOptionId(activeIndex)
       : undefined;
 
@@ -1351,6 +1376,7 @@ export default function HeroSearchInspector({
       isListboxVisible,
       activeIndex,
       filteredProducts,
+      filteredMerchants,
       activeCategorySlug,
       heroFilterHref,
     });
@@ -1370,20 +1396,71 @@ export default function HeroSearchInspector({
     }
     if (e.key === 'ArrowDown') {
       e.preventDefault();
-      if (filteredProducts.length === 0) return;
+      if (selectableCount === 0) return;
       setActiveIndex((prev) =>
-        prev < filteredProducts.length - 1 ? prev + 1 : 0
+        prev >= 0 && prev < selectableCount - 1 ? prev + 1 : 0
       );
     } else if (e.key === 'ArrowUp') {
       e.preventDefault();
-      if (filteredProducts.length === 0) return;
+      if (selectableCount === 0) return;
       setActiveIndex((prev) =>
-        prev > 0 ? prev - 1 : filteredProducts.length - 1
+        prev > 0 && prev < selectableCount ? prev - 1 : selectableCount - 1
       );
     } else if (e.key === 'Escape') {
       setIsDropdownOpen(false);
       setActiveIndex(-1);
     }
+  };
+
+  const renderMerchantLink = (
+    m: HeroMerchantSuggestion,
+    isSelected = false
+  ) => {
+    const trustBadge = resolveHeroMerchantTrustBadge(m);
+    const safeMerchantId = sanitizeHeroId(m.id);
+    const merchantHref = safeMerchantId
+      ? `/merchants/${safeMerchantId}`
+      : '/merchants';
+    return (
+      <IntentLink
+        href={merchantHref}
+        data-slot="link"
+        onClick={() => setIsDropdownOpen(false)}
+        className={`flex min-h-[44px] flex-wrap items-center justify-between gap-[8px] rounded-[var(--rate-radius-btn)] px-[8px] py-[8px] text-fg-primary no-underline transition-colors ${
+          isSelected ? 'bg-brand-bg' : 'hover:bg-elevated'
+        }`}
+      >
+        <div className="flex flex-wrap items-center gap-[8px]">
+          <Badge variant="brand" className="uppercase">
+            {m.platform}
+          </Badge>
+          <span className="text-[13px] font-semibold text-fg-primary">
+            <ContentText text={m.name} locale={locale} />
+          </span>
+          {m.is_official && (
+            <Badge variant="success">{t('officialMallBadge')}</Badge>
+          )}
+        </div>
+        <div className="flex flex-wrap items-center gap-[8px] text-[13px]">
+          {trustBadge == null ? (
+            <Badge variant="secondary">{t('trustBadgeNoData')}</Badge>
+          ) : (
+            <Badge variant={trustBadge.variant}>
+              {t('trustBadge', {
+                score: trustBadge.score,
+              })}
+            </Badge>
+          )}
+          <span className="text-[13px] text-fg-muted">
+            {knownDosafeRiskScore(m) == null
+              ? t('scamRiskShortNoData')
+              : t('scamRiskShort', {
+                  score: knownDosafeRiskScore(m) ?? 0,
+                })}
+          </span>
+        </div>
+      </IntentLink>
+    );
   };
 
   return (
@@ -1754,7 +1831,10 @@ export default function HeroSearchInspector({
                 {filteredMerchants.length > 0 && (
                   <div className="mt-[8px] border-t-[1px] border-solid border-border-subtle pt-[8px]">
                     <div className="mb-[4px] flex flex-wrap items-center justify-between gap-[8px] px-[8px]">
-                      <span className="text-[13px] font-bold text-fg-muted uppercase">
+                      <span
+                        id={HERO_SEARCH_MERCHANTS_HEADING_ID}
+                        className="text-[13px] font-bold text-fg-muted uppercase"
+                      >
                         {t('merchantsHeader', {
                           count: filteredMerchants.length,
                         })}
@@ -1768,50 +1848,34 @@ export default function HeroSearchInspector({
                         {t('viewAllMerchantsLink')}
                       </IntentLink>
                     </div>
-                    {filteredMerchants.map((m) => {
-                      const trustBadge = resolveHeroMerchantTrustBadge(m);
-                      return (
-                        <IntentLink
-                          key={m.id}
-                          href={`/merchants/${m.id}`}
-                          data-slot="link"
-                          onClick={() => setIsDropdownOpen(false)}
-                          className="flex min-h-[44px] flex-wrap items-center justify-between gap-[8px] rounded-[var(--rate-radius-btn)] px-[8px] py-[8px] text-fg-primary no-underline transition-colors hover:bg-elevated"
-                        >
-                          <div className="flex flex-wrap items-center gap-[8px]">
-                            <Badge variant="brand" className="uppercase">
-                              {m.platform}
-                            </Badge>
-                            <span className="text-[13px] font-semibold text-fg-primary">
-                              <ContentText text={m.name} locale={locale} />
-                            </span>
-                            {m.is_official && (
-                              <Badge variant="success">
-                                {t('officialMallBadge')}
-                              </Badge>
-                            )}
-                          </div>
-                          <div className="flex flex-wrap items-center gap-[8px] text-[13px]">
-                            {trustBadge == null ? (
-                              <Badge variant="secondary">
-                                {t('trustBadgeNoData')}
-                              </Badge>
-                            ) : (
-                              <Badge variant={trustBadge.variant}>
-                                {t('trustBadge', { score: trustBadge.score })}
-                              </Badge>
-                            )}
-                            <span className="text-[13px] text-fg-muted">
-                              {knownDosafeRiskScore(m) == null
-                                ? t('scamRiskShortNoData')
-                                : t('scamRiskShort', {
-                                    score: knownDosafeRiskScore(m) ?? 0,
-                                  })}
-                            </span>
-                          </div>
-                        </IntentLink>
-                      );
-                    })}
+                    {isMerchantOnlyGrid ? (
+                      <div
+                        id={HERO_SEARCH_LISTBOX_ID}
+                        role="grid"
+                        aria-labelledby={HERO_SEARCH_MERCHANTS_HEADING_ID}
+                      >
+                        {filteredMerchants.map((m, idx) => {
+                          const isSelected = idx === activeIndex;
+                          return (
+                            <div
+                              key={m.id}
+                              role="row"
+                              aria-selected={isSelected}
+                            >
+                              <div id={heroSearchOptionId(idx)} role="gridcell">
+                                {renderMerchantLink(m, isSelected)}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    ) : (
+                      filteredMerchants.map((m) => (
+                        <React.Fragment key={m.id}>
+                          {renderMerchantLink(m)}
+                        </React.Fragment>
+                      ))
+                    )}
                   </div>
                 )}
               </CardContent>
