@@ -2758,6 +2758,7 @@ export default function LeaderboardExplorer({
                         const isPlaceCover =
                           isPlaceCategorySlug(preview.slug) &&
                           Boolean(item.thumbnail) &&
+                          !item.isLogoThumbnail &&
                           !isLikelyLogoImageUrl(item.thumbnail);
                         return (
                           <div key={item.id} className={styles.hubRow}>

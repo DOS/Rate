@@ -48,6 +48,8 @@ export interface ProductCardProps {
   readonly name: string;
   readonly brand: string;
   readonly thumbnail: string | null;
+  /** True when `thumbnail` is an official brand/chain logo (`metadata.image_source.kind === 'official_logo'`). */
+  readonly isLogoThumbnail?: boolean;
   /** Other stored images, tried in order when the thumbnail fails to load (DOS/Rate#2197). */
   readonly imageFallbacks?: readonly string[];
   /** Deprecated legacy meta tag prop (ignored; meta eyebrow removed in DOS/Rate#4649). */
@@ -164,6 +166,7 @@ export default function ProductCard({
   name,
   brand,
   thumbnail,
+  isLogoThumbnail = false,
   imageFallbacks,
   userScore,
   reviewCount,
@@ -219,9 +222,20 @@ export default function ProductCard({
   const safeExpertReviewCount = sanitizeProductCardCount(expertReviewCount);
   const safeSlug = sanitizeProductCardSlug(slug);
   const mediaTransitionName = buildProductMediaViewTransitionName(safeSlug);
-  const safeImageFallbacks =
+  const isPlaceCover =
+    isPlace &&
+    Boolean(thumbnail) &&
+    !isLogoThumbnail &&
+    !isLikelyLogoImageUrl(thumbnail);
+  const rawImageFallbacks =
     Array.isArray(imageFallbacks) && imageFallbacks.length > 0
-      ? imageFallbacks
+      ? isPlaceCover
+        ? imageFallbacks.filter((url) => !isLikelyLogoImageUrl(url))
+        : imageFallbacks
+      : undefined;
+  const safeImageFallbacks =
+    rawImageFallbacks && rawImageFallbacks.length > 0
+      ? rawImageFallbacks
       : undefined;
   const cardSizes = thumbnail
     ? deviceImageSizesForHeight(thumbnail, { phone: 148, other: 156 })
@@ -245,8 +259,6 @@ export default function ProductCard({
       ? normalizedCurrency
       : undefined;
 
-  const isPlaceCover =
-    isPlace && Boolean(thumbnail) && !isLikelyLogoImageUrl(thumbnail);
   const mediaLinkNode = (
     <IntentLink
       href={href}

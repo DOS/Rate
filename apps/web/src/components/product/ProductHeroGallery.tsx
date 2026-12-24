@@ -14,6 +14,8 @@ export interface ProductHeroGalleryProps {
   readonly fallback: React.ReactNode;
   readonly categorySlug?: string | null;
   readonly entityType?: string | null;
+  readonly hasOfficialLogo?: boolean;
+  readonly officialLogoUrl?: string | null;
   readonly zoomLabel: string;
   readonly closeLabel: string;
   readonly prevLabel?: string;
@@ -35,6 +37,8 @@ export default function ProductHeroGallery({
   fallback,
   categorySlug,
   entityType,
+  hasOfficialLogo = false,
+  officialLogoUrl,
   zoomLabel,
   closeLabel,
   prevLabel = 'Previous',
@@ -57,7 +61,16 @@ export default function ProductHeroGallery({
 
   const idx = activeIndex < images.length ? activeIndex : 0;
   const activeSrc = images[idx]!;
-  const isHeroCover = isCover && !isLikelyLogoImageUrl(activeSrc);
+  const isLogoSrc = (u: string): boolean =>
+    isLikelyLogoImageUrl(u) ||
+    (hasOfficialLogo && (!officialLogoUrl || u.trim() === officialLogoUrl));
+  const isHeroCover = isCover && !isLogoSrc(activeSrc);
+  const heroFallbacks =
+    idx === 0 && fallbackSrcs
+      ? isHeroCover
+        ? fallbackSrcs.filter((u) => !isLogoSrc(u))
+        : fallbackSrcs
+      : undefined;
   const multi = images.length > 1;
   const extra = images.length - MAX_THUMBS;
   const openAt = (i: number) => {
@@ -87,7 +100,7 @@ export default function ProductHeroGallery({
           aria-label={thumbLabelPrefix}
         >
           {images.slice(0, MAX_THUMBS).map((src, i) => {
-            const isThumbCover = isCover && !isLikelyLogoImageUrl(src);
+            const isThumbCover = isCover && !isLogoSrc(src);
             return (
               <button
                 key={src}
@@ -141,7 +154,7 @@ export default function ProductHeroGallery({
             srcSet={idx === 0 ? primarySrcSet : undefined}
             sizes={idx === 0 ? primarySizes : undefined}
             src={activeSrc}
-            fallbackSrcs={idx === 0 ? fallbackSrcs : undefined}
+            fallbackSrcs={heroFallbacks}
             alt={alt}
             width={350}
             height={350}

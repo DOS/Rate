@@ -84,6 +84,10 @@ import ImagePlaceholder from '@/components/elementary/ImagePlaceholder';
 import { loadPlacePhotoBridge } from '@/server/rate/place-photo-bridge-loader';
 import ProductImage from '@/components/elementary/ProductImage';
 import ProductHeroGallery from '@/components/product/ProductHeroGallery';
+import {
+  hasOfficialLogoImage,
+  officialLogoUrl,
+} from '@/lib/place-photo-bridge';
 import { collectProductGalleryImages } from '@/lib/product-gallery';
 import { formatBankTypeLabel } from '@/lib/bank-type-format';
 import {
@@ -2121,6 +2125,12 @@ export async function ProductDetailView({
       alt={displayName}
       categorySlug={categorySlug}
       entityType={product.entity_type}
+      {...(hasOfficialLogoImage(product.metadata)
+        ? {
+            hasOfficialLogo: true,
+            officialLogoUrl: officialLogoUrl(product.metadata),
+          }
+        : {})}
       zoomLabel={t('galleryZoomLabel')}
       closeLabel={t('galleryCloseLabel')}
       prevLabel={t('galleryPrevLabel')}

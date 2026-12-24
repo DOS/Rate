@@ -10,6 +10,7 @@ import { NextIntlClientProvider } from 'next-intl';
 import { EMPTY_RADAR_SIGNAL } from '@/lib/deal-radar';
 import { pickClientMessages } from '@/lib/client-messages';
 import type { LeaderboardHubCategoryPreview } from '@/lib/leaderboard-hub';
+import { isOfficialLogoUrl } from '@/lib/place-photo-bridge';
 import { isLikelyLogoImageUrl, isPlaceHeroCover } from '@/lib/product-gallery';
 import type { CanonicalCategorySlug } from '@/lib/rate-domain-shell';
 import ImagePlaceholder from '@/components/elementary/ImagePlaceholder';
@@ -378,7 +379,7 @@ describe('Place and hotel cover photo object-cover framing (DOS/Rate#4734)', () 
       assert.doesNotMatch(placeNoThumb, /is-place-cover/);
       assert.match(placeNoThumb, /rate-image-placeholder/);
 
-      // Place card whose thumbnail is an official logo (SVG or logo path) stays object-contain.
+      // Place card whose thumbnail is an official logo (SVG, logo/icon URL, or metadata marker) stays object-contain.
       assert.equal(isLikelyLogoImageUrl('/img/logos/highlands.png'), true);
       assert.equal(
         isLikelyLogoImageUrl('https://cdn.example.com/brand-logo.webp'),
@@ -388,9 +389,56 @@ describe('Place and hotel cover photo object-cover framing (DOS/Rate#4734)', () 
         isLikelyLogoImageUrl('https://cdn.example.com/mark.svg?v=1'),
         true
       );
+      // Pinned official logo URLs from set-official-logos.ts
+      for (const pinnedLogo of [
+        'https://thecoffeehouse.com/icon/tch-app-icon.png',
+        'https://starbucks.vn/assets/images/touch-icon-iphone4.png',
+        'https://vus.edu.vn/webroot/css/images/apple-touch-icon.png?v=2',
+        'https://shinhan.com.vn/public/themes/shinhan/img/2-apple-icon-180x180.png',
+        'https://westcoastinternational.com/wp-content/uploads/westcoast-logo1.png',
+      ]) {
+        assert.equal(
+          isLikelyLogoImageUrl(pinnedLogo),
+          true,
+          `Expected pinned importer logo URL to be detected as logo: ${pinnedLogo}`
+        );
+      }
       assert.equal(
         isLikelyLogoImageUrl('https://cdn.example.com/hotel-lobby.webp'),
         false
+      );
+
+      // Metadata-driven official_logo detection (authoritative even for opaque CDN URLs).
+      assert.equal(
+        isOfficialLogoUrl(
+          {
+            image_source: {
+              kind: 'official_logo',
+              url: 'https://cdn.example.com/opaque-id-123.png',
+            },
+          },
+          'https://cdn.example.com/opaque-id-123.png'
+        ),
+        true
+      );
+      assert.equal(
+        isOfficialLogoUrl(
+          {
+            image_source: {
+              kind: 'official_logo',
+              url: 'https://cdn.example.com/opaque-id-123.png',
+            },
+          },
+          'https://cdn.example.com/real-photo.jpg'
+        ),
+        false
+      );
+      assert.equal(
+        isOfficialLogoUrl(
+          { image_source: { kind: 'official_logo' } },
+          'https://cdn.example.com/anything.png'
+        ),
+        true
       );
 
       const placeLogoCard = renderCard({
@@ -401,6 +449,16 @@ describe('Place and hotel cover photo object-cover framing (DOS/Rate#4734)', () 
       assert.doesNotMatch(placeLogoCard, /is-place-cover/);
       assert.match(placeLogoCard, /<img\b[^>]*class="object-contain"[^>]*>/);
       assert.doesNotMatch(placeLogoCard, /object-cover/);
+
+      const opaqueLogoCard = renderCard({
+        categoryPath: '/cafes',
+        thumbnail: 'https://cdn.example.com/opaque-12345.png',
+        isLogoThumbnail: true,
+      });
+      assert.match(opaqueLogoCard, /class="rate-product-card-media-link"/);
+      assert.doesNotMatch(opaqueLogoCard, /is-place-cover/);
+      assert.match(opaqueLogoCard, /<img\b[^>]*class="object-contain"[^>]*>/);
+      assert.doesNotMatch(opaqueLogoCard, /object-cover/);
 
       // Hardware and organization cards stay object-contain.
       for (const slug of ['smartphones', 'laptops', 'banks'] as const) {
@@ -501,7 +559,7 @@ describe('Place and hotel cover photo object-cover framing (DOS/Rate#4734)', () 
       }
     }
 
-    // Logo image inside a place gallery stays object-contain (never cropped).
+    // Logo image inside a place gallery stays object-contain (both URL heuristic and metadata marker).
     const placeLogoGallery = renderToStaticMarkup(
       React.createElement(ProductHeroGallery, {
         images: ['https://cdn.example.com/logos/chain-logo.svg'],
@@ -519,6 +577,26 @@ describe('Place and hotel cover photo object-cover framing (DOS/Rate#4734)', () 
     assert.match(placeLogoGallery, /rate-pdv-media[^"]*is-studio/);
     assert.doesNotMatch(placeLogoGallery, /is-cover/);
     assert.doesNotMatch(placeLogoGallery, /object-cover/);
+
+    const opaqueMetadataLogoGallery = renderToStaticMarkup(
+      React.createElement(ProductHeroGallery, {
+        images: ['https://cdn.example.com/opaque-brand-asset.png'],
+        alt: 'Branch Logo',
+        fallback: React.createElement(ImagePlaceholder, {
+          category: 'bank-branches',
+          size: 'lg',
+        }),
+        categorySlug: 'bank-branches',
+        hasOfficialLogo: true,
+        officialLogoUrl: 'https://cdn.example.com/opaque-brand-asset.png',
+        zoomLabel: 'Zoom',
+        closeLabel: 'Close',
+        thumbLabelPrefix: 'Photo',
+      })
+    );
+    assert.match(opaqueMetadataLogoGallery, /rate-pdv-media[^"]*is-studio/);
+    assert.doesNotMatch(opaqueMetadataLogoGallery, /is-cover/);
+    assert.doesNotMatch(opaqueMetadataLogoGallery, /object-cover/);
 
     for (const hardwareSlug of ['smartphones', 'laptops'] as const) {
       const html = renderGallery({ categorySlug: hardwareSlug });

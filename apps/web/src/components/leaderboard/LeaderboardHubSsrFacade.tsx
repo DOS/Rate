@@ -564,6 +564,7 @@ export default function LeaderboardHubSsrFacade({
                     const isPlaceCover =
                       isPlaceCategorySlug(preview.slug) &&
                       Boolean(item.thumbnail) &&
+                      !item.isLogoThumbnail &&
                       !isLikelyLogoImageUrl(item.thumbnail);
                     return (
                       <div
