@@ -2006,7 +2006,12 @@ export default function MerchantDirectoryExplorer({
             </div>
 
             <div className="flex flex-wrap items-center gap-[8px]">
-              <span className="text-[13px] text-fg-secondary">
+              <span
+                role="status"
+                aria-live="polite"
+                aria-atomic="true"
+                className="text-[13px] text-fg-secondary"
+              >
                 {labels.showingCount}{' '}
                 <strong className="text-fg-primary">
                   {isCuratedPreview

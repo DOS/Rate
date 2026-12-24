@@ -2472,11 +2472,16 @@ export function buildBreadcrumbListNode(
   };
 }
 
+const DEFAULT_DEVELOPERS_SPEAKABLE_SELECTORS = [
+  'h1',
+  '[data-testid="developers-hero-subtitle"]',
+] as const;
+
 /**
  * Build Schema.org `@graph` JSON-LD for `/developers` combining
- * `BreadcrumbList`, `WebPage` (`@id: <canonical>#webpage`, `mainEntity` -> `#webapi`),
- * and `WebAPI` (`@id: <canonical>#webapi`) without nested `@context`
- * (DOS/Rate#2695, #4073).
+ * `BreadcrumbList`, `WebPage` (`@id: <canonical>#webpage`, `mainEntity` -> `#webapi`,
+ * `SpeakableSpecification`), and `WebAPI` (`@id: <canonical>#webapi`) without
+ * nested `@context` (DOS/Rate#2695, #4073, #4785).
  */
 export function developersWebApiJsonLd(options: {
   readonly locale: string;
@@ -2484,6 +2489,7 @@ export function developersWebApiJsonLd(options: {
   readonly description: string;
   readonly homeLabel: string;
   readonly developersLabel: string;
+  readonly speakableSelectors?: readonly string[] | null;
 }) {
   const record = isPlainOrDelegatedRecord(options) ? options : null;
   const rawLocale = record ? ownProp(record, 'locale') : undefined;
@@ -2492,6 +2498,17 @@ export function developersWebApiJsonLd(options: {
   const rawDevelopersLabel = record
     ? ownProp(record, 'developersLabel')
     : undefined;
+  const rawSpeakable = record
+    ? ownProp(record, 'speakableSelectors')
+    : undefined;
+  const speakable: SpeakableSpecificationNode = buildSpeakableSpecification(
+    rawSpeakable !== undefined && rawSpeakable !== null
+      ? (rawSpeakable as readonly string[])
+      : DEFAULT_DEVELOPERS_SPEAKABLE_SELECTORS
+  ) ?? {
+    '@type': 'SpeakableSpecification',
+    cssSelector: ['h1'],
+  };
   const canonicalUrl = `${SITE_URL}/developers`;
   const webPageId = `${canonicalUrl}#webpage`;
   const webApiId = `${canonicalUrl}#webapi`;
@@ -2529,6 +2546,7 @@ export function developersWebApiJsonLd(options: {
       ? { breadcrumb: { '@id': breadcrumb['@id'] } }
       : {}),
     mainEntity: { '@id': webApiId },
+    speakable,
   };
   const webApiNode = {
     '@type': 'WebAPI' as const,
@@ -2791,6 +2809,12 @@ export interface MerchantListingsItemListJsonLdNode extends SummaryItemListNode 
   readonly isPartOf: { readonly '@id': string };
 }
 
+const DEFAULT_MERCHANT_DETAIL_SPEAKABLE_SELECTORS = [
+  'h1',
+  '[data-testid="merchant-review-summary"]',
+  '[data-testid="merchant-trust-label"]',
+] as const;
+
 export interface MerchantDetailJsonLdInput {
   readonly id: string;
   readonly locale?: string | null;
@@ -2806,15 +2830,17 @@ export interface MerchantDetailJsonLdInput {
   readonly recentReviews?: readonly JsonLdReviewInput[] | null;
   readonly reviews?: readonly JsonLdReviewInput[] | null;
   readonly listings?: readonly SummaryItemListInputItem[] | null;
+  readonly speakableSelectors?: readonly string[] | null;
 }
 
 /**
  * Build Schema.org `@graph` JSON-LD for a merchant profile page combining
  * `BreadcrumbList`, `ProfilePage` (`@id: <canonical>#webpage`, `inLanguage`,
- * `isPartOf` -> `#website`, `publisher` -> `#organization`, `mainEntity` -> `#store`),
- * hardened `OnlineStore` (`@id: <canonical>#store`), and an optional `#1059`
- * summary `ItemList` (`@id: <canonical>#listings`) linking up to 15 canonical
- * internal product URLs (DOS/Rate#2714, #2989, #3763, #4118, #4126).
+ * `isPartOf` -> `#website`, `publisher` -> `#organization`, `mainEntity` -> `#store`,
+ * `SpeakableSpecification`), hardened `OnlineStore` (`@id: <canonical>#store`),
+ * and an optional `#1059` summary `ItemList` (`@id: <canonical>#listings`)
+ * linking up to 15 canonical internal product URLs
+ * (DOS/Rate#2714, #2989, #3763, #4118, #4126, #4785).
  */
 export function buildMerchantDetailJsonLd(input: MerchantDetailJsonLdInput) {
   const record = isPlainOrDelegatedRecord(input) ? input : null;
@@ -2899,6 +2925,18 @@ export function buildMerchantDetailJsonLd(input: MerchantDetailJsonLdInput) {
     canonicalUrl
   );
 
+  const rawSpeakable = record
+    ? ownProp(record, 'speakableSelectors')
+    : undefined;
+  const speakable: SpeakableSpecificationNode = buildSpeakableSpecification(
+    rawSpeakable !== undefined && rawSpeakable !== null
+      ? (rawSpeakable as readonly string[])
+      : DEFAULT_MERCHANT_DETAIL_SPEAKABLE_SELECTORS
+  ) ?? {
+    '@type': 'SpeakableSpecification',
+    cssSelector: ['h1'],
+  };
+
   const webPageId = `${canonicalUrl}#webpage`;
   const storeId = `${canonicalUrl}#store`;
   const profilePageNode = {
@@ -2914,6 +2952,7 @@ export function buildMerchantDetailJsonLd(input: MerchantDetailJsonLdInput) {
       ? { breadcrumb: { '@id': breadcrumb['@id'] } }
       : {}),
     mainEntity: { '@id': storeId },
+    speakable,
   };
 
   const onlineStoreNode = {

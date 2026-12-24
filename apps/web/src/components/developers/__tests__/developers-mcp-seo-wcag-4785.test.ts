@@ -1,0 +1,351 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { describe, it } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { NextIntlClientProvider } from 'next-intl';
+import enMessages from '../../../../locales/en.json';
+import viMessages from '../../../../locales/vi.json';
+import {
+  pickClientMessages,
+  pickClientMessagesDelta,
+} from '../../../lib/client-messages';
+import {
+  SITE_URL,
+  buildMerchantDetailJsonLd,
+  developersWebApiJsonLd,
+} from '../../../lib/seo';
+import ClientMessagesDeltaProvider from '../../providers/ClientMessagesDeltaProvider';
+import ApiPlaygroundClient, {
+  clearPlaygroundTimer,
+  formatPlaygroundResponseAnnouncement,
+  schedulePlaygroundAnnouncement,
+} from '../ApiPlaygroundClient';
+
+const here = dirname(fileURLToPath(import.meta.url));
+const webSrcDir = join(here, '..', '..', '..');
+
+const IntlProvider = NextIntlClientProvider as React.ComponentType<{
+  readonly locale: string;
+  readonly messages: Record<string, unknown>;
+  readonly timeZone: string;
+  readonly children?: React.ReactNode;
+}>;
+
+const CATALOGS = {
+  en: enMessages as unknown as Record<string, unknown>,
+  vi: viMessages as unknown as Record<string, unknown>,
+} as const;
+
+describe('/developers & /mcp SEO, Speakable, WCAG 2.2 AA, and live region (DOS/Rate#4785)', () => {
+  it('adds SpeakableSpecification with hostile-selector fallback to developersWebApiJsonLd and buildMerchantDetailJsonLd', () => {
+    const devDoc = developersWebApiJsonLd({
+      locale: 'vi',
+      name: 'Rate API & Rate MCP Server',
+      description: 'Public Open-Core REST API and MCP documentation.',
+      homeLabel: 'Trang chủ',
+      developersLabel: 'API',
+    });
+    const devWebPage = devDoc['@graph'][1] as Record<string, unknown>;
+    assert.deepEqual(devWebPage.speakable, {
+      '@type': 'SpeakableSpecification',
+      cssSelector: ['h1', '[data-testid="developers-hero-subtitle"]'],
+    });
+
+    const devHostile = developersWebApiJsonLd({
+      locale: 'en',
+      name: 'Rate API',
+      description: 'Docs',
+      homeLabel: 'Home',
+      developersLabel: 'API',
+      speakableSelectors: ['<script>alert(1)</script>', 'body > *'],
+    });
+    assert.deepEqual(
+      (devHostile['@graph'][1] as Record<string, unknown>).speakable,
+      {
+        '@type': 'SpeakableSpecification',
+        cssSelector: ['h1'],
+      }
+    );
+
+    const merchantDoc = buildMerchantDetailJsonLd({
+      id: 'cellphones-official',
+      locale: 'en',
+      name: 'CellphoneS Official',
+      homeLabel: 'Home',
+      merchantsLabel: 'Merchants',
+    });
+    const merchantProfilePage = merchantDoc['@graph'][1] as Record<
+      string,
+      unknown
+    >;
+    assert.deepEqual(merchantProfilePage.speakable, {
+      '@type': 'SpeakableSpecification',
+      cssSelector: [
+        'h1',
+        '[data-testid="merchant-review-summary"]',
+        '[data-testid="merchant-trust-label"]',
+      ],
+    });
+
+    const merchantHostile = buildMerchantDetailJsonLd({
+      id: 'cellphones-official',
+      locale: 'vi',
+      name: 'CellphoneS',
+      homeLabel: 'Trang chủ',
+      merchantsLabel: 'Cửa hàng',
+      speakableSelectors: ['div:has(> script)', ''],
+    });
+    assert.deepEqual(
+      (merchantHostile['@graph'][1] as Record<string, unknown>).speakable,
+      {
+        '@type': 'SpeakableSpecification',
+        cssSelector: ['h1'],
+      }
+    );
+  });
+
+  it('hardens /developers with visible breadcrumb, endpoints TableCaption, Speakable hero target, and 44px mobile CTAs', () => {
+    const src = readFileSync(
+      join(webSrcDir, 'app/[locale]/developers/page.tsx'),
+      'utf8'
+    );
+
+    // Visible <nav> breadcrumb matching BreadcrumbList JSON-LD
+    const navMatch = src.match(
+      /<nav[\s\S]*?data-testid="breadcrumb"[\s\S]*?<\/nav>/
+    );
+    assert.ok(
+      navMatch,
+      'developers/page.tsx must render visible <nav data-testid="breadcrumb">'
+    );
+    const nav = navMatch[0];
+    assert.match(nav, /aria-label=\{policyCopy\.breadcrumbAriaLabel\}/);
+    assert.match(nav, /<ol\b/);
+    assert.match(nav, /<IntentLink[\s\S]*?href="\/"/);
+    assert.match(nav, /\{tNav\('home'\)\}/);
+    assert.match(nav, /aria-current="page"/);
+    assert.match(nav, /\{tNav\('developers'\)\}/);
+
+    // Hero Speakable target
+    assert.match(src, /data-testid="developers-hero-subtitle"/);
+
+    // Endpoints TableCaption sr-only
+    assert.match(
+      src,
+      /<TableCaption\s+className="sr-only">\s*\{t\('endpointsTitle'\)\}\s*<\/TableCaption>/
+    );
+
+    // All 4 Hero and 3 MCP Quickstart size="sm" CTAs have min-h-[44px] and sm:min-h-9
+    const smButtons = [...src.matchAll(/<Button[\s\S]*?\bsize="sm"[\s\S]*?>/g)];
+    assert.equal(
+      smButtons.length,
+      7,
+      'developers/page.tsx should have 7 size="sm" CTA buttons'
+    );
+    for (const match of smButtons) {
+      assert.match(
+        match[0],
+        /\bmin-h-\[44px\](?=[\s"])/,
+        'every size="sm" CTA on /developers must enforce min-h-[44px] on mobile'
+      );
+      assert.match(
+        match[0],
+        /\bsm:min-h-9\b/,
+        'every size="sm" CTA on /developers must set sm:min-h-9 on desktop'
+      );
+    }
+
+    // Strict typography & brand guards
+    assert.doesNotMatch(src, /[\u2013\u2014]|&[mn]dash;/i);
+    assert.doesNotMatch(src, /\bDOS Labs\b/i);
+  });
+
+  it('hardens /mcp with #organization JSON-LD linking, SpeakableSpecification, visible breadcrumb, and 44px mobile CTAs/Discovery links', () => {
+    const src = readFileSync(
+      join(webSrcDir, 'app/[locale]/mcp/page.tsx'),
+      'utf8'
+    );
+
+    // JSON-LD graph linking to #organization and SpeakableSpecification
+    assert.match(
+      src,
+      /publisher:\s*\{\s*'@id':\s*`\$\{SITE_URL\}\/#organization`\s*\}/
+    );
+    assert.match(
+      src,
+      /provider:\s*\{\s*'@id':\s*`\$\{SITE_URL\}\/#organization`\s*\}/
+    );
+    assert.equal(
+      src.includes("'@type': 'Organization'"),
+      false,
+      'mcp/page.tsx must not embed duplicate inline Organization in WebAPI.provider'
+    );
+    assert.match(
+      src,
+      /buildSpeakableSpecification\(\[\s*'h1',\s*'\[data-testid="mcp-hero-subtitle"\]',?\s*\]\)/
+    );
+    assert.match(src, /data-testid="mcp-hero-subtitle"/);
+
+    // Visible <nav> breadcrumb matching BreadcrumbList JSON-LD
+    const navMatch = src.match(
+      /<nav[\s\S]*?data-testid="breadcrumb"[\s\S]*?<\/nav>/
+    );
+    assert.ok(
+      navMatch,
+      'mcp/page.tsx must render visible <nav data-testid="breadcrumb">'
+    );
+    const nav = navMatch[0];
+    assert.match(nav, /aria-label=\{copy\.breadcrumbAriaLabel\}/);
+    assert.match(nav, /<ol\b/);
+    assert.match(nav, /<IntentLink[\s\S]*?href="\/"/);
+    assert.match(nav, /\{tNav\('home'\)\}/);
+    assert.match(nav, /aria-current="page"/);
+    assert.match(nav, /\{copy\.breadcrumbMcp\}/);
+
+    // All 6 Hero + Quickstart size="sm" CTAs have min-h-[44px] and sm:min-h-9
+    const smButtons = [...src.matchAll(/<Button[\s\S]*?\bsize="sm"[\s\S]*?>/g)];
+    assert.equal(
+      smButtons.length,
+      6,
+      'mcp/page.tsx should have 6 size="sm" CTA buttons'
+    );
+    for (const match of smButtons) {
+      assert.match(match[0], /\bmin-h-\[44px\](?=[\s"])/);
+      assert.match(match[0], /\bsm:min-h-9\b/);
+    }
+
+    // All 9 Discovery links have min-h-[44px] and sm:min-h-9
+    const discoverySection = src.slice(src.indexOf('id="discovery"'));
+    const discoveryLinks = [
+      ...discoverySection.matchAll(/<(?:a|IntentLink)\b[\s\S]*?>/g),
+    ];
+    assert.equal(
+      discoveryLinks.length,
+      9,
+      'mcp/page.tsx discovery section should have 9 links'
+    );
+    for (const match of discoveryLinks) {
+      assert.match(match[0], /\bmin-h-\[44px\](?=[\s"])/);
+      assert.match(match[0], /\bsm:min-h-9\b/);
+    }
+
+    // Strict typography & brand guards
+    assert.doesNotMatch(src, /[\u2013\u2014]|&[mn]dash;/i);
+    assert.doesNotMatch(src, /\bDOS Labs\b/i);
+    assert.equal(SITE_URL, 'https://rate.vn', 'SITE_URL constant sanity check');
+  });
+
+  it('renders ApiPlaygroundClient with slimmed delta and persistent polite live region with clean timer lifecycle', async () => {
+    const playgroundSrc = readFileSync(
+      join(webSrcDir, 'components/developers/ApiPlaygroundClient.tsx'),
+      'utf8'
+    );
+
+    // Renders cleanly on both en and vi using ONLY shared + developers delta (proves zero missing keys)
+    for (const locale of ['en', 'vi'] as const) {
+      const catalog = CATALOGS[locale];
+      const shared = pickClientMessages(catalog, 'shared');
+      const delta = pickClientMessagesDelta(catalog, 'developers');
+      const html = renderToStaticMarkup(
+        React.createElement(
+          IntlProvider,
+          { locale, messages: shared, timeZone: 'Asia/Ho_Chi_Minh' },
+          React.createElement(
+            ClientMessagesDeltaProvider,
+            { messages: delta },
+            React.createElement(ApiPlaygroundClient)
+          )
+        )
+      );
+      assert.ok(
+        html.includes(
+          'role="status" aria-live="polite" aria-atomic="true" class="sr-only" data-testid="api-playground-status"></div>'
+        ),
+        `${locale}: ApiPlaygroundClient must persistently render empty polite status live region`
+      );
+      assert.doesNotMatch(html, /[\u2013\u2014]|&[mn]dash;/i);
+    }
+
+    // Pure announcement formatting helper
+    assert.equal(
+      formatPlaygroundResponseAnnouncement({
+        statusCode: null,
+        latencyMs: 42,
+        locale: 'en',
+        responseTitle: 'JSON response',
+      }),
+      ''
+    );
+    assert.equal(
+      formatPlaygroundResponseAnnouncement({
+        statusCode: 200,
+        latencyMs: 42,
+        locale: 'en',
+        responseTitle: 'JSON response',
+      }),
+      'JSON response: HTTP 200 (42 ms)'
+    );
+    assert.equal(
+      formatPlaygroundResponseAnnouncement({
+        statusCode: 400,
+        latencyMs: null,
+        locale: 'vi',
+        responseTitle: 'JSON trả về',
+      }),
+      'JSON trả về: HTTP 400'
+    );
+
+    // Timer lifecycle: schedules, resets after delay, and respects mountedRef unmount guard
+    const messages: string[] = [];
+    const timerRef: { current: ReturnType<typeof setTimeout> | null } = {
+      current: null,
+    };
+    const mountedRef = { current: true };
+    schedulePlaygroundAnnouncement(
+      timerRef,
+      (msg) => messages.push(msg),
+      'Copied JSON',
+      15,
+      mountedRef
+    );
+    assert.deepEqual(messages, ['Copied JSON']);
+    assert.notEqual(timerRef.current, null);
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    assert.deepEqual(messages, ['Copied JSON', '']);
+    assert.equal(timerRef.current, null);
+
+    // Unmount guard prevents setState when unmounted
+    mountedRef.current = false;
+    schedulePlaygroundAnnouncement(
+      timerRef,
+      (msg) => messages.push(msg),
+      'Ignored after unmount',
+      15,
+      mountedRef
+    );
+    assert.deepEqual(messages, ['Copied JSON', '']);
+    assert.equal(timerRef.current, null);
+    clearPlaygroundTimer(timerRef);
+
+    // Verify all 4 copy actions, live response, and unmount cleanup are wired
+    assert.match(
+      playgroundSrc,
+      /clearPlaygroundTimer\(liveAnnouncementTimerRef\)/
+    );
+    assert.match(playgroundSrc, /formatPlaygroundResponseAnnouncement\(/);
+    const announcementCalls = [
+      ...playgroundSrc.matchAll(
+        /(?<!function\s)schedulePlaygroundAnnouncement\(/g
+      ),
+    ];
+    assert.equal(
+      announcementCalls.length,
+      5,
+      'ApiPlaygroundClient must call schedulePlaygroundAnnouncement for all 4 copy confirmations and live response'
+    );
+    assert.doesNotMatch(playgroundSrc, /[\u2013\u2014]|&[mn]dash;/i);
+  });
+});

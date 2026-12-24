@@ -875,8 +875,9 @@ async function main() {
         `${locale}: compact catalog hero must not render .rate-eyebrow`
       );
       assert.ok(
-        heroMarkup.includes('min-h-[24px]'),
-        `${locale}: catalog hero breadcrumb link must keep 24px touch target`
+        heroMarkup.includes('min-h-[44px]') &&
+          heroMarkup.includes('sm:min-h-0'),
+        `${locale}: catalog hero breadcrumb link must enforce 44px mobile touch target with sm:min-h-0`
       );
       assert.ok(
         heroMarkup.includes('<ol class="m-[0px]!'),
@@ -935,6 +936,10 @@ async function main() {
       });
       assert.deepEqual(collectionPageNode.publisher, {
         '@id': 'https://rate.vn/#organization',
+      });
+      assert.deepEqual(collectionPageNode.speakable, {
+        '@type': 'SpeakableSpecification',
+        cssSelector: ['h1', '[data-testid="catalog-hero-stats"]'],
       });
       assert.deepEqual(collectionPageNode.mainEntity, {
         '@id': 'https://rate.vn/smartphones?page=2#itemlist',

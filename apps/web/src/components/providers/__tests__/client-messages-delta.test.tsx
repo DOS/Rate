@@ -10,7 +10,9 @@ import enMessages from '../../../../locales/en.json';
 import viMessages from '../../../../locales/vi.json';
 import {
   DEALS_SERVER_ONLY_KEYS,
+  DEVELOPERS_CLIENT_KEYS,
   LEADERBOARD_SERVER_ONLY_KEYS,
+  MERCHANTS_DIRECTORY_CLIENT_KEYS,
   pickClientMessages,
   pickClientMessagesDelta,
   type ClientMessageScope,
@@ -72,6 +74,46 @@ function LeaderboardConsumerProbe() {
       'span',
       { 'data-probe': 'lb-hub-btn' },
       tLb('hubViewFullBtn')
+    )
+  );
+}
+
+function DevelopersConsumerProbe() {
+  const tNav = useTranslations('rate.nav');
+  const tDev = useTranslations('developers');
+  return React.createElement(
+    'div',
+    null,
+    React.createElement('span', { 'data-probe': 'nav-home' }, tNav('home')),
+    React.createElement(
+      'span',
+      { 'data-probe': 'dev-pg-title' },
+      tDev('pgHeaderTitle')
+    ),
+    React.createElement(
+      'span',
+      { 'data-probe': 'dev-pg-run' },
+      tDev('pgRunBtn')
+    )
+  );
+}
+
+function MerchantsConsumerProbe() {
+  const tNav = useTranslations('rate.nav');
+  const tMerch = useTranslations('merchants');
+  return React.createElement(
+    'div',
+    null,
+    React.createElement('span', { 'data-probe': 'nav-home' }, tNav('home')),
+    React.createElement(
+      'span',
+      { 'data-probe': 'merch-search' },
+      tMerch('searchPlaceholder')
+    ),
+    React.createElement(
+      'span',
+      { 'data-probe': 'merch-safe' },
+      tMerch('verifiedSafeBadge')
     )
   );
 }
@@ -208,16 +250,105 @@ describe('ClientMessagesDeltaProvider & mergeClientMessageDelta (DOS/Rate#4765)'
     }
   });
 
+  it('prunes server-only keys for developers and merchants deltas with >= 28 KB combined savings (DOS/Rate#4785)', () => {
+    for (const locale of ['en', 'vi'] as const) {
+      const catalog = CATALOGS[locale];
+      const shared = pickClientMessages(catalog, 'shared');
+      let combinedNamespaceSavings = 0;
+
+      for (const [scope, allowKeys] of [
+        ['developers', DEVELOPERS_CLIENT_KEYS],
+        ['merchants', MERCHANTS_DIRECTORY_CLIENT_KEYS],
+      ] as const) {
+        const legacy = pickClientMessages(catalog, scope);
+        const delta = pickClientMessagesDelta(catalog, scope);
+        const legacyNs = legacy[scope] as Record<string, unknown>;
+        const deltaNs = delta[scope] as Record<string, unknown>;
+        const legacyNsBytes = Buffer.byteLength(
+          JSON.stringify(legacyNs),
+          'utf8'
+        );
+        const deltaNsBytes = Buffer.byteLength(JSON.stringify(deltaNs), 'utf8');
+        combinedNamespaceSavings += legacyNsBytes - deltaNsBytes;
+
+        for (const sharedNs of [
+          'rate',
+          'errors',
+          'compare',
+          'watchlist',
+          'starRating',
+        ]) {
+          assert.equal(
+            Object.hasOwn(delta, sharedNs),
+            false,
+            `${locale}/${scope}: delta must omit shared namespace ${sharedNs}`
+          );
+        }
+
+        const merged = mergeClientMessageDelta(shared, delta);
+        const mergedScopeNs = merged[scope] as Record<string, unknown>;
+        for (const [k, v] of Object.entries(legacyNs)) {
+          if (allowKeys.has(k)) {
+            assert.deepEqual(
+              mergedScopeNs[k],
+              v,
+              `${locale}/${scope}: allowlisted client key ${k} must match legacy`
+            );
+          } else {
+            assert.equal(
+              Object.hasOwn(mergedScopeNs, k),
+              false,
+              `${locale}/${scope}: non-client key ${k} must stay off client`
+            );
+          }
+        }
+      }
+
+      assert.ok(
+        combinedNamespaceSavings >= (locale === 'vi' ? 32_000 : 27_500),
+        `${locale}: expected >= ${locale === 'vi' ? '32' : '27.5'} KB combined developers+merchants savings, got ${combinedNamespaceSavings} B`
+      );
+
+      const devHtml = renderToStaticMarkup(
+        React.createElement(
+          IntlProvider,
+          { locale, messages: shared, timeZone: 'Asia/Ho_Chi_Minh' },
+          React.createElement(
+            ClientMessagesDeltaProvider,
+            { messages: pickClientMessagesDelta(catalog, 'developers') },
+            React.createElement(DevelopersConsumerProbe)
+          )
+        )
+      );
+      assert.match(devHtml, /data-probe="nav-home">[^<]+</);
+      assert.match(devHtml, /data-probe="dev-pg-title">[^<]+</);
+      assert.match(devHtml, /data-probe="dev-pg-run">[^<]+</);
+
+      const merchHtml = renderToStaticMarkup(
+        React.createElement(
+          IntlProvider,
+          { locale, messages: shared, timeZone: 'Asia/Ho_Chi_Minh' },
+          React.createElement(
+            ClientMessagesDeltaProvider,
+            { messages: pickClientMessagesDelta(catalog, 'merchants') },
+            React.createElement(MerchantsConsumerProbe)
+          )
+        )
+      );
+      assert.match(merchHtml, /data-probe="nav-home">[^<]+</);
+      assert.match(merchHtml, /data-probe="merch-search">[^<]+</);
+      assert.match(merchHtml, /data-probe="merch-safe">[^<]+</);
+    }
+  });
+
   it('reconstructs exact legacy parity for all other route scopes when merged onto shared', () => {
     const otherScopes: readonly ClientMessageScope[] = [
       'rewards',
       'requests',
       'reviewers',
       'auth',
-      'merchants',
       'merchantProfile',
       'watchlist',
-      'developers',
       'emailPreferences',
       'emailUnsubscribed',
       'contact',

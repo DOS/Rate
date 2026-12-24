@@ -311,14 +311,14 @@ export default function CategoriesDirectoryClient({
               onChange={(e) => handleQueryChange(e.target.value)}
               placeholder={copy.searchPlaceholder}
               autoComplete="off"
-              className="w-full rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-[var(--rate-input-border)] bg-[var(--rate-bg-surface)] py-[9px] pr-[36px] pl-[36px] text-[14px] text-fg-primary placeholder:text-fg-muted focus-visible:outline-[2px] focus-visible:outline-offset-[2px] focus-visible:outline-[var(--rate-focus-ring)] [&::-webkit-search-cancel-button]:hidden"
+              className="min-h-[44px] w-full rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-[var(--rate-input-border)] bg-[var(--rate-bg-surface)] py-[9px] pr-[48px] pl-[36px] text-[14px] text-fg-primary placeholder:text-fg-muted focus-visible:outline-[2px] focus-visible:outline-offset-[2px] focus-visible:outline-[var(--rate-focus-ring)] sm:min-h-0 sm:pr-[36px] [&::-webkit-search-cancel-button]:hidden"
             />
             {query ? (
               <button
                 type="button"
                 aria-label={copy.clearSearchAria}
                 onClick={clearSearch}
-                className="absolute top-1/2 right-[8px] inline-flex h-[28px] w-[28px] -translate-y-1/2 items-center justify-center rounded-[6px] border-0 bg-transparent text-fg-muted hover:bg-[var(--rate-bg-elevated)] hover:text-fg-primary"
+                className="absolute top-1/2 right-[0px] inline-flex min-h-[44px] min-w-[44px] -translate-y-1/2 cursor-pointer items-center justify-center rounded-[6px] border-0 bg-transparent text-fg-muted hover:bg-[var(--rate-bg-elevated)] hover:text-fg-primary focus-visible:outline-[2px] focus-visible:outline-offset-[2px] focus-visible:outline-[var(--rate-focus-ring)] sm:right-[8px] sm:h-[28px] sm:w-[28px] sm:min-h-0 sm:min-w-0"
               >
                 <CategorySpriteIcon
                   name="x"
@@ -417,6 +417,7 @@ export default function CategoriesDirectoryClient({
           <Button
             variant="primary"
             size="sm"
+            className="min-h-[44px] sm:min-h-9"
             data-categories-reset="true"
             onClick={resetFilters}
           >

@@ -132,7 +132,7 @@ export default function CategoriesDirectorySsrFacade({
               maxLength={MAX_CATEGORIES_QUERY_LENGTH}
               placeholder={copy.searchPlaceholder}
               autoComplete="off"
-              className="w-full rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-[var(--rate-input-border)] bg-[var(--rate-bg-surface)] py-[9px] pr-[36px] pl-[36px] text-[14px] text-fg-primary placeholder:text-fg-muted focus-visible:outline-[2px] focus-visible:outline-offset-[2px] focus-visible:outline-[var(--rate-focus-ring)] [&::-webkit-search-cancel-button]:hidden"
+              className="min-h-[44px] w-full rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-[var(--rate-input-border)] bg-[var(--rate-bg-surface)] py-[9px] pr-[48px] pl-[36px] text-[14px] text-fg-primary placeholder:text-fg-muted focus-visible:outline-[2px] focus-visible:outline-offset-[2px] focus-visible:outline-[var(--rate-focus-ring)] sm:min-h-0 sm:pr-[36px] [&::-webkit-search-cancel-button]:hidden"
             />
           </div>
 
@@ -198,7 +198,12 @@ export default function CategoriesDirectorySsrFacade({
           <p className="mb-[16px]! max-w-[440px] text-[14px] text-fg-secondary!">
             {copy.emptyDesc}
           </p>
-          <Button variant="primary" size="sm" data-categories-reset="true">
+          <Button
+            variant="primary"
+            size="sm"
+            className="min-h-[44px] sm:min-h-9"
+            data-categories-reset="true"
+          >
             {copy.resetFilters}
           </Button>
         </div>
