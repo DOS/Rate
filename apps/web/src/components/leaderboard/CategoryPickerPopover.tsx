@@ -258,7 +258,7 @@ export default function CategoryPickerPopover({
                   onChange={(e) => setQuery(e.target.value)}
                   placeholder={copy.searchPlaceholder}
                   aria-label={copy.searchPlaceholder}
-                  className={`min-h-9 placeholder:text-fg-muted! ${styles.searchInput}`}
+                  className={`min-h-[44px] placeholder:text-fg-muted! sm:min-h-9 ${styles.searchInput}`}
                   data-testid="category-picker-search"
                 />
               </div>
@@ -296,6 +296,7 @@ export default function CategoryPickerPopover({
                           activeCategory === null ? 'primary' : 'outline'
                         }
                         size="sm"
+                        className="min-h-[44px] sm:min-h-9"
                         aria-current={
                           activeCategory === null ? 'true' : undefined
                         }

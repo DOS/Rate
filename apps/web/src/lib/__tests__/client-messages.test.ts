@@ -2,7 +2,13 @@ import assert from 'node:assert/strict';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { CLIENT_MESSAGE_SCOPES, pickClientMessages } from '../client-messages';
+import {
+  CLIENT_MESSAGE_SCOPES,
+  DEALS_SERVER_ONLY_KEYS,
+  LEADERBOARD_SERVER_ONLY_KEYS,
+  pickClientMessages,
+  pickClientMessagesDelta,
+} from '../client-messages';
 import {
   buildRadarIndex,
   getRadarSignal,
@@ -364,6 +370,101 @@ function main() {
     { limit: 999_999, query: 'iphone\u0000' }
   );
   assert.equal(ranked.length, 1);
+
+  // pickClientMessagesDelta subtracts CLIENT_MESSAGE_SCOPES.shared and omits
+  // verified server-only keys for deals and leaderboard (DOS/Rate#4765).
+  const vi = JSON.parse(
+    readFileSync(new URL('../../../locales/vi.json', import.meta.url), 'utf8')
+  ) as Record<string, Record<string, unknown>>;
+
+  assert.deepEqual(pickClientMessagesDelta(en, 'shared'), {});
+  assert.deepEqual(
+    pickClientMessagesDelta(
+      null as unknown as Record<string, unknown>,
+      'deals'
+    ),
+    {}
+  );
+  assert.deepEqual(pickClientMessagesDelta(en, 'constructor' as never), {});
+
+  for (const [localeName, catalog] of [
+    ['en', en],
+    ['vi', vi],
+  ] as const) {
+    for (const scope of ['deals', 'leaderboard'] as const) {
+      const legacy = pickClientMessages(catalog, scope);
+      const delta = pickClientMessagesDelta(catalog, scope);
+      const legacyBytes = Buffer.byteLength(JSON.stringify(legacy), 'utf8');
+      const deltaBytes = Buffer.byteLength(JSON.stringify(delta), 'utf8');
+      assert.ok(
+        legacyBytes - deltaBytes >= 6_000,
+        `${localeName}/${scope}: pickClientMessagesDelta must save >= 6 KB (saved ${legacyBytes - deltaBytes} B)`
+      );
+      for (const sharedNs of [
+        'rate',
+        'errors',
+        'compare',
+        'watchlist',
+        'starRating',
+      ]) {
+        assert.equal(
+          Object.hasOwn(delta, sharedNs),
+          false,
+          `${localeName}/${scope}: delta must omit shared namespace ${sharedNs}`
+        );
+      }
+
+      const scopeNs = delta[scope] as Record<string, unknown>;
+      assert.ok(scopeNs && Object.keys(scopeNs).length > 0);
+      const serverOnlyKeys =
+        scope === 'deals'
+          ? DEALS_SERVER_ONLY_KEYS
+          : LEADERBOARD_SERVER_ONLY_KEYS;
+      for (const key of serverOnlyKeys) {
+        assert.equal(
+          Object.hasOwn(scopeNs, key),
+          false,
+          `${localeName}/${scope}: delta must omit server-only key ${key}`
+        );
+      }
+      if (scope === 'deals') {
+        for (const key of Object.keys(scopeNs)) {
+          assert.equal(
+            key.startsWith('radarBadge'),
+            false,
+            `${localeName}/deals: delta must omit shared deals.${key}`
+          );
+        }
+      }
+    }
+  }
+
+  // Verify no 'use client' file reads any server-only deals or leaderboard key.
+  for (const file of walk(srcDir)) {
+    const src = readFileSync(file, 'utf8');
+    if (!/^['"]use client['"]/m.test(src)) continue;
+    const usesDeals = /useTranslations(?:<[^>]*>)?\(\s*['"]deals['"]/.test(src);
+    const usesLeaderboard =
+      /useTranslations(?:<[^>]*>)?\(\s*['"]leaderboard['"]/.test(src);
+    if (usesDeals) {
+      for (const key of DEALS_SERVER_ONLY_KEYS) {
+        assert.equal(
+          new RegExp(`\\bt\\s*\\(\\s*['"]${key}['"]`).test(src),
+          false,
+          `Client file ${file.slice(srcDir.length)} must not read server-only deals.${key}`
+        );
+      }
+    }
+    if (usesLeaderboard) {
+      for (const key of LEADERBOARD_SERVER_ONLY_KEYS) {
+        assert.equal(
+          new RegExp(`\\bt\\s*\\(\\s*['"]${key}['"]`).test(src),
+          false,
+          `Client file ${file.slice(srcDir.length)} must not read server-only leaderboard.${key}`
+        );
+      }
+    }
+  }
 
   console.warn('✅ Client messages suite passed');
 }

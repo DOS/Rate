@@ -528,6 +528,7 @@ const HubCategoryCard = memo(function HubCategoryCard({
           type="button"
           variant="outline"
           size="sm"
+          className="min-h-[44px] sm:min-h-9"
           onClick={handleOpen}
           onPointerEnter={onPrefetchDetail}
           onFocus={onPrefetchDetail}
