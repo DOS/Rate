@@ -178,8 +178,10 @@ export function resolveCompareEffectiveUserRating(
  * surface passes the count along with the average.
  */
 export function resolveMarketplaceAverageRating5(
-  p: Pick<MasterProduct, 'average_rating'> &
-    Partial<Pick<MasterProduct, 'total_reviews' | 'authentic_review_count'>>
+  p: Pick<MasterProduct, 'average_rating'> & {
+    readonly total_reviews?: number | string | null;
+    readonly authentic_review_count?: number | string | null;
+  }
 ): number {
   if (!isPlainRecord(p)) return 0;
   const count = parseFiniteNumericSpec(safeOwnProp(p, 'total_reviews'));

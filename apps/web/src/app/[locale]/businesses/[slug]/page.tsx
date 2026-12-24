@@ -35,7 +35,10 @@ import {
   toFormatLocale,
 } from '@/lib/locale-format';
 import type { CanonicalCategorySlug } from '@/lib/rate-domain-core';
-import { resolveEffectiveReviewCount } from '@/lib/rate-domain-shell';
+import {
+  resolveEffectiveReviewCount,
+  resolveMarketplaceAverageRating5,
+} from '@/lib/rate-domain-shell';
 import { RateDataUnavailableError } from '@/lib/rate-api';
 import { getCachedPopulatedCategorySlugs } from '@/server/rate';
 import {
@@ -126,7 +129,10 @@ function resolveFacadeCategorySlug(
 function resolveFacadeEffectiveRating(
   listing: Pick<
     PublicBusinessListing,
-    'user_rating_weighted' | 'average_rating'
+    | 'user_rating_weighted'
+    | 'average_rating'
+    | 'authentic_review_count'
+    | 'total_reviews'
   >
 ): number | null {
   if (
@@ -136,14 +142,8 @@ function resolveFacadeEffectiveRating(
   ) {
     return listing.user_rating_weighted;
   }
-  if (
-    typeof listing.average_rating === 'number' &&
-    Number.isFinite(listing.average_rating) &&
-    listing.average_rating > 0
-  ) {
-    return listing.average_rating;
-  }
-  return null;
+  const avg = resolveMarketplaceAverageRating5(listing);
+  return avg > 0 ? avg : null;
 }
 
 function resolveFacadeEffectiveReviewCount(

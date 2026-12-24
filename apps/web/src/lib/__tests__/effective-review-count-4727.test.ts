@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
 import type { MasterProduct } from '@repo/shared-data';
 import { resolveEffectiveReviewCount } from '../rate-domain-shell';
-import { resolveListingEffectiveReviewCount } from '@/components/business/BusinessListingsExplorer';
+import {
+  resolveListingEffectiveRating,
+  resolveListingEffectiveReviewCount,
+} from '@/components/business/BusinessListingsExplorer';
 import { buildInspectAuditMarkdown } from '@/components/inspect/DeepInspectWorkspace';
 import { EMPTY_RADAR_SIGNAL } from '@/lib/deal-radar-client';
 
@@ -19,6 +22,24 @@ assert.equal(
     total_reviews: 12,
   }),
   0
+);
+assert.equal(
+  resolveListingEffectiveRating({
+    user_rating_weighted: null,
+    average_rating: 4.2,
+    authentic_review_count: 0,
+    total_reviews: 12,
+  }),
+  null
+);
+assert.equal(
+  resolveListingEffectiveRating({
+    user_rating_weighted: null,
+    average_rating: 4.2,
+    authentic_review_count: null,
+    total_reviews: 12,
+  }),
+  4.2
 );
 
 // 2. Positive authentic_review_count returns its integer count

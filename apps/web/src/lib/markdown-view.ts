@@ -33,6 +33,7 @@ import {
   isCanonicalCategorySlug,
   isPlaceCategorySlug,
   resolveCompareEffectiveUserRating,
+  resolveEffectiveReviewCount,
   resolveListingPriceCurrency,
 } from '@/lib/rate-domain-core';
 import { resolveCompareExpertRating5Shown } from '@/lib/rate-domain';
@@ -4197,12 +4198,7 @@ function formatBusinessListingStars5(
   listing: PublicBusinessListing,
   locale: SupportedRateLocale
 ): string {
-  const authenticCount =
-    typeof listing.authentic_review_count === 'number' &&
-    Number.isFinite(listing.authentic_review_count) &&
-    listing.authentic_review_count > 0
-      ? Math.trunc(listing.authentic_review_count)
-      : 0;
+  const authenticCount = resolveEffectiveReviewCount(listing);
   if (authenticCount <= 0) return 'N/A';
   const rawWeighted = listing.user_rating_weighted;
   const hasWeighted =
@@ -4326,12 +4322,7 @@ export function renderBusinessDetailMarkdown(
         : escapeMarkdownText(listing.listing_kind, 32);
       const roleCell = escapeMarkdownText(listing.relationship_role, 32);
       const ratingCell = formatBusinessListingStars5(listing, locale);
-      const authenticReviewCount =
-        typeof listing.authentic_review_count === 'number' &&
-        Number.isFinite(listing.authentic_review_count) &&
-        listing.authentic_review_count > 0
-          ? Math.trunc(listing.authentic_review_count)
-          : 0;
+      const authenticReviewCount = resolveEffectiveReviewCount(listing);
       const reviewCell = formatRatingCount(authenticReviewCount, locale);
       const numericPrice =
         typeof listing.min_price === 'number' &&
