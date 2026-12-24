@@ -103,6 +103,9 @@ export interface DeepInspectSsrFacadeProps {
   readonly initialQuery?: string;
   readonly initialInspection?: UrlInspectionResult | null;
   readonly locale?: string;
+  readonly breadcrumbAriaLabel?: string;
+  readonly homeLabel?: string;
+  readonly inspectLabel?: string;
 }
 
 function sanitizeQueryText(rawQuery: unknown, maxLen = 512): string {
@@ -1067,6 +1070,9 @@ export default function DeepInspectSsrFacade({
   initialQuery = '',
   initialInspection = null,
   locale: localeProp,
+  breadcrumbAriaLabel,
+  homeLabel,
+  inspectLabel,
 }: DeepInspectSsrFacadeProps) {
   const t = useTranslations('inspect');
   const tVerdict = useTranslations('priceVerdict');
@@ -1075,6 +1081,15 @@ export default function DeepInspectSsrFacade({
   const tWatchlist = useTranslations('watchlist');
   const hookLocale = useLocale();
   const locale = localeProp || hookLocale;
+  const isVi = locale.toLowerCase().startsWith('vi');
+  const resolvedBreadcrumbAriaLabel =
+    sanitizeInlineText(breadcrumbAriaLabel, 120, true) ||
+    (isVi ? 'Đường dẫn trang' : 'Breadcrumb');
+  const resolvedHomeLabel =
+    sanitizeInlineText(homeLabel, 80, true) || (isVi ? 'Trang chủ' : 'Home');
+  const resolvedInspectLabel =
+    sanitizeInlineText(inspectLabel, 80, true) ||
+    (isVi ? 'Kiểm tra link' : 'Inspect');
 
   const initialCleanQuery = sanitizeQueryText(initialQuery);
   const prefilledQuery = isSensitiveSerialOrImei(initialCleanQuery)
@@ -1520,13 +1535,38 @@ export default function DeepInspectSsrFacade({
       <div className="mx-auto w-full max-w-[1320px] px-[12px] sm:px-[16px]">
         {/* Top Hero Inspector Card */}
         <div className="rate-scoreboard-dark rate-surface-dark mb-[24px] p-[24px] lg:p-[48px]">
+          <nav
+            aria-label={resolvedBreadcrumbAriaLabel}
+            data-testid="breadcrumb"
+            className="mb-[12px]"
+          >
+            <ol className="m-[0px]! flex list-none flex-wrap items-center gap-[8px] p-[0px]! text-[13px] text-fg-secondary">
+              <li>
+                <a
+                  href="/"
+                  data-slot="link"
+                  className="inline-flex min-h-[24px] items-center text-fg-secondary no-underline hover:text-fg-primary hover:underline lg:min-h-0"
+                >
+                  {resolvedHomeLabel}
+                </a>
+              </li>
+              <li aria-hidden="true" className="text-fg-muted">
+                /
+              </li>
+              <li aria-current="page" className="font-semibold text-fg-primary">
+                {resolvedInspectLabel}
+              </li>
+            </ol>
+          </nav>
+
           <div className="mb-[16px] flex flex-wrap items-center justify-between gap-[8px]">
             <span className="rate-eyebrow">{t('badge')}</span>
             <details className="rate-export-menu ml-auto">
               <summary
                 data-slot="button"
                 className={cn(
-                  buttonVariants({ variant: 'outline', size: 'sm' })
+                  buttonVariants({ variant: 'outline', size: 'sm' }),
+                  'min-h-[44px] sm:min-h-9'
                 )}
               >
                 <CatalogUiIcon
@@ -1569,8 +1609,10 @@ export default function DeepInspectSsrFacade({
             >
               <Button
                 type="button"
+                id="inspect-tab-url"
                 role="tab"
                 aria-selected="true"
+                aria-controls="inspect-panel-url"
                 variant="primary"
                 size="sm"
                 data-testid="inspect-mode-url"
@@ -1581,8 +1623,10 @@ export default function DeepInspectSsrFacade({
               </Button>
               <Button
                 type="button"
+                id="inspect-tab-origin"
                 role="tab"
                 aria-selected="false"
+                aria-controls="inspect-panel-origin"
                 variant="outline"
                 size="sm"
                 data-testid="inspect-mode-origin"
@@ -1597,6 +1641,7 @@ export default function DeepInspectSsrFacade({
               type="button"
               variant="outline"
               size="sm"
+              aria-expanded={false}
               data-testid="inspect-open-camera-btn"
               data-inspect-facade-control="open-camera"
               className="min-h-[44px] max-w-full whitespace-normal text-left motion-reduce:transition-none sm:min-h-9"
@@ -1675,1157 +1720,1181 @@ export default function DeepInspectSsrFacade({
           </div>
         </div>
 
-        {result && (master || merchant) ? (
-          <div className="grid grid-cols-1 gap-[24px] lg:grid-cols-12">
-            {/* Left 8 Columns: Price Verdict, Master Product & Cross-Merchant Offers */}
-            <div className="flex min-w-0 flex-col gap-[24px] lg:col-span-8">
-              {/* 1. Price & Fake Discount Verdict Card */}
-              {showPriceVerdictCard && (
-                <Card
-                  className="p-[20px] shadow-xs sm:p-[24px]"
-                  data-testid="inspect-price-verdict-card"
-                >
-                  <h2 className="mt-[0px]! mb-[12px]! flex items-center gap-[8px] text-[18px]! leading-[1.3]! font-bold! text-fg-primary!">
-                    <InspectIcon
-                      name="graphDownArrow"
-                      aria-hidden="true"
-                      className="shrink-0 text-ink-primary"
-                    />
-                    <span>{t('verdictTitle')}</span>
-                  </h2>
+        <div
+          id="inspect-panel-url"
+          role="tabpanel"
+          aria-labelledby="inspect-tab-url"
+        >
+          {result && (master || merchant) ? (
+            <div className="grid grid-cols-1 gap-[24px] lg:grid-cols-12">
+              {/* Left 8 Columns: Price Verdict, Master Product & Cross-Merchant Offers */}
+              <div className="flex min-w-0 flex-col gap-[24px] lg:col-span-8">
+                {/* 1. Price & Fake Discount Verdict Card */}
+                {showPriceVerdictCard && (
+                  <Card
+                    className="p-[20px] shadow-xs sm:p-[24px]"
+                    data-testid="inspect-price-verdict-card"
+                  >
+                    <h2 className="mt-[0px]! mb-[12px]! flex items-center gap-[8px] text-[18px]! leading-[1.3]! font-bold! text-fg-primary!">
+                      <InspectIcon
+                        name="graphDownArrow"
+                        aria-hidden="true"
+                        className="shrink-0 text-ink-primary"
+                      />
+                      <span>{t('verdictTitle')}</span>
+                    </h2>
 
-                  <div className="flex flex-wrap items-baseline gap-x-[12px] gap-y-[8px]">
-                    <span
-                      className={`rate-tabular text-[26px] leading-[1.15] font-bold sm:text-[30px] ${
-                        verdictPrices.currentPriceVnd > 0
-                          ? 'text-ink-danger'
-                          : 'text-fg-secondary'
-                      }`}
-                    >
-                      <span className="sr-only">
-                        {t('currentPriceLabel')}:{' '}
-                      </span>
-                      {formatPriceOrDash(
-                        verdictPrices.currentPriceVnd,
-                        locale,
-                        inspectCurrency
-                      )}
-                    </span>
-                    {verdictPrices.claimedOriginalVnd > 0 && (
-                      <span className="rate-tabular text-[15px] font-medium text-fg-secondary line-through">
+                    <div className="flex flex-wrap items-baseline gap-x-[12px] gap-y-[8px]">
+                      <span
+                        className={`rate-tabular text-[26px] leading-[1.15] font-bold sm:text-[30px] ${
+                          verdictPrices.currentPriceVnd > 0
+                            ? 'text-ink-danger'
+                            : 'text-fg-secondary'
+                        }`}
+                      >
                         <span className="sr-only">
-                          {t('claimedOriginalLabel')}:{' '}
+                          {t('currentPriceLabel')}:{' '}
                         </span>
                         {formatPriceOrDash(
-                          verdictPrices.claimedOriginalVnd,
+                          verdictPrices.currentPriceVnd,
                           locale,
                           inspectCurrency
                         )}
                       </span>
-                    )}
-                    {offerImplausiblyLow ? (
-                      <Badge
-                        variant="warning"
-                        className="max-w-full self-center text-left whitespace-normal"
-                        data-testid="inspect-implausibly-low"
-                        title={t('implausiblyLowTitle')}
-                      >
-                        <InspectIcon
-                          name="exclamationTriangleFill"
-                          aria-hidden="true"
-                        />
-                        {t('implausiblyLowBadge')}
-                      </Badge>
-                    ) : discount ? (
-                      (() => {
-                        const badgeTone =
-                          resolveInspectDiscountBadgeTone(discount);
-                        if (badgeTone === 'danger') {
-                          return (
-                            <Badge
-                              variant="danger"
-                              className="max-w-full self-center text-left whitespace-normal"
-                            >
-                              <InspectIcon
-                                name="exclamationTriangleFill"
-                                aria-hidden="true"
-                              />
-                              {t('fakeSaleWarning')}
-                            </Badge>
-                          );
-                        }
-                        if (badgeTone === 'warning') {
-                          return (
-                            <Badge
-                              variant="warning"
-                              className="max-w-full self-center text-left whitespace-normal"
-                            >
-                              <InspectIcon
-                                name="exclamationTriangleFill"
-                                aria-hidden="true"
-                              />
-                              {
-                                discountVerdictCopy(
-                                  tVerdictTranslator,
-                                  discount,
-                                  locale
-                                ).label
-                              }
-                            </Badge>
-                          );
-                        }
-                        if (badgeTone === 'success') {
-                          return (
-                            <Badge
-                              variant="success"
-                              className="max-w-full self-center text-left whitespace-normal"
-                            >
-                              <InspectIcon
-                                name="checkCircleFill"
-                                aria-hidden="true"
-                              />
-                              {t('genuineDiscountBadge')}
-                            </Badge>
-                          );
-                        }
-                        return (
-                          <Badge
-                            variant="secondary"
-                            className="max-w-full self-center text-left whitespace-normal"
-                          >
-                            {discount.verdict === 'genuine_deal'
-                              ? t('limitedPriceHistoryBadge')
-                              : discountVerdictCopy(
-                                  tVerdictTranslator,
-                                  discount,
-                                  locale
-                                ).label}
-                          </Badge>
-                        );
-                      })()
-                    ) : matchedOfferUnavailable ? (
-                      <Badge
-                        variant="secondary"
-                        className="max-w-full self-center text-left whitespace-normal"
-                        data-testid="inspect-unavailable"
-                        title={tOffers('offersUnavailableTitle')}
-                      >
-                        {matchedOffer?.availability === 'discontinued'
-                          ? tOffers('offersDiscontinuedBadge')
-                          : tOffers('offersUnavailableBadge')}
-                      </Badge>
-                    ) : null}
-                  </div>
-
-                  {discount?.explanation && (
-                    <p className="mt-[8px] mb-[0px]! text-[13px] leading-[1.5] text-fg-secondary">
-                      {discount.verdict === 'genuine_deal' &&
-                      resolveInspectDiscountBadgeTone(discount) === 'secondary'
-                        ? t('limitedPriceHistoryExplain')
-                        : discountVerdictCopy(
-                            tVerdictTranslator,
-                            discount,
-                            locale
-                          ).explanation}
-                    </p>
-                  )}
-
-                  <div className="mt-[16px] grid grid-cols-1 gap-[10px] sm:grid-cols-3">
-                    <div className="rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated px-[12px] py-[10px]">
-                      <div className="mb-[2px] text-[12px] text-fg-secondary">
-                        {inspectOmnibusCopy &&
-                        inspectOmnibusState &&
-                        inspectOmnibusState.audit.windowStatus !==
-                          'omnibus_30d_certified' &&
-                        inspectOmnibusCopy.floorPriceText !== '-'
-                          ? inspectOmnibusCopy.colFloorTitle
-                          : t('statFloor30dLabel')}
-                      </div>
-                      <div
-                        className={`rate-tabular text-[15px] font-bold ${
-                          inspectOmnibusCopy &&
-                          inspectOmnibusCopy.floorPriceText !== '-'
-                            ? 'text-fg-primary'
-                            : 'text-fg-secondary'
-                        }`}
-                      >
-                        {inspectOmnibusCopy
-                          ? inspectOmnibusCopy.floorPriceText
-                          : '-'}
-                      </div>
-                      {inspectOmnibusCopy &&
-                        inspectOmnibusCopy.floorPriceText !== '-' && (
-                          <div
-                            className={`mt-[2px] text-[12px] leading-[1.35] ${
-                              inspectOmnibusCopy.floorDeltaTone === 'good'
-                                ? 'font-medium text-ink-success'
-                                : inspectOmnibusCopy.floorDeltaTone === 'bad'
-                                  ? 'font-medium text-ink-danger'
-                                  : 'text-fg-secondary'
-                            }`}
-                          >
-                            {inspectOmnibusCopy.floorDeltaText}
-                          </div>
-                        )}
-                      {inspectOmnibusCopy &&
-                        inspectOmnibusCopy.floorDisclaimerText && (
-                          <div className="mt-[2px] text-[12px] leading-[1.35] text-fg-secondary">
-                            {inspectOmnibusCopy.floorDisclaimerText}
-                          </div>
-                        )}
-                    </div>
-
-                    <div className="rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated px-[12px] py-[10px]">
-                      <div className="mb-[2px] text-[12px] text-fg-secondary">
-                        {t('statHistoricalLowLabel')}
-                      </div>
-                      <div
-                        className={`rate-tabular text-[15px] font-bold ${
-                          verdictPrices.historicalLowVnd > 0
-                            ? 'text-ink-success'
-                            : 'text-fg-secondary'
-                        }`}
-                      >
-                        {formatPriceOrDash(
-                          verdictPrices.historicalLowVnd,
-                          locale,
-                          inspectCurrency
-                        )}
-                      </div>
-                    </div>
-
-                    <div className="rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated px-[12px] py-[10px]">
-                      <div className="mb-[2px] text-[12px] text-fg-secondary">
-                        {t('statHistoricalHighLabel')}
-                      </div>
-                      <div
-                        className={`rate-tabular text-[15px] font-bold ${
-                          verdictPrices.historicalHighVnd > 0
-                            ? 'text-fg-primary'
-                            : 'text-fg-secondary'
-                        }`}
-                      >
-                        {formatPriceOrDash(
-                          verdictPrices.historicalHighVnd,
-                          locale,
-                          inspectCurrency
-                        )}
-                      </div>
-                    </div>
-                  </div>
-
-                  {((matchedGenuineDeal &&
-                    sanitizePriceVnd(
-                      matchedGenuineDeal.priceCurrent,
-                      genuineDealCurrency
-                    ) > 0) ||
-                    matchedFakeTrap ||
-                    (matchedPriceSpread &&
-                      sanitizePriceVnd(
-                        matchedPriceSpread.spreadVnd,
-                        priceSpreadCurrency
-                      ) > 0)) && (
-                    <div
-                      className="mt-[14px] flex flex-wrap items-center justify-between gap-x-[12px] gap-y-[6px] border-t-[1px] border-t-solid border-t-border-subtle pt-[12px] text-[13px] text-fg-secondary"
-                      data-testid="inspect-deal-radar-verdict"
-                    >
-                      <div className="flex min-w-0 flex-wrap items-center gap-x-[10px] gap-y-[4px]">
-                        {matchedGenuineDeal &&
-                          sanitizePriceVnd(
-                            matchedGenuineDeal.priceCurrent,
-                            genuineDealCurrency
-                          ) > 0 && (
-                            <span className="font-medium text-fg-primary">
-                              {t(genuinePillKey, {
-                                pct: formatPlainPercent(
-                                  matchedGenuineDeal.savingsVsMedianPct,
-                                  locale
-                                ),
-                                platform:
-                                  matchedGenuineDeal.platform.toUpperCase(),
-                                price:
-                                  genuineDealCurrency === 'PCT'
-                                    ? formatListingPrice(
-                                        sanitizePriceVnd(
-                                          matchedGenuineDeal.priceCurrent,
-                                          genuineDealCurrency
-                                        ),
-                                        genuineDealCurrency,
-                                        locale
-                                      )
-                                    : formatNumber(
-                                        sanitizePriceVnd(
-                                          matchedGenuineDeal.priceCurrent,
-                                          genuineDealCurrency
-                                        ),
-                                        locale
-                                      ),
-                              })}
-                            </span>
-                          )}
-                        {matchedFakeTrap && (
-                          <span className="font-medium text-ink-danger">
-                            {t('radarFakePill', {
-                              pct: formatPlainPercent(
-                                matchedFakeTrap.fakeMarkupPct,
-                                locale
-                              ),
-                              platform: matchedFakeTrap.platform.toUpperCase(),
-                            })}
+                      {verdictPrices.claimedOriginalVnd > 0 && (
+                        <span className="rate-tabular text-[15px] font-medium text-fg-secondary line-through">
+                          <span className="sr-only">
+                            {t('claimedOriginalLabel')}:{' '}
                           </span>
-                        )}
-                        {matchedPriceSpread &&
-                          sanitizePriceVnd(
-                            matchedPriceSpread.spreadVnd,
-                            priceSpreadCurrency
-                          ) > 0 && (
-                            <span>
-                              {t(
-                                priceSpreadCurrency === 'PCT'
-                                  ? 'radarSpreadPillCurrency'
-                                  : 'radarSpreadPill',
+                          {formatPriceOrDash(
+                            verdictPrices.claimedOriginalVnd,
+                            locale,
+                            inspectCurrency
+                          )}
+                        </span>
+                      )}
+                      {offerImplausiblyLow ? (
+                        <Badge
+                          variant="warning"
+                          className="max-w-full self-center text-left whitespace-normal"
+                          data-testid="inspect-implausibly-low"
+                          title={t('implausiblyLowTitle')}
+                        >
+                          <InspectIcon
+                            name="exclamationTriangleFill"
+                            aria-hidden="true"
+                          />
+                          {t('implausiblyLowBadge')}
+                        </Badge>
+                      ) : discount ? (
+                        (() => {
+                          const badgeTone =
+                            resolveInspectDiscountBadgeTone(discount);
+                          if (badgeTone === 'danger') {
+                            return (
+                              <Badge
+                                variant="danger"
+                                className="max-w-full self-center text-left whitespace-normal"
+                              >
+                                <InspectIcon
+                                  name="exclamationTriangleFill"
+                                  aria-hidden="true"
+                                />
+                                {t('fakeSaleWarning')}
+                              </Badge>
+                            );
+                          }
+                          if (badgeTone === 'warning') {
+                            return (
+                              <Badge
+                                variant="warning"
+                                className="max-w-full self-center text-left whitespace-normal"
+                              >
+                                <InspectIcon
+                                  name="exclamationTriangleFill"
+                                  aria-hidden="true"
+                                />
                                 {
+                                  discountVerdictCopy(
+                                    tVerdictTranslator,
+                                    discount,
+                                    locale
+                                  ).label
+                                }
+                              </Badge>
+                            );
+                          }
+                          if (badgeTone === 'success') {
+                            return (
+                              <Badge
+                                variant="success"
+                                className="max-w-full self-center text-left whitespace-normal"
+                              >
+                                <InspectIcon
+                                  name="checkCircleFill"
+                                  aria-hidden="true"
+                                />
+                                {t('genuineDiscountBadge')}
+                              </Badge>
+                            );
+                          }
+                          return (
+                            <Badge
+                              variant="secondary"
+                              className="max-w-full self-center text-left whitespace-normal"
+                            >
+                              {discount.verdict === 'genuine_deal'
+                                ? t('limitedPriceHistoryBadge')
+                                : discountVerdictCopy(
+                                    tVerdictTranslator,
+                                    discount,
+                                    locale
+                                  ).label}
+                            </Badge>
+                          );
+                        })()
+                      ) : matchedOfferUnavailable ? (
+                        <Badge
+                          variant="secondary"
+                          className="max-w-full self-center text-left whitespace-normal"
+                          data-testid="inspect-unavailable"
+                          title={tOffers('offersUnavailableTitle')}
+                        >
+                          {matchedOffer?.availability === 'discontinued'
+                            ? tOffers('offersDiscontinuedBadge')
+                            : tOffers('offersUnavailableBadge')}
+                        </Badge>
+                      ) : null}
+                    </div>
+
+                    {discount?.explanation && (
+                      <p className="mt-[8px] mb-[0px]! text-[13px] leading-[1.5] text-fg-secondary">
+                        {discount.verdict === 'genuine_deal' &&
+                        resolveInspectDiscountBadgeTone(discount) ===
+                          'secondary'
+                          ? t('limitedPriceHistoryExplain')
+                          : discountVerdictCopy(
+                              tVerdictTranslator,
+                              discount,
+                              locale
+                            ).explanation}
+                      </p>
+                    )}
+
+                    <div className="mt-[16px] grid grid-cols-1 gap-[10px] sm:grid-cols-3">
+                      <div className="rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated px-[12px] py-[10px]">
+                        <div className="mb-[2px] text-[12px] text-fg-secondary">
+                          {inspectOmnibusCopy &&
+                          inspectOmnibusState &&
+                          inspectOmnibusState.audit.windowStatus !==
+                            'omnibus_30d_certified' &&
+                          inspectOmnibusCopy.floorPriceText !== '-'
+                            ? inspectOmnibusCopy.colFloorTitle
+                            : t('statFloor30dLabel')}
+                        </div>
+                        <div
+                          className={`rate-tabular text-[15px] font-bold ${
+                            inspectOmnibusCopy &&
+                            inspectOmnibusCopy.floorPriceText !== '-'
+                              ? 'text-fg-primary'
+                              : 'text-fg-secondary'
+                          }`}
+                        >
+                          {inspectOmnibusCopy
+                            ? inspectOmnibusCopy.floorPriceText
+                            : '-'}
+                        </div>
+                        {inspectOmnibusCopy &&
+                          inspectOmnibusCopy.floorPriceText !== '-' && (
+                            <div
+                              className={`mt-[2px] text-[12px] leading-[1.35] ${
+                                inspectOmnibusCopy.floorDeltaTone === 'good'
+                                  ? 'font-medium text-ink-success'
+                                  : inspectOmnibusCopy.floorDeltaTone === 'bad'
+                                    ? 'font-medium text-ink-danger'
+                                    : 'text-fg-secondary'
+                              }`}
+                            >
+                              {inspectOmnibusCopy.floorDeltaText}
+                            </div>
+                          )}
+                        {inspectOmnibusCopy &&
+                          inspectOmnibusCopy.floorDisclaimerText && (
+                            <div className="mt-[2px] text-[12px] leading-[1.35] text-fg-secondary">
+                              {inspectOmnibusCopy.floorDisclaimerText}
+                            </div>
+                          )}
+                      </div>
+
+                      <div className="rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated px-[12px] py-[10px]">
+                        <div className="mb-[2px] text-[12px] text-fg-secondary">
+                          {t('statHistoricalLowLabel')}
+                        </div>
+                        <div
+                          className={`rate-tabular text-[15px] font-bold ${
+                            verdictPrices.historicalLowVnd > 0
+                              ? 'text-ink-success'
+                              : 'text-fg-secondary'
+                          }`}
+                        >
+                          {formatPriceOrDash(
+                            verdictPrices.historicalLowVnd,
+                            locale,
+                            inspectCurrency
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated px-[12px] py-[10px]">
+                        <div className="mb-[2px] text-[12px] text-fg-secondary">
+                          {t('statHistoricalHighLabel')}
+                        </div>
+                        <div
+                          className={`rate-tabular text-[15px] font-bold ${
+                            verdictPrices.historicalHighVnd > 0
+                              ? 'text-fg-primary'
+                              : 'text-fg-secondary'
+                          }`}
+                        >
+                          {formatPriceOrDash(
+                            verdictPrices.historicalHighVnd,
+                            locale,
+                            inspectCurrency
+                          )}
+                        </div>
+                      </div>
+                    </div>
+
+                    {((matchedGenuineDeal &&
+                      sanitizePriceVnd(
+                        matchedGenuineDeal.priceCurrent,
+                        genuineDealCurrency
+                      ) > 0) ||
+                      matchedFakeTrap ||
+                      (matchedPriceSpread &&
+                        sanitizePriceVnd(
+                          matchedPriceSpread.spreadVnd,
+                          priceSpreadCurrency
+                        ) > 0)) && (
+                      <div
+                        className="mt-[14px] flex flex-wrap items-center justify-between gap-x-[12px] gap-y-[6px] border-t-[1px] border-t-solid border-t-border-subtle pt-[12px] text-[13px] text-fg-secondary"
+                        data-testid="inspect-deal-radar-verdict"
+                      >
+                        <div className="flex min-w-0 flex-wrap items-center gap-x-[10px] gap-y-[4px]">
+                          {matchedGenuineDeal &&
+                            sanitizePriceVnd(
+                              matchedGenuineDeal.priceCurrent,
+                              genuineDealCurrency
+                            ) > 0 && (
+                              <span className="font-medium text-fg-primary">
+                                {t(genuinePillKey, {
                                   pct: formatPlainPercent(
-                                    matchedPriceSpread.spreadPct,
+                                    matchedGenuineDeal.savingsVsMedianPct,
                                     locale
                                   ),
-                                  vnd:
-                                    priceSpreadCurrency === 'PCT'
+                                  platform:
+                                    matchedGenuineDeal.platform.toUpperCase(),
+                                  price:
+                                    genuineDealCurrency === 'PCT'
                                       ? formatListingPrice(
                                           sanitizePriceVnd(
-                                            matchedPriceSpread.spreadVnd,
-                                            priceSpreadCurrency
+                                            matchedGenuineDeal.priceCurrent,
+                                            genuineDealCurrency
                                           ),
-                                          priceSpreadCurrency,
+                                          genuineDealCurrency,
                                           locale
                                         )
                                       : formatNumber(
                                           sanitizePriceVnd(
-                                            matchedPriceSpread.spreadVnd,
-                                            priceSpreadCurrency
+                                            matchedGenuineDeal.priceCurrent,
+                                            genuineDealCurrency
                                           ),
                                           locale
                                         ),
-                                  cheapest: (
-                                    matchedPriceSpread.cheapestPlatform ?? ''
-                                  ).toUpperCase(),
-                                  priciest: (
-                                    matchedPriceSpread.priciestPlatform ?? ''
-                                  ).toUpperCase(),
-                                }
-                              )}
+                                })}
+                              </span>
+                            )}
+                          {matchedFakeTrap && (
+                            <span className="font-medium text-ink-danger">
+                              {t('radarFakePill', {
+                                pct: formatPlainPercent(
+                                  matchedFakeTrap.fakeMarkupPct,
+                                  locale
+                                ),
+                                platform:
+                                  matchedFakeTrap.platform.toUpperCase(),
+                              })}
                             </span>
                           )}
-                      </div>
-                      <a
-                        href="/deals"
-                        data-slot="link"
-                        className="inline-flex min-h-[44px] shrink-0 items-center text-[13px] font-semibold text-ink-primary no-underline transition-colors hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none sm:min-h-[24px]"
-                      >
-                        {t('openDealRadarLink')}
-                      </a>
-                    </div>
-                  )}
-
-                  {inspectOmnibusCopy && inspectOmnibusState && (
-                    <details
-                      className="group mt-[14px] rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated"
-                      data-testid="inspect-omnibus-audit-card"
-                    >
-                      <summary className="flex min-h-[44px] cursor-pointer list-none items-center justify-between gap-[8px] px-[14px] py-[10px] text-[13px] font-semibold text-fg-primary select-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:min-h-[40px] [&::-webkit-details-marker]:hidden">
-                        <span className="flex items-center gap-[8px]">
-                          <InspectIcon
-                            name="shieldCheck"
-                            aria-hidden="true"
-                            className="shrink-0 text-ink-primary"
-                          />
-                          <span>{t('cycleDetailsSummary')}</span>
-                        </span>
-                        <span
-                          aria-hidden="true"
-                          className="text-[11px] text-fg-secondary transition-transform duration-150 group-open:rotate-180 motion-reduce:transition-none"
-                        >
-                          ▾
-                        </span>
-                      </summary>
-
-                      <div className="border-t-[1px] border-t-solid border-t-border-subtle px-[14px] pt-[12px] pb-[14px]">
-                        <div className="mb-[10px] flex flex-wrap items-center justify-between gap-[8px]">
-                          <div className="text-[13px] text-fg-secondary">
-                            {inspectOmnibusState.listingScoped &&
-                            explicitMatchedOffer
-                              ? (() => {
-                                  const resolvedMerchantName =
-                                    explicitMatchedOffer.merchant?.name ||
-                                    merchant?.name ||
-                                    t('unknownShop');
-                                  const scopeParts = t('omnibusScopeListing', {
-                                    merchant: '\u0000',
-                                    platform:
-                                      resolveOfferPlatform(
-                                        explicitMatchedOffer
-                                      ).toUpperCase(),
-                                  }).split('\u0000');
-                                  return (
-                                    <>
-                                      {scopeParts[0]}
-                                      <ContentText
-                                        text={resolvedMerchantName}
-                                        locale={locale}
-                                      />
-                                      {scopeParts[1] ?? ''}
-                                    </>
-                                  );
-                                })()
-                              : t('omnibusScopeProduct')}
-                          </div>
-                          <Badge
-                            data-testid="inspect-omnibus-window-badge"
-                            variant={
-                              inspectOmnibusCopy.statusBadgeTone === 'good'
-                                ? 'success'
-                                : inspectOmnibusCopy.statusBadgeTone === 'bad'
-                                  ? 'danger'
-                                  : inspectOmnibusCopy.statusBadgeTone ===
-                                      'warn'
-                                    ? 'warning'
-                                    : 'secondary'
-                            }
-                            className="max-w-full text-left whitespace-normal"
-                          >
-                            {inspectOmnibusCopy.statusBadgeText}
-                          </Badge>
+                          {matchedPriceSpread &&
+                            sanitizePriceVnd(
+                              matchedPriceSpread.spreadVnd,
+                              priceSpreadCurrency
+                            ) > 0 && (
+                              <span>
+                                {t(
+                                  priceSpreadCurrency === 'PCT'
+                                    ? 'radarSpreadPillCurrency'
+                                    : 'radarSpreadPill',
+                                  {
+                                    pct: formatPlainPercent(
+                                      matchedPriceSpread.spreadPct,
+                                      locale
+                                    ),
+                                    vnd:
+                                      priceSpreadCurrency === 'PCT'
+                                        ? formatListingPrice(
+                                            sanitizePriceVnd(
+                                              matchedPriceSpread.spreadVnd,
+                                              priceSpreadCurrency
+                                            ),
+                                            priceSpreadCurrency,
+                                            locale
+                                          )
+                                        : formatNumber(
+                                            sanitizePriceVnd(
+                                              matchedPriceSpread.spreadVnd,
+                                              priceSpreadCurrency
+                                            ),
+                                            locale
+                                          ),
+                                    cheapest: (
+                                      matchedPriceSpread.cheapestPlatform ?? ''
+                                    ).toUpperCase(),
+                                    priciest: (
+                                      matchedPriceSpread.priciestPlatform ?? ''
+                                    ).toUpperCase(),
+                                  }
+                                )}
+                              </span>
+                            )}
                         </div>
+                        <a
+                          href="/deals"
+                          data-slot="link"
+                          className="inline-flex min-h-[44px] shrink-0 items-center text-[13px] font-semibold text-ink-primary no-underline transition-colors hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none sm:min-h-[24px]"
+                        >
+                          {t('openDealRadarLink')}
+                        </a>
+                      </div>
+                    )}
 
-                        <div className="grid grid-cols-1 gap-[10px] md:grid-cols-3">
-                          <div>
-                            <div className="h-full rounded-[10px] border-[1px] border-solid border-border-subtle bg-surface p-[12px]">
-                              <div className="mb-[4px] text-[13px] text-fg-secondary">
-                                {inspectOmnibusCopy.colCurrentTitle}
+                    {inspectOmnibusCopy && inspectOmnibusState && (
+                      <details
+                        className="group mt-[14px] rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated"
+                        data-testid="inspect-omnibus-audit-card"
+                      >
+                        <summary className="flex min-h-[44px] cursor-pointer list-none items-center justify-between gap-[8px] px-[14px] py-[10px] text-[13px] font-semibold text-fg-primary select-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:min-h-[40px] [&::-webkit-details-marker]:hidden">
+                          <span className="flex items-center gap-[8px]">
+                            <InspectIcon
+                              name="shieldCheck"
+                              aria-hidden="true"
+                              className="shrink-0 text-ink-primary"
+                            />
+                            <span>{t('cycleDetailsSummary')}</span>
+                          </span>
+                          <span
+                            aria-hidden="true"
+                            className="text-[11px] text-fg-secondary transition-transform duration-150 group-open:rotate-180 motion-reduce:transition-none"
+                          >
+                            ▾
+                          </span>
+                        </summary>
+
+                        <div className="border-t-[1px] border-t-solid border-t-border-subtle px-[14px] pt-[12px] pb-[14px]">
+                          <div className="mb-[10px] flex flex-wrap items-center justify-between gap-[8px]">
+                            <div className="text-[13px] text-fg-secondary">
+                              {inspectOmnibusState.listingScoped &&
+                              explicitMatchedOffer
+                                ? (() => {
+                                    const resolvedMerchantName =
+                                      explicitMatchedOffer.merchant?.name ||
+                                      merchant?.name ||
+                                      t('unknownShop');
+                                    const scopeParts = t(
+                                      'omnibusScopeListing',
+                                      {
+                                        merchant: '\u0000',
+                                        platform:
+                                          resolveOfferPlatform(
+                                            explicitMatchedOffer
+                                          ).toUpperCase(),
+                                      }
+                                    ).split('\u0000');
+                                    return (
+                                      <>
+                                        {scopeParts[0]}
+                                        <ContentText
+                                          text={resolvedMerchantName}
+                                          locale={locale}
+                                        />
+                                        {scopeParts[1] ?? ''}
+                                      </>
+                                    );
+                                  })()
+                                : t('omnibusScopeProduct')}
+                            </div>
+                            <Badge
+                              data-testid="inspect-omnibus-window-badge"
+                              variant={
+                                inspectOmnibusCopy.statusBadgeTone === 'good'
+                                  ? 'success'
+                                  : inspectOmnibusCopy.statusBadgeTone === 'bad'
+                                    ? 'danger'
+                                    : inspectOmnibusCopy.statusBadgeTone ===
+                                        'warn'
+                                      ? 'warning'
+                                      : 'secondary'
+                              }
+                              className="max-w-full text-left whitespace-normal"
+                            >
+                              {inspectOmnibusCopy.statusBadgeText}
+                            </Badge>
+                          </div>
+
+                          <div className="grid grid-cols-1 gap-[10px] md:grid-cols-3">
+                            <div>
+                              <div className="h-full rounded-[10px] border-[1px] border-solid border-border-subtle bg-surface p-[12px]">
+                                <div className="mb-[4px] text-[13px] text-fg-secondary">
+                                  {inspectOmnibusCopy.colCurrentTitle}
+                                </div>
+                                <div className="mb-[4px] flex flex-wrap items-center gap-[8px]">
+                                  <span className="rate-tabular text-[15px] font-bold text-ink-danger">
+                                    {inspectOmnibusCopy.currentPriceText}
+                                  </span>
+                                  {inspectOmnibusCopy.claimedBadgeText && (
+                                    <Badge variant="warning">
+                                      {inspectOmnibusCopy.claimedBadgeText}
+                                    </Badge>
+                                  )}
+                                </div>
+                                <div
+                                  className={`text-[13px] ${
+                                    inspectOmnibusCopy.currentSubTone === 'bad'
+                                      ? 'font-semibold text-ink-danger'
+                                      : inspectOmnibusCopy.currentSubTone ===
+                                          'good'
+                                        ? 'text-ink-success'
+                                        : 'text-fg-secondary'
+                                  }`}
+                                >
+                                  {inspectOmnibusCopy.currentSubText}
+                                </div>
                               </div>
-                              <div className="mb-[4px] flex flex-wrap items-center gap-[8px]">
-                                <span className="rate-tabular text-[15px] font-bold text-ink-danger">
-                                  {inspectOmnibusCopy.currentPriceText}
-                                </span>
-                                {inspectOmnibusCopy.claimedBadgeText && (
-                                  <Badge variant="warning">
-                                    {inspectOmnibusCopy.claimedBadgeText}
-                                  </Badge>
+                            </div>
+
+                            <div>
+                              <div className="h-full rounded-[10px] border-[1px] border-solid border-border-subtle bg-surface p-[12px]">
+                                <div className="mb-[4px] text-[13px] text-fg-secondary">
+                                  {inspectOmnibusCopy.colFloorTitle}
+                                </div>
+                                <div className="rate-tabular mb-[4px] text-[15px] font-bold text-fg-primary">
+                                  {inspectOmnibusCopy.floorPriceText}
+                                </div>
+                                <div
+                                  className={`text-[13px] ${
+                                    inspectOmnibusCopy.floorDeltaTone === 'good'
+                                      ? 'font-semibold text-ink-success'
+                                      : inspectOmnibusCopy.floorDeltaTone ===
+                                          'bad'
+                                        ? 'font-semibold text-ink-danger'
+                                        : 'text-fg-secondary'
+                                  }`}
+                                >
+                                  {inspectOmnibusCopy.floorDeltaText}
+                                </div>
+                                {inspectOmnibusCopy.floorDisclaimerText && (
+                                  <div className="mt-[4px] text-[13px] text-fg-secondary">
+                                    {inspectOmnibusCopy.floorDisclaimerText}
+                                  </div>
                                 )}
                               </div>
-                              <div
-                                className={`text-[13px] ${
-                                  inspectOmnibusCopy.currentSubTone === 'bad'
-                                    ? 'font-semibold text-ink-danger'
-                                    : inspectOmnibusCopy.currentSubTone ===
-                                        'good'
-                                      ? 'text-ink-success'
-                                      : 'text-fg-secondary'
-                                }`}
-                              >
-                                {inspectOmnibusCopy.currentSubText}
-                              </div>
                             </div>
-                          </div>
 
-                          <div>
-                            <div className="h-full rounded-[10px] border-[1px] border-solid border-border-subtle bg-surface p-[12px]">
-                              <div className="mb-[4px] text-[13px] text-fg-secondary">
-                                {inspectOmnibusCopy.colFloorTitle}
-                              </div>
-                              <div className="rate-tabular mb-[4px] text-[15px] font-bold text-fg-primary">
-                                {inspectOmnibusCopy.floorPriceText}
-                              </div>
-                              <div
-                                className={`text-[13px] ${
-                                  inspectOmnibusCopy.floorDeltaTone === 'good'
-                                    ? 'font-semibold text-ink-success'
-                                    : inspectOmnibusCopy.floorDeltaTone ===
-                                        'bad'
-                                      ? 'font-semibold text-ink-danger'
-                                      : 'text-fg-secondary'
-                                }`}
-                              >
-                                {inspectOmnibusCopy.floorDeltaText}
-                              </div>
-                              {inspectOmnibusCopy.floorDisclaimerText && (
-                                <div className="mt-[4px] text-[13px] text-fg-secondary">
-                                  {inspectOmnibusCopy.floorDisclaimerText}
+                            <div>
+                              <div className="h-full rounded-[10px] border-[1px] border-solid border-border-subtle bg-surface p-[12px]">
+                                <div className="mb-[4px] text-[13px] text-fg-secondary">
+                                  {inspectOmnibusCopy.colCycleTitle}
                                 </div>
-                              )}
-                            </div>
-                          </div>
-
-                          <div>
-                            <div className="h-full rounded-[10px] border-[1px] border-solid border-border-subtle bg-surface p-[12px]">
-                              <div className="mb-[4px] text-[13px] text-fg-secondary">
-                                {inspectOmnibusCopy.colCycleTitle}
-                              </div>
-                              <div
-                                data-testid="inspect-omnibus-cycle-signal"
-                                className={`mb-[4px] font-bold ${
-                                  inspectOmnibusCopy.cycleValueTone === 'good'
-                                    ? 'text-ink-success'
-                                    : inspectOmnibusCopy.cycleValueTone ===
-                                        'bad'
-                                      ? 'text-ink-danger'
-                                      : 'text-fg-primary'
-                                }`}
-                              >
-                                {inspectOmnibusCopy.cycleValueText}
-                              </div>
-                              <div className="text-[13px] text-fg-secondary">
-                                {inspectOmnibusCopy.cycleSubText}
+                                <div
+                                  data-testid="inspect-omnibus-cycle-signal"
+                                  className={`mb-[4px] font-bold ${
+                                    inspectOmnibusCopy.cycleValueTone === 'good'
+                                      ? 'text-ink-success'
+                                      : inspectOmnibusCopy.cycleValueTone ===
+                                          'bad'
+                                        ? 'text-ink-danger'
+                                        : 'text-fg-primary'
+                                  }`}
+                                >
+                                  {inspectOmnibusCopy.cycleValueText}
+                                </div>
+                                <div className="text-[13px] text-fg-secondary">
+                                  {inspectOmnibusCopy.cycleSubText}
+                                </div>
                               </div>
                             </div>
                           </div>
                         </div>
-                      </div>
-                    </details>
-                  )}
-                </Card>
-              )}
+                      </details>
+                    )}
+                  </Card>
+                )}
 
-              {/* 2. Canonical Master Product Card */}
-              {master && (
-                <Card className="p-[20px] shadow-xs sm:p-[24px]">
-                  <div className="mb-[16px] flex flex-wrap items-start justify-between gap-[12px]">
-                    <div className="min-w-0">
-                      <Badge variant="default" className="mb-[8px]">
-                        {t('masterProductSection')}
-                      </Badge>
-                      <h3 className="mt-[0px]! mb-[4px]! text-[22px]! leading-[1.25]! font-bold! text-fg-primary!">
-                        {masterDisplayName}
-                      </h3>
-                      <div className="text-[13px] text-fg-secondary">
-                        {t('specModelKey')}:{' '}
-                        <code className="rounded-[4px] bg-elevated px-[5px] py-[1px] font-mono text-[12px] text-fg-primary">
-                          {master.model_key}
-                        </code>{' '}
-                        | {t('specBrand')}:{' '}
-                        <strong className="text-fg-primary">
-                          {master.brand}
-                        </strong>
+                {/* 2. Canonical Master Product Card */}
+                {master && (
+                  <Card className="p-[20px] shadow-xs sm:p-[24px]">
+                    <div className="mb-[16px] flex flex-wrap items-start justify-between gap-[12px]">
+                      <div className="min-w-0">
+                        <Badge variant="default" className="mb-[8px]">
+                          {t('masterProductSection')}
+                        </Badge>
+                        <h3 className="mt-[0px]! mb-[4px]! text-[22px]! leading-[1.25]! font-bold! text-fg-primary!">
+                          {masterDisplayName}
+                        </h3>
+                        <div className="text-[13px] text-fg-secondary">
+                          {t('specModelKey')}:{' '}
+                          <code className="rounded-[4px] bg-elevated px-[5px] py-[1px] font-mono text-[12px] text-fg-primary">
+                            {master.model_key}
+                          </code>{' '}
+                          | {t('specBrand')}:{' '}
+                          <strong className="text-fg-primary">
+                            {master.brand}
+                          </strong>
+                        </div>
                       </div>
-                    </div>
 
-                    <div className="flex flex-wrap gap-[8px]">
-                      <div className="inline-flex flex-wrap items-center gap-[4px]">
-                        {!isOrganization && watchableMinPriceVnd <= 0 && (
+                      <div className="flex flex-wrap gap-[8px]">
+                        <div className="inline-flex flex-wrap items-center gap-[4px]">
+                          {!isOrganization && watchableMinPriceVnd <= 0 && (
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              title={tWatchlist('quickToggleTitleUnwatched')}
+                              aria-label={watchlistAriaLabel}
+                              aria-pressed={false}
+                              data-inspect-facade-control="watchlist"
+                            >
+                              <span>{watchlistBtnLabel}</span>
+                            </Button>
+                          )}
                           <Button
                             type="button"
                             variant="outline"
                             size="sm"
-                            title={tWatchlist('quickToggleTitleUnwatched')}
-                            aria-label={watchlistAriaLabel}
+                            title={tCompare('quickToggleAddTitle')}
+                            aria-label={compareAriaLabel}
                             aria-pressed={false}
-                            data-inspect-facade-control="watchlist"
+                            data-inspect-facade-control="compare"
                           >
-                            <span>{watchlistBtnLabel}</span>
+                            <span>{compareBtnLabel}</span>
                           </Button>
+                        </div>
+                        {!isOrganization && watchableMinPriceVnd > 0 && (
+                          <div className="relative inline-block">
+                            <Button
+                              type="button"
+                              variant="outline-primary"
+                              size="default"
+                              aria-expanded={false}
+                              title={tWatchlist('btnTitle')}
+                              data-inspect-facade-control="price-watch"
+                            >
+                              {tWatchlist('btnWatch')}
+                            </Button>
+                          </div>
                         )}
-                        <Button
-                          type="button"
-                          variant="outline"
+                      </div>
+                    </div>
+
+                    {/* Quick Key Specs Strip */}
+                    <div className="mb-[16px] grid grid-cols-1 gap-[8px] sm:grid-cols-2 md:grid-cols-3">
+                      {chipSpec && (
+                        <div>
+                          <div className="rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated p-[10px] text-[13px] text-fg-primary">
+                            <InspectIcon
+                              name="cpu"
+                              aria-hidden="true"
+                              className="mr-[4px] inline-block text-ink-primary"
+                            />
+                            <strong>{t('specChip')}:</strong>{' '}
+                            <SpecText text={chipSpec} locale={locale} />
+                          </div>
+                        </div>
+                      )}
+                      {(ramSpec || storageSpec) && (
+                        <div>
+                          <div className="rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated p-[10px] text-[13px] text-fg-primary">
+                            <strong>RAM/ROM:</strong>{' '}
+                            {[ramSpec, storageSpec].filter(Boolean).join(' / ')}
+                          </div>
+                        </div>
+                      )}
+                      {batterySpec && (
+                        <div>
+                          <div className="rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated p-[10px] text-[13px] text-fg-primary">
+                            <strong>{t('specBattery')}:</strong>{' '}
+                            <SpecText text={batterySpec} locale={locale} />
+                          </div>
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-[8px] border-t-[1px] border-solid border-border-subtle pt-[14px]">
+                      <div className="flex flex-wrap items-center gap-[8px]">
+                        <StarRating
+                          value={masterUserRating}
+                          count={
+                            masterUserRating > 0
+                              ? resolveEffectiveReviewCount(master)
+                              : null
+                          }
                           size="sm"
-                          title={tCompare('quickToggleAddTitle')}
-                          aria-label={compareAriaLabel}
-                          aria-pressed={false}
-                          data-inspect-facade-control="compare"
-                        >
-                          <span>{compareBtnLabel}</span>
-                        </Button>
-                      </div>
-                      {!isOrganization && watchableMinPriceVnd > 0 && (
-                        <div className="relative inline-block">
-                          <Button
-                            type="button"
-                            variant="outline-primary"
-                            size="default"
-                            aria-expanded={false}
-                            title={tWatchlist('btnTitle')}
-                            data-inspect-facade-control="price-watch"
-                          >
-                            {tWatchlist('btnWatch')}
-                          </Button>
-                        </div>
-                      )}
-                    </div>
-                  </div>
-
-                  {/* Quick Key Specs Strip */}
-                  <div className="mb-[16px] grid grid-cols-1 gap-[8px] sm:grid-cols-2 md:grid-cols-3">
-                    {chipSpec && (
-                      <div>
-                        <div className="rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated p-[10px] text-[13px] text-fg-primary">
-                          <InspectIcon
-                            name="cpu"
-                            aria-hidden="true"
-                            className="mr-[4px] inline-block text-ink-primary"
-                          />
-                          <strong>{t('specChip')}:</strong>{' '}
-                          <SpecText text={chipSpec} locale={locale} />
-                        </div>
-                      </div>
-                    )}
-                    {(ramSpec || storageSpec) && (
-                      <div>
-                        <div className="rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated p-[10px] text-[13px] text-fg-primary">
-                          <strong>RAM/ROM:</strong>{' '}
-                          {[ramSpec, storageSpec].filter(Boolean).join(' / ')}
-                        </div>
-                      </div>
-                    )}
-                    {batterySpec && (
-                      <div>
-                        <div className="rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated p-[10px] text-[13px] text-fg-primary">
-                          <strong>{t('specBattery')}:</strong>{' '}
-                          <SpecText text={batterySpec} locale={locale} />
-                        </div>
-                      </div>
-                    )}
-                  </div>
-
-                  <div className="flex flex-wrap items-center justify-between gap-[8px] border-t-[1px] border-solid border-border-subtle pt-[14px]">
-                    <div className="flex flex-wrap items-center gap-[8px]">
-                      <StarRating
-                        value={masterUserRating}
-                        count={
-                          masterUserRating > 0
-                            ? resolveEffectiveReviewCount(master)
-                            : null
-                        }
-                        size="sm"
-                        emptyLabel={t('userNoScore')}
-                      />
-                      <ExpertStarRating
-                        score10={masterExpertRating10}
-                        size="sm"
-                        isAutomatedBenchmark={isRecordAutomatedBenchmarkOnly(
-                          master
+                          emptyLabel={t('userNoScore')}
+                        />
+                        <ExpertStarRating
+                          score10={masterExpertRating10}
+                          size="sm"
+                          isAutomatedBenchmark={isRecordAutomatedBenchmarkOnly(
+                            master
+                          )}
+                          emptyLabel={`${t(isRecordAutomatedBenchmarkOnly(master) ? 'automatedBenchmarkLabel' : 'expertLabel')} ${t('expertNoScore')}`}
+                        />
+                        {!suppressRetailPriceVerdict && (
+                          <RadarBadge signal={radarSignal} />
                         )}
-                        emptyLabel={`${t(isRecordAutomatedBenchmarkOnly(master) ? 'automatedBenchmarkLabel' : 'expertLabel')} ${t('expertNoScore')}`}
-                      />
-                      {!suppressRetailPriceVerdict && (
-                        <RadarBadge signal={radarSignal} />
-                      )}
+                      </div>
+                      <Button
+                        variant="primary"
+                        size="sm"
+                        wrap
+                        className="min-h-[44px] motion-reduce:transition-none sm:min-h-9"
+                        asChild
+                      >
+                        <a href={productHref}>
+                          <span>{t('viewFullSpecsBtn')}</span>
+                          <InspectIcon name="arrowRight" aria-hidden="true" />
+                        </a>
+                      </Button>
                     </div>
-                    <Button
-                      variant="primary"
-                      size="sm"
-                      wrap
-                      className="min-h-[44px] motion-reduce:transition-none sm:min-h-9"
-                      asChild
-                    >
-                      <a href={productHref}>
-                        <span>{t('viewFullSpecsBtn')}</span>
-                        <InspectIcon name="arrowRight" aria-hidden="true" />
-                      </a>
-                    </Button>
-                  </div>
-                </Card>
-              )}
+                  </Card>
+                )}
 
-              {/* 3. Cross-Merchant Offers Table */}
-              {!isOrganization &&
-                result.allOffers &&
-                result.allOffers.length > 0 && (
-                  <Card
-                    data-testid="inspect-offers-card"
-                    className={`p-[20px] shadow-xs sm:p-[24px]${
-                      showPriceVerdictCard || master
-                        ? ' [@media_screen]:[content-visibility:auto] [@media_screen]:[contain-intrinsic-block-size:auto_360px]'
-                        : ''
-                    }`}
-                  >
-                    <h3
-                      id="inspect-offers-heading"
-                      className="mt-[0px]! mb-[14px]! text-[18px]! leading-[1.3]! font-bold! text-fg-primary!"
+                {/* 3. Cross-Merchant Offers Table */}
+                {!isOrganization &&
+                  result.allOffers &&
+                  result.allOffers.length > 0 && (
+                    <Card
+                      data-testid="inspect-offers-card"
+                      className={`p-[20px] shadow-xs sm:p-[24px]${
+                        showPriceVerdictCard || master
+                          ? ' [@media_screen]:[content-visibility:auto] [@media_screen]:[contain-intrinsic-block-size:auto_360px]'
+                          : ''
+                      }`}
                     >
-                      {t('offersTableTitle')} ({result.allOffers.length})
-                    </h3>
-                    <TableContainer
-                      role="region"
-                      tabIndex={0}
-                      aria-labelledby="inspect-offers-heading"
-                      className="rounded-[10px] border-[1px] border-solid border-border-subtle bg-surface focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
-                    >
-                      <table className="w-full border-collapse text-left text-[13px] text-fg-primary">
-                        <thead>
-                          <tr className="border-b-[1px] border-solid border-border-subtle bg-elevated">
-                            <th
-                              scope="col"
-                              className="px-[12px] py-[10px] text-[13px] font-semibold text-fg-primary"
-                            >
-                              {t('colMerchant')}
-                            </th>
-                            <th
-                              scope="col"
-                              className="px-[12px] py-[10px] text-[13px] font-semibold text-fg-primary"
-                            >
-                              {t('colListingTitle')}
-                            </th>
-                            <th
-                              scope="col"
-                              className="px-[12px] py-[10px] text-[13px] font-semibold text-fg-primary"
-                            >
-                              {t('colCurrentPrice')}
-                            </th>
-                            <th
-                              scope="col"
-                              className="px-[12px] py-[10px] text-[13px] font-semibold text-fg-primary"
-                            >
-                              {t('colOriginalPrice')}
-                            </th>
-                            <th
-                              scope="col"
-                              className="px-[12px] py-[10px] text-[13px] font-semibold text-fg-primary"
-                            >
-                              {t('colAction')}
-                            </th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {listedOffers.map((offer) => {
-                            const offerMerchantHref = safeMerchantHref(
-                              offer.merchant?.id
-                            );
-                            const offerCurrency =
-                              offer.currency ?? inspectCurrency;
-                            const safeOfferOrig = sanitizeOriginalPriceVnd(
-                              offer.price_original,
-                              offer.price_current,
-                              offerCurrency
-                            );
-                            return (
-                              <tr
-                                key={offer.id}
-                                className="border-b-[1px] border-solid border-border-subtle last:border-b-0"
+                      <h3
+                        id="inspect-offers-heading"
+                        className="mt-[0px]! mb-[14px]! text-[18px]! leading-[1.3]! font-bold! text-fg-primary!"
+                      >
+                        {t('offersTableTitle')} ({result.allOffers.length})
+                      </h3>
+                      <TableContainer
+                        role="region"
+                        tabIndex={0}
+                        aria-labelledby="inspect-offers-heading"
+                        className="rounded-[10px] border-[1px] border-solid border-border-subtle bg-surface focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+                      >
+                        <table className="w-full border-collapse text-left text-[13px] text-fg-primary">
+                          <caption className="sr-only">
+                            {t('offersTableTitle')}
+                          </caption>
+                          <thead>
+                            <tr className="border-b-[1px] border-solid border-border-subtle bg-elevated">
+                              <th
+                                scope="col"
+                                className="px-[12px] py-[10px] text-[13px] font-semibold text-fg-primary"
                               >
-                                <td
-                                  data-label={t('colMerchant')}
-                                  className="overflow-hidden px-[12px] py-[10px] align-middle lg:overflow-visible"
+                                {t('colMerchant')}
+                              </th>
+                              <th
+                                scope="col"
+                                className="px-[12px] py-[10px] text-[13px] font-semibold text-fg-primary"
+                              >
+                                {t('colListingTitle')}
+                              </th>
+                              <th
+                                scope="col"
+                                className="px-[12px] py-[10px] text-[13px] font-semibold text-fg-primary"
+                              >
+                                {t('colCurrentPrice')}
+                              </th>
+                              <th
+                                scope="col"
+                                className="px-[12px] py-[10px] text-[13px] font-semibold text-fg-primary"
+                              >
+                                {t('colOriginalPrice')}
+                              </th>
+                              <th
+                                scope="col"
+                                className="px-[12px] py-[10px] text-[13px] font-semibold text-fg-primary"
+                              >
+                                {t('colAction')}
+                              </th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {listedOffers.map((offer) => {
+                              const offerMerchantHref = safeMerchantHref(
+                                offer.merchant?.id
+                              );
+                              const offerCurrency =
+                                offer.currency ?? inspectCurrency;
+                              const safeOfferOrig = sanitizeOriginalPriceVnd(
+                                offer.price_original,
+                                offer.price_current,
+                                offerCurrency
+                              );
+                              return (
+                                <tr
+                                  key={offer.id}
+                                  className="border-b-[1px] border-solid border-border-subtle last:border-b-0"
                                 >
-                                  <div className="flex items-center gap-[10px]">
-                                    <SsrMerchantAvatar
-                                      name={
-                                        offer.merchant?.name || t('unknownShop')
-                                      }
-                                      platform={resolveOfferPlatform(offer)}
-                                      logoUrl={resolveOfferMerchantLogoUrl(
-                                        offer,
-                                        merchant
-                                      )}
-                                    />
-                                    <div className="min-w-0">
-                                      <div className="font-semibold text-fg-primary">
-                                        {offer.merchant?.name ? (
-                                          <ContentText
-                                            text={offer.merchant.name}
-                                            locale={locale}
-                                          />
-                                        ) : (
+                                  <th
+                                    scope="row"
+                                    data-label={t('colMerchant')}
+                                    className="overflow-hidden px-[12px] py-[10px] text-left align-middle font-normal max-[991.98px]:block max-[991.98px]:border-b-[1px] max-[991.98px]:border-solid max-[991.98px]:border-border-subtle lg:overflow-visible"
+                                  >
+                                    <div className="flex items-center gap-[10px]">
+                                      <SsrMerchantAvatar
+                                        name={
+                                          offer.merchant?.name ||
                                           t('unknownShop')
+                                        }
+                                        platform={resolveOfferPlatform(offer)}
+                                        logoUrl={resolveOfferMerchantLogoUrl(
+                                          offer,
+                                          merchant
                                         )}
+                                      />
+                                      <div className="min-w-0">
+                                        <div className="font-semibold text-fg-primary">
+                                          {offer.merchant?.name ? (
+                                            <ContentText
+                                              text={offer.merchant.name}
+                                              locale={locale}
+                                            />
+                                          ) : (
+                                            t('unknownShop')
+                                          )}
+                                        </div>
+                                        <div className="mt-[4px]">
+                                          <Badge
+                                            variant="secondary"
+                                            className="uppercase"
+                                          >
+                                            {resolveOfferPlatform(offer)}
+                                          </Badge>
+                                        </div>
                                       </div>
+                                    </div>
+                                  </th>
+                                  <td
+                                    data-label={t('colListingTitle')}
+                                    className="overflow-hidden px-[12px] py-[10px] align-middle text-[13px] break-words text-fg-secondary lg:overflow-visible"
+                                    lang={contentLang(offer.title, locale)}
+                                  >
+                                    {offer.title}
+                                  </td>
+                                  <td
+                                    data-label={t('colCurrentPrice')}
+                                    className={`rate-tabular overflow-hidden px-[12px] py-[10px] align-middle font-bold lg:overflow-visible ${
+                                      sanitizePriceVnd(
+                                        offer.price_current,
+                                        offerCurrency
+                                      ) > 0
+                                        ? 'text-ink-danger'
+                                        : 'text-fg-secondary'
+                                    }`}
+                                  >
+                                    {formatPriceOrDash(
+                                      offer.price_current,
+                                      locale,
+                                      offerCurrency
+                                    )}
+                                    {isOfferBait(
+                                      offer,
+                                      implausibleOfferIds,
+                                      plausibilityOffers,
+                                      inspectOfferFloorVnd,
+                                      offerCurrency
+                                    ) && (
+                                      <div className="mt-[4px]">
+                                        <Badge
+                                          variant="warning"
+                                          className="max-w-full text-left whitespace-normal"
+                                          data-testid="inspect-offer-implausibly-low"
+                                          title={t('implausiblyLowTitle')}
+                                        >
+                                          {t('implausiblyLowBadge')}
+                                        </Badge>
+                                      </div>
+                                    )}
+                                    {isOfferUnavailable(offer) && (
                                       <div className="mt-[4px]">
                                         <Badge
                                           variant="secondary"
-                                          className="uppercase"
+                                          className="max-w-full text-left whitespace-normal"
+                                          data-testid="inspect-offer-unavailable"
+                                          title={tOffers(
+                                            'offersUnavailableTitle'
+                                          )}
                                         >
-                                          {resolveOfferPlatform(offer)}
+                                          {offer.availability === 'discontinued'
+                                            ? tOffers('offersDiscontinuedBadge')
+                                            : tOffers('offersUnavailableBadge')}
                                         </Badge>
                                       </div>
-                                    </div>
-                                  </div>
-                                </td>
-                                <td
-                                  data-label={t('colListingTitle')}
-                                  className="overflow-hidden px-[12px] py-[10px] align-middle text-[13px] break-words text-fg-secondary lg:overflow-visible"
-                                  lang={contentLang(offer.title, locale)}
-                                >
-                                  {offer.title}
-                                </td>
-                                <td
-                                  data-label={t('colCurrentPrice')}
-                                  className={`rate-tabular overflow-hidden px-[12px] py-[10px] align-middle font-bold lg:overflow-visible ${
-                                    sanitizePriceVnd(
-                                      offer.price_current,
+                                    )}
+                                  </td>
+                                  <td
+                                    data-label={t('colOriginalPrice')}
+                                    className={`rate-tabular overflow-hidden px-[12px] py-[10px] align-middle text-[13px] text-fg-secondary lg:overflow-visible ${
+                                      safeOfferOrig > 0 ? 'line-through' : ''
+                                    }`}
+                                  >
+                                    {formatPriceOrDash(
+                                      safeOfferOrig,
+                                      locale,
                                       offerCurrency
-                                    ) > 0
-                                      ? 'text-ink-danger'
-                                      : 'text-fg-secondary'
-                                  }`}
-                                >
-                                  {formatPriceOrDash(
-                                    offer.price_current,
-                                    locale,
-                                    offerCurrency
-                                  )}
-                                  {isOfferBait(
-                                    offer,
-                                    implausibleOfferIds,
-                                    plausibilityOffers,
-                                    inspectOfferFloorVnd,
-                                    offerCurrency
-                                  ) && (
-                                    <div className="mt-[4px]">
-                                      <Badge
-                                        variant="warning"
-                                        className="max-w-full text-left whitespace-normal"
-                                        data-testid="inspect-offer-implausibly-low"
-                                        title={t('implausiblyLowTitle')}
+                                    )}
+                                  </td>
+                                  <td
+                                    data-label={t('colAction')}
+                                    className="overflow-hidden px-[12px] py-[10px] align-middle lg:overflow-visible"
+                                  >
+                                    {offerMerchantHref && (
+                                      <Button
+                                        variant="outline"
+                                        size="sm"
+                                        wrap
+                                        className="min-h-[44px] motion-reduce:transition-none sm:min-h-9"
+                                        asChild
                                       >
-                                        {t('implausiblyLowBadge')}
-                                      </Badge>
-                                    </div>
-                                  )}
-                                  {isOfferUnavailable(offer) && (
-                                    <div className="mt-[4px]">
-                                      <Badge
-                                        variant="secondary"
-                                        className="max-w-full text-left whitespace-normal"
-                                        data-testid="inspect-offer-unavailable"
-                                        title={tOffers(
-                                          'offersUnavailableTitle'
-                                        )}
-                                      >
-                                        {offer.availability === 'discontinued'
-                                          ? tOffers('offersDiscontinuedBadge')
-                                          : tOffers('offersUnavailableBadge')}
-                                      </Badge>
-                                    </div>
-                                  )}
-                                </td>
-                                <td
-                                  data-label={t('colOriginalPrice')}
-                                  className={`rate-tabular overflow-hidden px-[12px] py-[10px] align-middle text-[13px] text-fg-secondary lg:overflow-visible ${
-                                    safeOfferOrig > 0 ? 'line-through' : ''
-                                  }`}
-                                >
-                                  {formatPriceOrDash(
-                                    safeOfferOrig,
-                                    locale,
-                                    offerCurrency
-                                  )}
-                                </td>
-                                <td
-                                  data-label={t('colAction')}
-                                  className="overflow-hidden px-[12px] py-[10px] align-middle lg:overflow-visible"
-                                >
-                                  {offerMerchantHref && (
-                                    <Button
-                                      variant="outline"
-                                      size="sm"
-                                      wrap
-                                      className="min-h-[44px] motion-reduce:transition-none sm:min-h-9"
-                                      asChild
-                                    >
-                                      <a href={offerMerchantHref}>
-                                        {t('auditShopBtn')}
-                                      </a>
-                                    </Button>
-                                  )}
-                                </td>
-                              </tr>
-                            );
-                          })}
-                        </tbody>
-                      </table>
-                    </TableContainer>
+                                        <a href={offerMerchantHref}>
+                                          {t('auditShopBtn')}
+                                        </a>
+                                      </Button>
+                                    )}
+                                  </td>
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        </table>
+                      </TableContainer>
+                    </Card>
+                  )}
+              </div>
+
+              {/* Right 4 Columns: Merchant Profile & Review Breakdown */}
+              <div className="flex min-w-0 flex-col gap-[24px] lg:col-span-4">
+                {merchant && (
+                  <Card className="p-[20px] shadow-xs sm:p-[24px]">
+                    <div className="mb-[16px] flex items-center gap-[8px]">
+                      <h3 className="m-[0px]! text-[18px]! leading-[1.3]! font-bold! text-fg-primary!">
+                        {t('merchantAuditSection')}
+                      </h3>
+                    </div>
+
+                    <div className="mb-[16px] flex items-center gap-[12px] rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated p-[14px]">
+                      <SsrMerchantAvatar
+                        name={merchant.name || t('unknownShop')}
+                        platform={merchant.platform || 'shopee'}
+                        logoUrl={extractMerchantLogoUrl(merchant)}
+                      />
+                      <div className="min-w-0 flex-1">
+                        <div className="mb-[4px] text-[17px] font-bold text-fg-primary">
+                          <ContentText text={merchant.name} locale={locale} />
+                        </div>
+                        <div className="flex flex-wrap items-center gap-[8px] text-[13px] text-fg-secondary">
+                          <Badge variant="default" className="uppercase">
+                            {merchant.platform}
+                          </Badge>
+                          {merchant.is_official && (
+                            <Badge variant="brand">{t('officialStore')}</Badge>
+                          )}
+                        </div>
+                        {merchant.platform_shop_id && (
+                          <div className="mt-[4px] truncate text-[12px] text-fg-secondary/80">
+                            ID: {merchant.platform_shop_id}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="mb-[16px]">
+                      <div className="mb-[4px] flex flex-wrap items-baseline justify-between gap-x-[8px] gap-y-[2px] text-[13px]">
+                        <span className="text-fg-secondary">
+                          {t('dosafeRiskLabel')}
+                        </span>
+                        {dosafeDisplay == null ? (
+                          <span className="text-fg-secondary">
+                            {t('reviewRiskNoData')}
+                          </span>
+                        ) : (
+                          <strong
+                            className={`rate-tabular ${dosafeTailwind?.textClass ?? ''}`}
+                          >
+                            {t(resolveRiskLevelKey(dosafeDisplay.score))} ·{' '}
+                            {Number(dosafeDisplay.score).toFixed(0)}/100
+                          </strong>
+                        )}
+                      </div>
+                      {dosafeDisplay != null && (
+                        <div
+                          role="progressbar"
+                          aria-label={t('dosafeRiskLabel')}
+                          aria-valuemin={0}
+                          aria-valuemax={100}
+                          aria-valuenow={Math.round(
+                            Number(dosafeDisplay.score)
+                          )}
+                          className="h-[8px] w-full overflow-hidden rounded-[6px] bg-elevated"
+                        >
+                          <div
+                            className={`h-full rounded-[6px] transition-[width] duration-200 motion-reduce:transition-none ${dosafeTailwind?.barClass ?? ''}`}
+                            style={{ width: `${dosafeDisplay.widthPct}%` }}
+                          />
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="mb-[24px]">
+                      <div className="mb-[4px] flex flex-wrap items-baseline justify-between gap-x-[8px] gap-y-[2px] text-[13px]">
+                        <span className="text-fg-secondary">
+                          {t('reviewRiskLabel')}
+                        </span>
+                        {reviewRiskDisplay == null ? (
+                          <span className="text-fg-secondary">
+                            {t('reviewRiskNoData')}
+                          </span>
+                        ) : (
+                          <strong
+                            className={`rate-tabular ${reviewRiskTailwind?.textClass ?? ''}`}
+                          >
+                            {t(resolveRiskLevelKey(reviewRiskDisplay.score))} ·{' '}
+                            {reviewRiskDisplay.score}/100
+                          </strong>
+                        )}
+                      </div>
+                      {reviewRiskDisplay != null && (
+                        <div
+                          role="progressbar"
+                          aria-label={t('reviewRiskLabel')}
+                          aria-valuemin={0}
+                          aria-valuemax={100}
+                          aria-valuenow={Math.round(
+                            Number(reviewRiskDisplay.score)
+                          )}
+                          className="h-[8px] w-full overflow-hidden rounded-[6px] bg-elevated"
+                        >
+                          <div
+                            className={`h-full rounded-[6px] transition-[width] duration-200 motion-reduce:transition-none ${reviewRiskTailwind?.barClass ?? ''}`}
+                            style={{ width: `${reviewRiskDisplay.widthPct}%` }}
+                          />
+                        </div>
+                      )}
+                    </div>
+
+                    {merchantProfileHref && (
+                      <Button
+                        variant="outline-primary"
+                        size="default"
+                        wrap
+                        asChild
+                        className="min-h-[44px] w-full motion-reduce:transition-none sm:min-h-10"
+                      >
+                        <a href={merchantProfileHref}>
+                          <InspectIcon name="shieldCheck" aria-hidden="true" />
+                          {t('viewMerchantProfileBtn')}
+                        </a>
+                      </Button>
+                    )}
                   </Card>
                 )}
-            </div>
 
-            {/* Right 4 Columns: Merchant Profile & Review Breakdown */}
-            <div className="flex min-w-0 flex-col gap-[24px] lg:col-span-4">
-              {merchant && (
-                <Card className="p-[20px] shadow-xs sm:p-[24px]">
-                  <div className="mb-[16px] flex items-center gap-[8px]">
-                    <h3 className="m-[0px]! text-[18px]! leading-[1.3]! font-bold! text-fg-primary!">
-                      {t('merchantAuditSection')}
-                    </h3>
-                  </div>
-
-                  <div className="mb-[16px] flex items-center gap-[12px] rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated p-[14px]">
-                    <SsrMerchantAvatar
-                      name={merchant.name || t('unknownShop')}
-                      platform={merchant.platform || 'shopee'}
-                      logoUrl={extractMerchantLogoUrl(merchant)}
-                    />
-                    <div className="min-w-0 flex-1">
-                      <div className="mb-[4px] text-[17px] font-bold text-fg-primary">
-                        <ContentText text={merchant.name} locale={locale} />
-                      </div>
-                      <div className="flex flex-wrap items-center gap-[8px] text-[13px] text-fg-secondary">
-                        <Badge variant="default" className="uppercase">
-                          {merchant.platform}
-                        </Badge>
-                        {merchant.is_official && (
-                          <Badge variant="brand">{t('officialStore')}</Badge>
-                        )}
-                      </div>
-                      {merchant.platform_shop_id && (
-                        <div className="mt-[4px] truncate text-[12px] text-fg-secondary/80">
-                          ID: {merchant.platform_shop_id}
-                        </div>
-                      )}
+                {reviewTaxonomyDisplay && (
+                  <Card
+                    data-testid="inspect-review-taxonomy-card"
+                    className={`p-[20px] shadow-xs sm:p-[24px]${
+                      merchant
+                        ? ' [@media_screen]:[content-visibility:auto] [@media_screen]:[contain-intrinsic-block-size:auto_320px]'
+                        : ''
+                    }`}
+                  >
+                    <div className="mb-[16px] flex items-center gap-[8px]">
+                      <InspectIcon
+                        name="shieldExclamation"
+                        aria-hidden="true"
+                        className="shrink-0 text-[20px] text-ink-primary"
+                      />
+                      <h3 className="m-[0px]! text-[18px]! leading-[1.3]! font-bold! text-fg-primary!">
+                        {t('reviewTaxonomySection')}
+                      </h3>
                     </div>
-                  </div>
 
-                  <div className="mb-[16px]">
-                    <div className="mb-[4px] flex flex-wrap items-baseline justify-between gap-x-[8px] gap-y-[2px] text-[13px]">
-                      <span className="text-fg-secondary">
-                        {t('dosafeRiskLabel')}
-                      </span>
-                      {dosafeDisplay == null ? (
-                        <span className="text-fg-secondary">
-                          {t('reviewRiskNoData')}
-                        </span>
-                      ) : (
-                        <strong
-                          className={`rate-tabular ${dosafeTailwind?.textClass ?? ''}`}
-                        >
-                          {t(resolveRiskLevelKey(dosafeDisplay.score))} ·{' '}
-                          {Number(dosafeDisplay.score).toFixed(0)}/100
-                        </strong>
-                      )}
-                    </div>
-                    {dosafeDisplay != null && (
-                      <div
-                        role="progressbar"
-                        aria-label={t('dosafeRiskLabel')}
-                        aria-valuemin={0}
-                        aria-valuemax={100}
-                        aria-valuenow={Math.round(Number(dosafeDisplay.score))}
-                        className="h-[8px] w-full overflow-hidden rounded-[6px] bg-elevated"
-                      >
+                    {reviewTaxonomyDisplay.hasAnalyzedReviews ? (
+                      <div className="flex flex-col gap-[12px] text-[13px]">
                         <div
-                          className={`h-full rounded-[6px] transition-[width] duration-200 motion-reduce:transition-none ${dosafeTailwind?.barClass ?? ''}`}
-                          style={{ width: `${dosafeDisplay.widthPct}%` }}
-                        />
+                          role="img"
+                          aria-label={t('reviewBarAria')}
+                          className="flex h-[10px] w-full overflow-hidden rounded-[9999px] bg-elevated"
+                        >
+                          {reviewBarWidths.authenticPct > 0 && (
+                            <div
+                              className="h-full bg-ink-success"
+                              style={{
+                                width: `${reviewBarWidths.authenticPct}%`,
+                              }}
+                            />
+                          )}
+                          {reviewBarWidths.suspiciousPct > 0 && (
+                            <div
+                              className="h-full bg-ink-warning"
+                              style={{
+                                width: `${reviewBarWidths.suspiciousPct}%`,
+                              }}
+                            />
+                          )}
+                          {reviewBarWidths.fakePct > 0 && (
+                            <div
+                              className="h-full bg-ink-danger"
+                              style={{ width: `${reviewBarWidths.fakePct}%` }}
+                            />
+                          )}
+                        </div>
+
+                        <div className="flex flex-col gap-[8px]">
+                          <div className="flex items-center justify-between gap-[8px]">
+                            <span className="flex items-center gap-[8px] text-fg-secondary">
+                              <span
+                                aria-hidden="true"
+                                className="h-[8px] w-[8px] shrink-0 rounded-[9999px] bg-ink-success"
+                              />
+                              <span>{t('authenticLabel')}</span>
+                            </span>
+                            <strong className="rate-tabular text-fg-primary">
+                              {reviewTaxonomyDisplay.authenticPctText}
+                            </strong>
+                          </div>
+                          <div className="flex items-center justify-between gap-[8px]">
+                            <span className="flex items-center gap-[8px] text-fg-secondary">
+                              <span
+                                aria-hidden="true"
+                                className="h-[8px] w-[8px] shrink-0 rounded-[9999px] bg-ink-warning"
+                              />
+                              <span>{t('coinSpamLabel')}</span>
+                            </span>
+                            <strong className="rate-tabular text-fg-primary">
+                              {reviewTaxonomyDisplay.suspiciousPctText}
+                            </strong>
+                          </div>
+                          <div className="flex items-center justify-between gap-[8px]">
+                            <span className="flex items-center gap-[8px] text-fg-secondary">
+                              <span
+                                aria-hidden="true"
+                                className="h-[8px] w-[8px] shrink-0 rounded-[9999px] bg-ink-danger"
+                              />
+                              <span>{t('seedingFakeLabel')}</span>
+                            </span>
+                            <strong className="rate-tabular text-fg-primary">
+                              {reviewTaxonomyDisplay.fakePctText}
+                            </strong>
+                          </div>
+                        </div>
+
+                        {reviewTaxonomyDisplay.aiSummary && (
+                          <div className="rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated p-[10px] text-fg-secondary">
+                            <SsrAnalyzerText
+                              text={reviewTaxonomyDisplay.aiSummary}
+                              locale={locale}
+                            />
+                          </div>
+                        )}
+
+                        <div className="border-t-[1px] border-t-solid border-t-border-subtle pt-[10px] text-[12px] text-fg-secondary">
+                          {t('reviewsCheckedFooter', {
+                            count: reviewTaxonomyDisplay.totalAnalyzed,
+                          })}
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="flex flex-col gap-[10px] text-[13px]">
+                        <div className="rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated p-[14px] text-fg-secondary">
+                          {t('reviewRiskNoData')}
+                        </div>
+                        <div className="border-t-[1px] border-t-solid border-t-border-subtle pt-[10px] text-[12px] text-fg-secondary">
+                          {t('reviewsCheckedFooter', { count: 0 })}
+                        </div>
                       </div>
                     )}
-                  </div>
-
-                  <div className="mb-[24px]">
-                    <div className="mb-[4px] flex flex-wrap items-baseline justify-between gap-x-[8px] gap-y-[2px] text-[13px]">
-                      <span className="text-fg-secondary">
-                        {t('reviewRiskLabel')}
-                      </span>
-                      {reviewRiskDisplay == null ? (
-                        <span className="text-fg-secondary">
-                          {t('reviewRiskNoData')}
-                        </span>
-                      ) : (
-                        <strong
-                          className={`rate-tabular ${reviewRiskTailwind?.textClass ?? ''}`}
-                        >
-                          {t(resolveRiskLevelKey(reviewRiskDisplay.score))} ·{' '}
-                          {reviewRiskDisplay.score}/100
-                        </strong>
-                      )}
-                    </div>
-                    {reviewRiskDisplay != null && (
-                      <div
-                        role="progressbar"
-                        aria-label={t('reviewRiskLabel')}
-                        aria-valuemin={0}
-                        aria-valuemax={100}
-                        aria-valuenow={Math.round(
-                          Number(reviewRiskDisplay.score)
-                        )}
-                        className="h-[8px] w-full overflow-hidden rounded-[6px] bg-elevated"
-                      >
-                        <div
-                          className={`h-full rounded-[6px] transition-[width] duration-200 motion-reduce:transition-none ${reviewRiskTailwind?.barClass ?? ''}`}
-                          style={{ width: `${reviewRiskDisplay.widthPct}%` }}
-                        />
-                      </div>
-                    )}
-                  </div>
-
-                  {merchantProfileHref && (
-                    <Button
-                      variant="outline-primary"
-                      size="default"
-                      wrap
-                      asChild
-                      className="min-h-[44px] w-full motion-reduce:transition-none sm:min-h-10"
-                    >
-                      <a href={merchantProfileHref}>
-                        <InspectIcon name="shieldCheck" aria-hidden="true" />
-                        {t('viewMerchantProfileBtn')}
-                      </a>
-                    </Button>
-                  )}
-                </Card>
-              )}
-
-              {reviewTaxonomyDisplay && (
-                <Card
-                  data-testid="inspect-review-taxonomy-card"
-                  className={`p-[20px] shadow-xs sm:p-[24px]${
-                    merchant
-                      ? ' [@media_screen]:[content-visibility:auto] [@media_screen]:[contain-intrinsic-block-size:auto_320px]'
-                      : ''
-                  }`}
-                >
-                  <div className="mb-[16px] flex items-center gap-[8px]">
-                    <InspectIcon
-                      name="shieldExclamation"
-                      aria-hidden="true"
-                      className="shrink-0 text-[20px] text-ink-primary"
-                    />
-                    <h3 className="m-[0px]! text-[18px]! leading-[1.3]! font-bold! text-fg-primary!">
-                      {t('reviewTaxonomySection')}
-                    </h3>
-                  </div>
-
-                  {reviewTaxonomyDisplay.hasAnalyzedReviews ? (
-                    <div className="flex flex-col gap-[12px] text-[13px]">
-                      <div
-                        role="img"
-                        aria-label={t('reviewBarAria')}
-                        className="flex h-[10px] w-full overflow-hidden rounded-[9999px] bg-elevated"
-                      >
-                        {reviewBarWidths.authenticPct > 0 && (
-                          <div
-                            className="h-full bg-ink-success"
-                            style={{
-                              width: `${reviewBarWidths.authenticPct}%`,
-                            }}
-                          />
-                        )}
-                        {reviewBarWidths.suspiciousPct > 0 && (
-                          <div
-                            className="h-full bg-ink-warning"
-                            style={{
-                              width: `${reviewBarWidths.suspiciousPct}%`,
-                            }}
-                          />
-                        )}
-                        {reviewBarWidths.fakePct > 0 && (
-                          <div
-                            className="h-full bg-ink-danger"
-                            style={{ width: `${reviewBarWidths.fakePct}%` }}
-                          />
-                        )}
-                      </div>
-
-                      <div className="flex flex-col gap-[8px]">
-                        <div className="flex items-center justify-between gap-[8px]">
-                          <span className="flex items-center gap-[8px] text-fg-secondary">
-                            <span
-                              aria-hidden="true"
-                              className="h-[8px] w-[8px] shrink-0 rounded-[9999px] bg-ink-success"
-                            />
-                            <span>{t('authenticLabel')}</span>
-                          </span>
-                          <strong className="rate-tabular text-fg-primary">
-                            {reviewTaxonomyDisplay.authenticPctText}
-                          </strong>
-                        </div>
-                        <div className="flex items-center justify-between gap-[8px]">
-                          <span className="flex items-center gap-[8px] text-fg-secondary">
-                            <span
-                              aria-hidden="true"
-                              className="h-[8px] w-[8px] shrink-0 rounded-[9999px] bg-ink-warning"
-                            />
-                            <span>{t('coinSpamLabel')}</span>
-                          </span>
-                          <strong className="rate-tabular text-fg-primary">
-                            {reviewTaxonomyDisplay.suspiciousPctText}
-                          </strong>
-                        </div>
-                        <div className="flex items-center justify-between gap-[8px]">
-                          <span className="flex items-center gap-[8px] text-fg-secondary">
-                            <span
-                              aria-hidden="true"
-                              className="h-[8px] w-[8px] shrink-0 rounded-[9999px] bg-ink-danger"
-                            />
-                            <span>{t('seedingFakeLabel')}</span>
-                          </span>
-                          <strong className="rate-tabular text-fg-primary">
-                            {reviewTaxonomyDisplay.fakePctText}
-                          </strong>
-                        </div>
-                      </div>
-
-                      {reviewTaxonomyDisplay.aiSummary && (
-                        <div className="rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated p-[10px] text-fg-secondary">
-                          <SsrAnalyzerText
-                            text={reviewTaxonomyDisplay.aiSummary}
-                            locale={locale}
-                          />
-                        </div>
-                      )}
-
-                      <div className="border-t-[1px] border-t-solid border-t-border-subtle pt-[10px] text-[12px] text-fg-secondary">
-                        {t('reviewsCheckedFooter', {
-                          count: reviewTaxonomyDisplay.totalAnalyzed,
-                        })}
-                      </div>
-                    </div>
-                  ) : (
-                    <div className="flex flex-col gap-[10px] text-[13px]">
-                      <div className="rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated p-[14px] text-fg-secondary">
-                        {t('reviewRiskNoData')}
-                      </div>
-                      <div className="border-t-[1px] border-t-solid border-t-border-subtle pt-[10px] text-[12px] text-fg-secondary">
-                        {t('reviewsCheckedFooter', { count: 0 })}
-                      </div>
-                    </div>
-                  )}
-                </Card>
-              )}
-            </div>
-          </div>
-        ) : (
-          <Card className="p-[32px] text-center shadow-xs sm:p-[48px]">
-            <h2 className="mt-[0px]! mb-[8px]! text-[22px]! leading-[1.25]! font-bold! text-fg-primary!">
-              {t('notFoundTitle')}
-            </h2>
-            <p className="mb-[24px]! text-[14px]! text-fg-secondary!">
-              {t('notFoundDesc')}
-            </p>
-            {result?.suggestions && result.suggestions.length > 0 && (
-              <div className="flex flex-wrap justify-center gap-[8px]">
-                {result.suggestions.map((item) => {
-                  const itemHref = safeInternalHref(
-                    result.canonicalHrefs?.[item.id] ??
-                      getMasterProductHref(item),
-                    '/smartphones'
-                  );
-                  return (
-                    <Button
-                      key={item.id}
-                      variant="outline-primary"
-                      size="sm"
-                      wrap
-                      className="min-h-[44px] motion-reduce:transition-none sm:min-h-9"
-                      asChild
-                    >
-                      <a href={itemHref}>
-                        {formatSuggestionLabel(
-                          resolveProductDisplayName(item, locale, {
-                            categorySlug: getMasterProductCategorySlug(item),
-                          }),
-                          item.min_price,
-                          locale,
-                          resolveListingPriceCurrency({
-                            categorySlug: getMasterProductCategorySlug(item),
-                            metadata: item.metadata,
-                          })
-                        )}
-                      </a>
-                    </Button>
-                  );
-                })}
+                  </Card>
+                )}
               </div>
-            )}
-          </Card>
-        )}
+            </div>
+          ) : (
+            <Card className="p-[32px] text-center shadow-xs sm:p-[48px]">
+              <h2 className="mt-[0px]! mb-[8px]! text-[22px]! leading-[1.25]! font-bold! text-fg-primary!">
+                {t('notFoundTitle')}
+              </h2>
+              <p className="mb-[24px]! text-[14px]! text-fg-secondary!">
+                {t('notFoundDesc')}
+              </p>
+              {result?.suggestions && result.suggestions.length > 0 && (
+                <div className="flex flex-wrap justify-center gap-[8px]">
+                  {result.suggestions.map((item) => {
+                    const itemHref = safeInternalHref(
+                      result.canonicalHrefs?.[item.id] ??
+                        getMasterProductHref(item),
+                      '/smartphones'
+                    );
+                    return (
+                      <Button
+                        key={item.id}
+                        variant="outline-primary"
+                        size="sm"
+                        wrap
+                        className="min-h-[44px] motion-reduce:transition-none sm:min-h-9"
+                        asChild
+                      >
+                        <a href={itemHref}>
+                          {formatSuggestionLabel(
+                            resolveProductDisplayName(item, locale, {
+                              categorySlug: getMasterProductCategorySlug(item),
+                            }),
+                            item.min_price,
+                            locale,
+                            resolveListingPriceCurrency({
+                              categorySlug: getMasterProductCategorySlug(item),
+                              metadata: item.metadata,
+                            })
+                          )}
+                        </a>
+                      </Button>
+                    );
+                  })}
+                </div>
+              )}
+            </Card>
+          )}
+        </div>
+        <div
+          id="inspect-panel-origin"
+          role="tabpanel"
+          aria-labelledby="inspect-tab-origin"
+          hidden
+        />
       </div>
     </div>
   );

@@ -68,6 +68,11 @@ import { Input } from '@/components/ui/input';
 import { ListGroup, ListGroupItem } from '@/components/ui/list-group';
 import type { HeroInspectPendingRequest } from './HeroInspectPanel';
 
+export const HERO_SEARCH_LISTBOX_ID = 'hero-search-suggestions-listbox';
+export const HERO_SEARCH_LISTBOX_HEADING_ID = 'hero-search-suggestions-heading';
+export const heroSearchOptionId = (index: number): string =>
+  `hero-search-option-${index}`;
+
 const LazyHeroInspectPanel = dynamic(() => import('./HeroInspectPanel'), {
   ssr: false,
   loading: () => (
@@ -1344,6 +1349,14 @@ export default function HeroSearchInspector({
     }
   };
 
+  const isListboxVisible = isDropdownOpen && filteredProducts.length > 0;
+  const activeOptionId =
+    isListboxVisible &&
+    activeIndex >= 0 &&
+    activeIndex < filteredProducts.length
+      ? heroSearchOptionId(activeIndex)
+      : undefined;
+
   return (
     <div ref={containerRef} className="relative text-left">
       {/* Mode Switcher */}
@@ -1354,6 +1367,7 @@ export default function HeroSearchInspector({
           size="sm"
           wrap
           aria-pressed={mode === 'search'}
+          className="min-h-[44px] sm:min-h-9"
           onClick={() => {
             setPendingInspectRequest(null);
             setMode('search');
@@ -1368,6 +1382,7 @@ export default function HeroSearchInspector({
           size="sm"
           wrap
           aria-pressed={mode === 'inspect'}
+          className="min-h-[44px] sm:min-h-9"
           onClick={() => {
             setPendingInspectRequest(null);
             setMode('inspect');
@@ -1397,6 +1412,13 @@ export default function HeroSearchInspector({
                 <Input
                   type="text"
                   value={query}
+                  role="combobox"
+                  aria-autocomplete="list"
+                  aria-expanded={isDropdownOpen}
+                  aria-controls={
+                    isListboxVisible ? HERO_SEARCH_LISTBOX_ID : undefined
+                  }
+                  aria-activedescendant={activeOptionId}
                   onFocus={() => setIsDropdownOpen(true)}
                   onChange={(e) => {
                     setQuery(
@@ -1423,6 +1445,7 @@ export default function HeroSearchInspector({
                     type="button"
                     variant="ghost"
                     size="icon"
+                    className="h-[44px] w-[44px] sm:h-9 sm:w-9"
                     onClick={() => {
                       setQuery('');
                       setActiveIndex(-1);
@@ -1434,7 +1457,12 @@ export default function HeroSearchInspector({
                 </div>
               )}
               <div className="shrink-0">
-                <Button type="submit" variant="primary" size="default">
+                <Button
+                  type="submit"
+                  variant="primary"
+                  size="default"
+                  className="min-h-[44px] sm:min-h-10"
+                >
                   {t('searchSubmitBtn')}
                 </Button>
               </div>
@@ -1471,7 +1499,10 @@ export default function HeroSearchInspector({
                 )}
 
                 <div className="mb-[8px] flex flex-wrap items-center justify-between gap-[8px] px-[8px]">
-                  <span className="text-[13px] font-bold tracking-[0.02em] text-fg-muted uppercase">
+                  <span
+                    id={HERO_SEARCH_LISTBOX_HEADING_ID}
+                    className="text-[13px] font-bold tracking-[0.02em] text-fg-muted uppercase"
+                  >
                     {t('normalizedProductsHeader', {
                       count: filteredProducts.length,
                     })}
@@ -1505,7 +1536,11 @@ export default function HeroSearchInspector({
                     </div>
                   </div>
                 ) : (
-                  <ListGroup>
+                  <ListGroup
+                    id={HERO_SEARCH_LISTBOX_ID}
+                    role="listbox"
+                    aria-labelledby={HERO_SEARCH_LISTBOX_HEADING_ID}
+                  >
                     {filteredProducts.map((item, idx) => {
                       const keySpecs = (item.key_specs || {}) as KeySpecs;
                       const thumb = productImageUrl(item);
@@ -1569,6 +1604,7 @@ export default function HeroSearchInspector({
                       return (
                         <ListGroupItem
                           key={item.id}
+                          role="none"
                           density="compact"
                           tone={idx === activeIndex ? 'active' : 'default'}
                           // The price and compare buttons wrap under the name on
@@ -1577,6 +1613,9 @@ export default function HeroSearchInspector({
                           className="flex-wrap"
                         >
                           <IntentLink
+                            id={heroSearchOptionId(idx)}
+                            role="option"
+                            aria-selected={idx === activeIndex}
                             href={getMasterProductHref(item)}
                             data-slot="link"
                             onClick={() => setIsDropdownOpen(false)}
