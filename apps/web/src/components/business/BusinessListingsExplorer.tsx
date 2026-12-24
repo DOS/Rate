@@ -24,6 +24,7 @@ import {
   toFormatLocale,
 } from '@/lib/locale-format';
 import type { CanonicalCategorySlug } from '@/lib/rate-domain-core';
+import { resolveEffectiveReviewCount } from '@/lib/rate-domain-shell';
 import ExpertStarRating from '@/components/elementary/ExpertStarRating';
 import {
   isRecordAutomatedBenchmarkOnly,
@@ -848,21 +849,7 @@ export function resolveListingEffectiveReviewCount(
     'authentic_review_count' | 'total_reviews'
   >
 ): number {
-  if (
-    typeof listing.authentic_review_count === 'number' &&
-    Number.isFinite(listing.authentic_review_count) &&
-    listing.authentic_review_count > 0
-  ) {
-    return Math.round(listing.authentic_review_count);
-  }
-  if (
-    typeof listing.total_reviews === 'number' &&
-    Number.isFinite(listing.total_reviews) &&
-    listing.total_reviews > 0
-  ) {
-    return Math.round(listing.total_reviews);
-  }
-  return 0;
+  return resolveEffectiveReviewCount(listing);
 }
 
 function normalizeExplicitCurrency(raw: unknown): string | null {

@@ -34,6 +34,7 @@ import {
   isCanonicalCategorySlug,
   resolveCompareEffectiveUserRating,
   resolveCompareExpertRating10,
+  resolveEffectiveReviewCount,
   resolveListingPriceCurrency,
 } from '@/lib/rate-domain-shell';
 import {
@@ -438,9 +439,7 @@ export function buildCatalogCsvRow(
     safeCategorySlug,
     userRating != null ? formatScoreFixed(displayedScore5(userRating), 1) : '',
     expertStars5 != null ? formatScoreFixed(expertStars5, 1) : '',
-    String(
-      sanitizeCatalogCount(p.authentic_review_count || p.total_reviews || 0)
-    ),
+    String(sanitizeCatalogCount(resolveEffectiveReviewCount(p))),
     String(sanitizeCatalogCount(p.merchant_count)),
     minPrice > 0 ? String(minPrice) : '',
     maxPrice > 0 ? String(maxPrice) : '',
@@ -545,9 +544,7 @@ export function buildCatalogMarkdown(
         : getMasterProductCategorySlug(p));
     const currency = resolveCatalogExportCurrency(p, fallbackCategorySlug);
     const minPrice = sanitizeCatalogPriceVnd(p.min_price, currency);
-    const authReviews = sanitizeCatalogCount(
-      p.authentic_review_count || p.total_reviews || 0
-    );
+    const authReviews = sanitizeCatalogCount(resolveEffectiveReviewCount(p));
     return [
       String(idx + 1),
       sanitizeCatalogToolbarText(p.name, 'Unknown'),

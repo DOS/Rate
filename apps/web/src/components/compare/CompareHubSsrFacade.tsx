@@ -57,6 +57,7 @@ import {
   parseFiniteNumericSpec,
   productImageUrl,
   resolveCompareEffectiveUserRating,
+  resolveEffectiveReviewCount,
   resolveListingPriceCurrency,
   resolveProductImageUrl,
   type CanonicalCategorySlug,
@@ -1776,8 +1777,7 @@ export default function CompareHubSsrFacade({
               const cardMinPriceFormatted = isCardOrganization
                 ? ''
                 : formatPrice(p.min_price, locale, cardCur, cardCatSlug);
-              const cardReviewCount =
-                p.authentic_review_count || p.total_reviews || 0;
+              const cardReviewCount = resolveEffectiveReviewCount(p);
               const cardUserRating = getEffectiveRating(p);
               const cardExpertShown5 = resolveExpertRating5Shown(p);
               const cardExpert10 =
@@ -1952,8 +1952,7 @@ export default function CompareHubSsrFacade({
                       const expertShown5 = resolveExpertRating5Shown(p);
                       const expert10 =
                         expertShown5 != null ? expertShown5 * 2 : null;
-                      const reviewCount =
-                        p.authentic_review_count || p.total_reviews || 0;
+                      const reviewCount = resolveEffectiveReviewCount(p);
                       const cleanName = cleanAriaLabel(p.name);
                       const replaceAria =
                         cleanName && replaceVisibleLabel
@@ -2127,9 +2126,7 @@ export default function CompareHubSsrFacade({
                         >
                           <StarRating
                             value={r}
-                            count={
-                              p.authentic_review_count || p.total_reviews || 0
-                            }
+                            count={resolveEffectiveReviewCount(p)}
                             size="sm"
                             variant="single"
                             emptyLabel={t('valNoReviews')}

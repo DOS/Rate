@@ -883,11 +883,40 @@ async function main(): Promise<void> {
     });
 
     // user_rating_weighted = 0 still falls back to average_rating on an identity-matched org item
+    // when authentic_review_count is legacy/uncomputed (null)
     const fallbackRating = computeBusinessAggregateRating(
       [
         makeListing({
           id: 'list-zero-weighted',
           item_id: 'item-org-zero-weighted',
+          item_slug: 'other-slug',
+          item_name: 'cellphones   vietnam',
+          listing_kind: 'organization',
+          relationship_role: 'owner',
+          item_entity_type: 'organization',
+          user_rating_weighted: 0,
+          average_rating: 4.2,
+          authentic_review_count: null as unknown as number,
+          total_reviews: 12,
+        }),
+      ],
+      business
+    );
+    assert.deepEqual(fallbackRating, {
+      '@type': 'AggregateRating',
+      ratingValue: 4.2,
+      reviewCount: 12,
+      bestRating: 5,
+      worstRating: 1,
+    });
+
+    // #4727: explicit authentic_review_count === 0 (all reviews filtered as spam/fake)
+    // must NOT fall back to total_reviews and must omit AggregateRating JSON-LD.
+    const spamOnlyRating = computeBusinessAggregateRating(
+      [
+        makeListing({
+          id: 'list-spam-only',
+          item_id: 'item-org-spam-only',
           item_slug: 'other-slug',
           item_name: 'cellphones   vietnam',
           listing_kind: 'organization',
@@ -901,13 +930,11 @@ async function main(): Promise<void> {
       ],
       business
     );
-    assert.deepEqual(fallbackRating, {
-      '@type': 'AggregateRating',
-      ratingValue: 4.2,
-      reviewCount: 12,
-      bestRating: 5,
-      worstRating: 1,
-    });
+    assert.equal(
+      spamOnlyRating,
+      undefined,
+      '#4727: explicit authentic_review_count=0 with total_reviews=12 must omit AggregateRating'
+    );
 
     // Parent business owning two separately reviewed subsidiary chains emits NO Organization.aggregateRating
     const parentBusiness = makeBusiness({

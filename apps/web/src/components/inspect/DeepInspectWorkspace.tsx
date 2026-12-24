@@ -65,6 +65,7 @@ import {
   productImageUrl,
   resolveCompareEffectiveUserRating,
   resolveCompareExpertRating10,
+  resolveEffectiveReviewCount,
   resolveListingPriceCurrency,
   resolveProductImageUrl,
 } from '@/lib/rate-domain-shell';
@@ -4123,9 +4124,7 @@ export default function DeepInspectWorkspace({
                             value={masterUserRating}
                             count={
                               masterUserRating > 0
-                                ? master.authentic_review_count ||
-                                  master.total_reviews ||
-                                  0
+                                ? resolveEffectiveReviewCount(master)
                                 : null
                             }
                             size="sm"

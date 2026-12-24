@@ -85,6 +85,7 @@ import {
   resolveCompareBatteryMah,
   resolveCompareEffectiveUserRating,
   resolveCompareExpertRating10,
+  resolveEffectiveReviewCount,
   resolveCompareRamGb,
   resolveCompareStorageGb,
   type OfferDiscountAnalysis,
@@ -2291,9 +2292,7 @@ export default function DeepInspectSsrFacade({
                         value={masterUserRating}
                         count={
                           masterUserRating > 0
-                            ? master.authentic_review_count ||
-                              master.total_reviews ||
-                              0
+                            ? resolveEffectiveReviewCount(master)
                             : null
                         }
                         size="sm"

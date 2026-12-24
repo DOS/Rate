@@ -704,7 +704,7 @@ function testFilteringSortingAndFacets() {
     ]
   );
 
-  // 6. Sort by reviews (most reviewed first).
+  // 6. Sort by reviews (most reviewed first; explicit authentic_review_count=0 does not fall back to total_reviews #4727).
   assert.deepEqual(
     filterAndSortBusinessListings(
       SAMPLE_LISTINGS,
@@ -714,8 +714,8 @@ function testFilteringSortingAndFacets() {
     [
       'listing-ac-1',
       'listing-phone-5',
-      'listing-savings-2',
       'listing-dental-3',
+      'listing-savings-2',
       'listing-vps-4',
     ]
   );

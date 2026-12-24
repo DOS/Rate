@@ -196,6 +196,43 @@ export function resolveMarketplaceAverageRating5(
   );
 }
 
+/**
+ * Resolves the effective public review count for a product, item, or business
+ * listing (DOS/Rate#4727).
+ *
+ * - When `authentic_review_count` is a finite number (including explicit `0`,
+ *   meaning 100% of reviews were filtered out as fake/spam), returns its
+ *   non-negative integer count and NEVER falls back to raw `total_reviews`.
+ * - Only falls back to `total_reviews` when `authentic_review_count` is
+ *   missing (`null`, `undefined`, or non-numeric) for legacy/uncomputed rows.
+ */
+export function resolveEffectiveReviewCount(
+  record:
+    | {
+        readonly authentic_review_count?: unknown;
+        readonly total_reviews?: unknown;
+      }
+    | null
+    | undefined
+): number {
+  if (!isPlainRecord(record)) return 0;
+  const rawAuthentic = safeOwnProp(record, 'authentic_review_count');
+  if (typeof rawAuthentic === 'number' && Number.isFinite(rawAuthentic)) {
+    const truncated = Math.trunc(rawAuthentic);
+    return Number.isSafeInteger(truncated) && truncated > 0
+      ? normalizeZero(truncated)
+      : 0;
+  }
+  const rawTotal = safeOwnProp(record, 'total_reviews');
+  if (typeof rawTotal === 'number' && Number.isFinite(rawTotal)) {
+    const truncated = Math.trunc(rawTotal);
+    return Number.isSafeInteger(truncated) && truncated > 0
+      ? normalizeZero(truncated)
+      : 0;
+  }
+  return 0;
+}
+
 export function resolveCompareExpertRating10(
   p: Pick<MasterProduct, 'expert_rating'>
 ): number | null {

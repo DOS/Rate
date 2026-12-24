@@ -9,6 +9,7 @@ import {
   isPlaceCategorySlug,
   resolveCompareEffectiveUserRating,
   resolveCompareExpertRating10,
+  resolveEffectiveReviewCount,
   resolveListingPriceCurrency,
 } from '@/lib/rate-domain';
 import {
@@ -1755,9 +1756,7 @@ export default async function Home({
                         ].filter(Boolean)}
                         description={item.description}
                         userScore={rawUser > 0 ? rawUser : null}
-                        reviewCount={Number(
-                          item.authentic_review_count || item.total_reviews || 0
-                        )}
+                        reviewCount={resolveEffectiveReviewCount(item)}
                         expertScore={expertScore}
                         expertReviewCount={readExpertReviewCount(item)}
                         isAutomatedBenchmark={isRecordAutomatedBenchmarkOnly(
