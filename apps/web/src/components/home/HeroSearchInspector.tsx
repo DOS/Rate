@@ -1042,16 +1042,94 @@ export type HeroSearchSubmitAction =
   | { readonly kind: 'navigate'; readonly href: string }
   | { readonly kind: 'inspect'; readonly query: string };
 
+export interface HeroSearchComboboxState {
+  readonly hasFreshMerchantMatches: boolean;
+  readonly isMerchantOnlyGrid: boolean;
+  readonly selectableCount: number;
+  readonly isListboxVisible: boolean;
+  readonly activeOptionId: string | undefined;
+}
+
+export function resolveHeroSearchComboboxState(params: {
+  readonly trimmedQuery: string;
+  readonly merchantMatchesQuery: string | null | undefined;
+  readonly isDropdownOpen: boolean;
+  readonly activeIndex: number;
+  readonly filteredProductsCount: number;
+  readonly filteredMerchantsCount: number;
+}): HeroSearchComboboxState {
+  const safeTrimmedQuery = sanitizeHeroInspectInput(
+    params.trimmedQuery,
+    MAX_HERO_QUERY_LENGTH
+  );
+  const hasFreshMerchantMatches =
+    safeTrimmedQuery === '' ||
+    (typeof params.merchantMatchesQuery === 'string' &&
+      params.merchantMatchesQuery === safeTrimmedQuery);
+  const safeProductsCount =
+    Number.isSafeInteger(params.filteredProductsCount) &&
+    params.filteredProductsCount > 0
+      ? params.filteredProductsCount
+      : 0;
+  const safeMerchantsCount =
+    hasFreshMerchantMatches &&
+    Number.isSafeInteger(params.filteredMerchantsCount) &&
+    params.filteredMerchantsCount > 0
+      ? params.filteredMerchantsCount
+      : 0;
+  const isMerchantOnlyGrid = safeProductsCount === 0 && safeMerchantsCount > 0;
+  const selectableCount =
+    safeProductsCount > 0 ? safeProductsCount : safeMerchantsCount;
+  const isListboxVisible =
+    Boolean(params.isDropdownOpen) && selectableCount > 0;
+  const activeOptionId =
+    isListboxVisible &&
+    Number.isSafeInteger(params.activeIndex) &&
+    params.activeIndex >= 0 &&
+    params.activeIndex < selectableCount
+      ? heroSearchOptionId(params.activeIndex)
+      : undefined;
+  return {
+    hasFreshMerchantMatches,
+    isMerchantOnlyGrid,
+    selectableCount,
+    isListboxVisible,
+    activeOptionId,
+  };
+}
+
+export function resolveHeroSearchNextActiveIndex(
+  prev: number,
+  key: 'ArrowDown' | 'ArrowUp',
+  selectableCount: number
+): number {
+  if (!Number.isSafeInteger(selectableCount) || selectableCount <= 0) {
+    return -1;
+  }
+  const safePrev = Number.isSafeInteger(prev) ? prev : -1;
+  if (key === 'ArrowDown') {
+    return safePrev >= 0 && safePrev < selectableCount - 1 ? safePrev + 1 : 0;
+  }
+  return safePrev > 0 && safePrev < selectableCount
+    ? safePrev - 1
+    : selectableCount - 1;
+}
+
 export function resolveHeroSearchSubmitAction(params: {
   readonly query: string;
   readonly isListboxVisible: boolean;
   readonly activeIndex: number;
   readonly filteredProducts: readonly HeroProductSuggestion[];
   readonly filteredMerchants?: readonly HeroMerchantSuggestion[];
+  readonly hasFreshMerchantMatches?: boolean;
   readonly activeCategorySlug: string | null;
   readonly heroFilterHref: string;
 }): HeroSearchSubmitAction {
-  if (params.isListboxVisible && params.activeIndex >= 0) {
+  if (
+    params.isListboxVisible &&
+    Number.isSafeInteger(params.activeIndex) &&
+    params.activeIndex >= 0
+  ) {
     if (
       params.filteredProducts.length > 0 &&
       params.activeIndex < params.filteredProducts.length
@@ -1062,6 +1140,7 @@ export function resolveHeroSearchSubmitAction(params: {
       }
     } else if (
       params.filteredProducts.length === 0 &&
+      params.hasFreshMerchantMatches !== false &&
       params.filteredMerchants &&
       params.activeIndex < params.filteredMerchants.length
     ) {
@@ -1357,17 +1436,20 @@ export default function HeroSearchInspector({
     ? getCategoryRouteHref(activeCategorySlug)
     : '/leaderboard';
 
-  const isMerchantOnlyGrid =
-    filteredProducts.length === 0 && filteredMerchants.length > 0;
-  const selectableCount =
-    filteredProducts.length > 0
-      ? filteredProducts.length
-      : filteredMerchants.length;
-  const isListboxVisible = isDropdownOpen && selectableCount > 0;
-  const activeOptionId =
-    isListboxVisible && activeIndex >= 0 && activeIndex < selectableCount
-      ? heroSearchOptionId(activeIndex)
-      : undefined;
+  const {
+    hasFreshMerchantMatches,
+    isMerchantOnlyGrid,
+    selectableCount,
+    isListboxVisible,
+    activeOptionId,
+  } = resolveHeroSearchComboboxState({
+    trimmedQuery,
+    merchantMatchesQuery: merchantMatches?.q,
+    isDropdownOpen,
+    activeIndex,
+    filteredProductsCount: filteredProducts.length,
+    filteredMerchantsCount: filteredMerchants.length,
+  });
 
   const handleSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -1376,7 +1458,8 @@ export default function HeroSearchInspector({
       isListboxVisible,
       activeIndex,
       filteredProducts,
-      filteredMerchants,
+      filteredMerchants: hasFreshMerchantMatches ? filteredMerchants : [],
+      hasFreshMerchantMatches,
       activeCategorySlug,
       heroFilterHref,
     });
@@ -1398,13 +1481,13 @@ export default function HeroSearchInspector({
       e.preventDefault();
       if (selectableCount === 0) return;
       setActiveIndex((prev) =>
-        prev >= 0 && prev < selectableCount - 1 ? prev + 1 : 0
+        resolveHeroSearchNextActiveIndex(prev, 'ArrowDown', selectableCount)
       );
     } else if (e.key === 'ArrowUp') {
       e.preventDefault();
       if (selectableCount === 0) return;
       setActiveIndex((prev) =>
-        prev > 0 && prev < selectableCount ? prev - 1 : selectableCount - 1
+        resolveHeroSearchNextActiveIndex(prev, 'ArrowUp', selectableCount)
       );
     } else if (e.key === 'Escape') {
       setIsDropdownOpen(false);
