@@ -189,6 +189,13 @@ function createMockRepository(
     },
     ...(resolvedIntentStore
       ? {
+          async listOpenIntents(params: { readonly chainId: number; readonly schemaUid: Hex32 }) {
+            return [...resolvedIntentStore.values()].filter(
+              intent =>
+                intent.chainId === params.chainId &&
+                intent.schemaUid.toLowerCase() === params.schemaUid.toLowerCase()
+            );
+          },
           async loadOpenIntent(params: {
             readonly chainId: number;
             readonly schemaUid: Hex32;
@@ -306,12 +313,19 @@ function createMockRepository(
 
 function createMockTransport(
   options: {
-    attestImpl?: (req: EasAttestTxRequest) => Promise<{ attestationUid: Hex32; txHash: Hex32 }>;
+    attestImpl?: (
+      req: EasAttestTxRequest
+    ) => Promise<{ attestationUid: Hex32; txHash: Hex32; certBundleHash?: Hex32 }>;
     revokeImpl?: (req: EasRevokeTxRequest) => Promise<{ txHash: Hex32 }>;
+    lookupImpl?: (params: {
+      readonly chainId: number;
+      readonly idempotencyKey: Hex32;
+    }) => Promise<{ attestationUid: Hex32; txHash: Hex32; certBundleHash?: Hex32 } | null>;
   } = {}
 ) {
   const attestRequests: EasAttestTxRequest[] = [];
   const revokeRequests: EasRevokeTxRequest[] = [];
+  const lookupRequests: Array<{ readonly chainId: number; readonly idempotencyKey: Hex32 }> = [];
 
   const transport: DosChainAttestationTransport = {
     async attest(req) {
@@ -324,9 +338,17 @@ function createMockTransport(
       if (options.revokeImpl) return options.revokeImpl(req);
       return { txHash: TX_HASH_REVOKE };
     },
+    ...(options.lookupImpl
+      ? {
+          async lookupAttestationByIdempotencyKey(params) {
+            lookupRequests.push(params);
+            return options.lookupImpl!(params);
+          },
+        }
+      : {}),
   };
 
-  return { transport, attestRequests, revokeRequests };
+  return { transport, attestRequests, revokeRequests, lookupRequests };
 }
 
 describe('attest-product-origins (DOS/Rate#4699)', () => {
@@ -948,6 +970,45 @@ describe('attest-product-origins (DOS/Rate#4699)', () => {
       assert.equal(planSchemaMismatch.revocations[0]?.target.schemaUid, OTHER_SCHEMA_UID);
     });
 
+    it('does NOT trigger regulatory_revoked when an uncited cert B is revoked while cited cert A is only downgraded', () => {
+      const certA = makeValidCandidate().certifications[0]!;
+      const certB = {
+        certType: 'vn_energy_label',
+        certNumber: 'MOIT-UNCITED-999',
+        issuingAuthority: 'MOIT Vietnam',
+        verificationStatus: 'revoked',
+        provenance: 'brand_official',
+        expiresAt: '2029-01-01',
+      };
+      // Active attestation cited ONLY certA
+      const initialPlan = planProductOriginAttestations(
+        [makeValidCandidate({ certifications: [certA] })],
+        { chain: 'testnet', now: FIXED_NOW_SEC }
+      );
+      const builtAtT0 = initialPlan.actions[0]!.built;
+
+      const downgradedWithUncitedRevoked = makeValidCandidate({
+        certifications: [{ ...certA, verificationStatus: 'format_valid' }, certB],
+        existingActiveAttestation: {
+          id: ATTEST_ID_OLD,
+          attestationUid: UID_OLD,
+          chainId: 3939,
+          schemaUid: TESTNET_SCHEMA_UID,
+          evidenceBundleHash: builtAtT0.payload.certBundleHash,
+          canonicalJcsBytes: builtAtT0.canonicalJcsJson,
+          status: 'active',
+          expiresAt: new Date(builtAtT0.easHeader.expirationTime * 1000).toISOString(),
+        },
+      });
+
+      const plan = planProductOriginAttestations([downgradedWithUncitedRevoked], {
+        chain: 'testnet',
+        now: FIXED_NOW_SEC,
+      });
+      assert.equal(plan.revocations.length, 0);
+      assert.equal(plan.skips[0]?.reason, 'active_attestation_lost_eligibility');
+    });
+
     it('skips fail-closed before any tx when existing active attestation has a different schemaUid', () => {
       const candidate = makeValidCandidate({
         existingActiveAttestation: {
@@ -1137,6 +1198,83 @@ describe('attest-product-origins (DOS/Rate#4699)', () => {
       assert.equal(withReconcile.status, 'ok');
       assert.equal(withReconcile.writes.reconciled_duplicate_active, 1);
       assert.equal(withReconcile.writes.reconciled_missing_outbox, 2);
+    });
+
+    it('recovers stale open intents via read-only lookup under --reconcile without re-submitting stale calldata', async () => {
+      const firstPlan = planProductOriginAttestations([makeValidCandidate()], {
+        chain: 'testnet',
+        now: FIXED_NOW_SEC,
+      });
+      const act = firstPlan.actions[0]!;
+      const openIntent: PersistedAttestationIntent = {
+        chainId: 3939,
+        schemaUid: TESTNET_SCHEMA_UID,
+        masterProductId: MASTER_ID_1,
+        refUid: ZERO_BYTES32,
+        latestAttestationUid: ZERO_BYTES32,
+        contentFingerprint: act.contentFingerprint,
+        idempotencyKey: act.idempotencyKey,
+        evidenceBundleHash: act.built.payload.certBundleHash,
+        canonicalJcsJson: act.built.canonicalJcsJson,
+        expirationTime: act.built.easHeader.expirationTime,
+        encodedData: act.encodedData,
+        calldata: act.calldata!,
+        payload: act.built.payload,
+      };
+
+      // Case 1: Tx landed on-chain, cert later revoked (skipped product) -> lookup recovers & inserts, zero attest() calls
+      const storeLanded = new Map<string, PersistedAttestationIntent>([
+        [`3939:${TESTNET_SCHEMA_UID}:${MASTER_ID_1}`, openIntent],
+      ]);
+      const revokedCandidate = makeValidCandidate({
+        certifications: [
+          { ...makeValidCandidate().certifications[0]!, verificationStatus: 'revoked' },
+        ],
+      });
+      const repoLanded = createMockRepository({
+        candidates: [revokedCandidate],
+        intentStore: storeLanded,
+      });
+      const transportLanded = createMockTransport({
+        async lookupImpl() {
+          return {
+            attestationUid: UID_NEW_1,
+            txHash: TX_HASH_1,
+            certBundleHash: openIntent.evidenceBundleHash,
+          };
+        },
+      });
+      const reportLanded = await runProductOriginAttestations(
+        { chain: 'testnet', apply: true, expect: 1, reconcile: true, now: FIXED_NOW_SEC + 7200 },
+        { repository: repoLanded.repository, transport: transportLanded.transport }
+      );
+      assert.equal(reportLanded.status, 'ok');
+      assert.equal(transportLanded.attestRequests.length, 0);
+      assert.equal(transportLanded.lookupRequests.length, 1);
+      assert.equal(repoLanded.insertedAttestations.length, 1);
+      assert.equal(storeLanded.size, 0);
+
+      // Case 2: Tx never reached relayer (lookup returns null) -> clears intent with zero DB inserts or attest() calls
+      const storeUnlanded = new Map<string, PersistedAttestationIntent>([
+        [`3939:${TESTNET_SCHEMA_UID}:${MASTER_ID_1}`, openIntent],
+      ]);
+      const repoUnlanded = createMockRepository({
+        candidates: [makeValidCandidate()],
+        intentStore: storeUnlanded,
+      });
+      const transportUnlanded = createMockTransport({
+        async lookupImpl() {
+          return null;
+        },
+      });
+      const reportUnlanded = await runProductOriginAttestations(
+        { chain: 'testnet', apply: true, expect: 1, reconcile: true, now: FIXED_NOW_SEC + 7200 },
+        { repository: repoUnlanded.repository, transport: transportUnlanded.transport }
+      );
+      assert.equal(reportUnlanded.status, 'ok');
+      assert.equal(transportUnlanded.attestRequests.length, 0);
+      assert.equal(repoUnlanded.insertedAttestations.length, 0);
+      assert.equal(storeUnlanded.size, 0);
     });
 
     it('fails closed on --apply if durable intent persistence is missing, refuses to overwrite unresolved intents, and validates file-backed intent store round-trip & corruption', async () => {
@@ -1548,6 +1686,7 @@ describe('attest-product-origins (DOS/Rate#4699)', () => {
       assert.equal(parseOriginAttestCliArgs(['--apply', '--expect', '1']).ok, false);
       assert.equal(parseOriginAttestCliArgs(['--chain', 'sepolia']).ok, false);
       assert.equal(parseOriginAttestCliArgs(['--drain-revocations', '--only', 'slug-a']).ok, false);
+      assert.equal(parseOriginAttestCliArgs(['--drain-revocations', '--reconcile']).ok, false);
     });
 
     it('runs CLI dry-run without ever calling createTransport', async () => {

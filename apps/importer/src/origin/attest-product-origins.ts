@@ -383,6 +383,15 @@ export interface EasRevokeTxReceipt {
 export interface DosChainAttestationTransport {
   readonly attest: (request: EasAttestTxRequest) => Promise<EasAttestTxReceipt>;
   readonly revoke: (request: EasRevokeTxRequest) => Promise<EasRevokeTxReceipt>;
+  /**
+   * Read-only lookup by `idempotencyKey` used by `--reconcile` to recover an
+   * open intent without ever re-submitting stale calldata. Returns `null` when
+   * the relayer confirms no transaction was submitted for that key.
+   */
+  readonly lookupAttestationByIdempotencyKey?: (params: {
+    readonly chainId: DosChainId;
+    readonly idempotencyKey: Hex32;
+  }) => Promise<EasAttestTxReceipt | null>;
 }
 
 export interface ProductAttestationDbInsertRow {
@@ -1484,8 +1493,9 @@ export function planProductOriginAttestations(
         existingActive.status === 'active' &&
         existingActive.chainId === config.chainId;
       const hasRevokedCert = dedupedCerts.some(c => c.verificationStatus === 'revoked');
+      const shouldRevokeFallback = hasParsedStoredBundle ? activeCitesRevoked : hasRevokedCert;
 
-      if (hasSameChainActive && hasRevokedCert) {
+      if (hasSameChainActive && shouldRevokeFallback) {
         revocations.push({
           kind: 'revoke',
           masterProductId: masterId,
@@ -1790,10 +1800,33 @@ export async function runProductOriginAttestations(
       options.reconcile === true && deps.repository.planSupersedeReconciliation
         ? await deps.repository.planSupersedeReconciliation({ chainId: config.chainId })
         : { duplicateActiveCount: 0, missingOutboxCount: 0 };
+
+    const openIntentsForReconcile: readonly PersistedAttestationIntent[] =
+      options.reconcile === true && plan.schemaUid && deps.repository.listOpenIntents
+        ? await deps.repository.listOpenIntents({
+            chainId: config.chainId,
+            schemaUid: plan.schemaUid,
+          })
+        : [];
+    const reconciledIntentMasterIds = new Set(openIntentsForReconcile.map(i => i.masterProductId));
+
+    // When --reconcile resolves open intents, skip planning new actions for those
+    // products in the same run so the next run re-plans cleanly against recovered DB state.
+    const effectiveActions =
+      reconciledIntentMasterIds.size > 0
+        ? plan.actions.filter(a => !reconciledIntentMasterIds.has(a.masterProductId))
+        : plan.actions;
+    const effectiveRevocations =
+      reconciledIntentMasterIds.size > 0
+        ? plan.revocations.filter(r => !reconciledIntentMasterIds.has(r.masterProductId))
+        : plan.revocations;
+
     const reconcilePlannedCount =
-      reconcilePlan.duplicateActiveCount + reconcilePlan.missingOutboxCount;
+      reconcilePlan.duplicateActiveCount +
+      reconcilePlan.missingOutboxCount +
+      openIntentsForReconcile.length;
     const totalExecutableCount =
-      plan.actions.length + plan.revocations.length + reconcilePlannedCount;
+      effectiveActions.length + effectiveRevocations.length + reconcilePlannedCount;
     const reportCounts = {
       ...plan.counts,
       reconcile_planned: reconcilePlannedCount,
@@ -1849,13 +1882,13 @@ export async function runProductOriginAttestations(
       );
     }
 
-    if (plan.actions.length > 0 && !deps.transport) {
+    if (effectiveActions.length > 0 && !deps.transport) {
       throw new Error('DosChainAttestationTransport is required when --apply is enabled');
     }
 
     // Guard 3: Durable intent store is mandatory when --apply will submit attestations.
     if (
-      plan.actions.length > 0 &&
+      effectiveActions.length > 0 &&
       (!deps.repository.loadOpenIntent ||
         !deps.repository.saveOpenIntent ||
         !deps.repository.clearOpenIntent)
@@ -1864,6 +1897,26 @@ export async function runProductOriginAttestations(
         'Durable intent persistence (loadOpenIntent/saveOpenIntent/clearOpenIntent) is required when --apply submits attestations'
       );
     }
+
+    const validateAttestReceipt = (
+      receipt: EasAttestTxReceipt,
+      expectedBundleHash: Hex32
+    ): { readonly attestationUid: Hex32; readonly txHash: Hex32 } => {
+      const attestationUid = normalizeHex32(receipt.attestationUid);
+      const txHash = normalizeHex32(receipt.txHash);
+      if (!attestationUid || !txHash) {
+        throw new Error('Chain transport returned invalid 32-byte attestationUid or txHash');
+      }
+      if (receipt.certBundleHash !== undefined) {
+        const receiptHash = normalizeHex32(receipt.certBundleHash);
+        if (!receiptHash || receiptHash !== expectedBundleHash.toLowerCase()) {
+          throw new Error(
+            `Receipt certBundleHash (${String(receipt.certBundleHash)}) does not match intent evidenceBundleHash (${expectedBundleHash}); refusing immutable DB insert`
+          );
+        }
+      }
+      return { attestationUid, txHash };
+    };
 
     let reconciledDuplicateActive = 0;
     let reconciledMissingOutbox = 0;
@@ -1883,8 +1936,84 @@ export async function runProductOriginAttestations(
     let attestationsSuperseded = 0;
     let revocationsEnqueued = 0;
 
-    // Surface unresolved open intents on skipped or revoked products (auto-clearing
-    // intents whose evidenceBundleHash is already recorded on the active DB row).
+    // Resolve all open intents via read-only relayer lookup when --reconcile is set
+    // (NEVER re-submits stale calldata; persists confirmed receipt or clears if never submitted).
+    const slugByMaster = new Map(
+      candidates.map(c => [c.masterProductId.trim().toLowerCase(), c.slug.trim()])
+    );
+    if (options.reconcile === true && openIntentsForReconcile.length > 0) {
+      for (const openIntent of openIntentsForReconcile) {
+        let stage: AttestationExecutionFailureStage = 'intent_store';
+        let confirmedUid: Hex32 | undefined;
+        let confirmedTxHash: Hex32 | undefined;
+        const slug = slugByMaster.get(openIntent.masterProductId) ?? openIntent.masterProductId;
+        try {
+          if (!deps.transport?.lookupAttestationByIdempotencyKey) {
+            throw new Error(
+              'Transport does not implement read-only lookupAttestationByIdempotencyKey required for --reconcile intent recovery'
+            );
+          }
+          const receipt = await deps.transport.lookupAttestationByIdempotencyKey({
+            chainId: config.chainId,
+            idempotencyKey: openIntent.idempotencyKey,
+          });
+          if (receipt !== null) {
+            const validated = validateAttestReceipt(receipt, openIntent.evidenceBundleHash);
+            confirmedUid = validated.attestationUid;
+            confirmedTxHash = validated.txHash;
+            stage = 'insert_attestation';
+            try {
+              await deps.repository.insertAttestation({
+                master_product_id: openIntent.masterProductId,
+                chain_id: config.chainId,
+                schema_uid: openIntent.schemaUid,
+                attestation_uid: validated.attestationUid,
+                evidence_bundle_hash: openIntent.evidenceBundleHash,
+                canonical_jcs_bytes: openIntent.canonicalJcsJson,
+                tx_hash: validated.txHash,
+                verifier_tier: openIntent.payload.verifierTier,
+                active_cert_count: openIntent.payload.activeCertCount,
+                status: 'active',
+                expires_at: new Date(openIntent.expirationTime * 1000).toISOString(),
+              });
+              attestationsInserted += 1;
+            } catch (insErr) {
+              const msg = insErr instanceof Error ? insErr.message : String(insErr);
+              if (!msg.includes('duplicate key')) {
+                throw insErr;
+              }
+            }
+            executed.push({
+              kind: 'attest',
+              masterProductId: openIntent.masterProductId,
+              slug,
+              attestationUid: validated.attestationUid,
+              txHash: validated.txHash,
+              evidenceBundleHash: openIntent.evidenceBundleHash,
+            });
+          }
+          if (deps.repository.clearOpenIntent) {
+            await deps.repository.clearOpenIntent({
+              chainId: config.chainId,
+              schemaUid: openIntent.schemaUid,
+              masterProductId: openIntent.masterProductId,
+            });
+          }
+        } catch (err) {
+          failures.push({
+            masterProductId: openIntent.masterProductId,
+            slug,
+            stage,
+            message: sanitizeAttestationErrorMessage(err, deps.secretsToRedact),
+            ...(confirmedUid ? { attestationUid: confirmedUid } : {}),
+            ...(confirmedTxHash ? { txHash: confirmedTxHash } : {}),
+          });
+        }
+      }
+    }
+
+    // Surface unresolved open intents on skipped or revoked products when NOT reconciling
+    // (auto-clearing intents whose evidenceBundleHash is already recorded on the active DB row).
     const activeHashByMaster = new Map<string, Hex32>();
     for (const c of candidates) {
       const active = c.existingActiveAttestation;
@@ -1892,14 +2021,14 @@ export async function runProductOriginAttestations(
         activeHashByMaster.set(c.masterProductId.trim().toLowerCase(), active.evidenceBundleHash);
       }
     }
-    if (deps.repository.listOpenIntents) {
+    if (options.reconcile !== true && deps.repository.listOpenIntents) {
       const openIntents = await deps.repository.listOpenIntents({
         chainId: config.chainId,
         schemaUid,
       });
-      const plannedMasterIds = new Set(plan.actions.map(a => a.masterProductId));
+      const plannedMasterIds = new Set(effectiveActions.map(a => a.masterProductId));
       const skippedByMaster = new Map(plan.skips.map(s => [s.masterProductId, s]));
-      const revokedByMaster = new Map(plan.revocations.map(r => [r.masterProductId, r]));
+      const revokedByMaster = new Map(effectiveRevocations.map(r => [r.masterProductId, r]));
       for (const openIntent of openIntents) {
         if (plannedMasterIds.has(openIntent.masterProductId)) continue;
         const dbHash = activeHashByMaster.get(openIntent.masterProductId);
@@ -1921,7 +2050,7 @@ export async function runProductOriginAttestations(
             masterProductId: openIntent.masterProductId,
             slug: skipped.slug,
             stage: 'intent_store',
-            message: `Unresolved open intent exists for skipped product (${skipped.reason}, key ${openIntent.idempotencyKey}); resolve before skipping`,
+            message: `Unresolved open intent exists for skipped product (${skipped.reason}, key ${openIntent.idempotencyKey}); re-run with --reconcile to resolve`,
           });
           continue;
         }
@@ -1931,13 +2060,13 @@ export async function runProductOriginAttestations(
             masterProductId: openIntent.masterProductId,
             slug: rev.slug,
             stage: 'intent_store',
-            message: `Unresolved open intent exists for revoked product (key ${openIntent.idempotencyKey}); reconcile orphaned on-chain mint`,
+            message: `Unresolved open intent exists for revoked product (key ${openIntent.idempotencyKey}); re-run with --reconcile to resolve orphaned mint`,
           });
         }
       }
     }
 
-    for (const action of plan.actions) {
+    for (const action of effectiveActions) {
       const refUid = action.supersedes ? action.supersedes.attestationUid : ZERO_BYTES32;
       const defaultCalldata =
         action.calldata ??
@@ -2000,65 +2129,9 @@ export async function runProductOriginAttestations(
           ) {
             activeIntent = existingIntent;
           } else {
-            // Recovery path when evidence changed or intent neared expiry after a prior
-            // failed insert: if --reconcile is set, replay the stale intent by its exact
-            // stored key to persist its confirmed receipt and clear it before continuing;
-            // otherwise fail closed (never silently overwrite an unresolved intent).
-            if (options.reconcile === true) {
-              const recoveredReceipt = await deps.transport!.attest({
-                chainId: config.chainId,
-                contractAddress: config.contracts.DOSAttester,
-                schemaUid,
-                recipient,
-                expirationTime: existingIntent.expirationTime,
-                revocable: true,
-                refUid: existingIntent.refUid,
-                encodedData: existingIntent.encodedData,
-                calldata: existingIntent.calldata,
-                idempotencyKey: existingIntent.idempotencyKey,
-                payload: existingIntent.payload,
-              });
-              chainTxSubmitted += 1;
-              const recUid = normalizeHex32(recoveredReceipt.attestationUid);
-              const recTx = normalizeHex32(recoveredReceipt.txHash);
-              if (!recUid || !recTx) {
-                throw new Error(
-                  'Recovery replay returned invalid 32-byte attestationUid or txHash'
-                );
-              }
-              try {
-                await deps.repository.insertAttestation({
-                  master_product_id: action.masterProductId,
-                  chain_id: config.chainId,
-                  schema_uid: schemaUid,
-                  attestation_uid: recUid,
-                  evidence_bundle_hash: existingIntent.evidenceBundleHash,
-                  canonical_jcs_bytes: existingIntent.canonicalJcsJson,
-                  tx_hash: recTx,
-                  verifier_tier: existingIntent.payload.verifierTier,
-                  active_cert_count: existingIntent.payload.activeCertCount,
-                  status: 'active',
-                  expires_at: new Date(existingIntent.expirationTime * 1000).toISOString(),
-                });
-                attestationsInserted += 1;
-              } catch (insErr) {
-                const msg = insErr instanceof Error ? insErr.message : String(insErr);
-                if (!msg.includes('duplicate key')) {
-                  throw insErr;
-                }
-              }
-              await deps.repository.clearOpenIntent!({
-                chainId: config.chainId,
-                schemaUid,
-                masterProductId: action.masterProductId,
-              });
-              activeIntent = buildNewIntent();
-              await deps.repository.saveOpenIntent!(activeIntent);
-            } else {
-              throw new Error(
-                `Unresolved open intent exists for ${action.masterProductId} (key ${existingIntent.idempotencyKey}, hash ${existingIntent.evidenceBundleHash}); re-run with --reconcile to resolve before submitting a new attestation`
-              );
-            }
+            throw new Error(
+              `Unresolved open intent exists for ${action.masterProductId} (key ${existingIntent.idempotencyKey}, hash ${existingIntent.evidenceBundleHash}); re-run with --reconcile to resolve before submitting a new attestation`
+            );
           }
         } else {
           activeIntent = buildNewIntent();
@@ -2081,19 +2154,10 @@ export async function runProductOriginAttestations(
         });
         chainTxSubmitted += 1;
 
-        const attestationUid = normalizeHex32(receipt.attestationUid);
-        const txHash = normalizeHex32(receipt.txHash);
-        if (!attestationUid || !txHash) {
-          throw new Error('Chain transport returned invalid 32-byte attestationUid or txHash');
-        }
-        if (receipt.certBundleHash !== undefined) {
-          const receiptHash = normalizeHex32(receipt.certBundleHash);
-          if (!receiptHash || receiptHash !== activeIntent.evidenceBundleHash.toLowerCase()) {
-            throw new Error(
-              `Receipt certBundleHash (${String(receipt.certBundleHash)}) does not match intent evidenceBundleHash (${activeIntent.evidenceBundleHash}); refusing immutable DB insert`
-            );
-          }
-        }
+        const { attestationUid, txHash } = validateAttestReceipt(
+          receipt,
+          activeIntent.evidenceBundleHash
+        );
         confirmedUid = attestationUid;
         confirmedTxHash = txHash;
 
@@ -2163,7 +2227,7 @@ export async function runProductOriginAttestations(
       }
     }
 
-    for (const rev of plan.revocations) {
+    for (const rev of effectiveRevocations) {
       let stage: AttestationExecutionFailureStage = 'enqueue_revocation';
       try {
         try {
@@ -3403,6 +3467,32 @@ async function createDefaultChainTransport(options: {
         idempotencyKey: request.idempotencyKey,
       });
     },
+    async lookupAttestationByIdempotencyKey(params) {
+      const lookupUrl = new URL(parsedRelayer.toString());
+      lookupUrl.searchParams.set('chainId', String(params.chainId));
+      lookupUrl.searchParams.set('idempotencyKey', params.idempotencyKey);
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 30_000);
+      try {
+        const response = await fetch(lookupUrl.toString(), {
+          method: 'GET',
+          headers: {
+            authorization: `Bearer ${relayerToken}`,
+            'x-dos-chain-action': 'lookup',
+          },
+          signal: controller.signal,
+        });
+        if (response.status === 404) {
+          return null;
+        }
+        if (!response.ok) {
+          throw new Error(`DOS Chain relayer HTTP ${response.status} on lookup`);
+        }
+        return (await response.json()) as EasAttestTxReceipt;
+      } finally {
+        clearTimeout(timer);
+      }
+    },
   };
 }
 
@@ -3679,10 +3769,14 @@ export function parseOriginAttestCliArgs(argv: readonly string[]): AttestCliArgs
           '--apply requires an explicit persistent --intent-store <path> to prevent duplicate attestations across retries',
       };
     }
-    if (drainRevocations && (onlySlugs.length > 0 || categorySlug !== null || afterId !== null)) {
+    if (
+      drainRevocations &&
+      (onlySlugs.length > 0 || categorySlug !== null || afterId !== null || reconcile)
+    ) {
       return {
         ok: false,
-        error: '--drain-revocations cannot be combined with --only, --category, or --after-id',
+        error:
+          '--drain-revocations cannot be combined with --only, --category, --after-id, or --reconcile',
       };
     }
   }
