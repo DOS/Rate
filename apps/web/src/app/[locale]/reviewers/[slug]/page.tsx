@@ -525,7 +525,7 @@ function FacadeReviewerBreadcrumb({
           <a
             href="/"
             data-slot="link"
-            className="inline-flex min-h-[44px] items-center rounded-[4px] text-fg-secondary no-underline hover:text-fg-primary hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:min-h-[24px] [@media(pointer:coarse)]:min-h-[44px]"
+            className="inline-flex min-h-[44px] items-center rounded-[4px] text-fg-secondary no-underline hover:text-fg-primary hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:min-h-[24px] lg:min-h-0 [@media(pointer:coarse)]:min-h-[44px]"
           >
             {homeLabel}
           </a>
@@ -533,7 +533,10 @@ function FacadeReviewerBreadcrumb({
         <li aria-hidden="true" className="text-fg-muted">
           /
         </li>
-        <li aria-current="page" className="font-semibold text-fg-primary">
+        <li
+          aria-current="page"
+          className="min-w-0 max-w-full font-semibold wrap-anywhere text-fg-primary"
+        >
           {displayName}
         </li>
       </ol>

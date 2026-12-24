@@ -618,6 +618,16 @@ describe('Wave 106 community hubs SEO + WCAG 2.2 AA parity (DOS/Rate#4802)', () 
             expectBioSpeakable: true,
           },
           {
+            label: 'member-long-unbroken-name',
+            profile: makeReviewerProfile({
+              slug: 'long-unbroken-reviewer',
+              displayName:
+                'UnbrokenReviewerHandleWithoutSpacesForMobileBreadcrumbWrappingVerificationCheck1234567890123456789012345678901234567890',
+              bio: 'Long unbroken handle mobile wrap check.',
+            }),
+            expectBioSpeakable: true,
+          },
+          {
             label: 'expert-without-bio',
             profile: makeReviewerProfile({
               slug: 'rtings',
@@ -698,8 +708,23 @@ describe('Wave 106 community hubs SEO + WCAG 2.2 AA parity (DOS/Rate#4802)', () 
             assert.ok(nav.includes('aria-current="page"'));
             assert.ok(nav.includes(`>${testCase.profile.displayName}<`));
             assert.ok(
-              nav.includes('min-h-[44px]') && nav.includes('sm:min-h-[24px]'),
-              `${testCase.label} ${viewName}: breadcrumb Home link must keep 44px mobile / 24px tablet targets`
+              nav.includes('min-h-[44px]') &&
+                nav.includes('sm:min-h-[24px]') &&
+                nav.includes('lg:min-h-0') &&
+                nav.includes('[@media(pointer:coarse)]:min-h-[44px]'),
+              `${testCase.label} ${viewName}: breadcrumb Home link must keep 3-tier 44px/24px/0px targets plus coarse-pointer 44px`
+            );
+            const leafMatch = nav.match(/<li\b[^>]*aria-current="page"[^>]*>/);
+            assert.ok(
+              leafMatch,
+              `${testCase.label} ${viewName}: breadcrumb leaf <li> must exist`
+            );
+            assert.ok(
+              leafMatch[0].includes('min-w-0') &&
+                leafMatch[0].includes('max-w-full') &&
+                leafMatch[0].includes('wrap-anywhere') &&
+                !leafMatch[0].includes('break-words'),
+              `${testCase.label} ${viewName}: breadcrumb leaf <li> must wrap long unbroken reviewer names cleanly without break-words cascade override`
             );
             assert.equal(
               html.includes('data-speakable="reviewer-bio"'),
