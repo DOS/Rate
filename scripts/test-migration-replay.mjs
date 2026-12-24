@@ -2388,6 +2388,105 @@ try {
     'non-admin approval after edit-reset tombstone must fail closed'
   );
 
+  // BEFORE DELETE trigger (trg_reviews_record_flagged_deletion, DOS/Rate#4783):
+  // deleting a directly-seeded flagged community review (regex-flagged path)
+  // that has NO preexisting rate.review_moderation_rejections row must create
+  // an active rejection tombstone so a replacement review by the same author
+  // on the same target fails closed.
+  const flaggedDeletionUser = 'cccccccc-cccc-4ccc-8ccc-cccccccc4783';
+  const flaggedDeletionReviews = {
+    seeded: '44444444-4444-4444-8444-444444444781',
+    replacement: '44444444-4444-4444-8444-444444444782',
+  };
+  sql(`
+    INSERT INTO auth.users (id)
+    VALUES ('${flaggedDeletionUser}')
+    ON CONFLICT (id) DO NOTHING;
+    INSERT INTO rate.reviews (id, product_id, platform_review_id, author_name, rating_star, comment, reviewer_type)
+    VALUES ('${flaggedDeletionReviews.seeded}', '33333333-3333-4333-8333-333333333333', 'rate_comm_4783_r1', 'Tester C', 5, 'Regex-flagged review text', 'user');
+    INSERT INTO rate.review_authors (review_id, author_user_id)
+    VALUES ('${flaggedDeletionReviews.seeded}', '${flaggedDeletionUser}');
+    INSERT INTO rate.review_flags (review_id, verdict, flag_category, include_in_rating, detector, detector_version, generation, input_hash)
+    VALUES (
+      '${flaggedDeletionReviews.seeded}',
+      'suspicious',
+      'low_value_coin_spam',
+      false,
+      'rate-community-guard',
+      'v4',
+      1,
+      rate.review_input_hash('Tester C', 5::smallint, 'Regex-flagged review text')
+    );
+  `);
+  assert.equal(
+    asRole(
+      'service_role',
+      `SELECT count(*)::text
+       FROM rate.review_moderation_rejections
+       WHERE author_key = '${flaggedDeletionUser}'`
+    ),
+    '0',
+    'directly-seeded flagged review must have no preexisting rejection tombstone prior to deletion'
+  );
+
+  sql(
+    `DELETE FROM rate.reviews WHERE id = '${flaggedDeletionReviews.seeded}';`
+  );
+  assert.equal(
+    asRole(
+      'service_role',
+      `SELECT author_key || '|' || coalesce(author_user_id::text, 'NULL') || '|' || last_verdict || '|' || coalesce(last_flag_category, 'NULL') || '|' || (cleared_at IS NULL)::text
+       FROM rate.review_moderation_rejections
+       WHERE author_key = '${flaggedDeletionUser}'
+         AND master_product_id = '22222222-2222-4222-8222-222222222222'`
+    ),
+    `${flaggedDeletionUser}|${flaggedDeletionUser}|suspicious|low_value_coin_spam|true`,
+    'deleting directly-seeded flagged review must create active rejection tombstone with author_user_id and verdict'
+  );
+
+  sql(`
+    INSERT INTO rate.reviews (id, product_id, platform_review_id, author_name, rating_star, comment, reviewer_type)
+    VALUES ('${flaggedDeletionReviews.replacement}', '33333333-3333-4333-8333-333333333333', 'rate_comm_4783_r2', 'Tester C', 5, 'Clean replacement after direct flag delete', 'user');
+    INSERT INTO rate.review_authors (review_id, author_user_id)
+    VALUES ('${flaggedDeletionReviews.replacement}', '${flaggedDeletionUser}');
+    INSERT INTO rate.review_flags (review_id, verdict, include_in_rating, detector, detector_version, generation, input_hash)
+    VALUES (
+      '${flaggedDeletionReviews.replacement}',
+      'unanalyzed',
+      false,
+      'rate-community-guard',
+      'v4',
+      1,
+      rate.review_input_hash('Tester C', 5::smallint, 'Clean replacement after direct flag delete')
+    );
+  `);
+  const flaggedDeletionReplacementHash = sql(
+    `SELECT rate.review_input_hash('Tester C', 5::smallint, 'Clean replacement after direct flag delete')`
+  );
+  assert.equal(
+    asRole(
+      'service_role',
+      `SELECT applied::text || '|' || verdict || '|' || include_in_rating::text
+       FROM rate.commit_community_review_verdict(
+         '${flaggedDeletionReviews.replacement}'::uuid, 1, '${flaggedDeletionReplacementHash}',
+         'authentic', 'authentic', true, 'auto after delete', 0.05, '{}'::jsonb,
+         'rate-community-guard', 'v4'
+       )`
+    ),
+    'false|unanalyzed|false',
+    'replacement community review after flagged deletion trigger tombstone must fail closed'
+  );
+  assert.equal(
+    asRole(
+      'service_role',
+      `SELECT verdict || '|' || include_in_rating::text
+       FROM rate.review_flags
+       WHERE review_id = '${flaggedDeletionReviews.replacement}'`
+    ),
+    'unanalyzed|false',
+    'replacement review_flags row must remain unanalyzed and excluded from rating'
+  );
+
   console.log(
     `Rate migration replay passed: ${migrations.length} migrations applied twice on PostgreSQL 17, catalog/queue/vote RPCs exercised`
   );
