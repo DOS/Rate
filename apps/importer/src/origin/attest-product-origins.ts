@@ -26,6 +26,15 @@
  * - Fail-closed Zero-PII & Circular 86/2024/TT-BTC personal MST guard via
  *   `@repo/shared-data/origin`, with valid 12-digit UPC-A normalized to GTIN-14
  *   before scanning.
+ * - Single-runner shared `--intent-store <path>` invariant: both `--apply`
+ *   (attest mode) and `--reconcile` (including dry-run previews) require an
+ *   explicit persistent `--intent-store <path>`. The file-backed store uses an
+ *   exclusive local lockfile (`<path>.lock` via `O_CREAT | O_EXCL`) to prevent
+ *   overlapping processes on the same host from interleaving reads/writes or
+ *   double-minting. Concurrent `--apply` runs on separate hosts or separate
+ *   `--intent-store` paths are unsupported until a DB-backed intent/lock table
+ *   exists, because isolated lockfiles and intent ledgers cannot coordinate
+ *   across hosts or paths.
  * - Zero private keys in Rate: default live transport authenticates to the
  *   DOS.Me relayer endpoint with a scoped bearer token read strictly from env
  *   only when `--apply` is active, and never logs or emits secrets.
@@ -35,8 +44,9 @@
  * Usage:
  *   pnpm --filter @repo/crawlers origin:attest
  *   pnpm --filter @repo/crawlers origin:attest -- --chain testnet --limit 50
- *   pnpm --filter @repo/crawlers origin:attest -- --chain testnet --only slug-a,slug-b --apply --expect 2
+ *   pnpm --filter @repo/crawlers origin:attest -- --chain testnet --only slug-a,slug-b --apply --expect 2 --intent-store /var/lib/rate/attest-intents.json
  *   pnpm --filter @repo/crawlers origin:attest -- --chain testnet --category smartphones --limit 100
+ *   pnpm --filter @repo/crawlers origin:attest -- --chain testnet --reconcile --intent-store /var/lib/rate/attest-intents.json
  *   pnpm --filter @repo/crawlers origin:attest -- --chain testnet --drain-revocations --apply --expect 3
  */
 
@@ -584,6 +594,11 @@ export interface AttestationExecutionFailure {
   readonly txHash?: Hex32;
 }
 
+export interface OpenIntentOutsideScopeRecord {
+  readonly master_product_id: string;
+  readonly idempotency_key: Hex32;
+}
+
 export interface ProductAttestationRunReport {
   readonly workflow: 'attest';
   readonly status: 'ok' | 'partial_failure';
@@ -602,6 +617,7 @@ export interface ProductAttestationRunReport {
   };
   readonly counts: ProductAttestationPlan['counts'] & {
     readonly reconcile_planned?: number;
+    readonly open_intents_outside_scope: number;
   };
   readonly writes: {
     readonly chain_tx_submitted: number;
@@ -612,6 +628,8 @@ export interface ProductAttestationRunReport {
     readonly reconciled_missing_outbox: number;
     readonly failures: number;
   };
+  readonly warnings: readonly string[];
+  readonly open_intents_outside_scope: readonly OpenIntentOutsideScopeRecord[];
   readonly executed: readonly AttestationExecutionRecord[];
   readonly failures: readonly AttestationExecutionFailure[];
   readonly skips: readonly PlannedAttestationSkip[];
@@ -721,6 +739,7 @@ export interface AttestOriginCliDependencies {
     readonly apply: boolean;
   }) => Promise<DosChainAttestationTransport>;
   readonly writeStdout?: (chunk: string) => void;
+  readonly writeStderr?: (chunk: string) => void;
   readonly writeFileSync?: (filePath: string, data: string, encoding: BufferEncoding) => void;
   readonly mkdirSync?: (dirPath: string, options: { recursive: boolean }) => void;
   readonly statSync?: (filePath: string) => { isDirectory(): boolean };
@@ -1769,6 +1788,15 @@ export function planProductOriginAttestations(
 // Attestation Runner & Revocation Outbox Worker
 // =============================================================================
 
+/**
+ * Plans and optionally executes DOS Chain product-origin attestations,
+ * supersedes, regulatory revocations, and `--reconcile` recovery.
+ *
+ * Single-runner shared intent-store invariant: `--apply` and `--reconcile`
+ * assume a single designated runner sharing one persistent intent store per
+ * chain/environment. Concurrent `--apply` runs on separate hosts or separate
+ * store paths are unsupported until a DB-backed intent/lock table exists.
+ */
 export async function runProductOriginAttestations(
   options: RunProductAttestationsOptions,
   deps: {
@@ -1822,6 +1850,22 @@ export async function runProductOriginAttestations(
       renewalLeadSeconds: options.renewalLeadSeconds,
     });
 
+    if (options.reconcile === true && (!plan.schemaUid || !normalizeHex32(plan.schemaUid))) {
+      throw new Error(
+        `Cannot --reconcile on DOS Chain ${chain} (${config.chainId}) without a registered 32-byte schemaUid`
+      );
+    }
+    if (options.reconcile === true && !deps.repository.listOpenIntents) {
+      throw new Error(
+        'Durable intent store (listOpenIntents) is required when --reconcile is enabled'
+      );
+    }
+    if (options.reconcile === true && apply && !deps.repository.clearOpenIntent) {
+      throw new Error(
+        'Durable intent store (clearOpenIntent) is required when --reconcile --apply is enabled'
+      );
+    }
+
     const reconcilePlan: SupersedeReconciliationPlan =
       options.reconcile === true && deps.repository.planSupersedeReconciliation
         ? await deps.repository.planSupersedeReconciliation({ chainId: config.chainId })
@@ -1834,7 +1878,45 @@ export async function runProductOriginAttestations(
             schemaUid: plan.schemaUid,
           })
         : [];
-    const reconciledIntentMasterIds = new Set(openIntentsForReconcile.map(i => i.masterProductId));
+    const reconciledIntentMasterIds = new Set(
+      openIntentsForReconcile.map(i => i.masterProductId.trim().toLowerCase())
+    );
+
+    const candidateMasterIds = new Set(candidates.map(c => c.masterProductId.trim().toLowerCase()));
+    const nonReconcileOpenIntents: readonly PersistedAttestationIntent[] =
+      options.reconcile !== true && plan.schemaUid && deps.repository.listOpenIntents
+        ? await deps.repository.listOpenIntents({
+            chainId: config.chainId,
+            schemaUid: plan.schemaUid,
+          })
+        : [];
+    const openIntentsOutsideScope: OpenIntentOutsideScopeRecord[] = [];
+    for (const openIntent of nonReconcileOpenIntents) {
+      const normalizedMasterId = openIntent.masterProductId.trim().toLowerCase();
+      if (!candidateMasterIds.has(normalizedMasterId)) {
+        openIntentsOutsideScope.push({
+          master_product_id: normalizedMasterId,
+          idempotency_key: openIntent.idempotencyKey,
+        });
+      }
+    }
+    openIntentsOutsideScope.sort(
+      (a, b) =>
+        compareUtf16(a.master_product_id, b.master_product_id) ||
+        compareUtf16(a.idempotency_key, b.idempotency_key)
+    );
+
+    const warnings: string[] = [];
+    if (options.reconcile !== true && !plan.schemaUid && deps.repository.listOpenIntents) {
+      warnings.push(
+        `Cannot inspect open intents on DOS Chain ${chain} (${config.chainId}) because schemaUid is not configured; pass --schema-uid or set the chain schema env var to verify unresolved intents.`
+      );
+    }
+    if (openIntentsOutsideScope.length > 0) {
+      warnings.push(
+        `Found ${openIntentsOutsideScope.length} unresolved open intent(s) outside the current filtered batch; an on-chain attestation may already exist without a DB row. Re-run with --reconcile --intent-store <path> to inspect and resolve.`
+      );
+    }
 
     // When --reconcile resolves open intents, skip planning new actions for those
     // products in the same run so the next run re-plans cleanly against recovered DB state.
@@ -1856,6 +1938,7 @@ export async function runProductOriginAttestations(
     const reportCounts = {
       ...plan.counts,
       reconcile_planned: reconcilePlannedCount,
+      open_intents_outside_scope: openIntentsOutsideScope.length,
       executable: totalExecutableCount,
     };
 
@@ -1886,6 +1969,8 @@ export async function runProductOriginAttestations(
           reconciled_missing_outbox: 0,
           failures: 0,
         },
+        warnings,
+        open_intents_outside_scope: openIntentsOutsideScope,
         executed: [],
         failures: [],
         skips: plan.skips,
@@ -2106,17 +2191,15 @@ export async function runProductOriginAttestations(
       revocationsEnqueued += 1;
     };
 
-    if (options.reconcile !== true && deps.repository.listOpenIntents) {
-      const openIntents = await deps.repository.listOpenIntents({
-        chainId: config.chainId,
-        schemaUid,
-      });
+    if (options.reconcile !== true && nonReconcileOpenIntents.length > 0) {
       const plannedMasterIds = new Set(effectiveActions.map(a => a.masterProductId));
       const skippedByMaster = new Map(plan.skips.map(s => [s.masterProductId, s]));
       const revokedByMaster = new Map(effectiveRevocations.map(r => [r.masterProductId, r]));
-      for (const openIntent of openIntents) {
-        if (plannedMasterIds.has(openIntent.masterProductId)) continue;
-        const activeRow = activeByMaster.get(openIntent.masterProductId);
+      for (const openIntent of nonReconcileOpenIntents) {
+        const normalizedMasterId = openIntent.masterProductId.trim().toLowerCase();
+        if (!candidateMasterIds.has(normalizedMasterId)) continue;
+        if (plannedMasterIds.has(normalizedMasterId)) continue;
+        const activeRow = activeByMaster.get(normalizedMasterId);
         if (
           activeRow &&
           activeRow.evidenceBundleHash.toLowerCase() ===
@@ -2132,8 +2215,8 @@ export async function runProductOriginAttestations(
             });
           } catch (err) {
             failures.push({
-              masterProductId: openIntent.masterProductId,
-              slug: slugByMaster.get(openIntent.masterProductId) ?? openIntent.masterProductId,
+              masterProductId: normalizedMasterId,
+              slug: slugByMaster.get(normalizedMasterId) ?? normalizedMasterId,
               stage: 'mark_superseded',
               message: sanitizeAttestationErrorMessage(err, deps.secretsToRedact),
               attestationUid: activeRow.attestationUid,
@@ -2141,20 +2224,20 @@ export async function runProductOriginAttestations(
           }
           continue;
         }
-        const skipped = skippedByMaster.get(openIntent.masterProductId);
+        const skipped = skippedByMaster.get(normalizedMasterId);
         if (skipped) {
           failures.push({
-            masterProductId: openIntent.masterProductId,
+            masterProductId: normalizedMasterId,
             slug: skipped.slug,
             stage: 'intent_store',
             message: `Unresolved open intent exists for skipped product (${skipped.reason}, key ${openIntent.idempotencyKey}); re-run with --reconcile to resolve`,
           });
           continue;
         }
-        const rev = revokedByMaster.get(openIntent.masterProductId);
+        const rev = revokedByMaster.get(normalizedMasterId);
         if (rev) {
           failures.push({
-            masterProductId: openIntent.masterProductId,
+            masterProductId: normalizedMasterId,
             slug: rev.slug,
             stage: 'intent_store',
             message: `Unresolved open intent exists for revoked product (key ${openIntent.idempotencyKey}); re-run with --reconcile to resolve orphaned mint`,
@@ -2401,6 +2484,8 @@ export async function runProductOriginAttestations(
         reconciled_missing_outbox: reconciledMissingOutbox,
         failures: failures.length,
       },
+      warnings,
+      open_intents_outside_scope: openIntentsOutsideScope,
       executed,
       failures,
       skips: plan.skips,
@@ -2679,9 +2764,15 @@ export interface AttestationIntentStore {
 
 /**
  * Durable local atomic-rename JSON intent store with an exclusive run lockfile
- * (`O_CREAT | O_EXCL`) so concurrent `--apply` processes on the same store
- * cannot interleave reads/writes or double-mint, and post-tx DB failures replay
- * the exact same `idempotencyKey`, `calldata`, and `canonicalJcsJson`.
+ * (`O_CREAT | O_EXCL`) so concurrent `--apply` processes on the same host and
+ * store path cannot interleave reads/writes or double-mint, and post-tx DB
+ * failures replay the exact same `idempotencyKey`, `calldata`, and
+ * `canonicalJcsJson`.
+ *
+ * Single-runner shared `--intent-store` invariant: because the lockfile and
+ * intent ledger live on the local filesystem, concurrent `--apply` runs on
+ * separate hosts or against separate `--intent-store` paths are unsupported
+ * until a DB-backed intent/lock table exists.
  */
 export function createFileAttestationIntentStore(filePath: string): AttestationIntentStore {
   const resolved = path.resolve(filePath);
@@ -3933,13 +4024,6 @@ export function parseOriginAttestCliArgs(argv: readonly string[]): AttestCliArgs
         error: '--apply requires explicit --expect <n> matching the exact planned write count',
       };
     }
-    if (apply && !drainRevocations && intentStorePath === null) {
-      return {
-        ok: false,
-        error:
-          '--apply requires an explicit persistent --intent-store <path> to prevent duplicate attestations across retries',
-      };
-    }
     if (
       drainRevocations &&
       (onlySlugs.length > 0 || categorySlug !== null || afterId !== null || reconcile)
@@ -3948,6 +4032,20 @@ export function parseOriginAttestCliArgs(argv: readonly string[]): AttestCliArgs
         ok: false,
         error:
           '--drain-revocations cannot be combined with --only, --category, --after-id, or --reconcile',
+      };
+    }
+    if (reconcile && intentStorePath === null) {
+      return {
+        ok: false,
+        error:
+          '--reconcile requires an explicit persistent --intent-store <path> (including dry-run previews) so open intents on disk are never silently omitted',
+      };
+    }
+    if (apply && !drainRevocations && intentStorePath === null) {
+      return {
+        ok: false,
+        error:
+          '--apply requires an explicit persistent --intent-store <path> to prevent duplicate attestations across retries',
       };
     }
   }
@@ -3985,15 +4083,22 @@ const CLI_HELP_TEXT = [
   '  --after-id <uuid>          Keyset cursor: scan master_products.id > <uuid>',
   `  --limit <n>                Cap candidates or outbox jobs (1..${MAX_ATTEST_LIMIT}, default ${DEFAULT_ATTEST_LIMIT})`,
   '  --drain-revocations        Process due rate.product_attestation_revocation_outbox jobs',
-  '  --reconcile                Plan & heal duplicate active rows / missing outbox revocations',
+  '  --reconcile                Plan & heal open intents, duplicate active rows & missing outbox revocations (requires --intent-store)',
   '  --apply                    Execute on-chain transactions & DB writes (default: dry-run)',
   '  --expect <n>               Required with --apply: abort unless planned writes === <n>',
-  '  --intent-store <path>      Required with --apply (attest mode): persistent JSON intent store',
+  '  --intent-store <path>      Required with --apply (attest mode) and --reconcile (incl. dry-run): persistent JSON intent store',
   '  --dos-org-id <uuid>        Opaque DOS.Me OrgVerify UUID (or env DOS_CHAIN_ORG_ID)',
   '  --schema-uid <0x64hex>     Override registered EAS schema UID',
   '  --json-out <path>          Write JSON summary report to a file',
   '  --compact                  Emit single-line JSON on stdout',
   '  -h, --help                 Show this help text',
+  '',
+  'Operational Invariant:',
+  '  Single-runner shared --intent-store: run only ONE attest worker at a time',
+  '  against a single persistent --intent-store <path>. The local lockfile',
+  '  (<path>.lock) serializes same-host processes only; concurrent --apply runs',
+  '  on separate hosts or separate store paths are UNSUPPORTED until a DB-backed',
+  '  intent/lock table exists.',
   '',
 ].join('\n');
 
@@ -4002,6 +4107,7 @@ export async function runOriginAttestCli(
   deps: AttestOriginCliDependencies = {}
 ): Promise<AttestOriginWorkerReport | null> {
   const writeStdout = deps.writeStdout ?? ((chunk: string) => process.stdout.write(chunk));
+  const writeStderr = deps.writeStderr ?? ((chunk: string) => process.stderr.write(chunk));
   const writeFile =
     deps.writeFileSync ??
     ((filePath: string, data: string, encoding: BufferEncoding) =>
@@ -4097,6 +4203,12 @@ export async function runOriginAttestCli(
 
   // Always emit stdout FIRST so confirmed receipts are preserved even if --json-out disk write fails.
   writeStdout(`${serialized}\n`);
+
+  if (report.workflow === 'attest' && report.warnings.length > 0) {
+    for (const warning of report.warnings) {
+      writeStderr(`origin:attest warning: ${warning}\n`);
+    }
+  }
 
   if (resolvedOutPath !== null) {
     makeDir(path.dirname(resolvedOutPath), { recursive: true });
