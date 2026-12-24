@@ -10,6 +10,7 @@ import StarRating from '@/components/elementary/StarRating';
 import ExpertStarRating from '@/components/elementary/ExpertStarRating';
 import { InspectIcon } from '@/components/inspect/InspectIcon';
 import { formatListingPrice } from '@/lib/locale-format';
+import { formatOriginCountryLabel } from '@/lib/origin-code-verify';
 import { formatProductDisplayTitle } from '@/lib/product-display-title';
 import { resolveListingPriceCurrency } from '@/lib/rate-domain-shell';
 import type {
@@ -134,6 +135,29 @@ export default function OriginCatalogMatchCard({
           const priceCurrency = resolveListingPriceCurrency({
             categorySlug: outcome.match.categorySlug,
           });
+          const matchedIdentifier = outcome.match.matchedIdentifier;
+          const originProfile = outcome.match.originProfile ?? null;
+          const identifierCountry = matchedIdentifier?.countryOfOrigin ?? null;
+          const isConflictedOrigin =
+            !identifierCountry && originProfile?.originStatus === 'conflicted';
+          const resolvedCountryOfOrigin =
+            identifierCountry ??
+            (originProfile?.originStatus === 'resolved'
+              ? originProfile.countryOfOrigin
+              : null);
+          const hasOriginMeta = Boolean(
+            resolvedCountryOfOrigin ||
+            isConflictedOrigin ||
+            matchedIdentifier?.marketCode ||
+            matchedIdentifier?.authorizedDistributor
+          );
+          const provenanceForBadge =
+            matchedIdentifier?.provenance ??
+            (originProfile &&
+            (originProfile.originStatus === 'resolved' ||
+              originProfile.originStatus === 'conflicted')
+              ? originProfile.provenance
+              : null);
           return (
             <div
               className="flex flex-col gap-[12px] rounded-[10px] border-[1px] border-solid border-border-subtle bg-surface p-[14px]"
@@ -147,16 +171,12 @@ export default function OriginCatalogMatchCard({
                   <InspectIcon name="checkCircleFill" aria-hidden="true" />
                   <span>{t('originCatalogMatchedBadge')}</span>
                 </Badge>
-                {outcome.match.matchedIdentifier && (
+                {provenanceForBadge && (
                   <Badge
-                    variant={provenanceBadgeVariant(
-                      outcome.match.matchedIdentifier.provenance
-                    )}
+                    variant={provenanceBadgeVariant(provenanceForBadge)}
                     className="max-w-full text-left whitespace-normal"
                   >
-                    {t(
-                      `originCatalogProv_${outcome.match.matchedIdentifier.provenance}`
-                    )}
+                    {t(`originCatalogProv_${provenanceForBadge}`)}
                   </Badge>
                 )}
               </div>
@@ -244,49 +264,81 @@ export default function OriginCatalogMatchCard({
                 </div>
               </div>
 
-              {outcome.match.matchedIdentifier &&
-                (outcome.match.matchedIdentifier.countryOfOrigin ||
-                  outcome.match.matchedIdentifier.marketCode ||
-                  outcome.match.matchedIdentifier.authorizedDistributor) && (
-                  <dl
-                    className="m-[0px] grid grid-cols-1 gap-[6px] rounded-[8px] border-[1px] border-solid border-border-subtle bg-elevated p-[10px] text-[12px] leading-[1.45] sm:grid-cols-2"
-                    data-testid="origin-catalog-origin-meta"
-                  >
-                    {outcome.match.matchedIdentifier.countryOfOrigin && (
-                      <div className="flex min-w-0 flex-wrap gap-x-[6px]">
-                        <dt className="text-fg-secondary">
-                          {t('originCatalogOriginCountryLabel')}:
-                        </dt>
-                        <dd className="m-[0px] break-words font-semibold text-fg-primary">
-                          {outcome.match.matchedIdentifier.countryOfOrigin}
-                        </dd>
+              {hasOriginMeta && (
+                <dl
+                  className="m-[0px] grid grid-cols-1 gap-[6px] rounded-[8px] border-[1px] border-solid border-border-subtle bg-elevated p-[10px] text-[12px] leading-[1.45] sm:grid-cols-2"
+                  data-testid="origin-catalog-origin-meta"
+                >
+                  {resolvedCountryOfOrigin && (
+                    <div className="flex min-w-0 flex-wrap gap-x-[6px]">
+                      <dt className="text-fg-secondary">
+                        {t('originCatalogOriginCountryLabel')}:
+                      </dt>
+                      <dd
+                        className="m-[0px] break-words font-semibold text-fg-primary"
+                        data-testid="origin-catalog-origin-country"
+                      >
+                        {formatOriginCountryLabel(
+                          resolvedCountryOfOrigin,
+                          locale
+                        )}
+                      </dd>
+                    </div>
+                  )}
+                  {isConflictedOrigin && originProfile && (
+                    <div
+                      className="flex min-w-0 flex-col gap-[4px] sm:col-span-2"
+                      data-testid="origin-catalog-origin-conflicted"
+                    >
+                      <div>
+                        <Badge
+                          variant="warning"
+                          className="max-w-full text-left whitespace-normal"
+                        >
+                          {t('originCatalogOriginConflictedBadge')}
+                        </Badge>
                       </div>
-                    )}
-                    {outcome.match.matchedIdentifier.marketCode && (
-                      <div className="flex min-w-0 flex-wrap gap-x-[6px]">
-                        <dt className="text-fg-secondary">
-                          {t('originCatalogMarketCodeLabel')}:
-                        </dt>
-                        <dd className="m-[0px] font-mono font-semibold text-fg-primary">
-                          {outcome.match.matchedIdentifier.marketCode}
-                        </dd>
-                      </div>
-                    )}
-                    {outcome.match.matchedIdentifier.authorizedDistributor && (
-                      <div className="flex min-w-0 flex-wrap gap-x-[6px] sm:col-span-2">
-                        <dt className="text-fg-secondary">
-                          {t('originCatalogDistributorLabel')}:
-                        </dt>
-                        <dd className="m-[0px] break-words font-semibold text-fg-primary">
-                          {
-                            outcome.match.matchedIdentifier
-                              .authorizedDistributor
-                          }
-                        </dd>
-                      </div>
-                    )}
-                  </dl>
-                )}
+                      {originProfile.conflictingCountries.length > 0 && (
+                        <div className="flex min-w-0 flex-wrap gap-x-[6px]">
+                          <dt className="text-fg-secondary">
+                            {t('originCatalogConflictingCountriesLabel')}:
+                          </dt>
+                          <dd
+                            className="m-[0px] break-words font-semibold text-fg-primary"
+                            data-testid="origin-catalog-conflicting-countries"
+                          >
+                            {originProfile.conflictingCountries
+                              .map((code) =>
+                                formatOriginCountryLabel(code, locale)
+                              )
+                              .join(', ')}
+                          </dd>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                  {matchedIdentifier?.marketCode && (
+                    <div className="flex min-w-0 flex-wrap gap-x-[6px]">
+                      <dt className="text-fg-secondary">
+                        {t('originCatalogMarketCodeLabel')}:
+                      </dt>
+                      <dd className="m-[0px] font-mono font-semibold text-fg-primary">
+                        {matchedIdentifier.marketCode}
+                      </dd>
+                    </div>
+                  )}
+                  {matchedIdentifier?.authorizedDistributor && (
+                    <div className="flex min-w-0 flex-wrap gap-x-[6px] sm:col-span-2">
+                      <dt className="text-fg-secondary">
+                        {t('originCatalogDistributorLabel')}:
+                      </dt>
+                      <dd className="m-[0px] break-words font-semibold text-fg-primary">
+                        {matchedIdentifier.authorizedDistributor}
+                      </dd>
+                    </div>
+                  )}
+                </dl>
+              )}
 
               {outcome.match.certifications.length > 0 && (
                 <div
@@ -347,6 +399,35 @@ export default function OriginCatalogMatchCard({
                             </a>
                           )}
                         </div>
+                        {(cert.holderName || cert.expiresAt) && (
+                          <div
+                            className="flex flex-wrap items-center gap-x-[12px] gap-y-[2px] text-[12px] leading-[1.45] text-fg-secondary"
+                            data-testid="origin-catalog-cert-meta"
+                          >
+                            {cert.holderName && (
+                              <span
+                                className="break-words"
+                                data-testid="origin-catalog-cert-holder"
+                              >
+                                {t('originCatalogCertHolderLabel')}:{' '}
+                                <strong className="font-medium text-fg-primary">
+                                  {cert.holderName}
+                                </strong>
+                              </span>
+                            )}
+                            {cert.expiresAt && (
+                              <span
+                                className="rate-tabular"
+                                data-testid="origin-catalog-cert-expires"
+                              >
+                                {t('originCatalogCertExpiresLabel')}:{' '}
+                                <strong className="font-medium text-fg-primary">
+                                  {cert.expiresAt}
+                                </strong>
+                              </span>
+                            )}
+                          </div>
+                        )}
                       </div>
                     ))}
                   </div>

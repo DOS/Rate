@@ -43,6 +43,7 @@ import {
   type ProductAttestationStatus,
   type ProductAttestationSummary,
 } from './product-origin-verify-client';
+export { formatOriginCountryLabel } from './origin-code-verify';
 
 export type { ProductAttestationSummary };
 
@@ -230,6 +231,7 @@ export interface GtinCatalogLookupMatch {
   readonly matchedIdentifier: ProductIdentifierRecord;
   readonly certifications: readonly ProductCertificationRecord[];
   readonly attestation?: ProductAttestationSummary | null;
+  readonly originProfile?: StandaloneOriginProfileRecord | null;
 }
 
 export type GtinCatalogLookupResult =
@@ -1285,56 +1287,6 @@ export function normalizeOriginProfileRow(
   };
 }
 
-const REGION_DISPLAY_NAMES_CACHE = new Map<string, Intl.DisplayNames | null>();
-
-function getRegionDisplayNames(locale: string): Intl.DisplayNames | null {
-  if (REGION_DISPLAY_NAMES_CACHE.has(locale)) {
-    return REGION_DISPLAY_NAMES_CACHE.get(locale) ?? null;
-  }
-  try {
-    const formatter = new Intl.DisplayNames([locale], {
-      type: 'region',
-      fallback: 'none',
-    });
-    REGION_DISPLAY_NAMES_CACHE.set(locale, formatter);
-    return formatter;
-  } catch {
-    REGION_DISPLAY_NAMES_CACHE.set(locale, null);
-    return null;
-  }
-}
-
-/**
- * Formats an ISO-2 manufacturing country code for display (e.g. `"JP"` ->
- * `"Nhật Bản (JP)"` in `vi`, `"Japan (JP)"` in `en`). Falls back cleanly to
- * the raw value when `locale` is omitted or the value is not a recognized
- * ISO-2 region code.
- */
-export function formatOriginCountryLabel(
-  countryCode: string,
-  locale?: string | null
-): string {
-  const cleaned = sanitizeText(countryCode, 64);
-  if (!cleaned) return '';
-  if (!locale || !ISO2_COUNTRY_RE.test(cleaned) || cleaned === 'ZZ') {
-    return cleaned;
-  }
-  const primaryLocale = locale.trim().toLowerCase().startsWith('en')
-    ? 'en'
-    : 'vi';
-  const formatter = getRegionDisplayNames(primaryLocale);
-  if (!formatter) return cleaned;
-  try {
-    const localized = formatter.of(cleaned);
-    if (localized && localized !== cleaned) {
-      return `${localized} (${cleaned})`;
-    }
-  } catch {
-    // Fall back to raw ISO-2 code if runtime ICU rejects the region tag.
-  }
-  return cleaned;
-}
-
 /**
  * Resolves the canonical manufacturing origin to display on a product detail
  * page with clear precedence and fail-closed conflict handling (DOS/Rate#4419,
@@ -2016,14 +1968,18 @@ export async function lookupMasterProductByGtin(
       }
     })();
 
-    const [certifications, attestationResult] = await Promise.all([
-      certsPromise,
-      fetchLatestProductAttestation(
-        client,
-        isValidUuid(masterRow.id) ? masterRow.id.trim().toLowerCase() : null
-      ),
-    ]);
+    const normalizedMasterId = isValidUuid(masterRow.id)
+      ? masterRow.id.trim().toLowerCase()
+      : null;
+
+    const [certifications, attestationResult, originProfileResult] =
+      await Promise.all([
+        certsPromise,
+        fetchLatestProductAttestation(client, normalizedMasterId),
+        fetchStandaloneOriginProfile(client, normalizedMasterId),
+      ]);
     const attestation = attestationResult.value;
+    const originProfile = originProfileResult.value;
 
     const categorySlug = getMasterProductCategorySlug(masterRow);
     const href = getMasterProductHref(masterRow);
@@ -2067,6 +2023,7 @@ export async function lookupMasterProductByGtin(
         matchedIdentifier,
         certifications,
         attestation,
+        originProfile,
       },
     };
   } catch (error) {

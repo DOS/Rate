@@ -961,4 +961,199 @@ describe('GET /api/v1/rate/origin-lookup (DOS/Rate#4334)', () => {
       }
     );
   });
+
+  it('includes standalone product_origin_profiles in matched response and degrades gracefully on PGRST205 (DOS/Rate#4714)', async () => {
+    const masterId = '22222222-2222-4222-8222-222222224714';
+
+    // 1. Resolved standalone originProfile returned alongside matched identifier
+    await withStubbedSupabase(
+      (url) => {
+        if (url.pathname === '/rest/v1/product_identifiers') {
+          return jsonResponse(200, [
+            {
+              id: '10000000-0000-4000-8000-000000004714',
+              master_product_id: masterId,
+              item_id: null,
+              identifier_type: 'ean13',
+              identifier_value: '8934563138165',
+              normalized_value: '8934563138165',
+              market_code: null,
+              gs1_prefix_country: 'VN',
+              country_of_origin: null,
+              authorized_distributor: null,
+              provenance: 'open_catalog',
+              source_url: null,
+              verified_at: null,
+            },
+          ]);
+        }
+        if (url.pathname === '/rest/v1/master_products') {
+          return jsonResponse(200, [
+            {
+              id: masterId,
+              slug: 'origin-profile-product',
+              name: 'Origin Profile Product',
+              brand: 'RateBrand',
+              model: null,
+              category_id: null,
+              status: 'published',
+              rating_score: 4.5,
+              user_rating_weighted: 4.5,
+              average_rating: 4.5,
+              expert_rating: null,
+              total_reviews: 8,
+              authentic_review_count: 8,
+              min_price: 500000,
+              merchant_count: 3,
+              thumbnail: null,
+              images: null,
+              metadata: { category_slug: 'supplements' },
+              specifications: null,
+            },
+          ]);
+        }
+        if (url.pathname === '/rest/v1/product_origin_profiles') {
+          return jsonResponse(200, [
+            {
+              master_product_id: masterId,
+              country_of_origin: 'JP',
+              origin_status: 'resolved',
+              conflicting_countries: [],
+              provenance: 'open_catalog',
+              source_url: 'https://catalog.example/jp-item',
+              source_listing_count: 4,
+              verified_at: '2026-12-20T00:00:00Z',
+            },
+          ]);
+        }
+        return jsonResponse(200, []);
+      },
+      async () => {
+        const req = new NextRequest(
+          'https://rate.vn/api/v1/rate/origin-lookup?code=8934563138165',
+          { headers: { 'x-forwarded-for': '203.0.113.40' } }
+        );
+        const res = await route.GET(req);
+        assert.equal(res.status, 200);
+        const body = (await res.json()) as {
+          ok: boolean;
+          data: {
+            matched: boolean;
+            match: {
+              originProfile: {
+                countryOfOrigin: string | null;
+                originStatus: string;
+                conflictingCountries: string[];
+                provenance: string;
+                sourceListingCount: number;
+                sourceUrl: string | null;
+              } | null;
+            };
+          };
+        };
+        assert.equal(body.ok, true);
+        assert.equal(body.data.matched, true);
+        assert.deepEqual(body.data.match.originProfile, {
+          masterProductId: masterId,
+          countryOfOrigin: 'JP',
+          originStatus: 'resolved',
+          conflictingCountries: [],
+          provenance: 'open_catalog',
+          sourceUrl: 'https://catalog.example/jp-item',
+          sourceListingCount: 4,
+          verifiedAt: '2026-12-20T00:00:00Z',
+        });
+      }
+    );
+
+    // 2. When product_origin_profiles returns PGRST205, lookup still succeeds with originProfile: null
+    let originProfileCalls = 0;
+    await withStubbedSupabase(
+      (url) => {
+        if (url.pathname === '/rest/v1/product_identifiers') {
+          return jsonResponse(200, [
+            {
+              id: '10000000-0000-4000-8000-000000004715',
+              master_product_id: masterId,
+              item_id: null,
+              identifier_type: 'ean13',
+              identifier_value: '8934563138165',
+              normalized_value: '8934563138165',
+              market_code: null,
+              gs1_prefix_country: 'VN',
+              country_of_origin: 'VN',
+              authorized_distributor: null,
+              provenance: 'brand_official',
+              source_url: null,
+              verified_at: null,
+            },
+          ]);
+        }
+        if (url.pathname === '/rest/v1/master_products') {
+          return jsonResponse(200, [
+            {
+              id: masterId,
+              slug: 'pre-origin-profiles-product',
+              name: 'Pre Origin Profiles Product',
+              brand: 'RateBrand',
+              model: null,
+              category_id: null,
+              status: 'published',
+              rating_score: 4.5,
+              user_rating_weighted: 4.5,
+              average_rating: 4.5,
+              expert_rating: null,
+              total_reviews: 4,
+              authentic_review_count: 4,
+              min_price: 250000,
+              merchant_count: 2,
+              thumbnail: null,
+              images: null,
+              metadata: { category_slug: 'cosmetics' },
+              specifications: null,
+            },
+          ]);
+        }
+        if (url.pathname === '/rest/v1/product_origin_profiles') {
+          originProfileCalls += 1;
+          return jsonResponse(404, {
+            code: 'PGRST205',
+            message:
+              'Could not find the table rate.product_origin_profiles in the schema cache',
+          });
+        }
+        return jsonResponse(200, []);
+      },
+      async () => {
+        const req1 = new NextRequest(
+          'https://rate.vn/api/v1/rate/origin-lookup?code=8934563138165',
+          { headers: { 'x-forwarded-for': '203.0.113.41' } }
+        );
+        const res1 = await route.GET(req1);
+        assert.equal(res1.status, 200);
+        const body1 = (await res1.json()) as {
+          ok: boolean;
+          data: {
+            matched: boolean;
+            schemaReady: boolean;
+            match: { originProfile: unknown };
+          };
+        };
+        assert.equal(body1.ok, true);
+        assert.equal(body1.data.matched, true);
+        assert.equal(body1.data.schemaReady, true);
+        assert.equal(body1.data.match.originProfile, null);
+        assert.equal(originProfileCalls, 1);
+
+        // Second lookup within TTL skips querying product_origin_profiles
+        const req2 = new NextRequest(
+          'https://rate.vn/api/v1/rate/origin-lookup?code=8934563138165',
+          { headers: { 'x-forwarded-for': '203.0.113.42' } }
+        );
+        const res2 = await route.GET(req2);
+        assert.equal(res2.status, 200);
+        assert.equal(originProfileCalls, 1);
+      }
+    );
+  });
 });
