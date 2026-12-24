@@ -284,13 +284,25 @@ export default function VersusScoreboardSsrFacade({
   const actionButtons = (
     <>
       {comboCartHref && (
-        <Button variant="outline" size="sm" wrap asChild>
+        <Button
+          variant="outline"
+          size="sm"
+          wrap
+          asChild
+          className="min-h-[44px] sm:min-h-9"
+        >
           <IntentLink href={comboCartHref} data-testid="versus-combo-cart-link">
             {t('comboCartBtn', { count: 2 })}
           </IntentLink>
         </Button>
       )}
-      <Button type="button" variant="warning" size="sm" wrap>
+      <Button
+        type="button"
+        variant="warning"
+        size="sm"
+        wrap
+        className="min-h-[44px] sm:min-h-9"
+      >
         {t('copy1v1VerdictBtn')}
       </Button>
       <Button
@@ -298,6 +310,7 @@ export default function VersusScoreboardSsrFacade({
         variant="outline"
         size="sm"
         wrap
+        className="min-h-[44px] sm:min-h-9"
         data-testid="versus-export-csv-btn"
       >
         CSV
@@ -307,6 +320,7 @@ export default function VersusScoreboardSsrFacade({
         variant="outline"
         size="sm"
         wrap
+        className="min-h-[44px] sm:min-h-9"
         data-testid="versus-export-json-btn"
       >
         JSON
@@ -316,6 +330,7 @@ export default function VersusScoreboardSsrFacade({
         variant="outline"
         size="sm"
         wrap
+        className="min-h-[44px] sm:min-h-9"
         aria-pressed={false}
         data-testid="versus-swap-btn"
         title={t('swapDevicesTitle')}
@@ -373,6 +388,7 @@ export default function VersusScoreboardSsrFacade({
                         wrap
                         aria-pressed={isSelected}
                         data-testid={`versus-weights-preset-${preset.id}`}
+                        className="min-h-[44px] sm:min-h-9"
                       >
                         {getRatingUseCasePresetLabel(preset, locale)}
                       </Button>
@@ -387,6 +403,7 @@ export default function VersusScoreboardSsrFacade({
                     aria-expanded={false}
                     aria-controls={slidersPanelId}
                     data-testid="versus-weights-toggle-sliders"
+                    className="min-h-[44px] sm:min-h-9"
                   >
                     <CompareIcon name="sliders" aria-hidden="true" />
                     {t('customWeightsBtn')}

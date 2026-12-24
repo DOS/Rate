@@ -1403,6 +1403,49 @@ export async function ProductDetailView({
         )
       : null;
 
+  const deduplicateOriginCountrySpec =
+    showOriginRegulatorySection && hasStructuredDisplayOrigin(originProfile);
+  const customFieldRows = buildCustomFieldDisplayRows(
+    specs?.custom_fields,
+    categorySlug,
+    locale,
+    deduplicateOriginCountrySpec
+      ? { excludeKeys: ['origin_country'] }
+      : undefined
+  );
+  const rawPlaceCustomFields = specs?.custom_fields;
+  const placeAmenities: PlaceAmenityItem[] =
+    rawPlaceCustomFields && typeof rawPlaceCustomFields === 'object'
+      ? customFieldRows.flatMap((cf) => {
+          if (!Object.hasOwn(rawPlaceCustomFields, cf.key)) {
+            return [];
+          }
+          const rawVal = (rawPlaceCustomFields as Record<string, unknown>)[
+            cf.key
+          ];
+          return typeof rawVal === 'boolean'
+            ? [
+                {
+                  key: cf.key,
+                  label: cf.label,
+                  available: rawVal,
+                },
+              ]
+            : [];
+        })
+      : [];
+  const rawPlaceStarRatingFallback =
+    rawPlaceCustomFields &&
+    typeof rawPlaceCustomFields === 'object' &&
+    Object.hasOwn(rawPlaceCustomFields, 'star_rating')
+      ? (rawPlaceCustomFields as Record<string, unknown>).star_rating
+      : null;
+  const placeStarRatingFallback =
+    typeof rawPlaceStarRatingFallback === 'number' ||
+    typeof rawPlaceStarRatingFallback === 'string'
+      ? rawPlaceStarRatingFallback
+      : null;
+
   const structuredDataEntityNode: Record<string, unknown> = isPlace
     ? buildPlaceStructuredData({
         name: displayName,
@@ -1418,6 +1461,8 @@ export async function ProductDetailView({
         imageUrl: mainImage ? absoluteUrl(mainImage) : null,
         description: productDescription,
         placeDetail,
+        starRating: placeStarRatingFallback,
+        ...(placeAmenities.length > 0 ? { amenities: placeAmenities } : {}),
         ratingValue: entityJsonLdRatingValue,
         ratingCount: entityJsonLdRatingCount,
         itemRelations,
@@ -2091,16 +2136,6 @@ export async function ProductDetailView({
     ui: specUi,
     locale,
   });
-  const deduplicateOriginCountrySpec =
-    showOriginRegulatorySection && hasStructuredDisplayOrigin(originProfile);
-  const customFieldRows = buildCustomFieldDisplayRows(
-    specs?.custom_fields,
-    categorySlug,
-    locale,
-    deduplicateOriginCountrySpec
-      ? { excludeKeys: ['origin_country'] }
-      : undefined
-  );
   const hasCustomFields = customFieldRows.length > 0;
   const totalSpecGroups = specGroups.length + (hasCustomFields ? 1 : 0);
   const uniqueReversePortfolioCount = new Set(
@@ -3052,41 +3087,17 @@ export async function ProductDetailView({
                 )}
               </div>
 
-              {showPlaceDetails &&
-                (() => {
-                  const rawCustomFields = specs?.custom_fields;
-                  const placeAmenities: PlaceAmenityItem[] =
-                    rawCustomFields && typeof rawCustomFields === 'object'
-                      ? customFieldRows.flatMap((cf) => {
-                          if (!Object.hasOwn(rawCustomFields, cf.key)) {
-                            return [];
-                          }
-                          const rawVal = (
-                            rawCustomFields as Record<string, unknown>
-                          )[cf.key];
-                          return typeof rawVal === 'boolean'
-                            ? [
-                                {
-                                  key: cf.key,
-                                  label: cf.label,
-                                  available: rawVal,
-                                },
-                              ]
-                            : [];
-                        })
-                      : [];
-                  return (
-                    <PlaceDetailsSection
-                      locale={locale}
-                      categorySlug={categorySlug}
-                      placeDetail={placeDetail}
-                      branches={placeBranches}
-                      fallbackPriceMin={marketStats.minPrice}
-                      fallbackPriceMax={marketStats.maxPrice}
-                      amenities={placeAmenities}
-                    />
-                  );
-                })()}
+              {showPlaceDetails && (
+                <PlaceDetailsSection
+                  locale={locale}
+                  categorySlug={categorySlug}
+                  placeDetail={placeDetail}
+                  branches={placeBranches}
+                  fallbackPriceMin={marketStats.minPrice}
+                  fallbackPriceMax={marketStats.maxPrice}
+                  amenities={placeAmenities}
+                />
+              )}
 
               {isPlace && (
                 <PlacePhotoGallerySection

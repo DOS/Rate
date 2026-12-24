@@ -5543,9 +5543,6 @@ export default function CompareWorkspace({
                       <div className="flex h-[52px] w-[52px] shrink-0 items-center justify-center rounded-[10px] border-[1px] border-solid border-border-subtle bg-surface p-[4px]">
                         <ProductImage
                           loading="eager"
-                          {...(idx < 2
-                            ? { fetchPriority: 'high' as const }
-                            : {})}
                           src={resolveProductImageUrl(
                             p.slug,
                             productImageUrl(p)
@@ -5710,10 +5707,16 @@ export default function CompareWorkspace({
                 className={styles.tableWrap}
               >
                 <table className={styles.specMatrix}>
+                  <caption className="sr-only">
+                    {t('matrixHeaderSubtitle', {
+                      count: products.length,
+                      unit: activeCategoryMeta.unitLabel,
+                    })}
+                  </caption>
                   {/* Compact Product Column Headers (~104px, no empty 3rd/4th placeholder column) */}
                   <thead className="bg-elevated">
                     <tr>
-                      <th className={styles.metaTh}>
+                      <th scope="col" className={styles.metaTh}>
                         <div className="rate-eyebrow mb-[4px]">
                           {activeCategoryMeta.label}
                         </div>
@@ -5769,7 +5772,7 @@ export default function CompareWorkspace({
                             : null;
 
                         return (
-                          <th key={p.id} className={styles.prodTh}>
+                          <th key={p.id} scope="col" className={styles.prodTh}>
                             <div className={styles.compactHead}>
                               <div className={styles.compactThumb}>
                                 <ProductImage
@@ -5984,12 +5987,15 @@ export default function CompareWorkspace({
                   <tbody>
                     {hasActiveCompareWeights && (
                       <tr data-testid="compare-custom-score-row">
-                        <td className={`${tdLabelCls} text-fg-primary!`}>
+                        <th
+                          scope="row"
+                          className={`${tdLabelCls} text-fg-primary!`}
+                        >
                           <div>{t('yourCustomScoreLabel')}</div>
                           <div className="font-normal text-fg-secondary">
                             {activeComparePresetTitle}
                           </div>
-                        </td>
+                        </th>
                         {products.map((p) => {
                           const customVal =
                             customCompareScoresById.get(p.id)?.customScore5 ??
@@ -6046,9 +6052,9 @@ export default function CompareWorkspace({
                     )}
                     {!isNonRetailCategory && (
                       <tr data-testid="compare-radar-row">
-                        <td className={tdLabelCls}>
+                        <th scope="row" className={tdLabelCls}>
                           {t('radarRowMatrixTitle')}
-                        </td>
+                        </th>
                         {products.map((p) => {
                           const sig = getRadarSignal(radarIndex, p.slug);
                           if (sig.verdict === 'none') {
@@ -6158,9 +6164,12 @@ export default function CompareWorkspace({
 
                             return (
                               <tr key={row.id}>
-                                <td className={`${tdLabelCls} font-medium`}>
+                                <th
+                                  scope="row"
+                                  className={`${tdLabelCls} font-medium`}
+                                >
                                   {row.label}
-                                </td>
+                                </th>
                                 {products.map((p) => {
                                   const numVal = row.numericValue?.(p) ?? null;
                                   const isWinner =

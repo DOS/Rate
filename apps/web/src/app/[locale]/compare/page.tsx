@@ -40,7 +40,10 @@ import CompareHubSsrFacade from '@/components/compare/CompareHubSsrFacade';
 import LazyCompareHubWorkspace from '@/components/compare/LazyCompareHubWorkspace';
 import PageShell from '../components/page-shell';
 import CompareMessages from '@/components/compare/CompareMessages';
-import { withCompareCandidateDto } from '@/lib/compare-candidate-dto';
+import {
+  withCompareCandidateDto,
+  withCompareWorkspaceProductDto,
+} from '@/lib/compare-candidate-dto';
 import { catalogRobotsMetadata } from '@/lib/catalog-listing';
 import {
   formatProductDisplayTitle,
@@ -552,9 +555,11 @@ export default async function ComparePhonesPage({
   }
 
   const formattedInitialProducts = initialProducts.map((p) =>
-    withFormattedDisplayName(p, lang, {
-      categorySlug: getMasterProductCategorySlug(p),
-    })
+    withCompareWorkspaceProductDto(
+      withFormattedDisplayName(p, lang, {
+        categorySlug: getMasterProductCategorySlug(p),
+      })
+    )
   );
 
   return (

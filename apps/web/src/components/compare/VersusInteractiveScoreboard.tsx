@@ -1263,7 +1263,13 @@ export default function VersusInteractiveScoreboard({
   const actionButtons = (
     <>
       {comboCartHref && (
-        <Button variant="outline" size="sm" wrap asChild>
+        <Button
+          variant="outline"
+          size="sm"
+          wrap
+          asChild
+          className="min-h-[44px] sm:min-h-9"
+        >
           <IntentLink href={comboCartHref} data-testid="versus-combo-cart-link">
             {t('comboCartBtn', { count: 2 })}
           </IntentLink>
@@ -1274,6 +1280,7 @@ export default function VersusInteractiveScoreboard({
         variant="warning"
         size="sm"
         wrap
+        className="min-h-[44px] sm:min-h-9"
         onClick={handleCopy1v1Markdown}
       >
         {copiedVerdict ? t('copied1v1Markdown') : t('copy1v1VerdictBtn')}
@@ -1283,6 +1290,7 @@ export default function VersusInteractiveScoreboard({
         variant="outline"
         size="sm"
         wrap
+        className="min-h-[44px] sm:min-h-9"
         onClick={handleDownloadVersusCsv}
         data-testid="versus-export-csv-btn"
       >
@@ -1293,6 +1301,7 @@ export default function VersusInteractiveScoreboard({
         variant="outline"
         size="sm"
         wrap
+        className="min-h-[44px] sm:min-h-9"
         onClick={handleDownloadVersusJson}
         data-testid="versus-export-json-btn"
       >
@@ -1303,6 +1312,7 @@ export default function VersusInteractiveScoreboard({
         variant="outline"
         size="sm"
         wrap
+        className="min-h-[44px] sm:min-h-9"
         onClick={() => setSwapped((prev) => !prev)}
         aria-pressed={swapped}
         data-testid="versus-swap-btn"

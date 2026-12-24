@@ -176,11 +176,19 @@ describe('Multi-vertical specs redesign (DOS/Rate#3431)', () => {
               if (key === 'amenitiesShowAll') {
                 return `Show all ${values?.count ?? 0} amenities`;
               }
+              if (key === 'phoneAriaLabel') {
+                return `Call ${values?.phone ?? ''}`;
+              }
+              if (key === 'websiteAriaLabel') {
+                return `Visit website ${values?.host ?? ''} (opens in new tab)`;
+              }
               const map: Record<string, string> = {
                 heading: 'Place details',
                 openingHoursLabel: 'Opening hours',
                 dailyLabel: 'Daily',
                 viewOnMap: 'Directions ↗',
+                viewOnMapAriaLabel: 'Open directions on map (opens in new tab)',
+                websiteLabel: 'Website',
                 amenitiesHeading: 'Amenities & attributes',
                 amenitiesShowLess: 'Show fewer amenities',
                 amenityAvailable: 'Yes',
@@ -289,6 +297,42 @@ describe('Multi-vertical specs redesign (DOS/Rate#3431)', () => {
       assert.ok(
         html.includes('Show all 8 amenities'),
         'must render fade expand button when > 6 amenities'
+      );
+      // WCAG 2.5.8 touch targets, explicit link aria-labels, and table semantics (#4758)
+      assert.equal(
+        html.includes('min-h-[32px]'),
+        false,
+        'Map, Phone, and Website links must not use 32px minimum height'
+      );
+      assert.ok(
+        html.includes('min-h-[44px] sm:min-h-9'),
+        'Map, Phone, and Website links must enforce WCAG 2.5.8 44px mobile touch target'
+      );
+      assert.ok(
+        html.includes('aria-label="Open directions on map (opens in new tab)"'),
+        'Map link must have explicit aria-label'
+      );
+      assert.ok(
+        html.includes('aria-label="Call +84 28 3823 6688"'),
+        'Phone link must have explicit aria-label'
+      );
+      assert.ok(
+        html.includes(
+          'aria-label="Visit website example.vn (opens in new tab)"'
+        ),
+        'Website link must have explicit aria-label'
+      );
+      assert.ok(
+        html.includes('<caption class="sr-only">Opening hours</caption>'),
+        'Opening hours table must include sr-only caption'
+      );
+      assert.ok(
+        /<th scope="row"[^>]*>Thứ 2<\/th>/.test(html),
+        'Opening hours day cell must be rendered as <th scope="row">'
+      );
+      assert.ok(
+        /<th scope="row"[^>]*>Chủ nhật<\/th>/.test(html),
+        'Opening hours Sunday cell must be rendered as <th scope="row">'
       );
     } finally {
       mod._load = origLoad;
