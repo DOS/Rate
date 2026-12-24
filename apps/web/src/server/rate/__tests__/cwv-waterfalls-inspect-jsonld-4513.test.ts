@@ -189,6 +189,10 @@ function makeMasterProduct(
   } as MasterProduct;
 }
 
+const FRESH_OFFER_OBSERVED_AT = new Date(
+  Date.now() - 2 * 60 * 60 * 1000
+).toISOString();
+
 function makeOffer(id: string): MerchantOffer {
   return {
     id,
@@ -202,7 +206,7 @@ function makeOffer(id: string): MerchantOffer {
     rating_count: 50,
     url: 'https://shopee.vn/item-1',
     availability: 'in_stock',
-    observed_at: '2026-12-19T00:00:00.000Z',
+    observed_at: FRESH_OFFER_OBSERVED_AT,
     merchant: {
       id: 'merchant-1',
       name: 'Apple Flagship',

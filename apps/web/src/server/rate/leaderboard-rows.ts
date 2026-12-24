@@ -25,6 +25,7 @@ import {
   sanitizeCurrencyPriceValue,
 } from '@/lib/locale-format';
 import { withFormattedDisplayName } from '@/lib/product-display-title';
+import { isOfficialLogoUrl } from '@/lib/place-photo-bridge';
 import {
   MAX_VALID_VND_PRICE,
   isOrganizationCategorySlug,
@@ -907,6 +908,9 @@ export function buildLeaderboardHubPreviews(
         const brand = typeof entry.brand === 'string' ? entry.brand.trim() : '';
         const thumbnail =
           typeof entry.thumbnail === 'string' ? entry.thumbnail.trim() : '';
+        const isLogoThumbnail =
+          Boolean(thumbnail) &&
+          isOfficialLogoUrl(safeGetOwn(entry.product, 'metadata'), thumbnail);
         const validExpertScore =
           typeof entry.expertScore10 === 'number' &&
           Number.isFinite(entry.expertScore10)
@@ -937,6 +941,7 @@ export function buildLeaderboardHubPreviews(
           ...(brand ? { brand } : {}),
           ...(customProductHref ? { productHref: customProductHref } : {}),
           ...(thumbnail ? { thumbnail } : {}),
+          ...(isLogoThumbnail ? { isLogoThumbnail: true } : {}),
           ...(entry.userScore5 > 0 ? { userScore5: entry.userScore5 } : {}),
           ...(validExpertScore !== null
             ? {

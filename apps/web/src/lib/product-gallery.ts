@@ -1,6 +1,43 @@
-import { imageCandidates } from './image-placeholder';
+import { categoryKeyOf, imageCandidates } from './image-placeholder';
+import { isPlaceCategorySlug } from './rate-domain-shell';
 
 export const MAX_PRODUCT_GALLERY_IMAGES = 8;
+
+const LIKELY_LOGO_EXT_RE = /\.svg(?:[?#]|$)/i;
+const LIKELY_LOGO_PATH_RE = /(?:^|\/)(?:img\/)?logos?(?:\/|$)/i;
+const LIKELY_LOGO_NAME_RE =
+  /(?:^|[/._-])(?:logo\d*|favicon|apple-touch-icon|apple-icon|touch-icon|app-icon)(?:[/._-]|$)/i;
+
+/**
+ * Guard against cropping official brand/chain wordmark logos (SVGs, logo
+ * assets, app icons, or touch icons) when a place entity falls back to a chain
+ * logo instead of a photo.
+ */
+export function isLikelyLogoImageUrl(url: string | null | undefined): boolean {
+  if (typeof url !== 'string') return false;
+  const trimmed = url.trim();
+  if (!trimmed) return false;
+  if (LIKELY_LOGO_EXT_RE.test(trimmed)) return true;
+  const pathOnly = trimmed.split(/[?#]/, 1)[0] ?? '';
+  if (LIKELY_LOGO_PATH_RE.test(pathOnly)) return true;
+  const fileName = pathOnly.slice(pathOnly.lastIndexOf('/') + 1);
+  return LIKELY_LOGO_NAME_RE.test(fileName);
+}
+
+/**
+ * Determine whether a hero gallery renders a full-bleed place cover photo
+ * (`object-cover`) instead of a studio product cutout (`object-contain`).
+ */
+export function isPlaceHeroCover(
+  categorySlug?: string | null,
+  entityType?: string | null
+): boolean {
+  if (entityType === 'place') return true;
+  if (typeof categorySlug === 'string' && categorySlug.trim()) {
+    return isPlaceCategorySlug(categoryKeyOf(categorySlug));
+  }
+  return false;
+}
 
 export interface CollectProductGalleryImagesInput {
   readonly mainImage?: string | null;
@@ -34,4 +71,24 @@ export function collectProductGalleryImages(
   return imageCandidates(input.mainImage ?? null, raw)
     .filter((url) => !url.includes('\\'))
     .slice(0, limit);
+}
+
+/**
+ * Show a hero photo credit only while its attributed URL is both the active
+ * gallery selection and the URL currently displayed by ProductImage (hiding it
+ * on thumbnail switch or fallback).
+ */
+export function shouldShowHeroCredit(input: {
+  readonly creditForUrl?: string | null;
+  readonly activeSrc?: string | null;
+  readonly displayedSrc?: string | null;
+}): boolean {
+  const target =
+    typeof input.creditForUrl === 'string' ? input.creditForUrl.trim() : '';
+  if (!target) return false;
+  const active =
+    typeof input.activeSrc === 'string' ? input.activeSrc.trim() : '';
+  const displayed =
+    typeof input.displayedSrc === 'string' ? input.displayedSrc.trim() : '';
+  return active === target && displayed === target;
 }

@@ -93,6 +93,7 @@ import {
   resolveRadarProductHref,
 } from '@/lib/deal-radar';
 import { deviceImageSrcSet } from '@/lib/device-images';
+import { isOfficialLogoUrl, officialLogoUrl } from '@/lib/place-photo-bridge';
 import CatalogProductGrid from '@/components/catalog/CatalogProductGrid';
 import { toCatalogGridCardItem } from '@/components/catalog/catalog-grid-item';
 import {
@@ -2130,6 +2131,22 @@ export async function CategoryCatalogContent({
                           })
                         : saleStateOfMaster(item);
 
+                      const isLogoThumb = isOfficialLogoUrl(
+                        storedItem.metadata,
+                        thumb
+                      );
+                      const logoUrlForCard = officialLogoUrl(
+                        storedItem.metadata
+                      );
+                      const cardFallbacks = Array.isArray(item.images)
+                        ? !isLogoThumb && logoUrlForCard
+                          ? item.images.filter(
+                              (u) =>
+                                typeof u !== 'string' ||
+                                u.trim() !== logoUrlForCard
+                            )
+                          : item.images
+                        : undefined;
                       const cardProps = compactCatalogCardProps({
                         slug: item.slug,
                         href: `${basePath}/${catalogRowSlug(item)}`,
@@ -2149,9 +2166,8 @@ export async function CategoryCatalogContent({
                         }),
                         brand: item.brand,
                         thumbnail: thumb ?? null,
-                        imageFallbacks: Array.isArray(item.images)
-                          ? item.images
-                          : undefined,
+                        ...(isLogoThumb ? { isLogoThumbnail: true } : {}),
+                        imageFallbacks: cardFallbacks,
                         imageLoading:
                           cardIndex === firstThumbCardIndex ||
                           (cardIndex < 3 && deviceImageSrcSet(thumb) !== null)

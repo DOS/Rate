@@ -84,6 +84,10 @@ import ImagePlaceholder from '@/components/elementary/ImagePlaceholder';
 import { loadPlacePhotoBridge } from '@/server/rate/place-photo-bridge-loader';
 import ProductImage from '@/components/elementary/ProductImage';
 import ProductHeroGallery from '@/components/product/ProductHeroGallery';
+import {
+  hasOfficialLogoImage,
+  officialLogoUrl,
+} from '@/lib/place-photo-bridge';
 import { collectProductGalleryImages } from '@/lib/product-gallery';
 import { formatBankTypeLabel } from '@/lib/bank-type-format';
 import {
@@ -207,10 +211,13 @@ import {
 import { scoreMasterProductForLeaderboard } from '@/lib/leaderboard-engine';
 import {
   deviceImageCredit,
-  deviceImageJsonLd,
   deviceImageSizesForHeight,
   deviceImageSrcSet,
 } from '@/lib/device-images';
+import {
+  buildPlacePhotoImageJsonLd,
+  resolvePlacePhotoAttribution,
+} from '@/lib/place-photo-attribution';
 import type { OfferStoreBrandTile } from '@/components/leaderboard/ProductOffersExplorer';
 import PlaceDetailsSection, {
   type PlaceAmenityItem,
@@ -1119,8 +1126,12 @@ export async function ProductDetailView({
   const heroDeviceSrcSet = deviceImageSrcSet(mainImage);
   const heroStoreSrcSet = heroDeviceSrcSet ? null : storeImageSrcSet(mainImage);
   const heroSrcSet = heroDeviceSrcSet ?? heroStoreSrcSet ?? undefined;
-  // A licensed photo is shown with its notice (DOS/Rate#1756).
+  // A licensed photo is shown with its notice (DOS/Rate#1756, DOS/Rate#4733).
   const heroCredit = deviceImageCredit(mainImage);
+  const placePhotoAttribution = resolvePlacePhotoAttribution(
+    mainImage,
+    product.metadata
+  );
   const heroSizes = heroDeviceSrcSet
     ? deviceImageSizesForHeight(mainImage, { phone: 190, other: 350 })
     : heroStoreSrcSet
@@ -1225,14 +1236,18 @@ export async function ProductDetailView({
   const entityJsonLdRatingCount = hasBuyerAggregateRating
     ? authenticCount
     : (aggregateRating?.reviewCount ?? 0);
-  // Both Product and ProductGroup nodes name a credited photo's licence (#1756, #1819).
+  // Both Product and ProductGroup nodes name a credited photo's licence (#1756, #1819, #4733).
   const toProductJsonLdImages = (
-    rawImages: Parameters<typeof usableImageUrls>[0]
+    rawImages: Parameters<typeof usableImageUrls>[0],
+    metadata?: unknown
   ) =>
     usableImageUrls(rawImages).map((src) =>
-      deviceImageJsonLd(src, absoluteUrl(src))
+      buildPlacePhotoImageJsonLd(src, absoluteUrl(src), metadata)
     );
-  const storedJsonLdImages = toProductJsonLdImages(product.images);
+  const storedJsonLdImages = toProductJsonLdImages(
+    product.images,
+    product.metadata
+  );
   // A product with no usable photo still names an image, the share card the
   // page already serves, so Product rich results are not dropped (DOS/Rate#2251).
   const jsonLdProductImages = productJsonLdImagesOrCard(
@@ -1335,7 +1350,10 @@ export async function ProductDetailView({
             images: jsonLdProductImages,
             variants: itemVariants.map((v) => {
               const stats = productMarketStats(v.product);
-              const variantImages = toProductJsonLdImages(v.product.images);
+              const variantImages = toProductJsonLdImages(
+                v.product.images,
+                v.product.metadata
+              );
               const variantIdentifiers = resolveProductJsonLdIdentifiers({
                 entityType:
                   v.product.entity_type ??
@@ -1390,6 +1408,13 @@ export async function ProductDetailView({
         name: displayName,
         categorySlug,
         canonicalUrl,
+        image: mainImage
+          ? buildPlacePhotoImageJsonLd(
+              mainImage,
+              absoluteUrl(mainImage),
+              product.metadata
+            )
+          : null,
         imageUrl: mainImage ? absoluteUrl(mainImage) : null,
         description: productDescription,
         placeDetail,
@@ -2091,6 +2116,87 @@ export async function ProductDetailView({
   const heroMediaTransitionName = buildProductMediaViewTransitionName(
     slug || product.slug
   );
+  const heroCreditNode = heroCredit ? (
+    <p className="mt-[8px]! mb-[0px]! text-[13px]! leading-[1.5]! text-fg-secondary!">
+      {t.rich('imageCredit', {
+        author: heroCredit.author,
+        license: heroCredit.license,
+        name: (chunks) => <span lang={heroCredit.authorLang}>{chunks}</span>,
+        source: (chunks) => (
+          <a
+            href={heroCredit.sourceUrl}
+            rel="noopener noreferrer"
+            data-slot="link"
+            className="text-fg-secondary underline hover:text-fg-primary"
+          >
+            {chunks}
+          </a>
+        ),
+        licenseLink: (chunks) => (
+          <a
+            href={heroCredit.licenseUrl}
+            rel="noopener noreferrer license"
+            data-slot="link"
+            className="text-fg-secondary underline hover:text-fg-primary"
+          >
+            {chunks}
+          </a>
+        ),
+      })}
+    </p>
+  ) : placePhotoAttribution && !placePhotoBridge?.cover ? (
+    <p
+      data-testid="place-photo-attribution"
+      className="mt-[8px]! mb-[0px]! text-[13px]! leading-[1.5]! text-fg-secondary!"
+    >
+      {placePhotoAttribution.kind === 'wikimedia_commons'
+        ? t.rich(
+            placePhotoAttribution.author
+              ? 'placePhotoCreditWikimedia'
+              : 'placePhotoCreditWikimediaNoAuthor',
+            {
+              author: placePhotoAttribution.author ?? '',
+              license: placePhotoAttribution.license,
+              source: (chunks) => (
+                <a
+                  href={placePhotoAttribution.sourceUrl}
+                  rel="noopener noreferrer"
+                  data-slot="link"
+                  className="text-fg-secondary underline hover:text-fg-primary"
+                >
+                  {chunks}
+                </a>
+              ),
+              licenseLink: (chunks) =>
+                placePhotoAttribution.licenseUrl ? (
+                  <a
+                    href={placePhotoAttribution.licenseUrl}
+                    rel="noopener noreferrer license"
+                    data-slot="link"
+                    className="text-fg-secondary underline hover:text-fg-primary"
+                  >
+                    {chunks}
+                  </a>
+                ) : (
+                  <span>{chunks}</span>
+                ),
+            }
+          )
+        : t.rich('placePhotoCreditOfficial', {
+            host: placePhotoAttribution.host,
+            source: (chunks) => (
+              <a
+                href={placePhotoAttribution.sourceUrl}
+                rel="noopener noreferrer"
+                data-slot="link"
+                className="text-fg-secondary underline hover:text-fg-primary"
+              >
+                {chunks}
+              </a>
+            ),
+          })}
+    </p>
+  ) : null;
   const heroGalleryNode = (
     <ProductHeroGallery
       images={heroGalleryImages}
@@ -2098,6 +2204,14 @@ export async function ProductDetailView({
       primarySizes={heroSizes}
       fallbackSrcs={heroFallbackImages}
       alt={displayName}
+      categorySlug={categorySlug}
+      entityType={product.entity_type}
+      {...(hasOfficialLogoImage(product.metadata)
+        ? {
+            hasOfficialLogo: true,
+            officialLogoUrl: officialLogoUrl(product.metadata),
+          }
+        : {})}
       zoomLabel={t('galleryZoomLabel')}
       closeLabel={t('galleryCloseLabel')}
       prevLabel={t('galleryPrevLabel')}
@@ -2118,6 +2232,11 @@ export async function ProductDetailView({
             size="lg"
           />
         </div>
+      }
+      credit={
+        mainImage && heroCreditNode
+          ? { forUrl: mainImage, node: heroCreditNode }
+          : undefined
       }
     />
   );
@@ -2508,37 +2627,6 @@ export async function ProductDetailView({
                         </ViewTransition>
                       );
                     })()}
-                    {heroCredit && (
-                      <p className="mt-[8px]! mb-[0px]! text-[13px]! leading-[1.5]! text-fg-secondary!">
-                        {t.rich('imageCredit', {
-                          author: heroCredit.author,
-                          license: heroCredit.license,
-                          name: (chunks) => (
-                            <span lang={heroCredit.authorLang}>{chunks}</span>
-                          ),
-                          source: (chunks) => (
-                            <a
-                              href={heroCredit.sourceUrl}
-                              rel="noopener noreferrer"
-                              data-slot="link"
-                              className="text-fg-secondary underline hover:text-fg-primary"
-                            >
-                              {chunks}
-                            </a>
-                          ),
-                          licenseLink: (chunks) => (
-                            <a
-                              href={heroCredit.licenseUrl}
-                              rel="noopener noreferrer license"
-                              data-slot="link"
-                              className="text-fg-secondary underline hover:text-fg-primary"
-                            >
-                              {chunks}
-                            </a>
-                          ),
-                        })}
-                      </p>
-                    )}
                   </div>
 
                   {/* Hero Right: Utility Row, Title, 1-Line Stars, About, Price, Variants */}
