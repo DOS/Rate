@@ -826,6 +826,14 @@ function main() {
       '@id': `${SITE_URL}/merchants/shopee-anker-official#breadcrumb`,
     },
     mainEntity: { '@id': `${SITE_URL}/merchants/shopee-anker-official#store` },
+    speakable: {
+      '@type': 'SpeakableSpecification',
+      cssSelector: [
+        'h1',
+        '[data-testid="merchant-review-summary"]',
+        '[data-testid="merchant-trust-label"]',
+      ],
+    },
   });
   assert.deepEqual(merchantDoc['@graph'][2], {
     '@type': 'OnlineStore',
@@ -2227,6 +2235,10 @@ function main() {
     publisher: { '@id': 'https://rate.vn/#organization' },
     breadcrumb: { '@id': 'https://rate.vn/developers#breadcrumb' },
     mainEntity: { '@id': 'https://rate.vn/developers#webapi' },
+    speakable: {
+      '@type': 'SpeakableSpecification',
+      cssSelector: ['h1', '[data-testid="developers-hero-subtitle"]'],
+    },
   });
   assert.deepEqual(devWebApi['@graph'][2], {
     '@type': 'WebAPI',

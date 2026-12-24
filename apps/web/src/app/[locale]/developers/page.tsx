@@ -18,6 +18,7 @@ import { Card } from '@/components/ui/card';
 import {
   Table,
   TableBody,
+  TableCaption,
   TableCell,
   TableContainer,
   TableHead,
@@ -198,6 +199,7 @@ const MCP_JSON_RPC_CURL_SNIPPET = [
 ].join('\n');
 
 interface VersioningPolicyCopy {
+  breadcrumbAriaLabel: string;
   mcpDedicatedGuideLabel: string;
   mcpServerCardLabel: string;
   badge: string;
@@ -216,6 +218,7 @@ const VERSIONING_POLICY_COPY: Readonly<
   Record<'vi' | 'en', VersioningPolicyCopy>
 > = {
   vi: {
+    breadcrumbAriaLabel: 'Đường dẫn',
     mcpDedicatedGuideLabel: 'Trang hướng dẫn Rate MCP Server (/mcp)',
     mcpServerCardLabel: 'MCP Server Card chuẩn SEP-1649',
     badge: 'Chính sách phiên bản & ngừng hỗ trợ',
@@ -234,6 +237,7 @@ const VERSIONING_POLICY_COPY: Readonly<
     githubLinkLabel: 'Theo dõi changelog & mã nguồn trên GitHub DOS/Rate',
   },
   en: {
+    breadcrumbAriaLabel: 'Breadcrumb',
     mcpDedicatedGuideLabel: 'Dedicated Rate MCP Server Guide (/mcp)',
     mcpServerCardLabel: 'SEP-1649 MCP Server Card',
     badge: 'Versioning & Lifecycle Policy',
@@ -519,6 +523,32 @@ export default async function DevelopersPage({
         {/* Hero Header */}
         <section className="border-b-[1px] border-solid border-border-subtle bg-elevated py-[48px]! text-fg-primary">
           <div className="mx-auto w-full max-w-[1320px] px-[12px] sm:px-[16px]">
+            <nav
+              aria-label={policyCopy.breadcrumbAriaLabel}
+              data-testid="breadcrumb"
+              className="mb-[14px]"
+            >
+              <ol className="m-[0px]! flex list-none flex-wrap items-center gap-[8px] p-[0px]! text-[13px] text-fg-secondary">
+                <li>
+                  <IntentLink
+                    href="/"
+                    data-slot="link"
+                    className="inline-flex min-h-[24px] items-center text-fg-secondary no-underline hover:text-fg-primary hover:underline lg:min-h-0"
+                  >
+                    {tNav('home')}
+                  </IntentLink>
+                </li>
+                <li aria-hidden="true" className="text-fg-muted">
+                  /
+                </li>
+                <li
+                  aria-current="page"
+                  className="font-semibold text-fg-primary"
+                >
+                  {tNav('developers')}
+                </li>
+              </ol>
+            </nav>
             <div className="grid grid-cols-1 items-center gap-[24px] lg:grid-cols-12">
               <div className="lg:col-span-8">
                 <Badge variant="brand" className="mb-[12px] px-[12px] py-[4px]">
@@ -535,19 +565,40 @@ export default async function DevelopersPage({
                     Rate API &amp; Rate MCP Server ({t('heroTitleHighlight')})
                   </span>
                 </h1>
-                <p className="mb-[20px]! max-w-[740px] text-[17px] leading-[1.6]! text-fg-secondary!">
+                <p
+                  data-testid="developers-hero-subtitle"
+                  className="mb-[20px]! max-w-[740px] text-[17px] leading-[1.6]! text-fg-secondary!"
+                >
                   {t('heroDescPrefix')}{' '}
                   <code className="font-mono text-ink-primary">rate.*</code>{' '}
                   (Rate API &amp; Rate MCP Server). {t('heroDescSuffix')}
                 </p>
                 <div className="flex flex-wrap items-center gap-[8px]">
-                  <Button variant="primary" size="sm" wrap asChild>
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    wrap
+                    className="min-h-[44px] sm:min-h-9"
+                    asChild
+                  >
                     <a href="#playground">{t('btnPlayground')}</a>
                   </Button>
-                  <Button variant="outline" size="sm" wrap asChild>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    wrap
+                    className="min-h-[44px] sm:min-h-9"
+                    asChild
+                  >
                     <a href="#mcp">{t('btnMcpDocs')}</a>
                   </Button>
-                  <Button variant="outline" size="sm" wrap asChild>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    wrap
+                    className="min-h-[44px] sm:min-h-9"
+                    asChild
+                  >
                     <a
                       href="/api/v1/rate/openapi.json"
                       target="_blank"
@@ -556,7 +607,13 @@ export default async function DevelopersPage({
                       {t('btnOpenApiSpec')}
                     </a>
                   </Button>
-                  <Button variant="outline" size="sm" wrap asChild>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    wrap
+                    className="min-h-[44px] sm:min-h-9"
+                    asChild
+                  >
                     <a
                       href="https://github.com/DOS/Rate"
                       target="_blank"
@@ -681,7 +738,7 @@ export default async function DevelopersPage({
                 <Button
                   variant="outline-primary"
                   size="sm"
-                  className="whitespace-nowrap"
+                  className="min-h-[44px] whitespace-nowrap sm:min-h-9"
                   asChild
                 >
                   <a href="/llms.txt" target="_blank" rel="noopener noreferrer">
@@ -691,7 +748,7 @@ export default async function DevelopersPage({
                 <Button
                   variant="outline"
                   size="sm"
-                  className="whitespace-nowrap"
+                  className="min-h-[44px] whitespace-nowrap sm:min-h-9"
                   asChild
                 >
                   <a
@@ -705,7 +762,7 @@ export default async function DevelopersPage({
                 <Button
                   variant="outline"
                   size="sm"
-                  className="whitespace-nowrap"
+                  className="min-h-[44px] whitespace-nowrap sm:min-h-9"
                   asChild
                 >
                   <a
@@ -981,6 +1038,9 @@ export default async function DevelopersPage({
               className="rounded-[14px] border-[1px] border-solid border-border-subtle bg-surface"
             >
               <Table className="w-full text-left text-[13px] text-fg-primary">
+                <TableCaption className="sr-only">
+                  {t('endpointsTitle')}
+                </TableCaption>
                 <TableHeader>
                   <TableRow>
                     <TableHead
