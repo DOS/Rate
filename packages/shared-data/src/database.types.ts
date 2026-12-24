@@ -2154,34 +2154,37 @@ export type Database = {
       review_moderation_rejections: {
         Row: {
           author_key: string;
+          author_user_id: string | null;
           cleared_at: string | null;
           id: string;
           item_id: string | null;
           last_flag_category: string | null;
           last_verdict: string;
-          master_product_id: string;
+          master_product_id: string | null;
           rejected_at: string;
           scope_key: string;
         };
         Insert: {
           author_key: string;
+          author_user_id?: string | null;
           cleared_at?: string | null;
           id?: string;
           item_id?: string | null;
           last_flag_category?: string | null;
           last_verdict: string;
-          master_product_id: string;
+          master_product_id?: string | null;
           rejected_at?: string;
           scope_key: string;
         };
         Update: {
           author_key?: string;
+          author_user_id?: string | null;
           cleared_at?: string | null;
           id?: string;
           item_id?: string | null;
           last_flag_category?: string | null;
           last_verdict?: string;
-          master_product_id?: string;
+          master_product_id?: string | null;
           rejected_at?: string;
           scope_key?: string;
         };

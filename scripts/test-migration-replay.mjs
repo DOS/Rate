@@ -2117,6 +2117,277 @@ try {
     'authenticated must not directly delete another user row in rate.user_email_preferences'
   );
 
+  // Community review moderation RPC & durable rejection ledger
+  // (20270120600000 / 20270120700000 / 20270120800000, DOS/Rate#4638, #4777):
+  // - Strict role ACLs (only service_role executes RPC; no DELETE on ledger).
+  // - Rejects include_in_rating = true for fake or spam-flagged verdicts.
+  // - Enforces fail-closed (applied = false) on non-admin approvals whenever an
+  //   active tombstone exists (including delete-and-resubmit and edit-reset).
+  // - Strict `^v[0-9]+-admin$` regex for human-admin overrides and clearing.
+  for (const role of [
+    'anon',
+    'authenticated',
+    'authenticator',
+    'rate_worker',
+  ]) {
+    assert.throws(
+      () =>
+        asRole(
+          role,
+          `SELECT * FROM rate.commit_community_review_verdict(
+             '00000000-0000-4000-8000-000000004777'::uuid,
+             1, 'hash', 'authentic', 'authentic', true, 'ok'
+           )`
+        ),
+      /permission denied/,
+      `${role} must not execute rate.commit_community_review_verdict`
+    );
+    assert.throws(
+      () =>
+        asRole(role, 'SELECT count(*) FROM rate.review_moderation_rejections'),
+      /permission denied/,
+      `${role} must not read rate.review_moderation_rejections`
+    );
+  }
+  assert.throws(
+    () =>
+      asRole(
+        'service_role',
+        'DELETE FROM rate.review_moderation_rejections WHERE false'
+      ),
+    /permission denied/,
+    'service_role must not have DELETE privilege on durable rate.review_moderation_rejections'
+  );
+
+  // Rejects fake or spam-flagged reviews with include_in_rating = true (SQLSTATE 22023).
+  assert.throws(
+    () =>
+      asRole(
+        'service_role',
+        `SELECT * FROM rate.commit_community_review_verdict(
+           '00000000-0000-4000-8000-000000004777'::uuid,
+           1, 'hash', 'fake', 'authentic', true, 'bad'
+         )`
+      ),
+    /fake or spam-flagged reviews cannot be included in rating/
+  );
+  assert.throws(
+    () =>
+      asRole(
+        'service_role',
+        `SELECT * FROM rate.commit_community_review_verdict(
+           '00000000-0000-4000-8000-000000004777'::uuid,
+           1, 'hash', 'suspicious', 'seeding_fake', true, 'bad'
+         )`
+      ),
+    /fake or spam-flagged reviews cannot be included in rating/
+  );
+
+  // Target presence CHECK constraint allows item-only tombstones and blocks all-null targets.
+  const modUsers = {
+    a: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaa4777',
+    b: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbb4777',
+  };
+  const modReviews = {
+    r1: '44444444-4444-4444-8444-444444444771',
+    r2: '44444444-4444-4444-8444-444444444772',
+    r3: '44444444-4444-4444-8444-444444444773',
+  };
+  sql(`
+    INSERT INTO auth.users (id)
+    VALUES ('${modUsers.a}'), ('${modUsers.b}')
+    ON CONFLICT (id) DO NOTHING;
+  `);
+  assert.throws(
+    () =>
+      asRole(
+        'service_role',
+        `INSERT INTO rate.review_moderation_rejections (
+           author_key, author_user_id, master_product_id, item_id, scope_key, last_verdict
+         ) VALUES (
+           '${modUsers.a}', '${modUsers.a}', NULL, NULL, 'item:none', 'fake'
+         )`
+      ),
+    /review_moderation_rejections_target_present/,
+    'review_moderation_rejections must require master_product_id or item_id'
+  );
+  asRole(
+    'service_role',
+    `INSERT INTO rate.review_moderation_rejections (
+       author_key, author_user_id, master_product_id, item_id, scope_key, last_verdict, cleared_at
+     ) VALUES (
+       '${modUsers.b}', '${modUsers.b}', NULL, '99999999-9999-4999-8999-999999994777', 'item:99999999-9999-4999-8999-999999994777', 'suspicious', now()
+     )`
+  );
+
+  // Seed a pending community review for modUsers.a on existing product 3333... / master 2222...
+  sql(`
+    INSERT INTO rate.reviews (id, product_id, platform_review_id, author_name, rating_star, comment, reviewer_type)
+    VALUES ('${modReviews.r1}', '33333333-3333-4333-8333-333333333333', 'rate_comm_4777_r1', 'Tester A', 5, 'First review text', 'user');
+    INSERT INTO rate.review_authors (review_id, author_user_id)
+    VALUES ('${modReviews.r1}', '${modUsers.a}');
+    INSERT INTO rate.review_flags (review_id, verdict, include_in_rating, detector, detector_version, generation, input_hash)
+    VALUES (
+      '${modReviews.r1}',
+      'unanalyzed',
+      false,
+      'rate-community-guard',
+      'v4',
+      1,
+      rate.review_input_hash('Tester A', 5::smallint, 'First review text')
+    );
+  `);
+  const r1Hash = sql(
+    `SELECT rate.review_input_hash('Tester A', 5::smallint, 'First review text')`
+  );
+
+  // Reject review r1 -> applied = true, records active tombstone with author_user_id.
+  assert.equal(
+    asRole(
+      'service_role',
+      `SELECT applied::text || '|' || verdict || '|' || include_in_rating::text
+       FROM rate.commit_community_review_verdict(
+         '${modReviews.r1}'::uuid, 1, '${r1Hash}',
+         'fake', 'seeding_fake', false, 'spam detected', 0.95, '{}'::jsonb,
+         'rate-community-guard', 'v4'
+       )`
+    ),
+    'true|fake|false',
+    'rejecting community review must apply and record durable rejection'
+  );
+  assert.equal(
+    asRole(
+      'service_role',
+      `SELECT author_key || '|' || coalesce(author_user_id::text, 'NULL') || '|' || last_verdict || '|' || (cleared_at IS NULL)::text
+       FROM rate.review_moderation_rejections
+       WHERE author_key = '${modUsers.a}'`
+    ),
+    `${modUsers.a}|${modUsers.a}|fake|true`,
+    'durable rejection tombstone must capture author_user_id and remain active'
+  );
+
+  // Delete r1 (BEFORE DELETE trigger preserves tombstone) and insert replacement review r2.
+  sql(`
+    DELETE FROM rate.reviews WHERE id = '${modReviews.r1}';
+    INSERT INTO rate.reviews (id, product_id, platform_review_id, author_name, rating_star, comment, reviewer_type)
+    VALUES ('${modReviews.r2}', '33333333-3333-4333-8333-333333333333', 'rate_comm_4777_r2', 'Tester A', 5, 'Clean replacement review', 'user');
+    INSERT INTO rate.review_authors (review_id, author_user_id)
+    VALUES ('${modReviews.r2}', '${modUsers.a}');
+    INSERT INTO rate.review_flags (review_id, verdict, include_in_rating, detector, detector_version, generation, input_hash)
+    VALUES (
+      '${modReviews.r2}',
+      'unanalyzed',
+      false,
+      'rate-community-guard',
+      'v4',
+      1,
+      rate.review_input_hash('Tester A', 5::smallint, 'Clean replacement review')
+    );
+  `);
+  const r2Hash = sql(
+    `SELECT rate.review_input_hash('Tester A', 5::smallint, 'Clean replacement review')`
+  );
+
+  // Automated approval AND loose/spoofed admin strings must fail closed (applied = false).
+  for (const badVersion of [
+    'v4',
+    'admin',
+    'v4-admin-spoof',
+    'v4_admin',
+    'v-admin',
+  ]) {
+    assert.equal(
+      asRole(
+        'service_role',
+        `SELECT applied::text || '|' || include_in_rating::text
+         FROM rate.commit_community_review_verdict(
+           '${modReviews.r2}'::uuid, 1, '${r2Hash}',
+           'authentic', 'authentic', true, 'auto', 0.05, '{}'::jsonb,
+           'rate-community-guard', '${badVersion}'
+         )`
+      ),
+      'false|false',
+      `non-strict detector_version '${badVersion}' must fail closed on active rejection`
+    );
+  }
+
+  // Strict versioned human admin marker (^v[0-9]+-admin$) overrides and clears tombstone.
+  assert.equal(
+    asRole(
+      'service_role',
+      `SELECT applied::text || '|' || verdict || '|' || include_in_rating::text
+       FROM rate.commit_community_review_verdict(
+         '${modReviews.r2}'::uuid, 1, '${r2Hash}',
+         'authentic', 'authentic', true, 'admin approved', 0.02, '{}'::jsonb,
+         'rate-community-guard', 'v4-admin'
+       )`
+    ),
+    'true|authentic|true',
+    'strict v4-admin override must succeed'
+  );
+  assert.equal(
+    asRole(
+      'service_role',
+      `SELECT (cleared_at IS NOT NULL)::text
+       FROM rate.review_moderation_rejections
+       WHERE author_key = '${modUsers.a}'`
+    ),
+    'true',
+    'strict admin override must clear active durable rejection tombstone'
+  );
+
+  // Edit-reset trigger (trg_review_flags_record_rejection_on_reset):
+  // resetting a flagged review_flags row back to 'unanalyzed' records a new active tombstone
+  // so subsequent non-admin auto-approval fails closed.
+  sql(`
+    INSERT INTO rate.reviews (id, product_id, platform_review_id, author_name, rating_star, comment, reviewer_type)
+    VALUES ('${modReviews.r3}', '33333333-3333-4333-8333-333333333333', 'rate_comm_4777_r3', 'Tester B', 4, 'Suspicious review text', 'user');
+    INSERT INTO rate.review_authors (review_id, author_user_id)
+    VALUES ('${modReviews.r3}', '${modUsers.b}');
+    INSERT INTO rate.review_flags (review_id, verdict, flag_category, include_in_rating, detector, detector_version, generation, input_hash)
+    VALUES (
+      '${modReviews.r3}',
+      'suspicious',
+      'low_value_coin_spam',
+      false,
+      'rate-community-guard',
+      'v4',
+      1,
+      rate.review_input_hash('Tester B', 4::smallint, 'Suspicious review text')
+    );
+    UPDATE rate.review_flags
+    SET verdict = 'unanalyzed',
+        generation = 2
+    WHERE review_id = '${modReviews.r3}';
+  `);
+  const r3Hash = sql(
+    `SELECT rate.review_input_hash('Tester B', 4::smallint, 'Suspicious review text')`
+  );
+  assert.equal(
+    asRole(
+      'service_role',
+      `SELECT last_verdict || '|' || coalesce(last_flag_category, 'NULL') || '|' || (cleared_at IS NULL)::text
+       FROM rate.review_moderation_rejections
+       WHERE author_key = '${modUsers.b}'
+         AND master_product_id = '22222222-2222-4222-8222-222222222222'`
+    ),
+    'suspicious|low_value_coin_spam|true',
+    'resetting flagged review_flags row to unanalyzed must record active rejection tombstone'
+  );
+  assert.equal(
+    asRole(
+      'service_role',
+      `SELECT applied::text || '|' || include_in_rating::text
+       FROM rate.commit_community_review_verdict(
+         '${modReviews.r3}'::uuid, 2, '${r3Hash}',
+         'authentic', 'authentic', true, 'auto after edit', 0.05, '{}'::jsonb,
+         'rate-community-guard', 'v4'
+       )`
+    ),
+    'false|false',
+    'non-admin approval after edit-reset tombstone must fail closed'
+  );
+
   console.log(
     `Rate migration replay passed: ${migrations.length} migrations applied twice on PostgreSQL 17, catalog/queue/vote RPCs exercised`
   );
