@@ -1550,7 +1550,7 @@ export default function DeepInspectSsrFacade({
                   {resolvedHomeLabel}
                 </a>
               </li>
-              <li aria-hidden="true" className="text-fg-muted">
+              <li aria-hidden="true" className="text-fg-secondary">
                 /
               </li>
               <li aria-current="page" className="font-semibold text-fg-primary">
