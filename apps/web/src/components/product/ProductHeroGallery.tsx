@@ -5,6 +5,7 @@ import { ProductUiIcon } from '@/components/product/ProductUiIcon';
 import ProductImage from '@/components/elementary/ProductImage';
 import {
   isLikelyLogoImageUrl,
+  isPlaceCoverDisplayedSrc,
   isPlaceHeroCover,
   shouldShowHeroCredit,
 } from '@/lib/product-gallery';
@@ -72,14 +73,15 @@ export default function ProductHeroGallery({
   const activeSrc = images[idx]!;
   const isLogoSrc = (u: string): boolean =>
     isLikelyLogoImageUrl(u) ||
-    (hasOfficialLogo && (!officialLogoUrl || u.trim() === officialLogoUrl));
-  const isHeroCover = isCover && !isLogoSrc(activeSrc);
-  const heroFallbacks =
-    idx === 0 && fallbackSrcs
-      ? isHeroCover
-        ? fallbackSrcs.filter((u) => !isLogoSrc(u))
-        : fallbackSrcs
-      : undefined;
+    (hasOfficialLogo &&
+      (!officialLogoUrl || u.trim() === officialLogoUrl.trim()));
+  const isHeroCover = isPlaceCoverDisplayedSrc({
+    isPlace: isCover,
+    displayedSrc,
+    hasOfficialLogo,
+    officialLogoUrl,
+  });
+  const heroFallbacks = idx === 0 && fallbackSrcs ? fallbackSrcs : undefined;
   const multi = images.length > 1;
   const extra = images.length - MAX_THUMBS;
   const openAt = (i: number) => {

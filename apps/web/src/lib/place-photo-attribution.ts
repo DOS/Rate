@@ -52,6 +52,7 @@ const ALLOWED_LICENSE_DOMAINS: readonly string[] = [
 export interface WikimediaCommonsPlacePhotoAttribution {
   readonly kind: 'wikimedia_commons';
   readonly author: string | null;
+  readonly displayCredit: string | null;
   readonly license: string;
   readonly licenseUrl: string | null;
   readonly sourceUrl: string;
@@ -241,9 +242,12 @@ export function resolvePlacePhotoAttribution(
     );
     // Keep `author` strictly from Wikimedia Artist metadata; never promote
     // source descriptions like "Own work" into schema.org Person `creator`.
+    // Expose a sanitized `displayCredit` separately when `author` is missing
+    // so visible captions preserve meaningful credit without polluting JSON-LD.
     const author = rawAuthor || null;
     const creditFallback =
       rawCredit && rawCredit.toLowerCase() !== 'own work' ? rawCredit : null;
+    const displayCredit = author ? null : creditFallback;
     const creditSubject = author ?? creditFallback;
     const creditText = creditSubject
       ? `${creditSubject}, Wikimedia Commons, ${license}`
@@ -252,6 +256,7 @@ export function resolvePlacePhotoAttribution(
     const result = Object.create(null) as {
       kind: 'wikimedia_commons';
       author: string | null;
+      displayCredit: string | null;
       license: string;
       licenseUrl: string | null;
       sourceUrl: string;
@@ -259,6 +264,7 @@ export function resolvePlacePhotoAttribution(
     };
     setOwnProperty(result, 'kind', 'wikimedia_commons');
     setOwnProperty(result, 'author', author);
+    setOwnProperty(result, 'displayCredit', displayCredit);
     setOwnProperty(result, 'license', license);
     setOwnProperty(result, 'licenseUrl', licenseUrl);
     setOwnProperty(result, 'sourceUrl', parsedCommonsPage.url);

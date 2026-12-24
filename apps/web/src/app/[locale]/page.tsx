@@ -1716,11 +1716,7 @@ export default async function Home({
                   const homeImageFallbacks = imageCandidates(
                     item.thumbnail,
                     item.images
-                  ).filter(
-                    (url) =>
-                      url !== thumb &&
-                      (isLogoThumb || !logoUrlForCard || url !== logoUrlForCard)
-                  );
+                  ).filter((url) => url !== thumb);
 
                   return (
                     <div key={item.id}>
@@ -1743,6 +1739,9 @@ export default async function Home({
                         brand={item.brand}
                         thumbnail={thumb ?? null}
                         {...(isLogoThumb ? { isLogoThumbnail: true } : {})}
+                        {...(logoUrlForCard
+                          ? { officialLogoUrl: logoUrlForCard }
+                          : {})}
                         imageFallbacks={homeImageFallbacks}
                         imageLoading={
                           cardIndex === firstThumbCardIndex ||

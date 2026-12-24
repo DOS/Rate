@@ -26,7 +26,7 @@ import {
   deviceImageSizesForHeight,
   deviceImageSrcSet,
 } from '@/lib/device-images';
-import { isLikelyLogoImageUrl } from '@/lib/product-gallery';
+import { isPlaceCoverDisplayedSrc } from '@/lib/product-gallery';
 import ImagePlaceholder from '@/components/elementary/ImagePlaceholder';
 import ProductImage from '@/components/elementary/ProductImage';
 import ExpertStarRating from '@/components/elementary/ExpertStarRating';
@@ -50,6 +50,8 @@ export interface ProductCardProps {
   readonly thumbnail: string | null;
   /** True when `thumbnail` is an official brand/chain logo (`metadata.image_source.kind === 'official_logo'`). */
   readonly isLogoThumbnail?: boolean;
+  /** Official logo URL from `metadata.image_source` so opaque logo fallbacks switch to `object-contain` (DOS/Rate#4750). */
+  readonly officialLogoUrl?: string | null;
   /** Other stored images, tried in order when the thumbnail fails to load (DOS/Rate#2197). */
   readonly imageFallbacks?: readonly string[];
   /** Deprecated legacy meta tag prop (ignored; meta eyebrow removed in DOS/Rate#4649). */
@@ -167,6 +169,7 @@ export default function ProductCard({
   brand,
   thumbnail,
   isLogoThumbnail = false,
+  officialLogoUrl,
   imageFallbacks,
   userScore,
   reviewCount,
@@ -222,20 +225,20 @@ export default function ProductCard({
   const safeExpertReviewCount = sanitizeProductCardCount(expertReviewCount);
   const safeSlug = sanitizeProductCardSlug(slug);
   const mediaTransitionName = buildProductMediaViewTransitionName(safeSlug);
-  const isPlaceCover =
-    isPlace &&
-    Boolean(thumbnail) &&
-    !isLogoThumbnail &&
-    !isLikelyLogoImageUrl(thumbnail);
-  const rawImageFallbacks =
-    Array.isArray(imageFallbacks) && imageFallbacks.length > 0
-      ? isPlaceCover
-        ? imageFallbacks.filter((url) => !isLikelyLogoImageUrl(url))
-        : imageFallbacks
+  const trimmedOfficialLogoUrl =
+    typeof officialLogoUrl === 'string' && officialLogoUrl.trim() !== ''
+      ? officialLogoUrl.trim()
       : undefined;
+  const isPlaceCover = isPlaceCoverDisplayedSrc({
+    isPlace,
+    displayedSrc: thumbnail,
+    isLogoThumbnail,
+    primarySrc: thumbnail,
+    officialLogoUrl: trimmedOfficialLogoUrl,
+  });
   const safeImageFallbacks =
-    rawImageFallbacks && rawImageFallbacks.length > 0
-      ? rawImageFallbacks
+    Array.isArray(imageFallbacks) && imageFallbacks.length > 0
+      ? imageFallbacks
       : undefined;
   const cardSizes = thumbnail
     ? deviceImageSizesForHeight(thumbnail, { phone: 148, other: 156 })
@@ -290,6 +293,10 @@ export default function ProductCard({
           {...(cardSizes ? { sizes: cardSizes } : {})}
           src={thumbnail}
           {...(safeImageFallbacks ? { fallbackSrcs: safeImageFallbacks } : {})}
+          {...(isPlaceCover ? { logoClassName: 'object-contain' } : {})}
+          {...(isPlaceCover && trimmedOfficialLogoUrl
+            ? { officialLogoUrl: trimmedOfficialLogoUrl }
+            : {})}
           alt=""
           className={
             isPlaceCover ? 'h-full w-full object-cover' : 'object-contain'
