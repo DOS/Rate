@@ -931,7 +931,7 @@ function parseClockTime(raw: string, allow24: boolean): string | null {
   const hour = Number(match[1]);
   const minute = Number(match[2] ?? match[3] ?? '0');
   if (!Number.isInteger(hour) || !Number.isInteger(minute)) return null;
-  if (allow24 && hour === 24 && minute === 0) return '24:00';
+  if (allow24 && hour === 24 && minute === 0) return '23:59';
   if (hour < 0 || hour > 23 || minute < 0 || minute > 59) return null;
   return `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`;
 }
@@ -1920,11 +1920,11 @@ export function buildPlaceStructuredData(params: {
     cleanOpeningHours && LOCAL_BUSINESS_JSONLD_TYPES.has(schemaType)
       ? parsePlaceOpeningHoursSpecification(rawOpeningHours)
       : [];
-  const rawLodgingStarRating = LODGING_STAR_RATING_JSONLD_TYPES.has(schemaType)
-    ? ((detail ? safeGetOwn(detail, 'star_rating') : null) ??
-      safeGetOwn(params, 'starRating'))
+  const lodgingStarRating = LODGING_STAR_RATING_JSONLD_TYPES.has(schemaType)
+    ? (sanitizeLodgingStarRating(
+        detail ? safeGetOwn(detail, 'star_rating') : null
+      ) ?? sanitizeLodgingStarRating(safeGetOwn(params, 'starRating')))
     : null;
-  const lodgingStarRating = sanitizeLodgingStarRating(rawLodgingStarRating);
   const amenityFeature = sanitizePlaceJsonLdAmenities(
     safeGetOwn(params, 'amenities')
   );

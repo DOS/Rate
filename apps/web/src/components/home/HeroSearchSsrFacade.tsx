@@ -32,6 +32,7 @@ export default function HeroSearchSsrFacade({
           size="sm"
           wrap
           aria-pressed={mode === 'search'}
+          className="min-h-[44px] sm:min-h-9"
           data-hero-search-facade-mode="search"
         >
           <HomeSpriteIcon name="search" aria-hidden="true" />
@@ -43,6 +44,7 @@ export default function HeroSearchSsrFacade({
           size="sm"
           wrap
           aria-pressed={mode === 'inspect'}
+          className="min-h-[44px] sm:min-h-9"
           data-hero-search-facade-mode="inspect"
         >
           <HomeSpriteIcon name="shieldCheck" aria-hidden="true" />
@@ -69,6 +71,9 @@ export default function HeroSearchSsrFacade({
                 <Input
                   type="text"
                   defaultValue=""
+                  role="combobox"
+                  aria-autocomplete="list"
+                  aria-expanded={false}
                   className="font-medium placeholder:text-fg-muted!"
                   placeholder={t('searchPlaceholder')}
                   data-short-placeholder={t('searchPlaceholderShort')}
@@ -82,6 +87,7 @@ export default function HeroSearchSsrFacade({
                   type="submit"
                   variant="primary"
                   size="default"
+                  className="min-h-[44px] sm:min-h-10"
                   data-hero-search-facade-submit="true"
                 >
                   {t('searchSubmitBtn')}

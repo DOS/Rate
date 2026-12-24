@@ -99,7 +99,9 @@ import ContentText from '@/components/elementary/ContentText';
 import { contentLang } from '@/lib/content-lang';
 import JsonLd from '@/components/seo/JsonLd';
 import {
+  SITE_URL,
   buildHreflangAlternates,
+  buildSpeakableSpecification,
   defaultTwitterCard,
   pageOpenGraph,
   siteJsonLd,
@@ -1462,13 +1464,30 @@ export default async function Home({
     tRate('nav.laptops'),
     tRate('nav.cosmetics'),
   ]);
+  const homeSpeakable = buildSpeakableSpecification(['h1', '.hero-header p']);
+  const homeWebPageNode = {
+    '@type': 'WebPage',
+    '@id': `${SITE_URL}/#webpage`,
+    url: `${SITE_URL}/`,
+    name: tRate('seo.siteTitle'),
+    description: tRate('seo.siteDescription'),
+    inLanguage: normalizeRateLocale(locale),
+    isPartOf: { '@id': `${SITE_URL}/#website` },
+    about: { '@id': `${SITE_URL}/#organization` },
+    publisher: { '@id': `${SITE_URL}/#organization` },
+    ...(homeSpeakable ? { speakable: homeSpeakable } : {}),
+  };
+  const homeLd = {
+    ...siteLd,
+    '@graph': [...siteLd['@graph'], homeWebPageNode],
+  };
 
   return (
     <PageShell
       locale={locale}
       populatedCategorySlugs={populatedExtraCategories}
     >
-      <JsonLd data={siteLd} />
+      <JsonLd data={homeLd} />
 
       {/* Hero Section with Interactive Autocomplete & E-commerce Link Inspector (DESIGN.md v2.0 Dark Obsidian + DOS Crimson Glow) */}
       <div
@@ -2103,7 +2122,7 @@ export default async function Home({
                         <IntentLink
                           href={cat.routeHref}
                           data-slot="link"
-                          className="rate-home-directory-link -mx-[8px] flex min-h-[32px] items-center justify-between gap-[8px] rounded-[8px] px-[8px] py-[3px] text-[14px] font-medium text-fg-primary no-underline hover:bg-surface hover:text-ink-primary focus-visible:bg-surface focus-visible:text-ink-primary"
+                          className="rate-home-directory-link -mx-[8px] flex min-h-[44px] items-center justify-between gap-[8px] rounded-[8px] px-[8px] py-[3px] text-[14px] font-medium text-fg-primary no-underline hover:bg-surface hover:text-ink-primary focus-visible:bg-surface focus-visible:text-ink-primary sm:min-h-[32px]"
                         >
                           <span
                             className="min-w-0"

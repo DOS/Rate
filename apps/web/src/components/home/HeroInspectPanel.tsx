@@ -1013,6 +1013,7 @@ export default function HeroInspectPanel({
                 type="button"
                 variant="ghost"
                 size="icon"
+                className="h-[44px] w-[44px] sm:h-9 sm:w-9"
                 onClick={() => {
                   updateInspectQuery('');
                   updateInspectResult(null);
@@ -1029,6 +1030,7 @@ export default function HeroInspectPanel({
               type="submit"
               variant="primary"
               size="default"
+              className="min-h-[44px] sm:min-h-10"
               disabled={isInspecting}
             >
               {isInspecting ? t('inspectingBtn') : t('inspectNowBtn')}
@@ -1049,6 +1051,7 @@ export default function HeroInspectPanel({
             variant="outline"
             size="sm"
             wrap
+            className="min-h-[44px] sm:min-h-9"
             onClick={() => void runUrlInspection(sample.value)}
           >
             <HomeSpriteIcon
@@ -1088,6 +1091,7 @@ export default function HeroInspectPanel({
               type="button"
               variant="outline"
               size="sm"
+              className="min-h-[44px] sm:min-h-9"
               onClick={() => updateInspectResult(null)}
             >
               {t('closeBtn')}

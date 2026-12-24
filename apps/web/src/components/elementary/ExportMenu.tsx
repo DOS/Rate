@@ -66,7 +66,10 @@ export default function ExportMenu({
     >
       <summary
         data-slot="button"
-        className={cn(buttonVariants({ variant: 'outline', size: 'sm' }))}
+        className={cn(
+          buttonVariants({ variant: 'outline', size: 'sm' }),
+          'min-h-[44px] sm:min-h-9'
+        )}
       >
         <CatalogUiIcon
           name="download"
