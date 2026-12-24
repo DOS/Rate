@@ -1107,14 +1107,18 @@ export default async function MerchantProfilePage({
                 <IntentLink
                   href="/"
                   data-slot="link"
-                  className="min-h-[24px] lg:min-h-0"
+                  className="inline-flex min-h-[44px] items-center sm:min-h-0"
                 >
                   {t('breadcrumbHome')}
                 </IntentLink>
               </li>
               <li aria-hidden="true">/</li>
               <li>
-                <IntentLink href="/merchants" data-slot="link">
+                <IntentLink
+                  href="/merchants"
+                  data-slot="link"
+                  className="inline-flex min-h-[44px] items-center sm:min-h-0"
+                >
                   {t('breadcrumbMerchantsShort')}
                 </IntentLink>
               </li>
@@ -1850,6 +1854,9 @@ export default async function MerchantProfilePage({
                   <>
                     <div className={styles.tblWrap}>
                       <table className={styles.tbl}>
+                        <caption className="sr-only">
+                          {t('listingsSectionTitle', { count: totalListings })}
+                        </caption>
                         <thead>
                           <tr>
                             <th scope="col">{t('colListedProduct')}</th>
