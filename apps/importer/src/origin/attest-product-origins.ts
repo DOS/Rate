@@ -292,6 +292,7 @@ export interface PersistedAttestationIntent {
   readonly schemaUid: Hex32;
   readonly masterProductId: string;
   readonly refUid: Hex32;
+  readonly supersedesAttestationId?: string;
   readonly latestAttestationUid: Hex32;
   readonly contentFingerprint: Hex32;
   readonly idempotencyKey: Hex32;
@@ -1102,7 +1103,8 @@ function compareCertificationPriority(
  *   are 100% independent of DB row order.
  */
 export function deduplicateAndSortCertifications(
-  certifications: readonly ProductCertificationInput[]
+  certifications: readonly ProductCertificationInput[],
+  nowSec?: number
 ): readonly OriginAttestationCertificationInput[] {
   // First pass: collect `(certType, upper(certNumber))` keys with ANY revoked row
   // (matches DB unique index `(anchor, cert_type, upper(trim(cert_number)))` so
@@ -1133,6 +1135,20 @@ export function deduplicateAndSortCertifications(
         byKey.set(vetoKey, cert);
       }
       continue;
+    }
+
+    // When `nowSec` is provided, skip already-expired rows before picking the
+    // best duplicate so an expired `authority_matched` row never shadows a
+    // still-valid `brand_attested` row for the same cert number.
+    if (
+      nowSec !== undefined &&
+      typeof cert.expiresAt === 'string' &&
+      cert.expiresAt.trim().length > 0
+    ) {
+      const expSec = parseCertificationExpiryUnixSec(cert.expiresAt);
+      if (expSec !== null && expSec <= nowSec + MIN_ATTESTATION_EXPIRATION_LEAD_SECONDS) {
+        continue;
+      }
     }
 
     // Dedupe on `(certType, upper(certNumber))` matching the DB unique index so
@@ -1469,7 +1485,7 @@ export function planProductOriginAttestations(
     }
     const gtin14 = gtinSelection.gtin14;
 
-    const dedupedCerts = deduplicateAndSortCertifications(candidate.certifications);
+    const dedupedCerts = deduplicateAndSortCertifications(candidate.certifications, nowSec);
     // Filter to verified, eligible-provenance certs that are not already expired
     // or expiring within the safety lead window (so one expired cert does not
     // block a product that has other valid active certifications).
@@ -1920,14 +1936,6 @@ export async function runProductOriginAttestations(
 
     let reconciledDuplicateActive = 0;
     let reconciledMissingOutbox = 0;
-    if (options.reconcile === true && deps.repository.reconcileSupersedeArtifacts) {
-      const rec = await deps.repository.reconcileSupersedeArtifacts({
-        chainId: config.chainId,
-        nowIso,
-      });
-      reconciledDuplicateActive = rec.duplicateActiveSuperseded;
-      reconciledMissingOutbox = rec.missingOutboxEnqueued;
-    }
 
     const executed: AttestationExecutionRecord[] = [];
     const failures: AttestationExecutionFailure[] = [];
@@ -1936,8 +1944,10 @@ export async function runProductOriginAttestations(
     let attestationsSuperseded = 0;
     let revocationsEnqueued = 0;
 
-    // Resolve all open intents via read-only relayer lookup when --reconcile is set
-    // (NEVER re-submits stale calldata; persists confirmed receipt or clears if never submitted).
+    // 1. Resolve all open intents via read-only relayer lookup BEFORE running
+    //    `reconcileSupersedeArtifacts` so any newly recovered active row is
+    //    also healed by duplicate-active reconciliation (and if refUid != 0,
+    //    supersedes + enqueues revocation for the prior row before clearing).
     const slugByMaster = new Map(
       candidates.map(c => [c.masterProductId.trim().toLowerCase(), c.slug.trim()])
     );
@@ -1983,13 +1993,43 @@ export async function runProductOriginAttestations(
                 throw insErr;
               }
             }
+
+            if (openIntent.refUid !== ZERO_BYTES32 && openIntent.supersedesAttestationId) {
+              stage = 'mark_superseded';
+              await deps.repository.markAttestationSuperseded({
+                attestationId: openIntent.supersedesAttestationId,
+                supersededByUid: validated.attestationUid,
+                revokedAt: nowIso,
+              });
+              attestationsSuperseded += 1;
+
+              stage = 'enqueue_revocation';
+              try {
+                await deps.repository.enqueueRevocationOutbox({
+                  attestationId: openIntent.supersedesAttestationId,
+                  chainId: config.chainId,
+                  schemaUid: openIntent.schemaUid,
+                  attestationUid: openIntent.refUid,
+                  revocationReason: 'superseded',
+                  evidenceHash: openIntent.evidenceBundleHash,
+                });
+                revocationsEnqueued += 1;
+              } catch (enqErr) {
+                const msg = enqErr instanceof Error ? enqErr.message : String(enqErr);
+                if (!msg.includes('duplicate key')) {
+                  throw enqErr;
+                }
+              }
+            }
+
             executed.push({
-              kind: 'attest',
+              kind: openIntent.refUid !== ZERO_BYTES32 ? 'supersede' : 'attest',
               masterProductId: openIntent.masterProductId,
               slug,
               attestationUid: validated.attestationUid,
               txHash: validated.txHash,
               evidenceBundleHash: openIntent.evidenceBundleHash,
+              ...(openIntent.refUid !== ZERO_BYTES32 ? { supersededUid: openIntent.refUid } : {}),
             });
           }
           if (deps.repository.clearOpenIntent) {
@@ -2010,6 +2050,17 @@ export async function runProductOriginAttestations(
           });
         }
       }
+    }
+
+    // 2. Run supersede/outbox artifact reconciliation AFTER intent recovery so
+    //    any newly recovered rows are included in duplicate-active healing.
+    if (options.reconcile === true && deps.repository.reconcileSupersedeArtifacts) {
+      const rec = await deps.repository.reconcileSupersedeArtifacts({
+        chainId: config.chainId,
+        nowIso,
+      });
+      reconciledDuplicateActive = rec.duplicateActiveSuperseded;
+      reconciledMissingOutbox = rec.missingOutboxEnqueued;
     }
 
     // Surface unresolved open intents on skipped or revoked products when NOT reconciling
@@ -2095,6 +2146,9 @@ export async function runProductOriginAttestations(
           schemaUid,
           masterProductId: action.masterProductId,
           refUid,
+          ...(action.supersedes
+            ? { supersedesAttestationId: action.supersedes.attestationId }
+            : {}),
           latestAttestationUid: action.latestAttestationUid,
           contentFingerprint: action.contentFingerprint,
           idempotencyKey: action.idempotencyKey,
@@ -3482,13 +3536,35 @@ async function createDefaultChainTransport(options: {
           },
           signal: controller.signal,
         });
-        if (response.status === 404) {
+        if (!response.ok) {
+          throw new Error(
+            `DOS Chain relayer HTTP ${response.status} on lookup (refusing to clear intent without explicit key-bound not_found)`
+          );
+        }
+        const body = (await response.json()) as Record<string, unknown>;
+        if (
+          !body ||
+          typeof body !== 'object' ||
+          typeof body.idempotencyKey !== 'string' ||
+          body.idempotencyKey.toLowerCase() !== params.idempotencyKey.toLowerCase()
+        ) {
+          throw new Error('DOS Chain relayer lookup response missing matching idempotencyKey');
+        }
+        if (body.status === 'not_found') {
           return null;
         }
-        if (!response.ok) {
-          throw new Error(`DOS Chain relayer HTTP ${response.status} on lookup`);
+        if (body.status === 'confirmed') {
+          return {
+            attestationUid: body.attestationUid as Hex32,
+            txHash: body.txHash as Hex32,
+            ...(typeof body.certBundleHash === 'string'
+              ? { certBundleHash: body.certBundleHash as Hex32 }
+              : {}),
+          };
         }
-        return (await response.json()) as EasAttestTxReceipt;
+        throw new Error(
+          `DOS Chain relayer lookup returned non-terminal status "${String(body.status)}" (keeping intent open)`
+        );
       } finally {
         clearTimeout(timer);
       }

@@ -1275,6 +1275,38 @@ describe('attest-product-origins (DOS/Rate#4699)', () => {
       assert.equal(transportUnlanded.attestRequests.length, 0);
       assert.equal(repoUnlanded.insertedAttestations.length, 0);
       assert.equal(storeUnlanded.size, 0);
+
+      // Case 3: Landed supersede intent (refUid !== 0) -> inserts new row, marks old superseded, enqueues outbox, clears intent
+      const supersedeIntent: PersistedAttestationIntent = {
+        ...openIntent,
+        refUid: UID_OLD,
+        supersedesAttestationId: ATTEST_ID_OLD,
+      };
+      const storeSupersede = new Map<string, PersistedAttestationIntent>([
+        [`3939:${TESTNET_SCHEMA_UID}:${MASTER_ID_1}`, supersedeIntent],
+      ]);
+      const repoSupersede = createMockRepository({
+        candidates: [makeValidCandidate()],
+        intentStore: storeSupersede,
+      });
+      const transportSupersede = createMockTransport({
+        async lookupImpl() {
+          return {
+            attestationUid: UID_NEW_1,
+            txHash: TX_HASH_1,
+            certBundleHash: openIntent.evidenceBundleHash,
+          };
+        },
+      });
+      const reportSupersede = await runProductOriginAttestations(
+        { chain: 'testnet', apply: true, expect: 1, reconcile: true, now: FIXED_NOW_SEC + 7200 },
+        { repository: repoSupersede.repository, transport: transportSupersede.transport }
+      );
+      assert.equal(reportSupersede.status, 'ok');
+      assert.equal(repoSupersede.insertedAttestations.length, 1);
+      assert.equal(repoSupersede.supersededCalls.length, 1);
+      assert.equal(repoSupersede.enqueuedRevocations.length, 1);
+      assert.equal(storeSupersede.size, 0);
     });
 
     it('fails closed on --apply if durable intent persistence is missing, refuses to overwrite unresolved intents, and validates file-backed intent store round-trip & corruption', async () => {
