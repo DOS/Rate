@@ -108,7 +108,7 @@ const DATA_CACHE_MIN_TTLS: ReadonlyArray<{
   },
   {
     file: 'server/rate/index.ts',
-    anchor: "'rate-master-product-review-star-counts'",
+    anchor: "'rate-master-product-review-star-counts-eligible-v2'",
     minTtl: 1800,
   },
   {

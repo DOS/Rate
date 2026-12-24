@@ -1001,7 +1001,7 @@ const _getCachedMasterProductReviewsPageByKey = cache(
 const _getCachedMasterProductReviewStarCountsByKey = cache((cleanId: string) =>
   withRateDataCache(
     (id: string) => _getMasterProductReviewStarCounts(id),
-    ['rate-master-product-review-star-counts', cleanId],
+    ['rate-master-product-review-star-counts-eligible-v2', cleanId],
     {
       revalidate: 1800,
       tags: [RATE_CACHE_TAGS.REVIEWS, masterReviewsCacheTag(cleanId)],
