@@ -232,6 +232,7 @@ export interface GtinCatalogLookupMatch {
   readonly certifications: readonly ProductCertificationRecord[];
   readonly attestation?: ProductAttestationSummary | null;
   readonly originProfile?: StandaloneOriginProfileRecord | null;
+  readonly displayOrigin?: CanonicalDisplayOrigin | null;
 }
 
 export type GtinCatalogLookupResult =
@@ -1898,12 +1899,20 @@ export async function lookupMasterProductByGtin(
 
     const masterRow = publishedById.get(matchedIdentifier.masterProductId)!;
 
-    // Fetch certifications and latest DOS Chain attestation in parallel
-    // gracefully (never fail lookup if either optional table is missing or
-    // throws). Deterministic verification_status + id ordering stabilizes
-    // truncation at MAX_CERTIFICATIONS_PER_PRODUCT before provenance sorting.
-    const certsPromise = (async (): Promise<ProductCertificationRecord[]> => {
-      if (isOriginCertsSchemaMissingCached()) return [];
+    // Fetch certifications, sibling identifiers, standalone origin profile,
+    // and latest DOS Chain attestation in parallel gracefully (never fail
+    // lookup if an optional table is missing or throws). Any transient
+    // non-schema error marks the response non-cacheable so edge CDN never
+    // caches an incomplete certifications list or partial origin precedence.
+    // Deterministic verification_status + id ordering stabilizes truncation at
+    // MAX_CERTIFICATIONS_PER_PRODUCT before provenance sorting.
+    const certsPromise = (async (): Promise<{
+      readonly value: ProductCertificationRecord[];
+      readonly cacheable: boolean;
+    }> => {
+      if (isOriginCertsSchemaMissingCached()) {
+        return { value: [], cacheable: true };
+      }
       try {
         let certQuery = client
           .from('product_certifications')
@@ -1938,21 +1947,24 @@ export async function lookupMasterProductByGtin(
               error: serializeError(certRes.error),
             }
           );
-          return [];
+          return { value: [], cacheable: certsSchemaMissing };
         }
         if (Array.isArray(certRes.data)) {
           const todayVn = getTodayIsoDateVn();
-          return sortByProvenanceDesc(
-            dedupeById(
-              certRes.data
-                .map((row) => normalizeCertificationRow(row, todayVn))
-                .filter(
-                  (row): row is ProductCertificationRecord => row !== null
-                )
-            )
-          );
+          return {
+            value: sortByProvenanceDesc(
+              dedupeById(
+                certRes.data
+                  .map((row) => normalizeCertificationRow(row, todayVn))
+                  .filter(
+                    (row): row is ProductCertificationRecord => row !== null
+                  )
+              )
+            ),
+            cacheable: true,
+          };
         }
-        return [];
+        return { value: [], cacheable: true };
       } catch (certError) {
         const certsSchemaMissing = isOriginSchemaMissingError(certError);
         if (certsSchemaMissing) {
@@ -1967,7 +1979,67 @@ export async function lookupMasterProductByGtin(
             error: serializeError(certError),
           }
         );
-        return [];
+        return { value: [], cacheable: certsSchemaMissing };
+      }
+    })();
+
+    const siblingIdentifiersPromise = (async (): Promise<{
+      readonly value: ProductIdentifierRecord[];
+      readonly cacheable: boolean;
+    }> => {
+      try {
+        const siblingRes = await client
+          .from('product_identifiers')
+          .select(IDENTIFIER_SELECT_COLUMNS)
+          .eq('master_product_id', masterRow.id)
+          .order('verified_at', { ascending: false, nullsFirst: false })
+          .order('created_at', { ascending: true })
+          .order('id', { ascending: true })
+          .limit(MAX_IDENTIFIERS_PER_PRODUCT);
+
+        if (siblingRes.error) {
+          const schemaMissing = isOriginSchemaMissingError(siblingRes.error);
+          if (schemaMissing) {
+            markOriginSchemaMissing();
+          }
+          log.warn(
+            schemaMissing
+              ? 'lookupMasterProductByGtin sibling identifiers schema unavailable'
+              : 'lookupMasterProductByGtin sibling identifiers query failed',
+            {
+              masterProductId: masterRow.id,
+              error: serializeError(siblingRes.error),
+            }
+          );
+          return { value: [matchedIdentifier], cacheable: schemaMissing };
+        }
+
+        const siblings = (Array.isArray(siblingRes.data) ? siblingRes.data : [])
+          .map(normalizeIdentifierRow)
+          .filter(
+            (row): row is ProductIdentifierRecord =>
+              row !== null && row.masterProductId === masterRow.id
+          );
+
+        return {
+          value: dedupeById([matchedIdentifier, ...siblings]),
+          cacheable: true,
+        };
+      } catch (siblingError) {
+        const schemaMissing = isOriginSchemaMissingError(siblingError);
+        if (schemaMissing) {
+          markOriginSchemaMissing();
+        }
+        log.warn(
+          schemaMissing
+            ? 'lookupMasterProductByGtin sibling identifiers schema unavailable'
+            : 'lookupMasterProductByGtin sibling identifiers query failed',
+          {
+            masterProductId: masterRow.id,
+            error: serializeError(siblingError),
+          }
+        );
+        return { value: [matchedIdentifier], cacheable: schemaMissing };
       }
     })();
 
@@ -1975,17 +2047,34 @@ export async function lookupMasterProductByGtin(
       ? masterRow.id.trim().toLowerCase()
       : null;
 
-    const [certifications, attestationResult, originProfileResult] =
-      await Promise.all([
-        certsPromise,
-        fetchLatestProductAttestation(client, normalizedMasterId),
-        fetchStandaloneOriginProfile(client, normalizedMasterId),
-      ]);
+    const [
+      certsResult,
+      siblingIdsResult,
+      attestationResult,
+      originProfileResult,
+    ] = await Promise.all([
+      certsPromise,
+      siblingIdentifiersPromise,
+      fetchLatestProductAttestation(client, normalizedMasterId),
+      fetchStandaloneOriginProfile(client, normalizedMasterId),
+    ]);
+    const certifications = certsResult.value;
+    const allMasterIdentifiers = siblingIdsResult.value;
     const attestation = attestationResult.value;
     const originProfile = originProfileResult.value;
     options?.onCacheability?.(
-      attestationResult.cacheable && originProfileResult.cacheable
+      certsResult.cacheable &&
+        siblingIdsResult.cacheable &&
+        attestationResult.cacheable &&
+        originProfileResult.cacheable
     );
+    const displayOrigin = resolveCanonicalDisplayOrigin({
+      identifiers: allMasterIdentifiers,
+      certifications,
+      originProfile,
+      attestation,
+      schemaReady: true,
+    });
 
     const categorySlug = getMasterProductCategorySlug(masterRow);
     const href = getMasterProductHref(masterRow);
@@ -2030,6 +2119,7 @@ export async function lookupMasterProductByGtin(
         certifications,
         attestation,
         originProfile,
+        displayOrigin,
       },
     };
   } catch (error) {
