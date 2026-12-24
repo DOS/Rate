@@ -1384,7 +1384,9 @@ export default function CompareHubSsrFacade({
                     aria-pressed={preset.id === 'default'}
                     data-testid={`compare-weights-preset-${preset.id}`}
                     className={
-                      preset.id === 'default' ? 'shadow-xs' : undefined
+                      preset.id === 'default'
+                        ? 'min-h-[44px] shadow-xs sm:min-h-9'
+                        : 'min-h-[44px] sm:min-h-9'
                     }
                   >
                     {getRatingUseCasePresetLabel(preset, locale)}
@@ -1397,6 +1399,7 @@ export default function CompareHubSsrFacade({
                   wrap
                   aria-expanded={false}
                   data-testid="compare-weights-toggle-sliders"
+                  className="min-h-[44px] sm:min-h-9"
                 >
                   <CompareIcon name="sliders" aria-hidden="true" />
                   {t('customWeightsBtn')}
@@ -1797,7 +1800,6 @@ export default function CompareHubSsrFacade({
                     <div className="flex h-[52px] w-[52px] shrink-0 items-center justify-center rounded-[10px] border-[1px] border-solid border-border-subtle bg-surface p-[4px]">
                       <ProductImage
                         loading="eager"
-                        {...(idx < 2 ? { fetchPriority: 'high' as const } : {})}
                         src={cardThumb}
                         alt=""
                         width={44}
@@ -1917,9 +1919,15 @@ export default function CompareHubSsrFacade({
               className={styles.tableWrap}
             >
               <table className={styles.specMatrix}>
+                <caption className="sr-only">
+                  {t('matrixHeaderSubtitle', {
+                    count: products.length,
+                    unit: activeCategoryMeta.unitLabel,
+                  })}
+                </caption>
                 <thead className="bg-elevated">
                   <tr>
-                    <th className={styles.metaTh}>
+                    <th scope="col" className={styles.metaTh}>
                       <div className="rate-eyebrow mb-[4px]">
                         {activeCategoryMeta.label}
                       </div>
@@ -1960,7 +1968,7 @@ export default function CompareHubSsrFacade({
                           : replaceVisibleLabel || cleanName;
 
                       return (
-                        <th key={p.id} className={styles.prodTh}>
+                        <th key={p.id} scope="col" className={styles.prodTh}>
                           <div className={styles.compactHead}>
                             <div className={styles.compactThumb}>
                               <ProductImage
@@ -2074,7 +2082,9 @@ export default function CompareHubSsrFacade({
                 <tbody>
                   {!isNonRetailCategory && (
                     <tr data-testid="compare-radar-row">
-                      <td className={tdLabelCls}>{t('radarRowMatrixTitle')}</td>
+                      <th scope="row" className={tdLabelCls}>
+                        {t('radarRowMatrixTitle')}
+                      </th>
                       {products.map((p) => (
                         <td
                           key={`radar-${p.id}`}
@@ -2103,9 +2113,9 @@ export default function CompareHubSsrFacade({
 
                   {/* User Rating Row (always before Expert Rating) */}
                   <tr>
-                    <td className={`${tdLabelCls} font-medium`}>
+                    <th scope="row" className={`${tdLabelCls} font-medium`}>
                       {t('rowRatingWeighted')}
-                    </td>
+                    </th>
                     {products.map((p) => {
                       const r = getEffectiveRating(p);
                       const numVal = r > 0 ? shownRating(p) : null;
@@ -2156,11 +2166,11 @@ export default function CompareHubSsrFacade({
                       );
                     return (
                       <tr>
-                        <td className={`${tdLabelCls} font-medium`}>
+                        <th scope="row" className={`${tdLabelCls} font-medium`}>
                           {allAutomated
                             ? t('rowAutomatedBenchmarkRating')
                             : t('rowExpertRating')}
-                        </td>
+                        </th>
                         {products.map((p) => {
                           const exp5 = resolveExpertRating5Shown(p);
                           const isWinner =
@@ -2217,9 +2227,9 @@ export default function CompareHubSsrFacade({
                   {/* Min Price Row */}
                   {!isOrganizationCategorySlug(activeCategory) && (
                     <tr>
-                      <td className={`${tdLabelCls} font-medium`}>
+                      <th scope="row" className={`${tdLabelCls} font-medium`}>
                         {t('rowMinPrice')}
-                      </td>
+                      </th>
                       {products.map((p) => {
                         const catSlug = getMasterProductCategorySlug(p);
                         const cur = resolveListingPriceCurrency({
@@ -2264,9 +2274,9 @@ export default function CompareHubSsrFacade({
                   {/* Price Range Row */}
                   {!isOrganizationCategorySlug(activeCategory) && (
                     <tr>
-                      <td className={`${tdLabelCls} font-medium`}>
+                      <th scope="row" className={`${tdLabelCls} font-medium`}>
                         {t('rowPriceRange')}
-                      </td>
+                      </th>
                       {products.map((p) => {
                         if (isOrganizationEntity(p)) {
                           return (
@@ -2310,9 +2320,9 @@ export default function CompareHubSsrFacade({
                   {/* Merchant Count Row */}
                   {!isNonRetailCategory && (
                     <tr>
-                      <td className={`${tdLabelCls} font-medium`}>
+                      <th scope="row" className={`${tdLabelCls} font-medium`}>
                         {t('rowMerchantCount')}
-                      </td>
+                      </th>
                       {products.map((p) => {
                         const count = sanitizeMerchantCount(p.merchant_count);
                         const isWinner =
@@ -2347,9 +2357,9 @@ export default function CompareHubSsrFacade({
                   {/* Cost per Star Row */}
                   {showValuePerPointRow && (
                     <tr>
-                      <td className={`${tdLabelCls} font-medium`}>
+                      <th scope="row" className={`${tdLabelCls} font-medium`}>
                         {t('rowValuePerPoint')}
-                      </td>
+                      </th>
                       {products.map((p) => {
                         const catSlug = getMasterProductCategorySlug(p);
                         const cur = resolveListingPriceCurrency({

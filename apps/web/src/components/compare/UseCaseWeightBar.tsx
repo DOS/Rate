@@ -357,7 +357,11 @@ export default function UseCaseWeightBar({
                 aria-pressed={isSelected}
                 data-testid={`${safeTestIdPrefix}-preset-${preset.id}`}
                 onClick={() => onSelectPreset(preset.id)}
-                className={isSelected && !isDark ? 'shadow-xs' : undefined}
+                className={
+                  isSelected && !isDark
+                    ? 'min-h-[44px] shadow-xs sm:min-h-9'
+                    : 'min-h-[44px] sm:min-h-9'
+                }
               >
                 {resolvePresetLabel(preset.id, preset)}
               </Button>
@@ -381,6 +385,7 @@ export default function UseCaseWeightBar({
             aria-controls={slidersPanelId}
             data-testid={`${safeTestIdPrefix}-toggle-sliders`}
             onClick={onToggleSliders}
+            className="min-h-[44px] sm:min-h-9"
           >
             <CompareIcon name="sliders" aria-hidden="true" />
             {safeCustomizeBtn}
@@ -397,6 +402,7 @@ export default function UseCaseWeightBar({
               wrap
               data-testid={`${safeTestIdPrefix}-reset`}
               onClick={onReset}
+              className="min-h-[44px] sm:min-h-9"
             >
               <CompareIcon name="arrowCounterclockwise" aria-hidden="true" />
               {safeResetBtn}

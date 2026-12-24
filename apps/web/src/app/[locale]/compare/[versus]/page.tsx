@@ -60,7 +60,11 @@ import VersusScoreboardSsrFacade from '@/components/compare/VersusScoreboardSsrF
 import { LazyVersusMatchupSwitcher as VersusMatchupSwitcher } from '@/components/compare/LazyVersusMatchupSwitcher';
 import CompareMessages from '@/components/compare/CompareMessages';
 import JsonLd from '@/components/seo/JsonLd';
-import { withCompareCandidateDto } from '@/lib/compare-candidate-dto';
+import {
+  withCompactVersusScoreProduct,
+  withCompareCandidateDto,
+  withCompareWorkspaceProductDto,
+} from '@/lib/compare-candidate-dto';
 import {
   formatProductDisplayTitle,
   withFormattedDisplayName,
@@ -205,7 +209,11 @@ export async function generateMetadata({
       url: canonicalUrl,
       images: [ogImage],
     },
-    twitter: defaultTwitterCard(ogImage),
+    twitter: {
+      ...defaultTwitterCard(ogImage),
+      title: fullTitle,
+      description,
+    },
   };
 }
 
@@ -798,13 +806,23 @@ export default async function VersusComparePage({ params }: VersusPageProps) {
       'Standardized category specifications',
     ],
   });
+  const homeBreadcrumbLabel = safeNavLabel(
+    tNav,
+    'home',
+    HOME_BREADCRUMB_FALLBACK[lang]
+  );
+  const compareBreadcrumbLabel = safeNavLabel(
+    tNav,
+    'compare',
+    COMPARE_BREADCRUMB_FALLBACK[lang]
+  );
   const breadcrumbNode = buildBreadcrumbListNode([
     {
-      name: safeNavLabel(tNav, 'home', HOME_BREADCRUMB_FALLBACK[lang]),
+      name: homeBreadcrumbLabel,
       item: SITE_URL,
     },
     {
-      name: safeNavLabel(tNav, 'compare', COMPARE_BREADCRUMB_FALLBACK[lang]),
+      name: compareBreadcrumbLabel,
       item: `${SITE_URL}/compare`,
     },
     {
@@ -812,6 +830,12 @@ export default async function VersusComparePage({ params }: VersusPageProps) {
       item: absoluteUrl(canonicalPath),
     },
   ]);
+  const compactScoreA = withCompactVersusScoreProduct(scoreA);
+  const compactScoreB = withCompactVersusScoreProduct(scoreB);
+  const workspaceProducts = [
+    withCompareWorkspaceProductDto(itemProdA),
+    withCompareWorkspaceProductDto(itemProdB),
+  ];
   const structuredData = {
     '@context': 'https://schema.org',
     '@graph': [
@@ -840,6 +864,45 @@ export default async function VersusComparePage({ params }: VersusPageProps) {
           }}
         >
           <div className="mx-auto w-full max-w-[1320px] px-[12px] sm:px-[16px]">
+            <nav
+              aria-label={t('breadcrumbAriaLabel')}
+              data-testid="breadcrumb"
+              className="mb-[12px]"
+            >
+              <ol className="m-[0px]! flex list-none! flex-wrap items-center gap-[8px] p-[0px]! text-[13px] text-fg-secondary">
+                <li>
+                  <IntentLink
+                    href="/"
+                    data-slot="link"
+                    className="inline-flex min-h-[24px] items-center text-fg-secondary no-underline hover:text-fg-primary hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring lg:min-h-0"
+                  >
+                    {homeBreadcrumbLabel}
+                  </IntentLink>
+                </li>
+                <li aria-hidden="true" className="text-fg-muted">
+                  /
+                </li>
+                <li>
+                  <IntentLink
+                    href="/compare"
+                    data-slot="link"
+                    className="inline-flex min-h-[24px] items-center text-fg-secondary no-underline hover:text-fg-primary hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring lg:min-h-0"
+                  >
+                    {compareBreadcrumbLabel}
+                  </IntentLink>
+                </li>
+                <li aria-hidden="true" className="text-fg-muted">
+                  /
+                </li>
+                <li
+                  aria-current="page"
+                  className="font-semibold text-fg-primary"
+                >
+                  {versusTitle}
+                </li>
+              </ol>
+            </nav>
+
             <div className="mb-[16px] flex flex-wrap items-center justify-between gap-[8px]">
               <Badge
                 variant="brand"
@@ -848,7 +911,13 @@ export default async function VersusComparePage({ params }: VersusPageProps) {
                 {/* 1V1 HEAD-TO-HEAD AUDIT */}
                 {t('versusHeroBadge', { category: localizedCategoryLabel })}
               </Badge>
-              <Button variant="outline" size="sm" wrap asChild>
+              <Button
+                variant="outline"
+                size="sm"
+                wrap
+                asChild
+                className="min-h-[44px] sm:min-h-9"
+              >
                 <IntentLink href={`/leaderboard?cat=${catSlug}`}>
                   <CompareIcon name="trophy" aria-hidden="true" />
                   {t('viewCategoryLeaderboard')}
@@ -862,13 +931,13 @@ export default async function VersusComparePage({ params }: VersusPageProps) {
             </h1>
 
             <VersusInteractiveScoreboard
-              scoreA={scoreA}
-              scoreB={scoreB}
+              scoreA={compactScoreA}
+              scoreB={compactScoreB}
               locale={locale}
               ssrFallback={
                 <VersusScoreboardSsrFacade
-                  scoreA={scoreA}
-                  scoreB={scoreB}
+                  scoreA={compactScoreA}
+                  scoreB={compactScoreB}
                   locale={locale}
                 />
               }
@@ -1007,7 +1076,7 @@ export default async function VersusComparePage({ params }: VersusPageProps) {
         <section className="min-w-0 max-w-full overflow-x-clip bg-elevated py-[48px]!">
           <div className="mx-auto w-full min-w-0 max-w-[1320px] px-[12px] sm:px-[16px]">
             <LazyCompareWorkspace
-              initialProducts={[itemProdA, itemProdB]}
+              initialProducts={workspaceProducts}
               catalogCandidates={candidateRows}
               initialCategory={catSlug}
               hasExplicitSlugs={true}
