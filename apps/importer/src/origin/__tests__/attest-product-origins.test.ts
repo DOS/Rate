@@ -23,6 +23,7 @@ import {
   ZERO_BYTES32,
   computeFunctionSelector,
   createFileAttestationIntentStore,
+  createSupabaseOriginAttestationRepository,
   deduplicateAndSortCertifications,
   encodeEasAttestCalldata,
   encodeEasRevokeCalldata,
@@ -1859,6 +1860,113 @@ describe('attest-product-origins (DOS/Rate#4699)', () => {
       );
       assert.ok(!sanitized.includes('dos_secret_token_123456'));
       assert.ok(!sanitized.includes('admin@rate.vn'));
+    });
+
+    it('createSupabaseOriginAttestationRepository fans out item-only certs without leaking sibling variant certs', async () => {
+      const sharedItemId = '55555555-5555-4555-8555-555555555555';
+      const tables: Record<string, Array<Record<string, unknown>>> = {
+        master_products: [
+          {
+            id: MASTER_ID_1,
+            slug: 'phone-128gb',
+            entity_type: 'product',
+            status: 'published',
+            category_id: null,
+            item_id: sharedItemId,
+          },
+          {
+            id: MASTER_ID_2,
+            slug: 'phone-256gb',
+            entity_type: 'product',
+            status: 'published',
+            category_id: null,
+            item_id: sharedItemId,
+          },
+        ],
+        product_origin_profiles: [],
+        product_identifiers: [],
+        product_attestations: [],
+        product_certifications: [
+          {
+            id: 'cert-v1-only',
+            master_product_id: MASTER_ID_1,
+            item_id: sharedItemId,
+            cert_type: 'vn_cr_ict',
+            cert_number: 'V1-ONLY-001',
+            issuing_authority: 'VNTA',
+            verification_status: 'authority_matched',
+            provenance: 'regulatory_registry',
+            holder_name: null,
+            issued_at: null,
+            expires_at: '2028-06-01',
+            official_lookup_url: null,
+          },
+          {
+            id: 'cert-item-shared',
+            master_product_id: null,
+            item_id: sharedItemId,
+            cert_type: 'vn_energy_label',
+            cert_number: 'ITEM-SHARED-002',
+            issuing_authority: 'MOIT',
+            verification_status: 'brand_attested',
+            provenance: 'brand_official',
+            holder_name: null,
+            issued_at: null,
+            expires_at: '2028-06-01',
+            official_lookup_url: null,
+          },
+        ],
+      };
+
+      const makeBuilder = (tableName: string) => {
+        let rows = [...(tables[tableName] ?? [])];
+        const builder: Record<string, unknown> = {
+          select() {
+            return builder;
+          },
+          eq(col: string, val: unknown) {
+            rows = rows.filter(r => r[col] === val);
+            return builder;
+          },
+          in(col: string, vals: unknown[]) {
+            rows = rows.filter(r => vals.includes(r[col]));
+            return builder;
+          },
+          order() {
+            return builder;
+          },
+          range(from: number, to: number) {
+            return Promise.resolve({ data: rows.slice(from, to + 1), error: null });
+          },
+        };
+        return builder;
+      };
+
+      const fakeClient = {
+        schema() {
+          return {
+            from(tableName: string) {
+              return makeBuilder(tableName);
+            },
+          };
+        },
+      };
+
+      const repo = createSupabaseOriginAttestationRepository(
+        fakeClient as unknown as Parameters<typeof createSupabaseOriginAttestationRepository>[0]
+      );
+      const fetched = await repo.fetchCandidates({ chainId: 3939, limit: 10 });
+      const v1 = fetched.find(c => c.masterProductId === MASTER_ID_1)!;
+      const v2 = fetched.find(c => c.masterProductId === MASTER_ID_2)!;
+
+      assert.deepEqual(v1.certifications.map(c => c.certNumber).sort(), [
+        'ITEM-SHARED-002',
+        'V1-ONLY-001',
+      ]);
+      assert.deepEqual(
+        v2.certifications.map(c => c.certNumber),
+        ['ITEM-SHARED-002']
+      );
     });
   });
 });

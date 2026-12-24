@@ -1063,6 +1063,16 @@ function compareCertificationPriority(
   a: ProductCertificationInput,
   b: ProductCertificationInput
 ): number {
+  const aEligible =
+    ELIGIBLE_CERT_STATUSES.has(a.verificationStatus) && ELIGIBLE_PROVENANCES.has(a.provenance)
+      ? 1
+      : 0;
+  const bEligible =
+    ELIGIBLE_CERT_STATUSES.has(b.verificationStatus) && ELIGIBLE_PROVENANCES.has(b.provenance)
+      ? 1
+      : 0;
+  if (bEligible !== aEligible) return bEligible - aEligible;
+
   const statusDiff =
     (CERT_STATUS_TRUST_RANK[b.verificationStatus] ?? -1) -
     (CERT_STATUS_TRUST_RANK[a.verificationStatus] ?? -1);
@@ -2717,6 +2727,16 @@ export function createFileAttestationIntentStore(filePath: string): AttestationI
       fs.closeSync(fd);
     }
     fs.renameSync(tmpPath, resolved);
+    try {
+      const dirFd = fs.openSync(path.dirname(resolved), 'r');
+      try {
+        fs.fsyncSync(dirFd);
+      } finally {
+        fs.closeSync(dirFd);
+      }
+    } catch {
+      // Directory fsync is best-effort on platforms/filesystems that reject O_RDONLY dir fsync.
+    }
   };
 
   return {
@@ -3056,6 +3076,11 @@ export function createSupabaseOriginAttestationRepository(
           const linkedMasters = masterIdsByItemId.get(row.item_id);
           if (!linkedMasters) continue;
           for (const mid of linkedMasters) {
+            // Only fan out item-level rows (`master_product_id IS NULL`) across sibling
+            // variants; never leak one variant's master-anchored certificate to its sibling.
+            if (row.master_product_id != null && String(row.master_product_id) !== mid) {
+              continue;
+            }
             pushCertRowForMaster(mid, row);
           }
         }
