@@ -2063,15 +2063,39 @@ export async function runProductOriginAttestations(
       reconciledMissingOutbox = rec.missingOutboxEnqueued;
     }
 
-    // Surface unresolved open intents on skipped or revoked products when NOT reconciling
-    // (auto-clearing intents whose evidenceBundleHash is already recorded on the active DB row).
-    const activeHashByMaster = new Map<string, Hex32>();
+    // Surface unresolved open intents on skipped or revoked products when NOT reconciling.
+    // When an open intent's hash already matches the active DB row, finish any pending
+    // supersede/outbox step before clearing so a prior crash after insert never strands
+    // an older active row on-chain.
+    const activeByMaster = new Map<string, ExistingActiveAttestation>();
     for (const c of candidates) {
       const active = c.existingActiveAttestation;
       if (active && active.status === 'active' && active.chainId === config.chainId) {
-        activeHashByMaster.set(c.masterProductId.trim().toLowerCase(), active.evidenceBundleHash);
+        activeByMaster.set(c.masterProductId.trim().toLowerCase(), active);
       }
     }
+    const finishPendingSupersedeForIntent = async (
+      intent: PersistedAttestationIntent,
+      activeRowUid: Hex32
+    ): Promise<void> => {
+      if (intent.refUid === ZERO_BYTES32 || !intent.supersedesAttestationId) return;
+      await deps.repository.markAttestationSuperseded({
+        attestationId: intent.supersedesAttestationId,
+        supersededByUid: activeRowUid,
+        revokedAt: nowIso,
+      });
+      attestationsSuperseded += 1;
+      await deps.repository.enqueueRevocationOutbox({
+        attestationId: intent.supersedesAttestationId,
+        chainId: config.chainId,
+        schemaUid: intent.schemaUid,
+        attestationUid: intent.refUid,
+        revocationReason: 'superseded',
+        evidenceHash: intent.evidenceBundleHash,
+      });
+      revocationsEnqueued += 1;
+    };
+
     if (options.reconcile !== true && deps.repository.listOpenIntents) {
       const openIntents = await deps.repository.listOpenIntents({
         chainId: config.chainId,
@@ -2082,17 +2106,29 @@ export async function runProductOriginAttestations(
       const revokedByMaster = new Map(effectiveRevocations.map(r => [r.masterProductId, r]));
       for (const openIntent of openIntents) {
         if (plannedMasterIds.has(openIntent.masterProductId)) continue;
-        const dbHash = activeHashByMaster.get(openIntent.masterProductId);
+        const activeRow = activeByMaster.get(openIntent.masterProductId);
         if (
-          dbHash &&
-          dbHash.toLowerCase() === openIntent.evidenceBundleHash.toLowerCase() &&
+          activeRow &&
+          activeRow.evidenceBundleHash.toLowerCase() ===
+            openIntent.evidenceBundleHash.toLowerCase() &&
           deps.repository.clearOpenIntent
         ) {
-          await deps.repository.clearOpenIntent({
-            chainId: config.chainId,
-            schemaUid,
-            masterProductId: openIntent.masterProductId,
-          });
+          try {
+            await finishPendingSupersedeForIntent(openIntent, activeRow.attestationUid);
+            await deps.repository.clearOpenIntent({
+              chainId: config.chainId,
+              schemaUid,
+              masterProductId: openIntent.masterProductId,
+            });
+          } catch (err) {
+            failures.push({
+              masterProductId: openIntent.masterProductId,
+              slug: slugByMaster.get(openIntent.masterProductId) ?? openIntent.masterProductId,
+              stage: 'mark_superseded',
+              message: sanitizeAttestationErrorMessage(err, deps.secretsToRedact),
+              attestationUid: activeRow.attestationUid,
+            });
+          }
           continue;
         }
         const skipped = skippedByMaster.get(openIntent.masterProductId);
@@ -2167,7 +2203,8 @@ export async function runProductOriginAttestations(
             existingIntent.evidenceBundleHash.toLowerCase() ===
               action.supersedes.previousEvidenceBundleHash.toLowerCase();
 
-          if (alreadyRecordedInDb) {
+          if (alreadyRecordedInDb && action.supersedes) {
+            await finishPendingSupersedeForIntent(existingIntent, action.supersedes.attestationUid);
             await deps.repository.clearOpenIntent!({
               chainId: config.chainId,
               schemaUid,
@@ -2233,12 +2270,6 @@ export async function runProductOriginAttestations(
         });
         attestationsInserted += 1;
 
-        await deps.repository.clearOpenIntent!({
-          chainId: config.chainId,
-          schemaUid,
-          masterProductId: action.masterProductId,
-        });
-
         if (action.kind === 'supersede' && action.supersedes) {
           stage = 'mark_superseded';
           await deps.repository.markAttestationSuperseded({
@@ -2259,6 +2290,14 @@ export async function runProductOriginAttestations(
           });
           revocationsEnqueued += 1;
         }
+
+        // Clear intent ONLY after insert + supersede mark + outbox enqueue all succeed,
+        // so a crash or error mid-supersede is finished cleanly on the next run.
+        await deps.repository.clearOpenIntent!({
+          chainId: config.chainId,
+          schemaUid,
+          masterProductId: action.masterProductId,
+        });
 
         executed.push({
           kind: action.kind,
@@ -2670,7 +2709,13 @@ export function createFileAttestationIntentStore(filePath: string): AttestationI
   const writeAll = (data: Record<string, PersistedAttestationIntent>): void => {
     fs.mkdirSync(path.dirname(resolved), { recursive: true });
     const tmpPath = `${resolved}.${process.pid}.tmp`;
-    fs.writeFileSync(tmpPath, `${JSON.stringify(data, null, 2)}\n`, 'utf8');
+    const fd = fs.openSync(tmpPath, 'w');
+    try {
+      fs.writeFileSync(fd, `${JSON.stringify(data, null, 2)}\n`, 'utf8');
+      fs.fsyncSync(fd);
+    } finally {
+      fs.closeSync(fd);
+    }
     fs.renameSync(tmpPath, resolved);
   };
 

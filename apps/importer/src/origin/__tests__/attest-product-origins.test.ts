@@ -1341,6 +1341,72 @@ describe('attest-product-origins (DOS/Rate#4699)', () => {
       assert.equal(reportRetry.status, 'ok');
       assert.equal(existingAttestationStatus.get(ATTEST_ID_OLD), 'regulatory_revoked');
       assert.equal(storeRetry.size, 0);
+
+      // Case 5: Crash / error at markAttestationSuperseded leaves intent open; next plain --apply finishes mark + enqueue and clears intent
+      const crashStore = new Map<string, PersistedAttestationIntent>();
+      const staleHash: Hex32 = '0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+      const supersedeCandidate = makeValidCandidate({
+        existingActiveAttestation: {
+          id: ATTEST_ID_OLD,
+          attestationUid: UID_OLD,
+          chainId: 3939,
+          schemaUid: TESTNET_SCHEMA_UID,
+          evidenceBundleHash: staleHash,
+          status: 'active',
+          expiresAt: '2028-06-01T23:59:59.000Z',
+        },
+      });
+      let failMark = true;
+      const crashMockBase = createMockRepository({
+        candidates: [supersedeCandidate],
+        intentStore: crashStore,
+      });
+      const crashRepo: OriginAttestationRepository = {
+        ...crashMockBase.repository,
+        async markAttestationSuperseded(params) {
+          if (failMark) throw new Error('transient DB failure on mark_superseded');
+          await crashMockBase.repository.markAttestationSuperseded(params);
+        },
+      };
+      const crashTransport = createMockTransport();
+      const firstCrashReport = await runProductOriginAttestations(
+        { chain: 'testnet', apply: true, expect: 1, now: FIXED_NOW_SEC },
+        { repository: crashRepo, transport: crashTransport.transport }
+      );
+      assert.equal(firstCrashReport.status, 'partial_failure');
+      assert.equal(firstCrashReport.failures[0]?.stage, 'mark_superseded');
+      assert.equal(crashStore.size, 1); // Intent kept open!
+
+      // Next plain --apply sees the newly inserted row as active (already_attested_unchanged),
+      // finishes markAttestationSuperseded + enqueueRevocationOutbox, and clears the intent!
+      failMark = false;
+      const insertedRow = crashMockBase.insertedAttestations[0]!;
+      const postCrashCandidate = makeValidCandidate({
+        existingActiveAttestation: {
+          id: 'inserted-1',
+          attestationUid: insertedRow.attestation_uid,
+          chainId: 3939,
+          schemaUid: TESTNET_SCHEMA_UID,
+          evidenceBundleHash: insertedRow.evidence_bundle_hash,
+          canonicalJcsBytes: insertedRow.canonical_jcs_bytes,
+          status: 'active',
+          expiresAt: insertedRow.expires_at,
+        },
+      });
+      const recoveryPlainRepo: OriginAttestationRepository = {
+        ...crashRepo,
+        async fetchCandidates() {
+          return [postCrashCandidate];
+        },
+      };
+      const secondPlainReport = await runProductOriginAttestations(
+        { chain: 'testnet', apply: true, expect: 0, now: FIXED_NOW_SEC + 300 },
+        { repository: recoveryPlainRepo, transport: crashTransport.transport }
+      );
+      assert.equal(secondPlainReport.status, 'ok');
+      assert.equal(crashMockBase.supersededCalls.length, 1);
+      assert.equal(crashMockBase.enqueuedRevocations.length, 1);
+      assert.equal(crashStore.size, 0);
     });
 
     it('fails closed on --apply if durable intent persistence is missing, refuses to overwrite unresolved intents, and validates file-backed intent store round-trip & corruption', async () => {
