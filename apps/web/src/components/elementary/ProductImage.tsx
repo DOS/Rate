@@ -21,6 +21,8 @@ export interface ProductImageProps extends Omit<
   readonly fallbackCategory?: ImagePlaceholderProps['category'];
   readonly fallbackEntityType?: ImagePlaceholderProps['entityType'];
   readonly fallbackSize?: ImagePlaceholderProps['size'];
+  /** Notifies callers whenever the actively displayed image URL changes (including fallback or placeholder). */
+  readonly onDisplaySrcChange?: (src: string | null) => void;
 }
 
 /**
@@ -180,6 +182,7 @@ export default function ProductImage({
   fallbackCategory,
   fallbackEntityType,
   fallbackSize,
+  onDisplaySrcChange,
   ...imgProps
 }: ProductImageProps) {
   const [failed, setFailed] = useState<readonly string[]>([]);
@@ -194,6 +197,10 @@ export default function ProductImage({
     ? [safeSrc, ...safeFallbackSrcs]
     : safeFallbackSrcs;
   const current = nextUnfailedImage(candidates, failed);
+
+  useEffect(() => {
+    onDisplaySrcChange?.(current);
+  }, [current, onDisplaySrcChange]);
 
   useEffect(() => {
     const el = ref.current;

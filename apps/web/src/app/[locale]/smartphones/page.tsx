@@ -2132,10 +2132,12 @@ export async function CategoryCatalogContent({
                         : saleStateOfMaster(item);
 
                       const isLogoThumb = isOfficialLogoUrl(
-                        item.metadata,
+                        storedItem.metadata,
                         thumb
                       );
-                      const logoUrlForCard = officialLogoUrl(item.metadata);
+                      const logoUrlForCard = officialLogoUrl(
+                        storedItem.metadata
+                      );
                       const cardFallbacks = Array.isArray(item.images)
                         ? !isLogoThumb && logoUrlForCard
                           ? item.images.filter(

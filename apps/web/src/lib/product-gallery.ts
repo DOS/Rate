@@ -72,3 +72,23 @@ export function collectProductGalleryImages(
     .filter((url) => !url.includes('\\'))
     .slice(0, limit);
 }
+
+/**
+ * Show a hero photo credit only while its attributed URL is both the active
+ * gallery selection and the URL currently displayed by ProductImage (hiding it
+ * on thumbnail switch or fallback).
+ */
+export function shouldShowHeroCredit(input: {
+  readonly creditForUrl?: string | null;
+  readonly activeSrc?: string | null;
+  readonly displayedSrc?: string | null;
+}): boolean {
+  const target =
+    typeof input.creditForUrl === 'string' ? input.creditForUrl.trim() : '';
+  if (!target) return false;
+  const active =
+    typeof input.activeSrc === 'string' ? input.activeSrc.trim() : '';
+  const displayed =
+    typeof input.displayedSrc === 'string' ? input.displayedSrc.trim() : '';
+  return active === target && displayed === target;
+}

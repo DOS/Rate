@@ -7,6 +7,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import {
   collectProductGalleryImages,
   MAX_PRODUCT_GALLERY_IMAGES,
+  shouldShowHeroCredit,
 } from '@/lib/product-gallery';
 import ProductHeroGallery from '../ProductHeroGallery';
 
@@ -95,8 +96,8 @@ function main() {
   );
   const galleryBytes = Buffer.byteLength(gallerySource, 'utf8');
   assert.ok(
-    galleryBytes <= 8_600,
-    `ProductHeroGallery.tsx must stay ultra-lean (<= 8600 B source, got ${galleryBytes} B)`
+    galleryBytes <= 9_200,
+    `ProductHeroGallery.tsx must stay ultra-lean (<= 9200 B source, got ${galleryBytes} B)`
   );
   assert.doesNotMatch(
     gallerySource,
@@ -182,6 +183,124 @@ function main() {
     heroImgTag,
     /\bsizes="\(max-width: 768px\) 92vw, 350px"/,
     'primary hero image must preserve primarySizes'
+  );
+
+  // 5c. Hero photo credit tracks active displayed image URL (DOS/Rate#4746).
+  const attributedUrl = 'https://cdn.example.com/wikimedia-hero.jpg';
+  const secondThumbUrl = 'https://cdn.example.com/second-angle.jpg';
+  const fallbackUrl = 'https://cdn.example.com/fallback-store.jpg';
+  const creditNode = React.createElement(
+    'p',
+    { 'data-testid': 'place-photo-attribution' },
+    'Photo: Author, Wikimedia Commons'
+  );
+
+  const matchingCreditHtml = renderToStaticMarkup(
+    React.createElement(ProductHeroGallery, {
+      images: [attributedUrl, secondThumbUrl],
+      fallbackSrcs: [fallbackUrl],
+      alt: 'Attributed Place',
+      fallback: React.createElement('span', null, 'fallback'),
+      zoomLabel: 'Zoom image',
+      closeLabel: 'Close',
+      thumbLabelPrefix: 'Photo',
+      credit: { forUrl: `  ${attributedUrl}  `, node: creditNode },
+    })
+  );
+  assert.match(
+    matchingCreditHtml,
+    /data-testid="place-photo-attribution"/,
+    'Credit caption must render when credit.forUrl matches the active displayed image'
+  );
+
+  const mismatchedCreditHtml = renderToStaticMarkup(
+    React.createElement(ProductHeroGallery, {
+      images: [secondThumbUrl, attributedUrl],
+      alt: 'Attributed Place',
+      fallback: React.createElement('span', null, 'fallback'),
+      zoomLabel: 'Zoom image',
+      closeLabel: 'Close',
+      thumbLabelPrefix: 'Photo',
+      credit: { forUrl: attributedUrl, node: creditNode },
+    })
+  );
+  assert.doesNotMatch(
+    mismatchedCreditHtml,
+    /data-testid="place-photo-attribution"/,
+    'Credit caption must hide when active image does not match credit.forUrl'
+  );
+
+  const emptyGalleryCreditHtml = renderToStaticMarkup(
+    React.createElement(ProductHeroGallery, {
+      images: [],
+      alt: 'Attributed Place',
+      fallback: React.createElement('span', null, 'fallback'),
+      zoomLabel: 'Zoom image',
+      closeLabel: 'Close',
+      thumbLabelPrefix: 'Photo',
+      credit: { forUrl: attributedUrl, node: creditNode },
+    })
+  );
+  assert.doesNotMatch(
+    emptyGalleryCreditHtml,
+    /data-testid="place-photo-attribution"/,
+    'Credit caption must not render when gallery falls back to empty placeholder'
+  );
+
+  // State transition checks: active image match, thumbnail switch, fallback image, placeholder.
+  assert.equal(
+    shouldShowHeroCredit({
+      creditForUrl: attributedUrl,
+      activeSrc: attributedUrl,
+      displayedSrc: attributedUrl,
+    }),
+    true,
+    'Credit shows when active thumbnail and displayed ProductImage src match creditForUrl'
+  );
+  assert.equal(
+    shouldShowHeroCredit({
+      creditForUrl: attributedUrl,
+      activeSrc: secondThumbUrl,
+      displayedSrc: secondThumbUrl,
+    }),
+    false,
+    'Credit hides when user switches to another thumbnail'
+  );
+  assert.equal(
+    shouldShowHeroCredit({
+      creditForUrl: attributedUrl,
+      activeSrc: secondThumbUrl,
+      displayedSrc: attributedUrl,
+    }),
+    false,
+    'Credit hides immediately on thumbnail switch before effect updates displayedSrc'
+  );
+  assert.equal(
+    shouldShowHeroCredit({
+      creditForUrl: attributedUrl,
+      activeSrc: attributedUrl,
+      displayedSrc: fallbackUrl,
+    }),
+    false,
+    'Credit hides when primary image fails and ProductImage displays a fallback URL'
+  );
+  assert.equal(
+    shouldShowHeroCredit({
+      creditForUrl: attributedUrl,
+      activeSrc: attributedUrl,
+      displayedSrc: null,
+    }),
+    false,
+    'Credit hides when primary image fails and ProductImage renders the placeholder fallback'
+  );
+
+  assert.ok(
+    gallerySource.includes('onDisplaySrcChange={setDisplayedSrc}'),
+    'ProductHeroGallery.tsx must subscribe to ProductImage displayed URL changes'
+  );
+  assert.ok(
+    gallerySource.includes('shouldShowHeroCredit('),
+    'ProductHeroGallery.tsx must gate credit rendering through shouldShowHeroCredit'
   );
 
   // 6. PDV 2-column full-height layout (Mockup v5) + compact size="sm" scorebox guards.
