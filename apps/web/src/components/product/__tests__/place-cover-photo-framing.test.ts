@@ -12,7 +12,12 @@ import { pickClientMessages } from '@/lib/client-messages';
 import type { ItemCatalogRow } from '@/lib/item-directory';
 import type { LeaderboardHubCategoryPreview } from '@/lib/leaderboard-hub';
 import { isOfficialLogoUrl, officialLogoUrl } from '@/lib/place-photo-bridge';
-import { isLikelyLogoImageUrl, isPlaceHeroCover } from '@/lib/product-gallery';
+import {
+  isLikelyLogoImageUrl,
+  isPlaceCoverDisplayedSrc,
+  isPlaceHeroCover,
+} from '@/lib/product-gallery';
+import ProductImage from '@/components/elementary/ProductImage';
 import { productImageUrl } from '@/lib/rate-domain-core';
 import type { CanonicalCategorySlug } from '@/lib/rate-domain-shell';
 import ImagePlaceholder from '@/components/elementary/ImagePlaceholder';
@@ -717,6 +722,8 @@ describe('Place and hotel cover photo object-cover framing (DOS/Rate#4734)', () 
     assert.equal(officialLogoUrl(rawLogoRow.metadata), opaqueLogoUrl);
 
     // Case 2: Row whose primary thumbnail is a real photo, with the opaque logo and a second photo in images[].
+    // DOS/Rate#4750: keep usable official logo fallbacks intact and pass officialLogoUrl through the wire shape
+    // so ProductImage switches dynamically to object-contain if the primary place photo fails.
     const fallbackPhotoUrl = 'https://cdn.example.com/places/interior-02.jpg';
     const rawPhotoWithLogoFallbackRow = makeRawCatalogRow({
       id: 'cafe-photo-plus-logo-2',
@@ -747,15 +754,85 @@ describe('Place and hotel cover photo object-cover framing (DOS/Rate#4734)', () 
     assert.equal(isLogoThumb, false);
     assert.equal(logoUrlForCard, opaqueLogoUrl);
     const cardFallbacks = Array.isArray(compactedPhotoRow.images)
-      ? !isLogoThumb && logoUrlForCard
-        ? compactedPhotoRow.images.filter(
-            (u) => typeof u !== 'string' || u.trim() !== logoUrlForCard
-          )
-        : compactedPhotoRow.images
+      ? compactedPhotoRow.images
       : undefined;
-    assert.deepEqual(cardFallbacks, [fallbackPhotoUrl]);
+    assert.deepEqual(cardFallbacks, [opaqueLogoUrl, fallbackPhotoUrl]);
 
-    // Source guard: catalog page must read storedItem.metadata (not compacted item.metadata).
+    const photoCardWire = toCatalogGridCardItem(
+      'cafe-photo-plus-logo-2',
+      {
+        ...compactCatalogCardProps(
+          baseCardProps({
+            categoryPath: '/cafes',
+            href: '/cafes/phuc-long-dong-khoi',
+            thumbnail: photoThumb,
+            imageFallbacks: cardFallbacks,
+          })
+        ),
+        officialLogoUrl: logoUrlForCard,
+      },
+      EMPTY_RADAR_SIGNAL,
+      '/cafes'
+    );
+    assert.equal(photoCardWire.officialLogoUrl, opaqueLogoUrl);
+    const expandedPhotoProps = expandCatalogGridCardItem(
+      photoCardWire,
+      '/cafes'
+    );
+    assert.equal(expandedPhotoProps.officialLogoUrl, opaqueLogoUrl);
+    assert.deepEqual(expandedPhotoProps.imageFallbacks, [
+      opaqueLogoUrl,
+      fallbackPhotoUrl,
+    ]);
+
+    // Dynamic framing: cover for real place photo, contain when displayedSrc falls back to opaque logo, URL logo, or null.
+    assert.equal(
+      isPlaceCoverDisplayedSrc({
+        isPlace: true,
+        displayedSrc: realPhotoUrl,
+        officialLogoUrl: opaqueLogoUrl,
+      }),
+      true
+    );
+    assert.equal(
+      isPlaceCoverDisplayedSrc({
+        isPlace: true,
+        displayedSrc: opaqueLogoUrl,
+        officialLogoUrl: opaqueLogoUrl,
+      }),
+      false
+    );
+    assert.equal(
+      isPlaceCoverDisplayedSrc({
+        isPlace: true,
+        displayedSrc: 'https://cdn.example.com/logos/phuc-long-logo.png',
+      }),
+      false
+    );
+    assert.equal(
+      isPlaceCoverDisplayedSrc({
+        isPlace: true,
+        displayedSrc: null,
+        officialLogoUrl: opaqueLogoUrl,
+      }),
+      false
+    );
+
+    // ProductImage dynamically switches to logoClassName="object-contain" when displaying an official logo fallback.
+    const fallbackLogoImgHtml = renderToStaticMarkup(
+      React.createElement(ProductImage, {
+        src: '',
+        fallbackSrcs: [opaqueLogoUrl],
+        alt: 'Phuc Long',
+        className: 'h-full w-full object-cover',
+        logoClassName: 'object-contain',
+        officialLogoUrl: opaqueLogoUrl,
+      })
+    );
+    assert.match(fallbackLogoImgHtml, /<img\b[^>]*class="object-contain"/);
+    assert.doesNotMatch(fallbackLogoImgHtml, /object-cover/);
+
+    // Source guard: catalog page must read storedItem.metadata (not compacted item.metadata) and preserve logo fallbacks.
     const catalogPageSrc = readFileSync(
       join(webSrcDir, 'app/[locale]/smartphones/page.tsx'),
       'utf8'
@@ -774,6 +851,22 @@ describe('Place and hotel cover photo object-cover framing (DOS/Rate#4734)', () 
       catalogPageSrc,
       /(?:isOfficialLogoUrl|officialLogoUrl)\(\s*item\.metadata\b/,
       'smartphones/page.tsx must not pass compacted item.metadata to official-logo helpers'
+    );
+    assert.match(
+      catalogPageSrc,
+      /officialLogoUrl:\s*logoUrlForCard/,
+      'smartphones/page.tsx must forward officialLogoUrl into CatalogGridCardItem'
+    );
+
+    // Source guard: PDV page displays Wikimedia displayCredit when author is missing.
+    const pdvSrc = readFileSync(
+      join(webSrcDir, 'app/[locale]/smartphones/[slug]/page.tsx'),
+      'utf8'
+    );
+    assert.match(
+      pdvSrc,
+      /placePhotoAttribution\.author\s*\?\?\s*placePhotoAttribution\.displayCredit/,
+      'smartphones/[slug]/page.tsx must fall back to placePhotoAttribution.displayCredit when author is missing'
     );
   });
 });

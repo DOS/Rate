@@ -5,6 +5,7 @@ import ImagePlaceholder, {
   type ImagePlaceholderProps,
 } from '@/components/elementary/ImagePlaceholder';
 import { nextUnfailedImage } from '@/lib/image-placeholder';
+import { isLikelyLogoImageUrl } from '@/lib/product-gallery';
 
 export interface ProductImageProps extends Omit<
   React.ImgHTMLAttributes<HTMLImageElement>,
@@ -23,6 +24,10 @@ export interface ProductImageProps extends Omit<
   readonly fallbackSize?: ImagePlaceholderProps['size'];
   /** Notifies callers whenever the actively displayed image URL changes (including fallback or placeholder). */
   readonly onDisplaySrcChange?: (src: string | null) => void;
+  /** Optional className applied when the actively displayed URL is an official/detected logo fallback (DOS/Rate#4750). */
+  readonly logoClassName?: string;
+  /** Official logo URL from metadata.image_source so opaque logo fallbacks switch to `logoClassName`. */
+  readonly officialLogoUrl?: string | null;
 }
 
 /**
@@ -183,6 +188,8 @@ export default function ProductImage({
   fallbackEntityType,
   fallbackSize,
   onDisplaySrcChange,
+  logoClassName,
+  officialLogoUrl,
   ...imgProps
 }: ProductImageProps) {
   const [failed, setFailed] = useState<readonly string[]>([]);
@@ -209,7 +216,16 @@ export default function ProductImage({
     }
   }, [current]);
 
-  const safeClassName = sanitizeOptionalText(imgProps.className);
+  const trimmedOfficialLogo =
+    typeof officialLogoUrl === 'string' ? officialLogoUrl.trim() : '';
+  const isDisplayedLogo =
+    Boolean(logoClassName) &&
+    current !== null &&
+    (isLikelyLogoImageUrl(current) ||
+      (trimmedOfficialLogo !== '' && current.trim() === trimmedOfficialLogo));
+  const safeClassName = sanitizeOptionalText(
+    isDisplayedLogo ? logoClassName : imgProps.className
+  );
   const safeStyle = sanitizeStyleDimensions(imgProps.style);
 
   if (current === null) {

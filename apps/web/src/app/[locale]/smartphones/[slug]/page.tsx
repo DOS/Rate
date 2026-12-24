@@ -2151,11 +2151,15 @@ export async function ProductDetailView({
     >
       {placePhotoAttribution.kind === 'wikimedia_commons'
         ? t.rich(
-            placePhotoAttribution.author
+            (placePhotoAttribution.author ??
+              placePhotoAttribution.displayCredit)
               ? 'placePhotoCreditWikimedia'
               : 'placePhotoCreditWikimediaNoAuthor',
             {
-              author: placePhotoAttribution.author ?? '',
+              author:
+                placePhotoAttribution.author ??
+                placePhotoAttribution.displayCredit ??
+                '',
               license: placePhotoAttribution.license,
               source: (chunks) => (
                 <a

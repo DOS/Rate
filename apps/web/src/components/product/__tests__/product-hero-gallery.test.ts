@@ -6,6 +6,7 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import {
   collectProductGalleryImages,
+  isPlaceCoverDisplayedSrc,
   MAX_PRODUCT_GALLERY_IMAGES,
   shouldShowHeroCredit,
 } from '@/lib/product-gallery';
@@ -298,9 +299,64 @@ function main() {
     gallerySource.includes('onDisplaySrcChange={setDisplayedSrc}'),
     'ProductHeroGallery.tsx must subscribe to ProductImage displayed URL changes'
   );
+  assert.equal(
+    gallerySource.includes('setDisplayedSrc('),
+    false,
+    'ProductHeroGallery.tsx must let ProductImage.onDisplaySrcChange be the sole writer of displayedSrc so clicking zoom/thumbs never overwrites a failed fallback URL (DOS/Rate#4750)'
+  );
   assert.ok(
     gallerySource.includes('shouldShowHeroCredit('),
     'ProductHeroGallery.tsx must gate credit rendering through shouldShowHeroCredit'
+  );
+  assert.ok(
+    gallerySource.includes('isPlaceCoverDisplayedSrc('),
+    'ProductHeroGallery.tsx must compute cover vs contain dynamically from displayedSrc via isPlaceCoverDisplayedSrc (DOS/Rate#4750)'
+  );
+  assert.equal(
+    gallerySource.includes('fallbackSrcs.filter('),
+    false,
+    'ProductHeroGallery.tsx must not discard official logo fallbacks from fallbackSrcs (DOS/Rate#4750)'
+  );
+
+  // Dynamic cover vs contain state transitions for place hero fallbacks (DOS/Rate#4750).
+  const opaqueLogoFallback = 'https://cdn.example.com/assets/opaque-logo.png';
+  assert.equal(
+    isPlaceCoverDisplayedSrc({
+      isPlace: true,
+      displayedSrc: attributedUrl,
+      hasOfficialLogo: true,
+      officialLogoUrl: opaqueLogoFallback,
+    }),
+    true,
+    'Hero uses object-cover while displaying the primary place cover photo'
+  );
+  assert.equal(
+    isPlaceCoverDisplayedSrc({
+      isPlace: true,
+      displayedSrc: opaqueLogoFallback,
+      hasOfficialLogo: true,
+      officialLogoUrl: opaqueLogoFallback,
+    }),
+    false,
+    'Hero switches to object-contain when primary place photo fails and falls back to officialLogoUrl'
+  );
+  assert.equal(
+    isPlaceCoverDisplayedSrc({
+      isPlace: true,
+      displayedSrc: 'https://cdn.example.com/logos/brand-logo.png',
+    }),
+    false,
+    'Hero switches to object-contain when fallback URL matches isLikelyLogoImageUrl'
+  );
+  assert.equal(
+    isPlaceCoverDisplayedSrc({
+      isPlace: true,
+      displayedSrc: null,
+      hasOfficialLogo: true,
+      officialLogoUrl: opaqueLogoFallback,
+    }),
+    false,
+    'Hero switches off object-cover when all images fail and placeholder renders'
   );
 
   // 6. PDV 2-column full-height layout (Mockup v5) + compact size="sm" scorebox guards.
