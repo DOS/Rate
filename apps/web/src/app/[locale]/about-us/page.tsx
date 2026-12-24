@@ -91,12 +91,16 @@ export default async function AboutUsPage({
 }) {
   const { locale } = await params;
   setRequestLocale(locale);
-  const [stats, t, tFooterLinks] = await Promise.all([
+  const [stats, t, tFooterLinks, tNav] = await Promise.all([
     // Counters are decorative here: show zeros rather than an error page.
     getCachedRatePlatformStats().catch(() => EMPTY_RATE_PLATFORM_STATS),
     getTranslations({ locale, namespace: 'staticPages' }),
     getTranslations({ locale, namespace: 'rate.footer.links' }),
+    getTranslations({ locale, namespace: 'rate.nav' }),
   ]);
+  const breadcrumbAriaLabel =
+    normalizeRateLocale(locale) === 'vi' ? 'Đường dẫn' : 'Breadcrumb';
+  const breadcrumbLabel = tFooterLinks('about');
 
   const populatedCategorySlugs = stats.categoriesWithCounts
     .filter((cat) => cat.productCount > 0)
@@ -205,13 +209,36 @@ export default async function AboutUsPage({
         titleKey="aboutSeoTitle"
         descriptionKey="aboutSeoDesc"
         breadcrumb
-        breadcrumbLabel={tFooterLinks('about')}
+        breadcrumbLabel={breadcrumbLabel}
         dateModified={STATIC_PAGE_LAST_MODIFIED['/about-us']}
         speakableSelectors={['h1', '.hero-banner p']}
         mainEntityId={`${SITE_URL}/#organization`}
       />
       <section className="hero-banner rate-surface-dark rate-ink-on-dark border-b-[1px] border-solid border-border-subtle py-[48px]! text-fg-primary sm:py-[60px]!">
         <div className="mx-auto w-full max-w-[1320px] px-[12px] sm:px-[16px]">
+          <nav
+            aria-label={breadcrumbAriaLabel}
+            data-testid="breadcrumb"
+            className="mb-[12px]"
+          >
+            <ol className="m-[0px]! flex list-none flex-wrap items-center gap-[8px] p-[0px]! text-[13px] text-fg-secondary">
+              <li>
+                <IntentLink
+                  href="/"
+                  data-slot="link"
+                  className="inline-flex min-h-[44px] items-center rounded-[4px] text-fg-secondary no-underline hover:text-fg-primary hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:min-h-[24px] lg:min-h-0"
+                >
+                  {tNav('home')}
+                </IntentLink>
+              </li>
+              <li aria-hidden="true" className="text-fg-muted">
+                /
+              </li>
+              <li aria-current="page" className="font-semibold text-fg-primary">
+                {breadcrumbLabel}
+              </li>
+            </ol>
+          </nav>
           <div className="grid grid-cols-1 items-center gap-[24px] lg:grid-cols-12">
             <div className="lg:col-span-8">
               <Badge variant="brand" className="mb-[12px] px-[12px] py-[4px]">
@@ -225,12 +252,22 @@ export default async function AboutUsPage({
                 {t('aboutHeroDesc')}
               </p>
               <div className="flex flex-wrap gap-[8px]">
-                <Button variant="primary" wrap asChild>
+                <Button
+                  variant="primary"
+                  wrap
+                  asChild
+                  className="min-h-[44px] sm:min-h-10"
+                >
                   <IntentLink href="/smartphones">
                     {t('aboutBtnCatalog')}
                   </IntentLink>
                 </Button>
-                <Button variant="outline" wrap asChild>
+                <Button
+                  variant="outline"
+                  wrap
+                  asChild
+                  className="min-h-[44px] sm:min-h-10"
+                >
                   <IntentLink href="/developers">
                     {t('aboutBtnDevs')}
                   </IntentLink>
@@ -305,7 +342,7 @@ export default async function AboutUsPage({
                       <IntentLink
                         data-slot="link"
                         href={href}
-                        className={`text-[14px] font-semibold ${accentClass} no-underline hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring`}
+                        className={`inline-flex min-h-[44px] items-center rounded-[4px] text-[14px] font-semibold ${accentClass} no-underline hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:min-h-[24px]`}
                       >
                         {linkLabel}
                       </IntentLink>
@@ -369,7 +406,7 @@ export default async function AboutUsPage({
                       variant={variant}
                       wrap
                       asChild
-                      className="justify-start text-left"
+                      className="min-h-[44px] justify-start text-left sm:min-h-10"
                     >
                       <IntentLink href={href}>{label}</IntentLink>
                     </Button>

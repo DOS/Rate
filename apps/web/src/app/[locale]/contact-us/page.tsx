@@ -1,10 +1,12 @@
 import type { Metadata } from 'next';
 import StaticPageJsonLd from '@/components/seo/StaticPageJsonLd';
 import {
+  SITE_URL,
   buildRobotsMetadata,
   defaultTwitterCard,
   pageOpenGraph,
 } from '@/lib/seo';
+import { STATIC_PAGE_LAST_MODIFIED } from '@/lib/static-page-lastmod';
 import { normalizeRateLocale } from '@/lib/rate-i18n';
 import { getTranslations, setRequestLocale } from 'next-intl/server';
 import { IntentLink } from '@/components/elementary/IntentLink';
@@ -93,12 +95,16 @@ export default async function ContactUsPage({
 }) {
   const { locale } = await params;
   setRequestLocale(locale);
-  const [products, merchants, t, tFooterLinks] = await Promise.all([
+  const [products, merchants, t, tFooterLinks, tNav] = await Promise.all([
     loadContactHeroProducts(),
     getCachedMerchantsList(),
     getTranslations({ locale, namespace: 'staticPages' }),
     getTranslations({ locale, namespace: 'rate.footer.links' }),
+    getTranslations({ locale, namespace: 'rate.nav' }),
   ]);
+  const breadcrumbAriaLabel =
+    normalizeRateLocale(locale) === 'vi' ? 'Đường dẫn' : 'Breadcrumb';
+  const breadcrumbLabel = tFooterLinks('contact');
 
   const supportCards: readonly ContactCardItem[] = [
     {
@@ -163,10 +169,39 @@ export default async function ContactUsPage({
           titleKey="contactSeoTitle"
           descriptionKey="contactSeoDesc"
           breadcrumb
-          breadcrumbLabel={tFooterLinks('contact')}
+          breadcrumbLabel={breadcrumbLabel}
+          dateModified={STATIC_PAGE_LAST_MODIFIED['/contact-us']}
+          speakableSelectors={['h1', '.hero-banner p']}
+          mainEntityId={`${SITE_URL}/#organization`}
         />
         <section className="hero-banner rate-surface-dark rate-ink-on-dark border-b-[1px] border-solid border-border-subtle py-[48px]! text-fg-primary sm:py-[60px]!">
           <div className="mx-auto w-full max-w-[1320px] px-[12px] sm:px-[16px]">
+            <nav
+              aria-label={breadcrumbAriaLabel}
+              data-testid="breadcrumb"
+              className="mb-[12px]"
+            >
+              <ol className="m-[0px]! flex list-none flex-wrap items-center gap-[8px] p-[0px]! text-[13px] text-fg-secondary">
+                <li>
+                  <IntentLink
+                    href="/"
+                    data-slot="link"
+                    className="inline-flex min-h-[44px] items-center rounded-[4px] text-fg-secondary no-underline hover:text-fg-primary hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:min-h-[24px] lg:min-h-0"
+                  >
+                    {tNav('home')}
+                  </IntentLink>
+                </li>
+                <li aria-hidden="true" className="text-fg-muted">
+                  /
+                </li>
+                <li
+                  aria-current="page"
+                  className="font-semibold text-fg-primary"
+                >
+                  {breadcrumbLabel}
+                </li>
+              </ol>
+            </nav>
             <div className="mx-auto mb-[24px] max-w-[900px] text-center">
               <Badge variant="brand" className="mb-[12px] px-[12px] py-[4px]">
                 <TrustPageIcon
@@ -226,7 +261,13 @@ export default async function ContactUsPage({
                             external,
                             iconName: actionIconName,
                           }) => (
-                            <Button key={href} variant={variant} wrap asChild>
+                            <Button
+                              key={href}
+                              variant={variant}
+                              wrap
+                              asChild
+                              className="min-h-[44px] sm:min-h-10"
+                            >
                               {external ? (
                                 <a
                                   href={href}
@@ -291,7 +332,12 @@ export default async function ContactUsPage({
                     </div>
                   </div>
                   <div className="shrink-0">
-                    <Button variant="primary" wrap asChild>
+                    <Button
+                      variant="primary"
+                      wrap
+                      asChild
+                      className="min-h-[44px] sm:min-h-10"
+                    >
                       <IntentLink href="/faq">
                         {t('contactFooterFaqBtn')}
                       </IntentLink>
