@@ -219,4 +219,53 @@ describe('@repo/shared-data product-origin-attestation golden vectors (DOS/Rate#
       'PII_FIELD_NOT_ALLOWED'
     );
   });
+
+  it('evaluates long pathological whitespace and percent inputs in linear time (ReDoS regression)', () => {
+    const startMs = performance.now();
+
+    // Non-control long inputs targeting email ('%') and labeled CCCD/IMEI (' ') scanners
+    assertZeroPiiEvidence({ holderName: `${'%'.repeat(5000)}X` });
+    assertZeroPiiEvidence({ holderName: `CCCD${' '.repeat(5000)}X` });
+    assertZeroPiiEvidence({ holderName: `IMEI${' '.repeat(5000)}X` });
+
+    // Control-char '\t'.repeat(5000) inputs fail closed immediately with PII_VALUE_NOT_ALLOWED
+    for (const payload of [
+      `CCCD${'\t'.repeat(5000)}X`,
+      `IMEI${'\t'.repeat(5000)}X`,
+      `${'\t'.repeat(5000)}`,
+    ]) {
+      assert.throws(
+        () => assertZeroPiiEvidence({ holderName: payload }),
+        (err: unknown) =>
+          err instanceof OriginAttestationValidationError &&
+          err.code === 'PII_VALUE_NOT_ALLOWED'
+      );
+    }
+
+    // Confirm real labeled CCCD/IMEI and email values still reject after linear-time refactor
+    assert.throws(
+      () => assertZeroPiiEvidence({ holderName: 'cccd: cccd: 079095001234' }),
+      (err: unknown) =>
+        err instanceof OriginAttestationValidationError &&
+        err.code === 'PERSONAL_MST_CCCD_NOT_ALLOWED'
+    );
+    assert.throws(
+      () => assertZeroPiiEvidence({ holderName: 'IMEISV # 3569380356438091' }),
+      (err: unknown) =>
+        err instanceof OriginAttestationValidationError &&
+        err.code === 'PII_VALUE_NOT_ALLOWED'
+    );
+    assert.throws(
+      () => assertZeroPiiEvidence({ holderName: 'info@brand.co.vn' }),
+      (err: unknown) =>
+        err instanceof OriginAttestationValidationError &&
+        err.code === 'PII_VALUE_NOT_ALLOWED'
+    );
+
+    const elapsedMs = performance.now() - startMs;
+    assert.ok(
+      elapsedMs < 500,
+      `Expected linear-time PII checks (<500ms), took ${elapsedMs.toFixed(1)}ms`
+    );
+  });
 });
