@@ -158,6 +158,7 @@ import { Button, buttonVariants } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
+import { cn } from '@/lib/utils';
 
 // Reads searchParams, so it renders per request. The [locale] layout's
 // generateStaticParams would otherwise make it static, and the searchParams
@@ -1929,10 +1930,13 @@ export async function CategoryCatalogContent({
                           <details className="rate-export-menu ml-auto">
                             <summary
                               data-slot="button"
-                              className={buttonVariants({
-                                variant: 'outline',
-                                size: 'sm',
-                              })}
+                              className={cn(
+                                buttonVariants({
+                                  variant: 'outline',
+                                  size: 'sm',
+                                }),
+                                'min-h-[44px] sm:min-h-9'
+                              )}
                             >
                               <CatalogUiIcon
                                 name="download"

@@ -19,7 +19,9 @@ import HeroSearchInspector, {
   HERO_SEARCH_LISTBOX_HEADING_ID,
   HERO_SEARCH_LISTBOX_ID,
   heroSearchOptionId,
+  resolveHeroSearchSubmitAction,
 } from '@/components/home/HeroSearchInspector';
+import type { HeroProductSuggestion } from '@/lib/hero-products';
 import DeepInspectSsrFacade from '@/components/inspect/DeepInspectSsrFacade';
 import DeepInspectWorkspace from '@/components/inspect/DeepInspectWorkspace';
 import ExportMenu from '@/components/elementary/ExportMenu';
@@ -243,12 +245,14 @@ describe('Wave 103 Track B: Home & /inspect SEO/WCAG and ExportMenu touch target
       );
       assert.match(facadeHtml, /role="combobox"/);
       assert.match(facadeHtml, /aria-autocomplete="list"/);
+      assert.match(facadeHtml, /aria-haspopup="grid"/);
       assert.match(facadeHtml, /aria-expanded="false"/);
       assert.doesNotMatch(
         facadeHtml,
         /aria-controls=/,
         'closed combobox must not emit a dangling aria-controls reference'
       );
+      assert.doesNotMatch(facadeHtml, /role="listbox"|role="option"/);
       assert.match(facadeHtml, /min-h-\[44px\][^"]*sm:min-h-9/);
       assert.match(facadeHtml, /min-h-\[44px\][^"]*sm:min-h-10/);
     }
@@ -260,9 +264,184 @@ describe('Wave 103 Track B: Home & /inspect SEO/WCAG and ExportMenu touch target
     );
     assert.equal(heroSearchOptionId(2), 'hero-search-option-2');
 
+    // Render open Grid Popup Combobox with real product suggestions and verify ARIA hierarchy
+    const mockSuggestions: HeroProductSuggestion[] = [
+      {
+        id: 'mp-hero-1',
+        slug: 'iphone-16-pro-max',
+        name: 'iPhone 16 Pro Max',
+        brand: 'Apple',
+        model: 'iPhone 16 Pro Max',
+        model_key: 'apple-iphone-16-pro-max',
+        category_slug: 'smartphones',
+        key_specs: { chip: 'Apple A18 Pro', storage: '256GB' },
+        storage_gb: 256,
+        min_price: 28_990_000,
+        merchant_count: 3,
+        rating_score: 4.8,
+        average_rating: 4.8,
+        total_reviews: 120,
+      } as unknown as HeroProductSuggestion,
+      {
+        id: 'mp-hero-2',
+        slug: 'samsung-galaxy-s25-ultra',
+        name: 'Samsung Galaxy S25 Ultra',
+        brand: 'Samsung',
+        model: 'Galaxy S25 Ultra',
+        model_key: 'galaxy-s25',
+        category_slug: 'smartphones',
+        key_specs: { chip: 'Snapdragon 8 Elite', storage: '256GB' },
+        storage_gb: 256,
+        min_price: 27_990_000,
+        merchant_count: 2,
+        rating_score: 4.7,
+        average_rating: 4.7,
+        total_reviews: 95,
+      } as unknown as HeroProductSuggestion,
+    ];
+
+    const openGridHtml = renderToStaticMarkup(
+      React.createElement(
+        AppRouterContext.Provider,
+        { value: mockRouter },
+        React.createElement(
+          IntlProvider,
+          {
+            locale: 'en',
+            messages: RAW_MESSAGES.en,
+            timeZone: 'Asia/Ho_Chi_Minh',
+          },
+          React.createElement(HeroSearchInspector, {
+            initialProducts: mockSuggestions,
+            initialMerchants: [],
+            initialMode: 'search',
+            initialDropdownOpen: true,
+          })
+        )
+      )
+    );
+    assert.match(openGridHtml, /role="combobox"[^>]*aria-haspopup="grid"/);
+    assert.match(
+      openGridHtml,
+      /aria-expanded="true"[^>]*aria-controls="hero-search-suggestions-listbox"/
+    );
+    assert.match(
+      openGridHtml,
+      /id="hero-search-suggestions-listbox"[^>]*role="grid"[^>]*aria-labelledby="hero-search-suggestions-heading"/
+    );
+    assert.match(
+      openGridHtml,
+      /data-slot="list-group-item"[^>]*role="row"[^>]*aria-selected="false"/
+    );
+    assert.match(
+      openGridHtml,
+      /id="hero-search-option-0"[^>]*role="gridcell"[^>]*><a[^>]*href="\/smartphones\/iphone-16-pro-max"/
+    );
+    assert.match(
+      openGridHtml,
+      /id="hero-search-option-1"[^>]*role="gridcell"[^>]*><a[^>]*href="\/smartphones\/samsung-galaxy-s25-ultra"/
+    );
+    assert.equal(
+      (openGridHtml.match(/role="row"/g) ?? []).length,
+      2,
+      'open suggestions grid must render one role="row" per suggestion'
+    );
+    assert.equal(
+      (openGridHtml.match(/role="gridcell"/g) ?? []).length,
+      4,
+      'each suggestion row must expose two role="gridcell" children (product link cell + price/compare cell)'
+    );
+    assert.doesNotMatch(
+      openGridHtml,
+      /role="listbox"|role="option"/,
+      'grid popup combobox must not emit role="listbox" or role="option"'
+    );
+    assert.doesNotMatch(
+      openGridHtml,
+      /<a[^>]*role="option"|<a[^>]*aria-selected=/,
+      'IntentLink inside gridcell must keep native link semantics without role="option" or aria-selected'
+    );
+
+    // Keyboard selection & Enter parity (DOS/Rate#4772):
+    // Active keyboard selection resolves BEFORE the empty-query fallback.
+    assert.deepEqual(
+      resolveHeroSearchSubmitAction({
+        query: '',
+        isListboxVisible: true,
+        activeIndex: 0,
+        filteredProducts: mockSuggestions,
+        activeCategorySlug: 'smartphones',
+        heroFilterHref: '/smartphones',
+      }),
+      { kind: 'navigate', href: '/smartphones/iphone-16-pro-max' },
+      'empty query + activeIndex >= 0 must navigate to the announced aria-activedescendant product'
+    );
+    assert.deepEqual(
+      resolveHeroSearchSubmitAction({
+        query: '   ',
+        isListboxVisible: true,
+        activeIndex: 1,
+        filteredProducts: mockSuggestions,
+        activeCategorySlug: 'smartphones',
+        heroFilterHref: '/smartphones',
+      }),
+      { kind: 'navigate', href: '/smartphones/samsung-galaxy-s25-ultra' }
+    );
+    assert.deepEqual(
+      resolveHeroSearchSubmitAction({
+        query: '',
+        isListboxVisible: true,
+        activeIndex: -1,
+        filteredProducts: mockSuggestions,
+        activeCategorySlug: 'smartphones',
+        heroFilterHref: '/smartphones',
+      }),
+      { kind: 'navigate', href: '/smartphones' },
+      'empty query with no active selection falls back to heroFilterHref'
+    );
+    assert.deepEqual(
+      resolveHeroSearchSubmitAction({
+        query: '',
+        isListboxVisible: false,
+        activeIndex: 0,
+        filteredProducts: mockSuggestions,
+        activeCategorySlug: 'smartphones',
+        heroFilterHref: '/leaderboard',
+      }),
+      { kind: 'navigate', href: '/leaderboard' },
+      'closed popup ignores stale activeIndex and falls back to heroFilterHref'
+    );
+    assert.deepEqual(
+      resolveHeroSearchSubmitAction({
+        query: 'galaxy',
+        isListboxVisible: true,
+        activeIndex: -1,
+        filteredProducts: mockSuggestions,
+        activeCategorySlug: 'smartphones',
+        heroFilterHref: '/smartphones',
+      }),
+      { kind: 'navigate', href: '/smartphones?q=galaxy' }
+    );
+    assert.deepEqual(
+      resolveHeroSearchSubmitAction({
+        query: 'https://shopee.vn/item-i.123.456',
+        isListboxVisible: false,
+        activeIndex: -1,
+        filteredProducts: [],
+        activeCategorySlug: null,
+        heroFilterHref: '/leaderboard',
+      }),
+      { kind: 'inspect', query: 'https://shopee.vn/item-i.123.456' }
+    );
+
+    const facadeSrc = readSrc('components/home/HeroSearchSsrFacade.tsx');
+    assert.match(facadeSrc, /aria-haspopup="grid"/);
+    assert.doesNotMatch(facadeSrc, /role="listbox"|role="option"/);
+
     const inspectorSrc = readSrc('components/home/HeroSearchInspector.tsx');
     assert.match(inspectorSrc, /role="combobox"/);
     assert.match(inspectorSrc, /aria-autocomplete="list"/);
+    assert.match(inspectorSrc, /aria-haspopup="grid"/);
     assert.match(inspectorSrc, /aria-expanded=\{isListboxVisible\}/);
     assert.match(
       inspectorSrc,
@@ -271,19 +450,45 @@ describe('Wave 103 Track B: Home & /inspect SEO/WCAG and ExportMenu touch target
     assert.match(inspectorSrc, /aria-activedescendant=\{activeOptionId\}/);
     assert.match(
       inspectorSrc,
-      /<ListGroup[\s\S]*?id=\{HERO_SEARCH_LISTBOX_ID\}[\s\S]*?role="listbox"[\s\S]*?aria-labelledby=\{HERO_SEARCH_LISTBOX_HEADING_ID\}/
+      /<ListGroup[\s\S]*?id=\{HERO_SEARCH_LISTBOX_ID\}[\s\S]*?role="grid"[\s\S]*?aria-labelledby=\{HERO_SEARCH_LISTBOX_HEADING_ID\}/
     );
-    assert.match(inspectorSrc, /<ListGroupItem[\s\S]*?role="none"/);
     assert.match(
       inspectorSrc,
-      /<IntentLink[\s\S]*?id=\{heroSearchOptionId\(idx\)\}[\s\S]*?role="option"[\s\S]*?aria-selected=\{idx === activeIndex\}/
+      /<ListGroupItem[\s\S]*?role="row"[\s\S]*?aria-selected=\{idx === activeIndex\}/
     );
+    assert.match(
+      inspectorSrc,
+      /<div[\s\S]*?id=\{heroSearchOptionId\(idx\)\}[\s\S]*?role="gridcell"[\s\S]*?<IntentLink/
+    );
+    assert.match(
+      inspectorSrc,
+      /<div[\s\S]*?role="gridcell"[\s\S]*?className="ml-auto flex shrink-0 items-center gap-\[8px\]"/
+    );
+    assert.doesNotMatch(inspectorSrc, /role="listbox"|role="option"/);
     assert.match(inspectorSrc, /h-\[44px\] w-\[44px\] sm:h-9 sm:w-9/);
 
     const panelSrc = readSrc('components/home/HeroInspectPanel.tsx');
     assert.match(panelSrc, /h-\[44px\] w-\[44px\] sm:h-9 sm:w-9/);
     assert.match(panelSrc, /min-h-\[44px\] sm:min-h-10/);
     assert.match(panelSrc, /min-h-\[44px\] sm:min-h-9/);
+  });
+
+  it('mirrors ExportMenu 44px mobile touch target on smartphones and JReviews SSR facades (DOS/Rate#4772)', () => {
+    const smartphonesPageSrc = readSrc('app/[locale]/smartphones/page.tsx');
+    assert.match(
+      smartphonesPageSrc,
+      /<details className="rate-export-menu ml-auto">[\s\S]*?<summary[\s\S]*?buttonVariants\(\{[\s\S]*?variant:\s*'outline',[\s\S]*?size:\s*'sm',?[\s\S]*?\}\),[\s\S]*?'min-h-\[44px\] sm:min-h-9'[\s\S]*?>/,
+      'smartphones/page.tsx static ExportMenu <summary> facade must mirror min-h-[44px] sm:min-h-9'
+    );
+
+    const jreviewsFacadeSrc = readSrc(
+      'components/reviews/JReviewsSsrFacade.tsx'
+    );
+    assert.match(
+      jreviewsFacadeSrc,
+      /<details className="rate-export-menu">[\s\S]*?<summary[\s\S]*?buttonVariants\(\{ variant: 'outline', size: 'sm' \}\),[\s\S]*?'min-h-\[44px\] sm:min-h-9'[\s\S]*?>/,
+      'JReviewsSsrFacade.tsx static ExportMenu <summary> facade must mirror min-h-[44px] sm:min-h-9'
+    );
   });
 
   it('renders /inspect visible breadcrumb, offers table caption & th[scope=row], tab/tabpanel ARIA, camera aria-expanded, and 44px ExportMenu touch targets across SSR facade and workspace', () => {
