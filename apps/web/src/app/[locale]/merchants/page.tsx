@@ -524,7 +524,7 @@ export default async function MerchantsDirectoryPage({
                   <IntentLink
                     href="/"
                     data-slot="link"
-                    className="inline-flex min-h-[44px] items-center text-fg-secondary no-underline hover:text-fg-primary hover:underline sm:min-h-0"
+                    className="inline-flex min-h-[44px] items-center text-fg-secondary no-underline hover:text-fg-primary hover:underline sm:min-h-[24px] lg:min-h-0"
                   >
                     {t('breadcrumbHome')}
                   </IntentLink>
