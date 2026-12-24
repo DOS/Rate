@@ -876,8 +876,9 @@ async function main() {
       );
       assert.ok(
         heroMarkup.includes('min-h-[44px]') &&
-          heroMarkup.includes('sm:min-h-0'),
-        `${locale}: catalog hero breadcrumb link must enforce 44px mobile touch target with sm:min-h-0`
+          heroMarkup.includes('sm:min-h-[24px]') &&
+          heroMarkup.includes('lg:min-h-0'),
+        `${locale}: catalog hero breadcrumb link must enforce 44px mobile and 24px tablet touch targets with lg:min-h-0`
       );
       assert.ok(
         heroMarkup.includes('<ol class="m-[0px]!'),

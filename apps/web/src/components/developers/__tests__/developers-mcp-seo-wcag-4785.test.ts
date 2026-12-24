@@ -125,6 +125,10 @@ describe('/developers & /mcp SEO, Speakable, WCAG 2.2 AA, and live region (DOS/R
     assert.match(nav, /aria-label=\{policyCopy\.breadcrumbAriaLabel\}/);
     assert.match(nav, /<ol\b/);
     assert.match(nav, /<IntentLink[\s\S]*?href="\/"/);
+    assert.match(
+      nav,
+      /className="inline-flex min-h-\[44px\] items-center[^"]*sm:min-h-\[24px\] lg:min-h-0"/
+    );
     assert.match(nav, /\{tNav\('home'\)\}/);
     assert.match(nav, /aria-current="page"/);
     assert.match(nav, /\{tNav\('developers'\)\}/);
@@ -201,6 +205,10 @@ describe('/developers & /mcp SEO, Speakable, WCAG 2.2 AA, and live region (DOS/R
     assert.match(nav, /aria-label=\{copy\.breadcrumbAriaLabel\}/);
     assert.match(nav, /<ol\b/);
     assert.match(nav, /<IntentLink[\s\S]*?href="\/"/);
+    assert.match(
+      nav,
+      /className="inline-flex min-h-\[44px\] items-center[^"]*sm:min-h-\[24px\] lg:min-h-0"/
+    );
     assert.match(nav, /\{tNav\('home'\)\}/);
     assert.match(nav, /aria-current="page"/);
     assert.match(nav, /\{copy\.breadcrumbMcp\}/);

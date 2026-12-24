@@ -239,9 +239,9 @@ describe('Wave 105: /businesses, /businesses/[slug], and /categories Speakable, 
         assert.match(
           html,
           new RegExp(
-            `<a[^>]*href="/"[^>]*class="[^"]*inline-flex min-h-\\[44px\\] items-center[^"]*sm:min-h-0[^"]*"[^>]*>${expected.home}</a>`
+            `<a[^>]*href="/"[^>]*class="[^"]*inline-flex min-h-\\[44px\\] items-center[^"]*sm:min-h-\\[24px\\] lg:min-h-0[^"]*"[^>]*>${expected.home}</a>`
           ),
-          `/businesses (${locale}): home breadcrumb link must meet 44px mobile touch target with sm:min-h-0`
+          `/businesses (${locale}): home breadcrumb link must meet 44px mobile and 24px tablet touch targets with lg:min-h-0`
         );
         assert.match(
           html,
@@ -429,11 +429,11 @@ describe('Wave 105: /businesses, /businesses/[slug], and /categories Speakable, 
       );
       assert.match(
         html,
-        /<a[^>]*href="\/"[^>]*class="[^"]*inline-flex min-h-\[44px\] items-center[^"]*sm:min-h-0[^"]*"[^>]*>Home<\/a>/
+        /<a[^>]*href="\/"[^>]*class="[^"]*inline-flex min-h-\[44px\] items-center[^"]*sm:min-h-\[24px\] lg:min-h-0[^"]*"[^>]*>Home<\/a>/
       );
       assert.match(
         html,
-        /<a[^>]*href="\/businesses"[^>]*class="[^"]*inline-flex min-h-\[44px\] items-center[^"]*sm:min-h-0[^"]*"[^>]*>Business Directory<\/a>/
+        /<a[^>]*href="\/businesses"[^>]*class="[^"]*inline-flex min-h-\[44px\] items-center[^"]*sm:min-h-\[24px\] lg:min-h-0[^"]*"[^>]*>Business Directory<\/a>/
       );
       assert.match(
         html,
@@ -632,12 +632,12 @@ describe('Wave 105: /businesses, /businesses/[slug], and /categories Speakable, 
 
         assert.match(
           html,
-          /<a[^>]*href="\/"[^>]*class="[^"]*inline-flex min-h-\[44px\] items-center[^"]*sm:min-h-0[^"]*"/
+          /<a[^>]*href="\/"[^>]*class="[^"]*inline-flex min-h-\[44px\] items-center[^"]*sm:min-h-\[24px\] lg:min-h-0[^"]*"/
         );
         assert.doesNotMatch(
           html,
-          /min-h-\[24px\]/,
-          `/categories (${locale}): must not leave legacy min-h-[24px] breadcrumb touch target`
+          /<a[^>]*href="\/"[^>]*class="(?:[^"]*\s)?(?:min-h-\[24px\]|sm:min-h-0)(?=[\s"])/,
+          `/categories (${locale}): must not leave unprefixed min-h-[24px] or sm:min-h-0 on breadcrumb touch target`
         );
         assert.match(html, /data-testid="categories-hero-subtitle"/);
 
