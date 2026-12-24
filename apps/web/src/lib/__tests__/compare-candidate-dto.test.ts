@@ -16,7 +16,11 @@ import {
   scoreMasterProductForLeaderboard,
 } from '../leaderboard-engine';
 import { pickClientMessages } from '../client-messages';
-import { pickCompareClientMessages } from '../../components/compare/CompareMessages';
+import {
+  COMPARE_SERVER_ONLY_KEYS,
+  COMPARE_VERSUS_ONLY_KEYS,
+  pickCompareClientMessages,
+} from '../../components/compare/CompareMessages';
 import { mergeCompareMessages } from '../../components/compare/CompareMessagesProvider';
 import {
   pickCompareCategoryDefaults,
@@ -347,7 +351,46 @@ describe('compare-candidate-dto & CompareMessages delta (DOS/Rate#4625)', () => 
     );
   });
 
-  it('omits CLIENT_MESSAGE_SCOPES.shared from CompareMessages delta and merges back identically across vi/en', () => {
+  it('omits shared + server-only keys on versus mode and also prunes versus-only keys on hub mode across vi/en (DOS/Rate#4625, #4804)', () => {
+    const hubClientSources = [
+      'components/compare/CompareWorkspace.tsx',
+      'components/compare/CompareHubSsrFacade.tsx',
+      'components/compare/UseCaseWeightBar.tsx',
+    ].map((rel) => readFileSync(join(webSrcDir, rel), 'utf8'));
+    const versusClientSources = [
+      ...hubClientSources,
+      'components/compare/VersusInteractiveScoreboard.tsx',
+      'components/compare/VersusScoreboardSsrFacade.tsx',
+      'components/compare/VersusMatchupSwitcher.tsx',
+      'lib/versus-verdict.ts',
+    ].map((rel) =>
+      typeof rel === 'string' && !rel.includes('\n')
+        ? readFileSync(join(webSrcDir, rel), 'utf8')
+        : rel
+    );
+
+    // Static scan: zero pruned key may be read by any client component on its route.
+    for (const key of COMPARE_SERVER_ONLY_KEYS) {
+      const re = new RegExp(`['"\`]${key}['"\`]`);
+      for (const src of versusClientSources) {
+        assert.equal(
+          re.test(src),
+          false,
+          `COMPARE_SERVER_ONLY_KEYS contains ${key} which is referenced by a compare client component`
+        );
+      }
+    }
+    for (const key of COMPARE_VERSUS_ONLY_KEYS) {
+      const re = new RegExp(`['"\`]${key}['"\`]`);
+      for (const src of hubClientSources) {
+        assert.equal(
+          re.test(src),
+          false,
+          `COMPARE_VERSUS_ONLY_KEYS contains ${key} which is referenced by a /compare hub component`
+        );
+      }
+    }
+
     for (const locale of ['vi', 'en'] as const) {
       const fullLocaleMessages = RAW_MESSAGES[locale];
       const sharedMsgs = pickClientMessages(fullLocaleMessages, 'shared');
@@ -355,50 +398,97 @@ describe('compare-candidate-dto & CompareMessages delta (DOS/Rate#4625)', () => 
         fullLocaleMessages,
         'compare'
       );
-      const deltaCompareMsgs = pickCompareClientMessages(fullLocaleMessages);
+      const legacyCompareNs = legacyCompareMsgs.compare as Record<
+        string,
+        unknown
+      >;
+      const versusDelta = pickCompareClientMessages(fullLocaleMessages);
+      const hubDelta = pickCompareClientMessages(fullLocaleMessages, {
+        mode: 'hub',
+      });
 
-      for (const sharedNs of [
-        'rate',
-        'errors',
-        'watchlist',
-        'deals',
-        'starRating',
-      ]) {
-        assert.equal(
-          Object.hasOwn(deltaCompareMsgs, sharedNs),
-          false,
-          `pickCompareClientMessages must omit shared "${sharedNs}" namespace (${locale})`
-        );
-      }
+      for (const [modeName, delta] of [
+        ['versus', versusDelta],
+        ['hub', hubDelta],
+      ] as const) {
+        for (const sharedNs of [
+          'rate',
+          'errors',
+          'watchlist',
+          'deals',
+          'starRating',
+        ]) {
+          assert.equal(
+            Object.hasOwn(delta, sharedNs),
+            false,
+            `pickCompareClientMessages(${modeName}) must omit shared "${sharedNs}" namespace (${locale})`
+          );
+        }
 
-      const deltaCompare = deltaCompareMsgs.compare as Record<string, unknown>;
-      assert.ok(deltaCompare && Object.keys(deltaCompare).length > 50);
-      for (const key of Object.keys(deltaCompare)) {
-        assert.equal(
-          key.startsWith('tray') || key.startsWith('quickToggle'),
-          false,
-          `pickCompareClientMessages must omit shared compare.${key} (${locale})`
-        );
+        const deltaCompare = delta.compare as Record<string, unknown>;
+        assert.ok(deltaCompare && Object.keys(deltaCompare).length > 50);
+        for (const key of Object.keys(deltaCompare)) {
+          assert.equal(
+            key.startsWith('tray') || key.startsWith('quickToggle'),
+            false,
+            `pickCompareClientMessages(${modeName}) must omit shared compare.${key} (${locale})`
+          );
+          assert.equal(
+            COMPARE_SERVER_ONLY_KEYS.has(key),
+            false,
+            `pickCompareClientMessages(${modeName}) must omit server-only compare.${key} (${locale})`
+          );
+          if (modeName === 'hub') {
+            assert.equal(
+              COMPARE_VERSUS_ONLY_KEYS.has(key),
+              false,
+              `pickCompareClientMessages(hub) must omit versus-only compare.${key} (${locale})`
+            );
+          }
+        }
+
+        const merged = mergeCompareMessages(sharedMsgs, delta);
+        const mergedCompare = merged.compare as Record<string, unknown>;
+        const omittedSet =
+          modeName === 'hub'
+            ? new Set([
+                ...COMPARE_SERVER_ONLY_KEYS,
+                ...COMPARE_VERSUS_ONLY_KEYS,
+              ])
+            : COMPARE_SERVER_ONLY_KEYS;
+        for (const [k, v] of Object.entries(legacyCompareNs)) {
+          if (omittedSet.has(k)) {
+            assert.equal(
+              Object.hasOwn(mergedCompare, k),
+              false,
+              `${locale}/${modeName}: omitted compare.${k} must stay off client`
+            );
+          } else {
+            assert.deepEqual(
+              mergedCompare[k],
+              v,
+              `${locale}/${modeName}: active client key compare.${k} must match legacy`
+            );
+          }
+        }
       }
 
       const legacyBytes = Buffer.byteLength(
         JSON.stringify(legacyCompareMsgs),
         'utf8'
       );
-      const deltaBytes = Buffer.byteLength(
-        JSON.stringify(deltaCompareMsgs),
+      const versusBytes = Buffer.byteLength(
+        JSON.stringify(versusDelta),
         'utf8'
       );
+      const hubBytes = Buffer.byteLength(JSON.stringify(hubDelta), 'utf8');
       assert.ok(
-        legacyBytes - deltaBytes >= 5_000,
-        `CompareMessages delta (${deltaBytes}B) must save >=5KB vs legacy ClientMessages (${legacyBytes}B) (${locale})`
+        legacyBytes - versusBytes >= (locale === 'vi' ? 8_000 : 7_500),
+        `CompareMessages versus delta (${versusBytes}B) must save >= ${locale === 'vi' ? '8' : '7.5'} KB vs legacy (${legacyBytes}B) (${locale})`
       );
-
-      const merged = mergeCompareMessages(sharedMsgs, deltaCompareMsgs);
-      assert.deepEqual(
-        merged,
-        legacyCompareMsgs,
-        `mergeCompareMessages(shared, delta) must preserve exact key parity with pickClientMessages('compare') (${locale})`
+      assert.ok(
+        versusBytes - hubBytes >= (locale === 'vi' ? 3_500 : 3_000),
+        `CompareMessages hub delta (${hubBytes}B) must save >= ${locale === 'vi' ? '3.5' : '3.0'} KB vs versus delta (${versusBytes}B) (${locale})`
       );
     }
   });
@@ -458,8 +548,8 @@ describe('compare-candidate-dto & CompareMessages delta (DOS/Rate#4625)', () => 
     );
     assert.match(
       comparePageSrc,
-      /<CompareMessages>/,
-      'compare/page.tsx must wrap content in delta <CompareMessages>'
+      /<CompareMessages\s+mode="hub">/,
+      'compare/page.tsx must wrap content in hub-scoped delta <CompareMessages mode="hub">'
     );
     assert.doesNotMatch(
       comparePageSrc,

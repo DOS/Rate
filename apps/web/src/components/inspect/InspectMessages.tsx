@@ -179,17 +179,52 @@ function subtractSharedMessages(
   return out;
 }
 
+// Verified server-only (SEO metadata) and unused keys in `inspect` that are
+// never read by `DeepInspectWorkspace`, `DeepInspectSsrFacade`,
+// `OriginCodeVerifierPanel`, `OriginCatalogMatchCard`, or
+// `CameraBarcodeScannerModal` (DOS/Rate#4804).
+// Note: all 36 `priceVerdict` keys (11 `discountVerdictCopy` + 25 EU Omnibus
+// `o*` keys read by `formatOmnibusAuditCopy` in `DeepInspectWorkspace` and
+// `DeepInspectSsrFacade`), plus all `originCatalog*`, `originCatalogDosChain*`,
+// and `originImageError*` keys, are actively read on `/inspect` and preserved.
+export const INSPECT_SERVER_ONLY_KEYS: ReadonlySet<string> = new Set([
+  'metaTitle',
+  'metaDescription',
+  'sabotageLabel',
+  'totalAuditedLabel',
+  'originQrUrlProtocolLabel',
+]);
+
 /**
  * Picks ONLY the `/inspect` client message delta by subtracting
  * `CLIENT_MESSAGE_SCOPES.shared` (`rate.nav`, `rate.assistant`,
  * `errors.global`, `compare.*`, `deals.radarBadge*`, `watchlist.quickToggle*`,
- * `starRating`) already serialized by `LocaleLayout` (DOS/Rate#4626).
+ * `starRating`) already serialized by `LocaleLayout`, and omitting verified
+ * server-only/unused `inspect` keys (DOS/Rate#4626, DOS/Rate#4804).
  */
 export function pickInspectClientMessages(messages: Messages): Messages {
   if (!isPlainOrDelegatedRecord(messages)) return {};
   const picked = pickClientMessages(messages, 'inspect');
   const shared = pickClientMessages(messages, 'shared');
-  return subtractSharedMessages(picked, shared);
+  const delta = subtractSharedMessages(picked, shared);
+
+  const inspectProp = safeOwnProp(delta, 'inspect');
+  if (inspectProp.has && isPlainOrDelegatedRecord(inspectProp.value)) {
+    const prunedInspect: Messages = {};
+    let count = 0;
+    for (const [key, val] of safeOwnEntries(inspectProp.value)) {
+      if (INSPECT_SERVER_ONLY_KEYS.has(key)) continue;
+      setOwnProperty(prunedInspect, key, val);
+      count += 1;
+    }
+    if (count > 0) {
+      setOwnProperty(delta, 'inspect', prunedInspect);
+    } else {
+      delete delta.inspect;
+    }
+  }
+
+  return delta;
 }
 
 /**

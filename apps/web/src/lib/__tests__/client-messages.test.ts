@@ -6,8 +6,10 @@ import {
   CLIENT_MESSAGE_SCOPES,
   DEALS_SERVER_ONLY_KEYS,
   DEVELOPERS_CLIENT_KEYS,
+  HERO_PRICE_VERDICT_KEYS,
   LEADERBOARD_SERVER_ONLY_KEYS,
   MERCHANTS_DIRECTORY_CLIENT_KEYS,
+  REVIEWERS_SERVER_ONLY_KEYS,
   pickClientMessages,
   pickClientMessagesDelta,
 } from '../client-messages';
@@ -441,13 +443,21 @@ function main() {
     }
   }
 
-  // Verify no 'use client' file reads any server-only deals or leaderboard key.
+  // Verify no 'use client' file (nor deals-export.ts) reads any server-only
+  // deals, leaderboard, or reviewers key (DOS/Rate#4765, DOS/Rate#4804).
   for (const file of walk(srcDir)) {
     const src = readFileSync(file, 'utf8');
-    if (!/^['"]use client['"]/m.test(src)) continue;
-    const usesDeals = /useTranslations(?:<[^>]*>)?\(\s*['"]deals['"]/.test(src);
+    const isClient = /^['"]use client['"]/m.test(src);
+    const isDealsExport = file.endsWith('deals-export.ts');
+    if (!isClient && !isDealsExport) continue;
+    const usesDeals =
+      isDealsExport ||
+      /useTranslations(?:<[^>]*>)?\(\s*['"]deals['"]/.test(src);
     const usesLeaderboard =
+      isClient &&
       /useTranslations(?:<[^>]*>)?\(\s*['"]leaderboard['"]/.test(src);
+    const usesReviewers =
+      isClient && /useTranslations(?:<[^>]*>)?\(\s*['"]reviewers['"]/.test(src);
     if (usesDeals) {
       for (const key of DEALS_SERVER_ONLY_KEYS) {
         assert.equal(
@@ -465,6 +475,149 @@ function main() {
           `Client file ${file.slice(srcDir.length)} must not read server-only leaderboard.${key}`
         );
       }
+    }
+    if (usesReviewers) {
+      for (const key of REVIEWERS_SERVER_ONLY_KEYS) {
+        assert.equal(
+          new RegExp(`\\bt\\s*\\(\\s*['"]${key}['"]`).test(src),
+          false,
+          `Client file ${file.slice(srcDir.length)} must not read server-only reviewers.${key}`
+        );
+      }
+    }
+  }
+
+  // DOS/Rate#4804: verify expanded leaderboard, deals, contact, and reviewers
+  // delta pruning savings and 100% client key preservation across vi/en.
+  for (const [localeName, catalog] of [
+    ['en', en],
+    ['vi', vi],
+  ] as const) {
+    // Leaderboard: >= 2.5 KB namespace savings (server-only hero + ProductLeaderboardBadges + dead keys)
+    const lbLegacyNs = pickClientMessages(catalog, 'leaderboard')
+      .leaderboard as Record<string, unknown>;
+    const lbDeltaNs = pickClientMessagesDelta(catalog, 'leaderboard')
+      .leaderboard as Record<string, unknown>;
+    const lbSaved =
+      Buffer.byteLength(JSON.stringify(lbLegacyNs), 'utf8') -
+      Buffer.byteLength(JSON.stringify(lbDeltaNs), 'utf8');
+    assert.ok(
+      lbSaved >= (localeName === 'vi' ? 2_900 : 2_400),
+      `${localeName}/leaderboard: expected >= ${localeName === 'vi' ? '2.9' : '2.4'} KB namespace savings, got ${lbSaved} B`
+    );
+    for (const keptKey of [
+      'categoryTabsAria',
+      'categoryLoading',
+      'categoryLoadError',
+      'categoryRetry',
+      'hubViewFullBtn',
+    ]) {
+      assert.equal(
+        Object.hasOwn(lbDeltaNs, keptKey),
+        true,
+        `${localeName}/leaderboard: delta must preserve active client key ${keptKey}`
+      );
+    }
+
+    // Deals: >= 1.3 KB namespace savings beyond shared radarBadge*, while keeping deals-export & LiveCouponsSection keys
+    const dealsLegacyNs = pickClientMessages(catalog, 'deals').deals as Record<
+      string,
+      unknown
+    >;
+    const dealsDeltaNs = pickClientMessagesDelta(catalog, 'deals')
+      .deals as Record<string, unknown>;
+    const dealsSaved =
+      Buffer.byteLength(JSON.stringify(dealsLegacyNs), 'utf8') -
+      Buffer.byteLength(JSON.stringify(dealsDeltaNs), 'utf8');
+    assert.ok(
+      dealsSaved >= 1_500,
+      `${localeName}/deals: expected >= 1.5 KB namespace savings (shared radarBadge* + server-only/dead keys), got ${dealsSaved} B`
+    );
+    for (const exportKey of [
+      'radarMdHeader',
+      'radarMdMeta',
+      'radarMdGenuineTitle',
+      'radarMdGenuineTableHead',
+      'radarMdFakeTitle',
+      'radarMdFakeTableHead',
+      'radarMdSpreadTitle',
+      'radarMdSpreadTableHead',
+      'dealsMdHeader',
+      'dealsMdBudgetLine',
+      'dealsMdUrlLine',
+      'dealsMdTableHead',
+      'noScore',
+      'labNoScore',
+      'samePrice',
+      'couponsCopyBtn',
+      'couponsCopyAria',
+    ]) {
+      assert.equal(
+        Object.hasOwn(dealsDeltaNs, exportKey),
+        true,
+        `${localeName}/deals: delta must preserve deals-export / LiveCouponsSection key ${exportKey}`
+      );
+    }
+
+    // Contact: prune 25 PDP-only priceVerdict.o* keys while keeping all 11 HERO_PRICE_VERDICT_KEYS
+    const contactLegacy = pickClientMessages(catalog, 'contact');
+    const contactDelta = pickClientMessagesDelta(catalog, 'contact');
+    const contactPvLegacy = contactLegacy.priceVerdict as Record<
+      string,
+      unknown
+    >;
+    const contactPvDelta = contactDelta.priceVerdict as Record<string, unknown>;
+    const contactPvSaved =
+      Buffer.byteLength(JSON.stringify(contactPvLegacy), 'utf8') -
+      Buffer.byteLength(JSON.stringify(contactPvDelta), 'utf8');
+    assert.ok(
+      contactPvSaved >= (localeName === 'vi' ? 1_100 : 900),
+      `${localeName}/contact: expected >= ${localeName === 'vi' ? '1.1' : '0.9'} KB priceVerdict savings, got ${contactPvSaved} B`
+    );
+    assert.deepEqual(
+      Object.keys(contactPvDelta).sort(),
+      [...HERO_PRICE_VERDICT_KEYS].sort(),
+      `${localeName}/contact: priceVerdict delta must equal HERO_PRICE_VERDICT_KEYS`
+    );
+    assert.ok(
+      contactDelta.heroSearch &&
+        Object.keys(contactDelta.heroSearch as object).length > 0,
+      `${localeName}/contact: heroSearch must be preserved`
+    );
+    assert.ok(
+      contactDelta.staticPages &&
+        Object.hasOwn(
+          contactDelta.staticPages as Record<string, unknown>,
+          'quarantineOutcome'
+        ),
+      `${localeName}/contact: staticPages.quarantineOutcome must be preserved`
+    );
+
+    // Reviewers: prune 8 server-only meta* keys while keeping rank, identity, sourceKind, and all client keys
+    const revLegacyNs = pickClientMessages(catalog, 'reviewers')
+      .reviewers as Record<string, unknown>;
+    const revDeltaNs = pickClientMessagesDelta(catalog, 'reviewers')
+      .reviewers as Record<string, unknown>;
+    const revSaved =
+      Buffer.byteLength(JSON.stringify(revLegacyNs), 'utf8') -
+      Buffer.byteLength(JSON.stringify(revDeltaNs), 'utf8');
+    assert.ok(
+      revSaved >= (localeName === 'vi' ? 750 : 650),
+      `${localeName}/reviewers: expected >= ${localeName === 'vi' ? '750' : '650'} B savings, got ${revSaved} B`
+    );
+    for (const metaKey of REVIEWERS_SERVER_ONLY_KEYS) {
+      assert.equal(
+        Object.hasOwn(revDeltaNs, metaKey),
+        false,
+        `${localeName}/reviewers: server-only key ${metaKey} must be omitted`
+      );
+    }
+    for (const dynKey of ['rank', 'identity', 'sourceKind']) {
+      assert.equal(
+        Object.hasOwn(revDeltaNs, dynKey),
+        true,
+        `${localeName}/reviewers: dynamic nested key ${dynKey} must be preserved`
+      );
     }
   }
 
