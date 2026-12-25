@@ -933,10 +933,16 @@ async function main() {
         `${locale}: CollectionPage must include non-empty description`
       );
       assert.deepEqual(collectionPageNode.isPartOf, {
+        '@type': 'WebSite',
         '@id': 'https://rate.vn/#website',
+        name: 'Rate',
+        url: 'https://rate.vn',
       });
       assert.deepEqual(collectionPageNode.publisher, {
+        '@type': 'Organization',
         '@id': 'https://rate.vn/#organization',
+        name: 'Rate',
+        url: 'https://rate.vn',
       });
       assert.deepEqual(collectionPageNode.speakable, {
         '@type': 'SpeakableSpecification',

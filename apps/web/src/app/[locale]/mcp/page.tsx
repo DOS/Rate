@@ -24,6 +24,8 @@ import { EMPTY_RATE_PLATFORM_STATS } from '@/lib/rate-api';
 import { normalizeRateLocale, type SupportedRateLocale } from '@/lib/rate-i18n';
 import {
   SITE_URL,
+  buildRateOrganizationRef,
+  buildRateWebSiteRef,
   buildSpeakableSpecification,
   defaultTwitterCard,
   pageOpenGraph,
@@ -357,8 +359,8 @@ function buildMcpPageJsonLd(
         name: copy.seoTitle,
         description: copy.seoDescription,
         inLanguage: lang,
-        isPartOf: { '@id': `${SITE_URL}/#website` },
-        publisher: { '@id': `${SITE_URL}/#organization` },
+        isPartOf: buildRateWebSiteRef(),
+        publisher: buildRateOrganizationRef(),
         breadcrumb: { '@id': `${CANONICAL_MCP_PAGE_URL}#breadcrumb` },
         mainEntity: { '@id': `${CANONICAL_MCP_PAGE_URL}#mcp-server` },
         ...(speakable ? { speakable } : {}),
@@ -372,7 +374,7 @@ function buildMcpPageJsonLd(
         url: CANONICAL_MCP_ENDPOINT,
         documentation: CANONICAL_MCP_PAGE_URL,
         sameAs: [...new Set(MCP_PAGE_SAME_AS_URLS)],
-        provider: { '@id': `${SITE_URL}/#organization` },
+        provider: buildRateOrganizationRef(),
         termsOfService: `${SITE_URL}/terms`,
       },
     ],

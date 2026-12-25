@@ -650,6 +650,18 @@ describe('Wave 105: /businesses, /businesses/[slug], and /categories Speakable, 
           `/categories (${locale}): missing CollectionPage`
         );
         assert.equal(collection.url, `${SITE_URL}/categories`);
+        assert.deepEqual(collection.isPartOf, {
+          '@type': 'WebSite',
+          '@id': `${SITE_URL}/#website`,
+          name: 'Rate',
+          url: SITE_URL,
+        });
+        assert.deepEqual(collection.publisher, {
+          '@type': 'Organization',
+          '@id': `${SITE_URL}/#organization`,
+          name: 'Rate',
+          url: SITE_URL,
+        });
         assert.deepEqual(collection.speakable, {
           '@type': 'SpeakableSpecification',
           cssSelector: ['h1', '[data-testid="categories-hero-subtitle"]'],

@@ -2081,11 +2081,51 @@ export interface DatasetJsonLdInput {
   readonly licenseUrl?: string | null;
 }
 
-export interface DatasetOrganizationRef {
+export interface RateOrganizationRef {
   readonly '@type': 'Organization';
   readonly '@id': string;
   readonly name: 'Rate';
   readonly url: string;
+}
+
+export type DatasetOrganizationRef = RateOrganizationRef;
+
+export interface RateWebSiteRef {
+  readonly '@type': 'WebSite';
+  readonly '@id': string;
+  readonly name: 'Rate';
+  readonly url: string;
+}
+
+export type SiteEntityRef =
+  RateOrganizationRef | RateWebSiteRef | { readonly '@id': string };
+
+export function buildRateOrganizationRef(): RateOrganizationRef {
+  return {
+    '@type': 'Organization',
+    '@id': `${SITE_URL}/#organization`,
+    name: 'Rate',
+    url: SITE_URL,
+  };
+}
+
+export function buildRateWebSiteRef(): RateWebSiteRef {
+  return {
+    '@type': 'WebSite',
+    '@id': `${SITE_URL}/#website`,
+    name: 'Rate',
+    url: SITE_URL,
+  };
+}
+
+function resolveSiteEntityRef(entityId: string): SiteEntityRef {
+  if (entityId === `${SITE_URL}/#organization`) {
+    return buildRateOrganizationRef();
+  }
+  if (entityId === `${SITE_URL}/#website`) {
+    return buildRateWebSiteRef();
+  }
+  return { '@id': entityId };
 }
 
 export interface DatasetJsonLdNode {
@@ -2181,8 +2221,6 @@ export function buildDatasetJsonLd(
   const license =
     sanitizePublicHttpsUrl(rawLicenseUrl) ?? RATE_OPEN_CORE_LICENSE_URL;
 
-  const organizationId = `${SITE_URL}/#organization`;
-
   return {
     '@type': 'Dataset',
     '@id': `${url}#dataset`,
@@ -2190,18 +2228,8 @@ export function buildDatasetJsonLd(
     name,
     description,
     inLanguage,
-    creator: {
-      '@type': 'Organization',
-      '@id': organizationId,
-      name: 'Rate',
-      url: SITE_URL,
-    },
-    publisher: {
-      '@type': 'Organization',
-      '@id': organizationId,
-      name: 'Rate',
-      url: SITE_URL,
-    },
+    creator: buildRateOrganizationRef(),
+    publisher: buildRateOrganizationRef(),
     isAccessibleForFree: true,
     license,
     spatialCoverage: {
@@ -2293,24 +2321,24 @@ interface StaticPageJsonLdBaseNode {
   readonly name: string;
   readonly description: string;
   readonly inLanguage: SupportedSeoLocale;
-  readonly isPartOf: { readonly '@id': string };
-  readonly publisher: { readonly '@id': string };
+  readonly isPartOf: RateWebSiteRef;
+  readonly publisher: RateOrganizationRef;
   readonly breadcrumb?: { readonly '@id': string };
   readonly dateModified?: string;
   readonly speakable?: SpeakableSpecificationNode;
 }
 
 /**
- * JSON-LD for a static or utility page (DOS/Rate#2254, #4504): a `WebPage` (or its `AboutPage`,
- * `ContactPage`, `CollectionPage` or `FAQPage` subtype) that belongs to the site's `WebSite`
- * and names the `Organization`, by the `@id`s the home page defines. A `FAQPage` lists its
- * questions as `mainEntity`; an entry with an empty question or answer is left out, and
- * with none left the page stays a plain `WebPage`.
+ * JSON-LD for a static or utility page (DOS/Rate#2254, #4504, #4841): a `WebPage` (or its
+ * `AboutPage`, `ContactPage`, `CollectionPage` or `FAQPage` subtype) that belongs to the site's
+ * `WebSite` and names the `Organization` using typed refs carrying their canonical `@id`s. A
+ * `FAQPage` lists its questions as `mainEntity`; an entry with an empty question or answer is
+ * left out, and with none left the page stays a plain `WebPage`.
  */
 export function staticPageJsonLd(
   input: StaticPageJsonLdInput & { readonly mainEntityId: string }
 ): StaticPageJsonLdBaseNode & {
-  readonly mainEntity?: { readonly '@id': string };
+  readonly mainEntity?: SiteEntityRef;
 };
 export function staticPageJsonLd(
   input: StaticPageJsonLdInput
@@ -2320,8 +2348,7 @@ export function staticPageJsonLd(
 export function staticPageJsonLd(
   input: StaticPageJsonLdInput
 ): StaticPageJsonLdBaseNode & {
-  readonly mainEntity?:
-    readonly FaqQuestionJsonLdNode[] | { readonly '@id': string };
+  readonly mainEntity?: readonly FaqQuestionJsonLdNode[] | SiteEntityRef;
 } {
   const record = isPlainOrDelegatedRecord(input) ? input : null;
   const rawLocale = record ? ownProp(record, 'locale') : undefined;
@@ -2378,14 +2405,14 @@ export function staticPageJsonLd(
       500
     ),
     inLanguage: locale,
-    isPartOf: { '@id': `${SITE_URL}/#website` },
-    publisher: { '@id': `${SITE_URL}/#organization` },
+    isPartOf: buildRateWebSiteRef(),
+    publisher: buildRateOrganizationRef(),
     ...(safeBreadcrumbId ? { breadcrumb: { '@id': safeBreadcrumbId } } : {}),
     ...(safeDateModified ? { dateModified: safeDateModified } : {}),
     ...(type === 'FAQPage'
       ? { mainEntity }
       : safeMainEntityId
-        ? { mainEntity: { '@id': safeMainEntityId } }
+        ? { mainEntity: resolveSiteEntityRef(safeMainEntityId) }
         : {}),
     ...(safeSpeakableSelectors.length > 0
       ? {
@@ -2564,8 +2591,8 @@ export function developersWebApiJsonLd(options: {
     name: safeName,
     description: safeDescription,
     inLanguage: safeLocale,
-    isPartOf: { '@id': `${SITE_URL}/#website` },
-    publisher: { '@id': `${SITE_URL}/#organization` },
+    isPartOf: buildRateWebSiteRef(),
+    publisher: buildRateOrganizationRef(),
     ...(breadcrumb?.['@id']
       ? { breadcrumb: { '@id': breadcrumb['@id'] } }
       : {}),
@@ -2581,7 +2608,7 @@ export function developersWebApiJsonLd(options: {
     documentation: canonicalUrl,
     termsOfService: `${SITE_URL}/privacy-policy`,
     inLanguage: safeLocale,
-    provider: { '@id': `${SITE_URL}/#organization` },
+    provider: buildRateOrganizationRef(),
   };
   const graph: Array<
     BreadcrumbListNode | typeof webPageNode | typeof webApiNode
@@ -2970,8 +2997,8 @@ export function buildMerchantDetailJsonLd(input: MerchantDetailJsonLdInput) {
     name: safeName,
     ...(safeDescription ? { description: safeDescription } : {}),
     inLanguage: safeLocale,
-    isPartOf: { '@id': `${SITE_URL}/#website` },
-    publisher: { '@id': `${SITE_URL}/#organization` },
+    isPartOf: buildRateWebSiteRef(),
+    publisher: buildRateOrganizationRef(),
     ...(breadcrumb?.['@id']
       ? { breadcrumb: { '@id': breadcrumb['@id'] } }
       : {}),
@@ -3690,10 +3717,10 @@ export interface CompareVersusWebPageNode {
   readonly name: string;
   readonly description?: string;
   readonly inLanguage: SupportedSeoLocale;
-  readonly isPartOf: { readonly '@id': string };
-  readonly publisher: { readonly '@id': string };
+  readonly isPartOf: RateWebSiteRef;
+  readonly publisher: RateOrganizationRef;
   readonly breadcrumb: { readonly '@id': string };
-  readonly mainEntity?: { readonly '@id': string };
+  readonly mainEntity?: SiteEntityRef;
   readonly dateModified?: string;
   readonly speakable?: SpeakableSpecificationNode;
 }
@@ -3754,10 +3781,12 @@ export function buildCompareVersusWebPageNode(input: {
     name: safeName,
     ...(safeDescription ? { description: safeDescription } : {}),
     inLanguage: safeLocale,
-    isPartOf: { '@id': `${SITE_URL}/#website` },
-    publisher: { '@id': `${SITE_URL}/#organization` },
+    isPartOf: buildRateWebSiteRef(),
+    publisher: buildRateOrganizationRef(),
     breadcrumb: { '@id': safeBreadcrumbId },
-    ...(safeMainEntityId ? { mainEntity: { '@id': safeMainEntityId } } : {}),
+    ...(safeMainEntityId
+      ? { mainEntity: resolveSiteEntityRef(safeMainEntityId) }
+      : {}),
     ...(safeDateModified ? { dateModified: safeDateModified } : {}),
     ...(safeSpeakable ? { speakable: safeSpeakable } : {}),
   };
@@ -4666,8 +4695,8 @@ export function buildProductDetailJsonLd(input: ProductDetailJsonLdInput) {
     name: safeName,
     ...(safeDescription ? { description: safeDescription } : {}),
     inLanguage: safeLocale,
-    isPartOf: { '@id': `${SITE_URL}/#website` },
-    publisher: { '@id': `${SITE_URL}/#organization` },
+    isPartOf: buildRateWebSiteRef(),
+    publisher: buildRateOrganizationRef(),
     ...(breadcrumb?.['@id']
       ? { breadcrumb: { '@id': breadcrumb['@id'] } }
       : {}),
@@ -5012,8 +5041,8 @@ export function buildReviewerProfileJsonLd(input: ReviewerProfileJsonLdInput) {
     ...(safeDescription ? { description: safeDescription } : {}),
     inLanguage: safeLocale,
     ...(safeDateCreated ? { dateCreated: safeDateCreated } : {}),
-    isPartOf: { '@id': `${SITE_URL}/#website` },
-    publisher: { '@id': `${SITE_URL}/#organization` },
+    isPartOf: buildRateWebSiteRef(),
+    publisher: buildRateOrganizationRef(),
     ...(breadcrumb?.['@id']
       ? { breadcrumb: { '@id': breadcrumb['@id'] } }
       : {}),

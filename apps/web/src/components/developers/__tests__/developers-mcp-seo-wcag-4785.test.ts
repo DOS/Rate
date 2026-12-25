@@ -173,15 +173,10 @@ describe('/developers & /mcp SEO, Speakable, WCAG 2.2 AA, and live region (DOS/R
       'utf8'
     );
 
-    // JSON-LD graph linking to #organization and SpeakableSpecification
-    assert.match(
-      src,
-      /publisher:\s*\{\s*'@id':\s*`\$\{SITE_URL\}\/#organization`\s*\}/
-    );
-    assert.match(
-      src,
-      /provider:\s*\{\s*'@id':\s*`\$\{SITE_URL\}\/#organization`\s*\}/
-    );
+    // JSON-LD graph linking to #organization and #website via typed refs and SpeakableSpecification
+    assert.match(src, /isPartOf:\s*buildRateWebSiteRef\(\)/);
+    assert.match(src, /publisher:\s*buildRateOrganizationRef\(\)/);
+    assert.match(src, /provider:\s*buildRateOrganizationRef\(\)/);
     assert.equal(
       src.includes("'@type': 'Organization'"),
       false,

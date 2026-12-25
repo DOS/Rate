@@ -440,8 +440,13 @@ describe('Wave 106: Trust and Legal E-E-A-T breadcrumbs, Speakable, dateModified
           if (spec.expectOrgMainEntity) {
             assert.deepEqual(
               pageNode.mainEntity,
-              { '@id': `${SITE_URL}/#organization` },
-              `${label}: must link mainEntity to #organization`
+              {
+                '@type': 'Organization',
+                '@id': `${SITE_URL}/#organization`,
+                name: 'Rate',
+                url: SITE_URL,
+              },
+              `${label}: must link mainEntity to typed #organization ref`
             );
           }
 

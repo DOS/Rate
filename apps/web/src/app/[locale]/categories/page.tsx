@@ -24,6 +24,8 @@ import {
   SITE_URL,
   buildBreadcrumbListNode,
   buildHreflangAlternates,
+  buildRateOrganizationRef,
+  buildRateWebSiteRef,
   buildSpeakableSpecification,
   buildSummaryItemListNode,
   cleanJsonLdText,
@@ -247,8 +249,8 @@ export default async function CategoriesPage({ params }: PageProps) {
     name: collectionName,
     ...(collectionDescription ? { description: collectionDescription } : {}),
     inLanguage: resolvedLocale,
-    isPartOf: { '@id': `${SITE_URL}/#website` },
-    publisher: { '@id': `${SITE_URL}/#organization` },
+    isPartOf: buildRateWebSiteRef(),
+    publisher: buildRateOrganizationRef(),
     ...(breadcrumbNode?.['@id']
       ? { breadcrumb: { '@id': breadcrumbNode['@id'] } }
       : {}),

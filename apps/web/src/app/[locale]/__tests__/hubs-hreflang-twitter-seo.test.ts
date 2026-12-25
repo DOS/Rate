@@ -744,10 +744,16 @@ describe('Public hubs OpenGraph and Twitter card parity (DOS/Rate#3983)', () => 
         assert.equal(dealsCollection.description, dealsMsgs.metaDescription);
         assert.equal(dealsCollection.inLanguage, locale);
         assert.deepEqual(dealsCollection.isPartOf, {
+          '@type': 'WebSite',
           '@id': `${SITE_URL}/#website`,
+          name: 'Rate',
+          url: SITE_URL,
         });
         assert.deepEqual(dealsCollection.publisher, {
+          '@type': 'Organization',
           '@id': `${SITE_URL}/#organization`,
+          name: 'Rate',
+          url: SITE_URL,
         });
         assert.deepEqual(dealsCollection.breadcrumb, {
           '@id': `${SITE_URL}/deals#breadcrumb`,
@@ -990,10 +996,16 @@ describe('Public hubs OpenGraph and Twitter card parity (DOS/Rate#3983)', () => 
         assert.equal(devWebPage.url, `${SITE_URL}/developers`);
         assert.equal(devWebPage.inLanguage, expectedLocale);
         assert.deepEqual(devWebPage.isPartOf, {
+          '@type': 'WebSite',
           '@id': `${SITE_URL}/#website`,
+          name: 'Rate',
+          url: SITE_URL,
         });
         assert.deepEqual(devWebPage.publisher, {
+          '@type': 'Organization',
           '@id': `${SITE_URL}/#organization`,
+          name: 'Rate',
+          url: SITE_URL,
         });
         assert.deepEqual(devWebPage.breadcrumb, {
           '@id': `${SITE_URL}/developers#breadcrumb`,
@@ -1020,7 +1032,10 @@ describe('Public hubs OpenGraph and Twitter card parity (DOS/Rate#3983)', () => 
         assert.equal(devWebApi.termsOfService, `${SITE_URL}/privacy-policy`);
         assert.equal(devWebApi.inLanguage, expectedLocale);
         assert.deepEqual(devWebApi.provider, {
+          '@type': 'Organization',
           '@id': `${SITE_URL}/#organization`,
+          name: 'Rate',
+          url: SITE_URL,
         });
       }
     } finally {

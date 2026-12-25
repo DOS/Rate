@@ -6,6 +6,8 @@ import {
   SITE_URL,
   buildBreadcrumbListNode,
   buildHreflangAlternates,
+  buildRateOrganizationRef,
+  buildRateWebSiteRef,
   buildRobotsMetadata,
   buildSpeakableSpecification,
   buildSummaryItemListNode,
@@ -167,8 +169,8 @@ export default async function BusinessesDirectoryPage({
       ...(collectionName ? { name: collectionName } : {}),
       ...(collectionDescription ? { description: collectionDescription } : {}),
       inLanguage: lang,
-      isPartOf: { '@id': `${SITE_URL}/#website` },
-      publisher: { '@id': `${SITE_URL}/#organization` },
+      isPartOf: buildRateWebSiteRef(),
+      publisher: buildRateOrganizationRef(),
       ...(breadcrumbNode?.['@id']
         ? { breadcrumb: { '@id': breadcrumbNode['@id'] } }
         : {}),
