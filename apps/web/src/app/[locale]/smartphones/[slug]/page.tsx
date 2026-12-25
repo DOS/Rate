@@ -2344,10 +2344,7 @@ export async function ProductDetailView({
                 productMarketStats(v.product),
                 v.offers
               );
-              const vPrice =
-                vStats.minPrice > 0
-                  ? vStats.minPrice
-                  : Number(v.product.min_price ?? 0);
+              const vPrice = vStats.minPrice;
               const vCurrency = resolveListingPriceCurrency({
                 categorySlug,
                 offers: v.offers,
@@ -2978,7 +2975,10 @@ export async function ProductDetailView({
                             }
                             defaultKey={defaultVariantKey}
                             options={itemVariants.map((v) => {
-                              const stats = productMarketStats(v.product);
+                              const stats = freshMarketStats(
+                                productMarketStats(v.product),
+                                v.offers
+                              );
                               return {
                                 key: v.variant.variant_key,
                                 label: localizeVariantLabel(

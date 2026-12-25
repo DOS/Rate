@@ -15,6 +15,7 @@ import { optimizeComboCart } from '@/lib/combo-cart-optimizer';
 import { selectEffectivePriceBaseOffers } from '@/lib/effective-price';
 import { resolveHeroInspectBestPriceVnd } from '@/components/home/HeroInspectPanel';
 import { resolveInspectMasterMinPriceVnd } from '@/components/inspect/DeepInspectWorkspace';
+import { evaluateExtensionPriceVerdict } from '../extension';
 import {
   resolveWatchlistMasterPriceBounds,
   selectBestOfferFromListings,
@@ -2657,6 +2658,33 @@ test('DOS/Rate#4818 enforces seller-evidence gate on deep-discount outliers and 
       .min_price,
     23_990_000
   );
+
+  // Extension / inspect verdict must never label an explicitly inspected
+  // activated listing as genuine_deal, with or without a live observed price.
+  const extActivatedStored = evaluateExtensionPriceVerdict({
+    isAccessory: false,
+    accessoryReason: null,
+    isAmbiguousVariant: false,
+    observedPrice: 18_000_000,
+    observedOriginalPrice: null,
+    offers: [activatedOffer, newOffer],
+    observedOfferId: activatedOffer.id,
+    hasLiveObservedPrice: false,
+    priceHistory: null,
+  });
+  assert.equal(extActivatedStored.verdict, 'insufficient_data');
+  const extActivatedLive = evaluateExtensionPriceVerdict({
+    isAccessory: false,
+    accessoryReason: null,
+    isAmbiguousVariant: false,
+    observedPrice: 17_900_000,
+    observedOriginalPrice: null,
+    offers: [activatedOffer, newOffer],
+    observedOfferId: activatedOffer.id,
+    hasLiveObservedPrice: true,
+    priceHistory: null,
+  });
+  assert.equal(extActivatedLive.verdict, 'insufficient_data');
 
   const clientEstablishedRes = await getCrossPlatformDealRadar(
     { limit: 10 },
