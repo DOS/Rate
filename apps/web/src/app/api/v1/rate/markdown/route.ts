@@ -62,7 +62,7 @@ import { resolveCanonicalItemHref } from '@/lib/item-canonical-href';
 import { sanitizeRelationCategorySlug } from '@/lib/item-relations';
 import {
   getItemSlugsForResult,
-  groupCatalogRowsByItem,
+  groupCatalogRowsByItemWithStatus,
   whenItemModel,
 } from '@/server/rate/item-directory';
 import {
@@ -819,9 +819,12 @@ export async function GET(request: NextRequest) {
         collectDenseArrayItems<(typeof rawChainProducts)[number]>(
           rawChainProducts
         );
+      const groupedChainsRes =
+        await groupCatalogRowsByItemWithStatus(denseChains);
       const groupedChains = collectDenseArrayItems<
         (typeof denseChains)[number]
-      >(await groupCatalogRowsByItem(denseChains));
+      >(groupedChainsRes.rows);
+      const chainsGroupingDegraded = groupedChainsRes.degraded === true;
       const chainSlugs: string[] = [];
       const seenChainSlugs = new Set<string>();
       for (let i = 0; i < groupedChains.length; i += 1) {
@@ -860,7 +863,9 @@ export async function GET(request: NextRequest) {
         {
           isNegotiated,
           isCookieCustomized,
-          ...(sectorFacets === null || branchCounts === null
+          ...(sectorFacets === null ||
+          branchCounts === null ||
+          chainsGroupingDegraded
             ? { cacheControl: 'no-store' }
             : {}),
         }
@@ -1500,7 +1505,11 @@ export async function GET(request: NextRequest) {
           applyCategorySpecTemplate(getMasterProductCategorySlug(p), p)
         );
       }
-      const grouped = await groupCatalogRowsByItem(scoped);
+      const groupedRes = await groupCatalogRowsByItemWithStatus(scoped);
+      if (groupedRes.degraded) {
+        enrichmentDegraded = true;
+      }
+      const grouped = groupedRes.rows;
       const rawRanked = rankMasterProductsForLeaderboard(grouped, {
         category: leaderboardCategory,
         criterion: leaderboardCriterion,
@@ -1654,6 +1663,8 @@ export async function GET(request: NextRequest) {
           totalOpenCount: result.totalOpenCount,
           topRespondents: denseRespondents,
           schemaReady: result.schemaReady,
+          degraded: result.degraded,
+          primaryReadFailed: result.primaryReadFailed === true,
         }),
         {
           isNegotiated,
@@ -1869,7 +1880,9 @@ export async function GET(request: NextRequest) {
       });
       const denseProducts =
         collectDenseArrayItems<(typeof rawProducts)[number]>(rawProducts);
-      const products = await groupCatalogRowsByItem(denseProducts);
+      const groupedProductsRes =
+        await groupCatalogRowsByItemWithStatus(denseProducts);
+      const products = groupedProductsRes.rows;
       return markdownResponse(
         renderCategoryMarkdown({
           locale,
@@ -1877,7 +1890,11 @@ export async function GET(request: NextRequest) {
           categorySlug,
           products,
         }),
-        { isNegotiated, isCookieCustomized }
+        {
+          isNegotiated,
+          isCookieCustomized,
+          ...(groupedProductsRes.degraded ? { cacheControl: 'no-store' } : {}),
+        }
       );
     }
 

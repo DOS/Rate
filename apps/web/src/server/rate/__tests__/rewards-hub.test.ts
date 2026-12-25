@@ -507,6 +507,62 @@ async function runTests(): Promise<void> {
       true,
       `authed failure on ${failingTable} must set degraded: true`
     );
+    assert.equal(
+      authedDegradedSummary.epochDegraded,
+      false,
+      `authed failure on ${failingTable} must keep epochDegraded: false`
+    );
+    const expectedQuestsDegraded =
+      failingTable === 'reviewer_profile_bindings' ||
+      failingTable === 'profile_quests';
+    assert.equal(
+      authedDegradedSummary.questsDegraded,
+      expectedQuestsDegraded,
+      `authed failure on ${failingTable} must set questsDegraded=${String(expectedQuestsDegraded)}`
+    );
+  }
+
+  // Ledger-only failure still preserves signed-in quest progress with questsDegraded: false
+  {
+    const ledgerFailReader = makeMockReader((table) => {
+      if (table === 'reward_ledger') {
+        return {
+          data: null,
+          error: { code: '57014', message: 'timeout on reward_ledger' },
+        };
+      }
+      if (table === 'reviewer_profile_bindings') {
+        return { data: [{ profile_id: 'prof-ledger-fail' }], error: null };
+      }
+      if (table === 'profile_quests') {
+        return {
+          data: [
+            {
+              quest_code: 'weekly_verified_review',
+              period_key: '2026-W51',
+              progress: 1,
+              completed_at: '2026-12-10T00:00:00.000Z',
+            },
+          ],
+          error: null,
+        };
+      }
+      return { data: [], error: null };
+    });
+    const ledgerFailSummary = await getRewardsHubSummary({
+      publicClient: liveReader,
+      rateClient: ledgerFailReader,
+      userId: 'user-ledger-fail',
+    });
+    assert.equal(ledgerFailSummary.degraded, true);
+    assert.equal(ledgerFailSummary.epochDegraded, false);
+    assert.equal(ledgerFailSummary.questsDegraded, false);
+    const completedQuest = ledgerFailSummary.quests.find(
+      (q) => q.code === 'weekly_verified_review'
+    );
+    assert.ok(completedQuest);
+    assert.equal(completedQuest.progress, 1);
+    assert.equal(completedQuest.status, 'completed');
   }
 
   // 8. GET /api/v1/rate/rewards/summary route returns private, no-store & 200 fail-open

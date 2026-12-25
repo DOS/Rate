@@ -3203,6 +3203,53 @@ async function runTests() {
       );
       assert.equal(/[\u2013\u2014]/.test(requestsMd), false);
 
+      // renderRequestsMarkdown primary-read outage vs healthy empty feed (DOS/Rate#4897)
+      const outageRequestsMd = renderRequestsMarkdown({
+        locale: 'en',
+        observedAt: FIXED_OBSERVED_AT,
+        sort: 'hot',
+        totalOpenCount: 0,
+        schemaReady: true,
+        degraded: true,
+        primaryReadFailed: true,
+        requests: [],
+        topRespondents: [],
+      });
+      assert.ok(
+        outageRequestsMd.includes(
+          'Review requests feed is currently unavailable. Please check back shortly.'
+        )
+      );
+      assert.equal(
+        outageRequestsMd.includes(
+          'No matching community review requests found.'
+        ),
+        false
+      );
+
+      const healthyEmptyRequestsMd = renderRequestsMarkdown({
+        locale: 'en',
+        observedAt: FIXED_OBSERVED_AT,
+        sort: 'hot',
+        totalOpenCount: 0,
+        schemaReady: true,
+        degraded: false,
+        primaryReadFailed: false,
+        requests: [],
+        topRespondents: [],
+      });
+      assert.ok(
+        healthyEmptyRequestsMd.includes(
+          'No matching community review requests found.'
+        )
+      );
+      assert.equal(
+        healthyEmptyRequestsMd.includes(
+          'Review requests feed is currently unavailable'
+        ),
+        false
+      );
+
       // renderReviewerProfileMarkdown happy path (expert + member reviews strictly 5-star)
       const reviewerMd = renderReviewerProfileMarkdown({
         locale: 'en',

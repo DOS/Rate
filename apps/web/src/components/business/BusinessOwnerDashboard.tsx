@@ -90,6 +90,7 @@ export interface BusinessWorkspaceApiPayload extends ApiErrorPayload {
 export type BusinessWorkspaceResponseOutcome =
   | { readonly kind: 'unauthenticated' }
   | { readonly kind: 'listings_truncated' }
+  | { readonly kind: 'memberships_truncated' }
   | { readonly kind: 'schema_unavailable' }
   | {
       readonly kind: 'error';
@@ -112,11 +113,15 @@ export function resolveBusinessWorkspaceResponse(
   if (status === 401) {
     return { kind: 'unauthenticated' };
   }
-  // Check BUSINESS_LISTINGS_TRUNCATED before the generic HTTP 503 schema-rollout
-  // fallback so owners hitting the workspace pagination cap receive a clear,
-  // actionable error instead of a misleading database rollout message.
+  // Check BUSINESS_LISTINGS_TRUNCATED and WORKSPACE_MEMBERSHIPS_TRUNCATED
+  // before the generic HTTP 503 schema-rollout fallback so owners hitting a
+  // workspace pagination cap receive a clear, actionable error instead of a
+  // misleading database rollout message.
   if (payload?.code === 'BUSINESS_LISTINGS_TRUNCATED') {
     return { kind: 'listings_truncated' };
+  }
+  if (payload?.code === 'WORKSPACE_MEMBERSHIPS_TRUNCATED') {
+    return { kind: 'memberships_truncated' };
   }
   if (status === 503) {
     return { kind: 'schema_unavailable' };
@@ -156,6 +161,8 @@ interface DashboardCopy {
   readonly schemaUnavailableDescription: string;
   readonly listingsTruncatedTitle: string;
   readonly listingsTruncatedDescription: string;
+  readonly membershipsTruncatedTitle: string;
+  readonly membershipsTruncatedDescription: string;
   readonly reviewsDegradedWarning: string;
   readonly emptyWorkspaceTitle: string;
   readonly emptyWorkspaceDescription: string;
@@ -296,6 +303,10 @@ const COPY_BY_LOCALE: Record<BusinessUiLocale, DashboardCopy> = {
       'Số lượng mục vượt quá giới hạn tải của bảng điều khiển',
     listingsTruncatedDescription:
       'Không gian làm việc doanh nghiệp hiện vượt quá giới hạn phân trang của bảng điều khiển nên hệ thống tạm ngừng hiển thị số liệu chưa đầy đủ. Vui lòng thử làm mới hoặc liên hệ đội ngũ hỗ trợ Rate để được hỗ trợ tài khoản quy mô lớn.',
+    membershipsTruncatedTitle:
+      'Số lượng doanh nghiệp vượt quá giới hạn tải của bảng điều khiển',
+    membershipsTruncatedDescription:
+      'Tài khoản hiện quản lý số lượng doanh nghiệp vượt quá giới hạn phân trang của bảng điều khiển nên hệ thống tạm ngừng tải danh sách chưa đầy đủ. Vui lòng thử làm mới hoặc liên hệ đội ngũ hỗ trợ Rate để được hỗ trợ tài khoản quy mô lớn.',
     reviewsDegradedWarning:
       'Một phần đánh giá khách hàng chưa thể tải đầy đủ do lỗi truy vấn tạm thời hoặc vượt giới hạn hộp thư. Nhấn Làm mới để thử lại.',
     emptyWorkspaceTitle: 'Bạn chưa có hồ sơ doanh nghiệp nào',
@@ -450,6 +461,9 @@ const COPY_BY_LOCALE: Record<BusinessUiLocale, DashboardCopy> = {
     listingsTruncatedTitle: 'Workspace listing limit reached',
     listingsTruncatedDescription:
       'This business workspace exceeds the current dashboard pagination cap, so partial listing counts were withheld. Try refreshing or contact Rate support for high-volume workspace assistance.',
+    membershipsTruncatedTitle: 'Workspace business membership limit reached',
+    membershipsTruncatedDescription:
+      'This account exceeds the current dashboard pagination cap for business memberships, so a partial workspace list was withheld. Try refreshing or contact Rate support for high-volume workspace assistance.',
     reviewsDegradedWarning:
       'Some customer reviews could not be loaded due to a temporary query error or inbox cap. Select Refresh to try again.',
     emptyWorkspaceTitle: 'You do not have a business profile yet',
@@ -621,6 +635,7 @@ export default function BusinessOwnerDashboard({
     | 'unauthenticated'
     | 'schema_unavailable'
     | 'listings_truncated'
+    | 'memberships_truncated'
     | 'authenticated'
   >('loading');
   const [businesses, setBusinesses] = useState<readonly OwnerBusinessSummary[]>(
@@ -742,6 +757,9 @@ export default function BusinessOwnerDashboard({
       if (code === 'BUSINESS_LISTINGS_TRUNCATED') {
         return copy.listingsTruncatedDescription;
       }
+      if (code === 'WORKSPACE_MEMBERSHIPS_TRUNCATED') {
+        return copy.membershipsTruncatedDescription;
+      }
       if (status === 404 && code === 'ITEM_NOT_FOUND') {
         return copy.itemNotFoundError;
       }
@@ -754,6 +772,7 @@ export default function BusinessOwnerDashboard({
       copy.itemNotFoundError,
       copy.listingExistsError,
       copy.listingsTruncatedDescription,
+      copy.membershipsTruncatedDescription,
     ]
   );
 
@@ -789,6 +808,11 @@ export default function BusinessOwnerDashboard({
         if (outcome.kind === 'listings_truncated') {
           setReviewsDegraded(false);
           setAuthState('listings_truncated');
+          return;
+        }
+        if (outcome.kind === 'memberships_truncated') {
+          setReviewsDegraded(false);
+          setAuthState('memberships_truncated');
           return;
         }
         if (outcome.kind === 'schema_unavailable') {
@@ -1461,6 +1485,35 @@ export default function BusinessOwnerDashboard({
               size="sm"
               onClick={() => void fetchWorkspace(selectedBusiness?.id ?? null)}
               data-testid="business-listings-truncated-retry-btn"
+            >
+              <BusinessIcon name="arrowClockwise" aria-hidden="true" />
+              <span>{copy.refreshButton}</span>
+            </Button>
+          </CardContent>
+        </Card>
+      )}
+
+      {authState === 'memberships_truncated' && (
+        <Card role="alert" data-testid="business-memberships-truncated-card">
+          <CardContent className="flex flex-col items-center gap-[12px] py-[40px] text-center">
+            <BusinessIcon
+              name="exclamationTriangle"
+              aria-hidden="true"
+              size={28}
+              className="text-status-bad-fg"
+            />
+            <h2 className="m-[0px]! text-[18px]! font-bold! text-fg-primary!">
+              {copy.membershipsTruncatedTitle}
+            </h2>
+            <p className="m-[0px]! max-w-[560px] text-[14px]! leading-[1.55]! text-fg-secondary!">
+              {copy.membershipsTruncatedDescription}
+            </p>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => void fetchWorkspace(selectedBusiness?.id ?? null)}
+              data-testid="business-memberships-truncated-retry-btn"
             >
               <BusinessIcon name="arrowClockwise" aria-hidden="true" />
               <span>{copy.refreshButton}</span>
