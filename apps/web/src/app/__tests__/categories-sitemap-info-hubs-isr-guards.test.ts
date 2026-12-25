@@ -353,12 +353,46 @@ describe('ISR guard helpers (DOS/Rate#4896)', () => {
       );
     });
 
-    // Server-only SUPABASE_SERVICE_ROLE_KEY configurations (DOS/Rate#4908)
+    // Service-role-only env must NOT be treated as configured for public anon
+    // ISR reads because getRateClient() strictly requires an anon key
+    // (DOS/Rate#4918).
     await withEnv(
       {
         ...UNCONFIGURED_ENV,
         SUPABASE_URL: 'https://server-only.supabase.test',
         SUPABASE_SERVICE_ROLE_KEY: 'test-service-role-key',
+      },
+      () => {
+        assert.equal(isSupabaseEnvConfigured(), false);
+        assert.equal(isBuildOrUnconfiguredRateEnv(), true);
+        assert.equal(
+          shouldRethrowRuntimeRateDataError(new Error('socket hang up')),
+          false
+        );
+      }
+    );
+
+    await withEnv(
+      {
+        ...UNCONFIGURED_ENV,
+        NEXT_PUBLIC_SUPABASE_URL: 'https://server-only.supabase.test',
+        SUPABASE_SERVICE_ROLE_KEY: 'test-service-role-key',
+      },
+      () => {
+        assert.equal(isSupabaseEnvConfigured(), false);
+        assert.equal(isBuildOrUnconfiguredRateEnv(), true);
+        assert.equal(
+          shouldRethrowRuntimeRateDataError(new Error('socket hang up')),
+          false
+        );
+      }
+    );
+
+    await withEnv(
+      {
+        ...UNCONFIGURED_ENV,
+        SUPABASE_URL: 'https://server-only.supabase.test',
+        SUPABASE_ANON_KEY: 'test-server-anon-key',
       },
       () => {
         assert.equal(isSupabaseEnvConfigured(), true);
@@ -373,18 +407,6 @@ describe('ISR guard helpers (DOS/Rate#4896)', () => {
     await withEnv(
       {
         ...UNCONFIGURED_ENV,
-        NEXT_PUBLIC_SUPABASE_URL: 'https://server-only.supabase.test',
-        SUPABASE_SERVICE_ROLE_KEY: 'test-service-role-key',
-      },
-      () => {
-        assert.equal(isSupabaseEnvConfigured(), true);
-        assert.equal(isBuildOrUnconfiguredRateEnv(), false);
-      }
-    );
-
-    await withEnv(
-      {
-        ...UNCONFIGURED_ENV,
         SUPABASE_SERVICE_ROLE_KEY: 'test-service-role-key',
       },
       () => {
@@ -397,7 +419,7 @@ describe('ISR guard helpers (DOS/Rate#4896)', () => {
       {
         ...UNCONFIGURED_ENV,
         SUPABASE_URL: 'https://server-only.supabase.test',
-        SUPABASE_SERVICE_ROLE_KEY: '   ',
+        SUPABASE_ANON_KEY: '   ',
       },
       () => {
         assert.equal(isSupabaseEnvConfigured(), false);
@@ -410,7 +432,7 @@ describe('ISR guard helpers (DOS/Rate#4896)', () => {
         ...UNCONFIGURED_ENV,
         NEXT_PHASE: 'phase-production-build',
         SUPABASE_URL: 'https://server-only.supabase.test',
-        SUPABASE_SERVICE_ROLE_KEY: 'test-service-role-key',
+        SUPABASE_ANON_KEY: 'test-server-anon-key',
       },
       () => {
         assert.equal(isSupabaseEnvConfigured(), true);

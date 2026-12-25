@@ -260,8 +260,8 @@ function makeHealthyRewardsSummary(): RewardsHubSummary {
   } as unknown as RewardsHubSummary;
 }
 
-describe('getCachedPopulatedCategorySlugs ISR outage guards (DOS/Rate#4909)', () => {
-  it('propagates RateDataUnavailableError on runtime DB outages and fails open on build, unconfigured env, and missing-schema errors', async () => {
+describe('getCachedPopulatedCategorySlugs & getCachedPopulatedCategorySlugsStrict ISR outage guards (DOS/Rate#4909, #4918)', () => {
+  it('keeps getCachedPopulatedCategorySlugs fail-open on runtime DB outages while getCachedPopulatedCategorySlugsStrict fails closed at runtime and fails open on build/unconfigured/missing-schema', async () => {
     const mod = Module as unknown as ModuleLoader;
     const origLoad = mod._load;
     const origFetch = globalThis.fetch;
@@ -351,9 +351,10 @@ describe('getCachedPopulatedCategorySlugs ISR outage guards (DOS/Rate#4909)', ()
 
     try {
       const spec = '../../../server/rate/index?test4909=1';
-      const { getCachedPopulatedCategorySlugs } = (await import(
-        spec
-      )) as typeof import('@/server/rate');
+      const {
+        getCachedPopulatedCategorySlugs,
+        getCachedPopulatedCategorySlugsStrict,
+      } = (await import(spec)) as typeof import('@/server/rate');
 
       assert.ok(cacheBypassCounter > 0);
 
@@ -362,28 +363,39 @@ describe('getCachedPopulatedCategorySlugs ISR outage guards (DOS/Rate#4909)', ()
         assert.deepEqual(await getCachedPopulatedCategorySlugs(), [
           'smartphones',
         ]);
+        assert.deepEqual(await getCachedPopulatedCategorySlugsStrict(), [
+          'smartphones',
+        ]);
 
         fetchMode = 'timeout';
+        // Non-strict variant must stay nonfatal for force-dynamic routes
+        // (/inspect, /compare, /deals) on transient category-nav blips.
+        assert.deepEqual(await getCachedPopulatedCategorySlugs(), []);
+        // Strict ISR variant must fail closed with RateDataUnavailableError.
         await assert.rejects(
-          () => getCachedPopulatedCategorySlugs(),
+          () => getCachedPopulatedCategorySlugsStrict(),
           isRateUnavailable
         );
 
         fetchMode = 'pgrst205';
         assert.deepEqual(await getCachedPopulatedCategorySlugs(), []);
+        assert.deepEqual(await getCachedPopulatedCategorySlugsStrict(), []);
 
         fetchMode = '42p01';
         assert.deepEqual(await getCachedPopulatedCategorySlugs(), []);
+        assert.deepEqual(await getCachedPopulatedCategorySlugsStrict(), []);
       });
 
       await withEnv(BUILD_ENV, async () => {
         fetchMode = 'timeout';
         assert.deepEqual(await getCachedPopulatedCategorySlugs(), []);
+        assert.deepEqual(await getCachedPopulatedCategorySlugsStrict(), []);
       });
 
       await withEnv(UNCONFIGURED_ENV, async () => {
         fetchMode = 'timeout';
         assert.deepEqual(await getCachedPopulatedCategorySlugs(), []);
+        assert.deepEqual(await getCachedPopulatedCategorySlugsStrict(), []);
       });
     } finally {
       globalThis.fetch = origFetch;
@@ -457,11 +469,18 @@ describe('High-traffic ISR pages outage guards (DOS/Rate#4909)', () => {
   let merchantDealRadarWithStatusFn: () => Promise<{
     radar: CrossPlatformDealRadarResponse;
     categoryMapDegraded: boolean;
+    itemLinksDegraded?: boolean;
+    degraded?: boolean;
   }> = async () => ({
     radar: EMPTY_DEAL_RADAR,
     categoryMapDegraded: false,
+    itemLinksDegraded: false,
+    degraded: false,
   });
   let populatedCategorySlugsFn: () => Promise<string[]> = async () => [
+    'smartphones',
+  ];
+  let populatedCategorySlugsStrictFn: () => Promise<string[]> = async () => [
     'smartphones',
   ];
   let pdpProduct: MasterProduct = makeProduct();
@@ -536,8 +555,11 @@ describe('High-traffic ISR pages outage guards (DOS/Rate#4909)', () => {
     merchantDealRadarWithStatusFn = async () => ({
       radar: EMPTY_DEAL_RADAR,
       categoryMapDegraded: false,
+      itemLinksDegraded: false,
+      degraded: false,
     });
     populatedCategorySlugsFn = async () => ['smartphones'];
+    populatedCategorySlugsStrictFn = async () => ['smartphones'];
     pdpProduct = makeProduct();
     pdpCategorySlugMapFn = async () =>
       new Map([
@@ -563,7 +585,10 @@ describe('High-traffic ISR pages outage guards (DOS/Rate#4909)', () => {
 
   let HomeMod: typeof import('../page');
   let MerchantMod: typeof import('../merchants/[id]/page');
+  let MerchantsMod: typeof import('../merchants/page');
   let PdpMod: typeof import('../smartphones/[slug]/page');
+  let VersusMod: typeof import('../compare/[versus]/page');
+  let WatchlistMod: typeof import('../watchlist/page');
   let BusinessMod: typeof import('../businesses/[slug]/page');
   let RequestsMod: typeof import('../requests/page');
   let ReviewerMod: typeof import('../reviewers/[slug]/page');
@@ -640,6 +665,11 @@ describe('High-traffic ISR pages outage guards (DOS/Rate#4909)', () => {
       if (req === '@/server/rate/item-directory') {
         return {
           getItemSlugsFor: async () => ({}),
+        };
+      }
+      if (req === '@/server/rate/item-compare') {
+        return {
+          resolveVersusPlan: async () => null,
         };
       }
       if (req === '@/server/rate/business-claim') {
@@ -729,6 +759,20 @@ describe('High-traffic ISR pages outage guards (DOS/Rate#4909)', () => {
           getCachedMerchantProfileById: async () => makeMerchant(),
           getCachedMerchantProfileOfferAudit: () => merchantOfferAuditFn(),
           getCachedPopulatedCategorySlugs: () => populatedCategorySlugsFn(),
+          getCachedPopulatedCategorySlugsStrict: () =>
+            populatedCategorySlugsStrictFn(),
+          getCachedCompareMasterProducts: async () => [
+            makeProduct({ slug: 'apple-iphone-16-pro-max-256gb' }),
+            makeProduct({
+              id: '11111111-1111-4111-8111-111111111122',
+              slug: 'samsung-galaxy-s25-ultra-256gb',
+              name: 'Samsung Galaxy S25 Ultra 256GB',
+              brand: 'Samsung',
+            }),
+          ],
+          getMasterProductCategorySlug: () => 'smartphones',
+          getMasterProductHref: (p: { slug: string }) =>
+            `/smartphones/${p.slug}`,
           getCachedMasterProductBySlug: async () => pdpProduct,
           getCachedMasterProductOffers: () => pdpOffersFn(),
           getCachedMasterPlaceDetail: () => pdpPlaceDetailFn(),
@@ -784,7 +828,10 @@ describe('High-traffic ISR pages outage guards (DOS/Rate#4909)', () => {
     const [
       homeMod,
       merchantMod,
+      merchantsMod,
       pdpMod,
+      versusMod,
+      watchlistMod,
       businessMod,
       requestsMod,
       reviewerMod,
@@ -792,9 +839,14 @@ describe('High-traffic ISR pages outage guards (DOS/Rate#4909)', () => {
     ] = await Promise.all([
       import('../page?test4909=1' as '../page'),
       import('../merchants/[id]/page?test4909=1' as '../merchants/[id]/page'),
+      import('../merchants/page?test4909=1' as '../merchants/page'),
       import(
         '../smartphones/[slug]/page?test4909=1' as '../smartphones/[slug]/page'
       ),
+      import(
+        '../compare/[versus]/page?test4909=1' as '../compare/[versus]/page'
+      ),
+      import('../watchlist/page?test4909=1' as '../watchlist/page'),
       import(
         '../businesses/[slug]/page?test4909=1' as '../businesses/[slug]/page'
       ),
@@ -807,7 +859,10 @@ describe('High-traffic ISR pages outage guards (DOS/Rate#4909)', () => {
 
     HomeMod = homeMod;
     MerchantMod = merchantMod;
+    MerchantsMod = merchantsMod;
     PdpMod = pdpMod;
+    VersusMod = versusMod;
+    WatchlistMod = watchlistMod;
     BusinessMod = businessMod;
     RequestsMod = requestsMod;
     ReviewerMod = reviewerMod;
@@ -815,7 +870,10 @@ describe('High-traffic ISR pages outage guards (DOS/Rate#4909)', () => {
 
     assert.equal(HomeMod.revalidate, 600);
     assert.equal(MerchantMod.revalidate, 1800);
+    assert.equal(MerchantsMod.revalidate, 600);
     assert.equal(PdpMod.revalidate, 1800);
+    assert.equal(VersusMod.revalidate, 1800);
+    assert.equal(WatchlistMod.revalidate, 600);
     assert.equal(BusinessMod.revalidate, 1800);
     assert.equal(RequestsMod.revalidate, 300);
     assert.equal(ReviewerMod.revalidate, 1800);
@@ -904,16 +962,35 @@ describe('High-traffic ISR pages outage guards (DOS/Rate#4909)', () => {
         )
       );
 
-      // 1f. Home() propagates degraded deal radar category map during runtime ISR
-      resetMockHandlers();
-      merchantDealRadarWithStatusFn = async () => ({
-        radar: EMPTY_DEAL_RADAR,
-        categoryMapDegraded: true,
-      });
-      await assert.rejects(
-        () => HomeMod.default({ params: Promise.resolve({ locale: 'vi' }) }),
-        isRateUnavailable
-      );
+      // 1f. Home() propagates degraded deal radar status during runtime ISR
+      // Exercise each degraded flag independently (without short-circuiting).
+      for (const degradedPayload of [
+        {
+          radar: EMPTY_DEAL_RADAR,
+          categoryMapDegraded: true,
+          itemLinksDegraded: false,
+          degraded: false,
+        },
+        {
+          radar: EMPTY_DEAL_RADAR,
+          categoryMapDegraded: false,
+          itemLinksDegraded: true,
+          degraded: false,
+        },
+        {
+          radar: EMPTY_DEAL_RADAR,
+          categoryMapDegraded: false,
+          itemLinksDegraded: false,
+          degraded: true,
+        },
+      ]) {
+        resetMockHandlers();
+        merchantDealRadarWithStatusFn = async () => degradedPayload;
+        await assert.rejects(
+          () => HomeMod.default({ params: Promise.resolve({ locale: 'vi' }) }),
+          isRateUnavailable
+        );
+      }
     });
 
     // Build phase & unconfigured env fail open cleanly
@@ -931,7 +1008,9 @@ describe('High-traffic ISR pages outage guards (DOS/Rate#4909)', () => {
         };
         merchantDealRadarWithStatusFn = async () => ({
           radar: EMPTY_DEAL_RADAR,
-          categoryMapDegraded: true,
+          categoryMapDegraded: false,
+          itemLinksDegraded: true,
+          degraded: true,
         });
         assert.ok(
           React.isValidElement(
@@ -974,16 +1053,34 @@ describe('High-traffic ISR pages outage guards (DOS/Rate#4909)', () => {
         React.isValidElement(await MerchantMod.default({ params: params() }))
       );
 
-      // Deal radar degraded category map -> RateDataUnavailableError
-      resetMockHandlers();
-      merchantDealRadarWithStatusFn = async () => ({
-        radar: EMPTY_DEAL_RADAR,
-        categoryMapDegraded: true,
-      });
-      await assert.rejects(
-        () => MerchantMod.default({ params: params() }),
-        isRateUnavailable
-      );
+      // Deal radar degraded (categoryMapDegraded / itemLinksDegraded / degraded) -> RateDataUnavailableError
+      for (const degradedPayload of [
+        {
+          radar: EMPTY_DEAL_RADAR,
+          categoryMapDegraded: true,
+          itemLinksDegraded: false,
+          degraded: false,
+        },
+        {
+          radar: EMPTY_DEAL_RADAR,
+          categoryMapDegraded: false,
+          itemLinksDegraded: true,
+          degraded: false,
+        },
+        {
+          radar: EMPTY_DEAL_RADAR,
+          categoryMapDegraded: false,
+          itemLinksDegraded: false,
+          degraded: true,
+        },
+      ]) {
+        resetMockHandlers();
+        merchantDealRadarWithStatusFn = async () => degradedPayload;
+        await assert.rejects(
+          () => MerchantMod.default({ params: params() }),
+          isRateUnavailable
+        );
+      }
     });
 
     for (const env of [BUILD_ENV, UNCONFIGURED_ENV]) {
@@ -994,7 +1091,9 @@ describe('High-traffic ISR pages outage guards (DOS/Rate#4909)', () => {
         };
         merchantDealRadarWithStatusFn = async () => ({
           radar: EMPTY_DEAL_RADAR,
-          categoryMapDegraded: true,
+          categoryMapDegraded: false,
+          itemLinksDegraded: true,
+          degraded: true,
         });
         assert.ok(
           React.isValidElement(await MerchantMod.default({ params: params() }))
@@ -1234,12 +1333,18 @@ describe('High-traffic ISR pages outage guards (DOS/Rate#4909)', () => {
     }
   });
 
-  it('Businesses, Requests, Reviewers, and Rewards: fail closed on runtime nav/CTA DB outages and fail open on build/unconfigured/missing-schema', async () => {
+  it('All 9 ISR pages calling populated categories use getCachedPopulatedCategorySlugsStrict and fail closed on runtime nav/CTA DB outages', async () => {
+    const strictOutage = () =>
+      new RateDataUnavailableError(
+        'populated category slugs',
+        RUNTIME_TIMEOUT_ERR
+      );
+
     await withEnv(RUNTIME_ENV, async () => {
       // 1. businesses/[slug]
       resetMockHandlers();
-      populatedCategorySlugsFn = async () => {
-        throw RUNTIME_TIMEOUT_ERR;
+      populatedCategorySlugsStrictFn = async () => {
+        throw strictOutage();
       };
       await assert.rejects(
         () =>
@@ -1248,9 +1353,7 @@ describe('High-traffic ISR pages outage guards (DOS/Rate#4909)', () => {
           }),
         isRateUnavailable
       );
-      populatedCategorySlugsFn = async () => {
-        throw MISSING_PGRST205;
-      };
+      populatedCategorySlugsStrictFn = async () => [];
       assert.ok(
         React.isValidElement(
           await BusinessMod.default({
@@ -1261,8 +1364,8 @@ describe('High-traffic ISR pages outage guards (DOS/Rate#4909)', () => {
 
       // 2. requests
       resetMockHandlers();
-      populatedCategorySlugsFn = async () => {
-        throw RUNTIME_TIMEOUT_ERR;
+      populatedCategorySlugsStrictFn = async () => {
+        throw strictOutage();
       };
       await assert.rejects(
         () =>
@@ -1295,8 +1398,8 @@ describe('High-traffic ISR pages outage guards (DOS/Rate#4909)', () => {
 
       // 3. reviewers/[slug]
       resetMockHandlers();
-      populatedCategorySlugsFn = async () => {
-        throw RUNTIME_TIMEOUT_ERR;
+      populatedCategorySlugsStrictFn = async () => {
+        throw strictOutage();
       };
       await assert.rejects(
         () =>
@@ -1329,8 +1432,8 @@ describe('High-traffic ISR pages outage guards (DOS/Rate#4909)', () => {
 
       // 4. rewards
       resetMockHandlers();
-      populatedCategorySlugsFn = async () => {
-        throw RUNTIME_TIMEOUT_ERR;
+      populatedCategorySlugsStrictFn = async () => {
+        throw strictOutage();
       };
       await assert.rejects(
         () =>
@@ -1339,9 +1442,7 @@ describe('High-traffic ISR pages outage guards (DOS/Rate#4909)', () => {
           }),
         isRateUnavailable
       );
-      populatedCategorySlugsFn = async () => {
-        throw MISSING_42P01;
-      };
+      populatedCategorySlugsStrictFn = async () => [];
       assert.ok(
         React.isValidElement(
           await RewardsMod.default({
@@ -1349,15 +1450,89 @@ describe('High-traffic ISR pages outage guards (DOS/Rate#4909)', () => {
           })
         )
       );
+
+      // 5. merchants/[id]
+      resetMockHandlers();
+      populatedCategorySlugsStrictFn = async () => {
+        throw strictOutage();
+      };
+      await assert.rejects(
+        () =>
+          MerchantMod.default({
+            params: Promise.resolve({
+              locale: 'vi',
+              id: '22222222-2222-4222-8222-222222222222',
+            }),
+          }),
+        isRateUnavailable
+      );
+
+      // 6. smartphones/[slug] (PDP)
+      resetMockHandlers();
+      populatedCategorySlugsStrictFn = async () => {
+        throw strictOutage();
+      };
+      await assert.rejects(
+        () =>
+          PdpMod.ProductDetailView({
+            params: Promise.resolve({
+              locale: 'vi',
+              slug: 'iphone-16-pro-max-256gb',
+            }),
+            categoryBasePath: '/smartphones',
+          }),
+        isRateUnavailable
+      );
+
+      // 7. merchants directory
+      resetMockHandlers();
+      populatedCategorySlugsStrictFn = async () => {
+        throw strictOutage();
+      };
+      await assert.rejects(
+        () =>
+          MerchantsMod.default({
+            params: Promise.resolve({ locale: 'vi' }),
+          }),
+        isRateUnavailable
+      );
+
+      // 8. compare/[versus]
+      resetMockHandlers();
+      populatedCategorySlugsStrictFn = async () => {
+        throw strictOutage();
+      };
+      await assert.rejects(
+        () =>
+          VersusMod.default({
+            params: Promise.resolve({
+              locale: 'vi',
+              versus:
+                'apple-iphone-16-pro-max-256gb-vs-samsung-galaxy-s25-ultra-256gb',
+            }),
+          }),
+        isRateUnavailable
+      );
+
+      // 9. watchlist
+      resetMockHandlers();
+      populatedCategorySlugsStrictFn = async () => {
+        throw strictOutage();
+      };
+      await assert.rejects(
+        () =>
+          WatchlistMod.default({
+            params: Promise.resolve({ locale: 'vi' }),
+          }),
+        isRateUnavailable
+      );
     });
 
     // Build phase & unconfigured env fail open cleanly across all 4 pages
     for (const env of [BUILD_ENV, UNCONFIGURED_ENV]) {
       await withEnv(env, async () => {
         resetMockHandlers();
-        populatedCategorySlugsFn = async () => {
-          throw RUNTIME_TIMEOUT_ERR;
-        };
+        populatedCategorySlugsStrictFn = async () => [];
         reviewRequestsWriteAvailableFn = async () => {
           throw RUNTIME_TIMEOUT_ERR;
         };

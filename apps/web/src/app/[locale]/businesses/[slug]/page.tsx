@@ -41,11 +41,9 @@ import {
 } from '@/lib/rate-domain-shell';
 import { RateDataUnavailableError } from '@/lib/rate-api';
 import {
-  isMissingSchemaTableError,
-  shouldRethrowRuntimeRateDataError,
-  toRuntimeRateDataUnavailableError,
-} from '@/lib/isr-guards';
-import { getCachedPopulatedCategorySlugs } from '@/server/rate';
+  getCachedPopulatedCategorySlugs,
+  getCachedPopulatedCategorySlugsStrict,
+} from '@/server/rate';
 import {
   getPublicBusinessDetailResult,
   getPublicBusinessOrganizationRatingResult,
@@ -460,18 +458,9 @@ export default async function BusinessProfilePage({
 
   const [detailResult, populatedCategorySlugs] = await Promise.all([
     getPublicBusinessDetailResult(slug),
-    getCachedPopulatedCategorySlugs().catch((err) => {
-      if (
-        !isMissingSchemaTableError(err) &&
-        shouldRethrowRuntimeRateDataError(err)
-      ) {
-        throw toRuntimeRateDataUnavailableError(
-          'business profile populated categories',
-          err
-        );
-      }
-      return [] as string[];
-    }),
+    typeof getCachedPopulatedCategorySlugsStrict === 'function'
+      ? getCachedPopulatedCategorySlugsStrict()
+      : getCachedPopulatedCategorySlugs(),
   ]);
 
   if (
