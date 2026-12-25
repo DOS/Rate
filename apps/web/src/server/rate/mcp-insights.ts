@@ -1859,6 +1859,7 @@ function buildPublicProductHeader(
 const PRICE_HISTORY_IN_CHUNK_SIZE = 150;
 const MAX_PRICE_HISTORY_OFFER_CHUNKS = 4;
 const MAX_PRICE_HISTORY_WINDOW_ROWS = 5_000;
+const MAX_PRICE_HISTORY_WINDOW_OFFERS = 1_000;
 const MAX_COMPUTE_WINDOW_SAMPLES = 20_000;
 const LEGACY_PRICE_HISTORY_ROW_CAP = 1_000;
 const PRICE_HISTORY_WINDOW_CACHE_BUCKET_MS = 300_000;
@@ -2682,7 +2683,11 @@ export function buildOffersWindowCacheFingerprint(
 ): string {
   if (offers.length === 0) return 'offers:0';
   const parts: string[] = [];
-  for (let i = 0; i < offers.length && i < 600; i += 1) {
+  for (
+    let i = 0;
+    i < offers.length && i < MAX_PRICE_HISTORY_WINDOW_OFFERS;
+    i += 1
+  ) {
     const off = offers[i];
     if (!isPlainRecord(off)) continue;
     const id = sanitizeWindowEntityId(safeGetOwn(off, 'id'));
@@ -2756,9 +2761,10 @@ export async function getCachedMasterProductPriceHistoryWindow(
     return EMPTY_PRICE_HISTORY_WINDOW_SUMMARY;
   }
   const safeOffers = safeIsArray(existingOffers)
-    ? denseArrayElements<MerchantOffer>(existingOffers, 1_000).filter(
-        (o): o is MerchantOffer => isPlainRecord(o)
-      )
+    ? denseArrayElements<MerchantOffer>(
+        existingOffers,
+        MAX_PRICE_HISTORY_WINDOW_OFFERS
+      ).filter((o): o is MerchantOffer => isPlainRecord(o))
     : [];
   const safeEndMs = parseValidIsoTimestampMs(windowEndIso) ?? Date.now();
   const safeStartMs = Math.min(

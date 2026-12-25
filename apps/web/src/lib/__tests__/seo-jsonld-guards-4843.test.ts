@@ -694,4 +694,98 @@ describe('JSON-LD Brand, variantless ProductGroup, and lodging starRating guards
     assert.equal(downgradedProduct.sku, 'nokia-3310');
     assert.equal(downgradedProduct.mpn, 'TA-1030');
   });
+
+  it('preserves valid single-object ProductGroup.hasVariant as a normalized array while downgrading invalid single-object hasVariant (DOS/Rate#4851)', () => {
+    // 1. Valid single-object Product in hasVariant preserves ProductGroup and normalizes to a 1-element array.
+    const singleVariantDoc = buildProductDetailJsonLd({
+      canonicalUrl: `${SITE_URL}/smartphones/apple-iphone-17`,
+      locale: 'en',
+      name: 'Apple iPhone 17',
+      defaultOfferPriceValidUntil: '2026-12-31',
+      entityNode: {
+        '@type': 'ProductGroup',
+        name: 'Apple iPhone 17',
+        brand: { '@type': 'Brand', name: 'Apple' },
+        productGroupID: 'apple:iphone-17',
+        variesBy: ['https://schema.org/size'],
+        hasVariant: {
+          '@type': 'Product',
+          '@context': 'https://schema.org',
+          name: '  Apple iPhone 17 256GB  ',
+          sku: 'apple-iphone-17-256gb',
+          brand: { '@type': 'Brand', name: '   ' },
+          offers: {
+            '@type': 'Offer',
+            price: 24_990_000,
+            priceCurrency: 'VND',
+            availability: 'https://schema.org/InStock',
+          },
+        },
+      },
+    });
+    const singleVariantGraph = singleVariantDoc['@graph'] as Array<
+      Record<string, unknown>
+    >;
+    const preservedGroup = singleVariantGraph.find(
+      (n) => n['@type'] === 'ProductGroup'
+    )!;
+    assert.ok(preservedGroup);
+    assert.equal(
+      preservedGroup['@id'],
+      `${SITE_URL}/smartphones/apple-iphone-17#product`
+    );
+    assert.equal(preservedGroup.productGroupID, 'apple:iphone-17');
+    assert.deepEqual(preservedGroup.variesBy, ['https://schema.org/size']);
+    assert.ok(Array.isArray(preservedGroup.hasVariant));
+    const variants = preservedGroup.hasVariant as Array<
+      Record<string, unknown>
+    >;
+    assert.equal(variants.length, 1);
+    assert.equal(variants[0]!['@type'], 'Product');
+    assert.equal('@context' in variants[0]!, false);
+    assert.equal(variants[0]!.name, 'Apple iPhone 17 256GB');
+    assert.equal(variants[0]!.sku, 'apple-iphone-17-256gb');
+    assert.equal('brand' in variants[0]!, false);
+    assert.equal(
+      (variants[0]!.offers as Record<string, unknown>).priceValidUntil,
+      '2026-12-31'
+    );
+
+    // 2. Invalid or hostile single-object hasVariant still downgrades ProductGroup cleanly to Product.
+    const { proxy: revokedVariant, revoke: revokeVariant } = Proxy.revocable(
+      { '@type': 'Product', name: 'Revoked Variant' },
+      {}
+    );
+    revokeVariant();
+
+    for (const invalidSingleVariant of [
+      {},
+      { '@type': 'Product' },
+      { '@type': 'Organization', name: 'Not a Product' },
+      revokedVariant,
+    ]) {
+      const downgradedDoc = buildProductDetailJsonLd({
+        canonicalUrl: `${SITE_URL}/smartphones/invalid-single-variant`,
+        locale: 'en',
+        name: 'Invalid Single Variant',
+        entityNode: {
+          '@type': 'ProductGroup',
+          name: 'Invalid Single Variant',
+          productGroupID: 'test:invalid-single',
+          variesBy: ['https://schema.org/size'],
+          hasVariant: invalidSingleVariant,
+        },
+      });
+      const graph = downgradedDoc['@graph'] as Array<Record<string, unknown>>;
+      assert.equal(
+        graph.some((n) => n['@type'] === 'ProductGroup'),
+        false
+      );
+      const fallbackProduct = graph.find((n) => n['@type'] === 'Product')!;
+      assert.ok(fallbackProduct);
+      assert.equal('hasVariant' in fallbackProduct, false);
+      assert.equal('variesBy' in fallbackProduct, false);
+      assert.equal('productGroupID' in fallbackProduct, false);
+    }
+  });
 });
