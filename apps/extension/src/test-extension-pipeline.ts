@@ -26118,7 +26118,7 @@ async function runTests() {
       );
     }
 
-    // 7k. Intermediate wrapper non-VND currency propagates through Phase 1 priority roots
+    // 7k. Intermediate wrapper non-VND currency propagates through Phase 1 priority roots (numeric & string prices)
     const wrapperCurrencyDoc = makeMockTiktokDoc({
       scriptsById: {
         __MODERN_ROUTER_DATA__: JSON.stringify({
@@ -26127,7 +26127,7 @@ async function runTests() {
               currency: 'USD',
               pdp: {
                 title: 'US Market Product',
-                price_info: { real_price: '29900' },
+                price_info: { real_price: 29900 },
               },
             },
           },
@@ -26139,8 +26139,149 @@ async function runTests() {
     assert.equal(
       wrapperCurrencyData.price,
       null,
-      'Wrapper-level USD currency must reject child price in Phase 1'
+      'Wrapper-level USD currency must reject child numeric price in Phase 1'
     );
+
+    // 7l. Enclosing product record with product_base + sibling seller/skus/price_info preserves all sibling fields
+    const enclosingRootDoc = makeMockTiktokDoc({
+      scriptsById: {
+        SIGI_STATE: JSON.stringify({
+          product_base: {
+            title: 'OPPO Find X8 Pro 512GB',
+          },
+          price_info: {
+            real_price: '29.990.000₫',
+            original_price: '32.990.000₫',
+          },
+          seller: {
+            seller_id: 'shop_oppo_vn',
+          },
+          skus: [
+            {
+              sku_id: 'sku-x8p-512',
+              stock: 8,
+              sale_props: [{ prop_value: '512GB' }],
+            },
+          ],
+        }),
+      },
+    });
+    const enclosingRootData = extractTiktokRehydrationData(enclosingRootDoc);
+    assert.equal(enclosingRootData.title, 'OPPO Find X8 Pro 512GB');
+    assert.equal(enclosingRootData.price, 29_990_000);
+    assert.equal(enclosingRootData.originalPrice, 32_990_000);
+    assert.equal(enclosingRootData.externalShopId, 'shop_oppo_vn');
+    assert.equal(enclosingRootData.skuId, 'sku-x8p-512');
+    assert.equal(enclosingRootData.stockState, 'in_stock');
+    assert.equal(enclosingRootData.stockQty, 8);
+
+    // 7m. Single-SKU SSR variant mismatch with live DOM treats mismatch as conflict so live DOM price wins
+    const singleSkuConflictDoc = makeMockTiktokDoc({
+      jsonLd: [
+        JSON.stringify({
+          '@type': 'Product',
+          name: 'iPhone 16 Pro Max VN/A',
+          offers: {
+            '@type': 'Offer',
+            price: 28_990_000,
+            availability: 'https://schema.org/InStock',
+          },
+        }),
+      ],
+      scriptsById: {
+        __UNIVERSAL_DATA_FOR_REHYDRATION__: JSON.stringify({
+          __DEFAULT_SCOPE__: {
+            'webapp.pdp': {
+              product_info: {
+                product_id: '7777777777993',
+                product_base: {
+                  title: 'iPhone 16 Pro Max VN/A',
+                  price_info: { real_price: '28.990.000₫' },
+                },
+                stock: 15,
+                skus: [
+                  {
+                    sku_id: 'sku-256',
+                    price: { real_price: '28.990.000₫' },
+                    stock: 15,
+                    sale_props: [{ prop_value: '256GB' }],
+                  },
+                ],
+              },
+            },
+          },
+        }),
+      },
+      selectors: {
+        '[data-e2e="pdp-sku-item"][aria-selected="true"]': [
+          { textContent: '512GB' },
+        ],
+        '[data-e2e="pdp-price"]': [{ textContent: '34.990.000₫' }],
+      },
+    });
+    const singleSkuConflictSignal = extractProductSignalFromDom(
+      singleSkuConflictDoc,
+      'https://shop.tiktok.com/view/product/7777777777993'
+    );
+    assert.ok(singleSkuConflictSignal);
+    assert.equal(singleSkuConflictSignal.price, 34_990_000);
+    assert.equal(singleSkuConflictSignal.stockState, 'unknown');
+    assert.equal(singleSkuConflictSignal.skuId, null);
+
+    // 7n. Single-SKU SSR matching selected variant takes coherent precedence over conflicting JSON-LD
+    const singleSkuMatchedDoc = makeMockTiktokDoc({
+      jsonLd: [
+        JSON.stringify({
+          '@type': 'Product',
+          name: 'iPhone 16 Pro Max VN/A',
+          sku: 'jsonld-sku-256',
+          offers: {
+            '@type': 'Offer',
+            price: 28_990_000,
+            availability: 'https://schema.org/InStock',
+          },
+        }),
+      ],
+      scriptsById: {
+        __UNIVERSAL_DATA_FOR_REHYDRATION__: JSON.stringify({
+          __DEFAULT_SCOPE__: {
+            'webapp.pdp': {
+              product_info: {
+                product_id: '7777777777994',
+                product_base: { title: 'iPhone 16 Pro Max VN/A' },
+                skus: [
+                  {
+                    sku_id: 'ssr-sku-512',
+                    price: {
+                      real_price: '34.990.000₫',
+                      original_price: '39.990.000₫',
+                    },
+                    stock: 0,
+                    sale_props: [{ prop_value: '512GB' }],
+                  },
+                ],
+              },
+            },
+          },
+        }),
+      },
+      selectors: {
+        '[data-e2e="pdp-sku-item"][aria-selected="true"]': [
+          { textContent: '512GB' },
+        ],
+      },
+    });
+    const singleSkuMatchedSignal = extractProductSignalFromDom(
+      singleSkuMatchedDoc,
+      'https://shop.tiktok.com/view/product/7777777777994'
+    );
+    assert.ok(singleSkuMatchedSignal);
+    assert.equal(singleSkuMatchedSignal.price, 34_990_000);
+    assert.equal(singleSkuMatchedSignal.originalPrice, 39_990_000);
+    assert.equal(singleSkuMatchedSignal.stockState, 'out_of_stock');
+    assert.equal(singleSkuMatchedSignal.stockQty, 0);
+    assert.equal(singleSkuMatchedSignal.skuId, 'ssr-sku-512');
+    assert.equal(singleSkuMatchedSignal.extractorSource, 'dom');
 
     // 8. Version parity 2.1.0 across manifest.json, package.json & CHROMEWEBSTORE.md
     const manifestV21 = JSON.parse(

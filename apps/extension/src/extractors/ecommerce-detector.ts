@@ -2211,7 +2211,11 @@ function collectTiktokProductContainers(
   const pdpChild = safeGetOwn(root, 'pdp');
   const productInfoChild =
     safeGetOwn(root, 'product_info') ??
-    (isPlainRecord(pdpChild) ? safeGetOwn(pdpChild, 'product_info') : null);
+    safeGetOwn(root, 'productInfo') ??
+    (isPlainRecord(pdpChild)
+      ? (safeGetOwn(pdpChild, 'product_info') ??
+        safeGetOwn(pdpChild, 'productInfo'))
+      : null);
   const productBaseChild =
     safeGetOwn(root, 'product_base') ??
     (isPlainRecord(productInfoChild)
@@ -2756,9 +2760,10 @@ export function extractTiktokRehydrationData(
     if (skuRecords.length > 0) {
       if (domSelectedVariant !== null) {
         selectedSku = matchTiktokSkuByVariant(skuRecords, domSelectedVariant);
-        if (selectedSku === null && skuRecords.length > 1) {
-          // Live DOM selected a variant that does not match any SKU in SSR JSON:
-          // withhold SKU/aggregate price & stock so live DOM selectors take precedence.
+        if (selectedSku === null) {
+          // Live DOM selected a variant that does not match any SKU in SSR JSON
+          // (even when SSR contains only one SKU): withhold SSR/JSON-LD price & stock
+          // so live DOM selectors take precedence.
           skuVariantConflict = true;
         }
       } else if (skuRecords.length === 1) {
@@ -2778,12 +2783,10 @@ export function extractTiktokRehydrationData(
       }
     }
 
-    if (skuRecords.length > 1) {
-      if (selectedSku !== null) {
-        setOwnProperty(out, 'multiSkuMatched', true);
-      } else if (skuVariantConflict) {
-        setOwnProperty(out, 'multiSkuConflict', true);
-      }
+    if (selectedSku !== null) {
+      setOwnProperty(out, 'multiSkuMatched', true);
+    } else if (skuVariantConflict) {
+      setOwnProperty(out, 'multiSkuConflict', true);
     }
 
     if (selectedSku !== null) {
@@ -2938,6 +2941,11 @@ export function extractTiktokRehydrationData(
         if (!isPlainRecord(entry) || hasMismatchedProductId(entry)) continue;
         const entryDisallowed =
           loaderDisallowed || hasDisallowedTiktokCurrency(entry);
+        // Prioritize the complete enclosing loader entry when it carries product fields
+        // (e.g. product_base alongside sibling seller/skus/price_info) so sibling fields are not lost
+        if (isLikelyTiktokProductNode(entry)) {
+          roots.push({ node: entry, currencyDisallowed: entryDisallowed });
+        }
         for (const subKey of ['pdp', 'product_info', 'productInfo', 'pageData']) {
           const sub = safeGetOwn(entry, subKey);
           if (isPlainRecord(sub) && !hasMismatchedProductId(sub)) {
@@ -2948,12 +2956,12 @@ export function extractTiktokRehydrationData(
             });
           }
         }
-        if (isLikelyTiktokProductNode(entry)) {
-          roots.push({ node: entry, currencyDisallowed: entryDisallowed });
-        }
       }
     }
-    for (const directKey of ['product_info', 'productInfo', 'pdp', 'product_base']) {
+    if (isLikelyTiktokProductNode(parsedRoot)) {
+      roots.push({ node: parsedRoot, currencyDisallowed: rootDisallowed });
+    }
+    for (const directKey of ['product_info', 'productInfo', 'pdp']) {
       const candidate = safeGetOwn(parsedRoot, directKey);
       if (isPlainRecord(candidate) && !hasMismatchedProductId(candidate)) {
         roots.push({
