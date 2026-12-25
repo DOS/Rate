@@ -16,6 +16,7 @@ import {
   getLeaderboardFilteredCountsWithStatus,
 } from '@/server/rate/leaderboard-rows';
 import { RateDataUnavailableError } from '@/lib/rate-api';
+import { createLogger } from '@/lib/logger';
 import {
   isBuildOrUnconfiguredRateEnv,
   isMissingSchemaTableError,
@@ -89,20 +90,25 @@ export async function generateMetadata({
   };
 }
 
-function isMissingLeaderboardRpcError(error: unknown): boolean {
-  if (isMissingSchemaTableError(error)) return true;
-  if (!error || typeof error !== 'object') return false;
+const log = createLogger('page.leaderboard');
+
+function readOwnErrorCode(error: unknown): string {
+  if (!error || typeof error !== 'object') return '';
   try {
     if (Object.prototype.hasOwnProperty.call(error, 'code')) {
       const rawCode = (error as { code?: unknown }).code;
-      const code =
-        typeof rawCode === 'string' ? rawCode.trim().toUpperCase() : '';
-      return code === '42883' || code === 'PGRST202';
+      return typeof rawCode === 'string' ? rawCode.trim().toUpperCase() : '';
     }
   } catch {
-    return false;
+    return '';
   }
-  return false;
+  return '';
+}
+
+function isMissingLeaderboardRpcError(error: unknown): boolean {
+  if (isMissingSchemaTableError(error)) return true;
+  const code = readOwnErrorCode(error);
+  return code === '42883' || code === 'PGRST202' || code === '42501';
 }
 
 export default async function LeaderboardPage({ params }: PageProps) {
@@ -176,10 +182,16 @@ export default async function LeaderboardPage({ params }: PageProps) {
           degraded: false,
         }))
     ).catch((err) => {
-      if (
-        !isMissingLeaderboardRpcError(err) &&
-        shouldRethrowRuntimeRateDataError(err)
-      ) {
+      if (isMissingLeaderboardRpcError(err)) {
+        if (readOwnErrorCode(err) === '42501') {
+          log.warn(
+            'leaderboard category view counts RPC permission denied (42501)',
+            { locale: resolvedLocale }
+          );
+        }
+        return { counts: {}, degraded: false };
+      }
+      if (shouldRethrowRuntimeRateDataError(err)) {
         throw toRuntimeRateDataUnavailableError(
           'leaderboard category view counts',
           err
