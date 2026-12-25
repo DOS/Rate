@@ -145,6 +145,29 @@ const OUTAGE_CASES: ReadonlyArray<{
       status: 504,
     },
   },
+  {
+    label: 'envelope 503 shadowed by error.status=0 and PGRST202',
+    envelope: {
+      data: null,
+      error: {
+        code: 'PGRST202',
+        status: 0,
+        message: 'Could not find the function',
+      },
+      status: 503,
+    },
+  },
+  {
+    label: 'envelope 502 shadowed by error.status=404',
+    envelope: {
+      data: null,
+      error: {
+        status: 404,
+        message: 'Could not find the function',
+      },
+      status: 502,
+    },
+  },
 ];
 
 function makeBankQuery(
@@ -519,6 +542,14 @@ describe('item-relations and chain-branches outage & permission classifiers (DOS
     );
     assert.equal(
       isItemRelationsMissingSchemaError({ code: 'PGRST202', status: 500 }),
+      false
+    );
+    assert.equal(
+      isItemRelationsMissingSchemaError({ code: 'PGRST202', status: 0 }, 503),
+      false
+    );
+    assert.equal(
+      isItemRelationsMissingSchemaError({ code: 'PGRST202', status: 404 }, 502),
       false
     );
     assert.equal(

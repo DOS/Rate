@@ -299,37 +299,65 @@ const NON_OUTAGE_WRITE_PROBE_CODES = new Set([
   '404',
 ]);
 
+function safeReadErrorProp(error: unknown, key: string): unknown {
+  if (!error || typeof error !== 'object') return undefined;
+  try {
+    return (error as Record<string, unknown>)[key];
+  } catch {
+    return undefined;
+  }
+}
+
+function isHttp5xx(status: unknown): boolean {
+  return typeof status === 'number' && Number.isFinite(status) && status >= 500;
+}
+
+function resolveCombinedHttpStatus(
+  errorStatus: unknown,
+  responseStatus: unknown
+): number {
+  const errNum =
+    typeof errorStatus === 'number' && Number.isFinite(errorStatus)
+      ? errorStatus
+      : 0;
+  const resNum =
+    typeof responseStatus === 'number' && Number.isFinite(responseStatus)
+      ? responseStatus
+      : 0;
+  if (errNum >= 500) return errNum;
+  if (resNum >= 500) return resNum;
+  return errNum > 0 ? errNum : resNum;
+}
+
 function isNonOutageWriteCapabilityProbeError(
   error: unknown,
   responseStatus?: unknown
 ): boolean {
   if (!error || typeof error !== 'object') return false;
-  const err = error as PostgrestLikeError;
-  const status =
-    typeof err.status === 'number'
-      ? err.status
-      : typeof responseStatus === 'number'
-        ? responseStatus
-        : 0;
+  const status = resolveCombinedHttpStatus(
+    safeReadErrorProp(error, 'status'),
+    responseStatus
+  );
+  if (status >= 500) {
+    return false;
+  }
   // Revoked, rotated, or invalid admin credentials (HTTP 401/403) are
   // deterministic auth failures, never transient DB outages, even when
   // PostgREST returns a JWT code (e.g. PGRST301) or code-less gateway body.
   if (status === 401 || status === 403) {
     return true;
   }
+  const codeField = safeReadErrorProp(error, 'code');
   const rawCode =
-    typeof err.code === 'string' ? err.code.trim().toUpperCase() : '';
+    typeof codeField === 'string' ? codeField.trim().toUpperCase() : '';
   if (rawCode.length > 0) {
     return NON_OUTAGE_WRITE_PROBE_CODES.has(rawCode);
   }
   if (status === 404) {
     return true;
   }
-  if (status >= 500) {
-    return false;
-  }
-  const message =
-    typeof err.message === 'string' ? err.message.toLowerCase() : '';
+  const msgField = safeReadErrorProp(error, 'message');
+  const message = typeof msgField === 'string' ? msgField.toLowerCase() : '';
   return (
     message.includes('could not find the table') ||
     ((message.includes('relation') ||
@@ -372,7 +400,12 @@ export async function getReviewRequestsWriteAvailabilityResult(deps?: {
       .from('reviewer_profile_bindings')
       .select('profile_id')
       .limit(1);
-    if (res && !res.error && Array.isArray(res.data)) {
+    if (
+      res &&
+      !res.error &&
+      !isHttp5xx(res.status) &&
+      Array.isArray(res.data)
+    ) {
       if (canUseCache) {
         writeCapabilityCache = {
           enabled: true,
@@ -642,8 +675,9 @@ async function resolveCallerProfileId(
       .eq('user_id', normalizedUserId)
       .maybeSingle();
 
-    if (bindingRes.error) {
+    if (bindingRes.error || isHttp5xx(bindingRes.status)) {
       if (
+        bindingRes.error &&
         isMissingReviewRequestsSchemaError(bindingRes.error, bindingRes.status)
       ) {
         return {
@@ -658,7 +692,8 @@ async function resolveCallerProfileId(
         };
       }
       log.warn('resolveCallerProfileId lookup error', {
-        code: bindingRes.error.code,
+        code: bindingRes.error?.code,
+        ...(isHttp5xx(bindingRes.status) ? { status: bindingRes.status } : {}),
       });
       return {
         kind: 'error',
@@ -720,11 +755,12 @@ async function resolveCallerProfileId(
       .select('id')
       .single();
 
-    if (profileRes.error) {
-      if (isUniqueViolationError(profileRes.error)) {
+    if (profileRes.error || isHttp5xx(profileRes.status)) {
+      if (profileRes.error && isUniqueViolationError(profileRes.error)) {
         continue;
       }
       if (
+        profileRes.error &&
         isMissingReviewRequestsSchemaError(profileRes.error, profileRes.status)
       ) {
         return {
@@ -736,7 +772,8 @@ async function resolveCallerProfileId(
         };
       }
       log.warn('resolveCallerProfileId profile provision error', {
-        code: profileRes.error.code,
+        code: profileRes.error?.code,
+        ...(isHttp5xx(profileRes.status) ? { status: profileRes.status } : {}),
       });
       return {
         ok: false,
@@ -870,11 +907,17 @@ async function resolveCallerProfileId(
     return resolveBindingInsertFailure(err);
   }
 
-  if (!bindRes.error) {
+  if (!bindRes.error && !isHttp5xx(bindRes.status)) {
     return { ok: true, profileId: createdProfileId };
   }
 
-  return resolveBindingInsertFailure(bindRes.error, bindRes.status);
+  return resolveBindingInsertFailure(
+    bindRes.error ?? {
+      status: bindRes.status,
+      message: `HTTP ${bindRes.status}`,
+    },
+    bindRes.status
+  );
 }
 
 function asSchemaClient(raw: unknown): ReviewRequestsSchemaClient | null {
@@ -909,32 +952,29 @@ export function isMissingReviewRequestsSchemaError(
   error: unknown,
   httpStatus?: unknown
 ): boolean {
-  const err =
-    typeof error === 'object' && error !== null
-      ? (error as PostgrestLikeError)
-      : null;
-  const status =
-    typeof err?.status === 'number' && Number.isFinite(err.status)
-      ? err.status
-      : typeof httpStatus === 'number' && Number.isFinite(httpStatus)
-        ? httpStatus
-        : 0;
+  const isObj = typeof error === 'object' && error !== null;
+  const status = resolveCombinedHttpStatus(
+    isObj ? safeReadErrorProp(error, 'status') : undefined,
+    httpStatus
+  );
   if (status >= 500) {
     return false;
   }
-  if (!err) {
+  if (!isObj) {
     return status === 404;
   }
+  const codeField = safeReadErrorProp(error, 'code');
   const rawCode =
-    typeof err.code === 'string' ? err.code.trim().toUpperCase() : '';
+    typeof codeField === 'string' ? codeField.trim().toUpperCase() : '';
   if (rawCode.length > 0) {
     return MISSING_SCHEMA_CODES.has(rawCode);
   }
   if (status === 404) {
     return true;
   }
-  if (typeof err.message === 'string') {
-    const lower = err.message.toLowerCase();
+  const msgField = safeReadErrorProp(error, 'message');
+  if (typeof msgField === 'string') {
+    const lower = msgField.toLowerCase();
     return (
       lower.includes('could not find the table') ||
       lower.includes('pgrst205') ||
@@ -1220,11 +1260,12 @@ export async function listReviewRequests(
     const profilesById = new Map<string, PublicReviewerProfileSummary>();
 
     const topRespondents: PublicReviewerProfileSummary[] = [];
-    if (topRes.error) {
+    if (topRes.error || isHttp5xx(topRes.status)) {
       degraded = true;
       log.warn('listReviewRequests topRespondents query error', {
-        code: topRes.error.code,
-        ...(topRes.error.code === 'AUX_QUERY_THREW'
+        code: topRes.error?.code,
+        ...(isHttp5xx(topRes.status) ? { status: topRes.status } : {}),
+        ...(topRes.error?.code === 'AUX_QUERY_THREW'
           ? { error: topRes.error.message }
           : {}),
       });
@@ -1245,10 +1286,11 @@ export async function listReviewRequests(
           .from('reviewer_profiles')
           .select(REVIEWER_PROFILE_PUBLIC_COLUMNS)
           .in('id', missingProfileIds);
-        if (profRes.error) {
+        if (profRes.error || isHttp5xx(profRes.status)) {
           degraded = true;
           log.warn('listReviewRequests requester profiles query error', {
-            code: profRes.error.code,
+            code: profRes.error?.code,
+            ...(isHttp5xx(profRes.status) ? { status: profRes.status } : {}),
           });
         } else if (Array.isArray(profRes.data)) {
           for (const rawProfile of profRes.data) {
@@ -1272,18 +1314,23 @@ export async function listReviewRequests(
       if (item) requests.push(item);
     }
 
-    if (openCountRes.error) {
+    if (openCountRes.error || isHttp5xx(openCountRes.status)) {
       degraded = true;
       log.warn('listReviewRequests openCount query error', {
-        code: openCountRes.error.code,
-        ...(openCountRes.error.code === 'AUX_QUERY_THREW'
+        code: openCountRes.error?.code,
+        ...(isHttp5xx(openCountRes.status)
+          ? { status: openCountRes.status }
+          : {}),
+        ...(openCountRes.error?.code === 'AUX_QUERY_THREW'
           ? { error: openCountRes.error.message }
           : {}),
       });
     }
 
     const totalOpenCount =
-      !openCountRes.error && typeof openCountRes.count === 'number'
+      !openCountRes.error &&
+      !isHttp5xx(openCountRes.status) &&
+      typeof openCountRes.count === 'number'
         ? Math.max(0, openCountRes.count)
         : requests.filter((r) => r.status === 'open').length;
 
@@ -1368,8 +1415,11 @@ export async function createReviewRequest(
         .eq('id', validated.data.item_id)
         .eq('status', 'published')
         .maybeSingle();
-      if (itemRes.error) {
-        if (isMissingReviewRequestsSchemaError(itemRes.error, itemRes.status)) {
+      if (itemRes.error || isHttp5xx(itemRes.status)) {
+        if (
+          itemRes.error &&
+          isMissingReviewRequestsSchemaError(itemRes.error, itemRes.status)
+        ) {
           return {
             ok: false,
             status: 503,
@@ -1379,7 +1429,8 @@ export async function createReviewRequest(
           };
         }
         log.warn('createReviewRequest item reference lookup error', {
-          code: itemRes.error.code,
+          code: itemRes.error?.code,
+          ...(isHttp5xx(itemRes.status) ? { status: itemRes.status } : {}),
         });
         return {
           ok: false,
@@ -1404,8 +1455,9 @@ export async function createReviewRequest(
         .select('slug')
         .eq('slug', validated.data.category_slug)
         .maybeSingle();
-      if (categoryRes.error) {
+      if (categoryRes.error || isHttp5xx(categoryRes.status)) {
         if (
+          categoryRes.error &&
           isMissingReviewRequestsSchemaError(
             categoryRes.error,
             categoryRes.status
@@ -1420,7 +1472,10 @@ export async function createReviewRequest(
           };
         }
         log.warn('createReviewRequest category reference lookup error', {
-          code: categoryRes.error.code,
+          code: categoryRes.error?.code,
+          ...(isHttp5xx(categoryRes.status)
+            ? { status: categoryRes.status }
+            : {}),
         });
         return {
           ok: false,
@@ -1459,8 +1514,8 @@ export async function createReviewRequest(
       .select(REVIEW_REQUEST_PUBLIC_COLUMNS)
       .single();
 
-    if (insertRes.error) {
-      if (isForeignKeyViolationError(insertRes.error)) {
+    if (insertRes.error || isHttp5xx(insertRes.status)) {
+      if (insertRes.error && isForeignKeyViolationError(insertRes.error)) {
         return {
           ok: false,
           status: 400,
@@ -1469,6 +1524,7 @@ export async function createReviewRequest(
         };
       }
       if (
+        insertRes.error &&
         isMissingReviewRequestsSchemaError(insertRes.error, insertRes.status)
       ) {
         return {
@@ -1480,7 +1536,8 @@ export async function createReviewRequest(
         };
       }
       log.warn('createReviewRequest insert error', {
-        code: insertRes.error.code,
+        code: insertRes.error?.code,
+        ...(isHttp5xx(insertRes.status) ? { status: insertRes.status } : {}),
       });
       return {
         ok: false,
@@ -1765,8 +1822,9 @@ export async function toggleReviewRequestWatch(
       .eq('id', normalizedId)
       .maybeSingle();
 
-    if (targetRes.error) {
+    if (targetRes.error || isHttp5xx(targetRes.status)) {
       if (
+        targetRes.error &&
         isMissingReviewRequestsSchemaError(targetRes.error, targetRes.status)
       ) {
         return {
@@ -1778,7 +1836,8 @@ export async function toggleReviewRequestWatch(
         };
       }
       log.warn('toggleReviewRequestWatch target lookup error', {
-        code: targetRes.error.code,
+        code: targetRes.error?.code,
+        ...(isHttp5xx(targetRes.status) ? { status: targetRes.status } : {}),
       });
       return {
         ok: false,
@@ -1826,8 +1885,9 @@ export async function toggleReviewRequestWatch(
         .select('profile_id')
         .eq('user_id', normalizedUserId)
         .maybeSingle();
-      if (existingBinding.error) {
+      if (existingBinding.error || isHttp5xx(existingBinding.status)) {
         if (
+          existingBinding.error &&
           isMissingReviewRequestsSchemaError(
             existingBinding.error,
             existingBinding.status
@@ -1888,8 +1948,9 @@ export async function toggleReviewRequestWatch(
           .eq('profile_id', profileId)
           .maybeSingle();
 
-        if (existingRes.error) {
+        if (existingRes.error || isHttp5xx(existingRes.status)) {
           if (
+            existingRes.error &&
             isMissingReviewRequestsSchemaError(
               existingRes.error,
               existingRes.status
@@ -1904,7 +1965,10 @@ export async function toggleReviewRequestWatch(
             };
           }
           log.warn('toggleReviewRequestWatch lookup error', {
-            code: existingRes.error.code,
+            code: existingRes.error?.code,
+            ...(isHttp5xx(existingRes.status)
+              ? { status: existingRes.status }
+              : {}),
           });
           return {
             ok: false,
@@ -1923,8 +1987,11 @@ export async function toggleReviewRequestWatch(
           .delete()
           .eq('request_id', normalizedId)
           .eq('profile_id', profileId);
-        if (delRes.error) {
-          if (isMissingReviewRequestsSchemaError(delRes.error, delRes.status)) {
+        if (delRes.error || isHttp5xx(delRes.status)) {
+          if (
+            delRes.error &&
+            isMissingReviewRequestsSchemaError(delRes.error, delRes.status)
+          ) {
             return {
               ok: false,
               status: 503,
@@ -1948,10 +2015,10 @@ export async function toggleReviewRequestWatch(
             request_id: normalizedId,
             profile_id: profileId,
           });
-        if (insRes.error) {
-          if (isUniqueViolationError(insRes.error)) {
+        if (insRes.error || isHttp5xx(insRes.status)) {
+          if (insRes.error && isUniqueViolationError(insRes.error)) {
             watching = true;
-          } else if (isForeignKeyViolationError(insRes.error)) {
+          } else if (insRes.error && isForeignKeyViolationError(insRes.error)) {
             return {
               ok: false,
               status: 404,
@@ -1959,6 +2026,7 @@ export async function toggleReviewRequestWatch(
               error: 'Review request not found.',
             };
           } else if (
+            insRes.error &&
             isMissingReviewRequestsSchemaError(insRes.error, insRes.status)
           ) {
             return {
@@ -2097,19 +2165,22 @@ export async function listCallerWatchedRequestIds(
       .eq('user_id', normalizedUserId)
       .maybeSingle();
 
-    if (bindingRes.error) {
+    if (bindingRes.error || isHttp5xx(bindingRes.status)) {
       log.warn('listCallerWatchedRequestIds binding lookup error', {
-        code: bindingRes.error.code,
+        code: bindingRes.error?.code,
+        ...(isHttp5xx(bindingRes.status) ? { status: bindingRes.status } : {}),
       });
       return {
         ok: false,
         status: 503,
-        code: isMissingReviewRequestsSchemaError(
-          bindingRes.error,
-          bindingRes.status
-        )
-          ? 'SCHEMA_NOT_READY'
-          : 'WATCH_LOOKUP_UNAVAILABLE',
+        code:
+          bindingRes.error &&
+          isMissingReviewRequestsSchemaError(
+            bindingRes.error,
+            bindingRes.status
+          )
+            ? 'SCHEMA_NOT_READY'
+            : 'WATCH_LOOKUP_UNAVAILABLE',
         error: 'Unable to read watch status right now.',
       };
     }
@@ -2135,19 +2206,19 @@ export async function listCallerWatchedRequestIds(
       .eq('profile_id', profileId)
       .in('request_id', normalizedIds);
 
-    if (watchRes.error) {
+    if (watchRes.error || isHttp5xx(watchRes.status)) {
       log.warn('listCallerWatchedRequestIds watchers lookup error', {
-        code: watchRes.error.code,
+        code: watchRes.error?.code,
+        ...(isHttp5xx(watchRes.status) ? { status: watchRes.status } : {}),
       });
       return {
         ok: false,
         status: 503,
-        code: isMissingReviewRequestsSchemaError(
-          watchRes.error,
-          watchRes.status
-        )
-          ? 'SCHEMA_NOT_READY'
-          : 'WATCH_LOOKUP_UNAVAILABLE',
+        code:
+          watchRes.error &&
+          isMissingReviewRequestsSchemaError(watchRes.error, watchRes.status)
+            ? 'SCHEMA_NOT_READY'
+            : 'WATCH_LOOKUP_UNAVAILABLE',
         error: 'Unable to read watch status right now.',
       };
     }

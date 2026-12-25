@@ -271,13 +271,15 @@ function resolveEffectiveStatus(
   responseStatus?: unknown
 ): number {
   const errStatus = isPlainRecord(error) ? ownProp(error, 'status') : undefined;
-  if (typeof errStatus === 'number' && Number.isFinite(errStatus)) {
-    return errStatus;
-  }
-  if (typeof responseStatus === 'number' && Number.isFinite(responseStatus)) {
-    return responseStatus;
-  }
-  return 0;
+  const errNum =
+    typeof errStatus === 'number' && Number.isFinite(errStatus) ? errStatus : 0;
+  const resNum =
+    typeof responseStatus === 'number' && Number.isFinite(responseStatus)
+      ? responseStatus
+      : 0;
+  if (errNum >= 500) return errNum;
+  if (resNum >= 500) return resNum;
+  return errNum > 0 ? errNum : resNum;
 }
 
 export function isItemRelationsMissingSchemaError(

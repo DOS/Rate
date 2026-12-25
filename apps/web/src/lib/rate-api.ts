@@ -2568,35 +2568,53 @@ const BAIT_SUMMARY_MISSING_RPC_CODES = new Set([
   '404',
 ]);
 
+function safeReadErrorField(error: unknown, key: string): unknown {
+  if (!error || typeof error !== 'object') return undefined;
+  try {
+    return (error as Record<string, unknown>)[key];
+  } catch {
+    return undefined;
+  }
+}
+
+function safeStringifyError(err: unknown): string {
+  try {
+    if (err instanceof Error && typeof err.message === 'string') {
+      return err.message;
+    }
+    return typeof err === 'string' ? err : String(err);
+  } catch {
+    return 'RPC failed';
+  }
+}
+
 function isMissingBaitSummaryRpcError(
   error: unknown,
   responseStatus?: unknown
 ): boolean {
   if (!error || typeof error !== 'object') return false;
-  const record = error as {
-    code?: unknown;
-    status?: unknown;
-    message?: unknown;
-  };
-  const status =
-    typeof record.status === 'number' && Number.isFinite(record.status)
-      ? record.status
-      : typeof responseStatus === 'number' && Number.isFinite(responseStatus)
-        ? responseStatus
-        : 0;
-  if (status >= 500) {
+  const errStatus = safeReadErrorField(error, 'status');
+  const errNum =
+    typeof errStatus === 'number' && Number.isFinite(errStatus) ? errStatus : 0;
+  const resNum =
+    typeof responseStatus === 'number' && Number.isFinite(responseStatus)
+      ? responseStatus
+      : 0;
+  if (errNum >= 500 || resNum >= 500) {
     return false;
   }
+  const effectiveStatus = errNum > 0 ? errNum : resNum;
+  const codeField = safeReadErrorField(error, 'code');
   const rawCode =
-    typeof record.code === 'string' ? record.code.trim().toUpperCase() : '';
+    typeof codeField === 'string' ? codeField.trim().toUpperCase() : '';
   if (rawCode.length > 0) {
     return BAIT_SUMMARY_MISSING_RPC_CODES.has(rawCode);
   }
-  if (status === 404) {
+  if (effectiveStatus === 404) {
     return true;
   }
-  const message =
-    typeof record.message === 'string' ? record.message.toLowerCase() : '';
+  const msgField = safeReadErrorField(error, 'message');
+  const message = typeof msgField === 'string' ? msgField.toLowerCase() : '';
   return (
     message.includes('could not find the function') ||
     message.includes('could not find the table') ||
@@ -2662,19 +2680,15 @@ export async function fetchMerchantBaitReportSummaries(
           break;
         }
         if (failClosed) {
-          const errObj =
-            typeof rpcRes.error === 'object' && rpcRes.error !== null
-              ? (rpcRes.error as { code?: unknown; message?: unknown })
-              : null;
+          const codeField = safeReadErrorField(rpcRes.error, 'code');
+          const msgField = safeReadErrorField(rpcRes.error, 'message');
           const errCode =
-            typeof errObj?.code === 'string'
-              ? errObj.code.trim().toUpperCase()
-              : '';
+            typeof codeField === 'string' ? codeField.trim().toUpperCase() : '';
           throw new RateDataUnavailableError(
             'merchant bait report summary',
-            errObj && typeof errObj.message === 'string'
+            typeof msgField === 'string'
               ? {
-                  message: errObj.message,
+                  message: msgField,
                   ...(errCode ? { code: errCode } : {}),
                 }
               : {
@@ -2708,10 +2722,9 @@ export async function fetchMerchantBaitReportSummaries(
       throw err;
     }
     if (failClosed) {
-      throw new RateDataUnavailableError(
-        'merchant bait report summary',
-        err instanceof Error ? err : { message: String(err) }
-      );
+      throw new RateDataUnavailableError('merchant bait report summary', {
+        message: safeStringifyError(err),
+      });
     }
     // Fail-soft for non-cached callers so pages render before the migration reaches all envs.
   }
@@ -2733,8 +2746,7 @@ const PRODUCT_SOCIAL_MISSING_SCHEMA_CODES = new Set([
 ]);
 
 function isPermissionDeniedErrorCode(error: unknown): boolean {
-  if (!error || typeof error !== 'object') return false;
-  const code = (error as { code?: unknown }).code;
+  const code = safeReadErrorField(error, 'code');
   return typeof code === 'string' && code.trim().toUpperCase() === '42501';
 }
 

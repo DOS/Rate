@@ -1,18 +1,28 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
+import { NextRequest } from 'next/server';
 import { RateDataUnavailableError } from '@/lib/rate-api';
+import { POST as postPlacePhoto } from '@/app/api/v1/rate/places/[id]/photos/route';
 import {
   checkPlaceExists,
   isSchemaUnavailableError,
+  resetPlacePhotoRateLimitersForTests,
+  resetPlacePhotosTestOverrides,
+  setPlacePhotosTestOverrides,
   verifyReviewForPlaceAndAuthor,
   type PlacePhotosAdminClient,
 } from '../place-photos';
 import {
+  getReviewRequestsWriteAvailabilityResult,
   isMissingReviewRequestsSchemaError,
+  listCallerWatchedRequestIds,
   listReviewRequests,
+  resetReviewRequestsTestOverrides,
+  setReviewRequestsTestOverrides,
   type ReviewRequestsSchemaClient,
 } from '../review-requests';
 import {
+  getExpertClaimAvailabilityResult,
   getPublicReviewerProfile,
   initiateExpertClaim,
   isMissingReviewerSchemaError,
@@ -90,7 +100,41 @@ describe('place-photos isSchemaUnavailableError hardening (DOS/Rate#4937)', () =
         false,
         `error.status ${status} must be rejected`
       );
+      assert.equal(
+        isSchemaUnavailableError(
+          {
+            code: 'PGRST205',
+            status: 0,
+            message: 'Could not find the table',
+          },
+          status
+        ),
+        false,
+        `error.status=0 must not shadow envelope status ${status}`
+      );
+      assert.equal(
+        isSchemaUnavailableError(
+          {
+            status: 404,
+            message: 'Could not find the table',
+          },
+          status
+        ),
+        false,
+        `error.status=404 must not shadow envelope status ${status}`
+      );
     }
+
+    // Revoked Proxy and throwing getters never throw
+    const rev = Proxy.revocable({}, {});
+    rev.revoke();
+    assert.equal(isSchemaUnavailableError(rev.proxy), false);
+    const throwingErr = Object.defineProperty({}, 'code', {
+      get() {
+        throw new Error('boom');
+      },
+    });
+    assert.equal(isSchemaUnavailableError(throwingErr), false);
 
     // Legitimate missing schema errors still classify as true
     assert.equal(isSchemaUnavailableError({ code: ' pgrst205 ' }), true);
@@ -123,32 +167,65 @@ describe('place-photos isSchemaUnavailableError hardening (DOS/Rate#4937)', () =
         }),
       }) as unknown as PlacePhotosAdminClient;
 
-    // Envelope 503 with missing-table-like wording must NOT classify as schemaUnavailable
-    const existsRes = await checkPlaceExists(
-      makePlaceClient({
+    // Envelope 503 with missing-table-like wording or error-less 503 must report lookupFailed: true
+    for (const res of [
+      {
         data: null,
         error: {
           message: 'Could not find the table in schema cache',
         },
         status: 503,
-      }),
-      PLACE_ID
-    );
-    assert.deepEqual(existsRes, { exists: false, schemaUnavailable: false });
-
-    // PGRST002 / 26000 in verifyReviewForPlaceAndAuthor returns 500 REVIEW_VERIFICATION_FAILED, not 503 schema_unavailable
-    for (const err of [
-      {
-        code: 'PGRST002',
-        message: 'Could not query the database for the schema cache. Retrying.',
       },
       {
-        code: '26000',
-        message: 'prepared statement "p1" does not exist',
+        data: null,
+        error: null,
+        status: 503,
+      },
+    ]) {
+      const existsRes = await checkPlaceExists(makePlaceClient(res), PLACE_ID);
+      assert.deepEqual(existsRes, {
+        exists: false,
+        schemaUnavailable: false,
+        lookupFailed: true,
+      });
+    }
+
+    // Genuine missing row still returns exists: false without lookupFailed
+    assert.deepEqual(
+      await checkPlaceExists(
+        makePlaceClient({ data: null, error: null, status: 200 }),
+        PLACE_ID
+      ),
+      { exists: false, schemaUnavailable: false }
+    );
+
+    // PGRST002, 26000, and error-less 503 in verifyReviewForPlaceAndAuthor return 500 REVIEW_VERIFICATION_FAILED
+    for (const res of [
+      {
+        data: null,
+        error: {
+          code: 'PGRST002',
+          message:
+            'Could not query the database for the schema cache. Retrying.',
+        },
+        status: 503,
+      },
+      {
+        data: null,
+        error: {
+          code: '26000',
+          message: 'prepared statement "p1" does not exist',
+        },
+        status: 503,
+      },
+      {
+        data: null,
+        error: null,
+        status: 503,
       },
     ]) {
       const verifyRes = await verifyReviewForPlaceAndAuthor(
-        makePlaceClient({ data: null, error: err, status: 503 }),
+        makePlaceClient(res),
         PLACE_ID,
         REVIEW_ID,
         USER_ID
@@ -158,6 +235,135 @@ describe('place-photos isSchemaUnavailableError hardening (DOS/Rate#4937)', () =
         assert.equal(verifyRes.status, 500);
         assert.equal(verifyRes.code, 'REVIEW_VERIFICATION_FAILED');
       }
+    }
+  });
+
+  it('POST /api/v1/rate/places/[id]/photos returns 503 PLACE_LOOKUP_FAILED on PGRST002, 26000, 57014, and error-less 503 while preserving 404 on missing place', async () => {
+    const makePostReq = () => {
+      const fd = new FormData();
+      fd.set(
+        'file',
+        new File([new Uint8Array([0xff, 0xd8, 0xff, 0xd9])], 'photo.jpg', {
+          type: 'image/jpeg',
+        })
+      );
+      fd.set('rights_granted', 'true');
+      return new NextRequest(
+        `http://localhost/api/v1/rate/places/${PLACE_ID}/photos`,
+        {
+          method: 'POST',
+          headers: { Authorization: 'Bearer test-token' },
+          body: fd,
+        }
+      );
+    };
+
+    try {
+      for (const tc of [
+        {
+          label: 'PGRST002',
+          res: {
+            data: null,
+            error: {
+              code: 'PGRST002',
+              message:
+                'Could not query the database for the schema cache. Retrying.',
+            },
+            status: 503,
+          },
+        },
+        {
+          label: '26000',
+          res: {
+            data: null,
+            error: {
+              code: '26000',
+              message: 'prepared statement "p1" does not exist',
+            },
+            status: 500,
+          },
+        },
+        {
+          label: '57014',
+          res: {
+            data: null,
+            error: {
+              code: '57014',
+              message: 'canceling statement due to statement timeout',
+            },
+            status: 500,
+          },
+        },
+        {
+          label: 'error-less 503',
+          res: { data: null, error: null, status: 503 },
+        },
+      ]) {
+        resetPlacePhotoRateLimitersForTests();
+        setPlacePhotosTestOverrides({
+          authenticate: async () =>
+            ({
+              ok: true,
+              userId: USER_ID,
+              user: { id: USER_ID, email: 'user@example.com' },
+              rateClient: {},
+            }) as never,
+          adminClient: {
+            schema: () => ({
+              from: () => ({
+                select: () => ({
+                  eq: () => ({
+                    maybeSingle: async () => tc.res,
+                  }),
+                }),
+              }),
+            }),
+          } as unknown as PlacePhotosAdminClient,
+        });
+
+        const res = await postPlacePhoto(makePostReq(), {
+          params: Promise.resolve({ id: PLACE_ID }),
+        });
+        assert.equal(res.status, 503, `${tc.label} must return 503`);
+        const json = (await res.json()) as { code: string };
+        assert.equal(json.code, 'PLACE_LOOKUP_FAILED', tc.label);
+      }
+
+      // Positive control: genuine non-existent place returns 404 PLACE_NOT_FOUND
+      resetPlacePhotoRateLimitersForTests();
+      setPlacePhotosTestOverrides({
+        authenticate: async () =>
+          ({
+            ok: true,
+            userId: USER_ID,
+            user: { id: USER_ID, email: 'user@example.com' },
+            rateClient: {},
+          }) as never,
+        adminClient: {
+          schema: () => ({
+            from: () => ({
+              select: () => ({
+                eq: () => ({
+                  maybeSingle: async () => ({
+                    data: null,
+                    error: null,
+                    status: 200,
+                  }),
+                }),
+              }),
+            }),
+          }),
+        } as unknown as PlacePhotosAdminClient,
+      });
+      const notFoundRes = await postPlacePhoto(makePostReq(), {
+        params: Promise.resolve({ id: PLACE_ID }),
+      });
+      assert.equal(notFoundRes.status, 404);
+      const notFoundJson = (await notFoundRes.json()) as { code: string };
+      assert.equal(notFoundJson.code, 'PLACE_NOT_FOUND');
+    } finally {
+      resetPlacePhotosTestOverrides();
+      resetPlacePhotoRateLimitersForTests();
     }
   });
 });
@@ -206,7 +412,32 @@ describe('review-requests isMissingReviewRequestsSchemaError hardening (DOS/Rate
         isMissingReviewRequestsSchemaError({ code: 'PGRST205' }, status),
         false
       );
+      assert.equal(
+        isMissingReviewRequestsSchemaError(
+          { code: 'PGRST205', status: 0 },
+          status
+        ),
+        false
+      );
+      assert.equal(
+        isMissingReviewRequestsSchemaError(
+          { status: 404, message: 'Could not find the table' },
+          status
+        ),
+        false
+      );
     }
+
+    // Revoked Proxy and throwing getters never throw
+    const rev = Proxy.revocable({}, {});
+    rev.revoke();
+    assert.equal(isMissingReviewRequestsSchemaError(rev.proxy), false);
+    const throwingErr = Object.defineProperty({}, 'code', {
+      get() {
+        throw new Error('boom');
+      },
+    });
+    assert.equal(isMissingReviewRequestsSchemaError(throwingErr), false);
 
     assert.equal(
       isMissingReviewRequestsSchemaError({ code: ' 42501 ' }, 403),
@@ -289,6 +520,39 @@ describe('review-requests isMissingReviewRequestsSchemaError hardening (DOS/Rate
       assert.equal(listed.degraded, true);
       assert.equal(listed.primaryReadFailed, true);
     }
+
+    // Error-less 503 on capability probe and caller watches must report degraded / 503
+    const probe503Empty = await getReviewRequestsWriteAvailabilityResult({
+      client: makeClient({ data: [], error: null, status: 503 }),
+      bypassCache: true,
+    });
+    assert.deepEqual(probe503Empty, { enabled: false, degraded: true });
+
+    const probe503WithCode = await getReviewRequestsWriteAvailabilityResult({
+      client: makeClient({
+        data: null,
+        error: { code: 'PGRST205', status: 0, message: 'missing' },
+        status: 503,
+      }),
+      bypassCache: true,
+    });
+    assert.deepEqual(probe503WithCode, { enabled: false, degraded: true });
+
+    setReviewRequestsTestOverrides({
+      adminClient: makeClient({ data: null, error: null, status: 503 }),
+    });
+    try {
+      const watchRes = await listCallerWatchedRequestIds({ userId: USER_ID }, [
+        PLACE_ID,
+      ]);
+      assert.equal(watchRes.ok, false);
+      if (!watchRes.ok) {
+        assert.equal(watchRes.status, 503);
+        assert.equal(watchRes.code, 'WATCH_LOOKUP_UNAVAILABLE');
+      }
+    } finally {
+      resetReviewRequestsTestOverrides();
+    }
   });
 });
 
@@ -312,7 +576,40 @@ describe('reviewer-profiles isMissingReviewerSchemaError & envelope status harde
         false,
         `error.status ${status} must be rejected`
       );
+      assert.equal(
+        isMissingReviewerSchemaError(
+          {
+            code: 'PGRST205',
+            status: 0,
+            message: 'Could not find the table',
+          },
+          status
+        ),
+        false,
+        `error.status=0 must not shadow envelope status ${status}`
+      );
+      assert.equal(
+        isMissingReviewerSchemaError(
+          {
+            status: 404,
+            message: 'Could not find the table',
+          },
+          status
+        ),
+        false,
+        `error.status=404 must not shadow envelope status ${status}`
+      );
     }
+
+    const rev = Proxy.revocable({}, {});
+    rev.revoke();
+    assert.equal(isMissingReviewerSchemaError(rev.proxy), false);
+    const throwingErr = Object.defineProperty({}, 'code', {
+      get() {
+        throw new Error('boom');
+      },
+    });
+    assert.equal(isMissingReviewerSchemaError(throwingErr), false);
 
     assert.equal(
       isMissingReviewerSchemaError({
@@ -522,5 +819,36 @@ describe('reviewer-profiles isMissingReviewerSchemaError & envelope status harde
       assert.equal(claim42501Res.status, 503);
       assert.equal(claim42501Res.code, 'CLAIM_SCHEMA_PENDING');
     }
+
+    // Error-less 503 and code-bearing 503 on expert claim capability probe must report degraded: true
+    const probeEmpty503 = await getExpertClaimAvailabilityResult({
+      client: {
+        from: () => ({
+          select: () => ({
+            limit: async () => ({ data: [], error: null, status: 503 }),
+          }),
+        }),
+      },
+      flagEnabled: true,
+      bypassCache: true,
+    });
+    assert.deepEqual(probeEmpty503, { enabled: false, degraded: true });
+
+    const probeCode503 = await getExpertClaimAvailabilityResult({
+      client: {
+        from: () => ({
+          select: () => ({
+            limit: async () => ({
+              data: null,
+              error: { code: 'PGRST205', status: 0, message: 'missing' },
+              status: 503,
+            }),
+          }),
+        }),
+      },
+      flagEnabled: true,
+      bypassCache: true,
+    });
+    assert.deepEqual(probeCode503, { enabled: false, degraded: true });
   });
 });

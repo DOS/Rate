@@ -210,13 +210,13 @@ function isOptionalChainRelationPermissionDenied(
 ): boolean {
   if (!isPlainRecord(error)) return false;
   const errStatus = ownProp(error, 'status');
-  const effectiveStatus =
-    typeof errStatus === 'number' && Number.isFinite(errStatus)
-      ? errStatus
-      : typeof responseStatus === 'number' && Number.isFinite(responseStatus)
-        ? responseStatus
-        : 0;
-  if (effectiveStatus >= 500) return false;
+  const errNum =
+    typeof errStatus === 'number' && Number.isFinite(errStatus) ? errStatus : 0;
+  const resNum =
+    typeof responseStatus === 'number' && Number.isFinite(responseStatus)
+      ? responseStatus
+      : 0;
+  if (errNum >= 500 || resNum >= 500) return false;
   const rawCode = ownProp(error, 'code');
   return (
     typeof rawCode === 'string' && rawCode.trim().toUpperCase() === '42501'

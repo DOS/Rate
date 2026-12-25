@@ -611,31 +611,55 @@ export function identityLevelKey(level: number): ReviewerIdentityLevelKey {
   return 'unverified';
 }
 
+function safeReadErrorProp(error: unknown, key: string): unknown {
+  if (!error || typeof error !== 'object') return undefined;
+  try {
+    return (error as Record<string, unknown>)[key];
+  } catch {
+    return undefined;
+  }
+}
+
+function resolveCombinedStatus(
+  errorStatus: unknown,
+  responseStatus: unknown
+): number {
+  const errNum =
+    typeof errorStatus === 'number' && Number.isFinite(errorStatus)
+      ? errorStatus
+      : 0;
+  const resNum =
+    typeof responseStatus === 'number' && Number.isFinite(responseStatus)
+      ? responseStatus
+      : 0;
+  if (errNum >= 500) return errNum;
+  if (resNum >= 500) return resNum;
+  return errNum > 0 ? errNum : resNum;
+}
+
 export function isMissingReviewerSchemaError(
   error: unknown,
   responseStatus?: unknown
 ): boolean {
   if (!error || typeof error !== 'object') return false;
-  const record = error as Record<string, unknown>;
-  const status =
-    typeof record.status === 'number' && Number.isFinite(record.status)
-      ? record.status
-      : typeof responseStatus === 'number' && Number.isFinite(responseStatus)
-        ? responseStatus
-        : 0;
+  const status = resolveCombinedStatus(
+    safeReadErrorProp(error, 'status'),
+    responseStatus
+  );
   if (status >= 500) {
     return false;
   }
-  const code =
-    typeof record.code === 'string' ? record.code.trim().toUpperCase() : '';
+  const rawCode = safeReadErrorProp(error, 'code');
+  const code = typeof rawCode === 'string' ? rawCode.trim().toUpperCase() : '';
   if (code.length > 0) {
     return EXPERT_CITATIONS_MISSING_SCHEMA_CODES.has(code);
   }
   if (status === 404) {
     return true;
   }
+  const rawMessage = safeReadErrorProp(error, 'message');
   const message =
-    typeof record.message === 'string' ? record.message.toLowerCase() : '';
+    typeof rawMessage === 'string' ? rawMessage.toLowerCase() : '';
   return (
     message.includes('could not find the table') ||
     ((message.includes('relation') ||
@@ -792,32 +816,30 @@ function isNonOutageExpertClaimProbeError(
   responseStatus?: unknown
 ): boolean {
   if (!error || typeof error !== 'object') return false;
-  const record = error as Record<string, unknown>;
-  const status =
-    typeof record.status === 'number'
-      ? record.status
-      : typeof responseStatus === 'number'
-        ? responseStatus
-        : 0;
+  const status = resolveCombinedStatus(
+    safeReadErrorProp(error, 'status'),
+    responseStatus
+  );
+  if (status >= 500) {
+    return false;
+  }
   // Revoked, rotated, or invalid admin credentials (HTTP 401/403) are
   // deterministic auth failures, never transient DB outages, even when
   // PostgREST returns a JWT code (e.g. PGRST301) or code-less gateway body.
   if (status === 401 || status === 403) {
     return true;
   }
+  const codeField = safeReadErrorProp(error, 'code');
   const rawCode =
-    typeof record.code === 'string' ? record.code.trim().toUpperCase() : '';
+    typeof codeField === 'string' ? codeField.trim().toUpperCase() : '';
   if (rawCode.length > 0) {
     return NON_OUTAGE_EXPERT_CLAIM_PROBE_CODES.has(rawCode);
   }
   if (status === 404) {
     return true;
   }
-  if (status >= 500) {
-    return false;
-  }
-  const message =
-    typeof record.message === 'string' ? record.message.toLowerCase() : '';
+  const msgField = safeReadErrorProp(error, 'message');
+  const message = typeof msgField === 'string' ? msgField.toLowerCase() : '';
   return (
     message.includes('could not find the table') ||
     ((message.includes('relation') ||
@@ -896,7 +918,16 @@ export async function getExpertClaimAvailabilityResult(deps?: {
       };
     };
     const res = await query.select(EXPERT_CLAIM_CONTRACT_COLUMNS).limit(1);
-    if (res && !res.error && Array.isArray(res.data)) {
+    if (
+      res &&
+      !res.error &&
+      !(
+        typeof res.status === 'number' &&
+        Number.isFinite(res.status) &&
+        res.status >= 500
+      ) &&
+      Array.isArray(res.data)
+    ) {
       if (canUseCache) {
         expertClaimCapabilityCache = {
           enabled: true,
@@ -1828,22 +1859,13 @@ export async function initiateExpertClaim(
       .single();
 
     if (error || (typeof status === 'number' && status >= 500)) {
+      const codeField = safeReadErrorProp(error, 'code');
       const errCode =
-        typeof error === 'object' &&
-        error !== null &&
-        typeof (error as Record<string, unknown>).code === 'string'
-          ? ((error as Record<string, unknown>).code as string)
-              .trim()
-              .toUpperCase()
-          : '';
-      const errStatus =
-        typeof error === 'object' &&
-        error !== null &&
-        typeof (error as Record<string, unknown>).status === 'number'
-          ? ((error as Record<string, unknown>).status as number)
-          : typeof status === 'number'
-            ? status
-            : 0;
+        typeof codeField === 'string' ? codeField.trim().toUpperCase() : '';
+      const errStatus = resolveCombinedStatus(
+        safeReadErrorProp(error, 'status'),
+        status
+      );
       if (
         error &&
         (isMissingReviewerSchemaError(error, status) ||

@@ -333,13 +333,17 @@ function resolveEffectiveStatus(
   errorStatus: unknown,
   responseStatus: unknown
 ): number {
-  if (typeof errorStatus === 'number' && Number.isFinite(errorStatus)) {
-    return errorStatus;
-  }
-  if (typeof responseStatus === 'number' && Number.isFinite(responseStatus)) {
-    return responseStatus;
-  }
-  return 0;
+  const errNum =
+    typeof errorStatus === 'number' && Number.isFinite(errorStatus)
+      ? errorStatus
+      : 0;
+  const resNum =
+    typeof responseStatus === 'number' && Number.isFinite(responseStatus)
+      ? responseStatus
+      : 0;
+  if (errNum >= 500) return errNum;
+  if (resNum >= 500) return resNum;
+  return errNum > 0 ? errNum : resNum;
 }
 
 function isMissingBankRpcOrSchemaError(

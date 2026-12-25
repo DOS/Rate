@@ -377,30 +377,45 @@ const SCHEMA_UNAVAILABLE_CODES: ReadonlySet<string> = new Set([
   'PGRST202',
 ]);
 
+function safeReadProp(obj: unknown, key: string): unknown {
+  if (!obj || typeof obj !== 'object') return undefined;
+  try {
+    return (obj as Record<string, unknown>)[key];
+  } catch {
+    return undefined;
+  }
+}
+
+function isHttp5xxStatus(status: unknown): boolean {
+  return typeof status === 'number' && Number.isFinite(status) && status >= 500;
+}
+
 export function isSchemaUnavailableError(
   error: unknown,
   responseStatus?: unknown
 ): boolean {
   if (!error || typeof error !== 'object') return false;
-  const rec = error as Record<string, unknown>;
-  const status =
-    typeof rec.status === 'number' && Number.isFinite(rec.status)
-      ? rec.status
-      : typeof responseStatus === 'number' && Number.isFinite(responseStatus)
-        ? responseStatus
-        : 0;
-  if (status >= 500) {
+  const errStatus = safeReadProp(error, 'status');
+  const errNum =
+    typeof errStatus === 'number' && Number.isFinite(errStatus) ? errStatus : 0;
+  const resNum =
+    typeof responseStatus === 'number' && Number.isFinite(responseStatus)
+      ? responseStatus
+      : 0;
+  if (errNum >= 500 || resNum >= 500) {
     return false;
   }
-  const code =
-    typeof rec.code === 'string' ? rec.code.trim().toUpperCase() : '';
+  const effectiveStatus = errNum > 0 ? errNum : resNum;
+  const rawCode = safeReadProp(error, 'code');
+  const code = typeof rawCode === 'string' ? rawCode.trim().toUpperCase() : '';
   if (code.length > 0) {
     return SCHEMA_UNAVAILABLE_CODES.has(code);
   }
-  if (status === 404) {
+  if (effectiveStatus === 404) {
     return true;
   }
-  const msg = typeof rec.message === 'string' ? rec.message.toLowerCase() : '';
+  const rawMsg = safeReadProp(error, 'message');
+  const msg = typeof rawMsg === 'string' ? rawMsg.toLowerCase() : '';
   return (
     msg.includes('could not find the table') ||
     msg.includes('could not find the function') ||
@@ -755,8 +770,8 @@ async function lookupPlaceItemIdStrict(
     .eq('id', placeId)
     .maybeSingle();
 
-  if (error) {
-    if (isSchemaUnavailableError(error, status)) {
+  if (error || isHttp5xxStatus(status)) {
+    if (error && isSchemaUnavailableError(error, status)) {
       return {
         ok: false,
         status: 503,
@@ -769,7 +784,8 @@ async function lookupPlaceItemIdStrict(
       {
         placeId,
         reviewId,
-        error: serializeError(error),
+        ...(isHttp5xxStatus(status) ? { status } : {}),
+        error: serializeError(error ?? new Error(`HTTP ${status}`)),
       }
     );
     return {
@@ -814,8 +830,8 @@ export async function verifyReviewForPlaceAndAuthor(
       .eq('id', reviewId)
       .maybeSingle();
 
-    if (reviewError) {
-      if (isSchemaUnavailableError(reviewError, reviewStatus)) {
+    if (reviewError || isHttp5xxStatus(reviewStatus)) {
+      if (reviewError && isSchemaUnavailableError(reviewError, reviewStatus)) {
         return {
           ok: false,
           status: 503,
@@ -828,7 +844,10 @@ export async function verifyReviewForPlaceAndAuthor(
         {
           placeId,
           reviewId,
-          error: serializeError(reviewError),
+          ...(isHttp5xxStatus(reviewStatus) ? { status: reviewStatus } : {}),
+          error: serializeError(
+            reviewError ?? new Error(`HTTP ${reviewStatus}`)
+          ),
         }
       );
       return {
@@ -880,8 +899,11 @@ export async function verifyReviewForPlaceAndAuthor(
         .eq('id', reviewProductId)
         .maybeSingle();
 
-      if (productError) {
-        if (isSchemaUnavailableError(productError, productStatus)) {
+      if (productError || isHttp5xxStatus(productStatus)) {
+        if (
+          productError &&
+          isSchemaUnavailableError(productError, productStatus)
+        ) {
           return {
             ok: false,
             status: 503,
@@ -895,7 +917,12 @@ export async function verifyReviewForPlaceAndAuthor(
             placeId,
             reviewId,
             productId: reviewProductId,
-            error: serializeError(productError),
+            ...(isHttp5xxStatus(productStatus)
+              ? { status: productStatus }
+              : {}),
+            error: serializeError(
+              productError ?? new Error(`HTTP ${productStatus}`)
+            ),
           }
         );
         return {
@@ -936,8 +963,8 @@ export async function verifyReviewForPlaceAndAuthor(
       .eq('review_id', reviewId)
       .maybeSingle();
 
-    if (authorError) {
-      if (isSchemaUnavailableError(authorError, authorStatus)) {
+    if (authorError || isHttp5xxStatus(authorStatus)) {
+      if (authorError && isSchemaUnavailableError(authorError, authorStatus)) {
         return {
           ok: false,
           status: 503,
@@ -948,7 +975,8 @@ export async function verifyReviewForPlaceAndAuthor(
       placeLookupLog.error('failed to verify review author', {
         placeId,
         reviewId,
-        error: serializeError(authorError),
+        ...(isHttp5xxStatus(authorStatus) ? { status: authorStatus } : {}),
+        error: serializeError(authorError ?? new Error(`HTTP ${authorStatus}`)),
       });
       return {
         ok: false,
@@ -994,7 +1022,11 @@ export async function verifyReviewForPlaceAndAuthor(
 export async function checkPlaceExists(
   client: PlacePhotosAdminClient,
   placeId: string
-): Promise<{ exists: boolean; schemaUnavailable: boolean }> {
+): Promise<{
+  exists: boolean;
+  schemaUnavailable: boolean;
+  lookupFailed?: boolean;
+}> {
   try {
     const { data, error, status } = await client
       .schema('rate')
@@ -1002,17 +1034,40 @@ export async function checkPlaceExists(
       .select('master_id')
       .eq('master_id', placeId)
       .maybeSingle();
-    if (error) {
+    if (error || isHttp5xxStatus(status)) {
+      if (error && isSchemaUnavailableError(error, status)) {
+        return {
+          exists: false,
+          schemaUnavailable: true,
+        };
+      }
+      placeLookupLog.error('failed to verify place existence', {
+        placeId,
+        ...(isHttp5xxStatus(status) ? { status } : {}),
+        error: serializeError(error ?? new Error(`HTTP ${status}`)),
+      });
       return {
         exists: false,
-        schemaUnavailable: isSchemaUnavailableError(error, status),
+        schemaUnavailable: false,
+        lookupFailed: true,
       };
     }
     return { exists: Boolean(data), schemaUnavailable: false };
   } catch (error) {
+    if (isSchemaUnavailableError(error)) {
+      return {
+        exists: false,
+        schemaUnavailable: true,
+      };
+    }
+    placeLookupLog.error('unexpected error verifying place existence', {
+      placeId,
+      error: serializeError(error),
+    });
     return {
       exists: false,
-      schemaUnavailable: isSchemaUnavailableError(error),
+      schemaUnavailable: false,
+      lookupFailed: true,
     };
   }
 }
