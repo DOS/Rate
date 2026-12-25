@@ -328,13 +328,30 @@ export function PlaceModerationConsoleShell({
               {copy.unlockDescription}
             </p>
           </div>
-          <div
-            data-slot="card-content"
-            role="status"
-            aria-live="polite"
-            className="px-[16px] py-[40px] text-center text-[14px] text-fg-secondary"
-          >
-            {copy.loadingConsole}
+          <div data-slot="card-content" className="p-[16px]">
+            <div
+              data-testid="moderation-loading-form-skeleton"
+              className="flex flex-col gap-[14px]"
+            >
+              <div aria-hidden="true">
+                <div className="mb-[6px] h-[20px] w-[150px] rounded-[4px] bg-elevated" />
+                <div className="h-10 w-full rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-border-subtle bg-elevated/60" />
+              </div>
+              <div aria-hidden="true" className="flex flex-col gap-[6px]">
+                <div className="h-[14px] w-full rounded-[4px] bg-elevated" />
+                <div className="h-[14px] w-[78%] rounded-[4px] bg-elevated" />
+                <div className="h-[14px] w-[62%] rounded-[4px] bg-elevated sm:hidden" />
+              </div>
+              <div>
+                <div
+                  role="status"
+                  aria-live="polite"
+                  className="inline-flex min-h-10 items-center rounded-[var(--rate-radius-btn)] bg-elevated px-[16px] text-[13px] leading-tight text-fg-secondary"
+                >
+                  {copy.loadingConsole}
+                </div>
+              </div>
+            </div>
           </div>
         </div>
       )}
