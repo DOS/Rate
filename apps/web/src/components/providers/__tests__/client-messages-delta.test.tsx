@@ -9,12 +9,18 @@ import { NextIntlClientProvider, useTranslations } from 'next-intl';
 import enMessages from '../../../../locales/en.json';
 import viMessages from '../../../../locales/vi.json';
 import {
+  AUTH_PORTAL_SERVER_ONLY_KEYS,
   DEALS_SERVER_ONLY_KEYS,
   DEVELOPERS_CLIENT_KEYS,
+  EMAIL_PREFERENCES_SERVER_ONLY_KEYS,
+  EMAIL_UNSUBSCRIBED_SERVER_ONLY_KEYS,
   HERO_PRICE_VERDICT_KEYS,
   LEADERBOARD_SERVER_ONLY_KEYS,
   MERCHANTS_DIRECTORY_CLIENT_KEYS,
+  REQUESTS_SERVER_ONLY_KEYS,
   REVIEWERS_SERVER_ONLY_KEYS,
+  REWARDS_SERVER_ONLY_KEYS,
+  WATCHLIST_ROUTE_OMIT_KEYS,
   pickClientMessages,
   pickClientMessagesDelta,
   type ClientMessageScope,
@@ -30,6 +36,7 @@ const IntlProvider = NextIntlClientProvider as React.ComponentType<{
   readonly locale: string;
   readonly messages: Record<string, unknown>;
   readonly timeZone: string;
+  readonly onError?: (error: Error) => void;
   readonly children?: React.ReactNode;
 }>;
 
@@ -168,6 +175,172 @@ function ReviewersConsumerProbe() {
       'span',
       { 'data-probe': 'rev-recent' },
       tRev('recentReviewsTitle')
+    )
+  );
+}
+
+function WatchlistConsumerProbe() {
+  const tNav = useTranslations('rate.nav');
+  const tWl = useTranslations('watchlist');
+  return React.createElement(
+    'div',
+    null,
+    React.createElement('span', { 'data-probe': 'nav-home' }, tNav('home')),
+    React.createElement(
+      'span',
+      { 'data-probe': 'wl-shared-qt' },
+      tWl('quickToggleBtnUnwatched')
+    ),
+    React.createElement(
+      'span',
+      { 'data-probe': 'wl-hero-title' },
+      tWl('heroTitle', { count: 2 })
+    ),
+    React.createElement(
+      'span',
+      { 'data-probe': 'wl-target-label' },
+      tWl('targetInputLabel')
+    ),
+    React.createElement(
+      'span',
+      { 'data-probe': 'wl-drawer-sort' },
+      tWl('intentDrawerSortDefault')
+    ),
+    React.createElement(
+      'span',
+      { 'data-probe': 'wl-combo-err' },
+      tWl('comboFetchError')
+    )
+  );
+}
+
+function RewardsConsumerProbe() {
+  const tNav = useTranslations('rate.nav');
+  const tRew = useTranslations('rewards');
+  return React.createElement(
+    'div',
+    null,
+    React.createElement('span', { 'data-probe': 'nav-home' }, tNav('home')),
+    React.createElement('span', { 'data-probe': 'rew-title' }, tRew('title')),
+    React.createElement(
+      'span',
+      { 'data-probe': 'rew-tier' },
+      tRew('tiers.diamond')
+    ),
+    React.createElement(
+      'span',
+      { 'data-probe': 'rew-ledger' },
+      tRew('ledger.types.other')
+    ),
+    React.createElement(
+      'span',
+      { 'data-probe': 'rew-spend' },
+      tRew('spend.items.dos_ai_credit')
+    ),
+    React.createElement(
+      'span',
+      { 'data-probe': 'rew-quest' },
+      tRew('quests.items.weekly_verified_review')
+    )
+  );
+}
+
+function RequestsConsumerProbe() {
+  const tNav = useTranslations('rate.nav');
+  const tReq = useTranslations('requests');
+  return React.createElement(
+    'div',
+    null,
+    React.createElement('span', { 'data-probe': 'nav-home' }, tNav('home')),
+    React.createElement(
+      'span',
+      { 'data-probe': 'req-submit' },
+      tReq('submitBtn')
+    ),
+    React.createElement(
+      'span',
+      { 'data-probe': 'req-sort-hot' },
+      tReq('sortHot')
+    ),
+    React.createElement(
+      'span',
+      { 'data-probe': 'req-cta' },
+      tReq('writeReviewCta')
+    )
+  );
+}
+
+function AuthConsumerProbe() {
+  const tNav = useTranslations('rate.nav');
+  const tAuth = useTranslations('authPortal');
+  return React.createElement(
+    'div',
+    null,
+    React.createElement('span', { 'data-probe': 'nav-home' }, tNav('home')),
+    React.createElement(
+      'span',
+      { 'data-probe': 'auth-login-title' },
+      tAuth('loginTitle')
+    ),
+    React.createElement(
+      'span',
+      { 'data-probe': 'auth-tab-otp' },
+      tAuth('tabOtp')
+    ),
+    React.createElement(
+      'span',
+      { 'data-probe': 'auth-pill-wl' },
+      tAuth('pillWatchlist')
+    )
+  );
+}
+
+function EmailPreferencesConsumerProbe() {
+  const tNav = useTranslations('rate.nav');
+  const tEp = useTranslations('emailPreferences');
+  return React.createElement(
+    'div',
+    null,
+    React.createElement('span', { 'data-probe': 'nav-home' }, tNav('home')),
+    React.createElement(
+      'span',
+      { 'data-probe': 'ep-rate-limited' },
+      tEp('saveRateLimited')
+    ),
+    React.createElement(
+      'span',
+      { 'data-probe': 'ep-onboarding' },
+      tEp('onboardingStatusSent')
+    ),
+    React.createElement(
+      'span',
+      { 'data-probe': 'ep-opt-out' },
+      tEp('marketingOptOutButton')
+    )
+  );
+}
+
+function EmailUnsubscribedConsumerProbe() {
+  const tNav = useTranslations('rate.nav');
+  const tEu = useTranslations('emailUnsubscribed');
+  return React.createElement(
+    'div',
+    null,
+    React.createElement('span', { 'data-probe': 'nav-home' }, tNav('home')),
+    React.createElement(
+      'span',
+      { 'data-probe': 'eu-ready-title' },
+      tEu('readyTitle')
+    ),
+    React.createElement(
+      'span',
+      { 'data-probe': 'eu-confirm-btn' },
+      tEu('confirmButton')
+    ),
+    React.createElement(
+      'span',
+      { 'data-probe': 'eu-dosid-title' },
+      tEu('dosIdNoteTitle')
     )
   );
 }
@@ -486,15 +659,261 @@ describe('ClientMessagesDeltaProvider & mergeClientMessageDelta (DOS/Rate#4765)'
     }
   });
 
+  it('prunes server-only, unused, and off-route keys for the final 6 scopes while preserving 100% client parity (DOS/Rate#4814)', () => {
+    const finalSixSpecs: ReadonlyArray<{
+      readonly scope: ClientMessageScope;
+      readonly namespace: string;
+      readonly omitKeys: ReadonlySet<string>;
+      readonly minTotalSaved: Readonly<Record<'en' | 'vi', number>>;
+      readonly minNsSaved: Readonly<Record<'en' | 'vi', number>>;
+    }> = [
+      {
+        scope: 'watchlist',
+        namespace: 'watchlist',
+        omitKeys: WATCHLIST_ROUTE_OMIT_KEYS,
+        minTotalSaved: { en: 6_500, vi: 7_200 },
+        minNsSaved: { en: 1_000, vi: 1_150 },
+      },
+      {
+        scope: 'rewards',
+        namespace: 'rewards',
+        omitKeys: REWARDS_SERVER_ONLY_KEYS,
+        minTotalSaved: { en: 6_000, vi: 6_600 },
+        minNsSaved: { en: 150, vi: 200 },
+      },
+      {
+        scope: 'requests',
+        namespace: 'requests',
+        omitKeys: REQUESTS_SERVER_ONLY_KEYS,
+        minTotalSaved: { en: 6_000, vi: 6_600 },
+        minNsSaved: { en: 140, vi: 170 },
+      },
+      {
+        scope: 'auth',
+        namespace: 'authPortal',
+        omitKeys: AUTH_PORTAL_SERVER_ONLY_KEYS,
+        minTotalSaved: { en: 6_100, vi: 6_700 },
+        minNsSaved: { en: 220, vi: 270 },
+      },
+      {
+        scope: 'emailPreferences',
+        namespace: 'emailPreferences',
+        omitKeys: EMAIL_PREFERENCES_SERVER_ONLY_KEYS,
+        minTotalSaved: { en: 6_000, vi: 6_600 },
+        minNsSaved: { en: 120, vi: 150 },
+      },
+      {
+        scope: 'emailUnsubscribed',
+        namespace: 'emailUnsubscribed',
+        omitKeys: EMAIL_UNSUBSCRIBED_SERVER_ONLY_KEYS,
+        minTotalSaved: { en: 6_000, vi: 6_600 },
+        minNsSaved: { en: 100, vi: 120 },
+      },
+    ];
+
+    const strictOnError = (err: Error) => {
+      throw err;
+    };
+
+    for (const locale of ['en', 'vi'] as const) {
+      const catalog = CATALOGS[locale];
+      const shared = pickClientMessages(catalog, 'shared');
+
+      for (const spec of finalSixSpecs) {
+        const legacy = pickClientMessages(catalog, spec.scope);
+        const delta = pickClientMessagesDelta(catalog, spec.scope);
+        const totalSaved =
+          Buffer.byteLength(JSON.stringify(legacy), 'utf8') -
+          Buffer.byteLength(JSON.stringify(delta), 'utf8');
+        assert.ok(
+          totalSaved >= spec.minTotalSaved[locale],
+          `${locale}/${spec.scope}: expected >= ${spec.minTotalSaved[locale]} B total savings, got ${totalSaved} B`
+        );
+
+        const legacyNs = legacy[spec.namespace] as Record<string, unknown>;
+        const deltaNs = delta[spec.namespace] as Record<string, unknown>;
+        const nsSaved =
+          Buffer.byteLength(JSON.stringify(legacyNs), 'utf8') -
+          Buffer.byteLength(JSON.stringify(deltaNs), 'utf8');
+        assert.ok(
+          nsSaved >= spec.minNsSaved[locale],
+          `${locale}/${spec.scope}: expected >= ${spec.minNsSaved[locale]} B namespace savings, got ${nsSaved} B`
+        );
+
+        // Shared namespaces outside the route's own namespace must never be duplicated in delta
+        for (const sharedNs of [
+          'rate',
+          'errors',
+          'compare',
+          'deals',
+          'starRating',
+        ]) {
+          assert.equal(
+            Object.hasOwn(delta, sharedNs),
+            false,
+            `${locale}/${spec.scope}: delta must omit shared namespace ${sharedNs}`
+          );
+        }
+
+        const merged = mergeClientMessageDelta(shared, delta);
+        const mergedNs = merged[spec.namespace] as Record<string, unknown>;
+        for (const [k, v] of Object.entries(legacyNs)) {
+          if (spec.omitKeys.has(k)) {
+            assert.equal(
+              Object.hasOwn(mergedNs, k),
+              false,
+              `${locale}/${spec.scope}: omitted key ${k} must stay off client`
+            );
+          } else {
+            assert.deepEqual(
+              mergedNs[k],
+              v,
+              `${locale}/${spec.scope}: active client key ${k} must match legacy after merge`
+            );
+          }
+        }
+      }
+
+      // SSR consumer probes across all 6 pruned scopes inside nested ClientMessagesDeltaProvider
+      const wlHtml = renderToStaticMarkup(
+        React.createElement(
+          IntlProvider,
+          {
+            locale,
+            messages: shared,
+            timeZone: 'Asia/Ho_Chi_Minh',
+            onError: strictOnError,
+          },
+          React.createElement(
+            ClientMessagesDeltaProvider,
+            { messages: pickClientMessagesDelta(catalog, 'watchlist') },
+            React.createElement(WatchlistConsumerProbe)
+          )
+        )
+      );
+      assert.match(wlHtml, /data-probe="nav-home">[^<]+</);
+      assert.match(wlHtml, /data-probe="wl-shared-qt">[^<]+</);
+      assert.match(wlHtml, /data-probe="wl-hero-title">[^<]*2[^<]*</);
+      assert.match(wlHtml, /data-probe="wl-target-label">[^<]+</);
+      assert.match(wlHtml, /data-probe="wl-drawer-sort">[^<]+</);
+      assert.match(wlHtml, /data-probe="wl-combo-err">[^<]+</);
+
+      const rewHtml = renderToStaticMarkup(
+        React.createElement(
+          IntlProvider,
+          {
+            locale,
+            messages: shared,
+            timeZone: 'Asia/Ho_Chi_Minh',
+            onError: strictOnError,
+          },
+          React.createElement(
+            ClientMessagesDeltaProvider,
+            { messages: pickClientMessagesDelta(catalog, 'rewards') },
+            React.createElement(RewardsConsumerProbe)
+          )
+        )
+      );
+      assert.match(rewHtml, /data-probe="nav-home">[^<]+</);
+      assert.match(rewHtml, /data-probe="rew-title">[^<]+</);
+      assert.match(rewHtml, /data-probe="rew-tier">[^<]+</);
+      assert.match(rewHtml, /data-probe="rew-ledger">[^<]+</);
+      assert.match(rewHtml, /data-probe="rew-spend">[^<]+</);
+      assert.match(rewHtml, /data-probe="rew-quest">[^<]+</);
+
+      const reqHtml = renderToStaticMarkup(
+        React.createElement(
+          IntlProvider,
+          {
+            locale,
+            messages: shared,
+            timeZone: 'Asia/Ho_Chi_Minh',
+            onError: strictOnError,
+          },
+          React.createElement(
+            ClientMessagesDeltaProvider,
+            { messages: pickClientMessagesDelta(catalog, 'requests') },
+            React.createElement(RequestsConsumerProbe)
+          )
+        )
+      );
+      assert.match(reqHtml, /data-probe="nav-home">[^<]+</);
+      assert.match(reqHtml, /data-probe="req-submit">[^<]+</);
+      assert.match(reqHtml, /data-probe="req-sort-hot">[^<]+</);
+      assert.match(reqHtml, /data-probe="req-cta">[^<]+</);
+
+      const authHtml = renderToStaticMarkup(
+        React.createElement(
+          IntlProvider,
+          {
+            locale,
+            messages: shared,
+            timeZone: 'Asia/Ho_Chi_Minh',
+            onError: strictOnError,
+          },
+          React.createElement(
+            ClientMessagesDeltaProvider,
+            { messages: pickClientMessagesDelta(catalog, 'auth') },
+            React.createElement(AuthConsumerProbe)
+          )
+        )
+      );
+      assert.match(authHtml, /data-probe="nav-home">[^<]+</);
+      assert.match(authHtml, /data-probe="auth-login-title">[^<]+</);
+      assert.match(authHtml, /data-probe="auth-tab-otp">[^<]+</);
+      assert.match(authHtml, /data-probe="auth-pill-wl">[^<]+</);
+
+      const epHtml = renderToStaticMarkup(
+        React.createElement(
+          IntlProvider,
+          {
+            locale,
+            messages: shared,
+            timeZone: 'Asia/Ho_Chi_Minh',
+            onError: strictOnError,
+          },
+          React.createElement(
+            ClientMessagesDeltaProvider,
+            {
+              messages: pickClientMessagesDelta(catalog, 'emailPreferences'),
+            },
+            React.createElement(EmailPreferencesConsumerProbe)
+          )
+        )
+      );
+      assert.match(epHtml, /data-probe="nav-home">[^<]+</);
+      assert.match(epHtml, /data-probe="ep-rate-limited">[^<]+</);
+      assert.match(epHtml, /data-probe="ep-onboarding">[^<]+</);
+      assert.match(epHtml, /data-probe="ep-opt-out">[^<]+</);
+
+      const euHtml = renderToStaticMarkup(
+        React.createElement(
+          IntlProvider,
+          {
+            locale,
+            messages: shared,
+            timeZone: 'Asia/Ho_Chi_Minh',
+            onError: strictOnError,
+          },
+          React.createElement(
+            ClientMessagesDeltaProvider,
+            {
+              messages: pickClientMessagesDelta(catalog, 'emailUnsubscribed'),
+            },
+            React.createElement(EmailUnsubscribedConsumerProbe)
+          )
+        )
+      );
+      assert.match(euHtml, /data-probe="nav-home">[^<]+</);
+      assert.match(euHtml, /data-probe="eu-ready-title">[^<]+</);
+      assert.match(euHtml, /data-probe="eu-confirm-btn">[^<]+</);
+      assert.match(euHtml, /data-probe="eu-dosid-title">[^<]+</);
+    }
+  });
+
   it('reconstructs exact legacy parity for all other route scopes when merged onto shared', () => {
     const otherScopes: readonly ClientMessageScope[] = [
-      'rewards',
-      'requests',
-      'auth',
       'merchantProfile',
-      'watchlist',
-      'emailPreferences',
-      'emailUnsubscribed',
       'home',
     ];
     for (const locale of ['en', 'vi'] as const) {
