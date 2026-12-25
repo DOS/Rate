@@ -3373,6 +3373,7 @@ function createOgTruthCardResponse(
     readonly format?: OgTruthCardFormat;
     readonly locale?: OgTruthCardLocale;
     readonly download?: boolean;
+    readonly cacheControl?: string;
     readonly extraHeaders?: Record<string, string>;
   }
 ): ImageResponse {
@@ -3408,6 +3409,9 @@ function createOgTruthCardResponse(
       'Content-Disposition': `${disposition}; filename="${filename}"`,
       'X-Content-Type-Options': 'nosniff',
       ...options?.extraHeaders,
+      ...(options?.cacheControl
+        ? { 'Cache-Control': options.cacheControl }
+        : {}),
     },
   });
 }
@@ -3432,6 +3436,7 @@ export async function renderOgTruthCardHttpResponse(
     readonly format?: OgTruthCardFormat;
     readonly locale?: OgTruthCardLocale;
     readonly download?: boolean;
+    readonly cacheControl?: string;
     readonly extraHeaders?: Record<string, string>;
   }
 ): Promise<Response> {
