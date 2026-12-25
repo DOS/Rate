@@ -289,18 +289,25 @@ export function createGoogleSearch(
       break;
     }
     if (response.status === 401 || response.status === 403) {
+      void response.body?.cancel().catch(() => undefined);
       throw new GoogleStopError(`Google answered ${response.status}: quota, key or permission`);
     }
     // A deleted, expired or restricted key is answered with 400 (INVALID_ARGUMENT, reason API_KEY_INVALID or
     // API_KEY_EXPIRED), not 401: stop at once too, so such a run cannot end as a green list of failures.
     if (response.status === 400) {
-      const detail = await response.text().catch(() => '');
+      const detail = await response.text().catch(() => {
+        void response.body?.cancel().catch(() => undefined);
+        return '';
+      });
       if (/API_KEY_[A-Z_]+|API key (not valid|expired)/i.test(detail)) {
         throw new GoogleStopError('Google answered 400: the API key is invalid or expired');
       }
       throw new Error('Google answered 400');
     }
-    if (!response.ok) throw new Error(`Google answered ${response.status}`);
+    if (!response.ok) {
+      void response.body?.cancel().catch(() => undefined);
+      throw new Error(`Google answered ${response.status}`);
+    }
     const body = (await response.json()) as { places?: unknown };
     const places = Array.isArray(body.places) ? body.places : [];
     const out: SearchCandidate[] = [];
