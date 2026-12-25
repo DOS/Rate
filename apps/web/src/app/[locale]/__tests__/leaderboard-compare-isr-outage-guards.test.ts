@@ -139,6 +139,10 @@ const MISSING_42P01 = Object.assign(
   new Error('relation "rate.items" does not exist'),
   { code: '42P01' }
 );
+const MISSING_42501 = Object.assign(
+  new Error('permission denied for function get_most_viewed_categories'),
+  { code: '42501' }
+);
 const ITEM_MODEL_MISSING = new ItemModelUnavailableError('items', {
   code: 'PGRST205',
   message: 'table missing',
@@ -269,33 +273,107 @@ describe('DOS/Rate#4925: server helpers status & backwards compatibility', () =>
         code: '42P01',
         message: 'relation "rate.item_view_daily" does not exist',
       },
+      {
+        code: '42501',
+        message: 'permission denied for function get_most_viewed_categories',
+      },
       { status: 404, message: 'Not Found' },
       {
         message: 'Could not find the function rate.get_most_viewed_categories',
       },
     ]) {
-      const resolvedMissing = await getLeaderboardCategoryViewCountsWithStatus({
-        client: {
-          rpc: async () => ({ data: null, error: missingErr }),
-        },
-      });
-      assert.deepEqual(
-        resolvedMissing,
-        { counts: {}, degraded: false },
-        `expected degraded: false for resolved missing RPC error ${JSON.stringify(missingErr)}`
-      );
+      const warnCalls: string[] = [];
+      const origError = console.error;
+      console.error = (...args: unknown[]) => {
+        warnCalls.push(args.map((arg) => String(arg)).join(' '));
+      };
+      try {
+        const resolvedMissing =
+          await getLeaderboardCategoryViewCountsWithStatus({
+            client: {
+              rpc: async () => ({ data: null, error: missingErr }),
+            },
+          });
+        assert.deepEqual(
+          resolvedMissing,
+          { counts: {}, degraded: false },
+          `expected degraded: false for resolved missing RPC error ${JSON.stringify(missingErr)}`
+        );
 
-      const rejectedMissing = await getLeaderboardCategoryViewCountsWithStatus({
-        client: {
-          rpc: async () => {
-            throw missingErr;
-          },
+        const rejectedMissing =
+          await getLeaderboardCategoryViewCountsWithStatus({
+            client: {
+              rpc: async () => {
+                throw missingErr;
+              },
+            },
+          });
+        assert.deepEqual(
+          rejectedMissing,
+          { counts: {}, degraded: false },
+          `expected degraded: false for rejected missing RPC error ${JSON.stringify(missingErr)}`
+        );
+      } finally {
+        console.error = origError;
+      }
+      if ('code' in missingErr && missingErr.code === '42501') {
+        assert.equal(
+          warnCalls.filter(
+            (line) => line.includes('"level":"warn"') && line.includes('42501')
+          ).length,
+          2,
+          'expected exactly one warning log per resolved/rejected 42501 error'
+        );
+      }
+    }
+
+    // Top-level Supabase envelope HTTP status (DOS/Rate#4936):
+    // - envelope status 404 with code-less error -> fails open (pre-rollout missing RPC)
+    // - envelope status 5xx with code-less error (even misleading missing-RPC/table text) -> fails closed
+    const envelope404 = await getLeaderboardCategoryViewCountsWithStatus({
+      client: {
+        rpc: async () => ({
+          data: null,
+          status: 404,
+          error: { message: 'Not Found' },
+        }),
+      },
+    });
+    assert.deepEqual(envelope404, { counts: {}, degraded: false });
+
+    for (const envelope5xx of [
+      {
+        data: null,
+        status: 503,
+        error: {
+          message:
+            'Could not find the function rate.get_most_viewed_categories in the schema cache',
         },
-      });
+      },
+      {
+        data: null,
+        status: 503,
+        error: {
+          message: 'Could not find the table in the schema cache',
+        },
+      },
+      {
+        data: null,
+        status: 500,
+        error: { message: 'Internal Server Error' },
+      },
+    ]) {
+      const degradedEnvelope = await getLeaderboardCategoryViewCountsWithStatus(
+        {
+          client: {
+            rpc: async () => envelope5xx,
+          },
+        }
+      );
       assert.deepEqual(
-        rejectedMissing,
-        { counts: {}, degraded: false },
-        `expected degraded: false for rejected missing RPC error ${JSON.stringify(missingErr)}`
+        degradedEnvelope,
+        { counts: {}, degraded: true },
+        `expected degraded: true for 5xx envelope ${JSON.stringify(envelope5xx)}`
       );
     }
 
@@ -359,9 +437,10 @@ describe('DOS/Rate#4925: server helpers status & backwards compatibility', () =>
     );
 
     // Prototype pollution must not masquerade a transient error as a missing RPC
-    // or inject inherited `error` / `data` onto RPC results.
+    // or inject inherited `error` / `data` / `status` onto RPC results.
     const proto = Object.prototype as Record<string, unknown>;
     proto.code = '42883';
+    proto.status = 404;
     proto.error = { code: '42883', message: 'polluted error' };
     proto.data = [{ category_slug: 'smartphones', total_views: 1 }];
     try {
@@ -397,6 +476,7 @@ describe('DOS/Rate#4925: server helpers status & backwards compatibility', () =>
       assert.deepEqual(malformedWithoutOwnData, { counts: {}, degraded: true });
     } finally {
       delete proto.code;
+      delete proto.status;
       delete proto.error;
       delete proto.data;
     }
@@ -1064,24 +1144,44 @@ describe('DOS/Rate#4925: /leaderboard and /compare/[versus] ISR outage guards', 
           isRateUnavailable
         );
 
-        // 5. Pre-rollout missing RPC / missing table -> fail open
+        // 5. Pre-rollout missing RPC / missing table / 42501 permission denied -> fail open
         for (const missingErr of [
           MISSING_42883,
           MISSING_PGRST202,
           MISSING_PGRST205,
           MISSING_42P01,
+          MISSING_42501,
         ]) {
           resetPageMocks();
           leaderboardViewCountsWithStatusFn = async () => {
             throw missingErr;
           };
-          assert.ok(
-            React.isValidElement(
-              await LeaderboardMod.default({
-                params: Promise.resolve({ locale: 'vi' }),
-              })
-            )
-          );
+          const warnCalls: string[] = [];
+          const origError = console.error;
+          console.error = (...args: unknown[]) => {
+            warnCalls.push(args.map((arg) => String(arg)).join(' '));
+          };
+          try {
+            assert.ok(
+              React.isValidElement(
+                await LeaderboardMod.default({
+                  params: Promise.resolve({ locale: 'vi' }),
+                })
+              )
+            );
+          } finally {
+            console.error = origError;
+          }
+          if (missingErr === MISSING_42501) {
+            assert.equal(
+              warnCalls.filter(
+                (line) =>
+                  line.includes('"level":"warn"') && line.includes('42501')
+              ).length,
+              1,
+              'expected warning log when /leaderboard fails open on 42501'
+            );
+          }
         }
 
         // Missing table on category products / filtered counts -> fail open

@@ -193,7 +193,6 @@ const ALLOWED_EXTENSION_PLATFORMS: ReadonlySet<SupportedEcommercePlatform> =
 
 export const ALLOWED_API_BASE_ORIGINS = [
   'https://rate.vn',
-  'https://www.rate.vn',
   'http://localhost:3000',
   'http://127.0.0.1:3000',
 ] as const;
@@ -223,6 +222,12 @@ export function normalizeAllowedApiBaseUrl(
       return DEFAULT_API_BASE_URL;
     }
     const origin = parsed.origin.toLowerCase();
+    // rate.vn permanently redirects www.rate.vn -> rate.vn (next.config.mjs),
+    // which causes extension fetch() calls with redirect: 'error' to fail.
+    // Canonicalize legacy saved www.rate.vn origins to the apex host.
+    if (origin === 'https://www.rate.vn') {
+      return DEFAULT_API_BASE_URL;
+    }
     const isAllowed = (ALLOWED_API_BASE_ORIGINS as readonly string[]).includes(
       origin
     );
