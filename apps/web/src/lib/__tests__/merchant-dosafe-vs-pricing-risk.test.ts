@@ -12,6 +12,7 @@ import {
   sanitizeMerchantPricingRisk,
 } from '../merchant-pricing-risk';
 import {
+  getItemUnknownVariantOffers,
   getMasterProductOffers,
   getMasterProductOffersBatch,
   getMerchantProfileBase,
@@ -2089,5 +2090,310 @@ describe('DOS/Rate#4817: Strict DOSafe provenance gate vs separate Rate Pricing 
     } finally {
       globalThis.fetch = originalFetch;
     }
+
+    // 12. Regression guards for round-7 critical review findings:
+    // (a) extractMerchantBaitSignal merges review_risk_breakdown + merchants.metadata
+    //     so non-bait codes in review_risk_breakdown never mask bait flags in metadata.
+    const mergedBait = extractMerchantBaitSignal(
+      {
+        reason_codes: ['ELEVATED_FAKE_SALE_RATIO'],
+        fake_sale_ratio_pct: 52,
+      },
+      {
+        dosafe_risk_score: 28,
+        algorithm_meta: { algo: 'merchant_dual_risk_v2' },
+        reason_codes: ['HIGH_BAIT_PRICE_LISTING_RATIO'],
+        bait_price_count: 4,
+        bait_price_ratio_pct: 40,
+      }
+    );
+    assert.equal(mergedBait.hasHighBaitPriceRatio, true);
+    assert.equal(mergedBait.hasAnyBaitWarning, true);
+    assert.equal(mergedBait.baitPriceCount, 4);
+
+    // (b) getItemUnknownVariantOffers merges community bait summaries just like
+    //     getMasterProductOffers and getMasterProductOffersBatch.
+    globalThis.fetch = (async (input: string | URL | Request) => {
+      const url =
+        typeof input === 'string'
+          ? input
+          : input instanceof URL
+            ? input.toString()
+            : input.url;
+      if (url.includes('/rest/v1/products')) {
+        if (url.includes('offset=1') || url.includes('offset=2')) {
+          return new Response(JSON.stringify([]), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          });
+        }
+        return new Response(
+          JSON.stringify([
+            {
+              id: 'off-unk-1',
+              availability: 'in_stock',
+            },
+          ]),
+          {
+            status: 200,
+            headers: {
+              'content-type': 'application/json',
+              'content-range': '0-0/1',
+            },
+          }
+        );
+      }
+      if (url.includes('/rest/v1/v_products_with_merchant_trust')) {
+        if (url.includes('offset=1') || url.includes('offset=2')) {
+          return new Response(JSON.stringify([]), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          });
+        }
+        return new Response(
+          JSON.stringify([
+            {
+              id: 'off-unk-1',
+              cluster_id: null,
+              merchant_id: HUAWEI_MERCHANT_ID,
+              platform: 'shopee',
+              title: 'Huawei Watch Fit 3 Unknown Size',
+              price_current: 2_100_000,
+              price_original: 2_800_000,
+              stock: 5,
+              rating_star: 4.8,
+              rating_count: 15,
+              url: 'https://shopee.vn/product/1/unk-1',
+              merchant_name: 'Unknown Variant Bait Shop',
+              merchant_is_official: false,
+              threat_source: 'dosafe',
+              dosafe_risk_score: 5,
+              review_risk_score: 8,
+              review_risk_breakdown: { total_reviews: 15 },
+            },
+          ]),
+          {
+            status: 200,
+            headers: {
+              'content-type': 'application/json',
+              'content-range': '0-0/1',
+            },
+          }
+        );
+      }
+      if (url.includes('/rest/v1/merchants')) {
+        return new Response(JSON.stringify([]), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      if (url.includes('/rest/v1/rpc/get_merchant_bait_report_summary')) {
+        return new Response(
+          JSON.stringify([
+            {
+              merchant_id: HUAWEI_MERCHANT_ID,
+              unique_reporters_90d: 4,
+              messaged_oos_count: 2,
+              quoted_higher_count: 2,
+              bait_switch_count: 0,
+            },
+          ]),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      return new Response(JSON.stringify([]), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    }) as typeof fetch;
+
+    try {
+      const unkOffers = await getItemUnknownVariantOffers(
+        'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaa4817'
+      );
+      assert.equal(unkOffers.length, 1);
+      assert.equal(
+        unkOffers[0]?.merchant.bait_price_warning,
+        true,
+        'getItemUnknownVariantOffers must merge community bait summaries'
+      );
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+
+    // (c) Client-backed Deal Radar (`fetchOffersBatchFromClient`):
+    //   - fails closed on missing v_products_with_merchant_trust (never falls back to products)
+    //   - hydrates merchants.metadata so metadata pricing risk > 30 / bait flags exclude seller
+    //   - never promotes unverified bare risk_score without threat_source provenance
+    const dealMasterInfo = dealMaster as unknown as {
+      id: string;
+      category_id: string;
+    };
+    const makeDealClient = (opts: {
+      missingTrustView?: boolean;
+      bareRiskOnly?: boolean;
+      highPricingMetadata?: boolean;
+    }) => ({
+      rpc: async (fn: string) =>
+        fn === 'search_master_products'
+          ? { data: [dealMaster], error: null }
+          : { data: [], error: null },
+      from: (table: string) => {
+        const resultForTable = () => {
+          if (table === 'master_products') {
+            return { data: [dealMaster], error: null };
+          }
+          if (table === 'categories') {
+            return {
+              data: [{ id: dealMasterInfo.category_id, slug: 'wearables' }],
+              error: null,
+            };
+          }
+          if (table === 'v_products_with_merchant_trust') {
+            if (opts.missingTrustView) {
+              return {
+                data: null,
+                error: { code: '42P01', message: 'relation does not exist' },
+              };
+            }
+            return {
+              data: [
+                {
+                  id: 'client-cheap',
+                  cluster_id: dealMasterInfo.id,
+                  merchant_id: HUAWEI_MERCHANT_ID,
+                  platform: 'shopee',
+                  title: 'Huawei Watch Fit 3',
+                  price_current: 1_900_000,
+                  price_original: 2_600_000,
+                  url: 'https://shopee.vn/product/1/c1',
+                  merchant_name: 'Client Risky Shop',
+                  merchant_is_official: false,
+                  ...(opts.bareRiskOnly
+                    ? { risk_score: 5 }
+                    : {
+                        threat_source: 'dosafe',
+                        dosafe_risk_score: 5,
+                        review_risk_score: 5,
+                        review_risk_breakdown: { total_reviews: 20 },
+                      }),
+                },
+                {
+                  id: 'client-peer-1',
+                  cluster_id: dealMasterInfo.id,
+                  merchant_id: VERIFIED_CLEAN_MERCHANT_ID,
+                  platform: 'tiki',
+                  title: 'Huawei Watch Fit 3',
+                  price_current: 2_600_000,
+                  price_original: 2_800_000,
+                  url: 'https://tiki.vn/product/c2',
+                  merchant_name: 'Clean Tiki',
+                  merchant_is_official: true,
+                  threat_source: 'dosafe',
+                  dosafe_risk_score: 5,
+                  review_risk_score: 5,
+                  review_risk_breakdown: { total_reviews: 20 },
+                },
+                {
+                  id: 'client-peer-2',
+                  cluster_id: dealMasterInfo.id,
+                  merchant_id: TIKI_MERCHANT_ID,
+                  platform: 'lazada',
+                  title: 'Huawei Watch Fit 3',
+                  price_current: 2_700_000,
+                  price_original: 2_900_000,
+                  url: 'https://lazada.vn/product/c3',
+                  merchant_name: 'Clean Lazada',
+                  merchant_is_official: true,
+                  threat_source: 'dosafe',
+                  dosafe_risk_score: 5,
+                  review_risk_score: 5,
+                  review_risk_breakdown: { total_reviews: 20 },
+                },
+              ],
+              error: null,
+            };
+          }
+          if (table === 'merchants' && opts.highPricingMetadata) {
+            return {
+              data: [
+                {
+                  id: HUAWEI_MERCHANT_ID,
+                  metadata: HUAWEI_PRICING_METADATA,
+                },
+              ],
+              error: null,
+            };
+          }
+          return { data: [], error: null };
+        };
+        const chain: Record<string, unknown> = {
+          select: () => chain,
+          eq: () => chain,
+          in: () => chain,
+          order: () => chain,
+          limit: () => chain,
+          then: (
+            onFulfilled?: (v: unknown) => unknown,
+            onRejected?: (e: unknown) => unknown
+          ) => Promise.resolve(resultForTable()).then(onFulfilled, onRejected),
+        };
+        return chain;
+      },
+    });
+
+    await assert.rejects(
+      () =>
+        getCrossPlatformDealRadar(
+          { limit: 10 },
+          { client: makeDealClient({ missingTrustView: true }) as never }
+        ),
+      RateDataUnavailableError,
+      'client-backed Deal Radar must fail closed when v_products_with_merchant_trust is missing'
+    );
+
+    const dealWithBareRiskOnly = await getCrossPlatformDealRadar(
+      { limit: 10 },
+      { client: makeDealClient({ bareRiskOnly: true }) as never }
+    );
+    assert.equal(
+      dealWithBareRiskOnly.genuineDeals.length,
+      0,
+      'client-backed Deal Radar must not treat unverified bare risk_score without threat_source as low-risk'
+    );
+
+    const dealWithCleanClient = await getCrossPlatformDealRadar(
+      { limit: 10 },
+      { client: makeDealClient({}) as never }
+    );
+    assert.equal(
+      dealWithCleanClient.genuineDeals.length,
+      1,
+      'client-backed Deal Radar positive control: clean DOSafe-verified seller with clean pricing metadata qualifies as genuineDeal'
+    );
+
+    const dealWithHighPricingMeta = await getCrossPlatformDealRadar(
+      { limit: 10 },
+      { client: makeDealClient({ highPricingMetadata: true }) as never }
+    );
+    assert.equal(
+      dealWithHighPricingMeta.genuineDeals.length,
+      0,
+      'client-backed Deal Radar must hydrate merchants.metadata and exclude sellers with pricingRisk > 30'
+    );
+
+    // (d) MCP formatMcpMerchantBadge preserves pricing_risk_score alongside dosafe_risk_score.
+    const mcpSource = readFileSync(
+      new URL('../../server/rate/mcp.ts', import.meta.url),
+      'utf8'
+    );
+    const badgeStart = mcpSource.indexOf('function formatMcpMerchantBadge(');
+    assert.ok(badgeStart > 0);
+    const badgeBlock = mcpSource.slice(badgeStart, badgeStart + 1600);
+    assert.ok(
+      badgeBlock.includes('pricing_risk_score: toSafeFiniteNumberOrNull(') &&
+        badgeBlock.includes("safeGetOwn(sig, 'pricingRiskScore')"),
+      'formatMcpMerchantBadge must emit pricing_risk_score from signals.pricingRiskScore'
+    );
   });
 });

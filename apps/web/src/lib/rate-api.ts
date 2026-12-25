@@ -1961,7 +1961,10 @@ async function sellerExtrasForTrustViewRows(
       continue;
     }
     const breakdown = cloneSafePlainRecord(row.review_risk_breakdown);
-    if (extractMerchantPricingRisk(breakdown) === null) {
+    if (
+      extractMerchantPricingRisk(breakdown) === null ||
+      !extractMerchantBaitSignal(breakdown).hasAnyBaitWarning
+    ) {
       neededIds.add(row.merchant_id);
     }
   }
@@ -7799,7 +7802,7 @@ export async function getItemUnknownVariantOffers(
     viewRows.push(...(rows as unknown as RawTrustViewRow[]));
   }
   const extras = await sellerExtrasForTrustViewRows(viewRows);
-  return viewRows
+  const sortedOffers = viewRows
     .map((row) =>
       withOfferAvailability(
         mapTrustViewRowToMerchantOffer(
@@ -7811,6 +7814,7 @@ export async function getItemUnknownVariantOffers(
       )
     )
     .sort((a, b) => a.price_current - b.price_current);
+  return attachCommunityBaitSummariesToOffers(sortedOffers);
 }
 
 /**
