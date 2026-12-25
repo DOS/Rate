@@ -7,6 +7,7 @@ import {
   getCachedCompareMasterProducts,
   getCachedMasterProducts,
   getCachedPopulatedCategorySlugs,
+  getCachedPopulatedCategorySlugsStrict,
   getMasterProductCategorySlug,
   getMasterProductHref,
 } from '@/server/rate';
@@ -652,7 +653,9 @@ export default async function VersusComparePage({ params }: VersusPageProps) {
 
   const [compared, populatedCategorySlugs] = await Promise.all([
     getCachedCompareMasterProducts(pair.join(',')),
-    getCachedPopulatedCategorySlugs(),
+    typeof getCachedPopulatedCategorySlugsStrict === 'function'
+      ? getCachedPopulatedCategorySlugsStrict()
+      : getCachedPopulatedCategorySlugs(),
   ]);
 
   if (compared.length < 2 || !compared[0] || !compared[1]) {

@@ -4,6 +4,7 @@ import type { MasterProduct } from '@repo/shared-data';
 import {
   getCachedMasterProducts,
   getCachedPopulatedCategorySlugs,
+  getCachedPopulatedCategorySlugsStrict,
   getMasterProductCategorySlug,
 } from '@/server/rate';
 import { normalizeRateLocale } from '@/lib/rate-i18n';
@@ -233,7 +234,9 @@ export default async function WatchlistPage({
   const [catalogProducts, populatedCategorySlugs, t, tStarRating] =
     await Promise.all([
       loadWatchlistCatalogProducts(),
-      getCachedPopulatedCategorySlugs(),
+      typeof getCachedPopulatedCategorySlugsStrict === 'function'
+        ? getCachedPopulatedCategorySlugsStrict()
+        : getCachedPopulatedCategorySlugs(),
       getTranslations({ locale: lang, namespace: 'watchlist' }),
       getTranslations({ locale: lang, namespace: 'starRating' }),
     ]);

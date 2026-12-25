@@ -18,13 +18,23 @@ import assert from 'node:assert/strict';
 import { after, afterEach, before, describe, it } from 'node:test';
 import { NextRequest } from 'next/server';
 import type { MasterProduct } from '@repo/shared-data';
+import { ItemModelUnavailableError } from '@/lib/rate-api';
 import {
+  getCachedItemLinksForMasters,
+  getCachedItemLinksForMastersWithStatus,
+  getItemCatalogPage,
+  getItemCatalogPageWithStatus,
+} from '@/server/rate/item-directory';
+import {
+  getLeaderboardCategoryProducts,
+  getLeaderboardCategoryProductsWithStatus,
   getLeaderboardFilteredCounts,
   getLeaderboardFilteredCountsWithStatus,
 } from '@/server/rate/leaderboard-rows';
 import {
   getCrossPlatformDealRadar,
   getCrossPlatformDealRadarWithStatus,
+  type DealRadarSupabaseClient,
 } from '@/server/rate/deals';
 
 process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://stub.supabase.test';
@@ -36,6 +46,7 @@ const HEALTHY_DEALS_CACHE_CONTROL =
   'public, s-maxage=120, stale-while-revalidate=300';
 
 const PHONES_CATEGORY_ID = '77777777-8888-4777-8666-555555554895';
+const ITEM_A_ID = '88888888-1111-4111-8111-111111114895';
 const PHONE_A_ID = '11111111-1111-4111-8111-111111114895';
 const PHONE_B_ID = '22222222-2222-4222-8222-222222224895';
 const PRODUCT_A_ID = '33333333-3333-4333-8333-333333334895';
@@ -130,6 +141,7 @@ function makePhone(
 
 const MASTER_ROWS: Row[] = [
   makePhone(PHONE_A_ID, 'cache-guard-phone-a', 'Cache Guard Phone A', {
+    item_id: ITEM_A_ID,
     rating_score: 4.7,
     user_rating_weighted: 4.7,
     average_rating: 4.7,
@@ -502,6 +514,155 @@ describe('CDN cache-poisoning guards for leaderboard, leaderboard-rows, versus, 
       const compat = await getLeaderboardFilteredCounts(deps);
       assert.deepEqual(compat, {});
     });
+
+    it('surfaces degraded: true on transient item-catalog outages and fails open on missing schema (DOS/Rate#4908)', async () => {
+      const sampleRow = MASTER_ROWS[0] as unknown as MasterProduct;
+
+      const degradedResult = await getLeaderboardCategoryProductsWithStatus(
+        'smartphones',
+        {
+          getItemCatalogPageWithStatus: async () => ({
+            rows: [sampleRow],
+            itemModelActive: true,
+            degraded: true,
+          }),
+          getCachedMasterProducts: async () => [sampleRow],
+        }
+      );
+      assert.equal(degradedResult.degraded, true);
+      assert.equal(degradedResult.rows.length, 1);
+
+      const missingSchemaResult =
+        await getLeaderboardCategoryProductsWithStatus('smartphones', {
+          getItemCatalogPageWithStatus: async () => ({
+            rows: [sampleRow],
+            itemModelActive: false,
+            degraded: false,
+          }),
+          getCachedMasterProducts: async () => [sampleRow],
+        });
+      assert.equal(missingSchemaResult.degraded, false);
+      assert.equal(missingSchemaResult.rows.length, 1);
+
+      const compatRows = await getLeaderboardCategoryProducts('smartphones', {
+        getItemCatalogPageWithStatus: async () => ({
+          rows: [sampleRow],
+          itemModelActive: true,
+          degraded: true,
+        }),
+        getCachedMasterProducts: async () => [sampleRow],
+      });
+      assert.equal(compatRows.length, 1);
+    });
+  });
+
+  describe('server/rate/item-directory status helpers (DOS/Rate#4908)', () => {
+    it('distinguishes transient DB outages from pre-rollout missing schema in getCachedItemLinksForMastersWithStatus and getItemCatalogPageWithStatus', async () => {
+      const sampleRows = MASTER_ROWS as unknown as MasterProduct[];
+
+      // 1. Healthy reads -> degraded: false, itemModelActive: true
+      const healthyLinks = await getCachedItemLinksForMastersWithStatus(
+        [PHONE_A_ID],
+        { getItemLinksForMasters: async () => new Map() }
+      );
+      assert.equal(healthyLinks.degraded, false);
+      assert.equal(healthyLinks.itemModelActive, true);
+      assert.equal(healthyLinks.links.size, 0);
+
+      // 2. Transient DB outage -> degraded: true, itemModelActive: true
+      const transientErr = Object.assign(new Error('statement timeout'), {
+        code: '57014',
+      });
+      const degradedLinks = await getCachedItemLinksForMastersWithStatus(
+        [PHONE_A_ID],
+        {
+          getItemLinksForMasters: async () => {
+            throw transientErr;
+          },
+        }
+      );
+      assert.equal(degradedLinks.degraded, true);
+      assert.equal(degradedLinks.itemModelActive, true);
+      assert.equal(degradedLinks.links.size, 0);
+
+      // Backwards-compatible helper still returns empty Map
+      const compatDegradedLinks = await getCachedItemLinksForMasters(
+        [PHONE_A_ID],
+        {
+          getItemLinksForMasters: async () => {
+            throw transientErr;
+          },
+        }
+      );
+      assert.equal(compatDegradedLinks.size, 0);
+
+      // 3. Pre-rollout missing schema (ItemModelUnavailableError, 42P01, PGRST205) -> degraded: false, itemModelActive: false
+      for (const schemaErr of [
+        new ItemModelUnavailableError('item links', {
+          code: '42P01',
+          message: 'relation "rate.items" does not exist',
+        }),
+        { code: '42P01', message: 'relation "rate.items" does not exist' },
+        { code: 'PGRST205', message: 'Could not find the table' },
+      ]) {
+        const missingLinks = await getCachedItemLinksForMastersWithStatus(
+          [PHONE_A_ID],
+          {
+            getItemLinksForMasters: async () => {
+              throw schemaErr;
+            },
+          }
+        );
+        assert.equal(missingLinks.degraded, false);
+        assert.equal(missingLinks.itemModelActive, false);
+        assert.equal(missingLinks.links.size, 0);
+
+        const missingPage = await getItemCatalogPageWithStatus(
+          async () => sampleRows,
+          0,
+          10,
+          'rating_desc',
+          {
+            getItemLinksForMasters: async () => {
+              throw schemaErr;
+            },
+          }
+        );
+        assert.equal(missingPage.degraded, false);
+        assert.equal(missingPage.itemModelActive, false);
+        assert.equal(missingPage.rows?.length, 2);
+      }
+
+      // 4. getItemCatalogPageWithStatus transient link outage -> degraded: true, slices variant rows cleanly
+      const degradedPage = await getItemCatalogPageWithStatus(
+        async () => sampleRows,
+        0,
+        10,
+        'rating_desc',
+        {
+          getItemLinksForMasters: async () => {
+            throw transientErr;
+          },
+        }
+      );
+      assert.equal(degradedPage.degraded, true);
+      assert.equal(degradedPage.itemModelActive, true);
+      assert.equal(degradedPage.rows?.length, 2);
+
+      // Backwards-compatible getItemCatalogPage still returns sliced rows
+      const compatPage = await getItemCatalogPage(
+        async () => sampleRows,
+        0,
+        10,
+        'rating_desc',
+        {
+          getItemLinksForMasters: async () => {
+            throw transientErr;
+          },
+        }
+      );
+      assert.equal(compatPage?.length, 2);
+    });
   });
 
   describe('server/rate/deals helpers', () => {
@@ -591,7 +752,159 @@ describe('CDN cache-poisoning guards for leaderboard, leaderboard-rows, versus, 
         limit: 10,
       });
       assert.equal(recovered.categoryMapDegraded, false);
+      assert.equal(recovered.itemLinksDegraded, false);
+      assert.equal(recovered.degraded, false);
       assert.equal(recovered.radar.categoryFilter, 'all');
+    });
+
+    it('propagates transient items outages in itemLinksDegraded without poisoning Data Cache, and fails open on missing schema (DOS/Rate#4908)', async () => {
+      // 1. Default Data Cache path: transient items 57014 -> itemLinksDegraded: true, then recovers cleanly.
+      faults.failItemsTransient = true;
+      const degradedDefault = await getCrossPlatformDealRadarWithStatus({
+        categorySlug: 'all',
+        limit: 10,
+      });
+      assert.equal(degradedDefault.categoryMapDegraded, false);
+      assert.equal(degradedDefault.itemLinksDegraded, true);
+      assert.equal(degradedDefault.degraded, true);
+      assert.equal('itemLinksDegraded' in degradedDefault.radar, false);
+      assert.equal('degraded' in degradedDefault.radar, false);
+
+      faults.failItemsTransient = false;
+      const recoveredDefault = await getCrossPlatformDealRadarWithStatus({
+        categorySlug: 'all',
+        limit: 10,
+      });
+      assert.equal(recoveredDefault.itemLinksDegraded, false);
+      assert.equal(recoveredDefault.degraded, false);
+
+      // 2. Default Data Cache path: pre-rollout missing items schema (42P01) -> fails open (degraded: false).
+      faults.missingItemsSchema = true;
+      const missingSchemaDefault = await getCrossPlatformDealRadarWithStatus({
+        categorySlug: 'all',
+        limit: 10,
+      });
+      assert.equal(missingSchemaDefault.itemLinksDegraded, false);
+      assert.equal(missingSchemaDefault.degraded, false);
+      faults.missingItemsSchema = false;
+
+      // 3. Custom dep path: transient throw -> itemLinksDegraded: true; missing schema -> itemLinksDegraded: false.
+      const baseDeps = {
+        getCategorySlugById: async () =>
+          new Map<string, string>([[PHONES_CATEGORY_ID, 'smartphones']]),
+        getMasterProducts: async () =>
+          MASTER_ROWS as unknown as MasterProduct[],
+        getMasterProductOffersBatch: async () => new Map(),
+      };
+      const depTransient = await getCrossPlatformDealRadarWithStatus(
+        { categorySlug: 'all', limit: 10 },
+        {
+          ...baseDeps,
+          getItemLinksForMasters: async () => {
+            throw new Error('items timeout');
+          },
+        }
+      );
+      assert.equal(depTransient.itemLinksDegraded, true);
+      assert.equal(depTransient.degraded, true);
+
+      const depMissingSchema = await getCrossPlatformDealRadarWithStatus(
+        { categorySlug: 'all', limit: 10 },
+        {
+          ...baseDeps,
+          getItemLinksForMasters: async () => {
+            throw new ItemModelUnavailableError('items', {
+              code: 'PGRST205',
+              message: 'Could not find the table',
+            });
+          },
+        }
+      );
+      assert.equal(depMissingSchema.itemLinksDegraded, false);
+      assert.equal(depMissingSchema.degraded, false);
+
+      // 4. Custom Supabase client path: transient items query error -> itemLinksDegraded: true; 42P01 -> false.
+      const makeItemsErrorClient = (
+        itemsError: { code: string; message: string } | null
+      ): DealRadarSupabaseClient => ({
+        from(table: string) {
+          let selectedCols = '';
+          const builder: Record<string, unknown> = {
+            select(cols: string) {
+              selectedCols = cols;
+              return builder;
+            },
+            eq: () => builder,
+            gt: () => builder,
+            in: () => builder,
+            order: () => builder,
+            limit: () => builder,
+            range: () => builder,
+            then: (
+              onFulfilled?: (val: unknown) => unknown,
+              onRejected?: (err: unknown) => unknown
+            ) => {
+              let payload: { data: unknown; error: unknown } = {
+                data: [],
+                error: null,
+              };
+              if (table === 'categories') {
+                payload = {
+                  data: [{ id: PHONES_CATEGORY_ID, slug: 'smartphones' }],
+                  error: null,
+                };
+              } else if (table === 'master_products') {
+                if (selectedCols.replace(/\s+/g, '') === 'id,item_id') {
+                  payload = {
+                    data: [{ id: PHONE_A_ID, item_id: ITEM_A_ID }],
+                    error: null,
+                  };
+                } else {
+                  payload = { data: MASTER_ROWS, error: null };
+                }
+              } else if (table === 'v_products_with_merchant_trust') {
+                payload = { data: TRUST_VIEW_ROWS, error: null };
+              } else if (table === 'merchants') {
+                payload = { data: MERCHANT_ROWS, error: null };
+              } else if (table === 'items') {
+                payload = itemsError
+                  ? { data: null, error: itemsError }
+                  : { data: [], error: null };
+              }
+              return Promise.resolve(payload).then(onFulfilled, onRejected);
+            },
+          };
+          return builder;
+        },
+        rpc: async (fn: string) =>
+          fn === 'search_master_products'
+            ? { data: MASTER_ROWS, error: null }
+            : { data: [], error: null },
+      });
+
+      const clientTransient = await getCrossPlatformDealRadarWithStatus(
+        { categorySlug: 'all', limit: 10 },
+        {
+          client: makeItemsErrorClient({
+            code: '57014',
+            message: 'statement timeout',
+          }),
+        }
+      );
+      assert.equal(clientTransient.itemLinksDegraded, true);
+      assert.equal(clientTransient.degraded, true);
+
+      const clientMissing = await getCrossPlatformDealRadarWithStatus(
+        { categorySlug: 'all', limit: 10 },
+        {
+          client: makeItemsErrorClient({
+            code: '42P01',
+            message: 'relation "rate.items" does not exist',
+          }),
+        }
+      );
+      assert.equal(clientMissing.itemLinksDegraded, false);
+      assert.equal(clientMissing.degraded, false);
     });
   });
 
@@ -712,6 +1025,37 @@ describe('CDN cache-poisoning guards for leaderboard, leaderboard-rows, versus, 
       assert.deepEqual(degradedBody.filteredReviewCounts, {});
 
       faults.failReviewFlags = false;
+      faults.failItemsTransient = true;
+      const degradedItemsRes = await leaderboardRowsRoute.GET(
+        new NextRequest(
+          'https://rate.vn/api/leaderboard-rows?category=smartphones&locale=en'
+        )
+      );
+      assert.equal(degradedItemsRes.status, 200);
+      assert.equal(degradedItemsRes.headers.get('cache-control'), 'no-store');
+      const degradedItemsBody = (await degradedItemsRes.json()) as {
+        category: string;
+        rows: unknown[];
+        filteredReviewCounts: Record<string, number>;
+      };
+      assert.equal(degradedItemsBody.category, 'smartphones');
+      assert.equal(degradedItemsBody.rows.length, 2);
+      assert.equal('degraded' in degradedItemsBody, false);
+
+      faults.failItemsTransient = false;
+      faults.missingItemsSchema = true;
+      const missingItemsSchemaRes = await leaderboardRowsRoute.GET(
+        new NextRequest(
+          'https://rate.vn/api/leaderboard-rows?category=smartphones&locale=en'
+        )
+      );
+      assert.equal(missingItemsSchemaRes.status, 200);
+      assert.equal(
+        missingItemsSchemaRes.headers.get('cache-control'),
+        HEALTHY_LEADERBOARD_CACHE_CONTROL
+      );
+      faults.missingItemsSchema = false;
+
       await withPollutedObjectPrototype({ degraded: true }, async () => {
         const pollutedRes = await leaderboardRowsRoute.GET(
           new NextRequest(
@@ -830,8 +1174,38 @@ describe('CDN cache-poisoning guards for leaderboard, leaderboard-rows, versus, 
       assert.ok(Array.isArray(degradedBody.data.priceSpreadLeaders));
 
       faults.failCategories = false;
+      faults.failItemsTransient = true;
+      const degradedItemsDealsRes = await dealsRoute.GET(
+        new Request('https://rate.vn/api/v1/rate/deals?category=all&limit=10')
+      );
+      assert.equal(degradedItemsDealsRes.status, 200);
+      assert.equal(
+        degradedItemsDealsRes.headers.get('cache-control'),
+        'no-store'
+      );
+      const degradedItemsDealsBody = (await degradedItemsDealsRes.json()) as {
+        ok: boolean;
+        data: Record<string, unknown>;
+      };
+      assert.equal(degradedItemsDealsBody.ok, true);
+      assert.equal('categoryMapDegraded' in degradedItemsDealsBody.data, false);
+      assert.equal('itemLinksDegraded' in degradedItemsDealsBody.data, false);
+      assert.equal('degraded' in degradedItemsDealsBody.data, false);
+
+      faults.failItemsTransient = false;
+      faults.missingItemsSchema = true;
+      const missingItemsDealsRes = await dealsRoute.GET(
+        new Request('https://rate.vn/api/v1/rate/deals?category=all&limit=10')
+      );
+      assert.equal(missingItemsDealsRes.status, 200);
+      assert.equal(
+        missingItemsDealsRes.headers.get('cache-control'),
+        HEALTHY_DEALS_CACHE_CONTROL
+      );
+      faults.missingItemsSchema = false;
+
       await withPollutedObjectPrototype(
-        { categoryMapDegraded: true },
+        { categoryMapDegraded: true, itemLinksDegraded: true, degraded: true },
         async () => {
           const pollutedRes = await dealsRoute.GET(
             new Request(

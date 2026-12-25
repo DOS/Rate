@@ -4,10 +4,10 @@ import type { MasterProduct } from '@repo/shared-data';
 import {
   getCachedFilteredReviewCountsByMaster,
   getCachedMasterProducts,
-  getItemCatalogPage,
   getRateClient,
 } from '@/server/rate';
 import { RATE_CACHE_TAGS, withRateDataCache } from '@/server/rate/cache-tags';
+import { getItemCatalogPageWithStatus } from '@/server/rate/item-directory';
 import { withLeaderboardRow } from '@/lib/hero-products';
 import { sumCountsByItemRow } from '@/lib/item-directory';
 import {
@@ -52,6 +52,16 @@ export interface LeaderboardRowsDeps {
     limit: number,
     sort?: string
   ) => Promise<MasterProduct[] | null>;
+  readonly getItemCatalogPageWithStatus?: (
+    readBatch: (offset: number, limit: number) => Promise<MasterProduct[]>,
+    offset: number,
+    limit: number,
+    sort?: string
+  ) => Promise<{
+    readonly rows: MasterProduct[] | null;
+    readonly itemModelActive?: boolean;
+    readonly degraded: boolean;
+  }>;
   readonly getCachedMasterProducts?: typeof getCachedMasterProducts;
   readonly getCachedFilteredReviewCountsByMaster?: typeof getCachedFilteredReviewCountsByMaster;
 }
@@ -444,13 +454,18 @@ function sanitizeCountsRecord(raw: unknown): Record<string, number> {
 }
 
 function resolveLeaderboardDeps(deps?: LeaderboardRowsDeps): {
-  readCatalogPage: NonNullable<LeaderboardRowsDeps['getItemCatalogPage']>;
+  customCatalogPage: LeaderboardRowsDeps['getItemCatalogPage'] | null;
+  customCatalogPageWithStatus:
+    LeaderboardRowsDeps['getItemCatalogPageWithStatus'] | null;
   readCachedMasterProducts: typeof getCachedMasterProducts;
   readCachedFilteredCounts: typeof getCachedFilteredReviewCountsByMaster;
 } {
   const safeDeps = isPlainRecord(deps) ? deps : null;
   const rawCatalogPage = safeDeps
     ? safeGetOwn(safeDeps, 'getItemCatalogPage')
+    : undefined;
+  const rawCatalogPageWithStatus = safeDeps
+    ? safeGetOwn(safeDeps, 'getItemCatalogPageWithStatus')
     : undefined;
   const rawMasterProducts = safeDeps
     ? safeGetOwn(safeDeps, 'getCachedMasterProducts')
@@ -459,12 +474,18 @@ function resolveLeaderboardDeps(deps?: LeaderboardRowsDeps): {
     ? safeGetOwn(safeDeps, 'getCachedFilteredReviewCountsByMaster')
     : undefined;
   return {
-    readCatalogPage:
+    customCatalogPage:
       typeof rawCatalogPage === 'function'
         ? (rawCatalogPage as NonNullable<
             LeaderboardRowsDeps['getItemCatalogPage']
           >)
-        : getItemCatalogPage,
+        : null,
+    customCatalogPageWithStatus:
+      typeof rawCatalogPageWithStatus === 'function'
+        ? (rawCatalogPageWithStatus as NonNullable<
+            LeaderboardRowsDeps['getItemCatalogPageWithStatus']
+          >)
+        : null,
     readCachedMasterProducts:
       typeof rawMasterProducts === 'function'
         ? (rawMasterProducts as typeof getCachedMasterProducts)
@@ -473,6 +494,82 @@ function resolveLeaderboardDeps(deps?: LeaderboardRowsDeps): {
       typeof rawFilteredCounts === 'function'
         ? (rawFilteredCounts as typeof getCachedFilteredReviewCountsByMaster)
         : getCachedFilteredReviewCountsByMaster,
+  };
+}
+
+export interface LeaderboardCategoryProductsResult {
+  readonly rows: MasterProduct[];
+  readonly degraded: boolean;
+}
+
+/**
+ * Status-bearing companion to `getLeaderboardCategoryProducts` that surfaces
+ * whether the Item catalog grouping degraded due to a transient `items` DB
+ * outage so CDN-facing routes can emit `Cache-Control: no-store`.
+ */
+export async function getLeaderboardCategoryProductsWithStatus(
+  categorySlug: CanonicalCategorySlug,
+  deps?: LeaderboardRowsDeps
+): Promise<LeaderboardCategoryProductsResult> {
+  const normalizedCategory = parseLeaderboardCategory(categorySlug);
+  if (!normalizedCategory) return { rows: [], degraded: false };
+
+  const {
+    customCatalogPage,
+    customCatalogPageWithStatus,
+    readCachedMasterProducts,
+  } = resolveLeaderboardDeps(deps);
+  const readBatch = async (offset: number, limit: number) => {
+    const batch = await readCachedMasterProducts({
+      categorySlug: normalizedCategory,
+      limit,
+      offset,
+      sort: 'rating_desc',
+    });
+    return sanitizeMasterProductRows(batch, true);
+  };
+
+  let items: MasterProduct[] | null | undefined;
+  let degraded = false;
+  if (customCatalogPageWithStatus) {
+    const pageResult = await customCatalogPageWithStatus(
+      readBatch,
+      0,
+      100,
+      'rating_desc'
+    );
+    items = isPlainRecord(pageResult)
+      ? (safeGetOwn(pageResult, 'rows') as MasterProduct[] | null | undefined)
+      : null;
+    degraded =
+      !isPlainRecord(pageResult) || safeGetOwn(pageResult, 'degraded') === true;
+  } else if (customCatalogPage) {
+    items = await customCatalogPage(readBatch, 0, 100, 'rating_desc');
+  } else {
+    const pageResult = await getItemCatalogPageWithStatus(
+      readBatch,
+      0,
+      100,
+      'rating_desc'
+    );
+    items = pageResult.rows;
+    degraded = pageResult.degraded;
+  }
+
+  if (items !== null && items !== undefined) {
+    return {
+      rows: sanitizeMasterProductRows(items, true),
+      degraded,
+    };
+  }
+  const fallback = await readCachedMasterProducts({
+    categorySlug: normalizedCategory,
+    limit: 100,
+    sort: 'rating_desc',
+  });
+  return {
+    rows: sanitizeMasterProductRows(fallback, true),
+    degraded,
   };
 }
 
@@ -486,34 +583,11 @@ export async function getLeaderboardCategoryProducts(
   categorySlug: CanonicalCategorySlug,
   deps?: LeaderboardRowsDeps
 ): Promise<MasterProduct[]> {
-  const normalizedCategory = parseLeaderboardCategory(categorySlug);
-  if (!normalizedCategory) return [];
-
-  const { readCatalogPage, readCachedMasterProducts } =
-    resolveLeaderboardDeps(deps);
-  const items = await readCatalogPage(
-    async (offset, limit) => {
-      const batch = await readCachedMasterProducts({
-        categorySlug: normalizedCategory,
-        limit,
-        offset,
-        sort: 'rating_desc',
-      });
-      return sanitizeMasterProductRows(batch, true);
-    },
-    0,
-    100,
-    'rating_desc'
+  const { rows } = await getLeaderboardCategoryProductsWithStatus(
+    categorySlug,
+    deps
   );
-  if (items !== null && items !== undefined) {
-    return sanitizeMasterProductRows(items, true);
-  }
-  const fallback = await readCachedMasterProducts({
-    categorySlug: normalizedCategory,
-    limit: 100,
-    sort: 'rating_desc',
-  });
-  return sanitizeMasterProductRows(fallback, true);
+  return rows;
 }
 
 export interface LeaderboardFilteredCountsResult {

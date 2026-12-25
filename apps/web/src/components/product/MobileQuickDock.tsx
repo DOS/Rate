@@ -16,22 +16,17 @@ import {
   resolveActiveVariantItem,
   useSelectedVariant,
 } from './item/selected-variant';
+import type { CompareTrayItem } from '@/components/compare/compare-tray';
 import {
-  type CompareTrayItem,
-  getCompareTray,
-  sanitizeTraySlug,
-  subscribeCompareTray,
-  toggleCompareTrayItem,
-} from '@/components/compare/compare-tray';
+  hasCompareTraySlug,
+  sanitizeTrayPresenceSlug,
+  subscribeCompareTrayPresence,
+} from '@/components/compare/compare-tray-presence';
 import {
-  computeWatchlistTargetPrice,
-  getWatchlist,
-  removeWatchlistItem,
-  sanitizeWatchlistPrice,
-  sanitizeWatchlistSlug,
-  subscribeWatchlist,
-  upsertWatchlistItem,
-} from '@/components/watchlist/watchlist-store';
+  hasWatchlistSlug,
+  sanitizeWatchlistPresenceSlug,
+  subscribeWatchlistPresence,
+} from '@/components/watchlist/watchlist-presence';
 import {
   ASSISTANT_SIDEBAR_ID,
   getAssistantOpenSnapshot,
@@ -45,14 +40,25 @@ import {
   getCommandPaletteServerSnapshot,
   subscribeCommandPaletteOpen,
 } from '@/components/command/CommandPaletteHost';
-import { resolveListingPriceCurrency } from '@/lib/rate-domain-shell';
+import { resolveListingPriceCurrency } from '@/lib/listing-price-currency';
 import {
+  createRetryableModuleLoader,
   normalizeZero,
   readSafeOwnProp,
-  safeIsArray,
   sanitizeInlineText,
 } from '@/lib/client-guards';
 import { cn } from '@/lib/utils';
+
+type CompareTrayModule = typeof import('@/components/compare/compare-tray');
+type WatchlistStoreModule =
+  typeof import('@/components/watchlist/watchlist-store');
+
+const loadCompareTrayModule = createRetryableModuleLoader(
+  () => import('@/components/compare/compare-tray')
+);
+const loadWatchlistStoreModule = createRetryableModuleLoader(
+  () => import('@/components/watchlist/watchlist-store')
+);
 
 export const MOBILE_DOCK_OFFSET_CSS_VAR = '--rate-mobile-dock-offset';
 const MOBILE_MEDIA_QUERY = '(max-width: 767.98px)';
@@ -93,7 +99,7 @@ export function extractSafeDockItem(
   const rawCurrency = readSafeOwnProp(item, 'currency');
   const rawCatSlug = readSafeOwnProp(item, 'categorySlug');
   const rawCatPath = readSafeOwnProp(item, 'categoryPath');
-  const slug = sanitizeTraySlug(rawSlug);
+  const slug = sanitizeTrayPresenceSlug(rawSlug);
   const minPrice =
     typeof rawPrice === 'number' && Number.isFinite(rawPrice) && rawPrice > 0
       ? normalizeZero(rawPrice)
@@ -120,29 +126,224 @@ export function extractSafeDockItem(
 function resolveDockCompareOutcome(
   currentSelected: boolean,
   outcome:
-    | { readonly added: boolean; readonly limitReached: boolean }
+    | {
+        readonly added: boolean;
+        readonly limitReached: boolean;
+        readonly persisted?: boolean;
+      }
     | null
-    | undefined
-): { nextSelected: boolean; limitReached: boolean } {
+    | undefined,
+  persistedSelected?: boolean
+): { nextSelected: boolean; limitReached: boolean; rolledBack: boolean } {
   const safeCurrent = Boolean(currentSelected);
+  const fallbackSelected =
+    typeof persistedSelected === 'boolean' ? persistedSelected : safeCurrent;
   if (!outcome || typeof outcome !== 'object') {
-    return { nextSelected: safeCurrent, limitReached: false };
+    return {
+      nextSelected: fallbackSelected,
+      limitReached: false,
+      rolledBack: true,
+    };
   }
   if (outcome.limitReached) {
-    return { nextSelected: false, limitReached: true };
+    return {
+      nextSelected:
+        typeof persistedSelected === 'boolean' ? persistedSelected : false,
+      limitReached: true,
+      rolledBack: !safeCurrent,
+    };
   }
-  return { nextSelected: Boolean(outcome.added), limitReached: false };
+  if (outcome.persisted === false) {
+    return {
+      nextSelected: fallbackSelected,
+      limitReached: false,
+      rolledBack: true,
+    };
+  }
+  const nextSelected = Boolean(outcome.added);
+  return {
+    nextSelected,
+    limitReached: false,
+    rolledBack: nextSelected === safeCurrent,
+  };
 }
 
 function resolveDockWatchOutcome(
   currentWatched: boolean,
+  desiredWatched: boolean,
   persistedHasSlug: boolean | null
-): { nextWatched: boolean } {
+): { nextWatched: boolean; rolledBack: boolean } {
   const safeCurrent = Boolean(currentWatched);
+  const safeDesired = Boolean(desiredWatched);
   if (typeof persistedHasSlug !== 'boolean') {
-    return { nextWatched: safeCurrent };
+    return { nextWatched: safeCurrent, rolledBack: true };
   }
-  return { nextWatched: persistedHasSlug };
+  return {
+    nextWatched: persistedHasSlug,
+    rolledBack: persistedHasSlug !== safeDesired,
+  };
+}
+
+export async function executeMobileDockCompareToggle(options: {
+  readonly item: CompareTrayItem & { categoryPath?: string };
+  readonly safeSlug: string;
+  readonly baseSelected: boolean;
+  readonly desiredSelected: boolean;
+  readonly loadCompareTray?: () => Promise<
+    Pick<CompareTrayModule, 'toggleCompareTrayItem'> &
+      Partial<Pick<CompareTrayModule, 'getCompareTray'>>
+  >;
+  readonly readPersisted?: (slug: string) => boolean;
+}): Promise<{
+  nextSelected: boolean;
+  limitReached: boolean;
+  rolledBack: boolean;
+}> {
+  const loadModule = options.loadCompareTray ?? loadCompareTrayModule;
+  const readPersisted = options.readPersisted ?? hasCompareTraySlug;
+  let res: ReturnType<CompareTrayModule['toggleCompareTrayItem']> | null = null;
+  try {
+    const mod = await loadModule();
+    const liveHasSlug =
+      typeof mod.getCompareTray === 'function'
+        ? mod
+            .getCompareTray()
+            .some((entry) => entry && entry.slug === options.safeSlug)
+        : readPersisted(options.safeSlug);
+    if (liveHasSlug === options.desiredSelected) {
+      const latestPersisted = readPersisted(options.safeSlug);
+      return {
+        nextSelected: latestPersisted,
+        limitReached: false,
+        rolledBack: latestPersisted !== options.desiredSelected,
+      };
+    }
+    res = mod.toggleCompareTrayItem(options.item);
+  } catch {
+    res = null;
+  }
+  const latestPersisted = readPersisted(options.safeSlug);
+  const outcome = resolveDockCompareOutcome(
+    options.baseSelected,
+    res,
+    latestPersisted
+  );
+  if (
+    res === null ||
+    res.persisted === false ||
+    res.limitReached ||
+    outcome.nextSelected !== latestPersisted
+  ) {
+    return {
+      nextSelected: latestPersisted,
+      limitReached: outcome.limitReached,
+      rolledBack:
+        outcome.rolledBack || latestPersisted !== options.desiredSelected,
+    };
+  }
+  return outcome;
+}
+
+export async function executeMobileDockWatchToggle(options: {
+  readonly item: CompareTrayItem & { categoryPath?: string };
+  readonly activeItem: unknown;
+  readonly safeWatchSlug: string;
+  readonly baseWatched: boolean;
+  readonly desiredWatched: boolean;
+  readonly loadStore?: () => Promise<
+    Pick<
+      WatchlistStoreModule,
+      | 'computeWatchlistTargetPrice'
+      | 'getWatchlist'
+      | 'removeWatchlistItem'
+      | 'sanitizeWatchlistPrice'
+      | 'upsertWatchlistItem'
+    >
+  >;
+  readonly readPersisted?: (slug: string) => boolean;
+}): Promise<{ nextWatched: boolean; rolledBack: boolean }> {
+  const loadStore = options.loadStore ?? loadWatchlistStoreModule;
+  const readPersisted = options.readPersisted ?? hasWatchlistSlug;
+  const { item, activeItem, safeWatchSlug, baseWatched, desiredWatched } =
+    options;
+
+  let persistedHasSlug: boolean | null = null;
+  try {
+    const store = await loadStore();
+    const currentList = store.getWatchlist();
+    const liveHasSlug =
+      Array.isArray(currentList) &&
+      currentList.some((entry) => entry && entry.slug === safeWatchSlug);
+
+    if (!desiredWatched) {
+      if (liveHasSlug) {
+        store.removeWatchlistItem(safeWatchSlug);
+        const stored = store.getWatchlist();
+        persistedHasSlug =
+          Array.isArray(stored) &&
+          stored.some((entry) => entry && entry.slug === safeWatchSlug);
+      } else {
+        persistedHasSlug = false;
+      }
+    } else if (liveHasSlug) {
+      persistedHasSlug = true;
+    } else {
+      const categoryPath =
+        typeof item.categoryPath === 'string' && item.categoryPath
+          ? item.categoryPath
+          : '/smartphones';
+      const resolvedCurrency = resolveListingPriceCurrency({
+        categorySlug: categoryPath.replace(/^\/+/, '').split('/')[0],
+        currency:
+          item.currency === 'PCT' || item.currency === 'VND'
+            ? item.currency
+            : undefined,
+      });
+      const basePrice = store.sanitizeWatchlistPrice(
+        item.min_price,
+        resolvedCurrency
+      );
+      const defaultTarget = store.computeWatchlistTargetPrice(
+        basePrice,
+        5,
+        resolvedCurrency
+      );
+      const rawOrigin = readSafeOwnProp(activeItem, 'expertScoreOrigin');
+      const safeOrigin =
+        rawOrigin === 'external_expert' ||
+        rawOrigin === 'automated_benchmark' ||
+        rawOrigin === 'mixed'
+          ? rawOrigin
+          : undefined;
+
+      store.upsertWatchlistItem({
+        slug: safeWatchSlug,
+        name: item.name,
+        brand: item.brand,
+        categoryPath,
+        currency: resolvedCurrency,
+        thumbnail: item.thumbnail,
+        priceWhenAdded: basePrice,
+        targetPrice: defaultTarget,
+        addedAt: new Date().toISOString(),
+        ...(safeOrigin ? { expertScoreOrigin: safeOrigin } : {}),
+      });
+      const stored = store.getWatchlist();
+      persistedHasSlug =
+        Array.isArray(stored) &&
+        stored.some((entry) => entry && entry.slug === safeWatchSlug);
+    }
+  } catch {
+    persistedHasSlug = null;
+  }
+
+  const fallbackWatched =
+    persistedHasSlug === null ? readPersisted(safeWatchSlug) : baseWatched;
+  return resolveDockWatchOutcome(
+    fallbackWatched,
+    desiredWatched,
+    persistedHasSlug
+  );
 }
 
 export interface MobileQuickDockVisibilityInput {
@@ -242,7 +443,7 @@ export default function MobileQuickDock({
   );
   const safeItem = extractSafeDockItem(activeItem);
   const safeSlug = safeItem.slug;
-  const safeWatchSlug = sanitizeWatchlistSlug(safeSlug);
+  const safeWatchSlug = sanitizeWatchlistPresenceSlug(safeSlug);
   const showAskAi = isRateAssistantEnabled();
   const colCount = resolveMobileDockColumns({
     showWatchPrice: Boolean(showWatchPrice && safeWatchSlug),
@@ -262,21 +463,35 @@ export default function MobileQuickDock({
 
   const [hasOpenModalDialog, setHasOpenModalDialog] = useState(false);
   const [compared, setCompared] = useState(false);
-  const [optimisticCompared, setOptimisticCompared] = useOptimistic(
-    compared,
-    (_current: boolean, next: boolean) => next
-  );
+  const [optimisticCompareEntry, setOptimisticCompareEntry] = useOptimistic<
+    { readonly slug: string; readonly value: boolean },
+    { readonly slug: string; readonly value: boolean }
+  >({ slug: '', value: false }, (_current, next) => next);
   const [limitAlert, setLimitAlert] = useState(false);
   const [watched, setWatched] = useState(false);
-  const [optimisticWatched, setOptimisticWatched] = useOptimistic(
-    watched,
-    (_current: boolean, next: boolean) => next
-  );
+  const [optimisticWatchEntry, setOptimisticWatchEntry] = useOptimistic<
+    { readonly slug: string; readonly value: boolean },
+    { readonly slug: string; readonly value: boolean }
+  >({ slug: '', value: false }, (_current, next) => next);
 
   const [, startCompareTransition] = useTransition();
   const [, startWatchTransition] = useTransition();
   const dockRef = useRef<HTMLDivElement>(null);
   const limitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const mountedRef = useRef(true);
+  const activeCompareSlugRef = useRef(safeSlug);
+  const activeWatchSlugRef = useRef(safeWatchSlug);
+  const inFlightCompareSlugsRef = useRef<Set<string>>(new Set());
+  const inFlightWatchSlugsRef = useRef<Set<string>>(new Set());
+
+  const optimisticCompared =
+    optimisticCompareEntry.slug === safeSlug
+      ? optimisticCompareEntry.value
+      : compared;
+  const optimisticWatched =
+    optimisticWatchEntry.slug === safeWatchSlug
+      ? optimisticWatchEntry.value
+      : watched;
 
   const isHidden = shouldHideMobileQuickDock({
     assistantOpen,
@@ -285,7 +500,9 @@ export default function MobileQuickDock({
   });
 
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
+      mountedRef.current = false;
       if (limitTimerRef.current !== null) {
         clearTimeout(limitTimerRef.current);
         limitTimerRef.current = null;
@@ -293,51 +510,42 @@ export default function MobileQuickDock({
     };
   }, []);
 
-  // Sync Compare state with shared compare-tray store.
+  // Sync Compare state via lightweight compare-tray-presence store.
   useEffect(() => {
+    activeCompareSlugRef.current = safeSlug;
+    if (limitTimerRef.current !== null) {
+      clearTimeout(limitTimerRef.current);
+      limitTimerRef.current = null;
+    }
+    setLimitAlert(false);
     const sync = () => {
       if (!safeSlug) {
         setCompared(false);
         return;
       }
-      try {
-        const tray = getCompareTray();
-        setCompared(
-          safeIsArray(tray) &&
-            tray.some((x) => readSafeOwnProp(x, 'slug') === safeSlug)
-        );
-      } catch {
-        setCompared(false);
-      }
+      setCompared(hasCompareTraySlug(safeSlug));
     };
     sync();
     try {
-      return subscribeCompareTray(sync);
+      return subscribeCompareTrayPresence(sync);
     } catch {
       return undefined;
     }
   }, [safeSlug]);
 
-  // Sync Watch Price state with shared watchlist store.
+  // Sync Watch Price state via lightweight watchlist-presence store.
   useEffect(() => {
+    activeWatchSlugRef.current = safeWatchSlug;
     if (!showWatchPrice || !safeWatchSlug) {
       setWatched(false);
       return;
     }
     const sync = () => {
-      try {
-        const list = getWatchlist();
-        setWatched(
-          Array.isArray(list) &&
-            list.some((entry) => entry && entry.slug === safeWatchSlug)
-        );
-      } catch {
-        setWatched(false);
-      }
+      setWatched(hasWatchlistSlug(safeWatchSlug));
     };
     sync();
     try {
-      return subscribeWatchlist(sync);
+      return subscribeWatchlistPresence(sync);
     } catch {
       return undefined;
     }
@@ -436,105 +644,93 @@ export default function MobileQuickDock({
   }, [isHidden]);
 
   const handleCompareToggle = () => {
-    if (!safeSlug) return;
+    if (!safeSlug || inFlightCompareSlugsRef.current.has(safeSlug)) return;
+    inFlightCompareSlugsRef.current.add(safeSlug);
+    const targetSlug = safeSlug;
+    const targetItem = safeItem;
+    const baseSelected = compared;
     const desiredNext = !optimisticCompared;
-    startCompareTransition(() => {
-      setOptimisticCompared(desiredNext);
-      let res: ReturnType<typeof toggleCompareTrayItem> | null = null;
+    const setOptimisticCompared = (next: boolean) =>
+      setOptimisticCompareEntry({ slug: targetSlug, value: next });
+
+    startCompareTransition(async () => {
       try {
-        res = toggleCompareTrayItem(safeItem);
-      } catch {
-        res = null;
-      }
-      const outcome = resolveDockCompareOutcome(compared, res);
-      setCompared(outcome.nextSelected);
-      if (outcome.limitReached) {
-        setLimitAlert(true);
-        if (limitTimerRef.current !== null) {
-          clearTimeout(limitTimerRef.current);
+        setOptimisticCompared(desiredNext);
+        const outcome = await executeMobileDockCompareToggle({
+          item: targetItem,
+          safeSlug: targetSlug,
+          baseSelected,
+          desiredSelected: desiredNext,
+        });
+        if (
+          !mountedRef.current ||
+          activeCompareSlugRef.current !== targetSlug
+        ) {
+          return;
         }
-        limitTimerRef.current = setTimeout(() => {
-          limitTimerRef.current = null;
-          setLimitAlert(false);
-        }, 2200);
+        const reconciledSelected = hasCompareTraySlug(targetSlug);
+        startCompareTransition(() => {
+          setCompared(reconciledSelected);
+          if (outcome.rolledBack || reconciledSelected !== desiredNext) {
+            setOptimisticCompared(reconciledSelected);
+          }
+        });
+        if (outcome.limitReached) {
+          setLimitAlert(true);
+          if (limitTimerRef.current !== null) {
+            clearTimeout(limitTimerRef.current);
+          }
+          limitTimerRef.current = setTimeout(() => {
+            limitTimerRef.current = null;
+            setLimitAlert(false);
+          }, 2200);
+        }
+      } finally {
+        inFlightCompareSlugsRef.current.delete(targetSlug);
       }
     });
   };
 
   const handleWatchToggle = () => {
-    if (!showWatchPrice || !safeWatchSlug) return;
-    const currentlyWatched = optimisticWatched;
-    const desiredWatched = !currentlyWatched;
+    if (
+      !showWatchPrice ||
+      !safeWatchSlug ||
+      inFlightWatchSlugsRef.current.has(safeWatchSlug)
+    ) {
+      return;
+    }
+    inFlightWatchSlugsRef.current.add(safeWatchSlug);
+    const targetSlug = safeWatchSlug;
+    const targetItem = safeItem;
+    const targetActiveItem = activeItem;
+    const baseWatched = watched;
+    const desiredWatched = !optimisticWatched;
+    const setOptimisticWatched = (next: boolean) =>
+      setOptimisticWatchEntry({ slug: targetSlug, value: next });
 
-    startWatchTransition(() => {
-      setOptimisticWatched(desiredWatched);
-      if (currentlyWatched) {
-        let persistedHasSlug: boolean | null = null;
-        try {
-          removeWatchlistItem(safeWatchSlug);
-          const stored = getWatchlist();
-          persistedHasSlug =
-            Array.isArray(stored) &&
-            stored.some((entry) => entry && entry.slug === safeWatchSlug);
-        } catch {
-          persistedHasSlug = null;
-        }
-        const outcome = resolveDockWatchOutcome(watched, persistedHasSlug);
-        setWatched(outcome.nextWatched);
-        return;
-      }
-
-      const categoryPath =
-        typeof safeItem.categoryPath === 'string' && safeItem.categoryPath
-          ? safeItem.categoryPath
-          : '/smartphones';
-      const resolvedCurrency = resolveListingPriceCurrency({
-        categorySlug: categoryPath.replace(/^\/+/, '').split('/')[0],
-        currency:
-          safeItem.currency === 'PCT' || safeItem.currency === 'VND'
-            ? safeItem.currency
-            : undefined,
-      });
-      const basePrice = sanitizeWatchlistPrice(
-        safeItem.min_price,
-        resolvedCurrency
-      );
-      const defaultTarget = computeWatchlistTargetPrice(
-        basePrice,
-        5,
-        resolvedCurrency
-      );
-      const rawOrigin = readSafeOwnProp(activeItem, 'expertScoreOrigin');
-      const safeOrigin =
-        rawOrigin === 'external_expert' ||
-        rawOrigin === 'automated_benchmark' ||
-        rawOrigin === 'mixed'
-          ? rawOrigin
-          : undefined;
-
-      let persistedHasSlug: boolean | null = null;
+    startWatchTransition(async () => {
       try {
-        upsertWatchlistItem({
-          slug: safeWatchSlug,
-          name: safeItem.name,
-          brand: safeItem.brand,
-          categoryPath,
-          currency: resolvedCurrency,
-          thumbnail: safeItem.thumbnail,
-          priceWhenAdded: basePrice,
-          targetPrice: defaultTarget,
-          addedAt: new Date().toISOString(),
-          ...(safeOrigin ? { expertScoreOrigin: safeOrigin } : {}),
+        setOptimisticWatched(desiredWatched);
+        const outcome = await executeMobileDockWatchToggle({
+          item: targetItem,
+          activeItem: targetActiveItem,
+          safeWatchSlug: targetSlug,
+          baseWatched,
+          desiredWatched,
         });
-        const stored = getWatchlist();
-        persistedHasSlug =
-          Array.isArray(stored) &&
-          stored.some((entry) => entry && entry.slug === safeWatchSlug);
-      } catch {
-        persistedHasSlug = null;
+        if (!mountedRef.current || activeWatchSlugRef.current !== targetSlug) {
+          return;
+        }
+        const reconciledWatched = hasWatchlistSlug(targetSlug);
+        startWatchTransition(() => {
+          setWatched(reconciledWatched);
+          if (outcome.rolledBack || reconciledWatched !== desiredWatched) {
+            setOptimisticWatched(reconciledWatched);
+          }
+        });
+      } finally {
+        inFlightWatchSlugsRef.current.delete(targetSlug);
       }
-      const outcome = resolveDockWatchOutcome(watched, persistedHasSlug);
-      setWatched(outcome.nextWatched);
     });
   };
 

@@ -405,14 +405,42 @@ async function main() {
     );
   }
 
-  // Fallback resilience on homepage if Item grouping throws unexpectedly.
-  const recoveredHome = await resolveHomeGroupedCatalog(
+  // Runtime DB outage in Item grouping fails closed (DOS/Rate#4909) so ISR
+  // keeps the last known-good snapshot, while ItemModelUnavailableError and
+  // build-phase renders still fail open to ungrouped rows.
+  const { ItemModelUnavailableError, RateDataUnavailableError } =
+    await import('../rate-api');
+  await assert.rejects(
+    () =>
+      resolveHomeGroupedCatalog(CATALOG_ROWS, async () => {
+        throw new Error('synthetic item grouping failure');
+      }),
+    (err: unknown) => err instanceof RateDataUnavailableError
+  );
+  const missingSchemaHome = await resolveHomeGroupedCatalog(
     CATALOG_ROWS,
     async () => {
-      throw new Error('synthetic item grouping failure');
+      throw new ItemModelUnavailableError('items', {
+        code: 'PGRST205',
+        message: 'table missing',
+      });
     }
   );
-  assert.equal(recoveredHome.gridProducts, CATALOG_ROWS);
+  assert.equal(missingSchemaHome.gridProducts, CATALOG_ROWS);
+  const prevNextPhase = process.env.NEXT_PHASE;
+  process.env.NEXT_PHASE = 'phase-production-build';
+  try {
+    const buildPhaseHome = await resolveHomeGroupedCatalog(
+      CATALOG_ROWS,
+      async () => {
+        throw new Error('synthetic item grouping failure');
+      }
+    );
+    assert.equal(buildPhaseHome.gridProducts, CATALOG_ROWS);
+  } finally {
+    if (prevNextPhase === undefined) delete process.env.NEXT_PHASE;
+    else process.env.NEXT_PHASE = prevNextPhase;
+  }
 
   // Edge cases in buildHomePopularBattles:
   // - skips Items whose item_slug contains "-vs-" (would 404 on /compare/[versus])

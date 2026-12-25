@@ -211,6 +211,11 @@ import {
   type RevalidationTargetsInput,
 } from './cache-tags';
 import { computeProductRadarSignal } from './deals';
+import {
+  isMissingSchemaTableError,
+  shouldRethrowRuntimeRateDataError,
+  toRuntimeRateDataUnavailableError,
+} from '@/lib/isr-guards';
 import { createLogger } from '@/lib/logger';
 import { applyCategorySpecTemplate } from '@repo/shared-data/rules';
 
@@ -1541,6 +1546,16 @@ const POPULATED_CATEGORIES_PROBE_CONCURRENCY = 10;
 const POPULATED_CATEGORIES_NULL_PAGE_SIZE = 1000;
 const POPULATED_CATEGORIES_NULL_MAX_PAGES = 50;
 
+function toPopulatedCategoriesError(error: unknown): unknown {
+  if (isMissingSchemaTableError(error)) {
+    return error;
+  }
+  return new RateDataUnavailableError(
+    'populated category slugs',
+    error as { message?: string } | null
+  );
+}
+
 async function _fetchPopulatedCategorySlugs(): Promise<string[]> {
   const supabase = getRateClient();
   // Focused lightweight query decoupled from getRatePlatformStats() (which
@@ -1550,10 +1565,7 @@ async function _fetchPopulatedCategorySlugs(): Promise<string[]> {
     .select('id, slug, display_order')
     .order('display_order', { ascending: true });
   if (catsRes.error) {
-    throw new RateDataUnavailableError(
-      'populated category slugs',
-      catsRes.error
-    );
+    throw toPopulatedCategoriesError(catsRes.error);
   }
   const categories = safeDenseArrayElements(catsRes.data, 500)
     .filter(isPlainRecord)
@@ -1609,10 +1621,7 @@ async function _fetchPopulatedCategorySlugs(): Promise<string[]> {
     for (let i = 0; i < batch.length; i += 1) {
       const res = batchResults[i]!;
       if (res.error) {
-        throw new RateDataUnavailableError(
-          'populated category slugs',
-          res.error
-        );
+        throw toPopulatedCategoriesError(res.error);
       }
       if (safeDenseArrayElements(res.data, 1).length > 0) {
         populatedSlugs.add(batch[i]!.slug);
@@ -1622,10 +1631,7 @@ async function _fetchPopulatedCategorySlugs(): Promise<string[]> {
 
   const firstNullCatRes = await firstNullCatRead;
   if (firstNullCatRes.error) {
-    throw new RateDataUnavailableError(
-      'populated category slugs',
-      firstNullCatRes.error
-    );
+    throw toPopulatedCategoriesError(firstNullCatRes.error);
   }
 
   const collectNullCatRows = (rows: unknown[]): void => {
@@ -1666,7 +1672,7 @@ async function _fetchPopulatedCategorySlugs(): Promise<string[]> {
         .order('id', { ascending: true })
         .range(from, to);
       if (error) {
-        throw new RateDataUnavailableError('populated category slugs', error);
+        throw toPopulatedCategoriesError(error);
       }
       const rows = safeDenseArrayElements(
         data,
@@ -1709,12 +1715,41 @@ const _getCachedPopulatedCategorySlugsData = cache(() =>
   )()
 );
 
-/** Slugs of categories that currently have at least one published product. */
+/**
+ * Slugs of categories that currently have at least one published product.
+ * Fails open (`return []`) so `force-dynamic` routes (`/inspect`, `/compare`,
+ * `/deals`) never fail an entire page request on a transient category-nav blip.
+ * ISR pages that want fail-closed revalidation should call
+ * `getCachedPopulatedCategorySlugsStrict()`.
+ */
 export async function getCachedPopulatedCategorySlugs(): Promise<string[]> {
   try {
     const slugs = await _getCachedPopulatedCategorySlugsData();
     return safeIsArray(slugs) ? [...slugs] : [];
   } catch {
+    return [];
+  }
+}
+
+/**
+ * Strict ISR variant of `getCachedPopulatedCategorySlugs()` that propagates
+ * `RateDataUnavailableError` on runtime DB outages (so Next.js ISR retains the
+ * last known-good snapshot) while failing open during `next build`, in
+ * unconfigured environments, and on pre-rollout missing-schema errors.
+ */
+export async function getCachedPopulatedCategorySlugsStrict(): Promise<
+  string[]
+> {
+  try {
+    const slugs = await _getCachedPopulatedCategorySlugsData();
+    return safeIsArray(slugs) ? [...slugs] : [];
+  } catch (err) {
+    if (
+      !isMissingSchemaTableError(err) &&
+      shouldRethrowRuntimeRateDataError(err)
+    ) {
+      throw toRuntimeRateDataUnavailableError('populated category slugs', err);
+    }
     return [];
   }
 }
@@ -1957,9 +1992,11 @@ export {
   computeCrossPlatformDealRadarFromData,
   computeProductRadarSignal,
   getCrossPlatformDealRadar,
+  getCrossPlatformDealRadarWithStatus,
   normalizeDealRadarOptions,
   type CrossPlatformDealRadarItem,
   type CrossPlatformDealRadarResponse,
+  type CrossPlatformDealRadarWithStatusResult,
   type CrossPlatformPriceSpreadItem,
   type DealRadarVerdict,
 } from './deals';

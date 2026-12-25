@@ -33,10 +33,18 @@ import ThumbImage from '@/components/elementary/ThumbImage';
 import PageShell from './components/page-shell';
 import {
   EMPTY_RATE_PLATFORM_STATS,
+  ItemModelUnavailableError,
+  RateDataUnavailableError,
   getMasterProductHref,
   resolveCategoryRepresentativeThumbnail,
   resolveRecentReviewProductTitle,
 } from '@/lib/rate-api';
+import {
+  isBuildOrUnconfiguredRateEnv,
+  isMissingSchemaTableError,
+  shouldRethrowRuntimeRateDataError,
+  toRuntimeRateDataUnavailableError,
+} from '@/lib/isr-guards';
 import {
   isRecordAutomatedBenchmarkOnly,
   readExpertReviewCount,
@@ -59,7 +67,9 @@ import {
   getCachedMerchantsList,
   getCachedRatePlatformStats,
   getCrossPlatformDealRadar,
+  getCrossPlatformDealRadarWithStatus,
   groupCatalogRowsByItem,
+  groupCatalogRowsByItemWithStatus,
   type CrossPlatformDealRadarResponse,
   type ItemCatalogRow,
   type MerchantSummary,
@@ -478,14 +488,55 @@ export function buildHomePopularBattles(
   return resolved;
 }
 
+function isItemModelUnavailableError(error: unknown): boolean {
+  try {
+    if (error instanceof ItemModelUnavailableError) return true;
+  } catch {
+    return false;
+  }
+  if (!error || typeof error !== 'object') return false;
+  try {
+    return (
+      Object.prototype.hasOwnProperty.call(error, 'name') &&
+      (error as { name?: unknown }).name === 'ItemModelUnavailableError'
+    );
+  } catch {
+    return false;
+  }
+}
+
 export async function resolveHomeGroupedCatalog(
   masterProducts: MasterProduct[],
   groupByItem: typeof groupCatalogRowsByItem = groupCatalogRowsByItem
 ) {
   // RATE_ITEM_MODEL on: one grid card and one 1v1 battle slot per Item (DOS/Rate#1155, #1808).
-  const gridProducts = await groupByItem(masterProducts).catch(
-    () => masterProducts
-  );
+  const handleGroupingError = (err: unknown): MasterProduct[] => {
+    if (
+      !isItemModelUnavailableError(err) &&
+      !isMissingSchemaTableError(err) &&
+      shouldRethrowRuntimeRateDataError(err)
+    ) {
+      throw toRuntimeRateDataUnavailableError(
+        'home item catalog grouping',
+        err
+      );
+    }
+    return masterProducts;
+  };
+  const gridProducts =
+    groupByItem === groupCatalogRowsByItem &&
+    typeof groupCatalogRowsByItemWithStatus === 'function'
+      ? await groupCatalogRowsByItemWithStatus(masterProducts)
+          .then((res) => {
+            if (res.degraded && !isBuildOrUnconfiguredRateEnv()) {
+              throw new RateDataUnavailableError('home item catalog grouping', {
+                message: 'item link lookup degraded during ISR revalidation',
+              });
+            }
+            return res.rows;
+          })
+          .catch(handleGroupingError)
+      : await groupByItem(masterProducts).catch(handleGroupingError);
   const popularHomeBattles = buildHomePopularBattles(gridProducts, 3);
   return { gridProducts, popularHomeBattles };
 }
@@ -1343,7 +1394,19 @@ export default async function Home({
       })),
       getCachedMerchantsList(),
       getCachedRatePlatformStats(),
-      getCrossPlatformDealRadar({ categorySlug: 'all', limit: 50 }),
+      typeof getCrossPlatformDealRadarWithStatus === 'function'
+        ? getCrossPlatformDealRadarWithStatus({
+            categorySlug: 'all',
+            limit: 50,
+          })
+        : getCrossPlatformDealRadar({ categorySlug: 'all', limit: 50 }).then(
+            (radar) => ({
+              radar,
+              categoryMapDegraded: false,
+              itemLinksDegraded: false,
+              degraded: false,
+            })
+          ),
     ]),
   ]);
   const allMessages = (rawMessages ?? {}) as Record<string, unknown>;
@@ -1354,14 +1417,42 @@ export default async function Home({
   }
   if (merchantsRes.status === 'fulfilled') merchants = merchantsRes.value;
   if (statsRes.status === 'fulfilled') platformStats = statsRes.value;
-  if (radarRes.status === 'fulfilled') dealRadar = radarRes.value;
+  let runtimeFatalError: unknown = null;
+  if (radarRes.status === 'fulfilled') {
+    const radarDegraded = Boolean(
+      radarRes.value?.degraded ||
+      radarRes.value?.categoryMapDegraded ||
+      radarRes.value?.itemLinksDegraded
+    );
+    if (radarDegraded && !isBuildOrUnconfiguredRateEnv()) {
+      runtimeFatalError = new RateDataUnavailableError('homepage deal radar', {
+        message: 'deal radar degraded during ISR revalidation',
+      });
+    } else {
+      dealRadar = radarRes.value?.radar ?? null;
+    }
+  }
   for (const res of [productsRes, merchantsRes, statsRes, radarRes]) {
     if (res.status === 'rejected') {
       console.error(
         'Error fetching homepage data from Supabase rate schema:',
         res.reason
       );
+      if (
+        runtimeFatalError === null &&
+        !isItemModelUnavailableError(res.reason) &&
+        !isMissingSchemaTableError(res.reason) &&
+        shouldRethrowRuntimeRateDataError(res.reason)
+      ) {
+        runtimeFatalError = res.reason;
+      }
     }
+  }
+  if (runtimeFatalError !== null) {
+    throw toRuntimeRateDataUnavailableError(
+      'homepage ISR data',
+      runtimeFatalError
+    );
   }
 
   const radarIndex = buildHomeRadarIndex(dealRadar);
@@ -1402,9 +1493,18 @@ export default async function Home({
     .map((item) => item.id);
   const homePlaceDetailsByMaster =
     homePlaceIds.length > 0
-      ? await getCachedMasterPlaceDetailsBatch(homePlaceIds).catch(
-          () => new Map()
-        )
+      ? await getCachedMasterPlaceDetailsBatch(homePlaceIds).catch((err) => {
+          if (
+            !isMissingSchemaTableError(err) &&
+            shouldRethrowRuntimeRateDataError(err)
+          ) {
+            throw toRuntimeRateDataUnavailableError(
+              'home place details batch',
+              err
+            );
+          }
+          return new Map();
+        })
       : new Map();
 
   const populatedExtraCategories = platformStats.categoriesWithCounts

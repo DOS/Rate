@@ -2,6 +2,7 @@
 
 import type { CanonicalCategorySlug } from '@/lib/rate-domain-shell';
 import {
+  HAS_LONE_SURROGATE_RE,
   isPlainRecord,
   safeIsArray,
   sanitizeLoneSurrogates,
@@ -83,11 +84,95 @@ export interface CompareTrayPresenceEntry {
 
 const MAX_RAW_TEXT_LEN = 16_384;
 const MAX_RAW_SLUG_LEN = 4_096;
+const MAX_RAW_PATH_LEN = 512;
 const MAX_SANITIZED_SLUG_LEN = 160;
 const MAX_SANITIZED_NAME_LEN = 200;
 
 const TRAY_CONTROL_CHARS_RE = /\p{Cc}+/gu;
 const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
+
+function trimOuterSlashes(value: string): string {
+  let start = 0;
+  let end = value.length;
+  while (start < end && value.charCodeAt(start) === 0x2f) {
+    start += 1;
+  }
+  while (end > start && value.charCodeAt(end - 1) === 0x2f) {
+    end -= 1;
+  }
+  return value.slice(start, end);
+}
+
+/**
+ * Lightweight category-path parser mirroring `parseTrayCategorySlugFromPath`
+ * in `compare-tray.ts` without importing domain shells.
+ */
+export function parseTrayPresenceCategoryFromPath(
+  categoryPath: unknown
+): CanonicalCategorySlug | undefined {
+  if (
+    typeof categoryPath !== 'string' ||
+    categoryPath.length > MAX_RAW_PATH_LEN ||
+    HAS_LONE_SURROGATE_RE.test(categoryPath)
+  ) {
+    return undefined;
+  }
+  const withoutQueryOrHash =
+    categoryPath
+      .replace(TRAY_CONTROL_CHARS_RE, '')
+      .trim()
+      .split(/[?#]/, 1)[0] ?? '';
+  if (
+    !withoutQueryOrHash ||
+    /\s/.test(withoutQueryOrHash) ||
+    withoutQueryOrHash.includes(':') ||
+    withoutQueryOrHash.startsWith('//') ||
+    withoutQueryOrHash.includes('\\')
+  ) {
+    return undefined;
+  }
+  const trimmed = trimOuterSlashes(withoutQueryOrHash).toLowerCase();
+  if (!trimmed) return undefined;
+  const segments = trimmed.split('/');
+  if (
+    segments.some(
+      (seg) => !seg || seg === '.' || seg === '..' || /%2e/i.test(seg)
+    )
+  ) {
+    return undefined;
+  }
+  if (segments.length <= 2 && isCanonicalTrayCategory(segments[0])) {
+    return segments[0];
+  }
+  if (
+    segments.length <= 3 &&
+    (segments[0] === 'vi' || segments[0] === 'en' || segments[0] === 'cs') &&
+    isCanonicalTrayCategory(segments[1])
+  ) {
+    return segments[1];
+  }
+  return undefined;
+}
+
+function resolvePresenceEntryCategory(
+  entry: Record<string, unknown>
+): CanonicalCategorySlug {
+  const rawCategorySlug = readOwnProp(entry, 'categorySlug');
+  const explicitSlug =
+    typeof rawCategorySlug === 'string' && rawCategorySlug.length <= 128
+      ? sanitizeLoneSurrogates(rawCategorySlug)
+          .replace(TRAY_CONTROL_CHARS_RE, '')
+          .trim()
+          .toLowerCase()
+      : '';
+  if (isCanonicalTrayCategory(explicitSlug)) {
+    return explicitSlug;
+  }
+  return (
+    parseTrayPresenceCategoryFromPath(readOwnProp(entry, 'categoryPath')) ??
+    'smartphones'
+  );
+}
 
 const RESERVED_KEYS: ReadonlySet<string> = new Set([
   '__proto__',
@@ -233,6 +318,7 @@ export function parseCompareTrayPresenceEntries(
 
   const entries: CompareTrayPresenceEntry[] = [];
   const seen = new Set<string>();
+  let primaryCategory: CanonicalCategorySlug | undefined;
   let visited = 0;
   for (let i = 0; i < keys.length; i += 1) {
     const key = keys[i]!;
@@ -253,6 +339,16 @@ export function parseCompareTrayPresenceEntries(
     if (!slug || seen.has(slug)) continue;
     const name = sanitizeTrayPresenceName(readOwnProp(entry, 'name'));
     if (!name) continue;
+    // Enforce the same single-category normalization invariant as
+    // `normalizeCompareTrayItems()` in `compare-tray.ts` (DOS/Rate#4907):
+    // discard entries outside the first valid category before building the
+    // slug index and applying the 4-item limit.
+    const itemCategory = resolvePresenceEntryCategory(entry);
+    if (!primaryCategory) {
+      primaryCategory = itemCategory;
+    } else if (itemCategory !== primaryCategory) {
+      continue;
+    }
     seen.add(slug);
     entries.push({ slug, name });
     if (entries.length >= limit) break;

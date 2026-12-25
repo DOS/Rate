@@ -1,7 +1,10 @@
 'use client';
 
 import {
+  HAS_LONE_SURROGATE_RE,
   isPlainRecord,
+  normalizeZero,
+  parseSafeDecimalNumber,
   safeIsArray,
   sanitizeLoneSurrogates,
   sliceUtf16Safe,
@@ -20,6 +23,10 @@ import {
 export const WATCHLIST_STORAGE_KEY = 'rate_price_watchlist_v1';
 export const WATCHLIST_EVENT_NAME = 'rate:watchlist:change';
 
+export const MAX_VALID_VND_PRICE = 1_000_000_000;
+export const MIN_WATCHLIST_TARGET_PRICE = 10_000;
+export const MIN_WATCHLIST_TARGET_PRICE_PCT = 0.01;
+
 export const MAX_WATCHLIST_ITEMS = 50;
 export const MAX_WATCHLIST_STORAGE_BYTES = 262_144;
 export const MAX_WATCHLIST_JSON_DEPTH = 32;
@@ -30,7 +37,16 @@ export interface WatchlistPresenceEntry {
   readonly name: string;
 }
 
+export interface WatchlistPresenceTargetEntry {
+  readonly slug: string;
+  readonly name: string;
+  readonly targetPrice: number;
+  readonly currency: 'VND' | 'PCT';
+}
+
 const MAX_RAW_TEXT_LEN = 16_384;
+const MAX_RAW_NUMBER_LEN = 64;
+const MAX_CATEGORY_PATH_LEN = 256;
 const MAX_SANITIZED_SLUG_LEN = 256;
 const MAX_SANITIZED_NAME_LEN = 300;
 
@@ -76,6 +92,102 @@ export function sanitizeWatchlistPresenceName(
   maxLen = MAX_SANITIZED_NAME_LEN
 ): string {
   return sanitizeWatchlistPresenceText(value, maxLen);
+}
+
+function parseWatchlistPresenceNumber(value: unknown): number {
+  if (typeof value === 'string' && value.length > MAX_RAW_NUMBER_LEN) {
+    return Number.NaN;
+  }
+  const parsed = parseSafeDecimalNumber(value);
+  return parsed === null ? Number.NaN : parsed;
+}
+
+function normalizeWatchlistPresenceCurrency(currency?: unknown): 'VND' | 'PCT' {
+  if (
+    typeof currency !== 'string' ||
+    currency.length > 32 ||
+    HAS_LONE_SURROGATE_RE.test(currency)
+  ) {
+    return 'VND';
+  }
+  const cleaned = currency.replace(WATCHLIST_CONTROL_CHAR_RE, '').trim();
+  return cleaned.toUpperCase() === 'PCT' ? 'PCT' : 'VND';
+}
+
+function isBankSavingsCategoryPath(rawPath: unknown): boolean {
+  if (
+    typeof rawPath !== 'string' ||
+    rawPath.length > MAX_CATEGORY_PATH_LEN ||
+    HAS_LONE_SURROGATE_RE.test(rawPath)
+  ) {
+    return false;
+  }
+  const cleaned = rawPath.replace(WATCHLIST_CONTROL_CHAR_RE, '').trim();
+  return cleaned === '/bank-savings' || cleaned.startsWith('/bank-savings/');
+}
+
+/**
+ * Lightweight price sanitizer matching `sanitizeWatchlistPrice` in
+ * `watchlist-store.ts` without importing domain shells or `locale-format`.
+ */
+export function sanitizeWatchlistPresencePrice(
+  value: unknown,
+  currency?: string | null
+): number {
+  const num = parseWatchlistPresenceNumber(value);
+  if (!Number.isFinite(num) || num <= 0 || num > MAX_VALID_VND_PRICE) {
+    return 0;
+  }
+  if (normalizeWatchlistPresenceCurrency(currency) === 'PCT') {
+    const scaled = Math.round(num * 100) / 100;
+    return Number.isFinite(scaled) ? normalizeZero(scaled) : 0;
+  }
+  return normalizeZero(Math.round(num));
+}
+
+/**
+ * Lightweight target-price calculator matching `computeWatchlistTargetPrice`
+ * in `watchlist-store.ts` without importing domain shells.
+ */
+export function computeWatchlistPresenceTargetPrice(
+  basePrice: unknown,
+  discountPct = 5,
+  currency?: string | null
+): number {
+  const resolvedCurrency = normalizeWatchlistPresenceCurrency(currency);
+  const safeBase = sanitizeWatchlistPresencePrice(basePrice, resolvedCurrency);
+  if (resolvedCurrency === 'PCT') {
+    if (safeBase <= 0) return 1;
+    const rawPct = parseWatchlistPresenceNumber(discountPct);
+    const safePct = Number.isFinite(rawPct)
+      ? Math.max(1, Math.min(90, rawPct))
+      : 5;
+    const discounted = Math.round(safeBase * (1 - safePct / 100) * 100) / 100;
+    const capped =
+      safeBase > 0.05 && discounted >= safeBase
+        ? Math.round((safeBase - 0.05) * 100) / 100
+        : discounted;
+    return normalizeZero(
+      Math.max(
+        MIN_WATCHLIST_TARGET_PRICE_PCT,
+        Math.min(MAX_VALID_VND_PRICE, capped)
+      )
+    );
+  }
+  if (safeBase <= 0) return 10_000_000;
+  const rawPct = parseWatchlistPresenceNumber(discountPct);
+  const safePct = Number.isFinite(rawPct)
+    ? Math.max(1, Math.min(90, rawPct))
+    : 5;
+  const step = safeBase < 2_000_000 ? 10_000 : 100_000;
+  const rawDiscounted = safeBase * (1 - safePct / 100);
+  let rounded = Math.round(rawDiscounted / step) * step;
+  if (safeBase > step && rounded >= safeBase) {
+    rounded = safeBase - step;
+  }
+  return normalizeZero(
+    Math.max(MIN_WATCHLIST_TARGET_PRICE, Math.min(MAX_VALID_VND_PRICE, rounded))
+  );
 }
 
 function isSafeJsonDepth(raw: string, maxDepth: number): boolean {
@@ -135,14 +247,17 @@ function parseSafeJsonArray(raw: unknown): readonly unknown[] | null {
   }
 }
 
-/**
- * Pure lightweight parser extracting valid `{ slug, name }` watchlist entries
- * without pulling category, image, or currency domain helpers.
- */
-export function parseWatchlistPresenceEntries(
+interface ParsedWatchlistPresenceRecord {
+  readonly slug: string;
+  readonly name: string;
+  readonly parsedTargetPrice: number;
+  readonly explicitCurrency: 'VND' | 'PCT' | null;
+}
+
+function parseWatchlistPresenceRecords(
   raw: unknown,
   maxEntries = MAX_WATCHLIST_ITEMS
-): readonly WatchlistPresenceEntry[] {
+): readonly ParsedWatchlistPresenceRecord[] {
   const limit =
     typeof maxEntries === 'number' && Number.isFinite(maxEntries)
       ? Math.max(0, Math.floor(maxEntries))
@@ -174,7 +289,7 @@ export function parseWatchlistPresenceEntries(
     return [];
   }
 
-  const entries: WatchlistPresenceEntry[] = [];
+  const records: ParsedWatchlistPresenceRecord[] = [];
   const seen = new Set<string>();
   let visited = 0;
   for (let i = 0; i < keys.length; i += 1) {
@@ -206,12 +321,84 @@ export function parseWatchlistPresenceEntries(
     if (!slug || seen.has(slug)) continue;
     const name = sanitizeWatchlistPresenceName(rawName);
     if (!name) continue;
+    const rawCurrency = readOwnProp(entry, 'currency');
+    const rawCategoryPath = readOwnProp(entry, 'categoryPath');
+    const explicitCurrency: 'VND' | 'PCT' | null =
+      rawCurrency === 'PCT' || isBankSavingsCategoryPath(rawCategoryPath)
+        ? 'PCT'
+        : rawCurrency === 'VND'
+          ? 'VND'
+          : null;
+    const rawTargetPrice = parseWatchlistPresenceNumber(
+      readOwnProp(entry, 'targetPrice')
+    );
+    const parsedTargetPrice =
+      Number.isFinite(rawTargetPrice) &&
+      rawTargetPrice > 0 &&
+      rawTargetPrice <= MAX_VALID_VND_PRICE
+        ? rawTargetPrice
+        : 0;
     seen.add(slug);
-    entries.push({ slug, name });
-    if (entries.length >= limit) break;
+    records.push({
+      slug,
+      name,
+      parsedTargetPrice,
+      explicitCurrency,
+    });
+    if (records.length >= limit) break;
   }
 
-  return entries;
+  return records;
+}
+
+function materializeWatchlistTargetEntry(
+  record: ParsedWatchlistPresenceRecord,
+  fallbackCurrency?: 'VND' | 'PCT'
+): WatchlistPresenceTargetEntry {
+  const currency: 'VND' | 'PCT' =
+    record.explicitCurrency ?? (fallbackCurrency === 'PCT' ? 'PCT' : 'VND');
+  return {
+    slug: record.slug,
+    name: record.name,
+    targetPrice: sanitizeWatchlistPresencePrice(
+      record.parsedTargetPrice,
+      currency
+    ),
+    currency,
+  };
+}
+
+/**
+ * Pure lightweight parser extracting valid `{ slug, name }` watchlist entries
+ * without pulling category, image, or currency domain helpers.
+ */
+export function parseWatchlistPresenceEntries(
+  raw: unknown,
+  maxEntries = MAX_WATCHLIST_ITEMS
+): readonly WatchlistPresenceEntry[] {
+  return parseWatchlistPresenceRecords(raw, maxEntries).map(
+    ({ slug, name }) => ({ slug, name })
+  );
+}
+
+/**
+ * Pure lightweight parser extracting `{ slug, name, targetPrice, currency }`
+ * for a specific slug from serialized watchlist storage without pulling domain
+ * helpers (DOS/Rate#4907).
+ */
+export function parseWatchlistPresenceTargetEntry(
+  raw: unknown,
+  slug: unknown,
+  fallbackCurrency?: 'VND' | 'PCT'
+): WatchlistPresenceTargetEntry | null {
+  const safeSlug = sanitizeWatchlistPresenceSlug(slug);
+  if (!safeSlug) return null;
+  const found = parseWatchlistPresenceRecords(raw).find(
+    (record) => record.slug === safeSlug
+  );
+  return found
+    ? materializeWatchlistTargetEntry(found, fallbackCurrency)
+    : null;
 }
 
 /**
@@ -221,7 +408,7 @@ export function parseWatchlistPresenceEntries(
 export function parseWatchlistHasSlug(raw: unknown, slug: unknown): boolean {
   const safeSlug = sanitizeWatchlistPresenceSlug(slug);
   if (!safeSlug) return false;
-  return parseWatchlistPresenceEntries(raw).some(
+  return parseWatchlistPresenceRecords(raw).some(
     (entry) => entry.slug === safeSlug
   );
 }
@@ -231,6 +418,7 @@ interface WatchlistPresenceSnapshotCache {
   raw: string | null;
   entries: readonly WatchlistPresenceEntry[];
   slugs: ReadonlySet<string>;
+  recordsBySlug: ReadonlyMap<string, ParsedWatchlistPresenceRecord>;
 }
 
 interface WatchlistPresenceSubscription {
@@ -239,12 +427,17 @@ interface WatchlistPresenceSubscription {
 
 const EMPTY_PRESENCE_ENTRIES: readonly WatchlistPresenceEntry[] = [];
 const EMPTY_PRESENCE_SLUGS: ReadonlySet<string> = new Set();
+const EMPTY_PRESENCE_RECORDS: ReadonlyMap<
+  string,
+  ParsedWatchlistPresenceRecord
+> = new Map();
 
 const presenceCache: WatchlistPresenceSnapshotCache = {
   initialized: false,
   raw: null,
   entries: EMPTY_PRESENCE_ENTRIES,
   slugs: EMPTY_PRESENCE_SLUGS,
+  recordsBySlug: EMPTY_PRESENCE_RECORDS,
 };
 
 const presenceSubscribers = new Set<WatchlistPresenceSubscription>();
@@ -255,16 +448,19 @@ function invalidatePresenceCache(): void {
   presenceCache.raw = null;
   presenceCache.entries = EMPTY_PRESENCE_ENTRIES;
   presenceCache.slugs = EMPTY_PRESENCE_SLUGS;
+  presenceCache.recordsBySlug = EMPTY_PRESENCE_RECORDS;
 }
 
 function readWindowPresenceSnapshot(): {
   readonly entries: readonly WatchlistPresenceEntry[];
   readonly slugs: ReadonlySet<string>;
+  readonly recordsBySlug: ReadonlyMap<string, ParsedWatchlistPresenceRecord>;
 } {
   if (typeof window === 'undefined') {
     return {
       entries: EMPTY_PRESENCE_ENTRIES,
       slugs: EMPTY_PRESENCE_SLUGS,
+      recordsBySlug: EMPTY_PRESENCE_RECORDS,
     };
   }
   let raw: unknown;
@@ -275,6 +471,7 @@ function readWindowPresenceSnapshot(): {
     return {
       entries: EMPTY_PRESENCE_ENTRIES,
       slugs: EMPTY_PRESENCE_SLUGS,
+      recordsBySlug: EMPTY_PRESENCE_RECORDS,
     };
   }
 
@@ -287,6 +484,7 @@ function readWindowPresenceSnapshot(): {
     return {
       entries: EMPTY_PRESENCE_ENTRIES,
       slugs: EMPTY_PRESENCE_SLUGS,
+      recordsBySlug: EMPTY_PRESENCE_RECORDS,
     };
   }
 
@@ -294,19 +492,29 @@ function readWindowPresenceSnapshot(): {
     return {
       entries: presenceCache.entries,
       slugs: presenceCache.slugs,
+      recordsBySlug: presenceCache.recordsBySlug,
     };
   }
 
-  const entries = parseWatchlistPresenceEntries(normalizedRaw);
+  const records = parseWatchlistPresenceRecords(normalizedRaw);
+  const entries =
+    records.length > 0
+      ? records.map(({ slug, name }) => ({ slug, name }))
+      : EMPTY_PRESENCE_ENTRIES;
   const slugs =
-    entries.length > 0
-      ? new Set(entries.map((entry) => entry.slug))
+    records.length > 0
+      ? new Set(records.map((entry) => entry.slug))
       : EMPTY_PRESENCE_SLUGS;
+  const recordsBySlug =
+    records.length > 0
+      ? new Map(records.map((record) => [record.slug, record] as const))
+      : EMPTY_PRESENCE_RECORDS;
   presenceCache.initialized = true;
   presenceCache.raw = normalizedRaw;
   presenceCache.entries = entries;
   presenceCache.slugs = slugs;
-  return { entries, slugs };
+  presenceCache.recordsBySlug = recordsBySlug;
+  return { entries, slugs, recordsBySlug };
 }
 
 function notifyPresenceSubscribers(): void {
@@ -418,6 +626,36 @@ export function hasWatchlistSlug(
     }
   }
   return readWindowPresenceSnapshot().slugs.has(safeSlug);
+}
+
+/**
+ * Returns lightweight `{ slug, name, targetPrice, currency }` for a specific
+ * slug stored in `localStorage[rate_price_watchlist_v1]` without importing
+ * domain modules (DOS/Rate#4907).
+ */
+export function readWatchlistPresenceItem(
+  slug: unknown,
+  fallbackCurrency?: 'VND' | 'PCT',
+  storage?: Pick<Storage, 'getItem'> | null
+): WatchlistPresenceTargetEntry | null {
+  const safeSlug = sanitizeWatchlistPresenceSlug(slug);
+  if (!safeSlug) return null;
+  if (storage !== undefined) {
+    if (!storage || typeof storage.getItem !== 'function') return null;
+    try {
+      return parseWatchlistPresenceTargetEntry(
+        storage.getItem(WATCHLIST_STORAGE_KEY),
+        safeSlug,
+        fallbackCurrency
+      );
+    } catch {
+      return null;
+    }
+  }
+  const found = readWindowPresenceSnapshot().recordsBySlug.get(safeSlug);
+  return found
+    ? materializeWatchlistTargetEntry(found, fallbackCurrency)
+    : null;
 }
 
 /**

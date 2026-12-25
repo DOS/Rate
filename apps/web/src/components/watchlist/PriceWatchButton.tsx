@@ -14,15 +14,16 @@ import { useLocale, useTranslations } from 'next-intl';
 import { IntentLink } from '@/components/elementary/IntentLink';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
-import { MAX_VALID_VND_PRICE } from '@/lib/rate-domain-shell';
+import type { WatchlistItem } from './watchlist-store';
 import {
-  computeWatchlistTargetPrice,
-  getWatchlist,
-  sanitizeWatchlistPrice,
-  sanitizeWatchlistSlug,
-  subscribeWatchlist,
-  type WatchlistItem,
-} from './watchlist-store';
+  MAX_VALID_VND_PRICE,
+  computeWatchlistPresenceTargetPrice,
+  readWatchlistPresenceItem,
+  sanitizeWatchlistPresencePrice,
+  sanitizeWatchlistPresenceSlug,
+  subscribeWatchlistPresence,
+  type WatchlistPresenceTargetEntry,
+} from './watchlist-presence';
 import {
   formatListingPrice,
   formatNumber,
@@ -104,7 +105,7 @@ export function resolvePriceWatchStep(
   if (safePriceCurrency(currency) === 'PCT') {
     return 0.05;
   }
-  const safeCurrent = sanitizeWatchlistPrice(currentMinPrice);
+  const safeCurrent = sanitizeWatchlistPresencePrice(currentMinPrice);
   return safeCurrent > 0 && safeCurrent < 2_000_000 ? 10_000 : 100_000;
 }
 
@@ -126,8 +127,8 @@ export function sanitizePriceWatchInput(
     resolvedCurrency !== 'PCT' &&
     (!Number.isFinite(num) || !Number.isSafeInteger(Math.round(num)));
   if (!Number.isFinite(num) || num < 0 || invalidVnd) {
-    return computeWatchlistTargetPrice(
-      sanitizeWatchlistPrice(currentMinPrice, resolvedCurrency),
+    return computeWatchlistPresenceTargetPrice(
+      sanitizeWatchlistPresencePrice(currentMinPrice, resolvedCurrency),
       5,
       resolvedCurrency
     );
@@ -494,36 +495,33 @@ export default function PriceWatchButton({
       ? 'PCT'
       : 'VND';
   const isPercentCurrency = resolvedCurrency === 'PCT';
-  const safeSlug = sanitizeWatchlistSlug(slug);
+  const safeSlug = sanitizeWatchlistPresenceSlug(slug);
   const safeName = sanitizePriceWatchText(name, 300);
   const safeBrand = sanitizePriceWatchText(brand, 128);
   const safeThumbnail =
     typeof thumbnail === 'string'
       ? sanitizePriceWatchText(thumbnail, 2_048) || null
       : null;
-  const safeCurrentMinPrice = sanitizeWatchlistPrice(
+  const safeCurrentMinPrice = sanitizeWatchlistPresencePrice(
     currentMinPrice,
     resolvedCurrency
   );
-  const [watchedItem, setWatchedItem] = useState<WatchlistItem | null>(null);
+  const [watchedItem, setWatchedItem] =
+    useState<WatchlistPresenceTargetEntry | null>(null);
   const [showEditor, setShowEditor] = useState(Boolean(defaultOpen));
   const [fallbackLeftPx, setFallbackLeftPx] = useState<number | null>(null);
 
   useEffect(() => {
     const sync = () => {
       try {
-        const list = getWatchlist();
-        const found = Array.isArray(list)
-          ? list.find((x) => x && x.slug === safeSlug) || null
-          : null;
-        setWatchedItem(found);
+        setWatchedItem(readWatchlistPresenceItem(safeSlug, resolvedCurrency));
       } catch {
         setWatchedItem(null);
       }
     };
     sync();
-    return subscribeWatchlist(sync);
-  }, [safeSlug]);
+    return subscribeWatchlistPresence(sync);
+  }, [safeSlug, resolvedCurrency]);
 
   useEffect(() => {
     if (!showEditor) return;
@@ -574,8 +572,15 @@ export default function PriceWatchButton({
           })
         : formatPriceVnd(safeCurrentMinPrice, locale);
     const fallbackTargetValue = watchedItem
-      ? sanitizeWatchlistPrice(watchedItem.targetPrice, resolvedCurrency)
-      : computeWatchlistTargetPrice(safeCurrentMinPrice, 5, resolvedCurrency);
+      ? sanitizeWatchlistPresencePrice(
+          watchedItem.targetPrice,
+          resolvedCurrency
+        )
+      : computeWatchlistPresenceTargetPrice(
+          safeCurrentMinPrice,
+          5,
+          resolvedCurrency
+        );
 
     return (
       <PriceWatchPopoverFallback
@@ -633,7 +638,7 @@ export default function PriceWatchButton({
             )
             ? t('btnWatchingCurrency', {
                 price: formatListingPrice(
-                  sanitizeWatchlistPrice(
+                  sanitizeWatchlistPresencePrice(
                     watchedItem.targetPrice,
                     resolvedCurrency
                   ),
@@ -644,7 +649,7 @@ export default function PriceWatchButton({
               })
             : t('btnWatching', {
                 price: formatNumber(
-                  sanitizeWatchlistPrice(watchedItem.targetPrice),
+                  sanitizeWatchlistPresencePrice(watchedItem.targetPrice),
                   locale
                 ),
               })
@@ -667,7 +672,21 @@ export default function PriceWatchButton({
               currentMinPrice={safeCurrentMinPrice}
               currency={resolvedCurrency}
               priceUnit={safePriceUnit}
-              watchedItem={watchedItem}
+              watchedItem={
+                watchedItem
+                  ? ({
+                      slug: watchedItem.slug,
+                      name: watchedItem.name || safeName,
+                      brand: safeBrand,
+                      categoryPath: safeCategoryPath,
+                      thumbnail: safeThumbnail,
+                      priceWhenAdded: safeCurrentMinPrice,
+                      targetPrice: watchedItem.targetPrice,
+                      currency: watchedItem.currency,
+                      addedAt: '',
+                    } satisfies WatchlistItem)
+                  : null
+              }
               initialLeftPx={fallbackLeftPx}
               onClose={handleCloseEditor}
             />

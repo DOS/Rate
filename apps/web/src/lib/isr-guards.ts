@@ -40,7 +40,8 @@ export function isBuildPhase(): boolean {
 
 /**
  * Returns true when both Supabase URL and anon key are configured in the
- * runtime environment.
+ * runtime environment (matching `getRateClient()` requirements for public ISR
+ * reads).
  */
 export function isSupabaseEnvConfigured(): boolean {
   const url =

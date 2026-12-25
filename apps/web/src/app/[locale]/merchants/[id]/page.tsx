@@ -12,10 +12,17 @@ import StoreBadge, { StoreLogoIcon } from '@/components/elementary/StoreBadge';
 import MerchantAvatar from '@/components/merchants/MerchantAvatar';
 import { sanitizeMerchantLogoUrl } from '@/lib/merchant-logo';
 import {
+  RateDataUnavailableError,
   isCanonicalCategorySlug,
   resolveMerchantReviewProductTitle,
   resolveProductImageUrl,
 } from '@/lib/rate-api';
+import {
+  isBuildOrUnconfiguredRateEnv,
+  isMissingSchemaTableError,
+  shouldRethrowRuntimeRateDataError,
+  toRuntimeRateDataUnavailableError,
+} from '@/lib/isr-guards';
 import {
   ALL_CANONICAL_CATEGORY_SLUGS,
   MAX_VALID_VND_PRICE,
@@ -25,7 +32,9 @@ import {
   getCachedMerchantProfileById,
   getCachedMerchantProfileOfferAudit,
   getCachedPopulatedCategorySlugs,
+  getCachedPopulatedCategorySlugsStrict,
   getCrossPlatformDealRadar,
+  getCrossPlatformDealRadarWithStatus,
 } from '@/server/rate';
 import { getItemSlugsFor } from '@/server/rate/item-directory';
 import { getMerchantBusinessClaimStatus } from '@/server/rate/business-claim';
@@ -790,7 +799,7 @@ export default async function MerchantProfilePage({
   // page writes (DOS/Rate#1344). The key is the merchant id from the URL,
   // cut short: any string reaches this page.
   const timing = startRenderTiming('merchant', id.slice(0, 64));
-  const [merchant, fullOfferAudit, dealRadar, populatedCategorySlugs] =
+  const [merchant, fullOfferAudit, dealRadarResult, populatedCategorySlugs] =
     await Promise.all([
       timing.time(
         'merchant',
@@ -801,20 +810,61 @@ export default async function MerchantProfilePage({
       typeof getCachedMerchantProfileOfferAudit === 'function'
         ? timing.time(
             'offerAudit',
-            getCachedMerchantProfileOfferAudit(id).catch(() => null)
+            getCachedMerchantProfileOfferAudit(id).catch((err) => {
+              if (
+                !isMissingSchemaTableError(err) &&
+                shouldRethrowRuntimeRateDataError(err)
+              ) {
+                throw toRuntimeRateDataUnavailableError(
+                  'merchant profile offer audit',
+                  err
+                );
+              }
+              return null;
+            })
           )
         : Promise.resolve(null),
       timing.time(
         'dealRadar',
-        getCrossPlatformDealRadar({ categorySlug: 'all', limit: 50 })
+        typeof getCrossPlatformDealRadarWithStatus === 'function'
+          ? getCrossPlatformDealRadarWithStatus({
+              categorySlug: 'all',
+              limit: 50,
+            })
+          : getCrossPlatformDealRadar({ categorySlug: 'all', limit: 50 }).then(
+              (radar) => ({
+                radar,
+                categoryMapDegraded: false,
+                itemLinksDegraded: false,
+                degraded: false,
+              })
+            )
       ),
-      timing.time('populatedCategories', getCachedPopulatedCategorySlugs()),
+      timing.time(
+        'populatedCategories',
+        typeof getCachedPopulatedCategorySlugsStrict === 'function'
+          ? getCachedPopulatedCategorySlugsStrict()
+          : getCachedPopulatedCategorySlugs()
+      ),
     ]);
 
   if (!merchant) {
     timing.done();
     notFound();
   }
+
+  const dealRadarDegraded = Boolean(
+    dealRadarResult?.degraded ||
+    dealRadarResult?.categoryMapDegraded ||
+    dealRadarResult?.itemLinksDegraded
+  );
+  if (dealRadarDegraded && !isBuildOrUnconfiguredRateEnv()) {
+    timing.done();
+    throw new RateDataUnavailableError('merchant profile deal radar', {
+      message: 'deal radar degraded during ISR revalidation',
+    });
+  }
+  const dealRadar = dealRadarResult.radar;
 
   const radarIndex = buildRadarIndex(dealRadar);
   const merchantRadar = selectMerchantRadar(dealRadar, merchant);

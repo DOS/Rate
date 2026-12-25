@@ -10,6 +10,7 @@ import {
   isBuildOrUnconfiguredRateEnv,
   isMissingSchemaTableError,
   isRateDataUnavailableError,
+  isSupabaseEnvConfigured,
   shouldRethrowRuntimeRateDataError,
 } from '@/lib/isr-guards';
 import {
@@ -48,6 +49,7 @@ const ENV_KEYS = [
   'NEXT_PUBLIC_SUPABASE_ANON_KEY',
   'SUPABASE_URL',
   'SUPABASE_ANON_KEY',
+  'SUPABASE_SERVICE_ROLE_KEY',
   'RATE_ITEM_MODEL',
 ] as const;
 
@@ -92,6 +94,7 @@ const RUNTIME_CONFIGURED_ENV: Partial<Record<EnvKey, string | undefined>> = {
   NEXT_PUBLIC_SUPABASE_ANON_KEY: 'test-anon-key',
   SUPABASE_URL: undefined,
   SUPABASE_ANON_KEY: undefined,
+  SUPABASE_SERVICE_ROLE_KEY: undefined,
   RATE_ITEM_MODEL: undefined,
 };
 
@@ -101,6 +104,7 @@ const BUILD_PHASE_ENV: Partial<Record<EnvKey, string | undefined>> = {
   NEXT_PUBLIC_SUPABASE_ANON_KEY: 'test-anon-key',
   SUPABASE_URL: undefined,
   SUPABASE_ANON_KEY: undefined,
+  SUPABASE_SERVICE_ROLE_KEY: undefined,
   RATE_ITEM_MODEL: undefined,
 };
 
@@ -110,6 +114,7 @@ const UNCONFIGURED_ENV: Partial<Record<EnvKey, string | undefined>> = {
   NEXT_PUBLIC_SUPABASE_ANON_KEY: undefined,
   SUPABASE_URL: undefined,
   SUPABASE_ANON_KEY: undefined,
+  SUPABASE_SERVICE_ROLE_KEY: undefined,
   RATE_ITEM_MODEL: undefined,
 };
 
@@ -347,6 +352,97 @@ describe('ISR guard helpers (DOS/Rate#4896)', () => {
         (err: unknown) => err instanceof RateDataUnavailableError
       );
     });
+
+    // Service-role-only env must NOT be treated as configured for public anon
+    // ISR reads because getRateClient() strictly requires an anon key
+    // (DOS/Rate#4918).
+    await withEnv(
+      {
+        ...UNCONFIGURED_ENV,
+        SUPABASE_URL: 'https://server-only.supabase.test',
+        SUPABASE_SERVICE_ROLE_KEY: 'test-service-role-key',
+      },
+      () => {
+        assert.equal(isSupabaseEnvConfigured(), false);
+        assert.equal(isBuildOrUnconfiguredRateEnv(), true);
+        assert.equal(
+          shouldRethrowRuntimeRateDataError(new Error('socket hang up')),
+          false
+        );
+      }
+    );
+
+    await withEnv(
+      {
+        ...UNCONFIGURED_ENV,
+        NEXT_PUBLIC_SUPABASE_URL: 'https://server-only.supabase.test',
+        SUPABASE_SERVICE_ROLE_KEY: 'test-service-role-key',
+      },
+      () => {
+        assert.equal(isSupabaseEnvConfigured(), false);
+        assert.equal(isBuildOrUnconfiguredRateEnv(), true);
+        assert.equal(
+          shouldRethrowRuntimeRateDataError(new Error('socket hang up')),
+          false
+        );
+      }
+    );
+
+    await withEnv(
+      {
+        ...UNCONFIGURED_ENV,
+        SUPABASE_URL: 'https://server-only.supabase.test',
+        SUPABASE_ANON_KEY: 'test-server-anon-key',
+      },
+      () => {
+        assert.equal(isSupabaseEnvConfigured(), true);
+        assert.equal(isBuildOrUnconfiguredRateEnv(), false);
+        assert.equal(
+          shouldRethrowRuntimeRateDataError(new Error('socket hang up')),
+          true
+        );
+      }
+    );
+
+    await withEnv(
+      {
+        ...UNCONFIGURED_ENV,
+        SUPABASE_SERVICE_ROLE_KEY: 'test-service-role-key',
+      },
+      () => {
+        assert.equal(isSupabaseEnvConfigured(), false);
+        assert.equal(isBuildOrUnconfiguredRateEnv(), true);
+      }
+    );
+
+    await withEnv(
+      {
+        ...UNCONFIGURED_ENV,
+        SUPABASE_URL: 'https://server-only.supabase.test',
+        SUPABASE_ANON_KEY: '   ',
+      },
+      () => {
+        assert.equal(isSupabaseEnvConfigured(), false);
+        assert.equal(isBuildOrUnconfiguredRateEnv(), true);
+      }
+    );
+
+    await withEnv(
+      {
+        ...UNCONFIGURED_ENV,
+        NEXT_PHASE: 'phase-production-build',
+        SUPABASE_URL: 'https://server-only.supabase.test',
+        SUPABASE_ANON_KEY: 'test-server-anon-key',
+      },
+      () => {
+        assert.equal(isSupabaseEnvConfigured(), true);
+        assert.equal(isBuildOrUnconfiguredRateEnv(), true);
+        assert.equal(
+          shouldRethrowRuntimeRateDataError(new Error('build outage')),
+          false
+        );
+      }
+    );
   });
 });
 

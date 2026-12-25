@@ -741,9 +741,10 @@ describe('DOS/Rate#4513: React.cache() deduplication & waterfall elimination', (
 
     try {
       const rateIndexSpec = '../index?test4520=1';
-      const { getCachedPopulatedCategorySlugs } = (await import(
-        rateIndexSpec
-      )) as typeof import('../index');
+      const {
+        getCachedPopulatedCategorySlugs,
+        getCachedPopulatedCategorySlugsStrict,
+      } = (await import(rateIndexSpec)) as typeof import('../index');
 
       const slugs = await Promise.race([
         getCachedPopulatedCategorySlugs(),
@@ -767,18 +768,55 @@ describe('DOS/Rate#4513: React.cache() deduplication & waterfall elimination', (
       );
       assert.deepEqual(slugs, ['smartphones', 'tablets']);
 
-      // Early category probe failure while firstNullCatRead rejects must never
-      // surface an unhandledRejection.
+      // Early category probe failure while firstNullCatRead rejects must
+      // stay fail-open on getCachedPopulatedCategorySlugs() for force-dynamic
+      // routes (DOS/Rate#4918), propagate RateDataUnavailableError on
+      // getCachedPopulatedCategorySlugsStrict() for ISR pages (including when
+      // sharing the same React.cache request), and never surface an
+      // unhandledRejection (DOS/Rate#4520).
       reqCache.resetRequest();
       mode = 'early_probe_failure';
-      const fallbackSlugs = await getCachedPopulatedCategorySlugs();
-      assert.deepEqual(fallbackSlugs, []);
+      assert.deepEqual(await getCachedPopulatedCategorySlugs(), []);
+      await assert.rejects(
+        () => getCachedPopulatedCategorySlugsStrict(),
+        (err: unknown) =>
+          err instanceof Error && err.name === 'RateDataUnavailableError'
+      );
       await new Promise((resolve) => setTimeout(resolve, 25));
       assert.equal(
         unhandledRejections.length,
         0,
         'early probe failure must not leave firstNullCatRead as an unhandledRejection'
       );
+
+      reqCache.resetRequest();
+      await assert.rejects(
+        () => getCachedPopulatedCategorySlugsStrict(),
+        (err: unknown) =>
+          err instanceof Error && err.name === 'RateDataUnavailableError'
+      );
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      assert.equal(
+        unhandledRejections.length,
+        0,
+        'strict early probe failure must not leave firstNullCatRead as an unhandledRejection'
+      );
+
+      // During static production build prerendering, both variants fail open to [] cleanly.
+      const prevNextPhase = process.env.NEXT_PHASE;
+      process.env.NEXT_PHASE = 'phase-production-build';
+      try {
+        reqCache.resetRequest();
+        const buildFallbackSlugs = await getCachedPopulatedCategorySlugs();
+        assert.deepEqual(buildFallbackSlugs, []);
+        reqCache.resetRequest();
+        const strictBuildFallbackSlugs =
+          await getCachedPopulatedCategorySlugsStrict();
+        assert.deepEqual(strictBuildFallbackSlugs, []);
+      } finally {
+        if (prevNextPhase === undefined) delete process.env.NEXT_PHASE;
+        else process.env.NEXT_PHASE = prevNextPhase;
+      }
     } finally {
       process.off('unhandledRejection', onUnhandledRejection);
       globalThis.fetch = origFetch;

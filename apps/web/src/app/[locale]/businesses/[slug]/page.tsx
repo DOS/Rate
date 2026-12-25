@@ -40,7 +40,10 @@ import {
   resolveMarketplaceAverageRating5,
 } from '@/lib/rate-domain-shell';
 import { RateDataUnavailableError } from '@/lib/rate-api';
-import { getCachedPopulatedCategorySlugs } from '@/server/rate';
+import {
+  getCachedPopulatedCategorySlugs,
+  getCachedPopulatedCategorySlugsStrict,
+} from '@/server/rate';
 import {
   getPublicBusinessDetailResult,
   getPublicBusinessOrganizationRatingResult,
@@ -455,7 +458,9 @@ export default async function BusinessProfilePage({
 
   const [detailResult, populatedCategorySlugs] = await Promise.all([
     getPublicBusinessDetailResult(slug),
-    getCachedPopulatedCategorySlugs().catch(() => [] as string[]),
+    typeof getCachedPopulatedCategorySlugsStrict === 'function'
+      ? getCachedPopulatedCategorySlugsStrict()
+      : getCachedPopulatedCategorySlugs(),
   ]);
 
   if (

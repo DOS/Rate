@@ -295,6 +295,12 @@ async function handleDealsGet(request: Request): Promise<NextResponse> {
     }
     const categoryMapDegraded =
       safeGetOwn(radarResult, 'categoryMapDegraded') !== false;
+    const itemLinksDegraded =
+      safeGetOwn(radarResult, 'itemLinksDegraded') === true;
+    const radarDegraded =
+      categoryMapDegraded ||
+      itemLinksDegraded ||
+      safeGetOwn(radarResult, 'degraded') === true;
 
     const data: Record<string, unknown> = {};
     const radarKeys = safeOwnRecordKeys(radar);
@@ -328,7 +334,7 @@ async function handleDealsGet(request: Request): Promise<NextResponse> {
         status: 200,
         headers: {
           ...PUBLIC_API_CORS_HEADERS,
-          'Cache-Control': categoryMapDegraded
+          'Cache-Control': radarDegraded
             ? 'no-store'
             : 'public, s-maxage=120, stale-while-revalidate=300',
           [DATA_FRESHNESS_HEADER]: extractRecordsFreshness(radar),

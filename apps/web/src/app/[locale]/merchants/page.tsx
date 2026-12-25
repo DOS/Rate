@@ -20,6 +20,7 @@ import StoreBadge, { StoreLogoIcon } from '@/components/elementary/StoreBadge';
 import {
   getCachedMerchantsList,
   getCachedPopulatedCategorySlugs,
+  getCachedPopulatedCategorySlugsStrict,
 } from '@/server/rate';
 import { withPublicReviewRisk } from '@/server/rate/api-handler';
 import {
@@ -431,7 +432,9 @@ export default async function MerchantsDirectoryPage({
       () => null
     ),
     getCachedMerchantsList(),
-    getCachedPopulatedCategorySlugs(),
+    typeof getCachedPopulatedCategorySlugsStrict === 'function'
+      ? getCachedPopulatedCategorySlugsStrict()
+      : getCachedPopulatedCategorySlugs(),
   ]);
 
   // Only the first page and whole-directory stats go to the browser; the
