@@ -1927,25 +1927,42 @@ async function fetchDosafeProvenanceByMerchantIds(
 interface TrustViewSellerExtras {
   /** Unscored sellers only: the baseline needs it (#685). */
   followerCounts: Map<string, number>;
+  /**
+   * Merchant metadata for sellers whose view `review_risk_breakdown` does not
+   * already carry Rate's pricing risk (DOS/Rate#4817). Used strictly for
+   * pricing risk and bait warnings - NEVER as DOSafe scam provenance.
+   */
+  metadataByMerchantId: Map<string, Record<string, unknown>>;
 }
 
 /**
- * Follower counts for the unscored sellers among view rows (#685).
- * Never reads `merchants.metadata.dosafe_risk_score` as a DOSafe score (DOS/Rate#4817).
+ * Follower counts (for unscored sellers, #685) and merchant metadata (for
+ * Rate's separate pricing risk when absent from the view's breakdown, #4817).
+ * Never promotes `merchants.metadata.dosafe_risk_score` to DOSafe scam risk.
  * Missing data leaves an entry out.
  */
 async function sellerExtrasForTrustViewRows(
   rows: readonly RawTrustViewRow[]
 ): Promise<TrustViewSellerExtras> {
   const unscored = new Set<string>();
+  const neededIds = new Set<string>();
   for (const row of rows) {
     if (!row.merchant_id) continue;
-    if (isUnscoredTrustViewRow(row)) unscored.add(row.merchant_id);
+    if (isUnscoredTrustViewRow(row)) {
+      unscored.add(row.merchant_id);
+      neededIds.add(row.merchant_id);
+      continue;
+    }
+    const breakdown = cloneSafePlainRecord(row.review_risk_breakdown);
+    if (extractMerchantPricingRisk(breakdown) === null) {
+      neededIds.add(row.merchant_id);
+    }
   }
   const extras: TrustViewSellerExtras = {
     followerCounts: new Map(),
+    metadataByMerchantId: new Map(),
   };
-  const ids = Array.from(unscored);
+  const ids = Array.from(neededIds);
   if (ids.length === 0) return extras;
   try {
     const supabase = getRateClient();
@@ -1953,15 +1970,20 @@ async function sellerExtrasForTrustViewRows(
       const chunk = ids.slice(i, i + IN_FILTER_CHUNK_SIZE);
       const { data, error } = await supabase
         .from('merchants')
-        .select('id, follower_count')
+        .select('id, follower_count, metadata')
         .in('id', chunk);
       if (error || !data) return extras;
       for (const m of data as unknown as Array<{
         id: string;
         follower_count: number | string | null;
+        metadata?: unknown;
       }>) {
         if (unscored.has(m.id)) {
           extras.followerCounts.set(m.id, Number(m.follower_count) || 0);
+        }
+        const safeMeta = cloneSafePlainRecord(m.metadata);
+        if (safeMeta) {
+          extras.metadataByMerchantId.set(m.id, safeMeta);
         }
       }
     }
@@ -1984,7 +2006,7 @@ const NO_ANALYSED_REVIEWS_BREAKDOWN: Readonly<Record<string, number>> = {
 export function mapTrustViewRowToMerchantOffer(
   row: RawTrustViewRow,
   followerCount?: number,
-  _ignoredLegacyMetadataDosafeRisk?: number | null
+  merchantMetadata?: unknown
 ): MerchantOffer {
   const safeRow: Record<string, unknown> = isPlainOrDelegatedRecord(row)
     ? row
@@ -1992,6 +2014,7 @@ export function mapTrustViewRowToMerchantOffer(
   const rawReviewRiskScore = safeGetOwn(safeRow, 'review_risk_score');
   const rawReviewBreakdown = safeGetOwn(safeRow, 'review_risk_breakdown');
   const safeClonedBreakdown = cloneSafePlainRecord(rawReviewBreakdown);
+  const safeMerchantMetadata = cloneSafePlainRecord(merchantMetadata);
   const rawPlatform = safeGetOwn(safeRow, 'platform');
   const rawCurrency = safeGetOwn(safeRow, 'currency');
   const rawPriceCurrent = safeGetOwn(safeRow, 'price_current');
@@ -2013,7 +2036,10 @@ export function mapTrustViewRowToMerchantOffer(
   // m.risk_score, m.review_risk_score) leaks stale merchants.risk_score even
   // when dosafe.threat_intel has verified risk_score = 0.
   const dosafeRisk = trustViewDosafeRisk(safeRow);
-  const pricingRisk = extractMerchantPricingRisk(safeClonedBreakdown);
+  const pricingRisk = extractMerchantPricingRisk(
+    safeClonedBreakdown,
+    safeMerchantMetadata
+  );
   const persistedReviewRisk = toSafeRiskScore100(rawReviewRiskScore, 0);
   const isOfficial = isStrictOfferOfficialFlag(rawMerchantOfficial);
   const cleanMerchantId = sanitizeOfferString(rawMerchantId, 128);
@@ -2102,7 +2128,8 @@ export function mapTrustViewRowToMerchantOffer(
       pricing_risk: pricingRisk,
       review_risk_score: reviewRisk,
       review_risk_breakdown: safeBreakdown,
-      ...(extractMerchantBaitSignal(safeClonedBreakdown).hasAnyBaitWarning
+      ...(extractMerchantBaitSignal(safeClonedBreakdown, safeMerchantMetadata)
+        .hasAnyBaitWarning
         ? { bait_price_warning: true }
         : {}),
     },
@@ -2331,20 +2358,12 @@ export function mapOfferRowToMerchantOffer(item: RawOfferRow): MerchantOffer {
 const TRUST_VIEW_SELECT =
   'id, cluster_id, merchant_id, platform, title, price_current, price_original, currency, stock, rating_star, rating_count, url, updated_at, merchant_name, merchant_is_official, merchant_location, threat_risk_score, threat_source, dosafe_risk_score, review_risk_score, review_risk_breakdown';
 
-/** Offer columns readable through rate.merchants' column-level grants. */
-const OFFER_FALLBACK_SELECT = `
-  id, cluster_id, platform, title, price_current, price_original, currency, stock,
-  rating_star, rating_count, url, last_crawled_at, updated_at,
-  merchants (
-    id, name, platform, is_official, rating_star, follower_count, location,
-    risk_score, review_risk_score, review_risk_breakdown, metadata
-  )
-`;
-
 /**
  * Fetch all merchant listing offers for a master product.
  * Queries `rate.v_products_with_merchant_trust` (granted to anon/authenticated)
- * and falls back to explicit non-PII column selection on `rate.merchants`.
+ * and fails closed (`RateDataUnavailableError`) if the trust view is unavailable
+ * so flagged DOSafe scam sellers can never silently downgrade to unscored/low risk
+ * or enter Data Cache (DOS/Rate#4817).
  */
 export async function getMasterProductOffers(
   masterId: string
@@ -2364,42 +2383,22 @@ export async function getMasterProductOffers(
         .order('price_current', { ascending: true })
         .order('id')
         .range(from, to)
-  ).catch(() => null);
-  const mappedOffers = viewRows
-    ? await (async () => {
-        const rows = viewRows as unknown as RawTrustViewRow[];
-        const [extras, availability] = await Promise.all([
-          sellerExtrasForTrustViewRows(rows),
-          getListingAvailability([cleanMasterId]),
-        ]);
-        return rows.map((row) =>
-          withOfferAvailability(
-            mapTrustViewRowToMerchantOffer(
-              row,
-              extras.followerCounts.get(row.merchant_id)
-            ),
-            availability
-          )
-        );
-      })()
-    : await (async () => {
-        // Fallback with explicit column list matching column-level SELECT grants on rate.merchants
-        const [rows, availability] = await Promise.all([
-          fetchAllRows('product offers', (from, to) =>
-            supabase
-              .from('products')
-              .select(OFFER_FALLBACK_SELECT, { count: 'exact' })
-              .eq('cluster_id', cleanMasterId)
-              .order('price_current', { ascending: true })
-              .order('id')
-              .range(from, to)
-          ),
-          getListingAvailability([cleanMasterId]),
-        ]);
-        return (rows as unknown as RawOfferRow[]).map((row) =>
-          withOfferAvailability(mapOfferRowToMerchantOffer(row), availability)
-        );
-      })();
+  );
+  const rows = viewRows as unknown as RawTrustViewRow[];
+  const [extras, availability] = await Promise.all([
+    sellerExtrasForTrustViewRows(rows),
+    getListingAvailability([cleanMasterId]),
+  ]);
+  const mappedOffers = rows.map((row) =>
+    withOfferAvailability(
+      mapTrustViewRowToMerchantOffer(
+        row,
+        extras.followerCounts.get(row.merchant_id),
+        extras.metadataByMerchantId.get(row.merchant_id)
+      ),
+      availability
+    )
+  );
 
   const communityBaitSummaries = await fetchMerchantBaitReportSummaries(
     mappedOffers.map((o) => o.merchant.id)
@@ -2577,6 +2576,8 @@ export async function getMasterProductOffersBatch(
     const batchIds = uniqueIds.slice(i, i + chunkSize);
 
     // Paged per chunk: 150 masters can easily hold more than 1000 offers.
+    // Fail closed if `v_products_with_merchant_trust` errors so DOSafe scam
+    // provenance can never silently drop on transient outages (DOS/Rate#4817).
     const [viewData, availability] = await Promise.all([
       timeStep('offers-view', () =>
         fetchAllRows('v_products_with_merchant_trust', (from, to) =>
@@ -2587,50 +2588,28 @@ export async function getMasterProductOffersBatch(
             .order('price_current', { ascending: true })
             .order('id')
             .range(from, to)
-        ).catch(() => null)
+        )
       ),
       timeStep('availability', () => getListingAvailability(batchIds)),
     ]);
 
-    if (viewData) {
-      const rows = viewData as unknown as RawTrustViewRow[];
-      const extras = await timeStep('seller-extras', () =>
-        sellerExtrasForTrustViewRows(rows)
-      );
-      for (const row of rows) {
-        const cid = row.cluster_id ? String(row.cluster_id) : '';
-        if (!cid) continue;
-        const list = offersByMaster.get(cid) ?? [];
-        list.push(
-          withOfferAvailability(
-            mapTrustViewRowToMerchantOffer(
-              row,
-              extras.followerCounts.get(row.merchant_id)
-            ),
-            availability
-          )
-        );
-        offersByMaster.set(cid, list);
-      }
-      continue;
-    }
-
-    const data = await fetchAllRows('batch product offers', (from, to) =>
-      supabase
-        .from('products')
-        .select(OFFER_FALLBACK_SELECT)
-        .in('cluster_id', batchIds)
-        .order('price_current', { ascending: true })
-        .order('id')
-        .range(from, to)
+    const rows = viewData as unknown as RawTrustViewRow[];
+    const extras = await timeStep('seller-extras', () =>
+      sellerExtrasForTrustViewRows(rows)
     );
-
-    for (const item of data as unknown as RawOfferRow[]) {
-      const cid = item.cluster_id ? String(item.cluster_id) : '';
+    for (const row of rows) {
+      const cid = row.cluster_id ? String(row.cluster_id) : '';
       if (!cid) continue;
       const list = offersByMaster.get(cid) ?? [];
       list.push(
-        withOfferAvailability(mapOfferRowToMerchantOffer(item), availability)
+        withOfferAvailability(
+          mapTrustViewRowToMerchantOffer(
+            row,
+            extras.followerCounts.get(row.merchant_id),
+            extras.metadataByMerchantId.get(row.merchant_id)
+          ),
+          availability
+        )
       );
       offersByMaster.set(cid, list);
     }
@@ -7753,7 +7732,8 @@ export async function getItemUnknownVariantOffers(
       withOfferAvailability(
         mapTrustViewRowToMerchantOffer(
           row,
-          extras.followerCounts.get(row.merchant_id)
+          extras.followerCounts.get(row.merchant_id),
+          extras.metadataByMerchantId.get(row.merchant_id)
         ),
         availability
       )

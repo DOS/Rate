@@ -2964,10 +2964,76 @@ describe('MCP pilot benchmark alphanumeric search tokenization & offer verificat
       }) as typeof globalThis.fetch;
 
       const trustViewOffers = await getMasterProductOffers(masterUuid);
+      // Fail-closed DOSafe provenance gate (#4817): a 500 on
+      // v_products_with_merchant_trust must reject instead of silently
+      // falling back to products without threat_source.
       forceTrustViewFailure = true;
-      const fallbackOffers = await getMasterProductOffers(masterUuid);
+      await assert.rejects(
+        () => getMasterProductOffers(masterUuid),
+        /failed to look up v_products_with_merchant_trust/i
+      );
 
-      for (const loadedOffers of [trustViewOffers, fallbackOffers]) {
+      // Direct raw offer mapper still projects updated_at while keeping
+      // observed_at strictly bound to last_crawled_at ([P0-2]).
+      const { mapOfferRowToMerchantOffer } = await import('@/lib/rate-api');
+      const rawOffers = [
+        mapOfferRowToMerchantOffer({
+          id: 'off-uncrawled-old-updated',
+          platform: 'shopee',
+          title: 'Samsung Galaxy Buds3 Pro Official',
+          price_current: 3_490_000,
+          price_original: 4_990_000,
+          currency: 'VND',
+          stock: 8,
+          rating_star: 4.9,
+          rating_count: 40,
+          url: 'https://shopee.vn/product/100/416501',
+          last_crawled_at: null,
+          updated_at: twentyDaysAgoIso,
+          merchants: {
+            id: merchantUuidA,
+            name: 'Samsung Official Mall',
+            platform: 'shopee',
+            is_official: true,
+            rating_star: 4.9,
+            follower_count: 10_000,
+            location: 'TP.HCM',
+            risk_score: 5,
+            review_risk_score: 5,
+            review_risk_breakdown: { total_reviews: 20 },
+            metadata: {},
+          },
+        }),
+        mapOfferRowToMerchantOffer({
+          id: 'off-stale-crawl-fresh-updated',
+          platform: 'lazada',
+          title: 'Samsung Galaxy Buds3 Pro Stale Listing',
+          price_current: 2_990_000,
+          price_original: 4_990_000,
+          currency: 'VND',
+          stock: 3,
+          rating_star: 4.8,
+          rating_count: 15,
+          url: 'https://www.lazada.vn/products/buds3-pro-i416502.html',
+          last_crawled_at: twentyFiveDaysAgoIso,
+          updated_at: oneHourAgoIso,
+          merchants: {
+            id: merchantUuidB,
+            name: 'Lazada Reseller',
+            platform: 'lazada',
+            is_official: false,
+            rating_star: 4.8,
+            follower_count: 1_200,
+            location: 'Ha Noi',
+            risk_score: 12,
+            review_risk_score: 12,
+            review_risk_breakdown: { total_reviews: 10 },
+            metadata: {},
+          },
+        }),
+      ];
+
+      for (const loadedOffers of [trustViewOffers, rawOffers]) {
         assert.equal(loadedOffers.length, 2);
         const uncrawled = loadedOffers.find(
           (o) => o.id === 'off-uncrawled-old-updated'
@@ -2977,7 +3043,7 @@ describe('MCP pilot benchmark alphanumeric search tokenization & offer verificat
         );
         assert.ok(uncrawled);
         assert.ok(staleCrawl);
-        assert.equal(uncrawled.observed_at, null);
+        assert.equal(uncrawled.observed_at ?? null, null);
         assert.equal(uncrawled.updated_at, twentyDaysAgoIso);
         assert.equal(staleCrawl.observed_at, twentyFiveDaysAgoIso);
         assert.equal(staleCrawl.updated_at, oneHourAgoIso);

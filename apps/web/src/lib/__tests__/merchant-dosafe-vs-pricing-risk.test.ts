@@ -12,6 +12,8 @@ import {
   sanitizeMerchantPricingRisk,
 } from '../merchant-pricing-risk';
 import {
+  getMasterProductOffers,
+  getMasterProductOffersBatch,
   getMerchantProfileBase,
   getMerchantsList,
   hasDosafeProvenance,
@@ -839,12 +841,103 @@ describe('DOS/Rate#4817: Strict DOSafe provenance gate vs separate Rate Pricing 
         () => getMerchantProfileBase(HUAWEI_MERCHANT_ID),
         (err: unknown) => err instanceof RateDataUnavailableError
       );
+      await assert.rejects(
+        () => getMasterProductOffers('11111111-1111-4111-8111-111111110001'),
+        (err: unknown) => err instanceof RateDataUnavailableError
+      );
+      await assert.rejects(
+        () =>
+          getMasterProductOffersBatch(['11111111-1111-4111-8111-111111110001']),
+        (err: unknown) => err instanceof RateDataUnavailableError
+      );
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+
+    // 4b. Offer reads (`getMasterProductOffers` & `getMasterProductOffersBatch`)
+    // hydrate pricing_risk from merchants.metadata when the view's
+    // review_risk_breakdown is empty, while keeping dosafe_risk_score === null.
+    const masterId = '11111111-1111-4111-8111-111111110002';
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = new URL(
+        typeof input === 'string'
+          ? input
+          : input instanceof URL
+            ? input.href
+            : input.url
+      );
+      const table = url.pathname.replace('/rest/v1/', '');
+      const offset = Number(url.searchParams.get('offset') ?? 0);
+      const ok = (body: unknown) =>
+        new Response(JSON.stringify(body), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      if (offset > 0) return ok([]);
+      if (table === 'v_products_with_merchant_trust') {
+        return ok([
+          {
+            id: 'off-huawei-meta-only',
+            cluster_id: masterId,
+            merchant_id: HUAWEI_MERCHANT_ID,
+            platform: 'shopee',
+            title: 'Huawei Watch Fit 3',
+            price_current: 2_590_000,
+            price_original: 3_590_000,
+            stock: 10,
+            rating_star: 4.9,
+            rating_count: 100,
+            url: 'https://shopee.vn/product/1/481702',
+            merchant_name: 'Huawei Flagship Store',
+            merchant_is_official: true,
+            threat_source: null,
+            dosafe_risk_score: 32,
+            threat_risk_score: 32,
+            review_risk_score: 12,
+            review_risk_breakdown: { total_reviews: 20 },
+          },
+        ]);
+      }
+      if (table === 'merchants') {
+        return ok([
+          {
+            id: HUAWEI_MERCHANT_ID,
+            follower_count: 500_000,
+            metadata: HUAWEI_PRICING_METADATA,
+          },
+        ]);
+      }
+      if (table === 'products') {
+        return ok([
+          {
+            id: 'off-huawei-meta-only',
+            availability: 'in_stock',
+            last_crawled_at: '2026-12-24T00:00:00Z',
+          },
+        ]);
+      }
+      return ok([]);
+    }) as typeof fetch;
+
+    try {
+      const singleOffers = await getMasterProductOffers(masterId);
+      const batchOffers =
+        (await getMasterProductOffersBatch([masterId])).get(masterId) ?? [];
+      for (const list of [singleOffers, batchOffers]) {
+        assert.equal(list.length, 1);
+        assert.equal(list[0]?.merchant.dosafe_risk_score, null);
+        assert.equal(list[0]?.merchant.pricing_risk_score, 32);
+        assert.deepEqual(list[0]?.merchant.pricing_risk?.reason_codes, [
+          'ELEVATED_FAKE_SALE_RATIO',
+        ]);
+      }
     } finally {
       globalThis.fetch = originalFetch;
     }
 
     // 5. Deal Radar client-row path must NOT coerce unscored sellers (no
-    // threat_source and review_risk_score: 0 with empty breakdown) to risk 0.
+    // threat_source and review_risk_score: 0 with empty breakdown) to risk 0,
+    // while the exact same offer WITH verified low DOSafe risk DOES qualify.
     const makeSelectChain = (rows: unknown[]) => {
       const result = { data: rows, error: null };
       const chain: Record<string, unknown> = {
@@ -863,17 +956,20 @@ describe('DOS/Rate#4817: Strict DOSafe provenance gate vs separate Rate Pricing 
       };
       return chain;
     };
-    const fakeDealClient = {
+    const buildDealClient = (
+      leadThreatSource: string | null,
+      leadDosafe: number
+    ) => ({
       from: (table: string) => {
         if (table === 'v_products_with_merchant_trust') {
           return makeSelectChain([
             {
               id: 'off-unscored-deal',
-              master_product_id: 'mp-1',
+              cluster_id: 'mp-1',
               merchant_id: HUAWEI_MERCHANT_ID,
               platform: 'shopee',
-              title: 'Unscored Deal',
-              price_current: 1_500_000,
+              title: 'Huawei Watch Fit 3',
+              price_current: 1_800_000,
               price_original: 2_500_000,
               stock: 10,
               rating_star: 4.8,
@@ -881,15 +977,15 @@ describe('DOS/Rate#4817: Strict DOSafe provenance gate vs separate Rate Pricing 
               url: 'https://shopee.vn/product/1/4817',
               merchant_name: 'Huawei Flagship Store',
               merchant_is_official: true,
-              threat_source: null,
-              dosafe_risk_score: 32,
-              threat_risk_score: 32,
+              threat_source: leadThreatSource,
+              dosafe_risk_score: leadDosafe,
+              threat_risk_score: leadDosafe,
               review_risk_score: 0,
               review_risk_breakdown: {},
             },
             {
               id: 'off-peer-1',
-              master_product_id: 'mp-1',
+              cluster_id: 'mp-1',
               merchant_id: VERIFIED_CLEAN_MERCHANT_ID,
               platform: 'lazada',
               title: 'Peer Offer 1',
@@ -909,7 +1005,7 @@ describe('DOS/Rate#4817: Strict DOSafe provenance gate vs separate Rate Pricing 
             },
             {
               id: 'off-peer-2',
-              master_product_id: 'mp-1',
+              cluster_id: 'mp-1',
               merchant_id: TIKI_MERCHANT_ID,
               platform: 'tiki',
               title: 'Peer Offer 2',
@@ -931,41 +1027,61 @@ describe('DOS/Rate#4817: Strict DOSafe provenance gate vs separate Rate Pricing 
         }
         return makeSelectChain([]);
       },
-    };
-    const dealRadar = await getCrossPlatformDealRadar(
+    });
+    const dealMaster = {
+      id: 'mp-1',
+      slug: 'huawei-watch-fit-3',
+      name: 'Huawei Watch Fit 3',
+      brand: 'Huawei',
+      category_id: 'wearables',
+      category_slug: 'wearables',
+      image_url: null,
+      min_price: 1_800_000,
+      max_price: 2_700_000,
+      merchant_count: 3,
+      avg_rating: 4.8,
+      total_reviews: 75,
+      dosafe_risk_score: null,
+      review_risk_score: null,
+      risk_score: null,
+      trust_score: null,
+      is_verified: false,
+      updated_at: null,
+    } as never;
+
+    const dealRadarUnscored = await getCrossPlatformDealRadar(
       { limit: 10 },
       {
-        getMasterProducts: async () => [
-          {
-            id: 'mp-1',
-            slug: 'huawei-watch-fit-3',
-            name: 'Huawei Watch Fit 3',
-            brand: 'Huawei',
-            category_id: 'wearables',
-            category_slug: 'wearables',
-            image_url: null,
-            min_price: 1_500_000,
-            max_price: 2_700_000,
-            merchant_count: 3,
-            avg_rating: 4.8,
-            total_reviews: 75,
-            dosafe_risk_score: null,
-            review_risk_score: null,
-            risk_score: null,
-            trust_score: null,
-            is_verified: false,
-            updated_at: null,
-          } as never,
-        ],
-        client: fakeDealClient,
+        getMasterProducts: async () => [dealMaster],
+        client: buildDealClient(null, 32),
       }
     );
     assert.equal(
-      dealRadar.genuineDeals.some(
+      dealRadarUnscored.totalOffersAnalyzed,
+      3,
+      'Deal Radar fixture must actually load all 3 offers via cluster_id'
+    );
+    assert.equal(
+      dealRadarUnscored.genuineDeals.some(
         (d) => d.merchantName === 'Huawei Flagship Store'
       ),
       false,
       'unscored seller without DOSafe provenance must not be coerced to risk 0 and admitted to genuineDeals'
+    );
+
+    const dealRadarVerified = await getCrossPlatformDealRadar(
+      { limit: 10 },
+      {
+        getMasterProducts: async () => [dealMaster],
+        client: buildDealClient('dosafe', 5),
+      }
+    );
+    assert.equal(
+      dealRadarVerified.genuineDeals.some(
+        (d) => d.merchantName === 'Huawei Flagship Store'
+      ),
+      true,
+      'positive control: the exact same offer WITH verified low DOSafe risk must qualify for genuineDeals'
     );
   });
 });

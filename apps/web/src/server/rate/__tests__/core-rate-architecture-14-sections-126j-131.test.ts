@@ -149,6 +149,17 @@ async function runPart14() {
           {
             id: 'm-meta',
             follower_count: 900,
+            metadata: {
+              dosafe_risk_score: 32,
+              algorithm_meta: { algo: 'merchant_dual_risk_v2' },
+              reason_codes: ['ELEVATED_FAKE_SALE_RATIO'],
+              fake_sale_ratio_pct: 53.3,
+            },
+          },
+          {
+            id: 'm-scored',
+            follower_count: 450,
+            metadata: {},
           },
         ]);
       }
@@ -159,10 +170,14 @@ async function runPart14() {
     const batch1108 = await getMasterProductOffersBatch(['master-1108']);
     for (const offers of [offers1108, batch1108.get('master-1108') ?? []]) {
       assert.deepEqual(
-        offers.map((o) => [o.id, o.merchant.dosafe_risk_score]),
+        offers.map((o) => [
+          o.id,
+          o.merchant.dosafe_risk_score,
+          o.merchant.pricing_risk_score,
+        ]),
         [
-          ['o1', null],
-          ['o2', 35],
+          ['o1', null, 32],
+          ['o2', 35, null],
         ]
       );
       // A scored seller gets no follower count from the extra read (#685).
@@ -179,8 +194,12 @@ async function runPart14() {
         `TRUST_VIEW_SELECT must include threat_source: ${select}`
       );
     }
-    // Scored sellers need no follower lookup from rate.merchants (#685, #4817).
-    assert.deepEqual(merchantQueries1108, []);
+    // Extras read fetches id, follower_count, metadata for pricing_risk parity (#4817)
+    // without ever selecting metadata->dosafe_risk_score as DOSafe risk.
+    assert.deepEqual(merchantQueries1108, [
+      'id,follower_count,metadata | in.(m-meta,m-scored)',
+      'id,follower_count,metadata | in.(m-meta,m-scored)',
+    ]);
 
     // An unscored seller reads follower_count only (never metadata->dosafe_risk_score);
     // a row with no seller is not read.
@@ -234,7 +253,9 @@ async function runPart14() {
         ['o4', null, 42, 0],
       ]
     );
-    assert.deepEqual(selectsUnscored, ['id,follower_count | in.(m-new)']);
+    assert.deepEqual(selectsUnscored, [
+      'id,follower_count,metadata | in.(m-new)',
+    ]);
 
     console.log(
       '  ✅ [126j/135] View offers select threat_source and strictly gate DOSafe provenance (#1108, #4817) passed'
@@ -368,26 +389,30 @@ async function runPart14() {
       (batch1170.get('master-b') ?? []).map((o) => [o.id, o.availability]),
       [['b-new', null]]
     );
+    // Fail-closed DOSafe provenance gate (#4817): when v_products_with_merchant_trust
+    // returns 500, both single and batch offer reads MUST throw RateDataUnavailableError
+    // instead of silently falling back to products without threat_source.
     mockOffers1170({ viewFails: true });
-    const fallback1170 = await getMasterProductOffersBatch(['master-a']);
-    assert.deepEqual(
-      (fallback1170.get('master-a') ?? []).map((o) => [o.id, o.availability]),
-      [['a-sold', 'out_of_stock']]
+    await assert.rejects(
+      () => getMasterProductOffers('master-a'),
+      (err: unknown) => err instanceof RateDataUnavailableError
+    );
+    await assert.rejects(
+      () => getMasterProductOffersBatch(['master-a']),
+      (err: unknown) => err instanceof RateDataUnavailableError
     );
 
     // No missing-column fallback: a failed availability read fails the
-    // offer read, single and batch, with or without the trust view (#1174).
-    for (const viewFails of [false, true]) {
-      mockOffers1170({ viewFails, availabilityFails: true });
-      await assert.rejects(
-        () => getMasterProductOffers('master-a'),
-        (err: unknown) => err instanceof RateDataUnavailableError
-      );
-      await assert.rejects(
-        () => getMasterProductOffersBatch(['master-a']),
-        (err: unknown) => err instanceof RateDataUnavailableError
-      );
-    }
+    // offer read, single and batch (#1174).
+    mockOffers1170({ viewFails: false, availabilityFails: true });
+    await assert.rejects(
+      () => getMasterProductOffers('master-a'),
+      (err: unknown) => err instanceof RateDataUnavailableError
+    );
+    await assert.rejects(
+      () => getMasterProductOffersBatch(['master-a']),
+      (err: unknown) => err instanceof RateDataUnavailableError
+    );
 
     // The radar never cites a sold-out or discontinued listing (#1170).
     const radarMaster1170 = {
