@@ -511,22 +511,42 @@ async function fetchUpToLimitRows<T>(
     const requested = Math.min(safePageSize, remaining);
     const rawResult = await buildPage(from, from + requested - 1);
     const result = isPlainOrDelegatedRecord(rawResult) ? rawResult : null;
+    const rawStatus = result ? safeGetOwn(result, 'status') : undefined;
+    const responseStatus = resolveHttpStatus(rawStatus);
     const rawError = result ? safeGetOwn(result, 'error') : null;
-    const error = isPlainOrDelegatedRecord(rawError)
-      ? ({
-          message:
-            sanitizeBoundedText(safeGetOwn(rawError, 'message'), 500) ||
-            'unknown error',
-          ...(typeof safeGetOwn(rawError, 'code') === 'string'
-            ? { code: sanitizeBoundedText(safeGetOwn(rawError, 'code'), 64) }
-            : {}),
-        } as { message: string; code?: string })
+    const error = rawError
+      ? (() => {
+          const cause = safeItemModelErrorCause(rawError);
+          const fallbackMsg =
+            typeof rawError === 'string'
+              ? sanitizeBoundedText(rawError, 500)
+              : '';
+          return {
+            message:
+              sanitizeBoundedText(cause.message ?? fallbackMsg, 500) ||
+              'unknown error',
+            ...(cause.code
+              ? { code: sanitizeBoundedText(cause.code, 64) }
+              : {}),
+          } as { message: string; code?: string };
+        })()
       : null;
     const rawCount = result ? safeGetOwn(result, 'count') : null;
     const count =
       typeof rawCount === 'number' && Number.isFinite(rawCount)
         ? normalizeZero(rawCount)
         : null;
+    if (responseStatus >= 500) {
+      const outageError = error ?? { message: `HTTP ${responseStatus}` };
+      if (shouldLogFailure) {
+        log.error('paged read failed', {
+          table: safeLabel,
+          row: from,
+          message: outageError.message,
+        });
+      }
+      throw new RateDataUnavailableError(safeLabel, outageError);
+    }
     if (error?.code === 'PGRST103' && from > 0) return rows;
     if (error) {
       if (shouldLogFailure) {
@@ -586,22 +606,42 @@ export async function fetchAllRows<T>(
   for (let from = 0, pages = 0; ;) {
     const rawResult = await buildPage(from, from + safePageSize - 1);
     const result = isPlainOrDelegatedRecord(rawResult) ? rawResult : null;
+    const rawStatus = result ? safeGetOwn(result, 'status') : undefined;
+    const responseStatus = resolveHttpStatus(rawStatus);
     const rawError = result ? safeGetOwn(result, 'error') : null;
-    const error = isPlainOrDelegatedRecord(rawError)
-      ? ({
-          message:
-            sanitizeBoundedText(safeGetOwn(rawError, 'message'), 500) ||
-            'unknown error',
-          ...(typeof safeGetOwn(rawError, 'code') === 'string'
-            ? { code: sanitizeBoundedText(safeGetOwn(rawError, 'code'), 64) }
-            : {}),
-        } as { message: string; code?: string })
+    const error = rawError
+      ? (() => {
+          const cause = safeItemModelErrorCause(rawError);
+          const fallbackMsg =
+            typeof rawError === 'string'
+              ? sanitizeBoundedText(rawError, 500)
+              : '';
+          return {
+            message:
+              sanitizeBoundedText(cause.message ?? fallbackMsg, 500) ||
+              'unknown error',
+            ...(cause.code
+              ? { code: sanitizeBoundedText(cause.code, 64) }
+              : {}),
+          } as { message: string; code?: string };
+        })()
       : null;
     const rawCount = result ? safeGetOwn(result, 'count') : null;
     const count =
       typeof rawCount === 'number' && Number.isFinite(rawCount)
         ? normalizeZero(rawCount)
         : null;
+    if (responseStatus >= 500) {
+      const outageError = error ?? { message: `HTTP ${responseStatus}` };
+      if (shouldLogFailure) {
+        log.error('paged read failed', {
+          table: safeLabel,
+          row: from,
+          message: outageError.message,
+        });
+      }
+      throw new RateDataUnavailableError(safeLabel, outageError);
+    }
     // With a count, PostgREST answers 416 rather than an empty page once the
     // offset is past the end (rows left the filter mid-read): the read ends
     // there, as an empty page would end it.
@@ -3602,16 +3642,39 @@ async function readReviewChunkBatch(
         `created_at.lt.${quotedCreatedAt},and(created_at.eq.${quotedCreatedAt},id.lt.${cursor.id})`
       );
     }
-    const { data, error, count } = await query;
-    if (error) throw new RateDataUnavailableError(label, error);
-    const chunkRows = (data as unknown as RawReviewRow[]) ?? [];
+    const chunkRes: unknown = await query;
+    const chunkParsed = parseRateQueryEnvelope(chunkRes);
+    if (!chunkParsed.ok) {
+      throw new RateDataUnavailableError(label, {
+        message: chunkParsed.reason,
+      });
+    }
+    if (chunkParsed.error) {
+      throw new RateDataUnavailableError(
+        label,
+        chunkParsed.error as { message?: string } | null
+      );
+    }
+    if (chunkParsed.status >= 500 || !safeIsArray(chunkParsed.data)) {
+      throw new RateDataUnavailableError(label, {
+        message:
+          chunkParsed.status >= 500
+            ? `HTTP ${chunkParsed.status}`
+            : 'Unexpected non-array reviews payload',
+      });
+    }
+    const chunkRows = chunkParsed.data as unknown as RawReviewRow[];
     rows.push(...chunkRows);
     if (chunkRows.length >= perChunkLimit) {
       const last = chunkRows[chunkRows.length - 1];
       if (last) truncatedChunkLasts.push(last);
     }
-    if (includeCount && typeof count === 'number' && Number.isFinite(count)) {
-      countSum += count;
+    if (
+      includeCount &&
+      typeof chunkParsed.count === 'number' &&
+      Number.isFinite(chunkParsed.count)
+    ) {
+      countSum += chunkParsed.count;
     } else {
       allChunksHaveCount = false;
     }
@@ -3656,12 +3719,15 @@ async function readReviewChunkBatch(
           itemParsed.error as { message?: string } | null
         );
       }
-    } else if (itemParsed.status >= 500) {
+    } else if (itemParsed.status >= 500 || !safeIsArray(itemParsed.data)) {
       throw new RateDataUnavailableError(label, {
-        message: `HTTP ${itemParsed.status}`,
+        message:
+          itemParsed.status >= 500
+            ? `HTTP ${itemParsed.status}`
+            : 'Unexpected non-array item reviews payload',
       });
     } else {
-      const itemRows = (itemParsed.data as unknown as RawReviewRow[]) ?? [];
+      const itemRows = itemParsed.data as unknown as RawReviewRow[];
       rows.push(...itemRows);
       if (itemRows.length >= perChunkLimit) {
         const last = itemRows[itemRows.length - 1];
@@ -3704,12 +3770,31 @@ async function countMasterProductReviews(
     if (star !== null) {
       query = query.eq('rating_star', star);
     }
-    const { error, count } = await query;
-    if (error) throw new RateDataUnavailableError(label, error);
-    if (typeof count !== 'number' || !Number.isFinite(count)) {
+    const countRes: unknown = await query;
+    const countParsed = parseRateQueryEnvelope(countRes);
+    if (!countParsed.ok) {
+      throw new RateDataUnavailableError(label, {
+        message: countParsed.reason,
+      });
+    }
+    if (countParsed.error) {
+      throw new RateDataUnavailableError(
+        label,
+        countParsed.error as { message?: string } | null
+      );
+    }
+    if (countParsed.status >= 500) {
+      throw new RateDataUnavailableError(label, {
+        message: `HTTP ${countParsed.status}`,
+      });
+    }
+    if (
+      typeof countParsed.count !== 'number' ||
+      !Number.isFinite(countParsed.count)
+    ) {
       return null;
     }
-    countSum += count;
+    countSum += countParsed.count;
   }
   if (itemId) {
     let itemQuery = supabase
@@ -3796,11 +3881,9 @@ export async function getMasterProductReviewStarCounts(
             .range(from, to);
           const parsed = parseRateQueryEnvelope(rawRes);
           if (!parsed.ok) {
-            return {
-              data: null,
-              error: { message: parsed.reason },
-              count: null,
-            };
+            throw new RateDataUnavailableError(label, {
+              message: parsed.reason,
+            });
           }
           if (parsed.error) {
             if (
@@ -3811,18 +3894,29 @@ export async function getMasterProductReviewStarCounts(
             ) {
               return { data: [], error: null, count: 0 };
             }
-            return {
-              data: null,
-              error: parsed.error as { message: string; code?: string },
-              count: null,
-            };
+            const cause = safeItemModelErrorCause(parsed.error);
+            if (parsed.status < 500 && cause.code === 'PGRST103') {
+              return {
+                data: null,
+                error: {
+                  code: 'PGRST103',
+                  message: cause.message ?? 'Requested range not satisfiable',
+                },
+                count: null,
+              };
+            }
+            throw new RateDataUnavailableError(
+              label,
+              parsed.error as { message?: string } | null
+            );
           }
-          if (parsed.status >= 500) {
-            return {
-              data: null,
-              error: { message: `HTTP ${parsed.status}` },
-              count: null,
-            };
+          if (parsed.status >= 500 || !safeIsArray(parsed.data)) {
+            throw new RateDataUnavailableError(label, {
+              message:
+                parsed.status >= 500
+                  ? `HTTP ${parsed.status}`
+                  : 'Unexpected non-array review star counts payload',
+            });
           }
           return rawRes as {
             data: RawReviewStarCountRow[] | null;
@@ -8420,11 +8514,24 @@ function throwIfItemSchemaMissing<
           safeItemModelErrorCause(parsed.error)
         );
       }
-      return result;
+      const cause = safeItemModelErrorCause(parsed.error);
+      if (parsed.status < 500 && cause.code === 'PGRST103') {
+        return {
+          data: null,
+          error: {
+            code: 'PGRST103',
+            message: cause.message ?? 'Requested range not satisfiable',
+          },
+        } as unknown as R;
+      }
+      throw itemReadError(what, parsed.error, parsed.rawStatus);
     }
-    if (parsed.status >= 500) {
+    if (parsed.status >= 500 || !safeIsArray(parsed.data)) {
       throw new RateDataUnavailableError(what, {
-        message: `HTTP ${parsed.status}`,
+        message:
+          parsed.status >= 500
+            ? `HTTP ${parsed.status}`
+            : 'Unexpected non-array query response',
       });
     }
     return result;
@@ -8627,14 +8734,15 @@ export async function getItemByPreviousSlug(
     });
     throw itemReadError('item', parsed.error, parsed.rawStatus);
   }
-  if (parsed.status >= 500) {
+  if (parsed.status >= 500 || !safeIsArray(parsed.data)) {
     throw new RateDataUnavailableError('item', {
-      message: `HTTP ${parsed.status}`,
+      message:
+        parsed.status >= 500
+          ? `HTTP ${parsed.status}`
+          : 'Unexpected non-array item lookup payload',
     });
   }
-  const item = mapItemRow(
-    (safeIsArray(parsed.data) ? (parsed.data as unknown[]) : [])[0]
-  );
+  const item = mapItemRow((parsed.data as unknown[])[0]);
   // The target must render: an Item with no published variant is a 404 page.
   if (!item || item.slug === clean) return null;
   return (await getItemVariants(item.id)).length > 0 ? item : null;
@@ -9221,9 +9329,12 @@ export async function listItems(params: ItemListParams): Promise<RateItem[]> {
     });
     throw itemReadError('items', parsed.error, parsed.rawStatus);
   }
-  if (parsed.status >= 500) {
+  if (parsed.status >= 500 || !safeIsArray(parsed.data)) {
     throw new RateDataUnavailableError('items', {
-      message: `HTTP ${parsed.status}`,
+      message:
+        parsed.status >= 500
+          ? `HTTP ${parsed.status}`
+          : 'Unexpected non-array items list payload',
     });
   }
   return denseArrayValues<unknown>(parsed.data)
@@ -9665,15 +9776,16 @@ export async function getMasterProductExpertCitations(params: {
       parsed.error as { message?: string } | null
     );
   }
-  if (parsed.status >= 500) {
+  if (parsed.status >= 500 || !safeIsArray(parsed.data)) {
     throw new RateDataUnavailableError('expert citations', {
-      message: `HTTP ${parsed.status}`,
+      message:
+        parsed.status >= 500
+          ? `HTTP ${parsed.status}`
+          : 'Unexpected non-array expert citations payload',
     });
   }
 
-  return normalizeExpertCitationRows(
-    safeIsArray(parsed.data) ? (parsed.data as unknown[]) : []
-  );
+  return normalizeExpertCitationRows(parsed.data as unknown[]);
 }
 
 const EXPERT_ORIGIN_BATCH_CHUNK_SIZE = 100;
@@ -9861,18 +9973,17 @@ export async function resolveExpertScoreOriginsBatch(params: {
                 parsed.error as { message?: string } | null
               );
             }
-            if (parsed.status >= 500) {
+            if (parsed.status >= 500 || !safeIsArray(parsed.data)) {
               throw new RateDataUnavailableError('expert citation provenance', {
-                message: `HTTP ${parsed.status}`,
+                message:
+                  parsed.status >= 500
+                    ? `HTTP ${parsed.status}`
+                    : 'Unexpected non-array expert citation provenance payload',
               });
             }
 
             collectRows(parsed.data);
-            if (
-              !supportsRange ||
-              !safeIsArray(parsed.data) ||
-              parsed.data.length < pageSize
-            ) {
+            if (!supportsRange || parsed.data.length < pageSize) {
               break;
             }
           }

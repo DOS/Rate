@@ -29,6 +29,7 @@ import {
   withRateDataCache,
 } from '../server/rate/cache-tags';
 import {
+  RateDataUnavailableError,
   getMasterProductCategorySlug,
   getMasterProductHref,
   getRateClient,
@@ -2051,6 +2052,7 @@ export async function lookupMasterProductByGtin(
     };
   }
 
+  let alreadyClassifiedAsOutage = false;
   try {
     const idRawRes: unknown = await client
       .from('product_identifiers')
@@ -2064,7 +2066,10 @@ export async function lookupMasterProductByGtin(
 
     const idParsed = parseQueryEnvelope(idRawRes);
     if (!idParsed.ok) {
-      throw new Error(idParsed.reason);
+      alreadyClassifiedAsOutage = true;
+      throw new RateDataUnavailableError('product_identifiers', {
+        message: idParsed.reason,
+      });
     }
     if (idParsed.error) {
       if (isOriginSchemaMissingError(idParsed.error, idParsed.rawStatus)) {
@@ -2081,14 +2086,22 @@ export async function lookupMasterProductByGtin(
           match: null,
         };
       }
+      alreadyClassifiedAsOutage = true;
+      if (idParsed.status >= 500) {
+        throw new RateDataUnavailableError('product_identifiers', {
+          message: `HTTP ${idParsed.status}`,
+        });
+      }
       throw idParsed.error;
     }
     if (idParsed.status >= 500 || !safeIsArray(idParsed.data)) {
-      throw new Error(
-        idParsed.status >= 500
-          ? `product_identifiers HTTP ${idParsed.status}`
-          : 'Unexpected non-array product_identifiers payload'
-      );
+      alreadyClassifiedAsOutage = true;
+      throw new RateDataUnavailableError('product_identifiers', {
+        message:
+          idParsed.status >= 500
+            ? `HTTP ${idParsed.status}`
+            : 'Unexpected non-array product_identifiers payload',
+      });
     }
 
     const rankedCandidates: RankedIdentifierLookupCandidate[] = [];
@@ -2132,17 +2145,28 @@ export async function lookupMasterProductByGtin(
 
     const mpParsed = parseQueryEnvelope(mpRawRes);
     if (!mpParsed.ok) {
-      throw new Error(mpParsed.reason);
+      alreadyClassifiedAsOutage = true;
+      throw new RateDataUnavailableError('master_products', {
+        message: mpParsed.reason,
+      });
     }
     if (mpParsed.error) {
+      alreadyClassifiedAsOutage = true;
+      if (mpParsed.status >= 500) {
+        throw new RateDataUnavailableError('master_products', {
+          message: `HTTP ${mpParsed.status}`,
+        });
+      }
       throw mpParsed.error;
     }
     if (mpParsed.status >= 500 || !safeIsArray(mpParsed.data)) {
-      throw new Error(
-        mpParsed.status >= 500
-          ? `master_products HTTP ${mpParsed.status}`
-          : 'Unexpected non-array master_products payload'
-      );
+      alreadyClassifiedAsOutage = true;
+      throw new RateDataUnavailableError('master_products', {
+        message:
+          mpParsed.status >= 500
+            ? `HTTP ${mpParsed.status}`
+            : 'Unexpected non-array master_products payload',
+      });
     }
 
     const publishedById = new Map<string, MasterProduct>();
@@ -2438,7 +2462,7 @@ export async function lookupMasterProductByGtin(
       },
     };
   } catch (error) {
-    if (isOriginSchemaMissingError(error)) {
+    if (!alreadyClassifiedAsOutage && isOriginSchemaMissingError(error)) {
       markOriginSchemaMissing();
       log.warn('lookupMasterProductByGtin origin schema unavailable', {
         gtinKind: validated.kind,

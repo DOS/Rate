@@ -8,6 +8,7 @@ import {
 import {
   getProductOriginProfileResult,
   isOriginSchemaMissingError,
+  lookupMasterProductByGtin,
   resetOriginSchemaCacheForTests,
 } from '@/lib/product-origin-profile';
 import {
@@ -817,6 +818,60 @@ describe('rate-api social, place photos, direct reviews, and item model outage c
         );
       }
     );
+
+    // 3. Paged reads (throwIfItemSchemaMissing + fetchAllRows) fail closed on Error instances, 503+PGRST103, and non-array data
+    for (const tc of [
+      {
+        label: 'Error instance error payload',
+        res: () => ({
+          data: null,
+          error: new Error('connection reset by peer'),
+        }),
+      },
+      {
+        label: '503 with PGRST103',
+        res: () => ({
+          data: null,
+          error: { code: 'PGRST103', message: 'range' },
+          status: 503,
+        }),
+      },
+      {
+        label: 'non-array data with null error',
+        res: () => ({ data: null, error: null, status: 200 }),
+      },
+    ]) {
+      await withMockRateClient(
+        createEnvelopeMockClient({
+          tables: { master_products: tc.res },
+        }),
+        async () => {
+          await assert.rejects(
+            () => getItemVariants(UUID_A),
+            RateDataUnavailableError,
+            `getItemVariants must fail closed on ${tc.label}`
+          );
+        }
+      );
+    }
+
+    // 4. Listing half of getMasterProductReviewStarCounts fails closed on error-less 503
+    await withMockRateClient(
+      createEnvelopeMockClient({
+        tables: {
+          products: () => ({ data: [{ id: UUID_B }], error: null }),
+          master_products: () => ({ data: null, error: null }),
+          reviews: () => ({ data: [], error: null, status: 503 }),
+        },
+      }),
+      async () => {
+        await assert.rejects(
+          () => getMasterProductReviewStarCounts(UUID_A),
+          RateDataUnavailableError,
+          'getMasterProductReviewStarCounts listing read must throw on error-less 503'
+        );
+      }
+    );
   });
 });
 
@@ -995,5 +1050,149 @@ describe('product-origin-profile outage classifiers and non-cacheable 5xx guards
       assert.equal(res.profile.schemaReady, true);
       assert.equal(healthyCached, true);
     });
+  });
+
+  it('lookupMasterProductByGtin fails closed on 503+PGRST205 without poisoning origin missing-schema TTL cache', async () => {
+    const validEan13 = '8934563138165';
+
+    // 1. product_identifiers 503 with PGRST205 must reject and NOT arm 60s missing-schema TTL
+    resetOriginSchemaCacheForTests();
+    await assert.rejects(
+      () =>
+        lookupMasterProductByGtin(validEan13, {
+          client: createEnvelopeMockClient({
+            tables: {
+              product_identifiers: () => ({
+                data: null,
+                error: { code: 'PGRST205', message: 'table missing' },
+                status: 503,
+              }),
+            },
+          }),
+        }),
+      RateDataUnavailableError
+    );
+
+    // Verify the 60s missing-schema TTL was NOT poisoned
+    const afterIdOutage = await getProductOriginProfileResult({
+      masterProductId: UUID_A,
+      client: createEnvelopeMockClient({}),
+    });
+    assert.equal(afterIdOutage.degraded, false);
+    assert.equal(afterIdOutage.profile.schemaReady, true);
+
+    // 2. master_products 503 with PGRST205 must reject and NOT arm 60s missing-schema TTL
+    resetOriginSchemaCacheForTests();
+    await assert.rejects(
+      () =>
+        lookupMasterProductByGtin(validEan13, {
+          client: createEnvelopeMockClient({
+            tables: {
+              product_identifiers: () => ({
+                data: [
+                  {
+                    id: UUID_B,
+                    master_product_id: UUID_A,
+                    item_id: null,
+                    identifier_type: 'ean13',
+                    identifier_value: validEan13,
+                    normalized_value: validEan13,
+                    market_code: null,
+                    gs1_prefix_country: 'VN',
+                    country_of_origin: 'VN',
+                    authorized_distributor: null,
+                    provenance: 'brand_official',
+                    source_url: null,
+                    verified_at: null,
+                    created_at: '2026-12-01T00:00:00Z',
+                  },
+                ],
+                error: null,
+              }),
+              master_products: () => ({
+                data: null,
+                error: { code: 'PGRST205', message: 'table missing' },
+                status: 503,
+              }),
+            },
+          }),
+        }),
+      RateDataUnavailableError
+    );
+
+    const afterMpOutage = await getProductOriginProfileResult({
+      masterProductId: UUID_A,
+      client: createEnvelopeMockClient({}),
+    });
+    assert.equal(afterMpOutage.degraded, false);
+    assert.equal(afterMpOutage.profile.schemaReady, true);
+
+    // 3. Error-less 503 on optional certifications marks lookup non-cacheable via onCacheability(false)
+    resetOriginSchemaCacheForTests();
+    let reportedCacheable: boolean | null = null;
+    const lookupRes = await lookupMasterProductByGtin(validEan13, {
+      onCacheability: (cacheable) => {
+        reportedCacheable = cacheable;
+      },
+      client: createEnvelopeMockClient({
+        tables: {
+          product_identifiers: () => ({
+            data: [
+              {
+                id: UUID_B,
+                master_product_id: UUID_A,
+                item_id: null,
+                identifier_type: 'ean13',
+                identifier_value: validEan13,
+                normalized_value: validEan13,
+                market_code: null,
+                gs1_prefix_country: 'VN',
+                country_of_origin: 'VN',
+                authorized_distributor: null,
+                provenance: 'brand_official',
+                source_url: null,
+                verified_at: null,
+                created_at: '2026-12-01T00:00:00Z',
+              },
+            ],
+            error: null,
+          }),
+          master_products: () => ({
+            data: [
+              {
+                id: UUID_A,
+                slug: 'test-product',
+                name: 'Test Product',
+                brand: 'TestBrand',
+                model: 'M1',
+                category_id: null,
+                status: 'published',
+                thumbnail: null,
+                images: [],
+                rating_score: 4.5,
+                user_rating_weighted: 4.5,
+                average_rating: 4.5,
+                expert_rating: null,
+                total_reviews: 10,
+                authentic_review_count: 10,
+                min_price: 100000,
+                merchant_count: 1,
+                metadata: {},
+                specifications: { category_slug: 'smartphones' },
+              },
+            ],
+            error: null,
+          }),
+          product_certifications: () => ({
+            data: [],
+            error: null,
+            status: 503,
+          }),
+        },
+      }),
+    });
+    assert.ok(lookupRes);
+    assert.equal(lookupRes.matched, true);
+    assert.equal(reportedCacheable, false);
   });
 });
