@@ -18,19 +18,55 @@
  * - Zero wallets, zero gas, zero PII.
  */
 
-export type Hex32 = `0x${string}`;
-export type HexAddress = `0x${string}`;
-export type HexBytes2 = `0x${string}`;
-export type DosChainNetworkName = 'mainnet' | 'testnet';
-export type DosChainId = 7979 | 3939;
+import {
+  DOS_CHAIN_MAINNET_PUBLIC_META,
+  DOS_CHAIN_TESTNET_PUBLIC_META,
+  DOS_CHAIN_VERIFY_LABEL_SUFFIXES,
+  PRODUCT_ATTESTATION_REVOCATION_REASONS,
+  PRODUCT_ATTESTATION_STATUSES,
+  buildDosChainAttestationUrl,
+  buildDosChainTxUrl,
+  buildDosChainVerifyLabels,
+  cleanOptionalTimestamp,
+  getDosChainNetworkFromChainId,
+  normalizeHex32,
+  normalizeProductAttestationSummary,
+  truncateHexMiddle,
+  type DosChainId,
+  type DosChainNetworkName,
+  type DosChainOriginVerifyLabels,
+  type Hex32,
+  type HexAddress,
+  type HexBytes2,
+  type OriginVerifierTier,
+  type ProductAttestationRevocationReason,
+  type ProductAttestationStatus,
+  type ProductAttestationSummary,
+} from './product-origin-verify-meta';
 
-/**
- * EAS verifierTier scale for `rate.product.origin.v1`:
- * - `1`: Matched against Vietnam regulatory authority registry (`authority_matched`)
- * - `2`: Attested by verified brand/distributor via DOS.Me OrgVerify (`brand_attested`)
- * - `3`: Matched against both authority registry and verified brand/distributor
- */
-export type OriginVerifierTier = 1 | 2 | 3;
+export {
+  DOS_CHAIN_VERIFY_LABEL_SUFFIXES,
+  PRODUCT_ATTESTATION_REVOCATION_REASONS,
+  PRODUCT_ATTESTATION_STATUSES,
+  buildDosChainAttestationUrl,
+  buildDosChainTxUrl,
+  buildDosChainVerifyLabels,
+  cleanOptionalTimestamp,
+  getDosChainNetworkFromChainId,
+  normalizeHex32,
+  normalizeProductAttestationSummary,
+  truncateHexMiddle,
+  type DosChainId,
+  type DosChainNetworkName,
+  type DosChainOriginVerifyLabels,
+  type Hex32,
+  type HexAddress,
+  type HexBytes2,
+  type OriginVerifierTier,
+  type ProductAttestationRevocationReason,
+  type ProductAttestationStatus,
+  type ProductAttestationSummary,
+};
 
 export const RATE_PRODUCT_ORIGIN_SCHEMA_NAME =
   'rate.product.origin.v1' as const;
@@ -42,39 +78,6 @@ export const MASTER_PRODUCT_HASH_PREFIX = 'RATE_PRODUCT_V1:' as const;
 export const ISSUER_ORG_HASH_PREFIX = 'DOS_ORG_V1:' as const;
 
 export const DOS_CHAIN_VERIFY_ORIGIN = 'https://doschain.com' as const;
-
-export const PRODUCT_ATTESTATION_STATUSES = [
-  'active',
-  'superseded',
-  'regulatory_revoked',
-  'expired',
-] as const;
-
-export type ProductAttestationStatus =
-  (typeof PRODUCT_ATTESTATION_STATUSES)[number];
-
-export const PRODUCT_ATTESTATION_REVOCATION_REASONS = [
-  'superseded',
-  'regulatory_revoked',
-] as const;
-
-export type ProductAttestationRevocationReason =
-  (typeof PRODUCT_ATTESTATION_REVOCATION_REASONS)[number];
-
-export interface ProductAttestationSummary {
-  readonly attestationUid: Hex32;
-  readonly chainId: DosChainId;
-  readonly schemaUid: Hex32;
-  readonly evidenceBundleHash: Hex32;
-  readonly txHash: Hex32;
-  readonly verifierTier: OriginVerifierTier;
-  readonly activeCertCount: number;
-  readonly status: ProductAttestationStatus;
-  readonly revokedAt: string | null;
-  readonly revocationReason: ProductAttestationRevocationReason | null;
-  readonly supersededByUid: Hex32 | null;
-  readonly expiresAt: string | null;
-}
 
 export interface DosChainContractAddresses {
   readonly EAS: HexAddress;
@@ -108,16 +111,12 @@ export interface DosChainNetworkConfig {
  * `DOS.Me/apps/api/src/modules/attestation/constants/index.ts`.
  */
 export const DOS_CHAIN_MAINNET_CONFIG: DosChainNetworkConfig = {
-  network: 'mainnet',
-  label: 'DOS Chain Mainnet',
-  chainId: 7979,
+  ...DOS_CHAIN_MAINNET_PUBLIC_META,
   caip2: 'eip155:7979',
   genesisHash:
     '0x3b5fbd6089c79e21843f16384316ad75de4951f8bb2d0f26e3ce12e984e2e82b',
   rpcUrl: 'https://main.doschain.com',
-  explorerUrl: 'https://doscan.io',
   verifyApiUrl: 'https://doschain.com/api/v1/attestation',
-  attestationExplorerBaseUrl: 'https://doschain.com/attestation',
   contracts: {
     EAS: '0x79799066b2b5072E4B154Bedde14Dbc22caa0EA5',
     SchemaRegistry: '0x7979E91c465d3dde4faA7a6601b5b2c1C66c9999',
@@ -140,17 +139,13 @@ export const DOS_CHAIN_MAINNET_CONFIG: DosChainNetworkConfig = {
  * `DOS.Me/apps/api/src/modules/attestation/constants/index.ts`.
  */
 export const DOS_CHAIN_TESTNET_CONFIG: DosChainNetworkConfig = {
-  network: 'testnet',
-  label: 'DOS Chain Testnet',
-  chainId: 3939,
+  ...DOS_CHAIN_TESTNET_PUBLIC_META,
   caip2: 'eip155:3939',
   genesisHash:
     '0x36f98b2e8b3084d57efc46622a065c2a96ed51aca86ac229bce998be6b8abd2c',
   rpcUrl:
     'https://test.doschain.com/ext/bc/JASJZyVTWR7aviy4eY5yE8AVfdXtH33c1AinvzhLcVBARhcm9/rpc',
-  explorerUrl: 'https://test.doscan.io',
   verifyApiUrl: 'https://doschain.com/api/v1/attestation',
-  attestationExplorerBaseUrl: 'https://doschain.com/attestation',
   contracts: {
     EAS: '0x393914754BfE6f08915eB4ec5321ADBD5Cff0EA5',
     SchemaRegistry: '0x39396aB64CFC0434C8C75043c2223609e5895C4e',
@@ -190,16 +185,7 @@ export function getDosChainConfig(
   );
 }
 
-export function getDosChainNetworkFromChainId(
-  chainId: unknown
-): DosChainNetworkName | null {
-  if (chainId === 7979) return 'mainnet';
-  if (chainId === 3939) return 'testnet';
-  return null;
-}
-
 const ATTESTATION_UID_PARAM_RE = /^(0x[0-9a-fA-F]{64})(?:\.json)?$/;
-const HEX32_RE = /^0x[0-9a-fA-F]{64}$/;
 const HEX_BYTES2_RE = /^0x([0-9a-fA-F]{2})([0-9a-fA-F]{2})$/;
 const ISO2_COUNTRY_RE = /^[A-Za-z]{2}$/;
 const UUID_RE =
@@ -207,23 +193,11 @@ const UUID_RE =
 const GTIN14_DIGITS_RE = /^\d{14}$/;
 const LONE_SURROGATE_RE =
   /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
-const CONTROL_CHARS_RE = /\p{Cc}/u;
-
-const ATTESTATION_STATUS_SET: ReadonlySet<string> = new Set(
-  PRODUCT_ATTESTATION_STATUSES
-);
-const REVOCATION_REASON_SET: ReadonlySet<string> = new Set(
-  PRODUCT_ATTESTATION_REVOCATION_REASONS
-);
 
 const DEFAULT_VERIFY_TIMEOUT_MS = 10_000;
 const DEFAULT_LOOKUP_REFRESH_TIMEOUT_MS = 4_000;
 const MAX_EVIDENCE_BYTES = 512 * 1024;
-// Upper bound for unix-second timestamps (~year 5138) so 13-digit millisecond
-// values are never misparsed as far-future seconds and allowed to bypass expiry.
-const MAX_UNIX_SECONDS_FOR_DATE = 100_000_000_000;
 const PURE_DIGITS_RE = /^\d+$/;
-const SIGNED_INTEGER_RE = /^-?\d+$/;
 const utf8Encoder = new TextEncoder();
 
 export function parseOriginEvidenceUidParam(rawUid: unknown): Hex32 | null {
@@ -231,18 +205,6 @@ export function parseOriginEvidenceUidParam(rawUid: unknown): Hex32 | null {
   const match = ATTESTATION_UID_PARAM_RE.exec(rawUid);
   if (!match || !match[1]) return null;
   return match[1].toLowerCase() as Hex32;
-}
-
-export function normalizeHex32(raw: unknown): Hex32 | null {
-  if (typeof raw !== 'string') return null;
-  const trimmed = raw.trim();
-  if (!HEX32_RE.test(trimmed)) return null;
-  return trimmed.toLowerCase() as Hex32;
-}
-
-export function truncateHexMiddle(hex: string, head = 10, tail = 8): string {
-  if (hex.length <= head + tail + 3) return hex;
-  return `${hex.slice(0, head)}...${hex.slice(-tail)}`;
 }
 
 export function buildOriginEvidencePath(
@@ -277,34 +239,6 @@ export function buildDosChainVerifyApiUrl(
   url.searchParams.set('uid', normalized);
   url.searchParams.set('network', cfg.network);
   return url.toString();
-}
-
-export function buildDosChainAttestationUrl(
-  uid: Hex32,
-  network: DosChainNetworkName = 'mainnet'
-): string {
-  const normalized = normalizeHex32(uid);
-  if (!normalized) {
-    throw new Error(
-      'Attestation UID must be a 32-byte 0x-prefixed hex string.'
-    );
-  }
-  const cfg = getDosChainConfig(network);
-  return `${cfg.attestationExplorerBaseUrl}/${normalized}`;
-}
-
-export function buildDosChainTxUrl(
-  txHash: Hex32,
-  network: DosChainNetworkName = 'mainnet'
-): string {
-  const normalized = normalizeHex32(txHash);
-  if (!normalized) {
-    throw new Error(
-      'Transaction hash must be a 32-byte 0x-prefixed hex string.'
-    );
-  }
-  const cfg = getDosChainConfig(network);
-  return `${cfg.explorerUrl}/tx/${normalized}`;
 }
 
 // =============================================================================
@@ -499,60 +433,6 @@ function isEmptyOrZeroSentinelTimestamp(value: unknown): boolean {
   return false;
 }
 
-/**
- * Parses an optional ISO-8601 timestamp or native EAS `uint64` unix-second
- * timestamp (number or numeric string).
- *
- * - Treats `0`, `"0"`, negative numbers, and invalid/out-of-range values as
- *   `null` (EAS uses `0` as the sentinel for "no expiration" / "not revoked").
- * - Converts positive unix-second integers via `* 1000` into canonical ISO-8601
- *   UTC strings.
- */
-export function cleanOptionalTimestamp(value: unknown): string | null {
-  if (typeof value === 'number') {
-    if (
-      !Number.isSafeInteger(value) ||
-      value <= 0 ||
-      value > MAX_UNIX_SECONDS_FOR_DATE
-    ) {
-      return null;
-    }
-    const date = new Date(value * 1000);
-    return Number.isFinite(date.getTime()) ? date.toISOString() : null;
-  }
-  if (typeof value !== 'string') return null;
-  const trimmed = value.trim();
-  if (
-    !trimmed ||
-    trimmed.length > 64 ||
-    CONTROL_CHARS_RE.test(trimmed) ||
-    LONE_SURROGATE_RE.test(trimmed)
-  ) {
-    return null;
-  }
-  if (SIGNED_INTEGER_RE.test(trimmed)) {
-    if (trimmed.startsWith('-') || /^0+$/.test(trimmed)) {
-      return null;
-    }
-    if (trimmed.length > 11) {
-      return null;
-    }
-    const seconds = Number(trimmed);
-    if (
-      !Number.isSafeInteger(seconds) ||
-      seconds <= 0 ||
-      seconds > MAX_UNIX_SECONDS_FOR_DATE
-    ) {
-      return null;
-    }
-    const date = new Date(seconds * 1000);
-    return Number.isFinite(date.getTime()) ? date.toISOString() : null;
-  }
-  const parsed = Date.parse(trimmed);
-  if (!Number.isFinite(parsed) || parsed <= 0) return null;
-  return trimmed;
-}
-
 function parseSmallIntRange(
   value: unknown,
   min: number,
@@ -570,108 +450,6 @@ function parseSmallIntRange(
     return parsed;
   }
   return null;
-}
-
-/**
- * Defensively validates and normalizes a non-PII `ProductAttestationSummary`
- * from either snake_case DB rows (`rate.product_attestations`) or camelCase
- * API JSON (`/api/v1/rate/origin-lookup`). Returns `null` on malformed records.
- */
-export function normalizeProductAttestationSummary(
-  raw: unknown,
-  nowMs: number = Date.now()
-): ProductAttestationSummary | null {
-  if (!isPlainObject(raw)) return null;
-
-  const attestationUid = normalizeHex32(
-    readOwn(raw, 'attestationUid') ?? readOwn(raw, 'attestation_uid')
-  );
-  const rawChainId = readOwn(raw, 'chainId') ?? readOwn(raw, 'chain_id');
-  const chainId =
-    rawChainId === 7979 || rawChainId === '7979'
-      ? 7979
-      : rawChainId === 3939 || rawChainId === '3939'
-        ? 3939
-        : null;
-  const schemaUid = normalizeHex32(
-    readOwn(raw, 'schemaUid') ?? readOwn(raw, 'schema_uid')
-  );
-  const evidenceBundleHash = normalizeHex32(
-    readOwn(raw, 'evidenceBundleHash') ?? readOwn(raw, 'evidence_bundle_hash')
-  );
-  const txHash = normalizeHex32(
-    readOwn(raw, 'txHash') ?? readOwn(raw, 'tx_hash')
-  );
-  const verifierTier = parseSmallIntRange(
-    readOwn(raw, 'verifierTier') ?? readOwn(raw, 'verifier_tier'),
-    1,
-    3
-  ) as OriginVerifierTier | null;
-  // Mirrors DB CHECK (active_cert_count >= 1 AND active_cert_count <= 255)
-  // and buildOriginAttestationPayload() write-time invariant.
-  const activeCertCount = parseSmallIntRange(
-    readOwn(raw, 'activeCertCount') ?? readOwn(raw, 'active_cert_count'),
-    1,
-    255
-  );
-
-  const rawStatus = readOwn(raw, 'status');
-  const statusStr =
-    typeof rawStatus === 'string' ? rawStatus.trim().toLowerCase() : '';
-  if (
-    !attestationUid ||
-    chainId === null ||
-    !schemaUid ||
-    !evidenceBundleHash ||
-    !txHash ||
-    verifierTier === null ||
-    activeCertCount === null ||
-    !ATTESTATION_STATUS_SET.has(statusStr)
-  ) {
-    return null;
-  }
-
-  const revokedAt = cleanOptionalTimestamp(
-    readOwn(raw, 'revokedAt') ?? readOwn(raw, 'revoked_at')
-  );
-  const rawReason =
-    readOwn(raw, 'revocationReason') ?? readOwn(raw, 'revocation_reason');
-  const reasonStr =
-    typeof rawReason === 'string' ? rawReason.trim().toLowerCase() : '';
-  const revocationReason: ProductAttestationRevocationReason | null =
-    REVOCATION_REASON_SET.has(reasonStr)
-      ? (reasonStr as ProductAttestationRevocationReason)
-      : null;
-
-  const supersededByUid = normalizeHex32(
-    readOwn(raw, 'supersededByUid') ?? readOwn(raw, 'superseded_by_uid')
-  );
-  const expiresAt = cleanOptionalTimestamp(
-    readOwn(raw, 'expiresAt') ?? readOwn(raw, 'expires_at')
-  );
-
-  let status = statusStr as ProductAttestationStatus;
-  if (status === 'active' && expiresAt !== null) {
-    const expMs = Date.parse(expiresAt);
-    if (Number.isFinite(expMs) && expMs <= nowMs) {
-      status = 'expired';
-    }
-  }
-
-  return {
-    attestationUid,
-    chainId,
-    schemaUid,
-    evidenceBundleHash,
-    txHash,
-    verifierTier,
-    activeCertCount,
-    status,
-    revokedAt,
-    revocationReason,
-    supersededByUid,
-    expiresAt,
-  };
 }
 
 // =============================================================================
@@ -2073,159 +1851,4 @@ export async function refreshAttestationSummaryFromOriginLookup(
     clearTimeout(timer);
     externalSignal?.removeEventListener('abort', onExternalAbort);
   }
-}
-
-// =============================================================================
-// Shared UI Labels Contract (Server + Client safe)
-// =============================================================================
-
-export interface DosChainOriginVerifyLabels {
-  readonly badgeActive: string;
-  readonly badgeRevoked: string;
-  readonly badgeSuperseded: string;
-  readonly badgeExpired: string;
-  readonly verifyBtn: string;
-  readonly verifyAgainBtn: string;
-  readonly zeroGasHint: string;
-  readonly tier1: string;
-  readonly tier2: string;
-  readonly tier3: string;
-  readonly drawerTitle: string;
-  readonly drawerSubtitle: string;
-  readonly closeBtn: string;
-  readonly verifying: string;
-  readonly resultVerifiedTitle: string;
-  readonly resultVerifiedDesc: string;
-  readonly resultRevokedTitle: string;
-  readonly resultRevokedDesc: string;
-  readonly resultSupersededTitle: string;
-  readonly resultSupersededDesc: string;
-  readonly resultExpiredTitle: string;
-  readonly resultExpiredDesc: string;
-  readonly resultMismatchTitle: string;
-  readonly resultMismatchDesc: string;
-  readonly resultUnavailableTitle: string;
-  readonly resultUnavailableDesc: string;
-  readonly resultRateLimitedTitle: string;
-  readonly resultRateLimitedDesc: string;
-  readonly fieldNetwork: string;
-  readonly fieldUid: string;
-  readonly fieldLocalSha256: string;
-  readonly fieldOnChainHash: string;
-  readonly fieldAttester: string;
-  readonly fieldSchemaUid: string;
-  readonly fieldGtin14: string;
-  readonly fieldOriginCountry: string;
-  readonly fieldCertCount: string;
-  readonly fieldExpiresAt: string;
-  readonly fieldRevokedAt: string;
-  readonly fieldSupersededBy: string;
-  readonly fieldFailureCode: string;
-  readonly linkDosChain: string;
-  readonly linkDoscanTx: string;
-  readonly linkEvidenceJson: string;
-  readonly honestyNote: string;
-}
-
-export const DOS_CHAIN_VERIFY_LABEL_SUFFIXES = [
-  'BadgeActive',
-  'BadgeRevoked',
-  'BadgeSuperseded',
-  'BadgeExpired',
-  'VerifyBtn',
-  'VerifyAgainBtn',
-  'ZeroGasHint',
-  'Tier1',
-  'Tier2',
-  'Tier3',
-  'DrawerTitle',
-  'DrawerSubtitle',
-  'CloseBtn',
-  'Verifying',
-  'ResultVerifiedTitle',
-  'ResultVerifiedDesc',
-  'ResultRevokedTitle',
-  'ResultRevokedDesc',
-  'ResultSupersededTitle',
-  'ResultSupersededDesc',
-  'ResultExpiredTitle',
-  'ResultExpiredDesc',
-  'ResultMismatchTitle',
-  'ResultMismatchDesc',
-  'ResultUnavailableTitle',
-  'ResultUnavailableDesc',
-  'ResultRateLimitedTitle',
-  'ResultRateLimitedDesc',
-  'FieldNetwork',
-  'FieldUid',
-  'FieldLocalSha256',
-  'FieldOnChainHash',
-  'FieldAttester',
-  'FieldSchemaUid',
-  'FieldGtin14',
-  'FieldOriginCountry',
-  'FieldCertCount',
-  'FieldExpiresAt',
-  'FieldRevokedAt',
-  'FieldSupersededBy',
-  'FieldFailureCode',
-  'LinkDosChain',
-  'LinkDoscanTx',
-  'LinkEvidenceJson',
-  'HonestyNote',
-] as const;
-
-export function buildDosChainVerifyLabels(
-  t: (key: string) => string,
-  prefix: string
-): DosChainOriginVerifyLabels {
-  const k = (suffix: (typeof DOS_CHAIN_VERIFY_LABEL_SUFFIXES)[number]) =>
-    t(`${prefix}${suffix}`);
-  return {
-    badgeActive: k('BadgeActive'),
-    badgeRevoked: k('BadgeRevoked'),
-    badgeSuperseded: k('BadgeSuperseded'),
-    badgeExpired: k('BadgeExpired'),
-    verifyBtn: k('VerifyBtn'),
-    verifyAgainBtn: k('VerifyAgainBtn'),
-    zeroGasHint: k('ZeroGasHint'),
-    tier1: k('Tier1'),
-    tier2: k('Tier2'),
-    tier3: k('Tier3'),
-    drawerTitle: k('DrawerTitle'),
-    drawerSubtitle: k('DrawerSubtitle'),
-    closeBtn: k('CloseBtn'),
-    verifying: k('Verifying'),
-    resultVerifiedTitle: k('ResultVerifiedTitle'),
-    resultVerifiedDesc: k('ResultVerifiedDesc'),
-    resultRevokedTitle: k('ResultRevokedTitle'),
-    resultRevokedDesc: k('ResultRevokedDesc'),
-    resultSupersededTitle: k('ResultSupersededTitle'),
-    resultSupersededDesc: k('ResultSupersededDesc'),
-    resultExpiredTitle: k('ResultExpiredTitle'),
-    resultExpiredDesc: k('ResultExpiredDesc'),
-    resultMismatchTitle: k('ResultMismatchTitle'),
-    resultMismatchDesc: k('ResultMismatchDesc'),
-    resultUnavailableTitle: k('ResultUnavailableTitle'),
-    resultUnavailableDesc: k('ResultUnavailableDesc'),
-    resultRateLimitedTitle: k('ResultRateLimitedTitle'),
-    resultRateLimitedDesc: k('ResultRateLimitedDesc'),
-    fieldNetwork: k('FieldNetwork'),
-    fieldUid: k('FieldUid'),
-    fieldLocalSha256: k('FieldLocalSha256'),
-    fieldOnChainHash: k('FieldOnChainHash'),
-    fieldAttester: k('FieldAttester'),
-    fieldSchemaUid: k('FieldSchemaUid'),
-    fieldGtin14: k('FieldGtin14'),
-    fieldOriginCountry: k('FieldOriginCountry'),
-    fieldCertCount: k('FieldCertCount'),
-    fieldExpiresAt: k('FieldExpiresAt'),
-    fieldRevokedAt: k('FieldRevokedAt'),
-    fieldSupersededBy: k('FieldSupersededBy'),
-    fieldFailureCode: k('FieldFailureCode'),
-    linkDosChain: k('LinkDosChain'),
-    linkDoscanTx: k('LinkDoscanTx'),
-    linkEvidenceJson: k('LinkEvidenceJson'),
-    honestyNote: k('HonestyNote'),
-  };
 }

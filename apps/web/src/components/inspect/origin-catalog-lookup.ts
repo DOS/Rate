@@ -20,7 +20,7 @@ import type {
 import {
   normalizeProductAttestationSummary,
   type ProductAttestationSummary,
-} from '@/lib/product-origin-verify-client';
+} from '@/lib/product-origin-verify-meta';
 
 const PURE_DIGITS_RE = /^[0-9]+$/;
 const GTIN14_INPUT_RE = /^[0-9][0-9\s-]{13,27}$/;
