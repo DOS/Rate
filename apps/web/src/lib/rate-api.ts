@@ -450,6 +450,11 @@ export function resetRateClientForTests(): void {
   _client = null;
 }
 
+/** Tests only: inject a custom RateSchemaClient to test envelope edge cases. */
+export function setRateClientForTests(client: RateSchemaClient | null): void {
+  _client = client;
+}
+
 /**
  * PostgREST caps every response at the project's max-rows (1000 by default) and
  * silently drops the rest, so unbounded table reads must be paged. Pages advance by
@@ -506,22 +511,42 @@ async function fetchUpToLimitRows<T>(
     const requested = Math.min(safePageSize, remaining);
     const rawResult = await buildPage(from, from + requested - 1);
     const result = isPlainOrDelegatedRecord(rawResult) ? rawResult : null;
+    const rawStatus = result ? safeGetOwn(result, 'status') : undefined;
+    const responseStatus = resolveHttpStatus(rawStatus);
     const rawError = result ? safeGetOwn(result, 'error') : null;
-    const error = isPlainOrDelegatedRecord(rawError)
-      ? ({
-          message:
-            sanitizeBoundedText(safeGetOwn(rawError, 'message'), 500) ||
-            'unknown error',
-          ...(typeof safeGetOwn(rawError, 'code') === 'string'
-            ? { code: sanitizeBoundedText(safeGetOwn(rawError, 'code'), 64) }
-            : {}),
-        } as { message: string; code?: string })
+    const error = rawError
+      ? (() => {
+          const cause = safeItemModelErrorCause(rawError);
+          const fallbackMsg =
+            typeof rawError === 'string'
+              ? sanitizeBoundedText(rawError, 500)
+              : '';
+          return {
+            message:
+              sanitizeBoundedText(cause.message ?? fallbackMsg, 500) ||
+              'unknown error',
+            ...(cause.code
+              ? { code: sanitizeBoundedText(cause.code, 64) }
+              : {}),
+          } as { message: string; code?: string };
+        })()
       : null;
     const rawCount = result ? safeGetOwn(result, 'count') : null;
     const count =
       typeof rawCount === 'number' && Number.isFinite(rawCount)
         ? normalizeZero(rawCount)
         : null;
+    if (responseStatus >= 500) {
+      const outageError = error ?? { message: `HTTP ${responseStatus}` };
+      if (shouldLogFailure) {
+        log.error('paged read failed', {
+          table: safeLabel,
+          row: from,
+          message: outageError.message,
+        });
+      }
+      throw new RateDataUnavailableError(safeLabel, outageError);
+    }
     if (error?.code === 'PGRST103' && from > 0) return rows;
     if (error) {
       if (shouldLogFailure) {
@@ -581,22 +606,42 @@ export async function fetchAllRows<T>(
   for (let from = 0, pages = 0; ;) {
     const rawResult = await buildPage(from, from + safePageSize - 1);
     const result = isPlainOrDelegatedRecord(rawResult) ? rawResult : null;
+    const rawStatus = result ? safeGetOwn(result, 'status') : undefined;
+    const responseStatus = resolveHttpStatus(rawStatus);
     const rawError = result ? safeGetOwn(result, 'error') : null;
-    const error = isPlainOrDelegatedRecord(rawError)
-      ? ({
-          message:
-            sanitizeBoundedText(safeGetOwn(rawError, 'message'), 500) ||
-            'unknown error',
-          ...(typeof safeGetOwn(rawError, 'code') === 'string'
-            ? { code: sanitizeBoundedText(safeGetOwn(rawError, 'code'), 64) }
-            : {}),
-        } as { message: string; code?: string })
+    const error = rawError
+      ? (() => {
+          const cause = safeItemModelErrorCause(rawError);
+          const fallbackMsg =
+            typeof rawError === 'string'
+              ? sanitizeBoundedText(rawError, 500)
+              : '';
+          return {
+            message:
+              sanitizeBoundedText(cause.message ?? fallbackMsg, 500) ||
+              'unknown error',
+            ...(cause.code
+              ? { code: sanitizeBoundedText(cause.code, 64) }
+              : {}),
+          } as { message: string; code?: string };
+        })()
       : null;
     const rawCount = result ? safeGetOwn(result, 'count') : null;
     const count =
       typeof rawCount === 'number' && Number.isFinite(rawCount)
         ? normalizeZero(rawCount)
         : null;
+    if (responseStatus >= 500) {
+      const outageError = error ?? { message: `HTTP ${responseStatus}` };
+      if (shouldLogFailure) {
+        log.error('paged read failed', {
+          table: safeLabel,
+          row: from,
+          message: outageError.message,
+        });
+      }
+      throw new RateDataUnavailableError(safeLabel, outageError);
+    }
     // With a count, PostgREST answers 416 rather than an empty page once the
     // offset is past the end (rows left the filter mid-read): the read ends
     // there, as an empty page would end it.
@@ -2745,36 +2790,144 @@ const PRODUCT_SOCIAL_MISSING_SCHEMA_CODES = new Set([
   '404',
 ]);
 
-function isPermissionDeniedErrorCode(error: unknown): boolean {
-  const code = safeReadErrorField(error, 'code');
-  return typeof code === 'string' && code.trim().toUpperCase() === '42501';
+function tryReadOwnErrorProp(
+  obj: unknown,
+  key: string
+): { ok: true; value: unknown } | { ok: false } {
+  if (!obj || typeof obj !== 'object' || safeIsArray(obj)) {
+    return { ok: false };
+  }
+  try {
+    return {
+      ok: true,
+      value: Object.hasOwn(obj, key)
+        ? (obj as Record<string, unknown>)[key]
+        : undefined,
+    };
+  } catch {
+    return { ok: false };
+  }
 }
 
-function isMissingProductSocialRpcError(
+function resolveHttpStatus(raw: unknown): number {
+  if (typeof raw === 'number') {
+    return Number.isFinite(raw) ? raw : 0;
+  }
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (/^\d{3}$/.test(trimmed)) {
+      return Number(trimmed);
+    }
+  }
+  return 0;
+}
+
+function isRateDataUnavailableErrorLocal(
+  error: unknown
+): error is RateDataUnavailableError {
+  try {
+    if (error instanceof RateDataUnavailableError) return true;
+  } catch {
+    return false;
+  }
+  const nameProp = tryReadOwnErrorProp(error, 'name');
+  return nameProp.ok && nameProp.value === 'RateDataUnavailableError';
+}
+
+function resolveEffectiveErrorStatus(
+  error: unknown,
+  responseStatus?: unknown
+): { ok: true; status: number } | { ok: false } {
+  const statusProp = tryReadOwnErrorProp(error, 'status');
+  if (!statusProp.ok) return { ok: false };
+  const errNum = resolveHttpStatus(statusProp.value);
+  const resNum = resolveHttpStatus(responseStatus);
+  if (errNum >= 500) return { ok: true, status: errNum };
+  if (resNum >= 500) return { ok: true, status: resNum };
+  return { ok: true, status: errNum > 0 ? errNum : resNum };
+}
+
+type ParsedRateQueryEnvelope =
+  | { readonly ok: false; readonly reason: string }
+  | {
+      readonly ok: true;
+      readonly data: unknown;
+      readonly error: unknown;
+      readonly count: unknown;
+      readonly status: number;
+      readonly rawStatus: unknown;
+    };
+
+function parseRateQueryEnvelope(raw: unknown): ParsedRateQueryEnvelope {
+  if (!raw || typeof raw !== 'object' || safeIsArray(raw)) {
+    return { ok: false, reason: 'Malformed query response envelope' };
+  }
+  const statusProp = tryReadOwnErrorProp(raw, 'status');
+  const errorProp = tryReadOwnErrorProp(raw, 'error');
+  const dataProp = tryReadOwnErrorProp(raw, 'data');
+  const countProp = tryReadOwnErrorProp(raw, 'count');
+  if (!statusProp.ok || !errorProp.ok || !dataProp.ok || !countProp.ok) {
+    return { ok: false, reason: 'Unreadable query response envelope' };
+  }
+  let hasKnownField = false;
+  try {
+    hasKnownField =
+      Object.hasOwn(raw, 'data') ||
+      Object.hasOwn(raw, 'error') ||
+      Object.hasOwn(raw, 'count');
+  } catch {
+    return { ok: false, reason: 'Unreadable query response envelope' };
+  }
+  if (!hasKnownField) {
+    return { ok: false, reason: 'Empty query response envelope' };
+  }
+  return {
+    ok: true,
+    data: dataProp.value,
+    error: errorProp.value,
+    count: countProp.value,
+    status: resolveHttpStatus(statusProp.value),
+    rawStatus: statusProp.value,
+  };
+}
+
+function isPermissionDeniedErrorCode(error: unknown): boolean {
+  const codeProp = tryReadOwnErrorProp(error, 'code');
+  return (
+    codeProp.ok &&
+    typeof codeProp.value === 'string' &&
+    codeProp.value.trim().toUpperCase() === '42501'
+  );
+}
+
+export function isMissingProductSocialRpcError(
   error: unknown,
   responseStatus?: unknown
 ): boolean {
-  if (!error || typeof error !== 'object') return false;
-  const record = error as {
-    code?: unknown;
-    status?: unknown;
-    message?: unknown;
-  };
+  if (!error || typeof error !== 'object' || safeIsArray(error)) return false;
+  if (isRateDataUnavailableErrorLocal(error)) return false;
+  const nameProp = tryReadOwnErrorProp(error, 'name');
+  if (!nameProp.ok || nameProp.value === 'RateDataUnavailableError') {
+    return false;
+  }
+  const effective = resolveEffectiveErrorStatus(error, responseStatus);
+  if (!effective.ok || effective.status >= 500) {
+    return false;
+  }
+  const codeProp = tryReadOwnErrorProp(error, 'code');
+  if (!codeProp.ok) return false;
   const rawCode =
-    typeof record.code === 'string' ? record.code.trim().toUpperCase() : '';
+    typeof codeProp.value === 'string'
+      ? codeProp.value.trim().toUpperCase()
+      : '';
   if (rawCode.length > 0) {
     return PRODUCT_SOCIAL_MISSING_SCHEMA_CODES.has(rawCode);
   }
-  const status =
-    typeof record.status === 'number'
-      ? record.status
-      : typeof responseStatus === 'number'
-        ? responseStatus
-        : 0;
-  if (status === 404) return true;
-  if (status >= 500) return false;
+  if (effective.status === 404) return true;
+  const msgProp = tryReadOwnErrorProp(error, 'message');
+  if (!msgProp.ok) return false;
   const message =
-    typeof record.message === 'string' ? record.message.toLowerCase() : '';
+    typeof msgProp.value === 'string' ? msgProp.value.toLowerCase() : '';
   return (
     message.includes('could not find the function') ||
     message.includes('could not find the table') ||
@@ -2807,13 +2960,17 @@ export async function fetchProductSocialSummaryResult(
   }
   try {
     const supabase = getRateClient();
-    const rpcRes = (await supabase.rpc(
+    const rawRes: unknown = await supabase.rpc(
       'get_product_social_summary' as never,
       { p_master_ids: [trimmed] } as never
-    )) as { data: unknown; error: unknown; status?: number | null };
-    if (rpcRes.error) {
-      if (isMissingProductSocialRpcError(rpcRes.error, rpcRes.status)) {
-        if (isPermissionDeniedErrorCode(rpcRes.error)) {
+    );
+    const parsed = parseRateQueryEnvelope(rawRes);
+    if (!parsed.ok) {
+      return { summary: null, degraded: true };
+    }
+    if (parsed.error) {
+      if (isMissingProductSocialRpcError(parsed.error, parsed.rawStatus)) {
+        if (isPermissionDeniedErrorCode(parsed.error)) {
           log.warn('product social summary RPC permission denied (42501)', {
             masterId: trimmed,
           });
@@ -2822,14 +2979,14 @@ export async function fetchProductSocialSummaryResult(
       }
       return { summary: null, degraded: true };
     }
-    if (!safeIsArray(rpcRes.data)) {
+    if (parsed.status >= 500 || !safeIsArray(parsed.data)) {
       return { summary: null, degraded: true };
     }
-    if (rpcRes.data.length === 0) {
+    if (parsed.data.length === 0) {
       return { summary: null, degraded: false };
     }
     return {
-      summary: parseProductSocialSummaryRow(rpcRes.data[0]),
+      summary: parseProductSocialSummaryRow(parsed.data[0]),
       degraded: false,
     };
   } catch (err) {
@@ -3114,13 +3271,27 @@ const ITEM_DIRECT_REVIEW_MISSING_SCHEMA_CODES: ReadonlySet<string> = new Set([
 const ITEM_DIRECT_UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-function isItemDirectReviewMissingSchemaError(
-  error: { code?: unknown } | null | undefined
+export function isItemDirectReviewMissingSchemaError(
+  error: unknown,
+  responseStatus?: unknown
 ): boolean {
-  return (
-    typeof error?.code === 'string' &&
-    ITEM_DIRECT_REVIEW_MISSING_SCHEMA_CODES.has(error.code)
-  );
+  if (!error || typeof error !== 'object' || safeIsArray(error)) return false;
+  if (isRateDataUnavailableErrorLocal(error)) return false;
+  const nameProp = tryReadOwnErrorProp(error, 'name');
+  if (!nameProp.ok || nameProp.value === 'RateDataUnavailableError') {
+    return false;
+  }
+  const effective = resolveEffectiveErrorStatus(error, responseStatus);
+  if (!effective.ok || effective.status >= 500) {
+    return false;
+  }
+  const codeProp = tryReadOwnErrorProp(error, 'code');
+  if (!codeProp.ok) return false;
+  const code =
+    typeof codeProp.value === 'string'
+      ? codeProp.value.trim().toUpperCase()
+      : '';
+  return code.length > 0 && ITEM_DIRECT_REVIEW_MISSING_SCHEMA_CODES.has(code);
 }
 
 function sanitizeOptionalItemUuid(raw: unknown): string | null {
@@ -3150,19 +3321,33 @@ async function getItemIdForMaster(
 ): Promise<string | null> {
   const cleanMasterId = sanitizeRateEntityId(masterId);
   if (!cleanMasterId) return null;
-  const { data, error } = await untypedRate()
+  const rawRes: unknown = await untypedRate()
     .from('master_products')
     .select('item_id')
     .eq('id', cleanMasterId)
     .maybeSingle();
-  if (error) {
-    if (isItemDirectReviewMissingSchemaError(error)) {
+  const parsed = parseRateQueryEnvelope(rawRes);
+  if (!parsed.ok) {
+    throw new RateDataUnavailableError(label, { message: parsed.reason });
+  }
+  if (parsed.error) {
+    if (isItemDirectReviewMissingSchemaError(parsed.error, parsed.rawStatus)) {
       return null;
     }
-    throw new RateDataUnavailableError(label, error);
+    throw new RateDataUnavailableError(
+      label,
+      parsed.error as { message?: string } | null
+    );
   }
-  if (!data || typeof data !== 'object') return null;
-  return sanitizeOptionalItemUuid((data as Record<string, unknown>).item_id);
+  if (parsed.status >= 500) {
+    throw new RateDataUnavailableError(label, {
+      message: `HTTP ${parsed.status}`,
+    });
+  }
+  const data = parsed.data;
+  if (!data || typeof data !== 'object' || safeIsArray(data)) return null;
+  const itemIdProp = tryReadOwnErrorProp(data, 'item_id');
+  return itemIdProp.ok ? sanitizeOptionalItemUuid(itemIdProp.value) : null;
 }
 
 export function resolveIncludeInRating(
@@ -3457,16 +3642,39 @@ async function readReviewChunkBatch(
         `created_at.lt.${quotedCreatedAt},and(created_at.eq.${quotedCreatedAt},id.lt.${cursor.id})`
       );
     }
-    const { data, error, count } = await query;
-    if (error) throw new RateDataUnavailableError(label, error);
-    const chunkRows = (data as unknown as RawReviewRow[]) ?? [];
+    const chunkRes: unknown = await query;
+    const chunkParsed = parseRateQueryEnvelope(chunkRes);
+    if (!chunkParsed.ok) {
+      throw new RateDataUnavailableError(label, {
+        message: chunkParsed.reason,
+      });
+    }
+    if (chunkParsed.error) {
+      throw new RateDataUnavailableError(
+        label,
+        chunkParsed.error as { message?: string } | null
+      );
+    }
+    if (chunkParsed.status >= 500 || !safeIsArray(chunkParsed.data)) {
+      throw new RateDataUnavailableError(label, {
+        message:
+          chunkParsed.status >= 500
+            ? `HTTP ${chunkParsed.status}`
+            : 'Unexpected non-array reviews payload',
+      });
+    }
+    const chunkRows = chunkParsed.data as unknown as RawReviewRow[];
     rows.push(...chunkRows);
     if (chunkRows.length >= perChunkLimit) {
       const last = chunkRows[chunkRows.length - 1];
       if (last) truncatedChunkLasts.push(last);
     }
-    if (includeCount && typeof count === 'number' && Number.isFinite(count)) {
-      countSum += count;
+    if (
+      includeCount &&
+      typeof chunkParsed.count === 'number' &&
+      Number.isFinite(chunkParsed.count)
+    ) {
+      countSum += chunkParsed.count;
     } else {
       allChunksHaveCount = false;
     }
@@ -3494,21 +3702,43 @@ async function readReviewChunkBatch(
         `created_at.lt.${quotedCreatedAt},and(created_at.eq.${quotedCreatedAt},id.lt.${cursor.id})`
       );
     }
-    const { data, error, count } = await itemQuery;
-    if (error) {
-      if (!isItemDirectReviewMissingSchemaError(error)) {
-        throw new RateDataUnavailableError(label, error);
+    const itemRes: unknown = await itemQuery;
+    const itemParsed = parseRateQueryEnvelope(itemRes);
+    if (!itemParsed.ok) {
+      throw new RateDataUnavailableError(label, { message: itemParsed.reason });
+    }
+    if (itemParsed.error) {
+      if (
+        !isItemDirectReviewMissingSchemaError(
+          itemParsed.error,
+          itemParsed.rawStatus
+        )
+      ) {
+        throw new RateDataUnavailableError(
+          label,
+          itemParsed.error as { message?: string } | null
+        );
       }
+    } else if (itemParsed.status >= 500 || !safeIsArray(itemParsed.data)) {
+      throw new RateDataUnavailableError(label, {
+        message:
+          itemParsed.status >= 500
+            ? `HTTP ${itemParsed.status}`
+            : 'Unexpected non-array item reviews payload',
+      });
     } else {
-      const itemRows = (data as unknown as RawReviewRow[]) ?? [];
+      const itemRows = itemParsed.data as unknown as RawReviewRow[];
       rows.push(...itemRows);
       if (itemRows.length >= perChunkLimit) {
         const last = itemRows[itemRows.length - 1];
         if (last) truncatedChunkLasts.push(last);
       }
       if (includeCount) {
-        if (typeof count === 'number' && Number.isFinite(count)) {
-          countSum += count;
+        if (
+          typeof itemParsed.count === 'number' &&
+          Number.isFinite(itemParsed.count)
+        ) {
+          countSum += itemParsed.count;
         } else {
           allChunksHaveCount = false;
         }
@@ -3540,12 +3770,31 @@ async function countMasterProductReviews(
     if (star !== null) {
       query = query.eq('rating_star', star);
     }
-    const { error, count } = await query;
-    if (error) throw new RateDataUnavailableError(label, error);
-    if (typeof count !== 'number' || !Number.isFinite(count)) {
+    const countRes: unknown = await query;
+    const countParsed = parseRateQueryEnvelope(countRes);
+    if (!countParsed.ok) {
+      throw new RateDataUnavailableError(label, {
+        message: countParsed.reason,
+      });
+    }
+    if (countParsed.error) {
+      throw new RateDataUnavailableError(
+        label,
+        countParsed.error as { message?: string } | null
+      );
+    }
+    if (countParsed.status >= 500) {
+      throw new RateDataUnavailableError(label, {
+        message: `HTTP ${countParsed.status}`,
+      });
+    }
+    if (
+      typeof countParsed.count !== 'number' ||
+      !Number.isFinite(countParsed.count)
+    ) {
       return null;
     }
-    countSum += count;
+    countSum += countParsed.count;
   }
   if (itemId) {
     let itemQuery = supabase
@@ -3556,13 +3805,34 @@ async function countMasterProductReviews(
     if (star !== null) {
       itemQuery = itemQuery.eq('rating_star', star);
     }
-    const { error, count } = await itemQuery;
-    if (error) {
-      if (!isItemDirectReviewMissingSchemaError(error)) {
-        throw new RateDataUnavailableError(label, error);
+    const itemCountRes: unknown = await itemQuery;
+    const itemCountParsed = parseRateQueryEnvelope(itemCountRes);
+    if (!itemCountParsed.ok) {
+      throw new RateDataUnavailableError(label, {
+        message: itemCountParsed.reason,
+      });
+    }
+    if (itemCountParsed.error) {
+      if (
+        !isItemDirectReviewMissingSchemaError(
+          itemCountParsed.error,
+          itemCountParsed.rawStatus
+        )
+      ) {
+        throw new RateDataUnavailableError(
+          label,
+          itemCountParsed.error as { message?: string } | null
+        );
       }
-    } else if (typeof count === 'number' && Number.isFinite(count)) {
-      countSum += count;
+    } else if (itemCountParsed.status >= 500) {
+      throw new RateDataUnavailableError(label, {
+        message: `HTTP ${itemCountParsed.status}`,
+      });
+    } else if (
+      typeof itemCountParsed.count === 'number' &&
+      Number.isFinite(itemCountParsed.count)
+    ) {
+      countSum += itemCountParsed.count;
     } else {
       return null;
     }
@@ -3602,17 +3872,57 @@ export async function getMasterProductReviewStarCounts(
       : Promise.resolve([]),
     itemId
       ? fetchAllRows(label, async (from, to) => {
-          const res = await supabase
+          const rawRes: unknown = await supabase
             .from('reviews')
             .select(REVIEW_STAR_COUNT_SELECT, { count: 'exact' })
             .is('product_id', null)
             .filter('item_id', 'eq', itemId)
             .order('id', { ascending: true })
             .range(from, to);
-          if (res.error && isItemDirectReviewMissingSchemaError(res.error)) {
-            return { data: [], error: null, count: 0 };
+          const parsed = parseRateQueryEnvelope(rawRes);
+          if (!parsed.ok) {
+            throw new RateDataUnavailableError(label, {
+              message: parsed.reason,
+            });
           }
-          return res;
+          if (parsed.error) {
+            if (
+              isItemDirectReviewMissingSchemaError(
+                parsed.error,
+                parsed.rawStatus
+              )
+            ) {
+              return { data: [], error: null, count: 0 };
+            }
+            const cause = safeItemModelErrorCause(parsed.error);
+            if (parsed.status < 500 && cause.code === 'PGRST103') {
+              return {
+                data: null,
+                error: {
+                  code: 'PGRST103',
+                  message: cause.message ?? 'Requested range not satisfiable',
+                },
+                count: null,
+              };
+            }
+            throw new RateDataUnavailableError(
+              label,
+              parsed.error as { message?: string } | null
+            );
+          }
+          if (parsed.status >= 500 || !safeIsArray(parsed.data)) {
+            throw new RateDataUnavailableError(label, {
+              message:
+                parsed.status >= 500
+                  ? `HTTP ${parsed.status}`
+                  : 'Unexpected non-array review star counts payload',
+            });
+          }
+          return rawRes as {
+            data: RawReviewStarCountRow[] | null;
+            error: { message: string; code?: string } | null;
+            count?: number | null;
+          };
         })
       : Promise.resolve([]),
   ]);
@@ -8147,14 +8457,82 @@ const MISSING_SCHEMA_CODES = new Set([
   'PGRST205',
 ]);
 
-/** Rethrows a missing-schema read error as ItemModelUnavailableError. */
-function throwIfItemSchemaMissing<R extends { error: unknown }>(
-  what: string
-): (result: R) => R {
+function isMissingItemModelSchemaError(
+  error: unknown,
+  responseStatus?: unknown
+): boolean {
+  if (!error || typeof error !== 'object' || safeIsArray(error)) return false;
+  if (isRateDataUnavailableErrorLocal(error)) return false;
+  const nameProp = tryReadOwnErrorProp(error, 'name');
+  if (!nameProp.ok || nameProp.value === 'RateDataUnavailableError') {
+    return false;
+  }
+  const effective = resolveEffectiveErrorStatus(error, responseStatus);
+  if (!effective.ok || effective.status >= 500) {
+    return false;
+  }
+  const codeProp = tryReadOwnErrorProp(error, 'code');
+  if (!codeProp.ok) return false;
+  const code =
+    typeof codeProp.value === 'string'
+      ? codeProp.value.trim().toUpperCase()
+      : '';
+  return code.length > 0 && MISSING_SCHEMA_CODES.has(code);
+}
+
+function safeItemModelErrorCause(error: unknown): {
+  message?: string;
+  code?: string;
+} {
+  const codeProp = tryReadOwnErrorProp(error, 'code');
+  const msgProp = tryReadOwnErrorProp(error, 'message');
+  const code =
+    codeProp.ok && typeof codeProp.value === 'string'
+      ? codeProp.value.trim().toUpperCase()
+      : undefined;
+  const message =
+    msgProp.ok && typeof msgProp.value === 'string' ? msgProp.value : undefined;
+  return {
+    ...(code ? { code } : {}),
+    ...(message ? { message } : {}),
+  };
+}
+
+/** Rethrows a missing-schema read error as ItemModelUnavailableError and fails closed on error-less 5xx or malformed envelopes. */
+function throwIfItemSchemaMissing<
+  R extends { error: unknown; status?: unknown },
+>(what: string): (result: R) => R {
   return (result) => {
-    const error = result.error as { message: string; code?: string } | null;
-    if (error?.code && MISSING_SCHEMA_CODES.has(error.code)) {
-      throw new ItemModelUnavailableError(what, error);
+    const parsed = parseRateQueryEnvelope(result);
+    if (!parsed.ok) {
+      throw new RateDataUnavailableError(what, { message: parsed.reason });
+    }
+    if (parsed.error) {
+      if (isMissingItemModelSchemaError(parsed.error, parsed.rawStatus)) {
+        throw new ItemModelUnavailableError(
+          what,
+          safeItemModelErrorCause(parsed.error)
+        );
+      }
+      const cause = safeItemModelErrorCause(parsed.error);
+      if (parsed.status < 500 && cause.code === 'PGRST103') {
+        return {
+          data: null,
+          error: {
+            code: 'PGRST103',
+            message: cause.message ?? 'Requested range not satisfiable',
+          },
+        } as unknown as R;
+      }
+      throw itemReadError(what, parsed.error, parsed.rawStatus);
+    }
+    if (parsed.status >= 500 || !safeIsArray(parsed.data)) {
+      throw new RateDataUnavailableError(what, {
+        message:
+          parsed.status >= 500
+            ? `HTTP ${parsed.status}`
+            : 'Unexpected non-array query response',
+      });
     }
     return result;
   };
@@ -8162,11 +8540,15 @@ function throwIfItemSchemaMissing<R extends { error: unknown }>(
 
 function itemReadError(
   what: string,
-  error: { message: string; code?: string }
+  error: unknown,
+  responseStatus?: unknown
 ): Error {
-  return error.code && MISSING_SCHEMA_CODES.has(error.code)
-    ? new ItemModelUnavailableError(what, error)
-    : new RateDataUnavailableError(what, error);
+  if (isRateDataUnavailableErrorLocal(error)) {
+    return error;
+  }
+  return isMissingItemModelSchemaError(error, responseStatus)
+    ? new ItemModelUnavailableError(what, safeItemModelErrorCause(error))
+    : new RateDataUnavailableError(what, error as { message?: string } | null);
 }
 
 const ITEM_SELECT =
@@ -8289,17 +8671,30 @@ async function readItem(
   column: 'slug' | 'id',
   value: string
 ): Promise<RateItem | null> {
-  const { data, error } = await untypedRate()
+  const rawRes: unknown = await untypedRate()
     .from('items')
     .select(ITEM_SELECT)
     .eq(column, value)
     .eq('status', 'published')
     .maybeSingle();
-  if (error) {
-    log.error('item lookup failed', { column, value, message: error.message });
-    throw itemReadError('item', error);
+  const parsed = parseRateQueryEnvelope(rawRes);
+  if (!parsed.ok) {
+    throw new RateDataUnavailableError('item', { message: parsed.reason });
   }
-  return mapItemRow(data);
+  if (parsed.error) {
+    log.error('item lookup failed', {
+      column,
+      value,
+      message: safeItemModelErrorCause(parsed.error).message,
+    });
+    throw itemReadError('item', parsed.error, parsed.rawStatus);
+  }
+  if (parsed.status >= 500) {
+    throw new RateDataUnavailableError('item', {
+      message: `HTTP ${parsed.status}`,
+    });
+  }
+  return mapItemRow(parsed.data);
 }
 
 /** A published Item by its own slug. Needs M1+M2 (#1150). */
@@ -8321,21 +8716,33 @@ export async function getItemByPreviousSlug(
 ): Promise<RateItem | null> {
   const clean = sanitizeBoundedText(slug, 128);
   if (!isSafeCatalogSlug(clean)) return null;
-  const { data, error } = await untypedRate()
+  const rawRes: unknown = await untypedRate()
     .from('items')
     .select(ITEM_SELECT)
     .contains('metadata', { previous_slugs: [clean] })
     .eq('status', 'published')
     .order('updated_at', { ascending: false })
     .limit(1);
-  if (error) {
+  const parsed = parseRateQueryEnvelope(rawRes);
+  if (!parsed.ok) {
+    throw new RateDataUnavailableError('item', { message: parsed.reason });
+  }
+  if (parsed.error) {
     log.error('previous item slug lookup failed', {
       slug: clean,
-      message: error.message,
+      message: safeItemModelErrorCause(parsed.error).message,
     });
-    throw itemReadError('item', error);
+    throw itemReadError('item', parsed.error, parsed.rawStatus);
   }
-  const item = mapItemRow((data ?? [])[0]);
+  if (parsed.status >= 500 || !safeIsArray(parsed.data)) {
+    throw new RateDataUnavailableError('item', {
+      message:
+        parsed.status >= 500
+          ? `HTTP ${parsed.status}`
+          : 'Unexpected non-array item lookup payload',
+    });
+  }
+  const item = mapItemRow((parsed.data as unknown[])[0]);
   // The target must render: an Item with no published variant is a 404 page.
   if (!item || item.slug === clean) return null;
   return (await getItemVariants(item.id)).length > 0 ? item : null;
@@ -8535,19 +8942,29 @@ async function resolveCurrentCatalogSlug(
   }
   // An archived variant (a retired `unknown`, an archived duplicate) still
   // redirects its old URL to its Item; it is never offered as a size.
-  const { data, error } = await untypedRate()
+  const rawRes: unknown = await untypedRate()
     .from('master_products')
     .select(`${ITEM_VARIANT_SELECT}, status`)
     .eq('slug', clean)
     .in('status', ['published', 'archived'])
     .maybeSingle();
-  if (error) {
+  const parsed = parseRateQueryEnvelope(rawRes);
+  if (!parsed.ok) {
+    throw new RateDataUnavailableError('variant', { message: parsed.reason });
+  }
+  if (parsed.error) {
     log.error('variant slug lookup failed', {
       slug: clean,
-      message: error.message,
+      message: safeItemModelErrorCause(parsed.error).message,
     });
-    throw itemReadError('variant', error);
+    throw itemReadError('variant', parsed.error, parsed.rawStatus);
   }
+  if (parsed.status >= 500) {
+    throw new RateDataUnavailableError('variant', {
+      message: `HTTP ${parsed.status}`,
+    });
+  }
+  const data = parsed.data;
   const variant = mapItemVariantRow(data);
   if (!variant) {
     // A published master not yet linked to a sized Item (item_id NULL or a
@@ -8725,7 +9142,7 @@ export async function getCategoryItemBrandFacets(
 
 /** Published Items, for "products tracked" (DOS/Rate#1155). Needs M1+M2. */
 export async function countPublishedItems(): Promise<number> {
-  const { count, error } = await (
+  const rawRes: unknown = await (
     getRateClient() as unknown as {
       from: (table: string) => {
         select: (
@@ -8738,6 +9155,7 @@ export async function countPublishedItems(): Promise<number> {
           ) => PromiseLike<{
             count: number | null;
             error: { message: string; code?: string } | null;
+            status?: number | null;
           }>;
         };
       };
@@ -8746,8 +9164,23 @@ export async function countPublishedItems(): Promise<number> {
     .from('items')
     .select('id', { count: 'exact', head: true })
     .eq('status', 'published');
-  if (error) throw itemReadError('item count', error);
-  return typeof count === 'number' && count > 0 ? count : 0;
+  const parsed = parseRateQueryEnvelope(rawRes);
+  if (!parsed.ok) {
+    throw new RateDataUnavailableError('item count', {
+      message: parsed.reason,
+    });
+  }
+  if (parsed.error) {
+    throw itemReadError('item count', parsed.error, parsed.rawStatus);
+  }
+  if (parsed.status >= 500) {
+    throw new RateDataUnavailableError('item count', {
+      message: `HTTP ${parsed.status}`,
+    });
+  }
+  return typeof parsed.count === 'number' && parsed.count > 0
+    ? parsed.count
+    : 0;
 }
 
 /**
@@ -8883,14 +9316,28 @@ export async function listItems(params: ItemListParams): Promise<RateItem[]> {
     rawLimit !== null && rawLimit >= 1
       ? Math.min(Math.floor(rawLimit), 500)
       : 50;
-  const { data, error } = await query
+  const rawRes: unknown = await query
     .order('id')
     .range(safeOffset, safeOffset + safeLimit - 1);
-  if (error) {
-    log.error('item list failed', { message: error.message });
-    throw itemReadError('items', error as { message: string; code?: string });
+  const parsed = parseRateQueryEnvelope(rawRes);
+  if (!parsed.ok) {
+    throw new RateDataUnavailableError('items', { message: parsed.reason });
   }
-  return denseArrayValues<unknown>(data)
+  if (parsed.error) {
+    log.error('item list failed', {
+      message: safeItemModelErrorCause(parsed.error).message,
+    });
+    throw itemReadError('items', parsed.error, parsed.rawStatus);
+  }
+  if (parsed.status >= 500 || !safeIsArray(parsed.data)) {
+    throw new RateDataUnavailableError('items', {
+      message:
+        parsed.status >= 500
+          ? `HTTP ${parsed.status}`
+          : 'Unexpected non-array items list payload',
+    });
+  }
+  return denseArrayValues<unknown>(parsed.data)
     .map(mapItemRow)
     .filter((i): i is RateItem => i !== null);
 }
@@ -9303,24 +9750,42 @@ export async function getMasterProductExpertCitations(params: {
     query = query.eq('item_id', cleanItemId);
   }
 
-  const { data, error } = await query
+  const rawRes: unknown = await query
     .order('published_at', { ascending: false })
     .limit(20);
+  const parsed = parseRateQueryEnvelope(rawRes);
+  if (!parsed.ok) {
+    throw new RateDataUnavailableError('expert citations', {
+      message: parsed.reason,
+    });
+  }
 
-  if (error) {
-    if (isExpertCitationsMissingSchemaError(error)) {
+  if (parsed.error) {
+    if (isExpertCitationsMissingSchemaError(parsed.error, parsed.rawStatus)) {
       return [];
     }
+    const cause = safeItemModelErrorCause(parsed.error);
     log.error('expert citations lookup failed', {
       masterProductId: cleanMasterId || null,
       itemId: cleanItemId || null,
-      code: error.code,
-      message: error.message,
+      code: cause.code,
+      message: cause.message,
     });
-    throw new RateDataUnavailableError('expert citations', error);
+    throw new RateDataUnavailableError(
+      'expert citations',
+      parsed.error as { message?: string } | null
+    );
+  }
+  if (parsed.status >= 500 || !safeIsArray(parsed.data)) {
+    throw new RateDataUnavailableError('expert citations', {
+      message:
+        parsed.status >= 500
+          ? `HTTP ${parsed.status}`
+          : 'Unexpected non-array expert citations payload',
+    });
   }
 
-  return normalizeExpertCitationRows(Array.isArray(data) ? data : []);
+  return normalizeExpertCitationRows(parsed.data as unknown[]);
 }
 
 const EXPERT_ORIGIN_BATCH_CHUNK_SIZE = 100;
@@ -9478,31 +9943,47 @@ export async function resolveExpertScoreOriginsBatch(params: {
             const supportsRange =
               ordered !== null && typeof ordered.range === 'function';
             const offset = page * pageSize;
-            const { data, error } = supportsRange
+            const rawRes: unknown = supportsRange
               ? await ordered!.range!(offset, offset + pageSize - 1)
               : await (ordered ?? baseQuery).limit(pageSize);
+            const parsed = parseRateQueryEnvelope(rawRes);
+            if (!parsed.ok) {
+              throw new RateDataUnavailableError('expert citation provenance', {
+                message: parsed.reason,
+              });
+            }
 
-            if (error) {
-              if (isExpertCitationsMissingSchemaError(error)) {
+            if (parsed.error) {
+              if (
+                isExpertCitationsMissingSchemaError(
+                  parsed.error,
+                  parsed.rawStatus
+                )
+              ) {
                 return;
               }
+              const cause = safeItemModelErrorCause(parsed.error);
               log.error('expert citation provenance batch lookup failed', {
                 column,
-                code: error.code,
-                message: error.message,
+                code: cause.code,
+                message: cause.message,
               });
               throw new RateDataUnavailableError(
                 'expert citation provenance',
-                error
+                parsed.error as { message?: string } | null
               );
             }
+            if (parsed.status >= 500 || !safeIsArray(parsed.data)) {
+              throw new RateDataUnavailableError('expert citation provenance', {
+                message:
+                  parsed.status >= 500
+                    ? `HTTP ${parsed.status}`
+                    : 'Unexpected non-array expert citation provenance payload',
+              });
+            }
 
-            collectRows(data);
-            if (
-              !supportsRange ||
-              !safeIsArray(data) ||
-              data.length < pageSize
-            ) {
+            collectRows(parsed.data);
+            if (!supportsRange || parsed.data.length < pageSize) {
               break;
             }
           }
@@ -9789,31 +10270,34 @@ const PLACE_PHOTOS_MISSING_SCHEMA_CODES = new Set([
   '404',
 ]);
 
-function isMissingPlacePhotosSchemaError(
+export function isMissingPlacePhotosSchemaError(
   error: unknown,
   responseStatus?: unknown
 ): boolean {
-  if (!error || typeof error !== 'object') return false;
-  const record = error as {
-    code?: unknown;
-    status?: unknown;
-    message?: unknown;
-  };
+  if (!error || typeof error !== 'object' || safeIsArray(error)) return false;
+  if (isRateDataUnavailableErrorLocal(error)) return false;
+  const nameProp = tryReadOwnErrorProp(error, 'name');
+  if (!nameProp.ok || nameProp.value === 'RateDataUnavailableError') {
+    return false;
+  }
+  const effective = resolveEffectiveErrorStatus(error, responseStatus);
+  if (!effective.ok || effective.status >= 500) {
+    return false;
+  }
+  const codeProp = tryReadOwnErrorProp(error, 'code');
+  if (!codeProp.ok) return false;
   const rawCode =
-    typeof record.code === 'string' ? record.code.trim().toUpperCase() : '';
+    typeof codeProp.value === 'string'
+      ? codeProp.value.trim().toUpperCase()
+      : '';
   if (rawCode.length > 0) {
     return PLACE_PHOTOS_MISSING_SCHEMA_CODES.has(rawCode);
   }
-  const status =
-    typeof record.status === 'number'
-      ? record.status
-      : typeof responseStatus === 'number'
-        ? responseStatus
-        : 0;
-  if (status === 404) return true;
-  if (status >= 500) return false;
+  if (effective.status === 404) return true;
+  const msgProp = tryReadOwnErrorProp(error, 'message');
+  if (!msgProp.ok) return false;
   const message =
-    typeof record.message === 'string' ? record.message.toLowerCase() : '';
+    typeof msgProp.value === 'string' ? msgProp.value.toLowerCase() : '';
   return (
     message.includes('could not find the table') ||
     ((message.includes('relation') || message.includes('table')) &&
@@ -9842,7 +10326,7 @@ export async function getPlacePhotosSummaryResult(
   }
 
   try {
-    const { data, error, status } = await untypedRate()
+    const rawRes: unknown = await untypedRate()
       .from('place_photos')
       .select(
         'id, place_id, uploader_display_name, source, review_id, storage_path, thumb_storage_path, width, height, status, is_primary, created_at'
@@ -9853,9 +10337,14 @@ export async function getPlacePhotosSummaryResult(
       .order('created_at', { ascending: false })
       .limit(24);
 
-    if (error) {
-      if (isMissingPlacePhotosSchemaError(error, status)) {
-        if (isPermissionDeniedErrorCode(error)) {
+    const parsed = parseRateQueryEnvelope(rawRes);
+    if (!parsed.ok) {
+      return { summary: EMPTY_PLACE_PHOTOS_SUMMARY, degraded: true };
+    }
+
+    if (parsed.error) {
+      if (isMissingPlacePhotosSchemaError(parsed.error, parsed.rawStatus)) {
+        if (isPermissionDeniedErrorCode(parsed.error)) {
           log.warn('place_photos query permission denied (42501)', {
             placeId: cleanPlaceId,
           });
@@ -9865,12 +10354,12 @@ export async function getPlacePhotosSummaryResult(
       return { summary: EMPTY_PLACE_PHOTOS_SUMMARY, degraded: true };
     }
 
-    if (!Array.isArray(data)) {
+    if (parsed.status >= 500 || !safeIsArray(parsed.data)) {
       return { summary: EMPTY_PLACE_PHOTOS_SUMMARY, degraded: true };
     }
 
     const photos: PlacePhotoItem[] = [];
-    for (const raw of data) {
+    for (const raw of parsed.data) {
       if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
       const row = raw as Record<string, unknown>;
       const id = typeof row.id === 'string' ? row.id : '';
