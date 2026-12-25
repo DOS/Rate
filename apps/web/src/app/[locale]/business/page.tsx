@@ -2,7 +2,7 @@ import type { Metadata } from 'next';
 import { setRequestLocale } from 'next-intl/server';
 import { normalizeRateLocale } from '@/lib/rate-i18n';
 import { getCachedPopulatedCategorySlugs } from '@/server/rate';
-import BusinessOwnerDashboard from '@/components/business/BusinessOwnerDashboard';
+import LazyBusinessOwnerDashboard from '@/components/business/LazyBusinessOwnerDashboard';
 import PageShell from '../components/page-shell';
 
 export const dynamic = 'force-dynamic';
@@ -57,7 +57,7 @@ export default async function BusinessOwnerPortalPage({
       footerTop={false}
       populatedCategorySlugs={populatedCategorySlugs}
     >
-      <BusinessOwnerDashboard locale={lang} />
+      <LazyBusinessOwnerDashboard locale={lang} />
     </PageShell>
   );
 }
