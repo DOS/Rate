@@ -340,18 +340,21 @@ describe('client-rate-domain-shell-guards (DOS/Rate#3992)', () => {
         `${target.relPath} must not have runtime imports from @/lib/rate-domain, @/lib/rate-domain-core, or @/lib/deal-radar (DOS/Rate#3992): ${violations.join('; ')}`
       );
 
-      const shellSymbols = collectRuntimeImportedSymbolsFrom(
-        fullPath,
-        src,
-        RATE_DOMAIN_SHELL_BASE
-      );
       if (target.expectedShellSymbols.length === 0) {
-        assert.equal(
-          shellSymbols.size,
-          0,
-          `${target.relPath} must not import from @/lib/rate-domain-shell`
+        const shellViolations = findBannedRuntimeImports(fullPath, src, [
+          RATE_DOMAIN_SHELL_BASE,
+        ]);
+        assert.deepEqual(
+          shellViolations,
+          [],
+          `${target.relPath} must not have runtime imports from @/lib/rate-domain-shell: ${shellViolations.join('; ')}`
         );
       } else {
+        const shellSymbols = collectRuntimeImportedSymbolsFrom(
+          fullPath,
+          src,
+          RATE_DOMAIN_SHELL_BASE
+        );
         for (const expected of target.expectedShellSymbols) {
           assert.ok(
             shellSymbols.has(expected),

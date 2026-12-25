@@ -142,21 +142,25 @@ function collectRuntimeImportsFromSource(
       const src = isAstNode(node.source) ? node.source.value : null;
       if (typeof src === 'string' && node.typeOnly !== true) {
         const specs = Array.isArray(node.specifiers) ? node.specifiers : [];
-        const names: string[] = [];
-        let hasRuntime = false;
-        for (const spec of specs) {
-          if (!isAstNode(spec)) continue;
-          if (spec.isTypeOnly === true) continue;
-          hasRuntime = true;
-          const orig = readIdentifierOrLiteralName(spec.orig);
-          if (orig) names.push(orig);
-        }
-        if (hasRuntime) {
-          found.push({
-            specifier: src,
-            isDynamic: false,
-            importedNames: names,
-          });
+        if (specs.length === 0) {
+          found.push({ specifier: src, isDynamic: false, importedNames: [] });
+        } else {
+          const names: string[] = [];
+          let hasRuntime = false;
+          for (const spec of specs) {
+            if (!isAstNode(spec)) continue;
+            if (spec.isTypeOnly === true) continue;
+            hasRuntime = true;
+            const orig = readIdentifierOrLiteralName(spec.orig);
+            if (orig) names.push(orig);
+          }
+          if (hasRuntime) {
+            found.push({
+              specifier: src,
+              isDynamic: false,
+              importedNames: names,
+            });
+          }
         }
       }
       if (node.declaration) visit(node.declaration);
@@ -205,8 +209,19 @@ function collectRuntimeImportsFromSource(
         isAstNode(callee.property) &&
         callee.property.type === 'Identifier' &&
         callee.property.value === 'resolve';
+      const isImportMetaResolve =
+        isAstNode(callee) &&
+        callee.type === 'MemberExpression' &&
+        isAstNode(callee.object) &&
+        callee.object.type === 'MetaProperty' &&
+        isAstNode(callee.property) &&
+        callee.property.type === 'Identifier' &&
+        callee.property.value === 'resolve';
       if (
-        (isDynamicImport || isRequire || isRequireResolve) &&
+        (isDynamicImport ||
+          isRequire ||
+          isRequireResolve ||
+          isImportMetaResolve) &&
         args.length > 0
       ) {
         const spec = readStaticStringArg(args[0]);
@@ -603,11 +618,13 @@ describe('DOS/Rate#4938 (Wave 116): decouple 11 client modules and 4 helpers fro
       `import * as shell from '@/lib/rate-domain-shell';`,
       `import '@/lib/master-category-slug';`,
       `export { REVIEW_IMAGES_MAX } from '@/lib/rate-domain-shell';`,
+      `export {} from '@/lib/rate-domain-shell';`,
       `export * from '@/lib/rate-domain-core';`,
       `import shell = require('@/lib/rate-domain');`,
       `const m = await import('@/lib/rate-domain-shell');`,
       `const m = require('@/lib/master-category-slug');`,
       `const p = require.resolve('@/lib/rate-domain-core');`,
+      `const u = import.meta.resolve('@/lib/rate-domain-shell');`,
     ];
     for (const fixture of forbiddenFixtures) {
       const hits = collectRuntimeImportsFromSource(fixture, true);
@@ -649,6 +666,13 @@ describe('DOS/Rate#4938 (Wave 116): decouple 11 client modules and 4 helpers fro
       'components/assistant/assistant-intent-handoff.ts',
       ...DIRECTLY_DECOUPLED_CLIENT_MODULES.map((m) => m.rel),
       'components/__tests__/client-domain-shell-decoupling-wave116.test.ts',
+      'components/leaderboard/__tests__/catalog-place-reverse-rate-domain-shell-guards.test.ts',
+      'components/contact/__tests__/contact-pdv-rate-domain-shell-guards.test.ts',
+      'lib/__tests__/versus-leaderboard-rate-domain-shell-guards.test.ts',
+      'lib/__tests__/client-rate-domain-shell-guards.test.ts',
+      'lib/__tests__/compare-spec-watchlist-inspect-shell-guards.test.ts',
+      'lib/__tests__/seo-og-path-shell-guards.test.ts',
+      'app/[locale]/compare/[versus]/__tests__/versus-page-bootstrap-prune.test.ts',
     ];
 
     for (const rel of files) {
