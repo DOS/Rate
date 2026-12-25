@@ -1,5 +1,12 @@
 'use client';
 
+import {
+  isPlainRecord,
+  safeIsArray,
+  sanitizeLoneSurrogates,
+  sliceUtf16Safe,
+} from '@/lib/client-guards';
+
 /**
  * Lightweight, zero-domain-import Compare Tray presence reader and subscriber
  * (DOS/Rate#4869).
@@ -23,10 +30,6 @@ const MAX_SANITIZED_SLUG_LEN = 160;
 const MAX_SANITIZED_NAME_LEN = 200;
 
 const TRAY_CONTROL_CHARS_RE = /\p{Cc}+/gu;
-const LONE_SURROGATE_RE =
-  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
-const HAS_LONE_SURROGATE_RE =
-  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
 const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
 
 const RESERVED_KEYS: ReadonlySet<string> = new Set([
@@ -36,26 +39,6 @@ const RESERVED_KEYS: ReadonlySet<string> = new Set([
   'object.prototype',
 ]);
 
-function safeIsArray(value: unknown): value is readonly unknown[] {
-  try {
-    return Array.isArray(value);
-  } catch {
-    return false;
-  }
-}
-
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  if (!value || typeof value !== 'object' || safeIsArray(value)) {
-    return false;
-  }
-  try {
-    const proto = Object.getPrototypeOf(value);
-    return proto === Object.prototype || proto === null;
-  } catch {
-    return false;
-  }
-}
-
 function readOwnProp(obj: Record<string, unknown>, key: string): unknown {
   if (RESERVED_KEYS.has(key.toLowerCase())) return undefined;
   try {
@@ -63,25 +46,6 @@ function readOwnProp(obj: Record<string, unknown>, key: string): unknown {
   } catch {
     return undefined;
   }
-}
-
-function sanitizeLoneSurrogates(value: string): string {
-  if (!HAS_LONE_SURROGATE_RE.test(value)) return value;
-  return value.replace(LONE_SURROGATE_RE, '');
-}
-
-function sliceUtf16Safe(value: string, maxLen: number): string {
-  if (typeof maxLen !== 'number' || !Number.isFinite(maxLen) || maxLen <= 0) {
-    return '';
-  }
-  const limit = Math.min(Math.floor(maxLen), MAX_RAW_TEXT_LEN);
-  if (value.length <= limit) return value;
-  let end = limit;
-  const lastCode = value.charCodeAt(end - 1);
-  if (lastCode >= 0xd800 && lastCode <= 0xdbff) {
-    end -= 1;
-  }
-  return end > 0 ? value.slice(0, end) : '';
 }
 
 function hasValidTraySlug(value: unknown): boolean {
@@ -210,7 +174,7 @@ export function parseCompareTrayHasItems(raw: unknown): boolean {
     } catch {
       continue;
     }
-    if (!isPlainObject(entry)) continue;
+    if (!isPlainRecord(entry)) continue;
     if (
       hasValidTraySlug(readOwnProp(entry, 'slug')) &&
       hasValidTrayName(readOwnProp(entry, 'name'))

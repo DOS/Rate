@@ -196,9 +196,9 @@ describe('compare-tray-presence & CompareTraySkipLink decoupling (DOS/Rate#4869)
   it('enforces zero domain imports on CompareTraySkipLink.tsx and compare-tray-presence.ts and keeps constants synchronized', () => {
     const presenceImports = collectRuntimeImports(presenceSrc);
     assert.deepEqual(
-      presenceImports,
-      [],
-      'compare-tray-presence.ts must have zero runtime imports'
+      presenceImports.map((entry) => entry.specifier),
+      ['@/lib/client-guards'],
+      'compare-tray-presence.ts must import only dependency-free @/lib/client-guards'
     );
 
     const skipLinkImports = collectRuntimeImports(skipLinkSrc);
