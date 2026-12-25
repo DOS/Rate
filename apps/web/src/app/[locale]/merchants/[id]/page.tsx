@@ -19,7 +19,6 @@ import {
 import {
   ALL_CANONICAL_CATEGORY_SLUGS,
   MAX_VALID_VND_PRICE,
-  sizedStoreImageUrl,
 } from '@/lib/rate-domain-core';
 import { deviceImageSrcSet } from '@/lib/device-images';
 import {
@@ -1988,12 +1987,9 @@ export default async function MerchantProfilePage({
                                   : da?.verdict === 'genuine_deal'
                                     ? 'g'
                                     : 's';
-                            const resolvedImg = sizedStoreImageUrl(
-                              resolveProductImageUrl(
-                                item.master_product?.slug,
-                                item.image
-                              ),
-                              128
+                            const resolvedImg = resolveProductImageUrl(
+                              item.master_product?.slug,
+                              item.image
                             );
                             const masterProductHref = item.master_product
                               ? resolveSafeMerchantInternalHref(
@@ -2069,6 +2065,7 @@ export default async function MerchantProfilePage({
                                       }
                                       sizes="52px"
                                       src={resolvedImg}
+                                      resizeWidth={128}
                                       alt={item.title}
                                       lang={contentLang(item.title, locale)}
                                       className={styles.img}
