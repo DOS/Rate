@@ -533,11 +533,11 @@ const ACTIVATED_PHRASE = new RegExp(
   'giu'
 );
 const ACTIVATED_DEVICE = new RegExp(
-  `${WORD_START}(?:điện\\s*thoại|smartphone|máy\\s*tính\\s*bảng|tablet|iphone|ipad|macbook|airpods|apple\\s*watch|galaxy|xiaomi|redmi|poco|oppo|vivo|realme|honor|oneplus|pixel|nokia|tecno|infinix)(?!\\p{L})`,
+  `${WORD_START}(?:điện\\s*thoại|smartphone|máy\\s*tính\\s*bảng|tablet|iphone|ipad|macbook|airpods|apple\\s*watch|galaxy|samsung\\s*(?:[samf]\\s?\\d{1,2}|note|tab|z\\s*(?:fold|flip))|motorola|iqoo|xperia|nothing\\s*phone|xiaomi|redmi|poco|oppo|vivo|realme|honor|oneplus|pixel|nokia|tecno|infinix)(?!\\p{L})`,
   'iu'
 );
 const NOT_ACTIVATED_BEFORE = new RegExp(
-  `${WORD_START}(?:chưa|không|ko|k|chẳng|hỗ\\s*trợ|giúp|tự|sẽ|cần|cách|để|nếu|khi|có\\s*thể|tặng|nhận|mua|giảm|deal|ưu\\s*đãi|miễn\\s*phí|hướng\\s*dẫn|đăng\\s*ký|tem|qr|win(?:dows)?|office|bản\\s*quyền|(?<!(?:\\d|dual|hai)\\s*)e?sim)${WORD_END}`,
+  `${WORD_START}(?:chưa|không|ko|k|chẳng|hỗ\\s*trợ|giúp|tự|sẽ|cần|cách|để|nếu|khi|có\\s*thể|tặng|kèm|nhận|mua|giảm|deal|ưu\\s*đãi|miễn\\s*phí|hướng\\s*dẫn|đăng\\s*ký|tem|qr|win(?:dows)?|office|bản\\s*quyền|(?<!(?:2|dual|hai)\\s*)e?sim)${WORD_END}`,
   'iu'
 );
 const NOT_ACTIVATED_AFTER = new RegExp(
@@ -559,16 +559,24 @@ const NOT_ACTIVATED_SENTENCE_AFTER = new RegExp(
 );
 /** The reward of an activation offer, in the clause after it: "kích hoạt tháng 12 - Nhận quà". */
 const REWARD_NEXT = /^[\s\-)\]}]*(?:nhận|tặng)(?!\p{L})/iu;
-const CLAUSE_BREAK = /[,.;:|()[\]{}/+!\n]|\s-\s/u;
+const CLAUSE_BREAK = /[,.;:|()[\]{}+!\n]|\s-\s/u;
+/** A policy heading ("Không áp dụng đổi trả:") governs the bullet under it. */
+const DESCRIPTION_LEAD_BREAK = /[,.;|()[\]{}+!]/u;
 const CLAUSE_WINDOW = 80;
 
 /** True when `phrase` occurs in a clause that neither `before` nor `after` disarms. */
-function statesActivated(text: string, phrase: RegExp, before: RegExp, after: RegExp): boolean {
+function statesActivated(
+  text: string,
+  phrase: RegExp,
+  before: RegExp,
+  after: RegExp,
+  leadBreak = CLAUSE_BREAK
+): boolean {
   for (const match of text.matchAll(phrase)) {
     const end = match.index + match[0].length;
     const lead = text.slice(Math.max(0, match.index - CLAUSE_WINDOW), match.index);
     const tail = text.slice(end, end + CLAUSE_WINDOW);
-    const clauseLead = lead.split(CLAUSE_BREAK).at(-1) ?? '';
+    const clauseLead = lead.split(leadBreak).at(-1) ?? '';
     const clauseTail = tail.split(CLAUSE_BREAK)[0] ?? '';
     // "Chưa qua sử dụng" describes the unit's use, not its warranty.
     const ownLead = clauseLead.replace(/chưa\s*(?:qua\s*)?sử\s*dụng/giu, ' ');
@@ -590,7 +598,8 @@ function isActivatedDescription(description: string): boolean {
     description.normalize('NFC'),
     ACTIVATED_SENTENCE,
     NOT_ACTIVATED_SENTENCE_BEFORE,
-    NOT_ACTIVATED_SENTENCE_AFTER
+    NOT_ACTIVATED_SENTENCE_AFTER,
+    DESCRIPTION_LEAD_BREAK
   );
 }
 
