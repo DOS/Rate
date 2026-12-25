@@ -448,6 +448,8 @@ function isRateClientConfigured(): boolean {
 /** Tests only: drop the cached client so the next call reads the env again. */
 export function resetRateClientForTests(): void {
   _client = null;
+  categorySlugMapMemo = null;
+  categorySlugMapInFlight = null;
 }
 
 /** Tests only: inject a custom RateSchemaClient to test envelope edge cases. */
@@ -473,7 +475,131 @@ export function setRateClientForTests(client: RateSchemaClient | null): void {
 const FETCH_ALL_MAX_PAGES = 500;
 const POSTGREST_MAX_ROWS_PER_PAGE = 1000;
 
-async function fetchUpToLimitRows<T>(
+type PagedReadOutcome<T> =
+  | { readonly kind: 'end' }
+  | {
+      readonly kind: 'rows';
+      readonly page: T[];
+      readonly count: number | null;
+    };
+
+function failPagedRead(
+  safeLabel: string,
+  from: number,
+  shouldLogFailure: boolean,
+  cause: { message?: string; code?: string } | null
+): never {
+  const err = new RateDataUnavailableError(safeLabel, cause);
+  if (shouldLogFailure) {
+    log.error('paged read failed', {
+      table: safeLabel,
+      row: from,
+      message: err.message,
+    });
+  }
+  throw err;
+}
+
+function parsePagedReadResult<T>(
+  rawResult: unknown,
+  safeLabel: string,
+  from: number,
+  shouldLogFailure: boolean
+): PagedReadOutcome<T> {
+  const parsed = parseRateQueryEnvelope(rawResult);
+  if (!parsed.ok) {
+    return failPagedRead(safeLabel, from, shouldLogFailure, {
+      message: parsed.reason,
+    });
+  }
+
+  if (parsed.error) {
+    const cause = safeItemModelErrorCause(parsed.error);
+    const causeRecord = cause as Record<string, unknown>;
+    const rawCauseMessage = safeGetOwn(causeRecord, 'message');
+    const rawCauseCode = safeGetOwn(causeRecord, 'code');
+    let fallbackMsg = '';
+    if (typeof parsed.error === 'string') {
+      fallbackMsg = sanitizeBoundedText(parsed.error, 500);
+    } else {
+      try {
+        if (parsed.error instanceof Error) {
+          fallbackMsg = sanitizeBoundedText(parsed.error.message, 500);
+        }
+      } catch {
+        // Isolate revoked proxy or throwing Error subclass.
+      }
+    }
+    const effective = resolveEffectiveErrorStatus(
+      parsed.error,
+      parsed.rawStatus
+    );
+    const defaultMsg =
+      effective.ok && effective.status >= 500
+        ? `HTTP ${effective.status}`
+        : 'unknown error';
+    const normalizedMessage =
+      sanitizeBoundedText(
+        typeof rawCauseMessage === 'string' ? rawCauseMessage : fallbackMsg,
+        500
+      ) || defaultMsg;
+    const normalizedCode =
+      typeof rawCauseCode === 'string'
+        ? sanitizeBoundedText(rawCauseCode, 64)
+        : undefined;
+    const normalizedError = Object.create(null) as {
+      message: string;
+      code?: string;
+    };
+    setSafeOwnProperty(normalizedError, 'message', normalizedMessage);
+    if (normalizedCode) {
+      setSafeOwnProperty(normalizedError, 'code', normalizedCode);
+    }
+    if (!effective.ok || effective.status >= 500) {
+      return failPagedRead(safeLabel, from, shouldLogFailure, normalizedError);
+    }
+    // With a count, PostgREST answers 416 rather than an empty page once the
+    // offset is past the end (rows left the filter mid-read): the read ends
+    // there, as an empty page would end it.
+    if (
+      !isRateDataUnavailableErrorLocal(parsed.error) &&
+      normalizedCode === 'PGRST103' &&
+      from > 0
+    ) {
+      return { kind: 'end' };
+    }
+    return failPagedRead(safeLabel, from, shouldLogFailure, normalizedError);
+  }
+
+  if (parsed.status >= 500) {
+    return failPagedRead(safeLabel, from, shouldLogFailure, {
+      message: `HTTP ${parsed.status}`,
+    });
+  }
+
+  if (
+    parsed.data !== null &&
+    parsed.data !== undefined &&
+    !safeIsArray(parsed.data)
+  ) {
+    return failPagedRead(safeLabel, from, shouldLogFailure, {
+      message: 'Unexpected non-array paged query payload',
+    });
+  }
+
+  const count =
+    typeof parsed.count === 'number' && Number.isFinite(parsed.count)
+      ? normalizeZero(parsed.count)
+      : null;
+
+  return {
+    kind: 'rows',
+    page: parsed.data ? denseArrayValues<T>(parsed.data) : [],
+    count,
+  };
+}
+
+export async function fetchUpToLimitRows<T>(
   label: string,
   maxRows: number,
   buildPage: (
@@ -509,56 +635,15 @@ async function fetchUpToLimitRows<T>(
   for (let from = 0, pages = 0; rows.length < safeMaxRows;) {
     const remaining = safeMaxRows - rows.length;
     const requested = Math.min(safePageSize, remaining);
-    const rawResult = await buildPage(from, from + requested - 1);
-    const result = isPlainOrDelegatedRecord(rawResult) ? rawResult : null;
-    const rawStatus = result ? safeGetOwn(result, 'status') : undefined;
-    const responseStatus = resolveHttpStatus(rawStatus);
-    const rawError = result ? safeGetOwn(result, 'error') : null;
-    const error = rawError
-      ? (() => {
-          const cause = safeItemModelErrorCause(rawError);
-          const fallbackMsg =
-            typeof rawError === 'string'
-              ? sanitizeBoundedText(rawError, 500)
-              : '';
-          return {
-            message:
-              sanitizeBoundedText(cause.message ?? fallbackMsg, 500) ||
-              'unknown error',
-            ...(cause.code
-              ? { code: sanitizeBoundedText(cause.code, 64) }
-              : {}),
-          } as { message: string; code?: string };
-        })()
-      : null;
-    const rawCount = result ? safeGetOwn(result, 'count') : null;
-    const count =
-      typeof rawCount === 'number' && Number.isFinite(rawCount)
-        ? normalizeZero(rawCount)
-        : null;
-    if (responseStatus >= 500) {
-      const outageError = error ?? { message: `HTTP ${responseStatus}` };
-      if (shouldLogFailure) {
-        log.error('paged read failed', {
-          table: safeLabel,
-          row: from,
-          message: outageError.message,
-        });
-      }
-      throw new RateDataUnavailableError(safeLabel, outageError);
-    }
-    if (error?.code === 'PGRST103' && from > 0) return rows;
-    if (error) {
-      if (shouldLogFailure) {
-        log.error('paged read failed', {
-          table: safeLabel,
-          row: from,
-          message: error.message,
-        });
-      }
-      throw new RateDataUnavailableError(safeLabel, error);
-    }
-    const page = result ? denseArrayValues<T>(safeGetOwn(result, 'data')) : [];
+    const rawResult: unknown = await buildPage(from, from + requested - 1);
+    const outcome = parsePagedReadResult<T>(
+      rawResult,
+      safeLabel,
+      from,
+      shouldLogFailure
+    );
+    if (outcome.kind === 'end') return rows;
+    const { page, count } = outcome;
     if (page.length === 0) return rows;
     if (++pages > maxPages) {
       const message = `exceeded ${maxPages} pages at row ${from}`;
@@ -604,59 +689,15 @@ export async function fetchAllRows<T>(
   const shouldStopOnShortPage = Boolean(stopOnShortPage);
   const rows: T[] = [];
   for (let from = 0, pages = 0; ;) {
-    const rawResult = await buildPage(from, from + safePageSize - 1);
-    const result = isPlainOrDelegatedRecord(rawResult) ? rawResult : null;
-    const rawStatus = result ? safeGetOwn(result, 'status') : undefined;
-    const responseStatus = resolveHttpStatus(rawStatus);
-    const rawError = result ? safeGetOwn(result, 'error') : null;
-    const error = rawError
-      ? (() => {
-          const cause = safeItemModelErrorCause(rawError);
-          const fallbackMsg =
-            typeof rawError === 'string'
-              ? sanitizeBoundedText(rawError, 500)
-              : '';
-          return {
-            message:
-              sanitizeBoundedText(cause.message ?? fallbackMsg, 500) ||
-              'unknown error',
-            ...(cause.code
-              ? { code: sanitizeBoundedText(cause.code, 64) }
-              : {}),
-          } as { message: string; code?: string };
-        })()
-      : null;
-    const rawCount = result ? safeGetOwn(result, 'count') : null;
-    const count =
-      typeof rawCount === 'number' && Number.isFinite(rawCount)
-        ? normalizeZero(rawCount)
-        : null;
-    if (responseStatus >= 500) {
-      const outageError = error ?? { message: `HTTP ${responseStatus}` };
-      if (shouldLogFailure) {
-        log.error('paged read failed', {
-          table: safeLabel,
-          row: from,
-          message: outageError.message,
-        });
-      }
-      throw new RateDataUnavailableError(safeLabel, outageError);
-    }
-    // With a count, PostgREST answers 416 rather than an empty page once the
-    // offset is past the end (rows left the filter mid-read): the read ends
-    // there, as an empty page would end it.
-    if (error?.code === 'PGRST103' && from > 0) return rows;
-    if (error) {
-      if (shouldLogFailure) {
-        log.error('paged read failed', {
-          table: safeLabel,
-          row: from,
-          message: error.message,
-        });
-      }
-      throw new RateDataUnavailableError(safeLabel, error);
-    }
-    const page = result ? denseArrayValues<T>(safeGetOwn(result, 'data')) : [];
+    const rawResult: unknown = await buildPage(from, from + safePageSize - 1);
+    const outcome = parsePagedReadResult<T>(
+      rawResult,
+      safeLabel,
+      from,
+      shouldLogFailure
+    );
+    if (outcome.kind === 'end') return rows;
+    const { page, count } = outcome;
     if (page.length === 0) return rows;
     // Up to FETCH_ALL_MAX_PAGES non-empty pages; one more means no end.
     if (++pages > FETCH_ALL_MAX_PAGES) {
@@ -1428,17 +1469,16 @@ export async function getMasterProducts(
       buildFallbackQuery().range(from, to)
     )) as unknown as MasterProduct[];
   } else {
-    const { data, error } = await buildFallbackQuery().range(
+    const rawRes: unknown = await buildFallbackQuery().range(
       boundedOffset,
       boundedOffset + boundedLimit - 1
     );
-    if (error) {
+    const data = assertRateQueryOk(rawRes, 'master_products', 'list', (err) => {
       log.error('master products fallback query failed', {
         categorySlug: cleanCategorySlug || 'all',
-        message: error.message,
+        message: err.message,
       });
-      throw new RateDataUnavailableError('master_products', error);
-    }
+    });
     items = denseArrayValues<MasterProduct>(data);
   }
 
@@ -1678,25 +1718,29 @@ export async function getMasterProductBySlug(
     return null;
   }
   const supabase = getRateClient();
-  const { data, error } = await supabase
+  const rawRes: unknown = await supabase
     .from('master_products')
     .select('*')
     .eq('slug', cleanSlug)
     .eq('status', 'published')
     .maybeSingle();
 
-  if (error) {
-    log.error('master product lookup failed', {
-      slug: cleanSlug,
-      message: error.message,
-    });
-    throw new RateDataUnavailableError('master product', error);
-  }
+  const data = assertRateQueryOk(
+    rawRes,
+    'master product',
+    'maybeSingle',
+    (err) => {
+      log.error('master product lookup failed', {
+        slug: cleanSlug,
+        message: err.message,
+      });
+    }
+  );
   if (!data) {
     return null;
   }
   const normalized = normalizeMasterProductRow(
-    data as MasterProduct,
+    data as unknown as MasterProduct,
     null,
     await getCategorySlugMap()
   );
@@ -1740,7 +1784,7 @@ export async function getMasterProductSiblings(
   if (!cleanPrefix || masterSiblingKeyPrefix(`${cleanPrefix}x`) !== cleanPrefix)
     return [];
   const supabase = getRateClient();
-  const { data, error } = await supabase
+  const rawRes: unknown = await supabase
     .from('master_products')
     .select(
       'id, slug, name, model, category_id, meta_category_slug:metadata->>category_slug, spec_category_slug:specifications->>category_slug, variant_name, model_key, storage_gb, min_price, max_price, merchant_count'
@@ -1751,13 +1795,17 @@ export async function getMasterProductSiblings(
     .order('storage_gb', { ascending: true, nullsFirst: false })
     .order('slug', { ascending: true })
     .limit(MAX_MASTER_PRODUCT_SIBLINGS);
-  if (error) {
-    log.error('master product siblings lookup failed', {
-      keyPrefix: cleanPrefix,
-      message: error.message,
-    });
-    throw new RateDataUnavailableError('master product siblings', error);
-  }
+  const data = assertRateQueryOk(
+    rawRes,
+    'master product siblings',
+    'list',
+    (err) => {
+      log.error('master product siblings lookup failed', {
+        keyPrefix: cleanPrefix,
+        message: err.message,
+      });
+    }
+  );
   type Row = Omit<MasterProductSibling, 'metadata' | 'specifications'> & {
     meta_category_slug?: string | null;
     spec_category_slug?: string | null;
@@ -2006,7 +2054,7 @@ async function fetchDosafeProvenanceByMerchantIds(
   if (uniqueIds.length === 0) return out;
   const supabase = getRateClient();
   if (uniqueIds.length === 1) {
-    const { data, error } = await supabase
+    const rawRes: unknown = await supabase
       .from('v_products_with_merchant_trust')
       .select('id, merchant_id, threat_source, dosafe_risk_score')
       .eq('merchant_id', uniqueIds[0]!)
@@ -2015,28 +2063,30 @@ async function fetchDosafeProvenanceByMerchantIds(
       .order('dosafe_risk_score', { ascending: false })
       .order('id')
       .limit(20);
-    if (error) {
-      log.error('merchant dosafe provenance lookup failed', {
-        merchantId: uniqueIds[0],
-        message: error.message,
-      });
-      throw new RateDataUnavailableError('merchant dosafe provenance', error);
-    }
-    if (Array.isArray(data)) {
-      for (const raw of data) {
-        if (!isPlainOrDelegatedRecord(raw)) continue;
-        const mId = sanitizeRateEntityId(safeGetOwn(raw, 'merchant_id'));
-        if (!mId || !hasDosafeProvenance(safeGetOwn(raw, 'threat_source'))) {
-          continue;
-        }
-        const score = toOptionalRiskScore100(
-          safeGetOwn(raw, 'dosafe_risk_score')
-        );
-        if (score !== null) {
-          const prev = out.get(mId);
-          if (prev === undefined || score > prev) {
-            out.set(mId, score);
-          }
+    const data = assertRateQueryOk(
+      rawRes,
+      'merchant dosafe provenance',
+      'list',
+      (err) => {
+        log.error('merchant dosafe provenance lookup failed', {
+          merchantId: uniqueIds[0],
+          message: err.message,
+        });
+      }
+    );
+    for (const raw of denseArrayValues<unknown>(data)) {
+      if (!isPlainOrDelegatedRecord(raw)) continue;
+      const mId = sanitizeRateEntityId(safeGetOwn(raw, 'merchant_id'));
+      if (!mId || !hasDosafeProvenance(safeGetOwn(raw, 'threat_source'))) {
+        continue;
+      }
+      const score = toOptionalRiskScore100(
+        safeGetOwn(raw, 'dosafe_risk_score')
+      );
+      if (score !== null) {
+        const prev = out.get(mId);
+        if (prev === undefined || score > prev) {
+          out.set(mId, score);
         }
       }
     }
@@ -2859,7 +2909,7 @@ type ParsedRateQueryEnvelope =
     };
 
 function parseRateQueryEnvelope(raw: unknown): ParsedRateQueryEnvelope {
-  if (!raw || typeof raw !== 'object' || safeIsArray(raw)) {
+  if (!isPlainOrDelegatedRecord(raw)) {
     return { ok: false, reason: 'Malformed query response envelope' };
   }
   const statusProp = tryReadOwnErrorProp(raw, 'status');
@@ -2889,6 +2939,71 @@ function parseRateQueryEnvelope(raw: unknown): ParsedRateQueryEnvelope {
     status: resolveHttpStatus(statusProp.value),
     rawStatus: statusProp.value,
   };
+}
+
+function failRateQuery(
+  what: string,
+  cause: { message?: string } | null,
+  onError?: (err: RateDataUnavailableError) => void
+): never {
+  const err = new RateDataUnavailableError(what, cause);
+  onError?.(err);
+  throw err;
+}
+
+function assertRateQueryOk(
+  raw: unknown,
+  what: string,
+  mode: 'list',
+  onError?: (err: RateDataUnavailableError) => void
+): readonly unknown[];
+function assertRateQueryOk(
+  raw: unknown,
+  what: string,
+  mode: 'maybeSingle',
+  onError?: (err: RateDataUnavailableError) => void
+): Record<string, unknown> | null;
+function assertRateQueryOk(
+  raw: unknown,
+  what: string,
+  mode: 'list' | 'maybeSingle',
+  onError?: (err: RateDataUnavailableError) => void
+): readonly unknown[] | Record<string, unknown> | null {
+  const parsed = parseRateQueryEnvelope(raw);
+  if (!parsed.ok) {
+    return failRateQuery(what, { message: parsed.reason }, onError);
+  }
+  if (parsed.error) {
+    const cause =
+      typeof parsed.error === 'string'
+        ? { message: parsed.error }
+        : (parsed.error as { message?: string } | null);
+    return failRateQuery(what, cause, onError);
+  }
+  if (parsed.status >= 500) {
+    return failRateQuery(what, { message: `HTTP ${parsed.status}` }, onError);
+  }
+  if (mode === 'list') {
+    if (!safeIsArray(parsed.data)) {
+      return failRateQuery(
+        what,
+        { message: 'Unexpected non-array query payload' },
+        onError
+      );
+    }
+    return parsed.data;
+  }
+  if (parsed.data === null) {
+    return null;
+  }
+  if (!isPlainOrDelegatedRecord(parsed.data)) {
+    return failRateQuery(
+      what,
+      { message: 'Unexpected non-record single query payload' },
+      onError
+    );
+  }
+  return parsed.data;
 }
 
 function isPermissionDeniedErrorCode(error: unknown): boolean {
@@ -3382,19 +3497,23 @@ export async function isPublishedMasterProduct(
   const cleanMasterId = sanitizeRateEntityId(masterId);
   if (!cleanMasterId) return false;
   const supabase = getRateClient();
-  const { data, error } = await supabase
+  const rawRes: unknown = await supabase
     .from('master_products')
     .select('id')
     .eq('id', cleanMasterId)
     .eq('status', 'published')
     .maybeSingle();
-  if (error) {
-    log.error('master product status lookup failed', {
-      masterId: cleanMasterId,
-      message: error.message,
-    });
-    throw new RateDataUnavailableError('master product', error);
-  }
+  const data = assertRateQueryOk(
+    rawRes,
+    'master product',
+    'maybeSingle',
+    (err) => {
+      log.error('master product status lookup failed', {
+        masterId: cleanMasterId,
+        message: err.message,
+      });
+    }
+  );
   return Boolean(data);
 }
 
@@ -3411,23 +3530,26 @@ export async function getPublishedMasterProductCategorySlug(
   const cleanMasterId = sanitizeRateEntityId(masterId);
   if (!cleanMasterId) return { published: false, category: null };
   const supabase = getRateClient();
-  const { data, error } = await supabase
+  const rawRes: unknown = await supabase
     .from('master_products')
     .select('id, category_id')
     .eq('id', cleanMasterId)
     .eq('status', 'published')
     .maybeSingle();
-  if (error) {
-    log.error('master product category lookup failed', {
-      masterId: cleanMasterId,
-      message: error.message,
-    });
-    throw new RateDataUnavailableError('master product', error);
-  }
+  const data = assertRateQueryOk(
+    rawRes,
+    'master product',
+    'maybeSingle',
+    (err) => {
+      log.error('master product category lookup failed', {
+        masterId: cleanMasterId,
+        message: err.message,
+      });
+    }
+  );
   if (!data) return { published: false, category: null };
-  const categoryId = isPlainOrDelegatedRecord(data)
-    ? (safeGetOwn(data, 'category_id') as string | null | undefined)
-    : undefined;
+  const categoryId = safeGetOwn(data, 'category_id') as
+    string | null | undefined;
   const categorySlugById =
     typeof categoryId === 'string' && categoryId
       ? await getCategorySlugMap()
@@ -4363,22 +4485,21 @@ export async function compareMasterProducts(
   if (uniqueSlugs.length === 0) return [];
 
   const supabase = getRateClient();
-  const { data, error } = await supabase
+  const rawRes: unknown = await supabase
     .from('master_products')
     .select('*')
     .in('slug', uniqueSlugs)
     .eq('status', 'published');
 
-  if (error) {
-    log.error('compare lookup failed', { message: error.message });
-    throw new RateDataUnavailableError('compare', error);
-  }
-  if (!data) {
+  const data = assertRateQueryOk(rawRes, 'compare', 'list', (err) => {
+    log.error('compare lookup failed', { message: err.message });
+  });
+  if (data.length === 0) {
     return [];
   }
   const categorySlugById = await getCategorySlugMap();
   const rows = await attachMasterProductsExpertScoreOrigins(
-    (data as MasterProduct[]).map((row) =>
+    denseArrayValues<MasterProduct>(data).map((row) =>
       normalizeMasterProductRow(row, null, categorySlugById)
     )
   );
@@ -5158,25 +5279,21 @@ async function readCategorySlugMap(): Promise<ReadonlyMap<
 > | null> {
   const lastMap = categorySlugMapMemo?.map ?? null;
   try {
-    const { data, error } = await getRateClient()
+    const rawRes: unknown = await getRateClient()
       .from('categories')
       .select('id, slug');
-    if (error || !Array.isArray(data)) {
-      categorySlugMapMemo = {
-        at: Date.now(),
-        ttl: CATEGORY_SLUG_MAP_RETRY_MS,
-        map: lastMap,
-      };
-      return lastMap;
-    }
+    const data = assertRateQueryOk(rawRes, 'categories', 'list');
     const map = new Map<string, string>();
-    for (const c of data as Array<{ id?: unknown; slug?: unknown }>) {
-      if (typeof c?.id !== 'string' || typeof c?.slug !== 'string') continue;
+    for (const c of denseArrayValues<unknown>(data)) {
+      if (!isPlainOrDelegatedRecord(c)) continue;
+      const id = safeGetOwn(c, 'id');
+      const slug = safeGetOwn(c, 'slug');
+      if (typeof id !== 'string' || typeof slug !== 'string') continue;
       // Read as getMasterProductCategorySlug reads a hint, so the stamp and
       // the map-based links agree on a padded or capitalised slug.
       map.set(
-        c.id,
-        c.slug
+        id,
+        slug
           .replace(/\p{Cc}+/gu, '')
           .trim()
           .toLowerCase()
@@ -6234,12 +6351,13 @@ async function readInChunks(
   read: (chunk: string[]) => PromiseLike<{
     data: unknown[] | null;
     error: { message?: string } | null;
+    status?: number;
   }>
 ): Promise<unknown[]> {
   const rows: unknown[] = [];
   for (let i = 0; i < ids.length; i += IN_FILTER_CHUNK_SIZE) {
-    const { data, error } = await read(ids.slice(i, i + IN_FILTER_CHUNK_SIZE));
-    if (error) throw new RateDataUnavailableError(what, error);
+    const rawRes: unknown = await read(ids.slice(i, i + IN_FILTER_CHUNK_SIZE));
+    const data = assertRateQueryOk(rawRes, what, 'list');
     appendAllItems(rows, denseArrayValues<unknown>(data));
   }
   return rows;
@@ -6667,25 +6785,25 @@ export async function getMerchantProfileBase(
     // Settled here so a failure is never unhandled while the merchant loads;
     // it is rethrown below when these listings are used.
     listingsByUuid.catch(() => undefined);
-    const { data, error } = await supabase
+    const rawRes: unknown = await supabase
       .from('merchants')
       .select(selectCols)
       .eq('id', cleaned)
       .maybeSingle();
-    if (error) throw new RateDataUnavailableError('merchant', error);
-    merchantRow = (data as unknown as RawMerchantSafeRow) || null;
+    const data = assertRateQueryOk(rawRes, 'merchant', 'maybeSingle');
+    merchantRow = data ? (data as unknown as RawMerchantSafeRow) : null;
   }
 
   if (!merchantRow) {
     const quoted = quotePostgrestFilterLiteral(cleaned);
-    const { data, error } = await supabase
+    const rawRes: unknown = await supabase
       .from('merchants')
       .select(selectCols)
       .or(`slug.eq.${quoted},platform_shop_id.eq.${quoted}`)
       .limit(1)
       .maybeSingle();
-    if (error) throw new RateDataUnavailableError('merchant', error);
-    merchantRow = (data as unknown as RawMerchantSafeRow) || null;
+    const data = assertRateQueryOk(rawRes, 'merchant', 'maybeSingle');
+    merchantRow = data ? (data as unknown as RawMerchantSafeRow) : null;
   }
 
   if (!merchantRow) {
@@ -6744,9 +6862,7 @@ export async function getMerchantProfileBase(
         .order('created_at', { ascending: false })
         .limit(60)
   );
-  if (catsRes.error) {
-    throw new RateDataUnavailableError('merchant profile', catsRes.error);
-  }
+  const catRows = assertRateQueryOk(catsRes, 'merchant profile', 'list');
   const masterRes = { data: masterRows };
   // Each chunk returns its newest 60; keep the newest 60 overall.
   const reviewsRes = {
@@ -6760,8 +6876,13 @@ export async function getMerchantProfileBase(
   };
 
   const catSlugById = new Map<string, string>();
-  for (const c of (catsRes.data || []) as Array<{ id: string; slug: string }>) {
-    catSlugById.set(c.id, c.slug);
+  for (const c of denseArrayValues<unknown>(catRows)) {
+    if (!isPlainOrDelegatedRecord(c)) continue;
+    const id = safeGetOwn(c, 'id');
+    const slug = safeGetOwn(c, 'slug');
+    if (typeof id === 'string' && typeof slug === 'string') {
+      catSlugById.set(id, slug);
+    }
   }
 
   const masterById = new Map<
@@ -8492,10 +8613,10 @@ function safeItemModelErrorCause(error: unknown): {
       : undefined;
   const message =
     msgProp.ok && typeof msgProp.value === 'string' ? msgProp.value : undefined;
-  return {
-    ...(code ? { code } : {}),
-    ...(message ? { message } : {}),
-  };
+  const out = Object.create(null) as { message?: string; code?: string };
+  if (code) setSafeOwnProperty(out, 'code', code);
+  if (message) setSafeOwnProperty(out, 'message', message);
+  return out;
 }
 
 /** Rethrows a missing-schema read error as ItemModelUnavailableError and fails closed on error-less 5xx or malformed envelopes. */
@@ -9499,20 +9620,23 @@ export async function getMasterPlaceDetail(
     (safeOptions
       ? (safeGetOwn(safeOptions, 'client') as RateSchemaClient | undefined)
       : undefined) ?? getRateClient();
-  const { data, error } = await client
+  const rawRes: unknown = await client
     .from('place_details')
     .select(PLACE_DETAIL_SELECT)
     .eq('master_id', cleanMasterId)
     .maybeSingle();
 
-  if (error) {
-    const err = new RateDataUnavailableError('place detail', error);
-    log.error('place detail query failed', {
-      masterId: cleanMasterId,
-      message: err.message,
-    });
-    throw err;
-  }
+  const data = assertRateQueryOk(
+    rawRes,
+    'place detail',
+    'maybeSingle',
+    (err) => {
+      log.error('place detail query failed', {
+        masterId: cleanMasterId,
+        message: err.message,
+      });
+    }
+  );
   return normalizePlaceDetailRow(data);
 }
 
@@ -9540,7 +9664,7 @@ export async function getPlaceBranchSiblings(
   const optCategorySlugById = safeOptions
     ? safeGetOwn(safeOptions, 'categorySlugById')
     : undefined;
-  const [{ data, error }, catSlugById] = await Promise.all([
+  const [rawRes, catSlugById] = await Promise.all([
     client
       .from('place_details')
       .select(PLACE_BRANCH_SELECT)
@@ -9554,18 +9678,20 @@ export async function getPlaceBranchSiblings(
       : getCategorySlugMap().catch(() => new Map<string, string>()),
   ]);
 
-  if (error) {
-    const err = new RateDataUnavailableError('place branch siblings', error);
-    log.error('place branch siblings query failed', {
-      branchGroupKey: cleanGroupKey,
-      message: err.message,
-    });
-    throw err;
-  }
+  const rows = assertRateQueryOk(
+    rawRes,
+    'place branch siblings',
+    'list',
+    (err) => {
+      log.error('place branch siblings query failed', {
+        branchGroupKey: cleanGroupKey,
+        message: err.message,
+      });
+    }
+  );
 
-  const rows = Array.isArray(data) ? data : [];
   const siblings: PlaceBranchSibling[] = [];
-  for (const raw of rows) {
+  for (const raw of denseArrayValues<unknown>(rows)) {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
     const row = raw as Record<string, unknown>;
     const rowMasterId = sanitizeRateEntityId(row.master_id);
@@ -9660,18 +9786,20 @@ export async function getMasterPlaceDetailsBatch(
 
   for (let i = 0; i < cleanIds.length; i += PLACE_DETAILS_BATCH_CHUNK_SIZE) {
     const chunk = cleanIds.slice(i, i + PLACE_DETAILS_BATCH_CHUNK_SIZE);
-    const { data, error } = await client
+    const rawRes: unknown = await client
       .from('place_details')
       .select(PLACE_BATCH_SUMMARY_SELECT)
       .in('master_id', chunk);
 
-    if (error) {
-      const err = new RateDataUnavailableError('place details batch', error);
-      log.error('place details batch query failed', { message: err.message });
-      throw err;
-    }
-    const rows = Array.isArray(data) ? data : [];
-    for (const raw of rows) {
+    const rows = assertRateQueryOk(
+      rawRes,
+      'place details batch',
+      'list',
+      (err) => {
+        log.error('place details batch query failed', { message: err.message });
+      }
+    );
+    for (const raw of denseArrayValues<unknown>(rows)) {
       if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
       const r = raw as Record<string, unknown>;
       const masterId = sanitizeRateEntityId(r.master_id);
