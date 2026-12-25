@@ -15,6 +15,7 @@ import PageShell from '../components/page-shell';
 import { Badge } from '@/components/ui/badge';
 import { Button, type ButtonProps } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
+import { handleIsrPlatformStatsError } from '@/lib/isr-guards';
 import { EMPTY_RATE_PLATFORM_STATS } from '@/lib/rate-api';
 import { getCachedRatePlatformStats } from '@/server/rate';
 import {
@@ -92,8 +93,15 @@ export default async function AboutUsPage({
   const { locale } = await params;
   setRequestLocale(locale);
   const [stats, t, tFooterLinks, tNav] = await Promise.all([
-    // Counters are decorative here: show zeros rather than an error page.
-    getCachedRatePlatformStats().catch(() => EMPTY_RATE_PLATFORM_STATS),
+    // Fail open for build-time/unconfigured previews, but rethrow runtime DB
+    // outages so 1-hour ISR retains the last known-good stats (DOS/Rate#4896).
+    getCachedRatePlatformStats().catch((error: unknown) =>
+      handleIsrPlatformStatsError(
+        'about-us platform stats',
+        error,
+        EMPTY_RATE_PLATFORM_STATS
+      )
+    ),
     getTranslations({ locale, namespace: 'staticPages' }),
     getTranslations({ locale, namespace: 'rate.footer.links' }),
     getTranslations({ locale, namespace: 'rate.nav' }),

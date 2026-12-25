@@ -8,7 +8,7 @@
  * (DOS/Rate#3848).
  */
 import type { MasterProduct } from '@repo/shared-data';
-import { listingCurrencyForCategory } from './listing-price-currency';
+export { resolveListingPriceCurrency } from './listing-price-currency';
 import { roundScore } from './rating-display';
 export {
   PRICING_RISK_REASON_CODES,
@@ -829,74 +829,6 @@ export function isCategoryVisibleInDirectory(
     return true;
   }
   return isCoreTechCategorySlug(slug);
-}
-
-export function resolveListingPriceCurrency(options: {
-  currency?: string | null;
-  categorySlug?: string | null;
-  metadata?: unknown;
-  master?: {
-    slug?: string | null;
-    name?: string | null;
-    model?: string | null;
-    category_id?: string | null;
-    metadata?: unknown;
-    specifications?: unknown;
-  } | null;
-  offers?: ReadonlyArray<
-    { currency?: string | null } | null | undefined
-  > | null;
-}): 'VND' | 'PCT' {
-  if (!isPlainRecord(options)) {
-    return listingCurrencyForCategory(null);
-  }
-  const ownCurrency = safeString(safeOwnProp(options, 'currency')).trim();
-  if (ownCurrency) {
-    return ownCurrency.toUpperCase() === 'PCT' ? 'PCT' : 'VND';
-  }
-  let offerCurrency: 'VND' | 'PCT' | null = null;
-  forEachDenseArrayItem(safeOwnProp(options, 'offers'), (offer) => {
-    if (!isPlainRecord(offer)) return;
-    const cur = safeString(safeOwnProp(offer, 'currency')).trim();
-    if (cur) {
-      offerCurrency = cur.toUpperCase() === 'PCT' ? 'PCT' : 'VND';
-      return false;
-    }
-  });
-  if (offerCurrency) {
-    return offerCurrency;
-  }
-  const rawOwnMeta = safeOwnProp(options, 'metadata');
-  const ownMeta = isPlainRecord(rawOwnMeta) ? rawOwnMeta : null;
-  const rawMaster = safeOwnProp(options, 'master');
-  const safeMaster = isPlainRecord(rawMaster) ? rawMaster : null;
-  const rawMasterMeta = safeOwnProp(safeMaster, 'metadata');
-  const masterMeta = isPlainRecord(rawMasterMeta) ? rawMasterMeta : null;
-  const ownMetaCurrency = safeOwnProp(ownMeta, 'currency');
-  const masterMetaCurrency = safeOwnProp(masterMeta, 'currency');
-  const metaCurrency = ownMetaCurrency ?? masterMetaCurrency;
-  const cleanMetaCurrency = safeString(metaCurrency).trim();
-  if (cleanMetaCurrency) {
-    return cleanMetaCurrency.toUpperCase() === 'PCT' ? 'PCT' : 'VND';
-  }
-  const rawCategorySlug = safeOwnProp(options, 'categorySlug');
-  const cleanCategorySlug = safeString(rawCategorySlug).trim();
-  const rawMasterSpecs = safeOwnProp(safeMaster, 'specifications');
-  const masterSpecs = isPlainRecord(rawMasterSpecs) ? rawMasterSpecs : null;
-  const resolvedCategorySlug =
-    cleanCategorySlug ||
-    (safeMaster
-      ? getMasterProductCategorySlug({
-          slug: safeString(safeOwnProp(safeMaster, 'slug')),
-          name: safeString(safeOwnProp(safeMaster, 'name')) || null,
-          model: safeString(safeOwnProp(safeMaster, 'model')) || null,
-          category_id:
-            safeString(safeOwnProp(safeMaster, 'category_id')) || null,
-          metadata: masterMeta,
-          specifications: masterSpecs,
-        })
-      : null);
-  return listingCurrencyForCategory(resolvedCategorySlug);
 }
 
 const WAVE_E6_MONITOR_BUILT_IN_CAMERA_ALLOW_RE =

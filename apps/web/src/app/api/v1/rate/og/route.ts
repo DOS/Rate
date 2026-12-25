@@ -245,16 +245,26 @@ type BusinessTruthCardResolution =
   | { readonly status: 'not_found' }
   | { readonly status: 'degraded' };
 
+export interface ProductTruthCardResolution {
+  readonly card: ProductTruthCardData | null;
+  readonly degraded: boolean;
+}
+
+export interface VersusTruthCardResolution {
+  readonly card: VersusTruthCardData | null;
+  readonly degraded: boolean;
+}
+
 export interface OgTruthCardResolvers {
   readonly resolveProduct: (
     slug: string,
     variant?: string | null,
     locale?: string | null
-  ) => Promise<ProductTruthCardData | null>;
+  ) => Promise<ProductTruthCardData | ProductTruthCardResolution | null>;
   readonly resolveVersus: (
     pair: readonly [string, string],
     locale?: string | null
-  ) => Promise<VersusTruthCardData | null>;
+  ) => Promise<VersusTruthCardData | VersusTruthCardResolution | null>;
   readonly resolveDeals: (
     locale?: string | null
   ) => Promise<DealsTruthCardData>;
@@ -303,14 +313,14 @@ const readItemSize = async (variant: RateItemVariant) => {
   return { product, offers: await getCachedMasterProductOffers(product.id) };
 };
 
-export async function defaultResolveProductTruthCard(
+async function defaultResolveProductTruthCardWithStatus(
   slug: string,
   variantKey?: string | null,
   locale?: string | null
-): Promise<ProductTruthCardData | null> {
+): Promise<ProductTruthCardResolution> {
   const cleanSlug =
     typeof slug === 'string' ? sanitizeLoneSurrogates(slug) : '';
-  if (!cleanSlug) return null;
+  if (!cleanSlug) return { card: null, degraded: false };
   const cleanVariantKey =
     typeof variantKey === 'string'
       ? sanitizeLoneSurrogates(variantKey)
@@ -351,7 +361,7 @@ export async function defaultResolveProductTruthCard(
           }
         }
         if (!explicitVar) {
-          return null;
+          return { card: null, degraded: false };
         }
         product = await getCachedMasterProductBySlug(explicitVar.slug);
         if (product) {
@@ -418,7 +428,7 @@ export async function defaultResolveProductTruthCard(
 
   if (!resolvedViaItemModel) {
     if (cleanVariantKey) {
-      return null;
+      return { card: null, degraded: false };
     }
     product = await getCachedMasterProductBySlug(cleanSlug);
     if (product) {
@@ -427,14 +437,21 @@ export async function defaultResolveProductTruthCard(
   }
 
   if (!product) {
-    return null;
+    return { card: null, degraded: false };
   }
 
+  let degraded = false;
   const [filteredCounts, categorySlugById] = await Promise.all([
     getCachedFilteredReviewCountsByMaster().catch(
-      (): Record<string, number> => ({})
+      (): Record<string, number> => {
+        degraded = true;
+        return {};
+      }
     ),
-    getCachedCategorySlugById().catch(() => new Map<string, string>()),
+    getCachedCategorySlugById().catch(() => {
+      degraded = true;
+      return new Map<string, string>();
+    }),
   ]);
 
   const href = getMasterProductHref(product, categorySlugById);
@@ -504,38 +521,61 @@ export async function defaultResolveProductTruthCard(
       ? sanitizeLoneSurrogates(product.brand)
       : product.brand;
 
-  return {
-    type: 'product',
-    slug: displaySlug,
-    categoryPath: sanitizeLoneSurrogates(categoryPath),
+  const locationRes = await lazyPlaceLocationLabel(
+    product,
     entityType,
-    currency,
-    name: cardName,
-    brand: safeBrand,
-    locationLabel: await lazyPlaceLocationLabel(
-      product,
+    cardName,
+    cleanLocale
+  );
+  if (locationRes.degraded) {
+    degraded = true;
+  }
+
+  return {
+    card: {
+      type: 'product',
+      slug: displaySlug,
+      categoryPath: sanitizeLoneSurrogates(categoryPath),
       entityType,
-      cardName,
-      cleanLocale
-    ),
-    minPriceVnd: isNonRetail ? 0 : safeFiniteNumber(marketStats.minPrice, 0),
-    maxPriceVnd: isNonRetail ? 0 : safeFiniteNumber(marketStats.maxPrice, 0),
-    sellerCount: isNonRetail ? 0 : safeNonNegativeInt(marketStats.sellerCount),
-    userScore5:
-      typeof userScore5 === 'number' && Number.isFinite(userScore5)
-        ? normalizeZero(userScore5)
-        : userScore5,
-    expertScore10,
-    isAutomatedBenchmark: isRecordAutomatedBenchmarkOnly(product),
-    authenticReviews,
-    filteredReviews,
-    radarKind: isNonRetail ? 'verified' : radarKind,
-    savingsPct: isNonRetail ? 0 : safeFiniteNumber(radarSignal.savingsPct, 0),
-    fakeMarkupPct: isNonRetail
-      ? 0
-      : safeFiniteNumber(radarSignal.fakeMarkupPct, 0),
-    hasFakeSaleTrap: isNonRetail ? false : radarSignal.fakeSaleTrap !== null,
+      currency,
+      name: cardName,
+      brand: safeBrand,
+      locationLabel: locationRes.label,
+      minPriceVnd: isNonRetail ? 0 : safeFiniteNumber(marketStats.minPrice, 0),
+      maxPriceVnd: isNonRetail ? 0 : safeFiniteNumber(marketStats.maxPrice, 0),
+      sellerCount: isNonRetail
+        ? 0
+        : safeNonNegativeInt(marketStats.sellerCount),
+      userScore5:
+        typeof userScore5 === 'number' && Number.isFinite(userScore5)
+          ? normalizeZero(userScore5)
+          : userScore5,
+      expertScore10,
+      isAutomatedBenchmark: isRecordAutomatedBenchmarkOnly(product),
+      authenticReviews,
+      filteredReviews,
+      radarKind: isNonRetail ? 'verified' : radarKind,
+      savingsPct: isNonRetail ? 0 : safeFiniteNumber(radarSignal.savingsPct, 0),
+      fakeMarkupPct: isNonRetail
+        ? 0
+        : safeFiniteNumber(radarSignal.fakeMarkupPct, 0),
+      hasFakeSaleTrap: isNonRetail ? false : radarSignal.fakeSaleTrap !== null,
+    },
+    degraded,
   };
+}
+
+export async function defaultResolveProductTruthCard(
+  slug: string,
+  variantKey?: string | null,
+  locale?: string | null
+): Promise<ProductTruthCardData | null> {
+  const { card } = await defaultResolveProductTruthCardWithStatus(
+    slug,
+    variantKey,
+    locale
+  );
+  return card;
 }
 
 function resolveMasterAuthenticReviewsCount(product: {
@@ -547,21 +587,21 @@ function resolveMasterAuthenticReviewsCount(product: {
   return safeNonNegativeInt(authentic ?? total ?? 0);
 }
 
-export async function defaultResolveVersusTruthCard(
+async function defaultResolveVersusTruthCardWithStatus(
   pair: readonly [string, string],
   locale?: string | null
-): Promise<VersusTruthCardData | null> {
+): Promise<VersusTruthCardResolution> {
   const densePair = collectDenseArrayItems<string>(pair, 2);
   if (
     densePair.length < 2 ||
     typeof densePair[0] !== 'string' ||
     typeof densePair[1] !== 'string'
   ) {
-    return null;
+    return { card: null, degraded: false };
   }
   const cleanPairA = sanitizeLoneSurrogates(densePair[0]);
   const cleanPairB = sanitizeLoneSurrogates(densePair[1]);
-  if (!cleanPairA || !cleanPairB) return null;
+  if (!cleanPairA || !cleanPairB) return { card: null, degraded: false };
   const cleanLocale =
     typeof locale === 'string' ? sanitizeLoneSurrogates(locale) : locale;
 
@@ -572,12 +612,12 @@ export async function defaultResolveVersusTruthCard(
       .replace(COMPARE_PREFIX_RE, '');
     const redirectPair = parseOgVersusPair(redirectedVersus, 120, true);
     if (!redirectPair) {
-      return null;
+      return { card: null, degraded: false };
     }
     effectivePlan = await resolveVersusPlan(redirectPair[0], redirectPair[1]);
   }
   if (effectivePlan && effectivePlan.kind !== 'render') {
-    return null;
+    return { card: null, degraded: false };
   }
 
   let resolvedPair: [string, string];
@@ -599,15 +639,19 @@ export async function defaultResolveVersusTruthCard(
     canonicalVersusSlug = `${resolvedPair[0]}-vs-${resolvedPair[1]}`;
   }
 
+  let degraded = false;
   const [rawCompared, categorySlugById] = await Promise.all([
     getCachedCompareMasterProducts(resolvedPair.join(',')),
-    getCachedCategorySlugById().catch(() => new Map<string, string>()),
+    getCachedCategorySlugById().catch(() => {
+      degraded = true;
+      return new Map<string, string>();
+    }),
   ]);
   const compared =
     collectDenseArrayItems<(typeof rawCompared)[number]>(rawCompared);
   const [prodA, prodB] = inPairOrder(compared, resolvedPair);
   if (!prodA || !prodB) {
-    return null;
+    return { card: null, degraded: false };
   }
 
   const catA = getMasterProductCategorySlug(prodA, categorySlugById);
@@ -664,81 +708,90 @@ export async function defaultResolveVersusTruthCard(
     })
   );
 
+  const [locationResA, locationResB] = await Promise.all([
+    lazyPlaceLocationLabel(prodA, entityTypeA, nameA, cleanLocale),
+    lazyPlaceLocationLabel(prodB, entityTypeB, nameB, cleanLocale),
+  ]);
+  if (locationResA.degraded || locationResB.degraded) {
+    degraded = true;
+  }
+
   return {
-    type: 'versus',
-    versusSlug: canonicalVersusSlug,
-    itemA: {
-      slug: sanitizeLoneSurrogates(prodA.slug),
-      categoryPath: `/${catA}`,
-      entityType: entityTypeA,
-      currency: resolveListingPriceCurrency({
-        categorySlug: catA,
-        master: prodA,
-      }),
-      name: nameA,
-      brand:
-        typeof prodA.brand === 'string'
-          ? sanitizeLoneSurrogates(prodA.brand)
-          : prodA.brand,
-      locationLabel: await lazyPlaceLocationLabel(
-        prodA,
-        entityTypeA,
-        nameA,
-        cleanLocale
-      ),
-      score5: safeFiniteNumber(overall.finalA, 0),
-      minPriceVnd:
-        entityTypeA === 'organization'
-          ? 0
-          : safeFiniteNumber(statsA.minPrice, 0),
-      sellerCount:
-        entityTypeA === 'organization'
-          ? 0
-          : safeNonNegativeInt(statsA.sellerCount),
-      criterionWins: winsA,
-      authenticReviews: resolveMasterAuthenticReviewsCount(prodA),
-      expertScore10: resolveCompareExpertRating10(prodA),
-      isAutomatedBenchmark: isRecordAutomatedBenchmarkOnly(prodA),
+    card: {
+      type: 'versus',
+      versusSlug: canonicalVersusSlug,
+      itemA: {
+        slug: sanitizeLoneSurrogates(prodA.slug),
+        categoryPath: `/${catA}`,
+        entityType: entityTypeA,
+        currency: resolveListingPriceCurrency({
+          categorySlug: catA,
+          master: prodA,
+        }),
+        name: nameA,
+        brand:
+          typeof prodA.brand === 'string'
+            ? sanitizeLoneSurrogates(prodA.brand)
+            : prodA.brand,
+        locationLabel: locationResA.label,
+        score5: safeFiniteNumber(overall.finalA, 0),
+        minPriceVnd:
+          entityTypeA === 'organization'
+            ? 0
+            : safeFiniteNumber(statsA.minPrice, 0),
+        sellerCount:
+          entityTypeA === 'organization'
+            ? 0
+            : safeNonNegativeInt(statsA.sellerCount),
+        criterionWins: winsA,
+        authenticReviews: resolveMasterAuthenticReviewsCount(prodA),
+        expertScore10: resolveCompareExpertRating10(prodA),
+        isAutomatedBenchmark: isRecordAutomatedBenchmarkOnly(prodA),
+      },
+      itemB: {
+        slug: sanitizeLoneSurrogates(prodB.slug),
+        categoryPath: `/${catB}`,
+        entityType: entityTypeB,
+        currency: resolveListingPriceCurrency({
+          categorySlug: catB,
+          master: prodB,
+        }),
+        name: nameB,
+        brand:
+          typeof prodB.brand === 'string'
+            ? sanitizeLoneSurrogates(prodB.brand)
+            : prodB.brand,
+        locationLabel: locationResB.label,
+        score5: safeFiniteNumber(overall.finalB, 0),
+        minPriceVnd:
+          entityTypeB === 'organization'
+            ? 0
+            : safeFiniteNumber(statsB.minPrice, 0),
+        sellerCount:
+          entityTypeB === 'organization'
+            ? 0
+            : safeNonNegativeInt(statsB.sellerCount),
+        criterionWins: winsB,
+        authenticReviews: resolveMasterAuthenticReviewsCount(prodB),
+        expertScore10: resolveCompareExpertRating10(prodB),
+        isAutomatedBenchmark: isRecordAutomatedBenchmarkOnly(prodB),
+      },
+      winnerSide: overall.tie ? 'tie' : overall.winnerSide,
+      scoreDelta:
+        typeof overall.delta === 'string'
+          ? sanitizeLoneSurrogates(overall.delta)
+          : overall.delta,
     },
-    itemB: {
-      slug: sanitizeLoneSurrogates(prodB.slug),
-      categoryPath: `/${catB}`,
-      entityType: entityTypeB,
-      currency: resolveListingPriceCurrency({
-        categorySlug: catB,
-        master: prodB,
-      }),
-      name: nameB,
-      brand:
-        typeof prodB.brand === 'string'
-          ? sanitizeLoneSurrogates(prodB.brand)
-          : prodB.brand,
-      locationLabel: await lazyPlaceLocationLabel(
-        prodB,
-        entityTypeB,
-        nameB,
-        cleanLocale
-      ),
-      score5: safeFiniteNumber(overall.finalB, 0),
-      minPriceVnd:
-        entityTypeB === 'organization'
-          ? 0
-          : safeFiniteNumber(statsB.minPrice, 0),
-      sellerCount:
-        entityTypeB === 'organization'
-          ? 0
-          : safeNonNegativeInt(statsB.sellerCount),
-      criterionWins: winsB,
-      authenticReviews: resolveMasterAuthenticReviewsCount(prodB),
-      expertScore10: resolveCompareExpertRating10(prodB),
-      isAutomatedBenchmark: isRecordAutomatedBenchmarkOnly(prodB),
-    },
-    winnerSide: overall.tie ? 'tie' : overall.winnerSide,
-    scoreDelta:
-      typeof overall.delta === 'string'
-        ? sanitizeLoneSurrogates(overall.delta)
-        : overall.delta,
+    degraded,
   };
+}
+
+export async function defaultResolveVersusTruthCard(
+  pair: readonly [string, string],
+  locale?: string | null
+): Promise<VersusTruthCardData | null> {
+  const { card } = await defaultResolveVersusTruthCardWithStatus(pair, locale);
+  return card;
 }
 
 /**
@@ -751,8 +804,10 @@ async function lazyPlaceLocationLabel(
   entityType: string | null | undefined,
   name: string,
   locale: string | null | undefined
-): Promise<string | undefined> {
-  if (entityType !== 'place' || hasDrawableOgName(name)) return undefined;
+): Promise<{ readonly label: string | undefined; readonly degraded: boolean }> {
+  if (entityType !== 'place' || hasDrawableOgName(name)) {
+    return { label: undefined, degraded: false };
+  }
   try {
     const detail = await getCachedMasterPlaceDetail(product.id);
     const formatted = formatPlaceLocationDisplay(
@@ -760,11 +815,15 @@ async function lazyPlaceLocationLabel(
       detail?.province_code,
       locale
     );
-    return typeof formatted === 'string'
-      ? sanitizeLoneSurrogates(formatted)
-      : undefined;
+    return {
+      label:
+        typeof formatted === 'string'
+          ? sanitizeLoneSurrogates(formatted)
+          : undefined,
+      degraded: false,
+    };
   } catch {
-    return undefined;
+    return { label: undefined, degraded: true };
   }
 }
 
@@ -1046,9 +1105,32 @@ async function defaultResolveBusinessTruthCard(
   };
 }
 
+function unwrapTruthCardResolution<T extends OgTruthCardData>(
+  res: T | { readonly card: T | null; readonly degraded?: boolean } | null
+): { readonly card: T | null; readonly degraded: boolean } {
+  if (isPlainRecord(res)) {
+    let hasCard = false;
+    try {
+      hasCard = Object.hasOwn(res, 'card');
+    } catch {
+      hasCard = false;
+    }
+    if (hasCard) {
+      return {
+        card: (readOwnProperty(res, 'card') as T | null) ?? null,
+        degraded: readOwnProperty(res, 'degraded') === true,
+      };
+    }
+  }
+  return {
+    card: (res as T | null) ?? null,
+    degraded: false,
+  };
+}
+
 const DEFAULT_RESOLVERS: OgTruthCardResolvers = {
-  resolveProduct: defaultResolveProductTruthCard,
-  resolveVersus: defaultResolveVersusTruthCard,
+  resolveProduct: defaultResolveProductTruthCardWithStatus,
+  resolveVersus: defaultResolveVersusTruthCardWithStatus,
   resolveDeals: defaultResolveDealsTruthCard,
   resolveCombo: defaultResolveComboTruthCard,
   resolveBusiness: defaultResolveBusinessTruthCard,
@@ -1117,20 +1199,28 @@ export async function handleOgTruthCardRequest(
           safeResolvers,
           'resolveProduct'
         ) as OgTruthCardResolvers['resolveProduct']) ??
-        defaultResolveProductTruthCard;
-      cardData = await resolveProduct(
-        parsed.slug,
-        parsed.variant,
-        parsed.locale
+        defaultResolveProductTruthCardWithStatus;
+      const resolvedProduct = unwrapTruthCardResolution(
+        await resolveProduct(parsed.slug, parsed.variant, parsed.locale)
       );
+      cardData = resolvedProduct.card;
+      if (resolvedProduct.degraded) {
+        cardCacheControl = 'no-store';
+      }
     } else if (parsed.type === 'versus') {
       const resolveVersus =
         (readOwnProperty(
           safeResolvers,
           'resolveVersus'
         ) as OgTruthCardResolvers['resolveVersus']) ??
-        defaultResolveVersusTruthCard;
-      cardData = await resolveVersus(parsed.pair, parsed.locale);
+        defaultResolveVersusTruthCardWithStatus;
+      const resolvedVersus = unwrapTruthCardResolution(
+        await resolveVersus(parsed.pair, parsed.locale)
+      );
+      cardData = resolvedVersus.card;
+      if (resolvedVersus.degraded) {
+        cardCacheControl = 'no-store';
+      }
     } else if (parsed.type === 'combo') {
       const resolveCombo =
         (readOwnProperty(
@@ -1194,7 +1284,7 @@ export async function handleOgTruthCardRequest(
         'Catalog entity not found for OG truth card.',
         undefined,
         {
-          'Cache-Control': 'public, max-age=0, s-maxage=60',
+          'Cache-Control': cardCacheControl ?? 'public, max-age=0, s-maxage=60',
           'X-Robots-Tag': 'noindex, nofollow',
         }
       );

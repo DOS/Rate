@@ -5429,7 +5429,10 @@ const ORIGIN_MASTER_PRODUCT_COLS =
 const ORIGIN_ATTESTATION_COLS =
   'master_product_id, attestation_uid, chain_id, schema_uid, evidence_bundle_hash, tx_hash, verifier_tier, active_cert_count, status, revoked_at, revocation_reason, superseded_by_uid, expires_at, created_at';
 
-async function defaultLookupOriginByMpnOrCode(rawCode: string): Promise<
+export async function defaultLookupOriginByMpnOrCode(
+  rawCode: string,
+  options?: { readonly client?: ReturnType<typeof getRateClient> }
+): Promise<
   | {
       readonly masterProduct: MasterProduct;
       readonly matchedIdentifier: ProductIdentifierRecord;
@@ -5456,7 +5459,7 @@ async function defaultLookupOriginByMpnOrCode(rawCode: string): Promise<
     new Set([trimmed, normalizedUpper, normalizedLower])
   );
   try {
-    const client = getRateClient();
+    const client = options?.client ?? getRateClient();
     const idRes = await client
       .from('product_identifiers')
       .select(ORIGIN_IDENTIFIER_COLS)
@@ -5467,7 +5470,7 @@ async function defaultLookupOriginByMpnOrCode(rawCode: string): Promise<
       .limit(10);
     if (idRes.error) {
       if (isOriginSchemaMissingError(idRes.error)) return null;
-      return null;
+      throw idRes.error;
     }
     const rows = denseArrayElements<Record<string, unknown>>(idRes.data, 10);
     if (rows.length === 0) return null;
@@ -5485,7 +5488,10 @@ async function defaultLookupOriginByMpnOrCode(rawCode: string): Promise<
       .in('id', masterIds)
       .eq('status', 'published')
       .limit(masterIds.length);
-    if (mpRes.error) return null;
+    if (mpRes.error) {
+      if (isOriginSchemaMissingError(mpRes.error)) return null;
+      throw mpRes.error;
+    }
     const byId = new Map<string, MasterProduct>();
     for (const mp of denseArrayElements<MasterProduct>(mpRes.data, 10)) {
       if (isPlainRecord(mp) && typeof mp.id === 'string') {
@@ -5538,8 +5544,9 @@ async function defaultLookupOriginByMpnOrCode(rawCode: string): Promise<
       };
     }
     return null;
-  } catch {
-    return null;
+  } catch (error) {
+    if (isOriginSchemaMissingError(error)) return null;
+    throw error;
   }
 }
 
@@ -5680,7 +5687,8 @@ const DEFAULT_MCP_READERS: McpDataReaders = {
   lookupMasterProductByGtin: (rawGtin: string) =>
     lookupMasterProductByGtin(rawGtin),
   getProductOriginProfile: (params) => getProductOriginProfile(params),
-  lookupOriginByMpnOrCode: defaultLookupOriginByMpnOrCode,
+  lookupOriginByMpnOrCode: (code: string) =>
+    defaultLookupOriginByMpnOrCode(code),
   lookupOriginByAttestationUid: defaultLookupOriginByAttestationUid,
   groupCatalogRowsByItem: (rows) => groupCatalogRowsByItem(rows),
   getItemSlugsFor: (slugs) => getItemSlugsFor(slugs),
@@ -12133,7 +12141,7 @@ async function executeVerifyProductOrigin(
     const readByMpn =
       readers.lookupOriginByMpnOrCode ??
       DEFAULT_MCP_READERS.lookupOriginByMpnOrCode!;
-    const mpnMatch = await readByMpn(trimmedCode).catch(() => null);
+    const mpnMatch = await readByMpn(trimmedCode);
     if (mpnMatch && 'ambiguous' in mpnMatch && mpnMatch.ambiguous) {
       return buildToolCallResult(
         {

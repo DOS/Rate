@@ -34,6 +34,7 @@ import {
   fitTitle,
   pageOpenGraph,
 } from '@/lib/seo';
+import { handleIsrPlatformStatsError } from '@/lib/isr-guards';
 import { getCachedRatePlatformStats } from '@/server/rate';
 import PageShell from '../components/page-shell';
 
@@ -144,7 +145,9 @@ export default async function CategoriesPage({ params }: PageProps) {
     getTranslations({ locale: resolvedLocale, namespace: 'categoriesPage' }),
     getTranslations({ locale: resolvedLocale, namespace: 'rate.nav' }),
     getTranslations({ locale: resolvedLocale, namespace: 'homePage' }),
-    getCachedRatePlatformStats().catch(() => null),
+    getCachedRatePlatformStats().catch((error: unknown) =>
+      handleIsrPlatformStatsError('categories platform stats', error, null)
+    ),
   ]);
 
   const rawCategories = Array.isArray(stats?.categoriesWithCounts)

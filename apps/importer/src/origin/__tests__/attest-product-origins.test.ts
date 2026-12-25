@@ -2193,5 +2193,128 @@ describe('attest-product-origins (DOS/Rate#4699)', () => {
         ['ITEM-SHARED-002']
       );
     });
+
+    it('createSupabaseOriginAttestationRepository chunks >150 onlySlugs and secondary .in() filters to <= 100 items and merges deterministically (DOS/Rate#4898)', async () => {
+      const total = 175;
+      // Interleave IDs so later slug chunks contain smaller master_product IDs than earlier chunks.
+      const masterRows = Array.from({ length: total }, (_, idx) => {
+        const rev = total - 1 - idx;
+        return {
+          id: `00000000-0000-4000-8000-${String(rev + 1).padStart(12, '0')}`,
+          slug: `product-slug-${String(idx + 1).padStart(3, '0')}`,
+          entity_type: 'product',
+          status: 'published',
+          category_id: null,
+          item_id: `10000000-0000-4000-8000-${String(rev + 1).padStart(12, '0')}`,
+        };
+      });
+      const tables: Record<string, Array<Record<string, unknown>>> = {
+        master_products: masterRows,
+        product_origin_profiles: [],
+        product_identifiers: [],
+        product_attestations: [],
+        product_certifications: [],
+      };
+      const inCalls: Array<{ table: string; col: string; size: number }> = [];
+
+      const makeBuilder = (tableName: string) => {
+        let rows = [...(tables[tableName] ?? [])];
+        let rangeBounds: [number, number] | null = null;
+        const builder: Record<string, unknown> = {
+          select() {
+            return builder;
+          },
+          eq(col: string, val: unknown) {
+            rows = rows.filter(r => r[col] === val);
+            return builder;
+          },
+          gt(col: string, val: unknown) {
+            rows = rows.filter(r => String(r[col]) > String(val));
+            return builder;
+          },
+          in(col: string, vals: unknown[]) {
+            inCalls.push({ table: tableName, col, size: vals.length });
+            rows = rows.filter(r => vals.includes(r[col]));
+            return builder;
+          },
+          order(col: string, opts?: { ascending?: boolean }) {
+            const asc = opts?.ascending !== false;
+            rows.sort((a, b) => {
+              const av = String(a[col] ?? '');
+              const bv = String(b[col] ?? '');
+              return asc ? (av < bv ? -1 : av > bv ? 1 : 0) : av > bv ? -1 : av < bv ? 1 : 0;
+            });
+            return builder;
+          },
+          range(from: number, to: number) {
+            rangeBounds = [from, to];
+            return builder;
+          },
+          then(resolve: (value: { data: Array<Record<string, unknown>>; error: null }) => unknown) {
+            const page = rangeBounds ? rows.slice(rangeBounds[0], rangeBounds[1] + 1) : rows;
+            return Promise.resolve({ data: page, error: null }).then(resolve);
+          },
+        };
+        return builder;
+      };
+
+      const fakeClient = {
+        schema() {
+          return {
+            from(tableName: string) {
+              return makeBuilder(tableName);
+            },
+          };
+        },
+      };
+
+      const repo = createSupabaseOriginAttestationRepository(
+        fakeClient as unknown as Parameters<typeof createSupabaseOriginAttestationRepository>[0]
+      );
+      const slugsWithDuplicates = [
+        ...masterRows.map(r => r.slug),
+        masterRows[0]!.slug,
+        masterRows[120]!.slug,
+      ];
+
+      const fetched = await repo.fetchCandidates({
+        chainId: 3939,
+        limit: 500,
+        onlySlugs: slugsWithDuplicates,
+      });
+
+      const slugInCalls = inCalls.filter(c => c.table === 'master_products' && c.col === 'slug');
+      assert.equal(slugInCalls.length, 2, '175 unique slugs should split into 2 chunks');
+      assert.ok(inCalls.length > 2, 'secondary tables should also be queried via .in()');
+      for (const call of inCalls) {
+        assert.ok(
+          call.size > 0 && call.size <= 100,
+          `expected every .in() call to have <= 100 items, got ${call.size} on ${call.table}.${call.col}`
+        );
+      }
+
+      assert.equal(fetched.length, total);
+      const expectedSortedIds = masterRows.map(r => r.id).sort();
+      assert.deepEqual(
+        fetched.map(c => c.masterProductId),
+        expectedSortedIds
+      );
+
+      // Verify --limit applies after global deterministic id sorting across chunks.
+      inCalls.length = 0;
+      const limited = await repo.fetchCandidates({
+        chainId: 3939,
+        limit: 50,
+        onlySlugs: slugsWithDuplicates,
+      });
+      assert.equal(limited.length, 50);
+      assert.deepEqual(
+        limited.map(c => c.masterProductId),
+        expectedSortedIds.slice(0, 50)
+      );
+      for (const call of inCalls) {
+        assert.ok(call.size <= 100);
+      }
+    });
   });
 });

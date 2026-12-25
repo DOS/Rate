@@ -12,6 +12,7 @@ import ScrollReadingProgress from '@/components/elementary/ScrollReadingProgress
 import PageShell from '../components/page-shell';
 import { Badge } from '@/components/ui/badge';
 import { Card, CardContent } from '@/components/ui/card';
+import { handleIsrPlatformStatsError } from '@/lib/isr-guards';
 import { EMPTY_RATE_PLATFORM_STATS } from '@/lib/rate-api';
 import { STATIC_PAGE_LAST_MODIFIED } from '@/lib/static-page-lastmod';
 import { getCachedRatePlatformStats } from '@/server/rate';
@@ -123,7 +124,13 @@ export default async function MethodologyPage({
   const { locale } = await params;
   setRequestLocale(locale);
   const [stats, t, tNav] = await Promise.all([
-    getCachedRatePlatformStats().catch(() => EMPTY_RATE_PLATFORM_STATS),
+    getCachedRatePlatformStats().catch((error: unknown) =>
+      handleIsrPlatformStatsError(
+        'methodology platform stats',
+        error,
+        EMPTY_RATE_PLATFORM_STATS
+      )
+    ),
     getTranslations({ locale, namespace: 'staticPages' }),
     getTranslations({ locale, namespace: 'rate.nav' }),
   ]);

@@ -18,6 +18,14 @@ import {
   safeIsArray,
   sanitizeLoneSurrogates,
 } from '@/lib/client-guards';
+import {
+  MAX_WATCHLIST_ITEMS,
+  WATCHLIST_EVENT_NAME,
+  WATCHLIST_STORAGE_KEY,
+  sanitizeWatchlistPresenceSlug,
+} from './watchlist-presence';
+
+export { MAX_WATCHLIST_ITEMS };
 
 export interface WatchlistItem {
   slug: string;
@@ -39,9 +47,8 @@ export interface WatchlistItem {
   expertScoreOrigin?: 'external_expert' | 'automated_benchmark' | 'mixed';
 }
 
-const STORAGE_KEY = 'rate_price_watchlist_v1';
-const EVENT_NAME = 'rate:watchlist:change';
-export const MAX_WATCHLIST_ITEMS = 50;
+const STORAGE_KEY = WATCHLIST_STORAGE_KEY;
+const EVENT_NAME = WATCHLIST_EVENT_NAME;
 export const MIN_WATCHLIST_TARGET_PRICE = 10_000;
 export const MIN_WATCHLIST_TARGET_PRICE_PCT = 0.01;
 
@@ -367,8 +374,7 @@ function sanitizeWatchlistText(raw: unknown, maxLen: number): string {
 }
 
 export function sanitizeWatchlistSlug(raw: unknown): string {
-  const cleaned = sanitizeWatchlistText(raw, 256);
-  return RESERVED_KEYS.has(cleaned.toLowerCase()) ? '' : cleaned;
+  return sanitizeWatchlistPresenceSlug(raw);
 }
 
 const MAX_WATCHLIST_REVIEW_COUNT = 10_000_000;

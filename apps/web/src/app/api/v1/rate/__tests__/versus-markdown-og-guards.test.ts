@@ -86,7 +86,28 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     if (acceptHeader.includes('application/vnd.pgrst.object+json')) {
       return jsonResponse(200, matched[0] ?? null);
     }
-    return jsonResponse(200, matched);
+    const offsetParam = Number(parsed.searchParams.get('offset') ?? '0');
+    const rangeHeader =
+      init?.headers instanceof Headers
+        ? (init.headers.get('range') ?? '')
+        : init?.headers && !Array.isArray(init.headers)
+          ? String(
+              (init.headers as Record<string, string>)['Range'] ??
+                (init.headers as Record<string, string>)['range'] ??
+                ''
+            )
+          : '';
+    const rangeStart = rangeHeader.includes('-')
+      ? Number(rangeHeader.split('-')[0])
+      : 0;
+    const effectiveOffset = Math.max(
+      Number.isFinite(offsetParam) ? offsetParam : 0,
+      Number.isFinite(rangeStart) ? rangeStart : 0
+    );
+    return jsonResponse(
+      200,
+      effectiveOffset > 0 ? matched.slice(effectiveOffset) : matched
+    );
   }
 
   if (parsed.pathname === '/rest/v1/merchants') {

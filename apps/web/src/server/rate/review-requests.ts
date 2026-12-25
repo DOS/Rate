@@ -349,6 +349,7 @@ export interface ListReviewRequestsResult {
   readonly topRespondents: readonly PublicReviewerProfileSummary[];
   readonly schemaReady: boolean;
   readonly degraded: boolean;
+  readonly primaryReadFailed?: boolean;
   readonly sort: ReviewRequestSort;
 }
 
@@ -985,6 +986,7 @@ export async function listReviewRequests(
       topRespondents: [],
       schemaReady: false,
       degraded: true,
+      primaryReadFailed: true,
       sort,
     };
   }
@@ -1059,6 +1061,7 @@ export async function listReviewRequests(
           topRespondents: [],
           schemaReady: false,
           degraded: true,
+          primaryReadFailed: true,
           sort,
         };
       }
@@ -1072,6 +1075,7 @@ export async function listReviewRequests(
         topRespondents: [],
         schemaReady: true,
         degraded: true,
+        primaryReadFailed: true,
         sort,
       };
     }
@@ -1174,6 +1178,7 @@ export async function listReviewRequests(
       topRespondents,
       schemaReady: true,
       degraded,
+      primaryReadFailed: false,
       sort,
     };
   } catch (err) {
@@ -1190,6 +1195,7 @@ export async function listReviewRequests(
       topRespondents: [],
       schemaReady: !missingSchema,
       degraded: true,
+      primaryReadFailed: true,
       sort,
     };
   }

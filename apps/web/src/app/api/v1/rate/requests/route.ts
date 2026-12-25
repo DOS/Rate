@@ -65,6 +65,8 @@ export async function GET(request: NextRequest) {
         ok: true,
         sort: result.sort,
         schema_ready: result.schemaReady,
+        degraded: result.degraded,
+        primary_read_failed: result.primaryReadFailed === true,
         total_open_count: result.totalOpenCount,
         requests: result.requests,
         top_respondents: result.topRespondents,

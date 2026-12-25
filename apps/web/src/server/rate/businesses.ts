@@ -62,6 +62,12 @@ import {
   type BusinessIdentityInput,
   type BusinessSitemapRowInput,
 } from '@/lib/business-seo';
+import {
+  isBuildOrUnconfiguredRateEnv,
+  isMissingSchemaTableError,
+  isRateDataUnavailableError,
+  toRuntimeRateDataUnavailableError,
+} from '@/lib/isr-guards';
 import type { AggregateRatingJsonLdNode } from '@/lib/seo';
 import {
   BoundedSlidingWindowRateLimiter,
@@ -1354,7 +1360,8 @@ export async function listPublicBusinesses(
 }
 
 export async function listPublicBusinessSitemapRows(
-  limit: number = BUSINESS_SITEMAP_MAX_ENTRIES
+  limit: number = BUSINESS_SITEMAP_MAX_ENTRIES,
+  options?: { readonly throwOnRuntimeError?: boolean }
 ): Promise<readonly BusinessSitemapRowInput[]> {
   const readClient = getBusinessesReadClient();
   if (!readClient) {
@@ -1371,6 +1378,8 @@ export async function listPublicBusinessSitemapRows(
     return [];
   }
 
+  const failClosed =
+    options?.throwOnRuntimeError ?? !isBuildOrUnconfiguredRateEnv();
   const PAGE_SIZE = 1_000;
   const maxPages = Math.ceil(boundedLimit / PAGE_SIZE);
   const rows: BusinessSitemapRowInput[] = [];
@@ -1395,8 +1404,20 @@ export async function listPublicBusinessSitemapRows(
         .order('id', { ascending: true })
         .range(offset, offset + pageLimit - 1);
 
-      if (error || !Array.isArray(data)) {
-        return offset === 0 ? [] : rows;
+      if (error) {
+        if (isMissingSchemaTableError(error) || !failClosed) {
+          return offset === 0 ? [] : rows;
+        }
+        throw toRuntimeRateDataUnavailableError('business sitemap rows', error);
+      }
+
+      if (!Array.isArray(data)) {
+        if (!failClosed) {
+          return offset === 0 ? [] : rows;
+        }
+        throw toRuntimeRateDataUnavailableError('business sitemap rows', {
+          message: 'malformed non-array response',
+        });
       }
 
       const dataLen = data.length;
@@ -1455,8 +1476,14 @@ export async function listPublicBusinessSitemapRows(
     }
 
     return rows;
-  } catch {
-    return offset === 0 ? [] : rows;
+  } catch (err) {
+    if (isRateDataUnavailableError(err)) {
+      throw err;
+    }
+    if (isMissingSchemaTableError(err) || !failClosed) {
+      return offset === 0 ? [] : rows;
+    }
+    throw toRuntimeRateDataUnavailableError('business sitemap rows', err);
   }
 }
 

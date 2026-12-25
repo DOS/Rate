@@ -15,6 +15,7 @@ import {
   sanitizeLoneSurrogates,
 } from '@/lib/client-guards';
 import {
+  CANONICAL_TRAY_CATEGORIES,
   COMPARE_TRAY_EVENT_NAME,
   COMPARE_TRAY_STORAGE_KEY,
   MAX_COMPARE_TRAY_ITEMS,
@@ -193,46 +194,6 @@ function iterateOwnArrayEntries(
     if (visitor(entry) === false) break;
   }
 }
-const CANONICAL_TRAY_CATEGORIES = new Set<CanonicalCategorySlug>([
-  'smartphones',
-  'tablets',
-  'laptops',
-  'smartwatches',
-  'earbuds',
-  'tvs',
-  'air-conditioners',
-  'refrigerators',
-  'washing-machines',
-  'air-purifiers',
-  'bank-savings',
-  'internet-telecom',
-  'supplements',
-  'cosmetics',
-  'mother-baby',
-  'restaurants',
-  'cafes',
-  'hotels',
-  'homestays',
-  'dental-clinics',
-  'gyms-fitness',
-  'spas-aesthetics',
-  'english-centers',
-  'credit-cards',
-  'monitors',
-  'cameras',
-  'vps-hosting',
-  'real-estate-projects',
-  'real-estate-developers',
-  'real-estate-contractors',
-  'property-management',
-  'chains',
-  'banks',
-  'bank-branches',
-  'hosting-providers',
-  'telecom-providers',
-  'hospitals-clinics',
-  'schools',
-]);
 
 export const MAX_COMPARE_ITEMS = MAX_COMPARE_TRAY_ITEMS;
 

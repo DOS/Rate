@@ -516,17 +516,40 @@ export async function getLeaderboardCategoryProducts(
   return sanitizeMasterProductRows(fallback, true);
 }
 
+export interface LeaderboardFilteredCountsResult {
+  readonly counts: Record<string, number>;
+  readonly degraded: boolean;
+}
+
+/**
+ * Counts of excluded reviews along with whether the read degraded so
+ * CDN-facing routes can emit `Cache-Control: no-store` instead of caching
+ * zeroed blocked-review counts with `s-maxage` (DOS/Rate#4895).
+ */
+export async function getLeaderboardFilteredCountsWithStatus(
+  deps?: LeaderboardRowsDeps
+): Promise<LeaderboardFilteredCountsResult> {
+  const { readCachedFilteredCounts } = resolveLeaderboardDeps(deps);
+  try {
+    const raw = await readCachedFilteredCounts();
+    return {
+      counts: sanitizeCountsRecord(raw),
+      degraded: false,
+    };
+  } catch {
+    return {
+      counts: {},
+      degraded: true,
+    };
+  }
+}
+
 /** Counts of excluded reviews; none shown when the read fails (#1139). */
 export async function getLeaderboardFilteredCounts(
   deps?: LeaderboardRowsDeps
 ): Promise<Record<string, number>> {
-  const { readCachedFilteredCounts } = resolveLeaderboardDeps(deps);
-  try {
-    const raw = await readCachedFilteredCounts();
-    return sanitizeCountsRecord(raw);
-  } catch {
-    return {};
-  }
+  const { counts } = await getLeaderboardFilteredCountsWithStatus(deps);
+  return counts;
 }
 
 /**

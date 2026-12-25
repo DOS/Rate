@@ -680,6 +680,16 @@ async function main() {
   assert.deepEqual(
     resolveBusinessWorkspaceResponse(503, false, {
       ok: false,
+      code: 'WORKSPACE_MEMBERSHIPS_TRUNCATED',
+      error:
+        'Business memberships exceeded the workspace pagination cap; workspace could not be loaded.',
+    }),
+    { kind: 'memberships_truncated' },
+    'HTTP 503 with WORKSPACE_MEMBERSHIPS_TRUNCATED must map to distinct memberships_truncated state'
+  );
+  assert.deepEqual(
+    resolveBusinessWorkspaceResponse(503, false, {
+      ok: false,
       code: 'schema_unavailable',
       error: 'Business profiles schema is not available yet.',
     }),
@@ -731,16 +741,28 @@ async function main() {
   );
   assert.match(
     dashboardSrc,
+    /data-testid="business-memberships-truncated-card"/,
+    'BusinessOwnerDashboard must render dedicated card for WORKSPACE_MEMBERSHIPS_TRUNCATED'
+  );
+  assert.match(
+    dashboardSrc,
     /data-testid="business-reviews-degraded-warning"/,
     'BusinessOwnerDashboard must render localized warning when reviews_degraded is true'
   );
   const truncatedIdx = dashboardSrc.indexOf(
     "payload?.code === 'BUSINESS_LISTINGS_TRUNCATED'"
   );
+  const membershipsTruncatedIdx = dashboardSrc.indexOf(
+    "payload?.code === 'WORKSPACE_MEMBERSHIPS_TRUNCATED'"
+  );
   const generic503Idx = dashboardSrc.indexOf('if (status === 503)');
   assert.ok(
     truncatedIdx > 0 && generic503Idx > truncatedIdx,
     'BUSINESS_LISTINGS_TRUNCATED must be checked before the generic HTTP 503 fallback'
+  );
+  assert.ok(
+    membershipsTruncatedIdx > 0 && generic503Idx > membershipsTruncatedIdx,
+    'WORKSPACE_MEMBERSHIPS_TRUNCATED must be checked before the generic HTTP 503 fallback'
   );
 
   console.warn(

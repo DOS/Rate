@@ -468,11 +468,15 @@ export async function getRewardsHubSummary(options?: {
 
   let liveSchema = false;
   let degraded = false;
+  let epochDegraded = false;
+  let questsDegraded = false;
   let epoch: RewardEpochSummary = DEFAULT_REWARD_EPOCH;
   let quests: RewardQuestItem[] = [...DEFAULT_QUEST_CATALOG];
 
   if (!publicClient) {
     degraded = true;
+    epochDegraded = true;
+    questsDegraded = true;
     log.warn('getRewardsHubSummary public client unavailable');
   } else {
     const [epochRes, questRes] = await Promise.all([
@@ -510,10 +514,12 @@ export async function getRewardsHubSummary(options?: {
     } else if (epochRes.error) {
       if (!isMissingRelationError(epochRes.error)) {
         degraded = true;
+        epochDegraded = true;
         logDegradedRead('reward_epochs', epochRes.error);
       }
     } else {
       degraded = true;
+      epochDegraded = true;
       log.warn('getRewardsHubSummary returned invalid data', {
         table: 'reward_epochs',
       });
@@ -527,10 +533,12 @@ export async function getRewardsHubSummary(options?: {
     } else if (questRes.error) {
       if (!isMissingRelationError(questRes.error)) {
         degraded = true;
+        questsDegraded = true;
         logDegradedRead('quest_definitions', questRes.error);
       }
     } else {
       degraded = true;
+      questsDegraded = true;
       log.warn('getRewardsHubSummary returned invalid data', {
         table: 'quest_definitions',
       });
@@ -564,10 +572,12 @@ export async function getRewardsHubSummary(options?: {
     } else if (bindingRes.error) {
       if (!isMissingRelationError(bindingRes.error)) {
         degraded = true;
+        questsDegraded = true;
         logDegradedRead('reviewer_profile_bindings', bindingRes.error);
       }
     } else {
       degraded = true;
+      questsDegraded = true;
       log.warn('getRewardsHubSummary returned invalid data', {
         table: 'reviewer_profile_bindings',
       });
@@ -667,10 +677,12 @@ export async function getRewardsHubSummary(options?: {
       if (profileQuestsRes.error) {
         if (!isMissingRelationError(profileQuestsRes.error)) {
           degraded = true;
+          questsDegraded = true;
           logDegradedRead('profile_quests', profileQuestsRes.error);
         }
       } else if (!Array.isArray(profileQuestsRes.data)) {
         degraded = true;
+        questsDegraded = true;
         log.warn('getRewardsHubSummary returned invalid data', {
           table: 'profile_quests',
         });
@@ -732,6 +744,8 @@ export async function getRewardsHubSummary(options?: {
     ok: true,
     liveSchema,
     degraded,
+    epochDegraded,
+    questsDegraded,
     authenticated: Boolean(userId),
     account,
     epoch,

@@ -518,8 +518,11 @@ function testStaticErrorHeaderCoverage() {
     );
     for (const args of jsonCalls) {
       if (/status:\s*200\b/.test(args)) {
-        assert.ok(
-          args.includes(`'Cache-Control': '${target.expected200CacheControl}'`),
+        assert.match(
+          args,
+          new RegExp(
+            `'Cache-Control':\\s*(?:[^,}]+\\?\\s*'no-store'\\s*:\\s*)?'${target.expected200CacheControl}'`
+          ),
           `${target.label} 200 response must preserve ${target.expected200CacheControl}`
         );
       } else {

@@ -112,6 +112,67 @@ function ledgerTypePillClass(entryType: RewardLedgerEntryType): string {
   }
 }
 
+function isNonArrayObject(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+export function mergeRewardsHubSummaryUpdate(
+  prev: RewardsHubSummary,
+  next: RewardsHubSummary
+): RewardsHubSummary {
+  const isDegraded =
+    next.degraded === true ||
+    next.epochDegraded === true ||
+    next.questsDegraded === true;
+  const safeAccount = isNonArrayObject(next.account)
+    ? next.account
+    : next.account === null && !isDegraded
+      ? null
+      : prev.account;
+  const safeEpoch = isNonArrayObject(next.epoch) ? next.epoch : prev.epoch;
+  const safeQuests = Array.isArray(next.quests) ? next.quests : prev.quests;
+  const safeLedger = Array.isArray(next.ledger) ? next.ledger : prev.ledger;
+  const safeRankPerks = Array.isArray(next.rankPerks)
+    ? next.rankPerks
+    : prev.rankPerks;
+  const safeSpendUtilities = Array.isArray(next.spendUtilities)
+    ? next.spendUtilities
+    : prev.spendUtilities;
+
+  if (!isDegraded) {
+    return {
+      ...next,
+      liveSchema: Boolean(next.liveSchema),
+      authenticated: Boolean(next.authenticated),
+      account: safeAccount,
+      epoch: safeEpoch,
+      quests: safeQuests,
+      ledger: safeLedger,
+      rankPerks: safeRankPerks,
+      spendUtilities: safeSpendUtilities,
+    };
+  }
+  if (!next.authenticated) {
+    return prev;
+  }
+  const hasUsableEpoch =
+    next.epochDegraded === false && isNonArrayObject(next.epoch);
+  const hasUsableQuests =
+    next.questsDegraded === false &&
+    Array.isArray(next.quests) &&
+    next.quests.length > 0;
+  const hasUsableLedger = Array.isArray(next.ledger) && next.ledger.length > 0;
+  return {
+    ...prev,
+    liveSchema: prev.liveSchema || Boolean(next.liveSchema),
+    authenticated: true,
+    account: isNonArrayObject(next.account) ? next.account : prev.account,
+    epoch: hasUsableEpoch ? next.epoch : prev.epoch,
+    quests: hasUsableQuests ? next.quests : prev.quests,
+    ledger: hasUsableLedger ? next.ledger : prev.ledger,
+  };
+}
+
 export default function RewardsHubClient({
   initialSummary,
   locale,
@@ -153,21 +214,7 @@ export default function RewardsHubClient({
           (data as { ok?: unknown }).ok === true
         ) {
           const next = data as RewardsHubSummary;
-          if (next.degraded === true) {
-            // Preserve the last-known-good ISR epoch/quests during outages;
-            // only merge usable authenticated account/ledger data.
-            setSummary((prev) => {
-              if (!next.authenticated) return prev;
-              return {
-                ...prev,
-                authenticated: true,
-                account: next.account ?? prev.account,
-                ledger: next.ledger.length > 0 ? next.ledger : prev.ledger,
-              };
-            });
-            return;
-          }
-          setSummary(next);
+          setSummary((prev) => mergeRewardsHubSummaryUpdate(prev, next));
         }
       })
       .catch(() => {
