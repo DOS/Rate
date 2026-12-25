@@ -150,6 +150,9 @@ export interface CrossPlatformDealRadarResponse {
 /** Offers needed before a deal can be called the multi-platform floor. */
 const MIN_OFFERS_FOR_ALL_TIME_LOW = 3;
 const MAX_SAFE_COPY_DEPTH = 4;
+const CLIENT_IN_FILTER_CHUNK_SIZE = 100;
+const CLIENT_POSTGREST_PAGE_SIZE = 1000;
+const CLIENT_MAX_PAGES_PER_CHUNK = 50;
 const MISSING_RPC_CODES = new Set(['PGRST202', '42883', '42P01', 'PGRST205']);
 const UNSAFE_OBJECT_KEYS = new Set([
   '__proto__',
@@ -2074,6 +2077,62 @@ async function runBuilderChain(
   return readDbResponse(rawResponse);
 }
 
+async function runPagedBuilderChain(
+  buildInitial: () => unknown,
+  steps: Array<{ method: string; args: unknown[] }>,
+  options?: {
+    pageSize?: number;
+    maxPages?: number;
+  }
+): Promise<{ data: unknown[]; error: unknown; hasError: boolean }> {
+  const pageSize = options?.pageSize ?? CLIENT_POSTGREST_PAGE_SIZE;
+  const maxPages = options?.maxPages ?? CLIENT_MAX_PAGES_PER_CHUNK;
+  const rows: unknown[] = [];
+
+  for (let pageIndex = 0, from = 0; pageIndex < maxPages; pageIndex += 1) {
+    let current = buildInitial();
+    for (const step of steps) {
+      const fn = resolveObjectMethod<(...args: unknown[]) => unknown>(
+        current,
+        step.method
+      );
+      if (fn) {
+        current = fn(...step.args);
+      }
+    }
+
+    const rangeFn = resolveObjectMethod<
+      (start: number, end: number) => unknown
+    >(current, 'range');
+    if (rangeFn) {
+      current = rangeFn(from, from + pageSize - 1);
+    }
+
+    const res = readDbResponse(await (current as PromiseLike<unknown>));
+    if (res.hasError) {
+      const details = readErrorDetails(res.error);
+      if (details.code === 'PGRST103' && from > 0) {
+        return { data: rows, error: null, hasError: false };
+      }
+      return { data: [], error: res.error, hasError: true };
+    }
+
+    const page = denseArrayElements(res.data);
+    for (let i = 0; i < page.length; i += 1) {
+      rows.push(page[i]);
+    }
+
+    // Preserve compatibility with lightweight test mock builders that omit
+    // `.range()`: never loop for page 2 when `.range` was not applied.
+    if (!rangeFn || page.length < pageSize) {
+      break;
+    }
+    from += page.length;
+  }
+
+  return { data: rows, error: null, hasError: false };
+}
+
 async function fetchMasterProductsFromClient(
   client: DealRadarSupabaseClient,
   cat: CanonicalCategorySlug | 'all',
@@ -2288,34 +2347,71 @@ async function fetchOffersBatchFromClient(
     });
   }
 
-  const queryOffersTable = async (tableName: string) => {
-    const query = fromMethod(tableName);
-    const selectMethod = resolveObjectMethod<(cols: string) => unknown>(
-      query,
-      'select'
-    );
-    if (!selectMethod) {
-      throw new RateDataUnavailableError('deal radar offers', {
-        message: 'Offers query builder is invalid',
-      });
-    }
-    return runBuilderChain(selectMethod('*'), [
-      { method: 'in', args: ['cluster_id', [...masterIds]] },
+  const uniqueMasterIds = Array.from(new Set(masterIds));
+  if (uniqueMasterIds.length === 0) {
+    return new Map<string, MerchantOffer[]>();
+  }
+
+  const queryOffersChunk = async (
+    tableName: string,
+    masterChunk: string[]
+  ): Promise<unknown[]> => {
+    const res = await runPagedBuilderChain(() => {
+      const query = fromMethod(tableName);
+      const selectMethod = resolveObjectMethod<(cols: string) => unknown>(
+        query,
+        'select'
+      );
+      if (!selectMethod) {
+        throw new RateDataUnavailableError('deal radar offers', {
+          message: 'Offers query builder is invalid',
+        });
+      }
+      return selectMethod('*');
+    }, [
+      { method: 'in', args: ['cluster_id', masterChunk] },
       { method: 'order', args: ['price_current', { ascending: true }] },
+      { method: 'order', args: ['id', { ascending: true }] },
     ]);
+    if (res.hasError) {
+      throw new RateDataUnavailableError(
+        'deal radar offers',
+        readErrorDetails(res.error)
+      );
+    }
+    return res.data;
   };
 
   // Fail closed on v_products_with_merchant_trust errors (#4817): never fall
   // back to unverified raw `products` rows lacking trust-view provenance.
-  const res = await queryOffersTable('v_products_with_merchant_trust');
-  if (res.hasError) {
-    throw new RateDataUnavailableError(
-      'deal radar offers',
-      readErrorDetails(res.error)
+  // Chunk masterIds and paginate in <=1000-row slices so large batches never
+  // hit HTTP 414 or PostgREST silent truncation (#4868).
+  const rawRows: unknown[] = [];
+  const seenOfferKeys = new Set<string>();
+  for (
+    let i = 0;
+    i < uniqueMasterIds.length;
+    i += CLIENT_IN_FILTER_CHUNK_SIZE
+  ) {
+    const chunk = uniqueMasterIds.slice(i, i + CLIENT_IN_FILTER_CHUNK_SIZE);
+    const chunkRows = await queryOffersChunk(
+      'v_products_with_merchant_trust',
+      chunk
     );
+    for (let j = 0; j < chunkRows.length; j += 1) {
+      const row = chunkRows[j];
+      if (isPlainRecord(row)) {
+        const rowId = readSafeEntityKey(ownProp(row, 'id'));
+        if (rowId) {
+          const clusterId = readSafeEntityKey(ownProp(row, 'cluster_id')) ?? '';
+          const dedupeKey = `${clusterId}\u0000${rowId}`;
+          if (seenOfferKeys.has(dedupeKey)) continue;
+          seenOfferKeys.add(dedupeKey);
+        }
+      }
+      rawRows.push(row);
+    }
   }
-
-  const rawRows = denseArrayElements(res.data);
   const merchantIdsNeeded = new Set<string>();
   for (const row of rawRows) {
     if (!isPlainRecord(row) || isPlainRecord(ownProp(row, 'merchant'))) {
@@ -2333,9 +2429,8 @@ async function fetchOffersBatchFromClient(
   const metadataByMerchantId = new Map<string, Record<string, unknown>>();
   const communityBaitMerchantIds = new Set<string>();
   const allMerchantIds = Array.from(merchantIdsNeeded);
-  const CHUNK_SIZE = 200;
-  for (let i = 0; i < allMerchantIds.length; i += CHUNK_SIZE) {
-    const chunk = allMerchantIds.slice(i, i + CHUNK_SIZE);
+  for (let i = 0; i < allMerchantIds.length; i += CLIENT_IN_FILTER_CHUNK_SIZE) {
+    const chunk = allMerchantIds.slice(i, i + CLIENT_IN_FILTER_CHUNK_SIZE);
     const merchantsQuery = fromMethod('merchants');
     const selectMerchants = resolveObjectMethod<(cols: string) => unknown>(
       merchantsQuery,
@@ -2433,70 +2528,106 @@ async function fetchItemLinksFromClient(
     client,
     'from'
   );
-  if (!fromMethod || masterIds.length === 0) return out;
+  const uniqueMasterIds = Array.from(new Set(masterIds));
+  if (!fromMethod || uniqueMasterIds.length === 0) return out;
 
   try {
-    const masterQuery = fromMethod('master_products');
-    const masterSelect = resolveObjectMethod<(cols: string) => unknown>(
-      masterQuery,
-      'select'
-    );
-    if (!masterSelect) return out;
-    const masterRes = await runBuilderChain(masterSelect('id, item_id'), [
-      { method: 'in', args: ['id', [...masterIds]] },
-    ]);
-    if (masterRes.hasError) return out;
-
     const itemIdByMasterId = new Map<string, string>();
     const itemIds = new Set<string>();
-    for (const row of denseArrayElements(masterRes.data)) {
-      if (!isPlainRecord(row)) continue;
-      const mId = readSafeEntityKey(ownProp(row, 'id'));
-      const iId = readSafeEntityKey(ownProp(row, 'item_id'));
-      if (!mId || !iId) continue;
-      itemIdByMasterId.set(mId, iId);
-      itemIds.add(iId);
+    for (
+      let i = 0;
+      i < uniqueMasterIds.length;
+      i += CLIENT_IN_FILTER_CHUNK_SIZE
+    ) {
+      const masterChunk = uniqueMasterIds.slice(
+        i,
+        i + CLIENT_IN_FILTER_CHUNK_SIZE
+      );
+      const masterQuery = fromMethod('master_products');
+      const masterSelect = resolveObjectMethod<(cols: string) => unknown>(
+        masterQuery,
+        'select'
+      );
+      if (!masterSelect) return out;
+      const masterRes = await runBuilderChain(masterSelect('id, item_id'), [
+        { method: 'in', args: ['id', masterChunk] },
+      ]);
+      if (masterRes.hasError) return out;
+
+      for (const row of denseArrayElements(masterRes.data)) {
+        if (!isPlainRecord(row)) continue;
+        const mId = readSafeEntityKey(ownProp(row, 'id'));
+        const iId = readSafeEntityKey(ownProp(row, 'item_id'));
+        if (!mId || !iId) continue;
+        itemIdByMasterId.set(mId, iId);
+        itemIds.add(iId);
+      }
     }
     if (itemIds.size === 0) return out;
 
-    const itemQuery = fromMethod('items');
-    const itemSelect = resolveObjectMethod<(cols: string) => unknown>(
-      itemQuery,
-      'select'
-    );
-    const variantQuery = fromMethod('master_products');
-    const variantSelect = resolveObjectMethod<(cols: string) => unknown>(
-      variantQuery,
-      'select'
-    );
-    if (!itemSelect || !variantSelect) return out;
-
     const itemIdList = Array.from(itemIds);
-    const [itemsRes, variantsRes] = await Promise.all([
-      runBuilderChain(itemSelect('*'), [
-        { method: 'in', args: ['id', itemIdList] },
-      ]),
-      runBuilderChain(variantSelect('*'), [
-        { method: 'in', args: ['item_id', itemIdList] },
-      ]),
-    ]);
-    if (itemsRes.hasError || variantsRes.hasError) return out;
-
     const itemsById = new Map<string, RateItem>();
-    for (const row of denseArrayElements(itemsRes.data)) {
-      const item = normalizeRateItemRecord(row);
-      if (item) itemsById.set(item.id, item);
-    }
     const variantsByItemId = new Map<string, RateItemVariant[]>();
-    for (const row of denseArrayElements(variantsRes.data)) {
-      if (!isPlainRecord(row)) continue;
-      const itemId = readSafeEntityKey(ownProp(row, 'item_id'));
-      if (!itemId) continue;
-      const variant = normalizeRateItemVariantRecord(row, itemId);
-      if (!variant) continue;
-      const list = variantsByItemId.get(itemId) ?? [];
-      list.push(variant);
-      variantsByItemId.set(itemId, list);
+    const seenVariantIdsByItem = new Map<string, Set<string>>();
+
+    for (let i = 0; i < itemIdList.length; i += CLIENT_IN_FILTER_CHUNK_SIZE) {
+      const itemChunk = itemIdList.slice(i, i + CLIENT_IN_FILTER_CHUNK_SIZE);
+      const [itemsRes, variantsRes] = await Promise.all([
+        (async () => {
+          const itemQuery = fromMethod('items');
+          const itemSelect = resolveObjectMethod<(cols: string) => unknown>(
+            itemQuery,
+            'select'
+          );
+          if (!itemSelect) {
+            return {
+              data: null,
+              error: { message: 'Items query builder is invalid' },
+              hasError: true,
+            };
+          }
+          return runBuilderChain(itemSelect('*'), [
+            { method: 'in', args: ['id', itemChunk] },
+          ]);
+        })(),
+        runPagedBuilderChain(() => {
+          const variantQuery = fromMethod('master_products');
+          const variantSelect = resolveObjectMethod<(cols: string) => unknown>(
+            variantQuery,
+            'select'
+          );
+          if (!variantSelect) {
+            throw new Error('Variant query builder is invalid');
+          }
+          return variantSelect('*');
+        }, [
+          { method: 'in', args: ['item_id', itemChunk] },
+          { method: 'order', args: ['id', { ascending: true }] },
+        ]),
+      ]);
+      if (itemsRes.hasError || variantsRes.hasError) return out;
+
+      for (const row of denseArrayElements(itemsRes.data)) {
+        const item = normalizeRateItemRecord(row);
+        if (item) itemsById.set(item.id, item);
+      }
+      for (const row of variantsRes.data) {
+        if (!isPlainRecord(row)) continue;
+        const itemId = readSafeEntityKey(ownProp(row, 'item_id'));
+        if (!itemId) continue;
+        const variant = normalizeRateItemVariantRecord(row, itemId);
+        if (!variant) continue;
+        let seen = seenVariantIdsByItem.get(itemId);
+        if (!seen) {
+          seen = new Set<string>();
+          seenVariantIdsByItem.set(itemId, seen);
+        }
+        if (seen.has(variant.id)) continue;
+        seen.add(variant.id);
+        const list = variantsByItemId.get(itemId) ?? [];
+        list.push(variant);
+        variantsByItemId.set(itemId, list);
+      }
     }
 
     for (const [masterId, itemId] of itemIdByMasterId.entries()) {

@@ -455,6 +455,91 @@ export function resetRateClientForTests(): void {
 // ignores .range() would otherwise loop until memory runs out (DOS/Rate#485).
 // 500 x 1000 rows is far above any table this app reads in full.
 const FETCH_ALL_MAX_PAGES = 500;
+const POSTGREST_MAX_ROWS_PER_PAGE = 1000;
+
+async function fetchUpToLimitRows<T>(
+  label: string,
+  maxRows: number,
+  buildPage: (
+    from: number,
+    to: number
+  ) => PromiseLike<{
+    data: T[] | null;
+    error: { message: string; code?: string } | null;
+    count?: number | null;
+  }>,
+  pageSize = POSTGREST_MAX_ROWS_PER_PAGE,
+  logFailure = true
+): Promise<T[]> {
+  if (typeof buildPage !== 'function') return [];
+  const safeLabel = sanitizeBoundedText(label, 120) || 'unknown';
+  const parsedMaxRows = safeFiniteNumber(maxRows);
+  const safeMaxRows =
+    parsedMaxRows !== null && parsedMaxRows >= 1
+      ? Math.floor(parsedMaxRows)
+      : 0;
+  if (safeMaxRows === 0) return [];
+  const parsedPageSize = safeFiniteNumber(pageSize);
+  const safePageSize =
+    parsedPageSize !== null && parsedPageSize >= 1
+      ? Math.min(POSTGREST_MAX_ROWS_PER_PAGE, Math.floor(parsedPageSize))
+      : POSTGREST_MAX_ROWS_PER_PAGE;
+  const shouldLogFailure = Boolean(logFailure);
+  const maxPages = Math.min(
+    FETCH_ALL_MAX_PAGES,
+    Math.ceil(safeMaxRows / safePageSize) + 1
+  );
+  const rows: T[] = [];
+  for (let from = 0, pages = 0; rows.length < safeMaxRows;) {
+    const remaining = safeMaxRows - rows.length;
+    const requested = Math.min(safePageSize, remaining);
+    const rawResult = await buildPage(from, from + requested - 1);
+    const result = isPlainOrDelegatedRecord(rawResult) ? rawResult : null;
+    const rawError = result ? safeGetOwn(result, 'error') : null;
+    const error = isPlainOrDelegatedRecord(rawError)
+      ? ({
+          message:
+            sanitizeBoundedText(safeGetOwn(rawError, 'message'), 500) ||
+            'unknown error',
+          ...(typeof safeGetOwn(rawError, 'code') === 'string'
+            ? { code: sanitizeBoundedText(safeGetOwn(rawError, 'code'), 64) }
+            : {}),
+        } as { message: string; code?: string })
+      : null;
+    const rawCount = result ? safeGetOwn(result, 'count') : null;
+    const count =
+      typeof rawCount === 'number' && Number.isFinite(rawCount)
+        ? normalizeZero(rawCount)
+        : null;
+    if (error?.code === 'PGRST103' && from > 0) return rows;
+    if (error) {
+      if (shouldLogFailure) {
+        log.error('paged read failed', {
+          table: safeLabel,
+          row: from,
+          message: error.message,
+        });
+      }
+      throw new RateDataUnavailableError(safeLabel, error);
+    }
+    const page = result ? denseArrayValues<T>(safeGetOwn(result, 'data')) : [];
+    if (page.length === 0) return rows;
+    if (++pages > maxPages) {
+      const message = `exceeded ${maxPages} pages at row ${from}`;
+      log.error('paged read did not end', { table: safeLabel, row: from });
+      throw new RateDataUnavailableError(safeLabel, { message });
+    }
+    if (page.length > remaining) {
+      appendAllItems(rows, page.slice(0, remaining));
+      return rows;
+    }
+    appendAllItems(rows, page);
+    from += page.length;
+    if (page.length < requested) return rows;
+    if (count !== null && rows.length >= count) return rows;
+  }
+  return rows;
+}
 
 export async function fetchAllRows<T>(
   label: string,
@@ -5114,7 +5199,10 @@ export async function getMerchantsList(
     ? safeFiniteNumber(safeGetOwn(safeParams, 'limit'))
     : null;
 
-  const merchantsQuery = () => {
+  const buildMerchantsQuery = (
+    idsFilter: readonly string[] | undefined,
+    platformShopIdsFilter: readonly string[] | undefined
+  ) => {
     let q = supabase
       .from('merchants')
       .select(
@@ -5123,16 +5211,16 @@ export async function getMerchantsList(
       .order('is_official', { ascending: false })
       .order('follower_count', { ascending: false })
       // Tiebreak so pages never overlap or skip rows.
-      .order('id');
+      .order('id', { ascending: true });
     if (cleanPlatform && cleanPlatform !== 'all') {
       q = q.eq('platform', cleanPlatform);
     }
     if (officialOnly) {
       q = q.eq('is_official', true);
     }
-    if (sanitizedIds) q = q.in('id', sanitizedIds);
-    if (sanitizedPlatformShopIds) {
-      q = q.in('platform_shop_id', sanitizedPlatformShopIds);
+    if (idsFilter) q = q.in('id', [...idsFilter]);
+    if (platformShopIdsFilter) {
+      q = q.in('platform_shop_id', [...platformShopIdsFilter]);
     }
     if (cleanNameContains) {
       q = q.ilike('name', `%${cleanNameContains}%`);
@@ -5147,24 +5235,126 @@ export async function getMerchantsList(
       ? Math.min(Math.floor(rawLimit), 5000)
       : null;
 
-  // Every merchant unless only the top `limit` is needed: one request is
-  // silently capped at PostgREST max-rows (1000 on Supabase), so page it.
-  let merchantRows: unknown[];
-  if (directLimit) {
-    const { data, error } = await merchantsQuery().range(0, directLimit - 1);
-    if (error) throw new RateDataUnavailableError('merchants', error);
-    merchantRows = data ?? [];
-  } else {
-    merchantRows = await fetchAllRows('merchants', (from, to) =>
-      merchantsQuery().range(from, to)
+  const fetchMerchantSlice = (
+    idsFilter: readonly string[] | undefined,
+    platformShopIdsFilter: readonly string[] | undefined,
+    sliceLimit: number | null
+  ): Promise<unknown[]> =>
+    sliceLimit !== null
+      ? fetchUpToLimitRows('merchants', sliceLimit, (from, to) =>
+          buildMerchantsQuery(idsFilter, platformShopIdsFilter).range(from, to)
+        )
+      : fetchAllRows('merchants', (from, to) =>
+          buildMerchantsQuery(idsFilter, platformShopIdsFilter).range(from, to)
+        );
+
+  // Paginate directLimit in <=1000-row slices so PostgREST max-rows never
+  // silently truncates directLimit > 1000, and chunk large .in() filters with
+  // IN_FILTER_CHUNK_SIZE to avoid HTTP 414 URI Too Long (DOS/Rate#4868).
+  const idsNeedChunk =
+    sanitizedIds !== undefined && sanitizedIds.length > IN_FILTER_CHUNK_SIZE;
+  const shopIdsNeedChunk =
+    sanitizedPlatformShopIds !== undefined &&
+    sanitizedPlatformShopIds.length > IN_FILTER_CHUNK_SIZE;
+  let merchantRows: unknown[] = [];
+  let mergedAcrossChunks = false;
+
+  if (!idsNeedChunk && !shopIdsNeedChunk) {
+    merchantRows = await fetchMerchantSlice(
+      sanitizedIds,
+      sanitizedPlatformShopIds,
+      directLimit
     );
+  } else if (idsNeedChunk && !shopIdsNeedChunk) {
+    mergedAcrossChunks = true;
+    for (let i = 0; i < sanitizedIds.length; i += IN_FILTER_CHUNK_SIZE) {
+      const idChunk = sanitizedIds.slice(i, i + IN_FILTER_CHUNK_SIZE);
+      appendAllItems(
+        merchantRows,
+        await fetchMerchantSlice(idChunk, sanitizedPlatformShopIds, directLimit)
+      );
+    }
+  } else if (!idsNeedChunk && shopIdsNeedChunk) {
+    mergedAcrossChunks = true;
+    for (
+      let i = 0;
+      i < sanitizedPlatformShopIds.length;
+      i += IN_FILTER_CHUNK_SIZE
+    ) {
+      const shopChunk = sanitizedPlatformShopIds.slice(
+        i,
+        i + IN_FILTER_CHUNK_SIZE
+      );
+      appendAllItems(
+        merchantRows,
+        await fetchMerchantSlice(sanitizedIds, shopChunk, directLimit)
+      );
+    }
+  } else if (sanitizedIds && sanitizedPlatformShopIds) {
+    // Both id and platform_shop_id filters exceed IN_FILTER_CHUNK_SIZE:
+    // chunk the smaller list in SQL (without premature directLimit slicing)
+    // and enforce the AND intersection against the other set in memory.
+    mergedAcrossChunks = true;
+    if (sanitizedIds.length <= sanitizedPlatformShopIds.length) {
+      const allowedShopIds = new Set(sanitizedPlatformShopIds);
+      for (let i = 0; i < sanitizedIds.length; i += IN_FILTER_CHUNK_SIZE) {
+        const idChunk = sanitizedIds.slice(i, i + IN_FILTER_CHUNK_SIZE);
+        const chunkRows = await fetchMerchantSlice(idChunk, undefined, null);
+        for (const row of chunkRows) {
+          const shopId = isPlainOrDelegatedRecord(row)
+            ? safeGetOwn(row, 'platform_shop_id')
+            : undefined;
+          if (typeof shopId === 'string' && allowedShopIds.has(shopId)) {
+            merchantRows.push(row);
+          }
+        }
+      }
+    } else {
+      const allowedIds = new Set(sanitizedIds);
+      for (
+        let i = 0;
+        i < sanitizedPlatformShopIds.length;
+        i += IN_FILTER_CHUNK_SIZE
+      ) {
+        const shopChunk = sanitizedPlatformShopIds.slice(
+          i,
+          i + IN_FILTER_CHUNK_SIZE
+        );
+        const chunkRows = await fetchMerchantSlice(undefined, shopChunk, null);
+        for (const row of chunkRows) {
+          const id = isPlainOrDelegatedRecord(row)
+            ? safeGetOwn(row, 'id')
+            : undefined;
+          if (typeof id === 'string' && allowedIds.has(id)) {
+            merchantRows.push(row);
+          }
+        }
+      }
+    }
   }
   // Pages are not one snapshot: a row that moves between reads can repeat.
-  const merchants = [
+  let merchants = [
     ...new Map(
       (merchantRows as unknown as RawMerchantSafeRow[]).map((m) => [m.id, m])
     ).values(),
   ];
+  if (mergedAcrossChunks && merchants.length > 1) {
+    merchants.sort((a, b) => {
+      const officialDiff =
+        Number(isStrictOfferOfficialFlag(b.is_official)) -
+        Number(isStrictOfferOfficialFlag(a.is_official));
+      if (officialDiff !== 0) return officialDiff;
+      const aFollowers = safeFiniteNumber(a.follower_count) ?? -1;
+      const bFollowers = safeFiniteNumber(b.follower_count) ?? -1;
+      if (bFollowers !== aFollowers) return bFollowers - aFollowers;
+      const aId = typeof a.id === 'string' ? a.id : '';
+      const bId = typeof b.id === 'string' ? b.id : '';
+      return aId < bId ? -1 : aId > bId ? 1 : 0;
+    });
+  }
+  if (directLimit !== null && merchants.length > directLimit) {
+    merchants = merchants.slice(0, directLimit);
+  }
   if (merchants.length === 0) return [];
 
   const merchantIds = merchants.map((m) => m.id);
