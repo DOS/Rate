@@ -36,6 +36,8 @@ import {
   getCrossPlatformDealRadar,
 } from '../../server/rate/deals';
 import { matchShoppingIntent } from '../../server/rate/shopping-intent';
+import { optimizeComboCart } from '../combo-cart-optimizer';
+import { executeComboCartOptimization } from '../../server/rate/combo-cart';
 import { extractMerchantBaitSignal } from '../merchant-bait-signals';
 import { buildRateOpenApiSpec } from '../../server/rate/openapi';
 import { handleMcpHttpPost } from '../../server/rate/mcp';
@@ -1319,6 +1321,403 @@ describe('DOS/Rate#4817: Strict DOSafe provenance gate vs separate Rate Pricing 
       );
     } finally {
       globalThis.fetch = originalFetch;
+    }
+
+    // 8. Combo-cart optimizer and badge aggregator enforce pricing_risk_score
+    // (<= 100 - minTrust when known, keeping null unknown-not-rejected) and
+    // exclude bait_price_warning sellers even when review_risk_score is low (10).
+    const nowIso = new Date().toISOString();
+    const comboOpt = optimizeComboCart(
+      [
+        {
+          slug: 'item-a',
+          name: 'Item A',
+          offers: [
+            {
+              id: 'o-high-pricing-a',
+              platform: 'shopee',
+              title: 'Item A',
+              price_current: 1_000_000,
+              availability: 'in_stock',
+              observed_at: nowIso,
+              merchant: {
+                id: HUAWEI_MERCHANT_ID,
+                name: 'High Pricing Shop',
+                platform: 'shopee',
+                is_official: false,
+                risk_score: 10,
+                dosafe_risk_score: null,
+                pricing_risk_score: 48,
+                review_risk_score: 10,
+              },
+            },
+            {
+              id: 'o-bait-a',
+              platform: 'lazada',
+              title: 'Item A',
+              price_current: 950_000,
+              availability: 'in_stock',
+              observed_at: nowIso,
+              merchant: {
+                id: '55555555-5555-4555-8555-555555554817',
+                name: 'Bait Shop',
+                platform: 'lazada',
+                is_official: false,
+                risk_score: 5,
+                dosafe_risk_score: 5,
+                pricing_risk_score: 10,
+                review_risk_score: 5,
+                bait_price_warning: true,
+              },
+            },
+            {
+              id: 'o-clean-a',
+              platform: 'tiki',
+              title: 'Item A',
+              price_current: 1_200_000,
+              availability: 'in_stock',
+              observed_at: nowIso,
+              merchant: {
+                id: VERIFIED_CLEAN_MERCHANT_ID,
+                name: 'Clean Store',
+                platform: 'tiki',
+                is_official: true,
+                risk_score: 10,
+                dosafe_risk_score: 5,
+                pricing_risk_score: null,
+                review_risk_score: 10,
+              },
+            },
+          ],
+        },
+        {
+          slug: 'item-b',
+          name: 'Item B',
+          offers: [
+            {
+              id: 'o-high-pricing-b',
+              platform: 'shopee',
+              title: 'Item B',
+              price_current: 1_000_000,
+              availability: 'in_stock',
+              observed_at: nowIso,
+              merchant: {
+                id: HUAWEI_MERCHANT_ID,
+                name: 'High Pricing Shop',
+                platform: 'shopee',
+                is_official: false,
+                risk_score: 10,
+                dosafe_risk_score: null,
+                pricing_risk_score: 48,
+                review_risk_score: 10,
+              },
+            },
+            {
+              id: 'o-clean-b',
+              platform: 'tiki',
+              title: 'Item B',
+              price_current: 1_200_000,
+              availability: 'in_stock',
+              observed_at: nowIso,
+              merchant: {
+                id: VERIFIED_CLEAN_MERCHANT_ID,
+                name: 'Clean Store',
+                platform: 'tiki',
+                is_official: true,
+                risk_score: 10,
+                dosafe_risk_score: 5,
+                pricing_risk_score: null,
+                review_risk_score: 10,
+              },
+            },
+          ],
+        },
+      ],
+      { minTrust: 80 }
+    );
+    assert.ok(comboOpt.singleStoreBest);
+    assert.equal(
+      comboOpt.singleStoreBest.allocations.every(
+        (a) => a.merchantName === 'Clean Store'
+      ),
+      true,
+      'combo-cart optimizer must reject pricing_risk_score 48 and bait_price_warning while accepting null pricing risk'
+    );
+
+    const comboMasters: Record<string, Record<string, unknown>> = {
+      'item-a': {
+        id: 'mp-a',
+        slug: 'item-a',
+        name: 'Item A',
+        brand: 'Brand',
+        category_id: 'smartphones',
+        category_slug: 'smartphones',
+        min_price: 1_000_000,
+        max_price: 1_200_000,
+        merchant_count: 2,
+      },
+      'item-b': {
+        id: 'mp-b',
+        slug: 'item-b',
+        name: 'Item B',
+        brand: 'Brand',
+        category_id: 'smartphones',
+        category_slug: 'smartphones',
+        min_price: 1_000_000,
+        max_price: 1_200_000,
+        merchant_count: 2,
+      },
+    };
+    const comboResponse = await executeComboCartOptimization(
+      { items: ['item-a', 'item-b'], minTrust: 80 },
+      {
+        resolveWatchlistSlug: async () => null,
+        getCachedMasterProductBySlug: async (slug) =>
+          (comboMasters[slug] ?? null) as never,
+        getCachedCategorySlugById: async () =>
+          new Map([['smartphones', 'smartphones']]),
+        getMasterProductOffersBatch: async () =>
+          new Map([
+            [
+              'mp-a',
+              [
+                {
+                  id: 'o-bait-norev-a',
+                  platform: 'shopee',
+                  title: 'Item A',
+                  price_current: 1_000_000,
+                  price_original: 1_200_000,
+                  stock: 5,
+                  rating_star: 4.5,
+                  rating_count: 10,
+                  url: 'https://shopee.vn/product/1/1001',
+                  availability: 'in_stock',
+                  observed_at: nowIso,
+                  merchant: {
+                    id: HUAWEI_MERCHANT_ID,
+                    name: 'Bait No-Review Shop',
+                    platform: 'shopee',
+                    is_official: false,
+                    rating_star: 4.5,
+                    follower_count: 500,
+                    location: 'HCM',
+                    risk_score: 10,
+                    dosafe_risk_score: 5,
+                    pricing_risk_score: 48,
+                    review_risk_score: 0,
+                    review_risk_breakdown: {
+                      reason_codes: ['HIGH_BAIT_PRICE_LISTING_RATIO'],
+                      bait_price_count: 3,
+                    },
+                    bait_price_warning: true,
+                  },
+                },
+                {
+                  id: 'o-ok-a',
+                  platform: 'tiki',
+                  title: 'Item A',
+                  price_current: 1_200_000,
+                  price_original: 1_250_000,
+                  stock: 5,
+                  rating_star: 4.9,
+                  rating_count: 20,
+                  url: 'https://tiki.vn/p-1002.html',
+                  availability: 'in_stock',
+                  observed_at: nowIso,
+                  merchant: {
+                    id: VERIFIED_CLEAN_MERCHANT_ID,
+                    name: 'Clean Store',
+                    platform: 'tiki',
+                    is_official: true,
+                    rating_star: 4.9,
+                    follower_count: 10_000,
+                    location: 'HCM',
+                    risk_score: 10,
+                    dosafe_risk_score: 5,
+                    pricing_risk_score: 8,
+                    review_risk_score: 10,
+                    review_risk_breakdown: { total_reviews: 20 },
+                  },
+                },
+              ],
+            ],
+            [
+              'mp-b',
+              [
+                {
+                  id: 'o-ok-b',
+                  platform: 'tiki',
+                  title: 'Item B',
+                  price_current: 1_200_000,
+                  price_original: 1_250_000,
+                  stock: 5,
+                  rating_star: 4.9,
+                  rating_count: 20,
+                  url: 'https://tiki.vn/p-1003.html',
+                  availability: 'in_stock',
+                  observed_at: nowIso,
+                  merchant: {
+                    id: VERIFIED_CLEAN_MERCHANT_ID,
+                    name: 'Clean Store',
+                    platform: 'tiki',
+                    is_official: true,
+                    rating_star: 4.9,
+                    follower_count: 10_000,
+                    location: 'HCM',
+                    risk_score: 10,
+                    dosafe_risk_score: 5,
+                    pricing_risk_score: 8,
+                    review_risk_score: 10,
+                    review_risk_breakdown: { total_reviews: 20 },
+                  },
+                },
+              ],
+            ],
+          ]),
+        getCachedMerchantProfileById: async () => null,
+      }
+    );
+    assert.equal(comboResponse.ok, true);
+    if (comboResponse.ok) {
+      // Bait/high-pricing shop must be excluded from plans at minTrust=80.
+      assert.equal(
+        comboResponse.data.merchantBadges.some(
+          (b) => b.merchantId === HUAWEI_MERCHANT_ID
+        ),
+        false
+      );
+      const cleanBadge = comboResponse.data.merchantBadges.find(
+        (b) => b.merchantId === VERIFIED_CLEAN_MERCHANT_ID
+      );
+      assert.ok(cleanBadge);
+      assert.equal(cleanBadge.pricingRiskScore, 8);
+    }
+
+    // When a merchant is selected (minTrust=0) and another offer from that
+    // same merchant carries bait reason codes with no analysed reviews, its
+    // trustBadge MUST still expose pricingRiskScore AND fail with
+    // bait_price_pattern_detected.
+    const comboRelaxed = await executeComboCartOptimization(
+      { items: ['item-a', 'item-b'], minTrust: 0 },
+      {
+        resolveWatchlistSlug: async () => null,
+        getCachedMasterProductBySlug: async (slug) =>
+          (comboMasters[slug] ?? null) as never,
+        getCachedCategorySlugById: async () =>
+          new Map([['smartphones', 'smartphones']]),
+        getMasterProductOffersBatch: async () =>
+          new Map([
+            [
+              'mp-a',
+              [
+                {
+                  id: 'o-mixed-a',
+                  platform: 'shopee',
+                  title: 'Item A',
+                  price_current: 1_000_000,
+                  price_original: 1_200_000,
+                  stock: 5,
+                  rating_star: 4.5,
+                  rating_count: 10,
+                  url: 'https://shopee.vn/product/1/2001',
+                  availability: 'in_stock',
+                  observed_at: nowIso,
+                  merchant: {
+                    id: HUAWEI_MERCHANT_ID,
+                    name: 'Mixed Signal Shop',
+                    platform: 'shopee',
+                    is_official: false,
+                    rating_star: 4.5,
+                    follower_count: 500,
+                    location: 'HCM',
+                    risk_score: 10,
+                    dosafe_risk_score: 5,
+                    pricing_risk_score: 48,
+                    review_risk_score: 0,
+                    review_risk_breakdown: {},
+                  },
+                },
+                {
+                  id: 'o-mixed-a-bait-sibling',
+                  platform: 'shopee',
+                  title: 'Item A Bundle',
+                  price_current: 1_050_000,
+                  price_original: 1_200_000,
+                  stock: 5,
+                  rating_star: 4.5,
+                  rating_count: 10,
+                  url: 'https://shopee.vn/product/1/2002',
+                  availability: 'in_stock',
+                  observed_at: nowIso,
+                  merchant: {
+                    id: HUAWEI_MERCHANT_ID,
+                    name: 'Mixed Signal Shop',
+                    platform: 'shopee',
+                    is_official: false,
+                    rating_star: 4.5,
+                    follower_count: 500,
+                    location: 'HCM',
+                    risk_score: 10,
+                    dosafe_risk_score: 5,
+                    pricing_risk_score: 48,
+                    review_risk_score: 0,
+                    review_risk_breakdown: {
+                      reason_codes: ['HIGH_BAIT_PRICE_LISTING_RATIO'],
+                      bait_price_count: 3,
+                    },
+                    bait_price_warning: true,
+                  },
+                },
+              ],
+            ],
+            [
+              'mp-b',
+              [
+                {
+                  id: 'o-mixed-b',
+                  platform: 'shopee',
+                  title: 'Item B',
+                  price_current: 1_100_000,
+                  price_original: 1_200_000,
+                  stock: 5,
+                  rating_star: 4.5,
+                  rating_count: 10,
+                  url: 'https://shopee.vn/product/1/2003',
+                  availability: 'in_stock',
+                  observed_at: nowIso,
+                  merchant: {
+                    id: HUAWEI_MERCHANT_ID,
+                    name: 'Mixed Signal Shop',
+                    platform: 'shopee',
+                    is_official: false,
+                    rating_star: 4.5,
+                    follower_count: 500,
+                    location: 'HCM',
+                    risk_score: 10,
+                    dosafe_risk_score: 5,
+                    pricing_risk_score: 48,
+                    review_risk_score: 0,
+                    review_risk_breakdown: {},
+                  },
+                },
+              ],
+            ],
+          ]),
+        getCachedMerchantProfileById: async () => null,
+      }
+    );
+    assert.equal(comboRelaxed.ok, true);
+    if (comboRelaxed.ok) {
+      const mixedBadge = comboRelaxed.data.merchantBadges.find(
+        (b) => b.merchantId === HUAWEI_MERCHANT_ID
+      );
+      assert.ok(mixedBadge);
+      assert.equal(mixedBadge.pricingRiskScore, 48);
+      assert.equal(mixedBadge.verifiedSafe, false);
+      assert.ok(
+        mixedBadge.failedReasons.includes('bait_price_pattern_detected'),
+        'combo-cart badge must carry bait_price_pattern_detected even when seller has no analysed reviews'
+      );
     }
   });
 });

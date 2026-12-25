@@ -2982,7 +2982,7 @@ function buildBaseRateOpenApiSpec(
               in: 'query',
               required: false,
               description:
-                'Minimum merchant trust score (`0..100`, default `80`), mapped to `risk_score <= 100 - minTrust` (failing closed on `null` `risk_score` when `minTrust > 0`).',
+                'Minimum merchant trust score (`0..100`, default `80`), mapped to `risk_score <= 100 - minTrust` (failing closed on `null` `risk_score` when `minTrust > 0`), and when known also requiring `pricing_risk_score <= 100 - minTrust` while excluding offers with `bait_price_warning`.',
               schema: { type: 'number', default: 80 },
             },
             {
@@ -9336,6 +9336,13 @@ function buildBaseRateOpenApiSpec(
             },
             cartOfferCount: { type: 'integer' },
             cartFakeDiscountCount: { type: 'integer' },
+            pricingRiskScore: {
+              type: ['integer', 'null'],
+              minimum: 0,
+              maximum: 100,
+              description:
+                'Maximum known Rate pricing anomaly risk score (0-100) observed for this merchant in the combo cart; null when unavailable.',
+            },
             verifiedSafe: { type: 'boolean' },
             badgeCode: {
               type: ['string', 'null'],
