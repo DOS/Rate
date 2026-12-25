@@ -5142,6 +5142,19 @@ export function computeDynamicReviewRisk(
  * Fetch all tracked merchants with computed Dual Risk Scores (DOSafe + AI Review Risk)
  * and active listing statistics. Uses explicit non-PII column selection.
  */
+function rankMerchantOfficialNullsLast(raw: unknown): 2 | 1 | 0 {
+  if (isStrictOfferOfficialFlag(raw)) return 2;
+  if (
+    raw === false ||
+    raw === 0 ||
+    (typeof raw === 'string' &&
+      sanitizeBoundedText(raw, 16).toLowerCase() === 'false')
+  ) {
+    return 1;
+  }
+  return 0;
+}
+
 export async function getMerchantsList(
   params?: MerchantListFilterParams
 ): Promise<MerchantSummary[]> {
@@ -5152,7 +5165,7 @@ export async function getMerchantsList(
     ? Array.from(
         new Set(
           denseArrayValues<unknown>(rawIds)
-            .map((id) => sanitizeRateEntityId(id))
+            .map((id) => sanitizeRateEntityId(id).toLowerCase())
             .filter(Boolean)
         )
       )
@@ -5282,7 +5295,7 @@ export async function getMerchantsList(
         }
       }
     } else {
-      const allowedIds = new Set(sanitizedIds);
+      const allowedIds = new Set(sanitizedIds.map((id) => id.toLowerCase()));
       for (
         let i = 0;
         i < sanitizedPlatformShopIds.length;
@@ -5297,7 +5310,7 @@ export async function getMerchantsList(
           const id = isPlainOrDelegatedRecord(row)
             ? safeGetOwn(row, 'id')
             : undefined;
-          if (typeof id === 'string' && allowedIds.has(id)) {
+          if (typeof id === 'string' && allowedIds.has(id.toLowerCase())) {
             merchantRows.push(row);
           }
         }
@@ -5338,22 +5351,25 @@ export async function getMerchantsList(
   // Pages are not one snapshot: a row that moves between reads can repeat.
   let merchants = [
     ...new Map(
-      (merchantRows as unknown as RawMerchantSafeRow[]).map((m) => [m.id, m])
+      (merchantRows as unknown as RawMerchantSafeRow[]).map((m) => [
+        typeof m.id === 'string' ? m.id.toLowerCase() : m.id,
+        m,
+      ])
     ).values(),
   ];
   if (mergedAcrossChunks && merchants.length > 1) {
     merchants.sort((a, b) => {
       const officialDiff =
-        Number(isStrictOfferOfficialFlag(b.is_official)) -
-        Number(isStrictOfferOfficialFlag(a.is_official));
+        rankMerchantOfficialNullsLast(b.is_official) -
+        rankMerchantOfficialNullsLast(a.is_official);
       if (officialDiff !== 0) return officialDiff;
       const aFollowers =
         safeFiniteNumber(a.follower_count) ?? Number.NEGATIVE_INFINITY;
       const bFollowers =
         safeFiniteNumber(b.follower_count) ?? Number.NEGATIVE_INFINITY;
       if (bFollowers !== aFollowers) return bFollowers - aFollowers;
-      const aId = typeof a.id === 'string' ? a.id : '';
-      const bId = typeof b.id === 'string' ? b.id : '';
+      const aId = typeof a.id === 'string' ? a.id.toLowerCase() : '';
+      const bId = typeof b.id === 'string' ? b.id.toLowerCase() : '';
       return aId < bId ? -1 : aId > bId ? 1 : 0;
     });
   }
@@ -8929,6 +8945,8 @@ export async function getPlaceBranchSiblings(
   return siblings;
 }
 
+const PLACE_DETAILS_BATCH_CHUNK_SIZE = 100;
+
 /**
  * Fetches summary `rate.place_details` metadata for catalog card rendering in batches.
  */
@@ -8951,40 +8969,44 @@ export async function getMasterPlaceDetailsBatch(
     (safeOptions
       ? (safeGetOwn(safeOptions, 'client') as RateSchemaClient | undefined)
       : undefined) ?? getRateClient();
-  const { data, error } = await client
-    .from('place_details')
-    .select(PLACE_BATCH_SUMMARY_SELECT)
-    .in('master_id', cleanIds);
 
-  if (error) {
-    const err = new RateDataUnavailableError('place details batch', error);
-    log.error('place details batch query failed', { message: err.message });
-    throw err;
-  }
-  const rows = Array.isArray(data) ? data : [];
-  for (const raw of rows) {
-    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
-    const r = raw as Record<string, unknown>;
-    const masterId = sanitizeRateEntityId(r.master_id);
-    const provinceCode = sanitizePlaceAdminCode(r.province_code);
-    if (!masterId || !provinceCode) continue;
-    const priceMin = parsePlacePriceInt(r.price_min);
-    const priceMaxRaw = parsePlacePriceInt(r.price_max);
-    const priceMax =
-      priceMin !== null && priceMaxRaw !== null && priceMaxRaw < priceMin
-        ? priceMin
-        : priceMaxRaw;
-    map.set(masterId, {
-      master_id: masterId,
-      province_code: provinceCode,
-      district_code: sanitizePlaceAdminCode(r.district_code),
-      price_min: priceMin,
-      price_max: priceMax,
-      price_tier: sanitizePlacePriceTier(r.price_tier),
-      price_unit: sanitizePlacePriceUnit(r.price_unit),
-      cuisine: sanitizePlaceText(r.cuisine, 200),
-      star_rating: parsePlaceFiniteRange(r.star_rating, 1, 5),
-    });
+  for (let i = 0; i < cleanIds.length; i += PLACE_DETAILS_BATCH_CHUNK_SIZE) {
+    const chunk = cleanIds.slice(i, i + PLACE_DETAILS_BATCH_CHUNK_SIZE);
+    const { data, error } = await client
+      .from('place_details')
+      .select(PLACE_BATCH_SUMMARY_SELECT)
+      .in('master_id', chunk);
+
+    if (error) {
+      const err = new RateDataUnavailableError('place details batch', error);
+      log.error('place details batch query failed', { message: err.message });
+      throw err;
+    }
+    const rows = Array.isArray(data) ? data : [];
+    for (const raw of rows) {
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
+      const r = raw as Record<string, unknown>;
+      const masterId = sanitizeRateEntityId(r.master_id);
+      const provinceCode = sanitizePlaceAdminCode(r.province_code);
+      if (!masterId || !provinceCode) continue;
+      const priceMin = parsePlacePriceInt(r.price_min);
+      const priceMaxRaw = parsePlacePriceInt(r.price_max);
+      const priceMax =
+        priceMin !== null && priceMaxRaw !== null && priceMaxRaw < priceMin
+          ? priceMin
+          : priceMaxRaw;
+      map.set(masterId, {
+        master_id: masterId,
+        province_code: provinceCode,
+        district_code: sanitizePlaceAdminCode(r.district_code),
+        price_min: priceMin,
+        price_max: priceMax,
+        price_tier: sanitizePlacePriceTier(r.price_tier),
+        price_unit: sanitizePlacePriceUnit(r.price_unit),
+        cuisine: sanitizePlaceText(r.cuisine, 200),
+        star_rating: parsePlaceFiniteRange(r.star_rating, 1, 5),
+      });
+    }
   }
   return map;
 }
