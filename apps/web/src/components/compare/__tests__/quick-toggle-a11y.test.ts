@@ -980,16 +980,16 @@ assert.equal(
     }
   }
 
-  // Source guard: CompareQuickToggle reconciles both state and optimistic state on rollback
+  // Source guard: CompareQuickToggle reconciles both state and optimistic state against live tray
   assert.match(
     compareSrc,
-    /res === null \|\| res\.persisted === false \|\| res\.limitReached/,
+    /res === null \|\|\s*res\.persisted === false \|\|\s*res\.limitReached/,
     'CompareQuickToggle must check persisted === false for storage rollback'
   );
   assert.match(
     compareSrc,
-    /if \(outcome\.rolledBack\)\s*\{\s*setOptimisticSelected\(outcome\.nextSelected\);/,
-    'CompareQuickToggle must revert optimistic state on rollback'
+    /const reconciledSelected = readPersistedCompareSelected\(targetSlug\);\s*startToggleTransition\(\(\) => \{\s*setSelected\(reconciledSelected\);\s*if \(outcome\.rolledBack \|\| reconciledSelected !== desiredNext\) \{\s*setOptimisticSelected\(reconciledSelected\);/,
+    'CompareQuickToggle must reconcile displayed and optimistic state against persisted tray'
   );
 }
 

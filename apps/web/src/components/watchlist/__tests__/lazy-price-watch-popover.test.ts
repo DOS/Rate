@@ -14,6 +14,7 @@ import enMessages from '../../../../locales/en.json';
 import viMessages from '../../../../locales/vi.json';
 import { pickClientMessages } from '../../../lib/client-messages';
 import { MAX_VALID_VND_PRICE } from '../../../lib/rate-domain-shell';
+import { MAX_VALID_VND_PRICE as PRESENCE_MAX_VALID_VND_PRICE } from '../watchlist-presence';
 import PriceWatchButton, {
   computeClampedPriceWatchPopoverLeft,
   handlePriceWatchInputKeyDown,
@@ -91,16 +92,27 @@ describe('PriceWatchButton lazy PriceWatchPopover code-split (DOS/Rate#3975)', (
       'PriceWatchButton.tsx must guard LazyPriceWatchPopover with Suspense and a local ErrorBoundary'
     );
 
-    // Drops @/lib/rate-domain in favor of @/lib/rate-domain-shell
+    // Drops @/lib/rate-domain, @/lib/rate-domain-shell, and static ./watchlist-store
+    // in favor of lightweight ./watchlist-presence (DOS/Rate#4907)
     assert.doesNotMatch(
       buttonSrc,
-      /from\s+['"]@\/lib\/rate-domain['"]/,
-      'PriceWatchButton.tsx must not import @/lib/rate-domain'
+      /from\s+['"]@\/lib\/rate-domain(?:-shell)?['"]/,
+      'PriceWatchButton.tsx must not import @/lib/rate-domain or @/lib/rate-domain-shell'
+    );
+    assert.doesNotMatch(
+      buttonSrc,
+      /^\s*import\s+(?!type\b)[^;]*from\s+['"]\.\/watchlist-store['"]/m,
+      'PriceWatchButton.tsx must not statically import runtime symbols from ./watchlist-store'
     );
     assert.match(
       buttonSrc,
-      /MAX_VALID_VND_PRICE[\s\S]*from\s+['"]@\/lib\/rate-domain-shell['"]/,
-      'PriceWatchButton.tsx must import MAX_VALID_VND_PRICE from @/lib/rate-domain-shell'
+      /MAX_VALID_VND_PRICE[\s\S]*from\s+['"]\.\/watchlist-presence['"]/,
+      'PriceWatchButton.tsx must import MAX_VALID_VND_PRICE from ./watchlist-presence'
+    );
+    assert.equal(
+      PRESENCE_MAX_VALID_VND_PRICE,
+      MAX_VALID_VND_PRICE,
+      'watchlist-presence MAX_VALID_VND_PRICE must match rate-domain-shell MAX_VALID_VND_PRICE'
     );
     assert.doesNotMatch(
       popoverSrc,
@@ -125,11 +137,11 @@ describe('PriceWatchButton lazy PriceWatchPopover code-split (DOS/Rate#3975)', (
       'PriceWatchButton.tsx must defer watchlist mutations to PriceWatchPopover.tsx'
     );
     assert.ok(
-      buttonSrc.includes('subscribeWatchlist') &&
-        buttonSrc.includes('getWatchlist') &&
+      buttonSrc.includes('subscribeWatchlistPresence') &&
+        buttonSrc.includes('readWatchlistPresenceItem') &&
         buttonSrc.includes('shouldDismissPriceWatchOnOutsidePress') &&
         buttonSrc.includes('handleScopedPriceWatchPopoverEscape'),
-      'PriceWatchButton.tsx must keep eager subscribeWatchlist sync and open-state outside-press/Escape dismissal across fallback states'
+      'PriceWatchButton.tsx must keep eager subscribeWatchlistPresence sync and open-state outside-press/Escape dismissal across fallback states'
     );
 
     // Lazy wrapper resets on rejection so transient chunk load errors recover on retry

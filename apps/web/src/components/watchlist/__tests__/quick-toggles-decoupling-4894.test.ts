@@ -21,7 +21,12 @@ import {
   COMPARE_TRAY_STORAGE_KEY,
   hasCompareTraySlug,
   isCanonicalTrayCategory,
+  parseCompareTrayPresenceEntries,
 } from '../../compare/compare-tray-presence';
+import {
+  normalizeCompareTrayItems,
+  type CompareTrayItem,
+} from '../../compare/compare-tray';
 import {
   executeCompareQuickToggle,
   readPersistedCompareSelected,
@@ -365,11 +370,11 @@ describe('DOS/Rate#4894: CompareQuickToggle & WatchlistQuickToggle decoupling', 
     );
     assert.match(
       compareToggleSrc,
-      /startToggleTransition\(\(\) => \{\s*setSelected\(outcome\.nextSelected\);/
+      /const reconciledSelected = readPersistedCompareSelected\(targetSlug\);\s*startToggleTransition\(\(\) => \{\s*setSelected\(reconciledSelected\);/
     );
     assert.match(
       watchlistToggleSrc,
-      /startWatchTransition\(\(\) => \{\s*setWatched\(outcome\.nextWatched\);/
+      /const reconciledWatched = readPersistedWatchlistWatched\(targetSlug\);\s*startWatchTransition\(\(\) => \{\s*setWatched\(reconciledWatched\);/
     );
   });
 
@@ -832,6 +837,277 @@ describe('DOS/Rate#4894: CompareQuickToggle & WatchlistQuickToggle decoupling', 
       assert.deepEqual(liveReconciledOnError, {
         nextWatched: true,
         rolledBack: true,
+      });
+    });
+  });
+
+  it('hardens Wave 113 quick-toggle concurrency and single-category tray invariants (DOS/Rate#4907)', async () => {
+    // 1. compare-tray-presence enforces single-category normalization invariant
+    //    matching normalizeCompareTrayItems() before building slug index and applying 4-item cap.
+    const mixedTrayRaw = JSON.stringify([
+      { slug: '', name: 'Broken First', categorySlug: 'laptops' },
+      { slug: 'airpods-pro-2', name: 'AirPods Pro 2', categorySlug: 'earbuds' },
+      { slug: 'iphone-16', name: 'iPhone 16', categorySlug: 'smartphones' },
+      { slug: 'galaxy-s25', name: 'Galaxy S25', categoryPath: '/smartphones' },
+      { slug: 'pixel-9', name: 'Pixel 9' }, // omitted category defaults to smartphones
+      {
+        slug: 'sony-wf-1000xm5',
+        name: 'Sony WF-1000XM5',
+        categoryPath: '/vi/earbuds/sony-wf-1000xm5',
+      },
+      {
+        slug: 'bose-qc-ultra',
+        name: 'Bose QC Ultra',
+        categorySlug: 'invalid-cat',
+        categoryPath: '/en/earbuds?sort=score',
+      },
+      {
+        slug: 'galaxy-buds3-pro',
+        name: 'Galaxy Buds3 Pro',
+        categorySlug: 'earbuds',
+      },
+      {
+        slug: 'marshall-minor-iv',
+        name: 'Marshall Minor IV',
+        categorySlug: 'earbuds',
+      },
+    ]);
+
+    const presenceEntries = parseCompareTrayPresenceEntries(mixedTrayRaw);
+    const fullNormalized = normalizeCompareTrayItems(
+      JSON.parse(mixedTrayRaw) as CompareTrayItem[]
+    );
+    assert.deepEqual(
+      presenceEntries.map((e) => e.slug),
+      ['airpods-pro-2', 'sony-wf-1000xm5', 'bose-qc-ultra', 'galaxy-buds3-pro']
+    );
+    assert.deepEqual(
+      presenceEntries.map((e) => e.slug),
+      fullNormalized.map((e) => e.slug)
+    );
+
+    const mockMixedStorage = {
+      getItem: (key: string) =>
+        key === COMPARE_TRAY_STORAGE_KEY ? mixedTrayRaw : null,
+    };
+    assert.equal(hasCompareTraySlug('iphone-16', mockMixedStorage), false);
+    assert.equal(hasCompareTraySlug('galaxy-s25', mockMixedStorage), false);
+    assert.equal(hasCompareTraySlug('pixel-9', mockMixedStorage), false);
+    assert.equal(
+      hasCompareTraySlug('galaxy-buds3-pro', mockMixedStorage),
+      true
+    );
+    assert.equal(
+      hasCompareTraySlug('marshall-minor-iv', mockMixedStorage),
+      false
+    );
+
+    // 2. CompareQuickToggle: cross-tab update during chunk load stays idempotent
+    //    instead of flipping desiredSelected.
+    await withMockWindow({}, async ({ store }) => {
+      const compareItem = {
+        slug: 'iphone-16-pro',
+        name: 'iPhone 16 Pro',
+        brand: 'Apple',
+        thumbnail: null,
+        min_price: 28_990_000,
+        categorySlug: 'smartphones' as const,
+        categoryPath: '/smartphones',
+      };
+
+      let toggleCalls = 0;
+      const realTray = await import('../../compare/compare-tray');
+      const addWhileChunkLoadsOutcome = await executeCompareQuickToggle({
+        item: compareItem,
+        safeSlug: 'iphone-16-pro',
+        baseSelected: false,
+        desiredSelected: true,
+        loadCompareTray: async () => {
+          // Simulate another tab adding the exact item while chunk is loading.
+          store.set(
+            COMPARE_TRAY_STORAGE_KEY,
+            JSON.stringify([
+              {
+                slug: 'iphone-16-pro',
+                name: 'iPhone 16 Pro',
+                categorySlug: 'smartphones',
+              },
+            ])
+          );
+          return {
+            getCompareTray: realTray.getCompareTray,
+            toggleCompareTrayItem: (it) => {
+              toggleCalls += 1;
+              return realTray.toggleCompareTrayItem(it);
+            },
+          };
+        },
+      });
+      assert.equal(
+        toggleCalls,
+        0,
+        'executeCompareQuickToggle must not flip an item already added by another tab'
+      );
+      assert.deepEqual(addWhileChunkLoadsOutcome, {
+        nextSelected: true,
+        limitReached: false,
+        rolledBack: false,
+      });
+      assert.equal(readPersistedCompareSelected('iphone-16-pro'), true);
+
+      // Symmetric case: user intends to remove while another tab already removed it.
+      const removeWhileChunkLoadsOutcome = await executeCompareQuickToggle({
+        item: compareItem,
+        safeSlug: 'iphone-16-pro',
+        baseSelected: true,
+        desiredSelected: false,
+        loadCompareTray: async () => {
+          store.set(COMPARE_TRAY_STORAGE_KEY, '[]');
+          return {
+            getCompareTray: realTray.getCompareTray,
+            toggleCompareTrayItem: (it) => {
+              toggleCalls += 1;
+              return realTray.toggleCompareTrayItem(it);
+            },
+          };
+        },
+      });
+      assert.equal(
+        toggleCalls,
+        0,
+        'executeCompareQuickToggle must not re-add an item already removed by another tab'
+      );
+      assert.deepEqual(removeWhileChunkLoadsOutcome, {
+        nextSelected: false,
+        limitReached: false,
+        rolledBack: false,
+      });
+      assert.equal(readPersistedCompareSelected('iphone-16-pro'), false);
+
+      // 3. CompareQuickToggle: concurrent tray mutation during toggle reconciles
+      //    against latest persisted storage instead of stale outcome.added.
+      const concurrentClearOutcome = await executeCompareQuickToggle({
+        item: compareItem,
+        safeSlug: 'iphone-16-pro',
+        baseSelected: false,
+        desiredSelected: true,
+        loadCompareTray: async () => ({
+          getCompareTray: () => [],
+          toggleCompareTrayItem: () => {
+            // Simulate a concurrent clear/switch leaving storage empty even though
+            // toggleCompareTrayItem returned added: true.
+            store.set(COMPARE_TRAY_STORAGE_KEY, '[]');
+            return {
+              items: [compareItem],
+              added: true,
+              limitReached: false,
+              persisted: true,
+            };
+          },
+        }),
+      });
+      assert.deepEqual(concurrentClearOutcome, {
+        nextSelected: false,
+        limitReached: false,
+        rolledBack: true,
+      });
+
+      // 4. WatchlistQuickToggle: skips upsertWatchlistItem when another tab already
+      //    saved the slug during chunk load, preserving custom targetPrice.
+      const realWatchlist = await import('../watchlist-store');
+      let upsertCalls = 0;
+      let removeCalls = 0;
+      const customTargetPrice = 21_500_000;
+
+      const preserveCustomTargetOutcome = await executeWatchlistQuickToggle({
+        item: compareItem,
+        safeSlug: 'iphone-16-pro',
+        safeName: 'iPhone 16 Pro',
+        baseWatched: false,
+        currentlyWatched: false,
+        desiredWatched: true,
+        loadStore: async () => {
+          // Simulate another tab saving a custom target price during chunk load.
+          store.set(
+            WATCHLIST_STORAGE_KEY,
+            JSON.stringify([
+              {
+                slug: 'iphone-16-pro',
+                name: 'iPhone 16 Pro',
+                brand: 'Apple',
+                categoryPath: '/smartphones',
+                thumbnail: null,
+                priceWhenAdded: 28_990_000,
+                targetPrice: customTargetPrice,
+                currency: 'VND',
+                addedAt: '2026-12-25T00:00:00.000Z',
+              },
+            ])
+          );
+          return {
+            computeWatchlistTargetPrice:
+              realWatchlist.computeWatchlistTargetPrice,
+            getWatchlist: realWatchlist.getWatchlist,
+            removeWatchlistItem: (slug) => {
+              removeCalls += 1;
+              return realWatchlist.removeWatchlistItem(slug);
+            },
+            sanitizeWatchlistPrice: realWatchlist.sanitizeWatchlistPrice,
+            upsertWatchlistItem: (entry) => {
+              upsertCalls += 1;
+              return realWatchlist.upsertWatchlistItem(entry);
+            },
+          };
+        },
+      });
+      assert.equal(
+        upsertCalls,
+        0,
+        'executeWatchlistQuickToggle must skip upsertWatchlistItem when slug already exists'
+      );
+      assert.deepEqual(preserveCustomTargetOutcome, {
+        nextWatched: true,
+        rolledBack: false,
+      });
+      const storedAfterConcurrentAdd = JSON.parse(
+        store.get(WATCHLIST_STORAGE_KEY) ?? '[]'
+      ) as Array<{ slug: string; targetPrice: number }>;
+      assert.equal(
+        storedAfterConcurrentAdd[0]?.targetPrice,
+        customTargetPrice,
+        'custom targetPrice saved in another tab must remain intact'
+      );
+
+      // Symmetric unwatch case: another tab already removed item during chunk load.
+      const redundantUnwatchOutcome = await executeWatchlistQuickToggle({
+        item: compareItem,
+        safeSlug: 'iphone-16-pro',
+        safeName: 'iPhone 16 Pro',
+        baseWatched: true,
+        currentlyWatched: true,
+        desiredWatched: false,
+        loadStore: async () => {
+          store.set(WATCHLIST_STORAGE_KEY, '[]');
+          return {
+            computeWatchlistTargetPrice:
+              realWatchlist.computeWatchlistTargetPrice,
+            getWatchlist: realWatchlist.getWatchlist,
+            removeWatchlistItem: (slug) => {
+              removeCalls += 1;
+              return realWatchlist.removeWatchlistItem(slug);
+            },
+            sanitizeWatchlistPrice: realWatchlist.sanitizeWatchlistPrice,
+            upsertWatchlistItem: (entry) => {
+              upsertCalls += 1;
+              return realWatchlist.upsertWatchlistItem(entry);
+            },
+          };
+        },
+      });
+      assert.equal(removeCalls, 0);
+      assert.deepEqual(redundantUnwatchOutcome, {
+        nextWatched: false,
+        rolledBack: false,
       });
     });
   });

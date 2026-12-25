@@ -67,7 +67,7 @@ export async function executeWatchlistQuickToggle(options: {
   readonly safeSlug: string;
   readonly safeName: string;
   readonly baseWatched: boolean;
-  readonly currentlyWatched: boolean;
+  readonly currentlyWatched?: boolean;
   readonly desiredWatched: boolean;
   readonly loadStore?: () => Promise<
     Pick<
@@ -86,23 +86,29 @@ export async function executeWatchlistQuickToggle(options: {
 }> {
   const loadStore = options.loadStore ?? loadWatchlistStoreModule;
   const readPersisted = options.readPersisted ?? readPersistedWatchlistWatched;
-  const {
-    item,
-    safeSlug,
-    safeName,
-    baseWatched,
-    currentlyWatched,
-    desiredWatched,
-  } = options;
+  const { item, safeSlug, safeName, baseWatched, desiredWatched } = options;
 
   let persistedHasSlug: boolean | null = null;
   try {
     const store = await loadStore();
-    if (currentlyWatched) {
-      store.removeWatchlistItem(safeSlug);
-      const stored = store.getWatchlist();
-      persistedHasSlug =
-        Array.isArray(stored) && stored.some((x) => x && x.slug === safeSlug);
+    const currentList = store.getWatchlist();
+    const liveHasSlug =
+      Array.isArray(currentList) &&
+      currentList.some((x) => x && x.slug === safeSlug);
+
+    if (!desiredWatched) {
+      if (liveHasSlug) {
+        store.removeWatchlistItem(safeSlug);
+        const stored = store.getWatchlist();
+        persistedHasSlug =
+          Array.isArray(stored) && stored.some((x) => x && x.slug === safeSlug);
+      } else {
+        persistedHasSlug = false;
+      }
+    } else if (liveHasSlug) {
+      // Skip upsert when another tab already saved this slug during chunk load
+      // so any custom target price is preserved instead of overwritten.
+      persistedHasSlug = true;
     } else {
       const rawCategoryPath = cleanQuickToggleText(
         readSafeOwnProp(item, 'categoryPath'),
@@ -326,10 +332,11 @@ export default function WatchlistQuickToggle({
         if (!mountedRef.current || activeSlugRef.current !== targetSlug) {
           return;
         }
+        const reconciledWatched = readPersistedWatchlistWatched(targetSlug);
         startWatchTransition(() => {
-          setWatched(outcome.nextWatched);
-          if (outcome.rolledBack) {
-            setOptimisticWatched(outcome.nextWatched);
+          setWatched(reconciledWatched);
+          if (outcome.rolledBack || reconciledWatched !== desiredWatched) {
+            setOptimisticWatched(reconciledWatched);
           }
         });
       } finally {

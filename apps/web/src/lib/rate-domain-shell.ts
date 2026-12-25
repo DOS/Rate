@@ -9,6 +9,31 @@
  */
 import type { MasterProduct } from '@repo/shared-data';
 export { resolveListingPriceCurrency } from './listing-price-currency';
+import {
+  BANK_BRANCH_PLACE_CATEGORY_SLUGS,
+  HOSPITAL_CLINIC_PLACE_CATEGORY_SLUGS,
+  REAL_ESTATE_PLACE_CATEGORY_SLUGS,
+  SCHOOL_PLACE_CATEGORY_SLUGS,
+  WAVE_E4_PLACE_CATEGORY_SLUGS,
+  WAVE_E5_PLACE_CATEGORY_SLUGS,
+  isPlaceCategorySlug,
+} from './place-category-slugs';
+export {
+  BANK_BRANCH_PLACE_CATEGORY_SLUGS,
+  HOSPITAL_CLINIC_PLACE_CATEGORY_SLUGS,
+  PLACE_CATEGORY_SLUGS,
+  REAL_ESTATE_PLACE_CATEGORY_SLUGS,
+  SCHOOL_PLACE_CATEGORY_SLUGS,
+  WAVE_E4_PLACE_CATEGORY_SLUGS,
+  WAVE_E5_PLACE_CATEGORY_SLUGS,
+  isBankBranchPlaceCategorySlug,
+  isHospitalClinicPlaceCategorySlug,
+  isPlaceCategorySlug,
+  isRealEstatePlaceCategorySlug,
+  isSchoolPlaceCategorySlug,
+  isWaveE4PlaceCategorySlug,
+  isWaveE5PlaceCategorySlug,
+} from './place-category-slugs';
 import { roundScore } from './rating-display';
 export {
   PRICING_RISK_REASON_CODES,
@@ -536,21 +561,6 @@ export const WAVE_E3_CATEGORY_SLUGS: readonly CanonicalCategorySlug[] = [
   'mother-baby',
 ] as const;
 
-export const WAVE_E4_PLACE_CATEGORY_SLUGS: readonly CanonicalCategorySlug[] = [
-  'restaurants',
-  'cafes',
-  'hotels',
-  'homestays',
-] as const;
-
-/** Wave E5 local place categories (DOS/Rate#1937, #1968). */
-export const WAVE_E5_PLACE_CATEGORY_SLUGS: readonly CanonicalCategorySlug[] = [
-  'dental-clinics',
-  'gyms-fitness',
-  'spas-aesthetics',
-  'english-centers',
-] as const;
-
 /** Wave E5 Phase 2 service categories (DOS/Rate#1968). */
 export const WAVE_E5_SERVICE_CATEGORY_SLUGS: readonly CanonicalCategorySlug[] =
   ['credit-cards'] as const;
@@ -562,10 +572,6 @@ export const WAVE_E6_PRODUCT_CATEGORY_SLUGS: readonly CanonicalCategorySlug[] =
 /** Wave E6 service categories (DOS/Rate#1976). */
 export const WAVE_E6_SERVICE_CATEGORY_SLUGS: readonly CanonicalCategorySlug[] =
   ['vps-hosting'] as const;
-
-/** Real Estate place categories (`entity_type = 'place'`, DOS/Rate#2082). */
-export const REAL_ESTATE_PLACE_CATEGORY_SLUGS: readonly CanonicalCategorySlug[] =
-  ['real-estate-projects'] as const;
 
 /** Real Estate organization categories (`entity_type = 'organization'`, DOS/Rate#2082). */
 export const REAL_ESTATE_ORGANIZATION_CATEGORY_SLUGS: readonly CanonicalCategorySlug[] =
@@ -582,19 +588,6 @@ export const CHAIN_ORGANIZATION_CATEGORY_SLUGS: readonly CanonicalCategorySlug[]
 /** Financial institution organization category (`entity_type = 'organization'`, DOS/Rate#2157). */
 export const BANK_ORGANIZATION_CATEGORY_SLUGS: readonly CanonicalCategorySlug[] =
   ['banks'] as const;
-
-/** Bank branch & transaction office Place category (`entity_type = 'place'`, DOS/Rate#2276). */
-export const BANK_BRANCH_PLACE_CATEGORY_SLUGS: readonly CanonicalCategorySlug[] =
-  ['bank-branches'] as const;
-
-/** Hospitals & Clinics Place category (`entity_type = 'place'`, DOS/Rate#3139). */
-export const HOSPITAL_CLINIC_PLACE_CATEGORY_SLUGS: readonly CanonicalCategorySlug[] =
-  ['hospitals-clinics'] as const;
-
-/** Schools Place category (`entity_type = 'place'`, DOS/Rate#3139). */
-export const SCHOOL_PLACE_CATEGORY_SLUGS: readonly CanonicalCategorySlug[] = [
-  'schools',
-] as const;
 
 /** Hosting & Cloud provider organization category (`entity_type = 'organization'`, DOS/Rate#2382). */
 export const HOSTING_PROVIDER_ORGANIZATION_CATEGORY_SLUGS: readonly CanonicalCategorySlug[] =
@@ -647,12 +640,6 @@ const WAVE_E2_SERVICE_CATEGORY_SLUG_SET = new Set<string>(
   WAVE_E2_SERVICE_CATEGORY_SLUGS
 );
 const WAVE_E3_CATEGORY_SLUG_SET = new Set<string>(WAVE_E3_CATEGORY_SLUGS);
-const WAVE_E4_PLACE_CATEGORY_SLUG_SET = new Set<string>(
-  WAVE_E4_PLACE_CATEGORY_SLUGS
-);
-const WAVE_E5_PLACE_CATEGORY_SLUG_SET = new Set<string>(
-  WAVE_E5_PLACE_CATEGORY_SLUGS
-);
 const WAVE_E5_SERVICE_CATEGORY_SLUG_SET = new Set<string>(
   WAVE_E5_SERVICE_CATEGORY_SLUGS
 );
@@ -661,18 +648,6 @@ const WAVE_E6_PRODUCT_CATEGORY_SLUG_SET = new Set<string>(
 );
 const WAVE_E6_SERVICE_CATEGORY_SLUG_SET = new Set<string>(
   WAVE_E6_SERVICE_CATEGORY_SLUGS
-);
-const REAL_ESTATE_PLACE_CATEGORY_SLUG_SET = new Set<string>(
-  REAL_ESTATE_PLACE_CATEGORY_SLUGS
-);
-const BANK_BRANCH_PLACE_CATEGORY_SLUG_SET = new Set<string>(
-  BANK_BRANCH_PLACE_CATEGORY_SLUGS
-);
-const HOSPITAL_CLINIC_PLACE_CATEGORY_SLUG_SET = new Set<string>(
-  HOSPITAL_CLINIC_PLACE_CATEGORY_SLUGS
-);
-const SCHOOL_PLACE_CATEGORY_SLUG_SET = new Set<string>(
-  SCHOOL_PLACE_CATEGORY_SLUGS
 );
 const ORGANIZATION_CATEGORY_SLUG_SET = new Set<string>(
   ORGANIZATION_CATEGORY_SLUGS
@@ -705,18 +680,6 @@ export function isWaveE3CategorySlug(value: unknown): boolean {
   return typeof value === 'string' && WAVE_E3_CATEGORY_SLUG_SET.has(value);
 }
 
-export function isWaveE4PlaceCategorySlug(value: unknown): boolean {
-  return (
-    typeof value === 'string' && WAVE_E4_PLACE_CATEGORY_SLUG_SET.has(value)
-  );
-}
-
-export function isWaveE5PlaceCategorySlug(value: unknown): boolean {
-  return (
-    typeof value === 'string' && WAVE_E5_PLACE_CATEGORY_SLUG_SET.has(value)
-  );
-}
-
 export function isWaveE5ServiceCategorySlug(value: unknown): boolean {
   return (
     typeof value === 'string' && WAVE_E5_SERVICE_CATEGORY_SLUG_SET.has(value)
@@ -741,41 +704,6 @@ export function isServiceCategorySlug(value: unknown): boolean {
     isWaveE2ServiceCategorySlug(value) ||
     isWaveE5ServiceCategorySlug(value) ||
     isWaveE6ServiceCategorySlug(value)
-  );
-}
-
-/** Wave E4, Wave E5, Real Estate project, and bank branch places: masters with `entity_type = 'place'`. */
-export function isPlaceCategorySlug(value: unknown): boolean {
-  return (
-    isWaveE4PlaceCategorySlug(value) ||
-    isWaveE5PlaceCategorySlug(value) ||
-    isRealEstatePlaceCategorySlug(value) ||
-    isBankBranchPlaceCategorySlug(value) ||
-    isHospitalClinicPlaceCategorySlug(value) ||
-    isSchoolPlaceCategorySlug(value)
-  );
-}
-
-export function isBankBranchPlaceCategorySlug(value: unknown): boolean {
-  return (
-    typeof value === 'string' && BANK_BRANCH_PLACE_CATEGORY_SLUG_SET.has(value)
-  );
-}
-
-export function isHospitalClinicPlaceCategorySlug(value: unknown): boolean {
-  return (
-    typeof value === 'string' &&
-    HOSPITAL_CLINIC_PLACE_CATEGORY_SLUG_SET.has(value)
-  );
-}
-
-export function isSchoolPlaceCategorySlug(value: unknown): boolean {
-  return typeof value === 'string' && SCHOOL_PLACE_CATEGORY_SLUG_SET.has(value);
-}
-
-export function isRealEstatePlaceCategorySlug(value: unknown): boolean {
-  return (
-    typeof value === 'string' && REAL_ESTATE_PLACE_CATEGORY_SLUG_SET.has(value)
   );
 }
 
