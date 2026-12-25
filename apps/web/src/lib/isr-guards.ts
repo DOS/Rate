@@ -39,18 +39,18 @@ export function isBuildPhase(): boolean {
 }
 
 /**
- * Returns true when both Supabase URL and an access key (anon or server-only
- * service role) are configured in the runtime environment.
+ * Returns true when both Supabase URL and anon key are configured in the
+ * runtime environment (matching `getRateClient()` requirements for public ISR
+ * reads).
  */
 export function isSupabaseEnvConfigured(): boolean {
   const url =
     process.env.NEXT_PUBLIC_SUPABASE_URL?.trim() ||
     process.env.SUPABASE_URL?.trim();
-  const key =
+  const anonKey =
     process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY?.trim() ||
-    process.env.SUPABASE_ANON_KEY?.trim() ||
-    process.env.SUPABASE_SERVICE_ROLE_KEY?.trim();
-  return Boolean(url && key);
+    process.env.SUPABASE_ANON_KEY?.trim();
+  return Boolean(url && anonKey);
 }
 
 /**

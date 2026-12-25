@@ -71,6 +71,7 @@ import {
   getCachedMasterProductSiblings,
   getCachedMasterProducts,
   getCachedPopulatedCategorySlugs,
+  getCachedPopulatedCategorySlugsStrict,
   groupCatalogRowsByItemWithStatus,
   computeProductRadarSignal,
 } from '@/server/rate';
@@ -684,7 +685,9 @@ export async function ProductDetailView({
   translationsRead.catch(() => undefined);
   const populatedCategorySlugsRead = timing.time(
     'populatedCategories',
-    getCachedPopulatedCategorySlugs()
+    typeof getCachedPopulatedCategorySlugsStrict === 'function'
+      ? getCachedPopulatedCategorySlugsStrict()
+      : getCachedPopulatedCategorySlugs()
   );
   populatedCategorySlugsRead.catch(() => undefined);
   // RATE_ITEM_MODEL on and an Item URL: every size's offers and history, and

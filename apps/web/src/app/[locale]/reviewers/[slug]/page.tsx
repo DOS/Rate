@@ -49,7 +49,10 @@ import {
   shouldRethrowRuntimeRateDataError,
   toRuntimeRateDataUnavailableError,
 } from '@/lib/isr-guards';
-import { getCachedPopulatedCategorySlugs } from '@/server/rate';
+import {
+  getCachedPopulatedCategorySlugs,
+  getCachedPopulatedCategorySlugsStrict,
+} from '@/server/rate';
 import {
   getPublicReviewerProfile,
   isExpertClaimEnabled,
@@ -1461,18 +1464,9 @@ export default async function ReviewerProfilePage({
 
   const [profile, populatedCategorySlugs, t, tNav, tStars] = await Promise.all([
     getPublicReviewerProfile(slug),
-    getCachedPopulatedCategorySlugs().catch((err) => {
-      if (
-        !isMissingSchemaTableError(err) &&
-        shouldRethrowRuntimeRateDataError(err)
-      ) {
-        throw toRuntimeRateDataUnavailableError(
-          'reviewer profile populated categories',
-          err
-        );
-      }
-      return [] as string[];
-    }),
+    typeof getCachedPopulatedCategorySlugsStrict === 'function'
+      ? getCachedPopulatedCategorySlugsStrict()
+      : getCachedPopulatedCategorySlugs(),
     getTranslations({ locale: lang, namespace: 'reviewers' }),
     getTranslations({ locale: lang, namespace: 'rate.nav' }).catch(() => null),
     getTranslations({ locale: lang, namespace: 'starRating' }).catch(

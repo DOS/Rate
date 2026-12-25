@@ -23,7 +23,10 @@ import {
   pageOpenGraph,
 } from '@/lib/seo';
 import StaticPageJsonLd from '@/components/seo/StaticPageJsonLd';
-import { getCachedPopulatedCategorySlugs } from '@/server/rate';
+import {
+  getCachedPopulatedCategorySlugs,
+  getCachedPopulatedCategorySlugsStrict,
+} from '@/server/rate';
 import {
   isReviewRequestsWriteAvailable,
   listReviewRequests,
@@ -204,18 +207,9 @@ export default async function ReviewRequestsPage({ params }: PageProps) {
       namespace: 'categoriesPage',
     }).catch(() => null),
     listReviewRequests({ sort: 'hot', limit: 24 }),
-    getCachedPopulatedCategorySlugs().catch((err) => {
-      if (
-        !isMissingSchemaTableError(err) &&
-        shouldRethrowRuntimeRateDataError(err)
-      ) {
-        throw toRuntimeRateDataUnavailableError(
-          'review requests populated categories',
-          err
-        );
-      }
-      return [] as string[];
-    }),
+    typeof getCachedPopulatedCategorySlugsStrict === 'function'
+      ? getCachedPopulatedCategorySlugsStrict()
+      : getCachedPopulatedCategorySlugs(),
     isReviewRequestsWriteAvailable().catch((err) => {
       if (
         !isMissingSchemaTableError(err) &&

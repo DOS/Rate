@@ -2,11 +2,9 @@ import type { Metadata } from 'next';
 import { getTranslations, setRequestLocale } from 'next-intl/server';
 import { RateDataUnavailableError } from '@/lib/rate-api';
 import {
-  isMissingSchemaTableError,
-  shouldRethrowRuntimeRateDataError,
-  toRuntimeRateDataUnavailableError,
-} from '@/lib/isr-guards';
-import { getCachedPopulatedCategorySlugs } from '@/server/rate';
+  getCachedPopulatedCategorySlugs,
+  getCachedPopulatedCategorySlugsStrict,
+} from '@/server/rate';
 import { getRewardsHubSummary } from '@/server/rate/rewards-hub';
 import { normalizeRateLocale, type SupportedRateLocale } from '@/lib/rate-i18n';
 import {
@@ -185,18 +183,9 @@ export default async function RewardsPage({
     getTranslations({ locale: lang, namespace: 'rewards' }).catch(() => null),
     getTranslations({ locale: lang, namespace: 'rate.nav' }).catch(() => null),
     getRewardsHubSummary(),
-    getCachedPopulatedCategorySlugs().catch((err) => {
-      if (
-        !isMissingSchemaTableError(err) &&
-        shouldRethrowRuntimeRateDataError(err)
-      ) {
-        throw toRuntimeRateDataUnavailableError(
-          'rewards hub populated categories',
-          err
-        );
-      }
-      return [] as string[];
-    }),
+    typeof getCachedPopulatedCategorySlugsStrict === 'function'
+      ? getCachedPopulatedCategorySlugsStrict()
+      : getCachedPopulatedCategorySlugs(),
   ]);
 
   // Throw on transient DB degradation so Next.js ISR keeps the last-known-good

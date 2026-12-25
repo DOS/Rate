@@ -32,6 +32,7 @@ import {
   getCachedMerchantProfileById,
   getCachedMerchantProfileOfferAudit,
   getCachedPopulatedCategorySlugs,
+  getCachedPopulatedCategorySlugsStrict,
   getCrossPlatformDealRadar,
   getCrossPlatformDealRadarWithStatus,
 } from '@/server/rate';
@@ -831,10 +832,20 @@ export default async function MerchantProfilePage({
               limit: 50,
             })
           : getCrossPlatformDealRadar({ categorySlug: 'all', limit: 50 }).then(
-              (radar) => ({ radar, categoryMapDegraded: false })
+              (radar) => ({
+                radar,
+                categoryMapDegraded: false,
+                itemLinksDegraded: false,
+                degraded: false,
+              })
             )
       ),
-      timing.time('populatedCategories', getCachedPopulatedCategorySlugs()),
+      timing.time(
+        'populatedCategories',
+        typeof getCachedPopulatedCategorySlugsStrict === 'function'
+          ? getCachedPopulatedCategorySlugsStrict()
+          : getCachedPopulatedCategorySlugs()
+      ),
     ]);
 
   if (!merchant) {
@@ -842,10 +853,15 @@ export default async function MerchantProfilePage({
     notFound();
   }
 
-  if (dealRadarResult.categoryMapDegraded && !isBuildOrUnconfiguredRateEnv()) {
+  const dealRadarDegraded = Boolean(
+    dealRadarResult?.degraded ||
+    dealRadarResult?.categoryMapDegraded ||
+    dealRadarResult?.itemLinksDegraded
+  );
+  if (dealRadarDegraded && !isBuildOrUnconfiguredRateEnv()) {
     timing.done();
     throw new RateDataUnavailableError('merchant profile deal radar', {
-      message: 'category map degraded during ISR revalidation',
+      message: 'deal radar degraded during ISR revalidation',
     });
   }
   const dealRadar = dealRadarResult.radar;

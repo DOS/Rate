@@ -1400,7 +1400,12 @@ export default async function Home({
             limit: 50,
           })
         : getCrossPlatformDealRadar({ categorySlug: 'all', limit: 50 }).then(
-            (radar) => ({ radar, categoryMapDegraded: false })
+            (radar) => ({
+              radar,
+              categoryMapDegraded: false,
+              itemLinksDegraded: false,
+              degraded: false,
+            })
           ),
     ]),
   ]);
@@ -1414,12 +1419,14 @@ export default async function Home({
   if (statsRes.status === 'fulfilled') platformStats = statsRes.value;
   let runtimeFatalError: unknown = null;
   if (radarRes.status === 'fulfilled') {
-    if (
-      radarRes.value?.categoryMapDegraded &&
-      !isBuildOrUnconfiguredRateEnv()
-    ) {
+    const radarDegraded = Boolean(
+      radarRes.value?.degraded ||
+      radarRes.value?.categoryMapDegraded ||
+      radarRes.value?.itemLinksDegraded
+    );
+    if (radarDegraded && !isBuildOrUnconfiguredRateEnv()) {
       runtimeFatalError = new RateDataUnavailableError('homepage deal radar', {
-        message: 'category map degraded during ISR revalidation',
+        message: 'deal radar degraded during ISR revalidation',
       });
     } else {
       dealRadar = radarRes.value?.radar ?? null;

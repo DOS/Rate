@@ -1715,8 +1715,31 @@ const _getCachedPopulatedCategorySlugsData = cache(() =>
   )()
 );
 
-/** Slugs of categories that currently have at least one published product. */
+/**
+ * Slugs of categories that currently have at least one published product.
+ * Fails open (`return []`) so `force-dynamic` routes (`/inspect`, `/compare`,
+ * `/deals`) never fail an entire page request on a transient category-nav blip.
+ * ISR pages that want fail-closed revalidation should call
+ * `getCachedPopulatedCategorySlugsStrict()`.
+ */
 export async function getCachedPopulatedCategorySlugs(): Promise<string[]> {
+  try {
+    const slugs = await _getCachedPopulatedCategorySlugsData();
+    return safeIsArray(slugs) ? [...slugs] : [];
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Strict ISR variant of `getCachedPopulatedCategorySlugs()` that propagates
+ * `RateDataUnavailableError` on runtime DB outages (so Next.js ISR retains the
+ * last known-good snapshot) while failing open during `next build`, in
+ * unconfigured environments, and on pre-rollout missing-schema errors.
+ */
+export async function getCachedPopulatedCategorySlugsStrict(): Promise<
+  string[]
+> {
   try {
     const slugs = await _getCachedPopulatedCategorySlugsData();
     return safeIsArray(slugs) ? [...slugs] : [];
