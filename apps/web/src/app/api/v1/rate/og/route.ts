@@ -983,6 +983,19 @@ export async function defaultResolveComboTruthCard(
 
 const BUSINESS_DETAIL_LISTINGS_PAGE_LIMIT = 100;
 
+function parseOgQueryHttpStatus(raw: unknown): number {
+  if (typeof raw === 'number') {
+    return Number.isFinite(raw) ? raw : 0;
+  }
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (/^\d{3}$/.test(trimmed)) {
+      return Number(trimmed);
+    }
+  }
+  return 0;
+}
+
 async function countApprovedBusinessListingsExact(
   businessId: string
 ): Promise<number | null> {
@@ -991,19 +1004,37 @@ async function countApprovedBusinessListingsExact(
     return null;
   }
   try {
-    const { count, error } = await readClient
+    const rawRes: unknown = await readClient
       .schema('rate')
       .from('business_listings')
       .select('id', { count: 'exact', head: true })
       .eq('business_id', businessId)
       .eq('status', 'approved');
+    if (!rawRes || typeof rawRes !== 'object' || safeIsArray(rawRes)) {
+      return null;
+    }
+    const hasCount = Object.hasOwn(rawRes, 'count');
+    const hasError = Object.hasOwn(rawRes, 'error');
+    const hasData = Object.hasOwn(rawRes, 'data');
+    if (!hasCount && !hasError && !hasData) {
+      return null;
+    }
+    const rec = rawRes as Record<string, unknown>;
+    const error = hasError ? rec.error : undefined;
+    if (error) {
+      return null;
+    }
+    const rawStatus = Object.hasOwn(rawRes, 'status') ? rec.status : undefined;
+    if (parseOgQueryHttpStatus(rawStatus) >= 500) {
+      return null;
+    }
+    const count = hasCount ? rec.count : undefined;
     if (
-      !error &&
       typeof count === 'number' &&
       Number.isSafeInteger(count) &&
       count >= 0
     ) {
-      return count;
+      return normalizeZero(count);
     }
   } catch {
     // Fall back to capped indicator when exact count cannot be queried.

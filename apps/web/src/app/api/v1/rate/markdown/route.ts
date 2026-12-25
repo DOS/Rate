@@ -281,6 +281,38 @@ function normalizeMarkdownPlaceDetailRow(row: unknown): PlaceDetail | null {
   };
 }
 
+function parseMarkdownQueryHttpStatus(raw: unknown): number {
+  if (typeof raw === 'number') {
+    return Number.isFinite(raw) ? raw : 0;
+  }
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (/^\d{3}$/.test(trimmed)) {
+      return Number(trimmed);
+    }
+  }
+  return 0;
+}
+
+function tryReadMarkdownEnvelopeProp(
+  obj: unknown,
+  key: string
+): { readonly ok: true; readonly value: unknown } | { readonly ok: false } {
+  if (!obj || typeof obj !== 'object' || safeIsArray(obj)) {
+    return { ok: false };
+  }
+  try {
+    return {
+      ok: true,
+      value: Object.hasOwn(obj, key)
+        ? (obj as Record<string, unknown>)[key]
+        : undefined,
+    };
+  } catch {
+    return { ok: false };
+  }
+}
+
 /**
  * Loads `rate.place_details` with strict error propagation so query failures
  * are never cached as missing rows and allow the route to mark degraded
@@ -289,15 +321,51 @@ function normalizeMarkdownPlaceDetailRow(row: unknown): PlaceDetail | null {
 async function fetchStrictMarkdownPlaceDetail(
   cleanMasterId: string
 ): Promise<PlaceDetail | null> {
-  const { data, error } = await getRateClient()
+  const rawRes: unknown = await getRateClient()
     .from('place_details')
     .select(PLACE_DETAIL_MARKDOWN_SELECT)
     .eq('master_id', cleanMasterId)
     .maybeSingle();
-  if (error) {
-    throw new Error(error.message || 'place_details query failed');
+
+  const statusProp = tryReadMarkdownEnvelopeProp(rawRes, 'status');
+  const errorProp = tryReadMarkdownEnvelopeProp(rawRes, 'error');
+  const dataProp = tryReadMarkdownEnvelopeProp(rawRes, 'data');
+  let hasDataOrError = false;
+  if (statusProp.ok && errorProp.ok && dataProp.ok) {
+    try {
+      hasDataOrError =
+        Object.hasOwn(rawRes as object, 'data') ||
+        Object.hasOwn(rawRes as object, 'error');
+    } catch {
+      hasDataOrError = false;
+    }
   }
-  return normalizeMarkdownPlaceDetailRow(data);
+  if (!statusProp.ok || !errorProp.ok || !dataProp.ok || !hasDataOrError) {
+    throw new Error('place_details returned malformed response envelope');
+  }
+  if (errorProp.value) {
+    const errMsgProp = tryReadMarkdownEnvelopeProp(errorProp.value, 'message');
+    const errMsg =
+      errMsgProp.ok && typeof errMsgProp.value === 'string' && errMsgProp.value
+        ? errMsgProp.value
+        : 'place_details query failed';
+    throw new Error(errMsg);
+  }
+  const status = parseMarkdownQueryHttpStatus(statusProp.value);
+  if (status >= 500) {
+    throw new Error(`place_details returned HTTP ${status}`);
+  }
+  if (dataProp.value === null || dataProp.value === undefined) {
+    return null;
+  }
+  if (!isPlainRecord(dataProp.value)) {
+    throw new Error('place_details returned malformed data payload');
+  }
+  const normalized = normalizeMarkdownPlaceDetailRow(dataProp.value);
+  if (!normalized) {
+    throw new Error('place_details returned malformed data payload');
+  }
+  return normalized;
 }
 
 async function getCachedMarkdownPlaceDetail(
