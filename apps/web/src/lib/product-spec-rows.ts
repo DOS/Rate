@@ -5,6 +5,7 @@ import {
   type SpecGroupKey,
 } from '@repo/shared-data/rules';
 import {
+  formatRearCameraLabel,
   localizedSpecValue,
   normalizeStorageExpansion,
   type SpecUiDictionary,
@@ -457,6 +458,10 @@ export function buildProductSpecGroups(input: {
     ])
   );
 
+  const secondCameraRaw = ownSpecPrimitive(sCamera, 'second_camera');
+  const thirdCameraRaw = ownSpecPrimitive(sCamera, 'third_camera');
+  const fourthCameraRaw = ownSpecPrimitive(sCamera, 'fourth_camera');
+
   groups.set(
     'camera',
     collectNonEmptyRows([
@@ -473,16 +478,31 @@ export function buildProductSpecGroups(input: {
         ),
       },
       {
-        label: ownString(fieldsRecord, 'secondCamera'),
-        ...locSpecRow(ownSpecPrimitive(sCamera, 'second_camera'), cleanLocale),
+        label: formatRearCameraLabel(
+          2,
+          secondCameraRaw,
+          cleanLocale,
+          ownString(fieldsRecord, 'secondCamera')
+        ),
+        ...locSpecRow(secondCameraRaw, cleanLocale),
       },
       {
-        label: ownString(fieldsRecord, 'thirdCamera'),
-        ...locSpecRow(ownSpecPrimitive(sCamera, 'third_camera'), cleanLocale),
+        label: formatRearCameraLabel(
+          3,
+          thirdCameraRaw,
+          cleanLocale,
+          ownString(fieldsRecord, 'thirdCamera')
+        ),
+        ...locSpecRow(thirdCameraRaw, cleanLocale),
       },
       {
-        label: ownString(fieldsRecord, 'fourthCamera'),
-        ...locSpecRow(ownSpecPrimitive(sCamera, 'fourth_camera'), cleanLocale),
+        label: formatRearCameraLabel(
+          4,
+          fourthCameraRaw,
+          cleanLocale,
+          ownString(fieldsRecord, 'fourthCamera')
+        ),
+        ...locSpecRow(fourthCameraRaw, cleanLocale),
       },
       {
         label: ownString(fieldsRecord, 'frontCamera'),
