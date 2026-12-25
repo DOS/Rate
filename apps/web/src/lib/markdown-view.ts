@@ -16,10 +16,19 @@ import {
   reviewRiskScoreOrNull,
 } from '@/lib/merchant-risk-tone';
 import {
+  formatMerchantPricingRiskSummaryText,
+  resolveMerchantPricingRisk,
+} from '@/lib/merchant-pricing-risk';
+import {
   formatProductDisplayTitle,
   localizedDealProductName,
 } from '@/lib/product-display-title';
-import { isOfferCurrent } from '@/lib/product-market-stats';
+import {
+  freshMarketStats,
+  isOfferCurrent,
+  isOfferNonNew,
+  productMarketStats,
+} from '@/lib/product-market-stats';
 import type { ItemCatalogRow } from '@/lib/item-directory';
 import {
   isUnsafeCatalogSlugKey,
@@ -2719,7 +2728,9 @@ export function renderProductMarkdown(
     input.offers,
     Number.MAX_SAFE_INTEGER
   );
-  const currentOffers = denseOffers.filter((o) => isOfferCurrent(o));
+  const currentOffers = denseOffers.filter(
+    (o) => isOfferCurrent(o) && !isOfferNonNew(o)
+  );
   const safeOffers = plausibleOffers(currentOffers).filter(
     (o) => Number.isFinite(o.price_current) && o.price_current > 0
   );
@@ -2911,14 +2922,18 @@ export function renderProductMarkdown(
 
   if (showPriceTruthSection) {
     lines.push('## Price Truth & Verified Offers', '');
+    const freshStats = freshMarketStats(
+      productMarketStats(product),
+      denseOffers
+    );
     const floorPrice =
       sortedOffers[0]?.price_current ??
-      (Number(product.min_price) > 0 ? Number(product.min_price) : null);
+      (freshStats.minPrice > 0 ? freshStats.minPrice : null);
     const ceilingPrice =
       sortedOffers.length > 0
         ? sortedOffers[sortedOffers.length - 1]!.price_current
-        : Number(product.max_price) > 0
-          ? Number(product.max_price)
+        : freshStats.maxPrice > 0
+          ? freshStats.maxPrice
           : null;
 
     if (floorPrice !== null) {
@@ -3280,6 +3295,11 @@ export function renderMerchantMarkdown(
   );
 
   const dosafeKnown = knownDosafeRiskScore(profile);
+  const pricingRisk = resolveMerchantPricingRisk(profile);
+  const pricingRiskReason = formatMerchantPricingRiskSummaryText(
+    pricingRisk,
+    locale
+  );
   const reviewRisk = reviewRiskScoreOrNull(profile);
 
   const lines: string[] = [
@@ -3297,6 +3317,13 @@ export function renderMerchantMarkdown(
     `- Store Rating: ${formatMarkdownStars5(profile.rating_star, locale)}`,
     `- Followers: ${formatRatingCount(profile.follower_count ?? 0, locale)}`,
     `- DOSafe Scam Risk: ${dosafeKnown !== null ? `${Math.round(dosafeKnown)}/100` : 'Unknown'}`,
+    `- Rate Pricing Risk: ${
+      pricingRisk !== null
+        ? pricingRiskReason
+          ? `${Math.round(pricingRisk.score)}/100 (${escapeMarkdownText(pricingRiskReason, 160)})`
+          : `${Math.round(pricingRisk.score)}/100`
+        : 'Unknown'
+    }`,
     `- AI Review Risk: ${reviewRisk !== null ? `${Math.round(reviewRisk)}/100` : 'Unanalyzed'}`,
     `- Combined Trust Score: ${profile.trust_score !== null && Number.isFinite(profile.trust_score) ? `${Math.round(profile.trust_score)}/100` : 'Unknown'}`,
     '',

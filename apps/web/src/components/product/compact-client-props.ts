@@ -14,7 +14,10 @@ import type {
   PriceHistoryPoint,
 } from '@/lib/rate-domain';
 import type { ReviewItem } from '@/lib/rate-domain-core';
-import { hasReviewRiskEvidence } from '@/lib/rate-domain-shell';
+import {
+  hasReviewRiskEvidence,
+  resolveMerchantPricingRisk,
+} from '@/lib/rate-domain-shell';
 import {
   isPlainOrDelegatedRecord,
   safeIsArray,
@@ -463,6 +466,9 @@ export function compactOffersForOffersExplorer(
     const dosafeRiskScore = merchantObj
       ? finiteNumberOrNull(ownProp(merchantObj, 'dosafe_risk_score'))
       : null;
+    const pricingRisk = merchantObj
+      ? resolveMerchantPricingRisk(merchantObj)
+      : null;
     const reviewRiskScore = merchantObj
       ? finiteNumberOrNull(ownProp(merchantObj, 'review_risk_score'))
       : null;
@@ -483,6 +489,9 @@ export function compactOffersForOffersExplorer(
       ...(riskScore !== null ? { risk_score: riskScore } : {}),
       ...(dosafeRiskScore !== null
         ? { dosafe_risk_score: dosafeRiskScore }
+        : {}),
+      ...(pricingRisk !== null
+        ? { pricing_risk_score: pricingRisk.score, pricing_risk: pricingRisk }
         : {}),
       ...(reviewRiskScore !== null
         ? { review_risk_score: reviewRiskScore }

@@ -6,6 +6,7 @@ import {
   getMasterProductCategorySlug,
   getMasterProductOffersBatch,
   getMasterProducts,
+  hasDosafeProvenance,
   isCanonicalCategorySlug,
   normalizeOfferOriginalPrice,
   type CanonicalCategorySlug,
@@ -30,10 +31,13 @@ import {
 import {
   KNOWN_LOCAL_DEVICE_IMAGES,
   isNonRetailCategoryOrEntity,
+  extractMerchantPricingRisk,
   resolveListingPriceCurrency,
+  resolveMerchantPricingRisk,
   resolveMarketplaceAverageRating5,
   usableImageUrls,
 } from '../../lib/rate-domain-core';
+import { extractMerchantBaitSignal } from '../../lib/merchant-bait-signals';
 import {
   isOfferCurrent,
   toOfferAvailability,
@@ -43,7 +47,11 @@ import {
   type LocalizedDisplayNames,
 } from '../../lib/product-display-title';
 import { roundScore } from '../../lib/rating-display';
-import { normalizeOfferId, plausibleOffers } from '@repo/shared-data/rules';
+import {
+  isNonNewListingTitle,
+  normalizeOfferId,
+  plausibleOffers,
+} from '@repo/shared-data/rules';
 import {
   RATE_CACHE_TAGS,
   categoryCacheTag,
@@ -142,12 +150,6 @@ export interface CrossPlatformDealRadarResponse {
 /** Offers needed before a deal can be called the multi-platform floor. */
 const MIN_OFFERS_FOR_ALL_TIME_LOW = 3;
 const MAX_SAFE_COPY_DEPTH = 4;
-const MISSING_SCHEMA_CODES = new Set([
-  '42P01',
-  '42703',
-  'PGRST204',
-  'PGRST205',
-]);
 const MISSING_RPC_CODES = new Set(['PGRST202', '42883', '42P01', 'PGRST205']);
 const UNSAFE_OBJECT_KEYS = new Set([
   '__proto__',
@@ -551,7 +553,9 @@ function resolveEffectiveMerchantRisk(
   if (typeof risk !== 'number' || !Number.isFinite(risk)) {
     return null;
   }
-  const rawDosafe = ownProp(merchant, 'dosafe_risk_score');
+  const dosafeKnown = ownProp(merchant, 'dosafe_risk_known');
+  const rawDosafe =
+    dosafeKnown === false ? null : ownProp(merchant, 'dosafe_risk_score');
   const dosafe =
     typeof rawDosafe === 'number' && Number.isFinite(rawDosafe) ? rawDosafe : 0;
   const rawReview = ownProp(merchant, 'review_risk_score');
@@ -597,6 +601,92 @@ const SPREAD_OUTLIER_MIN_MEDIAN_PCT = Math.round(
 const SPREAD_OUTLIER_MAX_MEDIAN_PCT = Math.round(
   SPREAD_OUTLIER_MAX_MEDIAN_RATIO * 100
 );
+/**
+ * Deep-discount threshold below market median where non-official sellers must
+ * show minimum store/listing evidence before being promoted as a genuine deal
+ * or setting the cheapest leg of a top cross-store spread (DOS/Rate#4818).
+ */
+export const DEEP_DISCOUNT_EVIDENCE_THRESHOLD_PCT = 15;
+const DEEP_DISCOUNT_EVIDENCE_MAX_MEDIAN_PCT =
+  100 - DEEP_DISCOUNT_EVIDENCE_THRESHOLD_PCT;
+/** Minimum store followers paired with at least 1 rating or 5 analyzed reviews. */
+export const MIN_DEEP_DISCOUNT_SELLER_FOLLOWERS = 500;
+export const MIN_DEEP_DISCOUNT_LISTING_RATINGS = 1;
+export const MIN_DEEP_DISCOUNT_FOLLOWERS_MERCHANT_REVIEWS = 5;
+/** Standalone rating/review thresholds for platforms where follower_count is unavailable. */
+export const MIN_DEEP_DISCOUNT_STRONG_RATINGS = 10;
+export const MIN_DEEP_DISCOUNT_MERCHANT_REVIEWS = 10;
+
+function readNonNegativeCount(raw: unknown): number {
+  if (typeof raw === 'number' && Number.isFinite(raw) && raw >= 0) {
+    return Math.min(Math.floor(normalizeFiniteNumber(raw)), 100_000_000);
+  }
+  if (typeof raw === 'string') {
+    const trimmed = stripLoneSurrogates(raw).trim();
+    if (trimmed && trimmed.length <= 16 && /^\d+(?:\.\d+)?$/.test(trimmed)) {
+      const parsed = Number(trimmed);
+      if (Number.isFinite(parsed) && parsed >= 0) {
+        return Math.min(Math.floor(normalizeFiniteNumber(parsed)), 100_000_000);
+      }
+    }
+  }
+  return 0;
+}
+
+function isDeepDiscountOutlier(
+  offer: MerchantOffer,
+  marketMedianPrice: number
+): boolean {
+  if (
+    !Number.isFinite(marketMedianPrice) ||
+    marketMedianPrice <= 0 ||
+    !Number.isFinite(offer.price_current) ||
+    offer.price_current <= 0
+  ) {
+    return false;
+  }
+  return (
+    offer.price_current * 100 <=
+    marketMedianPrice * DEEP_DISCOUNT_EVIDENCE_MAX_MEDIAN_PCT
+  );
+}
+
+/**
+ * Whether an offer carries sufficient seller/listing evidence to justify a
+ * deep-discount promotion (>= 15% below market median) in Deal Radar and
+ * Price Spread Leaders (DOS/Rate#4818):
+ * - Official stores (`is_official === true`) always qualify.
+ * - Non-official sellers qualify with either an established storefront
+ *   (`follower_count >= 500` with `rating_count >= 1` or >= 5 analyzed
+ *   merchant reviews), OR strong direct review history (`rating_count >= 10`
+ *   or >= 10 analyzed merchant reviews).
+ */
+export function hasDeepDiscountSellerEvidence(offer: MerchantOffer): boolean {
+  if (!isPlainRecord(offer)) return false;
+  const merchant = ownProp(offer, 'merchant');
+  if (!isPlainRecord(merchant)) return false;
+  if (ownProp(merchant, 'is_official') === true) {
+    return true;
+  }
+  const followers = readNonNegativeCount(ownProp(merchant, 'follower_count'));
+  const listingRatings = readNonNegativeCount(ownProp(offer, 'rating_count'));
+  const breakdown = ownProp(merchant, 'review_risk_breakdown');
+  const analyzedReviews = isPlainRecord(breakdown)
+    ? readNonNegativeCount(ownProp(breakdown, 'total_reviews'))
+    : 0;
+
+  if (
+    followers >= MIN_DEEP_DISCOUNT_SELLER_FOLLOWERS &&
+    (listingRatings >= MIN_DEEP_DISCOUNT_LISTING_RATINGS ||
+      analyzedReviews >= MIN_DEEP_DISCOUNT_FOLLOWERS_MERCHANT_REVIEWS)
+  ) {
+    return true;
+  }
+  return (
+    listingRatings >= MIN_DEEP_DISCOUNT_STRONG_RATINGS ||
+    analyzedReviews >= MIN_DEEP_DISCOUNT_MERCHANT_REVIEWS
+  );
+}
 
 function sanitizeDealEntityId(raw: unknown): string {
   if (typeof raw !== 'string' || raw.length > 512) return '';
@@ -838,28 +928,34 @@ function normalizeMerchantRecord(
   const safeMerchantId = sanitizeDealEntityId(ownProp(rawMerchant, 'id'));
   const followerCount = ownProp(rawMerchant, 'follower_count');
   const rawBreakdown = ownProp(rawMerchant, 'review_risk_breakdown');
+  const rawMetadata = ownProp(rawMerchant, 'metadata');
+  const pricingRisk = resolveMerchantPricingRisk(rawMerchant);
+  const hasBaitWarning =
+    ownProp(rawMerchant, 'bait_price_warning') === true ||
+    extractMerchantBaitSignal(rawBreakdown, rawMetadata).hasAnyBaitWarning;
 
   return {
     id: safeMerchantId,
     name: safeMerchantName,
     platform: safePlatform,
-    is_official: Boolean(ownProp(rawMerchant, 'is_official')),
+    is_official: ownProp(rawMerchant, 'is_official') === true,
     rating_star: readFiniteNumberOrNull(ownProp(rawMerchant, 'rating_star')),
-    follower_count:
-      typeof followerCount === 'number' && Number.isFinite(followerCount)
-        ? normalizeFiniteNumber(followerCount)
-        : 0,
+    follower_count: readNonNegativeCount(followerCount),
     location: readNullableString(ownProp(rawMerchant, 'location')),
     risk_score: readFiniteNumberOrNull(ownProp(rawMerchant, 'risk_score')),
-    dosafe_risk_score: readFiniteNumberOrNull(
-      ownProp(rawMerchant, 'dosafe_risk_score')
-    ),
+    dosafe_risk_score:
+      ownProp(rawMerchant, 'dosafe_risk_known') === false
+        ? null
+        : readFiniteNumberOrNull(ownProp(rawMerchant, 'dosafe_risk_score')),
+    pricing_risk_score: pricingRisk?.score ?? null,
+    pricing_risk: pricingRisk,
     review_risk_score: readFiniteNumberOrNull(
       ownProp(rawMerchant, 'review_risk_score')
     ),
     review_risk_breakdown: isPlainRecord(rawBreakdown)
       ? (copySafeOwnValue(rawBreakdown) as Record<string, unknown>)
       : null,
+    ...(hasBaitWarning ? { bait_price_warning: true } : {}),
   } as unknown as MerchantOffer['merchant'];
 }
 
@@ -897,6 +993,7 @@ function normalizeOfferRecord(raw: unknown): MerchantOffer | null {
     typeof rawOriginal === 'number' || typeof rawOriginal === 'string'
       ? rawOriginal
       : null;
+  const ratingCount = readNonNegativeCount(ownProp(raw, 'rating_count'));
 
   const normalized = {
     id: sanitizeDealEntityId(ownProp(raw, 'id')),
@@ -905,6 +1002,7 @@ function normalizeOfferRecord(raw: unknown): MerchantOffer | null {
     url: sanitizeDealOfferHttpUrl(ownProp(raw, 'url')),
     price_current: priceCurrent,
     price_original: priceOriginal,
+    rating_count: ratingCount,
     availability,
     observed_at: observedAt,
     currency,
@@ -912,6 +1010,12 @@ function normalizeOfferRecord(raw: unknown): MerchantOffer | null {
   } as unknown as MerchantOffer;
 
   if (!isOfferCurrent(normalized)) {
+    return null;
+  }
+  // Defense in depth (DOS/Rate#4818): inspect the full raw title (bounded
+  // internally to 2,000 chars) BEFORE slicing to 300 chars so a long prefix
+  // cannot push trailing activated markers like "(kích t12)" past the slice.
+  if (typeof rawTitle === 'string' && isNonNewListingTitle(rawTitle)) {
     return null;
   }
   return normalized;
@@ -1120,15 +1224,24 @@ function selectBestComparableSpreadPair(
     ? marketMedianPrice * SPREAD_OUTLIER_MAX_MEDIAN_PCT
     : Number.POSITIVE_INFINITY;
 
-  const eligibleOffers = applyMedianBandGuard
-    ? sortedByPrice.filter((offer) => {
-        const scaledPrice = offer.price_current * 100;
-        return (
-          scaledPrice >= minCrediblePriceScaled &&
-          scaledPrice <= maxCrediblePriceScaled
-        );
-      })
-    : sortedByPrice;
+  const eligibleOffers = sortedByPrice.filter((offer) => {
+    if (applyMedianBandGuard) {
+      const scaledPrice = offer.price_current * 100;
+      if (
+        scaledPrice < minCrediblePriceScaled ||
+        scaledPrice > maxCrediblePriceScaled
+      ) {
+        return false;
+      }
+    }
+    if (
+      isDeepDiscountOutlier(offer, marketMedianPrice) &&
+      !hasDeepDiscountSellerEvidence(offer)
+    ) {
+      return false;
+    }
+    return true;
+  });
 
   if (eligibleOffers.length < 2) return null;
 
@@ -1476,6 +1589,34 @@ export function computeCrossPlatformDealRadarFromData(
     const marketMedianPrice = computeMedian(prices, offerCurrency);
     if (marketMedianPrice <= 0) continue;
 
+    // Exclude deep-discount outliers lacking seller evidence from the displayed
+    // market floor and all-time-low / trap-over-floor calculations so an
+    // unproven shop cannot pin marketMinPrice below the real evidenced floor
+    // (DOS/Rate#4818).
+    let evidencedMinPrice = Number.POSITIVE_INFINITY;
+    for (let i = 0; i < validOffers.length; i += 1) {
+      const candidate = validOffers[i]!;
+      if (
+        isDeepDiscountOutlier(candidate, marketMedianPrice) &&
+        !hasDeepDiscountSellerEvidence(candidate)
+      ) {
+        continue;
+      }
+      const p = candidate.price_current;
+      if (
+        typeof p === 'number' &&
+        Number.isFinite(p) &&
+        p > 0 &&
+        p <= MAX_VALID_VND_PRICE
+      ) {
+        const cleanPrice = normalizeFiniteNumber(p);
+        if (cleanPrice < evidencedMinPrice) evidencedMinPrice = cleanPrice;
+      }
+    }
+    const effectiveMarketMinPrice = Number.isFinite(evidencedMinPrice)
+      ? evidencedMinPrice
+      : marketMinPrice;
+
     const pickPositiveRating = (val: unknown): number =>
       typeof val === 'number' && Number.isFinite(val) && val > 0 ? val : 0;
     const rawExpert =
@@ -1602,12 +1743,27 @@ export function computeCrossPlatformDealRadarFromData(
       }
     }
 
-    const bestOffer = sortedByPrice.find(
-      (o) =>
-        (resolveEffectiveMerchantRisk(o.merchant) ?? 100) <= 30 &&
+    const bestOffer = sortedByPrice.find((o) => {
+      const effectiveRisk = resolveEffectiveMerchantRisk(o.merchant);
+      const pricingRiskScore =
+        resolveMerchantPricingRisk(o.merchant)?.score ?? null;
+      const hasBaitWarning =
+        isPlainRecord(o.merchant) &&
+        (ownProp(o.merchant, 'bait_price_warning') === true ||
+          extractMerchantBaitSignal(
+            ownProp(o.merchant, 'review_risk_breakdown'),
+            ownProp(o.merchant, 'metadata')
+          ).hasAnyBaitWarning);
+      return (
+        !hasBaitWarning &&
+        (effectiveRisk ?? 100) <= 30 &&
+        (pricingRiskScore === null || pricingRiskScore <= 30) &&
+        (!isDeepDiscountOutlier(o, marketMedianPrice) ||
+          hasDeepDiscountSellerEvidence(o)) &&
         (platformFilter === 'all' ||
           o.platform.toLowerCase() === platformFilter)
-    );
+      );
+    });
 
     if (bestOffer && bestOffer.price_current < marketMedianPrice) {
       const savingsVsMedianVnd = normalizeFiniteNumber(
@@ -1641,7 +1797,7 @@ export function computeCrossPlatformDealRadarFromData(
       // (DOS/Rate#1145). Fewer offers stay a plain best_market_deal.
       const isAllTimeLow =
         validOffers.length >= MIN_OFFERS_FOR_ALL_TIME_LOW &&
-        bestOffer.price_current <= marketMinPrice &&
+        bestOffer.price_current <= effectiveMarketMinPrice &&
         savingsVsMedianPct >= 2.0;
       const verdict: DealRadarVerdict = isAllTimeLow
         ? 'genuine_all_time_low'
@@ -1664,14 +1820,14 @@ export function computeCrossPlatformDealRadarFromData(
         platform: bestOffer.platform,
         merchantId: bestOffer.merchant.id,
         merchantName: bestOffer.merchant.name,
-        isOfficialMall: Boolean(bestOffer.merchant.is_official),
+        isOfficialMall: bestOffer.merchant.is_official === true,
         merchantRiskScore: resolveEffectiveMerchantRisk(bestOffer.merchant),
         offerUrl: bestOffer.url,
         currency: offerCurrency,
         priceCurrent: bestOffer.price_current,
         priceOriginal: validBestOrig,
         marketMedianPrice,
-        marketMinPrice,
+        marketMinPrice: effectiveMarketMinPrice,
         marketMaxPrice,
         savingsVsMedianVnd,
         savingsVsMedianPct,
@@ -1718,8 +1874,9 @@ export function computeCrossPlatformDealRadarFromData(
         );
         const trapOverFloor = normalizeFiniteNumber(
           offerCurrency === 'PCT'
-            ? Math.round((off.price_current - marketMinPrice) * 100) / 100
-            : off.price_current - marketMinPrice
+            ? Math.round((off.price_current - effectiveMarketMinPrice) * 100) /
+                100
+            : off.price_current - effectiveMarketMinPrice
         );
         const trapSavingsPct = normalizeFiniteNumber(
           Number(
@@ -1744,14 +1901,14 @@ export function computeCrossPlatformDealRadarFromData(
           platform: off.platform,
           merchantId: off.merchant.id,
           merchantName: off.merchant.name,
-          isOfficialMall: Boolean(off.merchant.is_official),
+          isOfficialMall: off.merchant.is_official === true,
           merchantRiskScore: resolveEffectiveMerchantRisk(off.merchant),
           offerUrl: off.url,
           currency: offerCurrency,
           priceCurrent: off.price_current,
           priceOriginal: validOrig,
           marketMedianPrice,
-          marketMinPrice,
+          marketMinPrice: effectiveMarketMinPrice,
           marketMaxPrice,
           savingsVsMedianVnd: trapSavingsDelta,
           savingsVsMedianPct: trapSavingsPct,
@@ -2005,7 +2162,12 @@ async function fetchMasterProductsFromClient(
   return out;
 }
 
-function normalizeClientOfferRow(raw: unknown): {
+function normalizeClientOfferRow(
+  raw: unknown,
+  merchantMetadata?: Record<string, unknown> | null,
+  hasCommunityBaitWarning = false,
+  merchantFollowerCount?: number | null
+): {
   clusterId: string;
   offer: MerchantOffer;
 } | null {
@@ -2022,11 +2184,45 @@ function normalizeClientOfferRow(raw: unknown): {
   }
 
   const platform = readNullableString(ownProp(raw, 'platform')) ?? 'shopee';
-  const threatRisk = readFiniteNumberOrNull(ownProp(raw, 'threat_risk_score'));
-  const directRisk = readFiniteNumberOrNull(ownProp(raw, 'risk_score'));
-  const dosafeRisk = readFiniteNumberOrNull(ownProp(raw, 'dosafe_risk_score'));
+  // Strict DOSafe provenance gate (#4817): require non-empty threat_source
+  // before treating v_products_with_merchant_trust dosafe_risk_score as DOSafe
+  // scam intelligence, never trust unverified bare risk_score or leaky
+  // threat_risk_score, and never coerce an unscored seller to risk_score=0.
+  const hasRealDosafe = hasDosafeProvenance(ownProp(raw, 'threat_source'));
+  const dosafeRisk = hasRealDosafe
+    ? readFiniteNumberOrNull(ownProp(raw, 'dosafe_risk_score'))
+    : null;
   const reviewRisk = readFiniteNumberOrNull(ownProp(raw, 'review_risk_score'));
-  const riskScore = directRisk ?? threatRisk;
+  const rawBreakdown = ownProp(raw, 'review_risk_breakdown');
+  const safeBreakdown = isPlainRecord(rawBreakdown)
+    ? (copySafeOwnValue(rawBreakdown) as Record<string, unknown>)
+    : null;
+  const safeMetadata = isPlainRecord(merchantMetadata)
+    ? (copySafeOwnValue(merchantMetadata) as Record<string, unknown>)
+    : null;
+  const pricingRisk = extractMerchantPricingRisk(safeBreakdown, safeMetadata);
+  const splitCombined = readFiniteNumberOrNull(
+    safeBreakdown ? ownProp(safeBreakdown, 'combined_risk_score') : null
+  );
+  const breakdownTotalReviews = readFiniteNumberOrNull(
+    safeBreakdown ? ownProp(safeBreakdown, 'total_reviews') : null
+  );
+  const hasMeasuredReviewRisk =
+    reviewRisk !== null &&
+    (reviewRisk > 0 ||
+      (breakdownTotalReviews !== null && breakdownTotalReviews > 0));
+  const riskScore =
+    dosafeRisk !== null || splitCombined !== null || hasMeasuredReviewRisk
+      ? Math.max(
+          dosafeRisk ?? 0,
+          splitCombined ?? 0,
+          hasMeasuredReviewRisk ? (reviewRisk ?? 0) : 0
+        )
+      : null;
+
+  const hasBaitWarning =
+    hasCommunityBaitWarning ||
+    extractMerchantBaitSignal(safeBreakdown, safeMetadata).hasAnyBaitWarning;
 
   const rawTitle = readNullableString(ownProp(raw, 'title'));
   const rawPriceObservedAt = readNullableString(
@@ -2034,6 +2230,16 @@ function normalizeClientOfferRow(raw: unknown): {
   );
   const rawLastCrawledAt = readNullableString(ownProp(raw, 'last_crawled_at'));
   const rawUpdatedAt = readNullableString(ownProp(raw, 'updated_at'));
+  const ratingCount = readNonNegativeCount(ownProp(raw, 'rating_count'));
+  const effectiveFollowerCount =
+    typeof merchantFollowerCount === 'number' &&
+    Number.isFinite(merchantFollowerCount) &&
+    merchantFollowerCount >= 0
+      ? readNonNegativeCount(merchantFollowerCount)
+      : readNonNegativeCount(
+          ownProp(raw, 'merchant_follower_count') ??
+            ownProp(raw, 'follower_count')
+        );
   const offer = {
     id: readNullableString(ownProp(raw, 'id')) ?? '',
     platform,
@@ -2041,6 +2247,7 @@ function normalizeClientOfferRow(raw: unknown): {
     url: readNullableString(ownProp(raw, 'url')) ?? '',
     price_current: ownProp(raw, 'price_current'),
     price_original: ownProp(raw, 'price_original'),
+    rating_count: ratingCount,
     availability: ownProp(raw, 'availability'),
     observed_at:
       readNullableString(ownProp(raw, 'observed_at')) ?? rawLastCrawledAt,
@@ -2052,10 +2259,15 @@ function normalizeClientOfferRow(raw: unknown): {
       id: readNullableString(ownProp(raw, 'merchant_id')) ?? '',
       name: readNullableString(ownProp(raw, 'merchant_name')) ?? '',
       platform,
-      is_official: Boolean(ownProp(raw, 'merchant_is_official')),
+      is_official: ownProp(raw, 'merchant_is_official') === true,
+      follower_count: effectiveFollowerCount,
       risk_score: riskScore,
       dosafe_risk_score: dosafeRisk,
+      pricing_risk_score: pricingRisk?.score ?? null,
+      pricing_risk: pricingRisk,
       review_risk_score: reviewRisk,
+      ...(safeBreakdown ? { review_risk_breakdown: safeBreakdown } : {}),
+      ...(hasBaitWarning ? { bait_price_warning: true } : {}),
     },
   } as unknown as MerchantOffer;
 
@@ -2093,15 +2305,9 @@ async function fetchOffersBatchFromClient(
     ]);
   };
 
-  let res = await queryOffersTable('v_products_with_merchant_trust');
-  if (res.hasError) {
-    const details = readErrorDetails(res.error);
-    if (details.code && MISSING_SCHEMA_CODES.has(details.code)) {
-      res = await queryOffersTable('products');
-    } else {
-      throw new RateDataUnavailableError('deal radar offers', details);
-    }
-  }
+  // Fail closed on v_products_with_merchant_trust errors (#4817): never fall
+  // back to unverified raw `products` rows lacking trust-view provenance.
+  const res = await queryOffersTable('v_products_with_merchant_trust');
   if (res.hasError) {
     throw new RateDataUnavailableError(
       'deal radar offers',
@@ -2109,9 +2315,107 @@ async function fetchOffersBatchFromClient(
     );
   }
 
+  const rawRows = denseArrayElements(res.data);
+  const merchantIdsNeeded = new Set<string>();
+  for (const row of rawRows) {
+    if (!isPlainRecord(row) || isPlainRecord(ownProp(row, 'merchant'))) {
+      continue;
+    }
+    const mid = readSafeEntityKey(ownProp(row, 'merchant_id'));
+    if (mid) merchantIdsNeeded.add(mid);
+  }
+
+  // Hydrate merchants.follower_count + metadata (failing closed on DB error)
+  // and community bait report summaries so client-backed Deal Radar runs
+  // enforce the exact same pricingRisk <= 30, !hasBaitWarning, and seller
+  // evidence gates as default Data Cache runs (#4817, #4818).
+  const followerCountByMerchantId = new Map<string, number>();
+  const metadataByMerchantId = new Map<string, Record<string, unknown>>();
+  const communityBaitMerchantIds = new Set<string>();
+  const allMerchantIds = Array.from(merchantIdsNeeded);
+  const CHUNK_SIZE = 200;
+  for (let i = 0; i < allMerchantIds.length; i += CHUNK_SIZE) {
+    const chunk = allMerchantIds.slice(i, i + CHUNK_SIZE);
+    const merchantsQuery = fromMethod('merchants');
+    const selectMerchants = resolveObjectMethod<(cols: string) => unknown>(
+      merchantsQuery,
+      'select'
+    );
+    if (selectMerchants) {
+      const mRes = await runBuilderChain(
+        selectMerchants('id, follower_count, metadata'),
+        [{ method: 'in', args: ['id', chunk] }]
+      );
+      if (mRes.hasError) {
+        throw new RateDataUnavailableError(
+          'deal radar merchant metadata',
+          readErrorDetails(mRes.error)
+        );
+      }
+      for (const mRow of denseArrayElements(mRes.data)) {
+        if (!isPlainRecord(mRow)) continue;
+        const mId = readSafeEntityKey(ownProp(mRow, 'id'));
+        if (!mId) continue;
+        const rawFollowers = ownProp(mRow, 'follower_count');
+        if (rawFollowers !== undefined && rawFollowers !== null) {
+          followerCountByMerchantId.set(
+            mId,
+            readNonNegativeCount(rawFollowers)
+          );
+        }
+        const meta = ownProp(mRow, 'metadata');
+        if (isPlainRecord(meta)) {
+          metadataByMerchantId.set(
+            mId,
+            copySafeOwnValue(meta) as Record<string, unknown>
+          );
+        }
+      }
+    }
+
+    const rpcMethod = resolveObjectMethod<
+      (fn: string, params: Record<string, unknown>) => PromiseLike<unknown>
+    >(client, 'rpc');
+    if (rpcMethod) {
+      const bRes = readDbResponse(
+        await rpcMethod('get_merchant_bait_report_summary', {
+          p_merchant_ids: chunk,
+        })
+      );
+      if (bRes.hasError) {
+        const bDetails = readErrorDetails(bRes.error);
+        if (!bDetails.code || !MISSING_RPC_CODES.has(bDetails.code)) {
+          throw new RateDataUnavailableError(
+            'deal radar community bait summaries',
+            bDetails
+          );
+        }
+      } else {
+        for (const bRow of denseArrayElements(bRes.data)) {
+          if (!isPlainRecord(bRow)) continue;
+          const mId = readSafeEntityKey(ownProp(bRow, 'merchant_id'));
+          const reporters = readFiniteNumberOrNull(
+            ownProp(bRow, 'unique_reporters_90d')
+          );
+          if (mId && reporters !== null && reporters >= 3) {
+            communityBaitMerchantIds.add(mId);
+          }
+        }
+      }
+    }
+  }
+
   const byMaster = new Map<string, MerchantOffer[]>();
-  for (const row of denseArrayElements(res.data)) {
-    const parsed = normalizeClientOfferRow(row);
+  for (const row of rawRows) {
+    const mid = isPlainRecord(row)
+      ? readSafeEntityKey(ownProp(row, 'merchant_id'))
+      : null;
+    const parsed = normalizeClientOfferRow(
+      row,
+      mid ? (metadataByMerchantId.get(mid) ?? null) : null,
+      mid ? communityBaitMerchantIds.has(mid) : false,
+      mid ? (followerCountByMerchantId.get(mid) ?? null) : null
+    );
     if (!parsed) continue;
     const list = byMaster.get(parsed.clusterId) ?? [];
     list.push(parsed.offer);
@@ -2370,7 +2674,9 @@ const _getCrossPlatformDealRadarByKey = cache(
         // v6: include localized displayNames for appliances (DOS/Rate#2060).
         // v7: filter priced retail masters sorted by merchant_count so non-retail places cannot crowd out category=all radar (DOS/Rate#3433).
         // v8: attach real source offer observed_at to included deal/trap/spread items (DOS/Rate#4158).
-        'rate-cross-platform-deal-radar-v8',
+        // v9: enforce strict DOSafe threat_source provenance, pricing_risk <= 30, and bait_price_warning exclusion on genuineDeals (DOS/Rate#4817).
+        // v10: enforce seller-evidence gate on deep-discount outliers and exclude non-new/already-activated listing titles (DOS/Rate#4818).
+        'rate-cross-platform-deal-radar-v10',
         categorySlug,
         platformFilter,
         String(limit),

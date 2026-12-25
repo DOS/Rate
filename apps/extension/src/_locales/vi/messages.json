@@ -103,6 +103,9 @@
   "offerImplausiblyLow": {
     "message": "Giá thấp bất thường"
   },
+  "offerNonNew": {
+    "message": "Máy kích hoạt / Không mới"
+  },
   "offerCheapest": {
     "message": "Rẻ nhất"
   },
@@ -415,6 +418,14 @@
       }
     }
   },
+  "merchantPricingRisk": {
+    "message": "Rủi ro giá ảo: $SCORE$",
+    "placeholders": {
+      "score": {
+        "content": "$1"
+      }
+    }
+  },
   "merchantReviewRisk": {
     "message": "Rủi ro đánh giá: $SCORE$",
     "placeholders": {
@@ -492,6 +503,9 @@
   },
   "merchantRiskPair": {
     "message": "Rủi ro lừa đảo / đánh giá"
+  },
+  "merchantPricingRiskLabel": {
+    "message": "Rủi ro giá ảo (Rate)"
   },
   "historyTitle": {
     "message": "Biến Động Lịch Sử Giá"
@@ -751,6 +765,23 @@
         "content": "$2"
       }
     }
+  },
+  "verdictLabel_non_new_listing": {
+    "message": "Máy đã kích hoạt / Không phải máy mới"
+  },
+  "verdictExplanation_non_new_listing": {
+    "message": "Tin bán này có dấu hiệu máy đã kích hoạt hoặc không phải máy mới ($CURRENT$), nên không so sánh trực tiếp với đáy giá máy mới (trung vị máy mới: $MEDIAN$).",
+    "placeholders": {
+      "current": {
+        "content": "$1"
+      },
+      "median": {
+        "content": "$2"
+      }
+    }
+  },
+  "verdictExplanation_non_new_listing_no_market": {
+    "message": "Tin bán này có dấu hiệu máy đã kích hoạt hoặc không phải máy mới, nên không so sánh trực tiếp với đáy giá máy mới."
   },
   "verdictLabel_insufficient_history": {
     "message": "Chưa đủ lịch sử giá"
@@ -1093,5 +1124,41 @@
   },
   "socialLinkNetworkError": {
     "message": "Không thể kết nối tới Rate. Vui lòng thử lại."
+  },
+  "pricingReasonFakeSale": {
+    "message": "Tỷ lệ giảm giá ảo cao"
+  },
+  "pricingReasonFakeSalePct": {
+    "message": "Tỷ lệ giảm giá ảo cao ($PCT$)",
+    "placeholders": {
+      "pct": {
+        "content": "$1"
+      }
+    }
+  },
+  "pricingReasonBaitListing": {
+    "message": "Tỷ lệ giá mồi thấp bất thường"
+  },
+  "pricingReasonBaitListingPct": {
+    "message": "Tỷ lệ giá mồi thấp bất thường ($PCT$)",
+    "placeholders": {
+      "pct": {
+        "content": "$1"
+      }
+    }
+  },
+  "pricingReasonSeoBaitOos": {
+    "message": "Dấu hiệu treo giá thấp khi hết hàng"
+  },
+  "pricingReasonSeoBaitOosPct": {
+    "message": "Dấu hiệu treo giá thấp khi hết hàng ($PCT$)",
+    "placeholders": {
+      "pct": {
+        "content": "$1"
+      }
+    }
+  },
+  "pricingReasonLowStoreRating": {
+    "message": "Điểm đánh giá gian hàng thấp"
   }
 }

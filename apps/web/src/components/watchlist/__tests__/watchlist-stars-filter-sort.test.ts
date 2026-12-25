@@ -529,18 +529,26 @@ test('SSR renders buyer & expert 5-star ratings (including muted gray unrated ex
       `${locale}: must render expert 5-star rating ${expectedExpertAttr} (not 8.6)`
     );
 
-    // Unrated card renders muted gray empty expert stars (rate-expert-stars is-empty)
-    // and shared starRating.empty buyer label (matching ProductCard, not dangling KPI label)
+    // Unrated card renders symmetric muted gray empty stars for both Buyer and Expert
+    // (DOS/Rate#4832: muted role icons + 5 grey empty star tiles, localized empty aria-label/title).
     const expectedEmptyBuyerLabel = (
       localeCatalogs[locale].starRating as { empty: string }
     ).empty;
+    const expectedEmptyUserAria = `${locale === 'en' ? 'User' : 'Người dùng'}: ${expectedEmptyBuyerLabel}`;
     assert.ok(
       html.includes('rate-expert-stars is-empty'),
       `${locale}: unrated expert card must render muted gray empty expert stars`
     );
     assert.ok(
-      html.includes(expectedEmptyBuyerLabel),
-      `${locale}: unrated buyer card must render shared starRating.empty label "${expectedEmptyBuyerLabel}"`
+      html.includes('class="rate-role-ico is-user is-muted"') &&
+        html.includes(`aria-label="${expectedEmptyUserAria}"`) &&
+        html.includes(`title="${expectedEmptyUserAria}"`),
+      `${locale}: unrated buyer card must render muted user role icon + empty star tiles with "${expectedEmptyUserAria}"`
+    );
+    assert.equal(
+      html.includes(`>${expectedEmptyBuyerLabel}<`),
+      false,
+      `${locale}: unrated buyer card must not render plain visible text "${expectedEmptyBuyerLabel}" beside grey expert stars`
     );
 
     // Zero /10 or raw 8.6 anywhere in rendered output
@@ -594,7 +602,9 @@ test('SSR renders buyer & expert 5-star ratings (including muted gray unrated ex
     assert.ok(quickHtml.includes(`data-rating="${expectedBuyerAttr}"`));
     assert.ok(quickHtml.includes(`data-rating="${expectedExpertAttr}"`));
     assert.ok(quickHtml.includes('rate-expert-stars is-empty'));
-    assert.ok(quickHtml.includes(expectedEmptyBuyerLabel));
+    assert.ok(quickHtml.includes('class="rate-role-ico is-user is-muted"'));
+    assert.ok(quickHtml.includes(`aria-label="${expectedEmptyUserAria}"`));
+    assert.equal(quickHtml.includes(`>${expectedEmptyBuyerLabel}<`), false);
     assert.doesNotMatch(quickHtml, /\b\d+(?:[.,]\d+)?\s*\/\s*10(?![\d/])/);
   }
 });

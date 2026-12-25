@@ -32,6 +32,7 @@ import {
 } from '@repo/shared-data/rules';
 import {
   isOfferCurrent,
+  isOfferNonNew,
   isOfferUnavailable,
   type OfferAvailability,
 } from '@/lib/product-market-stats';
@@ -498,7 +499,9 @@ export function resolveHeroInspectBestPriceVnd(
     return rawMasterMin >= minFloor ? rawMasterMin : 0;
   }
   const pricedInStockOffers = safeOffers.filter((o) => {
-    if (!isOfferCurrent(o) || o.implausiblyLow === true) return false;
+    if (!isOfferCurrent(o) || isOfferNonNew(o) || o.implausiblyLow === true) {
+      return false;
+    }
     const price = sanitizeHeroInspectorPriceVnd(o.price_current, currency);
     return price >= minFloor;
   });

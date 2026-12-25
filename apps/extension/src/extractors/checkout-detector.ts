@@ -1644,6 +1644,7 @@ function collectVerifiedOfficialOffers(
     if (!isPlainRecord(off)) continue;
     if (ownProp(off, 'availability') !== 'in_stock') continue;
     if (ownProp(off, 'implausiblyLow')) continue;
+    if (ownProp(off, 'isNonNew') === true) continue;
     const rawMerchant = ownProp(off, 'merchant');
     if (
       !isPlainRecord(rawMerchant) ||

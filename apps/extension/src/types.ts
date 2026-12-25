@@ -159,6 +159,14 @@ export interface ExtensionPriceAssessment {
   implausiblyLow?: boolean;
 }
 
+export interface ExtensionMerchantPricingRisk {
+  score: number;
+  reason_codes: string[];
+  fake_sale_ratio_pct: number | null;
+  bait_price_ratio_pct: number | null;
+  seo_bait_oos_ratio_pct: number | null;
+}
+
 export interface ExtensionOfferItem {
   id: string;
   platform: string;
@@ -177,6 +185,8 @@ export interface ExtensionOfferItem {
   availability?: 'in_stock' | 'out_of_stock' | 'discontinued' | null;
   /** A bait price far below every other in-stock store (DOS/Rate#1297). */
   implausiblyLow?: boolean;
+  /** An already-activated or non-new unit listing (DOS/Rate#4818). */
+  isNonNew?: boolean;
   merchant: {
     id: string;
     name: string;
@@ -189,8 +199,11 @@ export interface ExtensionOfferItem {
     logo_url?: string | null;
     /** Null for a seller with no DOSafe score and no stored review score (DOS/Rate#1484). */
     risk_score: number | null;
-    /** `null` when the seller has no stored score (DOS/Rate#1099). */
+    /** `null` when no verified DOSafe threat_intel provenance exists (#1099, #4817). */
     dosafe_risk_score: number | null;
+    /** Rate's own pricing-anomaly risk score (0-100), separate from DOSafe (#4817). */
+    pricing_risk_score?: number | null;
+    pricing_risk?: ExtensionMerchantPricingRisk | null;
     review_risk_score: number | null;
   };
 }
@@ -260,8 +273,11 @@ export interface ExtensionLookupData {
     /** Null for a store with neither a DOSafe score nor analysed reviews (DOS/Rate#1484). */
     trust_score: number | null;
     risk_score: number | null;
-    /** Null when no DOSafe score is known (DOS/Rate#1465). */
+    /** Null when no verified DOSafe threat_intel provenance exists (DOS/Rate#1465, #4817). */
     dosafe_risk_score: number | null;
+    /** Rate's own pricing-anomaly risk score (0-100), separate from DOSafe (#4817). */
+    pricing_risk_score?: number | null;
+    pricing_risk?: ExtensionMerchantPricingRisk | null;
     /** Null when the store has no analysed review (DOS/Rate#1258). */
     review_risk_score: number | null;
     /** True when automated SEO bait or >= 3 community bait reports are active. */

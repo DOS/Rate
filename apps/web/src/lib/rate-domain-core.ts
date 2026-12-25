@@ -101,6 +101,15 @@ export {
   isWaveE6ProductCategorySlug,
   isWaveE6ServiceCategorySlug,
   knownDosafeRiskScore,
+  knownPricingRiskScore,
+  PRICING_RISK_REASON_CODES,
+  extractMerchantPricingRisk,
+  formatMerchantPricingRiskReason,
+  formatMerchantPricingRiskReasons,
+  formatMerchantPricingRiskSummaryText,
+  hasPricingRiskHeuristicMarker,
+  resolveMerchantPricingRisk,
+  sanitizeMerchantPricingRisk,
   normalizeCompareFiveStarRating,
   parseFiniteNumericSpec,
   productImageUrl,
@@ -116,7 +125,10 @@ export {
   storeImageSrcSet,
   usableImageUrls,
   type CanonicalCategorySlug,
+  type MerchantPricingRisk,
+  type PricingRiskReasonCode,
 } from './rate-domain-shell';
+import type { MerchantPricingRisk } from './merchant-pricing-risk';
 
 const UNSAFE_KEYS: ReadonlySet<string> = new Set([
   '__proto__',
@@ -324,13 +336,25 @@ export interface MerchantSummary {
   rating_star: number | null;
   follower_count: number;
   location: string | null;
-  dosafe_risk_score: number;
+  dosafe_risk_score: number | null;
   /**
-   * False when no DOSafe score is known: no metadata score and the column's default 0
-   * (#1099). Internal: public payloads turn it into a null `dosafe_risk_score`
+   * False when no verified DOSafe threat_intel provenance exists (#1099, #4817).
+   * Internal: public payloads turn it into a null `dosafe_risk_score`
    * (`withPublicReviewRisk`, DOS/Rate#1465).
    */
   dosafe_risk_known?: boolean;
+  /**
+   * Rate's own pricing-anomaly risk score (0-100) from fake-sale / bait-price
+   * heuristics, kept strictly separate from DOSafe scam risk (DOS/Rate#4817).
+   */
+  pricing_risk_score?: number | null;
+  pricing_risk?: MerchantPricingRisk | null;
+  /**
+   * True when persisted bait-price/SEO-bait signals or >= 3 community bait
+   * reports flag this merchant (used to gate verified_safe in directories and
+   * offer lists, DOS/Rate#4817).
+   */
+  bait_price_warning?: boolean;
   review_risk_score: number;
   /**
    * Combined risk and trust from the signals that are known: the DOSafe score
@@ -359,6 +383,8 @@ export interface RawMerchantSafeRow {
   follower_count?: number | string | null;
   location?: string | null;
   risk_score?: number | string | null;
+  dosafe_risk_score?: number | string | null;
+  threat_source?: string | null;
   review_risk_score?: number | string | null;
   review_risk_breakdown?: MerchantRiskBreakdown | null;
   metadata?: Record<string, unknown> | null;

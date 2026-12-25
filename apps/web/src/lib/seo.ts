@@ -10,6 +10,7 @@ import {
   isServiceCategorySlug,
 } from './rate-domain-shell';
 import {
+  isOfferNonNew,
   isOfferStale,
   isOfferUnavailable,
   type OfferAvailability,
@@ -1989,7 +1990,11 @@ export function sanitizeJsonLdOffers(
       observed_at: typeof rawObservedAt === 'string' ? rawObservedAt : null,
     };
     try {
-      if (isOfferUnavailable(statusSnapshot) || isOfferStale(statusSnapshot)) {
+      if (
+        isOfferUnavailable(statusSnapshot) ||
+        isOfferStale(statusSnapshot) ||
+        isOfferNonNew(offer)
+      ) {
         return;
       }
     } catch {

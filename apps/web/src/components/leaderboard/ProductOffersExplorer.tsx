@@ -24,7 +24,11 @@ import {
   type VerdictTranslator,
 } from '@/lib/discount-verdict-copy';
 import { buildAffiliateOutboundLink } from '@/lib/affiliate-outbound';
-import { MAX_VALID_VND_PRICE } from '@/lib/rate-domain-shell';
+import {
+  MAX_VALID_VND_PRICE,
+  formatMerchantPricingRiskSummaryText,
+  resolveMerchantPricingRisk,
+} from '@/lib/rate-domain-shell';
 import type {
   MasterProductPriceHistorySummary,
   MerchantOffer,
@@ -48,6 +52,7 @@ import {
 } from '@repo/shared-data/rules';
 import {
   isOfferCurrent,
+  isOfferNonNew,
   isOfferStale,
   isOfferUnavailable,
 } from '@/lib/product-market-stats';
@@ -326,7 +331,9 @@ export function computeOffersPriceSpreadAudit(
   implausibleOfferIds?: ReadonlySet<string>
 ) {
   if (!Array.isArray(offers)) return null;
-  const inStockOffers = offers.filter((o) => isOfferCurrent(o));
+  const inStockOffers = offers.filter(
+    (o) => isOfferCurrent(o) && !isOfferNonNew(o)
+  );
   const effectiveBaitIds =
     implausibleOfferIds ?? implausiblyLowOfferIds(inStockOffers);
   const valid = inStockOffers.filter((o) => {
@@ -565,8 +572,12 @@ export default function ProductOffersExplorer({
   // listed after the plausible offers and left out of the price spread. Judged
   // among the in-stock listings, as the stored min_price is (DOS/Rate#1141).
   const inStockOffers = useMemo(() => {
-    const inStock = safeOffers.filter((o) => isOfferCurrent(o));
-    return inStock.length > 0 ? inStock : safeOffers;
+    const inStock = safeOffers.filter(
+      (o) => isOfferCurrent(o) && !isOfferNonNew(o)
+    );
+    if (inStock.length > 0) return inStock;
+    const currentAny = safeOffers.filter((o) => isOfferCurrent(o));
+    return currentAny.length > 0 ? currentAny : safeOffers;
   }, [safeOffers]);
   const implausibleOfferIds = useMemo(
     () => implausiblyLowOfferIds(inStockOffers),
@@ -599,10 +610,14 @@ export default function ProductOffersExplorer({
 
     return [...base].sort((a, b) => {
       // Sold-out and stale listings keep their last price: listed last
-      // (DOS/Rate#1141, #2531).
+      // (DOS/Rate#1141, #2531). Non-new/already-activated titles are also
+      // pushed below current new listings (DOS/Rate#4818).
       const unavailableA = isOfferCurrent(a) ? 0 : 1;
       const unavailableB = isOfferCurrent(b) ? 0 : 1;
       if (unavailableA !== unavailableB) return unavailableA - unavailableB;
+      const nonNewA = isOfferNonNew(a) ? 1 : 0;
+      const nonNewB = isOfferNonNew(b) ? 1 : 0;
+      if (nonNewA !== nonNewB) return nonNewA - nonNewB;
       const implausibleA = isExplorerOfferImplausiblyLow(
         a,
         inStockOffers,
@@ -1358,14 +1373,40 @@ export default function ProductOffersExplorer({
                           )}
                         </div>
                         <div className="text-fg-secondary">
-                          {/* Every label from the catalogue (DOS/Rate#1269). */}
+                          {/* Every label from the catalogue (DOS/Rate#1269, #4817). */}
                           {t('offersScamRiskLabel')}:{' '}
-                          {formatOfferRiskScore100(
-                            offer.merchant.dosafe_risk_score
-                          )}
-                          /100 | {t('offersCombinedRiskLabel')}:{' '}
-                          {formatOfferRiskScore100(offer.merchant.risk_score)}
-                          /100 | {t('offersReviewRiskLabel')}:{' '}
+                          {offer.merchant.dosafe_risk_score != null
+                            ? `${formatOfferRiskScore100(
+                                offer.merchant.dosafe_risk_score
+                              )}/100`
+                            : t('offersDosafeNoData')}
+                          {(() => {
+                            const pricingRisk = resolveMerchantPricingRisk(
+                              offer.merchant
+                            );
+                            if (pricingRisk == null) return null;
+                            const pricingReason =
+                              formatMerchantPricingRiskSummaryText(
+                                pricingRisk,
+                                locale
+                              );
+                            return (
+                              <>
+                                {' | '}
+                                {t('offersPricingRiskLabel')}:{' '}
+                                {formatOfferRiskScore100(pricingRisk.score)}
+                                /100
+                                {pricingReason ? ` (${pricingReason})` : ''}
+                              </>
+                            );
+                          })()}
+                          {' | '}
+                          {t('offersCombinedRiskLabel')}:{' '}
+                          {offer.merchant.risk_score != null
+                            ? `${formatOfferRiskScore100(offer.merchant.risk_score)}/100`
+                            : t('offersDosafeNoData')}
+                          {' | '}
+                          {t('offersReviewRiskLabel')}:{' '}
                           {/* No analysed reviews: no number (#1258). */}
                           {hasReviewRiskEvidence(
                             offer.merchant.review_risk_breakdown

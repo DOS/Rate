@@ -16,6 +16,10 @@ import {
   type MerchantRiskTone,
 } from '@/lib/merchant-risk-tone';
 import {
+  formatMerchantPricingRiskSummaryText,
+  resolveMerchantPricingRisk,
+} from '@/lib/merchant-pricing-risk';
+import {
   discountVerdictCopy,
   resolveInspectDiscountBadgeTone,
   type VerdictTranslator,
@@ -110,6 +114,7 @@ import {
 } from '@repo/shared-data/rules';
 import {
   isOfferCurrent,
+  isOfferNonNew,
   isOfferUnavailable,
   type OfferAvailability,
 } from '@/lib/product-market-stats';
@@ -1060,6 +1065,7 @@ export function resolveInspectMasterMinPriceVnd(params: {
   allOffers?:
     | readonly {
         id: string;
+        title?: unknown;
         price_current: number;
         availability?: OfferAvailability | null;
         implausiblyLow?: boolean | null;
@@ -1068,6 +1074,7 @@ export function resolveInspectMasterMinPriceVnd(params: {
   inStockOffers?:
     | readonly {
         id?: string | null;
+        title?: unknown;
         price_current: number;
         availability?: OfferAvailability | null;
         implausiblyLow?: boolean | null;
@@ -1128,7 +1135,7 @@ export function resolveInspectMasterMinPriceVnd(params: {
 
   const pricedNonBaitInStock = candidateOffers.filter((o) => {
     if (!o || typeof o !== 'object' || Array.isArray(o)) return false;
-    if (!isOfferCurrent(o)) return false;
+    if (!isOfferCurrent(o) || isOfferNonNew(o)) return false;
     if (o.implausiblyLow === true) return false;
     const price = sanitizeInspectPriceVnd(o.price_current, currency);
     if (price <= 0 || (minFloorVnd > 0 && price < minFloorVnd)) return false;
@@ -1163,6 +1170,7 @@ export function resolveInspectPriceVerdictPrices(params: {
   allOffers?:
     | readonly {
         id: string;
+        title?: unknown;
         price_current: number;
         availability?: OfferAvailability | null;
         implausiblyLow?: boolean | null;
@@ -1171,6 +1179,7 @@ export function resolveInspectPriceVerdictPrices(params: {
   inStockOffers?:
     | readonly {
         id?: string | null;
+        title?: unknown;
         price_current: number;
         availability?: OfferAvailability | null;
         implausiblyLow?: boolean | null;
@@ -1450,6 +1459,7 @@ type InspectMarkdownKey =
   | 'mdPriceSignal'
   | 'mdPriceVerdict'
   | 'implausiblyLowBadge'
+  | 'nonNewListingBadge'
   | 'limitedPriceHistoryBadge'
   | 'limitedPriceHistoryExplain'
   | 'currentPriceLabel'
@@ -1468,6 +1478,7 @@ type InspectMarkdownKey =
   | 'mdTrustScore'
   | 'trustNoData'
   | 'dosafeRiskLabel'
+  | 'pricingRiskLabel'
   | 'reviewRiskNoData'
   | 'reviewRiskLabel'
   | 'mdLink';
@@ -1521,6 +1532,7 @@ export function buildInspectAuditMarkdown(params: {
   masterExpertRating10: number | null;
   radarSignal: ReturnType<typeof getRadarSignal>;
   offerImplausiblyLow: boolean;
+  matchedOfferNonNew?: boolean;
   matchedOfferUnavailable: boolean;
   matchedOfferAvailability?: OfferAvailability | null;
   discount: OfferDiscountAnalysis | null;
@@ -1544,6 +1556,7 @@ export function buildInspectAuditMarkdown(params: {
     masterExpertRating10,
     radarSignal,
     offerImplausiblyLow,
+    matchedOfferNonNew = false,
     matchedOfferUnavailable,
     matchedOfferAvailability,
     discount,
@@ -1609,6 +1622,11 @@ export function buildInspectAuditMarkdown(params: {
   const normalizedDosafe = sanitizeInspectNullableScore100(
     dosafeDisplay?.score
   );
+  const pricingRiskForMd = resolveMerchantPricingRisk(merchant);
+  const pricingRiskReasonForMd = formatMerchantPricingRiskSummaryText(
+    pricingRiskForMd,
+    locale
+  );
   const normalizedReviewRisk = sanitizeInspectNullableScore100(
     reviewRiskDisplay?.score
   );
@@ -1636,19 +1654,21 @@ export function buildInspectAuditMarkdown(params: {
       : []),
     ...(!suppressRetailPriceVerdict && offerImplausiblyLow
       ? [`- **${t('mdPriceVerdict')}:** **${t('implausiblyLowBadge')}**`]
-      : !suppressRetailPriceVerdict && matchedOfferUnavailable && !discount
-        ? [
-            `- **${t('mdPriceVerdict')}:** **${
-              matchedOfferAvailability === 'discontinued'
-                ? tOffers('offersDiscontinuedBadge')
-                : tOffers('offersUnavailableBadge')
-            }**`,
-          ]
-        : !suppressRetailPriceVerdict && discount
+      : !suppressRetailPriceVerdict && matchedOfferNonNew
+        ? [`- **${t('mdPriceVerdict')}:** **${t('nonNewListingBadge')}**`]
+        : !suppressRetailPriceVerdict && matchedOfferUnavailable && !discount
           ? [
-              `- **${t('mdPriceVerdict')}:** ${inspectMarkdownPriceVerdict(tVerdict, discount, locale, { label: t('limitedPriceHistoryBadge'), explanation: t('limitedPriceHistoryExplain') })}`,
+              `- **${t('mdPriceVerdict')}:** **${
+                matchedOfferAvailability === 'discontinued'
+                  ? tOffers('offersDiscontinuedBadge')
+                  : tOffers('offersUnavailableBadge')
+              }**`,
             ]
-          : []),
+          : !suppressRetailPriceVerdict && discount
+            ? [
+                `- **${t('mdPriceVerdict')}:** ${inspectMarkdownPriceVerdict(tVerdict, discount, locale, { label: t('limitedPriceHistoryBadge'), explanation: t('limitedPriceHistoryExplain') })}`,
+              ]
+            : []),
     ...(suppressRetailPriceVerdict
       ? []
       : buildInspectMarkdownPriceLines({
@@ -1740,7 +1760,7 @@ export function buildInspectAuditMarkdown(params: {
       : []),
     ...(merchant
       ? [
-          `- **${t('mdSeller')}:** ${sanitizeInspectMarkdownInline(merchant.name, t('unknownShop'), locale)} (${sanitizeInspectMarkdownInline(merchant.platform, 'shopee', locale, 32).toUpperCase()}) | ${t('mdTrustScore')}: ${normalizedTrust == null ? t('trustNoData') : `**${formatNumber(normalizedTrust, locale)}/100**`} (${t('dosafeRiskLabel')}: ${normalizedDosafe == null ? t('reviewRiskNoData') : `${formatNumber(normalizedDosafe, locale)}/100`}, ${t('reviewRiskLabel')}: ${normalizedReviewRisk == null ? t('reviewRiskNoData') : `${formatNumber(normalizedReviewRisk, locale)}/100`})`,
+          `- **${t('mdSeller')}:** ${sanitizeInspectMarkdownInline(merchant.name, t('unknownShop'), locale)} (${sanitizeInspectMarkdownInline(merchant.platform, 'shopee', locale, 32).toUpperCase()}) | ${t('mdTrustScore')}: ${normalizedTrust == null ? t('trustNoData') : `**${formatNumber(normalizedTrust, locale)}/100**`} (${t('dosafeRiskLabel')}: ${normalizedDosafe == null ? t('reviewRiskNoData') : `${formatNumber(normalizedDosafe, locale)}/100`}${pricingRiskForMd != null ? `, ${t('pricingRiskLabel')}: ${formatNumber(pricingRiskForMd.score, locale)}/100${pricingRiskReasonForMd ? ` (${sanitizeInspectMarkdownInline(pricingRiskReasonForMd, '', locale, 160)})` : ''}` : ''}, ${t('reviewRiskLabel')}: ${normalizedReviewRisk == null ? t('reviewRiskNoData') : `${formatNumber(normalizedReviewRisk, locale)}/100`})`,
         ]
       : []),
     `- **${t('mdLink')}:** ${shareUrl}`,
@@ -2634,9 +2654,17 @@ export default function DeepInspectWorkspace({
     (matchedOffer && isOfferUnavailable(matchedOffer)) ||
     (!matchedOffer && allOffersUnavailable)
   );
+  const matchedOfferNonNew = Boolean(
+    matchedOffer && isOfferNonNew(matchedOffer)
+  );
   const discount = (() => {
     const rawDiscount = result?.discountAnalysis ?? null;
-    if (!rawDiscount || offerImplausiblyLow || matchedOfferUnavailable) {
+    if (
+      !rawDiscount ||
+      offerImplausiblyLow ||
+      matchedOfferUnavailable ||
+      matchedOfferNonNew
+    ) {
       return null;
     }
     if (
@@ -2680,6 +2708,16 @@ export default function DeepInspectWorkspace({
   const reviewSummary = result?.reviewSummary ?? null;
   const merchant = result?.merchantProfile ?? null;
   const dosafeDisplay = inspectDosafeDisplay(merchant);
+  const pricingRisk = resolveMerchantPricingRisk(merchant);
+  const pricingRiskTone =
+    pricingRisk == null ? null : merchantRiskTone(pricingRisk.score);
+  const pricingRiskTailwind = pricingRiskTone
+    ? inspectRiskTailwindClasses(pricingRiskTone)
+    : null;
+  const pricingRiskReason = formatMerchantPricingRiskSummaryText(
+    pricingRisk,
+    locale
+  );
   const reviewRiskDisplay = inspectReviewRiskDisplay(merchant);
   const dosafeTailwind = dosafeDisplay
     ? inspectRiskTailwindClasses(dosafeDisplay.tone)
@@ -2714,7 +2752,8 @@ export default function DeepInspectWorkspace({
   });
   const watchableMinPriceVnd = isOrganization
     ? 0
-    : safeMasterMinPriceVnd || verdictPrices.currentPriceVnd;
+    : safeMasterMinPriceVnd ||
+      (matchedOfferNonNew ? 0 : verdictPrices.currentPriceVnd);
   const showPriceVerdictCard = shouldShowInspectPriceVerdictCard({
     isOrganization,
     isPlace,
@@ -2766,6 +2805,7 @@ export default function DeepInspectWorkspace({
     if (
       offerImplausiblyLow ||
       matchedOfferUnavailable ||
+      matchedOfferNonNew ||
       verdictPrices.currentPriceVnd <= 0 ||
       !priceHistory ||
       !Array.isArray(priceHistory.points) ||
@@ -2809,6 +2849,7 @@ export default function DeepInspectWorkspace({
     if (explicitMatchedOffer?.id) {
       if (
         isOfferUnavailable(explicitMatchedOffer) ||
+        isOfferNonNew(explicitMatchedOffer) ||
         isInspectOfferBait(
           explicitMatchedOffer,
           implausibleOfferIds,
@@ -2937,6 +2978,7 @@ export default function DeepInspectWorkspace({
     master,
     matchedOffer?.currency,
     matchedOffer?.title,
+    matchedOfferNonNew,
     matchedOfferUnavailable,
     offerImplausiblyLow,
     plausibilityOffers,
@@ -2978,6 +3020,9 @@ export default function DeepInspectWorkspace({
         offerImplausiblyLow: suppressRetailPriceAudit
           ? false
           : offerImplausiblyLow,
+        matchedOfferNonNew: suppressRetailPriceAudit
+          ? false
+          : matchedOfferNonNew,
         matchedOfferUnavailable: suppressRetailPriceAudit
           ? false
           : matchedOfferUnavailable,
@@ -3059,6 +3104,9 @@ export default function DeepInspectWorkspace({
           )
         ) {
           return t('implausiblyLowBadge');
+        }
+        if (isOfferNonNew(o)) {
+          return t('nonNewListingBadge');
         }
         const canonicalOfferId = normalizeOfferId(o.id);
         const byOfferMap = priceHistory?.byOffer;
@@ -3600,6 +3648,19 @@ export default function DeepInspectWorkspace({
                             />
                             {t('implausiblyLowBadge')}
                           </Badge>
+                        ) : matchedOfferNonNew ? (
+                          <Badge
+                            variant="warning"
+                            className="max-w-full self-center text-left whitespace-normal"
+                            data-testid="inspect-non-new-listing"
+                            title={t('nonNewListingExplain')}
+                          >
+                            <InspectIcon
+                              name="exclamationTriangleFill"
+                              aria-hidden="true"
+                            />
+                            {t('nonNewListingBadge')}
+                          </Badge>
                         ) : discount ? (
                           (() => {
                             const badgeTone =
@@ -3681,15 +3742,21 @@ export default function DeepInspectWorkspace({
                         ) : null}
                       </div>
 
-                      {discount?.explanation && (
+                      {matchedOfferNonNew ? (
                         <p className="mt-[8px] mb-[0px]! text-[13px] leading-[1.5] text-fg-secondary">
-                          {discount.verdict === 'genuine_deal' &&
-                          resolveInspectDiscountBadgeTone(discount) ===
-                            'secondary'
-                            ? t('limitedPriceHistoryExplain')
-                            : discountVerdictCopy(tVerdict, discount, locale)
-                                .explanation}
+                          {t('nonNewListingExplain')}
                         </p>
+                      ) : (
+                        discount?.explanation && (
+                          <p className="mt-[8px] mb-[0px]! text-[13px] leading-[1.5] text-fg-secondary">
+                            {discount.verdict === 'genuine_deal' &&
+                            resolveInspectDiscountBadgeTone(discount) ===
+                              'secondary'
+                              ? t('limitedPriceHistoryExplain')
+                              : discountVerdictCopy(tVerdict, discount, locale)
+                                  .explanation}
+                          </p>
+                        )
                       )}
 
                       <div className="mt-[16px] grid grid-cols-1 gap-[10px] sm:grid-cols-3">
@@ -4502,6 +4569,45 @@ export default function DeepInspectWorkspace({
                           </div>
                         )}
                       </div>
+
+                      {pricingRisk != null && (
+                        <div
+                          className="mb-[16px]"
+                          data-testid="inspect-pricing-risk"
+                        >
+                          <div className="mb-[4px] flex flex-wrap items-baseline justify-between gap-x-[8px] gap-y-[2px] text-[13px]">
+                            <span className="text-fg-secondary">
+                              {t('pricingRiskLabel')}
+                            </span>
+                            <strong
+                              className={`rate-tabular ${pricingRiskTailwind?.textClass ?? ''}`}
+                            >
+                              {t(resolveInspectRiskLevelKey(pricingRisk.score))}{' '}
+                              · {pricingRisk.score}/100
+                            </strong>
+                          </div>
+                          <div
+                            role="progressbar"
+                            aria-label={t('pricingRiskLabel')}
+                            aria-valuemin={0}
+                            aria-valuemax={100}
+                            aria-valuenow={Math.round(pricingRisk.score)}
+                            className="h-[8px] w-full overflow-hidden rounded-[6px] bg-elevated"
+                          >
+                            <div
+                              className={`h-full rounded-[6px] transition-[width] duration-200 motion-reduce:transition-none ${pricingRiskTailwind?.barClass ?? ''}`}
+                              style={{
+                                width: `${Math.min(100, Math.max(4, pricingRisk.score))}%`,
+                              }}
+                            />
+                          </div>
+                          {pricingRiskReason && (
+                            <div className="mt-[4px] text-[12px] text-fg-secondary">
+                              {pricingRiskReason}
+                            </div>
+                          )}
+                        </div>
+                      )}
 
                       <div className="mb-[24px]">
                         <div className="mb-[4px] flex flex-wrap items-baseline justify-between gap-x-[8px] gap-y-[2px] text-[13px]">

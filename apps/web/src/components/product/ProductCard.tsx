@@ -223,6 +223,10 @@ export default function ProductCard({
   const safeExpertScore = sanitizeProductCardScore(expertScore, 10);
   const safeReviewCount = sanitizeProductCardCount(reviewCount);
   const safeExpertReviewCount = sanitizeProductCardCount(expertReviewCount);
+  const userRoleLabel = locale.toLowerCase().startsWith('en')
+    ? 'User'
+    : 'Người dùng';
+  const userEmptyAriaLabel = `${userRoleLabel}: ${t('noReviews')}`;
   const safeSlug = sanitizeProductCardSlug(slug);
   const mediaTransitionName = buildProductMediaViewTransitionName(safeSlug);
   const trimmedOfficialLogoUrl =
@@ -347,13 +351,18 @@ export default function ProductCard({
         </h3>
 
         <div className="rate-product-card-scores">
-          <span className="rate-user-stars">
+          <span
+            className="rate-user-stars"
+            {...(safeUserScore == null ? { title: userEmptyAriaLabel } : {})}
+          >
             <RatingRoleIcon kind="user" muted={safeUserScore == null} />
             <StarRating
               value={safeUserScore}
               count={safeReviewCount}
               size="sm"
+              showEmptyStars
               emptyLabel={t('noReviews')}
+              emptyAriaLabel={userEmptyAriaLabel}
             />
           </span>
           <ExpertStarRating

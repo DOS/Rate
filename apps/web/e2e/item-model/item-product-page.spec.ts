@@ -147,10 +147,10 @@ test('a seller with no data shows no trust score on the Item page', async ({
   await expect(badge).toHaveCount(1);
   await expect(badge).toContainText('chưa có dữ liệu');
   await expect(badge).not.toContainText('%');
-  // Its risk scores read "-", never a 0 (the lowest risk).
+  // Its risk scores show no-data copy, never a numeric "/100" or "0/100" (DOS/Rate#4817).
   const row = badge.locator('xpath=ancestor::tr[1]');
-  await expect(row).toContainText('-/100');
-  await expect(row).not.toContainText(/(^|[^\d.])0\/100/);
+  await expect(row).toContainText('Rủi ro lừa đảo: chưa có dữ liệu');
+  await expect(row).not.toContainText('/100');
 });
 
 test('the theme toggle works on an Item page and is kept on the next one', async ({

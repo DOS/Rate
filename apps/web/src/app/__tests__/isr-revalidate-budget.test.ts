@@ -83,7 +83,7 @@ const DATA_CACHE_MIN_TTLS: ReadonlyArray<{
   },
   {
     file: 'server/rate/index.ts',
-    anchor: "'rate-master-product-offers'",
+    anchor: "'rate-master-product-offers-v3'",
     minTtl: 1800,
   },
   {
@@ -118,7 +118,7 @@ const DATA_CACHE_MIN_TTLS: ReadonlyArray<{
   },
   {
     file: 'server/rate/index.ts',
-    anchor: "'rate-master-product-price-history'",
+    anchor: "'rate-master-product-price-history-v2'",
     minTtl: 1800,
   },
   {
@@ -128,12 +128,12 @@ const DATA_CACHE_MIN_TTLS: ReadonlyArray<{
   },
   {
     file: 'server/rate/index.ts',
-    anchor: "'rate-merchant-profile-base'",
+    anchor: "'rate-merchant-profile-base-v3'",
     minTtl: 1800,
   },
   {
     file: 'server/rate/deals.ts',
-    anchor: "'rate-cross-platform-deal-radar-v8'",
+    anchor: "'rate-cross-platform-deal-radar-v10'",
     minTtl: 1800,
   },
   {
@@ -148,12 +148,12 @@ const DATA_CACHE_MIN_TTLS: ReadonlyArray<{
   },
   {
     file: 'server/rate/item-page.ts',
-    anchor: "'rate-item-unknown'",
+    anchor: "'rate-item-unknown-v3'",
     minTtl: 1800,
   },
   {
     file: 'server/rate/item-page.ts',
-    anchor: "'rate-item-unknown-history'",
+    anchor: "'rate-item-unknown-history-v2'",
     minTtl: 1800,
   },
   {
@@ -220,7 +220,7 @@ const DATA_CACHE_MIN_TTLS: ReadonlyArray<{
   // Static/editorial & cross-tier readers (>= 3600s)
   {
     file: 'server/rate/index.ts',
-    anchor: "'rate-merchants-list'",
+    anchor: "'rate-merchants-list-v2'",
     minTtl: 3600,
   },
   {

@@ -6,6 +6,7 @@
 import {
   classifySellerChannel,
   detectProductOrigin,
+  isNonNewListingTitle,
 } from '@repo/shared-data/rules';
 import {
   CANONICAL_CATEGORY_SLUGS,
@@ -455,17 +456,28 @@ export function renderVariantPickerHtml(
 
 type PanelOffer = Pick<
   ExtensionOfferItem,
-  'id' | 'price_current' | 'availability' | 'implausiblyLow'
->;
+  'id' | 'price_current' | 'availability' | 'implausiblyLow' | 'isNonNew'
+> & { title?: string | null };
 
 function isOfferSoldOut(offer: PanelOffer): boolean {
   const availability = safeGetOwn(offer, 'availability');
   return availability === 'out_of_stock' || availability === 'discontinued';
 }
 
-/** Whether the row is a price someone can buy at now (DOS/Rate#1297). */
+function isOfferNonNewForPanel(offer: PanelOffer): boolean {
+  return (
+    safeGetOwn(offer, 'isNonNew') === true ||
+    isNonNewListingTitle(safeGetOwn(offer, 'title'))
+  );
+}
+
+/** Whether the row is a buyable new-unit price (DOS/Rate#1297, #4818). */
 function isOfferBuyable(offer: PanelOffer): boolean {
-  return !isOfferSoldOut(offer) && safeGetOwn(offer, 'implausiblyLow') !== true;
+  return (
+    !isOfferSoldOut(offer) &&
+    safeGetOwn(offer, 'implausiblyLow') !== true &&
+    !isOfferNonNewForPanel(offer)
+  );
 }
 
 function hasValidPrice(offer: PanelOffer): boolean {
@@ -473,13 +485,17 @@ function hasValidPrice(offer: PanelOffer): boolean {
 }
 
 /**
- * In-stock, plausible offers first, then bait prices, then sold-out and
- * discontinued rows; each group by price, ties in server order
- * (DOS/Rate#1297).
+ * In-stock, plausible new-unit offers first, then bait / non-new rows, then
+ * sold-out and discontinued rows; each group by price, ties in server order
+ * (DOS/Rate#1297, #4818).
  */
 export function orderOffersForPanel<T extends PanelOffer>(offers: T[]): T[] {
   const group = (o: T) =>
-    isOfferSoldOut(o) ? 2 : safeGetOwn(o, 'implausiblyLow') === true ? 1 : 0;
+    isOfferSoldOut(o)
+      ? 2
+      : safeGetOwn(o, 'implausiblyLow') === true || isOfferNonNewForPanel(o)
+        ? 1
+        : 0;
   const indexed: Array<{ offer: T; index: number }> = [];
   forEachOwnArrayItem(offers, MAX_OFFERS_FOR_PANEL, (item, index) => {
     if (isPlainRecord(item)) {
@@ -527,6 +543,9 @@ function offerMarkItems(offer: PanelOffer): OfferMark[] {
   }
   if (safeGetOwn(offer, 'implausiblyLow') === true) {
     marks.push({ text: t('offerImplausiblyLow'), warn: true });
+  }
+  if (isOfferNonNewForPanel(offer)) {
+    marks.push({ text: t('offerNonNew'), warn: true });
   }
   return marks;
 }
@@ -2871,8 +2890,10 @@ export interface MerchantTrustFeedItem {
   is_verified?: boolean | null;
   verified?: boolean | null;
   logo_url?: string | null;
-  /** Null when no DOSafe score is known (DOS/Rate#1465). */
+  /** Null when no verified DOSafe threat_intel provenance exists (DOS/Rate#1465, #4817). */
   dosafe_risk_score: number | null;
+  /** Rate's own pricing-anomaly risk score (0-100), separate from DOSafe (#4817). */
+  pricing_risk_score?: number | null;
   /** Null when the store has no analysed review (DOS/Rate#1258). */
   review_risk_score: number | null;
   /** Null for a store with neither a DOSafe score nor analysed reviews (DOS/Rate#1484). */
@@ -3078,6 +3099,7 @@ export function renderMerchantTrustDirectoryCardHtml(
               trust_score: number | null;
               risk_score: number | null;
               dosafe_risk_score: number | null;
+              pricing_risk_score: number | null;
               review_risk_score: number | null;
             };
             setOwnProperty(
@@ -3094,6 +3116,17 @@ export function renderMerchantTrustDirectoryCardHtml(
               m,
               'dosafe_risk_score',
               safeBoundedMerchantScore(safeGetOwn(rawM, 'dosafe_risk_score'))
+            );
+            const rawPricingObj = safeGetOwn(rawM, 'pricing_risk');
+            const pricingFromObj = isPlainRecord(rawPricingObj)
+              ? safeBoundedMerchantScore(safeGetOwn(rawPricingObj, 'score'))
+              : null;
+            setOwnProperty(
+              m,
+              'pricing_risk_score',
+              safeBoundedMerchantScore(
+                safeGetOwn(rawM, 'pricing_risk_score')
+              ) ?? pricingFromObj
             );
             setOwnProperty(
               m,
@@ -3136,7 +3169,7 @@ export function renderMerchantTrustDirectoryCardHtml(
                     ${badgeHtml}
                   </div>
                   <div class="offer-meta">
-                    ${escapeHtml(platformText)} (${escapeHtml(t('merchantProductCount', [formatSafeNumber(productCount, { min: 0 }, uiLocale)]))}) - ${escapeHtml(t('merchantScamRisk', [riskScoreText(m.dosafe_risk_score, uiLocale)]))} | ${escapeHtml(t('merchantReviewRisk', [riskScoreText(m.review_risk_score, uiLocale)]))}
+                    ${escapeHtml(platformText)} (${escapeHtml(t('merchantProductCount', [formatSafeNumber(productCount, { min: 0 }, uiLocale)]))}) - ${escapeHtml(t('merchantScamRisk', [riskScoreText(m.dosafe_risk_score, uiLocale)]))}${m.pricing_risk_score !== null ? ` | ${escapeHtml(t('merchantPricingRisk', [riskScoreText(m.pricing_risk_score, uiLocale)]))}` : ''} | ${escapeHtml(t('merchantReviewRisk', [riskScoreText(m.review_risk_score, uiLocale)]))}
                   </div>
                 </div>
                 <a href="${detailHref}" target="_blank" rel="noopener noreferrer" class="offer-price" style="text-decoration:none;color:${trustColor};">

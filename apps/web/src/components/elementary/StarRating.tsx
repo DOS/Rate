@@ -133,12 +133,13 @@ export default function StarRating({
       const iconNode =
         safeVariant === 'single' ? <SingleStarTile /> : <StarRow />;
       const emptyLabelAria = sanitizeOptionalText(emptyAriaLabel) ?? emptyText;
+      const emptyTitle = safeTitle ?? (emptyLabelAria || undefined);
       const emptyStars = (
         <span
           className={`${classes} is-empty`}
           role="img"
           aria-label={emptyLabelAria}
-          {...(safeTitle !== undefined ? { title: safeTitle } : {})}
+          {...(emptyTitle !== undefined ? { title: emptyTitle } : {})}
           {...(safeTestId !== undefined ? { 'data-testid': safeTestId } : {})}
         >
           <span className={iconClass} aria-hidden="true">
@@ -146,7 +147,7 @@ export default function StarRating({
           </span>
         </span>
       );
-      if (!safeTitle) return emptyStars;
+      if (!safeTitle || safeTitle === emptyLabelAria) return emptyStars;
       return (
         <>
           {emptyStars}

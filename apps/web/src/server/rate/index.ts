@@ -18,6 +18,7 @@ import {
   buildCanonicalMasterHrefs,
   canonicalizeMasterRouteHrefs,
 } from '../../lib/item-page';
+import { isOfferNonNew } from '../../lib/product-market-stats';
 import {
   canonicalizeBranchSiblingHrefs,
   sanitizePlaceBranchGroupKey,
@@ -83,6 +84,7 @@ import {
   getMasterProductReviewSummary as _getMasterProductReviewSummary,
   getMasterProducts as _getMasterProducts,
   attachMerchantDiscountAnalysis as _attachMerchantDiscountAnalysis,
+  auditMerchantProfileOffers as _auditMerchantProfileOffers,
   getMerchantProfileBase as _getMerchantProfileBase,
   getMerchantProfileById as _getMerchantProfileById,
   getMerchantsList as _getMerchantsList,
@@ -890,7 +892,7 @@ export const getCachedCategoryDirectoryFacets = cache(
 const _getCachedMasterProductOffersByKey = cache((cleanId: string) =>
   withRateDataCache(
     _getMasterProductOffers,
-    ['rate-master-product-offers', cleanId],
+    ['rate-master-product-offers-v3', cleanId],
     {
       revalidate: 1800,
       tags: [RATE_CACHE_TAGS.OFFERS, RATE_CACHE_TAGS.DEALS],
@@ -1227,7 +1229,8 @@ export const getCachedMasterProductPriceHistory = cache(
                   rawAvail === 'discontinued'
                     ? rawAvail
                     : '';
-                return `${sanitizeCachedEntityId(ownProp(o, 'id'))}:${curCurrency}:${safeCur}:${safeOrig}:${safeAvail}`;
+                const safeNonNew = isOfferNonNew(o) ? '1' : '0';
+                return `${sanitizeCachedEntityId(ownProp(o, 'id'))}:${curCurrency}:${safeCur}:${safeOrig}:${safeAvail}:${safeNonNew}`;
               })
               .join('|')
           )
@@ -1241,7 +1244,8 @@ export const getCachedMasterProductPriceHistory = cache(
           (await getCachedMasterProductOffers(id));
         return _getMasterProductPriceHistory(id, offers);
       },
-      ['rate-master-product-price-history', cleanId, offersKey],
+      // v2: exclude non-new/already-activated listing titles from price history (DOS/Rate#4818).
+      ['rate-master-product-price-history-v2', cleanId, offersKey],
       {
         revalidate: 1800,
         tags: [RATE_CACHE_TAGS.PRICE_HISTORY, RATE_CACHE_TAGS.OFFERS],
@@ -1321,7 +1325,7 @@ const _fetchMerchantsListDataCache = withRateDataCache(
     }
     return merchants;
   },
-  ['rate-merchants-list'],
+  ['rate-merchants-list-v2'],
   {
     revalidate: 3600,
     tags: [RATE_CACHE_TAGS.MERCHANTS],
@@ -1407,20 +1411,41 @@ export async function getCachedMerchantsList(
 // the product pages' cached offers and price history. Read inside the
 // profile's unstable_cache those would skip their cache (nested entries do),
 // so a cold profile would re-read every master (DOS/Rate#1217).
-const _getCachedMerchantProfileBaseByKey = (cleanId: string) =>
+const _getCachedMerchantProfileBaseByKey = cache((cleanId: string) =>
   withRateDataCache(
     _getMerchantProfileBase,
-    ['rate-merchant-profile-base', cleanId],
+    ['rate-merchant-profile-base-v3', cleanId],
     {
       revalidate: 1800,
       tags: [RATE_CACHE_TAGS.MERCHANTS, merchantCacheTag(cleanId)],
     }
-  )(cleanId);
+  )(cleanId)
+);
 
 const CACHED_MASTER_READERS = {
   offers: getCachedMasterProductOffers,
   priceHistory: getCachedMasterProductPriceHistory,
 };
+
+const _getCachedMerchantProfileOfferAuditKey = cache(
+  async (cleanId: string) => {
+    const base = await _getCachedMerchantProfileBaseByKey(cleanId);
+    return base
+      ? _auditMerchantProfileOffers(base, CACHED_MASTER_READERS)
+      : null;
+  }
+);
+
+/**
+ * Full-merchant active-offer & fake-discount audit decoupled from the 10-row
+ * SSR display window. Shares the cached profile base and warm per-master
+ * caches via React `cache()` with zero nested `unstable_cache` calls.
+ */
+export function getCachedMerchantProfileOfferAudit(merchantId: string) {
+  const cleanId = sanitizeCachedEntityId(merchantId);
+  if (!cleanId) return Promise.resolve(null);
+  return _getCachedMerchantProfileOfferAuditKey(cleanId);
+}
 
 const _getCachedMerchantProfileByIdKey = cache(
   async (

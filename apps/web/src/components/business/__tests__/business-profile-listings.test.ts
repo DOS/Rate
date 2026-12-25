@@ -842,11 +842,23 @@ function testSsrRenderingAndCompliance() {
       );
     }
 
-    // Muted gray empty expert stars render when expert_score_10 is null.
+    // Muted gray empty user + expert stars render symmetrically when both scores are null (DOS/Rate#4832).
     assert.match(
       html,
       /rate-expert-stars[^"]*is-empty/,
       `${locale}: unrated expert_score_10 must render muted gray empty expert stars`
+    );
+    assert.match(
+      html,
+      /rate-role-ico is-user is-muted/,
+      `${locale}: unrated user rating beside expert_score_10 must render muted user role icon`
+    );
+    const expectedUserEmptyAria =
+      locale === 'en' ? 'User: No reviews yet' : 'Người dùng: Chưa có đánh giá';
+    assert.ok(
+      html.includes(`aria-label="${expectedUserEmptyAria}"`) &&
+        html.includes(`title="${expectedUserEmptyAria}"`),
+      `${locale}: unrated user rating must expose localized empty aria-label and title "${expectedUserEmptyAria}"`
     );
 
     // Filtered initialSearch renders only matching cards + reset button.

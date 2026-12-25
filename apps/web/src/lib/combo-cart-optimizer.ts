@@ -5,7 +5,12 @@ import {
   isOfferImplausiblyLowAgainstInStock,
   normalizeOfferId,
 } from '@repo/shared-data/rules';
-import { isOfferCurrent, type OfferAvailability } from './product-market-stats';
+import {
+  isOfferCurrent,
+  isOfferNonNew,
+  type OfferAvailability,
+} from './product-market-stats';
+import { resolveMerchantPricingRisk } from './merchant-pricing-risk';
 import {
   appendItem,
   isPlainOrDelegatedRecord,
@@ -33,7 +38,10 @@ interface ComboCartMerchantInput {
   is_official?: boolean | null;
   risk_score?: number | null;
   dosafe_risk_score?: number | null;
+  pricing_risk_score?: number | null;
+  pricing_risk?: { readonly score: number } | null;
   review_risk_score?: number | null;
+  bait_price_warning?: boolean | null;
 }
 
 export interface ComboCartOfferInput {
@@ -986,7 +994,12 @@ export function optimizeComboCart(
               ? sanitizeSnapshotString(rawObservedAt, 64)
               : null,
         };
-        if (!isOfferCurrent(plausibilitySnapshot)) return;
+        if (
+          !isOfferCurrent(plausibilitySnapshot) ||
+          isOfferNonNew(plausibilitySnapshot)
+        ) {
+          return;
+        }
 
         appendItem(inStockEntries, {
           rawOffer,
@@ -1032,6 +1045,13 @@ export function optimizeComboCart(
       const merchant = isPlainOrDelegatedRecord(rawMerchant)
         ? rawMerchant
         : null;
+      if (
+        merchant !== null &&
+        safeOwnProp(merchant, 'bait_price_warning') === true
+      ) {
+        baitExcludedCount += 1;
+        continue;
+      }
       const isOfficial =
         merchant !== null && safeOwnProp(merchant, 'is_official') === true;
       if (officialOnly && !isOfficial) {
@@ -1039,10 +1059,15 @@ export function optimizeComboCart(
       }
 
       const riskScore = resolveOfferRiskScore(merchant);
+      const pricingRiskScore = merchant
+        ? (resolveMerchantPricingRisk(merchant)?.score ?? null)
+        : null;
       if (minTrust > 0) {
         if (
           riskScore === null ||
-          Math.round(riskScore * 1_000_000) > maxAllowedRiskScaled
+          Math.round(riskScore * 1_000_000) > maxAllowedRiskScaled ||
+          (pricingRiskScore !== null &&
+            Math.round(pricingRiskScore * 1_000_000) > maxAllowedRiskScaled)
         ) {
           continue;
         }

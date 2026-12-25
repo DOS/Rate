@@ -105,6 +105,8 @@ export type QuarantineFieldKey =
   | 'consent'
   | 'submit';
 
+export type QuarantineFocusTarget = QuarantineFieldKey | 'inspectLink';
+
 export interface PendingQuarantineInteraction {
   url: string | null;
   title: string | null;
@@ -116,7 +118,7 @@ export interface PendingQuarantineInteraction {
   selectionStart: number | null;
   selectionEnd: number | null;
   selectionDirection: 'forward' | 'backward' | 'none' | null;
-  focusField: QuarantineFieldKey | null;
+  focusField: QuarantineFocusTarget | null;
   submitForm: boolean;
 }
 
@@ -586,6 +588,20 @@ export function observeQuarantineFacadeInteraction(
   const handleFocusIn = (event: Event) => {
     cancelNullBlurClearTimer();
     const el = asElement(event.target);
+    if (findFacadeInspectLink(el)) {
+      if (
+        typeof container.querySelector === 'function' &&
+        !container.querySelector('form[data-quarantine-facade-form="true"]')
+      ) {
+        return;
+      }
+      // Track the inspection link as a replayable focus target WITHOUT
+      // triggering preload or hydration so Shift+Tab from the URL input to the
+      // link preserves focus across an in-flight chunk swap.
+      syncQuarantineFacadeInspectLink(container, resolveLatestFacadeUrl());
+      pending.focusField = 'inspectLink';
+      return;
+    }
     if (!isFacadeEvent(el)) return;
     const field = detectQuarantineFacadeField(el);
     if (!field) return;
@@ -878,13 +894,23 @@ export function observeQuarantineFacadeInteraction(
     if (
       activeEl &&
       typeof container.contains === 'function' &&
-      container.contains(activeEl) &&
-      isFacadeEvent(activeEl)
+      container.contains(activeEl)
     ) {
-      const activeField = detectQuarantineFacadeField(activeEl);
-      if (activeField) {
-        pending.focusField = activeField;
-        needsImmediateMount = true;
+      if (findFacadeInspectLink(activeEl)) {
+        if (
+          typeof container.querySelector !== 'function' ||
+          container.querySelector(
+            'form[data-quarantine-facade-form="true"]'
+          ) !== null
+        ) {
+          pending.focusField = 'inspectLink';
+        }
+      } else if (isFacadeEvent(activeEl)) {
+        const activeField = detectQuarantineFacadeField(activeEl);
+        if (activeField) {
+          pending.focusField = activeField;
+          needsImmediateMount = true;
+        }
       }
     }
   }
@@ -959,11 +985,15 @@ function applyNativeInputValue(
 
 function queryLiveQuarantineControl(
   container: HTMLElement,
-  field: QuarantineFieldKey
+  field: QuarantineFocusTarget
 ): HTMLElement | null {
   if (typeof container.querySelector !== 'function') return null;
 
   switch (field) {
+    case 'inspectLink':
+      return container.querySelector<HTMLAnchorElement>(
+        'a[data-quarantine-inspect-link="true"], a[href^="/inspect?q="]'
+      );
     case 'url':
       return container.querySelector<HTMLInputElement>(
         'form input[type="url"]'
@@ -1101,26 +1131,62 @@ export function replayPendingQuarantineInteraction(
       );
       if (targetEl && typeof targetEl.focus === 'function') {
         targetEl.focus();
+        const focusTrackedByDom = document.activeElement === targetEl;
         if (
+          snapshot.selectionField !== null &&
           snapshot.selectionField === snapshot.focusField &&
           snapshot.selectionStart !== null &&
           typeof (targetEl as HTMLInputElement).setSelectionRange === 'function'
         ) {
-          try {
-            if (snapshot.selectionDirection) {
-              (targetEl as HTMLInputElement).setSelectionRange(
-                snapshot.selectionStart,
-                snapshot.selectionEnd ?? snapshot.selectionStart,
-                snapshot.selectionDirection
-              );
-            } else {
-              (targetEl as HTMLInputElement).setSelectionRange(
-                snapshot.selectionStart,
-                snapshot.selectionEnd ?? snapshot.selectionStart
-              );
+          const inputEl = targetEl as HTMLInputElement;
+          const selStart = snapshot.selectionStart;
+          const selEnd = snapshot.selectionEnd ?? snapshot.selectionStart;
+          const selDir = snapshot.selectionDirection;
+          const expectedValue = snapshot[snapshot.selectionField] ?? '';
+
+          const restoreSelection = () => {
+            if (
+              container.isConnected === false ||
+              inputEl.isConnected === false
+            ) {
+              return;
             }
-          } catch {
-            // Ignore selection restoration errors on numeric/unsupported inputs.
+            const currentActive =
+              typeof document !== 'undefined' ? document.activeElement : null;
+            if (focusTrackedByDom && currentActive !== inputEl) {
+              return;
+            }
+            if (
+              currentActive &&
+              currentActive !== inputEl &&
+              currentActive !== document.body &&
+              currentActive !== document.documentElement &&
+              (currentActive as Node).isConnected !== false
+            ) {
+              return;
+            }
+            if (inputEl.value !== expectedValue) {
+              return;
+            }
+            try {
+              if (selDir) {
+                inputEl.setSelectionRange(selStart, selEnd, selDir);
+              } else {
+                inputEl.setSelectionRange(selStart, selEnd);
+              }
+            } catch {
+              // Ignore selection restoration errors on numeric/unsupported inputs.
+            }
+          };
+
+          if (appliedState) {
+            // Defer caret/selection restoration until after React 19 commits
+            // controlled input values so selection never runs against an empty
+            // pre-commit input or gets reset to the end by value reconciliation.
+            const timer = setTimeout(restoreSelection, 0);
+            timers.push(timer);
+          } else {
+            restoreSelection();
           }
         }
       }

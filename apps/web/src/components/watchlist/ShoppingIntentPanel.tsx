@@ -13,6 +13,7 @@ import ContentText from '@/components/elementary/ContentText';
 import { CatalogUiIcon } from '@/components/elementary/CatalogUiIcon';
 import ExpertStarRating from '@/components/elementary/ExpertStarRating';
 import { IntentLink } from '@/components/elementary/IntentLink';
+import RatingRoleIcon from '@/components/elementary/RatingRoleIcon';
 import StarRating from '@/components/elementary/StarRating';
 import ThumbImage from '@/components/elementary/ThumbImage';
 import { Badge } from '@/components/ui/badge';
@@ -1833,6 +1834,8 @@ export default function ShoppingIntentPanel({
   const intlLocale = useLocale();
   const resolvedLocale = normalizeResolvedLocale(localeProp ?? intlLocale);
   const t = useTranslations('watchlist');
+  const tStarRating = useTranslations('starRating');
+  const userEmptyAriaLabel = `${resolvedLocale === 'en' ? 'User' : 'Người dùng'}: ${tStarRating('empty')}`;
   const sectionId = useId();
 
   const initialHandoffAction =
@@ -4303,11 +4306,32 @@ export default function ShoppingIntentPanel({
                                             {`-${compactDiscountPct}%`}
                                           </Badge>
                                         )}
-                                        <StarRating
-                                          value={deal.buyerStars5}
-                                          count={deal.reviewCount ?? undefined}
-                                          size="sm"
-                                        />
+                                        <span
+                                          className="rate-user-stars"
+                                          {...(normalizePositiveStars5(
+                                            deal.buyerStars5
+                                          ) == null
+                                            ? { title: userEmptyAriaLabel }
+                                            : {})}
+                                        >
+                                          <RatingRoleIcon
+                                            kind="user"
+                                            muted={
+                                              normalizePositiveStars5(
+                                                deal.buyerStars5
+                                              ) == null
+                                            }
+                                          />
+                                          <StarRating
+                                            value={deal.buyerStars5}
+                                            count={
+                                              deal.reviewCount ?? undefined
+                                            }
+                                            size="sm"
+                                            showEmptyStars
+                                            emptyAriaLabel={userEmptyAriaLabel}
+                                          />
+                                        </span>
                                         <ExpertStarRating
                                           score10={
                                             deal.expertStars5 !== null
@@ -4560,11 +4584,26 @@ export default function ShoppingIntentPanel({
                       className="mb-[12px] flex min-h-[24px] flex-wrap items-center gap-[8px]"
                       data-testid="shopping-intent-match-ratings"
                     >
-                      <StarRating
-                        value={match.buyerStars5}
-                        count={match.reviewCount ?? undefined}
-                        size="sm"
-                      />
+                      <span
+                        className="rate-user-stars"
+                        {...(normalizePositiveStars5(match.buyerStars5) == null
+                          ? { title: userEmptyAriaLabel }
+                          : {})}
+                      >
+                        <RatingRoleIcon
+                          kind="user"
+                          muted={
+                            normalizePositiveStars5(match.buyerStars5) == null
+                          }
+                        />
+                        <StarRating
+                          value={match.buyerStars5}
+                          count={match.reviewCount ?? undefined}
+                          size="sm"
+                          showEmptyStars
+                          emptyAriaLabel={userEmptyAriaLabel}
+                        />
+                      </span>
                       <ExpertStarRating
                         score10={
                           match.expertStars5 !== null

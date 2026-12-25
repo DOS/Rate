@@ -2,6 +2,10 @@ import 'server-only';
 import { NextResponse } from 'next/server';
 import { reviewRiskScoreOrNull } from '@/lib/merchant-risk-tone';
 import {
+  resolveMerchantPricingRisk,
+  type MerchantPricingRisk,
+} from '@/lib/merchant-pricing-risk';
+import {
   BANK_TYPE_CODES,
   getCategorySpecTemplate,
   plausibleMinPrice,
@@ -20,7 +24,9 @@ import {
   type MasterProductFilterParams,
 } from '@/lib/rate-api';
 import {
+  freshMarketStats,
   isOfferCurrent,
+  isOfferNonNew,
   type OfferAvailability,
 } from '@/lib/product-market-stats';
 import {
@@ -261,7 +267,17 @@ const PUBLIC_MERCHANT_OMIT_KEYS = new Set([
   'review_risk_score',
   'dosafe_risk_score',
   'dosafe_risk_known',
+  'pricing_risk_score',
+  'pricing_risk',
 ]);
+
+function hasSafeOwnProp(obj: Record<string, unknown>, key: string): boolean {
+  try {
+    return Object.hasOwn(obj, key);
+  } catch {
+    return false;
+  }
+}
 
 /**
  * A merchant as public payloads carry it: `review_risk_score` is null when
@@ -274,12 +290,16 @@ export function withPublicReviewRisk<
     review_risk_breakdown?: { total_reviews?: unknown } | null;
     dosafe_risk_score?: number | null;
     dosafe_risk_known?: boolean;
+    pricing_risk_score?: number | null;
+    pricing_risk?: MerchantPricingRisk | null;
   },
 >(
   merchant: T
 ): Omit<T, 'review_risk_score' | 'dosafe_risk_score' | 'dosafe_risk_known'> & {
   review_risk_score: number | null;
   dosafe_risk_score: T['dosafe_risk_score'] | null;
+  pricing_risk_score?: number | null;
+  pricing_risk?: MerchantPricingRisk | null;
 } {
   if (!isPlainRecord(merchant)) {
     return {
@@ -291,10 +311,12 @@ export function withPublicReviewRisk<
     > & {
       review_risk_score: number | null;
       dosafe_risk_score: T['dosafe_risk_score'] | null;
+      pricing_risk_score?: number | null;
+      pricing_risk?: MerchantPricingRisk | null;
     };
   }
   // A seller with no known DOSafe score answers null, never the column's default 0,
-  // the lowest risk (DOS/Rate#1465). The flag itself stays internal.
+  // the lowest risk (DOS/Rate#1465, #4817). The flag itself stays internal.
   const rest = copyOwnPlainProps(merchant, PUBLIC_MERCHANT_OMIT_KEYS);
   const dosafeKnown = ownProp(merchant, 'dosafe_risk_known');
   const rawDosafeScore = ownProp(merchant, 'dosafe_risk_score');
@@ -329,14 +351,42 @@ export function withPublicReviewRisk<
     finalDosafeScore = rawDosafeScore;
   }
 
+  const resolvedPricingRisk = resolveMerchantPricingRisk(merchant);
+  // Strip any legacy `dosafe_risk_score` key from public `review_risk_breakdown`
+  // after pricing risk extraction so public payloads never emit Rate's pricing
+  // score under a DOSafe field name (DOS/Rate#4817).
+  if (
+    isPlainRecord(rawBreakdown) &&
+    hasSafeOwnProp(rawBreakdown, 'dosafe_risk_score')
+  ) {
+    setOwnProperty(
+      rest,
+      'review_risk_breakdown',
+      copyOwnPlainProps(rawBreakdown, new Set(['dosafe_risk_score']))
+    );
+  }
   setOwnProperty(rest, 'review_risk_score', finalReviewRisk);
   setOwnProperty(rest, 'dosafe_risk_score', finalDosafeScore);
+  if (
+    resolvedPricingRisk !== null ||
+    hasSafeOwnProp(merchant, 'pricing_risk_score') ||
+    hasSafeOwnProp(merchant, 'pricing_risk')
+  ) {
+    setOwnProperty(
+      rest,
+      'pricing_risk_score',
+      resolvedPricingRisk ? resolvedPricingRisk.score : null
+    );
+    setOwnProperty(rest, 'pricing_risk', resolvedPricingRisk);
+  }
   return rest as Omit<
     T,
     'review_risk_score' | 'dosafe_risk_score' | 'dosafe_risk_known'
   > & {
     review_risk_score: number | null;
     dosafe_risk_score: T['dosafe_risk_score'] | null;
+    pricing_risk_score?: number | null;
+    pricing_risk?: MerchantPricingRisk | null;
   };
 }
 
@@ -808,7 +858,8 @@ export function parseBoundedPositiveIntArrayParam(
 export function resolveWatchlistMasterPriceBounds(
   master: { min_price?: unknown; max_price?: unknown } | null | undefined,
   bestOfferPrice?: number | null,
-  maxVnd = 1_000_000_000
+  maxVnd = 1_000_000_000,
+  offers?: readonly WatchlistCandidateOffer[]
 ): { currentMinPrice: number; currentMaxPrice: number } {
   const safeMaxVnd =
     typeof maxVnd === 'number' && Number.isFinite(maxVnd) && maxVnd > 0
@@ -818,6 +869,20 @@ export function resolveWatchlistMasterPriceBounds(
   const rawMin = safeMaster
     ? parseFiniteDecimalInput(ownProp(safeMaster, 'min_price'))
     : Number.NaN;
+  const rawMax = safeMaster
+    ? parseFiniteDecimalInput(ownProp(safeMaster, 'max_price'))
+    : Number.NaN;
+  const storedMin =
+    Number.isFinite(rawMin) && rawMin > 0 && rawMin <= safeMaxVnd ? rawMin : 0;
+  const storedMax =
+    Number.isFinite(rawMax) && rawMax > 0 && rawMax <= safeMaxVnd ? rawMax : 0;
+  const effectiveStats =
+    offers && offers.length > 0
+      ? freshMarketStats(
+          { minPrice: storedMin, maxPrice: storedMax, sellerCount: 0 },
+          offers as unknown as Parameters<typeof freshMarketStats>[1]
+        )
+      : { minPrice: storedMin, maxPrice: storedMax };
   const safeBestOffer =
     typeof bestOfferPrice === 'number' &&
     Number.isFinite(bestOfferPrice) &&
@@ -826,18 +891,14 @@ export function resolveWatchlistMasterPriceBounds(
       ? bestOfferPrice
       : 0;
   const currentMinPrice =
-    Number.isFinite(rawMin) && rawMin > 0 && rawMin <= safeMaxVnd
-      ? rawMin
+    effectiveStats.minPrice > 0 && effectiveStats.minPrice <= safeMaxVnd
+      ? effectiveStats.minPrice
       : safeBestOffer;
-  const rawMax = safeMaster
-    ? parseFiniteDecimalInput(ownProp(safeMaster, 'max_price'))
-    : Number.NaN;
   const currentMaxPrice =
     currentMinPrice > 0 &&
-    Number.isFinite(rawMax) &&
-    rawMax >= currentMinPrice &&
-    rawMax <= safeMaxVnd
-      ? rawMax
+    effectiveStats.maxPrice >= currentMinPrice &&
+    effectiveStats.maxPrice <= safeMaxVnd
+      ? effectiveStats.maxPrice
       : currentMinPrice;
   return { currentMinPrice, currentMaxPrice };
 }
@@ -912,9 +973,14 @@ export function withPlausibleMinPrice<T extends { min_price?: unknown }>(
     price_current: number;
     availability?: OfferAvailability | null;
   }[] = [];
+  let sawNonNew = false;
   forEachOwnArrayItem(offers, (entry) => {
     const snap = sanitizeCandidateOfferSnapshot(entry);
     if (!snap) return;
+    if (isOfferNonNew(snap.source)) {
+      sawNonNew = true;
+      return;
+    }
     if (isOfferCurrent(snap)) {
       safeOffers.push({
         price_current: snap.price_current,
@@ -926,7 +992,7 @@ export function withPlausibleMinPrice<T extends { min_price?: unknown }>(
     ? copyOwnPlainProps(safeMaster, new Set(['min_price']))
     : {};
   const computedMin = plausibleMinPrice(
-    Number.isFinite(rawMin) && rawMin > 0 ? rawMin : 0,
+    !sawNonNew && Number.isFinite(rawMin) && rawMin > 0 ? rawMin : 0,
     safeOffers
   );
   setOwnProperty(
@@ -963,7 +1029,7 @@ function getPlausibleInStockOffers(
   const safeOffers: SanitizedCandidateOffer[] = [];
   forEachOwnArrayItem(offers, (entry) => {
     const snap = sanitizeCandidateOfferSnapshot(entry);
-    if (!snap || !isOfferCurrent(snap)) return;
+    if (!snap || !isOfferCurrent(snap) || isOfferNonNew(snap.source)) return;
     const rawMerchant = ownProp(snap.source, 'merchant');
     const safeMerchant = isPlainRecord(rawMerchant)
       ? {

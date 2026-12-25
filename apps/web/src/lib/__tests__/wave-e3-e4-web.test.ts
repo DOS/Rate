@@ -943,6 +943,88 @@ assert.equal(
   'ProductCard empty expert row must render zero numeric score when expert_rating is 0'
 );
 
+// DOS/Rate#4832: when both User and Expert are unrated, ProductCard renders symmetric
+// muted role icons + 5 grey empty star tiles on both sides (zero visible "Chưa có đánh giá" text).
+for (const [
+  loc,
+  expectedUserAria,
+  expectedExpertAria,
+  forbiddenVisibleText,
+] of [
+  [
+    'vi',
+    'Người dùng: Chưa có đánh giá',
+    'Chuyên gia: Chưa có đánh giá',
+    'Chưa có đánh giá',
+  ],
+  ['en', 'User: No reviews yet', 'Expert: No reviews yet', 'No reviews yet'],
+] as const) {
+  const unratedDualCardHtml = renderToStaticMarkup(
+    React.createElement(
+      IntlProvider,
+      {
+        locale: loc,
+        messages: localeCatalogs[loc],
+        timeZone: 'Asia/Ho_Chi_Minh',
+      },
+      React.createElement(ProductCard, {
+        slug: 'unrated-dual-phone',
+        href: '/smartphones/unrated-dual-phone',
+        categoryPath: '/smartphones',
+        name: 'Unrated Dual Phone',
+        brand: 'Acme',
+        thumbnail: null,
+        userScore: null,
+        reviewCount: 0,
+        expertScore: null,
+        radarSignal: EMPTY_RADAR_SIGNAL,
+        minPrice: 9_990_000,
+        maxPrice: 10_990_000,
+        currency: 'VND',
+        merchantCount: 2,
+        saleState: 'on_sale',
+      })
+    )
+  );
+  const scoresStart = unratedDualCardHtml.indexOf('rate-product-card-scores');
+  const scoresEnd = unratedDualCardHtml.indexOf('</div>', scoresStart);
+  assert.ok(scoresStart !== -1 && scoresEnd > scoresStart);
+  const scoresSlice = unratedDualCardHtml.slice(scoresStart, scoresEnd);
+  assert.ok(
+    scoresSlice.includes('class="rate-role-ico is-user is-muted"') &&
+      scoresSlice.includes('class="rate-role-ico is-expert is-muted"'),
+    `${loc}: unrated ProductCard must render muted user and expert role icons`
+  );
+  assert.ok(
+    scoresSlice.includes(`aria-label="${expectedUserAria}"`) &&
+      scoresSlice.includes(`title="${expectedUserAria}"`) &&
+      scoresSlice.includes(`aria-label="${expectedExpertAria}"`) &&
+      scoresSlice.includes(`title="${expectedExpertAria}"`),
+    `${loc}: unrated ProductCard must expose localized empty aria-label and title on both rows`
+  );
+  assert.equal(
+    (scoresSlice.match(/class="rate-stars-track"/g) ?? []).length,
+    2,
+    `${loc}: unrated ProductCard must render 5-star empty tracks for both User and Expert`
+  );
+  assert.equal(
+    (scoresSlice.match(/<use /g) ?? []).length,
+    10,
+    `${loc}: unrated ProductCard must render 10 total empty star tiles (5 user + 5 expert)`
+  );
+  assert.equal(
+    scoresSlice.includes('rate-stars-fill'),
+    false,
+    `${loc}: unrated ProductCard must render zero filled stars`
+  );
+  const scoresVisibleText = scoresSlice.replace(/<[^>]+>/g, '').trim();
+  assert.equal(
+    scoresVisibleText.includes(forbiddenVisibleText),
+    false,
+    `${loc}: unrated ProductCard must not render plain text "${forbiddenVisibleText}" next to grey stars`
+  );
+}
+
 // 12. DOS/Rate#2134: CommunityQuarantineSubmitForm SSR renders shadcn/ui primitives & a11y
 const quarantineFormHtml = renderToStaticMarkup(
   React.createElement(

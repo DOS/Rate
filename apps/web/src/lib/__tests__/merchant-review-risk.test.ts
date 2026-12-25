@@ -1346,10 +1346,11 @@ async function merchantPagesRiskPriceAndA11ySuite() {
     profilePageSrc.includes('merchantRiskTone(reviewRiskScore)') &&
       profilePageSrc.includes('data-testid="merchant-review-risk-badge"') &&
       profilePageSrc.includes('data-tone={reviewTone}') &&
-      profilePageSrc.includes('trustScore > 50') &&
+      profilePageSrc.includes('evaluateMerchantTrustBadge(') &&
+      profilePageSrc.includes('resolveMerchantProfileTrustSummary(') &&
       profilePageSrc.includes('<MerchantProfilePriceBlock') &&
       profilePageSrc.includes('formatMerchantPagePriceVnd('),
-    'merchants/[id]/page.tsx must route review risk via merchantRiskTone, expose data-testid + data-tone, use trustScore > 50, and render prices via MerchantProfilePriceBlock / formatMerchantPagePriceVnd'
+    'merchants/[id]/page.tsx must route review risk via merchantRiskTone, expose data-testid + data-tone, gate trust label via evaluateMerchantTrustBadge / resolveMerchantProfileTrustSummary, and render prices via MerchantProfilePriceBlock / formatMerchantPagePriceVnd'
   );
 
   // Phase 3B (DOS/Rate#2008): zero em-dashes, en-dashes, or HTML dash entities

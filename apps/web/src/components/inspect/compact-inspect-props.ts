@@ -26,6 +26,7 @@ import {
   getMasterProductCategorySlug,
   hasReviewRiskEvidence,
   productImageUrl,
+  resolveMerchantPricingRisk,
 } from '@/lib/rate-domain-shell';
 
 const UNSAFE_KEYS: ReadonlySet<string> = new Set([
@@ -626,6 +627,7 @@ export function compactInspectMerchantProfile(
   );
   const dosafeRiskKnownFalse =
     ownProp(rawMerchant, 'dosafe_risk_known') === false;
+  const pricingRisk = resolveMerchantPricingRisk(rawMerchant);
   const reviewRiskScore = finiteNumberOrNull(
     ownProp(rawMerchant, 'review_risk_score')
   );
@@ -647,6 +649,9 @@ export function compactInspectMerchantProfile(
     ...(riskScore !== null ? { risk_score: riskScore } : {}),
     ...(dosafeRiskScore !== null ? { dosafe_risk_score: dosafeRiskScore } : {}),
     ...(dosafeRiskKnownFalse ? { dosafe_risk_known: false } : {}),
+    ...(pricingRisk !== null
+      ? { pricing_risk_score: pricingRisk.score, pricing_risk: pricingRisk }
+      : {}),
     ...(reviewRiskScore !== null ? { review_risk_score: reviewRiskScore } : {}),
     ...(!hasEvidence
       ? { review_risk_breakdown: { ...NO_REVIEW_RISK_EVIDENCE_SENTINEL } }

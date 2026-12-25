@@ -8,10 +8,12 @@ import {
   type VariantSource,
 } from '@repo/shared-data';
 import {
+  detectProductCondition,
   detectProductOrigin,
   mergeCustomFields,
   sanitizeCustomFields,
   type CustomFields,
+  type ProductCondition,
   type ProductOrigin,
 } from '@repo/shared-data/rules';
 import { SELLER_CLAIM_RE } from './display-name-cleanup.js';
@@ -41,10 +43,12 @@ import {
 } from './variant-attributes.js';
 
 export {
+  detectProductCondition,
   detectProductOrigin,
   extractConsumableAttributeCustomFields,
   extractMarketplaceAttributeCustomFields,
   originCountryFromMarketplaceValue,
+  type ProductCondition,
   type ProductOrigin,
 };
 
@@ -341,7 +345,7 @@ export const SIZELESS_CATEGORY_SLUGS: ReadonlySet<CanonicalCategorySlug> = new S
 const MONITOR_SPEC_SKIP_RE =
   /^(?:inch(?:es)?|ips|va|tn|fhd|full|hd|qhd|wqhd|uwqhd|dqhd|uhd|4k|2k|5k|6k|8k|\d+hz|\d+(?:[.,]\d+)?ms|hdr\d*|[248]k\d*hz|(?:fhd|qhd|uhd|hd)\d+hz|\d{3,4}p)$/iu;
 
-export type ProductCondition = 'new' | 'like_new_99' | 'used' | 'refurbished';
+// ProductCondition is re-exported from @repo/shared-data/rules above.
 
 export interface NormalizedProductCandidate {
   category_slug: CanonicalCategorySlug;
@@ -459,31 +463,6 @@ export class NonNewListingError extends Error {
 }
 
 /**
- * A trade-in offer for the buyer's old device, which says nothing about the listing's own:
- * a trade-in verb right before "(máy|điện thoại) cũ" ("thu mua máy cũ", "lên đời máy cũ",
- * "trợ giá máy cũ", "hỗ trợ đổi máy cũ"), or "cũ" right before "lên đời" or "đổi/lấy mới"
- * ("thu cũ đổi mới", "máy cũ lên đời"). A few filler words or an amount ("2 triệu") may sit
- * between verb and device, and a hyphen, colon or comma may separate the words. "Mới" is not
- * a trade-in when a number or a warranty term follows it ("đổi mới 99%", "đổi mới trong 30
- * ngày"), and a bare "hỗ trợ" is not a trade-in verb ("hỗ trợ máy cũ").
- */
-const SEP = String.raw`[\s\-:,]*`;
-const OLD_DEVICE = String.raw`(?:(?:máy|điện\s*thoại|đt)${SEP})?cũ`;
-const TRADE_IN_FILLER = String.raw`(?:(?:từ|cho|mọi|các|bằng|khi|lại|giá\s*cao|\d+(?:[.,]\d+)?\s*(?:triệu|tr|k|đ))${SEP})*`;
-const TRADE_IN_TO_NEW = String.raw`(?:lên${SEP}đời|(?:lấy|đổi|sang)${SEP}(?:(?:máy|điện\s*thoại)${SEP})?mới(?!\s*(?:\d|trong|sau|nếu|khi)))`;
-const TRADE_IN_PHRASE = new RegExp(
-  String.raw`(?:(?:hỗ\s*trợ${SEP})?(?:thu(?:\s*mua)?|đổi|lên${SEP}đời)|trợ\s*giá)${SEP}` +
-    TRADE_IN_FILLER +
-    OLD_DEVICE +
-    String.raw`(?:${SEP}${TRADE_IN_TO_NEW})?` +
-    '|' +
-    OLD_DEVICE +
-    SEP +
-    TRADE_IN_TO_NEW,
-  'gi'
-);
-
-/**
  * Defect or opened-box words of a variant name: a marketplace seller lists a returned or
  * damaged unit under the device's name and states it only on the variant ("Galaxy Buds3 Pro
  * - Quicksand White, mở ra có lỗi - chưa qua sử dụng"). "không có lỗi", "không bị lỗi" and a warranty
@@ -506,58 +485,6 @@ export function detectVariantCondition(models: unknown): ProductCondition {
     if (typeof name !== 'string' || !DEFECTIVE_VARIANT_NAME.test(name)) return 'new';
   }
   return 'like_new_99';
-}
-
-/**
- * Detect listing physical condition from product title and optional description (Audit C6).
- * Strips promotional trade-in phrases ("thu cũ đổi mới", "thu máy cũ lên đời") before matching
- * so new retail listings offering trade-in programs are not misclassified as used devices; a
- * non-new listing is rejected at ingest (DOS/Rate#1430).
- */
-export function detectProductCondition(title: string, description?: string): ProductCondition {
-  const safeTitle = typeof title === 'string' ? title : '';
-  const safeDesc = typeof description === 'string' ? description : '';
-  const cleanTitle = safeTitle.replace(TRADE_IN_PHRASE, ' ');
-  const cleanDesc = safeDesc.replace(TRADE_IN_PHRASE, ' ');
-
-  const checkSource = (text: string): ProductCondition | null => {
-    if (
-      /(?:\brefurbished\b|tân\s*trang|hàng\s*đổi\s*bảo\s*hành|trả\s*bảo\s*hành|\bcpo\b|certified\s*pre-?owned)/i.test(
-        text
-      )
-    ) {
-      return 'refurbished';
-    }
-    if (
-      /(?:\blike\s*new\b|\blikenew\b|mới\s*9[5-9]%|đẹp\s*9[5-9]%|zin\s*9[5-9]%|(?:máy|ngoại\s*hình|hình\s*thức|keng|pin)\s*9[5-9]%|siêu\s*lướt|hàng\s*lướt|máy\s*lướt|hàng\s*trưng\s*bày|máy\s*trưng\s*bày|\bopen\s*box\b|đã\s*kích\s*hoạt\s*bảo\s*hành)/i.test(
-        text
-      )
-    ) {
-      return 'like_new_99';
-    }
-    if (
-      /(?:máy\s*cũ|hàng\s*cũ|điện\s*thoại\s*cũ|đã\s*qua\s*sử\s*dụng|\bsecond\s*hand\b|\b2nd\s*hand\b|thanh\s*lý\s*máy\s*cũ|máy\s*trần\s*cũ)/i.test(
-        text
-      )
-    ) {
-      return 'used';
-    }
-    return null;
-  };
-
-  const fromTitle = checkSource(cleanTitle);
-  if (fromTitle) return fromTitle;
-
-  const explicitlyNewInTitle =
-    /(?:mới\s*100%|nguyên\s*seal|fullbox\s*nguyên\s*seal|chưa\s*active|chưa\s*kích\s*hoạt)/i.test(
-      cleanTitle
-    );
-  if (!explicitlyNewInTitle && cleanDesc) {
-    const fromDesc = checkSource(cleanDesc);
-    if (fromDesc) return fromDesc;
-  }
-
-  return 'new';
 }
 
 /** Apple apps and services a device can support or run. */

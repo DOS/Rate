@@ -45,7 +45,7 @@ import {
   slugSatisfiesMcpSpecPin,
   type McpSpecScopePin,
 } from './mcp-search-scoring';
-import { isOfferCurrent } from '@/lib/product-market-stats';
+import { isOfferCurrent, isOfferNonNew } from '@/lib/product-market-stats';
 import {
   normalizePriceCurrency,
   sanitizeCurrencyPriceValue,
@@ -1331,7 +1331,8 @@ function partitionMerchantOffers(
             observed_at: crawlObservedAt,
           },
           referenceNowMs
-        )
+        ) ||
+        isOfferNonNew(o)
       ) {
         continue;
       }
@@ -1375,6 +1376,10 @@ function partitionMerchantOffers(
   }
   for (let i = 0; i < safeOffers.length; i += 1) {
     const off = safeOffers[i]!;
+    if (isOfferNonNew(off)) {
+      registerOfferId(baitOfferIds, safeStringOrEmpty(safeGetOwn(off, 'id')));
+      continue;
+    }
     const merchant = safeGetOwn(off, 'merchant');
     if (safeBoolean(safeGetOwn(merchant, 'bait_price_warning'))) {
       registerOfferId(baitOfferIds, safeStringOrEmpty(safeGetOwn(off, 'id')));

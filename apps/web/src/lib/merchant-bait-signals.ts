@@ -158,23 +158,68 @@ function parseCandidate(raw: unknown): MerchantBaitPriceSignal | null {
   };
 }
 
+function mergeBaitSignals(
+  a: MerchantBaitPriceSignal,
+  b: MerchantBaitPriceSignal
+): MerchantBaitPriceSignal {
+  const hasHighBaitPriceRatio =
+    a.hasHighBaitPriceRatio || b.hasHighBaitPriceRatio;
+  const hasSeoBaitOutOfStock = a.hasSeoBaitOutOfStock || b.hasSeoBaitOutOfStock;
+  const hasCommunityBaitWarning =
+    a.hasCommunityBaitWarning || b.hasCommunityBaitWarning;
+  return {
+    hasHighBaitPriceRatio,
+    hasSeoBaitOutOfStock,
+    baitPriceCount: Math.max(a.baitPriceCount, b.baitPriceCount),
+    baitPriceRatioPct: Math.max(a.baitPriceRatioPct, b.baitPriceRatioPct),
+    seoBaitOosCount: Math.max(a.seoBaitOosCount, b.seoBaitOosCount),
+    seoBaitOosRatioPct: Math.max(a.seoBaitOosRatioPct, b.seoBaitOosRatioPct),
+    communityReporters90d: Math.max(
+      a.communityReporters90d,
+      b.communityReporters90d
+    ),
+    communityMessagedOosCount: Math.max(
+      a.communityMessagedOosCount,
+      b.communityMessagedOosCount
+    ),
+    communityQuotedHigherCount: Math.max(
+      a.communityQuotedHigherCount,
+      b.communityQuotedHigherCount
+    ),
+    communityBaitSwitchCount: Math.max(
+      a.communityBaitSwitchCount,
+      b.communityBaitSwitchCount
+    ),
+    hasCommunityBaitWarning,
+    hasAnyBaitWarning:
+      hasHighBaitPriceRatio || hasSeoBaitOutOfStock || hasCommunityBaitWarning,
+  };
+}
+
 /**
  * Extracts persisted SEO bait-price and suspiciously-low bait signals from a
- * merchant's `review_risk_breakdown` JSONB (or legacy `metadata.review_risk_breakdown`).
+ * merchant's `review_risk_breakdown` JSONB and `merchants.metadata` (merging
+ * all available sources so non-bait reason codes in `review_risk_breakdown`
+ * never mask bait flags persisted in `merchants.metadata`, #4817).
  */
 export function extractMerchantBaitSignal(
   rawBreakdown: unknown,
   fallbackMetadata?: unknown
 ): MerchantBaitPriceSignal {
-  const fromTop = parseCandidate(rawBreakdown);
-  if (fromTop) return fromTop;
+  let merged: MerchantBaitPriceSignal | null = parseCandidate(rawBreakdown);
   if (isPlainRecord(fallbackMetadata)) {
     const fromMeta = parseCandidate(
       ownProp(fallbackMetadata, 'review_risk_breakdown')
     );
-    if (fromMeta) return fromMeta;
+    if (fromMeta) {
+      merged = merged ? mergeBaitSignals(merged, fromMeta) : fromMeta;
+    }
+    const fromTopMeta = parseCandidate(fallbackMetadata);
+    if (fromTopMeta) {
+      merged = merged ? mergeBaitSignals(merged, fromTopMeta) : fromTopMeta;
+    }
   }
-  return EMPTY_MERCHANT_BAIT_SIGNAL;
+  return merged ?? EMPTY_MERCHANT_BAIT_SIGNAL;
 }
 
 /**

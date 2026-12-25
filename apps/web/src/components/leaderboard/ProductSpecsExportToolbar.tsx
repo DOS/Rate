@@ -344,6 +344,7 @@ export function buildProductSpecExportRows(
         readText(camera, 'main_camera') || readText(keys, 'camera'),
         readText(camera, 'second_camera'),
         readText(camera, 'third_camera'),
+        readText(camera, 'fourth_camera'),
       ]),
     ],
     [

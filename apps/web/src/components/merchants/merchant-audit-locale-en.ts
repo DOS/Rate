@@ -14,6 +14,9 @@ export const merchantAuditMessages = {
   mdTrustLine: '- **Trust score:** **{score}/100** ({label})',
   mdDosafeLineNoData: '- **Scam risk (DOSafe):** no data yet',
   mdDosafeLine: '- **Scam risk (DOSafe):** {score}/100',
+  mdPricingLine: '- **Pricing risk (Rate):** {score}/100',
+  mdPricingLineWithReason: '- **Pricing risk (Rate):** {score}/100 ({reason})',
+  mdPricingLineNoData: '- **Pricing risk (Rate):** no data yet',
   mdSeedingLine: '- **Review risk:** {score}/100',
   mdSeedingLineNoReviews:
     '- **Review risk:** not enough data (no reviews to analyse yet)',

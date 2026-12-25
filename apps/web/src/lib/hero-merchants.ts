@@ -1,5 +1,9 @@
 import type { MerchantSummary } from './rate-domain';
 import {
+  resolveMerchantPricingRisk,
+  type MerchantPricingRisk,
+} from './merchant-pricing-risk';
+import {
   appendItem,
   isPlainOrDelegatedRecord,
   normalizeZero,
@@ -25,12 +29,16 @@ export type HeroMerchantSuggestion = Pick<
 > & {
   /** Null when the store has no DOSafe score, never 0 (DOS/Rate#1479). */
   dosafe_risk_score: number | null;
+  pricing_risk_score?: number | null;
+  pricing_risk?: MerchantPricingRisk | null;
 };
 
 /** A summary as pages pass it, with the server-side flag for an unknown DOSafe score. */
 type HeroMerchantInput = Omit<HeroMerchantSuggestion, 'dosafe_risk_score'> & {
   dosafe_risk_score?: number | null;
   dosafe_risk_known?: boolean;
+  pricing_risk_score?: number | null;
+  pricing_risk?: MerchantPricingRisk | null;
 };
 
 /** Pages pass only the first few: the dropdown fetches matches as the user types. */
@@ -215,6 +223,11 @@ export function toHeroMerchantSuggestions(
         ? null
         : clampScore100(dosafeRiskScore)
     );
+    const pricingRisk = resolveMerchantPricingRisk(rawEntry);
+    if (pricingRisk !== null) {
+      setOwnProperty(suggestion, 'pricing_risk_score', pricingRisk.score);
+      setOwnProperty(suggestion, 'pricing_risk', pricingRisk);
+    }
     appendItem(out, suggestion);
   }
   return out;

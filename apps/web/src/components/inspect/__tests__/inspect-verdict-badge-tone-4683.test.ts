@@ -531,4 +531,158 @@ describe('/inspect verdict badge tone & median wording polish (#4683)', () => {
       );
     }
   });
+
+  it('suppresses Omnibus buy_now_floor and discount badge for an already-activated matchedOffer against 90+ days of new-unit history (DOS/Rate#4818)', () => {
+    const activatedOffer = {
+      ...makeOffer(18_000_000),
+      id: 'offer-activated-s25',
+      title:
+        '(kích t12) Điện thoại Samsung Galaxy S25 Ultra 12/256GB - Hàng Chính Hãng',
+      price_current: 18_000_000,
+      price_original: 25_990_000,
+      merchant: {
+        ...makeOffer(18_000_000).merchant,
+        id: 'merchant-tech-lab',
+        name: 'tech_lab',
+        is_official: false,
+        follower_count: 4,
+      },
+    } as unknown as MerchantOffer;
+    const newOffer = {
+      ...makeOffer(23_990_000),
+      id: 'offer-new-s25',
+      platform: 'hoangha',
+      title: 'Samsung Galaxy S25 Ultra 12GB/256GB Chính Hãng',
+      price_current: 23_990_000,
+      price_original: 27_990_000,
+      merchant: {
+        ...makeOffer(23_990_000).merchant,
+        id: 'merchant-hoangha',
+        name: 'Hoàng Hà Mobile',
+        platform: 'hoangha',
+        is_official: true,
+        follower_count: 50_000,
+      },
+    } as unknown as MerchantOffer;
+
+    // 100 days of new-unit history with wide spread so Omnibus cycle90d would
+    // normally fire buy_now_floor for an 18M price.
+    const anchorMs = Date.parse('2026-12-20T00:00:00.000Z');
+    const dayMs = 24 * 60 * 60 * 1000;
+    const historyPrices = [
+      27_990_000, 27_490_000, 26_990_000, 26_490_000, 25_990_000, 25_490_000,
+      24_990_000, 24_490_000, 23_990_000, 24_490_000, 23_990_000,
+    ];
+    const points = historyPrices.map((price, idx) => ({
+      date: new Date(anchorMs - (100 - idx * 10) * dayMs).toISOString(),
+      price,
+      originalPrice: 28_990_000,
+      merchant: 'Hoàng Hà Mobile',
+      platform: 'hoangha',
+      product_id: 'offer-new-s25',
+      source: 'price_history' as const,
+    }));
+
+    const inspection: UrlInspectionResult = {
+      ...makeInspection({
+        product_id: 'offer-activated-s25',
+        merchant_name: 'tech_lab',
+        platform: 'shopee',
+        price_current: 18_000_000,
+        price_original: 25_990_000,
+        claimed_discount_pct: 31,
+        real_discount_vs_median_pct: 29,
+        historical_min_price: 23_990_000,
+        historical_max_price: 27_990_000,
+        historical_median_price: 25_490_000,
+        observation_count: 11,
+        verdict: 'genuine_deal',
+        badge_label: 'genuine_deal',
+        explanation: 'Genuine deal',
+      }),
+      matchedOffer: activatedOffer,
+      allOffers: [activatedOffer, newOffer],
+      priceHistory: {
+        points,
+        byOffer: {},
+        lowestEverPrice: 23_990_000,
+        lowestEverDate: points[8]!.date,
+        lowestEverMerchant: 'Hoàng Hà Mobile',
+        highestEverPrice: 27_990_000,
+        currentMinPrice: 23_990_000,
+        fakeDiscountCount: 0,
+        genuineDealCount: 0,
+      },
+    } as unknown as UrlInspectionResult;
+
+    for (const locale of LOCALES) {
+      const msgs = locale === 'vi' ? viMessages : enMessages;
+      const { workspaceHtml, facadeHtml } = renderBothViews(locale, inspection);
+      for (const [name, html] of [
+        ['DeepInspectWorkspace', workspaceHtml],
+        ['DeepInspectSsrFacade', facadeHtml],
+      ] as const) {
+        assert.ok(
+          html.includes('data-testid="inspect-non-new-listing"') &&
+            html.includes(msgs.inspect.nonNewListingBadge) &&
+            html.includes(msgs.inspect.nonNewListingExplain),
+          `${locale} ${name}: activated matchedOffer must render nonNewListingBadge and notice`
+        );
+        assert.equal(
+          html.includes(msgs.inspect.genuineDiscountBadge),
+          false,
+          `${locale} ${name}: activated matchedOffer must NOT render genuineDiscountBadge`
+        );
+        assert.equal(
+          html.includes(msgs.priceVerdict.oTitle),
+          false,
+          `${locale} ${name}: activated matchedOffer must NOT render Omnibus 30d/90d audit card`
+        );
+        assert.equal(
+          html.includes(msgs.priceVerdict.oCyc),
+          false,
+          `${locale} ${name}: activated matchedOffer must NOT render 90-day cycle buy-now signal`
+        );
+      }
+    }
+
+    // Activated-only inspection (no new-unit offers): watchableMinPriceVnd must
+    // stay 0 rather than falling back to the 18M activated listing price.
+    const activatedOnlyInspection: UrlInspectionResult = {
+      ...inspection,
+      masterProduct: {
+        ...inspection.masterProduct!,
+        min_price: 18_000_000,
+      },
+      allOffers: [activatedOffer],
+      priceHistory: {
+        points: [],
+        byOffer: {},
+        lowestEverPrice: 0,
+        lowestEverDate: null,
+        lowestEverMerchant: null,
+        highestEverPrice: 0,
+        currentMinPrice: 0,
+        fakeDiscountCount: 0,
+        genuineDealCount: 0,
+      },
+    } as unknown as UrlInspectionResult;
+    for (const locale of LOCALES) {
+      const msgs = locale === 'vi' ? viMessages : enMessages;
+      const { workspaceHtml, facadeHtml } = renderBothViews(
+        locale,
+        activatedOnlyInspection
+      );
+      for (const [name, html] of [
+        ['DeepInspectWorkspace', workspaceHtml],
+        ['DeepInspectSsrFacade', facadeHtml],
+      ] as const) {
+        assert.equal(
+          html.includes(msgs.watchlist.btnWatch),
+          false,
+          `${locale} ${name}: activated-only inspection must NOT render PriceWatchButton with activated listing price`
+        );
+      }
+    }
+  });
 });

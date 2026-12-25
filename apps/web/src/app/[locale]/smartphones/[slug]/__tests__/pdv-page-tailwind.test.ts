@@ -235,9 +235,11 @@ function findOpeningTagSlice(
 function makeMainProduct(options?: {
   hasExpertScore?: boolean;
   hasCriteria?: boolean;
+  hasUserScore?: boolean;
 }) {
   const hasExpertScore = options?.hasExpertScore ?? true;
   const hasCriteria = options?.hasCriteria ?? true;
+  const hasUserScore = options?.hasUserScore ?? true;
   return {
     id: 'prod-iphone-16-pm',
     slug: 'iphone-16-pro-max-256gb',
@@ -259,12 +261,12 @@ function makeMainProduct(options?: {
     min_price: 28_990_000,
     max_price: 34_990_000,
     merchant_count: 8,
-    avg_user_rating: 4.8,
-    rating_score: 4.8,
-    average_rating: 4.8,
-    total_reviews: 44,
-    authentic_review_count: 42,
-    ignored_review_count: 2,
+    avg_user_rating: hasUserScore ? 4.8 : null,
+    rating_score: hasUserScore ? 4.8 : null,
+    average_rating: hasUserScore ? 4.8 : null,
+    total_reviews: hasUserScore ? 44 : 0,
+    authentic_review_count: hasUserScore ? 42 : 0,
+    ignored_review_count: hasUserScore ? 2 : 0,
     expert_rating: hasExpertScore ? 4.2 : null,
     expert_review_summary: hasExpertScore
       ? 'Strong flagship OLED display and battery endurance.'
@@ -1095,6 +1097,74 @@ async function main() {
       for (const cls of extractHtmlClasses(compactHtml)) {
         assertNoLegacyBootstrap(cls, `${locale} compact PDV class`);
       }
+
+      // DOS/Rate#4832: when both user and expert scores are missing, pdv-sidebar-score
+      // must still render BOTH User and Expert rows with muted role icons and 5 grey empty stars.
+      activeProduct = makeMainProduct({
+        hasUserScore: false,
+        hasExpertScore: false,
+        hasCriteria: false,
+      });
+      activeOffers = [];
+      activeReviews = [];
+      activeSiblings = [];
+      const unratedSidebarHtml = await renderPdv(locale);
+      const sidebarScoreStart = unratedSidebarHtml.indexOf(
+        'data-testid="pdv-sidebar-score"'
+      );
+      const sidebarScoreEnd = unratedSidebarHtml.indexOf(
+        'data-testid="pdv-bayesian-confidence"',
+        sidebarScoreStart
+      );
+      assert.ok(
+        sidebarScoreStart > -1 && sidebarScoreEnd > sidebarScoreStart,
+        `${locale}: unrated PDV must render pdv-sidebar-score grid`
+      );
+      const sidebarScoreSlice = unratedSidebarHtml.slice(
+        sidebarScoreStart,
+        sidebarScoreEnd
+      );
+      assert.ok(
+        sidebarScoreSlice.includes('data-testid="pdv-user-score"') &&
+          sidebarScoreSlice.includes('data-testid="pdv-expert-score"'),
+        `${locale}: unrated PDV sidebar must always render both pdv-user-score and pdv-expert-score`
+      );
+      assert.ok(
+        sidebarScoreSlice.includes('rate-pdv-role-ico is-user is-muted') &&
+          sidebarScoreSlice.includes('rate-pdv-role-ico is-expert is-muted'),
+        `${locale}: unrated PDV sidebar must render muted user and expert role icons`
+      );
+      assert.equal(
+        (sidebarScoreSlice.match(/class="rate-stars-track"/g) ?? []).length,
+        2,
+        `${locale}: unrated PDV sidebar must render 5-star empty tracks for both User and Expert rows`
+      );
+      assert.equal(
+        sidebarScoreSlice.includes('rate-stars-fill'),
+        false,
+        `${locale}: unrated PDV sidebar must render zero filled stars`
+      );
+      const expectedEmptyText = messagesForLocale(locale).starRating.empty;
+      const expectedUserEmptyAria = `${messagesForLocale(locale).productDetail.sidebarUserRoleLabel}: ${expectedEmptyText}`;
+      const expectedExpertEmptyAria = `${messagesForLocale(locale).productDetail.sidebarExpertRoleLabel}: ${expectedEmptyText}`;
+      assert.ok(
+        sidebarScoreSlice.includes(`aria-label="${expectedUserEmptyAria}"`) &&
+          sidebarScoreSlice.includes(`title="${expectedUserEmptyAria}"`) &&
+          sidebarScoreSlice.includes(
+            `aria-label="${expectedExpertEmptyAria}"`
+          ) &&
+          sidebarScoreSlice.includes(`title="${expectedExpertEmptyAria}"`),
+        `${locale}: unrated PDV sidebar empty rows must expose localized aria-label and title`
+      );
+      const sidebarScoreVisibleText = stripTagContent(
+        sidebarScoreSlice,
+        'svg'
+      ).replace(/<[^>]+>/g, '');
+      assert.equal(
+        sidebarScoreVisibleText.includes(expectedEmptyText),
+        false,
+        `${locale}: unrated PDV sidebar must not render plain text "${expectedEmptyText}" inside star rows`
+      );
 
       if (locale === 'vi') {
         activeProduct = makeMainProduct({

@@ -12,10 +12,12 @@ import {
   formatListingPrice,
   sanitizeCurrencyPriceValue,
 } from '@/lib/locale-format';
+import { resolveMerchantPricingRisk } from '@/lib/merchant-pricing-risk';
 import { evaluateMerchantTrustBadge } from '@/lib/merchant-trust-badge';
 import { formatProductDisplayTitle } from '@/lib/product-display-title';
 import {
   isOfferCurrent,
+  isOfferNonNew,
   toOfferAvailability,
   type OfferAvailability,
 } from '@/lib/product-market-stats';
@@ -69,7 +71,10 @@ import {
   PublicApiError,
   type RateLimitCheckResult,
 } from './api-handler';
-import { FAKE_MARKUP_THRESHOLD_PCT } from './deals';
+import {
+  FAKE_MARKUP_THRESHOLD_PCT,
+  hasDeepDiscountSellerEvidence,
+} from './deals';
 import { getCachedMasterProductOffers, getCachedMasterProducts } from './index';
 import { getCachedItemLinksForMasters } from './item-directory';
 import { getCachedCategorySlugById } from './item-route';
@@ -2269,6 +2274,8 @@ interface EvaluatedOffer {
   readonly baitPriceWarning: boolean;
   readonly trustScore: number | null;
   readonly effectiveRiskScore: number | null;
+  readonly pricingRiskScore: number | null;
+  readonly hasSellerEvidence: boolean;
   readonly url: string;
   readonly observedAt: string;
 }
@@ -2283,9 +2290,14 @@ function resolveOfferEffectiveMerchantRisk(
   if (typeof risk !== 'number' || !Number.isFinite(risk)) {
     return null;
   }
+  const rawDosafeKnown = ownProp(merchantObj, 'dosafe_risk_known');
   const rawDosafe = ownProp(merchantObj, 'dosafe_risk_score');
   const dosafe =
-    typeof rawDosafe === 'number' && Number.isFinite(rawDosafe) ? rawDosafe : 0;
+    rawDosafeKnown === false
+      ? 0
+      : typeof rawDosafe === 'number' && Number.isFinite(rawDosafe)
+        ? rawDosafe
+        : 0;
   const rawReview = ownProp(merchantObj, 'review_risk_score');
   const review =
     typeof rawReview === 'number' && Number.isFinite(rawReview) ? rawReview : 0;
@@ -2353,8 +2365,21 @@ function evaluateSelectedOfferDealSignal(
 
   if (
     (offer.effectiveRiskScore ?? 100) <= 30 &&
+    (offer.pricingRiskScore === null || offer.pricingRiskScore <= 30) &&
     offer.priceVnd < marketMedianPriceVnd
   ) {
+    // Deep-discount outliers (>= 15% below market median) require verified
+    // seller/listing evidence before receiving a deal verdict (DOS/Rate#4818).
+    if (
+      offer.priceVnd * 100 <= marketMedianPriceVnd * 85 &&
+      !offer.hasSellerEvidence
+    ) {
+      return {
+        dealVerdict: 'none',
+        savingsVsMedianPct: null,
+        savingsVsMedianVnd: null,
+      };
+    }
     const rawSavVnd = Math.round(marketMedianPriceVnd - offer.priceVnd);
     const rawPct = Number(
       ((rawSavVnd / marketMedianPriceVnd) * 100).toFixed(1)
@@ -2454,7 +2479,7 @@ function evaluatePlausibleOffers(
       source: entry,
       merchantObj,
     };
-    if (isOfferCurrent(snap, evalNowMs)) {
+    if (isOfferCurrent(snap, evalNowMs) && !isOfferNonNew(entry)) {
       appendItem(currentCandidates, snap);
     }
   }
@@ -2488,6 +2513,10 @@ function evaluatePlausibleOffers(
       ? ownProp(merchantObj, 'is_official') === true
       : false;
 
+    const pricingRisk = merchantObj
+      ? (resolveMerchantPricingRisk(merchantObj)?.score ?? null)
+      : null;
+
     const badge = merchantObj
       ? evaluateMerchantTrustBadge({
           dosafe_risk_score: ownProp(merchantObj, 'dosafe_risk_score') as
@@ -2505,6 +2534,10 @@ function evaluatePlausibleOffers(
                 total_reviews?: unknown;
                 reason_codes?: unknown;
               })
+            : null,
+          pricing_risk_score: pricingRisk,
+          bait_price_signal: baitPriceWarning
+            ? { hasAnyBaitWarning: true }
             : null,
           risk_score: ownProp(merchantObj, 'risk_score') as
             number | string | null | undefined,
@@ -2526,7 +2559,8 @@ function evaluatePlausibleOffers(
     const hasElevatedRisk =
       baitPriceWarning ||
       (dosafeRisk !== null && dosafeRisk > 20) ||
-      (reviewRisk !== null && reviewRisk > 25);
+      (reviewRisk !== null && reviewRisk > 25) ||
+      (pricingRisk !== null && pricingRisk > 20);
     const isTrustedMerchant =
       !baitPriceWarning &&
       !hasElevatedRisk &&
@@ -2552,6 +2586,9 @@ function evaluatePlausibleOffers(
         : '';
 
     const effectiveRiskScore = resolveOfferEffectiveMerchantRisk(merchantObj);
+    const hasSellerEvidence = hasDeepDiscountSellerEvidence(
+      src as unknown as MerchantOffer
+    );
 
     appendItem(evaluated, {
       id,
@@ -2568,6 +2605,8 @@ function evaluatePlausibleOffers(
       baitPriceWarning,
       trustScore,
       effectiveRiskScore,
+      pricingRiskScore: pricingRisk,
+      hasSellerEvidence,
       url: isSafeHttpOfferUrl(ownProp(src, 'url')),
       observedAt: item.observed_at,
     });

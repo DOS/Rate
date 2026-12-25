@@ -53,6 +53,7 @@ type Route = 'merchant' | 'merchantBySlug' | 'listings' | 'other';
 
 interface Recorded {
   route: string;
+  query: string;
   start: number;
   end: number;
 }
@@ -72,6 +73,8 @@ function installFetch(options: {
   listingsFail?: boolean;
   /** Listings of MERCHANT_ID; any other merchant id lists OTHER_LISTING_ID. */
   listings?: unknown[];
+  /** Verified DOSafe threat_intel rows returned for the provenance probe (#4817). */
+  dosafeProvenanceRows?: unknown[];
   delayMs?: number;
 }) {
   const calls: Recorded[] = [];
@@ -86,9 +89,10 @@ function installFetch(options: {
           : input.url
     );
     const route = routeOf(url);
+    const query = decodeURIComponent(url.search);
     if (route === 'listings') listingUrls.push(url.search);
-    if (route === 'reviews') reviewQueries.push(decodeURIComponent(url.search));
-    const entry: Recorded = { route, start: clock++, end: -1 };
+    if (route === 'reviews') reviewQueries.push(query);
+    const entry: Recorded = { route, query, start: clock++, end: -1 };
     calls.push(entry);
     await new Promise((resolve) => setTimeout(resolve, delay));
     entry.end = clock++;
@@ -102,6 +106,8 @@ function installFetch(options: {
     let body: unknown = [];
     if (route === 'merchant' || route === 'merchantBySlug') {
       body = options.merchantFound?.(route) === false ? [] : [merchantRow];
+    } else if (route === 'v_products_with_merchant_trust') {
+      body = options.dosafeProvenanceRows ?? [];
     } else if (route === 'listings') {
       const ownListings = decodeURIComponent(url.search).includes(
         `merchant_id=eq.${MERCHANT_ID}`
@@ -210,9 +216,21 @@ async function main() {
     assert.equal(base.profile.listings[0]?.discount_analysis, null);
     assert.equal(base.profile.listings[0]?.master_product?.slug, 'phone-1217');
     const routes = calls.map((c) => c.route);
-    for (const own of ['v_products_with_merchant_trust', 'price_history']) {
-      assert.ok(!routes.includes(own), `the base profile must not read ${own}`);
-    }
+    assert.ok(
+      !routes.includes('price_history'),
+      'the base profile must not read price_history'
+    );
+    const trustViewCalls = calls.filter(
+      (c) => c.route === 'v_products_with_merchant_trust'
+    );
+    assert.ok(
+      trustViewCalls.every(
+        (c) =>
+          c.query.includes('threat_source=not.is.null') &&
+          !c.query.includes('cluster_id=')
+      ),
+      'the base profile may only issue a single-row DOSafe threat_source provenance probe, never per-master offers'
+    );
 
     // 2. The listings read starts before the merchant read has answered.
     const merchant = calls.find((c) => c.route === 'merchant');
@@ -564,11 +582,29 @@ async function main() {
       assert.ok(combined);
       assert.equal(combined.profile.risk_score, 42);
       assert.equal(combined.profile.trust_score, 58);
-      // A DOSafe score alone scores the store again.
+      // metadata.dosafe_risk_score without verified DOSafe threat_source provenance
+      // must NOT score the store as DOSafe (DOS/Rate#4817).
       Object.assign(merchantRow, { metadata: { dosafe_risk_score: 4 } });
       installFetch({});
+      const unverified = await getMerchantProfileBase(MERCHANT_ID);
+      assert.ok(unverified);
+      assert.equal(unverified.profile.dosafe_risk_known, false);
+      assert.equal(unverified.profile.dosafe_risk_score, null);
+      assert.equal(unverified.profile.trust_score, null);
+      // A verified DOSafe threat_intel provenance row scores the store again.
+      installFetch({
+        dosafeProvenanceRows: [
+          {
+            merchant_id: MERCHANT_ID,
+            threat_source: 'dosafe_registry',
+            dosafe_risk_score: 4,
+          },
+        ],
+      });
       const scored = await getMerchantProfileBase(MERCHANT_ID);
       assert.ok(scored);
+      assert.equal(scored.profile.dosafe_risk_known, true);
+      assert.equal(scored.profile.dosafe_risk_score, 4);
       assert.equal(typeof scored.profile.trust_score, 'number');
       assert.ok((scored.profile.trust_score ?? 100) < 100);
     } finally {
@@ -576,34 +612,52 @@ async function main() {
     }
   }
 
-  // Offer cards: a seller with no DOSafe score and no stored review score
+  // Offer cards: a seller with no DOSafe provenance and no stored review score
   // has no combined risk and no trust, never "trust 100%" from an Official
-  // Mall's 0 baseline (DOS/Rate#1484).
+  // Mall's 0 baseline (DOS/Rate#1484, #4817).
   {
     const { mapTrustViewRowToMerchantOffer, mapOfferRowToMerchantOffer } =
       await import('../rate-api');
     const { offerTrustScore } =
       await import('../../components/leaderboard/ProductOffersExplorer');
-    const viewRisk = (extra: Record<string, unknown>, dosafe?: number) =>
-      mapTrustViewRowToMerchantOffer(
-        {
-          id: 'o',
-          merchant_id: 'm',
-          platform: 'shopee',
-          title: 't',
-          price_current: 1_000_000,
-          url: 'https://shopee.vn/p',
-          review_risk_score: 0,
-          ...extra,
-        } as never,
-        undefined,
-        dosafe
-      ).merchant.risk_score;
+    const viewRisk = (extra: Record<string, unknown>) =>
+      mapTrustViewRowToMerchantOffer({
+        id: 'o',
+        merchant_id: 'm',
+        platform: 'shopee',
+        title: 't',
+        price_current: 1_000_000,
+        url: 'https://shopee.vn/p',
+        review_risk_score: 0,
+        ...extra,
+      } as never).merchant.risk_score;
     assert.equal(viewRisk({ merchant_is_official: true }), null);
     assert.equal(viewRisk({}), null);
-    assert.equal(viewRisk({ merchant_is_official: true }, 5), 5);
+    assert.equal(
+      viewRisk({
+        merchant_is_official: true,
+        threat_source: 'dosafe',
+        dosafe_risk_score: 5,
+      }),
+      5
+    );
     assert.equal(viewRisk({ review_risk_score: 42 }), 42);
-    assert.equal(viewRisk({ threat_risk_score: 30 }), 30);
+    // Without threat_source, view threat_risk_score alone never counts as DOSafe,
+    // and even WITH threat_source we ignore leaky threat_risk_score (which can
+    // carry stale merchants.risk_score) and trust only dosafe_risk_score (#4817).
+    assert.equal(viewRisk({ threat_risk_score: 30 }), null);
+    assert.equal(
+      viewRisk({
+        threat_source: 'dosafe',
+        dosafe_risk_score: 0,
+        threat_risk_score: 30,
+      }),
+      15
+    );
+    assert.equal(
+      viewRisk({ threat_source: 'dosafe', dosafe_risk_score: 30 }),
+      30
+    );
     const rawRisk = (merchants: Record<string, unknown>) =>
       mapOfferRowToMerchantOffer({
         id: 'o',
@@ -618,7 +672,12 @@ async function main() {
       rawRisk({ review_risk_score: 0, review_risk_breakdown: {} }),
       null
     );
-    assert.equal(rawRisk({ metadata: { dosafe_risk_score: 4 } }), 15);
+    // metadata.dosafe_risk_score without threat_source must NOT populate risk_score (#4817).
+    assert.equal(rawRisk({ metadata: { dosafe_risk_score: 4 } }), null);
+    assert.equal(
+      rawRisk({ threat_source: 'dosafe', dosafe_risk_score: 4 }),
+      15
+    );
     assert.equal(rawRisk({ metadata: { review_risk_score: 33 } }), 33);
     // No score is no trust, never 100.
     assert.equal(offerTrustScore(null), null);
@@ -1512,6 +1571,212 @@ async function main() {
           `overflow listing #${i + 11} must carry a computed discount verdict`
         );
       }
+    }
+
+    // 9f. Full-merchant offer audit (`auditMerchantProfileOffers`) evaluates
+    //     strikethrough discounts outside the 10-row display window so clean
+    //     official stores with a discounted listing at index 12 still qualify
+    //     for verified_safe while out-of-window fake discounts are caught, and
+    //     stale `observed_at` listings are excluded from activeOfferCount.
+    {
+      const { auditMerchantProfileOffers } = await import('../rate-api');
+      const { evaluateMerchantTrustBadge } =
+        await import('../merchant-trust-badge');
+      const freshIso = new Date().toISOString();
+      const staleIso = '2024-01-01T00:00:00.000Z';
+
+      const makeBase = (
+        overrides: Partial<{
+          outOfWindowVerdict: 'genuine_deal' | 'fake_discount' | null;
+          allStale: boolean;
+        }> = {}
+      ) => {
+        const listingMasterIds: Record<string, string> = {};
+        const listings = Array.from({ length: 14 }, (_, idx) => {
+          const id = makeUuid('b481', idx + 1);
+          const masterId = makeUuid('c481', idx + 1);
+          listingMasterIds[id] = masterId;
+          const isDiscountedOutOfWindow = idx === 12;
+          return {
+            id,
+            platform: 'shopee',
+            platform_item_id: `item-${idx + 1}`,
+            title: `Phone #${idx + 1}`,
+            price_current: (idx + 1) * 1_000_000,
+            price_original: isDiscountedOutOfWindow
+              ? (idx + 1) * 1_000_000 + 2_000_000
+              : null,
+            currency: 'VND' as const,
+            stock: 10,
+            historical_sold: 5,
+            historical_sold_display: null,
+            rating_star: 4.9,
+            rating_count: 20,
+            url: `https://shopee.vn/p-i.1.${idx + 1}`,
+            image: null,
+            availability: 'in_stock' as const,
+            observed_at: overrides.allStale ? staleIso : freshIso,
+            master_product: null,
+            discount_analysis: null,
+          };
+        });
+        const baseForAudit = {
+          profile: {
+            ...base.profile,
+            listings,
+          },
+          listingMasterIds,
+        };
+        const auditedMasters: string[] = [];
+        const readers = {
+          offers: async (masterId: string) => {
+            auditedMasters.push(masterId);
+            return [];
+          },
+          priceHistory: async (masterId: string) => {
+            const targetId = makeUuid('b481', 13);
+            if (
+              masterId === makeUuid('c481', 13) &&
+              overrides.outOfWindowVerdict
+            ) {
+              return {
+                ...emptyHistory,
+                byOffer: {
+                  [targetId]: {
+                    product_id: targetId,
+                    merchant_name: 'Shop',
+                    platform: 'shopee',
+                    price_current: 13_000_000,
+                    price_original: 15_000_000,
+                    claimed_discount_pct: 13.3,
+                    real_discount_vs_median_pct: 10,
+                    historical_min_price: 13_000_000,
+                    historical_max_price: 15_000_000,
+                    historical_median_price: 14_500_000,
+                    observation_count: 5,
+                    verdict: overrides.outOfWindowVerdict,
+                    badge_label: overrides.outOfWindowVerdict,
+                    explanation: 'audited',
+                  },
+                },
+              };
+            }
+            return { ...emptyHistory, byOffer: {} };
+          },
+        };
+        return { baseForAudit, readers, auditedMasters };
+      };
+
+      // Clean out-of-window discounted listing (index 12) audits ONLY master #13
+      // and allows verified_safe to pass.
+      const cleanCase = makeBase({ outOfWindowVerdict: 'genuine_deal' });
+      const cleanAudit = await auditMerchantProfileOffers(
+        cleanCase.baseForAudit,
+        cleanCase.readers
+      );
+      assert.deepEqual(cleanCase.auditedMasters, [makeUuid('c481', 13)]);
+      assert.deepEqual(cleanAudit, {
+        activeOfferCount: 14,
+        fakeDiscountCount: 0,
+        hasUnauditedDiscount: false,
+      });
+      const cleanBadge = evaluateMerchantTrustBadge({
+        dosafe_risk_score: 5,
+        dosafe_risk_known: true,
+        review_risk_score: 5,
+        review_risk_breakdown: { total_reviews: 20 },
+        pricing_risk_score: 5,
+        trust_score: 95,
+        is_official: true,
+        offerCount: cleanAudit.activeOfferCount,
+        activeFakeDiscountCount: 0,
+      });
+      assert.equal(cleanBadge.verifiedSafe, true);
+
+      // Fake discount outside the 10-row window is caught.
+      const fakeCase = makeBase({ outOfWindowVerdict: 'fake_discount' });
+      const fakeAudit = await auditMerchantProfileOffers(
+        fakeCase.baseForAudit,
+        fakeCase.readers
+      );
+      assert.equal(fakeAudit.fakeDiscountCount, 1);
+      assert.equal(fakeAudit.hasUnauditedDiscount, false);
+
+      // Stale observed_at listings are excluded from activeOfferCount.
+      const staleCase = makeBase({
+        outOfWindowVerdict: 'genuine_deal',
+        allStale: true,
+      });
+      const staleAudit = await auditMerchantProfileOffers(
+        staleCase.baseForAudit,
+        staleCase.readers
+      );
+      assert.equal(staleAudit.activeOfferCount, 0);
+      assert.equal(staleCase.auditedMasters.length, 0);
+
+      // Throwing reader on one master must not fail the audit and must fail
+      // closed (`hasUnauditedDiscount = true`).
+      const throwingCase = makeBase({ outOfWindowVerdict: 'genuine_deal' });
+      const throwingAudit = await auditMerchantProfileOffers(
+        throwingCase.baseForAudit,
+        {
+          offers: async () => {
+            throw new Error('transient DB timeout');
+          },
+          priceHistory: throwingCase.readers.priceHistory,
+        }
+      );
+      assert.equal(throwingAudit.activeOfferCount, 14);
+      assert.equal(throwingAudit.fakeDiscountCount, 0);
+      assert.equal(throwingAudit.hasUnauditedDiscount, true);
+
+      // Merchant exceeding maxMasters cap audits at most `maxMasters` masters
+      // and marks `hasUnauditedDiscount = true` without unbounded fan-out.
+      const overCapBase = makeBase({ outOfWindowVerdict: 'genuine_deal' });
+      for (let i = 0; i < 6; i += 1) {
+        const l = overCapBase.baseForAudit.profile.listings[i]!;
+        l.price_original = l.price_current + 1_000_000;
+      }
+      const overCapAudit = await auditMerchantProfileOffers(
+        overCapBase.baseForAudit,
+        overCapBase.readers,
+        { maxMasters: 3 }
+      );
+      assert.equal(overCapBase.auditedMasters.length, 3);
+      assert.equal(overCapAudit.hasUnauditedDiscount, true);
+
+      // Activated / non-new listing with a strikethrough price must not force
+      // `hasUnauditedDiscount = true` for an otherwise clean merchant.
+      const nonNewDiscountCase = makeBase({
+        outOfWindowVerdict: 'genuine_deal',
+      });
+      nonNewDiscountCase.baseForAudit.profile.listings[12]!.title =
+        '(kích t12) Điện thoại Samsung Galaxy S25 Ultra 12/256GB - Hàng Chính Hãng';
+      const nonNewDiscountAudit = await auditMerchantProfileOffers(
+        nonNewDiscountCase.baseForAudit,
+        nonNewDiscountCase.readers
+      );
+      assert.equal(nonNewDiscountCase.auditedMasters.length, 0);
+      assert.equal(nonNewDiscountAudit.hasUnauditedDiscount, false);
+
+      // Hanging in-flight reader must be bounded by `timeoutMs` and fail closed
+      // (`hasUnauditedDiscount = true`) without blocking SSR.
+      const hangingCase = makeBase({ outOfWindowVerdict: 'genuine_deal' });
+      const startedAt = Date.now();
+      const timedOutAudit = await auditMerchantProfileOffers(
+        hangingCase.baseForAudit,
+        {
+          offers: () => new Promise(() => undefined),
+          priceHistory: hangingCase.readers.priceHistory,
+        },
+        { timeoutMs: 25 }
+      );
+      const elapsedMs = Date.now() - startedAt;
+      assert.equal(timedOutAudit.hasUnauditedDiscount, true);
+      assert.ok(
+        elapsedMs < 500,
+        `expected timeout-bounded audit (<500ms), got ${elapsedMs}ms`
+      );
     }
   }
 

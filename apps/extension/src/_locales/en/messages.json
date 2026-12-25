@@ -103,6 +103,9 @@
   "offerImplausiblyLow": {
     "message": "Suspiciously low price"
   },
+  "offerNonNew": {
+    "message": "Activated / Non-new"
+  },
   "offerCheapest": {
     "message": "Cheapest"
   },
@@ -415,6 +418,14 @@
       }
     }
   },
+  "merchantPricingRisk": {
+    "message": "Pricing risk: $SCORE$",
+    "placeholders": {
+      "score": {
+        "content": "$1"
+      }
+    }
+  },
   "merchantReviewRisk": {
     "message": "Review risk: $SCORE$",
     "placeholders": {
@@ -492,6 +503,9 @@
   },
   "merchantRiskPair": {
     "message": "Scam / review risk"
+  },
+  "merchantPricingRiskLabel": {
+    "message": "Pricing risk (Rate)"
   },
   "historyTitle": {
     "message": "Price History"
@@ -751,6 +765,23 @@
         "content": "$2"
       }
     }
+  },
+  "verdictLabel_non_new_listing": {
+    "message": "Activated / Non-new unit"
+  },
+  "verdictExplanation_non_new_listing": {
+    "message": "This listing shows signs of an already-activated or non-new unit ($CURRENT$), so it is not compared directly against the new-unit price floor (new-unit median: $MEDIAN$).",
+    "placeholders": {
+      "current": {
+        "content": "$1"
+      },
+      "median": {
+        "content": "$2"
+      }
+    }
+  },
+  "verdictExplanation_non_new_listing_no_market": {
+    "message": "This listing shows signs of an already-activated or non-new unit, so it is not compared directly against new-unit market prices."
   },
   "verdictLabel_insufficient_history": {
     "message": "Not enough price history"
@@ -1093,5 +1124,41 @@
   },
   "socialLinkNetworkError": {
     "message": "Could not reach Rate. Please try again."
+  },
+  "pricingReasonFakeSale": {
+    "message": "Elevated fake-sale ratio"
+  },
+  "pricingReasonFakeSalePct": {
+    "message": "Elevated fake-sale ratio ($PCT$)",
+    "placeholders": {
+      "pct": {
+        "content": "$1"
+      }
+    }
+  },
+  "pricingReasonBaitListing": {
+    "message": "High bait-price listing ratio"
+  },
+  "pricingReasonBaitListingPct": {
+    "message": "High bait-price listing ratio ($PCT$)",
+    "placeholders": {
+      "pct": {
+        "content": "$1"
+      }
+    }
+  },
+  "pricingReasonSeoBaitOos": {
+    "message": "Out-of-stock SEO bait-price pattern"
+  },
+  "pricingReasonSeoBaitOosPct": {
+    "message": "Out-of-stock SEO bait-price pattern ($PCT$)",
+    "placeholders": {
+      "pct": {
+        "content": "$1"
+      }
+    }
+  },
+  "pricingReasonLowStoreRating": {
+    "message": "Low store rating penalty"
   }
 }

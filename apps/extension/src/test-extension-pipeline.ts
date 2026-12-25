@@ -2034,10 +2034,45 @@ async function runTests() {
     },
   });
   assert.equal(mappedFallbackOffer.price_original, null);
-  assert.equal(mappedFallbackOffer.merchant.dosafe_risk_score, 15);
+  // Strict DOSafe provenance gate (#4817): without threat_source, neither
+  // merchants.risk_score nor metadata.dosafe_risk_score becomes DOSafe risk.
+  assert.equal(mappedFallbackOffer.merchant.dosafe_risk_score, null);
   assert.equal(mappedFallbackOffer.merchant.review_risk_score, 68);
   assert.equal(mappedFallbackOffer.merchant.risk_score, 68);
   assert.ok(mappedFallbackOffer.merchant.review_risk_breakdown !== null);
+
+  const mappedVerifiedFallbackOffer = mapOfferRowToMerchantOffer({
+    id: 'off-371-verified',
+    platform: 'shopee',
+    title: 'iPhone 16 Pro Max 256GB',
+    price_current: 28_990_000,
+    price_original: 32_990_000,
+    stock: 5,
+    rating_star: 4.9,
+    rating_count: 42,
+    url: 'https://shopee.vn/product/88201679/29512841920',
+    merchants: {
+      id: 'm-371-verified',
+      name: 'Verified Threat Shop',
+      platform: 'shopee',
+      is_official: false,
+      rating_star: 4.2,
+      follower_count: 120,
+      location: 'HN',
+      threat_source: 'dosafe_registry',
+      dosafe_risk_score: 15,
+      review_risk_score: 68,
+      metadata: {
+        pricing_risk_score: 32,
+        reason_codes: ['ELEVATED_FAKE_SALE_RATIO'],
+        fake_sale_ratio_pct: 53.3,
+      },
+    },
+  });
+  assert.equal(mappedVerifiedFallbackOffer.merchant.dosafe_risk_score, 15);
+  assert.equal(mappedVerifiedFallbackOffer.merchant.pricing_risk_score, 32);
+  assert.equal(mappedVerifiedFallbackOffer.merchant.review_risk_score, 68);
+  assert.equal(mappedVerifiedFallbackOffer.merchant.risk_score, 68);
 
   const mappedTrustViewOffer = mapTrustViewRowToMerchantOffer({
     id: 'off-tv-371',
@@ -4219,6 +4254,38 @@ async function runTests() {
     assert.deepEqual(offerMarks(offers[1]!), ['Giá thấp bất thường']);
     assert.deepEqual(offerMarks(offers[2]!), []);
 
+    // Activated / non-new offers (either flagged isNonNew or by title) must
+    // never win the Cheapest badge over a buyable new-unit offer (DOS/Rate#4818).
+    const mixedConditionOffers = [
+      offer('act-flagged', 18_000_000, { isNonNew: true }),
+      offer('act-title', 18_500_000, {
+        title:
+          '(kích t12) Điện thoại Samsung Galaxy S25 Ultra 12/256GB - Hàng Chính Hãng',
+      }),
+      offer('new-unit', 23_990_000, {
+        title: 'Samsung Galaxy S25 Ultra 12GB/256GB Chính Hãng',
+      }),
+    ];
+    assert.equal(cheapestBuyableOfferId(mixedConditionOffers), 'new-unit');
+    assert.deepEqual(
+      orderOffersForPanel(mixedConditionOffers).map((o) => o.id),
+      ['new-unit', 'act-flagged', 'act-title'],
+      'new-unit buyable offer must precede non-new offers in sidepanel order'
+    );
+    assert.deepEqual(offerMarks(mixedConditionOffers[0]!), [
+      'Máy kích hoạt / Không mới',
+    ]);
+    assert.deepEqual(offerMarks(mixedConditionOffers[1]!), [
+      'Máy kích hoạt / Không mới',
+    ]);
+    assert.equal(
+      cheapestBuyableOfferId([
+        mixedConditionOffers[0]!,
+        mixedConditionOffers[1]!,
+      ]),
+      null
+    );
+
     const html = renderOffersCardHtml(offers);
     assert.ok(html.includes('So Sánh Giá Các Gian Hàng (6)'));
     assert.ok(
@@ -5408,6 +5475,17 @@ async function runTests() {
       judge({ observedPrice: 20_000_000 }),
       judge({ observedPrice: 23_000_000 }),
       judge({ observedPrice: 21_200_000 }),
+      judge({
+        observedPrice: 18_000_000,
+        observedTitle:
+          '(kích t12) Điện thoại Samsung Galaxy S25 Ultra 12/256GB - Hàng Chính Hãng',
+      }),
+      judge({
+        observedPrice: 18_000_000,
+        offers: [],
+        observedTitle:
+          '(kích t12) Điện thoại Samsung Galaxy S25 Ultra 12/256GB - Hàng Chính Hãng',
+      }),
     ];
     const seenKeys = new Set<string>();
     for (const assessment of serverAssessments) {
@@ -5463,6 +5541,7 @@ async function runTests() {
     const above = serverAssessments[8]!;
     const fake = serverAssessments[6]!;
     const keyword = serverAssessments[1]!;
+    const nonNew = serverAssessments[10]!;
     try {
       useLocale('en');
       assert.deepEqual(verdictTexts(above), {
@@ -5476,6 +5555,11 @@ async function runTests() {
         verdictTexts(keyword).explanation,
         'The product title contains the accessory or part keyword "ốp lưng".'
       );
+      assert.deepEqual(verdictTexts(nonNew), {
+        label: 'Activated / Non-new unit',
+        explanation:
+          'This listing shows signs of an already-activated or non-new unit (18,000,000 ₫), so it is not compared directly against the new-unit price floor (new-unit median: 21,000,000 ₫).',
+      });
     } finally {
       globalWithChrome.chrome = previousChrome;
     }

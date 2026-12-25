@@ -14,6 +14,9 @@ export const merchantAuditMessages = {
   mdTrustLine: '- **Điểm tin cậy:** **{score}/100** ({label})',
   mdDosafeLineNoData: '- **Rủi ro lừa đảo (DOSafe):** chưa có dữ liệu',
   mdDosafeLine: '- **Rủi ro lừa đảo (DOSafe):** {score}/100',
+  mdPricingLine: '- **Rủi ro giá ảo (Rate):** {score}/100',
+  mdPricingLineWithReason: '- **Rủi ro giá ảo (Rate):** {score}/100 ({reason})',
+  mdPricingLineNoData: '- **Rủi ro giá ảo (Rate):** chưa có dữ liệu',
   mdSeedingLine: '- **Rủi ro đánh giá:** {score}/100',
   mdSeedingLineNoReviews:
     '- **Rủi ro đánh giá:** chưa đủ dữ liệu (chưa có đánh giá để phân tích)',

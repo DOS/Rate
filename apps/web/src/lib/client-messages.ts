@@ -752,6 +752,7 @@ export const MERCHANTS_DIRECTORY_CLIENT_KEYS: ReadonlySet<string> = new Set([
   'riskAll',
   'riskFilterLabel',
   'riskModerate',
+  'riskPricingLabel',
   'riskReviewLabel',
   'riskSafe',
   'riskScamLabel',

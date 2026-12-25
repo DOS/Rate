@@ -4,7 +4,11 @@ import {
   buildAlphanumericSearchVariants,
   sanitizeBoundedSearchText,
 } from '@/lib/alphanumeric-search';
-import { isOfferCurrent, isOfferUnavailable } from '@/lib/product-market-stats';
+import {
+  isOfferCurrent,
+  isOfferNonNew,
+  isOfferUnavailable,
+} from '@/lib/product-market-stats';
 import {
   MAX_VALID_VND_PRICE,
   getMasterProductCategorySlug,
@@ -3256,6 +3260,7 @@ function getPlausibleActiveOffers(
     if (
       isOfferUnavailable(offer) ||
       !isOfferCurrent(offer) ||
+      isOfferNonNew(offer) ||
       !hasValidPositiveOfferPrice(offer)
     ) {
       continue;

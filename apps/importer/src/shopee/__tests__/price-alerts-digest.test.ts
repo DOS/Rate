@@ -1244,3 +1244,88 @@ test('--apply skips Resend Audience unsubscribed contacts, fails closed on suppr
     },
   ]);
 });
+
+test('runPriceAlertsDigest excludes already-activated non-new listing titles from bestPrice and alerts (DOS/Rate#4818)', async () => {
+  const now = new Date('2026-12-25T05:00:00.000Z');
+  const catId = '11111111-1111-4111-8111-111111111111';
+  const masterId = '22222222-2222-4222-8222-222222222222';
+  const techLabId = '33333333-3333-4333-8333-333333333333';
+  const hoangHaId = '44444444-4444-4444-8444-444444444444';
+  const alertId = '55555555-5555-4555-8555-555555555555';
+
+  const db = createFakeDigestSupabase({
+    categories: [{ id: catId, slug: 'smartphones' }],
+    master_products: [
+      {
+        id: masterId,
+        slug: 'samsung-galaxy-s25-ultra-256gb',
+        name: 'Samsung Galaxy S25 Ultra 256GB',
+        status: 'published',
+        category_id: catId,
+        metadata: null,
+        specifications: null,
+      },
+    ],
+    merchants: [
+      {
+        id: techLabId,
+        name: 'tech_lab',
+        platform: 'shopee',
+        is_official: false,
+        archived_at: null,
+      },
+      {
+        id: hoangHaId,
+        name: 'Hoàng Hà Mobile',
+        platform: 'hoangha',
+        is_official: true,
+        archived_at: null,
+      },
+    ],
+    products: [
+      {
+        id: '66666666-6666-4666-8666-666666666666',
+        cluster_id: masterId,
+        merchant_id: techLabId,
+        platform: 'shopee',
+        title: '(kích t12) Điện thoại Samsung Galaxy S25 Ultra 12/256GB - Hàng Chính Hãng',
+        price_current: 18_000_000,
+        availability: 'in_stock',
+        stock: 5,
+        origin: 'crawl',
+      },
+      {
+        id: '77777777-7777-4777-8777-777777777777',
+        cluster_id: masterId,
+        merchant_id: hoangHaId,
+        platform: 'hoangha',
+        title: 'Samsung Galaxy S25 Ultra 12GB/256GB Chính Hãng',
+        price_current: 23_990_000,
+        availability: 'in_stock',
+        stock: 10,
+        origin: 'crawl',
+      },
+    ],
+    price_history: [],
+    price_alerts: [
+      {
+        id: alertId,
+        master_product_id: masterId,
+        subscriber_email: 'buyer@example.com',
+        target_price: 20_000_000,
+        locale: 'vi',
+        is_active: true,
+        last_triggered_at: null,
+        created_at: '2026-12-01T00:00:00.000Z',
+      },
+    ],
+  });
+
+  const summary = await runPriceAlertsDigest(db.supabase, { apply: false, now });
+  assert.equal(
+    summary.plannedAlerts,
+    0,
+    'activated 18M listing must not trigger a 20M price alert when cheapest new unit is 23.99M'
+  );
+  assert.equal(summary.skippedAboveTarget, 1);
+});

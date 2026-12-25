@@ -24,6 +24,7 @@ import {
 import { deviceImageSrcSet } from '@/lib/device-images';
 import {
   getCachedMerchantProfileById,
+  getCachedMerchantProfileOfferAudit,
   getCachedPopulatedCategorySlugs,
   getCrossPlatformDealRadar,
 } from '@/server/rate';
@@ -66,13 +67,26 @@ import { RouteUiIcon } from '@/components/elementary/RouteUiIcon';
 import { SpriteIcon } from '@/components/elementary/IconSprite';
 import { isPendingReview, sanitizeSellerReply } from '@/lib/review-display';
 import {
+  evaluateMerchantTrustBadge,
+  resolveMerchantProfileTrustSummary,
+  summarizeMerchantProfileOfferAudit,
+} from '@/lib/merchant-trust-badge';
+import {
   hasReviewRiskEvidence,
   knownDosafeRiskScore,
   merchantRiskTone,
   reviewRiskScoreOrNull,
   type MerchantRiskTone,
 } from '@/lib/merchant-risk-tone';
-import { isOfferUnavailable } from '@/lib/product-market-stats';
+import {
+  formatMerchantPricingRiskSummaryText,
+  resolveMerchantPricingRisk,
+} from '@/lib/merchant-pricing-risk';
+import {
+  isOfferCurrent,
+  isOfferNonNew,
+  isOfferUnavailable,
+} from '@/lib/product-market-stats';
 import ContentText from '@/components/elementary/ContentText';
 import { contentLang } from '@/lib/content-lang';
 import JsonLd from '@/components/seo/JsonLd';
@@ -777,19 +791,26 @@ export default async function MerchantProfilePage({
   // page writes (DOS/Rate#1344). The key is the merchant id from the URL,
   // cut short: any string reaches this page.
   const timing = startRenderTiming('merchant', id.slice(0, 64));
-  const [merchant, dealRadar, populatedCategorySlugs] = await Promise.all([
-    timing.time(
-      'merchant',
-      getCachedMerchantProfileById(id, {
-        window: { offset: 0, limit: MERCHANT_LISTINGS_PAGE_SIZE },
-      })
-    ),
-    timing.time(
-      'dealRadar',
-      getCrossPlatformDealRadar({ categorySlug: 'all', limit: 50 })
-    ),
-    timing.time('populatedCategories', getCachedPopulatedCategorySlugs()),
-  ]);
+  const [merchant, fullOfferAudit, dealRadar, populatedCategorySlugs] =
+    await Promise.all([
+      timing.time(
+        'merchant',
+        getCachedMerchantProfileById(id, {
+          window: { offset: 0, limit: MERCHANT_LISTINGS_PAGE_SIZE },
+        })
+      ),
+      typeof getCachedMerchantProfileOfferAudit === 'function'
+        ? timing.time(
+            'offerAudit',
+            getCachedMerchantProfileOfferAudit(id).catch(() => null)
+          )
+        : Promise.resolve(null),
+      timing.time(
+        'dealRadar',
+        getCrossPlatformDealRadar({ categorySlug: 'all', limit: 50 })
+      ),
+      timing.time('populatedCategories', getCachedPopulatedCategorySlugs()),
+    ]);
 
   if (!merchant) {
     timing.done();
@@ -836,27 +857,6 @@ export default async function MerchantProfilePage({
   ]);
   timing.done();
 
-  // A store with neither a DOSafe score nor analysed reviews has no trust
-  // score: a neutral "no data" tag, never "high trust" (DOS/Rate#1484).
-  const trustScore = normalizeMerchantTrustScore(merchant.trust_score);
-  const trustLevelLabel =
-    trustScore == null
-      ? t('trustNoData')
-      : trustScore >= 80
-        ? t('trustHigh')
-        : trustScore > 50
-          ? t('trustModerate')
-          : t('trustRisk');
-
-  const trustBadgeVariant: MerchantBadgeVariant =
-    trustScore == null
-      ? 's'
-      : trustScore >= 80
-        ? 'g'
-        : trustScore > 50
-          ? 'w'
-          : 'd';
-
   const brk = merchant.review_risk_breakdown;
   const baitSignal = mergeMerchantBaitSignals(
     merchant.bait_price_signal ?? EMPTY_MERCHANT_BAIT_SIGNAL,
@@ -885,9 +885,74 @@ export default async function MerchantProfilePage({
   const dosafeScore = resolveMerchantDosafeRiskScore(merchant);
   const scamTone: MerchantRiskTone | 'unknown' =
     dosafeScore == null ? 'unknown' : merchantRiskTone(dosafeScore);
+  const pricingRisk = resolveMerchantPricingRisk(merchant);
+  const pricingRiskScore = pricingRisk?.score ?? null;
+  const pricingRiskReason = formatMerchantPricingRiskSummaryText(
+    pricingRisk,
+    locale
+  );
+  const pricingTone: MerchantRiskTone | 'unknown' =
+    pricingRiskScore == null ? 'unknown' : merchantRiskTone(pricingRiskScore);
+  const pricingBadgeVariant: MerchantBadgeVariant =
+    pricingTone === 'unknown'
+      ? 's'
+      : pricingTone === 'good'
+        ? 'g'
+        : pricingTone === 'warn'
+          ? 'w'
+          : 'd';
   const reviewRiskScore = resolveMerchantReviewRiskScore(merchant);
   const reviewTone: MerchantRiskTone | 'unknown' =
     reviewRiskScore == null ? 'unknown' : merchantRiskTone(reviewRiskScore);
+
+  // A store with neither a DOSafe score nor analysed reviews has no trust
+  // score: a neutral "no data" tag, never "high trust" (DOS/Rate#1484).
+  // Verified-safe labels require passing evaluateMerchantTrustBadge checks
+  // (verified DOSafe provenance + pricing risk <= 20 + no active traps).
+  const trustScore = normalizeMerchantTrustScore(merchant.trust_score);
+  const offerAudit = fullOfferAudit
+    ? (() => {
+        const knownFakeCount = Math.max(
+          fullOfferAudit.fakeDiscountCount,
+          merchantFakeTraps.length
+        );
+        return {
+          activeOfferCount: fullOfferAudit.activeOfferCount,
+          activeFakeDiscountCount:
+            knownFakeCount > 0
+              ? knownFakeCount
+              : fullOfferAudit.hasUnauditedDiscount
+                ? null
+                : 0,
+        };
+      })()
+    : summarizeMerchantProfileOfferAudit({
+        listings: merchant.listings,
+        isCurrentOffer: isOfferCurrent,
+        isNonNewOffer: isOfferNonNew,
+        radarFakeTrapCount: merchantFakeTraps.length,
+      });
+  const trustBadge = evaluateMerchantTrustBadge({
+    dosafe_risk_score: dosafeScore,
+    dosafe_risk_known: dosafeScore !== null,
+    review_risk_score: reviewRiskScore,
+    review_risk_breakdown: brk,
+    pricing_risk_score: pricingRiskScore,
+    bait_price_signal: baitSignal,
+    risk_score: merchant.risk_score,
+    trust_score: trustScore,
+    is_official: merchant.is_official,
+    offerCount: offerAudit.activeOfferCount,
+    product_count: offerAudit.activeOfferCount,
+    activeFakeDiscountCount: offerAudit.activeFakeDiscountCount,
+  });
+  const trustSummary = resolveMerchantProfileTrustSummary({
+    trustScore,
+    trustBadge,
+    pricingRiskScore,
+  });
+  const trustLevelLabel = t(trustSummary.levelKey);
+  const trustBadgeVariant: MerchantBadgeVariant = trustSummary.badgeVariant;
 
   const scamBadgeVariant: MerchantBadgeVariant =
     scamTone === 'unknown'
@@ -1597,19 +1662,34 @@ export default async function MerchantProfilePage({
                     </h2>
                     <p className="text-fg-secondary!">{t('layer1Desc')}</p>
                   </div>
-                  <span
-                    data-slot="badge"
-                    data-v={scamBadgeVariant}
-                    data-testid="merchant-scam-badge"
-                    data-tone={scamTone}
-                    className={
-                      scamTone === 'bad' ? 'bg-status-bad-bg' : undefined
-                    }
-                  >
-                    {dosafeScore == null
-                      ? t('scamRiskBadgeNoData')
-                      : t('scamRiskBadge', { score: dosafeScore })}
-                  </span>
+                  <div className="flex flex-wrap items-center gap-[8px]">
+                    <span
+                      data-slot="badge"
+                      data-v={scamBadgeVariant}
+                      data-testid="merchant-scam-badge"
+                      data-tone={scamTone}
+                      className={
+                        scamTone === 'bad' ? 'bg-status-bad-bg' : undefined
+                      }
+                    >
+                      {dosafeScore == null
+                        ? t('scamRiskBadgeNoData')
+                        : t('scamRiskBadge', { score: dosafeScore })}
+                    </span>
+                    {pricingRiskScore != null && (
+                      <span
+                        data-slot="badge"
+                        data-v={pricingBadgeVariant}
+                        data-testid="merchant-pricing-badge"
+                        data-tone={pricingTone}
+                        className={
+                          pricingTone === 'bad' ? 'bg-status-bad-bg' : undefined
+                        }
+                      >
+                        {t('pricingRiskBadge', { score: pricingRiskScore })}
+                      </span>
+                    )}
+                  </div>
                 </header>
 
                 <dl className={styles.infoGrid}>
@@ -1636,6 +1716,27 @@ export default async function MerchantProfilePage({
                             : t('scamStatusAlert')}
                     </dd>
                   </div>
+                  {pricingRiskScore != null && (
+                    <div>
+                      <dt>{t('pricingStatusLabel')}</dt>
+                      <dd
+                        className={
+                          pricingTone === 'good'
+                            ? 'text-ink-success'
+                            : pricingTone === 'warn'
+                              ? 'text-ink-warning'
+                              : 'text-ink-danger'
+                        }
+                        data-testid="merchant-pricing-status"
+                      >
+                        {pricingRiskReason
+                          ? `${pricingRiskScore}/100 - ${pricingRiskReason}`
+                          : pricingTone === 'good'
+                            ? `${pricingRiskScore}/100 - ${t('pricingStatusClean')}`
+                            : `${pricingRiskScore}/100`}
+                      </dd>
+                    </div>
+                  )}
                   <div>
                     <dt>{t('entityVerificationLabel')}</dt>
                     <dd>
@@ -2265,6 +2366,8 @@ export default async function MerchantProfilePage({
                     trustScore={trustScore}
                     trustLevelLabel={trustLevelLabel}
                     dosafeRiskScore={dosafeScore}
+                    pricingRiskScore={pricingRiskScore}
+                    pricingRiskReason={pricingRiskReason}
                     reviewSeedingRiskScore={reviewRiskScore}
                     authenticReviews={brk.authentic_count}
                     totalReviews={brk.total_reviews}
