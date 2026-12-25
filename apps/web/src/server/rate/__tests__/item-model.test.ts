@@ -1143,8 +1143,12 @@ async function main() {
       },
     ],
   });
+  assert.equal(unpricedGroup['@type'], 'Product');
   assert.equal('image' in unpricedGroup, false);
   assert.equal('hasVariant' in unpricedGroup, false);
+  assert.equal('variesBy' in unpricedGroup, false);
+  assert.equal('productGroupID' in unpricedGroup, false);
+  assert.deepEqual(unpricedGroup.brand, { '@type': 'Brand', name: 'Apple' });
   assert.deepEqual(
     page.itemFromStats([
       { min_price: 24990000, max_price: 25990000, merchant_count: 2 },

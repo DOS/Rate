@@ -439,8 +439,12 @@ describe('item-page presentation guards', () => {
 
   it('guards buildItemProductGroupNode, buildCanonicalMasterHrefs, and canonicalizeMasterRouteHrefs', () => {
     const emptyNode = buildItemProductGroupNode(null as never);
-    assert.equal(emptyNode['@type'], 'ProductGroup');
+    assert.equal(emptyNode['@type'], 'Product');
     assert.equal(emptyNode.name, '');
+    assert.equal('brand' in emptyNode, false);
+    assert.equal('variesBy' in emptyNode, false);
+    assert.equal('productGroupID' in emptyNode, false);
+    assert.equal('hasVariant' in emptyNode, false);
 
     const watch = createHoleWatch();
     const sparseImages = new Array<string>(10_000_000);
