@@ -1410,6 +1410,12 @@ export async function ProductDetailView({
     ...inStockOffers.map((o) => o.observed_at),
     offerFallbackTimestamp,
   ]);
+  const groupOfferPriceValidUntil = computeOfferPriceValidUntil([
+    ...inStockOffers.map((o) => o.observed_at),
+    ...itemVariants.flatMap((v) => v.offers.map((o) => o.observed_at)),
+    offerFallbackTimestamp,
+    ...itemVariants.map((v) => v.product.updated_at),
+  ]);
   const verifiedJsonLdOffers =
     !isNonRetailEntity &&
     !isServiceEntity &&
@@ -1504,6 +1510,10 @@ export async function ProductDetailView({
                     ? (v.product.specifications as Record<string, unknown>)
                     : null,
               });
+              const variantPriceValidUntil = computeOfferPriceValidUntil([
+                ...v.offers.map((o) => o.observed_at),
+                v.product.updated_at,
+              ]);
               return {
                 variantKey: v.variant.variant_key,
                 label: localizeVariantLabel(
@@ -1513,6 +1523,9 @@ export async function ProductDetailView({
                 minPrice: stats.minPrice,
                 maxPrice: stats.maxPrice,
                 sellerCount: stats.sellerCount,
+                ...(variantPriceValidUntil
+                  ? { priceValidUntil: variantPriceValidUntil }
+                  : {}),
                 masterProductId: v.product.id,
                 ...(variantIdentifiers.mpn
                   ? { mpn: variantIdentifiers.mpn }
@@ -1524,6 +1537,12 @@ export async function ProductDetailView({
             categorySlug,
             ...(cleanCategoryLabel ? { category: cleanCategoryLabel } : {}),
             isPhysicalProduct,
+            ...((groupOfferPriceValidUntil ?? offerPriceValidUntil)
+              ? {
+                  priceValidUntil:
+                    groupOfferPriceValidUntil ?? offerPriceValidUntil,
+                }
+              : {}),
             ...(originJsonLdInput ? { originProfile: originJsonLdInput } : {}),
             ...(positiveNotes ? { positiveNotes } : {}),
             ...(negativeNotes ? { negativeNotes } : {}),
@@ -1596,8 +1615,6 @@ export async function ProductDetailView({
         ratingValue: entityJsonLdRatingValue,
         ratingCount: entityJsonLdRatingCount,
         itemRelations,
-        ...(positiveNotes ? { positiveNotes } : {}),
-        ...(negativeNotes ? { negativeNotes } : {}),
         ...(jsonLdReviews.length > 0 ? { review: jsonLdReviews } : {}),
       })
     : isOrganization
@@ -1634,8 +1651,6 @@ export async function ProductDetailView({
             ratingValue: entityJsonLdRatingValue,
             ratingCount: entityJsonLdRatingCount,
             itemRelations,
-            ...(positiveNotes ? { positiveNotes } : {}),
-            ...(negativeNotes ? { negativeNotes } : {}),
             ...(jsonLdReviews.length > 0 ? { review: jsonLdReviews } : {}),
           });
         })()
@@ -1675,8 +1690,6 @@ export async function ProductDetailView({
                 }
               : {}),
             ...(aggregateRating ? { aggregateRating } : {}),
-            ...(positiveNotes ? { positiveNotes } : {}),
-            ...(negativeNotes ? { negativeNotes } : {}),
             ...(jsonLdReviews.length > 0 ? { review: jsonLdReviews } : {}),
             ...buildItemRelationStructuredDataLinks({
               schemaType: 'Service',
@@ -2148,12 +2161,6 @@ export async function ProductDetailView({
     structuredDataEntityNode.description.trim()
       ? structuredDataEntityNode.description
       : productDescription;
-  const groupOfferPriceValidUntil = computeOfferPriceValidUntil([
-    ...inStockOffers.map((o) => o.observed_at),
-    ...itemVariants.flatMap((v) => v.offers.map((o) => o.observed_at)),
-    offerFallbackTimestamp,
-    ...itemVariants.map((v) => v.product.updated_at),
-  ]);
   const normalizedLocale = normalizeRateLocale(locale);
   const chainBranchesItemListNode =
     isChainEntity && chainBranches.branches.length > 0

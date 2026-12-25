@@ -2,11 +2,16 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { describe, it } from 'node:test';
 import { buildItemProductGroupNode } from '../item-page';
-import { buildPlaceStructuredData, type PlaceDetail } from '../place-details';
+import {
+  buildOrganizationStructuredData,
+  buildPlaceStructuredData,
+  type PlaceDetail,
+} from '../place-details';
 import {
   SITE_URL,
   buildProductDetailJsonLd,
   buildProductNotesItemList,
+  buildVerifiedReviewJsonLdNodes,
   serializeJsonLd,
 } from '../seo';
 
@@ -787,5 +792,150 @@ describe('JSON-LD Brand, variantless ProductGroup, and lodging starRating guards
       assert.equal('variesBy' in fallbackProduct, false);
       assert.equal('productGroupID' in fallbackProduct, false);
     }
+  });
+
+  it('enforces ProductGroup priceValidUntil parity and zero top-level positiveNotes/negativeNotes on non-Product entities (DOS/Rate#4939)', () => {
+    const futureValidUntil = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000)
+      .toISOString()
+      .slice(0, 10);
+    const pros = buildProductNotesItemList(['Fast charging', 'Crisp OLED']);
+    const cons = buildProductNotesItemList(['No charger in box']);
+    const reviewWithNotes = buildVerifiedReviewJsonLdNodes([
+      {
+        include_in_rating: true,
+        verdict: 'authentic',
+        author_name: 'Minh Nguyen',
+        rating_star: 5,
+        comment: 'Reliable service and transparent fees.',
+        writer_pros: ['Transparent fees'],
+        writer_cons: ['Peak-hour queue'],
+        created_at: '2026-11-20T09:00:00Z',
+      },
+    ]);
+
+    // 1. ProductGroup keeps priceValidUntil on every variant offer and keeps top-level positiveNotes/negativeNotes.
+    const productGroupNode = buildItemProductGroupNode({
+      itemKey: 'samsung:galaxy-s26',
+      name: 'Samsung Galaxy S26',
+      brand: 'Samsung',
+      canonicalUrl: `${SITE_URL}/smartphones/samsung-galaxy-s26`,
+      description: 'Flagship Android smartphone',
+      images: [`${SITE_URL}/img/s26.webp`],
+      categorySlug: 'smartphones',
+      priceValidUntil: futureValidUntil,
+      positiveNotes: pros,
+      negativeNotes: cons,
+      review: reviewWithNotes,
+      variants: [
+        {
+          variantKey: '256gb',
+          label: '256GB',
+          minPrice: 22_990_000,
+          maxPrice: 24_490_000,
+          sellerCount: 3,
+        },
+        {
+          variantKey: '512gb',
+          label: '512GB',
+          minPrice: 26_990_000,
+          maxPrice: 28_490_000,
+          sellerCount: 2,
+        },
+      ],
+    });
+    const productGroupVariants = productGroupNode.hasVariant as Array<{
+      offers: Record<string, unknown>;
+    }>;
+    assert.equal(productGroupVariants.length, 2);
+    for (const variant of productGroupVariants) {
+      assert.equal(variant.offers.priceValidUntil, futureValidUntil);
+    }
+    assert.ok(productGroupNode.positiveNotes);
+    assert.ok(productGroupNode.negativeNotes);
+
+    // 2. LocalBusiness subtypes never emit top-level positiveNotes/negativeNotes even if passed dynamically.
+    for (const categorySlug of [
+      'restaurants',
+      'cafes',
+      'hotels',
+      'dental-clinics',
+      'gyms',
+      'spas',
+    ]) {
+      const placeNode = buildPlaceStructuredData({
+        name: `Sample ${categorySlug}`,
+        categorySlug,
+        canonicalUrl: `${SITE_URL}/${categorySlug}/sample-place`,
+        placeDetail: makePlaceDetail(),
+        ratingValue: 4.6,
+        ratingCount: 12,
+        positiveNotes: pros,
+        negativeNotes: cons,
+        review: reviewWithNotes,
+      } as Parameters<typeof buildPlaceStructuredData>[0]);
+      assert.equal(
+        'positiveNotes' in placeNode,
+        false,
+        `${categorySlug}: top-level positiveNotes must be omitted`
+      );
+      assert.equal(
+        'negativeNotes' in placeNode,
+        false,
+        `${categorySlug}: top-level negativeNotes must be omitted`
+      );
+      const placeGraph = buildProductDetailJsonLd({
+        canonicalUrl: `${SITE_URL}/${categorySlug}/sample-place`,
+        locale: 'vi',
+        name: `Sample ${categorySlug}`,
+        entityNode: placeNode,
+      });
+      const graphEntity = placeGraph['@graph'].find(
+        (n) => (n as Record<string, unknown>)['@type'] === placeNode['@type']
+      ) as Record<string, unknown>;
+      assert.equal('positiveNotes' in graphEntity, false);
+      assert.equal('negativeNotes' in graphEntity, false);
+      assert.ok(Array.isArray(graphEntity.review));
+      assert.equal(
+        (graphEntity.aggregateRating as Record<string, unknown>).bestRating,
+        5
+      );
+    }
+
+    // 3. Organization and BankOrCreditUnion never emit top-level positiveNotes/negativeNotes.
+    for (const schemaType of ['Organization', 'BankOrCreditUnion'] as const) {
+      const orgNode = buildOrganizationStructuredData({
+        name: `Sample ${schemaType}`,
+        canonicalUrl: `${SITE_URL}/banks/sample-org`,
+        schemaType,
+        ratingValue: 4.3,
+        ratingCount: 18,
+        positiveNotes: pros,
+        negativeNotes: cons,
+        review: reviewWithNotes,
+      } as Parameters<typeof buildOrganizationStructuredData>[0]);
+      assert.equal('positiveNotes' in orgNode, false);
+      assert.equal('negativeNotes' in orgNode, false);
+      assert.ok(Array.isArray(orgNode.review));
+      assert.equal(
+        (orgNode.aggregateRating as Record<string, unknown>).bestRating,
+        5
+      );
+    }
+
+    // 4. Service branch in smartphones/[slug]/page.tsx omits top-level positiveNotes/negativeNotes.
+    const detailPageSource = readFileSync(
+      new URL(
+        '../../app/[locale]/smartphones/[slug]/page.tsx',
+        import.meta.url
+      ),
+      'utf8'
+    );
+    const serviceBranch = detailPageSource.match(
+      /isServiceEntity\s*\?\s*\{([\s\S]*?)\}\s*:\s*\(itemGroupNode/
+    );
+    assert.ok(serviceBranch, 'Service JSON-LD branch must exist');
+    assert.equal(serviceBranch[1]!.includes('positiveNotes'), false);
+    assert.equal(serviceBranch[1]!.includes('negativeNotes'), false);
+    assert.ok(serviceBranch[1]!.includes('review: jsonLdReviews'));
   });
 });

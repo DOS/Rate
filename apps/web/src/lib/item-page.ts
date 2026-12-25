@@ -51,6 +51,34 @@ const UNSAFE_KEYS: ReadonlySet<string> = new Set([
   'prototype',
 ]);
 const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
+const ISO_DATE_ONLY_RE = /^\d{4}-\d{2}-\d{2}$/;
+const HAS_CONTROL_CHAR_RE = /\p{Cc}/u;
+const HAS_LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+const ITEM_PRICE_VALID_MIN_MS = Date.UTC(2020, 0, 1);
+const ITEM_PRICE_VALID_MAX_LEAD_MS = 366 * 24 * 60 * 60 * 1000;
+
+function sanitizeItemPriceValidUntil(
+  raw: unknown,
+  nowMs: number = Date.now()
+): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  if (HAS_LONE_SURROGATE_RE.test(raw) || HAS_CONTROL_CHAR_RE.test(raw)) {
+    return undefined;
+  }
+  const trimmed = raw.trim();
+  if (!ISO_DATE_ONLY_RE.test(trimmed)) return undefined;
+  const safeNowMs = Number.isFinite(nowMs) ? nowMs : Date.now();
+  const ms = Date.parse(`${trimmed}T00:00:00.000Z`);
+  if (!Number.isFinite(ms)) return undefined;
+  if (ms < ITEM_PRICE_VALID_MIN_MS) return undefined;
+  if (ms > safeNowMs + ITEM_PRICE_VALID_MAX_LEAD_MS) return undefined;
+  // Reject non-existent calendar dates like 2026-02-31 that JS Date rolls over.
+  if (new Date(ms).toISOString().slice(0, 10) !== trimmed) return undefined;
+  const todayUtc = new Date(safeNowMs).toISOString().slice(0, 10);
+  if (trimmed < todayUtc) return undefined;
+  return trimmed;
+}
 
 function isDangerousRecordKey(key: string): boolean {
   return UNSAFE_KEYS.has(key);
@@ -846,6 +874,7 @@ export interface ItemJsonLdVariant {
   minPrice: number;
   maxPrice: number;
   sellerCount: number;
+  priceValidUntil?: string | null;
   images?: readonly ItemJsonLdImage[];
   masterProductId?: string | null;
   mpn?: string | null;
@@ -944,6 +973,7 @@ export function buildItemProductGroupNode(input: {
   categorySlug?: string | null;
   category?: string | null;
   isPhysicalProduct?: boolean;
+  priceValidUntil?: string | null;
   positiveNotes?: ProductNotesItemList | Record<string, unknown>;
   negativeNotes?: ProductNotesItemList | Record<string, unknown>;
   review?: readonly (VerifiedReviewJsonLdNode | Record<string, unknown>)[];
@@ -987,6 +1017,9 @@ export function buildItemProductGroupNode(input: {
   const countryOfOrigin =
     sanitizeCountryOfOriginNode(safeGetOwn(input, 'countryOfOrigin')) ??
     groupOriginFields.countryOfOrigin;
+  const groupPriceValidUntil = sanitizeItemPriceValidUntil(
+    safeGetOwn(input, 'priceValidUntil')
+  );
   const images = normalizeItemJsonLdImages(safeGetOwn(input, 'images'));
   const rawVariants = safeGetOwn(input, 'variants');
   const pricedVariants: Array<{
@@ -995,6 +1028,7 @@ export function buildItemProductGroupNode(input: {
     minPrice: number;
     maxPrice: number;
     sellerCount: number;
+    priceValidUntil?: string;
     variantImages: ItemJsonLdImage[];
     mpn?: string;
     gtin?: { readonly key: ProductGtinPropertyKey; readonly value: string };
@@ -1053,6 +1087,9 @@ export function buildItemProductGroupNode(input: {
         ? rawVariantMpn.trim()
         : undefined;
     const resolvedMpn = explicitMpn ?? variantOriginFields.mpn;
+    const variantPriceValidUntil =
+      sanitizeItemPriceValidUntil(safeGetOwn(v, 'priceValidUntil')) ??
+      groupPriceValidUntil;
     appendItem(pricedVariants, {
       variantKey,
       label,
@@ -1064,6 +1101,9 @@ export function buildItemProductGroupNode(input: {
       sellerCount: Number.isFinite(sellerCountRaw)
         ? Math.max(1, Math.floor(sellerCountRaw))
         : 1,
+      ...(variantPriceValidUntil
+        ? { priceValidUntil: variantPriceValidUntil }
+        : {}),
       variantImages,
       ...(resolvedMpn ? { mpn: resolvedMpn } : {}),
       ...(resolvedGtin ? { gtin: resolvedGtin } : {}),
@@ -1095,6 +1135,9 @@ export function buildItemProductGroupNode(input: {
         highPrice: entry.maxPrice,
         offerCount: entry.sellerCount,
         availability: 'https://schema.org/InStock',
+        ...(entry.priceValidUntil
+          ? { priceValidUntil: entry.priceValidUntil }
+          : {}),
         ...(isPhysicalProduct
           ? { itemCondition: 'https://schema.org/NewCondition' }
           : {}),
