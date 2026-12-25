@@ -17,6 +17,7 @@ import {
 import { createLogger } from '@/lib/logger';
 import { sanitizeVariantParam } from './item-model';
 import { isPlainRecord, safeIsArray } from '@/lib/client-guards';
+import { isRateDataUnavailableError } from '@/lib/isr-guards';
 
 const log = createLogger('server.item-api');
 
@@ -423,19 +424,58 @@ function normalizeVariantList(rawVariants: unknown): RateItemVariant[] {
   return normalized;
 }
 
+function readOwnHttpStatus(target: unknown): number | undefined {
+  let rawStatus: unknown;
+  if (isPlainRecord(target)) {
+    rawStatus = ownProp(target, 'status');
+  } else {
+    let isErr = false;
+    try {
+      isErr = target instanceof Error;
+    } catch {
+      isErr = false;
+    }
+    if (isErr) {
+      try {
+        rawStatus = Object.prototype.hasOwnProperty.call(target, 'status')
+          ? (target as unknown as Record<string, unknown>).status
+          : undefined;
+      } catch {
+        rawStatus = undefined;
+      }
+    }
+  }
+  return typeof rawStatus === 'number' && Number.isFinite(rawStatus)
+    ? rawStatus
+    : undefined;
+}
+
 function readDbResponse(raw: unknown): {
   data: unknown;
   error: unknown;
+  status: number | undefined;
   hasError: boolean;
 } {
   if (!isPlainRecord(raw)) {
-    return { data: null, error: null, hasError: false };
+    return {
+      data: null,
+      error: { message: 'Malformed database response envelope' },
+      status: undefined,
+      hasError: true,
+    };
   }
   const rawError = ownProp(raw, 'error');
-  const hasError = Boolean(rawError);
+  const status = readOwnHttpStatus(raw);
+  const isErrorless5xx = !rawError && status !== undefined && status >= 500;
+  const hasError = Boolean(rawError) || isErrorless5xx;
   return {
     data: ownProp(raw, 'data'),
-    error: hasError ? rawError : null,
+    error: rawError
+      ? rawError
+      : isErrorless5xx
+        ? { status, message: `HTTP ${status}` }
+        : null,
+    status,
     hasError,
   };
 }
@@ -959,16 +999,31 @@ export async function resolveListingItemContext(
   if (cleanPlatform) {
     query = query.eq('platform', cleanPlatform);
   }
-  const { data, error, hasError } = readDbResponse(await query.limit(10));
+  const { data, error, status, hasError } = readDbResponse(
+    await query.limit(10)
+  );
   if (hasError) {
     const details = readErrorDetails(error);
-    if (details.code && MISSING_SCHEMA_CODES.has(details.code)) {
+    const errStatus = readOwnHttpStatus(error);
+    const is5xx =
+      (errStatus !== undefined && errStatus >= 500) ||
+      (status !== undefined && status >= 500);
+    const normalizedCode = details.code?.trim().toUpperCase();
+    if (
+      !is5xx &&
+      !isRateDataUnavailableError(error) &&
+      normalizedCode &&
+      MISSING_SCHEMA_CODES.has(normalizedCode)
+    ) {
       log.warn('item model on but products.item_id is missing', {
         message: details.message,
       });
       return null;
     }
-    log.error('listing item lookup failed', { message: details.message });
+    log.error('listing item lookup failed', {
+      ...(status !== undefined ? { status } : {}),
+      message: details.message,
+    });
     throw new RateDataUnavailableError('products', details);
   }
 
