@@ -211,6 +211,38 @@
   "notFoundSearch": {
     "message": "Tìm trên Rate"
   },
+  "notFoundSnapshotTitle": {
+    "message": "Thông tin nhanh trên trang"
+  },
+  "notFoundSnapshotPrice": {
+    "message": "Giá trên trang"
+  },
+  "notFoundSnapshotRating": {
+    "message": "Đánh giá trên trang"
+  },
+  "notFoundSnapshotReviews": {
+    "message": "$COUNT$ đánh giá",
+    "placeholders": {
+      "count": {
+        "content": "$1"
+      }
+    }
+  },
+  "notFoundSnapshotVariant": {
+    "message": "Phiên bản"
+  },
+  "notFoundSnapshotStock": {
+    "message": "Tình trạng"
+  },
+  "notFoundStockInStock": {
+    "message": "Còn hàng"
+  },
+  "notFoundStockLowStock": {
+    "message": "Sắp hết hàng"
+  },
+  "notFoundStockOutOfStock": {
+    "message": "Hết hàng"
+  },
   "lookupErrorTitle": {
     "message": "Chưa tra cứu được"
   },

@@ -211,6 +211,38 @@
   "notFoundSearch": {
     "message": "Search on Rate"
   },
+  "notFoundSnapshotTitle": {
+    "message": "On-page quick snapshot"
+  },
+  "notFoundSnapshotPrice": {
+    "message": "On-page price"
+  },
+  "notFoundSnapshotRating": {
+    "message": "On-page rating"
+  },
+  "notFoundSnapshotReviews": {
+    "message": "$COUNT$ reviews",
+    "placeholders": {
+      "count": {
+        "content": "$1"
+      }
+    }
+  },
+  "notFoundSnapshotVariant": {
+    "message": "Variant"
+  },
+  "notFoundSnapshotStock": {
+    "message": "Availability"
+  },
+  "notFoundStockInStock": {
+    "message": "In stock"
+  },
+  "notFoundStockLowStock": {
+    "message": "Low stock"
+  },
+  "notFoundStockOutOfStock": {
+    "message": "Out of stock"
+  },
   "lookupErrorTitle": {
     "message": "Lookup failed"
   },
