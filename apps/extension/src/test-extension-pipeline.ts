@@ -25696,7 +25696,210 @@ async function runTests() {
       'must omit snapshot for accessory pages'
     );
 
-    // 7. Version parity 2.1.0 across manifest.json, package.json & CHROMEWEBSTORE.md
+    // 7. Regression tests for SPA stale product_id, cross-product isolation, SKU precedence & priority paths
+    // 7a. Stale SSR product_id mismatch falls back to live DOM
+    const staleSsrDoc = makeMockTiktokDoc({
+      scriptsById: {
+        __UNIVERSAL_DATA_FOR_REHYDRATION__: JSON.stringify({
+          __DEFAULT_SCOPE__: {
+            'webapp.pdp': {
+              product_info: {
+                product_id: '1111111111111',
+                product_base: {
+                  title: 'Old Product From Previous Navigation',
+                  price_info: { real_price: '10.000.000₫' },
+                },
+              },
+            },
+          },
+        }),
+      },
+      selectors: {
+        '[data-e2e="pdp-title"]': [{ textContent: 'New Live DOM Product' }],
+        '[data-e2e="pdp-price"]': [{ textContent: '22.500.000₫' }],
+      },
+    });
+    const staleSignal = extractProductSignalFromDom(
+      staleSsrDoc,
+      'https://shop.tiktok.com/view/product/2222222222222'
+    );
+    assert.ok(staleSignal);
+    assert.equal(staleSignal.title, 'New Live DOM Product');
+    assert.equal(staleSignal.price, 22_500_000);
+
+    // 7b. Undiscounted, unrated main product + discounted, rated recommendation card
+    const recBleedDoc = makeMockTiktokDoc({
+      scriptsById: {
+        __UNIVERSAL_DATA_FOR_REHYDRATION__: JSON.stringify({
+          __DEFAULT_SCOPE__: {
+            'webapp.pdp': {
+              product_info: {
+                product_id: '3333333333333',
+                product_base: {
+                  title: 'Main Undiscounted Phone 256GB',
+                  price_info: { real_price: '19.990.000₫' },
+                },
+              },
+              recommendations: [
+                {
+                  product_info: {
+                    product_id: '4444444444444',
+                    product_base: {
+                      title: 'Recommended Discounted Phone',
+                      price_info: {
+                        real_price: '12.000.000₫',
+                        original_price: '25.000.000₫',
+                      },
+                    },
+                    product_rating: 4.9,
+                    review_count: 999,
+                    stock: 50,
+                  },
+                },
+              ],
+            },
+          },
+        }),
+      },
+    });
+    const recSignal = extractProductSignalFromDom(
+      recBleedDoc,
+      'https://shop.tiktok.com/view/product/3333333333333'
+    );
+    assert.ok(recSignal);
+    assert.equal(recSignal.title, 'Main Undiscounted Phone 256GB');
+    assert.equal(recSignal.price, 19_990_000);
+    assert.equal(recSignal.originalPrice, null);
+    assert.equal(recSignal.ratingStar, null);
+    assert.equal(recSignal.ratingCount, null);
+
+    // 7c. Selected SKU overrides product-level aggregate stock & price, and matches live DOM variant
+    const multiSkuDoc = makeMockTiktokDoc({
+      scriptsById: {
+        __UNIVERSAL_DATA_FOR_REHYDRATION__: JSON.stringify({
+          __DEFAULT_SCOPE__: {
+            'webapp.pdp': {
+              product_info: {
+                product_id: '5555555555555',
+                product_base: {
+                  title: 'iPhone 16 Pro Max VN/A',
+                  sales_price: { minimum_amount: '28990000' },
+                },
+                stock: 25,
+                skus: [
+                  {
+                    sku_id: 'sku-256',
+                    is_default: true,
+                    price: { real_price: '28.990.000₫' },
+                    stock: 20,
+                    sale_props: [{ prop_value: '256GB' }],
+                  },
+                  {
+                    sku_id: 'sku-512',
+                    price: { real_price: '34.990.000₫' },
+                    stock: 0,
+                    sale_props: [{ prop_value: '512GB' }],
+                  },
+                ],
+              },
+            },
+          },
+        }),
+      },
+      selectors: {
+        '[data-e2e="pdp-sku-item"][aria-selected="true"]': [
+          { textContent: '512GB' },
+        ],
+      },
+    });
+    const multiSkuSignal = extractProductSignalFromDom(
+      multiSkuDoc,
+      'https://shop.tiktok.com/view/product/5555555555555'
+    );
+    assert.ok(multiSkuSignal);
+    assert.equal(multiSkuSignal.selectedVariant, '512GB');
+    assert.equal(multiSkuSignal.skuId, 'sku-512');
+    assert.equal(multiSkuSignal.price, 34_990_000);
+    assert.equal(multiSkuSignal.stockState, 'out_of_stock');
+    assert.equal(multiSkuSignal.stockQty, 0);
+
+    // 7d. DOM variant does not match any SKU -> withholds default SKU price so live DOM pdp-price wins
+    const unmatchedVariantDoc = makeMockTiktokDoc({
+      scriptsById: {
+        __UNIVERSAL_DATA_FOR_REHYDRATION__: JSON.stringify({
+          __DEFAULT_SCOPE__: {
+            'webapp.pdp': {
+              product_info: {
+                product_id: '6666666666666',
+                product_base: {
+                  title: 'iPhone 16 Pro Max VN/A',
+                  sales_price: { minimum_amount: '28990000' },
+                },
+                skus: [
+                  {
+                    sku_id: 'sku-256',
+                    is_default: true,
+                    price: { real_price: '28.990.000₫' },
+                    stock: 20,
+                    sale_props: [{ prop_value: '256GB' }],
+                  },
+                  {
+                    sku_id: 'sku-512',
+                    price: { real_price: '34.990.000₫' },
+                    stock: 5,
+                    sale_props: [{ prop_value: '512GB' }],
+                  },
+                ],
+              },
+            },
+          },
+        }),
+      },
+      selectors: {
+        '[data-e2e="pdp-sku-item"][aria-selected="true"]': [
+          { textContent: '1TB' },
+        ],
+        '[data-e2e="pdp-price"]': [{ textContent: '41.990.000₫' }],
+      },
+    });
+    const unmatchedVariantSignal = extractProductSignalFromDom(
+      unmatchedVariantDoc,
+      'https://shop.tiktok.com/view/product/6666666666666'
+    );
+    assert.ok(unmatchedVariantSignal);
+    assert.equal(unmatchedVariantSignal.price, 41_990_000);
+    assert.equal(unmatchedVariantSignal.skuId, null);
+
+    // 7e. Priority path succeeds even when > 500 app-context objects precede __DEFAULT_SCOPE__['webapp.pdp']
+    const largeAppContext: Record<string, { v: number }> = {};
+    for (let i = 0; i < 600; i += 1) {
+      largeAppContext[`k${i}`] = { v: i };
+    }
+    const priorityPathDoc = makeMockTiktokDoc({
+      scriptsById: {
+        __UNIVERSAL_DATA_FOR_REHYDRATION__: JSON.stringify({
+          appContext: largeAppContext,
+          __DEFAULT_SCOPE__: {
+            'webapp.pdp': {
+              product_info: {
+                product_id: '7777777777777',
+                product_base: {
+                  title: 'Samsung Galaxy S25 256GB',
+                  price_info: { real_price: '21.990.000₫' },
+                },
+              },
+            },
+          },
+        }),
+      },
+    });
+    const priorityData = extractTiktokRehydrationData(priorityPathDoc, {
+      expectedItemId: '7777777777777',
+    });
+    assert.equal(priorityData.title, 'Samsung Galaxy S25 256GB');
+    assert.equal(priorityData.price, 21_990_000);
+
+    // 8. Version parity 2.1.0 across manifest.json, package.json & CHROMEWEBSTORE.md
     const manifestV21 = JSON.parse(
       fs.readFileSync(path.resolve(__dirname, '../manifest.json'), 'utf8')
     ) as { version: string };
