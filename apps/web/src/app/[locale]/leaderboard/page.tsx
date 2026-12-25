@@ -20,6 +20,7 @@ import { createLogger } from '@/lib/logger';
 import {
   isBuildOrUnconfiguredRateEnv,
   isMissingSchemaTableError,
+  isRateDataUnavailableError,
   shouldRethrowRuntimeRateDataError,
   toRuntimeRateDataUnavailableError,
 } from '@/lib/isr-guards';
@@ -105,7 +106,32 @@ function readOwnErrorCode(error: unknown): string {
   return '';
 }
 
+function readOwnErrorStatus(error: unknown): number {
+  if (!error || typeof error !== 'object') return 0;
+  try {
+    if (Object.prototype.hasOwnProperty.call(error, 'status')) {
+      const rawStatus = (error as { status?: unknown }).status;
+      return typeof rawStatus === 'number' &&
+        Number.isFinite(rawStatus) &&
+        rawStatus > 0
+        ? rawStatus
+        : 0;
+    }
+  } catch {
+    return 0;
+  }
+  return 0;
+}
+
+function isMissingLeaderboardTableError(error: unknown): boolean {
+  if (isRateDataUnavailableError(error)) return false;
+  if (readOwnErrorStatus(error) >= 500) return false;
+  return isMissingSchemaTableError(error);
+}
+
 function isMissingLeaderboardRpcError(error: unknown): boolean {
+  if (isRateDataUnavailableError(error)) return false;
+  if (readOwnErrorStatus(error) >= 500) return false;
   if (isMissingSchemaTableError(error)) return true;
   const code = readOwnErrorCode(error);
   return code === '42883' || code === 'PGRST202' || code === '42501';
@@ -140,7 +166,7 @@ export default async function LeaderboardPage({ params }: PageProps) {
             }))
         ).catch((err) => {
           if (
-            !isMissingSchemaTableError(err) &&
+            !isMissingLeaderboardTableError(err) &&
             shouldRethrowRuntimeRateDataError(err)
           ) {
             throw toRuntimeRateDataUnavailableError(
@@ -163,7 +189,7 @@ export default async function LeaderboardPage({ params }: PageProps) {
         }))
     ).catch((err) => {
       if (
-        !isMissingSchemaTableError(err) &&
+        !isMissingLeaderboardTableError(err) &&
         shouldRethrowRuntimeRateDataError(err)
       ) {
         throw toRuntimeRateDataUnavailableError(

@@ -2163,6 +2163,115 @@ function main() {
     detailPageSrc,
     /'@type':\s*'Product'[\s\S]*?category:\s*cleanCategoryLabel[\s\S]*?priceValidUntil:\s*offerPriceValidUntil[\s\S]*?positiveNotes[\s\S]*?negativeNotes/
   );
+
+  // DOS/Rate#4952: buildProductDetailJsonLd defensively strips top-level
+  // positiveNotes/negativeNotes on non-Product/ProductGroup entity nodes while
+  // preserving nested review notes and Product/ProductGroup top-level notes.
+  const samplePositiveNotes = buildProductNotesItemList(['Fast checkout']);
+  const sampleNegativeNotes = buildProductNotesItemList(['Busy weekends']);
+  const sampleReviewWithNotes = [
+    {
+      '@type': 'Review',
+      author: { '@type': 'Person', name: 'Verified Reviewer' },
+      reviewRating: {
+        '@type': 'Rating',
+        ratingValue: 4.5,
+        bestRating: 5,
+        worstRating: 1,
+      },
+      reviewBody: 'Solid experience overall.',
+      positiveNotes: samplePositiveNotes,
+      negativeNotes: sampleNegativeNotes,
+    },
+  ];
+  for (const nonProductType of [
+    'LocalBusiness',
+    'Organization',
+    'BankOrCreditUnion',
+    'Service',
+  ] as const) {
+    const nonProductGraph = buildProductDetailJsonLd({
+      canonicalUrl: `https://rate.vn/services/test-${nonProductType.toLowerCase()}`,
+      locale: 'en',
+      name: `Test ${nonProductType}`,
+      entityNode: {
+        '@type': nonProductType,
+        name: `Test ${nonProductType}`,
+        url: `https://rate.vn/services/test-${nonProductType.toLowerCase()}`,
+        positiveNotes: samplePositiveNotes,
+        negativeNotes: sampleNegativeNotes,
+        review: sampleReviewWithNotes,
+      },
+    });
+    const nonProductEntity = nonProductGraph['@graph'].find(
+      (n) => (n as Record<string, unknown>)['@type'] === nonProductType
+    ) as Record<string, unknown>;
+    assert.ok(nonProductEntity, `expected ${nonProductType} entity node`);
+    assert.equal(
+      Object.prototype.hasOwnProperty.call(nonProductEntity, 'positiveNotes'),
+      false,
+      `${nonProductType} must strip top-level positiveNotes (#4952)`
+    );
+    assert.equal(
+      Object.prototype.hasOwnProperty.call(nonProductEntity, 'negativeNotes'),
+      false,
+      `${nonProductType} must strip top-level negativeNotes (#4952)`
+    );
+    const preservedReviews = nonProductEntity.review as Array<
+      Record<string, unknown>
+    >;
+    assert.equal(preservedReviews.length, 1);
+    assert.deepEqual(preservedReviews[0]!.positiveNotes, samplePositiveNotes);
+    assert.deepEqual(preservedReviews[0]!.negativeNotes, sampleNegativeNotes);
+  }
+
+  // Product and ProductGroup (including variantless ProductGroup downgraded to Product)
+  // retain top-level positiveNotes and negativeNotes.
+  for (const retailEntity of [
+    {
+      '@type': 'Product',
+      expectedType: 'Product',
+      name: 'Test Retail Product',
+      positiveNotes: samplePositiveNotes,
+      negativeNotes: sampleNegativeNotes,
+    },
+    {
+      '@type': 'ProductGroup',
+      expectedType: 'ProductGroup',
+      name: 'Test Retail Group',
+      hasVariant: [
+        {
+          '@type': 'Product',
+          name: 'Test Retail Group 256GB',
+          url: 'https://rate.vn/smartphones/test-retail-group-256gb',
+        },
+      ],
+      positiveNotes: samplePositiveNotes,
+      negativeNotes: sampleNegativeNotes,
+    },
+    {
+      '@type': 'ProductGroup',
+      expectedType: 'Product',
+      name: 'Variantless Group Downgraded To Product',
+      hasVariant: [],
+      positiveNotes: samplePositiveNotes,
+      negativeNotes: sampleNegativeNotes,
+    },
+  ]) {
+    const { expectedType, ...entityNodeInput } = retailEntity;
+    const retailGraph = buildProductDetailJsonLd({
+      canonicalUrl: 'https://rate.vn/smartphones/test-retail',
+      locale: 'en',
+      name: retailEntity.name,
+      entityNode: entityNodeInput,
+    });
+    const retailNode = retailGraph['@graph'].find(
+      (n) => (n as Record<string, unknown>)['@type'] === expectedType
+    ) as Record<string, unknown>;
+    assert.ok(retailNode, `expected ${expectedType} entity node`);
+    assert.deepEqual(retailNode.positiveNotes, samplePositiveNotes);
+    assert.deepEqual(retailNode.negativeNotes, sampleNegativeNotes);
+  }
   // DOS/Rate#3870: buyer-primary precedence with strict 5-star expert JSON-LD fallback.
   assert.match(
     detailPageSrc,

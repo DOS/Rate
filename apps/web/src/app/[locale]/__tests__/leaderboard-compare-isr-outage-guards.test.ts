@@ -362,18 +362,82 @@ describe('DOS/Rate#4925: server helpers status & backwards compatibility', () =>
         status: 500,
         error: { message: 'Internal Server Error' },
       },
+      // DOS/Rate#4952: HTTP 5xx must take precedence over misleading missing-RPC codes.
+      {
+        data: null,
+        status: 503,
+        error: {
+          code: '42883',
+          message:
+            'function rate.get_most_viewed_categories(integer, integer) does not exist',
+        },
+      },
+      {
+        data: null,
+        status: 503,
+        error: {
+          code: 'PGRST202',
+          status: 404,
+          message: 'Could not find the function in schema cache',
+        },
+      },
+      {
+        data: null,
+        status: 500,
+        error: {
+          code: '42501',
+          message: 'permission denied for function get_most_viewed_categories',
+        },
+      },
+      {
+        data: null,
+        status: 502,
+        error: {
+          code: 'PGRST205',
+          message: 'Could not find the table in schema cache',
+        },
+      },
+      // DOS/Rate#4952: error-less HTTP >= 500 envelopes must fail closed instead of caching {}.
+      {
+        data: [],
+        status: 503,
+        error: null,
+      },
+      {
+        data: [{ category_slug: 'smartphones', total_views: 100 }],
+        status: 503,
+        error: null,
+      },
+      {
+        data: null,
+        status: 500,
+        error: null,
+      },
     ]) {
-      const degradedEnvelope = await getLeaderboardCategoryViewCountsWithStatus(
-        {
-          client: {
-            rpc: async () => envelope5xx,
-          },
-        }
-      );
-      assert.deepEqual(
-        degradedEnvelope,
-        { counts: {}, degraded: true },
-        `expected degraded: true for 5xx envelope ${JSON.stringify(envelope5xx)}`
+      const warnCalls: string[] = [];
+      const origError = console.error;
+      console.error = (...args: unknown[]) => {
+        warnCalls.push(args.map((arg) => String(arg)).join(' '));
+      };
+      try {
+        const degradedEnvelope =
+          await getLeaderboardCategoryViewCountsWithStatus({
+            client: {
+              rpc: async () => envelope5xx,
+            },
+          });
+        assert.deepEqual(
+          degradedEnvelope,
+          { counts: {}, degraded: true },
+          `expected degraded: true for 5xx envelope ${JSON.stringify(envelope5xx)}`
+        );
+      } finally {
+        console.error = origError;
+      }
+      assert.equal(
+        warnCalls.filter((line) => line.includes('42501')).length,
+        0,
+        '5xx response with misleading 42501 code must fail closed without fail-open warn'
       );
     }
 
@@ -394,6 +458,33 @@ describe('DOS/Rate#4925: server helpers status & backwards compatibility', () =>
         message:
           'column "total_views" of relation "item_view_daily" does not exist',
       },
+      // DOS/Rate#4952: 5xx on error object takes precedence over missing-RPC/table codes.
+      {
+        code: '42883',
+        status: 503,
+        message: 'function rate.get_most_viewed_categories does not exist',
+      },
+      {
+        code: 'PGRST202',
+        status: 500,
+        message: 'Could not find the function in schema cache',
+      },
+      {
+        code: '42501',
+        status: 503,
+        message: 'permission denied for function get_most_viewed_categories',
+      },
+      {
+        code: '42P01',
+        status: 504,
+        message: 'relation "rate.item_view_daily" does not exist',
+      },
+      Object.assign(
+        new RateDataUnavailableError('leaderboard category view counts', {
+          message: 'function rate.get_most_viewed_categories does not exist',
+        }),
+        { code: '42883', status: 404 }
+      ),
       {
         status: 500,
         message:
@@ -412,6 +503,19 @@ describe('DOS/Rate#4925: server helpers status & backwards compatibility', () =>
         { counts: {}, degraded: true },
         `expected degraded: true for transient RPC error ${JSON.stringify(transientErr)}`
       );
+      const rejectedDegradedRes =
+        await getLeaderboardCategoryViewCountsWithStatus({
+          client: {
+            rpc: async () => {
+              throw transientErr;
+            },
+          },
+        });
+      assert.deepEqual(
+        rejectedDegradedRes,
+        { counts: {}, degraded: true },
+        `expected degraded: true for rejected transient RPC error ${JSON.stringify(transientErr)}`
+      );
       assert.deepEqual(
         await getLeaderboardCategoryViewCounts({
           client: {
@@ -422,15 +526,31 @@ describe('DOS/Rate#4925: server helpers status & backwards compatibility', () =>
       );
     }
 
-    // Malformed non-array data and missing/null client -> degraded: true
-    assert.deepEqual(
-      await getLeaderboardCategoryViewCountsWithStatus({
-        client: {
-          rpc: async () => ({ data: { unexpected: true }, error: null }),
-        },
-      }),
-      { counts: {}, degraded: true }
-    );
+    // Malformed non-record envelopes, non-array data, and missing/null client -> degraded: true (DOS/Rate#4952)
+    for (const malformedEnvelope of [
+      null,
+      undefined,
+      '503 Service Unavailable',
+      503,
+      [],
+      Object.assign([], { data: [] }),
+      new Date(),
+      { data: { unexpected: true }, error: null },
+    ]) {
+      assert.deepEqual(
+        await getLeaderboardCategoryViewCountsWithStatus({
+          client: {
+            rpc: async () =>
+              malformedEnvelope as unknown as {
+                data?: unknown;
+                error?: unknown;
+              },
+          },
+        }),
+        { counts: {}, degraded: true },
+        `expected degraded: true for malformed RPC envelope ${String(malformedEnvelope)}`
+      );
+    }
     assert.deepEqual(
       await getLeaderboardCategoryViewCountsWithStatus({ client: null }),
       { counts: {}, degraded: true }
@@ -488,7 +608,8 @@ describe('DOS/Rate#4925: server helpers status & backwards compatibility', () =>
     const origFetch = globalThis.fetch;
 
     const dataCache = new Map<string, unknown>();
-    let rpcMode: 'timeout' | 'missing' | 'ok' = 'timeout';
+    let rpcMode: 'timeout' | '503_code' | '503_empty_ok' | 'missing' | 'ok' =
+      'timeout';
     let fetchCalls = 0;
 
     globalThis.fetch = (async (input: RequestInfo | URL) => {
@@ -508,6 +629,21 @@ describe('DOS/Rate#4925: server helpers status & backwards compatibility', () =>
             }),
             { status: 500, headers: { 'content-type': 'application/json' } }
           );
+        }
+        if (rpcMode === '503_code') {
+          return new Response(
+            JSON.stringify({
+              code: 'PGRST202',
+              message: 'Could not find the function in schema cache',
+            }),
+            { status: 503, headers: { 'content-type': 'application/json' } }
+          );
+        }
+        if (rpcMode === '503_empty_ok') {
+          return new Response(JSON.stringify([]), {
+            status: 503,
+            headers: { 'content-type': 'application/json' },
+          });
         }
         if (rpcMode === 'missing') {
           return new Response(
@@ -575,6 +711,22 @@ describe('DOS/Rate#4925: server helpers status & backwards compatibility', () =>
           0,
           'transient outage must not poison Data Cache'
         );
+
+        // 1b. HTTP 503 with misleading PGRST202 code or empty JSON body -> degraded: true and Data Cache stays empty (DOS/Rate#4952)
+        for (const mode of ['503_code', '503_empty_ok'] as const) {
+          rpcMode = mode;
+          const res503 =
+            await freshRowsMod.getLeaderboardCategoryViewCountsWithStatus({
+              days: 30,
+              limit: 20,
+            });
+          assert.deepEqual(
+            res503,
+            { counts: {}, degraded: true },
+            `expected degraded: true for ${mode}`
+          );
+          assert.equal(dataCache.size, 0, `${mode} must not poison Data Cache`);
+        }
 
         // 2. Missing RPC -> degraded: false and Data Cache stays empty
         rpcMode = 'missing';
@@ -1140,6 +1292,96 @@ describe('DOS/Rate#4925: /leaderboard and /compare/[versus] ISR outage guards', 
           () =>
             LeaderboardMod.default({
               params: Promise.resolve({ locale: 'vi' }),
+            }),
+          isRateUnavailable
+        );
+
+        // 4b. DOS/Rate#4952: HTTP 5xx or RateDataUnavailableError with misleading missing-RPC/table codes must fail closed
+        for (const outageErr of [
+          Object.assign(new Error('Service Unavailable'), {
+            code: '42883',
+            status: 503,
+          }),
+          Object.assign(new Error('Internal Server Error'), {
+            code: 'PGRST202',
+            status: 500,
+          }),
+          Object.assign(new Error('Service Unavailable'), {
+            code: '42501',
+            status: 503,
+          }),
+          Object.assign(new Error('Bad Gateway'), {
+            code: 'PGRST205',
+            status: 502,
+          }),
+          Object.assign(
+            new RateDataUnavailableError('leaderboard category view counts', {
+              message:
+                'function rate.get_most_viewed_categories does not exist',
+            }),
+            { code: '42883', status: 404 }
+          ),
+        ]) {
+          resetPageMocks();
+          leaderboardViewCountsWithStatusFn = async () => {
+            throw outageErr;
+          };
+          const warnCalls: string[] = [];
+          const origError = console.error;
+          console.error = (...args: unknown[]) => {
+            warnCalls.push(args.map((arg) => String(arg)).join(' '));
+          };
+          try {
+            await assert.rejects(
+              () =>
+                LeaderboardMod.default({
+                  params: Promise.resolve({ locale: 'vi' }),
+                }),
+              isRateUnavailable,
+              'expected /leaderboard to fail closed on 5xx/RateDataUnavailableError even with missing-RPC code'
+            );
+          } finally {
+            console.error = origError;
+          }
+          assert.equal(
+            warnCalls.filter((line) => line.includes('42501')).length,
+            0,
+            '/leaderboard must not log 42501 fail-open warning on HTTP 5xx'
+          );
+        }
+
+        // 5xx or RateDataUnavailableError with misleading missing-table code on products/filtered counts must also fail closed
+        resetPageMocks();
+        leaderboardCategoryProductsWithStatusFn = async (slug) => {
+          if (slug === 'smartphones') {
+            throw Object.assign(new Error('Service Unavailable'), {
+              code: 'PGRST205',
+              status: 503,
+            });
+          }
+          return { rows: [], degraded: false };
+        };
+        await assert.rejects(
+          () =>
+            LeaderboardMod.default({
+              params: Promise.resolve({ locale: 'vi' }),
+            }),
+          isRateUnavailable
+        );
+
+        resetPageMocks();
+        leaderboardFilteredCountsWithStatusFn = async () => {
+          throw Object.assign(
+            new RateDataUnavailableError('leaderboard filtered review counts', {
+              message: 'relation "rate.reviews" does not exist',
+            }),
+            { code: '42P01' }
+          );
+        };
+        await assert.rejects(
+          () =>
+            LeaderboardMod.default({
+              params: Promise.resolve({ locale: 'en' }),
             }),
           isRateUnavailable
         );

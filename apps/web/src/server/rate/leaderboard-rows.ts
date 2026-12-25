@@ -807,6 +807,12 @@ function readSafeErrorMessage(error: unknown): string {
   return '';
 }
 
+function readPositiveHttpStatus(value: unknown): number {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0
+    ? value
+    : 0;
+}
+
 function isMissingViewCountsRpcError(
   error: unknown,
   responseStatus?: unknown
@@ -824,8 +830,18 @@ function isMissingViewCountsRpcError(
   }
   // An explicit RateDataUnavailableError was already classified as a runtime
   // outage (stripping its original Postgres/PostgREST code and HTTP status);
-  // never reclassify it as missing schema via substring heuristics.
+  // never reclassify it as missing schema via code or substring heuristics.
   if (isRateDataUnavailableError(error)) {
+    return false;
+  }
+  const errorStatus = readPositiveHttpStatus(
+    readSafeErrorOwnProp(error, 'status')
+  );
+  const envelopeStatus = readPositiveHttpStatus(responseStatus);
+  // HTTP 5xx on either the error object or response envelope indicates a
+  // backend/gateway outage and must fail closed even when paired with a
+  // misleading missing-RPC error code or message (DOS/Rate#4952).
+  if (errorStatus >= 500 || envelopeStatus >= 500) {
     return false;
   }
   const rawCode = readSafeErrorOwnProp(error, 'code');
@@ -833,17 +849,8 @@ function isMissingViewCountsRpcError(
   if (code) {
     return MISSING_VIEW_COUNTS_RPC_CODES.has(code);
   }
-  const rawStatus = readSafeErrorOwnProp(error, 'status');
-  const status =
-    typeof rawStatus === 'number' && Number.isFinite(rawStatus) && rawStatus > 0
-      ? rawStatus
-      : typeof responseStatus === 'number' &&
-          Number.isFinite(responseStatus) &&
-          responseStatus > 0
-        ? responseStatus
-        : 0;
+  const status = errorStatus || envelopeStatus;
   if (status === 404) return true;
-  if (status >= 500) return false;
   if (isMissingSchemaTableError(error)) {
     return true;
   }
@@ -868,11 +875,18 @@ async function fetchLeaderboardCategoryViewCountsStrict(
     p_days: days,
     p_limit: limit,
   });
+  if (!isPlainRecord(result)) {
+    throw new RateDataUnavailableError('leaderboard category view counts', {
+      message: 'get_most_viewed_categories returned malformed envelope',
+    });
+  }
+  const envelopeStatus = readPositiveHttpStatus(
+    readSafeErrorOwnProp(result, 'status')
+  );
   const rpcError = readSafeErrorOwnProp(result, 'error');
   if (rpcError) {
     const errMsg =
       readSafeErrorMessage(rpcError) || 'get_most_viewed_categories rpc failed';
-    const envelopeStatus = readSafeErrorOwnProp(result, 'status');
     if (isMissingViewCountsRpcError(rpcError, envelopeStatus)) {
       if (isPermissionDeniedErrorCode(rpcError)) {
         log.warn(
@@ -889,8 +903,13 @@ async function fetchLeaderboardCategoryViewCountsStrict(
       message: errMsg,
     });
   }
+  if (envelopeStatus >= 500) {
+    throw new RateDataUnavailableError('leaderboard category view counts', {
+      message: `get_most_viewed_categories returned HTTP ${envelopeStatus}`,
+    });
+  }
   const rpcData = readSafeErrorOwnProp(result, 'data');
-  if (!result || !safeIsArray(rpcData)) {
+  if (!safeIsArray(rpcData)) {
     throw new RateDataUnavailableError('leaderboard category view counts', {
       message: 'get_most_viewed_categories returned malformed data',
     });
