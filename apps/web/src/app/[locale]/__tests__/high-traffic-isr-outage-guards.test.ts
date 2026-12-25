@@ -1,0 +1,1399 @@
+import assert from 'node:assert/strict';
+import Module from 'node:module';
+import { after, before, describe, it } from 'node:test';
+import React from 'react';
+import type { MasterProduct } from '@repo/shared-data';
+import {
+  EMPTY_PLACE_PHOTOS_SUMMARY,
+  EMPTY_RATE_PLATFORM_STATS,
+  ItemModelUnavailableError,
+  RateDataUnavailableError,
+  resetRateClientForTests,
+  type MerchantProfileDetail,
+  type RatePlatformStats,
+} from '@/lib/rate-api';
+import { EMPTY_PRODUCT_ORIGIN_PROFILE } from '@/lib/product-origin-profile';
+import { EMPTY_CHAIN_BRANCHES_PAYLOAD } from '@/lib/chain-branches';
+import { EMPTY_ITEM_RELATIONS } from '@/lib/item-relations';
+import type { CrossPlatformDealRadarResponse } from '@/server/rate/deals';
+import type { PublicBusinessDetail } from '@/lib/business-directory';
+import type { PublicReviewerProfile } from '@/lib/reviewer-profiles-shared';
+import type { RewardsHubSummary } from '@/lib/rewards-hub-shared';
+
+type ModuleLoader = {
+  _load: (req: string, parent: unknown, isMain: boolean) => unknown;
+};
+
+const ENV_KEYS = [
+  'NEXT_PHASE',
+  'NEXT_PUBLIC_SUPABASE_URL',
+  'NEXT_PUBLIC_SUPABASE_ANON_KEY',
+  'SUPABASE_URL',
+  'SUPABASE_ANON_KEY',
+] as const;
+
+type EnvKey = (typeof ENV_KEYS)[number];
+
+async function withEnv<T>(
+  overrides: Partial<Record<EnvKey, string | undefined>>,
+  fn: () => Promise<T> | T
+): Promise<T> {
+  const saved = new Map<EnvKey, string | undefined>();
+  for (const key of ENV_KEYS) {
+    saved.set(key, process.env[key]);
+  }
+  try {
+    for (const [key, value] of Object.entries(overrides) as Array<
+      [EnvKey, string | undefined]
+    >) {
+      if (value === undefined) {
+        delete process.env[key];
+      } else {
+        process.env[key] = value;
+      }
+    }
+    resetRateClientForTests();
+    return await fn();
+  } finally {
+    for (const key of ENV_KEYS) {
+      const prev = saved.get(key);
+      if (prev === undefined) {
+        delete process.env[key];
+      } else {
+        process.env[key] = prev;
+      }
+    }
+    resetRateClientForTests();
+  }
+}
+
+const RUNTIME_ENV: Partial<Record<EnvKey, string | undefined>> = {
+  NEXT_PHASE: undefined,
+  NEXT_PUBLIC_SUPABASE_URL: 'https://isr-4909.supabase.test',
+  NEXT_PUBLIC_SUPABASE_ANON_KEY: 'test-anon-key',
+  SUPABASE_URL: undefined,
+  SUPABASE_ANON_KEY: undefined,
+};
+
+const BUILD_ENV: Partial<Record<EnvKey, string | undefined>> = {
+  NEXT_PHASE: 'phase-production-build',
+  NEXT_PUBLIC_SUPABASE_URL: 'https://isr-4909.supabase.test',
+  NEXT_PUBLIC_SUPABASE_ANON_KEY: 'test-anon-key',
+  SUPABASE_URL: undefined,
+  SUPABASE_ANON_KEY: undefined,
+};
+
+const UNCONFIGURED_ENV: Partial<Record<EnvKey, string | undefined>> = {
+  NEXT_PHASE: undefined,
+  NEXT_PUBLIC_SUPABASE_URL: undefined,
+  NEXT_PUBLIC_SUPABASE_ANON_KEY: undefined,
+  SUPABASE_URL: undefined,
+  SUPABASE_ANON_KEY: undefined,
+};
+
+const isRateUnavailable = (err: unknown): boolean =>
+  err instanceof RateDataUnavailableError ||
+  (typeof err === 'object' &&
+    err !== null &&
+    Object.prototype.hasOwnProperty.call(err, 'name') &&
+    (err as { name?: unknown }).name === 'RateDataUnavailableError');
+
+const MISSING_PGRST205 = Object.assign(
+  new Error('Could not find the table in schema cache'),
+  { code: 'PGRST205' }
+);
+const MISSING_42P01 = Object.assign(
+  new Error('relation "rate.optional_table" does not exist'),
+  { code: '42P01' }
+);
+const ITEM_MODEL_MISSING = new ItemModelUnavailableError('items', {
+  code: 'PGRST205',
+  message: 'table missing',
+});
+const RUNTIME_TIMEOUT_ERR = Object.assign(
+  new Error('canceling statement due to statement timeout'),
+  { code: '57014' }
+);
+
+const EMPTY_DEAL_RADAR: CrossPlatformDealRadarResponse = {
+  generatedAt: '2026-12-25T00:00:00Z',
+  categoryFilter: 'all',
+  totalClustersAnalyzed: 0,
+  totalOffersAnalyzed: 0,
+  totalMerchantsAnalyzed: 0,
+  genuineDeals: [],
+  fakeSaleTraps: [],
+  priceSpreadLeaders: [],
+};
+
+function makeProduct(overrides: Partial<MasterProduct> = {}): MasterProduct {
+  return {
+    id: '11111111-1111-4111-8111-111111111111',
+    slug: 'iphone-16-pro-max-256gb',
+    name: 'Apple iPhone 16 Pro Max 256GB',
+    brand: 'Apple',
+    model: 'iPhone 16 Pro Max',
+    model_key: 'apple:iphone-16-pro-max:256gb',
+    variant_name: '256GB',
+    category_id: 'c0000000-0000-4000-8000-000000000001',
+    status: 'published',
+    entity_type: 'product',
+    min_price: 29_990_000,
+    max_price: 31_990_000,
+    merchant_count: 3,
+    rating_score: 4.8,
+    user_rating_weighted: 4.8,
+    average_rating: 4.8,
+    expert_rating: 9.2,
+    authentic_review_count: 12,
+    total_reviews: 12,
+    images: [],
+    thumbnail: null,
+    key_specs: {},
+    metadata: { category_slug: 'smartphones' },
+    specifications: {
+      category_slug: 'smartphones',
+    } as MasterProduct['specifications'],
+    ...overrides,
+  } as unknown as MasterProduct;
+}
+
+function makeMerchant(): MerchantProfileDetail {
+  return {
+    id: '22222222-2222-4222-8222-222222222222',
+    name: 'Test Flagship Store',
+    platform: 'shopee',
+    platform_shop_id: '123456',
+    is_official: true,
+    rating_star: 4.9,
+    follower_count: 5000,
+    product_count: 10,
+    trust_score: 92,
+    risk_score: 8,
+    dosafe_risk_score: 5,
+    dosafe_risk_known: true,
+    review_risk_score: 6,
+    review_risk_breakdown: {
+      total_reviews: 10,
+      authentic_count: 10,
+      seeding_fake_count: 0,
+      coin_spam_count: 0,
+      sabotage_or_bombing_count: 0,
+    },
+    listings: [],
+    recent_reviews: [],
+    url: 'https://shopee.vn/test-flagship',
+    logo_url: null,
+    location: 'Ho Chi Minh City',
+    updated_at: '2026-12-25T00:00:00Z',
+  } as unknown as MerchantProfileDetail;
+}
+
+function makeBusinessDetail(): PublicBusinessDetail {
+  return {
+    business: {
+      id: '33333333-3333-4333-8333-333333333333',
+      slug: 'acme-corp',
+      name: 'Acme Corp',
+      legal_name: 'Acme Corporation',
+      primary_domain: 'acme.example.com',
+      website_url: 'https://acme.example.com',
+      description: 'Verified test business',
+      country_code: 'VN',
+      primary_type: 'brand',
+      business_roles: ['brand'],
+      logo_url: null,
+      domain_verified_at: '2026-12-01T00:00:00Z',
+    },
+    listings: [],
+  } as unknown as PublicBusinessDetail;
+}
+
+function makeExternalExpertProfile(): PublicReviewerProfile {
+  return {
+    id: '44444444-4444-4444-8444-444444444444',
+    slug: 'gsmarena',
+    displayName: 'GSMArena',
+    profileKind: 'external_expert',
+    avatarUrl: null,
+    bio: 'Independent mobile device lab reviews.',
+    createdAt: '2026-01-01T00:00:00Z',
+    rankTier: 'gold',
+    level: 10,
+    reviewWeightStandard: 1.5,
+    reviewWeightVerified: 2.5,
+    xpBreakdown: {
+      verifiedReviews: 0,
+      extensionPrices: 0,
+      helpfulVotes: 0,
+      spamReports: 0,
+    },
+    expertSource: {
+      slug: 'gsmarena',
+      name: 'GSMArena',
+      domain: 'gsmarena.com',
+      sourceKind: 'lab_benchmark',
+      citationCount: 15,
+      labWeightMultiplier: 1.25,
+      categoryCount: 2,
+    },
+    recentExpertScores: [],
+    recentReviews: [],
+  } as unknown as PublicReviewerProfile;
+}
+
+function makeHealthyRewardsSummary(): RewardsHubSummary {
+  return {
+    authenticated: false,
+    degraded: false,
+    account: null,
+    epoch: {
+      epochNumber: 51,
+      poolRate: 50_000,
+      startsAt: '2026-12-07T00:00:00Z',
+      endsAt: '2026-12-14T00:00:00Z',
+    },
+    quests: [],
+    ledger: [],
+    spendUtilities: [],
+    rankPerks: [],
+  } as unknown as RewardsHubSummary;
+}
+
+describe('getCachedPopulatedCategorySlugs ISR outage guards (DOS/Rate#4909)', () => {
+  it('propagates RateDataUnavailableError on runtime DB outages and fails open on build, unconfigured env, and missing-schema errors', async () => {
+    const mod = Module as unknown as ModuleLoader;
+    const origLoad = mod._load;
+    const origFetch = globalThis.fetch;
+
+    let fetchMode: 'ok' | 'timeout' | 'pgrst205' | '42p01' = 'ok';
+    let cacheBypassCounter = 0;
+
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url =
+        typeof input === 'string'
+          ? input
+          : input instanceof URL
+            ? input.toString()
+            : input.url;
+
+      if (url.includes('/rest/v1/categories')) {
+        if (fetchMode === 'timeout') {
+          return new Response(
+            JSON.stringify({
+              code: '57014',
+              message: 'canceling statement due to statement timeout',
+            }),
+            { status: 500, headers: { 'content-type': 'application/json' } }
+          );
+        }
+        if (fetchMode === 'pgrst205') {
+          return new Response(
+            JSON.stringify({ code: 'PGRST205', message: 'table missing' }),
+            { status: 404, headers: { 'content-type': 'application/json' } }
+          );
+        }
+        if (fetchMode === '42p01') {
+          return new Response(
+            JSON.stringify({
+              code: '42P01',
+              message: 'relation "rate.categories" does not exist',
+            }),
+            { status: 404, headers: { 'content-type': 'application/json' } }
+          );
+        }
+        return new Response(
+          JSON.stringify([
+            { id: 'cat-1', slug: 'smartphones', display_order: 1 },
+          ]),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+
+      if (url.includes('/rest/v1/master_products')) {
+        if (url.includes('category_id=eq.cat-1')) {
+          return new Response(JSON.stringify([{ id: 'm-1' }]), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          });
+        }
+        return new Response(JSON.stringify([]), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+
+      throw new Error(`Unexpected fetch URL: ${url}`);
+    }) as typeof fetch;
+
+    mod._load = function patchedLoad(req, parent, isMain) {
+      if (req === 'react') {
+        return {
+          ...React,
+          cache: <T extends (...args: never[]) => unknown>(fn: T) => fn,
+        };
+      }
+      if (req === './cache-tags') {
+        const real = origLoad.call(this, req, parent, isMain) as Record<
+          string,
+          unknown
+        >;
+        return {
+          ...real,
+          withRateDataCache: (fn: (...args: never[]) => Promise<unknown>) => {
+            cacheBypassCounter += 1;
+            return fn;
+          },
+        };
+      }
+      return origLoad.call(this, req, parent, isMain);
+    };
+
+    try {
+      const spec = '../../../server/rate/index?test4909=1';
+      const { getCachedPopulatedCategorySlugs } = (await import(
+        spec
+      )) as typeof import('@/server/rate');
+
+      assert.ok(cacheBypassCounter > 0);
+
+      await withEnv(RUNTIME_ENV, async () => {
+        fetchMode = 'ok';
+        assert.deepEqual(await getCachedPopulatedCategorySlugs(), [
+          'smartphones',
+        ]);
+
+        fetchMode = 'timeout';
+        await assert.rejects(
+          () => getCachedPopulatedCategorySlugs(),
+          isRateUnavailable
+        );
+
+        fetchMode = 'pgrst205';
+        assert.deepEqual(await getCachedPopulatedCategorySlugs(), []);
+
+        fetchMode = '42p01';
+        assert.deepEqual(await getCachedPopulatedCategorySlugs(), []);
+      });
+
+      await withEnv(BUILD_ENV, async () => {
+        fetchMode = 'timeout';
+        assert.deepEqual(await getCachedPopulatedCategorySlugs(), []);
+      });
+
+      await withEnv(UNCONFIGURED_ENV, async () => {
+        fetchMode = 'timeout';
+        assert.deepEqual(await getCachedPopulatedCategorySlugs(), []);
+      });
+    } finally {
+      globalThis.fetch = origFetch;
+      mod._load = origLoad;
+    }
+  });
+});
+
+describe('High-traffic ISR pages outage guards (DOS/Rate#4909)', () => {
+  const mod = Module as unknown as ModuleLoader;
+  const origLoad = mod._load;
+
+  const passThroughComponent = ({ children }: { children?: React.ReactNode }) =>
+    React.createElement(React.Fragment, null, children);
+
+  const noopProxyModule = new Proxy<Record<string, unknown>>(
+    { __esModule: true, default: passThroughComponent },
+    {
+      get(target, prop) {
+        if (prop in target) return target[prop as keyof typeof target];
+        return passThroughComponent;
+      },
+    }
+  );
+
+  // Mutable per-test mock handlers
+  let homeMasterProducts: MasterProduct[] = [makeProduct()];
+  let homeGroupWithStatusFn: (rows: MasterProduct[]) => Promise<{
+    rows: MasterProduct[];
+    itemModelActive: boolean;
+    degraded: boolean;
+  }> = async (rows) => ({
+    rows,
+    itemModelActive: true,
+    degraded: false,
+  });
+  let homePlaceDetailsBatchFn: (
+    ids: string[]
+  ) => Promise<Map<string, unknown>> = async () => new Map();
+  let homeMerchantsFn: () => Promise<unknown[]> = async () => [];
+  let homeStatsFn: () => Promise<RatePlatformStats> = async () => ({
+    ...EMPTY_RATE_PLATFORM_STATS,
+    categoriesWithCounts: [
+      {
+        id: 'c0000000-0000-4000-8000-000000000001',
+        parent_id: null,
+        slug: 'smartphones',
+        name: 'Smartphones',
+        icon: null,
+        display_order: 1,
+        routeHref: '/smartphones',
+        productCount: 10,
+      },
+      {
+        id: 'c0000000-0000-4000-8000-000000000009',
+        parent_id: null,
+        slug: 'cafes',
+        name: 'Cafes',
+        icon: null,
+        display_order: 2,
+        routeHref: '/cafes',
+        productCount: 5,
+      },
+    ],
+  });
+  let merchantOfferAuditFn: () => Promise<unknown> = async () => ({
+    activeOfferCount: 2,
+    fakeDiscountCount: 0,
+    hasUnauditedDiscount: false,
+  });
+  let merchantDealRadarWithStatusFn: () => Promise<{
+    radar: CrossPlatformDealRadarResponse;
+    categoryMapDegraded: boolean;
+  }> = async () => ({
+    radar: EMPTY_DEAL_RADAR,
+    categoryMapDegraded: false,
+  });
+  let populatedCategorySlugsFn: () => Promise<string[]> = async () => [
+    'smartphones',
+  ];
+  let pdpProduct: MasterProduct = makeProduct();
+  let pdpCategorySlugMapFn: () => Promise<Map<string, string>> = async () =>
+    new Map([
+      ['c0000000-0000-4000-8000-000000000001', 'smartphones'],
+      ['c0000000-0000-4000-8000-000000000009', 'cafes'],
+      ['c0000000-0000-4000-8000-000000000010', 'chains'],
+    ]);
+  let pdpOffersFn: () => Promise<unknown[]> = async () => [];
+  let pdpPlaceDetailFn: () => Promise<unknown> = async () => null;
+  let pdpReviewCategoryFn: () => Promise<{
+    category: string | null;
+  }> = async () => ({ category: 'smartphones' });
+  let pdpSocialSummaryFn: () => Promise<unknown> = async () => null;
+  let pdpOriginProfileResultFn: () => Promise<{
+    profile: typeof EMPTY_PRODUCT_ORIGIN_PROFILE;
+    degraded: boolean;
+  }> = async () => ({
+    profile: EMPTY_PRODUCT_ORIGIN_PROFILE,
+    degraded: false,
+  });
+  let pdpPeerGroupingDegraded = false;
+  let pdpItemRelationsFn: () => Promise<unknown> = async () =>
+    EMPTY_ITEM_RELATIONS;
+  let pdpChainBranchesFn: () => Promise<unknown> = async () =>
+    EMPTY_CHAIN_BRANCHES_PAYLOAD;
+  let pdpPlacePhotosFn: () => Promise<unknown> = async () =>
+    EMPTY_PLACE_PHOTOS_SUMMARY;
+  let reviewRequestsWriteAvailableFn: () => Promise<boolean> = async () => true;
+  let expertClaimEnabledFn: () => Promise<boolean> = async () => true;
+
+  function resetMockHandlers() {
+    homeMasterProducts = [makeProduct()];
+    homeGroupWithStatusFn = async (rows) => ({
+      rows,
+      itemModelActive: true,
+      degraded: false,
+    });
+    homePlaceDetailsBatchFn = async () => new Map();
+    homeMerchantsFn = async () => [];
+    homeStatsFn = async () => ({
+      ...EMPTY_RATE_PLATFORM_STATS,
+      categoriesWithCounts: [
+        {
+          id: 'c0000000-0000-4000-8000-000000000001',
+          parent_id: null,
+          slug: 'smartphones',
+          name: 'Smartphones',
+          icon: null,
+          display_order: 1,
+          routeHref: '/smartphones',
+          productCount: 10,
+        },
+        {
+          id: 'c0000000-0000-4000-8000-000000000009',
+          parent_id: null,
+          slug: 'cafes',
+          name: 'Cafes',
+          icon: null,
+          display_order: 2,
+          routeHref: '/cafes',
+          productCount: 5,
+        },
+      ],
+    });
+    merchantOfferAuditFn = async () => ({
+      activeOfferCount: 2,
+      fakeDiscountCount: 0,
+      hasUnauditedDiscount: false,
+    });
+    merchantDealRadarWithStatusFn = async () => ({
+      radar: EMPTY_DEAL_RADAR,
+      categoryMapDegraded: false,
+    });
+    populatedCategorySlugsFn = async () => ['smartphones'];
+    pdpProduct = makeProduct();
+    pdpCategorySlugMapFn = async () =>
+      new Map([
+        ['c0000000-0000-4000-8000-000000000001', 'smartphones'],
+        ['c0000000-0000-4000-8000-000000000009', 'cafes'],
+        ['c0000000-0000-4000-8000-000000000010', 'chains'],
+      ]);
+    pdpOffersFn = async () => [];
+    pdpPlaceDetailFn = async () => null;
+    pdpReviewCategoryFn = async () => ({ category: 'smartphones' });
+    pdpSocialSummaryFn = async () => null;
+    pdpOriginProfileResultFn = async () => ({
+      profile: EMPTY_PRODUCT_ORIGIN_PROFILE,
+      degraded: false,
+    });
+    pdpPeerGroupingDegraded = false;
+    pdpItemRelationsFn = async () => EMPTY_ITEM_RELATIONS;
+    pdpChainBranchesFn = async () => EMPTY_CHAIN_BRANCHES_PAYLOAD;
+    pdpPlacePhotosFn = async () => EMPTY_PLACE_PHOTOS_SUMMARY;
+    reviewRequestsWriteAvailableFn = async () => true;
+    expertClaimEnabledFn = async () => true;
+  }
+
+  let HomeMod: typeof import('../page');
+  let MerchantMod: typeof import('../merchants/[id]/page');
+  let PdpMod: typeof import('../smartphones/[slug]/page');
+  let BusinessMod: typeof import('../businesses/[slug]/page');
+  let RequestsMod: typeof import('../requests/page');
+  let ReviewerMod: typeof import('../reviewers/[slug]/page');
+  let RewardsMod: typeof import('../rewards/page');
+
+  before(async () => {
+    mod._load = function patchedLoad(req, parent, isMain) {
+      if (req.endsWith('.css') || req.endsWith('.scss')) {
+        const cssProxy = new Proxy<Record<string, string>>(
+          {},
+          { get: (_target, prop) => (typeof prop === 'string' ? prop : '') }
+        );
+        return { __esModule: true, default: cssProxy };
+      }
+      if (req === 'next-intl/server') {
+        const translator = Object.assign((key: string) => key, {
+          rich: (key: string) => key,
+          has: () => true,
+        });
+        return {
+          setRequestLocale: () => {},
+          getTranslations: async () => translator,
+          getMessages: async () => ({}),
+        };
+      }
+      if (
+        req === './components/page-shell' ||
+        req === '../components/page-shell' ||
+        req === '../../components/page-shell' ||
+        (req.startsWith('@/components/') &&
+          req !== '@/components/business/business-labels' &&
+          req !== '@/components/merchants/merchant-review-filters' &&
+          req !== '@/components/product/compact-client-props' &&
+          req !== '@/components/home/compact-hero-products')
+      ) {
+        return noopProxyModule;
+      }
+      if (req === '@/lib/rate-api') {
+        const real = origLoad.call(this, req, parent, isMain) as Record<
+          string,
+          unknown
+        >;
+        return {
+          ...real,
+          fetchProductSocialSummary: () => pdpSocialSummaryFn(),
+          getPlacePhotosSummary: () => pdpPlacePhotosFn(),
+        };
+      }
+      if (req === '@/lib/product-origin-profile') {
+        const real = origLoad.call(this, req, parent, isMain) as Record<
+          string,
+          unknown
+        >;
+        return {
+          ...real,
+          getProductOriginProfile: () =>
+            pdpOriginProfileResultFn().then((res) => res.profile),
+          getProductOriginProfileResult: () => pdpOriginProfileResultFn(),
+        };
+      }
+      if (req === '@/server/rate/item-route') {
+        return {
+          getCachedCategorySlugById: () => pdpCategorySlugMapFn(),
+          resolveItemRoute: async () => null,
+        };
+      }
+      if (req === '@/server/rate/item-page') {
+        return {
+          itemSizePanelBytes: () => 0,
+          loadItemPageContext: async () => null,
+          pickRenderedSize: () => null,
+        };
+      }
+      if (req === '@/server/rate/item-directory') {
+        return {
+          getItemSlugsFor: async () => ({}),
+        };
+      }
+      if (req === '@/server/rate/business-claim') {
+        return {
+          getMerchantBusinessClaimStatus: async () => ({ claimed: false }),
+        };
+      }
+      if (req === './merchant-v5-data') {
+        const real = origLoad.call(this, req, parent, isMain) as Record<
+          string,
+          unknown
+        >;
+        return {
+          ...real,
+          getLinkedVerifiedBusinessForMerchant: async () => null,
+          getSellerRepliesForReviewIds: async () => ({}),
+          getSimilarMerchantsForProfile: async () => [],
+        };
+      }
+      if (req === '@/server/rate/place-photo-bridge-loader') {
+        return {
+          loadPlacePhotoBridge: async () => null,
+        };
+      }
+      if (req === '@/server/rate/businesses') {
+        return {
+          getPublicBusinessDetailResult: async () => ({
+            status: 'ok' as const,
+            detail: makeBusinessDetail(),
+            degraded: false,
+          }),
+          getPublicBusinessOrganizationRatingResult: async () => ({
+            rating: null,
+            degraded: false,
+          }),
+        };
+      }
+      if (req === '@/server/rate/review-requests') {
+        return {
+          listReviewRequests: async () => ({
+            ok: true,
+            requests: [],
+            totalOpenCount: 0,
+            topRespondents: [],
+            sort: 'hot',
+            schemaReady: true,
+            degraded: false,
+          }),
+          isReviewRequestsWriteAvailable: () =>
+            reviewRequestsWriteAvailableFn(),
+        };
+      }
+      if (req === '@/server/rate/reviewer-profiles') {
+        return {
+          getPublicReviewerProfile: async () => makeExternalExpertProfile(),
+          isExpertClaimEnabled: () => expertClaimEnabledFn(),
+          isValidReviewerSlug: () => true,
+        };
+      }
+      if (req === '@/server/rate/rewards-hub') {
+        return {
+          getRewardsHubSummary: async () => makeHealthyRewardsSummary(),
+        };
+      }
+      if (req === '@/server/rate') {
+        return {
+          getCachedHomeExpertMasterProducts: async () => [],
+          getCachedMasterPlaceDetailsBatch: (ids: string[]) =>
+            homePlaceDetailsBatchFn(ids),
+          getCachedMasterProducts: async () => homeMasterProducts,
+          getCachedMerchantsList: () => homeMerchantsFn(),
+          getCachedRatePlatformStats: () => homeStatsFn(),
+          getCrossPlatformDealRadar: async () => EMPTY_DEAL_RADAR,
+          getCrossPlatformDealRadarWithStatus: () =>
+            merchantDealRadarWithStatusFn(),
+          groupCatalogRowsByItem: async (rows: MasterProduct[]) => rows,
+          groupCatalogRowsByItemWithStatus: async (rows: MasterProduct[]) => {
+            if (pdpPeerGroupingDegraded) {
+              return {
+                rows,
+                itemModelActive: true,
+                degraded: true,
+              };
+            }
+            return homeGroupWithStatusFn(rows);
+          },
+          getCachedMerchantProfileById: async () => makeMerchant(),
+          getCachedMerchantProfileOfferAudit: () => merchantOfferAuditFn(),
+          getCachedPopulatedCategorySlugs: () => populatedCategorySlugsFn(),
+          getCachedMasterProductBySlug: async () => pdpProduct,
+          getCachedMasterProductOffers: () => pdpOffersFn(),
+          getCachedMasterPlaceDetail: () => pdpPlaceDetailFn(),
+          getCachedPublishedMasterProductCategory: () => pdpReviewCategoryFn(),
+          getCachedItemRelations: () => pdpItemRelationsFn(),
+          getCachedChainBranches: () => pdpChainBranchesFn(),
+          getCachedMasterProductPoints: async () => ({
+            rows: [],
+            reviewCount: 0,
+          }),
+          getCachedMasterProductExpertCitations: async () => [],
+          getCachedMasterProductPriceHistory: async () => ({
+            points: [],
+            byOffer: {},
+            lowestEverPrice: null,
+            lowestEverDate: null,
+            lowestEverMerchant: null,
+            highestEverPrice: null,
+            currentMinPrice: null,
+            fakeDiscountCount: 0,
+            genuineDealCount: 0,
+          }),
+          getCachedPlaceBranchSiblings: async () => [],
+          getCachedMasterProductReviewsPage: async () => ({
+            reviews: [],
+            nextCursor: null,
+            totalCount: 0,
+          }),
+          getCachedMasterProductReviewStarCounts: async () => ({
+            1: 0,
+            2: 0,
+            3: 0,
+            4: 0,
+            5: 0,
+          }),
+          getCachedMasterProductReviewSummary: async () => null,
+          getCachedMasterProductSiblings: async () => [],
+          computeProductRadarSignal: () => ({
+            verdict: 'none',
+            spreadPct: 0,
+            savingsVsMedianPct: 0,
+            bestMerchantName: null,
+            bestPrice: null,
+            medianPrice: null,
+            offerCount: 0,
+            fakeDiscountCount: 0,
+          }),
+        };
+      }
+      return origLoad.call(this, req, parent, isMain);
+    };
+
+    const [
+      homeMod,
+      merchantMod,
+      pdpMod,
+      businessMod,
+      requestsMod,
+      reviewerMod,
+      rewardsMod,
+    ] = await Promise.all([
+      import('../page?test4909=1' as '../page'),
+      import('../merchants/[id]/page?test4909=1' as '../merchants/[id]/page'),
+      import(
+        '../smartphones/[slug]/page?test4909=1' as '../smartphones/[slug]/page'
+      ),
+      import(
+        '../businesses/[slug]/page?test4909=1' as '../businesses/[slug]/page'
+      ),
+      import('../requests/page?test4909=1' as '../requests/page'),
+      import(
+        '../reviewers/[slug]/page?test4909=1' as '../reviewers/[slug]/page'
+      ),
+      import('../rewards/page?test4909=1' as '../rewards/page'),
+    ]);
+
+    HomeMod = homeMod;
+    MerchantMod = merchantMod;
+    PdpMod = pdpMod;
+    BusinessMod = businessMod;
+    RequestsMod = requestsMod;
+    ReviewerMod = reviewerMod;
+    RewardsMod = rewardsMod;
+
+    assert.equal(HomeMod.revalidate, 600);
+    assert.equal(MerchantMod.revalidate, 1800);
+    assert.equal(PdpMod.revalidate, 1800);
+    assert.equal(BusinessMod.revalidate, 1800);
+    assert.equal(RequestsMod.revalidate, 300);
+    assert.equal(ReviewerMod.revalidate, 1800);
+    assert.equal(RewardsMod.revalidate, 300);
+  });
+
+  after(() => {
+    mod._load = origLoad;
+  });
+
+  it('Home: fails closed on runtime item-grouping and place-details outages, fails open on build/unconfigured/missing-schema', async () => {
+    const placeProduct = makeProduct({
+      id: '11111111-1111-4111-8111-111111111199',
+      slug: 'highlands-coffee-ben-thanh',
+      name: 'Highlands Coffee Ben Thanh',
+      entity_type: 'place',
+      category_id: 'c0000000-0000-4000-8000-000000000009',
+      metadata: { category_slug: 'cafes' },
+      specifications: {
+        category_slug: 'cafes',
+      } as MasterProduct['specifications'],
+    });
+
+    await withEnv(RUNTIME_ENV, async () => {
+      resetMockHandlers();
+      // Healthy render
+      assert.ok(
+        React.isValidElement(
+          await HomeMod.default({ params: Promise.resolve({ locale: 'vi' }) })
+        )
+      );
+
+      // 1a. resolveHomeGroupedCatalog rejects on injected groupByItem runtime outage
+      await assert.rejects(
+        () =>
+          HomeMod.resolveHomeGroupedCatalog([makeProduct()], async () => {
+            throw RUNTIME_TIMEOUT_ERR;
+          }),
+        isRateUnavailable
+      );
+
+      // 1b. resolveHomeGroupedCatalog fails open on ItemModelUnavailableError / PGRST205 / 42P01
+      for (const missingErr of [
+        ITEM_MODEL_MISSING,
+        MISSING_PGRST205,
+        MISSING_42P01,
+      ]) {
+        const res = await HomeMod.resolveHomeGroupedCatalog(
+          [makeProduct()],
+          async () => {
+            throw missingErr;
+          }
+        );
+        assert.equal(res.gridProducts.length, 1);
+      }
+
+      // 1c. Home() propagates degraded item grouping status during runtime ISR
+      homeGroupWithStatusFn = async (rows) => ({
+        rows,
+        itemModelActive: true,
+        degraded: true,
+      });
+      await assert.rejects(
+        () => HomeMod.default({ params: Promise.resolve({ locale: 'vi' }) }),
+        isRateUnavailable
+      );
+
+      // 1d. Home() propagates getCachedMasterPlaceDetailsBatch outage during runtime ISR
+      resetMockHandlers();
+      homeMasterProducts = [placeProduct];
+      homePlaceDetailsBatchFn = async () => {
+        throw RUNTIME_TIMEOUT_ERR;
+      };
+      await assert.rejects(
+        () => HomeMod.default({ params: Promise.resolve({ locale: 'vi' }) }),
+        isRateUnavailable
+      );
+
+      // 1e. Home() fails open on missing-schema place details error
+      homePlaceDetailsBatchFn = async () => {
+        throw MISSING_PGRST205;
+      };
+      assert.ok(
+        React.isValidElement(
+          await HomeMod.default({ params: Promise.resolve({ locale: 'vi' }) })
+        )
+      );
+
+      // 1f. Home() propagates degraded deal radar category map during runtime ISR
+      resetMockHandlers();
+      merchantDealRadarWithStatusFn = async () => ({
+        radar: EMPTY_DEAL_RADAR,
+        categoryMapDegraded: true,
+      });
+      await assert.rejects(
+        () => HomeMod.default({ params: Promise.resolve({ locale: 'vi' }) }),
+        isRateUnavailable
+      );
+    });
+
+    // Build phase & unconfigured env fail open cleanly
+    for (const env of [BUILD_ENV, UNCONFIGURED_ENV]) {
+      await withEnv(env, async () => {
+        resetMockHandlers();
+        homeMasterProducts = [placeProduct];
+        homeGroupWithStatusFn = async (rows) => ({
+          rows,
+          itemModelActive: true,
+          degraded: true,
+        });
+        homePlaceDetailsBatchFn = async () => {
+          throw RUNTIME_TIMEOUT_ERR;
+        };
+        merchantDealRadarWithStatusFn = async () => ({
+          radar: EMPTY_DEAL_RADAR,
+          categoryMapDegraded: true,
+        });
+        assert.ok(
+          React.isValidElement(
+            await HomeMod.default({
+              params: Promise.resolve({ locale: 'en' }),
+            })
+          )
+        );
+      });
+    }
+  });
+
+  it('Merchant Profile: fails closed on runtime offer-audit and degraded deal-radar outages, fails open on build/unconfigured/missing-schema', async () => {
+    const params = () =>
+      Promise.resolve({
+        locale: 'vi',
+        id: '22222222-2222-4222-8222-222222222222',
+      });
+
+    await withEnv(RUNTIME_ENV, async () => {
+      resetMockHandlers();
+      assert.ok(
+        React.isValidElement(await MerchantMod.default({ params: params() }))
+      );
+
+      // Offer audit runtime outage -> RateDataUnavailableError
+      merchantOfferAuditFn = async () => {
+        throw RUNTIME_TIMEOUT_ERR;
+      };
+      await assert.rejects(
+        () => MerchantMod.default({ params: params() }),
+        isRateUnavailable
+      );
+
+      // Missing schema on offer audit -> fail open
+      merchantOfferAuditFn = async () => {
+        throw MISSING_42P01;
+      };
+      assert.ok(
+        React.isValidElement(await MerchantMod.default({ params: params() }))
+      );
+
+      // Deal radar degraded category map -> RateDataUnavailableError
+      resetMockHandlers();
+      merchantDealRadarWithStatusFn = async () => ({
+        radar: EMPTY_DEAL_RADAR,
+        categoryMapDegraded: true,
+      });
+      await assert.rejects(
+        () => MerchantMod.default({ params: params() }),
+        isRateUnavailable
+      );
+    });
+
+    for (const env of [BUILD_ENV, UNCONFIGURED_ENV]) {
+      await withEnv(env, async () => {
+        resetMockHandlers();
+        merchantOfferAuditFn = async () => {
+          throw RUNTIME_TIMEOUT_ERR;
+        };
+        merchantDealRadarWithStatusFn = async () => ({
+          radar: EMPTY_DEAL_RADAR,
+          categoryMapDegraded: true,
+        });
+        assert.ok(
+          React.isValidElement(await MerchantMod.default({ params: params() }))
+        );
+      });
+    }
+  });
+
+  it('PDP generateMetadata & ProductDetailView: fail closed on runtime DB outages across all optional reads, fail open on build/unconfigured/missing-schema', async () => {
+    const baseProduct = makeProduct({
+      item_id: '55555555-5555-4555-8555-555555555555',
+    } as Partial<MasterProduct>);
+    const placeProduct = makeProduct({
+      id: '11111111-1111-4111-8111-111111111198',
+      slug: 'highlands-coffee-q1',
+      entity_type: 'place',
+      category_id: 'c0000000-0000-4000-8000-000000000009',
+      metadata: { category_slug: 'cafes' },
+      specifications: {
+        category_slug: 'cafes',
+      } as MasterProduct['specifications'],
+    });
+    const chainProduct = makeProduct({
+      id: '11111111-1111-4111-8111-111111111197',
+      slug: 'highlands-coffee-chain',
+      entity_type: 'organization',
+      category_id: 'c0000000-0000-4000-8000-000000000010',
+      item_id: '55555555-5555-4555-8555-555555555556',
+      metadata: { category_slug: 'chains' },
+      specifications: {
+        category_slug: 'chains',
+      } as MasterProduct['specifications'],
+    } as Partial<MasterProduct>);
+
+    await withEnv(RUNTIME_ENV, async () => {
+      // generateMetadata: offers outage
+      resetMockHandlers();
+      pdpProduct = baseProduct;
+      pdpOffersFn = async () => {
+        throw RUNTIME_TIMEOUT_ERR;
+      };
+      await assert.rejects(
+        () =>
+          PdpMod.generateCategoryProductMetadata(
+            Promise.resolve({ locale: 'vi', slug: baseProduct.slug }),
+            '/smartphones'
+          ),
+        isRateUnavailable
+      );
+
+      // generateMetadata: place detail outage
+      resetMockHandlers();
+      pdpProduct = placeProduct;
+      pdpPlaceDetailFn = async () => {
+        throw RUNTIME_TIMEOUT_ERR;
+      };
+      await assert.rejects(
+        () =>
+          PdpMod.generateCategoryProductMetadata(
+            Promise.resolve({ locale: 'vi', slug: placeProduct.slug }),
+            '/cafes'
+          ),
+        isRateUnavailable
+      );
+
+      // generateMetadata: missing-schema fails open
+      pdpPlaceDetailFn = async () => {
+        throw MISSING_PGRST205;
+      };
+      const meta = await PdpMod.generateCategoryProductMetadata(
+        Promise.resolve({ locale: 'vi', slug: placeProduct.slug }),
+        '/cafes'
+      );
+      assert.ok(meta.title);
+
+      // ProductDetailView: each optional read runtime outage fails closed
+      const retailFaultCases: Array<{ name: string; inject: () => void }> = [
+        {
+          name: 'getCachedPublishedMasterProductCategory',
+          inject: () => {
+            pdpReviewCategoryFn = async () => {
+              throw RUNTIME_TIMEOUT_ERR;
+            };
+          },
+        },
+        {
+          name: 'fetchProductSocialSummary',
+          inject: () => {
+            pdpSocialSummaryFn = async () => {
+              throw RUNTIME_TIMEOUT_ERR;
+            };
+          },
+        },
+        {
+          name: 'getProductOriginProfileResult (degraded: true)',
+          inject: () => {
+            pdpOriginProfileResultFn = async () => ({
+              profile: EMPTY_PRODUCT_ORIGIN_PROFILE,
+              degraded: true,
+            });
+          },
+        },
+        {
+          name: 'getProductOriginProfileResult (rejected)',
+          inject: () => {
+            pdpOriginProfileResultFn = async () => {
+              throw RUNTIME_TIMEOUT_ERR;
+            };
+          },
+        },
+        {
+          name: 'groupCatalogRowsByItemWithStatus (degraded peers)',
+          inject: () => {
+            pdpPeerGroupingDegraded = true;
+          },
+        },
+        {
+          name: 'getCachedItemRelations',
+          inject: () => {
+            pdpItemRelationsFn = async () => {
+              throw RUNTIME_TIMEOUT_ERR;
+            };
+          },
+        },
+      ];
+
+      for (const tc of retailFaultCases) {
+        resetMockHandlers();
+        pdpProduct = baseProduct;
+        tc.inject();
+        await assert.rejects(
+          () =>
+            PdpMod.ProductDetailView({
+              params: Promise.resolve({ locale: 'vi', slug: baseProduct.slug }),
+              categoryBasePath: '/smartphones',
+            }),
+          isRateUnavailable,
+          `ProductDetailView must fail closed when ${tc.name} fails at runtime`
+        );
+      }
+
+      // ProductDetailView: getCachedChainBranches runtime outage on chains
+      resetMockHandlers();
+      pdpProduct = chainProduct;
+      pdpChainBranchesFn = async () => {
+        throw RUNTIME_TIMEOUT_ERR;
+      };
+      await assert.rejects(
+        () =>
+          PdpMod.ProductDetailView({
+            params: Promise.resolve({ locale: 'vi', slug: chainProduct.slug }),
+            categoryBasePath: '/chains',
+          }),
+        isRateUnavailable
+      );
+
+      // ProductDetailView: getPlacePhotosSummary runtime outage on place
+      resetMockHandlers();
+      pdpProduct = placeProduct;
+      pdpPlacePhotosFn = async () => {
+        throw RUNTIME_TIMEOUT_ERR;
+      };
+      await assert.rejects(
+        () =>
+          PdpMod.ProductDetailView({
+            params: Promise.resolve({ locale: 'vi', slug: placeProduct.slug }),
+            categoryBasePath: '/cafes',
+          }),
+        isRateUnavailable
+      );
+
+      // ProductDetailView: pre-rollout missing schema errors fail open
+      resetMockHandlers();
+      pdpProduct = baseProduct;
+      pdpReviewCategoryFn = async () => {
+        throw MISSING_PGRST205;
+      };
+      pdpSocialSummaryFn = async () => {
+        throw MISSING_42P01;
+      };
+      pdpOriginProfileResultFn = async () => ({
+        profile: EMPTY_PRODUCT_ORIGIN_PROFILE,
+        degraded: false,
+      });
+      pdpItemRelationsFn = async () => {
+        throw ITEM_MODEL_MISSING;
+      };
+      assert.ok(
+        React.isValidElement(
+          await PdpMod.ProductDetailView({
+            params: Promise.resolve({ locale: 'vi', slug: baseProduct.slug }),
+            categoryBasePath: '/smartphones',
+          })
+        )
+      );
+    });
+
+    // Build phase & unconfigured env fail open for both metadata and render
+    for (const env of [BUILD_ENV, UNCONFIGURED_ENV]) {
+      await withEnv(env, async () => {
+        resetMockHandlers();
+        pdpProduct = baseProduct;
+        pdpOffersFn = async () => {
+          throw RUNTIME_TIMEOUT_ERR;
+        };
+        const meta = await PdpMod.generateCategoryProductMetadata(
+          Promise.resolve({ locale: 'en', slug: baseProduct.slug }),
+          '/smartphones'
+        );
+        assert.ok(meta.title);
+
+        resetMockHandlers();
+        pdpProduct = baseProduct;
+        pdpReviewCategoryFn = async () => {
+          throw RUNTIME_TIMEOUT_ERR;
+        };
+        pdpSocialSummaryFn = async () => {
+          throw RUNTIME_TIMEOUT_ERR;
+        };
+        pdpOriginProfileResultFn = async () => ({
+          profile: EMPTY_PRODUCT_ORIGIN_PROFILE,
+          degraded: true,
+        });
+        pdpPeerGroupingDegraded = true;
+        pdpItemRelationsFn = async () => {
+          throw RUNTIME_TIMEOUT_ERR;
+        };
+        assert.ok(
+          React.isValidElement(
+            await PdpMod.ProductDetailView({
+              params: Promise.resolve({ locale: 'en', slug: baseProduct.slug }),
+              categoryBasePath: '/smartphones',
+            })
+          )
+        );
+      });
+    }
+  });
+
+  it('Businesses, Requests, Reviewers, and Rewards: fail closed on runtime nav/CTA DB outages and fail open on build/unconfigured/missing-schema', async () => {
+    await withEnv(RUNTIME_ENV, async () => {
+      // 1. businesses/[slug]
+      resetMockHandlers();
+      populatedCategorySlugsFn = async () => {
+        throw RUNTIME_TIMEOUT_ERR;
+      };
+      await assert.rejects(
+        () =>
+          BusinessMod.default({
+            params: Promise.resolve({ locale: 'vi', slug: 'acme-corp' }),
+          }),
+        isRateUnavailable
+      );
+      populatedCategorySlugsFn = async () => {
+        throw MISSING_PGRST205;
+      };
+      assert.ok(
+        React.isValidElement(
+          await BusinessMod.default({
+            params: Promise.resolve({ locale: 'vi', slug: 'acme-corp' }),
+          })
+        )
+      );
+
+      // 2. requests
+      resetMockHandlers();
+      populatedCategorySlugsFn = async () => {
+        throw RUNTIME_TIMEOUT_ERR;
+      };
+      await assert.rejects(
+        () =>
+          RequestsMod.default({
+            params: Promise.resolve({ locale: 'vi' }),
+          }),
+        isRateUnavailable
+      );
+      resetMockHandlers();
+      reviewRequestsWriteAvailableFn = async () => {
+        throw RUNTIME_TIMEOUT_ERR;
+      };
+      await assert.rejects(
+        () =>
+          RequestsMod.default({
+            params: Promise.resolve({ locale: 'vi' }),
+          }),
+        isRateUnavailable
+      );
+      reviewRequestsWriteAvailableFn = async () => {
+        throw MISSING_42P01;
+      };
+      assert.ok(
+        React.isValidElement(
+          await RequestsMod.default({
+            params: Promise.resolve({ locale: 'vi' }),
+          })
+        )
+      );
+
+      // 3. reviewers/[slug]
+      resetMockHandlers();
+      populatedCategorySlugsFn = async () => {
+        throw RUNTIME_TIMEOUT_ERR;
+      };
+      await assert.rejects(
+        () =>
+          ReviewerMod.default({
+            params: Promise.resolve({ locale: 'vi', slug: 'gsmarena' }),
+          }),
+        isRateUnavailable
+      );
+      resetMockHandlers();
+      expertClaimEnabledFn = async () => {
+        throw RUNTIME_TIMEOUT_ERR;
+      };
+      await assert.rejects(
+        () =>
+          ReviewerMod.default({
+            params: Promise.resolve({ locale: 'vi', slug: 'gsmarena' }),
+          }),
+        isRateUnavailable
+      );
+      expertClaimEnabledFn = async () => {
+        throw MISSING_PGRST205;
+      };
+      assert.ok(
+        React.isValidElement(
+          await ReviewerMod.default({
+            params: Promise.resolve({ locale: 'vi', slug: 'gsmarena' }),
+          })
+        )
+      );
+
+      // 4. rewards
+      resetMockHandlers();
+      populatedCategorySlugsFn = async () => {
+        throw RUNTIME_TIMEOUT_ERR;
+      };
+      await assert.rejects(
+        () =>
+          RewardsMod.default({
+            params: Promise.resolve({ locale: 'vi' }),
+          }),
+        isRateUnavailable
+      );
+      populatedCategorySlugsFn = async () => {
+        throw MISSING_42P01;
+      };
+      assert.ok(
+        React.isValidElement(
+          await RewardsMod.default({
+            params: Promise.resolve({ locale: 'vi' }),
+          })
+        )
+      );
+    });
+
+    // Build phase & unconfigured env fail open cleanly across all 4 pages
+    for (const env of [BUILD_ENV, UNCONFIGURED_ENV]) {
+      await withEnv(env, async () => {
+        resetMockHandlers();
+        populatedCategorySlugsFn = async () => {
+          throw RUNTIME_TIMEOUT_ERR;
+        };
+        reviewRequestsWriteAvailableFn = async () => {
+          throw RUNTIME_TIMEOUT_ERR;
+        };
+        expertClaimEnabledFn = async () => {
+          throw RUNTIME_TIMEOUT_ERR;
+        };
+
+        assert.ok(
+          React.isValidElement(
+            await BusinessMod.default({
+              params: Promise.resolve({ locale: 'en', slug: 'acme-corp' }),
+            })
+          )
+        );
+        assert.ok(
+          React.isValidElement(
+            await RequestsMod.default({
+              params: Promise.resolve({ locale: 'en' }),
+            })
+          )
+        );
+        assert.ok(
+          React.isValidElement(
+            await ReviewerMod.default({
+              params: Promise.resolve({ locale: 'en', slug: 'gsmarena' }),
+            })
+          )
+        );
+        assert.ok(
+          React.isValidElement(
+            await RewardsMod.default({
+              params: Promise.resolve({ locale: 'en' }),
+            })
+          )
+        );
+      });
+    }
+  });
+});

@@ -767,18 +767,34 @@ describe('DOS/Rate#4513: React.cache() deduplication & waterfall elimination', (
       );
       assert.deepEqual(slugs, ['smartphones', 'tablets']);
 
-      // Early category probe failure while firstNullCatRead rejects must never
-      // surface an unhandledRejection.
+      // Early category probe failure while firstNullCatRead rejects must
+      // propagate RateDataUnavailableError at runtime (DOS/Rate#4909) and
+      // never surface an unhandledRejection (DOS/Rate#4520).
       reqCache.resetRequest();
       mode = 'early_probe_failure';
-      const fallbackSlugs = await getCachedPopulatedCategorySlugs();
-      assert.deepEqual(fallbackSlugs, []);
+      await assert.rejects(
+        () => getCachedPopulatedCategorySlugs(),
+        (err: unknown) =>
+          err instanceof Error && err.name === 'RateDataUnavailableError'
+      );
       await new Promise((resolve) => setTimeout(resolve, 25));
       assert.equal(
         unhandledRejections.length,
         0,
         'early probe failure must not leave firstNullCatRead as an unhandledRejection'
       );
+
+      // During static production build prerendering, fail open to [] cleanly.
+      const prevNextPhase = process.env.NEXT_PHASE;
+      process.env.NEXT_PHASE = 'phase-production-build';
+      try {
+        reqCache.resetRequest();
+        const buildFallbackSlugs = await getCachedPopulatedCategorySlugs();
+        assert.deepEqual(buildFallbackSlugs, []);
+      } finally {
+        if (prevNextPhase === undefined) delete process.env.NEXT_PHASE;
+        else process.env.NEXT_PHASE = prevNextPhase;
+      }
     } finally {
       process.off('unhandledRejection', onUnhandledRejection);
       globalThis.fetch = origFetch;

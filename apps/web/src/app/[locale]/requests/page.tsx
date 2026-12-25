@@ -8,6 +8,11 @@ import {
   type FormatLocale,
 } from '@/lib/locale-format';
 import { RateDataUnavailableError } from '@/lib/rate-api';
+import {
+  isMissingSchemaTableError,
+  shouldRethrowRuntimeRateDataError,
+  toRuntimeRateDataUnavailableError,
+} from '@/lib/isr-guards';
 import { ALL_CANONICAL_CATEGORY_SLUGS } from '@/lib/rate-domain-shell';
 import { normalizeRateLocale, type SupportedRateLocale } from '@/lib/rate-i18n';
 import type { ReviewRequestItem } from '@/lib/review-requests-shared';
@@ -199,8 +204,30 @@ export default async function ReviewRequestsPage({ params }: PageProps) {
       namespace: 'categoriesPage',
     }).catch(() => null),
     listReviewRequests({ sort: 'hot', limit: 24 }),
-    getCachedPopulatedCategorySlugs().catch(() => []),
-    isReviewRequestsWriteAvailable().catch(() => false),
+    getCachedPopulatedCategorySlugs().catch((err) => {
+      if (
+        !isMissingSchemaTableError(err) &&
+        shouldRethrowRuntimeRateDataError(err)
+      ) {
+        throw toRuntimeRateDataUnavailableError(
+          'review requests populated categories',
+          err
+        );
+      }
+      return [] as string[];
+    }),
+    isReviewRequestsWriteAvailable().catch((err) => {
+      if (
+        !isMissingSchemaTableError(err) &&
+        shouldRethrowRuntimeRateDataError(err)
+      ) {
+        throw toRuntimeRateDataUnavailableError(
+          'review requests write availability',
+          err
+        );
+      }
+      return false;
+    }),
   ]);
 
   // Throw on a partial read so ISR keeps the last good page instead of caching

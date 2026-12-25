@@ -76,9 +76,17 @@ import {
 } from '@/server/rate';
 import {
   EMPTY_PLACE_PHOTOS_SUMMARY,
+  ItemModelUnavailableError,
+  RateDataUnavailableError,
   computeBayesianRatingSummary,
   getPlacePhotosSummary,
 } from '@/lib/rate-api';
+import {
+  isBuildOrUnconfiguredRateEnv,
+  isMissingSchemaTableError,
+  shouldRethrowRuntimeRateDataError,
+  toRuntimeRateDataUnavailableError,
+} from '@/lib/isr-guards';
 import { imageCandidates } from '@/lib/image-placeholder';
 import ImagePlaceholder from '@/components/elementary/ImagePlaceholder';
 import { loadPlacePhotoBridge } from '@/server/rate/place-photo-bridge-loader';
@@ -173,6 +181,7 @@ import ProductVariantLinks from '@/components/product/ProductVariantLinks';
 import {
   EMPTY_PRODUCT_ORIGIN_PROFILE,
   getProductOriginProfile,
+  getProductOriginProfileResult,
   hasStructuredDisplayOrigin,
   resolveCanonicalDisplayOrigin,
 } from '@/lib/product-origin-profile';
@@ -346,11 +355,44 @@ export function generateStaticParams(): { slug: string }[] {
 
 export type PageParams = Promise<{ locale: string; slug: string }>;
 
+function isItemModelUnavailableError(error: unknown): boolean {
+  try {
+    if (error instanceof ItemModelUnavailableError) return true;
+  } catch {
+    return false;
+  }
+  if (!error || typeof error !== 'object') return false;
+  try {
+    return (
+      Object.prototype.hasOwnProperty.call(error, 'name') &&
+      (error as { name?: unknown }).name === 'ItemModelUnavailableError'
+    );
+  } catch {
+    return false;
+  }
+}
+
+function handlePdpOptionalReadError<T>(
+  label: string,
+  error: unknown,
+  fallback: T
+): T {
+  if (
+    !isItemModelUnavailableError(error) &&
+    !isMissingSchemaTableError(error) &&
+    shouldRethrowRuntimeRateDataError(error)
+  ) {
+    throw toRuntimeRateDataUnavailableError(label, error);
+  }
+  return fallback;
+}
+
 /**
  * Master-product route: the product's own URL when it was asked for under
  * another category's path, else null (DOS/Rate#1366; the Item route has its
- * own check, #1281). When the category map cannot be read the page renders
- * as asked rather than guess a category.
+ * own check, #1281). When the category map cannot be read during build or
+ * unconfigured runs the page renders as asked rather than guess a category;
+ * transient runtime DB outages fail closed so ISR keeps the healthy cache.
  */
 async function foreignCategoryHref(
   product: Parameters<typeof foreignCategoryProductHref>[0],
@@ -359,8 +401,8 @@ async function foreignCategoryHref(
   let categorySlugById: ReadonlyMap<string, string>;
   try {
     categorySlugById = await getCachedCategorySlugById();
-  } catch {
-    return null;
+  } catch (err) {
+    return handlePdpOptionalReadError('product category slug map', err, null);
   }
   return foreignCategoryProductHref(
     product,
@@ -437,11 +479,15 @@ export async function generateCategoryProductMetadata(
         ? productMarketStats(product)
         : freshMarketStats(
             productMarketStats(product),
-            await getCachedMasterProductOffers(product.id).catch(() => [])
+            await getCachedMasterProductOffers(product.id).catch((err) =>
+              handlePdpOptionalReadError('product metadata offers', err, [])
+            )
           );
   const metaPlaceDetail =
     product.entity_type === 'place'
-      ? await getCachedMasterPlaceDetail(product.id).catch(() => null)
+      ? await getCachedMasterPlaceDetail(product.id).catch((err) =>
+          handlePdpOptionalReadError('product metadata place detail', err, null)
+        )
       : null;
   const metaMinPriceVal =
     marketStats.minPrice > 0
@@ -694,13 +740,17 @@ export async function ProductDetailView({
   const reviewCategoryRead = timing.time(
     'reviewCategory',
     getCachedPublishedMasterProductCategory(storedProduct.id)
-      .then((r) => r.category)
-      .catch(() => null)
+      .then((r) => r?.category ?? null)
+      .catch((err) =>
+        handlePdpOptionalReadError('product review category', err, null)
+      )
   );
   reviewCategoryRead.catch(() => undefined);
   const socialSummaryRead = timing.time(
     'socialSummary',
-    fetchProductSocialSummary(storedProduct.id).catch(() => null)
+    fetchProductSocialSummary(storedProduct.id).catch((err) =>
+      handlePdpOptionalReadError('product social summary', err, null)
+    )
   );
   socialSummaryRead.catch(() => undefined);
   const expertCitationItemId =
@@ -716,10 +766,30 @@ export async function ProductDetailView({
   const originProfileRead = showOriginRegulatorySection
     ? timing.time(
         'originProfile',
-        getProductOriginProfile({
-          masterProductId: storedProduct.id,
-          itemId: expertCitationItemId,
-        }).catch(() => EMPTY_PRODUCT_ORIGIN_PROFILE)
+        (typeof getProductOriginProfileResult === 'function'
+          ? getProductOriginProfileResult({
+              masterProductId: storedProduct.id,
+              itemId: expertCitationItemId,
+            }).then((res) => {
+              if (res.degraded && !isBuildOrUnconfiguredRateEnv()) {
+                throw new RateDataUnavailableError('product origin profile', {
+                  message:
+                    'origin profile lookup degraded during ISR revalidation',
+                });
+              }
+              return res.profile;
+            })
+          : getProductOriginProfile({
+              masterProductId: storedProduct.id,
+              itemId: expertCitationItemId,
+            })
+        ).catch((err) =>
+          handlePdpOptionalReadError(
+            'product origin profile',
+            err,
+            EMPTY_PRODUCT_ORIGIN_PROFILE
+          )
+        )
       )
     : Promise.resolve(EMPTY_PRODUCT_ORIGIN_PROFILE);
   originProfileRead.catch(() => undefined);
@@ -747,8 +817,12 @@ export async function ProductDetailView({
   const itemRelationsRead = expertCitationItemId
     ? timing.time(
         'itemRelations',
-        getCachedItemRelations(expertCitationItemId).catch(
-          () => EMPTY_ITEM_RELATIONS
+        getCachedItemRelations(expertCitationItemId).catch((err) =>
+          handlePdpOptionalReadError(
+            'product item relations',
+            err,
+            EMPTY_ITEM_RELATIONS
+          )
         )
       )
     : Promise.resolve(EMPTY_ITEM_RELATIONS);
@@ -760,7 +834,13 @@ export async function ProductDetailView({
             limit: 24,
             offset: 0,
             sort: 'rating_desc',
-          }).catch(() => EMPTY_CHAIN_BRANCHES_PAYLOAD)
+          }).catch((err) =>
+            handlePdpOptionalReadError(
+              'product chain branches',
+              err,
+              EMPTY_CHAIN_BRANCHES_PAYLOAD
+            )
+          )
         )
       : Promise.resolve(EMPTY_CHAIN_BRANCHES_PAYLOAD);
   const placeDetailRead = isPlace
@@ -769,8 +849,12 @@ export async function ProductDetailView({
   const placePhotosRead = isPlace
     ? timing.time(
         'placePhotos',
-        getPlacePhotosSummary(storedProduct.id).catch(
-          () => EMPTY_PLACE_PHOTOS_SUMMARY
+        getPlacePhotosSummary(storedProduct.id).catch((err) =>
+          handlePdpOptionalReadError(
+            'product place photos',
+            err,
+            EMPTY_PLACE_PHOTOS_SUMMARY
+          )
         )
       )
     : Promise.resolve(EMPTY_PLACE_PHOTOS_SUMMARY);
@@ -799,6 +883,7 @@ export async function ProductDetailView({
         )
       )
     : Promise.resolve(null);
+  placePhotoBridgeRead.catch(() => undefined);
   offersRead.catch(() => undefined);
   reviewPageRead.catch(() => undefined);
   reviewStarCountsRead.catch(() => undefined);
@@ -908,6 +993,11 @@ export async function ProductDetailView({
       itemModelActive: peerItemModelActive,
       degraded: peerGroupingDegraded,
     } = await groupCatalogRowsByItemWithStatus(storedCategoryPeers);
+    if (peerGroupingDegraded && !isBuildOrUnconfiguredRateEnv()) {
+      throw new RateDataUnavailableError('product peer item grouping', {
+        message: 'peer item link lookup degraded during ISR revalidation',
+      });
+    }
     const peerItemLinksDegraded = isPeerItemGroupingDegraded({
       currentItemSlug,
       itemModelActive: peerItemModelActive,

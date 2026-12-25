@@ -40,6 +40,11 @@ import {
   resolveMarketplaceAverageRating5,
 } from '@/lib/rate-domain-shell';
 import { RateDataUnavailableError } from '@/lib/rate-api';
+import {
+  isMissingSchemaTableError,
+  shouldRethrowRuntimeRateDataError,
+  toRuntimeRateDataUnavailableError,
+} from '@/lib/isr-guards';
 import { getCachedPopulatedCategorySlugs } from '@/server/rate';
 import {
   getPublicBusinessDetailResult,
@@ -455,7 +460,18 @@ export default async function BusinessProfilePage({
 
   const [detailResult, populatedCategorySlugs] = await Promise.all([
     getPublicBusinessDetailResult(slug),
-    getCachedPopulatedCategorySlugs().catch(() => [] as string[]),
+    getCachedPopulatedCategorySlugs().catch((err) => {
+      if (
+        !isMissingSchemaTableError(err) &&
+        shouldRethrowRuntimeRateDataError(err)
+      ) {
+        throw toRuntimeRateDataUnavailableError(
+          'business profile populated categories',
+          err
+        );
+      }
+      return [] as string[];
+    }),
   ]);
 
   if (
