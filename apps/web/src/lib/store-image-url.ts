@@ -9,7 +9,82 @@ const FPTSHOP_THUMBOR_OPTION_RE =
   /^(?:(?:adaptive-|full-)?fit-in|smart|trim(?::[^/]*)?|meta|left|right|center|top|middle|bottom|-?\d*x-?\d*|\d+x\d+:\d+x\d+|filters:[^/]*)(?:\/|$)/;
 const CELLPHONES_MEDIA_PATH_RE = /^\/(?:\d+x\d*\/|x\/)?(media\/(?!\/).+)$/;
 const CELLPHONES_INSECURE_MEDIA_PATH_RE =
-  /^\/insecure\/(?:(?:rs:[^/]+|enlarge:\d+|q:\d+|f:[^/]+)\/)*plain\/https:\/\/(?:www\.)?cellphones\.com\.vn\/(media\/(?!\/)[^@]+)$/;
+  /^\/insecure\/((?:[^/]+\/)*)plain\/https:\/\/(?:www\.)?cellphones\.com\.vn\/(media\/(?!\/)[^@]+)$/;
+const CELLPHONES_IMGPROXY_SAFE_OPTION_RE = /^(?:enlarge:\d+|q:\d+|f:[^/]+)$/;
+const UNSIGNED_INT_RE = /^\d+$/;
+
+function isSafeCellphonesImgproxyResizeOption(segment: string): boolean {
+  if (!segment.startsWith('rs:')) return false;
+  const parts = segment.split(':');
+  // imgproxy syntax: rs:<resizing_type>[:<width>[:<height>[:<enlarge>[:<extend>]]]]
+  if (parts.length < 2 || parts.length > 6) return false;
+  const resizingType = parts[1];
+  if (
+    resizingType !== 'fit' &&
+    resizingType !== 'fill' &&
+    resizingType !== 'fill-down' &&
+    resizingType !== 'auto'
+  ) {
+    return false;
+  }
+  const widthToken = parts[2];
+  const heightToken = parts[3];
+  const enlargeToken = parts[4];
+  const extendToken = parts[5];
+
+  if (widthToken !== undefined && !UNSIGNED_INT_RE.test(widthToken)) {
+    return false;
+  }
+  if (heightToken !== undefined && !UNSIGNED_INT_RE.test(heightToken)) {
+    return false;
+  }
+  if (
+    enlargeToken !== undefined &&
+    enlargeToken !== '0' &&
+    enlargeToken !== '1'
+  ) {
+    return false;
+  }
+  // Enabling `extend` pads the canvas and alters visible composition.
+  if (extendToken !== undefined && extendToken !== '0') {
+    return false;
+  }
+
+  if (resizingType === 'fit') {
+    return true;
+  }
+
+  // For `fill`, `fill-down`, and `auto`, an explicit non-square WxH box
+  // (W > 0 && H > 0 && W !== H) can crop the source image to a new aspect ratio.
+  const width = widthToken !== undefined ? Number(widthToken) : 0;
+  const height = heightToken !== undefined ? Number(heightToken) : 0;
+  if (!Number.isSafeInteger(width) || !Number.isSafeInteger(height)) {
+    return false;
+  }
+  if (width > 0 && height > 0 && width !== height) {
+    return false;
+  }
+  return true;
+}
+
+function extractCellphonesInsecureMediaPath(pathname: string): string | null {
+  const m = CELLPHONES_INSECURE_MEDIA_PATH_RE.exec(pathname);
+  if (!m?.[2]) return null;
+  const optionsPrefix = m[1] ?? '';
+  if (optionsPrefix !== '') {
+    const segments = optionsPrefix.slice(0, -1).split('/');
+    for (let i = 0; i < segments.length; i += 1) {
+      const segment = segments[i]!;
+      if (
+        !CELLPHONES_IMGPROXY_SAFE_OPTION_RE.test(segment) &&
+        !isSafeCellphonesImgproxyResizeOption(segment)
+      ) {
+        return null;
+      }
+    }
+  }
+  return m[2];
+}
 const WIDEN_CONTENT_PATH_RE =
   /^\/content\/([A-Za-z0-9_-]+)\/(?:png|jpe?g|webp)\/[^/]+\.(?:png|jpe?g|webp)$/i;
 const SHOPEE_FILE_PATH_RE = /^\/file\/([A-Za-z0-9][A-Za-z0-9_-]*)$/;
@@ -89,13 +164,15 @@ export function sizedStoreImageUrl(
   if (parsed.hostname === 'cdn2.cellphones.com.vn') {
     // `/x/media/catalog/product/<f>` is the full-size path the CDN serves since it moved the files
     // (DOS/Rate#3163); `/x/media//<f>` (the og:image spelling) is dead and is never sized.
-    // Imgproxy `/insecure/rs:fill:.../plain/https://cellphones.com.vn/media/...` paths also map
-    // cleanly to `/{w}x/media/...` without changing the image crop.
-    const m =
-      CELLPHONES_MEDIA_PATH_RE.exec(parsed.pathname) ??
-      CELLPHONES_INSECURE_MEDIA_PATH_RE.exec(parsed.pathname);
-    if (!m?.[1]) return cleanUrl;
-    parsed.pathname = `/${w}x/${m[1]}`;
+    // Composition-preserving imgproxy `/insecure/.../plain/https://cellphones.com.vn/media/...`
+    // paths also map cleanly to `/{w}x/media/...`; crop-changing transforms (non-square
+    // `rs:fill:W:H` / `rs:fill-down:W:H` / `rs:auto:W:H`, `rs:force:...`, `extend`, or explicit
+    // crop/gravity options) are preserved untouched (DOS/Rate#4885).
+    const mediaPath =
+      CELLPHONES_MEDIA_PATH_RE.exec(parsed.pathname)?.[1] ??
+      extractCellphonesInsecureMediaPath(parsed.pathname);
+    if (!mediaPath) return cleanUrl;
+    parsed.pathname = `/${w}x/${mediaPath}`;
     return parsed.toString();
   }
   if (parsed.hostname === 'hp.widen.net') {

@@ -18,6 +18,7 @@ import LazyDosChainOriginVerifyDrawer, {
   DosChainOriginBadgeCardShell,
   DosChainOriginVerifyErrorBoundary,
   createRetryableOriginVerifyDrawerLoader,
+  normalizeRecoveryLocale,
   shouldOfferOriginVerifyFullPageReload,
   triggerOriginVerifyFullPageReload,
 } from '../LazyDosChainOriginVerifyDrawer';
@@ -696,5 +697,63 @@ describe('LazyDosChainOriginVerifyDrawer & PDP/Inspect bundle boundary (DOS/Rate
       }),
       false
     );
+  });
+
+  it('normalizes recovery locales and renders Czech (cs) stale-chunk recovery copy (DOS/Rate#4885)', () => {
+    assert.equal(normalizeRecoveryLocale('vi'), 'vi');
+    assert.equal(normalizeRecoveryLocale('vi-VN'), 'vi');
+    assert.equal(normalizeRecoveryLocale('en'), 'en');
+    assert.equal(normalizeRecoveryLocale('EN-us'), 'en');
+    assert.equal(normalizeRecoveryLocale('cs'), 'cs');
+    assert.equal(normalizeRecoveryLocale('cs-CZ'), 'cs');
+    assert.equal(normalizeRecoveryLocale('fr'), 'vi');
+    assert.equal(normalizeRecoveryLocale(''), 'vi');
+    assert.equal(normalizeRecoveryLocale(null), 'vi');
+    assert.equal(normalizeRecoveryLocale(undefined), 'vi');
+
+    const enLabels = buildDosChainVerifyLabels(
+      makeTranslator(enMessages.productOrigin as Record<string, string>),
+      'dosChain'
+    );
+
+    const csReloadHtml = renderToStaticMarkup(
+      React.createElement(DosChainOriginBadgeCardShell, {
+        attestation: SAMPLE_ATTESTATION,
+        labels: enLabels,
+        locale: 'cs',
+        loadError: true,
+        retryCount: 1,
+      })
+    );
+    assert.match(
+      csReloadHtml,
+      /data-testid="doschain-origin-stale-chunk-hint"/
+    );
+    assert.match(csReloadHtml, /Aplikace mohla být právě aktualizována/);
+    assert.match(csReloadHtml, /Obnovit stránku/);
+    assert.doesNotMatch(csReloadHtml, /Tải lại trang/);
+    assert.doesNotMatch(csReloadHtml, /Reload page/);
+
+    const csRegionHtml = renderToStaticMarkup(
+      React.createElement(DosChainOriginBadgeCardShell, {
+        attestation: SAMPLE_ATTESTATION,
+        labels: enLabels,
+        locale: 'cs-CZ',
+        loadError: true,
+        retryCount: 1,
+      })
+    );
+    assert.match(csRegionHtml, /Obnovit stránku/);
+
+    const unknownLocaleHtml = renderToStaticMarkup(
+      React.createElement(DosChainOriginBadgeCardShell, {
+        attestation: SAMPLE_ATTESTATION,
+        labels: enLabels,
+        locale: 'fr',
+        loadError: true,
+        retryCount: 1,
+      })
+    );
+    assert.match(unknownLocaleHtml, /Tải lại trang/);
   });
 });

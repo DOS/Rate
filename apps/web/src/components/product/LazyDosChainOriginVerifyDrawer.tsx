@@ -156,7 +156,7 @@ export function triggerOriginVerifyFullPageReload(
   }
 }
 
-type RecoveryLocale = 'vi' | 'en';
+type RecoveryLocale = 'vi' | 'en' | 'cs';
 
 interface OriginVerifyRecoveryCopy {
   readonly staleChunkHint: string;
@@ -176,12 +176,21 @@ const RECOVERY_COPY_BY_LOCALE: Readonly<
       'A newer version of the app may have been deployed. Reload the page to fetch the latest verification bundle.',
     reloadPageBtn: 'Reload page',
   },
+  cs: {
+    staleChunkHint:
+      'Aplikace mohla být právě aktualizována. Obnovte prosím stránku, aby se načetla nejnovější verze ověření.',
+    reloadPageBtn: 'Obnovit stránku',
+  },
 };
 
-function normalizeRecoveryLocale(
+export function normalizeRecoveryLocale(
   locale: string | null | undefined
 ): RecoveryLocale {
-  return locale === 'en' ? 'en' : 'vi';
+  if (typeof locale !== 'string') return 'vi';
+  const primary = locale.trim().toLowerCase().split(/[-_]/)[0];
+  if (primary === 'en') return 'en';
+  if (primary === 'cs') return 'cs';
+  return 'vi';
 }
 
 function statusBadgeClass(status: ProductAttestationStatus): string {
