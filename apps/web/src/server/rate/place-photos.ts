@@ -704,6 +704,68 @@ export async function isVerifiedPlaceOwner(
   }
 }
 
+function matchesUuid(candidate: unknown, expected: string): boolean {
+  if (typeof candidate !== 'string') return false;
+  const normalizedCandidate = candidate.trim().toLowerCase();
+  const normalizedExpected = expected.trim().toLowerCase();
+  return (
+    normalizedCandidate.length > 0 && normalizedCandidate === normalizedExpected
+  );
+}
+
+async function lookupPlaceItemIdStrict(
+  client: PlacePhotosAdminClient,
+  placeId: string,
+  reviewId: string
+): Promise<
+  | { readonly ok: true; readonly itemId: string | null }
+  | {
+      readonly ok: false;
+      readonly status: 500 | 503;
+      readonly code: string;
+      readonly error: string;
+    }
+> {
+  const { data, error } = await client
+    .schema('rate')
+    .from('master_products')
+    .select('item_id')
+    .eq('id', placeId)
+    .maybeSingle();
+
+  if (error) {
+    if (isSchemaUnavailableError(error)) {
+      return {
+        ok: false,
+        status: 503,
+        code: 'schema_unavailable',
+        error: 'Master products schema is not available yet',
+      };
+    }
+    placeLookupLog.error(
+      'failed to resolve place item_id for review verification',
+      {
+        placeId,
+        reviewId,
+        error: serializeError(error),
+      }
+    );
+    return {
+      ok: false,
+      status: 500,
+      code: 'REVIEW_VERIFICATION_FAILED',
+      error: 'Could not verify review place.',
+    };
+  }
+
+  const itemId =
+    data && typeof data.item_id === 'string' && isValidUuid(data.item_id)
+      ? data.item_id.trim()
+      : null;
+
+  return { ok: true, itemId };
+}
+
 export async function verifyReviewForPlaceAndAuthor(
   client: PlacePhotosAdminClient,
   placeId: string,
@@ -713,7 +775,7 @@ export async function verifyReviewForPlaceAndAuthor(
   | { readonly ok: true }
   | {
       readonly ok: false;
-      readonly status: 403 | 404 | 503;
+      readonly status: 403 | 404 | 500 | 503;
       readonly code: string;
       readonly error: string;
     }
@@ -735,11 +797,19 @@ export async function verifyReviewForPlaceAndAuthor(
           error: 'Reviews schema is not available yet',
         };
       }
+      placeLookupLog.error(
+        'failed to load review for place photo verification',
+        {
+          placeId,
+          reviewId,
+          error: serializeError(reviewError),
+        }
+      );
       return {
         ok: false,
-        status: 404,
-        code: 'REVIEW_NOT_FOUND',
-        error: 'Review not found.',
+        status: 500,
+        code: 'REVIEW_VERIFICATION_FAILED',
+        error: 'Could not verify review.',
       };
     }
 
@@ -752,20 +822,66 @@ export async function verifyReviewForPlaceAndAuthor(
       };
     }
 
-    const resolvedItemId = await resolvePlaceItemId(client, placeId);
-    let belongsToPlace =
-      (typeof review.item_id === 'string' &&
-        review.item_id === resolvedItemId) ||
-      (typeof review.product_id === 'string' && review.product_id === placeId);
+    const placeItemLookup = await lookupPlaceItemIdStrict(
+      client,
+      placeId,
+      reviewId
+    );
+    if (!placeItemLookup.ok) {
+      return placeItemLookup;
+    }
+    const resolvedItemId = placeItemLookup.itemId;
 
-    if (!belongsToPlace && typeof review.product_id === 'string') {
+    let belongsToPlace =
+      (resolvedItemId !== null &&
+        matchesUuid(review.item_id, resolvedItemId)) ||
+      matchesUuid(review.product_id, placeId);
+
+    if (
+      !belongsToPlace &&
+      typeof review.product_id === 'string' &&
+      isValidUuid(review.product_id)
+    ) {
+      const reviewProductId = review.product_id.trim();
       const { data: productRow, error: productError } = await client
         .schema('rate')
         .from('products')
-        .select('master_product_id')
-        .eq('id', review.product_id)
+        .select('cluster_id, item_id')
+        .eq('id', reviewProductId)
         .maybeSingle();
-      if (!productError && productRow?.master_product_id === placeId) {
+
+      if (productError) {
+        if (isSchemaUnavailableError(productError)) {
+          return {
+            ok: false,
+            status: 503,
+            code: 'schema_unavailable',
+            error: 'Products schema is not available yet',
+          };
+        }
+        placeLookupLog.error(
+          'failed to resolve product cluster for review verification',
+          {
+            placeId,
+            reviewId,
+            productId: reviewProductId,
+            error: serializeError(productError),
+          }
+        );
+        return {
+          ok: false,
+          status: 500,
+          code: 'REVIEW_VERIFICATION_FAILED',
+          error: 'Could not verify review place.',
+        };
+      }
+
+      if (
+        productRow &&
+        (matchesUuid(productRow.cluster_id, placeId) ||
+          (resolvedItemId !== null &&
+            matchesUuid(productRow.item_id, resolvedItemId)))
+      ) {
         belongsToPlace = true;
       }
     }
@@ -786,16 +902,29 @@ export async function verifyReviewForPlaceAndAuthor(
       .eq('review_id', reviewId)
       .maybeSingle();
 
-    if (authorError && isSchemaUnavailableError(authorError)) {
+    if (authorError) {
+      if (isSchemaUnavailableError(authorError)) {
+        return {
+          ok: false,
+          status: 503,
+          code: 'schema_unavailable',
+          error: 'Review authors schema is not available yet',
+        };
+      }
+      placeLookupLog.error('failed to verify review author', {
+        placeId,
+        reviewId,
+        error: serializeError(authorError),
+      });
       return {
         ok: false,
-        status: 503,
-        code: 'schema_unavailable',
-        error: 'Review authors schema is not available yet',
+        status: 500,
+        code: 'REVIEW_VERIFICATION_FAILED',
+        error: 'Could not verify review ownership.',
       };
     }
 
-    if (!authorRow || authorRow.author_user_id !== userId) {
+    if (!authorRow || !matchesUuid(authorRow.author_user_id, userId)) {
       return {
         ok: false,
         status: 403,
@@ -814,10 +943,15 @@ export async function verifyReviewForPlaceAndAuthor(
         error: 'Reviews schema is not available yet',
       };
     }
+    placeLookupLog.error('unexpected error verifying review for place photo', {
+      placeId,
+      reviewId,
+      error: serializeError(error),
+    });
     return {
       ok: false,
-      status: 403,
-      code: 'REVIEW_AUTHOR_FORBIDDEN',
+      status: 500,
+      code: 'REVIEW_VERIFICATION_FAILED',
       error: 'Could not verify review ownership.',
     };
   }
