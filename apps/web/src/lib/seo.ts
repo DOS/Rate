@@ -2081,6 +2081,13 @@ export interface DatasetJsonLdInput {
   readonly licenseUrl?: string | null;
 }
 
+export interface DatasetOrganizationRef {
+  readonly '@type': 'Organization';
+  readonly '@id': string;
+  readonly name: 'Rate';
+  readonly url: string;
+}
+
 export interface DatasetJsonLdNode {
   readonly '@type': 'Dataset';
   readonly '@id': string;
@@ -2088,8 +2095,8 @@ export interface DatasetJsonLdNode {
   readonly name: string;
   readonly description: string;
   readonly inLanguage: SupportedSeoLocale;
-  readonly creator: { readonly '@id': string };
-  readonly publisher: { readonly '@id': string };
+  readonly creator: DatasetOrganizationRef;
+  readonly publisher: DatasetOrganizationRef;
   readonly isAccessibleForFree: true;
   readonly license: string;
   readonly spatialCoverage: {
@@ -2174,6 +2181,8 @@ export function buildDatasetJsonLd(
   const license =
     sanitizePublicHttpsUrl(rawLicenseUrl) ?? RATE_OPEN_CORE_LICENSE_URL;
 
+  const organizationId = `${SITE_URL}/#organization`;
+
   return {
     '@type': 'Dataset',
     '@id': `${url}#dataset`,
@@ -2181,8 +2190,18 @@ export function buildDatasetJsonLd(
     name,
     description,
     inLanguage,
-    creator: { '@id': `${SITE_URL}/#organization` },
-    publisher: { '@id': `${SITE_URL}/#organization` },
+    creator: {
+      '@type': 'Organization',
+      '@id': organizationId,
+      name: 'Rate',
+      url: SITE_URL,
+    },
+    publisher: {
+      '@type': 'Organization',
+      '@id': organizationId,
+      name: 'Rate',
+      url: SITE_URL,
+    },
     isAccessibleForFree: true,
     license,
     spatialCoverage: {
