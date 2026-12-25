@@ -462,6 +462,45 @@ test('ProductSpecsExportToolbar: buildProductSpecExportRows guards revoked Proxi
   assert.deepEqual(added, ['Extra Group', 'Feature', '📱 Ready']);
 });
 
+test('ProductSpecsExportToolbar: buildProductSpecExportRows includes fourth_camera for quad-camera phones (DOS/Rate#4819)', () => {
+  const quadRows = buildProductSpecExportRows(
+    {
+      camera: {
+        main_camera: '200 MP, f/1.7 (wide)',
+        second_camera: '10 MP, f/2.4, 67mm (telephoto)',
+        third_camera: '50 MP, f/3.4, 111mm (periscope telephoto)',
+        fourth_camera: '50 MP, f/1.9, 120˚ (ultrawide)',
+      },
+    } as ProductSpecifications,
+    {},
+    'smartphones'
+  );
+  const camRow = quadRows.find(
+    (row) => row[0] === '3. Camera' && row[1] === 'Main & Multi-Camera'
+  );
+  assert.ok(camRow, 'expected Main & Multi-Camera export row');
+  assert.equal(
+    camRow[2],
+    '200 MP, f/1.7 (wide) | 10 MP, f/2.4, 67mm (telephoto) | 50 MP, f/3.4, 111mm (periscope telephoto) | 50 MP, f/1.9, 120˚ (ultrawide)'
+  );
+
+  // Absent fourth_camera adds no trailing separator.
+  const dualRows = buildProductSpecExportRows(
+    {
+      camera: {
+        main_camera: '48 MP (wide)',
+        second_camera: '12 MP (ultrawide)',
+      },
+    } as ProductSpecifications,
+    {},
+    'smartphones'
+  );
+  const dualCamRow = dualRows.find(
+    (row) => row[0] === '3. Camera' && row[1] === 'Main & Multi-Camera'
+  );
+  assert.equal(dualCamRow?.[2], '48 MP (wide) | 12 MP (ultrawide)');
+});
+
 test('ProductSpecsExportToolbar: Markdown, CSV, and JSON serialization harden hostile inputs and preserve CSV escaping', () => {
   // Markdown
   const sparseMdRows: unknown[] = [];

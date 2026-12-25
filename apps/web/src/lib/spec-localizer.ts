@@ -179,9 +179,9 @@ const SPEC_UI_DICTS: Record<RateLocale, SpecUiDictionary> = {
       os: 'Hệ điều hành',
       rearSetup: 'Cấu hình cụm sau',
       mainCamera: 'Camera chính (Góc rộng)',
-      secondCamera: 'Camera phụ 2 (Góc siêu rộng)',
-      thirdCamera: 'Camera phụ 3 (Tele / Zoom)',
-      fourthCamera: 'Camera phụ 4 (Tiềm vọng / Cảm biến)',
+      secondCamera: 'Camera phụ 2',
+      thirdCamera: 'Camera phụ 3',
+      fourthCamera: 'Camera phụ 4',
       frontCamera: 'Camera trước',
       videoAndFlash: 'Quay video & Đèn Flash',
       batteryCapacity: 'Dung lượng pin',
@@ -259,9 +259,9 @@ const SPEC_UI_DICTS: Record<RateLocale, SpecUiDictionary> = {
       os: 'Operating system',
       rearSetup: 'Rear camera setup',
       mainCamera: 'Main camera (wide)',
-      secondCamera: 'Second camera (ultrawide)',
-      thirdCamera: 'Third camera (telephoto)',
-      fourthCamera: 'Fourth camera (periscope / ToF)',
+      secondCamera: 'Camera 2',
+      thirdCamera: 'Camera 3',
+      fourthCamera: 'Camera 4',
       frontCamera: 'Front camera (selfie)',
       videoAndFlash: 'Video recording & flash',
       batteryCapacity: 'Battery capacity',
@@ -311,6 +311,143 @@ const NON_RETAIL_AVAILABILITY_HEADING: Record<RateLocale, string> = {
   vi: 'Trạng thái hoạt động',
   en: 'Operating status',
 };
+
+export type RearCameraRole =
+  'periscope' | 'ultrawide' | 'telephoto' | 'macro' | 'tof' | 'depth';
+
+export type RearCameraSlot = 2 | 3 | 4;
+
+// Ordered by optical-role precedence so hybrid capabilities keep their primary
+// lens label: periscope before generic telephoto/macro, ultrawide before
+// macro/ToF (e.g. iPhone 16 ultrawide with macro support, iPhone 16 Pro Max
+// ultrawide + LiDAR), telephoto before macro, and ToF/LiDAR before generic
+// depth (DOS/Rate#4819).
+const REAR_CAMERA_ROLE_PATTERNS: ReadonlyArray<
+  readonly [RearCameraRole, RegExp]
+> = [
+  [
+    'periscope',
+    /(?:^|[^\p{L}\d])(?:periscope|tiềm vọng|tiem vong)(?=$|[^\p{L}\d])/iu,
+  ],
+  [
+    'ultrawide',
+    /(?:^|[^\p{L}\d])(?:ultra[\s-]?wide|super[\s-]?wide|(?:góc )?siêu rộng|(?:goc )?sieu rong)(?=$|[^\p{L}\d])/iu,
+  ],
+  [
+    'telephoto',
+    /(?:^|[^\p{L}\d])(?:telephoto|tele(?!-macro(?=$|[^\p{L}\d])))(?=$|[^\p{L}\d])/iu,
+  ],
+  [
+    'macro',
+    /(?:^|[^\p{L}\d])(?:(?:tele-?)?macro|cận cảnh|can canh)(?=$|[^\p{L}\d])/iu,
+  ],
+  [
+    'tof',
+    /(?:^|[^\p{L}\d])(?:tof|time-of-flight|time of flight|lidar)(?=$|[^\p{L}\d])/iu,
+  ],
+  [
+    'depth',
+    /(?:^|[^\p{L}\d])(?:depth|chiều sâu|chieu sau|độ sâu|do sau)(?=$|[^\p{L}\d])/iu,
+  ],
+];
+
+/**
+ * Infers the primary optical role of a secondary rear camera from its stored
+ * spec value. Returns `null` when the value does not identify a known lens
+ * role so callers fall back to a neutral position label (DOS/Rate#4819).
+ */
+export function detectRearCameraRole(rawValue: unknown): RearCameraRole | null {
+  if (typeof rawValue !== 'string') return null;
+  const normalized = truncateCodePoints(sanitizeLoneSurrogates(rawValue), 2_000)
+    .replace(CONTROL_CHARS_GLOBAL_RE, ' ')
+    .replace(WHITESPACE_GLOBAL_RE, ' ')
+    .trim();
+  if (!normalized) return null;
+  for (let i = 0; i < REAR_CAMERA_ROLE_PATTERNS.length; i += 1) {
+    const entry = REAR_CAMERA_ROLE_PATTERNS[i];
+    if (entry && entry[1].test(normalized)) {
+      return entry[0];
+    }
+  }
+  return null;
+}
+
+function rearCameraRoleLabel(role: RearCameraRole, lang: RateLocale): string {
+  if (lang === 'en') {
+    switch (role) {
+      case 'periscope':
+        return 'periscope telephoto';
+      case 'ultrawide':
+        return 'ultrawide';
+      case 'telephoto':
+        return 'telephoto';
+      case 'macro':
+        return 'macro';
+      case 'tof':
+        return 'ToF / LiDAR';
+      case 'depth':
+        return 'depth';
+    }
+  }
+  switch (role) {
+    case 'periscope':
+      return 'Tiềm vọng';
+    case 'ultrawide':
+      return 'Góc siêu rộng';
+    case 'telephoto':
+      return 'Tele';
+    case 'macro':
+      return 'Macro';
+    case 'tof':
+      return 'ToF / LiDAR';
+    case 'depth':
+      return 'Đo độ sâu';
+  }
+}
+
+function rearCameraSlotBaseLabel(
+  slot: RearCameraSlot,
+  lang: RateLocale
+): string {
+  const fields = SPEC_UI_DICTS[lang].fields;
+  switch (slot) {
+    case 2:
+      return fields.secondCamera;
+    case 3:
+      return fields.thirdCamera;
+    case 4:
+      return fields.fourthCamera;
+  }
+}
+
+/**
+ * Formats a localized spec row label for a secondary rear camera slot
+ * (`second_camera`, `third_camera`, `fourth_camera`) from the slot number and
+ * the role detected from its spec value. Falls back to the neutral slot label
+ * when the role cannot be inferred cleanly (DOS/Rate#4819).
+ */
+export function formatRearCameraLabel(
+  slot: RearCameraSlot,
+  rawValue: unknown,
+  locale?: string,
+  baseLabel?: string
+): string {
+  const safeLocale =
+    typeof locale === 'string' ? sanitizeLoneSurrogates(locale) : undefined;
+  const lang = normalizeRateLocale(safeLocale);
+  const safeSlot: RearCameraSlot = slot === 3 || slot === 4 ? slot : 2;
+  const customBase =
+    typeof baseLabel === 'string'
+      ? sanitizeLoneSurrogates(baseLabel)
+          .replace(CONTROL_CHARS_GLOBAL_RE, ' ')
+          .replace(WHITESPACE_GLOBAL_RE, ' ')
+          .trim()
+      : '';
+  const base = customBase || rearCameraSlotBaseLabel(safeSlot, lang);
+  const role = detectRearCameraRole(rawValue);
+  if (!role) return base;
+  return `${base} (${rearCameraRoleLabel(role, lang)})`;
+}
 
 const nonRetailDictCache = new Map<RateLocale, SpecUiDictionary>();
 

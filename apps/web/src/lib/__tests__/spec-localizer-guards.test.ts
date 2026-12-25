@@ -11,6 +11,8 @@ import {
   stripSourceMarkup,
 } from '../key-spec-text';
 import {
+  detectRearCameraRole,
+  formatRearCameraLabel,
   getSpecUiDictionary,
   localizeSpecValue,
   localizeStoredVndAmounts,
@@ -184,6 +186,18 @@ describe('spec-localizer, color-names, and key-spec-text guards (DOS/Rate#3144)'
       assert.deepEqual(localizedSpecValue('45W có dây', 'en'), {
         text: '45W wired',
       });
+      assert.equal(
+        detectRearCameraRole('10 MP, f/2.4, 67mm (telephoto)'),
+        'telephoto'
+      );
+      assert.equal(
+        formatRearCameraLabel(2, '10 MP, f/2.4, 67mm (telephoto)', 'en'),
+        'Camera 2 (telephoto)'
+      );
+      assert.equal(
+        formatRearCameraLabel(4, '50 MP, f/1.9 (ultrawide)', 'vi'),
+        'Camera phụ 4 (Góc siêu rộng)'
+      );
     } finally {
       for (const key of pollutedKeys) {
         const prev = saved.get(key);
@@ -289,6 +303,15 @@ describe('spec-localizer, color-names, and key-spec-text guards (DOS/Rate#3144)'
     assert.equal(
       normalizeStorageExpansion(revObj.proxy as unknown as string),
       ''
+    );
+    assert.equal(detectRearCameraRole(revObj.proxy), null);
+    assert.equal(
+      formatRearCameraLabel(
+        revObj.proxy as unknown as 2,
+        revObj.proxy,
+        revObj.proxy as unknown as string
+      ),
+      'Camera phụ 2'
     );
   });
 
@@ -433,6 +456,14 @@ describe('spec-localizer, color-names, and key-spec-text guards (DOS/Rate#3144)'
 
     const wordsOut = untranslatedViWords('\uD800fast charging\uDC00');
     assert.deepEqual(wordsOut, ['fast', 'charging']);
+
+    const cameraLabelOut = formatRearCameraLabel(
+      3,
+      '\uD80050 MP (periscope telephoto)\uDC00',
+      '\uD800en\uDC00'
+    );
+    assert.equal(LONE_SURROGATE_RE.test(cameraLabelOut), false);
+    assert.equal(cameraLabelOut, 'Camera 3 (periscope telephoto)');
   });
 
   it('keeps regex matching stateless across consecutive calls', () => {

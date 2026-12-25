@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import {
+  detectRearCameraRole,
+  formatRearCameraLabel,
   localizeSpecValue,
   localizedSpecValue,
   normalizeStorageExpansion,
@@ -57,6 +59,9 @@ function main() {
           localizedSpecValue(input, 'vi');
           localizeSpecValue(input, 'cs');
           normalizeStorageExpansion(input);
+          detectRearCameraRole(input);
+          formatRearCameraLabel(2, input, 'vi');
+          formatRearCameraLabel(3, input, 'en');
         };
       },
       n
