@@ -96,6 +96,55 @@ async function runTests(): Promise<void> {
     isMissingRelationError({ code: '23505', message: 'duplicate' }),
     false
   );
+  assert.equal(
+    isMissingRelationError({
+      code: 'PGRST002',
+      status: 503,
+      message: 'Could not query the database for the schema cache. Retrying.',
+    }),
+    false
+  );
+  assert.equal(
+    isMissingRelationError({
+      code: '57014',
+      message: 'canceling statement due to statement timeout',
+    }),
+    false
+  );
+  assert.equal(
+    isMissingRelationError({
+      status: 503,
+      message: 'Could not query the database for the schema cache. Retrying.',
+    }),
+    false
+  );
+  assert.equal(
+    isMissingRelationError({
+      code: '26000',
+      message: 'prepared statement "pgrst_1" does not exist',
+    }),
+    false
+  );
+  assert.equal(
+    isMissingRelationError({
+      code: '3D000',
+      message: 'database "postgres" does not exist',
+    }),
+    false
+  );
+  assert.equal(
+    isMissingRelationError({
+      code: '42703',
+      message: 'column reward_epochs.cap_rate does not exist',
+    }),
+    false
+  );
+  assert.equal(
+    isMissingRelationError({
+      message: 'relation "rate.reward_epochs" does not exist',
+    }),
+    true
+  );
 
   // 5. Fail-open when tables are missing on prod Supabase (PGRST205 / 42P01 / throw)
   const missingTablesReader = makeMockReader((table) => {
@@ -120,11 +169,37 @@ async function runTests(): Promise<void> {
   });
   assert.equal(anonFallback.ok, true);
   assert.equal(anonFallback.liveSchema, false);
+  assert.equal(anonFallback.degraded, false);
   assert.equal(anonFallback.authenticated, false);
   assert.equal(anonFallback.account, null);
   assert.equal(anonFallback.epoch.poolRate, 50000);
   assert.equal(anonFallback.quests.length, 4);
   assert.equal(anonFallback.ledger.length, 0);
+
+  const authedMissingTablesReader = makeMockReader((table) => {
+    if (table === 'reward_epochs') {
+      return {
+        data: null,
+        error: { code: 'PGRST205', message: 'table missing' },
+      };
+    }
+    return {
+      data: null,
+      error: { code: '42P01', message: `relation ${table} does not exist` },
+    };
+  });
+
+  const authedMissingRelationFallback = await getRewardsHubSummary({
+    publicClient: authedMissingTablesReader,
+    rateClient: authedMissingTablesReader,
+    userId: 'user-123',
+  });
+  assert.equal(authedMissingRelationFallback.ok, true);
+  assert.equal(authedMissingRelationFallback.liveSchema, false);
+  assert.equal(authedMissingRelationFallback.degraded, false);
+  assert.equal(authedMissingRelationFallback.authenticated, true);
+  assert.equal(authedMissingRelationFallback.account, null);
+  assert.equal(authedMissingRelationFallback.ledger.length, 0);
 
   const authedFallback = await getRewardsHubSummary({
     publicClient: missingTablesReader,
@@ -133,6 +208,7 @@ async function runTests(): Promise<void> {
   });
   assert.equal(authedFallback.ok, true);
   assert.equal(authedFallback.liveSchema, false);
+  assert.equal(authedFallback.degraded, true);
   assert.equal(authedFallback.authenticated, true);
   assert.equal(authedFallback.account, null);
   assert.equal(authedFallback.ledger.length, 0);
@@ -290,6 +366,7 @@ async function runTests(): Promise<void> {
   });
   assert.equal(liveSummary.ok, true);
   assert.equal(liveSummary.liveSchema, true);
+  assert.equal(liveSummary.degraded, false);
   assert.equal(liveSummary.authenticated, true);
   assert.equal(liveSummary.epoch.epochNumber, 51);
   assert.equal(liveSummary.epoch.poolRate, 75000);
@@ -315,7 +392,124 @@ async function runTests(): Promise<void> {
   assert.equal(liveSummary.ledger[3]?.entryType, 'bounty');
   assert.equal(liveSummary.ledger[3]?.description, 'Review bounty');
 
-  // 7. GET /api/v1/rate/rewards/summary route returns private, no-store & 200 fail-open
+  // 7. Transient DB/network degradation sets degraded: true and logs warning
+  const nullClientSummary = await getRewardsHubSummary({
+    publicClient: null,
+    userId: null,
+  });
+  assert.equal(nullClientSummary.ok, true);
+  assert.equal(nullClientSummary.liveSchema, false);
+  assert.equal(nullClientSummary.degraded, true);
+
+  const epochTimeoutReader = makeMockReader((table) => {
+    if (table === 'reward_epochs') {
+      return {
+        data: null,
+        error: {
+          code: '57014',
+          message: 'canceling statement due to statement timeout',
+        },
+      };
+    }
+    return { data: [], error: null };
+  });
+  const epochTimeoutSummary = await getRewardsHubSummary({
+    publicClient: epochTimeoutReader,
+    userId: null,
+  });
+  assert.equal(epochTimeoutSummary.ok, true);
+  assert.equal(epochTimeoutSummary.liveSchema, true);
+  assert.equal(epochTimeoutSummary.degraded, true);
+
+  const questsOutageReader = makeMockReader((table) => {
+    if (table === 'quest_definitions') {
+      return {
+        data: null,
+        error: {
+          code: 'PGRST002',
+          status: 503,
+          message:
+            'Could not query the database for the schema cache. Retrying.',
+        },
+      };
+    }
+    return { data: [], error: null };
+  });
+  const questsOutageSummary = await getRewardsHubSummary({
+    publicClient: questsOutageReader,
+    userId: null,
+  });
+  assert.equal(questsOutageSummary.ok, true);
+  assert.equal(questsOutageSummary.liveSchema, true);
+  assert.equal(questsOutageSummary.degraded, true);
+
+  const bothThrowReader = makeMockReader(() => {
+    throw new Error('fetch failed: ECONNRESET');
+  });
+  const bothThrowSummary = await getRewardsHubSummary({
+    publicClient: bothThrowReader,
+    userId: null,
+  });
+  assert.equal(bothThrowSummary.ok, true);
+  assert.equal(bothThrowSummary.liveSchema, false);
+  assert.equal(bothThrowSummary.degraded, true);
+
+  const malformedDataReader = makeMockReader(() => ({
+    data: null,
+    error: null,
+  }));
+  const malformedDataSummary = await getRewardsHubSummary({
+    publicClient: malformedDataReader,
+    userId: null,
+  });
+  assert.equal(malformedDataSummary.ok, true);
+  assert.equal(malformedDataSummary.liveSchema, false);
+  assert.equal(malformedDataSummary.degraded, true);
+
+  const nullProtoErrorReader = makeMockReader(() => ({
+    data: null,
+    error: Object.create(null),
+  }));
+  const nullProtoErrorSummary = await getRewardsHubSummary({
+    publicClient: nullProtoErrorReader,
+    userId: null,
+  });
+  assert.equal(nullProtoErrorSummary.ok, true);
+  assert.equal(nullProtoErrorSummary.degraded, true);
+
+  // Authed read failure marks degraded even when public reads succeed
+  for (const failingTable of [
+    'reviewer_profile_bindings',
+    'reviewer_profiles',
+    'reward_accounts',
+    'profile_quests',
+    'reward_ledger',
+  ] as const) {
+    const authedFailingReader = makeMockReader((table) => {
+      if (table === failingTable) {
+        return {
+          data: null,
+          error: { code: '57014', message: `timeout on ${table}` },
+        };
+      }
+      if (table === 'reviewer_profile_bindings') {
+        return { data: [{ profile_id: 'prof-1' }], error: null };
+      }
+      return { data: [], error: null };
+    });
+    const authedDegradedSummary = await getRewardsHubSummary({
+      publicClient: liveReader,
+      rateClient: authedFailingReader,
+      userId: 'user-degraded',
+    });
+    assert.equal(
+      authedDegradedSummary.degraded,
+      true,
+      `authed failure on ${failingTable} must set degraded: true`
+    );
+  }
+
+  // 8. GET /api/v1/rate/rewards/summary route returns private, no-store & 200 fail-open
   const routeResponse = await getRewardsSummaryRoute(
     new NextRequest('https://rate.vn/api/v1/rate/rewards/summary')
   );

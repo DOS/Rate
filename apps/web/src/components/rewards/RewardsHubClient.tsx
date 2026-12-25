@@ -152,7 +152,22 @@ export default function RewardsHubClient({
           typeof data === 'object' &&
           (data as { ok?: unknown }).ok === true
         ) {
-          setSummary(data as RewardsHubSummary);
+          const next = data as RewardsHubSummary;
+          if (next.degraded === true) {
+            // Preserve the last-known-good ISR epoch/quests during outages;
+            // only merge usable authenticated account/ledger data.
+            setSummary((prev) => {
+              if (!next.authenticated) return prev;
+              return {
+                ...prev,
+                authenticated: true,
+                account: next.account ?? prev.account,
+                ledger: next.ledger.length > 0 ? next.ledger : prev.ledger,
+              };
+            });
+            return;
+          }
+          setSummary(next);
         }
       })
       .catch(() => {
