@@ -1070,7 +1070,7 @@ export async function listReviewRequests(
         requests: [],
         totalOpenCount: 0,
         topRespondents: [],
-        schemaReady: false,
+        schemaReady: true,
         degraded: true,
         sort,
       };
@@ -1177,7 +1177,8 @@ export async function listReviewRequests(
       sort,
     };
   } catch (err) {
-    if (!isMissingReviewRequestsSchemaError(err)) {
+    const missingSchema = isMissingReviewRequestsSchemaError(err);
+    if (!missingSchema) {
       log.warn('listReviewRequests failed open', {
         error: err instanceof Error ? err.message : String(err),
       });
@@ -1187,7 +1188,7 @@ export async function listReviewRequests(
       requests: [],
       totalOpenCount: 0,
       topRespondents: [],
-      schemaReady: false,
+      schemaReady: !missingSchema,
       degraded: true,
       sort,
     };

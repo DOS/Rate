@@ -5,7 +5,7 @@ import ImagePlaceholder, {
   type ImagePlaceholderProps,
 } from '@/components/elementary/ImagePlaceholder';
 import { nextUnfailedImage } from '@/lib/image-placeholder';
-import { isLikelyLogoImageUrl } from '@/lib/product-gallery';
+import { isLikelyLogoImageUrl } from '@/lib/logo-image-url';
 import { sizedStoreImageUrl } from '@/lib/store-image-url';
 
 export interface ProductImageProps extends Omit<

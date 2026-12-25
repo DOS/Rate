@@ -1,5 +1,6 @@
 import type { Metadata } from 'next';
 import { getTranslations, setRequestLocale } from 'next-intl/server';
+import { RateDataUnavailableError } from '@/lib/rate-api';
 import { getCachedPopulatedCategorySlugs } from '@/server/rate';
 import { getRewardsHubSummary } from '@/server/rate/rewards-hub';
 import { normalizeRateLocale, type SupportedRateLocale } from '@/lib/rate-i18n';
@@ -181,6 +182,16 @@ export default async function RewardsPage({
     getRewardsHubSummary(),
     getCachedPopulatedCategorySlugs().catch(() => [] as string[]),
   ]);
+
+  // Throw on transient DB degradation so Next.js ISR keeps the last-known-good
+  // render instead of caching placeholder defaults for 5 minutes. Pre-rollout
+  // missing-relation environments report degraded: false and render normally.
+  if (initialSummary.degraded === true) {
+    throw new RateDataUnavailableError(
+      'Rewards hub summary unavailable during ISR render',
+      null
+    );
+  }
 
   const tr = (
     key: string,

@@ -451,7 +451,23 @@ interface EnrichedItemMeta {
   readonly min_price: number | null;
 }
 
-async function fetchEnrichedItemMetaMap(
+const BUSINESS_IN_FILTER_CHUNK_SIZE = 100;
+
+function chunkArray<T>(
+  items: readonly T[],
+  chunkSize: number = BUSINESS_IN_FILTER_CHUNK_SIZE
+): T[][] {
+  if (items.length === 0) return [];
+  const safeSize = Math.max(1, Math.floor(chunkSize));
+  const chunks: T[][] = [];
+  for (let i = 0; i < items.length; i += safeSize) {
+    chunks.push(items.slice(i, i + safeSize));
+  }
+  return chunks;
+}
+
+/** @internal Exported for unit tests. */
+export async function fetchEnrichedItemMetaMap(
   client: BusinessesClient,
   itemIds: readonly string[],
   masterProductIds: readonly string[]
@@ -476,7 +492,7 @@ async function fetchEnrichedItemMetaMap(
   const rawItems: Array<Record<string, unknown>> = [];
   const rawMasters: Array<Record<string, unknown>> = [];
 
-  if (cleanItemIds.length > 0) {
+  for (const itemChunk of chunkArray(cleanItemIds)) {
     try {
       const { data, error } = await client
         .schema('rate')
@@ -484,7 +500,7 @@ async function fetchEnrichedItemMetaMap(
         .select(
           'id, slug, name, entity_type, category_id, thumbnail, average_rating, user_rating_weighted, authentic_review_count, total_reviews, min_price'
         )
-        .in('id', cleanItemIds);
+        .in('id', itemChunk);
       if (error || !Array.isArray(data)) {
         degraded = true;
       } else {
@@ -504,7 +520,7 @@ async function fetchEnrichedItemMetaMap(
     }
   }
 
-  if (cleanMasterIds.length > 0) {
+  for (const masterChunk of chunkArray(cleanMasterIds)) {
     try {
       const { data, error } = await client
         .schema('rate')
@@ -512,7 +528,7 @@ async function fetchEnrichedItemMetaMap(
         .select(
           'id, item_id, slug, name, entity_type, category_id, thumbnail, average_rating, user_rating_weighted, authentic_review_count, total_reviews, min_price'
         )
-        .in('id', cleanMasterIds);
+        .in('id', masterChunk);
       if (error || !Array.isArray(data)) {
         degraded = true;
       } else {
@@ -533,13 +549,13 @@ async function fetchEnrichedItemMetaMap(
   }
 
   const categorySlugById = new Map<string, string>();
-  if (categoryIds.size > 0) {
+  for (const categoryChunk of chunkArray(Array.from(categoryIds))) {
     try {
       const { data, error } = await client
         .schema('rate')
         .from('categories')
         .select('id, slug')
-        .in('id', Array.from(categoryIds));
+        .in('id', categoryChunk);
       if (error || !Array.isArray(data)) {
         degraded = true;
       } else {
@@ -833,6 +849,10 @@ export const MAX_PUBLIC_BUSINESS_CACHE_OFFSET = 480;
 export const MAX_PUBLIC_BUSINESS_OFFSET = 10_000;
 const BUSINESS_LISTINGS_PAGE_SIZE = 1_000;
 const BUSINESS_LISTINGS_MAX_PAGES = 100;
+const BUSINESS_MEMBERS_PAGE_SIZE = 1_000;
+// Align with BUSINESS_LISTINGS_MAX_PAGES * BUSINESS_IN_FILTER_CHUNK_SIZE (10,000)
+// so extreme membership counts fail closed before issuing wasted chunk queries.
+const BUSINESS_MEMBERS_MAX_PAGES = 10;
 const OWNER_INBOX_ITEM_CHUNK_SIZE = 50;
 const OWNER_INBOX_CHUNK_CONCURRENCY = 5;
 const OWNER_INBOX_MAX_ITEM_CHUNKS = 200;
@@ -844,6 +864,137 @@ function parseReviewTimestampMs(value: string | null): number {
   return Number.isFinite(parsed) ? parsed : Number.NEGATIVE_INFINITY;
 }
 
+async function fetchAllOwnerBusinessMembers(
+  adminClient: BusinessesClient,
+  userId: string
+): Promise<{
+  readonly rows: Record<string, unknown>[];
+  readonly error: unknown | null;
+  readonly truncated: boolean;
+}> {
+  const rows: Record<string, unknown>[] = [];
+  let lastBusinessId: string | null = null;
+  let pagesFetched = 0;
+
+  while (pagesFetched < BUSINESS_MEMBERS_MAX_PAGES) {
+    pagesFetched += 1;
+    let query = adminClient
+      .schema('rate')
+      .from('business_members')
+      .select('business_id, role, status')
+      .eq('user_id', userId)
+      .eq('status', 'active');
+    if (lastBusinessId !== null) {
+      query = query.gt('business_id', lastBusinessId);
+    }
+    const { data, error } = await query
+      .order('business_id', { ascending: true })
+      .limit(BUSINESS_MEMBERS_PAGE_SIZE);
+
+    if (error) {
+      return { rows, error, truncated: false };
+    }
+    if (!Array.isArray(data)) {
+      return {
+        rows,
+        error: new Error('Unexpected non-array business_members response.'),
+        truncated: false,
+      };
+    }
+
+    let pageLastBusinessId: string | null = null;
+    for (const row of data) {
+      if (row && typeof row === 'object') {
+        const rec = row as Record<string, unknown>;
+        rows.push(rec);
+        const bid = asString(rec.business_id);
+        if (bid) {
+          pageLastBusinessId = bid;
+        }
+      }
+    }
+
+    if (data.length < BUSINESS_MEMBERS_PAGE_SIZE) {
+      return { rows, error: null, truncated: false };
+    }
+    if (pagesFetched >= BUSINESS_MEMBERS_MAX_PAGES) {
+      return { rows, error: null, truncated: true };
+    }
+    if (
+      !pageLastBusinessId ||
+      (lastBusinessId !== null &&
+        pageLastBusinessId.toLowerCase() <= lastBusinessId.toLowerCase())
+    ) {
+      return {
+        rows,
+        error: new Error(
+          'Business memberships keyset pagination failed to advance cursor.'
+        ),
+        truncated: false,
+      };
+    }
+    lastBusinessId = pageLastBusinessId;
+  }
+
+  return { rows, error: null, truncated: true };
+}
+
+async function fetchOwnerBusinessesByIds(
+  adminClient: BusinessesClient,
+  businessIds: readonly string[]
+): Promise<{
+  readonly rows: Record<string, unknown>[];
+  readonly error: unknown | null;
+}> {
+  const uniqueBusinessIds = Array.from(new Set(businessIds));
+  const chunks = chunkArray(uniqueBusinessIds);
+  const rows: Record<string, unknown>[] = [];
+  const seenIds = new Set<string>();
+
+  for (const businessIdChunk of chunks) {
+    const { data, error } = await adminClient
+      .schema('rate')
+      .from('businesses')
+      .select(OWNER_BUSINESS_COLUMNS)
+      .in('id', businessIdChunk)
+      .order('created_at', { ascending: false });
+
+    if (error) {
+      return { rows, error };
+    }
+    if (!Array.isArray(data)) {
+      return {
+        rows,
+        error: new Error('Unexpected non-array businesses response.'),
+      };
+    }
+
+    for (const row of data) {
+      if (!row || typeof row !== 'object') continue;
+      const rec = row as Record<string, unknown>;
+      const id = asString(rec.id);
+      if (!id || seenIds.has(id)) continue;
+      seenIds.add(id);
+      rows.push(rec);
+    }
+  }
+
+  if (chunks.length > 1 && rows.length > 1) {
+    rows.sort((a, b) => {
+      const aTime = parseReviewTimestampMs(asString(a.created_at));
+      const bTime = parseReviewTimestampMs(asString(b.created_at));
+      if (aTime !== bTime) {
+        return bTime > aTime ? 1 : -1;
+      }
+      const aId = asString(a.id) ?? '';
+      const bId = asString(b.id) ?? '';
+      return aId < bId ? -1 : aId > bId ? 1 : 0;
+    });
+  }
+
+  return { rows, error: null };
+}
+
 async function fetchAllOwnerWorkspaceListings(
   adminClient: BusinessesClient,
   businessIds: readonly string[]
@@ -852,69 +1003,88 @@ async function fetchAllOwnerWorkspaceListings(
   readonly error: unknown | null;
   readonly truncated: boolean;
 }> {
+  const uniqueBusinessIds = Array.from(new Set(businessIds));
+  const chunks = chunkArray(uniqueBusinessIds);
   const rows: Record<string, unknown>[] = [];
-  let lastId: string | null = null;
+  const seenListingIds = new Set<string>();
   let pagesFetched = 0;
 
-  while (pagesFetched < BUSINESS_LISTINGS_MAX_PAGES) {
-    pagesFetched += 1;
-    let query = adminClient
-      .schema('rate')
-      .from('business_listings')
-      .select('id, business_id, item_id, title, status')
-      .in('business_id', [...businessIds]);
-    if (lastId !== null) {
-      query = query.gt('id', lastId);
-    }
-    const { data, error } = await query
-      .order('id', { ascending: true })
-      .limit(BUSINESS_LISTINGS_PAGE_SIZE);
-
-    if (error) {
-      return { rows, error, truncated: false };
-    }
-    if (!Array.isArray(data)) {
-      return {
-        rows,
-        error: new Error('Unexpected non-array business_listings response.'),
-        truncated: false,
-      };
-    }
-
-    let pageLastId: string | null = null;
-    for (const row of data) {
-      if (row && typeof row === 'object') {
-        const rec = row as Record<string, unknown>;
-        rows.push(rec);
-        const rowId = asString(rec.id);
-        if (rowId) {
-          pageLastId = rowId;
-        }
-      }
-    }
-
-    if (data.length < BUSINESS_LISTINGS_PAGE_SIZE) {
-      return { rows, error: null, truncated: false };
-    }
+  for (const businessIdChunk of chunks) {
     if (pagesFetched >= BUSINESS_LISTINGS_MAX_PAGES) {
       return { rows, error: null, truncated: true };
     }
-    if (
-      !pageLastId ||
-      (lastId !== null && pageLastId.toLowerCase() <= lastId.toLowerCase())
-    ) {
-      return {
-        rows,
-        error: new Error(
-          'Business listings keyset pagination failed to advance cursor.'
-        ),
-        truncated: false,
-      };
+
+    let lastId: string | null = null;
+    while (pagesFetched < BUSINESS_LISTINGS_MAX_PAGES) {
+      pagesFetched += 1;
+      let query = adminClient
+        .schema('rate')
+        .from('business_listings')
+        .select('id, business_id, item_id, title, status')
+        .in('business_id', businessIdChunk);
+      if (lastId !== null) {
+        query = query.gt('id', lastId);
+      }
+      const { data, error } = await query
+        .order('id', { ascending: true })
+        .limit(BUSINESS_LISTINGS_PAGE_SIZE);
+
+      if (error) {
+        return { rows, error, truncated: false };
+      }
+      if (!Array.isArray(data)) {
+        return {
+          rows,
+          error: new Error('Unexpected non-array business_listings response.'),
+          truncated: false,
+        };
+      }
+
+      let pageLastId: string | null = null;
+      for (const row of data) {
+        if (row && typeof row === 'object') {
+          const rec = row as Record<string, unknown>;
+          const rowId = asString(rec.id);
+          if (rowId) {
+            pageLastId = rowId;
+            if (seenListingIds.has(rowId)) continue;
+            seenListingIds.add(rowId);
+          }
+          rows.push(rec);
+        }
+      }
+
+      if (data.length < BUSINESS_LISTINGS_PAGE_SIZE) {
+        break;
+      }
+      if (pagesFetched >= BUSINESS_LISTINGS_MAX_PAGES) {
+        return { rows, error: null, truncated: true };
+      }
+      if (
+        !pageLastId ||
+        (lastId !== null && pageLastId.toLowerCase() <= lastId.toLowerCase())
+      ) {
+        return {
+          rows,
+          error: new Error(
+            'Business listings keyset pagination failed to advance cursor.'
+          ),
+          truncated: false,
+        };
+      }
+      lastId = pageLastId;
     }
-    lastId = pageLastId;
   }
 
-  return { rows, error: null, truncated: true };
+  if (chunks.length > 1 && rows.length > 1) {
+    rows.sort((a, b) => {
+      const aId = asString(a.id) ?? '';
+      const bId = asString(b.id) ?? '';
+      return aId < bId ? -1 : aId > bId ? 1 : 0;
+    });
+  }
+
+  return { rows, error: null, truncated: false };
 }
 
 async function loadPublicBusinessesUncached(
@@ -987,66 +1157,74 @@ async function loadPublicBusinessesUncached(
     let listingCountDegraded = false;
     if (businessIds.length > 0) {
       try {
-        let lastListingId: string | null = null;
+        const businessIdChunks = chunkArray(Array.from(new Set(businessIds)));
         let pagesFetched = 0;
-        while (pagesFetched < BUSINESS_LISTINGS_MAX_PAGES) {
-          pagesFetched += 1;
-          let listingQuery = readClient
-            .schema('rate')
-            .from('business_listings')
-            .select('id, business_id')
-            .in('business_id', businessIds)
-            .eq('status', 'approved');
-          if (lastListingId !== null) {
-            listingQuery = listingQuery.gt('id', lastListingId);
-          }
-          const { data: listingRows, error: listingErr } = await listingQuery
-            .order('id', { ascending: true })
-            .limit(BUSINESS_LISTINGS_PAGE_SIZE);
-
-          if (listingErr || !Array.isArray(listingRows)) {
-            listingCountDegraded = true;
-            break;
-          }
-
-          let pageLastId: string | null = null;
-          for (const row of listingRows) {
-            if (row && typeof row === 'object') {
-              const rec = row as Record<string, unknown>;
-              const bid = asString(rec.business_id);
-              if (bid) {
-                listingCountByBusiness.set(
-                  bid,
-                  (listingCountByBusiness.get(bid) ?? 0) + 1
-                );
-              }
-              const rowId = asString(rec.id);
-              if (rowId) {
-                pageLastId = rowId;
-              }
-            }
-          }
-
-          if (listingRows.length < BUSINESS_LISTINGS_PAGE_SIZE) {
-            break;
-          }
-
-          // If we hit the page cap while still receiving full pages, mark
-          // degraded so truncated counts are not cached as authoritative.
+        for (const businessIdChunk of businessIdChunks) {
+          if (listingCountDegraded) break;
           if (pagesFetched >= BUSINESS_LISTINGS_MAX_PAGES) {
             listingCountDegraded = true;
             break;
           }
+          let lastListingId: string | null = null;
+          while (pagesFetched < BUSINESS_LISTINGS_MAX_PAGES) {
+            pagesFetched += 1;
+            let listingQuery = readClient
+              .schema('rate')
+              .from('business_listings')
+              .select('id, business_id')
+              .in('business_id', businessIdChunk)
+              .eq('status', 'approved');
+            if (lastListingId !== null) {
+              listingQuery = listingQuery.gt('id', lastListingId);
+            }
+            const { data: listingRows, error: listingErr } = await listingQuery
+              .order('id', { ascending: true })
+              .limit(BUSINESS_LISTINGS_PAGE_SIZE);
 
-          if (
-            !pageLastId ||
-            (lastListingId !== null &&
-              pageLastId.toLowerCase() <= lastListingId.toLowerCase())
-          ) {
-            listingCountDegraded = true;
-            break;
+            if (listingErr || !Array.isArray(listingRows)) {
+              listingCountDegraded = true;
+              break;
+            }
+
+            let pageLastId: string | null = null;
+            for (const row of listingRows) {
+              if (row && typeof row === 'object') {
+                const rec = row as Record<string, unknown>;
+                const bid = asString(rec.business_id);
+                if (bid) {
+                  listingCountByBusiness.set(
+                    bid,
+                    (listingCountByBusiness.get(bid) ?? 0) + 1
+                  );
+                }
+                const rowId = asString(rec.id);
+                if (rowId) {
+                  pageLastId = rowId;
+                }
+              }
+            }
+
+            if (listingRows.length < BUSINESS_LISTINGS_PAGE_SIZE) {
+              break;
+            }
+
+            // If we hit the page cap while still receiving full pages, mark
+            // degraded so truncated counts are not cached as authoritative.
+            if (pagesFetched >= BUSINESS_LISTINGS_MAX_PAGES) {
+              listingCountDegraded = true;
+              break;
+            }
+
+            if (
+              !pageLastId ||
+              (lastListingId !== null &&
+                pageLastId.toLowerCase() <= lastListingId.toLowerCase())
+            ) {
+              listingCountDegraded = true;
+              break;
+            }
+            lastListingId = pageLastId;
           }
-          lastListingId = pageLastId;
         }
       } catch {
         // Fail-open listing count
@@ -1747,15 +1925,13 @@ export async function getOwnerBusinessWorkspace(
   | ServiceError
 > {
   try {
-    const { data: memberRows, error: memberError } = await adminClient
-      .schema('rate')
-      .from('business_members')
-      .select('business_id, role, status')
-      .eq('user_id', userId)
-      .eq('status', 'active');
+    const membersResult = await fetchAllOwnerBusinessMembers(
+      adminClient,
+      userId
+    );
 
-    if (memberError) {
-      if (isSchemaUnavailableError(memberError)) {
+    if (membersResult.error) {
+      if (isSchemaUnavailableError(membersResult.error)) {
         return {
           ok: false,
           status: 503,
@@ -1771,19 +1947,25 @@ export async function getOwnerBusinessWorkspace(
       };
     }
 
+    if (membersResult.truncated) {
+      return {
+        ok: false,
+        status: 503,
+        code: 'WORKSPACE_MEMBERSHIPS_TRUNCATED',
+        error:
+          'Business memberships exceeded the workspace pagination cap; workspace could not be loaded.',
+      };
+    }
+
     const roleByBusinessId = new Map<string, BusinessMemberRole>();
     const businessIds: string[] = [];
-    if (Array.isArray(memberRows)) {
-      for (const row of memberRows) {
-        if (!row || typeof row !== 'object') continue;
-        const bid = asString((row as Record<string, unknown>).business_id);
-        if (!bid) continue;
+    for (const row of membersResult.rows) {
+      const bid = asString(row.business_id);
+      if (!bid) continue;
+      if (!roleByBusinessId.has(bid)) {
         businessIds.push(bid);
-        roleByBusinessId.set(
-          bid,
-          toMemberRole((row as Record<string, unknown>).role)
-        );
       }
+      roleByBusinessId.set(bid, toMemberRole(row.role));
     }
 
     const businesses: OwnerBusinessSummary[] = [];
@@ -1794,16 +1976,13 @@ export async function getOwnerBusinessWorkspace(
     >();
 
     if (businessIds.length > 0) {
-      const [{ data: bizRows, error: bizError }, listingsPageResult] =
-        await Promise.all([
-          adminClient
-            .schema('rate')
-            .from('businesses')
-            .select(OWNER_BUSINESS_COLUMNS)
-            .in('id', businessIds)
-            .order('created_at', { ascending: false }),
-          fetchAllOwnerWorkspaceListings(adminClient, businessIds),
-        ]);
+      const [businessesResult, listingsPageResult] = await Promise.all([
+        fetchOwnerBusinessesByIds(adminClient, businessIds),
+        fetchAllOwnerWorkspaceListings(adminClient, businessIds),
+      ]);
+
+      const bizRows = businessesResult.rows;
+      const bizError = businessesResult.error;
 
       if (bizError) {
         if (isSchemaUnavailableError(bizError)) {
@@ -4379,12 +4558,36 @@ export async function listAdminBusinessListings(
       { name: string | null; domain: string | null }
     >();
     if (bizIds.length > 0) {
-      const { data: bizRows } = await adminClient
-        .schema('rate')
-        .from('businesses')
-        .select('id, name, primary_domain')
-        .in('id', bizIds);
-      if (Array.isArray(bizRows)) {
+      for (const bizChunk of chunkArray(bizIds)) {
+        const { data: bizRows, error: bizError } = await adminClient
+          .schema('rate')
+          .from('businesses')
+          .select('id, name, primary_domain')
+          .in('id', bizChunk);
+        if (bizError) {
+          if (isSchemaUnavailableError(bizError)) {
+            return {
+              ok: false,
+              status: 503,
+              code: 'schema_unavailable',
+              error: 'Business profiles schema is not available yet.',
+            };
+          }
+          return {
+            ok: false,
+            status: 500,
+            code: 'ADMIN_LISTINGS_QUERY_FAILED',
+            error: 'Failed to load business metadata for listings.',
+          };
+        }
+        if (!Array.isArray(bizRows)) {
+          return {
+            ok: false,
+            status: 500,
+            code: 'ADMIN_LISTINGS_QUERY_FAILED',
+            error: 'Failed to load business metadata for listings.',
+          };
+        }
         for (const b of bizRows) {
           if (!b || typeof b !== 'object') continue;
           const rec = b as Record<string, unknown>;

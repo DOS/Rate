@@ -1,3 +1,4 @@
+import { createLogger } from '@/lib/logger';
 import { getRateClient } from '@/lib/rate-api';
 import {
   DEFAULT_QUEST_CATALOG,
@@ -80,6 +81,8 @@ const VALID_LEDGER_TYPES = new Set<RewardLedgerEntryType>([
   'other',
 ]);
 
+const log = createLogger('server.rate.rewards-hub');
+
 export function isMissingRelationError(error: unknown): boolean {
   if (!error || typeof error !== 'object') return false;
   const record = error as Record<string, unknown>;
@@ -88,15 +91,55 @@ export function isMissingRelationError(error: unknown): boolean {
   if (code === 'PGRST205' || code === '42P01' || code === '404') {
     return true;
   }
+  // Any other explicit Postgres/PostgREST error code (e.g. PGRST002 503 outage,
+  // 26000 prepared statement missing, 3D000 database missing, 42703 column
+  // drift, 57014 timeout) is not a pre-rollout missing relation.
+  if (code) {
+    return false;
+  }
   const status = typeof record.status === 'number' ? record.status : 0;
   if (status === 404) return true;
+  if (status >= 500) return false;
   const message =
     typeof record.message === 'string' ? record.message.toLowerCase() : '';
   return (
     message.includes('could not find the table') ||
-    message.includes('does not exist') ||
-    message.includes('schema cache')
+    ((message.includes('relation') || message.includes('table')) &&
+      message.includes('does not exist')) ||
+    message.includes('in the schema cache') ||
+    message.includes('in schema cache') ||
+    message.includes('from the schema cache') ||
+    message.includes('from schema cache')
   );
+}
+
+function logDegradedRead(table: string, error: unknown): void {
+  const record =
+    error && typeof error === 'object'
+      ? (error as Record<string, unknown>)
+      : null;
+  const code =
+    record && typeof record.code === 'string' ? record.code : undefined;
+  const status =
+    record && typeof record.status === 'number' ? record.status : undefined;
+  let message: string;
+  if (error instanceof Error) {
+    message = error.message;
+  } else if (record && typeof record.message === 'string') {
+    message = record.message;
+  } else {
+    try {
+      message = String(error);
+    } catch {
+      message = '[unserializable error]';
+    }
+  }
+  log.warn('getRewardsHubSummary read failed', {
+    table,
+    ...(code ? { code } : {}),
+    ...(status !== undefined ? { status } : {}),
+    message,
+  });
 }
 
 function toFiniteNumber(value: unknown, fallback = 0): number {
@@ -424,10 +467,14 @@ export async function getRewardsHubSummary(options?: {
   const authedClient = userId ? (options?.rateClient ?? null) : null;
 
   let liveSchema = false;
+  let degraded = false;
   let epoch: RewardEpochSummary = DEFAULT_REWARD_EPOCH;
   let quests: RewardQuestItem[] = [...DEFAULT_QUEST_CATALOG];
 
-  if (publicClient) {
+  if (!publicClient) {
+    degraded = true;
+    log.warn('getRewardsHubSummary public client unavailable');
+  } else {
     const [epochRes, questRes] = await Promise.all([
       Promise.resolve()
         .then(() =>
@@ -460,8 +507,16 @@ export async function getRewardsHubSummary(options?: {
       if (epochRes.data.length > 0 && epochRes.data[0]) {
         epoch = mapEpochRow(epochRes.data[0]);
       }
-    } else if (epochRes.error && !isMissingRelationError(epochRes.error)) {
-      // Fail open to default epoch on transient read errors.
+    } else if (epochRes.error) {
+      if (!isMissingRelationError(epochRes.error)) {
+        degraded = true;
+        logDegradedRead('reward_epochs', epochRes.error);
+      }
+    } else {
+      degraded = true;
+      log.warn('getRewardsHubSummary returned invalid data', {
+        table: 'reward_epochs',
+      });
     }
 
     if (!questRes.error && Array.isArray(questRes.data)) {
@@ -469,6 +524,16 @@ export async function getRewardsHubSummary(options?: {
       if (questRes.data.length > 0) {
         quests = mapQuestDefinitionRows(questRes.data);
       }
+    } else if (questRes.error) {
+      if (!isMissingRelationError(questRes.error)) {
+        degraded = true;
+        logDegradedRead('quest_definitions', questRes.error);
+      }
+    } else {
+      degraded = true;
+      log.warn('getRewardsHubSummary returned invalid data', {
+        table: 'quest_definitions',
+      });
     }
   }
 
@@ -496,6 +561,16 @@ export async function getRewardsHubSummary(options?: {
 
     if (!bindingRes.error && Array.isArray(bindingRes.data)) {
       liveSchema = true;
+    } else if (bindingRes.error) {
+      if (!isMissingRelationError(bindingRes.error)) {
+        degraded = true;
+        logDegradedRead('reviewer_profile_bindings', bindingRes.error);
+      }
+    } else {
+      degraded = true;
+      log.warn('getRewardsHubSummary returned invalid data', {
+        table: 'reviewer_profile_bindings',
+      });
     }
 
     if (profileId) {
@@ -547,6 +622,30 @@ export async function getRewardsHubSummary(options?: {
             .catch((err) => ({ data: null, error: err })),
         ]);
 
+      if (profileRes.error) {
+        if (!isMissingRelationError(profileRes.error)) {
+          degraded = true;
+          logDegradedRead('reviewer_profiles', profileRes.error);
+        }
+      } else if (!Array.isArray(profileRes.data)) {
+        degraded = true;
+        log.warn('getRewardsHubSummary returned invalid data', {
+          table: 'reviewer_profiles',
+        });
+      }
+
+      if (accountRes.error) {
+        if (!isMissingRelationError(accountRes.error)) {
+          degraded = true;
+          logDegradedRead('reward_accounts', accountRes.error);
+        }
+      } else if (!Array.isArray(accountRes.data)) {
+        degraded = true;
+        log.warn('getRewardsHubSummary returned invalid data', {
+          table: 'reward_accounts',
+        });
+      }
+
       const profileRow =
         !profileRes.error &&
         Array.isArray(profileRes.data) &&
@@ -565,11 +664,17 @@ export async function getRewardsHubSummary(options?: {
         account = mapAccountRow(profileRow, accountRow);
       }
 
-      if (
-        !profileQuestsRes.error &&
-        Array.isArray(profileQuestsRes.data) &&
-        profileQuestsRes.data.length > 0
-      ) {
+      if (profileQuestsRes.error) {
+        if (!isMissingRelationError(profileQuestsRes.error)) {
+          degraded = true;
+          logDegradedRead('profile_quests', profileQuestsRes.error);
+        }
+      } else if (!Array.isArray(profileQuestsRes.data)) {
+        degraded = true;
+        log.warn('getRewardsHubSummary returned invalid data', {
+          table: 'profile_quests',
+        });
+      } else if (profileQuestsRes.data.length > 0) {
         liveSchema = true;
         const byQuestKey = new Map<string, Record<string, unknown>>();
         for (const row of profileQuestsRes.data) {
@@ -609,6 +714,16 @@ export async function getRewardsHubSummary(options?: {
       if (!ledgerRes.error && Array.isArray(ledgerRes.data)) {
         liveSchema = true;
         ledger = mapLedgerRows(ledgerRes.data);
+      } else if (ledgerRes.error) {
+        if (!isMissingRelationError(ledgerRes.error)) {
+          degraded = true;
+          logDegradedRead('reward_ledger', ledgerRes.error);
+        }
+      } else {
+        degraded = true;
+        log.warn('getRewardsHubSummary returned invalid data', {
+          table: 'reward_ledger',
+        });
       }
     }
   }
@@ -616,6 +731,7 @@ export async function getRewardsHubSummary(options?: {
   return {
     ok: true,
     liveSchema,
+    degraded,
     authenticated: Boolean(userId),
     account,
     epoch,

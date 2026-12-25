@@ -70,7 +70,7 @@ function main() {
     ),
     'https://cdn2.cellphones.com.vn/x/media//g/r/x.png'
   );
-  // CellphoneS imgproxy `/insecure/rs:fill:.../plain/https://cellphones.com.vn/media/...` (DOS/Rate#4862).
+  // CellphoneS imgproxy `/insecure/rs:fill:.../plain/https://cellphones.com.vn/media/...` (DOS/Rate#4862, #4885).
   assert.equal(
     sizedStoreImageUrl(
       'https://cdn2.cellphones.com.vn/insecure/rs:fill:1028:1028/enlarge:1/q:100/plain/https://cellphones.com.vn/media/catalog/product/r/e/redmi-note-15-series-1_3.jpg',
@@ -78,30 +78,62 @@ function main() {
     ),
     'https://cdn2.cellphones.com.vn/280x/media/catalog/product/r/e/redmi-note-15-series-1_3.jpg'
   );
-  assert.equal(
-    sizedStoreImageUrl(
-      'https://cdn2.cellphones.com.vn/insecure/rs:fill:1028:1028/plain/https://cellphones.com.vn/media//bad/x.png',
-      128
-    ),
-    'https://cdn2.cellphones.com.vn/insecure/rs:fill:1028:1028/plain/https://cellphones.com.vn/media//bad/x.png',
-    'double-slash CellphoneS imgproxy path stays untouched'
-  );
-  assert.equal(
-    sizedStoreImageUrl(
-      'https://cdn2.cellphones.com.vn/insecure/crop:400:400/plain/https://cellphones.com.vn/media/catalog/product/a.png',
-      128
-    ),
+  // Composition-preserving imgproxy transforms keep resizing cleanly (DOS/Rate#4885).
+  for (const safeCellphonesImgproxy of [
+    'https://cdn2.cellphones.com.vn/insecure/rs:fill:358:358/plain/https://cellphones.com.vn/media/catalog/product/a.png',
+    'https://cdn2.cellphones.com.vn/insecure/rs:fill-down:358:358/plain/https://cellphones.com.vn/media/catalog/product/a.png',
+    'https://cdn2.cellphones.com.vn/insecure/rs:fit:600:200/plain/https://cellphones.com.vn/media/catalog/product/a.png',
+    'https://cdn2.cellphones.com.vn/insecure/rs:fit:358:358/plain/https://cellphones.com.vn/media/catalog/product/a.png',
+    'https://cdn2.cellphones.com.vn/insecure/rs:fill:0:358/plain/https://cellphones.com.vn/media/catalog/product/a.png',
+    'https://cdn2.cellphones.com.vn/insecure/rs:fill:358:0/plain/https://cellphones.com.vn/media/catalog/product/a.png',
+    'https://cdn2.cellphones.com.vn/insecure/rs:fill:358/plain/https://cellphones.com.vn/media/catalog/product/a.png',
+    'https://cdn2.cellphones.com.vn/insecure/rs:fill:358:358:1:0/plain/https://cellphones.com.vn/media/catalog/product/a.png',
+    'https://cdn2.cellphones.com.vn/insecure/rs:auto:358:358/plain/https://cellphones.com.vn/media/catalog/product/a.png',
+    'https://cdn2.cellphones.com.vn/insecure/rs:auto:0:358/plain/https://cellphones.com.vn/media/catalog/product/a.png',
+    'https://cdn2.cellphones.com.vn/insecure/rs:auto:358:0/plain/https://cellphones.com.vn/media/catalog/product/a.png',
+    'https://cdn2.cellphones.com.vn/insecure/plain/https://cellphones.com.vn/media/catalog/product/a.png',
+  ]) {
+    assert.equal(
+      sizedStoreImageUrl(safeCellphonesImgproxy, 200),
+      'https://cdn2.cellphones.com.vn/200x/media/catalog/product/a.png',
+      `composition-preserving imgproxy URL is resized: ${safeCellphonesImgproxy}`
+    );
+    assert.equal(
+      storeImageSrcSet(safeCellphonesImgproxy),
+      [200, 400, 600]
+        .map(
+          (w) =>
+            `https://cdn2.cellphones.com.vn/${w}x/media/catalog/product/a.png ${w}w`
+        )
+        .join(', '),
+      `composition-preserving imgproxy URL emits srcSet: ${safeCellphonesImgproxy}`
+    );
+  }
+  // Crop-changing or composition-altering imgproxy transforms stay untouched in both sizedStoreImageUrl and storeImageSrcSet (DOS/Rate#4885).
+  for (const unsafeCellphonesImgproxy of [
+    'https://cdn2.cellphones.com.vn/insecure/rs:fill:600:200/plain/https://cellphones.com.vn/media/catalog/product/a.png',
+    'https://cdn2.cellphones.com.vn/insecure/rs:fill-down:600:200/plain/https://cellphones.com.vn/media/catalog/product/a.png',
+    'https://cdn2.cellphones.com.vn/insecure/rs:auto:600:200/plain/https://cellphones.com.vn/media/catalog/product/a.png',
+    'https://cdn2.cellphones.com.vn/insecure/rs:force:358:358/plain/https://cellphones.com.vn/media/catalog/product/a.png',
+    'https://cdn2.cellphones.com.vn/insecure/rs:force:600:200/plain/https://cellphones.com.vn/media/catalog/product/a.png',
+    'https://cdn2.cellphones.com.vn/insecure/rs:fill:358:358:1:1/plain/https://cellphones.com.vn/media/catalog/product/a.png',
+    'https://cdn2.cellphones.com.vn/insecure/rs:fill:358:358/c:300:200/plain/https://cellphones.com.vn/media/catalog/product/a.png',
+    'https://cdn2.cellphones.com.vn/insecure/rs:fill:358:358/g:no/plain/https://cellphones.com.vn/media/catalog/product/a.png',
     'https://cdn2.cellphones.com.vn/insecure/crop:400:400/plain/https://cellphones.com.vn/media/catalog/product/a.png',
-    'unrecognized imgproxy transform options stay untouched'
-  );
-  assert.equal(
-    sizedStoreImageUrl(
-      'https://cdn2.cellphones.com.vn/insecure/rs:fill:1028:1028/plain/https://cellphones.com.vn/media/catalog/product/a.jpg@webp',
-      128
-    ),
+    'https://cdn2.cellphones.com.vn/insecure/rs:fill:1028:1028/plain/https://cellphones.com.vn/media//bad/x.png',
     'https://cdn2.cellphones.com.vn/insecure/rs:fill:1028:1028/plain/https://cellphones.com.vn/media/catalog/product/a.jpg@webp',
-    'imgproxy @format suffix stays untouched'
-  );
+  ]) {
+    assert.equal(
+      sizedStoreImageUrl(unsafeCellphonesImgproxy, 128),
+      unsafeCellphonesImgproxy,
+      `crop-changing or unsupported imgproxy URL stays untouched: ${unsafeCellphonesImgproxy}`
+    );
+    assert.equal(
+      storeImageSrcSet(unsafeCellphonesImgproxy),
+      null,
+      `crop-changing or unsupported imgproxy URL omits srcSet: ${unsafeCellphonesImgproxy}`
+    );
+  }
   // FPT Shop filters that alter the image (rotate, fill...) stay untouched in sizedStoreImageUrl too.
   for (const unsafeFptFilter of [
     'https://cdn2.fptshop.com.vn/unsafe/800x800/filters:rotate(90)/a.png',

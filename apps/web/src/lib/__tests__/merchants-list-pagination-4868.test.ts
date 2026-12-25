@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
 import { afterEach, describe, it } from 'node:test';
 import {
+  getMasterPlaceDetailsBatch,
   getMerchantsList,
   RateDataUnavailableError,
   resetRateClientForTests,
+  type RateSchemaClient,
 } from '../rate-api';
 
 const originalFetch = globalThis.fetch;
@@ -89,18 +91,28 @@ function parseInFilterValues(query: string, column: string): string[] | null {
     .filter(Boolean);
 }
 
+function rankOfficialNullsLast(value: boolean | null): number {
+  if (value === true) return 2;
+  if (value === false) return 1;
+  return 0;
+}
+
 function sortMerchantsSqlOrder(
   rows: readonly MockMerchantRow[]
 ): MockMerchantRow[] {
   return [...rows].sort((a, b) => {
-    const off = Number(b.is_official === true) - Number(a.is_official === true);
+    const off =
+      rankOfficialNullsLast(b.is_official) -
+      rankOfficialNullsLast(a.is_official);
     if (off !== 0) return off;
     const af = a.follower_count ?? Number.NEGATIVE_INFINITY;
     const bf = b.follower_count ?? Number.NEGATIVE_INFINITY;
     if (bf !== af) {
       return bf - af;
     }
-    return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+    const aId = a.id.toLowerCase();
+    const bId = b.id.toLowerCase();
+    return aId < bId ? -1 : aId > bId ? 1 : 0;
   });
 }
 
@@ -178,8 +190,8 @@ function installPostgrestMerchantMock(
 
       let filtered = sortMerchantsSqlOrder(allMerchants);
       if (idInValues) {
-        const set = new Set(idInValues);
-        filtered = filtered.filter((m) => set.has(m.id));
+        const set = new Set(idInValues.map((v) => v.toLowerCase()));
+        filtered = filtered.filter((m) => set.has(m.id.toLowerCase()));
       }
       if (shopIdInValues) {
         const set = new Set(shopIdInValues);
@@ -473,5 +485,222 @@ describe('DOS/Rate#4868: getMerchantsList directLimit pagination and .in() chunk
         .map((m) => m.id),
       'NULL rows must sort last so high-follower official merchants win chunked directLimit'
     );
+  });
+
+  it('preserves 3-state is_official NULLS LAST order (true -> false -> null) across chunked merges (DOS/Rate#4884)', async () => {
+    setupStubEnv();
+    // Spread true, false (low followers), and null (very high followers) across chunks:
+    // SQL `ORDER BY is_official DESC NULLS LAST, follower_count DESC NULLS LAST, id ASC`
+    // must place all `false` rows BEFORE `null` rows even when `null` rows have more followers.
+    const dataset = Array.from({ length: 240 }, (_, i) => {
+      if (i >= 200) {
+        return makeMerchantRow(i + 1, {
+          is_official: true,
+          follower_count: 100 + i,
+        });
+      }
+      if (i >= 120) {
+        return makeMerchantRow(i + 1, {
+          is_official: false,
+          follower_count: 10 + i,
+        });
+      }
+      return makeMerchantRow(i + 1, {
+        is_official: null,
+        follower_count: 9_000_000 + i,
+      });
+    });
+
+    installPostgrestMerchantMock(dataset, { maxRowsCap: 1000 });
+    const expectedFull = sortMerchantsSqlOrder(dataset);
+
+    const mergedAll = await getMerchantsList({
+      ids: dataset.map((m) => m.id),
+    });
+    assert.equal(mergedAll.length, 240);
+    assert.deepEqual(
+      mergedAll.map((m) => m.id),
+      expectedFull.map((m) => m.id),
+      'chunked merge must sort is_official true -> false -> null'
+    );
+
+    // With directLimit=60: top 40 are is_official=true, next 20 must be is_official=false
+    // (never displaced by higher-follower is_official=null rows).
+    const top60 = await getMerchantsList({
+      ids: dataset.map((m) => m.id),
+      limit: 60,
+    });
+    assert.deepEqual(
+      top60.map((m) => m.id),
+      expectedFull.slice(0, 60).map((m) => m.id)
+    );
+  });
+
+  it('canonicalizes merchant UUIDs case-insensitively on combined filters while preserving exact case for platform_shop_id (DOS/Rate#4884)', async () => {
+    setupStubEnv();
+    const dataset = Array.from({ length: 240 }, (_, i) =>
+      makeMerchantRow(i + 1, {
+        platform_shop_id: `Shop-Case-${String(i + 1).padStart(4, '0')}`,
+      })
+    );
+    installPostgrestMerchantMock(dataset, { maxRowsCap: 1000 });
+
+    // Branch A: platformShopIds smaller than ids (triggers in-memory allowedIds Set intersection)
+    // Pass UPPERCASE UUIDs in `ids` with exact-case `platformShopIds`
+    const uppercaseIds = dataset.slice(0, 220).map((m) => m.id.toUpperCase());
+    const exactCaseShopIds = dataset
+      .slice(120, 240)
+      .map((m) => m.platform_shop_id);
+    const matchedUpperIds = await getMerchantsList({
+      ids: uppercaseIds,
+      platformShopIds: exactCaseShopIds,
+    });
+    assert.equal(matchedUpperIds.length, 100);
+    assert.deepEqual(
+      matchedUpperIds.map((m) => m.id),
+      sortMerchantsSqlOrder(dataset.slice(120, 220)).map((m) => m.id)
+    );
+
+    // Branch B: ids smaller than platformShopIds (triggers in-memory allowedShopIds Set intersection)
+    // Lowercased textual platformShopIds must NOT match mixed-case platform_shop_id values
+    const smallUpperIds = dataset.slice(0, 100).map((m) => m.id.toUpperCase());
+    const wrongCaseShopIds = dataset
+      .slice(50, 200)
+      .map((m) => m.platform_shop_id.toLowerCase());
+    const mismatchedShopCase = await getMerchantsList({
+      ids: smallUpperIds,
+      platformShopIds: wrongCaseShopIds,
+    });
+    assert.equal(
+      mismatchedShopCase.length,
+      0,
+      'textual platform_shop_id comparison must preserve exact case'
+    );
+
+    // Exact-case platformShopIds in Branch B with uppercase UUIDs must match cleanly
+    const exactCaseLargeShopIds = dataset
+      .slice(50, 200)
+      .map((m) => m.platform_shop_id);
+    const matchedBranchB = await getMerchantsList({
+      ids: smallUpperIds,
+      platformShopIds: exactCaseLargeShopIds,
+    });
+    assert.equal(matchedBranchB.length, 50);
+    assert.deepEqual(
+      matchedBranchB.map((m) => m.id),
+      sortMerchantsSqlOrder(dataset.slice(50, 100)).map((m) => m.id)
+    );
+  });
+});
+
+describe('DOS/Rate#4884: getMasterPlaceDetailsBatch .in() chunking', () => {
+  it('chunks up to 200 master IDs at <= 100 IDs per .in() call and merges all chunks accurately', async () => {
+    const allIds = Array.from({ length: 250 }, (_, i) => {
+      const hex = (i + 1).toString(16).padStart(12, '0');
+      return `48840000-0000-4000-8000-${hex}`;
+    });
+    const inChunkSizes: number[] = [];
+
+    const mockClient = {
+      from(table: string) {
+        assert.equal(table, 'place_details');
+        return {
+          select() {
+            return {
+              in(col: string, chunk: readonly string[]) {
+                assert.equal(col, 'master_id');
+                inChunkSizes.push(chunk.length);
+                return Promise.resolve({
+                  data: chunk.map((id, idx) => ({
+                    master_id: id,
+                    province_code: 'ho-chi-minh',
+                    district_code: 'quan-1',
+                    price_min: 50_000 + idx,
+                    price_max: 100_000 + idx,
+                    price_tier: '$$',
+                    price_unit: 'vnd_per_person',
+                    cuisine: 'Vietnamese',
+                    star_rating: 4.5,
+                  })),
+                  error: null,
+                });
+              },
+            };
+          },
+        };
+      },
+    } as unknown as RateSchemaClient;
+
+    // 250 input IDs -> capped to 200 unique IDs -> 2 chunks of 100 each
+    const result250 = await getMasterPlaceDetailsBatch(allIds, {
+      client: mockClient,
+    });
+    assert.equal(result250.size, 200);
+    assert.deepEqual(inChunkSizes, [100, 100]);
+    assert.equal(result250.get(allIds[0]!)?.province_code, 'ho-chi-minh');
+    assert.equal(result250.get(allIds[199]!)?.province_code, 'ho-chi-minh');
+    assert.equal(result250.has(allIds[200]!), false);
+
+    // 175 input IDs -> 2 chunks (100 + 75)
+    inChunkSizes.length = 0;
+    const result175 = await getMasterPlaceDetailsBatch(allIds.slice(0, 175), {
+      client: mockClient,
+    });
+    assert.equal(result175.size, 175);
+    assert.deepEqual(inChunkSizes, [100, 75]);
+    for (const size of inChunkSizes) {
+      assert.ok(size <= 100);
+    }
+
+    // Chunk 2 error fails closed with RateDataUnavailableError
+    let calls = 0;
+    const failingChunkClient = {
+      from() {
+        return {
+          select() {
+            return {
+              in(_col: string, chunk: readonly string[]) {
+                calls += 1;
+                if (calls === 2) {
+                  return Promise.resolve({
+                    data: null,
+                    error: { code: '57014', message: 'chunk 2 timeout' },
+                  });
+                }
+                return Promise.resolve({
+                  data: chunk.map((id) => ({
+                    master_id: id,
+                    province_code: 'ho-chi-minh',
+                    district_code: 'quan-1',
+                    price_min: null,
+                    price_max: null,
+                    price_tier: null,
+                    price_unit: null,
+                    cuisine: null,
+                    star_rating: null,
+                  })),
+                  error: null,
+                });
+              },
+            };
+          },
+        };
+      },
+    } as unknown as RateSchemaClient;
+
+    const originalConsoleError = console.error;
+    console.error = () => {};
+    try {
+      await assert.rejects(
+        () =>
+          getMasterPlaceDetailsBatch(allIds.slice(0, 150), {
+            client: failingChunkClient,
+          }),
+        (err: unknown) => err instanceof RateDataUnavailableError
+      );
+    } finally {
+      console.error = originalConsoleError;
+    }
+    assert.equal(calls, 2);
   });
 });
