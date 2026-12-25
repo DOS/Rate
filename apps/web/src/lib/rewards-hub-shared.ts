@@ -78,6 +78,7 @@ export interface SpendUtilityItem {
 export interface RewardsHubSummary {
   readonly ok: true;
   readonly liveSchema: boolean;
+  readonly degraded?: boolean;
   readonly authenticated: boolean;
   readonly account: RewardAccountSummary | null;
   readonly epoch: RewardEpochSummary;
