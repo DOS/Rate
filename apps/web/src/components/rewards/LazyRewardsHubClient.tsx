@@ -293,7 +293,9 @@ export function captureRewardsFocusedLink(
 
 /**
  * Restores keyboard focus onto the matching live `RewardsHubClient` anchor
- * after the SSR facade unmounts, if browser focus fell back to `<body>`.
+ * after the SSR facade unmounts, ONLY when browser focus actually fell back to
+ * `null`, `document.body`, `document.documentElement`, or a disconnected node
+ * (never stealing focus if the user tabbed to a header/footer control).
  */
 export function restoreRewardsFocusedLink(
   container: HTMLElement | null,
@@ -307,11 +309,15 @@ export function restoreRewardsFocusedLink(
       : typeof document !== 'undefined'
         ? document.activeElement
         : null;
-  if (
-    active &&
-    typeof container.contains === 'function' &&
-    container.contains(active)
-  ) {
+  const body = typeof document !== 'undefined' ? document.body : null;
+  const docEl =
+    typeof document !== 'undefined' ? document.documentElement : null;
+  const focusLost =
+    !active ||
+    active === body ||
+    active === docEl ||
+    (active as Node).isConnected === false;
+  if (!focusLost) {
     return false;
   }
   if (typeof container.querySelectorAll !== 'function') return false;

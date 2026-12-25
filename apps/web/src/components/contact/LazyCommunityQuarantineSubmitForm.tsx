@@ -115,6 +115,7 @@ export interface PendingQuarantineInteraction {
   selectionField: Exclude<QuarantineFieldKey, 'consent' | 'submit'> | null;
   selectionStart: number | null;
   selectionEnd: number | null;
+  selectionDirection: 'forward' | 'backward' | 'none' | null;
   focusField: QuarantineFieldKey | null;
   submitForm: boolean;
 }
@@ -130,9 +131,120 @@ export function createEmptyPendingQuarantineInteraction(): PendingQuarantineInte
     selectionField: null,
     selectionStart: null,
     selectionEnd: null,
+    selectionDirection: null,
     focusField: null,
     submitForm: false,
   };
+}
+
+const FACADE_LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+const FACADE_CONTROL_CHARS_RE = /\p{Cc}+/gu;
+
+function sanitizeFacadeInspectQuery(raw: string): string {
+  const cleaned = raw
+    .replace(FACADE_LONE_SURROGATE_RE, '')
+    .replace(FACADE_CONTROL_CHARS_RE, '')
+    .trim();
+  if (cleaned.length <= 1024) return cleaned;
+  const lastCode = cleaned.charCodeAt(1023);
+  return lastCode >= 0xd800 && lastCode <= 0xdbff
+    ? cleaned.slice(0, 1023)
+    : cleaned.slice(0, 1024);
+}
+
+/**
+ * Formats the `/inspect?q=` URL identically to `CommunityQuarantineSubmitForm`
+ * without importing non-React modules into the lazy wrapper.
+ */
+export function buildQuarantineFacadeInspectHref(rawUrl: string): string {
+  return `/inspect?q=${encodeURIComponent(sanitizeFacadeInspectQuery(rawUrl))}`;
+}
+
+/**
+ * Synchronizes the SSR facade's "Check price history first" anchor `href` with
+ * the entered product URL so clicks before chunk resolution preserve `?q=`.
+ */
+export function syncQuarantineFacadeInspectLink(
+  container: HTMLElement | null,
+  rawUrl: string
+): string | null {
+  if (!container || typeof container.querySelector !== 'function') {
+    return null;
+  }
+  const link = container.querySelector<HTMLAnchorElement>(
+    'a[data-quarantine-inspect-link="true"], a[href^="/inspect?q="]'
+  );
+  if (!link || typeof link.setAttribute !== 'function') {
+    return null;
+  }
+  const nextHref = buildQuarantineFacadeInspectHref(rawUrl);
+  link.setAttribute('href', nextHref);
+  return nextHref;
+}
+
+function captureInputSelection(
+  input: HTMLInputElement,
+  field: Exclude<QuarantineFieldKey, 'consent' | 'submit'>,
+  pending: PendingQuarantineInteraction
+): void {
+  try {
+    if (typeof input.selectionStart === 'number') {
+      pending.selectionField = field;
+      pending.selectionStart = input.selectionStart;
+      pending.selectionEnd =
+        typeof input.selectionEnd === 'number'
+          ? input.selectionEnd
+          : input.selectionStart;
+      const dir = input.selectionDirection;
+      pending.selectionDirection =
+        dir === 'forward' || dir === 'backward' || dir === 'none' ? dir : null;
+    }
+  } catch {
+    // Numeric inputs do not expose selectionStart/End/Direction in browsers.
+  }
+}
+
+function isFacadeFormValid(container: HTMLElement | null): boolean {
+  if (!container || typeof container.querySelector !== 'function') {
+    return false;
+  }
+  const facadeForm = container.querySelector<HTMLFormElement>(
+    'form[data-quarantine-facade-form="true"]'
+  );
+  if (!facadeForm) return false;
+  if (typeof facadeForm.checkValidity === 'function') {
+    try {
+      return facadeForm.checkValidity();
+    } catch {
+      return false;
+    }
+  }
+  if (typeof facadeForm.querySelector === 'function') {
+    const urlInput = facadeForm.querySelector<HTMLInputElement>(
+      'input[data-quarantine-field="url"]'
+    );
+    const titleInput = facadeForm.querySelector<HTMLInputElement>(
+      'input[data-quarantine-field="title"]'
+    );
+    const priceInput = facadeForm.querySelector<HTMLInputElement>(
+      'input[data-quarantine-field="currentPrice"]'
+    );
+    const consentInput = facadeForm.querySelector<HTMLInputElement>(
+      '#community-quarantine-consent'
+    );
+    if (!urlInput?.value?.trim()) return false;
+    if (!titleInput?.value || titleInput.value.length < 3) {
+      return false;
+    }
+    const rawPrice = priceInput?.value?.trim() ?? '';
+    const numericPrice = Number(rawPrice);
+    if (!rawPrice || !Number.isFinite(numericPrice) || numericPrice < 50000) {
+      return false;
+    }
+    if (!consentInput?.checked) return false;
+  }
+  return true;
 }
 
 function asElement(target: EventTarget | null): Element | null {
@@ -238,13 +350,15 @@ export function detectQuarantineFacadeField(
 }
 
 /**
- * Snapshots all non-default input values and checkbox state from the SSR
- * facade form before unmounting it so no pre-hydration edits or autofill
- * values are ever lost.
+ * Snapshots all non-default input values, checkbox state, and the active
+ * control's live caret/selection range from the SSR facade form before
+ * unmounting it so no pre-hydration edits, autofill values, or cursor moves
+ * are ever lost.
  */
 export function snapshotQuarantineFacadeValues(
   container: HTMLElement | null,
-  pending: PendingQuarantineInteraction
+  pending: PendingQuarantineInteraction,
+  activeElement?: Element | null
 ): boolean {
   if (!container || typeof container.querySelector !== 'function') {
     return false;
@@ -255,6 +369,13 @@ export function snapshotQuarantineFacadeValues(
   if (!facadeForm || typeof facadeForm.querySelector !== 'function') {
     return false;
   }
+
+  const active =
+    activeElement !== undefined
+      ? activeElement
+      : typeof document !== 'undefined'
+        ? document.activeElement
+        : null;
 
   let hasAnyValue = false;
   const textFields: ReadonlyArray<
@@ -269,9 +390,17 @@ export function snapshotQuarantineFacadeValues(
 
   for (const [key, selector] of textFields) {
     const input = facadeForm.querySelector<HTMLInputElement>(selector);
-    if (input && typeof input.value === 'string' && input.value.length > 0) {
-      pending[key] = input.value;
-      hasAnyValue = true;
+    if (input && typeof input.value === 'string') {
+      if (input.value.length > 0) {
+        pending[key] = input.value;
+        hasAnyValue = true;
+      }
+      if (
+        input === active &&
+        (input.value.length > 0 || pending[key] === null || pending[key] === '')
+      ) {
+        captureInputSelection(input, key, pending);
+      }
     }
   }
 
@@ -295,14 +424,15 @@ export interface QuarantineFacadeObserverOptions {
   readonly onPreload: () => void;
   readonly onMount: () => void;
   readonly onPointerDownChange?: (active: boolean) => void;
+  readonly onComposingChange?: (active: boolean) => void;
 }
 
 /**
  * Attaches delegated DOM listeners to the SSR facade container until the lazy
- * `CommunityQuarantineSubmitForm` commits. Preloads on pointer/focus, ignores
- * navigation links, protects the `pointerdown -> pointerup -> click` window
- * from mid-press unmount, and captures typed, pasted, checked, focused, and
- * submitted form state for seamless replay.
+ * `CommunityQuarantineSubmitForm` commits. Preloads on pointer/focus, keeps
+ * the price-history link synced with the entered URL, protects pointer presses
+ * and active IME composition from mid-gesture unmount, and captures validated
+ * form state for seamless replay.
  */
 export function observeQuarantineFacadeInteraction(
   container: HTMLElement | null,
@@ -311,6 +441,7 @@ export function observeQuarantineFacadeInteraction(
     onPreload,
     onMount,
     onPointerDownChange,
+    onComposingChange,
   }: QuarantineFacadeObserverOptions
 ): () => void {
   if (!container || typeof container.addEventListener !== 'function') {
@@ -318,13 +449,22 @@ export function observeQuarantineFacadeInteraction(
   }
 
   let pointerDownActive = false;
+  let composingActive = false;
   let pointerUpClearTimer: ReturnType<typeof setTimeout> | null = null;
+  let compositionEndTimer: ReturnType<typeof setTimeout> | null = null;
   let nullBlurClearTimer: ReturnType<typeof setTimeout> | null = null;
 
   const cancelPointerUpClearTimer = () => {
     if (pointerUpClearTimer !== null) {
       clearTimeout(pointerUpClearTimer);
       pointerUpClearTimer = null;
+    }
+  };
+
+  const cancelCompositionEndTimer = () => {
+    if (compositionEndTimer !== null) {
+      clearTimeout(compositionEndTimer);
+      compositionEndTimer = null;
     }
   };
 
@@ -339,6 +479,34 @@ export function observeQuarantineFacadeInteraction(
     if (pointerDownActive === active) return;
     pointerDownActive = active;
     onPointerDownChange?.(active);
+  };
+
+  const setComposing = (active: boolean) => {
+    if (composingActive === active) return;
+    composingActive = active;
+    onComposingChange?.(active);
+  };
+
+  const findFacadeInspectLink = (
+    el: Element | null
+  ): HTMLAnchorElement | null => {
+    const matched = safeClosest(
+      el,
+      'a[data-quarantine-inspect-link="true"], a[href^="/inspect?q="]'
+    );
+    return matched as HTMLAnchorElement | null;
+  };
+
+  const resolveLatestFacadeUrl = (): string => {
+    if (typeof container.querySelector === 'function') {
+      const urlInput = container.querySelector<HTMLInputElement>(
+        'form[data-quarantine-facade-form="true"] input[data-quarantine-field="url"]'
+      );
+      if (urlInput && typeof urlInput.value === 'string' && urlInput.value) {
+        return urlInput.value;
+      }
+    }
+    return pending.url ?? '';
   };
 
   const handlePointerUp = () => {
@@ -376,16 +544,14 @@ export function observeQuarantineFacadeInteraction(
     if (!input || typeof input.value !== 'string') return;
     pending[field] = input.value;
     pending.selectionField = field;
-    try {
-      pending.selectionStart =
-        typeof input.selectionStart === 'number' ? input.selectionStart : null;
-      pending.selectionEnd =
-        typeof input.selectionEnd === 'number' ? input.selectionEnd : null;
-    } catch {
-      pending.selectionStart = null;
-      pending.selectionEnd = null;
-    }
+    pending.selectionStart = null;
+    pending.selectionEnd = null;
+    pending.selectionDirection = null;
+    captureInputSelection(input, field, pending);
     pending.focusField = field;
+    if (field === 'url') {
+      syncQuarantineFacadeInspectLink(container, input.value);
+    }
   };
 
   const handlePointerOver = (event: Event) => {
@@ -397,6 +563,18 @@ export function observeQuarantineFacadeInteraction(
 
   const handlePointerDown = (event: Event) => {
     const el = asElement(event.target);
+    if (findFacadeInspectLink(el)) {
+      syncQuarantineFacadeInspectLink(container, resolveLatestFacadeUrl());
+      const btn = (event as PointerEvent).button;
+      // Protect primary/middle link taps from mid-gesture unmount if a form
+      // chunk download resolves between pointerdown and click (skip secondary
+      // button 2 because context menus can suppress pointerup).
+      if (btn === undefined || btn === 0 || btn === 1) {
+        cancelPointerUpClearTimer();
+        setPointerDown(true);
+      }
+      return;
+    }
     if (!isFacadeEvent(el)) return;
     const field = detectQuarantineFacadeField(el);
     if (!field) return;
@@ -443,11 +621,47 @@ export function observeQuarantineFacadeInteraction(
     }, 0);
   };
 
+  const handleCompositionStart = (event: Event) => {
+    const el = asElement(event.target);
+    if (!isFacadeEvent(el)) return;
+    const field = detectQuarantineFacadeField(el);
+    if (!field || field === 'consent' || field === 'submit') return;
+    cancelCompositionEndTimer();
+    setComposing(true);
+    pending.focusField = field;
+    onPreload();
+  };
+
+  const handleCompositionEnd = (event: Event) => {
+    const el = asElement(event.target);
+    if (isFacadeEvent(el)) {
+      const field = detectQuarantineFacadeField(el);
+      if (field && field !== 'consent' && field !== 'submit') {
+        pending.submitForm = false;
+        captureTextInput(field, event.target);
+      }
+    }
+    if (!composingActive) return;
+    onMount();
+    cancelCompositionEndTimer();
+    // Wait one tick so browsers that emit the final `input` event right after
+    // `compositionend` commit the composed diacritics before the facade swaps.
+    compositionEndTimer = setTimeout(() => {
+      compositionEndTimer = null;
+      setComposing(false);
+    }, 0);
+  };
+
   const handleInputOrChange = (event: Event) => {
     const el = asElement(event.target);
     if (!isFacadeEvent(el)) return;
     const field = detectQuarantineFacadeField(el);
     if (!field || field === 'submit') return;
+    if ((event as { isComposing?: boolean }).isComposing === true) {
+      cancelCompositionEndTimer();
+      setComposing(true);
+    }
+    pending.submitForm = false;
     if (field === 'consent') {
       const checkbox = event.target as HTMLInputElement | null;
       if (checkbox && typeof checkbox.checked === 'boolean') {
@@ -465,6 +679,7 @@ export function observeQuarantineFacadeInteraction(
     if (!isFacadeEvent(el)) return;
     const field = detectQuarantineFacadeField(el);
     if (!field || field === 'consent' || field === 'submit') return;
+    pending.submitForm = false;
     const input = event.target as HTMLInputElement | null;
     const clipboardData = (event as ClipboardEvent).clipboardData;
     const pastedText =
@@ -492,7 +707,11 @@ export function observeQuarantineFacadeInteraction(
       pending.selectionField = field;
       pending.selectionStart = nextCaret;
       pending.selectionEnd = nextCaret;
+      pending.selectionDirection = null;
       pending.focusField = field;
+      if (field === 'url') {
+        syncQuarantineFacadeInspectLink(container, nextValue);
+      }
     } else {
       captureTextInput(field, event.target);
     }
@@ -504,6 +723,10 @@ export function observeQuarantineFacadeInteraction(
     if (!isFacadeEvent(el)) return;
     const field = detectQuarantineFacadeField(el);
     if (!field) return;
+    if ((event as { isComposing?: boolean }).isComposing === true) {
+      cancelCompositionEndTimer();
+      setComposing(true);
+    }
     pending.focusField = field;
     onMount();
   };
@@ -515,14 +738,45 @@ export function observeQuarantineFacadeInteraction(
       event.preventDefault();
     }
     snapshotQuarantineFacadeValues(container, pending);
-    pending.submitForm = true;
+    pending.submitForm = isFacadeFormValid(container);
     cancelPointerUpClearTimer();
+    cancelCompositionEndTimer();
     setPointerDown(false);
+    setComposing(false);
     onMount();
   };
 
   const handleClick = (event: Event) => {
     const el = asElement(event.target);
+    const inspectLink = findFacadeInspectLink(el);
+    if (inspectLink) {
+      cancelPointerUpClearTimer();
+      setPointerDown(false);
+      const nextHref = syncQuarantineFacadeInspectLink(
+        container,
+        resolveLatestFacadeUrl()
+      );
+      const mouseEv = event as MouseEvent;
+      const isPrimaryUnmodifiedClick =
+        !mouseEv.defaultPrevented &&
+        (mouseEv.button === undefined || mouseEv.button === 0) &&
+        !mouseEv.metaKey &&
+        !mouseEv.ctrlKey &&
+        !mouseEv.shiftKey &&
+        !mouseEv.altKey;
+      // Prevent the hydrated IntentLink's stale `/inspect?q=` React click
+      // handler from overriding the updated DOM href when a URL was entered.
+      if (
+        nextHref &&
+        nextHref !== '/inspect?q=' &&
+        isPrimaryUnmodifiedClick &&
+        typeof event.stopPropagation === 'function'
+      ) {
+        event.stopPropagation();
+      }
+      return;
+    }
+
     if (!isFacadeEvent(el)) {
       cancelPointerUpClearTimer();
       setPointerDown(false);
@@ -549,15 +803,19 @@ export function observeQuarantineFacadeInteraction(
       return;
     }
 
-    cancelPointerUpClearTimer();
     pending.focusField = field;
     if (field === 'submit') {
-      if (typeof event.preventDefault === 'function') {
-        event.preventDefault();
-      }
+      // Do not preventDefault or queue submitForm on button click: let native
+      // HTML5 constraint validation run first. Only a validated form emits
+      // `submit`, where handleSubmit prevents reload and queues submission.
       snapshotQuarantineFacadeValues(container, pending);
-      pending.submitForm = true;
-    } else if (field === 'consent') {
+      onPreload();
+      return;
+    }
+
+    cancelPointerUpClearTimer();
+    if (field === 'consent') {
+      pending.submitForm = false;
       snapshotQuarantineFacadeValues(container, pending);
     }
 
@@ -570,6 +828,8 @@ export function observeQuarantineFacadeInteraction(
     ['pointerdown', handlePointerDown],
     ['focusin', handleFocusIn],
     ['focusout', handleFocusOut],
+    ['compositionstart', handleCompositionStart],
+    ['compositionend', handleCompositionEnd],
     ['input', handleInputOrChange],
     ['change', handleInputOrChange],
     ['paste', handlePaste],
@@ -610,6 +870,9 @@ export function observeQuarantineFacadeInteraction(
   // Catch-up for typing, checking consent, or focusing that occurred on the
   // SSR facade before React finished hydrating this wrapper.
   let needsImmediateMount = snapshotQuarantineFacadeValues(container, pending);
+  if (pending.url) {
+    syncQuarantineFacadeInspectLink(container, pending.url);
+  }
   if (typeof document !== 'undefined' && document.activeElement) {
     const activeEl = asElement(document.activeElement);
     if (
@@ -634,8 +897,10 @@ export function observeQuarantineFacadeInteraction(
     if (cleaned) return;
     cleaned = true;
     cancelPointerUpClearTimer();
+    cancelCompositionEndTimer();
     cancelNullBlurClearTimer();
     setPointerDown(false);
+    setComposing(false);
     if (typeof container.removeEventListener === 'function') {
       for (const [type, handler] of attachedContainer) {
         try {
@@ -842,10 +1107,18 @@ export function replayPendingQuarantineInteraction(
           typeof (targetEl as HTMLInputElement).setSelectionRange === 'function'
         ) {
           try {
-            (targetEl as HTMLInputElement).setSelectionRange(
-              snapshot.selectionStart,
-              snapshot.selectionEnd ?? snapshot.selectionStart
-            );
+            if (snapshot.selectionDirection) {
+              (targetEl as HTMLInputElement).setSelectionRange(
+                snapshot.selectionStart,
+                snapshot.selectionEnd ?? snapshot.selectionStart,
+                snapshot.selectionDirection
+              );
+            } else {
+              (targetEl as HTMLInputElement).setSelectionRange(
+                snapshot.selectionStart,
+                snapshot.selectionEnd ?? snapshot.selectionStart
+              );
+            }
           } catch {
             // Ignore selection restoration errors on numeric/unsupported inputs.
           }
@@ -948,6 +1221,7 @@ export function LazyCommunityQuarantineSubmitForm({
   const isMountedRef = useRef(true);
   const hasCommittedRef = useRef(false);
   const pointerDownActiveRef = useRef(false);
+  const composingActiveRef = useRef(false);
   const deferredMountRef = useRef(false);
   const facadeCleanupRef = useRef<(() => void) | null>(null);
   const replayCleanupRef = useRef<(() => void) | null>(null);
@@ -978,13 +1252,13 @@ export function LazyCommunityQuarantineSubmitForm({
 
   const commitMount = useCallback(() => {
     if (!isMountedRef.current) return;
-    if (pointerDownActiveRef.current) {
+    if (pointerDownActiveRef.current || composingActiveRef.current) {
       deferredMountRef.current = true;
       return;
     }
     deferredMountRef.current = false;
-    // Capture any latest values directly from the SSR facade DOM right before
-    // swapping to the live controlled form.
+    // Capture any latest values and caret selection directly from the SSR
+    // facade DOM right before swapping to the live controlled form.
     snapshotQuarantineFacadeValues(containerRef.current, pendingRef.current);
     startTransition(() => {
       setShouldMount(true);
@@ -1010,7 +1284,21 @@ export function LazyCommunityQuarantineSubmitForm({
   const handlePointerDownChange = useCallback(
     (active: boolean) => {
       pointerDownActiveRef.current = active;
-      if (!active && deferredMountRef.current) {
+      if (!active && !composingActiveRef.current && deferredMountRef.current) {
+        commitMount();
+      }
+    },
+    [commitMount]
+  );
+
+  const handleComposingChange = useCallback(
+    (active: boolean) => {
+      composingActiveRef.current = active;
+      if (
+        !active &&
+        !pointerDownActiveRef.current &&
+        deferredMountRef.current
+      ) {
         commitMount();
       }
     },
@@ -1024,6 +1312,7 @@ export function LazyCommunityQuarantineSubmitForm({
       onPreload: preloadCommunityQuarantineSubmitForm,
       onMount: requestMount,
       onPointerDownChange: handlePointerDownChange,
+      onComposingChange: handleComposingChange,
     });
     facadeCleanupRef.current = stop;
     return () => {
@@ -1032,7 +1321,12 @@ export function LazyCommunityQuarantineSubmitForm({
       }
       stop();
     };
-  }, [hasCommitted, requestMount, handlePointerDownChange]);
+  }, [
+    hasCommitted,
+    requestMount,
+    handlePointerDownChange,
+    handleComposingChange,
+  ]);
 
   const resolvedFallback =
     ssrFallback ?? children ?? DEFAULT_QUARANTINE_FALLBACK;
