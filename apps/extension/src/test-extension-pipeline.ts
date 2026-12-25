@@ -12,6 +12,7 @@ import {
   extractSafePathnameFromCanonicalUrl,
   extractSelectedVariantFromDom,
   extractStockFromJsonLdOffers,
+  extractTiktokRehydrationData,
   flattenJsonLdEntities,
   isJsonLdProductEntity,
   isUsefulTitleSpecSegment,
@@ -25329,6 +25330,389 @@ async function runTests() {
 
     console.log(
       '  ✅ [DOS/Rate#3884: Offer 5-star SVG chips, privacy-policy link & WCAG 2.5.3 aria-labels] Verified'
+    );
+  }
+
+  // DOS/Rate#4941: Extension v2.1.0 TikTok Shop Rehydration + DOM Extractor & Instant On-Page Snapshot
+  {
+    const makeMockTiktokDoc = (opts: {
+      scriptsById?: Record<string, string>;
+      jsonLd?: string[];
+      selectors?: Record<string, Array<{ textContent: string; role?: string }>>;
+      title?: string;
+    }): Document => {
+      const scriptsById = opts.scriptsById ?? {};
+      const jsonLd = opts.jsonLd ?? [];
+      const selectors = opts.selectors ?? {};
+      return {
+        title: opts.title ?? '',
+        getElementById(id: string) {
+          return Object.hasOwn(scriptsById, id)
+            ? { textContent: scriptsById[id] }
+            : null;
+        },
+        querySelector(sel: string) {
+          const scriptMatch = sel.match(/^script#([A-Za-z0-9_]+)$/);
+          if (scriptMatch?.[1] && Object.hasOwn(scriptsById, scriptMatch[1])) {
+            return { textContent: scriptsById[scriptMatch[1]] };
+          }
+          const list = selectors[sel];
+          if (list && list.length > 0) {
+            const first = list[0]!;
+            return {
+              textContent: first.textContent,
+              role: first.role,
+              getAttribute: (name: string) =>
+                name === 'role' ? (first.role ?? null) : null,
+              hasAttribute: () => false,
+              closest: () => null,
+              parentElement: null,
+            };
+          }
+          return null;
+        },
+        querySelectorAll(sel: string) {
+          if (sel === 'script[type="application/ld+json"]') {
+            return jsonLd.map((textContent) => ({ textContent }));
+          }
+          const list = selectors[sel] ?? [];
+          return list.map((item) => ({
+            textContent: item.textContent,
+            role: item.role,
+            getAttribute: (name: string) =>
+              name === 'role' ? (item.role ?? null) : null,
+            hasAttribute: () => false,
+            closest: () => null,
+            parentElement: null,
+          }));
+        },
+      } as unknown as Document;
+    };
+
+    // 1. __UNIVERSAL_DATA_FOR_REHYDRATION__ full extraction
+    const universalPayload = JSON.stringify({
+      __DEFAULT_SCOPE__: {
+        'webapp.pdp': {
+          product_info: {
+            product_base: {
+              title: 'Apple iPhone 16 Pro Max 256GB Chính hãng VN/A | TikTok Shop',
+              sales_price: {
+                currency: 'VND',
+                minimum_amount: '28990000',
+              },
+              price_info: {
+                currency: 'VND',
+                real_price: '28.990.000₫',
+                original_price: '34.990.000₫',
+              },
+            },
+            seller: {
+              seller_id: '7493827165',
+            },
+            product_rating: 4.9,
+            review_count: 1240,
+            skus: [
+              {
+                sku_id: '17299887766',
+                is_default: true,
+                stock: 4,
+                sale_props: [
+                  { prop_value: 'Titan Tự Nhiên' },
+                  { prop_value: '256GB' },
+                ],
+              },
+            ],
+          },
+        },
+      },
+    });
+    const universalDoc = makeMockTiktokDoc({
+      scriptsById: { __UNIVERSAL_DATA_FOR_REHYDRATION__: universalPayload },
+    });
+    const universalData = extractTiktokRehydrationData(universalDoc);
+    assert.equal(
+      universalData.title,
+      'Apple iPhone 16 Pro Max 256GB Chính hãng VN/A'
+    );
+    assert.equal(universalData.price, 28_990_000);
+    assert.equal(universalData.originalPrice, 34_990_000);
+    assert.equal(universalData.externalShopId, '7493827165');
+    assert.equal(universalData.ratingStar, 4.9);
+    assert.equal(universalData.ratingCount, 1240);
+    assert.equal(universalData.stockState, 'low_stock');
+    assert.equal(universalData.stockQty, 4);
+    assert.equal(universalData.skuId, '17299887766');
+    assert.equal(universalData.selectedVariant, 'Titan Tự Nhiên - 256GB');
+
+    const universalSignal = extractProductSignalFromDom(
+      universalDoc,
+      'https://shop.tiktok.com/view/product/1729401928401?utm_source=test'
+    );
+    assert.ok(universalSignal);
+    assert.equal(universalSignal.platform, 'tiktok');
+    assert.equal(universalSignal.externalItemId, '1729401928401');
+    assert.equal(universalSignal.externalShopId, '7493827165');
+    assert.equal(universalSignal.price, 28_990_000);
+    assert.equal(universalSignal.originalPrice, 34_990_000);
+    assert.equal(universalSignal.ratingStar, 4.9);
+    assert.equal(universalSignal.ratingCount, 1240);
+    assert.equal(universalSignal.stockState, 'low_stock');
+    assert.equal(universalSignal.stockQty, 4);
+    assert.equal(universalSignal.skuId, '17299887766');
+    assert.equal(universalSignal.selectedVariant, 'Titan Tự Nhiên - 256GB');
+    assert.equal(universalSignal.extractorSource, 'dom');
+
+    // 2. __MODERN_ROUTER_DATA__ extraction
+    const modernPayload = JSON.stringify({
+      loaderData: {
+        'pdp/page': {
+          pdp: {
+            title: 'Samsung Galaxy S25 Ultra 512GB',
+            price_info: {
+              sale_price: '31.490.000đ',
+              market_price: '37.990.000đ',
+              currency_code: 'VND',
+            },
+            shop: { id: 'shop_samsung_vn' },
+            rating_star: '4.8',
+            rating_count: '850',
+            stock: 25,
+            skus: [
+              {
+                id: 'sku-s25u-512',
+                selected: true,
+                variant_name: '512GB Titanium Black',
+                stock: 25,
+              },
+            ],
+          },
+        },
+      },
+    });
+    const modernData = extractTiktokRehydrationData(
+      makeMockTiktokDoc({
+        scriptsById: { __MODERN_ROUTER_DATA__: modernPayload },
+      })
+    );
+    assert.equal(modernData.title, 'Samsung Galaxy S25 Ultra 512GB');
+    assert.equal(modernData.price, 31_490_000);
+    assert.equal(modernData.originalPrice, 37_990_000);
+    assert.equal(modernData.externalShopId, 'shop_samsung_vn');
+    assert.equal(modernData.ratingStar, 4.8);
+    assert.equal(modernData.ratingCount, 850);
+    assert.equal(modernData.stockState, 'in_stock');
+    assert.equal(modernData.stockQty, 25);
+    assert.equal(modernData.skuId, 'sku-s25u-512');
+    assert.equal(modernData.selectedVariant, '512GB Titanium Black');
+
+    // 3. Non-VND currency rejection
+    const usdPayload = JSON.stringify({
+      product_info: {
+        title: 'Sony WH-1000XM5 Wireless Headphones',
+        sales_price: {
+          currency: 'USD',
+          minimum_amount: '29900',
+          original_price: '39900',
+        },
+        price_info: {
+          currency_code: 'EUR',
+          real_price: '€28900',
+        },
+      },
+    });
+    const usdData = extractTiktokRehydrationData(
+      makeMockTiktokDoc({
+        scriptsById: { __UNIVERSAL_DATA_FOR_REHYDRATION__: usdPayload },
+      })
+    );
+    assert.equal(usdData.title, 'Sony WH-1000XM5 Wireless Headphones');
+    assert.equal(usdData.price, null, 'Must reject explicit USD/EUR prices');
+    assert.equal(
+      usdData.originalPrice,
+      null,
+      'Must reject explicit non-VND original prices'
+    );
+
+    // 4. Security resilience: oversized (> 1.5M), malformed JSON, prototype pollution
+    const oversizedDoc = makeMockTiktokDoc({
+      scriptsById: {
+        __UNIVERSAL_DATA_FOR_REHYDRATION__:
+          '{"product_info":{"title":"' + 'A'.repeat(1_500_050) + '"}}',
+      },
+    });
+    assert.equal(extractTiktokRehydrationData(oversizedDoc).title, null);
+
+    const malformedDoc = makeMockTiktokDoc({
+      scriptsById: {
+        __UNIVERSAL_DATA_FOR_REHYDRATION__: '{not valid json',
+        __MODERN_ROUTER_DATA__: '[]]',
+      },
+    });
+    assert.equal(extractTiktokRehydrationData(malformedDoc).title, null);
+
+    const protoPollutedRaw =
+      '{"__proto__":{"polluted":true},"constructor":{"prototype":{"pwned":true}},"product_info":{"title":"Xiaomi 15 Ultra 512GB","price_info":{"real_price":"26.990.000₫"}}}';
+    const protoData = extractTiktokRehydrationData(
+      makeMockTiktokDoc({
+        scriptsById: { SIGI_STATE: protoPollutedRaw },
+      })
+    );
+    assert.equal(protoData.title, 'Xiaomi 15 Ultra 512GB');
+    assert.equal(protoData.price, 26_990_000);
+    assert.equal(
+      (Object.prototype as Record<string, unknown>).polluted,
+      undefined
+    );
+
+    // 5. TikTok DOM fallback selectors + mixed JSON-LD / DOM source
+    const tiktokDomDoc = makeMockTiktokDoc({
+      selectors: {
+        '[data-e2e="pdp-title"]': [
+          { textContent: 'MacBook Air M3 13 inch 16GB 256GB' },
+        ],
+        '[data-e2e="pdp-price"]': [{ textContent: '24.490.000₫' }],
+        '[data-e2e="pdp-origin-price"]': [{ textContent: '27.990.000₫' }],
+        '[data-e2e="pdp-review-rating"]': [{ textContent: '4.7' }],
+        '[data-e2e="pdp-review-count"]': [{ textContent: '312 đánh giá' }],
+        '[data-e2e="pdp-sku-item"][aria-selected="true"]': [
+          { textContent: 'Midnight - 256GB' },
+        ],
+      },
+    });
+    assert.equal(
+      extractSelectedVariantFromDom(tiktokDomDoc),
+      'Midnight - 256GB'
+    );
+    const tiktokDomSignal = extractProductSignalFromDom(
+      tiktokDomDoc,
+      'https://www.tiktok.com/@appleofficial/product/1729900112233'
+    );
+    assert.ok(tiktokDomSignal);
+    assert.equal(tiktokDomSignal.title, 'MacBook Air M3 13 inch 16GB 256GB');
+    assert.equal(tiktokDomSignal.price, 24_490_000);
+    assert.equal(tiktokDomSignal.originalPrice, 27_990_000);
+    assert.equal(tiktokDomSignal.ratingStar, 4.7);
+    assert.equal(tiktokDomSignal.ratingCount, 312);
+    assert.equal(tiktokDomSignal.selectedVariant, 'Midnight - 256GB');
+    assert.equal(tiktokDomSignal.extractorSource, 'dom');
+
+    const tiktokCheckedDoc = makeMockTiktokDoc({
+      selectors: {
+        '[data-e2e="pdp-sku-item"][aria-checked="true"]': [
+          { textContent: 'Starlight - 512GB' },
+        ],
+      },
+    });
+    assert.equal(
+      extractSelectedVariantFromDom(tiktokCheckedDoc),
+      'Starlight - 512GB'
+    );
+
+    const mixedTiktokDoc = makeMockTiktokDoc({
+      jsonLd: [
+        JSON.stringify({
+          '@type': 'Product',
+          name: 'iPad Air M2 128GB',
+          offers: {
+            '@type': 'Offer',
+            price: 15_990_000,
+            availability: 'https://schema.org/InStock',
+          },
+        }),
+      ],
+      selectors: {
+        '[data-e2e="pdp-origin-price"]': [{ textContent: '17.990.000₫' }],
+      },
+    });
+    const mixedTiktokSignal = extractProductSignalFromDom(
+      mixedTiktokDoc,
+      'https://www.tiktok.com/view/product/1729900998877'
+    );
+    assert.ok(mixedTiktokSignal);
+    assert.equal(mixedTiktokSignal.price, 15_990_000);
+    assert.equal(mixedTiktokSignal.originalPrice, 17_990_000);
+    assert.equal(mixedTiktokSignal.extractorSource, 'mixed');
+
+    // 6. renderNotFoundHtml On-Page Quick Snapshot + XSS escaping + star-only format
+    const pv4941 = await import('./sidepanel/panel-view.js');
+    const snapshotHtml = pv4941.renderNotFoundHtml(
+      {
+        title: 'Xiaomi 15 Ultra 512GB',
+        price: 26_990_000,
+        originalPrice: 31_990_000,
+        ratingStar: 4.8,
+        ratingCount: 312,
+        selectedVariant: '512GB <script>alert(1)</script>',
+        stockState: 'low_stock',
+      },
+      'https://rate.vn',
+      false,
+      'vi'
+    );
+    assert.ok(
+      snapshotHtml.includes('data-on-page-snapshot="true"'),
+      'renderNotFoundHtml must render on-page snapshot when price or ratingStar > 0'
+    );
+    assert.ok(snapshotHtml.includes('★ 4,8'), 'must render rating as ★ X.X');
+    assert.ok(snapshotHtml.includes('312'), 'must include review count');
+    assert.ok(snapshotHtml.includes('-16%'), 'must show claimed discount %');
+    assert.ok(
+      snapshotHtml.includes('&lt;script&gt;alert(1)&lt;/script&gt;') &&
+        !snapshotHtml.includes('<script>alert(1)</script>'),
+      'must escape selectedVariant against XSS'
+    );
+    assert.ok(
+      !snapshotHtml.includes('/5') && !snapshotHtml.includes('/10'),
+      'must never render /5 or /10 in not_found snapshot HTML'
+    );
+
+    // Without optional fields -> backward-compatible, no snapshot
+    const minimalNotFound = pv4941.renderNotFoundHtml(
+      { title: 'Unknown Device' },
+      'https://rate.vn',
+      false,
+      'vi'
+    );
+    assert.equal(
+      minimalNotFound.includes('data-on-page-snapshot="true"'),
+      false,
+      'must omit snapshot when neither price nor ratingStar is available'
+    );
+
+    // Accessory -> never renders snapshot even if price & rating present
+    const accessoryNotFound = pv4941.renderNotFoundHtml(
+      {
+        title: 'Ốp lưng iPhone 16 Pro Max',
+        price: 120_000,
+        ratingStar: 4.9,
+      },
+      'https://rate.vn',
+      true,
+      'vi'
+    );
+    assert.equal(
+      accessoryNotFound.includes('data-on-page-snapshot="true"'),
+      false,
+      'must omit snapshot for accessory pages'
+    );
+
+    // 7. Version parity 2.1.0 across manifest.json, package.json & CHROMEWEBSTORE.md
+    const manifestV21 = JSON.parse(
+      fs.readFileSync(path.resolve(__dirname, '../manifest.json'), 'utf8')
+    ) as { version: string };
+    const pkgV21 = JSON.parse(
+      fs.readFileSync(path.resolve(__dirname, '../package.json'), 'utf8')
+    ) as { version: string };
+    const cwsV21 = fs.readFileSync(
+      path.resolve(__dirname, '../CHROMEWEBSTORE.md'),
+      'utf8'
+    );
+    assert.equal(manifestV21.version, '2.1.0');
+    assert.equal(pkgV21.version, '2.1.0');
+    assert.ok(cwsV21.includes('**Current Version:** 2.1.0'));
+
+    console.log(
+      '  ✅ [DOS/Rate#4941: Extension v2.1.0 TikTok Shop extractor & On-Page Quick Snapshot] Verified'
     );
   }
   console.log('🎉 All Rate Browser Extension MV3 v2 tests passed!');

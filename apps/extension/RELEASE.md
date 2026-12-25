@@ -40,6 +40,12 @@ Release-readiness check of the extension built from `dev` at `fc9b820d` on 2026-
 
 ### Tiếng Việt
 
+**Có gì mới (bản 2.1.0, 25/12/2026)**
+
+- Nâng cấp bộ trích xuất TikTok Shop: đọc dữ liệu sản phẩm từ dữ liệu trang (rehydration JSON) và DOM trên trang sản phẩm TikTok Shop (tên máy, giá bán VND, giá gốc, mã gian hàng, số sao, lượt đánh giá, tồn kho, SKU và phân loại đang chọn).
+- Thêm bảng "Thông tin nhanh trên trang" ngay trong thanh bên khi sản phẩm chưa có dữ liệu trên Rate: hiển thị nhanh giá đang bán, giá gốc, mức giảm, số sao đánh giá, phân loại và tình trạng tồn kho trực tiếp từ trang đang mở.
+- Không xin thêm bất kỳ quyền trình duyệt nào.
+
 **Có gì mới (bản 2.0.1, 11/12/2026)**
 
 - Thêm nút "Gửi link đánh giá cộng đồng" ngay trong thanh bên: bạn có thể dán đường dẫn công khai từ video đánh giá, Tinh Tế, Voz, Reddit hoặc bài viết công khai để AI chấm điểm và tổng hợp vào điểm sản phẩm trên Rate.vn (chỉ gửi khi bạn chủ động bấm gửi, không xin thêm quyền trình duyệt nào).
@@ -56,6 +62,12 @@ Release-readiness check of the extension built from `dev` at `fc9b820d` on 2026-
 - Lựa chọn "Đóng góp phát hiện sản phẩm mới" ghi rõ những gì được gửi đi và vẫn tắt mặc định. Lần cài đầu tiên, tiện ích hỏi bạn một lần. Khi bật, tiện ích gửi một quan sát gọn (giá, tồn kho, SKU) thay cho số sao và lượt đánh giá; tắt là xóa mọi thứ đã gửi. TikTok chỉ còn chạy trên trang sản phẩm.
 
 ### English
+
+**What's new (version 2.1.0, 2026-12-25)**
+
+- Upgraded TikTok Shop product extraction: reads product details from page rehydration JSON and DOM selectors on TikTok Shop product pages (title, VND price, original price, shop ID, star rating, review count, stock status, SKU, and selected variant).
+- Added an instant "On-page quick snapshot" section in the Side Panel when a product is not yet indexed on Rate, showing the current on-page price, original price, claimed discount, star rating, selected variant, and availability.
+- Zero new browser permissions requested.
 
 **What's new (version 2.0.1, 2026-12-11)**
 
