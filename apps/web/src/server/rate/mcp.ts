@@ -163,6 +163,7 @@ import {
   knownDosafeRiskScore,
   reviewRiskScoreOrNull,
 } from '@/lib/merchant-risk-tone';
+import { resolveMerchantPricingRisk } from '@/lib/merchant-pricing-risk';
 import { type AggregateRatingJsonLdNode } from '@/lib/seo';
 import {
   AUTOMATED_BENCHMARK_METHODOLOGY_URL,
@@ -3622,9 +3623,10 @@ export function buildRateTrustModelMethodologyMarkdown(): string {
       '- Sold-out/discontinued offers and implausibly low accessory bait listings (for example cases or cables attached to phone clusters) are excluded from market floor calculations.',
       '- Deal Radar classifies cross-store deals with `genuine_all_time_low`, `best_market_deal`, and `inflated_fake_sale` verdicts; `audit_listing_url` returns 5-level price verdicts (`genuine_deal`, `fair_market_price`, `inflated_fake_sale`, `insufficient_data`, `accessory_skip`).',
       '',
-      '## 5. DOSafe Dual Merchant Risk',
+      '## 5. DOSafe Scam Risk, Rate Pricing Risk & AI Review Risk',
       '',
-      '- **Scam & Counterfeit Risk (`dosafe_risk_score`, 0 to 100)**: Evaluates storefront authenticity, domain/identity signals, and counterfeit or scam risk.',
+      '- **Scam & Counterfeit Risk (`dosafe_risk_score`, 0 to 100)**: Strictly backed by verified DOSafe `threat_intel` provenance; returns `null` when no DOSafe threat record exists (never populated from Rate pricing heuristics).',
+      '- **Rate Pricing Risk (`pricing_risk_score`, `pricing_risk`, 0 to 100)**: Measures Rate-computed fake-sale ratios, bait-price listings, and out-of-stock SEO bait patterns with explicit `reason_codes`, kept strictly separate from DOSafe scam risk.',
       '- **AI Review Manipulation Risk (`review_risk_score`, 0 to 100)**: Quantifies detected seeding and review manipulation density for the storefront.',
       '- **No Guessing on Missing Evidence**: Storefronts without sufficient analyzed evidence return `null` rather than reporting `0` (safe).',
       '- **Merchant-Wide Audit Scope**: Combo Cart and store badges distinguish `merchant_wide` verified safety (`verified_safe`) from `cart_only_unverified` snapshots.',
@@ -3864,8 +3866,10 @@ function sanitizeMerchantProfileForMarkdown(
       0
     ),
     location: rawLocation ? sanitizeMcpPublicText(rawLocation, 120) : null,
-    dosafe_risk_score: riskBundle.dosafeRiskScore ?? 0,
+    dosafe_risk_score: riskBundle.dosafeRiskScore,
     dosafe_risk_known: riskBundle.dosafeRiskScore !== null,
+    pricing_risk_score: resolveMerchantPricingRisk(rawProfile)?.score ?? null,
+    pricing_risk: resolveMerchantPricingRisk(rawProfile),
     review_risk_score: riskBundle.reviewRiskScore ?? 0,
     risk_score: riskBundle.riskScore,
     trust_score: riskBundle.trustScore,
@@ -7553,6 +7557,9 @@ async function executeGetStoreOffersAndPriceTruth(
         dosafe_risk_score: toSafeFiniteNumberOrNull(
           safeGetOwn(pubMerchant, 'dosafe_risk_score')
         ),
+        pricing_risk_score:
+          resolveMerchantPricingRisk(pubMerchant)?.score ?? null,
+        pricing_risk: resolveMerchantPricingRisk(pubMerchant),
         review_risk_score: toSafeFiniteNumberOrNull(
           safeGetOwn(pubMerchant, 'review_risk_score')
         ),
@@ -8594,6 +8601,9 @@ async function executeAuditListingUrl(
         is_official_mall: Boolean(pub.merchant?.is_official),
         merchant_risk_score: pub.merchant?.risk_score ?? null,
         dosafe_risk_score: pub.merchant?.dosafe_risk_score ?? null,
+        pricing_risk_score:
+          resolveMerchantPricingRisk(pub.merchant)?.score ?? null,
+        pricing_risk: resolveMerchantPricingRisk(pub.merchant),
         review_risk_score: pub.merchant?.review_risk_score ?? null,
         offer_url: sanitizeExternalOfferUrl(pub.url),
         canonical_citation_url: primaryCitationUrl,
@@ -8707,6 +8717,9 @@ async function executeAuditListingUrl(
           is_official_mall: Boolean(merchantProfilePublic.is_official),
           risk_score: merchantProfilePublic.risk_score ?? null,
           dosafe_risk_score: merchantProfilePublic.dosafe_risk_score ?? null,
+          pricing_risk_score:
+            resolveMerchantPricingRisk(merchantProfilePublic)?.score ?? null,
+          pricing_risk: resolveMerchantPricingRisk(merchantProfilePublic),
           review_risk_score: merchantProfilePublic.review_risk_score ?? null,
           canonical_citation_url: buildSafeMerchantCitationUrl(
             merchantProfilePublic.id,
@@ -8727,6 +8740,12 @@ async function executeAuditListingUrl(
             risk_score: matchedOfferPublic.merchant.risk_score ?? null,
             dosafe_risk_score:
               matchedOfferPublic.merchant.dosafe_risk_score ?? null,
+            pricing_risk_score:
+              resolveMerchantPricingRisk(matchedOfferPublic.merchant)?.score ??
+              null,
+            pricing_risk: resolveMerchantPricingRisk(
+              matchedOfferPublic.merchant
+            ),
             review_risk_score:
               matchedOfferPublic.merchant.review_risk_score ?? null,
             canonical_citation_url: buildSafeMerchantCitationUrl(
@@ -9464,6 +9483,9 @@ function formatSelectedEffectiveOffer(
       is_official_mall: Boolean(publicOffer.merchant?.is_official),
       risk_score: publicOffer.merchant?.risk_score ?? null,
       dosafe_risk_score: publicOffer.merchant?.dosafe_risk_score ?? null,
+      pricing_risk_score:
+        resolveMerchantPricingRisk(publicOffer.merchant)?.score ?? null,
+      pricing_risk: resolveMerchantPricingRisk(publicOffer.merchant),
       review_risk_score: publicOffer.merchant?.review_risk_score ?? null,
     },
     offer_url: sanitizeExternalOfferUrl(publicOffer.url),
@@ -10943,6 +10965,8 @@ async function executeGetMerchantTrustProfile(
       rawListings.length
     ),
     dosafe_risk_score: dosafeRiskScore,
+    pricing_risk_score: resolveMerchantPricingRisk(profileRec)?.score ?? null,
+    pricing_risk: resolveMerchantPricingRisk(profileRec),
     review_risk_score: reviewRiskScore,
     risk_score: riskScore,
     trust_score: trustScore,
@@ -14656,7 +14680,7 @@ export function buildRateLlmsFullTxt(): string {
       '  6. `community`: Incorporates helpfulness votes and community report signals.',
       '- Noise Filtering (`weight = 0`): Coin-farming filler spam, duplicate paid seeding, competitor sabotage, and review bombing receive zero weight and are excluded from product scores while counted transparently in `filtered_noise_review_count`.',
       '- Bayesian Smoothing: Weighted authentic buyer reviews are smoothed using `k = 3` and prior mean `4.2` stars (`rating_score`), rounded once to 1 decimal place for display (`displayedScore5`).',
-      '- DOSafe Scam Risk: Storefronts are evaluated independently for scam/counterfeit risk (`dosafe_risk_score`) and AI review manipulation risk (`review_risk_score`); stores without analyzed evidence report `null` rather than guessing `0`.',
+      '- DOSafe Scam Risk vs Rate Pricing Risk: Storefronts separate verified DOSafe threat intelligence (`dosafe_risk_score`, `null` without verified DOSafe provenance), Rate pricing-anomaly heuristics (`pricing_risk_score`, `pricing_risk`), and AI review manipulation risk (`review_risk_score`); stores without analyzed evidence report `null` rather than guessing `0`.',
       '',
       '## 4. Price Truth & Fake-Discount Engine',
       '',

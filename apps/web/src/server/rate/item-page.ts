@@ -32,7 +32,10 @@ import {
   masterSaleState,
   saleStateLabelKey,
 } from '@/lib/sale-state';
-import { usableImageUrls } from '@/lib/rate-domain-core';
+import {
+  resolveMerchantPricingRisk,
+  usableImageUrls,
+} from '@/lib/rate-domain-core';
 import { buildLocalizedDisplayNames } from '@/lib/product-display-title';
 import { getCachedCatalogSlugResolution } from './item-route';
 import { createLogger } from '@/lib/logger';
@@ -316,6 +319,7 @@ function normalizeOfferMerchant(raw: unknown): MerchantOffer['merchant'] {
     };
   }
   const rawBreakdown = ownProp(raw, 'review_risk_breakdown');
+  const pricingRisk = resolveMerchantPricingRisk(raw);
   return {
     id: readStringOrEmpty(ownProp(raw, 'id')),
     name: readStringOrEmpty(ownProp(raw, 'name')),
@@ -328,6 +332,8 @@ function normalizeOfferMerchant(raw: unknown): MerchantOffer['merchant'] {
     dosafe_risk_score: readNullableFiniteNumber(
       ownProp(raw, 'dosafe_risk_score')
     ),
+    pricing_risk_score: pricingRisk?.score ?? null,
+    pricing_risk: pricingRisk,
     review_risk_score: readNullableFiniteNumber(
       ownProp(raw, 'review_risk_score')
     ),

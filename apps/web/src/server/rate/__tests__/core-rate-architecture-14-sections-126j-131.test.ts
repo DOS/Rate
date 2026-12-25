@@ -24,7 +24,7 @@ async function runPart14() {
     process.env[supaAnonEnvKey] || 'stub-public-token';
 
   // -------------------------------------------------------------------------
-  // 126j. View offers select threat_source and read merchants.metadata (#1108)
+  // 126j. View offers select threat_source and strictly gate DOSafe provenance (#1108, #4817)
   // -------------------------------------------------------------------------
   {
     const {
@@ -33,62 +33,71 @@ async function runPart14() {
       mapTrustViewRowToMerchantOffer,
     } = await import('@/lib/rate-api');
 
-    const viewMerchant = (extra: Record<string, unknown>, metaRisk?: unknown) =>
-      mapTrustViewRowToMerchantOffer(
-        {
-          id: 'o',
-          merchant_id: 'm',
-          platform: 'shopee',
-          title: 't',
-          price_current: 1_000_000,
-          url: 'https://shopee.vn/p',
-          review_risk_score: 0,
-          review_risk_breakdown: {},
-          ...extra,
-        } as never,
-        undefined,
-        metaRisk as never
-      ).merchant;
-    // Metadata fills a missing view score only.
+    const viewMerchant = (extra: Record<string, unknown>) =>
+      mapTrustViewRowToMerchantOffer({
+        id: 'o',
+        merchant_id: 'm',
+        platform: 'shopee',
+        title: 't',
+        price_current: 1_000_000,
+        url: 'https://shopee.vn/p',
+        review_risk_score: 0,
+        review_risk_breakdown: {},
+        ...extra,
+      } as never).merchant;
+    // Strict DOSafe provenance gate (#4817): non-empty threat_source is required.
     assert.equal(
-      viewMerchant({ dosafe_risk_score: 0 }, 7).dosafe_risk_score,
-      7
-    );
-    // A known DOSafe score (metadata 7) keeps the seller scored; the review
-    // baseline stays a floor (DOS/Rate#1484).
-    assert.equal(viewMerchant({ dosafe_risk_score: 0 }, 7).risk_score, 15);
-    assert.equal(viewMerchant({}, 60).risk_score, 60);
-    assert.equal(
-      viewMerchant({ dosafe_risk_score: 0, threat_source: 'dosafe' }, 7)
+      viewMerchant({ dosafe_risk_score: 0, threat_source: 'dosafe' })
         .dosafe_risk_score,
       0
     );
     assert.equal(
-      viewMerchant({ dosafe_risk_score: 35 }, 7).dosafe_risk_score,
+      viewMerchant({ dosafe_risk_score: 0, threat_source: 'dosafe' })
+        .risk_score,
+      15
+    );
+    assert.equal(
+      viewMerchant({ dosafe_risk_score: 35, threat_source: 'dosafe' })
+        .dosafe_risk_score,
       35
     );
-    // threat_intel.source is NOT NULL: a blank one is still a joined row's 0;
-    // a null one is the LEFT JOIN miss.
+    assert.equal(
+      viewMerchant({ dosafe_risk_score: 60, threat_source: 'dosafe' })
+        .risk_score,
+      60
+    );
+    assert.equal(
+      viewMerchant({ dosafe_risk_score: 250, threat_source: 'dosafe' })
+        .dosafe_risk_score,
+      100
+    );
+    // Without non-empty threat_source, view scores are rejected (no stale risk_score leak).
+    assert.equal(
+      viewMerchant({ dosafe_risk_score: 35 }).dosafe_risk_score,
+      null
+    );
     assert.equal(
       viewMerchant({ dosafe_risk_score: 0, threat_source: '' })
         .dosafe_risk_score,
-      0
+      null
+    );
+    assert.equal(
+      viewMerchant({ dosafe_risk_score: 0, threat_source: '   ' })
+        .dosafe_risk_score,
+      null
     );
     assert.equal(
       viewMerchant({ dosafe_risk_score: 0, threat_source: null })
         .dosafe_risk_score,
       null
     );
-    assert.equal(
-      viewMerchant({ dosafe_risk_score: 0 }, '7').dosafe_risk_score,
-      null
-    );
-    assert.equal(
-      viewMerchant({ dosafe_risk_score: 0 }, 250).dosafe_risk_score,
-      100
-    );
 
-    const viewRow1108 = (id: string, merchantId: string, dosafe: number) => ({
+    const viewRow1108 = (
+      id: string,
+      merchantId: string,
+      dosafe: number,
+      threatSource: string | null = null
+    ) => ({
       id,
       cluster_id: 'master-1108',
       merchant_id: merchantId,
@@ -97,12 +106,13 @@ async function runPart14() {
       price_current: 1_000_000,
       url: 'https://shopee.vn/p',
       threat_risk_score: dosafe,
+      threat_source: threatSource,
       dosafe_risk_score: dosafe,
       review_risk_score: 42,
       review_risk_breakdown: { total_reviews: 3 },
     });
     const viewSelects1108: string[] = [];
-    const merchantIds1108: string[] = [];
+    const merchantQueries1108: string[] = [];
     const json1108 = (body: unknown) =>
       new Response(JSON.stringify(body), {
         status: 200,
@@ -122,22 +132,23 @@ async function runPart14() {
           Number(url.searchParams.get('offset') ?? 0) > 0
             ? []
             : [
-                viewRow1108('o1', 'm-meta', 0),
-                viewRow1108('o2', 'm-scored', 35),
+                viewRow1108('o1', 'm-meta', 0, null),
+                viewRow1108('o2', 'm-scored', 35, 'dosafe'),
               ]
         );
       }
       if (url.pathname.endsWith('/merchants')) {
-        merchantIds1108.push(url.searchParams.get('id') ?? '');
-        assert.match(
-          url.searchParams.get('select') ?? '',
-          /metadata->dosafe_risk_score/
+        const select = url.searchParams.get('select') ?? '';
+        merchantQueries1108.push(`${select} | ${url.searchParams.get('id')}`);
+        assert.equal(
+          select.includes('dosafe_risk_score'),
+          false,
+          'sellerExtrasForTrustViewRows must never read metadata->dosafe_risk_score (#4817)'
         );
         return json1108([
           {
             id: 'm-meta',
             follower_count: 900,
-            metadata_dosafe_risk_score: 7,
           },
         ]);
       }
@@ -150,7 +161,7 @@ async function runPart14() {
       assert.deepEqual(
         offers.map((o) => [o.id, o.merchant.dosafe_risk_score]),
         [
-          ['o1', 7],
+          ['o1', null],
           ['o2', 35],
         ]
       );
@@ -168,92 +179,65 @@ async function runPart14() {
         `TRUST_VIEW_SELECT must include threat_source: ${select}`
       );
     }
-    // Only the seller without a view score is read.
-    assert.deepEqual(merchantIds1108, ['in.(m-meta)', 'in.(m-meta)']);
+    // Scored sellers need no follower lookup from rate.merchants (#685, #4817).
+    assert.deepEqual(merchantQueries1108, []);
 
-    // An unscored seller without a view score gets both values; a rejected
-    // metadata path still leaves the follower adjustment (#685); a row with
-    // no seller is not read.
+    // An unscored seller reads follower_count only (never metadata->dosafe_risk_score);
+    // a row with no seller is not read.
     const unscoredRow1108 = {
-      ...viewRow1108('o3', 'm-new', 0),
+      ...viewRow1108('o3', 'm-new', 0, null),
       review_risk_score: 0,
       review_risk_breakdown: {},
     };
-    const noSellerRow1108 = { ...viewRow1108('o4', '', 0), merchant_id: '' };
-    const runOffers1108 = async (rejectMetadata: boolean) => {
-      const selects: string[] = [];
-      globalThis.fetch = (async (input: RequestInfo | URL) => {
-        const url = new URL(
-          typeof input === 'string'
-            ? input
-            : input instanceof URL
-              ? input.toString()
-              : input.url
-        );
-        if (url.pathname.endsWith('/v_products_with_merchant_trust')) {
-          return json1108(
-            Number(url.searchParams.get('offset') ?? 0) > 0
-              ? []
-              : [unscoredRow1108, noSellerRow1108]
-          );
-        }
-        if (url.pathname.endsWith('/merchants')) {
-          const select = url.searchParams.get('select') ?? '';
-          selects.push(`${select} | ${url.searchParams.get('id')}`);
-          if (rejectMetadata && select.includes('metadata')) {
-            return new Response(
-              JSON.stringify({ message: 'simulated metadata path failure' }),
-              { status: 400, headers: { 'content-type': 'application/json' } }
-            );
-          }
-          return json1108([
-            {
-              id: 'm-new',
-              follower_count: 60000,
-              ...(select.includes('metadata')
-                ? { metadata_dosafe_risk_score: 12 }
-                : {}),
-            },
-          ]);
-        }
-        return json1108([]);
-      }) as typeof fetch;
-      const offers = await getMasterProductOffers('master-1108');
-      return { offers, selects };
+    const noSellerRow1108 = {
+      ...viewRow1108('o4', '', 0, null),
+      merchant_id: '',
     };
-    const both1108 = await runOffers1108(false);
+    const selectsUnscored: string[] = [];
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = new URL(
+        typeof input === 'string'
+          ? input
+          : input instanceof URL
+            ? input.toString()
+            : input.url
+      );
+      if (url.pathname.endsWith('/v_products_with_merchant_trust')) {
+        return json1108(
+          Number(url.searchParams.get('offset') ?? 0) > 0
+            ? []
+            : [unscoredRow1108, noSellerRow1108]
+        );
+      }
+      if (url.pathname.endsWith('/merchants')) {
+        const select = url.searchParams.get('select') ?? '';
+        selectsUnscored.push(`${select} | ${url.searchParams.get('id')}`);
+        return json1108([
+          {
+            id: 'm-new',
+            follower_count: 60000,
+          },
+        ]);
+      }
+      return json1108([]);
+    }) as typeof fetch;
+    const unscoredOffers = await getMasterProductOffers('master-1108');
     assert.deepEqual(
-      both1108.offers.map((o) => [
+      unscoredOffers.map((o) => [
         o.id,
         o.merchant.dosafe_risk_score,
         o.merchant.review_risk_score,
         o.merchant.follower_count,
       ]),
       [
-        ['o3', 12, 10, 60000],
+        ['o3', null, 10, 60000],
         ['o4', null, 42, 0],
       ]
     );
-    assert.equal(both1108.selects.length, 1);
-    assert.match(both1108.selects[0] ?? '', /\| in\.\(m-new\)$/);
-    const rejected1108 = await runOffers1108(true);
-    assert.deepEqual(
-      rejected1108.offers.map((o) => [
-        o.id,
-        o.merchant.dosafe_risk_score,
-        o.merchant.review_risk_score,
-      ]),
-      [
-        ['o3', null, 10],
-        ['o4', null, 42],
-      ]
-    );
-    assert.deepEqual(rejected1108.selects.slice(1), [
-      'id,follower_count | in.(m-new)',
-    ]);
+    assert.deepEqual(selectsUnscored, ['id,follower_count | in.(m-new)']);
 
     console.log(
-      '  ✅ [126j/135] View offers select threat_source and read merchants.metadata (#1108) passed'
+      '  ✅ [126j/135] View offers select threat_source and strictly gate DOSafe provenance (#1108, #4817) passed'
     );
   }
 

@@ -415,6 +415,14 @@
       }
     }
   },
+  "merchantPricingRisk": {
+    "message": "Pricing risk: $SCORE$",
+    "placeholders": {
+      "score": {
+        "content": "$1"
+      }
+    }
+  },
   "merchantReviewRisk": {
     "message": "Review risk: $SCORE$",
     "placeholders": {
@@ -492,6 +500,9 @@
   },
   "merchantRiskPair": {
     "message": "Scam / review risk"
+  },
+  "merchantPricingRiskLabel": {
+    "message": "Pricing risk (Rate)"
   },
   "historyTitle": {
     "message": "Price History"

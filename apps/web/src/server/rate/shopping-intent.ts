@@ -2283,9 +2283,14 @@ function resolveOfferEffectiveMerchantRisk(
   if (typeof risk !== 'number' || !Number.isFinite(risk)) {
     return null;
   }
+  const rawDosafeKnown = ownProp(merchantObj, 'dosafe_risk_known');
   const rawDosafe = ownProp(merchantObj, 'dosafe_risk_score');
   const dosafe =
-    typeof rawDosafe === 'number' && Number.isFinite(rawDosafe) ? rawDosafe : 0;
+    rawDosafeKnown === false
+      ? 0
+      : typeof rawDosafe === 'number' && Number.isFinite(rawDosafe)
+        ? rawDosafe
+        : 0;
   const rawReview = ownProp(merchantObj, 'review_risk_score');
   const review =
     typeof rawReview === 'number' && Number.isFinite(rawReview) ? rawReview : 0;

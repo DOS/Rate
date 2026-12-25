@@ -26,6 +26,10 @@ import {
   merchantRiskTone,
   type MerchantRiskTone,
 } from '@/lib/merchant-risk-tone';
+import {
+  formatMerchantPricingRiskSummaryText,
+  resolveMerchantPricingRisk,
+} from '@/lib/merchant-pricing-risk';
 import { evaluateMerchantTrustBadge } from '@/lib/merchant-trust-badge';
 import { sanitizeMerchantLogoUrl } from '@/lib/merchant-logo';
 import { buildAffiliateOutboundLink } from '@/lib/affiliate-outbound';
@@ -358,6 +362,7 @@ export function toPublicMerchantDirectoryPage(
         ? parseServerNonNegativeInt(rec.fakeDiscountCount)
         : undefined;
 
+      const pricingRisk = resolveMerchantPricingRisk(pub);
       const projected: MerchantDirectoryExplorerItem = {
         id: typeof pub.id === 'string' ? pub.id : '',
         platform: typeof pub.platform === 'string' ? pub.platform : 'shopee',
@@ -369,6 +374,12 @@ export function toPublicMerchantDirectoryPage(
         follower_count: sanitizeFacadeCount(pub.follower_count),
         dosafe_risk_score:
           rawDosafe == null ? null : clampServerScore100(rawDosafe),
+        ...(pricingRisk != null
+          ? {
+              pricing_risk_score: pricingRisk.score,
+              pricing_risk: pricingRisk,
+            }
+          : {}),
         review_risk_score:
           rawReview == null ? null : clampServerScore100(rawReview),
         risk_score: rawRisk == null ? null : clampServerScore100(rawRisk),
@@ -1095,6 +1106,53 @@ export default async function MerchantsDirectoryPage({
                                         {t(dosafeDisplay.statusKey)}
                                       </div>
                                     )}
+                                    {(() => {
+                                      const pricingRisk =
+                                        resolveMerchantPricingRisk(merchant);
+                                      if (pricingRisk == null) return null;
+                                      const pricingTone = merchantRiskTone(
+                                        pricingRisk.score
+                                      );
+                                      const pricingReason =
+                                        formatMerchantPricingRiskSummaryText(
+                                          pricingRisk,
+                                          resolvedLocale
+                                        );
+                                      return (
+                                        <div
+                                          className="mt-[6px] border-t border-border-subtle pt-[6px]"
+                                          data-testid="merchant-directory-pricing-block"
+                                        >
+                                          <div className="flex items-center justify-between gap-[8px]">
+                                            <span className="text-[12px] font-medium text-fg-secondary">
+                                              {t('riskPricingLabel')}
+                                            </span>
+                                            <Badge
+                                              variant={
+                                                pricingTone === 'good'
+                                                  ? 'success'
+                                                  : pricingTone === 'warn'
+                                                    ? 'warning'
+                                                    : 'danger'
+                                              }
+                                              className="rate-tabular"
+                                              data-testid="merchant-directory-pricing-badge"
+                                              data-tone={pricingTone}
+                                            >
+                                              {pricingRisk.score}/100
+                                            </Badge>
+                                          </div>
+                                          {pricingReason && (
+                                            <div
+                                              className="mt-[2px] text-[12px] text-fg-secondary"
+                                              data-testid="merchant-directory-pricing-reason"
+                                            >
+                                              {pricingReason}
+                                            </div>
+                                          )}
+                                        </div>
+                                      );
+                                    })()}
                                   </div>
 
                                   <div className="py-[8px] first:pt-0 last:pb-0 sm:px-[12px] sm:py-0 first:sm:pl-0 last:sm:pr-0">

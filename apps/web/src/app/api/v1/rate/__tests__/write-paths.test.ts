@@ -2983,7 +2983,7 @@ async function testRateApiTrustAndOfferBounds() {
   assert.equal(mappedTrustOffer.merchant.risk_score, 100);
   assert.equal(mappedTrustOffer.merchant.dosafe_risk_score, 0);
 
-  const mappedRawOffer = mapOfferRowToMerchantOffer({
+  const mappedRawOfferUnverified = mapOfferRowToMerchantOffer({
     id: 'off-2',
     platform: 'lazada',
     title: 'Galaxy S24 Ultra',
@@ -3003,9 +3003,36 @@ async function testRateApiTrustAndOfferBounds() {
       risk_score: 180,
     },
   });
-  assert.equal(mappedRawOffer.merchant.rating_star, 5);
-  assert.equal(mappedRawOffer.merchant.follower_count, 0);
-  assert.equal(mappedRawOffer.merchant.risk_score, 100);
+  assert.equal(mappedRawOfferUnverified.merchant.rating_star, 5);
+  assert.equal(mappedRawOfferUnverified.merchant.follower_count, 0);
+  // Strict DOSafe provenance gate (#4817): stale merchants.risk_score without
+  // threat_source must never be promoted to DOSafe or combined risk.
+  assert.equal(mappedRawOfferUnverified.merchant.dosafe_risk_score, null);
+  assert.equal(mappedRawOfferUnverified.merchant.risk_score, null);
+
+  const mappedRawOfferVerified = mapOfferRowToMerchantOffer({
+    id: 'off-2b',
+    platform: 'lazada',
+    title: 'Galaxy S24 Ultra',
+    price_current: 25_990_000,
+    price_original: 29_990_000,
+    stock: 10,
+    rating_star: 4.8,
+    rating_count: 20,
+    url: 'https://www.lazada.vn/products/p-i123.html',
+    merchants: {
+      id: 'm-2b',
+      name: 'Mall',
+      platform: 'lazada',
+      is_official: true,
+      rating_star: 8,
+      follower_count: -50,
+      threat_source: 'dosafe',
+      risk_score: 180,
+    },
+  });
+  assert.equal(mappedRawOfferVerified.merchant.dosafe_risk_score, 100);
+  assert.equal(mappedRawOfferVerified.merchant.risk_score, 100);
 
   const slicedMerchants = filterAndSortMerchants(
     [

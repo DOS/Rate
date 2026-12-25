@@ -39,6 +39,7 @@ import {
   isOrganizationCategorySlug,
   isPlaceCategorySlug,
   resolveListingPriceCurrency,
+  resolveMerchantPricingRisk,
   reviewRiskScoreOrNull,
   type CanonicalCategorySlug,
 } from '@/lib/rate-domain-core';
@@ -1085,6 +1086,9 @@ function normalizeOfferMerchantRecord(
   if (typeof rawDosafeKnown === 'boolean') {
     setSafeOwnProperty(out, 'dosafe_risk_known', rawDosafeKnown);
   }
+  const pricingRisk = resolveMerchantPricingRisk(rawMerchant);
+  setSafeOwnProperty(out, 'pricing_risk_score', pricingRisk?.score ?? null);
+  setSafeOwnProperty(out, 'pricing_risk', pricingRisk);
   setSafeOwnProperty(
     out,
     'review_risk_score',
@@ -1360,13 +1364,18 @@ function accumulateMerchantSignals(
     const isOfficial = merchant
       ? ownProp(merchant, 'is_official') === true
       : false;
+    const rawDosafeKnown = merchant
+      ? ownProp(merchant, 'dosafe_risk_known')
+      : undefined;
     const rawDosafe = merchant
       ? ownProp(merchant, 'dosafe_risk_score')
       : undefined;
     const dosafe =
-      typeof rawDosafe === 'number' && Number.isFinite(rawDosafe)
-        ? normalizeFiniteNumber(rawDosafe)
-        : null;
+      rawDosafeKnown === false
+        ? null
+        : typeof rawDosafe === 'number' && Number.isFinite(rawDosafe)
+          ? normalizeFiniteNumber(rawDosafe)
+          : null;
     const rawBreakdown = merchant
       ? ownProp(merchant, 'review_risk_breakdown')
       : undefined;

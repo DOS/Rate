@@ -211,6 +211,10 @@ export interface MerchantShareAuditButtonProps {
   readonly trustLevelLabel: string;
   /** Null when the seller has no DOSafe score (DOS/Rate#1479). */
   readonly dosafeRiskScore: number | null;
+  /** Optional Rate pricing-anomaly risk score (0-100), separate from DOSafe (#4817). */
+  readonly pricingRiskScore?: number | null;
+  /** Optional human-readable pricing-risk reason(s), separate from DOSafe (#4817). */
+  readonly pricingRiskReason?: string | null;
   /** Null when the seller has no measured review seeding risk (DOS/Rate#1821). */
   readonly reviewSeedingRiskScore: number | null;
   readonly authenticReviews: number;
@@ -235,6 +239,8 @@ type SanitizedMerchantAuditFields = {
   safeTrustScore: number | null;
   safeTrustLevelLabel: string;
   safeDosafeRisk: number | null;
+  safePricingRisk: number | null;
+  safePricingRiskReason: string | null;
   safeSeedingRisk: number | null;
   safeTotalReviews: number;
   safeAuthenticReviews: number;
@@ -272,6 +278,14 @@ function sanitizeMerchantAuditFields(
   const safeDosafeRisk = sanitizeNullableMerchantScore100(
     readSafeOwnProp(props, 'dosafeRiskScore')
   );
+  const safePricingRisk = sanitizeNullableMerchantScore100(
+    readSafeOwnProp(props, 'pricingRiskScore')
+  );
+  const rawPricingReason = readSafeOwnProp(props, 'pricingRiskReason');
+  const safePricingRiskReason =
+    typeof rawPricingReason === 'string' && rawPricingReason.trim()
+      ? sanitizeMerchantAuditText(rawPricingReason, '', 240) || null
+      : null;
   const safeSeedingRisk = sanitizeNullableMerchantScore100(
     readSafeOwnProp(props, 'reviewSeedingRiskScore')
   );
@@ -305,6 +319,8 @@ function sanitizeMerchantAuditFields(
     safeTrustScore,
     safeTrustLevelLabel,
     safeDosafeRisk,
+    safePricingRisk,
+    safePricingRiskReason,
     safeSeedingRisk,
     safeTotalReviews,
     safeAuthenticReviews,
@@ -325,6 +341,9 @@ export type MerchantAuditTranslateFn = (
     | 'mdTrustLine'
     | 'mdDosafeLineNoData'
     | 'mdDosafeLine'
+    | 'mdPricingLine'
+    | 'mdPricingLineWithReason'
+    | 'mdPricingLineNoData'
     | 'mdSeedingLine'
     | 'mdSeedingLineNoReviews'
     | 'riskReviewLabel'
@@ -464,6 +483,16 @@ export function buildMerchantAuditMarkdown(
     f.safeDosafeRisk == null
       ? t('mdDosafeLineNoData')
       : t('mdDosafeLine', { score: f.safeDosafeRisk }),
+    ...(f.safePricingRisk != null
+      ? [
+          f.safePricingRiskReason
+            ? t('mdPricingLineWithReason', {
+                score: f.safePricingRisk,
+                reason: f.safePricingRiskReason,
+              })
+            : t('mdPricingLine', { score: f.safePricingRisk }),
+        ]
+      : []),
     // Never coerce null/unknown review seeding risk to 0/100 (DOS/Rate#1249, #1821).
     f.safeSeedingRisk == null
       ? f.safeTotalReviews > 0
@@ -515,6 +544,8 @@ export function buildMerchantAuditCsv(
     'TrustScore(/100)',
     'TrustLevel',
     'DOSafeRisk(/100)',
+    'PricingRisk(/100)',
+    'PricingRiskReason',
     'SeedingRisk(/100)',
     'GenuineDeals60D',
     'FakeSaleTraps60D',
@@ -533,6 +564,8 @@ export function buildMerchantAuditCsv(
     f.safeTrustLevelLabel,
     // Empty without a DOSafe score (DOS/Rate#1479).
     f.safeDosafeRisk ?? '',
+    f.safePricingRisk ?? '',
+    f.safePricingRiskReason ?? '',
     // Empty without measured review seeding risk (DOS/Rate#1258, #1821).
     f.safeSeedingRisk ?? '',
     f.safeGenuineDeals,
@@ -569,6 +602,8 @@ export function buildMerchantAuditJson(
       trustScore: f.safeTrustScore,
       trustLevelLabel: f.safeTrustLevelLabel,
       dosafeRiskScore: f.safeDosafeRisk,
+      pricingRiskScore: f.safePricingRisk,
+      pricingRiskReason: f.safePricingRiskReason,
       reviewSeedingRiskScore: f.safeSeedingRisk,
       genuineDealCount: f.safeGenuineDeals,
       fakeSaleTrapCount: f.safeFakeTraps,

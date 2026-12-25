@@ -2871,8 +2871,10 @@ export interface MerchantTrustFeedItem {
   is_verified?: boolean | null;
   verified?: boolean | null;
   logo_url?: string | null;
-  /** Null when no DOSafe score is known (DOS/Rate#1465). */
+  /** Null when no verified DOSafe threat_intel provenance exists (DOS/Rate#1465, #4817). */
   dosafe_risk_score: number | null;
+  /** Rate's own pricing-anomaly risk score (0-100), separate from DOSafe (#4817). */
+  pricing_risk_score?: number | null;
   /** Null when the store has no analysed review (DOS/Rate#1258). */
   review_risk_score: number | null;
   /** Null for a store with neither a DOSafe score nor analysed reviews (DOS/Rate#1484). */
@@ -3078,6 +3080,7 @@ export function renderMerchantTrustDirectoryCardHtml(
               trust_score: number | null;
               risk_score: number | null;
               dosafe_risk_score: number | null;
+              pricing_risk_score: number | null;
               review_risk_score: number | null;
             };
             setOwnProperty(
@@ -3094,6 +3097,17 @@ export function renderMerchantTrustDirectoryCardHtml(
               m,
               'dosafe_risk_score',
               safeBoundedMerchantScore(safeGetOwn(rawM, 'dosafe_risk_score'))
+            );
+            const rawPricingObj = safeGetOwn(rawM, 'pricing_risk');
+            const pricingFromObj = isPlainRecord(rawPricingObj)
+              ? safeBoundedMerchantScore(safeGetOwn(rawPricingObj, 'score'))
+              : null;
+            setOwnProperty(
+              m,
+              'pricing_risk_score',
+              safeBoundedMerchantScore(
+                safeGetOwn(rawM, 'pricing_risk_score')
+              ) ?? pricingFromObj
             );
             setOwnProperty(
               m,
@@ -3136,7 +3150,7 @@ export function renderMerchantTrustDirectoryCardHtml(
                     ${badgeHtml}
                   </div>
                   <div class="offer-meta">
-                    ${escapeHtml(platformText)} (${escapeHtml(t('merchantProductCount', [formatSafeNumber(productCount, { min: 0 }, uiLocale)]))}) - ${escapeHtml(t('merchantScamRisk', [riskScoreText(m.dosafe_risk_score, uiLocale)]))} | ${escapeHtml(t('merchantReviewRisk', [riskScoreText(m.review_risk_score, uiLocale)]))}
+                    ${escapeHtml(platformText)} (${escapeHtml(t('merchantProductCount', [formatSafeNumber(productCount, { min: 0 }, uiLocale)]))}) - ${escapeHtml(t('merchantScamRisk', [riskScoreText(m.dosafe_risk_score, uiLocale)]))}${m.pricing_risk_score !== null ? ` | ${escapeHtml(t('merchantPricingRisk', [riskScoreText(m.pricing_risk_score, uiLocale)]))}` : ''} | ${escapeHtml(t('merchantReviewRisk', [riskScoreText(m.review_risk_score, uiLocale)]))}
                   </div>
                 </div>
                 <a href="${detailHref}" target="_blank" rel="noopener noreferrer" class="offer-price" style="text-decoration:none;color:${trustColor};">

@@ -16,6 +16,10 @@ import {
   type MerchantRiskTone,
 } from '@/lib/merchant-risk-tone';
 import {
+  formatMerchantPricingRiskSummaryText,
+  resolveMerchantPricingRisk,
+} from '@/lib/merchant-pricing-risk';
+import {
   discountVerdictCopy,
   resolveInspectDiscountBadgeTone,
   type VerdictTranslator,
@@ -1468,6 +1472,7 @@ type InspectMarkdownKey =
   | 'mdTrustScore'
   | 'trustNoData'
   | 'dosafeRiskLabel'
+  | 'pricingRiskLabel'
   | 'reviewRiskNoData'
   | 'reviewRiskLabel'
   | 'mdLink';
@@ -1609,6 +1614,11 @@ export function buildInspectAuditMarkdown(params: {
   const normalizedDosafe = sanitizeInspectNullableScore100(
     dosafeDisplay?.score
   );
+  const pricingRiskForMd = resolveMerchantPricingRisk(merchant);
+  const pricingRiskReasonForMd = formatMerchantPricingRiskSummaryText(
+    pricingRiskForMd,
+    locale
+  );
   const normalizedReviewRisk = sanitizeInspectNullableScore100(
     reviewRiskDisplay?.score
   );
@@ -1740,7 +1750,7 @@ export function buildInspectAuditMarkdown(params: {
       : []),
     ...(merchant
       ? [
-          `- **${t('mdSeller')}:** ${sanitizeInspectMarkdownInline(merchant.name, t('unknownShop'), locale)} (${sanitizeInspectMarkdownInline(merchant.platform, 'shopee', locale, 32).toUpperCase()}) | ${t('mdTrustScore')}: ${normalizedTrust == null ? t('trustNoData') : `**${formatNumber(normalizedTrust, locale)}/100**`} (${t('dosafeRiskLabel')}: ${normalizedDosafe == null ? t('reviewRiskNoData') : `${formatNumber(normalizedDosafe, locale)}/100`}, ${t('reviewRiskLabel')}: ${normalizedReviewRisk == null ? t('reviewRiskNoData') : `${formatNumber(normalizedReviewRisk, locale)}/100`})`,
+          `- **${t('mdSeller')}:** ${sanitizeInspectMarkdownInline(merchant.name, t('unknownShop'), locale)} (${sanitizeInspectMarkdownInline(merchant.platform, 'shopee', locale, 32).toUpperCase()}) | ${t('mdTrustScore')}: ${normalizedTrust == null ? t('trustNoData') : `**${formatNumber(normalizedTrust, locale)}/100**`} (${t('dosafeRiskLabel')}: ${normalizedDosafe == null ? t('reviewRiskNoData') : `${formatNumber(normalizedDosafe, locale)}/100`}${pricingRiskForMd != null ? `, ${t('pricingRiskLabel')}: ${formatNumber(pricingRiskForMd.score, locale)}/100${pricingRiskReasonForMd ? ` (${sanitizeInspectMarkdownInline(pricingRiskReasonForMd, '', locale, 160)})` : ''}` : ''}, ${t('reviewRiskLabel')}: ${normalizedReviewRisk == null ? t('reviewRiskNoData') : `${formatNumber(normalizedReviewRisk, locale)}/100`})`,
         ]
       : []),
     `- **${t('mdLink')}:** ${shareUrl}`,
@@ -2680,6 +2690,16 @@ export default function DeepInspectWorkspace({
   const reviewSummary = result?.reviewSummary ?? null;
   const merchant = result?.merchantProfile ?? null;
   const dosafeDisplay = inspectDosafeDisplay(merchant);
+  const pricingRisk = resolveMerchantPricingRisk(merchant);
+  const pricingRiskTone =
+    pricingRisk == null ? null : merchantRiskTone(pricingRisk.score);
+  const pricingRiskTailwind = pricingRiskTone
+    ? inspectRiskTailwindClasses(pricingRiskTone)
+    : null;
+  const pricingRiskReason = formatMerchantPricingRiskSummaryText(
+    pricingRisk,
+    locale
+  );
   const reviewRiskDisplay = inspectReviewRiskDisplay(merchant);
   const dosafeTailwind = dosafeDisplay
     ? inspectRiskTailwindClasses(dosafeDisplay.tone)
@@ -4502,6 +4522,45 @@ export default function DeepInspectWorkspace({
                           </div>
                         )}
                       </div>
+
+                      {pricingRisk != null && (
+                        <div
+                          className="mb-[16px]"
+                          data-testid="inspect-pricing-risk"
+                        >
+                          <div className="mb-[4px] flex flex-wrap items-baseline justify-between gap-x-[8px] gap-y-[2px] text-[13px]">
+                            <span className="text-fg-secondary">
+                              {t('pricingRiskLabel')}
+                            </span>
+                            <strong
+                              className={`rate-tabular ${pricingRiskTailwind?.textClass ?? ''}`}
+                            >
+                              {t(resolveInspectRiskLevelKey(pricingRisk.score))}{' '}
+                              · {pricingRisk.score}/100
+                            </strong>
+                          </div>
+                          <div
+                            role="progressbar"
+                            aria-label={t('pricingRiskLabel')}
+                            aria-valuemin={0}
+                            aria-valuemax={100}
+                            aria-valuenow={Math.round(pricingRisk.score)}
+                            className="h-[8px] w-full overflow-hidden rounded-[6px] bg-elevated"
+                          >
+                            <div
+                              className={`h-full rounded-[6px] transition-[width] duration-200 motion-reduce:transition-none ${pricingRiskTailwind?.barClass ?? ''}`}
+                              style={{
+                                width: `${Math.min(100, Math.max(4, pricingRisk.score))}%`,
+                              }}
+                            />
+                          </div>
+                          {pricingRiskReason && (
+                            <div className="mt-[4px] text-[12px] text-fg-secondary">
+                              {pricingRiskReason}
+                            </div>
+                          )}
+                        </div>
+                      )}
 
                       <div className="mb-[24px]">
                         <div className="mb-[4px] flex flex-wrap items-baseline justify-between gap-x-[8px] gap-y-[2px] text-[13px]">

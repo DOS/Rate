@@ -6,6 +6,7 @@ import {
   getMasterProductCategorySlug,
   getMasterProductOffersBatch,
   getMasterProducts,
+  hasDosafeProvenance,
   isCanonicalCategorySlug,
   normalizeOfferOriginalPrice,
   type CanonicalCategorySlug,
@@ -30,7 +31,9 @@ import {
 import {
   KNOWN_LOCAL_DEVICE_IMAGES,
   isNonRetailCategoryOrEntity,
+  extractMerchantPricingRisk,
   resolveListingPriceCurrency,
+  resolveMerchantPricingRisk,
   resolveMarketplaceAverageRating5,
   usableImageUrls,
 } from '../../lib/rate-domain-core';
@@ -838,6 +841,7 @@ function normalizeMerchantRecord(
   const safeMerchantId = sanitizeDealEntityId(ownProp(rawMerchant, 'id'));
   const followerCount = ownProp(rawMerchant, 'follower_count');
   const rawBreakdown = ownProp(rawMerchant, 'review_risk_breakdown');
+  const pricingRisk = resolveMerchantPricingRisk(rawMerchant);
 
   return {
     id: safeMerchantId,
@@ -854,6 +858,8 @@ function normalizeMerchantRecord(
     dosafe_risk_score: readFiniteNumberOrNull(
       ownProp(rawMerchant, 'dosafe_risk_score')
     ),
+    pricing_risk_score: pricingRisk?.score ?? null,
+    pricing_risk: pricingRisk,
     review_risk_score: readFiniteNumberOrNull(
       ownProp(rawMerchant, 'review_risk_score')
     ),
@@ -2022,11 +2028,24 @@ function normalizeClientOfferRow(raw: unknown): {
   }
 
   const platform = readNullableString(ownProp(raw, 'platform')) ?? 'shopee';
-  const threatRisk = readFiniteNumberOrNull(ownProp(raw, 'threat_risk_score'));
+  // Strict DOSafe provenance gate (#4817): require non-empty threat_source
+  // before treating v_products_with_merchant_trust dosafe_risk_score /
+  // threat_risk_score as DOSafe scam intelligence.
+  const hasRealDosafe = hasDosafeProvenance(ownProp(raw, 'threat_source'));
+  const threatRisk = hasRealDosafe
+    ? readFiniteNumberOrNull(ownProp(raw, 'threat_risk_score'))
+    : null;
   const directRisk = readFiniteNumberOrNull(ownProp(raw, 'risk_score'));
-  const dosafeRisk = readFiniteNumberOrNull(ownProp(raw, 'dosafe_risk_score'));
+  const dosafeRisk = hasRealDosafe
+    ? readFiniteNumberOrNull(ownProp(raw, 'dosafe_risk_score'))
+    : null;
   const reviewRisk = readFiniteNumberOrNull(ownProp(raw, 'review_risk_score'));
-  const riskScore = directRisk ?? threatRisk;
+  const rawBreakdown = ownProp(raw, 'review_risk_breakdown');
+  const safeBreakdown = isPlainRecord(rawBreakdown)
+    ? (copySafeOwnValue(rawBreakdown) as Record<string, unknown>)
+    : null;
+  const pricingRisk = extractMerchantPricingRisk(safeBreakdown);
+  const riskScore = directRisk ?? threatRisk ?? reviewRisk;
 
   const rawTitle = readNullableString(ownProp(raw, 'title'));
   const rawPriceObservedAt = readNullableString(
@@ -2055,7 +2074,10 @@ function normalizeClientOfferRow(raw: unknown): {
       is_official: Boolean(ownProp(raw, 'merchant_is_official')),
       risk_score: riskScore,
       dosafe_risk_score: dosafeRisk,
+      pricing_risk_score: pricingRisk?.score ?? null,
+      pricing_risk: pricingRisk,
       review_risk_score: reviewRisk,
+      ...(safeBreakdown ? { review_risk_breakdown: safeBreakdown } : {}),
     },
   } as unknown as MerchantOffer;
 

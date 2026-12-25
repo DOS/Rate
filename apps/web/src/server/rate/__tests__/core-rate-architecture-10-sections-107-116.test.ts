@@ -892,18 +892,16 @@ async function runPart10() {
       'utf8'
     );
     assert.equal(
-      rateApiSrc.includes(
-        'const baseRisk = toSafeRiskScore100(m.risk_score, 0);'
-      ),
+      rateApiSrc.includes('toOptionalRiskScore100(m.risk_score)') &&
+        rateApiSrc.includes('hasDosafeProvenance'),
       true,
-      'getMerchantsList must clamp m.risk_score via toSafeRiskScore100'
+      'getMerchantsList must gate and clamp m.risk_score via hasDosafeProvenance + toOptionalRiskScore100 (#946, #4817)'
     );
     assert.equal(
-      rateApiSrc.includes(
-        'const baseRisk = toSafeRiskScore100(merchantRow.risk_score, 0);'
-      ),
+      rateApiSrc.includes('toOptionalRiskScore100(merchantRow.risk_score)') &&
+        rateApiSrc.includes('fetchDosafeProvenanceByMerchantIds([merchantId])'),
       true,
-      'getMerchantProfileById must clamp merchantRow.risk_score via toSafeRiskScore100'
+      'getMerchantProfileById must gate and clamp merchantRow.risk_score via DOSafe provenance + toOptionalRiskScore100 (#946, #4817)'
     );
 
     console.log(

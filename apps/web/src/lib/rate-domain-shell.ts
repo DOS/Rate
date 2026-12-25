@@ -10,6 +10,19 @@
 import type { MasterProduct } from '@repo/shared-data';
 import { listingCurrencyForCategory } from './listing-price-currency';
 import { roundScore } from './rating-display';
+export {
+  PRICING_RISK_REASON_CODES,
+  extractMerchantPricingRisk,
+  formatMerchantPricingRiskReason,
+  formatMerchantPricingRiskReasons,
+  formatMerchantPricingRiskSummaryText,
+  hasPricingRiskHeuristicMarker,
+  knownPricingRiskScore,
+  resolveMerchantPricingRisk,
+  sanitizeMerchantPricingRisk,
+  type MerchantPricingRisk,
+  type PricingRiskReasonCode,
+} from './merchant-pricing-risk';
 import {
   appendItem,
   isPlainRecord,

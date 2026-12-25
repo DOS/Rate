@@ -2,6 +2,10 @@ import 'server-only';
 import { NextResponse } from 'next/server';
 import { reviewRiskScoreOrNull } from '@/lib/merchant-risk-tone';
 import {
+  resolveMerchantPricingRisk,
+  type MerchantPricingRisk,
+} from '@/lib/merchant-pricing-risk';
+import {
   BANK_TYPE_CODES,
   getCategorySpecTemplate,
   plausibleMinPrice,
@@ -274,12 +278,16 @@ export function withPublicReviewRisk<
     review_risk_breakdown?: { total_reviews?: unknown } | null;
     dosafe_risk_score?: number | null;
     dosafe_risk_known?: boolean;
+    pricing_risk_score?: number | null;
+    pricing_risk?: MerchantPricingRisk | null;
   },
 >(
   merchant: T
 ): Omit<T, 'review_risk_score' | 'dosafe_risk_score' | 'dosafe_risk_known'> & {
   review_risk_score: number | null;
   dosafe_risk_score: T['dosafe_risk_score'] | null;
+  pricing_risk_score?: number | null;
+  pricing_risk?: MerchantPricingRisk | null;
 } {
   if (!isPlainRecord(merchant)) {
     return {
@@ -291,10 +299,12 @@ export function withPublicReviewRisk<
     > & {
       review_risk_score: number | null;
       dosafe_risk_score: T['dosafe_risk_score'] | null;
+      pricing_risk_score?: number | null;
+      pricing_risk?: MerchantPricingRisk | null;
     };
   }
   // A seller with no known DOSafe score answers null, never the column's default 0,
-  // the lowest risk (DOS/Rate#1465). The flag itself stays internal.
+  // the lowest risk (DOS/Rate#1465, #4817). The flag itself stays internal.
   const rest = copyOwnPlainProps(merchant, PUBLIC_MERCHANT_OMIT_KEYS);
   const dosafeKnown = ownProp(merchant, 'dosafe_risk_known');
   const rawDosafeScore = ownProp(merchant, 'dosafe_risk_score');
@@ -329,14 +339,29 @@ export function withPublicReviewRisk<
     finalDosafeScore = rawDosafeScore;
   }
 
+  const resolvedPricingRisk = resolveMerchantPricingRisk(merchant);
   setOwnProperty(rest, 'review_risk_score', finalReviewRisk);
   setOwnProperty(rest, 'dosafe_risk_score', finalDosafeScore);
+  if (
+    resolvedPricingRisk !== null ||
+    Object.hasOwn(merchant, 'pricing_risk_score') ||
+    Object.hasOwn(merchant, 'pricing_risk')
+  ) {
+    setOwnProperty(
+      rest,
+      'pricing_risk_score',
+      resolvedPricingRisk ? resolvedPricingRisk.score : null
+    );
+    setOwnProperty(rest, 'pricing_risk', resolvedPricingRisk);
+  }
   return rest as Omit<
     T,
     'review_risk_score' | 'dosafe_risk_score' | 'dosafe_risk_known'
   > & {
     review_risk_score: number | null;
     dosafe_risk_score: T['dosafe_risk_score'] | null;
+    pricing_risk_score?: number | null;
+    pricing_risk?: MerchantPricingRisk | null;
   };
 }
 

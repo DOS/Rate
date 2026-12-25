@@ -53,6 +53,7 @@ import {
   isPlaceCategorySlug,
   isServiceCategorySlug,
   resolveListingPriceCurrency,
+  resolveMerchantPricingRisk,
 } from '../../lib/rate-domain-core';
 import { parseFiniteDecimalInput } from './api-handler';
 import { sanitizeMerchantLogoUrl } from '../../lib/merchant-logo';
@@ -433,6 +434,9 @@ function normalizeOfferMerchantRecord(
     'dosafe_risk_known',
     typeof rawDosafeKnown === 'boolean' ? rawDosafeKnown : undefined
   );
+  const pricingRisk = resolveMerchantPricingRisk(rawMerchant);
+  setSafeOwnProperty(out, 'pricing_risk_score', pricingRisk?.score ?? null);
+  setSafeOwnProperty(out, 'pricing_risk', pricingRisk);
   setSafeOwnProperty(
     out,
     'review_risk_score',

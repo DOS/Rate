@@ -1210,6 +1210,7 @@ function renderPanelContent(
     trust_score: number | null;
     risk_score: number | null;
     dosafe_risk_score: number | null;
+    pricing_risk_score: number | null;
     review_risk_score: number | null;
     bait_price_warning: boolean;
     community_bait_reporters_90d: number;
@@ -1233,6 +1234,19 @@ function renderPanelContent(
       cleanMerchant,
       'dosafe_risk_score',
       safeBoundedNumber(safeGetOwn(rawMerchant, 'dosafe_risk_score'), 0, 100)
+    );
+    const rawPricingRiskObj = safeGetOwn(rawMerchant, 'pricing_risk');
+    const pricingScoreFromObj = isPlainRecord(rawPricingRiskObj)
+      ? safeBoundedNumber(safeGetOwn(rawPricingRiskObj, 'score'), 0, 100)
+      : null;
+    setOwnProperty(
+      cleanMerchant,
+      'pricing_risk_score',
+      safeBoundedNumber(
+        safeGetOwn(rawMerchant, 'pricing_risk_score'),
+        0,
+        100
+      ) ?? pricingScoreFromObj
     );
     setOwnProperty(
       cleanMerchant,
@@ -1409,6 +1423,14 @@ function renderPanelContent(
             <div class="stat-label">${escapeHtml(t('merchantRiskPair'))}</div>
             <div class="stat-val">${escapeHtml(riskScoreText(merchant.dosafe_risk_score))} / ${escapeHtml(riskScoreText(merchant.review_risk_score))}</div>
           </div>
+          ${
+            merchant.pricing_risk_score !== null
+              ? `<div class="stat-box" data-merchant-pricing-risk="true">
+            <div class="stat-label">${escapeHtml(t('merchantPricingRiskLabel'))}</div>
+            <div class="stat-val">${escapeHtml(riskScoreText(merchant.pricing_risk_score))}</div>
+          </div>`
+              : ''
+          }
         </div>
         ${merchantBaitWarningHtml}
         ${merchantBaitFormHtml}
