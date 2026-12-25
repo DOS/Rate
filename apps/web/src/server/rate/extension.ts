@@ -40,6 +40,7 @@ import {
 } from '../../lib/rate-api';
 import {
   isOfferCurrent,
+  isOfferNonNew,
   isOfferUnavailable,
 } from '../../lib/product-market-stats';
 import {
@@ -1665,9 +1666,12 @@ export function evaluateExtensionPriceVerdict(params: {
   const allOffers = denseArrayElements(rawOffers, MAX_SAFE_OFFERS)
     .map((o) => normalizeOfferRecord(o))
     .filter((o): o is MerchantOffer => o !== null);
-  // Sold-out and discontinued listings keep their last price; they set no
-  // market reference and are no cheaper option (DOS/Rate#1177).
-  const safeOffers = allOffers.filter((o) => isOfferCurrent(o));
+  // Sold-out, discontinued, and non-new/already-activated listings keep their
+  // last price; they set no market reference and are no cheaper option
+  // (DOS/Rate#1177, #4818).
+  const safeOffers = allOffers.filter(
+    (o) => isOfferCurrent(o) && !isOfferNonNew(o)
+  );
   const offerCurrency = resolveListingPriceCurrency(
     Object.assign(Object.create(null), {
       currency,
@@ -3250,9 +3254,12 @@ export async function lookupExtensionProduct(
   const offers = denseArrayElements(rawOffersList, MAX_SAFE_OFFERS)
     .map((o) => normalizeOfferRecord(o))
     .filter((o): o is MerchantOffer => o !== null);
-  // Without a URL match, fall back to the cheapest plausible in-stock offer,
-  // never a bait-price or sold-out listing (DOS/Rate#797, #1177).
-  const inStockOffers = offers.filter((o) => isOfferCurrent(o));
+  // Without a URL match, fall back to the cheapest plausible in-stock new-unit
+  // offer, never a bait-price, sold-out, or already-activated listing
+  // (DOS/Rate#797, #1177, #4818).
+  const inStockOffers = offers.filter(
+    (o) => isOfferCurrent(o) && !isOfferNonNew(o)
+  );
   const urlMatchedOffer =
     offers.find(
       (o) =>

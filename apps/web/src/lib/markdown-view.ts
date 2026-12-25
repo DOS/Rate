@@ -23,7 +23,7 @@ import {
   formatProductDisplayTitle,
   localizedDealProductName,
 } from '@/lib/product-display-title';
-import { isOfferCurrent } from '@/lib/product-market-stats';
+import { isOfferCurrent, isOfferNonNew } from '@/lib/product-market-stats';
 import type { ItemCatalogRow } from '@/lib/item-directory';
 import {
   isUnsafeCatalogSlugKey,
@@ -2723,7 +2723,9 @@ export function renderProductMarkdown(
     input.offers,
     Number.MAX_SAFE_INTEGER
   );
-  const currentOffers = denseOffers.filter((o) => isOfferCurrent(o));
+  const currentOffers = denseOffers.filter(
+    (o) => isOfferCurrent(o) && !isOfferNonNew(o)
+  );
   const safeOffers = plausibleOffers(currentOffers).filter(
     (o) => Number.isFinite(o.price_current) && o.price_current > 0
   );

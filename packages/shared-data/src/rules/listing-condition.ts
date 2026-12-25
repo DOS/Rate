@@ -77,7 +77,7 @@ const ACTIVATED_PHRASE = new RegExp(
       String.raw`k[íi]ch\s*${WARRANTY}${WORD_END}(?=\s*(?:$|[^\p{L}\p{N}\s]|(?:rồi|sẵn)${WORD_END}))`,
       String.raw`đã\s*(?:(?:được|bị)\s*)?(?:kích\s*hoạt|actived?|activated)${WORD_END}(?!\s*noise)`,
       String.raw`đã\s*(?:(?:được|bị)\s*)?kích(?=\s*(?:$|[^\p{L}\p{N}\s]|(?:online|sẵn)${WORD_END}))`,
-      String.raw`máy\s*k[íi]ch(?=\s*(?:$|[^\p{L}\p{N}\s]|(?:online|sẵn|rồi)${WORD_END}))`,
+      String.raw`máy\s*k[íi]ch(?:\s*hoạt)?${WORD_END}(?!\s*(?:điện|cá|nổ|sóng|bình|pin|từ|lực|thước|ứng|thích)${WORD_END})`,
       String.raw`(?<!(?:buds|watch|band|fit)\s*(?:\d+\s*)?)active\s*online${WORD_END}`,
     ].join('|') +
     ')',
@@ -92,28 +92,50 @@ const NOT_ACTIVATED_BEFORE = new RegExp(
   'iu'
 );
 const NOT_ACTIVATED_AFTER = new RegExp(
-  `${WORD_START}(?:win(?:dows)?|office|microsoft|bản\\s*quyền|key|e?sim|gói|data|tài\\s*khoản|cloud|nhận|tặng|ưu\\s*đãi)${WORD_END}`,
+  `${WORD_START}(?:win(?:dows)?|office|microsoft|bản\\s*quyền|key|e?sim|gói|data|tài\\s*khoản|cloud)${WORD_END}`,
   'iu'
 );
 /**
- * Trailing activation promo rewards/discounts in the same or immediate next
- * clause (e.g. "Kích hoạt tháng 12, tặng Care+", "Kích hoạt tháng 12 giảm 500K").
- * Applied only to non-past-tense phrases (not "đã kích hoạt, tặng ốp lưng").
+ * Activation-promo exemptions (non-past-tense month activation incentives only):
+ * - Base same-clause/dash rewards ("Kích T12 - Nhận Ngay Samsung Care+",
+ *   "(Kích hoạt từ tháng 12) nhận e-voucher") apply only to month-activation
+ *   phrases (never past-tense "đã ...", "kích BH", "máy kích", or "active online").
+ * - Extended comma-separated rewards and discounts ("Kích hoạt tháng 12, tặng
+ *   Care+", "Kích hoạt tháng 12 giảm 500K") apply only to the full non-parenthetical
+ *   "kích hoạt ... <month>" form so "(kích t12), tặng ốp" and "(kích t12) giảm 500K"
+ *   remain flagged as activated units.
  */
-const PAST_TENSE_ACTIVATED_START = /^đã(?![\p{L}\p{N}])/iu;
-const NOT_ACTIVATED_PROMO_AFTER = new RegExp(
+const MONTH_ACTIVATION_MATCH = new RegExp(
+  `^(?:k[íi]ch(?:\\s*hoạt)?|active)\\s*(?:${WARRANTY}\\s*)?(?:từ\\s*)?(?:${MONTH}|(?:1[0-2]|0?[1-9])/20\\d\\d)${WORD_END}`,
+  'iu'
+);
+const FULL_KICH_HOAT_MONTH_MATCH = new RegExp(
+  `^k[íi]ch\\s*hoạt\\s*(?:${WARRANTY}\\s*)?(?:từ\\s*)?(?:${MONTH}|(?:1[0-2]|0?[1-9])/20\\d\\d)${WORD_END}`,
+  'iu'
+);
+const BASE_PROMO_REWARD_IN_CLAUSE = new RegExp(
+  `${WORD_START}(?:nhận|tặng|ưu\\s*đãi)${WORD_END}`,
+  'iu'
+);
+const BASE_PROMO_REWARD_NEXT = /^[\s-]+(?:nhận|tặng|ưu\s*đãi)(?!\p{L})/iu;
+const FULL_KICH_HOAT_PAREN_REWARD_NEXT =
+  /^[\s)\]}]+(?:nhận|tặng|ưu\s*đãi)(?!\p{L})/iu;
+const FULL_KICH_HOAT_PROMO_IN_CLAUSE = new RegExp(
   `${WORD_START}(?:nhận|tặng|giảm|ưu\\s*đãi)${WORD_END}`,
   'iu'
 );
-const REWARD_NEXT = /^[\s,\-)\]}]*(?:nhận|tặng|giảm|ưu\s*đãi)(?!\p{L})/iu;
+const FULL_KICH_HOAT_PROMO_NEXT =
+  /^[\s,-]+(?:nhận|tặng|giảm|ưu\s*đãi)(?!\p{L})/iu;
 const CLAUSE_BREAK = /[,.;:|()[\]{}+!\n]|\s-\s/u;
 const NON_PAREN_BREAK = /[,.;:|+!\n)\]}]|\s-\s/u;
 const SOFTWARE_LICENSE_CONTEXT = new RegExp(
   `${WORD_START}(?:win(?:dows)?|office|microsoft|bản\\s*quyền|phần\\s*mềm)${WORD_END}`,
   'iu'
 );
+const PAREN_SOFTWARE_ACTIVATED_MATCH =
+  /^đã\s*(?:(?:được|bị)\s*)?(?:k[íi]ch(?:\s*hoạt)?|actived?|activated)$/iu;
 const DEVICE_WARRANTY_OR_MONTH_TOKEN = new RegExp(
-  `(?:${WORD_START}${WARRANTY}${WORD_END}|${WORD_START}${MONTH}|${WORD_START}(?:1[0-2]|0?[1-9])/20\\d\\d${WORD_END})`,
+  `(?:${WORD_START}${WARRANTY}${WORD_END}|${WORD_START}${MONTH}|${WORD_START}(?:1[0-2]|0?[1-9])/20\\d\\d${WORD_END}|${WORD_START}online${WORD_END})`,
   'iu'
 );
 
@@ -157,20 +179,33 @@ function statesActivated(
     if (before.test(ownLead) || after.test(clauseTail)) continue;
 
     if (allowTitlePromoAndSoftwareParen) {
-      const isPastTense = PAST_TENSE_ACTIVATED_START.test(match[0]);
-      if (
-        !isPastTense &&
-        (NOT_ACTIVATED_PROMO_AFTER.test(clauseTail) || REWARD_NEXT.test(tail))
+      const matched = match[0];
+      const startsInParen = !/\S/.test(clauseLead) && /[([]\s*$/.test(lead);
+      const isFullKichHoatMonth = FULL_KICH_HOAT_MONTH_MATCH.test(matched);
+      if (isFullKichHoatMonth) {
+        if (
+          (!startsInParen &&
+            (FULL_KICH_HOAT_PROMO_IN_CLAUSE.test(clauseTail) ||
+              FULL_KICH_HOAT_PROMO_NEXT.test(tail))) ||
+          FULL_KICH_HOAT_PAREN_REWARD_NEXT.test(tail)
+        ) {
+          continue;
+        }
+      } else if (
+        MONTH_ACTIVATION_MATCH.test(matched) &&
+        (BASE_PROMO_REWARD_IN_CLAUSE.test(clauseTail) ||
+          BASE_PROMO_REWARD_NEXT.test(tail))
       ) {
         continue;
       }
       // Preserve software license context across parenthetical activation notes
       // such as "MacBook Air M1 256GB cài sẵn Office bản quyền (đã kích hoạt)",
-      // while never disarming device warranty/month tags like "(kích t12)" or "(kích BH)".
+      // while never disarming device-only tags like "(kích t12)", "(kích BH)",
+      // "(máy kích)", "(active online)", or "(đã kích BH)".
       if (
-        !/\S/.test(clauseLead) &&
-        /[([]\s*$/.test(lead) &&
-        !DEVICE_WARRANTY_OR_MONTH_TOKEN.test(match[0])
+        startsInParen &&
+        PAREN_SOFTWARE_ACTIVATED_MATCH.test(matched) &&
+        !DEVICE_WARRANTY_OR_MONTH_TOKEN.test(clauseTail)
       ) {
         const beforeParen = lead.replace(/[([]\s*$/, '');
         const parentClause = beforeParen.split(NON_PAREN_BREAK).at(-1) ?? '';
@@ -178,8 +213,6 @@ function statesActivated(
           continue;
         }
       }
-    } else if (REWARD_NEXT.test(tail)) {
-      continue;
     }
 
     return true;

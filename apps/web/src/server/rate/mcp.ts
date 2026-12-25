@@ -110,7 +110,11 @@ import {
   defaultCategoryWeights,
   resolveCategoryPreset,
 } from '@/lib/use-case-weights';
-import { isOfferCurrent, isOfferUnavailable } from '@/lib/product-market-stats';
+import {
+  isOfferCurrent,
+  isOfferNonNew,
+  isOfferUnavailable,
+} from '@/lib/product-market-stats';
 import {
   normalizePriceCurrency,
   sanitizeCurrencyPriceValue,
@@ -6479,7 +6483,8 @@ function getPlausibleInStockMerchantOffers(offers: readonly MerchantOffer[]): {
           ) as MerchantOffer['availability'],
           platform: safeStringOrNull(safeGetOwn(o, 'platform')),
           observed_at: crawlObservedAt,
-        })
+        }) ||
+        isOfferNonNew(o)
       ) {
         continue;
       }

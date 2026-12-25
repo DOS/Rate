@@ -118,7 +118,7 @@ const DATA_CACHE_MIN_TTLS: ReadonlyArray<{
   },
   {
     file: 'server/rate/index.ts',
-    anchor: "'rate-master-product-price-history'",
+    anchor: "'rate-master-product-price-history-v2'",
     minTtl: 1800,
   },
   {
@@ -153,7 +153,7 @@ const DATA_CACHE_MIN_TTLS: ReadonlyArray<{
   },
   {
     file: 'server/rate/item-page.ts',
-    anchor: "'rate-item-unknown-history'",
+    anchor: "'rate-item-unknown-history-v2'",
     minTtl: 1800,
   },
   {

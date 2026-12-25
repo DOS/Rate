@@ -1350,7 +1350,10 @@ export async function ProductDetailView({
             }),
             images: jsonLdProductImages,
             variants: itemVariants.map((v) => {
-              const stats = productMarketStats(v.product);
+              const stats = freshMarketStats(
+                productMarketStats(v.product),
+                v.offers
+              );
               const variantImages = toProductJsonLdImages(
                 v.product.images,
                 v.product.metadata
@@ -1674,7 +1677,8 @@ export async function ProductDetailView({
     offers: v.offers,
     priceHistory: v.priceHistory,
     radarSignal: compactRadarSignalForClient(v.radarSignal),
-    minPrice: productMarketStats(v.product).minPrice,
+    minPrice: freshMarketStats(productMarketStats(v.product), v.offers)
+      .minPrice,
     emptyText:
       v.product.id === product.id ? pageEmptyOffersText : t('noOffersYet'),
   });

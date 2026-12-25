@@ -1933,7 +1933,7 @@ async function fetchDosafeProvenanceByMerchantIds(
 
 /** What the view lacks for its sellers, read from rate.merchants. */
 interface TrustViewSellerExtras {
-  /** Unscored sellers only: the baseline needs it (#685). */
+  /** Follower counts for trust-view sellers (baseline #685 & evidence #4818). */
   followerCounts: Map<string, number>;
   /**
    * Merchant metadata for sellers whose view `review_risk_breakdown` does not
@@ -6875,9 +6875,9 @@ export function selectOfferForUrlInspection(
     const anyShopOffer = safeOffers.find(isShopOffer);
     if (anyShopOffer) return anyShopOffer;
   }
-  // The cheapest plausible in-stock offer, never a bait-price or sold-out
-  // listing (DOS/Rate#797, #1177).
-  return plausibleInStock[0] || null;
+  // The cheapest plausible in-stock new-unit offer, never a bait-price,
+  // sold-out, or already-activated/non-new listing (DOS/Rate#797, #1177, #4818).
+  return plausibleInStock.find((o) => !isOfferNonNew(o)) || null;
 }
 
 /**

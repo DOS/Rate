@@ -18,6 +18,7 @@ import {
   buildCanonicalMasterHrefs,
   canonicalizeMasterRouteHrefs,
 } from '../../lib/item-page';
+import { isOfferNonNew } from '../../lib/product-market-stats';
 import {
   canonicalizeBranchSiblingHrefs,
   sanitizePlaceBranchGroupKey,
@@ -1227,7 +1228,8 @@ export const getCachedMasterProductPriceHistory = cache(
                   rawAvail === 'discontinued'
                     ? rawAvail
                     : '';
-                return `${sanitizeCachedEntityId(ownProp(o, 'id'))}:${curCurrency}:${safeCur}:${safeOrig}:${safeAvail}`;
+                const safeNonNew = isOfferNonNew(o) ? '1' : '0';
+                return `${sanitizeCachedEntityId(ownProp(o, 'id'))}:${curCurrency}:${safeCur}:${safeOrig}:${safeAvail}:${safeNonNew}`;
               })
               .join('|')
           )
@@ -1241,7 +1243,8 @@ export const getCachedMasterProductPriceHistory = cache(
           (await getCachedMasterProductOffers(id));
         return _getMasterProductPriceHistory(id, offers);
       },
-      ['rate-master-product-price-history', cleanId, offersKey],
+      // v2: exclude non-new/already-activated listing titles from price history (DOS/Rate#4818).
+      ['rate-master-product-price-history-v2', cleanId, offersKey],
       {
         revalidate: 1800,
         tags: [RATE_CACHE_TAGS.PRICE_HISTORY, RATE_CACHE_TAGS.OFFERS],

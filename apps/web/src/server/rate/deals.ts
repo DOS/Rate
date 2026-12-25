@@ -938,7 +938,7 @@ function normalizeMerchantRecord(
     id: safeMerchantId,
     name: safeMerchantName,
     platform: safePlatform,
-    is_official: Boolean(ownProp(rawMerchant, 'is_official')),
+    is_official: ownProp(rawMerchant, 'is_official') === true,
     rating_star: readFiniteNumberOrNull(ownProp(rawMerchant, 'rating_star')),
     follower_count: readNonNegativeCount(followerCount),
     location: readNullableString(ownProp(rawMerchant, 'location')),
@@ -1012,9 +1012,10 @@ function normalizeOfferRecord(raw: unknown): MerchantOffer | null {
   if (!isOfferCurrent(normalized)) {
     return null;
   }
-  // Defense in depth (DOS/Rate#4818): exclude already-activated / non-new
-  // listing titles from Deal Radar market stats, genuineDeals, and spreads.
-  if (title && isNonNewListingTitle(title)) {
+  // Defense in depth (DOS/Rate#4818): inspect the full raw title (bounded
+  // internally to 2,000 chars) BEFORE slicing to 300 chars so a long prefix
+  // cannot push trailing activated markers like "(kích t12)" past the slice.
+  if (typeof rawTitle === 'string' && isNonNewListingTitle(rawTitle)) {
     return null;
   }
   return normalized;
@@ -1588,6 +1589,34 @@ export function computeCrossPlatformDealRadarFromData(
     const marketMedianPrice = computeMedian(prices, offerCurrency);
     if (marketMedianPrice <= 0) continue;
 
+    // Exclude deep-discount outliers lacking seller evidence from the displayed
+    // market floor and all-time-low / trap-over-floor calculations so an
+    // unproven shop cannot pin marketMinPrice below the real evidenced floor
+    // (DOS/Rate#4818).
+    let evidencedMinPrice = Number.POSITIVE_INFINITY;
+    for (let i = 0; i < validOffers.length; i += 1) {
+      const candidate = validOffers[i]!;
+      if (
+        isDeepDiscountOutlier(candidate, marketMedianPrice) &&
+        !hasDeepDiscountSellerEvidence(candidate)
+      ) {
+        continue;
+      }
+      const p = candidate.price_current;
+      if (
+        typeof p === 'number' &&
+        Number.isFinite(p) &&
+        p > 0 &&
+        p <= MAX_VALID_VND_PRICE
+      ) {
+        const cleanPrice = normalizeFiniteNumber(p);
+        if (cleanPrice < evidencedMinPrice) evidencedMinPrice = cleanPrice;
+      }
+    }
+    const effectiveMarketMinPrice = Number.isFinite(evidencedMinPrice)
+      ? evidencedMinPrice
+      : marketMinPrice;
+
     const pickPositiveRating = (val: unknown): number =>
       typeof val === 'number' && Number.isFinite(val) && val > 0 ? val : 0;
     const rawExpert =
@@ -1768,7 +1797,7 @@ export function computeCrossPlatformDealRadarFromData(
       // (DOS/Rate#1145). Fewer offers stay a plain best_market_deal.
       const isAllTimeLow =
         validOffers.length >= MIN_OFFERS_FOR_ALL_TIME_LOW &&
-        bestOffer.price_current <= marketMinPrice &&
+        bestOffer.price_current <= effectiveMarketMinPrice &&
         savingsVsMedianPct >= 2.0;
       const verdict: DealRadarVerdict = isAllTimeLow
         ? 'genuine_all_time_low'
@@ -1791,14 +1820,14 @@ export function computeCrossPlatformDealRadarFromData(
         platform: bestOffer.platform,
         merchantId: bestOffer.merchant.id,
         merchantName: bestOffer.merchant.name,
-        isOfficialMall: Boolean(bestOffer.merchant.is_official),
+        isOfficialMall: bestOffer.merchant.is_official === true,
         merchantRiskScore: resolveEffectiveMerchantRisk(bestOffer.merchant),
         offerUrl: bestOffer.url,
         currency: offerCurrency,
         priceCurrent: bestOffer.price_current,
         priceOriginal: validBestOrig,
         marketMedianPrice,
-        marketMinPrice,
+        marketMinPrice: effectiveMarketMinPrice,
         marketMaxPrice,
         savingsVsMedianVnd,
         savingsVsMedianPct,
@@ -1845,8 +1874,9 @@ export function computeCrossPlatformDealRadarFromData(
         );
         const trapOverFloor = normalizeFiniteNumber(
           offerCurrency === 'PCT'
-            ? Math.round((off.price_current - marketMinPrice) * 100) / 100
-            : off.price_current - marketMinPrice
+            ? Math.round((off.price_current - effectiveMarketMinPrice) * 100) /
+                100
+            : off.price_current - effectiveMarketMinPrice
         );
         const trapSavingsPct = normalizeFiniteNumber(
           Number(
@@ -1871,14 +1901,14 @@ export function computeCrossPlatformDealRadarFromData(
           platform: off.platform,
           merchantId: off.merchant.id,
           merchantName: off.merchant.name,
-          isOfficialMall: Boolean(off.merchant.is_official),
+          isOfficialMall: off.merchant.is_official === true,
           merchantRiskScore: resolveEffectiveMerchantRisk(off.merchant),
           offerUrl: off.url,
           currency: offerCurrency,
           priceCurrent: off.price_current,
           priceOriginal: validOrig,
           marketMedianPrice,
-          marketMinPrice,
+          marketMinPrice: effectiveMarketMinPrice,
           marketMaxPrice,
           savingsVsMedianVnd: trapSavingsDelta,
           savingsVsMedianPct: trapSavingsPct,
@@ -2229,7 +2259,7 @@ function normalizeClientOfferRow(
       id: readNullableString(ownProp(raw, 'merchant_id')) ?? '',
       name: readNullableString(ownProp(raw, 'merchant_name')) ?? '',
       platform,
-      is_official: Boolean(ownProp(raw, 'merchant_is_official')),
+      is_official: ownProp(raw, 'merchant_is_official') === true,
       follower_count: effectiveFollowerCount,
       risk_score: riskScore,
       dosafe_risk_score: dosafeRisk,

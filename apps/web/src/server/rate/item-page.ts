@@ -23,6 +23,7 @@ import { EMPTY_RADAR_SIGNAL, type RadarSignal } from '@/lib/deal-radar';
 import {
   freshMarketStats,
   isOfferCurrent,
+  isOfferNonNew,
   productMarketStats,
   toOfferAvailability,
 } from '@/lib/product-market-stats';
@@ -699,7 +700,8 @@ const _getCachedUnknownByOffer = cache(
           )
         ),
       [
-        'rate-item-unknown-history',
+        // v2: exclude non-new/already-activated listing titles from price history (DOS/Rate#4818).
+        'rate-item-unknown-history-v2',
         itemId,
         // A hash, so the key stays short however many listings there are.
         createHash('sha256')
@@ -707,7 +709,7 @@ const _getCachedUnknownByOffer = cache(
             safeOffers
               .map(
                 (o) =>
-                  `${o.id}:${o.price_current}:${o.price_original ?? ''}:${toOfferAvailability(o.availability) ?? ''}`
+                  `${o.id}:${o.price_current}:${o.price_original ?? ''}:${toOfferAvailability(o.availability) ?? ''}:${isOfferNonNew(o) ? '1' : '0'}`
               )
               .join('|')
           )
