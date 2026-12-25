@@ -2196,15 +2196,38 @@ const TIKTOK_EXCLUDED_REHYDRATION_KEYS = new Set([
   'feed_list',
 ]);
 
-function extractTiktokNodeProductId(
-  node: Record<string, unknown>
+function collectTiktokProductContainers(
+  root: Record<string, unknown>
+): Record<string, unknown>[] {
+  const containers: Record<string, unknown>[] = [];
+  const seen = new WeakSet<object>();
+  const add = (rec: unknown): void => {
+    if (!isPlainRecord(rec) || seen.has(rec)) return;
+    seen.add(rec);
+    containers.push(rec);
+  };
+  const pdpChild = safeGetOwn(root, 'pdp');
+  const productInfoChild =
+    safeGetOwn(root, 'product_info') ??
+    (isPlainRecord(pdpChild) ? safeGetOwn(pdpChild, 'product_info') : null);
+  const productBaseChild =
+    safeGetOwn(root, 'product_base') ??
+    (isPlainRecord(productInfoChild)
+      ? safeGetOwn(productInfoChild, 'product_base')
+      : null) ??
+    (isPlainRecord(pdpChild) ? safeGetOwn(pdpChild, 'product_base') : null);
+
+  add(productBaseChild);
+  add(productInfoChild);
+  add(pdpChild);
+  add(root);
+  return containers;
+}
+
+function extractTiktokContainersProductId(
+  containers: readonly Record<string, unknown>[]
 ): string | null {
-  const candidates: Record<string, unknown>[] = [node];
-  for (const key of ['product_base', 'product_info', 'pdp']) {
-    const child = safeGetOwn(node, key);
-    if (isPlainRecord(child)) candidates.push(child);
-  }
-  for (const rec of candidates) {
+  for (const rec of containers) {
     for (const idKey of ['product_id', 'item_id', 'id']) {
       const raw = safeGetOwn(rec, idKey);
       if (typeof raw === 'number' && Number.isSafeInteger(raw) && raw > 0) {
@@ -2589,9 +2612,11 @@ export function extractTiktokRehydrationData(
     root: Record<string, unknown>,
     parentDisallowedCurrency: boolean
   ): boolean => {
+    const containers = collectTiktokProductContainers(root);
+
     // Reject stale SSR product roots whose declared product ID does not match the current URL
     if (expectedItemId !== null) {
-      const nodeProductId = extractTiktokNodeProductId(root);
+      const nodeProductId = extractTiktokContainersProductId(containers);
       if (nodeProductId !== null && nodeProductId !== expectedItemId) {
         return false;
       }
@@ -2599,30 +2624,6 @@ export function extractTiktokRehydrationData(
 
     const currencyDisallowed =
       parentDisallowedCurrency || hasDisallowedTiktokCurrency(root);
-
-    // Collect only this single product root and its direct product containers
-    const containers: Record<string, unknown>[] = [];
-    const seenContainers = new WeakSet<object>();
-    const addContainer = (rec: unknown): void => {
-      if (!isPlainRecord(rec) || seenContainers.has(rec)) return;
-      seenContainers.add(rec);
-      containers.push(rec);
-    };
-    const pdpChild = safeGetOwn(root, 'pdp');
-    const productInfoChild =
-      safeGetOwn(root, 'product_info') ??
-      (isPlainRecord(pdpChild) ? safeGetOwn(pdpChild, 'product_info') : null);
-    const productBaseChild =
-      safeGetOwn(root, 'product_base') ??
-      (isPlainRecord(productInfoChild)
-        ? safeGetOwn(productInfoChild, 'product_base')
-        : null) ??
-      (isPlainRecord(pdpChild) ? safeGetOwn(pdpChild, 'product_base') : null);
-
-    addContainer(productBaseChild);
-    addContainer(productInfoChild);
-    addContainer(pdpChild);
-    addContainer(root);
 
     const anyContainerDisallowedCurrency =
       currencyDisallowed ||
@@ -2796,10 +2797,12 @@ export function extractTiktokRehydrationData(
       }
     }
 
-    // 5. Product-level price & originalPrice fallback (skipped when multi-SKU variant is conflicted/ambiguous)
+    // 5. Product-level price & originalPrice fallback (only for single/no-SKU listings;
+    // multi-SKU listings must never mix aggregate prices across variants)
+    const allowProductLevelPriceAndStock =
+      skuRecords.length <= 1 && !skuVariantConflict && !ambiguousMultiSku;
     if (
-      !skuVariantConflict &&
-      !ambiguousMultiSku &&
+      allowProductLevelPriceAndStock &&
       (out.price === null || out.originalPrice === null)
     ) {
       for (const c of containers) {
@@ -2832,8 +2835,8 @@ export function extractTiktokRehydrationData(
       }
     }
 
-    // 6. Product-level stock fallback (only when no selected SKU provided stock and no variant conflict)
-    if (!skuVariantConflict && !ambiguousMultiSku && out.stockState === null) {
+    // 6. Product-level stock fallback (only for single/no-SKU listings)
+    if (allowProductLevelPriceAndStock && out.stockState === null) {
       for (const c of containers) {
         const stock = extractTiktokStockFromRecord(c);
         if (stock.stockState !== null) {
@@ -2970,6 +2973,15 @@ export function extractTiktokRehydrationData(
         parentCurrencyDisallowed || hasDisallowedTiktokCurrency(node);
 
       if (isLikelyTiktokProductNode(node)) {
+        if (expectedItemId !== null) {
+          const nodeProductId = extractTiktokContainersProductId(
+            collectTiktokProductContainers(node)
+          );
+          if (nodeProductId !== null && nodeProductId !== expectedItemId) {
+            // Prune entire mismatched product subtree so ID-less children (e.g. product_base) cannot leak
+            return;
+          }
+        }
         if (absorbSingleProductRoot(node, currencyDisallowed)) {
           matchedProduct = true;
           return;

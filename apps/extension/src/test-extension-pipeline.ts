@@ -25899,6 +25899,82 @@ async function runTests() {
     assert.equal(priorityData.title, 'Samsung Galaxy S25 256GB');
     assert.equal(priorityData.price, 21_990_000);
 
+    // 7f. Stale ID nested at product_info.product_base.product_id is rejected and pruned
+    const nestedStaleDoc = makeMockTiktokDoc({
+      scriptsById: {
+        __UNIVERSAL_DATA_FOR_REHYDRATION__: JSON.stringify({
+          __DEFAULT_SCOPE__: {
+            'webapp.pdp': {
+              product_info: {
+                product_base: {
+                  product_id: '8888888888888',
+                  title: 'Stale Nested Product',
+                  price_info: { real_price: '15.000.000₫' },
+                },
+              },
+            },
+          },
+        }),
+      },
+      selectors: {
+        '[data-e2e="pdp-title"]': [{ textContent: 'Fresh Live DOM Title' }],
+        '[data-e2e="pdp-price"]': [{ textContent: '25.000.000₫' }],
+      },
+    });
+    const nestedStaleSignal = extractProductSignalFromDom(
+      nestedStaleDoc,
+      'https://shop.tiktok.com/view/product/9999999999999'
+    );
+    assert.ok(nestedStaleSignal);
+    assert.equal(nestedStaleSignal.title, 'Fresh Live DOM Title');
+    assert.equal(nestedStaleSignal.price, 25_000_000);
+
+    // 7g. Multi-SKU matched SKU without original_price must not inherit product-level original_price
+    const multiSkuNoOrigDoc = makeMockTiktokDoc({
+      scriptsById: {
+        __UNIVERSAL_DATA_FOR_REHYDRATION__: JSON.stringify({
+          __DEFAULT_SCOPE__: {
+            'webapp.pdp': {
+              product_info: {
+                product_id: '7777777777888',
+                product_base: {
+                  title: 'iPhone 16 Pro Max VN/A',
+                  price_info: {
+                    real_price: '28.990.000₫',
+                    original_price: '36.990.000₫',
+                  },
+                },
+                skus: [
+                  {
+                    sku_id: 'sku-256',
+                    price: { real_price: '28.990.000₫' },
+                    stock: 10,
+                    sale_props: [{ prop_value: '256GB' }],
+                  },
+                  {
+                    sku_id: 'sku-512',
+                    is_selected: true,
+                    price: { real_price: '34.990.000₫' },
+                    stock: 3,
+                    sale_props: [{ prop_value: '512GB' }],
+                  },
+                ],
+              },
+            },
+          },
+        }),
+      },
+    });
+    const multiSkuNoOrigData = extractTiktokRehydrationData(multiSkuNoOrigDoc, {
+      expectedItemId: '7777777777888',
+    });
+    assert.equal(multiSkuNoOrigData.price, 34_990_000);
+    assert.equal(
+      multiSkuNoOrigData.originalPrice,
+      null,
+      'Multi-SKU matched SKU without original_price must not inherit product-level original_price'
+    );
+
     // 8. Version parity 2.1.0 across manifest.json, package.json & CHROMEWEBSTORE.md
     const manifestV21 = JSON.parse(
       fs.readFileSync(path.resolve(__dirname, '../manifest.json'), 'utf8')
