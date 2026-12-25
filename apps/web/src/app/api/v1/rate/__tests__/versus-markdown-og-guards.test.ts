@@ -88,13 +88,15 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     }
     const offsetParam = Number(parsed.searchParams.get('offset') ?? '0');
     const rangeHeader =
-      init?.headers && !Array.isArray(init.headers)
-        ? String(
-            (init.headers as Record<string, string>)['Range'] ??
-              (init.headers as Record<string, string>)['range'] ??
-              ''
-          )
-        : '';
+      init?.headers instanceof Headers
+        ? (init.headers.get('range') ?? '')
+        : init?.headers && !Array.isArray(init.headers)
+          ? String(
+              (init.headers as Record<string, string>)['Range'] ??
+                (init.headers as Record<string, string>)['range'] ??
+                ''
+            )
+          : '';
     const rangeStart = rangeHeader.includes('-')
       ? Number(rangeHeader.split('-')[0])
       : 0;

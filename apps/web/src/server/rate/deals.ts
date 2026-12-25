@@ -2655,13 +2655,16 @@ export interface CrossPlatformDealRadarWithStatusResult {
   readonly categoryMapDegraded: boolean;
 }
 
-class DegradedDealRadarSentinel extends Error {
-  readonly radar: CrossPlatformDealRadarResponse;
+const DEGRADED_DEAL_RADAR_PAYLOADS = new WeakMap<
+  DegradedDealRadarSentinel,
+  CrossPlatformDealRadarResponse
+>();
 
+class DegradedDealRadarSentinel extends Error {
   constructor(radar: CrossPlatformDealRadarResponse) {
     super('Deal radar category map degraded');
     this.name = 'DegradedDealRadarSentinel';
-    this.radar = radar;
+    DEGRADED_DEAL_RADAR_PAYLOADS.set(this, radar);
   }
 }
 
@@ -2889,10 +2892,13 @@ const _getCrossPlatformDealRadarByKey = cache(
       }))
       .catch((err: unknown): CrossPlatformDealRadarWithStatusResult => {
         if (isDegradedDealRadarSentinel(err)) {
-          return {
-            radar: err.radar,
-            categoryMapDegraded: true,
-          };
+          const radar = DEGRADED_DEAL_RADAR_PAYLOADS.get(err);
+          if (radar) {
+            return {
+              radar,
+              categoryMapDegraded: true,
+            };
+          }
         }
         throw err;
       })

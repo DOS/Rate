@@ -892,7 +892,7 @@ export async function GET(req: NextRequest) {
     ]);
     const itemSlugsDegraded =
       !isPlainRecord(itemSlugsResult) ||
-      readOwnProperty(itemSlugsResult, 'degraded') === true;
+      readOwnProperty(itemSlugsResult, 'degraded') !== false;
     const itemSlugBySlug = isPlainRecord(itemSlugsResult)
       ? ((readOwnProperty(itemSlugsResult, 'slugs') as Record<
           string,

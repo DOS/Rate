@@ -294,7 +294,7 @@ async function handleDealsGet(request: Request): Promise<NextResponse> {
       );
     }
     const categoryMapDegraded =
-      safeGetOwn(radarResult, 'categoryMapDegraded') === true;
+      safeGetOwn(radarResult, 'categoryMapDegraded') !== false;
 
     const data: Record<string, unknown> = {};
     const radarKeys = safeOwnRecordKeys(radar);
