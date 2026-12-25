@@ -17,6 +17,7 @@ import { evaluateMerchantTrustBadge } from '@/lib/merchant-trust-badge';
 import { formatProductDisplayTitle } from '@/lib/product-display-title';
 import {
   isOfferCurrent,
+  isOfferNonNew,
   toOfferAvailability,
   type OfferAvailability,
 } from '@/lib/product-market-stats';
@@ -2462,7 +2463,7 @@ function evaluatePlausibleOffers(
       source: entry,
       merchantObj,
     };
-    if (isOfferCurrent(snap, evalNowMs)) {
+    if (isOfferCurrent(snap, evalNowMs) && !isOfferNonNew(entry)) {
       appendItem(currentCandidates, snap);
     }
   }

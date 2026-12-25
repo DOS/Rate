@@ -292,6 +292,7 @@ import {
 import {
   freshMarketStats,
   isOfferCurrent,
+  isOfferNonNew,
   productMarketStats,
 } from '@/lib/product-market-stats';
 import {
@@ -1351,7 +1352,10 @@ export async function ProductDetailView({
             }),
             images: jsonLdProductImages,
             variants: itemVariants.map((v) => {
-              const stats = productMarketStats(v.product);
+              const stats = freshMarketStats(
+                productMarketStats(v.product),
+                v.offers
+              );
               const variantImages = toProductJsonLdImages(
                 v.product.images,
                 v.product.metadata
@@ -1675,7 +1679,8 @@ export async function ProductDetailView({
     offers: v.offers,
     priceHistory: v.priceHistory,
     radarSignal: compactRadarSignalForClient(v.radarSignal),
-    minPrice: productMarketStats(v.product).minPrice,
+    minPrice: freshMarketStats(productMarketStats(v.product), v.offers)
+      .minPrice,
     emptyText:
       v.product.id === product.id ? pageEmptyOffersText : t('noOffersYet'),
   });
@@ -2068,9 +2073,12 @@ export async function ProductDetailView({
     placeDetail?.geo_lat,
     placeDetail?.geo_lng
   );
-  const sidebarBaitIds = implausiblyLowOfferIds(inStockOffers);
+  const comparableInStockOffers = inStockOffers.filter(
+    (o) => !isOfferNonNew(o)
+  );
+  const sidebarBaitIds = implausiblyLowOfferIds(comparableInStockOffers);
   const sidebarCheapestOffers = !isNonRetailEntity
-    ? inStockOffers
+    ? comparableInStockOffers
         .filter(
           (o) =>
             typeof o.price_current === 'number' &&
@@ -2078,7 +2086,7 @@ export async function ProductDetailView({
             o.price_current > 0 &&
             !isOfferImplausiblyLowAgainstInStock(
               o,
-              inStockOffers,
+              comparableInStockOffers,
               sidebarBaitIds
             )
         )
@@ -2352,10 +2360,7 @@ export async function ProductDetailView({
                 productMarketStats(v.product),
                 v.offers
               );
-              const vPrice =
-                vStats.minPrice > 0
-                  ? vStats.minPrice
-                  : Number(v.product.min_price ?? 0);
+              const vPrice = vStats.minPrice;
               const vCurrency = resolveListingPriceCurrency({
                 categorySlug,
                 offers: v.offers,
@@ -2986,7 +2991,10 @@ export async function ProductDetailView({
                             }
                             defaultKey={defaultVariantKey}
                             options={itemVariants.map((v) => {
-                              const stats = productMarketStats(v.product);
+                              const stats = freshMarketStats(
+                                productMarketStats(v.product),
+                                v.offers
+                              );
                               return {
                                 key: v.variant.variant_key,
                                 label: localizeVariantLabel(

@@ -1671,6 +1671,8 @@
     "limitedPriceHistoryExplain": "Not enough price history points yet to confirm a discount.",
     "implausiblyLowBadge": "Suspiciously low price",
     "implausiblyLowTitle": "Far cheaper than every other store: possibly a counterfeit, an accessory or a bait listing. Check the shop carefully before buying.",
+    "nonNewListingBadge": "Activated / Non-new unit",
+    "nonNewListingExplain": "This listing shows signs of an already-activated or non-new unit, so it is not compared against new-unit price floors.",
     "statFloor30dLabel": "30-day low",
     "statHistoricalLowLabel": "Historical low",
     "statHistoricalHighLabel": "Historical high",

@@ -3,24 +3,47 @@ import { test } from 'node:test';
 import { createClient } from '@supabase/supabase-js';
 import {
   RateDataUnavailableError,
+  selectOfferForUrlInspection,
   type MasterItemLink,
   type MasterProduct,
   type MerchantOffer,
   type RateItem,
   type RateItemVariant,
 } from '@/lib/rate-api';
+import { sanitizeJsonLdOffers } from '@/lib/seo';
+import { optimizeComboCart } from '@/lib/combo-cart-optimizer';
+import { selectEffectivePriceBaseOffers } from '@/lib/effective-price';
+import { resolveHeroInspectBestPriceVnd } from '@/components/home/HeroInspectPanel';
+import { resolveInspectMasterMinPriceVnd } from '@/components/inspect/DeepInspectWorkspace';
+import { evaluateExtensionPriceVerdict } from '../extension';
+import {
+  resolveWatchlistMasterPriceBounds,
+  selectBestOfferFromListings,
+  withPlausibleMinPrice,
+} from '../api-handler';
 import { EMPTY_RADAR_SIGNAL } from '@/lib/deal-radar';
 import {
+  DEEP_DISCOUNT_EVIDENCE_THRESHOLD_PCT,
+  MIN_DEEP_DISCOUNT_MERCHANT_REVIEWS,
+  MIN_DEEP_DISCOUNT_SELLER_FOLLOWERS,
+  MIN_DEEP_DISCOUNT_STRONG_RATINGS,
   SPREAD_OUTLIER_MAX_MEDIAN_RATIO,
   SPREAD_OUTLIER_MIN_MEDIAN_RATIO,
   SPREAD_OUTLIER_MIN_OFFERS,
   computeCrossPlatformDealRadarFromData,
   computeProductRadarSignal,
   getCrossPlatformDealRadar,
+  hasDeepDiscountSellerEvidence,
   normalizeDealRadarOptions,
   type DealRadarDeps,
   type DealRadarSupabaseClient,
 } from '../deals';
+import {
+  freshMarketStats,
+  isOfferNonNew,
+  productMarketStats,
+} from '@/lib/product-market-stats';
+import { computeOffersPriceSpreadAudit } from '@/components/leaderboard/ProductOffersExplorer';
 
 process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://stub.supabase.test';
 process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY = 'anon-test-key';
@@ -1969,4 +1992,750 @@ test('DOS/Rate#4262 priceSpreadLeaders rejects median-band outliers on >= 5 offe
     },
   ]);
   assert.equal(samePlatformInBandOnlyRes.priceSpreadLeaders.length, 0);
+});
+
+test('DOS/Rate#4818 enforces seller-evidence gate on deep-discount outliers and excludes activated/non-new titles across Deal Radar, spreads, and market stats', async () => {
+  assert.equal(DEEP_DISCOUNT_EVIDENCE_THRESHOLD_PCT, 15);
+  assert.equal(MIN_DEEP_DISCOUNT_SELLER_FOLLOWERS, 500);
+  assert.equal(MIN_DEEP_DISCOUNT_STRONG_RATINGS, 10);
+  assert.equal(MIN_DEEP_DISCOUNT_MERCHANT_REVIEWS, 10);
+
+  const s25Master = makeMaster({
+    id: '22222222-2222-4222-8222-222222224818',
+    slug: 'samsung-galaxy-s25-ultra-256gb',
+    name: 'Samsung Galaxy S25 Ultra 256GB',
+    brand: 'Samsung',
+    model: 'Galaxy S25 Ultra',
+    min_price: 18_000_000,
+    max_price: 33_990_000,
+    merchant_count: 6,
+    metadata: { category_slug: 'smartphones' },
+    specifications: { category_slug: 'smartphones' },
+  });
+
+  const makeChainOffer = (
+    id: string,
+    platform: string,
+    name: string,
+    price: number,
+    overrides: Record<string, unknown> = {}
+  ) =>
+    makeOffer(id, platform, price, null, 8, {
+      title: 'Samsung Galaxy S25 Ultra 12GB 256GB Chính Hãng',
+      rating_count: 50,
+      merchant: {
+        id: `m-${id}`,
+        name,
+        platform,
+        is_official: true,
+        follower_count: 0,
+        risk_score: 8,
+        dosafe_risk_score: 5,
+        review_risk_score: 8,
+        review_risk_breakdown: { total_reviews: 200 },
+      },
+      ...overrides,
+    });
+
+  const baselineChainOffers: MerchantOffer[] = [
+    makeChainOffer('hh', 'hoangha', 'Hoàng Hà Mobile', 23_990_000),
+    makeChainOffer('cb', 'clickbuy', 'Clickbuy', 24_790_000),
+    makeChainOffer('cps', 'cellphones', 'CellphoneS', 25_490_000),
+    makeChainOffer('fpt', 'fptshop', 'FPT Shop', 27_490_000),
+    makeChainOffer('tgdd', 'tgdd', 'Thế Giới Di Động', 27_710_000),
+    makeOffer('lzd-high', 'lazada', 33_990_000, null, 13, {
+      title: 'Samsung Galaxy S25 Ultra 256GB',
+      rating_count: 0,
+      merchant: {
+        id: 'm-lzd-high',
+        name: 'Lazada High Store',
+        platform: 'lazada',
+        is_official: false,
+        follower_count: 0,
+        risk_score: 13,
+        dosafe_risk_score: null,
+        review_risk_score: 13,
+        review_risk_breakdown: { total_reviews: 0 },
+      },
+    }),
+  ];
+
+  // 1. Seller-evidence gate alone (clean title, 4 followers, 0 ratings, 0 analyzed reviews, -29.4% below median):
+  // tech_lab must NOT enter genuineDeals or anchor priceSpreadLeaders.
+  const techLabCleanTitle = makeOffer(
+    'tech-lab-clean',
+    'shopee',
+    18_000_000,
+    null,
+    13,
+    {
+      title: 'Điện thoại Samsung Galaxy S25 Ultra 12/256GB - Hàng Chính Hãng',
+      rating_count: 0,
+      merchant: {
+        id: 'm-tech-lab',
+        name: 'tech_lab',
+        platform: 'shopee',
+        is_official: false,
+        follower_count: 4,
+        risk_score: 13,
+        dosafe_risk_score: null,
+        review_risk_score: 13,
+        review_risk_breakdown: { total_reviews: 0 },
+      },
+    }
+  );
+  assert.equal(hasDeepDiscountSellerEvidence(techLabCleanTitle), false);
+
+  const unprovenRadar = computeCrossPlatformDealRadarFromData([
+    { master: s25Master, offers: [techLabCleanTitle, ...baselineChainOffers] },
+  ]);
+  assert.equal(
+    unprovenRadar.genuineDeals.some((d) => d.merchantName === 'tech_lab'),
+    false,
+    '4-follower 0-rating non-official deep-discount shop must not enter genuineDeals'
+  );
+  assert.equal(
+    unprovenRadar.genuineDeals[0]?.merchantName,
+    'Hoàng Hà Mobile',
+    'next qualified official store takes genuineDeals cleanly'
+  );
+  assert.equal(
+    unprovenRadar.priceSpreadLeaders[0]?.cheapestMerchantName,
+    'Hoàng Hà Mobile',
+    'unproven deep-discount outlier must not anchor priceSpreadLeaders'
+  );
+  assert.equal(unprovenRadar.priceSpreadLeaders[0]?.minPrice, 23_990_000);
+
+  // Follower-only shop with 0 ratings & 0 analyzed reviews and low-follower shop with only 3 ratings are also blocked.
+  for (const weakShop of [
+    makeOffer('follower-only', 'shopee', 18_000_000, null, 10, {
+      title: 'Samsung Galaxy S25 Ultra 256GB',
+      rating_count: 0,
+      merchant: {
+        id: 'm-follower-only',
+        name: 'Follower Only Shop',
+        platform: 'shopee',
+        is_official: false,
+        follower_count: 2_000,
+        risk_score: 10,
+        dosafe_risk_score: 5,
+        review_risk_score: 10,
+        review_risk_breakdown: { total_reviews: 0 },
+      },
+    }),
+    makeOffer('tiny-shop', 'shopee', 18_000_000, null, 10, {
+      title: 'Samsung Galaxy S25 Ultra 256GB',
+      rating_count: 3,
+      merchant: {
+        id: 'm-tiny',
+        name: 'Tiny Shop',
+        platform: 'shopee',
+        is_official: false,
+        follower_count: 50,
+        risk_score: 10,
+        dosafe_risk_score: 5,
+        review_risk_score: 10,
+        review_risk_breakdown: { total_reviews: 0 },
+      },
+    }),
+  ]) {
+    assert.equal(hasDeepDiscountSellerEvidence(weakShop), false);
+    const res = computeCrossPlatformDealRadarFromData([
+      { master: s25Master, offers: [weakShop, ...baselineChainOffers] },
+    ]);
+    assert.equal(
+      res.genuineDeals.some((d) => d.merchantName === weakShop.merchant.name),
+      false
+    );
+    assert.notEqual(
+      res.priceSpreadLeaders[0]?.cheapestMerchantName,
+      weakShop.merchant.name
+    );
+  }
+
+  // 2. Qualified deep-discount sellers: official store (0 followers/0 ratings),
+  // established non-official Shopee shop (follower_count >= 500 + rating_count >= 1),
+  // and established non-official Tiki shop (rating_count >= 10 or analyzed reviews >= 10).
+  const qualifiedSellers: MerchantOffer[] = [
+    makeOffer('official-deep', 'shopee', 18_500_000, null, 8, {
+      title: 'Samsung Galaxy S25 Ultra 256GB Chính Hãng',
+      rating_count: 0,
+      merchant: {
+        id: 'm-official-deep',
+        name: 'Samsung Official Mall',
+        platform: 'shopee',
+        is_official: true,
+        follower_count: 0,
+        risk_score: 8,
+        dosafe_risk_score: 5,
+        review_risk_score: 8,
+        review_risk_breakdown: { total_reviews: 0 },
+      },
+    }),
+    makeOffer('est-shopee', 'shopee', 18_500_000, null, 10, {
+      title: 'Samsung Galaxy S25 Ultra 256GB Chính Hãng',
+      rating_count: 5,
+      merchant: {
+        id: 'm-est-shopee',
+        name: 'Established Shopee Retailer',
+        platform: 'shopee',
+        is_official: false,
+        follower_count: 1_500,
+        risk_score: 10,
+        dosafe_risk_score: 5,
+        review_risk_score: 10,
+        review_risk_breakdown: { total_reviews: 0 },
+      },
+    }),
+    makeOffer('est-tiki-ratings', 'tiki', 18_500_000, null, 10, {
+      title: 'Samsung Galaxy S25 Ultra 256GB Chính Hãng',
+      rating_count: 15,
+      merchant: {
+        id: 'm-est-tiki-r',
+        name: 'Established Tiki Seller',
+        platform: 'tiki',
+        is_official: false,
+        follower_count: 0,
+        risk_score: 10,
+        dosafe_risk_score: 5,
+        review_risk_score: 10,
+        review_risk_breakdown: { total_reviews: 0 },
+      },
+    }),
+    makeOffer('est-tiki-reviews', 'tiki', 18_500_000, null, 10, {
+      title: 'Samsung Galaxy S25 Ultra 256GB Chính Hãng',
+      rating_count: 0,
+      merchant: {
+        id: 'm-est-tiki-rev',
+        name: 'Established Reviewed Seller',
+        platform: 'tiki',
+        is_official: false,
+        follower_count: 0,
+        risk_score: 10,
+        dosafe_risk_score: 5,
+        review_risk_score: 10,
+        review_risk_breakdown: { total_reviews: 20 },
+      },
+    }),
+  ];
+
+  for (const seller of qualifiedSellers) {
+    assert.equal(hasDeepDiscountSellerEvidence(seller), true);
+    const res = computeCrossPlatformDealRadarFromData([
+      { master: s25Master, offers: [seller, ...baselineChainOffers] },
+    ]);
+    assert.equal(
+      res.genuineDeals[0]?.merchantName,
+      seller.merchant.name,
+      `${seller.merchant.name} must qualify for genuineDeals`
+    );
+    assert.equal(
+      res.priceSpreadLeaders[0]?.cheapestMerchantName,
+      seller.merchant.name,
+      `${seller.merchant.name} must qualify for priceSpreadLeaders`
+    );
+  }
+
+  // 3. Defense-in-depth activated / non-new title guard: EVEN an official store
+  // with activated wording is excluded from Deal Radar, product radar badge,
+  // market stats ("from" price), and product-page spread audit.
+  for (const activatedTitle of [
+    '(kích t12) Điện thoại Samsung Galaxy S25 Ultra 12/256GB - Hàng Chính Hãng',
+    'Samsung Galaxy S25 Ultra 256GB kích hoạt t10',
+    'Samsung Galaxy S25 Ultra 256GB đã kích hoạt',
+    'Samsung Galaxy S25 Ultra 256GB máy kích',
+    'Samsung Galaxy S25 Ultra 256GB active online',
+  ]) {
+    const activatedOffer = makeChainOffer(
+      'activated-official',
+      'shopee',
+      'Official Activated Listing',
+      18_000_000,
+      { title: activatedTitle }
+    );
+    assert.equal(isOfferNonNew(activatedOffer), true);
+
+    const radar = computeCrossPlatformDealRadarFromData([
+      { master: s25Master, offers: [activatedOffer, ...baselineChainOffers] },
+    ]);
+    assert.equal(
+      radar.genuineDeals.some(
+        (d) => d.merchantName === 'Official Activated Listing'
+      ),
+      false,
+      `activated title must be excluded from genuineDeals: ${activatedTitle}`
+    );
+    assert.equal(
+      radar.priceSpreadLeaders[0]?.minPrice,
+      23_990_000,
+      `activated title must not set spread minPrice: ${activatedTitle}`
+    );
+    const signal = computeProductRadarSignal(s25Master, [
+      activatedOffer,
+      ...baselineChainOffers,
+    ]);
+    assert.notEqual(signal.genuineDeal?.priceCurrent, 18_000_000);
+
+    const stats = freshMarketStats(productMarketStats(s25Master), [
+      activatedOffer,
+      ...baselineChainOffers,
+    ]);
+    assert.equal(
+      stats.minPrice,
+      23_990_000,
+      `freshMarketStats must exclude activated title from lowest price: ${activatedTitle}`
+    );
+
+    const spreadAudit = computeOffersPriceSpreadAudit([
+      activatedOffer,
+      ...baselineChainOffers,
+    ]);
+    assert.equal(
+      spreadAudit?.cheapest.price_current,
+      23_990_000,
+      `ProductOffersExplorer spread audit must exclude activated title: ${activatedTitle}`
+    );
+  }
+
+  // 4. Negative controls: activation promo incentives & parenthetical software
+  // licenses are NEVER falsely excluded from Deal Radar or market stats.
+  for (const newPromoTitle of [
+    'iPhone 16 128GB - Kích hoạt tháng 12, tặng Care+',
+    'iPhone 16 128GB - Kích hoạt tháng 12 giảm 500K',
+    'MacBook Air M1 256GB cài sẵn Office bản quyền (đã kích hoạt)',
+  ]) {
+    const promoOffer = makeChainOffer(
+      'new-promo-offer',
+      'shopee',
+      'New Promo Mall',
+      18_500_000,
+      { title: newPromoTitle }
+    );
+    assert.equal(isOfferNonNew(promoOffer), false);
+    const radar = computeCrossPlatformDealRadarFromData([
+      { master: s25Master, offers: [promoOffer, ...baselineChainOffers] },
+    ]);
+    assert.equal(
+      radar.genuineDeals[0]?.merchantName,
+      'New Promo Mall',
+      `legitimate new promo/software title must remain eligible: ${newPromoTitle}`
+    );
+  }
+
+  // 5. Client-backed getCrossPlatformDealRadar hydrates follower_count + rating_count
+  // from merchants + v_products_with_merchant_trust so unproven deep-discount shops
+  // are blocked while established shops qualify.
+  const buildClientForEvidence = (
+    followerCount: number,
+    ratingCount: number
+  ): DealRadarSupabaseClient => ({
+    rpc: async (fn: string) =>
+      fn === 'search_master_products'
+        ? { data: [s25Master], error: null }
+        : { data: [], error: null },
+    from: (table: string) => {
+      const payload = () => {
+        if (table === 'categories') {
+          return {
+            data: [{ id: CAT_PHONES_ID, slug: 'smartphones' }],
+            error: null,
+          };
+        }
+        if (table === 'v_products_with_merchant_trust') {
+          return {
+            data: [
+              {
+                id: 'c-shopee-lead',
+                cluster_id: s25Master.id,
+                merchant_id: 'm-client-lead',
+                platform: 'shopee',
+                title: 'Samsung Galaxy S25 Ultra 256GB Chính Hãng',
+                price_current: 18_000_000,
+                price_original: 25_000_000,
+                rating_count: ratingCount,
+                url: 'https://shopee.vn/product/1/4818',
+                merchant_name: 'Client Shopee Seller',
+                merchant_is_official: false,
+                threat_source: 'dosafe',
+                dosafe_risk_score: 5,
+                review_risk_score: 10,
+                review_risk_breakdown: { total_reviews: 0 },
+              },
+              {
+                id: 'c-peer-1',
+                cluster_id: s25Master.id,
+                merchant_id: 'm-client-peer-1',
+                platform: 'hoangha',
+                title: 'Samsung Galaxy S25 Ultra 256GB',
+                price_current: 23_990_000,
+                price_original: null,
+                rating_count: 50,
+                url: 'https://hoanghamobile.com/p/s25u',
+                merchant_name: 'Hoàng Hà Mobile',
+                merchant_is_official: true,
+                threat_source: 'dosafe',
+                dosafe_risk_score: 5,
+                review_risk_score: 5,
+                review_risk_breakdown: { total_reviews: 100 },
+              },
+              {
+                id: 'c-peer-2',
+                cluster_id: s25Master.id,
+                merchant_id: 'm-client-peer-2',
+                platform: 'cellphones',
+                title: 'Samsung Galaxy S25 Ultra 256GB',
+                price_current: 25_490_000,
+                price_original: null,
+                rating_count: 50,
+                url: 'https://cellphones.com.vn/p/s25u',
+                merchant_name: 'CellphoneS',
+                merchant_is_official: true,
+                threat_source: 'dosafe',
+                dosafe_risk_score: 5,
+                review_risk_score: 5,
+                review_risk_breakdown: { total_reviews: 100 },
+              },
+              {
+                id: 'c-peer-3',
+                cluster_id: s25Master.id,
+                merchant_id: 'm-client-peer-3',
+                platform: 'tgdd',
+                title: 'Samsung Galaxy S25 Ultra 256GB',
+                price_current: 27_710_000,
+                price_original: null,
+                rating_count: 50,
+                url: 'https://thegioididong.com/p/s25u',
+                merchant_name: 'Thế Giới Di Động',
+                merchant_is_official: true,
+                threat_source: 'dosafe',
+                dosafe_risk_score: 5,
+                review_risk_score: 5,
+                review_risk_breakdown: { total_reviews: 100 },
+              },
+            ],
+            error: null,
+          };
+        }
+        if (table === 'merchants') {
+          return {
+            data: [
+              {
+                id: 'm-client-lead',
+                follower_count: followerCount,
+                metadata: {},
+              },
+            ],
+            error: null,
+          };
+        }
+        return { data: [], error: null };
+      };
+      const chain: Record<string, unknown> = {
+        select: () => chain,
+        eq: () => chain,
+        in: () => chain,
+        order: () => chain,
+        limit: () => chain,
+        then: (
+          onFulfilled?: (v: unknown) => unknown,
+          onRejected?: (e: unknown) => unknown
+        ) => Promise.resolve(payload()).then(onFulfilled, onRejected),
+      };
+      return chain;
+    },
+  });
+
+  const clientUnprovenRes = await getCrossPlatformDealRadar(
+    { limit: 10 },
+    { client: buildClientForEvidence(4, 0) }
+  );
+  assert.equal(
+    clientUnprovenRes.genuineDeals.some(
+      (d) => d.merchantName === 'Client Shopee Seller'
+    ),
+    false,
+    'client-backed Deal Radar must block 4-follower 0-rating deep-discount shop'
+  );
+  assert.equal(
+    clientUnprovenRes.genuineDeals[0]?.merchantName,
+    'Hoàng Hà Mobile',
+    'real lowest evidenced offer must still be surfaced as the best deal'
+  );
+  assert.equal(
+    clientUnprovenRes.genuineDeals[0]?.marketMinPrice,
+    23_990_000,
+    'unproven deep-discount outlier must not pin marketMinPrice below the real evidenced floor'
+  );
+  assert.equal(
+    clientUnprovenRes.genuineDeals[0]?.verdict,
+    'genuine_all_time_low',
+    'evidenced lowest offer must keep genuine_all_time_low when an unproven outlier is blocked'
+  );
+  assert.equal(
+    clientUnprovenRes.priceSpreadLeaders[0]?.cheapestMerchantName,
+    'Hoàng Hà Mobile'
+  );
+
+  // Strict boolean is_official coercion: string "false" must NOT bypass evidence gate.
+  const stringOfficialRadar = computeCrossPlatformDealRadarFromData(
+    [
+      {
+        master: s25Master,
+        offers: [
+          {
+            ...makeOffer('o-str-official', 'shopee', 18_000_000, null, 0),
+            title: 'Samsung Galaxy S25 Ultra 256GB Chính Hãng',
+            rating_count: 0,
+            merchant: {
+              ...makeOffer('o-str-official', 'shopee', 18_000_000, null, 0)
+                .merchant,
+              name: 'Spoofed Official',
+              is_official: 'false' as unknown as boolean,
+              follower_count: 4,
+              review_risk_breakdown: { total_reviews: 0 },
+            },
+          },
+          makeOffer('o-s-hh', 'hoangha', 23_990_000, null, 5),
+          makeOffer('o-s-cps', 'cellphones', 25_490_000, null, 5),
+          makeOffer('o-s-tgdd', 'tgdd', 27_710_000, null, 5),
+        ],
+      },
+    ],
+    {
+      itemLinks: { get: () => null } as never,
+      categorySlugById: new Map([[CAT_PHONES_ID, 'smartphones']]),
+    }
+  );
+  assert.equal(
+    stringOfficialRadar.genuineDeals[0]?.merchantName,
+    'HOANGHA Seller o-s-hh'
+  );
+
+  // Activated marker past 300-char prefix must still be dropped in normalizeOfferRecord.
+  const longPrefixTitle = `${'Samsung Galaxy S25 Ultra 5G Chính Hãng '.repeat(9)}(kích t12)`;
+  assert.ok(longPrefixTitle.length > 300);
+  const longTitleRadar = computeCrossPlatformDealRadarFromData(
+    [
+      {
+        master: s25Master,
+        offers: [
+          {
+            ...makeOffer('o-long-act', 'shopee', 18_000_000, null, 0),
+            title: longPrefixTitle,
+          },
+          makeOffer('o-l-hh', 'hoangha', 23_990_000, null, 5),
+          makeOffer('o-l-cps', 'cellphones', 25_490_000, null, 5),
+        ],
+      },
+    ],
+    {
+      itemLinks: { get: () => null } as never,
+      categorySlugById: new Map([[CAT_PHONES_ID, 'smartphones']]),
+    }
+  );
+  assert.equal(longTitleRadar.totalOffersAnalyzed, 2);
+  assert.equal(
+    longTitleRadar.genuineDeals[0]?.merchantName,
+    'HOANGHA Seller o-l-hh'
+  );
+
+  // Schema.org JSON-LD and URL inspection fallback must exclude activated offers
+  // while preserving explicit shop matches on inspection.
+  const baseAct = makeOffer('o-jsonld-act', 'shopee', 18_000_000, null, 5);
+  const activatedOffer: MerchantOffer = {
+    ...baseAct,
+    title:
+      '(kích t12) Điện thoại Samsung Galaxy S25 Ultra 12/256GB - Hàng Chính Hãng',
+    merchant: {
+      ...baseAct.merchant,
+      id: 'merchant-tech-lab',
+      name: 'tech_lab',
+      is_official: false,
+    },
+  };
+  const baseNew = makeOffer('o-jsonld-new', 'hoangha', 23_990_000, null, 5);
+  const newOffer: MerchantOffer = {
+    ...baseNew,
+    title: 'Samsung Galaxy S25 Ultra 12GB/256GB Chính Hãng',
+    merchant: {
+      ...baseNew.merchant,
+      id: 'merchant-hoangha',
+      name: 'Hoàng Hà Mobile',
+      is_official: true,
+    },
+  };
+  const jsonLdOffers = sanitizeJsonLdOffers([activatedOffer, newOffer], true);
+  assert.equal(jsonLdOffers.length, 1);
+  assert.equal(jsonLdOffers[0]?.price, 23_990_000);
+
+  const genericInspect = selectOfferForUrlInspection(
+    [activatedOffer, newOffer],
+    null
+  );
+  assert.equal(genericInspect?.id, 'o-jsonld-new');
+  const explicitShopInspect = selectOfferForUrlInspection(
+    [activatedOffer, newOffer],
+    { id: 'merchant-tech-lab', platform_shop_id: 'merchant-tech-lab' }
+  );
+  assert.equal(explicitShopInspect?.id, 'o-jsonld-act');
+
+  // Watchlist best_offer and current_min_price must exclude activated listings.
+  const watchlistBest = selectBestOfferFromListings([activatedOffer, newOffer]);
+  assert.equal(watchlistBest.bestOffer?.id, 'o-jsonld-new');
+  assert.equal(watchlistBest.bestOffer?.price, 23_990_000);
+  const watchlistBounds = resolveWatchlistMasterPriceBounds(
+    { min_price: 18_000_000, max_price: 25_490_000 },
+    watchlistBest.bestOffer?.price,
+    1_000_000_000,
+    [activatedOffer, newOffer]
+  );
+  assert.equal(watchlistBounds.currentMinPrice, 23_990_000);
+  assert.equal(watchlistBounds.currentMaxPrice, 23_990_000);
+
+  // Combo-cart optimizer must not allocate an activated cheapest listing.
+  const secondItemOffer: MerchantOffer = {
+    ...makeOffer('o-combo-item2', 'hoangha', 1_200_000, null, 5),
+    title: 'Samsung Galaxy Buds3 Pro Chính Hãng',
+    merchant: {
+      ...baseNew.merchant,
+      id: 'merchant-hoangha',
+      name: 'Hoàng Hà Mobile',
+      is_official: true,
+    },
+  };
+  const comboResult = optimizeComboCart(
+    [
+      {
+        slug: 'samsung-galaxy-s25-ultra-256gb',
+        name: 'Samsung Galaxy S25 Ultra 256GB',
+        offers: [activatedOffer, newOffer],
+      },
+      {
+        slug: 'samsung-galaxy-buds3-pro',
+        name: 'Samsung Galaxy Buds3 Pro',
+        offers: [secondItemOffer],
+      },
+    ],
+    { minTrust: 0, maxStores: 2, officialOnly: false }
+  );
+  const comboPlan =
+    comboResult.multiStoreOptimal ?? comboResult.singleStoreBest;
+  const comboPhoneAlloc = comboPlan?.allocations.find(
+    (a) => a.itemSlug === 'samsung-galaxy-s25-ultra-256gb'
+  );
+  assert.equal(comboPhoneAlloc?.offerId, 'o-jsonld-new');
+  assert.equal(comboPhoneAlloc?.priceVnd, 23_990_000);
+
+  // Effective-price tier selection must exclude activated listings (even with
+  // "Hàng Chính Hãng" in the title) from both bestPlausibleOffer and bestOfficialVnaOffer.
+  const effSelection = selectEffectivePriceBaseOffers(
+    [activatedOffer, newOffer],
+    0
+  );
+  assert.equal(effSelection.bestPlausibleOffer?.offer.id, 'o-jsonld-new');
+  assert.equal(effSelection.bestPlausiblePriceVnd, 23_990_000);
+  assert.equal(effSelection.bestOfficialVnaOffer?.offer.id, 'o-jsonld-new');
+  assert.equal(effSelection.bestOfficialVnaPriceVnd, 23_990_000);
+
+  // Home HeroInspectPanel and /inspect best-price resolvers must exclude activated listings.
+  assert.equal(
+    resolveHeroInspectBestPriceVnd({
+      masterProduct: { min_price: 18_000_000, name: s25Master.name },
+      allOffers: [activatedOffer, newOffer],
+    }),
+    23_990_000
+  );
+  assert.equal(
+    resolveInspectMasterMinPriceVnd({
+      matchedOffer: activatedOffer,
+      allOffers: [activatedOffer, newOffer],
+      master: { min_price: 18_000_000 },
+    }),
+    23_990_000
+  );
+  assert.equal(
+    withPlausibleMinPrice({ min_price: 18_000_000 }, [activatedOffer, newOffer])
+      .min_price,
+    23_990_000
+  );
+
+  // Extension / inspect verdict must never label an explicitly inspected
+  // activated listing as genuine_deal, with or without a live observed price,
+  // and even when the live activated listing is not matched in the DB.
+  const extActivatedStored = evaluateExtensionPriceVerdict({
+    isAccessory: false,
+    accessoryReason: null,
+    isAmbiguousVariant: false,
+    observedPrice: 18_000_000,
+    observedOriginalPrice: null,
+    offers: [activatedOffer, newOffer],
+    observedOfferId: activatedOffer.id,
+    hasLiveObservedPrice: false,
+    priceHistory: null,
+  });
+  assert.equal(extActivatedStored.verdict, 'insufficient_data');
+  assert.equal(extActivatedStored.messageKey, 'non_new_listing');
+  const extActivatedLive = evaluateExtensionPriceVerdict({
+    isAccessory: false,
+    accessoryReason: null,
+    isAmbiguousVariant: false,
+    observedPrice: 17_900_000,
+    observedOriginalPrice: null,
+    offers: [activatedOffer, newOffer],
+    observedOfferId: activatedOffer.id,
+    hasLiveObservedPrice: true,
+    priceHistory: null,
+  });
+  assert.equal(extActivatedLive.verdict, 'insufficient_data');
+  assert.equal(extActivatedLive.messageKey, 'non_new_listing');
+  const extActivatedUnmatched = evaluateExtensionPriceVerdict({
+    isAccessory: false,
+    accessoryReason: null,
+    isAmbiguousVariant: false,
+    observedPrice: 18_000_000,
+    observedOriginalPrice: null,
+    offers: [newOffer],
+    observedOfferId: null,
+    observedTitle:
+      '(kích t12) Điện thoại Samsung Galaxy S25 Ultra 12/256GB - Hàng Chính Hãng',
+    hasLiveObservedPrice: true,
+    priceHistory: null,
+  });
+  assert.equal(extActivatedUnmatched.verdict, 'insufficient_data');
+  assert.equal(extActivatedUnmatched.messageKey, 'non_new_listing');
+  assert.deepEqual(extActivatedUnmatched.messageParams, {
+    effectivePrice: 18_000_000,
+    marketMedianPrice: 23_990_000,
+  });
+  // An activated listing with an inflated strikethrough price >= 98% of the
+  // new-unit median must still report non_new_listing (not fake_discount).
+  const extActivatedFakeSale = evaluateExtensionPriceVerdict({
+    isAccessory: false,
+    accessoryReason: null,
+    isAmbiguousVariant: false,
+    observedPrice: 24_200_000,
+    observedOriginalPrice: 32_000_000,
+    offers: [newOffer],
+    observedOfferId: null,
+    observedTitle:
+      '(kích t12) Điện thoại Samsung Galaxy S25 Ultra 12/256GB - Hàng Chính Hãng',
+    hasLiveObservedPrice: true,
+    priceHistory: null,
+  });
+  assert.equal(extActivatedFakeSale.verdict, 'insufficient_data');
+  assert.equal(extActivatedFakeSale.messageKey, 'non_new_listing');
+
+  const clientEstablishedRes = await getCrossPlatformDealRadar(
+    { limit: 10 },
+    { client: buildClientForEvidence(1_500, 5) }
+  );
+  assert.equal(
+    clientEstablishedRes.genuineDeals[0]?.merchantName,
+    'Client Shopee Seller',
+    'client-backed Deal Radar must admit established 1500-follower 5-rating seller'
+  );
+  assert.equal(
+    clientEstablishedRes.priceSpreadLeaders[0]?.cheapestMerchantName,
+    'Client Shopee Seller'
+  );
 });

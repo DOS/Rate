@@ -5,7 +5,11 @@ import {
   isOfferImplausiblyLowAgainstInStock,
   normalizeOfferId,
 } from '@repo/shared-data/rules';
-import { isOfferCurrent, type OfferAvailability } from './product-market-stats';
+import {
+  isOfferCurrent,
+  isOfferNonNew,
+  type OfferAvailability,
+} from './product-market-stats';
 import { resolveMerchantPricingRisk } from './merchant-pricing-risk';
 import {
   appendItem,
@@ -990,7 +994,12 @@ export function optimizeComboCart(
               ? sanitizeSnapshotString(rawObservedAt, 64)
               : null,
         };
-        if (!isOfferCurrent(plausibilitySnapshot)) return;
+        if (
+          !isOfferCurrent(plausibilitySnapshot) ||
+          isOfferNonNew(plausibilitySnapshot)
+        ) {
+          return;
+        }
 
         appendItem(inStockEntries, {
           rawOffer,

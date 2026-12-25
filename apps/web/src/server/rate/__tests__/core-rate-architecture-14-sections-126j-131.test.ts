@@ -180,8 +180,9 @@ async function runPart14() {
           ['o2', 35, null],
         ]
       );
-      // A scored seller gets no follower count from the extra read (#685).
-      assert.equal(offers[0]?.merchant.follower_count, 0);
+      // Follower counts are plumbed for ALL trust-view sellers (including scored sellers, #4818).
+      assert.equal(offers[0]?.merchant.follower_count, 900);
+      assert.equal(offers[1]?.merchant.follower_count, 450);
     }
     // Without threat_source every view 0 would read as missing (#1099).
     assert.ok(viewSelects1108.length > 0);

@@ -3990,6 +3990,7 @@ function buildBaseRateOpenApiSpec(
                               'accessory_price_floor',
                               'ambiguous_variant',
                               'implausibly_low',
+                              'non_new_listing',
                               'insufficient_history',
                               'fake_discount',
                               'genuine_deal',

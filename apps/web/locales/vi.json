@@ -1671,6 +1671,8 @@
     "limitedPriceHistoryExplain": "Chưa đủ mốc lịch sử giá để kết luận mức giảm.",
     "implausiblyLowBadge": "Giá thấp bất thường",
     "implausiblyLowTitle": "Rẻ hơn nhiều so với mọi nơi bán khác: có thể là hàng giả, phụ kiện hoặc tin câu khách. Hãy kiểm tra kỹ gian hàng trước khi mua.",
+    "nonNewListingBadge": "Máy đã kích hoạt / Không phải máy mới",
+    "nonNewListingExplain": "Tin bán này có dấu hiệu máy đã kích hoạt hoặc không phải máy mới, nên không so sánh trực tiếp với đáy giá máy mới.",
     "statFloor30dLabel": "Đáy 30 ngày",
     "statHistoricalLowLabel": "Thấp nhất lịch sử",
     "statHistoricalHighLabel": "Cao nhất lịch sử",

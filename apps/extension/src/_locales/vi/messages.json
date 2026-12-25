@@ -763,6 +763,20 @@
       }
     }
   },
+  "verdictLabel_non_new_listing": {
+    "message": "Máy đã kích hoạt / Không phải máy mới"
+  },
+  "verdictExplanation_non_new_listing": {
+    "message": "Tin bán này có dấu hiệu máy đã kích hoạt hoặc không phải máy mới ($CURRENT$), nên không so sánh trực tiếp với đáy giá máy mới (trung vị máy mới: $MEDIAN$).",
+    "placeholders": {
+      "current": {
+        "content": "$1"
+      },
+      "median": {
+        "content": "$2"
+      }
+    }
+  },
   "verdictLabel_insufficient_history": {
     "message": "Chưa đủ lịch sử giá"
   },

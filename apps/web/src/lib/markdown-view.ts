@@ -23,7 +23,12 @@ import {
   formatProductDisplayTitle,
   localizedDealProductName,
 } from '@/lib/product-display-title';
-import { isOfferCurrent } from '@/lib/product-market-stats';
+import {
+  freshMarketStats,
+  isOfferCurrent,
+  isOfferNonNew,
+  productMarketStats,
+} from '@/lib/product-market-stats';
 import type { ItemCatalogRow } from '@/lib/item-directory';
 import {
   isUnsafeCatalogSlugKey,
@@ -2723,7 +2728,9 @@ export function renderProductMarkdown(
     input.offers,
     Number.MAX_SAFE_INTEGER
   );
-  const currentOffers = denseOffers.filter((o) => isOfferCurrent(o));
+  const currentOffers = denseOffers.filter(
+    (o) => isOfferCurrent(o) && !isOfferNonNew(o)
+  );
   const safeOffers = plausibleOffers(currentOffers).filter(
     (o) => Number.isFinite(o.price_current) && o.price_current > 0
   );
@@ -2915,14 +2922,18 @@ export function renderProductMarkdown(
 
   if (showPriceTruthSection) {
     lines.push('## Price Truth & Verified Offers', '');
+    const freshStats = freshMarketStats(
+      productMarketStats(product),
+      denseOffers
+    );
     const floorPrice =
       sortedOffers[0]?.price_current ??
-      (Number(product.min_price) > 0 ? Number(product.min_price) : null);
+      (freshStats.minPrice > 0 ? freshStats.minPrice : null);
     const ceilingPrice =
       sortedOffers.length > 0
         ? sortedOffers[sortedOffers.length - 1]!.price_current
-        : Number(product.max_price) > 0
-          ? Number(product.max_price)
+        : freshStats.maxPrice > 0
+          ? freshStats.maxPrice
           : null;
 
     if (floorPrice !== null) {

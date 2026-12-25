@@ -446,7 +446,8 @@ export async function GET(request: NextRequest) {
         resolveWatchlistMasterPriceBounds(
           master,
           bestOffer?.price,
-          MAX_VALID_VND_PRICE
+          MAX_VALID_VND_PRICE,
+          offers
         );
       const currentMinPrice = normalizeZero(rawMinPrice);
       const currentMaxPrice = normalizeZero(rawMaxPrice);
@@ -731,7 +732,8 @@ export async function POST(request: NextRequest) {
     const { currentMinPrice: rawMinPrice } = resolveWatchlistMasterPriceBounds(
       masterProduct,
       bestOffer?.price,
-      MAX_VALID_VND_PRICE
+      MAX_VALID_VND_PRICE,
+      offers
     );
     const currentMinPrice = normalizeZero(rawMinPrice);
     const isReached =

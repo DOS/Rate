@@ -110,7 +110,13 @@ import {
   defaultCategoryWeights,
   resolveCategoryPreset,
 } from '@/lib/use-case-weights';
-import { isOfferCurrent, isOfferUnavailable } from '@/lib/product-market-stats';
+import {
+  freshMarketStats,
+  isOfferCurrent,
+  isOfferNonNew,
+  isOfferUnavailable,
+  productMarketStats,
+} from '@/lib/product-market-stats';
 import {
   normalizePriceCurrency,
   sanitizeCurrencyPriceValue,
@@ -6479,7 +6485,8 @@ function getPlausibleInStockMerchantOffers(offers: readonly MerchantOffer[]): {
           ) as MerchantOffer['availability'],
           platform: safeStringOrNull(safeGetOwn(o, 'platform')),
           observed_at: crawlObservedAt,
-        })
+        }) ||
+        isOfferNonNew(o)
       ) {
         continue;
       }
@@ -9630,9 +9637,13 @@ async function executeCalculateEffectivePrice(
     getMasterProductHref(product)
   );
 
+  const fallbackBasePriceVnd =
+    mmPin || specPin
+      ? 0
+      : freshMarketStats(productMarketStats(product), publicOffers).minPrice;
   const selection = selectEffectivePriceBaseOffers(
     publicOffers,
-    mmPin || specPin ? 0 : (product.min_price ?? 0)
+    fallbackBasePriceVnd
   );
   if (selection.bestPlausiblePriceVnd <= 0) {
     return buildToolCallResult(

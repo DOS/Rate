@@ -16,7 +16,11 @@ import {
   type ProductOrigin,
   type SellerChannel,
 } from '@repo/shared-data/rules';
-import { isOfferCurrent, type OfferAvailability } from './product-market-stats';
+import {
+  isOfferCurrent,
+  isOfferNonNew,
+  type OfferAvailability,
+} from './product-market-stats';
 import {
   appendItem,
   isPlainOrDelegatedRecord,
@@ -652,7 +656,10 @@ function normalizeOfferEntry<T extends EffectivePriceOfferCandidate>(
     observed_at: plausibilityObservedAt,
   };
 
-  if (!isOfferCurrent(plausibilitySnapshot)) {
+  if (
+    !isOfferCurrent(plausibilitySnapshot) ||
+    isOfferNonNew(plausibilitySnapshot)
+  ) {
     return null;
   }
 
