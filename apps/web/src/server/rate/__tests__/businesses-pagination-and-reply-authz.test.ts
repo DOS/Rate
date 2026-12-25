@@ -392,8 +392,129 @@ describe('businesses.ts PostgREST pagination & review-reply authz (DOS/Rate#4854
     assert.equal(listingAuthTrace.limit, 1);
     assert.equal(
       listingAuthTrace.orExpr,
-      `item_id.eq.${ITEM_TARGET_ID},master_product_id.eq.${PRODUCT_ID},merchant_id.eq.${MERCHANT_TARGET_ID}`
+      `item_id.eq.${ITEM_TARGET_ID},master_product_id.eq.${CLUSTER_TARGET_ID},merchant_id.eq.${MERCHANT_TARGET_ID}`
     );
+  });
+
+  it('replyToBusinessReview matches business_listings.master_product_id against products.cluster_id and never offer product_id', async () => {
+    // 1. Listing linked only via master_product_id = CLUSTER_TARGET_ID authorizes reply
+    const clusterMatchMock = createPostgrestCappedClient({
+      tables: {
+        reviews: [
+          {
+            id: REVIEW_ID,
+            item_id: null,
+            product_id: PRODUCT_ID,
+            seller_reply: null,
+            seller_reply_at: null,
+          },
+        ],
+        products: [
+          {
+            id: PRODUCT_ID,
+            item_id: null,
+            merchant_id: null,
+            cluster_id: CLUSTER_TARGET_ID,
+          },
+        ],
+        business_members: [
+          {
+            business_id: BIZ_A_ID,
+            user_id: USER_ID,
+            role: 'owner',
+            status: 'active',
+          },
+        ],
+        businesses: [
+          makeVerifiedBusinessRow(BIZ_A_ID, 'cluster-biz', 'Cluster Biz'),
+        ],
+        business_listings: [
+          {
+            id: makeUuid('10000003', 1),
+            business_id: BIZ_A_ID,
+            item_id: null,
+            master_product_id: CLUSTER_TARGET_ID,
+            merchant_id: null,
+            status: 'approved',
+          },
+        ],
+      },
+    });
+    setBusinessesTestOverrides({ revalidateTag: () => {} });
+
+    const okRes = await replyToBusinessReview(
+      clusterMatchMock.client,
+      USER_ID,
+      REVIEW_ID,
+      {
+        business_id: BIZ_A_ID,
+        seller_reply: 'Official brand reply matched via master cluster ID.',
+      }
+    );
+    assert.equal(okRes.ok, true);
+    const okTrace = clusterMatchMock.traces.find(
+      (t) => t.table === 'business_listings'
+    );
+    assert.equal(okTrace?.orExpr, `master_product_id.eq.${CLUSTER_TARGET_ID}`);
+
+    // 2. Listing holding the offer product_id in master_product_id must NOT match
+    const offerIdMismatchMock = createPostgrestCappedClient({
+      tables: {
+        reviews: [
+          {
+            id: REVIEW_ID,
+            item_id: null,
+            product_id: PRODUCT_ID,
+            seller_reply: null,
+            seller_reply_at: null,
+          },
+        ],
+        products: [
+          {
+            id: PRODUCT_ID,
+            item_id: null,
+            merchant_id: null,
+            cluster_id: CLUSTER_TARGET_ID,
+          },
+        ],
+        business_members: [
+          {
+            business_id: BIZ_A_ID,
+            user_id: USER_ID,
+            role: 'owner',
+            status: 'active',
+          },
+        ],
+        businesses: [
+          makeVerifiedBusinessRow(BIZ_A_ID, 'cluster-biz', 'Cluster Biz'),
+        ],
+        business_listings: [
+          {
+            id: makeUuid('10000003', 2),
+            business_id: BIZ_A_ID,
+            item_id: null,
+            master_product_id: PRODUCT_ID,
+            merchant_id: null,
+            status: 'approved',
+          },
+        ],
+      },
+    });
+
+    const forbiddenRes = await replyToBusinessReview(
+      offerIdMismatchMock.client,
+      USER_ID,
+      REVIEW_ID,
+      {
+        business_id: BIZ_A_ID,
+        seller_reply: 'Must not match raw offer product_id.',
+      }
+    );
+    assert.equal(forbiddenRes.ok, false);
+    if (!forbiddenRes.ok) {
+      assert.equal(forbiddenRes.status, 403);
+      assert.equal(forbiddenRes.code, 'REVIEW_REPLY_FORBIDDEN');
+    }
   });
 
   it('replyToBusinessReview skips business_listings .or() query safely when review target IDs are empty or invalid non-UUIDs', async () => {
@@ -725,12 +846,161 @@ describe('businesses.ts PostgREST pagination & review-reply authz (DOS/Rate#4854
       assert.deepEqual(trace.orders, [{ col: 'id', ascending: true }]);
     }
 
-    // Enrichment lookup must also stay bounded to the 50-item inbox slice
+    // Enrichment lookup must only fetch distinct item_ids present in returned top reviews
     const itemsTrace = traces.find((t) => t.table === 'items');
     assert.ok(itemsTrace);
     const inIdFilter = itemsTrace.inFilters.find((f) => f.col === 'id');
     assert.ok(inIdFilter);
-    assert.equal(inIdFilter.vals.length, 50);
+    assert.deepEqual(inIdFilter.vals, [ITEM_TARGET_ID]);
+  });
+
+  it('getOwnerBusinessWorkspace queries reviews across all >50 verified items in chunks and enriches only matched top-40 items', async () => {
+    const listings: Array<Record<string, unknown>> = [];
+    const items: Array<Record<string, unknown>> = [];
+    const reviews: Array<Record<string, unknown>> = [];
+
+    // 75 verified linked items ordered by listing id ASC
+    for (let i = 1; i <= 75; i += 1) {
+      const itemId = makeUuid('51000001', i);
+      listings.push({
+        id: makeUuid('41000001', i),
+        business_id: BIZ_A_ID,
+        item_id: itemId,
+        title: `Linked Item ${i}`,
+        status: 'approved',
+      });
+      items.push({
+        id: itemId,
+        slug: `linked-item-${i}`,
+        name: `Linked Item ${i}`,
+        entity_type: 'product',
+        category_id: CAT_ID,
+        thumbnail: null,
+        average_rating: 4.5,
+        user_rating_weighted: 4.5,
+        authentic_review_count: 5,
+        total_reviews: 5,
+        min_price: null,
+      });
+    }
+
+    // 45 older reviews on items #1..#45 (chunk 1)
+    for (let i = 1; i <= 45; i += 1) {
+      const day = String(1 + Math.floor((i - 1) / 2)).padStart(2, '0');
+      const hour = String((i - 1) % 24).padStart(2, '0');
+      reviews.push({
+        id: makeUuid('71000001', i),
+        item_id: makeUuid('51000001', i),
+        author_name: `Buyer ${i}`,
+        rating_star: 4,
+        comment: `Older review ${i}`,
+        seller_reply: null,
+        seller_reply_at: null,
+        created_at: `2026-11-${day}T${hour}:00:00.000Z`,
+      });
+    }
+
+    // Newest review sits on item #55 (chunk 2, beyond the first 50 UUIDs)
+    const item55Id = makeUuid('51000001', 55);
+    const newestReviewId = makeUuid('71000099', 55);
+    reviews.push({
+      id: newestReviewId,
+      item_id: item55Id,
+      author_name: 'Newest Buyer On Item 55',
+      rating_star: 5,
+      comment: 'Brand new review on item #55.',
+      seller_reply: null,
+      seller_reply_at: null,
+      created_at: '2026-12-25T09:00:00.000Z',
+    });
+
+    const { client, traces } = createPostgrestCappedClient({
+      tables: {
+        business_members: [
+          {
+            business_id: BIZ_A_ID,
+            user_id: USER_ID,
+            role: 'owner',
+            status: 'active',
+          },
+        ],
+        businesses: [
+          makeVerifiedBusinessRow(BIZ_A_ID, 'multi-chunk-biz', 'Multi Chunk'),
+        ],
+        business_listings: listings,
+        business_claims: [],
+        items,
+        categories: [{ id: CAT_ID, slug: 'smartphones' }],
+        reviews,
+      },
+    });
+
+    const result = await getOwnerBusinessWorkspace(client, USER_ID);
+    assert.equal(result.ok, true);
+    if (result.ok) {
+      assert.equal(result.reviews.length, 40);
+      assert.equal(
+        result.reviews[0]?.id,
+        newestReviewId,
+        'newest review on item #55 must appear at the top of the owner inbox'
+      );
+      assert.equal(result.reviews[0]?.item_id, item55Id);
+      assert.equal(result.reviews[0]?.item_name, 'Linked Item 55');
+      assert.equal(
+        result.reviews[0]?.public_href,
+        '/smartphones/linked-item-55'
+      );
+    }
+
+    // Reviews queried in 2 bounded chunks (50 + 25)
+    const reviewTraces = traces.filter((t) => t.table === 'reviews');
+    assert.equal(reviewTraces.length, 2);
+    assert.deepEqual(
+      reviewTraces.map(
+        (t) => t.inFilters.find((f) => f.col === 'item_id')?.vals.length
+      ),
+      [50, 25]
+    );
+
+    // Only the distinct item_ids present in the returned top 40 reviews are enriched
+    const itemsTrace = traces.find((t) => t.table === 'items');
+    assert.ok(itemsTrace);
+    const enrichedIds =
+      itemsTrace.inFilters.find((f) => f.col === 'id')?.vals ?? [];
+    assert.equal(enrichedIds.length, 40);
+    assert.ok(enrichedIds.includes(item55Id));
+  });
+
+  it('getOwnerBusinessWorkspace fails closed with 503 BUSINESS_LISTINGS_TRUNCATED when hitting the pagination cap', async () => {
+    const { client, traces } = createPostgrestCappedClient({
+      tables: {
+        business_members: [
+          {
+            business_id: BIZ_A_ID,
+            user_id: USER_ID,
+            role: 'owner',
+            status: 'active',
+          },
+        ],
+        businesses: [
+          makeVerifiedBusinessRow(BIZ_A_ID, 'owner-cap-biz', 'Owner Cap'),
+        ],
+        business_listings: [],
+      },
+      infiniteFullListingPages: true,
+    });
+
+    const res = await getOwnerBusinessWorkspace(client, USER_ID);
+    assert.equal(res.ok, false);
+    if (!res.ok) {
+      assert.equal(res.status, 503);
+      assert.equal(res.code, 'BUSINESS_LISTINGS_TRUNCATED');
+    }
+    assert.equal(
+      traces.filter((t) => t.table === 'business_listings').length,
+      100,
+      'owner listing pagination must stop at the 100-page cap'
+    );
   });
 
   it('getOwnerBusinessWorkspace propagates paginated business_listings errors cleanly', async () => {
