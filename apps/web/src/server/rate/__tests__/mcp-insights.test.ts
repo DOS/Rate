@@ -20,6 +20,7 @@ import {
   type McpDataReaders,
 } from '../mcp';
 import {
+  buildOffersWindowCacheFingerprint,
   buildReviewHighlightsCacheTags,
   computePriceHistoryWindowSummary,
   computeReviewAuthenticityScore,
@@ -3848,6 +3849,110 @@ async function testOfferFreshnessUsesSnapshotReferenceClock(): Promise<void> {
   }
 }
 
+function testOffersWindowCacheFingerprintHardening(): void {
+  assert.equal(buildOffersWindowCacheFingerprint([]), 'offers:0');
+
+  const baseOffer = makeOffer({
+    id: 'off-fp-1',
+    master_product_id: 'mp-fp-1',
+    merchant_id: 'merchant-fp-1',
+    platform: 'tgdd',
+    title: 'Apple iPhone 16 Pro 256GB Chinh Hang VN/A',
+    price_current: 28_990_000,
+    price_original: null,
+    availability: 'in_stock',
+    price_observed_at: FIXED_NOW_ISO,
+    merchant: {
+      id: 'merchant-fp-1',
+      name: 'The Gioi Di Dong',
+      platform: 'tgdd',
+      is_official: true,
+      rating_star: 4.9,
+      follower_count: 10_000,
+      location: 'Ho Chi Minh',
+      risk_score: 4,
+      dosafe_risk_score: 4,
+      review_risk_score: 4,
+      review_risk_breakdown: null,
+      bait_price_warning: false,
+    },
+  });
+
+  const baseFp = buildOffersWindowCacheFingerprint([baseOffer]);
+  assert.match(baseFp, /^offers:1:[0-9a-f]{16}$/);
+
+  // Another new-unit title keeps the same fingerprint
+  const otherNewTitleOffer = {
+    ...baseOffer,
+    title: 'iPhone 16 Pro 256GB - Hang Chinh Hang Moi 100%',
+  };
+  assert.equal(
+    buildOffersWindowCacheFingerprint([otherNewTitleOffer]),
+    baseFp,
+    'fingerprint must remain stable across equivalent new-unit titles'
+  );
+
+  // Flipping title to an activated/non-new listing invalidates the fingerprint
+  const nonNewTitleOffer = {
+    ...baseOffer,
+    title: '(kích t12) Apple iPhone 16 Pro 256GB Chinh Hang',
+  };
+  const nonNewFp = buildOffersWindowCacheFingerprint([nonNewTitleOffer]);
+  assert.notEqual(
+    nonNewFp,
+    baseFp,
+    'fingerprint must change when an offer title becomes non-new/activated'
+  );
+
+  // Toggling merchant.bait_price_warning invalidates the fingerprint
+  const baitOffer = {
+    ...baseOffer,
+    merchant: {
+      ...baseOffer.merchant!,
+      bait_price_warning: true,
+    },
+  };
+  const baitFp = buildOffersWindowCacheFingerprint([baitOffer]);
+  assert.notEqual(
+    baitFp,
+    baseFp,
+    'fingerprint must change when merchant.bait_price_warning toggles'
+  );
+
+  // Setting or changing price_original invalidates the fingerprint
+  const withOriginalOffer = {
+    ...baseOffer,
+    price_original: 31_990_000,
+  };
+  const withHigherOriginalOffer = {
+    ...baseOffer,
+    price_original: 33_990_000,
+  };
+  const origFp1 = buildOffersWindowCacheFingerprint([withOriginalOffer]);
+  const origFp2 = buildOffersWindowCacheFingerprint([withHigherOriginalOffer]);
+  assert.notEqual(
+    origFp1,
+    baseFp,
+    'fingerprint must change when price_original is populated'
+  );
+  assert.notEqual(
+    origFp2,
+    origFp1,
+    'fingerprint must change when price_original changes value'
+  );
+
+  // Null/missing merchant object stays safe and matches bait_price_warning=false
+  const noMerchantOffer = {
+    ...baseOffer,
+    merchant: undefined,
+  } as unknown as MerchantOffer;
+  assert.equal(
+    buildOffersWindowCacheFingerprint([noMerchantOffer]),
+    baseFp,
+    'missing merchant object must default bait_price_warning to 0 safely'
+  );
+}
+
 async function main(): Promise<void> {
   await testPriceHistoryWindowMathAndSignals();
   await testGetPriceHistorySummaryEndToEnd();
@@ -3858,6 +3963,7 @@ async function main(): Promise<void> {
   await testWave58bPrePromoteHardening();
   await testIssue4226HardeningFixes();
   await testOfferFreshnessUsesSnapshotReferenceClock();
+  testOffersWindowCacheFingerprintHardening();
   console.log('✅ MCP insights unit tests passed');
 }
 

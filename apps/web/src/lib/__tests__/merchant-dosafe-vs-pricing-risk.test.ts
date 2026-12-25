@@ -2779,6 +2779,80 @@ describe('DOS/Rate#4817: Strict DOSafe provenance gate vs separate Rate Pricing 
       globalThis.fetch = originalFetch;
     }
 
+    // (f2) Multi-chunk (>200 merchant IDs) bait summary lookup short-circuits
+    // immediately after the first PGRST202 missing-RPC error instead of firing
+    // doomed RPCs for every remaining chunk (DOS/Rate#4842).
+    const manyMerchantIds = Array.from(
+      { length: 450 },
+      (_, idx) => `00000000-0000-4000-8000-${String(idx + 1).padStart(12, '0')}`
+    );
+    let missingRpcCalls = 0;
+    globalThis.fetch = (async () => {
+      missingRpcCalls += 1;
+      return new Response(
+        JSON.stringify({
+          code: 'PGRST202',
+          message: 'Could not find the function',
+        }),
+        { status: 404, headers: { 'content-type': 'application/json' } }
+      );
+    }) as typeof fetch;
+    try {
+      const softMap = await fetchMerchantBaitReportSummaries(manyMerchantIds);
+      assert.equal(softMap.size, 0);
+      assert.equal(
+        missingRpcCalls,
+        1,
+        'multi-chunk fetchMerchantBaitReportSummaries must stop after 1 RPC attempt on PGRST202'
+      );
+
+      missingRpcCalls = 0;
+      const closedMap = await fetchMerchantBaitReportSummaries(
+        manyMerchantIds,
+        { failClosed: true }
+      );
+      assert.equal(closedMap.size, 0);
+      assert.equal(
+        missingRpcCalls,
+        1,
+        'failClosed multi-chunk fetchMerchantBaitReportSummaries must also stop after 1 RPC attempt on PGRST202'
+      );
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+
+    // Positive control: healthy multi-chunk RPC fetches all 3 chunks (200 + 200 + 50).
+    let healthyRpcCalls = 0;
+    globalThis.fetch = (async () => {
+      healthyRpcCalls += 1;
+      const sampleId = manyMerchantIds[(healthyRpcCalls - 1) * 200]!;
+      return new Response(
+        JSON.stringify([
+          {
+            merchant_id: sampleId,
+            unique_reporters_90d: 3,
+            messaged_oos_reporters_90d: 2,
+            quoted_higher_reporters_90d: 1,
+            bait_switch_reporters_90d: 0,
+            total_reports_90d: 4,
+            last_reported_at: '2026-12-20T00:00:00.000Z',
+          },
+        ]),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      );
+    }) as typeof fetch;
+    try {
+      const mergedMap = await fetchMerchantBaitReportSummaries(manyMerchantIds);
+      assert.equal(
+        healthyRpcCalls,
+        3,
+        'healthy 450-ID batch must still issue all 3 chunked RPC calls'
+      );
+      assert.equal(mergedMap.size, 3);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+
     // (g) getMerchantProfileBase also fails closed when get_merchant_bait_report_summary
     // returns 5xx (so Data Cache never stores a degraded profile missing community bait warnings).
     globalThis.fetch = (async (input: string | URL | Request) => {

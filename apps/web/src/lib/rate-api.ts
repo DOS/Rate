@@ -2497,7 +2497,7 @@ export async function fetchMerchantBaitReportSummaries(
             : null;
         const errCode = typeof errObj?.code === 'string' ? errObj.code : '';
         if (BAIT_SUMMARY_MISSING_RPC_CODES.has(errCode)) {
-          continue;
+          break;
         }
         if (failClosed) {
           throw new RateDataUnavailableError(
