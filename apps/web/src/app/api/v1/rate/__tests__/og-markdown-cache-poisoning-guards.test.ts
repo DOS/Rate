@@ -336,7 +336,9 @@ const CHAIN_ROW: Record<string, unknown> = {
 
 let failReviewFlags = false;
 let failCategories = false;
+let failCategoriesSlugMapOnly = false;
 let failItemLinks = false;
+let missingItemLinksSchema = false;
 let failReviewAnalysis = false;
 let failExpertCitations = false;
 let failPriceHistory = false;
@@ -359,7 +361,9 @@ let getReviewRequests: typeof import('../requests/route').GET;
 function resetFailureFlags() {
   failReviewFlags = false;
   failCategories = false;
+  failCategoriesSlugMapOnly = false;
   failItemLinks = false;
+  missingItemLinksSchema = false;
   failReviewAnalysis = false;
   failExpertCitations = false;
   failPriceHistory = false;
@@ -426,7 +430,14 @@ describe('CDN & ISR cache-poisoning guards (DOS/Rate#4882)', () => {
       }
 
       if (parsed.pathname === '/rest/v1/categories') {
-        if (failCategories) {
+        const selectParam = (parsed.searchParams.get('select') ?? '').replace(
+          /\s+/g,
+          ''
+        );
+        if (
+          failCategories ||
+          (failCategoriesSlugMapOnly && selectParam === 'id,slug')
+        ) {
           return jsonRes(500, {
             code: '57014',
             message: 'categories timeout',
@@ -448,6 +459,15 @@ describe('CDN & ISR cache-poisoning guards (DOS/Rate#4882)', () => {
 
       if (parsed.pathname === '/rest/v1/master_products') {
         const selectParam = parsed.searchParams.get('select') ?? '';
+        if (
+          missingItemLinksSchema &&
+          selectParam.replace(/\s+/g, '') === 'id,item_id'
+        ) {
+          return jsonRes(404, {
+            code: 'PGRST205',
+            message: 'Could not find the table in schema cache',
+          });
+        }
         if (failItemLinks && selectParam.replace(/\s+/g, '') === 'id,item_id') {
           return jsonRes(500, {
             code: '57014',
@@ -857,6 +877,83 @@ describe('CDN & ISR cache-poisoning guards (DOS/Rate#4882)', () => {
       assert.equal(degradedRes.headers.get('cache-control'), 'no-store');
       failCategories = false;
     });
+
+    it('deals OG keeps public s-maxage when healthy or missing items schema, emits no-store when deal radar degrades, and stays backwards-compatible with plain custom resolveDeals (DOS/Rate#4908)', async () => {
+      const dealsUrl = 'https://rate.vn/api/v1/rate/og?type=deals&locale=en';
+      const healthyRes = await handleOgTruthCardRequest(
+        new NextRequest(dealsUrl)
+      );
+      assert.equal(healthyRes.status, 200);
+      assert.equal(healthyRes.headers.get('content-type'), 'image/png');
+      assert.equal(
+        healthyRes.headers.get('cache-control'),
+        OG_TRUTH_CARD_CACHE_CONTROL
+      );
+
+      failCategories = true;
+      const categoriesDegradedRes = await handleOgTruthCardRequest(
+        new NextRequest(dealsUrl)
+      );
+      assert.equal(categoriesDegradedRes.status, 200);
+      assert.equal(
+        categoriesDegradedRes.headers.get('content-type'),
+        'image/png'
+      );
+      assert.equal(
+        categoriesDegradedRes.headers.get('cache-control'),
+        'no-store'
+      );
+      failCategories = false;
+
+      failItemLinks = true;
+      const itemLinksDegradedRes = await handleOgTruthCardRequest(
+        new NextRequest(dealsUrl)
+      );
+      assert.equal(itemLinksDegradedRes.status, 200);
+      assert.equal(
+        itemLinksDegradedRes.headers.get('content-type'),
+        'image/png'
+      );
+      assert.equal(
+        itemLinksDegradedRes.headers.get('cache-control'),
+        'no-store'
+      );
+      failItemLinks = false;
+
+      missingItemLinksSchema = true;
+      const missingSchemaRes = await handleOgTruthCardRequest(
+        new NextRequest(dealsUrl)
+      );
+      assert.equal(missingSchemaRes.status, 200);
+      assert.equal(
+        missingSchemaRes.headers.get('cache-control'),
+        OG_TRUTH_CARD_CACHE_CONTROL
+      );
+      missingItemLinksSchema = false;
+
+      // Custom resolver returning plain DealsTruthCardData keeps public s-maxage.
+      const customPlainRes = await handleOgTruthCardRequest(
+        new NextRequest(dealsUrl),
+        {
+          resolveProduct: async () => null,
+          resolveVersus: async () => null,
+          resolveDeals: async () => ({
+            type: 'deals',
+            genuineDealCount: 1,
+            fakeSaleTrapCount: 0,
+            totalOffersAnalyzed: 5,
+            totalClustersAnalyzed: 2,
+            topDeals: [],
+          }),
+          rateLimiter: makeFreshLimiter(),
+        }
+      );
+      assert.equal(customPlainRes.status, 200);
+      assert.equal(
+        customPlainRes.headers.get('cache-control'),
+        OG_TRUTH_CARD_CACHE_CONTROL
+      );
+    });
   });
 
   describe('GET /api/v1/rate/markdown businesses views', () => {
@@ -1155,6 +1252,90 @@ describe('CDN & ISR cache-poisoning guards (DOS/Rate#4882)', () => {
         'no-store'
       );
       failPriceHistory = false;
+    });
+
+    it('/ and /deals preserve public s-maxage when healthy or missing items schema and emit no-store when deal radar degrades (DOS/Rate#4908)', async () => {
+      const dealsUrl =
+        'https://rate.vn/api/v1/rate/markdown?path=/deals&locale=en';
+      const homeUrl = 'https://rate.vn/api/v1/rate/markdown?path=/&locale=en';
+
+      const healthyDealsRes = await getMarkdown(new NextRequest(dealsUrl));
+      assert.equal(healthyDealsRes.status, 200);
+      assert.equal(
+        healthyDealsRes.headers.get('cache-control'),
+        HEALTHY_MARKDOWN_CACHE_CONTROL
+      );
+
+      failCategories = true;
+      const dealsCategoryDegradedRes = await getMarkdown(
+        new NextRequest(dealsUrl)
+      );
+      assert.equal(dealsCategoryDegradedRes.status, 200);
+      assert.equal(
+        dealsCategoryDegradedRes.headers.get('cache-control'),
+        'no-store'
+      );
+      failCategories = false;
+
+      failItemLinks = true;
+      const dealsItemLinksDegradedRes = await getMarkdown(
+        new NextRequest(dealsUrl)
+      );
+      assert.equal(dealsItemLinksDegradedRes.status, 200);
+      assert.equal(
+        dealsItemLinksDegradedRes.headers.get('cache-control'),
+        'no-store'
+      );
+      failItemLinks = false;
+
+      missingItemLinksSchema = true;
+      const dealsMissingSchemaRes = await getMarkdown(
+        new NextRequest(dealsUrl)
+      );
+      assert.equal(dealsMissingSchemaRes.status, 200);
+      assert.equal(
+        dealsMissingSchemaRes.headers.get('cache-control'),
+        HEALTHY_MARKDOWN_CACHE_CONTROL
+      );
+      missingItemLinksSchema = false;
+
+      const healthyHomeRes = await getMarkdown(new NextRequest(homeUrl));
+      assert.equal(healthyHomeRes.status, 200);
+      assert.equal(
+        healthyHomeRes.headers.get('cache-control'),
+        HEALTHY_MARKDOWN_CACHE_CONTROL
+      );
+
+      failCategoriesSlugMapOnly = true;
+      const homeCategoryDegradedRes = await getMarkdown(
+        new NextRequest(homeUrl)
+      );
+      assert.equal(homeCategoryDegradedRes.status, 200);
+      assert.equal(
+        homeCategoryDegradedRes.headers.get('cache-control'),
+        'no-store'
+      );
+      failCategoriesSlugMapOnly = false;
+
+      failItemLinks = true;
+      const homeItemLinksDegradedRes = await getMarkdown(
+        new NextRequest(homeUrl)
+      );
+      assert.equal(homeItemLinksDegradedRes.status, 200);
+      assert.equal(
+        homeItemLinksDegradedRes.headers.get('cache-control'),
+        'no-store'
+      );
+      failItemLinks = false;
+
+      missingItemLinksSchema = true;
+      const homeMissingSchemaRes = await getMarkdown(new NextRequest(homeUrl));
+      assert.equal(homeMissingSchemaRes.status, 200);
+      assert.equal(
+        homeMissingSchemaRes.headers.get('cache-control'),
+        HEALTHY_MARKDOWN_CACHE_CONTROL
+      );
+      missingItemLinksSchema = false;
     });
   });
 

@@ -6,9 +6,9 @@ import {
   getCachedMasterProductBySlug,
   getCachedMasterPlaceDetail,
   getCachedMasterProductOffers,
-  getCrossPlatformDealRadar,
   getMasterProductHref,
 } from '@/server/rate';
+import { getCrossPlatformDealRadarWithStatus } from '@/server/rate/deals';
 import {
   ItemModelUnavailableError,
   type RateItemVariant,
@@ -255,6 +255,11 @@ export interface VersusTruthCardResolution {
   readonly degraded: boolean;
 }
 
+export interface DealsTruthCardResolution {
+  readonly card: DealsTruthCardData;
+  readonly degraded: boolean;
+}
+
 export interface OgTruthCardResolvers {
   readonly resolveProduct: (
     slug: string,
@@ -267,7 +272,7 @@ export interface OgTruthCardResolvers {
   ) => Promise<VersusTruthCardData | VersusTruthCardResolution | null>;
   readonly resolveDeals: (
     locale?: string | null
-  ) => Promise<DealsTruthCardData>;
+  ) => Promise<DealsTruthCardData | DealsTruthCardResolution>;
   readonly resolveCombo?: (
     query: Extract<ParsedOgTruthCardQuery, { type: 'combo' }>
   ) => Promise<ComboTruthCardData | null>;
@@ -827,15 +832,23 @@ async function lazyPlaceLocationLabel(
   }
 }
 
-async function defaultResolveDealsTruthCard(
+async function defaultResolveDealsTruthCardWithStatus(
   locale?: string | null
-): Promise<DealsTruthCardData> {
+): Promise<DealsTruthCardResolution> {
   const cleanLocale =
     typeof locale === 'string' ? sanitizeLoneSurrogates(locale) : locale;
-  const radar = await getCrossPlatformDealRadar({
+  const radarResult = await getCrossPlatformDealRadarWithStatus({
     categorySlug: 'all',
     limit: 50,
   });
+  const radar = isPlainRecord(radarResult)
+    ? (readOwnProperty(radarResult, 'radar') as typeof radarResult.radar)
+    : radarResult.radar;
+  const degraded =
+    !isPlainRecord(radarResult) ||
+    readOwnProperty(radarResult, 'degraded') === true ||
+    readOwnProperty(radarResult, 'categoryMapDegraded') === true ||
+    readOwnProperty(radarResult, 'itemLinksDegraded') === true;
 
   const genuineDeals = collectDenseArrayItems<
     (typeof radar.genuineDeals)[number]
@@ -860,12 +873,15 @@ async function defaultResolveDealsTruthCard(
   }
 
   return {
-    type: 'deals',
-    genuineDealCount: genuineDeals.length,
-    fakeSaleTrapCount: fakeSaleTraps.length,
-    totalOffersAnalyzed: safeNonNegativeInt(radar.totalOffersAnalyzed),
-    totalClustersAnalyzed: safeNonNegativeInt(radar.totalClustersAnalyzed),
-    topDeals,
+    card: {
+      type: 'deals',
+      genuineDealCount: genuineDeals.length,
+      fakeSaleTrapCount: fakeSaleTraps.length,
+      totalOffersAnalyzed: safeNonNegativeInt(radar.totalOffersAnalyzed),
+      totalClustersAnalyzed: safeNonNegativeInt(radar.totalClustersAnalyzed),
+      topDeals,
+    },
+    degraded,
   };
 }
 
@@ -1131,7 +1147,7 @@ function unwrapTruthCardResolution<T extends OgTruthCardData>(
 const DEFAULT_RESOLVERS: OgTruthCardResolvers = {
   resolveProduct: defaultResolveProductTruthCardWithStatus,
   resolveVersus: defaultResolveVersusTruthCardWithStatus,
-  resolveDeals: defaultResolveDealsTruthCard,
+  resolveDeals: defaultResolveDealsTruthCardWithStatus,
   resolveCombo: defaultResolveComboTruthCard,
   resolveBusiness: defaultResolveBusinessTruthCard,
 };
@@ -1274,8 +1290,14 @@ export async function handleOgTruthCardRequest(
           safeResolvers,
           'resolveDeals'
         ) as OgTruthCardResolvers['resolveDeals']) ??
-        defaultResolveDealsTruthCard;
-      cardData = await resolveDeals(parsed.locale);
+        defaultResolveDealsTruthCardWithStatus;
+      const resolvedDeals = unwrapTruthCardResolution(
+        await resolveDeals(parsed.locale)
+      );
+      cardData = resolvedDeals.card;
+      if (resolvedDeals.degraded) {
+        cardCacheControl = 'no-store';
+      }
     }
 
     if (!cardData) {
