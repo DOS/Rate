@@ -25975,6 +25975,148 @@ async function runTests() {
       'Multi-SKU matched SKU without original_price must not inherit product-level original_price'
     );
 
+    // 7h. JSON-LD combined with multi-SKU rehydration: matched SKU overrides lone JSON-LD offer cleanly
+    const jsonLdPlusMultiSkuMatchedDoc = makeMockTiktokDoc({
+      jsonLd: [
+        JSON.stringify({
+          '@type': 'Product',
+          name: 'iPhone 16 Pro Max VN/A',
+          offers: {
+            '@type': 'Offer',
+            price: 28_990_000,
+            availability: 'https://schema.org/InStock',
+          },
+        }),
+      ],
+      scriptsById: {
+        __UNIVERSAL_DATA_FOR_REHYDRATION__: JSON.stringify({
+          __DEFAULT_SCOPE__: {
+            'webapp.pdp': {
+              product_info: {
+                product_id: '7777777777991',
+                product_base: { title: 'iPhone 16 Pro Max VN/A' },
+                skus: [
+                  {
+                    sku_id: 'sku-256',
+                    is_default: true,
+                    price: { real_price: '28.990.000₫' },
+                    stock: 15,
+                    sale_props: [{ prop_value: '256GB' }],
+                  },
+                  {
+                    sku_id: 'sku-512',
+                    price: {
+                      real_price: '34.990.000₫',
+                      original_price: '39.990.000₫',
+                    },
+                    stock: 0,
+                    sale_props: [{ prop_value: '512GB' }],
+                  },
+                ],
+              },
+            },
+          },
+        }),
+      },
+      selectors: {
+        '[data-e2e="pdp-sku-item"][aria-selected="true"]': [
+          { textContent: '512GB' },
+        ],
+      },
+    });
+    const jsonLdMultiMatched = extractProductSignalFromDom(
+      jsonLdPlusMultiSkuMatchedDoc,
+      'https://shop.tiktok.com/view/product/7777777777991'
+    );
+    assert.ok(jsonLdMultiMatched);
+    assert.equal(jsonLdMultiMatched.price, 34_990_000);
+    assert.equal(jsonLdMultiMatched.originalPrice, 39_990_000);
+    assert.equal(jsonLdMultiMatched.stockState, 'out_of_stock');
+    assert.equal(jsonLdMultiMatched.stockQty, 0);
+    assert.equal(jsonLdMultiMatched.skuId, 'sku-512');
+    assert.equal(jsonLdMultiMatched.extractorSource, 'dom');
+
+    // 7i. JSON-LD combined with unmatched DOM variant on multi-SKU listing prefers live DOM price
+    const jsonLdPlusMultiSkuConflictDoc = makeMockTiktokDoc({
+      jsonLd: [
+        JSON.stringify({
+          '@type': 'Product',
+          name: 'iPhone 16 Pro Max VN/A',
+          offers: {
+            '@type': 'Offer',
+            price: 28_990_000,
+            availability: 'https://schema.org/InStock',
+          },
+        }),
+      ],
+      scriptsById: {
+        __UNIVERSAL_DATA_FOR_REHYDRATION__: JSON.stringify({
+          __DEFAULT_SCOPE__: {
+            'webapp.pdp': {
+              product_info: {
+                product_id: '7777777777992',
+                product_base: { title: 'iPhone 16 Pro Max VN/A' },
+                skus: [
+                  {
+                    sku_id: 'sku-256',
+                    is_default: true,
+                    price: { real_price: '28.990.000₫' },
+                    stock: 15,
+                    sale_props: [{ prop_value: '256GB' }],
+                  },
+                  {
+                    sku_id: 'sku-512',
+                    price: { real_price: '34.990.000₫' },
+                    stock: 3,
+                    sale_props: [{ prop_value: '512GB' }],
+                  },
+                ],
+              },
+            },
+          },
+        }),
+      },
+      selectors: {
+        '[data-e2e="pdp-sku-item"][aria-selected="true"]': [
+          { textContent: '1TB' },
+        ],
+        '[data-e2e="pdp-price"]': [{ textContent: '41.990.000₫' }],
+      },
+    });
+    const jsonLdMultiConflict = extractProductSignalFromDom(
+      jsonLdPlusMultiSkuConflictDoc,
+      'https://shop.tiktok.com/view/product/7777777777992'
+    );
+    assert.ok(jsonLdMultiConflict);
+    assert.equal(jsonLdMultiConflict.price, 41_990_000);
+    assert.equal(jsonLdMultiConflict.stockState, 'unknown');
+    assert.equal(jsonLdMultiConflict.skuId, null);
+
+    // 7j. Stale product_id only on parent loaderData entry rejects child product_info
+    const parentStaleDoc = makeMockTiktokDoc({
+      scriptsById: {
+        __MODERN_ROUTER_DATA__: JSON.stringify({
+          loaderData: {
+            'pdp/page': {
+              product_id: '1010101010101',
+              product_info: {
+                product_base: {
+                  title: 'Stale Parent ID Product',
+                  price_info: { real_price: '12.345.000₫' },
+                },
+              },
+            },
+          },
+        }),
+      },
+    });
+    assert.equal(
+      extractTiktokRehydrationData(parentStaleDoc, {
+        expectedItemId: '2020202020202',
+      }).title,
+      null
+    );
+
     // 8. Version parity 2.1.0 across manifest.json, package.json & CHROMEWEBSTORE.md
     const manifestV21 = JSON.parse(
       fs.readFileSync(path.resolve(__dirname, '../manifest.json'), 'utf8')

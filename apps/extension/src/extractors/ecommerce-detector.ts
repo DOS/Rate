@@ -2172,6 +2172,8 @@ export interface TiktokRehydrationProductData {
   stockQty: number | null;
   skuId: string | null;
   selectedVariant: string | null;
+  multiSkuMatched?: boolean;
+  multiSkuConflict?: boolean;
 }
 
 export interface ExtractTiktokRehydrationOptions {
@@ -2756,6 +2758,14 @@ export function extractTiktokRehydrationData(
       }
     }
 
+    if (skuRecords.length > 1) {
+      if (selectedSku !== null) {
+        setOwnProperty(out, 'multiSkuMatched', true);
+      } else if (skuVariantConflict) {
+        setOwnProperty(out, 'multiSkuConflict', true);
+      }
+    }
+
     if (selectedSku !== null) {
       const skuCurrencyDisallowed =
         anyContainerDisallowedCurrency ||
@@ -2857,21 +2867,32 @@ export function extractTiktokRehydrationData(
     );
   };
 
+  const hasMismatchedProductId = (rec: Record<string, unknown>): boolean => {
+    if (expectedItemId === null) return false;
+    const id = extractTiktokContainersProductId(
+      collectTiktokProductContainers(rec)
+    );
+    return id !== null && id !== expectedItemId;
+  };
+
   // Collect known TikTok PDP roots first so large app-context/i18n subtrees cannot exhaust the 500-node DFS budget
   const collectPriorityProductRoots = (
     parsedRoot: unknown
   ): Record<string, unknown>[] => {
     if (!isPlainRecord(parsedRoot)) return [];
+    if (hasMismatchedProductId(parsedRoot)) return [];
     const roots: Record<string, unknown>[] = [];
     const defaultScope = safeGetOwn(parsedRoot, '__DEFAULT_SCOPE__');
-    if (isPlainRecord(defaultScope)) {
+    if (isPlainRecord(defaultScope) && !hasMismatchedProductId(defaultScope)) {
       for (const scopeKey of ['webapp.pdp', 'webapp.product-detail']) {
         const candidate = safeGetOwn(defaultScope, scopeKey);
-        if (isPlainRecord(candidate)) roots.push(candidate);
+        if (isPlainRecord(candidate) && !hasMismatchedProductId(candidate)) {
+          roots.push(candidate);
+        }
       }
     }
     const loaderData = safeGetOwn(parsedRoot, 'loaderData');
-    if (isPlainRecord(loaderData)) {
+    if (isPlainRecord(loaderData) && !hasMismatchedProductId(loaderData)) {
       let loaderKeys: string[] = [];
       try {
         loaderKeys = Object.keys(loaderData);
@@ -2882,10 +2903,12 @@ export function extractTiktokRehydrationData(
         const lk = loaderKeys[i]!;
         if (UNSAFE_OBJECT_KEYS.has(lk)) continue;
         const entry = safeGetOwn(loaderData, lk);
-        if (!isPlainRecord(entry)) continue;
+        if (!isPlainRecord(entry) || hasMismatchedProductId(entry)) continue;
         for (const subKey of ['pdp', 'product_info', 'productInfo', 'pageData']) {
           const sub = safeGetOwn(entry, subKey);
-          if (isPlainRecord(sub)) roots.push(sub);
+          if (isPlainRecord(sub) && !hasMismatchedProductId(sub)) {
+            roots.push(sub);
+          }
         }
         if (isLikelyTiktokProductNode(entry)) {
           roots.push(entry);
@@ -2894,7 +2917,9 @@ export function extractTiktokRehydrationData(
     }
     for (const directKey of ['product_info', 'productInfo', 'pdp', 'product_base']) {
       const candidate = safeGetOwn(parsedRoot, directKey);
-      if (isPlainRecord(candidate)) roots.push(candidate);
+      if (isPlainRecord(candidate) && !hasMismatchedProductId(candidate)) {
+        roots.push(candidate);
+      }
     }
     return roots;
   };
@@ -3141,16 +3166,30 @@ export function extractProductSignalFromDom(
     if (!externalShopId && tiktokRehydration.externalShopId) {
       externalShopId = tiktokRehydration.externalShopId;
     }
-    if (price === null && tiktokRehydration.price !== null) {
+    if (tiktokRehydration.multiSkuMatched === true) {
+      // Selected SKU in a multi-SKU listing takes precedence as a single coherent unit over JSON-LD
       price = tiktokRehydration.price;
-    }
-    if (
-      originalPrice === null &&
-      tiktokRehydration.originalPrice !== null &&
-      (price === null || tiktokRehydration.originalPrice > price)
-    ) {
+      priceFromJsonLd = false;
       originalPrice = tiktokRehydration.originalPrice;
-      originalFromDom = true;
+      originalFromDom = originalPrice !== null;
+    } else if (tiktokRehydration.multiSkuConflict === true) {
+      // Live DOM selected an unmatched variant: do not use a lone JSON-LD offer as that variant's price
+      price = null;
+      priceFromJsonLd = false;
+      originalPrice = null;
+      originalFromDom = false;
+    } else {
+      if (price === null && tiktokRehydration.price !== null) {
+        price = tiktokRehydration.price;
+      }
+      if (
+        originalPrice === null &&
+        tiktokRehydration.originalPrice !== null &&
+        (price === null || tiktokRehydration.originalPrice > price)
+      ) {
+        originalPrice = tiktokRehydration.originalPrice;
+        originalFromDom = true;
+      }
     }
     if (ratingStar === null && tiktokRehydration.ratingStar !== null) {
       ratingStar = tiktokRehydration.ratingStar;
@@ -3317,33 +3356,49 @@ export function extractProductSignalFromDom(
   // describe another variant; then TikTok rehydration, then page product meta.
   const offers = productOffers ?? [];
   const offer = pickVariantOffer(offers, selectedVariant);
-  let { stockState, stockQty } = stockOfOffer(offer);
-  const stockFromJsonLd = stockState !== null;
-  if (!stockState && tiktokRehydration?.stockState) {
+  let stockState: ExtractedStockState | null = null;
+  let stockQty: number | null = null;
+  let stockFromJsonLd = false;
+  let resolvedSkuId: string | null = null;
+
+  if (tiktokRehydration?.multiSkuMatched === true) {
     stockState = tiktokRehydration.stockState;
     stockQty = tiktokRehydration.stockQty;
+    resolvedSkuId = tiktokRehydration.skuId;
+  } else if (tiktokRehydration?.multiSkuConflict === true) {
+    // Unmatched DOM variant on a multi-SKU listing: never attribute lone JSON-LD stock/SKU to it
+    stockState = null;
+    stockQty = null;
+    resolvedSkuId = null;
+  } else {
+    ({ stockState, stockQty } = stockOfOffer(offer));
+    stockFromJsonLd = stockState !== null;
+    if (!stockState && tiktokRehydration?.stockState) {
+      stockState = tiktokRehydration.stockState;
+      stockQty = tiktokRehydration.stockQty;
+    }
+    if (!stockState && offers.length <= 1) {
+      const meta = safeCallMethod(
+        doc,
+        'querySelector',
+        'meta[property="product:availability"], meta[property="og:availability"]'
+      );
+      const metaOffer = {} as Record<string, unknown>;
+      setOwnProperty(
+        metaOffer,
+        'availability',
+        safeCallMethod(meta, 'getAttribute', 'content')
+      );
+      ({ stockState, stockQty } = stockOfOffer(metaOffer));
+    }
+    const offerSku = offer ? safeGetOwn(offer, 'sku') : undefined;
+    const jsonLdSku =
+      offerSku ?? (offers.length <= 1 ? productSku : null) ?? null;
+    resolvedSkuId =
+      extractSkuId(platform, currentUrl, jsonLdSku) ??
+      tiktokRehydration?.skuId ??
+      null;
   }
-  if (!stockState && offers.length <= 1) {
-    const meta = safeCallMethod(
-      doc,
-      'querySelector',
-      'meta[property="product:availability"], meta[property="og:availability"]'
-    );
-    const metaOffer = {} as Record<string, unknown>;
-    setOwnProperty(
-      metaOffer,
-      'availability',
-      safeCallMethod(meta, 'getAttribute', 'content')
-    );
-    ({ stockState, stockQty } = stockOfOffer(metaOffer));
-  }
-  const offerSku = offer ? safeGetOwn(offer, 'sku') : undefined;
-  const jsonLdSku =
-    offerSku ?? (offers.length <= 1 ? productSku : null) ?? null;
-  const resolvedSkuId =
-    extractSkuId(platform, currentUrl, jsonLdSku) ??
-    tiktokRehydration?.skuId ??
-    null;
 
   // Where the fields v1 carries came from: price, list price and stock.
   const sources = [
