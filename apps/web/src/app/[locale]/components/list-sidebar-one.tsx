@@ -61,10 +61,8 @@ import {
   sanitizeRelationCategorySlug,
 } from '@/lib/item-relations-filters';
 import type { RateCategoryItem } from '@/lib/rate-domain';
-import {
-  isCanonicalCategorySlug,
-  isPlaceCategorySlug,
-} from '@/lib/rate-domain-shell';
+import { isCanonicalCategorySlug } from '@/lib/canonical-category-slugs';
+import { isPlaceCategorySlug } from '@/lib/place-category-slugs';
 import {
   isRelationTypeCode,
   relationFilterParamName,

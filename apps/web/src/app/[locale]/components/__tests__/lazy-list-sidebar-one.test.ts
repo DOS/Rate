@@ -235,7 +235,7 @@ describe('LazyListSidebarOne code-splitting & SSR facade (DOS/Rate#3974)', () =>
     assert.equal(typeof scheduleDesktopSidebarIdleMount, 'function');
   });
 
-  it('switches list-sidebar-one.tsx runtime isCanonicalCategorySlug to rate-domain-shell while preserving type import and initialDrawerOpen', () => {
+  it('switches list-sidebar-one.tsx runtime category predicates to zero-domain leaves while preserving type import and initialDrawerOpen', () => {
     assert.match(
       sidebarSrc,
       /^import\s+type\s+\{\s*RateCategoryItem\s*\}\s+from\s+['"]@\/lib\/rate-domain['"];/m,
@@ -243,13 +243,18 @@ describe('LazyListSidebarOne code-splitting & SSR facade (DOS/Rate#3974)', () =>
     );
     assert.doesNotMatch(
       sidebarSrc,
-      /^import\s+(?!type\b)[^;]*?from\s+['"]@\/lib\/rate-domain(?:-core)?['"];/m,
-      'list-sidebar-one.tsx must have zero runtime import from @/lib/rate-domain or @/lib/rate-domain-core'
+      /^import\s+(?!type\b)[^;]*?from\s+['"]@\/lib\/rate-domain(?:-core|-shell)?['"];/m,
+      'list-sidebar-one.tsx must have zero runtime import from @/lib/rate-domain, @/lib/rate-domain-core, or @/lib/rate-domain-shell'
     );
     assert.match(
       sidebarSrc,
-      /^import\s+\{[^}]*\bisCanonicalCategorySlug\b[^}]*\}\s+from\s+['"]@\/lib\/rate-domain-shell['"];/m,
-      'list-sidebar-one.tsx must import runtime isCanonicalCategorySlug from @/lib/rate-domain-shell'
+      /^import\s+\{[^}]*\bisCanonicalCategorySlug\b[^}]*\}\s+from\s+['"]@\/lib\/canonical-category-slugs['"];/m,
+      'list-sidebar-one.tsx must import runtime isCanonicalCategorySlug from @/lib/canonical-category-slugs'
+    );
+    assert.match(
+      sidebarSrc,
+      /^import\s+\{[^}]*\bisPlaceCategorySlug\b[^}]*\}\s+from\s+['"]@\/lib\/place-category-slugs['"];/m,
+      'list-sidebar-one.tsx must import runtime isPlaceCategorySlug from @/lib/place-category-slugs'
     );
     assert.match(
       sidebarSrc,
