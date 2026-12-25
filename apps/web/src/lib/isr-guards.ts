@@ -72,14 +72,7 @@ export function isRateDataUnavailableError(
   } catch {
     return false;
   }
-  if (error && typeof error === 'object') {
-    try {
-      return (error as { name?: unknown }).name === 'RateDataUnavailableError';
-    } catch {
-      return false;
-    }
-  }
-  return false;
+  return safeOwnProp(error, 'name') === 'RateDataUnavailableError';
 }
 
 /**

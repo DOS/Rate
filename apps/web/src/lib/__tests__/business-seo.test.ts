@@ -162,6 +162,17 @@ async function main(): Promise<void> {
 
   // 2. listPublicBusinessSitemapRows offline/missing-env fallback, error fallback, and bounded pagination
   {
+    const offlineEnvKeys = [
+      'NEXT_PUBLIC_SUPABASE_URL',
+      'NEXT_PUBLIC_SUPABASE_ANON_KEY',
+      'SUPABASE_URL',
+      'SUPABASE_ANON_KEY',
+    ] as const;
+    const savedOfflineEnv = new Map<string, string | undefined>();
+    for (const key of offlineEnvKeys) {
+      savedOfflineEnv.set(key, process.env[key]);
+      delete process.env[key];
+    }
     try {
       setBusinessesTestOverrides({ readClient: null });
       const offlineRows = await listPublicBusinessSitemapRows();
@@ -333,6 +344,14 @@ async function main(): Promise<void> {
       }
     } finally {
       resetBusinessesTestOverrides();
+      for (const key of offlineEnvKeys) {
+        const prev = savedOfflineEnv.get(key);
+        if (prev === undefined) {
+          delete process.env[key];
+        } else {
+          process.env[key] = prev;
+        }
+      }
     }
   }
 

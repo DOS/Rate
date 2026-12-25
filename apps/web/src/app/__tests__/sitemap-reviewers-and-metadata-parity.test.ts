@@ -6,6 +6,7 @@ import { describe, it } from 'node:test';
 import type { Metadata } from 'next';
 import { createTranslator } from 'next-intl';
 import { createHoleWatch } from '@/lib/__tests__/sparse-guard';
+import { resetRateClientForTests } from '@/lib/rate-api';
 import {
   EXPERT_SOURCE_SITEMAP_SELECT,
   REVIEWER_PROFILE_SITEMAP_SELECT,
@@ -88,6 +89,37 @@ function createMockReviewerClient(opts: {
   };
 
   return { client, queriedTables, selectArgs, eqFilters, ranges };
+}
+
+const OFFLINE_SUPABASE_ENV_KEYS = [
+  'NEXT_PUBLIC_SUPABASE_URL',
+  'NEXT_PUBLIC_SUPABASE_ANON_KEY',
+  'SUPABASE_URL',
+  'SUPABASE_ANON_KEY',
+] as const;
+
+async function withUnconfiguredSupabaseEnv<T>(
+  fn: () => Promise<T>
+): Promise<T> {
+  const saved = new Map<string, string | undefined>();
+  for (const key of OFFLINE_SUPABASE_ENV_KEYS) {
+    saved.set(key, process.env[key]);
+    delete process.env[key];
+  }
+  resetRateClientForTests();
+  try {
+    return await fn();
+  } finally {
+    for (const key of OFFLINE_SUPABASE_ENV_KEYS) {
+      const prev = saved.get(key);
+      if (prev === undefined) {
+        delete process.env[key];
+      } else {
+        process.env[key] = prev;
+      }
+    }
+    resetRateClientForTests();
+  }
 }
 
 describe('Public reviewer sitemap rows and entries (DOS/Rate#4029)', () => {
@@ -269,17 +301,21 @@ describe('Public reviewer sitemap rows and entries (DOS/Rate#4029)', () => {
       { slug: 'dxomark', created_at: null },
     ]);
 
-    // Both failing or throwing -> fail open to []
-    const bothFailingMock = createMockReviewerClient({
-      profiles: { throwOnQuery: true },
-      sources: { error: { code: '42P01', message: 'relation does not exist' } },
+    // Both failing or throwing in an unconfigured env -> fail open to []
+    await withUnconfiguredSupabaseEnv(async () => {
+      const bothFailingMock = createMockReviewerClient({
+        profiles: { throwOnQuery: true },
+        sources: {
+          error: { code: '42P01', message: 'relation does not exist' },
+        },
+      });
+      assert.deepEqual(
+        await listPublicReviewerSitemapRows(100, {
+          client: bothFailingMock.client,
+        }),
+        []
+      );
     });
-    assert.deepEqual(
-      await listPublicReviewerSitemapRows(100, {
-        client: bothFailingMock.client,
-      }),
-      []
-    );
 
     // Sparse array with hole watch + throwing getter + revoked Proxy
     const watch = createHoleWatch();
@@ -363,54 +399,59 @@ describe('Public reviewer sitemap rows and entries (DOS/Rate#4029)', () => {
       },
     });
 
-    try {
-      setReviewerProfilesTestOverrides({ publicClient: mock.client });
-      const allEntries = await sitemap();
-      watch.assertNoHoleScan();
+    await withUnconfiguredSupabaseEnv(async () => {
+      try {
+        setReviewerProfilesTestOverrides({ publicClient: mock.client });
+        const allEntries = await sitemap();
+        watch.assertNoHoleScan();
 
-      const entries = allEntries.filter((entry) =>
-        entry.url.startsWith('https://rate.vn/reviewers/')
-      );
+        const entries = allEntries.filter((entry) =>
+          entry.url.startsWith('https://rate.vn/reviewers/')
+        );
 
-      assert.equal(entries.length, 6);
-      assert.equal(entries[0]!.url, 'https://rate.vn/reviewers/minh-khoa');
-      assert.equal(entries[0]!.changeFrequency, 'weekly');
-      assert.equal(entries[0]!.priority, 0.65);
-      assert.equal(
-        (entries[0]!.lastModified as Date).toISOString(),
-        '2026-11-12T08:00:00.000Z'
-      );
+        assert.equal(entries.length, 6);
+        assert.equal(entries[0]!.url, 'https://rate.vn/reviewers/minh-khoa');
+        assert.equal(entries[0]!.changeFrequency, 'weekly');
+        assert.equal(entries[0]!.priority, 0.65);
+        assert.equal(
+          (entries[0]!.lastModified as Date).toISOString(),
+          '2026-11-12T08:00:00.000Z'
+        );
 
-      assert.equal(entries[1]!.url, 'https://rate.vn/reviewers/rtings');
-      assert.equal('lastModified' in entries[1]!, false);
-      assert.equal(entries[1]!.changeFrequency, 'weekly');
-      assert.equal(entries[1]!.priority, 0.65);
+        assert.equal(entries[1]!.url, 'https://rate.vn/reviewers/rtings');
+        assert.equal('lastModified' in entries[1]!, false);
+        assert.equal(entries[1]!.changeFrequency, 'weekly');
+        assert.equal(entries[1]!.priority, 0.65);
 
-      assert.equal(
-        entries[2]!.url,
-        'https://rate.vn/reviewers/epoch-zero-expert'
-      );
-      assert.equal('lastModified' in entries[2]!, false);
+        assert.equal(
+          entries[2]!.url,
+          'https://rate.vn/reviewers/epoch-zero-expert'
+        );
+        assert.equal('lastModified' in entries[2]!, false);
 
-      assert.equal(
-        entries[3]!.url,
-        'https://rate.vn/reviewers/future-dated-expert'
-      );
-      assert.equal('lastModified' in entries[3]!, false);
+        assert.equal(
+          entries[3]!.url,
+          'https://rate.vn/reviewers/future-dated-expert'
+        );
+        assert.equal('lastModified' in entries[3]!, false);
 
-      assert.equal(entries[4]!.url, 'https://rate.vn/reviewers/dxomark');
-      assert.equal('lastModified' in entries[4]!, false);
+        assert.equal(entries[4]!.url, 'https://rate.vn/reviewers/dxomark');
+        assert.equal('lastModified' in entries[4]!, false);
 
-      assert.equal(entries[5]!.url, 'https://rate.vn/reviewers/gsmarena');
-      assert.equal('lastModified' in entries[5]!, false);
+        assert.equal(entries[5]!.url, 'https://rate.vn/reviewers/gsmarena');
+        assert.equal('lastModified' in entries[5]!, false);
 
-      for (const entry of entries) {
-        assert.equal(entry.url.startsWith('https://rate.vn/reviewers/'), true);
-        assert.doesNotMatch(entry.url, /\/(?:vi|en|cs)\//i);
+        for (const entry of entries) {
+          assert.equal(
+            entry.url.startsWith('https://rate.vn/reviewers/'),
+            true
+          );
+          assert.doesNotMatch(entry.url, /\/(?:vi|en|cs)\//i);
+        }
+      } finally {
+        resetReviewerProfilesTestOverrides();
       }
-    } finally {
-      resetReviewerProfilesTestOverrides();
-    }
+    });
   });
 
   it('wires listPublicReviewerSitemapRows into default sitemap() and fails open on error', async () => {
@@ -428,45 +469,50 @@ describe('Public reviewer sitemap rows and entries (DOS/Rate#4029)', () => {
       },
     });
 
-    try {
-      setReviewerProfilesTestOverrides({ publicClient: mock.client });
-      const entries = await sitemap();
-      const reviewerEntries = entries.filter((entry) =>
-        entry.url.startsWith('https://rate.vn/reviewers/')
-      );
-      assert.equal(reviewerEntries.length, 2);
-      assert.equal(
-        reviewerEntries[0]!.url,
-        'https://rate.vn/reviewers/verified-tech-reviewer'
-      );
-      assert.equal(reviewerEntries[0]!.changeFrequency, 'weekly');
-      assert.equal(reviewerEntries[0]!.priority, 0.65);
-      assert.equal(
-        (reviewerEntries[0]!.lastModified as Date).toISOString(),
-        '2026-11-20T06:30:00.000Z'
-      );
-      assert.equal(reviewerEntries[1]!.url, 'https://rate.vn/reviewers/rtings');
-      assert.equal('lastModified' in reviewerEntries[1]!, false);
-
-      // Failing reviewer client still returns static sitemap entries cleanly
-      const failingMock = createMockReviewerClient({
-        profiles: { throwOnQuery: true },
-        sources: { throwOnQuery: true },
-      });
-      setReviewerProfilesTestOverrides({ publicClient: failingMock.client });
-      const fallbackEntries = await sitemap();
-      assert.ok(
-        fallbackEntries.some((entry) => entry.url === 'https://rate.vn/')
-      );
-      assert.equal(
-        fallbackEntries.some((entry) =>
+    await withUnconfiguredSupabaseEnv(async () => {
+      try {
+        setReviewerProfilesTestOverrides({ publicClient: mock.client });
+        const entries = await sitemap();
+        const reviewerEntries = entries.filter((entry) =>
           entry.url.startsWith('https://rate.vn/reviewers/')
-        ),
-        false
-      );
-    } finally {
-      resetReviewerProfilesTestOverrides();
-    }
+        );
+        assert.equal(reviewerEntries.length, 2);
+        assert.equal(
+          reviewerEntries[0]!.url,
+          'https://rate.vn/reviewers/verified-tech-reviewer'
+        );
+        assert.equal(reviewerEntries[0]!.changeFrequency, 'weekly');
+        assert.equal(reviewerEntries[0]!.priority, 0.65);
+        assert.equal(
+          (reviewerEntries[0]!.lastModified as Date).toISOString(),
+          '2026-11-20T06:30:00.000Z'
+        );
+        assert.equal(
+          reviewerEntries[1]!.url,
+          'https://rate.vn/reviewers/rtings'
+        );
+        assert.equal('lastModified' in reviewerEntries[1]!, false);
+
+        // Failing reviewer client in unconfigured env still returns static sitemap entries cleanly
+        const failingMock = createMockReviewerClient({
+          profiles: { throwOnQuery: true },
+          sources: { throwOnQuery: true },
+        });
+        setReviewerProfilesTestOverrides({ publicClient: failingMock.client });
+        const fallbackEntries = await sitemap();
+        assert.ok(
+          fallbackEntries.some((entry) => entry.url === 'https://rate.vn/')
+        );
+        assert.equal(
+          fallbackEntries.some((entry) =>
+            entry.url.startsWith('https://rate.vn/reviewers/')
+          ),
+          false
+        );
+      } finally {
+        resetReviewerProfilesTestOverrides();
+      }
+    });
   });
 });
 

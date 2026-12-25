@@ -9,6 +9,7 @@ import {
   handleIsrPlatformStatsError,
   isBuildOrUnconfiguredRateEnv,
   isMissingSchemaTableError,
+  isRateDataUnavailableError,
   shouldRethrowRuntimeRateDataError,
 } from '@/lib/isr-guards';
 import {
@@ -264,6 +265,31 @@ describe('ISR guard helpers (DOS/Rate#4896)', () => {
       },
     });
     assert.equal(isMissingSchemaTableError(hostile), false);
+
+    // Object.prototype.name pollution must not spoof RateDataUnavailableError
+    const proto = Object.prototype as Record<string, unknown>;
+    const prevNameDesc = Object.getOwnPropertyDescriptor(proto, 'name');
+    try {
+      Object.defineProperty(proto, 'name', {
+        configurable: true,
+        writable: true,
+        enumerable: true,
+        value: 'RateDataUnavailableError',
+      });
+      assert.equal(isRateDataUnavailableError({}), false);
+      assert.equal(
+        isRateDataUnavailableError(
+          new RateDataUnavailableError('test', { message: 'outage' })
+        ),
+        true
+      );
+    } finally {
+      if (prevNameDesc) {
+        Object.defineProperty(proto, 'name', prevNameDesc);
+      } else {
+        delete proto.name;
+      }
+    }
   });
 
   it('distinguishes build phase, unconfigured env, and configured runtime env', async () => {
@@ -708,6 +734,93 @@ describe('Sitemap business, reviewer, and /sitemap.xml ISR outage protection (DO
         }),
         []
       );
+
+      // Page 2+ runtime outage on reviewer_profiles throws instead of truncating
+      const page1Profiles = Array.from({ length: 1_000 }, (_, idx) => ({
+        slug: `reviewer-${String(idx + 1).padStart(4, '0')}`,
+        created_at: '2026-12-20T00:00:00Z',
+      }));
+      let profilePageCalls = 0;
+      const pagedProfilesTimeoutClient = {
+        from(table: string) {
+          return {
+            select() {
+              const builder = {
+                eq() {
+                  return builder;
+                },
+                order() {
+                  return builder;
+                },
+                async range() {
+                  if (table === 'reviewer_profiles') {
+                    profilePageCalls += 1;
+                    if (profilePageCalls === 1) {
+                      return { data: page1Profiles, error: null };
+                    }
+                    return {
+                      data: null,
+                      error: {
+                        code: '57014',
+                        message: 'page 2 reviewer_profiles timeout',
+                      },
+                    };
+                  }
+                  return { data: [], error: null };
+                },
+              };
+              return builder;
+            },
+          };
+        },
+      };
+      await assert.rejects(
+        () =>
+          listPublicReviewerSitemapRows(2_000, {
+            client: pagedProfilesTimeoutClient,
+          }),
+        (err: unknown) => err instanceof RateDataUnavailableError
+      );
+
+      // Page 2+ runtime outage on expert_sources throws instead of truncating
+      const page1Sources = Array.from({ length: 1_000 }, (_, idx) => ({
+        slug: `expert-${String(idx + 1).padStart(4, '0')}`,
+      }));
+      let sourcePageCalls = 0;
+      const pagedSourcesTimeoutClient = {
+        from(table: string) {
+          return {
+            select() {
+              const builder = {
+                eq() {
+                  return builder;
+                },
+                order() {
+                  return builder;
+                },
+                async range() {
+                  if (table === 'expert_sources') {
+                    sourcePageCalls += 1;
+                    if (sourcePageCalls === 1) {
+                      return { data: page1Sources, error: null };
+                    }
+                    throw new Error('page 2 expert_sources reset');
+                  }
+                  return { data: [], error: null };
+                },
+              };
+              return builder;
+            },
+          };
+        },
+      };
+      await assert.rejects(
+        () =>
+          listPublicReviewerSitemapRows(2_000, {
+            client: pagedSourcesTimeoutClient,
+          }),
+        (err: unknown) => err instanceof RateDataUnavailableError
+      );
     });
 
     // Build phase -> fails open to [] even on query throw
@@ -855,7 +968,80 @@ describe('Sitemap business, reviewer, and /sitemap.xml ISR outage protection (DO
         );
       });
 
-      // 4. Healthy catalog + pre-rollout missing optional tables (PGRST205 / 42P01) -> succeeds
+      // 4. Healthy catalog + starved-category backfill runtime outage -> throws RateDataUnavailableError
+      await withEnv(RUNTIME_CONFIGURED_ENV, async () => {
+        setBusinessesTestOverrides({
+          readClient: createBusinessClient([{ data: [], error: null }]),
+        });
+        setReviewerProfilesTestOverrides({
+          publicClient: createReviewerClient({
+            profiles: { data: [], error: null },
+            sources: { data: [], error: null },
+          }),
+        });
+        let categoryQueryCount = 0;
+        globalThis.fetch = (async (input: RequestInfo | URL) => {
+          const url = new URL(
+            typeof input === 'string'
+              ? input
+              : input instanceof URL
+                ? input.href
+                : input.url
+          );
+          if (Number(url.searchParams.get('offset') ?? 0) > 0) {
+            return makeJsonResponse([]);
+          }
+          if (url.pathname === '/rest/v1/categories') {
+            categoryQueryCount += 1;
+            // First categories call is from getSitemapRows(); second is from starved backfill getMasterProducts(smartphones).
+            if (categoryQueryCount >= 2) {
+              return makeJsonResponse(
+                { code: '57014', message: 'starved backfill category timeout' },
+                500
+              );
+            }
+            return makeJsonResponse([{ id: CAT_ID, slug: 'smartphones' }]);
+          }
+          if (url.pathname === '/rest/v1/merchants') {
+            return makeJsonResponse([]);
+          }
+          if (url.pathname === '/rest/v1/master_products') {
+            return makeJsonResponse([
+              {
+                slug: 'apple-iphone-16-128gb',
+                name: 'iPhone 16',
+                model: 'iPhone 16',
+                category_id: CAT_ID,
+                metadata: { category_slug: 'smartphones' },
+                specifications: null,
+                updated_at: '2026-12-20T00:00:00Z',
+              },
+              {
+                slug: 'samsung-galaxy-s25-ultra',
+                name: 'Galaxy S25 Ultra',
+                model: 'Galaxy S25 Ultra',
+                category_id: CAT_ID,
+                metadata: { category_slug: 'smartphones' },
+                specifications: null,
+                updated_at: '2026-12-20T00:00:00Z',
+              },
+            ]);
+          }
+          if (url.pathname === '/rest/v1/rpc/search_master_products') {
+            // Global top-500 returns empty, starving smartphones (2 catalog items, 0 fetched)
+            return makeJsonResponse([]);
+          }
+          return makeJsonResponse([]);
+        }) as typeof fetch;
+
+        await assert.rejects(
+          () => sitemap(),
+          (err: unknown) => err instanceof RateDataUnavailableError,
+          'sitemap() must throw RateDataUnavailableError when starved-category backfill fails at runtime'
+        );
+      });
+
+      // 5. Healthy catalog + pre-rollout missing optional tables (PGRST205 / 42P01) -> succeeds
       await withEnv(RUNTIME_CONFIGURED_ENV, async () => {
         installHealthyCatalogFetch();
         setBusinessesTestOverrides({
