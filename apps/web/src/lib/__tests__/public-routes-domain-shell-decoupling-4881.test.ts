@@ -15,8 +15,10 @@ import {
 import enMessages from '../../../locales/en.json';
 import viMessages from '../../../locales/vi.json';
 import { pickClientMessages } from '../client-messages';
+import * as listingPriceCurrency from '../listing-price-currency';
 import * as logoImageUrl from '../logo-image-url';
 import * as productGallery from '../product-gallery';
+import * as rateDomainShell from '../rate-domain-shell';
 import {
   ALL_CANONICAL_CATEGORY_SLUGS,
   MAX_VALID_VND_PRICE,
@@ -28,7 +30,9 @@ import {
   type CompareTrayItem,
 } from '../../components/compare/compare-tray';
 import {
+  CANONICAL_TRAY_CATEGORIES,
   MAX_COMPARE_TRAY_ITEMS,
+  hasCompareTraySlug,
   parseCompareTrayPresenceEntries,
   readCompareTrayPresenceEntries,
   sanitizeTrayPresenceName,
@@ -59,6 +63,7 @@ const PUBLIC_ROUTES_4881 = [
 ] as const;
 
 const FULLY_DECOUPLED_PUBLIC_ROUTES = [
+  'app/[locale]/page.tsx',
   'app/[locale]/leaderboard/page.tsx',
   'app/[locale]/compare/[versus]/page.tsx',
   'app/[locale]/deals/page.tsx',
@@ -431,18 +436,50 @@ describe('DOS/Rate#4881: ProductImage & CompareTrayBar decoupling from rate-doma
       }
     }
 
+    assert.deepEqual(
+      FULLY_DECOUPLED_PUBLIC_ROUTES,
+      PUBLIC_ROUTES_4881,
+      'all 9/9 public routes (including Home /) must be in FULLY_DECOUPLED_PUBLIC_ROUTES (DOS/Rate#4894)'
+    );
+
+    const decoupledTargets = [
+      'lib/rate-domain-shell.ts',
+      'components/compare/compare-tray.ts',
+      'components/watchlist/watchlist-store.ts',
+    ] as const;
+
     for (const route of FULLY_DECOUPLED_PUBLIC_ROUTES) {
       const clientEntries = collectRouteClientEntries(route);
-      const eagerPaths: string[] = [];
-      for (const entry of clientEntries) {
-        eagerPaths.push(...findStaticPaths(entry, 'lib/rate-domain-shell.ts'));
+      for (const target of decoupledTargets) {
+        const eagerPaths: string[] = [];
+        for (const entry of clientEntries) {
+          eagerPaths.push(...findStaticPaths(entry, target));
+        }
+        assert.deepEqual(
+          eagerPaths,
+          [],
+          `${route} must have zero eager client paths to ${target}`
+        );
       }
-      assert.deepEqual(
-        eagerPaths,
-        [],
-        `${route} must have zero eager client paths to lib/rate-domain-shell.ts`
-      );
     }
+
+    // Backwards-compatible re-export identity and canonical category parity (DOS/Rate#4894).
+    assert.equal(
+      rateDomainShell.resolveListingPriceCurrency,
+      listingPriceCurrency.resolveListingPriceCurrency
+    );
+    assert.deepEqual(
+      Array.from(CANONICAL_TRAY_CATEGORIES).sort(),
+      Array.from(ALL_CANONICAL_CATEGORY_SLUGS).sort(),
+      'CANONICAL_TRAY_CATEGORIES must stay in exact lockstep with ALL_CANONICAL_CATEGORY_SLUGS'
+    );
+    assert.equal(
+      hasCompareTraySlug('pixel-9', {
+        getItem: () =>
+          JSON.stringify([{ slug: 'pixel-9', name: 'Google Pixel 9' }]),
+      }),
+      true
+    );
   });
 
   it('preserves helper parity with compare-tray.ts and rate-domain-shell.ts without importing them eagerly', () => {

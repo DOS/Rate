@@ -15,6 +15,7 @@ import type { CompareTrayItem } from './compare-tray';
 import {
   MAX_COMPARE_TRAY_ITEMS,
   hasCompareTrayItems,
+  isCanonicalTrayCategory,
   readCompareTrayPresenceEntries,
   sanitizeTrayPresenceName,
   sanitizeTrayPresenceSlug,
@@ -24,6 +25,7 @@ import {
 import { formatListingPrice, formatPriceVnd } from '@/lib/locale-format';
 import {
   CONTROL_CHARS_RE,
+  createRetryableModuleLoader,
   forEachOwnArrayEntry,
   isPlainRecord,
   normalizeZero,
@@ -35,40 +37,12 @@ import {
   stripLoneSurrogates,
 } from '@/lib/client-guards';
 
+export { createRetryableModuleLoader };
+
 let LazyCompareTrayBarContent = lazy(() => import('./CompareTrayBarContent'));
 
 function resetLazyCompareTrayBarContent(): void {
   LazyCompareTrayBarContent = lazy(() => import('./CompareTrayBarContent'));
-}
-
-/**
- * Caches a resolved dynamic module while clearing rejected in-flight promises
- * so subsequent tray events can recover from offline or stale-chunk errors
- * (DOS/Rate#4881).
- */
-export function createRetryableModuleLoader<T>(
-  loader: () => Promise<T>
-): () => Promise<T> {
-  let cached: T | null = null;
-  let inFlight: Promise<T> | null = null;
-  return () => {
-    if (cached !== null) {
-      return Promise.resolve(cached);
-    }
-    if (!inFlight) {
-      inFlight = Promise.resolve()
-        .then(loader)
-        .then((mod) => {
-          cached = mod;
-          return mod;
-        })
-        .catch((err) => {
-          inFlight = null;
-          throw err;
-        });
-    }
-    return inFlight;
-  };
 }
 
 const loadCompareTrayModule = createRetryableModuleLoader(
@@ -84,56 +58,6 @@ const MAX_INSPECTED_TRAY_ITEMS = 64;
 const MAX_RAW_PRICE_LEN = 64;
 const MAX_RAW_PATH_LEN = 512;
 const MAX_VALID_TRAY_VND_PRICE = 1_000_000_000;
-
-const CANONICAL_TRAY_CATEGORIES: ReadonlySet<CanonicalCategorySlug> = new Set([
-  'smartphones',
-  'tablets',
-  'laptops',
-  'smartwatches',
-  'earbuds',
-  'tvs',
-  'air-conditioners',
-  'refrigerators',
-  'washing-machines',
-  'air-purifiers',
-  'bank-savings',
-  'internet-telecom',
-  'supplements',
-  'cosmetics',
-  'mother-baby',
-  'restaurants',
-  'cafes',
-  'hotels',
-  'homestays',
-  'dental-clinics',
-  'gyms-fitness',
-  'spas-aesthetics',
-  'english-centers',
-  'credit-cards',
-  'monitors',
-  'cameras',
-  'vps-hosting',
-  'real-estate-projects',
-  'real-estate-developers',
-  'real-estate-contractors',
-  'property-management',
-  'chains',
-  'banks',
-  'bank-branches',
-  'hosting-providers',
-  'telecom-providers',
-  'hospitals-clinics',
-  'schools',
-]);
-
-function isCanonicalTrayCategory(
-  value: unknown
-): value is CanonicalCategorySlug {
-  return (
-    typeof value === 'string' &&
-    CANONICAL_TRAY_CATEGORIES.has(value as CanonicalCategorySlug)
-  );
-}
 
 function trimOuterSlashes(value: string): string {
   let start = 0;

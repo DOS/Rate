@@ -1,5 +1,6 @@
 'use client';
 
+import type { CanonicalCategorySlug } from '@/lib/rate-domain-shell';
 import {
   isPlainRecord,
   safeIsArray,
@@ -9,12 +10,11 @@ import {
 
 /**
  * Lightweight, zero-domain-import Compare Tray presence reader and subscriber
- * (DOS/Rate#4869).
+ * (DOS/Rate#4869, DOS/Rate#4894).
  *
  * Kept strictly free of `@/lib/rate-domain-shell`, `@/lib/locale-format`, and
- * `@/lib/merchant-pricing-risk` so `CompareTraySkipLink` (mounted in the global
- * `page-shell.tsx` on every route) never pulls catalog domain bundles onto
- * non-catalog pages.
+ * `@/lib/merchant-pricing-risk` so `CompareTraySkipLink`, `CompareTrayBar`,
+ * and `CompareQuickToggle` never pull catalog domain bundles onto idle routes.
  */
 
 export const COMPARE_TRAY_STORAGE_KEY = 'rate_compare_tray_v1';
@@ -24,6 +24,57 @@ export const MAX_COMPARE_TRAY_ITEMS = 4;
 export const MAX_COMPARE_TRAY_STORAGE_BYTES = 65_536;
 export const MAX_COMPARE_TRAY_JSON_DEPTH = 32;
 export const MAX_COMPARE_TRAY_INSPECTED_ITEMS = 500;
+
+export const CANONICAL_TRAY_CATEGORIES: ReadonlySet<CanonicalCategorySlug> =
+  new Set([
+    'smartphones',
+    'tablets',
+    'laptops',
+    'smartwatches',
+    'earbuds',
+    'tvs',
+    'air-conditioners',
+    'refrigerators',
+    'washing-machines',
+    'air-purifiers',
+    'bank-savings',
+    'internet-telecom',
+    'supplements',
+    'cosmetics',
+    'mother-baby',
+    'restaurants',
+    'cafes',
+    'hotels',
+    'homestays',
+    'dental-clinics',
+    'gyms-fitness',
+    'spas-aesthetics',
+    'english-centers',
+    'credit-cards',
+    'monitors',
+    'cameras',
+    'vps-hosting',
+    'real-estate-projects',
+    'real-estate-developers',
+    'real-estate-contractors',
+    'property-management',
+    'chains',
+    'banks',
+    'bank-branches',
+    'hosting-providers',
+    'telecom-providers',
+    'hospitals-clinics',
+    'schools',
+  ]);
+
+export function isCanonicalTrayCategory(
+  value: unknown
+): value is CanonicalCategorySlug {
+  return (
+    typeof value === 'string' &&
+    CANONICAL_TRAY_CATEGORIES.has(value as CanonicalCategorySlug)
+  );
+}
 
 export interface CompareTrayPresenceEntry {
   readonly slug: string;
@@ -221,17 +272,22 @@ export function parseCompareTrayHasItems(raw: unknown): boolean {
 interface PresenceSnapshotCache {
   initialized: boolean;
   raw: string | null;
-  hasItems: boolean;
+  entries: readonly CompareTrayPresenceEntry[];
+  slugs: ReadonlySet<string>;
 }
 
 interface PresenceSubscription {
   readonly callback: () => void;
 }
 
+const EMPTY_PRESENCE_ENTRIES: readonly CompareTrayPresenceEntry[] = [];
+const EMPTY_PRESENCE_SLUGS: ReadonlySet<string> = new Set();
+
 const presenceCache: PresenceSnapshotCache = {
   initialized: false,
   raw: null,
-  hasItems: false,
+  entries: EMPTY_PRESENCE_ENTRIES,
+  slugs: EMPTY_PRESENCE_SLUGS,
 };
 
 const presenceSubscribers = new Set<PresenceSubscription>();
@@ -240,7 +296,60 @@ let boundPresenceWindow: Window | null = null;
 function invalidatePresenceCache(): void {
   presenceCache.initialized = false;
   presenceCache.raw = null;
-  presenceCache.hasItems = false;
+  presenceCache.entries = EMPTY_PRESENCE_ENTRIES;
+  presenceCache.slugs = EMPTY_PRESENCE_SLUGS;
+}
+
+function readWindowPresenceSnapshot(): {
+  readonly entries: readonly CompareTrayPresenceEntry[];
+  readonly slugs: ReadonlySet<string>;
+} {
+  if (typeof window === 'undefined') {
+    return {
+      entries: EMPTY_PRESENCE_ENTRIES,
+      slugs: EMPTY_PRESENCE_SLUGS,
+    };
+  }
+  let raw: unknown;
+  try {
+    raw = window.localStorage.getItem(COMPARE_TRAY_STORAGE_KEY);
+  } catch {
+    invalidatePresenceCache();
+    return {
+      entries: EMPTY_PRESENCE_ENTRIES,
+      slugs: EMPTY_PRESENCE_SLUGS,
+    };
+  }
+
+  const normalizedRaw = typeof raw === 'string' ? raw : null;
+  if (
+    normalizedRaw !== null &&
+    normalizedRaw.length > MAX_COMPARE_TRAY_STORAGE_BYTES
+  ) {
+    invalidatePresenceCache();
+    return {
+      entries: EMPTY_PRESENCE_ENTRIES,
+      slugs: EMPTY_PRESENCE_SLUGS,
+    };
+  }
+
+  if (presenceCache.initialized && presenceCache.raw === normalizedRaw) {
+    return {
+      entries: presenceCache.entries,
+      slugs: presenceCache.slugs,
+    };
+  }
+
+  const entries = parseCompareTrayPresenceEntries(normalizedRaw);
+  const slugs =
+    entries.length > 0
+      ? new Set(entries.map((entry) => entry.slug))
+      : EMPTY_PRESENCE_SLUGS;
+  presenceCache.initialized = true;
+  presenceCache.raw = normalizedRaw;
+  presenceCache.entries = entries;
+  presenceCache.slugs = slugs;
+  return { entries, slugs };
 }
 
 function notifyPresenceSubscribers(): void {
@@ -347,34 +456,31 @@ export function hasCompareTrayItems(
       return false;
     }
   }
+  return readWindowPresenceSnapshot().entries.length > 0;
+}
 
-  if (typeof window === 'undefined') return false;
-  let raw: unknown;
-  try {
-    raw = window.localStorage.getItem(COMPARE_TRAY_STORAGE_KEY);
-  } catch {
-    invalidatePresenceCache();
-    return false;
+/**
+ * Returns `true` when `slug` is currently present in
+ * `localStorage[rate_compare_tray_v1]` without importing domain modules.
+ */
+export function hasCompareTraySlug(
+  slug: unknown,
+  storage?: Pick<Storage, 'getItem'> | null
+): boolean {
+  const safeSlug = sanitizeTrayPresenceSlug(slug);
+  if (!safeSlug) return false;
+  if (storage !== undefined) {
+    if (!storage || typeof storage.getItem !== 'function') return false;
+    try {
+      const entries = parseCompareTrayPresenceEntries(
+        storage.getItem(COMPARE_TRAY_STORAGE_KEY)
+      );
+      return entries.some((entry) => entry.slug === safeSlug);
+    } catch {
+      return false;
+    }
   }
-
-  const normalizedRaw = typeof raw === 'string' ? raw : null;
-  if (
-    normalizedRaw !== null &&
-    normalizedRaw.length > MAX_COMPARE_TRAY_STORAGE_BYTES
-  ) {
-    invalidatePresenceCache();
-    return false;
-  }
-
-  if (presenceCache.initialized && presenceCache.raw === normalizedRaw) {
-    return presenceCache.hasItems;
-  }
-
-  const hasItems = parseCompareTrayHasItems(normalizedRaw);
-  presenceCache.initialized = true;
-  presenceCache.raw = normalizedRaw;
-  presenceCache.hasItems = hasItems;
-  return hasItems;
+  return readWindowPresenceSnapshot().slugs.has(safeSlug);
 }
 
 /**
@@ -394,15 +500,8 @@ export function readCompareTrayPresenceEntries(
       return [];
     }
   }
-
-  if (typeof window === 'undefined') return [];
-  let raw: unknown;
-  try {
-    raw = window.localStorage.getItem(COMPARE_TRAY_STORAGE_KEY);
-  } catch {
-    return [];
-  }
-  return parseCompareTrayPresenceEntries(raw);
+  const { entries } = readWindowPresenceSnapshot();
+  return entries.map((entry) => ({ ...entry }));
 }
 
 /**
