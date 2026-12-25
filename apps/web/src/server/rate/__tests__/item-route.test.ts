@@ -726,19 +726,27 @@ async function testGetCachedCategorySlugById() {
         RateDataUnavailableError
       );
 
-      // Malformed / non-plain / array DB responses return an empty Map without inheriting Object.prototype.data or error.
-      for (const badResponse of [
+      // Malformed / non-plain / array DB response envelopes fail closed with RateDataUnavailableError (#4954).
+      for (const badEnvelope of [
         null,
         undefined,
         [],
-        {},
         Object.create({ data: validRows, error: null }),
       ]) {
-        const out = await getCachedCategorySlugById({
-          client: makeStubClient(() => badResponse),
-        });
-        assert.equal(out.size, 0);
+        await assert.rejects(
+          () =>
+            getCachedCategorySlugById({
+              client: makeStubClient(() => badEnvelope),
+            }),
+          RateDataUnavailableError
+        );
       }
+
+      // Empty plain `{}` envelope ignores polluted Object.prototype.data or error.
+      const emptyPlainOut = await getCachedCategorySlugById({
+        client: makeStubClient(() => ({})),
+      });
+      assert.equal(emptyPlainOut.size, 0);
 
       // Sparse data array, unsafe prototype keys, and missing own fields are filtered safely.
       const sparseRows = new Array<unknown>(5);

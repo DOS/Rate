@@ -12,6 +12,7 @@ import {
 } from '@repo/shared-data/rules';
 import {
   MAX_VALID_VND_PRICE,
+  RateDataUnavailableError,
   computeJReviewsWeight,
   fetchAllRows,
   getMasterProductCategorySlug,
@@ -29,6 +30,7 @@ import {
   type ReviewFlagCategory,
   type ReviewItem,
 } from '@/lib/rate-api';
+import { isRateDataUnavailableError } from '@/lib/isr-guards';
 import {
   parseMillimeterScopePin,
   scopeOffersByMillimeterPin,
@@ -2297,12 +2299,83 @@ export async function queryMasterProductPriceHistoryWindow(
     offerPlausibilityBounds.minPlausible !== null ||
     offerPlausibilityBounds.maxPlausible !== null;
 
+  const assertValidPriceHistoryEnvelope = (
+    rawRes: unknown,
+    label: string,
+    options?: { readonly allowPgrst103?: boolean }
+  ): {
+    readonly data: unknown;
+    readonly count: number | null;
+    readonly endOfRange: boolean;
+  } => {
+    if (!isPlainRecord(rawRes)) {
+      throw new RateDataUnavailableError(label, {
+        message: 'Malformed database response envelope',
+      });
+    }
+    const status = readOwnHttpStatus(rawRes);
+    const rawError = safeGetOwn(rawRes, 'error');
+    if (rawError) {
+      if (isRateDataUnavailableError(rawError)) {
+        throw rawError;
+      }
+      const errStatus = readOwnHttpStatus(rawError);
+      const is5xx =
+        (status !== undefined && status >= 500) ||
+        (errStatus !== undefined && errStatus >= 500);
+      const rawErrCode = isPlainRecord(rawError)
+        ? safeGetOwn(rawError, 'code')
+        : isErrorInstance(rawError)
+          ? (() => {
+              try {
+                return Object.hasOwn(rawError, 'code')
+                  ? (rawError as unknown as Record<string, unknown>).code
+                  : undefined;
+              } catch {
+                return undefined;
+              }
+            })()
+          : undefined;
+      const errCode =
+        typeof rawErrCode === 'string' ? rawErrCode.trim().toUpperCase() : '';
+      if (options?.allowPgrst103 && !is5xx && errCode === 'PGRST103') {
+        return { data: [], count: null, endOfRange: true };
+      }
+      const errMsg = isPlainRecord(rawError)
+        ? safeGetOwn(rawError, 'message')
+        : isErrorInstance(rawError)
+          ? rawError.message
+          : null;
+      throw new RateDataUnavailableError(label, {
+        message:
+          typeof errMsg === 'string' && errMsg.trim()
+            ? errMsg
+            : `${label} failed`,
+      });
+    }
+    if (status !== undefined && status >= 500) {
+      throw new RateDataUnavailableError(label, {
+        message: `HTTP ${status}`,
+      });
+    }
+    const rawCount = safeGetOwn(rawRes, 'count');
+    const count =
+      typeof rawCount === 'number' && Number.isFinite(rawCount) && rawCount >= 0
+        ? Math.floor(rawCount)
+        : null;
+    return {
+      data: safeGetOwn(rawRes, 'data'),
+      count,
+      endOfRange: false,
+    };
+  };
+
   const queryExtremeForChunk = async (
     chunk: readonly string[],
     ascending: boolean,
     sqlBounds: { readonly minExclusive: number; readonly maxInclusive: number }
   ): Promise<RawPriceHistoryWindowRow[]> => {
-    const { data, error } = await supabase
+    const rawExtremeRes = await supabase
       .from('price_history')
       .select('id, product_id, price, price_original, recorded_at, source')
       .in('product_id', [...chunk])
@@ -2311,9 +2384,10 @@ export async function queryMasterProductPriceHistoryWindow(
       .order('price', { ascending })
       .order('recorded_at', { ascending: true })
       .limit(PRICE_HISTORY_EXTREME_CANDIDATE_LIMIT);
-    if (error) {
-      throw new Error(error.message || 'price history extremes query failed');
-    }
+    const { data } = assertValidPriceHistoryEnvelope(
+      rawExtremeRes,
+      'price history extremes query'
+    );
     return denseArrayElements<RawPriceHistoryWindowRow>(data);
   };
 
@@ -2341,14 +2415,11 @@ export async function queryMasterProductPriceHistoryWindow(
           .order('recorded_at', { ascending: false })
           .order('id', { ascending: false })
           .range(0, 0);
-        if (peekRes.error) {
-          throw new Error(
-            peekRes.error.message || 'mcp price history window peek failed'
-          );
-        }
-        const peekRows = denseArrayElements<RawPriceHistoryWindowRow>(
-          peekRes.data
+        const { data: peekData } = assertValidPriceHistoryEnvelope(
+          peekRes,
+          'mcp price history window peek'
         );
+        const peekRows = denseArrayElements<RawPriceHistoryWindowRow>(peekData);
         if (peekRows.length > 0) {
           windowTruncated = true;
           break;
@@ -2381,11 +2452,15 @@ export async function queryMasterProductPriceHistoryWindow(
               .order('recorded_at', { ascending: false })
               .order('id', { ascending: false })
               .range(chunkCap, chunkCap);
-            if (overflowRes.error) {
-              return overflowRes;
-            }
+            const { data: overflowData, endOfRange: overflowEnded } =
+              assertValidPriceHistoryEnvelope(
+                overflowRes,
+                'mcp price history window overflow',
+                { allowPgrst103: true }
+              );
             if (
-              denseArrayElements<RawPriceHistoryWindowRow>(overflowRes.data)
+              !overflowEnded &&
+              denseArrayElements<RawPriceHistoryWindowRow>(overflowData)
                 .length > 0
             ) {
               windowTruncated = true;
@@ -2410,16 +2485,29 @@ export async function queryMasterProductPriceHistoryWindow(
             .order('recorded_at', { ascending: false })
             .order('id', { ascending: false })
             .range(from, cappedTo);
-          if (
-            typeof pageRes.count === 'number' &&
-            Number.isFinite(pageRes.count)
-          ) {
-            chunkExactCount = pageRes.count;
-            if (pageRes.count > chunkCap) {
+          const {
+            data: pageData,
+            count: pageCount,
+            endOfRange: pageEnded,
+          } = assertValidPriceHistoryEnvelope(
+            pageRes,
+            'mcp price history window',
+            { allowPgrst103: from > 0 }
+          );
+          if (pageEnded) {
+            return { data: [], error: null };
+          }
+          if (pageCount !== null) {
+            chunkExactCount = pageCount;
+            if (pageCount > chunkCap) {
               windowTruncated = true;
             }
           }
-          return pageRes;
+          return {
+            data: denseArrayElements<RawPriceHistoryWindowRow>(pageData),
+            error: null,
+            count: pageCount,
+          };
         }
       );
       const boundedChunkRows =
@@ -3629,15 +3717,57 @@ function sanitizeOptionalHighlightItemUuid(raw: unknown): string | null {
   return cleaned;
 }
 
-function isMissingHighlightReviewSchemaError(error: unknown): boolean {
+function isErrorInstance(value: unknown): value is Error {
+  try {
+    return value instanceof Error;
+  } catch {
+    return false;
+  }
+}
+
+function readOwnHttpStatus(record: unknown): number | undefined {
+  let rawStatus: unknown;
+  if (isPlainRecord(record)) {
+    rawStatus = safeGetOwn(record, 'status');
+  } else if (isErrorInstance(record)) {
+    try {
+      rawStatus = Object.hasOwn(record, 'status')
+        ? (record as unknown as Record<string, unknown>).status
+        : undefined;
+    } catch {
+      rawStatus = undefined;
+    }
+  }
+  return typeof rawStatus === 'number' && Number.isFinite(rawStatus)
+    ? rawStatus
+    : undefined;
+}
+
+export function isMissingHighlightReviewSchemaError(
+  error: unknown,
+  responseStatus?: unknown
+): boolean {
+  if (isRateDataUnavailableError(error)) return false;
   if (!isPlainRecord(error)) return false;
+  const errStatus = readOwnHttpStatus(error);
+  const resStatus =
+    typeof responseStatus === 'number' && Number.isFinite(responseStatus)
+      ? responseStatus
+      : undefined;
+  if (
+    (errStatus !== undefined && errStatus >= 500) ||
+    (resStatus !== undefined && resStatus >= 500)
+  ) {
+    return false;
+  }
   const code = safeGetOwn(error, 'code');
   return (
-    typeof code === 'string' && HIGHLIGHT_MISSING_SCHEMA_CODES.has(code.trim())
+    typeof code === 'string' &&
+    HIGHLIGHT_MISSING_SCHEMA_CODES.has(code.trim().toUpperCase())
   );
 }
 
-function normalizeHighlightPagedDbResponse(
+export function normalizeHighlightPagedDbResponse(
   raw: unknown,
   options: { readonly ignoreMissingSchema?: boolean } = {}
 ): {
@@ -3646,19 +3776,43 @@ function normalizeHighlightPagedDbResponse(
   count?: number | null;
 } {
   if (!isPlainRecord(raw)) {
-    return { data: [], error: null, count: 0 };
+    return {
+      data: null,
+      error: { message: 'Malformed highlight reviews database response' },
+      count: null,
+    };
   }
+  const responseStatus = readOwnHttpStatus(raw);
   const rawError = safeGetOwn(raw, 'error');
   if (rawError) {
     if (
       options.ignoreMissingSchema &&
-      isMissingHighlightReviewSchemaError(rawError)
+      isMissingHighlightReviewSchemaError(rawError, responseStatus)
     ) {
       return { data: [], error: null, count: 0 };
     }
     const errRec = isPlainRecord(rawError) ? rawError : null;
-    const rawMsg = errRec ? safeGetOwn(errRec, 'message') : undefined;
+    const rawMsg = errRec
+      ? safeGetOwn(errRec, 'message')
+      : isErrorInstance(rawError)
+        ? rawError.message
+        : undefined;
     const rawCode = errRec ? safeGetOwn(errRec, 'code') : undefined;
+    const errStatus = readOwnHttpStatus(rawError);
+    const effective5xx =
+      responseStatus !== undefined && responseStatus >= 500
+        ? responseStatus
+        : errStatus !== undefined && errStatus >= 500
+          ? errStatus
+          : undefined;
+    // Never forward PGRST103 on HTTP 5xx, which would otherwise short-circuit
+    // fetchAllRows pagination on from > 0 as a clean end-of-range.
+    const safeCode =
+      effective5xx !== undefined
+        ? `HTTP_${Math.trunc(effective5xx)}`
+        : typeof rawCode === 'string'
+          ? rawCode
+          : undefined;
     return {
       data: null,
       error: {
@@ -3666,7 +3820,17 @@ function normalizeHighlightPagedDbResponse(
           typeof rawMsg === 'string' && rawMsg.trim()
             ? rawMsg
             : 'mcp highlight reviews query failed',
-        ...(typeof rawCode === 'string' ? { code: rawCode } : {}),
+        ...(safeCode ? { code: safeCode } : {}),
+      },
+      count: null,
+    };
+  }
+  if (responseStatus !== undefined && responseStatus >= 500) {
+    return {
+      data: null,
+      error: {
+        message: `mcp highlight reviews query failed with HTTP ${responseStatus}`,
+        code: `HTTP_${Math.trunc(responseStatus)}`,
       },
       count: null,
     };
@@ -3883,24 +4047,45 @@ export async function queryMasterProductReviewHighlights(
       .select('item_id')
       .eq('id', cleanMasterId)
       .maybeSingle();
-    if (isPlainRecord(rawMasterRes)) {
-      const err = safeGetOwn(rawMasterRes, 'error');
-      if (err) {
-        if (!isMissingHighlightReviewSchemaError(err)) {
-          const msg = isPlainRecord(err) ? safeGetOwn(err, 'message') : null;
-          throw new Error(
-            typeof msg === 'string' && msg.trim()
-              ? msg
-              : 'mcp highlight reviews master item lookup failed'
-          );
+    if (!isPlainRecord(rawMasterRes)) {
+      throw new RateDataUnavailableError(
+        'mcp highlight reviews master item lookup',
+        { message: 'Malformed database response envelope' }
+      );
+    }
+    const masterStatus = readOwnHttpStatus(rawMasterRes);
+    const err = safeGetOwn(rawMasterRes, 'error');
+    if (err) {
+      if (!isMissingHighlightReviewSchemaError(err, masterStatus)) {
+        if (isRateDataUnavailableError(err)) {
+          throw err;
         }
-      } else {
-        const masterRow = safeGetOwn(rawMasterRes, 'data');
-        if (isPlainRecord(masterRow)) {
-          parentItemId = sanitizeOptionalHighlightItemUuid(
-            safeGetOwn(masterRow, 'item_id')
-          );
-        }
+        const msg = isPlainRecord(err)
+          ? safeGetOwn(err, 'message')
+          : isErrorInstance(err)
+            ? err.message
+            : null;
+        throw new RateDataUnavailableError(
+          'mcp highlight reviews master item lookup',
+          {
+            message:
+              typeof msg === 'string' && msg.trim()
+                ? msg
+                : 'mcp highlight reviews master item lookup failed',
+          }
+        );
+      }
+    } else if (masterStatus !== undefined && masterStatus >= 500) {
+      throw new RateDataUnavailableError(
+        'mcp highlight reviews master item lookup',
+        { message: `HTTP ${masterStatus}` }
+      );
+    } else {
+      const masterRow = safeGetOwn(rawMasterRes, 'data');
+      if (isPlainRecord(masterRow)) {
+        parentItemId = sanitizeOptionalHighlightItemUuid(
+          safeGetOwn(masterRow, 'item_id')
+        );
       }
     }
   }

@@ -23,6 +23,7 @@ import {
   getCachedItemVariants,
 } from './item-route';
 import { isPlainRecord, safeIsArray } from '@/lib/client-guards';
+import { isRateDataUnavailableError } from '@/lib/isr-guards';
 
 // Compare, versus and watchlist per Item while `RATE_ITEM_MODEL` is on
 // (DOS/Rate#1156). Off, or with the Item tables missing or failing, every
@@ -336,29 +337,98 @@ function invokeQueryMethod(
   return fn.apply(target, args);
 }
 
+function readOwnHttpStatus(target: unknown): number | undefined {
+  let rawStatus: unknown;
+  if (isPlainRecord(target)) {
+    rawStatus = ownProp(target, 'status');
+  } else if (isErrorInstance(target)) {
+    try {
+      rawStatus = Object.prototype.hasOwnProperty.call(target, 'status')
+        ? (target as unknown as Record<string, unknown>).status
+        : undefined;
+    } catch {
+      rawStatus = undefined;
+    }
+  }
+  return typeof rawStatus === 'number' && Number.isFinite(rawStatus)
+    ? rawStatus
+    : undefined;
+}
+
 function readDbResult(raw: unknown): {
   data: unknown;
   error: Record<string, unknown> | null;
+  status: number | undefined;
 } {
   if (!isPlainRecord(raw)) {
-    return { data: undefined, error: null };
+    return {
+      data: undefined,
+      error: { message: 'Malformed database response envelope' },
+      status: undefined,
+    };
   }
   const rawError = ownProp(raw, 'error');
-  const error =
-    isPlainRecord(rawError) || isErrorInstance(rawError)
-      ? (rawError as unknown as Record<string, unknown>)
-      : null;
+  const status = readOwnHttpStatus(raw);
+  if (rawError) {
+    const error =
+      isPlainRecord(rawError) || isErrorInstance(rawError)
+        ? (rawError as unknown as Record<string, unknown>)
+        : {
+            message:
+              typeof rawError === 'string' && rawError.trim().length > 0
+                ? sanitizeText(rawError.trim())
+                : 'Database query failed',
+          };
+    return {
+      data: ownProp(raw, 'data'),
+      error,
+      status,
+    };
+  }
+  if (status !== undefined && status >= 500) {
+    return {
+      data: ownProp(raw, 'data'),
+      error: { status, message: `HTTP ${status}` },
+      status,
+    };
+  }
   return {
     data: ownProp(raw, 'data'),
-    error,
+    error: null,
+    status,
   };
 }
 
-function itemReadError(what: string, error: Record<string, unknown>): Error {
-  const code = readNonEmptyString(ownProp(error, 'code')) ?? undefined;
-  const message =
-    readNonEmptyString(ownProp(error, 'message')) ?? 'Database query failed';
-  return code && MISSING_SCHEMA_CODES.has(code)
+function itemReadError(
+  what: string,
+  error: unknown,
+  responseStatus?: number
+): Error {
+  if (isRateDataUnavailableError(error)) {
+    return error;
+  }
+  const errStatus = readOwnHttpStatus(error);
+  let rawCode: unknown;
+  let rawMessage: unknown;
+  if (isPlainRecord(error)) {
+    rawCode = ownProp(error, 'code');
+    rawMessage = ownProp(error, 'message');
+  } else if (isErrorInstance(error)) {
+    try {
+      rawCode = Object.prototype.hasOwnProperty.call(error, 'code')
+        ? (error as unknown as Record<string, unknown>).code
+        : undefined;
+    } catch {
+      rawCode = undefined;
+    }
+    rawMessage = error.message;
+  }
+  const code = readNonEmptyString(rawCode)?.trim().toUpperCase() ?? undefined;
+  const message = readNonEmptyString(rawMessage) ?? 'Database query failed';
+  const is5xx =
+    (errStatus !== undefined && errStatus >= 500) ||
+    (responseStatus !== undefined && responseStatus >= 500);
+  return !is5xx && code && MISSING_SCHEMA_CODES.has(code)
     ? new ItemModelUnavailableError(what, { code, message })
     : new RateDataUnavailableError(what, { message });
 }
@@ -495,9 +565,9 @@ async function readItemWithClient(
     query,
     'maybeSingle'
   ) as PromiseLike<unknown>);
-  const { data, error } = readDbResult(res);
+  const { data, error, status } = readDbResult(res);
   if (error) {
-    throw itemReadError('item', error);
+    throw itemReadError('item', error, status);
   }
   return normalizeRateItem(data);
 }
@@ -525,9 +595,9 @@ async function getItemVariantsWithClient(
       offset,
       offset + VARIANT_BATCH_SIZE - 1
     ) as PromiseLike<unknown>);
-    const { data, error } = readDbResult(res);
+    const { data, error, status } = readDbResult(res);
     if (error) {
-      throw itemReadError('item variants', error);
+      throw itemReadError('item variants', error, status);
     }
     if (!safeIsArray(data)) break;
     const normalizedBatch = normalizeRateItemVariants(data, clean);
@@ -563,9 +633,9 @@ async function getItemByPreviousSlugWithClient(
     'limit',
     1
   ) as PromiseLike<unknown>);
-  const { data, error } = readDbResult(res);
+  const { data, error, status } = readDbResult(res);
   if (error) {
-    throw itemReadError('item', error);
+    throw itemReadError('item', error, status);
   }
   const rows = denseArrayElements(data);
   const moved = rows.length > 0 ? normalizeRateItem(rows[0]) : null;
@@ -609,9 +679,9 @@ async function resolveCatalogSlugWithClient(
     variantQuery,
     'maybeSingle'
   ) as PromiseLike<unknown>);
-  const { data, error } = readDbResult(variantRes);
+  const { data, error, status } = readDbResult(variantRes);
   if (error) {
-    throw itemReadError('variant', error);
+    throw itemReadError('variant', error, status);
   }
   const variant = normalizeRateItemVariant(data);
   if (!variant) {

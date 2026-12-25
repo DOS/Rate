@@ -39,6 +39,7 @@ import {
   withRateDataCache,
 } from './cache-tags';
 import { isPlainRecord, normalizeZero, safeIsArray } from '@/lib/client-guards';
+import { isRateDataUnavailableError } from '@/lib/isr-guards';
 
 export interface MasterProductPointsData {
   rows: StoredProductPointRow[];
@@ -246,22 +247,39 @@ function readErrorDetails(error: unknown): {
   };
 }
 
-function isMissingProductPointsSchemaError(error: unknown): boolean {
+function isMissingProductPointsSchemaError(
+  error: unknown,
+  responseStatus?: unknown
+): boolean {
+  if (isRateDataUnavailableError(error)) return false;
   if (!isPlainRecord(error)) return false;
-  return isItemRelationsMissingSchemaError(error);
+  return isItemRelationsMissingSchemaError(error, responseStatus);
 }
 
 function readDbResponse(raw: unknown): {
   data: unknown;
   error: unknown;
+  status: number | undefined;
   hasError: boolean;
   count: number | null;
 } {
   if (!isPlainRecord(raw)) {
-    return { data: null, error: null, hasError: false, count: null };
+    return {
+      data: null,
+      error: { message: 'Malformed database response envelope' },
+      status: undefined,
+      hasError: true,
+      count: null,
+    };
   }
   const rawError = ownProp(raw, 'error');
-  const hasError = Boolean(rawError);
+  const rawStatus = ownProp(raw, 'status');
+  const status =
+    typeof rawStatus === 'number' && Number.isFinite(rawStatus)
+      ? rawStatus
+      : undefined;
+  const isErrorless5xx = !rawError && status !== undefined && status >= 500;
+  const hasError = Boolean(rawError) || isErrorless5xx;
   const rawCount = ownProp(raw, 'count');
   const count =
     typeof rawCount === 'number' && Number.isFinite(rawCount) && rawCount >= 0
@@ -269,7 +287,12 @@ function readDbResponse(raw: unknown): {
       : null;
   return {
     data: ownProp(raw, 'data'),
-    error: hasError ? rawError : null,
+    error: rawError
+      ? rawError
+      : isErrorless5xx
+        ? { status, message: `HTTP ${status}` }
+        : null,
+    status,
     hasError,
     count,
   };
@@ -283,20 +306,38 @@ function normalizePagedDbResponse<T>(
   error: { message: string; code?: string } | null;
   count?: number | null;
 } {
-  const { data, error, hasError, count } = readDbResponse(raw);
+  const { data, error, status, hasError, count } = readDbResponse(raw);
   if (hasError) {
     if (
       options.ignoreMissingSchema &&
-      isMissingProductPointsSchemaError(error)
+      isMissingProductPointsSchemaError(error, status)
     ) {
       return { data: [], error: null, count: 0 };
     }
-    const { code, message } = readErrorDetails(error);
+    const { code, message, status: errStatus } = readErrorDetails(error);
+    const errStatusNum =
+      typeof errStatus === 'number' && Number.isFinite(errStatus)
+        ? errStatus
+        : undefined;
+    const effective5xx =
+      status !== undefined && status >= 500
+        ? status
+        : errStatusNum !== undefined && errStatusNum >= 500
+          ? errStatusNum
+          : undefined;
+    // Never forward PGRST103 on HTTP 5xx, which would otherwise short-circuit
+    // fetchAllRows pagination on from > 0 as a clean end-of-range.
+    const safeCode =
+      effective5xx !== undefined
+        ? `HTTP_${Math.trunc(effective5xx)}`
+        : typeof code === 'string'
+          ? code
+          : undefined;
     return {
       data: null,
       error: {
         message: message ?? 'unknown error',
-        ...(typeof code === 'string' ? { code } : {}),
+        ...(safeCode ? { code: safeCode } : {}),
       },
       count: null,
     };
@@ -985,7 +1026,12 @@ export async function getMasterProductPoints(
       .maybeSingle();
     const masterItemRes = readDbResponse(rawMasterItemRow);
     if (masterItemRes.hasError) {
-      if (!isMissingProductPointsSchemaError(masterItemRes.error)) {
+      if (
+        !isMissingProductPointsSchemaError(
+          masterItemRes.error,
+          masterItemRes.status
+        )
+      ) {
         const { message } = readErrorDetails(masterItemRes.error);
         throw new RateDataUnavailableError(
           `product_points master item lookup for ${cleanId}`,
