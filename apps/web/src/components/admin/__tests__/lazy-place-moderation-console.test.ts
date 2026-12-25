@@ -395,9 +395,26 @@ describe('LazyPlaceModerationConsole & /admin/moderation SSR shell (DOS/Rate#485
         );
         assert.match(pageHtml, /data-testid="moderation-console-shell"/);
         assert.match(pageHtml, /data-testid="moderation-loading-card"/);
+        assert.match(
+          pageHtml,
+          /data-testid="moderation-loading-form-skeleton"/
+        );
+        assert.match(pageHtml, /\bgap-\[14px\]/);
+        assert.match(pageHtml, /\bh-10\b/);
+        assert.match(pageHtml, /\bmin-h-10\b/);
         assert.match(pageHtml, /\baria-busy="true"/);
         assert.match(pageHtml, /\brole="status"/);
         assert.match(pageHtml, /\baria-live="polite"/);
+        assert.doesNotMatch(
+          pageHtml,
+          /data-testid="moderation-unlock-card"|<form\b|<input\b/,
+          `[${locale}] SSR loading shell must reserve unlock-form geometry with non-interactive placeholders until the live console mounts`
+        );
+        assert.match(
+          liveHtml,
+          /<form\b(?=[^>]*\bdata-testid="moderation-unlock-form")(?=[^>]*\bclass="[^"]*\bgap-\[14px\])/,
+          `[${locale}] Live PlaceModerationConsole unlock form must keep matching gap-[14px] spacing`
+        );
 
         const labelledByMatch = pageHtml.match(
           /<section\b[^>]*aria-labelledby="([^"]+)"/
@@ -555,6 +572,7 @@ describe('LazyPlaceModerationConsole & /admin/moderation SSR shell (DOS/Rate#485
       const css = compiler.build([...collectedClasses]);
       assert.match(css, /max-width:\s*1200px/);
       assert.match(css, /max-width:\s*540px/);
+      assert.match(css, /gap:\s*14px/);
       assert.match(css, /min-height:\s*44px/);
       assert.match(css, /border-radius:\s*var\(--rate-radius-btn\)/);
     } finally {
