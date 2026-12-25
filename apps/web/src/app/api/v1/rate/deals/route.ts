@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { getCrossPlatformDealRadar } from '../../../../../server/rate/deals';
+import { getCrossPlatformDealRadarWithStatus } from '../../../../../server/rate/deals';
 import type { CanonicalCategorySlug } from '../../../../../lib/rate-api';
 import {
   isOrganizationCategorySlug,
@@ -277,11 +277,14 @@ async function handleDealsGet(request: Request): Promise<NextResponse> {
       parseBoundedIntParam(searchParams.get('limit'), 12, 1, 50)
     );
 
-    const radar = await getCrossPlatformDealRadar({
+    const radarResult = await getCrossPlatformDealRadarWithStatus({
       categorySlug,
       platform,
       limit,
     });
+    const radar = isPlainRecord(radarResult)
+      ? safeGetOwn(radarResult, 'radar')
+      : null;
     if (!isPlainRecord(radar)) {
       return jsonApiError(
         500,
@@ -290,6 +293,8 @@ async function handleDealsGet(request: Request): Promise<NextResponse> {
         PUBLIC_API_ERROR_HEADERS
       );
     }
+    const categoryMapDegraded =
+      safeGetOwn(radarResult, 'categoryMapDegraded') === true;
 
     const data: Record<string, unknown> = {};
     const radarKeys = safeOwnRecordKeys(radar);
@@ -323,7 +328,9 @@ async function handleDealsGet(request: Request): Promise<NextResponse> {
         status: 200,
         headers: {
           ...PUBLIC_API_CORS_HEADERS,
-          'Cache-Control': 'public, s-maxage=120, stale-while-revalidate=300',
+          'Cache-Control': categoryMapDegraded
+            ? 'no-store'
+            : 'public, s-maxage=120, stale-while-revalidate=300',
           [DATA_FRESHNESS_HEADER]: extractRecordsFreshness(radar),
         },
       }

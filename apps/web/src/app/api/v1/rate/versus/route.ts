@@ -48,7 +48,10 @@ import {
   resolveCompareSlugs,
   resolveVersusPlan,
 } from '@/server/rate/item-compare';
-import { getItemSlugsFor, whenItemModel } from '@/server/rate/item-directory';
+import {
+  getItemSlugsForResult,
+  whenItemModel,
+} from '@/server/rate/item-directory';
 import {
   getCachedCatalogSlugResolution,
   getCachedItemVariants,
@@ -661,11 +664,14 @@ export async function GET(req: NextRequest) {
     );
 
     // filtered_noise_review_count counts stored reviews only (DOS/Rate#1139).
-    // On a read failure no product claims a blocked count, which is still true.
+    // On a read failure no product claims a blocked count, which is still true,
+    // but the response must not cache publicly with s-maxage (DOS/Rate#4895).
+    let filteredCountsDegraded = false;
     const rawFilteredReviewCounts =
-      await getCachedFilteredReviewCountsByMaster().catch(
-        () => ({}) as Record<string, number>
-      );
+      await getCachedFilteredReviewCountsByMaster().catch(() => {
+        filteredCountsDegraded = true;
+        return {} as Record<string, number>;
+      });
     const filteredReviewCounts = sanitizeFilteredReviewCounts(
       rawFilteredReviewCounts
     );
@@ -873,14 +879,27 @@ export async function GET(req: NextRequest) {
     const retailMasterIds: string[] = [];
     if (!isNonRetailA) appendItem(retailMasterIds, prodA.id);
     if (!isNonRetailB) appendItem(retailMasterIds, prodB.id);
-    const [offersByMaster, itemSlugBySlug] = await Promise.all([
+    const [offersByMaster, itemSlugsResult] = await Promise.all([
       retailMasterIds.length > 0
         ? getMasterProductOffersBatch(retailMasterIds)
         : Promise.resolve(new Map<string, MerchantOffer[]>()),
       planCanonicalUrl
-        ? Promise.resolve(null)
-        : getItemSlugsFor([scoreA.slug, scoreB.slug]),
+        ? Promise.resolve({ slugs: null, degraded: false })
+        : getItemSlugsForResult([scoreA.slug, scoreB.slug]).catch(() => ({
+            slugs: null,
+            degraded: true,
+          })),
     ]);
+    const itemSlugsDegraded =
+      !isPlainRecord(itemSlugsResult) ||
+      readOwnProperty(itemSlugsResult, 'degraded') === true;
+    const itemSlugBySlug = isPlainRecord(itemSlugsResult)
+      ? ((readOwnProperty(itemSlugsResult, 'slugs') as Record<
+          string,
+          string
+        > | null) ?? null)
+      : null;
+    const cacheDegraded = filteredCountsDegraded || itemSlugsDegraded;
     const resolvedVersusUrl = sanitizeLoneSurrogates(
       planCanonicalUrl ?? versusHref(scoreA.slug, scoreB.slug, itemSlugBySlug)
     );
@@ -1060,7 +1079,9 @@ export async function GET(req: NextRequest) {
         status: 200,
         headers: {
           ...PUBLIC_API_CORS_HEADERS,
-          'Cache-Control': 'public, s-maxage=300, stale-while-revalidate=600',
+          'Cache-Control': cacheDegraded
+            ? 'no-store'
+            : 'public, s-maxage=300, stale-while-revalidate=600',
         },
       }
     );

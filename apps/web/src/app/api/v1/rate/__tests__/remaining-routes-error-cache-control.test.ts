@@ -415,13 +415,17 @@ function testStaticErrorHeaderCoverage() {
           ),
           `${target.label} CACHE_HEADERS must preserve ${target.expected200CacheControl}`
         );
-        assert.ok(
-          args.includes('headers: CACHE_HEADERS'),
-          `${target.label} 200 NextResponse.json must use CACHE_HEADERS: ${args}`
+        assert.match(
+          args,
+          /headers:\s*(?:[^,}]+\?\s*PUBLIC_API_ERROR_HEADERS\s*:\s*)?CACHE_HEADERS\b/,
+          `${target.label} 200 NextResponse.json must use CACHE_HEADERS (or PUBLIC_API_ERROR_HEADERS when degraded): ${args}`
         );
       } else if (/status:\s*200\b/.test(args)) {
-        assert.ok(
-          args.includes(`'Cache-Control': '${target.expected200CacheControl}'`),
+        assert.match(
+          args,
+          new RegExp(
+            `'Cache-Control':\\s*(?:[^,}]+\\?\\s*'no-store'\\s*:\\s*)?'${target.expected200CacheControl}'`
+          ),
           `${target.label} 200 response must preserve ${target.expected200CacheControl}`
         );
       } else {

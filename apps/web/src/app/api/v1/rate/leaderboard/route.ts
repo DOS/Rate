@@ -299,6 +299,7 @@ export async function GET(req: NextRequest) {
     // Brand, price segment, query and the criterion ranking all run on this
     // list, so it must be the whole category, not its 100 best-rated models
     // (DOS/Rate#473). 500 is getMasterProducts' cap.
+    let filteredCountsDegraded = false;
     const [rawProducts, rawFilteredReviewCounts] = await Promise.all([
       getCachedMasterProducts({
         categorySlug: category,
@@ -306,10 +307,12 @@ export async function GET(req: NextRequest) {
         sort: 'rating_desc',
       }),
       // A failed count read shows no blocked count (still true) instead of
-      // failing the whole ranking (DOS/Rate#1139).
-      getCachedFilteredReviewCountsByMaster().catch(
-        () => ({}) as Record<string, number>
-      ),
+      // failing the whole ranking (DOS/Rate#1139), but must not cache publicly
+      // with s-maxage (DOS/Rate#4895).
+      getCachedFilteredReviewCountsByMaster().catch(() => {
+        filteredCountsDegraded = true;
+        return {} as Record<string, number>;
+      }),
     ]);
 
     const allProducts = denseArrayItems<(typeof rawProducts)[number]>(
@@ -516,7 +519,9 @@ export async function GET(req: NextRequest) {
         status: 200,
         headers: {
           ...PUBLIC_API_CORS_HEADERS,
-          'Cache-Control': 'public, s-maxage=300, stale-while-revalidate=600',
+          'Cache-Control': filteredCountsDegraded
+            ? 'no-store'
+            : 'public, s-maxage=300, stale-while-revalidate=600',
         },
       }
     );

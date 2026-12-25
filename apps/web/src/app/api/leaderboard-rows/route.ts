@@ -3,7 +3,7 @@ import type { MasterProduct } from '@repo/shared-data';
 import {
   buildLeaderboardCategoryPayload,
   getLeaderboardCategoryProducts,
-  getLeaderboardFilteredCounts,
+  getLeaderboardFilteredCountsWithStatus,
   parseLeaderboardCategory,
 } from '@/server/rate/leaderboard-rows';
 import type { FilteredReviewCountsByMaster } from '@/lib/leaderboard-engine';
@@ -261,15 +261,25 @@ export async function GET(req: NextRequest) {
     parseBoundedStringParam(safeReadSearchParam(searchParams, 'locale'), 8)
   );
   try {
-    const [rawProducts, rawFilteredCounts] = await Promise.all([
+    const [rawProducts, filteredCountsResult] = await Promise.all([
       getLeaderboardCategoryProducts(category),
-      getLeaderboardFilteredCounts(),
+      getLeaderboardFilteredCountsWithStatus(),
     ]);
     const denseProducts = denseArrayItems<MasterProduct>(
       rawProducts,
       MAX_SANITIZE_ARRAY_ITEMS
     );
-    const safeCounts = sanitizeFilteredCounts(rawFilteredCounts);
+    const hasOwnCounts =
+      isPlainRecord(filteredCountsResult) &&
+      Object.hasOwn(filteredCountsResult, 'counts');
+    const hasOwnDegraded =
+      isPlainRecord(filteredCountsResult) &&
+      Object.hasOwn(filteredCountsResult, 'degraded');
+    const safeCounts = sanitizeFilteredCounts(
+      hasOwnCounts ? filteredCountsResult.counts : undefined
+    );
+    const filteredCountsDegraded =
+      !hasOwnDegraded || filteredCountsResult.degraded === true;
     const payload = buildLeaderboardCategoryPayload(
       category,
       denseProducts,
@@ -279,7 +289,9 @@ export async function GET(req: NextRequest) {
     const safePayload = sanitizePayloadValue(payload);
     return NextResponse.json(safePayload, {
       status: 200,
-      headers: CACHE_HEADERS,
+      headers: filteredCountsDegraded
+        ? PUBLIC_API_ERROR_HEADERS
+        : CACHE_HEADERS,
     });
   } catch (err) {
     return jsonApiError(

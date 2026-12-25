@@ -2650,18 +2650,46 @@ async function fetchItemLinksFromClient(
   return out;
 }
 
-async function loadCrossPlatformDealRadarData(
+export interface CrossPlatformDealRadarWithStatusResult {
+  readonly radar: CrossPlatformDealRadarResponse;
+  readonly categoryMapDegraded: boolean;
+}
+
+class DegradedDealRadarSentinel extends Error {
+  readonly radar: CrossPlatformDealRadarResponse;
+
+  constructor(radar: CrossPlatformDealRadarResponse) {
+    super('Deal radar category map degraded');
+    this.name = 'DegradedDealRadarSentinel';
+    this.radar = radar;
+  }
+}
+
+function isDegradedDealRadarSentinel(
+  err: unknown
+): err is DegradedDealRadarSentinel {
+  try {
+    return err instanceof DegradedDealRadarSentinel;
+  } catch {
+    return false;
+  }
+}
+
+async function loadCrossPlatformDealRadarDataWithStatus(
   cat: CanonicalCategorySlug | 'all',
   plat: string,
   lim: number,
   resolvedDeps: ResolvedDealRadarDeps | null
-): Promise<CrossPlatformDealRadarResponse> {
+): Promise<CrossPlatformDealRadarWithStatusResult> {
   if (cat !== 'all' && isNonRetailCategoryOrEntity(cat)) {
-    return computeCrossPlatformDealRadarFromData([], {
-      categorySlug: cat,
-      platform: plat,
-      limit: lim,
-    });
+    return {
+      radar: computeCrossPlatformDealRadarFromData([], {
+        categorySlug: cat,
+        platform: plat,
+        limit: lim,
+      }),
+      categoryMapDegraded: false,
+    };
   }
 
   const client = resolvedDeps?.hasCustomClient
@@ -2677,16 +2705,24 @@ async function loadCrossPlatformDealRadarData(
     });
   }
 
+  let categoryMapDegraded = false;
   const categorySlugPromise: Promise<ReadonlyMap<string, string>> =
-    resolvedDeps?.customGetCategorySlugById
-      ? resolvedDeps
-          .customGetCategorySlugById()
-          .catch(() => new Map<string, string>())
-      : client
-        ? getCachedCategorySlugById({
+    (async () => {
+      try {
+        if (resolvedDeps?.customGetCategorySlugById) {
+          return await resolvedDeps.customGetCategorySlugById();
+        }
+        if (client) {
+          return await getCachedCategorySlugById({
             client: client as never,
-          }).catch(() => new Map<string, string>())
-        : getCachedCategorySlugById().catch(() => new Map<string, string>());
+          });
+        }
+        return await getCachedCategorySlugById();
+      } catch {
+        categoryMapDegraded = true;
+        return new Map<string, string>();
+      }
+    })();
 
   const fetchLimit = Math.max(36, lim * 2);
   let categorySlugById: Map<string, string>;
@@ -2785,13 +2821,18 @@ async function loadCrossPlatformDealRadarData(
     offers: master.id ? (offersByMaster.get(master.id) ?? []) : [],
   }));
 
-  return computeCrossPlatformDealRadarFromData(clusters, {
+  const radar = computeCrossPlatformDealRadarFromData(clusters, {
     categorySlug: cat,
     platform: plat,
     limit: lim,
     itemLinks,
     categorySlugById,
   });
+
+  return {
+    radar,
+    categoryMapDegraded,
+  };
 }
 
 const _getCrossPlatformDealRadarByKey = cache(
@@ -2799,10 +2840,24 @@ const _getCrossPlatformDealRadarByKey = cache(
     categorySlug: CanonicalCategorySlug | 'all',
     platformFilter: string,
     limit: number
-  ): Promise<CrossPlatformDealRadarResponse> =>
+  ): Promise<CrossPlatformDealRadarWithStatusResult> =>
     withRateDataCache(
-      async (cat: CanonicalCategorySlug | 'all', plat: string, lim: number) =>
-        loadCrossPlatformDealRadarData(cat, plat, lim, null),
+      async (
+        cat: CanonicalCategorySlug | 'all',
+        plat: string,
+        lim: number
+      ): Promise<CrossPlatformDealRadarResponse> => {
+        const result = await loadCrossPlatformDealRadarDataWithStatus(
+          cat,
+          plat,
+          lim,
+          null
+        );
+        if (result.categoryMapDegraded) {
+          throw new DegradedDealRadarSentinel(result.radar);
+        }
+        return result.radar;
+      },
       [
         // v2: the response gained totalMerchantsAnalyzed and marketOfferCount.
         // v3: genuine_all_time_low needs 3+ offers (DOS/Rate#1145).
@@ -2828,7 +2883,47 @@ const _getCrossPlatformDealRadarByKey = cache(
         ],
       }
     )(categorySlug, platformFilter, limit)
+      .then((radar): CrossPlatformDealRadarWithStatusResult => ({
+        radar,
+        categoryMapDegraded: false,
+      }))
+      .catch((err: unknown): CrossPlatformDealRadarWithStatusResult => {
+        if (isDegradedDealRadarSentinel(err)) {
+          return {
+            radar: err.radar,
+            categoryMapDegraded: true,
+          };
+        }
+        throw err;
+      })
 );
+
+/**
+ * Companion to `getCrossPlatformDealRadar` that surfaces whether the auxiliary
+ * `categories` lookup failed (`categoryMapDegraded: true`) so CDN-facing routes
+ * can emit `Cache-Control: no-store` and skip Data Cache poisoning (DOS/Rate#4895).
+ */
+export function getCrossPlatformDealRadarWithStatus(
+  options?: {
+    categorySlug?: CanonicalCategorySlug | 'all';
+    platform?: string;
+    limit?: number;
+  },
+  deps?: DealRadarDeps
+): Promise<CrossPlatformDealRadarWithStatusResult> {
+  const { categoryFilter, platformFilter, limit } =
+    normalizeDealRadarOptions(options);
+  const resolvedDeps = resolveDealRadarDeps(deps);
+  if (resolvedDeps) {
+    return loadCrossPlatformDealRadarDataWithStatus(
+      categoryFilter,
+      platformFilter,
+      limit,
+      resolvedDeps
+    );
+  }
+  return _getCrossPlatformDealRadarByKey(categoryFilter, platformFilter, limit);
+}
 
 export function getCrossPlatformDealRadar(
   options?: {
@@ -2838,16 +2933,7 @@ export function getCrossPlatformDealRadar(
   },
   deps?: DealRadarDeps
 ): Promise<CrossPlatformDealRadarResponse> {
-  const { categoryFilter, platformFilter, limit } =
-    normalizeDealRadarOptions(options);
-  const resolvedDeps = resolveDealRadarDeps(deps);
-  if (resolvedDeps) {
-    return loadCrossPlatformDealRadarData(
-      categoryFilter,
-      platformFilter,
-      limit,
-      resolvedDeps
-    );
-  }
-  return _getCrossPlatformDealRadarByKey(categoryFilter, platformFilter, limit);
+  return getCrossPlatformDealRadarWithStatus(options, deps).then(
+    (res) => res.radar
+  );
 }
