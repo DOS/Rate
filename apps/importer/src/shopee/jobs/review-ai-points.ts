@@ -58,6 +58,13 @@ import dotenv from 'dotenv';
 import { reviewDepth } from '@repo/shared-data/rules';
 import { fetchByKey, resolveBackfillSupabaseTarget } from '../paging.js';
 import { createImporterLogger } from '../logger.js';
+import {
+  BoundedBodyLimitError,
+  BoundedBodyTypeError,
+  BoundedBodyUnavailableError,
+  isAbortError,
+  readBoundedResponseText,
+} from '../http-bounded-body.js';
 import { scopeSupabaseToRate, type RateSupabaseClient } from '../types.js';
 import { reviewPointWeight, type CategoryRow, type PointMasterRow } from './product-points.js';
 import {
@@ -107,6 +114,8 @@ const MAX_CATALOG_ARRAY_ITEMS = 2_000_000;
 const MAX_EMBED_ARRAY_ITEMS = 100;
 const MAX_CLI_ARG_LENGTH = 1024;
 const MAX_DOS_AI_RESPONSE_CHARS = 64_000_000;
+export const MAX_DOS_AI_RESPONSE_BYTES = 64_000_000;
+const MAX_DOS_AI_ERROR_BODY_BYTES = 4096;
 const OWN_PROP_THREW = Symbol('OWN_PROP_THREW');
 const BATCH_ENDED_STATUSES: ReadonlySet<string> = new Set([
   'completed',
@@ -951,7 +960,8 @@ function toJsonSafeValue(value: unknown, depth = 0): unknown {
 async function readDosAiResponse(
   response: unknown,
   method: string,
-  path: string
+  path: string,
+  signal?: AbortSignal
 ): Promise<{ readonly status: number; readonly ok: boolean; readonly text: string }> {
   if (typeof response !== 'object' || response === null || safeIsArray(response)) {
     throw new Error(`dos.ai ${method} ${path}: returned non-object HTTP response.`);
@@ -971,21 +981,21 @@ async function readDosAiResponse(
   const status = statusProp.value;
   const okProp = readProtoChainProp(response, 'ok');
   const isExplicitNotOk = !okProp.threw && okProp.found && okProp.value === false;
-  const textFn = resolveObjectMethod<() => unknown>(response, 'text');
 
   if (status < 200 || status >= 300 || isExplicitNotOk) {
     let errText = '';
     try {
-      if (textFn) {
-        const maybeText = await awaitQueryResult(textFn());
-        if (typeof maybeText === 'string') {
-          errText = maybeText.slice(0, 2048);
-        }
+      const maybeText = await readBoundedResponseText(response, {
+        maxBytes: MAX_DOS_AI_ERROR_BODY_BYTES,
+        signal,
+        truncateOnLimit: true,
+      });
+      errText = maybeText.slice(0, 2048);
+    } catch (err) {
+      if (isAbortError(err) || signal?.aborted) {
+        throw err;
       }
-    } catch {
       errText = '';
-    } finally {
-      releaseResponseBody(response);
     }
     if (status >= 200 && status < 300 && isExplicitNotOk) {
       throw new Error(`dos.ai ${method} ${path}: response marked ok=false`);
@@ -993,23 +1003,33 @@ async function readDosAiResponse(
     return { status, ok: false, text: errText };
   }
 
-  if (!textFn) {
-    releaseResponseBody(response);
-    throw new Error(`dos.ai ${method} ${path}: response is missing a text() method.`);
-  }
-  let rawBody: unknown;
+  let rawBody: string;
   try {
-    rawBody = await awaitQueryResult(textFn());
-  } catch {
+    rawBody = await readBoundedResponseText(response, {
+      maxBytes: MAX_DOS_AI_RESPONSE_BYTES,
+      signal,
+    });
+  } catch (err) {
+    if (err instanceof BoundedBodyLimitError) {
+      throw new Error(`dos.ai ${method} ${path}: response body exceeds maximum allowed size.`, {
+        cause: err,
+      });
+    }
+    if (err instanceof BoundedBodyUnavailableError) {
+      throw new Error(`dos.ai ${method} ${path}: response is missing a text() method.`);
+    }
+    if (err instanceof BoundedBodyTypeError) {
+      throw new Error(`dos.ai ${method} ${path}: response text() must return a string.`);
+    }
+    if (isAbortError(err) || signal?.aborted) {
+      throw err;
+    }
     throw new Error(`dos.ai ${method} ${path}: response body could not be read.`);
-  } finally {
-    releaseResponseBody(response);
-  }
-  if (typeof rawBody !== 'string') {
-    throw new Error(`dos.ai ${method} ${path}: response text() must return a string.`);
   }
   if (rawBody.length > MAX_DOS_AI_RESPONSE_CHARS) {
-    throw new Error(`dos.ai ${method} ${path}: response body exceeds maximum allowed size.`);
+    throw new Error(`dos.ai ${method} ${path}: response body exceeds maximum allowed size.`, {
+      cause: new BoundedBodyLimitError(MAX_DOS_AI_RESPONSE_BYTES),
+    });
   }
   return { status, ok: true, text: rawBody };
 }
@@ -1039,7 +1059,8 @@ export function dosAiReviewAiClient(
   apiKey: string,
   baseUrl: string = DOS_AI_DEFAULT_BASE_URL,
   fetchImpl: typeof fetch = fetch,
-  wait: (ms: number) => Promise<unknown> = ms => new Promise(r => setTimeout(r, ms))
+  wait: (ms: number) => Promise<unknown> = ms => new Promise(r => setTimeout(r, ms)),
+  timeoutMs: number = DOS_AI_TIMEOUT_MS
 ): ReviewAiClient {
   const cleanApiKey = validateDosAiApiKey(apiKey);
   const base = validateDosAiBaseUrl(baseUrl);
@@ -1048,6 +1069,10 @@ export function dosAiReviewAiClient(
   }
   const waitFn =
     typeof wait === 'function' ? wait : (ms: number) => new Promise(r => setTimeout(r, ms));
+  const effectiveTimeoutMs =
+    typeof timeoutMs === 'number' && Number.isFinite(timeoutMs) && timeoutMs > 0
+      ? Math.max(1, Math.min(Math.trunc(timeoutMs), DOS_AI_TIMEOUT_MS))
+      : DOS_AI_TIMEOUT_MS;
   const call = async (
     path: string,
     init: RequestInit = {},
@@ -1068,7 +1093,7 @@ export function dosAiReviewAiClient(
 
     for (let attempt = 1; ; attempt++) {
       const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), DOS_AI_TIMEOUT_MS);
+      const timer = setTimeout(() => controller.abort(), effectiveTimeoutMs);
       let status = 0;
       let ok = false;
       let text = '';
@@ -1081,7 +1106,7 @@ export function dosAiReviewAiClient(
           signal: controller.signal,
           redirect: 'error',
         });
-        const readRes = await readDosAiResponse(response, method, path);
+        const readRes = await readDosAiResponse(response, method, path, controller.signal);
         status = readRes.status;
         ok = readRes.ok;
         text = readRes.text;
@@ -1094,8 +1119,18 @@ export function dosAiReviewAiClient(
       if (status === 402) {
         throw new Error('dos.ai refused the request: no credits left on the key (402).');
       }
+      let isSizeLimitFailure = false;
+      if (isSafeError(failure)) {
+        try {
+          isSizeLimitFailure = failure.cause instanceof BoundedBodyLimitError;
+        } catch {
+          isSizeLimitFailure = false;
+        }
+      }
       const retryable =
-        retry === 'all' ? failure !== null || status === 429 || status >= 500 : status === 429;
+        retry === 'all'
+          ? (failure !== null && !isSizeLimitFailure) || status === 429 || status >= 500
+          : status === 429;
       if (!retryable || attempt >= DOS_AI_ATTEMPTS) {
         if (failure !== null && retry === 'throttled') {
           throw new Error(

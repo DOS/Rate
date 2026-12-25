@@ -37,6 +37,13 @@
 import { pathToFileURL } from 'node:url';
 import dotenv from 'dotenv';
 import { createImporterLogger } from '../logger.js';
+import {
+  BoundedBodyLimitError,
+  isAbortError,
+  isPlainRecord,
+  readBoundedJsonValue,
+  releaseBoundedResponseBody,
+} from '../http-bounded-body.js';
 import type { RateSupabaseClient } from '../types.js';
 import { createRateSupabaseClientFromEnv, describeDbError } from './rekey-previous-slugs.js';
 import {
@@ -59,6 +66,8 @@ const MAX_CLI_ARG_LENGTH = 4096;
 const MAX_SAMPLES = 10;
 const DEFAULT_MAX_CALLS = 4000;
 const DETAILS_URL = 'https://places.googleapis.com/v1/places/';
+const DETAILS_TIMEOUT_MS = 10_000;
+export const MAX_GOOGLE_PLACE_DETAILS_BYTES = 256 * 1024;
 const CONCURRENCY = 4;
 
 /* ------------------------------------------------------------------------------------------ */
@@ -154,6 +163,12 @@ export function createGoogleIdCheck(
 ): CheckFn {
   const minIntervalMs = options.minIntervalMs ?? DEFAULT_MIN_REQUEST_INTERVAL_MS;
   const retry429DelaysMs = options.retry429DelaysMs ?? DEFAULT_RETRY_429_DELAYS_MS;
+  const timeoutMs =
+    typeof options.timeoutMs === 'number' &&
+    Number.isFinite(options.timeoutMs) &&
+    options.timeoutMs > 0
+      ? Math.max(1, Math.min(Math.trunc(options.timeoutMs), DETAILS_TIMEOUT_MS))
+      : DETAILS_TIMEOUT_MS;
   const nowFn = options.now ?? (() => Date.now());
   const sleepFn = options.sleep ?? (ms => new Promise<void>(resolve => setTimeout(resolve, ms)));
   let nextAllowedAt = 0;
@@ -171,52 +186,74 @@ export function createGoogleIdCheck(
 
   return async googlePlaceId => {
     const url = `${DETAILS_URL}${encodeURIComponent(googlePlaceId)}`;
-    let response!: Response;
     for (let attempt = 0; ; attempt++) {
       if (attempt === 0) {
         await waitForSlot();
       }
-      response = await fetchImpl(url, {
-        method: 'GET',
-        headers: { 'X-Goog-Api-Key': key, 'X-Goog-FieldMask': 'id' },
-        redirect: 'error',
-        signal: AbortSignal.timeout(10_000),
-      });
-      if (response.status === 429) {
-        void response.body?.cancel().catch(() => undefined);
-        const retryDelayMs = retry429DelaysMs[attempt];
-        if (retryDelayMs !== undefined) {
-          await waitForSlot(retryDelayMs);
-          continue;
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), timeoutMs);
+      let retryDelayMs: number | undefined;
+      try {
+        const response = await fetchImpl(url, {
+          method: 'GET',
+          headers: { 'X-Goog-Api-Key': key, 'X-Goog-FieldMask': 'id' },
+          redirect: 'error',
+          signal: controller.signal,
+        });
+        if (response.status === 429) {
+          releaseBoundedResponseBody(response);
+          retryDelayMs = retry429DelaysMs[attempt];
+          if (retryDelayMs === undefined) {
+            throw new GoogleStopError('Google answered 429: quota, key or permission');
+          }
+        } else if (response.status === 401 || response.status === 403) {
+          releaseBoundedResponseBody(response);
+          throw new GoogleStopError(`Google answered ${response.status}: quota, key or permission`);
+        } else if (response.status === 404) {
+          // Only Google's own NOT_FOUND counts as gone: a proxy or edge 404 must not trigger a re-search.
+          let body: unknown = null;
+          try {
+            body = await readBoundedJsonValue(response, {
+              maxBytes: MAX_GOOGLE_PLACE_DETAILS_BYTES,
+              signal: controller.signal,
+            });
+          } catch (err) {
+            if (
+              err instanceof BoundedBodyLimitError ||
+              isAbortError(err) ||
+              controller.signal.aborted
+            ) {
+              throw err;
+            }
+            body = null;
+          }
+          const errObj =
+            isPlainRecord(body) && Object.hasOwn(body, 'error') && isPlainRecord(body.error)
+              ? body.error
+              : null;
+          if (errObj && Object.hasOwn(errObj, 'status') && errObj.status === 'NOT_FOUND') {
+            return { kind: 'gone' };
+          }
+          throw new Error('Google answered 404 without NOT_FOUND');
+        } else if (!response.ok) {
+          releaseBoundedResponseBody(response);
+          throw new Error(`Google answered ${response.status}`);
+        } else {
+          const body = await readBoundedJsonValue(response, {
+            maxBytes: MAX_GOOGLE_PLACE_DETAILS_BYTES,
+            signal: controller.signal,
+          });
+          const rawId = isPlainRecord(body) && Object.hasOwn(body, 'id') ? body.id : undefined;
+          if (typeof rawId !== 'string' || !PLACE_ID_RE.test(rawId)) {
+            throw new Error('Google answered without a usable id');
+          }
+          return rawId === googlePlaceId ? { kind: 'same' } : { kind: 'moved', id: rawId };
         }
-        throw new GoogleStopError('Google answered 429: quota, key or permission');
+      } finally {
+        clearTimeout(timer);
       }
-      break;
+      await waitForSlot(retryDelayMs);
     }
-    if (response.status === 401 || response.status === 403) {
-      void response.body?.cancel().catch(() => undefined);
-      throw new GoogleStopError(`Google answered ${response.status}: quota, key or permission`);
-    }
-    if (response.status === 404) {
-      // Only Google's own NOT_FOUND counts as gone: a proxy or edge 404 must not trigger a re-search.
-      const body = (await response.json().catch(() => {
-        void response.body?.cancel().catch(() => undefined);
-        return null;
-      })) as {
-        error?: { status?: unknown };
-      } | null;
-      if (body?.error?.status === 'NOT_FOUND') return { kind: 'gone' };
-      throw new Error('Google answered 404 without NOT_FOUND');
-    }
-    if (!response.ok) {
-      void response.body?.cancel().catch(() => undefined);
-      throw new Error(`Google answered ${response.status}`);
-    }
-    const body = (await response.json()) as { id?: unknown };
-    if (typeof body.id !== 'string' || !PLACE_ID_RE.test(body.id)) {
-      throw new Error('Google answered without a usable id');
-    }
-    return body.id === googlePlaceId ? { kind: 'same' } : { kind: 'moved', id: body.id };
   };
 }
 

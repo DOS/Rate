@@ -8,6 +8,13 @@
 import { isIP } from 'node:net';
 import { MAX_VALID_VND_PRICE } from '@repo/shared-data';
 import { normalizeAlertSubscriberEmail } from './alert-unsubscribe-token.js';
+import {
+  BoundedBodyLimitError,
+  BoundedBodyTypeError,
+  BoundedBodyUnavailableError,
+  isAbortError,
+  readBoundedResponseText,
+} from './http-bounded-body.js';
 
 export type AlertLocale = 'vi' | 'en';
 
@@ -620,6 +627,8 @@ export function renderPriceAlertEmail(input: RenderPriceAlertEmailInput): Render
 }
 
 const MAX_RESEND_RESPONSE_CHARS = 4_000_000;
+export const MAX_RESEND_RESPONSE_BYTES = 4_000_000;
+const MAX_RESEND_ERROR_BODY_BYTES = 4096;
 const MAX_RESEND_CONTACTS_ITEMS = 50_000;
 
 const UNSAFE_OBJECT_KEYS: ReadonlySet<string> = new Set([
@@ -889,7 +898,8 @@ function normalizeThrownFetchError(err: unknown, fallbackMessage: string): Error
 
 async function readResendResponseBody(
   response: unknown,
-  endpointLabel: string
+  endpointLabel: string,
+  signal?: AbortSignal
 ): Promise<{ readonly status: number; readonly rawBody: string }> {
   if (typeof response !== 'object' || response === null || safeIsArray(response)) {
     throw new Error(`Resend ${endpointLabel} returned non-object HTTP response.`);
@@ -914,21 +924,21 @@ async function readResendResponseBody(
 
   const okProp = readProtoChainProp(response, 'ok');
   const isExplicitNotOk = !okProp.threw && okProp.found && okProp.value === false;
-  const textFn = resolveObjectMethod<() => unknown>(response, 'text');
 
   if (status < 200 || status >= 300 || isExplicitNotOk) {
     let rawErrBody = '';
     try {
-      if (textFn) {
-        const maybeText = await textFn();
-        if (typeof maybeText === 'string') {
-          rawErrBody = maybeText.slice(0, 2048);
-        }
+      const maybeText = await readBoundedResponseText(response, {
+        maxBytes: MAX_RESEND_ERROR_BODY_BYTES,
+        signal,
+        truncateOnLimit: true,
+      });
+      rawErrBody = maybeText.slice(0, 2048);
+    } catch (err) {
+      if (isAbortError(err) || signal?.aborted) {
+        throw err;
       }
-    } catch {
       rawErrBody = '';
-    } finally {
-      releaseResponseBody(response);
     }
     const safeSnippet = stripHeaderCrLf(rawErrBody, 240);
     throw new Error(
@@ -936,27 +946,32 @@ async function readResendResponseBody(
     );
   }
 
-  if (!textFn) {
-    releaseResponseBody(response);
-    throw new Error(`Resend ${endpointLabel} response is missing a text() method.`);
-  }
-
-  let rawBodyUnknown: unknown;
+  let rawBody: string;
   try {
-    rawBodyUnknown = await textFn();
-  } catch {
+    rawBody = await readBoundedResponseText(response, {
+      maxBytes: MAX_RESEND_RESPONSE_BYTES,
+      signal,
+    });
+  } catch (err) {
+    if (err instanceof BoundedBodyLimitError) {
+      throw new Error(`Resend ${endpointLabel} response body exceeds maximum allowed size.`);
+    }
+    if (err instanceof BoundedBodyUnavailableError) {
+      throw new Error(`Resend ${endpointLabel} response is missing a text() method.`);
+    }
+    if (err instanceof BoundedBodyTypeError) {
+      throw new Error(`Resend ${endpointLabel} response text() must return a string.`);
+    }
+    if (isAbortError(err) || signal?.aborted) {
+      throw err;
+    }
     throw new Error(`Resend ${endpointLabel} response body could not be read.`);
-  } finally {
-    releaseResponseBody(response);
   }
 
-  if (typeof rawBodyUnknown !== 'string') {
-    throw new Error(`Resend ${endpointLabel} response text() must return a string.`);
-  }
-  if (rawBodyUnknown.length > MAX_RESEND_RESPONSE_CHARS) {
+  if (rawBody.length > MAX_RESEND_RESPONSE_CHARS) {
     throw new Error(`Resend ${endpointLabel} response body exceeds maximum allowed size.`);
   }
-  return { status, rawBody: rawBodyUnknown };
+  return { status, rawBody };
 }
 
 export interface ParsedResendContactsPage {
@@ -1097,32 +1112,42 @@ export async function sendPriceAlertEmail(
     enumerable: false,
   });
 
-  let response: unknown;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  let status: number;
+  let rawBody: string;
   try {
-    response = await fetchFn(`${RESEND_API_BASE_URL}/emails`, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify(
-        Object.assign(Object.create(null), {
-          from,
-          to: toList,
-          subject: rendered.subject,
-          html: rendered.html,
-          text: rendered.text,
-          headers: Object.assign(Object.create(null), rendered.headers),
-        })
-      ),
-      signal: AbortSignal.timeout(timeoutMs),
-      redirect: 'error',
-    });
-  } catch (err) {
-    throw normalizeThrownFetchError(err, 'Resend POST /emails request failed.');
-  }
+    let response: unknown;
+    try {
+      response = await fetchFn(`${RESEND_API_BASE_URL}/emails`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(
+          Object.assign(Object.create(null), {
+            from,
+            to: toList,
+            subject: rendered.subject,
+            html: rendered.html,
+            text: rendered.text,
+            headers: Object.assign(Object.create(null), rendered.headers),
+          })
+        ),
+        signal: controller.signal,
+        redirect: 'error',
+      });
+    } catch (err) {
+      throw normalizeThrownFetchError(err, 'Resend POST /emails request failed.');
+    }
 
-  const { status, rawBody } = await readResendResponseBody(response, 'POST /emails');
+    const readResult = await readResendResponseBody(response, 'POST /emails', controller.signal);
+    status = readResult.status;
+    rawBody = readResult.rawBody;
+  } finally {
+    clearTimeout(timer);
+  }
 
   return {
     id: parseResendSendEmailId(rawBody),
@@ -1172,22 +1197,34 @@ export async function fetchResendUnsubscribedEmails(
       afterCursor === null ? '?limit=100' : `?limit=100&after=${encodeURIComponent(afterCursor)}`;
     const url = `${RESEND_API_BASE_URL}/audiences/${encodeURIComponent(audienceId)}/contacts${query}`;
 
-    let response: unknown;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    let rawBody: string;
     try {
-      response = await fetchFn(url, {
-        method: 'GET',
-        headers: {
-          Authorization: `Bearer ${apiKey}`,
-          Accept: 'application/json',
-        },
-        signal: AbortSignal.timeout(timeoutMs),
-        redirect: 'error',
-      });
-    } catch (err) {
-      throw normalizeThrownFetchError(err, 'Resend GET /audiences/contacts request failed.');
-    }
+      let response: unknown;
+      try {
+        response = await fetchFn(url, {
+          method: 'GET',
+          headers: {
+            Authorization: `Bearer ${apiKey}`,
+            Accept: 'application/json',
+          },
+          signal: controller.signal,
+          redirect: 'error',
+        });
+      } catch (err) {
+        throw normalizeThrownFetchError(err, 'Resend GET /audiences/contacts request failed.');
+      }
 
-    const { rawBody } = await readResendResponseBody(response, 'GET /audiences/contacts');
+      const readResult = await readResendResponseBody(
+        response,
+        'GET /audiences/contacts',
+        controller.signal
+      );
+      rawBody = readResult.rawBody;
+    } finally {
+      clearTimeout(timer);
+    }
 
     const page = parseResendContactsPage(rawBody);
     for (let i = 0; i < page.unsubscribedEmails.length; i += 1) {
