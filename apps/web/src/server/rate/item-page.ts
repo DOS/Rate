@@ -341,6 +341,9 @@ function normalizeOfferMerchant(raw: unknown): MerchantOffer['merchant'] {
     review_risk_breakdown: isPlainRecord(rawBreakdown)
       ? copySafeOwnRecord(rawBreakdown)
       : null,
+    ...(ownProp(raw, 'bait_price_warning') === true
+      ? { bait_price_warning: true }
+      : {}),
   };
 }
 

@@ -350,6 +350,19 @@ export function withPublicReviewRisk<
   }
 
   const resolvedPricingRisk = resolveMerchantPricingRisk(merchant);
+  // Strip any legacy `dosafe_risk_score` key from public `review_risk_breakdown`
+  // after pricing risk extraction so public payloads never emit Rate's pricing
+  // score under a DOSafe field name (DOS/Rate#4817).
+  if (
+    isPlainRecord(rawBreakdown) &&
+    hasSafeOwnProp(rawBreakdown, 'dosafe_risk_score')
+  ) {
+    setOwnProperty(
+      rest,
+      'review_risk_breakdown',
+      copyOwnPlainProps(rawBreakdown, new Set(['dosafe_risk_score']))
+    );
+  }
   setOwnProperty(rest, 'review_risk_score', finalReviewRisk);
   setOwnProperty(rest, 'dosafe_risk_score', finalDosafeScore);
   if (

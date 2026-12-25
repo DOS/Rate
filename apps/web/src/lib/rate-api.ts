@@ -2425,13 +2425,20 @@ export async function getMasterProductOffers(
     )
   );
 
+  return attachCommunityBaitSummariesToOffers(mappedOffers);
+}
+
+async function attachCommunityBaitSummariesToOffers(
+  offers: MerchantOffer[]
+): Promise<MerchantOffer[]> {
+  if (offers.length === 0) return offers;
   const communityBaitSummaries = await fetchMerchantBaitReportSummaries(
-    mappedOffers.map((o) => o.merchant.id)
+    offers.map((o) => o.merchant.id)
   );
   if (communityBaitSummaries.size === 0) {
-    return mappedOffers;
+    return offers;
   }
-  return mappedOffers.map((offer) =>
+  return offers.map((offer) =>
     communityBaitSummaries.has(offer.merchant.id) &&
     offer.merchant.bait_price_warning !== true
       ? {
@@ -2447,11 +2454,14 @@ export async function getMasterProductOffers(
 
 const BAIT_SUMMARY_UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const BAIT_SUMMARY_CHUNK_SIZE = 200;
 
 /**
  * Fail-soft batch reader for 90-day community bait-price report summaries
- * (`rate.get_merchant_bait_report_summary`). Returns an empty map if the RPC
- * is not deployed in the target environment or fails transiently.
+ * (`rate.get_merchant_bait_report_summary`). Chunks merchant IDs in slices of
+ * 200 so large batch reads (Deal Radar, Combo Cart) never silently drop
+ * community bait flags past the first 200 merchants. Returns an empty map if
+ * the RPC is not deployed in the target environment or fails transiently.
  */
 export async function fetchMerchantBaitReportSummaries(
   merchantIds: readonly string[]
@@ -2460,7 +2470,7 @@ export async function fetchMerchantBaitReportSummaries(
   if (!safeIsArray(merchantIds) || merchantIds.length === 0) return result;
   const uniqueIds: string[] = [];
   const seen = new Set<string>();
-  for (let i = 0; i < merchantIds.length && uniqueIds.length < 200; i += 1) {
+  for (let i = 0; i < merchantIds.length; i += 1) {
     const raw = merchantIds[i];
     if (typeof raw !== 'string') continue;
     const trimmed = raw.trim();
@@ -2471,15 +2481,18 @@ export async function fetchMerchantBaitReportSummaries(
   if (uniqueIds.length === 0) return result;
   try {
     const supabase = getRateClient();
-    const rpcRes = (await supabase.rpc(
-      'get_merchant_bait_report_summary' as never,
-      { p_merchant_ids: uniqueIds } as never
-    )) as { data: unknown; error: unknown };
-    if (rpcRes.error || !safeIsArray(rpcRes.data)) return result;
-    for (let i = 0; i < rpcRes.data.length; i += 1) {
-      const parsed = parseCommunityBaitSummaryRow(rpcRes.data[i]);
-      if (parsed) {
-        result.set(parsed.merchantId, parsed);
+    for (let i = 0; i < uniqueIds.length; i += BAIT_SUMMARY_CHUNK_SIZE) {
+      const chunk = uniqueIds.slice(i, i + BAIT_SUMMARY_CHUNK_SIZE);
+      const rpcRes = (await supabase.rpc(
+        'get_merchant_bait_report_summary' as never,
+        { p_merchant_ids: chunk } as never
+      )) as { data: unknown; error: unknown };
+      if (rpcRes.error || !safeIsArray(rpcRes.data)) continue;
+      for (let j = 0; j < rpcRes.data.length; j += 1) {
+        const parsed = parseCommunityBaitSummaryRow(rpcRes.data[j]);
+        if (parsed) {
+          result.set(parsed.merchantId, parsed);
+        }
       }
     }
   } catch {
@@ -2637,6 +2650,40 @@ export async function getMasterProductOffersBatch(
         )
       );
       offersByMaster.set(cid, list);
+    }
+  }
+
+  // Merge 90-day community bait reports across all batch offers so Combo Cart,
+  // Deal Radar, and Item Pages enforce the exact same bait gate as single-master
+  // offer reads (DOS/Rate#4817).
+  const allMerchantIds: string[] = [];
+  for (const list of offersByMaster.values()) {
+    for (const offer of list) {
+      if (offer.merchant.id) allMerchantIds.push(offer.merchant.id);
+    }
+  }
+  const communityBaitSummaries =
+    await fetchMerchantBaitReportSummaries(allMerchantIds);
+  if (communityBaitSummaries.size > 0) {
+    for (const [cid, list] of offersByMaster.entries()) {
+      let changed = false;
+      const updated = list.map((offer) => {
+        if (
+          communityBaitSummaries.has(offer.merchant.id) &&
+          offer.merchant.bait_price_warning !== true
+        ) {
+          changed = true;
+          return {
+            ...offer,
+            merchant: {
+              ...offer.merchant,
+              bait_price_warning: true,
+            },
+          };
+        }
+        return offer;
+      });
+      if (changed) offersByMaster.set(cid, updated);
     }
   }
 

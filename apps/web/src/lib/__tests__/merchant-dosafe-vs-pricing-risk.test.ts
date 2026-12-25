@@ -1719,5 +1719,166 @@ describe('DOS/Rate#4817: Strict DOSafe provenance gate vs separate Rate Pricing 
         'combo-cart badge must carry bait_price_pattern_detected even when seller has no analysed reviews'
       );
     }
+
+    // 9. Deal Radar must exclude a bait-flagged seller even when pricing risk
+    // is <= 30 (25) and review risk is low (5), AND withPublicReviewRisk must
+    // strip legacy dosafe_risk_score from public review_risk_breakdown.
+    const baitLowScoreOffer = mapTrustViewRowToMerchantOffer({
+      id: 'off-bait-low-score',
+      merchant_id: HUAWEI_MERCHANT_ID,
+      platform: 'shopee',
+      title: 'Huawei Watch Fit 3',
+      price_current: 1_800_000,
+      price_original: 2_500_000,
+      stock: 10,
+      rating_star: 4.8,
+      rating_count: 25,
+      url: 'https://shopee.vn/product/1/2525',
+      merchant_name: 'Low-Score Bait Shop',
+      merchant_is_official: false,
+      threat_source: 'dosafe',
+      dosafe_risk_score: 5,
+      review_risk_score: 5,
+      review_risk_breakdown: {
+        total_reviews: 20,
+        dosafe_risk_score: 25,
+        algorithm_meta: { algo: 'merchant_dual_risk_v2' },
+        reason_codes: ['HIGH_BAIT_PRICE_LISTING_RATIO'],
+        bait_price_count: 3,
+        bait_price_ratio_pct: 40,
+      },
+    });
+    assert.equal(baitLowScoreOffer.merchant.pricing_risk_score, 25);
+    assert.equal(baitLowScoreOffer.merchant.risk_score, 5);
+    assert.equal(baitLowScoreOffer.merchant.bait_price_warning, true);
+
+    const radarBlocksBaitLowScore = computeCrossPlatformDealRadarFromData(
+      [
+        {
+          master: dealMaster,
+          offers: [baitLowScoreOffer, peerCleanOffer1, peerCleanOffer2],
+        },
+      ],
+      { limit: 10 }
+    );
+    assert.equal(
+      radarBlocksBaitLowScore.genuineDeals.some(
+        (d) => d.merchantName === 'Low-Score Bait Shop'
+      ),
+      false,
+      'Deal Radar must reject a bait-flagged seller even with pricing_risk_score 25 and review_risk_score 5'
+    );
+
+    const sanitizedPublicMerchant = withPublicReviewRisk({
+      id: HUAWEI_MERCHANT_ID,
+      name: 'Legacy Breakdown Shop',
+      dosafe_risk_score: null,
+      dosafe_risk_known: false,
+      review_risk_score: 12,
+      review_risk_breakdown: {
+        total_reviews: 15,
+        dosafe_risk_score: 32,
+        algorithm_meta: { algo: 'merchant_dual_risk_v2' },
+        reason_codes: ['ELEVATED_FAKE_SALE_RATIO'],
+        fake_sale_ratio_pct: 53.3,
+      },
+    });
+    assert.equal(sanitizedPublicMerchant.dosafe_risk_score, null);
+    assert.equal(sanitizedPublicMerchant.pricing_risk_score, 32);
+    assert.equal(
+      Object.hasOwn(
+        (sanitizedPublicMerchant.review_risk_breakdown ?? {}) as Record<
+          string,
+          unknown
+        >,
+        'dosafe_risk_score'
+      ),
+      false,
+      'withPublicReviewRisk must strip legacy dosafe_risk_score from review_risk_breakdown'
+    );
+
+    // 10. getMasterProductOffersBatch merges community bait summaries (same as
+    // getMasterProductOffers).
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = new URL(
+        typeof input === 'string'
+          ? input
+          : input instanceof URL
+            ? input.href
+            : input.url
+      );
+      const table = url.pathname.replace('/rest/v1/', '');
+      const offset = Number(url.searchParams.get('offset') ?? 0);
+      const ok = (body: unknown) =>
+        new Response(JSON.stringify(body), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      if (offset > 0) return ok([]);
+      if (table === 'v_products_with_merchant_trust') {
+        return ok([
+          {
+            id: 'off-batch-bait',
+            cluster_id: masterId,
+            merchant_id: HUAWEI_MERCHANT_ID,
+            platform: 'shopee',
+            title: 'Huawei Watch Fit 3',
+            price_current: 2_590_000,
+            price_original: 3_590_000,
+            stock: 10,
+            rating_star: 4.9,
+            rating_count: 100,
+            url: 'https://shopee.vn/product/1/481788',
+            merchant_name: 'Community Bait Shop',
+            merchant_is_official: false,
+            threat_source: 'dosafe',
+            dosafe_risk_score: 5,
+            review_risk_score: 5,
+            review_risk_breakdown: { total_reviews: 20 },
+          },
+        ]);
+      }
+      if (table === 'merchants') {
+        return ok([
+          { id: HUAWEI_MERCHANT_ID, follower_count: 100, metadata: {} },
+        ]);
+      }
+      if (table === 'products') {
+        return ok([
+          {
+            id: 'off-batch-bait',
+            availability: 'in_stock',
+            last_crawled_at: nowIso,
+          },
+        ]);
+      }
+      if (table === 'rpc/get_merchant_bait_report_summary') {
+        return ok([
+          {
+            merchant_id: HUAWEI_MERCHANT_ID,
+            unique_reporters_90d: 4,
+            messaged_oos_reporters_90d: 2,
+            quoted_higher_reporters_90d: 1,
+            bait_switch_reporters_90d: 1,
+            total_reports_90d: 4,
+            last_reported_at: nowIso,
+          },
+        ]);
+      }
+      return ok([]);
+    }) as typeof fetch;
+
+    try {
+      const batchWithBait =
+        (await getMasterProductOffersBatch([masterId])).get(masterId) ?? [];
+      assert.equal(batchWithBait.length, 1);
+      assert.equal(
+        batchWithBait[0]?.merchant.bait_price_warning,
+        true,
+        'getMasterProductOffersBatch must merge community bait report summaries'
+      );
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
   });
 });

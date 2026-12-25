@@ -37,6 +37,7 @@ import {
   resolveMarketplaceAverageRating5,
   usableImageUrls,
 } from '../../lib/rate-domain-core';
+import { extractMerchantBaitSignal } from '../../lib/merchant-bait-signals';
 import {
   isOfferCurrent,
   toOfferAvailability,
@@ -843,7 +844,11 @@ function normalizeMerchantRecord(
   const safeMerchantId = sanitizeDealEntityId(ownProp(rawMerchant, 'id'));
   const followerCount = ownProp(rawMerchant, 'follower_count');
   const rawBreakdown = ownProp(rawMerchant, 'review_risk_breakdown');
+  const rawMetadata = ownProp(rawMerchant, 'metadata');
   const pricingRisk = resolveMerchantPricingRisk(rawMerchant);
+  const hasBaitWarning =
+    ownProp(rawMerchant, 'bait_price_warning') === true ||
+    extractMerchantBaitSignal(rawBreakdown, rawMetadata).hasAnyBaitWarning;
 
   return {
     id: safeMerchantId,
@@ -869,6 +874,7 @@ function normalizeMerchantRecord(
     review_risk_breakdown: isPlainRecord(rawBreakdown)
       ? (copySafeOwnValue(rawBreakdown) as Record<string, unknown>)
       : null,
+    ...(hasBaitWarning ? { bait_price_warning: true } : {}),
   } as unknown as MerchantOffer['merchant'];
 }
 
@@ -1615,7 +1621,15 @@ export function computeCrossPlatformDealRadarFromData(
       const effectiveRisk = resolveEffectiveMerchantRisk(o.merchant);
       const pricingRiskScore =
         resolveMerchantPricingRisk(o.merchant)?.score ?? null;
+      const hasBaitWarning =
+        isPlainRecord(o.merchant) &&
+        (ownProp(o.merchant, 'bait_price_warning') === true ||
+          extractMerchantBaitSignal(
+            ownProp(o.merchant, 'review_risk_breakdown'),
+            ownProp(o.merchant, 'metadata')
+          ).hasAnyBaitWarning);
       return (
+        !hasBaitWarning &&
         (effectiveRisk ?? 100) <= 30 &&
         (pricingRiskScore === null || pricingRiskScore <= 30) &&
         (platformFilter === 'all' ||
@@ -2103,6 +2117,9 @@ function normalizeClientOfferRow(raw: unknown): {
       pricing_risk: pricingRisk,
       review_risk_score: reviewRisk,
       ...(safeBreakdown ? { review_risk_breakdown: safeBreakdown } : {}),
+      ...(extractMerchantBaitSignal(safeBreakdown).hasAnyBaitWarning
+        ? { bait_price_warning: true }
+        : {}),
     },
   } as unknown as MerchantOffer;
 
