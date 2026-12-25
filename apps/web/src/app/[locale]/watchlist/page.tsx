@@ -13,6 +13,7 @@ import LazyWatchlistWorkspace from '@/components/watchlist/LazyWatchlistWorkspac
 import ClientMessages from '@/components/providers/ClientMessages';
 import { CatalogUiIcon } from '@/components/elementary/CatalogUiIcon';
 import ExpertStarRating from '@/components/elementary/ExpertStarRating';
+import RatingRoleIcon from '@/components/elementary/RatingRoleIcon';
 import { isRecordAutomatedBenchmarkOnly } from '@/lib/expert-citations';
 import { IntentLink } from '@/components/elementary/IntentLink';
 import StarRating from '@/components/elementary/StarRating';
@@ -229,11 +230,14 @@ export default async function WatchlistPage({
 
   // No empty fallback: it would be cached for the whole revalidate window. A
   // failed regeneration keeps the last good page instead (DOS/Rate#491).
-  const [catalogProducts, populatedCategorySlugs, t] = await Promise.all([
-    loadWatchlistCatalogProducts(),
-    getCachedPopulatedCategorySlugs(),
-    getTranslations({ locale: lang, namespace: 'watchlist' }),
-  ]);
+  const [catalogProducts, populatedCategorySlugs, t, tStarRating] =
+    await Promise.all([
+      loadWatchlistCatalogProducts(),
+      getCachedPopulatedCategorySlugs(),
+      getTranslations({ locale: lang, namespace: 'watchlist' }),
+      getTranslations({ locale: lang, namespace: 'starRating' }),
+    ]);
+  const userEmptyAriaLabel = `${lang === 'en' ? 'User' : 'Người dùng'}: ${tStarRating('empty')}`;
 
   const slimCatalogProducts = catalogProducts.map(withoutSpecSheet);
   const formattedCatalogProducts = slimCatalogProducts.map((p) =>
@@ -383,11 +387,24 @@ export default async function WatchlistPage({
                     className="mb-[12px] flex min-h-[24px] flex-wrap items-center gap-[8px]"
                     data-testid="watchlist-quick-card-ratings"
                   >
-                    <StarRating
-                      value={quickRatings.buyerRating}
-                      count={quickRatings.reviewCount ?? undefined}
-                      size="sm"
-                    />
+                    <span
+                      className="rate-user-stars"
+                      {...(quickRatings.buyerRating == null
+                        ? { title: userEmptyAriaLabel }
+                        : {})}
+                    >
+                      <RatingRoleIcon
+                        kind="user"
+                        muted={quickRatings.buyerRating == null}
+                      />
+                      <StarRating
+                        value={quickRatings.buyerRating}
+                        count={quickRatings.reviewCount ?? undefined}
+                        size="sm"
+                        showEmptyStars
+                        emptyAriaLabel={userEmptyAriaLabel}
+                      />
+                    </span>
                     <ExpertStarRating
                       score10={quickRatings.expertScore10}
                       size="sm"

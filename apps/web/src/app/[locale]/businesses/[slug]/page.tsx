@@ -48,6 +48,7 @@ import {
 import ExpertStarRating from '@/components/elementary/ExpertStarRating';
 import { isRecordAutomatedBenchmarkOnly } from '@/lib/expert-citations';
 import ProductImage from '@/components/elementary/ProductImage';
+import RatingRoleIcon from '@/components/elementary/RatingRoleIcon';
 import StarRating from '@/components/elementary/StarRating';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -996,13 +997,37 @@ export default async function BusinessProfilePage({
                               {(effectiveRating !== null ||
                                 hasExpertScoreField) && (
                                 <div className="mt-[6px] flex flex-wrap items-center gap-[8px]">
-                                  {effectiveRating !== null && (
+                                  <span
+                                    className="rate-user-stars"
+                                    {...(effectiveRating === null
+                                      ? {
+                                          title:
+                                            uiLocale === 'en'
+                                              ? 'User: No reviews yet'
+                                              : 'Người dùng: Chưa có đánh giá',
+                                        }
+                                      : {})}
+                                  >
+                                    <RatingRoleIcon
+                                      kind="user"
+                                      muted={effectiveRating === null}
+                                    />
                                     <StarRating
                                       value={effectiveRating}
-                                      count={effectiveReviewCount}
+                                      count={
+                                        effectiveRating !== null
+                                          ? effectiveReviewCount
+                                          : null
+                                      }
                                       size="sm"
+                                      showEmptyStars
+                                      emptyAriaLabel={
+                                        uiLocale === 'en'
+                                          ? 'User: No reviews yet'
+                                          : 'Người dùng: Chưa có đánh giá'
+                                      }
                                     />
-                                  )}
+                                  </span>
                                   {hasExpertScoreField && (
                                     <ExpertStarRating
                                       score10={listing.expert_score_10}

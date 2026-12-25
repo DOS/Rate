@@ -632,6 +632,7 @@ export async function ProductDetailView({
     getTranslations({ locale, namespace: 'rate.nav' }),
     getTranslations({ locale, namespace: 'saleState' }),
     getTranslations({ locale, namespace: 'productOrigin' }),
+    getTranslations({ locale, namespace: 'starRating' }),
   ]);
   translationsRead.catch(() => undefined);
   const populatedCategorySlugsRead = timing.time(
@@ -656,10 +657,11 @@ export async function ProductDetailView({
   const productSlug =
     renderedSize?.variant.slug ??
     (itemRoute?.kind === 'render' ? itemRoute.variantSlug : slug);
-  const [[t, tBank, tNav, tSale, tOrigin], storedProduct] = await Promise.all([
-    translationsRead,
-    timing.time('product', getCachedMasterProductBySlug(productSlug)),
-  ]);
+  const [[t, tBank, tNav, tSale, tOrigin, tStarRating], storedProduct] =
+    await Promise.all([
+      translationsRead,
+      timing.time('product', getCachedMasterProductBySlug(productSlug)),
+    ]);
 
   if (!storedProduct) {
     timing.done();
@@ -2108,20 +2110,34 @@ export async function ProductDetailView({
       })()
     : null;
   const sidebarRelatedPeers = relatedCompetitors.slice(0, 3);
-  const userRoleIcon = (
-    <span className="rate-pdv-role-ico is-user" aria-hidden="true">
+  const renderRoleIcon = (kind: 'user' | 'expert', muted = false) => (
+    <span
+      className={`rate-pdv-role-ico is-${kind}${muted ? ' is-muted' : ''}`}
+      aria-hidden="true"
+    >
       <svg width="11" height="11" viewBox="0 0 16 16" fill="currentColor">
-        <path d="M8 8a3 3 0 1 0 0-6 3 3 0 0 0 0 6m-5 6a5 5 0 0 1 10 0z" />
+        <path
+          d={
+            kind === 'user'
+              ? 'M8 8a3 3 0 1 0 0-6 3 3 0 0 0 0 6m-5 6a5 5 0 0 1 10 0z'
+              : 'M8 1 1 4.5 8 8l5.7-2.85V10h1.3V4.5zM3.5 7.4v3.1C3.5 12 5.5 13.5 8 13.5s4.5-1.5 4.5-3V7.4L8 9.6z'
+          }
+        />
       </svg>
     </span>
   );
-  const expertRoleIcon = (
-    <span className="rate-pdv-role-ico is-expert" aria-hidden="true">
-      <svg width="11" height="11" viewBox="0 0 16 16" fill="currentColor">
-        <path d="M8 1 1 4.5 8 8l5.7-2.85V10h1.3V4.5zM3.5 7.4v3.1C3.5 12 5.5 13.5 8 13.5s4.5-1.5 4.5-3V7.4L8 9.6z" />
-      </svg>
-    </span>
+  const userRoleIcon = renderRoleIcon('user');
+  const expertRoleIcon = renderRoleIcon('expert');
+  const hasSidebarUserScore = displayUserRating > 0;
+  const sidebarExpertStars5 = expertScore10ToStars5(expertRating10);
+  const hasSidebarExpertScore = sidebarExpertStars5 != null;
+  const sidebarExpertRoleLabel = t(
+    isAutomatedBenchmarkOnly
+      ? 'sidebarAutomatedBenchmarkRoleLabel'
+      : 'sidebarExpertRoleLabel'
   );
+  const sidebarUserEmptyAriaLabel = `${t('sidebarUserRoleLabel')}: ${tStarRating('empty')}`;
+  const sidebarExpertEmptyAriaLabel = `${sidebarExpertRoleLabel}: ${tStarRating('empty')}`;
 
   // Hoist spec/custom-field group counts so the hero jump nav (#specs-section)
   // and the specs card share the exact same visibility condition (#2082).
@@ -3693,7 +3709,9 @@ export async function ProductDetailView({
                 <div className="rate-pdv-score-grid">
                   <div className="rate-pdv-score-grid-row">
                     <span className="rate-pdv-score-role is-user">
-                      {userRoleIcon}
+                      {hasSidebarUserScore
+                        ? userRoleIcon
+                        : renderRoleIcon('user', true)}
                       {t('sidebarUserRoleLabel')}
                       <InfoTip
                         label={t('scoreFilterInfoLabel')}
@@ -3704,52 +3722,58 @@ export async function ProductDetailView({
                     <StarRating
                       value={displayUserRating}
                       count={
-                        displayUserRating > 0 && authenticCount > 0
+                        hasSidebarUserScore && authenticCount > 0
                           ? authenticCount
                           : null
                       }
                       size="sm"
-                      title={t('userScoreHint')}
+                      showEmptyStars
+                      emptyAriaLabel={sidebarUserEmptyAriaLabel}
+                      {...(hasSidebarUserScore
+                        ? { title: t('userScoreHint') }
+                        : {})}
                       testId="pdv-user-score"
                     />
                   </div>
-                  {expertRating10 != null && (
-                    <div className="rate-pdv-score-grid-row is-expert">
-                      <span className="rate-pdv-score-role rate-pdv-score-label is-expert">
-                        {expertRoleIcon}
-                        {t(
+                  <div className="rate-pdv-score-grid-row is-expert">
+                    <span className="rate-pdv-score-role rate-pdv-score-label is-expert">
+                      {hasSidebarExpertScore
+                        ? expertRoleIcon
+                        : renderRoleIcon('expert', true)}
+                      {sidebarExpertRoleLabel}
+                      <InfoTip
+                        label={t(
                           isAutomatedBenchmarkOnly
-                            ? 'sidebarAutomatedBenchmarkRoleLabel'
-                            : 'sidebarExpertRoleLabel'
+                            ? 'automatedBenchmarkInfoLabel'
+                            : 'expertScoreInfoLabel'
                         )}
-                        <InfoTip
-                          label={t(
-                            isAutomatedBenchmarkOnly
-                              ? 'automatedBenchmarkInfoLabel'
-                              : 'expertScoreInfoLabel'
-                          )}
-                          text={t(
-                            isAutomatedBenchmarkOnly
-                              ? 'automatedBenchmarkInfo'
-                              : 'expertScoreInfo'
-                          )}
-                          testId="pdv-expert-score-info"
-                        />
-                      </span>
-                      <StarRating
-                        value={expertScore10ToStars5(expertRating10)}
-                        count={expertReviewCount}
-                        tone="expert"
-                        size="sm"
-                        title={t(
+                        text={t(
                           isAutomatedBenchmarkOnly
-                            ? 'automatedBenchmarkScoreHint'
-                            : 'expertScoreHint'
+                            ? 'automatedBenchmarkInfo'
+                            : 'expertScoreInfo'
                         )}
-                        testId="pdv-expert-score"
+                        testId="pdv-expert-score-info"
                       />
-                    </div>
-                  )}
+                    </span>
+                    <StarRating
+                      value={sidebarExpertStars5}
+                      count={hasSidebarExpertScore ? expertReviewCount : null}
+                      tone="expert"
+                      size="sm"
+                      showEmptyStars
+                      emptyAriaLabel={sidebarExpertEmptyAriaLabel}
+                      {...(hasSidebarExpertScore
+                        ? {
+                            title: t(
+                              isAutomatedBenchmarkOnly
+                                ? 'automatedBenchmarkScoreHint'
+                                : 'expertScoreHint'
+                            ),
+                          }
+                        : {})}
+                      testId="pdv-expert-score"
+                    />
+                  </div>
                 </div>
 
                 <div className="flex flex-wrap items-center justify-between gap-[6px] text-[12px] text-fg-secondary">

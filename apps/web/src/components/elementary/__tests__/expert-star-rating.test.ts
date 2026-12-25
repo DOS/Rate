@@ -225,7 +225,8 @@ for (const [locale, expectedAria] of [
   );
 }
 
-// StarRating showEmptyStars renders 5 muted empty stars without fill or value.
+// StarRating showEmptyStars renders 5 muted empty stars without fill or value,
+// and defaults title to emptyAriaLabel / emptyText without duplicating sr-only (DOS/Rate#4832).
 const starEmptyHtml = render(
   'en',
   React.createElement(StarRating, {
@@ -237,9 +238,55 @@ const starEmptyHtml = render(
 assert.ok(starEmptyHtml.includes('rate-stars rate-stars-sm is-empty'));
 assert.ok(starEmptyHtml.includes('role="img"'));
 assert.ok(starEmptyHtml.includes('aria-label="No reviews yet"'));
+assert.ok(starEmptyHtml.includes('title="No reviews yet"'));
+assert.equal(starEmptyHtml.includes('sr-only'), false);
 assert.equal((starEmptyHtml.match(/<use /g) ?? []).length, 5);
 assert.equal(starEmptyHtml.includes('rate-stars-fill'), false);
 assert.equal(starEmptyHtml.includes('rate-stars-value'), false);
+
+// Explicit title matching emptyAriaLabel does not emit redundant sr-only,
+// while a distinct title keeps its sr-only explanation for screen readers.
+const starEmptySameTitleHtml = render(
+  'vi',
+  React.createElement(StarRating, {
+    value: null,
+    size: 'sm',
+    showEmptyStars: true,
+    emptyAriaLabel: 'Người dùng: Chưa có đánh giá',
+    title: 'Người dùng: Chưa có đánh giá',
+  })
+);
+assert.ok(
+  starEmptySameTitleHtml.includes('aria-label="Người dùng: Chưa có đánh giá"')
+);
+assert.ok(
+  starEmptySameTitleHtml.includes('title="Người dùng: Chưa có đánh giá"')
+);
+assert.equal(starEmptySameTitleHtml.includes('sr-only'), false);
+
+const starEmptyCustomTitleHtml = render(
+  'en',
+  React.createElement(StarRating, {
+    value: null,
+    size: 'sm',
+    showEmptyStars: true,
+    emptyAriaLabel: 'User: No reviews yet',
+    title: 'Weighted buyer score pending verified reviews',
+  })
+);
+assert.ok(
+  starEmptyCustomTitleHtml.includes('aria-label="User: No reviews yet"')
+);
+assert.ok(
+  starEmptyCustomTitleHtml.includes(
+    'title="Weighted buyer score pending verified reviews"'
+  )
+);
+assert.ok(
+  starEmptyCustomTitleHtml.includes(
+    '<span class="sr-only">Weighted buyer score pending verified reviews</span>'
+  )
+);
 
 // ExpertStarRating showEmptyStars supports title (.sr-only), compactLabel,
 // custom emptyLabel, whitespace-only emptyLabel fallback, and single variant.
@@ -394,13 +441,13 @@ const expertStarRatingSrc = readFileSync(
 );
 assert.doesNotMatch(
   starRatingSrc,
-  /\b(?:title|data-testid)=\{(?:safeTitle|safeTestId)\}/,
+  /\b(?:title|data-testid)=\{(?:safeTitle|emptyTitle|safeTestId)\}/,
   'StarRating.tsx must not unconditionally pass potentially-undefined title or data-testid props'
 );
 assert.equal(
   (
     starRatingSrc.match(
-      /\.\.\.\(safeTitle !== undefined \? \{ title: safeTitle \} : \{\}\)/g
+      /\.\.\.\((?:safeTitle|emptyTitle) !== undefined \? \{ title: (?:safeTitle|emptyTitle) \} : \{\}\)/g
     ) ?? []
   ).length,
   3,
