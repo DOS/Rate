@@ -81,6 +81,7 @@ import {
   RateDataUnavailableError,
   computeBayesianRatingSummary,
   getPlacePhotosSummary,
+  getPlacePhotosSummaryResult,
 } from '@/lib/rate-api';
 import {
   isBuildOrUnconfiguredRateEnv,
@@ -175,7 +176,10 @@ import { selectProductPoints } from '@/lib/product-points-display';
 import { LazyJReviewsSection as JReviewsSection } from '@/components/reviews/LazyJReviewsSection';
 import JReviewsSsrFacade from '@/components/reviews/JReviewsSsrFacade';
 import SocialSignalsCard from '@/components/reviews/SocialSignalsCard';
-import { fetchProductSocialSummary } from '@/lib/rate-api';
+import {
+  fetchProductSocialSummary,
+  fetchProductSocialSummaryResult,
+} from '@/lib/rate-api';
 import PhoneCollapsible from '@/components/product/PhoneCollapsible';
 import ProductOriginRegulatorySection from '@/components/product/ProductOriginRegulatorySection';
 import ProductVariantLinks from '@/components/product/ProductVariantLinks';
@@ -751,7 +755,18 @@ export async function ProductDetailView({
   reviewCategoryRead.catch(() => undefined);
   const socialSummaryRead = timing.time(
     'socialSummary',
-    fetchProductSocialSummary(storedProduct.id).catch((err) =>
+    (typeof fetchProductSocialSummaryResult === 'function'
+      ? fetchProductSocialSummaryResult(storedProduct.id).then((res) => {
+          if (res.degraded && !isBuildOrUnconfiguredRateEnv()) {
+            throw new RateDataUnavailableError('product social summary', {
+              message:
+                'product social summary lookup degraded during ISR revalidation',
+            });
+          }
+          return res.summary;
+        })
+      : fetchProductSocialSummary(storedProduct.id)
+    ).catch((err) =>
       handlePdpOptionalReadError('product social summary', err, null)
     )
   );
@@ -852,7 +867,18 @@ export async function ProductDetailView({
   const placePhotosRead = isPlace
     ? timing.time(
         'placePhotos',
-        getPlacePhotosSummary(storedProduct.id).catch((err) =>
+        (typeof getPlacePhotosSummaryResult === 'function'
+          ? getPlacePhotosSummaryResult(storedProduct.id).then((res) => {
+              if (res.degraded && !isBuildOrUnconfiguredRateEnv()) {
+                throw new RateDataUnavailableError('product place photos', {
+                  message:
+                    'place photos lookup degraded during ISR revalidation',
+                });
+              }
+              return res.summary;
+            })
+          : getPlacePhotosSummary(storedProduct.id)
+        ).catch((err) =>
           handlePdpOptionalReadError(
             'product place photos',
             err,
@@ -870,12 +896,13 @@ export async function ProductDetailView({
   placePhotosRead.catch(() => undefined);
   placeBranchesRead.catch(() => undefined);
   // The Google photo bridge (DOS/Rate#3575): one cover photo for a place with none of its own, read
-  // beside the place detail. It never rejects; no cover leaves the logo or icon as before.
+  // beside the place detail. No cover leaves the logo or icon as before; runtime place_photos DB
+  // outages propagate through placePhotosRead so ISR retains the previous healthy page.
   const placePhotoBridgeRead = isPlace
     ? timing.time(
         'placePhotoBridge',
-        // After the uploads read, whose approved count joins the place's own photos; that read
-        // never rejects and is the same one the photo section uses.
+        // After the uploads read, whose approved count joins the place's own photos; uses the same
+        // read as the photo section so runtime DB outages reject ISR revalidation cleanly.
         placePhotosRead.then((uploads) =>
           loadPlacePhotoBridge({
             masterId: storedProduct.id,

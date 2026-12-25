@@ -44,7 +44,9 @@ import {
   sanitizeExternalDomainUrl,
   sanitizePublicHttpsUrl,
 } from '@/lib/seo';
+import { RateDataUnavailableError } from '@/lib/rate-api';
 import {
+  isBuildOrUnconfiguredRateEnv,
   isMissingSchemaTableError,
   shouldRethrowRuntimeRateDataError,
   toRuntimeRateDataUnavailableError,
@@ -54,6 +56,7 @@ import {
   getCachedPopulatedCategorySlugsStrict,
 } from '@/server/rate';
 import {
+  getExpertClaimAvailabilityResult,
   getPublicReviewerProfile,
   isExpertClaimEnabled,
   isValidReviewerSlug,
@@ -1481,7 +1484,22 @@ export default async function ReviewerProfilePage({
   const isAutomatedBenchmark = isAutomatedBenchmarkReviewerProfile(profile);
   const claimEnabled =
     !isAutomatedBenchmark && profile.profileKind === 'external_expert'
-      ? await isExpertClaimEnabled().catch((err) => {
+      ? await (
+          typeof getExpertClaimAvailabilityResult === 'function'
+            ? getExpertClaimAvailabilityResult().then((res) => {
+                if (res.degraded && !isBuildOrUnconfiguredRateEnv()) {
+                  throw new RateDataUnavailableError(
+                    'reviewer profile expert claim availability',
+                    {
+                      message:
+                        'expert claim availability probe degraded during ISR revalidation',
+                    }
+                  );
+                }
+                return res.enabled;
+              })
+            : isExpertClaimEnabled()
+        ).catch((err) => {
           if (
             !isMissingSchemaTableError(err) &&
             shouldRethrowRuntimeRateDataError(err)

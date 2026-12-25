@@ -434,6 +434,17 @@ export function getRateClient(): RateSchemaClient {
   return _client;
 }
 
+function isRateClientConfigured(): boolean {
+  if (_client) return true;
+  const supabaseUrl =
+    process.env.NEXT_PUBLIC_SUPABASE_URL?.trim() ||
+    process.env.SUPABASE_URL?.trim();
+  const supabaseAnonKey =
+    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY?.trim() ||
+    process.env.SUPABASE_ANON_KEY?.trim();
+  return Boolean(supabaseUrl && supabaseAnonKey);
+}
+
 /** Tests only: drop the cached client so the next call reads the env again. */
 export function resetRateClientForTests(): void {
   _client = null;
@@ -2626,6 +2637,116 @@ export async function fetchMerchantBaitReportSummaries(
   return result;
 }
 
+export interface ProductSocialSummaryResult {
+  readonly summary: ProductSocialSummary | null;
+  readonly degraded: boolean;
+}
+
+const PRODUCT_SOCIAL_MISSING_SCHEMA_CODES = new Set([
+  '42883',
+  'PGRST202',
+  'PGRST205',
+  '42P01',
+  '42501',
+  '404',
+]);
+
+function isPermissionDeniedErrorCode(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const code = (error as { code?: unknown }).code;
+  return typeof code === 'string' && code.trim().toUpperCase() === '42501';
+}
+
+function isMissingProductSocialRpcError(
+  error: unknown,
+  responseStatus?: unknown
+): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const record = error as {
+    code?: unknown;
+    status?: unknown;
+    message?: unknown;
+  };
+  const rawCode =
+    typeof record.code === 'string' ? record.code.trim().toUpperCase() : '';
+  if (rawCode.length > 0) {
+    return PRODUCT_SOCIAL_MISSING_SCHEMA_CODES.has(rawCode);
+  }
+  const status =
+    typeof record.status === 'number'
+      ? record.status
+      : typeof responseStatus === 'number'
+        ? responseStatus
+        : 0;
+  if (status === 404) return true;
+  if (status >= 500) return false;
+  const message =
+    typeof record.message === 'string' ? record.message.toLowerCase() : '';
+  return (
+    message.includes('could not find the function') ||
+    message.includes('could not find the table') ||
+    ((message.includes('function') ||
+      message.includes('relation') ||
+      message.includes('table')) &&
+      message.includes('does not exist'))
+  );
+}
+
+/**
+ * Status-bearing aggregate read for AI-scored social reviews
+ * (`rate.get_product_social_summary`). Distinguishes genuine empty results,
+ * unconfigured env, and pre-rollout missing RPC/table (`42883`/`PGRST202`/
+ * `PGRST205`/`42P01`) from transient RPC/DB outages (`degraded: true`) so ISR
+ * pages can reject revalidation instead of caching missing social cards.
+ */
+export async function fetchProductSocialSummaryResult(
+  masterId: string
+): Promise<ProductSocialSummaryResult> {
+  if (typeof masterId !== 'string') {
+    return { summary: null, degraded: false };
+  }
+  const trimmed = masterId.trim();
+  if (!BAIT_SUMMARY_UUID_RE.test(trimmed)) {
+    return { summary: null, degraded: false };
+  }
+  if (!isRateClientConfigured()) {
+    return { summary: null, degraded: false };
+  }
+  try {
+    const supabase = getRateClient();
+    const rpcRes = (await supabase.rpc(
+      'get_product_social_summary' as never,
+      { p_master_ids: [trimmed] } as never
+    )) as { data: unknown; error: unknown; status?: number | null };
+    if (rpcRes.error) {
+      if (isMissingProductSocialRpcError(rpcRes.error, rpcRes.status)) {
+        if (isPermissionDeniedErrorCode(rpcRes.error)) {
+          log.warn('product social summary RPC permission denied (42501)', {
+            masterId: trimmed,
+          });
+        }
+        return { summary: null, degraded: false };
+      }
+      return { summary: null, degraded: true };
+    }
+    if (!safeIsArray(rpcRes.data)) {
+      return { summary: null, degraded: true };
+    }
+    if (rpcRes.data.length === 0) {
+      return { summary: null, degraded: false };
+    }
+    return {
+      summary: parseProductSocialSummaryRow(rpcRes.data[0]),
+      degraded: false,
+    };
+  } catch (err) {
+    if (isMissingProductSocialRpcError(err)) {
+      return { summary: null, degraded: false };
+    }
+    return { summary: null, degraded: true };
+  }
+}
+
 /**
  * Fail-soft aggregate read for AI-scored social reviews (`rate.get_product_social_summary`).
  * Returns `null` if the RPC is not yet deployed or has no active social reviews for this master.
@@ -2633,22 +2754,8 @@ export async function fetchMerchantBaitReportSummaries(
 export async function fetchProductSocialSummary(
   masterId: string
 ): Promise<ProductSocialSummary | null> {
-  if (typeof masterId !== 'string') return null;
-  const trimmed = masterId.trim();
-  if (!BAIT_SUMMARY_UUID_RE.test(trimmed)) return null;
-  try {
-    const supabase = getRateClient();
-    const rpcRes = (await supabase.rpc(
-      'get_product_social_summary' as never,
-      { p_master_ids: [trimmed] } as never
-    )) as { data: unknown; error: unknown };
-    if (rpcRes.error || !safeIsArray(rpcRes.data) || rpcRes.data.length === 0) {
-      return null;
-    }
-    return parseProductSocialSummaryRow(rpcRes.data[0]);
-  } catch {
-    return null;
-  }
+  const { summary } = await fetchProductSocialSummaryResult(masterId);
+  return summary;
 }
 interface ListingState {
   availability: OfferAvailability | null;
@@ -7995,10 +8102,12 @@ type UntypedRateQuery = {
   maybeSingle: () => PromiseLike<{
     data: unknown;
     error: { message: string; code?: string } | null;
+    status?: number | null;
   }>;
 } & PromiseLike<{
   data: unknown[] | null;
   error: { message: string; code?: string } | null;
+  status?: number | null;
 }>;
 const untypedRate = (): { from: (table: string) => UntypedRateQuery } =>
   getRateClient() as unknown as { from: (table: string) => UntypedRateQuery };
@@ -9575,24 +9684,72 @@ export const EMPTY_PLACE_PHOTOS_SUMMARY: PlacePhotosSummary = Object.freeze({
   photos: Object.freeze([]),
 });
 
-/**
- * Fetches approved community and owner photos for a place (`rate.place_photos`),
- * ordered with the primary photo first, then newest approved.
- * Fails open with `{ ownPhotoCount: 0, photos: [] }` when the table is not yet
- * deployed or env is unavailable so place pages stay resilient (DOS/Rate#3576).
- */
-export async function getPlacePhotosSummary(
-  placeId: string
-): Promise<PlacePhotosSummary> {
-  const cleanPlaceId = sanitizeRateEntityId(placeId);
-  if (!cleanPlaceId) return EMPTY_PLACE_PHOTOS_SUMMARY;
+export interface PlacePhotosSummaryResult {
+  readonly summary: PlacePhotosSummary;
+  readonly degraded: boolean;
+}
 
-  if (!process.env.NEXT_PUBLIC_SUPABASE_URL && !process.env.SUPABASE_URL) {
-    return EMPTY_PLACE_PHOTOS_SUMMARY;
+const PLACE_PHOTOS_MISSING_SCHEMA_CODES = new Set([
+  'PGRST205',
+  '42P01',
+  '42501',
+  '404',
+]);
+
+function isMissingPlacePhotosSchemaError(
+  error: unknown,
+  responseStatus?: unknown
+): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const record = error as {
+    code?: unknown;
+    status?: unknown;
+    message?: unknown;
+  };
+  const rawCode =
+    typeof record.code === 'string' ? record.code.trim().toUpperCase() : '';
+  if (rawCode.length > 0) {
+    return PLACE_PHOTOS_MISSING_SCHEMA_CODES.has(rawCode);
+  }
+  const status =
+    typeof record.status === 'number'
+      ? record.status
+      : typeof responseStatus === 'number'
+        ? responseStatus
+        : 0;
+  if (status === 404) return true;
+  if (status >= 500) return false;
+  const message =
+    typeof record.message === 'string' ? record.message.toLowerCase() : '';
+  return (
+    message.includes('could not find the table') ||
+    ((message.includes('relation') || message.includes('table')) &&
+      message.includes('does not exist'))
+  );
+}
+
+/**
+ * Status-bearing read for approved community and owner photos of a place
+ * (`rate.place_photos`), ordered with the primary photo first, then newest
+ * approved. Distinguishes genuine empty galleries, unconfigured env, and
+ * pre-rollout missing optional schema (`PGRST205`/`42P01`) from transient
+ * query errors (`degraded: true`) so ISR pages do not cache empty galleries
+ * during DB outages.
+ */
+export async function getPlacePhotosSummaryResult(
+  placeId: string
+): Promise<PlacePhotosSummaryResult> {
+  const cleanPlaceId = sanitizeRateEntityId(placeId);
+  if (!cleanPlaceId) {
+    return { summary: EMPTY_PLACE_PHOTOS_SUMMARY, degraded: false };
+  }
+
+  if (!isRateClientConfigured()) {
+    return { summary: EMPTY_PLACE_PHOTOS_SUMMARY, degraded: false };
   }
 
   try {
-    const { data, error } = await untypedRate()
+    const { data, error, status } = await untypedRate()
       .from('place_photos')
       .select(
         'id, place_id, uploader_display_name, source, review_id, storage_path, thumb_storage_path, width, height, status, is_primary, created_at'
@@ -9604,11 +9761,23 @@ export async function getPlacePhotosSummary(
       .limit(24);
 
     if (error) {
-      return EMPTY_PLACE_PHOTOS_SUMMARY;
+      if (isMissingPlacePhotosSchemaError(error, status)) {
+        if (isPermissionDeniedErrorCode(error)) {
+          log.warn('place_photos query permission denied (42501)', {
+            placeId: cleanPlaceId,
+          });
+        }
+        return { summary: EMPTY_PLACE_PHOTOS_SUMMARY, degraded: false };
+      }
+      return { summary: EMPTY_PLACE_PHOTOS_SUMMARY, degraded: true };
+    }
+
+    if (!Array.isArray(data)) {
+      return { summary: EMPTY_PLACE_PHOTOS_SUMMARY, degraded: true };
     }
 
     const photos: PlacePhotoItem[] = [];
-    for (const raw of Array.isArray(data) ? data : []) {
+    for (const raw of data) {
       if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
       const row = raw as Record<string, unknown>;
       const id = typeof row.id === 'string' ? row.id : '';
@@ -9653,10 +9822,29 @@ export async function getPlacePhotosSummary(
     }
 
     return {
-      ownPhotoCount: photos.length,
-      photos,
+      summary: {
+        ownPhotoCount: photos.length,
+        photos,
+      },
+      degraded: false,
     };
-  } catch {
-    return EMPTY_PLACE_PHOTOS_SUMMARY;
+  } catch (err) {
+    if (isMissingPlacePhotosSchemaError(err)) {
+      return { summary: EMPTY_PLACE_PHOTOS_SUMMARY, degraded: false };
+    }
+    return { summary: EMPTY_PLACE_PHOTOS_SUMMARY, degraded: true };
   }
+}
+
+/**
+ * Fetches approved community and owner photos for a place (`rate.place_photos`),
+ * ordered with the primary photo first, then newest approved.
+ * Fails open with `{ ownPhotoCount: 0, photos: [] }` when the table is not yet
+ * deployed or env is unavailable so place pages stay resilient (DOS/Rate#3576).
+ */
+export async function getPlacePhotosSummary(
+  placeId: string
+): Promise<PlacePhotosSummary> {
+  const { summary } = await getPlacePhotosSummaryResult(placeId);
+  return summary;
 }

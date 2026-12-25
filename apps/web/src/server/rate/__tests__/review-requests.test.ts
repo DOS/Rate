@@ -1,10 +1,16 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { createClient } from '@supabase/supabase-js';
+import {
+  resetPlacePhotosTestOverrides,
+  setPlacePhotosTestOverrides,
+} from '../place-photos';
 import {
   buildBaselineReviewerSlug,
   createReviewRequest,
   deriveBaselineReviewerDisplayName,
+  getReviewRequestsWriteAvailabilityResult,
   isReviewRequestsWriteAvailable,
   isValidUuid,
   listCallerWatchedRequestIds,
@@ -1778,6 +1784,216 @@ async function runAsyncTests() {
       await isReviewRequestsWriteAvailable({ client: okClient }),
       true
     );
+  }
+
+  // 6e-probe-outage. getReviewRequestsWriteAvailabilityResult separates transient outages from missing schema/config and never poisons cache (DOS/Rate#4923)
+  {
+    assert.deepEqual(
+      await getReviewRequestsWriteAvailabilityResult({ client: null }),
+      { enabled: false, degraded: false }
+    );
+
+    const makeRealSupabaseProbeClient = (
+      responder: () => Promise<Response>
+    ): ReviewRequestsSchemaClient =>
+      createClient('https://stub.supabase.test', 'service-role-test-key', {
+        global: {
+          fetch: (async () => responder()) as typeof globalThis.fetch,
+        },
+      }).schema('rate') as unknown as ReviewRequestsSchemaClient;
+
+    // Missing schema & revoked permission errors -> non-degraded false
+    for (const code of ['PGRST205', '42P01', '42703', 'PGRST204', '42501']) {
+      const client = makeRealSupabaseProbeClient(
+        async () =>
+          new Response(
+            JSON.stringify({ code, message: `non-outage ${code}` }),
+            {
+              status: code === '42501' ? 403 : 404,
+              headers: { 'content-type': 'application/json' },
+            }
+          )
+      );
+      assert.deepEqual(
+        await getReviewRequestsWriteAvailabilityResult({ client }),
+        { enabled: false, degraded: false },
+        `${code} must return non-degraded false`
+      );
+    }
+
+    // Revoked/rotated admin key & code-less HTTP 401/403/404 responses on real @supabase/supabase-js
+    // (HTTP status lives on top-level res.status, not res.error.status) -> non-degraded false
+    const authAndMissingHttpCases: Array<[string, () => Promise<Response>]> = [
+      [
+        '401-invalid-api-key',
+        async () =>
+          new Response(
+            JSON.stringify({
+              message: 'Invalid API key',
+              hint: 'Double check your Supabase key',
+            }),
+            { status: 401, headers: { 'content-type': 'application/json' } }
+          ),
+      ],
+      [
+        '401-PGRST301',
+        async () =>
+          new Response(
+            JSON.stringify({
+              code: 'PGRST301',
+              message: 'JWT expired',
+            }),
+            { status: 401, headers: { 'content-type': 'application/json' } }
+          ),
+      ],
+      [
+        '403-codeless',
+        async () =>
+          new Response(JSON.stringify({ message: 'Forbidden' }), {
+            status: 403,
+            headers: { 'content-type': 'application/json' },
+          }),
+      ],
+      [
+        '404-codeless',
+        async () =>
+          new Response(JSON.stringify({ message: 'Not Found' }), {
+            status: 404,
+            headers: { 'content-type': 'application/json' },
+          }),
+      ],
+    ];
+    for (const [label, responder] of authAndMissingHttpCases) {
+      const client = makeRealSupabaseProbeClient(responder);
+      assert.deepEqual(
+        await getReviewRequestsWriteAvailabilityResult({ client }),
+        { enabled: false, degraded: false },
+        `${label} must return non-degraded false`
+      );
+    }
+
+    // Transient DB outages (57014, PGRST002, HTTP 503, network throw) -> degraded true, legacy boolean stays false
+    const transientResponders: Array<[string, () => Promise<Response>]> = [
+      [
+        '57014',
+        async () =>
+          new Response(
+            JSON.stringify({
+              code: '57014',
+              message: 'canceling statement due to statement timeout',
+            }),
+            { status: 500, headers: { 'content-type': 'application/json' } }
+          ),
+      ],
+      [
+        'PGRST002',
+        async () =>
+          new Response(
+            JSON.stringify({
+              code: 'PGRST002',
+              message:
+                'Could not query the database for the schema cache. Retrying.',
+            }),
+            { status: 500, headers: { 'content-type': 'application/json' } }
+          ),
+      ],
+      ['http502', async () => new Response('Bad Gateway', { status: 502 })],
+      [
+        'network',
+        async () => {
+          throw new TypeError('fetch failed');
+        },
+      ],
+    ];
+    for (const [label, responder] of transientResponders) {
+      const client = makeRealSupabaseProbeClient(responder);
+      assert.deepEqual(
+        await getReviewRequestsWriteAvailabilityResult({ client }),
+        { enabled: false, degraded: true },
+        `${label} must report degraded: true`
+      );
+      assert.equal(await isReviewRequestsWriteAvailable({ client }), false);
+    }
+
+    // Explicit HTTP 503 status error object also reports degraded: true
+    assert.deepEqual(
+      await getReviewRequestsWriteAvailabilityResult({
+        client: makeErrorClient({
+          status: 503,
+          message: 'Service Unavailable',
+        }),
+      }),
+      { enabled: false, degraded: true }
+    );
+
+    // Cache non-poisoning under default cache path (both runtime URL and CI placeholder URL)
+    try {
+      for (const testUrl of [
+        'https://stub-cache.supabase.test',
+        'https://example.supabase.co',
+      ]) {
+        resetPlacePhotosTestOverrides();
+        resetReviewRequestsTestOverrides();
+
+        let callCount = 0;
+        let failFirst = true;
+        const stubAdminClient = createClient(testUrl, 'service-role-test-key', {
+          global: {
+            fetch: (async () => {
+              callCount += 1;
+              if (failFirst) {
+                return new Response(
+                  JSON.stringify({
+                    code: '57014',
+                    message: 'canceling statement due to statement timeout',
+                  }),
+                  {
+                    status: 500,
+                    headers: { 'content-type': 'application/json' },
+                  }
+                );
+              }
+              return new Response(JSON.stringify([]), {
+                status: 200,
+                headers: { 'content-type': 'application/json' },
+              });
+            }) as typeof globalThis.fetch,
+          },
+        });
+        setPlacePhotosTestOverrides({
+          adminClient: stubAdminClient as never,
+        });
+
+        // First call fails transiently (legacy boolean caller must NOT poison cache either)
+        assert.equal(await isReviewRequestsWriteAvailable(), false);
+        assert.equal(callCount, 1);
+
+        // Second call still degraded -> still not cached
+        assert.deepEqual(await getReviewRequestsWriteAvailabilityResult(), {
+          enabled: false,
+          degraded: true,
+        });
+        assert.equal(callCount, 2);
+
+        // DB recovers -> third call probes live and succeeds immediately
+        failFirst = false;
+        assert.deepEqual(await getReviewRequestsWriteAvailabilityResult(), {
+          enabled: true,
+          degraded: false,
+        });
+        assert.equal(callCount, 3);
+
+        // Fourth call served from cache without hitting fetch again
+        assert.deepEqual(await getReviewRequestsWriteAvailabilityResult(), {
+          enabled: true,
+          degraded: false,
+        });
+        assert.equal(callCount, 3);
+      }
+    } finally {
+      resetPlacePhotosTestOverrides();
+      resetReviewRequestsTestOverrides();
+    }
   }
 
   // 6g. listCallerWatchedRequestIds returns watched IDs for bound caller and empty (without provisioning) for unbound caller

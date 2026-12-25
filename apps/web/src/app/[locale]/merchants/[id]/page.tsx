@@ -36,7 +36,10 @@ import {
   getCrossPlatformDealRadar,
   getCrossPlatformDealRadarWithStatus,
 } from '@/server/rate';
-import { getItemSlugsFor } from '@/server/rate/item-directory';
+import {
+  getItemSlugsFor,
+  getItemSlugsForResult,
+} from '@/server/rate/item-directory';
 import { getMerchantBusinessClaimStatus } from '@/server/rate/business-claim';
 import { isValidPublicBusinessSlug } from '@/lib/business-directory';
 import { cleanVariantKey } from '@/lib/item-page';
@@ -882,15 +885,23 @@ export default async function MerchantProfilePage({
     .filter((rev) => !sanitizeSellerReply(rev.seller_reply))
     .map((rev) => rev.id);
   const [
-    itemSlugBySlug,
+    itemSlugsResult,
     claimStatus,
     linkedBusiness,
     similarMerchants,
     sellerReplyByReviewId,
   ] = await Promise.all([
     productSlugs.length > 0
-      ? timing.time('itemSlugs', getItemSlugsFor(productSlugs))
-      : Promise.resolve(null),
+      ? timing.time(
+          'itemSlugs',
+          typeof getItemSlugsForResult === 'function'
+            ? getItemSlugsForResult(productSlugs)
+            : getItemSlugsFor(productSlugs).then((slugs) => ({
+                slugs,
+                degraded: false,
+              }))
+        )
+      : Promise.resolve({ slugs: null, degraded: false }),
     timing.time('businessClaim', getMerchantBusinessClaimStatus(merchant.id)),
     timing.time(
       'linkedBusiness',
@@ -905,6 +916,13 @@ export default async function MerchantProfilePage({
       : Promise.resolve<Readonly<Record<string, string>>>({}),
   ]);
   timing.done();
+
+  if (itemSlugsResult.degraded && !isBuildOrUnconfiguredRateEnv()) {
+    throw new RateDataUnavailableError('merchant profile item slugs', {
+      message: 'item slug lookup degraded during ISR revalidation',
+    });
+  }
+  const itemSlugBySlug = itemSlugsResult.slugs;
 
   const brk = merchant.review_risk_breakdown;
   const baitSignal = mergeMerchantBaitSignals(

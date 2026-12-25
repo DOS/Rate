@@ -69,6 +69,7 @@ interface PostgrestLikeResult<T = unknown> {
   data: T | null;
   error: PostgrestLikeError | null;
   count?: number | null;
+  status?: number | null;
 }
 
 interface PostgrestQueryBuilder {
@@ -278,6 +279,137 @@ export function getReviewRequestsAdminClient(): ReviewRequestsSchemaClient | nul
   return asSchemaClient(baseAdmin.schema('rate'));
 }
 
+export interface ReviewRequestsWriteAvailabilityResult {
+  readonly enabled: boolean;
+  readonly degraded: boolean;
+}
+
+const NON_OUTAGE_WRITE_PROBE_CODES = new Set([
+  'PGRST205',
+  'PGRST204',
+  'PGRST200',
+  'PGRST301',
+  'PGRST302',
+  'PGRST303',
+  '42P01',
+  '42703',
+  '42501',
+  '401',
+  '403',
+  '404',
+]);
+
+function isNonOutageWriteCapabilityProbeError(
+  error: unknown,
+  responseStatus?: unknown
+): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const err = error as PostgrestLikeError;
+  const status =
+    typeof err.status === 'number'
+      ? err.status
+      : typeof responseStatus === 'number'
+        ? responseStatus
+        : 0;
+  // Revoked, rotated, or invalid admin credentials (HTTP 401/403) are
+  // deterministic auth failures, never transient DB outages, even when
+  // PostgREST returns a JWT code (e.g. PGRST301) or code-less gateway body.
+  if (status === 401 || status === 403) {
+    return true;
+  }
+  const rawCode =
+    typeof err.code === 'string' ? err.code.trim().toUpperCase() : '';
+  if (rawCode.length > 0) {
+    return NON_OUTAGE_WRITE_PROBE_CODES.has(rawCode);
+  }
+  if (status === 404) {
+    return true;
+  }
+  if (status >= 500) {
+    return false;
+  }
+  const message =
+    typeof err.message === 'string' ? err.message.toLowerCase() : '';
+  return (
+    message.includes('could not find the table') ||
+    ((message.includes('relation') ||
+      message.includes('table') ||
+      message.includes('column')) &&
+      message.includes('does not exist'))
+  );
+}
+
+/**
+ * Status-bearing companion to `isReviewRequestsWriteAvailable` that separates
+ * deterministic config/schema/permission unavailability (`degraded: false`)
+ * from transient DB/network probe outages (`degraded: true`) and never poisons
+ * the in-memory capability cache with transient failures.
+ */
+export async function getReviewRequestsWriteAvailabilityResult(deps?: {
+  client?: ReviewRequestsSchemaClient | null;
+  bypassCache?: boolean;
+}): Promise<ReviewRequestsWriteAvailabilityResult> {
+  const canUseCache =
+    deps?.client === undefined && !deps?.bypassCache && testOverrides === null;
+
+  const now = Date.now();
+  if (
+    canUseCache &&
+    writeCapabilityCache &&
+    writeCapabilityCache.expiresAt > now
+  ) {
+    return { enabled: writeCapabilityCache.enabled, degraded: false };
+  }
+
+  const adminClient =
+    deps?.client !== undefined ? deps.client : getReviewRequestsAdminClient();
+  if (!adminClient) {
+    return { enabled: false, degraded: false };
+  }
+
+  try {
+    const res = await adminClient
+      .from('reviewer_profile_bindings')
+      .select('profile_id')
+      .limit(1);
+    if (res && !res.error && Array.isArray(res.data)) {
+      if (canUseCache) {
+        writeCapabilityCache = {
+          enabled: true,
+          expiresAt: now + WRITE_CAPABILITY_CACHE_TTL_MS,
+        };
+      }
+      return { enabled: true, degraded: false };
+    }
+    if (
+      res?.error &&
+      isNonOutageWriteCapabilityProbeError(res.error, res.status)
+    ) {
+      if (canUseCache) {
+        writeCapabilityCache = {
+          enabled: false,
+          expiresAt: now + WRITE_CAPABILITY_CACHE_TTL_MS,
+        };
+      }
+      return { enabled: false, degraded: false };
+    }
+    // Transient DB/network failure or unexpected response shape: do not cache
+    // `false` so subsequent probes recover immediately once the outage clears.
+    return { enabled: false, degraded: true };
+  } catch (err) {
+    if (isNonOutageWriteCapabilityProbeError(err)) {
+      if (canUseCache) {
+        writeCapabilityCache = {
+          enabled: false,
+          expiresAt: now + WRITE_CAPABILITY_CACHE_TTL_MS,
+        };
+      }
+      return { enabled: false, degraded: false };
+    }
+    return { enabled: false, degraded: true };
+  }
+}
+
 /**
  * Verifies with a short-TTL cached, non-mutating bounded GET probe using the
  * actual server admin (`service_role`) credentials that `reviewer_profile_bindings`
@@ -288,52 +420,8 @@ export async function isReviewRequestsWriteAvailable(deps?: {
   client?: ReviewRequestsSchemaClient | null;
   bypassCache?: boolean;
 }): Promise<boolean> {
-  const canUseCache =
-    deps?.client === undefined && !deps?.bypassCache && testOverrides === null;
-
-  const now = Date.now();
-  if (
-    canUseCache &&
-    writeCapabilityCache &&
-    writeCapabilityCache.expiresAt > now
-  ) {
-    return writeCapabilityCache.enabled;
-  }
-
-  const adminClient =
-    deps?.client !== undefined ? deps.client : getReviewRequestsAdminClient();
-  if (!adminClient) {
-    if (canUseCache) {
-      writeCapabilityCache = {
-        enabled: false,
-        expiresAt: now + WRITE_CAPABILITY_CACHE_TTL_MS,
-      };
-    }
-    return false;
-  }
-
-  try {
-    const res = await adminClient
-      .from('reviewer_profile_bindings')
-      .select('profile_id')
-      .limit(1);
-    const enabled = Boolean(res && !res.error && Array.isArray(res.data));
-    if (canUseCache) {
-      writeCapabilityCache = {
-        enabled,
-        expiresAt: now + WRITE_CAPABILITY_CACHE_TTL_MS,
-      };
-    }
-    return enabled;
-  } catch {
-    if (canUseCache) {
-      writeCapabilityCache = {
-        enabled: false,
-        expiresAt: now + WRITE_CAPABILITY_CACHE_TTL_MS,
-      };
-    }
-    return false;
-  }
+  const { enabled } = await getReviewRequestsWriteAvailabilityResult(deps);
+  return enabled;
 }
 
 export interface ListReviewRequestsOptions {
