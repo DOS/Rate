@@ -719,6 +719,49 @@ describe('LazyHeroSearchInspector & HeroSearchSsrFacade (DOS/Rate#4037)', () => 
     assert.equal(pending.query, 'Daikin');
     assert.equal(pending.submitSearch, true);
 
+    // 8a. Clicking the unchanged search input after submit preserves queued submitSearch.
+    dom.input.emit('click');
+    assert.equal(pending.query, 'Daikin');
+    assert.equal(pending.submitSearch, true);
+
+    // 8b. Subsequent input edit after submit clears pending.submitSearch so
+    // edited text is never auto-submitted without another confirmation (DOS/Rate#4826).
+    dom.input.value = 'Daikin inverter';
+    dom.input.selectionStart = 15;
+    dom.input.selectionEnd = 15;
+    dom.input.emit('input');
+    assert.equal(pending.query, 'Daikin inverter');
+    assert.equal(pending.submitSearch, false);
+    assert.equal(pending.openDropdown, true);
+
+    // 8c. Subsequent paste after submit also clears pending.submitSearch (both
+    // clipboard-text splice and empty-clipboard fallback paths).
+    dom.form.emit('submit');
+    assert.equal(pending.submitSearch, true);
+    dom.input.value = 'https://';
+    dom.input.selectionStart = 8;
+    dom.input.selectionEnd = 8;
+    dom.input.emit('paste', {
+      clipboardData: {
+        getData: (mime: string) =>
+          mime === 'text' ? 'tiki.vn/product-p1.html' : '',
+      },
+    });
+    assert.equal(pending.query, 'https://tiki.vn/product-p1.html');
+    assert.equal(pending.submitSearch, false);
+    assert.equal(pending.openDropdown, true);
+
+    dom.submitBtn.emit('click');
+    assert.equal(pending.submitSearch, true);
+    dom.input.value = 'Sony WH-1000XM5';
+    dom.input.emit('paste', {
+      clipboardData: {
+        getData: () => '',
+      },
+    });
+    assert.equal(pending.query, 'Sony WH-1000XM5');
+    assert.equal(pending.submitSearch, false);
+
     // 9. focusout to an outside element clears focusControl and openDropdown.
     const outsideEl = new FakeElement('button');
     dom.input.emit('focusin');

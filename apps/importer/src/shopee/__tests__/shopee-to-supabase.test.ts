@@ -706,6 +706,12 @@ async function runTests() {
     ['Like new 99% iPhone 15 128GB', undefined, 'like_new_99'],
     ['Điện thoại iPhone 14 Pro Max 128GB Máy cũ đã qua sử dụng', 'master-hint-verified', 'used'],
     ['Apple iPhone 15 Pro 256GB Hàng Tân Trang Apple CPO', 'master-hint-verified', 'refurbished'],
+    // An already activated unit (DOS/Rate#4818).
+    [
+      '(kích t12) Điện thoại Samsung Galaxy S25 Ultra 12/256GB - Hàng Chính Hãng',
+      'master-hint-verified',
+      'like_new_99',
+    ],
     // A control character inside the phrase is stripped before the check.
     ['Apple iPhone 14 Pro Max 128GB Máy\u0000 cũ', 'master-hint-verified', 'used'],
   ] as const) {

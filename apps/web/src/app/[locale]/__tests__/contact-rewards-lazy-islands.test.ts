@@ -14,12 +14,14 @@ import {
 } from 'next/dist/shared/lib/app-router-context.shared-runtime';
 import {
   QuarantineFormErrorBoundary,
+  buildQuarantineFacadeInspectHref,
   createEmptyPendingQuarantineInteraction,
   detectQuarantineFacadeField,
   handleQuarantineLoadFailure,
   observeQuarantineFacadeInteraction,
   replayPendingQuarantineInteraction,
   snapshotQuarantineFacadeValues,
+  syncQuarantineFacadeInspectLink,
 } from '@/components/contact/LazyCommunityQuarantineSubmitForm';
 import {
   RewardsHubErrorBoundary,
@@ -225,6 +227,7 @@ class FakeElement {
   disabled = false;
   selectionStart: number | null = null;
   selectionEnd: number | null = null;
+  selectionDirection: 'forward' | 'backward' | 'none' | null = null;
   parentElement: FakeElement | null = null;
   children: FakeElement[] = [];
   isConnected = true;
@@ -296,7 +299,7 @@ class FakeElement {
       if (this.tagName !== tagMatch[1]!.toUpperCase()) return false;
       remaining = remaining.slice(tagMatch[0].length);
     }
-    const attrRe = /\[([a-zA-Z0-9_-]+)(?:(\$?)=["']([^"']*)["'])?\]/g;
+    const attrRe = /\[([a-zA-Z0-9_-]+)(?:([$^]?)=["']([^"']*)["'])?\]/g;
     let m: RegExpExecArray | null;
     while ((m = attrRe.exec(remaining)) !== null) {
       const attrName = m[1]!;
@@ -307,6 +310,8 @@ class FakeElement {
       if (expected !== undefined) {
         if (op === '$') {
           if (!actual.endsWith(expected)) return false;
+        } else if (op === '^') {
+          if (!actual.startsWith(expected)) return false;
         } else if (actual !== expected) {
           return false;
         }
@@ -363,6 +368,12 @@ class FakeElement {
     type: string;
     target?: unknown;
     preventDefault?: () => void;
+    stopPropagation?: () => void;
+    button?: number;
+    metaKey?: boolean;
+    ctrlKey?: boolean;
+    shiftKey?: boolean;
+    altKey?: boolean;
     relatedTarget?: unknown;
     clipboardData?: { getData: (t: string) => string };
   }): boolean {
@@ -391,9 +402,14 @@ class FakeElement {
     this.focused = true;
   }
 
-  setSelectionRange(start: number, end: number): void {
+  setSelectionRange(
+    start: number,
+    end: number,
+    direction?: 'forward' | 'backward' | 'none'
+  ): void {
     this.selectionStart = start;
     this.selectionEnd = end;
+    this.selectionDirection = direction ?? null;
   }
 }
 
@@ -831,7 +847,10 @@ describe('Wave 107: Lazy client islands on /contact-us and /rewards with SSR par
       'data-lazy-section': 'community-quarantine-submit-form',
     });
     const inspectLink = container.appendChild(
-      new FakeElement('a', { href: '/inspect?q=' })
+      new FakeElement('a', {
+        href: '/inspect?q=',
+        'data-quarantine-inspect-link': 'true',
+      })
     );
     const form = container.appendChild(
       new FakeElement('form', { 'data-quarantine-facade-form': 'true' })
@@ -900,6 +919,7 @@ describe('Wave 107: Lazy client islands on /contact-us and /rewards with SSR par
     let preloads = 0;
     let mounts = 0;
     const pointerStates: boolean[] = [];
+    const composingStates: boolean[] = [];
 
     const stop = observeQuarantineFacadeInteraction(
       container as unknown as HTMLElement,
@@ -914,16 +934,41 @@ describe('Wave 107: Lazy client islands on /contact-us and /rewards with SSR par
         onPointerDownChange: (active) => {
           pointerStates.push(active);
         },
+        onComposingChange: (active) => {
+          composingStates.push(active);
+        },
       }
     );
 
-    // Clicking /inspect?q= link must not preload or mount.
+    // Clicking /inspect?q= link when URL is empty must not preload, mount, or stopPropagation,
+    // while pointerdown still guards the link tap against an in-flight chunk swap.
+    let emptyLinkStopped = false;
     container.dispatchEvent({ type: 'pointerover', target: inspectLink });
-    container.dispatchEvent({ type: 'click', target: inspectLink });
+    container.dispatchEvent({
+      type: 'pointerdown',
+      target: inspectLink,
+      button: 0,
+    });
+    assert.deepEqual(pointerStates, [true]);
+    container.dispatchEvent({
+      type: 'click',
+      target: inspectLink,
+      button: 0,
+      stopPropagation: () => {
+        emptyLinkStopped = true;
+      },
+    });
+    assert.deepEqual(pointerStates, [true, false]);
     assert.equal(preloads, 0);
     assert.equal(mounts, 0);
+    assert.equal(emptyLinkStopped, false);
+    assert.equal(inspectLink.getAttribute('href'), '/inspect?q=');
 
-    // Pasting into an empty input must survive an immediate pre-mutation snapshot.
+    // Pasting into a focused empty input (selectionStart === 0) must survive an
+    // immediate pre-mutation snapshot (both text and paste caret) AND sync the
+    // price-history link href immediately.
+    urlInput.selectionStart = 0;
+    urlInput.selectionEnd = 0;
     container.dispatchEvent({
       type: 'paste',
       target: urlInput,
@@ -932,15 +977,113 @@ describe('Wave 107: Lazy client islands on /contact-us and /rewards with SSR par
       },
     });
     assert.equal(pending.url, 'https://shopee.vn/product/1/2');
+    assert.equal(pending.selectionStart, 29);
+    assert.equal(pending.selectionEnd, 29);
+    assert.equal(
+      inspectLink.getAttribute('href'),
+      buildQuarantineFacadeInspectHref('https://shopee.vn/product/1/2')
+    );
+    let populatedLinkStopped = false;
+    container.dispatchEvent({
+      type: 'click',
+      target: inspectLink,
+      button: 0,
+      stopPropagation: () => {
+        populatedLinkStopped = true;
+      },
+    });
+    assert.equal(
+      populatedLinkStopped,
+      true,
+      'Primary click on synced /inspect?q=... link must stop propagation so stale IntentLink href does not hijack navigation'
+    );
+    let modifiedLinkStopped = false;
+    container.dispatchEvent({
+      type: 'click',
+      target: inspectLink,
+      button: 0,
+      metaKey: true,
+      stopPropagation: () => {
+        modifiedLinkStopped = true;
+      },
+    });
+    assert.equal(
+      modifiedLinkStopped,
+      false,
+      'Modified (Cmd/Ctrl) click on synced link must not stopPropagation'
+    );
     snapshotQuarantineFacadeValues(
       container as unknown as HTMLElement,
-      pending
+      pending,
+      urlInput as unknown as Element
     );
     assert.equal(
       pending.url,
       'https://shopee.vn/product/1/2',
       'Snapshot while input.value is still empty must not clobber pasted text'
     );
+    assert.equal(
+      pending.selectionStart,
+      29,
+      'Snapshot while input.value is still empty must not clobber paste caret'
+    );
+    assert.equal(pending.selectionEnd, 29);
+
+    // Clearing the URL input back to empty resets inspectLink href to /inspect?q=.
+    urlInput.value = '';
+    container.dispatchEvent({ type: 'input', target: urlInput });
+    assert.equal(inspectLink.getAttribute('href'), '/inspect?q=');
+
+    // Clicking submit button while form is incomplete must NOT preventDefault or
+    // queue pending.submitForm; native constraint validation must run first.
+    let unvalidatedClickPrevented = false;
+    container.dispatchEvent({
+      type: 'click',
+      target: submitBtn,
+      preventDefault: () => {
+        unvalidatedClickPrevented = true;
+      },
+    });
+    assert.equal(
+      unvalidatedClickPrevented,
+      false,
+      'Submit button click must not preventDefault before native HTML5 constraint validation'
+    );
+    assert.equal(
+      pending.submitForm,
+      false,
+      'Incomplete submit button click must not queue pending.submitForm'
+    );
+
+    // Direct submit event on an invalid form also keeps pending.submitForm false.
+    let invalidSubmitPrevented = false;
+    container.dispatchEvent({
+      type: 'submit',
+      target: form,
+      preventDefault: () => {
+        invalidSubmitPrevented = true;
+      },
+    });
+    assert.equal(invalidSubmitPrevented, true);
+    assert.equal(
+      pending.submitForm,
+      false,
+      'Invalid form submit must not queue automatic submission'
+    );
+
+    // IME composition (Vietnamese Telex/VNI) defers facade swap until compositionend.
+    container.dispatchEvent({ type: 'compositionstart', target: titleInput });
+    assert.deepEqual(composingStates, [true]);
+    titleInput.value = 'Điện thoại iPhone 16';
+    container.dispatchEvent({ type: 'compositionend', target: titleInput });
+    assert.equal(pending.title, 'Điện thoại iPhone 16');
+    assert.deepEqual(
+      composingStates,
+      [true],
+      'Composing state stays active through compositionend tick so trailing input commits first'
+    );
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.deepEqual(composingStates, [true, false]);
 
     // Clicking the consent <label> must defer mount until the input toggles.
     const mountsBeforeLabelClick = mounts;
@@ -996,6 +1139,19 @@ describe('Wave 107: Lazy client islands on /contact-us and /rewards with SSR par
     urlInput.selectionStart = 12;
     urlInput.selectionEnd = 12;
     container.dispatchEvent({ type: 'input', target: urlInput });
+    assert.equal(
+      inspectLink.getAttribute('href'),
+      '/inspect?q=https%3A%2F%2Fcellphones.com.vn%2Fiphone-16.html'
+    );
+
+    // Sanitized sync helper strips control characters and lone surrogates.
+    assert.equal(
+      syncQuarantineFacadeInspectLink(
+        container as unknown as HTMLElement,
+        '  https://shopee.vn/item\u0007  '
+      ),
+      '/inspect?q=https%3A%2F%2Fshopee.vn%2Fitem'
+    );
 
     titleInput.value = 'Apple iPhone 16 Pro 256GB';
     container.dispatchEvent({ type: 'input', target: titleInput });
@@ -1021,6 +1177,25 @@ describe('Wave 107: Lazy client islands on /contact-us and /rewards with SSR par
     assert.equal(pending.consentGranted, true);
     assert.equal(pending.submitForm, true);
     assert.ok(mounts >= 1);
+
+    // Any field edit after queueing submitForm must invalidate pending.submitForm.
+    titleInput.value = 'Apple iPhone 16 Pro 512GB';
+    container.dispatchEvent({ type: 'input', target: titleInput });
+    assert.equal(
+      pending.submitForm,
+      false,
+      'Editing a field after submit must invalidate queued submitForm'
+    );
+
+    // Restore title and re-submit validly for downstream replay assertions.
+    titleInput.value = 'Apple iPhone 16 Pro 256GB';
+    container.dispatchEvent({ type: 'input', target: titleInput });
+    container.dispatchEvent({
+      type: 'submit',
+      target: form,
+      preventDefault: () => {},
+    });
+    assert.equal(pending.submitForm, true);
 
     // Simulate Chromium unmount focusout(null) right before observer cleanup:
     // stop() must cancel the deferred clear so focusField survives the swap!
@@ -1052,17 +1227,26 @@ describe('Wave 107: Lazy client islands on /contact-us and /rewards with SSR par
       'Could not send right now. Please try again later.'
     );
 
-    // Snapshot directly from facade DOM catches untouched-event autofill edits.
+    // Snapshot directly from facade DOM catches untouched-event autofill edits
+    // AND live caret/selection moves (e.g. ArrowLeft / Home / mouse drag).
+    titleInput.selectionStart = 2;
+    titleInput.selectionEnd = 9;
+    titleInput.selectionDirection = 'backward';
     const snapshotTarget = createEmptyPendingQuarantineInteraction();
     assert.equal(
       snapshotQuarantineFacadeValues(
         container as unknown as HTMLElement,
-        snapshotTarget
+        snapshotTarget,
+        titleInput as unknown as Element
       ),
       true
     );
     assert.equal(snapshotTarget.title, 'Apple iPhone 16 Pro 256GB');
     assert.equal(snapshotTarget.consentGranted, true);
+    assert.equal(snapshotTarget.selectionField, 'title');
+    assert.equal(snapshotTarget.selectionStart, 2);
+    assert.equal(snapshotTarget.selectionEnd, 9);
+    assert.equal(snapshotTarget.selectionDirection, 'backward');
 
     // Replay onto newly committed live CommunityQuarantineSubmitForm DOM.
     const liveContainer = new FakeElement('div');
@@ -1130,6 +1314,21 @@ describe('Wave 107: Lazy client islands on /contact-us and /rewards with SSR par
     const liveReqLink2 = liveRewardsContainer.appendChild(
       new FakeElement('a', { href: '/requests' })
     );
+    // If keyboard focus moved to an external connected header/footer control
+    // before the rewards chunk committed, do NOT steal focus back into the hub.
+    const externalHeaderLink = new FakeElement('a', { href: '/deals' });
+    assert.equal(
+      restoreRewardsFocusedLink(
+        liveRewardsContainer as unknown as HTMLElement,
+        focusSnap,
+        externalHeaderLink as unknown as Element
+      ),
+      false,
+      'Must not steal focus from a connected external header/footer control'
+    );
+    assert.equal(liveReqLink2.focused, false);
+
+    // Restore focus when activeElement fell back to null (or disconnected node).
     assert.equal(
       restoreRewardsFocusedLink(
         liveRewardsContainer as unknown as HTMLElement,
@@ -1141,15 +1340,136 @@ describe('Wave 107: Lazy client islands on /contact-us and /rewards with SSR par
     assert.equal(liveReqLink1.focused, false);
     assert.equal(liveReqLink2.focused, true);
 
-    const states: boolean[] = [];
-    const stopGuard = observeRewardsPointerGuard(
-      container as unknown as HTMLElement,
-      (active) => states.push(active)
+    const disconnectedEl = new FakeElement('a', { href: '/requests' });
+    disconnectedEl.isConnected = false;
+    liveReqLink2.focused = false;
+    assert.equal(
+      restoreRewardsFocusedLink(
+        liveRewardsContainer as unknown as HTMLElement,
+        focusSnap,
+        disconnectedEl as unknown as Element
+      ),
+      true,
+      'Must restore focus when activeElement is disconnected'
     );
-    container.dispatchEvent({ type: 'pointerdown', target: container });
-    assert.deepEqual(states, [true]);
-    stopGuard();
-    assert.deepEqual(states, [true, false]);
+    assert.equal(liveReqLink2.focused, true);
+
+    // 1. Rewards pointer guard ignores secondary/context-menu buttons and
+    // clears active pointer lock on window blur and document visibilitychange.
+    const windowListeners = new Map<string, Set<EventListener>>();
+    const docListeners = new Map<string, Set<EventListener>>();
+    const fakeWindow = {
+      addEventListener: (type: string, fn: EventListener) => {
+        let set = windowListeners.get(type);
+        if (!set) {
+          set = new Set();
+          windowListeners.set(type, set);
+        }
+        set.add(fn);
+      },
+      removeEventListener: (type: string, fn: EventListener) => {
+        windowListeners.get(type)?.delete(fn);
+      },
+      dispatch: (type: string) => {
+        for (const fn of [...(windowListeners.get(type) ?? [])]) {
+          fn({ type } as Event);
+        }
+      },
+    };
+    const fakeDocument = {
+      visibilityState: 'visible' as 'visible' | 'hidden',
+      hidden: false,
+      addEventListener: (type: string, fn: EventListener) => {
+        let set = docListeners.get(type);
+        if (!set) {
+          set = new Set();
+          docListeners.set(type, set);
+        }
+        set.add(fn);
+      },
+      removeEventListener: (type: string, fn: EventListener) => {
+        docListeners.get(type)?.delete(fn);
+      },
+      dispatch: (type: string) => {
+        for (const fn of [...(docListeners.get(type) ?? [])]) {
+          fn({ type } as Event);
+        }
+      },
+    };
+    const prevWindow = (globalThis as { window?: unknown }).window;
+    const prevDocument = (globalThis as { document?: unknown }).document;
+    (globalThis as { window?: unknown }).window = fakeWindow;
+    (globalThis as { document?: unknown }).document = fakeDocument;
+    try {
+      const states: boolean[] = [];
+      const stopGuard = observeRewardsPointerGuard(
+        container as unknown as HTMLElement,
+        (active) => states.push(active)
+      );
+
+      // Right-click (button 2) and auxiliary buttons (button 3) must be ignored.
+      container.dispatchEvent({
+        type: 'pointerdown',
+        target: container,
+        button: 2,
+      });
+      container.dispatchEvent({
+        type: 'pointerdown',
+        target: container,
+        button: 3,
+      });
+      assert.deepEqual(
+        states,
+        [],
+        'Secondary/context-menu pointer buttons must not defer mount'
+      );
+
+      // Primary button (0) activates guard; window blur immediately releases it.
+      container.dispatchEvent({
+        type: 'pointerdown',
+        target: container,
+        button: 0,
+      });
+      assert.deepEqual(states, [true]);
+      fakeWindow.dispatch('blur');
+      assert.deepEqual(
+        states,
+        [true, false],
+        'window blur must release pointerDownActive so mount is never stuck'
+      );
+
+      // Middle button (1) activates guard; visible visibilitychange keeps it,
+      // while hidden visibilitychange releases it.
+      container.dispatchEvent({
+        type: 'pointerdown',
+        target: container,
+        button: 1,
+      });
+      assert.deepEqual(states, [true, false, true]);
+      fakeDocument.visibilityState = 'visible';
+      fakeDocument.hidden = false;
+      fakeDocument.dispatch('visibilitychange');
+      assert.deepEqual(states, [true, false, true]);
+      fakeDocument.visibilityState = 'hidden';
+      fakeDocument.hidden = true;
+      fakeDocument.dispatch('visibilitychange');
+      assert.deepEqual(
+        states,
+        [true, false, true, false],
+        'document visibilitychange (hidden) must release pointerDownActive'
+      );
+
+      // Undefined button (synthetic touch/fallback) still activates and cleans up.
+      container.dispatchEvent({ type: 'pointerdown', target: container });
+      assert.deepEqual(states, [true, false, true, false, true]);
+      stopGuard();
+      assert.deepEqual(states, [true, false, true, false, true, false]);
+      assert.equal(windowListeners.get('blur')?.size ?? 0, 0);
+      assert.equal(docListeners.get('visibilitychange')?.size ?? 0, 0);
+    } finally {
+      (globalThis as { window?: unknown }).window = prevWindow;
+      (globalThis as { document?: unknown }).document = prevDocument;
+    }
 
     // observeBeforePrintMount returns a clean no-op when window is undefined.
     const stopPrint = observeBeforePrintMount(() => {});
@@ -1176,5 +1496,339 @@ describe('Wave 107: Lazy client islands on /contact-us and /rewards with SSR par
       renderToStaticMarkup(rBoundary.render() as React.ReactElement),
       '<div data-fallback="rewards"></div>'
     );
+  });
+
+  it('restores quarantine caret/selection after React 19 controlled input commit and preserves Shift+Tab focus on the inspection link (DOS/Rate#4826)', async () => {
+    const fakeBody = new FakeElement('body');
+    const fakeHtml = new FakeElement('html');
+    const fakeDoc: {
+      activeElement: unknown;
+      body: FakeElement;
+      documentElement: FakeElement;
+    } = {
+      activeElement: fakeBody,
+      body: fakeBody,
+      documentElement: fakeHtml,
+    };
+    const prevDocument = (globalThis as { document?: unknown }).document;
+    (globalThis as { document?: unknown }).document = fakeDoc;
+
+    try {
+      // A. Post-commit caret/selection restoration against a simulated React 19
+      // controlled input whose value commits asynchronously after the input event.
+      const liveContainer = new FakeElement('div');
+      const liveForm = liveContainer.appendChild(new FakeElement('form'));
+      const liveTitle = liveForm.appendChild(
+        new FakeElement('input', { id: ':r2:-title', type: 'text' })
+      );
+      const selectionCalls: Array<{
+        valueAtCall: string;
+        start: number;
+        end: number;
+        dir: string | undefined;
+      }> = [];
+      const origSetSelectionRange = liveTitle.setSelectionRange.bind(liveTitle);
+      liveTitle.setSelectionRange = (start, end, dir) => {
+        selectionCalls.push({
+          valueAtCall: liveTitle.value,
+          start,
+          end,
+          dir,
+        });
+        origSetSelectionRange(start, end, dir);
+      };
+      const origFocus = liveTitle.focus.bind(liveTitle);
+      liveTitle.focus = () => {
+        origFocus();
+        fakeDoc.activeElement = liveTitle;
+      };
+      // Model React 19 controlled input: pre-commit value stays empty until the
+      // microtask state commit writes the controlled value and moves caret to end.
+      liveTitle.addEventListener('input', () => {
+        const nextVal = liveTitle.value;
+        liveTitle.value = '';
+        queueMicrotask(() => {
+          liveTitle.value = nextVal;
+          liveTitle.selectionStart = nextVal.length;
+          liveTitle.selectionEnd = nextVal.length;
+          liveTitle.selectionDirection = 'forward';
+        });
+      });
+
+      const pendingCaret = createEmptyPendingQuarantineInteraction();
+      pendingCaret.title = 'Apple iPhone 16 Pro';
+      pendingCaret.focusField = 'title';
+      pendingCaret.selectionField = 'title';
+      pendingCaret.selectionStart = 2;
+      pendingCaret.selectionEnd = 9;
+      pendingCaret.selectionDirection = 'backward';
+
+      const cancelCaret = replayPendingQuarantineInteraction(
+        liveContainer as unknown as HTMLElement,
+        pendingCaret
+      );
+      assert.equal(liveTitle.focused, true);
+      assert.equal(
+        selectionCalls.length,
+        0,
+        'Selection must not run synchronously against an empty pre-commit controlled input'
+      );
+
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      assert.equal(liveTitle.value, 'Apple iPhone 16 Pro');
+      assert.equal(selectionCalls.length, 1);
+      assert.deepEqual(selectionCalls[0], {
+        valueAtCall: 'Apple iPhone 16 Pro',
+        start: 2,
+        end: 9,
+        dir: 'backward',
+      });
+      assert.equal(liveTitle.selectionStart, 2);
+      assert.equal(liveTitle.selectionEnd, 9);
+      assert.equal(liveTitle.selectionDirection, 'backward');
+      cancelCaret();
+
+      // If the user already typed after focus before the post-commit timer fires,
+      // selection restoration must not clobber the user's new caret position.
+      fakeDoc.activeElement = fakeBody;
+      const liveContainerEdited = new FakeElement('div');
+      const liveFormEdited = liveContainerEdited.appendChild(
+        new FakeElement('form')
+      );
+      const liveTitleEdited = liveFormEdited.appendChild(
+        new FakeElement('input', { id: ':r3:-title', type: 'text' })
+      );
+      liveTitleEdited.focus = () => {
+        liveTitleEdited.focused = true;
+        fakeDoc.activeElement = liveTitleEdited;
+      };
+      const pendingEdited = createEmptyPendingQuarantineInteraction();
+      pendingEdited.title = 'Apple';
+      pendingEdited.focusField = 'title';
+      pendingEdited.selectionField = 'title';
+      pendingEdited.selectionStart = 1;
+      pendingEdited.selectionEnd = 3;
+      pendingEdited.selectionDirection = 'forward';
+      const cancelEdited = replayPendingQuarantineInteraction(
+        liveContainerEdited as unknown as HTMLElement,
+        pendingEdited
+      );
+      liveTitleEdited.value = 'Apple X';
+      liveTitleEdited.selectionStart = 7;
+      liveTitleEdited.selectionEnd = 7;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      assert.equal(liveTitleEdited.selectionStart, 7);
+      assert.equal(liveTitleEdited.selectionEnd, 7);
+      cancelEdited();
+
+      // Blur/tab-away before the post-commit timer fires must also skip
+      // selection restoration so focus/selection is never touched after blur.
+      fakeDoc.activeElement = fakeBody;
+      const liveContainerBlurred = new FakeElement('div');
+      const liveFormBlurred = liveContainerBlurred.appendChild(
+        new FakeElement('form')
+      );
+      const liveTitleBlurred = liveFormBlurred.appendChild(
+        new FakeElement('input', { id: ':r3b:-title', type: 'text' })
+      );
+      liveTitleBlurred.focus = () => {
+        liveTitleBlurred.focused = true;
+        fakeDoc.activeElement = liveTitleBlurred;
+      };
+      const pendingBlurred = createEmptyPendingQuarantineInteraction();
+      pendingBlurred.title = 'Pixel 9 Pro';
+      pendingBlurred.focusField = 'title';
+      pendingBlurred.selectionField = 'title';
+      pendingBlurred.selectionStart = 1;
+      pendingBlurred.selectionEnd = 5;
+      const cancelBlurred = replayPendingQuarantineInteraction(
+        liveContainerBlurred as unknown as HTMLElement,
+        pendingBlurred
+      );
+      fakeDoc.activeElement = fakeBody;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      assert.equal(liveTitleBlurred.selectionStart, null);
+      cancelBlurred();
+
+      // Early unmount cleanup cancels the deferred selection restoration timer.
+      fakeDoc.activeElement = fakeBody;
+      const liveContainerCancelled = new FakeElement('div');
+      const liveFormCancelled = liveContainerCancelled.appendChild(
+        new FakeElement('form')
+      );
+      const liveTitleCancelled = liveFormCancelled.appendChild(
+        new FakeElement('input', { id: ':r4:-title', type: 'text' })
+      );
+      const pendingCancelled = createEmptyPendingQuarantineInteraction();
+      pendingCancelled.title = 'MacBook Pro';
+      pendingCancelled.focusField = 'title';
+      pendingCancelled.selectionField = 'title';
+      pendingCancelled.selectionStart = 0;
+      pendingCancelled.selectionEnd = 3;
+      const cancelEarly = replayPendingQuarantineInteraction(
+        liveContainerCancelled as unknown as HTMLElement,
+        pendingCancelled
+      );
+      cancelEarly();
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      assert.equal(liveTitleCancelled.selectionStart, null);
+
+      // B. Shift+Tab focus preservation on [data-quarantine-inspect-link="true"]
+      // without triggering hydration when focused directly (including pre-hydration catch-up).
+      fakeDoc.activeElement = fakeBody;
+      const facadeContainer = new FakeElement('div', {
+        'data-lazy-section': 'community-quarantine-submit-form',
+      });
+      const facadeInspectLink = facadeContainer.appendChild(
+        new FakeElement('a', {
+          href: '/inspect?q=',
+          'data-quarantine-inspect-link': 'true',
+        })
+      );
+      const facadeForm = facadeContainer.appendChild(
+        new FakeElement('form', { 'data-quarantine-facade-form': 'true' })
+      );
+      const facadeUrlInput = facadeForm.appendChild(
+        new FakeElement('input', {
+          id: 'community-quarantine-url',
+          type: 'url',
+          'data-quarantine-field': 'url',
+        })
+      );
+
+      // Pre-hydration catch-up when document.activeElement is already the
+      // inspection link records focusField='inspectLink' with zero hydration.
+      fakeDoc.activeElement = facadeInspectLink;
+      const pendingCatchUp = createEmptyPendingQuarantineInteraction();
+      let catchUpMounts = 0;
+      const stopCatchUp = observeQuarantineFacadeInteraction(
+        facadeContainer as unknown as HTMLElement,
+        {
+          pending: pendingCatchUp,
+          onPreload: () => {},
+          onMount: () => {
+            catchUpMounts += 1;
+          },
+        }
+      );
+      assert.equal(pendingCatchUp.focusField, 'inspectLink');
+      assert.equal(catchUpMounts, 0);
+      stopCatchUp();
+      fakeDoc.activeElement = fakeBody;
+
+      const pendingShiftTab = createEmptyPendingQuarantineInteraction();
+      let preloads = 0;
+      let mounts = 0;
+      const stopFacade = observeQuarantineFacadeInteraction(
+        facadeContainer as unknown as HTMLElement,
+        {
+          pending: pendingShiftTab,
+          onPreload: () => {
+            preloads += 1;
+          },
+          onMount: () => {
+            mounts += 1;
+          },
+        }
+      );
+
+      // Direct focus on the inspection link tracks focusField without loading chunk.
+      facadeContainer.dispatchEvent({
+        type: 'focusin',
+        target: facadeInspectLink,
+      });
+      assert.equal(pendingShiftTab.focusField, 'inspectLink');
+      assert.equal(preloads, 0);
+      assert.equal(mounts, 0);
+
+      // Tabbing out of the container clears focusField cleanly.
+      const externalButton = new FakeElement('button');
+      facadeContainer.dispatchEvent({
+        type: 'focusout',
+        target: facadeInspectLink,
+        relatedTarget: externalButton,
+      });
+      assert.equal(pendingShiftTab.focusField, null);
+
+      // Focus URL input (triggers hydration), type a URL, then Shift+Tab to the
+      // inspection link before chunk resolution.
+      facadeContainer.dispatchEvent({
+        type: 'focusin',
+        target: facadeUrlInput,
+      });
+      assert.equal(pendingShiftTab.focusField, 'url');
+      assert.equal(mounts, 1);
+
+      facadeUrlInput.value = 'https://shopee.vn/item-123';
+      facadeContainer.dispatchEvent({
+        type: 'input',
+        target: facadeUrlInput,
+      });
+      const mountsBeforeShiftTab = mounts;
+
+      facadeContainer.dispatchEvent({
+        type: 'focusout',
+        target: facadeUrlInput,
+        relatedTarget: facadeInspectLink,
+      });
+      facadeContainer.dispatchEvent({
+        type: 'focusin',
+        target: facadeInspectLink,
+      });
+      assert.equal(pendingShiftTab.focusField, 'inspectLink');
+      assert.equal(
+        mounts,
+        mountsBeforeShiftTab,
+        'Focusing the inspection link must not trigger extra hydration calls'
+      );
+      assert.equal(
+        facadeInspectLink.getAttribute('href'),
+        buildQuarantineFacadeInspectHref('https://shopee.vn/item-123')
+      );
+
+      // Chromium unmount focusout(null) right before observer cleanup keeps
+      // inspectLink as the replayable focus target.
+      facadeContainer.dispatchEvent({
+        type: 'focusout',
+        target: facadeInspectLink,
+        relatedTarget: null,
+      });
+      stopFacade();
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      assert.equal(pendingShiftTab.focusField, 'inspectLink');
+
+      // Replay onto live CommunityQuarantineSubmitForm DOM restores focus to
+      // the live /inspect?q= link instead of jumping back to the URL input.
+      const liveShiftTabContainer = new FakeElement('div');
+      const liveInspectLink = liveShiftTabContainer.appendChild(
+        new FakeElement('a', { href: '/inspect?q=' })
+      );
+      const liveShiftTabForm = liveShiftTabContainer.appendChild(
+        new FakeElement('form')
+      );
+      const liveUrlInput = liveShiftTabForm.appendChild(
+        new FakeElement('input', { id: ':r5:-url', type: 'url' })
+      );
+
+      fakeDoc.activeElement = fakeBody;
+      const cancelShiftTab = replayPendingQuarantineInteraction(
+        liveShiftTabContainer as unknown as HTMLElement,
+        pendingShiftTab
+      );
+      assert.equal(liveUrlInput.value, 'https://shopee.vn/item-123');
+      assert.equal(
+        liveInspectLink.focused,
+        true,
+        'Replay must preserve keyboard focus on the live inspection link'
+      );
+      assert.equal(
+        liveUrlInput.focused,
+        false,
+        'Replay must not jump focus back to the URL input after Shift+Tab'
+      );
+      cancelShiftTab();
+    } finally {
+      (globalThis as { document?: unknown }).document = prevDocument;
+    }
   });
 });

@@ -6,7 +6,12 @@ import {
   compareRowIsShown,
   isEmptySpecValue,
 } from '../product-spec-rows';
-import { getSpecUiDictionary, localizedSpecValue } from '../spec-localizer';
+import {
+  detectRearCameraRole,
+  formatRearCameraLabel,
+  getSpecUiDictionary,
+  localizedSpecValue,
+} from '../spec-localizer';
 
 const groupsFor = (
   category: string,
@@ -521,13 +526,231 @@ async function testCompareCellLanguage() {
   console.warn('  ✅ Compare cells mark only their spec values');
 }
 
+function testDynamicRearCameraLabels() {
+  const buildCameraRows = (
+    camera: Record<string, string>,
+    locale: 'vi' | 'en'
+  ) =>
+    buildProductSpecGroups({
+      specs: { camera } as unknown as ProductSpecifications,
+      keySpecs: {},
+      product: {},
+      template: getCategorySpecTemplate('smartphones'),
+      ui: getSpecUiDictionary(locale),
+      locale,
+    }).find((g) => g.group === 'camera')?.rows ?? [];
+
+  // Galaxy S25 Ultra: telephoto-second, periscope-third, ultrawide-fourth (DOS/Rate#4819).
+  const s25Ultra = {
+    main_camera: '200 MP, f/1.7, 24mm (wide), OIS',
+    second_camera:
+      '10 MP, f/2.4, 67mm (telephoto), 1/3.52", 1.12µm, PDAF, OIS, 3x optical zoom',
+    third_camera:
+      '50 MP, f/3.4, 111mm (periscope telephoto), 1/2.52", 0.7µm, PDAF, OIS, 5x optical zoom',
+    fourth_camera:
+      '50 MP, f/1.9, 120˚ (ultrawide), 1/2.5", 0.7µm, dual pixel PDAF, Super Steady video',
+  };
+  assert.deepEqual(
+    buildCameraRows(s25Ultra, 'vi').map((r) => r.label),
+    [
+      'Camera chính (Góc rộng)',
+      'Camera phụ 2 (Tele)',
+      'Camera phụ 3 (Tiềm vọng)',
+      'Camera phụ 4 (Góc siêu rộng)',
+    ]
+  );
+  assert.deepEqual(
+    buildCameraRows(s25Ultra, 'en').map((r) => r.label),
+    [
+      'Main camera (wide)',
+      'Camera 2 (telephoto)',
+      'Camera 3 (periscope telephoto)',
+      'Camera 4 (ultrawide)',
+    ]
+  );
+
+  // iPhone 16 Pro: telephoto-second, Ultra Wide-third.
+  const iphone16Pro = {
+    second_camera:
+      '12 MP 5x Telephoto, 120mm, f/2.8, 20 degree field of view, tetraprism design',
+    third_camera:
+      '48 MP Ultra Wide, 13mm, f/2.2, 120 degree field of view, Hybrid Focus Pixels',
+  };
+  assert.deepEqual(
+    buildCameraRows(iphone16Pro, 'vi').map((r) => r.label),
+    ['Camera phụ 2 (Tele)', 'Camera phụ 3 (Góc siêu rộng)']
+  );
+  assert.deepEqual(
+    buildCameraRows(iphone16Pro, 'en').map((r) => r.label),
+    ['Camera 2 (telephoto)', 'Camera 3 (ultrawide)']
+  );
+
+  // iPhone 16 / 16 Plus: ultrawide with macro support MUST stay ultrawide.
+  const iphone16 = {
+    second_camera:
+      '12 MP, f/2.2, 13mm, 120˚ (ultrawide), 0.7µm, dual pixel PDAF (hỗ trợ chụp Macro)',
+  };
+  assert.equal(
+    detectRearCameraRole(iphone16.second_camera),
+    'ultrawide',
+    'ultrawide with macro support must match ultrawide before macro'
+  );
+  assert.deepEqual(
+    buildCameraRows(iphone16, 'vi').map((r) => r.label),
+    ['Camera phụ 2 (Góc siêu rộng)']
+  );
+  assert.deepEqual(
+    buildCameraRows(iphone16, 'en').map((r) => r.label),
+    ['Camera 2 (ultrawide)']
+  );
+
+  // iPhone 16 Pro Max: periscope-second, ultrawide + TOF 3D LiDAR-third stays ultrawide.
+  const iphone16ProMax = {
+    second_camera: '12 MP, f/2.8, 120mm (periscope telephoto), 5x optical zoom',
+    third_camera:
+      '48 MP, f/2.2, 13mm, 120˚ (ultrawide), 0.7µm, PDAF + TOF 3D LiDAR scanner',
+  };
+  assert.deepEqual(
+    buildCameraRows(iphone16ProMax, 'vi').map((r) => r.label),
+    ['Camera phụ 2 (Tiềm vọng)', 'Camera phụ 3 (Góc siêu rộng)']
+  );
+  assert.deepEqual(
+    buildCameraRows(iphone16ProMax, 'en').map((r) => r.label),
+    ['Camera 2 (periscope telephoto)', 'Camera 3 (ultrawide)']
+  );
+
+  // Galaxy A37 / A57 and Redmi Note 14 5G: ultrawide-second, macro-third.
+  const galaxyA57 = {
+    second_camera: '12 MP, f/2.2, 13mm, ultrawide, 1/3.06", 1.12µm',
+    third_camera: '5 MP, f/2.4, macro',
+  };
+  assert.deepEqual(
+    buildCameraRows(galaxyA57, 'vi').map((r) => r.label),
+    ['Camera phụ 2 (Góc siêu rộng)', 'Camera phụ 3 (Macro)']
+  );
+  assert.deepEqual(
+    buildCameraRows(galaxyA57, 'en').map((r) => r.label),
+    ['Camera 2 (ultrawide)', 'Camera 3 (macro)']
+  );
+
+  // Redmi Note 14: depth-second, macro-third.
+  const redmiNote14 = {
+    second_camera: '2 MP depth sensor, f/2.4',
+    third_camera: '2 MP macro camera, f/2.4',
+  };
+  assert.deepEqual(
+    buildCameraRows(redmiNote14, 'vi').map((r) => r.label),
+    ['Camera phụ 2 (Đo độ sâu)', 'Camera phụ 3 (Macro)']
+  );
+  assert.deepEqual(
+    buildCameraRows(redmiNote14, 'en').map((r) => r.label),
+    ['Camera 2 (depth)', 'Camera 3 (macro)']
+  );
+
+  // Vietnamese source specs with macro capability (Xiaomi 14 Ultra) keep primary optical role.
+  const xiaomi14Ultra = {
+    second_camera:
+      '50 MP Leica tele di động 75mm, IMX858, f/1.8, OIS, ống kính 6P, macro 10cm',
+    third_camera: '50 MP Leica tiềm vọng 120mm, IMX858, f/2.5, OIS, macro 30cm',
+    fourth_camera:
+      '50 MP Leica siêu rộng 12mm, IMX858, f/1.8, FOV 122°, ống kính 7P, macro 5cm',
+  };
+  assert.deepEqual(
+    buildCameraRows(xiaomi14Ultra, 'vi').map((r) => r.label),
+    [
+      'Camera phụ 2 (Tele)',
+      'Camera phụ 3 (Tiềm vọng)',
+      'Camera phụ 4 (Góc siêu rộng)',
+    ]
+  );
+  assert.deepEqual(
+    buildCameraRows(xiaomi14Ultra, 'en').map((r) => r.label),
+    [
+      'Camera 2 (telephoto)',
+      'Camera 3 (periscope telephoto)',
+      'Camera 4 (ultrawide)',
+    ]
+  );
+
+  // Dedicated ToF / LiDAR scanner prefers ToF / LiDAR over generic depth.
+  assert.equal(
+    formatRearCameraLabel(4, 'TOF 3D LiDAR scanner (depth)', 'vi'),
+    'Camera phụ 4 (ToF / LiDAR)'
+  );
+  assert.equal(
+    formatRearCameraLabel(4, 'TOF 3D LiDAR scanner (depth)', 'en'),
+    'Camera 4 (ToF / LiDAR)'
+  );
+  assert.equal(
+    formatRearCameraLabel(2, '2 MP chiều sâu, OV02B1B, f/2.4', 'vi'),
+    'Camera phụ 2 (Đo độ sâu)'
+  );
+
+  // Unknown / auxiliary / monochrome / multispectral / plain values fall back to neutral labels.
+  const unknownSlots = {
+    second_camera: '2 MP, f/2.4, auxiliary lens',
+    third_camera: '5 MP, f/2.2 (wide-angle)',
+    fourth_camera: '3.2 MP multispectral, f/2.4, 95° FOV, 3P lens',
+  };
+  assert.deepEqual(
+    buildCameraRows(unknownSlots, 'vi').map((r) => r.label),
+    ['Camera phụ 2', 'Camera phụ 3', 'Camera phụ 4']
+  );
+  assert.deepEqual(
+    buildCameraRows(unknownSlots, 'en').map((r) => r.label),
+    ['Camera 2', 'Camera 3', 'Camera 4']
+  );
+  assert.equal(detectRearCameraRole('12 MP, f/2.2'), null);
+  assert.equal(detectRearCameraRole('2 MP monochrome, f/2.4'), null);
+  // Consistent macro classification for both telemacro and hyphenated tele-macro.
+  assert.equal(detectRearCameraRole('5 MP, f/2.4, telemacro'), 'macro');
+  assert.equal(detectRearCameraRole('5 MP, f/2.4, tele-macro'), 'macro');
+  // Respects custom ui.fields base label when provided.
+  assert.equal(
+    formatRearCameraLabel(2, '10 MP (telephoto)', 'en', 'Rear lens 2'),
+    'Rear lens 2 (telephoto)'
+  );
+
+  console.warn(
+    '  ✅ Rear camera labels derive role from spec value with neutral fallbacks'
+  );
+}
+
+async function testCompareNeutralCameraLabels() {
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const viMessages = JSON.parse(
+    fs.readFileSync(path.join(__dirname, '../../../locales/vi.json'), 'utf8')
+  ) as { compare: Record<string, string> };
+  const enMessages = JSON.parse(
+    fs.readFileSync(path.join(__dirname, '../../../locales/en.json'), 'utf8')
+  ) as { compare: Record<string, string> };
+
+  for (const label of [
+    viMessages.compare.rowCamSecond,
+    viMessages.compare.rowCamThirdFourth,
+    enMessages.compare.rowCamSecond,
+    enMessages.compare.rowCamThirdFourth,
+  ]) {
+    assert.ok(label, 'compare camera row label must be present');
+    assert.doesNotMatch(
+      label,
+      /ultrawide|góc siêu rộng|tele|tiềm vọng|periscope|macro|depth|tof/i,
+      `compare camera label "${label}" must stay neutral across devices`
+    );
+  }
+  console.warn('  ✅ Compare camera row labels stay neutral across locales');
+}
+
 async function main() {
   console.warn('🧪 Product spec rows suite (DOS/Rate#1186)');
   testProductPage();
+  testDynamicRearCameraLabels();
   testCompare();
   testValueLanguage();
   await testCompareUnknownSpecs();
   await testCompareCellLanguage();
+  await testCompareNeutralCameraLabels();
 }
 
 main().catch((err) => {

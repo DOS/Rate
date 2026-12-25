@@ -509,6 +509,101 @@ export function detectVariantCondition(models: unknown): ProductCondition {
 }
 
 /**
+ * Wording of a unit whose warranty is already running (DOS/Rate#4818): "(kích t12)", "kích hoạt
+ * tháng 12", "kích BH", "đã kích", "đã kích hoạt", "đã active". A title hit rejects the listing,
+ * so the rule prefers a miss to a new device dropped: the title must name a phone, tablet, watch
+ * or Apple device, and the clause around the phrase must not negate it ("chưa hề kích BH"),
+ * offer it ("hỗ trợ kích BH", "tặng ... kích hoạt tháng 12") or say it of a licence or a SIM.
+ */
+const WORD_START = String.raw`(?<![\p{L}\p{N}])`;
+const WORD_END = String.raw`(?![\p{L}\p{N}])`;
+const MONTH = String.raw`(?:t\s*\.?|tháng)\s*(?:1[0-2]|0?[1-9])${WORD_END}`;
+const WARRANTY = String.raw`(?:bh|bảo\s*hành)`;
+const ACTIVATED_PHRASE = new RegExp(
+  WORD_START +
+    '(?:' +
+    [
+      String.raw`(?:k[íi]ch(?:\s*hoạt)?|(?<!(?:buds|watch|band|fit)\s*(?:\d+\s*)?)active)\s*(?:${WARRANTY}\s*)?(?:từ\s*)?${MONTH}`,
+      String.raw`k[íi]ch\s*(?:hoạt\s*)?(?:${WARRANTY}\s*)?(?:1[0-2]|0?[1-9])/20\d\d${WORD_END}`,
+      String.raw`k[íi]ch\s*${WARRANTY}${WORD_END}(?=\s*(?:$|[^\p{L}\p{N}\s]|(?:rồi|sẵn)${WORD_END}))`,
+      String.raw`đã\s*(?:(?:được|bị)\s*)?(?:kích\s*hoạt|actived?|activated)${WORD_END}(?!\s*noise)`,
+      String.raw`đã\s*(?:(?:được|bị)\s*)?kích(?=\s*(?:$|[^\p{L}\p{N}\s]|(?:online|sẵn)${WORD_END}))`,
+    ].join('|') +
+    ')',
+  'giu'
+);
+const ACTIVATED_DEVICE = new RegExp(
+  `${WORD_START}(?:điện\\s*thoại|smartphone|máy\\s*tính\\s*bảng|tablet|iphone|ipad|macbook|airpods|apple\\s*watch|galaxy|samsung\\s*(?:[samf]\\s?\\d{1,2}|note|tab|z\\s*(?:fold|flip))|motorola|iqoo|xperia|nothing\\s*phone|xiaomi|redmi|poco|oppo|vivo|realme|honor|oneplus|pixel|nokia|tecno|infinix)(?!\\p{L})`,
+  'iu'
+);
+const NOT_ACTIVATED_BEFORE = new RegExp(
+  `${WORD_START}(?:chưa|không|ko|k|chẳng|hỗ\\s*trợ|giúp|tự|sẽ|cần|cách|để|nếu|khi|có\\s*thể|tặng|kèm|nhận|mua|giảm|deal|ưu\\s*đãi|miễn\\s*phí|hướng\\s*dẫn|đăng\\s*ký|tem|qr|win(?:dows)?|office|bản\\s*quyền|(?<!(?:2|dual|hai)\\s*)e?sim)${WORD_END}`,
+  'iu'
+);
+const NOT_ACTIVATED_AFTER = new RegExp(
+  `${WORD_START}(?:win(?:dows)?|office|microsoft|bản\\s*quyền|key|e?sim|gói|data|tài\\s*khoản|cloud|nhận|tặng|ưu\\s*đãi)${WORD_END}`,
+  'iu'
+);
+/** Only the full sentence counts in a description: return terms there also say "đã ACTIVE". */
+const ACTIVATED_SENTENCE = new RegExp(
+  String.raw`${WORD_START}đã\s*được\s*kích\s*hoạt\s*bảo\s*hành${WORD_END}`,
+  'giu'
+);
+const NOT_ACTIVATED_SENTENCE_BEFORE = new RegExp(
+  `${WORD_START}(?:chưa|không|nếu|khi|có\\s*thể|hoặc|trường\\s*hợp|đổi|trả|hoàn|với|cho|những|các|mọi)${WORD_END}`,
+  'iu'
+);
+const NOT_ACTIVATED_SENTENCE_AFTER = new RegExp(
+  `${WORD_START}(?:không|miễn|chưa)${WORD_END}`,
+  'iu'
+);
+/** The reward of an activation offer, in the clause after it: "kích hoạt tháng 12 - Nhận quà". */
+const REWARD_NEXT = /^[\s\-)\]}]*(?:nhận|tặng)(?!\p{L})/iu;
+const CLAUSE_BREAK = /[,.;:|()[\]{}+!\n]|\s-\s/u;
+/** A policy heading ("Không áp dụng đổi trả:") governs the bullet under it. */
+const DESCRIPTION_LEAD_BREAK = /[,.;|()[\]{}+!]/u;
+const CLAUSE_WINDOW = 80;
+
+/** True when `phrase` occurs in a clause that neither `before` nor `after` disarms. */
+function statesActivated(
+  text: string,
+  phrase: RegExp,
+  before: RegExp,
+  after: RegExp,
+  leadBreak = CLAUSE_BREAK
+): boolean {
+  for (const match of text.matchAll(phrase)) {
+    const end = match.index + match[0].length;
+    const lead = text.slice(Math.max(0, match.index - CLAUSE_WINDOW), match.index);
+    const tail = text.slice(end, end + CLAUSE_WINDOW);
+    const clauseLead = lead.split(leadBreak).at(-1) ?? '';
+    const clauseTail = tail.split(CLAUSE_BREAK)[0] ?? '';
+    // "Chưa qua sử dụng" describes the unit's use, not its warranty.
+    const ownLead = clauseLead.replace(/chưa\s*(?:qua\s*)?sử\s*dụng/giu, ' ');
+    if (!before.test(ownLead) && !after.test(clauseTail) && !REWARD_NEXT.test(tail)) return true;
+  }
+  return false;
+}
+
+function isActivatedTitle(title: string): boolean {
+  const text = title.normalize('NFC');
+  return (
+    ACTIVATED_DEVICE.test(text) &&
+    statesActivated(text, ACTIVATED_PHRASE, NOT_ACTIVATED_BEFORE, NOT_ACTIVATED_AFTER)
+  );
+}
+
+function isActivatedDescription(description: string): boolean {
+  return statesActivated(
+    description.normalize('NFC'),
+    ACTIVATED_SENTENCE,
+    NOT_ACTIVATED_SENTENCE_BEFORE,
+    NOT_ACTIVATED_SENTENCE_AFTER,
+    DESCRIPTION_LEAD_BREAK
+  );
+}
+
+/**
  * Detect listing physical condition from product title and optional description (Audit C6).
  * Strips promotional trade-in phrases ("thu cũ đổi mới", "thu máy cũ lên đời") before matching
  * so new retail listings offering trade-in programs are not misclassified as used devices; a
@@ -547,6 +642,7 @@ export function detectProductCondition(title: string, description?: string): Pro
 
   const fromTitle = checkSource(cleanTitle);
   if (fromTitle) return fromTitle;
+  if (isActivatedTitle(cleanTitle)) return 'like_new_99';
 
   const explicitlyNewInTitle =
     /(?:mới\s*100%|nguyên\s*seal|fullbox\s*nguyên\s*seal|chưa\s*active|chưa\s*kích\s*hoạt)/i.test(
@@ -555,6 +651,7 @@ export function detectProductCondition(title: string, description?: string): Pro
   if (!explicitlyNewInTitle && cleanDesc) {
     const fromDesc = checkSource(cleanDesc);
     if (fromDesc) return fromDesc;
+    if (isActivatedDescription(cleanDesc)) return 'like_new_99';
   }
 
   return 'new';
