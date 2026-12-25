@@ -642,10 +642,20 @@ async function main() {
       5
     );
     assert.equal(viewRisk({ review_risk_score: 42 }), 42);
-    // Without threat_source, view threat_risk_score alone never counts as DOSafe (#4817).
+    // Without threat_source, view threat_risk_score alone never counts as DOSafe,
+    // and even WITH threat_source we ignore leaky threat_risk_score (which can
+    // carry stale merchants.risk_score) and trust only dosafe_risk_score (#4817).
     assert.equal(viewRisk({ threat_risk_score: 30 }), null);
     assert.equal(
-      viewRisk({ threat_source: 'dosafe', threat_risk_score: 30 }),
+      viewRisk({
+        threat_source: 'dosafe',
+        dosafe_risk_score: 0,
+        threat_risk_score: 30,
+      }),
+      15
+    );
+    assert.equal(
+      viewRisk({ threat_source: 'dosafe', dosafe_risk_score: 30 }),
       30
     );
     const rawRisk = (merchants: Record<string, unknown>) =>

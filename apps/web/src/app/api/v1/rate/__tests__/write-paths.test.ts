@@ -2980,8 +2980,28 @@ async function testRateApiTrustAndOfferBounds() {
   assert.equal(mappedTrustOffer.price_current, 0);
   assert.equal(mappedTrustOffer.rating_star, 5);
   assert.equal(mappedTrustOffer.stock, 0);
-  assert.equal(mappedTrustOffer.merchant.risk_score, 100);
+  // Clamping: negative dosafe_risk_score clamps to 0, and leaky threat_risk_score
+  // is ignored so combined risk falls back to non-official baseline (15) (#4817).
   assert.equal(mappedTrustOffer.merchant.dosafe_risk_score, 0);
+  assert.equal(mappedTrustOffer.merchant.risk_score, 15);
+
+  const mappedTrustOfferHigh = mapTrustViewRowToMerchantOffer({
+    id: 'off-1b',
+    merchant_id: 'm-1b',
+    platform: 'shopee',
+    title: 'iPhone 16 Pro 256GB',
+    price_current: 25_000_000,
+    price_original: 27_000_000,
+    stock: 2,
+    rating_star: 4.5,
+    rating_count: 10,
+    url: 'https://shopee.vn/product/1/3',
+    threat_source: 'dosafe',
+    dosafe_risk_score: 250,
+    review_risk_score: Number.NaN,
+  });
+  assert.equal(mappedTrustOfferHigh.merchant.dosafe_risk_score, 100);
+  assert.equal(mappedTrustOfferHigh.merchant.risk_score, 100);
 
   const mappedRawOfferUnverified = mapOfferRowToMerchantOffer({
     id: 'off-2',

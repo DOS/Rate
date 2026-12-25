@@ -26,6 +26,7 @@ import {
 import { buildAffiliateOutboundLink } from '@/lib/affiliate-outbound';
 import {
   MAX_VALID_VND_PRICE,
+  formatMerchantPricingRiskSummaryText,
   resolveMerchantPricingRisk,
 } from '@/lib/rate-domain-shell';
 import type {
@@ -1373,12 +1374,18 @@ export default function ProductOffersExplorer({
                               offer.merchant
                             );
                             if (pricingRisk == null) return null;
+                            const pricingReason =
+                              formatMerchantPricingRiskSummaryText(
+                                pricingRisk,
+                                locale
+                              );
                             return (
                               <>
                                 {' | '}
                                 {t('offersPricingRiskLabel')}:{' '}
                                 {formatOfferRiskScore100(pricingRisk.score)}
                                 /100
+                                {pricingReason ? ` (${pricingReason})` : ''}
                               </>
                             );
                           })()}

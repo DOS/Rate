@@ -17,6 +17,7 @@ import {
   hasDosafeProvenance,
   mapOfferRowToMerchantOffer,
   mapTrustViewRowToMerchantOffer,
+  RateDataUnavailableError,
 } from '../rate-api';
 import { evaluateMerchantTrustBadge } from '../merchant-trust-badge';
 import { renderMerchantMarkdown } from '../markdown-view';
@@ -28,6 +29,7 @@ import {
 import { merchantAuditMessages as auditEn } from '../../components/merchants/merchant-audit-locale-en';
 import { merchantAuditMessages as auditVi } from '../../components/merchants/merchant-audit-locale-vi';
 import { withPublicReviewRisk } from '../../server/rate/api-handler';
+import { getCrossPlatformDealRadar } from '../../server/rate/deals';
 import { buildRateOpenApiSpec } from '../../server/rate/openapi';
 import { handleMcpHttpPost } from '../../server/rate/mcp';
 import {
@@ -664,6 +666,306 @@ describe('DOS/Rate#4817: Strict DOSafe provenance gate vs separate Rate Pricing 
     assert.equal(
       resolveMerchantPricingRisk({ pricing_risk: pricingRisk })?.score,
       32
+    );
+  });
+
+  it('guards pre-PR review edge cases: clean official ratios, provenance 5xx fail-closed, bait warning preservation, hostile Proxy, and deals unscored null', async () => {
+    // 1. Clean official store (score < 20, e.g. TopZone score 5 with 1% ratio and
+    // no explicit warning reason_codes) must NOT synthesize a false-positive warning.
+    const topZoneClean = extractMerchantPricingRisk(null, {
+      dosafe_risk_score: 5,
+      algorithm_meta: { algo: 'merchant_dual_risk_v2' },
+      reason_codes: ['OFFICIAL_STORE_VERIFIED'],
+      fake_sale_ratio_pct: 1,
+      bait_price_ratio_pct: 0,
+      seo_bait_oos_ratio_pct: 0,
+    });
+    assert.ok(topZoneClean);
+    assert.equal(topZoneClean.score, 5);
+    assert.deepEqual(formatMerchantPricingRiskReasons(topZoneClean, 'en'), []);
+    assert.equal(
+      formatMerchantPricingRiskSummaryText(topZoneClean, 'vi'),
+      null
+    );
+
+    // Score >= 20 without reason_codes still synthesizes the ratio explanation.
+    const elevatedWithoutCodes = extractMerchantPricingRisk(null, {
+      pricing_risk_score: 28,
+      fake_sale_ratio_pct: 40,
+    });
+    assert.ok(elevatedWithoutCodes);
+    assert.ok(
+      formatMerchantPricingRiskReasons(elevatedWithoutCodes, 'en').some((r) =>
+        r.includes('40%')
+      )
+    );
+
+    // 2. mapTrustViewRowToMerchantOffer preserves bait_price_warning on unscored
+    // sellers with pricing-only breakdowns AND ignores leaky threat_risk_score.
+    const baitUnscoredOffer = mapTrustViewRowToMerchantOffer({
+      id: 'off-bait-unscored',
+      merchant_id: HUAWEI_MERCHANT_ID,
+      platform: 'shopee',
+      title: 'Bait Listing',
+      price_current: 1_000_000,
+      price_original: 2_000_000,
+      stock: 5,
+      rating_star: 4.5,
+      rating_count: 10,
+      url: 'https://shopee.vn/product/9/9',
+      merchant_name: 'Bait Shop',
+      merchant_is_official: false,
+      threat_source: null,
+      dosafe_risk_score: 45,
+      threat_risk_score: 45,
+      review_risk_score: 0,
+      review_risk_breakdown: {
+        dosafe_risk_score: 45,
+        algorithm_meta: { algo: 'merchant_dual_risk_v2' },
+        reason_codes: ['HIGH_BAIT_PRICE_LISTING_RATIO'],
+        bait_price_ratio_pct: 60,
+        bait_price_count: 3,
+      },
+    });
+    assert.equal(baitUnscoredOffer.merchant.dosafe_risk_score, null);
+    assert.equal(baitUnscoredOffer.merchant.pricing_risk_score, 45);
+    assert.equal(baitUnscoredOffer.merchant.bait_price_warning, true);
+
+    const leakyThreatScoreOffer = mapTrustViewRowToMerchantOffer({
+      id: 'off-leaky-threat',
+      merchant_id: VERIFIED_CLEAN_MERCHANT_ID,
+      platform: 'shopee',
+      title: 'Clean Official Product',
+      price_current: 5_000_000,
+      price_original: 5_500_000,
+      stock: 8,
+      rating_star: 4.9,
+      rating_count: 30,
+      url: 'https://shopee.vn/product/8/8',
+      merchant_name: 'Clean Official',
+      merchant_is_official: true,
+      threat_source: 'dosafe',
+      dosafe_risk_score: 0,
+      threat_risk_score: 32,
+      review_risk_score: 0,
+      review_risk_breakdown: HUAWEI_PRICING_METADATA,
+    });
+    assert.equal(leakyThreatScoreOffer.merchant.dosafe_risk_score, 0);
+    assert.equal(
+      leakyThreatScoreOffer.merchant.risk_score,
+      0,
+      'leaky threat_risk_score carrying stale m.risk_score must never inflate combined risk'
+    );
+
+    // 3. withPublicReviewRisk must not crash on a hostile Proxy whose
+    // getOwnPropertyDescriptor trap throws.
+    const hostileMerchant = new Proxy(
+      {
+        id: HUAWEI_MERCHANT_ID,
+        name: 'Hostile Proxy Shop',
+        dosafe_risk_score: null,
+      },
+      {
+        getOwnPropertyDescriptor(_target, prop) {
+          if (prop === 'pricing_risk_score' || prop === 'review_risk_score') {
+            throw new Error('hostile descriptor trap');
+          }
+          return Reflect.getOwnPropertyDescriptor(_target, prop);
+        },
+      }
+    );
+    const safePub = withPublicReviewRisk(hostileMerchant);
+    assert.equal(safePub.id, HUAWEI_MERCHANT_ID);
+
+    // 4. Provenance lookup returning 500 must fail closed (throw
+    // RateDataUnavailableError) instead of silently caching dosafe_risk_score: null.
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = new URL(
+        typeof input === 'string'
+          ? input
+          : input instanceof URL
+            ? input.href
+            : input.url
+      );
+      const table = url.pathname.replace('/rest/v1/', '');
+      const ok = (body: unknown) =>
+        new Response(JSON.stringify(body), {
+          status: 200,
+          headers: {
+            'content-type': 'application/json',
+            'content-range': '0-0/*',
+          },
+        });
+      if (table === 'merchants') {
+        const offset = Number(url.searchParams.get('offset') ?? 0);
+        if (offset > 0) return ok([]);
+        return ok([
+          {
+            id: HUAWEI_MERCHANT_ID,
+            platform: 'shopee',
+            platform_shop_id: 'huawei-vn',
+            name: 'Huawei Flagship Store',
+            slug: 'huawei-flagship-store',
+            is_official: true,
+            rating_star: 4.9,
+            follower_count: 500_000,
+            location: 'HCM',
+            risk_score: 32,
+            review_risk_score: 0,
+            review_risk_breakdown: {},
+            metadata: HUAWEI_PRICING_METADATA,
+          },
+        ]);
+      }
+      if (table === 'v_products_with_merchant_trust') {
+        return new Response(
+          JSON.stringify({ message: 'upstream unavailable' }),
+          {
+            status: 500,
+            headers: { 'content-type': 'application/json' },
+          }
+        );
+      }
+      return ok([]);
+    }) as typeof fetch;
+
+    try {
+      await assert.rejects(
+        () => getMerchantsList({ limit: 10 }),
+        (err: unknown) => err instanceof RateDataUnavailableError
+      );
+      await assert.rejects(
+        () => getMerchantProfileBase(HUAWEI_MERCHANT_ID),
+        (err: unknown) => err instanceof RateDataUnavailableError
+      );
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+
+    // 5. Deal Radar client-row path must NOT coerce unscored sellers (no
+    // threat_source and review_risk_score: 0 with empty breakdown) to risk 0.
+    const makeSelectChain = (rows: unknown[]) => {
+      const result = { data: rows, error: null };
+      const chain: Record<string, unknown> = {
+        select: () => chain,
+        in: () => chain,
+        eq: () => chain,
+        gt: () => chain,
+        gte: () => chain,
+        order: () => chain,
+        range: () => chain,
+        limit: () => chain,
+        then: (
+          onFulfilled?: (v: typeof result) => unknown,
+          onRejected?: (e: unknown) => unknown
+        ) => Promise.resolve(result).then(onFulfilled, onRejected),
+      };
+      return chain;
+    };
+    const fakeDealClient = {
+      from: (table: string) => {
+        if (table === 'v_products_with_merchant_trust') {
+          return makeSelectChain([
+            {
+              id: 'off-unscored-deal',
+              master_product_id: 'mp-1',
+              merchant_id: HUAWEI_MERCHANT_ID,
+              platform: 'shopee',
+              title: 'Unscored Deal',
+              price_current: 1_500_000,
+              price_original: 2_500_000,
+              stock: 10,
+              rating_star: 4.8,
+              rating_count: 25,
+              url: 'https://shopee.vn/product/1/4817',
+              merchant_name: 'Huawei Flagship Store',
+              merchant_is_official: true,
+              threat_source: null,
+              dosafe_risk_score: 32,
+              threat_risk_score: 32,
+              review_risk_score: 0,
+              review_risk_breakdown: {},
+            },
+            {
+              id: 'off-peer-1',
+              master_product_id: 'mp-1',
+              merchant_id: VERIFIED_CLEAN_MERCHANT_ID,
+              platform: 'lazada',
+              title: 'Peer Offer 1',
+              price_current: 2_600_000,
+              price_original: 2_700_000,
+              stock: 10,
+              rating_star: 4.8,
+              rating_count: 20,
+              url: 'https://www.lazada.vn/products/p-i111.html',
+              merchant_name: 'Verified Mall 1',
+              merchant_is_official: true,
+              threat_source: 'dosafe',
+              dosafe_risk_score: 5,
+              threat_risk_score: 5,
+              review_risk_score: 5,
+              review_risk_breakdown: { total_reviews: 20 },
+            },
+            {
+              id: 'off-peer-2',
+              master_product_id: 'mp-1',
+              merchant_id: TIKI_MERCHANT_ID,
+              platform: 'tiki',
+              title: 'Peer Offer 2',
+              price_current: 2_700_000,
+              price_original: 2_800_000,
+              stock: 10,
+              rating_star: 4.9,
+              rating_count: 30,
+              url: 'https://tiki.vn/p-222.html',
+              merchant_name: 'Verified Mall 2',
+              merchant_is_official: true,
+              threat_source: 'dosafe',
+              dosafe_risk_score: 5,
+              threat_risk_score: 5,
+              review_risk_score: 5,
+              review_risk_breakdown: { total_reviews: 30 },
+            },
+          ]);
+        }
+        return makeSelectChain([]);
+      },
+    };
+    const dealRadar = await getCrossPlatformDealRadar(
+      { limit: 10 },
+      {
+        getMasterProducts: async () => [
+          {
+            id: 'mp-1',
+            slug: 'huawei-watch-fit-3',
+            name: 'Huawei Watch Fit 3',
+            brand: 'Huawei',
+            category_id: 'wearables',
+            category_slug: 'wearables',
+            image_url: null,
+            min_price: 1_500_000,
+            max_price: 2_700_000,
+            merchant_count: 3,
+            avg_rating: 4.8,
+            total_reviews: 75,
+            dosafe_risk_score: null,
+            review_risk_score: null,
+            risk_score: null,
+            trust_score: null,
+            is_verified: false,
+            updated_at: null,
+          } as never,
+        ],
+        client: fakeDealClient,
+      }
+    );
+    assert.equal(
+      dealRadar.genuineDeals.some(
+        (d) => d.merchantName === 'Huawei Flagship Store'
+      ),
+      false,
+      'unscored seller without DOSafe provenance must not be coerced to risk 0 and admitted to genuineDeals'
     );
   });
 });

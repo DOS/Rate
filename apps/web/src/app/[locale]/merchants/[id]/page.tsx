@@ -1686,7 +1686,9 @@ export default async function MerchantProfilePage({
                       >
                         {pricingRiskReason
                           ? `${pricingRiskScore}/100 - ${pricingRiskReason}`
-                          : `${pricingRiskScore}/100 - ${t('pricingStatusClean')}`}
+                          : pricingTone === 'good'
+                            ? `${pricingRiskScore}/100 - ${t('pricingStatusClean')}`
+                            : `${pricingRiskScore}/100`}
                       </dd>
                     </div>
                   )}

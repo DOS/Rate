@@ -1104,5 +1104,41 @@
   },
   "socialLinkNetworkError": {
     "message": "Could not reach Rate. Please try again."
+  },
+  "pricingReasonFakeSale": {
+    "message": "Elevated fake-sale ratio"
+  },
+  "pricingReasonFakeSalePct": {
+    "message": "Elevated fake-sale ratio ($PCT$)",
+    "placeholders": {
+      "pct": {
+        "content": "$1"
+      }
+    }
+  },
+  "pricingReasonBaitListing": {
+    "message": "High bait-price listing ratio"
+  },
+  "pricingReasonBaitListingPct": {
+    "message": "High bait-price listing ratio ($PCT$)",
+    "placeholders": {
+      "pct": {
+        "content": "$1"
+      }
+    }
+  },
+  "pricingReasonSeoBaitOos": {
+    "message": "Out-of-stock SEO bait-price pattern"
+  },
+  "pricingReasonSeoBaitOosPct": {
+    "message": "Out-of-stock SEO bait-price pattern ($PCT$)",
+    "placeholders": {
+      "pct": {
+        "content": "$1"
+      }
+    }
+  },
+  "pricingReasonLowStoreRating": {
+    "message": "Low store rating penalty"
   }
 }

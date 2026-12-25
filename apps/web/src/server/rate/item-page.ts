@@ -329,9 +329,10 @@ function normalizeOfferMerchant(raw: unknown): MerchantOffer['merchant'] {
     follower_count: readFiniteNumberOrZero(ownProp(raw, 'follower_count')),
     location: readNullableString(ownProp(raw, 'location')),
     risk_score: readNullableFiniteNumber(ownProp(raw, 'risk_score')),
-    dosafe_risk_score: readNullableFiniteNumber(
-      ownProp(raw, 'dosafe_risk_score')
-    ),
+    dosafe_risk_score:
+      ownProp(raw, 'dosafe_risk_known') === false
+        ? null
+        : readNullableFiniteNumber(ownProp(raw, 'dosafe_risk_score')),
     pricing_risk_score: pricingRisk?.score ?? null,
     pricing_risk: pricingRisk,
     review_risk_score: readNullableFiniteNumber(

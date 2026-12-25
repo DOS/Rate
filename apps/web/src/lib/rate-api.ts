@@ -1831,8 +1831,11 @@ function trustViewDosafeRisk(row: unknown): number | null {
 /**
  * Resolves verified DOSafe `threat_intel` scores per merchant via
  * `rate.v_products_with_merchant_trust` (strictly filtering to rows with a
- * non-null `threat_source`). Returns an empty map gracefully when no merchant
- * has DOSafe provenance or when the view is unavailable in minimal mocks.
+ * non-empty `threat_source`).
+ *
+ * Throws `RateDataUnavailableError` when the provenance query fails so a
+ * transient DB error can never downgrade a flagged scam merchant to "no data"
+ * and be cached for 1800-3600s (DOS/Rate#329, #4817).
  */
 async function fetchDosafeProvenanceByMerchantIds(
   merchantIds: readonly string[]
@@ -1846,65 +1849,76 @@ async function fetchDosafeProvenanceByMerchantIds(
     )
   );
   if (uniqueIds.length === 0) return out;
-  try {
-    const supabase = getRateClient();
-    if (uniqueIds.length === 1) {
-      const { data, error } = await supabase
-        .from('v_products_with_merchant_trust')
-        .select('merchant_id, threat_source, dosafe_risk_score')
-        .eq('merchant_id', uniqueIds[0]!)
-        .not('threat_source', 'is', null)
-        .order('dosafe_risk_score', { ascending: false })
-        .limit(1);
-      if (!error && Array.isArray(data)) {
-        for (const raw of data) {
-          if (!isPlainOrDelegatedRecord(raw)) continue;
-          const mId = sanitizeRateEntityId(safeGetOwn(raw, 'merchant_id'));
-          if (!mId || !hasDosafeProvenance(safeGetOwn(raw, 'threat_source'))) {
-            continue;
-          }
-          const score = toOptionalRiskScore100(
-            safeGetOwn(raw, 'dosafe_risk_score')
-          );
-          if (score !== null) {
+  const supabase = getRateClient();
+  if (uniqueIds.length === 1) {
+    const { data, error } = await supabase
+      .from('v_products_with_merchant_trust')
+      .select('id, merchant_id, threat_source, dosafe_risk_score')
+      .eq('merchant_id', uniqueIds[0]!)
+      .not('threat_source', 'is', null)
+      .neq('threat_source', '')
+      .order('dosafe_risk_score', { ascending: false })
+      .order('id')
+      .limit(20);
+    if (error) {
+      log.error('merchant dosafe provenance lookup failed', {
+        merchantId: uniqueIds[0],
+        message: error.message,
+      });
+      throw new RateDataUnavailableError('merchant dosafe provenance', error);
+    }
+    if (Array.isArray(data)) {
+      for (const raw of data) {
+        if (!isPlainOrDelegatedRecord(raw)) continue;
+        const mId = sanitizeRateEntityId(safeGetOwn(raw, 'merchant_id'));
+        if (!mId || !hasDosafeProvenance(safeGetOwn(raw, 'threat_source'))) {
+          continue;
+        }
+        const score = toOptionalRiskScore100(
+          safeGetOwn(raw, 'dosafe_risk_score')
+        );
+        if (score !== null) {
+          const prev = out.get(mId);
+          if (prev === undefined || score > prev) {
             out.set(mId, score);
           }
         }
       }
-      return out;
     }
-    for (let i = 0; i < uniqueIds.length; i += IN_FILTER_CHUNK_SIZE) {
-      const chunk = uniqueIds.slice(i, i + IN_FILTER_CHUNK_SIZE);
-      const rows = await fetchAllRows(
-        'v_products_with_merchant_trust_dosafe_provenance',
-        (from, to) =>
-          supabase
-            .from('v_products_with_merchant_trust')
-            .select('merchant_id, threat_source, dosafe_risk_score')
-            .in('merchant_id', chunk)
-            .not('threat_source', 'is', null)
-            .order('merchant_id')
-            .range(from, to),
-        1000,
-        false
+    return out;
+  }
+  for (let i = 0; i < uniqueIds.length; i += IN_FILTER_CHUNK_SIZE) {
+    const chunk = uniqueIds.slice(i, i + IN_FILTER_CHUNK_SIZE);
+    const rows = await fetchAllRows(
+      'v_products_with_merchant_trust_dosafe_provenance',
+      (from, to) =>
+        supabase
+          .from('v_products_with_merchant_trust')
+          .select('id, merchant_id, threat_source, dosafe_risk_score')
+          .in('merchant_id', chunk)
+          .not('threat_source', 'is', null)
+          .neq('threat_source', '')
+          .order('merchant_id')
+          .order('dosafe_risk_score', { ascending: false })
+          .order('id')
+          .range(from, to),
+      1000,
+      true
+    );
+    for (const raw of rows) {
+      if (!isPlainOrDelegatedRecord(raw)) continue;
+      const mId = sanitizeRateEntityId(safeGetOwn(raw, 'merchant_id'));
+      if (!mId) continue;
+      if (!hasDosafeProvenance(safeGetOwn(raw, 'threat_source'))) continue;
+      const score = toOptionalRiskScore100(
+        safeGetOwn(raw, 'dosafe_risk_score')
       );
-      for (const raw of rows) {
-        if (!isPlainOrDelegatedRecord(raw)) continue;
-        const mId = sanitizeRateEntityId(safeGetOwn(raw, 'merchant_id'));
-        if (!mId) continue;
-        if (!hasDosafeProvenance(safeGetOwn(raw, 'threat_source'))) continue;
-        const score = toOptionalRiskScore100(
-          safeGetOwn(raw, 'dosafe_risk_score')
-        );
-        if (score === null) continue;
-        const prev = out.get(mId);
-        if (prev === undefined || score > prev) {
-          out.set(mId, score);
-        }
+      if (score === null) continue;
+      const prev = out.get(mId);
+      if (prev === undefined || score > prev) {
+        out.set(mId, score);
       }
     }
-  } catch {
-    // Fail closed: without verified threat_intel provenance, DOSafe risk stays null.
   }
   return out;
 }
@@ -1975,7 +1989,6 @@ export function mapTrustViewRowToMerchantOffer(
   const safeRow: Record<string, unknown> = isPlainOrDelegatedRecord(row)
     ? row
     : {};
-  const rawThreatRisk = safeGetOwn(safeRow, 'threat_risk_score');
   const rawReviewRiskScore = safeGetOwn(safeRow, 'review_risk_score');
   const rawReviewBreakdown = safeGetOwn(safeRow, 'review_risk_breakdown');
   const safeClonedBreakdown = cloneSafePlainRecord(rawReviewBreakdown);
@@ -1994,13 +2007,11 @@ export function mapTrustViewRowToMerchantOffer(
   const rawRatingCount = safeGetOwn(safeRow, 'rating_count');
   const rawUrl = safeGetOwn(safeRow, 'url');
 
-  // Strict DOSafe provenance gate (#4817): without a real threat_source,
-  // neither dosafe_risk_score nor threat_risk_score (which coalesces stale
-  // merchants.risk_score in the SQL view) counts as DOSafe intelligence.
-  const hasRealDosafe = hasDosafeProvenance(
-    safeGetOwn(safeRow, 'threat_source')
-  );
-  const combinedRisk = hasRealDosafe ? toSafeRiskScore100(rawThreatRisk, 0) : 0;
+  // Strict DOSafe provenance gate (#4817): build combined risk strictly from
+  // the threat_source-gated dosafe_risk_score plus review/stored combined scores.
+  // Never read the view's threat_risk_score because SQL GREATEST(t.risk_score,
+  // m.risk_score, m.review_risk_score) leaks stale merchants.risk_score even
+  // when dosafe.threat_intel has verified risk_score = 0.
   const dosafeRisk = trustViewDosafeRisk(safeRow);
   const pricingRisk = extractMerchantPricingRisk(safeClonedBreakdown);
   const persistedReviewRisk = toSafeRiskScore100(rawReviewRiskScore, 0);
@@ -2076,15 +2087,12 @@ export function mapTrustViewRowToMerchantOffer(
       // No verified DOSafe score and no stored review/combined score: no risk
       // number, so no "trust 100%" either (DOS/Rate#1484, #4817).
       risk_score:
-        dosafeRisk == null && !riskSplit && unscored && combinedRisk === 0
+        dosafeRisk == null && !riskSplit && unscored
           ? null
           : riskSplit
-            ? normalizeZero(
-                Math.max(combinedRisk, dosafeRisk ?? 0, riskSplit.combined)
-              )
+            ? normalizeZero(Math.max(dosafeRisk ?? 0, riskSplit.combined))
             : normalizeZero(
                 Math.max(
-                  combinedRisk,
                   dosafeRisk ?? 0,
                   reviewRisk ?? baselineReviewRisk({ platform: cleanPlatform })
                 )
@@ -2094,7 +2102,7 @@ export function mapTrustViewRowToMerchantOffer(
       pricing_risk: pricingRisk,
       review_risk_score: reviewRisk,
       review_risk_breakdown: safeBreakdown,
-      ...(extractMerchantBaitSignal(safeBreakdown).hasAnyBaitWarning
+      ...(extractMerchantBaitSignal(safeClonedBreakdown).hasAnyBaitWarning
         ? { bait_price_warning: true }
         : {}),
     },

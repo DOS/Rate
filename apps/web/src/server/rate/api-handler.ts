@@ -265,7 +265,17 @@ const PUBLIC_MERCHANT_OMIT_KEYS = new Set([
   'review_risk_score',
   'dosafe_risk_score',
   'dosafe_risk_known',
+  'pricing_risk_score',
+  'pricing_risk',
 ]);
+
+function hasSafeOwnProp(obj: Record<string, unknown>, key: string): boolean {
+  try {
+    return Object.hasOwn(obj, key);
+  } catch {
+    return false;
+  }
+}
 
 /**
  * A merchant as public payloads carry it: `review_risk_score` is null when
@@ -344,8 +354,8 @@ export function withPublicReviewRisk<
   setOwnProperty(rest, 'dosafe_risk_score', finalDosafeScore);
   if (
     resolvedPricingRisk !== null ||
-    Object.hasOwn(merchant, 'pricing_risk_score') ||
-    Object.hasOwn(merchant, 'pricing_risk')
+    hasSafeOwnProp(merchant, 'pricing_risk_score') ||
+    hasSafeOwnProp(merchant, 'pricing_risk')
   ) {
     setOwnProperty(
       rest,

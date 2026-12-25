@@ -1,5 +1,5 @@
 import {
-  isPlainRecord,
+  isPlainOrDelegatedRecord,
   normalizeZero,
   safeIsArray,
   sanitizeLoneSurrogates,
@@ -25,6 +25,10 @@ const UNSAFE_KEYS: ReadonlySet<string> = new Set([
 ]);
 
 const MAX_REASON_CODES = 50;
+// Match MERCHANT_RISK_CLEAN_BELOW (20): do not synthesize elevated pricing
+// warnings from tiny non-zero ratios (e.g. 1% on clean official stores with
+// score < 20) when no explicit warning reason_code was stored.
+const PRICING_RISK_REASON_FALLBACK_MIN_SCORE = 20;
 
 export interface MerchantPricingRisk {
   readonly score: number;
@@ -35,7 +39,7 @@ export interface MerchantPricingRisk {
 }
 
 function ownProp(obj: unknown, key: string): unknown {
-  if (!isPlainRecord(obj) || UNSAFE_KEYS.has(key)) return undefined;
+  if (!isPlainOrDelegatedRecord(obj) || UNSAFE_KEYS.has(key)) return undefined;
   try {
     return Object.hasOwn(obj, key) ? obj[key] : undefined;
   } catch {
@@ -84,9 +88,9 @@ function isFiniteNumber(raw: unknown): raw is number {
  * strictly as pricing risk - never as DOSafe scam risk (DOS/Rate#4817).
  */
 export function hasPricingRiskHeuristicMarker(record: unknown): boolean {
-  if (!isPlainRecord(record)) return false;
+  if (!isPlainOrDelegatedRecord(record)) return false;
   const algoMeta = ownProp(record, 'algorithm_meta');
-  if (isPlainRecord(algoMeta)) {
+  if (isPlainOrDelegatedRecord(algoMeta)) {
     const algo = ownProp(algoMeta, 'algo');
     if (typeof algo === 'string' && algo.trim().length > 0) {
       return true;
@@ -129,7 +133,7 @@ function extractPricingReasonCodes(
 }
 
 function parsePricingRiskCandidate(raw: unknown): MerchantPricingRisk | null {
-  if (!isPlainRecord(raw)) return null;
+  if (!isPlainOrDelegatedRecord(raw)) return null;
   const explicitPricingScore = toBoundedScore100Int(
     ownProp(raw, 'pricing_risk_score')
   );
@@ -166,7 +170,7 @@ export function extractMerchantPricingRisk(
 ): MerchantPricingRisk | null {
   const fromTop = parsePricingRiskCandidate(rawBreakdown);
   if (fromTop) return fromTop;
-  if (isPlainRecord(fallbackMetadata)) {
+  if (isPlainOrDelegatedRecord(fallbackMetadata)) {
     const nested = ownProp(fallbackMetadata, 'review_risk_breakdown');
     const fromNested = parsePricingRiskCandidate(nested);
     if (fromNested) return fromNested;
@@ -183,7 +187,7 @@ export function extractMerchantPricingRisk(
 export function sanitizeMerchantPricingRisk(
   raw: unknown
 ): MerchantPricingRisk | null {
-  if (!isPlainRecord(raw)) return null;
+  if (!isPlainOrDelegatedRecord(raw)) return null;
   const score = toBoundedScore100Int(ownProp(raw, 'score'));
   if (score === null) return null;
   return {
@@ -208,7 +212,7 @@ export function sanitizeMerchantPricingRisk(
 export function resolveMerchantPricingRisk(
   merchant: unknown
 ): MerchantPricingRisk | null {
-  if (!isPlainRecord(merchant)) return null;
+  if (!isPlainOrDelegatedRecord(merchant)) return null;
   const direct = sanitizeMerchantPricingRisk(ownProp(merchant, 'pricing_risk'));
   if (direct) return direct;
   const extracted = extractMerchantPricingRisk(
@@ -249,9 +253,10 @@ export function formatMerchantPricingRiskReason(
   pricingRisk: MerchantPricingRisk,
   locale: string = 'vi'
 ): string {
+  const safe = sanitizeMerchantPricingRisk(pricingRisk);
   const vi = isVietnameseLocale(locale);
   if (code === 'ELEVATED_FAKE_SALE_RATIO') {
-    const pct = formatRatioPct(pricingRisk.fake_sale_ratio_pct);
+    const pct = formatRatioPct(safe?.fake_sale_ratio_pct ?? null);
     if (vi) {
       return pct ? `Tỷ lệ giảm giá ảo cao (${pct})` : 'Tỷ lệ giảm giá ảo cao';
     }
@@ -260,7 +265,7 @@ export function formatMerchantPricingRiskReason(
       : 'Elevated fake-sale ratio';
   }
   if (code === 'HIGH_BAIT_PRICE_LISTING_RATIO') {
-    const pct = formatRatioPct(pricingRisk.bait_price_ratio_pct);
+    const pct = formatRatioPct(safe?.bait_price_ratio_pct ?? null);
     if (vi) {
       return pct
         ? `Tỷ lệ giá mồi thấp bất thường (${pct})`
@@ -271,7 +276,7 @@ export function formatMerchantPricingRiskReason(
       : 'High bait-price listing ratio';
   }
   if (code === 'SEO_BAIT_OUT_OF_STOCK_PATTERN') {
-    const pct = formatRatioPct(pricingRisk.seo_bait_oos_ratio_pct);
+    const pct = formatRatioPct(safe?.seo_bait_oos_ratio_pct ?? null);
     if (vi) {
       return pct
         ? `Dấu hiệu treo giá thấp khi hết hàng (${pct})`
@@ -300,7 +305,10 @@ export function formatMerchantPricingRiskReasons(
       formatMerchantPricingRiskReason(safe.reason_codes[i]!, safe, locale)
     );
   }
-  if (reasons.length === 0 && safe.score > 0) {
+  if (
+    reasons.length === 0 &&
+    safe.score >= PRICING_RISK_REASON_FALLBACK_MIN_SCORE
+  ) {
     if (safe.fake_sale_ratio_pct !== null && safe.fake_sale_ratio_pct > 0) {
       reasons.push(
         formatMerchantPricingRiskReason(
