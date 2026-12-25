@@ -645,5 +645,44 @@ describe('/inspect verdict badge tone & median wording polish (#4683)', () => {
         );
       }
     }
+
+    // Activated-only inspection (no new-unit offers): watchableMinPriceVnd must
+    // stay 0 rather than falling back to the 18M activated listing price.
+    const activatedOnlyInspection: UrlInspectionResult = {
+      ...inspection,
+      masterProduct: {
+        ...inspection.masterProduct!,
+        min_price: 18_000_000,
+      },
+      allOffers: [activatedOffer],
+      priceHistory: {
+        points: [],
+        byOffer: {},
+        lowestEverPrice: 0,
+        lowestEverDate: null,
+        lowestEverMerchant: null,
+        highestEverPrice: 0,
+        currentMinPrice: 0,
+        fakeDiscountCount: 0,
+        genuineDealCount: 0,
+      },
+    } as unknown as UrlInspectionResult;
+    for (const locale of LOCALES) {
+      const msgs = locale === 'vi' ? viMessages : enMessages;
+      const { workspaceHtml, facadeHtml } = renderBothViews(
+        locale,
+        activatedOnlyInspection
+      );
+      for (const [name, html] of [
+        ['DeepInspectWorkspace', workspaceHtml],
+        ['DeepInspectSsrFacade', facadeHtml],
+      ] as const) {
+        assert.equal(
+          html.includes(msgs.watchlist.btnWatch),
+          false,
+          `${locale} ${name}: activated-only inspection must NOT render PriceWatchButton with activated listing price`
+        );
+      }
+    }
   });
 });

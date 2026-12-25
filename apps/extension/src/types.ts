@@ -185,6 +185,8 @@ export interface ExtensionOfferItem {
   availability?: 'in_stock' | 'out_of_stock' | 'discontinued' | null;
   /** A bait price far below every other in-stock store (DOS/Rate#1297). */
   implausiblyLow?: boolean;
+  /** An already-activated or non-new unit listing (DOS/Rate#4818). */
+  isNonNew?: boolean;
   merchant: {
     id: string;
     name: string;

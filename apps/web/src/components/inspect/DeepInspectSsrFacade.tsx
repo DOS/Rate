@@ -1303,7 +1303,8 @@ export default function DeepInspectSsrFacade({
   });
   const watchableMinPriceVnd = isOrganization
     ? 0
-    : safeMasterMinPriceVnd || verdictPrices.currentPriceVnd;
+    : safeMasterMinPriceVnd ||
+      (matchedOfferNonNew ? 0 : verdictPrices.currentPriceVnd);
   const showPriceVerdictCard = shouldShowPriceVerdictCard({
     isOrganization,
     isPlace,

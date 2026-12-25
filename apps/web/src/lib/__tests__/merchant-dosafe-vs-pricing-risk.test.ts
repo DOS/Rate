@@ -3099,5 +3099,36 @@ describe('DOS/Rate#4817: Strict DOSafe provenance gate vs separate Rate Pricing 
       false,
       'nested metadata.review_risk_breakdown.pricing_risk_score=48 must block genuineDeals'
     );
+
+    // (k) Zero-review pricing-only breakdown ({ total_reviews: 0, pricing_risk_score: 5 })
+    // with review_risk_score=0 and no DOSafe provenance must keep risk_score: null.
+    const zeroReviewPricingOffer = mapTrustViewRowToMerchantOffer({
+      id: 'offer-zero-review-pricing',
+      platform: 'shopee',
+      title: 'Samsung Galaxy S25 Ultra 256GB',
+      price_current: 23_990_000,
+      price_original: null,
+      stock: 10,
+      rating_star: 0,
+      rating_count: 0,
+      url: 'https://shopee.vn/item-i.99.88',
+      merchant_id: 'merchant-zero-review-pricing',
+      merchant_name: 'Zero Review Shop',
+      merchant_is_official: false,
+      dosafe_risk_score: 0,
+      threat_source: null,
+      review_risk_score: 0,
+      review_risk_breakdown: {
+        total_reviews: 0,
+        pricing_risk_score: 5,
+      },
+    });
+    assert.equal(
+      zeroReviewPricingOffer.merchant.risk_score,
+      null,
+      'zero-review pricing-only breakdown must not manufacture measured risk_score=0'
+    );
+    assert.equal(zeroReviewPricingOffer.merchant.dosafe_risk_score, null);
+    assert.equal(zeroReviewPricingOffer.merchant.pricing_risk_score, 5);
   });
 });

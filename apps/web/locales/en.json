@@ -1991,6 +1991,7 @@
     "profileMetaTitleShort": "{name} - Trust {score}/100",
     "profileMetaDesc": "Seller profile for {name}: DOSafe scam risk ({dosafe}/100), review risk ({seeding}/100) and price history across {count, plural, one {# product} other {# products}} on Rate.",
     "trustHigh": "High trust (verified safe)",
+    "trustHighUnverified": "High score (not verified safe)",
     "trustModerate": "Moderate trust (monitor)",
     "trustRisk": "High risk alert",
     "officialMallLabel": "Official Mall",

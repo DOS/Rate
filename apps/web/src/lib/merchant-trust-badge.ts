@@ -348,3 +348,68 @@ export function evaluateMerchantTrustBadge(
   setOwnProperty(result, 'signals', signals);
   return result;
 }
+
+export type MerchantProfileTrustLevelKey =
+  | 'trustNoData'
+  | 'trustHigh'
+  | 'trustHighUnverified'
+  | 'trustModerate'
+  | 'trustRisk';
+
+export type MerchantProfileTrustBadgeTone = 'g' | 'w' | 'd' | 's';
+
+const TRUST_RISK_FAILURE_REASONS: ReadonlySet<MerchantTrustBadgeReason> =
+  new Set([
+    'dosafe_risk_too_high',
+    'review_risk_too_high',
+    'pricing_risk_too_high',
+    'bait_price_pattern_detected',
+    'active_fake_discounts_detected',
+    'invalid_review_score',
+    'invalid_pricing_score',
+  ]);
+
+/**
+ * Resolves the merchant profile page trust label and badge tone without ever
+ * displaying a "verified safe" label when `evaluateMerchantTrustBadge` fails
+ * (e.g., missing DOSafe provenance or elevated Rate pricing risk > 20,
+ * DOS/Rate#4817, #4818).
+ */
+export function resolveMerchantProfileTrustSummary(params: {
+  readonly trustScore: number | null;
+  readonly trustBadge: MerchantTrustBadgeResult;
+  readonly pricingRiskScore?: number | null;
+}): {
+  readonly levelKey: MerchantProfileTrustLevelKey;
+  readonly badgeVariant: MerchantProfileTrustBadgeTone;
+  readonly verifiedSafe: boolean;
+} {
+  const { trustScore, trustBadge, pricingRiskScore = null } = params;
+  if (trustScore == null) {
+    return { levelKey: 'trustNoData', badgeVariant: 's', verifiedSafe: false };
+  }
+  if (trustScore >= VERIFIED_SAFE_MIN_TRUST_SCORE) {
+    if (trustBadge.verifiedSafe) {
+      return { levelKey: 'trustHigh', badgeVariant: 'g', verifiedSafe: true };
+    }
+    const hasRiskFailure =
+      (pricingRiskScore != null &&
+        pricingRiskScore > VERIFIED_SAFE_MAX_PRICING_RISK) ||
+      trustBadge.failedReasons.some((reason) =>
+        TRUST_RISK_FAILURE_REASONS.has(reason)
+      );
+    return {
+      levelKey: 'trustHighUnverified',
+      badgeVariant: hasRiskFailure ? 'w' : 's',
+      verifiedSafe: false,
+    };
+  }
+  if (trustScore > 50) {
+    return {
+      levelKey: 'trustModerate',
+      badgeVariant: 'w',
+      verifiedSafe: false,
+    };
+  }
+  return { levelKey: 'trustRisk', badgeVariant: 'd', verifiedSafe: false };
+}

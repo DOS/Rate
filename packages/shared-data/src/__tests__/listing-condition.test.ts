@@ -41,6 +41,10 @@ function testActivatedAndNonNewListingCondition(): void {
     'MacBook Air M1 256GB cài sẵn Office bản quyền (active online)',
     'MacBook Air M1 256GB (đã kích hoạt)',
     'MacBook Air M1 256GB cài sẵn Office bản quyền, máy (đã kích hoạt)',
+    'iPhone 16 128GB 2 SIM (đã kích hoạt)',
+    'iPhone 16 128GB Dual SIM (đã kích hoạt)',
+    'iPhone 16 128GB bản eSIM Mỹ LL/A (đã kích hoạt)',
+    'iPhone 16 tặng SIM 4G (kích t12)',
   ];
 
   for (const title of activatedTitles) {
@@ -77,7 +81,12 @@ function testActivatedAndNonNewListingCondition(): void {
     'Tivi Samsung 55 inch kích thước 1230 x 707 mm',
     'Máy kích điện 12V 1000W',
     'Máy kích wifi Xiaomi AC1200',
+    'Máy tính bảng Samsung Galaxy Tab, máy kích cỡ 11 inch',
     'Samsung Galaxy A16 máy kích hoạt bảo hành điện tử 12 tháng',
+    'iPhone 16 Mới 100%, máy kích hoạt khi nhận hàng',
+    'iPhone 16 Pro - Máy kích hoạt lần đầu khi mở hộp',
+    'iPhone 16 tặng SIM 4G (đã kích hoạt)',
+    'iPhone 16 kèm eSIM data (đã kích hoạt)',
     'Điện thoại Samsung Galaxy S25 Ultra thu cũ đổi mới',
   ];
 

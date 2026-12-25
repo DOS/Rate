@@ -4901,7 +4901,28 @@ function hasPersistedReviewRisk(score: number, breakdown: unknown): boolean {
   } catch {
     return false;
   }
-  return keys.some((key) => !PRICING_ONLY_BREAKDOWN_KEYS.has(key));
+  const reviewKeys = keys.filter(
+    (key) => !PRICING_ONLY_BREAKDOWN_KEYS.has(key)
+  );
+  if (reviewKeys.length === 0) return false;
+  // Respect an explicit zero review count (`total_reviews === 0` or non-positive)
+  // so pricing-only snapshots like `{ total_reviews: 0, pricing_risk_score: 5 }`
+  // are never treated as measured review evidence with risk_score = 0.
+  const hasExplicitZeroReviews =
+    Object.hasOwn(breakdown, 'total_reviews') &&
+    !hasReviewRiskEvidence(breakdown as { total_reviews?: unknown });
+  if (hasExplicitZeroReviews) {
+    return reviewKeys.some((key) => {
+      if (key === 'total_reviews') return false;
+      const val = safeGetOwn(breakdown, key);
+      if (typeof val === 'number') return Number.isFinite(val) && val > 0;
+      if (typeof val === 'string') return val.trim().length > 0;
+      if (Array.isArray(val)) return val.length > 0;
+      if (typeof val === 'boolean') return val === true;
+      return false;
+    });
+  }
+  return true;
 }
 
 /**
@@ -6875,9 +6896,12 @@ export function selectOfferForUrlInspection(
     const anyShopOffer = safeOffers.find(isShopOffer);
     if (anyShopOffer) return anyShopOffer;
   }
-  // The cheapest plausible in-stock new-unit offer, never a bait-price,
-  // sold-out, or already-activated/non-new listing (DOS/Rate#797, #1177, #4818).
-  return plausibleInStock.find((o) => !isOfferNonNew(o)) || null;
+  // The cheapest plausible in-stock new-unit offer, computing outlier
+  // plausibility on the new-only pool so cheap used/activated listings cannot
+  // skew the reference for new listings (DOS/Rate#797, #1177, #4818).
+  const newInStockOffers = inStockOffers.filter((o) => !isOfferNonNew(o));
+  const plausibleNewInStock = plausibleOffers(newInStockOffers);
+  return plausibleNewInStock[0] || null;
 }
 
 /**

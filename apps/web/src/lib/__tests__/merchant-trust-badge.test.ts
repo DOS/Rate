@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {
   evaluateMerchantTrustBadge,
+  resolveMerchantProfileTrustSummary,
   type MerchantTrustBadgeInput,
 } from '../merchant-trust-badge';
 
@@ -354,6 +355,73 @@ function main() {
     assert.equal(unmeasuredRes.verifiedSafe, true);
     assert.equal(unmeasuredRes.signals.reviewRiskScore, null);
     assert.ok(unmeasuredRes.reasons.includes('review_risk_unmeasured'));
+  }
+
+  // 6. Merchant profile trust summary reserves verified-safe ("trustHigh" / 'g')
+  // strictly for merchants passing evaluateMerchantTrustBadge (DOS/Rate#4817, #4818).
+  {
+    const missingDosafeBadge = evaluateMerchantTrustBadge({
+      dosafe_risk_score: null,
+      dosafe_risk_known: false,
+      review_risk_score: 5,
+      review_risk_breakdown: { total_reviews: 20 },
+      pricing_risk_score: 5,
+      trust_score: 95,
+      is_official: false,
+      offerCount: 10,
+      activeFakeDiscountCount: 0,
+    });
+    assert.equal(missingDosafeBadge.verifiedSafe, false);
+    const missingDosafeSummary = resolveMerchantProfileTrustSummary({
+      trustScore: 95,
+      trustBadge: missingDosafeBadge,
+      pricingRiskScore: 5,
+    });
+    assert.equal(missingDosafeSummary.levelKey, 'trustHighUnverified');
+    assert.equal(missingDosafeSummary.badgeVariant, 's');
+    assert.equal(missingDosafeSummary.verifiedSafe, false);
+
+    const highPricingBadge = evaluateMerchantTrustBadge({
+      dosafe_risk_score: 5,
+      dosafe_risk_known: true,
+      review_risk_score: 5,
+      review_risk_breakdown: { total_reviews: 20 },
+      pricing_risk_score: 70,
+      trust_score: 95,
+      is_official: true,
+      offerCount: 10,
+      activeFakeDiscountCount: 0,
+    });
+    assert.equal(highPricingBadge.verifiedSafe, false);
+    const highPricingSummary = resolveMerchantProfileTrustSummary({
+      trustScore: 95,
+      trustBadge: highPricingBadge,
+      pricingRiskScore: 70,
+    });
+    assert.equal(highPricingSummary.levelKey, 'trustHighUnverified');
+    assert.equal(highPricingSummary.badgeVariant, 'w');
+    assert.equal(highPricingSummary.verifiedSafe, false);
+
+    const cleanVerifiedBadge = evaluateMerchantTrustBadge({
+      dosafe_risk_score: 5,
+      dosafe_risk_known: true,
+      review_risk_score: 5,
+      review_risk_breakdown: { total_reviews: 20 },
+      pricing_risk_score: 10,
+      trust_score: 95,
+      is_official: true,
+      offerCount: 10,
+      activeFakeDiscountCount: 0,
+    });
+    assert.equal(cleanVerifiedBadge.verifiedSafe, true);
+    const cleanVerifiedSummary = resolveMerchantProfileTrustSummary({
+      trustScore: 95,
+      trustBadge: cleanVerifiedBadge,
+      pricingRiskScore: 10,
+    });
+    assert.equal(cleanVerifiedSummary.levelKey, 'trustHigh');
+    assert.equal(cleanVerifiedSummary.badgeVariant, 'g');
+    assert.equal(cleanVerifiedSummary.verifiedSafe, true);
   }
 
   console.warn('All merchant-trust-badge guard tests passed');

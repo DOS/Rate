@@ -475,7 +475,12 @@ async function runEntityMatcherSuite() {
     'iPhone 16 128GB không bán máy kích',
     'Máy kích điện 12V 1000W',
     'Máy kích wifi Xiaomi AC1200',
+    'Máy tính bảng Samsung Galaxy Tab, máy kích cỡ 11 inch',
     'Samsung Galaxy A16 máy kích hoạt bảo hành điện tử 12 tháng',
+    'iPhone 16 Mới 100%, máy kích hoạt khi nhận hàng',
+    'iPhone 16 Pro - Máy kích hoạt lần đầu khi mở hộp',
+    'iPhone 16 tặng SIM 4G (đã kích hoạt)',
+    'iPhone 16 kèm eSIM data (đã kích hoạt)',
   ]) {
     assert.equal(detectProductCondition(title), 'new', `${title} is not an activated unit`);
   }

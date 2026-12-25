@@ -103,6 +103,9 @@
   "offerImplausiblyLow": {
     "message": "Suspiciously low price"
   },
+  "offerNonNew": {
+    "message": "Activated / Non-new"
+  },
   "offerCheapest": {
     "message": "Cheapest"
   },
@@ -776,6 +779,9 @@
         "content": "$2"
       }
     }
+  },
+  "verdictExplanation_non_new_listing_no_market": {
+    "message": "This listing shows signs of an already-activated or non-new unit, so it is not compared directly against new-unit market prices."
   },
   "verdictLabel_insufficient_history": {
     "message": "Not enough price history"

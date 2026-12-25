@@ -66,6 +66,10 @@ import { RouteUiIcon } from '@/components/elementary/RouteUiIcon';
 import { SpriteIcon } from '@/components/elementary/IconSprite';
 import { isPendingReview, sanitizeSellerReply } from '@/lib/review-display';
 import {
+  evaluateMerchantTrustBadge,
+  resolveMerchantProfileTrustSummary,
+} from '@/lib/merchant-trust-badge';
+import {
   hasReviewRiskEvidence,
   knownDosafeRiskScore,
   merchantRiskTone,
@@ -840,27 +844,6 @@ export default async function MerchantProfilePage({
   ]);
   timing.done();
 
-  // A store with neither a DOSafe score nor analysed reviews has no trust
-  // score: a neutral "no data" tag, never "high trust" (DOS/Rate#1484).
-  const trustScore = normalizeMerchantTrustScore(merchant.trust_score);
-  const trustLevelLabel =
-    trustScore == null
-      ? t('trustNoData')
-      : trustScore >= 80
-        ? t('trustHigh')
-        : trustScore > 50
-          ? t('trustModerate')
-          : t('trustRisk');
-
-  const trustBadgeVariant: MerchantBadgeVariant =
-    trustScore == null
-      ? 's'
-      : trustScore >= 80
-        ? 'g'
-        : trustScore > 50
-          ? 'w'
-          : 'd';
-
   const brk = merchant.review_risk_breakdown;
   const baitSignal = mergeMerchantBaitSignals(
     merchant.bait_price_signal ?? EMPTY_MERCHANT_BAIT_SIGNAL,
@@ -908,6 +891,33 @@ export default async function MerchantProfilePage({
   const reviewRiskScore = resolveMerchantReviewRiskScore(merchant);
   const reviewTone: MerchantRiskTone | 'unknown' =
     reviewRiskScore == null ? 'unknown' : merchantRiskTone(reviewRiskScore);
+
+  // A store with neither a DOSafe score nor analysed reviews has no trust
+  // score: a neutral "no data" tag, never "high trust" (DOS/Rate#1484).
+  // Verified-safe labels require passing evaluateMerchantTrustBadge checks
+  // (verified DOSafe provenance + pricing risk <= 20 + no active traps).
+  const trustScore = normalizeMerchantTrustScore(merchant.trust_score);
+  const trustBadge = evaluateMerchantTrustBadge({
+    dosafe_risk_score: dosafeScore,
+    dosafe_risk_known: dosafeScore !== null,
+    review_risk_score: reviewRiskScore,
+    review_risk_breakdown: brk,
+    pricing_risk_score: pricingRiskScore,
+    bait_price_signal: baitSignal,
+    risk_score: merchant.risk_score,
+    trust_score: trustScore,
+    is_official: merchant.is_official,
+    offerCount: merchant.product_count,
+    product_count: merchant.product_count,
+    activeFakeDiscountCount: merchantFakeTraps.length,
+  });
+  const trustSummary = resolveMerchantProfileTrustSummary({
+    trustScore,
+    trustBadge,
+    pricingRiskScore,
+  });
+  const trustLevelLabel = t(trustSummary.levelKey);
+  const trustBadgeVariant: MerchantBadgeVariant = trustSummary.badgeVariant;
 
   const scamBadgeVariant: MerchantBadgeVariant =
     scamTone === 'unknown'

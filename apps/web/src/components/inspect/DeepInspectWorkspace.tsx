@@ -2752,7 +2752,8 @@ export default function DeepInspectWorkspace({
   });
   const watchableMinPriceVnd = isOrganization
     ? 0
-    : safeMasterMinPriceVnd || verdictPrices.currentPriceVnd;
+    : safeMasterMinPriceVnd ||
+      (matchedOfferNonNew ? 0 : verdictPrices.currentPriceVnd);
   const showPriceVerdictCard = shouldShowInspectPriceVerdictCard({
     isOrganization,
     isPlace,

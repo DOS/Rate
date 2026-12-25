@@ -4254,6 +4254,38 @@ async function runTests() {
     assert.deepEqual(offerMarks(offers[1]!), ['Giá thấp bất thường']);
     assert.deepEqual(offerMarks(offers[2]!), []);
 
+    // Activated / non-new offers (either flagged isNonNew or by title) must
+    // never win the Cheapest badge over a buyable new-unit offer (DOS/Rate#4818).
+    const mixedConditionOffers = [
+      offer('act-flagged', 18_000_000, { isNonNew: true }),
+      offer('act-title', 18_500_000, {
+        title:
+          '(kích t12) Điện thoại Samsung Galaxy S25 Ultra 12/256GB - Hàng Chính Hãng',
+      }),
+      offer('new-unit', 23_990_000, {
+        title: 'Samsung Galaxy S25 Ultra 12GB/256GB Chính Hãng',
+      }),
+    ];
+    assert.equal(cheapestBuyableOfferId(mixedConditionOffers), 'new-unit');
+    assert.deepEqual(
+      orderOffersForPanel(mixedConditionOffers).map((o) => o.id),
+      ['new-unit', 'act-flagged', 'act-title'],
+      'new-unit buyable offer must precede non-new offers in sidepanel order'
+    );
+    assert.deepEqual(offerMarks(mixedConditionOffers[0]!), [
+      'Máy kích hoạt / Không mới',
+    ]);
+    assert.deepEqual(offerMarks(mixedConditionOffers[1]!), [
+      'Máy kích hoạt / Không mới',
+    ]);
+    assert.equal(
+      cheapestBuyableOfferId([
+        mixedConditionOffers[0]!,
+        mixedConditionOffers[1]!,
+      ]),
+      null
+    );
+
     const html = renderOffersCardHtml(offers);
     assert.ok(html.includes('So Sánh Giá Các Gian Hàng (6)'));
     assert.ok(
@@ -5445,6 +5477,12 @@ async function runTests() {
       judge({ observedPrice: 21_200_000 }),
       judge({
         observedPrice: 18_000_000,
+        observedTitle:
+          '(kích t12) Điện thoại Samsung Galaxy S25 Ultra 12/256GB - Hàng Chính Hãng',
+      }),
+      judge({
+        observedPrice: 18_000_000,
+        offers: [],
         observedTitle:
           '(kích t12) Điện thoại Samsung Galaxy S25 Ultra 12/256GB - Hàng Chính Hãng',
       }),

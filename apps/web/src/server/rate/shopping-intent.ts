@@ -71,7 +71,10 @@ import {
   PublicApiError,
   type RateLimitCheckResult,
 } from './api-handler';
-import { FAKE_MARKUP_THRESHOLD_PCT } from './deals';
+import {
+  FAKE_MARKUP_THRESHOLD_PCT,
+  hasDeepDiscountSellerEvidence,
+} from './deals';
 import { getCachedMasterProductOffers, getCachedMasterProducts } from './index';
 import { getCachedItemLinksForMasters } from './item-directory';
 import { getCachedCategorySlugById } from './item-route';
@@ -2272,6 +2275,7 @@ interface EvaluatedOffer {
   readonly trustScore: number | null;
   readonly effectiveRiskScore: number | null;
   readonly pricingRiskScore: number | null;
+  readonly hasSellerEvidence: boolean;
   readonly url: string;
   readonly observedAt: string;
 }
@@ -2364,6 +2368,18 @@ function evaluateSelectedOfferDealSignal(
     (offer.pricingRiskScore === null || offer.pricingRiskScore <= 30) &&
     offer.priceVnd < marketMedianPriceVnd
   ) {
+    // Deep-discount outliers (>= 15% below market median) require verified
+    // seller/listing evidence before receiving a deal verdict (DOS/Rate#4818).
+    if (
+      offer.priceVnd * 100 <= marketMedianPriceVnd * 85 &&
+      !offer.hasSellerEvidence
+    ) {
+      return {
+        dealVerdict: 'none',
+        savingsVsMedianPct: null,
+        savingsVsMedianVnd: null,
+      };
+    }
     const rawSavVnd = Math.round(marketMedianPriceVnd - offer.priceVnd);
     const rawPct = Number(
       ((rawSavVnd / marketMedianPriceVnd) * 100).toFixed(1)
@@ -2570,6 +2586,9 @@ function evaluatePlausibleOffers(
         : '';
 
     const effectiveRiskScore = resolveOfferEffectiveMerchantRisk(merchantObj);
+    const hasSellerEvidence = hasDeepDiscountSellerEvidence(
+      src as unknown as MerchantOffer
+    );
 
     appendItem(evaluated, {
       id,
@@ -2587,6 +2606,7 @@ function evaluatePlausibleOffers(
       trustScore,
       effectiveRiskScore,
       pricingRiskScore: pricingRisk,
+      hasSellerEvidence,
       url: isSafeHttpOfferUrl(ownProp(src, 'url')),
       observedAt: item.observed_at,
     });
