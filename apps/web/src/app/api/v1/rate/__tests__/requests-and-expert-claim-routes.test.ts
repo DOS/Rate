@@ -27,6 +27,7 @@ import {
   OPTIONS as optionsReviewRequest,
   POST as postReviewRequest,
 } from '../requests/route';
+import { GET as getMarkdown } from '../markdown/route';
 import {
   OPTIONS as optionsWatchRequest,
   POST as postWatchRequest,
@@ -542,6 +543,116 @@ describe('GET /api/v1/rate/requests', () => {
     assert.equal(json.ok, false);
     assert.equal(json.error, 'Failed to load review requests');
   });
+});
+
+/**
+ * Healthy `review_requests` rows with one failing auxiliary read, which is what
+ * makes `listReviewRequests` return `schemaReady: true, degraded: true`.
+ */
+function makePartialReadClient(
+  failing: 'none' | 'profiles' | 'openCount'
+): ReviewRequestsSchemaClient {
+  const healthy = makeReviewRequestsAdminClient({
+    profiles: [],
+    bindings: [],
+    requests: [
+      {
+        id: REQUEST_ID,
+        requester_profile_id: null,
+        requested_title: 'Sony WH-1000XM6',
+        category_slug: 'headphones',
+        watcher_count: 5,
+        status: 'open',
+        created_at: '2026-12-14T08:00:00.000Z',
+      },
+    ],
+    watchers: [],
+  });
+  const failed = {
+    data: null,
+    error: { code: '57014', message: 'canceling statement due to timeout' },
+    count: null,
+  };
+  const failingBuilder: Record<string, unknown> = {
+    select: () => failingBuilder,
+    eq: () => failingBuilder,
+    in: () => failingBuilder,
+    order: () => failingBuilder,
+    limit: () => failingBuilder,
+    then: (onFulfilled?: (v: unknown) => unknown) =>
+      Promise.resolve(failed).then(onFulfilled),
+  };
+  return {
+    from(table: string) {
+      const builder = healthy.from(table);
+      if (failing === 'profiles' && table === 'reviewer_profiles') {
+        return failingBuilder as unknown as typeof builder;
+      }
+      if (failing === 'openCount' && table === 'review_requests') {
+        const target = builder as unknown as {
+          select: (cols: string, opts?: { head?: boolean }) => unknown;
+        };
+        const select = target.select;
+        target.select = (cols, opts) =>
+          opts?.head ? failingBuilder : select(cols, opts);
+      }
+      return builder;
+    },
+  };
+}
+
+describe('Partial review request reads (schemaReady: true, degraded: true)', () => {
+  const routes = [
+    {
+      name: 'GET /api/v1/rate/requests',
+      load: () =>
+        getReviewRequests(
+          new NextRequest('https://rate.vn/api/v1/rate/requests?sort=hot')
+        ),
+      healthyCacheControl: 'public, s-maxage=30, stale-while-revalidate=60',
+    },
+    {
+      name: 'GET /api/v1/rate/markdown?path=/requests',
+      load: () =>
+        getMarkdown(
+          new NextRequest(
+            'https://rate.vn/api/v1/rate/markdown?path=/requests&locale=en'
+          )
+        ),
+      healthyCacheControl: 'public, s-maxage=300, stale-while-revalidate=3600',
+    },
+  ];
+
+  for (const route of routes) {
+    for (const failing of ['profiles', 'openCount'] as const) {
+      it(`${route.name} is no-store but still serves rows when the ${failing} read fails`, async () => {
+        setReviewRequestsTestOverrides({
+          readClient: makePartialReadClient(failing),
+        });
+        const res = await route.load();
+        assert.equal(res.status, 200);
+        assert.equal(res.headers.get('cache-control'), 'no-store');
+        assert.match(await res.text(), /Sony WH-1000XM6/);
+      });
+    }
+
+    it(`${route.name} keeps public caching when every read succeeds`, async () => {
+      setReviewRequestsTestOverrides({
+        readClient: makePartialReadClient('none'),
+      });
+      const res = await route.load();
+      assert.equal(res.status, 200);
+      assert.equal(res.headers.get('cache-control'), route.healthyCacheControl);
+      assert.match(await res.text(), /Sony WH-1000XM6/);
+    });
+
+    it(`${route.name} is no-store when the schema is not ready`, async () => {
+      setReviewRequestsTestOverrides({ readClient: null });
+      const res = await route.load();
+      assert.equal(res.status, 200);
+      assert.equal(res.headers.get('cache-control'), 'no-store');
+    });
+  }
 });
 
 describe('POST /api/v1/rate/requests', () => {

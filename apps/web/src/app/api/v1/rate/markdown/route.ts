@@ -1622,7 +1622,9 @@ export async function GET(request: NextRequest) {
         {
           isNegotiated,
           isCookieCustomized,
-          ...(!result.schemaReady ? { cacheControl: 'no-store' } : {}),
+          ...(!result.schemaReady || result.degraded
+            ? { cacheControl: 'no-store' }
+            : {}),
         }
       );
     }

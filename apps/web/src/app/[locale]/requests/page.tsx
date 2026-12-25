@@ -7,6 +7,7 @@ import {
   toFormatLocale,
   type FormatLocale,
 } from '@/lib/locale-format';
+import { RateDataUnavailableError } from '@/lib/rate-api';
 import { ALL_CANONICAL_CATEGORY_SLUGS } from '@/lib/rate-domain-shell';
 import { normalizeRateLocale, type SupportedRateLocale } from '@/lib/rate-i18n';
 import type { ReviewRequestItem } from '@/lib/review-requests-shared';
@@ -201,6 +202,15 @@ export default async function ReviewRequestsPage({ params }: PageProps) {
     getCachedPopulatedCategorySlugs().catch(() => []),
     isReviewRequestsWriteAvailable().catch(() => false),
   ]);
+
+  // Throw on a partial read so ISR keeps the last good page instead of caching
+  // the partial one. `schemaReady: false` still renders so pre-rollout works.
+  if (requestsResult.schemaReady && requestsResult.degraded) {
+    throw new RateDataUnavailableError(
+      'Review requests partially unavailable during ISR render',
+      null
+    );
+  }
 
   const tr = (
     key: string,
